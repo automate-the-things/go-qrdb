@@ -161,7 +161,7 @@ func (s *kvStore) Create(ctx context.Context, req *CreateRequest) (*ServicePrinc
 		CreatedAt: now,
 		UpdatedAt: now,
 	}
-	data, err := json.Marshal(p)
+	data, err := encode(p)
 	if err != nil {
 		return nil, &StoreError{Op: op, Detail: "marshal", Err: err}
 	}
@@ -242,17 +242,9 @@ func (s *kvStore) List(ctx context.Context, req *ListRequest) (*ListResponse, er
 	if err != nil {
 		return nil, err
 	}
-	var all []*ServicePrincipal
-	err = kv.Scan(ctx, primaryKey(tenantID, ""), func(key string, value []byte) error {
-		p, derr := decode(value, tenantID, key, op)
-		if derr != nil {
-			return derr
-		}
-		all = append(all, p)
-		return nil
-	})
+	all, err := scan(ctx, kv, tenantID, op)
 	if err != nil {
-		return nil, &StoreError{Op: op, Detail: "scan", Err: err}
+		return nil, err
 	}
 	sort.Slice(all, func(i, j int) bool { return all[i].ID < all[j].ID })
 	size := req.PageSize
@@ -272,6 +264,23 @@ func (s *kvStore) List(ctx context.Context, req *ListRequest) (*ListResponse, er
 	}, nil
 }
 
+// scan reads the tenant's records.
+func scan(ctx context.Context, kv kvstore.KVStore, tenantID, op string) ([]*ServicePrincipal, error) {
+	var all []*ServicePrincipal
+	err := kv.Scan(ctx, primaryKey(tenantID, ""), func(key string, value []byte) error {
+		p, err := decode(value, tenantID, key, op)
+		if err != nil {
+			return err
+		}
+		all = append(all, p)
+		return nil
+	})
+	if err != nil {
+		return nil, &StoreError{Op: op, Detail: "scan", Err: err}
+	}
+	return all, nil
+}
+
 func (s *kvStore) Disable(ctx context.Context, id string) (*ServicePrincipal, error) {
 	const op = "disable"
 	tenantID, kv, err := s.open(ctx, "", op)
@@ -288,7 +297,7 @@ func (s *kvStore) Disable(ctx context.Context, id string) (*ServicePrincipal, er
 		}
 		p.State = StateDisabled
 		p.UpdatedAt = time.Now().UTC()
-		next, err := json.Marshal(p)
+		next, err := encode(p)
 		if err != nil {
 			return nil, &StoreError{Op: op, Detail: "marshal", Err: err}
 		}
@@ -304,16 +313,30 @@ func (s *kvStore) Disable(ctx context.Context, id string) (*ServicePrincipal, er
 }
 
 func (s *kvStore) Delete(ctx context.Context, id string) (*ServicePrincipal, error) {
-	return s.remove(ctx, id, false)
+	return s.remove(ctx, id, nil)
 }
 
 func (s *kvStore) deleteUnbound(ctx context.Context, id string) (*ServicePrincipal, error) {
-	return s.remove(ctx, id, true)
+	return s.remove(ctx, id, func(p *ServicePrincipal) error {
+		if len(p.Credentials) > 0 || len(p.pending) > 0 {
+			return ErrNoAuditSink
+		}
+		return nil
+	})
 }
 
-// remove deletes the record of id. With unbound it refuses a record that holds
-// a credential with ErrNoAuditSink.
-func (s *kvStore) remove(ctx context.Context, id string, unbound bool) (*ServicePrincipal, error) {
+func (s *kvStore) deleteSettled(ctx context.Context, id string) (*ServicePrincipal, error) {
+	return s.remove(ctx, id, func(p *ServicePrincipal) error {
+		if len(p.pending) > 0 {
+			return &ConflictError{ID: id}
+		}
+		return nil
+	})
+}
+
+// remove deletes the record of id. A keep that is not nil decides on the
+// record the delete removes: its error is answered and the record stays.
+func (s *kvStore) remove(ctx context.Context, id string, keep func(*ServicePrincipal) error) (*ServicePrincipal, error) {
 	const op = "delete"
 	tenantID, kv, err := s.open(ctx, "", op)
 	if err != nil {
@@ -324,8 +347,10 @@ func (s *kvStore) remove(ctx context.Context, id string, unbound bool) (*Service
 		if err != nil {
 			return nil, err
 		}
-		if unbound && len(p.Credentials) > 0 {
-			return nil, ErrNoAuditSink
+		if keep != nil {
+			if err := keep(p); err != nil {
+				return nil, err
+			}
 		}
 		if err := s.revoke(ctx, kv, p, p.Credentials, op); err != nil {
 			return nil, err
@@ -342,7 +367,7 @@ func (s *kvStore) remove(ctx context.Context, id string, unbound bool) (*Service
 		if deleted {
 			return p, nil
 		}
-		if unbound {
+		if keep != nil {
 			// The record changed and may stay: it takes its name back.
 			if _, err := kv.PutIfAbsent(ctx, nameKey(tenantID, p.Name), []byte(p.ID)); err != nil {
 				return nil, &StoreError{Op: op, Detail: "restore name", Err: err}
@@ -374,14 +399,16 @@ func read(ctx context.Context, kv kvstore.KVStore, tenantID, id, op string) (*Se
 
 // decode refuses a value that is not the record its key names.
 func decode(data []byte, tenantID, key, op string) (*ServicePrincipal, error) {
-	var p ServicePrincipal
-	if err := json.Unmarshal(data, &p); err != nil {
+	p := new(ServicePrincipal)
+	r := storedRecord{ServicePrincipal: p}
+	if err := json.Unmarshal(data, &r); err != nil {
 		return nil, &StoreError{Op: op, Detail: "unmarshal", Err: err}
 	}
+	p.pending = r.Pending
 	if p.TenantID != tenantID || p.Kind != KindService || primaryKey(p.TenantID, p.ID) != key {
 		return nil, &StoreError{Op: op, Detail: "record does not match its key"}
 	}
-	return &p, nil
+	return p, nil
 }
 
 // validateName accepts a name a workload certificate can carry: one SPIFFE ID

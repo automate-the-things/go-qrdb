@@ -18,7 +18,6 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"slices"
 	"strconv"
@@ -75,6 +74,10 @@ func WithCredentialGate(active func() error) Option {
 }
 
 func (s *kvStore) BindCertificate(ctx context.Context, req *BindCertificateRequest) (*ServicePrincipal, error) {
+	return s.bindCertificate(ctx, req, nil)
+}
+
+func (s *kvStore) bindCertificate(ctx context.Context, req *BindCertificateRequest, o *pendingOutcome) (*ServicePrincipal, error) {
 	const op = "bind certificate"
 	if req == nil {
 		return nil, &ValidationError{Field: "request", Reason: "must not be nil"}
@@ -129,7 +132,7 @@ func (s *kvStore) BindCertificate(ctx context.Context, req *BindCertificateReque
 		Kind:   CredentialCertificate,
 		Name:   req.Name,
 		Issuer: issuer,
-	})
+	}, o)
 	if err != nil {
 		s.releaseUnbound(ctx, kv, p, key, credentialID)
 		return nil, err
@@ -138,6 +141,10 @@ func (s *kvStore) BindCertificate(ctx context.Context, req *BindCertificateReque
 }
 
 func (s *kvStore) CreateClientCredential(ctx context.Context, id string) (*ClientCredential, error) {
+	return s.createClientCredential(ctx, id, uuid.NewString(), nil)
+}
+
+func (s *kvStore) createClientCredential(ctx context.Context, id, credentialID string, o *pendingOutcome) (*ClientCredential, error) {
 	const op = "create client credential"
 	tenantID, kv, err := s.open(ctx, "", op)
 	if err != nil {
@@ -162,7 +169,7 @@ func (s *kvStore) CreateClientCredential(ctx context.Context, id string) (*Clien
 	defer secure.Wipe(secret)
 	base64.RawURLEncoding.Encode(secret, raw)
 
-	c := Credential{ID: uuid.NewString(), Kind: CredentialClient}
+	c := Credential{ID: credentialID, Kind: CredentialClient}
 	c.SecretRef = secretName(id, c.ID)
 	// The secret goes first: a record never names a secret that was not
 	// stored. What a failure after it leaves is removed.
@@ -170,7 +177,7 @@ func (s *kvStore) CreateClientCredential(ctx context.Context, id string) (*Clien
 		s.dropSecret(ctx, c)
 		return nil, &StoreError{Op: op, Detail: "store secret", Err: err}
 	}
-	p, err := s.addCredential(ctx, kv, tenantID, id, op, c)
+	p, err := s.addCredential(ctx, kv, tenantID, id, op, c, o)
 	if err != nil {
 		// The write may have been applied before its answer was lost. The
 		// secret goes either way: the caller never got it.
@@ -186,6 +193,10 @@ func (s *kvStore) CreateClientCredential(ctx context.Context, id string) (*Clien
 }
 
 func (s *kvStore) Unbind(ctx context.Context, id, credentialID string) (*ServicePrincipal, error) {
+	return s.unbind(ctx, id, credentialID, nil)
+}
+
+func (s *kvStore) unbind(ctx context.Context, id, credentialID string, o *pendingOutcome) (*ServicePrincipal, error) {
 	const op = "unbind credential"
 	tenantID, kv, err := s.open(ctx, "", op)
 	if err != nil {
@@ -205,12 +216,13 @@ func (s *kvStore) Unbind(ctx context.Context, id, credentialID string) (*Service
 			return err
 		}
 		p.Credentials = slices.Delete(p.Credentials, i, i+1)
+		p.owe(o, credentialID)
 		return nil
 	})
 }
 
-// addCredential writes c to the record of id.
-func (s *kvStore) addCredential(ctx context.Context, kv kvstore.AtomicKVStore, tenantID, id, op string, c Credential) (*ServicePrincipal, error) {
+// addCredential writes c, and the change's outcome o, to the record of id.
+func (s *kvStore) addCredential(ctx context.Context, kv kvstore.AtomicKVStore, tenantID, id, op string, c Credential, o *pendingOutcome) (*ServicePrincipal, error) {
 	return change(ctx, kv, tenantID, id, op, func(p *ServicePrincipal) error {
 		if len(p.Credentials) >= maxCredentials {
 			return &ValidationError{Field: "credentials", Reason: "at most " + strconv.Itoa(maxCredentials) + " on one service principal"}
@@ -231,13 +243,25 @@ func (s *kvStore) addCredential(ctx context.Context, kv kvstore.AtomicKVStore, t
 		}
 		c.CreatedAt = time.Now().UTC()
 		p.Credentials = append(p.Credentials, c)
+		p.owe(o, c.ID)
 		return nil
 	})
 }
 
-// change applies edit to the record of id and swaps it in, reading it again
-// when another write came first.
+// change applies edit to the record of id as an update of it.
 func change(ctx context.Context, kv kvstore.AtomicKVStore, tenantID, id, op string, edit func(*ServicePrincipal) error) (*ServicePrincipal, error) {
+	return rewrite(ctx, kv, tenantID, id, op, func(p *ServicePrincipal) error {
+		if err := edit(p); err != nil {
+			return err
+		}
+		p.UpdatedAt = time.Now().UTC()
+		return nil
+	})
+}
+
+// rewrite applies edit to the record of id and swaps it in, reading it again
+// when another write came first.
+func rewrite(ctx context.Context, kv kvstore.AtomicKVStore, tenantID, id, op string, edit func(*ServicePrincipal) error) (*ServicePrincipal, error) {
 	for range writeAttempts {
 		p, base, err := read(ctx, kv, tenantID, id, op)
 		if err != nil {
@@ -246,8 +270,7 @@ func change(ctx context.Context, kv kvstore.AtomicKVStore, tenantID, id, op stri
 		if err := edit(p); err != nil {
 			return nil, err
 		}
-		p.UpdatedAt = time.Now().UTC()
-		next, err := json.Marshal(p)
+		next, err := encode(p)
 		if err != nil {
 			return nil, &StoreError{Op: op, Detail: "marshal", Err: err}
 		}

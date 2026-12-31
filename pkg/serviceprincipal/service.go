@@ -17,7 +17,10 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"sync"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
@@ -45,12 +48,17 @@ const (
 
 // audited records each verb, with the caller's identity. A change is recorded
 // before it is made and once more with its outcome; a read is recorded when it
-// is done. Resolution of a policy's subject reads the store under it and is
+// is done. The outcome of a change of a principal's credentials is stored with
+// the change until the log took it: see pendingOutcome. Resolution of a policy's subject reads the store under it and is
 // not a verb.
 type audited struct {
 	Store
 	logger audit.AuditLogger
 	policy audit.FailurePolicy
+	// outcomes is Store where it keeps outcomes, else nil.
+	outcomes outcomeStore
+	// tenants holds each tenant whose stored outcomes were delivered.
+	tenants sync.Map
 }
 
 // unboundDeleter deletes a record that holds no credential and refuses any
@@ -61,41 +69,44 @@ type unboundDeleter interface {
 
 // WithAudit returns store with its verbs recorded on logger. Under
 // audit.FailClosed a change whose record cannot be written is refused with
-// *audit.GateError and is not made. A nil logger refuses every change of a
-// principal's credentials with ErrNoAuditSink.
+// *audit.GateError and is not made, and so is one of a principal whose record
+// still holds an outcome the log does not take. A nil logger, or a store of
+// another package, refuses every change of a principal's credentials with
+// ErrNoAuditSink.
 func WithAudit(store Store, logger audit.AuditLogger, policy audit.FailurePolicy) Store {
 	if store == nil {
 		return nil
 	}
-	return &audited{Store: store, logger: logger, policy: policy}
+	outcomes, _ := store.(outcomeStore)
+	return &audited{Store: store, logger: logger, policy: policy, outcomes: outcomes}
 }
 
 func (a *audited) Create(ctx context.Context, req *CreateRequest) (*ServicePrincipal, error) {
 	if req == nil || validateName(req.Name) != nil {
 		return a.Store.Create(ctx, req)
 	}
+	a.opened(ctx)
 	settle, err := a.begin(ctx, AuditActionCreate, "service_principal", map[string]any{"name": req.Name})
 	if err != nil {
 		return nil, err
 	}
 	p, err := a.Store.Create(ctx, req)
-	settle(p, nil, err)
+	settle(p, err)
 	return p, err
 }
 
 func (a *audited) Get(ctx context.Context, id string) (*ServicePrincipal, error) {
+	a.opened(ctx)
 	return a.one(ctx, AuditActionRead)(a.Store.Get(ctx, id))
 }
 
 func (a *audited) GetByName(ctx context.Context, name string) (*ServicePrincipal, error) {
+	a.opened(ctx)
 	return a.one(ctx, AuditActionRead)(a.Store.GetByName(ctx, name))
 }
 
 func (a *audited) Disable(ctx context.Context, id string) (*ServicePrincipal, error) {
-	return a.change(ctx, AuditActionDisable, id, nil, func() (*ServicePrincipal, map[string]any, error) {
-		p, err := a.Store.Disable(ctx, id)
-		return p, nil, err
-	})
+	return a.change(ctx, AuditActionDisable, id, a.Store.Disable)
 }
 
 func (a *audited) Delete(ctx context.Context, id string) (*ServicePrincipal, error) {
@@ -108,10 +119,10 @@ func (a *audited) Delete(ctx context.Context, id string) (*ServicePrincipal, err
 		}
 		return s.deleteUnbound(ctx, id)
 	}
-	return a.change(ctx, AuditActionDelete, id, nil, func() (*ServicePrincipal, map[string]any, error) {
-		p, err := a.Store.Delete(ctx, id)
-		return p, nil, err
-	})
+	if a.outcomes == nil || a.policy == audit.FailOpen {
+		return a.change(ctx, AuditActionDelete, id, a.Store.Delete)
+	}
+	return a.change(ctx, AuditActionDelete, id, a.outcomes.deleteSettled)
 }
 
 func (a *audited) BindCertificate(ctx context.Context, req *BindCertificateRequest) (*ServicePrincipal, error) {
@@ -126,62 +137,54 @@ func (a *audited) BindCertificate(ctx context.Context, req *BindCertificateReque
 		return nil, err
 	}
 	attrs := map[string]any{"certificate_name": req.Name, "certificate_issuer": issuer}
-	return a.change(ctx, AuditActionBindCertificate, req.ID, attrs, func() (*ServicePrincipal, map[string]any, error) {
-		p, err := a.Store.BindCertificate(ctx, req)
-		if err != nil {
-			return nil, nil, err
-		}
-		return p, map[string]any{"credential_id": p.certificate(issuer, req.Name).ID}, nil
+	return a.changeCredentials(ctx, AuditActionBindCertificate, req.ID, attrs, func(o *pendingOutcome) (*ServicePrincipal, error) {
+		return a.outcomes.bindCertificate(ctx, req, o)
 	})
 }
 
 func (a *audited) CreateClientCredential(ctx context.Context, id string) (*ClientCredential, error) {
-	if a.logger == nil {
-		return nil, ErrNoAuditSink
-	}
 	var made *ClientCredential
-	_, err := a.change(ctx, AuditActionCreateClientCredential, id, nil, func() (*ServicePrincipal, map[string]any, error) {
+	credentialID := uuid.NewString()
+	_, err := a.changeCredentials(ctx, AuditActionCreateClientCredential, id, map[string]any{"credential_id": credentialID}, func(o *pendingOutcome) (*ServicePrincipal, error) {
 		var err error
-		if made, err = a.Store.CreateClientCredential(ctx, id); err != nil {
-			return nil, nil, err
+		if made, err = a.outcomes.createClientCredential(ctx, id, credentialID, o); err != nil {
+			return nil, err
 		}
-		return made.ServicePrincipal, map[string]any{"credential_id": made.CredentialID}, nil
+		return made.ServicePrincipal, nil
 	})
 	return made, err
 }
 
 func (a *audited) Unbind(ctx context.Context, id, credentialID string) (*ServicePrincipal, error) {
-	if a.logger == nil {
-		return nil, ErrNoAuditSink
-	}
-	return a.change(ctx, AuditActionUnbindCredential, id, map[string]any{"credential_id": credentialID}, func() (*ServicePrincipal, map[string]any, error) {
-		p, err := a.Store.Unbind(ctx, id, credentialID)
-		return p, nil, err
+	return a.changeCredentials(ctx, AuditActionUnbindCredential, id, map[string]any{"credential_id": credentialID}, func(o *pendingOutcome) (*ServicePrincipal, error) {
+		return a.outcomes.unbind(ctx, id, credentialID, o)
 	})
 }
 
-// change records and makes one change of the principal id. do returns the
-// attributes only the made change has.
-func (a *audited) change(ctx context.Context, action, id string, attrs map[string]any, do func() (*ServicePrincipal, map[string]any, error)) (*ServicePrincipal, error) {
-	settle, err := a.begin(ctx, action, "service_principal:"+id, attrs)
+// change records and makes one change of the principal id.
+func (a *audited) change(ctx context.Context, action, id string, do func(context.Context, string) (*ServicePrincipal, error)) (*ServicePrincipal, error) {
+	if err := a.settleOwed(ctx, id); err != nil {
+		return nil, err
+	}
+	settle, err := a.begin(ctx, action, "service_principal:"+id, nil)
 	if err != nil {
 		return nil, err
 	}
-	p, made, err := do()
-	settle(p, made, err)
+	p, err := do(ctx, id)
+	settle(p, err)
 	return p, err
 }
 
 // begin records that a change is about to be made, under the failure policy,
 // and returns the function that records its outcome. The change is decided by
 // then, so an outcome that cannot be written is logged and counted.
-func (a *audited) begin(ctx context.Context, action, resource string, attrs map[string]any) (func(*ServicePrincipal, map[string]any, error), error) {
+func (a *audited) begin(ctx context.Context, action, resource string, attrs map[string]any) (func(*ServicePrincipal, error), error) {
 	ev := event(ctx, action, tenantid.Normalize(tenant.FromContext(ctx)), resource, maps.Clone(attrs))
 	ev.Outcome = audit.OutcomePermitted
 	if err := audit.EmitGated(ctx, a.logger, auditComponent, a.policy, ev); err != nil {
 		return nil, err
 	}
-	return func(p *ServicePrincipal, made map[string]any, err error) {
+	return func(p *ServicePrincipal, err error) {
 		var unknown *StoreError
 		switch {
 		case errors.As(err, &unknown):
@@ -193,7 +196,6 @@ func (a *audited) begin(ctx context.Context, action, resource string, attrs map[
 			ev.Outcome, ev.Resource = audit.OutcomeSuccess, "service_principal:"+p.ID
 			done := map[string]any{"name": p.Name, "state": string(p.State)}
 			maps.Copy(done, attrs)
-			maps.Copy(done, made)
 			ev.Attributes = done
 		}
 		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), settleTimeout)
@@ -203,6 +205,7 @@ func (a *audited) begin(ctx context.Context, action, resource string, attrs map[
 }
 
 func (a *audited) List(ctx context.Context, req *ListRequest) (*ListResponse, error) {
+	a.opened(ctx)
 	resp, err := a.Store.List(ctx, req)
 	if err == nil {
 		a.emit(ctx, AuditActionList, tenantid.Normalize(tenant.FromContext(ctx)), "service_principal", map[string]any{"count": len(resp.ServicePrincipals)})
@@ -228,11 +231,15 @@ func (a *audited) emit(ctx context.Context, action, tenantID, resource string, a
 
 // event is the record of action by the caller, without its outcome.
 func event(ctx context.Context, action, tenantID, resource string, attrs map[string]any) audit.AuditEvent {
-	var actor string
+	return audit.AuditEvent{Actor: actor(ctx), TenantID: tenantID, Resource: resource, Action: action, Attributes: attrs}
+}
+
+// actor is the caller the audit log names.
+func actor(ctx context.Context) string {
 	if id := auth.IdentityFromContext(ctx); id != nil {
-		actor = id.Subject
+		return id.Subject
 	}
-	return audit.AuditEvent{Actor: actor, TenantID: tenantID, Resource: resource, Action: action, Attributes: attrs}
+	return ""
 }
 
 // subjectResolver answers the policy evaluator from the record.
