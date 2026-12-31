@@ -24,7 +24,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
-// mockJoinAdminService layers the member-side CSR join-review surface
+// mockJoinAdminService layers the member-side CSR join-request surface
 // (JoinRequestReviewer, ObserverMemberAdder, JoinIdentityRetirer) onto
 // mockAdminService, which implements none of them -- exactly as a real
 // AdminService built without member-side CSR join support does, which is

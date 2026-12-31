@@ -409,7 +409,7 @@ func TestEmbeddedBatch_Execute_Success(t *testing.T) {
 		{Key: []byte("k"), Value: []byte("v")},
 	})
 	if err == nil {
-		// fullBatchService.Execute returns "not implemented" - which is OK for branch coverage
+		// fullBatchService.Execute returns "not implemented"
 		t.Fatal("expected error from stub mock")
 	}
 }
@@ -419,13 +419,13 @@ func TestEmbeddedBatch_ExecuteWithMode(t *testing.T) {
 	tr := newExtTransport(t, WithBatchService(svc))
 	_, err := tr.ExecuteBatch(context.Background(), nil, transport.WithWriteMode(transport.WriteModeSync))
 	if err == nil {
-		// fullBatchService.ExecuteWithMode returns "not implemented" - which is OK for branch coverage
+		// fullBatchService.ExecuteWithMode returns "not implemented"
 		t.Fatal("expected error from stub mock")
 	}
 }
 
-// fullBatchExecSvc satisfies BatchServicer with working Execute methods so we
-// can hit the success branches and the type conversion helpers.
+// fullBatchExecSvc satisfies BatchServicer with working Execute methods so
+// the success results and the type conversions can be checked.
 type fullBatchExecSvc struct{}
 
 func (s *fullBatchExecSvc) Execute(_ context.Context, ops []service.Op) (*service.BatchResponse, error) {
@@ -466,15 +466,13 @@ func (s *fullBatchExecSvc) ImportAbort(_ context.Context, _ string) error {
 	return nil
 }
 
-// stubReader is a stand-in to keep imports minimal; will be substituted below.
-
 // ===========================================================================
-// Type conversion helpers — coverage via Batch Execute success
+// Type conversion helpers, through a successful batch and transaction
 // ===========================================================================
 
 func TestEmbeddedBatch_ExecuteAllOpTypes(t *testing.T) {
 	tr := newExtTransport(t, WithBatchService(&fullBatchExecSvc{}))
-	// Use all op type variants to cover toServiceOps and toTransportOpResponses
+	// Every op type goes through toServiceOps and toTransportOpResponses
 	ops := []transport.Op{
 		{Type: transport.OpPut, Key: []byte("k1"), Value: []byte("v1"), LeaseID: 1},
 		{Type: transport.OpGet, Key: []byte("k2")},
@@ -523,7 +521,7 @@ func TestEmbeddedTx_ExecuteAllOpTypesAndCompares(t *testing.T) {
 }
 
 // ===========================================================================
-// Range with RangeOptions field coverage
+// Range with every RangeOptions field
 // ===========================================================================
 
 func TestEmbeddedMVCC_Range_WithRangeOptions(t *testing.T) {
@@ -631,8 +629,7 @@ func TestEmbeddedMVCC_AllMethods_ServiceError(t *testing.T) {
 // Revision: 1 the whole time, which is what makes this a one-line assertion
 // nobody had written rather than a missing fixture.
 //
-// Found by review of go-qrdb#44, whose GuardedSwapResult.Revision is the first
-// caller to depend on it.
+// GuardedSwapResult.Revision (go-qrdb#44) depends on it.
 func TestEmbeddedTx_PropagatesTheRevision(t *testing.T) {
 	const wantRevision int64 = 4242
 
@@ -683,7 +680,7 @@ func TestEmbeddedTx_PropagatesTheRevision(t *testing.T) {
 // A canned answer is right HERE and wrong elsewhere. These doubles stand in for
 // the SERVICE beneath the embedded transport, and what the transport is tested
 // for is forwarding: that a call reaches the service and its answer comes back.
-// The swap SEMANTICS are covered where they live, against the real evaluator,
+// The swap SEMANTICS are tested where they live, against the real evaluator,
 // in pkg/service and pkg/server — which is why the kvstore-level double there
 // was implemented for real instead of stubbed.
 func (*mockMVCCService) CompareAndSwap(_ context.Context, _ string, _, _ []byte) (bool, error) {

@@ -76,7 +76,7 @@ func TestGRPCCapabilities_RAG(t *testing.T) {
 }
 
 // ===========================================================================
-// applyReadMetadata / applyWriteMetadata coverage
+// applyReadMetadata / applyWriteMetadata
 // ===========================================================================
 
 func TestGRPCMetadata_AllOptions(t *testing.T) {
