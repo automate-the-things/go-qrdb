@@ -216,38 +216,34 @@ func TestInitSealSubsystem_SealStorageMkdirError(t *testing.T) {
 // taken, so the listen fails for every uid. An embedding provider is
 // configured too, so svcNode.Embedding is not nil.
 func TestRunStart_AuthDisabled_ServerStartFails(t *testing.T) {
-	dir := t.TempDir()
-
-	raftPort, err := netport.FreePortOn(raftListenHost, netport.NetworkUDP)
-	require.NoError(t, err)
-
-	raftAddr := fmt.Sprintf("127.0.0.1:%d", raftPort)
-
-	f := &startFlags{
-		dataDir:         dir,
-		smType:          "pebble",
-		discoveryMethod: "static",
-		peers:           []string{fmt.Sprintf("1=%s", raftAddr)},
-		listen:          fmt.Sprintf("0.0.0.0:%d", raftPort),
-		raftAddress:     raftAddr,
-		shardID:         1,
-		replicaID:       1,
-		deploymentID:    1,
-		adminPort:       occupiedTCPPort(t),
-		grpcPort:        9999, // safe high port (no bind in this test)
-		authEnabled:     false,
-		enableREST:      true, // binds adminPort, which is occupied
-		// Embed a dummy provider so svcNode.Embedding != nil.
-		embeddingConfig: qrdbconfig.EmbeddingConfig{
-			Providers: []qrdbconfig.EmbeddingProviderConfig{
-				{Name: "test", BaseURL: "http://localhost:11434", Model: "nomic-embed-text"},
+	adminPort := occupiedTCPPort(t)
+	requireAdminBindFails(t, adminPort, func(p daemonPorts) *startFlags {
+		raftAddr := fmt.Sprintf("127.0.0.1:%d", p.raft)
+		f := &startFlags{
+			dataDir:         t.TempDir(),
+			smType:          "pebble",
+			discoveryMethod: "static",
+			peers:           []string{fmt.Sprintf("1=%s", raftAddr)},
+			listen:          fmt.Sprintf("0.0.0.0:%d", p.raft),
+			raftAddress:     raftAddr,
+			shardID:         1,
+			replicaID:       1,
+			deploymentID:    1,
+			adminPort:       adminPort,
+			grpcPort:        9999, // safe high port (no bind in this test)
+			authEnabled:     false,
+			enableREST:      true, // binds adminPort, which is occupied
+			host:            testBindHost,
+			// Embed a dummy provider so svcNode.Embedding != nil.
+			embeddingConfig: qrdbconfig.EmbeddingConfig{
+				Providers: []qrdbconfig.EmbeddingProviderConfig{
+					{Name: "test", BaseURL: "http://localhost:11434", Model: "nomic-embed-text"},
+				},
 			},
-		},
-	}
-
-	err = runStart(f)
-	require.Error(t, err,
-		"runStart must fail when the admin server cannot bind")
+		}
+		reserveNoisePort(t, f)
+		return f
+	})
 }
 
 // TestRunStart_VectorStorageFails verifies that when the vector storage
@@ -341,34 +337,28 @@ func TestRunStart_SealEnabled_AwaitUnsealFails(t *testing.T) {
 // shard start. The test uses an already-occupied admin port to make
 // srv.Start() fail after the SM callback runs.
 func TestRunStart_PebbleSMType_ServerStartFails(t *testing.T) {
-	dir := t.TempDir()
-
-	raftPort, err := netport.FreePortOn(raftListenHost, netport.NetworkUDP)
-	require.NoError(t, err)
-
-	raftAddr := fmt.Sprintf("127.0.0.1:%d", raftPort)
-
-	f := &startFlags{
-		dataDir:         dir,
-		smType:          "pebble", // runs the SM option callback
-		discoveryMethod: "static",
-		peers:           []string{fmt.Sprintf("1=%s", raftAddr)},
-		listen:          fmt.Sprintf("0.0.0.0:%d", raftPort),
-		raftAddress:     raftAddr,
-		shardID:         1,
-		replicaID:       1,
-		deploymentID:    1,
-		adminPort:       occupiedTCPPort(t),
-		grpcPort:        9999,
-		authEnabled:     false,
-		enableREST:      true,
-		host:            testBindHost,
-	}
-	reserveNoisePort(t, f)
-
-	err = runStart(f)
-	require.Error(t, err,
-		"runStart must fail when the server cannot bind")
+	adminPort := occupiedTCPPort(t)
+	requireAdminBindFails(t, adminPort, func(p daemonPorts) *startFlags {
+		raftAddr := fmt.Sprintf("127.0.0.1:%d", p.raft)
+		f := &startFlags{
+			dataDir:         t.TempDir(),
+			smType:          "pebble", // runs the SM option callback
+			discoveryMethod: "static",
+			peers:           []string{fmt.Sprintf("1=%s", raftAddr)},
+			listen:          fmt.Sprintf("0.0.0.0:%d", p.raft),
+			raftAddress:     raftAddr,
+			shardID:         1,
+			replicaID:       1,
+			deploymentID:    1,
+			adminPort:       adminPort,
+			grpcPort:        9999,
+			authEnabled:     false,
+			enableREST:      true,
+			host:            testBindHost,
+		}
+		reserveNoisePort(t, f)
+		return f
+	})
 }
 
 // TestRunStart_AuditFileLoggerFails verifies that when audit-events.ndjson
@@ -546,14 +536,11 @@ func TestAwaitUnseal_ServerStartFails(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	_, err = awaitUnseal(ctx, f, bundle, sub, nil, nil, nil)
-	// With occupied ports, srv.Start() should fail with a bind error
-	// for non-root users, which wraps in SealedListenerStartupError.
-	if err != nil {
-		// The error may be SealedListenerStartupError or context timeout —
-		// both are acceptable; the test is about the srv.Start() failure path.
-		t.Logf("awaitUnseal returned (expected): %v", err)
-	}
+	sealNode, err := awaitUnseal(ctx, f, bundle, sub, nil, nil, nil)
+	require.Nil(t, sealNode)
+	var listenerErr *SealedListenerStartupError
+	require.ErrorAs(t, err, &listenerErr)
+	require.ErrorIs(t, err, syscall.EADDRINUSE, "the window must fail on the occupied port")
 }
 
 func TestSealStorageError_Error(t *testing.T) {
