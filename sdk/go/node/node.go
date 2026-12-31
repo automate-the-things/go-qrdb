@@ -691,7 +691,8 @@ type nodeOptions struct {
 	// on the Raft transport. When non-nil, it is injected into the
 	// quicraft HostConfig.TransportConfig.MTLSConfig so inter-node
 	// connections use the caller-supplied CA and per-node certificate.
-	// Ignored for single-node clusters that use WithoutTransport.
+	// A founder alone in its members runs a transport only with it; see
+	// cluster.HasTransport.
 	raftMTLS *quicraftconfig.MTLSConfig
 
 	// keyDecrypter opens the tenant keys peers deliver to this node. See
@@ -852,9 +853,11 @@ func WithLogger(log *slog.Logger) NodeOption {
 type RaftMTLSConfig = quicraftconfig.MTLSConfig
 
 // WithRaftMTLS injects the node's cluster mTLS identity: the Raft transport
-// and the cluster key plane both present it. It is only consulted for
-// multi-node clustered nodes (len(members) > 1); single-node clusters use
-// WithoutTransport and require no TLS material. CACert is always required.
+// and the cluster key plane both present it. A node with more than one member
+// needs it. A node alone in its members may be given none, and then issues its
+// own; with either it runs a Raft transport from the start when it signs joins
+// (ClusterJoin.Enabled) or its Raft address is one another host can dial, and
+// none otherwise (see NewClusteredNode). CACert is always required.
 // The identity is either the Cert/Key PEM pair, loaded by the caller from
 // the operator-supplied certificate files, or Certificate, whose PrivateKey
 // may be a crypto.Signer whose key is held on a TPM or HSM -- the seam a
@@ -1921,8 +1924,9 @@ func (n *Node) closeModuleConn() error {
 // The returned services are the raw graph, guarded by no seal probe, so on
 // a clustered node Services returns nil until the restart release check
 // admits the node (SPEC rolling upgrades clause (3)), and keeps returning
-// nil once the node is quarantined (Refusal is non-nil). KVService and
-// AdminService follow the same rule.
+// nil once the node is quarantined (Refusal is non-nil). A founder alone in
+// its members waits for that check before NewClusteredNode or Unseal returns.
+// KVService and AdminService follow the same rule.
 func (n *Node) Services() *lifecycle.Node { return n.admittedServices() }
 
 // admittedServices is the node's service graph when the node may serve
@@ -3208,8 +3212,9 @@ func (n *Node) completeClusteredBoot(ctx context.Context, pending *pendingCluste
 		}
 		return err
 	}
-	n.startFeatureGate(host, svcNode.KV)
+	admission := n.startFeatureGate(host, svcNode.KV)
 	n.startMemberRecord(host, pending.cfg)
+	awaitFounderAdmission(ctx, pending.members, pending.cfg.Raft.Join, admission)
 	return nil
 }
 
@@ -3997,9 +4002,14 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 // full lifecycle.BuildServices + server.New pipeline.
 //
 // members maps replica ID → Raft address (e.g. {1: "127.0.0.1:63001"}).
-// A single-entry map starts a single-node cluster using
-// quicraft.WithoutTransport. Multi-node clusters require valid cfg.Raft
-// address and port fields.
+// Multi-node clusters require valid cfg.Raft address and port fields.
+//
+// A single-entry map founds a cluster of one node. It runs a Raft transport
+// from its first start when it holds a cluster identity and can admit a second
+// member: cfg.ClusterJoin.Enabled is set, or cfg.Raft.RaftAddress is an
+// address another host can dial. A second node is then added without a restart
+// of the founder. A single node with a loopback Raft address that signs no
+// joins runs quicraft.WithoutTransport and binds no Raft port.
 //
 // Seal lifecycle follows the same rules as NewStandaloneNode: the subsystem
 // is built first; auto-unseal is attempted; if still sealed a node in sealed
@@ -4288,8 +4298,9 @@ func NewClusteredNode(ctx context.Context, cfg *qrdbconfig.Config, members map[u
 		n.closeDatabaseManager()
 		return nil, err
 	}
-	n.startFeatureGate(host, svcNode.KV)
+	admission := n.startFeatureGate(host, svcNode.KV)
 	n.startMemberRecord(host, cfg)
+	awaitFounderAdmission(ctx, members, cfg.Raft.Join, admission)
 
 	return n, nil
 }
@@ -6187,10 +6198,9 @@ func createNodeEngine(backendType database.BackendType, stg storage.Storage, hub
 
 // buildClusteredHost creates the quicraft.Host, starts the KV shard and waits
 // until that shard can serve a linearizable read.
-// A single-entry members map uses WithoutTransport (no network required).
 // members is passed directly to host.StartShard as the initial member set.
-// mtls provides the PEM-encoded mTLS certificate material for multi-node
-// clusters; it is ignored for single-node (WithoutTransport) clusters.
+// mtls provides the PEM-encoded certificate material of the Raft transport;
+// buildClusteredRaftConfigs decides whether the host has one.
 //
 // systemBarrier is the unsealed system barrier, or nil when seal is disabled.
 // The Raft WAL is configured from it by database.NewRaftWAL, exactly as qrdbd
@@ -6299,18 +6309,20 @@ func buildClusteredHost(
 // configuration and host options from the qrdb config and the initial member
 // set. It opens no store and no socket.
 //
-// A single-entry members map means the host is built WithoutTransport and has
-// no network at all, which is the precondition for both transport-less Raft
+// cluster.HasTransport decides whether the host has a Raft transport: a node
+// that names other members or joins does, and so does a founder alone in
+// members that can admit a second one. A host built WithoutTransport has no
+// network at all, which is the precondition for both transport-less Raft
 // tunings — see cluster.TransportlessRTTMillisecond and
 // cluster.SingleNodeElectionRTT (go-qrdb#250).
 //
-// A multi-entry members map means the host has a Raft transport, and
-// go-quicraft then admits a member by its node identity and by nothing else
-// (go-qrdb#556). The shard configuration's MemberIdentities is resolved from
-// cfg.Raft.MemberIdentities plus this replica's own identity, derived from the
-// certificate in mtls (see cluster.ResolveMemberIdentities), plus the members a
-// node that joined was told of with its certificate, which its data directory
-// keeps (see clusterenroll.AddJoinedMemberIdentities).
+// On a host with a transport go-quicraft admits a member by its node identity
+// and by nothing else (go-qrdb#556). The shard configuration's
+// MemberIdentities is this replica's own identity, derived from the
+// certificate in mtls, plus, on a node that has other members to name,
+// cfg.Raft.MemberIdentities (see cluster.ResolveMemberIdentities) and the
+// members a node that joined was told of with its certificate, which its data
+// directory keeps (see clusterenroll.AddJoinedMemberIdentities).
 func buildClusteredRaftConfigs(
 	cfg *qrdbconfig.Config,
 	members map[uint64]string,
@@ -6326,11 +6338,12 @@ func buildClusteredRaftConfigs(
 
 	raftAddress := cfg.Raft.RaftAddress
 	listenAddress := cfg.Raft.ListenAddress
-	// For single-node (WithoutTransport) clusters, quicraft still requires
-	// a non-empty RaftAddress and ListenAddress for host config validation,
-	// but they are never used for network I/O. Apply safe defaults so that
-	// in-process single-node clusters (dev/test) need not configure them.
-	if len(members) == 1 {
+	// quicraft requires a non-empty RaftAddress and ListenAddress for host
+	// config validation, also of a host WithoutTransport that never uses them
+	// for network I/O. Apply loopback defaults so that in-process single-node
+	// clusters (dev/test) need not configure them.
+	alone := len(members) == 1
+	if alone {
 		if raftAddress == "" {
 			raftAddress = defaultSingleNodeRaftAddress
 		}
@@ -6361,8 +6374,16 @@ func buildClusteredRaftConfigs(
 	// adds them from database.NewRaftWAL, the path qrdbd shares, because they
 	// depend on the system barrier.
 	var hostOpts []quicraft.HostOption
-	transportless := len(members) == 1
-	if transportless {
+	selfCert := identityCertPEM(mtls)
+	transport := cluster.HasTransport(cluster.TransportInputs{
+		Alone:         alone,
+		Joins:         cfg.Raft.Join,
+		Certificate:   len(selfCert) != 0,
+		SignsJoins:    cfg.ClusterJoin.Enabled,
+		RaftAddress:   raftAddress,
+		ListenAddress: listenAddress,
+	})
+	if !transport {
 		hostOpts = append(hostOpts, quicraft.WithoutTransport())
 
 		// A host with no network inherits go-quicraft's WAN RTT estimate
@@ -6370,8 +6391,8 @@ func buildClusteredRaftConfigs(
 		// See cluster.TransportlessRTTMillisecond (go-qrdb#250).
 		cluster.ApplyTransportlessHostTuning(&hostCfg)
 	} else if mtls != nil {
-		// Multi-node: inject mTLS material into the transport config so all
-		// inter-node QUIC connections are mutually authenticated.
+		// Inject mTLS material into the transport config so all inter-node
+		// QUIC connections are mutually authenticated.
 		hostCfg.TransportConfig.MTLSConfig = mtls
 	}
 
@@ -6384,17 +6405,16 @@ func buildClusteredRaftConfigs(
 	if shardCfg.ReplicaID == 0 {
 		shardCfg.ReplicaID = 1
 	}
-	if transportless && !cfg.Raft.Join {
+	if !transport {
 		// No peer can reach a transport-less host, so this shard's voting
 		// membership can never grow and its quorum is permanently itself.
-		// See cluster.SingleNodeElectionRTT. Join is excluded even though it
-		// cannot succeed without a transport: the shorter election timeout is
-		// sound only for a shard that is single-node by intent, and a
-		// misconfiguration must not be the thing that grants it.
+		// See cluster.SingleNodeElectionRTT. A founder with a transport is
+		// alone only until it admits a second member, so it keeps the
+		// go-quicraft default.
 		cluster.ApplyTransportlessShardTuning(&shardCfg)
 	}
 
-	if !transportless {
+	if transport {
 		// The Raft transport is the one socket an embedder cannot pre-bind:
 		// go-quicraft binds it itself, and every peer dials the advertised
 		// address, so a kernel-assigned port would be advertised as ":0".
@@ -6409,26 +6429,27 @@ func buildClusteredRaftConfigs(
 					&ConfigError{Field: a.field, Message: err.Error(), Err: err}
 			}
 		}
+	}
 
-		identities, err := cluster.ResolveMemberIdentities(
-			splitMemberIdentities(cfg.Raft.MemberIdentities), shardCfg.ReplicaID, identityCertPEM(mtls))
+	// The membership a founder commits is the one every replica later added
+	// to the shard authorizes it by, whether or not its own host checks
+	// identities: it seeds its own, or the first member added refuses it as
+	// missing_identity. A founder alone in members has no other to name.
+	namesOthers := !alone || cfg.Raft.Join
+	var peerIdentities []string
+	if namesOthers {
+		peerIdentities = splitMemberIdentities(cfg.Raft.MemberIdentities)
+	}
+	if transport || len(selfCert) != 0 {
+		identities, err := cluster.ResolveMemberIdentities(peerIdentities, shardCfg.ReplicaID, selfCert)
 		if err != nil {
 			return quicraftconfig.HostConfig{}, quicraftconfig.Config{}, nil,
 				&ConfigError{Field: "raft.member_identities", Message: err.Error(), Err: err}
 		}
-		if err := clusterenroll.AddJoinedMemberIdentities(dataDir, identities); err != nil {
-			return quicraftconfig.HostConfig{}, quicraftconfig.Config{}, nil, err
-		}
-		shardCfg.MemberIdentities = identities
-	} else if self := identityCertPEM(mtls); len(self) > 0 {
-		// A transport-less host checks no identity, but the membership it
-		// founds is the one every replica later added to the shard authorizes
-		// it by: seed its own identity, or the first member added refuses it
-		// as missing_identity. It has no other member to name.
-		identities, err := cluster.ResolveMemberIdentities(nil, shardCfg.ReplicaID, self)
-		if err != nil {
-			return quicraftconfig.HostConfig{}, quicraftconfig.Config{}, nil,
-				&ConfigError{Field: "raft.member_identities", Message: err.Error(), Err: err}
+		if namesOthers {
+			if err := clusterenroll.AddJoinedMemberIdentities(dataDir, identities); err != nil {
+				return quicraftconfig.HostConfig{}, quicraftconfig.Config{}, nil, err
+			}
 		}
 		shardCfg.MemberIdentities = identities
 	}

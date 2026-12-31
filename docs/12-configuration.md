@@ -498,7 +498,7 @@ member_identities: "2=spki:3f9a…,3=spki:c01d…"
 
 A founding node must name every member in `peers`; a joining node at least one
 existing member. The node's own entry is derived from its certificate and may be
-omitted. Ignored for a single-node cluster.
+omitted. Ignored for a node that founds a cluster of one.
 
 **Notes:**
 
@@ -745,7 +745,7 @@ detail in [clustering](clustering/architecture.md).
 **Notes:**
 
 - **Default is single-node `static`** with no network auto-join and no shared secret — the production-safe default. Multi-node discovery (multicast/dns/token) is an explicit opt-in.
-- **Static discovery** requires the `raft.peers` field to contain the complete initial member list. A single entry (`1=127.0.0.1:63001`) creates a single-node cluster with transport disabled.
+- **Static discovery** requires the `raft.peers` field to contain the complete initial member list. A single entry creates a single-node cluster. It runs the Raft transport from its first start when it holds a Raft certificate and either signs joins (`cluster_join.enabled`) or has a `raft.raft_address` that another host can dial; on a loopback address without join signing (the default, `1=127.0.0.1:63001`) the transport is off. See [Growing a one-node cluster](clustering/user.md#changing-membership).
 - **Multicast discovery** requires an operator-chosen `multicast_secret` shared across all nodes (the protocol is authenticated-only; there is deliberately **no well-known default** PSK). The secret must be at least 16 bytes: it is the HMAC-SHA256 key, and FIPS 140-3 (SP 800-107 §5.3.4) sets the floor for an HMAC key at 112 bits — a shorter secret is rejected at construction with a `*discovery.Error`, and would otherwise panic under `GODEBUG=fips140=only` (see [seal/fips140-mode.md](seal/fips140-mode.md)). The default minimum cluster size for bootstrap is 3 nodes.
 - **DNS discovery** requires `dns_domain` to be set. It looks up SRV records at `{dns_service}.{dns_proto}.{dns_domain}` (default `_raft._udp.{dns_domain}`).
 - **Token discovery** requires `token_endpoint` and `token`. Each node registers via the endpoint and polls until `token_cluster_size` (or `min_peers`) nodes have registered. The endpoint must use `https://` unless `allow_insecure_token_http` is set. The token is sent as an `Authorization: Bearer` header, never in the URL.

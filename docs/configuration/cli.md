@@ -140,8 +140,8 @@ Both forms describe a single-node cluster.
 | `--replica-id` | `raft.replica_id` / `QRDB_RAFT_REPLICA_ID` | uint64 | `1` | raft mode: greater than 0 | This node's replica ID in the shard; unique per node. With `--discovery` other than `static` and no `--config`, an unset value is generated at random. |
 | `--raft-address` | `raft.raft_address` / `QRDB_RAFT_RAFT_ADDRESS` | `host:port` | `127.0.0.1:63001` | raft mode: must not be empty | Address peers dial for Raft traffic (QUIC over UDP). Its host is the default `server.advertise_host`. |
 | `--listen` | `raft.listen_address` / `QRDB_RAFT_LISTEN_ADDRESS` | `host:port` | flag: `0.0.0.0:63001`; YAML: empty, meaning `raft.raft_address` | none | Bind address of the Raft transport. |
-| `--peers` | `raft.peers` / `QRDB_RAFT_PEERS` | flag: list, repeated or comma-separated; YAML: comma-separated string | flag: empty; YAML: `1=127.0.0.1:63001` | each entry `replicaID=host:port`, else `PeerParseError` at start; standalone mode: at most one entry | Initial voting membership. None or one entry is a single-node cluster. |
-| `--member-identities` | `raft.member_identities` / `QRDB_RAFT_MEMBER_IDENTITIES` | same shapes as `--peers` | empty | each entry `replicaID=spki:<hex>`; required on a multi-node replica | Raft identities of the other replicas ([../clustering/user.md](../clustering/user.md)). Ignored on a single-node cluster. |
+| `--peers` | `raft.peers` / `QRDB_RAFT_PEERS` | flag: list, repeated or comma-separated; YAML: comma-separated string | flag: empty; YAML: `1=127.0.0.1:63001` | each entry `replicaID=host:port`, else `PeerParseError` at start; standalone mode: at most one entry | Initial voting membership. None or one entry is a single-node cluster ([when it runs the Raft transport](../clustering/user.md#changing-membership)). |
+| `--member-identities` | `raft.member_identities` / `QRDB_RAFT_MEMBER_IDENTITIES` | same shapes as `--peers` | empty | each entry `replicaID=spki:<hex>`; required on a multi-node replica | Raft identities of the other replicas ([../clustering/user.md](../clustering/user.md)). Ignored on a node that founds a cluster of one. |
 | `--join` | `raft.join` / `QRDB_RAFT_JOIN` | bool | `false` | refused in standalone mode | Join an existing cluster rather than form a new one. |
 | `--snapshot-entries` | `raft.snapshot_entries` / `QRDB_RAFT_SNAPSHOT_ENTRIES` | uint64 | `0`, which go-quicraft replaces with its default, 100000 | go-quicraft refuses the shard at start unless the effective value exceeds the effective `compaction_overhead` | Applied entries between automatic snapshots. `0` does **not** turn snapshots off; `18446744073709551615` (go-quicraft's `SnapshotsDisabled`) does, except the ones a set `--max-in-mem-log-size` starts. |
 | `--compaction-overhead` | `raft.compaction_overhead` / `QRDB_RAFT_COMPACTION_OVERHEAD` | uint64 | `0`, meaning 5000 | none | Log entries kept after a snapshot so a lagging follower can catch up from the log. |
@@ -161,7 +161,7 @@ that go-quicraft makes when the shard starts apply to both.
 
 No flag or key sets election or heartbeat timing (`ElectionRTT`,
 `HeartbeatRTT`, `RTTMillisecond`) or pre-vote. A networked node runs
-go-quicraft's defaults. A single-node daemon has no Raft transport and uses a
+go-quicraft's defaults. A single-node daemon without a Raft transport uses a
 shorter tuning instead (`cluster.ApplyTransportlessHostTuning`).
 
 ## Environment variables
