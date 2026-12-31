@@ -547,3 +547,29 @@ func TestEmbeddedServerBinding_DEKKeyDirOutsideDataDir(t *testing.T) {
 		})
 	}
 }
+
+// A key directory named through a link and back up is one directory for the
+// start, the rotate and the key-wrap provider: the one the cleaned path names.
+func TestEmbeddedServerBinding_DEKKeyDirParentComponent(t *testing.T) {
+	dataDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dataDir, "elsewhere", "deep"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("elsewhere", "deep"), filepath.Join(dataDir, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	b := startEmbeddedForDEK(t, &EmbeddedConfig{StorageBackend: "memory", DataDir: dataDir, DEKKeyDir: "alias/../keys"})
+	if _, err := os.Stat(filepath.Join(dataDir, "elsewhere", "keys")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("key directory beside the link's target: %v, want not exist", err)
+	}
+	st, err := b.DEKRotate("")
+	if err != nil {
+		t.Fatalf("DEKRotate: %v", err)
+	}
+	if st.CurrentVersion != 1 {
+		t.Fatalf("after rotate: current %d, want 1", st.CurrentVersion)
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, "keys", tenantid.System)); err != nil {
+		t.Fatalf("key file: %v", err)
+	}
+}

@@ -639,12 +639,14 @@ func embeddedDEKKeyDir(cfg *EmbeddedConfig, dataDir string) (string, error) {
 }
 
 // embeddedDEKKeyDirRel is the tenant DEK key directory cfg names, relative
-// to the data directory.
+// to the data directory and cleaned. The key-wrap provider opens the joined
+// path, which is cleaned as well; a raw "alias/../keys" would name another
+// directory here when alias is a link.
 func embeddedDEKKeyDirRel(cfg *EmbeddedConfig) string {
 	if cfg.DEKKeyDir == "" {
 		return defaultEmbeddedDEKKeyDir
 	}
-	return cfg.DEKKeyDir
+	return filepath.Clean(cfg.DEKKeyDir)
 }
 
 const (
