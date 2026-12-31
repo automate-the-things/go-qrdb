@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"slices"
 	"strings"
@@ -183,7 +184,8 @@ func TestTimeSeriesService_RangesTheOldKeysCannotHold(t *testing.T) {
 		{name: "no bounds", call: remove(none, none)},
 		{name: "cutoff before 1970", call: retain(at(-1)), refused: true},
 		{name: "cutoff before every point time", call: retain(time.Date(1500, 1, 1, 0, 0, 0, 0, time.UTC)), refused: true},
-		{name: "cutoff at 1970", call: retain(at(0))},
+		{name: "cutoff at 1970", call: retain(at(0)), refused: true},
+		{name: "cutoff after 1970", call: retain(at(1))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			proposals = 0
@@ -199,6 +201,48 @@ func TestTimeSeriesService_RangesTheOldKeysCannotHold(t *testing.T) {
 				t.Fatalf("active: %v", err)
 			}
 		})
+	}
+}
+
+// TestTimeSeriesService_DeleteOutsideThePointTimes: a command carries a bound
+// as a timestamp, and the one nearest to a range that lies whole before or
+// after every point time can be the time of a point. Such a delete has nothing
+// to remove and is not proposed.
+func TestTimeSeriesService_DeleteOutsideThePointTimes(t *testing.T) {
+	proposals := 0
+	inner := &mockHost{
+		syncProposeFn: func(context.Context, uint64, []byte) (sm.Result, error) {
+			proposals++
+			return sm.Result{Value: 1}, nil
+		},
+	}
+	var none time.Time
+	smallest, largest := time.Unix(0, math.MinInt64), time.Unix(0, math.MaxInt64)
+	early, late := time.Date(1500, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2500, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name       string
+		start, end time.Time
+		proposed   bool
+	}{
+		{name: "before", start: early, end: smallest.Add(-1)},
+		{name: "before, no start", end: early},
+		{name: "after", start: largest.Add(1), end: late},
+		{name: "after, no end", start: late, end: none},
+		{name: "up to the smallest", start: early, end: smallest, proposed: true},
+		{name: "from the largest", start: largest, end: late, proposed: true},
+	} {
+		for _, active := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/active %v", tc.name, active), func(t *testing.T) {
+				proposals = 0
+				svc := NewTimeSeriesService(&boundsGatedHost{mockHost: inner, active: active}, 7)
+				if err := svc.DeleteSeries(context.Background(), &DeleteRequest{Metric: "disk", StartTime: tc.start, EndTime: tc.end}); err != nil {
+					t.Fatalf("DeleteSeries: %v", err)
+				}
+				if got := proposals == 1; got != tc.proposed {
+					t.Fatalf("%d proposals, want proposed = %v", proposals, tc.proposed)
+				}
+			})
+		}
 	}
 }
 

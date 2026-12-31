@@ -630,14 +630,14 @@ func (s *Storage) Aggregate(metric string, start, end time.Time, fn AggFunc, int
 			return nil, err
 		}
 
-		var bucketIdx int64
+		var bucketIdx, bucketStart int64
 		if intervalNanos > 0 {
-			bucketIdx = dp.Timestamp.UnixNano() / intervalNanos
+			bucketIdx, bucketStart = timeBucket(dp.Timestamp.UnixNano(), intervalNanos)
 		}
 		b, exists := buckets[bucketIdx]
 		if !exists {
 			b = &bucket{
-				timestamp: time.Unix(0, bucketIdx*intervalNanos).UTC(),
+				timestamp: time.Unix(0, bucketStart).UTC(),
 			}
 			buckets[bucketIdx] = b
 			bucketKeys = append(bucketKeys, bucketIdx)
@@ -1035,6 +1035,7 @@ func downsample(points []*DataPoint, interval time.Duration, fn AggFunc, percent
 	}
 
 	type bucket struct {
+		start  int64
 		points []*DataPoint
 	}
 	buckets := make(map[int64]*bucket)
@@ -1042,10 +1043,10 @@ func downsample(points []*DataPoint, interval time.Duration, fn AggFunc, percent
 
 	intervalNanos := int64(interval)
 	for _, p := range points {
-		idx := p.Timestamp.UnixNano() / intervalNanos
+		idx, start := timeBucket(p.Timestamp.UnixNano(), intervalNanos)
 		b, exists := buckets[idx]
 		if !exists {
-			b = &bucket{}
+			b = &bucket{start: start}
 			buckets[idx] = b
 			bucketKeys = append(bucketKeys, idx)
 		}
@@ -1064,10 +1065,25 @@ func downsample(points []*DataPoint, interval time.Duration, fn AggFunc, percent
 			Metric:    b.points[0].Metric,
 			Tags:      b.points[0].Tags,
 			Value:     value,
-			Timestamp: time.Unix(0, key*intervalNanos).UTC(),
+			Timestamp: time.Unix(0, b.start).UTC(),
 		})
 	}
 	return result
+}
+
+// timeBucket returns the number of the bucket that holds ns and the timestamp
+// it starts at. Bucket 0 starts at 1970 and each is interval nanoseconds wide,
+// so the ones before 1970 have negative numbers. The bucket of the smallest
+// timestamps starts there when its own start is no timestamp.
+func timeBucket(ns, interval int64) (number, start int64) {
+	number = ns / interval
+	if ns%interval < 0 {
+		number--
+		if number < math.MinInt64/interval {
+			return number, math.MinInt64
+		}
+	}
+	return number, number * interval
 }
 
 // groupAndAggregate partitions data points by the groupBy tag keys, then

@@ -177,7 +177,8 @@ func isCompoundPointKey(key, lower []byte) bool {
 	return len(key) == len(lower) || (len(key) > 0 && key[len(key)-1] == 0)
 }
 
-// closedPointRange covers metric from start to end, both included.
+// closedPointRange covers metric from start to end, both included. A range
+// that lies whole before the smallest or after the largest timestamp is empty.
 func closedPointRange(metric string, start, end time.Time, previous bool) pointRange {
 	if previous {
 		return pointRange{
@@ -186,7 +187,13 @@ func closedPointRange(metric string, start, end time.Time, previous bool) pointR
 			previous: true,
 		}
 	}
-	return compoundPointRange(metric, clampedUnixNano(start), clampedUnixNano(end))
+	keys := compoundPointRange(metric, clampedUnixNano(start), clampedUnixNano(end))
+	if end.Before(time.Unix(0, math.MinInt64)) || start.After(time.Unix(0, math.MaxInt64)) {
+		// Both bounds are clamped to the one timestamp nearest to them, which
+		// neither reaches.
+		keys.upper = keys.lower
+	}
+	return keys
 }
 
 // compoundPointRange covers metric from start to end, both included, in the
