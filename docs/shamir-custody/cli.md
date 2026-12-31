@@ -150,9 +150,11 @@ The envelope is handed over once, so `--out` is created before the claim is
 sent: a path that cannot be written, or that already exists, is refused and the
 envelope stays claimable. After a rekey, claim the new envelope to a new path. A
 refused claim removes the file it created. If writing the envelope fails after
-the claim, the command prints it to stdout (`EnvelopeBase64`, or `envelope` in
-JSON and YAML) and exits with an error; decode that base64 into a file to use
-it.
+the claim, or `--out` names another file by then, the command prints the
+envelope to stdout (`EnvelopeBase64`, or `envelope` in JSON and YAML) and exits
+with an error; decode that base64 into a file to use it. If stdout cannot be
+written, the envelope goes to stderr. The command never removes a file that
+replaced its own at `--out`.
 
 ### `qrdb barrier officer claim-begin` / `claim-complete`
 
