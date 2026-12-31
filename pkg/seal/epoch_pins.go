@@ -154,8 +154,19 @@ type EpochSource func(ctx context.Context, needed func(epoch uint64)) error
 // epoch that is no longer current, so whatever lands afterwards was counted.
 // A barrier reopened beside a live one, and the one it was reopened from,
 // retire nothing: neither sees what the other still writes.
+//
+// One retirement runs at a time, and a second call waits for the first. Reads
+// that run while the places are read are waited for before anything is purged:
+// they may hold a ciphertext that has since left its place. If one outlasts
+// the wait, nothing is retired. Ordinary reads and writes never wait for a
+// retirement. See epochRetirement.
 func (b *StorageBarrier) RetireUnreferencedEpochs(ctx context.Context, sources ...EpochSource) (int, error) {
-	if b.reopenedFrom != 0 || b.reopened.Load() {
+	end, err := b.retirement.begin(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("retire epochs: %w", err)
+	}
+	defer end()
+	if b.reopenedFrom != 0 || b.retirement.reopened() {
 		return 0, nil
 	}
 	// A purge below epoch 0 drops nothing, and refuses for a barrier that is
@@ -186,11 +197,35 @@ func (b *StorageBarrier) RetireUnreferencedEpochs(ctx context.Context, sources .
 	}
 
 	mu.Lock()
-	defer mu.Unlock()
-	for _, epoch := range candidates {
-		if _, inUse := needed[epoch]; inUse {
-			continue
-		}
+	unused := slices.DeleteFunc(candidates, func(epoch uint64) bool {
+		_, inUse := needed[epoch]
+		return inUse
+	})
+	mu.Unlock()
+	if len(unused) == 0 {
+		return 0, nil
+	}
+	ended, err := b.retirement.waitForReads(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("retire epochs: wait for reads: %w", err)
+	}
+	if !ended {
+		b.logger.Info("key epochs kept: a read that may need them is still running",
+			slog.Any("epochs", unused))
+		return 0, nil
+	}
+	return b.purgeUnused(ctx, unused, below)
+}
+
+// purgeUnused gives back this barrier's pins on the unused epochs and purges
+// them, unless a barrier has been reopened over this one's backend meanwhile.
+func (b *StorageBarrier) purgeUnused(ctx context.Context, unused []uint64, below uint64) (int, error) {
+	b.retirement.commit.Lock()
+	defer b.retirement.commit.Unlock()
+	if b.retirement.reopens > 0 {
+		return 0, nil
+	}
+	for _, epoch := range unused {
 		if _, held := b.epochPins.LoadAndDelete(epoch); held {
 			b.barrier.DeregisterInFlightEpoch(epoch)
 		}
