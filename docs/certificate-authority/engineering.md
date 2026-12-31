@@ -611,10 +611,9 @@ can be checked without loading the record. **Compatibility**: the key patterns i
   revoking keeps its last set of expired markers until the next revocation.
   There is no background sweeper by design (no timers in this package);
   `ReapExpiredRevocations` is exported for an embedder that wants one.
-- **`qrdb ca info` and `qrdb ca bundle` are aliases for `list`** — CA-only
-  metadata (DN, fingerprint, validity) and a standalone CA+chain bundle export
-  are **not exposed through the SDK**. The CLI documents this in its own
-  help text.
+- **CA-only metadata (DN, fingerprint, validity) and a standalone CA+chain
+  bundle export are not exposed through the SDK**, and no CLI command names
+  them.
 
 ## Integration Target
 
