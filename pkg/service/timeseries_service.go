@@ -307,8 +307,17 @@ func (s *TimeSeriesService) QueryRichWithConsistency(ctx context.Context, req *Q
 
 // DeleteSeries deletes data points matching the request criteria through
 // Raft consensus. Both bounds are included, and a zero time is no bound; the
-// first nanosecond of 1970 is a bound like any other.
+// first nanosecond of 1970 is a bound like any other. A request no replica
+// would accept, such as a reversed range, is refused before it is proposed,
+// and one whose range holds no time a point can have is not proposed either:
+// there is nothing to delete.
 func (s *TimeSeriesService) DeleteSeries(ctx context.Context, req *DeleteRequest) error {
+	if err := req.Validate(); err != nil {
+		return &EncodeRequestError{Err: err}
+	}
+	if outsidePointTimes(req) {
+		return nil
+	}
 	compoundKeys := s.compoundKeysEnabled()
 	startNs, endNs, err := s.deleteBounds(req, compoundKeys)
 	if err != nil {
@@ -337,12 +346,8 @@ func (s *TimeSeriesService) DeleteSeries(ctx context.Context, req *DeleteRequest
 // start then means 1970, which is what a start of 0 asks for, but a missing
 // end means no end, so an end of exactly 0 is refused until the feature is
 // active, and so is every other range the previous keys cannot hold
-// (previousKeysHold). A request no replica would accept, such as a reversed
-// range, is refused here too, before it is proposed.
+// (previousKeysHold).
 func (s *TimeSeriesService) deleteBounds(req *DeleteRequest, compoundKeys bool) (startNs, endNs int64, err error) {
-	if err := req.Validate(); err != nil {
-		return 0, 0, &EncodeRequestError{Err: err}
-	}
 	if compoundKeys {
 		startNs, endNs = math.MinInt64, math.MaxInt64
 	}
@@ -356,6 +361,14 @@ func (s *TimeSeriesService) deleteBounds(req *DeleteRequest, compoundKeys bool) 
 		return 0, 0, &feature.NotActiveError{Feature: timeSeriesCompoundKeys, ShardID: s.shardID}
 	}
 	return startNs, endNs, nil
+}
+
+// outsidePointTimes reports whether the range of req lies whole before or
+// after every timestamp a point can have. Its command would carry the nearest
+// timestamp for both bounds, and a point can have that one.
+func outsidePointTimes(req *DeleteRequest) bool {
+	return (!req.EndTime.IsZero() && req.EndTime.Before(time.Unix(0, math.MinInt64))) ||
+		req.StartTime.After(time.Unix(0, math.MaxInt64))
 }
 
 // previousKeysHold reports whether an unmarked delete from startNs to endNs,
@@ -441,9 +454,10 @@ func (s *TimeSeriesService) checkTimeSeriesRetentionEnabled() error {
 // consensus, so every replica deletes the identical set of points. Refused
 // with *feature.NotActiveError until every replica of the group can
 // apply protocol.OpTSApplyRetention (see checkTimeSeriesRetentionEnabled).
-// A cutoff before 1970 is refused the same way until the compound keys are in
-// use: the previous keys put such a time after every later one, so the sweep
-// would delete every point since 1970.
+// A cutoff in 1970's first nanosecond or before it is refused the same way
+// until the compound keys are in use: the previous keys put a time before 1970
+// after every later one, so the sweep would either leave the points before
+// 1970 or delete every point since.
 func (s *TimeSeriesService) ApplyRetention(ctx context.Context, metric string, cutoff time.Time) error {
 	if err := s.checkTimeSeriesRetentionEnabled(); err != nil {
 		return err
@@ -453,7 +467,7 @@ func (s *TimeSeriesService) ApplyRetention(ctx context.Context, metric string, c
 	}
 	compoundKeys := s.compoundKeysEnabled()
 	cutoffNs := clampedUnixNano(cutoff)
-	if cutoffNs < 0 && !compoundKeys {
+	if cutoffNs <= 0 && !compoundKeys {
 		return &feature.NotActiveError{Feature: timeSeriesCompoundKeys, ShardID: s.shardID}
 	}
 	cmd, encErr := protocol.EncodeTSApplyRetention(metric, cutoffNs, compoundKeys)
