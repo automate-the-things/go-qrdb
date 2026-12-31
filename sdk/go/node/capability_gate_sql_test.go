@@ -21,11 +21,10 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
-
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
 // TestCapabilityGate_EmbeddedSQLReadsWithEveryServiceOff: the SQL engine reads
