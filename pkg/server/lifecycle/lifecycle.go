@@ -1443,8 +1443,11 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	// whether a record value older binaries cannot read may be written yet;
 	// the cluster's feature gates come from the host instead.
 	var vectorOpts []service.VectorServiceOption
-	if gates, ok := infra.Host.(service.FeatureGatedHost); ok {
-		vectorOpts = append(vectorOpts, service.WithFeatureGates(gates))
+	switch host := infra.Host.(type) {
+	case service.FeatureGatedHost:
+		vectorOpts = append(vectorOpts, service.WithFeatureGates(host))
+	case dataFeatureRecorder:
+		vectorOpts = append(vectorOpts, service.WithFeatureGates(ungatedRecorder{host}))
 	}
 	vectorSvc, err := service.NewVectorService(
 		vectorStorage,
@@ -1588,7 +1591,11 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 		// on this implementation return ErrBarrierNotEnabled.
 		// The fenced adapter carries the transaction plane so CreateTenant can
 		// commit a tenant only while its tombstone is absent, atomically.
-		kvTenantSvc, err := tenant.NewKVTenantService(&fencedKVStoreAdapter{kvStoreAdapter: &kvStoreAdapter{svc: n.KV, idx: n.Index}, tx: n.Transaction}, log)
+		kvTenantSvc, err := tenant.NewKVTenantService(&fencedKVStoreAdapter{
+			kvStoreAdapter:     &kvStoreAdapter{svc: n.KV, idx: n.Index},
+			tx:                 n.Transaction,
+			clusterTrustDomain: infra.ClusterTrustDomain,
+		}, log)
 		if err != nil {
 			return nil, &TenantServiceError{Err: err}
 		}
@@ -2669,7 +2676,11 @@ func (n *Node) buildSealServices(ctx context.Context, infra Infra, log *slog.Log
 		// Raft consensus. (Previously this used infra.SealBarrier, the
 		// node-local seal store, which left a created tenant invisible to
 		// followers and broke tenant resolution after a leader change/restart.)
-		tenantMetaStore := kvSealBackend{KVStore: newKVStoreAdapter(n.KV, n.Index), tx: n.Transaction}
+		tenantMetaStore := kvSealBackend{
+			KVStore:            newKVStoreAdapter(n.KV, n.Index),
+			tx:                 n.Transaction,
+			clusterTrustDomain: infra.ClusterTrustDomain,
+		}
 		tenantSvcInst, err := tenant.NewTenantService(
 			tenantMetaStore, infra.BarrierRegistry, log, tenantOpts...)
 		if err != nil {
