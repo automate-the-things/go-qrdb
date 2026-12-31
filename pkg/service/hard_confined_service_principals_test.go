@@ -20,6 +20,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/lock"
 	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal"
@@ -167,6 +168,73 @@ func requireFilteredFromRanges(t *testing.T, key string) {
 		t.Fatal("a move of the record succeeded, want a refusal")
 	} else {
 		assertHardConfinedError(t, err)
+	}
+}
+
+// A limited range answers the first visible keys up to its limit and counts
+// those, however many confined records sort before or between them.
+func TestHardConfinedMVCC_LimitedRangeAnswersVisibleKeys(t *testing.T) {
+	ctx := context.Background()
+	for _, tt := range []struct {
+		name    string
+		visible []string
+		limit   int64
+		want    []string
+	}{
+		{"no visible key", nil, 2, nil},
+		{"visible keys past the records", []string{"acme/a", "acme/b", "acme/c"}, 2, []string{"acme/a", "acme/b"}},
+		{"fewer visible keys than the limit", []string{"acme/a"}, 3, []string{"acme/a"}},
+		{"visible keys around the records", []string{"acme/A", "acme/a"}, 2, []string{"acme/A", "acme/a"}},
+		{"a visible key before the records", []string{"acme/A", "acme/a"}, 1, []string{"acme/A"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fake := newFakeMVCC()
+			for i := range 5 {
+				fake.store[fmt.Sprintf("acme/%sid/acme/%d", servicePrincipalConfinedPrefix, i)] = []byte("held")
+			}
+			for _, key := range tt.visible {
+				fake.store[key] = []byte("1")
+			}
+			confined := NewHardConfinedMVCC(fake)
+			check := func(what string, kvs []*KeyValue, count, revision int64, err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+				var got []string
+				for _, kv := range kvs {
+					got = append(got, string(kv.Key))
+				}
+				if !reflect.DeepEqual(got, tt.want) || count != int64(len(tt.want)) || revision != fake.revision {
+					t.Errorf("%s answers %q, count %d at revision %d, want %q counted at %d", what, got, count, revision, tt.want, fake.revision)
+				}
+			}
+			start, end := []byte("acme/"), []byte("acme0")
+			kvs, count, revision, err := confined.Range(ctx, start, end, WithLimit(tt.limit))
+			check("Range", kvs, count, revision, err)
+			kvs, count, revision, err = confined.RangeWithConsistency(ctx, start, end, consistency.ReadOptions{}, WithLimit(tt.limit))
+			check("RangeWithConsistency", kvs, count, revision, err)
+		})
+	}
+}
+
+// mintingMVCC commits a service principal's record after each count.
+type mintingMVCC struct{ *fakeMVCC }
+
+func (m mintingMVCC) Range(ctx context.Context, start, end []byte, opts ...RangeOption) ([]*KeyValue, int64, int64, error) {
+	kvs, count, revision, err := m.fakeMVCC.Range(ctx, start, end, opts...)
+	if ApplyRangeOptions(opts).CountOnly {
+		m.store["acme/"+servicePrincipalConfinedPrefix+"id/acme/1"] = []byte("held")
+	}
+	return kvs, count, revision, err
+}
+
+// A record committed while a range is being counted takes nothing from it that
+// the count did not hold.
+func TestHardConfinedMVCC_CountIsNeverNegative(t *testing.T) {
+	_, count, _, err := NewHardConfinedMVCC(mintingMVCC{newFakeMVCC()}).Range(context.Background(), []byte("acme/"), []byte("acme0"), WithCountOnly())
+	if err != nil || count != 0 {
+		t.Fatalf("the count of an empty namespace = %d, %v, want 0", count, err)
 	}
 }
 
