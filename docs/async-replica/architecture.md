@@ -3,7 +3,7 @@
 > **Status: NORMATIVE** for row [`async-replica`](../SPEC.md) · Scope: go-qrdb
 > The order of the work is plan [2234](../plans/2234.md). What a running build offers is in [README.md](README.md).
 
-A tenant's data lives in one cluster, the **writing site**. A second cluster, the **copy**, follows it and can take over. The project owner asked for the whole of it to be thought out (company ruling 2443). Two parts wait for the owner's answer and are marked **OPEN**: [what becomes of writes that never reached the copy](#what-becomes-of-its-writes-open), and [both sites active](#8-both-sites-active-open).
+A tenant's data lives in one cluster, the **writing site**. A second cluster, the **copy**, follows it and can take over. The project owner asked for the whole of it to be thought out (company ruling 2443). One part waits for the owner's answer and is marked **OPEN**: [both sites active](#8-both-sites-active-open).
 
 Words used here:
 
@@ -14,6 +14,8 @@ Words used here:
 | Lag | How long the oldest change the copy lacks has been committed at the source |
 | Epoch | The number of the reign of a writing site. A promote raises it |
 | Right to write | A time-limited permission that the writing site renews |
+| Shared revision | The last revision of a database that both sites hold after a takeover |
+| Kept revision | A revision the old site took and the new one never had |
 | Third site | A small node that holds no data and helps to decide who may write |
 
 Rules that hold throughout:
@@ -192,35 +194,73 @@ With `stop`:
 1. It hears the higher epoch, from the new writing site or the third site. It stops writing for the tenant under any setting, and says whose epoch it is.
 2. It finds the last revision of its own that the new site holds; the new site's takeover record names it for each database.
 3. **It has no later writes:** it becomes the copy at once and asks for the changes since the takeover.
-4. **It has later writes:** see below. Then it goes back to the shared revision, by taking the new site's value of every key it changed since, and follows from there. Where its history does not reach back so far, it takes a full copy.
+4. **It has later writes:** it keeps them (see below). Then it goes back to the shared revision, by taking the new site's value of every key it changed since, and follows from there. Where its history does not reach back so far, it takes a full copy.
 5. The tenant can switch back at any time after that, by the planned switch. Nothing switches back by itself.
 
-### What becomes of its writes: OPEN
+### What becomes of its writes
 
-> **OPEN, with the project owner.** What follows is the recommended answer. The other two are to drop the writes, or to merge them by a rule. Slice `old-site-rejoins` of the plan waits for the answer.
+They are **merged by a strategy**, and where a strategy cannot settle a write the tenant acts (the project owner's decision, company ruling 2455). The details below are decided here (company ruling 2306).
 
-The writes that never reached the new site are **set aside**. Nothing is applied by itself, because an old write could undo a newer one.
+**First they are kept.** Before the old site goes back to the shared revision it stores each revision the new site never had: as a whole, in order, in the tenant's own store, under its seal, with the account, the time, and each key with its value before and after. They count against the tenant's storage, and the status names their number and size. The old site then follows the new one at once. It waits neither for the merge nor for the tenant.
 
-- They are kept as whole revisions, in order, in the tenant's own store at the old site, under its seal: the time, the account, each key with the value before and after, and, where the new site has changed the same key since, a mark.
-- An account that may read the data lists them, exports them, applies chosen ones to the writing site as new writes of its own, under its own rights, and clears them. The old site rejoins as the copy without waiting for that.
-- They stay until the tenant clears them. They count against its storage, and the status names their number and size.
-- Account, role, key, certificate, policy, lock and audit records are listed and can be read, and are not offered for applying. The tenant does such an act anew at the writing site.
+**Then the writing site merges them,** over the link, in their order:
 
-**Acceptance:** after a takeover with unshipped writes the old site rejoins, both sites hold the same state, and the list holds exactly the revisions that were not shipped; none of them is at the new site unless the tenant applied it.
+1. **The unit is a whole revision.** A transaction is merged whole or not at all.
+2. **The base is the shared revision.** A key is in conflict when the writing site has changed it since. A change the merge itself made does not count.
+3. **A revision with no key in conflict** is applied at the writing site as one new write.
+4. **Where every key of a revision is in conflict,** the strategy set for the data decides.
+5. **What a strategy cannot settle is listed for the tenant:** a revision with only some of its keys in conflict, one whose keys have different strategies, one that breaks a rule of the data (a unique value that is taken, a schema, a quota), one whose account no longer has the right, and one that changes a key of an earlier revision that was listed.
+
+A merged write passes every check of an ordinary one. It is applied only if its first account still has the right for it at the writing site, and it is audited as a merge, with that account, the first time and the site it comes from. Each kept revision is applied at most once: the record that it was applied is in the same commit. A merge that is interrupted goes on where it stopped, after another takeover too.
+
+**The strategies.** The setting is `merge`, in the tenant's replica record: one value for the tenant, and others for a database or a collection it names. The narrowest counts.
+
+| Value | Where both sites changed the same keys |
+|---|---|
+| `new-site` (the default) | The writing site's value stands |
+| `old-site` | The old site's value is applied |
+| `later-write` | The later of the two writes stands, by a clock that orders the writes of two sites. go-qrdb has no such clock yet, and until it has one the value is refused with a typed error |
+| `keep-both` | Both are kept. Only for a log database, where the old site's entries are appended after the writing site's as new entries that name their site, epoch and first number. Refused with a typed error for any other data |
+| `off` | Nothing is applied by itself. Every kept revision is listed, those with no conflict too |
+
+- A time-series point is a key by its metric, tags and timestamp, so two points are in conflict only where all three are the same.
+- The value that a strategy passes over is never dropped: it is listed with the one that stands.
+- A change of the setting counts for what is not merged yet.
+
+**The list is the tenant's.** An account that may read the data (`tenant_replica:set_aside`) lists the entries, each with its reason, its time, its first account and both values. It exports them, applies one as it is or with a changed value, as a new write of its own under its own rights, and clears them. An entry stays until the tenant clears it.
+
+**Security records follow fixed rules** and no strategy, because a lost withdrawal cannot be merged back:
+
+| Record | Rule |
+|---|---|
+| A withdrawal: an account disabled or deleted, a role or membership taken away, a certificate or credential revoked, a policy made stricter by a refusal | In effect if either site made it. One made at the old site is applied at the writing site first, before any other revision |
+| Audit records | Those of both sites are kept as two trails, each marked with its site and epoch |
+| Locks and leases of the old epoch | Void |
+| Every other change of an account, role, key, certificate, policy or secret | Listed, and never offered for applying as it is. The tenant does the act anew at the writing site |
+
+A merge never gives a right, a key or a certificate by itself.
+
+**Where the history does not reach back** to the shared revision at the old site, its own writes cannot be told apart one by one. Nothing of that database is merged. Its old state is kept beside the full copy for the tenant to export, where there is room, and otherwise the tenant is asked first, as in part 4.
+
+**Acceptance:** after a takeover with unshipped writes the old site rejoins and both sites hold the same state. Every kept revision is then merged once or in the list, with its reason; none is in both and none is missing. For each strategy, a conflict ends with the value it names, and the other value is in the list. A transaction is never merged in part. A revision of an account that was disabled at either site is not applied. An account disabled at the old site alone is disabled at the writing site. With `off` the writing site is unchanged until the tenant acts.
 
 ## 8. Both sites active: OPEN
 
 > **OPEN, with the project owner.** Nothing in this part is decided, and no slice builds it. Parts 1 to 7 hold whatever the answer is.
 
+**Where Raft runs, and where it does not.** In parts 1 to 7, and in the first form below, no Raft group and no gossip runs between the sites. Each site is a cluster of its own, and the link carries changes that are already committed, in order. A slow or broken link makes the copy fall behind. It moves no leader and no member, and it promotes nothing. Raft crosses the long link in the second form only.
+
+**Why not gossip.** Gossip spreads what a node has heard, with no order and no agreement. Two nodes can hold different answers for a while, and nobody knows when that ends. A transaction, a unique value, a lock and a withdrawal that is certainly in effect each need one order, so gossip cannot carry them; it could serve the third form only. Membership does not use it either: a member is admitted by its certificate and evidence, through a committed change.
+
 | | One writing site for each database | One cluster over three sites | Writing the same data at both sites |
 |---|---|---|---|
 | **What it is** | Both sites serve reads. A write that reaches the other site is passed on to the writing one. Site A can write for some tenants and site B for others | One Raft cluster with members at three sites, one of which may be small. Every write is on a majority | Each site takes writes, and a rule settles conflicts afterwards |
-| **Conflicts** | None can arise | None can arise | Settled by the rule. One of two writes is lost, or both are joined |
-| **Lost in a failure** | What part 5 states | Nothing acknowledged. The takeover is automatic | Nothing is dropped by a site, but a rule may drop a value |
+| **Conflicts** | None can arise | None can arise | Settled by the merge strategies of part 7. One of two writes is passed over and listed, or both are kept |
+| **Lost in a failure** | What part 5 states | Nothing acknowledged, whatever the link does. The takeover is automatic. A bad link can cost a change of leader and a pause of writes for seconds; it cannot change the membership | Nothing is dropped by a site. A strategy may pass over a value |
 | **What it costs a write** | A round trip, for a write that is passed on | A round trip between sites, for every write | Nothing |
 | **While the link is down** | The other site reads and cannot write | The side with a majority goes on | Both go on |
-| **What go-qrdb needs** | Passing a request on between clusters, with the caller's own identity checked at the writing site, and a typed refusal when it cannot be reached | Placement by site (row `serving-set-placement`), reads from the near member, tests of Raft over long and slow links | A merge rule stored with the data, a clock that orders writes of two sites, a trace of deletes, and a row of its own |
-| **What go-quicraft needs** | Nothing | Election and heartbeat times for a long link, and a member without data, all within the Raft thesis | Nothing |
+| **What go-qrdb needs** | Passing a request on between clusters, with the caller's own identity checked at the writing site, and a typed refusal when it cannot be reached | Placement by site (row `serving-set-placement`), reads from the near member, tests of Raft over long and slow links | The merge of part 7, running all the time and in both directions, a clock that orders writes of two sites, a trace of deletes, and a row of its own |
+| **What go-quicraft needs** | Nothing | It has: PreVote, on by default; CheckQuorum, always on; election and heartbeat times as settings of each group, 2 seconds and 200 milliseconds by default; a witness, a voting member without data, for a small third site; heartbeats on a stream of their own; membership that changes only by an explicit, committed change, one member at a time. It needs: times sized to the link and stated for it, and tests over a long, slow and lossy link. All of it is within the Raft thesis | Nothing |
 | **What it cannot do** | Write at the other site during a cut | Work with two sites only, or write as fast as one site | Keep a rule over several keys, a unique value, a counter without a rule for counters, or a lock. It is no choice for accounts, roles, keys, certificates, policies, locks and audit records: a lost withdrawal cannot be merged back |
 
 The recommendation before the owner: the first next; the second as a choice for whoever has three sites; the third later, and only for data a tenant marks for it.
@@ -238,11 +278,11 @@ For PCI DSS, HIPAA and FedRAMP. The deployment states numbers, the product measu
 | Who can read it | Accounts of the tenant with data rights, at both sites alike. The system side: state and lag only | The refusals tested in part 2 |
 | Can both sites write at once | Not with `stop`. With `continue` they can, and the status says so | The tests of part 6 |
 | What was withdrawn just before the failure | The takeover names the moment up to which it is known | The promote's audit record |
-| Who did what | Create, change, switch, promote, give up, apply and clear are audited at the site where they are done | The audit trail of either site |
+| Who did what | Create, change, switch, promote, give up, merge, apply and clear are audited at the site where they are done | The audit trail of either site |
 
 ## 10. Tests
 
-Two clusters of three nodes, and a third site, with a link in between that a test can cut in either direction, slow down, reorder and delay. A writer records what was acknowledged, and at the end every acknowledged write is accounted for: at the writing site, in the shown loss, or set aside.
+Two clusters of three nodes, and a third site, with a link in between that a test can cut in either direction, slow down, reorder and delay. A writer records what was acknowledged, and at the end every acknowledged write is accounted for: at the writing site, in the shown loss, merged, or in the tenant's list.
 
 | Test | Proves |
 |---|---|
@@ -254,7 +294,8 @@ Two clusters of three nodes, and a third site, with a link in between that a tes
 | The old site writes on every path while it is cut off, and after it is back | Part 6, with `stop` and with `continue` |
 | A new leader at the old site while it is cut off; clocks that run apart up to the margin | Part 6: never two writers |
 | Each of three sites fails in turn | Part 6: the tenant writes on |
-| The old site returns with and without writes of its own | Part 7 |
+| The old site returns with and without writes of its own; each strategy with and without a conflict, a transaction in conflict in part, a unique value that is taken, a merge cut off half way | Part 7 |
+| Accounts, roles, keys, certificates and policies changed at both sites | Part 7: no right comes back and none is given |
 | A tenant sealed at either site, before, during and after | Parts 2 and 4 |
 | Two tenants with replicas in opposite directions | Nothing of one touches the other |
 | A full copy of a large database while it is written to | Part 4: one revision, and the cost that was stated |
