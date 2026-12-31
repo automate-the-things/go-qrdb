@@ -112,9 +112,18 @@ A member of an older release cannot read this form, so on a clustered node
 `pkg/server/lifecycle` refuses `SoftwareProvider.Wrap` with
 `*feature.NotActiveError` until the cluster feature
 `key-wrap-algorithm-header` is active on every member. `Unwrap` is never held
-back, and a standalone node gates nothing. The check also covers a
-`SoftwareProvider` in a registry a composer supplies; every other provider is
-not affected.
+back. The check also covers a `SoftwareProvider` in a registry a composer
+supplies; every other provider is not affected.
+
+Two cases are outside the check:
+
+- It recognises the built-in provider by its type, `*keywrap.SoftwareProvider`.
+  A provider of a composer's own that wraps through a `SoftwareProvider` inside
+  it is not recognised and wraps at any time. The composer holds it back until
+  every member can read the header.
+- A standalone node gates nothing: it wraps with the header from the start.
+  Once such a node joins a cluster, only members of a release that reads the
+  header can unwrap the keys it wrapped before.
 
 ```go
 package keywrap
