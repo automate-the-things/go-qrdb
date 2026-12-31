@@ -20,41 +20,18 @@ import (
 	"testing"
 )
 
-// TestCAInfoCmd_HelpDoesNotOverpromise guards against re-introducing the
-// misleading "Show CA metadata (DN, fingerprint, validity)" description:
-// "ca info" is currently an alias for "ca list" (it renders the
-// issued-certificate table), because standalone root-CA introspection is
-// not yet exposed through the SDK CertClient contract on any transport
-// (see the newCACmd doc comment in ca.go). Its help text must say so.
-func TestCAInfoCmd_HelpDoesNotOverpromise(t *testing.T) {
-	cmd := newCAInfoCmd()
-	if strings.Contains(cmd.Short, "DN, fingerprint, validity") {
-		t.Errorf("ca info Short must not advertise standalone CA metadata it does not deliver, got: %q", cmd.Short)
-	}
-	if !strings.Contains(cmd.Short, "alias") {
-		t.Errorf("ca info Short should document that it is an alias for \"list\", got: %q", cmd.Short)
-	}
-	if cmd.Use != "info" {
-		t.Errorf("expected Use=info, got %q", cmd.Use)
-	}
-}
-
-// TestCABundleCmd_HelpDoesNotOverpromise guards against re-introducing the
-// misleading "Print the active CA bundle (CA + chain)" description: "ca
-// bundle" is currently an alias for "ca list" (it renders the
-// issued-certificate table), because a standalone CA+chain bundle export
-// is not yet exposed through the SDK CertClient contract on any transport
-// (see the newCACmd doc comment in ca.go). Its help text must say so.
-func TestCABundleCmd_HelpDoesNotOverpromise(t *testing.T) {
-	cmd := newCABundleCmd()
-	if strings.Contains(cmd.Short, "CA + chain") {
-		t.Errorf("ca bundle Short must not advertise a standalone CA+chain bundle it does not deliver, got: %q", cmd.Short)
-	}
-	if !strings.Contains(cmd.Short, "alias") {
-		t.Errorf("ca bundle Short should document that it is an alias for \"list\", got: %q", cmd.Short)
-	}
-	if cmd.Use != "bundle" {
-		t.Errorf("expected Use=bundle, got %q", cmd.Use)
+// TestCACmd_NoInfoOrBundle requires `ca info` and `ca bundle`, which printed
+// the certificate list under another name, to be unregistered: Find resolves
+// no further than the group and leaves the word unconsumed.
+func TestCACmd_NoInfoOrBundle(t *testing.T) {
+	for _, name := range []string{"info", "bundle"} {
+		cmd, remaining, err := newRootCmd().Find([]string{"ca", name})
+		if err != nil {
+			t.Fatalf("Find(ca %s): %v", name, err)
+		}
+		if cmd.Name() != "ca" || len(remaining) != 1 || remaining[0] != name {
+			t.Errorf("ca %s resolved to %q with remaining %v, want the ca group and [%q]", name, cmd.CommandPath(), remaining, name)
+		}
 	}
 }
 
@@ -63,7 +40,7 @@ func TestCABundleCmd_HelpDoesNotOverpromise(t *testing.T) {
 func TestNewCACmd_GroupHelpDoesNotOverpromise(t *testing.T) {
 	cmd := newCACmd()
 	if strings.Contains(cmd.Long, "DN, fingerprint, validity") {
-		t.Errorf("ca group Long must not advertise standalone CA metadata info does not deliver, got: %q", cmd.Long)
+		t.Errorf("ca group Long must not advertise standalone CA metadata, which no subcommand delivers, got: %q", cmd.Long)
 	}
 	if strings.Contains(cmd.Long, "CA + chain") {
 		t.Errorf("ca group Long must not advertise a standalone CA+chain bundle export, got: %q", cmd.Long)

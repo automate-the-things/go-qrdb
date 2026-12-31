@@ -66,9 +66,8 @@ deny-by-serial is a CA-operator capability.
 when omitted; that default is gated exactly like an explicit cross-tenant
 request, so a tenant caller names its own tenant.
 
-**`ca info` and `ca bundle` have no distinct endpoint.** Both are CLI aliases
-for `list`: CA-only metadata (DN, fingerprint, validity) and a standalone
-CA+chain bundle export are **not exposed through the SDK**.
+CA-only metadata (DN, fingerprint, validity) and a standalone CA+chain bundle
+export are **not exposed through the SDK**, and no CLI command names them.
 
 ## Schemas
 
