@@ -668,6 +668,7 @@ func (b *StorageBarrier) ReopenKeyed(ctx context.Context, strategy SealingStrate
 	}
 	if !b.rootKeyAdopted.Load() {
 		nb.reopenedFrom = b.id
+		b.reopened.Store(true)
 	}
 	if strategy.ID() == StrategyShamir {
 		if shamirStrat, ok := strategy.(*ShamirStrategy); ok {
