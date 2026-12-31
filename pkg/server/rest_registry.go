@@ -208,6 +208,7 @@ func newRESTRegistry(
 	r.sqliteAdm = newSQLiteAdmission(r.tenantSvc)
 	r.collectionMeter = newCollectionMeter(r.tenantSvc, r.countTenantCollections)
 	r.collections.meter = r.collectionMeter
+	r.homeCollectionCache.meter = r.collectionMeter
 	r.dedicatedStore.meter = r.collectionMeter
 	if r.raftBackend != nil {
 		r.raftBackend.collectionMeter.bind(r.collectionMeter)

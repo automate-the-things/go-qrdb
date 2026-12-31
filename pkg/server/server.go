@@ -1837,7 +1837,7 @@ func (s *Server) wireSQLiteDropRelease() {
 		hook = sqliteDropRelease{adm: reg.sqliteAdm, mvcc: reg.MVCCService}
 	}
 	if reg.collectionMeter != nil {
-		hook = collectionDropRelease{meter: reg.collectionMeter, kv: reg.KVService, next: hook}
+		hook = collectionDropRelease{meter: reg.collectionMeter, records: reg.collectionRecordsOf, next: hook}
 	}
 	if hook != nil {
 		db.SetDropHook(hook)

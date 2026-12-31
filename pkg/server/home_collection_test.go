@@ -37,6 +37,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/database/objstoredb"
 	"github.com/jeremyhahn/go-qrdb/pkg/engine"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
+	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
@@ -152,7 +153,7 @@ type homeNode struct {
 	reg     *seal.BarrierRegistry
 	opts    []ServerOption                     // the home backend of the node
 	start   func(more ...ServerOption) *Server // builds a server over the node's stores
-	restart func(t *testing.T)                  // restarts the node with no traffic
+	restart func(t *testing.T)                 // restarts the node with no traffic
 }
 
 // newHomeNode returns the standalone or the Raft homeNode.
@@ -345,6 +346,63 @@ func (n *homeNode) homeIndexes(t *testing.T) []string {
 		t.Fatalf("home ListIndexes: %v", err)
 	}
 	return names
+}
+
+// TestHomeCollection_CountsAgainstTheCollectionLimit: the collections in a
+// barrier tenant's home count against its MaxCollections in every database, a
+// recount finds them there, and dropping one or its database gives the slots
+// back.
+func TestHomeCollection_CountsAgainstTheCollectionLimit(t *testing.T) {
+	onBothHomes(t, func(t *testing.T, n *homeNode) {
+		ctx := tenant.WithTenantID(context.Background(), homeTenant)
+		tenants := newFakeTenantStore()
+		tenants.add(&tenant.TenantInfo{
+			ID: homeTenant, IsolationType: tenant.IsolationBarrier,
+			Quotas: &quota.Quotas{MaxCollections: 2, MaxStorageBytes: 1 << 30},
+		})
+		store := countingTenantStore{usageTenantStore{tenants}}
+		dbs := service.NewDatabaseService(n.mgr)
+		n.srv = n.start(append(n.opts, WithTenantService(store), WithDatabaseService(dbs))...)
+		create := func(db, name string) error {
+			_, err := n.collections(t, db).CreateCollection(ctx, &service.CreateCollectionRequest{Database: db, Name: name})
+			return err
+		}
+		wantUsage := func(when string, want int64) {
+			t.Helper()
+			if used, err := store.GetQuotaUsage(ctx, homeTenant, quota.ResourceCollections); err != nil || used != want {
+				t.Errorf("%s: recorded usage = %d, %v; want %d", when, used, err, want)
+			}
+		}
+		wantRefused := func(when string) {
+			t.Helper()
+			if err := create("orders", "three"); err == nil {
+				t.Errorf("%s: a create past the limit was accepted", when)
+			} else if _, ok := errors.AsType[*quota.ExceededError](err); !ok {
+				t.Errorf("%s: create = %v (%T), want *quota.ExceededError", when, err, err)
+			}
+		}
+		if err := errors.Join(create("orders", "one"), create(tenant.DefaultDatabase, "two")); err != nil {
+			t.Fatalf("create up to the limit: %v", err)
+		}
+		wantUsage("two creates", 2)
+		wantRefused("at the limit")
+
+		if _, err := store.SetQuotaUsage(ctx, homeTenant, quota.ResourceCollections, 0); err != nil {
+			t.Fatalf("SetQuotaUsage: %v", err)
+		}
+		wantRefused("with no recorded usage")
+		wantUsage("recounted", 2)
+
+		if err := n.collections(t, tenant.DefaultDatabase).DropCollection(ctx,
+			&service.DropCollectionRequest{Database: tenant.DefaultDatabase, Name: "two"}); err != nil {
+			t.Fatalf("DropCollection: %v", err)
+		}
+		wantUsage("a collection dropped", 1)
+		if err := dbs.DropForTenant(ctx, "orders"); err != nil {
+			t.Fatalf("DropForTenant: %v", err)
+		}
+		wantUsage("its database dropped", 0)
+	})
 }
 
 // TestIndexCatalog_LivesInTenantHome_StandaloneAndRaft: a barrier tenant's

@@ -15,6 +15,7 @@ package server
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/internal/homecoord"
@@ -179,6 +180,7 @@ func (r *restServiceRegistry) homeOf(tenantID string, isolation tenant.Isolation
 // they address.
 func (r *restServiceRegistry) homeCollections(view *DatabaseServices, tenantID, db string, isolation tenant.IsolationType, fence databaseFence) *DatabaseServices {
 	if open := r.homeOf(tenantID, isolation); open != nil {
+		view.homeRecords = &homeCollectionRecords{kv: openedHomeKV{open}, ns: tenant.ComposeNamespace(tenantID, db)}
 		view.Collection = &homeCollection{open: open, cache: r.homeCollectionCache, work: r.homeWork, tenant: tenantID, db: db, fence: fence}
 	}
 	return view
@@ -311,6 +313,22 @@ func (c *homeCollection) DropCollectionMetered(ctx context.Context, req *service
 		}
 		return meter.DropCollectionMetered(ctx, req)
 	})
+}
+
+// homeCollectionRecords lists the records of one database in a tenant's home,
+// whose keys carry the database's namespace ns.
+type homeCollectionRecords struct {
+	kv openedHomeKV
+	ns string
+}
+
+// ListAll implements collectionRecords.
+func (h *homeCollectionRecords) ListAll(ctx context.Context, prefix string) ([]string, error) {
+	keys, err := h.kv.ListAll(ctx, h.ns+prefix)
+	for i, key := range keys {
+		keys[i] = strings.TrimPrefix(key, h.ns)
+	}
+	return keys, err
 }
 
 // openedHomeKV is the raw key-value store of a tenant's home, opened for each

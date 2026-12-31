@@ -447,16 +447,26 @@ func (r *restServiceRegistry) countDatabaseCollections(ctx context.Context, tena
 		}
 		return 0, nil
 	}
-	return countCollectionRecords(ctx, svcs.KV)
+	return countCollectionRecords(ctx, svcs.collectionRecords())
 }
 
-// countCollectionRecords counts the collection metadata records of the
-// database kv serves; a database without a key-value engine holds none.
-func countCollectionRecords(ctx context.Context, kv service.KVServicer) (int64, error) {
-	if kv == nil {
+// collectionRecordsOf returns the store that holds the metadata of the
+// collections in (tenantID, db).
+func (r *restServiceRegistry) collectionRecordsOf(tenantID, db string) (collectionRecords, error) {
+	svcs, err := r.resolve(tenantID, db)
+	if err != nil {
+		return nil, err
+	}
+	return svcs.collectionRecords(), nil
+}
+
+// countCollectionRecords counts the collection metadata records in records; a
+// database without a key-value engine holds none.
+func countCollectionRecords(ctx context.Context, records collectionRecords) (int64, error) {
+	if records == nil {
 		return 0, nil
 	}
-	keys, err := kv.ListAll(ctx, collectionMetadataRoot)
+	keys, err := records.ListAll(ctx, collectionMetadataRoot)
 	return int64(len(keys)), err
 }
 
@@ -464,9 +474,9 @@ func countCollectionRecords(ctx context.Context, kv service.KVServicer) (int64, 
 // slots of a dropped database's collections, which no collection drop
 // releases. It runs beside next, the hook of the database's SQLite slots.
 type collectionDropRelease struct {
-	meter *collectionMeter
-	kv    func(tenantID, db string) (service.KVServicer, error)
-	next  service.DatabaseDropHook
+	meter   *collectionMeter
+	records func(tenantID, db string) (collectionRecords, error)
+	next    service.DatabaseDropHook
 }
 
 var _ service.DatabaseDropHook = collectionDropRelease{}
@@ -483,7 +493,7 @@ func (d collectionDropRelease) PrepareDrop(ctx context.Context, tenantID, name s
 	if d.meter == nil || tenantid.IsSystem(tenantID) {
 		return next
 	}
-	kv, err := d.kv(tenantID, name)
+	records, err := d.records(tenantID, name)
 	if err != nil {
 		return next
 	}
@@ -495,7 +505,7 @@ func (d collectionDropRelease) PrepareDrop(ctx context.Context, tenantID, name s
 		if next != nil {
 			release = next(ctx)
 		}
-		n, err := countCollectionRecords(ctx, kv)
+		n, err := countCollectionRecords(ctx, records)
 		if err != nil || n == 0 {
 			return release
 		}
