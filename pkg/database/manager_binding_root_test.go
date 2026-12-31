@@ -486,7 +486,8 @@ func TestManager_DataDirOverNodeStoresRefused(t *testing.T) {
 			t.Fatalf("Create with data_dir %s: err = %v, want *DataDirReservedPathError", dataDir, err)
 		}
 	}
-	if _, err := m.Create(DatabaseConfig{Name: "ok", Backend: BackendFile, DataDir: filepath.Join(t.TempDir(), "own")}); err != nil {
+	f.base = t.TempDir()
+	if _, err := m.Create(DatabaseConfig{Name: "ok", Backend: BackendFile, DataDir: filepath.Join(f.base, "own")}); err != nil {
 		t.Fatalf("Create with an unreserved data_dir: %v", err)
 	}
 }
