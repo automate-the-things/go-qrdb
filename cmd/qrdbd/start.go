@@ -2197,7 +2197,7 @@ func runStart(f *startFlags) (err error) {
 							service.RestorePartSystem, complianceAudit, auditPolicy)
 					}
 				}
-				local, lerr := composeStandaloneSystem(localBackend, stg, watchHub, lr, units, restoreSystem)
+				local, lerr := composeStandaloneSystem(localBackend, f.dataDir, stg, watchHub, lr, units, restoreSystem)
 				if lerr != nil {
 					_ = stg.Close()
 					return lerr
@@ -2219,7 +2219,7 @@ func runStart(f *startFlags) (err error) {
 					return gerr
 				}
 				featureGate = gate
-				svcHost = newHostAdapter(host, raftbackend.WithFeatureGate(featureGate))
+				svcHost = newHostAdapter(host, raftbackend.WithFeatureGate(featureGate), raftbackend.WithLedgerDir(f.dataDir))
 				rnode = host
 				nodeCloser = host
 			}
@@ -4455,11 +4455,6 @@ func newEmbeddedClient(
 	return sdkgo.NewClient(tr)
 }
 
-// shutdownNode gracefully closes the node and logs the result.
-// localDataPlaneCloser tears down the standalone (raft-free) data plane:
-// the LocalBackend first (stops accepting applies), then the storage it
-// wraps. It satisfies the io.Closer contract shutdownNode expects from the
-// raft host in raft mode.
 // composeStandaloneSystem builds the standalone node's system engine over
 // stg and attaches it to units as the system backup unit. restoreSystem,
 // when set, is the boot restore of the system unit: it runs against the raw
@@ -4467,8 +4462,9 @@ func newEmbeddedClient(
 // lessor table and index catalog are rebuilt from the restored data rather
 // than from the empty store they were opened over (#1777). Nothing writes
 // through an engine during that import, so the unit needs no write fence.
-// The caller owns stg and closes it on error.
-func composeStandaloneSystem(kind database.BackendType, stg storage.Storage, hub *watch.Hub, lr *lease.Lessor, units *server.StandaloneUnits, restoreSystem func() error) (*backend.LocalBackend, error) {
+// The engine's host records each data feature in dataDir before its first
+// write (newLocalHost). The caller owns stg and closes it on error.
+func composeStandaloneSystem(kind database.BackendType, dataDir string, stg storage.Storage, hub *watch.Hub, lr *lease.Lessor, units *server.StandaloneUnits, restoreSystem func() error) (*backend.LocalBackend, error) {
 	if restoreSystem != nil {
 		units.AttachSystem(stg, nil)
 		if err := restoreSystem(); err != nil {
@@ -4479,11 +4475,16 @@ func composeStandaloneSystem(kind database.BackendType, stg storage.Storage, hub
 	if err != nil {
 		return nil, err
 	}
-	local := backend.NewLocalBackend(eng)
+	local := newLocalHost(eng, dataDir)
 	units.AttachSystem(stg, local)
 	return local, nil
 }
 
+// shutdownNode gracefully closes the node and logs the result.
+// localDataPlaneCloser tears down the standalone (raft-free) data plane:
+// the LocalBackend first (stops accepting applies), then the storage it
+// wraps. It satisfies the io.Closer contract shutdownNode expects from the
+// raft host in raft mode.
 type localDataPlaneCloser struct {
 	local   *backend.LocalBackend
 	storage storage.Storage
