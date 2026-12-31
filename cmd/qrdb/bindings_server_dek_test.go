@@ -549,6 +549,77 @@ func TestEmbeddedServerBinding_DEKKeyDirOutsideDataDir(t *testing.T) {
 	}
 }
 
+// Rotating a disabled or a destroyed named key answers with the key's own
+// error whatever the key file is, and leaves the file alone.
+func TestEmbeddedServerBinding_DEKRotateUnusableNamedKey(t *testing.T) {
+	ends := []struct {
+		name string
+		end  func(svc service.DEKServicer) error
+		is   func(err error) bool
+	}{
+		{"disabled", func(svc service.DEKServicer) error {
+			_, err := svc.DisableKey(context.Background(), "", "orders")
+			return err
+		}, func(err error) bool {
+			var disabled *dek.KeyDisabledError
+			return errors.As(err, &disabled)
+		}},
+		{"destroyed", func(svc service.DEKServicer) error {
+			_, err := svc.DestroyKey(context.Background(), "", "orders")
+			return err
+		}, func(err error) bool {
+			var destroyed *dek.KeyDestroyedError
+			return errors.As(err, &destroyed)
+		}},
+	}
+	files := []struct {
+		name    string
+		content []byte // nil removes the file
+	}{
+		{"missing file", nil},
+		{"invalid file", []byte("short")},
+	}
+	for _, e := range ends {
+		for _, f := range files {
+			t.Run(e.name+" "+f.name, func(t *testing.T) {
+				dataDir := t.TempDir()
+				b, esb := startStoppableEmbeddedForDEK(t, &EmbeddedConfig{StorageBackend: "memory", DataDir: dataDir})
+				provisionTenantKEK(t, filepath.Join(dataDir, defaultEmbeddedDEKKeyDir), tenantid.System)
+				if _, err := esb.svcNode.DEK.CreateKey(context.Background(), "", "orders"); err != nil {
+					t.Fatalf("create key: %v", err)
+				}
+				if err := e.end(esb.svcNode.DEK); err != nil {
+					t.Fatalf("%s: %v", e.name, err)
+				}
+				if err := os.Remove(systemKeyFile(dataDir)); err != nil {
+					t.Fatal(err)
+				}
+				if f.content != nil {
+					if err := os.WriteFile(systemKeyFile(dataDir), f.content, 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if _, err := rotateNamedDEK(t, b, "orders"); !e.is(err) {
+					t.Fatalf("err = %v, want the %s key's own error", err, e.name)
+				}
+				got, err := os.ReadFile(systemKeyFile(dataDir))
+				if f.content == nil {
+					if !errors.Is(err, fs.ErrNotExist) {
+						t.Fatalf("key file after the refusal: %v, want not exist", err)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !bytes.Equal(got, f.content) {
+					t.Fatal("the refused rotate changed the key file")
+				}
+			})
+		}
+	}
+}
+
 // A destroyed named key holds nothing a key file could unwrap, so a tenant
 // that has no other key gets a new file; a disabled key still needs its own.
 func TestEmbeddedServerBinding_DEKRotateLostKeyFileNamedKeyState(t *testing.T) {

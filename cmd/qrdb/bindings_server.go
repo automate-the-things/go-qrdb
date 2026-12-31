@@ -687,6 +687,11 @@ func (s *embeddedDEKService) Rotate(ctx context.Context, tenantID, keyName strin
 	if err != nil {
 		return nil, err
 	}
+	if st.DisabledAt != nil || st.DestroyedAt != nil {
+		// Neither state is ever left, so this answers with the key's own error
+		// and stores nothing; the key file plays no part in it.
+		return s.DEKServicer.Rotate(ctx, tenantID, keyName)
+	}
 	hasKeys := len(st.Versions) > 0
 	if !hasKeys {
 		named, err := s.ListKeys(ctx, tenantID)
