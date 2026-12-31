@@ -18,12 +18,15 @@ package mysql
 import (
 	"context"
 	"crypto/tls"
+	"database/sql"
 	"io"
 	"log/slog"
 	"testing"
+	"time"
 
 	sqle "github.com/dolthub/go-mysql-server"
 	gmssql "github.com/dolthub/go-mysql-server/sql"
+	gomysql "github.com/go-sql-driver/mysql"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -447,6 +450,138 @@ func TestStartStop_WithCollectionService_ListsCollection(t *testing.T) {
 		names = append(names, gmssqlRowString(row))
 	}
 	assert.Contains(t, names, "documents")
+}
+
+// collectionWithCapital serves database "qrdb" over a real store holding one
+// document collection, Orders, with one document of kind "seed".
+func collectionWithCapital(t *testing.T) (*sqltest.Harness, *service.CollectionService) {
+	t.Helper()
+	h, closeFn, err := sqltest.NewLockingHarness()
+	require.NoError(t, err)
+	t.Cleanup(closeFn)
+	collections := service.NewCollectionService(h.KVSvc).WithSequenceService(h.SeqSvc)
+	h.CollectionSvc = collections
+
+	ctx := context.Background()
+	_, err = collections.CreateCollection(ctx, &service.CreateCollectionRequest{Name: "Orders", Database: "qrdb"})
+	require.NoError(t, err)
+	_, err = collections.InsertDocument(ctx, &service.InsertDocumentRequest{
+		Collection: "Orders", Database: "qrdb", Document: map[string]interface{}{"kind": "seed"},
+	})
+	require.NoError(t, err)
+	return h, collections
+}
+
+// assertCollectionWrites inserts, updates and deletes document 42 through SQL
+// under the given spelling of the table name, and checks after each statement
+// what the collection service holds under the stored name, Orders.
+func assertCollectionWrites(ctx context.Context, t *testing.T, collections *service.CollectionService, exec func(string) error, table string) {
+	t.Helper()
+	stored := &service.GetDocumentRequest{Collection: "Orders", Database: "qrdb", ID: 42}
+
+	require.NoError(t, exec("INSERT INTO "+table+" (_id, kind) VALUES (42, 'new')"))
+	doc, err := collections.GetDocument(ctx, stored)
+	require.NoError(t, err)
+	assert.Equal(t, "new", doc.Document["kind"])
+
+	require.NoError(t, exec("UPDATE "+table+" SET kind = 'changed' WHERE _id = 42"))
+	doc, err = collections.GetDocument(ctx, stored)
+	require.NoError(t, err)
+	assert.Equal(t, "changed", doc.Document["kind"])
+
+	require.NoError(t, exec("DELETE FROM "+table+" WHERE _id = 42"))
+	_, err = collections.GetDocument(ctx, stored)
+	var gone *service.CollectionDocumentNotFoundError
+	require.ErrorAs(t, err, &gone)
+
+	list, err := collections.ListCollections(ctx, &service.ListCollectionsRequest{Database: "qrdb"})
+	require.NoError(t, err)
+	require.Len(t, list.Collections, 1, "a write must not create a collection")
+	assert.Equal(t, "Orders", list.Collections[0].Name)
+	assert.EqualValues(t, 1, list.Collections[0].DocumentCount)
+}
+
+// TestMySQLWire_CollectionNameWithCapital drives a collection whose name has
+// a capital letter through a MySQL client: it is listed, it is read and
+// written under any spelling of its name, and information_schema, which opens
+// every listed table, answers.
+func TestMySQLWire_CollectionNameWithCapital(t *testing.T) {
+	h, collections := collectionWithCapital(t)
+	srv := NewServer(&mockKVService{}, &mockAdminService{}, "127.0.0.1:0",
+		WithDatabaseName("qrdb"),
+		WithServiceRegistry(h.Registry),
+		WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+	)
+	require.NoError(t, srv.Start())
+	t.Cleanup(srv.Stop)
+	cfg := gomysql.NewConfig()
+	cfg.Net = "tcp"
+	cfg.Addr = srv.Addr()
+	cfg.User = "qrdb"
+	cfg.DBName = "qrdb"
+	cfg.AllowNativePasswords = true
+	cfg.Timeout = 30 * time.Second
+	db, err := sql.Open("mysql", cfg.FormatDSN())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	column := func(t *testing.T, query string) []string {
+		t.Helper()
+		rows, err := db.QueryContext(ctx, query)
+		require.NoError(t, err, query)
+		defer func() { _ = rows.Close() }()
+		var got []string
+		for rows.Next() {
+			var value string
+			require.NoError(t, rows.Scan(&value))
+			got = append(got, value)
+		}
+		require.NoError(t, rows.Err(), query)
+		return got
+	}
+
+	t.Run("listed", func(t *testing.T) {
+		assert.Contains(t, column(t, "SHOW TABLES"), "Orders")
+	})
+	for _, name := range []string{"Orders", "`Orders`", "orders", "ORDERS"} {
+		t.Run("read as "+name, func(t *testing.T) {
+			assert.Equal(t, []string{"seed"}, column(t, "SELECT kind FROM "+name))
+		})
+	}
+	t.Run("information_schema", func(t *testing.T) {
+		assert.Equal(t, []string{"Orders"}, column(t,
+			"SELECT table_name FROM information_schema.tables WHERE table_schema = 'qrdb' AND table_name = 'Orders'"))
+		assert.Equal(t, []string{"_id", "kind"}, column(t,
+			"SELECT column_name FROM information_schema.columns WHERE table_schema = 'qrdb' AND table_name = 'Orders' ORDER BY ordinal_position"))
+	})
+	for _, name := range []string{"Orders", "orders"} {
+		t.Run("written as "+name, func(t *testing.T) {
+			assertCollectionWrites(ctx, t, collections, func(stmt string) error {
+				_, err := db.ExecContext(ctx, stmt)
+				return err
+			}, name)
+		})
+	}
+
+	t.Run("beside a lower-case twin", func(t *testing.T) {
+		_, err := collections.CreateCollection(ctx, &service.CreateCollectionRequest{Name: "orders", Database: "qrdb"})
+		require.NoError(t, err)
+		_, err = collections.InsertDocument(ctx, &service.InsertDocumentRequest{
+			Collection: "orders", Database: "qrdb", Document: map[string]interface{}{"kind": "twin"},
+		})
+		require.NoError(t, err)
+
+		_, err = db.ExecContext(ctx, "UPDATE Orders SET kind = 'mine'")
+		require.NoError(t, err)
+		assert.Equal(t, []string{"mine"}, column(t, "SELECT kind FROM Orders"))
+		assert.Equal(t, []string{"twin"}, column(t, "SELECT kind FROM orders"))
+		_, err = db.ExecContext(ctx, "DELETE FROM Orders")
+		require.NoError(t, err)
+		assert.Empty(t, column(t, "SELECT kind FROM Orders"))
+		assert.Equal(t, []string{"twin"}, column(t, "SELECT kind FROM orders"))
+	})
 }
 
 // gmssqlRowString extracts the first (and only) column of a SHOW TABLES
