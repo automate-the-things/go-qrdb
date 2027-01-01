@@ -34,8 +34,9 @@ import (
 // createDatabaseRequest is the JSON payload for POST /v1/databases.
 type createDatabaseRequest struct {
 	// TenantID is accepted and discarded: a database's owner is the caller's
-	// authenticated tenant, whatever tenant the request names.
-	TenantID     string `json:"tenantId,omitempty"`
+	// authenticated tenant, whatever tenant the request names. Only this
+	// spelling is accepted; any other is an unknown member and refused.
+	TenantID     string `json:"tenantId,omitempty,case:strict"`
 	Name         string `json:"name"`
 	Backend      string `json:"backend"`
 	DataDir      string `json:"dataDir,omitempty"`
@@ -328,6 +329,7 @@ func (s *Server) handleListDatabases(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleDatabaseByName routes GET /v1/databases/{name},
+// GET /v1/databases/{name}/info,
 // DELETE /v1/databases/{name}, PATCH /v1/databases/{name}/protocol,
 // PATCH /v1/databases/{name}/etcd, PATCH /v1/databases/{name}/raft,
 // PATCH /v1/databases/{name}/barrier, PATCH /v1/databases/{name}/connection,
@@ -400,6 +402,10 @@ func (s *Server) handleDatabaseByName(w http.ResponseWriter, r *http.Request) {
 		s.handleDatabaseBarrierStatus(w, r, name)
 		return
 	}
+	if subPath == "info" && r.Method == http.MethodGet {
+		s.handleGetDatabase(w, r, name)
+		return
+	}
 	if s.dispatchDatabaseHolder(w, r, name, subPath) {
 		return
 	}
@@ -415,8 +421,9 @@ func (s *Server) handleDatabaseByName(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// handleGetDatabase handles GET /v1/databases/{name} -- returns information
-// about a specific database.
+// handleGetDatabase handles GET /v1/databases/{name} and
+// GET /v1/databases/{name}/info -- returns information about a specific
+// database.
 func (s *Server) handleGetDatabase(w http.ResponseWriter, r *http.Request, name string) {
 	info, err := s.databaseSvc.GetForTenant(r.Context(), name)
 	if err != nil {

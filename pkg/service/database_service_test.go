@@ -1295,6 +1295,157 @@ func TestDatabaseService_SystemTenantReachesItsOwnDatabases(t *testing.T) {
 	}
 }
 
+// droppingLogReclaimer runs onCheck in the drop's log check, after the drop
+// has resolved its database and before the manager drops it, and records the
+// tenant each check names.
+type droppingLogReclaimer struct {
+	failingLogReclaimer
+	onCheck func() error
+	checked []string
+}
+
+func (r *droppingLogReclaimer) CheckDropDatabaseLogs(_ context.Context, tenantID, _ string) error {
+	r.checked = append(r.checked, tenantID)
+	if r.onCheck == nil {
+		return nil
+	}
+	return r.onCheck()
+}
+
+func (*droppingLogReclaimer) DropDatabaseLogs(context.Context, string, string, string) error {
+	return nil
+}
+
+// newSharedNameService returns a service that holds two databases named
+// "shared", the system tenant's and acme's, and acme's database.
+func newSharedNameService(t *testing.T) (*DatabaseService, *database.Database) {
+	t.Helper()
+	svc := newTestDatabaseService(t).(*DatabaseService)
+	if _, err := svc.CreateForTenant(systemRoleCtx("admin"), testDBConfig("shared")); err != nil {
+		t.Fatalf("create the system tenant's database: %v", err)
+	}
+	if _, err := svc.CreateForTenant(tenantCtx("acme"), testDBConfig("shared")); err != nil {
+		t.Fatalf("create acme's database: %v", err)
+	}
+	other, err := svc.manager.GetOwned("shared", "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return svc, other
+}
+
+// assertDatabaseKept fails the test unless the manager still holds want, open
+// and not dropping, for its owner.
+func assertDatabaseKept(t *testing.T, svc *DatabaseService, want *database.Database) {
+	t.Helper()
+	got, err := svc.manager.GetOwned(want.Name(), want.TenantID())
+	if err != nil {
+		t.Fatalf("%s's database %q: %v", want.TenantID(), want.Name(), err)
+	}
+	if got != want || got.Status() != database.StatusOpen {
+		t.Errorf("%s's database %q was replaced or closed: status %s", want.TenantID(), want.Name(), got.Status())
+	}
+}
+
+// TestDropForTenant_SystemTenantDropsItsOwnOfASharedName: with another
+// tenant's database of the same name, the system tenant's drop removes the
+// system tenant's database and leaves the other as it was.
+func TestDropForTenant_SystemTenantDropsItsOwnOfASharedName(t *testing.T) {
+	svc, other := newSharedNameService(t)
+	logs := &droppingLogReclaimer{}
+	svc.SetLogReclaimer(logs)
+	caller := systemRoleCtx("admin")
+
+	if err := svc.DropForTenant(caller, "shared"); err != nil {
+		t.Fatalf("DropForTenant: %v", err)
+	}
+	var notFound *database.NotFoundError
+	if _, err := svc.GetForTenant(caller, "shared"); !errors.As(err, &notFound) {
+		t.Errorf("GetForTenant after the drop = %v, want *database.NotFoundError", err)
+	}
+	if len(logs.checked) != 1 || !tenantid.IsSystem(logs.checked[0]) {
+		t.Errorf("the log check ran for tenants %q, want once for the system tenant", logs.checked)
+	}
+	assertDatabaseKept(t, svc, other)
+}
+
+// TestDropForTenant_SystemTenantDropOfAGoneDatabase: when the system tenant's
+// database goes away while its drop runs, the drop answers not found and
+// another tenant's database of the same name stays.
+func TestDropForTenant_SystemTenantDropOfAGoneDatabase(t *testing.T) {
+	svc, other := newSharedNameService(t)
+	caller := systemRoleCtx("admin")
+	svc.SetLogReclaimer(&droppingLogReclaimer{onCheck: func() error {
+		return svc.manager.DropForTenant(caller, "shared")
+	}})
+
+	var notFound *database.NotFoundError
+	if err := svc.DropForTenant(caller, "shared"); !errors.As(err, &notFound) {
+		t.Errorf("DropForTenant = %v, want *database.NotFoundError", err)
+	}
+	assertDatabaseKept(t, svc, other)
+}
+
+// TestDropForTenant_SystemTenantLogCheckRefusesTheDrop: a refused log check
+// refuses the system tenant's drop before anything is dropped.
+func TestDropForTenant_SystemTenantLogCheckRefusesTheDrop(t *testing.T) {
+	svc, other := newSharedNameService(t)
+	caller := systemRoleCtx("admin")
+	own, err := svc.manager.GetForTenant(caller, "shared")
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.SetLogReclaimer(&droppingLogReclaimer{onCheck: func() error { return errReclaimLogs }})
+
+	if err := svc.DropForTenant(caller, "shared"); !errors.Is(err, errReclaimLogs) {
+		t.Errorf("DropForTenant = %v, want the log check's refusal", err)
+	}
+	assertDatabaseKept(t, svc, own)
+	assertDatabaseKept(t, svc, other)
+}
+
+// TestDropForTenant_SystemTenantResumesAFencedDrop: a drop of the system
+// tenant's database that stops with its fence set is finished by the next one,
+// which runs the log check again. A fenced database of another tenant stays
+// not found to the system tenant.
+func TestDropForTenant_SystemTenantResumesAFencedDrop(t *testing.T) {
+	svc, other := newSharedNameService(t)
+	caller := systemRoleCtx("admin")
+	logs := &flakyLogReclaimer{fails: 1}
+	svc.SetLogReclaimer(logs)
+	if err := svc.DropForTenant(caller, "shared"); !errors.Is(err, errReclaimLogs) {
+		t.Fatalf("first DropForTenant = %v, want the log reclamation failure", err)
+	}
+	var dropping *database.DroppingError
+	if _, err := svc.GetForTenant(caller, "shared"); !errors.As(err, &dropping) {
+		t.Fatalf("GetForTenant after the stopped drop = %v, want *database.DroppingError", err)
+	}
+
+	refuse := &droppingLogReclaimer{onCheck: func() error { return errReclaimLogs }}
+	svc.SetLogReclaimer(refuse)
+	if err := svc.DropForTenant(caller, "shared"); !errors.Is(err, errReclaimLogs) || len(refuse.checked) != 1 {
+		t.Errorf("DropForTenant = %v after %d log checks, want the one check's refusal", err, len(refuse.checked))
+	}
+
+	svc.SetLogReclaimer(logs)
+	if err := svc.DropForTenant(caller, "shared"); err != nil {
+		t.Fatalf("repeated DropForTenant: %v", err)
+	}
+	var notFound *database.NotFoundError
+	if _, err := svc.GetForTenant(caller, "shared"); !errors.As(err, &notFound) {
+		t.Errorf("GetForTenant after the repeated drop = %v, want *database.NotFoundError", err)
+	}
+	assertDatabaseKept(t, svc, other)
+
+	other.SetDropping(true)
+	if err := svc.DropForTenant(caller, "shared"); !errors.As(err, &notFound) {
+		t.Errorf("DropForTenant of acme's fenced database = %v, want *database.NotFoundError", err)
+	}
+	if _, err := svc.manager.GetOwnedIgnoringFence("shared", "acme"); err != nil {
+		t.Errorf("acme's database after the system tenant's drop: %v", err)
+	}
+}
+
 // TestDatabaseService_SystemCreateIsSystemOwned: a system-tenant create
 // cannot plant a database in another tenant by naming it in the request; the
 // database is the system tenant's, as a tenant's create is that tenant's.
