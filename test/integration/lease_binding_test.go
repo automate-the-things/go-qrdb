@@ -68,10 +68,8 @@ func assertLeaseBindings(t *testing.T, ca *testCA, adminPorts []int, leaderPort 
 	}
 }
 
-// leaseSMType is the state machine these tests run qrdbd on. qrdbd's lease
-// service needs an MVCC-backed shard: on sm_type pebble a grant is refused
-// with 501 before it reaches the state machine. The Pebble state machine's
-// lease bindings are covered at the state-machine level, by
+// leaseSMType is the state machine these tests run qrdbd on. The Pebble state
+// machine's lease bindings are covered at the state-machine level, by
 // pkg/store/lease_binding_test.go, through the same commands Raft applies.
 const leaseSMType = "mvcc"
 
@@ -109,6 +107,9 @@ type restartableCluster struct {
 	memberIDs  string
 	config     string
 	cmds       []*exec.Cmd
+
+	// logs are the nodes' outputs since the last start.
+	logs []*nodeLog
 }
 
 func newRestartableCluster(t *testing.T, smType string) *restartableCluster {
@@ -139,6 +140,7 @@ func (c *restartableCluster) start(t *testing.T, round int) int {
 	t.Helper()
 	peers := buildPeersFlag(c.raftPorts)
 	c.cmds = make([]*exec.Cmd, 3)
+	c.logs = []*nodeLog{{}, {}, {}}
 	for i := range 3 {
 		args := []string{
 			"start",
@@ -156,7 +158,7 @@ func (c *restartableCluster) start(t *testing.T, round int) int {
 			"--grpc-port", fmt.Sprintf("%d", c.grpcPorts[i]),
 		}
 		args = append(args, c.nodeTLS[i]...)
-		c.cmds[i] = startNode(t, c.bin, args, fmt.Sprintf("[node%d-R%d] ", i+1, round))
+		c.cmds[i] = startNode(t, c.bin, args, fmt.Sprintf("[node%d-R%d] ", i+1, round), c.logs[i])
 	}
 	// Round 1 is the cluster's first boot; every later round finds the
 	// barrier the first boot initialized, sealed again by the restart.
