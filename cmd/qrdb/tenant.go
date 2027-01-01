@@ -362,7 +362,10 @@ changing nothing, until the strict-isolation cluster feature is active.`,
 				req.Status = &s
 			}
 			if cmd.Flags().Changed("isolation-policy") {
-				p := tenantIsolationPolicyFlag(isoPolicy)
+				p, err := tenantIsolationPolicyFlag(isoPolicy)
+				if err != nil {
+					return err
+				}
 				req.IsolationPolicy = &p
 			}
 
@@ -388,13 +391,16 @@ changing nothing, until the strict-isolation cluster feature is active.`,
 }
 
 // tenantIsolationPolicyFlag maps the --isolation-policy value to the wire
-// form: inherit is the empty policy. Any other value goes to the server
-// unchanged, which refuses one it does not know.
-func tenantIsolationPolicyFlag(v string) string {
-	if v == "inherit" {
-		return ""
+// form: inherit is the empty policy. Any value but inherit and strict, an
+// empty one included, is refused before anything is sent.
+func tenantIsolationPolicyFlag(v string) (string, error) {
+	switch v {
+	case "inherit":
+		return "", nil
+	case "strict":
+		return v, nil
 	}
-	return v
+	return "", &InvalidArgError{Arg: "--isolation-policy", Reason: strconv.Quote(v) + " is not inherit or strict"}
 }
 
 // tenantMetadataFlag turns the --metadata and --clear-metadata flags into the

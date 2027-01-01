@@ -608,6 +608,9 @@ func BuildAuthMiddleware(cfg AuthMiddlewareConfig) (*middleware.AuthMiddleware, 
 		// forwarding path never runs the authenticator chain, so it needs the
 		// gate wired separately or a revoked cluster node keeps forwarding.
 		middleware.WithRevocationChecker(revocation),
+		// The authenticator itself, not one like it: an in-process check of
+		// a certificate shares its trust pool, tenants and revocation cache.
+		middleware.WithClientCertificateVerifier(mtlsAuthenticator),
 		middleware.WithMTLSBindingPolicy(cfg.MTLSBindingPolicy),
 		middleware.WithPeerAttestationGate(cfg.PeerAttestation),
 		middleware.WithStrictSeparation(cfg.StrictSeparation),

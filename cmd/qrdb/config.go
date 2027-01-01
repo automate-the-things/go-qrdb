@@ -156,15 +156,26 @@ func scopeClientToDatabase(c *sdk.Client, database, transportType string) (*sdk.
 	return scoped, nil
 }
 
+// tlsOptions returns the transport options for the TLS flags that are set:
+// none when every one is empty, which leaves the connection as the transport
+// makes it by default. A server name alone enables TLS, so it is refused
+// without a CA file rather than ignored on a plaintext connection.
+func tlsOptions(caFile, certFile, keyFile, tlsServerName string) []transport.Option {
+	var opts []transport.Option
+	if caFile != "" || certFile != "" || keyFile != "" {
+		opts = append(opts, transport.WithTLS(certFile, keyFile, caFile))
+	}
+	if tlsServerName != "" {
+		opts = append(opts, transport.WithTLSServerName(tlsServerName))
+	}
+	return opts
+}
+
 // buildClient constructs an SDK client using the resolved transport type
 // and address. TLS options are applied when the corresponding flags are
 // provided.
-func buildClient(ctx context.Context, transportType, address, caFile, certFile, keyFile string, timeout time.Duration) (*sdk.Client, error) {
-	var tlsOpts []transport.Option
-	if caFile != "" || certFile != "" || keyFile != "" {
-		tlsOpts = append(tlsOpts, transport.WithTLS(certFile, keyFile, caFile))
-	}
-	return connectClient(ctx, transportType, address, timeout, tlsOpts...)
+func buildClient(ctx context.Context, transportType, address, caFile, certFile, keyFile, tlsServerName string, timeout time.Duration) (*sdk.Client, error) {
+	return connectClient(ctx, transportType, address, timeout, tlsOptions(caFile, certFile, keyFile, tlsServerName)...)
 }
 
 // connectClient connects to address over transportType, applying tlsOpts after

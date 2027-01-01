@@ -168,13 +168,17 @@ func TestTenantUpdateCmd_IsolationPolicyFlag(t *testing.T) {
 	if _, err := executeRootCmd(t, svc, "table", "tenant", "update", "acme", "--isolation-policy", "inherit"); err != nil {
 		t.Fatalf("--isolation-policy inherit: %v", err)
 	}
-	_, err := executeRootCmd(t, svc, "table", "tenant", "update", "acme", "--isolation-policy", "loose")
-	var bad *tenant.InvalidIsolationPolicyError
-	if !errors.As(err, &bad) {
-		t.Fatalf("--isolation-policy loose = %T %v; want *tenant.InvalidIsolationPolicyError", err, err)
-	}
-	if got, _ := svc.GetTenant(ctx, "acme"); got.IsolationPolicy != tenant.TenantIsolationPolicyInherit {
-		t.Fatalf("a refused update stored %q", got.IsolationPolicy)
+	// Any other value is refused before the update is sent, so the
+	// description that came with it is not stored either.
+	for _, value := range []string{"loose", "operator-access", "Strict", ""} {
+		_, err := executeRootCmd(t, svc, "table", "tenant", "update", "acme", "--description", "refused", "--isolation-policy", value)
+		var bad *InvalidArgError
+		if !errors.As(err, &bad) || bad.Arg != "--isolation-policy" {
+			t.Fatalf("--isolation-policy %q = %T %v; want *InvalidArgError on --isolation-policy", value, err, err)
+		}
+		if got, _ := svc.GetTenant(ctx, "acme"); got.IsolationPolicy != tenant.TenantIsolationPolicyInherit || got.Description != "d" {
+			t.Fatalf("a refused update stored policy %q, description %q", got.IsolationPolicy, got.Description)
+		}
 	}
 
 	if _, err := executeRootCmd(t, svc, "table", "tenant", "update", "acme", "--isolation-policy", "strict"); err != nil {
@@ -185,7 +189,7 @@ func TestTenantUpdateCmd_IsolationPolicyFlag(t *testing.T) {
 	}
 
 	// A strict tenant never goes back to inherit.
-	_, err = executeRootCmd(t, svc, "table", "tenant", "update", "acme", "--isolation-policy", "inherit")
+	_, err := executeRootCmd(t, svc, "table", "tenant", "update", "acme", "--isolation-policy", "inherit")
 	var change *tenant.IsolationPolicyChangeError
 	if !errors.As(err, &change) {
 		t.Fatalf("strict -> inherit = %T %v; want *tenant.IsolationPolicyChangeError", err, err)

@@ -128,12 +128,14 @@ func (e *NodeIdentityMismatchError) Unwrap() error {
 // node's certificate must chain to the CA --ca-file names and carry the
 // SPIFFE node ID of the node the barrier status lists, so an endpoint
 // published for one node cannot be answered by another host. The client
-// certificate of --cert-file and --key-file, when both are set, is presented.
+// certificate of --cert-file and --key-file, when both are set, is presented,
+// and --tls-server-name, when set, is the server name sent to every node.
 type nodeDialer struct {
-	roots   *x509.CertPool
-	cert    *tls.Certificate
-	timeout time.Duration
-	clients []*sdk.Client
+	roots         *x509.CertPool
+	cert          *tls.Certificate
+	tlsServerName string
+	timeout       time.Duration
+	clients       []*sdk.Client
 }
 
 // newNodeDialer reads the root command's connection flags. It refuses
@@ -145,6 +147,7 @@ func newNodeDialer(cmd *cobra.Command) (*nodeDialer, error) {
 	certFile, _ := root.GetString("cert-file")
 	keyFile, _ := root.GetString("key-file")
 	d := &nodeDialer{}
+	d.tlsServerName, _ = root.GetString("tls-server-name")
 	d.timeout, _ = root.GetDuration("timeout")
 	if caFile == "" {
 		return nil, &FanOutCAFileRequiredError{}
@@ -172,6 +175,7 @@ func (d *nodeDialer) nodeTLS(node string, refused *atomic.Pointer[NodeIdentityMi
 	cfg := &tls.Config{
 		MinVersion: tls.VersionTLS13,
 		RootCAs:    d.roots,
+		ServerName: d.tlsServerName,
 		VerifyConnection: func(cs tls.ConnectionState) error {
 			err := check(cs)
 			var mismatch *NodeIdentityMismatchError
@@ -273,18 +277,18 @@ func dialServingNodes(cmd *cobra.Command, nodes []transport.TenantBarrierNode) (
 	return out, d.close, nil
 }
 
-// sendToServingNodes sends op to every node at once and reports them in the
-// order given. A node's init waits, up to the group's startup budget, for its
-// replica of the tenant's home group to have a leader, which needs a quorum of
-// the group's nodes initialized: sent one node at a time, the first would hold
-// the fan-out for that whole budget. A node that refuses op, or could not be reached, does
-// not stop the others; they are reported together as *BarrierFanOutError
-// naming opName.
 // barrierInitOp sends one barrier request to one serving node and returns
 // that node's answer: a barrier init's response, or nil for a request,
 // such as an unseal, that answers none.
 type barrierInitOp func(context.Context, transport.TenantClient) (*transport.TenantBarrierInitResponse, error)
 
+// sendToServingNodes sends op to every node at once and reports them in the
+// order given. A node's init waits, up to the group's startup budget, for its
+// replica of the tenant's home group to have a leader, which needs a quorum of
+// the group's nodes initialized: sent one node at a time, the first would hold
+// the fan-out for that whole budget. A node that refuses op, or could not be
+// reached, does not stop the others; they are reported together as
+// *BarrierFanOutError naming opName.
 func sendToServingNodes(ctx context.Context, nodes []servingNode, opName string, op barrierInitOp) ([]nodeResult, error) {
 	errs := make([]error, len(nodes))
 	resps := make([]*transport.TenantBarrierInitResponse, len(nodes))

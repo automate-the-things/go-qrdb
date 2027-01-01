@@ -184,6 +184,10 @@ func (f failingLogService) SignHead(context.Context, *service.SignHeadRequest) (
 	return nil, f.err
 }
 
+func (f failingLogService) AddCosignatures(context.Context, *service.AddCosignaturesRequest) (*service.AddCosignaturesResponse, error) {
+	return nil, f.err
+}
+
 func (f failingLogService) RotateKey(context.Context, *service.RotateKeyRequest) (*service.RotateKeyResponse, error) {
 	return nil, f.err
 }

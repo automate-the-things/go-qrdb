@@ -163,6 +163,7 @@ func newRolesGetCmd() *cobra.Command {
 	return cmd
 }
 
+// newRolesGetByNameCmd creates the "roles get-by-name" subcommand.
 func newRolesGetByNameCmd() *cobra.Command {
 	var tenantID string
 
@@ -248,6 +249,7 @@ func newRolesDeleteCmd() *cobra.Command {
 	return cmd
 }
 
+// newRolesAssignCmd creates the "roles assign" subcommand.
 func newRolesAssignCmd() *cobra.Command {
 	var opTenant string
 	var (

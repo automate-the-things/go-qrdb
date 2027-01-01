@@ -41,10 +41,17 @@ func (m *noReadIndexManager) Scan(string, []byte, []byte) (map[string][][]byte, 
 
 // TestLookupIndex_PageRefused proves the kv, regular and fast state machines
 // answer an index page with a typed refusal, with and without an index
-// manager, and never read the index for it (SPEC row index-paging).
+// manager, and never read the index for it (SPEC row index-paging). An index
+// the manager's catalog does not hold is reported missing, and a catalog that
+// cannot be read is reported as itself.
 func TestLookupIndex_PageRefused(t *testing.T) {
 	ctx := context.Background()
 	im := &noReadIndexManager{t: t}
+	catalog := func(entries []interface{}, err error) {
+		im.mu.Lock()
+		defer im.mu.Unlock()
+		im.listResult, im.listErr = entries, err
+	}
 	kvBare, kvIndexed := newTestKVSM(), newTestKVSM(WithKVIndexManager(im))
 	fastBare, _ := newTestFSM()
 	fastIndexed, _ := newTestFSM(WithIndexManager(im))
@@ -78,6 +85,7 @@ func TestLookupIndex_PageRefused(t *testing.T) {
 				t.Errorf("page with no index manager = %v, %v; want ServiceNotConfiguredError for index", got, err)
 			}
 
+			catalog([]interface{}{"by_name", "by_team"}, nil)
 			got, err = tc.indexed()
 			var unsupported *index.PageUnsupportedError
 			if !errors.As(err, &unsupported) || got != nil {
@@ -85,6 +93,28 @@ func TestLookupIndex_PageRefused(t *testing.T) {
 			}
 			if unsupported.IndexName != req.IndexName || unsupported.Reason == "" {
 				t.Errorf("refusal = %+v; want index %q and a reason", unsupported, req.IndexName)
+			}
+
+			for _, entries := range [][]interface{}{nil, {"by_name", "by_team_2"}} {
+				catalog(entries, nil)
+				got, err = tc.indexed()
+				var notFound *index.NotFoundError
+				if !errors.As(err, &notFound) || notFound.Name != req.IndexName || got != nil {
+					t.Errorf("page with catalog %v = %v, %v; want *index.NotFoundError for %q", entries, got, err, req.IndexName)
+				}
+			}
+
+			unread := errors.New("catalog not readable")
+			catalog(nil, unread)
+			if got, err = tc.indexed(); !errors.Is(err, unread) || got != nil {
+				t.Errorf("page with a failed catalog = %v, %v; want the catalog's error", got, err)
+			}
+
+			catalog([]interface{}{42}, nil)
+			got, err = tc.indexed()
+			var incomplete *IncompleteDataError
+			if !errors.As(err, &incomplete) || got != nil {
+				t.Errorf("page with an unnamed catalog entry = %v, %v; want *IncompleteDataError", got, err)
 			}
 		})
 	}

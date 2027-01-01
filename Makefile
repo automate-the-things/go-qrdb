@@ -413,7 +413,7 @@ RELEASE_ASSETS_SH := ./scripts/release-assets.sh
 # built in a job of its own.
 IMAGE_SBOM_DIR ?= bin
 
-.PHONY: release-assets release-server-tarballs release-sdk-pack release-sums release-assets-check sbom sbom-image
+.PHONY: release-assets release-server-tarballs release-sdk-pack release-sums release-assets-check sbom sbom-image sbom-image-standin
 release-assets:
 	@$(MAKE) --no-print-directory release-artifacts
 	@$(MAKE) --no-print-directory release-server-tarballs
@@ -443,6 +443,13 @@ sbom-image:
 	@$(stage-gomodauth) \
 	eval "$${GOMODAUTH:-}"; \
 	GO='$(GO)' $(RELEASE_ASSETS_SH) image-sbom $(IMAGE_SBOM_DIR) $(BUILD_VERSION) '$(SOURCE_DATE_EPOCH)' qrdbd:$(BUILD_VERSION)
+
+# sbom-image-standin writes that file from the first platform's server tarball in RELEASE_DIR, for a job that compares
+# builds, publishes nothing and has no image (ci.yml's reproducible-a and reproducible-b).
+sbom-image-standin:
+	@$(stage-gomodauth) \
+	eval "$${GOMODAUTH:-}"; \
+	GO='$(GO)' $(RELEASE_ASSETS_SH) image-sbom-standin $(IMAGE_SBOM_DIR) $(BUILD_VERSION) '$(SOURCE_DATE_EPOCH)' $(RELEASE_DIR) $(firstword $(RELEASE_PLATFORMS))
 
 # release-sums writes a sha256sum-format .sha256 beside each binary, tarball and SBOM.
 release-sums:
@@ -2134,11 +2141,10 @@ vet-sdk:
 # check-no-deprecated-credential-retrieve, check-no-alias-language and check-lean-standalone each run
 # a subset of those tests under the same $(GOTEST), so lint-gates runs them through check-action-pins
 # alone and never twice. CI runs lint-gates in the legs LINT_GATES_LEGS, one job each (ci.yml's
-# lint-gates matrix), split by measured time: `buildgates` is check-action-pins, `analyzer` the
-# secure-analyzer self-test, `gates` the rest.
-LINT_GATES_LEGS       := gates buildgates analyzer
-LINT_GATES_buildgates := check-action-pins test-it-prebuild-trace
-LINT_GATES_analyzer   := test-secure-analyzer
+# lint-gates matrix), split by measured time: `buildgates` is check-action-pins, its prebuild trace
+# and the secure-analyzer self-test, `gates` the rest.
+LINT_GATES_LEGS       := gates buildgates
+LINT_GATES_buildgates := check-action-pins test-it-prebuild-trace test-secure-analyzer
 LINT_GATES_gates      := test-require-tool check-bundled-gosec test-bundled-gosec \
 	check-tool-versions test-tool-versions check-proto-breaking test-proto-breaking \
 	check-licence-headers test-licence-headers test-deps-check test-trivy-db \

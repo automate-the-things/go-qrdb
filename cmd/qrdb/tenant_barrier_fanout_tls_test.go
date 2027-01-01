@@ -80,8 +80,8 @@ func newNodePKI(t *testing.T) *nodePKI {
 }
 
 // leaf issues a server certificate for 127.0.0.1 carrying the SPIFFE node ID
-// of nodeID, or no node ID when nodeID is empty.
-func (p *nodePKI) leaf(t *testing.T, nodeID string) tls.Certificate {
+// of nodeID, or no node ID when nodeID is empty, and the host names dnsNames.
+func (p *nodePKI) leaf(t *testing.T, nodeID string, dnsNames ...string) tls.Certificate {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -95,6 +95,7 @@ func (p *nodePKI) leaf(t *testing.T, nodeID string) tls.Certificate {
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
+		DNSNames:     dnsNames,
 	}
 	if nodeID != "" {
 		u, err := url.Parse(spiffe.NodeURI(fanOutTrustDomain, nodeID))

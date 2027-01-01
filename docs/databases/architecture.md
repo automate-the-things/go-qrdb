@@ -319,7 +319,7 @@ Node configuration keeps only what is genuinely a property of the node:
 |---|---|
 | run mode (`raft` / `standalone`) | whether the node hosts Raft groups at all |
 | control-plane store — `raft.sm_type` / `raft.sm_storage` (raft mode), `storage.backend` (standalone) | the store that holds the system tenant's catalog, users, tenants, placement and the system database; **never** another database's data |
-| `database_defaults` — `backend`, `replicas`, `raft.clusterMode`, `raft.state_storage` ([configuration](../12-configuration.md#database_defaults); `database.DefaultsFromConfig` converts them to `database.Defaults`) | filled into a database record at creation when the caller left the field empty; never consulted again for that database. The record stores the resolved values: the backend (from `backend`, else the node's run mode: raft, or pebble standalone) and, for a raft database, a `raft` block with the cluster mode, `state_storage` and issued shard ID, added when the request carried none |
+| `database_defaults` — `backend`, `replicas`, `raft.cluster_mode`, `raft.state_storage` ([configuration](../12-configuration.md#database_defaults); `database.DefaultsFromConfig` converts them to `database.Defaults`) | filled into a database record at creation when the caller left the field empty; never consulted again for that database. The record stores the resolved values: the backend (from `backend`, else the node's run mode: raft, or pebble standalone) and, for a raft database, a `raft` block with the cluster mode, `state_storage` and issued shard ID, added when the request carried none |
 | `storage.objstore` provider profiles and credentials | how the node reaches an object store; a database chooses `objstore`, the node supplies the credentials |
 | `storage.volume_pools` | where volume and raft tenants' data roots are allocated |
 | Raft tuning, data directory root, listeners | unchanged |
@@ -1573,8 +1573,31 @@ Each choice is kept with the alternatives not taken and the reason each lost.
    note. A `vlog.Cosigner` signs only a
    checkpoint the log signed that extends the last one it signed, checked with
    a consistency proof, and refuses any other with
-   `CheckpointNotExtendingError`. These are library types: no transport or
-   command serves them yet.
+   `CheckpointNotExtendingError`.
+
+   The log stores the cosignatures in its checkpoint record
+   (`c/<size>`), so a reader gets one note with every line.
+   `LogService.AddCosignatures` takes a checkpoint note with cosignature
+   lines. It verifies each line against the descriptor's cosigners before the
+   propose, and sub-type 12 (`AddCosignatures`) carries the note. The apply
+   verifies no signature, as for the log's own; it compares the text with the
+   stored checkpoint, refuses a line of a key the descriptor does not list,
+   and keeps each cosigner's line with the highest timestamp, so an older note
+   handed in again changes nothing. One refused line refuses the note:
+
+   | Refusal | When |
+   |---|---|
+   | `CheckpointNotFoundError` | the log holds no checkpoint of that size |
+   | `CheckpointTextMismatchError` | the text is not the stored checkpoint's |
+   | `UnknownCosignerError` | a line is by a key that is no cosigner of the log |
+   | `CosignatureError` | a line does not verify, or the note's 16 lines are full |
+   | `InvalidCosignedNoteError` | not a checkpoint, no cosigner's line, or the log's own line altered |
+
+   Adding cosignatures, and creating or rotating the key of a log that has
+   cosigners, needs the `verifiable-log-cosignatures` feature on every replica
+   (`LogFeatureNotActiveError` until then). A tenant's audit instance has no
+   cosigners, so every line is refused there. No transport or command serves
+   this yet.
 3. **Hashing at apply** (§4): the tree is always current and atomic with the
    entry, with one proposal per append and about two SHA-256 and two record
    writes per entry. Not taken: an integrator proposing tree hashes after commit

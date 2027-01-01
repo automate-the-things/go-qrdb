@@ -215,7 +215,7 @@ system-tenant permission.
 | `--metadata` | `key=value`, repeatable | **replaces the whole metadata map** with the given entries |
 | `--clear-metadata` | bool | removes every metadata entry; not with `--metadata` |
 | `--status` | string | **`active \| suspended \| disabled`**; needs `tenants:set_status` (system-tenant Admin only) |
-| `--isolation-policy` | string | **`inherit \| strict`**; refused until the `strict-isolation` feature is active (see [`qrdb cluster-isolation-policy`](#qrdb-cluster-isolation-policy)) |
+| `--isolation-policy` | string | **`inherit \| strict`**, any other value is refused before anything is sent; refused until the `strict-isolation` feature is active (see [`qrdb cluster-isolation-policy`](#qrdb-cluster-isolation-policy)) |
 
 A flag that is not given leaves its field unchanged. `--metadata` splits each
 entry at the first `=`, so a value may contain `=`; an entry with no `=` or an
