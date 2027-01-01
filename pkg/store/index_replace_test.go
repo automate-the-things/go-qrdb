@@ -366,6 +366,37 @@ func TestIndexReplace_NilBatchRefused(t *testing.T) {
 	}
 }
 
+// withUpdateHooks runs chunk at each chunk a replacement commits and commit
+// in place of an Update's own commit, until the returned func is called, and
+// at the latest until the test ends, however it ends.
+func withUpdateHooks(t *testing.T, chunk func(chunk, update *pebble.Batch), commit func(*pebble.Batch) error) (restore func()) {
+	t.Helper()
+	oldChunk, oldCommit := backfillChunkHook, commitPebbleBatch
+	restore = func() { backfillChunkHook, commitPebbleBatch = oldChunk, oldCommit }
+	t.Cleanup(restore)
+	backfillChunkHook, commitPebbleBatch = chunk, commit
+	return restore
+}
+
+// TestIndexReplace_HooksEndWithTheirTest leaves a test that set the Update
+// hooks before it restored them: the next Update runs without them.
+func TestIndexReplace_HooksEndWithTheirTest(t *testing.T) {
+	commit := commitPebbleBatch
+	defer func() { backfillChunkHook, commitPebbleBatch = nil, commit }()
+	t.Run("ends early", func(t *testing.T) {
+		withUpdateHooks(t, func(_, _ *pebble.Batch) {}, func(*pebble.Batch) error {
+			return errors.New("injected commit failure")
+		})
+	})
+	if backfillChunkHook != nil {
+		t.Error("the chunk hook outlives the test that set it")
+	}
+	s := openReplaceStore(t, vfs.NewMem())
+	if _, err := applyAll(t, s, 1, replacePut("doc/1")); err != nil {
+		t.Errorf("Update after the test = %v; want the real commit", err)
+	}
+}
+
 // TestIndexReplace_CrashAtEachStep stops an Update that deletes a record,
 // puts one and replaces or drops their recorded index: by a crash after each
 // chunk the replacement commits ahead of the Update and before the Update's
@@ -418,19 +449,16 @@ func TestIndexReplace_CrashAtEachStep(t *testing.T) {
 				stopped[step] = fs.CrashClone(vfs.CrashCloneCfg{UnsyncedDataPercent: 100, RNG: rand.New(rand.NewPCG(1, 2))})
 			}
 			chunks := 0
-			backfillChunkHook = func(_, _ *pebble.Batch) {
+			commitFailed := errors.New("injected commit failure")
+			restore := withUpdateHooks(t, func(_, _ *pebble.Batch) {
 				chunks++
 				crash("crash at chunk " + string(rune('0'+chunks)))
-			}
-			commit := commitPebbleBatch
-			commitFailed := errors.New("injected commit failure")
-			commitPebbleBatch = func(*pebble.Batch) error {
+			}, func(*pebble.Batch) error {
 				crash("crash at the commit")
 				return commitFailed
-			}
+			})
 			_, err := applyAll(t, s, 20, cmds...)
-			commitPebbleBatch = commit
-			backfillChunkHook = nil
+			restore()
 			if !errors.Is(err, commitFailed) {
 				t.Fatalf("Update with a failing commit = %v; want %v", err, commitFailed)
 			}
