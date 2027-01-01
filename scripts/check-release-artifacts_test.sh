@@ -17,7 +17,7 @@
 # correct release set, with and without SHA256SUMS, and names every file that
 # is not what its name says -- the wrong GOARCH and ELF machine, a plain
 # binary as the -fips one and the reverse, a -fips binary built on another
-# FIPS module than the pinned one, a build without -trimpath, with
+# FIPS module than the pinned one or on another snapshot of its version, a build without -trimpath, with
 # the checkout's VCS state stamped or with a release tag missing, a missing artifact, a SHA256SUMS with an extra line, a
 # missing line or a wrong hash -- refuses a goarch it has no ELF machine for
 # and a build variable that is not its own pin,
@@ -49,6 +49,8 @@ fips=$(mkvar RELEASE_FIPS_MODULE)
 [ -n "$fips" ] && [ "$fips" != off ] || { echo "RELEASE_FIPS_MODULE is '$fips'" >&2; exit 1; }
 # What a binary built on the pinned module records.
 recorded=v1.26.0-cd900eea
+# Another snapshot of the same version, as long as recorded.
+othersnap=v1.26.0-00000000
 
 ver=1.2.3-fixture
 tags="fixa fixb"
@@ -186,6 +188,13 @@ copyset
 cp "$work/latest-arm64" "$d/$a64-fips"
 fails "a -fips binary built on another FIPS module fails on the FIPS setting" "$d" 0 "$platforms" \
 	"$a64-fips: GOFIPS140 is latest, want $recorded"
+
+# The toolchain holds one snapshot of a version, so this record is rewritten in
+# a copy of the good binary, at equal length.
+copyset
+LC_ALL=C sed "s/GOFIPS140=$recorded/GOFIPS140=$othersnap/g" "$good/$a64-fips" >"$d/$a64-fips"
+fails "a -fips binary on another snapshot of the version fails on the FIPS setting" "$d" 0 "$platforms" \
+	"$a64-fips: GOFIPS140 is $othersnap, want $recorded" "check-release-artifacts: FAILED: 1 findings"
 
 # A changed RELEASE_FIPS_MODULE is refused whatever the artifacts record.
 for m in latest certified v1.0.0 off; do

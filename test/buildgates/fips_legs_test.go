@@ -34,7 +34,8 @@
 //   - FIPS_WEIGHTS weighs a package of neither suite;
 //   - ci.yml's matrix is not FIPS_LEGS on each of the two modules, its
 //     FIPS_ENV does not select the matrix's module, or it lets one leg's failure cancel the
-//     others, or its test step runs -race or does not run the matrix's leg;
+//     others, or its test step runs -race, does not run the matrix's leg or
+//     does not put FIPS_ENV in front of it;
 //   - the CI image's base stage does not leave the pinned module unpacked in
 //     its module cache, which the shards cannot write to;
 //   - a leg has no time limit of its own, one over the hosted runner's
@@ -61,7 +62,11 @@ import (
 )
 
 const (
-	fipsLegTarget  = "make test-fips-leg FIPS_LEG="
+	fipsLegTarget = "make test-fips-leg FIPS_LEG="
+	// fipsLegCmd opens the command the toolchain container runs: the job's
+	// FIPS_ENV in front of the shard. The container gets a fixed environment,
+	// so a shard without this prefix runs on no FIPS module.
+	fipsLegCmd     = "\"$FIPS_ENV " + fipsLegTarget
 	fipsLegKey     = "leg"
 	fipsLegEnv     = "${{ matrix.leg }}"
 	fipsLegFix     = "print-fips-packages must list every package of `make test` and `make test-sdk`"
@@ -154,6 +159,10 @@ func fipsJobProblems(body []byte, legs, modules []string, buildLeg string) []str
 		if s.Env["FIPS_LEG"] != fipsLegEnv || !strings.Contains(s.Run, fipsLegTarget+"'$FIPS_LEG'") {
 			problems = append(problems, fipsJob+"'s step "+strconv.Quote(s.Name)+" does not run the matrix's "+
 				"leg; want env FIPS_LEG: "+fipsLegEnv+" and "+fipsLegTarget+"'$FIPS_LEG'")
+		}
+		if !strings.Contains(s.Run, fipsLegCmd) {
+			problems = append(problems, fipsJob+"'s step "+strconv.Quote(s.Name)+" does not run the shard under "+
+				"the job's FIPS_ENV; want "+fipsLegCmd+" in the container's command")
 		}
 		if s.Env["FIPS_LEG_MINUTES"] != fipsMinutesEnv || !strings.Contains(s.Run, fipsBudget) {
 			problems = append(problems, fipsJob+"'s step "+strconv.Quote(s.Name)+" does not set go test's "+
@@ -635,7 +644,7 @@ const fipsJobFixture = `jobs:
         env:
           FIPS_LEG: ${{ matrix.leg }}
           FIPS_LEG_MINUTES: ${{ matrix.minutes }}
-        run: make test-fips-leg FIPS_LEG='$FIPS_LEG' GOTEST='go test -count=1 -v -timeout=$((FIPS_LEG_MINUTES - 5))m'
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "$FIPS_ENV make test-fips-leg FIPS_LEG='$FIPS_LEG' GOTEST='go test -count=1 -v -timeout=$((FIPS_LEG_MINUTES - 5))m'"
 `
 
 func TestFIPSLegs_JobProblems(t *testing.T) {
@@ -676,6 +685,7 @@ func TestFIPSLegs_JobProblems(t *testing.T) {
 		{"default GOTEST", "GOTEST='go test -count=1 -v -timeout=$((FIPS_LEG_MINUTES - 5))m'", "GOTEST_TIMEOUT=$((FIPS_LEG_MINUTES - 5))m", "per-package budget"},
 		{"under -race", "go test -count=1 -v", "go test -race -count=1 -v", "runs under -race"},
 		{"no minutes env", "          FIPS_LEG_MINUTES: ${{ matrix.minutes }}\n", "", "per-package budget"},
+		{"shard without FIPS_ENV", "$FIPS_ENV make test-fips-leg", "make test-fips-leg", "does not run the shard under the job's FIPS_ENV"},
 		{"no leg step", "make test-fips-leg", "make test", "0 steps running"},
 		// #2314: one shard builds every package.
 		{"build in every shard", "        if: ${{ matrix.leg == 'a' }}\n", "", "want ${{ matrix.leg == 'a' }}"},
