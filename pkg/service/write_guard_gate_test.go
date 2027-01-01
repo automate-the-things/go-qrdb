@@ -16,6 +16,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
@@ -68,8 +69,12 @@ func TestPropose_MixedGroupNeverReceivesOpGuarded(t *testing.T) {
 			t.Fatalf("command %d = %x: a mixed group was sent OpGuarded", i, cmd)
 		}
 	}
-	if len(host.asked) != 2 || host.asked[0] != featuregate.GuardedWrites {
-		t.Fatalf("gate asked %v, want guarded-writes per proposal", host.asked)
+	asked := []feature.Feature{
+		featuregate.IndexedWrites, featuregate.GuardedWrites,
+		featuregate.IndexedWrites, featuregate.GuardedWrites,
+	}
+	if !slices.Equal(host.asked, asked) {
+		t.Fatalf("gate asked %v, want %v", host.asked, asked)
 	}
 }
 
@@ -112,15 +117,16 @@ func TestKVService_GuardsEnforced_FollowsTheGroupGate(t *testing.T) {
 	}
 }
 
-// A write with no guard never consults the gate.
-func TestPropose_UnguardedWriteDoesNotConsultTheGate(t *testing.T) {
+// A write with no guard never asks the gate for guarded writes: a put asks
+// for its indexed form only.
+func TestPropose_UnguardedWriteDoesNotAskForGuardedWrites(t *testing.T) {
 	inner, _ := recordingHost(sm.Result{})
 	host := &gatedHost{mockHost: inner, enabled: map[uint64]bool{}}
 	if err := NewKVService(host, 1).Put(context.Background(), "k", []byte("v")); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
-	if len(host.asked) != 0 {
-		t.Fatalf("gate asked %v for an unguarded write", host.asked)
+	if !slices.Equal(host.asked, []feature.Feature{featuregate.IndexedWrites}) {
+		t.Fatalf("gate asked %v for an unguarded put, want [%s]", host.asked, featuregate.IndexedWrites)
 	}
 }
 

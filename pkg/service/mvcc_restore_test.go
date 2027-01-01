@@ -227,10 +227,19 @@ func (s *restoreStoreMock) propose(_ context.Context, _ uint64, cmd []byte) (sm.
 		hook()
 	}
 
-	switch cmd[0] {
-	case protocol.OpTransaction:
+	if cmd[0] == protocol.OpTransaction {
 		return s.proposeTransaction(cmd[1:])
+	}
 
+	// A put or delete of one key comes in the indexed form.
+	if cmd[0] != protocol.OpIndexedWrite {
+		return sm.Result{}, errors.New("restoreStoreMock: unsupported command")
+	}
+	cmd, err := protocol.DecodeIndexedWrite(cmd[1:])
+	if err != nil {
+		return sm.Result{}, err
+	}
+	switch cmd[0] {
 	case protocol.OpMVCCPut:
 		key, value, _, err := protocol.DecodeMVCCPut(cmd[1:])
 		if err != nil {

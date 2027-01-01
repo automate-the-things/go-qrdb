@@ -54,8 +54,8 @@ func mustDropFenceGuard(t *testing.T, tenantID, db string) WriteGuard {
 	return g
 }
 
-// The backward-compatibility half of the wire format: a write proposed
-// under a context with no guard is byte-for-byte the command it always was.
+// A write proposed under a context with no guard is byte-for-byte its own
+// command: the indexed form of the put, with no guard around it.
 func TestPropose_WithoutAGuardProposesTheCommandUnchanged(t *testing.T) {
 	host, cmds := recordingHost(sm.Result{})
 	svc := NewKVService(host, 1)
@@ -63,10 +63,7 @@ func TestPropose_WithoutAGuardProposesTheCommandUnchanged(t *testing.T) {
 	if err := svc.Put(context.Background(), "k", []byte("v")); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
-	want, err := kv.EncodePut([]byte("k"), []byte("v"))
-	if err != nil {
-		t.Fatalf("EncodePut: %v", err)
-	}
+	want := mustEncode(protocol.EncodeIndexedWrite(mustEncode(kv.EncodePut([]byte("k"), []byte("v")))))
 	if len(*cmds) != 1 || !bytes.Equal((*cmds)[0], want) {
 		t.Fatalf("proposed %x, want the unguarded command %x", *cmds, want)
 	}
@@ -92,7 +89,7 @@ func TestPropose_WithAGuardWrapsTheCommand(t *testing.T) {
 	if len(compares) != 1 || string(compares[0].Key) != DropFenceKey("acme", "orders") {
 		t.Fatalf("compares = %+v, want the drop fence of acme/orders", compares)
 	}
-	want, _ := kv.EncodePut([]byte("k"), []byte("v"))
+	want := mustEncode(protocol.EncodeIndexedWrite(mustEncode(kv.EncodePut([]byte("k"), []byte("v")))))
 	if !bytes.Equal(inner, want) {
 		t.Fatalf("inner = %x, want %x", inner, want)
 	}

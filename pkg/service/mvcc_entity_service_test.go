@@ -71,7 +71,7 @@ func TestMVCCKVService_PutEntity_Success(t *testing.T) {
 	}
 
 	// Verify the key was encoded as "user/u42".
-	expected := mustEncode(protocol.EncodeMVCCPut([]byte("user/u42"), []byte(`{"name":"alice"}`), 0))
+	expected := mustEncode(protocol.EncodeIndexedWrite(mustEncode(protocol.EncodeMVCCPut([]byte("user/u42"), []byte(`{"name":"alice"}`), 0))))
 	if len(capturedCmd) != len(expected) {
 		t.Fatalf("expected cmd length %d, got %d", len(expected), len(capturedCmd))
 	}
@@ -310,7 +310,7 @@ func TestMVCCKVService_DeleteEntity_Success(t *testing.T) {
 	}
 
 	// Verify the key was encoded as "session/s1".
-	expected := mustEncode(protocol.EncodeMVCCDelete([]byte("session/s1")))
+	expected := mustEncode(protocol.EncodeIndexedWrite(mustEncode(protocol.EncodeMVCCDelete([]byte("session/s1")))))
 	if len(capturedCmd) != len(expected) {
 		t.Fatalf("expected cmd length %d, got %d", len(expected), len(capturedCmd))
 	}
@@ -955,8 +955,9 @@ func TestMVCCKVService_PutWithLeaseWithoutRevisionHistory(t *testing.T) {
 			t.Fatalf("%s version = %d, want 1, the version its transaction compare reads for a present key", name, kv.Version)
 		}
 	}
-	if len(*cmds) != 2 || (*cmds)[0][0] != protocol.OpMVCCPut {
-		t.Fatalf("proposed %x, want two lease-attached puts", *cmds)
+	want := mustEncode(protocol.EncodeIndexedWrite(mustEncode(protocol.EncodeMVCCPut([]byte("k"), []byte("hello"), 7))))
+	if len(*cmds) != 2 || !bytes.Equal((*cmds)[0], want) || !bytes.Equal((*cmds)[1], want) {
+		t.Fatalf("proposed %x, want the lease-attached put %x twice", *cmds, want)
 	}
 	if *reads != 0 {
 		t.Fatalf("%d revision read-backs against a state machine declared to have no revisions", *reads)

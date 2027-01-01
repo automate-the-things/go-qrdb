@@ -279,6 +279,9 @@ func (s *MVCCKVService) Put(ctx context.Context, key string, value []byte) error
 	if encErr != nil {
 		return &EncodeRequestError{Err: encErr}
 	}
+	if cmd, encErr = indexedWriteCommand(s.host, s.shardID, cmd); encErr != nil {
+		return &EncodeRequestError{Err: encErr}
+	}
 	if cmd, encErr = upgradeProbeCommand(s.host, s.shardID, key, value, cmd); encErr != nil {
 		return &EncodeRequestError{Err: encErr}
 	}
@@ -306,6 +309,9 @@ func (s *MVCCKVService) Put(ctx context.Context, key string, value []byte) error
 func (s *MVCCKVService) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
 	cmd, encErr := protocol.EncodeMVCCPutIfAbsent([]byte(key), value, 0)
 	if encErr != nil {
+		return false, &EncodeRequestError{Err: encErr}
+	}
+	if cmd, encErr = indexedWriteCommand(s.host, s.shardID, cmd); encErr != nil {
 		return false, &EncodeRequestError{Err: encErr}
 	}
 	result, err := propose(ctx, s.host, s.shardID, cmd)
@@ -343,6 +349,9 @@ func (s *MVCCKVService) CompareAndSwap(ctx context.Context, key string, expected
 	if err != nil {
 		return false, &EncodeRequestError{Err: err}
 	}
+	if cmd, err = indexedWriteCommand(s.host, s.shardID, cmd); err != nil {
+		return false, &EncodeRequestError{Err: err}
+	}
 	result, err := propose(ctx, s.host, s.shardID, cmd)
 	if err != nil {
 		return false, translateProposeError(err)
@@ -373,6 +382,9 @@ func (s *MVCCKVService) Get(ctx context.Context, key string) ([]byte, error) {
 func (s *MVCCKVService) Delete(ctx context.Context, key string) error {
 	cmd, encErr := protocol.EncodeMVCCDelete([]byte(key))
 	if encErr != nil {
+		return &EncodeRequestError{Err: encErr}
+	}
+	if cmd, encErr = indexedWriteCommand(s.host, s.shardID, cmd); encErr != nil {
 		return &EncodeRequestError{Err: encErr}
 	}
 	result, err := propose(ctx, s.host, s.shardID, cmd)
@@ -558,6 +570,9 @@ func (s *MVCCKVService) PutWithMode(ctx context.Context, key string, value []byt
 	if encErr != nil {
 		return &EncodeRequestError{Err: encErr}
 	}
+	if cmd, encErr = indexedWriteCommand(s.host, s.shardID, cmd); encErr != nil {
+		return &EncodeRequestError{Err: encErr}
+	}
 	result, err := proposeWithMode(ctx, s.host, s.shardID, cmd, mode)
 	if err != nil {
 		return translateProposeError(err)
@@ -573,6 +588,9 @@ func (s *MVCCKVService) PutWithMode(ctx context.Context, key string, value []byt
 func (s *MVCCKVService) DeleteWithMode(ctx context.Context, key string, mode writemode.Mode) error {
 	cmd, encErr := protocol.EncodeMVCCDelete([]byte(key))
 	if encErr != nil {
+		return &EncodeRequestError{Err: encErr}
+	}
+	if cmd, encErr = indexedWriteCommand(s.host, s.shardID, cmd); encErr != nil {
 		return &EncodeRequestError{Err: encErr}
 	}
 	result, err := proposeWithMode(ctx, s.host, s.shardID, cmd, mode)
@@ -690,6 +708,9 @@ func (s *MVCCKVService) PutWithLease(ctx context.Context, key string, value []by
 	if encErr != nil {
 		return nil, &EncodeRequestError{Err: encErr}
 	}
+	if cmd, encErr = indexedWriteCommand(s.host, s.shardID, cmd); encErr != nil {
+		return nil, &EncodeRequestError{Err: encErr}
+	}
 	result, err := propose(ctx, s.host, s.shardID, cmd)
 	if err != nil {
 		return nil, translateProposeError(err)
@@ -707,6 +728,9 @@ func (s *MVCCKVService) PutWithLease(ctx context.Context, key string, value []by
 func (s *MVCCKVService) PutWithLeaseAndMode(ctx context.Context, key string, value []byte, leaseID int64, mode writemode.Mode) (*KeyValue, error) {
 	cmd, encErr := protocol.EncodeMVCCPut([]byte(key), value, leaseID)
 	if encErr != nil {
+		return nil, &EncodeRequestError{Err: encErr}
+	}
+	if cmd, encErr = indexedWriteCommand(s.host, s.shardID, cmd); encErr != nil {
 		return nil, &EncodeRequestError{Err: encErr}
 	}
 	result, err := proposeWithMode(ctx, s.host, s.shardID, cmd, mode)
