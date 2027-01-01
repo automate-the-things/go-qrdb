@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/internal/peerstanding"
+	"github.com/jeremyhahn/go-qrdb/internal/tenantseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/initproof"
@@ -574,6 +575,10 @@ func IdentityIAMSealed(identity *auth.Identity) bool {
 // store failure returns StoreUnavailableError so clients retry rather than
 // being denied with stale/empty roles.
 func (m *AuthMiddleware) finalizeIdentity(ctx context.Context, identity *auth.Identity, method authMethod) (context.Context, *auth.Identity, error) {
+	// No certificate names a tenant until this caller's own does, below: a
+	// context reused from another caller does not carry that one's over.
+	ctx = tenantseal.WithCertificateTenant(ctx, "")
+
 	// A node-sanctioned service principal is granted to in-process callers
 	// only (auth.NewServicePrincipal, reached through sdk/go/node
 	// Node.ServiceContext) and never arrives through this function. Every
@@ -638,6 +643,13 @@ func (m *AuthMiddleware) finalizeIdentity(ctx context.Context, identity *auth.Id
 	// is now a no-op for this value, and is kept for the branches that
 	// return earlier without reaching it.
 	ctx = tenant.WithTenantID(ctx, identity.TenantID)
+
+	// Bind the tenant the caller's own certificate names, so the refusal of
+	// that tenant while it is sealed can say so (tenantseal.ForCaller). Every
+	// other credential, and a delegation certificate above, binds none.
+	if method.known && method.name == auth.MethodMTLS {
+		ctx = tenantseal.WithCertificateTenant(ctx, identity.TenantID)
+	}
 
 	// A principal of a suspended or disabled tenant is refused before any
 	// lookup, whatever credential it presented: holders, sealed-window
@@ -712,6 +724,13 @@ func (m *AuthMiddleware) finalizeIdentity(ctx context.Context, identity *auth.Id
 					identity.Metadata = make(map[string]string)
 				}
 				identity.Metadata[tenantIAMSealedMetadataKey] = "true"
+				// ErrTenantSealed is also the answer for an unsealed tenant
+				// whose home store is not reachable here. Only the resolver
+				// knows which it is, and it marks the one that is sealed; any
+				// other keeps the later refusal without a reason.
+				if !tenantseal.Told(err) {
+					ctx = tenantseal.WithCertificateTenant(ctx, "")
+				}
 				if err := m.decideTenantOwner(ctx, identity); err != nil {
 					return ctx, nil, err
 				}
@@ -1223,7 +1242,7 @@ func (m *AuthMiddleware) decide(ctx context.Context, identity *auth.Identity, pe
 	// sealed tenant's SDK still opens the connection it needs to reach the
 	// IdentityGated barrier status/unseal endpoints.
 	if identity != nil && identity.Metadata[tenantIAMSealedMetadataKey] == "true" {
-		return &StoreUnavailableError{Err: tenant.ErrTenantSealed}
+		return &StoreUnavailableError{Err: tenantseal.ForCaller(ctx, identity.TenantID, tenant.ErrTenantSealed)}
 	}
 
 	return m.authorizer.Authorize(ctx, identity, permission.Resource(perm), permission.Action(perm))

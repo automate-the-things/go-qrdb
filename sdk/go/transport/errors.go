@@ -231,6 +231,19 @@ func IsBarrierSealed(err error) bool {
 	return errors.As(err, &sealed)
 }
 
+// reasonTenantSealed is pkg/replicaforward.ReasonTenantSealed as a client
+// reads it from RequestError.Reason.
+const reasonTenantSealed = "TENANT_SEALED"
+
+// IsTenantSealed reports whether err is the server's refusal of a tenant whose
+// barrier is sealed. The server names that reason only to a caller whose
+// certificate names the tenant; a node that drains, or one that is sealed as a
+// whole (IsBarrierSealed), is not one.
+func IsTenantSealed(err error) bool {
+	refused, ok := errors.AsType[*RequestError](err)
+	return ok && refused.Reason == reasonTenantSealed
+}
+
 // RevisionCompactedError is returned when a requested revision has
 // been compacted and is no longer available.
 type RevisionCompactedError struct {
