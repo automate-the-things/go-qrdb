@@ -437,6 +437,17 @@ console treats a refused topology probe as a standalone server.
 backed by `admin:peers` and authorized against the database's owning tenant,
 and status, health and capabilities are what a tenant's tools poll.
 
+A cluster upgraded from a release without `admin:system_node` denies it to the
+`system` tenant's Admin and SO until that tenant's built-in roles are
+reconciled: a role is stored with its permissions, and an upgrade does not
+change the stored ones. Run `qrdb roles reconcile --tenant system` once, when
+every node runs the new release. It needs `roles:create` in the `system`
+tenant, which both roles hold already. Under strict separation of duties only
+the `system` tenant's SO can run it, with an account that does not hold the
+Admin role as well; the Admin is refused. No other tenant has to be reconciled
+for it, because only the `system` tenant's roles can use the permission. See
+[the reconcile](../identity-rbac/api.md).
+
 `cluster:join_token` (`pkg/permission/cluster_join_token_scope.go`) is the
 same shape, for the same reason: minting a member-side CSR join token admits
 a node to the whole cluster, not to one tenant. Among the built-in roles only

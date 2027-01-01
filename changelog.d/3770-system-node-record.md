@@ -6,7 +6,9 @@ Added:
   `qrdb admin member system-node <replica-id>`, which `--withdraw` reverses. It
   needs the new permission `admin:system_node`, which only a principal of the
   system tenant can use and which the built-in Admin role holds; on a token and
-  an approval it is needed besides `cluster:join_token`. An admission that does
+  an approval it is needed besides `cluster:join_token`. After an upgrade, run
+  `qrdb roles reconcile --tenant system` once: the stored built-in roles get the
+  permission only then. An admission that does
   not say so records none, and a node cannot say it of itself. A node is recorded
   only once the cluster feature `system-node-record` is active, and an SDK sends
   the mark only to a server that reports it. Each change is audited with
