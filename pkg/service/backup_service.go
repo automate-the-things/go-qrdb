@@ -219,8 +219,8 @@ type backupManifest struct {
 	RunMode BackupRunMode `json:"run_mode,omitempty"`
 	// Units describes a standalone backup's artifacts, in artifact order.
 	Units []backupManifestUnit `json:"units,omitempty"`
-	// AuditOffset is the length of the audit trail at the capture's cut;
-	// zero when the node had no trail.
+	// AuditOffset is the length of the audit trail's active file at the
+	// capture's cut; zero when the node had no trail.
 	AuditOffset int64 `json:"audit_offset,omitempty"`
 	// WholeNode records that Units is every unit the node held at the cut.
 	WholeNode bool `json:"whole_node,omitempty"`

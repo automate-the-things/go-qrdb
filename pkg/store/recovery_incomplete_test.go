@@ -49,8 +49,12 @@ func TestPebbleStateMachine_FailedRecoveryServesNothing(t *testing.T) {
 	scan := index.IndexScanRequest{IndexName: "a:b"}
 	calls := map[string]func() error{
 		"index Lookup": func() error { _, err := s.Lookup(context.Background(), scan); return err },
-		"key Lookup":   func() error { _, err := s.Lookup(context.Background(), []byte("member/10")); return err },
-		"BytesLookup":  func() error { _, err := s.BytesLookup([]byte("member/10")); return err },
+		"index definition Lookup": func() error {
+			_, err := s.Lookup(context.Background(), index.IndexDefinitionRequest{IndexName: "a:b"})
+			return err
+		},
+		"key Lookup":  func() error { _, err := s.Lookup(context.Background(), []byte("member/10")); return err },
+		"BytesLookup": func() error { _, err := s.BytesLookup([]byte("member/10")); return err },
 		"Update": func() error {
 			_, err := applyAll(t, s, 30, putCmd("member/99", `{"badge":"99","team":"t"}`))
 			return err

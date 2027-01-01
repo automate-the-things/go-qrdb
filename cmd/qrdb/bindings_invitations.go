@@ -88,7 +88,7 @@ const redeemTimeout = 10 * time.Second
 func (b *InvitationBinding) Redeem(in *RedeemInput) (*transport.EnrolledCert, error) {
 	b.logger.Debug("Redeem called")
 
-	invitations, closeTransport, err := buildInvitationClient(in.Transport, in.Server, in.CAFile, redeemTimeout)
+	invitations, closeTransport, err := buildInvitationClient(in.Transport, in.Server, in.CAFile, "", redeemTimeout)
 	if err != nil {
 		b.logger.Error("Redeem failed", "error", err)
 		return nil, err
