@@ -260,7 +260,8 @@ func (e *BackupManifestInvalidError) Error() string {
 // backup is encrypted -- an envelope is present while the metadata claims
 // "none", metadata claims encryption but no envelope was stored, or the
 // authenticated manifest's own backup ID, destination, or provider does
-// not match the metadata it was read alongside. Each of these is a sign
+// not match the metadata it was read alongside, or the metadata names
+// another backup than the one asked for. Each of these is a sign
 // the backup's metadata was tampered with independently of its
 // cryptographic artifact (go-qrdb security review, backup-encrypt-default
 // #B2): restore refuses rather than trusting whichever side the caller's
