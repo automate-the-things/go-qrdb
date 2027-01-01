@@ -576,20 +576,19 @@ func TestScaleForTenant_ScaleUp_AddObserverCalledForNewReplicas(t *testing.T) {
 // while the replica never actually joined the group (mirrors scale-down's
 // identical RemoveFollowerNode-is-fatal behavior). The placement-put for the
 // failed replica has already been persisted by the time AddObserver is
-// attempted (placement-then-membership ordering), so it stays in place for
-// a retry to pick up; the unconsumed portion of the quota reservation (this
-// replica was never counted "added") is rolled back.
+// attempted (placement-then-membership ordering), and the group's leader adds
+// it from there, so it stays counted against the quota. Only a replica that was
+// never placed gives its reservation back.
 func TestScaleForTenant_ScaleUp_AddObserverErrorFailsCall(t *testing.T) {
 	t.Parallel()
 
 	addErr := errors.New("shard not yet started")
 	host := &fakeRaftHost{leaderOK: true, observerErr: addErr}
-	svc, store, f := newScaleDatabaseService(t, healthyNodes("n1", "n2", "n3"),
+	svc, store, f := newScaleDatabaseService(t, healthyNodes("n1", "n2", "n3", "n4"),
 		&quota.Quotas{MaxReplicasPerGroup: 10, MaxTotalReplicas: 100}, host)
 	createScaleDB(t, svc, "db1", 2)
-	decTotalBefore := f.decTotal
 
-	_, err := svc.ScaleForTenant(scaleCtx(), "db1", 3)
+	_, err := svc.ScaleForTenant(scaleCtx(), "db1", 4)
 	if !errors.Is(err, addErr) {
 		t.Fatalf("ScaleForTenant error = %v, want it to wrap %v", err, addErr)
 	}
@@ -604,8 +603,12 @@ func TestScaleForTenant_ScaleUp_AddObserverErrorFailsCall(t *testing.T) {
 	if p.RF != 3 {
 		t.Errorf("placement RF = %d, want 3 (placement-put already persisted before the failed AddObserver call)", p.RF)
 	}
-	if f.decTotal != decTotalBefore+1 {
-		t.Errorf("unconsumed quota reservation not rolled back: decTotal before=%d after=%d", decTotalBefore, f.decTotal)
+	cur, cerr := f.q.CurrentUsage(quota.ResourceTotalReplicas)
+	if cerr != nil {
+		t.Fatalf("CurrentUsage: %v", cerr)
+	}
+	if cur != int64(len(p.Replicas)) {
+		t.Errorf("total-replica usage = %d, want the %d placed replicas", cur, len(p.Replicas))
 	}
 }
 
