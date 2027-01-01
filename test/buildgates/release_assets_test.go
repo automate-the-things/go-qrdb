@@ -599,6 +599,75 @@ func TestTheReleaseImageBuildsOnThePinnedBuildKit(t *testing.T) {
 	}
 }
 
+// imageLegDefects says where ci.yml's two builds of the release image do not
+// stand apart: each builds on a builder no other job or run names, and removes
+// it whatever became of the build.
+func imageLegDefects(body []byte) []string {
+	type workflow struct {
+		Jobs map[string]struct {
+			Env   map[string]string `yaml:"env"`
+			Steps []legStep         `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	var wf workflow
+	if err := gocodecyaml.New[workflow]().Unmarshal(body, &wf); err != nil {
+		return []string{"ci.yml: " + err.Error()}
+	}
+	var defects []string
+	for _, leg := range []string{"a", "b"} {
+		job := wf.Jobs["reproducible-"+leg]
+		if want := "qrdb-release-${{ github.run_id }}-${{ github.run_attempt }}-" + leg; job.Env["RELEASE_BUILDER"] != want {
+			defects = append(defects, "leg "+leg+" builds on the builder "+job.Env["RELEASE_BUILDER"]+", want "+want)
+		}
+		build, remove := -1, -1
+		for i, s := range job.Steps {
+			if strings.Contains(s.Run, "make docker-build-release") {
+				build = i
+			}
+			if s.Run == "make release-builder-rm" && s.If == "${{ always() }}" {
+				remove = i
+			}
+			if s.Env["RELEASE_BUILDER"] != "" || strings.Contains(s.Run, "RELEASE_BUILDER") {
+				defects = append(defects, "leg "+leg+"'s step "+s.Name+" names another builder")
+			}
+		}
+		if build < 0 || remove < build {
+			defects = append(defects, "leg "+leg+" has no step after the image build that always removes its builder")
+		}
+	}
+	return defects
+}
+
+func TestCIsImageLegsStandApart(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(repoRoot(t), ".github", "workflows", "ci.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if defects := imageLegDefects(raw); len(defects) != 0 {
+		t.Fatalf("ci.yml: %q", defects)
+	}
+	const (
+		name   = "      RELEASE_BUILDER: qrdb-release-${{ github.run_id }}-${{ github.run_attempt }}-"
+		remove = "        if: ${{ always() }}\n        run: make release-builder-rm\n"
+		build  = "          make docker-build-release MODULE_ENV_FILE="
+	)
+	for what, edit := range map[string][2]string{
+		"leg a on the shared builder":    {name + "a\n", ""},
+		"leg b on leg a's builder":       {name + "b\n", name + "a\n"},
+		"one builder for every run":      {name + "b\n", "      RELEASE_BUILDER: qrdb-release-b\n"},
+		"another builder for the build":  {build, "          make docker-build-release RELEASE_BUILDER=x MODULE_ENV_FILE="},
+		"a builder kept after a failure": {remove, "        run: make release-builder-rm\n"},
+		"a builder never removed":        {remove, "        if: ${{ always() }}\n        run: 'true'\n"},
+	} {
+		if !strings.Contains(string(raw), edit[0]) {
+			t.Fatalf("%s: ci.yml no longer contains %q; update this test", what, edit[0])
+		}
+		if len(imageLegDefects([]byte(strings.Replace(string(raw), edit[0], edit[1], 1)))) == 0 {
+			t.Errorf("%s: no defect reported", what)
+		}
+	}
+}
+
 // TestEveryModuleHasAReleaseSBOM holds the script's module list to the
 // Makefile's, which deps_modules_test.go holds to the go.mod files.
 func TestEveryModuleHasAReleaseSBOM(t *testing.T) {

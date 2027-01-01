@@ -4519,8 +4519,8 @@ jobs:
   # since listing a module's whole graph reads go.mod files that neither the
   # image's module cache nor a stage without a network has; the .sha256 files
   # and the asset check; and, after those, the qrdbd image (`make
-  # docker-build-release`), whose archives `make repro-compare-image` compares
-  # layer by layer. The assets are checked before the image is built, so the
+  # docker-build-release`), built on a builder of the leg's own, whose archives
+  # `make repro-compare-image` compares layer by layer. The assets are checked before the image is built, so the
   # file with the image's SBOM is a stand-in (`make sbom-image-standin`);
   # release.yml's legs take the real one. Full tier and the toolchain image
   # alone, as fips: a pull
@@ -4537,6 +4537,9 @@ jobs:
       CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}   # #1593: the LAN CI registry
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
       CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || github.event_name == 'merge_group' && 'mq' || 'pr' }}   # v1.85.0: merge_group is `mq`
+      # A builder of this leg's own, new for each run: no layer comes from a
+      # cache another build filled.
+      RELEASE_BUILDER: qrdb-release-${{ github.run_id }}-${{ github.run_attempt }}-a
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -4676,6 +4679,10 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+      - name: Remove the leg's image builder
+        if: ${{ always() }}
+        run: make release-builder-rm
+
       - name: Prune old CI images
         if: ${{ always() && runner.environment != 'github-hosted' }}
         run: make ci-image-prune
@@ -4699,6 +4706,9 @@ jobs:
       CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}   # #1593: the LAN CI registry
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
       CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || github.event_name == 'merge_group' && 'mq' || 'pr' }}   # v1.85.0: merge_group is `mq`
+      # A builder of this leg's own, new for each run: no layer comes from a
+      # cache another build filled.
+      RELEASE_BUILDER: qrdb-release-${{ github.run_id }}-${{ github.run_attempt }}-b
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -4855,6 +4865,10 @@ jobs:
             repro-b/dist-image
           if-no-files-found: error
           retention-days: 3
+
+      - name: Remove the leg's image builder
+        if: ${{ always() }}
+        run: make release-builder-rm
 
       - name: Prune old CI images
         if: ${{ always() && runner.environment != 'github-hosted' }}
