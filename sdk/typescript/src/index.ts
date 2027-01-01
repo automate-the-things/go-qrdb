@@ -489,6 +489,8 @@ export type {
     TenantBarrierStatusResponse,
     TenantQuotas,
     TenantEntitlements,
+    TenantEntitlementValue,
+    TenantPlanRequest,
     UpdateTenantQuotasRequest,
     UpdateTenantQuotasResponse,
     UpdateTenantEntitlementsRequest,

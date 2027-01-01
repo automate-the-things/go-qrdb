@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/hex"
 	"maps"
+	"slices"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/errclass"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/holderwire"
@@ -54,6 +55,17 @@ func mapTenantInfo(info *tenant.TenantInfo) transport.TenantInfo {
 	if refusal := tenant.RefusalOf(info.Refusal); refusal != nil {
 		ti.Refusal = &transport.TenantRefusal{Code: refusal.Code, Message: refusal.Message}
 	}
+	ti.Plan = info.Plan
+	ti.NotEnforced = slices.Clone(info.NotEnforced)
+	if r := info.PlanRequest; r != nil {
+		ti.PlanRequest = &transport.TenantPlanRequest{Plan: r.Plan, RequestedAt: r.RequestedAt}
+		if r.Quotas != nil {
+			ti.PlanRequest.Quotas = mapQuotas(r.Quotas)
+		}
+		if r.Entitlements != nil {
+			ti.PlanRequest.Entitlements = mapEntitlements(r.Entitlements)
+		}
+	}
 	return ti
 }
 
@@ -77,6 +89,7 @@ func mapQuotas(q *quota.Quotas) *transport.TenantQuotas {
 		SystemBarrierQuota:    q.SystemBarrierQuota,
 		MaxDedicatedWALGroups: q.MaxDedicatedWALGroups,
 		MaxSQLiteDatabases:    q.MaxSQLiteDatabases,
+		Layers:                maps.Clone(q.Layers),
 	}
 }
 
@@ -91,7 +104,20 @@ func mapEntitlements(e *quota.Entitlements) *transport.TenantEntitlements {
 		AllowDedicatedWAL:         e.AllowDedicatedWAL,
 		AllowSQLiteVFS:            e.AllowSQLiteVFS,
 		AllowedVolumePools:        e.AllowedVolumePools,
+		Layers:                    mapLayerEntitlements(e.Layers),
 	}
+}
+
+// mapLayerEntitlements converts the entitlements of layers, name by name.
+func mapLayerEntitlements(in map[string]quota.EntitlementValue) map[string]transport.TenantEntitlementValue {
+	if in == nil {
+		return nil
+	}
+	out := make(map[string]transport.TenantEntitlementValue, len(in))
+	for name, v := range in {
+		out[name] = transport.TenantEntitlementValue{Granted: v.Granted, Names: slices.Clone(v.Names)}
+	}
+	return out
 }
 
 // WithTenantService injects a TenantServicer into the transport.
@@ -491,6 +517,7 @@ func (t *Transport) UpdateTenantQuotas(ctx context.Context, req *transport.Updat
 		SystemBarrierQuota:    req.Quotas.SystemBarrierQuota,
 		MaxDedicatedWALGroups: req.Quotas.MaxDedicatedWALGroups,
 		MaxSQLiteDatabases:    req.Quotas.MaxSQLiteDatabases,
+		Layers:                maps.Clone(req.Quotas.Layers),
 	}
 
 	info, err := t.tenantSvc.UpdateQuotas(ctx, req.TenantID, q)
@@ -532,6 +559,12 @@ func (t *Transport) UpdateTenantEntitlements(ctx context.Context, req *transport
 		AllowDedicatedWAL:         req.Entitlements.AllowDedicatedWAL,
 		AllowSQLiteVFS:            req.Entitlements.AllowSQLiteVFS,
 		AllowedVolumePools:        req.Entitlements.AllowedVolumePools,
+	}
+	if len(req.Entitlements.Layers) > 0 {
+		e.Layers = make(map[string]quota.EntitlementValue, len(req.Entitlements.Layers))
+		for name, v := range req.Entitlements.Layers {
+			e.Layers[name] = quota.EntitlementValue{Granted: v.Granted, Names: slices.Clone(v.Names)}
+		}
 	}
 
 	info, err := t.tenantSvc.UpdateEntitlements(ctx, req.TenantID, e)
