@@ -383,21 +383,62 @@ address, is refused.
 listens for Raft traffic from its first start when it holds a Raft certificate
 and either signs joins (`--cluster-join-enabled`) or has a Raft address that
 another host can dial: a host name or an address that is neither loopback nor
-unspecified. A second node is then added while the founder keeps running:
+unspecified. `--raft-address` and `--listen` must each name a fixed port: on
+port 0 a founder that signs joins does not start, and one that does not sign
+joins has no Raft transport.
+
+Found the node on the Raft address the other nodes will dial. The cluster's
+membership keeps the address it was founded with, and a restart with another
+`--raft-address` does not change it: a node founded on a loopback address (the
+default) can only grow onto its own host. To grow it onto others, found it
+again.
+
+*A founder that signs joins* (started with `--cluster-join-enabled`) keeps
+running while it grows:
 
 1. Mint a join token for the new node's Raft address on the founder:
-   `qrdb admin join-token mint node2.example.com:63001 --ttl 1h`.
-2. Start the new node with both nodes as its peers
-   (`--peers 1=node1.example.com:63001,2=node2.example.com:63001`), `--join`
-   and the join flags above. It gets the founder's identity with its
-   certificate.
-3. Admit it: `qrdb admin member add node2.example.com:63001 --shard-id 1
-   --replica-id 2`.
 
-A node on a loopback Raft address that signs no joins runs no Raft transport,
-and nothing can reach it. Restart it with `--cluster-join-enabled` or with a
-Raft address another host can dial before you add a node: it keeps its data and
-its certificate.
+   ```bash
+   qrdb admin join-token mint node2.example.com:63001 --ttl 1h
+   ```
+
+2. Start the new node with its own Raft address, both nodes as its peers,
+   `--join`, and the bootstrap flags for a token join
+   [above](#adding-a-node-member-side-csr-join). It gets the founder's identity with its
+   certificate:
+
+   ```bash
+   qrdbd start --replica-id 2 --raft-address node2.example.com:63001 \
+     --peers 1=node1.example.com:63001,2=node2.example.com:63001 --join \
+     ...   # the --bootstrap-* flags
+   ```
+
+3. Admit it on the founder:
+
+   ```bash
+   qrdb admin member add node2.example.com:63001 --shard-id 1 --replica-id 2
+   ```
+
+4. Unseal the new node. Two members are a quorum only together, so the cluster
+   takes no writes until both are unsealed.
+
+*A founder that does not sign joins* cannot add a node, also when its Raft
+transport runs. `admin join-token mint` is refused, and so is `admin member
+add`: it takes only a node that enrolled with the cluster, and no member signs
+the enrollment. Restart the founder once with the flags it had and
+`--cluster-join-enabled`, which needs a seal barrier (`seal.enabled: true`):
+
+```bash
+qrdbd start ... --cluster-join-enabled
+```
+
+It keeps its data and its certificate. Unseal it, then follow the four steps
+above.
+
+A founder started with certificates you issued (`--tls-ca-file`,
+`--tls-cert-file`, `--tls-key-file`) holds no cluster CA key. It signs no
+joins, also with `--cluster-join-enabled`, so neither procedure grows it. Found
+such a cluster with all its members in `--peers`.
 
 A founder that has grown keeps its Raft transport over every restart, also one
 without `--cluster-join-enabled`: it reads from its Raft log that the cluster
