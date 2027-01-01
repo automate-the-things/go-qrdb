@@ -351,13 +351,37 @@ means none. A flag that is left out gives the tenant the deployment's default
 | `--max-total-replicas` | aggregate replicas across the tenant's raft groups (`-1` = unlimited) |
 | `--max-storage-bytes` | total on-disk bytes |
 | `--max-database-size-bytes` | on-disk size of any single database |
-| `--max-collections`, `--max-keys`, `--max-users`, `--max-roles`, `--max-certificates`, `--max-backups`, `--max-vector-dims`, `--max-ts-metrics` | the remaining caps |
+| `--max-collections`, `--max-keys`, `--max-users`, `--max-roles`, `--max-certificates`, `--max-backups` | the remaining caps |
+| `--max-vector-dims` | the dimension of each vector namespace, in every database of the tenant (`-1` = unlimited) |
+| `--max-ts-metrics` | time-series metrics, over all databases of the tenant (`-1` = unlimited) |
 | `--system-barrier-quota` | bytes an isolated tenant may consume via the **shared system barrier** (`0` = option unavailable, `-1` = unlimited) |
 
 ```bash
 qrdb tenant update-quotas acme --max-databases 20 \
      --max-storage-bytes 107374182400 --max-total-replicas 9
 ```
+
+**Vector dimensions.** Creating a namespace whose dimension is above the limit
+is refused. Namespaces that exist stay as they are when the limit is lowered.
+
+**Time-series metrics.** The first write to a metric name takes one unit; a
+write to a name the database already holds takes none and is never refused for
+this limit. The same name in two databases counts twice. A batch with more new
+names than the tenant has left is refused whole and writes nothing. A metric
+counts as long as its database lists its name:
+
+- deleting a metric's series without tags and without a time range, or dropping
+  the database, gives the unit back;
+- a delete by tag or by time range, and retention, leave the name listed and
+  give nothing back.
+
+First writes of one name through two nodes at the same moment may take a unit
+each. Later counts of the tenant's metrics, which a refusal starts, give the
+surplus back after a minute.
+
+With `raft` isolation, the node that takes a write to a new name counts every
+database of the tenant, so it must hold a replica of each of them; on any other
+node the new name is refused, and names the database holds are written.
 
 ## Per-tenant barrier
 

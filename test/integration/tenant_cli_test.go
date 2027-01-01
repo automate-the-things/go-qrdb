@@ -148,6 +148,110 @@ func TestTenant_CLI_DatabaseQuota_PerProtocol(t *testing.T) {
 	}
 }
 
+// vectorAndMetricPermissions is what a tenant's identity needs to create
+// vector namespaces and to write and read time series.
+var vectorAndMetricPermissions = append([]string{
+	"vector:namespace_create", "vector:namespace_info",
+	"timeseries:write", "timeseries:write_batch", "timeseries:write_point", "timeseries:query",
+}, dataPlanePermissions...)
+
+// TestTenantVectorAndMetricLimits_CLI sets a tenant's vector_dims and
+// ts_metrics limits on every CLI transport and reaches them from two of its
+// databases, once in databases that share a shard and once in databases with a
+// raft shard of their own: a write or a create past a limit is refused in
+// either database and stores nothing, and a dropped database gives its metrics
+// back. A dedicated-raft database has no vector service.
+func TestTenantVectorAndMetricLimits_CLI(t *testing.T) {
+	t.Parallel()
+	node := startTenantEntitlementNode(t)
+	for _, tc := range []struct{ isolation, backend string }{
+		{isolation: "prefix", backend: "pebble"},
+		{isolation: "raft", backend: "raft"},
+	} {
+		for _, proto := range multiProtocols {
+			t.Run(tc.isolation+"/"+proto.name, func(t *testing.T) {
+				tenantID := fmt.Sprintf("vml-%s-%s-%d", tc.isolation, proto.name, time.Now().UnixNano())
+				createTenant(t, node, proto, tenantID, "Vector and Metric Limits", tc.isolation, tc.isolation != "prefix")
+				certPath, keyPath := provisionTenantIdentity(t, node, tenantID, "vml-role", vectorAndMetricPermissions)
+				cred, ok := lookupTenantAdminCred(tenantID)
+				if !ok {
+					t.Fatalf("no registered admin credential for tenant %s", tenantID)
+				}
+				if out, err := runCLIProto(t, node, proto, "tenant", "update-quotas", tenantID,
+					"--max-vector-dims", "4", "--max-ts-metrics", "2"); err != nil {
+					t.Fatalf("tenant update-quotas: %v\noutput: %s", err, out)
+				}
+
+				conn := tenantCLIArgsForProto(node, proto, certPath, keyPath)
+				in := func(db string) []string { return append(append([]string{}, conn...), "--database", db) }
+				run := func(conn []string, args ...string) string {
+					t.Helper()
+					// A new raft database elects its leader after the create answers.
+					out, err := runQRDBRetryingUnavailable(t, node.cli, conn, args...)
+					if err != nil {
+						t.Fatalf("qrdb %s: %v\noutput: %s", strings.Join(args, " "), err, out)
+					}
+					return out
+				}
+				refused := func(resource string, conn []string, args ...string) {
+					t.Helper()
+					out, err := runQRDB(t, node.cli, conn, args...)
+					if text := strings.ToLower(out); err == nil || !strings.Contains(text, "quota") || !strings.Contains(text, resource) {
+						t.Fatalf("qrdb %s = %v, want a quota refusal that names %s\noutput: %s", strings.Join(args, " "), err, resource, out)
+					}
+				}
+				write := func(metric string) []string {
+					return []string{"ts", "write", "--metric", metric, "--value", "41.5", "--timestamp", "1000000000"}
+				}
+				points := func(db, metric string) string {
+					t.Helper()
+					return run(in(db), "--output", "json", "ts", "query", "--metric", metric, "--start", "1", "--end", "2000000000")
+				}
+
+				run(conn, "database", "create", "one", "--backend", tc.backend)
+				run(conn, "database", "create", "two", "--backend", tc.backend)
+
+				if tc.backend != "raft" {
+					for _, db := range []string{"one", "two"} {
+						create := func(ns, dimension string) []string {
+							return []string{"vector", "namespace", "create", "--namespace", ns, "--dimension", dimension}
+						}
+						refused("vector_dims", in(db), create("wide", "5")...)
+						if out, err := runQRDB(t, node.cli, in(db), "vector", "namespace", "info", "--namespace", "wide"); err == nil {
+							t.Fatalf("the refused namespace exists in %s: %s", db, out)
+						}
+						run(in(db), create("fits", "4")...)
+					}
+				}
+
+				run(in("one"), write("cpu")...)
+				run(in("two"), write("cpu")...)
+				for _, db := range []string{"one", "two"} {
+					refused("ts_metrics", in(db), write("disk")...)
+					batch := filepath.Join(t.TempDir(), "batch.json")
+					if err := os.WriteFile(batch, []byte(`[{"metric":"cpu","value":73.25,"timestamp_ns":1000000001},`+
+						`{"metric":"disk","value":73.25,"timestamp_ns":1000000001}]`), 0o600); err != nil {
+						t.Fatalf("write the batch file: %v", err)
+					}
+					refused("ts_metrics", in(db), "ts", "write-batch", "--file", batch)
+					if out := points(db, "cpu"); !strings.Contains(out, "41.5") || strings.Contains(out, "73.25") {
+						t.Fatalf("cpu in %s after the refused batch = %s, want the first point alone", db, out)
+					}
+					if out := points(db, "disk"); strings.Contains(out, "41.5") || strings.Contains(out, "73.25") {
+						t.Fatalf("the refused metric has points in %s: %s", db, out)
+					}
+					run(in(db), write("cpu")...)
+				}
+
+				adminConn := tenantCLIArgsForProto(node, proto, cred.certPath, cred.keyPath)
+				run(adminConn, "database", "drop", "two")
+				run(in("one"), write("disk")...)
+				refused("ts_metrics", in("one"), write("net")...)
+			})
+		}
+	}
+}
+
 // TestTenantQuotas_CLI_ZeroIsNone gives `tenant update-quotas` 0, -1 and no
 // value for the database limit over every transport: 0 refuses the tenant's
 // first database, -1 is unlimited, and a limit that is not given is absent

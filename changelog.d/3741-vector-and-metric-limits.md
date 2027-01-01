@@ -1,0 +1,3 @@
+Changed:
+
+- **The limits on vector dimensions and time-series metrics hold over all databases of a tenant (#3741).** A vector namespace whose dimension is above the tenant's `max_vector_dims` is refused at create, and a write to a metric name the database does not hold takes one of the tenant's `max_ts_metrics`, on REST, gRPC, QUIC, MCP, the Unix socket and the embedded transport. A write to a metric the database holds is never refused for this limit, and a batch with more new names than the tenant has left is refused whole. Deleting a metric's series without tags and without a time range, or dropping the database, gives the unit back; a delete by tag or time range, and retention, do not.
