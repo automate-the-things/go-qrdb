@@ -481,6 +481,62 @@ func TestLocalHomes_RecordsLiveInTheTenantHome(t *testing.T) {
 	}
 }
 
+
+// sealingOpener is a HomeOpener whose tenant seals while its home is opened.
+type sealingOpener struct{ reg *seal.BarrierRegistry }
+
+func (o sealingOpener) OpenHome(_ context.Context, tb *seal.TenantBarrier) (HomeKVStore, func(), error) {
+	if err := o.reg.SealTenant(tb.TenantID()); err != nil {
+		return nil, nil, err
+	}
+	return nil, nil, seal.ErrSealed
+}
+
+// A tenant that seals after its store was resolved is refused at the next
+// operation with seal.ErrSealed, and only its own certificate is told why.
+func TestLocalHomes_SealedAfterResolveIsNamedToItsOwnCertificateOnly(t *testing.T) {
+	bg := context.Background()
+	for at, sealing := range map[string]bool{"before the operation": false, "while the home opens": true} {
+		f := newHomeFixture(t)
+		f.createIsolated(t, "vault", TenantIsolationPolicyInherit)
+		homes := newTestLocalHomes(t, f.reg)
+		if sealing {
+			var err error
+			if homes, err = NewLocalHomes(f.reg, sealingOpener{reg: f.reg}); err != nil {
+				t.Fatalf("NewLocalHomes: %v", err)
+			}
+		}
+		for _, tc := range []struct {
+			name string
+			ctx  context.Context
+			told bool
+		}{
+			{"certificate of the tenant", tenantseal.WithCertificateTenant(bg, "vault"), true},
+			{"certificate of another tenant", tenantseal.WithCertificateTenant(bg, "acme"), false},
+			{"no certificate", bg, false},
+		} {
+			t.Run(at+"/"+tc.name, func(t *testing.T) {
+				store, err := homes.HomeStore(tc.ctx, "vault")
+				if err != nil {
+					t.Fatalf("HomeStore: %v", err)
+				}
+				if !sealing {
+					if err := f.reg.SealTenant("vault"); err != nil {
+						t.Fatalf("SealTenant: %v", err)
+					}
+				}
+				_, err = store.Get(tc.ctx, "users/alice")
+				if !errors.Is(err, seal.ErrSealed) {
+					t.Fatalf("Get = %v, want seal.ErrSealed", err)
+				}
+				if got := tenantseal.Told(err); got != tc.told {
+					t.Fatalf("Told(%v) = %v, want %v", err, got, tc.told)
+				}
+			})
+		}
+	}
+}
+
 // TestLocalHomes_ConcurrentFirstLookupsShareOneHandle pins that concurrent
 // first HomeStore calls for one barrier all get the same store, so an index
 // declared through one constrains writes through every other.

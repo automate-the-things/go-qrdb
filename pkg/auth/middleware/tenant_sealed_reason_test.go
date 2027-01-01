@@ -31,6 +31,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 )
@@ -101,6 +102,33 @@ func TestSealedTenantReason_OnlyForTheTenantsOwnCertificate(t *testing.T) {
 			// replaced, never inherited.
 			ctx := tenantseal.WithCertificateTenant(context.Background(), "acme")
 			err := refusalAfterLogin(t, ctx, &auth.Identity{Subject: "bob", TenantID: "acme"}, tc.method, sealedStore("acme"))
+			if got := refusalReason(err); got != tc.want {
+				t.Fatalf("refusalReason(%v) = %q, want %q", err, got, tc.want)
+			}
+		})
+	}
+}
+
+
+// A tenant that seals between the resolution of its store and the read of the
+// user is refused at authentication, with the reason for its own certificate
+// only.
+func TestSealedTenantReason_SealedDuringTheUserLookup(t *testing.T) {
+	sealing := func(ctx context.Context) error { return tenantseal.ForCaller(ctx, "acme", seal.ErrSealed) }
+	for _, tc := range []struct {
+		name   string
+		method authMethod
+		want   string
+	}{
+		{"certificate", knownMethod(auth.MethodMTLS), replicaforward.ReasonTenantSealed},
+		{"password", knownMethod("password"), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newTestMiddleware(&mockAuthorizer{}, WithUserService(&refusingUsers{mockUserServicer: &mockUserServicer{}, refuse: sealing}))
+			_, _, err := m.finalizeIdentity(context.Background(), &auth.Identity{Subject: "bob", TenantID: "acme"}, tc.method)
+			if !errors.Is(err, seal.ErrSealed) || ClassifyAuthError(err) != AuthFailureUnavailable {
+				t.Fatalf("finalizeIdentity = %v, want an unavailable refusal wrapping seal.ErrSealed", err)
+			}
 			if got := refusalReason(err); got != tc.want {
 				t.Fatalf("refusalReason(%v) = %q, want %q", err, got, tc.want)
 			}
