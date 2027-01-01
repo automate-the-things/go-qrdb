@@ -406,6 +406,64 @@ func TestUpdateTenant_BarrierNoPoolResolvesKeepsCause(t *testing.T) {
 	requireIsolation(t, svc, "t-lock", IsolationPrefix)
 }
 
+// TestCreateTenant_BarrierPoolNoLongerResolves proves a barrier create on a
+// node whose open pools stopped resolving is refused with
+// seal.ErrPoolNotConfigured that names the pools and keeps each one's own
+// failure, on the first attempt and on a retry, and that one pool's failure
+// while another resolves stays that pool's own. No record is written.
+func TestCreateTenant_BarrierPoolNoLongerResolves(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	resolver := &scriptedPools{pools: []string{"a", "b"}, roots: map[string]string{"a": root, "b": root}}
+	svc, _ := newPoolTestService(t, resolver, "a", "b")
+
+	resolver.set([]string{"a", "b"}, nil)
+	for _, attempt := range []string{"first", "retry"} {
+		_, err := svc.CreateTenant(ctx, "t-gone", "Gone", IsolationBarrier, testFirstAdmin())
+		var berr *BarrierError
+		var unresolved *seal.PoolsUnresolvedError
+		var unavailable *volume.PoolUnavailableError
+		if !errors.Is(err, seal.ErrPoolNotConfigured) || !errors.As(err, &berr) || !errors.As(err, &unresolved) || !errors.As(err, &unavailable) {
+			t.Fatalf("%s CreateTenant(barrier, no pool resolves) = %v, want seal.ErrPoolNotConfigured in a *BarrierError keeping *volume.PoolUnavailableError", attempt, err)
+		}
+		if !slices.Equal(unresolved.Pools, []string{"a", "b"}) {
+			t.Errorf("%s CreateTenant: unresolved pools = %v, want a and b", attempt, unresolved.Pools)
+		}
+	}
+
+	resolver.set([]string{"a", "b"}, map[string]string{"b": root})
+	_, err := svc.CreateTenant(ctx, "t-one", "One", IsolationBarrier, testFirstAdmin())
+	var unavailable *volume.PoolUnavailableError
+	if !errors.As(err, &unavailable) || unavailable.Pool != "a" || errors.Is(err, seal.ErrPoolNotConfigured) {
+		t.Fatalf("CreateTenant(barrier, first pool locked, second healthy) = %v, want pool a's *volume.PoolUnavailableError alone", err)
+	}
+	for _, id := range []string{"t-gone", "t-one"} {
+		if _, err := svc.GetTenant(ctx, id); !errors.Is(err, ErrTenantNotFound) {
+			t.Errorf("GetTenant(%s) after the refused create = %v, want ErrTenantNotFound", id, err)
+		}
+	}
+}
+
+// TestCreateTenant_BarrierPoolNotReservableNorResolving proves a barrier create
+// whose reservation is refused, the pool having no catalog record or no
+// capacity left, on a node none of whose pools resolves either, answers
+// *seal.PoolsUnresolvedError as an isolation change there does.
+func TestCreateTenant_BarrierPoolNotReservableNorResolving(t *testing.T) {
+	allocator, _, _ := sealtest.ShareableVolumeComponents(t)
+	for name, alloc := range map[string]volume.Allocator{"no catalog record": allocator, "over capacity": fullPoolAllocator{allocator}} {
+		t.Run(name, func(t *testing.T) {
+			perTenantReg := pebblestore.NewPerTenantRegistry()
+			t.Cleanup(func() { _ = perTenantReg.CloseAll(context.Background()) })
+			svc, _ := newPoolTestServiceWith(t, &scriptedPools{pools: []string{"a-gone"}}, alloc,
+				[]seal.Option{seal.WithPerTenantRegistry(perTenantReg)})
+			_, err := svc.CreateTenant(context.Background(), "t-gone", "Gone", IsolationBarrier, testFirstAdmin())
+			if !errors.Is(err, seal.ErrPoolNotConfigured) || !errors.As(err, new(*seal.PoolsUnresolvedError)) || !errors.As(err, new(*volume.PoolUnavailableError)) {
+				t.Fatalf("CreateTenant(barrier) = %v, want *seal.PoolsUnresolvedError keeping *volume.PoolUnavailableError", err)
+			}
+		})
+	}
+}
+
 // TestUpdateTenant_BarrierNeedsPerTenantRegistry proves a change to barrier
 // on a node with a usable pool but no per-tenant Pebble registry, which
 // RegisterBarrierTenant refuses, is refused before anything is written

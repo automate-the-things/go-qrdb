@@ -684,14 +684,17 @@ func (s *CredentialService) loadLegacy(ctx context.Context, only string) (map[st
 	}
 	values := make(map[string][]byte, len(keys))
 	for _, key := range keys {
+		rest := strings.TrimPrefix(key, legacyCredentialPrefix)
 		value, err := s.legacy.Get(ctx, key)
 		if err != nil {
 			for _, v := range values {
 				secure.Wipe(v)
 			}
-			return nil, &OperationError{Op: "read legacy record", Cause: err}
+			// The store's failure can carry the key. Every record of a
+			// reserved name starts with the name, so rest is reserved too.
+			return nil, s.withholdReserved(&OperationError{Op: "read legacy record", Cause: err}, rest)
 		}
-		values[strings.TrimPrefix(key, legacyCredentialPrefix)] = value
+		values[rest] = value
 	}
 	copies := make(map[string]*legacyCopy)
 	for rest, value := range values {

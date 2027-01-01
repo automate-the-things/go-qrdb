@@ -19,6 +19,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,12 +27,14 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
 func TestWithReservedCredentialPrefixes_EmptyAndOwnRefused(t *testing.T) {
@@ -120,6 +123,8 @@ func TestReservedCredentialNames_HandleReadsAndWrites(t *testing.T) {
 			require.Equal(t, "v1", got)
 			_, err = n.Services().Credential.CredentialRetrieveBuffer(ctx, "app/key")
 			require.ErrorIs(t, err, credentials.ErrReservedCredentialName)
+			require.NoError(t, h.Store(ctx, "app/old", []byte("old")))
+			require.NoError(t, h.Delete(ctx, "app/old"))
 
 			require.NoError(t, n.Close())
 			require.ErrorIs(t, h.Store(ctx, "app/key", []byte("late")), credentials.ErrStoreUnavailable)
@@ -128,6 +133,12 @@ func TestReservedCredentialNames_HandleReadsAndWrites(t *testing.T) {
 			got, err = readReserved(t, h, "app/key")
 			require.NoError(t, err, "read after a restart")
 			require.Equal(t, "v1", got)
+			_, err = readReserved(t, h, "app/old")
+			require.ErrorIs(t, err, credentials.ErrCredentialNotFound, "deleted before the restart")
+			require.NoError(t, h.Store(ctx, "app/new", []byte("new")), "store after a restart")
+			got, err = readReserved(t, h, "app/new")
+			require.NoError(t, err)
+			require.Equal(t, "new", got)
 			res, err := h.Rotate(ctx, "app/key", credentials.RotateOptions{NewValue: []byte("v2"), GracePeriod: time.Hour})
 			require.NoError(t, err)
 			require.Equal(t, "app/key", res.Name)
@@ -138,6 +149,9 @@ func TestReservedCredentialNames_HandleReadsAndWrites(t *testing.T) {
 			got, err = readReserved(t, h, "app/key")
 			require.NoError(t, err)
 			require.Equal(t, "v2", got, "the rotated value after a restart")
+			got, err = readReserved(t, h, "app/new")
+			require.NoError(t, err)
+			require.Equal(t, "new", got, "stored through a reopened handle, after the next restart")
 			require.NoError(t, h.Delete(ctx, "app/key"))
 			_, err = readReserved(t, h, "app/key")
 			require.ErrorIs(t, err, credentials.ErrCredentialNotFound)
@@ -204,5 +218,129 @@ func TestReservedCredentials_HandleStaysInItsPrefixAndStore(t *testing.T) {
 			return ev.Action == action && ev.Resource == "credential:app/key" && ev.Actor == "host" && ev.TenantID == tenantid.System
 		})
 		require.True(t, recorded, "the %s is on the system tenant's trail under its actor", action)
+	}
+}
+
+// TestReservedCredentialNames_ClientRefusesEveryPermission: the client of a
+// node with authorization on refuses every credential verb on a reserved name
+// to a caller who holds every credential permission, with the typed refusal
+// that names the reservation, whether or not the name exists. The same verbs
+// serve that caller on an ordinary name and refuse it to a caller without a
+// role. A single new node has no migration conflict, so resolving one on the
+// ordinary name gets as far as finding none.
+func TestReservedCredentialNames_ClientRefusesEveryPermission(t *testing.T) {
+	cfg := sealedStandaloneConfig(t, t.TempDir())
+	cfg.Auth.Enabled = qrdbconfig.BoolPtr(true)
+	n, err := NewStandaloneNode(context.Background(), cfg, nil,
+		WithSealPassphrase([]byte(nodeSealPass)), WithReservedCredentialPrefixes("app/"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = n.Close() })
+	h, err := n.ReservedCredentials("app/")
+	require.NoError(t, err)
+	require.NoError(t, h.Store(context.Background(), "app/key", []byte("v")))
+	// The first bootstrap writes these roles; this node has had none.
+	_, err = n.Services().Role.ReconcileBuiltInRoles(context.Background(), tenantid.System)
+	require.NoError(t, err)
+
+	creds := n.Client().Credentials()
+	lifecycle, err := n.Client().CredentialLifecycle()
+	require.NoError(t, err)
+	destroyed := func(buf *secure.Buffer, err error) error {
+		if buf != nil {
+			buf.Destroy()
+		}
+		return err
+	}
+	// In an order that succeeds as a whole on an ordinary name.
+	verbs := []struct {
+		method string
+		call   func(ctx context.Context, name string) error
+	}{
+		{"Store", func(ctx context.Context, name string) error { return creds.CredentialStore(ctx, name, []byte("v")) }},
+		{"ResolveMigrationConflict", func(ctx context.Context, name string) error {
+			return creds.CredentialResolveMigrationConflict(ctx, &transport.CredentialResolveMigrationConflictRequest{Name: name, Resolution: "discard"})
+		}},
+		{"RetrieveVersion", func(ctx context.Context, name string) error {
+			return destroyed(creds.CredentialRetrieveVersionBuffer(ctx, &transport.CredentialRetrieveVersionRequest{Name: name, Version: 1}))
+		}},
+		{"Submit", func(ctx context.Context, name string) error {
+			return creds.CredentialSubmit(ctx, &transport.CredentialSubmitRequest{Name: name, Value: []byte("v")})
+		}},
+		{"Rotate", func(ctx context.Context, name string) error {
+			_, err := creds.CredentialRotate(ctx, &transport.CredentialRotateRequest{Name: name, NewValue: []byte("v2")})
+			return err
+		}},
+		{"SetRotationPolicy", func(ctx context.Context, name string) error {
+			return creds.CredentialSetRotationPolicy(ctx, &transport.CredentialSetRotationPolicyRequest{Name: name, Enabled: true, Interval: "1h", RetainVersions: 1})
+		}},
+		{"RotationPolicy", func(ctx context.Context, name string) error {
+			_, err := creds.CredentialRotationPolicy(ctx, name)
+			return err
+		}},
+		{"GCExpired", func(ctx context.Context, name string) error {
+			_, err := creds.CredentialGCExpired(ctx, &transport.CredentialGCRequest{Name: name})
+			return err
+		}},
+		{"ListVersions", func(ctx context.Context, name string) error {
+			_, err := creds.CredentialListVersions(ctx, &transport.CredentialListVersionsRequest{Name: name})
+			return err
+		}},
+		{"Retrieve", func(ctx context.Context, name string) error {
+			return destroyed(creds.CredentialRetrieveBuffer(ctx, name))
+		}},
+		{"SetMetadata", func(ctx context.Context, name string) error {
+			return lifecycle.CredentialSetMetadata(ctx, &transport.CredentialSetMetadataRequest{Name: name, Metadata: map[string]string{"k": "v"}})
+		}},
+		{"Describe", func(ctx context.Context, name string) error {
+			_, err := lifecycle.CredentialDescribe(ctx, &transport.CredentialDescribeRequest{Name: name})
+			return err
+		}},
+		{"SoftDelete", func(ctx context.Context, name string) error {
+			return lifecycle.CredentialSoftDelete(ctx, &transport.CredentialSoftDeleteRequest{Name: name})
+		}},
+		{"Undelete", func(ctx context.Context, name string) error {
+			return lifecycle.CredentialUndelete(ctx, &transport.CredentialUndeleteRequest{Name: name})
+		}},
+		{"DestroyVersions", func(ctx context.Context, name string) error {
+			return lifecycle.CredentialDestroyVersions(ctx, &transport.CredentialDestroyVersionsRequest{Name: name})
+		}},
+		{"Delete", func(ctx context.Context, name string) error { return creds.CredentialDelete(ctx, name) }},
+	}
+	as := func(id *auth.Identity) context.Context {
+		return auth.WithIdentity(tenant.WithTenantID(context.Background(), id.TenantID), id)
+	}
+	admin := as(authtest.AdminIdentity(tenantid.System, "root"))
+	nobody := as(&auth.Identity{Subject: "nobody", TenantID: tenantid.System})
+
+	for _, name := range []string{"app/key", "app/unknown"} {
+		for _, v := range verbs {
+			err := v.call(admin, name)
+			var refused *credentials.ReservedCredentialNameError
+			if !errors.Is(err, credentials.ErrReservedCredentialName) || !errors.As(err, &refused) || refused.Name != name ||
+				!strings.Contains(err.Error(), "is reserved for the hosting program") {
+				t.Errorf("Credential%s(%q) = %v, want the reserved-name refusal", v.method, name, err)
+			}
+		}
+	}
+	for _, v := range verbs {
+		if err := v.call(nobody, "db"); !errors.Is(err, auth.ErrUnauthorized) || errors.Is(err, credentials.ErrReservedCredentialName) {
+			t.Errorf("Credential%s without a role = %v, want the refusal for the missing permission", v.method, err)
+		}
+	}
+	for _, v := range verbs {
+		err := v.call(admin, "db")
+		var none *transport.KeyNotFoundError
+		if v.method == "ResolveMigrationConflict" {
+			if !errors.As(err, &none) {
+				t.Errorf("Credential%s on an ordinary name = %v, want no conflict found", v.method, err)
+			}
+		} else if err != nil {
+			t.Errorf("Credential%s on an ordinary name = %v, want success", v.method, err)
+		}
+		if v.method == "Store" {
+			list, err := creds.CredentialList(admin, &transport.CredentialListRequest{})
+			require.NoError(t, err)
+			require.Equal(t, []string{"db"}, list.Names, "the list leaves the reserved name out")
+		}
 	}
 }
