@@ -480,7 +480,10 @@ type TenantFieldError struct{ Field, Reason string } // errclass.InvalidArgument
   unsealed.
 - **Entitlements are checked before quotas.** A plan that does not include a
   tier is refused without consulting counters.
-- **`Max*` semantics**: `-1` means unlimited, `0` means use the system default.
+- **`Max*` semantics**: `-1` means unlimited, `0` means none, and an absent
+  limit is the deployment's default. `quota.ResolveQuotas` is the one
+  resolution, value by value: the tenant's own limit, then
+  `tenant.default_quotas`, then the default registered for the dimension.
 - **`MaxStorageBytes` meters every data-plane write surface**, collection
   documents included: the registry wraps the resolved KV, MVCC, batch,
   transaction, time-series, vector and collection servicers on every resolve,
@@ -1211,7 +1214,7 @@ A request for a mode or feature the plan does not grant is rejected with
 tenant:
   default_quotas:
     max_databases: 5
-    max_raft_groups: 0
+    max_raft_groups: -1             # Unlimited
     max_replicas_per_group: 3
     max_total_replicas: 3
     max_storage_bytes: 1073741824   # 1 GiB
@@ -1235,7 +1238,8 @@ The database, raft-group and dedicated-WAL limits hold for every database the
 tenant already has, including one created by a release that did not count it. A
 create past a limit is refused and writes nothing, two concurrent creates cannot
 share the last slot, and a drop frees its slot. A node without a seal enforces
-the limits set on the tenant; it reads no `default_quotas`.
+the limits set on the tenant; it reads no `default_quotas`, and a limit the
+tenant does not set is unlimited there.
 
 ## Encryption at rest
 
@@ -1258,7 +1262,7 @@ requires one (§ "Strict isolation").
 A tenant creates SQLite databases in the sqlite-vfs page store only with the
 `allow_sqlite_vfs` entitlement (`TenantEntitlements` field 8, default `false`),
 and holds at most `max_sqlite_databases` of them (`TenantQuotas` field 17;
-`0` or `-1` is unlimited). An operator sets both on any transport with
+`-1`, the default, is unlimited and `0` is none). An operator sets both on any transport with
 `qrdb tenant set-entitlement --allow-sqlite-vfs` and
 `qrdb tenant update-quotas --max-sqlite-databases N`; config sets the cluster
 defaults (`tenant.default_entitlements.allow_sqlite_vfs`,

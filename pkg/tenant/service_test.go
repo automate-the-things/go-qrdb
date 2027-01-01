@@ -1241,11 +1241,11 @@ func TestTenantService_UpdateQuotas(t *testing.T) {
 	}
 
 	q := &quota.Quotas{
-		MaxDatabases:    10,
-		MaxUsers:        50,
-		MaxRoles:        20,
-		MaxKeys:         -1,
-		MaxStorageBytes: 1073741824,
+		MaxDatabases:    new(int64(10)),
+		MaxUsers:        new(int64(50)),
+		MaxRoles:        new(int64(20)),
+		MaxKeys:         new(int64(-1)),
+		MaxStorageBytes: new(int64(1073741824)),
 	}
 
 	info, err := svc.UpdateQuotas(ctx, "quota-test", q)
@@ -1255,11 +1255,11 @@ func TestTenantService_UpdateQuotas(t *testing.T) {
 	if info.Quotas == nil {
 		t.Fatal("expected non-nil quotas after update")
 	}
-	if info.Quotas.MaxDatabases != 10 {
-		t.Errorf("MaxDatabases = %d, want 10", info.Quotas.MaxDatabases)
+	if *info.Quotas.MaxDatabases != 10 {
+		t.Errorf("MaxDatabases = %d, want 10", *info.Quotas.MaxDatabases)
 	}
-	if info.Quotas.MaxUsers != 50 {
-		t.Errorf("MaxUsers = %d, want 50", info.Quotas.MaxUsers)
+	if *info.Quotas.MaxUsers != 50 {
+		t.Errorf("MaxUsers = %d, want 50", *info.Quotas.MaxUsers)
 	}
 
 	// Verify persistence via GetTenant.
@@ -1270,8 +1270,8 @@ func TestTenantService_UpdateQuotas(t *testing.T) {
 	if got.Quotas == nil {
 		t.Fatal("expected persisted quotas")
 	}
-	if got.Quotas.MaxDatabases != 10 {
-		t.Errorf("persisted MaxDatabases = %d, want 10", got.Quotas.MaxDatabases)
+	if *got.Quotas.MaxDatabases != 10 {
+		t.Errorf("persisted MaxDatabases = %d, want 10", *got.Quotas.MaxDatabases)
 	}
 }
 
@@ -1323,7 +1323,7 @@ func TestTenantService_UpdateQuotasStorePutFault(t *testing.T) {
 	fb := &failingBackend{inner: store, failPut: true}
 	svc.store = fb
 
-	_, err = svc.UpdateQuotas(ctx, "put-fault", &quota.Quotas{MaxDatabases: 5})
+	_, err = svc.UpdateQuotas(ctx, "put-fault", &quota.Quotas{MaxDatabases: new(int64(5))})
 	var se *StoreError
 	if !errors.As(err, &se) {
 		t.Errorf("expected StoreError, got %v", err)
@@ -1341,7 +1341,7 @@ func TestTenantService_QuotasWithConfigured(t *testing.T) {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 
-	q := &quota.Quotas{MaxDatabases: 25, MaxKeys: -1}
+	q := &quota.Quotas{MaxDatabases: new(int64(25)), MaxKeys: new(int64(-1))}
 	_, err = svc.UpdateQuotas(ctx, "qp-test", q)
 	if err != nil {
 		t.Fatalf("UpdateQuotas: %v", err)
@@ -1351,15 +1351,15 @@ func TestTenantService_QuotasWithConfigured(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Quotas: %v", err)
 	}
-	if got.MaxDatabases != 25 {
-		t.Errorf("MaxDatabases = %d, want 25", got.MaxDatabases)
+	if *got.MaxDatabases != 25 {
+		t.Errorf("MaxDatabases = %d, want 25", *got.MaxDatabases)
 	}
-	if got.MaxKeys != -1 {
-		t.Errorf("MaxKeys = %d, want -1", got.MaxKeys)
+	if *got.MaxKeys != -1 {
+		t.Errorf("MaxKeys = %d, want -1", *got.MaxKeys)
 	}
 }
 
-func TestTenantService_QuotasWithNilReturnsZero(t *testing.T) {
+func TestTenantService_QuotasWithNilReturnsTheDefaults(t *testing.T) {
 	svc, _ := newTestService(t)
 	ctx := context.Background()
 
@@ -1373,10 +1373,10 @@ func TestTenantService_QuotasWithNilReturnsZero(t *testing.T) {
 		t.Fatalf("Quotas: %v", err)
 	}
 	if got == nil {
-		t.Fatal("expected non-nil zero-value Quotas")
+		t.Fatal("expected non-nil Quotas")
 	}
-	if got.MaxDatabases != 0 {
-		t.Errorf("MaxDatabases = %d, want 0 (system default)", got.MaxDatabases)
+	if *got.MaxDatabases != 5 {
+		t.Errorf("MaxDatabases = %d, want the registered default of 5", *got.MaxDatabases)
 	}
 }
 
@@ -1402,7 +1402,7 @@ func TestTenantInfo_QuotasRoundTrip(t *testing.T) {
 	}
 
 	// Set quotas and verify round-trip through list.
-	q := &quota.Quotas{MaxCollections: 100, MaxBackups: 5}
+	q := &quota.Quotas{MaxCollections: new(int64(100)), MaxBackups: new(int64(5))}
 	_, err = svc.UpdateQuotas(ctx, "rt-test", q)
 	if err != nil {
 		t.Fatalf("UpdateQuotas: %v", err)
@@ -1418,11 +1418,11 @@ func TestTenantInfo_QuotasRoundTrip(t *testing.T) {
 	if tenants[0].Quotas == nil {
 		t.Fatal("expected quotas in listed tenant")
 	}
-	if tenants[0].Quotas.MaxCollections != 100 {
-		t.Errorf("MaxCollections = %d, want 100", tenants[0].Quotas.MaxCollections)
+	if *tenants[0].Quotas.MaxCollections != 100 {
+		t.Errorf("MaxCollections = %d, want 100", *tenants[0].Quotas.MaxCollections)
 	}
-	if tenants[0].Quotas.MaxBackups != 5 {
-		t.Errorf("MaxBackups = %d, want 5", tenants[0].Quotas.MaxBackups)
+	if *tenants[0].Quotas.MaxBackups != 5 {
+		t.Errorf("MaxBackups = %d, want 5", *tenants[0].Quotas.MaxBackups)
 	}
 }
 
@@ -1525,7 +1525,7 @@ func TestTenantService_CheckBarrierMode_Governance(t *testing.T) {
 		t.Fatal("system-barrier option must be denied with SystemBarrierQuota=0")
 	}
 	// Granting the quota enables it.
-	if _, err := svc.UpdateQuotas(ctx, tid, &quota.Quotas{SystemBarrierQuota: 1 << 20}); err != nil {
+	if _, err := svc.UpdateQuotas(ctx, tid, &quota.Quotas{SystemBarrierQuota: new(int64(1 << 20))}); err != nil {
 		t.Fatalf("UpdateQuotas: %v", err)
 	}
 	if err := svc.CheckBarrierMode(ctx, tid, seal.StrategySystemBarrier); err != nil {

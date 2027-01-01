@@ -22894,37 +22894,37 @@ func (x *CeremonySignCSRResponse) GetCertPem() string {
 	return ""
 }
 
-// TenantQuotas holds per-tenant resource limits. -1 means unlimited, 0 means
-// use the system default.
+// TenantQuotas holds per-tenant resource limits. An absent limit is the
+// deployment's default, 0 is none and -1 is unlimited.
 type TenantQuotas struct {
 	state                protoimpl.MessageState `protogen:"open.v1"`
-	MaxDatabases         int64                  `protobuf:"varint,1,opt,name=max_databases,json=maxDatabases,proto3" json:"max_databases,omitempty"`
-	MaxRaftGroups        int64                  `protobuf:"varint,2,opt,name=max_raft_groups,json=maxRaftGroups,proto3" json:"max_raft_groups,omitempty"`
-	MaxCollections       int64                  `protobuf:"varint,3,opt,name=max_collections,json=maxCollections,proto3" json:"max_collections,omitempty"`
-	MaxKeys              int64                  `protobuf:"varint,4,opt,name=max_keys,json=maxKeys,proto3" json:"max_keys,omitempty"`
-	MaxStorageBytes      int64                  `protobuf:"varint,5,opt,name=max_storage_bytes,json=maxStorageBytes,proto3" json:"max_storage_bytes,omitempty"`
-	MaxUsers             int64                  `protobuf:"varint,6,opt,name=max_users,json=maxUsers,proto3" json:"max_users,omitempty"`
-	MaxRoles             int64                  `protobuf:"varint,7,opt,name=max_roles,json=maxRoles,proto3" json:"max_roles,omitempty"`
-	MaxCertificates      int64                  `protobuf:"varint,8,opt,name=max_certificates,json=maxCertificates,proto3" json:"max_certificates,omitempty"`
-	MaxBackups           int64                  `protobuf:"varint,9,opt,name=max_backups,json=maxBackups,proto3" json:"max_backups,omitempty"`
-	MaxVectorDims        int64                  `protobuf:"varint,10,opt,name=max_vector_dims,json=maxVectorDims,proto3" json:"max_vector_dims,omitempty"`
-	MaxTsMetrics         int64                  `protobuf:"varint,11,opt,name=max_ts_metrics,json=maxTsMetrics,proto3" json:"max_ts_metrics,omitempty"`
-	MaxDatabaseSizeBytes int64                  `protobuf:"varint,12,opt,name=max_database_size_bytes,json=maxDatabaseSizeBytes,proto3" json:"max_database_size_bytes,omitempty"`
+	MaxDatabases         *int64                 `protobuf:"varint,1,opt,name=max_databases,json=maxDatabases,proto3,oneof" json:"max_databases,omitempty"`
+	MaxRaftGroups        *int64                 `protobuf:"varint,2,opt,name=max_raft_groups,json=maxRaftGroups,proto3,oneof" json:"max_raft_groups,omitempty"`
+	MaxCollections       *int64                 `protobuf:"varint,3,opt,name=max_collections,json=maxCollections,proto3,oneof" json:"max_collections,omitempty"`
+	MaxKeys              *int64                 `protobuf:"varint,4,opt,name=max_keys,json=maxKeys,proto3,oneof" json:"max_keys,omitempty"`
+	MaxStorageBytes      *int64                 `protobuf:"varint,5,opt,name=max_storage_bytes,json=maxStorageBytes,proto3,oneof" json:"max_storage_bytes,omitempty"`
+	MaxUsers             *int64                 `protobuf:"varint,6,opt,name=max_users,json=maxUsers,proto3,oneof" json:"max_users,omitempty"`
+	MaxRoles             *int64                 `protobuf:"varint,7,opt,name=max_roles,json=maxRoles,proto3,oneof" json:"max_roles,omitempty"`
+	MaxCertificates      *int64                 `protobuf:"varint,8,opt,name=max_certificates,json=maxCertificates,proto3,oneof" json:"max_certificates,omitempty"`
+	MaxBackups           *int64                 `protobuf:"varint,9,opt,name=max_backups,json=maxBackups,proto3,oneof" json:"max_backups,omitempty"`
+	MaxVectorDims        *int64                 `protobuf:"varint,10,opt,name=max_vector_dims,json=maxVectorDims,proto3,oneof" json:"max_vector_dims,omitempty"`
+	MaxTsMetrics         *int64                 `protobuf:"varint,11,opt,name=max_ts_metrics,json=maxTsMetrics,proto3,oneof" json:"max_ts_metrics,omitempty"`
+	MaxDatabaseSizeBytes *int64                 `protobuf:"varint,12,opt,name=max_database_size_bytes,json=maxDatabaseSizeBytes,proto3,oneof" json:"max_database_size_bytes,omitempty"`
 	// max_replicas_per_group caps the replication factor of any single
 	// dedicated-raft database. max_total_replicas caps the aggregate replicas a
-	// tenant may hold across all of its raft groups. -1 = unlimited; 0 = default.
-	MaxReplicasPerGroup int64 `protobuf:"varint,13,opt,name=max_replicas_per_group,json=maxReplicasPerGroup,proto3" json:"max_replicas_per_group,omitempty"`
-	MaxTotalReplicas    int64 `protobuf:"varint,14,opt,name=max_total_replicas,json=maxTotalReplicas,proto3" json:"max_total_replicas,omitempty"`
+	// tenant may hold across all of its raft groups.
+	MaxReplicasPerGroup *int64 `protobuf:"varint,13,opt,name=max_replicas_per_group,json=maxReplicasPerGroup,proto3,oneof" json:"max_replicas_per_group,omitempty"`
+	MaxTotalReplicas    *int64 `protobuf:"varint,14,opt,name=max_total_replicas,json=maxTotalReplicas,proto3,oneof" json:"max_total_replicas,omitempty"`
 	// system_barrier_quota governs an isolated tenant's use of the shared system
-	// barrier (bytes): 0 makes the option unavailable, -1 unlimited, >0 a cap.
-	SystemBarrierQuota int64 `protobuf:"varint,15,opt,name=system_barrier_quota,json=systemBarrierQuota,proto3" json:"system_barrier_quota,omitempty"`
+	// barrier (bytes): 0 makes the option unavailable.
+	SystemBarrierQuota *int64 `protobuf:"varint,15,opt,name=system_barrier_quota,json=systemBarrierQuota,proto3,oneof" json:"system_barrier_quota,omitempty"`
 	// max_dedicated_wal_groups caps the number of dedicated-raft groups a tenant
-	// may grant a dedicated WAL. -1 = unlimited; 0 = default (no dedicated WAL).
-	MaxDedicatedWalGroups int64 `protobuf:"varint,16,opt,name=max_dedicated_wal_groups,json=maxDedicatedWalGroups,proto3" json:"max_dedicated_wal_groups,omitempty"`
+	// may grant a dedicated WAL.
+	MaxDedicatedWalGroups *int64 `protobuf:"varint,16,opt,name=max_dedicated_wal_groups,json=maxDedicatedWalGroups,proto3,oneof" json:"max_dedicated_wal_groups,omitempty"`
 	// max_sqlite_databases caps the number of SQLite databases a tenant may
 	// hold in the sqlite-vfs page store (Q5 A; a soft bound, counted at
-	// admission). -1 = unlimited; 0 = default (unlimited).
-	MaxSqliteDatabases int64 `protobuf:"varint,17,opt,name=max_sqlite_databases,json=maxSqliteDatabases,proto3" json:"max_sqlite_databases,omitempty"`
+	// admission).
+	MaxSqliteDatabases *int64 `protobuf:"varint,17,opt,name=max_sqlite_databases,json=maxSqliteDatabases,proto3,oneof" json:"max_sqlite_databases,omitempty"`
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
 }
@@ -22960,120 +22960,120 @@ func (*TenantQuotas) Descriptor() ([]byte, []int) {
 }
 
 func (x *TenantQuotas) GetMaxDatabases() int64 {
-	if x != nil {
-		return x.MaxDatabases
+	if x != nil && x.MaxDatabases != nil {
+		return *x.MaxDatabases
 	}
 	return 0
 }
 
 func (x *TenantQuotas) GetMaxRaftGroups() int64 {
-	if x != nil {
-		return x.MaxRaftGroups
+	if x != nil && x.MaxRaftGroups != nil {
+		return *x.MaxRaftGroups
 	}
 	return 0
 }
 
 func (x *TenantQuotas) GetMaxCollections() int64 {
-	if x != nil {
-		return x.MaxCollections
+	if x != nil && x.MaxCollections != nil {
+		return *x.MaxCollections
 	}
 	return 0
 }
 
 func (x *TenantQuotas) GetMaxKeys() int64 {
-	if x != nil {
-		return x.MaxKeys
+	if x != nil && x.MaxKeys != nil {
+		return *x.MaxKeys
 	}
 	return 0
 }
 
 func (x *TenantQuotas) GetMaxStorageBytes() int64 {
-	if x != nil {
-		return x.MaxStorageBytes
+	if x != nil && x.MaxStorageBytes != nil {
+		return *x.MaxStorageBytes
 	}
 	return 0
 }
 
 func (x *TenantQuotas) GetMaxUsers() int64 {
-	if x != nil {
-		return x.MaxUsers
+	if x != nil && x.MaxUsers != nil {
+		return *x.MaxUsers
 	}
 	return 0
 }
 
 func (x *TenantQuotas) GetMaxRoles() int64 {
-	if x != nil {
-		return x.MaxRoles
+	if x != nil && x.MaxRoles != nil {
+		return *x.MaxRoles
 	}
 	return 0
 }
 
 func (x *TenantQuotas) GetMaxCertificates() int64 {
-	if x != nil {
-		return x.MaxCertificates
+	if x != nil && x.MaxCertificates != nil {
+		return *x.MaxCertificates
 	}
 	return 0
 }
 
 func (x *TenantQuotas) GetMaxBackups() int64 {
-	if x != nil {
-		return x.MaxBackups
+	if x != nil && x.MaxBackups != nil {
+		return *x.MaxBackups
 	}
 	return 0
 }
 
 func (x *TenantQuotas) GetMaxVectorDims() int64 {
-	if x != nil {
-		return x.MaxVectorDims
+	if x != nil && x.MaxVectorDims != nil {
+		return *x.MaxVectorDims
 	}
 	return 0
 }
 
 func (x *TenantQuotas) GetMaxTsMetrics() int64 {
-	if x != nil {
-		return x.MaxTsMetrics
+	if x != nil && x.MaxTsMetrics != nil {
+		return *x.MaxTsMetrics
 	}
 	return 0
 }
 
 func (x *TenantQuotas) GetMaxDatabaseSizeBytes() int64 {
-	if x != nil {
-		return x.MaxDatabaseSizeBytes
+	if x != nil && x.MaxDatabaseSizeBytes != nil {
+		return *x.MaxDatabaseSizeBytes
 	}
 	return 0
 }
 
 func (x *TenantQuotas) GetMaxReplicasPerGroup() int64 {
-	if x != nil {
-		return x.MaxReplicasPerGroup
+	if x != nil && x.MaxReplicasPerGroup != nil {
+		return *x.MaxReplicasPerGroup
 	}
 	return 0
 }
 
 func (x *TenantQuotas) GetMaxTotalReplicas() int64 {
-	if x != nil {
-		return x.MaxTotalReplicas
+	if x != nil && x.MaxTotalReplicas != nil {
+		return *x.MaxTotalReplicas
 	}
 	return 0
 }
 
 func (x *TenantQuotas) GetSystemBarrierQuota() int64 {
-	if x != nil {
-		return x.SystemBarrierQuota
+	if x != nil && x.SystemBarrierQuota != nil {
+		return *x.SystemBarrierQuota
 	}
 	return 0
 }
 
 func (x *TenantQuotas) GetMaxDedicatedWalGroups() int64 {
-	if x != nil {
-		return x.MaxDedicatedWalGroups
+	if x != nil && x.MaxDedicatedWalGroups != nil {
+		return *x.MaxDedicatedWalGroups
 	}
 	return 0
 }
 
 func (x *TenantQuotas) GetMaxSqliteDatabases() int64 {
-	if x != nil {
-		return x.MaxSqliteDatabases
+	if x != nil && x.MaxSqliteDatabases != nil {
+		return *x.MaxSqliteDatabases
 	}
 	return 0
 }
@@ -38970,27 +38970,47 @@ const file_pkg_api_grpc_proto_qrdbv1_qrdb_proto_rawDesc = "" +
 	"\acsr_pem\x18\x03 \x01(\tR\x06csrPem\x12\x12\n" +
 	"\x04role\x18\x04 \x01(\tR\x04role\"4\n" +
 	"\x17CeremonySignCSRResponse\x12\x19\n" +
-	"\bcert_pem\x18\x01 \x01(\tR\acertPem\"\xd6\x05\n" +
-	"\fTenantQuotas\x12#\n" +
-	"\rmax_databases\x18\x01 \x01(\x03R\fmaxDatabases\x12&\n" +
-	"\x0fmax_raft_groups\x18\x02 \x01(\x03R\rmaxRaftGroups\x12'\n" +
-	"\x0fmax_collections\x18\x03 \x01(\x03R\x0emaxCollections\x12\x19\n" +
-	"\bmax_keys\x18\x04 \x01(\x03R\amaxKeys\x12*\n" +
-	"\x11max_storage_bytes\x18\x05 \x01(\x03R\x0fmaxStorageBytes\x12\x1b\n" +
-	"\tmax_users\x18\x06 \x01(\x03R\bmaxUsers\x12\x1b\n" +
-	"\tmax_roles\x18\a \x01(\x03R\bmaxRoles\x12)\n" +
-	"\x10max_certificates\x18\b \x01(\x03R\x0fmaxCertificates\x12\x1f\n" +
-	"\vmax_backups\x18\t \x01(\x03R\n" +
-	"maxBackups\x12&\n" +
+	"\bcert_pem\x18\x01 \x01(\tR\acertPem\"\x8d\t\n" +
+	"\fTenantQuotas\x12(\n" +
+	"\rmax_databases\x18\x01 \x01(\x03H\x00R\fmaxDatabases\x88\x01\x01\x12+\n" +
+	"\x0fmax_raft_groups\x18\x02 \x01(\x03H\x01R\rmaxRaftGroups\x88\x01\x01\x12,\n" +
+	"\x0fmax_collections\x18\x03 \x01(\x03H\x02R\x0emaxCollections\x88\x01\x01\x12\x1e\n" +
+	"\bmax_keys\x18\x04 \x01(\x03H\x03R\amaxKeys\x88\x01\x01\x12/\n" +
+	"\x11max_storage_bytes\x18\x05 \x01(\x03H\x04R\x0fmaxStorageBytes\x88\x01\x01\x12 \n" +
+	"\tmax_users\x18\x06 \x01(\x03H\x05R\bmaxUsers\x88\x01\x01\x12 \n" +
+	"\tmax_roles\x18\a \x01(\x03H\x06R\bmaxRoles\x88\x01\x01\x12.\n" +
+	"\x10max_certificates\x18\b \x01(\x03H\aR\x0fmaxCertificates\x88\x01\x01\x12$\n" +
+	"\vmax_backups\x18\t \x01(\x03H\bR\n" +
+	"maxBackups\x88\x01\x01\x12+\n" +
 	"\x0fmax_vector_dims\x18\n" +
-	" \x01(\x03R\rmaxVectorDims\x12$\n" +
-	"\x0emax_ts_metrics\x18\v \x01(\x03R\fmaxTsMetrics\x125\n" +
-	"\x17max_database_size_bytes\x18\f \x01(\x03R\x14maxDatabaseSizeBytes\x123\n" +
-	"\x16max_replicas_per_group\x18\r \x01(\x03R\x13maxReplicasPerGroup\x12,\n" +
-	"\x12max_total_replicas\x18\x0e \x01(\x03R\x10maxTotalReplicas\x120\n" +
-	"\x14system_barrier_quota\x18\x0f \x01(\x03R\x12systemBarrierQuota\x127\n" +
-	"\x18max_dedicated_wal_groups\x18\x10 \x01(\x03R\x15maxDedicatedWalGroups\x120\n" +
-	"\x14max_sqlite_databases\x18\x11 \x01(\x03R\x12maxSqliteDatabases\"\xb1\x03\n" +
+	" \x01(\x03H\tR\rmaxVectorDims\x88\x01\x01\x12)\n" +
+	"\x0emax_ts_metrics\x18\v \x01(\x03H\n" +
+	"R\fmaxTsMetrics\x88\x01\x01\x12:\n" +
+	"\x17max_database_size_bytes\x18\f \x01(\x03H\vR\x14maxDatabaseSizeBytes\x88\x01\x01\x128\n" +
+	"\x16max_replicas_per_group\x18\r \x01(\x03H\fR\x13maxReplicasPerGroup\x88\x01\x01\x121\n" +
+	"\x12max_total_replicas\x18\x0e \x01(\x03H\rR\x10maxTotalReplicas\x88\x01\x01\x125\n" +
+	"\x14system_barrier_quota\x18\x0f \x01(\x03H\x0eR\x12systemBarrierQuota\x88\x01\x01\x12<\n" +
+	"\x18max_dedicated_wal_groups\x18\x10 \x01(\x03H\x0fR\x15maxDedicatedWalGroups\x88\x01\x01\x125\n" +
+	"\x14max_sqlite_databases\x18\x11 \x01(\x03H\x10R\x12maxSqliteDatabases\x88\x01\x01B\x10\n" +
+	"\x0e_max_databasesB\x12\n" +
+	"\x10_max_raft_groupsB\x12\n" +
+	"\x10_max_collectionsB\v\n" +
+	"\t_max_keysB\x14\n" +
+	"\x12_max_storage_bytesB\f\n" +
+	"\n" +
+	"_max_usersB\f\n" +
+	"\n" +
+	"_max_rolesB\x13\n" +
+	"\x11_max_certificatesB\x0e\n" +
+	"\f_max_backupsB\x12\n" +
+	"\x10_max_vector_dimsB\x11\n" +
+	"\x0f_max_ts_metricsB\x1a\n" +
+	"\x18_max_database_size_bytesB\x19\n" +
+	"\x17_max_replicas_per_groupB\x15\n" +
+	"\x13_max_total_replicasB\x17\n" +
+	"\x15_system_barrier_quotaB\x1b\n" +
+	"\x19_max_dedicated_wal_groupsB\x17\n" +
+	"\x15_max_sqlite_databases\"\xb1\x03\n" +
 	"\x12TenantEntitlements\x126\n" +
 	"\x17allowed_isolation_modes\x18\x01 \x03(\tR\x15allowedIsolationModes\x120\n" +
 	"\x14allow_dedicated_raft\x18\x02 \x01(\bR\x12allowDedicatedRaft\x120\n" +
@@ -42162,6 +42182,7 @@ func file_pkg_api_grpc_proto_qrdbv1_qrdb_proto_init() {
 	file_pkg_api_grpc_proto_qrdbv1_qrdb_proto_msgTypes[136].OneofWrappers = []any{}
 	file_pkg_api_grpc_proto_qrdbv1_qrdb_proto_msgTypes[138].OneofWrappers = []any{}
 	file_pkg_api_grpc_proto_qrdbv1_qrdb_proto_msgTypes[214].OneofWrappers = []any{}
+	file_pkg_api_grpc_proto_qrdbv1_qrdb_proto_msgTypes[346].OneofWrappers = []any{}
 	file_pkg_api_grpc_proto_qrdbv1_qrdb_proto_msgTypes[381].OneofWrappers = []any{}
 	file_pkg_api_grpc_proto_qrdbv1_qrdb_proto_msgTypes[389].OneofWrappers = []any{}
 	file_pkg_api_grpc_proto_qrdbv1_qrdb_proto_msgTypes[410].OneofWrappers = []any{}

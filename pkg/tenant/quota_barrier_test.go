@@ -97,7 +97,7 @@ func TestTenantService_IncrementQuotaUsage_Success(t *testing.T) {
 	if _, err := svc.CreateTenant(ctx, "inc-ok", "Inc OK", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
-	q := &quota.Quotas{MaxKeys: 100}
+	q := &quota.Quotas{MaxKeys: new(int64(100))}
 	if _, err := svc.UpdateQuotas(ctx, "inc-ok", q); err != nil {
 		t.Fatalf("UpdateQuotas: %v", err)
 	}
@@ -189,7 +189,7 @@ func TestTenantService_IncrementQuotaUsage_QuotaExceeded(t *testing.T) {
 	if _, err := svc.CreateTenant(ctx, "inc-exceed", "Inc Exceed", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
-	if _, err := svc.UpdateQuotas(ctx, "inc-exceed", &quota.Quotas{MaxKeys: 10}); err != nil {
+	if _, err := svc.UpdateQuotas(ctx, "inc-exceed", &quota.Quotas{MaxKeys: new(int64(10))}); err != nil {
 		t.Fatalf("UpdateQuotas: %v", err)
 	}
 
@@ -217,7 +217,7 @@ func TestTenantService_IncrementQuotaUsage_AtLimit(t *testing.T) {
 	if _, err := svc.CreateTenant(ctx, "inc-at-limit", "Inc At Limit", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
-	if _, err := svc.UpdateQuotas(ctx, "inc-at-limit", &quota.Quotas{MaxKeys: 5}); err != nil {
+	if _, err := svc.UpdateQuotas(ctx, "inc-at-limit", &quota.Quotas{MaxKeys: new(int64(5))}); err != nil {
 		t.Fatalf("UpdateQuotas: %v", err)
 	}
 
@@ -242,7 +242,7 @@ func TestTenantService_IncrementQuotaUsage_UnlimitedLimit(t *testing.T) {
 	if _, err := svc.CreateTenant(ctx, "inc-unlimit", "Inc Unlimited", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
-	if _, err := svc.UpdateQuotas(ctx, "inc-unlimit", &quota.Quotas{MaxKeys: -1}); err != nil {
+	if _, err := svc.UpdateQuotas(ctx, "inc-unlimit", &quota.Quotas{MaxKeys: new(int64(-1))}); err != nil {
 		t.Fatalf("UpdateQuotas: %v", err)
 	}
 
@@ -294,7 +294,7 @@ func TestTenantService_SetQuotaUsage_Success(t *testing.T) {
 	if _, err := svc.CreateTenant(ctx, "set-ok", "Set OK", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
-	if _, err := svc.UpdateQuotas(ctx, "set-ok", &quota.Quotas{MaxStorageBytes: 100}); err != nil {
+	if _, err := svc.UpdateQuotas(ctx, "set-ok", &quota.Quotas{MaxStorageBytes: new(int64(100))}); err != nil {
 		t.Fatalf("UpdateQuotas: %v", err)
 	}
 	info, err := svc.SetQuotaUsage(ctx, "set-ok", quota.ResourceStorageBytes, 73)
@@ -312,7 +312,7 @@ func TestTenantService_SetQuotaUsage_BypassesLimitAndClamps(t *testing.T) {
 	if _, err := svc.CreateTenant(ctx, "set-over", "Set Over", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
-	if _, err := svc.UpdateQuotas(ctx, "set-over", &quota.Quotas{MaxStorageBytes: 10}); err != nil {
+	if _, err := svc.UpdateQuotas(ctx, "set-over", &quota.Quotas{MaxStorageBytes: new(int64(10))}); err != nil {
 		t.Fatalf("UpdateQuotas: %v", err)
 	}
 	// SetQuotaUsage records true usage even above the limit (no enforcement).
@@ -369,7 +369,7 @@ func TestTenantService_DecrementQuotaUsage_Success(t *testing.T) {
 	if _, err := svc.CreateTenant(ctx, "dec-ok", "Dec OK", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
-	if _, err := svc.UpdateQuotas(ctx, "dec-ok", &quota.Quotas{MaxKeys: 100}); err != nil {
+	if _, err := svc.UpdateQuotas(ctx, "dec-ok", &quota.Quotas{MaxKeys: new(int64(100))}); err != nil {
 		t.Fatalf("UpdateQuotas: %v", err)
 	}
 	if _, err := svc.IncrementQuotaUsage(ctx, "dec-ok", quota.ResourceKeys, 20); err != nil {
@@ -393,7 +393,7 @@ func TestTenantService_DecrementQuotaUsage_ClampToZero(t *testing.T) {
 	if _, err := svc.CreateTenant(ctx, "dec-clamp", "Dec Clamp", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
-	if _, err := svc.UpdateQuotas(ctx, "dec-clamp", &quota.Quotas{MaxKeys: 100}); err != nil {
+	if _, err := svc.UpdateQuotas(ctx, "dec-clamp", &quota.Quotas{MaxKeys: new(int64(100))}); err != nil {
 		t.Fatalf("UpdateQuotas: %v", err)
 	}
 	if _, err := svc.IncrementQuotaUsage(ctx, "dec-clamp", quota.ResourceKeys, 3); err != nil {
@@ -512,7 +512,7 @@ func TestTenantService_GetQuotaUsage_Success(t *testing.T) {
 	if _, err := svc.CreateTenant(ctx, "getq-ok", "GetQ OK", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
-	if _, err := svc.UpdateQuotas(ctx, "getq-ok", &quota.Quotas{MaxKeys: 100}); err != nil {
+	if _, err := svc.UpdateQuotas(ctx, "getq-ok", &quota.Quotas{MaxKeys: new(int64(100))}); err != nil {
 		t.Fatalf("UpdateQuotas: %v", err)
 	}
 	if _, err := svc.IncrementQuotaUsage(ctx, "getq-ok", quota.ResourceKeys, 7); err != nil {
@@ -777,7 +777,7 @@ func TestKVIncrementQuotaUsage_Success(t *testing.T) {
 	if _, err := svc.CreateTenant(ctx, "kv-inc-ok", "KV Inc OK", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
-	if _, err := svc.UpdateQuotas(ctx, "kv-inc-ok", &quota.Quotas{MaxKeys: 100}); err != nil {
+	if _, err := svc.UpdateQuotas(ctx, "kv-inc-ok", &quota.Quotas{MaxKeys: new(int64(100))}); err != nil {
 		t.Fatalf("UpdateQuotas: %v", err)
 	}
 
@@ -847,7 +847,7 @@ func TestKVIncrementQuotaUsage_QuotaExceeded(t *testing.T) {
 	if _, err := svc.CreateTenant(ctx, "kv-inc-exc", "KV Inc Exc", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
-	if _, err := svc.UpdateQuotas(ctx, "kv-inc-exc", &quota.Quotas{MaxKeys: 10}); err != nil {
+	if _, err := svc.UpdateQuotas(ctx, "kv-inc-exc", &quota.Quotas{MaxKeys: new(int64(10))}); err != nil {
 		t.Fatalf("UpdateQuotas: %v", err)
 	}
 
@@ -907,7 +907,7 @@ func TestKVDecrementQuotaUsage_Success(t *testing.T) {
 	if _, err := svc.CreateTenant(ctx, "kv-dec-ok", "KV Dec OK", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
-	if _, err := svc.UpdateQuotas(ctx, "kv-dec-ok", &quota.Quotas{MaxKeys: 100}); err != nil {
+	if _, err := svc.UpdateQuotas(ctx, "kv-dec-ok", &quota.Quotas{MaxKeys: new(int64(100))}); err != nil {
 		t.Fatalf("UpdateQuotas: %v", err)
 	}
 	if _, err := svc.IncrementQuotaUsage(ctx, "kv-dec-ok", quota.ResourceKeys, 20); err != nil {
@@ -930,7 +930,7 @@ func TestKVDecrementQuotaUsage_ClampToZero(t *testing.T) {
 	if _, err := svc.CreateTenant(ctx, "kv-dec-clamp", "KV Dec Clamp", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
-	if _, err := svc.UpdateQuotas(ctx, "kv-dec-clamp", &quota.Quotas{MaxKeys: 100}); err != nil {
+	if _, err := svc.UpdateQuotas(ctx, "kv-dec-clamp", &quota.Quotas{MaxKeys: new(int64(100))}); err != nil {
 		t.Fatalf("UpdateQuotas: %v", err)
 	}
 	if _, err := svc.IncrementQuotaUsage(ctx, "kv-dec-clamp", quota.ResourceKeys, 3); err != nil {
@@ -1044,7 +1044,7 @@ func TestKVGetQuotaUsage_Success(t *testing.T) {
 	if _, err := svc.CreateTenant(ctx, "kv-getq-ok", "KV GetQ OK", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
-	if _, err := svc.UpdateQuotas(ctx, "kv-getq-ok", &quota.Quotas{MaxUsers: 50}); err != nil {
+	if _, err := svc.UpdateQuotas(ctx, "kv-getq-ok", &quota.Quotas{MaxUsers: new(int64(50))}); err != nil {
 		t.Fatalf("UpdateQuotas: %v", err)
 	}
 	if _, err := svc.IncrementQuotaUsage(ctx, "kv-getq-ok", quota.ResourceUsers, 4); err != nil {
@@ -1266,7 +1266,7 @@ func TestKVUpdateQuotas_StorePutFault(t *testing.T) {
 	}
 	store.err = errKVFault
 
-	_, err = svc.UpdateQuotas(ctx, "upd-quota-fault", &quota.Quotas{MaxKeys: 10})
+	_, err = svc.UpdateQuotas(ctx, "upd-quota-fault", &quota.Quotas{MaxKeys: new(int64(10))})
 	var se *StoreError
 	if !errors.As(err, &se) {
 		t.Errorf("expected StoreError, got %v", err)
