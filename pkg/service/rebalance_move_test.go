@@ -672,6 +672,53 @@ func TestMoveTenantGroupShard_OnlyVoterIsNotRemoved(t *testing.T) {
 	}
 }
 
+// TestMoveTenantGroupShard_WaitEndsWhenTheEntryIsReplaced changes the entry
+// under a move that waits for a second voter: the move ends with a conflict
+// and does not act on the group the new entry names.
+func TestMoveTenantGroupShard_WaitEndsWhenTheEntryIsReplaced(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]func(*placement.Placement){
+		"another shard": func(p *placement.Placement) { p.ShardID = 11 },
+		"the source on another node": func(p *placement.Placement) {
+			p.Replicas[0].NodeID, p.Replicas[0].RaftAddr = "node-d:9100", "node-d:9100"
+		},
+		"the source removed": func(p *placement.Placement) { p.Replicas = p.Replicas[1:] },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			p := foundingPlacement()
+			store := newTestPlacementStore(t, p)
+			host := &fakeRaftHost{leaderID: 1, leaderOK: true}
+			svc := &RebalanceService{
+				host: hostForMove(t), placementStore: store, selfNodeID: "node-a:9100", raftHost: host, logger: testLogger(),
+			}
+
+			replaced := make(chan error, 1)
+			go func() {
+				time.Sleep(2 * otherVoterWaitInterval)
+				next := foundingPlacement()
+				next.Replicas[1].State = placement.ReplicaStateActive
+				change(next)
+				replaced <- store.Put(ctx, next)
+			}()
+
+			err := svc.moveTenantGroupShard(ctx, RebalanceMovePlan{ShardID: 10, FromNode: "node-a:9100", ToNode: "node-c:9100"}, p)
+			if perr := <-replaced; perr != nil {
+				t.Fatalf("store.Put: %v", perr)
+			}
+			var mve *RebalanceMoveError
+			var conflict *placement.ConflictError
+			if !errors.As(err, &mve) || mve.Step != "wait-voter" || !errors.As(err, &conflict) {
+				t.Fatalf("moveTenantGroupShard = %v, want a conflict at step wait-voter", err)
+			}
+			if len(host.transferCalls)+len(host.observerCalls)+len(host.removeCalls) != 0 {
+				t.Error("the move changed a group it was not planned for")
+			}
+		})
+	}
+}
+
 // TestMoveTenantGroupShard_LeaderRouting_SelfIsSourceTransferTimeout
 // verifies that when the leadership transfer itself times out (the new
 // leader never actually takes over), resolveMoveLeader degrades to LOCAL

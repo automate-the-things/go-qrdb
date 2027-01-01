@@ -13,7 +13,9 @@ Changed:
   `ReplicaRecordReader`. A create returns once every replica it asked for
   is a voter, or after 10 seconds without the ones that are not, as can happen
   on a slow disk. A rebalance move of the founder's replica waits until another
-  replica has been promoted, and is refused unchanged if none is.
+  replica has been promoted, and is refused unchanged if none is. The wait ends
+  with a conflict when the placement entry names another group or the replica
+  has moved.
 
 Fixed:
 
