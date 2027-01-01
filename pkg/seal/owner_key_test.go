@@ -815,6 +815,54 @@ func TestOwnerKey_ReplaceNamesTheStoredWrap(t *testing.T) {
 	})
 }
 
+// TestUnsealFromRootKey_WaitingUnsealFindsItOpen has two unseals wait for the
+// root-key lock together. The one that gets it second finds the barrier open,
+// whether an owner's key or a recovery opens it. The rounds are many because
+// the second one runs as soon as the first gives the lock up.
+func TestUnsealFromRootKey_WaitingUnsealFindsItOpen(t *testing.T) {
+	parallelUnderFIPS(t)
+	ctx := context.Background()
+	k := newOwnerKeyTestKey("first")
+	b, _ := sealedForKeys(t, NewMemoryBackend(), k)
+	waiting := make(chan struct{}, 2)
+	b.rootKeyUnsealWaiting = func() { waiting <- struct{}{} }
+	const rounds = 200
+	for round := range rounds {
+		active := StrategyOwnerKey
+		if round%2 == 1 {
+			active = StrategyID("recovery")
+		}
+		results := make(chan error, 2)
+		b.rootKeyRewrap.Lock()
+		for range 2 {
+			rootKey, _, _, err := k.recover(t, b)
+			if err != nil {
+				b.rootKeyRewrap.Unlock()
+				t.Fatalf("round %d: recover: %v", round, err)
+			}
+			go func() { results <- b.unsealFromRootKey(ctx, rootKey, active) }()
+		}
+		for range 2 {
+			<-waiting
+		}
+		b.rootKeyRewrap.Unlock()
+		first, second := <-results, <-results
+		if first != nil {
+			first, second = second, first
+		}
+		if first != nil || !errors.Is(second, ErrAlreadyUnsealed) {
+			t.Fatalf("round %d: the unseals returned %v and %v, want one open and %v", round, first, second, ErrAlreadyUnsealed)
+		}
+		wantOpenWithRecord(t, b)
+		if got := b.ActiveStrategy(); got != active {
+			t.Fatalf("round %d: active strategy = %q, want %q", round, got, active)
+		}
+		if err := b.Seal(); err != nil {
+			t.Fatalf("round %d: Seal: %v", round, err)
+		}
+	}
+}
+
 // ownerKeyTestStore records the writes of a MemoryBackend, and fails a batch
 // or runs a hook before it.
 type ownerKeyTestStore struct {
