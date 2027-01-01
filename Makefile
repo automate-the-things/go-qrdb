@@ -346,7 +346,9 @@ build-server-webui: stage-console
 RELEASE_DIR         := dist
 RELEASE_PLATFORMS   ?= linux/amd64 linux/arm64
 RELEASE_FIPS_MODULE := latest
-RELEASE_TAGS        := $(strip $(BUILD_TAGS) gms_pure_go)
+# BUILD_TAG_LIST, not BUILD_TAGS: Go splits a list that holds a space at its spaces alone, so a comma-separated
+# BUILD_TAGS with a word added would be one unknown tag.
+RELEASE_TAGS        := $(strip $(BUILD_TAG_LIST) gms_pure_go)
 
 # release-build builds qrdbd and qrdb for $(1)=GOOS $(2)=GOARCH with suffix $(3) and GOFIPS140=$(4).
 # -buildvcs=false: the version stamps are the only commit facts, so a dirty or differently cloned checkout changes no byte.

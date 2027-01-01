@@ -185,6 +185,28 @@ for target in build-server release-cross release-artifacts; do
 done
 
 # ---------------------------------------------------------------------------
+# 1b3. The release build's tag set, as Go itself reads the -tags value of each
+#      of its compiles: every word of BUILD_TAGS and gms_pure_go, whether
+#      BUILD_TAGS is separated by commas or by spaces.
+# ---------------------------------------------------------------------------
+for target in release-cross release-artifacts; do
+    for tags in "codec_json,raft,webui" "codec_json raft webui"; do
+        dry_as release-tags "$target" PLATFORM=linux/amd64 WITH_QRDB_FTS=0 GO_BUILD_TAGS= "BUILD_TAGS=$tags" || continue
+        grep -oE 'go[^ ]* build .*' "$D/release-tags" | grep -oE -- '-tags "[^"]*"' | cut -d '"' -f 2 | sort -u > "$D/tag-values"
+        if [ "$(wc -l < "$D/tag-values")" -ne 1 ]; then
+            bad "make $target BUILD_TAGS='$tags' does not compile with one tag set: $(cat "$D/tag-values")"
+            continue
+        fi
+        read=$(cd "$ROOT" && ${GO:-go} list -e -tags "$(cat "$D/tag-values")" -f '{{range context.BuildTags}}[{{.}}]{{end}}' ./cmd/qrdbd 2>&1) || true
+        if [ "$read" = "[codec_json][raft][webui][gms_pure_go]" ]; then
+            ok "make $target BUILD_TAGS='$tags' compiles with each of the tags"
+        else
+            bad "make $target BUILD_TAGS='$tags': go reads the tags $read"
+        fi
+    done
+done
+
+# ---------------------------------------------------------------------------
 # 1c. build-server-webui stages the pinned bundle, then builds qrdbd with
 #     webui, keeping a caller's GO_BUILD_TAGS, and builds no front end.
 # ---------------------------------------------------------------------------
