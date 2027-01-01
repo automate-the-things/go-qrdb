@@ -329,8 +329,8 @@ func (s *kvServer) DeleteRange(ctx context.Context, req *pb.DeleteRangeRequest) 
 // protocol.MaxTxnDepth), all evaluated in the one proposal; no two ops of a
 // branch, nested txns included, may touch one key as etcd refuses them
 // (rpctypes.ErrGRPCDuplicateKey). What the translation cannot carry is
-// refused with Unimplemented, never run outside the transaction: a compare
-// on a lease and a range op at a past revision.
+// refused with Unimplemented, never run outside the transaction: a range op
+// at a past revision.
 //
 // A put with ignore_value or ignore_lease, at any depth, is sent as one that
 // keeps its key's value or lease (service.Op.KeepValue, KeepLease), which the
@@ -482,7 +482,7 @@ func txnExceedsEntry(compares []service.Compare, branches ...[]service.Op) bool 
 // A compare over the empty interval (a range wholly below floor, or one
 // whose end does not sort after its start, see etcdRangeBounds) reads
 // as a compare on an absent key, as etcd reads a range holding no key: its
-// version, create and mod revision are 0 and a value compare fails. It is
+// version, create and mod revision and lease are 0 and a value compare fails. It is
 // settled here and never sent: one that holds is dropped, and holds is false
 // when one fails.
 func txnCompares(in []*pb.Compare, floor []byte) (out []service.Compare, holds bool, err error) {
@@ -513,6 +513,8 @@ func txnCompares(in []*pb.Compare, floor []byte) (out []service.Compare, holds b
 			cmp.Target, cmp.CreateRevision = service.CompareCreateRevision, c.GetCreateRevision()
 		case pb.Compare_MOD:
 			cmp.Target, cmp.ModRevision = service.CompareModRevision, c.GetModRevision()
+		case pb.Compare_LEASE:
+			cmp.Target, cmp.Lease = service.CompareLease, c.GetLease()
 		case pb.Compare_VALUE:
 			cmp.Target, cmp.Value = service.CompareValue, c.GetValue()
 			// etcd fails a value compare on an absent key whatever its
@@ -542,8 +544,8 @@ func txnCompares(in []*pb.Compare, floor []byte) (out []service.Compare, holds b
 
 // absentCompareHolds evaluates an etcd compare against an absent key, as
 // etcd evaluates one over a range holding no key: a value compare fails, and
-// the version, create and mod revision read 0. A target or result the
-// service compares cannot carry is refused as txnCompares refuses it.
+// the version, create and mod revision and lease read 0. A target or result
+// the service compares cannot carry is refused as txnCompares refuses it.
 func absentCompareHolds(c *pb.Compare) (bool, error) {
 	var want int64
 	switch c.Target {
@@ -553,6 +555,8 @@ func absentCompareHolds(c *pb.Compare) (bool, error) {
 		want = c.GetCreateRevision()
 	case pb.Compare_MOD:
 		want = c.GetModRevision()
+	case pb.Compare_LEASE:
+		want = c.GetLease()
 	case pb.Compare_VALUE:
 		want = 0
 	default:
