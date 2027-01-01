@@ -6074,6 +6074,11 @@ github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.StoreCredential	
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.Strategy	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.SubmitCredential	method (*T)(ctx context.Context, name string, value []byte) error
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.UndeleteCredential	method (*T)(ctx context.Context, name string) error
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogCosignerKey	type = github.com/jeremyhahn/go-qrdb/pkg/vlog.CosignerKey
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogCosignerKey.Name	field string `json:"name"`
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogCosignerKey.Party	field string `json:"party"`
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogCosignerKey.PublicKey	field []byte `json:"public_key"`
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogCosignerKey.Type	field github.com/jeremyhahn/go-qrdb/pkg/vlog.SignatureType `json:"type"`
 github.com/jeremyhahn/go-qrdb/sdk/go.VlogInvalidDescriptorError	type = github.com/jeremyhahn/go-qrdb/pkg/vlog.InvalidDescriptorError
 github.com/jeremyhahn/go-qrdb/sdk/go.VlogInvalidDescriptorError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go.VlogInvalidDescriptorError.Reason	field string
