@@ -728,6 +728,15 @@ test on arm64 or runs a shipped binary. Three steps close that gap:
   step that executes what ships. A foreign binary cannot run natively, so it
   refuses a `PLATFORM` that is not the host's. `make test-release-smoke` (a
   lint gate) pins it with stub artifacts.
+- Two builds of the image are compared by manifest digest, not by the bytes
+  of their OCI archives. Only the image is published: the Release workflow
+  pushes the compared archive's manifest and blobs with `skopeo copy
+  --preserve-digests`, and the archive itself is a workflow artifact that no
+  release carries. The digest covers the config and every layer; the tar
+  around them has entry times of its own, which two builds do not share.
+  `make repro-compare-image` therefore accepts two archives of one image whose
+  bytes differ. The release archives and binaries, which are published as
+  files, are compared byte for byte (`make repro-compare`).
 - The release's SBOMs come from `scripts/sbom`, run by
   `scripts/release-assets.sh`. `make sbom` writes one for each binary, tarball
   and Go module into `dist/`; `make sbom-image` writes the image's into `bin/`
