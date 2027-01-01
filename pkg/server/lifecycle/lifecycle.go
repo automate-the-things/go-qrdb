@@ -1799,6 +1799,9 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 		if err := limitVectorDimensions(n, log); err != nil {
 			return nil, err
 		}
+		if err := meterTimeSeries(n, log); err != nil {
+			return nil, err
+		}
 		// dbManager.Open warned for the barrier records it can classify
 		// alone; a volume- or raft-isolated tenant's needs the tenant
 		// service, which exists only now.
@@ -2112,6 +2115,39 @@ func limitVectorDimensions(n *Node, log *slog.Logger) error {
 		return err
 	}
 	vectors.SetVectorDimensionChecker(checker)
+	return nil
+}
+
+// meterTimeSeries holds the node's time-series service to its tenants'
+// ts_metrics limits. The service registry adds the count over every database
+// of a tenant; until it does, the service counts the metrics it creates and
+// no earlier one.
+func meterTimeSeries(n *Node, log *slog.Logger) error {
+	metrics, ok := n.TimeSeries.(interface {
+		SetMetricQuota(quota.Checker, service.QuotaUsageRecorder, func(context.Context, string) (int64, error))
+	})
+	if !ok {
+		return nil
+	}
+	provider, ok := n.Tenant.(quota.QuotaProvider)
+	if !ok {
+		return nil
+	}
+	usage, ok := n.Tenant.(service.QuotaUsageRecorder)
+	if !ok {
+		return nil
+	}
+	checker, err := quota.NewService(provider, log)
+	if err != nil {
+		return err
+	}
+	checker.RegisterCounter(quota.ResourceTSMetrics, func(ctx context.Context, tenantID string) (int64, error) {
+		return n.Tenant.GetQuotaUsage(ctx, tenantID, quota.ResourceTSMetrics)
+	})
+	if err := checker.RequireCounters(quota.ResourceTSMetrics); err != nil {
+		return err
+	}
+	metrics.SetMetricQuota(checker, usage, nil)
 	return nil
 }
 

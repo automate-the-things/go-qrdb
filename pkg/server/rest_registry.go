@@ -128,6 +128,11 @@ type restServiceRegistry struct {
 	// their tenant's collection limit. nil when the tenant service records
 	// no usage.
 	collectionMeter *collectionMeter
+
+	// metricMeter holds the time-series services this registry serves to
+	// their tenant's ts_metrics limit. nil when the tenant service records
+	// no usage.
+	metricMeter *metricMeter
 }
 
 // withClusterSealRegistry makes the registry enforce cluster seals; see
@@ -196,6 +201,7 @@ func newRESTRegistry(
 	if r.raftBackend != nil {
 		r.raftBackend.collectionMeter.bind(r.collectionMeter)
 	}
+	r.metricMeter = newMetricMeter(r.tenantSvc, r.countTenantMetrics)
 	return r
 }
 
@@ -444,6 +450,7 @@ func (r *restServiceRegistry) resolve(tenantID, db string) (*DatabaseServices, e
 		if err != nil {
 			return nil, err
 		}
+		r.metricMeter.apply(base.TimeSeries)
 		fenced := fence.apply(base, "", false)
 		nameView(fenced, db)
 		if base.Collection != nil {
@@ -997,6 +1004,7 @@ func (r *restServiceRegistry) checkTenantBarrier(tenantID string) error {
 // guard too.
 func (r *restServiceRegistry) applyComposite(svcs *DatabaseServices, tenantID, db string, fence databaseFence) *DatabaseServices {
 	prefix := tenant.ComposeNamespace(tenantID, db)
+	r.metricMeter.apply(svcs.TimeSeries)
 	out := fence.apply(svcs, prefix, true)
 	nameView(out, db)
 	if svcs.Watch != nil {
