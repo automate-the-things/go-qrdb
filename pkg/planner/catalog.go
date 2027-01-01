@@ -40,9 +40,17 @@ type IndexInfo struct {
 	FieldType string
 
 	// FieldTypes is an ordered list of Go type names for compound indexes.
-	// Must be the same length as FieldNames when set.
+	// Must be the same length as FieldNames when set. A member of type
+	// "time.Time" is part of the index's key, but no condition on it is
+	// answered from the index (timeFieldType).
 	FieldTypes []string
 }
+
+// timeFieldType is the Go type name of a time member of a compound index. The
+// index holds the time's JSON text, which does not sort in time order and
+// differs between two offsets of one instant, so the planner uses only the
+// members before it.
+const timeFieldType = "time.Time"
 
 // numericFieldTypes is the set of Go type names whose index terms are
 // numbers rather than text (index.IndexValueTypeNumeric).
