@@ -152,6 +152,183 @@ func TestReplicaHost_RemoveLeaderAndTransfer(t *testing.T) {
 	}
 }
 
+// refusingHost is a Raft host that answers its first requests with refusals,
+// in order, and counts every request. It stands in for the moment right after
+// an election in which the host names this replica the leader and still
+// refuses its requests. info, when set, replaces the host's own ShardInfo.
+type refusingHost struct {
+	*quicraft.Host
+	refusals []error
+	requests int
+	info     func() (*quicraft.ShardInfo, error)
+}
+
+// refuse counts a request and returns the refusal it meets, if any is left.
+func (h *refusingHost) refuse() error {
+	h.requests++
+	if h.requests <= len(h.refusals) {
+		return h.refusals[h.requests-1]
+	}
+	return nil
+}
+
+func (h *refusingHost) ShardInfo(shardID uint64) (*quicraft.ShardInfo, error) {
+	if h.info != nil {
+		return h.info()
+	}
+	return h.Host.ShardInfo(shardID)
+}
+
+func (h *refusingHost) RequestAddNodeWithIdentity(ctx context.Context, shardID, replicaID uint64, addr, identity string, index uint64, opts ...quicraft.ConfigChangeOption) (*quicraft.RequestState, error) {
+	if err := h.refuse(); err != nil {
+		return nil, err
+	}
+	return h.Host.RequestAddNodeWithIdentity(ctx, shardID, replicaID, addr, identity, index, opts...)
+}
+
+func (h *refusingHost) RequestAddObserverWithIdentity(ctx context.Context, shardID, replicaID uint64, addr, identity string, index uint64, opts ...quicraft.ConfigChangeOption) (*quicraft.RequestState, error) {
+	if err := h.refuse(); err != nil {
+		return nil, err
+	}
+	return h.Host.RequestAddObserverWithIdentity(ctx, shardID, replicaID, addr, identity, index, opts...)
+}
+
+func (h *refusingHost) RequestRemoveNode(ctx context.Context, shardID, replicaID, index uint64) (*quicraft.RequestState, error) {
+	if err := h.refuse(); err != nil {
+		return nil, err
+	}
+	return h.Host.RequestRemoveNode(ctx, shardID, replicaID, index)
+}
+
+func (h *refusingHost) RequestLeaderTransfer(ctx context.Context, shardID, target uint64) error {
+	if err := h.refuse(); err != nil {
+		return err
+	}
+	return h.Host.RequestLeaderTransfer(ctx, shardID, target)
+}
+
+// TestReplicaHost_RefusedRightAfterElection pins every request made in the
+// moment after an election in which the host refuses the leader itself as "not
+// leader": it is made once more, and its change commits.
+func TestReplicaHost_RefusedRightAfterElection(t *testing.T) {
+	// step is one request and what the group's membership holds after it.
+	type step struct {
+		name    string
+		request func(ctx context.Context, a *replicaHost, addr string) error
+		holds   func(m *quicraft.Membership, addr string) bool
+	}
+	// The steps of a group run in order. The voter has a group of its own: a
+	// group never takes back the node of a replica it removed.
+	for name, steps := range map[string][]step{
+		"voter": {{
+			name: "AddFollowerNode",
+			request: func(ctx context.Context, a *replicaHost, addr string) error {
+				return a.AddFollowerNode(ctx, dedicatedAdderShard, 2, addr)
+			},
+			holds: func(m *quicraft.Membership, addr string) bool { return m.Nodes[2] == addr },
+		}},
+		"observer": {{
+			name: "AddObserver",
+			request: func(ctx context.Context, a *replicaHost, addr string) error {
+				return a.AddObserver(ctx, dedicatedAdderShard, 2, addr)
+			},
+			holds: func(m *quicraft.Membership, addr string) bool { return m.Observers[2] == addr },
+		}, {
+			name: "RemoveFollowerNode",
+			request: func(ctx context.Context, a *replicaHost, _ string) error {
+				return a.RemoveFollowerNode(ctx, dedicatedAdderShard, 2)
+			},
+			holds: func(m *quicraft.Membership, _ string) bool { return len(m.Observers) == 0 && len(m.Nodes) == 1 },
+		}, {
+			// A transfer to the replica that leads already changes nothing.
+			name: "RequestLeaderTransfer",
+			request: func(ctx context.Context, a *replicaHost, _ string) error {
+				return a.RequestLeaderTransfer(ctx, dedicatedAdderShard, 1)
+			},
+			holds: func(m *quicraft.Membership, _ string) bool { return len(m.Nodes) == 1 },
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, adder := newAdderCluster(t)
+			ctx, cancel := context.WithTimeout(context.Background(), raftharness.Bound)
+			defer cancel()
+			for _, step := range steps {
+				host := &refusingHost{Host: c.Hosts[0], refusals: []error{
+					&quicraft.NotLeaderError{ShardID: dedicatedAdderShard, LeaderID: 1},
+				}}
+				adder.host = host
+				if err := step.request(ctx, adder, c.Addrs[1]); err != nil {
+					t.Fatalf("%s refused once right after the election = %v, want it made again", step.name, err)
+				}
+				if host.requests != 2 {
+					t.Fatalf("%s made %d requests, want 2", step.name, host.requests)
+				}
+				m, err := c.Hosts[0].ShardMembership(dedicatedAdderShard)
+				if err != nil {
+					t.Fatalf("%s: ShardMembership: %v", step.name, err)
+				}
+				if !step.holds(m, c.Addrs[1]) {
+					t.Fatalf("%s is not in the membership: nodes %v, observers %v", step.name, m.Nodes, m.Observers)
+				}
+			}
+		})
+	}
+}
+
+// TestReplicaHost_RefusalReturned pins the refusals that are not made again: a
+// replica that does not lead, a leadership that cannot be read, a change that
+// may have been applied, another error, and a second refusal. Each is returned
+// as the host gave it, and nothing is proposed.
+func TestReplicaHost_RefusalReturned(t *testing.T) {
+	c, adder := newAdderCluster(t)
+	ctx, cancel := context.WithTimeout(context.Background(), raftharness.Bound)
+	defer cancel()
+	self := &quicraft.NotLeaderError{ShardID: dedicatedAdderShard, LeaderID: 1}
+	other := &quicraft.NotLeaderError{ShardID: dedicatedAdderShard, LeaderID: 2}
+	second := &quicraft.NotLeaderError{ShardID: dedicatedAdderShard}
+	maybe := &quicraft.MaybeAppliedError{Err: self}
+	for _, tc := range []struct {
+		name     string
+		refusals []error
+		info     func() (*quicraft.ShardInfo, error)
+		want     error
+		requests int
+	}{
+		{name: "another replica leads", refusals: []error{other}, want: other, requests: 1,
+			info: func() (*quicraft.ShardInfo, error) { return &quicraft.ShardInfo{LeaderID: 2}, nil }},
+		{name: "leadership unreadable", refusals: []error{self}, want: self, requests: 1,
+			info: func() (*quicraft.ShardInfo, error) { return nil, quicraft.ErrClosed }},
+		{name: "maybe applied", refusals: []error{maybe}, want: maybe, requests: 1},
+		{name: "another error", refusals: []error{quicraft.ErrSystemBusy}, want: quicraft.ErrSystemBusy, requests: 1},
+		{name: "refused twice", refusals: []error{self, second}, want: second, requests: 2},
+	} {
+		for name, request := range map[string]func() error{
+			"AddFollowerNode":       func() error { return adder.AddFollowerNode(ctx, dedicatedAdderShard, 2, c.Addrs[1]) },
+			"AddObserver":           func() error { return adder.AddObserver(ctx, dedicatedAdderShard, 2, c.Addrs[1]) },
+			"RemoveFollowerNode":    func() error { return adder.RemoveFollowerNode(ctx, dedicatedAdderShard, 2) },
+			"RequestLeaderTransfer": func() error { return adder.RequestLeaderTransfer(ctx, dedicatedAdderShard, 1) },
+		} {
+			host := &refusingHost{Host: c.Hosts[0], refusals: tc.refusals, info: tc.info}
+			adder.host = host
+			// The very error, not one that only matches it: every
+			// *quicraft.NotLeaderError is the same to errors.Is.
+			if err := request(); err != tc.want { //nolint:errorlint // identity is what is pinned
+				t.Fatalf("%s, %s = %v, want %v", name, tc.name, err, tc.want)
+			}
+			if host.requests != tc.requests {
+				t.Fatalf("%s, %s made %d requests, want %d", name, tc.name, host.requests, tc.requests)
+			}
+		}
+	}
+	m, err := c.Hosts[0].ShardMembership(dedicatedAdderShard)
+	if err != nil {
+		t.Fatalf("ShardMembership: %v", err)
+	}
+	if len(m.Nodes)+len(m.Observers) != 1 {
+		t.Fatalf("a refused change must propose nothing: nodes %v, observers %v", m.Nodes, m.Observers)
+	}
+}
+
 // A cancelled context ends a membership change at once.
 func TestReplicaHost_CancelledContext(t *testing.T) {
 	_, adder := newAdderCluster(t)

@@ -15,6 +15,7 @@ package lifecycle
 
 import (
 	"context"
+	"errors"
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 
@@ -27,11 +28,70 @@ import (
 // returns only an error, shielding DatabaseService from the quicraft import
 // and from RequestState lifecycle management.
 type replicaHost struct {
-	host *quicraft.Host
+	host raftMembershipHost
 	gate *featuregate.Gate
 }
 
-var _ service.ReplicaAdmitter = (*replicaHost)(nil)
+// raftMembershipHost is what replicaHost calls on the shared Raft host.
+// *quicraft.Host satisfies it.
+type raftMembershipHost interface {
+	service.MemberIdentityHost
+	LeaderID(shardID uint64) (uint64, bool, error)
+	ShardInfo(shardID uint64) (*quicraft.ShardInfo, error)
+	RequestAddNodeWithIdentity(ctx context.Context, shardID, replicaID uint64, addr, identity string, configChangeIndex uint64, opts ...quicraft.ConfigChangeOption) (*quicraft.RequestState, error)
+	RequestAddObserverWithIdentity(ctx context.Context, shardID, replicaID uint64, addr, identity string, configChangeIndex uint64, opts ...quicraft.ConfigChangeOption) (*quicraft.RequestState, error)
+	RequestRemoveNode(ctx context.Context, shardID, replicaID, configChangeIndex uint64) (*quicraft.RequestState, error)
+	RequestLeaderTransfer(ctx context.Context, shardID, targetReplicaID uint64) error
+}
+
+var (
+	_ service.ReplicaAdmitter = (*replicaHost)(nil)
+	_ raftMembershipHost      = (*quicraft.Host)(nil)
+)
+
+// asLeader runs request, and runs it once more when the host refused it as
+// "not leader" although this replica leads shardID.
+//
+// Right after an election the host publishes the new leader's ID before the
+// flag its requests check. In between, LeaderID names this replica, so a
+// caller that waited for a leader goes ahead, and the request is refused.
+// ShardInfo returns only once the whole update is published, so a request
+// made after it says this replica leads meets the flag.
+//
+// Such a refusal comes before the request reaches Raft, so running it again
+// cannot apply it twice; an error that may hide an applied change is never
+// followed by a second request. Every other refusal is returned as it is, and
+// so is a second one: leadership moved on.
+func (a *replicaHost) asLeader(shardID uint64, request func() error) error {
+	err := request()
+	var notLeader *quicraft.NotLeaderError
+	if !errors.As(err, &notLeader) || quicraft.MaybeApplied(err) {
+		return err
+	}
+	if info, infoErr := a.host.ShardInfo(shardID); infoErr != nil || !info.IsLeader {
+		return err
+	}
+	return request()
+}
+
+// changeMembership requests a config change of shardID (see asLeader) and
+// blocks until it commits or ctx is cancelled.
+func (a *replicaHost) changeMembership(ctx context.Context, shardID uint64, request func() (*quicraft.RequestState, error)) error {
+	var rs *quicraft.RequestState
+	if err := a.asLeader(shardID, func() (err error) {
+		rs, err = request()
+		return err
+	}); err != nil {
+		return err
+	}
+	select {
+	case <-ctx.Done():
+		rs.Release()
+		return ctx.Err()
+	case result := <-rs.ResultC():
+		return result.Err
+	}
+}
 
 // AdmitReplica refuses to add a replica of shardID on raftAddr when the node
 // does not advertise every feature the group uses (see
@@ -60,17 +120,9 @@ func (a *replicaHost) AddFollowerNode(ctx context.Context, shardID, replicaID ui
 	if err != nil {
 		return err
 	}
-	rs, err := a.host.RequestAddNodeWithIdentity(ctx, shardID, replicaID, raftAddr, identity, 0)
-	if err != nil {
-		return err
-	}
-	select {
-	case <-ctx.Done():
-		rs.Release()
-		return ctx.Err()
-	case result := <-rs.ResultC():
-		return result.Err
-	}
+	return a.changeMembership(ctx, shardID, func() (*quicraft.RequestState, error) {
+		return a.host.RequestAddNodeWithIdentity(ctx, shardID, replicaID, raftAddr, identity, 0)
+	})
 }
 
 // AddObserver calls RequestAddObserverWithIdentity on the shared Raft host and blocks
@@ -91,34 +143,18 @@ func (a *replicaHost) AddObserver(ctx context.Context, shardID, replicaID uint64
 	if err != nil {
 		return err
 	}
-	rs, err := a.host.RequestAddObserverWithIdentity(ctx, shardID, replicaID, raftAddr, identity, 0)
-	if err != nil {
-		return err
-	}
-	select {
-	case <-ctx.Done():
-		rs.Release()
-		return ctx.Err()
-	case result := <-rs.ResultC():
-		return result.Err
-	}
+	return a.changeMembership(ctx, shardID, func() (*quicraft.RequestState, error) {
+		return a.host.RequestAddObserverWithIdentity(ctx, shardID, replicaID, raftAddr, identity, 0)
+	})
 }
 
 // RemoveFollowerNode calls RequestRemoveNode on the shared Raft host and
 // blocks until the config change commits or ctx is cancelled. Used by
 // DatabaseService.ScaleForTenant's scale-down path.
 func (a *replicaHost) RemoveFollowerNode(ctx context.Context, shardID, replicaID uint64) error {
-	rs, err := a.host.RequestRemoveNode(ctx, shardID, replicaID, 0)
-	if err != nil {
-		return err
-	}
-	select {
-	case <-ctx.Done():
-		rs.Release()
-		return ctx.Err()
-	case result := <-rs.ResultC():
-		return result.Err
-	}
+	return a.changeMembership(ctx, shardID, func() (*quicraft.RequestState, error) {
+		return a.host.RequestRemoveNode(ctx, shardID, replicaID, 0)
+	})
 }
 
 // LeaderReplicaID returns the shard's current leader replica ID via the
@@ -135,5 +171,7 @@ func (a *replicaHost) LeaderReplicaID(_ context.Context, shardID uint64) (uint64
 // removing it is driven to full replication by a leader that survives the
 // removal rather than the replica being removed.
 func (a *replicaHost) RequestLeaderTransfer(ctx context.Context, shardID, targetReplicaID uint64) error {
-	return a.host.RequestLeaderTransfer(ctx, shardID, targetReplicaID)
+	return a.asLeader(shardID, func() error {
+		return a.host.RequestLeaderTransfer(ctx, shardID, targetReplicaID)
+	})
 }
