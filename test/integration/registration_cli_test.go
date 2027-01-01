@@ -428,16 +428,13 @@ func TestRegistrationPolicy_CLI_GatePending(t *testing.T) {
 	node, admin := startPendingRegistrationNode(t)
 	for _, proto := range multiProtocols {
 		conn := tenantCLIArgsForProto(node, proto, admin.certPath, admin.keyPath)
-		deadline := time.Now().Add(60 * time.Second)
-		for {
-			out, err := runQRDB(t, node.cli, conn, "roles", "own-permissions")
-			if err == nil {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("[%s] the transport did not serve tenant %s's Admin: %v\noutput: %s", proto.name, pendingRegistrationTenant, err, out)
-			}
-			time.Sleep(100 * time.Millisecond)
+		var out string
+		var err error
+		if !pollUntil(60*time.Second, 100*time.Millisecond, func() bool {
+			out, err = runQRDB(t, node.cli, conn, "roles", "own-permissions")
+			return err == nil
+		}) {
+			t.Fatalf("[%s] the transport did not serve tenant %s's Admin: %v\noutput: %s", proto.name, pendingRegistrationTenant, err, out)
 		}
 	}
 
