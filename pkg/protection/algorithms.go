@@ -17,8 +17,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
 	"github.com/jeremyhahn/go-qrdb/pkg/keydelivery"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 )
@@ -96,6 +98,15 @@ var algorithmClasses = map[string]keydelivery.AlgorithmClass{
 	argon2id:          keydelivery.ClassNone,
 	pbkdf2SHA256:      keydelivery.ClassNone,
 	shamirSplit:       keydelivery.ClassNone,
+
+	keydelivery.KEMP256:           keydelivery.ClassClassical,
+	keydelivery.KEMP384:           keydelivery.ClassClassical,
+	keydelivery.KEMX25519:         keydelivery.ClassClassical,
+	keydelivery.KEMMLKEM768X25519: keydelivery.ClassHybrid,
+	keydelivery.KEMMLKEM768P256:   keydelivery.ClassHybrid,
+	keydelivery.KEMMLKEM1024P384:  keydelivery.ClassHybrid,
+	keydelivery.KEMMLKEM768:       keydelivery.ClassPostQuantum,
+	keydelivery.KEMMLKEM1024:      keydelivery.ClassPostQuantum,
 }
 
 // barrierLookup finds this node's live barriers. *seal.BarrierRegistry
@@ -116,7 +127,7 @@ func (r *Reporter) addAlgorithms(ctx context.Context, out *BarrierProtection, te
 		return nil
 	}
 	node := r.Barriers.SystemBarrier()
-	barrier := node
+	barrier, scope := node, ceremony.ScopeSystem
 	if tenantID != "" {
 		own, err := r.Barriers.GetTenant(tenantID)
 		if errors.Is(err, seal.ErrTenantNotFound) {
@@ -125,7 +136,7 @@ func (r *Reporter) addAlgorithms(ctx context.Context, out *BarrierProtection, te
 		if err != nil {
 			return err
 		}
-		barrier = own.Barrier()
+		barrier, scope = own.Barrier(), ceremony.ScopeTenant(tenantID)
 	}
 	if barrier.Status().Strategy != out.Strategy {
 		return nil
@@ -136,7 +147,7 @@ func (r *Reporter) addAlgorithms(ctx context.Context, out *BarrierProtection, te
 		return nil
 	}
 	out.Cipher, out.KeyDerivation = &data[0], &data[1]
-	out.SealAlgorithms = sealAlgorithms(ctx, barrier, node, out.Strategy)
+	out.SealAlgorithms = sealAlgorithms(ctx, barrier, node, out.Strategy, scope)
 	return nil
 }
 
@@ -190,8 +201,9 @@ const strategyRecovery seal.StrategyID = "recovery"
 // the sealed root key records, or that of a recovery, which leaves the root
 // key sealed as it was. It is nil for a strategy go-qrdb does not implement,
 // whose algorithms it does not know, and without a sealed root key of that
-// strategy to read: what is configured may not be what sealed it.
-func sealAlgorithms(ctx context.Context, barrier, node *seal.StorageBarrier, strategy seal.StrategyID) []Algorithm {
+// strategy to read: what is configured may not be what sealed it. scope is the
+// one barrier's share holders are enrolled in.
+func sealAlgorithms(ctx context.Context, barrier, node *seal.StorageBarrier, strategy seal.StrategyID, scope ceremony.BarrierScope) []Algorithm {
 	of := func(sealed *seal.SealedRootKey) bool {
 		return sealed != nil && (sealed.Strategy == strategy || strategy == strategyRecovery)
 	}
@@ -210,7 +222,7 @@ func sealAlgorithms(ctx context.Context, barrier, node *seal.StorageBarrier, str
 		}
 		return []Algorithm{passphraseDerivation(barrier, seal.KDFVersion(sealed.Metadata[0])), cipherAlgorithm(seal.AlgAES256GCM)}
 	case seal.StrategyShamir:
-		return []Algorithm{shamirAlgorithm(ctx, barrier), cipherAlgorithm(seal.AlgAES256GCM)}
+		return append(shareAlgorithms(ctx, barrier, scope), cipherAlgorithm(seal.AlgAES256GCM))
 	case seal.StrategySystemBarrier:
 		// The node barrier encrypts the root key as it does any value.
 		data := dataAlgorithms(ctx, node)
@@ -222,16 +234,50 @@ func sealAlgorithms(ctx context.Context, barrier, node *seal.StorageBarrier, str
 	return nil
 }
 
-// shamirAlgorithm is the split of the key that wraps barrier's root key, with
-// its numbers as the holder roster stored beside the wrapped key has them. The
+// shareAlgorithms are the suites that carried the shares of the key wrapping
+// barrier's root key to their holders, then the split of that key, with its
+// numbers as the holder roster stored beside the wrapped key has them. The
 // numbers this node is configured with may not be those the split was made
 // with, so a roster that cannot be read leaves them out.
-func shamirAlgorithm(ctx context.Context, barrier *seal.StorageBarrier) Algorithm {
+func shareAlgorithms(ctx context.Context, barrier *seal.StorageBarrier, scope ceremony.BarrierScope) []Algorithm {
 	split := named(shamirSplit)
-	if roster, _, err := barrier.HolderRoster(ctx, seal.DomainUnseal); err == nil {
-		split.Threshold, split.Shares = roster.Threshold, roster.Total
+	roster, _, err := barrier.HolderRoster(ctx, seal.DomainUnseal)
+	if err != nil {
+		return []Algorithm{split}
 	}
-	return split
+	split.Threshold, split.Shares = roster.Threshold, roster.Total
+	return append(shareSuites(ctx, barrier, scope, roster), split)
+}
+
+// shareSuites are the HPKE suites the share envelopes of roster's distribution
+// were sealed with, each once and ordered by name. An envelope is sealed with
+// the suite of its holder's enrolment. The roster does not name it; the
+// holder's record does, and the two are of one enrolment when they have the
+// same certificate. The records are encrypted by barrier, so a sealed barrier
+// leaves the suites out. So does a holder without such a record here, as when
+// the holders enrolled before the barrier was on this node: some of the suites
+// would read as all of them.
+func shareSuites(ctx context.Context, barrier *seal.StorageBarrier, scope ceremony.BarrierScope, roster *seal.HolderRoster) []Algorithm {
+	officers, err := ceremony.NewScopedOfficerRegistry(barrier, scope)
+	if err != nil {
+		return nil
+	}
+	names := make([]string, 0, len(roster.Holders))
+	for i := range roster.Holders {
+		holder := &roster.Holders[i]
+		officer, err := officers.Load(ctx, holder.Username)
+		if err != nil || officer.CertThumbprint != holder.CertThumbprint {
+			return nil
+		}
+		names = append(names, officer.EncryptionKEM)
+	}
+	slices.Sort(names)
+	names = slices.Compact(names)
+	suites := make([]Algorithm, len(names), len(names)+2)
+	for i, name := range names {
+		suites[i] = named(name)
+	}
+	return suites
 }
 
 // passphraseDerivation is the function that derives the key wrapping

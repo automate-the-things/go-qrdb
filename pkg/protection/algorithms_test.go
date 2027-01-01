@@ -16,7 +16,13 @@ package protection_test
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"log/slog"
 	"strings"
@@ -25,6 +31,9 @@ import (
 	quicraftseal "github.com/jeremyhahn/go-quicraft/pkg/seal"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
+	"github.com/jeremyhahn/go-qrdb/pkg/ceremony/ceremonytest"
+	"github.com/jeremyhahn/go-qrdb/pkg/keydelivery"
 	"github.com/jeremyhahn/go-qrdb/pkg/protection"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
@@ -102,6 +111,30 @@ func openTenantSplit(t *testing.T, node *seal.StorageBarrier, store seal.Storage
 	return own.Barrier(), &protection.Reporter{
 		NodeID: nodeID, Tenants: liveTenants{registry: registry}, InitBook: noStatements{}, NodeBarrier: node, Barriers: registry,
 	}
+}
+
+// enrolHolder enrols name as a share holder with a P-256 certificate key. Its
+// share is sealed to a key of the suite kem, or to the certificate's when kem
+// is empty.
+func enrolHolder(t *testing.T, holders *ceremony.ScopedCeremonyService, name, kem string) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{Subject: pkix.Name{CommonName: name}}, key)
+	require.NoError(t, err)
+	req := ceremony.RegisterOfficerRequest{
+		Username: name, Role: seal.RoleCustodian,
+		CSRPEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der}),
+	}
+	if kem != "" {
+		suite, err := keydelivery.LookupSuite(kem)
+		require.NoError(t, err)
+		recipient, err := suite.GenerateKey()
+		require.NoError(t, err)
+		req.EncryptionKey = &ceremony.EncryptionKeyEnrolment{KEM: kem, PublicKey: recipient.PublicKey().Bytes()}
+	}
+	_, err = holders.RegisterOfficer(t.Context(), req)
+	require.NoError(t, err)
 }
 
 func barrierOf(t *testing.T, r *protection.Reporter) protection.BarrierProtection {
@@ -290,6 +323,69 @@ func TestReporter_Cipher_NamedWithParametersAndClass(t *testing.T) {
 		require.Equal(t, 1, rosters)
 		require.Equal(t, []protection.Algorithm{{Name: "Shamir", Class: "none"}, keyWrap},
 			barrierOf(t, r).SealAlgorithms, "no roster says how the key was split")
+	})
+	suite := func(name, class string) protection.Algorithm {
+		return protection.Algorithm{Name: name, Class: keydelivery.AlgorithmClass(class)}
+	}
+	classical := suite("DHKEM-P-256/HKDF-SHA-256/AES-256-GCM", "classical")
+	hybrid := suite("DHKEM-P-256+ML-KEM-768/HKDF-SHA-256/AES-256-GCM", "hybrid")
+	split := protection.Algorithm{Name: "Shamir", Class: "none", Threshold: 2, Shares: 3}
+	for _, tc := range []struct {
+		name string
+		kems [3]string // empty: the holder's P-256 certificate key
+		want []protection.Algorithm
+	}{
+		{"classical", [3]string{}, []protection.Algorithm{classical, split, keyWrap}},
+		{"hybrid", [3]string{hybrid.Name, hybrid.Name, hybrid.Name}, []protection.Algorithm{hybrid, split, keyWrap}},
+		{"classical and hybrid", [3]string{"", hybrid.Name, ""}, []protection.Algorithm{hybrid, classical, split, keyWrap}},
+	} {
+		t.Run("Shamir, shares in envelopes, "+tc.name, func(t *testing.T) {
+			strategy, err := seal.NewShamirStrategy(2, 3)
+			require.NoError(t, err)
+			b, r := openTenant(t, sealtest.UnsealedBarrier(t), seal.NewMemoryBackend(), strategy)
+			ca, _ := ceremonytest.NewCA(t, "holders")
+			holders, err := ceremony.NewTenantCeremonyService(acme, b, ceremony.HolderDeps{CA: ca, TrustDomain: "example.com"}, slog.New(slog.DiscardHandler))
+			require.NoError(t, err)
+			b.SetCeremonyDistributor(holders)
+			b.SetHolderVerifier(holders)
+			for i, name := range []string{"alice", "bob", "carol"} {
+				enrolHolder(t, holders, name, tc.kems[i])
+			}
+			_, err = holders.InitializeShamir(t.Context(), b, "")
+			require.NoError(t, err)
+			require.Equal(t, tc.want, barrierOf(t, r).SealAlgorithms)
+
+			enrolHolder(t, holders, "dave", keydelivery.KEMP384)
+			require.Equal(t, tc.want, barrierOf(t, r).SealAlgorithms, "dave has no share of this distribution")
+
+			require.NoError(t, b.Seal())
+			require.Equal(t, []protection.Algorithm{split, keyWrap}, barrierOf(t, r).SealAlgorithms,
+				"a sealed barrier cannot read its holders' records")
+		})
+	}
+	t.Run("Shamir, a holder enrolled again since", func(t *testing.T) {
+		strategy, err := seal.NewShamirStrategy(2, 3)
+		require.NoError(t, err)
+		b, r := openTenant(t, sealtest.UnsealedBarrier(t), seal.NewMemoryBackend(), strategy)
+		ca, _ := ceremonytest.NewCA(t, "holders")
+		holders, err := ceremony.NewTenantCeremonyService(acme, b, ceremony.HolderDeps{CA: ca, TrustDomain: "example.com"}, slog.New(slog.DiscardHandler))
+		require.NoError(t, err)
+		b.SetCeremonyDistributor(holders)
+		b.SetHolderVerifier(holders)
+		for _, name := range []string{"alice", "bob", "carol"} {
+			enrolHolder(t, holders, name, "")
+		}
+		_, err = holders.InitializeShamir(t.Context(), b, "")
+		require.NoError(t, err)
+
+		records, err := ceremony.NewScopedOfficerRegistry(b, ceremony.ScopeTenant(acme))
+		require.NoError(t, err)
+		bob, err := records.Load(t.Context(), "bob")
+		require.NoError(t, err)
+		bob.CertThumbprint, bob.EncryptionKEM = "another certificate", hybrid.Name
+		require.NoError(t, records.Save(t.Context(), bob))
+		require.Equal(t, []protection.Algorithm{split, keyWrap}, barrierOf(t, r).SealAlgorithms,
+			"no record says what bob's share was sealed with")
 	})
 	// A recovery quorum opens the barrier without what seals its root key.
 	recovered := func(t *testing.T, strategy func() seal.SealingStrategy, initialize func(*seal.StorageBarrier) error) protection.BarrierProtection {
