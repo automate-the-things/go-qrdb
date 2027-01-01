@@ -1,0 +1,3 @@
+Added:
+
+- **The connection of a tenant follows its credential (#3735).** The resolver of `sdk.NewRemoteTenantStoreResolver` asks its credential source on each `Resolve`. Another certificate opens a new connection, and the old one closes when the calls on it have ended. A tenant whose credential is withdrawn, or is not its own any more, is refused and its connection closes in the same way. Calls that resolve one tenant at the same time share one dial, and the dial of one tenant holds no other. A connection that was not used for five minutes is closed. `Close` ends the calls in progress with an error that holds `*sdk.ClientClosedError`.

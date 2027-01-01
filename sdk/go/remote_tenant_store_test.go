@@ -105,6 +105,196 @@ func TestRemoteTenantStore_OneConnectionPerTenant(t *testing.T) {
 	})
 }
 
+// assertNoCredential checks that Resolve refused acme because its source has no
+// credential for it.
+func assertNoCredential(t *testing.T, store kvstore.KVStore, err error) {
+	t.Helper()
+	assertRefused(t, store, err)
+	if missing, ok := errors.AsType[*sdk.TenantCredentialNotFoundError](err); !ok || missing.TenantID != "acme" {
+		t.Errorf("err = %T %v, want *TenantCredentialNotFoundError of acme", err, err)
+	}
+}
+
+// duringScan runs fn while a scan of store is in progress.
+func duringScan(t *testing.T, store kvstore.KVStore, fn func()) {
+	t.Helper()
+	ran := false
+	err := store.Scan(remoteContext(t), "", func(string, []byte) error {
+		if !ran {
+			ran = true
+			fn()
+		}
+		return nil
+	})
+	if err != nil || !ran {
+		t.Fatalf("Scan: err = %v, a record was seen: %v", err, ran)
+	}
+}
+
+// assertConnections checks how often acme was dialed and how many of its
+// transports were closed.
+func (r *remoteResolver) assertConnections(t *testing.T, when string, dialed, closed int) {
+	t.Helper()
+	if got := r.dials.counts()["acme"]; got != dialed {
+		t.Errorf("%s: acme was dialed %d times, want %d", when, got, dialed)
+	}
+	if got := r.dials.closes("acme"); got != closed {
+		t.Errorf("%s: %d connections of acme were closed, want %d", when, got, closed)
+	}
+}
+
+// TestRemoteTenantStore_RenewedCertificateOpensANewConnection gives the program
+// another certificate while a call is in progress. The next Resolve opens a
+// connection with it, and the first one closes when the call has ended. The
+// first certificate may write and the second may not, so each call shows which
+// one it was made with.
+func TestRemoteTenantStore_RenewedCertificateOpensANewConnection(t *testing.T) {
+	c := newRemoteCluster(t)
+	acme := c.newTenant(t, "acme")
+	first := c.newPrincipal(t, acme, "program", append(slices.Clone(programPerms), permission.KVRange)...)
+	second := c.newPrincipal(t, acme, "reader", permission.DatabasesRead, permission.KVGet)
+	eachRemote(t, func(t *testing.T, k remoteKind) {
+		p := newPath(t, k.network, k.addr(c.n))
+		r := newRemoteResolver(t, k, p.addr, c.ca.Pool, map[string]*tls.Certificate{"acme": first})
+		for range 2 {
+			if err := r.mustResolve(t, "acme").Put(remoteContext(t), k.name, []byte("v")); err != nil {
+				t.Fatalf("Put with the first certificate: %v", err)
+			}
+		}
+		r.assertConnections(t, "one certificate", 1, 0)
+		// The same certificate in another value is no other certificate.
+		again := *first
+		r.creds.set("acme", &again)
+		kept := r.mustResolve(t, "acme")
+		r.assertConnections(t, "the same certificate again", 1, 0)
+
+		r.creds.set("acme", second)
+		r.assertConnections(t, "before the next Resolve", 1, 0)
+		duringScan(t, kept, func() {
+			renewed := r.mustResolve(t, "acme")
+			for name, store := range map[string]kvstore.KVStore{"renewed": renewed, "resolved before": kept} {
+				if got, err := store.Get(remoteContext(t), k.name); err != nil || string(got) != "v" {
+					t.Errorf("Get, %s: %q, %v, want v", name, got, err)
+				}
+				if err := store.Put(remoteContext(t), k.name, []byte("w")); err == nil || errors.Is(err, sdk.ErrTenantStoreSealed) {
+					t.Errorf("Put, %s: err = %v, want the server's refusal of the second certificate", name, err)
+				}
+			}
+			r.assertConnections(t, "a call in progress on the first connection", 2, 0)
+			p.assertOpen(t, k, 2)
+		})
+		r.assertConnections(t, "no call on the first connection", 2, 1)
+		p.assertOpen(t, k, 1)
+		if got, err := r.mustResolve(t, "acme").Get(remoteContext(t), k.name); err != nil || string(got) != "v" {
+			t.Errorf("Get after the first connection closed: %q, %v, want v", got, err)
+		}
+		r.assertConnections(t, "the second certificate in use", 2, 1)
+	})
+}
+
+// TestRemoteTenantStore_WithdrawnCredentialClosesTheConnection takes the
+// tenant's credential away while a call is in progress. The next Resolve is
+// refused, the connection closes when the call has ended, and the store that
+// was resolved sends nothing any more.
+func TestRemoteTenantStore_WithdrawnCredentialClosesTheConnection(t *testing.T) {
+	c := newRemoteCluster(t)
+	cert := c.newPrincipal(t, c.newTenant(t, "acme"), "program", append(slices.Clone(programPerms), permission.KVRange)...)
+	eachRemote(t, func(t *testing.T, k remoteKind) {
+		p := newPath(t, k.network, k.addr(c.n))
+		r := newRemoteResolver(t, k, p.addr, c.ca.Pool, map[string]*tls.Certificate{"acme": cert})
+		store := r.mustResolve(t, "acme")
+		if err := store.Put(remoteContext(t), k.name, []byte("v")); err != nil {
+			t.Fatalf("Put: %v", err)
+		}
+		r.creds.set("acme", nil)
+		duringScan(t, store, func() {
+			got, err := r.Resolve(remoteContext(t), "acme")
+			assertNoCredential(t, got, err)
+			r.assertConnections(t, "a call in progress", 1, 0)
+			assertUnreachable(t, "Put during the call", store.Put(remoteContext(t), k.name, []byte("w")), "acme")
+		})
+		r.assertConnections(t, "no call in progress", 1, 1)
+		p.assertOpen(t, k, 0)
+		for name, err := range eachCall(remoteContext(t), store, k.name) {
+			assertUnreachable(t, name, err, "acme")
+		}
+		r.assertConnections(t, "calls without a credential", 1, 1)
+
+		r.creds.set("acme", cert)
+		if got, err := r.mustResolve(t, "acme").Get(remoteContext(t), k.name); err != nil || string(got) != "v" {
+			t.Errorf("Get with the credential back: %q, %v, want v", got, err)
+		}
+		r.assertConnections(t, "the credential back", 2, 1)
+	})
+}
+
+// TestRemoteTenantStore_CloseEndsEveryConnection closes a resolver with the
+// connections of two tenants, once with no call in progress and once while the
+// answer to a write is outstanding. The write was applied, so its error must
+// not say that nothing was written.
+func TestRemoteTenantStore_CloseEndsEveryConnection(t *testing.T) {
+	c := newRemoteCluster(t)
+	certs := map[string]*tls.Certificate{}
+	for _, id := range []string{"acme", "vault"} {
+		certs[id] = c.newPrincipal(t, c.newTenant(t, id), "program", programPerms...)
+	}
+	eachRemote(t, func(t *testing.T, k remoteKind) {
+		direct := c.resolver(t, k, certs).mustResolve(t, "acme")
+		p := newPath(t, k.network, k.addr(c.n))
+		unused := newRemoteResolver(t, k, p.addr, c.ca.Pool, certs)
+		unused.mustResolve(t, "acme")
+		unused.mustResolve(t, "vault")
+		p.assertOpen(t, k, 2)
+		if err := unused.Close(); err != nil {
+			t.Errorf("Close: %v", err)
+		}
+		for _, id := range []string{"acme", "vault"} {
+			if got := unused.dials.closes(id); got != 1 {
+				t.Errorf("no call in progress: %d connections of %s were closed, want 1", got, id)
+			}
+		}
+		p.assertOpen(t, k, 0)
+
+		r := newRemoteResolver(t, k, p.addr, c.ca.Pool, certs)
+		acme, vault := r.mustResolve(t, "acme"), r.mustResolve(t, "vault")
+		p.hold()
+		ctx := remoteContext(t)
+		written := make(chan error, 1)
+		go func() { written <- acme.Put(ctx, k.name, []byte("v")) }()
+		for {
+			if got, err := direct.Get(ctx, k.name); err != nil {
+				t.Fatalf("Get: %v", err)
+			} else if string(got) == "v" {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		if err := r.Close(); err != nil {
+			t.Logf("Close: %v", err)
+		}
+		err := <-written
+		if _, ok := errors.AsType[*sdk.ClientClosedError](err); !ok || errors.Is(err, context.Canceled) || errors.Is(err, sdk.ErrTenantStoreSealed) {
+			t.Errorf("the write in progress: err = %T %v, want *ClientClosedError alone", err, err)
+		}
+		for _, id := range []string{"acme", "vault"} {
+			if got := r.dials.closes(id); got != 1 {
+				t.Errorf("%d connections of %s were closed, want 1", got, id)
+			}
+		}
+		for name, err := range eachCall(remoteContext(t), vault, k.name) {
+			assertUnreachable(t, name, err, "vault")
+		}
+		store, err := r.Resolve(remoteContext(t), "vault")
+		assertRefused(t, store, err)
+		if _, ok := errors.AsType[*sdk.ClientClosedError](err); !ok {
+			t.Errorf("Resolve: err = %T %v, want *ClientClosedError", err, err)
+		}
+		if got, want := r.dials.counts(), map[string]int{"acme": 1, "vault": 1}; !maps.Equal(got, want) {
+			t.Errorf("dials = %v, want %v", got, want)
+		}
+	})
+}
+
 func isKeyNotFound(err error) bool {
 	_, ok := errors.AsType[*transport.KeyNotFoundError](err)
 	return ok
