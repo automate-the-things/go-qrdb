@@ -221,9 +221,11 @@ func connectTenantInProcess(t *testing.T, svc tenant.TenantServicer, extraOpts .
 	t.Helper()
 
 	opts := append([]mcpapi.ServerOption{mcpapi.WithTenantService(svc)}, extraOpts...)
+	admin := newMockAdminService()
+	admin.activeFeatures = []string{"tenant-plan-record"}
 	srv := mcpapi.NewServer(
 		newMockKVService(),
-		newMockAdminService(),
+		admin,
 		":0",
 		opts...,
 	)

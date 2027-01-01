@@ -1386,6 +1386,78 @@ describe('tenants.updateQuotas round-trips every TenantQuotas field, max_sqlite_
     });
 });
 
+describe('tenant layer limits and entitlements cross the wire by the names they are given (#3741)', () => {
+    beforeEach(() => {
+        vi.unstubAllGlobals();
+    });
+
+    const limits = { 'media.max_streams': 12, 'media.max_rooms': 0, 'other.max_seats': -1 };
+    const grants = {
+        'media.can_record': { granted: true },
+        'media.video_codecs': { names: ['av1', 'opus'] },
+    };
+    const wire = {
+        id: 'acme',
+        name: 'Acme',
+        status: 'active',
+        quotas: { layers: limits },
+        entitlements: { layers: grants },
+        plan: 'silver',
+        plan_request: {
+            plan: 'gold',
+            quotas: { max_keys: 9, layers: { 'media.max_streams': 50 } },
+            entitlements: { layers: { 'media.can_record': { granted: true } } },
+            requested_at: '2026-01-02T03:04:05Z',
+        },
+        not_enforced: ['other.max_seats'],
+        // The one mock answers the capability report as well.
+        activeFeatures: ['tenant-plan-record'],
+    };
+
+    it('sends the layers of an update unchanged', async () => {
+        const client = await connectedClient();
+        const calls = installMockFetch(wire);
+
+        await client.tenants.updateQuotas({ tenantId: 'acme', quotas: { maxKeys: 9, layers: limits } });
+        await client.tenants.updateEntitlements({ tenantId: 'acme', entitlements: { layers: grants } });
+
+        expect(calls.filter((c) => c.method !== 'GET').map((c) => c.body))
+            .toEqual([{ max_keys: 9, layers: limits }, { layers: grants }]);
+    });
+
+    for (const activeFeatures of [undefined, [], ['pending-user-ttl']]) {
+        it(`sends no update with layers to a server that reports ${JSON.stringify(activeFeatures)}`, async () => {
+            const client = await connectedClient();
+            const calls = installMockFetch({ ...wire, activeFeatures });
+
+            await expect(client.tenants.updateQuotas({ tenantId: 'acme', quotas: { layers: limits } }))
+                .rejects.toBeInstanceOf(UnsupportedOptionError);
+            await expect(client.tenants.updateEntitlements({ tenantId: 'acme', entitlements: { layers: grants } }))
+                .rejects.toBeInstanceOf(UnsupportedOptionError);
+
+            expect(calls.filter((c) => c.method !== 'GET')).toHaveLength(0);
+        });
+    }
+
+    it('reads the layers, the plan, its request and the names not enforced', async () => {
+        const client = await connectedClient();
+        installMockFetch(wire);
+
+        const { tenant } = await client.tenants.updateQuotas({ tenantId: 'acme', quotas: {} });
+
+        expect(tenant.quotas).toEqual({ layers: limits });
+        expect(tenant.entitlements).toEqual({ layers: grants });
+        expect(tenant.plan).toBe('silver');
+        expect(tenant.planRequest).toEqual({
+            plan: 'gold',
+            quotas: { maxKeys: 9, layers: { 'media.max_streams': 50 } },
+            entitlements: { layers: { 'media.can_record': { granted: true } } },
+            requestedAt: '2026-01-02T03:04:05Z',
+        });
+        expect(tenant.notEnforced).toEqual(['other.max_seats']);
+    });
+});
+
 describe('Outbound transform — tenants.updateEntitlements PATCHes snake_case fields', () => {
     beforeEach(() => {
         vi.unstubAllGlobals();

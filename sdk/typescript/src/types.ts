@@ -3671,6 +3671,22 @@ export interface TenantQuotas {
      * against the system tenant. Wire name: `system_barrier_quota`.
      */
     readonly systemBarrierQuota?: number;
+    /**
+     * Limits of the layers above the database, by dimension name
+     * (`"media.max_streams"`): 0 none, -1 no limit, >0 a cap. An update
+     * changes the names it carries and leaves the others. Only a server whose
+     * capability report lists `tenant-plan-record` keeps them. Wire name:
+     * `layers`; the names inside are sent as written.
+     */
+    readonly layers?: Readonly<Record<string, number>>;
+}
+
+/** What one entitlement of a layer allows (see `TenantEntitlements.layers`). */
+export interface TenantEntitlementValue {
+    /** Whether the tenant has the entitlement; absent when it does not. */
+    readonly granted?: boolean;
+    /** The names the entitlement allows, for one that is a set of names. */
+    readonly names?: string[];
 }
 
 /**
@@ -3715,6 +3731,26 @@ export interface TenantEntitlements {
      * entitles no pool. Wire name: `allowed_volume_pools`.
      */
     readonly allowedVolumePools?: string[];
+    /**
+     * Entitlements of the layers above the database, by dimension name
+     * (`"media.recording"`). An update changes the names it carries and leaves
+     * the others. Only a server whose capability report lists
+     * `tenant-plan-record` keeps them. Wire name: `layers`; the names inside
+     * are sent as written.
+     */
+    readonly layers?: Readonly<Record<string, TenantEntitlementValue>>;
+}
+
+/** A change of plan that waits for an answer (see `TenantInfo.planRequest`). */
+export interface TenantPlanRequest {
+    /** Name of the plan that is asked for. */
+    readonly plan: string;
+    /** Limits the request asks for, if it names any. */
+    readonly quotas?: TenantQuotas;
+    /** Entitlements the request asks for, if it names any. */
+    readonly entitlements?: TenantEntitlements;
+    /** ISO 8601 time of the request. Wire name: `requested_at`. */
+    readonly requestedAt: string;
 }
 
 /**
@@ -3759,6 +3795,19 @@ export interface TenantInfo {
     readonly quotas?: TenantQuotas;
     /** Feature entitlements for this tenant, if configured. */
     readonly entitlements?: TenantEntitlements;
+    /** Name of the plan the tenant is on; absent when it is on none. */
+    readonly plan?: string;
+    /**
+     * The change of plan that waits for an answer; absent when there is none.
+     * Wire name: `plan_request`.
+     */
+    readonly planRequest?: TenantPlanRequest;
+    /**
+     * The names in `quotas.layers` and `entitlements.layers` that no layer of
+     * the answering node knows, sorted: the values are kept, and nothing on
+     * that node applies them. Wire name: `not_enforced`.
+     */
+    readonly notEnforced?: string[];
     /**
      * Named volume pool for an IsolationVolume/IsolationRaft tenant. Empty
      * for prefix/barrier tenants.

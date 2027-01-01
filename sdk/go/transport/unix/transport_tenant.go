@@ -26,6 +26,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/enrollconv"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/holderconv"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/layersend"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/peertls"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/placementsend"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/sealconv"
@@ -205,28 +206,13 @@ func (t *Transport) UpdateTenantQuotas(ctx context.Context, req *transport.Updat
 	if t.closed.Load() {
 		return nil, &transport.ClosedError{}
 	}
+	if err := layersend.Require(ctx, "UpdateTenantQuotas", len(req.Quotas.Layers), t.Capabilities, int(codes.PermissionDenied)); err != nil {
+		return nil, err
+	}
 
 	resp, err := t.client.TenantUpdateQuotas(ctx, &pb.TenantUpdateQuotasRequest{
-		Id: req.TenantID,
-		Quotas: &pb.TenantQuotas{
-			MaxDatabases:          req.Quotas.MaxDatabases,
-			MaxRaftGroups:         req.Quotas.MaxRaftGroups,
-			MaxReplicasPerGroup:   req.Quotas.MaxReplicasPerGroup,
-			MaxTotalReplicas:      req.Quotas.MaxTotalReplicas,
-			MaxCollections:        req.Quotas.MaxCollections,
-			MaxKeys:               req.Quotas.MaxKeys,
-			MaxStorageBytes:       req.Quotas.MaxStorageBytes,
-			MaxDatabaseSizeBytes:  req.Quotas.MaxDatabaseSizeBytes,
-			MaxUsers:              req.Quotas.MaxUsers,
-			MaxRoles:              req.Quotas.MaxRoles,
-			MaxCertificates:       req.Quotas.MaxCertificates,
-			MaxBackups:            req.Quotas.MaxBackups,
-			MaxVectorDims:         req.Quotas.MaxVectorDims,
-			MaxTsMetrics:          req.Quotas.MaxTSMetrics,
-			SystemBarrierQuota:    req.Quotas.SystemBarrierQuota,
-			MaxDedicatedWalGroups: req.Quotas.MaxDedicatedWALGroups,
-			MaxSqliteDatabases:    req.Quotas.MaxSQLiteDatabases,
-		},
+		Id:     req.TenantID,
+		Quotas: tenantconv.Quotas(&req.Quotas),
 	})
 	if err != nil {
 		return nil, mapGRPCError("UpdateTenantQuotas", err)
@@ -244,19 +230,13 @@ func (t *Transport) UpdateTenantEntitlements(ctx context.Context, req *transport
 	if req == nil {
 		return nil, &transport.RequestError{Method: "UpdateTenantEntitlements", Err: &transport.NilRequestError{}}
 	}
+	if err := layersend.Require(ctx, "UpdateTenantEntitlements", len(req.Entitlements.Layers), t.Capabilities, int(codes.PermissionDenied)); err != nil {
+		return nil, err
+	}
 
 	resp, err := t.client.TenantUpdateEntitlements(ctx, &pb.TenantUpdateEntitlementsRequest{
-		Id: req.TenantID,
-		Entitlements: &pb.TenantEntitlements{
-			AllowedIsolationModes:     req.Entitlements.AllowedIsolationModes,
-			AllowDedicatedRaft:        req.Entitlements.AllowDedicatedRaft,
-			AllowVolumeStorage:        req.Entitlements.AllowVolumeStorage,
-			AllowSystemManagedBarrier: req.Entitlements.AllowSystemManagedBarrier,
-			AllowedBarrierModes:       req.Entitlements.AllowedBarrierModes,
-			AllowDedicatedWal:         req.Entitlements.AllowDedicatedWAL,
-			AllowSqliteVfs:            req.Entitlements.AllowSQLiteVFS,
-			AllowedVolumePools:        req.Entitlements.AllowedVolumePools,
-		},
+		Id:           req.TenantID,
+		Entitlements: tenantconv.Entitlements(&req.Entitlements),
 	})
 	if err != nil {
 		return nil, mapGRPCError("UpdateTenantEntitlements", err)
