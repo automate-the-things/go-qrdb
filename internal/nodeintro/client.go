@@ -105,7 +105,7 @@ func NewClient(identity tls.Certificate, roots *x509.CertPool) *Client {
 	trustDomain, identityErr := trustDomainOf(identity)
 	transport := &http.Transport{
 		TLSClientConfig: &tls.Config{
-			MinVersion:   tls.VersionTLS13,
+			MinVersion: tls.VersionTLS13,
 			// Presented whatever issuers the member names: a listener
 			// names only its static client CAs, and verifies a node's
 			// certificate against the cluster CA all the same.
