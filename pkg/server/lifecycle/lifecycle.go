@@ -477,6 +477,11 @@ type Infra struct {
 	// storage.Storage it wraps); BuildServices only reads from it.
 	BackupSink service.BackupSink
 
+	// StandaloneUnits, set on a standalone node, makes Backup capture the
+	// node's units (its system store) in place of Raft shard snapshots, of
+	// which a raft-free node has none.
+	StandaloneUnits service.StandaloneUnitProvider
+
 	// DEKProvider, when non-nil, replaces the software dek.Keyring as the
 	// engine behind the tenant DEK service. It is the seam a composer fills
 	// with a device-backed implementation that holds each tenant's keys
@@ -1143,7 +1148,8 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	// the host. Backup snapshots/restores shards via the host's snapshot/export
 	// APIs through a host-backed ShardSnapshotProvider. Both are functional only
 	// on a clustered Raft host; on the single-node LocalBackend, Rebalance
-	// refuses every verb and Backup reports BackupUnsupportedError per shard.
+	// refuses every verb and Backup reports BackupUnsupportedError per shard,
+	// unless infra.StandaloneUnits gives it the node's units.
 	// Every replica-set change of a tenant mid volume pool move is refused:
 	// the scheduler's filter (below), the rebalancer's MOVE and scale-up
 	// read the same move journal through one fence.
@@ -1155,6 +1161,9 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	var backupOpts []service.BackupServiceOption
 	if infra.BackupSink != nil {
 		backupOpts = append(backupOpts, service.WithBackupSink(infra.BackupSink))
+	}
+	if infra.StandaloneUnits != nil {
+		backupOpts = append(backupOpts, service.WithStandaloneUnits(infra.StandaloneUnits))
 	}
 	if infra.KeyWrapRegistry != nil {
 		backupOpts = append(backupOpts, service.WithKeyWrapRegistry(infra.KeyWrapRegistry))
