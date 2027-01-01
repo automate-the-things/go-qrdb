@@ -356,7 +356,8 @@ const (
 	ResourceSQLiteDatabases
 )
 
-// resourceNames maps each Resource to its human-readable string name.
+// resourceNames maps each Resource to its human-readable string name, which is
+// also the name of its Dimension.
 var resourceNames = map[Resource]string{
 	ResourceDatabases:          "databases",
 	ResourceRaftGroups:         "raft_groups",
