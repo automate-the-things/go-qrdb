@@ -16,6 +16,7 @@
 package vector
 
 import (
+	"bytes"
 	"errors"
 	"math"
 	"math/rand/v2"
@@ -160,6 +161,35 @@ func TestIVFPQLiveIndex_NotReadyUntilTrained(t *testing.T) {
 // TestIVFPQLiveIndex_SearchExactMatchesFlat proves that a search which takes
 // every vector as a candidate answers what a flat index answers, distances
 // included, on every metric.
+// A caller that refills one buffer for every upsert gets the index it would get
+// with a slice of its own for each vector.
+func TestIVFPQLiveIndex_UpsertKeepsNoCallerSlice(t *testing.T) {
+	vectors := ivfpqVectors(40)
+	rec := ivfpqRecord(DistanceEuclidean, ivfpqParams())
+	want, err := ivfpqIndex(t, rec, vectors).Marshal()
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	reused, err := NewLiveIndex("ns", rec)
+	if err != nil {
+		t.Fatalf("NewLiveIndex: %v", err)
+	}
+	buffer := make([]float32, ivfpqTestDims)
+	for id := uint64(1); id <= uint64(len(vectors)); id++ {
+		copy(buffer, vectors[id])
+		if err := reused.Upsert(id, buffer); err != nil {
+			t.Fatalf("Upsert %d: %v", id, err)
+		}
+	}
+	got, err := reused.Marshal()
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Error("an index filled from one reused buffer differs from one filled from separate slices")
+	}
+}
+
 func TestIVFPQLiveIndex_SearchExactMatchesFlat(t *testing.T) {
 	vectors := ivfpqVectors(90)
 	for _, metric := range []DistanceMetric{DistanceCosine, DistanceEuclidean, DistanceDotProduct, DistanceManhattan} {

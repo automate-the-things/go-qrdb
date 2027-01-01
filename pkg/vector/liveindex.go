@@ -16,6 +16,7 @@ package vector
 import (
 	"bytes"
 	"errors"
+	"slices"
 	"sort"
 	"strconv"
 	"sync"
@@ -332,7 +333,7 @@ func (l *ivfLiveIndex) Upsert(id uint64, embedding []float32) error {
 	defer l.mu.Unlock()
 
 	if l.index == nil {
-		l.pendingIDs[id] = embedding
+		l.pendingIDs[id] = slices.Clone(embedding) // The caller may reuse its slice.
 		if len(l.pendingIDs) >= l.trainAt {
 			return l.train()
 		}
