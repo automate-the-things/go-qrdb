@@ -1462,9 +1462,10 @@ The rules a custom plan is compared by:
   `plan_bounds: {}` sets bounds: the deployment's defaults, for a free plan.
 
 A plan of the catalogue is never above the bounds; a paid one needs approval as
-well. The bounds are checked when the node starts, by the rules for names and
-values that hold for a plan: an error stops the start, and the message lists
-every error. No command or API call takes a custom plan yet.
+well. The bounds are checked when the configuration file is loaded: a name
+without a dot that is no dimension of go-qrdb, a wrong value or a paid plan
+without a `grace_time` stops the start of `qrdbd`, and the message lists every
+error. No command or API call takes a custom plan yet.
 
 **Vector namespace creation and the cluster isolation-policy floor**
 ([docs/multi-tenancy/architecture.md#the-isolation-policy](multi-tenancy/architecture.md#the-isolation-policy)):
