@@ -128,8 +128,9 @@ The shard is stopped while it is restored. `--validate` checks the checksum
 first.
 
 **A restore does not undo later writes.** If the shard already holds a snapshot
-as new as the backup's, the backup is skipped and the shard is still counted as
-restored. Check the data, not only the count.
+as new as the backup's, the restore of that shard is refused: the output lists
+the shard under its errors, does not count it as restored, and the command exits
+non-zero. The shard runs on with the data it had.
 
 **Restore an encrypted backup.** No key flag is needed: the backup records which
 key file it was made with. Supply `--decryption-key-file` only when that file has
@@ -289,8 +290,9 @@ is not counted as restored. To get the backup's older state, start a server on
 an empty data directory with `qrdbd start --restore-backup-id <id>`.
 
 **Restore finished but some shards failed.** The output names each shard and why.
-The usual causes are shard 1, a shard with more than one voting replica, or a
-shard that is not a database's own raft shard on this server. If the message says
+The usual causes are shard 1, a shard with more than one voting replica, a
+shard that is not a database's own raft shard on this server, or a shard whose
+own snapshot is as new as the backup's. If the message says
 the shard could not be restarted, that shard may be down: restart the server.
 
 **A failed backup is not in `list`.** With `--backup-dir` or

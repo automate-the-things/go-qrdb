@@ -90,8 +90,8 @@ server stops the shard, imports the snapshot and restarts it.
   `--shards` includes shard 1 whenever the backup does, so it reports that error.
 - **A shard with more than one voting replica is refused.**
 - **A restore does not undo later writes.** A snapshot no newer than the one
-  the shard already holds is skipped, and the shard is still counted as
-  restored.
+  the shard already holds is refused. The shard runs on with the data it had and
+  is not counted as restored.
 
 These refusals are per shard: the other shards are still attempted, the output
 lists each error, and the command exits non-zero. A checksum mismatch under
