@@ -16,7 +16,6 @@ package role
 import (
 	"context"
 	"errors"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -26,17 +25,6 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
-
-// newLiveIdentityIndex builds an identity index over store that reads the
-// tenants' tombstones from it, as the daemon's index reads them from its
-// tenant service. A create reads the teardown fence through it.
-func newLiveIdentityIndex(store kvstore.KVStore) (tenant.IdentityIndex, error) {
-	live, err := tenant.NewKVTenantService(store, nil)
-	if err != nil {
-		return nil, err
-	}
-	return tenant.NewIdentityIndex(store, live)
-}
 
 // go-qrdb#555: CreateRole's three writes (primary record, tenant index, name
 // index) used to be separate proposals. A
@@ -53,113 +41,14 @@ func newLiveIdentityIndex(store kvstore.KVStore) (tenant.IdentityIndex, error) {
 // createRoleAtomic in store.go — so a failure anywhere in the sequence
 // leaves either everything or nothing.
 //
-// newAtomicTestStore builds a role store over a guarded, atomic memKVStore
-// wired with a real tenant.IdentityIndex over the SAME store — the
-// precondition WithAtomicIdentity documents and this suite exercises.
+// newAtomicTestStore builds an atomic role store over a guarded memKVStore.
 func newAtomicTestStore(t *testing.T, kv *memKVStore) RoleServicer {
 	t.Helper()
-	idx, err := newLiveIdentityIndex(kv)
-	if err != nil {
-		t.Fatalf("tenant.NewIdentityIndex: %v", err)
-	}
-	svc, err := NewStore(kv, WithIdentityIndex(idx), WithAtomicIdentity())
+	svc, err := NewStore(kv, WithAtomicIdentity())
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
 	return svc
-}
-
-// fenceReadFaultStore runs a teardown of the tenant between the create's
-// prepare and its batch (teardown, once), then lets the store evaluate the
-// batch's guards, so a refusal is the moved fence's and never the double's
-// (Codex round 5 on #2075). With failReads set it then fails every read of a
-// teardown fence, as a store that lost its quorum after the refusal does.
-type fenceReadFaultStore struct {
-	*memKVStore
-	teardown  func(context.Context) error
-	failReads bool
-	refused   bool
-}
-
-var errFenceRead = errors.New("fence read failed")
-
-func (s *fenceReadFaultStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
-	if len(writes) > 0 && !writes[0].Delete && s.teardown != nil {
-		teardown := s.teardown
-		s.teardown = nil
-		if err := teardown(ctx); err != nil {
-			return false, err
-		}
-		applied, err := s.memKVStore.PutAllIfAllUnchanged(ctx, guards, writes)
-		s.refused = err == nil && !applied
-		return applied, err
-	}
-	return s.memKVStore.PutAllIfAllUnchanged(ctx, guards, writes)
-}
-
-func (s *fenceReadFaultStore) Get(ctx context.Context, key string) ([]byte, error) {
-	if s.refused && s.failReads && strings.Contains(key, "identity_idx/fence/") {
-		return nil, errFenceRead
-	}
-	return s.memKVStore.Get(ctx, key)
-}
-
-// newFenceFaultRoleStore builds an atomic role store over kv whose teardown
-// hook releases tenantID's claims through the same identity index, which
-// moves the tenant's fence.
-func newFenceFaultRoleStore(t *testing.T, kv *fenceReadFaultStore, tenantID string) RoleServicer {
-	t.Helper()
-	idx, err := newLiveIdentityIndex(kv)
-	if err != nil {
-		t.Fatalf("tenant.NewIdentityIndex: %v", err)
-	}
-	releaser, ok := idx.(tenant.IdentityReleaser)
-	if !ok {
-		t.Fatal("the identity index is not an IdentityReleaser")
-	}
-	kv.teardown = func(ctx context.Context) error { return releaser.RemoveTenantClaims(ctx, tenantID) }
-	svc, err := NewStore(kv, WithIdentityIndex(idx), WithAtomicIdentity())
-	if err != nil {
-		t.Fatalf("NewStore: %v", err)
-	}
-	return svc
-}
-
-// A teardown that moves the tenant's fence between the create's prepare and
-// its batch refuses the batch on the fence guard the store evaluates: the
-// create reports the tenant retiring and leaves no record and no index entry.
-func TestCreateRole_Atomic_FenceMovedBetweenPrepareAndCommitRefuses(t *testing.T) {
-	kv := &fenceReadFaultStore{memKVStore: newMemKVStore()}
-	svc := newFenceFaultRoleStore(t, kv, "acme")
-	_, err := svc.CreateRole(context.Background(), &CreateRoleRequest{Name: "manager", TenantID: "acme"})
-	if !kv.refused {
-		t.Fatalf("the store did not refuse the create's batch (err = %v)", err)
-	}
-	if !errors.Is(err, tenant.ErrIdentityTenantRetiring) {
-		t.Fatalf("CreateRole err = %v, want ErrIdentityTenantRetiring", err)
-	}
-	kv.data.Range(func(k, _ any) bool {
-		key := k.(string)
-		if !strings.Contains(key, "identity_idx/fence/") {
-			t.Errorf("the refused create left key %q", key)
-		}
-		return true
-	})
-}
-
-// A refused create whose teardown fence cannot be read returns the read
-// error, never a uniqueness conflict diagnosed over a refusal that may be
-// the teardown's (Codex round 3 on #2075).
-func TestCreateRole_Atomic_FenceReadErrorIsReturned(t *testing.T) {
-	kv := &fenceReadFaultStore{memKVStore: newMemKVStore(), failReads: true}
-	svc := newFenceFaultRoleStore(t, kv, "acme")
-	_, err := svc.CreateRole(context.Background(), &CreateRoleRequest{Name: "manager", TenantID: "acme"})
-	if !kv.refused {
-		t.Fatalf("the create's batch was never proposed (err = %v)", err)
-	}
-	if !errors.Is(err, errFenceRead) {
-		t.Fatalf("CreateRole err = %v, want the fence read error", err)
-	}
 }
 
 func assertRoleFullyIndexed(t *testing.T, svc RoleServicer, r *Role) {
@@ -493,11 +382,7 @@ func (f *faultyGuardedStore) PutAllIfAllUnchanged(ctx context.Context, guards []
 func TestCreateRole_Atomic_FaultLeavesNothing(t *testing.T) {
 	kv := newMemKVStore()
 	fkv := &faultyGuardedStore{memKVStore: kv, failNext: true, err: errors.New("injected: leadership lost mid-proposal")}
-	idx, err := newLiveIdentityIndex(fkv)
-	if err != nil {
-		t.Fatalf("tenant.NewIdentityIndex: %v", err)
-	}
-	svc, err := NewStore(fkv, WithIdentityIndex(idx), WithAtomicIdentity(),
+	svc, err := NewStore(fkv, WithAtomicIdentity(),
 		// This create's write never lands (failNext), so reconciliation's
 		// retry loop runs for its full window before giving up. A tiny
 		// window keeps the test fast without changing what it proves.
@@ -546,11 +431,7 @@ func TestCreateRole_Atomic_FaultLeavesNothing(t *testing.T) {
 func TestCreateRole_Atomic_ReconcilesLostResponse(t *testing.T) {
 	kv := newMemKVStore()
 	fkv := &faultyGuardedStore{memKVStore: kv, ambiguousNext: true, err: errors.New("injected: response lost after commit")}
-	idx, err := newLiveIdentityIndex(fkv)
-	if err != nil {
-		t.Fatalf("tenant.NewIdentityIndex: %v", err)
-	}
-	svc, err := NewStore(fkv, WithIdentityIndex(idx), WithAtomicIdentity())
+	svc, err := NewStore(fkv, WithAtomicIdentity())
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
@@ -593,12 +474,8 @@ func TestCreateRole_Atomic_ReconcilesLostResponse_ContextAlreadyDone(t *testing.
 		err:               errors.New("injected: response lost after commit"),
 		cancelOnAmbiguous: cancel,
 	}
-	idx, err := newLiveIdentityIndex(fkv)
-	if err != nil {
-		t.Fatalf("tenant.NewIdentityIndex: %v", err)
-	}
 	al := &fakeAuditLogger{}
-	svc, err := NewStore(fkv, WithIdentityIndex(idx), WithAtomicIdentity(), WithAuditLogger(al))
+	svc, err := NewStore(fkv, WithAtomicIdentity(), WithAuditLogger(al))
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
@@ -643,12 +520,8 @@ func TestCreateRole_Atomic_ReconcilesLostResponse_StaleReadCatchesUp(t *testing.
 		// StaleRead's local-apply lag. Reconciliation must survive this.
 		staleReadsBeforeVisible: 4,
 	}
-	idx, err := newLiveIdentityIndex(fkv)
-	if err != nil {
-		t.Fatalf("tenant.NewIdentityIndex: %v", err)
-	}
 	al := &fakeAuditLogger{}
-	svc, err := NewStore(fkv, WithIdentityIndex(idx), WithAtomicIdentity(), WithAuditLogger(al),
+	svc, err := NewStore(fkv, WithAtomicIdentity(), WithAuditLogger(al),
 		WithReconcilePolling(time.Millisecond, time.Second))
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
@@ -682,34 +555,29 @@ func TestCreateRole_Atomic_ReconcilesLostResponse_StaleReadCatchesUp(t *testing.
 // asserted rather than assumed.
 func TestCreateRoleAtomic_UnguardedStoreIsDefensive(t *testing.T) {
 	kv := newMemKVStore()
-	idx, err := newLiveIdentityIndex(kv)
-	if err != nil {
-		t.Fatalf("tenant.NewIdentityIndex: %v", err)
-	}
 	s := &kvRoleStore{
 		store:          guardlessKVStore{KVStore: kv},
-		identity:       idx,
 		atomicIdentity: true,
 	}
-	_, err = s.createRoleAtomic(context.Background(), &Role{ID: "x", Name: "manager", TenantID: "acme"}, "acme", nameIndexKey("acme", "manager"))
+	_, err := s.createRoleAtomic(context.Background(), &Role{ID: "x", Name: "manager", TenantID: "acme"}, "acme", nameIndexKey("acme", "manager"))
 	var target *StoreError
 	if !errors.As(err, &target) {
 		t.Fatalf("expected *StoreError, got %T: %v", err, err)
 	}
 }
 
-// A store built WithAtomicIdentity but without an index has no teardown fence
-// to read, so it refuses a create in a tenant that can be deleted and writes
-// nothing.
-func TestCreateRole_Atomic_WithoutIndexRefusesADeletableTenant(t *testing.T) {
+// An atomic store creates in the system tenant only. A create in any other
+// tenant is refused and writes nothing.
+func TestCreateRole_Atomic_RefusesATenantOtherThanTheSystemTenant(t *testing.T) {
 	kv := newMemKVStore()
 	svc, err := NewStore(kv, WithAtomicIdentity())
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
 	_, err = svc.CreateRole(context.Background(), &CreateRoleRequest{ID: "r-1", Name: "manager", TenantID: "acme"})
-	if !errors.Is(err, tenant.ErrIdentityFenceUnavailable) {
-		t.Fatalf("CreateRole err = %v, want ErrIdentityFenceUnavailable", err)
+	var invalid *ValidationError
+	if !errors.As(err, &invalid) || invalid.Field != "tenantID" {
+		t.Fatalf("CreateRole err = %v, want *ValidationError on tenantID", err)
 	}
 	assertNothingWritten(t, kv, &Role{ID: "r-1", Name: "manager", TenantID: "acme"})
 }
@@ -732,11 +600,7 @@ type guardlessKVStore struct {
 func TestNewStore_AtomicIdentityRequiresGuardedBatchStore(t *testing.T) {
 	kv := newMemKVStore()
 	plain := guardlessKVStore{KVStore: kv}
-	idx, err := newLiveIdentityIndex(kv)
-	if err != nil {
-		t.Fatalf("tenant.NewIdentityIndex: %v", err)
-	}
-	_, err = NewStore(plain, WithIdentityIndex(idx), WithAtomicIdentity())
+	_, err := NewStore(plain, WithAtomicIdentity())
 	var target *StoreError
 	if !errors.As(err, &target) {
 		t.Fatalf("expected *StoreError, got %T: %v", err, err)
@@ -843,11 +707,7 @@ func TestCreateRole_Atomic_DefiniteRefusalSkipsReconciliation(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fkv := &faultyGuardedStore{memKVStore: newMemKVStore(), failNext: true, err: tc.err}
-			idx, err := newLiveIdentityIndex(fkv)
-			if err != nil {
-				t.Fatalf("tenant.NewIdentityIndex: %v", err)
-			}
-			svc, err := NewStore(fkv, WithIdentityIndex(idx), WithAtomicIdentity())
+			svc, err := NewStore(fkv, WithAtomicIdentity())
 			if err != nil {
 				t.Fatalf("NewStore: %v", err)
 			}
@@ -872,11 +732,7 @@ func TestCreateRole_Atomic_DefiniteRefusalSkipsReconciliation(t *testing.T) {
 // idempotently, not a generic guard failure that aborts first boot.
 func TestCreateRole_Atomic_GuardFailureDiagnosisSurvivesStaleRead(t *testing.T) {
 	kv := newMemKVStore()
-	idx, err := newLiveIdentityIndex(kv)
-	if err != nil {
-		t.Fatalf("tenant.NewIdentityIndex: %v", err)
-	}
-	winner, err := NewStore(kv, WithIdentityIndex(idx), WithAtomicIdentity())
+	winner, err := NewStore(kv, WithAtomicIdentity())
 	if err != nil {
 		t.Fatalf("NewStore (winner): %v", err)
 	}
@@ -889,11 +745,7 @@ func TestCreateRole_Atomic_GuardFailureDiagnosisSurvivesStaleRead(t *testing.T) 
 	// The loser shares the committed state but reads it stale: every Get
 	// answers "absent" until the budget is spent.
 	stale := &faultyGuardedStore{memKVStore: kv, staleReadsBeforeVisible: 8}
-	staleIdx, err := newLiveIdentityIndex(stale)
-	if err != nil {
-		t.Fatalf("tenant.NewIdentityIndex: %v", err)
-	}
-	loser, err := NewStore(stale, WithIdentityIndex(staleIdx), WithAtomicIdentity(),
+	loser, err := NewStore(stale, WithAtomicIdentity(),
 		WithReconcilePolling(time.Millisecond, time.Second))
 	if err != nil {
 		t.Fatalf("NewStore (loser): %v", err)

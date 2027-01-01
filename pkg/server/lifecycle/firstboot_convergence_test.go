@@ -36,8 +36,7 @@ import (
 // "nodes" at once against ONE replicated state machine — the situation every
 // node of a fresh cluster is in, each racing the others through the same
 // steps. Composed the way qrdbd composes it: guarded-batch store over the
-// real KV and transaction services, an identity index over the same store,
-// and role and user stores with atomic identity.
+// real KV and transaction services, and role and user stores with atomic identity.
 //
 // Every run must succeed (a node that loses a race must find the winner's
 // record and accept it, not abort its boot), and the outcome must be exactly
@@ -63,11 +62,7 @@ func TestFirstBoot_ConcurrentNodesConverge(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	idx, err := tenant.NewIdentityIndex(system)
-	if err != nil {
-		t.Fatal(err)
-	}
-	roles, err := role.NewStore(system, role.WithIdentityIndex(idx), role.WithAtomicIdentity())
+	roles, err := role.NewStore(system, role.WithAtomicIdentity())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +77,7 @@ func TestFirstBoot_ConcurrentNodesConverge(t *testing.T) {
 		if gerr != nil {
 			t.Fatal(gerr)
 		}
-		users, uerr := user.NewStore(system, gen, user.WithIdentityIndex(idx), user.WithAtomicIdentity())
+		users, uerr := user.NewStore(system, gen, user.WithAtomicIdentity())
 		if uerr != nil {
 			t.Fatal(uerr)
 		}
@@ -131,7 +126,7 @@ func TestFirstBoot_ConcurrentNodesConverge(t *testing.T) {
 	if len(listed.Roles) != len(want) {
 		t.Errorf("%d roles, want %d", len(listed.Roles), len(want))
 	}
-	users, err := user.NewStore(system, mustSnowflake(t), user.WithIdentityIndex(idx), user.WithAtomicIdentity())
+	users, err := user.NewStore(system, mustSnowflake(t), user.WithAtomicIdentity())
 	if err != nil {
 		t.Fatal(err)
 	}

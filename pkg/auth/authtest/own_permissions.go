@@ -77,8 +77,7 @@ func (r *TenantRoutedRoles) Resolve(_ context.Context, tenantID string) (kvstore
 }
 
 // InHome implements tenant.HomeLocator and answers what Resolve does: every
-// tenant but the system tenant is routed to an in-memory store of its own,
-// so it takes no identity claim.
+// tenant but the system tenant is routed to an in-memory store of its own.
 func (r *TenantRoutedRoles) InHome(_ context.Context, tenantID string) (bool, error) {
 	return !tenantid.IsSystem(tenantID), nil
 }

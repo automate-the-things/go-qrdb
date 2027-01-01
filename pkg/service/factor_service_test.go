@@ -1807,8 +1807,6 @@ func TestRoutingAddConditional_zeroUser(t *testing.T) {
 // change in one does not move the other's version.
 func TestRoutingAddConditional_staysInTheCallersTenant(t *testing.T) {
 	h := newFactorTenantHarness(t, "acme", "globex")
-	// An index entry naming acme for the id does not move or refuse the calls.
-	claimUser(t, ownersFor(t, h), 55, "acme")
 	if _, err := h.svc.AddConditional(ctxFor("acme"), 55, mtlsFactor("f-1", 55, []byte("k1")), noActive); err != nil {
 		t.Fatalf("acme AddConditional: %v", err)
 	}

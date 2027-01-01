@@ -15,7 +15,6 @@ package lifecycle
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"testing"
 
@@ -36,9 +35,6 @@ func (notEntitled) ReplicatedAuditEnabled(context.Context, string) (bool, error)
 	return false, nil
 }
 
-// indexWithoutReleaser is an identity index that cannot release claims.
-type indexWithoutReleaser struct{ tenant.IdentityIndex }
-
 func newKVTenantService(t *testing.T, store kvstore.KVStore) tenant.TenantServicer {
 	t.Helper()
 	svc, err := tenant.NewKVTenantService(store, slog.Default())
@@ -51,34 +47,13 @@ func newKVTenantService(t *testing.T, store kvstore.KVStore) tenant.TenantServic
 func TestWireIdentityTeardown_NilResolverFailsTheBoot(t *testing.T) {
 	svc := newKVTenantService(t, kvstore.NewMemoryKVStore())
 	if err := wireIdentityTeardown(svc, nil, nil); err == nil {
-		t.Fatalf("wiring with no resolver succeeded; want the index error")
+		t.Fatalf("wiring with no resolver succeeded; want an error")
 	}
 }
 
 func TestWireIdentityTeardown_ServiceWithoutWiringIsNoop(t *testing.T) {
 	if err := wireIdentityTeardown(struct{}{}, nil, nil); err != nil {
 		t.Fatalf("wireIdentityTeardown on a service without wiring = %v", err)
-	}
-}
-
-func TestWireIdentityTeardownIndex_NoReleaserFailsTheBoot(t *testing.T) {
-	store := kvstore.NewMemoryKVStore()
-	svc := newKVTenantService(t, store)
-	resolver, err := tenant.NewStoreResolver(store, nil, svc)
-	if err != nil {
-		t.Fatalf("NewStoreResolver: %v", err)
-	}
-	wiring := svc.(tenant.IdentityTeardownWiring)
-	for name, index := range map[string]tenant.IdentityIndex{
-		"nil":         nil,
-		"no releaser": indexWithoutReleaser{},
-	} {
-		if err := wireIdentityTeardownIndex(wiring, index, resolver, nil); !errors.Is(err, errNoIdentityReleaser) {
-			t.Fatalf("%s index: %v, want errNoIdentityReleaser", name, err)
-		}
-	}
-	if err := wireIdentityTeardownIndex(wiring, indexWithoutReleaser{}, nil, nil); !errors.Is(err, errNoIdentityReleaser) {
-		t.Fatalf("no releaser, nil resolver: %v, want errNoIdentityReleaser", err)
 	}
 }
 

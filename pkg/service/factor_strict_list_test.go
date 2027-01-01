@@ -24,6 +24,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 )
 
 var (
@@ -254,11 +255,11 @@ func TestListStrict_ChangingSetFailsWithTypedError(t *testing.T) {
 // by a sealed tenant fails the call with tenant.ErrTenantSealed.
 func TestRoutedListStrict_PerTenantAndSealedFails(t *testing.T) {
 	h := newFactorTenantHarness(t, "acme", "globex")
-	sealed := sealedTenant(t, h, "sealedco")
-	owners := ownersFor(t, h)
-	claimUser(t, owners, 1, "acme")
-	claimUser(t, owners, 2, "globex")
-	legacyClaimUser(t, h, 900, sealed)
+	// An isolated tenant on a resolver with no barrier registry is sealed.
+	const sealed = "sealedco"
+	if _, err := h.tenants.CreateTenant(context.Background(), sealed, sealed, tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
+		t.Fatalf("CreateTenant(%s): %v", sealed, err)
+	}
 
 	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	if err := h.svc.Add(ctxFor("acme"), 1, registeredAt(mtlsFactor("acme-1", 1, []byte("c1")), base, 0)); err != nil {

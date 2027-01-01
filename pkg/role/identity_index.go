@@ -16,8 +16,6 @@ package role
 import (
 	"context"
 	"time"
-
-	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
 // rollbackTimeout bounds compensation after a failed create. It is short
@@ -44,14 +42,6 @@ const reconcileTimeout = 5 * time.Second
 // latency to the (rare) ambiguous-outcome path.
 const defaultReconcilePollInterval = 10 * time.Millisecond
 
-// WithIdentityIndex gives a store built WithAtomicIdentity the index it reads a
-// tenant's teardown fence from: a create in a tenant that can be deleted is
-// refused once the tenant's teardown has begun. The store records no role id
-// in the index and looks none up.
-func WithIdentityIndex(index tenant.IdentityIndex) Option {
-	return func(s *kvRoleStore) { s.identity = index }
-}
-
 // WithReconcilePolling overrides reconcileAmbiguousCreate's poll interval
 // and total retry window (both default from defaultReconcilePollInterval and
 // reconcileTimeout when left zero). Exists for tests that deliberately model
@@ -67,21 +57,14 @@ func WithReconcilePolling(interval, window time.Duration) Option {
 }
 
 // WithAtomicIdentity makes CreateRole commit the primary record, the tenant
-// index and the name index as one guarded batch (see createRoleAtomic) that is
-// also guarded by the teardown fence of the role's tenant. A Raft leadership
-// change therefore leaves everything or nothing (go-qrdb#555).
+// index and the name index as one guarded batch (see createRoleAtomic), or
+// nothing: a Raft leadership change leaves no part of a role (go-qrdb#555).
+// RepairIndexes is held to the same rule.
 //
-// It asserts that the store this option is applied to and the store of the
-// index given to WithIdentityIndex are the SAME physical store: a fence read
-// from one and guarded in the other would guard a key nobody writes. NewStore
-// cannot compare the two, so the precondition is documented rather than
-// checked. A boot-time composer that builds both over one namespaced KVStore
-// may set it, and so may routingRoleService for the system tenant, which has
-// no teardown fence.
-//
-// Without an index a create in a tenant that can be deleted is refused with
-// tenant.ErrIdentityFenceUnavailable. NewStore refuses construction unless the
-// store implements kvstore.MultiGuardedBatchKVStore; see its doc.
+// Such a store creates roles of the system tenant only: a create that names
+// another tenant is refused with *ValidationError. NewStore refuses
+// construction unless the store implements kvstore.MultiGuardedBatchKVStore;
+// see its doc.
 func WithAtomicIdentity() Option {
 	return func(s *kvRoleStore) { s.atomicIdentity = true }
 }

@@ -372,7 +372,7 @@ func TestStateMachines_CompareAndSwapContract(t *testing.T) {
 
 // The guarded verbs compose with the guarded create into one primitive.
 //
-// This is the sequence the identity index runs and the reason all three
+// This is the sequence an exclusive claim runs and the reason all three
 // opcodes exist: claim a key, edit it under the claim, release it under the
 // claim, and have a contender who read the ORIGINAL value be refused at every
 // step. Testing the verbs only in isolation would miss that the three agree on

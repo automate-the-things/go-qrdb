@@ -89,14 +89,17 @@ func (r *routingRoleService) storeFor(ctx context.Context, tenantID string) (Rol
 
 // createStoreFor is storeFor for the CREATE path: the one operation whose
 // store may carry WithAtomicIdentity, and therefore the only one that probes.
+// It refuses a tenant that has a deletion record (checkTenantLive).
 func (r *routingRoleService) createStoreFor(ctx context.Context, tenantID string) (RoleServicer, error) {
 	kv, err := r.resolver.Resolve(ctx, tenantID)
 	if err != nil {
 		return nil, err
 	}
-	// Only the system tenant's store is built WithAtomicIdentity: that option
-	// guards a create with the teardown fence of its tenant, read from the
-	// same physical store, and the system tenant is never torn down. Every
+	if err := r.checkTenantLive(ctx, tenantID); err != nil {
+		return nil, err
+	}
+	// Only the system tenant's store is built WithAtomicIdentity, the option
+	// that fails a create whose store cannot commit it as one batch. Every
 	// other tenant's store commits its create as one batch where the store
 	// has guarded batches (createRoleBatch), and writes in sequence where it
 	// has none.
@@ -137,6 +140,26 @@ func (r *routingRoleService) createStoreFor(ctx context.Context, tenantID string
 		return r.storeForKV(kv, &r.stores, r.opts)
 	}
 	return r.storeForKV(kv, &r.atomicStores, append(slices.Clone(r.opts), WithAtomicIdentity()))
+}
+
+// checkTenantLive returns a *tenant.TenantDeletedError when tenantID has a
+// deletion record: the delete of a tenant writes that record before it removes
+// the tenant, and no role is created in the tenant from then on. A resolver
+// that is no tenant.TombstoneChecker reports nothing. A failed read is
+// returned, so the create fails.
+func (r *routingRoleService) checkTenantLive(ctx context.Context, tenantID string) error {
+	checker, ok := r.resolver.(tenant.TombstoneChecker)
+	if !ok {
+		return nil
+	}
+	deleted, err := checker.TenantTombstoned(ctx, tenantID)
+	if err != nil {
+		return err
+	}
+	if deleted {
+		return &tenant.TenantDeletedError{TenantID: tenantID}
+	}
+	return nil
 }
 
 // storeForKV builds (or returns the one cached in cache) a role store for a

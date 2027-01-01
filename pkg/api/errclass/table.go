@@ -1010,8 +1010,8 @@ var identityRules = []rule{
 	// A withdrawal naming a binding the account does not hold.
 	as(&user.CertBindingNotFoundError{}, NotFound),
 	as(&user.UsernameExistsError{}, AlreadyExists),
-	// A store-generated user id collided with an existing identity claim or
-	// primary record (go-qrdb#555).
+	// A store-generated user id collided with an existing primary
+	// record (go-qrdb#555).
 	as(&user.UserIDExistsError{}, AlreadyExists),
 	as(&user.EmailExistsError{}, AlreadyExists),
 	// A second System user: at most one exists, the bootstrap admin
@@ -1520,9 +1520,6 @@ var userAuthFactorRules = []rule{
 	// No caller may write the server-owned metadata namespace over any
 	// transport: a malformed request, not a decision about this principal.
 	is(auth.ErrReservedMetadata, InvalidArgument),
-	// The legacy-factor migration left records it could not place: the run
-	// is not finished, and re-running it is the caller's move.
-	as(&service.FactorMigrationRefusedError{}, FailedPrecondition),
 }
 
 // holderRules are the share-holder, quorum and envelope conditions. They sit

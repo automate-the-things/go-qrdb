@@ -67,7 +67,28 @@ func (r *routingGroupService) storeFor(ctx context.Context, tenantID string) (Gr
 	return actual.(GroupServicer), nil //nolint:errcheck // the cache only holds GroupServicer
 }
 
-// CreateGroup creates the group in the effective tenant's store.
+// checkTenantLive returns a *tenant.TenantDeletedError when tenantID has a
+// deletion record: the delete of a tenant writes that record before it removes
+// the tenant, and no group is created in the tenant from then on. A resolver
+// that is no tenant.TombstoneChecker reports nothing. A failed read is
+// returned, so the create fails.
+func (r *routingGroupService) checkTenantLive(ctx context.Context, tenantID string) error {
+	checker, ok := r.resolver.(tenant.TombstoneChecker)
+	if !ok {
+		return nil
+	}
+	deleted, err := checker.TenantTombstoned(ctx, tenantID)
+	if err != nil {
+		return err
+	}
+	if deleted {
+		return &tenant.TenantDeletedError{TenantID: tenantID}
+	}
+	return nil
+}
+
+// CreateGroup creates the group in the effective tenant's store. A tenant
+// that has a deletion record gets no group (checkTenantLive).
 func (r *routingGroupService) CreateGroup(ctx context.Context, req *CreateGroupRequest) (*Group, error) {
 	requested := ""
 	if req != nil {
@@ -79,6 +100,9 @@ func (r *routingGroupService) CreateGroup(ctx context.Context, req *CreateGroupR
 	}
 	svc, err := r.storeFor(ctx, eff)
 	if err != nil {
+		return nil, err
+	}
+	if err := r.checkTenantLive(ctx, eff); err != nil {
 		return nil, err
 	}
 	if req != nil {

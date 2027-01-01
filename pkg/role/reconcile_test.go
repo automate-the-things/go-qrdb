@@ -447,16 +447,15 @@ func TestReconcileBuiltInRoles_TenantAgentGainsSlice4DataGrants(t *testing.T) {
 // awaitMatchingRole, and report success rather than propagating the raw
 // RoleNameExistsError/RoleIDExistsError.
 //
-// Uses newAtomicTestStore (WithIdentityIndex/WithAtomicIdentity), the same
-// construction production composes for both callers that can run this
-// concurrently: a node's own first-boot and pkg/server/lifecycle's
-// roleSeederAdapter. See the firstboot package's own
+// Uses newAtomicTestStore (WithAtomicIdentity), the construction the daemon
+// composes for the system tenant's store, which every node seeds at its first
+// boot. See the firstboot package's own
 // TestRegisterBuiltInRoles_ConcurrentSeedersConverge for the real-Raft,
 // cross-process version of this same race.
 func TestReconcileBuiltInRoles_ConcurrentCallersConverge(t *testing.T) {
 	kv := newMemKVStore()
 	svc := newAtomicTestStore(t, kv)
-	const tenantID = "fresh-concurrent"
+	const tenantID = tenantid.System
 
 	const callers = 4
 	var wg sync.WaitGroup

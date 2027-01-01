@@ -99,8 +99,8 @@ func TestRoleMembershipWrites_AuthorizeAgainstTheUsersTenant(t *testing.T) {
 					t.Fatalf("%s = %v, want allowed", verb, err)
 				}
 				// A user in another tenant is not found by the routed user
-				// service (tenant.OwningTenant confines the by-id lookup to
-				// the caller's own tenant), not refused by the entry check:
+				// service (a by-id lookup reads the caller's own tenant
+				// only), not refused by the entry check:
 				// acme's administrator holds roles:assign in acme, and
 				// nothing is left to deny it against an id the lookup
 				// resolves within the caller's own tenant.

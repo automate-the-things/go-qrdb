@@ -34,8 +34,8 @@ import (
 // go-qrdb#86 was a PARTIAL opcode: kv.OpPutIfAbsent was implemented in
 // pkg/store and both engines in pkg/engine but in none of the four state
 // machines here, so a node on --sm-type memory applied Put and Delete and
-// failed opcode 4 with "unknown opcode: 4". Because the identity index claims
-// identities with PutIfAbsent, role creation could not apply and first boot
+// failed opcode 4 with "unknown opcode: 4". Because a role record is
+// created with PutIfAbsent, role creation could not apply and first boot
 // could not complete — and nothing failed at BUILD time, because a handler map
 // is data.
 //
@@ -300,8 +300,8 @@ func shardedCacheTargets() map[string]func(storage.Storage) conformanceTarget {
 // This is the state a replica is in after recovering from a snapshot: the
 // keys exist in storage and the shard cache is empty. A guard that answered
 // from the cache alone would read every recovered key as absent and overwrite
-// it — silently destroying state that survived the restart, which for the
-// identity index means handing out a claim someone else already holds.
+// it — silently destroying state that survived the restart, which for a
+// single-use key means handing out a claim someone else already holds.
 func TestShardedStateMachines_PutIfAbsent_ReadsThroughToStorage(t *testing.T) {
 	for name, build := range shardedCacheTargets() {
 		t.Run(name, func(t *testing.T) {

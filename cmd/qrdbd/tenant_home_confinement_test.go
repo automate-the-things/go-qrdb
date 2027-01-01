@@ -251,17 +251,14 @@ func TestTenantHome_IAMRecordsStayOutOfSystemStore(t *testing.T) {
 	})
 }
 
-// TestTenantHome_IdentityIndexHoldsNoEntry: an isolated tenant's ids are
-// resolved in its own tenant, so creating its users and roles claims nothing
-// in the system shard's identity index. Nor does the system tenant's own role,
-// whose record shows that the store read here is the one a claim would be in.
+// TestTenantHome_IdentityIndexHoldsNoEntry: an id is resolved in its own
+// tenant, so creating and deleting an isolated tenant's users and roles, and
+// creating a role of the system tenant, leaves no identity index key in the
+// system store. The system tenant's role record shows that the store read here
+// is the one such a key would be in.
 func TestTenantHome_IdentityIndexHoldsNoEntry(t *testing.T) {
 	forEachHomedTenant(t, func(t *testing.T, f *homeFixture) {
 		ctx := f.ctx()
-		indexKey := func(kind tenant.IdentityKind, id string) string {
-			return tenant.IdentityNamespace("system") + "__sys:identity_idx/tenant/" + string(kind) + "/" + id
-		}
-
 		r, err := f.mgmt.servedRoleSvc.CreateRole(ctx, &role.CreateRoleRequest{
 			Name: "reader", TenantID: f.tenantID, Permissions: []permission.Permission{permission.KVGet},
 		})
@@ -274,16 +271,6 @@ func TestTenantHome_IdentityIndexHoldsNoEntry(t *testing.T) {
 		if err != nil {
 			t.Fatalf("CreateUser: %v", err)
 		}
-		for _, key := range []string{
-			indexKey(tenant.IdentityRole, r.ID),
-			indexKey(tenant.IdentityUser, tenant.IdentityID(u.ID)),
-		} {
-			if _, ok := f.system[key]; ok {
-				t.Errorf("the system store holds the isolated tenant's identity claim %q", key)
-			}
-		}
-
-		// Deleting them releases nothing and fails nothing: there is no claim.
 		if err := f.mgmt.servedUserSvc.DeleteUser(ctx, u.ID); err != nil {
 			t.Fatalf("DeleteUser: %v", err)
 		}
@@ -305,8 +292,8 @@ func TestTenantHome_IdentityIndexHoldsNoEntry(t *testing.T) {
 			if strings.HasSuffix(key, "__sys:roles/id/"+sr.ID) {
 				found = true
 			}
-			if strings.Contains(key, "__sys:identity_idx/tenant/") {
-				t.Errorf("the system store holds the identity claim %q", key)
+			if strings.Contains(key, "__sys:identity_idx/") {
+				t.Errorf("the system store holds the identity index key %q", key)
 			}
 		}
 		if !found {

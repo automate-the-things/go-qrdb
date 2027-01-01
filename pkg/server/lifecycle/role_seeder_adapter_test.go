@@ -22,7 +22,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/jeremyhahn/go-qrdb/internal/identityidx"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
@@ -36,10 +35,9 @@ import (
 // seeds the built-in roles there -- the same namespace tenant.StoreResolver
 // confines every other prefix-tenant IAM read/write to.
 //
-// shared must be a kvstore.MultiGuardedBatchKVStore: ReconcileBuiltInRoles
-// builds its role.Store WithIdentityIndex/WithAtomicIdentity (the firstboot
-// role race fix), which role.NewStore refuses to construct over a store
-// that cannot honour a guarded batch. A plain kvstore.NewMemoryKVStore
+// shared must be a kvstore.MultiGuardedBatchKVStore: the seeder guards its
+// writes on the tenant's record, and refuses a store that cannot honour a
+// guarded batch. A plain kvstore.NewMemoryKVStore
 // cannot; guardedMemKVStore (below) can, and — unlike a disconnected pair
 // of mocks — keeps reads and guarded writes on the SAME backing map, which
 // this test's own read-back after ReconcileBuiltInRoles depends on.
@@ -74,27 +72,29 @@ func TestRoleSeederAdapter_ReconcileBuiltInRoles_NilSharedStorePropagatesError(t
 	}
 }
 
-// seededIdentityKeys returns the identity-index keys under prefix in shared,
-// leaving out the teardown fences: a fence is neither a claim nor an entry.
-func seededIdentityKeys(t *testing.T, shared kvstore.KVStore, prefix string) []string {
+// identityIndexKeyspace is where an index from an identity id to its tenant
+// would be stored. Nothing writes a key there: an id is looked up in its own
+// tenant.
+const identityIndexKeyspace = "__sys:identity_idx/"
+
+// assertNoIdentityIndexKeys checks that no namespace of shared holds a key of
+// an identity index.
+func assertNoIdentityIndexKeys(t *testing.T, shared kvstore.KVStore) {
 	t.Helper()
-	keys, err := shared.List(context.Background(), prefix)
+	keys, err := shared.List(context.Background(), "")
 	if err != nil {
-		t.Fatalf("List(%q): %v", prefix, err)
+		t.Fatalf("List: %v", err)
 	}
-	out := make([]string, 0, len(keys))
 	for _, k := range keys {
-		if strings.Contains(k, identityidx.Keyspace+"fence/") {
-			continue
+		if strings.Contains(k, identityIndexKeyspace) {
+			t.Errorf("identity index key %q is stored, want none", k)
 		}
-		out = append(out, k)
 	}
-	return out
 }
 
 // assertBuiltInRolesInTenantOnly checks every built-in role of tenantID is
 // found by its id in the tenant's own namespace, and that seeding claimed no
-// id: no identity-index key exists in the system namespace or the tenant's.
+// id: no namespace holds an identity index key.
 func assertBuiltInRolesInTenantOnly(t *testing.T, shared kvstore.KVStore, tenantID string) {
 	t.Helper()
 	ctx := tenant.WithTenantID(context.Background(), tenantID)
@@ -109,30 +109,7 @@ func assertBuiltInRolesInTenantOnly(t *testing.T, shared kvstore.KVStore, tenant
 			t.Errorf("GetRole(%s) = role %q of tenant %q, want %q of %q", r.ID, got.Name, got.TenantID, r.Name, tenantID)
 		}
 	}
-	assertNoIdentityKeysFor(t, shared, tenantID)
-	if keys := seededIdentityKeys(t, shared, tenantID+"/"+identityidx.Keyspace); len(keys) != 0 {
-		t.Errorf("identity keys under the tenant namespace: %v", keys)
-	}
-}
-
-// assertNoIdentityKeysFor checks no claim of tenantID's built-in roles and no
-// per-tenant entry of tenantID remain.
-func assertNoIdentityKeysFor(t *testing.T, shared kvstore.KVStore, tenantID string) {
-	t.Helper()
-	ctx := context.Background()
-	for _, r := range role.BuiltInRoles(tenantID) {
-		claim := "system/" + identityidx.Keyspace + "tenant/role/" + r.ID
-		ok, err := shared.Exists(ctx, claim)
-		if err != nil {
-			t.Fatalf("Exists(%q): %v", claim, err)
-		}
-		if ok {
-			t.Errorf("built-in role %q: claim %q remains", r.Name, claim)
-		}
-	}
-	if keys := seededIdentityKeys(t, shared, "system/"+identityidx.Keyspace+"by-tenant/"+tenantID+"/"); len(keys) != 0 {
-		t.Errorf("per-tenant entries remain: %v", keys)
-	}
+	assertNoIdentityIndexKeys(t, shared)
 }
 
 // TestRoleSeederAdapter_SeedsTheTenantNamespaceAndClaimsNoID proves the seeded
@@ -150,9 +127,7 @@ func TestRoleSeederAdapter_SeedsTheTenantNamespaceAndClaimsNoID(t *testing.T) {
 // TestRoleSeederAdapter_ProvisioningAfterACustomRoleAskedForItsBuiltInID
 // proves a tenant created later gets its built-in roles when another tenant
 // asked first for one of their deterministic ids: that id space is reserved,
-// so the custom role is refused. An index entry naming another tenant for
-// such an id does not refuse the seeding either: the index is not read, and
-// the tenant finds its own role under the id.
+// so the custom role is refused.
 func TestRoleSeederAdapter_ProvisioningAfterACustomRoleAskedForItsBuiltInID(t *testing.T) {
 	ctx := context.Background()
 	shared := newGuardedMemKVStore()
@@ -173,35 +148,13 @@ func TestRoleSeederAdapter_ProvisioningAfterACustomRoleAskedForItsBuiltInID(t *t
 	if got, err := acmeRoles.GetRole(acmeCtx, taken); !errors.As(err, &notFound) {
 		t.Errorf("GetRole(acme, globex's admin id) = %+v, %v; want *role.RoleNotFoundError", got, err)
 	}
-
-	// An entry for initech's admin id that names acme.
-	system, err := kvstore.NewNamespacedKVStore(shared, "system/")
-	if err != nil {
-		t.Fatalf("NewNamespacedKVStore: %v", err)
-	}
-	index, err := newLiveIdentityIndex(system)
-	if err != nil {
-		t.Fatalf("NewIdentityIndex: %v", err)
-	}
-	held := role.SystemRoleID("initech", role.RoleNameAdmin)
-	if _, err := index.Record(ctx, tenant.IdentityRole, held, "acme"); err != nil {
-		t.Fatalf("Record(initech's admin id for acme): %v", err)
-	}
-	storeRecord(t, shared, "initech")
-	if err := (roleSeederAdapter{shared: shared}).ReconcileBuiltInRoles(ctx, "initech"); err != nil {
-		t.Fatalf("ReconcileBuiltInRoles(initech) with an entry naming acme: %v", err)
-	}
-	got, err := tenantRoleStore(t, shared, "initech").GetRole(tenant.WithTenantID(ctx, "initech"), held)
-	if err != nil || got.Name != role.RoleNameAdmin || got.TenantID != "initech" {
-		t.Errorf("initech's admin role by id = %+v, %v; want its own", got, err)
-	}
 }
 
-// TestCreateTenant_SeededRolesAreReleasedByDeleteTenant runs the seeder the
+// TestCreateTenant_SeededRolesAreRemovedByDeleteTenant runs the seeder the
 // way the node wires it, through CreateTenant: the roles are in the tenant's
 // own namespace and no id is claimed. DeleteTenant with the node's identity
-// teardown wiring still releases an index entry the tenant holds.
-func TestCreateTenant_SeededRolesAreReleasedByDeleteTenant(t *testing.T) {
+// teardown wiring removes them.
+func TestCreateTenant_SeededRolesAreRemovedByDeleteTenant(t *testing.T) {
 	ctx := context.Background()
 	shared := newGuardedMemKVStore()
 	strategy, err := seal.NewSoftwareStrategy(ctx, []byte("seeder-system-passphrase"))
@@ -238,20 +191,10 @@ func TestCreateTenant_SeededRolesAreReleasedByDeleteTenant(t *testing.T) {
 	}
 	assertBuiltInRolesInTenantOnly(t, shared, "acme")
 
-	index, err := tenant.NewResolvedIdentityIndex(resolver)
-	if err != nil {
-		t.Fatalf("NewResolvedIdentityIndex: %v", err)
-	}
-	if _, err := index.Record(ctx, tenant.IdentityRole, role.SystemRoleID("acme", role.RoleNameAdmin), "acme"); err != nil {
-		t.Fatalf("Record: %v", err)
-	}
-	if keys := seededIdentityKeys(t, shared, "system/"+identityidx.Keyspace); len(keys) == 0 {
-		t.Fatal("Record wrote no index entry, so the release below would prove nothing")
-	}
 	if err := svc.DeleteTenant(ctx, "acme"); err != nil {
 		t.Fatalf("DeleteTenant: %v", err)
 	}
-	assertNoIdentityKeysFor(t, shared, "acme")
+	assertSeededNothing(t, shared, "acme")
 }
 
 // ---------------------------------------------------------------------------
@@ -261,7 +204,7 @@ func TestCreateTenant_SeededRolesAreReleasedByDeleteTenant(t *testing.T) {
 // mem_kvstore_atomic_test.go) field-for-field. Needed here, not reused from
 // there, because memKVStore is unexported to pkg/role: this package needs
 // the identical capability to exercise roleSeederAdapter's own
-// WithAtomicIdentity construction.
+// guarded writes.
 // ---------------------------------------------------------------------------
 
 type guardedMemKVStore struct {
@@ -398,7 +341,7 @@ func (m *guardedMemKVStore) PutAllIfUnchanged(ctx context.Context, guardKey stri
 // key to be absent, and a non-nil one requires it to be present AND hold
 // exactly that value.
 // HasGuardedBatch reports the batch PutAllIfAllUnchanged applies under one
-// lock: the identity index refuses a store that does not report it.
+// lock.
 func (m *guardedMemKVStore) HasGuardedBatch() bool { return true }
 
 func (m *guardedMemKVStore) PutAllIfAllUnchanged(_ context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
@@ -427,38 +370,17 @@ func (m *guardedMemKVStore) PutAllIfAllUnchanged(_ context.Context, guards []kvs
 }
 
 // ---------------------------------------------------------------------------
-// identityRoutedStore: construction refusals, routing and error paths.
+// roleSeederAdapter: refusals and error paths.
 // ---------------------------------------------------------------------------
 
 // errInjected is the fault faultyGuardedStore returns.
 var errInjected = errors.New("injected store fault")
 
-// faultyGuardedStore is a guardedMemKVStore that fails chosen operations: a
-// List or Scan whose prefix starts with failListPrefix, and every guarded
-// batch when failBatch is set. reportGuarded is what HasGuardedBatch reports.
+// faultyGuardedStore is a guardedMemKVStore that fails every guarded batch
+// when failBatch is set.
 type faultyGuardedStore struct {
 	*guardedMemKVStore
-	failListPrefix string
-	failBatch      bool
-	reportGuarded  bool
-}
-
-func (f *faultyGuardedStore) failsList(prefix string) bool {
-	return f.failListPrefix != "" && strings.HasPrefix(prefix, f.failListPrefix)
-}
-
-func (f *faultyGuardedStore) List(ctx context.Context, prefix string) ([]string, error) {
-	if f.failsList(prefix) {
-		return nil, errInjected
-	}
-	return f.guardedMemKVStore.List(ctx, prefix)
-}
-
-func (f *faultyGuardedStore) Scan(ctx context.Context, prefix string, fn func(key string, value []byte) error) error {
-	if f.failsList(prefix) {
-		return errInjected
-	}
-	return f.guardedMemKVStore.Scan(ctx, prefix, fn)
+	failBatch bool
 }
 
 func (f *faultyGuardedStore) PutAllIfUnchanged(ctx context.Context, guardKey string, guardValue []byte, writes []kvstore.KV) (bool, error) {
@@ -475,8 +397,6 @@ func (f *faultyGuardedStore) PutAllIfAllUnchanged(ctx context.Context, guards []
 	return f.guardedMemKVStore.PutAllIfAllUnchanged(ctx, guards, writes)
 }
 
-func (f *faultyGuardedStore) HasGuardedBatch() bool { return f.reportGuarded }
-
 // guardedNotAtomicStore has guarded batches but no compare-and-swap: the
 // embedded interface hides guardedMemKVStore's AtomicKVStore methods.
 type guardedNotAtomicStore struct {
@@ -490,39 +410,6 @@ func (g guardedNotAtomicStore) PutAllIfUnchanged(ctx context.Context, guardKey s
 
 func (g guardedNotAtomicStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
 	return g.m.PutAllIfAllUnchanged(ctx, guards, writes)
-}
-
-// newRoutedForTest builds the "acme" routed store over shared.
-func newRoutedForTest(t *testing.T, shared kvstore.KVStore) *identityRoutedStore {
-	t.Helper()
-	s, err := newIdentityRoutedStore(shared, "acme")
-	if err != nil {
-		t.Fatalf("newIdentityRoutedStore: %v", err)
-	}
-	return s
-}
-
-// idKey is an identity-index key (a claim) as the role store writes it.
-const idKey = identityidx.Keyspace + "tenant/role/r1"
-
-func mustGet(t *testing.T, store kvstore.KVStore, key string) []byte {
-	t.Helper()
-	v, err := store.Get(context.Background(), key)
-	if err != nil {
-		t.Fatalf("Get(%q): %v", key, err)
-	}
-	return v
-}
-
-func assertEmptyKeyError(t *testing.T, err error, field string, index int) {
-	t.Helper()
-	var ek *kvstore.EmptyKeyError
-	if !errors.As(err, &ek) {
-		t.Fatalf("err = %v (%T), want *kvstore.EmptyKeyError", err, err)
-	}
-	if ek.Field != field || ek.Index != index {
-		t.Errorf("EmptyKeyError = {%q %d}, want {%q %d}", ek.Field, ek.Index, field, index)
-	}
 }
 
 func TestRoleSeederAdapter_RefusesSharedStoreWithoutGuardedBatch(t *testing.T) {
@@ -560,9 +447,6 @@ func TestRoleSeederAdapter_ReconcileBuiltInRoles_StoreFaultPropagates(t *testing
 	if err == nil {
 		t.Fatal("ReconcileBuiltInRoles over a store whose guarded batches fail returned nil")
 	}
-	if keys, _ := shared.guardedMemKVStore.List(context.Background(), "system/"+identityidx.Keyspace); len(keys) != 0 {
-		t.Errorf("a failed seed left identity claims %v", keys)
-	}
 	if keys, _ := shared.guardedMemKVStore.List(context.Background(), "acme/"); len(keys) != 0 {
 		t.Errorf("a failed seed left role keys %v", keys)
 	}
@@ -585,311 +469,6 @@ func TestRoleSeederAdapter_ReconcileBuiltInRoles_AlreadySeededIsIdempotent(t *te
 		t.Errorf("re-seeding changed the key set:\nbefore %v\nafter  %v", before, after)
 	}
 	assertBuiltInRolesInTenantOnly(t, shared, "acme")
-}
-
-func TestIdentityRoutedStore_PointOpsRouteByKey(t *testing.T) {
-	ctx := context.Background()
-	shared := newGuardedMemKVStore()
-	s := newRoutedForTest(t, shared)
-
-	for key, physical := range map[string]string{
-		"roles/r1": "acme/roles/r1",
-		idKey:      "system/" + idKey,
-	} {
-		if err := s.Put(ctx, key, []byte("v")); err != nil {
-			t.Fatalf("Put(%q): %v", key, err)
-		}
-		if got := mustGet(t, shared, physical); string(got) != "v" {
-			t.Errorf("Put(%q) stored %q at %q, want \"v\"", key, got, physical)
-		}
-		if got := mustGet(t, s, key); string(got) != "v" {
-			t.Errorf("Get(%q) = %q, want \"v\"", key, got)
-		}
-		if ok, err := s.Exists(ctx, key); err != nil || !ok {
-			t.Errorf("Exists(%q) = %v, %v, want true", key, ok, err)
-		}
-		if err := s.Delete(ctx, key); err != nil {
-			t.Fatalf("Delete(%q): %v", key, err)
-		}
-		if ok, _ := shared.Exists(ctx, physical); ok {
-			t.Errorf("Delete(%q) left %q", key, physical)
-		}
-	}
-}
-
-func TestIdentityRoutedStore_AtomicOpsRouteByKey(t *testing.T) {
-	ctx := context.Background()
-	shared := newGuardedMemKVStore()
-	s := newRoutedForTest(t, shared)
-
-	for key, physical := range map[string]string{
-		"roles/r1": "acme/roles/r1",
-		idKey:      "system/" + idKey,
-	} {
-		if ok, err := s.PutIfAbsent(ctx, key, []byte("a")); err != nil || !ok {
-			t.Fatalf("PutIfAbsent(%q) = %v, %v, want true", key, ok, err)
-		}
-		if ok, err := s.PutIfAbsent(ctx, key, []byte("x")); err != nil || ok {
-			t.Errorf("second PutIfAbsent(%q) = %v, %v, want false", key, ok, err)
-		}
-		if ok, err := s.CompareAndSwap(ctx, key, []byte("x"), []byte("b")); err != nil || ok {
-			t.Errorf("CompareAndSwap(%q) on a stale value = %v, %v, want false", key, ok, err)
-		}
-		if ok, err := s.CompareAndSwap(ctx, key, []byte("a"), []byte("b")); err != nil || !ok {
-			t.Fatalf("CompareAndSwap(%q) = %v, %v, want true", key, ok, err)
-		}
-		if got := mustGet(t, shared, physical); string(got) != "b" {
-			t.Errorf("%q = %q after CompareAndSwap, want \"b\"", physical, got)
-		}
-		if ok, err := s.CompareAndDelete(ctx, key, []byte("a")); err != nil || ok {
-			t.Errorf("CompareAndDelete(%q) on a stale value = %v, %v, want false", key, ok, err)
-		}
-		if ok, err := s.CompareAndDelete(ctx, key, []byte("b")); err != nil || !ok {
-			t.Fatalf("CompareAndDelete(%q) = %v, %v, want true", key, ok, err)
-		}
-		if ok, _ := shared.Exists(ctx, physical); ok {
-			t.Errorf("CompareAndDelete(%q) left %q", key, physical)
-		}
-	}
-}
-
-// seedRoutedFixture writes a tenant record, a stray identity key in the
-// tenant's own namespace (which a spanning listing must not report), a system
-// identity key, and another tenant's record.
-func seedRoutedFixture(t *testing.T, shared kvstore.KVStore) {
-	t.Helper()
-	ctx := context.Background()
-	for _, k := range []string{
-		"acme/roles/r1",
-		"acme/" + identityidx.Keyspace + "stray",
-		"system/" + idKey,
-		"other/roles/r9",
-	} {
-		if err := shared.Put(ctx, k, []byte(k)); err != nil {
-			t.Fatalf("Put(%q): %v", k, err)
-		}
-	}
-}
-
-func TestIdentityRoutedStore_ListRoutesByPrefix(t *testing.T) {
-	ctx := context.Background()
-	shared := newGuardedMemKVStore()
-	seedRoutedFixture(t, shared)
-	s := newRoutedForTest(t, shared)
-
-	for _, tc := range []struct {
-		prefix string
-		want   []string
-	}{
-		{prefix: identityidx.Keyspace, want: []string{idKey}},
-		{prefix: "roles/", want: []string{"roles/r1"}},
-		{prefix: "", want: []string{idKey, "roles/r1"}},
-		{prefix: kvstore.ReservedPrefixSystem, want: []string{idKey}},
-	} {
-		got, err := s.List(ctx, tc.prefix)
-		if err != nil {
-			t.Fatalf("List(%q): %v", tc.prefix, err)
-		}
-		if strings.Join(got, ",") != strings.Join(tc.want, ",") {
-			t.Errorf("List(%q) = %v, want %v", tc.prefix, got, tc.want)
-		}
-	}
-}
-
-func TestIdentityRoutedStore_ListPropagatesFaults(t *testing.T) {
-	ctx := context.Background()
-	for _, tc := range []struct {
-		name, failPrefix, prefix string
-	}{
-		{name: "tenant namespace", failPrefix: "acme/", prefix: ""},
-		{name: "tenant namespace, not spanning", failPrefix: "acme/", prefix: "roles/"},
-		{name: "system namespace", failPrefix: "system/", prefix: ""},
-		{name: "system namespace, identity prefix", failPrefix: "system/", prefix: identityidx.Keyspace},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			shared := &faultyGuardedStore{guardedMemKVStore: newGuardedMemKVStore(), failListPrefix: tc.failPrefix}
-			seedRoutedFixture(t, shared.guardedMemKVStore)
-			got, err := newRoutedForTest(t, shared).List(ctx, tc.prefix)
-			if !errors.Is(err, errInjected) {
-				t.Fatalf("List(%q) err = %v, want the injected fault", tc.prefix, err)
-			}
-			if got != nil {
-				t.Errorf("List(%q) returned %v with its error, want nil", tc.prefix, got)
-			}
-		})
-	}
-}
-
-// scanKeys scans prefix and returns the keys visited, in sorted order.
-func scanKeys(s kvstore.KVStore, prefix string) ([]string, error) {
-	var keys []string
-	err := s.Scan(context.Background(), prefix, func(key string, value []byte) error {
-		if !bytes.HasSuffix(value, []byte(key)) {
-			return errors.New("value of " + key + " is " + string(value))
-		}
-		keys = append(keys, key)
-		return nil
-	})
-	sort.Strings(keys)
-	return keys, err
-}
-
-func TestIdentityRoutedStore_ScanRoutesByPrefix(t *testing.T) {
-	shared := newGuardedMemKVStore()
-	seedRoutedFixture(t, shared)
-	s := newRoutedForTest(t, shared)
-
-	for _, tc := range []struct {
-		prefix string
-		want   []string
-	}{
-		{prefix: identityidx.Keyspace, want: []string{idKey}},
-		{prefix: "roles/", want: []string{"roles/r1"}},
-		{prefix: "", want: []string{idKey, "roles/r1"}},
-	} {
-		got, err := scanKeys(s, tc.prefix)
-		if err != nil {
-			t.Fatalf("Scan(%q): %v", tc.prefix, err)
-		}
-		if strings.Join(got, ",") != strings.Join(tc.want, ",") {
-			t.Errorf("Scan(%q) = %v, want %v", tc.prefix, got, tc.want)
-		}
-	}
-}
-
-func TestIdentityRoutedStore_ScanPropagatesFaults(t *testing.T) {
-	for _, tc := range []struct {
-		name, failPrefix, prefix string
-	}{
-		{name: "tenant namespace", failPrefix: "acme/", prefix: ""},
-		{name: "system namespace", failPrefix: "system/", prefix: ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			shared := &faultyGuardedStore{guardedMemKVStore: newGuardedMemKVStore(), failListPrefix: tc.failPrefix}
-			seedRoutedFixture(t, shared.guardedMemKVStore)
-			if _, err := scanKeys(newRoutedForTest(t, shared), tc.prefix); !errors.Is(err, errInjected) {
-				t.Fatalf("Scan(%q) err = %v, want the injected fault", tc.prefix, err)
-			}
-		})
-	}
-}
-
-func TestIdentityRoutedStore_ScanStopsOnCallbackError(t *testing.T) {
-	shared := newGuardedMemKVStore()
-	seedRoutedFixture(t, shared)
-	s := newRoutedForTest(t, shared)
-	stop := errors.New("stop")
-	var visited []string
-	err := s.Scan(context.Background(), "", func(key string, _ []byte) error {
-		visited = append(visited, key)
-		return stop
-	})
-	if !errors.Is(err, stop) {
-		t.Fatalf("Scan err = %v, want the callback's error", err)
-	}
-	if len(visited) != 1 || visited[0] != "roles/r1" {
-		t.Errorf("Scan visited %v after the callback failed, want [roles/r1] alone", visited)
-	}
-}
-
-func TestIdentityRoutedStore_PutAllIfUnchanged(t *testing.T) {
-	ctx := context.Background()
-	shared := newGuardedMemKVStore()
-	s := newRoutedForTest(t, shared)
-	writes := []kvstore.KV{{Key: "roles/r1", Value: []byte("role")}, {Key: idKey, Value: []byte("claim")}}
-
-	_, err := s.PutAllIfUnchanged(ctx, "", nil, writes)
-	assertEmptyKeyError(t, err, "guard", 0)
-	_, err = s.PutAllIfUnchanged(ctx, idKey, nil, []kvstore.KV{writes[0], {Key: ""}})
-	assertEmptyKeyError(t, err, "write", 1)
-	if keys, _ := shared.List(ctx, ""); len(keys) != 0 {
-		t.Fatalf("a refused batch wrote %v", keys)
-	}
-
-	ok, err := s.PutAllIfUnchanged(ctx, idKey, nil, writes)
-	if err != nil || !ok {
-		t.Fatalf("PutAllIfUnchanged = %v, %v, want applied", ok, err)
-	}
-	if string(mustGet(t, shared, "acme/roles/r1")) != "role" || string(mustGet(t, shared, "system/"+idKey)) != "claim" {
-		t.Error("the batch did not write each key to its own namespace")
-	}
-	// The guard is qualified into the system namespace: the claim now exists
-	// there, so an absent-guard batch is refused and changes nothing.
-	ok, err = s.PutAllIfUnchanged(ctx, idKey, nil, []kvstore.KV{{Key: "roles/r1", Value: []byte("again")}})
-	if err != nil || ok {
-		t.Fatalf("PutAllIfUnchanged over a held guard = %v, %v, want not applied", ok, err)
-	}
-	if string(mustGet(t, shared, "acme/roles/r1")) != "role" {
-		t.Error("a refused batch overwrote the record")
-	}
-}
-
-func TestIdentityRoutedStore_PutAllIfAllUnchanged(t *testing.T) {
-	ctx := context.Background()
-	shared := newGuardedMemKVStore()
-	s := newRoutedForTest(t, shared)
-	writes := []kvstore.KV{{Key: "roles/r1", Value: []byte("role")}, {Key: idKey, Value: []byte("claim")}}
-
-	_, err := s.PutAllIfAllUnchanged(ctx, []kvstore.Guard{{Key: idKey}, {Key: ""}}, writes)
-	assertEmptyKeyError(t, err, "guard", 1)
-	_, err = s.PutAllIfAllUnchanged(ctx, []kvstore.Guard{{Key: idKey}}, []kvstore.KV{{Key: ""}})
-	assertEmptyKeyError(t, err, "write", 0)
-	if keys, _ := shared.List(ctx, ""); len(keys) != 0 {
-		t.Fatalf("a refused batch wrote %v", keys)
-	}
-
-	guards := []kvstore.Guard{{Key: idKey}, {Key: "roles/r1"}}
-	ok, err := s.PutAllIfAllUnchanged(ctx, guards, writes)
-	if err != nil || !ok {
-		t.Fatalf("PutAllIfAllUnchanged = %v, %v, want applied", ok, err)
-	}
-	if string(mustGet(t, shared, "acme/roles/r1")) != "role" || string(mustGet(t, shared, "system/"+idKey)) != "claim" {
-		t.Error("the batch did not write each key to its own namespace")
-	}
-	ok, err = s.PutAllIfAllUnchanged(ctx, guards, []kvstore.KV{{Key: "roles/r2", Value: []byte("x")}})
-	if err != nil || ok {
-		t.Fatalf("PutAllIfAllUnchanged over held guards = %v, %v, want not applied", ok, err)
-	}
-	if ok, _ := shared.Exists(ctx, "acme/roles/r2"); ok {
-		t.Error("a refused batch wrote its record")
-	}
-}
-
-func TestIdentityRoutedStore_GuardedBatchFaultsPropagate(t *testing.T) {
-	ctx := context.Background()
-	shared := &faultyGuardedStore{guardedMemKVStore: newGuardedMemKVStore(), failBatch: true}
-	s := newRoutedForTest(t, shared)
-	writes := []kvstore.KV{{Key: "roles/r1", Value: []byte("role")}}
-	if _, err := s.PutAllIfUnchanged(ctx, idKey, nil, writes); !errors.Is(err, errInjected) {
-		t.Errorf("PutAllIfUnchanged err = %v, want the injected fault", err)
-	}
-	if _, err := s.PutAllIfAllUnchanged(ctx, []kvstore.Guard{{Key: idKey}}, writes); !errors.Is(err, errInjected) {
-		t.Errorf("PutAllIfAllUnchanged err = %v, want the injected fault", err)
-	}
-}
-
-// unreportedGuardedStore offers the guarded batch by type but has no
-// HasGuardedBatch: only the methods of the embedded interface are promoted.
-type unreportedGuardedStore struct {
-	guardedStoreMethods
-}
-
-type guardedStoreMethods interface {
-	kvstore.KVStore
-	kvstore.AtomicKVStore
-	kvstore.MultiGuardedBatchKVStore
-}
-
-func TestIdentityRoutedStore_HasGuardedBatchReportsSharedStore(t *testing.T) {
-	for _, report := range []bool{true, false} {
-		shared := &faultyGuardedStore{guardedMemKVStore: newGuardedMemKVStore(), reportGuarded: report}
-		if got := newRoutedForTest(t, shared).HasGuardedBatch(); got != report {
-			t.Errorf("HasGuardedBatch over a store reporting %v = %v", report, got)
-		}
-	}
-	if newRoutedForTest(t, unreportedGuardedStore{newGuardedMemKVStore()}).HasGuardedBatch() {
-		t.Error("HasGuardedBatch over a store with no reporter = true, want false")
-	}
 }
 
 // sealBackendOver lets a tenant service keep its records in the guarded
@@ -917,17 +496,17 @@ func (b sealBackendOver) PutIfAllAbsent(ctx context.Context, key string, data []
 	return b.PutAllIfAllUnchanged(ctx, guards, []kvstore.KV{{Key: key, Value: data}})
 }
 
-// assertSeededNothing checks a refused seed left no claim, no per-tenant
-// entry and no role record of tenantID.
+// assertSeededNothing checks shared holds no identity index key and no key in
+// tenantID's namespace.
 func assertSeededNothing(t *testing.T, shared kvstore.KVStore, tenantID string) {
 	t.Helper()
-	assertNoIdentityKeysFor(t, shared, tenantID)
+	assertNoIdentityIndexKeys(t, shared)
 	keys, err := shared.List(context.Background(), tenantID+"/")
 	if err != nil {
 		t.Fatalf("List: %v", err)
 	}
 	if len(keys) != 0 {
-		t.Errorf("a refused seed wrote under the tenant namespace: %v", keys)
+		t.Errorf("keys under the tenant namespace = %v, want none", keys)
 	}
 }
 

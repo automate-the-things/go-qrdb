@@ -98,9 +98,8 @@ type teardownSeams struct {
 	databases DatabaseLister
 	reclaimer KeyspaceReclaimer
 	homes     HomeRetirer
-	// identities releases the tenant's system-side identity-index claims
-	// and auditor records the completed delete; see teardown_identity.go.
-	identities    IdentityReleaser
+	// deleteAuditor records the completed delete, with the identities counter
+	// counted before it; see teardown_identity.go.
 	deleteAuditor TeardownAuditor
 	counter       IdentityCounter
 	// credentials revokes what the tenant issued; see

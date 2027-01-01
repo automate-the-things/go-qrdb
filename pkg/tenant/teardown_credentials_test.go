@@ -39,15 +39,15 @@ func (r *recordingRevoker) RevokeTenantCredentials(_ context.Context, tenantID s
 	return nil
 }
 
-// orderedReleaser records in log when the identities are released.
-type orderedReleaser struct {
-	inner IdentityReleaser
+// orderedAuditor records in log when the delete is audited.
+type orderedAuditor struct {
+	inner TeardownAuditor
 	log   *[]string
 }
 
-func (o orderedReleaser) RemoveTenantClaims(ctx context.Context, tenantID string) error {
-	*o.log = append(*o.log, "release")
-	return o.inner.RemoveTenantClaims(ctx, tenantID)
+func (o orderedAuditor) AuditTenantDeleted(ctx context.Context, d TenantDeletion, l TrailLedger) ([]string, error) {
+	*o.log = append(*o.log, "audit")
+	return o.inner.AuditTenantDeleted(ctx, d, l)
 }
 
 func wireRevoker(t *testing.T, f *teardownFixture, fails int) (*recordingRevoker, *[]string) {
@@ -59,16 +59,16 @@ func wireRevoker(t *testing.T, f *teardownFixture, fails int) (*recordingRevoker
 	log := &[]string{}
 	rev := &recordingRevoker{log: log, fails: fails}
 	wiring.SetCredentialRevoker(rev)
-	f.svc.SetIdentityReleaser(orderedReleaser{inner: f.index.(IdentityReleaser), log: log})
+	f.svc.SetTeardownAuditor(orderedAuditor{inner: f.auditor, log: log})
 	return rev, log
 }
 
-// The revoker runs on the delete, before the identities are released.
-func TestDeleteTenant_RevokesCredentialsBeforeReleasingIdentities(t *testing.T) {
+// The revoker runs on the delete, before the delete is audited.
+func TestDeleteTenant_RevokesCredentialsBeforeAuditing(t *testing.T) {
 	for mode, build := range identityTeardownModes(t) {
 		t.Run(mode, func(t *testing.T) {
 			ctx := adminCtx()
-			f := newTeardownFixture(t, ctx, build(t), false, true)
+			f := newTeardownFixture(t, ctx, build(t), false)
 			rev, log := wireRevoker(t, f, 0)
 			if err := f.svc.DeleteTenant(ctx, "acme"); err != nil {
 				t.Fatalf("DeleteTenant: %v", err)
@@ -76,23 +76,21 @@ func TestDeleteTenant_RevokesCredentialsBeforeReleasingIdentities(t *testing.T) 
 			if !slices.Equal(rev.calls, []string{"acme"}) {
 				t.Fatalf("revoker calls = %v, want [acme]", rev.calls)
 			}
-			if !slices.Equal(*log, []string{"revoke", "release"}) {
-				t.Fatalf("teardown order = %v, want [revoke release]", *log)
+			if !slices.Equal(*log, []string{"revoke", "audit"}) {
+				t.Fatalf("teardown order = %v, want [revoke audit]", *log)
 			}
-			f.assertNoIdentityOfAcme(t, ctx)
 			f.assertKept(t, ctx)
 		})
 	}
 }
 
-// A failing revoker fails the delete closed: nothing is released, nothing
-// audited, the tenant is not live; the re-issued delete runs the revoker
+// A failing revoker fails the delete closed: nothing is audited, the tenant is not live; the re-issued delete runs the revoker
 // again and completes.
 func TestDeleteTenant_CredentialRevocationFailsClosedAndReissueCompletes(t *testing.T) {
 	for mode, build := range identityTeardownModes(t) {
 		t.Run(mode, func(t *testing.T) {
 			ctx := adminCtx()
-			f := newTeardownFixture(t, ctx, build(t), false, true)
+			f := newTeardownFixture(t, ctx, build(t), false)
 			rev, log := wireRevoker(t, f, 1)
 
 			err := f.svc.DeleteTenant(ctx, "acme")
@@ -104,8 +102,8 @@ func TestDeleteTenant_CredentialRevocationFailsClosedAndReissueCompletes(t *test
 			if !errors.As(err, &ce) || !errors.Is(err, errRevokeFault) {
 				t.Fatalf("DeleteTenant error %v does not carry the revocation failure", err)
 			}
-			if slices.Contains(*log, "release") {
-				t.Fatalf("identities released after a failed revocation: %v", *log)
+			if slices.Contains(*log, "audit") {
+				t.Fatalf("delete audited after a failed revocation: %v", *log)
 			}
 			if len(f.auditor.calls) != 0 {
 				t.Fatalf("an incomplete delete was audited: %+v", f.auditor.calls)
@@ -124,7 +122,6 @@ func TestDeleteTenant_CredentialRevocationFailsClosedAndReissueCompletes(t *test
 			if !slices.Equal(rev.calls, []string{"acme", "acme"}) {
 				t.Fatalf("revoker calls = %v, want it run again on the re-issue", rev.calls)
 			}
-			f.assertNoIdentityOfAcme(t, ctx)
 			f.assertKept(t, ctx)
 		})
 	}
@@ -135,7 +132,7 @@ func TestDeleteTenant_NilCredentialRevokerIsNoop(t *testing.T) {
 	for mode, build := range identityTeardownModes(t) {
 		t.Run(mode, func(t *testing.T) {
 			ctx := adminCtx()
-			f := newTeardownFixture(t, ctx, build(t), false, true)
+			f := newTeardownFixture(t, ctx, build(t), false)
 			f.svc.(CredentialTeardownWiring).SetCredentialRevoker(nil)
 			if err := f.svc.DeleteTenant(ctx, "acme"); err != nil {
 				t.Fatalf("DeleteTenant: %v", err)

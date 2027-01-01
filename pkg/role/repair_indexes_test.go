@@ -259,7 +259,7 @@ func TestRepairIndexes_Atomic(t *testing.T) {
 	t.Run("restores both indexes in one batch", func(t *testing.T) {
 		mem := newMemKVStore()
 		svc := newAtomicTestStore(t, mem)
-		r := strandRole(t, ctx, svc, mem, "acme", "reader")
+		r := strandRole(t, ctx, svc, mem, tenantid.System, "reader")
 		if err := asKV(t, svc).RepairIndexes(ctx, r); err != nil {
 			t.Fatalf("RepairIndexes: %v", err)
 		}
@@ -273,15 +273,15 @@ func TestRepairIndexes_Atomic(t *testing.T) {
 	t.Run("a name held by another role is refused", func(t *testing.T) {
 		mem := newMemKVStore()
 		svc := newAtomicTestStore(t, mem)
-		r := strandRole(t, ctx, svc, mem, "acme", "reader")
-		if err := mem.Put(ctx, nameIndexKey("acme", "reader"), []byte("someone-else")); err != nil {
+		r := strandRole(t, ctx, svc, mem, tenantid.System, "reader")
+		if err := mem.Put(ctx, nameIndexKey(tenantid.System, "reader"), []byte("someone-else")); err != nil {
 			t.Fatal(err)
 		}
 		var ne *RoleNameExistsError
 		if err := asKV(t, svc).RepairIndexes(ctx, r); !errors.As(err, &ne) {
 			t.Fatalf("RepairIndexes = %v, want *RoleNameExistsError", err)
 		}
-		if raw, _ := mem.Get(ctx, tenantIndexKey("acme", r.ID)); raw != nil {
+		if raw, _ := mem.Get(ctx, tenantIndexKey(tenantid.System, r.ID)); raw != nil {
 			t.Fatal("a refused batch wrote the tenant index")
 		}
 	})
@@ -290,11 +290,7 @@ func TestRepairIndexes_Atomic(t *testing.T) {
 		t.Helper()
 		mem := newMemKVStore()
 		fkv := &repairFaultKV{memKVStore: mem, failGet: map[string]bool{}}
-		idx, err := newLiveIdentityIndex(fkv)
-		if err != nil {
-			t.Fatalf("tenant.NewIdentityIndex: %v", err)
-		}
-		svc, err := NewStore(fkv, WithIdentityIndex(idx), WithAtomicIdentity())
+		svc, err := NewStore(fkv, WithAtomicIdentity())
 		if err != nil {
 			t.Fatalf("NewStore: %v", err)
 		}
@@ -303,7 +299,7 @@ func TestRepairIndexes_Atomic(t *testing.T) {
 
 	t.Run("a primary changed under the repair is reported", func(t *testing.T) {
 		fkv, svc := newFaulty(t)
-		r := strandRole(t, ctx, svc, fkv, "acme", "reader")
+		r := strandRole(t, ctx, svc, fkv, tenantid.System, "reader")
 		fkv.beforeBatch = func() {
 			_ = fkv.memKVStore.Put(ctx, primaryKey(r.ID), []byte(`{"changed":true}`))
 		}
@@ -311,14 +307,14 @@ func TestRepairIndexes_Atomic(t *testing.T) {
 		if err := asKV(t, svc).RepairIndexes(ctx, r); !errors.As(err, &se) {
 			t.Fatalf("RepairIndexes = %v, want *StoreError", err)
 		}
-		if raw, _ := fkv.Get(ctx, nameIndexKey("acme", "reader")); raw != nil {
+		if raw, _ := fkv.Get(ctx, nameIndexKey(tenantid.System, "reader")); raw != nil {
 			t.Fatal("the guarded batch wrote over a changed primary")
 		}
 	})
 
 	t.Run("a batch fault is returned", func(t *testing.T) {
 		fkv, svc := newFaulty(t)
-		r := strandRole(t, ctx, svc, fkv, "acme", "reader")
+		r := strandRole(t, ctx, svc, fkv, tenantid.System, "reader")
 		fkv.batchErr = errInjected
 		var se *StoreError
 		if err := asKV(t, svc).RepairIndexes(ctx, r); !errors.As(err, &se) || !errors.Is(err, errInjected) {
@@ -328,8 +324,8 @@ func TestRepairIndexes_Atomic(t *testing.T) {
 
 	t.Run("a name index read fault after a refused batch is returned", func(t *testing.T) {
 		fkv, svc := newFaulty(t)
-		r := strandRole(t, ctx, svc, fkv, "acme", "reader")
-		key := nameIndexKey("acme", "reader")
+		r := strandRole(t, ctx, svc, fkv, tenantid.System, "reader")
+		key := nameIndexKey(tenantid.System, "reader")
 		if err := fkv.memKVStore.Put(ctx, key, []byte(r.ID)); err != nil {
 			t.Fatal(err)
 		}
@@ -342,7 +338,7 @@ func TestRepairIndexes_Atomic(t *testing.T) {
 	t.Run("a store without guarded batches is refused", func(t *testing.T) {
 		mem := newMemKVStore()
 		svc := newAtomicTestStore(t, mem)
-		r := strandRole(t, ctx, svc, mem, "acme", "reader")
+		r := strandRole(t, ctx, svc, mem, tenantid.System, "reader")
 		s := &kvRoleStore{store: guardlessKVStore{KVStore: mem}, atomicIdentity: true}
 		var se *StoreError
 		if err := s.RepairIndexes(ctx, r); !errors.As(err, &se) {

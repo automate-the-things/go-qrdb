@@ -301,7 +301,7 @@ type Guard struct {
 // once: go-qrdb#555's review found that a boot-time user create guarded only
 // on the username key, so a Snowflake id repeated by an independently seeded
 // node (the exact failure #555 evidenced for role ids) could overwrite an
-// existing primary record and identity claim, since nothing guarded the id
+// existing primary record, since nothing guarded the id
 // itself. Sequencing two single-key guarded batches would reopen the same
 // window this whole design exists to close (the leadership-change race
 // between two separate proposals), so the primitive is extended instead of

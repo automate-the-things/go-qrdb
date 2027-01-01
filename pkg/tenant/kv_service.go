@@ -390,10 +390,6 @@ func (s *kvTenantService) finishTeardown(ctx context.Context, tenantID string) e
 	if err := s.reclaim(ctx, tenantID); err != nil {
 		return &TeardownError{TenantID: tenantID, Err: err}
 	}
-	// See TenantService.finishTeardown step 5a.
-	if err := s.releaseIdentities(ctx, tenantID); err != nil {
-		return &TeardownError{TenantID: tenantID, Err: err}
-	}
 	// See TenantService.finishTeardown steps 6 and 7.
 	if err := markTornDown(ctx, s.store, tenantID); err != nil {
 		return &TeardownError{TenantID: tenantID, Err: err}

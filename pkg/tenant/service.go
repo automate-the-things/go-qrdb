@@ -1409,11 +1409,10 @@ func (s *TenantService) rollbackHeld(ctx context.Context, id string, isolationTy
 // platform init statement could not be claimed, rather than leave a tenant no
 // other node can serve. The record was visible from its commit, so a host
 // reconcile (the in-process built-in role seeder) may already have committed
-// roles and identity-index claims under the id. The undo is therefore
+// roles under the id. The undo is therefore
 // UndoCreateTenant's fenced teardown, as for a first admin that could not be
 // bound: the undone tombstone commits first, refusing every tombstone-guarded
-// write after it, then the barrier, the keyspace and the identity claims are
-// reclaimed, and the id is released for the create to be retried only once
+// write after it, then the barrier and the keyspace are reclaimed, and the id is released for the create to be retried only once
 // every node has acknowledged that cleanup (while the tenant-undo feature is
 // not active, the id is retired as DeleteTenant retires it). It runs on a
 // context detached from the caller's deadline, as bindFirstAdmin's undo does.
@@ -1964,7 +1963,7 @@ func (s *TenantService) finishTeardown(ctx context.Context, tenantID string) err
 	}
 
 	// 3a. Revoke the tenant's credentials (go-qrdb#1788) before anything is
-	//     destroyed or released: drop what the auth chain caches about the
+	//     destroyed: drop what the auth chain caches about the
 	//     tenant so its sessions and bearers are refused at once, not after
 	//     a cache TTL. Fail closed; a re-issued delete runs it again.
 	if err := s.revokeCredentials(ctx, tenantID); err != nil {
@@ -2013,14 +2012,6 @@ func (s *TenantService) finishTeardown(ctx context.Context, tenantID string) err
 
 	// 5. Reclaim the keyspace.
 	if err := s.reclaim(ctx, tenantID); err != nil {
-		return &TeardownError{TenantID: tenantID, Err: err}
-	}
-
-	// 5a. Release the tenant's identity-index claims. The index lives in
-	//     the system namespace, outside the prefix step 5 reclaims, and a
-	//     claim left behind keeps routing a by-id read of the deleted
-	//     tenant's users and roles (go-qrdb#1783).
-	if err := s.releaseIdentities(ctx, tenantID); err != nil {
 		return &TeardownError{TenantID: tenantID, Err: err}
 	}
 

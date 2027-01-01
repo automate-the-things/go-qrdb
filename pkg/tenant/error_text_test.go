@@ -17,7 +17,43 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 )
+
+// Each typed error's whole text, and the cause those that wrap expose.
+func TestTenantErrors_Messages(t *testing.T) {
+	cause := errors.New("underlying")
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{&PlatformOperatorRequiredError{IdentityTenantID: "acme", Op: "create a tenant"}, "tenant: caller in tenant acme is not the platform operator and cannot create a tenant"},
+		{&VolumePoolReserveError{TenantID: "acme", Pool: "fast", Err: cause}, "tenant: could not reserve volume pool fast for tenant acme: underlying"},
+		{&RosterRequiresShamirError{Strategy: "passphrase"}, "tenant: an inline officer roster requires --strategy shamir, got passphrase"},
+		{&InvalidFactorPolicyError{Policy: "bogus"}, "tenant: invalid factor policy: bogus"},
+		{&TenantDeletedError{TenantID: "acme"}, "tenant: id acme was deleted and cannot be reused"},
+		{&TenantDeletedError{TenantID: "acme", DeletedAt: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)}, "tenant: id acme was deleted at 2026-01-02T03:04:05Z and cannot be reused"},
+		{&TenantUndoPendingError{TenantID: "acme"}, "tenant: id acme was undone and is not yet released; retry"},
+		{&TenantUndoPendingError{TenantID: "acme", Pending: []string{"n1", "n2"}}, "tenant: id acme was undone and awaits cleanup by n1, n2; retry"},
+		{&KeyspaceReclaimError{TenantID: "acme", Err: cause}, "tenant: keyspace reclaim for acme: underlying"},
+		{&DatabaseListError{TenantID: "acme", Err: cause}, "tenant: list databases for acme: underlying"},
+		{&IsolationPolicyChangeError{From: "strict", To: "standard"}, "tenant: isolation policy cannot move from strict to standard (tighten only)"},
+		{&InvalidIsolationPolicyError{Value: "loose"}, `tenant: invalid isolation policy "loose"`},
+	} {
+		if got := tc.err.Error(); got != tc.want {
+			t.Errorf("%T.Error() = %q, want %q", tc.err, got, tc.want)
+		}
+	}
+	for _, err := range []error{
+		&VolumePoolReserveError{Err: cause},
+		&KeyspaceReclaimError{Err: cause},
+		&DatabaseListError{Err: cause},
+	} {
+		if !errors.Is(err, cause) {
+			t.Errorf("errors.Is(%T, cause) = false; the cause is not unwrapped", err)
+		}
+	}
+}
 
 // TestErrorText pins that each refusal names what an operator needs to act
 // on: the tenant, the value refused and, where one exists, the cause.
@@ -36,9 +72,6 @@ func TestErrorText(t *testing.T) {
 		"database list":     {&DatabaseListError{TenantID: "acme", Err: cause}, []string{"acme", "store offline"}},
 		"isolation change":  {&IsolationPolicyChangeError{From: "strict", To: "operator-access"}, []string{"strict", "operator-access", "tighten only"}},
 		"isolation invalid": {&InvalidIsolationPolicyError{Value: "loose"}, []string{`"loose"`}},
-		"claim conflict":    {&IdentityClaimConflictError{Kind: IdentityUser, ID: "7"}, []string{"user", "7", "already claimed"}},
-		"claim stale":       {&IdentityClaimStaleError{Kind: IdentityRole, ID: "9"}, []string{"role", "9"}},
-		"identity index":    {&IdentityIndexError{Op: "lookup", Kind: IdentityUser, ID: "7", Err: cause}, []string{"lookup", "user", "7", "store offline"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			msg := tc.err.Error()
@@ -51,14 +84,5 @@ func TestErrorText(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// TestIdentityID pins the decimal form identity ids are indexed under.
-func TestIdentityID(t *testing.T) {
-	for id, want := range map[uint64]string{0: "0", 42: "42", 18446744073709551615: "18446744073709551615"} {
-		if got := IdentityID(id); got != want {
-			t.Errorf("IdentityID(%d) = %q, want %q", id, got, want)
-		}
 	}
 }

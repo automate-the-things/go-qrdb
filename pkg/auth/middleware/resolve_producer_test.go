@@ -192,10 +192,10 @@ func TestResolveErrorIsTransient_ProducerDeclaresTransience(t *testing.T) {
 				continue
 			}
 			// The primary record is the largest value (it carries the role's
-			// permissions and metadata); the identity-index/name-index entries
-			// are short fixed-width ids. Garbling only the longer one keeps
-			// this test from also tripping the index lookup's own, unrelated
-			// decrypt path.
+			// permissions and metadata); the name-index entries are short
+			// fixed-width ids. Garbling only the longer one keeps this test
+			// from also tripping the index lookup's own, unrelated decrypt
+			// path.
 			if len(raw) < 64 {
 				continue
 			}
