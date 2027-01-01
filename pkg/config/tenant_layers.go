@@ -21,8 +21,8 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 )
 
-// layerDefaultsFile holds the defaults of the layers above go-qrdb as the YAML
-// file has them.
+// layerDefaultsFile holds the defaults of the layers above go-qrdb and the
+// plans as the YAML file has them.
 type layerDefaultsFile struct {
 	Tenant struct {
 		DefaultQuotas struct {
@@ -31,12 +31,14 @@ type layerDefaultsFile struct {
 		DefaultEntitlements struct {
 			Layers map[string]quota.EntitlementValue `yaml:"layers"`
 		} `yaml:"default_entitlements"`
+		Plans quota.Catalogue `yaml:"plans"`
 	} `yaml:"tenant"`
 }
 
-// readLayerDefaults sets the two layers maps of cfg's tenant defaults from the
-// YAML file. Viper reads a dot in a key as a path and lowercases the key, and
-// the name of a layer's dimension holds a dot: "quicbaas.units" is one key.
+// readLayerDefaults sets the two layers maps of cfg's tenant defaults and its
+// plans, which hold such maps, from the YAML file. Viper reads a dot in a key
+// as a path and lowercases the key, and the name of a layer's dimension holds a
+// dot: "quicbaas.units" is one key.
 func readLayerDefaults(cfg *Config, data []byte) error {
 	var file layerDefaultsFile
 	if err := gocodecyaml.New[layerDefaultsFile]().Unmarshal(data, &file); err != nil {
@@ -44,15 +46,18 @@ func readLayerDefaults(cfg *Config, data []byte) error {
 	}
 	cfg.Tenant.DefaultQuotas.Layers = file.Tenant.DefaultQuotas.Layers
 	cfg.Tenant.DefaultEntitlements.Layers = file.Tenant.DefaultEntitlements.Layers
+	cfg.Tenant.Plans = file.Tenant.Plans
 	return nil
 }
 
-// skipLayerDefaults is the decode hook that leaves the two layers maps to
-// readLayerDefaults. They are the only keys of their types.
+// skipLayerDefaults is the decode hook that leaves the two layers maps and the
+// plans to readLayerDefaults. They are the only keys of their types.
 func skipLayerDefaults(_, to reflect.Type, data any) (any, error) {
 	switch to {
 	case reflect.TypeFor[map[string]int64](), reflect.TypeFor[map[string]quota.EntitlementValue]():
 		return map[string]any{}, nil
+	case reflect.TypeFor[quota.Catalogue]():
+		return []any{}, nil
 	}
 	return data, nil
 }
