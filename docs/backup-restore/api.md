@@ -173,7 +173,7 @@ The checksum provides **integrity**; authenticated encryption provides
 | Checksum mismatch under `validate_first` | 409 | `FAILED_PRECONDITION` — restore aborts before touching shards |
 | Snapshot capture failed | 500 | `INTERNAL` — recorded as `status: failed` |
 | Missing permission | 403 | `PERMISSION_DENIED` |
-| Standalone mode | 501 on the routes it registers (see above) | `UNIMPLEMENTED` — `backup service is not configured` |
+| Restore of a standalone node while it serves | 409 | `FAILED_PRECONDITION` — `BackupFullRestoreOnlineError`, before the backup is looked up |
 
 ## Pagination
 
