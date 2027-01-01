@@ -218,10 +218,11 @@ func (b *StorageBarrier) unsealFromRootKey(ctx context.Context, rootKey *secure.
 	if err := b.unsealEpochBarrier(ctx, recStrat, Credentials{}); err != nil {
 		return err
 	}
-	release()
-
+	// The state changes before the next unseal reads the record, so that one
+	// answers ErrAlreadyUnsealed.
 	b.activeStrategy.Store(active)
 	b.markUnsealed()
+	release()
 	// The other rounds this unseal ends (a recovery round racing an unseal
 	// quorum, or the reverse) can never complete: their shares go now.
 	b.destroyUnrunnableRounds()
