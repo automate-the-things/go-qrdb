@@ -105,6 +105,8 @@ func dataFeatureRequired(host any, shardID uint64, f feature.Feature) error {
 // sqlDataSupported reports whether this build has SQL (qrdb_sql). A build
 // without it has no SQL writer and no SQLData feature to record or wait for,
 // so a write of a key that only looks like SQL data is an ordinary one there.
+// featuregate.Supported is fixed when the program is built, so one read of it
+// at start holds for the life of the process.
 var sqlDataSupported = slices.Contains(featuregate.Supported(), featuregate.SQLData)
 
 // collectionSequencePrefix starts the name of every collection-owned sequence.
@@ -136,11 +138,21 @@ func isUnscopedSQLDataKey(key string) bool {
 		return false
 	}
 	if seq, ok := strings.CutPrefix(key, tableSequencePrefix); ok {
-		return !strings.Contains(seq, ":"+collectionSequencePrefix)
+		return !isCollectionSequence(seq)
 	}
 	return key == databaseCollationKey || slices.ContainsFunc(sqlDataPrefixes, func(p string) bool {
 		return strings.HasPrefix(key, p)
 	})
+}
+
+// isCollectionSequence reports whether seq, a sequence key without
+// tableSequencePrefix, is a collection's: "<database>:__collection:<name>".
+// Collection and SQL sequence names all start with "__", and no part escapes
+// a ':', so a sequence name can start at any ":__". A key with a second one
+// can be a SQL sequence's too, and counts as that.
+func isCollectionSequence(seq string) bool {
+	_, name, ok := strings.Cut(seq, ":__")
+	return ok && strings.HasPrefix("__"+name, collectionSequencePrefix) && !strings.Contains(name, ":__")
 }
 
 // sqlKeyWriteAllowed is dataFeatureRequired for a write of key: it asks for
@@ -158,6 +170,45 @@ func sqlKeyWriteAllowed(host any, shardID uint64, key string) error {
 	return markNotStored(dataFeatureRequired(host, shardID, featuregate.SQLData))
 }
 
+// sqlMoveWriteAllowed is sqlKeyWriteAllowed for the keys a prefix move stores.
+// Which keys those are is known only when the move applies, so it asks
+// whenever one of them can hold SQL data.
+func sqlMoveWriteAllowed(host any, shardID uint64, dst string) error {
+	if !sqlDataSupported || !canHoldSQLData(dst) {
+		return nil
+	}
+	return markNotStored(dataFeatureRequired(host, shardID, featuregate.SQLData))
+}
+
+// canHoldSQLData reports whether some key that starts with prefix holds SQL
+// data. A moved key is the destination prefix and the rest of its source key,
+// and that rest is any bytes, so it can complete a "<tenant>/<database>/"
+// namespace, the start of a SQL key, or both. A source prefix narrows nothing:
+// it is the part a move takes off.
+func canHoldSQLData(prefix string) bool {
+	if canHoldUnscopedSQLData(prefix) {
+		return true
+	}
+	if ns, ok := tenantid.NamespaceOf([]byte(prefix)); ok {
+		return canHoldUnscopedSQLData(prefix[len(ns):])
+	}
+	// The rest can complete a namespace unless a segment is already empty.
+	tenant, database, split := strings.Cut(prefix, "/")
+	return !split || (tenant != "" && !strings.HasPrefix(database, "/"))
+}
+
+func canHoldUnscopedSQLData(prefix string) bool {
+	if strings.HasPrefix(databaseCollationKey, prefix) || overlaps(tableSequencePrefix, prefix) {
+		return true
+	}
+	return slices.ContainsFunc(sqlDataPrefixes, func(p string) bool { return overlaps(p, prefix) })
+}
+
+// overlaps reports whether some key starts with both a and b.
+func overlaps(a, b string) bool {
+	return strings.HasPrefix(a, b) || strings.HasPrefix(b, a)
+}
+
 // sqlOpsWriteAllowed is sqlKeyWriteAllowed for the puts of a batch or of a
 // transaction's branches, nested transactions included. Compares, reads and
 // deletes ask nothing.
@@ -169,7 +220,8 @@ func sqlOpsWriteAllowed(host any, shardID uint64, branches ...[]Op) error {
 }
 
 // sqlEntityOpsWriteAllowed is sqlOpsWriteAllowed for entity operations, which
-// store a value under EntityKey of their type and ID.
+// store a value under EntityKey of their type and ID. Every type but a read
+// and a delete counts as one that stores a value.
 func sqlEntityOpsWriteAllowed[O BatchEntityOp | TransactionEntityOp](host any, shardID uint64, branches ...[]O) error {
 	if !sqlDataSupported {
 		return nil
@@ -177,7 +229,8 @@ func sqlEntityOpsWriteAllowed[O BatchEntityOp | TransactionEntityOp](host any, s
 	for _, ops := range branches {
 		for i := range ops {
 			op := TransactionEntityOp(ops[i])
-			if entityOpTypeHandlers[op.Type] != protocol.OpMVCCPut {
+			switch entityOpTypeHandlers[op.Type] {
+			case protocol.OpMVCCRange, protocol.OpMVCCDelete:
 				continue
 			}
 			if isSQLDataKey(EntityKey(op.EntityType, op.ID)) {
