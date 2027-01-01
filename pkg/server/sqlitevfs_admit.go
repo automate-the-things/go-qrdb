@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/jeremyhahn/go-qrdb/internal/tenantquota"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/sqlitevfs"
@@ -52,7 +53,7 @@ func newSQLiteAdmission(tenantSvc tenant.TenantServicer) *sqliteAdmission {
 	// The seal-disabled tenant service keeps limits only on the tenant
 	// record; without them the gate was never built and creation, the
 	// entitlement and the key guard all went unchecked.
-	provider := tenant.QuotasOf(tenantSvc)
+	provider := tenantquota.Of(tenantSvc)
 	usage, ok := tenantSvc.(service.QuotaUsageRecorder)
 	if !ok {
 		return nil

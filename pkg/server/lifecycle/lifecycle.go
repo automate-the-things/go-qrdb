@@ -39,6 +39,7 @@ import (
 	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
+	"github.com/jeremyhahn/go-qrdb/internal/tenantquota"
 	"github.com/jeremyhahn/go-qrdb/internal/useridgen"
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
@@ -2029,7 +2030,7 @@ func buildDEKService(resolver tenant.StoreResolver, infra Infra) (service.DEKSer
 func buildPolicyService(resolver tenant.StoreResolver, tenantSvc tenant.TenantServicer) (service.PolicyServicer, error) {
 	var opts []service.PolicyServiceOption
 	if tenantSvc != nil {
-		opts = append(opts, service.WithPolicyQuotas(tenant.QuotasOf(tenantSvc)))
+		opts = append(opts, service.WithPolicyQuotas(tenantquota.Of(tenantSvc)))
 	}
 	svc, err := service.NewPolicyService(resolver, opts...)
 	if err != nil {

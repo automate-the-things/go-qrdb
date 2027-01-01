@@ -11,18 +11,21 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package tenant
+// Package tenantquota reads a tenant's quota limits through whichever tenant
+// service the node runs.
+package tenantquota
 
 import (
 	"context"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
-// QuotasOf returns the quota.QuotaProvider of svc: svc itself when it is
+// Of returns the quota.QuotaProvider of svc: svc itself when it is
 // one, and otherwise (the seal-disabled tenant service) a provider of the
 // limits on the tenant's record, or none.
-func QuotasOf(svc TenantServicer) quota.QuotaProvider {
+func Of(svc tenant.TenantServicer) quota.QuotaProvider {
 	if provider, ok := svc.(quota.QuotaProvider); ok {
 		return provider
 	}
@@ -30,7 +33,7 @@ func QuotasOf(svc TenantServicer) quota.QuotaProvider {
 }
 
 type recordQuotas struct {
-	svc TenantServicer
+	svc tenant.TenantServicer
 }
 
 // Quotas implements quota.QuotaProvider.

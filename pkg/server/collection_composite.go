@@ -20,6 +20,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/jeremyhahn/go-qrdb/internal/tenantquota"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/rest"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
@@ -200,7 +201,7 @@ func newCollectionMeter(tenantSvc tenant.TenantServicer, held func(ctx context.C
 	if !ok {
 		return nil
 	}
-	provider := tenant.QuotasOf(tenantSvc)
+	provider := tenantquota.Of(tenantSvc)
 	checker, err := quota.NewService(provider, nil)
 	if err != nil {
 		return nil

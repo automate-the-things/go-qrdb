@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/internal/tenantquota"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/rest"
 	"github.com/jeremyhahn/go-qrdb/pkg/compaction"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
@@ -1198,7 +1199,7 @@ func TestTenantRecordQuotas(t *testing.T) {
 	store.add(&tenant.TenantInfo{ID: "bare"})
 	// Only the TenantServicer methods stay visible, as on the seal-disabled
 	// tenant service, so the limits come from the tenant's record.
-	quotas := tenant.QuotasOf(struct{ tenant.TenantServicer }{store})
+	quotas := tenantquota.Of(struct{ tenant.TenantServicer }{store})
 	if got, err := quotas.Quotas(t.Context(), "acme"); err != nil || got.MaxCollections != 4 {
 		t.Fatalf("Quotas(acme) = %+v, %v; want the record's limits", got, err)
 	}
