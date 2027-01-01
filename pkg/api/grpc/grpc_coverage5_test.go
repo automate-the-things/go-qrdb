@@ -985,12 +985,6 @@ func TestTenantToProto_MiniNil(t *testing.T) {
 	}
 }
 
-func TestQuotaToProto_MiniNil(t *testing.T) {
-	if got := quotaToProto(nil); got != nil {
-		t.Fatalf("expected nil for nil input, got %v", got)
-	}
-}
-
 func TestMapTenantError_MiniUnknown(t *testing.T) {
 	got := mapServiceError(errors.New("unknown tenant error"))
 	st, _ := status.FromError(got)

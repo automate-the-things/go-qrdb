@@ -870,7 +870,7 @@ func TestMapTenantError_SentinelErrors(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// tenantToProto / quotaToProto helpers
+// tenantToProto
 // ---------------------------------------------------------------------------
 
 func TestTenantToProto_NilInfo(t *testing.T) {
@@ -923,13 +923,7 @@ func TestTenantToProto_DefaultIsolationType(t *testing.T) {
 	}
 }
 
-func TestQuotaToProto_Nil(t *testing.T) {
-	if got := quotaToProto(nil); got != nil {
-		t.Errorf("expected nil for nil input, got %v", got)
-	}
-}
-
-func TestQuotaToProto_AllFields(t *testing.T) {
+func TestTenantToProto_QuotaFields(t *testing.T) {
 	q := &quota.Quotas{
 		MaxDatabases:    new(int64(1)),
 		MaxRaftGroups:   new(int64(2)),
@@ -945,11 +939,12 @@ func TestQuotaToProto_AllFields(t *testing.T) {
 
 		MaxSQLiteDatabases: new(int64(12)),
 	}
-	got := quotaToProto(q)
+	resp := tenantToProto(&tenant.TenantInfo{Quotas: q, Entitlements: &quota.Entitlements{AllowSQLiteVFS: true}})
+	got := resp.GetQuotas()
 	if got.GetMaxSqliteDatabases() != 12 {
 		t.Errorf("MaxSqliteDatabases: expected 12, got %d", got.GetMaxSqliteDatabases())
 	}
-	if e := entitlementsToProto(&quota.Entitlements{AllowSQLiteVFS: true}); !e.GetAllowSqliteVfs() {
+	if e := resp.GetEntitlements(); !e.GetAllowSqliteVfs() {
 		t.Errorf("AllowSqliteVfs: expected true, got %+v", e)
 	}
 	if got == nil {

@@ -22,6 +22,7 @@ import (
 	"google.golang.org/protobuf/types/known/emptypb"
 
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
+	"github.com/jeremyhahn/go-qrdb/pkg/api/internal/tenantpb"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/enrollpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
@@ -293,6 +294,7 @@ func (s *qrdbServiceServer) TenantUpdateQuotas(ctx context.Context, req *pb.Tena
 		SystemBarrierQuota:    pbQ.SystemBarrierQuota,
 		MaxDedicatedWALGroups: pbQ.MaxDedicatedWalGroups,
 		MaxSQLiteDatabases:    pbQ.MaxSqliteDatabases,
+		Layers:                pbQ.GetLayers(),
 	}
 
 	if err := s.authorizeTenantTarget(ctx, req.GetId(), permission.TenantsSetQuotas); err != nil {
@@ -327,6 +329,7 @@ func (s *qrdbServiceServer) TenantUpdateEntitlements(ctx context.Context, req *p
 		AllowDedicatedWAL:         pbE.GetAllowDedicatedWal(),
 		AllowSQLiteVFS:            pbE.GetAllowSqliteVfs(),
 		AllowedVolumePools:        pbE.GetAllowedVolumePools(),
+		Layers:                    tenantpb.EntitlementLayers(pbE.GetLayers()),
 	}
 
 	if err := s.authorizeTenantTarget(ctx, req.GetId(), permission.TenantsSetEntitlements); err != nil {
@@ -451,60 +454,16 @@ func tenantToProto(info *tenant.TenantInfo) *pb.TenantResponse {
 		Description:   info.Description,
 		Metadata:      info.Metadata,
 		Status:        string(info.Status),
-	}
-	if info.Quotas != nil {
-		resp.Quotas = quotaToProto(info.Quotas)
-	}
-	if info.Entitlements != nil {
-		resp.Entitlements = entitlementsToProto(info.Entitlements)
+		Quotas:        tenantpb.Quotas(info.Quotas),
+		Entitlements:  tenantpb.Entitlements(info.Entitlements),
+		Plan:          info.Plan,
+		PlanRequest:   tenantpb.PlanRequest(info.PlanRequest),
+		NotEnforced:   info.NotEnforced,
 	}
 	if refusal := tenant.RefusalOf(info.Refusal); refusal != nil {
 		resp.Refusal = &pb.TenantRefusal{Code: refusal.Code, Message: refusal.Message}
 	}
 	return resp
-}
-
-// entitlementsToProto converts a quota.Entitlements to its protobuf form.
-func entitlementsToProto(e *quota.Entitlements) *pb.TenantEntitlements {
-	if e == nil {
-		return nil
-	}
-	return &pb.TenantEntitlements{
-		AllowedIsolationModes:     e.AllowedIsolationModes,
-		AllowDedicatedRaft:        e.AllowDedicatedRaft,
-		AllowVolumeStorage:        e.AllowVolumeStorage,
-		AllowSystemManagedBarrier: e.AllowSystemManagedBarrier,
-		AllowedBarrierModes:       e.AllowedBarrierModes,
-		AllowDedicatedWal:         e.AllowDedicatedWAL,
-		AllowSqliteVfs:            e.AllowSQLiteVFS,
-		AllowedVolumePools:        e.AllowedVolumePools,
-	}
-}
-
-// quotaToProto converts a quota.Quotas to its protobuf representation.
-func quotaToProto(q *quota.Quotas) *pb.TenantQuotas {
-	if q == nil {
-		return nil
-	}
-	return &pb.TenantQuotas{
-		MaxDatabases:          q.MaxDatabases,
-		MaxRaftGroups:         q.MaxRaftGroups,
-		MaxReplicasPerGroup:   q.MaxReplicasPerGroup,
-		MaxTotalReplicas:      q.MaxTotalReplicas,
-		MaxCollections:        q.MaxCollections,
-		MaxKeys:               q.MaxKeys,
-		MaxStorageBytes:       q.MaxStorageBytes,
-		MaxDatabaseSizeBytes:  q.MaxDatabaseSizeBytes,
-		MaxUsers:              q.MaxUsers,
-		MaxRoles:              q.MaxRoles,
-		MaxCertificates:       q.MaxCertificates,
-		MaxBackups:            q.MaxBackups,
-		MaxVectorDims:         q.MaxVectorDims,
-		MaxTsMetrics:          q.MaxTSMetrics,
-		SystemBarrierQuota:    q.SystemBarrierQuota,
-		MaxDedicatedWalGroups: q.MaxDedicatedWALGroups,
-		MaxSqliteDatabases:    q.MaxSQLiteDatabases,
-	}
 }
 
 // ---------------------------------------------------------------------------
