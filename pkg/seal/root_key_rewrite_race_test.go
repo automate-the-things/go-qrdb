@@ -67,7 +67,7 @@ func TestRecordShamirParams_LaterRotateKeepsTheParameters(t *testing.T) {
 	ctx := t.Context()
 	b := newUnsealedShamirBarrier(t)
 
-	require.NoError(t, b.recordShamirParams(ctx, 3, 5))
+	require.NoError(t, b.recordShamirParams(ctx, openedRootKey(t, b), 3, 5))
 	_, err := b.barrier.Rotate(ctx)
 	require.NoError(t, err)
 	requireShamirDiskMatchesLive(t, b, 3, 5)
@@ -81,7 +81,7 @@ func TestRecordShamirParams_RotateInsideTheWindowIsRefused(t *testing.T) {
 	b.rootKeyWritten = func() {
 		_, rotateErr = b.barrier.Rotate(ctx)
 	}
-	require.NoError(t, b.recordShamirParams(ctx, 3, 5))
+	require.NoError(t, b.recordShamirParams(ctx, openedRootKey(t, b), 3, 5))
 	require.ErrorIs(t, rotateErr, ErrRootKeyWriteInProgress)
 	requireShamirDiskMatchesLive(t, b, 3, 5)
 

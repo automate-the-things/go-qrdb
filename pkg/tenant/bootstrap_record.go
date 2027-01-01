@@ -26,6 +26,7 @@ import (
 	"strconv"
 
 	"github.com/jeremyhahn/go-qrdb/internal/sealhook"
+	quicraftseal "github.com/jeremyhahn/go-quicraft/pkg/seal"
 )
 
 // bootstrapRecordVersion is the format of the record this build writes and the
@@ -195,6 +196,11 @@ func openBootstrapRecord(tenantID string, raw []byte, mac sealhook.RecordMAC) (*
 		return nil, refuse(errBootstrapRecordMalformed)
 	}
 	want, err := mac(r.message(tenantID))
+	if errors.Is(err, quicraftseal.ErrNoRootKeyAvailable) {
+		// A no-encryption barrier has no key and no record: this one belongs
+		// to a key that is no longer here.
+		return nil, refuse(fmt.Errorf("%w: %w", errBootstrapRecordMAC, err))
+	}
 	if err != nil {
 		return nil, fmt.Errorf("tenant: authenticate the bootstrap record of %q: %w", tenantID, err)
 	}

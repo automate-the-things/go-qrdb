@@ -409,8 +409,12 @@ func (b *StorageBarrier) settledBootstrapRecord(ctx context.Context, records *bo
 // this barrier's own, and moves the record with it. A barrier without a keeper
 // (the offline tools open one) cannot make a record, so it deletes the one of
 // the key it replaces first: the next unseal under a keeper writes a new one.
+//
+// The same target can be adopted again after a later step failed: the record
+// is the target's already then, and only write runs.
 func (b *StorageBarrier) adoptBootstrapRecord(ctx context.Context, target *StorageBarrier, sealed *SealedRootKey, write func() error) error {
-	if b.records.Load() == nil {
+	records := b.records.Load()
+	if records == nil {
 		if err := forgetBootstrapRecord(ctx, b.base, b.config.RootKeyPath); err != nil {
 			return err
 		}
@@ -421,7 +425,15 @@ func (b *StorageBarrier) adoptBootstrapRecord(ctx context.Context, target *Stora
 	if err != nil {
 		return err
 	}
-	return b.rewrapSealedKey(ctx, digest, b.epochBarrierMAC(ctx), target.epochBarrierMAC(ctx), write)
+	targetMAC := target.epochBarrierMAC(ctx)
+	record, err := b.optionalRecord(ctx, b.bootstrapRecordPath())
+	if err != nil {
+		return err
+	}
+	if record != nil && records.keeper.Check(records.tenantID, record, digest, targetMAC) == nil {
+		return write()
+	}
+	return b.rewrapSealedKey(ctx, digest, b.epochBarrierMAC(ctx), targetMAC, write)
 }
 
 // promoteBootstrapRecord makes record the barrier's record and drops the
