@@ -243,11 +243,15 @@ func (t *Transport) UpdateTenantQuotas(ctx context.Context, req *transport.Updat
 // as unknown and answers the tenant without it, so its reply is the only
 // capability signal: the update succeeding is not.
 func sqliteQuotaApplied(want transport.TenantQuotas, got *transport.TenantQuotas) error {
-	if want.MaxSQLiteDatabases == 0 || (got != nil && got.MaxSQLiteDatabases == want.MaxSQLiteDatabases) {
+	if want.MaxSQLiteDatabases == nil {
+		return nil
+	}
+	limit := *want.MaxSQLiteDatabases
+	if got != nil && got.MaxSQLiteDatabases != nil && *got.MaxSQLiteDatabases == limit {
 		return nil
 	}
 	return &transport.CapabilityUnsupportedError{
-		Message: "server ignored max_sqlite_databases " + strconv.FormatInt(want.MaxSQLiteDatabases, 10) +
+		Message: "server ignored max_sqlite_databases " + strconv.FormatInt(limit, 10) +
 			": it has no sqlite-vfs quota, and the rest of the update may have applied; upgrade the server",
 	}
 }

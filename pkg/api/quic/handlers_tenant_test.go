@@ -527,7 +527,7 @@ func TestHandleTenantUpdateQuotas_NilService(t *testing.T) {
 	srv := newTestServer(&mockKVService{}, &mockAdminService{})
 	payload, _ := proto.Marshal(&pb.TenantUpdateQuotasRequest{
 		Id:     "acme",
-		Quotas: &pb.TenantQuotas{MaxDatabases: 5},
+		Quotas: &pb.TenantQuotas{MaxDatabases: new(int64(5))},
 	})
 
 	_, err := srv.handleTenantUpdateQuotas(context.Background(), payload)
@@ -572,8 +572,8 @@ func TestHandleTenantUpdateQuotas_Success(t *testing.T) {
 	payload, _ := proto.Marshal(&pb.TenantUpdateQuotasRequest{
 		Id: "acme",
 		Quotas: &pb.TenantQuotas{
-			MaxDatabases: 5,
-			MaxKeys:      1000,
+			MaxDatabases: new(int64(5)),
+			MaxKeys:      new(int64(1000)),
 		},
 	})
 	resp, err := srv.handleTenantUpdateQuotas(context.Background(), payload)
@@ -614,10 +614,10 @@ func TestHandleTenantUpdateQuotas_ExtendedFieldsRoundTrip(t *testing.T) {
 	payload, _ := proto.Marshal(&pb.TenantUpdateQuotasRequest{
 		Id: "acme",
 		Quotas: &pb.TenantQuotas{
-			MaxDatabaseSizeBytes:  1 << 30,
-			SystemBarrierQuota:    2048,
-			MaxDedicatedWalGroups: 4,
-			MaxSqliteDatabases:    3,
+			MaxDatabaseSizeBytes:  new(int64(1 << 30)),
+			SystemBarrierQuota:    new(int64(2048)),
+			MaxDedicatedWalGroups: new(int64(4)),
+			MaxSqliteDatabases:    new(int64(3)),
 		},
 	})
 	resp, err := srv.handleTenantUpdateQuotas(context.Background(), payload)
@@ -628,17 +628,17 @@ func TestHandleTenantUpdateQuotas_ExtendedFieldsRoundTrip(t *testing.T) {
 	if captured == nil {
 		t.Fatal("expected UpdateQuotas to be called with non-nil quotas")
 	}
-	if captured.MaxDatabaseSizeBytes != 1<<30 {
-		t.Errorf("expected MaxDatabaseSizeBytes %d, got %d", int64(1<<30), captured.MaxDatabaseSizeBytes)
+	if *captured.MaxDatabaseSizeBytes != 1<<30 {
+		t.Errorf("expected MaxDatabaseSizeBytes %d, got %d", int64(1<<30), *captured.MaxDatabaseSizeBytes)
 	}
-	if captured.SystemBarrierQuota != 2048 {
-		t.Errorf("expected SystemBarrierQuota 2048, got %d", captured.SystemBarrierQuota)
+	if *captured.SystemBarrierQuota != 2048 {
+		t.Errorf("expected SystemBarrierQuota 2048, got %d", *captured.SystemBarrierQuota)
 	}
-	if captured.MaxDedicatedWALGroups != 4 {
-		t.Errorf("expected MaxDedicatedWALGroups 4, got %d", captured.MaxDedicatedWALGroups)
+	if *captured.MaxDedicatedWALGroups != 4 {
+		t.Errorf("expected MaxDedicatedWALGroups 4, got %d", *captured.MaxDedicatedWALGroups)
 	}
-	if captured.MaxSQLiteDatabases != 3 {
-		t.Errorf("expected MaxSQLiteDatabases 3, got %d", captured.MaxSQLiteDatabases)
+	if *captured.MaxSQLiteDatabases != 3 {
+		t.Errorf("expected MaxSQLiteDatabases 3, got %d", *captured.MaxSQLiteDatabases)
 	}
 
 	var tenantResp pb.TenantResponse
@@ -665,7 +665,7 @@ func TestHandleTenantUpdateQuotas_NotFound(t *testing.T) {
 	srv := newTestServer(&mockKVService{}, &mockAdminService{}, WithTenantService(svc))
 	payload, _ := proto.Marshal(&pb.TenantUpdateQuotasRequest{
 		Id:     "missing",
-		Quotas: &pb.TenantQuotas{MaxDatabases: 1},
+		Quotas: &pb.TenantQuotas{MaxDatabases: new(int64(1))},
 	})
 
 	_, err := srv.handleTenantUpdateQuotas(context.Background(), payload)
@@ -779,17 +779,17 @@ func TestTenantInfoToProto_WithQuotas(t *testing.T) {
 		Name:          "Test Corp",
 		IsolationType: tenant.IsolationBarrier,
 		Quotas: &quota.Quotas{
-			MaxDatabases:    3,
-			MaxRaftGroups:   6,
-			MaxCollections:  9,
-			MaxKeys:         1000,
-			MaxStorageBytes: 1048576,
-			MaxUsers:        50,
-			MaxRoles:        10,
-			MaxCertificates: 20,
-			MaxBackups:      5,
-			MaxVectorDims:   512,
-			MaxTSMetrics:    100,
+			MaxDatabases:    new(int64(3)),
+			MaxRaftGroups:   new(int64(6)),
+			MaxCollections:  new(int64(9)),
+			MaxKeys:         new(int64(1000)),
+			MaxStorageBytes: new(int64(1048576)),
+			MaxUsers:        new(int64(50)),
+			MaxRoles:        new(int64(10)),
+			MaxCertificates: new(int64(20)),
+			MaxBackups:      new(int64(5)),
+			MaxVectorDims:   new(int64(512)),
+			MaxTSMetrics:    new(int64(100)),
 		},
 		CreatedAt: now,
 		UpdatedAt: now,
@@ -831,10 +831,10 @@ func TestTenantInfoToProto_WithEntitlementsAndExtendedQuotas(t *testing.T) {
 		Name:          "Test Corp",
 		IsolationType: tenant.IsolationBarrier,
 		Quotas: &quota.Quotas{
-			MaxDatabases:          3,
-			SystemBarrierQuota:    4096,
-			MaxDedicatedWALGroups: 2,
-			MaxSQLiteDatabases:    5,
+			MaxDatabases:          new(int64(3)),
+			SystemBarrierQuota:    new(int64(4096)),
+			MaxDedicatedWALGroups: new(int64(2)),
+			MaxSQLiteDatabases:    new(int64(5)),
 		},
 		Entitlements: &quota.Entitlements{
 			AllowedIsolationModes: []string{"barrier"},

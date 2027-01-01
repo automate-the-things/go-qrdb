@@ -3612,57 +3612,59 @@ export interface ListDocumentsResponse {
 // Tenant management types
 // ---------------------------------------------------------------------------
 
-/** Per-tenant resource quotas. -1 = unlimited, 0 = system default. */
+/**
+ * Per-tenant resource quotas. -1 = unlimited, 0 = none, and a quota that is
+ * left out is the deployment's default.
+ */
 export interface TenantQuotas {
     /** Maximum number of databases this tenant can create. */
-    readonly maxDatabases: number;
+    readonly maxDatabases?: number;
     /** Maximum number of raft groups (shards) across all databases. */
-    readonly maxRaftGroups: number;
+    readonly maxRaftGroups?: number;
     /**
      * Maximum replication factor (voting replicas) any single dedicated-raft
      * database may request at create time. Evaluated per group.
      */
-    readonly maxReplicasPerGroup: number;
+    readonly maxReplicasPerGroup?: number;
     /**
      * Maximum aggregate number of replicas the tenant may hold across all of
      * its dedicated-raft groups (the capacity/billing lever).
      */
-    readonly maxTotalReplicas: number;
+    readonly maxTotalReplicas?: number;
     /**
      * Maximum number of dedicated-raft groups for which this tenant may enable
-     * the per-database WAL encryption feature. -1 = unlimited, 0 = system
-     * default. Wire name: `max_dedicated_wal_groups`.
+     * the per-database WAL encryption feature. Wire name: `max_dedicated_wal_groups`.
      */
-    readonly maxDedicatedWalGroups: number;
+    readonly maxDedicatedWalGroups?: number;
     /**
      * Maximum number of SQLite databases the tenant may hold in the
-     * sqlite-vfs page store (a soft bound). `0` or `-1` = unlimited.
+     * sqlite-vfs page store (a soft bound).
      * Wire name: `max_sqlite_databases`.
      */
     readonly maxSqliteDatabases?: number;
     /** Maximum number of collections across all databases. */
-    readonly maxCollections: number;
+    readonly maxCollections?: number;
     /** Maximum total KV entries. */
-    readonly maxKeys: number;
+    readonly maxKeys?: number;
     /** Maximum total storage in bytes. */
-    readonly maxStorageBytes: number;
+    readonly maxStorageBytes?: number;
     /** Maximum size in bytes of any single database. */
-    readonly maxDatabaseSizeBytes: number;
+    readonly maxDatabaseSizeBytes?: number;
     /** Maximum users in this tenant. */
-    readonly maxUsers: number;
+    readonly maxUsers?: number;
     /** Maximum roles in this tenant. */
-    readonly maxRoles: number;
+    readonly maxRoles?: number;
     /** Maximum issued certificates. */
-    readonly maxCertificates: number;
+    readonly maxCertificates?: number;
     /** Maximum stored backups. */
-    readonly maxBackups: number;
+    readonly maxBackups?: number;
     /** Maximum vector dimensions. */
-    readonly maxVectorDims: number;
+    readonly maxVectorDims?: number;
     /**
      * Maximum time-series metrics. Wire name: `max_ts_metrics`; the
      * camel↔snake transform maps it to and from `maxTsMetrics` only.
      */
-    readonly maxTsMetrics: number;
+    readonly maxTsMetrics?: number;
     /**
      * Bytes an isolated tenant may consume by opting to use the shared system
      * barrier: 0 makes that option unavailable, -1 unlimited, >0 a cap accounted
