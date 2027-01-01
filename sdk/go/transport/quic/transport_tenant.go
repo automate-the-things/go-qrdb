@@ -396,7 +396,7 @@ func (t *Transport) SetTenantEnrollment(ctx context.Context, req *transport.SetT
 	if req == nil {
 		return nil, &transport.RequestError{Method: "SetTenantEnrollment", Err: &transport.NilRequestError{}}
 	}
-	payload, err := proto.Marshal(&pb.TenantSetEnrollmentRequest{Id: req.TenantID, EkRequired: req.EKRequired})
+	payload, err := proto.Marshal(&pb.TenantSetEnrollmentRequest{Id: req.TenantID, EkRequired: req.EKRequired, EndorsementEnabled: req.EndorsementEnabled})
 	if err != nil {
 		return nil, &transport.RequestError{Method: "SetTenantEnrollment", Err: err}
 	}

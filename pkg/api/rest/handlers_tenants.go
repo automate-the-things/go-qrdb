@@ -854,7 +854,8 @@ func (s *Server) handleGetTenantRegistration(w http.ResponseWriter, r *http.Requ
 // setTenantEnrollmentRequest is the JSON payload for
 // PUT /v1/tenants/{id}/enrollment. A setting left out stays as it is.
 type setTenantEnrollmentRequest struct {
-	EKRequired *bool `json:"ek_required"`
+	EKRequired         *bool `json:"ek_required"`
+	EndorsementEnabled *bool `json:"endorsement_enabled"`
 }
 
 // handleSetTenantEnrollment handles PUT /v1/tenants/{id}/enrollment -- changes
@@ -874,11 +875,7 @@ func (s *Server) handleSetTenantEnrollment(w http.ResponseWriter, r *http.Reques
 	if !s.authorizeTenantTarget(ctx, w, id, permission.TenantsSetEnrollment) {
 		return
 	}
-	if req.EKRequired == nil {
-		writeErrorJSON(w, mapHTTPError(enrollpolicy.ErrNoSetting), enrollpolicy.ErrNoSetting)
-		return
-	}
-	cur, err := s.enrollment.SetEKRequired(ctx, id, *req.EKRequired)
+	cur, err := s.enrollment.Set(ctx, id, enrollpolicy.Change{EKRequired: req.EKRequired, EndorsementEnabled: req.EndorsementEnabled})
 	if err != nil {
 		writeErrorJSON(w, mapHTTPError(err), err)
 		return

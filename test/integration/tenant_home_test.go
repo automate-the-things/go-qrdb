@@ -52,6 +52,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/cert/certtest"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/enrollpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
@@ -314,8 +315,11 @@ func writeHomeRecords(t *testing.T, n *qrdbnode.Node, tenantID string) homeRecor
 	if err != nil {
 		t.Fatalf("CreateUser(%s): %v", tenantID, err)
 	}
-	if _, err := svc.TenantEnrollment.SetEKRequired(ctx, tenantID, false); err != nil {
-		t.Fatalf("SetEKRequired(%s): %v", tenantID, err)
+	ekRequired, endorsementEnabled := false, true
+	if _, err := svc.TenantEnrollment.Set(ctx, tenantID, enrollpolicy.Change{
+		EKRequired: &ekRequired, EndorsementEnabled: &endorsementEnabled,
+	}); err != nil {
+		t.Fatalf("set the enrollment settings of %s: %v", tenantID, err)
 	}
 	return homeRecords{tenantID: tenantID, keys: []string{
 		user.PrimaryRecordKey(u.ID),

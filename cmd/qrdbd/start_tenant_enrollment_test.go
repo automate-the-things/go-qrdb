@@ -75,14 +75,17 @@ func TestRunStart_ServesTenantEnrollment(t *testing.T) {
 				}
 				return got
 			}
-			if got := call(http.MethodGet, ""); !got.EKRequired || got.Set {
+			if got := call(http.MethodGet, ""); !got.EKRequired || got.Set || got.EndorsementEnabled || got.EndorsementEnabledSet {
 				t.Fatalf("settings before any set = %+v, want the default", got)
 			}
 			if got := call(http.MethodPut, `{"ek_required":false}`); got.EKRequired || !got.Set {
 				t.Fatalf("set answered %+v, want ek_required false as stored", got)
 			}
-			if got := call(http.MethodGet, ""); got.EKRequired || !got.Set {
-				t.Fatalf("settings after the set = %+v, want the stored ek_required false", got)
+			if got := call(http.MethodPut, `{"endorsement_enabled":true}`); !got.EndorsementEnabled || !got.EndorsementEnabledSet {
+				t.Fatalf("set answered %+v, want endorsement_enabled true as stored", got)
+			}
+			if got := call(http.MethodGet, ""); got.EKRequired || !got.Set || !got.EndorsementEnabled || !got.EndorsementEnabledSet {
+				t.Fatalf("settings after the sets = %+v, want ek_required false and endorsement_enabled true, both stored", got)
 			}
 		})
 	}

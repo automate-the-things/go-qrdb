@@ -283,6 +283,7 @@ default. Needs `tenants:read`, and `tenants:read:cross` for another tenant.
 | Flag | Type | Meaning |
 |---|---|---|
 | `--ek-required` | bool | whether device enrollment needs a TPM endorsement key (EK); `true` until the tenant sets it |
+| `--endorsement-enabled` | bool | whether an administrator's endorsement may enroll a device (ACME challenge `endorse-01`); `false` until the tenant sets it |
 
 Sets the settings the flags name, leaves every other one as it is, and prints
 the settings as stored. A `set` with no flag is refused before anything is
@@ -291,13 +292,15 @@ another tenant. Write a false value with `=`: `--ek-required=false`.
 
 ```
 $ qrdb tenant enrollment get acme
-Tenant:       acme
-EK required:  true (default)
+Tenant:               acme
+EK required:          true (default)
+Endorsement enabled:  false (default)
 $ qrdb tenant enrollment set acme --ek-required=false
-Tenant:       acme
-EK required:  false (stored)
-Updated:      2026-12-28T09:30:00Z
-Updated by:   admin
+Tenant:               acme
+EK required:          false (stored)
+Endorsement enabled:  false (default)
+Updated:              2026-12-28T09:30:00Z
+Updated by:           admin
 ```
 
 Both work over every `--protocol`. Several administrators may set at once: a

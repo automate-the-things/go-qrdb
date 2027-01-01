@@ -482,6 +482,9 @@ func (t *Transport) SetTenantEnrollment(ctx context.Context, req *transport.SetT
 	if req.EKRequired != nil {
 		settings["ek_required"] = *req.EKRequired
 	}
+	if req.EndorsementEnabled != nil {
+		settings["endorsement_enabled"] = *req.EndorsementEnabled
+	}
 	data, err := json.Marshal(settings)
 	if err != nil {
 		return nil, &transport.RequestError{Method: "SetTenantEnrollment", Err: &jsonEncodeError{Err: err}}
