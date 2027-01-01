@@ -918,7 +918,7 @@ func TestScaleForTenant_ScaleUp_MoveFence_RefusesMovingTenant(t *testing.T) {
 
 	host := &fakeRaftHost{leaderOK: true}
 	svc, store, _ := newScaleDatabaseService(t, healthyNodes("n1", "n2", "n3", "n4", "n5"),
-		&quota.Quotas{MaxReplicasPerGroup: 10, MaxTotalReplicas: 100}, host)
+		&quota.Quotas{MaxReplicasPerGroup: new(int64(10)), MaxTotalReplicas: new(int64(100))}, host)
 	createScaleDB(t, svc, "db1", 2)
 	fence := &movingFence{refuseFrom: 1}
 	svc.moveFence = fence.fence
@@ -947,7 +947,7 @@ func TestScaleForTenant_ScaleUp_MoveFence_AdmittedMidLoopStops(t *testing.T) {
 
 	host := &fakeRaftHost{leaderOK: true}
 	svc, _, _ := newScaleDatabaseService(t, healthyNodes("n1", "n2", "n3", "n4", "n5"),
-		&quota.Quotas{MaxReplicasPerGroup: 10, MaxTotalReplicas: 100}, host)
+		&quota.Quotas{MaxReplicasPerGroup: new(int64(10)), MaxTotalReplicas: new(int64(100))}, host)
 	createScaleDB(t, svc, "db1", 2)
 	fence := &movingFence{refuseFrom: 3}
 	svc.moveFence = fence.fence

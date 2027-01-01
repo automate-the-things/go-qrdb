@@ -36,8 +36,8 @@ func TestBuildSealServicesOnly_DefaultQuotasAndEntitlements(t *testing.T) {
 		CredentialCoreSvc: credSvc,
 		Logger:            slog.Default(),
 		DefaultTenantQuotas: &quota.Quotas{
-			MaxDatabases: 10,
-			MaxKeys:      1000,
+			MaxDatabases: new(int64(10)),
+			MaxKeys:      new(int64(1000)),
 		},
 		DefaultTenantEntitlements: &quota.Entitlements{
 			AllowedIsolationModes: []string{"barrier", "prefix"},

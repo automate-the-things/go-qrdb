@@ -40,8 +40,8 @@ func TestBuildQuotaAccountant_FlushDriveIncrementAndDecrement(t *testing.T) {
 		t.Fatal("expected non-nil accountant")
 	}
 
-	// Positive delta: Reserve (no limit) then Flush -> Increment branch.
-	if err := acct.Reserve(ctx, "qacct", 0, 100); err != nil {
+	// Positive delta: Reserve (unlimited) then Flush -> Increment branch.
+	if err := acct.Reserve(ctx, "qacct", -1, 100); err != nil {
 		t.Fatalf("Reserve: %v", err)
 	}
 	acct.Flush(ctx)
@@ -137,8 +137,8 @@ func TestBuildQuotaReconciler_RunOnceWalksVolumeDataRoot(t *testing.T) {
 	if rec == nil {
 		t.Fatal("expected non-nil reconciler")
 	}
-	if _, err := svc.IncrementQuotaUsage(ctx, "qvol", quota.ResourceStorageBytes, 1<<40); err != nil {
-		t.Fatalf("IncrementQuotaUsage: %v", err)
+	if _, err := svc.SetQuotaUsage(ctx, "qvol", quota.ResourceStorageBytes, 1<<40); err != nil {
+		t.Fatalf("SetQuotaUsage: %v", err)
 	}
 
 	rec.RunOnce(ctx)

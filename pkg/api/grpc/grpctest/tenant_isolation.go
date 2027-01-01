@@ -144,7 +144,7 @@ func byIDCalls() []byID {
 			return err
 		}},
 		{"quotas", func(ctx context.Context, c pb.QRDBServiceClient, id string) error {
-			_, err := c.TenantUpdateQuotas(ctx, &pb.TenantUpdateQuotasRequest{Id: id, Quotas: &pb.TenantQuotas{MaxDatabases: 1000}})
+			_, err := c.TenantUpdateQuotas(ctx, &pb.TenantUpdateQuotasRequest{Id: id, Quotas: &pb.TenantQuotas{MaxDatabases: new(int64(1000))}})
 			return err
 		}},
 		{"entitlements", func(ctx context.Context, c pb.QRDBServiceClient, id string) error {
@@ -185,7 +185,7 @@ func TenantIsolation(t *testing.T, start StartFunc) {
 	t.Run("TenantAdminCannotChangeItsOwnPlan", func(t *testing.T) {
 		plan := map[string]func(ctx context.Context, c pb.QRDBServiceClient) error{
 			"quotas": func(ctx context.Context, c pb.QRDBServiceClient) error {
-				_, err := c.TenantUpdateQuotas(ctx, &pb.TenantUpdateQuotasRequest{Id: "acme", Quotas: &pb.TenantQuotas{MaxDatabases: 1000}})
+				_, err := c.TenantUpdateQuotas(ctx, &pb.TenantUpdateQuotasRequest{Id: "acme", Quotas: &pb.TenantQuotas{MaxDatabases: new(int64(1000))}})
 				return err
 			},
 			"entitlements": func(ctx context.Context, c pb.QRDBServiceClient) error {
@@ -220,7 +220,7 @@ func TenantIsolation(t *testing.T, start StartFunc) {
 		f := newFixture(t, start)
 		f.operator()
 		ctx := callCtx(t)
-		if _, err := f.client.TenantUpdateQuotas(ctx, &pb.TenantUpdateQuotasRequest{Id: "acme", Quotas: &pb.TenantQuotas{MaxDatabases: 1000}}); err != nil {
+		if _, err := f.client.TenantUpdateQuotas(ctx, &pb.TenantUpdateQuotasRequest{Id: "acme", Quotas: &pb.TenantQuotas{MaxDatabases: new(int64(1000))}}); err != nil {
 			t.Fatalf("operator setting acme's quotas = %v, want nil", err)
 		}
 		if _, err := f.client.TenantUpdateEntitlements(ctx, &pb.TenantUpdateEntitlementsRequest{Id: "acme", Entitlements: &pb.TenantEntitlements{AllowDedicatedWal: true}}); err != nil {
@@ -233,7 +233,7 @@ func TenantIsolation(t *testing.T, start StartFunc) {
 		if err != nil {
 			t.Fatalf("GetTenant: %v", err)
 		}
-		if got.Quotas == nil || got.Quotas.MaxDatabases != 1000 || got.Entitlements == nil || !got.Entitlements.AllowDedicatedWAL {
+		if got.Quotas == nil || got.Quotas.MaxDatabases == nil || *got.Quotas.MaxDatabases != 1000 || got.Entitlements == nil || !got.Entitlements.AllowDedicatedWAL {
 			t.Fatalf("the operator's plan did not reach acme: %+v", got)
 		}
 	})

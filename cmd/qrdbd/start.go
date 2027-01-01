@@ -517,6 +517,10 @@ func resolveStartFlags(cmd *cobra.Command, f *startFlags) error {
 	// endpoints such as /health.
 	f.tlsClientAuthSet = cmd.Flags().Changed("tls-client-auth")
 
+	// With no --config there is no tenant.default_quotas, and a tenant is
+	// held to the limits of its own record alone; a file replaces this.
+	f.tenantConfig.DefaultQuotas = unlimitedTenantQuotas()
+
 	// Load YAML config if --config is provided, then let CLI
 	// flags override any YAML values that were explicitly set.
 	if f.configFile != "" {
@@ -584,6 +588,29 @@ func resolveStartFlags(cmd *cobra.Command, f *startFlags) error {
 	// the default, so the CA and the authenticator never see an empty one.
 	f.clusterTrustDomain = validateCfg.Auth.EffectiveClusterTrustDomain()
 	return nil
+}
+
+// unlimitedTenantQuotas are defaults that limit nothing. The system barrier
+// stays unavailable, which is its 0.
+func unlimitedTenantQuotas() qrdbconfig.TenantQuotaDefaults {
+	return qrdbconfig.TenantQuotaDefaults{
+		MaxDatabases:          -1,
+		MaxRaftGroups:         -1,
+		MaxReplicasPerGroup:   -1,
+		MaxTotalReplicas:      -1,
+		MaxCollections:        -1,
+		MaxKeys:               -1,
+		MaxStorageBytes:       -1,
+		MaxDatabaseSizeBytes:  -1,
+		MaxUsers:              -1,
+		MaxRoles:              -1,
+		MaxCertificates:       -1,
+		MaxBackups:            -1,
+		MaxVectorDims:         -1,
+		MaxTSMetrics:          -1,
+		MaxDedicatedWALGroups: -1,
+		MaxSQLiteDatabases:    -1,
+	}
 }
 
 // configureObservability sets the process-wide signals start resolves

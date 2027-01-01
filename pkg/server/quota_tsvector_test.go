@@ -276,7 +276,7 @@ func TestQuotaVectorService_ReadPassthrough(t *testing.T) {
 }
 
 // TestApplyQuota_TimeSeriesVectorGating proves applyQuota installs the
-// TimeSeries/Vector quota wrappers only for a non-system tenant with a positive
+// TimeSeries/Vector quota wrappers only for a non-system tenant with a
 // MaxStorageBytes limit, and leaves them as plain passthroughs (the original
 // servicer instance, never touching the accountant) for the system tenant and
 // for unlimited tenants.
@@ -292,7 +292,7 @@ func TestApplyQuota_TimeSeriesVectorGating(t *testing.T) {
 	base := &DatabaseServices{TimeSeries: tsInner, Vector: vecInner}
 
 	// Limited, non-system tenant: both engines are wrapped.
-	limited := &tenant.TenantInfo{ID: "acme", Quotas: &quota.Quotas{MaxStorageBytes: 100}}
+	limited := &tenant.TenantInfo{ID: "acme", Quotas: &quota.Quotas{MaxStorageBytes: new(int64(100))}}
 	out := reg.applyQuota(base, "acme", limited)
 	if _, ok := out.TimeSeries.(*quotaTimeSeriesService); !ok {
 		t.Fatalf("limited tenant: TimeSeries = %T, want *quotaTimeSeriesService", out.TimeSeries)
@@ -307,8 +307,8 @@ func TestApplyQuota_TimeSeriesVectorGating(t *testing.T) {
 		t.Fatal("system tenant must not wrap TimeSeries/Vector")
 	}
 
-	// Unlimited tenant (MaxStorageBytes == 0): passthrough.
-	unlimited := &tenant.TenantInfo{ID: "acme", Quotas: &quota.Quotas{MaxStorageBytes: 0}}
+	// Unlimited tenant: passthrough.
+	unlimited := &tenant.TenantInfo{ID: "acme", Quotas: &quota.Quotas{MaxStorageBytes: new(int64(-1))}}
 	un := reg.applyQuota(base, "acme", unlimited)
 	if un.TimeSeries != service.TimeSeriesServicer(tsInner) || un.Vector != service.VectorServicer(vecInner) {
 		t.Fatal("unlimited tenant must not wrap TimeSeries/Vector")

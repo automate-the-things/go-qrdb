@@ -43,6 +43,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
+	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
@@ -750,6 +751,76 @@ func TestBuildServices_NilWatchHubError(t *testing.T) {
 	var target *lifecycle.NilWatchHubError
 	if !errors.As(err, &target) {
 		t.Errorf("expected *NilWatchHubError, got %T: %v", err, err)
+	}
+}
+
+// A layer that ignores the refusal of its second declaration still has no node.
+func TestStart_DimensionDeclaredTwiceStopsTheStart(t *testing.T) {
+	host := newLocalHost()
+	defer func() { _ = host.Close() }()
+
+	units := quota.Dimension{Name: "quicbaas.units", Unit: "units", Kind: quota.DimensionQuota}
+	dimensions := quota.NewRegistry(false)
+	if err := dimensions.Register("quicbaas", units); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	if err := dimensions.Register("quicbaas", units); err == nil {
+		t.Fatal("the second declaration was accepted")
+	}
+
+	n, err := lifecycle.BuildServices(context.Background(), lifecycle.Infra{
+		Host:       host,
+		WatchHub:   watch.NewHub(),
+		DataDir:    t.TempDir(),
+		Dimensions: dimensions,
+	})
+	if n != nil {
+		_ = n.Stop(context.Background())
+		t.Error("the node started")
+	}
+	var target *quota.DuplicateDimensionError
+	if !errors.As(err, &target) || target.Name != units.Name {
+		t.Errorf("expected *quota.DuplicateDimensionError for %s, got %T: %v", units.Name, err, err)
+	}
+}
+
+func TestStart_ClosesTheDimensionRegistry(t *testing.T) {
+	layered := quota.NewRegistry(false)
+	if err := layered.Register("quicbaas", quota.Dimension{Name: "quicbaas.units", Unit: "units", Kind: quota.DimensionQuota}); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	for name, tc := range map[string]struct {
+		dimensions *quota.Registry
+		names      []string
+	}{
+		"the layer's registry": {layered, []string{"databases", "sqlite_vfs", "quicbaas.units"}},
+		"no registry":          {nil, []string{"databases", "sqlite_vfs"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			host := newLocalHost()
+			defer func() { _ = host.Close() }()
+			n, err := lifecycle.BuildServices(context.Background(), lifecycle.Infra{
+				Host:       host,
+				WatchHub:   watch.NewHub(),
+				DataDir:    t.TempDir(),
+				Dimensions: tc.dimensions,
+			})
+			if err != nil {
+				t.Fatalf("BuildServices: %v", err)
+			}
+			defer func() { _ = n.Stop(context.Background()) }()
+
+			for _, want := range tc.names {
+				if _, ok := n.Dimensions.Lookup(want); !ok {
+					t.Errorf("dimension %q is not found on the node", want)
+				}
+			}
+			err = n.Dimensions.Register("platform", quota.Dimension{Name: "platform.vcpus", Kind: quota.DimensionQuota})
+			var closed *quota.RegistryClosedError
+			if !errors.As(err, &closed) {
+				t.Errorf("Register after the start = %v, want *quota.RegistryClosedError", err)
+			}
+		})
 	}
 }
 

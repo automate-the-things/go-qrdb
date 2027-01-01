@@ -570,6 +570,8 @@ DecrementQuotaUsage(ctx, tenantID, quota.ResourceKeys, 1)
 GetQuotaUsage(ctx, tenantID, quota.ResourceKeys)
 ```
 
-Usage counters are stored in `TenantInfo.Quotas` (the `Current*` fields on `quota.Quotas`) and persisted with each `UpdateQuotas` / `IncrementQuotaUsage` / `DecrementQuotaUsage` call. Enforcement happens inside `IncrementQuotaUsage`: when `current + delta > max` and `max > 0`, a `*tenant.QuotaExceededError` is returned and the counter is not written.
+Usage counters are stored in `TenantInfo.Quotas` (the `Current*` fields on `quota.Quotas`) and persisted with each `UpdateQuotas` / `IncrementQuotaUsage` / `DecrementQuotaUsage` call. Enforcement happens inside `IncrementQuotaUsage`: when `current + delta > max` and `max` is not `-1`, a `*tenant.QuotaExceededError` is returned and the counter is not written.
 
-A `max` of `-1` means unlimited; `0` means use the system default, which `IncrementQuotaUsage` does not enforce.
+A `max` of `-1` means unlimited and `0` means none. A limit that is not set (a nil pointer) is the one of `WithDefaultQuotas`, or the default `pkg/quota` registers for that resource.
+
+Build a node's configuration from `config.DefaultConfig()`: in a `config.Config{}` filled by hand every key of `Tenant.DefaultQuotas` is `0`, so a tenant without limits of its own may hold nothing.

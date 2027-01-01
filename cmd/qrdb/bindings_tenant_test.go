@@ -637,7 +637,7 @@ func TestTenantBinding_UpdateQuotas_Success(t *testing.T) {
 
 	resp, err := b.UpdateQuotas(&transport.UpdateTenantQuotasRequest{
 		TenantID: "tenant-001",
-		Quotas:   transport.TenantQuotas{MaxDatabases: 7, MaxKeys: 1000},
+		Quotas:   transport.TenantQuotas{MaxDatabases: new(int64(7)), MaxKeys: new(int64(1000))},
 	})
 	if err != nil {
 		t.Fatalf("UpdateQuotas: %v", err)
@@ -645,7 +645,7 @@ func TestTenantBinding_UpdateQuotas_Success(t *testing.T) {
 	if resp == nil || resp.Tenant.ID != "tenant-001" {
 		t.Fatalf("response %+v, want tenant-001", resp)
 	}
-	if resp.Tenant.Quotas == nil || resp.Tenant.Quotas.MaxDatabases != 7 || resp.Tenant.Quotas.MaxKeys != 1000 {
+	if resp.Tenant.Quotas == nil || *resp.Tenant.Quotas.MaxDatabases != 7 || *resp.Tenant.Quotas.MaxKeys != 1000 {
 		t.Errorf("quotas %+v did not reach the tenant service", resp.Tenant.Quotas)
 	}
 }

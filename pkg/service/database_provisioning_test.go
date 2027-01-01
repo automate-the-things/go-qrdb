@@ -474,7 +474,7 @@ func newDistributorDatabaseService(
 		t.Fatalf("placement.NewScheduler: %v", err)
 	}
 
-	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: 5, MaxTotalReplicas: 100}}
+	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: new(int64(5)), MaxTotalReplicas: new(int64(100))}}
 	svc := NewDatabaseService(mgr,
 		WithEntitlementChecker(&mockEntitlementChecker{}),
 		WithTenantInfoLookup(&fakeTenantInfoLookup{info: tenantInfo}),
@@ -593,7 +593,7 @@ func TestCreateForTenant_DistributorSkippedWithoutPrerequisites(t *testing.T) {
 		t.Cleanup(func() { _ = mgr.Close() })
 		store, _ := placement.NewStore(newMemPlacementKV())
 		scheduler, _ := placement.NewScheduler(&staticTopology{nodes: healthyNodes("n1", "n2")})
-		f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: 5, MaxTotalReplicas: 100}}
+		f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: new(int64(5)), MaxTotalReplicas: new(int64(100))}}
 		svc := NewDatabaseService(mgr,
 			WithEntitlementChecker(&mockEntitlementChecker{}),
 			WithTenantInfoLookup(&fakeTenantInfoLookup{info: raftInfo}),
@@ -625,7 +625,7 @@ func TestCreateForTenant_DistributorSkippedWithoutPrerequisites(t *testing.T) {
 		t.Cleanup(func() { _ = mgr.Close() })
 		store, _ := placement.NewStore(newMemPlacementKV())
 		scheduler, _ := placement.NewScheduler(&staticTopology{nodes: healthyNodes("n1")})
-		f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: 5, MaxTotalReplicas: 100}}
+		f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: new(int64(5)), MaxTotalReplicas: new(int64(100))}}
 		svc := NewDatabaseService(mgr,
 			WithEntitlementChecker(&mockEntitlementChecker{}),
 			WithTenantInfoLookup(&fakeTenantInfoLookup{info: raftInfo}),
@@ -664,7 +664,7 @@ func TestSetDistributor_PostConstruction(t *testing.T) {
 	t.Cleanup(func() { _ = mgr.Close() })
 	store, _ := placement.NewStore(newMemPlacementKV())
 	scheduler, _ := placement.NewScheduler(&staticTopology{nodes: healthyNodes("n1", "n2")})
-	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: 5, MaxTotalReplicas: 100}}
+	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: new(int64(5)), MaxTotalReplicas: new(int64(100))}}
 
 	// Construct service WITHOUT distributor.
 	svcI := NewDatabaseService(mgr,
@@ -975,7 +975,7 @@ func newDefaultsDatabaseService(t *testing.T, d database.Defaults, info *tenant.
 // create omitting its replicas records and meters database_defaults.replicas,
 // not the single replica the service substitutes for an unset count.
 func TestCreateForTenant_Defaults_ReplicasBeforeNormalisation(t *testing.T) {
-	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: 5, MaxTotalReplicas: 10}}
+	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: new(int64(5)), MaxTotalReplicas: new(int64(10))}}
 	svc := newDefaultsDatabaseService(t, database.Defaults{Replicas: 3}, raftTenant(t), &mockEntitlementChecker{}, f)
 	ctx := tenant.WithTenantID(context.Background(), "rt")
 
@@ -1002,7 +1002,7 @@ func TestCreateForTenant_Defaults_RaftBackendEntitled(t *testing.T) {
 		}
 		return nil
 	}}
-	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: 3, MaxTotalReplicas: 10}}
+	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: new(int64(3)), MaxTotalReplicas: new(int64(10))}}
 	d := database.Defaults{Backend: database.BackendRaft, RaftClusterMode: database.RaftLocal}
 	prefix := &tenant.TenantInfo{ID: "acme", IsolationType: tenant.IsolationPrefix}
 	svc := newDefaultsDatabaseService(t, d, prefix, ent, f)
@@ -1042,7 +1042,7 @@ func TestCreate_Defaults_RaftTopologyResolvedFirst(t *testing.T) {
 		create func(t *testing.T, d database.Defaults, cfg database.DatabaseConfig) (*database.DatabaseInfo, error)
 	}{
 		{"tenant", func(t *testing.T, d database.Defaults, cfg database.DatabaseConfig) (*database.DatabaseInfo, error) {
-			f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: 3, MaxTotalReplicas: 10}}
+			f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: new(int64(3)), MaxTotalReplicas: new(int64(10))}}
 			svc := newDefaultsDatabaseService(t, d, prefix, &mockEntitlementChecker{}, f)
 			return svc.CreateForTenant(tenant.WithTenantID(context.Background(), "acme"), cfg)
 		}},
@@ -1095,7 +1095,7 @@ func TestCreate_Defaults_RaftTopologyResolvedFirst(t *testing.T) {
 // the MaxDedicatedWALGroups quota permit it: the flag is persisted and the
 // counter is reserved.
 func TestCreateForTenant_DedicatedWAL_Persisted(t *testing.T) {
-	f := &fakeReplicaQuota{q: &quota.Quotas{MaxTotalReplicas: 10, MaxDedicatedWALGroups: 5}}
+	f := &fakeReplicaQuota{q: &quota.Quotas{MaxTotalReplicas: new(int64(10)), MaxDedicatedWALGroups: new(int64(5))}}
 	svc := newReplicaDatabaseService(t, raftTenant(t), f)
 	ctx := tenant.WithTenantID(context.Background(), "rt")
 
@@ -1118,8 +1118,8 @@ func TestCreateForTenant_DedicatedWAL_Persisted(t *testing.T) {
 // reservation block).
 func TestCreateForTenant_DedicatedWAL_OverQuota(t *testing.T) {
 	f := &fakeReplicaQuota{q: &quota.Quotas{
-		MaxTotalReplicas:          10,
-		MaxDedicatedWALGroups:     1,
+		MaxTotalReplicas:          new(int64(10)),
+		MaxDedicatedWALGroups:     new(int64(1)),
 		CurrentDedicatedWALGroups: 1,
 	}}
 	svc := newReplicaDatabaseService(t, raftTenant(t), f)
@@ -1174,7 +1174,7 @@ func TestCreateForTenant_DedicatedWAL_EntitlementRejected(t *testing.T) {
 // TestCreateForTenant_DedicatedWAL_NonRaftCleared verifies that a dedicated-WAL
 // opt-in on a non-raft backend is silently cleared (never persisted or metered).
 func TestCreateForTenant_DedicatedWAL_NonRaftCleared(t *testing.T) {
-	f := &fakeReplicaQuota{q: &quota.Quotas{MaxDedicatedWALGroups: 5}}
+	f := &fakeReplicaQuota{q: &quota.Quotas{MaxDedicatedWALGroups: new(int64(5))}}
 	// A prefix tenant so the IsolationRaft backend-forcing path does not run.
 	info := &tenant.TenantInfo{ID: "rt", IsolationType: tenant.IsolationPrefix}
 	svc := newReplicaDatabaseService(t, info, f)
@@ -1197,7 +1197,7 @@ func TestCreateForTenant_DedicatedWAL_NonRaftCleared(t *testing.T) {
 // TestCreateForTenant_DedicatedWAL_CounterRoundTrip verifies the dedicated-WAL
 // counter is reserved on create and released on drop.
 func TestCreateForTenant_DedicatedWAL_CounterRoundTrip(t *testing.T) {
-	f := &fakeReplicaQuota{q: &quota.Quotas{MaxTotalReplicas: 10, MaxDedicatedWALGroups: 5}}
+	f := &fakeReplicaQuota{q: &quota.Quotas{MaxTotalReplicas: new(int64(10)), MaxDedicatedWALGroups: new(int64(5))}}
 	svc := newReplicaDatabaseService(t, raftTenant(t), f)
 	ctx := tenant.WithTenantID(context.Background(), "rt")
 

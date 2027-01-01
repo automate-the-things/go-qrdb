@@ -110,7 +110,7 @@ func byIDFrames(id string) []struct {
 	}{
 		{"get", "tenant.Get", &pb.TenantGetRequest{Id: id}},
 		{"update", "tenant.Update", &pb.TenantUpdateRequest{Id: id, Name: "pwned"}},
-		{"quotas", "tenant.UpdateQuotas", &pb.TenantUpdateQuotasRequest{Id: id, Quotas: &pb.TenantQuotas{MaxDatabases: 1000}}},
+		{"quotas", "tenant.UpdateQuotas", &pb.TenantUpdateQuotasRequest{Id: id, Quotas: &pb.TenantQuotas{MaxDatabases: new(int64(1000))}}},
 		{"entitlements", "tenant.UpdateEntitlements", &pb.TenantUpdateEntitlementsRequest{Id: id, Entitlements: &pb.TenantEntitlements{AllowDedicatedWal: true}}},
 		{"delete", "tenant.Delete", &pb.TenantDeleteRequest{Id: id}},
 	}
@@ -144,7 +144,7 @@ func TestTenantIsolation_TenantAdminCannotChangeItsOwnPlan(t *testing.T) {
 		name, method string
 		req          proto.Message
 	}{
-		{"quotas", "tenant.UpdateQuotas", &pb.TenantUpdateQuotasRequest{Id: "acme", Quotas: &pb.TenantQuotas{MaxDatabases: 1000}}},
+		{"quotas", "tenant.UpdateQuotas", &pb.TenantUpdateQuotasRequest{Id: "acme", Quotas: &pb.TenantQuotas{MaxDatabases: new(int64(1000))}}},
 		{"entitlements", "tenant.UpdateEntitlements", &pb.TenantUpdateEntitlementsRequest{Id: "acme", Entitlements: &pb.TenantEntitlements{AllowDedicatedWal: true}}},
 		{"isolation", "tenant.Update", &pb.TenantUpdateRequest{Id: "acme", IsolationType: string(tenant.IsolationBarrier)}},
 	} {
@@ -209,7 +209,7 @@ func TestTenantRegistration_TenantAdminCannotSetAnotherTenants(t *testing.T) {
 func TestTenantIsolation_PlatformOperatorSetsAPlanAndCreates(t *testing.T) {
 	f := newIsolationFixture(t)
 	f.operator()
-	status, _ := f.call(t, "tenant.UpdateQuotas", &pb.TenantUpdateQuotasRequest{Id: "acme", Quotas: &pb.TenantQuotas{MaxDatabases: 1000}})
+	status, _ := f.call(t, "tenant.UpdateQuotas", &pb.TenantUpdateQuotasRequest{Id: "acme", Quotas: &pb.TenantQuotas{MaxDatabases: new(int64(1000))}})
 	wantStatus(t, "operator setting acme's quotas", status, wire.StatusOK)
 	status, _ = f.call(t, "tenant.UpdateEntitlements", &pb.TenantUpdateEntitlementsRequest{Id: "acme", Entitlements: &pb.TenantEntitlements{AllowDedicatedWal: true}})
 	wantStatus(t, "operator granting acme entitlements", status, wire.StatusOK)
@@ -220,7 +220,7 @@ func TestTenantIsolation_PlatformOperatorSetsAPlanAndCreates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetTenant: %v", err)
 	}
-	if got.Quotas == nil || got.Quotas.MaxDatabases != 1000 || got.Entitlements == nil || !got.Entitlements.AllowDedicatedWAL {
+	if got.Quotas == nil || *got.Quotas.MaxDatabases != 1000 || got.Entitlements == nil || !got.Entitlements.AllowDedicatedWAL {
 		t.Fatalf("the operator's plan did not reach acme: %+v", got)
 	}
 }
