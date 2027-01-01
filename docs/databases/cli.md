@@ -262,6 +262,23 @@ qrdb --database billing sql query "SELECT * FROM kv"
 
 Absent, the server's default database (`system`) is used.
 
+## `qrdb vlog watch create` / `list` / `delete`
+
+The logs kept elsewhere that this node cosigns ([user.md](user.md), "Keep a
+verifiable log"). The verbs need `vlog:watch_manage`, which Admin holds. A watch
+belongs to the caller's tenant, so `--database` does not matter to them.
+
+| Flag | Verb | Meaning |
+|---|---|---|
+| `--origin` | `create`, `delete` | origin line of the log's checkpoints (required) |
+| `--log-key-name` | `create` | key name of the log's own signature line (required) |
+| `--log-key` | `create` | public key of the log, PKIX DER in base64 (repeatable, required) |
+| `--cosigner` | `create` | key the node cosigns with, `name=NAME[,type=ed25519\|ml-dsa-44]`, `ml-dsa-44` by default (repeatable, required) |
+
+`create` and `list` print the origin, the log's key name, the last size
+cosigned, and each cosigner as `name=NAME,type=TYPE,key=BASE64`. `delete`
+removes the watch and its keys; it is refused when the log is not watched.
+
 ## Share-holder verbs (Shamir database barrier)
 
 The same verbs and flags as the tenant forms in
