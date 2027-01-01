@@ -23,9 +23,11 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/big"
 	"net"
 	"net/url"
+	"os"
 	"testing"
 	"time"
 
@@ -194,6 +196,28 @@ func TestEmbeddedNode_InjectedClusterCAKeySignsAndMintsJoinTokens(t *testing.T) 
 	}
 	if err := leaf.CheckSignatureFrom(ca.cert); err != nil {
 		t.Fatalf("the joiner's certificate is not signed by the injected CA: %v", err)
+	}
+}
+
+// TestEmbeddedNode_JoinerWithOneMemberMakesNoAuthority: a node that joins a
+// cluster issues itself no certificate and no cluster CA, even when its members
+// map names one entry. The same node founding a cluster issues both.
+func TestEmbeddedNode_JoinerWithOneMemberMakesNoAuthority(t *testing.T) {
+	for _, joins := range []bool{true, false} {
+		cfg := newRaftIsolationConfig(t)
+		cfg.Raft.Join = joins
+		dataDir := t.TempDir()
+		n := &Node{logger: slog.New(slog.DiscardHandler)}
+		if err := n.resolveClusterIdentity(context.Background(), cfg, raftMembers(), dataDir); err != nil {
+			t.Fatalf("resolveClusterIdentity(joins=%t): %v", joins, err)
+		}
+		entries, err := os.ReadDir(dataDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if made := n.clusterIdentity != nil || len(n.clusterCAKeyPEM) != 0 || len(entries) != 0; made == joins {
+			t.Errorf("joins=%t: made its own authority = %t, want %t (%d files)", joins, made, !joins, len(entries))
+		}
 	}
 }
 

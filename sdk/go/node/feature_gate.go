@@ -21,6 +21,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/release"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
@@ -130,24 +131,89 @@ func (n *Node) startFeatureGate(host leaderReporter, activations featuregate.Act
 	return done
 }
 
+// admitClusteredNode is the last step of a clustered boot, run once
+// wireClientAndServer has succeeded: it starts the release check and the
+// member record and waits for the admission of a founder
+// (awaitFounderAdmission). When the wait fails it stops everything
+// wireClientAndServer and the two starts left running, so the caller's own
+// failure branch finds only what it has always torn down.
+func (n *Node) admitClusteredNode(ctx context.Context, host leaderReporter, svcNode *lifecycle.Node, members map[uint64]string, cfg *qrdbconfig.Config) error {
+	done := n.startFeatureGate(host, svcNode.KV)
+	n.startMemberRecord(host, cfg)
+	err := n.awaitFounderAdmission(ctx, members, cfg.Raft.Join, done)
+	if err != nil {
+		n.unwindClientAndServer()
+	}
+	return err
+}
+
+// unwindClientAndServer stops what a clustered boot has running once
+// wireClientAndServer has succeeded, in the order Close stops it. The handles
+// are cleared, so a retried Unseal wires them again. The sockets the caller
+// pre-bound stay open for that retry.
+func (n *Node) unwindClientAndServer() {
+	warn := func(what string, err error) {
+		if err != nil {
+			n.featureLogger().Warn("node: undoing a clustered boot: "+what, slog.Any("error", err))
+		}
+	}
+	n.clusterJoin.Stop()
+	n.clusterJoin = nil
+	if n.bgCancel != nil {
+		n.bgCancel()
+		n.bgCancel = nil
+	}
+	n.bgWG.Wait()
+	n.stopTrustPool()
+	warn("feature gate", n.stopFeatureGate())
+	warn("member record", n.stopMemberRecord())
+	warn("module connection", n.closeModuleConn())
+	if client := n.client.Swap(nil); client != nil {
+		warn("client", client.Close())
+	}
+	n.closeFeatureClient()
+	if srv := n.srv.Swap(nil); srv != nil {
+		srv.Stop()
+	}
+	n.adoptRateLimiter(nil)
+}
+
 // awaitFounderAdmission holds the boot of a founder alone in members until
 // the release check startFeatureGate runs has ended (done), so the
 // constructor hands out a node that serves: its shard already does, and it has
 // no peer still to start. Every other clustered node is handed out with the
-// check pending, as its peers may start after it. The wait ends with ctx and
-// after founderAdmissionBudget; the node then stays closed to callers until
-// the check, which goes on, admits it.
-func awaitFounderAdmission(ctx context.Context, members map[uint64]string, join bool, done <-chan struct{}) {
+// check pending, as its peers may start after it.
+//
+// It returns the refusal of a check that refused the node, and
+// *founderNotAdmittedError when ctx or founderAdmissionBudget ends before the
+// check does. A founder is handed out admitted or not at all.
+func (n *Node) awaitFounderAdmission(ctx context.Context, members map[uint64]string, join bool, done <-chan struct{}) error {
 	if len(members) != 1 || join {
-		return
+		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, founderAdmissionBudget)
 	defer cancel()
 	select {
 	case <-done:
+		return n.Refusal()
 	case <-ctx.Done():
+		return &founderNotAdmittedError{err: ctx.Err()}
 	}
 }
+
+// founderNotAdmittedError reports that the release check of a founder had not
+// ended when its boot stopped waiting for it. It unwraps to the context error
+// that ended the wait: the caller's own, or context.DeadlineExceeded once
+// founderAdmissionBudget has passed.
+type founderNotAdmittedError struct{ err error }
+
+// Error returns a human-readable description.
+func (e *founderNotAdmittedError) Error() string {
+	return "node: the release check did not admit this node before its boot ended: " + e.err.Error()
+}
+
+// Unwrap returns the context error that ended the wait.
+func (e *founderNotAdmittedError) Unwrap() error { return e.err }
 
 // nodeRefusal boxes the terminal release refusal kept by Node.quarantine.
 type nodeRefusal struct{ err error }

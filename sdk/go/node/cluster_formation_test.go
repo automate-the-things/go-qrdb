@@ -18,11 +18,13 @@ package node
 import (
 	"context"
 	"crypto/tls"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -870,7 +872,8 @@ func TestRunningCluster_AddReplica_Identity(t *testing.T) {
 // of one node that signs joins and adds a second node to it while the founder
 // keeps running: the founder has a Raft transport from its first start, under
 // the identity its founding membership commits, and the write it took alone
-// reaches the member it admits.
+// reaches the member it admits. Started again with its own address as the only
+// member and signing no joins, the grown founder keeps the transport.
 func TestClusteredNode_FounderWithTransportGrowsWithoutRestart(t *testing.T) {
 	ca := newOperatorCA(t)
 	ports, err := qrdbdharness.ReserveUDPPorts(2)
@@ -967,6 +970,25 @@ func TestClusteredNode_FounderWithTransportGrowsWithoutRestart(t *testing.T) {
 		if m.Identities[r.id] != identities[i] {
 			t.Errorf("committed identity for replica %d = %q, want %q", r.id, m.Identities[r.id], identities[i])
 		}
+	}
+
+	// Its flags alone would give the founder no transport now. Its Raft log
+	// names the member it admitted, without which the shard has no quorum.
+	if err := founder.Close(); err != nil {
+		t.Fatalf("Close(founder): %v", err)
+	}
+	cfg.ClusterJoin.Enabled = false
+	again, err := NewClusteredNode(ctx, cfg, map[uint64]string{1: replicas[0].addr}, nil,
+		WithRaftMTLS(mtls[0]), WithClusterCAKeyProvider(provider))
+	if err != nil {
+		t.Fatalf("NewClusteredNode(founder, signing no joins): %v", err)
+	}
+	t.Cleanup(func() { _ = again.Close() })
+	if got := again.host.(*quicraft.Host).NodeIdentity(); got != identities[0] {
+		t.Fatalf("the grown founder's transport identity = %q, want %q: it runs no Raft transport", got, identities[0])
+	}
+	if err := putUntilCommitted(ctx, again.Client().KV(), "growth/restarted", []byte("still two")); err != nil {
+		t.Fatalf("write after the grown founder's restart: %v", err)
 	}
 }
 
@@ -1354,6 +1376,32 @@ func TestClusteredNode_UnsealRetriesAfterACancelledBoot_TenantBarriersSealed(t *
 	}
 }
 
+// TestFormation_BrokenJoinMembersFileIsAConfigError: a joined node whose record
+// of the members it was told of cannot be read fails with the configuration
+// error a broken raft.member_identities gives, and says which of the two it is.
+func TestFormation_BrokenJoinMembersFileIsAConfigError(t *testing.T) {
+	der, _ := selfSignedIdentity(t)
+	mtls := &RaftMTLSConfig{Cert: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})}
+	cfg := tuningTestConfig(t)
+	cfg.Raft.RaftAddress, cfg.Raft.ListenAddress = "127.0.0.1:63901", "127.0.0.1:63901"
+	if err := os.WriteFile(filepath.Join(cfg.Raft.DataDir, "join-members"), []byte("2=not-an-identity\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	_, _, _, err := buildClusteredRaftConfigs(cfg, threeMembers(), mtls, nil)
+	var cfgErr *ConfigError
+	if !errors.As(err, &cfgErr) || cfgErr.Field != "raft.member_identities" {
+		t.Fatalf("err = %v, want a *ConfigError for raft.member_identities", err)
+	}
+	var formatErr *cluster.MemberIdentityFormatError
+	if !errors.As(err, &formatErr) {
+		t.Errorf("err = %v does not carry the *cluster.MemberIdentityFormatError", err)
+	}
+	if !strings.Contains(cfgErr.Message, "recorded when this node joined") {
+		t.Errorf("message %q does not say that the recorded members are at fault", cfgErr.Message)
+	}
+}
+
 // nodeAuthMethodProbeName is the method name nodeAuthMethodProbe contributes
 // to the auth-chain vocabulary. It is not a built-in token, so IsAuthMethod
 // answers true for it only while a middleware carrying this authenticator is
@@ -1374,6 +1422,157 @@ func (nodeAuthMethodProbe) Authenticate(context.Context) (*auth.Identity, error)
 }
 
 func (nodeAuthMethodProbe) Name() string { return nodeAuthMethodProbeName }
+
+// signingFounder is a founder that signs joins, so it has a Raft transport
+// and with it the release check: its config and how to start a node on it.
+func signingFounder(t *testing.T) (*qrdbconfig.Config, func(context.Context) (*Node, error)) {
+	t.Helper()
+	ca := newOperatorCA(t)
+	ports, err := qrdbdharness.ReserveUDPPorts(1)
+	if err != nil {
+		t.Fatalf("ReserveUDPPorts: %v", err)
+	}
+	joinPort, err := qrdbdharness.ReserveTCPPort()
+	if err != nil {
+		t.Fatalf("ReserveTCPPort: %v", err)
+	}
+	provider, err := cakey.NewStaticProvider(ca.key, ca.cert)
+	if err != nil {
+		t.Fatalf("NewStaticProvider: %v", err)
+	}
+	addr := fmt.Sprintf("127.0.0.1:%d", ports[0])
+	certPEM, keyPEM := ca.nodeIdentity(t, addr)
+	cfg := formationConfig(t, formationReplica{id: 1, addr: addr}, "")
+	cfg.ClusterJoin.Enabled = true
+	cfg.ClusterJoin.ListenHost = "127.0.0.1"
+	cfg.ClusterJoin.ListenPort = joinPort
+	return cfg, func(ctx context.Context) (*Node, error) {
+		return NewClusteredNode(ctx, cfg, map[uint64]string{1: addr}, nil,
+			WithRaftMTLS(&RaftMTLSConfig{CACert: ca.certPEM, Cert: certPEM, Key: keyPEM}),
+			WithClusterCAKeyProvider(provider))
+	}
+}
+
+// admissionCancelContext is cancelled when awaitFounderAdmission starts to
+// wait on it, and not before: the steps of the boot ahead of it see a live
+// context, and the release check cannot end first, as it needs a Raft commit.
+type admissionCancelContext struct {
+	context.Context
+	cancel context.CancelFunc
+}
+
+// Deadline is the first call context.WithTimeout makes on its parent.
+func (c admissionCancelContext) Deadline() (time.Time, bool) {
+	pcs := make([]uintptr, 16)
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(1, pcs)])
+	for more := true; more; {
+		var f runtime.Frame
+		f, more = frames.Next()
+		if strings.HasSuffix(f.Function, ".awaitFounderAdmission") {
+			c.cancel()
+		}
+	}
+	return c.Context.Deadline()
+}
+
+// TestFormation_FounderNotAdmittedIsNotHandedOut boots founders whose release
+// check refuses them, as their store has activated a feature this binary does
+// not know, or whose caller gives up before the check ends. NewClusteredNode
+// returns that error and no node. Unseal returns it and seals the barrier it
+// unsealed, and a later Unseal completes the boot.
+func TestFormation_FounderNotAdmittedIsNotHandedOut(t *testing.T) {
+	ctx, stop := context.WithTimeout(context.Background(), clusterFormationBudget)
+	defer stop()
+	creds := func() seal.Credentials {
+		return seal.MustCredentials(context.Background(), []byte("founder-admission-test"))
+	}
+	cancelled := func(t *testing.T) context.Context {
+		t.Helper()
+		inner, cancel := context.WithCancel(ctx)
+		t.Cleanup(cancel)
+		return admissionCancelContext{Context: inner, cancel: cancel}
+	}
+	// refuseNextStart leaves an activation of an unknown feature in the
+	// store of n and closes it.
+	refuseNextStart := func(t *testing.T, n *Node) {
+		t.Helper()
+		if err := n.svcNode.Load().KV.Put(ctx, featuregate.ActivationPrefix+"future-opcode", []byte("{}")); err != nil {
+			t.Fatalf("activate a future feature: %v", err)
+		}
+		if err := n.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+	}
+	requireRefused := func(t *testing.T, err error) {
+		t.Helper()
+		var unsupported *featuregate.UnsupportedFeatureError
+		if !errors.As(err, &unsupported) {
+			t.Errorf("err = %v, want *featuregate.UnsupportedFeatureError", err)
+		}
+	}
+	requireSealedAgain := func(t *testing.T, n *Node) {
+		t.Helper()
+		if !n.IsSealed() {
+			t.Error("the barrier this Unseal opened must be sealed again")
+		}
+		if n.client.Load() != nil || n.srv.Load() != nil || n.host != nil {
+			t.Error("the failed boot left its client, its server or its Raft host behind")
+		}
+	}
+
+	t.Run("constructor", func(t *testing.T) {
+		_, start := signingFounder(t)
+		n, err := start(cancelled(t))
+		if n != nil {
+			_ = n.Close()
+			t.Error("a founder whose caller gave up was handed out")
+		}
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("cancelled start = %v, want context.Canceled", err)
+		}
+
+		// The failed start released the data directory and the sockets.
+		if n, err = start(ctx); err != nil {
+			t.Fatalf("start after the cancelled one: %v", err)
+		}
+		refuseNextStart(t, n)
+		n, err = start(ctx)
+		if n != nil {
+			_ = n.Close()
+			t.Error("a refused founder was handed out")
+		}
+		requireRefused(t, err)
+	})
+
+	t.Run("unseal", func(t *testing.T) {
+		cfg, start := signingFounder(t)
+		sealClustered(cfg)
+		n, err := start(ctx)
+		if err != nil {
+			t.Fatalf("start: %v", err)
+		}
+		t.Cleanup(func() { _ = n.Close() })
+		if err := n.Unseal(cancelled(t), creds()); !errors.Is(err, context.Canceled) {
+			t.Errorf("cancelled Unseal = %v, want context.Canceled", err)
+		}
+		requireSealedAgain(t, n)
+
+		if err := n.Unseal(ctx, creds()); err != nil {
+			t.Fatalf("Unseal after the cancelled one: %v", err)
+		}
+		if n.Services() == nil {
+			t.Fatal("the retried Unseal handed the founder out before its release check admitted it")
+		}
+		refuseNextStart(t, n)
+		again, err := start(ctx)
+		if err != nil {
+			t.Fatalf("second start: %v", err)
+		}
+		t.Cleanup(func() { _ = again.Close() })
+		requireRefused(t, again.Unseal(ctx, creds()))
+		requireSealedAgain(t, again)
+	})
+}
 
 // TestClusteredNode_UnsealRetriesAfterACancelledBoot_DataPlaneAccessorsCleared
 // covers a boot that fails AFTER wireClientAndServer has already published

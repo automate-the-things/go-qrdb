@@ -16,6 +16,7 @@ package main
 import (
 	"context"
 	"log/slog"
+	"strconv"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterenroll"
 	"github.com/jeremyhahn/go-qrdb/pkg/clustertls"
@@ -43,11 +44,13 @@ type bootstrapServers = clusterenroll.Advertiser
 //  2. Cached certs: data-dir already contains ca.pem, node-cert.pem, and
 //     node-key.pem from a previous run. Loads from the data directory.
 //
-//  3. Single node: static discovery with only one peer. Generates a new CA
-//     and node certificate, persists to data-dir.
+//  3. Single node: static discovery with only one peer, and no --join.
+//     Generates a new CA and node certificate, persists to data-dir.
 //
 //  4. Joining node: bootstrap flags are set. Fetches the CA bundle from the
-//     existing cluster via go-truststrap, generates a leaf cert, persists.
+//     existing cluster via go-truststrap, generates a leaf cert, persists. A
+//     node started with --join belongs to a cluster that has a CA already, so
+//     without bootstrap flags it is refused, however many peers it names.
 //
 //  5. First node: multi-node cluster without bootstrap flags. Generates a
 //     new CA and node certificate, persists to data-dir, and starts bootstrap
@@ -111,6 +114,9 @@ func resolveTLS(f *startFlags, logger *slog.Logger) (*TLSBundle, *bootstrapServe
 	if err != nil {
 		return nil, nil, err
 	}
+	if f.join && !opts.Bootstrap.HasFlags() {
+		return nil, nil, &joinerWithoutCertificateError{dir: f.dataDir}
+	}
 	mat, adv, err := clusterenroll.Resolve(context.Background(), opts, logger)
 	if err != nil {
 		return nil, nil, err
@@ -130,6 +136,21 @@ func resolveTLS(f *startFlags, logger *slog.Logger) (*TLSBundle, *bootstrapServe
 // (config.ResolveJoinToken): it is never read from an inline flag or YAML
 // value, so the only way this function fails is a configured source that
 // cannot be read.
+// joinerWithoutCertificateError refuses a node that is started with --join,
+// holds no cluster certificate and names no way to get one. A CA made here
+// would be one the cluster it joins does not know.
+type joinerWithoutCertificateError struct {
+	// dir is the data directory that holds no certificate.
+	dir string
+}
+
+// Error returns a human-readable description that names the remedy.
+func (e *joinerWithoutCertificateError) Error() string {
+	return "qrdbd: --join: " + strconv.Quote(e.dir) + " holds no cluster certificate and no " +
+		"way to get one is configured: enroll with the --bootstrap-* flags, or name a " +
+		"certificate the cluster's CA issued with --tls-ca-file, --tls-cert-file and --tls-key-file"
+}
+
 func flagsToEnrollOptions(f *startFlags) (*clusterenroll.Options, error) {
 	joinToken, err := joinerToken(f)
 	if err != nil {
@@ -140,7 +161,7 @@ func flagsToEnrollOptions(f *startFlags) (*clusterenroll.Options, error) {
 		ReplicaID:   f.replicaID,
 		TrustDomain: f.clusterTrustDomain,
 		DataDir:     f.dataDir,
-		SingleNode:  isSingleNode(f),
+		SingleNode:  isSingleNode(f) && !f.join,
 		Bootstrap: clusterenroll.BootstrapOptions{
 			NoiseKey:                 f.bootstrapNoiseKey,
 			P256Key:                  f.bootstrapP256Key,
