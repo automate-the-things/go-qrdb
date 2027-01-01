@@ -24,7 +24,8 @@ Fixed:
   starts during the repair.
 - **`UpdateRole` and `DeleteRole` write the record they read (#3132).** A
   stored role whose id is not valid UTF-8 can be renamed, updated and deleted
-  by that id.
+  by that id. A delete marks the role it read in one conditional step on every
+  store that offers one.
 - **A role name that is not valid UTF-8 is refused on create and on rename
   (#3132).** The name index and the record kept different spellings of it, so
   the role was found under neither.

@@ -17,7 +17,9 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 )
 
@@ -111,6 +113,50 @@ func TestRole_IDThatIsNotUTF8(t *testing.T) {
 		f.requireEntries(t, map[string]bool{"a": false, "b": false})
 		f.requireGone(t)
 	}
+}
+
+// batchOnlyStore is a renameStore that offers the guarded batch and no
+// conditional write of a single key.
+type batchOnlyStore struct {
+	kvstore.KVStore
+	batch *renameStore
+}
+
+func (s *batchOnlyStore) HasGuardedBatch() bool { return true }
+
+func (s *batchOnlyStore) PutAllIfUnchanged(ctx context.Context, guardKey string, guardValue []byte, writes []kvstore.KV) (bool, error) {
+	return s.batch.PutAllIfAllUnchanged(ctx, []kvstore.Guard{{Key: guardKey, Value: guardValue}}, writes)
+}
+
+func (s *batchOnlyStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	return s.batch.PutAllIfAllUnchanged(ctx, guards, writes)
+}
+
+var _ kvstore.MultiGuardedBatchKVStore = (*batchOnlyStore)(nil)
+
+// A rename commits after the delete has read the role and before it marks it,
+// on a store whose only conditional write is the guarded batch.
+func TestDeleteRole_RenamedAfterItsReadBatchOnly(t *testing.T) {
+	f := newRenameFixture(t, false)
+	svc, err := NewStore(&batchOnlyStore{KVStore: f.kv, batch: f.kv},
+		WithHolderRevoker(noHolders{}), WithReconcilePolling(time.Millisecond, 500*time.Millisecond))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	renamed := false
+	f.kv.read = func(key string) {
+		if key == primaryKey(f.role.ID) && !renamed {
+			renamed = true
+			if err := f.rename(f.other, "b"); err != nil {
+				t.Errorf("concurrent rename: %v", err)
+			}
+		}
+	}
+	if err := svc.DeleteRole(context.Background(), f.role.ID); err != nil {
+		t.Errorf("DeleteRole: %v", err)
+	}
+	f.requireEntries(t, map[string]bool{"a": false, "b": false})
+	f.requireGone(t)
 }
 
 // A record that is marked for deletion gets no entry on either kind of store.

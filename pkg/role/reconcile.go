@@ -464,12 +464,21 @@ func (s *kvRoleStore) putRole(ctx context.Context, base []byte, r *Role, op stri
 	if !ok {
 		return putFailed, &StoreError{Op: op, Detail: "put primary", Err: ErrStoreNotAtomic}
 	}
+	return s.replaceRole(ctx, atomicStore.CompareAndSwap, base, r, op)
+}
+
+// swapFunc replaces the value of key with next while it is expected, and
+// reports whether it did.
+type swapFunc func(ctx context.Context, key string, expected, next []byte) (bool, error)
+
+// replaceRole is putRole with the store's conditional write given as swap.
+func (s *kvRoleStore) replaceRole(ctx context.Context, swap swapFunc, base []byte, r *Role, op string) (putOutcome, error) {
 	data, err := marshalRole(r)
 	if err != nil {
 		return putFailed, &StoreError{Op: op, Detail: "marshal", Err: err}
 	}
 	pk := primaryKey(r.ID)
-	swapped, err := atomicStore.CompareAndSwap(ctx, pk, base, data)
+	swapped, err := swap(ctx, pk, base, data)
 	if err == nil {
 		if swapped {
 			return putCommitted, nil
