@@ -212,6 +212,7 @@ func TestHomePool_LeaseOrWatchKeepsOpen(t *testing.T) {
 			if err != nil {
 				t.Fatalf("OpenHome: %v", err)
 			}
+			t.Cleanup(release)
 			return release
 		},
 	}
@@ -226,7 +227,7 @@ func TestHomePool_LeaseOrWatchKeepsOpen(t *testing.T) {
 			if !f.homeIsOpen("busy") {
 				t.Fatal("the sweep closed a home in use")
 			}
-			if _, _, err := f.homes.OpenHome(ctx, f.barrier(t, "other")); err == nil {
+			if err := openHomeErr(ctx, f.homes, f.barrier(t, "other")); err == nil {
 				t.Fatal("a full pool closed a home in use")
 			}
 			f.homes.mu.Lock()
@@ -259,7 +260,8 @@ func TestHomePool_LimitReachedIsTyped(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenHome(acme): %v", err)
 	}
-	_, _, err = f.homes.OpenHome(context.Background(), f.barrier(t, "globex"))
+	defer release()
+	err = openHomeErr(context.Background(), f.homes, f.barrier(t, "globex"))
 	var limit *homePoolLimitError
 	if !errors.As(err, &limit) || limit.Limit != 1 {
 		t.Fatalf("OpenHome over the limit = %v, want homePoolLimitError with limit 1", err)

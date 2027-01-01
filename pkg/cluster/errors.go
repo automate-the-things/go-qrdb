@@ -15,6 +15,8 @@ package cluster
 
 import (
 	"strconv"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/memberidentity"
 )
 
 // QuorumError is returned when quorum cannot be established.
@@ -189,29 +191,11 @@ func (e *MembershipCauseError) Unwrap() error {
 // MemberIdentityParseError is returned when a member-identity specification is
 // not "replicaID=identity" with a non-zero replica ID, or names a replica a
 // second time.
-type MemberIdentityParseError struct {
-	// Input is the malformed specification.
-	Input string
-}
-
-// Error returns a human-readable description of the parse failure.
-func (e *MemberIdentityParseError) Error() string {
-	return "cluster: invalid member identity " + strconv.Quote(e.Input) +
-		", expected a unique replicaID=spki:<sha256-hex> with a non-zero replica ID"
-}
+type MemberIdentityParseError = memberidentity.ParseError
 
 // MemberIdentityFormatError is returned when an identity is not the
 // "spki:<64 lower-case hex digits>" form go-quicraft produces.
-type MemberIdentityFormatError struct {
-	// Identity is the rejected value.
-	Identity string
-}
-
-// Error returns a human-readable description of the format failure.
-func (e *MemberIdentityFormatError) Error() string {
-	return "cluster: member identity " + strconv.Quote(e.Identity) +
-		" is not of the form spki:<64 lower-case hex digits>"
-}
+type MemberIdentityFormatError = memberidentity.FormatError
 
 // MemberIdentityCertificateError is returned when a node identity cannot be
 // derived from certificate material.

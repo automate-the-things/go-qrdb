@@ -827,6 +827,9 @@ func runSubTTLRenewalCycles(
 
 	for cycle := 1; cycle <= cycles; cycle++ {
 		// The two intervals, measured apart. Neither is inferred from the other.
+		// The sleep is the renewal cadence itself and one of the two measured
+		// intervals, so it stays a sleep: there is no condition to wait for, and
+		// waking early on Done would change the interval sleepOver reports.
 		sleepStart := time.Now()
 		time.Sleep(renewEvery)
 		sleepOver := time.Since(sleepStart) - renewEvery
