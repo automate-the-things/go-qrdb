@@ -624,7 +624,9 @@ func startRefreshing(t *testing.T, store MembershipStore, opts ...AdvertiseOptio
 // A store that refuses four of every five seconds, as a leader does whose
 // leadership is asked away again and again, still renews the record inside
 // its lifetime: a refused renewal is tried again before the next tick
-// (go-qrdb#2976).
+// (go-qrdb#2976). This store renews with one accepted call; that the store of
+// the SDK does too after a refusal is TestMembershipStore_RefusedRenewalKeepsTheLease
+// in sdk/go.
 func TestAdvertiser_Refresh_RenewsBetweenRefusals(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const period, open = 5 * time.Second, time.Second

@@ -21,6 +21,8 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 
@@ -578,20 +580,161 @@ func TestMoveTenantGroupShard_LeaderRouting_TransfersAwayWhenSelfIsSource(t *tes
 }
 
 // TestMoveTenantGroupShard_LeaderRouting_SelfIsSourceTransferTimeout
-// verifies that when the leadership transfer itself times out (the new
-// leader never actually takes over), resolveMoveLeader degrades to LOCAL
-// execution rather than forwarding to a stale/incorrect address -- mirroring
-// resolveGroupLeader's own degrade-to-local behavior when the leader cannot
-// be resolved. The subsequent AddObserver/RemoveFollowerNode calls proceed
-// (and, in this fake, succeed) since the underlying RaftHost double does not
-// itself enforce leader-only semantics.
+// verifies that a leadership transfer that times out fails the move at step
+// "leader-transfer" and changes nothing. The transfer can still be active when
+// the wait ends, and the leader refuses membership changes until it lapses, so
+// going on would record a destination that Raft then turns away; and this node
+// is the leader the move would remove.
 func TestMoveTenantGroupShard_LeaderRouting_SelfIsSourceTransferTimeout(t *testing.T) {
-	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		host := &fakeRaftHost{leaderID: 1, leaderOK: true, transferNoop: true}
+		mve := refusedSelfSourceMove(t, host)
+		var lte *LeaderTransferTimeoutError
+		if !errors.As(mve, &lte) || lte.ShardID != 10 || lte.FromReplicaID != 1 {
+			t.Errorf("cause = %v, want *LeaderTransferTimeoutError for replica 1 of shard 10", mve.Err)
+		}
+		if len(host.transferCalls) != 2 {
+			t.Errorf("expected exactly 2 RequestLeaderTransfer attempts, got %d", len(host.transferCalls))
+		}
+	})
+}
 
+// TestMoveTenantGroupShard_LeaderRouting_SelfIsSourceTransferRefused verifies
+// that a transfer the host turns away fails the move the same way.
+func TestMoveTenantGroupShard_LeaderRouting_SelfIsSourceTransferRefused(t *testing.T) {
+	host := &fakeRaftHost{leaderID: 1, leaderOK: true, transferErr: quicraft.ErrSystemBusy}
+	if mve := refusedSelfSourceMove(t, host); !errors.Is(mve, quicraft.ErrSystemBusy) {
+		t.Errorf("cause = %v, want quicraft.ErrSystemBusy", mve.Err)
+	}
+}
+
+// lateLeaderHost is a RaftHost whose group has no known leader until electedAt.
+// From then on it answers as the fakeRaftHost it wraps.
+type lateLeaderHost struct {
+	*fakeRaftHost
+	electedAt time.Time
+}
+
+func (h *lateLeaderHost) LeaderReplicaID(ctx context.Context, shardID uint64) (uint64, bool, error) {
+	if time.Now().Before(h.electedAt) {
+		return 0, false, nil
+	}
+	return h.fakeRaftHost.LeaderReplicaID(ctx, shardID)
+}
+
+// TestMoveTenantGroupShard_LeaderRouting_SelfIsSourceLeaderUnknown verifies
+// that a move whose source is this node waits for the group's leader and never
+// runs here. An election the source wins makes it the replica the move would
+// remove while it leads.
+func TestMoveTenantGroupShard_LeaderRouting_SelfIsSourceLeaderUnknown(t *testing.T) {
+	const election = time.Second
+
+	t.Run("source elected and does not hand over", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			host := &fakeRaftHost{leaderID: 1, leaderOK: true, transferNoop: true}
+			mve := selfSourceMove(t, &lateLeaderHost{fakeRaftHost: host, electedAt: time.Now().Add(election)}, host)
+			var lte *LeaderTransferTimeoutError
+			if mve.Step != "leader-transfer" || !errors.As(mve, &lte) || lte.FromReplicaID != 1 {
+				t.Errorf("move = %v, want *LeaderTransferTimeoutError for replica 1 at step leader-transfer", mve)
+			}
+		})
+	})
+
+	t.Run("source elected and hands over", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			host := &fakeRaftHost{leaderID: 1, leaderOK: true}
+			mve := selfSourceMove(t, &lateLeaderHost{fakeRaftHost: host, electedAt: time.Now().Add(election)}, host)
+			var nle *NotLeaderError
+			if mve.Step != "leader-routing" || !errors.As(mve, &nle) || nle.LeaderAddress != "node-b:9100" {
+				t.Errorf("move = %v, want *NotLeaderError naming node-b:9100", mve)
+			}
+			if len(host.transferCalls) != 1 {
+				t.Errorf("%d transfer requests, want 1", len(host.transferCalls))
+			}
+		})
+	})
+
+	t.Run("another replica elected", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			host := &fakeRaftHost{leaderID: 2, leaderOK: true}
+			mve := selfSourceMove(t, &lateLeaderHost{fakeRaftHost: host, electedAt: time.Now().Add(election)}, host)
+			var nle *NotLeaderError
+			if mve.Step != "leader-routing" || !errors.As(mve, &nle) || nle.LeaderAddress != "node-b:9100" {
+				t.Errorf("move = %v, want *NotLeaderError naming node-b:9100", mve)
+			}
+			if len(host.transferCalls) != 0 {
+				t.Errorf("%d transfer requests, want none", len(host.transferCalls))
+			}
+		})
+	})
+
+	t.Run("no leader elected", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			mve := refusedSelfSourceMove(t, &fakeRaftHost{})
+			var slt *ShardLeaderTimeoutError
+			if !errors.As(mve, &slt) || slt.ShardID != 10 {
+				t.Errorf("cause = %v, want *ShardLeaderTimeoutError for shard 10", mve.Err)
+			}
+		})
+	})
+}
+
+// TestMoveTenantGroupShard_LeaderRouting_SelfIsSoleVoter verifies that the
+// only voter of a dedicated group is not moved off the node that runs it: no
+// other replica can take the leadership the move has to take away first.
+func TestMoveTenantGroupShard_LeaderRouting_SelfIsSoleVoter(t *testing.T) {
+	p := &placement.Placement{
+		TenantID: "acme", Database: "db1", ShardID: 10, RF: 1,
+		Replicas: []placement.Replica{
+			{ReplicaID: 1, NodeID: "node-a:9100", RaftAddr: "node-a:9100", State: placement.ReplicaStateActive},
+		},
+	}
+	store := newTestPlacementStore(t, p)
+	host := &fakeRaftHost{leaderID: 1, leaderOK: true}
+	svc := &RebalanceService{
+		host:           hostForMove(t),
+		placementStore: store,
+		selfNodeID:     "node-a:9100",
+		raftHost:       host,
+		logger:         testLogger(),
+	}
+
+	err := svc.moveTenantGroupShard(context.Background(), RebalanceMovePlan{ShardID: 10, FromNode: "node-a:9100", ToNode: "node-c:9100"}, p)
+	var mve *RebalanceMoveError
+	var sole *RebalanceSoleReplicaError
+	if !errors.As(err, &mve) || mve.Step != "leader-transfer" || !errors.As(err, &sole) {
+		t.Fatalf("moveTenantGroupShard = %v, want *RebalanceSoleReplicaError at step leader-transfer", err)
+	}
+	if len(host.observerCalls) != 0 || len(host.removeCalls) != 0 {
+		t.Errorf("membership changed: %d AddObserver and %d RemoveFollowerNode calls, want none", len(host.observerCalls), len(host.removeCalls))
+	}
+	current, err := store.Get(context.Background(), p.TenantID, p.Database)
+	if err != nil {
+		t.Fatalf("store.Get: %v", err)
+	}
+	if len(current.Replicas) != 1 {
+		t.Errorf("placement holds %d replicas, want the 1 it had", len(current.Replicas))
+	}
+}
+
+// refusedSelfSourceMove runs selfSourceMove on host and fails unless the move
+// stopped at the leadership transfer.
+func refusedSelfSourceMove(t *testing.T, host *fakeRaftHost) *RebalanceMoveError {
+	t.Helper()
+	mve := selfSourceMove(t, host, host)
+	if mve.Step != "leader-transfer" {
+		t.Fatalf("moveTenantGroupShard = %v, want *RebalanceMoveError at step leader-transfer", mve)
+	}
+	return mve
+}
+
+// selfSourceMove moves a replica off node-a, which runs the move on host, and
+// returns the refusal. calls is the fake that records host's requests. It
+// fails unless the move left the placement and the membership unchanged.
+func selfSourceMove(t *testing.T, host RaftHost, calls *fakeRaftHost) *RebalanceMoveError {
+	t.Helper()
 	p := newTestPlacement("acme", "db1", 10)
 	store := newTestPlacementStore(t, p)
-
-	host := &fakeRaftHost{leaderID: 1, leaderOK: true, transferNoop: true}
 	svc := &RebalanceService{
 		host:           hostForMove(t),
 		placementStore: store,
@@ -601,12 +744,22 @@ func TestMoveTenantGroupShard_LeaderRouting_SelfIsSourceTransferTimeout(t *testi
 	}
 
 	move := RebalanceMovePlan{ShardID: 10, FromNode: "node-a:9100", ToNode: "node-c:9100"}
-	if err := svc.moveTenantGroupShard(context.Background(), move, p); err != nil {
-		t.Fatalf("unexpected error (must degrade to local execution): %v", err)
+	err := svc.moveTenantGroupShard(context.Background(), move, p)
+	if len(calls.observerCalls) != 0 || len(calls.removeCalls) != 0 {
+		t.Errorf("membership changed: %d AddObserver and %d RemoveFollowerNode calls, want none", len(calls.observerCalls), len(calls.removeCalls))
 	}
-	if len(host.transferCalls) != 2 {
-		t.Fatalf("expected exactly 2 RequestLeaderTransfer attempts, got %d", len(host.transferCalls))
+	current, gerr := store.Get(context.Background(), p.TenantID, p.Database)
+	if gerr != nil {
+		t.Fatalf("store.Get: %v", gerr)
 	}
+	if len(current.Replicas) != 2 {
+		t.Errorf("placement holds %d replicas, want the 2 it had", len(current.Replicas))
+	}
+	var mve *RebalanceMoveError
+	if !errors.As(err, &mve) {
+		t.Fatalf("moveTenantGroupShard = %v, want *RebalanceMoveError", err)
+	}
+	return mve
 }
 
 // ---------------------------------------------------------------------------
@@ -1679,6 +1832,52 @@ func TestExecuteRebalance_SharedRoutingAfterDedicatedMove(t *testing.T) {
 			}
 			if err != nil || result.MovesCompleted != 1 || len(result.Failures) != 1 || result.Failures[0].Step != "leader-routing" {
 				t.Fatalf("ExecuteRebalance = (%+v, %v), want the dedicated move completed and a leader-routing failure", result, err)
+			}
+		})
+	}
+}
+
+// TestExecuteRebalance_RoutingAfterAFailedTransfer verifies that a move whose
+// leadership transfer failed stays in the result when a later move needs
+// another node. The node a forwarded call reaches would not report the
+// failure: only the leader that is the source makes the transfer.
+func TestExecuteRebalance_RoutingAfterAFailedTransfer(t *testing.T) {
+	elsewhere := newTestPlacement("acme", "db2", 11)
+	for i, addr := range []string{"node-x:9100", "node-y:9100"} {
+		elsewhere.Replicas[i].NodeID, elsewhere.Replicas[i].RaftAddr = addr, addr
+	}
+	dedicatedFails := RebalanceMovePlan{ShardID: 10, FromNode: "node-b:9100", ToNode: "node-c:9100"}
+	dedicatedRoutes := RebalanceMovePlan{ShardID: 11, FromNode: "node-x:9100", ToNode: "node-c:9100"}
+
+	for _, tc := range []struct {
+		name   string
+		leader uint64 // of the shared shard
+		moves  []RebalanceMovePlan
+	}{
+		{"dedicated, then shared", 3, []RebalanceMovePlan{dedicatedFails, moveOff(moveNode2)}},
+		{"dedicated, then dedicated", 3, []RebalanceMovePlan{dedicatedFails, dedicatedRoutes}},
+		{"shared, then dedicated", 1, []RebalanceMovePlan{moveOff(moveNode1), dedicatedRoutes}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			host := newMovingHost()
+			host.leader = tc.leader
+			host.failOp["transfer"] = quicraft.ErrSystemBusy
+			svc := NewRebalanceService(host,
+				WithRebalancePlacementStore(newTestPlacementStore(t, newTestPlacement("acme", "db1", 10), elsewhere)),
+				WithRebalanceSelfNodeID("node-b:9100"),
+				WithRebalanceRaftHost(&fakeRaftHost{leaderID: 2, leaderOK: true, transferErr: quicraft.ErrSystemBusy}),
+			)
+			result, err := svc.ExecuteRebalance(context.Background(), &RebalancePlanResult{Moves: tc.moves})
+			if err != nil {
+				t.Fatalf("ExecuteRebalance = %v, want the failed moves reported", err)
+			}
+			if result.MovesFailed != 2 || len(result.Failures) != 2 {
+				t.Fatalf("result = %+v, want 2 failed moves", result)
+			}
+			for i, step := range []string{"leader-transfer", "leader-routing"} {
+				if got := result.Failures[i]; got.Step != step || got.ShardID != tc.moves[i].ShardID {
+					t.Errorf("failure %d = %+v, want shard %d at step %s", i, got, tc.moves[i].ShardID, step)
+				}
 			}
 		})
 	}

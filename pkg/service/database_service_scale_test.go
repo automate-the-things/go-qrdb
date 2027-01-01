@@ -1771,7 +1771,8 @@ func TestTransferLeadershipAwayFromRemoved_AsksAgainAfterAnIgnoredRequest(t *tes
 
 // repeatedTransfer models the leader of a shard whose transfer target ignores
 // the first request. As Raft does, it refuses proposals while a transfer is
-// active and drops a request made meanwhile without telling the caller.
+// active, linearizable reads too, and drops a request made meanwhile without
+// telling the caller.
 type repeatedTransfer struct {
 	leader uint64
 	// lapse is how long the first transfer stays active.
@@ -1780,6 +1781,12 @@ type repeatedTransfer struct {
 	refusals int
 	// deaf makes the target ignore the repeat too.
 	deaf bool
+	// leaseless is a shard with no lease: its checkpoint proposes nothing, so
+	// it succeeds while a transfer is active.
+	leaseless bool
+	// rejected, when set, is what a read gets while the first transfer is
+	// active, from a host that turns it away before it looks at the transfer.
+	rejected error
 	// atRepeat, when set, stands in for the checkpoint ahead of a repeat once
 	// the first transfer has lapsed. A nil answer never arrives.
 	atRepeat func() <-chan error
@@ -1807,10 +1814,17 @@ func (r *repeatedTransfer) request(target uint64) error {
 	return nil
 }
 
+// active reports whether the first transfer has yet to lapse.
+func (r *repeatedTransfer) active() bool {
+	return len(r.accepted) > 0 && time.Since(r.first) < r.lapse
+}
+
 func (r *repeatedTransfer) checkpoint() <-chan error {
 	answer := make(chan error, 1)
 	switch {
-	case len(r.accepted) > 0 && time.Since(r.first) < r.lapse:
+	case r.leaseless:
+		answer <- nil
+	case r.active():
 		answer <- &ProposeError{Err: quicraft.ErrTransferInProgress}
 	case len(r.accepted) > 0 && r.atRepeat != nil:
 		return r.atRepeat()
@@ -1827,6 +1841,16 @@ func (r *repeatedTransfer) host() *mockHost {
 		getLeaderIDFn: func(uint64) (uint64, bool, error) { return r.leader, true, nil },
 		staleReadFn: func(context.Context, uint64, any) (any, error) {
 			return r.checkpoint(), nil
+		},
+		syncReadFn: func(context.Context, uint64, any) (any, error) {
+			switch {
+			case !r.active():
+				return nil, nil
+			case r.rejected != nil:
+				return nil, r.rejected
+			default:
+				return nil, quicraft.ErrTransferInProgress
+			}
 		},
 		requestLeaderTransferFn: func(_ context.Context, _, target uint64) error { return r.request(target) },
 	}
@@ -1915,6 +1939,26 @@ func testRepeatedTransfer(t *testing.T, move func(ctx context.Context, r *repeat
 						t.Errorf("last checkpoint %v after the first request and repeat %v after, want the checkpoint after the lapse and right before the repeat",
 							last.Sub(r.first), r.accepted[1].Sub(r.first))
 					}
+				}
+			})
+		})
+	}
+
+	// Without a lease the checkpoint proposes nothing, so only the read tells
+	// that the first transfer is active.
+	for name, rejected := range map[string]error{
+		"the first transfer of a shard without leases lapses late": nil,
+		"the read times out in Raft before the first lapses":       quicraft.ErrTimeout,
+		"the read is refused as busy before the first lapses":      quicraft.ErrSystemBusy,
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := &repeatedTransfer{leader: 1, lapse: 3250 * time.Millisecond, leaseless: true, rejected: rejected}
+				if err := move(context.Background(), r, nil); err != nil {
+					t.Fatalf("transfer = %v, want nil", err)
+				}
+				if len(r.accepted) != 2 || r.dropped != 0 {
+					t.Fatalf("%d requests accepted and %d sent into an active transfer, want 2 and 0", len(r.accepted), r.dropped)
 				}
 			})
 		})

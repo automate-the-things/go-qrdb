@@ -142,6 +142,14 @@ func (n *multiProtoNode) stop(t *testing.T) {
 // anywhere in the cluster: a follower leads no shard of its own.
 func (n *multiProtoNode) startAgain(t *testing.T, prefix string) {
 	t.Helper()
+	n.startUnsealed(t, prefix)
+	n.awaitServing(t)
+}
+
+// startUnsealed starts a node that stop stopped and unseals it. It returns
+// before the node serves; awaitServing waits for that.
+func (n *multiProtoNode) startUnsealed(t *testing.T, prefix string) {
+	t.Helper()
 	var tee []io.Writer
 	if n.log != nil {
 		tee = append(tee, n.log)
@@ -150,6 +158,11 @@ func (n *multiProtoNode) startAgain(t *testing.T, prefix string) {
 
 	waitForBarrierStatusReachable(t, n.ca, n.restPort, 90*time.Second)
 	n.unsealOrDumpCluster(t)
+}
+
+// awaitServing waits until every transport of an unsealed node serves.
+func (n *multiProtoNode) awaitServing(t *testing.T) {
+	t.Helper()
 	waitForHealthy(t, n.dataDir, 60*time.Second)
 	waitForAdmin(t, n.ca.Pool, n.restPort, 90*time.Second)
 	leaderPorts := []int{n.restPort}

@@ -98,10 +98,10 @@ type RebalanceMoveError struct {
 	TenantID string
 
 	// Step names the move phase that failed. Both kinds of move use
-	// "leader-routing", "wait-leader", "find-source", "add-observer" and
-	// "remove-node". A dedicated group's move adds "dropping", "volume-move",
-	// "add-placement" and "remove-placement"; a shared shard's adds
-	// "leader-transfer", "catch-up" and "promote".
+	// "leader-transfer", "leader-routing", "wait-leader", "find-source",
+	// "add-observer" and "remove-node". A dedicated group's move adds
+	// "dropping", "volume-move", "add-placement" and "remove-placement"; a
+	// shared shard's adds "catch-up" and "promote".
 	Step string
 
 	// Err is the underlying error that caused the step to fail.
@@ -184,7 +184,8 @@ func (e *InvalidTargetBalanceError) Error() string {
 }
 
 // RebalanceSoleReplicaError is returned (and logged) for a planned move of a
-// shared shard whose source is its only voter. That voter is the leader, and a
+// shard whose source is its only voter: a shared shard, or a dedicated group
+// whose source runs the move. That voter is the leader, and a
 // leader that removes itself can strand the one replica left behind, so the
 // shard needs a second voter before its first can move.
 type RebalanceSoleReplicaError struct {

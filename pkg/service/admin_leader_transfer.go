@@ -57,7 +57,8 @@ func (e *LeaderTransferUnsupportedError) Error() string {
 // must catch up and win an election), so this bounds the wait with the same
 // loop RemoveMember uses to move leadership off a replica it removes. A
 // target that has just restarted ignores the first request, so the wait sends
-// it once more after that window (defaultLeaderTransferRetryInterval); a
+// it once more after that window (defaultLeaderTransferRetryInterval) and once
+// the first transfer is no longer active, because Raft would drop it before; a
 // repeat the host refuses is tried again and does not count. It takes no lease
 // checkpoint: the new leader counts leases from the periodic ones.
 //
@@ -93,7 +94,7 @@ func (s *AdminService) TransferLeadership(ctx context.Context, shardID, targetRe
 	return awaitLeaderTransfer(ctx,
 		func() (uint64, bool, error) { return s.host.LeaderID(shardID) },
 		func(id uint64) bool { return id == targetReplicaID },
-		nil,
+		leaderTransferLapsed(s.host, shardID),
 		func() error { return s.host.RequestLeaderTransfer(ctx, shardID, targetReplicaID) },
 		&LeaderTransferTimeoutError{ShardID: shardID, FromReplicaID: from, ToReplicaID: targetReplicaID, Timeout: timeout})
 }
