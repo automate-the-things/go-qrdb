@@ -343,7 +343,9 @@ A value over a limit is refused before anything is written —
 `*tenant.TenantFieldError` naming the field, 400 / `INVALID_ARGUMENT` — so a
 refused update changes none of the tenant's fields.
 
-Quotas — `-1` unlimited, `0` system default:
+Quotas — `-1` unlimited, `0` none, a field left out the deployment's default
+(`tenant.default_quotas`). An update replaces the tenant's quotas, so a field
+it leaves out is the default again:
 
 ```json
 { "max_databases": 20, "max_raft_groups": 5,
