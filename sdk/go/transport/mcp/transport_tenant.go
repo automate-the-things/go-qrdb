@@ -24,6 +24,7 @@ import (
 	mcpclient "github.com/mark3labs/mcp-go/client"
 
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/layersend"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/placementsend"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/tenantinit"
 )
@@ -43,6 +44,9 @@ type mcpTenantInfo struct {
 	Description   string                        `json:"description,omitempty"`
 	Metadata      map[string]string             `json:"metadata,omitempty"`
 	Status        transport.TenantStatus        `json:"status,omitempty"`
+	Plan          string                        `json:"plan,omitempty"`
+	PlanRequest   *transport.TenantPlanRequest  `json:"plan_request,omitempty"`
+	NotEnforced   []string                      `json:"not_enforced,omitempty"`
 	// Refusal is set when the answering node will not serve this
 	// tenant's data (docs/volume-pools/api.md's TenantRefusal); absent
 	// otherwise. Another node may still serve it.
@@ -367,6 +371,9 @@ func (t *Transport) UpdateTenantQuotas(ctx context.Context, req *transport.Updat
 	if t.closed.Load() {
 		return nil, &transport.ClosedError{}
 	}
+	if err := layersend.Require(ctx, "UpdateTenantQuotas", len(req.Quotas.Layers), t.Capabilities, permissionDeniedStatus); err != nil {
+		return nil, err
+	}
 
 	args := map[string]any{"id": req.TenantID}
 	for key, limit := range map[string]*int64{
@@ -392,6 +399,9 @@ func (t *Transport) UpdateTenantQuotas(ctx context.Context, req *transport.Updat
 			args[key] = *limit
 		}
 	}
+	if len(req.Quotas.Layers) > 0 {
+		args["layers"] = req.Quotas.Layers
+	}
 
 	text, err := t.callTool(ctx, "qrdb_tenant_update_quotas", args)
 	if err != nil {
@@ -415,6 +425,9 @@ func (t *Transport) UpdateTenantEntitlements(ctx context.Context, req *transport
 	if req == nil {
 		return nil, &transport.RequestError{Method: "UpdateTenantEntitlements", Err: &transport.NilRequestError{}}
 	}
+	if err := layersend.Require(ctx, "UpdateTenantEntitlements", len(req.Entitlements.Layers), t.Capabilities, permissionDeniedStatus); err != nil {
+		return nil, err
+	}
 
 	args := map[string]any{
 		"id":                           req.TenantID,
@@ -425,6 +438,9 @@ func (t *Transport) UpdateTenantEntitlements(ctx context.Context, req *transport
 		"allow_dedicated_wal":          req.Entitlements.AllowDedicatedWAL,
 		"allow_sqlite_vfs":             req.Entitlements.AllowSQLiteVFS,
 		"allowed_barrier_modes":        strings.Join(req.Entitlements.AllowedBarrierModes, ","),
+	}
+	if len(req.Entitlements.Layers) > 0 {
+		args["layers"] = req.Entitlements.Layers
 	}
 
 	text, err := t.callTool(ctx, "qrdb_tenant_update_entitlements", args)
@@ -821,6 +837,9 @@ func mcpTenantInfoToTransport(m *mcpTenantInfo) transport.TenantInfo {
 		Metadata:      m.Metadata,
 		Status:        m.Status,
 		Refusal:       m.Refusal,
+		Plan:          m.Plan,
+		PlanRequest:   m.PlanRequest,
+		NotEnforced:   m.NotEnforced,
 	}
 	if m.CreatedAt != "" {
 		if parsed, err := time.Parse(time.RFC3339, m.CreatedAt); err == nil {

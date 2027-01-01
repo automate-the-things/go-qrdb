@@ -45,6 +45,11 @@ type TenantQuotas struct {
 	// MaxSQLiteDatabases caps the number of SQLite databases a tenant may hold
 	// in the sqlite-vfs page store (a soft bound).
 	MaxSQLiteDatabases *int64 `json:"max_sqlite_databases,omitempty"`
+	// Layers holds the limits of the layers that run on the cluster, by
+	// dimension name ("media.max_streams"). A name that is absent takes the
+	// operator's default, 0 allows none, and -1 is no limit. An update changes
+	// the names it carries and leaves the others as they are.
+	Layers map[string]int64 `json:"layers,omitempty"`
 }
 
 // TenantEntitlements describes which isolation tiers and dedicated-storage
@@ -70,6 +75,26 @@ type TenantEntitlements struct {
 	// may be placed on; the first entry is its default. Fail-closed: empty
 	// entitles no pool.
 	AllowedVolumePools []string `json:"allowed_volume_pools,omitempty"`
+	// Layers holds the entitlements of the layers that run on the cluster, by
+	// dimension name. An update changes the names it carries and leaves the
+	// others as they are.
+	Layers map[string]TenantEntitlementValue `json:"layers,omitempty"`
+}
+
+// TenantEntitlementValue is the value of one layer's entitlement: whether it
+// is granted, or the names it allows, as the layer declares it.
+type TenantEntitlementValue struct {
+	Granted bool     `json:"granted,omitempty"`
+	Names   []string `json:"names,omitempty"`
+}
+
+// TenantPlanRequest is a plan asked for and not yet applied: the plan's id,
+// and the quotas and entitlements asked for where the request gives its own.
+type TenantPlanRequest struct {
+	Plan         string              `json:"plan"`
+	Quotas       *TenantQuotas       `json:"quotas,omitempty"`
+	Entitlements *TenantEntitlements `json:"entitlements,omitempty"`
+	RequestedAt  time.Time           `json:"requested_at"`
 }
 
 // TenantIsolationType controls the data isolation strategy for a tenant.
@@ -131,6 +156,15 @@ type TenantInfo struct {
 	// Refusal is set when the answering node will not serve this tenant's
 	// data; nil otherwise. Another node may still serve it.
 	Refusal *TenantRefusal `json:"refusal,omitempty"`
+	// Plan is the id of the tenant's plan; empty when it has none.
+	Plan string `json:"plan,omitempty"`
+	// PlanRequest is the plan asked for and not yet applied; nil when none
+	// is.
+	PlanRequest *TenantPlanRequest `json:"plan_request,omitempty"`
+	// NotEnforced lists, sorted, the layer names of the tenant's quotas and
+	// entitlements that the answering node does not know. The record keeps
+	// their values; nothing on that node holds the tenant to them.
+	NotEnforced []string `json:"not_enforced,omitempty"`
 }
 
 // TenantRefusal is the answering node's own view of why it will not serve
