@@ -137,18 +137,14 @@ func getVectorResponseToProto(v *service.GetVectorResponse) (*pb.VectorDataProto
 	if v == nil {
 		return nil, nil
 	}
-	metadataJSON, err := marshalMetadata(v.Metadata)
-	if err != nil {
-		return nil, err
-	}
-	return &pb.VectorDataProto{
-		Id:           formatVectorID(v.ID),
-		Vector:       v.Vector,
-		MetadataJson: metadataJSON,
-		Version:      int64(v.Version),
-		CreatedAt:    v.CreatedAt,
-		UpdatedAt:    v.UpdatedAt,
-	}, nil
+	return vectorDataToProto(&service.VectorData{
+		ID:        v.ID,
+		Vector:    v.Vector,
+		Metadata:  v.Metadata,
+		Version:   v.Version,
+		CreatedAt: v.CreatedAt,
+		UpdatedAt: v.UpdatedAt,
+	})
 }
 
 // protoToVectorData converts a proto VectorDataProto to a service-layer

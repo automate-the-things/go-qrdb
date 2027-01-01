@@ -28,10 +28,12 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/bootstrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/statemachine"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
@@ -61,14 +63,17 @@ func TestInitSealSubsystem_InvalidCredentialStrategy_Error(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// initSealSubsystem: canceled context during List causes SealBarrierError
+// initSealSubsystem: a canceled context does not stop the node-local build
 // ---------------------------------------------------------------------------
 
+// The seal store is a local engine whose reads and writes take no context
+// (seal.StorageAdapter), so a context canceled before the call still yields a
+// complete, sealed subsystem over a stamped store.
 func TestInitSealSubsystem_CanceledContextOnList(t *testing.T) {
 	dir := t.TempDir()
 
 	ctx, cancel := context.WithCancel(context.Background())
-	cancel() // immediately canceled so List returns ctx.Err()
+	cancel()
 
 	f := &startFlags{
 		dataDir:      dir,
@@ -76,13 +81,15 @@ func TestInitSealSubsystem_CanceledContextOnList(t *testing.T) {
 		sealConfig:   qrdbconfig.SealConfig{Strategy: ""},
 	}
 
-	_, err := initSealSubsystem(f, ctx, nil)
-	// A canceled context may cause List to fail → SealBarrierError, or it
-	// may succeed before context is checked. Either is acceptable here; we
-	// just verify the function does not panic.
-	if err != nil {
-		t.Logf("initSealSubsystem returned (acceptable): %v", err)
-	}
+	sub, err := initSealSubsystem(f, ctx, nil)
+	require.NoError(t, err)
+	defer func() { _ = sub.Close() }()
+
+	require.NotNil(t, sub.SealBarrier)
+	assert.True(t, sub.SealBarrier.IsSealed(), "a fresh passphrase barrier must stay sealed")
+	keys, err := seal.NewStorageAdapter(sub.SealStore).List(context.Background(), "")
+	require.NoError(t, err)
+	assert.NotEmpty(t, keys, "the format sentinel must be written")
 }
 
 // ---------------------------------------------------------------------------
@@ -170,23 +177,26 @@ func TestRunFirstBoot_WithBarriers_FreshBoot_ThenFirstBootError(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = sub.Close() }()
 
-	// Admin does not exist yet → BootstrapSystem runs but will fail because
-	// the barrier is sealed (not initialized/unsealed). The failure is
-	// wrapped as FirstBootError and the function falls through to
-	// waitForAdminReplication. Use a short context so that leg times out.
+	// Admin does not exist yet, so BootstrapSystem runs. The barrier was never
+	// initialized and first boot passes no passphrase, so it refuses before
+	// any first-boot write, and the refusal is returned as it is: only a
+	// NotLeader first-boot failure waits for the leader to replicate the
+	// admin.
 	userSvc := &mockUserServicer{
 		getUserByUsernameFn: func(_ context.Context, _ string, _ string) (*user.User, error) {
 			return nil, &user.UserNotFoundError{Lookup: "admin"}
 		},
 	}
+	var rolesTouched atomic.Bool
 	roleSvc := &mockRoleServicer{
 		createRoleFn: func(_ context.Context, _ *role.CreateRoleRequest) (*role.Role, error) {
+			rolesTouched.Store(true)
 			return nil, errors.New("not leader")
 		},
 	}
 	node := &mockRaftNode{}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
 	err = runFirstBoot(
@@ -195,10 +205,9 @@ func TestRunFirstBoot_WithBarriers_FreshBoot_ThenFirstBootError(t *testing.T) {
 		false, sub.BarrierRegistry, seal.StrategyID("passphrase"),
 		auth.MTLSBindingEnrolled, nil, nil, nil, nil, soTrustSeams{})
 
-	// We expect an error (waitForAdminReplication times out).
-	if err != nil {
-		t.Logf("runFirstBoot returned (acceptable): %v", err)
-	}
+	var missing *bootstrap.MissingPassphraseError
+	require.ErrorAs(t, err, &missing)
+	assert.False(t, rolesTouched.Load(), "no role may be written while the barrier is not initialized")
 }
 
 // ---------------------------------------------------------------------------
@@ -667,11 +676,7 @@ func TestWaitForLeaderElection_EndsOnlyWithItsContext(t *testing.T) {
 // ---------------------------------------------------------------------------
 // seal_subsystem.go: awaitUnseal — lifecycle.BuildSealServicesOnly error path
 //
-// When f.dataDir does not exist (or is a file), BuildSealServicesOnly may
-// fail. The simplest trigger is passing a bundle with a nil TLSConfig so
-// the server can't start — but BuildSealServicesOnly construction itself
-// should fail. We use an empty dataDir with a file at the seal-data-dir
-// path to block the service build.
+// A subsystem with no credential core is refused before any listener opens.
 // ---------------------------------------------------------------------------
 
 func TestAwaitUnseal_BuildSealServicesOnlyError(t *testing.T) {
@@ -690,26 +695,17 @@ func TestAwaitUnseal_BuildSealServicesOnlyError(t *testing.T) {
 	bundle, err := generateCATLS()
 	require.NoError(t, err)
 
-	// Use a dataDir that is a file so BuildSealServicesOnly creation fails
-	// (its internal ceremony data-dir creation fails on a file path).
-	tmpFile := filepath.Join(dir, "blocker")
-	require.NoError(t, os.WriteFile(tmpFile, []byte("x"), 0o600))
+	// Building the seal services opens no directory, so a bad dataDir cannot
+	// fail it; a subsystem without its credential core does.
+	sub.CredCoreSvc = nil
 
-	// Override dataDir to trigger BuildSealServicesOnly failure.
-	badF := &startFlags{
-		dataDir:      tmpFile, // file, not dir
-		deploymentID: 1,
-		sealConfig:   f.sealConfig,
-		adminPort:    f.adminPort,
-		grpcPort:     f.grpcPort,
-		host:         testBindHost,
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 1*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	_, err = awaitUnseal(ctx, badF, bundle, sub, nil, nil, nil)
-	if err != nil {
-		t.Logf("awaitUnseal returned (acceptable): %v", err)
-	}
+	sealNode, err := awaitUnseal(ctx, f, bundle, sub, nil, nil, nil)
+	require.Nil(t, sealNode)
+	var listenerErr *SealedListenerStartupError
+	require.ErrorAs(t, err, &listenerErr)
+	var nilCore *lifecycle.NilCredentialCoreError
+	require.ErrorAs(t, err, &nilCore)
 }

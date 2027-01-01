@@ -1223,7 +1223,7 @@ database's owning tenant.
 | Replica states when the host refuses for any other reason | `*service.ReplicaStateError`, naming the shard and wrapping the host's error | **yes** |
 | Missing permission | permission denied | **yes** |
 | The cluster activated a feature this binary lacks | `featuregate.UnsupportedFeatureError`; `qrdbd` refuses to start, an embedded clustered node never advertises and reports health `degraded` | **yes** |
-| A group holds a replica that does not advertise a feature | the feature is not used in that group (guarded writes are proposed unguarded) | **yes** |
+| A group holds a replica that does not advertise a feature | the feature is not used in that group (a write with only a drop fence is proposed unguarded; one with any other guard is refused) | **yes** |
 | The feature gate cannot read membership | the feature is not enabled for that group | **yes** |
 
 ## Configuration

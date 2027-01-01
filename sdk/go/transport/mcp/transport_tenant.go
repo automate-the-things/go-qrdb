@@ -455,16 +455,57 @@ func (t *Transport) GetTenantRegistration(ctx context.Context, tenantID string) 
 	return t.callRegistration(ctx, "GetTenantRegistration", "qrdb_tenant_get_registration", map[string]any{"id": tenantID})
 }
 
-func (t *Transport) callRegistration(ctx context.Context, method, tool string, args map[string]any) (*transport.TenantRegistration, error) {
-	text, err := t.callTool(ctx, tool, args)
-	if err != nil {
-		return nil, &transport.RequestError{Method: method, Err: err}
+// SetTenantEnrollment sets the enrollment settings req names
+// (qrdb_tenant_set_enrollment).
+func (t *Transport) SetTenantEnrollment(ctx context.Context, req *transport.SetTenantEnrollmentRequest) (*transport.TenantEnrollment, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
 	}
-	var out transport.TenantRegistration
-	if jsonErr := json.Unmarshal([]byte(text), &out); jsonErr != nil {
-		return nil, &transport.RequestError{Method: method, Err: &jsonDecodeError{Err: jsonErr}}
+	if req == nil {
+		return nil, &transport.RequestError{Method: "SetTenantEnrollment", Err: &transport.NilRequestError{}}
+	}
+	args := map[string]any{"id": req.TenantID}
+	if req.EKRequired != nil {
+		args["ek_required"] = *req.EKRequired
+	}
+	var out transport.TenantEnrollment
+	if err := t.callTenantSetting(ctx, "SetTenantEnrollment", "qrdb_tenant_set_enrollment", args, &out); err != nil {
+		return nil, err
 	}
 	return &out, nil
+}
+
+// GetTenantEnrollment reads a tenant's enrollment settings
+// (qrdb_tenant_get_enrollment).
+func (t *Transport) GetTenantEnrollment(ctx context.Context, tenantID string) (*transport.TenantEnrollment, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	var out transport.TenantEnrollment
+	if err := t.callTenantSetting(ctx, "GetTenantEnrollment", "qrdb_tenant_get_enrollment", map[string]any{"id": tenantID}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (t *Transport) callRegistration(ctx context.Context, method, tool string, args map[string]any) (*transport.TenantRegistration, error) {
+	var out transport.TenantRegistration
+	if err := t.callTenantSetting(ctx, method, tool, args, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// callTenantSetting calls tool and decodes its JSON answer into out.
+func (t *Transport) callTenantSetting(ctx context.Context, method, tool string, args map[string]any, out any) error {
+	text, err := t.callTool(ctx, tool, args)
+	if err != nil {
+		return &transport.RequestError{Method: method, Err: err}
+	}
+	if jsonErr := json.Unmarshal([]byte(text), out); jsonErr != nil {
+		return &transport.RequestError{Method: method, Err: &jsonDecodeError{Err: jsonErr}}
+	}
+	return nil
 }
 
 // TenantBarrierInit initializes a per-tenant barrier through the

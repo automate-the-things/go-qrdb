@@ -367,6 +367,7 @@ import {
     ConnectionChangedError,
     UnsupportedOptionError,
 } from './errors.js';
+import { auditEventsQuery } from './audit.js';
 import type { AuditFilter, AuditPage, AuditVerifyResult, ChainContinuityResult } from './audit.js';
 import {
     createGroupWire,
@@ -1603,7 +1604,18 @@ export class RestClient implements Client {
                 // scanResult.entries as an array regardless of transport.
                 // Its keys are the indexed values, so they are read as sent.
                 const raw = await this.fetchRawJSON<{ entries?: Record<string, string[]> }>(
-                    `/index/scan${buildQuery({ index_name: indexName, start, end })}`,
+                    '/index/scan',
+                    {
+                        method: 'POST',
+                        // An empty bound is this method's open bound, and the
+                        // server's is an absent one: JSON.stringify leaves
+                        // undefined fields out.
+                        ...jsonBody({
+                            indexName,
+                            start: start || undefined,
+                            end: end || undefined,
+                        }),
+                    },
                 );
                 const entries = raw.entries ?? {};
                 return {
@@ -3852,15 +3864,7 @@ export class RestClient implements Client {
         return {
             query: async (f: AuditFilter = {}): Promise<AuditPage> => {
                 this.ensureConnected();
-                const snake = deepCamelToSnake(f) as Record<string, unknown>;
-                const params = new URLSearchParams();
-                for (const [k, v] of Object.entries(snake)) {
-                    if (v !== undefined && v !== null && v !== '') {
-                        params.set(k, String(v));
-                    }
-                }
-                const query = params.size > 0 ? `?${params.toString()}` : '';
-                return this.fetchJSON<AuditPage>(`/v1/audit/events${query}`);
+                return this.fetchJSON<AuditPage>(`/v1/audit/events${auditEventsQuery(f)}`);
             },
             verifyChain: async (): Promise<AuditVerifyResult> => {
                 this.ensureConnected();
