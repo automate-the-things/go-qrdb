@@ -15,10 +15,45 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"slices"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
 )
+
+// unansweredReplicaError refuses a database whose group is founded, on a node
+// that holds no log of it and that no leader of the group has answered. The
+// node cannot tell why: every replica with the log may be down, or none may
+// have been started under the release that wrote the placement entry. It does
+// not found the group a second time in either case. It wraps
+// ErrTenantShardNoLeader.
+type unansweredReplicaError struct {
+	shardID, replicaID uint64
+}
+
+// Error implements error.
+func (e *unansweredReplicaError) Error() string {
+	return fmt.Sprintf("server: replica %d of shard %d has no log of the group on this node, and no leader of the group has answered it; "+
+		"start a node that holds the group's log", e.replicaID, e.shardID)
+}
+
+// Unwrap returns ErrTenantShardNoLeader.
+func (e *unansweredReplicaError) Unwrap() error { return ErrTenantShardNoLeader }
+
+// unansweredRefusal returns the refusal of rs, and nil for a replica that may
+// still be answered or has been. The replica stays started, so the refusal
+// ends with the first message of a leader.
+func (f *RaftBackendFactory) unansweredRefusal(rs *raftShard) error {
+	if rs.unansweredFrom.IsZero() || time.Now().Before(rs.unansweredFrom) || !f.IsShardJoining(rs.shardID) {
+		return nil
+	}
+	if _, known, err := f.host.LeaderID(rs.shardID); err == nil && known {
+		return nil
+	}
+	return &RaftBackendError{TenantID: rs.tenantID, Database: rs.database, Op: "await-leader",
+		Err: &unansweredReplicaError{shardID: rs.shardID, replicaID: rs.replicaID}}
+}
 
 // foundingReplica returns the replica that took the founding of p's group,
 // which is not founded yet, and false while none has: until then every replica

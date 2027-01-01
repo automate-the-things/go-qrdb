@@ -8,7 +8,9 @@ Changed:
   other nodes as observers and promotes each once it answers and holds what the
   leader has applied, until the group has the number of replicas asked for. It
   does so during a rolling upgrade too, on nodes of either release. A group
-  founded by an earlier release goes on from its log. The `RaftHost` interface
+  founded by an earlier release goes on from its log. Where no node holds that
+  log, no node founds the group again: a request for the database is refused
+  after 15 seconds without an answer from a leader. The `RaftHost` interface
   of `pkg/service` no longer has `AddFollowerNode`, and `pkg/server` no longer
   exports `ReplicaRecordReader`. A `Promoter` passed to `WithPromoter` also needs
   the methods `CommittedMembers` and `AddObserver` for the leader to add the

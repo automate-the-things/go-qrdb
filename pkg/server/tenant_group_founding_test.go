@@ -16,6 +16,8 @@ package server
 import (
 	"context"
 	"errors"
+	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -386,6 +388,77 @@ func TestReconcile_FoundedGroupIsNotFoundedAgain(t *testing.T) {
 			t.Fatal("a node without a record started the founded group as a member")
 		}
 	})
+}
+
+// A group every node was placed in as a voter and none ever started, as an
+// entry of an earlier release may say: no node founds it again, and each
+// answers with a typed refusal once its wait for a leader is over. The entry
+// stays as it is.
+func TestReconcile_FoundedGroupWithoutALogIsRefused(t *testing.T) {
+	c := newFoundingCluster(t, 3)
+	c.put(t, 3, func(_ uint64, p *placement.Placement, r *placement.Replica) {
+		p.LeaderReplicaID, r.State = 1, placement.ReplicaStateActive
+	})
+	before := c.entry(t)
+	ctx := context.Background()
+	for _, node := range c.nodes {
+		if err := node.f.Attach(ctx, "rt", "app"); err != nil {
+			t.Fatalf("node %d refused the replica before its wait was over: %v", node.id, err)
+		}
+		node.endLeaderWait()
+	}
+	for _, node := range c.nodes {
+		node.r.ReconcileOnce(ctx)
+		_, err := node.f.Services(ctx, "rt", "app")
+		var refusal *unansweredReplicaError
+		if !errors.As(err, &refusal) || refusal.replicaID != node.id || refusal.shardID != foundingShard ||
+			!errors.Is(err, ErrTenantShardNoLeader) {
+			t.Fatalf("node %d answers %v, want the refusal of its replica", node.id, err)
+		}
+		if !strings.Contains(err.Error(), "no log of the group on this node") {
+			t.Fatalf("the refusal does not say what the node lacks: %v", err)
+		}
+	}
+	if got := c.entry(t); !reflect.DeepEqual(got, before) {
+		t.Fatalf("the entry changed from %+v to %+v", before, got)
+	}
+}
+
+// A voter that lost its log is served again as soon as the group's leader
+// answers it, however long that took.
+func TestReconcile_VoterWithoutALogIsServedOnceAnswered(t *testing.T) {
+	c := newFoundingCluster(t, 2)
+	c.place(t, 2)
+	founder, wiped := c.nodes[0], c.nodes[1]
+	ctx := context.Background()
+	if err := founder.f.Attach(ctx, "rt", "app"); err != nil {
+		t.Fatalf("start on the founder: %v", err)
+	}
+	p := *c.entry(t)
+	p.Replicas = append([]placement.Replica(nil), p.Replicas...)
+	p.Replicas[1].State = placement.ReplicaStateActive
+	if err := c.store.Put(ctx, &p); err != nil {
+		t.Fatalf("placement Put: %v", err)
+	}
+	if err := wiped.f.Attach(ctx, "rt", "app"); err != nil {
+		t.Fatalf("start of the voter: %v", err)
+	}
+	wiped.endLeaderWait()
+	if err := wiped.f.Attach(ctx, "rt", "app"); !errors.Is(err, ErrTenantShardNoLeader) {
+		t.Fatalf("the voter no leader has answered: %v, want its refusal", err)
+	}
+	if err := newRaftPromoter(founder.host, nil).AddObserver(ctx, foundingShard, wiped.id, wiped.addr); err != nil {
+		t.Fatalf("AddObserver: %v", err)
+	}
+	require.Eventually(t, func() bool { return wiped.f.Attach(ctx, "rt", "app") == nil },
+		raftharness.Bound, 20*time.Millisecond, "the voter is refused although its leader answers")
+}
+
+// endLeaderWait ends the node's wait for a leader of the founding shard now.
+func (n *foundingNode) endLeaderWait() {
+	n.f.mu.Lock()
+	defer n.f.mu.Unlock()
+	n.f.shards[raftShardKey{tenantID: "rt", database: "app"}].unansweredFrom = time.Now()
 }
 
 // A founder that stopped before the entry recorded the founding goes on with
