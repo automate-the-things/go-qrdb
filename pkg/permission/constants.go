@@ -240,9 +240,15 @@ const (
 	// declared in DutyCryptoUse.
 	VlogSignHead Permission = "vlog:sign_head"
 	// VlogCosign grants access to hand a verifiable log the cosignatures of
-	// its configured cosigners. It uses no key of the server's: each line is
-	// verified, and the permission bounds who may ask for that work.
+	// its configured cosigners, and to have the server cosign a checkpoint of
+	// a log the tenant watches. The caller chooses nothing the server's key
+	// signs: only a checkpoint that a key trusted for that log signed, and
+	// that extends the last one cosigned, is cosigned.
 	VlogCosign Permission = "vlog:cosign"
+	// VlogWatchManage grants access to start, list and end the tenant's
+	// watches of other logs. A watch names the keys trusted for a log and
+	// makes the cosigner keys, so it follows vlog:create onto the Admin.
+	VlogWatchManage Permission = "vlog:watch_manage"
 )
 
 // ---------------------------------------------------------------------------
@@ -1215,7 +1221,7 @@ var categories = []Category{
 		Group: "Data Services",
 		Permissions: []Permission{
 			VlogCreate, VlogList, VlogAppend, VlogGet,
-			VlogProof, VlogHead, VlogExpire, VlogSignHead, VlogCosign,
+			VlogProof, VlogHead, VlogExpire, VlogSignHead, VlogCosign, VlogWatchManage,
 		},
 	},
 	{

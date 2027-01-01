@@ -433,6 +433,7 @@ func selfScopedPermissions() []Permission {
 		VlogList,
 		VlogProof,
 		VlogSignHead,
+		VlogWatchManage,
 
 		// watch
 		WatchWatch,

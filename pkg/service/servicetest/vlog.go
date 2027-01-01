@@ -30,6 +30,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/backend"
 	"github.com/jeremyhahn/go-qrdb/pkg/database/databasetest"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/store"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -61,7 +62,11 @@ func NewLogService(t testing.TB) service.LogService {
 	t.Cleanup(func() { _ = machine.Close(context.Background()) })
 	databases := databasetest.NewManager(nil, t.TempDir())
 	t.Cleanup(func() { _ = databases.Close() })
-	svc, err := service.NewLogService(service.LogServiceConfig{Resolver: logShard{host: backend.NewLocalBackend(machine)}, Databases: databases})
+	svc, err := service.NewLogService(service.LogServiceConfig{
+		Resolver:  logShard{host: backend.NewLocalBackend(machine)},
+		Databases: databases,
+		Watches:   kvstore.NewMemoryKVStore(),
+	})
 	if err != nil {
 		t.Fatalf("servicetest: NewLogService: %v", err)
 	}

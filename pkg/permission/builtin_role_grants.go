@@ -244,11 +244,11 @@ func registerAdminGrants() {
 		// IAM groups: granted exactly as their roles:* counterparts.
 		GroupsCreate, GroupsRead, GroupsUpdate,
 		GroupsList, GroupsAddMember, GroupsRemoveMember,
-		// Verifiable logs. Creating a log and expiring entry bodies on the
-		// logs that allow it are configuration of the tenant's data, which is
+		// Verifiable logs. Creating a log, expiring entry bodies on the
+		// logs that allow it and watching other logs are configuration of the tenant's data, which is
 		// Admin's. Never vlog:sign_head: signing a head is a use of the
 		// owner's key, which follows keys:sign onto the Operator.
-		VlogCreate, VlogExpire, VlogCosign,
+		VlogCreate, VlogExpire, VlogCosign, VlogWatchManage,
 		VlogList, VlogAppend, VlogGet, VlogProof, VlogHead,
 		// Admin service
 		AdminHealth, AdminStatus, AdminPeers,
