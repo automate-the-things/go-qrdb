@@ -248,9 +248,10 @@ func TestRaftPromoter_AddObserver(t *testing.T) {
 
 	requireMembers := func(voters, observers int) groupMembers {
 		t.Helper()
-		m, err := newRaftPromoter(leader, nil).members(ctx, groupShard)
-		if err != nil {
-			t.Fatalf("members: %v", err)
+		var m groupMembers
+		var err error
+		if m.voters, m.observers, err = newRaftPromoter(leader, nil).CommittedMembers(ctx, groupShard); err != nil {
+			t.Fatalf("CommittedMembers: %v", err)
 		}
 		if len(m.voters) != voters || len(m.observers) != observers {
 			t.Fatalf("voters %v, observers %v; want %d and %d", m.voters, m.observers, voters, observers)
@@ -283,12 +284,12 @@ func TestRaftPromoter_AddObserver(t *testing.T) {
 	}
 	decided := startGate(decidedActivation{feature: featuregate.TenantUndo, told: 2})
 	var unsupported *featuregate.UnsupportedReplicaError
-	if err := newRaftPromoter(leader, decided).addObserver(ctx, groupShard, 2, c.Addrs[1]); !errors.As(err, &unsupported) {
-		t.Fatalf("addObserver of a node without a feature decided activated = %v, want *featuregate.UnsupportedReplicaError", err)
+	if err := newRaftPromoter(leader, decided).AddObserver(ctx, groupShard, 2, c.Addrs[1]); !errors.As(err, &unsupported) {
+		t.Fatalf("AddObserver of a node without a feature decided activated = %v, want *featuregate.UnsupportedReplicaError", err)
 	}
 	var unknown *service.MemberIdentityError
-	if err := newRaftPromoter(leader, nil).addObserver(ctx, groupShard, 3, "127.0.0.1:9"); !errors.As(err, &unknown) {
-		t.Fatalf("addObserver of an unknown host = %v, want *service.MemberIdentityError", err)
+	if err := newRaftPromoter(leader, nil).AddObserver(ctx, groupShard, 3, "127.0.0.1:9"); !errors.As(err, &unknown) {
+		t.Fatalf("AddObserver of an unknown host = %v, want *service.MemberIdentityError", err)
 	}
 	requireMembers(1, 0)
 
@@ -296,8 +297,8 @@ func TestRaftPromoter_AddObserver(t *testing.T) {
 	if err := twoReleases.AdmitReplica(groupShard, c.Addrs[1]); !errors.As(err, &unsupported) {
 		t.Fatalf("AdmitReplica = %v, want the refusal every other way to add a replica gets", err)
 	}
-	if err := newRaftPromoter(leader, twoReleases).addObserver(ctx, groupShard, 2, c.Addrs[1]); err != nil {
-		t.Fatalf("addObserver of a node that lacks only features not activated: %v", err)
+	if err := newRaftPromoter(leader, twoReleases).AddObserver(ctx, groupShard, 2, c.Addrs[1]); err != nil {
+		t.Fatalf("AddObserver of a node that lacks only features not activated: %v", err)
 	}
 	if m := requireMembers(1, 1); m.observers[2] != c.Addrs[1] {
 		t.Fatalf("observers = %v, want replica 2 at %s", m.observers, c.Addrs[1])
@@ -315,7 +316,7 @@ func TestRaftPromoter_AddObserver(t *testing.T) {
 // be read is an error, never an empty group.
 func TestRaftPromoter_MembersOfAnUnknownShard(t *testing.T) {
 	c := raftharness.NewCluster(t, 1)
-	if m, err := newRaftPromoter(c.Hosts[0], nil).members(context.Background(), 4242); err == nil {
-		t.Fatalf("members of an unknown shard = %+v, want an error", m)
+	if voters, _, err := newRaftPromoter(c.Hosts[0], nil).CommittedMembers(context.Background(), 4242); err == nil {
+		t.Fatalf("voters of an unknown shard = %v, want an error", voters)
 	}
 }

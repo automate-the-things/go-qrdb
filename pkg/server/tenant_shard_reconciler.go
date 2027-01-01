@@ -95,6 +95,19 @@ type JoinObserver interface {
 // PromoteObserver; go-quicraft hard-rejects the underlying config change on
 // any other member, so the reconciler always confirms local leadership via
 // LeaderReplicaID first.
+//
+// A tenant's group is founded by one replica, and the leader adds the other
+// placed ones. The reconciler does this through two more methods, which it
+// looks for on the Promoter it is given:
+//
+//	CommittedMembers(ctx context.Context, shardID uint64) (voters, observers map[uint64]string, err error)
+//	AddObserver(ctx context.Context, shardID, replicaID uint64, raftAddr string) error
+//
+// CommittedMembers reads the group's committed membership linearizably, as
+// Raft addresses by replica ID. AddObserver adds a replica as a non-voting
+// observer and blocks until the config change commits or ctx is cancelled.
+// With a Promoter that lacks either method a founded group keeps the members it
+// has, except that its placed observers are promoted.
 type Promoter interface {
 	// LeaderReplicaID reports whether a leader is known for shardID and, if
 	// so, its replica ID.
@@ -218,7 +231,9 @@ func WithJoinObserver(o JoinObserver) TenantShardReconcilerOption {
 // leader. When nil (the default), a replica that has reached
 // ReplicaStateObserverReady is never promoted to ReplicaStateActive — it
 // remains a permanent, correctly-functioning non-voting observer (safe, but
-// it never contributes to quorum or leader elections).
+// it never contributes to quorum or leader elections). A p that also has the
+// methods CommittedMembers and AddObserver (see Promoter) adds the placed
+// replicas of a group its founder started alone.
 func WithPromoter(p Promoter) TenantShardReconcilerOption {
 	return func(r *TenantShardReconciler) { r.promoter = p }
 }
@@ -722,7 +737,7 @@ func (r *TenantShardReconciler) addPlacedObservers(ctx context.Context, p *place
 			err = r.joinAttestation.Admit(ctx, p.ShardID, rep.ReplicaID, rep.RaftAddr, "", nil)
 		} else {
 			addCtx, cancel := context.WithTimeout(ctx, groupChangeTimeout)
-			err = adder.addObserver(addCtx, p.ShardID, rep.ReplicaID, rep.RaftAddr)
+			err = adder.AddObserver(addCtx, p.ShardID, rep.ReplicaID, rep.RaftAddr)
 			cancel()
 		}
 		if err != nil {
@@ -756,7 +771,7 @@ func (r *TenantShardReconciler) groupMembers(ctx context.Context, shardID uint64
 	}
 	ctx, cancel := context.WithTimeout(ctx, groupChangeTimeout)
 	defer cancel()
-	group, err = adder.members(ctx, shardID)
+	group.voters, group.observers, err = adder.CommittedMembers(ctx, shardID)
 	return group, err == nil, err
 }
 
@@ -780,15 +795,17 @@ func (m groupMembers) has(replicaID uint64) bool {
 
 // groupMemberAdder is the optional Promoter capability that reads a group's
 // members and adds observers to it (raftPromoter has it). Without it the
-// leader's pass only promotes.
+// leader's pass only promotes. A Promoter of another package has the
+// capability when it has both methods: see Promoter.
 type groupMemberAdder interface {
-	// members reads shardID's committed membership linearizably.
-	members(ctx context.Context, shardID uint64) (groupMembers, error)
+	// CommittedMembers reads shardID's committed membership linearizably:
+	// the Raft addresses of its voters and of its observers by replica ID.
+	CommittedMembers(ctx context.Context, shardID uint64) (voters, observers map[uint64]string, err error)
 
-	// addObserver adds replicaID, reachable at raftAddr, to shardID as a
+	// AddObserver adds replicaID, reachable at raftAddr, to shardID as a
 	// non-voting observer. It blocks until the config change commits or ctx
 	// is cancelled.
-	addObserver(ctx context.Context, shardID, replicaID uint64, raftAddr string) error
+	AddObserver(ctx context.Context, shardID, replicaID uint64, raftAddr string) error
 }
 
 // committedVoterReader is the optional Promoter capability that reads a

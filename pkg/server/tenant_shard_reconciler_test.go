@@ -1978,11 +1978,11 @@ type fakeGroupLeader struct {
 	added      []promotedCall
 }
 
-func (f *fakeGroupLeader) members(context.Context, uint64) (groupMembers, error) {
-	return f.group, f.membersErr
+func (f *fakeGroupLeader) CommittedMembers(context.Context, uint64) (voters, observers map[uint64]string, err error) {
+	return f.group.voters, f.group.observers, f.membersErr
 }
 
-func (f *fakeGroupLeader) addObserver(_ context.Context, shardID, replicaID uint64, raftAddr string) error {
+func (f *fakeGroupLeader) AddObserver(_ context.Context, shardID, replicaID uint64, raftAddr string) error {
 	if f.addErr != nil {
 		return f.addErr
 	}

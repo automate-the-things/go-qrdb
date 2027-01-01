@@ -91,12 +91,12 @@ func TestRaftPromoter_PromoteObserver_RefusesAReplicaTheGroupDoesNotHave(t *test
 	if err := p.PromoteObserver(ctx, 1101, 2, "127.0.0.1:63913"); !errors.As(err, &behind) || behind.Match != 0 {
 		t.Fatalf("PromoteObserver = %v, want *observerNotCaughtUpError with nothing held", err)
 	}
-	m, err := p.members(ctx, 1101)
+	voters, _, err := p.CommittedMembers(ctx, 1101)
 	if err != nil {
-		t.Fatalf("members: %v", err)
+		t.Fatalf("CommittedMembers: %v", err)
 	}
-	if len(m.voters) != 1 {
-		t.Fatalf("voters = %v, want the founder alone", m.voters)
+	if len(voters) != 1 {
+		t.Fatalf("voters = %v, want the founder alone", voters)
 	}
 }
 
