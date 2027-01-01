@@ -18,6 +18,7 @@ import (
 	"crypto/x509"
 	"fmt"
 	"net"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -74,7 +75,22 @@ func (l *callLog) wantCall(t *testing.T, want ...string) {
 	l.calls = nil
 }
 
-type fakeCollectionServicer struct{ callLog }
+// fakeCollectionServicer records each call, and keeps the decoded documents it
+// received since the last wantDocument apart, with the types of their values.
+type fakeCollectionServicer struct {
+	callLog
+	documents []map[string]interface{}
+}
+
+// wantDocument requires that the service received the given document, and only
+// it. Numbers of a JSON document arrive as float64.
+func (f *fakeCollectionServicer) wantDocument(t *testing.T, want map[string]interface{}) {
+	t.Helper()
+	if len(f.documents) != 1 || !reflect.DeepEqual(f.documents[0], want) {
+		t.Errorf("service received documents %#v, want exactly %#v", f.documents, want)
+	}
+	f.documents = nil
+}
 
 var _ service.CollectionServicer = (*fakeCollectionServicer)(nil)
 
@@ -103,7 +119,8 @@ func (f *fakeCollectionServicer) GetCollectionInfo(_ context.Context, database, 
 }
 
 func (f *fakeCollectionServicer) InsertDocument(_ context.Context, req *service.InsertDocumentRequest) (*service.InsertDocumentResponse, error) {
-	f.record("insert %s/%s %v", req.Database, req.Collection, req.Document)
+	f.record("insert %s/%s", req.Database, req.Collection)
+	f.documents = append(f.documents, req.Document)
 	return &service.InsertDocumentResponse{ID: 42}, nil
 }
 
@@ -113,7 +130,8 @@ func (f *fakeCollectionServicer) GetDocument(_ context.Context, req *service.Get
 }
 
 func (f *fakeCollectionServicer) UpdateDocument(_ context.Context, req *service.UpdateDocumentRequest) (*service.UpdateDocumentResponse, error) {
-	f.record("update %s/%s %d %v", req.Database, req.Collection, req.ID, req.Document)
+	f.record("update %s/%s %d", req.Database, req.Collection, req.ID)
+	f.documents = append(f.documents, req.Document)
 	return &service.UpdateDocumentResponse{ID: req.ID}, nil
 }
 
@@ -318,7 +336,8 @@ func TestGRPCCollection_AllMethods_Success(t *testing.T) {
 		if resp.ID != 42 {
 			t.Errorf("InsertDocument = %+v, want ID 42", resp)
 		}
-		svc.wantCall(t, "insert db/users map[x:1]")
+		svc.wantCall(t, "insert db/users")
+		svc.wantDocument(t, map[string]interface{}{"x": float64(1)})
 	})
 	t.Run("GetDocument", func(t *testing.T) {
 		resp, err := tr.GetDocument(ctx, "db", "users", 1)
@@ -334,7 +353,8 @@ func TestGRPCCollection_AllMethods_Success(t *testing.T) {
 		if err := tr.UpdateDocument(ctx, transport.UpdateDocumentRequest{Database: "db", Collection: "users", ID: 1, Document: map[string]interface{}{"x": 2}}); err != nil {
 			t.Fatalf("UpdateDocument: %v", err)
 		}
-		svc.wantCall(t, "update db/users 1 map[x:2]")
+		svc.wantCall(t, "update db/users 1")
+		svc.wantDocument(t, map[string]interface{}{"x": float64(2)})
 	})
 	t.Run("DeleteDocument", func(t *testing.T) {
 		if err := tr.DeleteDocument(ctx, "db", "users", 1); err != nil {
