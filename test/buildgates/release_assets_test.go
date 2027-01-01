@@ -497,6 +497,108 @@ func TestTheReleaseRecipesPassEveryArgument(t *testing.T) {
 	}
 }
 
+// releaseImageBuild runs make docker-build-release against a docker that knows
+// the named builders by what `docker buildx inspect` prints of them. It returns
+// each docker command, make's output and make's error.
+func releaseImageBuild(t *testing.T, builders map[string]string, env []string, args ...string) ([]string, string, error) {
+	t.Helper()
+	dir := t.TempDir()
+	log := filepath.Join(dir, "log")
+	stub := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$DOCKER_STUB_DIR/log\"\n" +
+		"[ \"$1 $2\" != 'buildx inspect' ] || cat \"$DOCKER_STUB_DIR/builder-$3\"\n"
+	files := map[string]string{"docker": stub, "log": ""}
+	for name, inspect := range builders {
+		files["builder-"+name] = inspect
+	}
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.Command("make", append([]string{"-s", "--no-print-directory", "docker-build-release",
+		"BUILD_VERSION=1.2.3-alpha", "RELEASE_IMAGE_DIR=" + filepath.Join(dir, "images")}, args...)...)
+	cmd.Dir = repoRoot(t)
+	cmd.Env = append(os.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"DOCKER_STUB_DIR="+dir, "SOURCE_DATE_EPOCH=1700000000", "BUILDX_BUILDER=", "GIT_CONFIG_COUNT=1",
+		"GIT_CONFIG_KEY_0=url.https://user:stub@forge.invalid/.insteadOf", "GIT_CONFIG_VALUE_0=https://forge.invalid/")
+	cmd.Env = append(cmd.Env, env...)
+	out, runErr := cmd.CombinedOutput()
+	raw, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Split(strings.TrimSpace(string(raw)), "\n"), string(out), runErr
+}
+
+// TestTheReleaseImageBuildsOnThePinnedBuildKit: the BuildKit version decides
+// the layers' bytes, so the image builds on a builder that runs the pinned one,
+// whatever builder the job is given.
+func TestTheReleaseImageBuildsOnThePinnedBuildKit(t *testing.T) {
+	mk, err := os.ReadFile(filepath.Join(repoRoot(t), "Makefile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pin := regexp.MustCompile(`(?m)^RELEASE_BUILDKIT\s*:=\s*(moby/buildkit:v[0-9.]+@sha256:[0-9a-f]{64})$`).FindSubmatch(mk)
+	if pin == nil {
+		t.Fatal("the Makefile pins no BuildKit image by digest as RELEASE_BUILDKIT")
+	}
+	image := string(pin[1])
+	inspect := func(image, more string) string {
+		return "Name:          b\nDriver:        docker-container\n\nNodes:\nDriver Options:        " + more + `image="` + image + "\"\n"
+	}
+	create := "buildx create --name own --driver docker-container --driver-opt image=" + image
+	for name, tc := range map[string]struct {
+		builders map[string]string
+		env      []string
+		create   string // the command that creates the builder, if one does
+		refused  bool
+	}{
+		"no builder yet": {create: create},
+		"a builder is given": {
+			builders: map[string]string{"given": inspect("moby/buildkit:buildx-stable-1", "")},
+			env:      []string{"BUILDX_BUILDER=given"},
+			create:   create,
+		},
+		"a builder is given under a cgroup": {
+			builders: map[string]string{"given": inspect("moby/buildkit:buildx-stable-1", `cgroup-parent="ci.slice" `)},
+			env:      []string{"BUILDX_BUILDER=given"},
+			create:   create + " --driver-opt cgroup-parent=ci.slice",
+		},
+		"the builder given does not exist":  {env: []string{"BUILDX_BUILDER=given"}, refused: true},
+		"the builder runs the pinned one":   {builders: map[string]string{"own": inspect(image, "")}},
+		"the builder runs another BuildKit": {builders: map[string]string{"own": inspect("moby/buildkit:v0.35.1", "")}, refused: true},
+		"the builder names no BuildKit":     {builders: map[string]string{"own": "Name: own\nDriver: docker\n"}, refused: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ran, out, err := releaseImageBuild(t, tc.builders, tc.env, "RELEASE_BUILDER=own")
+			var created, built []string
+			for _, c := range ran {
+				switch {
+				case strings.HasPrefix(c, "buildx create "):
+					created = append(created, c)
+				case strings.HasPrefix(c, "buildx build "):
+					built = append(built, c)
+				}
+			}
+			if tc.refused {
+				if err == nil || len(created)+len(built) != 0 {
+					t.Fatalf("make docker-build-release: %v, after %q; want it refused before a build\n%s", err, ran, out)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("make docker-build-release: %v\n%s", err, out)
+			}
+			if got := strings.Join(created, "\n"); got != tc.create {
+				t.Errorf("the builder is created with %q, want %q", got, tc.create)
+			}
+			if len(built) != 1 || !strings.HasPrefix(built[0], "buildx build --builder own ") {
+				t.Errorf("the image is built with %q, want one build on the builder own", built)
+			}
+		})
+	}
+}
+
 // TestEveryModuleHasAReleaseSBOM holds the script's module list to the
 // Makefile's, which deps_modules_test.go holds to the go.mod files.
 func TestEveryModuleHasAReleaseSBOM(t *testing.T) {
