@@ -143,6 +143,11 @@ func TestSQLWrites_FollowTheGroupGate(t *testing.T) {
 				_, err := NewKVService(h, 1).PutEntity(ctx, &PutEntityRequest{EntityType: EntityType(entityType), ID: id, Data: []byte("v")})
 				return err
 			},
+			"mvcc put entity": func(h Host) error {
+				entityType, id, _ := strings.Cut(key, "/")
+				_, err := NewMVCCKVService(h, 1).PutEntity(ctx, &PutEntityRequest{EntityType: EntityType(entityType), ID: id, Data: []byte("v")})
+				return err
+			},
 			"mvcc compare and swap": func(h Host) error {
 				_, err := NewMVCCKVService(h, 1).CompareAndSwap(ctx, key, nil, nil)
 				return err
