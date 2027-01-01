@@ -187,7 +187,8 @@ func (e *InvalidTargetBalanceError) Error() string {
 // RebalanceSoleReplicaError is returned (and logged) for a planned move of a
 // shared shard whose source is its only voter. That voter is the leader, and a
 // leader that removes itself can strand the one replica left behind, so the
-// shard needs a second voter before its first can move.
+// shard needs a second voter before its first can move. A move of the single
+// replica of a tenant's group carries it at step "wait-voter".
 type RebalanceSoleReplicaError struct {
 	ShardID  uint64
 	FromNode string

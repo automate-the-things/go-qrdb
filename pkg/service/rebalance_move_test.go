@@ -719,6 +719,35 @@ func TestMoveTenantGroupShard_WaitEndsWhenTheEntryIsReplaced(t *testing.T) {
 	}
 }
 
+// TestMoveTenantGroupShard_SingleReplicaIsRefused moves the one replica of a
+// group: the replica's node refuses the move, with the placement entry and the
+// group as they were.
+func TestMoveTenantGroupShard_SingleReplicaIsRefused(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	p := foundingPlacement()
+	p.RF, p.WantedVoters, p.Replicas = 1, 1, p.Replicas[:1]
+	store := newTestPlacementStore(t, p)
+	host := &fakeRaftHost{leaderID: 1, leaderOK: true}
+	svc := &RebalanceService{
+		host: hostForMove(t), placementStore: store, selfNodeID: "node-a:9100", raftHost: host, logger: testLogger(),
+	}
+
+	err := svc.moveTenantGroupShard(ctx, RebalanceMovePlan{ShardID: 10, FromNode: "node-a:9100", ToNode: "node-c:9100"}, p)
+	var mve *RebalanceMoveError
+	var sole *RebalanceSoleReplicaError
+	if !errors.As(err, &mve) || mve.Step != "wait-voter" || !errors.As(err, &sole) || sole.FromNode != "node-a:9100" {
+		t.Fatalf("moveTenantGroupShard = %v, want a *RebalanceSoleReplicaError at step wait-voter", err)
+	}
+	if len(host.transferCalls)+len(host.observerCalls)+len(host.removeCalls) != 0 {
+		t.Error("the group was changed by a refused move")
+	}
+	current, gerr := store.Get(ctx, p.TenantID, p.Database)
+	if gerr != nil || len(current.Replicas) != 1 || current.Replicas[0] != p.Replicas[0] {
+		t.Errorf("placement = %+v, %v, want it unchanged", current, gerr)
+	}
+}
+
 // TestMoveTenantGroupShard_LeaderRouting_SelfIsSourceTransferTimeout
 // verifies that when the leadership transfer itself times out (the new
 // leader never actually takes over), resolveMoveLeader degrades to LOCAL

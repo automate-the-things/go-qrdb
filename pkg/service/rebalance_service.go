@@ -1246,14 +1246,21 @@ const (
 // returns the entry that says so. The wait is for the entry's own group and
 // source replica: an entry that names another shard, or the source no longer,
 // ends it with a conflict. It changes nothing itself, so a MOVE it
-// refuses can be sent again. Every other MOVE goes on with p at once: one of
-// a group with a single replica, or one this node only forwards.
+// refuses can be sent again. A MOVE of a group's single replica is refused at
+// once with *RebalanceSoleReplicaError: no other replica is on its way. Every
+// other MOVE goes on with p at once, as does one this node only forwards.
 func (s *RebalanceService) awaitOtherVoter(ctx context.Context, move RebalanceMovePlan, p *placement.Placement) (*placement.Placement, error) {
 	if s.raftHost == nil || s.placementStore == nil || s.joinAttestation != nil || p.Dropping {
 		return p, nil
 	}
 	src, ok := findReplicaByAddr(p, move.FromNode)
-	if !ok || (src.NodeID != s.selfNodeID && src.RaftAddr != s.selfNodeID) || !isOnlyVoter(p, src.ReplicaID) {
+	if !ok || (src.NodeID != s.selfNodeID && src.RaftAddr != s.selfNodeID) {
+		return p, nil
+	}
+	if len(p.Replicas) == 1 {
+		return p, &RebalanceSoleReplicaError{ShardID: p.ShardID, FromNode: move.FromNode}
+	}
+	if !isOnlyVoter(p, src.ReplicaID) {
 		return p, nil
 	}
 	deadline := time.Now().Add(otherVoterWaitTimeout)
