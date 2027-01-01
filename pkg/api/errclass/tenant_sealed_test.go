@@ -28,8 +28,9 @@ import (
 )
 
 // The refusal of a sealed tenant carries TENANT_SEALED, whether it was refused
-// at authentication or at the store, to the caller whose certificate names that
-// tenant. Every other caller gets the same class and no reason.
+// at authentication, at the store or at the service registry, to the caller
+// whose certificate names that tenant. Every other caller gets the same class
+// and no reason.
 func TestRefusal_TenantSealed(t *testing.T) {
 	refusals := map[string]func(ctx context.Context) error{
 		"at authentication": func(ctx context.Context) error {
@@ -37,6 +38,12 @@ func TestRefusal_TenantSealed(t *testing.T) {
 		},
 		"at the store": func(ctx context.Context) error {
 			return &wrappedError{tenantseal.ForCaller(ctx, "vault", tenant.ErrTenantSealed)}
+		},
+		"at the service registry": func(ctx context.Context) error {
+			_, err := tenantseal.Resolve(ctx, func(tenantID, _ string) (service.KVServicer, error) {
+				return nil, tenantseal.Sealed(tenantID, &service.BarrierSealedError{TenantID: tenantID})
+			}, "vault", "app")
+			return err
 		},
 	}
 	callers := []struct {
