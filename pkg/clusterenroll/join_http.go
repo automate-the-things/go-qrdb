@@ -132,6 +132,9 @@ func JoinCSRHTTP(ctx context.Context, opts *JoinHTTPClientOptions, csrDER []byte
 	if werr := joinWireVersionError(nil, resp); werr != nil {
 		return nil, &FetchError{Method: "join-http", Err: werr}
 	}
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return nil, &FetchError{Method: "join-http", Err: errJoinRateLimited}
+	}
 
 	respBody, err := io.ReadAll(io.LimitReader(resp.Body, joinHTTPMaxResponseSize))
 	if err != nil {
@@ -242,9 +245,9 @@ func buildJoinHTTPClient(opts *JoinHTTPClientOptions) (*http.Client, error) {
 // *clusterkeys.WireVersionError.
 var errNoEnrolmentProtocol = errors.New("clusterenroll: the member selected no enrolment protocol")
 
-// errJoinRateLimited is the member's 429 to a joiner's release read: the
-// source is over the join route's per-source rate or locked out.
-var errJoinRateLimited = errors.New("clusterenroll: the member refused the release read: too many join attempts")
+// errJoinRateLimited is the member's 429 to a joiner's release read or join:
+// the source is over the join route's per-source rate or locked out.
+var errJoinRateLimited = errors.New("clusterenroll: the member refused the request: too many join attempts")
 
 func joinWireVersionError(err error, resp *http.Response) error {
 	werr := &clusterkeys.WireVersionError{

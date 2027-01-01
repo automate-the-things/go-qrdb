@@ -1125,6 +1125,25 @@ type JoinClientOptions struct {
 
 	// Timeout bounds the dial, handshake and exchange. Zero uses DefaultTimeout.
 	Timeout time.Duration
+
+	// releasePassedAt, when set, holds when the member's release last passed
+	// the probe with no answered join since. JoinCSR writes it, and skips
+	// the probe while it is recent (releaseRecentlyPassed).
+	releasePassedAt *time.Time
+}
+
+// joinReleaseReuse is how long a tokenless joiner relies on a release probe
+// whose join connection was then dropped. The probe and the join each spend
+// one attempt of joinAttemptRatePolicy, so a joiner polling faster than two
+// attempts are refilled would otherwise spend every one on the probe and
+// never present its CSR: this is the time the policy takes to refill two.
+const joinReleaseReuse = 10 * time.Second
+
+// releaseRecentlyPassed reports whether this join may skip the release
+// probe. A join that carries a token never does: the probe is what keeps the
+// token from a member outside the joiner's set.
+func (o *JoinClientOptions) releaseRecentlyPassed() bool {
+	return o.Token == "" && o.releasePassedAt != nil && time.Since(*o.releasePassedAt) < joinReleaseReuse
 }
 
 func (o *JoinClientOptions) timeout() time.Duration {
@@ -1152,8 +1171,13 @@ func JoinCSR(ctx context.Context, opts *JoinClientOptions, csrDER []byte, nodeUR
 
 	// The member's release first, on its own connection: a member outside
 	// the joiner's set never receives the token.
-	if err := probeMemberRelease(ctx, opts, suite, serverKey); err != nil {
-		return nil, err
+	if !opts.releaseRecentlyPassed() {
+		if err := probeMemberRelease(ctx, opts, suite, serverKey); err != nil {
+			return nil, err
+		}
+		if opts.releasePassedAt != nil {
+			*opts.releasePassedAt = time.Now()
+		}
 	}
 
 	dialer := net.Dialer{Timeout: opts.timeout()}

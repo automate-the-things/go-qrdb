@@ -78,10 +78,11 @@ func handleTenantSetPlacementPolicy(svc placementpolicy.Servicer, mw *authmw.Aut
 		if refusal := tenantTargetRefusal(ctx, toolNameTenantSetPlacementPolicy, mw, p.Tenant, permission.TenantsUpdate); refusal != nil {
 			return refusal, nil
 		}
-		if err := svc.Set(ctx, p); err != nil {
+		stored, err := svc.Set(ctx, p)
+		if err != nil {
 			return nil, &ToolError{Tool: toolNameTenantSetPlacementPolicy, Err: err}
 		}
-		return placementPolicyResult(toolNameTenantSetPlacementPolicy, p.Tenant, p, true)
+		return placementPolicyResult(toolNameTenantSetPlacementPolicy, stored.Tenant, stored, true)
 	}
 }
 

@@ -33,6 +33,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/spiffe"
+	"github.com/jeremyhahn/go-qrdb/pkg/barrierinit"
 	"github.com/jeremyhahn/go-qrdb/pkg/bootstrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
 	"github.com/jeremyhahn/go-qrdb/pkg/cert"
@@ -40,6 +41,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/firstboot"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
@@ -803,12 +805,12 @@ func (p *recordingPinner) PinFirstAdmin(_ context.Context, b clusterseal.Barrier
 	return nil
 }
 
-// TestOnboardTenant_PinsABehindBarrierAdminAsTheBarrierAnchor proves the
+// TestOnboardTenant_PinsEveryFirstAdminAsItsEpochOneAnchor proves the
 // TenantOnboardingDeps.BarrierAnchors seam reaches bootstrap: the pending
 // first admin of a tenant behind its own barrier is pinned as that barrier's
-// epoch-1 anchor, and a prefix tenant, which has no barrier of its own, pins
-// nothing.
-func TestOnboardTenant_PinsABehindBarrierAdminAsTheBarrierAnchor(t *testing.T) {
+// epoch-1 anchor, and so is a prefix tenant's, whose placement policy is
+// verified against the same pin.
+func TestOnboardTenant_PinsEveryFirstAdminAsItsEpochOneAnchor(t *testing.T) {
 	ctx := context.Background()
 	deps := newOnboardingDeps(t)
 	deps.Pending = tenantadmin.NewKVStore(kvstore.NewMemoryKVStore())
@@ -826,13 +828,17 @@ func TestOnboardTenant_PinsABehindBarrierAdminAsTheBarrierAnchor(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OnboardTenant(isolated): %v", err)
 	}
-	if _, err := svc.OnboardTenant(ctx, &OnboardTenantRequest{
+	shared, err := svc.OnboardTenant(ctx, &OnboardTenantRequest{
 		ID: "shared", AdminUsername: "admin", AdminCSRPEM: csrPEM, IsolationType: tenant.IsolationPrefix,
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("OnboardTenant(shared): %v", err)
 	}
-	want := map[clusterseal.Barrier]string{clusterseal.TenantBarrier("isolated"): isolated.Admin.Thumbprint}
-	if isolated.Admin.Thumbprint == "" || !maps.Equal(pins.pins, want) {
+	want := map[clusterseal.Barrier]string{
+		clusterseal.TenantBarrier("isolated"): isolated.Admin.Thumbprint,
+		clusterseal.TenantBarrier("shared"):   shared.Admin.Thumbprint,
+	}
+	if shared.Admin.Thumbprint == "" || isolated.Admin.Thumbprint == "" || !maps.Equal(pins.pins, want) {
 		t.Fatalf("pinned anchors = %v, want %v", pins.pins, want)
 	}
 }
@@ -992,5 +998,228 @@ func TestRaftHostClosed(t *testing.T) {
 		if got := raftHostClosed(tc.err); got != tc.want {
 			t.Errorf("raftHostClosed(%v) = %v, want %v", tc.err, got, tc.want)
 		}
+	}
+}
+
+// policyTestKV is an in-memory barrierinit.KV whose guarded writes to keys
+// under failPrefix fail with failErr.
+type policyTestKV struct {
+	mu         sync.Mutex
+	m          map[string][]byte
+	failPrefix string
+	failErr    error
+}
+
+func (k *policyTestKV) Get(_ context.Context, key string) ([]byte, bool, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	v, ok := k.m[key]
+	return v, ok, nil
+}
+
+func (k *policyTestKV) PutIf(_ context.Context, key string, expected, value []byte) (bool, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.failErr != nil && strings.HasPrefix(key, k.failPrefix) {
+		return false, k.failErr
+	}
+	if string(k.m[key]) != string(expected) {
+		return false, nil
+	}
+	k.m[key] = value
+	return true, nil
+}
+
+func (k *policyTestKV) Scan(_ context.Context, prefix string) (map[string][]byte, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	out := map[string][]byte{}
+	for key, v := range maps.All(k.m) {
+		if strings.HasPrefix(key, prefix) {
+			out[key] = v
+		}
+	}
+	return out, nil
+}
+
+// fail makes guarded writes under prefix fail with err; nil heals them.
+func (k *policyTestKV) fail(prefix string, err error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.failPrefix, k.failErr = prefix, err
+}
+
+// homeFunc is a bootstrap.HomeEnsurer over a function.
+type homeFunc func(ctx context.Context, tenantID string) error
+
+func (f homeFunc) EnsureHome(ctx context.Context, tenantID string) error { return f(ctx, tenantID) }
+
+// policyOnboarding is an onboarding service over one system store holding the
+// first admins' pins and the placement policies verified against them.
+type policyOnboarding struct {
+	kv       *policyTestKV
+	pins     *barrierinit.Pins
+	policies *placementpolicy.Service
+	deps     TenantOnboardingDeps
+}
+
+func newPolicyOnboarding(t *testing.T) *policyOnboarding {
+	t.Helper()
+	kv := &policyTestKV{m: map[string][]byte{}}
+	pins := barrierinit.NewPins(kv)
+	policies := placementpolicy.NewService(placementpolicy.NewBook(kv, nil),
+		func(ctx context.Context, tenantID string) (barrierinit.Anchors, error) {
+			a, err := pins.Anchors(ctx, clusterseal.TenantBarrier(tenantID))
+			a.At = time.Now()
+			return a, err
+		}, placementpolicy.DefaultAlgorithms(),
+		func(context.Context) ([]string, error) { return []string{"node-1"}, nil }, nil, nil, nil)
+	deps := newOnboardingDeps(t)
+	deps.BarrierAnchors = pins
+	deps.PlacementPolicies = policies
+	return &policyOnboarding{kv: kv, pins: pins, policies: policies, deps: deps}
+}
+
+// policyRequest is a prefix tenant's create with a new admin's CSR and the
+// placement policy that admin signed.
+func policyRequest(t *testing.T, tenantID string) *OnboardTenantRequest {
+	t.Helper()
+	keyPEM, csrPEM, err := certtest.NewCSR("admin")
+	if err != nil {
+		t.Fatalf("admin CSR: %v", err)
+	}
+	block, _ := pem.Decode(keyPEM)
+	if block == nil {
+		t.Fatal("admin key: no PEM block")
+	}
+	key, err := x509.ParseECPrivateKey(block.Bytes)
+	if err != nil {
+		t.Fatalf("admin key: %v", err)
+	}
+	signed, err := placementpolicy.Sign(key, placementpolicy.Policy{
+		Tenant: tenantID, Epoch: 1, IssuedAt: time.Now().Add(-time.Minute).Unix(), Nodes: []string{"node-1"},
+	})
+	if err != nil {
+		t.Fatalf("sign: %v", err)
+	}
+	raw, err := signed.Marshal()
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	return &OnboardTenantRequest{
+		ID: tenantID, AdminUsername: "admin", AdminCSRPEM: csrPEM,
+		IsolationType: tenant.IsolationPrefix, PlacementPolicy: raw,
+	}
+}
+
+// The policy a prefix tenant is created with reads back verified: onboarding
+// itself pins the first admin that signed it.
+func TestOnboardTenant_CreatedPolicyVerifiesOnGet(t *testing.T) {
+	ctx := context.Background()
+	p := newPolicyOnboarding(t)
+	result, err := NewTenantOnboardingService(p.deps).OnboardTenant(ctx, policyRequest(t, "acme"))
+	if err != nil {
+		t.Fatalf("OnboardTenant: %v", err)
+	}
+	got, found, err := p.policies.Get(ctx, "acme")
+	if err != nil || !found || got.Epoch != 1 {
+		t.Fatalf("Get after create = %+v, %v, %v; want the created policy", got, found, err)
+	}
+	pinned, err := p.pins.FirstAdmin(ctx, clusterseal.TenantBarrier("acme"))
+	if err != nil || pinned != result.Admin.Thumbprint {
+		t.Fatalf("pinned first admin = %q, %v; want %q", pinned, err, result.Admin.Thumbprint)
+	}
+}
+
+// A tenant's home is the first thing placed for it, so its policy is readable
+// before the home is ensured.
+func TestOnboardTenant_PolicyIsRecordedBeforeTheHome(t *testing.T) {
+	ctx := context.Background()
+	p := newPolicyOnboarding(t)
+	ensured := 0
+	p.deps.Homes = homeFunc(func(ctx context.Context, tenantID string) error {
+		ensured++
+		if _, found, err := p.policies.Get(ctx, tenantID); err != nil || !found {
+			t.Errorf("policy when the home is ensured: found %v, %v; want it recorded", found, err)
+		}
+		return nil
+	})
+	if _, err := NewTenantOnboardingService(p.deps).OnboardTenant(ctx, policyRequest(t, "acme")); err != nil {
+		t.Fatalf("OnboardTenant: %v", err)
+	}
+	if ensured != 1 {
+		t.Fatalf("EnsureHome ran %d times, want 1", ensured)
+	}
+}
+
+// A policy that cannot be recorded undoes the create: no tenant is left
+// active without the policy it asked for, and no home is placed for it.
+func TestOnboardTenant_FailedPolicyClaimUndoesTheCreate(t *testing.T) {
+	ctx := context.Background()
+	p := newPolicyOnboarding(t)
+	storeErr := errors.New("system store unavailable")
+	p.kv.fail(placementpolicy.Prefix, storeErr)
+	p.deps.Homes = homeFunc(func(context.Context, string) error {
+		t.Error("a home was placed for a tenant whose policy was not recorded")
+		return nil
+	})
+	_, err := NewTenantOnboardingService(p.deps).OnboardTenant(ctx, policyRequest(t, "acme"))
+	var refused *TenantPlacementPolicyError
+	if !errors.As(err, &refused) || refused.TenantID != "acme" || !errors.Is(err, storeErr) {
+		t.Fatalf("OnboardTenant = %v; want *TenantPlacementPolicyError wrapping the store's error", err)
+	}
+	if info, err := p.deps.Tenants.GetTenant(ctx, "acme"); err == nil {
+		t.Fatalf("the tenant remains after its create failed: %+v", info)
+	}
+}
+
+// A provisioning that fails after the claim takes the policy back with the
+// tenant.
+func TestOnboardTenant_FailedHomeReleasesThePolicy(t *testing.T) {
+	ctx := context.Background()
+	p := newPolicyOnboarding(t)
+	homeErr := errors.New("no quorum")
+	p.deps.Homes = homeFunc(func(context.Context, string) error { return homeErr })
+	if _, err := NewTenantOnboardingService(p.deps).OnboardTenant(ctx, policyRequest(t, "acme")); !errors.Is(err, homeErr) {
+		t.Fatalf("OnboardTenant = %v; want the home's error", err)
+	}
+	if got, found, err := p.policies.Get(ctx, "acme"); err != nil || found {
+		t.Fatalf("Get after an undone create = %+v, %v, %v; want no policy", got, found, err)
+	}
+	// The next policy of a tenant with that id is a first claim again.
+	req := policyRequest(t, "acme")
+	admin, err := adminPublicKey(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := p.policies.CheckCreate(ctx, "acme", req.PlacementPolicy, admin)
+	if err != nil {
+		t.Fatalf("CheckCreate: %v", err)
+	}
+	if err := p.policies.Claim(ctx, created); err != nil {
+		t.Fatalf("claim after an undone create: %v", err)
+	}
+}
+
+// The policy check reads cluster state, so the service's own bound covers it:
+// a caller with no deadline still gets an answer.
+func TestOnboardTenant_PolicyCheckIsBounded(t *testing.T) {
+	p := newPolicyOnboarding(t)
+	p.deps.Timeout = 20 * time.Millisecond
+	bounded := true
+	p.deps.PlacementPolicies = placementpolicy.NewService(placementpolicy.NewBook(p.kv, nil), nil,
+		placementpolicy.DefaultAlgorithms(), func(ctx context.Context) ([]string, error) {
+			if _, bounded = ctx.Deadline(); !bounded {
+				return nil, context.DeadlineExceeded
+			}
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}, nil, nil, nil)
+	_, err := NewTenantOnboardingService(p.deps).OnboardTenant(context.Background(), policyRequest(t, "acme"))
+	if !bounded {
+		t.Fatal("the policy check ran with no deadline")
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("OnboardTenant = %v; want context.DeadlineExceeded", err)
 	}
 }

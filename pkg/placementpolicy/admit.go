@@ -257,17 +257,30 @@ func (e *Evaluator) Admit(ctx context.Context, tenantID string, member Member) e
 		return refuse(ReasonNoIdentity, "", nil)
 	}
 	if found {
-		if err := e.admitByPolicy(ctx, p, member.Identity, refuse); err != nil {
-			return err
-		}
+		return e.admitUnder(ctx, p, member.Identity, refuse)
 	}
+	return e.admitBySeam(ctx, tenantID, member.Identity, refuse)
+}
+
+// admitUnder checks the node identity against p, a verified policy: its named
+// set or selector, then the attestation it requires. Admit asks it of the
+// tenant's stored policy, and a Service of a policy submitted to be stored.
+func (e *Evaluator) admitUnder(ctx context.Context, p Policy, identity string, refuse func(RefusalReason, string, error) error) error {
+	if err := e.admitByPolicy(ctx, p, identity, refuse); err != nil {
+		return err
+	}
+	if e.admission == nil && p.RequireAttestation {
+		return refuse(ReasonNoAdmission, "", nil)
+	}
+	return e.admitBySeam(ctx, p.Tenant, identity, refuse)
+}
+
+// admitBySeam asks the NodeAdmission, when one is set.
+func (e *Evaluator) admitBySeam(ctx context.Context, tenantID, identity string, refuse func(RefusalReason, string, error) error) error {
 	if e.admission == nil {
-		if found && p.RequireAttestation {
-			return refuse(ReasonNoAdmission, "", nil)
-		}
 		return nil
 	}
-	if err := e.admission.AdmitNode(ctx, tenantID, member.Identity); err != nil {
+	if err := e.admission.AdmitNode(ctx, tenantID, identity); err != nil {
 		return refuse(ReasonAdmissionRefused, "", err)
 	}
 	return nil

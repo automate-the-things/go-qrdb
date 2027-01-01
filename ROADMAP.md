@@ -151,7 +151,6 @@ The cluster engine and database system for every project in the stack: embedded,
 - **secret-resolution-status** — `ConfigProcessor.Process` reports a per-reference outcome (path, resolved, error) and never a value; consumer go-quicbaas — [#2559](../../issues/2559), [docs/credentials/](docs/credentials/) — done
 - **etcd-range-page-memory** — a limited etcd `Range` loads the values of only the keys it answers — [#2452](../../issues/2452) — done
 - **etcd-range-bounds** — a key and `range_end` address the same keys in `Range`, `DeleteRange` and the compares and operations of a `Txn` — [#2452](../../issues/2452), [docs/etcd-compatibility/](docs/etcd-compatibility/) — done
-- **index-paging** — an index page reads no more than its limit — [#2570](../../issues/2570), [docs/secondary-indexes/](docs/secondary-indexes/) — done
 
 ## Now
 
@@ -173,6 +172,7 @@ The cluster engine and database system for every project in the stack: embedded,
 - **module-mcp-derivation** — MCP tools are generated from the method descriptor: name, schema and permission — [#2356](../../issues/2356) — in progress
 - **module-shared-request-policy** — authentication, authorization, rate limiting and audit run through one transport-neutral pipeline keyed by method name — [#2357](../../issues/2357), [#2682](../../issues/2682), [docs/plans/2357.md](docs/plans/2357.md) — in progress
 - **module-quic-streaming** — QUIC carries a module's server-streaming methods — [#2359](../../issues/2359) — in progress
+- **index-paging** — an index page reads no more than its limit — [#2570](../../issues/2570), [docs/secondary-indexes/](docs/secondary-indexes/) — in progress
 
 ## Next
 

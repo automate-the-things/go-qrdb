@@ -16,6 +16,7 @@ import (
 	"io"
 	"log/slog"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1222,35 +1223,63 @@ func TestRetrieveCredentialVersion_Barrier_StoreBetweenRecordAndValue(t *testing
 // TestReadCredential_VersionNamesTheValueUnderConcurrentStores proves every
 // read returns a value with its own version while plain stores raise the
 // version beside it, under both strategies, for the current read and for
-// a read by version.
+// a read by version. The stores run until both kinds of read have returned
+// a value, however many reads are refused as contended before that. The
+// barrier strategy reads the record and the value apart, so one more read by
+// version is held between the two until a store lands there: chance alone
+// puts a store there too rarely to prove the read checks for it.
 func TestReadCredential_VersionNamesTheValueUnderConcurrentStores(t *testing.T) {
 	strategies := []struct {
 		name string
-		new  func(*testing.T) *CredentialService
+		new  func(*testing.T) (*CredentialService, *faultBackend)
 	}{
-		{StrategyBarrier, newBarrierService},
-		{StrategyManual, newManualService},
+		{StrategyBarrier, newFaultBarrierService},
+		{StrategyManual, func(t *testing.T) (*CredentialService, *faultBackend) { return newManualService(t), nil }},
 	}
-	const stores = 200
+	// betweenReads is the context key of the function a held read runs once
+	// it has read the record.
+	type betweenReads struct{}
+	const (
+		minStores = 200
+		timeLimit = time.Minute
+	)
 	for _, st := range strategies {
 		t.Run(st.name, func(t *testing.T) {
 			ctx := t.Context()
-			svc := st.new(t)
+			svc, backend := st.new(t)
+			if backend != nil {
+				backend.onGet = func(ctx context.Context, key string) {
+					if f, ok := ctx.Value(betweenReads{}).(func()); ok && strings.HasSuffix(key, metaKey("k")) {
+						f()
+					}
+				}
+			}
 			if err := svc.StoreCredential(ctx, "k", []byte("v1")); err != nil {
 				t.Fatalf("first store: %v", err)
 			}
 			var stored atomic.Uint64
 			stored.Store(1)
-			done := make(chan error, 1)
+			var storing sync.Mutex // held for each store and its count
+			var stop atomic.Bool
+			var storeErr error // written before done is closed, read after
+			done := make(chan struct{})
 			go func() {
-				for i := uint64(2); i <= stores; i++ {
-					if err := svc.StoreCredential(ctx, "k", fmt.Appendf(nil, "v%d", i)); err != nil {
-						done <- err
-						return
+				defer close(done)
+				for i := uint64(2); !stop.Load() && storeErr == nil; i++ {
+					storing.Lock()
+					storeErr = svc.StoreCredential(ctx, "k", fmt.Appendf(nil, "v%d", i))
+					if storeErr == nil {
+						stored.Store(i)
 					}
-					stored.Store(i)
+					storing.Unlock()
 				}
-				done <- nil
+			}()
+			defer func() {
+				stop.Store(true)
+				<-done
+				if storeErr != nil {
+					t.Errorf("store: %v", storeErr)
+				}
 			}()
 			valueOf := func(buf *secure.Buffer) string {
 				defer buf.Destroy()
@@ -1265,18 +1294,30 @@ func TestReadCredential_VersionNamesTheValueUnderConcurrentStores(t *testing.T) 
 			}
 			// A read may refuse as contended while the stores run: it then
 			// returns no value, which pairs nothing.
+			readVersion := func(ctx context.Context, v uint64) (returned bool) {
+				buf, err := svc.RetrieveCredentialVersionBuffer(ctx, "k", v)
+				if errors.Is(err, ErrVersionNotFound) || errors.Is(err, ErrRotationMetaContended) {
+					return false
+				}
+				if err != nil {
+					t.Fatalf("read of version %d: %v", v, err)
+				}
+				if got, want := valueOf(buf), fmt.Sprintf("v%d", v); got != want {
+					t.Fatalf("read of version %d = %q; want %q", v, got, want)
+				}
+				return true
+			}
 			var currentReads, versionReads int
-			for {
+			deadline := time.Now().Add(timeLimit)
+			for stored.Load() < minStores || currentReads == 0 || versionReads == 0 {
 				select {
-				case err := <-done:
-					if err != nil {
-						t.Fatalf("store: %v", err)
-					}
-					if currentReads == 0 || versionReads == 0 {
-						t.Fatalf("%d current and %d version reads returned a value; want some of each", currentReads, versionReads)
-					}
-					return
+				case <-done:
+					return // a store failed; the deferred check reports it
 				default:
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("%d current and %d version reads returned a value beside %d stores in %s; want some of each and at least %d stores",
+						currentReads, versionReads, stored.Load(), timeLimit, minStores)
 				}
 				read, err := svc.ReadCredential(ctx, "k", 0)
 				switch {
@@ -1289,18 +1330,30 @@ func TestReadCredential_VersionNamesTheValueUnderConcurrentStores(t *testing.T) 
 				if got, want := valueOf(read.Value), fmt.Sprintf("v%d", read.Version); got != want {
 					t.Fatalf("current read = %q at version %d; want %q", got, read.Version, want)
 				}
-				v := stored.Load()
-				buf, err := svc.RetrieveCredentialVersionBuffer(ctx, "k", v)
-				if errors.Is(err, ErrVersionNotFound) || errors.Is(err, ErrRotationMetaContended) {
-					continue
+				if readVersion(ctx, stored.Load()) {
+					versionReads++
 				}
-				if err != nil {
-					t.Fatalf("read of version %d: %v", v, err)
+			}
+			if backend == nil {
+				return
+			}
+			// No store runs from here until the held read has the record, so
+			// the record names v and the next store replaces v's value.
+			storing.Lock()
+			release := sync.OnceFunc(storing.Unlock)
+			defer release()
+			v := stored.Load()
+			landed := false
+			deadline = time.Now().Add(timeLimit)
+			readVersion(context.WithValue(ctx, betweenReads{}, func() {
+				release()
+				for !landed && time.Now().Before(deadline) {
+					time.Sleep(time.Millisecond)
+					landed = stored.Load() > v
 				}
-				versionReads++
-				if got, want := valueOf(buf), fmt.Sprintf("v%d", v); got != want {
-					t.Fatalf("read of version %d = %q; want %q", v, got, want)
-				}
+			}), v)
+			if !landed {
+				t.Fatalf("no store landed inside the held read of version %d", v)
 			}
 		})
 	}

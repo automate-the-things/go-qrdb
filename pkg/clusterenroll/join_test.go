@@ -19,20 +19,33 @@ package clusterenroll
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"io"
+	"log/slog"
+	"math/big"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-truststrap/pkg/spkipin"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-qrdb/internal/netport"
@@ -41,6 +54,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/clustertls"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
+	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
 )
 
 // freePort returns a TCP port with nothing bound to it.
@@ -439,6 +453,404 @@ func TestJoin_TokenlessApprovalQueue_PollsUntilApproved(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("Join never returned after approval")
 	}
+}
+
+// approvalWaitFixture is one signing member and a tokenless joiner whose join
+// connections pass through a TCP relay the test can make drop them.
+type approvalWaitFixture struct {
+	store  kvstore.AtomicKVStore
+	caCert *x509.Certificate
+	opts   *Options
+
+	// onConn, when set, is called for each join connection and reports
+	// whether the relay drops it. Set before start.
+	onConn func() (drop bool)
+
+	ln     net.Listener
+	mu     sync.Mutex
+	target string
+}
+
+// start runs the relay until the test ends.
+func (f *approvalWaitFixture) start(t *testing.T) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f.relay()
+	}()
+	t.Cleanup(func() {
+		_ = f.ln.Close()
+		<-done
+	})
+}
+
+func (f *approvalWaitFixture) setTarget(addr string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.target = addr
+}
+
+// relay accepts join connections until the listener closes, dropping those
+// onConn names and forwarding the rest to the current target.
+func (f *approvalWaitFixture) relay() {
+	for {
+		conn, err := f.ln.Accept()
+		if err != nil {
+			return
+		}
+		if f.onConn != nil && f.onConn() {
+			_ = conn.Close()
+			continue
+		}
+		f.mu.Lock()
+		target := f.target
+		f.mu.Unlock()
+		up, err := net.Dial("tcp", target)
+		if err != nil {
+			_ = conn.Close()
+			continue
+		}
+		pipe := func(dst, src net.Conn) {
+			_, _ = io.Copy(dst, src)
+			_ = dst.Close()
+			_ = src.Close()
+		}
+		go pipe(up, conn)
+		go pipe(conn, up)
+	}
+}
+
+// queued returns the ID of the one queued request, or "" when none is.
+func (f *approvalWaitFixture) queued(t *testing.T) string {
+	pending, err := ListPendingJoinRequests(context.Background(), f.store)
+	if err != nil {
+		t.Errorf("ListPendingJoinRequests: %v", err)
+	}
+	if len(pending) == 0 {
+		return ""
+	}
+	return pending[0].ID
+}
+
+func (f *approvalWaitFixture) approve(t *testing.T, id string) {
+	if _, err := ApproveJoinRequest(context.Background(), f.store, testTrustDomain, id, "63299", "operator-1"); err != nil {
+		t.Errorf("ApproveJoinRequest: %v", err)
+	}
+}
+
+// joinWaitTransports names the two join transports and, for each, whether the
+// fixture joins over HTTPS.
+var joinWaitTransports = []struct {
+	name  string
+	https bool
+}{
+	{name: "join listener", https: false},
+	{name: "HTTPS", https: true},
+}
+
+func newApprovalWaitFixture(t *testing.T, https bool) *approvalWaitFixture {
+	t.Helper()
+	resetJoinAttemptGuardForTest(t)
+
+	store := kvstoretest.NewGuardedMemoryStore()
+	provider := clusterca.NewProvider(store, newMockBarrier())
+	require.NoError(t, provider.Initialize(context.Background()))
+	caCert, err := provider.Certificate(context.Background())
+	require.NoError(t, err)
+	caCertPEM, err := clusterca.CACertPEM(context.Background(), provider)
+	require.NoError(t, err)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+	f := &approvalWaitFixture{store: store, caCert: caCert, ln: ln}
+
+	var bootstrap BootstrapOptions
+	if https {
+		srv := newEnrolTLSServer(guardedJoinMux(provider, store, caCertPEM))
+		t.Cleanup(srv.Close)
+		sum := sha256.Sum256(srv.Certificate().RawSubjectPublicKeyInfo)
+		f.target = srv.Listener.Addr().String()
+		bootstrap = BootstrapOptions{
+			SPKIPin:     hex.EncodeToString(sum[:]),
+			ServerAddr:  f.target,
+			JoinHTTPURL: "https://" + ln.Addr().String(),
+		}
+	} else {
+		member := startClusterMember(t, provider, caCertPEM, store)
+		f.target = member.js.Addr()
+		bootstrap = member.bootstrap("")
+		bootstrap.JoinAddr = ln.Addr().String()
+	}
+	bootstrap.JoinApprovalPollInterval = 20 * time.Millisecond
+	f.opts = &Options{
+		RaftAddress: "127.0.0.1:63299",
+		TrustDomain: testTrustDomain,
+		DataDir:     t.TempDir(),
+		Bootstrap:   bootstrap,
+	}
+	return f
+}
+
+// guardedJoinMux serves the anchor and the HTTPS join routes behind the
+// per-source attempt guard, answering 429 past it as pkg/api/rest does.
+func guardedJoinMux(provider cakey.Provider, store kvstore.AtomicKVStore, caCertPEM []byte) http.Handler {
+	const source = "https-joiner"
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/ca/bootstrap", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/pem-certificate-chain")
+		_, _ = w.Write(caCertPEM)
+	})
+	mux.HandleFunc(JoinReleaseHTTPPath, func(w http.ResponseWriter, _ *http.Request) {
+		if !AllowJoinReleaseRead(source) {
+			http.Error(w, "too many join attempts", http.StatusTooManyRequests)
+			return
+		}
+		_, _ = w.Write(MemberHello())
+	})
+	mux.HandleFunc(JoinHTTPPath, func(w http.ResponseWriter, r *http.Request) {
+		if !AllowJoinAttempt(source) {
+			http.Error(w, "too many join attempts", http.StatusTooManyRequests)
+			return
+		}
+		var req JoinRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "invalid request body", http.StatusBadRequest)
+			return
+		}
+		resp := HandleJoinRequest(r.Context(), provider, store, testTrustDomain, &req, nil)
+		if resp.Error != "" {
+			w.WriteHeader(http.StatusForbidden)
+		}
+		_ = json.NewEncoder(w).Encode(resp)
+	})
+	return mux
+}
+
+func (f *approvalWaitFixture) requireJoined(t *testing.T, mat *clustertls.Material) {
+	t.Helper()
+	block, _ := pem.Decode(mat.CertPEM)
+	require.NotNil(t, block, "joined material has no leaf certificate PEM")
+	leaf, err := x509.ParseCertificate(block.Bytes)
+	require.NoError(t, err)
+	require.NoError(t, leaf.CheckSignatureFrom(f.caCert))
+}
+
+// TestJoin_ApprovalWaitSurvivesDroppedConnections: once the CSR is queued,
+// two dropped connections do not end the wait, and the operator's decision
+// made meanwhile -- an approval or a rejection -- still decides the join.
+func TestJoin_ApprovalWaitSurvivesDroppedConnections(t *testing.T) {
+	for _, tr := range joinWaitTransports {
+		for _, reject := range []bool{false, true} {
+			name := tr.name + "/approved"
+			if reject {
+				name = tr.name + "/rejected"
+			}
+			t.Run(name, func(t *testing.T) {
+				f := newApprovalWaitFixture(t, tr.https)
+				var drops atomic.Int32
+				f.onConn = func() bool {
+					if drops.Load() == 2 {
+						return false
+					}
+					id := f.queued(t)
+					if id == "" {
+						return false
+					}
+					if drops.Add(1) < 2 {
+						return true
+					}
+					if !reject {
+						f.approve(t, id)
+					} else if _, err := RejectJoinRequest(context.Background(), f.store, id, "unknown host", "operator-1"); err != nil {
+						t.Errorf("RejectJoinRequest: %v", err)
+					}
+					return true
+				}
+				f.start(t)
+
+				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+				defer cancel()
+				mat, err := Join(ctx, f.opts, discardLogger())
+				require.EqualValues(t, 2, drops.Load(), "dropped connections (join error: %v)", err)
+				if reject {
+					var refused *JoinRefusedError
+					require.ErrorAs(t, err, &refused)
+					return
+				}
+				require.NoError(t, err)
+				f.requireJoined(t, mat)
+			})
+		}
+	}
+}
+
+// logWatcher is a log sink that closes seen at the first line containing want.
+type logWatcher struct {
+	want string
+	once sync.Once
+	seen chan struct{}
+}
+
+func (w *logWatcher) Write(p []byte) (int, error) {
+	if strings.Contains(string(p), w.want) {
+		w.once.Do(func() { close(w.seen) })
+	}
+	return len(p), nil
+}
+
+// TestJoin_ApprovalWaitSurvivesRateLimit: a joiner that polls faster than the
+// member's rate limit is refused, logs it, and still gets its leaf. With
+// attempts refilled one at a time it also proves the release probe does not
+// spend every one of them.
+func TestJoin_ApprovalWaitSurvivesRateLimit(t *testing.T) {
+	for _, tr := range joinWaitTransports {
+		t.Run(tr.name, func(t *testing.T) {
+			prev := joinAttemptRatePolicy
+			t.Cleanup(func() { joinAttemptRatePolicy = prev })
+			joinAttemptRatePolicy = ratelimit.Policy{RatePerSecond: 5, Burst: 2}
+
+			f := newApprovalWaitFixture(t, tr.https)
+			f.start(t)
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			refused := &logWatcher{want: joinRetryMessage, seen: make(chan struct{})}
+			go func() {
+				select {
+				case <-refused.seen:
+					f.approve(t, f.queued(t))
+				case <-ctx.Done():
+				}
+			}()
+
+			mat, err := Join(ctx, f.opts, slog.New(slog.NewTextHandler(refused, nil)))
+			require.NoError(t, err)
+			f.requireJoined(t, mat)
+		})
+	}
+}
+
+// TestJoin_ApprovalWaitStopsWithContext: ctx ends the wait while every poll
+// is being dropped.
+func TestJoin_ApprovalWaitStopsWithContext(t *testing.T) {
+	for _, tr := range joinWaitTransports {
+		t.Run(tr.name, func(t *testing.T) {
+			f := newApprovalWaitFixture(t, tr.https)
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			drops := 0
+			f.onConn = func() bool {
+				if f.queued(t) == "" {
+					return false
+				}
+				if drops++; drops == 3 {
+					cancel()
+				}
+				return true
+			}
+			f.start(t)
+
+			_, err := Join(ctx, f.opts, discardLogger())
+			require.ErrorIs(t, err, context.Canceled)
+		})
+	}
+}
+
+// TestJoin_DroppedConnectionBeforePendingEndsTheJoin: only a member that has
+// queued the CSR is waited for.
+func TestJoin_DroppedConnectionBeforePendingEndsTheJoin(t *testing.T) {
+	for _, tr := range joinWaitTransports {
+		t.Run(tr.name, func(t *testing.T) {
+			f := newApprovalWaitFixture(t, tr.https)
+			var conns atomic.Int32
+			f.onConn = func() bool {
+				conns.Add(1)
+				return true
+			}
+			f.start(t)
+
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_, err := Join(ctx, f.opts, discardLogger())
+			var fetchErr *FetchError
+			require.ErrorAs(t, err, &fetchErr)
+			require.NoError(t, ctx.Err(), "the join waited instead of ending")
+			require.EqualValues(t, 1, conns.Load(), "connections made")
+		})
+	}
+}
+
+// TestJoin_PinFailureAfterPendingEndsTheJoin: a server with another
+// certificate at the member's address is refused, not polled.
+func TestJoin_PinFailureAfterPendingEndsTheJoin(t *testing.T) {
+	f := newApprovalWaitFixture(t, true)
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	template := &x509.Certificate{SerialNumber: big.NewInt(1), NotAfter: time.Now().Add(time.Hour)}
+	certDER, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	require.NoError(t, err)
+	other := httptest.NewUnstartedServer(http.NotFoundHandler())
+	other.TLS = &tls.Config{
+		MinVersion:   tls.VersionTLS12,
+		NextProtos:   Protocols,
+		Certificates: []tls.Certificate{{Certificate: [][]byte{certDER}, PrivateKey: key}},
+	}
+	ServeProtocols(other.Config)
+	other.StartTLS()
+	t.Cleanup(other.Close)
+	f.onConn = func() bool {
+		if f.queued(t) != "" {
+			f.setTarget(other.Listener.Addr().String())
+		}
+		return false
+	}
+	f.start(t)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, err = Join(ctx, f.opts, discardLogger())
+	require.ErrorIs(t, err, spkipin.ErrSPKIPinMismatch)
+}
+
+// TestJoinRetryable names what a waiting joiner retries and what ends it.
+func TestJoinRetryable(t *testing.T) {
+	op := func(name string, err error) error { return &net.OpError{Op: name, Net: "tcp", Err: err} }
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"rate limited", &FetchError{Err: errJoinRateLimited}, true},
+		{"closed", &FetchError{Err: io.EOF}, true},
+		{"truncated", &FetchError{Err: io.ErrUnexpectedEOF}, true},
+		{"dial refused", &FetchError{Err: op("dial", syscall.ECONNREFUSED)}, true},
+		{"broken pipe", &FetchError{Err: op("write", syscall.EPIPE)}, true},
+		{"reset", &FetchError{Err: op("read", syscall.ECONNRESET)}, true},
+		{"timeout", &FetchError{Err: &url.Error{Op: "Post", Err: os.ErrDeadlineExceeded}}, true},
+		{"dial through a proxy", &FetchError{Err: op("proxyconnect", op("dial", syscall.ECONNREFUSED))}, true},
+		{"TLS alert", &FetchError{Err: op("remote error", tls.AlertError(42))}, false},
+		{"pin mismatch", &FetchError{Err: &url.Error{Op: "Get", Err: spkipin.ErrSPKIPinMismatch}}, false},
+		{"unknown authority", &FetchError{Err: &url.Error{Op: "Get", Err: x509.UnknownAuthorityError{}}}, false},
+		{"handshake incomplete", &FetchError{Err: ErrHandshakeIncomplete}, false},
+		{"unknown", &FetchError{Err: errors.New("other")}, false},
+		{"rejection", &JoinRefusedError{Reason: "no"}, false},
+		{"not a fetch", io.EOF, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, joinRetryable(tc.err))
+		})
+	}
+}
+
+// TestReleaseRecentlyPassed: only a tokenless join, and only shortly after
+// the probe passed, skips the release probe.
+func TestReleaseRecentlyPassed(t *testing.T) {
+	now, old := time.Now(), time.Now().Add(-joinReleaseReuse)
+	require.True(t, (&JoinClientOptions{releasePassedAt: &now}).releaseRecentlyPassed())
+	require.False(t, (&JoinClientOptions{releasePassedAt: &now, Token: "tok"}).releaseRecentlyPassed())
+	require.False(t, (&JoinClientOptions{releasePassedAt: &old}).releaseRecentlyPassed())
+	require.False(t, (&JoinClientOptions{releasePassedAt: new(time.Time)}).releaseRecentlyPassed())
+	require.False(t, (&JoinClientOptions{}).releaseRecentlyPassed())
 }
 
 // TestJoin_SPKIDirectEndToEnd drives Join's SPKI/Direct branch end to end:
