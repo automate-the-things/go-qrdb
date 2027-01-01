@@ -16,6 +16,7 @@ package kdf
 import (
 	"bytes"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -46,6 +47,56 @@ func TestVerify_RefusesParamsOutOfRange(t *testing.T) {
 			}
 			if err := ValidateRecord(record); !errors.Is(err, tc.want) {
 				t.Errorf("ValidateRecord = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
+// A record that leaves out its costs, or any one of them, is refused even for
+// the right password: no cost is taken from the running binary. Each record is
+// derived at the hasher's own costs, so an assumed cost would let it verify.
+func TestVerify_RefusesRecordWithoutCosts(t *testing.T) {
+	password := []byte("pw")
+	for version, tc := range map[string]struct {
+		hasher  Hasher
+		partial []string
+	}{
+		VersionArgon2id: {
+			NewArgon2idHasher(),
+			[]string{"m=65536,p=4,k=32", "t=3,p=4,k=32", "t=3,m=65536,k=32", "t=3,m=65536,p=4"},
+		},
+		VersionPBKDF2SHA256: {
+			NewPBKDF2SHA256Hasher(),
+			[]string{"i=600000", "k=32"},
+		},
+	} {
+		t.Run(version, func(t *testing.T) {
+			full, err := tc.hasher.Hash(password)
+			if err != nil {
+				t.Fatalf("Hash: %v", err)
+			}
+			if err := Verify(password, full); err != nil {
+				t.Fatalf("Verify of the full record: %v", err)
+			}
+			_, _, salt, derived, err := parseHashWithParams(full)
+			if err != nil {
+				t.Fatalf("parseHashWithParams: %v", err)
+			}
+			empty := buildHashWithParams(version, "", salt, derived)
+			records := map[string]error{
+				empty:                                ErrInvalidHashFormat,
+				strings.Replace(empty, "::", ":", 1): ErrInvalidHashFormat, // no params segment
+			}
+			for _, params := range tc.partial {
+				records[buildHashWithParams(version, params, salt, derived)] = ErrParamsOutOfRange
+			}
+			for record, want := range records {
+				if err := Verify(password, record); !errors.Is(err, want) {
+					t.Errorf("Verify(%q) = %v, want %v", record, err, want)
+				}
+				if err := tc.hasher.Verify(password, record); !errors.Is(err, want) {
+					t.Errorf("Hasher.Verify(%q) = %v, want %v", record, err, want)
+				}
 			}
 		})
 	}
