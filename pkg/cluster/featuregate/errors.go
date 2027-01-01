@@ -165,6 +165,32 @@ func (e *UnsupportedReplicaError) Error() string {
 		"a member's by its own gate -- enroll or upgrade the node first"
 }
 
+// unusedFeatureError is an UnsupportedReplicaError for features that the
+// group's current members all support and that are neither activated nor
+// decided activated, on a node that is a committed member of the system shard.
+//
+// No entry of the group can use such a feature yet: a writer asks Enabled,
+// which answers from the cluster-wide activation alone. Nor can one appear
+// behind the verdict. An activation completes only once every committed
+// member of the system shard has acknowledged it, this node among them, and
+// this node acknowledges it only while it runs a release that has the feature.
+// So whether the activation starts before or after the replica is added, the
+// node can apply the feature's first entry by the time one is proposed.
+//
+// A node that is not a committed member of the system shard is not waited for,
+// so a refusal of it is never this error.
+type unusedFeatureError struct {
+	*UnsupportedReplicaError
+}
+
+// Unwrap returns the refusal every caller recognises.
+func (e *unusedFeatureError) Unwrap() error { return e.UnsupportedReplicaError }
+
+// FeatureUnused reports that no entry of the group can use a feature the
+// refused node lacks. The leader of a tenant group reads it before it adds a
+// replica the group's placement lists.
+func (e *unusedFeatureError) FeatureUnused() bool { return true }
+
 // UnknownMemberReleaseError is returned by AdmitReplica when a committed
 // system-shard member has neither a live advertisement naming its release
 // nor a recorded release, so the candidate's adjacency to it cannot be

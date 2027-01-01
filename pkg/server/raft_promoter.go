@@ -15,6 +15,7 @@ package server
 
 import (
 	"context"
+	"errors"
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 
@@ -85,13 +86,35 @@ func (p *raftPromoter) members(ctx context.Context, shardID uint64) (groupMember
 }
 
 // addObserver adds a placed replica to shardID as a non-voting observer, so
-// the add never changes the group's voting quorum. It refuses a node that does
-// not advertise every feature the group uses. The replica's host is an existing
-// cluster node, so the identity committed with it is the one the cluster
-// already committed for that host.
+// the add never changes the group's voting quorum. The replica's host is an
+// existing cluster node, so the identity committed with it is the one the
+// cluster already committed for that host.
+//
+// The gate's attestation, release and feature checks all apply, with one
+// refusal set aside: a feature that is not activated, and that the node lacks
+// while the group's present members all have it. A group is founded on one
+// node, so while a cluster runs two releases a founder on the newer one has
+// every feature of that release, and a replica the placement entry already
+// lists on a node of the older release would wait until the upgrade ends. The
+// group founded from its whole list would have had that replica from the start.
+//
+// Setting it aside is safe because activation, and not the group's membership,
+// decides what the group's entries hold. A writer uses a feature only after
+// its activation, and the activation completes only once every committed
+// member of the system shard has acknowledged it. The gate gives this refusal
+// for such a member alone (see unusedFeatureError in package featuregate), so
+// an activation that starts between the check and the add waits for this node
+// too, and the node acknowledges it only on a release that has the feature. An
+// activated feature, and one decided activated whose round still runs, refuse
+// the node here as everywhere else.
 func (p *raftPromoter) addObserver(ctx context.Context, shardID, replicaID uint64, raftAddr string) error {
 	if p.gate != nil {
-		if err := p.gate.AdmitReplica(shardID, raftAddr); err != nil {
+		err := p.gate.AdmitReplica(shardID, raftAddr)
+		var unused interface {
+			error
+			FeatureUnused() bool
+		}
+		if err != nil && (!errors.As(err, &unused) || !unused.FeatureUnused()) {
 			return err
 		}
 	}
