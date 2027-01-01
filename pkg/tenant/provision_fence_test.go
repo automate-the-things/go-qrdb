@@ -300,6 +300,9 @@ func TestProvisionFence_HeldCreateEndsSuspended(t *testing.T) {
 		h.hooks.before = func(writes []kvstore.KV) error {
 			if writesKey(writes, key) {
 				assert.Equal(t, last, h.get(t, key), "the record was written outside the batches")
+				if len(statuses) == 1 {
+					assert.NotEmpty(t, h.get(t, provisionFenceKey("acme")), "the fence was gone before the batch that ended the create")
+				}
 			}
 			return nil
 		}
