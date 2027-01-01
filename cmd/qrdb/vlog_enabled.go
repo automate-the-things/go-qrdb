@@ -28,7 +28,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
 	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire"
 )
@@ -95,27 +94,27 @@ func parseVlogFields(value string) (map[string]string, bool) {
 // parseVlogCosigner reads a --cosigner value, name=NAME,party=PARTY,
 // type=TYPE,key=BASE64 in any order. The log service checks what the fields
 // hold; the CLI checks only that each is there once.
-func parseVlogCosigner(value string) (vlog.CosignerKey, error) {
+func parseVlogCosigner(value string) (sdk.VlogCosignerKey, error) {
 	refused := &InvalidFlagValueError{Flag: "cosigner", Value: value, Want: "name=NAME,party=PARTY,type=ed25519|ml-dsa-44,key=BASE64"}
 	fields, ok := parseVlogFields(value)
 	if !ok {
-		return vlog.CosignerKey{}, refused
+		return sdk.VlogCosignerKey{}, refused
 	}
 	for _, name := range []string{"name", "party", "type", "key"} {
 		if fields[name] == "" {
-			return vlog.CosignerKey{}, refused
+			return sdk.VlogCosignerKey{}, refused
 		}
 	}
 	key, err := base64.StdEncoding.DecodeString(fields["key"])
 	if err != nil || len(fields) != 4 {
-		return vlog.CosignerKey{}, refused
+		return sdk.VlogCosignerKey{}, refused
 	}
-	return vlog.CosignerKey{Name: fields["name"], Type: vlog.SignatureType(fields["type"]), Party: fields["party"], PublicKey: key}, nil
+	return sdk.VlogCosignerKey{Name: fields["name"], Type: sdk.HeadSignatureType(fields["type"]), Party: fields["party"], PublicKey: key}, nil
 }
 
 // parseVlogCosigners reads every --cosigner value, in order.
-func parseVlogCosigners(values []string) ([]vlog.CosignerKey, error) {
-	var keys []vlog.CosignerKey
+func parseVlogCosigners(values []string) ([]sdk.VlogCosignerKey, error) {
+	var keys []sdk.VlogCosignerKey
 	for _, value := range values {
 		key, err := parseVlogCosigner(value)
 		if err != nil {
@@ -570,20 +569,20 @@ func newVlogWatchCmd() *cobra.Command {
 
 // parseVlogWatchCosigner reads a --cosigner value of a watch, name=NAME and
 // optionally type=TYPE: the node makes the key.
-func parseVlogWatchCosigner(value string) (vlog.WatchCosigner, error) {
+func parseVlogWatchCosigner(value string) (sdk.VlogWatchCosigner, error) {
 	fields, ok := parseVlogFields(value)
-	c := vlog.WatchCosigner{Name: fields["name"], Type: vlog.SignatureType(fields["type"])}
+	c := sdk.VlogWatchCosigner{Name: fields["name"], Type: sdk.HeadSignatureType(fields["type"])}
 	delete(fields, "name")
 	delete(fields, "type")
 	if !ok || c.Name == "" || len(fields) != 0 {
-		return vlog.WatchCosigner{}, &InvalidFlagValueError{Flag: "cosigner", Value: value, Want: "name=NAME[,type=ed25519|ml-dsa-44]"}
+		return sdk.VlogWatchCosigner{}, &InvalidFlagValueError{Flag: "cosigner", Value: value, Want: "name=NAME[,type=ed25519|ml-dsa-44]"}
 	}
 	return c, nil
 }
 
 // printVlogWatch writes a watch. A cosigner's line has its name, type and key
 // in the form vlog create --cosigner reads.
-func printVlogWatch(w *vlog.Watch) {
+func printVlogWatch(w *sdk.VlogWatch) {
 	if w.Unreadable != nil {
 		_, _ = fmt.Fprintf(outputWriter, "Unreadable:   %s\n", w.Unreadable.Record)
 		return

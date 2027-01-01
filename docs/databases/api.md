@@ -548,7 +548,7 @@ integer with `InvalidParameterError`, before the service is reached.
 |---|---|---|
 | Invalid tenant, log name, descriptor, append batch, key type, an empty checkpoint, or a cosignature line that does not verify or is by no cosigner of the log; an invalid watch, or a malformed request to cosign | 400 | `INVALID_ARGUMENT` |
 | Log, checkpoint or watch already exists | 409 | `ALREADY_EXISTS` |
-| Unknown log or key, or a log the tenant does not watch | 404 | `NOT_FOUND` |
+| Unknown log or key, cosignatures for a size the log has no checkpoint of, or a log the tenant does not watch | 404 | `NOT_FOUND` |
 | A checkpoint to cosign that no key of the watched log signed | 403 | `PERMISSION_DENIED` |
 | Size or index beyond the tree | 416 | `OUT_OF_RANGE` |
 | Expiry on a log that does not allow it, checkpoint root mismatch, a cosigned note whose text is not the stored checkpoint's, a checkpoint to cosign that does not extend the last one (422 on `add-checkpoint`), invalid signing key | 409 | `FAILED_PRECONDITION` |

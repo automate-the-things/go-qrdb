@@ -6109,6 +6109,11 @@ github.com/jeremyhahn/go-qrdb/sdk/go.VlogCosignerAnswerError	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go.VlogCosignerAnswerError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go.VlogCosignerAnswerError.Reason	field string
 github.com/jeremyhahn/go-qrdb/sdk/go.VlogCosignerAnswerError.Status	field int
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogCosignerKey	type = github.com/jeremyhahn/go-qrdb/pkg/vlog.CosignerKey
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogCosignerKey.Name	field string `json:"name"`
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogCosignerKey.Party	field string `json:"party"`
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogCosignerKey.PublicKey	field []byte `json:"public_key"`
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogCosignerKey.Type	field github.com/jeremyhahn/go-qrdb/pkg/vlog.SignatureType `json:"type"`
 github.com/jeremyhahn/go-qrdb/sdk/go.VlogInvalidDescriptorError	type = github.com/jeremyhahn/go-qrdb/pkg/vlog.InvalidDescriptorError
 github.com/jeremyhahn/go-qrdb/sdk/go.VlogInvalidDescriptorError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go.VlogInvalidDescriptorError.Reason	field string
@@ -6143,6 +6148,19 @@ github.com/jeremyhahn/go-qrdb/sdk/go.VlogSignedHead.Signature	field []byte `json
 github.com/jeremyhahn/go-qrdb/sdk/go.VlogSignedHead.SignatureType	field github.com/jeremyhahn/go-qrdb/pkg/vlog.SignatureType `json:"signature_type"`
 github.com/jeremyhahn/go-qrdb/sdk/go.VlogSignedHead.Size	field uint64 `json:"size"`
 github.com/jeremyhahn/go-qrdb/sdk/go.VlogVerifyHead	var func(pub crypto.PublicKey, origin string, h github.com/jeremyhahn/go-qrdb/pkg/vlog.SignedHead) error
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogWatch	type = github.com/jeremyhahn/go-qrdb/pkg/vlog.Watch
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogWatch.Cosigners	field []github.com/jeremyhahn/go-qrdb/pkg/vlog.WatchCosigner `json:"cosigners"`
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogWatch.LogKeyName	field string `json:"log_key_name"`
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogWatch.LogKeys	field [][]byte `json:"log_keys"`
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogWatch.Origin	field string `json:"origin"`
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogWatch.Root	field []byte `json:"root,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogWatch.Signed	field bool `json:"signed"`
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogWatch.Size	field uint64 `json:"size"`
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogWatch.Unreadable	field *github.com/jeremyhahn/go-qrdb/pkg/vlog.WatchRecordError `json:"unreadable,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogWatchCosigner	type = github.com/jeremyhahn/go-qrdb/pkg/vlog.WatchCosigner
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogWatchCosigner.Name	field string `json:"name"`
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogWatchCosigner.PublicKey	field []byte `json:"public_key"`
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogWatchCosigner.Type	field github.com/jeremyhahn/go-qrdb/pkg/vlog.SignatureType `json:"type"`
 github.com/jeremyhahn/go-qrdb/sdk/go.Volume	type = github.com/jeremyhahn/go-qrdb/pkg/volume.Volume
 github.com/jeremyhahn/go-qrdb/sdk/go.Volume.Close	method(ctx context.Context) error
 github.com/jeremyhahn/go-qrdb/sdk/go.Volume.Health	method(ctx context.Context) github.com/jeremyhahn/go-qrdb/pkg/volume.Health
