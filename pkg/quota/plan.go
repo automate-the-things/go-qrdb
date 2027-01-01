@@ -188,6 +188,18 @@ func (e *UnknownPlanError) Error() string {
 	return "quota: unknown plan: " + strconv.Quote(e.ID)
 }
 
+// Grant is what a tenant has from its plan.
+type Grant struct {
+	// Plan is the plan's id.
+	Plan string
+	// Quotas are the plan's own limits: an absent one is the deployment's
+	// default.
+	Quotas *Quotas
+	// Entitlements are everything the tenant is granted. Nil is the
+	// deployment's default.
+	Entitlements *Entitlements
+}
+
 // Catalogue is the plans a deployment offers.
 type Catalogue []Plan
 
