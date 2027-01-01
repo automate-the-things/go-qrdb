@@ -19,6 +19,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire"
 )
 
@@ -149,6 +150,42 @@ func (s *Server) handleVlogAddCosignatures(ctx context.Context, payload []byte) 
 			return nil, err
 		}
 		return &vlogwire.AddCosignaturesResult{Checkpoint: resp.Checkpoint, Report: vlogwire.Report(resp.Report)}, nil
+	})
+}
+
+func (s *Server) handleVlogWatchCreate(ctx context.Context, payload []byte) ([]byte, error) {
+	return vlogFrame(s, payload, func(svc service.LogService, p vlogwire.WatchCreateRequest) (*vlog.Watch, error) {
+		return svc.CreateWatch(ctx, &service.CreateWatchRequest{Watch: p.Watch()})
+	})
+}
+
+func (s *Server) handleVlogWatchList(ctx context.Context, payload []byte) ([]byte, error) {
+	return vlogFrame(s, payload, func(svc service.LogService, _ vlogwire.WatchListRequest) (*vlogwire.WatchListResult, error) {
+		watches, err := svc.ListWatches(ctx, &service.ListWatchesRequest{})
+		if err != nil {
+			return nil, err
+		}
+		return vlogwire.WatchList(watches), nil
+	})
+}
+
+func (s *Server) handleVlogWatchDelete(ctx context.Context, payload []byte) ([]byte, error) {
+	return vlogFrame(s, payload, func(svc service.LogService, p vlogwire.WatchDeleteRequest) (*vlogwire.WatchDeleteResult, error) {
+		err := svc.DeleteWatch(ctx, &service.DeleteWatchRequest{Origin: p.Origin})
+		if err != nil {
+			return nil, err
+		}
+		return &vlogwire.WatchDeleteResult{}, nil
+	})
+}
+
+func (s *Server) handleVlogCosign(ctx context.Context, payload []byte) ([]byte, error) {
+	return vlogFrame(s, payload, func(svc service.LogService, p vlogwire.CosignRequest) (*vlogwire.CosignResult, error) {
+		resp, err := svc.Cosign(ctx, &service.CosignRequest{Checkpoint: p.Checkpoint, OldSize: p.OldSize, Consistency: p.Consistency})
+		if err != nil {
+			return nil, err
+		}
+		return &vlogwire.CosignResult{Signatures: resp.Signatures}, nil
 	})
 }
 

@@ -47,6 +47,10 @@ func vlogTools(svc service.LogService) []serverTool {
 		{Tool: toolVlogHead(), Perm: permission.VlogHead, Handler: handleVlogHead(svc)},
 		{Tool: toolVlogSignHead(), Perm: permission.VlogSignHead, Handler: handleVlogSignHead(svc)},
 		{Tool: toolVlogAddCosignatures(), Perm: permission.VlogCosign, Handler: handleVlogAddCosignatures(svc)},
+		{Tool: toolVlogWatchCreate(), Perm: permission.VlogWatchManage, Handler: handleVlogWatchCreate(svc)},
+		{Tool: toolVlogWatchList(), Perm: permission.VlogWatchManage, Handler: handleVlogWatchList(svc)},
+		{Tool: toolVlogWatchDelete(), Perm: permission.VlogWatchManage, Handler: handleVlogWatchDelete(svc)},
+		{Tool: toolVlogCosign(), Perm: permission.VlogCosign, Handler: handleVlogCosign(svc)},
 		{Tool: toolVlogRotateKey(), Perm: permission.VlogSignHead, Handler: handleVlogRotateKey(svc)},
 		{Tool: toolVlogExpireBodies(), Perm: permission.VlogExpire, Handler: handleVlogExpireBodies(svc)},
 	}
@@ -335,6 +339,98 @@ func handleVlogAddCosignatures(svc service.LogService) mcpserver.ToolHandlerFunc
 			return &vlogwire.AddCosignaturesResult{Checkpoint: resp.Checkpoint, Report: vlogwire.Report(resp.Report)}, nil
 		})
 	}
+}
+
+// vlogWatchCall decodes a call's arguments into a Req, calls the service and
+// renders the result. A watch names a log by its origin, not one of the
+// session's database, so these tools take no log argument.
+func vlogWatchCall[Req, Res any](tool string, call func(context.Context, Req) (Res, error)) mcpserver.ToolHandlerFunc {
+	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		var args Req
+		if err := wire.DecodeArgs(req.GetArguments(), &args); err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		res, err := call(ctx, args)
+		if err != nil {
+			return nil, &ToolError{Tool: tool, Err: err}
+		}
+		return toolJSONResult(tool, res)
+	}
+}
+
+func toolVlogWatchCreate() mcp.Tool {
+	return mcp.NewTool("qrdb_vlog_watch_create",
+		mcp.WithDescription("Watch another verifiable log, so that qrdb_vlog_cosign cosigns its checkpoints. The server makes the co-signer keys and answers their public keys."),
+		mcp.WithString("origin", mcp.Required(), mcp.Description("The origin line of the log's checkpoints.")),
+		mcp.WithString("log_key_name", mcp.Required(), mcp.Description("The key name of the log's own signature line.")),
+		mcp.WithArray("log_keys", mcp.Required(), mcp.WithStringItems(), mcp.Description("The public keys trusted for the log, PKIX DER, base64-encoded (RFC 4648).")),
+		mcp.WithArray("cosigners", mcp.Required(), mcp.Description("The co-signer keys to make."), mcp.Items(map[string]any{
+			"type":     "object",
+			"required": []string{"name"},
+			"properties": map[string]any{
+				"name": map[string]any{"type": "string", "description": "The cosigner name its signature lines carry."},
+				"type": map[string]any{"type": "string", "description": "ml-dsa-44, the default, or ed25519."},
+			},
+		})),
+	)
+}
+
+func toolVlogWatchList() mcp.Tool {
+	return mcp.NewTool("qrdb_vlog_watch_list",
+		mcp.WithDescription("List the tenant's watches of other verifiable logs, each with the last checkpoint cosigned."),
+	)
+}
+
+func toolVlogWatchDelete() mcp.Tool {
+	return mcp.NewTool("qrdb_vlog_watch_delete",
+		mcp.WithDescription("End the watch of a verifiable log and remove its software co-signer keys. A later watch of the same log has new keys."),
+		mcp.WithString("origin", mcp.Required(), mcp.Description("The origin line of the log's checkpoints.")),
+	)
+}
+
+func toolVlogCosign() mcp.Tool {
+	return mcp.NewTool("qrdb_vlog_cosign",
+		mcp.WithDescription("Cosign a checkpoint of a watched log. It is refused unless a key trusted for the log signed it and it extends the last checkpoint cosigned."),
+		mcp.WithString("checkpoint", mcp.Required(), mcp.Description("The log's signed checkpoint, a C2SP signed note, base64-encoded (RFC 4648).")),
+		mcp.WithNumber("old_size", mcp.Description("The size cosigned last, 0 for none.")),
+		mcp.WithArray("consistency", mcp.WithStringItems(), mcp.Description("The consistency proof from old_size to the checkpoint's size: hashes, base64-encoded (RFC 4648).")),
+	)
+}
+
+func handleVlogWatchCreate(svc service.LogService) mcpserver.ToolHandlerFunc {
+	return vlogWatchCall("qrdb_vlog_watch_create", func(ctx context.Context, p vlogwire.WatchCreateRequest) (*vlog.Watch, error) {
+		return svc.CreateWatch(ctx, &service.CreateWatchRequest{Watch: p.Watch()})
+	})
+}
+
+func handleVlogWatchList(svc service.LogService) mcpserver.ToolHandlerFunc {
+	return vlogWatchCall("qrdb_vlog_watch_list", func(ctx context.Context, _ vlogwire.WatchListRequest) (*vlogwire.WatchListResult, error) {
+		watches, err := svc.ListWatches(ctx, &service.ListWatchesRequest{})
+		if err != nil {
+			return nil, err
+		}
+		return vlogwire.WatchList(watches), nil
+	})
+}
+
+func handleVlogWatchDelete(svc service.LogService) mcpserver.ToolHandlerFunc {
+	return vlogWatchCall("qrdb_vlog_watch_delete", func(ctx context.Context, p vlogwire.WatchDeleteRequest) (*vlogwire.WatchDeleteResult, error) {
+		err := svc.DeleteWatch(ctx, &service.DeleteWatchRequest{Origin: p.Origin})
+		if err != nil {
+			return nil, err
+		}
+		return &vlogwire.WatchDeleteResult{}, nil
+	})
+}
+
+func handleVlogCosign(svc service.LogService) mcpserver.ToolHandlerFunc {
+	return vlogWatchCall("qrdb_vlog_cosign", func(ctx context.Context, p vlogwire.CosignRequest) (*vlogwire.CosignResult, error) {
+		resp, err := svc.Cosign(ctx, &service.CosignRequest{Checkpoint: p.Checkpoint, OldSize: p.OldSize, Consistency: p.Consistency})
+		if err != nil {
+			return nil, err
+		}
+		return &vlogwire.CosignResult{Signatures: resp.Signatures}, nil
+	})
 }
 
 func toolVlogRotateKey() mcp.Tool {

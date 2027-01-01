@@ -589,6 +589,10 @@ func (s *Server) buildHandlers() {
 	s.handleIf(vlogOn, "vlog.Head", permission.VlogHead, s.handleVlogHead)
 	s.handleIf(vlogOn, "vlog.SignHead", permission.VlogSignHead, s.handleVlogSignHead)
 	s.handleIf(vlogOn, "vlog.AddCosignatures", permission.VlogCosign, s.handleVlogAddCosignatures)
+	s.handleIf(vlogOn, "vlog.WatchCreate", permission.VlogWatchManage, s.handleVlogWatchCreate)
+	s.handleIf(vlogOn, "vlog.WatchList", permission.VlogWatchManage, s.handleVlogWatchList)
+	s.handleIf(vlogOn, "vlog.WatchDelete", permission.VlogWatchManage, s.handleVlogWatchDelete)
+	s.handleIf(vlogOn, "vlog.Cosign", permission.VlogCosign, s.handleVlogCosign)
 	s.handleIf(vlogOn, "vlog.RotateKey", permission.VlogSignHead, s.handleVlogRotateKey)
 	s.handleIf(vlogOn, "vlog.ExpireBodies", permission.VlogExpire, s.handleVlogExpireBodies)
 

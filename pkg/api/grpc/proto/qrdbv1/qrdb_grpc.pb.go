@@ -112,6 +112,10 @@ const (
 	QRDBService_VlogHead_FullMethodName                           = "/qrdb.v1.QRDBService/VlogHead"
 	QRDBService_VlogSignHead_FullMethodName                       = "/qrdb.v1.QRDBService/VlogSignHead"
 	QRDBService_VlogAddCosignatures_FullMethodName                = "/qrdb.v1.QRDBService/VlogAddCosignatures"
+	QRDBService_VlogWatchCreate_FullMethodName                    = "/qrdb.v1.QRDBService/VlogWatchCreate"
+	QRDBService_VlogWatchList_FullMethodName                      = "/qrdb.v1.QRDBService/VlogWatchList"
+	QRDBService_VlogWatchDelete_FullMethodName                    = "/qrdb.v1.QRDBService/VlogWatchDelete"
+	QRDBService_VlogCosign_FullMethodName                         = "/qrdb.v1.QRDBService/VlogCosign"
 	QRDBService_VlogExpireBodies_FullMethodName                   = "/qrdb.v1.QRDBService/VlogExpireBodies"
 	QRDBService_VlogRotateKey_FullMethodName                      = "/qrdb.v1.QRDBService/VlogRotateKey"
 	QRDBService_Health_FullMethodName                             = "/qrdb.v1.QRDBService/Health"
@@ -527,6 +531,16 @@ type QRDBServiceClient interface {
 	// VlogAddCosignatures stores the signature lines of a log's configured
 	// cosigners with the checkpoint they cover, after verifying each.
 	VlogAddCosignatures(ctx context.Context, in *VlogAddCosignaturesRequest, opts ...grpc.CallOption) (*VlogAddCosignaturesResponse, error)
+	// VlogWatchCreate starts the node's watch of another log, whose
+	// checkpoints it then cosigns, and makes the cosigner keys.
+	VlogWatchCreate(ctx context.Context, in *VlogWatchCreateRequest, opts ...grpc.CallOption) (*VlogWatchCreateResponse, error)
+	// VlogWatchList lists the caller's tenant's watches.
+	VlogWatchList(ctx context.Context, in *VlogWatchListRequest, opts ...grpc.CallOption) (*VlogWatchListResponse, error)
+	// VlogWatchDelete ends a watch and removes its software keys.
+	VlogWatchDelete(ctx context.Context, in *VlogWatchDeleteRequest, opts ...grpc.CallOption) (*VlogWatchDeleteResponse, error)
+	// VlogCosign cosigns a checkpoint of a watched log that extends the last
+	// one the node cosigned.
+	VlogCosign(ctx context.Context, in *VlogCosignRequest, opts ...grpc.CallOption) (*VlogCosignResponse, error)
 	// VlogExpireBodies drops the entry bodies below a cutoff, keeping their leaf hashes.
 	VlogExpireBodies(ctx context.Context, in *VlogExpireBodiesRequest, opts ...grpc.CallOption) (*VlogExpireBodiesResponse, error)
 	// VlogRotateKey makes a new key the one that signs the log's heads; heads
@@ -1956,6 +1970,46 @@ func (c *qRDBServiceClient) VlogAddCosignatures(ctx context.Context, in *VlogAdd
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(VlogAddCosignaturesResponse)
 	err := c.cc.Invoke(ctx, QRDBService_VlogAddCosignatures_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *qRDBServiceClient) VlogWatchCreate(ctx context.Context, in *VlogWatchCreateRequest, opts ...grpc.CallOption) (*VlogWatchCreateResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(VlogWatchCreateResponse)
+	err := c.cc.Invoke(ctx, QRDBService_VlogWatchCreate_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *qRDBServiceClient) VlogWatchList(ctx context.Context, in *VlogWatchListRequest, opts ...grpc.CallOption) (*VlogWatchListResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(VlogWatchListResponse)
+	err := c.cc.Invoke(ctx, QRDBService_VlogWatchList_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *qRDBServiceClient) VlogWatchDelete(ctx context.Context, in *VlogWatchDeleteRequest, opts ...grpc.CallOption) (*VlogWatchDeleteResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(VlogWatchDeleteResponse)
+	err := c.cc.Invoke(ctx, QRDBService_VlogWatchDelete_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *qRDBServiceClient) VlogCosign(ctx context.Context, in *VlogCosignRequest, opts ...grpc.CallOption) (*VlogCosignResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(VlogCosignResponse)
+	err := c.cc.Invoke(ctx, QRDBService_VlogCosign_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -4310,6 +4364,16 @@ type QRDBServiceServer interface {
 	// VlogAddCosignatures stores the signature lines of a log's configured
 	// cosigners with the checkpoint they cover, after verifying each.
 	VlogAddCosignatures(context.Context, *VlogAddCosignaturesRequest) (*VlogAddCosignaturesResponse, error)
+	// VlogWatchCreate starts the node's watch of another log, whose
+	// checkpoints it then cosigns, and makes the cosigner keys.
+	VlogWatchCreate(context.Context, *VlogWatchCreateRequest) (*VlogWatchCreateResponse, error)
+	// VlogWatchList lists the caller's tenant's watches.
+	VlogWatchList(context.Context, *VlogWatchListRequest) (*VlogWatchListResponse, error)
+	// VlogWatchDelete ends a watch and removes its software keys.
+	VlogWatchDelete(context.Context, *VlogWatchDeleteRequest) (*VlogWatchDeleteResponse, error)
+	// VlogCosign cosigns a checkpoint of a watched log that extends the last
+	// one the node cosigned.
+	VlogCosign(context.Context, *VlogCosignRequest) (*VlogCosignResponse, error)
 	// VlogExpireBodies drops the entry bodies below a cutoff, keeping their leaf hashes.
 	VlogExpireBodies(context.Context, *VlogExpireBodiesRequest) (*VlogExpireBodiesResponse, error)
 	// VlogRotateKey makes a new key the one that signs the log's heads; heads
@@ -5182,6 +5246,18 @@ func (UnimplementedQRDBServiceServer) VlogSignHead(context.Context, *VlogSignHea
 }
 func (UnimplementedQRDBServiceServer) VlogAddCosignatures(context.Context, *VlogAddCosignaturesRequest) (*VlogAddCosignaturesResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method VlogAddCosignatures not implemented")
+}
+func (UnimplementedQRDBServiceServer) VlogWatchCreate(context.Context, *VlogWatchCreateRequest) (*VlogWatchCreateResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method VlogWatchCreate not implemented")
+}
+func (UnimplementedQRDBServiceServer) VlogWatchList(context.Context, *VlogWatchListRequest) (*VlogWatchListResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method VlogWatchList not implemented")
+}
+func (UnimplementedQRDBServiceServer) VlogWatchDelete(context.Context, *VlogWatchDeleteRequest) (*VlogWatchDeleteResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method VlogWatchDelete not implemented")
+}
+func (UnimplementedQRDBServiceServer) VlogCosign(context.Context, *VlogCosignRequest) (*VlogCosignResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method VlogCosign not implemented")
 }
 func (UnimplementedQRDBServiceServer) VlogExpireBodies(context.Context, *VlogExpireBodiesRequest) (*VlogExpireBodiesResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method VlogExpireBodies not implemented")
@@ -7260,6 +7336,78 @@ func _QRDBService_VlogAddCosignatures_Handler(srv interface{}, ctx context.Conte
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(QRDBServiceServer).VlogAddCosignatures(ctx, req.(*VlogAddCosignaturesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _QRDBService_VlogWatchCreate_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(VlogWatchCreateRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QRDBServiceServer).VlogWatchCreate(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QRDBService_VlogWatchCreate_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QRDBServiceServer).VlogWatchCreate(ctx, req.(*VlogWatchCreateRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _QRDBService_VlogWatchList_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(VlogWatchListRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QRDBServiceServer).VlogWatchList(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QRDBService_VlogWatchList_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QRDBServiceServer).VlogWatchList(ctx, req.(*VlogWatchListRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _QRDBService_VlogWatchDelete_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(VlogWatchDeleteRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QRDBServiceServer).VlogWatchDelete(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QRDBService_VlogWatchDelete_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QRDBServiceServer).VlogWatchDelete(ctx, req.(*VlogWatchDeleteRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _QRDBService_VlogCosign_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(VlogCosignRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QRDBServiceServer).VlogCosign(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QRDBService_VlogCosign_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QRDBServiceServer).VlogCosign(ctx, req.(*VlogCosignRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -11452,6 +11600,22 @@ var QRDBService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "VlogAddCosignatures",
 			Handler:    _QRDBService_VlogAddCosignatures_Handler,
+		},
+		{
+			MethodName: "VlogWatchCreate",
+			Handler:    _QRDBService_VlogWatchCreate_Handler,
+		},
+		{
+			MethodName: "VlogWatchList",
+			Handler:    _QRDBService_VlogWatchList_Handler,
+		},
+		{
+			MethodName: "VlogWatchDelete",
+			Handler:    _QRDBService_VlogWatchDelete_Handler,
+		},
+		{
+			MethodName: "VlogCosign",
+			Handler:    _QRDBService_VlogCosign_Handler,
 		},
 		{
 			MethodName: "VlogExpireBodies",

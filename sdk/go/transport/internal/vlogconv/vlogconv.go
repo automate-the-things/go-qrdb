@@ -206,6 +206,77 @@ func (c Caller) AddCosignatures(ctx context.Context, req *vlogwire.AddCosignatur
 	return &vlogwire.AddCosignaturesResult{Checkpoint: resp.GetCheckpoint(), Report: cosignReport(resp.GetReport())}, nil
 }
 
+// WatchCreate issues VlogWatchCreate.
+func (c Caller) WatchCreate(ctx context.Context, req *vlogwire.WatchCreateRequest) (*vlog.Watch, error) {
+	if req == nil {
+		return nil, nilRequest("VlogWatchCreate")
+	}
+	resp, err := c.Client.VlogWatchCreate(ctx, watchCreate(req))
+	if err != nil {
+		return nil, c.MapError("VlogWatchCreate", err)
+	}
+	w := watch(resp.GetWatch())
+	return &w, nil
+}
+
+// WatchList issues VlogWatchList.
+func (c Caller) WatchList(ctx context.Context, req *vlogwire.WatchListRequest) (*vlogwire.WatchListResult, error) {
+	if req == nil {
+		return nil, nilRequest("VlogWatchList")
+	}
+	resp, err := c.Client.VlogWatchList(ctx, &pb.VlogWatchListRequest{})
+	if err != nil {
+		return nil, c.MapError("VlogWatchList", err)
+	}
+	out := make([]vlog.Watch, len(resp.GetWatches()))
+	for i, w := range resp.GetWatches() {
+		out[i] = watch(w)
+	}
+	return vlogwire.WatchList(out), nil
+}
+
+// WatchDelete issues VlogWatchDelete.
+func (c Caller) WatchDelete(ctx context.Context, req *vlogwire.WatchDeleteRequest) (*vlogwire.WatchDeleteResult, error) {
+	if req == nil {
+		return nil, nilRequest("VlogWatchDelete")
+	}
+	_, err := c.Client.VlogWatchDelete(ctx, &pb.VlogWatchDeleteRequest{Origin: req.Origin})
+	if err != nil {
+		return nil, c.MapError("VlogWatchDelete", err)
+	}
+	return &vlogwire.WatchDeleteResult{}, nil
+}
+
+// Cosign issues VlogCosign.
+func (c Caller) Cosign(ctx context.Context, req *vlogwire.CosignRequest) (*vlogwire.CosignResult, error) {
+	if req == nil {
+		return nil, nilRequest("VlogCosign")
+	}
+	resp, err := c.Client.VlogCosign(ctx, &pb.VlogCosignRequest{Checkpoint: req.Checkpoint, OldSize: req.OldSize, Consistency: req.Consistency})
+	if err != nil {
+		return nil, c.MapError("VlogCosign", err)
+	}
+	return &vlogwire.CosignResult{Signatures: resp.GetSignatures()}, nil
+}
+
+// watchCreate converts a create request; the node makes the public keys.
+func watchCreate(req *vlogwire.WatchCreateRequest) *pb.VlogWatchCreateRequest {
+	out := &pb.VlogWatchCreateRequest{Origin: req.Origin, LogKeyName: req.LogKeyName, LogKeys: req.LogKeys}
+	for _, c := range req.Cosigners {
+		out.Cosigners = append(out.Cosigners, &pb.VlogWatchCosigner{Name: c.Name, Type: string(c.Type)})
+	}
+	return out
+}
+
+// watch converts a watch from its wire form.
+func watch(w *pb.VlogWatch) vlog.Watch {
+	out := vlog.Watch{Origin: w.GetOrigin(), LogKeyName: w.GetLogKeyName(), LogKeys: w.GetLogKeys(), Signed: w.GetSigned(), Size: w.GetSize(), Root: w.GetRoot()}
+	for _, c := range w.GetCosigners() {
+		out.Cosigners = append(out.Cosigners, vlog.WatchCosigner{Name: c.GetName(), Type: vlog.SignatureType(c.GetType()), PublicKey: c.GetPublicKey()})
+	}
+	return out
+}
+
 // RotateKey issues VlogRotateKey.
 func (c Caller) RotateKey(ctx context.Context, req *vlogwire.RotateKeyRequest) (*vlogwire.RotateKeyResult, error) {
 	if req == nil {

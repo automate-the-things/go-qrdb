@@ -320,6 +320,82 @@ func (s *Server) handleVlogAddCosignatures(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, &vlogwire.AddCosignaturesResult{Checkpoint: resp.Checkpoint, Report: vlogwire.Report(resp.Report)})
 }
 
+// handleVlogWatchCreate starts a watch of another log and makes its cosigner
+// keys.
+func (s *Server) handleVlogWatchCreate(w http.ResponseWriter, r *http.Request) {
+	logSvc := s.logService(w)
+	if logSvc == nil {
+		return
+	}
+	var req vlogwire.WatchCreateRequest
+	body, ok := s.decodeVlogBody(w, r, &req)
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	watch, err := logSvc.CreateWatch(ctx, &service.CreateWatchRequest{Watch: req.Watch()})
+	if err != nil {
+		s.writeVlogError(w, r, body, err)
+		return
+	}
+	writeJSON(w, watch)
+}
+
+// handleVlogWatchList lists the caller's tenant's watches.
+func (s *Server) handleVlogWatchList(w http.ResponseWriter, r *http.Request) {
+	logSvc := s.logService(w)
+	if logSvc == nil {
+		return
+	}
+	ctx := r.Context()
+	watches, err := logSvc.ListWatches(ctx, &service.ListWatchesRequest{})
+	if err != nil {
+		s.writeVlogError(w, r, nil, err)
+		return
+	}
+	writeJSON(w, vlogwire.WatchList(watches))
+}
+
+// handleVlogWatchDelete ends a watch.
+func (s *Server) handleVlogWatchDelete(w http.ResponseWriter, r *http.Request) {
+	logSvc := s.logService(w)
+	if logSvc == nil {
+		return
+	}
+	var req vlogwire.WatchDeleteRequest
+	body, ok := s.decodeVlogBody(w, r, &req)
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	err := logSvc.DeleteWatch(ctx, &service.DeleteWatchRequest{Origin: req.Origin})
+	if err != nil {
+		s.writeVlogError(w, r, body, err)
+		return
+	}
+	writeJSON(w, &vlogwire.WatchDeleteResult{})
+}
+
+// handleVlogCosign cosigns a checkpoint of a watched log.
+func (s *Server) handleVlogCosign(w http.ResponseWriter, r *http.Request) {
+	logSvc := s.logService(w)
+	if logSvc == nil {
+		return
+	}
+	var req vlogwire.CosignRequest
+	body, ok := s.decodeVlogBody(w, r, &req)
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	resp, err := logSvc.Cosign(ctx, &service.CosignRequest{Checkpoint: req.Checkpoint, OldSize: req.OldSize, Consistency: req.Consistency})
+	if err != nil {
+		s.writeVlogError(w, r, body, err)
+		return
+	}
+	writeJSON(w, &vlogwire.CosignResult{Signatures: resp.Signatures})
+}
+
 // handleVlogRotateKey appends a new head key of the named type to a log's
 // verifier-key list; heads signed from then on name it, and a checkpoint
 // signed under an earlier key still verifies under that key.
