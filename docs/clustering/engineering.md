@@ -131,8 +131,11 @@ through `lifecycle.NodeServiceOptions` and `lifecycle.IntroduceWaitingNode`.
   the one an enrolment publishes does. A second call renews it.
 - The waiter stops when the node's host knows a leader of the system shard, and
   before the node publishes its own advertisement.
-- A request names the wire versions it speaks in `X-Qrdb-Node-Wire`. Without
-  one in common it is refused with 426.
+- The wire version is negotiated in the TLS handshake by ALPN (`qrdb-node/1`),
+  as the key-delivery and enrolment ones are; `rest.Server` offers it when it
+  serves the routes. The waiting node offers nothing else and sends nothing
+  to a member that selects none of its versions. A request on a connection that
+  negotiated another protocol is refused with 426 before its body is read.
 
 Every add then goes through go-quicraft's `*WithIdentity` API
 (`raftadmin.Host.RequestAddNodeWithIdentity`, `RequestAddObserverWithIdentity`);

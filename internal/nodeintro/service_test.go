@@ -320,15 +320,13 @@ func intro(replicaID uint64, addr string) nodeintro.Introduction {
 	}
 }
 
-// call sends one request on a connection that presented cert (nil for none).
+// call sends one request on a connection that presented cert (nil for none) and
+// negotiated wire (empty for no protocol).
 func call(h http.HandlerFunc, method string, cert *tls.Certificate, wire string, body []byte) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(method, "/", bytes.NewReader(body))
-	r.TLS = &tls.ConnectionState{}
+	r.TLS = &tls.ConnectionState{NegotiatedProtocol: wire}
 	if cert != nil {
 		r.TLS.PeerCertificates = []*x509.Certificate{cert.Leaf}
-	}
-	if wire != "" {
-		r.Header.Set(nodeintro.HeaderWireVersions, wire)
 	}
 	w := httptest.NewRecorder()
 	h(w, r)
@@ -648,7 +646,7 @@ func TestNodeRequests_OnlyClusterNodes(t *testing.T) {
 		{name: "revocation unknown", cert: &node, wire: nodeintro.ProtocolV1, config: func(c *nodeintro.Config) { c.Revocation = revocation{err: errBroken} }, want: http.StatusServiceUnavailable},
 		{name: "revocations sealed", cert: &node, wire: nodeintro.ProtocolV1, config: func(c *nodeintro.Config) { c.Revocation = revocation{err: sealedRevocations{}} }, want: http.StatusServiceUnavailable},
 		{name: "no wire version", cert: &node, want: http.StatusUpgradeRequired},
-		{name: "another wire version", cert: &node, wire: "qrdb-node/0, other", want: http.StatusUpgradeRequired},
+		{name: "another wire version", cert: &node, wire: "http/1.1", want: http.StatusUpgradeRequired},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := f.cfg

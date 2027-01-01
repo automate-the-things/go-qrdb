@@ -29,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/internal/nodeintro"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/spiffe"
 	"github.com/jeremyhahn/go-qrdb/pkg/backend"
+	"github.com/jeremyhahn/go-qrdb/pkg/keydelivery"
 	"github.com/jeremyhahn/go-qrdb/pkg/clock/clocktest"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
@@ -56,12 +57,21 @@ func (f *fixture) serve(t *testing.T) string {
 
 func serveTLS(t *testing.T, f *fixture, h http.Handler) string {
 	t.Helper()
+	return serveTLSOffering(t, f, h, append([]string{"http/1.1"}, nodeintro.Protocols...))
+}
+
+// serveTLSOffering is serveTLS with the protocols the server selects from; an
+// empty list is a server that selects none.
+func serveTLSOffering(t *testing.T, f *fixture, h http.Handler, protos []string) string {
+	t.Helper()
 	srv := httptest.NewUnstartedServer(h)
+	keydelivery.ServeHTTP1Protocols(srv.Config, nodeintro.Protocols...)
 	srv.TLS = &tls.Config{
 		MinVersion:   tls.VersionTLS13,
 		Certificates: []tls.Certificate{f.self},
 		ClientCAs:    f.ca.pool,
 		ClientAuth:   tls.VerifyClientCertIfGiven,
+		NextProtos:   protos,
 	}
 	srv.Config.ErrorLog = slog.NewLogLogger(slog.DiscardHandler, slog.LevelError)
 	srv.StartTLS()
@@ -333,6 +343,50 @@ func TestClient_AsksOverHTTPSOnly(t *testing.T) {
 	}
 	if n := served.Load(); n != 0 {
 		t.Errorf("the server saw %d requests, want none", n)
+	}
+}
+
+// TestClient_NegotiatesTheWireVersion: the wire version is settled in the TLS
+// handshake. A node that selects none the client offers gets no request, and
+// the client says that they share no wire version.
+func TestClient_NegotiatesTheWireVersion(t *testing.T) {
+	f := newFixture(t)
+	for name, tc := range map[string]struct {
+		offered []string
+		shared  bool
+	}{
+		"shared":                 {[]string{"h2", "http/1.1", nodeintro.ProtocolV1}, true},
+		"no negotiation":         {[]string{}, false},
+		"no version in common":   {[]string{"http/1.1", "qrdb-node/0"}, false},
+		"ordinary protocol only": {[]string{"http/1.1"}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), testBudget)
+			defer cancel()
+			var served atomic.Int32
+			base := serveTLSOffering(t, f, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				served.Add(1)
+				if r.TLS.NegotiatedProtocol != nodeintro.ProtocolV1 {
+					t.Errorf("negotiated %q, want %q", r.TLS.NegotiatedProtocol, nodeintro.ProtocolV1)
+				}
+				_, _ = io.WriteString(w, `{"in_cluster":true,"member":true}`)
+			}), tc.offered)
+			c := f.client(f.self)
+			_, formation := c.Formation(ctx, base)
+			_, introduction := c.Introduce(ctx, base, intro(2, addrTwo))
+			for request, err := range map[string]error{"Formation": formation, "Introduce": introduction} {
+				var wire *nodeintro.WireVersionError
+				if tc.shared && err != nil || !tc.shared && !errors.As(err, &wire) {
+					t.Errorf("%s = %v, want shared = %t", request, err, tc.shared)
+				}
+				if wire != nil && !strings.Contains(wire.Error(), "selected none of them") {
+					t.Errorf("%s = %v, want that the node selected none", request, wire)
+				}
+			}
+			if n := served.Load(); tc.shared != (n == 2) || !tc.shared && n != 0 {
+				t.Errorf("the node saw %d requests", n)
+			}
+		})
 	}
 }
 

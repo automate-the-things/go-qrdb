@@ -28,10 +28,7 @@
 // from its configuration.
 package nodeintro
 
-import (
-	"slices"
-	"strings"
-)
+import "slices"
 
 const (
 	// FormationPath is the path of the question whether a node is in a
@@ -40,14 +37,10 @@ const (
 	// IntroductionPath is the path a waiting node introduces itself on.
 	IntroductionPath = "/v1/cluster/introduction"
 
-	// ProtocolV1 is the first wire version of the service: JSON over HTTP on
-	// the REST listener.
+	// ProtocolV1 is the first wire version of the service: JSON over HTTP/1.1
+	// on the REST listener. It is the ALPN identifier the connection
+	// negotiates.
 	ProtocolV1 = "qrdb-node/1"
-
-	// HeaderWireVersions is the request header a caller names the wire
-	// versions it speaks in, comma-separated, current first. A request that
-	// names none of Protocols is refused before its body is read.
-	HeaderWireVersions = "X-Qrdb-Node-Wire"
 
 	// channel names the service in a release refusal.
 	channel = "cluster-introduction"
@@ -56,22 +49,15 @@ const (
 	maxBodyBytes = 64 << 10
 )
 
-// Protocols lists the wire versions this build speaks, current first. Callers
-// must not modify it.
+// Protocols lists the wire versions this build speaks, current first, as the
+// ALPN identifiers a caller offers and the REST listener selects from. A
+// request on a connection that negotiated none of them is refused before its
+// body is read. Callers must not modify it.
 var Protocols = []string{ProtocolV1}
 
-// headerValue is the HeaderWireVersions value this build sends.
-func headerValue() string { return strings.Join(Protocols, ", ") }
-
-// speaks reports whether a HeaderWireVersions value names one of Protocols.
-func speaks(value string) bool {
-	for p := range strings.SplitSeq(value, ",") {
-		if slices.Contains(Protocols, strings.TrimSpace(p)) {
-			return true
-		}
-	}
-	return false
-}
+// negotiated reports whether proto, the protocol a TLS handshake selected, is
+// one of Protocols.
+func negotiated(proto string) bool { return slices.Contains(Protocols, proto) }
 
 // Introduction is what a waiting node says of itself. None of it is taken as
 // proof of who the node is: that is the certificate on the connection.

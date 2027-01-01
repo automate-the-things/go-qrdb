@@ -334,7 +334,7 @@ func (s *Service) admitCaller(w http.ResponseWriter, r *http.Request, method str
 		}
 		return nil, node, false
 	}
-	if !speaks(r.Header.Get(HeaderWireVersions)) {
+	if !negotiated(r.TLS.NegotiatedProtocol) {
 		w.Header().Set("Upgrade", strings.Join(Protocols, ", "))
 		writeJSON(w, http.StatusUpgradeRequired, refusal{
 			Error:          "no wire version in common",

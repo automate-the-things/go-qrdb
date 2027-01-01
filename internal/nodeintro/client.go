@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -59,10 +60,16 @@ type WireVersionError struct {
 	Local, Peer string
 	// Protocols are the wire versions the node asked speaks.
 	Protocols []string
+	// A node whose TLS handshake selected none of this node's wire versions
+	// has said neither: Peer and Protocols are then empty.
 }
 
 // Error names both releases and the versions the peer speaks.
 func (e *WireVersionError) Error() string {
+	if e.Peer == "" && len(e.Protocols) == 0 {
+		return fmt.Sprintf("nodeintro: no wire version in common: this release %q speaks %s, and the node asked selected none of them",
+			e.Local, strings.Join(Protocols, ", "))
+	}
 	return fmt.Sprintf("nodeintro: no wire version in common: this release %q speaks %s, release %q speaks %s",
 		e.Local, strings.Join(Protocols, ", "), e.Peer, strings.Join(e.Protocols, ", "))
 }
@@ -80,6 +87,10 @@ var errNoServerCertificate = errors.New("nodeintro: the server presented no cert
 // peer is, and that this node is who it says, is settled by TLS alone.
 var errNotHTTPS = errors.New("nodeintro: a node is asked over https only, not over")
 
+// errNoWireVersion fails the handshake with a node that selected none of
+// Protocols; connectError reports it as a *WireVersionError.
+var errNoWireVersion = errors.New("nodeintro: the node selected no wire version of the service")
+
 // errNoDecision refuses an answer that does not say what was asked: a missing
 // decision is not a "no".
 var errNoDecision = errors.New("nodeintro: the answer carries no decision")
@@ -87,7 +98,9 @@ var errNoDecision = errors.New("nodeintro: the answer carries no decision")
 // NewClient returns a client that presents identity and accepts only a node of
 // the same cluster: a server whose certificate chains to roots, the cluster
 // authority, and names a node of the trust domain identity names. With an
-// identity that names no node it accepts no server.
+// identity that names no node it accepts no server. It offers Protocols in the
+// handshake, which fails, before anything is sent, with a server that selects
+// none of them.
 func NewClient(identity tls.Certificate, roots *x509.CertPool) *Client {
 	trustDomain, identityErr := trustDomainOf(identity)
 	transport := &http.Transport{
@@ -95,6 +108,7 @@ func NewClient(identity tls.Certificate, roots *x509.CertPool) *Client {
 			MinVersion:   tls.VersionTLS13,
 			Certificates: []tls.Certificate{identity},
 			RootCAs:      roots,
+			NextProtos:   slices.Clone(Protocols),
 			VerifyConnection: func(cs tls.ConnectionState) error {
 				if identityErr != nil {
 					return fmt.Errorf("nodeintro: this node's certificate: %w", identityErr)
@@ -104,6 +118,11 @@ func NewClient(identity tls.Certificate, roots *x509.CertPool) *Client {
 				}
 				if _, err := spiffe.NodeFromCert(cs.PeerCertificates[0], trustDomain); err != nil {
 					return fmt.Errorf("nodeintro: the server's certificate: %w", err)
+				}
+				// A server without ALPN completes the handshake with no
+				// protocol selected.
+				if !negotiated(cs.NegotiatedProtocol) {
+					return errNoWireVersion
 				}
 				return nil
 			},
@@ -180,13 +199,12 @@ func (c *Client) do(ctx context.Context, method, url string, body []byte, out an
 	if req.URL.Scheme != "https" {
 		return fmt.Errorf("%w: %q", errNotHTTPS, req.URL.Scheme)
 	}
-	req.Header.Set(HeaderWireVersions, headerValue())
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return fmt.Errorf("nodeintro: %w", err)
+		return connectError(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes))
@@ -200,6 +218,18 @@ func (c *Client) do(ctx context.Context, method, url string, body []byte, out an
 		return fmt.Errorf("nodeintro: decode the answer: %w", err)
 	}
 	return nil
+}
+
+// connectError is the error of a request that got no answer. A handshake that
+// selected no wire version, or that the node ended because it speaks none of
+// those offered, is a *WireVersionError.
+func connectError(err error) error {
+	// crypto/tls reports a received alert by its message, not as a
+	// tls.AlertError (that type is QUIC's).
+	if errors.Is(err, errNoWireVersion) || strings.Contains(err.Error(), "no application protocol") {
+		return &WireVersionError{Local: release.Version()}
+	}
+	return fmt.Errorf("nodeintro: %w", err)
 }
 
 // refusalError is the typed error of a refusal: a release gap and a wire

@@ -609,7 +609,7 @@ func keyDeliveryTLS(base *tls.Config) *tls.Config {
 
 // clusterProtocolsTLS returns base offering protos, ALPN identifiers of the
 // node-to-node channels this listener serves as HTTP/1.1 (key delivery,
-// cluster enrolment), after its own entries, exactly as keyDeliveryTLS
+// cluster enrolment, the node-to-node service), after its own entries, exactly as keyDeliveryTLS
 // describes for the key-delivery ones.
 func clusterProtocolsTLS(base *tls.Config, protos []string) *tls.Config {
 	return clienttrust.ReassertListenerTLS(base, func(c *tls.Config) {
@@ -629,7 +629,8 @@ func clusterProtocolsTLS(base *tls.Config, protos []string) *tls.Config {
 // clusterProtocols lists the ALPN identifiers of the node-to-node channels
 // this server serves: the key-delivery ones when it receives cluster keys
 // (WithClusterKeyReceiver), the enrolment ones when it signs joiners' CSRs
-// (WithClusterJoin). Empty when it serves neither.
+// (WithClusterJoin), the node-to-node service's when it answers that service's
+// requests (WithClusterNodeService). Empty when it serves none of them.
 func (s *Server) clusterProtocols() []string {
 	var protos []string
 	if s.clusterKeyReceiver != nil {
@@ -637,6 +638,9 @@ func (s *Server) clusterProtocols() []string {
 	}
 	if s.clusterJoinProvider != nil {
 		protos = append(protos, clusterenroll.Protocols...)
+	}
+	if s.clusterFormation != nil || s.clusterIntroduction != nil {
+		protos = append(protos, nodeintro.Protocols...)
 	}
 	return protos
 }
