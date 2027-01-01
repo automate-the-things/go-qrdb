@@ -18,6 +18,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/internal/tenantseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/rest"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/compaction"
@@ -974,7 +975,9 @@ func validateTenantScopeCharset(tenantID string) error {
 
 // checkTenantBarrier validates the tenant against the barrier registry when
 // applicable. It is a no-op for the system tenant or when no registry is
-// configured.
+// configured. The refusal of a tenant whose barrier is sealed here is made by
+// tenantseal.Sealed, so the transport can name the reason to that tenant's own
+// caller.
 func (r *restServiceRegistry) checkTenantBarrier(tenantID string) error {
 	if r.barrierReg == nil || tenantID == r.systemTenant {
 		return nil
@@ -985,7 +988,12 @@ func (r *restServiceRegistry) checkTenantBarrier(tenantID string) error {
 		// seal.ErrEmptyTenantID; both mean no such tenant barrier.
 		return &rest.TenantNotFoundError{TenantID: tenantID}
 	}
-	if tb.IsSealed() || (r.clusterSeal != nil && r.clusterSeal.Refuses(clusterseal.TenantBarrier(tenantID))) {
+	if tb.IsSealed() {
+		return tenantseal.Sealed(tenantID, &rest.BarrierSealedError{TenantID: tenantID})
+	}
+	// The record also refuses while it is unread or unreadable, so it does
+	// not say that the tenant is sealed.
+	if r.clusterSeal != nil && r.clusterSeal.Refuses(clusterseal.TenantBarrier(tenantID)) {
 		return &rest.BarrierSealedError{TenantID: tenantID}
 	}
 	return nil

@@ -19,6 +19,7 @@ import (
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 
+	"github.com/jeremyhahn/go-qrdb/internal/tenantseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
@@ -86,7 +87,7 @@ func resolveKV(ctx context.Context, fallback service.KVServicer) (service.KVServ
 	if reg == nil {
 		return fallback, nil
 	}
-	return reg.KVService(tenant.FromContext(ctx), tenant.DatabaseFromContext(ctx))
+	return tenantseal.Resolve(ctx, reg.KVService, tenant.FromContext(ctx), tenant.DatabaseFromContext(ctx))
 }
 
 // resolveMVCC resolves the MVCCKVServicer for the (tenant, db) scope in ctx.
@@ -98,7 +99,7 @@ func resolveMVCC(ctx context.Context, fallback service.MVCCKVServicer) (service.
 		}
 		return fallback, nil
 	}
-	return reg.MVCCService(tenant.FromContext(ctx), tenant.DatabaseFromContext(ctx))
+	return tenantseal.Resolve(ctx, reg.MVCCService, tenant.FromContext(ctx), tenant.DatabaseFromContext(ctx))
 }
 
 // resolveTx resolves the TransactionServicer for the (tenant, db) scope in ctx.
@@ -107,7 +108,7 @@ func resolveTx(ctx context.Context, fallback service.TransactionServicer) (servi
 	if reg == nil {
 		return fallback, nil
 	}
-	return reg.TransactionService(tenant.FromContext(ctx), tenant.DatabaseFromContext(ctx))
+	return tenantseal.Resolve(ctx, reg.TransactionService, tenant.FromContext(ctx), tenant.DatabaseFromContext(ctx))
 }
 
 // resolveBatch resolves the BatchServicer for the (tenant, db) scope in ctx.
@@ -116,7 +117,7 @@ func resolveBatch(ctx context.Context, fallback service.BatchServicer) (service.
 	if reg == nil {
 		return fallback, nil
 	}
-	return reg.BatchService(tenant.FromContext(ctx), tenant.DatabaseFromContext(ctx))
+	return tenantseal.Resolve(ctx, reg.BatchService, tenant.FromContext(ctx), tenant.DatabaseFromContext(ctx))
 }
 
 // resolveWatch resolves the WatchServicer for the (tenant, db) scope in ctx.
@@ -128,7 +129,7 @@ func resolveWatch(ctx context.Context, fallback service.WatchServicer) (service.
 		}
 		return fallback, nil
 	}
-	return reg.WatchService(tenant.FromContext(ctx), tenant.DatabaseFromContext(ctx))
+	return tenantseal.Resolve(ctx, reg.WatchService, tenant.FromContext(ctx), tenant.DatabaseFromContext(ctx))
 }
 
 // resolveLease resolves the LeaseServicer for the (tenant, db) scope in ctx.
@@ -140,7 +141,7 @@ func resolveLease(ctx context.Context, fallback service.LeaseServicer) (service.
 		}
 		return fallback, nil
 	}
-	return reg.LeaseService(tenant.FromContext(ctx), tenant.DatabaseFromContext(ctx))
+	return tenantseal.Resolve(ctx, reg.LeaseService, tenant.FromContext(ctx), tenant.DatabaseFromContext(ctx))
 }
 
 // resolveIndex resolves the IndexServicer for the (tenant, db) scope in ctx.
@@ -149,7 +150,7 @@ func resolveIndex(ctx context.Context, fallback service.IndexServicer) (service.
 	if reg == nil {
 		return fallback, nil
 	}
-	return reg.IndexService(tenant.FromContext(ctx), tenant.DatabaseFromContext(ctx))
+	return tenantseal.Resolve(ctx, reg.IndexService, tenant.FromContext(ctx), tenant.DatabaseFromContext(ctx))
 }
 
 // resolveTS resolves the TimeSeriesServicer for the (tenant, db) scope in ctx.
@@ -158,7 +159,7 @@ func resolveTS(ctx context.Context, fallback service.TimeSeriesServicer) (servic
 	if reg == nil {
 		return fallback, nil
 	}
-	return reg.TimeSeriesService(tenant.FromContext(ctx), tenant.DatabaseFromContext(ctx))
+	return tenantseal.Resolve(ctx, reg.TimeSeriesService, tenant.FromContext(ctx), tenant.DatabaseFromContext(ctx))
 }
 
 // resolveVector resolves the VectorServicer for the (tenant, db) scope in ctx.
@@ -167,7 +168,7 @@ func resolveVector(ctx context.Context, fallback service.VectorServicer) (servic
 	if reg == nil {
 		return fallback, nil
 	}
-	return reg.VectorService(tenant.FromContext(ctx), tenant.DatabaseFromContext(ctx))
+	return tenantseal.Resolve(ctx, reg.VectorService, tenant.FromContext(ctx), tenant.DatabaseFromContext(ctx))
 }
 
 // resolveLock resolves the LockServicer for the (tenant, db) scope in ctx.
@@ -188,7 +189,7 @@ func resolveLock(ctx context.Context, fallback service.LockServicer) (service.Lo
 		}
 		return fallback, nil
 	}
-	return reg.LockService(tenant.FromContext(ctx), tenant.DatabaseFromContext(ctx))
+	return tenantseal.Resolve(ctx, reg.LockService, tenant.FromContext(ctx), tenant.DatabaseFromContext(ctx))
 }
 
 // resolveCollection resolves the CollectionServicer for the (tenant, database)
@@ -210,5 +211,5 @@ func resolveCollection(ctx context.Context, fallback service.CollectionServicer,
 		}
 		return fallback, nil
 	}
-	return reg.CollectionService(tenant.FromContext(ctx), database)
+	return tenantseal.Resolve(ctx, reg.CollectionService, tenant.FromContext(ctx), database)
 }

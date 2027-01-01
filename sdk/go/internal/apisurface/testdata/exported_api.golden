@@ -10496,6 +10496,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.IsEmbeddedOnly	func(op string) bo
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.IsHTTP	func(address string) bool
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.IsHTTPS	func(address string) bool
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.IsServerClosedIdle	func(err error) bool
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.IsTenantSealed	func(err error) bool
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.IssueCertRequest	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.IssueCertRequest.CSRPEM	field string `json:"csrPEM"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.IssueCertRequest.TTL	field string `json:"ttl,omitempty"`

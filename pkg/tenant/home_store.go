@@ -168,7 +168,7 @@ func (e *TenantListUnsupportedError) Error() string {
 // *TenantHomeUnavailableError -- which matches ErrTenantSealed, so it flows
 // through the transports as a retryable unavailable -- when there is no home.
 func (r *defaultStoreResolver) resolveHome(ctx context.Context, tenantID string) (kvstore.KVStore, error) {
-	if err := r.requireUnsealed(tenantID); err != nil {
+	if err := r.requireUnsealed(ctx, tenantID); err != nil {
 		return nil, err
 	}
 	ref := r.home.Load()

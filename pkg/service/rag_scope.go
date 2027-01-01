@@ -17,6 +17,7 @@ import (
 	"context"
 	"sync/atomic"
 
+	"github.com/jeremyhahn/go-qrdb/internal/tenantseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
@@ -117,7 +118,7 @@ func (b *RAGBinding) KV(ctx context.Context) (KVServicer, error) {
 	if err != nil {
 		return nil, err
 	}
-	return reg.KVService(tenantID, tenant.DatabaseFromContext(ctx))
+	return tenantseal.Resolve(ctx, reg.KVService, tenantID, tenant.DatabaseFromContext(ctx))
 }
 
 // Vector resolves the caller's vector servicer. It is scoped to the
@@ -128,7 +129,7 @@ func (b *RAGBinding) Vector(ctx context.Context) (VectorService, error) {
 	if err != nil {
 		return nil, err
 	}
-	return reg.VectorService(tenantID, tenant.DatabaseFromContext(ctx))
+	return tenantseal.Resolve(ctx, reg.VectorService, tenantID, tenant.DatabaseFromContext(ctx))
 }
 
 // RAGRegistryBinder is implemented by a RAG service whose pipeline resolves

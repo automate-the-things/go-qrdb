@@ -33,6 +33,7 @@ import (
 	sqle "github.com/dolthub/go-mysql-server"
 	"github.com/dolthub/go-mysql-server/sql"
 
+	"github.com/jeremyhahn/go-qrdb/internal/tenantseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -185,7 +186,7 @@ func (s *sqlService) Execute(ctx context.Context, dbName, query string) (*servic
 		// one node-wide catalog, so the catalog knows another tenant's
 		// database; asking it first answered that name differently from a
 		// name nobody holds, which told the caller what other tenants have.
-		scoped, err := s.registry.KVService(tenantID, dbName)
+		scoped, err := tenantseal.Resolve(ctx, s.registry.KVService, tenantID, dbName)
 		if err != nil {
 			return nil, err
 		}
