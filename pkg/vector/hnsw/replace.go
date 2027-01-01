@@ -17,7 +17,6 @@ package hnsw
 
 import (
 	"cmp"
-	"math"
 	"slices"
 )
 
@@ -90,11 +89,29 @@ func (idx *HNSWIndex) gapsWithout(node *HNSWNode) []gap {
 	return gaps
 }
 
+// span is the link between two nodes: one they already have, or a missing one
+// of the given length.
+type span struct {
+	linked bool
+	length float32
+}
+
+// compare orders a link that exists before every missing one, and the missing
+// ones by length.
+func (s span) compare(other span) int {
+	if s.linked != other.linked {
+		if s.linked {
+			return -1
+		}
+		return 1
+	}
+	return cmp.Compare(s.length, other.length)
+}
+
 // joins returns the shortest links that, with the two-way links the nodes
 // already have on the layer, lead from each of the nodes to every other: the
 // missing part of a minimum spanning tree, by Prim's algorithm.
 func (idx *HNSWIndex) joins(nodes []*HNSWNode, layer int) [][2]*HNSWNode {
-	joined := math.Inf(-1)
 	linked := make([]map[uint64]bool, len(nodes))
 	for i, node := range nodes {
 		linked[i] = make(map[uint64]bool)
@@ -102,33 +119,35 @@ func (idx *HNSWIndex) joins(nodes []*HNSWNode, layer int) [][2]*HNSWNode {
 			linked[i][id] = true
 		}
 	}
-	length := func(i, j int) float64 {
+	// Whether a link exists is kept apart from its length: a distance may be
+	// any float32, an infinite one included.
+	between := func(i, j int) span {
 		if linked[i][nodes[j].ID] && linked[j][nodes[i].ID] {
-			return joined
+			return span{linked: true}
 		}
-		return float64(idx.distanceFunc(nodes[i].Vector, nodes[j].Vector))
+		return span{length: idx.distanceFunc(nodes[i].Vector, nodes[j].Vector)}
 	}
 
-	// shortest[i] is the length of the shortest link from the tree, which
-	// starts as the first node, to node i, and via[i] the tree's end of it.
-	shortest := make([]float64, len(nodes))
+	// shortest[i] is the shortest link from the tree, which starts as the
+	// first node, to node i, and via[i] the tree's end of it.
+	shortest := make([]span, len(nodes))
 	via := make([]int, len(nodes))
 	outside := make([]int, 0, len(nodes))
 	for i := 1; i < len(nodes); i++ {
-		shortest[i] = length(0, i)
+		shortest[i] = between(0, i)
 		outside = append(outside, i)
 	}
 
 	var joins [][2]*HNSWNode
 	for len(outside) > 0 {
-		next := slices.MinFunc(outside, func(a, b int) int { return cmp.Compare(shortest[a], shortest[b]) })
+		next := slices.MinFunc(outside, func(a, b int) int { return shortest[a].compare(shortest[b]) })
 		outside = slices.DeleteFunc(outside, func(i int) bool { return i == next })
-		if shortest[next] != joined {
+		if !shortest[next].linked {
 			joins = append(joins, [2]*HNSWNode{nodes[via[next]], nodes[next]})
 		}
 		for _, i := range outside {
-			if l := length(next, i); l < shortest[i] {
-				shortest[i], via[i] = l, next
+			if link := between(next, i); link.compare(shortest[i]) < 0 {
+				shortest[i], via[i] = link, next
 			}
 		}
 	}

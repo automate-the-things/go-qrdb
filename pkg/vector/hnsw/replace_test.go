@@ -30,6 +30,61 @@ func TestHNSWIndex_ReplaceKeepsTheOthersReachable(t *testing.T) {
 	}
 }
 
+// TestHNSWIndex_InfiniteDistancesKeepEveryVectorReachable takes the vector that
+// joins two others out of its place. The dot product of the two is beyond the
+// float32 range, so their distance is negative infinity. They still get a link.
+func TestHNSWIndex_InfiniteDistancesKeepEveryVectorReachable(t *testing.T) {
+	newIndex := func(t *testing.T, first []float32) *HNSWIndex {
+		t.Helper()
+		config := DefaultConfig()
+		config.EfConstruction = 1
+		config.DistanceMetric = DotProductDistance
+		idx, err := NewHNSWIndex(config)
+		if err != nil {
+			t.Fatalf("NewHNSWIndex: %v", err)
+		}
+		for i, vector := range [][]float32{first, {1e20, 0}, {1e20, 0}} {
+			if err := idx.InsertAtLayer(uint64(i)+1, vector, 0); err != nil {
+				t.Fatalf("InsertAtLayer(%d): %v", i+1, err)
+			}
+		}
+		return idx
+	}
+
+	t.Run("equal vectors", func(t *testing.T) {
+		idx := newIndex(t, []float32{1e20, 0})
+		if err := idx.replace(1, []float32{0, 1}); err != nil {
+			t.Fatalf("Replace: %v", err)
+		}
+		requireAllFound(t, idx, 1, 2, 3)
+	})
+
+	// bridge returns an index whose entry point is the only link between the
+	// two other vectors.
+	bridge := func(t *testing.T) *HNSWIndex {
+		t.Helper()
+		idx := newIndex(t, []float32{1, 0})
+		wire(t, idx, 1, 2, 3)
+		wire(t, idx, 2, 1)
+		wire(t, idx, 3, 1)
+		return idx
+	}
+	t.Run("entry point replaced by a zero vector", func(t *testing.T) {
+		idx := bridge(t)
+		if err := idx.replace(1, []float32{0, 0}); err != nil {
+			t.Fatalf("Replace: %v", err)
+		}
+		requireAllFound(t, idx, 1, 2, 3)
+	})
+	t.Run("entry point deleted", func(t *testing.T) {
+		idx := bridge(t)
+		if err := idx.Delete(1); err != nil {
+			t.Fatalf("Delete: %v", err)
+		}
+		requireAllFound(t, idx, 2, 3)
+	})
+}
+
 // TestHNSWIndex_ReplaceRefuses checks that a refused replacement leaves the
 // index as it was.
 func TestHNSWIndex_ReplaceRefuses(t *testing.T) {
