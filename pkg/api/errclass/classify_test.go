@@ -412,6 +412,7 @@ func TestClassify_TenantLocationRefusals(t *testing.T) {
 		{"node is not a replica of the database", &placement.NotAReplicaError{TenantID: "t", Database: "d", NodeID: "n"}, Unavailable},
 		{"placement replica names a path", &placement.ReplicaDataRootError{TenantID: "t", Database: "d", NodeID: "n", DataRoot: "/d"}, FailedPrecondition},
 		{"undone tenant id not yet released", &tenant.TenantUndoPendingError{TenantID: "t", Pending: []string{"n"}}, Unavailable},
+		{"bootstrap record does not match the node's key", &tenant.BootstrapRecordMismatchError{TenantID: "t"}, Unavailable},
 		{"deleted tenant id is retired", &tenant.TenantDeletedError{TenantID: "t"}, AlreadyExists},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

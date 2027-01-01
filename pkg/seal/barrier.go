@@ -626,12 +626,15 @@ func (b *StorageBarrier) initializeWithStrategy(ctx context.Context, strategy Se
 		return err
 	}
 
-	// A failure here leaves the barrier initialized and sealed, as a failed
-	// metadata write does: the next unseal writes the record.
+	// A failure here is handled as a failed metadata write is: the barrier
+	// stays initialized and sealed, and the next unseal writes the record.
 	if err := b.recordInitialKey(ctx, sealed); err != nil {
 		b.discardEpochKey()
 		emitAudit(b.config.AuditLogger, "initialize", "barrier", b.config.RootKeyPath,
 			"deny", map[string]string{"error": err.Error(), "strategy": string(strategy.ID())})
+		if strategy.ID() == StrategyShamir {
+			return b.undoShamirKey(ctx, blob, true, err)
+		}
 		return err
 	}
 
