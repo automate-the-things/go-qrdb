@@ -223,14 +223,12 @@ func (idx *ivfIndex) Search(query []float32, k int, nprobe int) ([]Result, error
 		nprobe = idx.config.NumCentroids
 	}
 
-	if idx.quantized != nil {
-		query = idx.prepare(query)
-		order := FindNearestCentroids(query, idx.centroids, len(idx.centroids), idx.distanceFunc)
-		return idx.quantized.search(query, order, k, nprobe, idx.config.DistanceMetric)
-	}
-
 	// Find nprobe nearest centroids
+	query = idx.prepare(query)
 	nearestCentroids := FindNearestCentroids(query, idx.centroids, nprobe, idx.distanceFunc)
+	if idx.quantized != nil {
+		return idx.quantized.search(query, nearestCentroids, k, idx.config.DistanceMetric)
+	}
 
 	// Search within those inverted lists
 	candidates := make([]Result, 0, nprobe*10) // Preallocate

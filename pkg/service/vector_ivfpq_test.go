@@ -92,7 +92,7 @@ func searchTop(t *testing.T, svc VectorService, namespace string, query []float3
 func TestVectorIVFPQ_CreateSearchRebuild(t *testing.T) {
 	ctx := context.Background()
 	vectors := clusteredVectors(1, 90, 8, 6, 0.4)
-	params := map[string]string{"num_centroids": "8", "default_nprobe": "2", "num_subvectors": "4", "num_bits": "4"}
+	params := map[string]string{"num_centroids": "8", "default_nprobe": "8", "num_subvectors": "4", "num_bits": "4"}
 	for _, metric := range ivfpqMetrics {
 		t.Run(metric, func(t *testing.T) {
 			storage := vector.NewMemoryVectorStorage()
@@ -100,8 +100,8 @@ func TestVectorIVFPQ_CreateSearchRebuild(t *testing.T) {
 			fillNamespace(t, svc, CreateNamespaceRequest{Namespace: "pq", DistanceMetric: metric, IndexType: "ivf_pq", IndexConfig: params}, vectors)
 			fillNamespace(t, svc, CreateNamespaceRequest{Namespace: "flat", DistanceMetric: metric, IndexType: "flat"}, vectors)
 
-			// Fewer vectors than a search ranks exactly, so it finds what a
-			// full scan does.
+			// Every list is probed, and they hold fewer vectors than a search
+			// ranks exactly, so it finds what a full scan does.
 			check := func(svc VectorService, when string) {
 				t.Helper()
 				for _, query := range vectors[:5] {
@@ -131,7 +131,7 @@ func TestVectorIVFPQ_CreateSearchRebuild(t *testing.T) {
 			check(svc, "after a rebuild")
 
 			_, err = svc.RebuildIndex(ctx, &RebuildIndexRequest{Namespace: "pq", IndexConfig: map[string]string{
-				"num_centroids": "4", "num_subvectors": "2", "num_bits": "5",
+				"num_centroids": "4", "default_nprobe": "4", "num_subvectors": "2", "num_bits": "5",
 			}})
 			require.NoError(t, err)
 			check(svc, "after a rebuild with other parameters")

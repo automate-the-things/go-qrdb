@@ -112,15 +112,23 @@ func TestQuantizedIndex_SearchEveryMetric(t *testing.T) {
 	}
 }
 
-func TestQuantizedIndex_SearchReadsOnPastNProbe(t *testing.T) {
+func TestQuantizedIndex_SearchReadsNProbeLists(t *testing.T) {
 	vectors := quantizedVectors(60)
-	index := quantizedIndex(t, quantizedConfig(L2Distance), vectors)
-	results, err := index.Search(vectors[0], 60, 1)
-	if err != nil {
-		t.Fatalf("Search: %v", err)
+	index := quantizedIndex(t, quantizedConfig(L2Distance), vectors).(*ivfIndex)
+	order := FindNearestCentroids(vectors[0], index.centroids, 4, index.distanceFunc)
+	inLists := 0
+	for nprobe := 1; nprobe <= 4; nprobe++ {
+		inLists += len(index.quantized.lists[order[nprobe-1]].IDs)
+		results, err := index.Search(vectors[0], 60, nprobe)
+		if err != nil {
+			t.Fatalf("Search: %v", err)
+		}
+		if len(results) != inLists {
+			t.Errorf("nprobe=%d: got %d results, want the %d vectors of the nearest lists", nprobe, len(results), inLists)
+		}
 	}
-	if len(results) != 60 {
-		t.Errorf("got %d results of 60 vectors", len(results))
+	if inLists != 60 {
+		t.Errorf("the lists hold %d vectors, want 60", inLists)
 	}
 }
 
@@ -303,7 +311,7 @@ func TestQuantizedLists_WrongDimensionRefused(t *testing.T) {
 	if len(lists.listOf) != 0 || len(lists.lists[0].IDs) != 0 {
 		t.Error("a refused vector is held")
 	}
-	if _, err := lists.search([]float32{1}, []int{0}, 1, 1, L2Distance); err == nil {
+	if _, err := lists.search([]float32{1}, []int{0}, 1, L2Distance); err == nil {
 		t.Error("a query of the wrong dimension was answered")
 	}
 	bad := quantizedConfig(L2Distance)

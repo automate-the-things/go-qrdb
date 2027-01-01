@@ -219,6 +219,38 @@ func TestIVFPQLiveIndex_SearchExactMatchesFlat(t *testing.T) {
 	}
 }
 
+// A search ranks the vectors of default_nprobe lists, and looks at further
+// lists only while it has fewer than k results.
+func TestIVFPQLiveIndex_SearchExactWidensOnlyWhenShort(t *testing.T) {
+	vectors := ivfpqVectors(120)
+	params := ivfpqParams()
+	params["default_nprobe"] = "1"
+	index := ivfpqIndex(t, ivfpqRecord(DistanceEuclidean, params), vectors)
+	_, inFirstList, _, err := index.searchLists(vectors[1], len(vectors), 1)
+	if err != nil {
+		t.Fatalf("searchLists: %v", err)
+	}
+	if inFirstList == 0 || inFirstList >= ivfpqMinRerank {
+		t.Fatalf("the nearest list holds %d vectors, want 1 to %d for this test", inFirstList, ivfpqMinRerank-1)
+	}
+	read := 0
+	counted := func(id uint64) ([]float32, error) {
+		read++
+		return vectors[id], nil
+	}
+	if hits, err := index.SearchExact(vectors[1], 1, counted); err != nil || len(hits) != 1 || hits[0].ID != 1 {
+		t.Errorf("SearchExact = %v, %v; want vector 1", hits, err)
+	}
+	if read != inFirstList {
+		t.Errorf("a search for one result ranked %d vectors, want the %d of one list", read, inFirstList)
+	}
+	for _, k := range []int{inFirstList + 1, len(vectors), math.MaxInt} {
+		if hits, err := index.SearchExact(vectors[1], k, readFrom(vectors)); err != nil || len(hits) != min(k, len(vectors)) {
+			t.Errorf("k=%d: %d hits, %v", k, len(hits), err)
+		}
+	}
+}
+
 func TestIVFPQLiveIndex_SearchExactSkipsMissingVectors(t *testing.T) {
 	vectors := ivfpqVectors(300)
 	index := ivfpqIndex(t, ivfpqRecord(DistanceEuclidean, ivfpqParams()), vectors)

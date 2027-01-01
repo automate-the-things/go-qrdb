@@ -145,6 +145,8 @@ entry, so with the defaults a code is 8 bytes whatever the dimension.
   codes. It reads those vectors from storage and ranks them by the namespace's
   metric. `Distance` and `Score` are therefore exact. A true neighbour is missed
   only when it is not among the candidates.
+- **A search looks at `default_nprobe` lists.** It looks at further ones only
+  when those hold fewer vectors than the results asked for.
 - **The stored vectors stay whole.** A get returns the vector as it was written.
 
 Recall at 10 with the default parameters, for 3,000 vectors of 32 dimensions

@@ -134,15 +134,30 @@ func (e *indexParamError) Refusal() string { return "invalid index parameter" }
 // quantized index, several for each result, reads their stored vectors and
 // orders them by exact distance, then ID. read returns nil for a vector that
 // is no longer stored, which is left out.
+//
+// It looks at default_nprobe lists. Only when those give fewer than k results
+// does it look at more, twice as many each time, until it has k or has seen
+// every vector.
 func (l *ivfPQLiveIndex) SearchExact(query []float32, k int, read func(id uint64) ([]float32, error)) ([]IndexHit, error) {
 	if k <= 0 {
 		return nil, nil
 	}
 	distance := hnsw.GetDistanceFunc(hnswDistanceMetrics[l.rec.DistanceMetric])
-	for width := max(k*ivfpqRerankFactor, ivfpqMinRerank); ; width *= 2 {
-		candidates, err := l.Search(query, width)
+	width, nprobe := max(k*ivfpqRerankFactor, ivfpqMinRerank), l.cfg.DefaultNProbe
+	for {
+		candidates, found, held, err := l.searchLists(query, width, nprobe)
 		if err != nil {
 			return nil, err
+		}
+		// Either the width or the lists looked at kept a vector out.
+		more := found < held
+		if found == width {
+			width *= 2
+		} else {
+			nprobe *= 2
+		}
+		if more && len(candidates) < k {
+			continue
 		}
 		ranked := make([]IndexHit, 0, len(candidates))
 		for _, candidate := range candidates {
@@ -155,7 +170,7 @@ func (l *ivfPQLiveIndex) SearchExact(query []float32, k int, read func(id uint64
 			}
 			ranked = append(ranked, IndexHit{ID: candidate.ID, Distance: distance(query, stored)})
 		}
-		if len(ranked) < k && len(candidates) == width {
+		if more && len(ranked) < k {
 			continue
 		}
 		sort.Slice(ranked, func(i, j int) bool {
