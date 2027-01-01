@@ -76,7 +76,7 @@ var raftOnlyVerbs = []struct {
 		return err
 	}},
 	{"ApproveJoinRequest", func(ctx context.Context, c clusterVerbClient) error {
-		return c.ApproveJoinRequest(ctx, "request-1", "node-2")
+		return c.ApproveJoinRequest(ctx, "request-1", "node-2", false)
 	}},
 	{"RejectJoinRequest", func(ctx context.Context, c clusterVerbClient) error {
 		return c.RejectJoinRequest(ctx, "request-1", "no")
