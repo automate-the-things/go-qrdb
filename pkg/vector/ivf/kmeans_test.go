@@ -20,6 +20,7 @@ import (
 	"math"
 	"math/rand"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -663,6 +664,32 @@ func TestFindNearestCentroids(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestFindNearestCentroids_EqualDistancesByIndex(t *testing.T) {
+	centroids := [][]float32{{2}, {2}, {1}, {2}}
+	assert.Equal(t, []int{2, 0, 1, 3}, FindNearestCentroids([]float32{0}, centroids, 4, L2))
+}
+
+// The most lists an index can have are ordered in well under a second. An
+// ordering quadratic in the lists compares two billion times and takes longer
+// on every attempt.
+func TestFindNearestCentroids_OrdersTheMostLists(t *testing.T) {
+	const lists = 65536
+	centroids := make([][]float32, lists)
+	for i := range centroids {
+		centroids[i] = []float32{float32((i * 40503) % lists)}
+	}
+	const allowed = time.Second
+	best := time.Duration(math.MaxInt64)
+	for attempt := 0; attempt < 3 && best > allowed; attempt++ {
+		start := time.Now()
+		order := FindNearestCentroids([]float32{0}, centroids, lists, L2)
+		best = min(best, time.Since(start))
+		require.Len(t, order, lists)
+		require.Equal(t, 0, order[0])
+	}
+	assert.LessOrEqual(t, best, allowed)
 }
 
 func TestFindNearestCentroids_Ordering(t *testing.T) {

@@ -18,6 +18,7 @@ package ivf
 import (
 	"math"
 	"math/rand"
+	"sort"
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api"
@@ -420,7 +421,8 @@ func copyVector(vec []float32) []float32 {
 	return copied
 }
 
-// FindNearestCentroids finds the k nearest centroids to the query vector.
+// FindNearestCentroids finds the k nearest centroids to the query vector,
+// nearest first, and equally near ones by index.
 func FindNearestCentroids(query []float32, centroids [][]float32, k int, distFunc DistanceFunc) []int {
 	if k > len(centroids) {
 		k = len(centroids)
@@ -440,18 +442,12 @@ func FindNearestCentroids(query []float32, centroids [][]float32, k int, distFun
 		}
 	}
 
-	// Partial sort to find k nearest (more efficient than full sort)
-	for i := 0; i < k; i++ {
-		minIdx := i
-		for j := i + 1; j < len(distances); j++ {
-			if distances[j].dist < distances[minIdx].dist {
-				minIdx = j
-			}
+	sort.Slice(distances, func(i, j int) bool {
+		if distances[i].dist != distances[j].dist {
+			return distances[i].dist < distances[j].dist
 		}
-		if minIdx != i {
-			distances[i], distances[minIdx] = distances[minIdx], distances[i]
-		}
-	}
+		return distances[i].idx < distances[j].idx
+	})
 
 	// Extract indices
 	result := make([]int, k)
