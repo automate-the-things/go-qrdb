@@ -513,12 +513,9 @@ func (p *LocalUnitProvider) RestoreAudit(ctx context.Context, data []byte) (err 
 		return auditFault(fmt.Errorf("acquire the restore's write fence: %w", err))
 	}
 	defer release()
-	if err := refuseNonemptyAudit(p.auditPath); err != nil {
-		return err
-	}
 	f, err := openAuditTarget(p.auditPath)
 	if err != nil {
-		return auditFault(err)
+		return err
 	}
 	defer func() {
 		if cerr := f.Close(); cerr != nil {
@@ -583,33 +580,72 @@ func refuseNonemptyAudit(path string) (err error) {
 	}()
 	// The file is not opened to be looked at: a pipe would block.
 	fi, err := root.Stat(filepath.Base(path))
-	switch {
-	case errors.Is(err, os.ErrNotExist):
+	if errors.Is(err, os.ErrNotExist) {
 		return nil
+	}
+	return checkEmptyTrail(fi, err)
+}
+
+// checkEmptyTrail refuses an audit trail that is not a regular file or holds
+// a byte. fi and err are what its Stat returned.
+func checkEmptyTrail(fi os.FileInfo, err error) error {
+	switch {
 	case err != nil:
 		return auditFault(fmt.Errorf("check that it is empty: %w", err))
 	case !fi.Mode().IsRegular():
-		return auditFault(fmt.Errorf("%s is not a regular file", path))
+		return auditFault(fmt.Errorf("%s is not a regular file", fi.Name()))
 	case fi.Size() > 0:
 		return &RestoreTargetNotEmptyError{Unit: BackupUnit{Kind: backupUnitAudit}.Name()}
 	}
 	return nil
 }
 
-// openAuditTarget opens the audit trail at path to append to, and creates it
-// when nothing was written there yet. It opens the file inside its own
-// directory, so a link that leaves it is refused.
-func openAuditTarget(path string) (*os.File, error) {
+// openAuditTarget opens the empty audit trail at path to append to, and
+// creates it when nothing was written there yet. It looks at the trail and
+// opens it through one handle of its directory, so both are of the same
+// directory, and a link that leaves it is refused.
+func openAuditTarget(path string) (_ *os.File, err error) {
 	root, err := os.OpenRoot(filepath.Dir(path))
 	if err != nil {
-		return nil, fmt.Errorf("open its directory: %w", err)
+		return nil, auditFault(fmt.Errorf("open its directory: %w", err))
 	}
-	f, err := root.OpenFile(filepath.Base(path), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	name := filepath.Base(path)
+	var f *os.File
+	// The file is not opened to be looked at: a pipe would block.
+	fi, err := root.Stat(name)
+	absent := errors.Is(err, os.ErrNotExist)
+	if !absent {
+		err = checkEmptyTrail(fi, err)
+	}
+	if absent || err == nil {
+		f, err = openEmptyTrail(root, name, absent)
+	}
+	if cerr := root.Close(); cerr != nil {
+		err = errors.Join(err, auditFault(fmt.Errorf("close its directory: %w", cerr)))
+		if f != nil {
+			err = errors.Join(err, f.Close())
+		}
+	}
 	if err != nil {
-		return nil, errors.Join(fmt.Errorf("open it: %w", err), root.Close())
+		return nil, err
 	}
-	if err := root.Close(); err != nil {
-		return nil, errors.Join(fmt.Errorf("close its directory: %w", err), f.Close())
+	return f, nil
+}
+
+// openEmptyTrail opens the trail name inside root to append to. With create
+// set it makes the file, and refuses one that is there by now. It checks the
+// file it opened, which may not be the one that was looked at before.
+func openEmptyTrail(root *os.Root, name string, create bool) (*os.File, error) {
+	flags := os.O_WRONLY | os.O_APPEND
+	if create {
+		flags |= os.O_CREATE | os.O_EXCL
+	}
+	f, err := root.OpenFile(name, flags, 0o600)
+	if err != nil {
+		return nil, auditFault(fmt.Errorf("open it: %w", err))
+	}
+	if err := checkEmptyTrail(f.Stat()); err != nil {
+		return nil, errors.Join(err, f.Close())
 	}
 	return f, nil
 }

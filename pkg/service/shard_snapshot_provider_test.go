@@ -3417,3 +3417,71 @@ func TestLocalUnitProvider_RestoreAuditRefusals(t *testing.T) {
 		t.Errorf("writeTrail = %v, want both faults", err)
 	}
 }
+
+// The trail a restore writes to is the file it opened: one that appeared, was
+// written to or was replaced after the trail was looked at is refused and
+// stays as it is.
+func TestOpenEmptyTrail_ChecksTheFileItOpened(t *testing.T) {
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := root.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	for name, content := range map[string]string{"empty": "", "written": "own"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink("nowhere", filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		create bool
+		ok     func(error) bool
+	}{
+		{"new", true, func(err error) bool { return err == nil }},
+		{"empty", false, func(err error) bool { return err == nil }},
+		{"empty", true, func(err error) bool { return errors.Is(err, os.ErrExist) && hasError[*BackupRestoreError](err) }},
+		{"link", true, func(err error) bool { return errors.Is(err, os.ErrExist) && hasError[*BackupRestoreError](err) }},
+		{"gone", false, func(err error) bool { return errors.Is(err, os.ErrNotExist) && hasError[*BackupRestoreError](err) }},
+		{"written", false, hasError[*RestoreTargetNotEmptyError]},
+	} {
+		f, err := openEmptyTrail(root, tc.name, tc.create)
+		if !tc.ok(err) || (f == nil) != (err != nil) {
+			t.Errorf("openEmptyTrail(%s, create %t) = %v, %v", tc.name, tc.create, f, err)
+		}
+		if f != nil {
+			if err := f.Close(); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, "written")); err != nil || string(data) != "own" {
+		t.Errorf("the refused trail holds %q, %v; want its own record", data, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "nowhere")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the target of the refused link = %v, want it not created", err)
+	}
+
+	// Whole paths: what is no empty trail is refused, a missing one is made.
+	var notEmpty *RestoreTargetNotEmptyError
+	if f, err := openAuditTarget(filepath.Join(dir, "written")); f != nil || !errors.As(err, &notEmpty) || notEmpty.Unit != "audit" {
+		t.Errorf("openAuditTarget of a written trail = %v, %v; want it not empty", f, err)
+	}
+	if f, err := openAuditTarget(dir); f != nil || !hasError[*BackupRestoreError](err) {
+		t.Errorf("openAuditTarget of a directory = %v, %v; want it refused", f, err)
+	}
+	f, err := openAuditTarget(filepath.Join(dir, "made"))
+	if err != nil {
+		t.Fatalf("openAuditTarget of a missing trail: %v", err)
+	}
+	if err := f.Close(); err != nil {
+		t.Error(err)
+	}
+}
