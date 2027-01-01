@@ -59,7 +59,7 @@ type Dimension struct {
 	// a dot: "quicbaas.units".
 	Name string
 	// Unit is text for a person ("databases", "bytes"). Nothing computes
-	// with it.
+	// with it, and a DimensionQuota has one.
 	Unit string
 	Kind DimensionKind
 	// Default is what a DimensionQuota allows where nobody set a value: 0 is
@@ -73,7 +73,7 @@ type Dimension struct {
 	PerItem bool
 	// Count is the tenant's present use of a DimensionQuota, counted from the
 	// owner's records. It is nil where the use is stored on the tenant's
-	// record, and for a PerItem quota.
+	// record, and for a PerItem quota. No other kind has one.
 	Count CountFunc
 }
 
@@ -92,6 +92,9 @@ func (d *Dimension) check(owner string) error {
 	}
 	switch d.Kind {
 	case DimensionQuota:
+		if strings.TrimSpace(d.Unit) == "" {
+			return refuse("a quota has a unit")
+		}
 		if d.Default < unlimited {
 			return refuse("the default is below -1")
 		}
@@ -103,7 +106,7 @@ func (d *Dimension) check(owner string) error {
 		}
 		return nil
 	case DimensionUsage:
-		if d.Default != 0 || !d.DefaultEntitlement.isZero() || d.PerItem {
+		if d.Default != 0 || !d.DefaultEntitlement.isZero() || d.PerItem || d.Count != nil {
 			return &UnlimitedDimensionError{Name: d.Name}
 		}
 		return nil
@@ -145,9 +148,12 @@ type registeredDimension struct {
 
 // Registry holds the dimensions of a deployment: go-qrdb's own, and those the
 // layers above it declare before the node starts. It is safe for concurrent
-// use. NewRegistry makes one.
+// use. NewRegistry makes one, and the zero value is NewRegistry(false).
 type Registry struct {
 	keepUnknown bool
+
+	// builtins declares go-qrdb's own dimensions once, before the first use.
+	builtins sync.Once
 
 	mu         sync.RWMutex
 	dimensions map[string]*registeredDimension
@@ -163,18 +169,30 @@ type Registry struct {
 // registered is kept. A program that composes a node has every layer in it and
 // passes false: there such a name is refused.
 func NewRegistry(keepUnknown bool) *Registry {
-	r := &Registry{keepUnknown: keepUnknown, dimensions: make(map[string]*registeredDimension)}
-	r.refused = r.declare("", builtinDimensions())
+	r := &Registry{keepUnknown: keepUnknown}
+	r.declareBuiltins()
 	return r
+}
+
+// declareBuiltins declares go-qrdb's own dimensions where that is not done yet.
+// Every method calls it before it takes r.mu.
+func (r *Registry) declareBuiltins() {
+	r.builtins.Do(func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.dimensions = make(map[string]*registeredDimension)
+		r.refused = r.declare("", builtinDimensions())
+	})
 }
 
 // Register declares the dimensions of owner, a layer above go-qrdb: all of
 // them, or none when one is refused. It returns *RegistryClosedError after the
 // close, *DuplicateDimensionError for a name that is declared already,
 // *DimensionNameError for a declaration that is not valid, and
-// *UnlimitedDimensionError for a DimensionUsage with a limit. A refusal before
-// the close also stops the node's start: Close returns it.
+// *UnlimitedDimensionError for a DimensionUsage with a limit or a count. A
+// refusal before the close also stops the node's start: Close returns it.
 func (r *Registry) Register(owner string, dimensions ...Dimension) error {
+	r.declareBuiltins()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.closed {
@@ -190,8 +208,8 @@ func (r *Registry) Register(owner string, dimensions ...Dimension) error {
 	return err
 }
 
-// declare adds the dimensions of owner, or none of them. The caller holds r.mu
-// or has the only reference to r.
+// declare adds the dimensions of owner, or none of them. The caller holds
+// r.mu or has the only reference to r.
 func (r *Registry) declare(owner string, dimensions []Dimension) error {
 	declared := make(map[string]*registeredDimension, len(dimensions))
 	for i := range dimensions {
@@ -218,13 +236,15 @@ func (r *Registry) declare(owner string, dimensions []Dimension) error {
 
 // AddCount adds the count of owner to the registered quota name: the use of
 // the quota is the sum of its counts, and each owner counts only what it
-// created. It returns *RegistryClosedError after the close,
+// created. The count of the dimension's own owner is its Count, as if Register
+// had declared it. It returns *RegistryClosedError after the close,
 // *UnknownDimensionError for a name nobody registered,
 // *UnlimitedDimensionError for a DimensionUsage, *DuplicateDimensionError for
 // a second count of one owner, and *DimensionNameError for a dimension that
 // has no use to count or a missing owner or count. A refusal before the close
 // also stops the node's start: Close returns it.
 func (r *Registry) AddCount(owner, name string, count CountFunc) error {
+	r.declareBuiltins()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.closed {
@@ -256,6 +276,9 @@ func (r *Registry) addCount(owner, name string, count CountFunc) error {
 		}
 	}
 	entry.counts = append(entry.counts, dimensionCount{owner: owner, count: count})
+	if owner == entry.owner {
+		entry.Count = count
+	}
 	return nil
 }
 
@@ -263,6 +286,7 @@ func (r *Registry) addCount(owner, name string, count CountFunc) error {
 // declaration before it, and a node whose registry returns one does not start.
 // A second Close returns the same.
 func (r *Registry) Close() error {
+	r.declareBuiltins()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.closed = true
@@ -271,6 +295,7 @@ func (r *Registry) Close() error {
 
 // Lookup returns the dimension registered under name.
 func (r *Registry) Lookup(name string) (Dimension, bool) {
+	r.declareBuiltins()
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	entry, ok := r.dimensions[name]
@@ -306,6 +331,7 @@ func (r *Registry) Limitable(name string) (d Dimension, registered bool, err err
 // Use returns 0 for it. A count that fails, or that answers a negative number,
 // refuses the whole with *CountUnavailableError.
 func (r *Registry) Use(ctx context.Context, tenantID, name string, recorded int64) (int64, error) {
+	r.declareBuiltins()
 	r.mu.RLock()
 	entry, ok := r.dimensions[name]
 	if !ok {

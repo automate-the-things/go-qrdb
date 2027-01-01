@@ -795,6 +795,7 @@ func TestStart_ClosesTheDimensionRegistry(t *testing.T) {
 	}{
 		"the layer's registry": {layered, []string{"databases", "sqlite_vfs", "quicbaas.units"}},
 		"no registry":          {nil, []string{"databases", "sqlite_vfs"}},
+		"a zero registry":      {&quota.Registry{}, []string{"databases", "sqlite_vfs"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			host := newLocalHost()
@@ -815,7 +816,7 @@ func TestStart_ClosesTheDimensionRegistry(t *testing.T) {
 					t.Errorf("dimension %q is not found on the node", want)
 				}
 			}
-			err = n.Dimensions.Register("platform", quota.Dimension{Name: "platform.vcpus", Kind: quota.DimensionQuota})
+			err = n.Dimensions.Register("platform", quota.Dimension{Name: "platform.vcpus", Unit: "vCPUs", Kind: quota.DimensionQuota})
 			var closed *quota.RegistryClosedError
 			if !errors.As(err, &closed) {
 				t.Errorf("Register after the start = %v, want *quota.RegistryClosedError", err)
