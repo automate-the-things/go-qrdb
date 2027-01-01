@@ -290,6 +290,10 @@ type RaftBackendFactory struct {
 	// (followRootMoveLocked). Guarded by mu.
 	rootMoves map[raftShardKey]shardRootMove
 
+	// recovering attaches the shards of each tenant that came up waiting for
+	// its recovery quorum, once the quorum opens it (reattachRaftTenants).
+	recovering recoveryAttach
+
 	// generation counts the shards removed from shards (forgetLocked,
 	// CloseAll) and the purges of a database, cached or not (CloseAndPurge).
 	// A start planned with mu released re-checks it before starting: a
@@ -1906,10 +1910,11 @@ func (f *RaftBackendFactory) IsShardJoining(shardID uint64) bool {
 	return f.adapter.IsShardJoining(shardID)
 }
 
-// CloseAll stops every live dedicated shard. Errors are joined so a single
-// failing shard does not prevent the rest from stopping. The shared host is not
-// closed.
+// CloseAll stops every live dedicated shard, and ends the wait for tenants
+// whose recovery quorum is outstanding. Errors are joined so a single failing
+// shard does not prevent the rest from stopping. The shared host is not closed.
 func (f *RaftBackendFactory) CloseAll() error {
+	f.recovering.stop()
 	f.mu.Lock()
 	f.awaitStartsLocked(func(raftShardKey, *startingShard) bool { return true })
 	shards := f.shards

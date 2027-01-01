@@ -80,6 +80,10 @@ type TenantHostRegistry struct {
 	// registry builds. See withTenantHostDataFeatures.
 	dataFeatures dataFeatureRecord
 
+	// recovering builds the Host of each tenant that came up waiting for its
+	// recovery quorum, once the quorum opens it (reattachVolumeTenants).
+	recovering recoveryAttach
+
 	mu    sync.Mutex
 	hosts map[string]*tenantHost
 
@@ -556,9 +560,11 @@ func (r *TenantHostRegistry) Unfence(tenantID string) {
 	delete(r.fenced, tenantID)
 }
 
-// CloseAll stops and closes every live per-tenant Host. Errors are joined so a
-// single failing Host does not prevent the rest from closing.
+// CloseAll stops and closes every live per-tenant Host, and ends the wait for
+// tenants whose recovery quorum is outstanding. Errors are joined so a single
+// failing Host does not prevent the rest from closing.
 func (r *TenantHostRegistry) CloseAll() error {
+	r.recovering.stop()
 	r.mu.Lock()
 	hosts := r.hosts
 	r.hosts = make(map[string]*tenantHost)

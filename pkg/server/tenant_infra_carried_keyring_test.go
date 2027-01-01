@@ -16,6 +16,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"testing"
 
@@ -23,6 +24,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
+	pebblestore "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/volume"
@@ -161,5 +163,166 @@ func TestBuildTenantInfra_RestoreFailureWithoutCarriedKeyringStarts(t *testing.T
 	t.Cleanup(func() { _ = ti.Hosts.CloseAll() })
 	if ti.Hosts.Started("vunlisted") {
 		t.Fatal("a tenant whose barrier was not restored has a started Host")
+	}
+}
+
+// recoverTenant opens the tenant's barrier with a quorum of its recovery
+// holders.
+func (n *carriedKeyringNode) recoverTenant(t *testing.T) {
+	t.Helper()
+	tb, err := n.cfg.BarrierReg.GetTenant("carried")
+	if err != nil {
+		t.Fatalf("GetTenant: %v", err)
+	}
+	n.custody.Install(tb.Barrier())
+	out, err := n.custody.Quorum(context.Background(), tb.Barrier(), seal.DomainRecovery, seal.OpRecover, "alice", "carol")
+	if err != nil || !out.Complete || tb.IsSealed() {
+		t.Fatalf("recovery quorum = %+v, %v; sealed=%v", out, err, tb.IsSealed())
+	}
+}
+
+// build starts the node's tenant stack and returns it with the closer that
+// stops it, which also runs at the end of the test.
+func (n *carriedKeyringNode) build(t *testing.T) (*TenantInfra, func()) {
+	t.Helper()
+	ti, err := BuildTenantInfra(n.cfg)
+	if err != nil {
+		t.Fatalf("BuildTenantInfra: %v", err)
+	}
+	closeAll := func() {
+		if ti.Raft != nil {
+			if err := ti.Raft.CloseAll(); err != nil {
+				t.Errorf("Raft.CloseAll: %v", err)
+			}
+		}
+		if err := ti.Hosts.CloseAll(); err != nil {
+			t.Errorf("Hosts.CloseAll: %v", err)
+		}
+	}
+	t.Cleanup(closeAll)
+	return ti, closeAll
+}
+
+// attached reports whether the tenant's data plane runs on the node.
+func attached(ti *TenantInfra) bool {
+	if ti.Raft != nil && len(ti.Raft.ListStarted()) > 0 {
+		return true
+	}
+	return ti.Hosts.Started("carried")
+}
+
+// TestBuildTenantInfra_CarriedKeyringTenantAttachesAfterRecovery: a node whose
+// auto-unseal tenant waits for its recovery quorum starts, with the tenant
+// sealed and nothing of it attached, on the start that installs the keyring
+// and on one that finds it installed. The quorum then attaches the tenant's
+// Host, or its raft database shards, without an access.
+func TestBuildTenantInfra_CarriedKeyringTenantAttachesAfterRecovery(t *testing.T) {
+	for _, isolation := range []tenant.IsolationType{tenant.IsolationVolume, tenant.IsolationRaft} {
+		for _, installed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/installed=%v", isolation, installed), func(t *testing.T) {
+				n := newCarriedKeyringNode(t, isolation)
+				if installed {
+					perTenantReg := pebblestore.NewPerTenantRegistry()
+					first, err := seal.NewBarrierRegistry(reattachTestLogger(), n.fx.system,
+						seal.WithVolumeAllocator(n.fx.allocator),
+						seal.WithVolumeResolver(n.fx.resolver),
+						seal.WithPerTenantRegistry(perTenantReg))
+					if err != nil {
+						t.Fatalf("NewBarrierRegistry: %v", err)
+					}
+					first.SetCarriedRecoveryKeyrings(map[string][]byte{"carried": n.keyring})
+					if err := first.RestoreVolumeTenants(context.Background()); err != nil {
+						t.Fatalf("RestoreVolumeTenants: %v", err)
+					}
+					if err := perTenantReg.CloseAll(context.Background()); err != nil {
+						t.Fatalf("CloseAll: %v", err)
+					}
+					n.cfg.BarrierReg = n.fx.rebuildRegistry(t)
+				}
+				// The attach outlives the context of the start.
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				n.cfg.Ctx = ctx
+				ti, _ := n.build(t)
+				cancel()
+				tb, err := n.cfg.BarrierReg.GetTenant("carried")
+				if err != nil {
+					t.Fatalf("GetTenant: %v", err)
+				}
+				if !tb.IsSealed() || attached(ti) {
+					t.Fatalf("after the start: sealed=%v, attached=%v; want sealed and not attached", tb.IsSealed(), attached(ti))
+				}
+				n.recoverTenant(t)
+				waitFor(t, func() bool { return attached(ti) })
+			})
+		}
+	}
+}
+
+// TestBuildTenantInfra_RecoveryAfterCloseAttachesNothing: a quorum that opens
+// the tenant after the node closed its registries starts nothing on them.
+func TestBuildTenantInfra_RecoveryAfterCloseAttachesNothing(t *testing.T) {
+	for _, isolation := range []tenant.IsolationType{tenant.IsolationVolume, tenant.IsolationRaft} {
+		t.Run(string(isolation), func(t *testing.T) {
+			n := newCarriedKeyringNode(t, isolation)
+			ti, closeAll := n.build(t)
+			closeAll()
+			n.recoverTenant(t)
+			// An attach the quorum started has ended, and shows, once
+			// nothing runs.
+			ti.Hosts.recovering.running.Wait()
+			if ti.Raft != nil {
+				ti.Raft.recovering.running.Wait()
+			}
+			if attached(ti) {
+				t.Fatal("the recovery quorum attached the tenant after CloseAll")
+			}
+		})
+	}
+}
+
+// TestRecoveryAttach_AwaitAndStop: a barrier already open attaches at once, a
+// stop cancels an attach that runs and waits for it, and a stopped one starts
+// nothing more.
+func TestRecoveryAttach_AwaitAndStop(t *testing.T) {
+	_, reg, _ := newFreshRegistryFixture(t, &quota.Entitlements{})
+	tb, err := reg.RegisterTenantDefault("open")
+	if err != nil {
+		t.Fatalf("RegisterTenant: %v", err)
+	}
+	if err := tb.Initialize(context.Background(), seal.Credentials{}); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+	var a recoveryAttach
+	started := make(chan struct{})
+	ended := false
+	a.await(context.Background(), tb, func(ctx context.Context) {
+		close(started)
+		<-ctx.Done()
+		ended = true
+	})
+	<-started
+	a.stop()
+	if !ended {
+		t.Fatal("stop returned before the running attach did")
+	}
+	a.await(context.Background(), tb, func(context.Context) { t.Error("attach ran after stop") })
+	a.stop()
+}
+
+// TestAwaitsRecovery_OrdinaryRecord: a record that holds the strategy's wrap of
+// the root key does not wait for a recovery quorum.
+func TestAwaitsRecovery_OrdinaryRecord(t *testing.T) {
+	ctx := context.Background()
+	_, cfg := restartedAutoUnsealVolumeTenant(t, "vordinary")
+	if err := cfg.BarrierReg.RestoreVolumeTenants(ctx); err != nil {
+		t.Fatalf("RestoreVolumeTenants: %v", err)
+	}
+	tb, err := cfg.BarrierReg.GetTenant("vordinary")
+	if err != nil {
+		t.Fatalf("GetTenant: %v", err)
+	}
+	if awaitsRecovery(ctx, tb) {
+		t.Error("a record holding the strategy's wrap waits for recovery")
 	}
 }
