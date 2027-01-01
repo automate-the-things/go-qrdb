@@ -22,6 +22,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/volume"
 )
 
 // wipedNodeRegistry registers and initializes a system-managed volume tenant
@@ -604,6 +606,48 @@ func TestRestoreVolumeTenants_PostureWriteFailureKeepsKeyring(t *testing.T) {
 		t.Fatalf("GetTenant: %v", err)
 	}
 	assertRecoveryOpens(t, tb, carried)
+}
+
+// unreadyResolver resolves no pool and lists open as this node's pools.
+type unreadyResolver struct{ open []string }
+
+func (r unreadyResolver) Root(_ context.Context, pool string) (string, error) {
+	return "", &volume.PoolUnavailableError{Pool: pool}
+}
+
+func (r unreadyResolver) Pools() []string { return r.open }
+
+// A carried keyring of a tenant whose pool is open on this node and not
+// ready is reported; one whose pool is not open here is another node's.
+func TestRestoreVolumeTenants_CarriedKeyringPoolNotReady(t *testing.T) {
+	ctx := context.Background()
+	const tenantID = "vol-unready"
+	first, carried := wipedNodeRegistry(t, tenantID)
+	_, resolver := first.volumeResources()
+	for _, local := range []bool{true, false} {
+		t.Run(fmt.Sprintf("local=%v", local), func(t *testing.T) {
+			reg := siblingRegistry(t, first)
+			var open []string
+			if local {
+				open = resolver.Pools()
+			}
+			reg.Attach(WithVolumeResolver(unreadyResolver{open: open}))
+			reg.SetCarriedRecoveryKeyrings(map[string][]byte{tenantID: carried.keyring})
+			err := reg.RestoreVolumeTenants(ctx)
+			if local {
+				var installErr *CarriedKeyringInstallError
+				var unavailable *volume.PoolUnavailableError
+				if !errors.As(err, &installErr) || installErr.TenantID != tenantID || !errors.As(err, &unavailable) {
+					t.Fatalf("RestoreVolumeTenants = %v; want a CarriedKeyringInstallError for the pool", err)
+				}
+			} else if err != nil {
+				t.Fatalf("RestoreVolumeTenants = %v, want nil for another node's pool", err)
+			}
+			if !reg.hasCarriedKeyring(tenantID) {
+				t.Fatal("the keyring was consumed without an install")
+			}
+		})
+	}
 }
 
 func TestIsStaleRecordError(t *testing.T) {

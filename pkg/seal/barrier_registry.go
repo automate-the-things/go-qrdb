@@ -1402,8 +1402,8 @@ func (r *BarrierRegistry) loadTenantBarrierPosture(ctx context.Context, tenantID
 // on-disk under the pool; this method re-opens it.
 //
 // The method is idempotent: tenants already present in the registry are
-// skipped, and an Assignment for a pool this node does not map is skipped
-// quietly -- some other node serves it. Individual re-registration
+// skipped, and an Assignment for a pool this node does not have open and
+// ready is skipped quietly -- some other node serves it. Individual re-registration
 // failures are logged and skipped rather than aborting.
 //
 // Nothing re-runs the restore later in the process, so each of its
@@ -1417,8 +1417,9 @@ func (r *BarrierRegistry) loadTenantBarrierPosture(ctx context.Context, tenantID
 //
 // A tenant with a carried recovery keyring (SetCarriedRecoveryKeyrings) is
 // not skipped that way: every carried keyring this node should have
-// installed and did not is returned as a *CarriedKeyringInstallError, joined
-// with the others, after all tenants were tried.
+// installed and did not, one whose pool is open here and not ready among
+// them, is returned as a *CarriedKeyringInstallError, joined with the
+// others, after all tenants were tried.
 func (r *BarrierRegistry) RestoreVolumeTenants(ctx context.Context) error {
 	if r.system == nil || r.system.IsSealed() {
 		return nil
@@ -1448,8 +1449,14 @@ func (r *BarrierRegistry) RestoreVolumeTenants(ctx context.Context) error {
 			installErrs = append(installErrs, r.settleCarriedKeyring(tb))
 			continue
 		}
+		carried := r.hasCarriedKeyring(tenantID)
 		if _, rerr := resolver.Root(ctx, a.Pool); rerr != nil {
-			continue // this node does not map (or cannot open) a.Pool; another node serves it
+			// A pool this node has open and cannot use yet is its own to
+			// report. One it has not open is another node's to serve.
+			if carried && slices.Contains(resolver.Pools(), a.Pool) {
+				installErrs = append(installErrs, &CarriedKeyringInstallError{TenantID: tenantID, Err: rerr})
+			}
+			continue
 		}
 
 		var autoUnseal, postureFound bool
@@ -1458,7 +1465,6 @@ func (r *BarrierRegistry) RestoreVolumeTenants(ctx context.Context) error {
 			autoUnseal, postureFound, lerr = r.loadTenantBarrierPosture(actx, tenantID)
 			return lerr
 		})
-		carried := r.hasCarriedKeyring(tenantID)
 		if perr != nil && carried {
 			// Registering the tenant now would persist it as self-managed,
 			// and no later boot would install its keyring.
