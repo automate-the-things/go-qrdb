@@ -25,6 +25,8 @@ const (
 	ReasonCheckpointExists = "VLOG_CHECKPOINT_EXISTS"
 	// ReasonExpireNotAllowed is the reason of an *ExpireNotAllowedError.
 	ReasonExpireNotAllowed = "VLOG_EXPIRE_NOT_ALLOWED"
+	// ReasonStaleCheckpoint is the reason of a *StaleCheckpointError.
+	ReasonStaleCheckpoint = "VLOG_STALE_CHECKPOINT"
 )
 
 // The refusal metadata keys of a LogID and of a tree size.
@@ -68,11 +70,27 @@ func (e *CheckpointExistsError) Metadata() map[string]string {
 // checkpoint, so a missing or malformed size leaves Size zero rather than
 // losing the classification.
 func CheckpointExistsFromMetadata(md map[string]string) *CheckpointExistsError {
+	return &CheckpointExistsError{Size: sizeFromMetadata(md)}
+}
+
+// Metadata encodes e as structured-refusal metadata.
+func (e *StaleCheckpointError) Metadata() map[string]string {
+	return map[string]string{refusalKeySize: strconv.FormatUint(e.Size, 10)}
+}
+
+// StaleCheckpointFromMetadata rebuilds the *StaleCheckpointError Metadata
+// encoded. A missing or malformed size leaves Size zero.
+func StaleCheckpointFromMetadata(md map[string]string) *StaleCheckpointError {
+	return &StaleCheckpointError{Size: sizeFromMetadata(md)}
+}
+
+// sizeFromMetadata reads a tree size, zero when it is missing or malformed.
+func sizeFromMetadata(md map[string]string) uint64 {
 	size, err := strconv.ParseUint(md[refusalKeySize], 10, 64)
 	if err != nil {
-		size = 0
+		return 0
 	}
-	return &CheckpointExistsError{Size: size}
+	return size
 }
 
 // Metadata encodes e as structured-refusal metadata.
