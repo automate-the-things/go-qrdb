@@ -92,7 +92,8 @@ func NewService(registry *Registry, store *Store, local LocalReader, logger audi
 //
 // An error says that the answers are not cached: each is then read from the
 // local store. The events do not depend on that. A watch for them that does
-// not open is tried again until it does, and until then none is raised.
+// not open is tried again until it does, and then raises what changed since
+// Follow was called.
 //
 // It is not a method of Service, which an embedder is handed: the node calls
 // it, not the embedder.
@@ -100,9 +101,9 @@ func Follow(ctx context.Context, s *Service, w WatchPrefixer, onRecovered func(f
 	viewDone, err := s.view.Follow(ctx, w, onRecovered)
 
 	s.feed.watches = w
-	watcher, feedErr := s.feed.resync(ctx)
+	watcher, feedErr := s.feed.start(ctx)
 	if feedErr != nil {
-		s.feed.logger.Warn("holds: opening the watch on the hold records failed; will retry",
+		s.feed.logger.Warn("holds: starting the hold events failed in part; will retry",
 			slog.Any("error", feedErr))
 	}
 	go s.feed.run(ctx, watcher)
