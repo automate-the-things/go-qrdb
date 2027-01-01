@@ -524,6 +524,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.BarrierRegistry.RunMoveCopyStep	method (*T)
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierRegistry.SealAll	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierRegistry.SealTenant	method (*T)(tenantID string) error
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierRegistry.SealTenants	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go.BarrierRegistry.SetCarriedRecoveryKeyrings	method (*T)(keyrings map[string][]byte)
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierRegistry.SetSystemBarrier	method (*T)(b *github.com/jeremyhahn/go-qrdb/pkg/seal.StorageBarrier)
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierRegistry.SetVolumeNodeID	method (*T)(nodeID string)
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierRegistry.SubmitTenantHolderShare	method (*T)(ctx context.Context, tenantID string, sub *github.com/jeremyhahn/go-qrdb/pkg/seal.HolderSubmission, seal func() error) (*github.com/jeremyhahn/go-qrdb/pkg/seal.QuorumOutcome, error)

@@ -31,10 +31,6 @@ import (
 // recoveryKeyringVersion is the layout of a recovery keyring blob.
 const recoveryKeyringVersion = 1
 
-// wrapTagSize is the size of the authentication tag that ends the ciphertext
-// of an AES-256-GCM key wrap. A wrap no longer than it carries no key.
-const wrapTagSize = 16
-
 // ErrRecoveryKeyringInvalid is returned when a blob passed to
 // ImportRecoveryKeyring or ReplaceRecoveryKeyring is not a well-formed
 // recovery keyring.
@@ -48,6 +44,10 @@ var ErrRecoveryKeyringReplaceUnsealed = errors.New("qrdb/seal: a recovery keyrin
 // barrier's root-key record or recovery wrap changed while the replacement
 // was being prepared: nothing is written.
 var ErrRecoveryKeyringReplaceConflict = errors.New("qrdb/seal: the barrier's key records changed during the recovery keyring replacement")
+
+// recoveryWrapSize is the size in bytes of a recovery wrap's ciphertext: the
+// barrier's 256-bit root key and the 128-bit AES-GCM tag.
+const recoveryWrapSize = 32 + 16
 
 // recoveryKeyring is the portable keyring of a barrier whose root key is
 // sealed by the node (a system-managed tenant). It carries the root key only
@@ -198,7 +198,7 @@ func parseRecoveryKeyring(blob []byte) (record, recovery []byte, sealed SealedRo
 	if err := json.Unmarshal(k.Recovery, &wrapped); err != nil ||
 		wrapped.Version != wrappedRootKeyVersion || len(wrapped.Roster) == 0 ||
 		wrapped.Algorithm != byte(AlgAES256GCM) ||
-		len(wrapped.Nonce) != AlgAES256GCM.NonceSize() || len(wrapped.Ciphertext) <= wrapTagSize {
+		len(wrapped.Nonce) != AlgAES256GCM.NonceSize() || len(wrapped.Ciphertext) != recoveryWrapSize {
 		return nil, nil, sealed, ErrRecoveryKeyringInvalid
 	}
 	roster, _, err := decodeRoster(wrapped.Roster)
@@ -304,7 +304,15 @@ func (b *StorageBarrier) importRecoveryKeyring(ctx context.Context, blob []byte)
 // that is behind the one or ahead of the other. Open a new barrier over the
 // storage in that case.
 func (b *StorageBarrier) ReplaceRecoveryKeyring(ctx context.Context, blob []byte) error {
-	sealed, err := b.replaceRecoveryKeyring(ctx, blob)
+	return b.replaceRecoveryKeyringOver(ctx, blob, nil)
+}
+
+// replaceRecoveryKeyringOver is ReplaceRecoveryKeyring bound to the root-key
+// record a failed unseal of this barrier saw (unseal): a record stored since
+// then, where there was none included, is ErrRecoveryKeyringReplaceConflict
+// and stays. A nil seen binds it to the record stored now.
+func (b *StorageBarrier) replaceRecoveryKeyringOver(ctx context.Context, blob []byte, seen *kvstore.Guard) error {
+	sealed, err := b.replaceRecoveryKeyring(ctx, blob, seen)
 	if err != nil {
 		b.Audit("replace-recovery-keyring", "deny", map[string]string{"error": err.Error()})
 		return err
@@ -316,7 +324,7 @@ func (b *StorageBarrier) ReplaceRecoveryKeyring(ctx context.Context, blob []byte
 	return nil
 }
 
-func (b *StorageBarrier) replaceRecoveryKeyring(ctx context.Context, blob []byte) (SealedRootKey, error) {
+func (b *StorageBarrier) replaceRecoveryKeyring(ctx context.Context, blob []byte, seen *kvstore.Guard) (SealedRootKey, error) {
 	record, recovery, sealed, err := parseRecoveryKeyring(blob)
 	if err != nil {
 		return sealed, err
@@ -352,6 +360,9 @@ func (b *StorageBarrier) replaceRecoveryKeyring(ctx context.Context, blob []byte
 			return sealed, fmt.Errorf("replace recovery keyring: read the key record %q: %w", key, err)
 		}
 		guards = append(guards, guard)
+	}
+	if seen != nil {
+		guards[0] = *seen
 	}
 	initAt := time.Now().UTC()
 	meta, err := json.Marshal(barrierMetadata{InitializedAt: initAt})

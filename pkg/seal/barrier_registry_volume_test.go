@@ -16,6 +16,7 @@ package seal
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -884,11 +885,10 @@ func TestRestoreVolumeTenants_UnmappedPoolSkipped(t *testing.T) {
 	}
 }
 
-// TestLoadTenantBarrierPosture_CorruptRecordDefaultsSelfManaged verifies
-// that a corrupt (non-JSON) persisted posture record is treated as absent
-// -- (false, false, nil) -- so the fail-closed self-managed default
-// applies rather than propagating a decode error.
-func TestLoadTenantBarrierPosture_CorruptRecordDefaultsSelfManaged(t *testing.T) {
+// TestLoadTenantBarrierPosture_CorruptRecordIsAnError verifies that a
+// corrupt (non-JSON) persisted posture record is reported with its decode
+// error, and with the self-managed values for a caller that goes on.
+func TestLoadTenantBarrierPosture_CorruptRecordIsAnError(t *testing.T) {
 	parallelUnderFIPS(t)
 	ctx := context.Background()
 	reg, _, _ := newPooledRegistryUnsealed(t)
@@ -898,8 +898,9 @@ func TestLoadTenantBarrierPosture_CorruptRecordDefaultsSelfManaged(t *testing.T)
 	}
 
 	autoUnseal, found, err := reg.loadTenantBarrierPosture(ctx, "corrupt")
-	if err != nil {
-		t.Fatalf("loadTenantBarrierPosture: %v", err)
+	var syntax *json.SyntaxError
+	if !errors.Is(err, errTenantPostureInvalid) || !errors.As(err, &syntax) {
+		t.Fatalf("loadTenantBarrierPosture = %v, want errTenantPostureInvalid with the decode error", err)
 	}
 	if found {
 		t.Error("a corrupt posture record must read as not found")

@@ -318,6 +318,12 @@ type StorageBarrier struct {
 	// pointer with the persister closure.
 	rootKeyUnsealing *atomic.Bool
 
+	// rootKeyUnsealWrote is the root-key record the state persister last
+	// wrote while rootKeyUnsealing was set, nil when the unseal now running
+	// has written none. Read only while rootKeyRewrap is held. Shared by
+	// pointer with the persister closure.
+	rootKeyUnsealWrote *atomic.Pointer[[]byte]
+
 	// rootKeyUnsealWaiting, when set, runs when an unseal or an
 	// initialization finds rootKeyRewrap held, before it waits for it. A test
 	// seam only: nil in production.
@@ -395,6 +401,7 @@ func NewStorageBarrier(
 	rootKeyAdopted := new(atomic.Bool)
 	rootKeyPersisting := new(func())
 	rootKeyUnsealing := new(atomic.Bool)
+	rootKeyUnsealWrote := new(atomic.Pointer[[]byte])
 	epochConfig.StatePersister = func(sealed *quicraftseal.SealedRootKey) error {
 		if sealed == nil {
 			return ErrNilSealedData
@@ -423,7 +430,13 @@ func NewStorageBarrier(
 		if err != nil {
 			return err
 		}
-		return base.Put(context.Background(), config.RootKeyPath, blob)
+		if err := base.Put(context.Background(), config.RootKeyPath, blob); err != nil {
+			return err
+		}
+		if rootKeyUnsealing.Load() {
+			rootKeyUnsealWrote.Store(&blob)
+		}
+		return nil
 	}
 
 	// The epoch config is assembled at runtime from the caller's BarrierConfig,
@@ -447,6 +460,8 @@ func NewStorageBarrier(
 		strategies:        stratMap,
 		prefOrder:         prefOrder,
 		quorumState:       quorumState{rounds: newQuorumRounds()},
+
+		rootKeyUnsealWrote: rootKeyUnsealWrote,
 	}
 	// Start sealed (state = 0 is zero value).
 	return b, nil
@@ -655,7 +670,7 @@ func (b *StorageBarrier) discardEpochKey() {
 // with the matching strategy via the EpochBarrier, and transitions
 // the barrier to the unsealed state.
 func (b *StorageBarrier) Unseal(ctx context.Context, creds Credentials) error {
-	return b.unseal(ctx, nil, creds)
+	return b.unseal(ctx, nil, creds, nil)
 }
 
 // UnsealWithStrategy unseals the barrier with exactly strategy rather than
@@ -674,13 +689,18 @@ func (b *StorageBarrier) UnsealWithStrategy(ctx context.Context, strategy Sealin
 	if strategy == nil {
 		return ErrNoStrategySpecified
 	}
-	return b.unseal(ctx, strategy, creds)
+	return b.unseal(ctx, strategy, creds, nil)
 }
 
 // unseal is the shared unseal core. A nil chosen strategy resolves the
 // persisted root key's strategy from the barrier's registrations; a non-nil
 // one must be the strategy the root key names.
-func (b *StorageBarrier) unseal(ctx context.Context, chosen SealingStrategy, creds Credentials) error {
+//
+// A non-nil seen is set to the guard that holds while the root-key record is
+// stored as this unseal left it: absent when it found none, and otherwise the
+// record it read or the one it wrote back with the backoff state. It is not
+// touched when the record could not be read.
+func (b *StorageBarrier) unseal(ctx context.Context, chosen SealingStrategy, creds Credentials, seen *kvstore.Guard) error {
 	if b.state.Load() == stateUnsealed {
 		return ErrAlreadyUnsealed
 	}
@@ -694,6 +714,9 @@ func (b *StorageBarrier) unseal(ctx context.Context, chosen SealingStrategy, cre
 	}
 
 	blob, err := b.persistedRootKeyBlob(ctx)
+	if seen != nil && (err == nil || errors.Is(err, ErrNotInitialized)) {
+		*seen = kvstore.Guard{Key: b.config.RootKeyPath, Value: blob}
+	}
 	if err != nil {
 		return err
 	}
@@ -739,7 +762,11 @@ func (b *StorageBarrier) unseal(ctx context.Context, chosen SealingStrategy, cre
 	b.pinKnownEpochs(&sealed)
 
 	// Delegate unseal to the EpochBarrier.
-	if err := b.unsealEpochBarrier(ctx, strategy, creds); err != nil {
+	err = b.unsealEpochBarrier(ctx, strategy, creds)
+	if wrote := b.rootKeyUnsealWrote.Load(); seen != nil && wrote != nil {
+		seen.Value = *wrote
+	}
+	if err != nil {
 		emitAudit(b.config.AuditLogger, "unseal", "barrier", b.config.RootKeyPath,
 			"deny", map[string]string{"error": err.Error(), "strategy": string(sealed.Strategy)})
 		return err
@@ -803,6 +830,7 @@ func (b *StorageBarrier) lockRootKey() func() {
 // rootKeyRewrap, marking the hold so the state persister that Unseal calls
 // writes under it rather than refusing.
 func (b *StorageBarrier) unsealEpochBarrier(ctx context.Context, strategy SealingStrategy, creds Credentials) error {
+	b.rootKeyUnsealWrote.Store(nil)
 	b.rootKeyUnsealing.Store(true)
 	defer b.rootKeyUnsealing.Store(false)
 	return b.barrier.Unseal(ctx, strategy, creds)
