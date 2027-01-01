@@ -18,15 +18,20 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/spiffe"
 	"github.com/jeremyhahn/go-qrdb/pkg/backend"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/shard"
 )
 
 // nodeIdentity is a member identity made of one hex digit.
@@ -125,6 +130,71 @@ func TestStartClusterJoin_RecordsTheFoundersAsSystemNodes(t *testing.T) {
 		if record != first[addr] {
 			t.Errorf("a restart changed the record of %s from %q to %q", addr, first[addr], record)
 		}
+	}
+}
+
+// gatedFoundedHost is a foundedHost that negotiates features.
+type gatedFoundedHost struct {
+	*foundedHost
+	active atomic.Bool
+}
+
+func (h *gatedFoundedHost) FeatureEnabled(shardID uint64, f feature.Feature) bool {
+	return shardID == shard.ShardKV && f == featuregate.SystemNodeRecord && h.active.Load()
+}
+
+// A cluster being founded has activated no feature yet. Its founders start and
+// are recorded without the mark, and get it once every member knows it.
+func TestStartClusterJoin_FoundersAreMarkedOnceEveryMemberKnowsTheMark(t *testing.T) {
+	host := &gatedFoundedHost{foundedHost: newFoundedHost()}
+	n := joinNodeOver(t, host)
+	n.ClusterCAProv = nil
+	cfg := joinConfig(t, false)
+	cfg.FoundingIdentities = map[uint64]string{1: nodeIdentity("1"), 2: nodeIdentity("2")}
+	if _, err := lifecycle.StartClusterJoin(context.Background(), n, cfg); err != nil {
+		t.Fatalf("StartClusterJoin before the activation: %v", err)
+	}
+	founders := map[string]string{"one.example:1": nodeIdentity("1"), "two.example:1": nodeIdentity("2")}
+	// Long enough for the node to have looked at the feature more than once.
+	time.Sleep(600 * time.Millisecond)
+	for addr, identity := range founders {
+		record := ledgerRecord(t, n, addr)
+		if !strings.Contains(record, identity) || strings.Contains(record, "system_node") {
+			t.Errorf("before the activation, record of %s = %q, want its identity and no mark", addr, record)
+		}
+	}
+
+	host.active.Store(true)
+	for addr, identity := range founders {
+		record := ""
+		for deadline := time.Now().Add(10 * time.Second); !strings.Contains(record, `"system_node":true`); time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("after the activation, record of %s = %q, want the mark", addr, record)
+			}
+			record = ledgerRecord(t, n, addr)
+		}
+		if !strings.Contains(record, identity) {
+			t.Errorf("the mark changed the record of %s to %q", addr, record)
+		}
+	}
+}
+
+// A founder that stops before the activation stops waiting for it, and marks
+// nothing afterwards.
+func TestStartClusterJoin_WaitForTheMarkEndsWithTheNode(t *testing.T) {
+	host := &gatedFoundedHost{foundedHost: newFoundedHost()}
+	n := joinNodeOver(t, host)
+	n.ClusterCAProv = nil
+	cfg := joinConfig(t, false)
+	cfg.FoundingIdentities = map[uint64]string{1: nodeIdentity("1")}
+	if _, err := lifecycle.StartClusterJoin(context.Background(), n, cfg); err != nil {
+		t.Fatalf("StartClusterJoin: %v", err)
+	}
+	n.StopWork()
+	host.active.Store(true)
+	time.Sleep(600 * time.Millisecond)
+	if record := ledgerRecord(t, n, "one.example:1"); strings.Contains(record, "system_node") {
+		t.Errorf("record = %q after the node's work ended, want no mark", record)
 	}
 }
 

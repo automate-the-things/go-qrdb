@@ -21,9 +21,11 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/spiffe"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterenroll"
 	"github.com/jeremyhahn/go-qrdb/pkg/joinadvertise"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
@@ -52,8 +54,9 @@ type ClusterJoinConfig struct {
 	NodeCertPEM []byte
 	// FoundingIdentities are the nodes this node founds the cluster with, by
 	// replica number: itself and every node raft.member_identities names. They
-	// are the system tenant's, and the join ledger records them so. A node that
-	// joins a cluster founds none and leaves it empty.
+	// are the system tenant's, and the join ledger records them so once the
+	// cluster feature system-node-record is active. A node that joins a cluster
+	// founds none and leaves it empty.
 	FoundingIdentities map[uint64]string
 	// Logger receives the listener's logs and the BYO-TLS warning.
 	Logger *slog.Logger
@@ -120,7 +123,8 @@ func (j *ClusterJoin) Stop() {
 // clustered sdk/go/node node both do. It binds the join ledger to the admin
 // service, with or without a cluster CA key, so member add reads and completes
 // the records of the nodes it admits, and records the nodes of
-// c.FoundingIdentities as system nodes. With a cluster CA key (n.ClusterCAProv)
+// c.FoundingIdentities, as system nodes once every member knows that mark (see
+// recordFounders). With a cluster CA key (n.ClusterCAProv)
 // it records the node's own identity as admitted -- on every boot, enabled or
 // not, so a later enable finds every member, founders included, refusing a
 // token minted for its node ID -- and, when enabled, starts the join listener
@@ -139,7 +143,7 @@ func StartClusterJoin(ctx context.Context, n *Node, c ClusterJoinConfig) (*Clust
 	if n.KV != nil {
 		ledger := clusterenroll.NewMemberLedger(store, c.TrustDomain)
 		service.BindMemberLedger(n.Admin, ledger)
-		if err := recordFoundingNodes(ctx, service.CommittedMembers(n.Admin), ledger, c.FoundingIdentities, logger); err != nil {
+		if err := n.recordFounders(ctx, ledger, c.FoundingIdentities, logger); err != nil {
 			return nil, err
 		}
 	}
@@ -183,20 +187,70 @@ func StartClusterJoin(ctx context.Context, n *Node, c ClusterJoinConfig) (*Clust
 	return j, nil
 }
 
+// foundersMarkRetry spaces the checks whether the system-node mark may be
+// written, and the attempts to write it.
+const foundersMarkRetry = 250 * time.Millisecond
+
+// recordFounders records founders in ledger before it returns, and marks them
+// as system nodes as soon as every member knows the mark.
+//
+// A cluster that is just being founded has activated no feature: its members
+// learn of each other only once they run. A founder without a transport is its
+// only member and writes the mark at once; on any other the mark follows as the node's own work, which ends with the node;
+// a node that stops before it marks them at its next start. Nobody waits for
+// it: the founders vote from the first entry of the shard on.
+func (n *Node) recordFounders(ctx context.Context, ledger *clusterenroll.MemberLedger, founders map[uint64]string, logger *slog.Logger) error {
+	members := service.CommittedMembers(n.Admin)
+	if members == nil || len(founders) == 0 {
+		return nil
+	}
+	gated, ok := members.(service.FeatureGatedHost)
+	markable := func() bool { return !ok || gated.FeatureEnabled(shard.ShardKV, featuregate.SystemNodeRecord) }
+	if markable() {
+		return recordFoundingNodes(ctx, members, ledger, founders, true, logger)
+	}
+	if err := recordFoundingNodes(ctx, members, ledger, founders, false, logger); err != nil {
+		return err
+	}
+	n.work.start(func(ctx context.Context) {
+		tick := time.NewTicker(foundersMarkRetry)
+		defer tick.Stop()
+		for warned := false; ; {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+			}
+			if !markable() {
+				continue
+			}
+			actx, cancel := context.WithTimeout(ctx, server.StartupReadAttemptTimeout)
+			err := recordFoundingNodes(actx, members, ledger, founders, true, logger)
+			cancel()
+			if err == nil {
+				return
+			}
+			if !warned && ctx.Err() == nil {
+				warned = true
+				logger.WarnContext(ctx, "the founding nodes are not recorded as system nodes yet; still trying",
+					slog.Any("error", err))
+			}
+		}
+	})
+	return nil
+}
+
 // recordFoundingNodes records each of founders in the join ledger, with its
-// replica number, its address and its key, as a node of the system tenant. It
-// runs on every boot of a founding node and writes nothing once they are
-// recorded.
+// replica number, its address and its key, and with mark as a node of the
+// system tenant. It runs on every boot of a founding node and writes nothing
+// once they are recorded.
 //
 // Only a voter that committed the same key counts. A founding node is one from
 // the first entry of the group on, so this gives no node a vote it lacks; a
 // node that was removed, or that came back as an observer, is not marked again
 // because a configuration still names it. A record that contradicts a founder
-// stands and is logged: an administrator decides about it.
-func recordFoundingNodes(ctx context.Context, members cluster.MembershipReader, ledger *clusterenroll.MemberLedger, founders map[uint64]string, logger *slog.Logger) error {
-	if members == nil || len(founders) == 0 {
-		return nil
-	}
+// stands, and the call with mark logs it: an administrator decides about it.
+func recordFoundingNodes(ctx context.Context, members cluster.MembershipReader, ledger *clusterenroll.MemberLedger, founders map[uint64]string, mark bool, logger *slog.Logger) error {
 	m, err := members.SyncGetShardMembership(ctx, shard.ShardKV)
 	if err != nil {
 		return &JoinIdentityRecordError{Err: &cluster.MembershipReadError{ShardID: shard.ShardKV, Err: err}}
@@ -208,9 +262,9 @@ func recordFoundingNodes(ctx context.Context, members cluster.MembershipReader, 
 		if !voter || identity == "" || committed.Identities[replicaID] != identity {
 			continue
 		}
-		var recorded bool
+		recorded := false
 		err := ledger.RecordAdded(ctx, replicaID, addr, identity, committed)
-		if err == nil {
+		if err == nil && mark {
 			_, recorded, err = ledger.SetSystemNode(ctx, replicaID, true, committed)
 		}
 		var conflict *cluster.MemberIdentityConflictError
@@ -219,7 +273,8 @@ func recordFoundingNodes(ctx context.Context, members cluster.MembershipReader, 
 		case errors.As(err, &conflict), errors.As(err, &mismatch):
 		case err != nil:
 			return &JoinIdentityRecordError{Err: err}
-		case recorded:
+		}
+		if recorded || !mark {
 			continue
 		}
 		logger.WarnContext(ctx, "a founding node is not recorded as a system node; "+

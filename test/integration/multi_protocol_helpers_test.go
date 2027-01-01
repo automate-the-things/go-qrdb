@@ -976,6 +976,21 @@ func startSelfIssuedCAFoundersOn(t *testing.T, bins [3]string, sm string) *sicac
 	return c
 }
 
+// runCLIProtoOnceSystemNodeRecordActive runs the CLI as runCLIProto does and
+// runs it again while it is refused because the cluster feature
+// system-node-record is not active: a cluster activates it only some moments
+// after its members are up. It returns any other outcome at once.
+func runCLIProtoOnceSystemNodeRecordActive(t *testing.T, node *multiProtoNode, proto multiProtocol, args ...string) (string, error) {
+	t.Helper()
+	var out string
+	var err error
+	pollUntil(cliStepTimeout, 250*time.Millisecond, func() bool {
+		out, err = runCLIProto(t, node, proto, args...)
+		return err == nil || !strings.Contains(out, "system-node-record") || !strings.Contains(out, "is not active")
+	})
+	return out, err
+}
+
 // startJoiner starts node 3 through the production path, all of it through
 // the CLI: a join token minted for its Raft address (never a label -- see
 // TestCluster_JoinThroughSurvivingMemberAfterCAGeneratorRemoved), then a
@@ -987,7 +1002,7 @@ func (c *sicacCluster) startJoiner(tee ...io.Writer) {
 	t.Helper()
 	const joiner = 2
 	joinerAddr := c.listeners[joiner].raftAddr()
-	out, err := runCLIProto(t, c.nodes[0], multiProtocols[0], "--output", "json",
+	out, err := runCLIProtoOnceSystemNodeRecordActive(t, c.nodes[0], multiProtocols[0], "--output", "json",
 		"admin", "join-token", "mint", joinerAddr, "--ttl", "1h", "--system-node")
 	if err != nil {
 		t.Fatalf("startJoiner: admin join-token mint %s: %v\noutput: %s", joinerAddr, err, out)
