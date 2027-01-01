@@ -175,7 +175,7 @@ func healthyNodes(ids ...string) []placement.NodeLoad {
 // TestCreateForTenant_PersistsPlacement verifies a dedicated-raft database's
 // placement is computed and persisted on create.
 func TestCreateForTenant_PersistsPlacement(t *testing.T) {
-	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: 5, MaxTotalReplicas: 100}}
+	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: new(int64(5)), MaxTotalReplicas: new(int64(100))}}
 	svc, store := newPlacementDatabaseService(t, raftTenant(t), f, healthyNodes("n1", "n2", "n3"))
 	ctx := tenant.WithTenantID(context.Background(), "rt")
 
@@ -246,7 +246,7 @@ func newPlacementDatabaseServiceWithLocalNode(t *testing.T, info *tenant.TenantI
 func TestCreateForTenant_PersistsPlacementWithNoPathForAnyReplica(t *testing.T) {
 	const localNode = "local:1"
 	nodes := healthyNodes(localNode, "remote:1", "remote:2")
-	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: 5, MaxTotalReplicas: 100}}
+	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: new(int64(5)), MaxTotalReplicas: new(int64(100))}}
 	svc, store := newPlacementDatabaseServiceWithLocalNode(t, raftTenant(t), f, nodes, localNode)
 	ctx := tenant.WithTenantID(context.Background(), "rt")
 
@@ -281,7 +281,7 @@ func TestCreateForTenant_PersistsPlacementWithNoPathForAnyReplica(t *testing.T) 
 // TestDropForTenant_RemovesPlacement verifies the placement entry is removed on
 // drop.
 func TestDropForTenant_RemovesPlacement(t *testing.T) {
-	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: 5, MaxTotalReplicas: 100}}
+	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: new(int64(5)), MaxTotalReplicas: new(int64(100))}}
 	svc, store := newPlacementDatabaseService(t, raftTenant(t), f, healthyNodes("n1", "n2"))
 	ctx := tenant.WithTenantID(context.Background(), "rt")
 
@@ -305,7 +305,7 @@ func TestDropForTenant_RemovesPlacement(t *testing.T) {
 // TestCreateForTenant_ClampsRFToClusterSize verifies the requested replication
 // factor is clamped to the live cluster size before metering and placement.
 func TestCreateForTenant_ClampsRFToClusterSize(t *testing.T) {
-	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: 0, MaxTotalReplicas: 100}}
+	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: new(int64(-1)), MaxTotalReplicas: new(int64(100))}}
 	// Cluster of two nodes; request five replicas.
 	svc, store := newPlacementDatabaseService(t, raftTenant(t), f, healthyNodes("n1", "n2"))
 	ctx := tenant.WithTenantID(context.Background(), "rt")
@@ -335,7 +335,7 @@ func TestCreateForTenant_ClampsRFToClusterSize(t *testing.T) {
 // cannot be computed (no healthy nodes), the create is rolled back: the database
 // is dropped and the quota reservations are released.
 func TestCreateForTenant_PlacementFailureRollsBack(t *testing.T) {
-	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: 5, MaxTotalReplicas: 100}}
+	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: new(int64(5)), MaxTotalReplicas: new(int64(100))}}
 	// One unhealthy node => ClusterSize 1 (no clamp below 1), but Place fails
 	// with ErrInsufficientNodes because no node is healthy.
 	svc, store := newPlacementDatabaseService(t, raftTenant(t), f,
@@ -452,7 +452,7 @@ func newFlakyPlacementDatabaseService(t *testing.T, info *tenant.TenantInfo, f *
 // Dropping=true placement entry is what makes RaftBackendFactory.Services
 // -- the resolution seam an actual write reaches -- refuse.
 func TestDropForTenant_PlacementDeletionFailureLeavesDatabaseFenced(t *testing.T) {
-	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: 5, MaxTotalReplicas: 100}}
+	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: new(int64(5)), MaxTotalReplicas: new(int64(100))}}
 	svc, store, kv := newFlakyPlacementDatabaseService(t, raftTenant(t), f, healthyNodes("n1"))
 	ctx := tenant.WithTenantID(context.Background(), "rt")
 
@@ -493,7 +493,7 @@ func TestDropForTenant_PlacementDeletionFailureLeavesDatabaseFenced(t *testing.T
 // first attempt already removed is gone and the second DropForTenant call
 // can no longer see it as a "raft database" through the manager.
 func TestDropForTenant_RetryAfterPlacementDeletionFailureCompletes(t *testing.T) {
-	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: 5, MaxTotalReplicas: 100}}
+	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: new(int64(5)), MaxTotalReplicas: new(int64(100))}}
 	svc, store, kv := newFlakyPlacementDatabaseService(t, raftTenant(t), f, healthyNodes("n1"))
 	ctx := tenant.WithTenantID(context.Background(), "rt")
 
@@ -530,7 +530,7 @@ func TestDropForTenant_RetryAfterPlacementDeletionFailureCompletes(t *testing.T)
 // same way, using the local catalog (rather than a tenant-scoped context)
 // to resolve which tenant's placement to touch.
 func TestDrop_CommitsAndRemovesPlacementFence(t *testing.T) {
-	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: 5, MaxTotalReplicas: 100}}
+	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: new(int64(5)), MaxTotalReplicas: new(int64(100))}}
 	svc, store := newPlacementDatabaseService(t, raftTenant(t), f, healthyNodes("n1"))
 	ctx := tenant.WithTenantID(context.Background(), "rt")
 
@@ -571,7 +571,7 @@ func TestDrop_CommitsAndRemovesPlacementFence(t *testing.T) {
 // report hadPlacement=true (there is something to be fenced) but owned=false,
 // so its caller's rollback path -- gated on owned -- never fires.
 func TestDropRaftPlacement_ConcurrentCallsOnlyOneOwnsTheFence(t *testing.T) {
-	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: 5, MaxTotalReplicas: 100}}
+	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: new(int64(5)), MaxTotalReplicas: new(int64(100))}}
 	svcer, store := newPlacementDatabaseService(t, raftTenant(t), f, healthyNodes("n1"))
 	svc := svcer.(*DatabaseService)
 	ctx := tenant.WithTenantID(context.Background(), "rt")
@@ -631,7 +631,7 @@ func TestDropRaftPlacement_ConcurrentCallsOnlyOneOwnsTheFence(t *testing.T) {
 // survive COMPLETELY UNTOUCHED (not merely fenced), so a retry against the
 // node that actually owns the local record can complete the real drop.
 func TestDropForTenant_NonCreatorReplica_NeverFinishesTeardownWithoutCommitting(t *testing.T) {
-	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: 5, MaxTotalReplicas: 100}}
+	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: new(int64(5)), MaxTotalReplicas: new(int64(100))}}
 	creator, store := newPlacementDatabaseService(t, raftTenant(t), f, healthyNodes("n1"))
 	ctx := tenant.WithTenantID(context.Background(), "rt")
 
@@ -763,7 +763,7 @@ func TestIsReclamationFailure(t *testing.T) {
 // database.Manager.Drop's own local fence, which also clears on exactly
 // this failure.
 func TestDrop_ReclaimFailureClearsTheReplicatedFence(t *testing.T) {
-	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: 5, MaxTotalReplicas: 100}}
+	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: new(int64(5)), MaxTotalReplicas: new(int64(100))}}
 	svcer, store := newPlacementDatabaseService(t, raftTenant(t), f, healthyNodes("n1"))
 	svc := svcer.(*DatabaseService)
 	ctx := tenant.WithTenantID(context.Background(), "rt")
@@ -798,7 +798,7 @@ func TestDrop_ReclaimFailureClearsTheReplicatedFence(t *testing.T) {
 // fence) permanently stranded. This proves Drop instead recovers the tenant
 // ID from the DroppingError itself and completes the placement teardown.
 func TestDrop_ResumesAfterRestartDespiteTheLocalFence(t *testing.T) {
-	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: 5, MaxTotalReplicas: 100}}
+	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: new(int64(5)), MaxTotalReplicas: new(int64(100))}}
 	svcer, store := newPlacementDatabaseService(t, raftTenant(t), f, healthyNodes("n1"))
 	svc := svcer.(*DatabaseService)
 	ctx := tenant.WithTenantID(context.Background(), "rt")
@@ -839,7 +839,7 @@ func TestDrop_ResumesAfterRestartDespiteTheLocalFence(t *testing.T) {
 // silently skipped just because the local record was still fenced when
 // this retry started.
 func TestDropForTenant_ResumesAfterRestartAndReleasesQuota(t *testing.T) {
-	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: 5, MaxTotalReplicas: 100}}
+	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: new(int64(5)), MaxTotalReplicas: new(int64(100))}}
 	svcer, store := newPlacementDatabaseService(t, raftTenant(t), f, healthyNodes("n1"))
 	svc := svcer.(*DatabaseService)
 	ctx := tenant.WithTenantID(context.Background(), "rt")
@@ -923,7 +923,7 @@ func (f *failNthCompareAndSwapKV) CompareAndSwap(ctx context.Context, key string
 // exactly as a later retry landing on a different node cannot distinguish
 // from "this node never had the local record" (finding 5).
 func TestDrop_MarkDropCommittedFailureFailsTheDrop(t *testing.T) {
-	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: 5, MaxTotalReplicas: 100}}
+	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: new(int64(5)), MaxTotalReplicas: new(int64(100))}}
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
 	mgr := claimingManager(t, logger, t.TempDir())
 	t.Cleanup(func() { _ = mgr.Close() })
@@ -1054,7 +1054,7 @@ func TestClearRaftPlacementFence_RunsAfterTheRequestIsCancelled(t *testing.T) {
 // stay set as well: clearing it would route every node's traffic to a
 // database whose store refuses every write.
 func TestDrop_UnclearedStoreFenceKeepsThePlacementFence(t *testing.T) {
-	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: 5, MaxTotalReplicas: 100}}
+	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: new(int64(5)), MaxTotalReplicas: new(int64(100))}}
 	svcer, store := newPlacementDatabaseService(t, raftTenant(t), f, healthyNodes("n1"))
 	svc := svcer.(*DatabaseService)
 	ctx := tenant.WithTenantID(context.Background(), "rt")
@@ -1085,7 +1085,7 @@ func TestDrop_UnclearedStoreFenceKeepsThePlacementFence(t *testing.T) {
 // persisted -- must roll back the placement fence it owns, or the database
 // is refused on every node for a drop that never started.
 func TestDrop_LocalFenceWriteFailureRollsBackThePlacementFence(t *testing.T) {
-	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: 5, MaxTotalReplicas: 100}}
+	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: new(int64(5)), MaxTotalReplicas: new(int64(100))}}
 	svcer, store := newPlacementDatabaseService(t, raftTenant(t), f, healthyNodes("n1"))
 	svc := svcer.(*DatabaseService)
 	ctx := tenant.WithTenantID(context.Background(), "rt")
@@ -1366,7 +1366,7 @@ func TestCreateForTenant_RaftTopology_DistributedRequiresPlacement(t *testing.T)
 // that requesting "distributed" succeeds -- and drives the existing
 // multi-replica placement pipeline -- once the placement subsystem is wired.
 func TestCreateForTenant_RaftTopology_DistributedWithPlacementSucceeds(t *testing.T) {
-	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: 5, MaxTotalReplicas: 100}}
+	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: new(int64(5)), MaxTotalReplicas: new(int64(100))}}
 	svc, store := newPlacementDatabaseService(t, raftTenant(t), f, healthyNodes("n1", "n2", "n3"))
 	ctx := tenant.WithTenantID(context.Background(), "rt")
 

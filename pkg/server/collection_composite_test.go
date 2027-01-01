@@ -327,7 +327,7 @@ func TestCollectionQuota_DedicatedRaftShard(t *testing.T) {
 		t.Fatalf("Attach: %v", err)
 	}
 	store := newFakeTenantStore()
-	store.add(&tenant.TenantInfo{ID: "rq", IsolationType: tenant.IsolationRaft, Quotas: &quota.Quotas{MaxCollections: 1}})
+	store.add(&tenant.TenantInfo{ID: "rq", IsolationType: tenant.IsolationRaft, Quotas: &quota.Quotas{MaxCollections: new(int64(1))}})
 	rr := newRESTRegistry(NewDatabaseServiceRegistry("system"), reg, tenantid.System,
 		WithTenantServicer(usageTenantStore{store}), withRaftBackendFactory(f))
 	rr.catalog = raftCatalogStub{tenantID: "rq", db: "app"}
@@ -374,7 +374,7 @@ func (s countingTenantStore) CountQuotaUsage(ctx context.Context, id string, r q
 // newCountingTenantStore holds the tenant "acme" to maxCollections.
 func newCountingTenantStore(maxCollections int64) countingTenantStore {
 	store := newFakeTenantStore()
-	store.add(&tenant.TenantInfo{ID: "acme", Quotas: &quota.Quotas{MaxCollections: maxCollections}})
+	store.add(&tenant.TenantInfo{ID: "acme", Quotas: &quota.Quotas{MaxCollections: new(int64(maxCollections))}})
 	return countingTenantStore{usageTenantStore{store}}
 }
 
@@ -400,8 +400,8 @@ func (unlistableKV) ListAll(context.Context, string) ([]string, error) {
 	return nil, errCollectionStore
 }
 
-// TestNewCollectionMeter_CountsOnlyUnderALimit: a tenant without a limit is
-// not counted, and one whose limit cannot be read is an error, whether the
+// TestNewCollectionMeter_CountsOnlyUnderALimit: a tenant whose collections are
+// unlimited is not counted, one that may hold none is, and one whose limit cannot be read is an error, whether the
 // tenant service serves quotas itself or only through its records.
 func TestNewCollectionMeter_CountsOnlyUnderALimit(t *testing.T) {
 	if m := newCollectionMeter(nil, holding(1)); m != nil {
@@ -417,7 +417,7 @@ func TestNewCollectionMeter_CountsOnlyUnderALimit(t *testing.T) {
 	}{
 		"limit":                  {newCountingTenantStore(9), 7},
 		"unlimited":              {newCountingTenantStore(-1), 0},
-		"no limit set":           {newCountingTenantStore(0), 0},
+		"none":                   {newCountingTenantStore(0), 7},
 		"limit in the record":    {recordsOnly(9), 7},
 		"no limit in the record": {recordsOnly(-1), 0},
 	} {
@@ -576,7 +576,7 @@ func TestCountDatabaseCollections_UnresolvedDatabase(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 	store := newFakeTenantStore()
-	store.add(&tenant.TenantInfo{ID: "rq", IsolationType: tenant.IsolationRaft, Quotas: &quota.Quotas{MaxCollections: 1}})
+	store.add(&tenant.TenantInfo{ID: "rq", IsolationType: tenant.IsolationRaft, Quotas: &quota.Quotas{MaxCollections: new(int64(1))}})
 	rr := newRESTRegistry(NewDatabaseServiceRegistry("system"), reg, tenantid.System,
 		WithTenantServicer(usageTenantStore{store}), withRaftBackendFactory(f), WithRegistryDatabaseManager(mgr))
 	ctx := context.Background()
@@ -630,7 +630,7 @@ func TestCollectionDropRelease(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
 			store := newCountingTenantStore(9)
-			store.add(&tenant.TenantInfo{ID: tenantid.System, Quotas: &quota.Quotas{MaxCollections: 9}})
+			store.add(&tenant.TenantInfo{ID: tenantid.System, Quotas: &quota.Quotas{MaxCollections: new(int64(9))}})
 			var released bool
 			hook := collectionDropRelease{
 				meter: newCollectionMeter(store, holding(5)),
@@ -1197,11 +1197,11 @@ func TestTenantRecordQuotas(t *testing.T) {
 	store := newCountingTenantStore(4)
 	store.add(&tenant.TenantInfo{ID: "bare"})
 	quotas := tenantRecordQuotas{svc: store}
-	if got, err := quotas.Quotas(t.Context(), "acme"); err != nil || got.MaxCollections != 4 {
+	if got, err := quotas.Quotas(t.Context(), "acme"); err != nil || *got.MaxCollections != 4 {
 		t.Fatalf("Quotas(acme) = %+v, %v; want the record's limits", got, err)
 	}
-	if got, err := quotas.Quotas(t.Context(), "bare"); err != nil || got == nil || got.MaxCollections != 0 {
-		t.Fatalf("Quotas(bare) = %+v, %v; want no limits", got, err)
+	if got, err := quotas.Quotas(t.Context(), "bare"); err != nil || got == nil || *got.MaxCollections != -1 || *got.MaxDatabases != 5 {
+		t.Fatalf("Quotas(bare) = %+v, %v; want the defaults", got, err)
 	}
 	if _, err := quotas.Quotas(t.Context(), "ghost"); err == nil {
 		t.Fatal("Quotas of an unknown tenant succeeded")

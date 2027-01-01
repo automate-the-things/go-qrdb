@@ -127,6 +127,12 @@ func newRaftE2EStack(t *testing.T) *raftE2EStack {
 	quotaSvc.RegisterCounter(quota.ResourceDatabases, func(ctx context.Context, id string) (int64, error) {
 		return tenants.GetQuotaUsage(ctx, id, quota.ResourceDatabases)
 	})
+	quotaSvc.RegisterCounter(quota.ResourceReplicasPerGroup, func(context.Context, string) (int64, error) {
+		return 0, nil
+	})
+	quotaSvc.RegisterCounter(quota.ResourceTotalReplicas, func(ctx context.Context, id string) (int64, error) {
+		return tenants.GetQuotaUsage(ctx, id, quota.ResourceTotalReplicas)
+	})
 
 	dbSvc := service.NewDatabaseService(mgr,
 		service.WithEntitlementChecker(tenants),
