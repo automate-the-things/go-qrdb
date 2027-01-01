@@ -20,6 +20,8 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
@@ -59,8 +61,8 @@ func TestSystemNode_ReachesTheService(t *testing.T) {
 		"token n1 false":       {"admin.MintJoinToken", mustMarshal(t, &pb.MintJoinTokenRequest{NodeId: "n1"})},
 		"approval r1 n1 true":  {"admin.ApproveJoinRequest", mustMarshal(t, &pb.ApproveJoinRequestRequest{Id: "r1", NodeId: "n1", SystemNode: true})},
 		"approval r1 n1 false": {"admin.ApproveJoinRequest", mustMarshal(t, &pb.ApproveJoinRequestRequest{Id: "r1", NodeId: "n1"})},
-		"member 4 true":        {"admin.SetSystemNode", mustMarshal(t, &pb.SetSystemNodeRequest{ReplicaId: 4, SystemNode: true})},
-		"member 4 false":       {"admin.SetSystemNode", mustMarshal(t, &pb.SetSystemNodeRequest{ReplicaId: 4})},
+		"member 4 true":        {"admin.SetSystemNode", mustMarshal(t, &pb.SetSystemNodeRequest{ReplicaId: 4, SystemNode: proto.Bool(true)})},
+		"member 4 false":       {"admin.SetSystemNode", mustMarshal(t, &pb.SetSystemNodeRequest{ReplicaId: 4, SystemNode: proto.Bool(false)})},
 	} {
 		t.Run(want, func(t *testing.T) {
 			admin := &systemNodeAdmin{}
@@ -75,6 +77,20 @@ func TestSystemNode_ReachesTheService(t *testing.T) {
 	}
 }
 
+// A request that does not say the value is refused before the service sees it.
+func TestHandleSetSystemNode_RequiresTheValue(t *testing.T) {
+	admin := &systemNodeAdmin{}
+	srv := newTestServer(&mockKVService{}, admin)
+	var invalid *InvalidArgumentError
+	_, err := srv.handleSetSystemNode(context.Background(), mustMarshal(t, &pb.SetSystemNodeRequest{ReplicaId: 4}))
+	if !errors.As(err, &invalid) {
+		t.Fatalf("err = %v, want *InvalidArgumentError", err)
+	}
+	if admin.got != "" {
+		t.Fatalf("service got %q, want no call", admin.got)
+	}
+}
+
 func TestHandleSetSystemNode_Refusals(t *testing.T) {
 	boom := errors.New("boom")
 	srv := newTestServer(&mockKVService{}, &systemNodeAdmin{err: boom})
@@ -82,12 +98,13 @@ func TestHandleSetSystemNode_Refusals(t *testing.T) {
 	if _, err := srv.handleSetSystemNode(context.Background(), badProto); !errors.As(err, &malformed) {
 		t.Fatalf("malformed payload = %v, want *UnmarshalError", err)
 	}
-	if _, err := srv.handleSetSystemNode(context.Background(), nil); !errors.Is(err, boom) {
+	set := mustMarshal(t, &pb.SetSystemNodeRequest{ReplicaId: 4, SystemNode: proto.Bool(false)})
+	if _, err := srv.handleSetSystemNode(context.Background(), set); !errors.Is(err, boom) {
 		t.Fatalf("failure of the service = %v, want it returned", err)
 	}
 	srv = newTestServer(&mockKVService{}, &mockAdminService{})
 	var unsupported *service.ClusterJoinTokenNotConfiguredError
-	if _, err := srv.handleSetSystemNode(context.Background(), nil); !errors.As(err, &unsupported) {
+	if _, err := srv.handleSetSystemNode(context.Background(), set); !errors.As(err, &unsupported) {
 		t.Fatalf("service without the verb = %v, want *ClusterJoinTokenNotConfiguredError", err)
 	}
 }

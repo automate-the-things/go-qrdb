@@ -587,7 +587,7 @@ func (t *Transport) SetSystemNode(ctx context.Context, replicaID uint64, systemN
 		return &transport.ClosedError{}
 	}
 
-	_, err := t.client.SetSystemNode(ctx, &pb.SetSystemNodeRequest{ReplicaId: replicaID, SystemNode: systemNode})
+	_, err := t.client.SetSystemNode(ctx, &pb.SetSystemNodeRequest{ReplicaId: replicaID, SystemNode: &systemNode})
 	if err != nil {
 		return mapGRPCError("SetSystemNode", err)
 	}

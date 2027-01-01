@@ -796,7 +796,7 @@ func (t *Transport) SetSystemNode(ctx context.Context, replicaID uint64, systemN
 		return &transport.ClosedError{}
 	}
 
-	payload, err := proto.Marshal(&pb.SetSystemNodeRequest{ReplicaId: replicaID, SystemNode: systemNode})
+	payload, err := proto.Marshal(&pb.SetSystemNodeRequest{ReplicaId: replicaID, SystemNode: &systemNode})
 	if err != nil {
 		return &transport.RequestError{Method: "SetSystemNode", Err: err}
 	}
