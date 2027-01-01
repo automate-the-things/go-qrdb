@@ -1527,7 +1527,10 @@ func (r *BarrierRegistry) RestoreVolumeTenants(ctx context.Context) error {
 		if !autoUnseal {
 			// Self-managed: leave sealed; the tenant admin drives unseal. A
 			// carried keyring is not installed over a record this node
-			// knows to be the tenant's own.
+			// knows to be the tenant's own, and that is reported.
+			if carried {
+				installErrs = append(installErrs, &CarriedKeyringInstallError{TenantID: tenantID, Err: errCarriedKeyringSelfManaged})
+			}
 			r.logger.Info("registry: restore: self-managed tenant registered, waiting for tenant unseal",
 				slog.String("tenant", tenantID))
 			continue
@@ -1579,6 +1582,9 @@ var (
 	// errCarriedKeyringRegistered is a carried keyring whose tenant was
 	// registered, and sealed, before the restore reached it.
 	errCarriedKeyringRegistered = errors.New("qrdb/seal: tenant is already registered and sealed")
+	// errCarriedKeyringSelfManaged is a carried keyring of a tenant this
+	// node records as self-managed.
+	errCarriedKeyringSelfManaged = errors.New("qrdb/seal: tenant is recorded as self-managed")
 	// errCarriedKeyringBarrier is a carried keyring whose tenant was
 	// registered anew between its failed unseal and the install.
 	errCarriedKeyringBarrier = errors.New("qrdb/seal: tenant was registered anew after its unseal failed")

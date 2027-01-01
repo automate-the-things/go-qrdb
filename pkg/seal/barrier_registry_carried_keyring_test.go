@@ -289,14 +289,19 @@ func TestRestoreVolumeTenants_SelfManagedPostureKeepsRecord(t *testing.T) {
 	before := tenantWrap(t, first, tenantID)
 	reg := siblingRegistry(t, first)
 	reg.SetCarriedRecoveryKeyrings(map[string][]byte{tenantID: carried.keyring})
-	if err := reg.RestoreVolumeTenants(ctx); err != nil {
-		t.Fatalf("RestoreVolumeTenants: %v", err)
-	}
-	if !bytes.Equal(before, tenantWrap(t, reg, tenantID)) {
-		t.Fatal("a self-managed tenant's record was replaced")
-	}
-	if !reg.hasCarriedKeyring(tenantID) {
-		t.Fatal("the keyring was consumed without an install")
+	// The second restore finds the tenant registered, and reports it too.
+	for i, want := range []error{errCarriedKeyringSelfManaged, errCarriedKeyringRegistered} {
+		err := reg.RestoreVolumeTenants(ctx)
+		var installErr *CarriedKeyringInstallError
+		if !errors.As(err, &installErr) || installErr.TenantID != tenantID || !errors.Is(err, want) {
+			t.Fatalf("restore %d = %v; want a CarriedKeyringInstallError: %v", i+1, err, want)
+		}
+		if !bytes.Equal(before, tenantWrap(t, reg, tenantID)) {
+			t.Fatalf("restore %d replaced a self-managed tenant's record", i+1)
+		}
+		if !reg.hasCarriedKeyring(tenantID) {
+			t.Fatalf("restore %d consumed the keyring without an install", i+1)
+		}
 	}
 }
 
