@@ -26,6 +26,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/mcp/wire"
 	"github.com/jeremyhahn/go-qrdb/pkg/dek"
+	"github.com/jeremyhahn/go-qrdb/pkg/dek/dektest"
 	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
@@ -46,40 +47,9 @@ func (d dekTestStores) Resolve(_ context.Context, tenantID string) (kvstore.KVSt
 	return s, nil
 }
 
-// newTestDEKService is the production DEK service over in-memory stores.
-// fakeDEKKeyWrapProvider is a same-shaped keywrap.Provider test double --
-// it "wraps" by copying bytes verbatim, the identical shape
-// pkg/keywrap's own fakeHardwareProvider test double uses.
-type fakeDEKKeyWrapProvider struct{}
-
-func (fakeDEKKeyWrapProvider) ProviderID() string { return keywrap.SoftwareProviderID }
-
-func (fakeDEKKeyWrapProvider) Wrap(_ context.Context, _ string, dek []byte) ([]byte, error) {
-	out := make([]byte, len(dek))
-	copy(out, dek)
-	return out, nil
-}
-
-func (fakeDEKKeyWrapProvider) Unwrap(_ context.Context, _ string, wrapped []byte) ([]byte, error) {
-	out := make([]byte, len(wrapped))
-	copy(out, wrapped)
-	return out, nil
-}
-
-// testDEKKeyWrapRegistry returns a Registry whose "software" entry is
-// fakeDEKKeyWrapProvider, so a test gets a fully working DEK keyring with
-// no filesystem key directory.
-func testDEKKeyWrapRegistry() keywrap.Registry {
-	r := keywrap.NewRegistry()
-	_ = r.Register(keywrap.SoftwareProviderID, func() (keywrap.Provider, error) {
-		return fakeDEKKeyWrapProvider{}, nil
-	})
-	return r
-}
-
 func newTestDEKService(t *testing.T) service.DEKServicer {
 	t.Helper()
-	keyring, err := dek.NewKeyring(dekTestStores{}, dek.WithKeyWrapRegistry(testDEKKeyWrapRegistry()))
+	keyring, err := dek.NewKeyring(dekTestStores{}, dek.WithKeyWrapRegistry(dektest.KeyWrapRegistry()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,7 +189,7 @@ func TestMCPDEKCreateKeyAndListKeys(t *testing.T) {
 		t.Fatalf("qrdb_dek_list_keys = %+v, want [audit payments]", list)
 	}
 
-	keyring, err := dek.NewKeyring(dekTestStores{}, dek.WithKeyWrapRegistry(testDEKKeyWrapRegistry()))
+	keyring, err := dek.NewKeyring(dekTestStores{}, dek.WithKeyWrapRegistry(dektest.KeyWrapRegistry()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -278,7 +248,7 @@ func TestMCPDEKDisableKeyAndDestroyKey(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	keyring, err := dek.NewKeyring(dekTestStores{}, dek.WithKeyWrapRegistry(testDEKKeyWrapRegistry()))
+	keyring, err := dek.NewKeyring(dekTestStores{}, dek.WithKeyWrapRegistry(dektest.KeyWrapRegistry()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -394,7 +364,7 @@ func TestMCPDEKRewrapKey(t *testing.T) {
 		}
 	}
 
-	keyring, err := dek.NewKeyring(dekTestStores{}, dek.WithKeyWrapRegistry(testDEKKeyWrapRegistry()))
+	keyring, err := dek.NewKeyring(dekTestStores{}, dek.WithKeyWrapRegistry(dektest.KeyWrapRegistry()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -448,7 +418,7 @@ func (c *rewrapCountingDEK) RewrapKey(ctx context.Context, tenantID, keyName str
 // is called, and the stored record keeps its bytes.
 func TestMCPDEKRewrapKey_RefusesAnInexactVersion(t *testing.T) {
 	stores := dekTestStores{}
-	keyring, err := dek.NewKeyring(stores, dek.WithKeyWrapRegistry(testDEKKeyWrapRegistry()))
+	keyring, err := dek.NewKeyring(stores, dek.WithKeyWrapRegistry(dektest.KeyWrapRegistry()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -532,7 +502,7 @@ func TestMCPDEKRewrapKey_RefusesAnInexactVersion(t *testing.T) {
 // that quotes the key it was handed: a plain error, or with typed set a
 // *service.CommandConflictError, which a refusal encoder would carry.
 type leakingDEKKeyWrapProvider struct {
-	fakeDEKKeyWrapProvider
+	dektest.KeyWrapProvider
 	typed  bool
 	wraps  int
 	leaked string
@@ -540,7 +510,7 @@ type leakingDEKKeyWrapProvider struct {
 
 func (p *leakingDEKKeyWrapProvider) Wrap(ctx context.Context, keyRef string, key []byte) ([]byte, error) {
 	if p.wraps++; p.wraps == 1 {
-		return p.fakeDEKKeyWrapProvider.Wrap(ctx, keyRef, key)
+		return p.KeyWrapProvider.Wrap(ctx, keyRef, key)
 	}
 	p.leaked = base64.StdEncoding.EncodeToString(key)
 	if p.typed {
