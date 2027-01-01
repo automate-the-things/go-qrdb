@@ -22,6 +22,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -245,6 +246,47 @@ func TestDescriptor_Cosigned_Threshold(t *testing.T) {
 	var ide *InvalidDescriptorError
 	if _, err := broken.Cosigned(two); !errors.As(err, &ide) {
 		t.Fatalf("invalid cosigner set: %v, want *InvalidDescriptorError", err)
+	}
+}
+
+// TestDescriptor_Cosigned_ThresholdAtNoteCapacity: a log with 15 cosigners
+// and threshold 15 is co-signed once each has signed, filling the note's 16
+// signature lines with the log's own; a 16th cosigner is refused on that
+// note and its state does not move.
+func TestDescriptor_Cosigned_ThresholdAtNoteCapacity(t *testing.T) {
+	l := newCosignLog(t)
+	desc := l.desc
+	signers := make([]*Cosigner, 15)
+	for i := range signers {
+		var k CosignerKey
+		signers[i], k = newTestCosigner(t, l, "witness"+strconv.Itoa(i+1)+".example.com")
+		desc.Cosigners = append(desc.Cosigners, k)
+	}
+	desc.CosignThreshold = 15
+	if err := desc.validate(); err != nil {
+		t.Fatalf("validate: %v", err)
+	}
+
+	note, root := l.grow(t, 4)
+	bare := note
+	for _, w := range signers {
+		note = mustCosign(t, w, note, nil)
+	}
+	report, err := desc.Cosigned(note)
+	if err != nil {
+		t.Fatalf("Cosigned: %v", err)
+	}
+	if !report.Cosigned || len(report.Cosignatures) != 15 || report.Threshold != 15 || !bytes.Equal(report.Root, root) {
+		t.Fatalf("15 of 15 cosigned: %+v", report)
+	}
+
+	extra, _ := newTestCosigner(t, l, "witness16.example.com")
+	mustCosign(t, extra, bare, nil)
+	if out, err := extra.Sign(note, nil, cosignTime); err == nil {
+		t.Fatalf("a 17th signature line was accepted:\n%s", out)
+	}
+	if size, last, ok := extra.Last(); !ok || size != 4 || !bytes.Equal(last, root) {
+		t.Fatalf("refused Sign moved the cosigner's state: %d %x %v", size, last, ok)
 	}
 }
 

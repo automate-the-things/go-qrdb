@@ -131,7 +131,9 @@ type Descriptor struct {
 
 	// CosignThreshold is how many of Cosigners must cosign a checkpoint for
 	// Cosigned to report it co-signed: at least one and at most
-	// len(Cosigners) when there are cosigners, zero when there are none.
+	// len(Cosigners) when there are cosigners, zero when there are none. It
+	// is at most 15: a checkpoint carries at most 16 signature lines and the
+	// log's own signature takes one.
 	CosignThreshold int `json:"cosign_threshold,omitempty"`
 }
 

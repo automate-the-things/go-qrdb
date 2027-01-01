@@ -57,6 +57,12 @@ const cosignatureSize = 8 + ed25519.SignatureSize
 // bytes.
 const maxCosignerName = 255
 
+// maxCosignThreshold is the largest CosignThreshold a log may set: a
+// checkpoint carries at most maxNoteSignatures signature lines, and the
+// log's own signature line takes one of them, so no more cosignatures than
+// this can ever sit on one note.
+const maxCosignThreshold = maxNoteSignatures - 1
+
 // CosignerKey is one cosigner a log's descriptor configures: its cosigner
 // name and its Ed25519 public key.
 type CosignerKey struct {
@@ -145,6 +151,9 @@ func (d Descriptor) validateCosigners() error {
 	}
 	if d.CosignThreshold < 1 || d.CosignThreshold > len(d.Cosigners) {
 		return &InvalidDescriptorError{Reason: "cosign threshold " + strconv.Itoa(d.CosignThreshold) + " outside 1.." + strconv.Itoa(len(d.Cosigners))}
+	}
+	if d.CosignThreshold > maxCosignThreshold {
+		return &InvalidDescriptorError{Reason: "cosign threshold " + strconv.Itoa(d.CosignThreshold) + " above " + strconv.Itoa(maxCosignThreshold) + ", the most cosignatures a checkpoint holds beside the log's signature"}
 	}
 	return nil
 }
