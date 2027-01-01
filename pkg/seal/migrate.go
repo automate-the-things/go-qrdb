@@ -489,8 +489,8 @@ func (b *StorageBarrier) FinishMigration(ctx context.Context) error {
 // still be complete. Unlike Delete it is not seal-gated — cleanup of a
 // staging blob must succeed regardless of seal state. A missing blob (either
 // one) is not an error. The volume key records sealed under the root key (see
-// volume_key_record.go) go with it: every one beside it is listed by prefix
-// and deleted.
+// volume_key_record.go) go with it; any other key whose path starts like
+// theirs is kept.
 //
 // No caller deletes a root key that is in use. Each one works on the staging
 // copy of a migration (MintKeyedSibling, MintKeyedShamirSibling and the

@@ -20,6 +20,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"strconv"
+	"strings"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/crypto/algparams"
 	"github.com/jeremyhahn/go-qrdb/pkg/volume"
@@ -133,15 +134,32 @@ func (b *StorageBarrier) volumeKeyRecordPath(identity string) string {
 	return b.config.RootKeyPath + volumeKeyRecordSuffix + hex.EncodeToString(digest[:])
 }
 
+// isVolumeKeyRecordPath reports whether path is one volumeKeyRecordPath gives
+// for this barrier: the root key path, the suffix and a whole digest in lower
+// case hex, with nothing after it.
+func (b *StorageBarrier) isVolumeKeyRecordPath(path string) bool {
+	name, ok := strings.CutPrefix(path, b.config.RootKeyPath+volumeKeyRecordSuffix)
+	if !ok {
+		return false
+	}
+	digest, err := hex.DecodeString(name)
+	return err == nil && len(digest) == sha256.Size && hex.EncodeToString(digest) == name
+}
+
 // deleteVolumeKeyRecords removes every volume key record beside the root key.
 // They are sealed under that key, so without it nobody can read them, and one
 // left behind would be refused at the first unlock under the next root key.
+// Any other key under the same prefix is kept: a root key path is free text, so
+// another barrier of the same store may have its root key there.
 func (b *StorageBarrier) deleteVolumeKeyRecords(ctx context.Context) error {
 	paths, err := b.base.List(ctx, b.config.RootKeyPath+volumeKeyRecordSuffix)
 	if err != nil {
 		return err
 	}
 	for _, path := range paths {
+		if !b.isVolumeKeyRecordPath(path) {
+			continue
+		}
 		if err := b.base.Delete(ctx, path); err != nil && !isSecretNotFound(err) {
 			return err
 		}
