@@ -146,30 +146,24 @@ type Placement struct {
 	// group, shared by every replica.
 	ShardID uint64 `json:"shard_id"`
 
-	// RF is the replication factor: the number of placed replicas, equal to
-	// len(Replicas).
+	// RF is the replication factor: the number of voters the group is to
+	// have, which its tenant asked for at the create or by a scale. Every
+	// path that writes an entry places that many replicas. The group's leader
+	// promotes caught-up observers while it has fewer voters.
 	RF int `json:"rf"`
 
-	// LeaderReplicaID is the replica a request is sent to while the group's
-	// leader is not known: the least-loaded of the selected replicas, until
-	// a node takes the founding and names its own replica here.
+	// LeaderReplicaID is the replica that founded the group, and the one a
+	// request is sent to while the group's leader is not known. Zero means
+	// that the group is not founded yet (Founded).
+	//
+	// The founding has no field of its own. A node swaps an entry against the
+	// bytes it reads back from its own struct, so an entry that carried a
+	// field one of the cluster's releases does not have could not be changed
+	// by a node of that release, and would lose the field to its Put.
 	LeaderReplicaID uint64 `json:"leader_replica_id"`
 
 	// Replicas lists the placed replicas, one per distinct node.
 	Replicas []Replica `json:"replicas"`
-
-	// WantedVoters is the number of voters the group is to have: the number
-	// of replicas its tenant asked for at the create or by a scale. The
-	// group's leader promotes caught-up observers while it has fewer. Zero
-	// means the entry carries no number: its group was founded from the list
-	// of its replicas, and every one of them is to vote.
-	WantedVoters int `json:"wanted_voters,omitempty"`
-
-	// Founded records that the group exists: its founder started it, as its
-	// only member, and it served. From then on a node that holds no record
-	// of its replica joins the group and never starts it anew. An entry with
-	// no WantedVoters reads as founded whatever this says.
-	Founded bool `json:"founded,omitempty"`
 
 	// DedicatedWAL records that the database opted into a per-tenant-KEY WAL
 	// (4d Option C): every replica must write this shard's Raft log to a
@@ -231,6 +225,30 @@ func (p *Placement) IsLocalBinding() bool {
 	return p.Backend != "" && p.Backend != BackendRaft
 }
 
+// Founded reports whether p's group exists: its founder started it, as its
+// only member, and it served. From then on a node that holds no record of its
+// replica joins the group and never starts it anew. An entry whose group was
+// founded from the list of its replicas names its first leader and reads as
+// founded.
+func (p *Placement) Founded() bool {
+	return p.LeaderReplicaID != 0
+}
+
+// firstAsked is the replica a request is sent to first: the founder, or while
+// the group is not founded the replica that took the founding. Zero when no
+// replica has.
+func (p *Placement) firstAsked() uint64 {
+	if p.Founded() {
+		return p.LeaderReplicaID
+	}
+	for _, r := range p.Replicas {
+		if r.State == ReplicaStateActive {
+			return r.ReplicaID
+		}
+	}
+	return 0
+}
+
 // Leader returns the leader replica and true, or a zero Replica and false when
 // no replica matches LeaderReplicaID.
 func (p *Placement) Leader() (Replica, bool) {
@@ -267,7 +285,7 @@ func (p *Placement) RefusalForNode(nodeID string) (*NotAReplicaError, bool) {
 	}
 	return &NotAReplicaError{
 		TenantID: p.TenantID, Database: p.Database, ShardID: p.ShardID,
-		NodeID: nodeID, Replicas: p.Replicas, LeaderReplicaID: p.LeaderReplicaID,
+		NodeID: nodeID, Replicas: p.Replicas, LeaderReplicaID: p.firstAsked(),
 	}, true
 }
 

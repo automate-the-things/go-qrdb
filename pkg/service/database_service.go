@@ -2419,7 +2419,7 @@ func (s *DatabaseService) deliverTenantKey(ctx context.Context, tenantID, name s
 // together with the reconciler that founds them, and without the two no wait
 // would end.
 func (s *DatabaseService) awaitVoters(ctx context.Context, plan *placement.Placement) {
-	if s.raftHost == nil || plan.WantedVoters == 0 {
+	if s.raftHost == nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, s.createVotersTimeout)
@@ -2429,7 +2429,7 @@ func (s *DatabaseService) awaitVoters(ctx context.Context, plan *placement.Place
 	for {
 		// A failed read is no answer, so it is made again.
 		p, err := s.placementStore.Get(ctx, plan.TenantID, plan.Database)
-		if err == nil && (p.ShardID != plan.ShardID || p.Dropping || (p.Founded && activeReplicas(p) >= p.WantedVoters)) {
+		if err == nil && (p.ShardID != plan.ShardID || p.Dropping || (p.Founded() && activeReplicas(p) >= p.RF)) {
 			return
 		}
 		select {
@@ -2437,7 +2437,7 @@ func (s *DatabaseService) awaitVoters(ctx context.Context, plan *placement.Place
 			s.logger.Warn("database created before its raft group has all its voters",
 				slog.String("tenant", plan.TenantID),
 				slog.String("database", plan.Database),
-				slog.Int("wanted_voters", plan.WantedVoters))
+				slog.Int("rf", plan.RF))
 			return
 		case <-ticker.C:
 		}
@@ -2968,11 +2968,10 @@ func (s *DatabaseService) withCompactionPolicy(ctx context.Context, info *databa
 // already use (REST's tryForwardWrite/forwardToLeader) rather than
 // inventing a second one.
 //
-// Unlike CreateForTenant's plan.Leader() check (which only ever needs the
-// STATIC founding leader, queried immediately after placement before any
-// election could have occurred), ScaleForTenant must consult the LIVE Raft
-// leader via raftHost.LeaderReplicaID: a prior scale-down may have removed
-// the founding leader, or an ordinary election may have moved leadership.
+// The entry's LeaderReplicaID is the group's founder, so ScaleForTenant must
+// consult the LIVE Raft leader via raftHost.LeaderReplicaID: a prior
+// scale-down may have removed the founder, or an ordinary election may have
+// moved leadership.
 //
 // Returns (true, "", nil) -- execute locally -- when raftHost or
 // localNodeID is unset (single-node / non-clustered deployments keep

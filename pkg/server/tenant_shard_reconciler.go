@@ -370,7 +370,7 @@ func (r *TenantShardReconciler) reconcilePass(ctx context.Context) string {
 		}
 		r.leadGroup(ctx, p)
 		if running && r.settling(p) {
-			fmt.Fprintf(&unsettled, "%d %t %v\n", p.ShardID, p.Founded, p.Replicas)
+			fmt.Fprintf(&unsettled, "%d %t %v\n", p.ShardID, p.Founded(), p.Replicas)
 		}
 	}
 
@@ -575,7 +575,7 @@ func (r *TenantShardReconciler) leadGroup(ctx context.Context, p *placement.Plac
 		// this stale, pre-Drop snapshot's Dropping=false.
 		return
 	}
-	if !groupFounded(p) {
+	if !p.Founded() {
 		return
 	}
 	local, ok := p.ReplicaForNode(r.selfNodeID)
@@ -655,7 +655,7 @@ func (r *TenantShardReconciler) leadGroup(ctx context.Context, p *placement.Plac
 				continue
 			}
 		}
-		if voters >= wantedVoters(p) {
+		if voters >= p.RF {
 			continue
 		}
 		if err := r.promote(ctx, p.ShardID, replicas[i]); err != nil {

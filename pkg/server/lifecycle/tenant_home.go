@@ -432,7 +432,6 @@ func (h *TenantHomes) awaitHomeVoters(ctx context.Context, p *placement.Placemen
 }
 
 // homeHasItsVoters reports whether p records the voters its group is to have.
-// An entry that carries no number was founded from the list of its replicas.
 func homeHasItsVoters(p *placement.Placement) bool {
 	voters := 0
 	for _, r := range p.Replicas {
@@ -440,5 +439,5 @@ func homeHasItsVoters(p *placement.Placement) bool {
 			voters++
 		}
 	}
-	return voters >= p.WantedVoters
+	return voters >= p.RF
 }

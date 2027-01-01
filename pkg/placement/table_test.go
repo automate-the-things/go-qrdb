@@ -198,6 +198,23 @@ func TestPlacement_RefusalForNode_UnassignedNodeNamesTheReplicaSet(t *testing.T)
 	}
 }
 
+// TestPlacement_RefusalForNode_NamesTheFounder: while the group is not founded
+// the refusal names the replica that took the founding, and none before that.
+func TestPlacement_RefusalForNode_NamesTheFounder(t *testing.T) {
+	p := samplePlacement("acme", "orders", 1000)
+	p.LeaderReplicaID = 0
+	for i := range p.Replicas {
+		p.Replicas[i].State = ReplicaStateObserver
+	}
+	if refusal, refused := p.RefusalForNode("n3"); !refused || refusal.LeaderReplicaID != 0 {
+		t.Fatalf("RefusalForNode(n3) = %+v, want no leader hint", refusal)
+	}
+	p.Replicas[1].State = ReplicaStateActive
+	if refusal, refused := p.RefusalForNode("n3"); !refused || refusal.LeaderReplicaID != p.Replicas[1].ReplicaID {
+		t.Fatalf("RefusalForNode(n3) = %+v, want replica %d named", refusal, p.Replicas[1].ReplicaID)
+	}
+}
+
 // TestPlacement_RefusalForNode_LocalBinding refuses a non-owner node of a
 // local binding (RF 1, a single Replica) exactly as it would a dedicated
 // Raft group's non-replica node: the existing forwarding machinery is keyed

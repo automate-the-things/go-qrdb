@@ -582,8 +582,6 @@ func TestMoveTenantGroupShard_LeaderRouting_TransfersAwayWhenSelfIsSource(t *tes
 // votes, and replica 2 is an observer the leader has not promoted yet.
 func foundingPlacement() *placement.Placement {
 	p := newTestPlacement("acme", "db1", 10)
-	p.Founded = true
-	p.WantedVoters = 2
 	p.Replicas[1].State = placement.ReplicaStateObserver
 	return p
 }
@@ -726,7 +724,7 @@ func TestMoveTenantGroupShard_SingleReplicaIsRefused(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	p := foundingPlacement()
-	p.RF, p.WantedVoters, p.Replicas = 1, 1, p.Replicas[:1]
+	p.RF, p.Replicas = 1, p.Replicas[:1]
 	store := newTestPlacementStore(t, p)
 	host := &fakeRaftHost{leaderID: 1, leaderOK: true}
 	svc := &RebalanceService{

@@ -414,7 +414,7 @@ func TestServices_PlacementMemberStart(t *testing.T) {
 
 	store := newPlacementStore(t)
 	if err := store.Put(ctx, &placement.Placement{
-		TenantID: "pm", Database: "db", ShardID: 1000, RF: 1, WantedVoters: 1, LeaderReplicaID: sharedHostReplicaID,
+		TenantID: "pm", Database: "db", ShardID: 1000, RF: 1,
 		Replicas: []placement.Replica{
 			{
 				ReplicaID: sharedHostReplicaID,
@@ -484,10 +484,14 @@ func TestServices_PlacementMemberStart_JoinFlagFromReplicaState(t *testing.T) {
 			registerVolumeTenant(t, reg, tenantID)
 			shardID := uint64(9500 + i)
 
+			var leader uint64
+			if tt.founded {
+				leader = sharedHostReplicaID
+			}
 			store := newPlacementStore(t)
 			if err := store.Put(ctx, &placement.Placement{
-				TenantID: tenantID, Database: "db", ShardID: shardID, RF: 1, WantedVoters: 1, Founded: tt.founded,
-				LeaderReplicaID: sharedHostReplicaID,
+				TenantID: tenantID, Database: "db", ShardID: shardID, RF: 1,
+				LeaderReplicaID: leader,
 				Replicas: []placement.Replica{
 					{
 						ReplicaID: sharedHostReplicaID,
@@ -601,7 +605,7 @@ func TestRaftBackendFactory_Services_RefusesCachedShardWhenPlacementDropping(t *
 	ctx := context.Background()
 
 	if err := store.Put(ctx, &placement.Placement{
-		TenantID: "rt", Database: "orders", ShardID: 5001, RF: 1, WantedVoters: 1, LeaderReplicaID: 1,
+		TenantID: "rt", Database: "orders", ShardID: 5001, RF: 1,
 		Replicas: []placement.Replica{
 			{ReplicaID: 1, NodeID: "node-a", RaftAddr: sharedHostRaftAddr},
 		},
@@ -644,7 +648,7 @@ func TestRaftBackendFactory_Services_RefusesCachedShardWhenPlacementDeleted(t *t
 	ctx := context.Background()
 
 	if err := store.Put(ctx, &placement.Placement{
-		TenantID: "rt", Database: "orders", ShardID: 5005, RF: 1, WantedVoters: 1, LeaderReplicaID: 1,
+		TenantID: "rt", Database: "orders", ShardID: 5005, RF: 1,
 		Replicas: []placement.Replica{
 			{ReplicaID: 1, NodeID: sharedHostRaftAddr, RaftAddr: sharedHostRaftAddr},
 		},
@@ -720,7 +724,7 @@ func TestRaftBackendFactory_RefuseIfDropping_RefusesAfterCachedShardIsFenced(t *
 	ctx := context.Background()
 
 	if err := store.Put(ctx, &placement.Placement{
-		TenantID: "rt", Database: "orders", ShardID: 5010, RF: 1, WantedVoters: 1, LeaderReplicaID: 1,
+		TenantID: "rt", Database: "orders", ShardID: 5010, RF: 1,
 		Replicas: []placement.Replica{
 			{ReplicaID: 1, NodeID: sharedHostRaftAddr, RaftAddr: sharedHostRaftAddr},
 		},
@@ -855,7 +859,7 @@ func TestRaftBackendFactory_FenceServicesResolvesADroppingDatabase(t *testing.T)
 	ctx := context.Background()
 
 	if err := store.Put(ctx, &placement.Placement{
-		TenantID: "rt", Database: "orders", ShardID: 5020, RF: 1, WantedVoters: 1, LeaderReplicaID: 1,
+		TenantID: "rt", Database: "orders", ShardID: 5020, RF: 1,
 		Replicas: []placement.Replica{
 			{ReplicaID: 1, NodeID: sharedHostRaftAddr, RaftAddr: sharedHostRaftAddr},
 		},
@@ -906,7 +910,7 @@ func TestRaftBackendFactory_FenceServicesRefusesAnotherIncarnationsShard(t *test
 	ctx := context.Background()
 
 	if err := store.Put(ctx, &placement.Placement{
-		TenantID: "rt", Database: "orders", ShardID: 5021, RF: 1, WantedVoters: 1, LeaderReplicaID: 1,
+		TenantID: "rt", Database: "orders", ShardID: 5021, RF: 1,
 		Replicas: []placement.Replica{
 			{ReplicaID: 1, NodeID: sharedHostRaftAddr, RaftAddr: sharedHostRaftAddr},
 		},
@@ -954,7 +958,7 @@ func TestRaftBackendFactory_CachedShardOfADroppedIncarnation(t *testing.T) {
 	place := func(shardID uint64) {
 		t.Helper()
 		if err := store.Put(ctx, &placement.Placement{
-			TenantID: "rt", Database: "orders", ShardID: shardID, RF: 1, WantedVoters: 1, LeaderReplicaID: 1,
+			TenantID: "rt", Database: "orders", ShardID: shardID, RF: 1,
 			Replicas: []placement.Replica{
 				{ReplicaID: 1, NodeID: sharedHostRaftAddr, RaftAddr: sharedHostRaftAddr},
 			},
