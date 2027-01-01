@@ -198,8 +198,9 @@ func TestTransportBackup_CreateBackup_UnauthorizedCapturesNothing(t *testing.T) 
 	}
 }
 
-// restoreCounter is a standalone node with an empty system unit, which
-// counts the restores that reach its targets.
+// restoreCounter is a standalone node with an empty system unit, whose four
+// parts are framed with length zero. It counts the restores that reach its
+// targets.
 type restoreCounter struct {
 	service.StandaloneUnitProvider
 	restores int
@@ -208,7 +209,7 @@ type restoreCounter struct {
 func (*restoreCounter) Capture(context.Context, []service.BackupUnit) (*service.StandaloneCapture, error) {
 	return &service.StandaloneCapture{Units: []service.StandaloneUnitCapture{{
 		Unit: service.BackupUnit{Kind: service.BackupUnitSystem},
-		Data: make([]byte, 4), // the zero lengths of a unit's four parts
+		Data: make([]byte, 4),
 	}}}, nil
 }
 

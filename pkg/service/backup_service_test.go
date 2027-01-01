@@ -2144,7 +2144,7 @@ func TestLoadUnit_FailedRestoreIntoAnExistingTenantTakesItsRecordsBack(t *testin
 				return func() { held-- }, nil
 			})
 			part := storeRecords("barrier/empty", "theirs", "barrier/key", "theirs", "default/k", "v", "default/none", "")
-			err := NewLocalUnitProvider(fence, fixedSources(src), "").RestoreUnit(ctx, acme, encodeUnitParts(part, []byte("snap"), nil, nil))
+			err := NewLocalUnitProvider(fence, fixedSources(src), "").RestoreUnit(ctx, acme, encodeUnitParts(part, []byte(wholeShardPart("snap")), nil, nil))
 			if !hasError[*BackupRestoreError](err) || !strings.Contains(err.Error(), tc.text) {
 				t.Errorf("RestoreUnit = %v, want an error with %q", err, tc.text)
 			}
