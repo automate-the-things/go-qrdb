@@ -121,7 +121,7 @@ func TestIdentityQuota_UnmeteredWithoutAQuotaProvider(t *testing.T) {
 }
 
 func TestIdentityQuota_ReserveCountsWhatTheTenantHolds(t *testing.T) {
-	tenants := newMeteredTenants(quota.Quotas{MaxUsers: 3})
+	tenants := newMeteredTenants(quota.Quotas{MaxUsers: new(int64(3))})
 	q := boundQuota(t, tenants)
 	if err := q.Reserve(context.Background(), "acme", quota.ResourceUsers, holds(2)); err != nil {
 		t.Fatalf("Reserve below the limit: %v", err)
@@ -142,7 +142,7 @@ func TestIdentityQuota_ReserveCountsWhatTheTenantHolds(t *testing.T) {
 // A create that loses the last slot between the check and the swap gets the
 // same typed refusal as one the check turned away.
 func TestIdentityQuota_LosingTheSwapIsTheQuotaRefusal(t *testing.T) {
-	tenants := newMeteredTenants(quota.Quotas{MaxRoles: 5})
+	tenants := newMeteredTenants(quota.Quotas{MaxRoles: new(int64(5))})
 	tenants.incrementErr = &tenant.QuotaExceededError{TenantID: "acme", Resource: "roles", Current: 5, Delta: 1, Limit: 5}
 	err := boundQuota(t, tenants).Reserve(context.Background(), "acme", quota.ResourceRoles, holds(4))
 	var exceeded *quota.ExceededError
@@ -168,7 +168,7 @@ func TestIdentityQuota_StoreFailures(t *testing.T) {
 		{"increment", func(m *meteredTenants, err error) { m.incrementErr = err }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			tenants := newMeteredTenants(quota.Quotas{MaxUsers: 5})
+			tenants := newMeteredTenants(quota.Quotas{MaxUsers: new(int64(5))})
 			q := boundQuota(t, tenants)
 			tc.fail(tenants, errStore)
 			if err := q.Reserve(context.Background(), "acme", quota.ResourceUsers, holds(0)); !errors.Is(err, errStore) {
@@ -186,7 +186,7 @@ func TestIdentityQuota_StoreFailures(t *testing.T) {
 }
 
 func TestIdentityQuota_ReleaseOutlivesACancelledCaller(t *testing.T) {
-	tenants := newMeteredTenants(quota.Quotas{MaxUsers: 1})
+	tenants := newMeteredTenants(quota.Quotas{MaxUsers: new(int64(1))})
 	q := boundQuota(t, tenants)
 	ctx, cancel := context.WithCancel(context.Background())
 	if err := q.Reserve(ctx, "acme", quota.ResourceUsers, holds(0)); err != nil {
@@ -203,7 +203,7 @@ func TestIdentityQuota_ReleaseOutlivesACancelledCaller(t *testing.T) {
 // Stores built with IdentityQuotaOptions hold a tenant to its limits.
 func TestIdentityQuotaOptions_StoresEnforceTheLimits(t *testing.T) {
 	ctx := tenant.WithTenantID(context.Background(), "acme")
-	userQuota, roleQuota, err := IdentityQuotaOptions(newMeteredTenants(quota.Quotas{MaxUsers: 1, MaxRoles: 1}), discardLog())
+	userQuota, roleQuota, err := IdentityQuotaOptions(newMeteredTenants(quota.Quotas{MaxUsers: new(int64(1)), MaxRoles: new(int64(1))}), discardLog())
 	if err != nil {
 		t.Fatalf("IdentityQuotaOptions: %v", err)
 	}
