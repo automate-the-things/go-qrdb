@@ -822,8 +822,8 @@ func TestTenantInfoToProto_WithQuotas(t *testing.T) {
 // test for the QUIC tenant response encoder dropping
 // Entitlements.AllowedBarrierModes, Entitlements.AllowDedicatedWal,
 // Quotas.SystemBarrierQuota, and Quotas.MaxDedicatedWalGroups. These fields
-// are part of the gRPC/REST canon (see grpc.entitlementsToProto /
-// grpc.quotaToProto) and must round-trip identically on QUIC.
+// are part of the gRPC/REST canon (see tenantpb) and must round-trip
+// identically on QUIC.
 func TestTenantInfoToProto_WithEntitlementsAndExtendedQuotas(t *testing.T) {
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	info := &tenant.TenantInfo{
