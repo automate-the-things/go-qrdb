@@ -197,6 +197,10 @@ func (q *quantizedLists) bytes() int {
 // restoreQuantizedLists rebuilds the lists of a persisted index, refusing any
 // whose shape would make a later search read past its codes.
 func restoreQuantizedLists(persisted *ivfPersisted) (*quantizedLists, error) {
+	if persisted.Quantizer == nil && len(persisted.QuantizedLists) == 0 && len(persisted.Lists) > 0 {
+		return nil, api.NewIVFConfigValidationError("ivf.Unmarshal",
+			"the index asks for quantization but was saved with whole vectors; train a new index from them")
+	}
 	if persisted.Quantizer == nil || !persisted.Quantizer.IsTrained() {
 		return nil, api.NewIVFConfigValidationError("ivf.Unmarshal", "quantized index has no codebooks")
 	}
