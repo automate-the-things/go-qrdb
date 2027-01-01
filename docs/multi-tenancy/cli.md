@@ -364,6 +364,15 @@ qrdb tenant update-quotas acme --max-databases 20 \
      --max-storage-bytes 107374182400 --max-total-replicas 9
 ```
 
+`--max-certificates` caps the certificates of the tenant that are in force:
+issued by its own CA here or counted by a layer above, not revoked and not
+expired. It holds for `qrdb certs issue`, invitations, registration and
+delegations. At the limit no certificate is issued until one expires or is
+revoked with `qrdb certs revoke`, and a renewal needs a free place as any other
+issue does. An invitation that is redeemed at the limit is used up; invite the
+account again. The first administrator's certificate counts and is never
+refused.
+
 `--limit <name>=<value>` sets the limit of a layer above go-qrdb by its dotted
 name. It can be given several times, with the same number rule. A layer's name
 that is left out keeps its value. The other flags of the command keep their own

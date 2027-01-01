@@ -1,0 +1,3 @@
+Changed:
+
+- **A tenant's certificate limit holds wherever a certificate is issued (#3741).** `max_certificates` bounds the certificates of a tenant that are in force, not revoked and not expired: those its own CA here issued and those a layer above go-qrdb counts. `qrdb certs issue`, an invitation, a registration and a delegation at the limit are refused with the quota error the other limits use, and write nothing but the use of an invitation's token. Of two issues at once at the last place one is refused. An expired or revoked certificate frees its place. The certificate of a tenant's first administrator counts and is never refused.
