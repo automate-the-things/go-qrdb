@@ -79,6 +79,10 @@ type JoinHTTPClientOptions struct {
 
 	// Timeout bounds the request. Zero uses DefaultTimeout.
 	Timeout time.Duration
+
+	// recordMembers, when set, receives JoinResponse.MemberIdentities as
+	// RecordActivated receives the activated features.
+	recordMembers func(members map[uint64]string) error
 }
 
 func (o *JoinHTTPClientOptions) timeout() time.Duration {
@@ -150,10 +154,8 @@ func JoinCSRHTTP(ctx context.Context, opts *JoinHTTPClientOptions, csrDER []byte
 	if jr.Pending {
 		return nil, &JoinPendingError{RequestID: jr.RequestID}
 	}
-	if opts.RecordActivated != nil {
-		if err := opts.RecordActivated(jr.Activated); err != nil {
-			return nil, err
-		}
+	if err := acceptJoinReply(&jr, opts.RecordActivated, opts.recordMembers); err != nil {
+		return nil, err
 	}
 	return jr.CertPEM, nil
 }
