@@ -148,6 +148,60 @@ func TestTenant_CLI_DatabaseQuota_PerProtocol(t *testing.T) {
 	}
 }
 
+// TestTenantQuotas_CLI_ZeroIsNone gives `tenant update-quotas` 0, -1 and no
+// value for the database limit over every transport: 0 refuses the tenant's
+// first database, -1 is unlimited, and a limit that is not given is absent
+// from the record and the default again.
+func TestTenantQuotas_CLI_ZeroIsNone(t *testing.T) {
+	t.Parallel()
+	node := startMultiProtocolNode(t)
+	for _, proto := range multiProtocols {
+		t.Run(proto.name, func(t *testing.T) {
+			tenantID := fmt.Sprintf("zero-%s-%d", proto.name, time.Now().UnixNano())
+			conn := tenantAdminConn(t, node, proto, tenantID)
+			update := func(flags ...string) map[string]any {
+				t.Helper()
+				out, err := runCLIProto(t, node, proto, append([]string{"--output", "json", "tenant", "update-quotas", tenantID}, flags...)...)
+				if err != nil {
+					t.Fatalf("tenant update-quotas %v: %v\noutput: %s", flags, err, out)
+				}
+				var got struct {
+					Quotas map[string]any `json:"quotas"`
+				}
+				if err := json.Unmarshal([]byte(out), &got); err != nil {
+					t.Fatalf("decode update-quotas %v: %v\nraw: %s", flags, err, out)
+				}
+				return got.Quotas
+			}
+			create := func(name string) (string, error) {
+				return runQRDB(t, node.cli, conn, "database", "create", name, "--backend", "pebble")
+			}
+
+			if got := update("--max-databases", "0"); got["max_databases"] != float64(0) {
+				t.Fatalf("max_databases = %v after 0", got["max_databases"])
+			}
+			if out, err := create("first"); err == nil || !strings.Contains(strings.ToLower(out+err.Error()), "quota") {
+				t.Fatalf("the first database at limit 0 = %v, want a quota refusal\noutput: %s", err, out)
+			}
+
+			if got := update("--max-databases", "-1"); got["max_databases"] != float64(-1) {
+				t.Fatalf("max_databases = %v after -1", got["max_databases"])
+			}
+			if out, err := create("first"); err != nil {
+				t.Fatalf("database create at limit -1: %v\noutput: %s", err, out)
+			}
+
+			got := update("--max-users", "9")
+			if v, ok := got["max_databases"]; ok || got["max_users"] != float64(9) {
+				t.Fatalf("quotas = %v, want max_users 9 and no max_databases (got %v)", got, v)
+			}
+			if out, err := create("second"); err != nil {
+				t.Fatalf("database create at the default limit: %v\noutput: %s", err, out)
+			}
+		})
+	}
+}
+
 // TestTenant_CLI_UserAndRoleQuota_PerProtocol sets a tenant's user and role
 // limits with `tenant update-quotas` and goes past both as the tenant's own
 // admin, whose account takes the one user slot.
