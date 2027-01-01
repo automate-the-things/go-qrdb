@@ -987,12 +987,12 @@ type BackupConfig struct {
 	// node, server.WithKeyDir), and a node given both refuses two different
 	// directories. Empty means no key directory, unless the flag or the
 	// option names one.
-	KeyDir string `yaml:"key_dir"`
+	KeyDir string `yaml:"key_dir" scope:"node" apply:"restart"`
 
 	// Schedules lists when a backup is due. The entries are read and
 	// checked, but no capture runs from them in this release, so a node
 	// refuses to start with one (ValidateCapabilities).
-	Schedules []BackupScheduleConfig `yaml:"schedules,omitempty"`
+	Schedules []BackupScheduleConfig `yaml:"schedules,omitempty" scope:"cluster" apply:"restart"`
 }
 
 // BackupScheduleConfig is one entry of backup.schedules. Every schedule is
