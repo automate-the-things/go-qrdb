@@ -21,7 +21,6 @@ import (
 
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
-	raftbackend "github.com/jeremyhahn/go-qrdb/pkg/backend/raft"
 	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
 )
 
@@ -146,7 +145,7 @@ func (r *TenantHostRegistry) fenceWrites(ctx context.Context) (release func(), e
 // fencedHost is the tenant Host's adapter as its data-plane services see it:
 // each proposal is admitted against the registry's tenant write fence.
 type fencedHost struct {
-	*raftbackend.HostAdapter
+	*volumeHostAdapter
 	tenantID string
 	fence    *tenantWriteFence
 }
@@ -166,7 +165,7 @@ func (h fencedHost) SyncPropose(ctx context.Context, shardID uint64, cmd []byte)
 		return sm.Result{}, err
 	}
 	defer release()
-	return h.HostAdapter.SyncPropose(ctx, shardID, cmd)
+	return h.volumeHostAdapter.SyncPropose(ctx, shardID, cmd)
 }
 
 // ProposeWithMode proposes cmd under mode once the tenant write fence
@@ -177,5 +176,5 @@ func (h fencedHost) ProposeWithMode(ctx context.Context, shardID uint64, cmd []b
 		return sm.Result{}, err
 	}
 	defer release()
-	return h.HostAdapter.ProposeWithMode(ctx, shardID, cmd, mode)
+	return h.volumeHostAdapter.ProposeWithMode(ctx, shardID, cmd, mode)
 }

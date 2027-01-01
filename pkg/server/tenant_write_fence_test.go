@@ -267,7 +267,7 @@ func TestFencedHost_RefusesProposalsWhileTheFenceIsHeld(t *testing.T) {
 	ctx := context.Background()
 	fence := &tenantWriteFence{}
 	inner := &proposalCounter{}
-	host := fencedHost{HostAdapter: raftbackend.NewWithInner(nil, inner), tenantID: "acme", fence: fence}
+	host := fencedHost{volumeHostAdapter: &volumeHostAdapter{HostAdapter: raftbackend.NewWithInner(nil, inner)}, tenantID: "acme", fence: fence}
 	for name, propose := range map[string]func() (sm.Result, error){
 		"SyncPropose":     func() (sm.Result, error) { return host.SyncPropose(ctx, 1, []byte("x")) },
 		"ProposeWithMode": func() (sm.Result, error) { return host.ProposeWithMode(ctx, 1, []byte("x"), writemode.Batched) },
