@@ -195,6 +195,10 @@ func TestConformance_TLSServerNameOnEveryTLSTransport(t *testing.T) {
 				t.Fatalf("parse certificate: %v", err)
 			}
 			pool.AddCert(leaf)
+			custom, err := tlsconfig.Client(tlsconfig.ClientOptions{RootCAs: pool, ServerName: otherTLSName})
+			if err != nil {
+				t.Fatalf("build the client's TLS configuration: %v", err)
+			}
 
 			tests := []struct {
 				name string
@@ -212,7 +216,7 @@ func TestConformance_TLSServerNameOnEveryTLSTransport(t *testing.T) {
 				{
 					name: "the name replaces the one of a custom config",
 					opts: []transport.Option{
-						transport.WithTLSConfig(&tls.Config{RootCAs: pool, ServerName: otherTLSName, MinVersion: tls.VersionTLS13}),
+						transport.WithTLSConfig(custom),
 						transport.WithTLSServerName(servedTLSName),
 					},
 					sni: servedTLSName,
