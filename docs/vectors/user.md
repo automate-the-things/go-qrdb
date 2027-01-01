@@ -47,11 +47,17 @@ namespace's index parameters or metadata" below.
 |---|---|---|
 | `--dimension` | your model's output size | must match your embedding model exactly |
 | `--distance-metric` | `cosine` (default), `euclidean`, `dot-product`, `manhattan` | `cosine` for normalized text embeddings |
-| `--index-type` | `hnsw` (default), `flat`, `ivf-flat` | `hnsw` for speed at scale; `flat` for exact results on small sets |
+| `--index-type` | `hnsw` (default), `flat`, `ivf-flat`, `ivf-pq` | `hnsw` for speed at scale; `flat` for exact results on small sets; `ivf-pq` when the index must be small |
 
 `flat` is exhaustive, so it is exact and slow. `hnsw` is approximate and fast.
 If your namespace holds a few thousand vectors, `flat` may well be the better
 answer.
+
+`ivf-pq` keeps a short code of each vector in its index and the whole vector in
+storage. It finds fewer of the true neighbours than `ivf-flat` and its index is
+smaller. It answers searches once the namespace holds 256 vectors (by default),
+and the dimension must be a multiple of 8 (by default). The parameters and the
+measured recall are in [engineering.md](engineering.md#the-ivf_pq-index).
 
 ## Common tasks
 

@@ -92,11 +92,11 @@ func TestVectorSearch_ScoreAndMinScorePerMetric(t *testing.T) {
 		}{{0.9, []uint64{1}}, {0.22, []uint64{1, 2}}, {0, []uint64{1, 2, 3}}}},
 	}
 	for _, tc := range cases {
-		for _, indexType := range []string{"HNSW", "FLAT", "IVF"} {
+		for _, indexType := range []string{"HNSW", "FLAT", "IVF", "IVF_PQ"} {
 			t.Run(tc.metric+"/"+indexType, func(t *testing.T) {
 				svc := newOptionService(t, vector.NamespaceInfo{
 					Dimension: 2, DistanceMetric: tc.metric, IndexType: indexType,
-					IndexConfig: map[string]string{"num_centroids": "1"},
+					IndexConfig: map[string]string{"num_centroids": "1", "num_subvectors": "1", "num_bits": "1"},
 				}, vecs, nil)
 				ctx := context.Background()
 				metric, err := parseDistanceMetric(tc.metric)
@@ -142,10 +142,11 @@ func TestVectorSearch_FilterReachesMatchesBehindNearerOnes(t *testing.T) {
 	}
 	want := []uint64{201, 202, 203, 204, 205}
 	filter := map[string]interface{}{"kind": "match"}
-	for _, indexType := range []string{"FLAT", "IVF", "HNSW"} {
+	for _, indexType := range []string{"FLAT", "IVF", "IVF_PQ", "HNSW"} {
 		t.Run(indexType, func(t *testing.T) {
 			svc := newOptionService(t, vector.NamespaceInfo{
 				Dimension: 2, DistanceMetric: "L2", IndexType: indexType,
+				IndexConfig: map[string]string{"num_centroids": "16", "num_subvectors": "2", "num_bits": "4"},
 			}, vecs, kinds)
 			ctx := context.Background()
 			query := []float32{0, 0}

@@ -17,6 +17,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"sort"
 	"sync"
 
@@ -187,6 +188,58 @@ func (m *VectorIndexManager) applyOne(e vector.IndexEffect) {
 // waits on more vectors being written, not on time, so it is a failed
 // precondition rather than a retry.
 func (m *VectorIndexManager) Search(namespace string, query []float32, k int) ([]vector.IndexHit, error) {
+	return m.search(namespace, func(live vector.LiveIndex) ([]vector.IndexHit, error) {
+		return live.Search(query, k)
+	})
+}
+
+// exactSearcher is a live index that keeps codes instead of vectors, and
+// ranks its best candidates by the vectors read returns.
+type exactSearcher interface {
+	SearchExact(query []float32, k int, read func(id uint64) ([]float32, error)) ([]vector.IndexHit, error)
+}
+
+// searchStored is Search for a caller that can read the store: an index of
+// codes ranks its candidates again by the vectors stored in stg. Every other
+// index answers as Search does.
+func (m *VectorIndexManager) searchStored(stg storage.Reader, q service.VectorSearchQuery) ([]service.VectorSearchHit, error) {
+	hits, err := m.search(q.Namespace, func(live vector.LiveIndex) ([]vector.IndexHit, error) {
+		exact, ok := live.(exactSearcher)
+		if !ok {
+			return live.Search(q.Query, q.K)
+		}
+		return exact.SearchExact(q.Query, q.K, func(id uint64) ([]float32, error) {
+			return readEmbedding(stg, q.Namespace, id)
+		})
+	})
+	if err != nil {
+		return nil, err
+	}
+	results := make([]service.VectorSearchHit, len(hits))
+	for i, h := range hits {
+		results[i] = service.VectorSearchHit{ID: h.ID, Distance: h.Distance}
+	}
+	return results, nil
+}
+
+// readEmbedding returns the stored vector of id, or nil when there is none.
+func readEmbedding(stg storage.Reader, namespace string, id uint64) ([]float32, error) {
+	data, err := stg.Get(vector.VectorKey(namespace, id))
+	if err != nil {
+		return nil, fmt.Errorf("engine: vector %d of namespace %q: read its record: %w", id, namespace, err)
+	}
+	if data == nil {
+		return nil, nil
+	}
+	rec, err := vector.DecodeVectorRecord(data)
+	if err != nil {
+		return nil, fmt.Errorf("engine: vector %d of namespace %q: decode its record: %w", id, namespace, err)
+	}
+	return rec.Embedding, nil
+}
+
+// search runs find on the live index of namespace, once it is ready.
+func (m *VectorIndexManager) search(namespace string, find func(vector.LiveIndex) ([]vector.IndexHit, error)) ([]vector.IndexHit, error) {
 	ns := m.get(namespace)
 	if ns == nil {
 		return nil, &vector.NamespaceNotFoundError{Namespace: namespace}
@@ -196,7 +249,7 @@ func (m *VectorIndexManager) Search(namespace string, query []float32, k int) ([
 	if ns.state != vectorIndexReady || ns.live == nil {
 		return nil, &service.VectorIndexWarmingError{Namespace: namespace}
 	}
-	hits, err := ns.live.Search(query, k)
+	hits, err := find(ns.live)
 	if err != nil {
 		if errors.Is(err, vector.ErrIndexNotReady) {
 			return nil, &service.VectorIndexUntrainedError{Namespace: namespace}

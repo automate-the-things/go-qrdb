@@ -102,11 +102,11 @@ type UnknownIndexTypeError struct {
 // Error returns a human-readable description naming the index types accepted.
 func (e *UnknownIndexTypeError) Error() string {
 	return "service: unknown vector index type " + strconv.Quote(e.IndexType) +
-		" (want HNSW, FLAT, IVF or IVF_FLAT)"
+		" (want HNSW, FLAT, IVF, IVF_FLAT or IVF_PQ)"
 }
 
-// VectorMetricNotActiveError is returned when a FLAT or IVF namespace is
-// created with a distance metric whose record value needs a cluster feature
+// VectorMetricNotActiveError is returned when a namespace is created with an
+// index type or a distance metric whose record value needs a cluster feature
 // not yet active for the group: a replica running a binary from before the
 // value would refuse the record its peers accept. Nothing is created. It is a
 // failed precondition, not a transient fault: the create succeeds only after
@@ -119,13 +119,14 @@ type VectorMetricNotActiveError struct {
 
 // Error names the index type, the feature and the group.
 func (e *VectorMetricNotActiveError) Error() string {
-	return "service: the distance metric of a " + e.IndexType + " namespace needs cluster feature " +
+	return "service: a namespace of index type " + e.IndexType + " created this way needs cluster feature " +
 		strconv.Quote(string(e.Feature)) + ", not yet active for shard " + strconv.FormatUint(e.ShardID, 10)
 }
 
 // VectorIndexUntrainedError is returned by a similarity search on an IVF
 // namespace that holds fewer vectors than its num_centroids, the floor below
-// which its index cannot train. Unlike VectorIndexWarmingError it does not
+// which its index cannot train; an IVF_PQ index also needs as many as a code
+// of num_bits has values. Unlike VectorIndexWarmingError it does not
 // clear by waiting: the namespace answers once it holds enough vectors.
 type VectorIndexUntrainedError struct {
 	Namespace string
@@ -134,7 +135,7 @@ type VectorIndexUntrainedError struct {
 // Error returns a human-readable description.
 func (e *VectorIndexUntrainedError) Error() string {
 	return "service: vector namespace " + strconv.Quote(e.Namespace) +
-		" holds fewer vectors than its IVF index needs to train (num_centroids)"
+		" holds fewer vectors than its IVF index needs to train (num_centroids; for IVF_PQ also 2^num_bits)"
 }
 
 // UnsupportedNamespaceGeometryError is returned by every operation that

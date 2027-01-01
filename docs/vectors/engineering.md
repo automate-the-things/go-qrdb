@@ -69,10 +69,10 @@ Fixed at creation, immutable thereafter:
 |---|---|---|
 | `dimension` | uint32 | required |
 | `distance_metric` | `cosine`, `euclidean` (alias `l2`), `dot_product`, `manhattan` | `euclidean` |
-| `index_type` | `hnsw`, `flat`, `ivf_flat` | `hnsw` |
+| `index_type` | `hnsw`, `flat`, `ivf_flat`, `ivf_pq` | `hnsw` |
 
 These are the wire values (`transport.DistanceMetric`,
-`transport.VectorIndexType`). The CLI spells them `dot-product` and `ivf-flat`
+`transport.VectorIndexType`). The CLI spells them `dot-product`, `ivf-flat` and `ivf-pq`
 and defaults `--distance-metric` to `cosine`. The protobuf transports (gRPC,
 Unix, QUIC) carry the metric as the `DistanceMetric` enum:
 
@@ -93,7 +93,7 @@ enum value it does not know with `transport.UnknownDistanceMetricError`.
 Names match case-insensitively, and the
 service refuses any other metric at create with
 `service.UnknownDistanceMetricError`; it never reads one as `euclidean`. It
-refuses an index type outside `hnsw`, `flat` and `ivf_flat` (alias `ivf`) the
+refuses an index type outside `hnsw`, `flat`, `ivf_flat` (alias `ivf`) and `ivf_pq` the
 same way, with `service.UnknownIndexTypeError`, and never reads one as `hnsw`.
 A namespace record that an earlier release stored with any other metric or
 index type is refused the same way after an upgrade: search, hybrid search,
@@ -112,7 +112,58 @@ the gates from the node's host (`service.WithFeatureGates`), not from a raft
 node of its own. An `hnsw` namespace is gated as `flat` and `ivf_flat` are: a
 replica on an older binary reads a metric it does not know as euclidean, so a
 `manhattan` `hnsw` namespace would rank differently there. A host with no feature gates refuses nothing. Every transport reports that type as the
-`transport.VectorIndexType` value.
+`transport.VectorIndexType` value. An `ivf_pq` create waits in the same way,
+with the same error, for the `vector-ivf-pq` cluster feature; with the
+`manhattan` metric it needs both features.
+
+## The `ivf_pq` index
+
+An inverted file: the vectors are grouped in lists around centroids, and a
+search looks at the lists nearest to the query. `ivf_flat` holds whole vectors
+in its lists; `ivf_pq` holds a product-quantized code of each. The vector is cut
+into subvectors and each is replaced by the number of its nearest codebook
+entry, so with the defaults a code is 8 bytes whatever the dimension.
+
+| `index_config` key | Meaning | Range | Default |
+|---|---|---|---|
+| `num_centroids` | number of lists | 1 to 65536 | 256 |
+| `default_nprobe` | lists a search looks at | 1 to `num_centroids` | 10, or `num_centroids` when that is less |
+| `num_subvectors` | subvectors of a code | 1 to the dimension, and must divide it | 8 |
+| `num_bits` | bits per subvector code | 1 to 8 | 8 |
+
+- **A bad value is refused before anything is stored.** Create, update and
+  rebuild check the configuration they would use and refuse it with
+  `service.InvalidVectorError`, naming the key. An update is checked with its
+  values merged over the stored ones.
+- **The index trains once.** It needs as many vectors as the greater of
+  `num_centroids` and 2^`num_bits`, 256 with the defaults. Below that a
+  search is refused with `service.VectorIndexUntrainedError`. It learns its lists and
+  codebooks from the first vectors that reach that number. A rebuild takes them
+  in ID order. The same vectors in the same order give the same index.
+- **Results are ranked by exact distance.** A search takes at least 8
+  candidates for each result asked for, and never fewer than 100, by their
+  codes. It reads those vectors from storage and ranks them by the namespace's
+  metric. `Distance` and `Score` are therefore exact. A true neighbour is missed
+  only when it is not among the candidates.
+- **The stored vectors stay whole.** A get returns the vector as it was written.
+
+Recall at 10 with the default parameters, for 3,000 vectors of 32 dimensions
+drawn around 40 centres (standard deviation 1 between and within centres, fixed
+seed) and 50 queries. `ivf_flat` reaches 1.00 on the same data.
+
+| Metric | Recall at 10, at least |
+|---|---|
+| `euclidean` | 0.90 |
+| `cosine` | 0.93 |
+| `dot_product` | 0.92 |
+| `manhattan` | 0.86 |
+
+The `ivf_pq` index of that set is 353,536 bytes and the `ivf_flat` one 648,000.
+Most of the `ivf_pq` figure is centroids and codebooks, which do not grow with
+the number of vectors, so the difference widens as a namespace grows. The
+`TestVectorIVFPQ_*` tests in `pkg/service` assert the recall figures and that
+the index is the smaller one. More `default_nprobe` or `num_subvectors` raises
+recall and costs search time or index size.
 
 ## Namespace update
 
@@ -210,7 +261,7 @@ text.
   is skipped when the namespace is larger than a page.
 - **Search targets exactly one namespace.** There is no cross-namespace search.
 - **`ef_search` applies to HNSW only** and trades recall against latency;
-  `flat` and `ivf_flat` ignore it. A search never changes the index's own
+  `flat`, `ivf_flat` and `ivf_pq` ignore it. A search never changes the index's own
   value, so searches side by side do not affect each other.
 - **Shard ID selects nothing** (measured). Namespaces live in one node-local
   store; see [architecture.md](architecture.md) "Current state". Removed in the
@@ -251,7 +302,7 @@ A filtered search (`HybridSearch`, or a `metadata_filter` on the other two)
 looks at nearest vectors first and asks the index for more until `k` results
 pass the filter and `min_score`, or the index offers no more:
 
-- `flat` and `ivf_flat` offer every vector they hold, so the answer has `k`
+- `flat`, `ivf_flat` and `ivf_pq` offer every vector they hold, so the answer has `k`
   results whenever at least `k` stored vectors match.
 - `hnsw` is approximate: a vector the graph traversal does not reach is not
   offered. An answer with fewer than `k` results is short of a match only when
@@ -281,8 +332,10 @@ An SDK transport whose request message has no field for an option returns
 | Batch upsert whose namespace metadata cannot be read | that read's error (`service.NamespaceNotFoundError` for a namespace that does not exist); nothing is written, never validated against the batch alone | **yes** |
 | Unknown distance metric at namespace create, on any transport | `service.UnknownDistanceMetricError`, invalid-argument (REST 400, gRPC `INVALID_ARGUMENT`) | **yes** |
 | Unknown index type at namespace create, on any transport | `service.UnknownIndexTypeError`, invalid-argument (REST 400, gRPC `INVALID_ARGUMENT`) | **yes** |
+| `index_config` of an `ivf_pq` namespace out of range, or a `num_subvectors` that does not divide the dimension, at create, update or rebuild | `service.InvalidVectorError` naming the key, invalid-argument (REST 400, gRPC `INVALID_ARGUMENT`); nothing written | **yes** |
+| `ivf_pq` or `manhattan` create before its cluster feature is active | `service.VectorMetricNotActiveError`, failed-precondition | **yes** |
 | Stored namespace whose metric or index type this server does not implement (accepted by an earlier release) | `service.UnsupportedNamespaceGeometryError` on search, hybrid search, upsert, batch upsert and inspect, failed-precondition (REST 409, gRPC `FAILED_PRECONDITION`); delete still drops it | **yes** — never an empty result |
-| Similarity search on an `ivf_flat` namespace holding at least one vector but fewer than its `num_centroids` (default 8) | `service.VectorIndexUntrainedError`, failed-precondition; not retryable — it clears once the namespace holds enough vectors | **yes** |
+| Similarity search on an `ivf_flat` namespace holding at least one vector but fewer than its `num_centroids` (default 8), or on an `ivf_pq` one holding fewer than the greater of its `num_centroids` and 2^`num_bits` (default 256) | `service.VectorIndexUntrainedError`, failed-precondition; not retryable — it clears once the namespace holds enough vectors | **yes** |
 | Namespace update of an unknown namespace | `NamespaceNotFoundError` (not-found) | **yes** — never auto-created |
 | Namespace update with a nonzero dimension ≠ the namespace's | `DimensionMismatchError` (invalid-argument); nothing written | **yes** |
 | Unknown vector ID on get/delete/search-by-id | not-found | yes |
