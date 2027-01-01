@@ -208,6 +208,53 @@ func TestBuildClusteredRaftConfigs_TransportlessSeedsItsOwnIdentity(t *testing.T
 	require.Empty(t, shardCfg.MemberIdentities, "a node with no certificate has no identity to seed")
 }
 
+// The nodes a founder records as the system tenant's are itself and the ones
+// raft.member_identities names; a node that joins names none.
+func TestFoundingIdentities(t *testing.T) {
+	der, _ := selfSignedIdentity(t)
+	leafPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	self, err := MemberIdentityFromPEM(leafPEM)
+	require.NoError(t, err)
+	two := "spki:" + strings.Repeat("ab", 32)
+	cfg := tuningTestConfig(t)
+	cfg.Raft.MemberIdentities = "2=" + two
+
+	ids, err := foundingIdentities(cfg, singleMember(), leafPEM)
+	require.NoError(t, err)
+	require.Equal(t, map[uint64]string{1: self}, ids)
+
+	ids, err = foundingIdentities(cfg, threeMembers(), leafPEM)
+	require.NoError(t, err)
+	require.Equal(t, map[uint64]string{1: self, 2: two}, ids)
+
+	ids, err = foundingIdentities(cfg, threeMembers(), nil)
+	require.NoError(t, err)
+	require.Empty(t, ids, "a node without a certificate has no identity to record")
+
+	cfg.Raft.Join = true
+	ids, err = foundingIdentities(cfg, threeMembers(), leafPEM)
+	require.NoError(t, err)
+	require.Empty(t, ids, "a node that joins founds nothing")
+}
+
+// A node that founds its cluster is in the join ledger as the system tenant's,
+// with its replica number and its key, before anybody asks for a join.
+func TestNewClusteredNode_FounderIsRecordedAsASystemNode(t *testing.T) {
+	ctx := context.Background()
+	cfg := newRaftIsolationConfig(t)
+	n, err := NewClusteredNode(ctx, cfg, raftMembers(), nil, WithNoSyncWrites())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = n.Close() })
+	self, err := MemberIdentityFromPEM(n.clusterIdentity.Cert)
+	require.NoError(t, err)
+
+	record, err := n.Services().KV.Get(ctx, "__sys:cluster_join_identities/"+
+		spiffe.NodeURI(qrdbconfig.DefaultClusterTrustDomain, cfg.Raft.RaftAddress))
+	require.NoError(t, err)
+	require.Contains(t, string(record), `"system_node":true`)
+	require.Contains(t, string(record), `"replica_id":1,"identity":"`+self+`"`)
+}
+
 func TestBuildClusteredRaftConfigs_TransportlessBadCertificateIsTyped(t *testing.T) {
 	_, _, _, err := buildClusteredRaftConfigs(tuningTestConfig(t), singleMember(),
 		&RaftMTLSConfig{Cert: []byte("not a certificate")})

@@ -177,7 +177,12 @@ func (h *clusteredHost) RequestAddNodeWithIdentity(_ context.Context, _, _ uint6
 	return nil, errAddStopped
 }
 
-// The key the listener signed for is the identity member add commits, and the
+func (h *clusteredHost) RequestAddObserverWithIdentity(_ context.Context, _, _ uint64, _, identity string, _ uint64, _ ...quicraft.ConfigChangeOption) (*quicraft.RequestState, error) {
+	h.added = append(h.added, identity)
+	return nil, errAddStopped
+}
+
+// The key the listener signed for is the identity member add-observer commits, and the
 // listener knows the committed members: it refuses a joiner that takes the
 // number of one of them.
 func TestStartClusterJoin_MemberAddReadsTheSignedKey(t *testing.T) {
@@ -222,8 +227,8 @@ func TestStartClusterJoin_MemberAddReadsTheSignedKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("join: %v", err)
 	}
-	if err := n.Admin.AddMember(ctx, shard.ShardKV, 2, "two.example:1", ""); !errors.Is(err, errAddStopped) {
-		t.Fatalf("AddMember without an identity = %v, want the add to reach the proposal", err)
+	if err := n.Admin.(*service.AdminService).AddObserverMember(ctx, shard.ShardKV, 2, "two.example:1", ""); !errors.Is(err, errAddStopped) {
+		t.Fatalf("AddObserverMember without an identity = %v, want the add to reach the proposal", err)
 	}
 	if len(host.added) != 1 || host.added[0] != identity {
 		t.Fatalf("proposed identities %v, want the signed key's %q", host.added, identity)
@@ -245,7 +250,7 @@ func TestStartClusterJoin_BindsTheLedgerWithoutACAKey(t *testing.T) {
 	if _, err := lifecycle.StartClusterJoin(ctx, n, joinConfig(t, false)); err != nil {
 		t.Fatalf("StartClusterJoin: %v", err)
 	}
-	record := `admitted:{"admitted_at":"2026-01-02T03:04:05Z","not_after":"0001-01-01T00:00:00Z","replica_id":2,"identity":"` + founderIdentity + `"}`
+	record := `admitted:{"admitted_at":"2026-01-02T03:04:05Z","not_after":"0001-01-01T00:00:00Z","replica_id":2,"identity":"` + founderIdentity + `","system_node":true}`
 	if err := n.KV.Put(ctx, "__sys:cluster_join_identities/"+spiffe.NodeURI("qrdb.cluster", "two.example:1"), []byte(record)); err != nil {
 		t.Fatalf("Put: %v", err)
 	}

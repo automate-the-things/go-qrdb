@@ -577,18 +577,27 @@ func MarkJoinIdentityAdmitted(ctx context.Context, store kvstore.AtomicKVStore, 
 	if stored {
 		return nil
 	}
-	current, err := store.Get(ctx, identityKey)
-	if err != nil {
-		return &JoinTokenStoreError{Op: "get", Detail: identityKey, Err: err}
-	}
-	if rec, ok := parseAdmitted(current); ok && rec.addedOnly() {
-		// member add recorded the node first: its certificate is all that is
-		// missing. The number and the identity stay as they were recorded.
+	for range ledgerAttempts {
+		current, err := store.Get(ctx, identityKey)
+		if err != nil {
+			return &JoinTokenStoreError{Op: "get", Detail: identityKey, Err: err}
+		}
+		rec, ok := parseAdmitted(current)
+		if !ok || !rec.addedOnly() {
+			break
+		}
+		// member add, or a node that founds the cluster, recorded the node
+		// first: its certificate is all that is missing. The number, the
+		// identity and the mark stay as they were recorded, also where another
+		// founding node writes them at this moment.
 		rec.NotAfter, rec.Serial = notAfter.UTC(), serial
-		if _, err := store.CompareAndSwap(ctx, identityKey, current, encodeAdmittedRecord(rec)); err != nil {
+		swapped, err := store.CompareAndSwap(ctx, identityKey, current, encodeAdmittedRecord(rec))
+		if err != nil {
 			return &JoinTokenStoreError{Op: "compareandswap", Detail: identityKey, Err: err}
 		}
-		return nil
+		if swapped {
+			return nil
+		}
 	}
 	slog.InfoContext(ctx, "member-side CSR join: identity already recorded admitted",
 		"node_uri", nodeURI)

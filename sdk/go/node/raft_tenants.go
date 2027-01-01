@@ -21,6 +21,7 @@ import (
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
@@ -105,6 +106,10 @@ func (n *Node) startClusterJoin(ctx context.Context, svcNode *lifecycle.Node, cf
 		return nil
 	}
 	certPEM := identityCertPEM(n.clusterIdentity)
+	founders, err := foundingIdentities(cfg, n.initialMembers, certPEM)
+	if err != nil {
+		return &ClusterJoinError{Err: err}
+	}
 	cj, err := lifecycle.StartClusterJoin(ctx, svcNode, lifecycle.ClusterJoinConfig{
 		Enabled:     cfg.ClusterJoin.Enabled,
 		ListenHost:  cfg.ClusterJoin.ListenHost,
@@ -113,13 +118,30 @@ func (n *Node) startClusterJoin(ctx context.Context, svcNode *lifecycle.Node, cf
 		TrustDomain: cfg.Auth.EffectiveClusterTrustDomain(),
 		DataDir:     cfg.Raft.DataDir,
 		NodeCertPEM: certPEM,
-		Logger:      n.logger,
+
+		FoundingIdentities: founders,
+		Logger:             n.logger,
 	})
 	if err != nil {
 		return &ClusterJoinError{Err: err}
 	}
 	n.clusterJoin = cj
 	return nil
+}
+
+// foundingIdentities returns the nodes this node founds its cluster with, by
+// replica number: itself, by the certificate it holds, and the nodes
+// raft.member_identities names. A node that joins founds none, and a single
+// node has no other to name.
+func foundingIdentities(cfg *qrdbconfig.Config, members map[uint64]string, certPEM []byte) (map[uint64]string, error) {
+	if cfg.Raft.Join || len(certPEM) == 0 {
+		return nil, nil
+	}
+	var specs []string
+	if len(members) > 1 {
+		specs = splitMemberIdentities(cfg.Raft.MemberIdentities)
+	}
+	return cluster.ResolveMemberIdentities(specs, max(cfg.Raft.ReplicaID, 1), certPEM)
 }
 
 // ClusterJoinError reports that a clustered node's member-side CSR join
