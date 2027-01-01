@@ -61,7 +61,7 @@ func TestBuildDedicatedStoreServices_ObjstoreIncrementSurvivesReopen(t *testing.
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	coll := buildDedicatedStoreServices(db).Collection
+	coll := buildDedicatedStoreServices(db, nil).Collection
 	if _, err := coll.CreateCollection(ctx, &service.CreateCollectionRequest{
 		Database: "blobs", Name: "docs", IDStrategy: service.IDStrategyIncrement,
 	}); err != nil {
@@ -81,7 +81,7 @@ func TestBuildDedicatedStoreServices_ObjstoreIncrementSurvivesReopen(t *testing.
 	if err != nil {
 		t.Fatalf("Open after close: %v", err)
 	}
-	coll = buildDedicatedStoreServices(reopened).Collection
+	coll = buildDedicatedStoreServices(reopened, nil).Collection
 	if got := insert(coll); got != secondID+1 {
 		t.Fatalf("ID after reopen = %d, want %d", got, secondID+1)
 	}

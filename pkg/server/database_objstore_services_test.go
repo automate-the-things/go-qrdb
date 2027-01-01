@@ -67,7 +67,7 @@ func newObjstoreBarrierDatabase(t *testing.T, name string) (*database.Manager, *
 // directory serves KV and collections from its own store.
 func TestBuildDedicatedStoreServices_ObjstoreBarrierDatabase_ServesKVAndCollections(t *testing.T) {
 	_, _, db := newObjstoreBarrierDatabase(t, "lake")
-	svcs := buildDedicatedStoreServices(db)
+	svcs := buildDedicatedStoreServices(db, nil)
 	ctx := context.Background()
 
 	if err := svcs.KV.Put(ctx, "k", []byte("v")); err != nil {
@@ -105,7 +105,7 @@ func TestBuildDedicatedStoreServices_ObjstoreBarrierDatabase_ServesKVAndCollecti
 // *service.BarrierSealedError.
 func TestBuildDedicatedStoreServices_ObjstoreBarrierDatabase_SealedFailsClosed(t *testing.T) {
 	mgr, bm, db := newObjstoreBarrierDatabase(t, "lake")
-	svcs := buildDedicatedStoreServices(db)
+	svcs := buildDedicatedStoreServices(db, nil)
 	ctx := context.Background()
 	if err := svcs.KV.Put(ctx, "k", []byte("v")); err != nil {
 		t.Fatalf("KV.Put() before the seal = %v", err)
@@ -144,7 +144,7 @@ func TestBuildDedicatedStoreServices_ObjstoreBarrierDatabase_SealedFailsClosed(t
 // handle resolved before Drop answers *database.DroppingError.
 func TestBuildDedicatedStoreServices_ObjstoreBarrierDatabase_DroppingRefused(t *testing.T) {
 	_, _, db := newObjstoreBarrierDatabase(t, "lake")
-	svcs := buildDedicatedStoreServices(db)
+	svcs := buildDedicatedStoreServices(db, nil)
 	if err := svcs.KV.Put(context.Background(), "k", []byte("v")); err != nil {
 		t.Fatalf("KV.Put() before the fence = %v", err)
 	}
