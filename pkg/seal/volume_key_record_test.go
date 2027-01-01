@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/crypto/algparams"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
 	"github.com/jeremyhahn/go-qrdb/pkg/volume"
 )
 
@@ -385,4 +386,54 @@ func TestVolumeKeyRecord_DeletedWithTheRootKey(t *testing.T) {
 	}
 	initBarrier(t, next)
 	mustVolumeKey(t, next, "node-1", "fast")
+}
+
+// TestVolumeKeyRecord_DeleteRootKeyOnDisk: over the storage a node keeps its
+// root key in, a Pebble store on disk behind the StorageAdapter, DeleteRootKey
+// finds and removes the records beside its own root key and leaves the record
+// of a neighbouring root key, which still gives the same volume key.
+func TestVolumeKeyRecord_DeleteRootKeyOnDisk(t *testing.T) {
+	parallelUnderFIPS(t)
+	ctx := context.Background()
+	store, err := pebble.New(&pebble.Config{DataDir: t.TempDir(), SyncWrites: true})
+	if err != nil {
+		t.Fatalf("pebble.New: %v", err)
+	}
+	backend := NewStorageAdapter(store)
+	t.Cleanup(func() { _ = store.Close() })
+
+	b := newVolumeKeyRecordBarrier(t, backend)
+	initBarrier(t, b)
+	// The neighbour's path starts with the whole path of the other root key.
+	neighbour, err := NewStorageBarrier(testLogger(), backend,
+		BarrierConfig{RootKeyPath: volumeKeyRecordTestRoot + ".staging"}, testSoftwareStrategy(t))
+	if err != nil {
+		t.Fatalf("NewStorageBarrier: %v", err)
+	}
+	initBarrier(t, neighbour)
+
+	mustVolumeKey(t, b, "node-1", "fast")
+	mustVolumeKey(t, b, "node-1", "bulk")
+	kept := mustVolumeKey(t, neighbour, "node-1", "fast")
+	neighbourRecords := func() []string {
+		t.Helper()
+		paths, err := backend.List(ctx, neighbour.config.RootKeyPath+volumeKeyRecordSuffix)
+		if err != nil {
+			t.Fatalf("List: %v", err)
+		}
+		return paths
+	}
+	if own, other := volumeKeyRecords(t, backend), neighbourRecords(); len(own) != 2 || len(other) != 1 {
+		t.Fatalf("records before the deletion: own %v, neighbour %v, want two and one", own, other)
+	}
+
+	if err := b.DeleteRootKey(ctx); err != nil {
+		t.Fatalf("DeleteRootKey: %v", err)
+	}
+	if own, other := volumeKeyRecords(t, backend), neighbourRecords(); len(own) != 0 || len(other) != 1 {
+		t.Fatalf("records after the deletion: own %v, neighbour %v, want none and one", own, other)
+	}
+	if mustVolumeKey(t, neighbour, "node-1", "fast") != kept {
+		t.Fatal("the neighbour's volume key changed")
+	}
 }
