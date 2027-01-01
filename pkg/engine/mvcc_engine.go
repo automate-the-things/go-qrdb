@@ -744,11 +744,13 @@ func (e *MVCCEngine) RequiresExclusiveApply(entries []sm.Entry) bool {
 }
 
 // commandRequiresExclusiveApply classifies one command by the opcode its
-// handler dispatches. OpGuarded is the one opcode whose handler dispatches a
-// nested command through updateHandlers (handleGuarded), so its inner command
-// is decoded the way handleGuarded decodes it and classified in its place; a
-// guarded payload that does not decode is exclusive, failing safe.
+// handler dispatches. OpGuarded's handler dispatches a nested command through
+// updateHandlers (handleGuarded), so its inner command is decoded the way
+// handleGuarded decodes it and classified in its place; a guarded payload that
+// does not decode is exclusive, failing safe.
 // DecodeGuarded refuses a nested guard, so this recurses at most once.
+// OpIndexedWrite (handleIndexedWrite) nests a command too and needs no case:
+// DecodeIndexedWrite accepts none of the opcodes in exclusiveApplyOps.
 // OpBatch and OpTransaction nest only DecodedOp puts and deletes
 // (validateDecodedOps), which reach the lessor only through Lessor.Bind and
 // so are covered by RequiresExclusiveApply's any-live-lease rule.
@@ -1566,6 +1568,7 @@ func (e *MVCCEngine) buildUpdateHandlers() map[byte]mvccHandler {
 		protocol.OpCompareAndSwap:     e.handleCompareAndSwap,
 		protocol.OpSwapErasingHistory: e.handleSwapErasingHistory,
 		protocol.OpGuarded:            e.handleGuarded,
+		protocol.OpIndexedWrite:       e.handleIndexedWrite,
 		protocol.OpBatch:              e.handleBatch,
 		protocol.OpDeleteRange:        e.handleDeleteRange,
 		protocol.OpMVCCMovePrefix:     e.handleMovePrefix,
@@ -1768,6 +1771,14 @@ func decodeBaseKVPut(payload []byte) (key, value []byte, err error) {
 // simple [keyLen:2 LE][key][value] payload and delegating to the MVCC store
 // with leaseID=0. After writing, registered secondary indexes are updated.
 func (e *MVCCEngine) handleBaseKVPut(s *mvcc.Store, lr *lease.Lessor, batch storage.Batch, payload []byte) (sm.Result, []Notification, error) {
+	return e.putBaseKV(s, lr, batch, payload, false)
+}
+
+// putBaseKV is the body of a base KV put. indexed is true for a put in the
+// form protocol.OpIndexedWrite: a value that is not a JSON object then still
+// removes the index entries of the value it replaces. A plain put keeps them,
+// as the logs that hold one were applied.
+func (e *MVCCEngine) putBaseKV(s *mvcc.Store, lr *lease.Lessor, batch storage.Batch, payload []byte, indexed bool) (sm.Result, []Notification, error) {
 	key, value, err := decodeBaseKVPut(payload)
 	if err != nil {
 		return sm.Result{}, nil, err
@@ -1790,7 +1801,7 @@ func (e *MVCCEngine) handleBaseKVPut(s *mvcc.Store, lr *lease.Lessor, batch stor
 
 	// Apply index updates. Uniqueness was pre-validated above, so any error
 	// here is a genuine storage fault and is correctly fatal.
-	if err := UpdateIndexesBatch(batch, e.indexes, e.indexFields, e.indexScopes, key, value, prevKv); err != nil {
+	if err := updateIndexesBatch(batch, e.indexes, e.indexFields, e.indexScopes, key, value, prevKv, indexed); err != nil {
 		return sm.Result{}, nil, err
 	}
 
@@ -1924,7 +1935,7 @@ func (e *MVCCEngine) handleCompareAndDelete(s *mvcc.Store, lr *lease.Lessor, bat
 // handleMVCCPut: unique pre-check, index update, a fresh revision, and a PUT
 // notification carrying the previous value.
 func (e *MVCCEngine) handleCompareAndSwap(s *mvcc.Store, _ *lease.Lessor, batch storage.Batch, payload []byte) (sm.Result, []Notification, error) {
-	return e.swap(s, batch, payload, false)
+	return e.swap(s, batch, payload, false, false)
 }
 
 // handleSwapErasingHistory applies an OpSwapErasingHistory entry: the swap,
@@ -1938,13 +1949,13 @@ func (e *MVCCEngine) handleSwapErasingHistory(s *mvcc.Store, _ *lease.Lessor, ba
 	if refused {
 		return res, nil, nil
 	}
-	return e.swap(s, batch, payload, true)
+	return e.swap(s, batch, payload, false, true)
 }
 
-// swap is the body of handleCompareAndSwap and handleSwapErasingHistory. With
-// eraseHistory set, the key's earlier revisions go in the same batch and the
+// swap is the body of handleCompareAndSwap and handleSwapErasingHistory;
+// indexed has the meaning it has in putBaseKV. With eraseHistory set, the key's earlier revisions go in the same batch and the
 // notification carries no previous value: that value is what is destroyed.
-func (e *MVCCEngine) swap(s *mvcc.Store, batch storage.Batch, payload []byte, eraseHistory bool) (sm.Result, []Notification, error) {
+func (e *MVCCEngine) swap(s *mvcc.Store, batch storage.Batch, payload []byte, indexed, eraseHistory bool) (sm.Result, []Notification, error) {
 	key, expected, next, err := protocol.DecodeCompareAndSwap(payload)
 	if err != nil {
 		return sm.Result{}, nil, err
@@ -1969,7 +1980,7 @@ func (e *MVCCEngine) swap(s *mvcc.Store, batch storage.Batch, payload []byte, er
 		}
 		return sm.Result{}, nil, verr
 	}
-	if ierr := UpdateIndexesBatch(batch, e.indexes, e.indexFields, e.indexScopes, key, next, current); ierr != nil {
+	if ierr := updateIndexesBatch(batch, e.indexes, e.indexFields, e.indexScopes, key, next, current, indexed); ierr != nil {
 		return sm.Result{}, nil, ierr
 	}
 
@@ -1994,6 +2005,30 @@ func (e *MVCCEngine) swap(s *mvcc.Store, batch storage.Batch, payload []byte, er
 		PrevKV:    prev,
 	}}
 	return sm.Result{Value: protocol.ResultSwapped}, notifs, nil
+}
+
+// handleIndexedWrite applies an OpIndexedWrite entry: the inner command, at
+// the entry's revision, under the form's index rule (see putBaseKV). A put if
+// absent replaces no value and a delete always removes its key's index
+// entries, so those two have no indexed body and run as they do alone.
+func (e *MVCCEngine) handleIndexedWrite(s *mvcc.Store, lr *lease.Lessor, batch storage.Batch, payload []byte) (sm.Result, []Notification, error) {
+	inner, err := protocol.DecodeIndexedWrite(payload)
+	if err != nil {
+		return sm.Result{}, nil, err
+	}
+	switch inner[0] {
+	case kv.OpPut:
+		return e.putBaseKV(s, lr, batch, inner[1:], true)
+	case protocol.OpMVCCPut:
+		return e.putMVCC(s, lr, batch, inner[1:], true)
+	case protocol.OpCompareAndSwap:
+		return e.swap(s, batch, inner[1:], true, false)
+	}
+	handler, ok := e.updateHandlers[inner[0]]
+	if !ok {
+		return sm.Result{}, nil, &protocol.UnknownOpError{Op: inner[0]}
+	}
+	return handler(s, lr, batch, inner[1:])
 }
 
 // handleGuarded applies an OpGuarded entry. The guard is read through
@@ -2173,6 +2208,12 @@ func (e *MVCCEngine) handleBaseKVDelete(s *mvcc.Store, lr *lease.Lessor, batch s
 // secondary indexes are updated with field values extracted from the JSON
 // value.
 func (e *MVCCEngine) handleMVCCPut(s *mvcc.Store, lr *lease.Lessor, batch storage.Batch, payload []byte) (sm.Result, []Notification, error) {
+	return e.putMVCC(s, lr, batch, payload, false)
+}
+
+// putMVCC is the body of an MVCC put; indexed has the meaning it has in
+// putBaseKV.
+func (e *MVCCEngine) putMVCC(s *mvcc.Store, lr *lease.Lessor, batch storage.Batch, payload []byte, indexed bool) (sm.Result, []Notification, error) {
 	key, value, leaseID, err := protocol.DecodeMVCCPut(payload)
 	if err != nil {
 		return sm.Result{}, nil, err
@@ -2201,7 +2242,7 @@ func (e *MVCCEngine) handleMVCCPut(s *mvcc.Store, lr *lease.Lessor, batch storag
 
 	// Apply index updates. Uniqueness was pre-validated above, so any error
 	// here is a genuine storage fault and is correctly fatal.
-	if err := UpdateIndexesBatch(batch, e.indexes, e.indexFields, e.indexScopes, key, value, prevKv); err != nil {
+	if err := updateIndexesBatch(batch, e.indexes, e.indexFields, e.indexScopes, key, value, prevKv, indexed); err != nil {
 		return sm.Result{}, nil, err
 	}
 

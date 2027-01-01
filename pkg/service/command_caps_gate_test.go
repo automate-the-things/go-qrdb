@@ -32,8 +32,12 @@ type capsGatedMetricHost struct {
 	asked  []feature.Feature
 }
 
-func (h *capsGatedMetricHost) FeatureEnabled(_ uint64, feature feature.Feature) bool {
-	h.asked = append(h.asked, feature)
+func (h *capsGatedMetricHost) FeatureEnabled(_ uint64, f feature.Feature) bool {
+	// Time-series data is active on this cluster; the host gates the cap.
+	if featuregate.IsDataFeature(f) {
+		return true
+	}
+	h.asked = append(h.asked, f)
 	return h.active
 }
 
@@ -120,7 +124,10 @@ func TestTimeSeriesService_Uncapped_DoesNotAskTheGate(t *testing.T) {
 }
 
 func TestIndexService_CapsNotActive_ProposesUncapped(t *testing.T) {
-	host := &capsGatedIndexHost{indexRegistryHost: newIndexRegistryHost("a", "b")}
+	host := &featureSetIndexHost{
+		indexRegistryHost: newIndexRegistryHost("a", "b"),
+		active:            []feature.Feature{featuregate.IndexKeyOrder, featuregate.IndexCatalog},
+	}
 	svc := NewIndexService(host, 1, WithMaxIndexes(2))
 	if err := svc.CreateIndex(context.Background(), "c", "f", IndexConfig{}); err != nil {
 		t.Fatalf("CreateIndex before command-caps activates: %v, want admitted", err)

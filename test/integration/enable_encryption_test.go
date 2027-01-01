@@ -458,11 +458,11 @@ func TestEnableEncryption_TenantScope_OnlineRecycleNoServerRestart(t *testing.T)
 	// Role + user so the tenant cert is authorized to create a database, do
 	// KV I/O, and read its own barrier status. Created AFTER the barrier
 	// init: the records land in the tenant's own encrypted IAM store. The
-	// system tenant can no longer provision records inside another
-	// tenant's IAM at all (owner ruling, 2026-10-01), so this
-	// authenticates as the tenant's own onboarded admin; its built-in Admin role lets it seat a second account with
+	// system tenant cannot provision records inside another tenant's IAM at
+	// all, so this authenticates as the tenant's own onboarded admin; its
+	// built-in Admin role lets it seat a second account with
 	// Admin and Operator (seatTenantProvisioner), which creates the role
-	// from what it holds (the grant rule, go-qrdb#1278).
+	// from what it holds (the grant rule).
 	onboardedAdminClient = seatTenantProvisioner(t, ca, adminPort, tenantID, onboardedAdminClient, false)
 	roleBody, roleStatus := iraftAPIPost(t, onboardedAdminClient,
 		fmt.Sprintf("https://127.0.0.1:%d/roles", adminPort),
@@ -515,7 +515,7 @@ func TestEnableEncryption_TenantScope_OnlineRecycleNoServerRestart(t *testing.T)
 
 	// Trigger the per-tenant online migration to a passphrase barrier. A
 	// tenant's barrier is migrated under tenant_barrier:enable_encryption
-	// for THAT tenant (go-qrdb#791): the system root, outside the tenant, is
+	// for THAT tenant: the system root, outside the tenant, is
 	// refused, and the tenant's own identity holding the permission migrates.
 	const tenantPass = "tenant-acme-passphrase"
 	if b, s := iraftAPIPost(t, sysClient,
