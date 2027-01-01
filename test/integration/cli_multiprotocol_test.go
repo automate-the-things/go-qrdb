@@ -39,6 +39,7 @@ package integration_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -50,6 +51,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/node"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
 // embeddedAdminNode is a single in-process standalone node serving no
@@ -248,7 +250,8 @@ func TestCLIMultiProtocolAdminStatus(t *testing.T) {
 }
 
 // TestCLIMultiProtocolAdminPeers tests `admin peers` across every CLI
-// transport, plus the embedded transport's direct equivalent.
+// transport, plus the embedded transport on a standalone node, which refuses
+// the verb: a standalone node has no peers.
 func TestCLIMultiProtocolAdminPeers(t *testing.T) {
 	t.Parallel()
 	mp := startMultiProtocolNode(t)
@@ -269,16 +272,16 @@ func TestCLIMultiProtocolAdminPeers(t *testing.T) {
 	t.Run("embedded", func(t *testing.T) {
 		en := startEmbeddedAdminNode(t)
 
-		if _, err := en.node.Client().Admin().Peers(context.Background()); err == nil {
-			t.Fatal("[embedded] Admin().Peers() with no identity succeeded, want it refused")
+		// The permission check runs first: a caller with no identity never
+		// reaches the standalone refusal.
+		var refused *transport.CapabilityUnsupportedError
+		if _, err := en.node.Client().Admin().Peers(context.Background()); err == nil || errors.As(err, &refused) {
+			t.Fatalf("[embedded] Admin().Peers() with no identity: %v, want an authentication refusal", err)
 		}
 
-		resp, err := en.node.Client().Admin().Peers(en.adminCtx)
-		if err != nil {
-			t.Fatalf("[embedded] Admin().Peers() with the seeded admin identity: %v", err)
-		}
-		if resp == nil {
-			t.Fatal("[embedded] Admin().Peers() returned a nil response")
+		_, err := en.node.Client().Admin().Peers(en.adminCtx)
+		if !errors.As(err, &refused) || !strings.Contains(err.Error(), "requires mode: raft") {
+			t.Fatalf("[embedded] Admin().Peers() on a standalone node: %v, want the refusal with its remedy", err)
 		}
 	})
 }
