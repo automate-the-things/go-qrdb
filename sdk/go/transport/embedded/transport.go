@@ -478,7 +478,7 @@ func New(kvSvc service.KVServicer, adminSvc service.AdminServicer, opts ...Optio
 		// go-qrdb's own mtls verifier (#1803); fido2, piv and pkcs11 have
 		// none until the embedding host registers one via WithFactorVerifier.
 		factorVerifiers: map[transport.FactorType]FactorVerifier{
-			transport.FactorTypeMTLS: mtlsFactorVerifier{},
+			transport.FactorTypeMTLS: NewMTLSFactorVerifier(),
 		},
 	}
 	for _, opt := range opts {
