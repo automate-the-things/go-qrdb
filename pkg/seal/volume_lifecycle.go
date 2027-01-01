@@ -139,10 +139,10 @@ func WithObserverTimeout(d time.Duration) VolumeLifecycleOption {
 // softwareVolumeKeyProvider is the default, software-only
 // volume.KeyProvider: derivation from the system barrier's own unsealed
 // root key (volume.DeriveVolumeKey), via StorageBarrier.GetMasterKey, with
-// the algorithms the pool's volume key record names (volumeKeyHeader). It is the implementation VolumeLifecycle uses unless a
-// composer supplies its own with WithVolumeKeyProvider; the master key is
-// never retained beyond this one call and is wiped immediately after
-// deriving.
+// the algorithms the pool's volume key record names (volumeKeyHeader). It is
+// the implementation VolumeLifecycle uses unless a composer supplies its own
+// with WithVolumeKeyProvider; the master key is never retained beyond this one
+// call and is wiped immediately after deriving.
 type softwareVolumeKeyProvider struct {
 	system *StorageBarrier
 }
@@ -155,20 +155,39 @@ type softwareVolumeKeyProvider struct {
 // stays locked (unlockAll logs and audits it). So it does when the pool's
 // volume key record cannot be written, or is refused.
 func (p *softwareVolumeKeyProvider) VolumeKey(ctx context.Context, nodeID, pool, _ string) (volume.VolumeKey, error) {
+	key, _, err := p.volumeKey(ctx, nodeID, pool)
+	return key, err
+}
+
+// volumeKey is VolumeKey that also reports whether this call wrote the pool's
+// volume key record, which it can have done when it fails too.
+func (p *softwareVolumeKeyProvider) volumeKey(ctx context.Context, nodeID, pool string) (key volume.VolumeKey, recordCreated bool, err error) {
 	if p.system.ActiveStrategy() == StrategyNone {
-		return volume.VolumeKey{}, &VolumeKeyNoRootKeyError{Pool: pool}
+		return volume.VolumeKey{}, false, &VolumeKeyNoRootKeyError{Pool: pool}
 	}
 	masterKey, err := p.system.GetMasterKey(ctx)
 	if err != nil {
-		return volume.VolumeKey{}, err
+		return volume.VolumeKey{}, false, err
 	}
 	defer secure.Wipe(masterKey)
-	header, err := p.system.volumeKeyHeader(ctx, nodeID, pool)
+	header, recordCreated, err := p.system.volumeKeyHeader(ctx, nodeID, pool)
 	if err != nil {
-		return volume.VolumeKey{}, err
+		return volume.VolumeKey{}, recordCreated, err
 	}
-	return volume.DeriveVolumeKey(masterKey, header, nodeID, pool)
+	key, err = volume.DeriveVolumeKey(masterKey, header, nodeID, pool)
+	return key, recordCreated, err
 }
+
+// newRecordUnlockError marks a failed unlock whose own call wrote the pool's
+// volume key record: the pool had none, as a pool of an earlier release has
+// none. It reads as the failure it wraps.
+type newRecordUnlockError struct{ err error }
+
+// Error implements the error interface.
+func (e *newRecordUnlockError) Error() string { return e.err.Error() }
+
+// Unwrap supports errors.Is / errors.As against the failure.
+func (e *newRecordUnlockError) Unwrap() error { return e.err }
 
 // NewVolumeLifecycle builds a VolumeLifecycle over system and registers its
 // unlock/lock observers immediately. nodeID is bound into every VolumeKey
@@ -269,7 +288,15 @@ func (vl *VolumeLifecycle) unlockAll(ctx context.Context) {
 				vl.system.Audit("volume_unlock", "deny", map[string]string{"pool": pool, "error": err.Error(), "reason": "no_root_key"})
 				continue
 			}
-			vl.logger.Error("volume: unlock failed",
+			msg := "volume: unlock failed"
+			var newRecord *newRecordUnlockError
+			if errors.As(err, &newRecord) {
+				// Only the log can say it: whether a volume was encrypted by
+				// an earlier release is not recorded anywhere.
+				msg += "; this pool had no key record, its volumes may come from an earlier release: " +
+					"see the upgrade note in the changelog"
+			}
+			vl.logger.Error(msg,
 				slog.String("pool", pool), slog.String("error", err.Error()))
 			vl.system.Audit("volume_unlock", "deny", map[string]string{"pool": pool, "error": err.Error()})
 			continue
@@ -281,21 +308,36 @@ func (vl *VolumeLifecycle) unlockAll(ctx context.Context) {
 
 // unlockOne derives pool's VolumeKey through the configured KeyProvider
 // and unlocks it, wiping the key immediately after the call returns
-// regardless of outcome.
+// regardless of outcome. When it fails and wrote the pool's volume key record
+// before that, the error wraps a newRecordUnlockError.
 func (vl *VolumeLifecycle) unlockOne(ctx context.Context, pool string) error {
 	l := vl.lockableFor(pool)
 	if l == nil {
 		return nil
 	}
-	key, err := vl.keyProvider.VolumeKey(ctx, vl.nodeID, pool, pool)
-	if err != nil {
-		return &VolumeUnlockError{Pool: pool, Err: err}
-	}
+	key, recordCreated, err := vl.volumeKey(ctx, pool)
 	defer key.Wipe()
-	if err := l.Unlock(ctx, key); err != nil {
-		return &VolumeUnlockError{Pool: pool, Err: err}
+	if err == nil {
+		err = l.Unlock(ctx, key)
 	}
-	return nil
+	if err == nil {
+		return nil
+	}
+	if recordCreated {
+		err = &newRecordUnlockError{err: err}
+	}
+	return &VolumeUnlockError{Pool: pool, Err: err}
+}
+
+// volumeKey obtains pool's VolumeKey through the configured KeyProvider.
+// recordCreated is always false for a composer's own provider: it keeps no
+// volume key record.
+func (vl *VolumeLifecycle) volumeKey(ctx context.Context, pool string) (key volume.VolumeKey, recordCreated bool, err error) {
+	if own, ok := vl.keyProvider.(*softwareVolumeKeyProvider); ok {
+		return own.volumeKey(ctx, vl.nodeID, pool)
+	}
+	key, err = vl.keyProvider.VolumeKey(ctx, vl.nodeID, pool, pool)
+	return key, false, err
 }
 
 // lockAll is the StorageBarrier.OnSealing observer. It is called by Seal

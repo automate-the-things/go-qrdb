@@ -15,6 +15,7 @@ package volume
 
 import (
 	"context"
+	"encoding/binary"
 	"strconv"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/crypto/algparams"
@@ -46,6 +47,10 @@ type Lockable interface {
 	// DeriveVolumeKey. Unlock of an already-unlocked volume returns nil.
 	// The caller wipes key immediately after this call returns, so an
 	// implementation that needs the key beyond the call must copy it.
+	//
+	// A key that does not open the volume is an error. An implementation
+	// never creates or formats the volume in answer to it: the volume may
+	// hold data encrypted under another key.
 	Unlock(ctx context.Context, key VolumeKey) error
 	// Lock makes the volume's data unreadable again. Lock of an
 	// already-locked volume returns nil. Lock takes no key: it is the
@@ -80,7 +85,8 @@ func (k *VolumeKey) Wipe() {
 // nodeID and pool, from the system barrier's unwrapped root key, with the KDF
 // header names.
 //
-// The info string binds the header's bytes, nodeID and pool: a changed header
+// The info string binds the header's bytes, and nodeID and pool each with its
+// length: a changed header
 // derives another key, no two (node, pool) pairs ever derive the same key, and
 // a node never derives another node's key for the same pool. Under decision
 // D1's one-volume-per-pool-per-node granularity, (node, pool) already
@@ -132,6 +138,12 @@ func deriveVolumeKeyBytes(masterKey []byte, header algparams.Header, nodeID, poo
 				" bytes, a volume key has " + strconv.Itoa(volumeKeyLen),
 		}
 	}
-	info := volumeInfoLabel + "\x00" + string(bound) + "\x00" + nodeID + "\x00" + pool
-	return header.DeriveKey(masterKey, nil, info)
+	info := append([]byte(volumeInfoLabel+"\x00"), bound...)
+	// The header says itself where it ends. The names may hold any byte, so
+	// each has its length before it: two pairs never give the same info.
+	for _, name := range []string{nodeID, pool} {
+		info = binary.BigEndian.AppendUint64(info, uint64(len(name)))
+		info = append(info, name...)
+	}
+	return header.DeriveKey(masterKey, nil, string(info))
 }

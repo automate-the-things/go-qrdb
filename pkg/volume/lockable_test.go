@@ -53,15 +53,16 @@ func TestDeriveVolumeKey_HeaderBoundIntoDerivation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DeriveVolumeKey: %v", err)
 	}
-	if want := expand("qrdb/volume/v2\x00" + string(stored) + "\x00node-1\x00fast"); got != want {
+	const names = "\x00\x00\x00\x00\x00\x00\x00\x06node-1" + "\x00\x00\x00\x00\x00\x00\x00\x04fast"
+	if want := expand("qrdb/volume/v2\x00" + string(stored) + names); got != want {
 		t.Fatalf("key = %x, want %x: the header's bytes are not in the info string", got, want)
 	}
-	if got == expand("qrdb/volume/v2\x00node-1\x00fast") {
+	if got == expand("qrdb/volume/v2\x00"+names) {
 		t.Fatal("the key is the one derived without the header")
 	}
 	changed := bytes.Clone(stored)
 	changed[len(changed)-1] ^= 0x01
-	if got == expand("qrdb/volume/v2\x00"+string(changed)+"\x00node-1\x00fast") {
+	if got == expand("qrdb/volume/v2\x00"+string(changed)+names) {
 		t.Fatal("a changed header derives the same key")
 	}
 }
@@ -147,6 +148,23 @@ func TestDeriveVolumeKey_DiffersByNodeAndPool(t *testing.T) {
 	}
 	if base == byPool {
 		t.Fatalf("two pools derived the same key on the same node")
+	}
+}
+
+// TestDeriveVolumeKey_NamesWithSeparatorsStayApart: two pairs that read the
+// same when a zero byte joins them derive different keys.
+func TestDeriveVolumeKey_NamesWithSeparatorsStayApart(t *testing.T) {
+	masterKey := bytes.Repeat([]byte{0x42}, 32)
+	first, err := DeriveVolumeKey(masterKey, testVolumeKeyHeader(), "node\x00a", "b")
+	if err != nil {
+		t.Fatalf("DeriveVolumeKey: %v", err)
+	}
+	second, err := DeriveVolumeKey(masterKey, testVolumeKeyHeader(), "node", "a\x00b")
+	if err != nil {
+		t.Fatalf("DeriveVolumeKey: %v", err)
+	}
+	if first == second {
+		t.Fatal("both pairs derive the same key")
 	}
 }
 

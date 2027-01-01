@@ -48,6 +48,8 @@ type Volume interface {
 type Lockable interface {
 	// Unlock makes the volume's data readable, given the key the caller
 	// derived from the now-unsealed system barrier with DeriveVolumeKey.
+	// A key that does not open the volume is an error, never a reason to
+	// create or format the volume.
 	Unlock(ctx context.Context, key VolumeKey) error
 	// Lock makes the volume's data unreadable again. Takes no key: it is
 	// the inverse of mapping the device available, not of decrypting it.
@@ -62,7 +64,8 @@ func (k *VolumeKey) Wipe()
 
 // DeriveVolumeKey derives the key for the volume identified by nodeID and
 // pool from the system barrier's unwrapped root key, with the KDF header
-// names. The info string binds the header's bytes, nodeID and pool. A header
+// names. The info string binds the header's bytes, and nodeID and pool each
+// with its length before it. A header
 // that is anything but a KDF deriving 32 bytes is refused with
 // *VolumeKeyDerivationError. masterKey is never retained by this function.
 // The header comes from the pool's volume key record: see
@@ -854,7 +857,7 @@ Log events (structured, `slog`):
 | `volume pool: failed to open volume; pool will not be served on this node` (`pool`, `error`) -- `lifecycle.OpenConfiguredVolumes`, both boot modes; the default turns this into a fatal `*volume.OpenAtBootError` immediately after, the degraded-boot opt-in does not | ERROR |
 | `volume: tenant refused, pool unavailable` (`tenant`, `pool`) | ERROR |
 | `volume: reservation` (`tenant`, `pool`, `bytes`) | INFO |
-| `volume: unlocked` / `volume: unlock failed` (`pool`[, `error`]) | INFO / ERROR |
+| `volume: unlocked` / `volume: unlock failed` (`pool`[, `error`]) -- the failure of an unlock that wrote the pool's volume key record also says that the pool had none and that its volumes may come from an earlier release | INFO / ERROR |
 | `volume: locked` / `volume: lock failed` (`pool`[, `error`]) | INFO / ERROR |
 
 Metrics:

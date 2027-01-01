@@ -8,7 +8,8 @@ Changed:
 - **Breaking: volumes encrypted by an earlier release do not open (#2723).**
   The derivation of the volume key changed and nothing is migrated. Move the
   tenants off an encrypted pool before the upgrade, or create the pool's
-  volumes again. A pool on a plain directory (`dir`) is not affected, and
+  volumes again. The log of the first unlock that fails for such a pool says
+  that it had no key record. A pool on a plain directory (`dir`) is not affected, and
   neither is a pool whose keys come from a key provider of your own.
 - **`volume.DeriveVolumeKey` takes the algorithm header (#2723).** Its second
   argument is an `algparams.Header`. One that does not describe a 32-byte key

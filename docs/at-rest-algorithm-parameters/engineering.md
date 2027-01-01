@@ -105,8 +105,12 @@ registered algorithms are approved.
 given. The info string is
 
 ```
-"qrdb/volume/v2" || 0x00 || header || 0x00 || node id || 0x00 || pool
+"qrdb/volume/v2" || 0x00 || header || len(node id) || node id || len(pool) || pool
 ```
+
+Each length is 8 bytes, big-endian. A node ID and a pool name may hold any
+byte, and two different pairs never give the same info string. The header needs
+no length before it: it says itself where it ends.
 
 The header names a KDF with an output length of 32 and nothing else. Any other
 header is refused with `*volume.VolumeKeyDerivationError`, which wraps the
@@ -119,7 +123,7 @@ it in the pool's volume key record (`volume_key_record.go`):
 |---|---|
 | Key | `<root key path>.volume-key.<hex SHA-256 of the identity>`, in the system barrier's base storage |
 | Content | `header \|\| identity`, sealed by the system barrier |
-| Identity | `node id \|\| 0x00 \|\| pool` |
+| Identity | `len(node id) \|\| node id \|\| len(pool) \|\| pool`, each length 8 bytes, big-endian |
 | Written | at the pool's first unlock, before the key is derived, only if absent |
 | Deleted | with the root key it is sealed under (`DeleteRootKey`, a rolled-back Shamir initialization) |
 
@@ -144,8 +148,11 @@ A volume locked under the `v1` derivation does not open: nothing is migrated.
 | `TestRegistry_RefusesIdentifierTheBuildDisallows` | an algorithm FIPS 140 mode forbids never sees the key |
 | `TestAEADIdentifier_MatchesEpochBarrier` (`pkg/seal`) | the name and the cipher are those of the `EpochBarrier` |
 | `TestDeriveVolumeKey_HeaderBoundIntoDerivation` (`pkg/volume`) | the info string of the volume key, the header's bytes included |
+| `TestDeriveVolumeKey_NamesWithSeparatorsStayApart` (`pkg/volume`), `TestVolumeKeyRecord_NamesWithSeparatorsStayApart` (`pkg/seal`) | two pairs of names that a zero byte joins to the same bytes differ in key, record path and identity |
 | `TestDeriveVolumeKey_HeaderThatDoesNotFit` (`pkg/volume`) | a header that does not describe a volume key is refused |
 | `TestVolumeKeyRecord_ReadBackAfterReopen` (`pkg/seal`) | the record is written once, sealed, and gives the same key after a restart |
 | `TestVolumeKeyRecord_TamperedRecordRefused` (`pkg/seal`) | a changed record keeps its pool locked, and only that pool |
 | `TestVolumeKeyRecord_ContentRefused` (`pkg/seal`) | a record of another node or pool, or without a fitting header |
 | `TestVolumeKeyRecord_RolledBackInitialization` (`pkg/seal`) | a rolled-back initialization leaves no record behind |
+| `TestVolumeKeyRecord_DeleteRootKeyOnDisk` (`pkg/seal`) | over a store on disk, `DeleteRootKey` removes its own records and keeps those of a neighbouring root key |
+| `TestVolumeLifecycle_UnlockFailureNamesANewVolumeKeyRecord` (`pkg/seal`) | the log of a failed unlock names a record that was written by the same call |
