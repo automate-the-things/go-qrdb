@@ -15,6 +15,7 @@
 package raftlog
 
 import (
+	"errors"
 	"path/filepath"
 	"testing"
 
@@ -120,4 +121,91 @@ func TestNamesOtherMembers_NoLog(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, got)
 	require.NoDirExists(t, dir)
+}
+
+// faultyLog fails the read named by fail and answers the others from the log.
+type faultyLog struct {
+	logdb.LogDB
+	fail string
+}
+
+var errRead = errors.New("read failed")
+
+func (l faultyLog) GetBootstrap(shardID, replicaID uint64) (logdb.Bootstrap, bool, error) {
+	if l.fail == "bootstrap" {
+		return logdb.Bootstrap{}, false, errRead
+	}
+	return l.LogDB.GetBootstrap(shardID, replicaID)
+}
+
+func (l faultyLog) GetSnapshot(shardID, replicaID uint64) (logdb.Snapshot, error) {
+	if l.fail == "snapshot" {
+		return logdb.Snapshot{}, errRead
+	}
+	return l.LogDB.GetSnapshot(shardID, replicaID)
+}
+
+func (l faultyLog) ReadState(shardID, replicaID uint64) (logdb.State, logdb.Membership, error) {
+	if l.fail == "state" {
+		return logdb.State{}, logdb.Membership{}, errRead
+	}
+	return l.LogDB.ReadState(shardID, replicaID)
+}
+
+func (l faultyLog) EntryRange(shardID, replicaID uint64) (uint64, uint64, error) {
+	if l.fail == "range" {
+		return 0, 0, errRead
+	}
+	return l.LogDB.EntryRange(shardID, replicaID)
+}
+
+func (l faultyLog) IterateEntries(entries []logdb.Entry, size, shardID, replicaID, low, high, maxSize uint64) ([]logdb.Entry, uint64, error) {
+	if l.fail == "entries" {
+		return nil, 0, errRead
+	}
+	return l.LogDB.IterateEntries(entries, size, shardID, replicaID, low, high, maxSize)
+}
+
+// openLog returns a log that holds entries, all committed.
+func openLog(t *testing.T, entries ...logdb.Entry) logdb.LogDB {
+	t.Helper()
+	log, err := database.OpenWAL(filepath.Join(t.TempDir(), "wal"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, log.Close()) })
+	require.NoError(t, log.SaveBootstrap(testShard, testReplica, logdb.Bootstrap{
+		Addresses: map[uint64]string{testReplica: "127.0.0.1:63001"},
+	}))
+	update := logdb.Update{ShardID: testShard, ReplicaID: testReplica, State: logdb.State{Term: 1, Vote: testReplica, Commit: uint64(len(entries))}}
+	for i, entry := range entries {
+		entry.Index, entry.Term = uint64(i)+1, 1
+		update.Entries = append(update.Entries, entry)
+	}
+	require.NoError(t, log.SaveState([]logdb.Update{update}))
+	return log
+}
+
+// TestNamesOtherMembers_FailedReadIsReported: a log that cannot be read does
+// not pass for one that names no other member.
+func TestNamesOtherMembers_FailedReadIsReported(t *testing.T) {
+	log := openLog(t, membershipEntry(t, testReplica))
+	for _, read := range []string{"bootstrap", "snapshot", "state", "range", "entries"} {
+		t.Run(read, func(t *testing.T) {
+			_, err := namesOtherMembers(faultyLog{LogDB: log, fail: read}, testShard, testReplica)
+			require.ErrorIs(t, err, errRead)
+		})
+	}
+}
+
+// TestNamesOtherMembers_UndecodableEntryIsReported: so does a membership entry
+// that cannot be decoded.
+func TestNamesOtherMembers_UndecodableEntryIsReported(t *testing.T) {
+	for name, entry := range map[string]logdb.Entry{
+		"founding membership": {Type: proto.EntryInitialMembership, Cmd: []byte{0xff}},
+		"membership change":   {Type: proto.EntryConfigChange, Cmd: []byte{0xff}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := namesOtherMembers(openLog(t, entry), testShard, testReplica)
+			require.Error(t, err)
+		})
+	}
 }
