@@ -64,7 +64,7 @@ dry_as() {
 
 # qrdbd_build FILE — the go build lines of FILE that build ./cmd/qrdbd.
 qrdbd_build() {
-    grep -E 'go[^ ]* build .*\./cmd/qrdbd( |$)' "$1" || true
+    grep -E "go[^ ]* build .*\./cmd/qrdbd([ ']|\$)" "$1" || true
 }
 
 # cli_build FILE — the go build lines of FILE that build ./cmd/qrdb.
@@ -123,7 +123,7 @@ if ! git -C "$ROOT" archive --format=tar HEAD | tar -x -C "$SRC"; then
 fi
 # The compiler is a stub that succeeds, so a build that is wrongly let through
 # is seen at once and compiles nothing.
-printf '#!/bin/sh\nexit 0\n' > "$D/stub-go"
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s"\n' "$D/stub-go-calls" > "$D/stub-go"
 chmod +x "$D/stub-go"
 # not_staged NAME TARGET ARGS... — make TARGET ARGS... in the copy is refused.
 not_staged() {
@@ -133,12 +133,13 @@ not_staged() {
     mkdir -p "$SRC/cmd/qrdbd/webui_dist"
     printf 'unknown origin\n' > "$SRC/cmd/qrdbd/webui_dist/index.html"
     rc=0
+    : > "$D/stub-go-calls"
     (cd "$SRC" && "$MAKE" --no-print-directory "$target" GO="$D/stub-go" "$@") > "$D/not-staged" 2>&1 || rc=$?
     if [ "$rc" -eq 0 ]; then
         bad "make $target with $name succeeded"
     elif [ "$(grep -c '^stage-console: ' "$D/not-staged")" -ne 1 ]; then
         bad "make $target with $name does not print one stage-console line: $(cat "$D/not-staged")"
-    elif grep -qE 'go[^ ]* build ' "$D/not-staged"; then
+    elif grep -q '^build ' "$D/stub-go-calls"; then
         bad "make $target with $name ran go build"
     elif [ -e "$SRC/cmd/qrdbd/webui_dist/index.html" ]; then
         bad "make $target with $name leaves the bundle of unknown origin"
@@ -155,11 +156,16 @@ not_staged "WITH_WEBUI=1" release-cross PLATFORM=linux/amd64 WITH_WEBUI=1 GO_BUI
 # ---------------------------------------------------------------------------
 # 1b2. Every target that builds qrdbd with the caller's tags stages the pinned
 #      bundle before its first compile when webui is one of them, whichever
-#      way it was asked for, and stages nothing for a headless build.
+#      way it was asked for, and stages nothing for a headless build. The
+#      staging command runs the compiles itself, under its lock.
 # ---------------------------------------------------------------------------
 # stage_lines FILE — the lines of FILE that stage the bundle or compile a server.
 stage_lines() {
-    grep -oE 'stage-console\.sh stage$|go[^ ]* build .*' "$1" || true
+    grep -oE 'stage-console\.sh stage -- |go[^ ]* build .*' "$1" || true
+}
+# unlocked_build FILE — the go build lines of FILE that the staging command does not run.
+unlocked_build() {
+    grep -E 'go[^ ]* build ' "$1" | grep -vE 'stage-console\.sh stage -- [^ ]+ -c .*go[^ ]* build ' || true
 }
 for target in build-server release-cross release-artifacts; do
     for args in "WITH_WEBUI=1 GO_BUILD_TAGS=" "GO_BUILD_TAGS=codec_json webui" "GO_BUILD_TAGS=codec_json,raft,webui" "BUILD_TAGS=codec_json,webui"; do
@@ -170,10 +176,11 @@ for target in build-server release-cross release-artifacts; do
         steps=$(stage_lines "$D/staged")
         if [ "$(printf '%s\n' "$steps" | grep -c '^stage-console')" -eq 1 ] &&
             printf '%s\n' "$steps" | head -n 1 | grep -q '^stage-console' &&
-            printf '%s\n' "$steps" | grep -q '^go.*webui'; then
-            ok "make $target $args stages the pinned bundle before it compiles"
+            printf '%s\n' "$steps" | grep -q '^go.*webui' &&
+            [ -z "$(unlocked_build "$D/staged")" ]; then
+            ok "make $target $args stages the pinned bundle and compiles under its lock"
         else
-            bad "make $target $args does not stage once, then compile with webui: $steps"
+            bad "make $target $args does not stage once, then compile with webui under the lock: $steps"
         fi
     done
     dry_as headless "$target" PLATFORM=linux/amd64 WITH_WEBUI=0 GO_BUILD_TAGS= || continue
@@ -185,15 +192,38 @@ for target in build-server release-cross release-artifacts; do
 done
 
 # ---------------------------------------------------------------------------
+# 1b3. The release build's tag set, as Go itself reads the -tags value of each
+#      of its compiles: every word of BUILD_TAGS and gms_pure_go, whether
+#      BUILD_TAGS is separated by commas or by spaces.
+# ---------------------------------------------------------------------------
+for target in release-cross release-artifacts; do
+    for tags in "codec_json,raft,webui" "codec_json raft webui"; do
+        dry_as release-tags "$target" PLATFORM=linux/amd64 WITH_QRDB_FTS=0 GO_BUILD_TAGS= "BUILD_TAGS=$tags" || continue
+        grep -oE 'go[^ ]* build .*' "$D/release-tags" | grep -oE -- '-tags "[^"]*"' | cut -d '"' -f 2 | sort -u > "$D/tag-values"
+        if [ "$(wc -l < "$D/tag-values")" -ne 1 ]; then
+            bad "make $target BUILD_TAGS='$tags' does not compile with one tag set: $(cat "$D/tag-values")"
+            continue
+        fi
+        read=$(cd "$ROOT" && ${GO:-go} list -e -tags "$(cat "$D/tag-values")" -f '{{range context.BuildTags}}[{{.}}]{{end}}' ./cmd/qrdbd 2>&1) || true
+        if [ "$read" = "[codec_json][raft][webui][gms_pure_go]" ]; then
+            ok "make $target BUILD_TAGS='$tags' compiles with each of the tags"
+        else
+            bad "make $target BUILD_TAGS='$tags': go reads the tags $read"
+        fi
+    done
+done
+
+# ---------------------------------------------------------------------------
 # 1c. build-server-webui stages the pinned bundle, then builds qrdbd with
 #     webui, keeping a caller's GO_BUILD_TAGS, and builds no front end.
 # ---------------------------------------------------------------------------
 if dry_as webui-tags build-server-webui GO_BUILD_TAGS=codec_json; then
-    steps=$(grep -nE 'stage-console\.sh stage$|go[^ ]* build .*\./cmd/qrdbd( |$)' "$D/webui-tags" | cut -d: -f2-)
-    if [ "$(printf '%s\n' "$steps" | wc -l)" -eq 2 ] && printf '%s\n' "$steps" | head -n 1 | grep -q 'stage-console\.sh stage$'; then
-        ok "make build-server-webui stages the pinned bundle before it compiles"
+    steps=$(stage_lines "$D/webui-tags")
+    if [ "$(printf '%s\n' "$steps" | wc -l)" -eq 2 ] && printf '%s\n' "$steps" | head -n 1 | grep -q '^stage-console' &&
+        [ -z "$(unlocked_build "$D/webui-tags")" ]; then
+        ok "make build-server-webui stages the pinned bundle and compiles under its lock"
     else
-        bad "make build-server-webui does not stage, then compile: $steps"
+        bad "make build-server-webui does not stage, then compile under the lock: $steps"
     fi
     line=$(qrdbd_build "$D/webui-tags")
     if printf '%s\n' "$line" | grep -q -- '-tags "[^"]*codec_json[^"]* webui"'; then

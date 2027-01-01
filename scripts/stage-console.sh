@@ -23,12 +23,19 @@
 #   stage            copy the kept archive, check the copy's checksum again and
 #                    unpack it into cmd/qrdbd/webui_dist/; runs neither tool and
 #                    needs no network
+#   stage -- <command> [<argument>...]
+#                    stage, then run the command, a compile of cmd/qrdbd, before
+#                    another fetch or stage can touch what it embeds
 #   bump <version>   check a release as fetch does and pin it
 #
 # A refusal is one line on stderr. After a refused fetch or stage
 # cmd/qrdbd/webui_dist/ is empty, so the compile that would follow fails too.
 # No variable or flag skips a check or names another bundle: the pin file is
 # the only input, beside scripts/tool-pins.sh for the two tools.
+#
+# fetch and stage hold one lock of the checkout, flock(1) on cmd/qrdbd/, from
+# before they empty webui_dist/ until they end, and stage until its command
+# ends. One that finds the lock taken says so and waits.
 
 set -eu
 LC_ALL=C
@@ -52,13 +59,31 @@ refuse() {
 }
 
 usage() {
-	echo "usage: stage-console.sh fetch | stage | bump <version>" >&2
+	echo "usage: stage-console.sh fetch | stage [-- <command>...] | bump <version>" >&2
 	exit 2
 }
 
 empty_dist() {
 	rm -rf "${DIST:?}"
 	mkdir -p "${DIST:?}"
+}
+
+# take_lock waits for the checkout's lock and then lets a failure empty
+# webui_dist/. Descriptor 9 holds the lock: it ends with the last process that
+# has it open. The directory is locked itself, so there is no lock file that a
+# make clean could remove under its holder. Without flock no run gets past
+# this, so webui_dist/ is emptied as by any other refusal.
+take_lock() {
+	command -v flock >/dev/null 2>&1 || {
+		EMPTY_ON_FAILURE=1
+		refuse "flock(1) is not installed: two builds of this checkout could not be kept apart"
+	}
+	exec 9<"$ROOT/cmd/qrdbd"
+	flock -n 9 2>/dev/null || {
+		echo "waiting for another fetch or webui build of this checkout to end" >&2
+		flock 9 2>/dev/null || refuse "flock(1) cannot lock cmd/qrdbd/"
+	}
+	EMPTY_ON_FAILURE=1
 }
 
 cleanup() {
@@ -218,7 +243,7 @@ check_entries() {
 }
 
 fetch() {
-	EMPTY_ON_FAILURE=1
+	take_lock
 	empty_dist
 	rm -rf "${KEPT:?}"
 	load_pins
@@ -234,8 +259,9 @@ fetch() {
 	echo "fetched $archive ($CONSOLE_DIGEST), signed by $CONSOLE_SIGNER"
 }
 
+# stage [COMMAND ARGUMENT...]
 stage() {
-	EMPTY_ON_FAILURE=1
+	take_lock
 	empty_dist
 	load_pins
 	require_release
@@ -257,6 +283,13 @@ stage() {
 	rmdir "${DIST:?}"
 	mv "$WORK/tree/$top" "${DIST:?}"
 	echo "staged qrdb-console $CONSOLE_VERSION in cmd/qrdbd/webui_dist/"
+	[ $# -gt 0 ] || return 0
+	# The command replaces this script and keeps descriptor 9, so the lock is
+	# held for exactly as long as it runs. No trap runs after it.
+	rm -rf "${WORK:?}"
+	WORK=
+	EMPTY_ON_FAILURE=
+	exec "$@"
 }
 
 # bump pins the release v<version>. The release's tag is read once, for its
@@ -292,9 +325,17 @@ bump() {
 }
 
 case ${1:-} in
-fetch | stage)
+fetch)
 	[ $# -eq 1 ] || usage
-	"$1"
+	fetch
+	;;
+stage)
+	shift
+	if [ $# -gt 0 ]; then
+		[ "$1" = -- ] && [ $# -gt 1 ] || usage
+		shift
+	fi
+	stage "$@"
 	;;
 bump)
 	[ $# -eq 2 ] || usage

@@ -256,7 +256,11 @@ qrdbd and the headless qrdb CLI twice:
   every make target that builds the server with the `webui` tag
   (`build-server-webui`, and `build-server`, `release-cross` and
   `release-artifacts` when the tag is asked for) stages before it compiles, so
-  a bundle of unknown origin in `cmd/qrdbd/webui_dist/` is removed and not embedded. A failed check
+  a bundle of unknown origin in `cmd/qrdbd/webui_dist/` is removed and not embedded. Each of
+  them holds one lock of the checkout, `flock(1)` on `cmd/qrdbd/`, from before the
+  staging until its last compile ends, and `make fetch-console` holds the same
+  lock: of two at the same time the second waits, and neither changes what the
+  other embeds. Without `flock` both are refused. A failed check
   leaves that directory empty, and a `webui` build with nothing staged does
   not compile. No console release is pinned yet (`CONSOLE_VERSION=none`), so
   the release binaries have no console.

@@ -218,9 +218,11 @@ endif
 # WEBUI_BUILD_TAGS are qrdbd's tags in build-server-webui: the tag set above, GO_BUILD_TAGS included, plus
 # webui, the tag that embeds the staged bundle (cmd/qrdbd/webui_embed.go).
 WEBUI_BUILD_TAGS := $(strip $(filter-out webui,$(BUILD_TAG_LIST)) webui)
-# webui-stage is the prerequisite of a target that builds qrdbd with the tags $(1), separated by spaces or commas:
-# stage-console when webui is one of them, so the build embeds the pinned bundle, and nothing for a headless build.
-webui-stage = $(if $(filter webui,$(subst $(tag_comma),$(tag_space),$(1))),stage-console)
+# with-console is the recipe line that runs the shell commands $(2), which build qrdbd with the tags $(1), separated by
+# spaces or commas. When webui is one of them, scripts/stage-console.sh stages the pinned bundle and runs the commands
+# under the lock it staged it with, so what they embed is that bundle; a headless build runs them as they are.
+single_quote := '
+with-console = $(if $(filter webui,$(subst $(tag_comma),$(tag_space),$(1))),./scripts/stage-console.sh stage -- $(SHELL) -c '$(subst $(single_quote),'\'',$(2))',$(2))
 # HEADLESS_TAGS are build-headless's tags: the tag set above, GO_BUILD_TAGS included, without any UI tag.
 HEADLESS_TAGS := $(strip $(filter-out webui desktop production webkit2_41,$(BUILD_TAG_LIST)))
 
@@ -311,8 +313,8 @@ build-headless: build-server-headless build-cli
 
 # build-server builds qrdbd with BUILD_TAGS; with webui among them it stages the pinned console bundle first.
 .PHONY: build-server
-build-server: $(call webui-stage,$(BUILD_TAGS))
-	$(GOBUILD) $(TAG_FLAG) -o bin/$(SERVER_BINARY) ./cmd/qrdbd
+build-server:
+	$(call with-console,$(BUILD_TAGS),$(GOBUILD) $(TAG_FLAG) -o bin/$(SERVER_BINARY) ./cmd/qrdbd)
 
 # build-server-headless builds qrdbd with HEADLESS_TAGS: never the embedded web UI, whatever the tags ask.
 .PHONY: build-server-headless
@@ -339,14 +341,16 @@ stage-console:
 # build-server-webui builds qrdbd around the pinned console bundle (`make fetch-console` first). It stages the bundle
 # itself, so what someone else left in cmd/qrdbd/webui_dist/ is never what it embeds.
 .PHONY: build-server-webui
-build-server-webui: stage-console
-	$(GOBUILD) -tags "$(WEBUI_BUILD_TAGS)" -o bin/$(SERVER_BINARY) ./cmd/qrdbd
+build-server-webui:
+	$(call with-console,$(WEBUI_BUILD_TAGS),$(GOBUILD) -tags "$(WEBUI_BUILD_TAGS)" -o bin/$(SERVER_BINARY) ./cmd/qrdbd)
 
 # Release artifacts: qrdbd and the qrdb CLI per platform, plain and FIPS, static with CGO_ENABLED=0 and gms_pure_go.
 RELEASE_DIR         := dist
 RELEASE_PLATFORMS   ?= linux/amd64 linux/arm64
 RELEASE_FIPS_MODULE := latest
-RELEASE_TAGS        := $(strip $(BUILD_TAGS) gms_pure_go)
+# BUILD_TAG_LIST, not BUILD_TAGS: Go splits a list that holds a space at its spaces alone, so a comma-separated
+# BUILD_TAGS with a word added would be one unknown tag.
+RELEASE_TAGS        := $(strip $(BUILD_TAG_LIST) gms_pure_go)
 
 # release-build builds qrdbd and qrdb for $(1)=GOOS $(2)=GOARCH with suffix $(3) and GOFIPS140=$(4).
 # -buildvcs=false: the version stamps are the only commit facts, so a dirty or differently cloned checkout changes no byte.
@@ -363,10 +367,10 @@ release-platform = $(call release-build,$(word 1,$(subst /, ,$(1))),$(word 2,$(s
 # release-cross builds one platform, plain and FIPS: make release-cross PLATFORM=linux/arm64
 # It ends with check-release-artifacts for $(PLATFORM) without SHA256SUMS.
 .PHONY: release-cross
-release-cross: $(call webui-stage,$(RELEASE_TAGS))
+release-cross:
 	@case "$(PLATFORM)" in */*) ;; *) echo "release-cross: set PLATFORM=<goos>/<goarch>, e.g. make release-cross PLATFORM=linux/arm64" >&2; exit 2 ;; esac
 	@mkdir -p $(RELEASE_DIR)
-	$(call release-platform,$(PLATFORM))
+	$(call with-console,$(RELEASE_TAGS),$(call release-platform,$(PLATFORM)))
 	@$(MAKE) --no-print-directory check-release-artifacts PLATFORMS='$(PLATFORM)' CRA_SUMS=0
 
 # test-cross compiles the release test binaries of one platform, plain and FIPS, without running them.
@@ -398,10 +402,8 @@ test-test-cross:
 
 # release-artifacts builds every RELEASE_PLATFORMS entry into a clean $(RELEASE_DIR), writes SHA256SUMS and checks the set with check-release-artifacts.
 .PHONY: release-artifacts
-release-artifacts: $(call webui-stage,$(RELEASE_TAGS))
-	rm -rf $(RELEASE_DIR)
-	mkdir -p $(RELEASE_DIR)
-	$(foreach p,$(RELEASE_PLATFORMS),$(call release-platform,$(p)) && ) true
+release-artifacts:
+	$(call with-console,$(RELEASE_TAGS),rm -rf $(RELEASE_DIR) && mkdir -p $(RELEASE_DIR) && $(foreach p,$(RELEASE_PLATFORMS),$(call release-platform,$(p)) && ) true)
 	cd $(RELEASE_DIR) && sha256sum $(SERVER_BINARY)-* $(CLIENT_BINARY)-* > SHA256SUMS
 	@$(MAKE) --no-print-directory check-release-artifacts PLATFORMS='$(RELEASE_PLATFORMS)' CRA_SUMS=1
 
