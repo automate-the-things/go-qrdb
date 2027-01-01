@@ -19,6 +19,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -541,6 +543,67 @@ func TestRestoreVolumeTenants_InvalidPostureRecord(t *testing.T) {
 			}
 		})
 	}
+}
+
+// settlingPutBackend fails as many Puts of a key ending in suffix as fails
+// holds.
+type settlingPutBackend struct {
+	StorageBackend
+	suffix string
+	fails  atomic.Int32
+}
+
+func (b *settlingPutBackend) Put(ctx context.Context, key string, value []byte) error {
+	if strings.HasSuffix(key, b.suffix) && b.fails.Add(-1) >= 0 {
+		return errShardSettling
+	}
+	return b.StorageBackend.Put(ctx, key, value)
+}
+
+// A carried keyring is used only after the tenant's posture record is
+// stored: after a failed write the tenant is left as it was, and the
+// restart installs the keyring for a system-managed tenant.
+func TestRestoreVolumeTenants_PostureWriteFailureKeepsKeyring(t *testing.T) {
+	ctx := context.Background()
+	const tenantID = "vol-posture-write"
+
+	first, carried := wipedNodeRegistry(t, tenantID)
+	system := first.SystemBarrier()
+	failing := &settlingPutBackend{StorageBackend: system.base, suffix: tenantBarrierPostureStorePrefix + tenantID}
+	failing.fails.Store(1)
+	system.base = failing
+	old := carried.holders.b
+	before, err := old.base.Get(ctx, old.config.RootKeyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	first.SetCarriedRecoveryKeyrings(map[string][]byte{tenantID: carried.keyring})
+	err = first.RestoreVolumeTenants(ctx)
+	var installErr *CarriedKeyringInstallError
+	if !errors.As(err, &installErr) || installErr.TenantID != tenantID || !errors.Is(err, errShardSettling) {
+		t.Fatalf("RestoreVolumeTenants = %v; want a CarriedKeyringInstallError wrapping the write error", err)
+	}
+	if !first.hasCarriedKeyring(tenantID) {
+		t.Fatal("the keyring was consumed without an install")
+	}
+	if after, err := old.base.Get(ctx, old.config.RootKeyPath); err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("the tenant's record changed (read: %v)", err)
+	}
+
+	reg := siblingRegistry(t, first)
+	reg.SetCarriedRecoveryKeyrings(map[string][]byte{tenantID: carried.keyring})
+	if err := reg.RestoreVolumeTenants(ctx); err != nil {
+		t.Fatalf("RestoreVolumeTenants after the restart: %v", err)
+	}
+	if autoUnseal, found, err := reg.loadTenantBarrierPosture(ctx, tenantID); err != nil || !found || !autoUnseal {
+		t.Fatalf("posture = auto %v found %v err %v, want system-managed", autoUnseal, found, err)
+	}
+	tb, err := reg.GetTenant(tenantID)
+	if err != nil {
+		t.Fatalf("GetTenant: %v", err)
+	}
+	assertRecoveryOpens(t, tb, carried)
 }
 
 func TestIsStaleRecordError(t *testing.T) {

@@ -1349,6 +1349,12 @@ func (r *BarrierRegistry) persistTenantBarrierPosture(ctx context.Context, tenan
 	if r.system == nil || r.system.IsSealed() {
 		return nil
 	}
+	return r.writeTenantBarrierPosture(ctx, tenantID, autoUnseal)
+}
+
+// writeTenantBarrierPosture writes tenantID's posture record. Unlike
+// persistTenantBarrierPosture it fails while the system barrier is sealed.
+func (r *BarrierRegistry) writeTenantBarrierPosture(ctx context.Context, tenantID string, autoUnseal bool) error {
 	blob, err := json.Marshal(tenantBarrierPosture{AutoUnseal: autoUnseal})
 	if err != nil {
 		return err
@@ -1469,6 +1475,15 @@ func (r *BarrierRegistry) RestoreVolumeTenants(ctx context.Context) error {
 		// the missing record.
 		if !postureFound && carried {
 			autoUnseal = true
+			// The record is written before the keyring is used: a restart
+			// that found none would take the tenant for self-managed.
+			werr := r.startupRead(ctx, "volume tenant restore: barrier posture write", func(actx context.Context) error {
+				return r.writeTenantBarrierPosture(actx, tenantID, true)
+			})
+			if werr != nil {
+				installErrs = append(installErrs, &CarriedKeyringInstallError{TenantID: tenantID, Err: werr})
+				continue
+			}
 		}
 
 		// The re-attach opens the tenant's store and persists its posture, so
