@@ -74,6 +74,28 @@ func TestRunStart_Standalone_RefusesAMalformedPeer(t *testing.T) {
 	}
 }
 
+// TestRunStart_Standalone_RefusesABootRestore: a standalone start that names
+// a backup to restore is refused, and the data directory is not created. The
+// certificate does not exist, so a start that goes on ends with its error.
+func TestRunStart_Standalone_RefusesABootRestore(t *testing.T) {
+	dir := t.TempDir()
+	f := standaloneStartFlags(filepath.Join(dir, "node"), daemonPorts{}, "")
+	f.restoreBackupID = "bkp-1"
+	f.backupDir = filepath.Join(dir, "backups")
+	f.tlsCertFile, f.tlsKeyFile = filepath.Join(dir, "none.pem"), filepath.Join(dir, "none.key")
+	var ve *qrdbconfig.ValidationError
+	if err := runStart(f); !errors.As(err, &ve) || ve.Field != "restore-backup-id" {
+		t.Errorf("runStart = %v; want a *config.ValidationError for restore-backup-id", err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("a refused start created %d entries (first %q)", len(entries), entries[0].Name())
+	}
+}
+
 // TestRunStart_Standalone_ServesThenShutsDown boots the standalone data
 // plane on each local backend to serving, then signals it down cleanly.
 func TestRunStart_Standalone_ServesThenShutsDown(t *testing.T) {

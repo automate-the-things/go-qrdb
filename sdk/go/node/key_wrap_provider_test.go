@@ -19,6 +19,7 @@ import (
 	"crypto/cipher"
 	"crypto/rand"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 
@@ -203,10 +204,11 @@ func TestKeyWrapProvider_WrapsATenantKeyAndABackupKey(t *testing.T) {
 			wrapped, unwrapped = kek.calls(backupKeyRef)
 			require.Equal(t, 1, wrapped, "the backup key was not wrapped by the provider")
 			require.Zero(t, unwrapped)
-			// The restore authenticates the backup's manifest and every shard
-			// with the key the provider unwrapped before it imports any.
-			_, err = n.Client().Backup().RestoreBackup(ctx, &transport.RestoreRequest{BackupID: backup.ID})
+			// Verify authenticates the backup's manifest with the key the
+			// provider unwraps. A node that serves refuses a full restore.
+			verified, err := n.Client().Backup().VerifyBackup(ctx, backup.ID)
 			require.NoError(t, err)
+			require.True(t, verified.Valid, verified.Errors)
 			_, unwrapped = kek.calls(backupKeyRef)
 			require.Equal(t, 1, unwrapped, "the backup key was not unwrapped by the provider")
 		})
@@ -248,9 +250,11 @@ func TestKeyWrapProvider_FailuresKeepTheirNames(t *testing.T) {
 		var failed *sdk.KeyWrapUnwrapFailedError
 		require.ErrorAs(t, err, &failed)
 
-		_, err = n.Client().Backup().RestoreBackup(ctx, &transport.RestoreRequest{BackupID: backup.ID})
-		failed = nil
-		require.ErrorAs(t, err, &failed)
+		// Verify reports the failure as a reason, not as an error.
+		verified, err := n.Client().Backup().VerifyBackup(ctx, backup.ID)
+		require.NoError(t, err)
+		require.False(t, verified.Valid)
+		require.Contains(t, strings.Join(verified.Errors, "\n"), (&sdk.KeyWrapUnwrapFailedError{}).Error())
 	})
 
 	t.Run("provider closed", func(t *testing.T) {

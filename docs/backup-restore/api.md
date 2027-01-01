@@ -6,11 +6,9 @@
 gRPC service `qrdb.v1.QRDBService`. The Unix socket transport serves the same
 gRPC wire over a UDS, so its methods match the gRPC column.
 
-**Raft mode only.** A standalone server is composed without the backup
-service: gRPC, Unix and QUIC answer `Unimplemented`; REST answers 501
-(`service not implemented: backup`) on `GET /v1/backups/list` and the
-`/v1/backups/{id}` routes, and does not register `POST /v1/backups` or
-`POST /v1/backups/restore`.
+**Run modes.** Both modes serve these calls under the same permissions. On a
+standalone server a backup is always encrypted, so Create must name a key,
+and Restore is refused while the server serves.
 
 ## Capability matrix
 
@@ -78,7 +76,9 @@ Response — `BackupInfo`:
 failed backup.
 
 `status`: `pending` · `running` · `complete` · `failed` (with `error_message`).
-A failed create is **recorded**, not discarded, so it appears in `list`.
+A failed create is **recorded**, not discarded, so it appears in `list`. The
+node that made the attempt keeps the record in memory, not in the repository:
+another node, or this one after a restart, does not list it.
 `key_provider_id` is empty for a `"none"` backup.
 
 `GET /v1/backups/list` returns `{ "backups": [BackupInfo, …], "total": n }`,
@@ -132,6 +132,18 @@ has already passed verification, named per shard.
   "expected_checksum": "9f2c…e41a", "actual_checksum": "9f2c…e41a" }
 ```
 
+Verifying an encrypted backup also unwraps its data key and authenticates its
+sealed manifest, then checks every stored artifact against the digest the
+manifest records, so the server needs the key the backup was taken with.
+`valid` is `false`, with the reasons in `errors`, when the checksum differs,
+the envelope is missing, the manifest cannot be opened (tampered, or the key is
+absent or wrong) or names an unknown run mode, or an artifact is missing,
+altered or not listed. A shard is named by its number and a standalone node's
+unit by its name, for example
+`unit tenant/acme: not found in the backup`. `checksum_match` reports the
+checksum alone and can be `true` while `valid` is `false`. A backup taken with
+`encryption: none` has no manifest: only its checksum is checked.
+
 ## Compression and encryption
 
 `compression` accepts `none` (the default), `zstd` and `snappy`. The value is
@@ -161,7 +173,7 @@ The checksum provides **integrity**; authenticated encryption provides
 | Checksum mismatch under `validate_first` | 409 | `FAILED_PRECONDITION` — restore aborts before touching shards |
 | Snapshot capture failed | 500 | `INTERNAL` — recorded as `status: failed` |
 | Missing permission | 403 | `PERMISSION_DENIED` |
-| Standalone mode | 501 on the routes it registers (see above) | `UNIMPLEMENTED` — `backup service is not configured` |
+| Restore of a standalone node while it serves | 409 | `FAILED_PRECONDITION` — `BackupFullRestoreOnlineError`, before the backup is looked up |
 
 ## Pagination
 

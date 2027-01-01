@@ -476,7 +476,13 @@ func TestGRPC_BackupDelete_Error(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestGRPC_BackupRestore_Success(t *testing.T) {
-	svc := &mockBackupService{}
+	var got service.RestoreOptions
+	svc := &mockBackupService{
+		restoreFn: func(_ context.Context, opts service.RestoreOptions) (*service.RestoreResult, error) {
+			got = opts
+			return &service.RestoreResult{BackupID: opts.BackupID, ShardsRestored: 2}, nil
+		},
+	}
 	client, cleanup := startTestServerFull(t, WithBackupService(svc))
 	defer cleanup()
 
@@ -487,6 +493,9 @@ func TestGRPC_BackupRestore_Success(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("BackupRestore failed: %v", err)
+	}
+	if !got.Online {
+		t.Errorf("service got options %+v, want the request marked online", got)
 	}
 	if resp.GetBackupId() != "backup-001" {
 		t.Fatalf("expected backup_id 'backup-001', got %q", resp.GetBackupId())

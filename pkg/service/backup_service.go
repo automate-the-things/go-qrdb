@@ -27,6 +27,7 @@ import (
 	"io"
 	"log/slog"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"sync"
@@ -246,11 +247,39 @@ type backupManifestUnit struct {
 // shard-payload layers, matching envelopeFormatVersion's own doc comment.
 const manifestAlgorithm = "aes-256-gcm"
 
+// RestorePart names the part of a standalone backup a restore imports.
+type RestorePart int
+
+const (
+	// RestorePartAll is the audit trail and every unit.
+	RestorePartAll RestorePart = iota
+	// RestorePartAudit is the audit trail only.
+	RestorePartAudit
+	// RestorePartSystem is the system unit only.
+	RestorePartSystem
+	// RestorePartTenants is every tenant's unit, and nothing else.
+	RestorePartTenants
+)
+
 // RestoreOptions contains parameters for restoring a backup.
 type RestoreOptions struct {
 	BackupID      string
 	TargetShards  []uint64
 	ValidateFirst bool
+
+	// Part limits a standalone node's restore to one part of the backup, for
+	// a boot that can write each part only at its own point: the audit trail
+	// before it is opened, the system unit once the node is unsealed, the
+	// tenants once their stores exist. The zero value restores everything. A
+	// raft node refuses any other value.
+	Part RestorePart
+
+	// Online marks a request that reached a serving node through a transport.
+	// The transport sets it, never its caller: no wire format has a field for
+	// it. A standalone node refuses such a restore with
+	// *BackupFullRestoreOnlineError, since it can be restored only at boot,
+	// before it serves. A raft node checks each shard instead.
+	Online bool
 
 	// DecryptionKeyRef overrides the key reference stored in the backup's
 	// own envelope (BackupEnvelope.KeyRef) -- useful when restoring on a
@@ -382,8 +411,8 @@ type BackupServicer interface {
 	// RestoreBackup restores data from a backup.
 	RestoreBackup(ctx context.Context, opts RestoreOptions) (*RestoreResult, error)
 
-	// VerifyBackup verifies the integrity of a backup by computing
-	// and comparing checksums.
+	// VerifyBackup reports whether a backup is intact: its checksum and,
+	// for an encrypted backup, its authenticated manifest.
 	VerifyBackup(ctx context.Context, id string) (*VerifyResult, error)
 }
 
@@ -1324,15 +1353,17 @@ func (s *BackupService) loadEntry(ctx context.Context, id string) (*backupEntry,
 		return entry, nil
 	}
 
-	var info BackupInfo
-	if ok {
-		info = entry.info
-	} else {
-		pInfo, err := s.sink.ReadInfo(ctx, id)
-		if err != nil {
-			return nil, err
-		}
-		info = *pInfo
+	// The metadata is read back too, also by the service that wrote it: what
+	// is verified and restored is what any other service finds in the sink.
+	stored, err := s.sink.ReadInfo(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	info := *stored
+	// Everything after this names the backup by info.ID, so a record copied
+	// over another backup's would be opened as the backup it came from.
+	if info.ID != id {
+		return nil, &BackupMetadataMismatchError{BackupID: id, recorded: strconv.Quote(info.ID)}
 	}
 	shards, err := s.sink.ReadShards(ctx, id)
 	if err != nil {
@@ -1364,10 +1395,11 @@ func (s *BackupService) loadEntry(ctx context.Context, id string) (*backupEntry,
 }
 
 // ListBackups returns metadata for all available backups sorted by
-// timestamp descending (newest first).
+// timestamp descending (newest first). A failed attempt is listed too: by the
+// service that made it, since a failed attempt is not written to the sink.
 func (s *BackupService) ListBackups(ctx context.Context) ([]BackupInfo, error) {
 	if s.sink != nil {
-		return s.sink.List(ctx)
+		return s.listWithFailed(ctx)
 	}
 	s.mu.RLock()
 	result := make([]BackupInfo, 0, len(s.backups))
@@ -1379,6 +1411,36 @@ func (s *BackupService) ListBackups(ctx context.Context) ([]BackupInfo, error) {
 	sort.Slice(result, func(i, j int) bool {
 		return result[i].Timestamp.After(result[j].Timestamp)
 	})
+	return result, nil
+}
+
+// listWithFailed lists the sink's backups and the failed attempts this
+// service records, newest first. A failed attempt stands in for whatever its
+// unfinished write left in the sink, as it does in GetBackup.
+func (s *BackupService) listWithFailed(ctx context.Context) ([]BackupInfo, error) {
+	stored, err := s.sink.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var failed []BackupInfo
+	s.mu.RLock()
+	for _, entry := range s.backups {
+		if entry.info.Status == BackupStatusFailed {
+			failed = append(failed, entry.info)
+		}
+	}
+	s.mu.RUnlock()
+	if len(failed) == 0 {
+		return stored, nil
+	}
+
+	result := slices.Clone(failed)
+	for _, info := range stored {
+		if !slices.ContainsFunc(failed, func(f BackupInfo) bool { return f.ID == info.ID }) {
+			result = append(result, info)
+		}
+	}
+	slices.SortStableFunc(result, func(a, b BackupInfo) int { return b.Timestamp.Compare(a.Timestamp) })
 	return result, nil
 }
 
@@ -1400,16 +1462,27 @@ func (s *BackupService) GetBackup(ctx context.Context, id string) (*BackupInfo, 
 	return nil, &BackupNotFoundError{ID: id}
 }
 
-// DeleteBackup removes a backup by ID.
+// DeleteBackup removes a backup by ID, a failed attempt included. An attempt
+// the sink holds nothing of is removed from this service's record alone.
 func (s *BackupService) DeleteBackup(ctx context.Context, id string) error {
 	if id == "" {
 		return &BackupEmptyIDError{}
 	}
 	if s.sink != nil {
 		s.mu.Lock()
+		entry, held := s.backups[id]
 		delete(s.backups, id)
 		s.mu.Unlock()
-		return s.sink.Delete(ctx, id)
+		err := s.sink.Delete(ctx, id)
+		if err == nil || !held || entry.info.Status != BackupStatusFailed {
+			return err
+		}
+		if errors.As(err, new(*BackupNotFoundError)) {
+			return nil
+		}
+		// What the attempt left in the sink is still there, so it stays listed.
+		s.storeBackup(id, entry)
+		return err
 	}
 	s.mu.Lock()
 	_, ok := s.backups[id]
@@ -1589,8 +1662,10 @@ func (s *BackupService) RestoreBackup(ctx context.Context, opts RestoreOptions) 
 		return nil, &BackupEmptyIDError{}
 	}
 	if s.units != nil {
-		// What follows imports shards, which a standalone node has none of.
-		return nil, &BackupUnsupportedError{Op: "restore"}
+		return s.restoreStandaloneBackup(ctx, opts)
+	}
+	if opts.Part != RestorePartAll {
+		return nil, &BackupAddressingModeError{Field: "part", Mode: BackupRunModeRaft}
 	}
 
 	entry, err := s.loadEntry(ctx, opts.BackupID)
@@ -1884,9 +1959,23 @@ func (s *BackupService) DecryptBackupShard(ctx context.Context, id string, shard
 	return plaintext, nil
 }
 
-// VerifyBackup verifies the integrity of a backup by recomputing the
-// checksum and comparing it to the stored value.
+// VerifyBackup reports whether a backup is intact. It recomputes the stored
+// checksum and, for an encrypted backup, unwraps the backup's data key and
+// authenticates its sealed manifest: every shard or unit the manifest lists
+// must be stored with the digest the manifest records. The checksum alone
+// cannot show that, because it is stored beside the artifacts in the clear.
+// Verifying an encrypted backup therefore needs the key it was sealed with.
+// An EncryptionNone backup has no manifest, so only its checksum is checked.
+//
+// A backup that fails a check is a result with Valid false and the reasons
+// in Errors, not an error.
 func (s *BackupService) VerifyBackup(ctx context.Context, id string) (*VerifyResult, error) {
+	return s.VerifyBackupWithKeyRef(ctx, id, "")
+}
+
+// VerifyBackupWithKeyRef is VerifyBackup with keyRef in place of the key
+// reference the backup records. An empty keyRef uses the recorded one.
+func (s *BackupService) VerifyBackupWithKeyRef(ctx context.Context, id, keyRef string) (*VerifyResult, error) {
 	if id == "" {
 		return nil, &BackupEmptyIDError{}
 	}
@@ -1896,14 +1985,107 @@ func (s *BackupService) VerifyBackup(ctx context.Context, id string) (*VerifyRes
 		return nil, err
 	}
 
-	return s.verifyEntry(entry)
+	result, err := s.verifyEntry(entry)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkEncryptionConsistency(entry); err != nil {
+		result.Errors = append(result.Errors, "envelope: "+err.Error())
+		result.Valid = false
+		return result, nil
+	}
+	if entry.envelope == nil {
+		return result, nil
+	}
+	if reasons := s.verifyManifest(ctx, entry, keyRef); len(reasons) > 0 {
+		result.Errors = append(result.Errors, reasons...)
+		result.Valid = false
+	}
+	return result, nil
+}
+
+// verifyManifest authenticates entry's sealed manifest and checks every
+// stored artifact against it. It returns why the backup is not intact, and
+// nothing when it is.
+func (s *BackupService) verifyManifest(ctx context.Context, entry *backupEntry, keyRef string) []string {
+	_, manifest, err := s.resolveManifest(ctx, entry, keyRef)
+	if err != nil {
+		return []string{"manifest: " + err.Error()}
+	}
+
+	switch manifest.RunMode {
+	case BackupRunModeRaft:
+		return verifyRaftManifest(entry, manifest)
+	case BackupRunModeStandalone:
+		return verifyStandaloneManifest(entry, manifest)
+	default:
+		return []string{"manifest: unknown run mode " + strconv.Quote(string(manifest.RunMode))}
+	}
+}
+
+// verifyRaftManifest checks every shard a raft backup's manifest lists.
+func verifyRaftManifest(entry *backupEntry, manifest *backupManifest) []string {
+	var reasons []string
+	listed := make(map[uint64]struct{}, len(manifest.Shards))
+	for _, ms := range manifest.Shards {
+		listed[ms.ShardID] = struct{}{}
+		if reason := artifactFault(entry, ms.ShardID, ms.Digest); reason != "" {
+			reasons = append(reasons, "shard "+strconv.FormatUint(ms.ShardID, 10)+": "+reason)
+		}
+	}
+	return append(reasons, unlistedArtifacts(entry, listed)...)
+}
+
+// verifyStandaloneManifest checks every unit a standalone backup's manifest
+// lists, naming a missing or altered one.
+func verifyStandaloneManifest(entry *backupEntry, manifest *backupManifest) []string {
+	var reasons []string
+	listed := make(map[uint64]struct{}, len(manifest.Units))
+	for _, mu := range manifest.Units {
+		listed[mu.Artifact] = struct{}{}
+		if reason := artifactFault(entry, mu.Artifact, mu.Digest); reason != "" {
+			unit := BackupUnit{Kind: mu.Kind, TenantID: mu.TenantID}
+			reasons = append(reasons, "unit "+unit.Name()+": "+reason)
+		}
+	}
+	return append(reasons, unlistedArtifacts(entry, listed)...)
+}
+
+// artifactFault says what is wrong with a stored artifact whose manifest
+// records digest, or "" when nothing is.
+func artifactFault(entry *backupEntry, artifact uint64, digest string) string {
+	data, ok := entry.shards[artifact]
+	if !ok {
+		return "not found in the backup"
+	}
+	if got := shardDigest(data); got != digest {
+		return "digest mismatch: expected " + digest + ", got " + got
+	}
+	return ""
+}
+
+// unlistedArtifacts names, in order, the stored artifacts a manifest does
+// not list.
+func unlistedArtifacts(entry *backupEntry, listed map[uint64]struct{}) []string {
+	var unlisted []uint64
+	for id := range entry.shards {
+		if _, ok := listed[id]; !ok {
+			unlisted = append(unlisted, id)
+		}
+	}
+	slices.Sort(unlisted)
+	var reasons []string
+	for _, id := range unlisted {
+		reasons = append(reasons, "artifact "+strconv.FormatUint(id, 10)+": not listed in the manifest")
+	}
+	return reasons
 }
 
 // verifyEntry performs the actual checksum verification on a backup entry.
 // The checksum covers exactly what is stored -- ciphertext for an
-// encrypted backup -- so verification never needs key material: it is an
-// integrity check (SHA-256), not an authenticity check (that is what
-// decrypting at restore time confirms).
+// encrypted backup -- so this step never needs key material: it is an
+// integrity check (SHA-256), not an authenticity check. VerifyBackup
+// authenticates the manifest on top of it; a restore does so itself.
 func (s *BackupService) verifyEntry(entry *backupEntry) (*VerifyResult, error) {
 	hasher := sha256.New()
 
