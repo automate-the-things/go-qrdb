@@ -18,7 +18,7 @@
  * adaptation in both directions:
  *
  *   - requests: numeric enums serialize to the canonical service tokens
- *     ("COSINE"/"L2"/"DOT_PRODUCT", "HNSW"/"FLAT"/"IVF") derived from
+ *     ("COSINE"/"L2"/"DOT_PRODUCT", "HNSW"/"FLAT"/"IVF"/"IVF_PQ") derived from
  *     pkg/api/grpc/service_vector.go;
  *   - responses: wire strings (any accepted casing/alias) parse back to
  *     numeric enums.
@@ -135,13 +135,14 @@ describe('vector createNamespace request wire format', () => {
     it('maps every DistanceMetric and VectorIndexType value to its wire token', async () => {
         const cases: Array<{
             metric: 0 | 1 | 2;
-            index: 0 | 1 | 2;
+            index: 0 | 1 | 2 | 3;
             wireMetric: string;
             wireIndex: string;
         }> = [
             { metric: 0, index: 0, wireMetric: 'COSINE', wireIndex: 'HNSW' },
             { metric: 1, index: 1, wireMetric: 'L2', wireIndex: 'FLAT' },
             { metric: 2, index: 2, wireMetric: 'DOT_PRODUCT', wireIndex: 'IVF' },
+            { metric: 0, index: 3, wireMetric: 'COSINE', wireIndex: 'IVF_PQ' },
         ];
 
         for (const c of cases) {
@@ -271,6 +272,7 @@ describe('vector enum codecs', () => {
         expect(indexTypeToRestWire(0)).toBe('HNSW');
         expect(indexTypeToRestWire(1)).toBe('FLAT');
         expect(indexTypeToRestWire(2)).toBe('IVF');
+        expect(indexTypeToRestWire(3)).toBe('IVF_PQ');
     });
 
     it('maps numeric enums to Wails IPC tokens (sdk/go/transport/vector_types.go canon)', () => {
@@ -280,6 +282,7 @@ describe('vector enum codecs', () => {
         expect(indexTypeToIpcWire(0)).toBe('hnsw');
         expect(indexTypeToIpcWire(1)).toBe('flat');
         expect(indexTypeToIpcWire(2)).toBe('ivf_flat');
+        expect(indexTypeToIpcWire(3)).toBe('ivf_pq');
     });
 
     it('parses wire strings case-insensitively with aliases', () => {
@@ -295,6 +298,9 @@ describe('vector enum codecs', () => {
         expect(wireToIndexType('FLAT')).toBe(1);
         expect(wireToIndexType('ivf')).toBe(2);
         expect(wireToIndexType('IVF_FLAT')).toBe(2);
+        expect(wireToIndexType('ivf_pq')).toBe(3);
+        expect(wireToIndexType('IVF_PQ')).toBe(3);
+        expect(wireToIndexType(3)).toBe(3);
     });
 
     it('falls back to server defaults for unknown values (L2, HNSW)', () => {

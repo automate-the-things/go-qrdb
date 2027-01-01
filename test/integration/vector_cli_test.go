@@ -528,6 +528,23 @@ func TestVector_CLI_FlatAndIVFIndexTypes(t *testing.T) {
 	}
 }
 
+// TestVector_CLI_IVFPQIndexType pins, over every CLI transport, that a
+// namespace created with --index-type ivf-pq is built, searched, rebuilt and
+// reported as that index type, that a get returns the stored vector and not a
+// quantized one, and that a dimension the default eight subvectors do not
+// divide is refused at creation with the key named.
+func TestVector_CLI_IVFPQIndexType(t *testing.T) {
+	t.Parallel()
+	node := startMultiProtocolNode(t)
+
+	for _, proto := range multiProtocols {
+		proto := proto
+		t.Run(proto.name, func(t *testing.T) {
+			testVectorIVFPQNamespaceOverProtocol(t, node, proto)
+		})
+	}
+}
+
 // TestVector_CLI_ManhattanCrossTransport proves a Manhattan namespace keeps
 // its metric on every transport: a namespace created over each protocol is
 // inspected over every protocol, and each must report manhattan. The
@@ -659,6 +676,90 @@ func testVectorIVFNamespaceOverProtocol(t *testing.T, node *multiProtoNode, prot
 	if len(ids) != 1 || ids[0] != 7 {
 		t.Fatalf("[%s] IVF search from (20,20) = %v, want [7] (exact match)", proto.name, ids)
 	}
+}
+
+func testVectorIVFPQNamespaceOverProtocol(t *testing.T, node *multiProtoNode, proto multiProtocol) {
+	t.Helper()
+	ns := fmt.Sprintf("vecpq-%s-%d", proto.name, time.Now().UnixNano())
+
+	out, err := runCLIProto(t, node, proto, "vector", "namespace", "create",
+		"--namespace", ns+"-odd", "--dimension", "6", "--distance-metric", "euclidean", "--index-type", "ivf-pq")
+	if err == nil {
+		t.Fatalf("[%s] IVF_PQ namespace of dimension 6 created, want a refusal (output: %s)", proto.name, out)
+	}
+	if !strings.Contains(out, "num_subvectors") {
+		t.Fatalf("[%s] refusal of dimension 6 = %q, want it to name num_subvectors", proto.name, out)
+	}
+
+	out, err = runCLIProto(t, node, proto, "vector", "namespace", "create",
+		"--namespace", ns, "--dimension", "8", "--distance-metric", "euclidean", "--index-type", "ivf-pq")
+	if err != nil {
+		t.Fatalf("[%s] vector namespace create --index-type ivf-pq: %v\noutput: %s", proto.name, err, out)
+	}
+
+	// 300 distinct vectors, more than the 256 the index trains on by default.
+	type entry struct {
+		ID     uint64    `json:"id"`
+		Vector []float32 `json:"vector"`
+	}
+	entries := make([]entry, 300)
+	for i := range entries {
+		vec := make([]float32, 8)
+		vec[0], vec[1] = float32(i%20), float32(i/20)
+		for j := 2; j < len(vec); j++ {
+			vec[j] = float32(i * (2*j + 1) % 17)
+		}
+		entries[i] = entry{ID: uint64(i + 1), Vector: vec}
+	}
+	payload, err := json.Marshal(entries)
+	if err != nil {
+		t.Fatalf("[%s] encode IVF_PQ batch fixture: %v", proto.name, err)
+	}
+	batchFile := filepath.Join(t.TempDir(), "ivfpq-batch.json")
+	if err = os.WriteFile(batchFile, payload, 0o600); err != nil {
+		t.Fatalf("[%s] write IVF_PQ batch fixture: %v", proto.name, err)
+	}
+	if out, err = runCLIProto(t, node, proto, "vector", "batch-upsert", "--namespace", ns, "--file", batchFile); err != nil {
+		t.Fatalf("[%s] vector batch-upsert %s: %v\noutput: %s", proto.name, ns, err, out)
+	}
+
+	target := entries[122]
+	parts := make([]string, len(target.Vector))
+	for i, c := range target.Vector {
+		parts[i] = fmt.Sprint(c)
+	}
+	query := strings.Join(parts, ",")
+	check := func(stage string) {
+		t.Helper()
+		ids, out, err := searchVectorIDsOverProtocol(t, node, proto, ns, query, "3")
+		if err != nil {
+			t.Fatalf("[%s] %s: IVF_PQ search: %v\noutput: %s", proto.name, stage, err, out)
+		}
+		if len(ids) != 3 || ids[0] != target.ID {
+			t.Fatalf("[%s] %s: IVF_PQ search = %v, want three hits with %d first (exact match)", proto.name, stage, ids, target.ID)
+		}
+		for _, report := range []struct {
+			args []string
+			want string
+		}{
+			{[]string{"vector", "namespace", "info", "--namespace", ns}, "IndexType:      ivf-pq\n"},
+			{[]string{"vector", "index-stats", "--namespace", ns}, "IndexType:        ivf-pq\n"},
+			{[]string{"vector", "get", "--namespace", ns, "--id", fmt.Sprint(target.ID)}, "Vector:    " + query + "\n"},
+		} {
+			out, err := runCLIProto(t, node, proto, report.args...)
+			if err != nil {
+				t.Fatalf("[%s] %s: %v: %v\noutput: %s", proto.name, stage, report.args, err, out)
+			}
+			if !strings.Contains(out, report.want) {
+				t.Fatalf("[%s] %s: %v = %q, want %q", proto.name, stage, report.args, out, report.want)
+			}
+		}
+	}
+	check("filled")
+	if out, err = runCLIProto(t, node, proto, "vector", "rebuild-index", "--namespace", ns); err != nil {
+		t.Fatalf("[%s] vector rebuild-index %s: %v\noutput: %s", proto.name, ns, err, out)
+	}
+	check("rebuilt")
 }
 
 // testVectorCosineNamespaceOverProtocol creates a cosine namespace of

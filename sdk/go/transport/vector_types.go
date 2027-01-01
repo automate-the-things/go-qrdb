@@ -38,16 +38,19 @@ const (
 	IndexHNSW    VectorIndexType = "hnsw"
 	IndexFlat    VectorIndexType = "flat"
 	IndexIVFFlat VectorIndexType = "ivf_flat"
+	IndexIVFPQ   VectorIndexType = "ivf_pq"
 )
 
 // serverIndexTypes maps every index-type name a server reports, upper-cased,
-// to its VectorIndexType: the service's canonical names (HNSW, FLAT, IVF) and
-// the SDK's own, which a namespace record written by an SDK client carries.
+// to its VectorIndexType: the service's canonical names (HNSW, FLAT, IVF,
+// IVF_PQ) and the SDK's own, which a namespace record written by an SDK client
+// carries.
 var serverIndexTypes = map[string]VectorIndexType{
 	"HNSW":     IndexHNSW,
 	"FLAT":     IndexFlat,
 	"IVF":      IndexIVFFlat,
 	"IVF_FLAT": IndexIVFFlat,
+	"IVF_PQ":   IndexIVFPQ,
 }
 
 // ParseVectorIndexType resolves an index-type name a server reports,

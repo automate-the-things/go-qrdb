@@ -17,6 +17,7 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/api"
 	"github.com/jeremyhahn/go-qrdb/pkg/interfaces"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/vector"
 	vectorindex "github.com/jeremyhahn/go-qrdb/pkg/vector"
@@ -35,6 +36,7 @@ var vectorIndexTypes = map[string]string{
 	"FLAT":     "FLAT",
 	"IVF":      "IVF",
 	"IVF_FLAT": "IVF",
+	"IVF_PQ":   "IVF_PQ",
 }
 
 // liveIndexTypes maps each canonical index type built through the live-index
@@ -42,8 +44,9 @@ var vectorIndexTypes = map[string]string{
 // directly, because the live-index HNSW does not take the namespace's
 // index_config.
 var liveIndexTypes = map[string]vectorindex.IndexType{
-	"FLAT": vectorindex.IndexFlat,
-	"IVF":  vectorindex.IndexIVFFlat,
+	"FLAT":   vectorindex.IndexFlat,
+	"IVF":    vectorindex.IndexIVFFlat,
+	"IVF_PQ": vectorindex.IndexIVFPQ,
 }
 
 // liveIndexMetrics maps each metric a namespace may be created with to its
@@ -122,7 +125,7 @@ func checkStoredGeometry(scoped string, info *vector.NamespaceInfo) error {
 	return nil
 }
 
-// newLiveNamespaceIndex builds a FLAT or IVF namespace index through
+// newLiveNamespaceIndex builds a FLAT, IVF or IVF_PQ namespace index through
 // vectorindex.NewLiveIndex, the path the replicated engine replays, so the
 // index a namespace answers from is the one its record names.
 func newLiveNamespaceIndex(info *vector.NamespaceInfo, indexType vectorindex.IndexType, metric hnsw.DistanceMetric, params map[string]string) (interfaces.HNSWIndex, error) {
@@ -138,9 +141,25 @@ func newLiveNamespaceIndex(info *vector.NamespaceInfo, indexType vectorindex.Ind
 	return &liveIndexAdapter{namespace: info.Name, live: live, dimension: info.Dimension}, nil
 }
 
-// checkGeometryFeature refuses a create of any index type whose metric's
-// record value needs a cluster feature (vectorindex.MetricFeature) that is not
-// yet active for this service's group, with *VectorMetricNotActiveError. HNSW
+// validateIndexConfig refuses the index_config of an IVF_PQ namespace that
+// cannot build its index, with an *InvalidVectorError naming the key. The
+// index it builds to find out is empty. The other index types take any value.
+func validateIndexConfig(info *vector.NamespaceInfo, indexConfig map[string]string) error {
+	metric, indexType, err := parseNamespaceGeometry(info.DistanceMetric, info.IndexType)
+	if err != nil || liveIndexTypes[indexType] != vectorindex.IndexIVFPQ {
+		return nil // An unknown name is refused where the index is opened.
+	}
+	_, err = newLiveNamespaceIndex(info, vectorindex.IndexIVFPQ, metric, indexConfig)
+	if refused, ok := errors.AsType[*api.IVFConfigValidationError](err); ok {
+		return &InvalidVectorError{Reason: "index_config: " + refused.Message}
+	}
+	return err
+}
+
+// checkGeometryFeature refuses a create whose index type or metric has a
+// record value that needs a cluster feature (vectorindex.IndexTypeFeature,
+// vectorindex.MetricFeature) not yet active for this service's group, with
+// *VectorMetricNotActiveError. HNSW
 // is gated as FLAT and IVF are: its namespace replicates the metric too, and a
 // replica running an older binary reads a metric it does not know as L2, so a
 // Manhattan HNSW namespace would rank differently on that replica. The gates
@@ -148,18 +167,26 @@ func newLiveNamespaceIndex(info *vector.NamespaceInfo, indexType vectorindex.Ind
 // neither -- standalone, or a test double -- has every replica running this
 // binary, so nothing is refused.
 func (v *vectorService) checkGeometryFeature(metric hnsw.DistanceMetric, indexType string) error {
-	feature, gated := vectorindex.MetricFeature(liveIndexMetrics[metric])
-	if !gated {
-		return nil
-	}
 	gates := v.featureGates
 	if gates == nil {
 		gates, _ = v.raftNode.(FeatureGatedHost)
 	}
-	if gates == nil || gates.FeatureEnabled(v.shardID, feature) {
+	if gates == nil {
 		return nil
 	}
-	return &VectorMetricNotActiveError{IndexType: indexType, Feature: feature, ShardID: v.shardID}
+	if needed, gated := vectorindex.IndexTypeFeature(liveIndexTypes[indexType]); gated && !gates.FeatureEnabled(v.shardID, needed) {
+		return &VectorMetricNotActiveError{IndexType: indexType, Feature: needed, ShardID: v.shardID}
+	}
+	if needed, gated := vectorindex.MetricFeature(liveIndexMetrics[metric]); gated && !gates.FeatureEnabled(v.shardID, needed) {
+		return &VectorMetricNotActiveError{IndexType: indexType, Feature: needed, ShardID: v.shardID}
+	}
+	return nil
+}
+
+// codedIndex is a live index that holds codes instead of vectors.
+type codedIndex interface {
+	SearchExact(query []float32, k int, read func(id uint64) ([]float32, error)) ([]vectorindex.IndexHit, error)
+	IndexBytes() int64
 }
 
 // liveIndexAdapter presents a vectorindex.LiveIndex as the service's
@@ -186,10 +213,29 @@ func (a *liveIndexAdapter) Delete(id uint64) error {
 
 // Search returns up to k nearest neighbours of query.
 func (a *liveIndexAdapter) Search(query []float32, k int) ([]*interfaces.HNSWSearchResult, error) {
+	return a.results(func() ([]vectorindex.IndexHit, error) {
+		return a.live.Search(query, k)
+	})
+}
+
+// SearchExact is Search ranked by the vectors read returns. An index that
+// holds whole vectors ranks by them already and does not call read.
+func (a *liveIndexAdapter) SearchExact(query []float32, k int, read func(id uint64) ([]float32, error)) ([]*interfaces.HNSWSearchResult, error) {
+	coded, ok := a.live.(codedIndex)
+	if !ok {
+		return a.Search(query, k)
+	}
+	return a.results(func() ([]vectorindex.IndexHit, error) {
+		return coded.SearchExact(query, k, read)
+	})
+}
+
+// results runs find and returns its hits in the service's form.
+func (a *liveIndexAdapter) results(find func() ([]vectorindex.IndexHit, error)) ([]*interfaces.HNSWSearchResult, error) {
 	if a.live.Count() == 0 {
 		return nil, hnsw.ErrEmptyIndex
 	}
-	hits, err := a.live.Search(query, k)
+	hits, err := find()
 	switch {
 	case errors.Is(err, vectorindex.ErrIndexNotReady):
 		_, logical := unscopedNamespace(a.namespace)
@@ -207,6 +253,16 @@ func (a *liveIndexAdapter) Search(query []float32, k int) ([]*interfaces.HNSWSea
 // Count returns the number of vectors held.
 func (a *liveIndexAdapter) Count() int64 {
 	return a.live.Count()
+}
+
+// indexBytes returns the measured size of an index of codes. ok is false for
+// an index that holds whole vectors, whose size follows from its count.
+func (a *liveIndexAdapter) indexBytes() (size uint64, ok bool) {
+	coded, ok := a.live.(codedIndex)
+	if !ok {
+		return 0, false
+	}
+	return uint64(coded.IndexBytes()), true
 }
 
 // GetStats reports the vector count and dimension; a FLAT or IVF index has no

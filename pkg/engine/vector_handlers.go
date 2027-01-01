@@ -187,6 +187,17 @@ func vectorGeometry(namespace string, dimension uint32, metric, indexType byte) 
 	return nil
 }
 
+// validateIndexParams refuses a record whose index cannot be built from its
+// parameters, before it is stored. Only an IVF_PQ index refuses parameters;
+// its empty index holds no data yet, so building it costs nothing.
+func validateIndexParams(namespace string, rec vector.NamespaceRecord) error {
+	if rec.IndexType != vector.IndexIVFPQ {
+		return nil
+	}
+	_, err := vector.NewLiveIndex(namespace, rec)
+	return err
+}
+
 // applyVectorNamespaceCreate applies protocol.OpVectorNamespaceCreate.
 func applyVectorNamespaceCreate(batch storage.Batch, payload []byte) (sm.Result, error) {
 	p, err := protocol.DecodeVectorNamespaceCreate(payload)
@@ -216,6 +227,9 @@ func applyVectorNamespaceCreate(batch storage.Batch, payload []byte) (sm.Result,
 		NextID:             1,
 		TrainingGeneration: 0,
 		CreatedAtUnixNano:  p.CreatedAtUnixNano,
+	}
+	if err := validateIndexParams(p.Name, rec); err != nil {
+		return sm.Result{}, err
 	}
 	if err := putNamespaceRecord(batch, p.Name, rec); err != nil {
 		return sm.Result{}, err
@@ -603,6 +617,9 @@ func applyVectorIndexReconfigure(batch storage.Batch, payload []byte) (sm.Result
 	rec.IndexType = p.IndexType
 	rec.IndexParams = p.IndexParams
 	rec.TrainingGeneration++
+	if err := validateIndexParams(p.Name, *rec); err != nil {
+		return sm.Result{}, err
+	}
 	if err := putNamespaceRecord(batch, p.Name, *rec); err != nil {
 		return sm.Result{}, err
 	}
