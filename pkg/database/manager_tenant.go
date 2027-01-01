@@ -233,16 +233,17 @@ func (m *Manager) reconcile(ctx context.Context, cat Catalog, key dbKey, db *Dat
 		return true, m.release(ctx, cat, key, db)
 	}
 	db.obsolete.Store(false)
-	if etcdChanged && !meta.Dropping {
-		// Another node updated the etcd setting: this node's listener
-		// follows the record it now applies.
-		m.observeEtcd(key.tenant, key.name)
-	}
 	switch {
 	case meta.Dropping:
 		db.SetDropping(true)
 	case db.Dropping():
 		m.clearDropFence(ctx, cat, key, db)
+	}
+	if etcdChanged && !meta.Dropping {
+		// Another node updated the etcd setting: this node's listener
+		// follows the record it now applies. Last, because the wait for it
+		// may use up ctx.
+		m.observeEtcd(ctx, key.tenant, key.name)
 	}
 	return false, nil
 }
@@ -352,7 +353,7 @@ func (m *Manager) release(ctx context.Context, cat Catalog, key dbKey, db *Datab
 	if !m.databases.CompareAndDelete(key, db) {
 		return nil
 	}
-	m.observeEtcd(key.tenant, key.name)
+	m.observeEtcd(ctx, key.tenant, key.name)
 	if db.Status() == StatusOpen || db.Status() == StatusSealed {
 		if err := db.Close(); err != nil {
 			m.logger.Warn("released database did not close",

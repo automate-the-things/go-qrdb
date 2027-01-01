@@ -1,0 +1,161 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package database
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+)
+
+// etcdTurnWait bounds a wait in a test for something the etcd turns do.
+const etcdTurnWait = 10 * time.Second
+
+// eventually fails the test unless cond holds within etcdTurnWait.
+func eventually(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(etcdTurnWait); !cond(); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("not within %s: %s", etcdTurnWait, what)
+		}
+	}
+}
+
+// awaitEtcdTurnsEnded waits until m runs no etcd observer call and none is
+// asked for.
+func awaitEtcdTurnsEnded(t *testing.T, m *Manager) {
+	t.Helper()
+	eventually(t, "every etcd turn ends", func() bool {
+		m.etcdTurnsMu.Lock()
+		defer m.etcdTurnsMu.Unlock()
+		return len(m.etcdTurns) == 0
+	})
+}
+
+// within returns what c delivers, and fails the test when that takes longer
+// than etcdTurnWait.
+func within(t *testing.T, what string, c <-chan error) error {
+	t.Helper()
+	select {
+	case err := <-c:
+		return err
+	case <-time.After(etcdTurnWait):
+		t.Fatalf("%s did not return within %s", what, etcdTurnWait)
+		return nil
+	}
+}
+
+// TestEtcdObserver_BlockedCallDoesNotHoldItsCaller: a caller whose change
+// starts the observer's first call returns when its context ends, with the
+// call still running. A change asked for meanwhile is told after that call,
+// by the same run.
+func TestEtcdObserver_BlockedCallDoesNotHoldItsCaller(t *testing.T) {
+	moved := &EtcdConfig{Enabled: true, ListenAddr: "127.0.0.1:2380"}
+	callers := map[string]struct {
+		run  func(ctx context.Context, a *Manager, db *Database) error
+		want error
+	}{
+		"update": {
+			run:  func(ctx context.Context, a *Manager, db *Database) error { return a.applyEtcd(ctx, db) },
+			want: context.Canceled,
+		},
+		"follow": {
+			run: func(ctx context.Context, a *Manager, _ *Database) error {
+				return a.FollowCatalogRecord(ctx, settingsOrderTenant, settingsOrderDB)
+			},
+		},
+	}
+	for name, caller := range callers {
+		t.Run(name, func(t *testing.T) {
+			a, b, _ := newSettingsOrderNodes(t)
+			if err := a.UpdateEtcd(settingsOrderDB, &EtcdConfig{}); err != nil {
+				t.Fatalf("UpdateEtcd(disabled): %v", err)
+			}
+			if err := b.UpdateEtcd(settingsOrderDB, settingsOrderEtcd()); err != nil {
+				t.Fatalf("UpdateEtcd on node b: %v", err)
+			}
+			o := newBlockingObserver()
+			a.SetEtcdObserver(o.observe)
+			db, _ := a.Local(settingsOrderDB, settingsOrderTenant)
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			returned := make(chan error, 1)
+			go func() { returned <- caller.run(ctx, a, db) }()
+			<-o.entered
+			cancel()
+			select {
+			case err := <-returned:
+				if !errors.Is(err, caller.want) {
+					t.Errorf("caller returned %v, want %v", err, caller.want)
+				}
+			case <-time.After(etcdTurnWait):
+				t.Errorf("the caller is held by the observer's call past its context")
+			}
+
+			if err := b.UpdateEtcd(settingsOrderDB, moved); err != nil {
+				t.Errorf("UpdateEtcd on node b: %v", err)
+			}
+			if err := a.FollowCatalogRecord(context.Background(), settingsOrderTenant, settingsOrderDB); err != nil {
+				t.Errorf("FollowCatalogRecord: %v", err)
+			}
+			close(o.release)
+			awaitEtcdTurnsEnded(t, a)
+			if len(o.applied) != 2 || !sameEtcd(o.applied[1], moved) {
+				t.Fatalf("observer applied %+v, want two calls and %+v last", o.applied, moved)
+			}
+		})
+	}
+}
+
+// TestManagerClose_EndsTheEtcdTurns: Close returns once the running observer
+// call has ended. The turn behind it is not run, and its waiter is told so, as
+// is one that asks for a turn of the closed manager.
+func TestManagerClose_EndsTheEtcdTurns(t *testing.T) {
+	a, b, _ := newSettingsOrderNodes(t)
+	o := newBlockingObserver()
+	finish := startBlockedFollow(t, a, b, o, settingsOrderEtcd())
+	defer finish()
+	db, _ := a.Local(settingsOrderDB, settingsOrderTenant)
+
+	queued := make(chan error, 1)
+	go func() { queued <- a.applyEtcd(context.Background(), db) }()
+	eventually(t, "the update asks for a turn", func() bool { return etcdTurnAsked(a) })
+	closed := make(chan error, 1)
+	go func() { closed <- a.Close() }()
+	eventually(t, "Close stops the turns", func() bool {
+		a.etcdTurnsMu.Lock()
+		defer a.etcdTurnsMu.Unlock()
+		return a.etcdTurnsClosed
+	})
+	select {
+	case err := <-closed:
+		t.Fatalf("Close returned %v while the observer was called", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	finish()
+	if err := within(t, "Close", closed); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if err := within(t, "the queued update", queued); !errors.Is(err, errEtcdTurnsClosed) {
+		t.Fatalf("the queued update = %v, want %v", err, errEtcdTurnsClosed)
+	}
+	if err := a.applyEtcd(context.Background(), db); !errors.Is(err, errEtcdTurnsClosed) {
+		t.Fatalf("an update after Close = %v, want %v", err, errEtcdTurnsClosed)
+	}
+	if len(o.applied) != 1 {
+		t.Fatalf("observer called %d times, want only the call that was running", len(o.applied))
+	}
+}

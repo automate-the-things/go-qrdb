@@ -299,7 +299,7 @@ func (o *blockingObserver) observe(_, _ string, cfg *EtcdConfig) error {
 
 // startBlockedFollow has node a follow node b's change to cfg on another
 // goroutine, up to a's observer o, which holds it. The returned function lets
-// it go on and waits for its end.
+// it go on and waits for its end and that of every turn asked for since.
 func startBlockedFollow(t *testing.T, a, b *Manager, o *blockingObserver, cfg *EtcdConfig) (finish func()) {
 	t.Helper()
 	// Registered while etcd is disabled, o is not called for the open entry.
@@ -324,6 +324,7 @@ func startBlockedFollow(t *testing.T, a, b *Manager, o *blockingObserver, cfg *E
 		if err := <-done; err != nil {
 			t.Errorf("the held follow: %v", err)
 		}
+		awaitEtcdTurnsEnded(t, a)
 	})
 }
 
@@ -875,7 +876,7 @@ func TestSettingsUpdate_SecondReadRefusals(t *testing.T) {
 }
 
 // TestSettingsUpdate_ObserverResolvesTheDatabase: the observer resolves the
-// database again on the goroutine that notified it, as the server's does, and
+// database again from inside its own call, as the server's does, and
 // that lookup adopts a setting and has it told in turn. Neither the update nor
 // the follow deadlocks, and the calls follow each other, never nested.
 func TestSettingsUpdate_ObserverResolvesTheDatabase(t *testing.T) {
@@ -926,6 +927,7 @@ func TestSettingsUpdate_ObserverResolvesTheDatabase(t *testing.T) {
 			case <-time.After(30 * time.Second):
 				t.Fatalf("%s did not return: a notification inside the observer deadlocked", name)
 			}
+			awaitEtcdTurnsEnded(t, a)
 			if deepest != 1 || len(seen) != 1+len(addrs) {
 				t.Fatalf("%d notifications, %d deep; want %d, one at a time", len(seen), deepest, 1+len(addrs))
 			}
@@ -1017,6 +1019,7 @@ func TestSettingsUpdate_ConcurrentWritersAndReadersConverge(t *testing.T) {
 			}
 			record := catalogRecord(t, a, settingsOrderTenant, settingsOrderDB)
 			assertSettings(t, a, record.Protocol, record.SQL)
+			awaitEtcdTurnsEnded(t, a)
 			if !sameEtcd(last, record.Protocol.Etcd) {
 				t.Fatalf("etcd observer was last told %+v, want the applied %+v", last, record.Protocol.Etcd)
 			}

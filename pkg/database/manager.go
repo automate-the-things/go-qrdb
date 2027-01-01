@@ -149,9 +149,13 @@ type Manager struct {
 	etcdObserver atomic.Pointer[etcdObserverRef]
 	// etcdTurns holds an entry for every database whose etcdObserver call is
 	// running: the turn to run after it, nil when none was asked for (see
-	// takeEtcdTurn). Guarded by etcdTurnsMu, which is never held over a call.
-	etcdTurnsMu sync.Mutex
-	etcdTurns   map[dbKey]*etcdTurn
+	// takeEtcdTurn). etcdTurnsClosed is set by Close, and no turn starts
+	// after it. Both are guarded by etcdTurnsMu, which is never held over a
+	// call. etcdRunners counts the goroutines that run the turns.
+	etcdTurnsMu     sync.Mutex
+	etcdTurns       map[dbKey]*etcdTurn
+	etcdTurnsClosed bool
+	etcdRunners     sync.WaitGroup
 	// catalogTenants names the tenants whose catalog records live in a home
 	// of their own, for FollowCatalog (see SetCatalogTenants).
 	catalogTenants atomic.Pointer[func() []string]
@@ -964,7 +968,7 @@ func (m *Manager) create(ctx context.Context, cfg DatabaseConfig, creds seal.Cre
 		slog.String("name", cfg.Name),
 		slog.String("backend", string(cfg.Backend)))
 
-	m.observeEtcdEnabled(db)
+	m.observeEtcdEnabled(ctx, db)
 	return db, nil
 }
 
@@ -1030,7 +1034,14 @@ func (m *Manager) openRecord(ctx context.Context, key dbKey, meta DatabaseMeta) 
 	if refusal, held := m.ownerRefusal(key, current); held {
 		return nil, refusal
 	}
-	return m.openMeta(key, current)
+	db, err := m.openMeta(key, current)
+	if err != nil {
+		return nil, err
+	}
+	if !db.Dropping() {
+		m.observeEtcdEnabled(ctx, db)
+	}
+	return db, nil
 }
 
 // currentRecord returns the catalog's record under key, or *NotFoundError
@@ -1255,9 +1266,6 @@ func (m *Manager) openMeta(key dbKey, meta DatabaseMeta) (*Database, error) {
 		slog.String("name", name),
 		slog.String("backend", string(meta.Backend)))
 
-	if !meta.Dropping {
-		m.observeEtcdEnabled(db)
-	}
 	return db, nil
 }
 
@@ -1896,7 +1904,7 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 			return errors.Join(superseded, &DropError{Name: name, Err: fmt.Errorf("remove the superseded drop's directory %q: %w", dbDir, err)})
 		}
 		if m.databases.CompareAndDelete(key, db) {
-			m.observeEtcd(db.TenantID(), name)
+			m.observeEtcd(ctx, db.TenantID(), name)
 		}
 		return superseded
 	}
@@ -1916,7 +1924,7 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 	//    adjacent to it, so the window in which the two disagree is as narrow
 	//    as it can be made without a persisted marker (go-qrdb#425).
 	if m.databases.CompareAndDelete(key, db) {
-		m.observeEtcd(db.TenantID(), name)
+		m.observeEtcd(ctx, db.TenantID(), name)
 	}
 
 	// 6. The provider namespace an object-storage database owned. Only now,
@@ -2081,7 +2089,7 @@ func (m *Manager) updateProtocol(db *Database, protocol ProtocolConfig) error {
 		return err
 	}
 	if etcdChanged {
-		m.observeEtcd(db.TenantID(), db.Name())
+		m.observeEtcd(context.Background(), db.TenantID(), db.Name())
 	}
 
 	m.logger.Info("database protocol config updated",
@@ -2417,7 +2425,7 @@ func (m *Manager) updateSQL(db *Database, sqlCfg *SQLConfig) error {
 		return err
 	}
 	if etcdChanged {
-		m.observeEtcd(db.TenantID(), db.Name())
+		m.observeEtcd(context.Background(), db.TenantID(), db.Name())
 	}
 	m.logger.Info("database sql config updated",
 		slog.String("name", db.Name()),
@@ -2739,12 +2747,15 @@ func (m *Manager) SealBarrierDatabases() error {
 // seals every database barrier its barrier manager holds, wiping each root
 // key and DEK, so no close -- a shutdown, a failed boot, a data-plane
 // teardown -- leaves a database key in memory: the manager's close is the one
-// owner of that wipe, and every path that drops the manager closes it.
+// owner of that wipe, and every path that drops the manager closes it. It then
+// waits for the running EtcdObserver calls to end, before it closes the
+// databases they may resolve, and starts no other.
 func (m *Manager) Close() error {
 	var firstErr error
 	if bm := m.BarrierManager(); bm != nil {
 		firstErr = bm.SealAll()
 	}
+	m.closeEtcdTurns()
 	m.databases.Range(func(key, value any) bool {
 		db := mustDatabase(value)
 		status := db.Status()
