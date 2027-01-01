@@ -14,11 +14,20 @@
 package embedded
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
+	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/rbac"
+	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
@@ -139,6 +148,49 @@ func TestTransportBackup_CreateBackup_NilService(t *testing.T) {
 	var nilSvc *NilServiceError
 	if !errors.As(err, &nilSvc) {
 		t.Fatalf("expected NilServiceError, got %T: %v", err, err)
+	}
+}
+
+// captureCounter is a standalone node's units that count the captures.
+type captureCounter struct{ captures int }
+
+func (*captureCounter) Units(context.Context) ([]service.BackupUnit, error) { return nil, nil }
+
+func (c *captureCounter) Capture(context.Context, []service.BackupUnit) (*service.StandaloneCapture, error) {
+	c.captures++
+	return nil, errors.New("captured")
+}
+
+// TestTransportBackup_CreateBackup_UnauthorizedCapturesNothing: a capture
+// checks no permission itself, so the caller must be refused before it. A
+// tenant's officer holding backup:create is refused, for a backup holds
+// every tenant's records; the system tenant's officer reaches the capture.
+func TestTransportBackup_CreateBackup_UnauthorizedCapturesNothing(t *testing.T) {
+	const other = "acme"
+	roles := authtest.BuiltInRoles(t, tenantid.System, other)
+	keyDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(keyDir, "backup.key"), bytes.Repeat([]byte{7}, 32), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	units := &captureCounter{}
+	backupSvc, err := service.NewBackupService(nil, service.WithKeyDir(keyDir), service.WithStandaloneUnits(units))
+	if err != nil {
+		t.Fatalf("NewBackupService: %v", err)
+	}
+	tr, err := New(newMockKVService(), &mockAdminService{}, WithBackupService(backupSvc),
+		WithAuthMiddleware(authmw.New(rbac.New(roles), authmw.WithRoleResolver(roles))))
+	if err != nil {
+		t.Fatalf("New transport: %v", err)
+	}
+	for _, tc := range []struct {
+		tenantID string
+		captures int
+	}{{other, 0}, {tenantid.System, 1}} {
+		id := authtest.Grant(t, roles, authtest.SOIdentity(tc.tenantID, "officer@"+tc.tenantID), permission.BackupCreate)
+		_, err := tr.CreateBackup(ctxFor(id), &transport.BackupRequest{Destination: "local", KeyRef: "backup.key"})
+		if errors.Is(err, auth.ErrUnauthorized) != (tc.captures == 0) || units.captures != tc.captures {
+			t.Errorf("%s: CreateBackup = %v after %d captures; want %d", tc.tenantID, err, units.captures, tc.captures)
+		}
 	}
 }
 

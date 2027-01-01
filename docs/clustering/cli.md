@@ -111,15 +111,17 @@ Add a replica to a shard.
 
 The replica is committed with its Raft member identity. A node the cluster
 already knows needs nothing more: its identity is read from the committed
-membership. A brand-new node needs `--identity`, printed from its certificate
-by `qrdbd node-identity --cert`; without it the add is refused with a message
+membership, or, for a node that joined with a token or an approval, from the
+record made when a member signed its certificate. Any other brand-new node
+needs `--identity`, printed from its certificate by
+`qrdbd node-identity --cert`; without it the add is refused with a message
 saying so. An `--identity` that contradicts the committed one is refused.
 
 | Flag | Type | Meaning |
 |---|---|---|
 | `--shard-id` | uint | shard ID (required) |
 | `--replica-id` | uint | replica ID (required) |
-| `--identity` | string | the replica's member identity (`spki:<hex>`); required only for a node no committed membership names |
+| `--identity` | string | the replica's member identity (`spki:<hex>`); required only for a node that neither a committed membership nor a cluster join record names |
 
 ```bash
 qrdb admin member add node4.example.com:63001 --shard-id 1 --replica-id 4 \
@@ -137,7 +139,7 @@ the Raft role the new replica comes up in. Promote it to a voter later with
 |---|---|---|
 | `--shard-id` | uint | shard ID (required) |
 | `--replica-id` | uint | replica ID (required) |
-| `--identity` | string | the replica's member identity (`spki:<hex>`); required only for a node no committed membership names |
+| `--identity` | string | the replica's member identity (`spki:<hex>`); required only for a node that neither a committed membership nor a cluster join record names |
 
 ```bash
 qrdb admin member add-observer node5.example.com:63001 --shard-id 1 --replica-id 5 \
