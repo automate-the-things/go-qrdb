@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package unix
 
@@ -21,6 +20,7 @@ import (
 	"reflect"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	unixserver "github.com/jeremyhahn/go-qrdb/pkg/api/unix"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
@@ -519,4 +519,55 @@ func TestTransport_TenantBarrier_ClosedTransport(t *testing.T) {
 
 func (m *mockTenantBarrierSvc) CheckBarrierMode(_ context.Context, _ string, _ seal.StrategyID) error {
 	return nil
+}
+
+// keyProviderOutcomes are the two outcomes a key provider can give besides a
+// release, as the service reports each and as the transport must return it.
+var keyProviderOutcomes = []struct {
+	status tenantpkg.BarrierKeyProviderStatus
+	want   transport.TenantBarrierKeyProvider
+}{
+	{
+		status: tenantpkg.BarrierKeyProviderStatus{Outcome: "refused", Custody: "owner", AttemptedAt: time.Date(2026, 12, 17, 9, 30, 0, 0, time.UTC)},
+		want:   transport.TenantBarrierKeyProvider{Outcome: "refused", Custody: "owner", AttemptedAt: time.Date(2026, 12, 17, 9, 30, 0, 0, time.UTC)},
+	},
+	{
+		status: tenantpkg.BarrierKeyProviderStatus{Outcome: "unavailable", AttemptedAt: time.Date(2026, 12, 17, 9, 31, 0, 0, time.UTC)},
+		want:   transport.TenantBarrierKeyProvider{Outcome: "unavailable", AttemptedAt: time.Date(2026, 12, 17, 9, 31, 0, 0, time.UTC)},
+	},
+}
+
+// checkKeyProvider fails unless got reads as want.
+func checkKeyProvider(t *testing.T, got *transport.TenantBarrierKeyProvider, want transport.TenantBarrierKeyProvider) {
+	t.Helper()
+	if got == nil {
+		t.Fatalf("KeyProvider = nil, want %+v", want)
+	}
+	if got.Outcome != want.Outcome || got.Custody != want.Custody || !got.AttemptedAt.Equal(want.AttemptedAt) {
+		t.Fatalf("KeyProvider = %+v, want %+v", *got, want)
+	}
+}
+
+// TestTransport_TenantBarrierStatus_KeyProvider pins that both outcomes of
+// the key provider's last attempt come through the Unix socket as they do on
+// every other transport.
+func TestTransport_TenantBarrierStatus_KeyProvider(t *testing.T) {
+	var kp *tenantpkg.BarrierKeyProviderStatus
+	mock := &mockTenantBarrierSvc{
+		statusFn: func(_ context.Context, tenantID string) (*tenantpkg.TenantBarrierStatus, error) {
+			return &tenantpkg.TenantBarrierStatus{TenantID: tenantID, Sealed: true, Initialized: true, KeyProvider: kp}, nil
+		},
+	}
+	tr, cleanup := connectTransportWithBarrier(t, mock)
+	defer cleanup()
+
+	for _, tc := range keyProviderOutcomes {
+		status := tc.status
+		kp = &status
+		resp, err := tr.TenantBarrierStatus(context.Background(), &transport.TenantBarrierStatusRequest{TenantID: "eve"})
+		if err != nil {
+			t.Fatalf("%s: %v", tc.want.Outcome, err)
+		}
+		checkKeyProvider(t, resp.KeyProvider, tc.want)
+	}
 }

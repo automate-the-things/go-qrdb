@@ -1,3 +1,16 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 package credentials
 
 import (
@@ -202,8 +215,10 @@ func TestMoveCredential_SourceDeleteFailsLeavesSourceIntact(t *testing.T) {
 
 // TestMoveCredential_FailedDeleteKeepsALaterTargetWrite verifies the
 // withdrawal of a failed move is guarded on every record the move wrote: a
-// value stored at the target after the move landed there, which leaves the
-// metadata as it was, is not removed.
+// value written at the target after the move landed there, which leaves the
+// metadata as it was, is not removed. A StoreCredential rewrites the
+// metadata (it raises the version), so the write here is of the value
+// alone, the case only the guard on the value catches.
 func TestMoveCredential_FailedDeleteKeepsALaterTargetWrite(t *testing.T) {
 	ctx := context.Background()
 	al := &fakeAuditLogger{}
@@ -222,10 +237,10 @@ func TestMoveCredential_FailedDeleteKeepsALaterTargetWrite(t *testing.T) {
 		faulty.before = nil
 		raw, err := remote.store.Get(ctx, metaKey(name))
 		require.NoError(t, err)
-		require.NoError(t, remote.StoreCredential(ctx, name, []byte("newer")))
+		require.NoError(t, remote.store.Put(ctx, credentialPrefix+name, []byte("newer")))
 		after, err := remote.store.Get(ctx, metaKey(name))
 		require.NoError(t, err)
-		require.Equal(t, string(raw), string(after), "the store leaves the target's metadata as the move wrote it")
+		require.Equal(t, string(raw), string(after), "the write leaves the target's metadata as the move wrote it")
 	}
 	err = local.MoveCredential(ctx, name, remote)
 	require.ErrorIs(t, err, errMoveFault)

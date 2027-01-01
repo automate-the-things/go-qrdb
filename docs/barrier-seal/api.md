@@ -267,6 +267,20 @@ serving the barrier holds its own
 barrier is sealed or unencrypted. `qrdb tenant barrier-status` prints it as
 `Fingerprint:`.
 
+**Tenant barrier status shows the key provider's last answer.** When the
+barrier names a key reference, the status carries `key_provider` on every
+transport (gRPC `TenantBarrierStatusResponse.key_provider`): `outcome`, the
+answer to the node's last request for its wrapping key (`released`,
+`refused` or `unavailable`); `custody`, who holds the key the provider last
+released (`owner` or `platform`, kept across a later refusal); and
+`attempted_at`, the time of that request in UTC to the second (RFC 3339).
+The reason a provider gives for a refusal is logged on the node and never
+reported. A provider whose strategy does not keep the unsealed key in
+protected memory (`ProtectedSealingStrategy`) is refused before it seals or
+unseals anything. `key_provider` is absent for a barrier without a key
+reference, and on a node that has not asked the provider since it started. `qrdb tenant
+barrier-status` prints it as `Provider:`, `Custody:` and `Attempted:`.
+
 ## A seal drains in-flight store work
 
 Every seal on this page — node, tenant and database, by one caller or by a
@@ -602,6 +616,11 @@ retries it as it would `UNAVAILABLE` instead of treating the barrier as sealed:
 | MySQL | error 1105, `sql/mysql: seal state unconfirmed: this node cannot confirm the cluster seal state; retry` |
 | PostgreSQL | SQLSTATE `57P03`, `sql/pgsql: seal state unconfirmed: …` (FATAL at startup, ERROR on a query) |
 | etcd | `UNAVAILABLE`, the `clusterseal` message |
+
+In the Go SDK, `sdk.IsRetryable(err)` is true for this refusal and
+`sdk.IsErrorCode(err, sdk.ErrUnavailable)` holds, embedded and over REST, gRPC,
+Unix, QUIC and MCP. A gRPC, Unix or QUIC `Connect` to such a node fails with a
+`ConnectionError` that answers the same way.
 
 Share-holder and quorum errors are classified in
 [../shamir-custody/api.md](../shamir-custody/api.md#error-classes).

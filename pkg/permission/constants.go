@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package permission
 
@@ -822,6 +821,15 @@ const (
 	// Reads of the mode use TenantsRead.
 	TenantsSetRegistration Permission = "tenants:set_registration"
 
+	// TenantsSetEnrollment grants access to set a tenant's enrollment IAM
+	// settings: enrollment.ek_required, whether device enrollment and
+	// endorsement in the layers above (go-xkms) need a TPM endorsement key.
+	// It is separate from TenantsUpdate so ABAC policy and audit can name
+	// the act of dropping the EK requirement. ScopeSelf: a tenant's own
+	// Admin may set its own tenant; TenantsSetEnrollmentCross reaches
+	// another tenant. Reads of the setting use TenantsRead.
+	TenantsSetEnrollment Permission = "tenants:set_enrollment"
+
 	// TenantsSetIsolation grants access to change a tenant's data-isolation
 	// mode. This is a privileged provisioning operation distinct from generic
 	// TenantsUpdate (display-name changes), because the isolation tier governs
@@ -1013,7 +1021,7 @@ const (
 // Tenant DEK keyring permissions. The keyring holds a tenant's versioned
 // data encryption keys; the keys never leave the server. Every verb acts on
 // the caller's OWN tenant only — the service refuses another tenant even for
-// a system-tenant caller — so all six are ScopeSelf (self_scope.go).
+// a system-tenant caller — so all of them are ScopeSelf (self_scope.go).
 const (
 	// DEKEncrypt seals caller data under the tenant's current key version.
 	DEKEncrypt Permission = "dek:encrypt"
@@ -1028,6 +1036,18 @@ const (
 	DEKRetire Permission = "dek:retire"
 	// DEKStatus reads the keyring's version metadata (never key material).
 	DEKStatus Permission = "dek:status"
+	// DEKCreate creates a named key beside the tenant's default keyring.
+	DEKCreate Permission = "dek:create"
+	// DEKList lists the tenant's named keys (never key material).
+	DEKList Permission = "dek:list"
+	// DEKDisable disables a named key: it no longer encrypts or decrypts.
+	DEKDisable Permission = "dek:disable"
+	// DEKDestroy destroys a named key's key, every version of it.
+	DEKDestroy Permission = "dek:destroy"
+	// DEKRewrapKey wraps a key version again under the currently configured
+	// wrapping key. It is key management: DEKRewrap, which re-encrypts a
+	// ciphertext, is crypto-use.
+	DEKRewrapKey Permission = "dek:rewrap-key"
 )
 
 // IndexList grants listing of secondary index names (a read, distinct from
@@ -1354,10 +1374,10 @@ var categories = []Category{
 		Permissions: []Permission{
 			TenantsCreate, TenantsRead, TenantsUpdate, TenantsDelete, TenantsList,
 			TenantsSetIsolation, TenantsSetEntitlements, TenantsSetQuotas, TenantsSetStatus,
-			TenantsSetRegistration,
+			TenantsSetRegistration, TenantsSetEnrollment,
 			TenantsListCross, TenantsCreateCross, TenantsApprove,
 			TenantsReadCross, TenantsDeleteCross, TenantsUpdateCross,
-			TenantsSetRegistrationCross,
+			TenantsSetRegistrationCross, TenantsSetEnrollmentCross,
 			TenantsListDeleted, TenantsReconcileDeleted,
 			TenantBarrierInit, TenantBarrierUnseal, TenantBarrierSeal, TenantBarrierStatus,
 			TenantBarrierOfficerRegister, TenantBarrierOfficerList,
@@ -1465,6 +1485,7 @@ var categories = []Category{
 		Group: "Security Services",
 		Permissions: []Permission{
 			DEKEncrypt, DEKDecrypt, DEKRewrap, DEKRotate, DEKRetire, DEKStatus,
+			DEKCreate, DEKList, DEKDisable, DEKDestroy, DEKRewrapKey,
 		},
 	},
 	{

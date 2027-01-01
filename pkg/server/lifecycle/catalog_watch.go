@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package lifecycle
 
@@ -34,9 +33,12 @@ var (
 	catalogWatchBackoffCap = time.Minute
 )
 
-// catalogFollowTimeout bounds one follow the catalog watch runs, each on its
-// own context: one catalog read that never answered must not stall the watch.
-var catalogFollowTimeout = 30 * time.Second
+// catalogFollowTimeout bounds one record follow the catalog watch runs, each
+// on its own context: one catalog read that never answered must not stall the
+// watch. A full pass is not bounded as a whole: FollowCatalog bounds the
+// catalog read and each tenant's follow on clocks of their own, so a pass
+// over many tenants is not cut short before its last tenant.
+const catalogFollowTimeout = 30 * time.Second
 
 // catalogFollower is the database manager as the catalog watch drives it: one
 // record on demand, and every record after a gap in the watch.
@@ -199,9 +201,7 @@ func superviseCatalogWatch(ctx context.Context, ws prefixWatcher, f catalogFollo
 // queue on the watch meanwhile. It reports whether the pass succeeded; one
 // that failed is logged, and retried by consumeCatalogRecords.
 func followUnwatched(ctx context.Context, f catalogFollower, logger *slog.Logger) bool {
-	fctx, cancel := context.WithTimeout(ctx, catalogFollowTimeout)
-	defer cancel()
-	if err := f.FollowCatalog(fctx); err != nil {
+	if err := f.FollowCatalog(ctx); err != nil {
 		logger.Warn("lifecycle: database catalog pass failed; it is retried, and an access to a database still follows its record",
 			slog.Any("error", err))
 		return false

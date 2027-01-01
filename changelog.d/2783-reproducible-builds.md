@@ -1,0 +1,3 @@
+Changed:
+
+- **Builds are stamped from the commit, not the clock (#2783).** The build date in `qrdbd version` and `qrdb version` is the commit's time in UTC (`SOURCE_DATE_EPOCH` replaces it when set), and the commit is the full hash. Release binaries are built with `-buildvcs=false`, so two builds of one commit with one toolchain give the same `SHA256SUMS`; `make check-release-artifacts` refuses a binary that records VCS state, and `make release-smoke` one whose build date is not the commit's. `make repro-compare` compares two builds and names every file that differs or holds its builder's checkout path, home directory, user name or host name.

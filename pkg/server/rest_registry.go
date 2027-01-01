@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package server
 
@@ -124,6 +123,11 @@ type restServiceRegistry struct {
 	// withSQLiteAdmission). nil when the tenant service checks no
 	// entitlements, provides no quotas or records no usage.
 	sqliteAdm *sqliteAdmission
+
+	// collectionMeter holds the collection services this registry builds to
+	// their tenant's collection limit. nil when the tenant service records
+	// no usage.
+	collectionMeter *collectionMeter
 }
 
 // withClusterSealRegistry makes the registry enforce cluster seals; see
@@ -186,6 +190,12 @@ func newRESTRegistry(
 		opt(r)
 	}
 	r.sqliteAdm = newSQLiteAdmission(r.tenantSvc)
+	r.collectionMeter = newCollectionMeter(r.tenantSvc, r.countTenantCollections)
+	r.collections.meter = r.collectionMeter
+	r.dedicatedStore.meter = r.collectionMeter
+	if r.raftBackend != nil {
+		r.raftBackend.collectionMeter.bind(r.collectionMeter)
+	}
 	return r
 }
 
@@ -360,7 +370,11 @@ func (r *restServiceRegistry) resolve(tenantID, db string) (*DatabaseServices, e
 		if r.tenantHosts == nil {
 			return nil, &rest.IsolationBackendUnavailableError{TenantID: tenantID, Isolation: string(tenant.IsolationVolume)}
 		}
-		if !r.databaseExists(tenantID, db) {
+		exists, err := r.databaseExists(tenantID, db)
+		if err != nil {
+			return nil, err
+		}
+		if !exists {
 			return nil, &rest.DatabaseNotFoundError{TenantID: tenantID, Database: db}
 		}
 		base, err := r.tenantHosts.Services(context.Background(), tenantID)
@@ -473,8 +487,14 @@ func (r *restServiceRegistry) resolve(tenantID, db string) (*DatabaseServices, e
 	if managed.notFound != nil && !r.implicitDatabase(db) {
 		return nil, &rest.DatabaseNotFoundError{TenantID: tenantID, Database: db}
 	}
-	if r.dbReg.GetOrDefault(db) == nil && !r.databaseExists(tenantID, db) {
-		return nil, &rest.DatabaseNotFoundError{TenantID: tenantID, Database: db}
+	if r.dbReg.GetOrDefault(db) == nil {
+		exists, err := r.databaseExists(tenantID, db)
+		if err != nil {
+			return nil, err
+		}
+		if !exists {
+			return nil, &rest.DatabaseNotFoundError{TenantID: tenantID, Database: db}
+		}
 	}
 	return r.resolveShared(tenantID, db, info, managed)
 }
@@ -785,20 +805,20 @@ func (r *restServiceRegistry) implicitDatabase(db string) bool {
 	return r.dbReg.Get(db) != nil
 }
 
-func (r *restServiceRegistry) databaseExists(tenantID, db string) bool {
+func (r *restServiceRegistry) databaseExists(tenantID, db string) (bool, error) {
 	if db == "" || db == r.dbReg.DefaultName() {
-		return true
+		return true, nil
 	}
 	// The configured default SQL database exists for every tenant; the
 	// composite namespace keeps each tenant's view disjoint. See
 	// sqlDefaultDB.
 	if r.sqlDefaultDB != "" && db == r.sqlDefaultDB {
-		return true
+		return true, nil
 	}
 	if r.catalog != nil {
 		return r.catalog.DatabaseExists(tenantID, db)
 	}
-	return r.dbReg.Get(db) != nil
+	return r.dbReg.Get(db) != nil, nil
 }
 
 // refuseIfDropping is the vector view's check-before-write fence: vector
@@ -1131,14 +1151,16 @@ func (f databaseFence) apply(svcs *DatabaseServices, prefix string, wrapLease bo
 		leases = newNamespacedLeaseService(svcs.Lease, svcs.MVCC, prefix)
 		out.Lease = leases
 	}
+	// The MVCC and transaction views share one lease ownership check, so a
+	// transaction's put attaches only a lease PutWithLease would.
+	var owned leaseOwnership
+	switch {
+	case leases != nil:
+		owned = leases
+	case !wrapLease && svcs.Lease != nil:
+		owned = dedicatedShardLeases{}
+	}
 	if svcs.MVCC != nil {
-		var owned leaseOwnership
-		switch {
-		case leases != nil:
-			owned = leases
-		case !wrapLease && svcs.Lease != nil:
-			owned = dedicatedShardLeases{}
-		}
 		mvcc := newNamespacedMVCCService(svcs.MVCC, prefix, owned)
 		mvcc.dbGuard = g
 		mvcc.namespacedKVService.dbGuard = g
@@ -1153,6 +1175,7 @@ func (f databaseFence) apply(svcs *DatabaseServices, prefix string, wrapLease bo
 	if svcs.Transaction != nil {
 		txn := newNamespacedTransactionService(svcs.Transaction, prefix)
 		txn.dbGuard = g
+		txn.leases = owned
 		out.Transaction = txn
 	}
 	if svcs.TimeSeries != nil {
@@ -1337,8 +1360,11 @@ func (r *restServiceRegistry) TableService(tenantID, db string) (service.TableSe
 	// system store no option is passed, and those operations refuse rather
 	// than publish a job nothing could find.
 	var opts []service.TableServiceOption
-	if sys := r.dbReg.Default(); sys != nil && sys.Transaction != nil {
-		opts = append(opts, service.WithReclaimIndex(sys.Transaction, svcs.Placement, r.reclaimOrigin))
+	if sys := r.dbReg.Default(); sys != nil {
+		opts = append(opts, service.WithTableLayoutGate(sys.SQLDateMicroseconds))
+		if sys.Transaction != nil {
+			opts = append(opts, service.WithReclaimIndex(sys.Transaction, svcs.Placement, r.reclaimOrigin))
+		}
 	}
 	return service.NewTableService(svcs.KV, svcs.MVCC, svcs.Transaction, seq, opts...), nil
 }

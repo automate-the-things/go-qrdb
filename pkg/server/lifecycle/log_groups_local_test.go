@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package lifecycle
 
@@ -19,6 +18,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
@@ -38,7 +38,7 @@ func TestAttachLocalTenantHomes_AttachesTheStandaloneLogStore(t *testing.T) {
 	ctx := context.Background()
 	reg := newHomeRegistry(t)
 	tb := registerHomeTenant(t, reg, "vault")
-	n := &Node{StoreResolver: &homeRouterResolver{}, logGroups: &logGroups{host: &groupHost{}}}
+	n := &Node{StoreResolver: &homeRouterResolver{}, logGroups: &logGroups{host: &groupHost{}}, homeBackend: database.BackendMemory}
 	var unavailable *service.BarrierStoreUnavailableError
 	if _, _, err := n.logGroups.TenantLogStore(ctx, "vault"); !errors.As(err, &unavailable) || unavailable.TenantID != "vault" {
 		t.Fatalf("TenantLogStore before the attach = %v, want BarrierStoreUnavailableError", err)
@@ -82,7 +82,7 @@ func (g *refusingHomeGate) AdmitHome(tenantID string) (func(), error) {
 func TestAttachLocalTenantHomes_LogStoreAdmitsThroughTheHomeGate(t *testing.T) {
 	reg := newHomeRegistry(t)
 	registerHomeTenant(t, reg, "vault")
-	n := &Node{StoreResolver: &homeRouterResolver{}, logGroups: &logGroups{host: &groupHost{}}}
+	n := &Node{StoreResolver: &homeRouterResolver{}, logGroups: &logGroups{host: &groupHost{}}, homeBackend: database.BackendMemory}
 	release, err := n.logGroups.AdmitTenantLog("vault")
 	if err != nil {
 		t.Fatalf("AdmitTenantLog without a gate = %v, want admitted", err)
@@ -103,7 +103,7 @@ func TestAttachLocalTenantHomes_LogStoreAdmitsThroughTheHomeGate(t *testing.T) {
 func TestAttachLocalTenantHomes_RefusedAttachesNoLogStore(t *testing.T) {
 	reg := newHomeRegistry(t)
 	registerHomeTenant(t, reg, "vault")
-	n := &Node{StoreResolver: plainResolver{}, logGroups: &logGroups{host: &groupHost{}}}
+	n := &Node{StoreResolver: plainResolver{}, logGroups: &logGroups{host: &groupHost{}}, homeBackend: database.BackendMemory}
 	if AttachLocalTenantHomes(n, reg, nil) {
 		t.Fatal("AttachLocalTenantHomes = true, want false")
 	}

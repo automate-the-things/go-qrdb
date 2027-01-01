@@ -1,22 +1,22 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package server
 
 import (
 	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/volume"
@@ -40,15 +40,26 @@ import (
 // finishes building the tenant infrastructure.
 type TenantHostRegistryHolder struct {
 	p atomic.Pointer[TenantHostRegistry]
+
+	// mu orders Store against SetLocalHomeHolder, so whichever runs second
+	// hands localHomes to the stored registry.
+	mu         sync.Mutex
+	localHomes LocalHomeHolder
 }
 
 // Store publishes registry as the holder's current value. Called once,
-// after BuildTenantInfra returns its Hosts field.
+// after BuildTenantInfra returns its Hosts field. A LocalHomeHolder set
+// before (SetLocalHomeHolder) is handed to registry.
 func (h *TenantHostRegistryHolder) Store(registry *TenantHostRegistry) {
 	if h == nil {
 		return
 	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	h.p.Store(registry)
+	if registry != nil && h.localHomes != nil {
+		registry.SetLocalHomeHolder(h.localHomes)
+	}
 }
 
 // Load returns the holder's current value, or nil before Store has run.

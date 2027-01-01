@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package statemachine
 
@@ -30,6 +29,7 @@ import (
 //   - kv.ListQuery: returns sorted []string of keys matching the prefix
 //   - index.IndexQueryRequest: exact-match index query
 //   - index.IndexScanRequest: range index scan
+//   - index.IndexPageRequest: refused with *index.PageUnsupportedError, never answered by a scan
 //   - index.IndexListRequest: list all indexes
 //   - lease.LeaseTimeToLiveQuery: lease TTL lookup
 //   - lease.LeasesQuery: list all leases
@@ -152,6 +152,11 @@ func (k *KVStateMachine) listKeys(prefix string) ([]string, error) {
 // Index lookups
 // ---------------------------------------------------------------------------
 
+// indexPageUnsupportedReason is why the state machines of this package refuse
+// an index page: IndexManager has no bounded read, and answering a page from
+// its Scan would read every match (SPEC row index-paging).
+const indexPageUnsupportedReason = "this state machine has no bounded index read"
+
 func (k *KVStateMachine) lookupIndex(query interface{}) (interface{}, bool, error) {
 	switch q := query.(type) {
 	case index.IndexQueryRequest:
@@ -167,6 +172,12 @@ func (k *KVStateMachine) lookupIndex(query interface{}) (interface{}, bool, erro
 		}
 		result, err := k.indexManager.Scan(q.IndexName, q.Start, q.End)
 		return result, true, err
+
+	case index.IndexPageRequest:
+		if k.indexManager == nil {
+			return nil, true, &ServiceNotConfiguredError{Service: "index"}
+		}
+		return nil, true, &index.PageUnsupportedError{IndexName: q.IndexName, Reason: indexPageUnsupportedReason}
 
 	case index.IndexListRequest:
 		if k.indexManager == nil {

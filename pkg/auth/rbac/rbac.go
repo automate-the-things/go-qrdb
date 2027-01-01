@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package rbac implements a role-based access control Authorizer that
 // resolves permissions through the role service and caches the result
@@ -56,6 +55,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/internal/impliedgrant"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
@@ -720,6 +720,25 @@ func (a *RBACAuthorizer) Authorize(ctx context.Context, identity *auth.Identity,
 			}
 			permSet = merged
 		}
+	}
+
+	// The grants the identity's ROLE permissions imply (internal/impliedgrant:
+	// admin:capabilities to a holder of users:create). Applied here, to the
+	// role-resolved set only and before the token scope below is unioned in,
+	// so a delegation or platform token, which carries scope and no roles,
+	// earns nothing it was not issued; and only to the exact permission
+	// requested, which the ABAC layer in front of this authorizer has already
+	// evaluated, so an explicit policy denial of it stays final. permSet may
+	// be the cache's map: it is copied, never written.
+	if implied := impliedgrant.Implied(func(p permission.Permission) bool {
+		return permission.Granted(permSet, p)
+	}); slices.Contains(implied, permission.Permission(resource+":"+action)) {
+		merged := make(map[permission.Permission]struct{}, len(permSet)+1)
+		for p := range permSet {
+			merged[p] = struct{}{}
+		}
+		merged[permission.Permission(resource+":"+action)] = struct{}{}
+		permSet = merged
 	}
 
 	// Union in the identity's pre-resolved scope permissions (platform

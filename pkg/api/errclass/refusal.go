@@ -1,30 +1,34 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package errclass
 
 import (
 	"errors"
 
+	"github.com/jeremyhahn/go-qrdb/internal/barrierkeywire"
+	"github.com/jeremyhahn/go-qrdb/internal/indexpagewire"
 	"github.com/jeremyhahn/go-qrdb/internal/wireconflict"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/lock"
+	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
@@ -46,24 +50,49 @@ var refusals = []refusalEncoder{
 	commandConflictRefusal,
 	lockRefusal,
 	serverWriteRefusal,
+	barrierKeyRefusal,
 	barrierRefusal,
 	adminCredentialRequiresCARefusal,
 	backendIsolationRefusal,
 	vlogRefusal,
 	vectorRefusal,
-	featureWithdrawRefusal,
+	featureGateRefusal,
+	placementPolicyRefusal,
+	indexPageRefusal,
 }
 
-// featureWithdrawRefusal names the feature a withdrawal was refused for --
-// one whose activation committed, or one the node does not gate -- so the
-// SDK rebuilds the typed *featuregate.WithdrawActivatedError and
-// *featuregate.UnknownFeatureError on every transport (go-qrdb#2124).
-func featureWithdrawRefusal(err error) (string, map[string]string, bool) {
+// indexPageRefusal encodes a refused index page -- a limit out of range, a
+// position that is not one of the index, an index that cannot be paged -- so
+// a remote client rebuilds the same pkg/index error. As with lockRefusal,
+// only an error that classifies as its outcome is one.
+func indexPageRefusal(err error) (string, map[string]string, bool) {
+	class := Classify(err)
+	if e, ok := errors.AsType[*index.PageLimitError](err); ok && class == InvalidArgument {
+		return indexpagewire.ReasonLimit, indexpagewire.LimitMetadata(e), true
+	}
+	if e, ok := errors.AsType[*index.InvalidPagePositionError](err); ok && class == InvalidArgument {
+		return indexpagewire.ReasonInvalidPosition, indexpagewire.InvalidPositionMetadata(e), true
+	}
+	if e, ok := errors.AsType[*index.PageUnsupportedError](err); ok && class == FailedPrecondition {
+		return indexpagewire.ReasonUnsupported, indexpagewire.UnsupportedMetadata(e), true
+	}
+	return "", nil, false
+}
+
+// featureGateRefusal names the feature a withdrawal was refused for -- one
+// whose activation committed, or one the node does not gate -- so the SDK
+// rebuilds the typed *featuregate.WithdrawActivatedError and
+// *featuregate.UnknownFeatureError on every transport (go-qrdb#2124), and
+// the activated feature a binary lacks (*featuregate.UnsupportedFeatureError).
+func featureGateRefusal(err error) (string, map[string]string, bool) {
 	if e, ok := errors.AsType[*featuregate.WithdrawActivatedError](err); ok {
 		return featuregate.ReasonWithdrawActivated, e.Metadata(), true
 	}
 	if e, ok := errors.AsType[*featuregate.UnknownFeatureError](err); ok {
 		return featuregate.ReasonUnknownFeature, e.Metadata(), true
+	}
+	if e, ok := errors.AsType[*featuregate.UnsupportedFeatureError](err); ok {
+		return featuregate.ReasonUnsupportedFeature, e.Metadata(), true
 	}
 	return "", nil, false
 }
@@ -99,11 +128,67 @@ func vlogRefusal(err error) (string, map[string]string, bool) {
 	return "", nil, false
 }
 
+// placementPolicyRefusal carries a refused placement policy as the
+// transport's typed refusal, so a client on any transport rebuilds it.
+func placementPolicyRefusal(err error) (string, map[string]string, bool) {
+	w, reason := placementPolicyWire(err)
+	if w == nil {
+		return "", nil, false
+	}
+	return reason, w.Metadata(), true
+}
+
+// PlacementPolicyWireError returns the transport's typed error for the
+// placement-policy refusal err wraps, or nil: the error a remote client
+// rebuilds, which an in-process caller is given too.
+func PlacementPolicyWireError(err error) error {
+	if w, _ := placementPolicyWire(err); w != nil {
+		return w
+	}
+	return nil
+}
+
+// placementPolicyWire returns the transport's typed error for the
+// placement-policy refusal err wraps and the reason that names it on the
+// wire, or nil. A corrupt stored record is none: it wraps the *PolicyError
+// its verification met, which is the server's damage, not a refusal of the
+// caller's policy.
+func placementPolicyWire(err error) (interface {
+	error
+	Metadata() map[string]string
+}, string) {
+	if _, ok := errors.AsType[*placementpolicy.CorruptRecordError](err); ok {
+		return nil, ""
+	}
+	if e, ok := errors.AsType[*placementpolicy.PolicyError](err); ok {
+		return &transport.PlacementPolicyRefusedError{Tenant: e.Tenant, Epoch: e.Epoch, Reason: string(e.Reason)},
+			transport.ReasonPlacementPolicyRefused
+	}
+	if e, ok := errors.AsType[*placementpolicy.EpochConflictError](err); ok {
+		return &transport.PlacementPolicyEpochConflictError{Tenant: e.Tenant, Epoch: e.Epoch, Current: e.Current},
+			transport.ReasonPlacementPolicyEpochConflict
+	}
+	if e, ok := errors.AsType[*placementpolicy.TooFewNodesError](err); ok {
+		return &transport.PlacementPolicyTooFewNodesError{Tenant: e.Tenant, Epoch: e.Epoch, Admitted: e.Admitted, Needed: e.Needed},
+			transport.ReasonPlacementPolicyTooFewNodes
+	}
+	if e, ok := errors.AsType[*placementpolicy.TenantMismatchError](err); ok {
+		return &transport.PlacementPolicyTenantMismatchError{Tenant: e.Tenant, Policy: e.Policy},
+			transport.ReasonPlacementPolicyTenantMismatch
+	}
+	return nil, ""
+}
+
 // Refusal returns the structured refusal err carries -- a reason and its
 // metadata, in replicaforward.ErrorDomain -- for a transport to put on the
 // wire beside the message, so a forwarding node or a client rebuilds the
 // typed error without parsing text. An error that carries none is not one.
+// A key provider's outcome is encoded from the outcome alone
+// (keyOutcomeEncoded): no reason or metadata comes from a cause it wraps.
 func Refusal(err error) (reason string, md map[string]string, ok bool) {
+	if err = keyOutcomeEncoded(wireView(err)); err == nil {
+		return "", nil, false
+	}
 	for _, encode := range refusals {
 		if reason, md, ok = encode(err); ok {
 			return reason, md, true
@@ -227,6 +312,83 @@ func serverWriteRefusal(err error) (string, map[string]string, bool) {
 func barrierRefusal(err error) (string, map[string]string, bool) {
 	reason, ok := transport.BarrierRefusal(err)
 	return reason, nil, ok
+}
+
+// barrierKeyRefusal encodes a key provider's typed outcome -- the key refused,
+// or the provider unavailable -- with the barrier it is about, so a remote
+// client rebuilds *seal.BarrierKeyRefusedError or
+// *seal.BarrierKeyUnavailableError and errors.Is and seal.BarrierKeyOutcomeOf
+// answer as they do in-process. It is tried before barrierRefusal, so an
+// outcome is carried rather than a sentinel its cause may wrap, and, as with
+// lockRefusal, only an error that classifies as its outcome is one. The
+// refusal's Reason never goes on the wire.
+func barrierKeyRefusal(err error) (string, map[string]string, bool) {
+	switch Classify(err) {
+	case PermissionDenied:
+		if e, ok := errors.AsType[*seal.BarrierKeyRefusedError](err); ok {
+			return barrierkeywire.ReasonRefused, barrierkeywire.Metadata(e.Barrier), true
+		}
+	case Unavailable:
+		if e, ok := errors.AsType[*seal.BarrierKeyUnavailableError](err); ok {
+			return barrierkeywire.ReasonUnavailable, barrierkeywire.Metadata(e.Barrier), true
+		}
+	}
+	return "", nil, false
+}
+
+// Message is the text a transport sends for err. A key provider's outcome is
+// sent as a fresh error naming only the outcome and its barrier: neither a
+// refusal's reason nor the failure behind an outage leaves the node,
+// whichever service produced err and whatever class err answers. The
+// outermost outcome (seal.BarrierKeyOutcomeOf) picks the text; a provider
+// error anywhere in the chain is redacted all the same. Any other error is
+// sent as err.Error().
+func Message(err error) string {
+	return sanitizedKeyOutcome(wireView(err)).Error()
+}
+
+// sanitizedKeyOutcome returns, for an error whose outermost key provider outcome is a
+// refusal or an outage, that outcome alone: a fresh typed error naming only
+// its barrier, with no reason and no cause, so no field a transport builds
+// from it (message, reason, metadata, retry detail) can come from what the
+// provider wrapped. An outcome found only as its sentinel is that sentinel.
+// Any other error, nil included, is returned unchanged.
+func sanitizedKeyOutcome(err error) error {
+	k := outermostKeyError(err)
+	if k == nil {
+		return err
+	}
+	outcome, _ := seal.BarrierKeyOutcomeOf(k)
+	refused, isRefused := errors.AsType[*seal.BarrierKeyRefusedError](k)
+	down, isDown := errors.AsType[*seal.BarrierKeyUnavailableError](k)
+	switch {
+	case outcome == seal.BarrierKeyRefused && isRefused:
+		return &seal.BarrierKeyRefusedError{Barrier: refused.Barrier}
+	case outcome == seal.BarrierKeyRefused:
+		return seal.ErrBarrierKeyRefused
+	case isDown:
+		return &seal.BarrierKeyUnavailableError{Barrier: down.Barrier}
+	}
+	return seal.ErrBarrierKeyUnavailable
+}
+
+// keyOutcomeEncoded is what a transport encodes the structured fields of err
+// (reason, metadata, retry detail) from: for an error that carries a key
+// provider's outcome, the sanitized outcome when that outcome answers err's
+// class; when an outer error decides the class, err's chain with the
+// provider's outcome and its cause cut off (pruneKeyErrors), so the outer
+// error's own reason -- an unseal failure's BARRIER_UNSEAL_FAILED -- is
+// still encoded and nothing the provider wrapped is. Any other error is
+// itself.
+func keyOutcomeEncoded(err error) error {
+	if outermostKeyError(err) == nil {
+		return err
+	}
+	sanitized := sanitizedKeyOutcome(err)
+	if Classify(err) != Classify(sanitized) {
+		return pruneKeyErrors(err)
+	}
+	return sanitized
 }
 
 // adminCredentialRequiresCARefusal encodes a *ceremony.AdminCredentialRequiresCAError,

@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package role
 
@@ -272,6 +271,37 @@ func TestValidateAssignable_AssignerMustHoldTheRolesPermissions(t *testing.T) {
 	if err := ValidateAssignable(principal("acme"), svc, holding("acme", permission.KVGet, permission.KVPut), r.ID, "acme"); err != nil {
 		t.Fatalf("ValidateAssignable(holder) = %v", err)
 	}
+}
+
+// A role carrying users:create also grants admin:capabilities
+// (internal/impliedgrant), so a grantor permitted users:create but denied
+// admin:capabilities can neither write such a role nor assign it: the
+// refusal names the implied permission (docs/SPEC.md role-grant-rule).
+func TestValidateGrantable_ImpliedGrantMustBeHeld(t *testing.T) {
+	provisioner := []permission.Permission{permission.UsersCreate}
+	denied := holding("acme", permission.UsersCreate)
+	wantExceeds(t, ValidateGrantable(principal("acme"), denied, "acme", provisioner), permission.AdminCapabilities)
+	wantExceeds(t, ValidateGrantable(principal("acme"), holding("acme", permission.Expand("users:*")...), "acme", []permission.Permission{"users:*"}), permission.AdminCapabilities)
+	if err := ValidateGrantable(principal("acme"), holding("acme", permission.UsersCreate, permission.AdminCapabilities), "acme", provisioner); err != nil {
+		t.Fatalf("ValidateGrantable(users:create, holder of both) = %v", err)
+	}
+
+	svc := newTestStore(t)
+	r, err := svc.CreateRole(context.Background(), &CreateRoleRequest{Name: "prov", TenantID: "acme", Permissions: provisioner})
+	if err != nil {
+		t.Fatalf("CreateRole: %v", err)
+	}
+	exceeds := wantExceeds(t, ValidateAssignable(principal("acme"), svc, denied, r.ID, "acme"), permission.AdminCapabilities)
+	if exceeds.RoleID != r.ID {
+		t.Fatalf("refusal names role %q, want %q", exceeds.RoleID, r.ID)
+	}
+	if err := ValidateAssignable(principal("acme"), svc, holding("acme", permission.UsersCreate, permission.AdminCapabilities), r.ID, "acme"); err != nil {
+		t.Fatalf("ValidateAssignable(holder of both) = %v", err)
+	}
+
+	guarded := NewGrantGuard(newTestStore(t), denied)
+	_, err = guarded.CreateRole(principal("acme"), &CreateRoleRequest{Name: "prov", TenantID: "acme", Permissions: provisioner})
+	wantExceeds(t, err, permission.AdminCapabilities)
 }
 
 func TestValidateAssignable_TenantMismatchIsReportedBeforeTheGrantRule(t *testing.T) {

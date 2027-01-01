@@ -24,20 +24,27 @@
 outright; otherwise it builds the keyring with the SAME key-wrap
 registry/provider Backup consumes (`lifecycle.Infra.
 KeyWrapRegistry`/`KeyWrapProvider`) plus its own key directory
-(`lifecycle.Infra.DEKKeyDir`), and every construction error is returned as
-`lifecycle.DEKServiceError`:
+(`lifecycle.Infra.DEKKeyDir`), provider ID (`lifecycle.Infra.DEKProviderID`)
+and key reference (`lifecycle.Infra.DEKKeyRef`), and every construction error
+is returned as `lifecycle.DEKServiceError`:
 
 ```go
-if provider != nil {
-    return service.NewDEKService(provider)
+if infra.DEKProvider != nil {
+    return service.NewDEKService(infra.DEKProvider)
 }
 opts := []dek.KeyringOption{}
-if keyWrapRegistry != nil {
-    opts = append(opts, dek.WithKeyWrapRegistry(keyWrapRegistry))
-} else if keyWrapProvider != nil {
-    opts = append(opts, dek.WithKeyWrapProvider(keyWrapProvider))
+if infra.KeyWrapRegistry != nil {
+    opts = append(opts, dek.WithKeyWrapRegistry(infra.KeyWrapRegistry))
+} else if infra.KeyWrapProvider != nil {
+    opts = append(opts, dek.WithKeyWrapProvider(infra.KeyWrapProvider))
 }
-opts = append(opts, dek.WithKeyDir(keyDir))
+opts = append(opts, dek.WithKeyDir(infra.DEKKeyDir))
+if infra.DEKProviderID != "" {
+    opts = append(opts, dek.WithProviderID(infra.DEKProviderID))
+}
+if infra.DEKKeyRef != nil {
+    opts = append(opts, dek.WithKeyRef(infra.DEKKeyRef))
+}
 keyring, err := dek.NewKeyring(resolver, opts...)
 // ...
 return service.NewDEKService(keyring)
@@ -55,6 +62,23 @@ process. `server.WithDEKKeyDir`/`CryptoOptions.DEKKeyDir` forward an
 embedder's key directory into `lifecycle.Infra.DEKKeyDir` up front, the
 same `ResolveCryptoOptions` shape `WithKeyDir`/`CryptoOptions.KeyDir` use
 for Backup.
+
+The KEK a new version is wrapped under is the composer's choice too.
+`node.WithDEKProviderID(id)` and `node.WithDEKKeyRef(fn)` forward to
+`server.WithDEKProviderID` and `server.WithDEKKeyRef`, which
+`ResolveCryptoOptions` surfaces as `CryptoOptions.DEKProviderID` and
+`DEKKeyRef`; `sdk/go/node` copies both into `lifecycle.Infra` in the
+standalone and the clustered boot paths, and `buildDEKService` passes them to
+the keyring as `dek.WithProviderID` and `dek.WithKeyRef`. The provider ID
+must name a provider the key-wrap registry holds (a composer's own, through
+`WithKeyWrapRegistry` or `WithKeyWrapProvider`, or the built-in
+`"software"`), and `fn` maps a tenant ID to a reference that provider
+resolves. Unset, the keyring keeps its defaults: the `"software"` provider and
+the tenant ID as the reference. Existing versions keep the provider and
+reference they were wrapped under; only a new version (first use, `Rotate`)
+takes the configured ones. An injected `DEKProvider` holds its own keys and
+ignores both, as it ignores the key directory. `qrdbd` has no flag for
+either and keeps the defaults.
 
 ### The engine seam: `dek.Provider`
 
@@ -79,6 +103,49 @@ keys itself and runs the AEAD, the rotation and the retirement. `dektest.Device`
 (`pkg/dek/dektest`) is the fake: it keeps its keys behind the interface and
 counts operations, which is what the tests assert to show no key bytes cross
 the seam. See [extension-seams](../release/extension-seams.md).
+
+#### Writing a provider
+
+An embedder writes its provider from the names of `sdk/go` and imports nothing
+of `pkg/` (`sdk/go/types_dek.go`; each name is an alias of the `pkg/dek` type):
+
+| To | Use |
+|---|---|
+| Serve the default keyring (required) | `sdk.DEKProvider` |
+| Serve named keys (optional) | `sdk.DEKNamedProvider`, on the same value |
+| Wrap a key version again (optional) | `sdk.DEKKeyRewrapper`, on the same value |
+| Return results | `sdk.DEKStatus`, `DEKVersionInfo`, `DEKSealed`, `DEKOpened`, `DEKRewrapped`, `DEKKeyInfo` |
+
+Without an optional half, its calls are answered with
+`*sdk.DEKUnsupportedError`. Pass the provider to `node.WithDEKProvider`:
+
+```go
+var p sdk.DEKProvider = openDevice() // the embedder's own type
+n, err := node.NewStandaloneNode(ctx, cfg, nil, node.WithDEKProvider(p))
+```
+
+A provider returns a refusal as a pointer to one of these types. The embedded
+client hands it to the caller unchanged, so `errors.As` matches it by the same
+name; the other transports send its class (see [Error classes](#error-classes)).
+
+| Return | When |
+|---|---|
+| `DEKInvalidInputError` | an argument is missing or malformed |
+| `DEKMalformedCiphertextError` | the input is not one of the provider's ciphertexts |
+| `DEKAuthenticationFailedError` | the ciphertext does not authenticate; do not say why |
+| `DEKUnknownVersionError` | the key never had that version |
+| `DEKVersionRetiredError` | that version's key was destroyed |
+| `DEKRetireCurrentVersionError` | a retire names the current version |
+| `DEKConcurrentUpdateError` | a change lost to another writer and changed nothing |
+| `DEKUnknownKeyError` | the tenant has no key of that name |
+| `DEKKeyExistsError` | a create names a taken name, a destroyed key's too |
+| `DEKKeyDisabledError` | an encrypt, a decrypt or a rotate names a disabled key |
+| `DEKKeyDestroyedError` | the named key's material was destroyed |
+| `DEKUnsupportedError` | the device cannot do the operation |
+
+The comments on the three interfaces in `pkg/dek/provider.go` state what every
+implementation preserves. `sdk/go/node/dekprovider` is a complete provider
+written this way, run against an embedded node.
 
 ## The stored record
 

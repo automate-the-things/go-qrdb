@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package transport
 
@@ -23,6 +22,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
+	"github.com/jeremyhahn/go-qrdb/pkg/role"
 )
 
 // fakeRBACEndpoints answers like a server: it records what it was asked and
@@ -155,6 +155,43 @@ func TestRemoteRBACClient_ListPermissionsExpandsTheResolvedRoles(t *testing.T) {
 		if got[i] != info {
 			t.Fatalf("permission %d = %+v, want %+v", i, got[i], info)
 		}
+	}
+}
+
+// The network listing of a users:create role carries the admin:capabilities
+// that role implies, as the embedded listing (role.EffectivePermissions) and
+// the server's Authorize do (docs/SPEC.md rbac-list-own-permissions, review
+// finding #2529).
+// staticResolver is a role service whose roles resolve to its permissions;
+// role.EffectivePermissions calls nothing else on it.
+type staticResolver struct {
+	role.RoleServicer
+	perms []permission.Permission
+}
+
+func (r staticResolver) ResolvePermissions(context.Context, []string) ([]permission.Permission, error) {
+	return r.perms, nil
+}
+
+func TestRemoteRBACClient_ListPermissionsListsImpliedGrants(t *testing.T) {
+	f := &fakeRBACEndpoints{resolved: []string{string(permission.UsersCreate)}}
+	got, err := NewRemoteRBACClient(f).ListPermissions(context.Background(), alice)
+	if err != nil {
+		t.Fatalf("ListPermissions: %v", err)
+	}
+	embedded, err := role.EffectivePermissions(context.Background(), staticResolver{perms: []permission.Permission{permission.UsersCreate}}, alice.Roles)
+	if err != nil {
+		t.Fatalf("EffectivePermissions: %v", err)
+	}
+	if want := []permission.Permission{permission.AdminCapabilities, permission.UsersCreate}; !slices.Equal(embedded, want) {
+		t.Fatalf("embedded listing = %v, want %v", embedded, want)
+	}
+	names := make([]permission.Permission, len(got))
+	for i, p := range got {
+		names[i] = permission.Permission(p.Name)
+	}
+	if !slices.Equal(names, embedded) {
+		t.Fatalf("network listing = %v, embedded listing = %v", names, embedded)
 	}
 }
 

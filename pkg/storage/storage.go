@@ -1,22 +1,23 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package storage
 
 import (
 	"bytes"
 	"context"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/storage/internal/boundediter"
 )
 
 // Reader is the read half of a key-value view: point lookups and ordered
@@ -104,8 +105,8 @@ type GuardedStorage interface {
 }
 
 // PendingSettler is optionally implemented by a Storage whose failed batch
-// commit can leave a durable commit pending (the object-store engine's
-// journal). It settles that commit on demand, so a caller that reads before
+// commit can leave a durable commit pending (the object-store and file
+// engines' journals). It settles that commit on demand, so a caller that reads before
 // it writes (a guard check) decides against the state its own commit will
 // land on, not against the state before the pending commit. A nil error means
 // nothing is pending afterwards; an error means the commit is still pending,
@@ -147,6 +148,28 @@ type Batch interface {
 
 	// Close releases resources held by the batch.
 	Close() error
+}
+
+// BoundedReader is implemented by a Reader whose iterators read lazily:
+// opening an iterator and stepping it n times reads O(n) entries of the
+// range, never the whole range up front. A reader that loads or enumerates
+// its range before the first step does not implement it, or reports false.
+// Callers that promise a bounded read (SPEC row index-paging) refuse a reader
+// without it rather than iterate it.
+type BoundedReader interface {
+	// IteratesBounded reports whether this reader's iterators read lazily.
+	IteratesBounded() bool
+}
+
+// IteratesBounded reports whether r's iterators read lazily (see
+// BoundedReader): r implements BoundedReader and reports true, or r is a
+// backend's store marked lazy without a public method (boundediter.Marker).
+// Any other reader does not.
+func IteratesBounded(r Reader) bool {
+	if b, ok := r.(BoundedReader); ok {
+		return b.IteratesBounded()
+	}
+	return boundediter.Marked(r)
 }
 
 // Iterator scans key-value pairs within a range.

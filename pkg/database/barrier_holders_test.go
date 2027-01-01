@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package database
 
@@ -24,6 +23,7 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/authfactors/mtls"
@@ -287,6 +287,51 @@ func TestShamirDatabase_InitializeNeedsEveryHolder(t *testing.T) {
 	var mismatch *seal.HolderCountMismatchError
 	if _, err := bm.InitializeShamir(ctx, "short", "acme", ""); !errors.As(err, &mismatch) {
 		t.Fatalf("InitializeShamir with 2 of 3 holders = %v, want HolderCountMismatchError", err)
+	}
+}
+
+// createCountingFactory counts the backends it is asked to create.
+type createCountingFactory struct {
+	BackendFactory
+	creates atomic.Int32
+}
+
+func (f *createCountingFactory) Create(cfg DatabaseConfig, dataDir string) (Backend, error) {
+	f.creates.Add(1)
+	return f.BackendFactory.Create(cfg, dataDir)
+}
+
+// TestShamirDatabase_CreateWithoutCustodyWritesNothing: a node with no
+// share-holder custody refuses a Shamir create before it writes a catalog
+// record or opens a backend, rather than rolling both back; an M-of-N the
+// seal cannot split is still refused as such.
+func TestShamirDatabase_CreateWithoutCustodyWritesNothing(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	factory := &createCountingFactory{BackendFactory: NewEmbeddedBackendFactory()}
+	mgr := newCatalogManager(nil, dataDir, WithBarrierManager(newTestBarrierManager(t)), WithBackendFactory(factory))
+	defer func() { _ = mgr.Close() }()
+	catalog := &createRecordingCatalog{Catalog: testCatalogFor(dataDir)}
+	mgr.SetCatalog(catalog)
+
+	cfg := shamirDBConfig(t, "vault")
+	_, err := mgr.CreateWithCredentials(ctx, cfg, seal.Credentials{})
+	var custodyErr *ShamirCustodyNotConfiguredError
+	if !errors.As(err, &custodyErr) || custodyErr.Name != "vault" {
+		t.Fatalf("create without custody = %v, want ShamirCustodyNotConfiguredError naming vault", err)
+	}
+	if n := catalog.creates.Load(); n != 0 {
+		t.Errorf("the refused create wrote %d catalog records, want none", n)
+	}
+	if n := factory.creates.Load(); n != 0 {
+		t.Errorf("the refused create opened %d backends, want none", n)
+	}
+
+	cfg.Barrier.SharesRequired = 3
+	_, err = mgr.CreateWithCredentials(ctx, cfg, seal.Credentials{})
+	var schemeErr *InvalidShamirSchemeError
+	if !errors.As(err, &schemeErr) {
+		t.Fatalf("3-of-2 create without custody = %v, want InvalidShamirSchemeError", err)
 	}
 }
 

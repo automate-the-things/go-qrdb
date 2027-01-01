@@ -1,20 +1,23 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package tenant
 
-import "context"
+import (
+	"context"
+	"errors"
+	"log/slog"
+)
 
 // ---------------------------------------------------------------------------
 // What deleting a tenant has to reach
@@ -181,4 +184,24 @@ func WithDatabaseLister(l DatabaseLister) TenantServiceOption {
 // TeardownWiring.
 func WithKeyspaceReclaimer(r KeyspaceReclaimer) TenantServiceOption {
 	return func(s *TenantService) { s.SetKeyspaceReclaimer(r) }
+}
+
+// undoWithoutHome reports whether the bottom-up refusal's listing failure
+// listErr may be passed over: the teardown undoes a create (tomb is an undone
+// tombstone) of a tenant that never left StatusProvisioning, and the listing
+// failed because the tenant's home store, which holds its database catalog,
+// is unavailable. That is the state a create leaves when its home store was
+// refused -- a cluster feature not active yet (#2624) -- and an undo that
+// needed the home store it is undoing would leave the record behind, so the
+// id could never be created again. No caller can have created a database in
+// a provisioning tenant: auth refuses every principal of it. Every other
+// listing failure, and every listing failure of a deletion, still refuses.
+func undoWithoutHome(logger *slog.Logger, info *TenantInfo, tomb *Tombstone, listErr error) bool {
+	var home *TenantHomeUnavailableError
+	if !tomb.Undone() || info.Status != StatusProvisioning || !errors.As(listErr, &home) {
+		return false
+	}
+	logger.Warn("undoing a create whose home store never came up: no database catalog to consult",
+		slog.String("tenant_id", info.ID), slog.String("error", listErr.Error()))
+	return true
 }

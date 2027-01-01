@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package service provides the QRDB service layer that encapsulates business
 // logic and provides a clean separation between public API interfaces and the
@@ -1742,16 +1741,32 @@ func (s *AdminService) Drain(_ context.Context) error {
 // the process-global view from the capabilities package (the sealed
 // profile after a composition root seals, or the compile-time fallback).
 func (s *AdminService) Capabilities(_ context.Context) (*capabilities.Capabilities, error) {
+	var caps capabilities.Capabilities
 	if s.profile != nil {
-		caps := *s.profile
+		caps = *s.profile
 		// A per-node profile reports the build's wire version, as Seal
 		// stamps it on the process-wide one: no composition root can
 		// report another value.
 		caps.WireVersion = capabilities.WireVersion
-		return &caps, nil
+	} else {
+		caps = capabilities.Get()
 	}
-	caps := capabilities.Get()
+	caps.ActiveFeatures = s.activeFeatures()
 	return &caps, nil
+}
+
+// activeFeatures lists the gated features this service's host uses, as
+// every gated write checks them: a FeatureGatedHost answers per feature
+// (activation is cluster-wide, so the data shard stands for every shard); a host
+// that gates nothing uses every feature of its build.
+func (s *AdminService) activeFeatures() []string {
+	gated, ok := s.host.(FeatureGatedHost)
+	if !ok {
+		return featuregate.ActiveNames(nil)
+	}
+	return featuregate.ActiveNames(func(f feature.Feature) bool {
+		return gated.FeatureEnabled(shard.ShardKV, f)
+	})
 }
 
 // StartShard initializes and starts a Raft group for the given shard.

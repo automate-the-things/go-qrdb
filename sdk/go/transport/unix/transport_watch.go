@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package unix
 
@@ -181,11 +180,10 @@ func protoToWatchEvent(ev *pb.Event) *transport.WatchEvent {
 // prefixRangeEnd computes the range end for a prefix watch. Given a
 // prefix like "foo", it returns "fop" (the prefix with its last byte
 // incremented). This produces the half-open range [prefix, rangeEnd)
-// that captures all keys sharing the prefix.
+// that captures all keys sharing the prefix. An empty prefix and one of
+// only 0xff bytes have no upper bound, which is a single zero byte: a
+// request with no range end is an exact-key watch.
 func prefixRangeEnd(prefix []byte) []byte {
-	if len(prefix) == 0 {
-		return nil
-	}
 	end := make([]byte, len(prefix))
 	copy(end, prefix)
 	for i := len(end) - 1; i >= 0; i-- {
@@ -194,6 +192,5 @@ func prefixRangeEnd(prefix []byte) []byte {
 			return end[:i+1]
 		}
 	}
-	// All 0xff bytes: no upper bound (watch all keys).
-	return nil
+	return []byte{0}
 }

@@ -1,3 +1,16 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 package server
 
 import (
@@ -34,6 +47,13 @@ func (healthModule) Name() string { return "health" }
 
 func (healthModule) RegisterGRPC(reg grpc.ServiceRegistrar) {
 	healthpb.RegisterHealthServer(reg, health.NewServer())
+}
+
+// PublicGRPCMethods declares the health service's unary methods public: they
+// carry no (qrdb.v1.permission) option, so without the declaration QUIC and
+// MCP refuse the module and REST derives no route for them.
+func (healthModule) PublicGRPCMethods() []string {
+	return []string{healthpb.Health_Check_FullMethodName, healthpb.Health_List_FullMethodName}
 }
 
 func grpcWebClient(t *testing.T, srv *Server) *connectrpc.Client {

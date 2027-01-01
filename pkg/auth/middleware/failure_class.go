@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package middleware
 
@@ -243,7 +242,7 @@ var authFailureRules = []struct {
 	// actually matters, and is true regardless of what the sink's error
 	// looks like, is that this node could not RECORD the decision at all.
 	// isAuditFailure (barrier_bootstrap.go) and the SO-PIN gate
-	// (so_middleware.go) both depend on AuthFailureAuditUnavailable being
+	// (so_gate.go) both depend on AuthFailureAuditUnavailable being
 	// exactly this reliable: checking it last would leave both fallbacks
 	// exposed to a sink whose error type this package cannot constrain.
 	//
@@ -315,6 +314,14 @@ var authFailureRules = []struct {
 			return AuthFailureUnknown, false
 		}
 		return AuthFailureUnavailable, true
+	}},
+	// A public call's source names an IPv6 zone whose interface index this
+	// node cannot establish (admit.go): a statement about this node's
+	// interface table, not the caller, so retry. Ahead of the generic rules
+	// because the wrapped cause is the interface read's own error.
+	{"zoneLookupError", func(err error) (AuthFailureClass, bool) {
+		var e *zoneLookupError
+		return AuthFailureUnavailable, errors.As(err, &e)
 	}},
 	// The chain was refused while this node could not read all of the trust
 	// set it verifies against, so the refusal says nothing about the

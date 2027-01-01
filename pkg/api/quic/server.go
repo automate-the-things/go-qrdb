@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package quic provides a native binary QUIC transport server for QRDB.
 // It uses raw QUIC streams with a binary wire protocol for maximum
@@ -31,7 +30,9 @@ import (
 	"time"
 
 	quicgo "github.com/quic-go/quic-go"
+	"google.golang.org/protobuf/reflect/protoreflect"
 
+	"github.com/jeremyhahn/go-qrdb/internal/peerstanding"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/connlimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/quic/wire"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/sealedwindow"
@@ -48,6 +49,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
+	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -61,6 +63,14 @@ import (
 // It receives the request context and raw protobuf payload, returning
 // the serialized response payload or an error.
 type methodHandler func(ctx context.Context, payload []byte) ([]byte, error)
+
+// streamMethodHandler serves one server-streaming method on the request's own
+// QUIC stream: it writes each response message as a StatusOK frame tagged
+// with requestID, in the order the method sends them, and ends the call --
+// a FIN after the last message, or one error frame -- itself. A module's
+// server-streaming gRPC methods are projected onto this shape (see
+// projectGRPCServerStream).
+type streamMethodHandler func(ctx context.Context, stream servedStream, requestID uint64, payload []byte) uint16
 
 // Server is the native QUIC transport server for QRDB. It listens for
 // QUIC connections, accepts bidirectional streams, and dispatches
@@ -86,6 +96,7 @@ type Server struct {
 	invitations       service.InvitationServicer
 	registration      service.RegistrationServicer
 	onboarding        service.TenantOnboardingServicer
+	placementPolicies placementpolicy.Servicer
 	collectionSvc     service.CollectionServicer
 	databaseSvc       service.DatabaseServicer
 	barrierSvc        service.BarrierServicer
@@ -110,8 +121,13 @@ type Server struct {
 	replicatedAudit   *service.OptInAuditLogger
 
 	// soGate is the SO dual-factor gate; nil leaves it off. See WithSOGate.
-	soGate            *authmw.SOGate
-	sealedWindowProbe sealedWindowProbe
+	soGate *authmw.SOGate
+	// moduleSOPINCarriers is soPINCarriers for derived module methods: the
+	// request descriptor of each SO-gated method a module registers, keyed
+	// by its full gRPC method name. Filled once at construction by
+	// moduleGRPCRegistrar; read-only after.
+	moduleSOPINCarriers map[string]protoreflect.MessageDescriptor
+	sealedWindowProbe   sealedWindowProbe
 	// sealedWindowListener is the boot-time sealed-window listener's probe,
 	// and selects that listener's gate. Nil for a regular listener.
 	sealedWindowListener sealedwindow.ListenerProbe
@@ -154,6 +170,13 @@ type Server struct {
 	// declares.
 	listener connlimit.QUICAcceptor
 	handlers map[string]methodHandler
+
+	// streamHandlers holds the server-streaming methods served on the
+	// request's own stream rather than as one unary reply: a module's
+	// projected server-streaming gRPC methods. Each is declared in
+	// methodPerms like a unary handler, and assertMethodsAuthorized walks
+	// this map too.
+	streamHandlers map[string]streamMethodHandler
 
 	// udpConn and transport are the socket and the quic-go Transport the
 	// listener runs on. Start creates them itself rather than through
@@ -250,6 +273,10 @@ type Server struct {
 	// to 30 seconds behind a single idle connection.
 	conns sync.Map
 
+	// peerConns keeps the open connections by the peer's client certificate,
+	// so a peer that loses standing can be closed. Nil keeps none.
+	peerConns *peerstanding.Registry
+
 	// maxPayloadBytes bounds a single request frame's payload this server
 	// will allocate a buffer for, checked against the frame's declared
 	// length BEFORE that buffer is allocated. Zero or negative resolves to
@@ -270,6 +297,11 @@ type Server struct {
 	// clientLimit admits each request by client address before anything
 	// else runs on its behalf (go-qrdb#1197); nil admits every request.
 	clientLimit *clientlimit.Limiter
+
+	// admission decides, before the TLS handshake starts, whether a remote
+	// address may open a connection; nil admits every address. See
+	// WithPreHandshakeAdmission.
+	admission func(remote net.Addr) error
 }
 
 // DefaultMaxPayloadBytes is the per-request-frame payload cap applied when
@@ -331,6 +363,16 @@ func WithMaxConnsPerPeer(n int) ServerOption {
 // shares the same Limiter. Nil, the default, applies no limit.
 func WithClientLimiter(l *clientlimit.Limiter) ServerOption {
 	return func(s *Server) { s.clientLimit = l }
+}
+
+// WithPreHandshakeAdmission makes the listener ask check for every new QUIC
+// connection before the TLS handshake starts. An error refuses the
+// connection: no handshake runs and no certificate is sent. The listener
+// waits for check before it handles its next new connection, so check must
+// return quickly and never block, and it must be safe for concurrent use.
+// Nil, the default, admits every address.
+func WithPreHandshakeAdmission(check func(remote net.Addr) error) ServerOption {
+	return func(s *Server) { s.admission = check }
 }
 
 // resolveMaxPayloadBytes returns n if positive, else DefaultMaxPayloadBytes.
@@ -468,6 +510,12 @@ func WithTenantOnboarding(svc service.TenantOnboardingServicer) ServerOption {
 	return func(s *Server) { s.onboarding = svc }
 }
 
+// WithPlacementPolicies configures the service behind
+// SetTenantPlacementPolicy and GetTenantPlacementPolicy.
+func WithPlacementPolicies(svc placementpolicy.Servicer) ServerOption {
+	return func(s *Server) { s.placementPolicies = svc }
+}
+
 // WithCollectionService configures the QUIC server with a collection service.
 func WithCollectionService(svc service.CollectionServicer) ServerOption {
 	return func(s *Server) { s.collectionSvc = svc }
@@ -601,8 +649,9 @@ func WithCeremonyService(svc service.CeremonyServicer) ServerOption {
 // handler to issue the TLS and SO certificates. The CA cannot be serialized
 // over the wire, so it must be injected at server creation time and is held
 // as a server-side reference, mirroring the REST, MCP, and gRPC transports.
-// When unset, CeremonyInitialize fails closed with a
-// *CeremonyCANotConfiguredError instead of dereferencing a nil CA.
+// When unset, the handler passes a nil CA to CeremonyInitialize, which refuses
+// only the two admin-credential paths that need a CA to sign with (CSR-sign and
+// generate), with a *ceremony.AdminCredentialRequiresCAError.
 func WithCeremonyCA(ca ceremony.CeremonyCA) ServerOption {
 	return func(s *Server) { s.ceremonyCA = ca }
 }
@@ -697,20 +746,6 @@ func WithAuthMiddleware(mw *authmw.AuthMiddleware) ServerOption {
 // the REST, gRPC, and Unix transports.
 func WithServiceRegistry(reg service.Registry) ServerOption {
 	return func(s *Server) { s.registry = reg }
-}
-
-// WithKVService configures the QUIC server with a KV service. This is an
-// alternative to passing kvSvc as a positional parameter and is useful when
-// constructing a server that handles only barrier, cert, or auth services.
-func WithKVService(svc service.KVServicer) ServerOption {
-	return func(s *Server) { s.kvSvc = svc }
-}
-
-// WithAdminService configures the QUIC server with an admin service. This is
-// an alternative to passing adminSvc as a positional parameter and is useful
-// when constructing a server without a KV engine.
-func WithAdminService(svc service.AdminServicer) ServerOption {
-	return func(s *Server) { s.adminSvc = svc }
 }
 
 // WithServiceModules registers capability modules whose gRPC service(s) are
@@ -822,6 +857,16 @@ func (s *Server) Start() error {
 		return &StartError{Addr: s.addr, Err: err}
 	}
 	tr := &quicgo.Transport{Conn: udpConn}
+	if admit := s.admission; admit != nil {
+		// quic-go asks this for a connection's first packet, before it
+		// creates the connection or reads the ClientHello.
+		tr.ConnContext = func(ctx context.Context, info *quicgo.ClientInfo) (context.Context, error) {
+			if err := admit(info.RemoteAddr); err != nil {
+				return nil, err
+			}
+			return ctx, nil
+		}
+	}
 	ln, err := tr.Listen(tlsCfg, quicCfg)
 	if err != nil {
 		_ = tr.Close()
@@ -865,10 +910,19 @@ const quicStopGracePeriod = 5 * time.Second
 
 // quicResponseAckTimeout bounds how long a handler waits, after writing its
 // response, for the client's acknowledgement before giving up and returning
-// anyway. See awaitStreamAck.
-const quicResponseAckTimeout = 2 * time.Second
+// anyway. See awaitStreamAck. It is the whole of quicStopGracePeriod: a client
+// that has not read its answer when Stop closes the connection loses it, and
+// an answer such as a finished init's cannot be asked for again, so Stop's own
+// bound is the only one that may cut the wait short.
+const quicResponseAckTimeout = quicStopGracePeriod
 
-// awaitStreamAck blocks, up to quicResponseAckTimeout, until the client closes
+// quicStreamEndAckTimeout is the same bound for the frame that ends a watch or
+// a module stream. Such a stream is open whenever its client is, so a client
+// that does not acknowledge costs every Stop this wait, and what it can lose
+// is notice of the end, never the result of a request.
+const quicStreamEndAckTimeout = 2 * time.Second
+
+// awaitStreamAck blocks, up to bound, until the client closes
 // its write side of stream -- io.EOF on Read -- or the stream fails.
 //
 // quic-go v0.62 has no public API for "has the peer received this data":
@@ -890,8 +944,8 @@ const quicResponseAckTimeout = 2 * time.Second
 // wait. Bounded rather than indefinite: a client that never closes its stream
 // (a hung process, or a hostile one) must not be able to stall a handler, and
 // by extension Stop's streamWG drain, forever.
-func awaitStreamAck(stream *quicgo.Stream) {
-	_ = stream.SetReadDeadline(time.Now().Add(quicResponseAckTimeout))
+func awaitStreamAck(stream servedStream, bound time.Duration) {
+	_ = stream.SetReadDeadline(time.Now().Add(bound))
 	var buf [16]byte
 	for {
 		if _, err := stream.Read(buf[:]); err != nil {
@@ -911,12 +965,12 @@ func awaitStreamAck(stream *quicgo.Stream) {
 // immediately instead of after the wait. The handler's deferred Close is then
 // a no-op. A write failure is returned unchanged and skips the wait, since
 // nothing was sent for a peer to acknowledge.
-func (s *Server) writeResponse(stream *quicgo.Stream, requestID uint64, status uint16, payload []byte) error {
+func (s *Server) writeResponse(stream servedStream, requestID uint64, status uint16, payload []byte) error {
 	if err := wire.WriteResponse(stream, requestID, status, payload); err != nil {
 		return err
 	}
 	_ = stream.Close()
-	awaitStreamAck(stream)
+	awaitStreamAck(stream, quicResponseAckTimeout)
 	return nil
 }
 
@@ -945,6 +999,13 @@ func (s *Server) closePrebound() {
 		_ = s.preboundPacketConn.Close()
 	}
 }
+
+// stopCloseCode and stopCloseReason are what Stop closes a connection with,
+// and what a connection closed for its peer's standing is closed with too.
+const (
+	stopCloseCode   quicgo.ApplicationErrorCode = 0
+	stopCloseReason                             = "server shutting down"
+)
 
 // Stop gracefully shuts down the QUIC server. It closes the listener (so no
 // new connections are accepted), then gives in-flight handleStream calls up
@@ -1019,7 +1080,9 @@ func (s *Server) Stop() {
 	}
 
 	s.conns.Range(func(key, _ any) bool {
-		_ = key.(*quicgo.Conn).CloseWithError(0, "server shutting down") //nolint:errcheck // type assertion on a value this container only ever holds
+		if conn, ok := key.(*quicgo.Conn); ok {
+			_ = conn.CloseWithError(stopCloseCode, stopCloseReason)
+		}
 		return true
 	})
 	if s.testHookConnsClosed != nil {
@@ -1071,7 +1134,7 @@ func (s *Server) acceptLoop() {
 		// stored after it always sees s.closed here and is closed on the spot.
 		if s.closed.Load() {
 			s.conns.Delete(conn)
-			_ = conn.CloseWithError(0, "server shutting down")
+			_ = conn.CloseWithError(stopCloseCode, stopCloseReason)
 			continue
 		}
 		s.wg.Add(1)
@@ -1091,6 +1154,9 @@ func (s *Server) handleConnection(conn *quicgo.Conn) {
 	// span is the span reported to connection observers. Deferred after
 	// wg.Done so the close is reported before Stop's wg.Wait returns.
 	defer s.connObservers.Open(apimodule.TransportQUIC)()
+	// Before the first stream is accepted, so no request is served on a
+	// connection a close of its peer would miss.
+	s.peerConns.TrackQUIC(conn, stopCloseCode, stopCloseReason)
 
 	for {
 		stream, err := conn.AcceptStream(context.Background())
@@ -1121,16 +1187,22 @@ func (s *Server) handleConnection(conn *quicgo.Conn) {
 		s.streamWG.Add(1)
 		s.acceptClosingMu.Unlock()
 
-		go s.handleStream(conn, stream)
+		go s.handleStream(quicPeer{conn: conn}, quicStream{Stream: stream})
 	}
 }
 
 // handleStream reads a request frame from the stream, dispatches to the
 // handler, writes the response frame, and closes the stream.
-func (s *Server) handleStream(conn *quicgo.Conn, stream *quicgo.Stream) {
+func (s *Server) handleStream(peer streamPeer, stream servedStream) {
 	defer s.wg.Done()
 	defer s.streamWG.Done()
 	defer func() { _ = stream.Close() }()
+
+	// requestID is declared before the recovery below so a handler that
+	// panics after the request frame was decoded -- a projected streaming
+	// method may already have sent OK frames tagged with it -- ends the call
+	// with an error frame under the same ID, not under zero.
+	var requestID uint64
 
 	// Recover from panics in handlers.
 	defer func() {
@@ -1140,15 +1212,23 @@ func (s *Server) handleStream(conn *quicgo.Conn, stream *quicgo.Stream) {
 				"stack", string(debug.Stack()),
 			)
 			st, body := errorFrameBody(wire.StatusError, wire.ErrorPayload{Message: internalErrorMessage})
-			_ = s.writeResponse(stream, 0, st, body)
+			if err := s.writeResponse(stream, requestID, st, body); err != nil {
+				// The deferred Close would otherwise end the stream with a
+				// clean FIN, which reads as a complete reply. Reset both
+				// halves instead.
+				slog.Debug("quic: panic response not delivered", "error", err)
+				stream.CancelWrite(0)
+				stream.CancelRead(0)
+			}
 		}
 	}()
 
-	method, database, requestID, payload, err := wire.ReadRequestLimited(stream, resolveMaxPayloadBytes(s.maxPayloadBytes))
+	method, database, reqID, payload, err := wire.ReadRequestLimited(stream, resolveMaxPayloadBytes(s.maxPayloadBytes))
 	if err != nil {
 		slog.Debug("quic: failed to read request", "error", err)
 		return
 	}
+	requestID = reqID
 
 	start := time.Now()
 
@@ -1156,7 +1236,7 @@ func (s *Server) handleStream(conn *quicgo.Conn, stream *quicgo.Stream) {
 	// anything -- the OnBehalf decode, the awaiting-admin and sealed-window
 	// gates, authentication -- does work on its behalf. Native QUIC carries
 	// no forwarding headers: the key is the connection's own remote address.
-	if err := s.clientLimit.Admit(conn.RemoteAddr(), nil); err != nil {
+	if err := s.clientLimit.Admit(peer.RemoteAddr(), nil); err != nil {
 		st, body := errorFrame(wire.StatusResourceExhausted, err)
 		_ = s.writeResponse(stream, requestID, st, body)
 		s.logRequest(method, requestID, st, start)
@@ -1185,7 +1265,7 @@ func (s *Server) handleStream(conn *quicgo.Conn, stream *quicgo.Stream) {
 	// only the database is sourced from the request frame. An empty database
 	// resolves to the implicit bootstrap database.
 	ctx := context.Background()
-	ctx = withConnectionState(ctx, conn, s.chainVerifier())
+	ctx = withConnectionState(ctx, peer, s.chainVerifier())
 	ctx = tenant.WithDatabase(ctx, database)
 
 	// The awaiting-admin-credential gate (go-qrdb#548 review item 3) runs
@@ -1226,9 +1306,9 @@ func (s *Server) handleStream(conn *quicgo.Conn, stream *quicgo.Stream) {
 		// routes. It draws its pre-authentication bucket instead (limitPublic).
 		if !sealedPath && s.authMW != nil && !s.methodPerms.IsPublic(method) {
 			if onBehalf != nil {
-				ctx, err = s.authenticateOnBehalf(ctx, conn, method, payload, onBehalf)
+				ctx, err = s.authenticateOnBehalf(ctx, peer, method, payload, onBehalf)
 			} else {
-				ctx, err = s.authenticate(ctx, conn)
+				ctx, err = s.authenticate(ctx, peer)
 			}
 			if err != nil {
 				st, body := errorFrame(authnStatus(err), err)
@@ -1260,7 +1340,7 @@ func (s *Server) handleStream(conn *quicgo.Conn, stream *quicgo.Stream) {
 		// the caller there is no SO to admit, so it fails closed rather than
 		// being skipped.
 		if !sealedPath && s.soGate != nil {
-			if soErr := s.enforceSOGate(ctx, conn, method, payload); soErr != nil {
+			if soErr := s.enforceSOGate(ctx, peer, method, payload); soErr != nil {
 				soStatus, body := errorFrame(authzStatus(soErr), soErr)
 				_ = s.writeResponse(stream, requestID, soStatus, body)
 				s.logRequest(method, requestID, soStatus, start)
@@ -1296,6 +1376,14 @@ func (s *Server) handleStream(conn *quicgo.Conn, stream *quicgo.Stream) {
 	if isWatchMethod(method) {
 		s.handleWatchStream(ctx, stream, requestID, method == watchPrefixMethodKey, payload)
 		s.logRequest(method, requestID, wire.StatusOK, start)
+		return
+	}
+
+	// A module's server-streaming method writes its messages as frames on
+	// this same stream, in order, and ends the call itself.
+	if streamHandler, ok := s.streamHandlers[method]; ok {
+		st := streamHandler(ctx, stream, requestID, payload)
+		s.logRequest(method, requestID, st, start)
 		return
 	}
 

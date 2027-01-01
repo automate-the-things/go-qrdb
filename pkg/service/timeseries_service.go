@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package service
 
@@ -26,6 +25,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
+	"github.com/jeremyhahn/go-qrdb/pkg/statemachine"
 	"github.com/jeremyhahn/go-qrdb/pkg/timeseries"
 )
 
@@ -430,7 +430,10 @@ func (s *TimeSeriesService) ListMetricsWithConsistency(ctx context.Context, pref
 }
 
 // translateReadError converts QuicRaft read errors to service-level
-// typed errors.
+// typed errors. A read the store refuses for its arguments (an empty metric,
+// a zero timestamp, a reversed range, an unknown aggregation) is the same
+// *CommandRejectedError a refused write is, so every transport answers it as
+// an invalid argument; statemachine.RefusalKind decides both.
 func (s *TimeSeriesService) translateReadError(err error) error {
 	var nle *quicraft.NotLeaderError
 	if errors.As(err, &nle) {
@@ -439,6 +442,9 @@ func (s *TimeSeriesService) translateReadError(err error) error {
 			LeaderID:      nle.LeaderID,
 			LeaderAddress: nle.LeaderAddress,
 		}
+	}
+	if statemachine.RefusalKind(err) == protocol.AppErrorInvalid {
+		return &CommandRejectedError{Message: err.Error()}
 	}
 	return &ReadError{Err: err}
 }

@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package rest
 
@@ -18,10 +17,12 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
@@ -102,27 +103,131 @@ func (t *Transport) watchSSE(ctx context.Context, key string, isPrefix bool, opt
 
 	reqURL := t.baseURL + "/watch?" + params.Encode()
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+	// A watch is a stream that only the caller's context ends. The client's
+	// Timeout bounds a request through to the end of its body, so on the
+	// stream it would cut a live watch off mid-stream as a read error. When
+	// the caller's deadline equals that Timeout (the CLI sets both from
+	// --timeout), the two timers race. If the client's ran first, the
+	// reader saw a read error while ctx still looked live, and a replay
+	// that had delivered every event ended as "watch canceled: watch stream
+	// read". The stream therefore goes through a client with no Timeout,
+	// and the Timeout bounds only the wait for the response headers.
+	streamCtx, cancelStream := context.WithCancel(ctx)
+
+	httpReq, err := http.NewRequestWithContext(streamCtx, http.MethodGet, reqURL, nil)
 	if err != nil {
+		cancelStream()
 		return nil, &transport.RequestError{Method: "Watch", Err: err}
 	}
 	httpReq.Header.Set("Accept", "text/event-stream")
 
-	resp, err := t.client.Do(httpReq)
+	resp, opened, err := t.doWatchStream(httpReq, cancelStream)
 	if err != nil {
+		cancelStream()
 		return nil, &transport.RequestError{Method: "Watch", Err: err}
 	}
 
 	if resp.StatusCode != http.StatusOK {
+		// The opening deadline still runs while the error body is read: a
+		// peer that sends the headers of an error and stalls its body ends
+		// the read when the deadline cancels the request.
+		defer cancelStream()
 		defer func() { _ = resp.Body.Close() }()
-		return nil, transport.ClassifyWatchError(t.decodeErrorResponse("Watch", resp))
+		decoded := t.decodeErrorResponse("Watch", resp)
+		if err := opened(); err != nil {
+			return nil, &transport.RequestError{Method: "Watch", Err: err}
+		}
+		return nil, transport.ClassifyWatchError(decoded)
+	}
+	if err := opened(); err != nil {
+		cancelStream()
+		_ = resp.Body.Close()
+		return nil, &transport.RequestError{Method: "Watch", Err: err}
 	}
 
 	ch := make(chan transport.WatchResponse, 16)
-	go readSSEWatchResponses(ctx, resp, ch)
+	go func() {
+		defer cancelStream()
+		readSSEWatchResponses(streamCtx, resp, ch)
+	}()
 
 	return ch, nil
 }
+
+// doWatchStream sends a watch request through a copy of the client with no
+// Timeout, so the response body (the stream) lives until the request's
+// context ends. The client's Timeout, when set, still bounds the opening of
+// the watch: the wait for the response headers and, for a response other
+// than 200, the read of its error body. Past it, cancelStream ends the
+// request. The caller calls opened once it is done opening (the error body
+// read, or before the stream is handed to its reader): opened stops the
+// deadline and returns a *watchHeaderTimeoutError when it had already
+// fired.
+func (t *Transport) doWatchStream(req *http.Request, cancelStream context.CancelFunc) (*http.Response, func() error, error) {
+	streamClient := *t.client
+	timeout := streamClient.Timeout
+	streamClient.Timeout = 0
+	if timeout <= 0 {
+		resp, err := streamClient.Do(req)
+		return resp, func() error { return nil }, err
+	}
+
+	headerTimer := time.AfterFunc(timeout, cancelStream)
+	opened := func() error {
+		if headerTimer.Stop() {
+			return nil
+		}
+		return &watchHeaderTimeoutError{After: timeout}
+	}
+	resp, err := streamClient.Do(req)
+	if err != nil {
+		if opened() != nil {
+			return nil, nil, &watchHeaderTimeoutError{After: timeout, Cause: err}
+		}
+		return nil, nil, err
+	}
+	return resp, opened, nil
+}
+
+// watchHeaderTimeoutError reports that a watch did not open within the
+// client's Timeout: no response headers, or an error body not read through.
+// It is a net.Error whose Timeout is true and it unwraps to
+// context.DeadlineExceeded, as the client's own Timeout error does, so
+// errors.Is(err, context.DeadlineExceeded) and errors.As(err, &netErr)
+// both hold through the *transport.RequestError that carries it. When the
+// deadline ended the request before its headers came, Cause is the error the
+// request returned (the canceled request's context.Canceled) and it unwraps
+// to that too.
+type watchHeaderTimeoutError struct {
+	// After is the client Timeout that elapsed.
+	After time.Duration
+	// Cause is the request's own error when the deadline ended it, or nil.
+	Cause error
+}
+
+var _ net.Error = (*watchHeaderTimeoutError)(nil)
+
+func (e *watchHeaderTimeoutError) Error() string {
+	return "watch did not open within " + e.After.String() + ": " + context.DeadlineExceeded.Error()
+}
+
+// Timeout reports true: the watch timed out opening.
+func (e *watchHeaderTimeoutError) Timeout() bool { return true }
+
+// Temporary reports true, as the HTTP client's own timeout error does.
+func (e *watchHeaderTimeoutError) Temporary() bool { return true }
+
+// Unwrap returns context.DeadlineExceeded and, when set, Cause.
+func (e *watchHeaderTimeoutError) Unwrap() []error {
+	if e.Cause == nil {
+		return []error{context.DeadlineExceeded}
+	}
+	return []error{context.DeadlineExceeded, e.Cause}
+}
+
+// maxSSEWatchLine bounds one SSE line of a watch stream: one revision's
+// events, which a transaction of many keys can make megabytes long.
+const maxSSEWatchLine = 256 << 20
 
 // readSSEWatchResponses reads SSE data frames from the HTTP response
 // body in a loop, decodes them as JSON watchWireResponse, and sends
@@ -134,6 +239,9 @@ func readSSEWatchResponses(ctx context.Context, resp *http.Response, ch chan<- t
 	defer func() { _ = resp.Body.Close() }()
 
 	scanner := bufio.NewScanner(resp.Body)
+	// One SSE line is one server response: every event of one revision, a
+	// transaction's included, so a line may be far past bufio's 64 KiB.
+	scanner.Buffer(make([]byte, 0, 64*1024), maxSSEWatchLine)
 
 	for {
 		select {
@@ -143,6 +251,14 @@ func readSSEWatchResponses(ctx context.Context, resp *http.Response, ch chan<- t
 		}
 
 		if !scanner.Scan() {
+			if err := scanner.Err(); err != nil && ctx.Err() == nil {
+				// A line past the limit, or a broken read: the watch ends
+				// with the reason, never silently mid-revision.
+				select {
+				case ch <- transport.WatchResponse{Canceled: true, CancelReason: "watch stream read: " + err.Error()}:
+				case <-ctx.Done():
+				}
+			}
 			return
 		}
 
@@ -157,9 +273,12 @@ func readSSEWatchResponses(ctx context.Context, resp *http.Response, ch chan<- t
 
 		var wireResp watchWireResponse
 		if err := json.Unmarshal([]byte(jsonData), &wireResp); err != nil {
-			ch <- transport.WatchResponse{
+			select {
+			case ch <- transport.WatchResponse{
 				Canceled:     true,
 				CancelReason: (&jsonDecodeError{Err: err}).Error(),
+			}:
+			case <-ctx.Done():
 			}
 			return
 		}

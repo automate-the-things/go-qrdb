@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package unix
 
@@ -130,6 +129,50 @@ func TestTransportDEK_LifecycleOverTheSocket(t *testing.T) {
 	st, err := tr.TenantDEKStatus(ctx, &transport.TenantDEKRequest{})
 	if err != nil || st.CurrentVersion != 2 || st.Versions[0].RetiredAt == nil {
 		t.Fatalf("status = %+v, %v", st, err)
+	}
+}
+
+// TestTransportDEK_NamedKeyLifecycle drives one named key through its
+// whole life; the default keyring beside it is untouched.
+func TestTransportDEK_NamedKeyLifecycle(t *testing.T) {
+	tr := connectDEKTransport(t)
+	ctx := context.Background()
+	key := &transport.TenantDEKKeyRequest{KeyName: "billing"}
+	named := &transport.TenantDEKRequest{KeyName: "billing"}
+
+	created, err := tr.TenantDEKCreateKey(ctx, key)
+	if err != nil || created.Name != "billing" || created.CurrentVersion != 1 {
+		t.Fatalf("create = %+v, %v", created, err)
+	}
+	if st, err := tr.TenantDEKRotate(ctx, named); err != nil || st.KeyName != "billing" || st.CurrentVersion != 2 {
+		t.Fatalf("rotate = %+v, %v", st, err)
+	}
+	enc, err := tr.TenantDEKEncrypt(ctx, &transport.TenantDEKEncryptRequest{KeyName: "billing", Plaintext: []byte("s3cret")})
+	if err != nil || enc.Version != 2 {
+		t.Fatalf("encrypt = %+v, %v; want version 2 of the named key", enc, err)
+	}
+	open := &transport.TenantDEKDecryptRequest{KeyName: "billing", Ciphertext: enc.Ciphertext}
+	if dec, err := tr.TenantDEKDecrypt(ctx, open); err != nil || !bytes.Equal(dec.Plaintext, []byte("s3cret")) {
+		t.Fatalf("decrypt = %+v, %v", dec, err)
+	}
+	if st, err := tr.TenantDEKDisableKey(ctx, key); err != nil || st.KeyName != "billing" || st.DisabledAt == nil {
+		t.Fatalf("disable = %+v, %v", st, err)
+	}
+	if _, err := tr.TenantDEKDecrypt(ctx, open); err == nil {
+		t.Fatal("a disabled key decrypted")
+	}
+	if st, err := tr.TenantDEKDestroyKey(ctx, key); err != nil || st.DestroyedAt == nil {
+		t.Fatalf("destroy = %+v, %v", st, err)
+	}
+	if st, err := tr.TenantDEKStatus(ctx, named); err != nil || st.KeyName != "billing" || st.DestroyedAt == nil {
+		t.Fatalf("status = %+v, %v; want the tombstone", st, err)
+	}
+	list, err := tr.TenantDEKListKeys(ctx, &transport.TenantDEKRequest{})
+	if err != nil || len(list.Keys) != 1 || list.Keys[0].Name != "billing" || list.Keys[0].DestroyedAt == nil {
+		t.Fatalf("list = %+v, %v", list, err)
+	}
+	if enc, err := tr.TenantDEKEncrypt(ctx, &transport.TenantDEKEncryptRequest{Plaintext: []byte("x")}); err != nil || enc.Version != 1 {
+		t.Fatalf("default keyring encrypt = %+v, %v", enc, err)
 	}
 }
 

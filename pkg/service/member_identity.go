@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package service
 
@@ -140,6 +139,39 @@ func MemberIdentities(ctx context.Context, host MemberIdentityHost, shardID, rep
 			return nil, err
 		}
 		out[id] = identity
+	}
+	return out, nil
+}
+
+// ClusterMemberIdentities returns the committed member identity of each node
+// that holds the system shard's data (its voters and observers; witnesses hold
+// none), as ResolveMemberIdentity resolves it. A member the cluster has
+// committed no identity for carries none and is left out, as is every member
+// on a host without a transport, which commits no identities: a placement
+// policy's named set counts only identities, never Raft addresses. A
+// membership that cannot be read, or an identity the cluster contradicts, is
+// the *MemberIdentityError.
+func ClusterMemberIdentities(ctx context.Context, host MemberIdentityHost) ([]string, error) {
+	if host.NodeIdentity() == "" {
+		return nil, nil
+	}
+	m, err := host.SyncGetShardMembership(ctx, shard.ShardKV)
+	if err != nil {
+		return nil, &MemberIdentityError{ShardID: shard.ShardKV, Err: &cluster.MembershipReadError{ShardID: shard.ShardKV, Err: err}}
+	}
+	var out []string
+	for _, set := range []map[uint64]string{m.Nodes, m.Observers} {
+		for id, addr := range set {
+			identity, rerr := ResolveMemberIdentity(ctx, host, shard.ShardKV, id, addr, "")
+			if rerr != nil {
+				var mie *MemberIdentityError
+				if errors.As(rerr, &mie) && mie.Refusal() == IdentityUnknown {
+					continue
+				}
+				return nil, rerr
+			}
+			out = append(out, identity)
+		}
 	}
 	return out, nil
 }

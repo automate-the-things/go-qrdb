@@ -1,17 +1,15 @@
-// Copyright 2026 Jeremy Hahn
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package server
 
@@ -104,9 +102,11 @@ func TestTenantHostRegistry_MigrateEncryption_NoneToPassphrase(t *testing.T) {
 
 // TestTenantHostRegistry_MigrateEncryption_RecodesStandaloneHomeRecords pins
 // that a standalone tenant's home store -- its IAM records, CA material and
-// DEK keyring, kept in the barrier's own backend by tenant.LocalHomes --
-// reads back under the adopted root key, and that the migration leaves no
-// staged copy behind.
+// DEK keyring -- reads back after the migration, that the migration held the
+// home closed exactly once and released it, that the barrier's own store
+// keeps no home record, and that the migration leaves no staged copy behind.
+// The re-encryption of the home's files is pinned over the real engine in
+// pkg/server/lifecycle (TestLocalHome_EnableEncryptionReencryptsHome).
 func TestTenantHostRegistry_MigrateEncryption_RecodesStandaloneHomeRecords(t *testing.T) {
 	ctx := context.Background()
 	reg, hostReg, _ := migrateTestTenant(t, "vt")
@@ -114,7 +114,7 @@ func TestTenantHostRegistry_MigrateEncryption_RecodesStandaloneHomeRecords(t *te
 	if _, err := hostReg.Services(ctx, "vt"); err != nil {
 		t.Fatalf("Services(pre-migrate): %v", err)
 	}
-	homes, err := tenant.NewLocalHomes(reg)
+	homes, err := newWiredLocalHomes(reg, hostReg)
 	if err != nil {
 		t.Fatalf("NewLocalHomes: %v", err)
 	}
@@ -156,6 +156,13 @@ func TestTenantHostRegistry_MigrateEncryption_RecodesStandaloneHomeRecords(t *te
 	tb, err := reg.GetTenant("vt")
 	if err != nil {
 		t.Fatalf("GetTenant: %v", err)
+	}
+	opener := localHomesOf(reg)
+	if n := opener.holdCount(); n != 1 || opener.isHeld("vt") {
+		t.Fatalf("home held %d times, still held %v; want held once and released", n, opener.isHeld("vt"))
+	}
+	if keys, err := tb.List(ctx, tenant.HomeName+"/"); err != nil || len(keys) != 0 {
+		t.Fatalf("tenant barrier holds home records %v (%v); want none", keys, err)
 	}
 	staged, err := tb.Barrier().List(ctx, tb.Barrier().RootKeyPath()+migrateStagingSuffix+"/records/")
 	if err != nil {

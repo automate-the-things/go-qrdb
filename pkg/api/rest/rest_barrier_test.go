@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package rest
 
@@ -716,6 +715,40 @@ func TestBarrierHandlers_ShamirInitialize_ServiceError(t *testing.T) {
 
 	if rec.Code == http.StatusOK {
 		t.Fatal("expected error status, got 200")
+	}
+}
+
+// TestBarrierHandlers_SystemInitRefused_IsConflict pins what qrdbd answers
+// a client that brings the system barrier up through POST
+// /v1/barrier/initialize or /v1/barrier/shamir/initialize (go-qrdb#2109):
+// the ceremony-built service refuses with *SystemBarrierInitRefusedError,
+// which REST answers 409 with a message naming "qrdb init", the only
+// system bootstrap (docs/barrier-seal/api.md).
+func TestBarrierHandlers_SystemInitRefused_IsConflict(t *testing.T) {
+	svc := &mockBarrierService{
+		initializeFn: func(_ context.Context, _ []byte) error {
+			return &service.SystemBarrierInitRefusedError{}
+		},
+		initializeShamirFn: func(_ context.Context, _, _ int, _ seal.FactorPolicy) (*service.ShamirInitInfo, error) {
+			return nil, &service.SystemBarrierInitRefusedError{}
+		},
+	}
+	srv := newBarrierTestServer(t, svc)
+	cases := []struct{ path, body string }{
+		{"/v1/barrier/initialize", `{"secret":"cw=="}`},
+		{"/v1/barrier/shamir/initialize", `{"threshold":2,"total_shares":3}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.path, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			srv.dispatch(rec, req)
+			assertStatus(t, rec, http.StatusConflict)
+			if !strings.Contains(rec.Body.String(), "qrdb init") {
+				t.Fatalf("body %q does not name the ceremony bootstrap \"qrdb init\"", rec.Body.String())
+			}
+		})
 	}
 }
 

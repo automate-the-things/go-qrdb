@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package rest
 
@@ -57,8 +56,8 @@ const apiRequestTimeout = 5 * time.Second
 // the service layer provides quicraft.ShardInfo values that serialize
 // correctly via their JSON struct tags.
 type statusResponse struct {
-	// Version is the server binary's build version (the value its
-	// --version flag prints).
+	// Version is the server binary's build version (the value
+	// `qrdbd version` prints).
 	Version     string `json:"version"`
 	NodeID      string `json:"node_id"`
 	RaftAddress string `json:"raft_address"`
@@ -120,6 +119,7 @@ type capabilitiesResponse struct {
 	RAG         bool   `json:"rag"`
 
 	UnencryptedAtRest []string `json:"unencryptedAtRest,omitempty"`
+	ActiveFeatures    []string `json:"activeFeatures"`
 }
 
 // drainResponse is the JSON payload returned by POST /drain.
@@ -155,6 +155,13 @@ type errorResponse struct {
 	// error, without parsing Error.
 	Code     string            `json:"code,omitempty"`
 	Metadata map[string]string `json:"metadata,omitempty"`
+
+	// Domain is the ErrorInfo domain of a module method's refusal from
+	// outside qrdb's own (replicaforward.ErrorDomain), which is left out:
+	// a Code with a Domain is that domain's reason, never qrdb's, so
+	// neither the replica forwarder (classifyRESTAnswer) nor the Go SDK
+	// (transport.ErrorResponse.IsRefusal) acts on it.
+	Domain string `json:"domain,omitempty"`
 }
 
 // membershipAddRequest is the JSON payload for POST /membership/add.
@@ -340,6 +347,7 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 		RAG:         caps.RAG,
 
 		UnencryptedAtRest: caps.UnencryptedAtRest,
+		ActiveFeatures:    caps.ActiveFeatures,
 	})
 }
 
@@ -1315,7 +1323,7 @@ func writeErrorJSON(w http.ResponseWriter, code int, err error) {
 	setRetryAfter(w, err)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
-	body := errorResponse{Error: err.Error()}
+	body := errorResponse{Error: errclass.Message(err)}
 	if reason, md, ok := errclass.Refusal(err); ok {
 		body.Code, body.Metadata = reason, md
 	}

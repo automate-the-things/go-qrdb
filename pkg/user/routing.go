@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package user
 
@@ -261,9 +260,11 @@ func (r *routingUserService) atomicCapable(ctx context.Context, guarded kvstore.
 
 // CreateUser routes on the EFFECTIVE tenant reconciled from the caller's
 // authenticated identity and the request's TenantID (see
-// tenant.EffectiveTenant). A normal tenant caller may only create users in
-// its own tenant; a request tenant naming a different tenant is rejected with
-// *tenant.CrossTenantDeniedError. The request's TenantID is normalized to the
+// tenant.EffectiveTenant). Every caller, the system tenant included (there is
+// no system-tenant lift), may only create users in its own tenant; a request
+// tenant naming a different tenant is rejected with
+// *tenant.CrossTenantDeniedError. An auth-off request runs as the system
+// tenant, so it omits TenantID or names "system". The request's TenantID is normalized to the
 // effective tenant before the store call so the stored record's tenant is
 // authoritative rather than attacker-controlled.
 func (r *routingUserService) CreateUser(ctx context.Context, req *CreateUserRequest) (*User, error) {
@@ -344,8 +345,8 @@ type systemPromoter interface {
 
 // GetUserByUsername routes on the EFFECTIVE tenant reconciled from the
 // caller's identity and the explicit tenant argument. Enumeration/read of
-// another tenant's users is denied for a normal tenant caller
-// (*tenant.CrossTenantDeniedError); the effective tenant — never the raw
+// another tenant's users is denied for every caller, the system tenant
+// included (*tenant.CrossTenantDeniedError); the effective tenant — never the raw
 // argument — is passed to the store lookup.
 func (r *routingUserService) GetUserByUsername(ctx context.Context, tenantID, username string) (*User, error) {
 	eff, err := tenant.EffectiveTenant(ctx, tenantID, "read user by username")
@@ -560,10 +561,10 @@ func (r *routingUserService) DeleteUser(ctx context.Context, id uint64) error {
 }
 
 // ListUsers routes on the EFFECTIVE tenant reconciled from the caller's
-// identity and the request's TenantID. A normal tenant caller may only
-// enumerate its own tenant; a request tenant naming a different tenant is
-// rejected with *tenant.CrossTenantDeniedError. The request's TenantID filter
-// is normalized to the effective tenant before the store scan.
+// identity and the request's TenantID. Every caller, the system tenant
+// included, may only enumerate its own tenant; a request tenant naming a
+// different tenant is rejected with *tenant.CrossTenantDeniedError. The
+// request's TenantID filter is normalized to the effective tenant before the store scan.
 func (r *routingUserService) ListUsers(ctx context.Context, req *ListUsersRequest) (*ListUsersResponse, error) {
 	requested := ""
 	if req != nil {

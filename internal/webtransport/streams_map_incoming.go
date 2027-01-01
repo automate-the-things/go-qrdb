@@ -239,6 +239,13 @@ func (s *incomingStreamsMap[T]) AcceptStream(ctx context.Context) (T, error) {
 		case <-s.ctx.Done():
 			return zero, context.Cause(s.ctx)
 		case <-ctx.Done():
+			// A session close cancels s.ctx and then the session's context,
+			// which the caller's ctx usually derives from, so both can be
+			// done by the time this select runs, and select picks either:
+			// the session's close error wins over the context's end.
+			if closeErr := context.Cause(s.ctx); closeErr != nil {
+				return zero, closeErr
+			}
 			return zero, ctx.Err()
 		case <-s.acceptQueue.c:
 		}

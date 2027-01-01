@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package service
 
@@ -225,6 +224,31 @@ func ReportsLeader(svc any) bool {
 	}
 	r, ok := svc.(LeaderReporter)
 	return ok && r.HasLeader()
+}
+
+// ZeroNamespaceReporter is implemented by an MVCC service that can say
+// whether the store behind it keeps the 0x00 key namespace for its own
+// records, refusing a client key or range that begins there. The etcd API
+// reads it before it proposes a transaction, so the ranges it sends start at
+// the lowest key the store addresses and one transaction is one proposal.
+type ZeroNamespaceReporter interface {
+	ReservesZeroNamespace() bool
+}
+
+var _ ZeroNamespaceReporter = (*MVCCKVService)(nil)
+
+// ReservesZeroNamespace reports true: the MVCC state machine stores a user
+// key raw and keeps the keys that begin with 0x00 for its own records.
+func (s *MVCCKVService) ReservesZeroNamespace() bool {
+	return true
+}
+
+// ReservesZeroNamespace reports whether the store behind svc keeps the 0x00
+// key namespace for its own records. A service that cannot say is taken to
+// keep it, as the state machine a raw service reaches does.
+func ReservesZeroNamespace(svc any) bool {
+	r, ok := svc.(ZeroNamespaceReporter)
+	return !ok || r.ReservesZeroNamespace()
 }
 
 // NewMVCCKVService creates a new MVCCKVServicer that operates on the specified
@@ -818,6 +842,7 @@ func (s *MVCCKVService) Range(ctx context.Context, start, end []byte, opts ...Ra
 		KeysOnly:   ro.KeysOnly,
 		SortOrder:  ro.SortOrder,
 		SortTarget: ro.SortTarget,
+		Page:       ro.Page,
 	})
 	if err != nil {
 		return nil, 0, 0, s.translateReadError(err)
@@ -848,6 +873,7 @@ func (s *MVCCKVService) RangeWithConsistency(ctx context.Context, start, end []b
 		KeysOnly:   ro.KeysOnly,
 		SortOrder:  ro.SortOrder,
 		SortTarget: ro.SortTarget,
+		Page:       ro.Page,
 	}, opts)
 	if err != nil {
 		return nil, 0, 0, s.translateReadError(err)

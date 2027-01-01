@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package protocol
 
@@ -38,6 +37,13 @@ import (
 //   - the apply result is EncodeTxnResult's, one answer per op of the
 //     executed branch, nested answers included.
 //
+// Under the later etcd-txn-read-options gate an op may also carry
+// OpFlagReadOptions: its value is then EncodeReadOptions' payload, the read
+// options (limit, keys-only, count-only) of an OpMVCCRange and the open
+// upper bound of an OpMVCCRange or a ranged OpMVCCDelete. A replica built
+// before the flag refuses the op as unknown, so the proposer sets it only
+// once that gate is active.
+//
 // The whole entry, nested branches included, takes one revision. A replica
 // built before the format would read the trailers as noise, so the proposer
 // sets the flag only once the cluster feature gate activated etcd-txn.
@@ -52,6 +58,90 @@ const OpMVCCTxn byte = 13
 // OpFlagPrevKV asks a put or delete in an extended transaction to answer with
 // the key-values it replaced or removed.
 const OpFlagPrevKV byte = 0x01
+
+// OpFlagReadOptions says an OpMVCCRange or OpMVCCDelete op's value is its
+// ReadOptions (EncodeReadOptions).
+const OpFlagReadOptions byte = 0x02
+
+// opFlagsKnown is every op flag this build applies.
+const opFlagsKnown = OpFlagPrevKV | OpFlagReadOptions
+
+// ReadOptions are an op's OpFlagReadOptions value. Limit, KeysOnly and
+// CountOnly shape an OpMVCCRange's answer: Limit keeps the first Limit keys
+// in byte order, while the answer's count still counts every match. OpenEnd
+// makes a range, or a ranged delete, run from the op's key through the end
+// of the keyspace, whatever its range end says. ExcludeSQLite makes a
+// ranged delete leave every key a SQLite database owns in place.
+// SQLiteNamespace is the database namespace a namespaced store's keys carry
+// ("<tenant>/<db>/"), set by the proposer's namespace wrapper and never by
+// a client: a key is a SQLite database's when, less that prefix, it is one
+// sqlitevfs.DatabaseOfKey owns. It rides only with ExcludeSQLite.
+type ReadOptions struct {
+	Limit           int64
+	KeysOnly        bool
+	CountOnly       bool
+	OpenEnd         bool
+	ExcludeSQLite   bool
+	SQLiteNamespace string
+}
+
+// The bits of a ReadOptions payload's first byte.
+const (
+	readOptKeysOnly      byte = 0x01
+	readOptCountOnly     byte = 0x02
+	readOptOpenEnd       byte = 0x04
+	readOptExcludeSQLite byte = 0x08
+	readOptsKnown             = readOptKeysOnly | readOptCountOnly | readOptOpenEnd | readOptExcludeSQLite
+)
+
+// readOptionsLen is a ReadOptions payload's fixed length: the bits and the
+// limit. The SQLite namespace, when there is one, follows them.
+const readOptionsLen = 1 + 8
+
+// EncodeReadOptions encodes o as an op value: one byte of bits, the limit
+// as a little-endian int64, then the SQLite namespace's bytes.
+func EncodeReadOptions(o ReadOptions) []byte {
+	var bits byte
+	if o.KeysOnly {
+		bits |= readOptKeysOnly
+	}
+	if o.CountOnly {
+		bits |= readOptCountOnly
+	}
+	if o.OpenEnd {
+		bits |= readOptOpenEnd
+	}
+	if o.ExcludeSQLite {
+		bits |= readOptExcludeSQLite
+	}
+	out := binary.LittleEndian.AppendUint64([]byte{bits}, uint64(o.Limit))
+	return append(out, o.SQLiteNamespace...)
+}
+
+// DecodeReadOptions decodes EncodeReadOptions' payload.
+func DecodeReadOptions(v []byte) (ReadOptions, error) {
+	if len(v) < readOptionsLen {
+		return ReadOptions{}, &InvalidCommandError{Reason: "txn: read options length"}
+	}
+	if len(v) > readOptionsLen && v[0]&readOptExcludeSQLite == 0 {
+		return ReadOptions{}, &InvalidCommandError{Reason: "txn: SQLite namespace without ExcludeSQLite"}
+	}
+	if v[0]&^readOptsKnown != 0 {
+		return ReadOptions{}, &InvalidCommandError{Reason: "txn: unknown read options"}
+	}
+	limit := int64(binary.LittleEndian.Uint64(v[1:]))
+	if limit < 0 {
+		return ReadOptions{}, &InvalidCommandError{Reason: "txn: negative read limit"}
+	}
+	return ReadOptions{
+		Limit:           limit,
+		KeysOnly:        v[0]&readOptKeysOnly != 0,
+		CountOnly:       v[0]&readOptCountOnly != 0,
+		OpenEnd:         v[0]&readOptOpenEnd != 0,
+		ExcludeSQLite:   v[0]&readOptExcludeSQLite != 0,
+		SQLiteNamespace: string(v[readOptionsLen:]),
+	}, nil
+}
 
 // CompareTargetLease is the compare target naming a key's lease ID, the
 // operand carried in the compare's extension (EncodeCompareExt).
@@ -113,7 +203,7 @@ func decodeOpExt(rest []byte) (byte, error) {
 	case 0:
 		return 0, nil
 	case 1:
-		if rest[0]&^OpFlagPrevKV != 0 {
+		if rest[0]&^opFlagsKnown != 0 {
 			return 0, &InvalidCommandError{Reason: "txn: unknown op flags"}
 		}
 		return rest[0], nil
@@ -168,6 +258,11 @@ func applyTxnExt(dt *DecodedTransaction, compareRests, successRests, failureRest
 				return err
 			}
 			op.Flags = flags
+			if flags&OpFlagReadOptions != 0 {
+				if err := applyReadOptions(op); err != nil {
+					return err
+				}
+			}
 			if op.Type != OpMVCCTxn {
 				continue
 			}
@@ -184,6 +279,27 @@ func applyTxnExt(dt *DecodedTransaction, compareRests, successRests, failureRest
 	return nil
 }
 
+// applyReadOptions decodes the ReadOptions value of an op flagged
+// OpFlagReadOptions into op.Read. Only a range, or a delete of a range end,
+// carries them, and only a range reads a limit, keys-only or count-only.
+func applyReadOptions(op *DecodedOp) error {
+	switch op.Type {
+	case OpMVCCRange, OpMVCCDelete:
+	default:
+		return &InvalidCommandError{Reason: "txn: read options on a write"}
+	}
+	ro, err := DecodeReadOptions(op.Value)
+	if err != nil {
+		return err
+	}
+	if op.Type == OpMVCCDelete && (ro.Limit != 0 || ro.KeysOnly || ro.CountOnly) {
+		return &InvalidCommandError{Reason: "txn: read options on a delete"}
+	}
+	op.Read = ro
+	op.Value = nil
+	return nil
+}
+
 // TxnResult is an extended transaction's apply result: whether its compares
 // held, and one answer per op of the branch that ran.
 type TxnResult struct {
@@ -193,7 +309,8 @@ type TxnResult struct {
 
 // TxnOpResult is the answer to one op of an extended transaction.
 type TxnOpResult struct {
-	// Kvs and Count answer a read.
+	// Kvs and Count answer a read. A delete's Count is the value bytes it
+	// removed.
 	Kvs   []*kv.KeyValue
 	Count int64
 	// Deleted is the number of keys a delete removed.

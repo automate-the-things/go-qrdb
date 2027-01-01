@@ -1,21 +1,22 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package rest
 
 import (
 	"context"
+	"strconv"
+	"unicode/utf8"
 
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
@@ -112,6 +113,9 @@ func (t *Transport) ExecuteTransaction(ctx context.Context, req *transport.Trans
 	if t.closed.Load() {
 		return nil, &transport.ClosedError{}
 	}
+	if err := refuseNonUTF8(req); err != nil {
+		return nil, err
+	}
 
 	wireReq := txWireRequest{
 		Compares:   comparesToWire(req.Compares),
@@ -153,6 +157,58 @@ func (t *Transport) ExecuteTransaction(ctx context.Context, req *transport.Trans
 // ---------------------------------------------------------------------------
 // Wire conversion helpers
 // ---------------------------------------------------------------------------
+
+// refuseNonUTF8 refuses, before anything is sent, a transaction whose
+// compare or op key, value or range end is not valid UTF-8. POST /tx
+// carries each of them as a JSON string, and encoding/json replaces every
+// invalid byte with U+FFFD, so such bytes would reach the server as other
+// bytes: a binary record (MessagePack, protobuf) would be stored changed, a
+// compare on a record's real bytes would be evaluated against other bytes,
+// and a key would name a different record, so a guarded batch would check
+// and write a record other than the one it was built for. The refusal is a
+// *transport.CapabilityUnsupportedError, so a guarded batch reports it as an
+// unsupported atomic write with nothing written.
+func refuseNonUTF8(req *transport.TransactionRequest) error {
+	for i, c := range req.Compares {
+		if err := checkUTF8("/tx", "compare", i, c.Key, c.Value, nil); err != nil {
+			return err
+		}
+	}
+	if err := refuseNonUTF8Ops("/tx", "success op", req.SuccessOps); err != nil {
+		return err
+	}
+	return refuseNonUTF8Ops("/tx", "failure op", req.FailureOps)
+}
+
+// refuseNonUTF8Ops refuses, before anything is sent, the first of ops whose
+// key, value or range end is not valid UTF-8: opsToWire puts each of them in
+// a JSON string, on POST /tx and POST /batch alike. route and kind name the
+// request and the op list in the refusal.
+func refuseNonUTF8Ops(route, kind string, ops []transport.Op) error {
+	for i, op := range ops {
+		if err := checkUTF8(route, kind, i, op.Key, op.Value, op.RangeEnd); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkUTF8 checks the index-th compare or op of its kind in a request to
+// POST route: it returns the refusal naming the first of key, value and range
+// end that is not valid UTF-8, or nil.
+func checkUTF8(route, kind string, index int, key, value, rangeEnd []byte) error {
+	for _, field := range []struct {
+		name  string
+		bytes []byte
+	}{{"key", key}, {"value", value}, {"range end", rangeEnd}} {
+		if !utf8.Valid(field.bytes) {
+			return &transport.CapabilityUnsupportedError{
+				Message: "rest: POST " + route + " carries UTF-8 keys and values only; " + kind + " " + strconv.Itoa(index) + " " + field.name + " is not valid UTF-8",
+			}
+		}
+	}
+	return nil
+}
 
 // comparesToWire converts a slice of transport Compares to wire format.
 func comparesToWire(compares []transport.Compare) []txWireCompare {

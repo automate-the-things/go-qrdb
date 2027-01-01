@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package barrierinit
 
@@ -24,6 +23,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
 func TestBook_ClaimRecordsEpochOne(t *testing.T) {
@@ -167,6 +167,35 @@ func TestBook_ClaimRefusals(t *testing.T) {
 		var storeErr *StoreError
 		if err := NewBook(kv, nil).Claim(ctx, signed(t, admin, unsigned(1, "")), anchors); !errors.As(err, &storeErr) {
 			t.Fatalf("Claim on a failing store = %v, want *StoreError", err)
+		}
+	})
+	t.Run("unguarded store refuses definitively", func(t *testing.T) {
+		kv := newMemKV()
+		kv.fail(&GuardedWritesUnavailableError{})
+		err := NewBook(kv, nil).Claim(ctx, signed(t, admin, unsigned(1, "")), anchors)
+		var (
+			storeErr  *StoreError
+			unguarded *GuardedWritesUnavailableError
+			refusal   tenant.ClaimRefusal
+		)
+		if !errors.As(err, &storeErr) || !errors.As(err, &unguarded) {
+			t.Fatalf("Claim on an unguarded store = %v, want *StoreError over *GuardedWritesUnavailableError", err)
+		}
+		if !errors.As(err, &refusal) || !refusal.ClaimRefused() {
+			t.Fatalf("Claim on an unguarded store = %v, want a tenant.ClaimRefusal", err)
+		}
+		if want := (&StoreError{Op: "claim init record", Err: &GuardedWritesUnavailableError{}}).Error(); err.Error() != want {
+			t.Fatalf("Claim on an unguarded store reads %q, want %q", err, want)
+		}
+		if len(kv.m) != 0 {
+			t.Fatal("an unguarded claim was stored")
+		}
+	})
+	t.Run("unguarded store failure elsewhere stays undecided", func(t *testing.T) {
+		var refusal tenant.ClaimRefusal
+		err := &StoreError{Op: "read init record", Err: &GuardedWritesUnavailableError{}}
+		if errors.As(err, &refusal) {
+			t.Fatalf("%v is a tenant.ClaimRefusal; only Book.Claim decides one", err)
 		}
 	})
 }

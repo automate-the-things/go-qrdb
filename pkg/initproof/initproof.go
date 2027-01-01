@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package initproof is the proof of possession a tenant's first admin
 // presents to initialize the tenant's barrier.
@@ -18,7 +17,7 @@
 // The protocol is the officer-claim pattern bound to the connection: begin
 // issues a single-use nonce on a TLS 1.3 connection, and complete carries a
 // signature, by the key whose SPKI the pending first admin records, over the
-// tenant id, that nonce and the TLS exporter (RFC 8446 section 7.5) of the
+// tenant id, that nonce and the TLS exporter (RFC 9846 section 7.5) of the
 // connection it arrives on. A signature lifted off one connection and replayed
 // on another covers the wrong exporter and fails, and so does a signature by
 // any other key.
@@ -39,7 +38,7 @@ import (
 )
 
 const (
-	// ExporterLabel is the RFC 5705 / RFC 8446 exporter label both ends of the
+	// ExporterLabel is the RFC 5705 / RFC 9846 exporter label both ends of the
 	// connection derive the binding with. The "EXPORTER-" prefix is the one
 	// RFC 5705 section 4 reserves for application-defined labels.
 	ExporterLabel = "EXPORTER-qrdb-tenant-barrier-init"

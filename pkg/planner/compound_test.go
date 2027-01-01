@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package planner
 
@@ -53,6 +52,85 @@ func TestPlan_CompoundIndexSelected_TwoExactPredicates(t *testing.T) {
 	assert.Equal(t, "messages.ConversationID_Timestamp", plan.IndexName)
 	assert.Len(t, plan.ExactValues, 2)
 	assert.Empty(t, plan.PostFilters, "both predicates consumed by compound index")
+}
+
+// TestPlan_INValuesReachTheIndexLookup proves an IN predicate's set is on the
+// plan, and that an empty set is not read as a lookup of one nil value.
+func TestPlan_INValuesReachTheIndexLookup(t *testing.T) {
+	p := New(catalogWithCompound())
+
+	plan := p.Plan([]Predicate{{Field: "ConversationID", Op: OpIn, Values: []interface{}{"a", "b"}}})
+	assert.Equal(t, PlanIndexLookup, plan.Type)
+	assert.Equal(t, []interface{}{"a", "b"}, plan.ExactValues)
+
+	plan = p.Plan([]Predicate{{Field: "ConversationID", Op: OpIn}})
+	assert.Equal(t, PlanIndexLookup, plan.Type)
+	assert.NotNil(t, plan.ExactValues)
+	assert.Empty(t, plan.ExactValues)
+}
+
+// TestPlan_CompoundIndexNotUsedForIN proves a set never takes a place in a
+// compound lookup, which holds one value per field.
+func TestPlan_CompoundIndexNotUsedForIN(t *testing.T) {
+	p := New(NewStaticCatalog([]IndexInfo{{
+		Name:       "messages.A_B_C",
+		FieldNames: []string{"A", "B", "C"},
+		FieldTypes: []string{"string", "string", "string"},
+	}}))
+	in := Predicate{Field: "B", Op: OpIn, Values: []interface{}{"x", "y"}}
+
+	plan := p.Plan([]Predicate{{Field: "A", Op: OpEq, Value: "a"}, in})
+	assert.Equal(t, PlanFullScan, plan.Type)
+	assert.Contains(t, plan.PostFilters, in)
+
+	in.Field = "C"
+	plan = p.Plan([]Predicate{{Field: "A", Op: OpEq, Value: "a"}, {Field: "B", Op: OpEq, Value: "b"}, in})
+	assert.Equal(t, PlanCompoundIndexScan, plan.Type)
+	assert.Equal(t, []interface{}{"a", "b"}, plan.ExactValues)
+	assert.Equal(t, []Predicate{in}, plan.PostFilters)
+}
+
+// TestPlan_CompoundPartialEqualityScansThePrefix proves equality on fewer
+// fields than the index has is a prefix scan without bounds, costed as a
+// non-unique scan because a prefix may select many records of a unique index,
+// and that equality on every field stays the exact lookup.
+func TestPlan_CompoundPartialEqualityScansThePrefix(t *testing.T) {
+	a := Predicate{Field: "A", Op: OpEq, Value: "a"}
+	b := Predicate{Field: "B", Op: OpEq, Value: "b"}
+	c := Predicate{Field: "C", Op: OpEq, Value: "c"}
+
+	for _, tc := range []struct {
+		name       string
+		unique     bool
+		predicates []Predicate
+		wantType   PlanType
+		wantValues []interface{}
+		wantCost   float64
+	}{
+		{"2 of 3", false, []Predicate{a, b}, PlanCompoundIndexScan, []interface{}{"a", "b"}, costCompoundScan / 2},
+		{"2 of 3 unique", true, []Predicate{a, b}, PlanCompoundIndexScan, []interface{}{"a", "b"}, costCompoundScan / 2},
+		{"all 3", false, []Predicate{a, b, c}, PlanCompoundIndexLookup, []interface{}{"a", "b", "c"}, costCompoundLookup / 3},
+		{"all 3 unique", true, []Predicate{a, b, c}, PlanCompoundIndexLookup, []interface{}{"a", "b", "c"}, costUniqueLookup},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := New(NewStaticCatalog([]IndexInfo{{
+				Name:       "messages.A_B_C",
+				FieldNames: []string{"A", "B", "C"},
+				FieldTypes: []string{"string", "string", "string"},
+				Unique:     tc.unique,
+			}}))
+
+			plan := p.Plan(tc.predicates)
+			require.NotNil(t, plan)
+			assert.Equal(t, tc.wantType, plan.Type)
+			assert.Equal(t, "messages.A_B_C", plan.IndexName)
+			assert.Equal(t, tc.wantValues, plan.ExactValues)
+			assert.Nil(t, plan.RangeStart)
+			assert.Nil(t, plan.RangeEnd)
+			assert.Empty(t, plan.PostFilters)
+			assert.InDelta(t, tc.wantCost, plan.EstimatedCost, 1e-9)
+		})
+	}
 }
 
 func TestPlan_CompoundIndexScan_PrefixPlusRange(t *testing.T) {

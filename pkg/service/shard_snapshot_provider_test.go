@@ -1,23 +1,27 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package service
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -27,6 +31,8 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/backend/raft"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 )
 
 // Compile-time regression guard: the clustered raft.HostAdapter (which
@@ -883,5 +889,315 @@ func TestOnlineRestoreRollbackError_Unwrap(t *testing.T) {
 	}
 	if errors.Is(err, restartErr) {
 		t.Fatal("did not expect Unwrap to surface the restart error (available via the RestartErr field)")
+	}
+}
+
+// standaloneNode is a standalone node double: a system store and one store
+// per tenant, every write taken under a node-wide RW fence.
+type standaloneNode struct {
+	fence   sync.RWMutex
+	mu      sync.Mutex
+	system  storage.Storage
+	tenants map[string]storage.Storage
+	audit   string
+}
+
+func newStandaloneNode(t *testing.T, tenants ...string) *standaloneNode {
+	t.Helper()
+	n := &standaloneNode{system: memory.NewStorage(), tenants: map[string]storage.Storage{}, audit: filepath.Join(t.TempDir(), "audit.trail")}
+	for _, id := range tenants {
+		n.tenants[id] = memory.NewStorage()
+	}
+	return n
+}
+
+// dbPrefix places a database's keys under two prefixes, its records and its
+// index entries, as the system store does.
+func dbPrefix(db string) [][]byte { return [][]byte{[]byte(db + "/"), []byte("idx/" + db + "/")} }
+
+func (n *standaloneNode) sources(_ context.Context, create []BackupUnit) ([]StandaloneUnitSource, error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for _, u := range create {
+		if u.Kind == BackupUnitTenant && n.tenants[u.TenantID] == nil {
+			n.tenants[u.TenantID] = memory.NewStorage()
+		}
+	}
+	// The tenants come in no order, and before the system unit: the order
+	// is the provider's to give.
+	out := make([]StandaloneUnitSource, 0, len(n.tenants)+1)
+	for id, store := range n.tenants {
+		out = append(out, tenantSource(id, store))
+	}
+	return append(out, StandaloneUnitSource{Unit: BackupUnit{Kind: BackupUnitSystem, Databases: []string{"default", "second"}}, Store: n.system, DatabasePrefix: dbPrefix}), nil
+}
+
+func (n *standaloneNode) provider() *LocalUnitProvider {
+	fence := BackupFenceFunc(func(context.Context) (func(), error) {
+		n.fence.Lock()
+		return n.fence.Unlock, nil
+	})
+	return NewLocalUnitProvider(fence, n.sources, n.audit)
+}
+
+// put writes one record to every named store under the fence's read side,
+// as one node-wide write.
+func (n *standaloneNode) put(t *testing.T, key, val string, stores ...storage.Storage) {
+	t.Helper()
+	n.fence.RLock()
+	defer n.fence.RUnlock()
+	for _, s := range stores {
+		if err := s.Set([]byte(key), []byte(val)); err != nil {
+			t.Errorf("Set: %v", err)
+		}
+	}
+}
+
+func dumpStore(t *testing.T, s storage.Storage) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	it := s.NewIterator(&storage.IteratorOptions{})
+	defer it.Close()
+	for ok := it.SeekToFirst(); ok && it.Valid(); ok = it.Next() {
+		out[string(it.Key())] = string(it.Value())
+	}
+	if err := it.Error(); err != nil {
+		t.Fatalf("dump the store: %v", err)
+	}
+	return out
+}
+
+var errCaptureFault = errors.New("injected capture fault")
+
+func tenantSource(id string, store storage.Storage) StandaloneUnitSource {
+	return StandaloneUnitSource{Unit: BackupUnit{Kind: BackupUnitTenant, TenantID: id, Databases: []string{"default"}}, Store: store, DatabasePrefix: dbPrefix}
+}
+
+// faultReader is a store whose iterators end with iterErr and close with
+// closeErr; closed counts the iterators closed.
+type faultReader struct {
+	storage.Storage
+	iterErr, closeErr error
+	closed            int
+}
+
+func (r *faultReader) NewIterator(opts *storage.IteratorOptions) storage.Iterator {
+	return &faultIterator{Iterator: r.Storage.NewIterator(opts), r: r}
+}
+
+type faultIterator struct {
+	storage.Iterator
+	r *faultReader
+}
+
+func (it *faultIterator) Error() error { return errors.Join(it.Iterator.Error(), it.r.iterErr) }
+
+func (it *faultIterator) Close() error {
+	it.r.closed++
+	return errors.Join(it.Iterator.Close(), it.r.closeErr)
+}
+
+// dumpedKeys decodes a store dump and returns its keys in the dump's order.
+// It checks each value against the store's.
+func dumpedKeys(t *testing.T, dump []byte, store storage.Storage) []string {
+	t.Helper()
+	want := dumpStore(t, store)
+	keys := []string{}
+	for r := bytes.NewReader(dump); r.Len() > 0; {
+		key, err := readUvarintBytes(r)
+		if err != nil {
+			t.Fatalf("read a dumped key: %v", err)
+		}
+		val, err := readUvarintBytes(r)
+		if err != nil {
+			t.Fatalf("read the dumped value of %q: %v", key, err)
+		}
+		if string(val) != want[string(key)] {
+			t.Errorf("dumped %q = %q, want %q", key, val, want[string(key)])
+		}
+		keys = append(keys, string(key))
+	}
+	return keys
+}
+
+func TestLocalUnitProvider_UnitsAndDumpFaults(t *testing.T) {
+	ctx := context.Background()
+	n := newStandaloneNode(t, "zeta", "acme", "mid")
+	p := n.provider()
+	units, err := p.Units(ctx)
+	if err != nil {
+		t.Fatalf("Units: %v", err)
+	}
+	names := make([]string, 0, len(units))
+	for _, u := range units {
+		names = append(names, u.Name())
+	}
+	if want := []string{"system", "tenant/acme", "tenant/mid", "tenant/zeta"}; !slices.Equal(names, want) {
+		t.Errorf("Units = %v, want %v", names, want)
+	}
+	if want := []string{"default", "second"}; !slices.Equal(units[0].Databases, want) {
+		t.Errorf("the system unit's databases = %v, want %v", units[0].Databases, want)
+	}
+
+	release, err := p.fence.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("Acquire: %v", err)
+	}
+	if n.fence.TryRLock() {
+		t.Error("the acquired fence lets a write through")
+	}
+	release()
+	n.put(t, "k", "v", n.system, n.tenants["acme"])
+
+	p = NewLocalUnitProvider(p.fence, func(context.Context, []BackupUnit) ([]StandaloneUnitSource, error) {
+		return nil, errCaptureFault
+	}, "")
+	if units, err := p.Units(ctx); units != nil || !errors.Is(err, errCaptureFault) {
+		t.Errorf("Units = %v, %v; want the sources fault", units, err)
+	}
+
+	// A dump whose context ends while it reads a unit stops there.
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	whole := StandaloneUnitSource{Unit: BackupUnit{Kind: BackupUnitTenant, TenantID: "acme"}}
+	for name, tc := range map[string]struct {
+		ctx  context.Context
+		r    *faultReader
+		want error
+	}{
+		"cancelled context": {cancelled, &faultReader{}, context.Canceled},
+		"iterator fault":    {ctx, &faultReader{iterErr: errCaptureFault}, errCaptureFault},
+		"close fault":       {ctx, &faultReader{closeErr: errCaptureFault}, errCaptureFault},
+	} {
+		tc.r.Storage = n.tenants["acme"]
+		dump, err := dumpUnit(tc.ctx, tc.r, whole)
+		if dump != nil || !errors.Is(err, tc.want) {
+			t.Errorf("%s: dumpUnit = %x, %v; want %v", name, dump, err, tc.want)
+		}
+		if err != nil && !strings.Contains(err.Error(), "tenant/acme") {
+			t.Errorf("%s: %q does not name the unit", name, err)
+		}
+		if tc.r.closed != 1 {
+			t.Errorf("%s: %d iterators closed, want 1", name, tc.r.closed)
+		}
+	}
+}
+
+// TestDumpUnit_Scope checks which records a dump holds: each once, in key
+// order, and none that belongs to another unit or an unselected database.
+func TestDumpUnit_Scope(t *testing.T) {
+	store := memory.NewStorage()
+	for _, k := range []string{"a/1", "a/1/2", "a/sub/2", "ab/3", "b/4", "idx/a/5", "idx/b/6", "t/acme/7", "\xff\xff8"} {
+		if err := store.Set([]byte(k), []byte("value of "+k)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, tc := range map[string]struct {
+		databases []string
+		exclude   [][]byte
+		want      []string
+	}{
+		"whole unit":               {nil, nil, []string{"a/1", "a/1/2", "a/sub/2", "ab/3", "b/4", "idx/a/5", "idx/b/6", "t/acme/7", "\xff\xff8"}},
+		"another unit's records":   {nil, [][]byte{[]byte("zz/"), []byte("t/acme/")}, []string{"a/1", "a/1/2", "a/sub/2", "ab/3", "b/4", "idx/a/5", "idx/b/6", "\xff\xff8"}},
+		"one database":             {[]string{"a"}, nil, []string{"a/1", "a/1/2", "a/sub/2", "idx/a/5"}},
+		"databases out of order":   {[]string{"b", "a"}, nil, []string{"a/1", "a/1/2", "a/sub/2", "b/4", "idx/a/5", "idx/b/6"}},
+		"a database named twice":   {[]string{"b", "b"}, nil, []string{"b/4", "idx/b/6"}},
+		"a prefix under another":   {[]string{"a/sub", "a"}, nil, []string{"a/1", "a/1/2", "a/sub/2", "idx/a/5"}},
+		"two prefixes under one":   {[]string{"a/sub", "a/1", "a"}, nil, []string{"a/1", "a/1/2", "a/sub/2", "idx/a/5"}},
+		"selected, partly another": {[]string{"a"}, [][]byte{[]byte("a/sub/")}, []string{"a/1", "a/1/2", "idx/a/5"}},
+		"a prefix with no end":     {[]string{"\xff"}, nil, []string{"\xff\xff8"}},
+	} {
+		src := StandaloneUnitSource{Unit: BackupUnit{Kind: BackupUnitSystem, Databases: tc.databases}, Store: store, Exclude: tc.exclude, DatabasePrefix: dbPrefix}
+		if name == "a prefix with no end" {
+			src.DatabasePrefix = func(db string) [][]byte { return [][]byte{[]byte(db)} }
+		}
+		dump, err := dumpUnit(context.Background(), src.Store, src)
+		if err != nil {
+			t.Errorf("%s: dumpUnit: %v", name, err)
+			continue
+		}
+		if got := dumpedKeys(t, dump, store); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: dumped %q, want %q", name, got, tc.want)
+		}
+	}
+}
+
+// TestDumpUnit_RefusesAnUnknownScope checks that a selection the source
+// cannot place is refused: a dump of it would miss records, or hold those of
+// every other database.
+func TestDumpUnit_RefusesAnUnknownScope(t *testing.T) {
+	selected := BackupUnit{Kind: BackupUnitSystem, Databases: []string{"known", "lost"}}
+	prefixes := func(lost ...[]byte) func(string) [][]byte {
+		return func(db string) [][]byte {
+			if db == "lost" {
+				return lost
+			}
+			return dbPrefix(db)
+		}
+	}
+	for name, tc := range map[string]struct {
+		src  StandaloneUnitSource
+		want string
+	}{
+		"no prefix function":      {StandaloneUnitSource{Unit: selected}, "unit system: it has no key prefixes"},
+		"database without prefix": {StandaloneUnitSource{Unit: selected, DatabasePrefix: prefixes()}, `database "lost" has no key prefix`},
+		"empty database prefix":   {StandaloneUnitSource{Unit: selected, DatabasePrefix: prefixes([]byte("lost/"), nil)}, `database "lost" has an empty key prefix`},
+		"empty excluded prefix":   {StandaloneUnitSource{Unit: BackupUnit{Kind: BackupUnitSystem}, Exclude: [][]byte{[]byte("t/"), {}}}, "empty excluded key prefix"},
+	} {
+		dump, err := dumpUnit(context.Background(), memory.NewStorage(), tc.src)
+		if dump != nil || err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: dumpUnit = %x, %v; want an error with %q", name, dump, err, tc.want)
+		}
+	}
+}
+
+func TestSortUnits_SystemThenTenantsThenAudit(t *testing.T) {
+	units := []BackupUnit{{Kind: backupUnitAudit}, {Kind: BackupUnitTenant, TenantID: "b"}, {Kind: BackupUnitTenant, TenantID: "a"}, {Kind: BackupUnitSystem}}
+	sortUnits(units)
+	names := make([]string, 0, len(units))
+	for _, u := range units {
+		names = append(names, u.Name())
+	}
+	if want := []string{"system", "tenant/a", "tenant/b", "audit"}; !slices.Equal(names, want) {
+		t.Errorf("sortUnits = %v, want %v", names, want)
+	}
+}
+
+func TestUnitParts_RoundTripAndRefuseMalformedEncodings(t *testing.T) {
+	enc := encodeUnitParts([]byte("store"), nil, []byte("catalog"), []byte("vectors"))
+	store, shard, catalog, vectors, err := decodeUnitParts(enc)
+	if err != nil || string(store) != "store" || len(shard) != 0 || string(catalog) != "catalog" || string(vectors) != "vectors" {
+		t.Fatalf("decodeUnitParts = %q, %q, %q, %q, %v", store, shard, catalog, vectors, err)
+	}
+	for name, tc := range map[string]struct {
+		data []byte
+		want string
+	}{
+		"empty":            {nil, "store part"},
+		"length past data": {[]byte{0x05, 'a'}, "store part"},
+		"missing shard":    {[]byte{0x01, 'a'}, "shard part"},
+		"missing catalog":  {[]byte{0x00, 0x00}, "catalog part"},
+		"missing vectors":  {[]byte{0x00, 0x00, 0x00}, "vector part"},
+		"trailing bytes":   {append(bytes.Clone(enc), 0x00), "trailing bytes"},
+	} {
+		store, shard, catalog, vectors, err := decodeUnitParts(tc.data)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: decodeUnitParts(%x) = %v, want an error with %q", name, tc.data, err, tc.want)
+		}
+		if store != nil || shard != nil || catalog != nil || vectors != nil {
+			t.Errorf("%s: a refused encoding gave parts %q, %q, %q, %q", name, store, shard, catalog, vectors)
+		}
+	}
+}
+
+func TestLocalUnitProvider_WithSerialSharesTheLock(t *testing.T) {
+	n := newStandaloneNode(t)
+	if a, b := n.provider(), n.provider(); a.serial == nil || a.serial == b.serial {
+		t.Fatal("a new provider has no lock of its own")
+	}
+	var mu sync.Mutex
+	p := n.provider()
+	if got := p.WithSerial(&mu); got != p || p.serial != &mu {
+		t.Fatal("WithSerial did not take the lock")
 	}
 }

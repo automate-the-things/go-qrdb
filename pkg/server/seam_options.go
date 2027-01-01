@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package server
 
@@ -19,6 +18,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/clock"
 	"github.com/jeremyhahn/go-qrdb/pkg/dek"
 	"github.com/jeremyhahn/go-qrdb/pkg/filesys"
+	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
@@ -50,10 +50,14 @@ type seamOptions struct {
 	clock                   clock.Clock
 	storageFactory          StorageFactory
 	dekProvider             dek.Provider
+	dekProviderID           string
+	dekKeyRef               func(tenantID string) string
 	headSignerProvider      vlog.HeadSignerProvider
 	invitationRedeemLimiter ratelimit.Limiter
 	registrationGate        service.RegistrationGate
 	holderActLimiter        ratelimit.Limiter
+	nodeAttributeSource     placementpolicy.NodeAttributeSource
+	nodeAdmission           placementpolicy.NodeAdmission
 	webTransportPath        string
 	webTransportHandler     rest.WebTransportHandler
 	// webTransportSet records that WithWebTransportHandler was supplied, so
@@ -94,6 +98,26 @@ func WithStorageFactory(f StorageFactory) ServerOption {
 // closes it.
 func WithDEKProvider(p dek.Provider) ServerOption {
 	return func(o *serverOptions) { o.dekProvider = p }
+}
+
+// WithDEKProviderID sets the keywrap.Provider ID the software tenant DEK
+// keyring wraps every new version's key under (dek.WithProviderID). The
+// provider must be registered through WithKeyWrapRegistry or
+// WithKeyWrapProvider, or be the built-in "software" one. Empty keeps the
+// built-in "software" provider; existing versions keep the provider they were
+// wrapped under. A WithDEKProvider device holds its own keys and ignores it.
+func WithDEKProviderID(id string) ServerOption {
+	return func(o *serverOptions) { o.dekProviderID = id }
+}
+
+// WithDEKKeyRef sets the function that maps a tenant ID to the key reference
+// the software tenant DEK keyring wraps that tenant's new versions under
+// (dek.WithKeyRef). It must return a reference the WithDEKProviderID provider
+// resolves; for the built-in "software" provider, a bare file name inside the
+// WithDEKKeyDir directory. Nil keeps the tenant ID itself as the reference. A
+// WithDEKProvider device holds its own keys and ignores it.
+func WithDEKKeyRef(fn func(tenantID string) string) ServerOption {
+	return func(o *serverOptions) { o.dekKeyRef = fn }
 }
 
 // WithHeadSignerProvider sets the provider that creates, rotates and signs
@@ -144,4 +168,38 @@ func WithWebTransportHandler(path string, h rest.WebTransportHandler) ServerOpti
 // bucket. The limiter's owner closes it.
 func WithHolderActLimiter(l ratelimit.Limiter) ServerOption {
 	return func(o *serverOptions) { o.holderActLimiter = l }
+}
+
+// WithNodeAttributeSource installs the composer's source of attested node
+// attributes (go-xkms), which a tenant's selector placement policy matches
+// and its spread keys name (row serving-set-placement). Nil -- the default --
+// is no source: every node is refused for a tenant whose policy has a
+// selector.
+//
+// Not consulted yet: key delivery and barrier init refuse every node for a
+// tenant whose policy has a selector, as with no source, whether or not one is
+// set here, and no placement, scale or rebalance path asks it.
+func WithNodeAttributeSource(src placementpolicy.NodeAttributeSource) ServerOption {
+	return func(o *serverOptions) { o.nodeAttributeSource = src }
+}
+
+// WithNodeAdmission installs the composer's per-tenant node appraisal
+// (go-xkms). When set it answers for every tenant group; a tenant whose
+// policy requires attestation is served by no node without it. Nil -- the
+// default -- appraises nothing.
+//
+// Not consulted yet: key delivery and barrier init refuse every node for a
+// tenant whose policy requires attestation, as with no appraisal, whether or
+// not one is set here, and admit a tenant with no policy without asking it. No
+// placement, scale or rebalance path asks it.
+func WithNodeAdmission(a placementpolicy.NodeAdmission) ServerOption {
+	return func(o *serverOptions) { o.nodeAdmission = a }
+}
+
+// PlacementEvaluator returns the evaluator every placement path asks whether
+// a node may serve a tenant, over policies -- each verified against trust
+// before it is used -- and the WithNodeAttributeSource and WithNodeAdmission
+// seams these options carry.
+func (c CryptoOptions) PlacementEvaluator(policies placementpolicy.PolicySource, trust placementpolicy.TrustSource) *placementpolicy.Evaluator {
+	return placementpolicy.NewEvaluator(policies, trust, c.NodeAttributeSource, c.NodeAdmission)
 }

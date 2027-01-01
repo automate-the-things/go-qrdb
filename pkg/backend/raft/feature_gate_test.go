@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 //go:build !integration
 
@@ -111,6 +110,27 @@ func TestHostAdapter_FeatureEnabledWithoutAGateOrHost(t *testing.T) {
 	assert.True(t, a.FeatureEnabled(1, featuregate.GuardedWrites))
 }
 
+// AwaitFeature waits on the gate; an adapter without one answers at once.
+func TestHostAdapter_AwaitFeature(t *testing.T) {
+	gate := gateOver(t, groups{1: {ConfigChangeID: 1, Replicas: map[uint64]string{1: "n1", 2: "n2"}}})
+	gated := NewWithInner(nil, &mockQuicraftHost{})
+	WithFeatureGate(gate)(gated)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	active, err := gated.AwaitFeature(ctx, featuregate.GuardedWrites)
+	require.ErrorIs(t, err, context.Canceled, "nothing is known of node 2: the activation is pending")
+	assert.False(t, active)
+
+	require.NoError(t, gate.CheckActivated(context.Background(), guardedWritesActivatedKV{}))
+	active, err = gated.AwaitFeature(ctx, featuregate.GuardedWrites)
+	require.NoError(t, err)
+	assert.True(t, active)
+
+	active, err = NewWithInner(nil, &mockQuicraftHost{}).AwaitFeature(ctx, featuregate.GuardedWrites)
+	require.NoError(t, err)
+	assert.True(t, active)
+}
+
 // A host with no transport needs no gate: NewFeatureGate returns none and
 // the adapter over it enables every feature.
 func TestNewFeatureGate_TransportlessHostNeedsNone(t *testing.T) {
@@ -125,7 +145,7 @@ func TestNewFeatureGate_TransportlessHostNeedsNone(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = host.Close() })
 
-	gate, err := NewFeatureGate(host, 1, 1, t.TempDir())
+	gate, err := NewFeatureGate(host, 1, 1, t.TempDir(), nil)
 	require.NoError(t, err)
 	assert.Nil(t, gate)
 	a := New(host, WithFeatureGate(gate))

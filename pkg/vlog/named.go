@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package vlog
 
@@ -122,18 +121,19 @@ type Descriptor struct {
 	// name alone. Empty where the database recorded none.
 	Incarnation string `json:"incarnation,omitempty"`
 
-	// Cosigners are the C2SP Ed25519 checkpoint cosigners
+	// Cosigners are the C2SP checkpoint cosigner keys
 	// (docs/reference/c2sp-tlog-cosignature.md) whose cosignatures count
-	// towards CosignThreshold, each a distinct cosigner name with its key.
-	// Absent on a log with no cosigners, so every descriptor stored before
-	// the field existed reads unchanged.
+	// towards CosignThreshold, each a distinct cosigner name with its type,
+	// its key and the party that holds it. Absent on a log with no
+	// cosigners.
 	Cosigners []CosignerKey `json:"cosigners,omitempty"`
 
-	// CosignThreshold is how many of Cosigners must cosign a checkpoint for
-	// Cosigned to report it co-signed: at least one and at most
-	// len(Cosigners) when there are cosigners, zero when there are none. It
-	// is at most 15: a checkpoint carries at most 16 signature lines and the
-	// log's own signature takes one.
+	// CosignThreshold is how many parties of Cosigners must cosign a
+	// checkpoint, each with every key it has, for Cosigned to report it
+	// co-signed: at least one and at most the number of parties when there
+	// are cosigners, zero when there are none. That many parties must fit in
+	// 15 cosignatures: a checkpoint carries at most 16 signature lines and
+	// the log's own signature takes one.
 	CosignThreshold int `json:"cosign_threshold,omitempty"`
 }
 

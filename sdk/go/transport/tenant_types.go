@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package transport
 
@@ -192,6 +191,13 @@ type CreateTenantRequest struct {
 	// returns, CreateTenant leaves it as is: the caller owns it and wipes it
 	// once the call returns.
 	SOPin Secret `json:"so_pin,omitempty"`
+	// PlacementPolicy is an optional signed placement policy at epoch 1 (the
+	// JSON of sdk.PlacementPolicy), signed by the first admin's key. It is
+	// checked before anything is created: an invalid one creates nothing. A
+	// network transport sends it only to a server whose capability report
+	// lists serving-set-placement, and otherwise refuses the create with
+	// *CapabilityUnsupportedError before anything is sent.
+	PlacementPolicy []byte `json:"placement_policy,omitempty"`
 }
 
 // UpdateTenantRequest contains the mutable fields for updating a tenant.
@@ -702,6 +708,27 @@ type TenantBarrierStatusResponse struct {
 	// with the API endpoints it publishes: the nodes a barrier init fans out
 	// to, since each holds its own key. Empty on a standalone node.
 	Nodes []TenantBarrierNode `json:"nodes,omitempty"`
+
+	// KeyProvider is the last attempt to have the barrier's key provider
+	// release its key on the answering node. Nil when the barrier has no key
+	// provider or none was asked since the node started.
+	KeyProvider *TenantBarrierKeyProvider `json:"key_provider,omitempty"`
+}
+
+// TenantBarrierKeyProvider is the outcome of the last attempt to have a
+// tenant barrier's key provider release its key. It never carries the reason
+// a provider gives.
+type TenantBarrierKeyProvider struct {
+	// Outcome is "released", "refused" or "unavailable".
+	Outcome string `json:"outcome"`
+
+	// Custody is who holds the released key: "owner" or "platform". It is
+	// the custody of the last release, kept across a later refusal.
+	Custody string `json:"custody,omitempty"`
+
+	// AttemptedAt is when the provider was last asked, in UTC to the second;
+	// zero, and omitted, when no attempt is recorded (a marker's outcome).
+	AttemptedAt time.Time `json:"attempted_at,omitzero"`
 }
 
 // TenantBarrierNode is one node serving a tenant barrier. Endpoints maps a

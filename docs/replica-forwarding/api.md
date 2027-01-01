@@ -39,7 +39,7 @@ the payload. An assertion bound to one request verifies for no other.
 | Server-streaming or bidirectional call (gRPC and Unix `Watch`, REST `GET /watch`, QUIC `watch.Watch` and `watch.WatchPrefix`) | **no**: refused with `NotAReplicaError` and the replica set |
 | MCP `qrdb_watch` (a bounded request, not a stream) | yes |
 | Call on the shared system shard | no: each transport's own write forwarding to the system leader applies |
-| A leader-only call on a follower -- a membership change (`admin member add`, `add-observer`, `promote`, `remove`), a system-shard write, or ceremony-initialize's admin-credential step -- on every transport: REST, gRPC, Unix, QUIC, MCP, embedded | yes, single hop, to the leader the refusal names, not through this feature's per-database path: REST's `tryForwardWrite`, gRPC's `forwardAdminWrite`, QUIC's `ForwardToLeader`, MCP's `forwardToLeader` each recognize `*service.NotLeaderError` and `*service.AdminCredentialNotLeaderError`. A membership change first waits, up to 10s, until the node knows a leader, so an election in progress ends in a refusal naming the leader rather than one naming none. The leader's answer is relayed; a refusal naming no resolvable leader is the answer |
+| A leader-only call on a follower -- a membership change (`admin member add`, `add-observer`, `promote`, `remove`), a system-shard write, or ceremony-initialize's admin-credential step -- on every transport: REST, gRPC, Unix, QUIC, MCP, embedded | yes, single hop, to the leader the refusal names, not through this feature's per-database path: REST's `tryForwardWrite`, gRPC's `forwardAdminWrite`, QUIC's `ForwardToLeader`, MCP's `forwardToLeader` each recognize `*service.NotLeaderError` and `*service.AdminCredentialNotLeaderError`. A membership change first waits, up to 10s, until the node knows a leader, so an election in progress ends in a refusal naming the leader rather than one naming none. The leader's answer is relayed, a refusal by its own interceptors included. A call that was never sent -- a refusal naming no resolvable leader, or a leader that could not be reached -- answers the refusal. A call that was sent and lost its answer answers that failure, never `NOT_LEADER`, and is not sent again: the leader may have applied it |
 | Call that arrived forwarded (carries an assertion) | no: hop limit 1 |
 
 ## Status mapping
@@ -49,7 +49,12 @@ the payload. An assertion bound to one request verifies for no other.
 | Forwarded and answered | the target's status | the target's code | the target's status | the target's result |
 | No target served (none reachable, every one refused, forwarding off, or a stream) | 503 | `UNAVAILABLE` | `StatusUnavailable` | `UNAVAILABLE` |
 | A membership change found no leader within its 10s wait (`*service.ShardLeaderTimeoutError`, nothing proposed) | 503 | `UNAVAILABLE` | `StatusUnavailable` | `UNAVAILABLE` |
-| The forward failed after it may have reached a target | 503, or 504 when the deadline passed | the transport's own code | `StatusUnavailable`, or `StatusDeadlineExceeded` | `UNAVAILABLE`, or `DEADLINE_EXCEEDED` |
+| The forward to a replica failed after it may have reached it | 503, or 504 when the deadline passed | the transport's own code | `StatusUnavailable`, or `StatusDeadlineExceeded` | `UNAVAILABLE`, or `DEADLINE_EXCEEDED` |
+| The forward of a leader-only call failed after it may have reached the leader (no reason, no leader named) | 502 | the transport's own code: `UNAVAILABLE`, or `DEADLINE_EXCEEDED` | `StatusUnavailable`, or `StatusDeadlineExceeded` | `UNAVAILABLE`, or `DEADLINE_EXCEEDED` |
+
+REST's leader path is a gateway to the leader's admin listener: it answers 502
+for every forward that failed, sent or not, and 508 when the forward would
+loop. An embedded client gets QUIC's answers.
 
 The refusal carries the replica set as structured data, so a client that must
 redial does not parse a message. Every transport carries the same reason and

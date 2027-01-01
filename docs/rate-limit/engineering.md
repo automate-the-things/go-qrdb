@@ -140,6 +140,15 @@ the `ResourceExhausted` status, QUIC the `RESOURCE_EXHAUSTED` frame
 `*transport.RequestError` carrying `RetryAfter`, never a
 `*transport.ConnectionError`.
 
+### The pre-handshake admission check
+
+`pkg/server.WithPreHandshakeAdmission(check func(remote net.Addr) error)`
+stores one check, and `startREST` and `startQUIC` hand it to the option of the
+same name in `pkg/api/rest` and `pkg/api/quic`. Each package's `Start` sets
+`quic.Transport.ConnContext` from it, and leaves the field nil when no check
+was passed. The sealed-window listener is built from the same options, so it
+asks the check when `ServeSealedWindow` is given the option. `sdk/go/server` re-exports the option.
+
 ## Enforcement point
 
 `AuthMiddleware.authorize` — the single function every transport's
@@ -190,6 +199,15 @@ the `Registry`.
   for a sweep that never locks against `Allow` is the correct side of that
   trade.
 
+- **A `TokenBucketLimiter` holds at most 65536 keys** (`maxKeys`). A bucket is
+  in the map only while it holds one of that many cells. A new key takes an
+  empty cell or, when the 32 it looks at are all taken, the cell of the bucket
+  among them that refills to its burst first. While concurrent calls add keys,
+  the map can hold one more key per call in flight. A replaced key starts over
+  at full burst, the same direction as the reaper's race.
+- **A QUIC listener of the server's APIs that does not ask the admission check
+  is a defect.** A new listener sets `ConnContext` on its own transport.
+
 ## Error and status mapping
 
 | Transport | Mapping |
@@ -205,7 +223,8 @@ the `Registry`.
 
 **Integration target:** `make integration-test-rate-limit` (no Docker; selection in `test/integration/features.mk`). It runs `TestClientRateLimit_CLI_PerProtocol` (`test/integration/client_rate_limit_cli_test.go`): a self-spawned `qrdbd` whose config file sets `transport.client_rate_limit`, a loopback bucket drained over REST with `X-Forwarded-For` headers the limiter must ignore, then the `qrdb` CLI refused with a message naming the rate limit over REST, gRPC, QUIC and MCP, and served over the Unix socket, whose callers have their own bucket; then a MySQL client (`go-sql-driver/mysql`) refused with error 1226 and a PostgreSQL client (`pgx`) refused with SQLSTATE `08004`. `TestClientRateLimit_Etcd`, in the same file, starts a `qrdbd` built with `qrdb_etcd` and the same config, enables the etcd v3 listener on a database, drains the loopback bucket over REST and checks an etcd client (`clientv3`) is refused with `ResourceExhausted` naming the rate limit. It also runs `TestClientRateLimit_Embedded_PerPermissionPolicy` (`test/integration/client_rate_limit_embedded_test.go`): an in-process node built with `node.WithRateLimitPolicies` admits a `Policy`'s burst through its embedded client and refuses the next call with `*middleware.RateLimitedError`, naming the permission and a positive `RetryAfter`. Per-transport accounting is the `rate-limit` row of `test/integration/COVERAGE.md`.
 
-- **Unit, `pkg/clientlimit`**: keying (IPv4, IPv6 `/64`, Unix peer),
+- **Unit, `pkg/clientlimit`**: keying (IPv4, IPv6 `/64`, a link-local `/64` per
+  interface, Unix peer),
   trusted-proxy `Forwarded` and `X-Forwarded-For` walking, headers ignored
   from an untrusted peer, refusal with `RetryAfter`, and the HTTP 429.
 - **Unit, each listener** (`pkg/api/{rest,grpc,quic,mcp,unix,etcd}`
@@ -231,7 +250,14 @@ the `Registry`.
   refill cap is exercised by an hour of simulated idle. The reaper is driven by
   explicit ticks (`withSweepTicks`) on an unbuffered channel, so a second tick
   proves the first sweep finished. The package's coverage is therefore the same
-  on every run; only the two unreachable type-assertion panics are uncovered.
+  on every run; only the unreachable type-assertion panic is uncovered. The
+  key bound is tested by filling a limiter past it, by a flood that leaves a
+  drained key refused, and by concurrent new keys under `-race`.
+- **Unit, the pre-handshake admission check**: `pkg/api/rest` and
+  `pkg/api/quic` count the ClientHellos their server reads, none for a refused
+  address and one for an admitted one. `pkg/server` lists the UDP sockets a
+  started server opened, from the kernel's socket table, and connects to each:
+  one that does not ask the check fails the test (Linux only).
 - **Unit, `pkg/auth/middleware`**: `checkRateLimit` no-op paths (unconfigured
   limiter, unconfigured registry, unregistered permission), denial and its
   error fields, per-caller independence, an identity with an empty `TenantID`

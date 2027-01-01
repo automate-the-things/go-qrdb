@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package tenant
 
@@ -429,12 +428,31 @@ func (s *TenantService) reconcileRetired(ctx context.Context, id string, g *resi
 
 	// A direct read of the id's own record, not a scan: an undecodable record
 	// still EXISTS, and existence is what stops the reclamation.
+	// Read and cleared under the id's init lock, which a watcher's
+	// self-init holds from recording its answer to registering the barrier
+	// and under which it reads the live record again: a self-init either
+	// registers first, and is released below, or finds the id retired.
+	unlockInit := s.lockInit(id)
 	if _, err := s.store.Get(ctx, metadataPrefix+id); err == nil {
+		unlockInit()
 		s.skip(report, id, "", SkipLiveTenantRecord)
 		return nil, nil
 	} else if !isAbsent(err) {
+		unlockInit()
 		return fail("live-record", "", err), nil
 	}
+	// The id is retired and has no live record: an attempt still asking a key
+	// provider about its barrier -- a watcher's first self-init, which has
+	// neither a directory nor a registry entry yet -- is invalidated before
+	// any return, so its late answer records and registers nothing.
+	s.keyAttempts.forget(id)
+	// Its key-reference marker goes with it, under the lock a self-init
+	// writes one under, before anything lets the id be reused.
+	if err := s.removeKeyRefMarker(ctx, id); err != nil {
+		unlockInit()
+		return fail("key-ref-marker", "", err), nil
+	}
+	unlockInit()
 
 	candidates, err := s.dataRootCandidates(ctx, id)
 	if err != nil {

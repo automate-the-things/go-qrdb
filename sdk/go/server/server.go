@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package server
 
@@ -139,11 +138,6 @@ type BaseModule = apimodule.BaseModule
 // handler telling them apart with IdentityFromContext. It embeds the live
 // chi.Router.
 type ModuleHTTPRegistrar = apimodule.HTTPRegistrar
-
-// ModuleMCPToolPermissioner is the optional ServiceModule extension through
-// which a module declares its MCP tools' permissions, admitting them into
-// the unified server's single MCP authorization path.
-type ModuleMCPToolPermissioner = apimodule.MCPToolPermissioner
 
 // ModuleGRPCPublicMethodLister is the optional ServiceModule extension
 // through which a module declares which of its gRPC methods (registered via
@@ -338,6 +332,15 @@ var WithQUICPacketConn = qrdbserver.WithQUICPacketConn
 // WithMCPListener hands the embedded server a TCP listener the caller already
 // bound, which it serves MCP on instead of binding mcp.port.
 var WithMCPListener = qrdbserver.WithMCPListener
+
+// WithPreHandshakeAdmission makes the embedded server ask one check, a
+// func(remote net.Addr) error, for every new QUIC connection before the TLS
+// handshake starts, on REST over HTTP/3 and on the native QUIC API. An error
+// refuses the connection with no handshake. The address is not yet proved to
+// be the sender's, and the check must return quickly, never block, and be
+// safe for concurrent use. The TCP listeners and the cluster's own Raft
+// transport do not ask it.
+var WithPreHandshakeAdmission = qrdbserver.WithPreHandshakeAdmission
 
 // ModuleAuthFallback is the optional ServiceModule extension for capability
 // session-token planes: when the unified server's REST middleware finds no

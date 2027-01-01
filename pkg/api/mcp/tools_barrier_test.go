@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 //go:build codec_json && raft && qrdb_ts && qrdb_vector && qrdb_mysql && qrdb_pgsql && qrdb_etcd
 
@@ -659,6 +658,33 @@ func TestHandleBarrierStatus_SealedReportsInitialized(t *testing.T) {
 	}
 }
 
+// TestHandleBarrierStatus_SealDisabled: seal_disabled is true on a
+// seal-disabled node's status and absent otherwise, as on REST, so an MCP
+// client offers enable-encryption only where the node runs it.
+func TestHandleBarrierStatus_SealDisabled(t *testing.T) {
+	for _, disabled := range []bool{false, true} {
+		svc := newMockBarrierService()
+		svc.statusFn = func(_ context.Context) (*service.BarrierStatusInfo, error) {
+			return &service.BarrierStatusInfo{Initialized: true, Strategy: "none", SealDisabled: disabled, ClusterSeal: &clusterseal.Report{}}, nil
+		}
+		result, err := handleBarrierStatus(svc)(context.Background(), buildCallToolRequest(t, "qrdb_barrier_status", map[string]any{}))
+		if err != nil {
+			t.Fatalf("handleBarrierStatus: %v", err)
+		}
+		var wire map[string]any
+		if err := json.Unmarshal([]byte(resultText(t, result)), &wire); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		got, ok := wire["seal_disabled"]
+		if disabled && (!ok || got != true) {
+			t.Errorf("seal-disabled node: seal_disabled = %v (present %v), want true", got, ok)
+		}
+		if !disabled && ok {
+			t.Errorf("seal-enabled node carries seal_disabled = %v, want it absent", got)
+		}
+	}
+}
+
 func TestHandleBarrierStatus_ShamirFields(t *testing.T) {
 	svc := newMockBarrierService()
 	svc.statusFn = func(_ context.Context) (*service.BarrierStatusInfo, error) {
@@ -1054,17 +1080,6 @@ func TestHandleBarrierRecoveryStatus_ServiceError(t *testing.T) {
 	var toolErr *ToolError
 	if !errors.As(err, &toolErr) {
 		t.Errorf("expected *ToolError, got %T", err)
-	}
-}
-
-// ---------------------------------------------------------------------------
-// CeremonyCANotConfiguredError
-// ---------------------------------------------------------------------------
-
-func TestCeremonyCANotConfiguredError(t *testing.T) {
-	err := ErrCeremonyCANotConfigured
-	if err.Error() != "mcp: ceremony CA not configured" {
-		t.Errorf("error message: got %q", err.Error())
 	}
 }
 

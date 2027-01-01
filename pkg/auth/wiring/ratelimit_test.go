@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package wiring
 
@@ -116,3 +115,51 @@ func (s *spyLimiter) Allow(string, ratelimit.Policy) (bool, time.Duration) {
 }
 
 func (s *spyLimiter) Close() error { return nil }
+
+// TestBuildAuthMiddleware_MethodRuleRefusedWithoutAuthentication: with
+// authentication disabled no middleware runs, so a method rule is refused,
+// naming the first method in order, rather than dropped with the middleware;
+// a registry of permission rules alone still builds nothing (#2632).
+func TestBuildAuthMiddleware_MethodRuleRefusedWithoutAuthentication(t *testing.T) {
+	permissionOnly := ratelimit.NewRegistry()
+	permissionOnly.Register(permission.AdminStatus, ratelimit.Policy{RatePerSecond: 1, Burst: 1})
+	mw, err := BuildAuthMiddleware(AuthMiddlewareConfig{RateLimitPolicies: permissionOnly})
+	require.NoError(t, err)
+	require.Nil(t, mw)
+
+	policies := ratelimit.NewRegistry()
+	policies.RegisterMethod("/acme.v1.Widgets/Put", ratelimit.Policy{RatePerSecond: 1, Burst: 1})
+	policies.RegisterMethod("/acme.v1.Widgets/Get", ratelimit.Policy{RatePerSecond: 1, Burst: 1})
+	mw, err = BuildAuthMiddleware(AuthMiddlewareConfig{RateLimitPolicies: policies})
+	var e *ratelimit.UnenforcedMethodRuleError
+	require.True(t, errors.As(err, &e), "err = %T(%v)", err, err)
+	assert.Equal(t, "/acme.v1.Widgets/Get", e.Method)
+	assert.Empty(t, e.Transport, "no listener admits through the middleware with authentication off")
+	assert.Nil(t, mw)
+}
+
+// TestBuildAuthMiddleware_UnauthenticatedLeavesRegistryOpen: with
+// authentication disabled and no method rule the build succeeds without
+// freezing the caller's registry -- no server has started, so a later
+// RegisterMethod still succeeds -- and a build after that rule joined still
+// refuses it. A nil registry builds too (#2632).
+func TestBuildAuthMiddleware_UnauthenticatedLeavesRegistryOpen(t *testing.T) {
+	mw, err := BuildAuthMiddleware(AuthMiddlewareConfig{})
+	require.NoError(t, err, "a nil registry declares no method rule")
+	require.Nil(t, mw)
+
+	policies := ratelimit.NewRegistry()
+	mw, err = BuildAuthMiddleware(AuthMiddlewareConfig{RateLimitPolicies: policies})
+	require.NoError(t, err)
+	require.Nil(t, mw)
+	require.NotPanics(t, func() {
+		policies.RegisterMethod("/acme.v1.Widgets/Get", ratelimit.Policy{RatePerSecond: 1, Burst: 1})
+	}, "building the disabled middleware froze the caller's registry")
+	require.Contains(t, policies.MethodEntries(), "/acme.v1.Widgets/Get")
+
+	mw, err = BuildAuthMiddleware(AuthMiddlewareConfig{RateLimitPolicies: policies})
+	var e *ratelimit.UnenforcedMethodRuleError
+	require.True(t, errors.As(err, &e), "err = %T(%v), want the method rule refused", err, err)
+	assert.Equal(t, "/acme.v1.Widgets/Get", e.Method)
+	assert.Nil(t, mw)
+}

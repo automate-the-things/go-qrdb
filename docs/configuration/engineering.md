@@ -35,7 +35,9 @@ Then `Config.Validate()`.
 
 Layers 2 and 3 both live in `config.Load(path)`, which the daemon calls only
 for `--config`. Without a config file the daemon resolves from defaults and
-flags alone.
+flags alone. The SPEC row stored-configuration replaces `Load`, the
+hand-written flags and the copy between them with one loader over one
+registry ([architecture.md](architecture.md#what-the-spec-row-stored-configuration-changes)).
 
 ## Invariants
 
@@ -55,7 +57,8 @@ flags alone.
 - **A flag left at its own default does not overwrite a YAML value.** Only
   explicitly-set flags win.
 - **`Validate()` returns the first error**, as a `*ValidationError` naming the
-  field path and the reason. It does not accumulate.
+  field path and the reason. It does not accumulate; the SPEC row
+  stored-configuration makes it report every error.
 - **`ValidateCapabilities()` is separate and is called by the composition
   roots**, not by `Validate()`. This keeps pure config validation
   **build-independent**: the same file is valid or invalid regardless of which

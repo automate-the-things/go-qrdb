@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package lifecycle
 
@@ -213,8 +212,9 @@ func (c *RaftTenantCluster) ServerOptions() []server.ServerOption {
 //
 //   - the cluster key plane: an HPKE receiver for the tenant keys peers
 //     deliver, and a sender delivering this node's to the replicas a
-//     placement names -- only with a Raft host, a barrier registry and a
-//     placement table, and a usable node key;
+//     placement names and the tenant's placement policy admits -- only with a
+//     Raft host, a barrier registry and a placement table, and a usable node
+//     key;
 //   - the platform's init statement for a tenant that chose platform custody:
 //     signed with the node's key under its certificate when such a tenant is
 //     created here, and trusted through CACertPool, the CA node certificates
@@ -313,7 +313,7 @@ func composeKeyReceiver(c RaftTenantClusterConfig, logger *slog.Logger) *cluster
 		return nil
 	}
 	rcv, err := clusterkeys.NewReceiver(kd, c.Barriers, c.Services.PlacementStore, c.TrustDomain, c.RaftAddr,
-		c.CACertPool, c.Revocation, identityPEM(c.Identity), logger)
+		c.CACertPool, c.Revocation, c.Services.BarrierInit.admission(c.RaftAddr), identityPEM(c.Identity), logger)
 	if err != nil {
 		logger.Warn("clusterkeys: cluster key receiver init failed, peer key transport disabled", slog.Any("error", err))
 		return nil
@@ -346,7 +346,8 @@ func composeKeySender(c RaftTenantClusterConfig, logger *slog.Logger) *clusterke
 	if c.PeerAdmin != nil {
 		resolver = c.PeerAdmin
 	}
-	sender, err := clusterkeys.NewSender(resolver, client, c.CACertPool, c.TrustDomain, c.Revocation, logger)
+	sender, err := clusterkeys.NewSender(resolver, client, c.CACertPool, c.TrustDomain, c.Revocation,
+		c.Services.BarrierInit.admission(c.RaftAddr), logger)
 	if err != nil {
 		logger.Warn("clusterkeys: sender init failed, peer key distribution disabled", slog.Any("error", err))
 		return nil

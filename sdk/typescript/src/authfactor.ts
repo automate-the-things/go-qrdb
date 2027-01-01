@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // ---------------------------------------------------------------------------
 // Auth Factor TypeScript SDK
@@ -21,7 +20,8 @@
 //
 // Supported factor types: pkcs11, piv, fido2
 //
-// Authorization: TODO — apply permission constants once Phase 2 ships.
+// Authorization: requires "authfactor:enroll", "authfactor:challenge",
+// "authfactor:verify", "authfactor:list" or "authfactor:revoke", by operation.
 // ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
@@ -50,7 +50,7 @@ export interface Enrollment {
 export interface EnrollFactorRequest {
     /** Auth factor type: pkcs11, piv, or fido2. */
     factorName: string;
-    /** User or custodian identifier being enrolled. */
+    /** User or custodian identifier being enrolled; sent as `user_id`, which the server requires. */
     subject: string;
     /** Optional tenant scope. */
     tenantId?: string;
@@ -144,7 +144,7 @@ export class AuthFactorClient {
                 headers: { 'Content-Type': 'application/json', ...this.headers },
                 body: JSON.stringify({
                     factor_name: req.factorName,
-                    subject: req.subject,
+                    user_id: req.subject,
                     tenant_id: req.tenantId,
                     method_params: req.methodParams,
                 }),

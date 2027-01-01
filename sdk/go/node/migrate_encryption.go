@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package node
 
@@ -328,10 +327,11 @@ func (p *nodeMigrationProvider) StoreDirs(_ context.Context, scope service.Barri
 	stores := service.MigrationStores{
 		Pebble: existingDirs(pebbleDir, filepath.Join(dataDir, "vector")),
 		File:   existingDirs(filepath.Join(dataDir, "file")),
-		// The seal store keeps its secrets as records in the system
+		// The seal store keeps its secrets, and the tenant service its
+		// barrier key-reference markers, as records in the system
 		// barrier's own backend, so they are re-encrypted with the stores
 		// and their plaintext history retired once they commit.
-		Records: []seal.StagedRecords{sealretire.StagedRecords()},
+		Records: sealretire.StagedRecords(),
 	}
 	if n.sealRetirer != nil {
 		stores.RetireRecords = n.sealRetirer.Retire
@@ -581,6 +581,7 @@ func (n *Node) teardownDataPlane() {
 	// revokes its lease, so it goes while that graph still serves; the
 	// rebuild starts a new Reporter over the new services.
 	n.stopVolumeReporter()
+	_ = n.closeModuleConn()
 	if client := n.client.Swap(nil); client != nil {
 		_ = client.Close()
 	}
@@ -588,6 +589,10 @@ func (n *Node) teardownDataPlane() {
 	if srv := n.srv.Swap(nil); srv != nil {
 		srv.Stop()
 	}
+	// The token bucket the node built for the stopped server: nothing
+	// charges it now, so its reaper stops here rather than at the rebuild,
+	// which may never come.
+	n.adoptRateLimiter(nil)
 	// Retract the service handles that belong to the graph being stopped, so
 	// the recycle window cannot hand out a live-looking factor service or ABAC
 	// reloader onto stopped backing services. wireClientAndServer republishes

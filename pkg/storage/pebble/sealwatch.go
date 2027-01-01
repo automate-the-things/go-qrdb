@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package pebble
 
@@ -181,6 +180,9 @@ func (w *SealWatch) Err() error {
 // before any write that may rotate the WAL: Pebble panics when a sealed
 // barrier refuses the new WAL file, so the refusal has to come first.
 func (w *SealWatch) Check() error {
+	if w == nil {
+		return nil
+	}
 	if err := w.Err(); err != nil {
 		return err
 	}
@@ -358,6 +360,21 @@ func (a *Admission) writable() error {
 	default:
 		return nil
 	}
+}
+
+// Writable is the seal check a write made for the admitted operation runs
+// immediately before it changes the database (see writable): it refuses
+// once a sealed episode has begun since Admit, even one a resume has
+// since ended. A nil *Admission refuses nothing.
+func (a *Admission) Writable() error {
+	return a.writable()
+}
+
+// LiveOf reports whether a is an admission w issued whose Done has not
+// run: the test an index gate makes before it lets a call run under a
+// caller's admission instead of taking one of its own.
+func (a *Admission) LiveOf(w *SealWatch) bool {
+	return a.live() && a.watch() == w
 }
 
 // claimCommit reports whether the batch being opened through a view of a is

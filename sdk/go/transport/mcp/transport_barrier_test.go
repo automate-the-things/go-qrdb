@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package mcp
 
@@ -322,6 +321,25 @@ func TestBarrierStatus_Success(t *testing.T) {
 	}
 	if resp.Strategy != "shamir" {
 		t.Errorf("strategy: got %q, want %q", resp.Strategy, "shamir")
+	}
+}
+
+// TestBarrierStatus_SealDisabled: a seal-disabled node's status reaches the
+// MCP client with SealDisabled set, and a seal-enabled node's with it clear,
+// so an MCP client never offers enable-encryption a node refuses.
+func TestBarrierStatus_SealDisabled(t *testing.T) {
+	for _, disabled := range []bool{false, true} {
+		svc := newMockBarrierSvc()
+		svc.statusResp = &service.BarrierStatusInfo{Initialized: true, Strategy: "none", SealDisabled: disabled}
+		tr, cleanup := connectBarrierInProcess(t, svc)
+		resp, err := tr.BarrierStatus(context.Background())
+		cleanup()
+		if err != nil {
+			t.Fatalf("BarrierStatus: %v", err)
+		}
+		if resp.SealDisabled != disabled {
+			t.Errorf("SealDisabled = %v, want %v", resp.SealDisabled, disabled)
+		}
 	}
 }
 

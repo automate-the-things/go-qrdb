@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 //go:build codec_json && raft && qrdb_ts && qrdb_vector && qrdb_mysql && qrdb_pgsql && qrdb_etcd
 
@@ -20,10 +19,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
+	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -958,6 +959,254 @@ func TestWithTenantService_ToolsRegistered(t *testing.T) {
 		"qrdb_tenant_barrier_status",
 	}
 	for _, name := range expected {
+		if _, ok := tools[name]; !ok {
+			t.Errorf("tool %s not registered", name)
+		}
+	}
+}
+
+// fakePlacementPolicies is a placementpolicy.Servicer whose answers the
+// test sets.
+type fakePlacementPolicies struct {
+	setErr error
+	// stored, when set, is the record Set answers with: a retry's stored
+	// policy, not the one submitted.
+	stored *placementpolicy.Policy
+	set    []placementpolicy.Policy
+	policy placementpolicy.Policy
+	found  bool
+	getErr error
+}
+
+func (f *fakePlacementPolicies) Set(_ context.Context, p placementpolicy.Policy) (placementpolicy.Policy, error) {
+	f.set = append(f.set, p)
+	if f.setErr != nil {
+		return placementpolicy.Policy{}, f.setErr
+	}
+	if f.stored != nil {
+		return *f.stored, nil
+	}
+	return p, nil
+}
+
+func (f *fakePlacementPolicies) Get(_ context.Context, _ string) (placementpolicy.Policy, bool, error) {
+	return f.policy, f.found, f.getErr
+}
+
+// placementPolicyJSON is an (unsigned) policy for tenant, as a client sends
+// it; the handlers parse it and leave verification to the service.
+func placementPolicyJSON(t *testing.T, tenantID string) string {
+	t.Helper()
+	raw, err := placementpolicy.Policy{Tenant: tenantID, Epoch: 1, Nodes: []string{"node-a"}}.Marshal()
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	return string(raw)
+}
+
+func decodePlacementPolicyResult(t *testing.T, text string) tenantPlacementPolicyResult {
+	t.Helper()
+	var out tenantPlacementPolicyResult
+	if err := json.Unmarshal([]byte(text), &out); err != nil {
+		t.Fatalf("unmarshal %q: %v", text, err)
+	}
+	return out
+}
+
+func TestPlacementPolicyTools_NoService(t *testing.T) {
+	ctx := context.Background()
+	_, err := handleTenantSetPlacementPolicy(nil, nil)(ctx, buildCallToolRequest(t, toolNameTenantSetPlacementPolicy,
+		map[string]any{"policy": placementPolicyJSON(t, "acme")}))
+	var snc *ServiceNotConfiguredError
+	if !errors.As(err, &snc) {
+		t.Fatalf("set without a service: got %v, want *ServiceNotConfiguredError", err)
+	}
+	_, err = handleTenantGetPlacementPolicy(nil, nil)(ctx, buildCallToolRequest(t, toolNameTenantGetPlacementPolicy,
+		map[string]any{"id": "acme"}))
+	if !errors.As(err, &snc) {
+		t.Fatalf("get without a service: got %v, want *ServiceNotConfiguredError", err)
+	}
+}
+
+// TestHandleTenantCreate_PlacementPolicyType: a placement policy sent as a
+// JSON object, a number or an empty string is refused before the tenant is
+// onboarded -- never read as an omitted policy, which would create the
+// tenant unrestricted. A string argument of the wrong type is refused alike.
+func TestHandleTenantCreate_PlacementPolicyType(t *testing.T) {
+	ctx := context.Background()
+	for name, args := range map[string]map[string]any{
+		"policy object": {"placement_policy": map[string]any{"tenant": "acme", "epoch": 1}},
+		"policy number": {"placement_policy": 7},
+		"policy empty":  {"placement_policy": ""},
+		"admin object":  {"admin_csr_pem": map[string]any{"pem": "x"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			onboarding := &fakeTenantOnboarding{tenants: newMockTenantService()}
+			args["id"], args["name"] = "acme", "Acme"
+			res, err := handleTenantCreate(onboarding)(ctx, buildCallToolRequest(t, "qrdb_tenant_create", args))
+			if err != nil || res == nil || !res.IsError {
+				t.Fatalf("got %v, %v; want an error result", res, err)
+			}
+			if onboarding.gotReq != nil {
+				t.Fatalf("the tenant was onboarded with %+v", onboarding.gotReq)
+			}
+		})
+	}
+}
+
+func TestHandleTenantSetPlacementPolicy(t *testing.T) {
+	ctx := context.Background()
+	call := func(svc placementpolicy.Servicer, args map[string]any) (string, bool, error) {
+		t.Helper()
+		res, err := handleTenantSetPlacementPolicy(svc, nil)(ctx, buildCallToolRequest(t, toolNameTenantSetPlacementPolicy, args))
+		if err != nil {
+			return "", false, err
+		}
+		return resultText(t, res), res.IsError, nil
+	}
+
+	t.Run("missing policy", func(t *testing.T) {
+		svc := &fakePlacementPolicies{}
+		_, isErr, err := call(svc, map[string]any{})
+		if err != nil || !isErr {
+			t.Fatalf("got isError=%v err=%v, want an error result", isErr, err)
+		}
+		if len(svc.set) != 0 {
+			t.Fatal("service called without a policy")
+		}
+	})
+	t.Run("undecodable policy", func(t *testing.T) {
+		svc := &fakePlacementPolicies{}
+		_, _, err := call(svc, map[string]any{"policy": "{not json"})
+		var pe *placementpolicy.PolicyError
+		if !errors.As(err, &pe) {
+			t.Fatalf("got %v, want *placementpolicy.PolicyError", err)
+		}
+		if len(svc.set) != 0 {
+			t.Fatal("service called with an undecodable policy")
+		}
+	})
+	t.Run("malformed tenant id", func(t *testing.T) {
+		svc := &fakePlacementPolicies{}
+		_, isErr, err := call(svc, map[string]any{"policy": placementPolicyJSON(t, "..")})
+		if err != nil || !isErr {
+			t.Fatalf("got isError=%v err=%v, want an error result", isErr, err)
+		}
+		if len(svc.set) != 0 {
+			t.Fatal("service called for a malformed tenant id")
+		}
+	})
+	t.Run("service refuses", func(t *testing.T) {
+		refusal := &placementpolicy.EpochConflictError{Tenant: "acme"}
+		_, _, err := call(&fakePlacementPolicies{setErr: refusal}, map[string]any{"policy": placementPolicyJSON(t, "acme")})
+		var got *placementpolicy.EpochConflictError
+		if !errors.As(err, &got) {
+			t.Fatalf("got %v, want the service's *EpochConflictError", err)
+		}
+	})
+	t.Run("retry answers with the stored record", func(t *testing.T) {
+		stored := placementpolicy.Policy{Tenant: "acme", Epoch: 1, IssuedAt: 7, Nodes: []string{"node-a"}, Signature: []byte("stored")}
+		text, isErr, err := call(&fakePlacementPolicies{stored: &stored}, map[string]any{"policy": placementPolicyJSON(t, "acme")})
+		if err != nil || isErr {
+			t.Fatalf("got isError=%v err=%v", isErr, err)
+		}
+		p, err := placementpolicy.Parse(decodePlacementPolicyResult(t, text).Policy)
+		if err != nil || p.IssuedAt != 7 || string(p.Signature) != "stored" {
+			t.Fatalf("answered %+v, %v; want the stored record", p, err)
+		}
+	})
+	t.Run("recorded", func(t *testing.T) {
+		svc := &fakePlacementPolicies{}
+		text, isErr, err := call(svc, map[string]any{"policy": placementPolicyJSON(t, "acme")})
+		if err != nil || isErr {
+			t.Fatalf("got isError=%v err=%v", isErr, err)
+		}
+		if len(svc.set) != 1 || svc.set[0].Tenant != "acme" || svc.set[0].Epoch != 1 {
+			t.Fatalf("service got %+v, want acme's epoch 1", svc.set)
+		}
+		out := decodePlacementPolicyResult(t, text)
+		if out.TenantID != "acme" || !out.Found {
+			t.Fatalf("result %+v, want acme found", out)
+		}
+		p, err := placementpolicy.Parse(out.Policy)
+		if err != nil || p.Tenant != "acme" || len(p.Nodes) != 1 || p.Nodes[0] != "node-a" {
+			t.Fatalf("result policy %+v (%v), want the recorded one", p, err)
+		}
+	})
+}
+
+func TestHandleTenantGetPlacementPolicy(t *testing.T) {
+	ctx := context.Background()
+	call := func(svc placementpolicy.Servicer, args map[string]any) (string, bool, error) {
+		t.Helper()
+		res, err := handleTenantGetPlacementPolicy(svc, nil)(ctx, buildCallToolRequest(t, toolNameTenantGetPlacementPolicy, args))
+		if err != nil {
+			return "", false, err
+		}
+		return resultText(t, res), res.IsError, nil
+	}
+
+	t.Run("missing id", func(t *testing.T) {
+		_, isErr, err := call(&fakePlacementPolicies{}, map[string]any{})
+		if err != nil || !isErr {
+			t.Fatalf("got isError=%v err=%v, want an error result", isErr, err)
+		}
+	})
+	t.Run("malformed tenant id", func(t *testing.T) {
+		_, isErr, err := call(&fakePlacementPolicies{}, map[string]any{"id": ".."})
+		if err != nil || !isErr {
+			t.Fatalf("got isError=%v err=%v, want an error result", isErr, err)
+		}
+	})
+	t.Run("service fails", func(t *testing.T) {
+		storeErr := &placementpolicy.StoreError{Err: errors.New("disk")}
+		_, _, err := call(&fakePlacementPolicies{getErr: storeErr}, map[string]any{"id": "acme"})
+		var got *placementpolicy.StoreError
+		if !errors.As(err, &got) {
+			t.Fatalf("got %v, want the service's *StoreError", err)
+		}
+	})
+	t.Run("none", func(t *testing.T) {
+		text, isErr, err := call(&fakePlacementPolicies{}, map[string]any{"id": "acme"})
+		if err != nil || isErr {
+			t.Fatalf("got isError=%v err=%v", isErr, err)
+		}
+		out := decodePlacementPolicyResult(t, text)
+		if out.TenantID != "acme" || out.Found || len(out.Policy) != 0 {
+			t.Fatalf("result %+v, want acme not found and no policy", out)
+		}
+	})
+	t.Run("found", func(t *testing.T) {
+		stored := placementpolicy.Policy{Tenant: "acme", Epoch: 2, Nodes: []string{"node-a", "node-b"}}
+		text, isErr, err := call(&fakePlacementPolicies{policy: stored, found: true}, map[string]any{"id": "acme"})
+		if err != nil || isErr {
+			t.Fatalf("got isError=%v err=%v", isErr, err)
+		}
+		out := decodePlacementPolicyResult(t, text)
+		p, perr := placementpolicy.Parse(out.Policy)
+		if !out.Found || perr != nil || p.Epoch != 2 || len(p.Nodes) != 2 {
+			t.Fatalf("result %+v policy %+v (%v), want epoch 2 over two nodes", out, p, perr)
+		}
+	})
+	t.Run("stored policy too large to render", func(t *testing.T) {
+		huge := placementpolicy.Policy{Tenant: "acme", Epoch: 1, Nodes: []string{strings.Repeat("n", placementpolicy.MaxEncodedLength)}}
+		_, _, err := call(&fakePlacementPolicies{policy: huge, found: true}, map[string]any{"id": "acme"})
+		var pe *placementpolicy.PolicyError
+		if !errors.As(err, &pe) {
+			t.Fatalf("got %v, want *placementpolicy.PolicyError", err)
+		}
+	})
+}
+
+func TestWithPlacementPolicies_ToolsRegistered(t *testing.T) {
+	svc := &fakePlacementPolicies{}
+	s := NewServer(newMockKVService(), newMockAdminService(), ":0",
+		WithTenantService(newMockTenantService()), WithPlacementPolicies(svc))
+	if s.placementPolicies != svc {
+		t.Fatal("WithPlacementPolicies did not set the service")
+	}
+	tools := s.MCPServer().ListTools()
+	for _, name := range []string{toolNameTenantSetPlacementPolicy, toolNameTenantGetPlacementPolicy} {
 		if _, ok := tools[name]; !ok {
 			t.Errorf("tool %s not registered", name)
 		}

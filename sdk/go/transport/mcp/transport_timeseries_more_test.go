@@ -1,22 +1,22 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package mcp
 
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -195,6 +195,36 @@ func TestTSSetRetention_ServiceError(t *testing.T) {
 		Policy: &transport.TSRetentionPolicy{DurationNs: int64(time.Hour)},
 	}); err == nil {
 		t.Fatal("expected error")
+	}
+}
+
+// TestTSSetRetention_InexactSecondsRefused pins that a policy the tool's
+// whole-second fields cannot carry is refused before the wire: cut to zero, a
+// duration would keep every point and a resolution would turn downsampling
+// off.
+func TestTSSetRetention_InexactSecondsRefused(t *testing.T) {
+	for name, policy := range map[string]*transport.TSRetentionPolicy{
+		"sub-second duration":       {DurationNs: 500_000_000},
+		"fractional duration":       {DurationNs: 1_500_000_000},
+		"negative duration":         {DurationNs: -int64(time.Hour)},
+		"sub-second resolution":     {DurationNs: int64(time.Hour), ResolutionNs: 500_000_000, Aggregation: transport.AggAvg},
+		"fractional resolution":     {DurationNs: int64(time.Hour), ResolutionNs: 1_500_000_000, Aggregation: transport.AggAvg},
+		"negative resolution":       {DurationNs: int64(time.Hour), ResolutionNs: -int64(time.Second)},
+		"negative part of a second": {DurationNs: -1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc := newMockTSSvc()
+			// A policy that reached the service fails with this instead.
+			svc.setRetentErr = errors.New("reached the service")
+			tr, cleanup := connectTSInProcess(t, svc)
+			defer cleanup()
+
+			err := tr.TSSetRetention(context.Background(), &transport.TSSetRetentionRequest{Metric: "cpu", Policy: policy})
+			var re *transport.RequestError
+			if !errors.As(err, &re) || re.Method != "TSSetRetention" || !strings.Contains(err.Error(), "whole number of seconds") {
+				t.Fatalf("error = %v, want a TSSetRetention RequestError before the wire", err)
+			}
+		})
 	}
 }
 

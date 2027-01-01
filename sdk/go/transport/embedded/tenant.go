@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package embedded
 
@@ -20,6 +19,7 @@ import (
 	"encoding/hex"
 	"maps"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/api/errclass"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/holderwire"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
@@ -135,9 +135,15 @@ func (t *Transport) CreateTenant(ctx context.Context, req *transport.CreateTenan
 		SOChainPEM:        []byte(req.SOChainPEM),
 		// OnboardTenant wipes SOPIN (secure.NewSecret), also on failure; a
 		// copy leaves the caller's PIN as is, as CreateTenantRequest says.
-		SOPIN: bytes.Clone(req.SOPin),
+		SOPIN:           bytes.Clone(req.SOPin),
+		PlacementPolicy: req.PlacementPolicy,
 	})
 	if err != nil {
+		// A refused placement policy is the typed refusal every remote
+		// transport rebuilds.
+		if w := errclass.PlacementPolicyWireError(err); w != nil {
+			return nil, w
+		}
 		// An undone id a serving node has not yet released names its retry
 		// delay, as the remote transports carry it.
 		return nil, delayed("CreateTenant", err)

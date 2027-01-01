@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package mcp
 
@@ -154,7 +153,19 @@ func toolTenantCreate() mcp.Tool {
 		mcp.WithString("so_pin",
 			mcp.Description("The SO's PIN, the second factor the SO gate asks for."),
 		),
+		mcp.WithString("placement_policy",
+			mcp.Description("An optional signed placement policy at epoch 1, as JSON, signed by the admin's key. An invalid one creates nothing."),
+		),
 	)
+}
+
+// tenantCreateStringArgs are qrdb_tenant_create's string arguments: each,
+// when present, must be a JSON string.
+var tenantCreateStringArgs = []string{
+	"id", "name", "isolation_type", "volume_pool", "admin_username",
+	"admin_csr_pem", "admin_cert_pem", "admin_chain_pem", "trust_anchors_pem",
+	"so_username", "so_csr_pem", "so_cert_pem", "so_chain_pem", "so_pin",
+	"placement_policy",
 }
 
 // tenantCreateResult is qrdb_tenant_create's result: the tenant, its first
@@ -205,6 +216,18 @@ func handleTenantCreate(svc service.TenantOnboardingServicer) mcpserver.ToolHand
 			return mcp.NewToolResultError("name is required"), nil
 		}
 
+		// A string argument sent as another JSON type is refused, never read
+		// as omitted: mcp.ParseString answers "" for it, and an omitted
+		// placement policy creates the tenant unrestricted.
+		for _, arg := range tenantCreateStringArgs {
+			if _, _, argErr := stringArg(req, arg); argErr != nil {
+				return mcp.NewToolResultError(argErr.Error()), nil
+			}
+		}
+		if policy, present, _ := stringArg(req, "placement_policy"); present && policy == "" {
+			return mcp.NewToolResultError((&ToolArgumentError{Argument: "placement_policy", Reason: "must not be empty"}).Error()), nil
+		}
+
 		result, err := svc.OnboardTenant(ctx, &service.OnboardTenantRequest{
 			ID:                id,
 			Name:              name,
@@ -221,6 +244,7 @@ func handleTenantCreate(svc service.TenantOnboardingServicer) mcpserver.ToolHand
 			SOCertPEM:         []byte(mcp.ParseString(req, "so_cert_pem", "")),
 			SOChainPEM:        []byte(mcp.ParseString(req, "so_chain_pem", "")),
 			SOPIN:             []byte(mcp.ParseString(req, "so_pin", "")),
+			PlacementPolicy:   []byte(mcp.ParseString(req, "placement_policy", "")),
 		})
 		if err != nil {
 			return nil, &ToolError{Tool: "qrdb_tenant_create", Err: err}

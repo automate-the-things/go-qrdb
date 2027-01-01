@@ -171,6 +171,20 @@ text.
   operation ID) immediately; progress is polled through the corresponding
   progress call. A caller that does not poll has started an operation it cannot
   observe.
+- **A write during an index build is in the index that build makes live.**
+  Upserts, batch upserts and deletes go on while `RebuildIndex`, or the first
+  search of a namespace without an index, scans storage. The service records
+  the IDs they touch and brings each to its stored state in the new index
+  before that index goes live, under the lock that orders vector writes. Until
+  then searches use the old index, if there is one. This covers the writes the
+  serving node takes. A namespace deleted during the build gets no index: the
+  build ends with not-found.
+- **A failed build changes nothing.** A rebuild that cannot read or insert a
+  vector ends as `failed`, with the error in its progress answer, and the old
+  index stays live. A first build whose scan fails or is cancelled leaves no
+  index: the search returns the error, and the next search builds again. A
+  first build skips, with a warning in the log, a stored vector the index
+  refuses.
 - **An asynchronous job never outlives the node.** An async rebuild or
   compaction runs on the vector service's own background context, not the
   request's. Closing the node closes the service before the vector Pebble DB:
@@ -195,8 +209,9 @@ text.
   walks the namespace the same way, 1,000 IDs a page, so no vector repeats or
   is skipped when the namespace is larger than a page.
 - **Search targets exactly one namespace.** There is no cross-namespace search.
-- **`ef_search` applies to HNSW only** and trades recall against latency; it is
-  ignored by `flat` and has no meaning for it.
+- **`ef_search` applies to HNSW only** and trades recall against latency;
+  `flat` and `ivf_flat` ignore it. A search never changes the index's own
+  value, so searches side by side do not affect each other.
 - **Shard ID selects nothing** (measured). Namespaces live in one node-local
   store; see [architecture.md](architecture.md) "Current state". Removed in the
   target design (OD-14).
@@ -215,8 +230,43 @@ text.
 | `SearchByMetadata` | filter JSON + `limit`/`offset` | metadata scan, no vector maths |
 | `HybridSearch` | query vector + filter JSON + `k` | traversal with filtering |
 
-`min_score` is a post-filter on similarity; it reduces results, it does not make
-the search cheaper.
+`min_score` is a post-filter: a result whose `Score` is below it is dropped. It
+reduces results; it does not make the search cheaper. An absent `min_score` is
+no bound; 0 and negative values are bounds like any other. `Distance` is the
+value the index computes for the namespace's metric. `Score` is the
+similarity, higher is more similar, and results are ordered by it, best first:
+
+| Metric | `Score` |
+|---|---|
+| `cosine` | the cosine similarity: 1 minus `Distance` |
+| `dot_product` | the dot product: `Distance` negated |
+| `euclidean`, `manhattan` | 1 / (1 + `Distance`): 1 for an identical vector, falling toward 0 as the distance grows |
+
+`min_score` and `ef_search` are options of `SearchSimilar`, `SearchByID` and
+`HybridSearch` on every transport. `ef_search` applies to that request only, on
+an `hnsw` index; absent or 0 keeps the namespace's value. An option a transport
+accepts reaches the service or is refused with a typed error.
+
+A filtered search (`HybridSearch`, or a `metadata_filter` on the other two)
+looks at nearest vectors first and asks the index for more until `k` results
+pass the filter and `min_score`, or the index offers no more:
+
+- `flat` and `ivf_flat` offer every vector they hold, so the answer has `k`
+  results whenever at least `k` stored vectors match.
+- `hnsw` is approximate: a vector the graph traversal does not reach is not
+  offered. An answer with fewer than `k` results is short of a match only when
+  `total_candidates` of the hybrid response, the number of vectors the index
+  offered, is below the namespace's vector count. A higher `ef_search`, an index
+  rebuild or a `flat` namespace finds more.
+
+`total_filtered` of the hybrid response is the number of results. Filters are
+combined with AND; `filter_operator` `OR` is refused, on `SearchByMetadata` too.
+`vector_weight`, `metadata_weight` and `reranking_algorithm` have no effect to
+offer yet: a request that sets one, to 0 as well, is refused with
+`service.InvalidVectorError`.
+
+An SDK transport whose request message has no field for an option returns
+`CapabilityUnsupportedError` naming it and sends nothing.
 
 ## Error semantics
 
@@ -224,7 +274,9 @@ the search cheaper.
 |---|---|---|
 | Built without `qrdb_vector` | capability absent; verbs and handlers not registered | **yes** |
 | Namespace already exists | `service.NamespaceExistsError` | yes |
-| Unknown namespace | not-found | **yes** — never auto-created |
+| Unknown namespace, similarity and hybrid search included | `service.NamespaceNotFoundError`, not-found; the same answer for a namespace of another tenant | **yes** — never auto-created, never an empty result |
+| Similarity or hybrid search whose namespace record or vectors cannot be read | `service.VectorOperationError` | **yes** — never an empty result |
+| A search option with no meaning (`vector_weight`, `metadata_weight`, `reranking_algorithm`, `filter_operator` other than `AND`), a negative `ef_search`, a `min_score` that is no number | `service.InvalidVectorError`, invalid-argument, naming the option; an MCP argument of the wrong type is refused as a tool argument error | **yes** — never dropped in silence |
 | Vector length ≠ namespace dimension | `service.DimensionMismatchError`, invalid-argument; a batch upsert is checked whole before any of it is written, so one wrong-length vector refuses the batch and stores none of it | **yes** |
 | Batch upsert whose namespace metadata cannot be read | that read's error (`service.NamespaceNotFoundError` for a namespace that does not exist); nothing is written, never validated against the batch alone | **yes** |
 | Unknown distance metric at namespace create, on any transport | `service.UnknownDistanceMetricError`, invalid-argument (REST 400, gRPC `INVALID_ARGUMENT`) | **yes** |

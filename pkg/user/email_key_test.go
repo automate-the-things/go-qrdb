@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package user
 
@@ -331,8 +330,16 @@ func (f *faultKV) CompareAndSwap(ctx context.Context, key string, expected, next
 	return f.memKVStore.CompareAndSwap(ctx, key, expected, next)
 }
 
+// PutIfAbsent honours failPutPrefix too: CreateUser writes the primary
+// record with PutIfAbsent now, so a taken id is refused instead of
+// overwritten (go-qrdb#2608). Every failPutPrefix in this package is
+// keyPrefixPrimary or keyPrefixTenant, which no handle claim shares, so the
+// claims still pass.
 func (f *faultKV) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
 	if f.failClaimKey != "" && key == f.failClaimKey {
+		return false, f.err
+	}
+	if f.failPutPrefix != "" && strings.HasPrefix(key, f.failPutPrefix) {
 		return false, f.err
 	}
 	return f.memKVStore.PutIfAbsent(ctx, key, value)
@@ -2329,8 +2336,11 @@ var errUnreleasableClaim = errors.New("release fault")
 func TestCreateUser_AClaimThatCouldNotBeReleasedIsReported(t *testing.T) {
 	ctx := context.Background()
 	kv := &faultKV{
-		memKVStore:    newMemKVStore(),
-		failPutPrefix: keyPrefixPrimary,
+		memKVStore: newMemKVStore(),
+		// The tenant index is written after every handle claim (the primary
+		// record fences the id before them, go-qrdb#2628), so faulting it
+		// fails the create with its claims made.
+		failPutPrefix: keyPrefixTenant,
 		err:           errPrimaryWriteFault,
 	}
 	svc, sErr := NewStore(kv, newTestIDGen(t))
@@ -2345,7 +2355,7 @@ func TestCreateUser_AClaimThatCouldNotBeReleasedIsReported(t *testing.T) {
 
 	_, err := svc.CreateUser(ctx, &CreateUserRequest{Username: "stranded", Email: addr})
 	if err == nil {
-		t.Fatal("create succeeded although the primary write was faulted")
+		t.Fatal("create succeeded although the tenant index write was faulted")
 	}
 
 	var comp *IndexCompensationError

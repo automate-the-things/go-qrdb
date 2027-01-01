@@ -1,20 +1,20 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package sqlitevfs
 
 import (
+	"bytes"
 	"context"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -29,6 +29,21 @@ import (
 func RefuseKey(key []byte) error {
 	if _, ok := DatabaseOfKey(key); ok {
 		return &service.SQLiteKeyError{Key: string(key)}
+	}
+	return nil
+}
+
+// RefuseRange refuses the key range [start, end) with *service.SQLiteKeyError
+// when it can hold a SQLite database's key: when it overlaps the keyspace
+// under sqlite/. A nil end is the one key start (see RefuseKey).
+func RefuseRange(start, end []byte) error {
+	if end == nil {
+		return RefuseKey(start)
+	}
+	root := []byte(keyRoot)
+	rootEnd := append(root[:len(root)-1:len(root)-1], root[len(root)-1]+1)
+	if bytes.Compare(start, rootEnd) < 0 && bytes.Compare(end, root) > 0 {
+		return &service.SQLiteKeyError{Key: string(start)}
 	}
 	return nil
 }

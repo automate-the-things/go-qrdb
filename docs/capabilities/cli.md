@@ -14,7 +14,8 @@ Arguments: none.
 Flags: all root transport and authentication flags, plus `--output`
 (`table`, `json`, `yaml`; default `table`).
 
-Permission: `admin:capabilities`.
+Permission: `admin:capabilities`, or a role that grants `users:create` (which
+implies it; see the trust boundary in `architecture.md`).
 
 Example:
 

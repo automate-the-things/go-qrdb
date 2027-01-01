@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package abac
 
@@ -18,7 +17,9 @@ import (
 	"context"
 	"sync/atomic"
 
+	"github.com/jeremyhahn/go-qrdb/internal/impliedgrant"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
@@ -258,8 +259,49 @@ func (d *Decorator) Authorize(ctx context.Context, identity *auth.Identity, reso
 			TenantID: target,
 		}
 	default:
+		allowed, err := d.allowsImplying(ctx, identity, req, tenants)
+		if err != nil {
+			return err
+		}
+		if allowed {
+			return nil
+		}
 		return d.inner.Authorize(ctx, identity, resource, action)
 	}
+}
+
+// allowsImplying reports whether a policy explicitly allows the identity a
+// permission that implies the requested one (internal/impliedgrant:
+// users:create implies admin:capabilities). An ABAC allow authorizes
+// users:create without adding it to the identity's RBAC permission set, so
+// the inner authorizer, which extends only role grants, would refuse the
+// capability report to a provisioner whose creates only a policy admits, and
+// the Go SDK would then refuse its pending-user TTL. It is asked only when no
+// policy matched the requested permission itself, so an explicit denial of it
+// stays final. A delegated identity or one carrying pre-resolved token scope
+// earns nothing through it: its authority is the scope it was issued, which
+// the inner authorizer applies, never widened by an implication. A failed
+// evaluation fails closed.
+func (d *Decorator) allowsImplying(ctx context.Context, identity *auth.Identity, req *CheckRequest, tenants []string) (bool, error) {
+	if identity == nil || len(identity.ScopePermissions) > 0 {
+		return false, nil
+	}
+	if _, delegated := auth.DelegationOf(identity); delegated {
+		return false, nil
+	}
+	for _, by := range impliedgrant.Implying(permission.Permission(req.Resource + ":" + req.Action)) {
+		byReq := *req
+		byReq.Resource = permission.Resource(by)
+		byReq.Action = permission.Action(by)
+		resp, err := d.evaluator.Load().EvaluateTenants(ctx, &byReq, tenants)
+		if err != nil {
+			return false, &EvaluationError{Err: err}
+		}
+		if resp.Allowed {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // stringMapToAttributes copies m into the interface-valued map an ABAC

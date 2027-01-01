@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // module_registration_test.go covers ServiceModule.RegisterQUIC end to end:
 // a capability module registered once (WithServiceModules) must be reachable
@@ -202,23 +201,21 @@ func TestNewServerPanicsWhenModuleGRPCMethodHasNoPermission(t *testing.T) {
 	)
 }
 
-// TestModuleStreamingMethodIsNotProjected pins the documented streaming gap:
-// a module's streaming RPC (grpc.ServiceDesc.Streams) is not projected onto
-// the QUIC frame protocol, so registering only a streaming method must not
-// panic and must not register any frame handler. This is what keeps a
-// module free to expose streaming operations elsewhere (gRPC, unix) without
-// RegisterQUIC becoming a construction-time error.
-func TestModuleStreamingMethodIsNotProjected(t *testing.T) {
+// TestModuleClientStreamingMethodIsNotProjected pins the remaining streaming
+// gap: a module's client-streaming or bidirectional RPC is not projected onto
+// the QUIC frame protocol (one request per stream), so registering it must
+// not panic and must register no handler -- it carries no permission option
+// here, and is still skipped rather than failing construction. Server
+// streaming is projected (module_stream_test.go).
+func TestModuleClientStreamingMethodIsNotProjected(t *testing.T) {
 	module := &grpcModule{
 		impl: struct{}{},
 		desc: &grpc.ServiceDesc{
 			ServiceName: "testmodule.v1.WidgetService",
 			HandlerType: (*any)(nil),
 			Streams: []grpc.StreamDesc{
-				{
-					StreamName:    "WatchWidgets",
-					ServerStreams: true,
-				},
+				{StreamName: "UploadWidgets", ClientStreams: true},
+				{StreamName: "ChatWidgets", ClientStreams: true, ServerStreams: true},
 			},
 		},
 	}
@@ -230,8 +227,13 @@ func TestModuleStreamingMethodIsNotProjected(t *testing.T) {
 	)
 	t.Cleanup(srv.Stop)
 
-	if _, ok := srv.handlers["/testmodule.v1.WidgetService/WatchWidgets"]; ok {
-		t.Fatal("a streaming method must not be registered in the frame dispatch map")
+	for _, m := range []string{"/testmodule.v1.WidgetService/UploadWidgets", "/testmodule.v1.WidgetService/ChatWidgets"} {
+		if _, ok := srv.handlers[m]; ok {
+			t.Fatalf("%s must not be in the frame dispatch map", m)
+		}
+		if _, ok := srv.streamHandlers[m]; ok {
+			t.Fatalf("%s must not be in the stream dispatch map", m)
+		}
 	}
 }
 

@@ -31,9 +31,8 @@ x-go-scanner-pins: &go-scanner-pins
   XNET_VERSION:
   GOVULNCHECK_VERSION:
   BUF_VERSION:
-  # Every service needs GO_IMAGE and TRIVY_IMAGE for the Dockerfile's global FROMs.
+  # Every service needs GO_IMAGE for the Dockerfile's global FROMs.
   GO_IMAGE:
-  TRIVY_IMAGE:
 
 # The gpu stage bakes no trivy, so TRIVY_VERSION is withheld from it.
 x-scanner-pins: &scanner-pins

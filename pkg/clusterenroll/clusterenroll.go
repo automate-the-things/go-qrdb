@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package clusterenroll is the shared cluster-TLS enrollment orchestration
 // for the 5-path TLS resolver, Noise NK bootstrap server, and truststrap join.
@@ -41,6 +40,7 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
+	"io"
 	"log/slog"
 	"net"
 	"net/url"
@@ -796,7 +796,16 @@ func (b BootstrapOptions) joinApprovalPollInterval() time.Duration {
 // or ctx is done. A node blocked here is doing exactly what an operator
 // configuring a tokenless join chose: wait for a human decision rather than
 // crash-loop the whole daemon start every few seconds.
+//
+// Once a member has answered "pending", a dropped connection or a
+// rate-limit refusal (joinRetryable) is logged and the CSR re-presented
+// after the same interval: a restart of the signing member does not end the
+// wait. Every other error, and any error before the first "pending" answer,
+// ends the join at once.
 func joinCSRWithApprovalRetry(ctx context.Context, opts *Options, csrDER []byte, nodeURI string, logger *slog.Logger) ([]byte, error) {
+	pollInterval := opts.Bootstrap.joinApprovalPollInterval()
+	waiting := false
+	var releasePassedAt time.Time
 	for {
 		var certPEM []byte
 		var err error
@@ -820,6 +829,7 @@ func joinCSRWithApprovalRetry(ctx context.Context, opts *Options, csrDER []byte,
 				Features:      featuregate.SupportedNames(),
 
 				RecordActivated: func(activated []string) error { return recordJoinActivations(opts.DataDir, activated) },
+				releasePassedAt: &releasePassedAt,
 			}, csrDER, nodeURI)
 		} else {
 			logger.Info("joining existing cluster via member-side CSR (SPKI/Direct)",
@@ -839,17 +849,69 @@ func joinCSRWithApprovalRetry(ctx context.Context, opts *Options, csrDER []byte,
 		}
 
 		var pending *JoinPendingError
-		if !errors.As(err, &pending) {
+		switch {
+		case errors.As(err, &pending):
+			waiting = true
+			// The member answered: the next poll checks its release afresh.
+			releasePassedAt = time.Time{}
+			logger.Info("member-side CSR join: awaiting operator approval",
+				"request_id", pending.RequestID, "retry_in", pollInterval)
+		case waiting && joinRetryable(err):
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			logger.Warn(joinRetryMessage, "error", err, "retry_in", pollInterval)
+		default:
 			return nil, err
 		}
-		logger.Info("member-side CSR join: awaiting operator approval",
-			"request_id", pending.RequestID, "retry_in", opts.Bootstrap.joinApprovalPollInterval())
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
-		case <-time.After(opts.Bootstrap.joinApprovalPollInterval()):
+		case <-time.After(pollInterval):
 		}
 	}
+}
+
+// joinRetryMessage is logged for each poll that failed to reach the signing
+// member while the joiner waits for approval.
+const joinRetryMessage = "member-side CSR join: signing member unreachable or refusing polls while awaiting operator approval; retrying"
+
+// joinRetryable reports whether err, from a poll made after the member
+// answered "pending", says only that the poll did not get through: the
+// member's rate limit, or a connection that could not be made, was dropped
+// or timed out. It names what is retried, so an error it does not know --
+// a refusal, a release gap, a handshake or certificate or pin failure, a
+// malformed answer -- ends the join.
+//
+// The join listener closes a connection without an answer both when it
+// refuses the source and when it cannot read the first frame, so a member
+// that comes back with a different key looks like a dropped connection here.
+// It gains nothing: no exchange completes without the pinned key.
+func joinRetryable(err error) bool {
+	var fetchErr *FetchError
+	if !errors.As(err, &fetchErr) {
+		return false
+	}
+	err = fetchErr.Err
+	if errors.Is(err, errJoinRateLimited) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return true
+	}
+	// crypto/tls reports alerts as a *net.OpError too ("remote error",
+	// "local error"): only a socket operation is a connection failure. The
+	// loop looks through a wrapping operation such as "proxyconnect".
+	var opErr *net.OpError
+	for errors.As(err, &opErr) {
+		switch opErr.Op {
+		case "dial", "read", "write":
+			return true
+		}
+		err = opErr.Err
+	}
+	return false
 }
 
 // recordJoinActivations writes the features the signing member reported

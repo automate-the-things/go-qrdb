@@ -1,16 +1,22 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package credentials
 
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -1523,9 +1529,23 @@ func TestRotateDue_MetaReadFailureAfterTheClaimWritesNothing(t *testing.T) {
 // credential whose scheduled rotation failed at commit holds a staged
 // version 2 over a current version recorded as 0; read as absent, the staged
 // value would be taken for a stale one and the value source invoked again.
+// A store numbers its value, so the unversioned credential is one stored
+// before it did: its metadata record holds version 0.
 func TestRotateDue_CurrentReadFailureIsNotAbsence(t *testing.T) {
 	svc, backend := newFaultRotationService(t)
 	setFaultPolicy(t, svc, "k", 2)
+	unversioned, err := svc.loadBarrierMeta(t.Context(), "k")
+	if err != nil {
+		t.Fatalf("loadBarrierMeta: %v", err)
+	}
+	unversioned.CurrentVersion = 0
+	raw, err := json.Marshal(unversioned)
+	if err != nil {
+		t.Fatalf("encode the metadata: %v", err)
+	}
+	if err := svc.store.Put(t.Context(), metaKey("k"), raw); err != nil {
+		t.Fatalf("write the unversioned metadata: %v", err)
+	}
 	var calls atomic.Int32
 	countSource(svc, &calls)
 	due := rotationEpoch.Add(time.Hour)

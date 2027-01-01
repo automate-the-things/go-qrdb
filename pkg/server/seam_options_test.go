@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package server
 
@@ -124,6 +123,31 @@ func TestResolveCryptoOptions_CompositionSeamsAbsentKeepTheDefaults(t *testing.T
 	if got.Clock != nil || got.DEKProvider != nil || got.HeadSignerProvider != nil || got.BackupSink != nil ||
 		got.StorageFactory != nil || got.InvitationRedeemLimiter != nil || got.HolderActLimiter != nil {
 		t.Fatalf("a seam is set with no option given: %+v", got)
+	}
+}
+
+// TestWithDEKProviderIDAndKeyRef_ResolveIntoCryptoOptions: the DEK keyring's
+// key-wrap provider ID and key reference reach CryptoOptions, from which the
+// node builders forward them into lifecycle.Infra; with neither option both
+// stay unset, which keeps the keyring's defaults.
+func TestWithDEKProviderIDAndKeyRef_ResolveIntoCryptoOptions(t *testing.T) {
+	got := ResolveCryptoOptions(
+		WithDEKProviderID("hsm-kek"),
+		WithDEKKeyRef(func(tenantID string) string { return "kek-" + tenantID }),
+	)
+	if got.DEKProviderID != "hsm-kek" {
+		t.Errorf("DEKProviderID = %q, want hsm-kek", got.DEKProviderID)
+	}
+	if got.DEKKeyRef == nil {
+		t.Fatal("DEKKeyRef was not surfaced")
+	}
+	if ref := got.DEKKeyRef("acme"); ref != "kek-acme" {
+		t.Errorf("DEKKeyRef(acme) = %q, want kek-acme", ref)
+	}
+
+	bare := ResolveCryptoOptions()
+	if bare.DEKProviderID != "" || bare.DEKKeyRef != nil {
+		t.Fatalf("with no option: DEKProviderID = %q, DEKKeyRef set = %v", bare.DEKProviderID, bare.DEKKeyRef != nil)
 	}
 }
 

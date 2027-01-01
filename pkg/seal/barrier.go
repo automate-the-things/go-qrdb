@@ -1,10 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package seal
 
@@ -67,6 +72,17 @@ func (b *StorageBarrier) persistMetadata(ctx context.Context, meta barrierMetada
 		return err
 	}
 	return b.base.Put(ctx, b.metadataPath(), blob)
+}
+
+// persistMissingMetadata writes the barrier metadata blob unless the store
+// already holds one, so it never replaces the time an initializer recorded.
+func (b *StorageBarrier) persistMissingMetadata(ctx context.Context, meta barrierMetadata) error {
+	blob, err := json.Marshal(meta)
+	if err != nil {
+		return err
+	}
+	_, err = b.base.PutIfAbsent(ctx, b.metadataPath(), blob)
+	return err
 }
 
 // loadInitializedAt reads the persisted initialization timestamp from the
@@ -176,6 +192,13 @@ type StorageBarrier struct {
 	// prevents the wipe: see notifySealing.
 	sealingMu        sync.Mutex
 	sealingObservers []func(context.Context) error
+	// sealing is, under sealingMu, the seal that has taken the observers
+	// and not yet sealed the barrier, or nil. A Seal called while one runs
+	// joins it -- waits for it and returns its error -- rather than running
+	// the observers again after the first has wiped the key, so overlapping
+	// callers make one transition; onSealingUnlessBegun refuses an observer
+	// while it is set, since that seal would no longer call it.
+	sealing *sealTransition
 
 	// state: 0 = sealed, 1 = unsealed
 	state atomic.Int32
@@ -250,6 +273,30 @@ type StorageBarrier struct {
 	// rootKeyRewrap.
 	rootKeyAdopted *atomic.Bool
 
+	// id identifies this barrier within the process (see barrierIDs). Set
+	// before the barrier is returned and never changed; never zero.
+	id uint64
+
+	// reopenedFrom is the id of the barrier whose canonical root-key blob
+	// ReopenKeyed opened this one over, before that barrier adopted another
+	// key: this barrier holds that barrier's own root key. An id rather than
+	// a pointer, so a reopened barrier does not keep its source alive. Set
+	// before the barrier is returned and never changed; zero for every other
+	// barrier.
+	reopenedFrom uint64
+
+	// adoptedTarget is the id of the migration target whose root key
+	// AdoptMigratedRootKey wrote over this barrier's; zero before any
+	// adoption. Written only while rootKeyRewrap is held. A later adoption
+	// of any other target is refused with ErrRootKeyAdopted: it would put a
+	// superseded key back over the barrier that now serves the migrated one.
+	adoptedTarget atomic.Uint64
+
+	// recoverySlotHeld, when set, runs in GenerateRecoveryKeys once it holds
+	// the recovery domain's redistribution slot, before it writes the
+	// recovery keys. A test seam only: nil in production.
+	recoverySlotHeld func()
+
 	// rootKeyPersisting, when it points at a non-nil func, runs as the state
 	// persister is entered, before it takes rootKeyRewrap. A test seam only:
 	// it points at nil in production. Shared by pointer with the persister
@@ -286,6 +333,10 @@ type StorageBarrier struct {
 //
 // The EpochBarrier is configured with the deployment ID from the BarrierConfig.
 // If DeploymentID is 0, the default epoch barrier config is used.
+// barrierIDs numbers the barriers NewStorageBarrier makes in this process
+// (StorageBarrier.id); the first is 1, so zero means "no barrier".
+var barrierIDs atomic.Uint64
+
 func NewStorageBarrier(
 	logger *slog.Logger,
 	base StorageBackend,
@@ -379,6 +430,7 @@ func NewStorageBarrier(
 	}
 
 	b := &StorageBarrier{
+		id:                barrierIDs.Add(1),
 		logger:            logger,
 		base:              base,
 		barrier:           epochBarrier,
@@ -484,8 +536,19 @@ func (b *StorageBarrier) InitializeWithStrategy(ctx context.Context, strategy Se
 
 // initializeWithStrategy is the shared initialization core: it delegates to
 // the EpochBarrier with the chosen strategy, persists the sealed root key
-// blob under an existence CAS, and transitions to unsealed. Callers have
-// already verified the barrier is uninitialized and chosen the strategy.
+// blob under an existence CAS and the metadata after it, and transitions to
+// unsealed. Callers have already verified the barrier is uninitialized and
+// chosen the strategy.
+//
+// On an error the barrier is sealed and holds no key (discardEpochKey), so it
+// can be tried again in this process. When the root key was not stored, the
+// next initialization is a fresh one. When it was -- the metadata write failed,
+// or the store kept the root key and still reported an error -- the next
+// initialization answers ErrAlreadyInitialized and Unseal opens the barrier
+// with the same credentials. Such a stored root key is not deleted here:
+// another barrier over the same store may already have unsealed with it. The
+// exception is a Shamir root key, which no credentials open and no holder has
+// a share of yet: undoShamirKey withdraws it.
 func (b *StorageBarrier) initializeWithStrategy(ctx context.Context, strategy SealingStrategy, creds Credentials) error {
 	if b.rolledBack.Load() {
 		return ErrRestartRequired
@@ -505,40 +568,51 @@ func (b *StorageBarrier) initializeWithStrategy(ctx context.Context, strategy Se
 	sealed := b.barrier.SealedRootKeyData()
 	blob, err := json.Marshal(sealed)
 	if err != nil {
+		b.discardEpochKey()
 		return err
 	}
 	stored, err := b.base.PutIfAbsent(ctx, b.config.RootKeyPath, blob)
 	if err != nil {
+		b.discardEpochKey()
+		if strategy.ID() == StrategyShamir {
+			return b.undoShamirKey(ctx, blob, false, err)
+		}
 		return err
 	}
 	if !stored {
 		// Another initializer won the race. Discard this call's root key and
-		// DEKs by sealing the epoch barrier — the loser must not come up
-		// unsealed with a root key that was never persisted.
-		if sealErr := b.barrier.Seal(); sealErr != nil {
-			b.logger.Error("failed to seal epoch barrier after lost initialization race",
-				slog.String("error", sealErr.Error()))
-		}
+		// DEKs — the loser must not come up unsealed with a root key that was
+		// never persisted.
+		b.discardEpochKey()
 		emitAudit(b.config.AuditLogger, "initialize", "barrier", b.config.RootKeyPath,
 			"deny", map[string]string{"error": ErrAlreadyInitialized.Error(), "strategy": string(strategy.ID())})
 		return ErrAlreadyInitialized
 	}
 
-	// Transition to unsealed.
+	// The root key is stored, so the barrier is initialized from here on,
+	// whatever happens to the metadata.
 	b.activeStrategy.Store(strategy.ID())
-	b.markUnsealed()
-	b.notifyUnsealed(ctx)
 	initAt := time.Now().UTC()
 	b.initializedAt.Store(initAt)
 
 	// Persist the initialization timestamp so that a warm-booted barrier
 	// (a fresh StorageBarrier constructed over the same store) reports a
-	// non-zero InitializedAt without having to unseal first.
+	// non-zero InitializedAt without having to unseal first. It is written
+	// before the transition to unsealed, so a failed write never leaves the
+	// barrier open behind an error.
 	if err := b.persistMetadata(ctx, barrierMetadata{InitializedAt: initAt}); err != nil {
+		b.discardEpochKey()
 		emitAudit(b.config.AuditLogger, "initialize", "barrier", b.config.RootKeyPath,
 			"deny", map[string]string{"error": err.Error(), "strategy": string(strategy.ID())})
+		if strategy.ID() == StrategyShamir {
+			return b.undoShamirKey(ctx, blob, true, err)
+		}
 		return err
 	}
+
+	// Transition to unsealed.
+	b.markUnsealed()
+	b.notifyUnsealed(ctx)
 
 	emitAudit(b.config.AuditLogger, "initialize", "barrier", b.config.RootKeyPath,
 		"allow", map[string]string{"strategy": string(strategy.ID())})
@@ -548,6 +622,20 @@ func (b *StorageBarrier) initializeWithStrategy(ctx context.Context, strategy Se
 		slog.Bool("hardware_backed", strategy.HardwareBacked()))
 
 	return nil
+}
+
+// discardEpochKey drops the root key and DEKs of an initialization that did
+// not complete and returns the epoch barrier to uninitialized, so that this
+// process can initialize it again or unseal it from the stored root key.
+func (b *StorageBarrier) discardEpochKey() {
+	if err := b.barrier.Seal(); err != nil {
+		b.logger.Error("failed to seal epoch barrier after a failed initialization",
+			slog.String("error", err.Error()))
+	}
+	if err := b.barrier.Reset(); err != nil {
+		b.logger.Error("failed to reset epoch barrier after a failed initialization",
+			slog.String("error", err.Error()))
+	}
 }
 
 // Unseal loads the sealed root key blob from the backend, unseals it
@@ -600,6 +688,15 @@ func (b *StorageBarrier) unseal(ctx context.Context, chosen SealingStrategy, cre
 	var sealed SealedRootKey
 	if err := json.Unmarshal(blob, &sealed); err != nil {
 		return ErrCorruptRootKey
+	}
+
+	// A migration that committed a new root key and stopped before it
+	// deleted the recovery keys it replaced left a marker; resolve it before
+	// this unseal's persist can rewrite the canonical blob. A failure leaves
+	// the keys unusable (recoveryKeysReplaced) and does not stop the unseal.
+	if serr := b.settleRecoveryDeletionLocked(ctx); serr != nil {
+		b.logger.Warn("could not settle a pending recovery-key deletion; the replaced recovery keys stay unusable",
+			"path", b.config.RootKeyPath, "error", serr.Error())
 	}
 
 	strategy := chosen
@@ -699,25 +796,34 @@ func (b *StorageBarrier) unsealEpochBarrier(ctx context.Context, strategy Sealin
 
 // restoreInitializedAt populates the in-memory initialization timestamp on an
 // unseal. It prefers the persisted metadata timestamp (the real
-// initialization time) and falls back to the current time as a non-zero
-// sentinel when no metadata is present, preserving the prior "signal
-// initialized" semantics for pre-metadata barriers.
+// initialization time). When the store holds none, because the initialization
+// failed to write it or predates it, the time this process initialized the
+// barrier or else the current time stands in, and is persisted so that the
+// barrier reports the same time after a restart, before it is unsealed again.
+// The unseal succeeded, so a failure here is only logged: the next unseal
+// tries again.
 func (b *StorageBarrier) restoreInitializedAt(ctx context.Context) {
-	if v := b.initializedAt.Load(); v != nil {
-		if t, ok := v.(time.Time); ok && !t.IsZero() {
-			return
-		}
-	}
 	persisted, err := b.loadInitializedAt(ctx)
 	if err != nil {
 		b.logger.Warn("failed to load persisted barrier metadata on unseal",
 			slog.String("error", err.Error()))
-		persisted = time.Time{}
 	}
-	if persisted.IsZero() {
-		persisted = time.Now().UTC()
+	if err == nil && !persisted.IsZero() {
+		b.initializedAt.Store(persisted)
+		return
 	}
-	b.initializedAt.Store(persisted)
+	initAt, ok := b.initializedAt.Load().(time.Time)
+	if !ok || initAt.IsZero() {
+		initAt = time.Now().UTC()
+		b.initializedAt.Store(initAt)
+	}
+	if err != nil {
+		return
+	}
+	if err := b.persistMissingMetadata(ctx, barrierMetadata{InitializedAt: initAt}); err != nil {
+		b.logger.Warn("failed to persist missing barrier metadata on unseal",
+			slog.String("error", err.Error()))
+	}
 }
 
 // strategyByID returns the registered strategy for id and whether it was
@@ -846,12 +952,47 @@ func (b *StorageBarrier) Seal() error {
 		return nil // already sealed, idempotent
 	}
 
+	// A seal already running is joined, not repeated: its observers have
+	// been taken, and a second run of them would find the key wiped.
+	b.sealingMu.Lock()
+	if t := b.sealing; t != nil {
+		b.sealingMu.Unlock()
+		<-t.done
+		return t.err
+	}
+	if b.state.Load() == stateSealed {
+		// A seal ended between the check above and the lock.
+		b.sealingMu.Unlock()
+		return nil
+	}
+	t := &sealTransition{done: make(chan struct{})}
+	b.sealing = t
+	observers := slices.Clone(b.sealingObservers)
+	b.sealingMu.Unlock()
+	t.err = b.seal(observers)
+	b.sealingMu.Lock()
+	b.sealing = nil
+	b.sealingMu.Unlock()
+	close(t.done)
+	return t.err
+}
+
+// sealTransition is one running Seal, which overlapping Seal calls join:
+// done closes once the barrier is sealed, and err is then that seal's
+// result.
+type sealTransition struct {
+	done chan struct{}
+	err  error
+}
+
+// seal runs one seal transition (Seal) with the observers it took.
+func (b *StorageBarrier) seal(observers []func(context.Context) error) error {
 	// Run the sealing observers (e.g. a VolumeLifecycle locking this node's
 	// pool volumes) while the root key is still live, and BEFORE the
 	// EpochBarrier zeroes it below. A failing observer is reported to the
 	// caller but never blocks the wipe: see notifySealing. They run before
 	// the quiesce gate closes, so a store they close still flushes.
-	sealingErr := b.notifySealing(context.Background())
+	sealingErr := b.notifySealing(context.Background(), observers)
 
 	// Quiesce the encrypted stores: refuse new flushes, durable writes and
 	// compactions at once, then wait, bounded, for the admitted ones to
@@ -1789,15 +1930,29 @@ func (b *StorageBarrier) OnSealing(fn func(context.Context) error) {
 	b.sealingMu.Unlock()
 }
 
+// onSealingUnlessBegun registers fn as OnSealing does and reports true,
+// unless a seal of b has already taken its observers and not yet sealed
+// the barrier: that seal would not call fn, so fn is not registered and
+// it reports false. A caller that opens something over b once fn is
+// registered thus either has fn called by every seal that has not yet
+// sealed b, or learns the seal has begun and opens nothing. It is not
+// exported: the module reaches it through internal/homecoord only (the
+// hook set in this package's init), so it is no part of the public API.
+func onSealingUnlessBegun(b *StorageBarrier, fn func(context.Context) error) bool {
+	b.sealingMu.Lock()
+	defer b.sealingMu.Unlock()
+	if b.sealing != nil {
+		return false
+	}
+	b.sealingObservers = append(b.sealingObservers, fn)
+	return true
+}
+
 // notifySealing runs the OnSealing observers and joins their errors. Each
 // failing observer is also audited individually so the record names which
 // one failed, since errors.Join's combined message does not preserve that
 // by itself for every renderer.
-func (b *StorageBarrier) notifySealing(ctx context.Context) error {
-	b.sealingMu.Lock()
-	observers := slices.Clone(b.sealingObservers)
-	b.sealingMu.Unlock()
-
+func (b *StorageBarrier) notifySealing(ctx context.Context, observers []func(context.Context) error) error {
 	var joined error
 	for _, fn := range observers {
 		if err := fn(ctx); err != nil {

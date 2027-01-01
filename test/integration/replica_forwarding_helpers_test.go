@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 //go:build integration
 
@@ -29,6 +28,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -36,8 +36,10 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/cert/certtest"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
@@ -66,7 +68,21 @@ type fwdNode struct {
 	mcp      int
 	unix     string
 	stopped  bool
+
+	// proxies carry the node's API traffic when the cluster was started
+	// behind them.
+	proxies []*fwdLossyProxy
 }
+
+// loseAnswers makes every proxy of the node stop passing what the node sends
+// once applied reports true; keepAnswers passes everything again.
+func (n *fwdNode) loseAnswers(applied func() bool) {
+	for _, p := range n.proxies {
+		p.set(applied)
+	}
+}
+
+func (n *fwdNode) keepAnswers() { n.loseAnswers(nil) }
 
 // fwdCluster is a running cluster with one raft tenant.
 type fwdCluster struct {
@@ -117,7 +133,7 @@ func (c *fwdCluster) writerContext() context.Context {
 // callers.
 func startFwdCluster(t *testing.T, n int) *fwdCluster {
 	t.Helper()
-	return startFwdClusterWith(t, n, nil)
+	return startFwdClusterWith(t, n, nil, false)
 }
 
 // fwdEmbedded makes a node of the cluster an embedded node (sdk/go/node) in
@@ -127,8 +143,13 @@ type fwdEmbedded func(ca *testCA) []qrdbnode.NodeOption
 
 // startFwdClusterWith is startFwdCluster with the nodes embedded names built
 // in this process: the same configuration a qrdbd node runs with, its seal of
-// strategy none.
-func startFwdClusterWith(t *testing.T, n int, embedded map[int]fwdEmbedded) *fwdCluster {
+// strategy none. With behindProxies, each qrdbd node's API listeners bind
+// fwdProxiedHost and a fwdLossyProxy holds each address the node advertises, so
+// a test can lose the answers a node sends.
+//
+// It creates the tenant only once every node, embedded ones
+// included, reports guarded-writes and per-node-barrier-keys active.
+func startFwdClusterWith(t *testing.T, n int, embedded map[int]fwdEmbedded, behindProxies bool) *fwdCluster {
 	t.Helper()
 	bin := buildBinary(t)
 	ca := generateTestCA(t)
@@ -187,8 +208,17 @@ func startFwdClusterWith(t *testing.T, n int, embedded map[int]fwdEmbedded) *fwd
 			})
 			continue
 		}
+		host := qrdbconfig.DefaultServerHost
+		if behindProxies {
+			host = fwdProxiedHost
+			node.proxies = []*fwdLossyProxy{
+				startFwdTCPProxy(t, node.admin), startFwdTCPProxy(t, node.grpc), startFwdTCPProxy(t, node.mcp),
+				startFwdUDPProxy(t, node.quic),
+			}
+		}
 		node.cmd = spawnNode(t, bin, []string{
 			"start",
+			"--host", host,
 			"--config", writeIsolationRaftConfig(t, t.TempDir(), peerAdminURLs),
 			"--listen", fmt.Sprintf("0.0.0.0:%d", raftPorts[i]),
 			"--raft-address", node.raftAddr,
@@ -279,12 +309,17 @@ func startFwdClusterWith(t *testing.T, n int, embedded map[int]fwdEmbedded) *fwd
 	if err != nil {
 		t.Fatalf("certtest.NewCSR: %v", err)
 	}
-	// A raft tenant has a barrier key of its own, which every node holds only
-	// once the cluster has activated per-node-barrier-keys: until then the
-	// create is refused, before any side effect, as not active yet (503).
-	// The activation commits once every node's advertisement announces it,
-	// which on a loaded host can trail the warmup write, so only that
-	// refusal is retried; any other answer is the test's verdict.
+	// The create needs two cluster features, which each node observes on its
+	// own schedule and, on a loaded host, after the warmup write. A raft
+	// tenant has a barrier key of its own, which every node holds only once
+	// per-node-barrier-keys is active: until then the create is refused before
+	// any side effect. The tenant's barrier init claim needs guarded-writes,
+	// and that refusal comes after the tenant record is written, so the create
+	// is undone and the ID stays refused until every node has cleaned up
+	// (go-qrdb#2949). So the create waits until every node has both active.
+	c.waitForFeatures(t, 90*time.Second, featuregate.GuardedWrites, featuregate.PerNodeBarrierKeys)
+	// Only the refusals fwdActivationPending names are retried; any other
+	// answer is the test's verdict.
 	var (
 		tenantBody []byte
 		st         int
@@ -295,7 +330,7 @@ func startFwdClusterWith(t *testing.T, n int, embedded map[int]fwdEmbedded) *fwd
 			"isolation_type": "raft", "barrier_auto_unseal": true,
 			"admin_username": fwdTenantID + "-admin", "admin_csr_pem": string(adminCSRPEM),
 		})
-		return st != http.StatusServiceUnavailable || !strings.Contains(string(tenantBody), "is not active yet")
+		return !fwdActivationPending(st, tenantBody)
 	})
 	if st != http.StatusCreated && st != http.StatusOK {
 		t.Fatalf("create tenant through node %d: status %d, body %s", c.creator+1, st, tenantBody)
@@ -321,7 +356,7 @@ func startFwdClusterWith(t *testing.T, n int, embedded map[int]fwdEmbedded) *fwd
 	c.admin = qrdbdharness.HTTPSClient(ca.Pool, &adminTLSCert, 15*time.Second)
 	c.admin = seatTenantProvisioner(t, ca, adminPorts[c.creator], fwdTenantID, c.admin, false)
 	writerRole := c.createRole(t, base, "kv-writer", "databases:create", "databases:create_raft", "databases:read",
-		"databases:list", "databases:delete", "kv:put", "kv:get", "kv:delete", "watch:watch")
+		"databases:list", "databases:delete", "kv:put", "kv:get", "kv:delete", "watch:watch", "lease:grant", "lease:ttl")
 	listerRole := c.createRole(t, base, "db-lister", "databases:list")
 	// The certs below authenticate as CN=admin/CN=lister, OU=fwd-t1, signed
 	// by this suite's own harness CA (not the tenant's Key B login CA the
@@ -354,6 +389,56 @@ func startFwdClusterWith(t *testing.T, n int, embedded map[int]fwdEmbedded) *fwd
 		c.waitForTenantOn(t, i)
 	}
 	return c
+}
+
+// waitForFeatures waits until every node reports each of features active. It
+// asks each node's own capability report, which answers from the feature gate
+// that refuses the create; waitForFeatureActive cannot serve here, because an
+// embedded node's gate logs to this process's default logger, not to a log of
+// its own.
+func (c *fwdCluster) waitForFeatures(t *testing.T, timeout time.Duration, features ...feature.Feature) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for i, n := range c.nodes {
+		var body []byte
+		var st int
+		if !pollUntil(time.Until(deadline), 200*time.Millisecond, func() bool {
+			body, st = iraftAPIGetTolerant(t, c.sys, fmt.Sprintf("https://127.0.0.1:%d/capabilities", n.admin))
+			if st != http.StatusOK {
+				return false
+			}
+			var caps struct {
+				ActiveFeatures []string `json:"activeFeatures"`
+			}
+			if err := json.Unmarshal(body, &caps); err != nil {
+				t.Fatalf("decode capabilities of node %d: %v, body %s", i+1, err, body)
+			}
+			return !slices.ContainsFunc(features, func(f feature.Feature) bool {
+				return !slices.Contains(caps.ActiveFeatures, string(f))
+			})
+		}) {
+			t.Fatalf("node %d did not report %v active within %v: status %d, body %s", i+1, features, timeout, st, body)
+		}
+	}
+}
+
+// fwdActivationPending reports whether a tenant create was refused only
+// because a cluster feature the create needs had not activated on the node
+// yet, so that it may be sent again. Three 503 answers say so:
+//   - "is not active yet": per-node-barrier-keys, refused before any side
+//     effect;
+//   - "guarded writes are not active": guarded-writes, refused at the barrier
+//     init claim, after the tenant record was written; the create is undone;
+//   - "was undone and awaits cleanup by": the create after such an undo, while
+//     the nodes it names have not yet cleaned up the undone record.
+func fwdActivationPending(status int, body []byte) bool {
+	if status != http.StatusServiceUnavailable {
+		return false
+	}
+	b := string(body)
+	return strings.Contains(b, "is not active yet") ||
+		strings.Contains(b, "guarded writes are not active") ||
+		strings.Contains(b, "was undone and awaits cleanup by")
 }
 
 // createRole creates a tenant role with perms and returns its ID.
@@ -451,21 +536,11 @@ func (c *fwdCluster) placementOf(t *testing.T, shardID uint64, want int) shardPl
 	if !pollUntil(120*time.Second, 500*time.Millisecond, func() bool {
 		p = shardPlacement{replicas: map[int]uint64{}, leader: -1}
 		for _, i := range c.live() {
-			body, st := iraftAPIGet(t, c.sys, fmt.Sprintf("https://127.0.0.1:%d/admin/topology", c.nodes[i].admin))
-			if st != http.StatusOK {
+			shards, ok := c.topologyOf(t, i)
+			if !ok {
 				continue
 			}
-			var topo struct {
-				Shards []struct {
-					ShardID   uint64 `json:"shard_id"`
-					ReplicaID uint64 `json:"replica_id"`
-					IsLeader  bool   `json:"is_leader"`
-				} `json:"shards"`
-			}
-			if err := json.Unmarshal(body, &topo); err != nil {
-				t.Fatalf("decode topology of node %d: %v", i+1, err)
-			}
-			for _, s := range topo.Shards {
+			for _, s := range shards {
 				if s.ShardID != shardID {
 					continue
 				}
@@ -480,6 +555,83 @@ func (c *fwdCluster) placementOf(t *testing.T, shardID uint64, want int) shardPl
 		t.Fatalf("shard %d: placement %+v; want %d replicas with a leader", shardID, p, want)
 	}
 	return p
+}
+
+// fwdShard is one shard replica in a node's /admin/topology.
+type fwdShard struct {
+	ShardID   uint64 `json:"shard_id"`
+	ReplicaID uint64 `json:"replica_id"`
+	IsLeader  bool   `json:"is_leader"`
+}
+
+// topologyOf returns the shard replicas node i runs, from its topology; ok is
+// false when the node did not answer.
+func (c *fwdCluster) topologyOf(t *testing.T, i int) ([]fwdShard, bool) {
+	t.Helper()
+	body, st := iraftAPIGet(t, c.sys, fmt.Sprintf("https://127.0.0.1:%d/admin/topology", c.nodes[i].admin))
+	if st != http.StatusOK {
+		return nil, false
+	}
+	var topo struct {
+		Shards []fwdShard `json:"shards"`
+	}
+	if err := json.Unmarshal(body, &topo); err != nil {
+		t.Fatalf("decode topology of node %d: %v", i+1, err)
+	}
+	return topo.Shards, true
+}
+
+// ledBy returns every shard node i leads: the system and tenant groups a
+// request is authorized against as well as the databases'.
+func (c *fwdCluster) ledBy(t *testing.T, i int) []uint64 {
+	t.Helper()
+	var shards []fwdShard
+	if !pollUntil(30*time.Second, 500*time.Millisecond, func() bool {
+		var ok bool
+		shards, ok = c.topologyOf(t, i)
+		return ok
+	}) {
+		t.Fatalf("node %d did not answer its topology", i+1)
+	}
+	var led []uint64
+	for _, s := range shards {
+		if s.IsLeader {
+			led = append(led, s.ShardID)
+		}
+	}
+	return led
+}
+
+// waitForLeaders waits until every shard in shards has a leader on a live
+// node. A request through any node reads the tenant and its caller's account
+// from such groups before it reaches a database, so one that a stopped node
+// led answers unavailable until its survivors elect another leader.
+func (c *fwdCluster) waitForLeaders(t *testing.T, shards []uint64) {
+	t.Helper()
+	var leaderless []uint64
+	if !pollUntil(120*time.Second, 500*time.Millisecond, func() bool {
+		led := map[uint64]bool{}
+		for _, i := range c.live() {
+			got, ok := c.topologyOf(t, i)
+			if !ok {
+				continue
+			}
+			for _, s := range got {
+				if s.IsLeader {
+					led[s.ShardID] = true
+				}
+			}
+		}
+		leaderless = leaderless[:0]
+		for _, id := range shards {
+			if !led[id] {
+				leaderless = append(leaderless, id)
+			}
+		}
+		return len(leaderless) == 0
+	}) {
+		t.Fatalf("shards %v have no leader on a live node", leaderless)
+	}
 }
 
 // nonReplicas returns the live nodes holding no replica in p.

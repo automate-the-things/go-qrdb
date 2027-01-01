@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package closedidletest reproduces, deterministically, a server closing an
 // idle keep-alive connection at the moment a client hands a request to it:
@@ -159,16 +158,33 @@ func (s *Server) Transport() *http.Transport {
 // connection idle in rt's pool.
 func (s *Server) Warm(t testing.TB, rt http.RoundTripper) {
 	t.Helper()
-	req, err := http.NewRequest(http.MethodGet, s.srv.URL+"/warm", http.NoBody)
-	if err != nil {
-		t.Fatalf("warm request: %v", err)
+	// net/http pools a connection only once its request write is confirmed,
+	// waiting a bounded time for it; on a loaded machine that wait can run
+	// out, the connection is closed instead of pooled, and the next request
+	// dials a fresh one the armed hook never sees. Warm again until the
+	// trace reports the connection idle. A 204 has no body, so the transport
+	// pools (or drops) the connection before RoundTrip returns.
+	const attempts = 50
+	for range attempts {
+		var idle atomic.Bool
+		ctx := httptrace.WithClientTrace(context.Background(), &httptrace.ClientTrace{
+			PutIdleConn: func(err error) { idle.Store(err == nil) },
+		})
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.srv.URL+"/warm", http.NoBody)
+		if err != nil {
+			t.Fatalf("warm request: %v", err)
+		}
+		resp, err := rt.RoundTrip(req)
+		if err != nil {
+			t.Fatalf("warm: %v", err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		if idle.Load() {
+			return
+		}
 	}
-	resp, err := rt.RoundTrip(req)
-	if err != nil {
-		t.Fatalf("warm: %v", err)
-	}
-	_, _ = io.Copy(io.Discard, resp.Body)
-	_ = resp.Body.Close()
+	t.Fatalf("warm: no connection was left idle in %d attempts", attempts)
 }
 
 // SwapRequest returns a POST /cas carrying Initial, bound to ctx. Its body is

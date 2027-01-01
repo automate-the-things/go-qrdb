@@ -1,3 +1,16 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 package database
 
 import "github.com/jeremyhahn/go-qrdb/pkg/config"
@@ -130,4 +143,16 @@ func (m *Manager) ResolveDefaults(cfg DatabaseConfig) DatabaseConfig {
 	}
 	m.defaults.fill(&cfg)
 	return cfg
+}
+
+// ConfiguredBackend returns the backend the node's database_defaults name
+// explicitly, or "" when they name none. Unlike ResolveDefaults it never
+// falls back to the run mode's backend, so a caller with its own default (a
+// raft-isolated tenant's dedicated group) applies the configured backend
+// first and its own default only when none is configured.
+func (m *Manager) ConfiguredBackend() BackendType {
+	if m == nil {
+		return ""
+	}
+	return m.defaults.Backend
 }

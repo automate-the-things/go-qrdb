@@ -1,3 +1,16 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 package replica
 
 import (
@@ -9,6 +22,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 )
 
 // sourceStore is the source database as its writers see it: a write commits
@@ -61,7 +75,7 @@ func shipCfg(src *memSource, store kvstore.KVStore, epoch int64) Config {
 // waitFenced waits until sh's Run has stopped on the fence.
 func waitFenced(t *testing.T, sh *Shipper) {
 	t.Helper()
-	waitFor(t, 2*time.Second, "shipping stopped by the fence", func() bool {
+	waitFor(t, sh, progressWait, "shipping stopped by the fence", func() bool {
 		st := sh.Status()
 		return !st.Streaming && contains(st.LastError, "fenced")
 	})
@@ -76,7 +90,7 @@ func TestPromoteAfterNShippedChangesHoldsExactlyThoseAndIsWritable(t *testing.T)
 	for i := 0; i < n; i++ {
 		src.put(fmt.Sprintf("%sk%d", srcPrefix, i), fmt.Sprintf("v%d", i))
 	}
-	waitFor(t, 2*time.Second, "n changes applied", func() bool { return sh.Status().AppliedRevision == n })
+	waitFor(t, sh, progressWait, "n changes applied", func() bool { return sh.Status().AppliedRevision == n })
 	want := src.snapshot(srcPrefix)
 
 	p, err := sh.Promote(ctx, 2)
@@ -143,7 +157,7 @@ func TestStaleEpochWriteIsRefusedAndReplicaUnchanged(t *testing.T) {
 	if err := oldWriter.Put(ctx, srcPrefix+"a", []byte("1")); err != nil {
 		t.Fatalf("write before promote: %v", err)
 	}
-	waitFor(t, 2*time.Second, "shipped", func() bool { v, _ := store.Get(ctx, srcPrefix+"a"); return string(v) == "1" })
+	waitFor(t, sh, progressWait, "shipped", func() bool { v, _ := store.Get(ctx, srcPrefix+"a"); return string(v) == "1" })
 	if _, err := sh.Promote(ctx, 2); err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +193,7 @@ func TestStaleEpochWriteIsRefusedAndReplicaUnchanged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	runCtx, cancel := context.WithTimeout(ctx, progressWait)
 	defer cancel()
 	if err := sh2.Run(runCtx); !errors.As(err, &fe) || fe.Op != "ship" || fe.Epoch != 1 || fe.Current != 2 {
 		t.Fatalf("Run against the promoted replica = %v, want ship FenceError", err)
@@ -193,6 +207,48 @@ func TestStaleEpochWriteIsRefusedAndReplicaUnchanged(t *testing.T) {
 	}
 }
 
+// TestFenceRaiseReachesOnlyWritersOfThatInstance is why the guide says to
+// raise the fence the source writers share (docs/async-replica/README.md,
+// "Fencing the old source"): a Fence opened afresh on the same store stores
+// the new epoch, but a writer built from another instance keeps writing until
+// that instance is raised.
+func TestFenceRaiseReachesOnlyWritersOfThatInstance(t *testing.T) {
+	ctx := context.Background()
+	fenceStore := kvstore.NewMemoryKVStore()
+	shared, err := OpenFence(ctx, fenceStore, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer := shared.Writer(kvstore.NewMemoryKVStore(), 1)
+	if err := writer.Put(ctx, "k", []byte("before")); err != nil {
+		t.Fatalf("write at the current epoch: %v", err)
+	}
+
+	other, err := OpenFence(ctx, fenceStore, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := other.Raise(ctx, 2); err != nil {
+		t.Fatalf("raise a fresh fence: %v", err)
+	}
+	if reopened, err := OpenFence(ctx, fenceStore, ""); err != nil || reopened.Epoch() != 2 {
+		t.Fatalf("stored epoch = %v, %v; want 2", reopened, err)
+	}
+	if err := writer.Put(ctx, "k", []byte("still")); err != nil {
+		t.Fatalf("writer of another fence instance after a fresh fence's raise = %v; want accepted", err)
+	}
+
+	if err := shared.Raise(ctx, 2); err != nil {
+		t.Fatalf("raise the shared fence: %v", err)
+	}
+	if err := writer.Put(ctx, "k", []byte("stale")); !errors.Is(err, ErrFenced) {
+		t.Fatalf("writer after its own fence's raise = %v; want ErrFenced", err)
+	}
+	if err := writer.Delete(ctx, "k"); !errors.Is(err, ErrFenced) {
+		t.Fatalf("delete after its own fence's raise = %v; want ErrFenced", err)
+	}
+}
+
 func TestPromoteEpochSurvivesRestart(t *testing.T) {
 	ctx := context.Background()
 	src := newMemSource()
@@ -202,7 +258,7 @@ func TestPromoteEpochSurvivesRestart(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		src.put(fmt.Sprintf("%sk%d", srcPrefix, i), "v")
 	}
-	waitFor(t, 2*time.Second, "applied", func() bool { return sh.Status().AppliedRevision == 3 })
+	waitFor(t, sh, progressWait, "applied", func() bool { return sh.Status().AppliedRevision == 3 })
 	if _, err := sh.Promote(ctx, 5); err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +282,7 @@ func TestPromoteEpochSurvivesRestart(t *testing.T) {
 	}
 	want[srcPrefix+"w"] = "x"
 	src.put(srcPrefix+"k9", "late")
-	runCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	runCtx, cancel := context.WithTimeout(ctx, progressWait)
 	defer cancel()
 	if err := sh2.Run(runCtx); !errors.Is(err, ErrFenced) {
 		t.Fatalf("Run after restart = %v, want ErrFenced", err)
@@ -299,13 +355,13 @@ func TestPromoteRacingAnArrivingBatchAppliesNoneOfIt(t *testing.T) {
 	sh, stop := startShipper(t, shipCfg(src, store, 0))
 	defer func() { _ = stop() }()
 	src.put(srcPrefix+"a", "1")
-	waitFor(t, 2*time.Second, "applied", func() bool { return sh.Status().AppliedRevision == 1 })
+	waitFor(t, sh, progressWait, "applied", func() bool { return sh.Status().AppliedRevision == 1 })
 
 	errc := make(chan error, 1)
 	go func() { _, err := sh.Promote(ctx, 1); errc <- err }()
 	<-store.entered // Promote holds the fence, storing the epoch
 	src.commit(op{srcPrefix + "b", []byte("2")}, op{srcPrefix + "c", []byte("3")})
-	waitFor(t, 2*time.Second, "batch arrived", func() bool { return sh.Status().SourceRevision == 2 })
+	waitFor(t, sh, progressWait, "batch arrived", func() bool { return sh.Status().SourceRevision == 2 })
 	close(store.release)
 	if err := <-errc; err != nil {
 		t.Fatal(err)
@@ -313,6 +369,39 @@ func TestPromoteRacingAnArrivingBatchAppliesNoneOfIt(t *testing.T) {
 	waitFenced(t, sh)
 	if got := replicaSnapshot(t, store); !equalMaps(got, map[string]string{srcPrefix + "a": "1"}) {
 		t.Fatalf("replica = %v, want none of the batch that arrived during promote", got)
+	}
+}
+
+// TestPlannedCutoverKeepsTheLastLiveTransactionWhole is the guide's planned
+// cutover (docs/async-replica/README.md): with the source quiesced after a
+// live multi-key transaction at revision R, waiting for ResumeRevision to
+// reach R -- not AppliedRevision -- means every key of R is applied before
+// Promote, so the promoted replica holds the whole transaction.
+func TestPlannedCutoverKeepsTheLastLiveTransactionWhole(t *testing.T) {
+	ctx := context.Background()
+	// The idle source's progress watermark persists the final revision.
+	src := newMemSource(watch.WithProgressInterval(20 * time.Millisecond))
+	store := kvstore.NewMemoryKVStore()
+	sh, stop := startShipper(t, shipCfg(src, store, 1))
+	defer func() { _ = stop() }()
+	src.put(srcPrefix+"a", "1")
+	waitFor(t, sh, progressWait, "first write applied", func() bool { return sh.Status().AppliedRevision == 1 })
+
+	// The source's last transaction, live: several keys at one revision.
+	final := src.commit(op{srcPrefix + "b", []byte("2")}, op{srcPrefix + "c", []byte("3")}, op{srcPrefix + "d", []byte("4")})
+	waitFor(t, sh, progressWait, "position persisted at the final revision", func() bool {
+		return sh.Status().ResumeRevision >= final
+	})
+	p, err := sh.Promote(ctx, 2)
+	if err != nil {
+		t.Fatalf("Promote: %v", err)
+	}
+	if p.AppliedRevision != final {
+		t.Fatalf("promoted at %d, want the final revision %d", p.AppliedRevision, final)
+	}
+	want := map[string]string{srcPrefix + "a": "1", srcPrefix + "b": "2", srcPrefix + "c": "3", srcPrefix + "d": "4"}
+	if got := replicaSnapshot(t, store); !equalMaps(got, want) {
+		t.Fatalf("promoted replica = %v, want the whole last transaction %v", got, want)
 	}
 }
 
@@ -327,11 +416,11 @@ func TestPromoteStoreFailureLeavesReplicaUnpromoted(t *testing.T) {
 			// Replayed, then persisted by the replay's Progress watermark.
 			sh, stop := startShipper(t, shipCfg(src, store, 0))
 			defer func() { _ = stop() }()
-			waitFor(t, 2*time.Second, "persisted", func() bool { return sh.Status().ResumeRevision == 2 })
+			waitFor(t, sh, progressWait, "persisted", func() bool { return sh.Status().ResumeRevision == 2 })
 			// A live change is applied before its revision is persisted, so
 			// Promote has a position to write.
 			src.put(srcPrefix+"c", "3")
-			waitFor(t, 2*time.Second, "applied", func() bool { return sh.Status().AppliedRevision == 3 })
+			waitFor(t, sh, progressWait, "applied", func() bool { return sh.Status().AppliedRevision == 3 })
 			store.mu.Lock()
 			store.failPutKey = func(k string) bool { return k == key }
 			store.mu.Unlock()
@@ -448,7 +537,7 @@ func TestFailbackDoesNotShipPromotedEpochIntoOldPrimary(t *testing.T) {
 	toB := fast(Config{Source: HubSource{Hub: srcA.hub, History: srcA}, Store: storeB, Epoch: 1})
 	shB, stopB := startShipper(t, toB)
 	srcA.put(srcPrefix+"a", "1")
-	waitFor(t, 2*time.Second, "B applied A", func() bool { return shB.Status().AppliedRevision == 1 })
+	waitFor(t, shB, progressWait, "B applied A", func() bool { return shB.Status().AppliedRevision == 1 })
 	if _, err := shB.Promote(ctx, 2); err != nil {
 		t.Fatalf("promote B: %v", err)
 	}
@@ -460,7 +549,7 @@ func TestFailbackDoesNotShipPromotedEpochIntoOldPrimary(t *testing.T) {
 	// A restarts as a replica of B, default prefixes and keys.
 	toA := fast(Config{Source: HubSource{Hub: srcB.hub, History: srcB}, Store: storeA, Epoch: 2})
 	shA, stopA := startShipper(t, toA)
-	waitFor(t, 2*time.Second, "A caught up with B", func() bool {
+	waitFor(t, shA, progressWait, "A caught up with B", func() bool {
 		v, err := storeA.Get(ctx, srcPrefix+"b")
 		return err == nil && string(v) == "2" && shA.Status().AppliedRevision == srcB.CurrentRevision()
 	})

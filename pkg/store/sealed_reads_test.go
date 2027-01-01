@@ -1,5 +1,15 @@
 // Copyright (c) 2025 Jeremy Hahn
-// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package store_test
 
@@ -90,6 +100,7 @@ func TestPebbleStateMachine_SealedStoreRefusesReads(t *testing.T) {
 		{"prefix", &statemachine.PrefixQuery{Prefix: []byte("member/")}, &statemachine.PrefixQuery{Prefix: []byte("absent/")}},
 		{"index get", index.IndexQueryRequest{IndexName: "by_team", Value: []byte("red")}, index.IndexQueryRequest{IndexName: "by_team", Value: []byte("blue")}},
 		{"index scan", index.IndexScanRequest{IndexName: "by_team", Start: []byte("a"), End: []byte("z")}, index.IndexScanRequest{IndexName: "by_team", Start: []byte("x"), End: []byte("y")}},
+		{"index page", index.IndexPageRequest{IndexName: "by_team", Limit: 1}, index.IndexPageRequest{IndexName: "absent", Limit: 1}},
 		{"state digest", statedigest.Query{}, statedigest.Query{}},
 	} {
 		_, err := s.Lookup(ctx, tc.present)
@@ -113,18 +124,14 @@ func TestPebbleStateMachine_SealedStoreRefusesReads(t *testing.T) {
 	wantSealed(t, "SaveSnapshot", err)
 }
 
-// TestPebbleStateMachine_SealedStoreRefusesIndexCreate proves an index create
-// applied on a sealed store refuses before it scans the store for its
-// backfill or rescope check.
-func TestPebbleStateMachine_SealedStoreRefusesIndexCreate(t *testing.T) {
+// TestPebbleStateMachine_SealedStoreRefusesIndexList proves the index list
+// Lookup refuses on a sealed store. The index create half lives in
+// TestPebbleStateMachine_IndexCreateRefusesBarrierSealedAfterAdmission
+// (sealed_index_gate_test.go): an Update sealed before admission refuses at
+// admission whatever the create handler does, so it must seal after.
+func TestPebbleStateMachine_SealedStoreRefusesIndexList(t *testing.T) {
 	s, _ := openSealedStateMachine(t)
-	create, err := protocol.EncodeIndexCreateOpts("by_team2", "team", protocol.IndexCreateOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = s.Update(context.Background(), []sm.Entry{{Index: 3, Cmd: create}}, make([]sm.Result, 1))
-	wantSealed(t, "Update index create", err)
-	_, err = s.Lookup(context.Background(), index.IndexListRequest{})
+	_, err := s.Lookup(context.Background(), index.IndexListRequest{})
 	wantSealed(t, "Lookup index list", err)
 }
 

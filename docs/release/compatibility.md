@@ -3,19 +3,18 @@
 > **Status: NORMATIVE; choices A to G adopted as recommended** · Scope: go-qrdb · Last verified: 2026-12-10
 
 <!--
-Copyright 2026 Jeremy Hahn
+Copyright (c) 2026 Jeremy Hahn
+Copyright (c) 2026 Automate The Things, LLC
 
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
+This file is part of go-qrdb.
 
-http://www.apache.org/licenses/LICENSE-2.0
+go-qrdb is dual-licensed:
 
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
+1. GNU Affero General Public License v3.0 (AGPL-3.0)
+   See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+
+2. Commercial License
+   Contact licensing@automatethethings.com for commercial licensing options.
 -->
 
 What go-qrdb promises its users about change: which surfaces are public, what
@@ -38,9 +37,10 @@ breaking changes, PATCH does not move the API (the rule stated in
 The version is `MAJOR.MINOR.PATCH` under
 [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), shared by
 the root module and `sdk/go`, which are tagged in lockstep (see
-[architecture.md](architecture.md)). Release candidates of a version
-(`X.Y.Z-rc.N`) may still break each other; the promise starts at the release
-`X.Y.Z` they lead to, and holds for every later release of that MAJOR.
+[architecture.md](architecture.md)). The promise starts at the first
+release candidate of a version (`X.Y.Z-rc.1`). It holds for every later
+candidate, for the release `X.Y.Z` they lead to and for every later release
+of that MAJOR: a candidate changes no public surface below.
 
 - **PATCH**: fixes only. No public surface below gains, loses or changes
   anything, except to close a security defect (named in the CHANGELOG).
@@ -79,9 +79,9 @@ with `make format-fixtures`; an existing fixture is never edited.
 | `sdk/go` exported API | the module's semantic version | `TestExportedAPI_MatchesGolden` (`sdk/go/internal/apisurface`, golden `exported_api.golden`) |
 | Protobuf services | the package version, `qrdb.v1` | `scripts/check-proto-breaking.sh` |
 | REST routes | the release's semantic version (paths carry no version prefix) | `TestRouteTable_MatchesGolden` (`pkg/api/rest`, golden `route_table.golden`) |
-| Node-to-node wire protocol | `capabilities.WireVersion` | `capabilities.v1.json` |
-| etcd-compatible surface | the etcd v3 API it serves | the upstream etcd client (`go.etcd.io/etcd/client/v3`) in the integration suite; the upstream etcd client suites arrive with [etcd-kubernetes-conformance](../etcd-kubernetes-conformance/README.md) |
-| Seed document | none yet: the seed document arrives with the firstboot-seed row | none yet |
+| Node-to-node wire protocol | `capabilities.WireVersion`; per channel: the ALPN identifiers `clusterenroll.ProtocolV1` (`qrdb-enroll/1`) and `keydelivery.ProtocolV1` (`qrdb-keydelivery/1`), the signed forward assertion's `forward.WireVersion` (`qrdb-forward/1`), and the Raft wire version of go-quicraft (see [rolling-upgrades](../rolling-upgrades/engineering.md)) | `capabilities.v1.json`, `capabilities.v2.json`, `capabilities.v3.json` |
+| etcd-compatible surface | the etcd v3 API it serves, reported by `Maintenance.Status` as `etcd.ServerVersion` (`3.5.13`) | `TestMaintenanceServer_Status_ServingGroupFields` (`pkg/api/etcd`) pins the reported version; the upstream etcd client (`go.etcd.io/etcd/client/v3`) in the integration suite; the upstream etcd client suites arrive with [etcd-kubernetes-conformance](../etcd-kubernetes-conformance/README.md) |
+| Seed document | `seed.DocumentVersion` (1) | `TestSeedDocument_Current` and `TestSeedDocument_Fixtures` (`pkg/firstboot/seed`, fixture `seed-document.v1.json`) |
 
 On-disk and replicated record formats, each with its version constant and
 its fixtures:
@@ -90,17 +90,20 @@ its fixtures:
 |---|---|---|
 | Backup envelope, manifest and shard | `service.envelopeFormatVersion` | `backup-envelope.v1.json`, `backup-manifest.v1.json`, `backup-shard.v1.bin` |
 | Ceremony share envelope | `ceremony.shareEnvelopeVersion` | `share-envelope.v1.json` |
+| Credential sealed value | `credentials.sealedMagic` (`QCK1`: the version is the magic's digit) | `credential-sealed-value.v1.bin` |
 | DEK keyring and ciphertext | `dek.recordFormat` | `dek-keyring.v2.json`, `dek-ciphertext.v1.bin`, `dek-ciphertext-header.v1.bin` |
+| DEK named key and named ciphertext | `dek.recordFormat`, `dek.namedCiphertextFormat` | `dek-named-key.v2.json`, `dek-named-ciphertext.v2.bin` |
 | Delegation grant certificate extension | `delegation.Version` | `delegation-grant.v1.der` |
 | Encrypted filesystem header | `encfs.headerVersion` | `encfs-header.v1.bin` |
 | File store layout and journal | `file.formatVersion` | `file-store.v4.tar`, `file-journal.v1.bin` |
 | Numeric index term | `index.NumericEncodingVersion` | `numeric-index-term.v1.bin` |
+| Text index term | `index.TextEncodingVersion` | `text-index-term.v1.bin` |
 | Object store layout, LSM and journal | `objstore.formatVersion`, `objstore.lsmFormatVersion` | `objstore-layout.v2.tar`, `objstore-lsm.v3.tar`, `objstore-journal.v1.bin` |
 | Row-lock record | `rowlock.recordVersion` | `rowlock-record.v1.bin` |
 | Seal format sentinel | `seal.CurrentFormatVersion` | `format-sentinel.v1.bin` |
 | Seal holder roster | `seal.rosterVersion` | `holder-roster.v1.json` |
 | Seal wrapped root key | `seal.wrappedRootKeyVersion` | `wrapped-root-key.v2.json` |
-| SQL row | `catalog.rowFormatVersion` | `sql-row.v1.bin` |
+| SQL row | `catalog.rowFormatVersion` | `sql-row.v1.bin`, `sql-row.v2.bin` |
 | SQLite VFS metadata | `sqlitevfs.FormatVersion` | `sqlitevfs-meta.v1.bin` |
 | Vector checkpoint | `engine.checkpointFormatVersion` | `vector-checkpoint.v1.bin` |
 | Vector and vector namespace records | `vector.recordFormatVersion` | `vector-record.v1.bin`, `vector-namespace-record.v1.bin` |
@@ -143,6 +146,5 @@ Each adopted the recommendation.
   must not import need moving under `internal/`; no audit of them is recorded.
 - The guards listed under [Versioned surfaces](#versioned-surfaces) run in
   every build. Still missing: the upstream etcd client suites (row
-  etcd-kubernetes-conformance), a guard for the seed document (row
-  firstboot-seed), and the mixed-version cluster test of choice D
-  (rolling-upgrades).
+  etcd-kubernetes-conformance) and the mixed-version cluster test of
+  choice D (rolling-upgrades).

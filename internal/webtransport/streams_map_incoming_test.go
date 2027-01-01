@@ -100,6 +100,26 @@ func TestIncomingStreamsMapCloseSessionUnblocksAcceptStream(t *testing.T) {
 	}
 }
 
+// TestIncomingStreamsMapCloseSessionWinsOverContext closes the session and
+// then cancels the caller's context, as a session close does for a handler
+// whose context derives from the session's, before the acceptor waits: with
+// both done, AcceptStream must return the session's close error, not
+// context.Canceled. Each round is a fresh select between two ready cases, so
+// a random pick fails the rounds with near certainty.
+func TestIncomingStreamsMapCloseSessionWinsOverContext(t *testing.T) {
+	sessionErr := &SessionError{Remote: true, ErrorCode: 7, Message: "bye"}
+	for round := range 100 {
+		streams := newIncomingStreamsMap[*Stream](maxStreamsLimit, nil)
+		ctx, cancel := context.WithCancel(t.Context())
+		streams.beforeAcceptWait = func() {
+			streams.CloseSession(sessionErr)
+			cancel()
+		}
+		_, err := streams.AcceptStream(ctx)
+		require.ErrorIs(t, err, sessionErr, "round %d", round)
+	}
+}
+
 func TestIncomingStreamsMapQueuesMaxStreamsOnRemove(t *testing.T) {
 	var capsules []uint64
 	streams := newIncomingStreamsMap[*ReceiveStream](3, func(limit uint64) {

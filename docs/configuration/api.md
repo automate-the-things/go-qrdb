@@ -3,8 +3,9 @@
 > **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26 at main 851fd06fc3
 > Conflicts with this document are defects. Fix them here first.
 
-Configuration is read at boot and is **not** mutable over the wire. Two things
-are observable, and one of them is public.
+Configuration is read at boot. No transport changes it until the SPEC row
+stored-configuration ships its settings service ([architecture.md](architecture.md#what-the-spec-row-stored-configuration-changes)).
+Two things are observable today, and one of them is public.
 
 ## Capability matrix
 
@@ -12,7 +13,7 @@ are observable, and one of them is public.
 |---|---|---|---|---|---|---|
 | Is the system initialized? | `GET /v1/config/initialized` | not offered | not offered | not offered | — | **public** |
 | Effective capability profile (incl. `mode`) | `GET /capabilities` | `Capabilities` | `admin.Capabilities` | `qrdb_capabilities` | `Client.Admin().Capabilities` | `admin:capabilities` |
-| Change configuration | **not available** | — | — | — | — | n/a |
+| Change configuration | not built (SPEC row stored-configuration) | — | — | — | — | n/a |
 
 `GET /v1/config/initialized` is REST-only by design, not a gap. It is one of
 very few unauthenticated routes, and it exists because a client in the
@@ -50,9 +51,10 @@ A `SEALED_WINDOW_CLOSED` refusal means the client should reconnect to the
 regular listener; the others clear on their own, and the client retries after
 the `Retry-After` interval.
 
-**There is no configuration-mutation capability on any transport.**
-Configuration is read at boot; changing it is an edit plus a restart. Recorded
-explicitly so the absence is read as a decision rather than a gap.
+**No transport changes configuration today.** Changing it is an edit plus a
+restart. The SPEC row stored-configuration adds one settings service for
+cluster keys (get, set, clear, list, show, history, rollback), served on
+every transport ([architecture.md](architecture.md#what-the-spec-row-stored-configuration-changes)).
 
 Some *runtime* objects that feel configuration-shaped do have APIs, and they
 live in their own features: per-database protocol and barrier settings

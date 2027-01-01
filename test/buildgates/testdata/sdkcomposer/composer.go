@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package composer is an embedder defined outside go-qrdb that composes a node
 // through the public SDK alone, the way go-xkms does. The sdk_external_composer
@@ -236,4 +235,39 @@ func WebTransportSessionErrorCode(err error) (uint32, bool) {
 // CancelRead or CancelWrite.
 func WebTransportStreamCancel(code uint32) server.WebTransportStreamErrorCode {
 	return server.WebTransportStreamErrorCode(code)
+}
+
+// AttestedKeys is a key provider of the composer's own that releases a
+// barrier key only to a node whose attestation it accepts. Here it only
+// answers how a real one fails: Refuse makes it refuse, Down makes it
+// unreachable.
+type AttestedKeys struct {
+	Refuse bool
+	Down   error
+}
+
+// BarrierStrategy refuses or reports the provider down through the SDK's
+// typed failures.
+func (k AttestedKeys) BarrierStrategy(_ context.Context, req sdk.BarrierKeyRequest) (sdk.BarrierKeyStrategy, error) {
+	switch {
+	case k.Refuse:
+		return sdk.BarrierKeyStrategy{}, &sdk.BarrierKeyRefusedError{Barrier: req.Barrier, Reason: "attestation not accepted"}
+	case k.Down != nil:
+		return sdk.BarrierKeyStrategy{}, &sdk.BarrierKeyUnavailableError{Barrier: req.Barrier, Err: k.Down}
+	}
+	return sdk.BarrierKeyStrategy{}, errors.New("composer: no key released in this fixture")
+}
+
+var _ sdk.BarrierKeyProvider = AttestedKeys{}
+
+// BarrierKeyFailure names how a barrier init or unseal failed at the key
+// provider: refused, unavailable, or "" for any other failure.
+func BarrierKeyFailure(err error) sdk.BarrierKeyOutcome {
+	switch {
+	case errors.Is(err, sdk.ErrBarrierKeyRefused):
+		return sdk.BarrierKeyRefused
+	case errors.Is(err, sdk.ErrBarrierKeyUnavailable):
+		return sdk.BarrierKeyUnavailable
+	}
+	return ""
 }

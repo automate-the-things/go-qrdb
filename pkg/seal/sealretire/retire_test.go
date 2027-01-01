@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package sealretire
 
@@ -526,12 +525,25 @@ func TestRetirer_WaitStatFailureErrors(t *testing.T) {
 }
 
 func TestStagedRecords(t *testing.T) {
-	rec := StagedRecords()
-	if rec.Prefix != seal.SealStoreDefaultPrefix || rec.StagingPrefix != StagingPrefix {
-		t.Fatalf("StagedRecords = %+v", rec)
+	want := []seal.StagedRecords{
+		{Prefix: seal.SealStoreDefaultPrefix, StagingPrefix: StagingPrefix},
+		{Prefix: keyRefMarkerPrefix, StagingPrefix: keyRefMarkerStagingPrefix},
 	}
-	if strings.HasPrefix(StagingPrefix, seal.SealStoreDefaultPrefix) {
-		t.Fatalf("StagingPrefix %q lies inside the live keyspace %q", StagingPrefix, seal.SealStoreDefaultPrefix)
+	recs := StagedRecords()
+	if len(recs) != len(want) {
+		t.Fatalf("StagedRecords = %+v, want %+v", recs, want)
+	}
+	for i, rec := range recs {
+		if rec != want[i] {
+			t.Fatalf("StagedRecords[%d] = %+v, want %+v", i, rec, want[i])
+		}
+		// No staging prefix lies inside a live keyspace: staged copies are
+		// never staged again.
+		for _, live := range want {
+			if strings.HasPrefix(rec.StagingPrefix, live.Prefix) {
+				t.Fatalf("staging prefix %q lies inside the live keyspace %q", rec.StagingPrefix, live.Prefix)
+			}
+		}
 	}
 }
 

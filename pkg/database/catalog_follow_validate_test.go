@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package database
 
@@ -113,6 +112,34 @@ func TestFollowCatalog_RefusesARecordNamingNoValidDatabase(t *testing.T) {
 	}
 	if _, err := os.Stat(victim); err != nil {
 		t.Fatalf("directory outside the data dir: %v, want it untouched", err)
+	}
+}
+
+// TestFollowCatalog_RefusedRecordReleasesNothing checks that a pass which
+// refuses the record of a database this node holds leaves the database open:
+// a refused record opens nothing and releases nothing, so the pass does not
+// take it for the record having gone.
+func TestFollowCatalog_RefusedRecordReleasesNothing(t *testing.T) {
+	m, cfg := newJoiningManager(t)
+	ctx := context.Background()
+	meta := catalogRecord(t, m, cfg.TenantID, cfg.Name)
+	if err := m.FollowCatalog(ctx); err != nil {
+		t.Fatalf("FollowCatalog: %v", err)
+	}
+	if _, ok := m.Local(cfg.Name, cfg.TenantID); !ok {
+		t.Fatal("the pass did not open the valid record")
+	}
+
+	forged := meta
+	forged.TenantID = cfg.TenantID + "-forged"
+	putRawCatalogRecord(t, m, cfg.TenantID, cfg.Name, forged)
+
+	var invalid *InvalidCatalogRecordError
+	if err := m.FollowCatalog(ctx); !errors.As(err, &invalid) {
+		t.Fatalf("FollowCatalog = %v, want *InvalidCatalogRecordError joined", err)
+	}
+	if _, ok := m.Local(cfg.Name, cfg.TenantID); !ok {
+		t.Fatal("the pass released the database whose record it refused")
 	}
 }
 

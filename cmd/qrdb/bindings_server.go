@@ -1,18 +1,17 @@
 //go:build qrdb_embedded
 
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package main
 
@@ -39,6 +38,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/cakey"
 	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/engine"
@@ -207,6 +207,13 @@ func (b *EmbeddedServerBinding) StartEmbedded(cfg *EmbeddedConfig) error {
 	runMode := capabilities.ModeStandalone
 	if cfg.RaftEnabled {
 		runMode = capabilities.ModeRaft
+	}
+	// A binary that lacks a feature the directory's ledger records refuses
+	// it before the claim writes the marker; an unreadable ledger refuses
+	// too, and is never read as empty (featuregate.CheckLedger).
+	if err := featuregate.CheckLedger(dataDir); err != nil {
+		b.logger.Error("StartEmbedded failed", "error", err)
+		return &EmbeddedServerError{Op: "start", Err: err}
 	}
 	if err := lifecycle.ClaimRunMode(dataDir, runMode); err != nil {
 		b.logger.Error("StartEmbedded failed", "error", err)
@@ -877,7 +884,15 @@ func (b *EmbeddedServerBinding) startLocalNode(cfg *EmbeddedConfig, hub *watch.H
 		opts := []engine.KVOption{
 			engine.WithKVWatchHub(hub),
 		}
-		sm = engine.NewKVEngine(stg, opts...)
+		kvEng := engine.NewKVEngine(stg, opts...)
+		// An engine that could not restore the index catalog storage records
+		// refuses every write and index read; the start reports it, as
+		// sdk.NewEmbeddedKVStore does, rather than serve a store whose index
+		// set storage does not hold.
+		if err := kvEng.Update(context.Background(), nil, nil); err != nil {
+			return nil, &SMOpenError{Backend: engineType, Err: err}
+		}
+		sm = kvEng
 
 	case "mvcc":
 		// The canonical raft-free composition, with a named lessor the

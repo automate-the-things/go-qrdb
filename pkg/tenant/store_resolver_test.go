@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package tenant
 
@@ -23,6 +22,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-qrdb/internal/homecoord"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
@@ -47,11 +47,7 @@ func newLocalHomedResolver(t *testing.T, shared kvstore.KVStore, reg *seal.Barri
 	if err != nil {
 		t.Fatalf("NewStoreResolver: %v", err)
 	}
-	homes, err := NewLocalHomes(reg)
-	if err != nil {
-		t.Fatalf("NewLocalHomes: %v", err)
-	}
-	resolver.(HomeRouter).SetHomeStoreSource(homes)
+	resolver.(HomeRouter).SetHomeStoreSource(newTestLocalHomes(t, reg))
 	return resolver
 }
 
@@ -242,16 +238,30 @@ func TestStoreResolver_ReusedIDResolvesItsNewBarrier(t *testing.T) {
 
 	const key = "__sys:users/id/reused"
 	require.NoError(t, second.Put(ctx, key, []byte("next tenant")))
-	inner, err := seal.NewTenantBarrierKVStore(reused)
+	opener := homeOpenerOf(reg)
+	home := opener.home(reused)
+	require.NotNil(t, home, "no home was opened over the new barrier")
+	got, err := home.Get(ctx, key)
 	require.NoError(t, err)
-	direct, err := kvstore.NewNamespacedKVStore(inner, HomeName+"/")
-	require.NoError(t, err)
-	got, err := direct.Get(ctx, key)
-	require.NoError(t, err)
-	assert.Equal(t, "next tenant", string(got), "the resolved store does not encrypt under the new barrier")
+	assert.Equal(t, "next tenant", string(got), "the resolved store does not write to the new barrier's home")
+	if old := opener.home(closed); old != nil {
+		stale, err := old.Get(ctx, key)
+		require.NoError(t, err)
+		assert.Nil(t, stale, "the closed barrier's home holds the new tenant's record")
+	}
 	again, err := resolver.Resolve(ctx, "secure")
 	require.NoError(t, err)
 	assert.Same(t, second, again, "the new barrier's home store is not cached")
+
+	// The store resolved before the undo is bound to the incarnation the
+	// undo removed: it neither reads nor writes the new tenant's home.
+	_, err = first.Get(ctx, key)
+	require.ErrorIs(t, err, homecoord.ErrHomeStoreStale, "the first incarnation's store read the new tenant's home")
+	require.ErrorIs(t, first.Put(ctx, key, []byte("old handle")), homecoord.ErrHomeStoreStale)
+	require.ErrorIs(t, first.Delete(ctx, key), homecoord.ErrHomeStoreStale)
+	got, err = home.Get(ctx, key)
+	require.NoError(t, err)
+	assert.Equal(t, "next tenant", string(got), "the first incarnation's store wrote the new tenant's home")
 }
 
 // (c) Two barrier tenants are isolated: tenant A's record is not resolvable

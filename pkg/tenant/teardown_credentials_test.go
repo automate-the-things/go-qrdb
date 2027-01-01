@@ -1,3 +1,16 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 package tenant
 
 import (
@@ -32,9 +45,9 @@ type orderedReleaser struct {
 	log   *[]string
 }
 
-func (o orderedReleaser) ReleaseTenantIdentities(ctx context.Context, tenantID string) (IdentityRelease, error) {
+func (o orderedReleaser) RemoveTenantClaims(ctx context.Context, tenantID string) error {
 	*o.log = append(*o.log, "release")
-	return o.inner.ReleaseTenantIdentities(ctx, tenantID)
+	return o.inner.RemoveTenantClaims(ctx, tenantID)
 }
 
 func wireRevoker(t *testing.T, f *teardownFixture, fails int) (*recordingRevoker, *[]string) {

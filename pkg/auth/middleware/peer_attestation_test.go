@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package middleware
 
@@ -379,6 +378,34 @@ func TestPeerAttestationGate_RefusalIsAuditedAsItsOwnEvent(t *testing.T) {
 		t.Fatalf("attestation record = %+v", attest)
 	}
 
+	// A refusal Admit is deciding names the method and transport in BOTH
+	// records, so an auditor can tell which operation triggered it when
+	// several methods share one permission (#2612).
+	fa := newGateFixture(t)
+	fa.verifier.evidence[identityKey("acme", fa.subject)] = cachedEvidence{
+		peerThumbprint: user.ComputeSPKIThumbprint(fa.cert.cert), collectedAt: fa.now.Add(-time.Minute),
+		failure: auth.PeerAttestationFailureCryptographic, reason: "PCR 10 mismatch",
+	}
+	call := Call{Method: "/acme.widgets.v1.WidgetService/GetWidget", Transport: TransportQUIC, Permission: gatedPerm}
+	_ = fa.m.authorize(context.WithValue(fa.ctx, admitCallKey{}, call), fa.identity, gatedPerm)
+	var sawAttest, sawDecision bool
+	for _, e := range fa.audit.entries {
+		if e.Action != peerAttestationAuditAction && e.Action != "auth.authorize" {
+			continue
+		}
+		if e.Metadata[admitMethodAuditKey] != call.Method || e.Metadata[admitTransportAuditKey] != string(call.Transport) {
+			t.Fatalf("%s record metadata = %v, want method %q transport %q", e.Action, e.Metadata, call.Method, call.Transport)
+		}
+		sawAttest = sawAttest || e.Action == peerAttestationAuditAction
+		sawDecision = sawDecision || e.Action == "auth.authorize"
+	}
+	if !sawAttest || !sawDecision {
+		t.Fatalf("audit entries = %+v, want both records under Admit", fa.audit.entries)
+	}
+	if attest.Metadata[admitMethodAuditKey] != "" {
+		t.Fatal("a refusal outside Admit names a method")
+	}
+
 	// An admitted request writes no attestation record, only the decision.
 	f2 := newGateFixture(t)
 	f2.attest()
@@ -485,13 +512,6 @@ func grpcPeerContext(ck certKey) context.Context {
 // middleware answered 403": REST reports through the response, not an error.
 var errRESTRefusedByGate = errors.New("REST: refused with 403 before the handler")
 
-type fakeServerStream struct {
-	grpc.ServerStream
-	ctx context.Context
-}
-
-func (s *fakeServerStream) Context() context.Context { return s.ctx }
-
 func TestPeerAttestationGate_ReachesEveryTransportWithAPeer(t *testing.T) {
 	const unaryMethod = "/qrdb.v1.QRDBService/Get"
 	const streamMethod = "/qrdb.v1.QRDBService/Watch"
@@ -531,7 +551,7 @@ func TestPeerAttestationGate_ReachesEveryTransportWithAPeer(t *testing.T) {
 			return err
 		}},
 		"gRPC and unix (stream)": {streamPerm, func(m *AuthMiddleware, ck certKey) error {
-			return m.StreamInterceptor()(nil, &fakeServerStream{ctx: grpcPeerContext(ck)}, &grpc.StreamServerInfo{FullMethod: streamMethod},
+			return m.StreamInterceptor()(nil, &mockServerStream{ctx: grpcPeerContext(ck)}, &grpc.StreamServerInfo{FullMethod: streamMethod},
 				func(any, grpc.ServerStream) error { return nil })
 		}},
 		"QUIC": {gatedPerm, func(m *AuthMiddleware, ck certKey) error {

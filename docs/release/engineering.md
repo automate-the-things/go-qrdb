@@ -4,19 +4,18 @@
 > Conflicts with this document are defects. Fix them here first.
 
 <!--
-Copyright 2026 Jeremy Hahn
+Copyright (c) 2026 Jeremy Hahn
+Copyright (c) 2026 Automate The Things, LLC
 
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
+This file is part of go-qrdb.
 
-http://www.apache.org/licenses/LICENSE-2.0
+go-qrdb is dual-licensed:
 
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
+1. GNU Affero General Public License v3.0 (AGPL-3.0)
+   See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+
+2. Commercial License
+   Contact licensing@automatethethings.com for commercial licensing options.
 -->
 
 ## Where it lives
@@ -24,7 +23,8 @@ limitations under the License.
 | File | Holds |
 |---|---|
 | `Makefile` — `release-alpha` | the release recipe, run by hand: explicit version, lockstep audit, CHANGELOG reconciliation, standalone resolution of each nested module, duplicate-tag check, signed annotated tags, one atomic push, and a probe that asks the remote what it holds when a push reports failure |
-| `.github/workflows/release.yml` | the Release workflow: `push: tags: ["v*"]` only, `validate`, the gate jobs (`gate`, `gate-sweeps`, `gate-tags`, the `coverage` legs and `coverage-merge`) and `publish`, no bot secret of any kind |
+| `.github/workflows/release.yml` | the Release workflow: `push: tags: ["v*"]` and `workflow_dispatch:` (no inputs; a tag ref only), `validate`, the gate jobs (`gate`, `gate-sweeps`, `gate-tags`, the `coverage` legs and `coverage-merge`), `image` (`ghcr.io/${{ github.repository_owner }}/go-qrdb`) and `publish`, no bot secret of any kind |
+| `.github/workflows/release-on-push.yml` | one `-alpha` tag per green push to `main` (#2815): `workflow_run` of CI on `main`, success and push only; creates no tag on a commit a `v*` tag already names; next version from the highest `v*` tag, VERSION the floor; root and lockstep module tags in one atomic push, no force; then `gh workflow run release.yml --ref <tag>`, up to five tries, unless the tag has a release or a Release run under way; a re-run does the same for a tag the workflow pushed itself (#2923) |
 | `scripts/check-tag-lockstep.sh`, `scripts/lockstep-modules.sh`, `lockstep-baseline` | the lockstep audit and the module-set derivation both the publisher and the auditor read |
 | `scripts/check-version-reconciled.sh` | VERSION/CHANGELOG/tag reconciliation, run by `release-alpha`, by the Release Lockstep workflow, and by `validate` above |
 | `.github/workflows/release-lockstep.yml` | the defence-in-depth audit on every tag push |
@@ -32,13 +32,38 @@ limitations under the License.
 
 ## Invariants
 
-- **No workflow creates a tag or runs `make release-alpha`.** `test/buildgates`
-  scans every workflow file, `release.yml` included, for a hand-written
-  `git tag`/`git push --tags`/`refs/tags/` write or a `make release-alpha`
-  invocation, and fails if it finds either anywhere.
-- **`release.yml`'s only trigger is `push: tags: ["v*"]`.** Not the lockstep
-  modules' own tags (`sdk/go/v*` does not match the glob `v*`), and nothing
-  else — `test/buildgates` fails on an added trigger.
+- **Only release-on-push.yml's two tag steps write tags, and no workflow runs
+  `make release-alpha`.** `test/buildgates` scans every workflow file,
+  `release.yml` included, for a `git tag`/`git push --tags`/`refs/tags/`
+  write (a `-C` or `-c` option before the subcommand included) or a
+  `make release-alpha` invocation, and fails if it finds either anywhere but
+  the steps `Choose the next alpha tag` and `Push the alpha tags` of
+  `release-on-push.yml`.
+- **`release.yml`'s triggers are `push: tags: ["v*"]` and
+  `workflow_dispatch:` with no inputs.** Not the lockstep modules' own tags
+  (`sdk/go/v*` does not match the glob `v*`), not a push to `main` (that is
+  released through release-on-push.yml's tag), and nothing else —
+  `test/buildgates` fails on an added trigger, and `validate` fails a
+  dispatch on a ref that is not a tag.
+- **release-on-push.yml is the 17:05Z form of #2815.** `test/buildgates`
+  (`releaseOnPushDefects`) holds it to: `workflow_run` of `CI`,
+  `types: [completed]`, `branches: [main]`; the job's
+  `if: conclusion == 'success' && event == 'push'`; checkout of
+  `head_sha` with `fetch-depth: 0`; no second tag on a commit a `v*` tag names, and the
+  `pushed` output when `github-actions[bot]` is that tag's tagger; the
+  version-sort command; the lockstep module tags and
+  `check-tag-lockstep.sh`; `git push --atomic` with no force or delete;
+  `gh workflow run release.yml --ref "${TAG}"` for the chosen or the `pushed`
+  tag, in a bounded retry after the checks for a Release run and a release,
+  with a non-zero exit when no try succeeds; job permissions exactly
+  `contents: write, actions: write`; and
+  `concurrency: {group: release-on-push, cancel-in-progress: false}`.
+  `TestReleaseOnPushChoosesTheNextAlphaTag` runs the version step on fixture
+  histories and `TestReleaseOnPushPushesLockstepTagsAndNeverMovesOne` runs
+  the push step against a bare origin. `TestReleaseOnPushRerun` and
+  `TestReleaseOnPushDispatch` run the steps with a stub `gh`: a re-run after
+  a failed dispatch, a hand tag, a release or a Release run already there, a
+  dispatch that fails and then succeeds, and a state that cannot be read.
 - **`release-alpha` never writes VERSION and never commits.** It tags `HEAD`
   and refuses, before anything is fetched or written, unless three things
   hold: `VERSION` on `HEAD` already names the requested release (otherwise:
@@ -115,6 +140,12 @@ No `docs/testing/` folder exists, so the per-feature integration-test
 tooling that spans every OTHER folder documents itself here, beside the
 other whole-tree test/buildgates gates this file already tracks.
 
+Two rules hold for any change to this tooling. `lint-gates` keeps `vet` and
+`vet-sdk` until a comparison shows that golangci-lint's `govet` runs the same
+analyzers under the same tag sets. A file of `test/integration/api` moves into
+a self-spawned feature suite only with a table, in the pull request, that maps
+each of its tests to an equal or stronger one.
+
 | File | Holds |
 |---|---|
 | `test/integration/features.mk` | the ONE table mapping every `docs/<feature>/` folder to the integration test files, relative to `test/integration/`, whose `Test` functions belong to it |
@@ -122,11 +153,13 @@ other whole-tree test/buildgates gates this file already tracks.
 | `Makefile` — `test-pkg` | `make test-pkg PKG=./pkg/foo/...`: one package's unit tests under the same tags `make test` uses |
 | `scripts/touched-features.sh` (`make test-touched-features`) | `touched-features.sh <base> <tip>` (HEAD must be `<tip>`, else exit 2) or `--files` (paths on stdin) prints, sorted, the features whose `make integration-test-<feature>` the diff needs, read from `features.mk` only through `make -s print-integration-feature-map`; a mapped file also selects the features of every other mapped file that names one of its top-level identifiers (a helper it declares), and an unmapped file naming one prints `ALL`; a path outside every feature's file list (a Go package, `Makefile`, `features.mk`, `.github`, `scripts`, `go.mod`) prints `ALL`, and a docs-only diff (ci.yml's `DOCS_ONLY_PATTERN`) prints nothing. It selects targets only: the section 4 gate that every feature has a target is `make check-integration-feature-coverage`, below |
 | `scripts/touched-packages.sh` (`make test-touched-packages`) | same arguments; prints, as `./<dir>` for `make test-pkg PKG=`, the root-module packages the diff changed and their direct importers (`Imports`, `TestImports`, `XTestImports` read under `make -s print-build-tags` and under each `make -s print-optional-test-tags` tag, today `qrdb_fts`); a selected package with files behind such a tag also prints `./<dir> WITH_<FLAG>=1` (e.g. `./pkg/fts WITH_QRDB_FTS=1`), which `make test-pkg PKG=` compiles with the tag added to `BUILD_TAGS` (also when `GO_BUILD_TAGS` overrides the composed set); a renamed file counts at both ends (`git diff --no-renames`); a `.go` path whose directory holds no `.go` file (a deleted package), `go.mod`, `go.sum` or `Makefile` prints `ALL`, nested modules (`sdk/go` and the rest with their own `go.mod`; a `go.mod` under `testdata/` is a fixture and counts for its owning package) and docs-only paths print nothing; a `go list` that fails under any of those tag sets exits 2 and prints nothing |
+| `scripts/lint-scope.sh` (`make test-lint-scope`) | the scope of lane-verify's touched gates, `make lint LINT_BASE=<base> LINT_TIP=<tip>` and `make vet-tags VET_BASE=<base> VET_TIP=<tip>` (#2540); CI runs both without a base, the full gate. `lint-scope.sh <base> <tip>` (or `--files`) prints `touched-packages.sh`'s `./<dir>` lines (without their `WITH_` flag), the root packages that import a changed package of a nested module, and `./<module>/...` for each nested module (`sdk/go` alone for lint) that changed or, resolving this tree through a local `replace`, imports a selected package; nothing on a docs-only diff; `ALL` on `go.mod`, `go.sum`, `go.work`, a `.golangci*` file, `Makefile` or a scoping script (`lint-scope.sh`, `touched-packages.sh`, `vet-modules.sh`), on a tip that is not `HEAD`, and when any listing fails. `--lint` runs `golangci-lint` under `LINT_TAGS` on the scoped root packages that build under it and on `sdk/go` whole; `--vet` hands the scope to `scripts/vet-modules.sh --vet <sets> <GORM_TAGS> <packages>`, which vets the listed packages of each module under every declared set of that module (a set building none of them is skipped) and skips the modules it does not name; `ALL` runs the full gate |
 | `test/buildgates/feature_integration_coverage_test.go` (`make check-integration-feature-coverage`) | every `docs/*/architecture.md` folder has a `features.mk` entry, and every non-Docker integration `Test` function is named by some feature's file list |
 | `Makefile` — `INT_FEATURES`, `print-integration-features` | every feature whose `features.mk` entry maps at least one file, sorted: the features CI's `integration-features` legs run, one leg each, but for `integration-cluster`'s. `make -s print-integration-features` prints them |
 | `Makefile` — `print-integration-feature-map` | one line per feature in `INT_FEATURES`: the feature, then the `test/integration` files its `integration-test-<feature>` selects; `scripts/touched-features.sh` reads the table through it, never a copy |
 | `Makefile` — `integration-test-features` | runs each feature in `IT_FEATURES` past a failing one, prints a PASS/FAIL line with seconds per feature and a summary naming the failures, and fails if any failed; an unknown name is a FAIL. `IT_FEATURES_IN=host` (default) runs `integration-test-feature`, `image` runs `integration-test IT_FEATURE=<f>` |
 | `test/buildgates/feature_jobs_gate_test.go` (also run by `make check-integration-feature-coverage`) | ci.yml's `integration-features` matrix is only `include` entries, each exactly a literal `shard` name (unique) and a non-empty literal `features` list, and the lists together name every feature of `make -s print-integration-features` exactly once and nothing else (a missing, duplicated or unknown feature fails with the feature and its fix), and that list is exactly the `features.mk` entries that map a file; each shard needs `docker-build` and runs, after the checkout, the "Mask the forge credentials" step first and "Free the runner's disk" (neither runs `make`), the download of the `it-image` artifact to `$RUNNER_TEMP/it-image` (after the LAN CI registry pull `pull_it`, and skipped when it pulled), `scripts/ci-image.sh load` behind `[ "$PULLED" = true ] ||` with `IMAGE` and `ID` bound to `docker-build`'s `it_image` and `it_id` handing the verified image ID, never the tag, on as `IT_IMAGE`, `make integration-test-features IT_FEATURES="$IT_FEATURES" IT_FEATURES_IN=image IT_PROJECT="$IT_PROJECT" IT_PREBUILT=1` with `IT_FEATURES: ${{ matrix.features }}` in the job env, and `make docker-down-it` under `always()`, with an `IT_PROJECT` that starts `qrdb-ci-` and carries the run, the attempt and the shard, and no job-level `IT_IMAGE`; `make -s it-image` prints a stable `qrdb-ci-it:<16-hex hash>`, `make docker-down-it` removes no image, and a concurrent load of the image does not make `make docker-build-it` fail; `timeout-minutes` is 120; `fail-fast` is `false`; the job carries the full-tier `if:`; ci.yml runs on push and pull_request. Each rule has a fixture mutation that must redden it |
+| `test/buildgates/unplaced_suites_test.go` | every test suite of the repository runs in a merge queue or nightly job, or is an entry of `test/buildgates/unplaced_suites.yml` with its reason. A suite is a Go module with tests, a build tag set or a `features.mk` feature of `test/integration`, or a TypeScript package with tests. The suites come from the tree and `features.mk`; the jobs come from `.github/workflows/*.yml` and a dry run of the make targets they call, so nothing lists the suites that run. An unlisted suite no job runs, an entry for a suite that does not exist or that a job runs, a second entry and an entry without a reason each fail |
 | `test/buildgates/apk_index_sum_test.go` | `make -s apk-index-sum`, against a stub `docker`, resolves the repository's Dockerfile to the `GO_IMAGE` that `scripts/tool-pins.sh` pins and prints only a sha256; the bare `scripts/apk-index-sum.sh` refuses that Dockerfile (its `FROM ${GO_IMAGE}` has no ARG default, so a default there would be a second copy of the pin); and ci.yml reads the sum exactly once, in `docker-build`, through `make -s apk-index-sum`, never the bare script: every other job loads that build |
 | `test/buildgates/ci_image_digest_test.go` (run by `make test` and `make check-action-pins` with the rest of `test/buildgates`) | the workflow env `CI_PUBLISH` is exactly a push to `main`; `docker-build` sets `packages: write`, saves each image with `scripts/ci-image.sh save`, uploads it as `toolchain-image` or `it-image` from `<dir>/image.tar` with `if-no-files-found: error`, outputs each family's image, ID and digest reference from a step, and pushes only with `scripts/ci-image.sh push` under `env.CI_PUBLISH == 'true'`, with nothing ORed or negated around it, and `secrets.GITHUB_TOKEN`; no other job logs in, pushes, pulls or holds the token, save the LAN CI registry hand-off (#1593): the address is the repository secret `secrets.CI_IMAGE_REGISTRY`, bound only as `CI_REGISTRY` in the env of each job that reaches it (never the workflow env, a job output or a repository variable, which is not masked) and used in a `run:` script only as `"$CI_REGISTRY"`, never interpolated with `${{ }}`, which the Run log prints expanded; `docker-build` pushes credential-free in its step `id: registry`, only under `env.CI_REGISTRY != ''` and `runner.environment != 'github-hosted'`, with the canonical script that writes each family's tag output on a successful push alone and a warning, never a failure, on a refused one, and outputs each family's `registry_*_tag` from `steps.registry.outputs`; its build step sets `CI_IMAGE_DIGEST_DIR` under `<temp>/ci-image-digests`, a step `id: names` outputs each family's `*_record` (the content-hash name, `:` as `_`), and each record is restored with `actions/cache/restore` before the build (path `<temp>/ci-image-digests/<record>`, key `ci-image-digest-<record>-<run_id>-<run_attempt>`, restore-keys `ci-image-digest-<record>-`) and saved with `actions/cache/save` after it only under `env.CI_PUBLISH == 'true'` and the build's `*_recorded == 'true'`, so only main's own push writes the digest a pull trusts (#1609); a consumer pulls only in the canonical step `pull_<family>`, under `env.CI_REGISTRY != ''` and its family's `registry_*_tag != ''`, which checks the pulled `"$REF"` against the family's `*_id` before any `docker tag` and then tags that verified `"$ID"`, never `"$REF"`, as the family's `*_image`, so a rejected pull on a shared docker daemon never moves the image tag (#1595); every registry `docker pull`, `push`, `tag` and `rmi` in the push and pull scripts discards its stderr (`2>`), which names the registry address; its artifact download runs under `steps.pull_<family>.outputs.pulled != 'true'`, narrowed by nothing the pull's own `if:` does not share, and its load binds `PULLED` to that output behind `[ "$PULLED" = true ] \|\|`; every consumer needs `docker-build`, reads no `*_ref` and no unknown output, downloads each image artifact to `$RUNNER_TEMP/<artifact>`, loads it with its family's `*_image` and `*_id` outputs before its first stage of that image (`scripts/in-toolchain-image.sh`, `make integration-test`, which also needs `IT_PREBUILT=1`), and never builds or probes for an image (`docker image inspect`, `docker build`, `make docker-build-*`); the consumers are exactly `digestConsumersWant`, at least six. A copy of ci.yml with `lint` reverted to `docker image inspect \|\| make docker-build-toolchain` must fail it, and each rule has a fixture mutation that must redden it |
 | `test/buildgates/ci_image_id_handoff_test.go` | every ci.yml step that hands on `IT_IMAGE` writes `IT_IMAGE=$ID`, with `ID` bound to `docker-build`'s `it_id` and checked by `scripts/ci-image.sh load` in the same step (on a pool leg, the ID the LAN CI registry pull step `pull_it` resolved and checked), never the tag (another job on a shared daemon can retag it after the check); every `docker save` saves `"$IT_IMAGE"`, after that hand-on, and refuses a value that is not `sha256:`. The producer (#1597): every `docker-build` `scripts/ci-image.sh push` passes its family's ID from the save step (`steps.save.outputs.toolchain_id` / `it_id`), no `docker-build` step runs `docker save` or `docker push` itself (the LAN CI registry push is `pool-images`', by ID), and an `always()` step runs `scripts/ci-image.sh untag`. Retention (#1597): every job that saves or loads an image on the self-hosted pool ends with `scripts/ci-image.sh prune <hours>` (at most 72) under `always() && runner.environment != 'github-hosted'`, after its last save or load. Each rule has a fixture mutation that must redden it |
@@ -233,7 +266,11 @@ print the tags), then `scripts/ci-image.sh save` writes each image's
 `docker save` tar and its image ID, and the job uploads the tars as the
 artifacts `toolchain-image` and `it-image` (retention one day, compression
 level 1, a missing file an error) and outputs `toolchain_image`,
-`toolchain_id`, `it_image` and `it_id`. Every consumer downloads its artifact
+`toolchain_id`, `it_image` and `it_id`. The upload of `it-image` has a step
+time limit of 30 minutes, its second attempt one of 20, and each download of
+it one of 10; a transfer that
+fails or reaches its limit is tried once more, and a second failure fails the
+job (`test/buildgates/ci_it_image_upload_test.go`). Every consumer downloads its artifact
 to `$RUNNER_TEMP/<artifact>` and runs
 `scripts/ci-image.sh load "$RUNNER_TEMP/<artifact>" "$IMAGE" "$ID"` before its
 first stage of that image: the load refuses an image whose ID is not the one
@@ -335,7 +372,10 @@ and `--memory-swap`, so the stage cannot swap the runner. `CI_CGROUP_PARENT`
 (default empty) places it under a shared host's slice; a hosted runner sets
 none. `IN_IMAGE_COPY_OUT`, a path inside the checkout, is copied out of the
 stage's container once it exits, which is how a coverage leg hands its
-profile to the upload. The jobs also need the `preflight` job: on a docs-only pull
+profile to the upload. The copy of the checkout into the container has
+`IN_IMAGE_COPY_WAIT` seconds (default 240): a shared daemon can accept it and
+never finish it, so past the bound it is tried once more in a new container,
+and a second time out fails the stage by name. The jobs also need the `preflight` job: on a docs-only pull
 request, one whose every changed file matches `DOCS_ONLY_PATTERN` (markdown,
 or under `docs/`), `lint` runs lint and deps-check and `lint-gates` the lint gates, both succeed, and
 `image` is skipped with the unit-suite jobs and `test-typescript`, the code
@@ -410,7 +450,7 @@ named volumes on the developer's daemon, `<prefix>cache-{gobuild,golangci,gomod}
 cache: `make coverage-leg` leaves out `make test`'s `-count=1`, so a package
 unchanged since a passing `main` run replays that result and its coverage
 profile, and the packages `scripts/coverage-merge-subprocess.sh` covers run
-in the Makefile's `COVER_SUBPROCESS_LEG` (`storage`), beside that leg's bulk
+in the Makefile's `COVER_SUBPROCESS_LEG` (`powerloss`), beside that leg's bulk
 run rather than after it, at most `COVER_SUBPROCESS_JOBS` (2) at a time.
 
 Last, in the full tier only,
@@ -677,7 +717,7 @@ test on arm64 or runs a shipped binary. Three steps close that gap:
   architecture, the commit, the date and each target's result.
 - `make release-smoke PLATFORM=linux/arm64` (`scripts/release-smoke.sh`)
   runs the four published arm64 binaries natively from `dist/`: `<file>
-  version` must exit 0 and print the build's version, the plain ones with
+  version` must exit 0 and print the build's version and the commit's time, the plain ones with
   `GODEBUG` unset and the FIPS ones under `GODEBUG=fips140=only`, so the Go
   FIPS module's integrity self-test runs on arm64. `make integration-test`
   runs binaries the harness builds from source with cgo, and
@@ -685,6 +725,15 @@ test on arm64 or runs a shipped binary. Three steps close that gap:
   step that executes what ships. A foreign binary cannot run natively, so it
   refuses a `PLATFORM` that is not the host's. `make test-release-smoke` (a
   lint gate) pins it with stub artifacts.
+- The release's SBOMs come from `scripts/sbom`, run by
+  `scripts/release-assets.sh`. `make sbom` writes one for each binary, tarball
+  and Go module into `dist/`; `make sbom-image` writes the image's into `bin/`
+  (`IMAGE_SBOM_DIR`), because the Release workflow builds the image in a job
+  of its own, which hands the file to the publish job. `make
+  release-assets-check` fails when an artifact has no SBOM, when an SBOM is
+  not CycloneDX, or when it names another build's SHA-256.
+  `test/buildgates/release_assets_test.go` pins those refusals, and that a new
+  `go.mod` gets an SBOM. They are not signed yet.
 
 ### Cluster stage, locally
 

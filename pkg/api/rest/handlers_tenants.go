@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package rest
 
@@ -88,6 +87,10 @@ type createTenantRequest struct {
 	SOChainPEM string `json:"so_chain_pem,omitempty"`
 	// SOPin is the SO's second factor (auth.so_dual_factor).
 	SOPin string `json:"so_pin,omitempty"`
+	// PlacementPolicy is an optional signed placement policy at epoch 1, the
+	// JSON of placementpolicy.Policy signed by the admin's key, base64 in
+	// the body. An invalid one creates nothing.
+	PlacementPolicy []byte `json:"placement_policy,omitempty"`
 }
 
 // createTenantResponse is the 201 body of POST /v1/tenants: the tenant, its
@@ -272,6 +275,13 @@ type listTenantsResponse struct {
 // Tenant handlers
 // ---------------------------------------------------------------------------
 
+// tenantCreateWriteBound is how long past its arrival a tenant create may
+// take to answer: the service's onboarding deadline
+// (service.DefaultTenantOnboardingTimeout; qrdbd does not override it), the
+// 5 s on which the service settles the onboarding's audit outcome after it,
+// and 5 s to write the answer, as tenantBarrierInitBound leaves.
+const tenantCreateWriteBound = service.DefaultTenantOnboardingTimeout + 10*time.Second
+
 // handleCreateTenant handles POST /v1/tenants -- creates a new tenant.
 func (s *Server) handleCreateTenant(w http.ResponseWriter, r *http.Request) {
 	if s.tenantSvc == nil {
@@ -291,7 +301,10 @@ func (s *Server) handleCreateTenant(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Onboarding is bounded by the service's own deadline, the same on every
-	// transport.
+	// transport, which is longer than the server's WriteTimeout: the
+	// handler's write deadline is moved past it so a slow onboarding is
+	// answered (503, undone) rather than reset.
+	extendWriteDeadline(w, r, tenantCreateWriteBound)
 	result, err := s.tenantOnboarding.OnboardTenant(r.Context(), &service.OnboardTenantRequest{
 		ID:                req.ID,
 		Name:              req.Name,
@@ -308,6 +321,7 @@ func (s *Server) handleCreateTenant(w http.ResponseWriter, r *http.Request) {
 		SOCertPEM:         []byte(req.SOCertPEM),
 		SOChainPEM:        []byte(req.SOChainPEM),
 		SOPIN:             []byte(req.SOPin),
+		PlacementPolicy:   req.PlacementPolicy,
 	})
 	if err != nil {
 		writeErrorJSON(w, mapHTTPError(err), err)
@@ -431,6 +445,8 @@ func (s *Server) handleReconcileDeletedTenants(w http.ResponseWriter, r *http.Re
 //   - DELETE /v1/tenants/{id}                                                -> delete tenant
 //   - PUT    /v1/tenants/{id}                                                -> update tenant
 //   - POST   /v1/tenants/{id}/quotas                                         -> set tenant quotas
+//   - PUT    /v1/tenants/{id}/placement-policy                               -> set the signed placement policy
+//   - GET    /v1/tenants/{id}/placement-policy                               -> the current placement policy
 //   - POST   /v1/tenants/{id}/barrier/init/begin                             -> tenant barrier init nonce
 //   - POST   /v1/tenants/{id}/barrier/init/complete                          -> initialize tenant barrier
 //   - POST   /v1/tenants/{id}/barrier/signed-init/begin                      -> tenant barrier init statement to sign
@@ -473,12 +489,20 @@ func (s *Server) handleTenantByID(w http.ResponseWriter, r *http.Request) {
 			s.handleGetTenantRegistration(w, r, id)
 			return
 		}
+		if id, found := strings.CutSuffix(suffix, "/placement-policy"); found && id != "" {
+			s.handleGetTenantPlacementPolicy(w, r, id)
+			return
+		}
 	}
 
 	// PUT /v1/tenants/{id}/registration.
 	if r.Method == http.MethodPut {
 		if id, found := strings.CutSuffix(suffix, "/registration"); found && id != "" {
 			s.handleSetTenantRegistration(w, r, id)
+			return
+		}
+		if id, found := strings.CutSuffix(suffix, "/placement-policy"); found && id != "" {
+			s.handleSetTenantPlacementPolicy(w, r, id)
 			return
 		}
 	}

@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package server
 
@@ -22,6 +21,7 @@ import (
 	"log/slog"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -650,21 +650,23 @@ func TestShardPauser_WriteInFlightAtTheSealCommitsOrIsRefused(t *testing.T) {
 }
 
 // heldProposer is the raft host behind an adapter whose SyncPropose parks
-// each proposal, once armed, until released: a write submitted to Raft whose
-// result is still outstanding when the seal starts (CI run 46040678597: the
-// state machine's storage sync took 1.16 s, and the seal paused the shard
-// 1 ms after it returned, with writes still submitted behind it).
+// the first proposal until released and passes every later one through: a
+// write submitted to Raft whose result is still outstanding when the seal
+// starts (CI run 46040678597: the state machine's storage sync took 1.16 s,
+// and the seal paused the shard 1 ms after it returned, with writes still
+// submitted behind it). held closes once the first proposal parks, so it is
+// held whether or not the test is already waiting on held.
 type heldProposer struct {
 	*quicraft.Host
+	first   atomic.Bool
 	held    chan struct{}
 	release chan struct{}
 }
 
 func (h *heldProposer) SyncPropose(ctx context.Context, shardID uint64, cmd []byte) (sm.Result, error) {
-	select {
-	case h.held <- struct{}{}:
+	if h.first.CompareAndSwap(false, true) {
+		close(h.held)
 		<-h.release
-	default:
 	}
 	return h.Host.SyncPropose(ctx, shardID, cmd)
 }

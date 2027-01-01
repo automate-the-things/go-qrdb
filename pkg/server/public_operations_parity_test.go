@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // public_operations_parity_test.go asserts the public-operation matrix on
 // every TCP/UDP transport of one running node: a capability module declares
@@ -26,6 +25,7 @@ import (
 	"context"
 	"crypto/tls"
 	"net/http"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -36,6 +36,9 @@ import (
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protodesc"
+	"google.golang.org/protobuf/reflect/protoregistry"
+	"google.golang.org/protobuf/types/descriptorpb"
 	"google.golang.org/protobuf/types/known/emptypb"
 
 	qrdbpb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
@@ -84,10 +87,42 @@ func (m publicOpsModule) RegisterHTTP(r *apimodule.HTTPRegistrar) {
 	})
 }
 
+var publicOpsDescriptorOnce sync.Once
+
+// registerPublicOpsDescriptor registers, once per process, the service's
+// descriptor in the global protobuf registry, where every transport that
+// derives a module's surface (REST routes, MCP tools) reads it.
+func registerPublicOpsDescriptor() {
+	publicOpsDescriptorOnce.Do(func() {
+		svc := &descriptorpb.ServiceDescriptorProto{Name: proto.String("PublicOpsService")}
+		for _, verb := range publicOpsVerbs {
+			svc.Method = append(svc.Method, &descriptorpb.MethodDescriptorProto{
+				Name:       proto.String(verb),
+				InputType:  proto.String(".google.protobuf.Empty"),
+				OutputType: proto.String(".google.protobuf.Empty"),
+			})
+		}
+		fd, err := protodesc.NewFile(&descriptorpb.FileDescriptorProto{
+			Name:       proto.String("testmodule/v1/public_ops_test.proto"),
+			Package:    proto.String("testmodule.v1"),
+			Syntax:     proto.String("proto3"),
+			Dependency: []string{"google/protobuf/empty.proto"},
+			Service:    []*descriptorpb.ServiceDescriptorProto{svc},
+		}, protoregistry.GlobalFiles)
+		if err != nil {
+			panic(err)
+		}
+		if err := protoregistry.GlobalFiles.RegisterFile(fd); err != nil {
+			panic(err)
+		}
+	})
+}
+
 // desc builds the service with one unary Empty -> Empty method per verb. Its
 // handlers run the server's interceptor chain the way generated code does,
 // so the gRPC auth interceptor sees every call.
 func (m publicOpsModule) desc() *grpc.ServiceDesc {
+	registerPublicOpsDescriptor()
 	methods := make([]grpc.MethodDesc, 0, len(publicOpsVerbs))
 	for _, verb := range publicOpsVerbs {
 		fullMethod := "/" + publicOpsService + "/" + verb

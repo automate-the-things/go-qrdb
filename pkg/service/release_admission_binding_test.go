@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package service
 
@@ -195,7 +194,7 @@ func (h *bindingHost) AdmitReplicaAt(shardID uint64, raftAddr string) (featurega
 	return id, err
 }
 
-func (h *bindingHost) RequestAddNodeWithIdentity(_ context.Context, shardID, replicaID uint64, addr, _ string, configChangeIndex uint64) (*quicraft.RequestState, error) {
+func (h *bindingHost) RequestAddNodeWithIdentity(_ context.Context, shardID, replicaID uint64, addr, _ string, configChangeIndex uint64, _ ...quicraft.ConfigChangeOption) (*quicraft.RequestState, error) {
 	if shardID != bindingSystemShard {
 		return nil, errors.New("shard not hosted")
 	}
@@ -244,8 +243,8 @@ func (h *bindingHost) RequestAddNodeWithIdentity(_ context.Context, shardID, rep
 // RequestAddObserverWithIdentity applies the same stale-configuration check
 // as RequestAddNodeWithIdentity: an observer is a member of the group's
 // configuration, so adding one advances its change ID just as a voter does.
-func (h *bindingHost) RequestAddObserverWithIdentity(ctx context.Context, shardID, replicaID uint64, addr, identity string, configChangeIndex uint64) (*quicraft.RequestState, error) {
-	return h.RequestAddNodeWithIdentity(ctx, shardID, replicaID, addr, identity, configChangeIndex)
+func (h *bindingHost) RequestAddObserverWithIdentity(ctx context.Context, shardID, replicaID uint64, addr, identity string, configChangeIndex uint64, opts ...quicraft.ConfigChangeOption) (*quicraft.RequestState, error) {
+	return h.RequestAddNodeWithIdentity(ctx, shardID, replicaID, addr, identity, configChangeIndex, opts...)
 }
 
 func (h *bindingHost) member(replicaID uint64) bool {
