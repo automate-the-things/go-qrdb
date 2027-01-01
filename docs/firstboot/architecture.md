@@ -534,9 +534,8 @@ check, an SO handed over as a PIN record needs an SOPINs implementing
   tenant-scoped seeder `CreateTenant` triggers, which can race first boot
   for the same tenant's built-ins) waits for an exact match on either
   collision in the role store. The tenant seeder's role store
-  (`pkg/server/lifecycle`'s `roleSeederAdapter`) is wired
-  `WithIdentityIndex`/`WithAtomicIdentity`, as `cmd/qrdbd`'s boot-time
-  stores are.
+  (`pkg/server/lifecycle`'s `roleSeederAdapter`) writes each role in one
+  guarded batch.
 - **The admin is verified the same way, and an id collision with anyone else
   is retried.** A losing admin create reports `UsernameExistsError` or
   `UserIDExistsError`; either is accepted as idempotent only when the record
