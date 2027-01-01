@@ -427,6 +427,9 @@ func TestSetSystemNode_StoreFailureIsReported(t *testing.T) {
 			if !store.loseCAS && !errors.Is(err, failure) {
 				t.Fatalf("err = %v, want it to wrap the store's own", err)
 			}
+			if store.loseCAS && !errors.Is(err, kvstore.ErrNotApplied) {
+				t.Fatalf("err = %v, want it to say that nothing was written", err)
+			}
 		})
 	}
 	if readLedger(t, backing, ledgerAddrTwo).SystemNode {
