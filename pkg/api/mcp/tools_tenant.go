@@ -16,6 +16,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"strings"
 
 	"github.com/mark3labs/mcp-go/mcp"
@@ -510,7 +511,7 @@ func handleTenantDelete(svc tenant.TenantServicer, mw *authmw.AuthMiddleware) mc
 // toolTenantUpdateQuotas defines the qrdb_tenant_update_quotas tool schema.
 func toolTenantUpdateQuotas() mcp.Tool {
 	return mcp.NewTool("qrdb_tenant_update_quotas",
-		mcp.WithDescription("Set resource quotas for an existing tenant. Use -1 for unlimited, 0 for system default."),
+		mcp.WithDescription("Set resource quotas for an existing tenant. A quota left out is the deployment's default, 0 is none and -1 is unlimited."),
 		mcp.WithString("id",
 			mcp.Required(),
 			mcp.Description("The tenant ID to update quotas for."),
@@ -564,9 +565,50 @@ func toolTenantUpdateQuotas() mcp.Tool {
 			mcp.Description("Maximum dedicated-raft groups the tenant may opt into a per-tenant-key WAL. -1 = unlimited."),
 		),
 		mcp.WithNumber("max_sqlite_databases",
-			mcp.Description("Maximum SQLite databases the tenant may hold in the sqlite-vfs page store (a soft bound). 0 or -1 = unlimited."),
+			mcp.Description("Maximum SQLite databases the tenant may hold in the sqlite-vfs page store (a soft bound). -1 = unlimited."),
 		),
 	)
+}
+
+// tenantQuotas reads the limits of a quota update. A limit that was not given
+// stays absent, which is the deployment's default.
+func tenantQuotas(req mcp.CallToolRequest) (*quota.Quotas, error) {
+	q := &quota.Quotas{}
+	for _, limit := range []struct {
+		key   string
+		field **int64
+	}{
+		{"max_databases", &q.MaxDatabases},
+		{"max_raft_groups", &q.MaxRaftGroups},
+		{"max_replicas_per_group", &q.MaxReplicasPerGroup},
+		{"max_total_replicas", &q.MaxTotalReplicas},
+		{"max_collections", &q.MaxCollections},
+		{"max_keys", &q.MaxKeys},
+		{"max_storage_bytes", &q.MaxStorageBytes},
+		{"max_database_size_bytes", &q.MaxDatabaseSizeBytes},
+		{"max_users", &q.MaxUsers},
+		{"max_roles", &q.MaxRoles},
+		{"max_certificates", &q.MaxCertificates},
+		{"max_backups", &q.MaxBackups},
+		{"max_vector_dims", &q.MaxVectorDims},
+		{"max_ts_metrics", &q.MaxTSMetrics},
+		{"system_barrier_quota", &q.SystemBarrierQuota},
+		{"max_dedicated_wal_groups", &q.MaxDedicatedWALGroups},
+		{"max_sqlite_databases", &q.MaxSQLiteDatabases},
+	} {
+		value, given, err := optionalNumber(req, limit.key)
+		if err != nil {
+			return nil, err
+		}
+		if !given {
+			continue
+		}
+		if value != math.Trunc(value) || math.Abs(value) >= math.MaxInt64 {
+			return nil, &ToolArgumentError{Argument: limit.key, Reason: "must be a whole number"}
+		}
+		*limit.field = new(int64(value))
+	}
+	return q, nil
 }
 
 // handleTenantUpdateQuotas returns a tool handler that sets quotas for a tenant.
@@ -580,24 +622,9 @@ func handleTenantUpdateQuotas(svc tenant.TenantServicer, mw *authmw.AuthMiddlewa
 			return refusal, nil
 		}
 
-		q := &quota.Quotas{
-			MaxDatabases:          int64(mcp.ParseInt(req, "max_databases", 0)),
-			MaxRaftGroups:         int64(mcp.ParseInt(req, "max_raft_groups", 0)),
-			MaxReplicasPerGroup:   int64(mcp.ParseInt(req, "max_replicas_per_group", 0)),
-			MaxTotalReplicas:      int64(mcp.ParseInt(req, "max_total_replicas", 0)),
-			MaxCollections:        int64(mcp.ParseInt(req, "max_collections", 0)),
-			MaxKeys:               int64(mcp.ParseInt(req, "max_keys", 0)),
-			MaxStorageBytes:       int64(mcp.ParseInt(req, "max_storage_bytes", 0)),
-			MaxDatabaseSizeBytes:  int64(mcp.ParseInt(req, "max_database_size_bytes", 0)),
-			MaxUsers:              int64(mcp.ParseInt(req, "max_users", 0)),
-			MaxRoles:              int64(mcp.ParseInt(req, "max_roles", 0)),
-			MaxCertificates:       int64(mcp.ParseInt(req, "max_certificates", 0)),
-			MaxBackups:            int64(mcp.ParseInt(req, "max_backups", 0)),
-			MaxVectorDims:         int64(mcp.ParseInt(req, "max_vector_dims", 0)),
-			MaxTSMetrics:          int64(mcp.ParseInt(req, "max_ts_metrics", 0)),
-			SystemBarrierQuota:    int64(mcp.ParseInt(req, "system_barrier_quota", 0)),
-			MaxDedicatedWALGroups: int64(mcp.ParseInt(req, "max_dedicated_wal_groups", 0)),
-			MaxSQLiteDatabases:    int64(mcp.ParseInt(req, "max_sqlite_databases", 0)),
+		q, err := tenantQuotas(req)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
 		}
 
 		info, err := svc.UpdateQuotas(ctx, id, q)
