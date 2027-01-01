@@ -505,16 +505,17 @@ per domain may be open (`ErrQuorumRoundInProgress`).
   (`pin.ErrBackendNotConfigured`); PINs are compared hashed, in constant time,
   by the backend.
 - **Transports wipe decoded share bytes** after the service call.
-- **A barrier whose wrapped blob predates the roster** answers
-  `ErrHolderRosterMissing`; there is no unauthenticated fallback.
+- **A wrapped blob without a roster** is refused with
+  `ErrWrappedRootKeyCorrupt`, on an armed node too; there is no unauthenticated
+  fallback.
 
 ## Error reference
 
 | Error | Condition |
 |---|---|
 | `ErrHolderVerifierNotConfigured` | no verifier installed; every submission refused |
-| `ErrHolderRosterMissing` | the domain has no roster-bearing blob |
-| `ErrWrappedRootKeyCorrupt` | the blob is damaged, or its version or algorithm header is not one this build reads |
+| `ErrHolderRosterMissing` | the domain has no wrapped blob |
+| `ErrWrappedRootKeyCorrupt` | the blob is damaged or has no roster, or its version or algorithm header is not one this build reads |
 | `ErrQuorumRoundNotOpen` | a `rekey` submission with no rekey started |
 | `ErrQuorumRoundInProgress` | a second rekey started on a domain |
 | `ErrShamirQuorumExpired` | the round's TTL elapsed |
@@ -551,8 +552,8 @@ and policy are per distribution, not configuration.
 ## Persistence
 
 - **Wrapped blobs**: `<RootKeyPath>.wrapped` (unseal) and
-  `<RootKeyPath>.recovery.wrapped` (recovery), version 2, each carrying its
-  roster.
+  `<RootKeyPath>.recovery.wrapped` (recovery), version 3, each carrying its
+  algorithm header and its roster.
 - **Holder records**: `ceremony/officers/` behind the barrier.
 - **Envelopes, rounds, challenges**: memory only.
 - **Shares**: nowhere.

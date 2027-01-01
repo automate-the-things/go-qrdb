@@ -180,11 +180,7 @@ func parseRecoveryKeyring(blob []byte) (record, recovery []byte, sealed SealedRo
 	}
 	resetUnsealBackoff(&sealed)
 
-	var wrapped wrappedRootKey
-	if err := json.Unmarshal(k.Recovery, &wrapped); err != nil || len(wrapped.Roster) == 0 {
-		return nil, nil, sealed, ErrRecoveryKeyringInvalid
-	}
-	alg, err := wrapped.algorithm()
+	wrapped, alg, err := parseWrappedRootKey(k.Recovery)
 	if err != nil {
 		return nil, nil, sealed, fmt.Errorf("%w: %w", ErrRecoveryKeyringInvalid, err)
 	}
@@ -201,7 +197,7 @@ func parseRecoveryKeyring(blob []byte) (record, recovery []byte, sealed SealedRo
 	if record, err = json.Marshal(&sealed); err != nil {
 		return nil, nil, sealed, fmt.Errorf("encode the root-key record: %w", err)
 	}
-	if recovery, err = json.Marshal(&wrapped); err != nil {
+	if recovery, err = json.Marshal(wrapped); err != nil {
 		return nil, nil, sealed, fmt.Errorf("encode the recovery wrap: %w", err)
 	}
 	return record, recovery, sealed, nil

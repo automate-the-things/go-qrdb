@@ -17,6 +17,7 @@ import (
 	"context"
 	"crypto/cipher"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -56,8 +57,8 @@ import (
 // roster's SHA-256 digest is part of the AEAD associated data, so the roster is
 // readable while sealed and any edit to it fails the unwrap. There is no
 // blob-less "legacy direct mode" any more: a Shamir barrier's key is always
-// held under unseal-key indirection, and a barrier whose blob predates the
-// roster answers ErrHolderRosterMissing.
+// held under unseal-key indirection, and a blob that predates the roster has no
+// algorithm header either and is refused for that.
 //
 // # Algorithm header
 //
@@ -161,6 +162,46 @@ func (w *wrappedRootKey) algorithm() (SymmetricAlgorithm, error) {
 			&algparams.UnsupportedAlgorithmError{Use: "AEAD", Name: header.AEAD})
 	}
 	return AlgAES256GCM, nil
+}
+
+// parseWrappedRootKey decodes a wrapped blob and returns it with the AEAD
+// algorithm its header names. Loads and recovery keyring imports both read a
+// blob here. Every refusal is ErrWrappedRootKeyCorrupt; one the header causes
+// also carries the algparams error, and comes before one for a missing roster.
+//
+// The header is a base64 string and nothing else. Decoding it into a byte slice
+// would take an array of numbers too, and would report invalid base64 as a blob
+// that does not decode, so it is decoded here.
+func parseWrappedRootKey(blob []byte) (*wrappedRootKey, SymmetricAlgorithm, error) {
+	var stored struct {
+		wrappedRootKey
+		Header json.RawMessage `json:"header"`
+	}
+	if err := json.Unmarshal(blob, &stored); err != nil {
+		return nil, 0, ErrWrappedRootKeyCorrupt
+	}
+	wrapped := stored.wrappedRootKey
+	if len(stored.Header) != 0 {
+		var text *string
+		if err := json.Unmarshal(stored.Header, &text); err != nil || text == nil {
+			return nil, 0, fmt.Errorf("%w: %w", ErrWrappedRootKeyCorrupt,
+				&algparams.MalformedHeaderError{Reason: "not a base64 string"})
+		}
+		header, err := base64.StdEncoding.DecodeString(*text)
+		if err != nil {
+			return nil, 0, fmt.Errorf("%w: %w", ErrWrappedRootKeyCorrupt,
+				&algparams.MalformedHeaderError{Reason: "not a base64 string"})
+		}
+		wrapped.Header = header
+	}
+	alg, err := wrapped.algorithm()
+	if err != nil {
+		return nil, 0, err
+	}
+	if len(wrapped.Roster) == 0 {
+		return nil, 0, ErrWrappedRootKeyCorrupt
+	}
+	return &wrapped, alg, nil
 }
 
 // wrappedKeyPath returns the storage key for domain's wrapped blob.
@@ -409,10 +450,11 @@ func openWrapped(aead cipher.AEAD, nonce, ciphertext, aad []byte) (*secure.Buffe
 }
 
 // loadWrapped reads domain's wrapped blob and its roster. It needs no key
-// and works while the barrier is sealed. A missing blob, or one without a
-// roster, is ErrHolderRosterMissing. A blob whose version or algorithm header
-// this build does not read is refused as algorithm reports it, before a share
-// is asked for.
+// and works while the barrier is sealed. ErrHolderRosterMissing means that
+// there is no blob, and nothing else: an armed node takes it as leave to use
+// the armed roster. A blob whose version or algorithm header this build does
+// not read is refused as parseWrappedRootKey reports it, and one without a
+// roster is ErrWrappedRootKeyCorrupt, both before a share is asked for.
 func (b *StorageBarrier) loadWrapped(ctx context.Context, domain QuorumDomain) (*wrappedRootKey, *HolderRoster, []byte, error) {
 	if domain == DomainRecovery {
 		// Recovery keys a committed migration replaced open nothing: they
@@ -436,14 +478,8 @@ func (b *StorageBarrier) loadWrapped(ctx context.Context, domain QuorumDomain) (
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	var wrapped wrappedRootKey
-	if err := json.Unmarshal(blob, &wrapped); err != nil {
-		return nil, nil, nil, ErrWrappedRootKeyCorrupt
-	}
-	if len(wrapped.Roster) == 0 {
-		return nil, nil, nil, ErrHolderRosterMissing
-	}
-	if _, err := wrapped.algorithm(); err != nil {
+	wrapped, _, err := parseWrappedRootKey(blob)
+	if err != nil {
 		return nil, nil, nil, err
 	}
 	roster, digest, err := decodeRoster(wrapped.Roster)
@@ -453,7 +489,7 @@ func (b *StorageBarrier) loadWrapped(ctx context.Context, domain QuorumDomain) (
 	if roster.Domain != domain {
 		return nil, nil, nil, &InvalidRosterError{Reason: "stored roster belongs to another domain"}
 	}
-	return &wrapped, roster, digest, nil
+	return wrapped, roster, digest, nil
 }
 
 // HolderRoster returns domain's holder roster and its digest. It reads only
