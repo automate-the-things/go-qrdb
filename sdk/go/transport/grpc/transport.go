@@ -1006,11 +1006,12 @@ func timeoutUnaryInterceptor(timeout time.Duration) grpc.UnaryClientInterceptor 
 // the builder is always invoked with TLS enabled.
 func (t *Transport) buildTLSConfig() (*tls.Config, error) {
 	return transport.BuildTLSConfig(transport.TLSBuildOptions{
-		Custom:   t.config.TLSConfig,
-		Enabled:  true,
-		CAFile:   t.config.TLSCAFile,
-		CertFile: t.config.TLSCertFile,
-		KeyFile:  t.config.TLSKeyFile,
+		Custom:     t.config.TLSConfig,
+		Enabled:    true,
+		CAFile:     t.config.TLSCAFile,
+		CertFile:   t.config.TLSCertFile,
+		KeyFile:    t.config.TLSKeyFile,
+		ServerName: t.config.TLSServerName,
 	})
 }
 

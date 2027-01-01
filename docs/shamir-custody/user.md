@@ -47,7 +47,8 @@ their shares in exactly the same way.
 qrdb barrier officer register --username alice --role so --csr-file alice.csr
 qrdb barrier officer register --username bob   --role so --csr-file bob.csr
 qrdb barrier officer register --username carol --role custodian --csr-file carol.csr \
-     --encryption-kem mlkem768-x25519 --encryption-key-file carol-kem.pub
+     --encryption-kem DHKEM-X25519+ML-KEM-768/HKDF-SHA-256/AES-256-GCM \
+     --encryption-key-file carol-kem.pub
 qrdb barrier officer register --username dave  --role custodian --csr-file dave.csr \
      --factor "fido2=$(cat dave-fido2-enrol.json)" --designated fido2
 qrdb barrier officer register --username erin  --role custodian --csr-file erin.csr
