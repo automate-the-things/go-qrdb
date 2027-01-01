@@ -79,13 +79,42 @@ type ConsistencyProof struct {
 	Hashes [][]byte `json:"hashes"`
 }
 
-// Head is a log's current tree head and its latest checkpoint.
+// Head is a log's current tree head and the checkpoint asked for, with the
+// cosignature lines stored with it. Report is what those lines amount to, nil
+// for a log with no cosigners.
 type Head struct {
-	Size           uint64 `json:"size"`
-	Root           []byte `json:"root"`
-	BodiesFrom     uint64 `json:"bodies_from"`
-	Checkpoint     []byte `json:"checkpoint,omitempty"`
-	CheckpointSize uint64 `json:"checkpoint_size"`
+	Size           uint64        `json:"size"`
+	Root           []byte        `json:"root"`
+	BodiesFrom     uint64        `json:"bodies_from"`
+	Checkpoint     []byte        `json:"checkpoint,omitempty"`
+	CheckpointSize uint64        `json:"checkpoint_size"`
+	Report         *CosignReport `json:"report,omitempty"`
+}
+
+// Cosignature is one verified cosignature: the cosigner's name and the POSIX
+// time, in seconds, it signed at.
+type Cosignature struct {
+	Cosigner  string `json:"cosigner"`
+	Timestamp uint64 `json:"timestamp"`
+}
+
+// CosignReport is what the cosignatures of the checkpoint of Size and Root
+// amount to: which cosigners signed, the number of parties the log asks for,
+// and whether that many signed with every key they have. Size and Root are
+// zero when there is no checkpoint.
+type CosignReport struct {
+	Size         uint64        `json:"size"`
+	Root         []byte        `json:"root,omitempty"`
+	Cosignatures []Cosignature `json:"cosignatures"`
+	Threshold    int           `json:"threshold"`
+	Cosigned     bool          `json:"cosigned"`
+}
+
+// AddCosignaturesResult is the checkpoint as the log now stores it and the
+// report on every cosignature it has.
+type AddCosignaturesResult struct {
+	Checkpoint []byte       `json:"checkpoint"`
+	Report     CosignReport `json:"report"`
 }
 
 // SignHeadResult is a signed tree head, carrying its signature type, and
@@ -141,7 +170,22 @@ func Get(es []vlog.Entry) *GetResult {
 	return &GetResult{Entries: entries}
 }
 
-// HeadOf converts a tree head.
-func HeadOf(h vlog.Head) *Head {
-	return &Head{Size: h.Size, Root: h.Root, BodiesFrom: h.BodiesFrom, Checkpoint: h.Checkpoint, CheckpointSize: h.CheckpointSize}
+// HeadOf converts a tree head and the report on its checkpoint, nil for a log
+// with no cosigners.
+func HeadOf(h vlog.Head, report *vlog.CosignReport) *Head {
+	out := &Head{Size: h.Size, Root: h.Root, BodiesFrom: h.BodiesFrom, Checkpoint: h.Checkpoint, CheckpointSize: h.CheckpointSize}
+	if report != nil {
+		r := Report(*report)
+		out.Report = &r
+	}
+	return out
+}
+
+// Report converts a cosignature report. Cosignatures is never nil.
+func Report(r vlog.CosignReport) CosignReport {
+	out := CosignReport{Size: r.Size, Root: r.Root, Cosignatures: make([]Cosignature, len(r.Cosignatures)), Threshold: r.Threshold, Cosigned: r.Cosigned}
+	for i, c := range r.Cosignatures {
+		out.Cosignatures[i] = Cosignature{Cosigner: c.Cosigner, Timestamp: c.Timestamp}
+	}
+	return out
 }

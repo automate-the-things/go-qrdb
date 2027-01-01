@@ -315,6 +315,7 @@ func TestRouteMappingGuard_RoutePermissions(t *testing.T) {
 		{"GET", "/vlog/proof/consistency", permission.VlogProof},
 		{"GET", "/vlog/head", permission.VlogHead},
 		{"POST", "/vlog/head/sign", permission.VlogSignHead},
+		{"POST", "/vlog/cosignatures", permission.VlogCosign},
 		{"POST", "/vlog/key/rotate", permission.VlogSignHead},
 		{"POST", "/vlog/expire", permission.VlogExpire},
 
