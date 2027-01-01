@@ -192,6 +192,7 @@ func TestMCP_Membership_EveryVerbReachesTheService(t *testing.T) {
 // to the service that the node is the system tenant's.
 func TestMCP_Membership_SystemNode(t *testing.T) {
 	admin := &membershipAdmin{mockAdminService: newMockAdminService()}
+	admin.activeFeatures = []string{"system-node-record"}
 	tr := connectMembership(t, admin)
 	ctx := context.Background()
 
@@ -219,6 +220,39 @@ func TestMCP_Membership_SystemNode(t *testing.T) {
 	}
 }
 
+// TestMCP_Membership_SystemNodeNeedsTheFeature: on a server whose capability report
+// does not list system-node-record a token or an approval that says the node is
+// the system tenant's is refused before it is sent, as an older server drops the
+// mark and reports success; without the mark both are sent.
+func TestMCP_Membership_SystemNodeNeedsTheFeature(t *testing.T) {
+	for name, active := range map[string][]string{"older server": nil, "not activated": {"guarded-writes"}} {
+		t.Run(name, func(t *testing.T) {
+			admin := &membershipAdmin{mockAdminService: newMockAdminService()}
+			admin.activeFeatures = active
+			tr := connectMembership(t, admin)
+			ctx := context.Background()
+
+			var unsupported *transport.CapabilityUnsupportedError
+			if _, err := tr.MintJoinToken(ctx, &transport.MintJoinTokenRequest{NodeID: "n4", TTLSeconds: 60, SystemNode: true}); !errors.As(err, &unsupported) {
+				t.Fatalf("MintJoinToken with the mark = %v, want CapabilityUnsupportedError", err)
+			}
+			if err := tr.ApproveJoinRequest(ctx, "req-1", "n4", true); !errors.As(err, &unsupported) {
+				t.Fatalf("ApproveJoinRequest with the mark = %v, want CapabilityUnsupportedError", err)
+			}
+			if _, err := tr.MintJoinToken(ctx, &transport.MintJoinTokenRequest{NodeID: "n4", TTLSeconds: 60}); err != nil {
+				t.Fatalf("MintJoinToken without the mark: %v", err)
+			}
+			if err := tr.ApproveJoinRequest(ctx, "req-1", "n4", false); err != nil {
+				t.Fatalf("ApproveJoinRequest without the mark: %v", err)
+			}
+			want := []string{"mint n4 1m0s false", "approve req-1 n4 false"}
+			if fmt.Sprint(admin.calls) != fmt.Sprint(want) {
+				t.Fatalf("calls = %q, want %q", admin.calls, want)
+			}
+		})
+	}
+}
+
 func TestMCP_Membership_RefusalsAndClosed(t *testing.T) {
 	admin := &membershipAdmin{mockAdminService: newMockAdminService(), refuse: &service.ClusterJoinTokenNotConfiguredError{}}
 	tr := connectMembership(t, admin)
@@ -229,7 +263,7 @@ func TestMCP_Membership_RefusalsAndClosed(t *testing.T) {
 		"TransferLeadership": tr.TransferLeadership(ctx, 1, 2),
 		"AddObserverMember":  tr.AddObserverMember(ctx, 1, 5, "a", ""),
 		"RetireJoinIdentity": tr.RetireJoinIdentity(ctx, "n3", ""),
-		"ApproveJoinRequest": tr.ApproveJoinRequest(ctx, "r", "n", true),
+		"ApproveJoinRequest": tr.ApproveJoinRequest(ctx, "r", "n", false),
 		"SetSystemNode":      tr.SetSystemNode(ctx, 4, true),
 		"RejectJoinRequest":  tr.RejectJoinRequest(ctx, "r", ""),
 	} {
