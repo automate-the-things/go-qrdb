@@ -195,7 +195,7 @@ func reconcileProvisioning(ctx context.Context, logger *slog.Logger, r provision
 			continue
 		}
 		if !done {
-			logger.Info("tenant reconcile: a create ended before it was undone; its tenant is left as it is",
+			logger.Info("tenant reconcile: the record of an unfinished create changed or was removed before its undo; the undo changed nothing",
 				slog.String("tenant_id", info.ID))
 			continue
 		}
