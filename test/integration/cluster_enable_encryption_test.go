@@ -45,7 +45,6 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
-	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness"
 )
 
@@ -322,12 +321,7 @@ func TestClusterEnableEncryption_TenantScope_RF3(t *testing.T) {
 	createVolumePoolREST(t, sysClient, leaderPort, "default")
 	waitForVolumePoolReady(t, sysClient, leaderPort, "default", len(dataDirs), 60*time.Second)
 
-	// Each node learns of a feature's activation on its own, and the barrier
-	// init goes to every node: one that has not learned of these two yet
-	// refuses it, whatever the node that took the tenant create knows.
-	for _, f := range []feature.Feature{featuregate.GuardedWrites, featuregate.PerNodeBarrierKeys} {
-		waitForFeatureActive(t, logs, f, 90*time.Second)
-	}
+	waitForRaftTenantFeatures(t, logs)
 
 	// The passphrase tenant: its first admin initializes the barrier as
 	// passphrase through the leader alone. The CLI sends the init to every

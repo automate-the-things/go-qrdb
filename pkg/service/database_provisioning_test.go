@@ -405,6 +405,19 @@ func TestProvisioningAuthorizedDatabaseService_HolderMethods_Delegate(t *testing
 // DistributeTenantKey call for assertion.
 type captureDistributor struct {
 	calls []captureDistributorCall
+	// checkErr is what CheckTenantKeyDelivery returns; checks counts its calls.
+	checkErr error
+	checks   int
+}
+
+func (c *captureDistributor) CheckTenantKeyDelivery(
+	_ context.Context,
+	_ *placement.Placement,
+	_ *seal.StorageBarrier,
+	_ string,
+) error {
+	c.checks++
+	return c.checkErr
 }
 
 type captureDistributorCall struct {

@@ -470,6 +470,10 @@ func (s *DatabaseService) reserveQuota(ctx context.Context, tenantID string, res
 // *clusterkeys.Sender (duck-typed; defined here so service does not import
 // clusterkeys — the dependency flows one way: daemon → service, daemon → clusterkeys).
 type KeyDistributor interface {
+	// CheckTenantKeyDelivery is asked before p is stored: it returns an error
+	// when a replica in p cannot take the key DistributeTenantKey would ship
+	// it, and sends nothing.
+	CheckTenantKeyDelivery(ctx context.Context, p *placement.Placement, leaderBarrier *seal.StorageBarrier, selfNodeID string) error
 	DistributeTenantKey(ctx context.Context, p *placement.Placement, leaderBarrier *seal.StorageBarrier, selfNodeID string) error
 }
 
@@ -518,15 +522,31 @@ func deliverTenantKeyToReplica(ctx context.Context, deliverer KeyDistributor, lo
 	if tb.Barrier().ActiveStrategy() == seal.StrategySystemBarrier {
 		return nil
 	}
+	return deliverer.DistributeTenantKey(ctx, singleReplicaPlacement(p, dst), tb.Barrier(), selfNodeID)
+}
 
-	singleReplica := &placement.Placement{
+// checkKeyDeliveryToReplica asks deliverer, before dst is added to p, whether
+// dst can take the key deliverTenantKeyToReplica ships it once it is. A
+// tenant whose barrier cannot be looked up is no refusal: the delivery
+// reports it.
+func checkKeyDeliveryToReplica(ctx context.Context, deliverer KeyDistributor, lookup TenantBarrierLookup, p *placement.Placement, dst placement.Replica, selfNodeID string) error {
+	tb, lookupErr := lookup.GetTenant(p.TenantID)
+	if lookupErr != nil || tb.Barrier().ActiveStrategy() == seal.StrategySystemBarrier {
+		return nil
+	}
+	return deliverer.CheckTenantKeyDelivery(ctx, singleReplicaPlacement(p, dst), tb.Barrier(), selfNodeID)
+}
+
+// singleReplicaPlacement is p's group with dst as its only replica, so a key
+// delivery reaches exactly that one recipient.
+func singleReplicaPlacement(p *placement.Placement, dst placement.Replica) *placement.Placement {
+	return &placement.Placement{
 		TenantID: p.TenantID,
 		Database: p.Database,
 		ShardID:  p.ShardID,
 		RF:       1,
 		Replicas: []placement.Replica{dst},
 	}
-	return deliverer.DistributeTenantKey(ctx, singleReplica, tb.Barrier(), selfNodeID)
 }
 
 // deliverTenantKeyToReplicaWithRetry wraps deliverTenantKeyToReplica with a
@@ -637,6 +657,13 @@ func addObserverReplica(
 	// it was, so no reconciler starts a shard there.
 	if _, aerr := admitReplica(raftHost, current.ShardID, r.RaftAddr); aerr != nil {
 		return current, nil, false, aerr
+	}
+	// Refuse a replica that cannot take the tenant's key for the same reason:
+	// once placed it would wait for a key no later pass sends.
+	if kd != nil && bl != nil {
+		if cerr := checkKeyDeliveryToReplica(ctx, kd, bl, current, r, selfNodeID); cerr != nil {
+			return current, nil, false, cerr
+		}
 	}
 	updated = clonePlacementWithReplica(current, r)
 	swapped, perr := ps.CompareAndSwapPlacement(ctx, current, updated)
@@ -2325,7 +2352,7 @@ func (s *DatabaseService) createForTenantWithCredentials(ctx context.Context, cf
 	// failure rolls the create back so the database is never left without a
 	// placement entry that downstream stages depend on.
 	if info.Backend == database.BackendRaft && s.placementStore != nil && s.placementScheduler != nil {
-		plan, placeErr := s.persistPlacement(ctx, tenantID, &info)
+		plan, placeErr := s.persistPlacement(ctx, tenantID, &info, tenantBarrierAutoUnseal)
 		if placeErr != nil {
 			rbCtx, cancel := database.DropRollbackContext(ctx)
 			defer cancel()
@@ -2345,6 +2372,28 @@ func (s *DatabaseService) createForTenantWithCredentials(ctx context.Context, cf
 	return &info, nil
 }
 
+// shipsTenantKey reports whether this node delivers a placed tenant's barrier
+// key to the follower replicas: not for a platform-custody tenant, and not
+// where no key distributor is wired.
+func (s *DatabaseService) shipsTenantKey(autoUnseal bool) bool {
+	return !autoUnseal && s.keyDistributor != nil && s.barrierLookup != nil && s.localNodeID != ""
+}
+
+// checkKeyDelivery refuses plan, before it is stored, when one of its replicas
+// cannot take the tenant key inviteReplicas ships afterwards: the replica
+// would wait for a key no later pass sends. A tenant whose barrier cannot be
+// looked up is no refusal: inviteReplicas reports it.
+func (s *DatabaseService) checkKeyDelivery(ctx context.Context, plan *placement.Placement, autoUnseal bool) error {
+	if !s.shipsTenantKey(autoUnseal) {
+		return nil
+	}
+	tb, lookupErr := s.barrierLookup.GetTenant(plan.TenantID)
+	if lookupErr != nil {
+		return nil
+	}
+	return s.keyDistributor.CheckTenantKeyDelivery(ctx, plan, tb.Barrier(), s.localNodeID)
+}
+
 // inviteReplicas does the best-effort steps that follow persisting a
 // dedicated-raft placement: shipping the tenant barrier key to the follower
 // replicas and, on the leader, adding them to the group. Neither failure fails
@@ -2357,7 +2406,7 @@ func (s *DatabaseService) inviteReplicas(ctx context.Context, tenantID, name str
 	// pull the key during their own shard start sequence (Phase 4c-1d).
 	// All three of keyDistributor, barrierLookup, and localNodeID must be
 	// present; single-node or non-clustered deployments leave them unset.
-	if plan != nil && !autoUnseal && s.keyDistributor != nil && s.barrierLookup != nil && s.localNodeID != "" {
+	if plan != nil && s.shipsTenantKey(autoUnseal) {
 		tb, lookupErr := s.barrierLookup.GetTenant(tenantID)
 		if lookupErr != nil {
 			s.logger.Warn("clusterkeys: tenant barrier lookup failed, skipping key distribution",
@@ -2469,8 +2518,9 @@ func (s *DatabaseService) validateRaftTopology(name string, requested, resolved 
 // follower resolves its own local pool path when the reconciler materializes
 // the replica (Phase 4c-1d, BUG 1 fix). The computed plan is returned so the
 // caller can pass it directly to the key distributor without a round-trip
-// Store.Get call.
-func (s *DatabaseService) persistPlacement(ctx context.Context, tenantID string, info *database.DatabaseInfo) (*placement.Placement, error) {
+// Store.Get call. A plan with a replica that cannot take the tenant's key is
+// refused and not stored (checkKeyDelivery).
+func (s *DatabaseService) persistPlacement(ctx context.Context, tenantID string, info *database.DatabaseInfo, autoUnseal bool) (*placement.Placement, error) {
 	rf := info.Replicas
 	if rf < 1 {
 		rf = 1
@@ -2491,6 +2541,9 @@ func (s *DatabaseService) persistPlacement(ctx context.Context, tenantID string,
 	// replicated placement table so followers materialized by the reconciler
 	// route this shard's Raft log to a tenant-barrier-encrypted dedicated WAL.
 	plan.DedicatedWAL = info.DedicatedWAL
+	if err := s.checkKeyDelivery(ctx, plan, autoUnseal); err != nil {
+		return nil, err
+	}
 	if err := s.placementStore.Put(ctx, plan); err != nil {
 		return nil, err
 	}

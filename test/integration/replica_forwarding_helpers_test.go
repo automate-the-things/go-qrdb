@@ -36,7 +36,6 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/cert/certtest"
-	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
@@ -309,15 +308,16 @@ func startFwdClusterWith(t *testing.T, n int, embedded map[int]fwdEmbedded, behi
 	if err != nil {
 		t.Fatalf("certtest.NewCSR: %v", err)
 	}
-	// The create needs two cluster features, which each node observes on its
-	// own schedule and, on a loaded host, after the warmup write. A raft
+	// The create needs three cluster features, which each node observes on its
+	// own schedule and, on a loaded host, after the warmup write. The tenant's
+	// shard ID is claimed once cluster-shard-ids is active. A raft
 	// tenant has a barrier key of its own, which every node holds only once
 	// per-node-barrier-keys is active: until then the create is refused before
 	// any side effect. The tenant's barrier init claim needs guarded-writes,
 	// and that refusal comes after the tenant record is written, so the create
 	// is undone and the ID stays refused until every node has cleaned up
-	// (go-qrdb#2949). So the create waits until every node has both active.
-	c.waitForFeatures(t, 90*time.Second, featuregate.GuardedWrites, featuregate.PerNodeBarrierKeys)
+	// (go-qrdb#2949). So the create waits until every node has all three active.
+	c.waitForFeatures(t, 90*time.Second, raftTenantFeatures...)
 	// Only the refusals fwdActivationPending names are retried; any other
 	// answer is the test's verdict.
 	var (

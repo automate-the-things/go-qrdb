@@ -439,6 +439,33 @@ func TestSeal_ChoosesTheFirstAdmittedSuite(t *testing.T) {
 	}
 }
 
+// TestSeal_RefusesARepeatedSuiteName: an offer that names one suite twice is
+// refused before anything is sealed, whether the repeated suite is the one
+// that would be chosen or one this build does not know.
+func TestSeal_RefusesARepeatedSuiteName(t *testing.T) {
+	secret := []byte("secret-key-material-bytes-32byte")
+	unknown := OfferedKey{Suite: "of-a-later-build", PublicKey: []byte{1}}
+	p256 := offerOf(t, &mustP256(t).PublicKey)[0]
+	p256Other := offerOf(t, &mustP256(t).PublicKey)[0]
+	p384 := offerOf(t, &mustP384(t).PublicKey)[0]
+	for _, tc := range []struct {
+		name  string
+		offer []OfferedKey
+	}{
+		{"the chosen suite, one key", []OfferedKey{p256, p256}},
+		{"the chosen suite, two keys", []OfferedKey{p256, p384, p256Other}},
+		{"a suite that is not chosen", []OfferedKey{p384, p256, p256Other}},
+		{"an unknown suite", []OfferedKey{unknown, p256, unknown}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env, err := Seal(tc.offer, goodMeta(), secret)
+			if env != nil || !errors.Is(err, ErrUnsupportedKey) {
+				t.Fatalf("Seal = (%v, %v), want ErrUnsupportedKey and no envelope", env, err)
+			}
+		})
+	}
+}
+
 // suiteRecipient is a node that offers one suite.
 type suiteRecipient struct {
 	suite string
@@ -498,6 +525,41 @@ func TestSealOpen_RoundTripEverySuite(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// TestSealOpen_SecondOfferedKey: a sender that does not admit the first suite a
+// node offers seals to the second, and the node opens the envelope with its
+// second key. The sender is in FIPS mode and the node is not.
+func TestSealOpen_SecondOfferedKey(t *testing.T) {
+	if requireRefusedInFIPSMode(t, KEMX25519) {
+		return
+	}
+	x25519, err := suites[KEMX25519].GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p256 := mustP256(t)
+	recv, err := NewReceiver([]Decrypter{x25519, softwareDecrypter(t, p256)}, goodMeta().TargetNodeID)
+	if err != nil {
+		t.Fatalf("NewReceiver: %v", err)
+	}
+	offer := append([]OfferedKey{{Suite: KEMX25519, PublicKey: x25519.PublicKey().Bytes()}}, offerOf(t, &p256.PublicKey)...)
+	secret := []byte("secret-key-material-bytes-32byte")
+
+	var env *Envelope
+	t.Run("sender", func(t *testing.T) {
+		withFIPSMode(t, true)
+		if env, err = Seal(offer, goodMeta(), secret); err != nil {
+			t.Fatalf("Seal: %v", err)
+		}
+	})
+	if env == nil || env.Suite != KEMP256 || !slices.Equal(env.Offer, []string{KEMX25519, KEMP256}) {
+		t.Fatalf("envelope = %+v, want the second suite of the whole offer", env)
+	}
+	got, err := recv.Open(env)
+	if err != nil || !bytes.Equal(got, secret) {
+		t.Fatalf("Open = %q, %v, want the sealed plaintext", got, err)
 	}
 }
 
