@@ -596,7 +596,159 @@ CONSOLE_SIGNER=x'; do
 done
 
 # ---------------------------------------------------------------------------
-# 7. No other command and no flag.
+# 7. Two runs in one checkout. The first is a make target that embeds the
+#    console, and its compiler is a stub: it waits until the second run has
+#    ended or says that it waits, and then copies webui_dist/, which is what a
+#    compile would embed.
+# ---------------------------------------------------------------------------
+cat >"$D/stubs/stub-go" <<EOF
+#!/bin/sh
+D='$D'
+EOF
+cat >>"$D/stubs/stub-go" <<'EOF'
+[ "$1" = build ] || exit 0
+: >"$D/compiling"
+n=0
+until [ -e "$D/second.done" ] || grep -q '^waiting for ' "$D/second.out" 2>/dev/null || [ "$n" -ge 300 ]; do
+	sleep 0.1
+	n=$((n + 1))
+done
+mkdir -p "$D/embedded"
+cp -r cmd/qrdbd/webui_dist "$D/embedded/$$"
+while [ "$1" != -o ]; do shift; done
+mkdir -p "$(dirname "$2")"
+echo binary >"$2"
+EOF
+chmod +x "$D/stubs/stub-go"
+
+# wait_for FILE: FILE is there, after 30 seconds at most.
+wait_for() {
+	n=0
+	while [ ! -e "$1" ] && [ "$n" -lt 300 ]; do
+		sleep 0.1
+		n=$((n + 1))
+	done
+	[ -e "$1" ]
+}
+
+# start_first TARGET ARG...: a fresh tree with the archive kept, and make
+# TARGET in it, in the background, up to its first compile.
+start_first() {
+	tree "$GOOD"
+	keep "$GOOD"
+	printf '#!/bin/sh\n' >"$T/scripts/check-release-artifacts.sh"
+	chmod +x "$T/scripts/check-release-artifacts.sh"
+	rm -rf "${D:?}/embedded" "${D:?}/compiling" "${D:?}/second.done" "${D:?}/second.out"
+	(cd "$T" && PATH="$D/stubs:$PATH" "$MAKE" --no-print-directory GO=stub-go "$@") >"$D/first.out" 2>&1 &
+	first=$!
+	wait_for "$D/compiling" || bad "make $1 compiles nothing: $(cat "$D/first.out")"
+}
+
+# first_embeds LABEL COMPILES: the first run succeeds, and each of its COMPILES
+# compiles found the whole bundle.
+first_embeds() {
+	rc=0
+	wait "$first" || rc=$?
+	differ=
+	compiles=0
+	for embedded in "$D/embedded"/*; do
+		[ -d "$embedded" ] || continue
+		compiles=$((compiles + 1))
+		diff -r "$D/good/$TOP" "$embedded" >"$D/diff" 2>&1 || differ=$(cat "$D/diff")
+	done
+	if [ "$rc" -eq 0 ] && [ "$compiles" -eq "$2" ] && [ -z "$differ" ]; then
+		ok "$1 embeds the bundle it staged"
+	else
+		bad "$1: rc=$rc, $compiles compiles, $differ $(cat "$D/first.out")"
+	fi
+}
+
+# second COMMAND...: runs COMMAND in the tree and leaves its status in rc.
+second() {
+	rc=0
+	(cd "$T" && PATH="$D/stubs:$PATH" "$@") >"$D/second.out" 2>&1 || rc=$?
+	: >"$D/second.done"
+}
+
+# during LABEL COMPILES TARGET ARG...: a fetch while make TARGET compiles.
+during() {
+	label=$1
+	compiles_want=$2
+	shift 2
+	start_first "$@"
+	second "$MAKE" --no-print-directory fetch-console
+	second_rc=$rc
+	first_embeds "$label, with a fetch at the same time," "$compiles_want"
+	if [ "$second_rc" -eq 0 ] && [ -z "$(dist_files)" ] && cmp -s "$KEPT" "$GOOD"; then
+		ok "the fetch during $label does its work afterwards"
+	else
+		bad "the fetch during $label: rc=$second_rc $(cat "$D/second.out")"
+	fi
+}
+during "make build-server-webui" 1 build-server-webui GO_BUILD_TAGS=
+during "make build-server WITH_WEBUI=1" 1 build-server WITH_WEBUI=1 GO_BUILD_TAGS=
+during "make release-cross WITH_WEBUI=1" 4 release-cross PLATFORM=linux/amd64 WITH_WEBUI=1 GO_BUILD_TAGS=
+during "make release-artifacts WITH_WEBUI=1" 8 release-artifacts WITH_WEBUI=1 GO_BUILD_TAGS= "RELEASE_PLATFORMS=linux/amd64 linux/arm64"
+
+# A second build that is refused: it empties webui_dist/, but only once the
+# first has ended.
+start_first build-server-webui GO_BUILD_TAGS=
+rm "${KEPT:?}"
+second "$MAKE" --no-print-directory GO=stub-go build-server-webui GO_BUILD_TAGS=
+second_rc=$rc
+first_embeds "make build-server-webui, with a refused build at the same time," 1
+if [ "$second_rc" -ne 0 ] && grep -q '^stage-console: .*run make fetch-console' "$D/second.out" && [ -z "$(dist_files)" ]; then
+	ok "the refused build leaves webui_dist/ empty afterwards"
+else
+	bad "the refused build: rc=$second_rc $(cat "$D/second.out")"
+fi
+
+# A run that is ended while it waits has no lock, so it changes nothing.
+start_first build-server-webui GO_BUILD_TAGS=
+"$T/scripts/stage-console.sh" stage >"$D/stopped.out" 2>&1 &
+stopped=$!
+n=0
+until grep -q '^waiting for ' "$D/stopped.out" || [ "$n" -ge 300 ]; do
+	sleep 0.1
+	n=$((n + 1))
+done
+kill -TERM "$stopped" || bad "a second run of stage does not wait: $(cat "$D/stopped.out")"
+: >"$D/second.done"
+first_embeds "make build-server-webui, with a run that is stopped as it waits," 1
+rc=0
+wait "$stopped" || rc=$?
+if [ "$rc" -eq 143 ] && diff -r "$D/good/$TOP" "$DIST" >"$D/diff" 2>&1; then
+	ok "a run that is stopped as it waits leaves webui_dist/ as it is"
+else
+	bad "a run that is stopped as it waits: rc=$rc $(cat "$D/stopped.out" "$D/diff")"
+fi
+
+# The command of stage: its status is the script's, and a failed compile is no
+# refusal. No working directory is left while it runs.
+tree "$GOOD"
+keep "$GOOD"
+run stage -- sh -c "ls -A '$T/bin'; exit 7"
+if [ "$rc" -eq 7 ] && [ -f "$DIST/index.html" ] && ! grep -q '^\.console' "$D/out"; then
+	ok "stage runs a command after the staging and exits with its status"
+else
+	bad "stage with a command: rc=$rc $(cat "$D/out")"
+fi
+
+# Without flock two runs cannot be kept apart: no run is let through.
+mkdir "$D/noflock"
+for tool in cat cp cut dirname grep head mkdir mktemp mv rm rmdir sh sha256sum tail tar; do
+	ln -s "$(command -v "$tool")" "$D/noflock/$tool"
+done
+for command in fetch stage; do
+	tree "$GOOD"
+	keep "$GOOD"
+	rc=0
+	PATH="$D/noflock" "$T/scripts/stage-console.sh" "$command" >"$D/out" 2>&1 || rc=$?
+	refused "$command without flock" "flock\(1\) is not installed"
+done
+
+# ---------------------------------------------------------------------------
+# 8. No other command and no flag.
 # ---------------------------------------------------------------------------
 tree "$GOOD"
 # usage_refused ARG...: stage-console.sh prints its usage for these arguments
@@ -612,6 +764,8 @@ usage_refused() {
 usage_refused
 usage_refused unstage
 usage_refused stage --force
+usage_refused stage --
+usage_refused stage true
 usage_refused fetch 1.2.3
 usage_refused bump
 
