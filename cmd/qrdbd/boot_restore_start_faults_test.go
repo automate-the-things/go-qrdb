@@ -119,7 +119,7 @@ func TestComposeStandaloneSystem_RestoreFailure(t *testing.T) {
 	units := server.NewStandaloneUnits(nil)
 	injected := errors.New("injected system restore fault")
 	ran := false
-	local, err := composeStandaloneSystem(database.BackendPebble, stg, nil, nil, units, func() error {
+	local, err := composeStandaloneSystem(database.BackendPebble, stg, "", nil, nil, units, func() error {
 		ran = true
 		return injected
 	})
@@ -139,7 +139,7 @@ func TestComposeStandaloneSystem_EngineFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	units := server.NewStandaloneUnits(nil)
-	local, err := composeStandaloneSystem(database.BackendMemory, stg, nil, nil, units, nil)
+	local, err := composeStandaloneSystem(database.BackendMemory, stg, "", nil, nil, units, nil)
 	var engineErr *lifecycle.LocalEngineError
 	if local != nil || !errors.As(err, &engineErr) {
 		t.Fatalf("composeStandaloneSystem over a closed store = %v, %v; want *lifecycle.LocalEngineError", local, err)

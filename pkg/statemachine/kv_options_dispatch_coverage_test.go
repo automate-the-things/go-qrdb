@@ -28,7 +28,7 @@ import (
 )
 
 // ---------------------------------------------------------------------------
-// WithKVLogger option (0% coverage)
+// WithKVLogger option
 // ---------------------------------------------------------------------------
 
 func TestWithKVLogger_SetsLogger(t *testing.T) {
@@ -40,7 +40,7 @@ func TestWithKVLogger_SetsLogger(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// handleTSWriteBatch (0% coverage)
+// handleTSWriteBatch
 // ---------------------------------------------------------------------------
 
 func TestKVDispatch_TSWriteBatch_Success(t *testing.T) {

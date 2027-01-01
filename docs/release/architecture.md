@@ -213,10 +213,15 @@ qrdbd and the headless qrdb CLI twice:
   every server tarball entry's mtime are `SOURCE_DATE_EPOCH`, by default the
   commit's time, `gitCommit` is the full hash (a short one's length depends
   on the clone), and `-buildvcs=false` keeps the checkout's state out of the
-  binary. Two builds of one commit with one toolchain therefore give the same
-  `SHA256SUMS`, and `make repro-compare` names every file in which two builds
-  differ or which holds its builder's path, home, user or host name
-  ([cli.md](cli.md)).
+  binary. An SBOM's timestamp is that time too, and it lists what was built or
+  resolved, never where. Two builds of one commit with one toolchain therefore
+  give the same assets, SBOMs included, and `make repro-compare` names every
+  file in which two builds differ or which holds its builder's path, home,
+  user or host name ([cli.md](cli.md)). `release.yml` builds the assets twice,
+  on two runners, and publishes the first build only when that comparison
+  passes. The image's SBOM is the exception: the job that builds the image
+  writes it once and both builds carry that file, so the comparison says
+  nothing about the image.
 - **Integrity is `SHA256SUMS`,** over every binary, attached with them. The
   release carries no separate signature; the tag is the provenance of the
   tree the binaries were built from: signed by the operator for a
@@ -451,7 +456,7 @@ An empty pattern, a failed diff, an empty list, a run off a pull request and
 `docker-build` builds the toolchain image alone and outputs an empty
 `it_image`, `lint` skips its gosec step, and the code and full jobs skip. No
 CI Go job embeds a front end build (`GO_BUILD_TAGS` holds neither `desktop`
-nor `qrdbd_webui`; the console front end lives in the qrdb-console
+nor `webui`; the console front end lives in the qrdb-console
 repository).
 
 The `ci:full` label selects no tier (ci-template v1.41): every non-draft pull
