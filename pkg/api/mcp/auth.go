@@ -338,7 +338,24 @@ func writeAuthenticationRefusal(w http.ResponseWriter, err error, bearerChalleng
 	}
 	// The refusal's own message rides in REST's JSON error body, so a client
 	// shows the same typed refusal on every transport.
-	authmw.WriteJSONError(w, status, err.Error())
+	writeRefusalBody(w, status, err)
+}
+
+// httpRefusalBody is REST's JSON error body: the refusal's message and, under
+// code, its stable reason when it has one.
+type httpRefusalBody struct {
+	Error string `json:"error"`
+	Code  string `json:"code,omitempty"`
+}
+
+// writeRefusalBody answers status with err's message and, for a caller whose
+// own tenant is sealed, the reason TENANT_SEALED (authRefusalReason).
+func writeRefusalBody(w http.ResponseWriter, status int, err error) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	if encErr := json.NewEncoder(w).Encode(httpRefusalBody{Error: err.Error(), Code: authRefusalReason(err)}); encErr != nil {
+		slog.Error("mcp: JSON encode error", "error", encErr)
+	}
 }
 
 // defaultMaxRequestBodyBytes bounds an authenticated MCP HTTP request body

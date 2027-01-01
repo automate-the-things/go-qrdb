@@ -16,6 +16,7 @@ package mcp
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -25,9 +26,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/internal/tenantseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
+	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 )
 
@@ -225,6 +229,69 @@ func TestAuthenticateHandler_StoreUnavailable503(t *testing.T) {
 			}
 			if reached {
 				t.Fatal("a refused request reached the MCP handler")
+			}
+		})
+	}
+}
+
+
+// certStubAuthenticator authenticates every request as a user of acme who
+// presented a certificate.
+type certStubAuthenticator struct{}
+
+func (certStubAuthenticator) Name() string { return auth.MethodMTLS }
+
+func (certStubAuthenticator) Authenticate(context.Context) (*auth.Identity, error) {
+	return &auth.Identity{Subject: "bob", TenantID: "acme"}, nil
+}
+
+// sealedUserStore is the user store of a sealed tenant.
+type sealedUserStore struct {
+	user.UserServicer
+	sealedTenant string
+}
+
+func (s sealedUserStore) GetUserByUsername(ctx context.Context, _, _ string) (*user.User, error) {
+	return nil, tenantseal.ForCaller(ctx, s.sealedTenant, seal.ErrSealed)
+}
+
+// A request refused at authentication because its tenant is sealed is answered
+// 503 with the reason under code, for the certificate of that tenant only.
+func TestAuthenticateHandler_TenantSealedReason(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		authn  auth.Authenticator
+		sealed string
+		want   string
+	}{
+		{"certificate of the tenant", certStubAuthenticator{}, "acme", replicaforward.ReasonTenantSealed},
+		{"certificate of another tenant", certStubAuthenticator{}, "vault", ""},
+		{"no certificate", &bearerStubAuthenticator{token: "Bearer good"}, "t1", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &Server{}
+			WithAuthMiddleware(authmw.New(&auth.NoopAuthorizer{}, authmw.WithRoleResolver(authtest.BuiltInRoles(t)),
+				authmw.WithAuthenticator(tc.authn),
+				authmw.WithUserService(sealedUserStore{sealedTenant: tc.sealed})))(s)
+			h := s.authenticateHandler(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+				t.Error("a refused request reached the MCP handler")
+			}))
+			req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(toolsListBody))
+			req.Header.Set("Authorization", "Bearer good")
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != http.StatusServiceUnavailable {
+				t.Fatalf("status = %d, want 503; body %q", rec.Code, rec.Body.String())
+			}
+			if got := rec.Header().Get("Content-Type"); got != "application/json" {
+				t.Errorf("Content-Type = %q, want application/json", got)
+			}
+			var body map[string]string
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+				t.Fatalf("body %q: %v", rec.Body.String(), err)
+			}
+			if code, has := body["code"]; code != tc.want || has != (tc.want != "") || body["error"] == "" {
+				t.Fatalf("body = %v, want the message and the code %q", body, tc.want)
 			}
 		})
 	}
