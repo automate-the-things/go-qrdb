@@ -17,12 +17,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
 // systemNodeAdmin is an admin service that takes the system-node mark on every
@@ -104,6 +107,67 @@ func TestHandler_SetSystemNode_Refusals(t *testing.T) {
 			}
 			if admin, ok := tc.admin.(*systemNodeAdmin); ok && tc.status == http.StatusBadRequest && admin.got != "" {
 				t.Fatalf("a refused request reached the service: %q", admin.got)
+			}
+		})
+	}
+}
+
+// TestHandler_SetSystemNode_ForwardsOnNotLeader: a withdrawal runs on the
+// system shard's leader, so a follower sends it there as it came.
+func TestHandler_SetSystemNode_ForwardsOnNotLeader(t *testing.T) {
+	const body = `{"replica_id":4,"system_node":false}`
+	var got string
+	leader := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read the forwarded body: %v", err)
+		}
+		got = r.URL.Path + " " + string(raw)
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
+	}))
+	defer leader.Close()
+
+	admin := &systemNodeAdmin{err: &service.NotLeaderError{ShardID: 1, LeaderID: 2, LeaderAddress: "10.0.0.2:63001"}}
+	reg := NewPeerAdminRegistry("63002")
+	reg.Register("10.0.0.2:63001", leader.URL)
+	srv := NewServer(&mockKVService{}, admin, "127.0.0.1:0", WithLeaderForwarding(reg))
+	rec := httptest.NewRecorder()
+	srv.handleSetSystemNode(rec, httptest.NewRequest(http.MethodPost, "/v1/cluster/members/system-node", strings.NewReader(body)))
+
+	if want := "/v1/cluster/members/system-node " + body; rec.Code != http.StatusOK || got != want {
+		t.Fatalf("status = %d, the leader got %q; want %d and %q", rec.Code, got, http.StatusOK, want)
+	}
+}
+
+// TestHandler_SystemNodeRefusals_AreTyped: a vote refused to a node that is no
+// system node, and a withdrawal from a member, are conflicts that carry their
+// reason, so the client rebuilds the typed error.
+func TestHandler_SystemNodeRefusals_AreTyped(t *testing.T) {
+	vote := &service.NotSystemNodeError{ShardID: 1, ReplicaID: 4}
+	for name, tc := range map[string]struct {
+		admin      service.AdminServicer
+		path, body string
+		code       string
+	}{
+		"add": {
+			&mockAdminService{addMemberFn: func(context.Context, uint64, uint64, string) error { return vote }},
+			"/membership/add", `{"shard_id":1,"replica_id":4,"address":"10.0.0.4:63001"}`, transport.ReasonNotSystemNode,
+		},
+		"promote": {
+			&mockAdminService{promoteMemberFn: func(context.Context, uint64, uint64) error { return vote }},
+			"/membership/promote", `{"shard_id":1,"replica_id":4}`, transport.ReasonNotSystemNode,
+		},
+		"withdrawal": {
+			&systemNodeAdmin{err: &service.SystemNodeMemberError{ShardID: 1, ReplicaID: 4}},
+			"/v1/cluster/members/system-node", `{"replica_id":4,"system_node":false}`, transport.ReasonSystemNodeMember,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			srv := NewServer(&mockKVService{}, tc.admin, "127.0.0.1:0")
+			srv.dispatch(rec, httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body)))
+			if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), tc.code) {
+				t.Fatalf("status = %d body=%q, want %d with %s", rec.Code, rec.Body.String(), http.StatusConflict, tc.code)
 			}
 		})
 	}

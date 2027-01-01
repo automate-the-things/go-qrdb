@@ -58,6 +58,7 @@ var refusals = []refusalEncoder{
 	vectorRefusal,
 	featureGateRefusal,
 	placementPolicyRefusal,
+	systemNodeRefusal,
 	indexPageRefusal,
 }
 
@@ -124,6 +125,21 @@ func vlogRefusal(err error) (string, map[string]string, bool) {
 	}
 	if e, ok := errors.AsType[*vlog.ExpireNotAllowedError](err); ok {
 		return vlog.ReasonExpireNotAllowed, e.Metadata(), true
+	}
+	return "", nil, false
+}
+
+// systemNodeRefusal carries the refusals of the system shard's voters -- a
+// vote for a node that is no system node, and the withdrawal of a member's
+// record -- so a client on any transport rebuilds the typed error.
+func systemNodeRefusal(err error) (string, map[string]string, bool) {
+	if e, ok := errors.AsType[*service.NotSystemNodeError](err); ok {
+		md := (&transport.NotSystemNodeError{ShardID: e.ShardID, ReplicaID: e.ReplicaID}).Metadata()
+		return transport.ReasonNotSystemNode, md, true
+	}
+	if e, ok := errors.AsType[*service.SystemNodeMemberError](err); ok {
+		md := (&transport.SystemNodeMemberError{ShardID: e.ShardID, ReplicaID: e.ReplicaID}).Metadata()
+		return transport.ReasonSystemNodeMember, md, true
 	}
 	return "", nil, false
 }

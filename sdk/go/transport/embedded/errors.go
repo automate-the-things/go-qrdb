@@ -211,6 +211,16 @@ func translateError(err error) error {
 		return &transport.NamespaceExistsError{Namespace: nse.Namespace}
 	}
 
+	var nsn *service.NotSystemNodeError
+	if errors.As(err, &nsn) {
+		return &transport.NotSystemNodeError{ShardID: nsn.ShardID, ReplicaID: nsn.ReplicaID}
+	}
+
+	var snm *service.SystemNodeMemberError
+	if errors.As(err, &snm) {
+		return &transport.SystemNodeMemberError{ShardID: snm.ShardID, ReplicaID: snm.ReplicaID}
+	}
+
 	var dme *service.DimensionMismatchError
 	if errors.As(err, &dme) {
 		return &transport.DimensionMismatchError{Expected: dme.Expected, Got: dme.Actual}
