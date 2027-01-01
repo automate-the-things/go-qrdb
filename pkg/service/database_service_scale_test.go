@@ -14,13 +14,18 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"log/slog"
 	"os"
+	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
@@ -1723,9 +1728,223 @@ func TestTransferLeadershipAwayFromRemoved_TimesOutWhenTransferNeverCompletes(t 
 	if lte.ShardID != 500 || lte.FromReplicaID != 1 {
 		t.Errorf("LeaderTransferTimeoutError = %+v, want ShardID=500 FromReplicaID=1", lte)
 	}
-	if len(host.transferCalls) != 1 {
-		t.Errorf("expected exactly 1 RequestLeaderTransfer call, got %d", len(host.transferCalls))
+	if len(host.transferCalls) != 2 {
+		t.Errorf("expected exactly 2 RequestLeaderTransfer calls, got %d", len(host.transferCalls))
 	}
+}
+
+// secondRequestRaftHost is a fakeRaftHost whose transfer target ignores the
+// first request, as in its post-restart vote hold-down, and takes over on the
+// second.
+type secondRequestRaftHost struct {
+	*fakeRaftHost
+}
+
+func (h *secondRequestRaftHost) RequestLeaderTransfer(ctx context.Context, shardID, targetReplicaID uint64) error {
+	h.transferNoop = len(h.transferCalls) == 0
+	return h.fakeRaftHost.RequestLeaderTransfer(ctx, shardID, targetReplicaID)
+}
+
+// TestTransferLeadershipAwayFromRemoved_AsksAgainAfterAnIgnoredRequest
+// verifies the removal path sends the request to the same target a second
+// time, and succeeds when the target takes over on it.
+func TestTransferLeadershipAwayFromRemoved_AsksAgainAfterAnIgnoredRequest(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		host := &secondRequestRaftHost{fakeRaftHost: &fakeRaftHost{leaderID: 1, leaderOK: true}}
+		start := time.Now()
+		if err := transferLeadershipAwayFromRemoved(context.Background(), host, nil, nil, transferPlacement(), 500, 1); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if waited := time.Since(start); waited < defaultLeaderTransferRetryInterval {
+			t.Errorf("settled after %v, want the second request no sooner than %v", waited, defaultLeaderTransferRetryInterval)
+		}
+		if len(host.transferCalls) != 2 {
+			t.Fatalf("expected 2 RequestLeaderTransfer calls, got %d", len(host.transferCalls))
+		}
+		for i, call := range host.transferCalls {
+			if call.shardID != 500 || call.targetReplicaID != 2 {
+				t.Errorf("transfer call %d = %+v, want shard 500 to replica 2", i, call)
+			}
+		}
+	})
+}
+
+// repeatedTransfer models the leader of a shard whose transfer target ignores
+// the first request. As Raft does, it refuses proposals while a transfer is
+// active and drops a request made meanwhile without telling the caller.
+type repeatedTransfer struct {
+	leader uint64
+	// lapse is how long the first transfer stays active.
+	lapse time.Duration
+	// refusals is how many repeats the host turns away with an error.
+	refusals int
+	// deaf makes the target ignore the repeat too.
+	deaf bool
+	// atRepeat, when set, stands in for the checkpoint ahead of a repeat once
+	// the first transfer has lapsed. A nil answer never arrives.
+	atRepeat func() <-chan error
+
+	first       time.Time   // when the first request was accepted
+	accepted    []time.Time // requests Raft acted on
+	dropped     int         // requests made while a transfer was active
+	checkpoints []time.Time // checkpoints that applied
+}
+
+func (r *repeatedTransfer) request(target uint64) error {
+	switch {
+	case len(r.accepted) == 0:
+		r.first = time.Now()
+	case r.refusals > 0:
+		r.refusals--
+		return quicraft.ErrSystemBusy
+	case time.Since(r.first) < r.lapse:
+		r.dropped++
+		return nil
+	case !r.deaf:
+		r.leader = target
+	}
+	r.accepted = append(r.accepted, time.Now())
+	return nil
+}
+
+func (r *repeatedTransfer) checkpoint() <-chan error {
+	answer := make(chan error, 1)
+	switch {
+	case len(r.accepted) > 0 && time.Since(r.first) < r.lapse:
+		answer <- &ProposeError{Err: quicraft.ErrTransferInProgress}
+	case len(r.accepted) > 0 && r.atRepeat != nil:
+		return r.atRepeat()
+	default:
+		r.checkpoints = append(r.checkpoints, time.Now())
+		answer <- nil
+	}
+	return answer
+}
+
+// host is a Host over r, for the lease checkpoints and a shared-shard move.
+func (r *repeatedTransfer) host() *mockHost {
+	return &mockHost{
+		getLeaderIDFn: func(uint64) (uint64, bool, error) { return r.leader, true, nil },
+		staleReadFn: func(context.Context, uint64, any) (any, error) {
+			return r.checkpoint(), nil
+		},
+		requestLeaderTransferFn: func(_ context.Context, _, target uint64) error { return r.request(target) },
+	}
+}
+
+// repeatedRaftHost is the RaftHost of a dedicated group over a repeatedTransfer.
+type repeatedRaftHost struct {
+	*fakeRaftHost
+	r *repeatedTransfer
+}
+
+func (h *repeatedRaftHost) LeaderReplicaID(context.Context, uint64) (uint64, bool, error) {
+	return h.r.leader, true, nil
+}
+
+func (h *repeatedRaftHost) RequestLeaderTransfer(_ context.Context, _, target uint64) error {
+	return h.r.request(target)
+}
+
+// testRepeatedTransfer checks the repeat of a leadership transfer away from
+// replica 1 that move performs over r, returning nil once leadership moved.
+func testRepeatedTransfer(t *testing.T, move func(ctx context.Context, r *repeatedTransfer, logger *slog.Logger) error) {
+	const lapse = 2 * time.Second
+	hang := func() <-chan error { return nil }
+	timedOut := func(err error) bool {
+		var lte *LeaderTransferTimeoutError
+		return errors.As(err, &lte)
+	}
+	moved := func(err error) bool { return err == nil }
+	canceled := func(err error) bool { return errors.Is(err, context.Canceled) }
+
+	for name, tc := range map[string]struct {
+		r           repeatedTransfer
+		cancelAfter time.Duration
+		want        func(error) bool
+		accepted    int
+		checkpoints int
+		warnings    int
+	}{
+		"the repeat is accepted": {
+			r: repeatedTransfer{lapse: lapse}, want: moved, accepted: 2, checkpoints: 2},
+		"the first transfer lapses late": {
+			r: repeatedTransfer{lapse: 3250 * time.Millisecond}, want: moved, accepted: 2, checkpoints: 2},
+		"the repeat is refused, then accepted": {
+			r: repeatedTransfer{lapse: lapse, refusals: 2}, want: moved, accepted: 2, checkpoints: 4},
+		"the target never takes over": {
+			r: repeatedTransfer{lapse: lapse, deaf: true}, want: timedOut, accepted: 2, checkpoints: 2},
+		"the first transfer never lapses": {
+			r: repeatedTransfer{lapse: time.Hour}, want: timedOut, accepted: 1, checkpoints: 1},
+		"the checkpoint does not answer": {
+			r: repeatedTransfer{lapse: lapse, refusals: 1, atRepeat: hang}, want: moved, accepted: 2, checkpoints: 1, warnings: 1},
+		"ctx ends during the checkpoint": {
+			r: repeatedTransfer{lapse: lapse, atRepeat: hang}, cancelAfter: 3 * time.Second, want: canceled, accepted: 1, checkpoints: 1},
+		"ctx ends while repeats are refused": {
+			r: repeatedTransfer{lapse: lapse, refusals: 1000}, cancelAfter: 2550 * time.Millisecond, want: canceled, accepted: 1, checkpoints: 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := tc.r
+				r.leader = 1
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				if tc.cancelAfter > 0 {
+					defer time.AfterFunc(tc.cancelAfter, cancel).Stop()
+				}
+				var logged bytes.Buffer
+				start := time.Now()
+				if err := move(ctx, &r, slog.New(slog.NewTextHandler(&logged, nil))); !tc.want(err) {
+					t.Fatalf("transfer = %T (%v)", err, err)
+				}
+				if took := time.Since(start); took > defaultLeaderTransferWaitTimeout+defaultLeaderTransferWaitInterval {
+					t.Errorf("the wait took %v, want it within its bound", took)
+				}
+				if len(r.accepted) != tc.accepted || r.dropped != 0 {
+					t.Errorf("%d requests accepted and %d sent into an active transfer, want %d and 0", len(r.accepted), r.dropped, tc.accepted)
+				}
+				if len(r.checkpoints) != tc.checkpoints {
+					t.Errorf("%d checkpoints applied, want %d", len(r.checkpoints), tc.checkpoints)
+				}
+				if got := strings.Count(logged.String(), "lease checkpoint before leader transfer failed"); got != tc.warnings {
+					t.Errorf("%d checkpoint warnings, want %d:\n%s", got, tc.warnings, logged.String())
+				}
+				if tc.accepted == 2 && tc.warnings == 0 {
+					last := r.checkpoints[len(r.checkpoints)-1]
+					if last.Before(r.first.Add(tc.r.lapse)) || r.accepted[1].Sub(last) > 0 {
+						t.Errorf("last checkpoint %v after the first request and repeat %v after, want the checkpoint after the lapse and right before the repeat",
+							last.Sub(r.first), r.accepted[1].Sub(r.first))
+					}
+				}
+			})
+		})
+	}
+
+	t.Run("leadership moves during the checkpoint", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			r := &repeatedTransfer{leader: 1, lapse: lapse}
+			r.atRepeat = func() <-chan error {
+				r.leader = 3
+				answer := make(chan error, 1)
+				answer <- nil
+				return answer
+			}
+			if err := move(context.Background(), r, nil); err != nil {
+				t.Fatalf("transfer = %v, want nil", err)
+			}
+			if len(r.accepted) != 1 || r.dropped != 0 {
+				t.Fatalf("%d requests accepted and %d dropped, want only the first", len(r.accepted), r.dropped)
+			}
+		})
+	})
+}
+
+// TestTransferLeadershipAwayFromRemoved_Repeat covers the repeat ahead of a
+// removal from a dedicated group.
+func TestTransferLeadershipAwayFromRemoved_Repeat(t *testing.T) {
+	testRepeatedTransfer(t, func(ctx context.Context, r *repeatedTransfer, logger *slog.Logger) error {
+		return transferLeadershipAwayFromRemoved(ctx, &repeatedRaftHost{r: r}, r.host(), logger, transferPlacement(), 500, 1)
+	})
 }
 
 // TestRemoveReplicaFromGroup_NeverCallsLeaderTransfer verifies

@@ -15,6 +15,7 @@ package volume
 
 import (
 	"context"
+	"strconv"
 	"sync"
 	"sync/atomic"
 
@@ -34,6 +35,18 @@ type fakeMVCC struct {
 	// ones included; failPut, when set, is what they return.
 	writes  atomic.Int64
 	failPut atomic.Pointer[error]
+
+	// beforeLeasedPut, when set, runs before a leased write looks its lease
+	// up: the window between Reporter's KeepAlive and its write.
+	beforeLeasedPut func(leaseID int64)
+}
+
+// fakeLeaseNotFoundError stands in for *service.LeaseNotFoundError, which this
+// package cannot import.
+type fakeLeaseNotFoundError struct{ leaseID int64 }
+
+func (e *fakeLeaseNotFoundError) Error() string {
+	return "fakeMVCC: no lease " + strconv.FormatInt(e.leaseID, 10)
 }
 
 // setFailPut sets (or, with nil, clears) the error a write returns.
@@ -60,6 +73,13 @@ func newFakeMVCC(leases *fakeLeases) *fakeMVCC {
 }
 
 func (m *fakeMVCC) PutWithLease(ctx context.Context, key string, value []byte, leaseID int64) (*kv.KeyValue, error) {
+	if m.beforeLeasedPut != nil {
+		m.beforeLeasedPut(leaseID)
+	}
+	if !m.leases.has(leaseID) {
+		m.writes.Add(1)
+		return nil, &fakeLeaseNotFoundError{leaseID: leaseID}
+	}
 	if err := m.Put(ctx, key, value); err != nil {
 		return nil, err
 	}
@@ -95,6 +115,7 @@ type fakeLeases struct {
 	// is running.
 	failGrant     error
 	failKeepAlive error
+	failLeases    error
 }
 
 func newFakeLeases() *fakeLeases {
@@ -164,11 +185,22 @@ func (f *fakeLeases) TimeToLive(_ context.Context, leaseID int64) (*lease.Lease,
 func (f *fakeLeases) Leases(_ context.Context) ([]*lease.Lease, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.failLeases != nil {
+		return nil, f.failLeases
+	}
 	out := make([]*lease.Lease, 0, len(f.ttl))
 	for id, ttl := range f.ttl {
 		out = append(out, &lease.Lease{ID: id, TTL: ttl})
 	}
 	return out, nil
+}
+
+// has reports whether leaseID is granted and neither expired nor revoked.
+func (f *fakeLeases) has(leaseID int64) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	_, ok := f.ttl[leaseID]
+	return ok
 }
 
 // attach records that key is (now also) covered by leaseID.
