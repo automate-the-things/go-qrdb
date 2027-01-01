@@ -1,8 +1,7 @@
-Fixed:
+Changed:
 
-- **An index create sees the writes applied just before it (#1821).** On the
-  Pebble store, a create without key order that was applied together with a
-  delete could keep an entry for the deleted record, and one applied together
-  with a put could miss the new record or a duplicate value. Every index
-  create now reads the records as those writes leave them, so the index is the
-  same however the commands are grouped.
+- **One function clears and refills an index's entries (#1821).** On the
+  Pebble store, every index create and drop goes through it. The form of the
+  command decides which records a create reads: with key order, the records as
+  the commands applied just before it leave them; without, the records
+  committed before them.

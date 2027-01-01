@@ -397,14 +397,18 @@ replays unchanged (#1649; `TestEmbeddedKVStore_GuardedBatchUniqueCompoundTuple`)
   create applied, so a restored index keeps the encoding it was written at and
   is never read in the new one before a create rebuilds it. The Pebble state
   machine records a key-order create's definition in the same catalog keys,
-  in the apply batch; a create without key order removes the record. Every
-  create, whatever its form, checks for duplicates and backfills through the
-  indexed apply batch (`replaceIndex` in `pkg/store/pebble_index_replace.go`,
-  the one place a create or a drop clears or refills an index's key range).
-  It sees each delete and put an earlier entry of the same `Update` staged, so
-  the index holds an entry for every live record and none for a deleted one,
-  and the result does not depend on how the log is grouped into `Update`s.
-  The entries are staged in the apply batch or, when nothing in the `Update`
+  in the apply batch; a create without key order removes the record.
+  `replaceIndex` in `pkg/store/pebble_index_replace.go` is the one place a
+  create or a drop clears or refills an index's key range. The form of the
+  command decides which records a create reads, so members of every release
+  that apply it reach one state. A create with `KeyOrder` backfills through
+  the indexed apply batch: it sees each delete and put an earlier entry of the
+  same `Update` staged, and the index does not depend on how the log is
+  grouped into `Update`s. A create without `KeyOrder`, unless it
+  replaces an ordered index and so keeps key order, backfills from committed
+  storage, and so does the duplicate check of a rescope without
+  `KeyOrderRecord`; a text create that follows a revised create of its name in
+  the same `Update` reads the batch for both. The entries are staged in the apply batch or, when nothing in the `Update`
   stands in the way, committed ahead of it in bounded chunks over a backup of
   the entries they replace, which a failed commit and a reopen after a crash
   put back. Only the revised form adds behaviour: its first create over an

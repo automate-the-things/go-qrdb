@@ -177,8 +177,11 @@ func assertIndexAnswers(t *testing.T, s *PebbleStateMachine, want []string) {
 // TestIndexReplace_DeleteRacesLegacyCreate applies a delete, a put and then a
 // create without KeyOrderRecord in one Update, for each form of the delete
 // and of the create, over a fresh name and over an index the create
-// replaces. The raw entries hold no deleted record, hold the put, and equal
-// those of a second store that applied each command in an Update of its own.
+// replaces. With KeyOrder the raw entries hold no deleted record, hold the
+// put, and equal those of a second store that applied each command in an
+// Update of its own. Without it they name the records committed before the
+// Update, and equal those the merge-base create handler
+// (mergeBaseHandleIndexCreate) leaves for the same Update.
 func TestIndexReplace_DeleteRacesLegacyCreate(t *testing.T) {
 	deleteOp := func(key string) []byte {
 		return mustEncode(protocol.EncodeOp(protocol.OpMVCCDelete, []byte(key), nil, nil, 0))
@@ -220,9 +223,13 @@ func TestIndexReplace_DeleteRacesLegacyCreate(t *testing.T) {
 				name string
 				had  *protocol.IndexCreateOptions
 			}{{"fresh name", nil}, {"existing index", &c.had}} {
-				t.Run(d.name+", "+c.name+", "+over.name, func(t *testing.T) {
+				run := func(t *testing.T, opts protocol.IndexCreateOptions) {
 					grouped, apart := openReplaceStore(t, vfs.NewMem()), openReplaceStore(t, vfs.NewMem())
+					if !opts.KeyOrder {
+						apart.updateHandlers[protocol.OpIndexCreate] = apart.mergeBaseHandleIndexCreate
+					}
 					leaseID := setUpReplaceStore(t, grouped, over.had)
+					committed := liveRecords(t, grouped, opts.KeyPrefix)
 					if other := setUpReplaceStore(t, apart, over.had); other != leaseID {
 						t.Fatalf("the stores granted leases %d and %d; want one ID", leaseID, other)
 					}
@@ -230,21 +237,33 @@ func TestIndexReplace_DeleteRacesLegacyCreate(t *testing.T) {
 					if d.cmd != nil {
 						cmds = append(cmds, d.cmd(leaseID))
 					}
-					cmds = append(cmds, replacePut("doc/5"), replaceCreate(c.opts))
+					cmds = append(cmds, replacePut("doc/5"), replaceCreate(opts))
 
-					inOne, inMany := mustApply(t, grouped, 20, cmds...), mustApplyApart(t, apart, 20, cmds...)
-					if !reflect.DeepEqual(inOne, inMany) {
-						t.Errorf("results in one Update = %+v; one command per Update = %+v", inOne, inMany)
+					reference := mustApplyApart
+					if !opts.KeyOrder {
+						reference = mustApply
 					}
-					want := liveRecords(t, grouped, c.opts.KeyPrefix)
+					got, ref := mustApply(t, grouped, 20, cmds...), reference(t, apart, 20, cmds...)
+					if !reflect.DeepEqual(got, ref) {
+						t.Errorf("results = %+v; the reference store's = %+v", got, ref)
+					}
+					want := liveRecords(t, grouped, opts.KeyPrefix)
 					if slices.Contains(want, d.gone) || !slices.Contains(want, "doc/5") {
 						t.Fatalf("live records = %q; want doc/5 and not %q", want, d.gone)
 					}
-					assertIndexHolds(t, grouped, want)
-					if got, sep := rawIndexEntries(t, grouped, "by_n"), rawIndexEntries(t, apart, "by_n"); !slices.Equal(got, sep) {
-						t.Errorf("raw entries after one Update = %q; one command per Update = %q", got, sep)
+					if !opts.KeyOrder {
+						want = committed
 					}
-				})
+					assertIndexHolds(t, grouped, want)
+					if got, ref := rawIndexEntries(t, grouped, "by_n"), rawIndexEntries(t, apart, "by_n"); !slices.Equal(got, ref) {
+						t.Errorf("raw entries = %q; the reference store's = %q", got, ref)
+					}
+				}
+				name := d.name + ", " + c.name + ", " + over.name
+				t.Run(name, func(t *testing.T) { run(t, c.opts) })
+				keyOrder := c.opts
+				keyOrder.KeyOrder = true
+				t.Run(name+", KeyOrder", func(t *testing.T) { run(t, keyOrder) })
 			}
 		}
 	}
@@ -252,8 +271,9 @@ func TestIndexReplace_DeleteRacesLegacyCreate(t *testing.T) {
 
 // TestIndexReplace_UnflaggedRescope applies a create without Rescope at
 // another KeyPrefix than its index has. With the value type the index holds
-// it changes nothing; with another it rebuilds the index at its own scope
-// from the records its Update leaves there.
+// it changes nothing; with another it rebuilds the index at its own scope,
+// from the records its Update leaves there with KeyOrder, and from the
+// records committed before the Update without.
 func TestIndexReplace_UnflaggedRescope(t *testing.T) {
 	del := mustEncode(kv.EncodeDelete([]byte("doc/2")))
 
@@ -276,8 +296,18 @@ func TestIndexReplace_UnflaggedRescope(t *testing.T) {
 	})
 
 	t.Run("another value type", func(t *testing.T) {
+		s := openReplaceStore(t, vfs.NewMem())
+		setUpReplaceStore(t, s, &protocol.IndexCreateOptions{KeyPrefix: "other/"})
+		mustApply(t, s, 20, del, replacePut("doc/5"), replaceCreate(protocol.IndexCreateOptions{KeyPrefix: "doc/", Numeric: true}))
+		if got := string(s.indexScopes["by_n"]); got != "doc/" {
+			t.Errorf("scope after the create = %q; want doc/", got)
+		}
+		assertIndexHolds(t, s, []string{"doc/1", "doc/2", "doc/3", "doc/4"})
+	})
+
+	t.Run("another value type, KeyOrder", func(t *testing.T) {
 		grouped, apart := openReplaceStore(t, vfs.NewMem()), openReplaceStore(t, vfs.NewMem())
-		cmds := [][]byte{del, replacePut("doc/5"), replaceCreate(protocol.IndexCreateOptions{KeyPrefix: "doc/", Numeric: true})}
+		cmds := [][]byte{del, replacePut("doc/5"), replaceCreate(protocol.IndexCreateOptions{KeyPrefix: "doc/", Numeric: true, KeyOrder: true})}
 		for _, s := range []*PebbleStateMachine{grouped, apart} {
 			setUpReplaceStore(t, s, &protocol.IndexCreateOptions{KeyPrefix: "other/"})
 		}
@@ -314,6 +344,8 @@ func TestIndexReplace_CrashAtEachStep(t *testing.T) {
 		// recorded replacements are published again by a reopen.
 		recorded bool
 	}{
+		// The create replaces an ordered index, so it applies with KeyOrder
+		// (indexdef.KeepTextEncoding) and reads the Update's batch.
 		{name: "legacy", chunked: true, want: []string{"doc/1", "doc/3", "doc/4", "doc/5", "other/1"},
 			cmd: replaceCreate(protocol.IndexCreateOptions{Numeric: true})},
 		{name: "flagged rescope", chunked: true, recorded: true, want: []string{"doc/1", "doc/3", "doc/4", "doc/5", "other/1"},
