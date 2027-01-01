@@ -591,10 +591,10 @@ from the last revision it saw.
 
 ## Troubleshooting
 
-**"requires mode: raft" or "cluster operation not supported".** The feature
-needs a cluster: the etcd listener, membership, replica states or a snapshot.
-Rebalance and shard backup need one too; a standalone daemon does not serve
-them. Move to raft mode — a single-node raft server is enough — or do without
+**"requires mode: raft".** The feature needs a cluster: the etcd listener, a
+cluster verb (membership, a snapshot, the topology) or rebalance. Shard backup
+needs one too; a standalone daemon does not serve
+it. Move to raft mode — a single-node raft server is enough — or do without
 it.
 
 **etcd is enabled on a database but nothing listens.** On a standalone node
