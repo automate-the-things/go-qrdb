@@ -1310,7 +1310,7 @@ func (s *AdminService) addMember(ctx context.Context, shardID, replicaID uint64,
 	if err := s.awaitAddLeader(ctx, "add", shardID); err != nil {
 		return err
 	}
-	binding, err := admitReplica(s.host, shardID, raftAddr)
+	binding, err := admitReplica(ctx, s.host, shardID, raftAddr)
 	if err != nil {
 		return err
 	}
@@ -1324,7 +1324,7 @@ func (s *AdminService) addMember(ctx context.Context, shardID, replicaID uint64,
 	}
 	// The membership changed after admission: admit once more against the
 	// new configuration (a refusal now is the release gap) and retry once.
-	if binding, err = admitReplica(s.host, shardID, raftAddr); err != nil {
+	if binding, err = admitReplica(ctx, s.host, shardID, raftAddr); err != nil {
 		return err
 	}
 	err = s.requestAddBound(ctx, shardID, replicaID, raftAddr, resolved, binding, s.requestAdd)
@@ -1579,7 +1579,7 @@ func (s *AdminService) AddObserverMember(ctx context.Context, shardID, replicaID
 	if err := s.awaitAddLeader(ctx, "add-observer", shardID); err != nil {
 		return err
 	}
-	binding, err := admitReplica(s.host, shardID, raftAddr)
+	binding, err := admitReplica(ctx, s.host, shardID, raftAddr)
 	if err != nil {
 		return err
 	}
@@ -1593,7 +1593,7 @@ func (s *AdminService) AddObserverMember(ctx context.Context, shardID, replicaID
 	}
 	// The membership changed after admission: admit once more against the
 	// new configuration (a refusal now is the release gap) and retry once.
-	if binding, err = admitReplica(s.host, shardID, raftAddr); err != nil {
+	if binding, err = admitReplica(ctx, s.host, shardID, raftAddr); err != nil {
 		return err
 	}
 	err = s.requestAddBound(ctx, shardID, replicaID, raftAddr, resolved, binding, s.requestAddObserver)
