@@ -14,6 +14,7 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"math"
@@ -294,10 +295,12 @@ type tenantRefusalJSON struct {
 // carries it -- the same reason pkg/api/rest/handlers_tenants.go builds
 // its own tenantResponse rather than marshaling *tenant.TenantInfo
 // directly. This rebuilds the same "refusal" field from tenant.RefusalOf
-// for MCP's wire, which otherwise silently dropped it.
+// for MCP's wire, which otherwise silently dropped it. NotEnforced is an
+// answer of the node and no part of the record, so it is named here too.
 type tenantInfoJSON struct {
 	*tenant.TenantInfo
-	Refusal *tenantRefusalJSON `json:"refusal,omitempty"`
+	NotEnforced []string           `json:"not_enforced,omitempty"`
+	Refusal     *tenantRefusalJSON `json:"refusal,omitempty"`
 }
 
 // tenantInfoToJSON converts info to its MCP wire shape, carrying its
@@ -307,7 +310,7 @@ func tenantInfoToJSON(info *tenant.TenantInfo) *tenantInfoJSON {
 	if info == nil {
 		return nil
 	}
-	out := &tenantInfoJSON{TenantInfo: info}
+	out := &tenantInfoJSON{TenantInfo: info, NotEnforced: info.NotEnforced}
 	if r := tenant.RefusalOf(info.Refusal); r != nil {
 		out.Refusal = &tenantRefusalJSON{Code: r.Code, Message: r.Message}
 	}
@@ -567,6 +570,9 @@ func toolTenantUpdateQuotas() mcp.Tool {
 		mcp.WithNumber("max_sqlite_databases",
 			mcp.Description("Maximum SQLite databases the tenant may hold in the sqlite-vfs page store (a soft bound). -1 = unlimited."),
 		),
+		mcp.WithObject("layers",
+			mcp.Description("Limits of the layers above go-qrdb: an object of limit name to whole number, 0 = none, -1 = unlimited. A name that is left out keeps the value the tenant has."),
+		),
 	)
 }
 
@@ -608,7 +614,65 @@ func tenantQuotas(req mcp.CallToolRequest) (*quota.Quotas, error) {
 		}
 		*limit.field = new(int64(value))
 	}
+	layers, err := tenantLayerLimits(req)
+	if err != nil {
+		return nil, err
+	}
+	q.Layers = layers
 	return q, nil
+}
+
+// maxExactNumber is the first whole number a JSON number read as a float64
+// does not tell from its neighbour.
+const maxExactNumber = 1 << 53
+
+// tenantLayerLimits reads the "layers" argument of a quota update, nil when it
+// is not given. A number that would not be stored as it was written is refused.
+func tenantLayerLimits(req mcp.CallToolRequest) (map[string]int64, error) {
+	raw, given := req.GetArguments()["layers"]
+	if !given || raw == nil {
+		return nil, nil
+	}
+	named, ok := raw.(map[string]any)
+	if !ok {
+		return nil, &ToolArgumentError{Argument: "layers", Reason: "must be an object of limit name to whole number"}
+	}
+	layers := make(map[string]int64, len(named))
+	for name, v := range named {
+		value, isNumber := v.(float64)
+		if !isNumber || value != math.Trunc(value) {
+			return nil, &ToolArgumentError{Argument: "layers." + name, Reason: "must be a whole number"}
+		}
+		if math.Abs(value) >= maxExactNumber {
+			return nil, &ToolArgumentError{Argument: "layers." + name, Reason: "must be below 2^53; use -1 for unlimited"}
+		}
+		layers[name] = int64(value)
+	}
+	return layers, nil
+}
+
+// tenantLayerEntitlements reads the "layers" argument of an entitlement
+// update, nil when it is not given.
+func tenantLayerEntitlements(req mcp.CallToolRequest) (map[string]quota.EntitlementValue, error) {
+	raw, given := req.GetArguments()["layers"]
+	if !given || raw == nil {
+		return nil, nil
+	}
+	refusal := &ToolArgumentError{
+		Argument: "layers",
+		Reason:   `must be an object of entitlement name to {"granted": true|false} or {"names": [...]}`,
+	}
+	encoded, err := json.Marshal(raw)
+	if err != nil {
+		return nil, refusal
+	}
+	var layers map[string]quota.EntitlementValue
+	dec := json.NewDecoder(bytes.NewReader(encoded))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&layers); err != nil {
+		return nil, refusal
+	}
+	return layers, nil
 }
 
 // handleTenantUpdateQuotas returns a tool handler that sets quotas for a tenant.
@@ -670,6 +734,9 @@ func toolTenantUpdateEntitlements() mcp.Tool {
 		mcp.WithString("allowed_barrier_modes",
 			mcp.Description("Comma-separated dedicated-barrier sealing strategies the tenant may select (e.g. \"none,passphrase,shamir\")."),
 		),
+		mcp.WithObject("layers",
+			mcp.Description("Entitlements of the layers above go-qrdb: an object of entitlement name to {\"granted\": true|false} or {\"names\": [...]}. A name that is left out keeps the value the tenant has."),
+		),
 	)
 }
 
@@ -703,6 +770,11 @@ func handleTenantUpdateEntitlements(svc tenant.TenantServicer, mw *authmw.AuthMi
 			}
 		}
 
+		layers, err := tenantLayerEntitlements(req)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+
 		e := &quota.Entitlements{
 			AllowedIsolationModes:     modes,
 			AllowDedicatedRaft:        mcp.ParseBoolean(req, "allow_dedicated_raft", false),
@@ -711,6 +783,7 @@ func handleTenantUpdateEntitlements(svc tenant.TenantServicer, mw *authmw.AuthMi
 			AllowDedicatedWAL:         mcp.ParseBoolean(req, "allow_dedicated_wal", false),
 			AllowSQLiteVFS:            mcp.ParseBoolean(req, "allow_sqlite_vfs", false),
 			AllowedBarrierModes:       barrierModes,
+			Layers:                    layers,
 		}
 
 		info, err := svc.UpdateEntitlements(ctx, id, e)

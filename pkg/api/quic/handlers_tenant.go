@@ -21,6 +21,7 @@ import (
 
 	grpcapi "github.com/jeremyhahn/go-qrdb/pkg/api/grpc"
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
+	"github.com/jeremyhahn/go-qrdb/pkg/api/internal/tenantpb"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/enrollpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
@@ -304,6 +305,7 @@ func (s *Server) handleTenantUpdateQuotas(ctx context.Context, payload []byte) (
 		SystemBarrierQuota:    pbQ.SystemBarrierQuota,
 		MaxDedicatedWALGroups: pbQ.MaxDedicatedWalGroups,
 		MaxSQLiteDatabases:    pbQ.MaxSqliteDatabases,
+		Layers:                pbQ.GetLayers(),
 	}
 
 	if err := s.authorizeTenantTarget(ctx, req.GetId(), permission.TenantsSetQuotas); err != nil {
@@ -356,6 +358,7 @@ func (s *Server) handleTenantUpdateEntitlements(ctx context.Context, payload []b
 		AllowDedicatedWAL:         pbE.GetAllowDedicatedWal(),
 		AllowSQLiteVFS:            pbE.GetAllowSqliteVfs(),
 		AllowedVolumePools:        pbE.GetAllowedVolumePools(),
+		Layers:                    tenantpb.EntitlementLayers(pbE.GetLayers()),
 	}
 
 	if err := s.authorizeTenantTarget(ctx, req.GetId(), permission.TenantsSetEntitlements); err != nil {
@@ -505,42 +508,14 @@ func tenantInfoToProto(info *tenant.TenantInfo) *pb.TenantResponse {
 		Description:   info.Description,
 		Metadata:      info.Metadata,
 		Status:        string(info.Status),
+		Quotas:        tenantpb.Quotas(info.Quotas),
+		Entitlements:  tenantpb.Entitlements(info.Entitlements),
+		Plan:          info.Plan,
+		PlanRequest:   tenantpb.PlanRequest(info.PlanRequest),
+		NotEnforced:   info.NotEnforced,
 	}
 	if refusal := tenant.RefusalOf(info.Refusal); refusal != nil {
 		resp.Refusal = &pb.TenantRefusal{Code: refusal.Code, Message: refusal.Message}
-	}
-	if info.Quotas != nil {
-		resp.Quotas = &pb.TenantQuotas{
-			MaxDatabases:          info.Quotas.MaxDatabases,
-			MaxRaftGroups:         info.Quotas.MaxRaftGroups,
-			MaxReplicasPerGroup:   info.Quotas.MaxReplicasPerGroup,
-			MaxTotalReplicas:      info.Quotas.MaxTotalReplicas,
-			MaxCollections:        info.Quotas.MaxCollections,
-			MaxKeys:               info.Quotas.MaxKeys,
-			MaxStorageBytes:       info.Quotas.MaxStorageBytes,
-			MaxDatabaseSizeBytes:  info.Quotas.MaxDatabaseSizeBytes,
-			MaxUsers:              info.Quotas.MaxUsers,
-			MaxRoles:              info.Quotas.MaxRoles,
-			MaxCertificates:       info.Quotas.MaxCertificates,
-			MaxBackups:            info.Quotas.MaxBackups,
-			MaxVectorDims:         info.Quotas.MaxVectorDims,
-			MaxTsMetrics:          info.Quotas.MaxTSMetrics,
-			SystemBarrierQuota:    info.Quotas.SystemBarrierQuota,
-			MaxDedicatedWalGroups: info.Quotas.MaxDedicatedWALGroups,
-			MaxSqliteDatabases:    info.Quotas.MaxSQLiteDatabases,
-		}
-	}
-	if info.Entitlements != nil {
-		resp.Entitlements = &pb.TenantEntitlements{
-			AllowedIsolationModes:     info.Entitlements.AllowedIsolationModes,
-			AllowDedicatedRaft:        info.Entitlements.AllowDedicatedRaft,
-			AllowVolumeStorage:        info.Entitlements.AllowVolumeStorage,
-			AllowSystemManagedBarrier: info.Entitlements.AllowSystemManagedBarrier,
-			AllowedBarrierModes:       info.Entitlements.AllowedBarrierModes,
-			AllowDedicatedWal:         info.Entitlements.AllowDedicatedWAL,
-			AllowSqliteVfs:            info.Entitlements.AllowSQLiteVFS,
-			AllowedVolumePools:        info.Entitlements.AllowedVolumePools,
-		}
 	}
 	return resp
 }
