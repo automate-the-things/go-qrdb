@@ -86,6 +86,54 @@ func newClusterJoinFlagsTestCA(t *testing.T) *cakey.SoftwareProvider {
 	return p
 }
 
+// serveClusterJoinFlagsTestMember serves what a member's REST listener serves a
+// joiner, the trust anchor and the signing of its request, for the CA of
+// provider and the join tokens in store. It returns the SPKI pin of the
+// listener's certificate and its URL.
+func serveClusterJoinFlagsTestMember(t *testing.T, provider *cakey.SoftwareProvider, store kvstore.AtomicKVStore, advertiser clusterenroll.FeatureAdvertiser) (pin, url string) {
+	t.Helper()
+	caCertPEM, err := clusterca.CACertPEM(context.Background(), provider)
+	require.NoError(t, err)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/ca/bootstrap", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/pem-certificate-chain")
+		_, _ = w.Write(caCertPEM)
+	})
+	mux.HandleFunc(clusterenroll.JoinHTTPPath, func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, "failed to read request body", http.StatusBadRequest)
+			return
+		}
+		var req clusterenroll.JoinRequest
+		if err := json.Unmarshal(body, &req); err != nil {
+			http.Error(w, "invalid request body", http.StatusBadRequest)
+			return
+		}
+		resp := clusterenroll.HandleJoinRequest(r.Context(), provider, store, clusterJoinFlagsTestTrustDomain, &req, advertiser)
+		respBody, err := json.Marshal(resp)
+		if err != nil {
+			http.Error(w, "failed to marshal response", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if resp.Error != "" {
+			w.WriteHeader(http.StatusForbidden)
+		}
+		_, _ = w.Write(respBody)
+	})
+	// The listener offers the enrolment protocols, as a member's REST
+	// listener does; JoinCSRHTTP offers nothing else.
+	srv := httptest.NewUnstartedServer(mux)
+	srv.TLS = &tls.Config{MinVersion: tls.VersionTLS12, NextProtos: append([]string{"http/1.1"}, clusterenroll.Protocols...)}
+	clusterenroll.ServeProtocols(srv.Config)
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+
+	sum := sha256.Sum256(srv.Certificate().RawSubjectPublicKeyInfo)
+	return hex.EncodeToString(sum[:]), srv.URL
+}
+
 // buildClusterJoinFlagsTestCSR builds a self-signed PKCS#10 request for a
 // fresh ECDSA P-256 key, mirroring clusterenroll's own unexported
 // buildJoinCSR closely enough to exercise the same signing path from this
@@ -219,49 +267,10 @@ func TestBootstrapJoinFlags_SPKIDirectEndToEnd(t *testing.T) {
 	provider := newClusterJoinFlagsTestCA(t)
 	caCert, err := provider.Certificate(context.Background())
 	require.NoError(t, err)
-	caCertPEM, err := clusterca.CACertPEM(context.Background(), provider)
-	require.NoError(t, err)
 	store := kvstore.NewMemoryKVStore()
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("/v1/ca/bootstrap", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/pem-certificate-chain")
-		_, _ = w.Write(caCertPEM)
-	})
-	mux.HandleFunc(clusterenroll.JoinHTTPPath, func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
-			http.Error(w, "failed to read request body", http.StatusBadRequest)
-			return
-		}
-		var req clusterenroll.JoinRequest
-		if err := json.Unmarshal(body, &req); err != nil {
-			http.Error(w, "invalid request body", http.StatusBadRequest)
-			return
-		}
-		resp := clusterenroll.HandleJoinRequest(r.Context(), provider, store, clusterJoinFlagsTestTrustDomain, &req, nil)
-		respBody, err := json.Marshal(resp)
-		if err != nil {
-			http.Error(w, "failed to marshal response", http.StatusInternalServerError)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		if resp.Error != "" {
-			w.WriteHeader(http.StatusForbidden)
-		}
-		_, _ = w.Write(respBody)
-	})
-	// The listener offers the enrolment protocols, as a member's REST
-	// listener does; JoinCSRHTTP offers nothing else.
-	srv := httptest.NewUnstartedServer(mux)
-	srv.TLS = &tls.Config{MinVersion: tls.VersionTLS12, NextProtos: append([]string{"http/1.1"}, clusterenroll.Protocols...)}
-	clusterenroll.ServeProtocols(srv.Config)
-	srv.StartTLS()
-	t.Cleanup(srv.Close)
-
-	sum := sha256.Sum256(srv.Certificate().RawSubjectPublicKeyInfo)
-	pin := hex.EncodeToString(sum[:])
-	serverAddr := strings.TrimPrefix(srv.URL, "https://")
+	pin, url := serveClusterJoinFlagsTestMember(t, provider, store, nil)
+	serverAddr := strings.TrimPrefix(url, "https://")
 
 	token, _, err := clusterenroll.MintJoinToken(context.Background(), store, clusterJoinFlagsTestTrustDomain, "joiner-1", time.Hour)
 	require.NoError(t, err)
@@ -276,12 +285,12 @@ func TestBootstrapJoinFlags_SPKIDirectEndToEnd(t *testing.T) {
 		"--peers", clusterJoinFlagsTestPeers,
 		"--bootstrap-spki-pin", pin,
 		"--bootstrap-addr", serverAddr,
-		"--bootstrap-join-url", srv.URL,
+		"--bootstrap-join-url", url,
 		"--bootstrap-join-token-file", tokenPath,
 	)
 	require.Equal(t, pin, f.bootstrapSPKIPin)
 	require.Equal(t, serverAddr, f.bootstrapAddr)
-	require.Equal(t, srv.URL, f.bootstrapJoinHTTPURL)
+	require.Equal(t, url, f.bootstrapJoinHTTPURL)
 	require.Equal(t, tokenPath, f.bootstrapJoinTokenFile)
 
 	bundle, servers, err := resolveTLS(f, testLogger())
@@ -310,38 +319,8 @@ func TestBootstrapJoinFlags_WrongTokenFileRefused(t *testing.T) {
 	provider := newClusterJoinFlagsTestCA(t)
 	store := kvstore.NewMemoryKVStore()
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("/v1/ca/bootstrap", func(w http.ResponseWriter, _ *http.Request) {
-		caCertPEM, err := clusterca.CACertPEM(context.Background(), provider)
-		require.NoError(t, err)
-		w.Header().Set("Content-Type", "application/pem-certificate-chain")
-		_, _ = w.Write(caCertPEM)
-	})
-	mux.HandleFunc(clusterenroll.JoinHTTPPath, func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(r.Body)
-		require.NoError(t, err)
-		var req clusterenroll.JoinRequest
-		require.NoError(t, json.Unmarshal(body, &req))
-		resp := clusterenroll.HandleJoinRequest(r.Context(), provider, store, clusterJoinFlagsTestTrustDomain, &req, nil)
-		respBody, err := json.Marshal(resp)
-		require.NoError(t, err)
-		w.Header().Set("Content-Type", "application/json")
-		if resp.Error != "" {
-			w.WriteHeader(http.StatusForbidden)
-		}
-		_, _ = w.Write(respBody)
-	})
-	// The listener offers the enrolment protocols, as a member's REST
-	// listener does; JoinCSRHTTP offers nothing else.
-	srv := httptest.NewUnstartedServer(mux)
-	srv.TLS = &tls.Config{MinVersion: tls.VersionTLS12, NextProtos: append([]string{"http/1.1"}, clusterenroll.Protocols...)}
-	clusterenroll.ServeProtocols(srv.Config)
-	srv.StartTLS()
-	t.Cleanup(srv.Close)
-
-	sum := sha256.Sum256(srv.Certificate().RawSubjectPublicKeyInfo)
-	pin := hex.EncodeToString(sum[:])
-	serverAddr := strings.TrimPrefix(srv.URL, "https://")
+	pin, url := serveClusterJoinFlagsTestMember(t, provider, store, nil)
+	serverAddr := strings.TrimPrefix(url, "https://")
 
 	// This token is never minted into store, so ConsumeJoinToken refuses it
 	// -- the operator-wiring failure mode that matters, since a stale or
@@ -357,7 +336,7 @@ func TestBootstrapJoinFlags_WrongTokenFileRefused(t *testing.T) {
 		"--peers", clusterJoinFlagsTestPeers,
 		"--bootstrap-spki-pin", pin,
 		"--bootstrap-addr", serverAddr,
-		"--bootstrap-join-url", srv.URL,
+		"--bootstrap-join-url", url,
 		"--bootstrap-join-token-file", tokenPath,
 	)
 
