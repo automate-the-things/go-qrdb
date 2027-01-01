@@ -116,14 +116,14 @@ func TestWithPersistedStrategy_ReadAndDecodeFailuresRefused(t *testing.T) {
 	mem := NewMemoryBackend()
 	putSealedStrategy(t, mem, "root-key", StrategyPassphrase)
 	faulty := &getFaultBackend{StorageBackend: mem, failKey: "root-key", err: readErr}
-	if got, err := withPersistedStrategy(ctx, faulty, "root-key", nil); !errors.Is(err, readErr) || got != nil {
+	if got, err := withPersistedStrategy(ctx, faulty, "root-key", nil); !errors.Is(err, readErr) || errors.Is(err, ErrCorruptRootKey) || got != nil {
 		t.Fatalf("read failure = %v, %v; want the read error and no strategies", strategyIDs(got), err)
 	}
 	if err := mem.Put(ctx, "root-key", []byte("{not json")); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
-	if got, err := withPersistedStrategy(ctx, mem, "root-key", nil); err == nil || got != nil {
-		t.Fatalf("undecodable root key = %v, %v; want an error", strategyIDs(got), err)
+	if got, err := withPersistedStrategy(ctx, mem, "root-key", nil); !errors.Is(err, ErrCorruptRootKey) || got != nil {
+		t.Fatalf("undecodable root key = %v, %v; want ErrCorruptRootKey", strategyIDs(got), err)
 	}
 }
 

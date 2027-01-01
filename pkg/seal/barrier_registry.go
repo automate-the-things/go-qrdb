@@ -1831,8 +1831,15 @@ func (r *BarrierRegistry) openVolumeTenant(ctx context.Context, perTenantReg peb
 	if autoUnseal {
 		strategies = []SealingStrategy{r.systemBarrierStrategy()}
 	}
-	strategies, err = withPersistedStrategy(ctx, NewNamespacedBackend(tenantID+"/", backend), cfg.RootKeyPath, strategies)
-	if err != nil {
+	persisted, err := withPersistedStrategy(ctx, NewNamespacedBackend(tenantID+"/", backend), cfg.RootKeyPath, strategies)
+	switch {
+	case err == nil:
+		strategies = persisted
+	case errors.Is(err, ErrCorruptRootKey) && autoUnseal && r.hasCarriedKeyring(tenantID):
+		// A record that does not decode names no strategy. The tenant's
+		// unseal reports it, and the restore installs the carried keyring
+		// over it.
+	default:
 		return nil, fmt.Errorf("seal: register volume tenant %s: %w", tenantID, err)
 	}
 	tb, err := r.registerTenant(ctx, tenantID, backend, cfg, inherited, strategies...)
@@ -1867,7 +1874,8 @@ func (r *BarrierRegistry) openVolumeTenant(ctx context.Context, perTenantReg peb
 // recovery, run just before -- re-sealed under a strategy the
 // registration's defaults do not name is then unsealed by the tenant's
 // ordinary unseal. A root key that cannot be read or decoded is an error,
-// so the barrier is not published without its strategy; an absent one (an
+// so the barrier is not published without its strategy, and only one that
+// was read and does not decode is ErrCorruptRootKey; an absent one (an
 // uninitialized tenant) adds nothing.
 func withPersistedStrategy(ctx context.Context, backend StorageBackend, rootKeyPath string, strategies []SealingStrategy) ([]SealingStrategy, error) {
 	blob, err := backend.Get(ctx, rootKeyPath)
@@ -1882,7 +1890,7 @@ func withPersistedStrategy(ctx context.Context, backend StorageBackend, rootKeyP
 		Strategy StrategyID `json:"strategy"`
 	}
 	if uerr := json.Unmarshal(blob, &sealed); uerr != nil {
-		return nil, fmt.Errorf("seal: decode root key %q for its persisted strategy: %w", rootKeyPath, uerr)
+		return nil, fmt.Errorf("seal: decode root key %q for its persisted strategy: %w: %w", rootKeyPath, ErrCorruptRootKey, uerr)
 	}
 	for _, st := range strategies {
 		if st != nil && st.ID() == sealed.Strategy {

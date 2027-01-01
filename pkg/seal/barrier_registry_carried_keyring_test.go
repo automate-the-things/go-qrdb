@@ -120,8 +120,14 @@ func TestRestoreVolumeTenants_CarriedKeyringStandsInForMissingPosture(t *testing
 		t.Fatalf("restored posture = auto %v found %v err %v, want system-managed", autoUnseal, found, err)
 	}
 
-	// Installed: the backup's recovery holders open the barrier and it
-	// decrypts what the backed-up barrier wrote.
+	assertRecoveryOpens(t, tb, carried)
+}
+
+// assertRecoveryOpens fails unless the backup's recovery holders open tb,
+// which then decrypts what the backed-up barrier wrote: the carried keyring
+// is installed.
+func assertRecoveryOpens(t *testing.T, tb *TenantBarrier, carried carriedTenant) {
+	t.Helper()
 	b := tb.Barrier()
 	h := carried.holders
 	b.SetHolderVerifier(h.verifier)
@@ -134,6 +140,39 @@ func TestRestoreVolumeTenants_CarriedKeyringStandsInForMissingPosture(t *testing
 	}
 	if pt, err := b.Decrypt(carried.ciphertext); err != nil || string(pt) != "tenant row" {
 		t.Fatalf("Decrypt after recovery = %q, %v", pt, err)
+	}
+}
+
+// A root-key record that does not decode is stale: the carried keyring is
+// installed over it. A tenant without one is not registered over it.
+func TestRestoreVolumeTenants_UndecodableRootKeyRecord(t *testing.T) {
+	ctx := context.Background()
+	const tenantID = "vol-undecodable"
+	for _, carries := range []bool{true, false} {
+		t.Run(fmt.Sprintf("carried=%v", carries), func(t *testing.T) {
+			reg, carried := wipedNodeRegistry(t, tenantID)
+			old := carried.holders.b
+			if err := old.base.Put(ctx, old.config.RootKeyPath, []byte("}{")); err != nil {
+				t.Fatal(err)
+			}
+			if carries {
+				reg.SetCarriedRecoveryKeyrings(map[string][]byte{tenantID: carried.keyring})
+			}
+			if err := reg.RestoreVolumeTenants(ctx); err != nil {
+				t.Fatalf("RestoreVolumeTenants: %v", err)
+			}
+			tb, err := reg.GetTenant(tenantID)
+			if !carries {
+				if !errors.Is(err, ErrTenantNotFound) {
+					t.Fatalf("GetTenant = %v, want ErrTenantNotFound", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("GetTenant: %v", err)
+			}
+			assertRecoveryOpens(t, tb, carried)
+		})
 	}
 }
 
