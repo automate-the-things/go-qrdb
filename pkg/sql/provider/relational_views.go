@@ -82,7 +82,7 @@ func (d *Database) CreateView(ctx *sqle.Context, name string, selectStatement, c
 		// CREATE OR REPLACE / IF NOT EXISTS handling.
 		return sqle.ErrExistingView.New(d.name, name)
 	}
-	return err
+	return retryWhenActive(err)
 }
 
 // DropView removes a view definition.

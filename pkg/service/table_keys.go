@@ -212,6 +212,13 @@ func TableIndexGenerationPrefix(database string, tableID, generation uint64) str
 	return tableIndexGenerationPrefixFor(database, tableID, generation)
 }
 
+// autoIncrementSequencePrefix and rowIDSequencePrefix start the names of a
+// table's own sequences; the table's ID, in decimal, ends them.
+const (
+	autoIncrementSequencePrefix = "__autoinc:"
+	rowIDSequencePrefix         = "__rowid:"
+)
+
 // TableAutoIncrementSequenceName returns the SequenceServicer name backing a
 // relational table's AUTO_INCREMENT column. It is derived from the table's
 // immutable TableID rather than its current Name, so a RENAME TABLE (a pure
@@ -223,7 +230,7 @@ func TableIndexGenerationPrefix(database string, tableID, generation uint64) str
 // SequenceServicer already scoped to the caller's (tenant, database)
 // namespace, without depending on unexported TableService internals.
 func TableAutoIncrementSequenceName(tableID uint64) string {
-	return "__autoinc:" + strconv.FormatUint(tableID, 10)
+	return autoIncrementSequencePrefix + strconv.FormatUint(tableID, 10)
 }
 
 // TableRowIDSequenceName returns the SequenceServicer name backing the
@@ -233,5 +240,5 @@ func TableAutoIncrementSequenceName(tableID uint64) string {
 // prefix from it because a keyless table may ALSO declare an AUTO_INCREMENT
 // column: the two counters are independent and must never share storage.
 func TableRowIDSequenceName(tableID uint64) string {
-	return "__rowid:" + strconv.FormatUint(tableID, 10)
+	return rowIDSequencePrefix + strconv.FormatUint(tableID, 10)
 }

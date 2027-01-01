@@ -24,6 +24,7 @@ import (
 	"github.com/jeroenrinzema/psql-wire/codes"
 	psqlerr "github.com/jeroenrinzema/psql-wire/errors"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/rowlock"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/sql/provider"
@@ -84,9 +85,10 @@ func sqlStateFor(err error) (codes.Code, bool) {
 // sqlStateForLevel classifies one level of the error chain.
 func sqlStateForLevel(err error) (codes.Code, bool) {
 	var (
-		mysqlErr *mysql.SQLError
-		aborted  *provider.TransactionAbortedError
-		deadlock *rowlock.DeadlockError
+		mysqlErr  *mysql.SQLError
+		aborted   *provider.TransactionAbortedError
+		deadlock  *rowlock.DeadlockError
+		notActive *feature.NotActiveError
 	)
 	switch {
 	case errors.As(err, &mysqlErr) && mysqlErr.Num == provider.ErrCodeTableLayoutUnsupported:
@@ -127,6 +129,11 @@ func sqlStateForLevel(err error) (codes.Code, bool) {
 		// so does MySQL (ER_LOCK_DEADLOCK/1213, via go-mysql-server's own
 		// wire translation), so one case here covers whichever cause
 		// QRDBSession.CommitTransaction wrapped.
+		return codes.SerializationFailure, true
+	case errors.As(err, &notActive):
+		// A write the cluster refuses until a feature it needs is active,
+		// whichever statement made it: nothing was stored, and the client
+		// may send its transaction again.
 		return codes.SerializationFailure, true
 	case sql.ErrUniqueKeyViolation.Is(err),
 		sql.ErrPrimaryKeyViolation.Is(err),

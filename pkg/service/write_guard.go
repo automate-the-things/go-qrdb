@@ -17,6 +17,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"slices"
+	"strings"
+	"sync/atomic"
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
@@ -24,6 +27,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
 )
 
@@ -97,6 +101,252 @@ func dataFeatureRequired(host any, shardID uint64, f feature.Feature) error {
 		return &feature.NotActiveError{Feature: f, ShardID: shardID}
 	}
 	return nil
+}
+
+// sqlDataSupported reports whether this build has SQL (qrdb_sql). A build
+// without it has no SQL writer and no SQLData feature to record or wait for,
+// so a write of a key that only looks like SQL data is an ordinary one there.
+// featuregate.Supported is fixed when the program is built, so one read of it
+// at start holds for the life of the process.
+var sqlDataSupported = slices.Contains(featuregate.Supported(), featuregate.SQLData)
+
+// collectionSequencePrefix starts the name of every collection-owned sequence.
+const collectionSequencePrefix = "__collection:"
+
+// databaseCollationKey holds a SQL database's default collation; pkg/sql/provider
+// writes it.
+const databaseCollationKey = "__sys:db/collation"
+
+// sqlDataPrefixes are the key spaces that hold SQL schemas, rows and grants:
+// table and view definitions, rows, index entries, generation counters, the
+// privilege catalog.
+var sqlDataPrefixes = []string{
+	tableCatalogPrefix, viewCatalogPrefix, tableDataPrefix, tableIndexPrefix, tableGenerationPrefix, privilegeCatalogPrefix,
+}
+
+// isSQLDataKey reports whether key holds SQL data, directly or inside a
+// "<tenant>/<database>/" namespace. A sequence counter does unless it is a
+// collection's, the one other owner of sequences.
+func isSQLDataKey(key string) bool {
+	if isUnscopedSQLDataKey(key) {
+		return true
+	}
+	ns, ok := tenantid.NamespaceOf([]byte(key))
+	return ok && isUnscopedSQLDataKey(key[len(ns):])
+}
+
+func isUnscopedSQLDataKey(key string) bool {
+	if !strings.HasPrefix(key, "__") {
+		return false
+	}
+	if seq, ok := strings.CutPrefix(key, tableSequencePrefix); ok {
+		return !isCollectionSequence(seq)
+	}
+	return key == databaseCollationKey || slices.ContainsFunc(sqlDataPrefixes, func(p string) bool {
+		return strings.HasPrefix(key, p)
+	})
+}
+
+// isCollectionSequence reports whether seq, a sequence key without
+// tableSequencePrefix, is a collection's: "<database>:__collection:<name>".
+// No part escapes a ':', so one key can also read as a SQL sequence's, and
+// then counts as that.
+func isCollectionSequence(seq string) bool {
+	return strings.Contains(seq, ":"+collectionSequencePrefix) && !canBeSQLSequence(seq)
+}
+
+// canBeSQLSequence reports whether some split of seq at a ':' into database
+// and name gives a name SQL writes: tableIDSequenceName, UserSequenceName,
+// TableAutoIncrementSequenceName or TableRowIDSequenceName. The last two end
+// in a table ID, which is digits only.
+func canBeSQLSequence(seq string) bool {
+	if strings.Contains(seq, ":"+userSequencePrefix) || strings.HasSuffix(seq, ":"+tableIDSequenceName) {
+		return true
+	}
+	rest := strings.TrimRight(seq, "0123456789")
+	return rest != seq &&
+		(strings.HasSuffix(rest, ":"+autoIncrementSequencePrefix) || strings.HasSuffix(rest, ":"+rowIDSequencePrefix))
+}
+
+// sqlKeyWriteAllowed is dataFeatureRequired for a write of key: it asks for
+// featuregate.SQLData when key holds SQL data, and admits any other key. SQL
+// has no command of its own -- its schemas and rows are ordinary keys the KV,
+// MVCC, transaction and batch services write -- so every method of theirs that
+// stores a value under a caller's key asks, and no SQL writer above them can
+// miss the check. A delete stores no value and asks nothing, in any form.
+//
+// The check precedes the proposal, so a refusal is marked ErrNotStored.
+func sqlKeyWriteAllowed(host any, shardID uint64, key string) error {
+	if !sqlDataSupported || !isSQLDataKey(key) {
+		return nil
+	}
+	return markNotStored(dataFeatureRequired(host, shardID, featuregate.SQLData))
+}
+
+// canHoldSQLData reports whether some key that starts with prefix holds SQL
+// data. A moved key is the destination prefix and the rest of its source key,
+// and that rest is any bytes, so it can complete a "<tenant>/<database>/"
+// namespace, the start of a SQL key, or both. A source prefix narrows nothing:
+// it is the part a move takes off.
+func canHoldSQLData(prefix string) bool {
+	if canHoldUnscopedSQLData(prefix) {
+		return true
+	}
+	if ns, ok := tenantid.NamespaceOf([]byte(prefix)); ok {
+		return canHoldUnscopedSQLData(prefix[len(ns):])
+	}
+	// The rest can complete a namespace unless a segment is already empty.
+	tenant, database, split := strings.Cut(prefix, "/")
+	return !split || (tenant != "" && !strings.HasPrefix(database, "/"))
+}
+
+func canHoldUnscopedSQLData(prefix string) bool {
+	if strings.HasPrefix(databaseCollationKey, prefix) || overlaps(tableSequencePrefix, prefix) {
+		return true
+	}
+	return slices.ContainsFunc(sqlDataPrefixes, func(p string) bool { return overlaps(p, prefix) })
+}
+
+// overlaps reports whether some key starts with both a and b.
+func overlaps(a, b string) bool {
+	return strings.HasPrefix(a, b) || strings.HasPrefix(b, a)
+}
+
+// sqlOpsWriteAllowed is sqlKeyWriteAllowed for the puts of a batch or of a
+// transaction's branches, nested transactions included. Compares, reads and
+// deletes ask nothing.
+func sqlOpsWriteAllowed(host any, shardID uint64, branches ...[]Op) error {
+	if !sqlDataSupported || !slices.ContainsFunc(branches, writesSQLData) {
+		return nil
+	}
+	return markNotStored(dataFeatureRequired(host, shardID, featuregate.SQLData))
+}
+
+// sqlDataRecord is a service's part in recording SQL data for a write that
+// stores some only when its condition holds.
+//
+// A cluster's activation does not depend on one write, so there the service
+// asks first. A standalone node records SQL data by writing it into its
+// ledger, for good, so there the service first lets the state machine decide
+// the condition with a command that stores no SQL key. If the condition does
+// not hold, that command's answer is the answer of the write. If it does, the
+// node records SQL data and the service proposes the write itself. SQL data is
+// therefore never applied unrecorded, whatever is written in between.
+type sqlDataRecord struct {
+	// admitted is set once the host admitted SQL data, which it does for good:
+	// from then on no write has to find out first.
+	admitted atomic.Bool
+}
+
+// decidesFirst reports whether the condition of a write to host is to be
+// decided before the host is asked to record SQL data.
+func (r *sqlDataRecord) decidesFirst(host Host) bool {
+	if r.admitted.Load() || host.NodeIdentity() != "" {
+		return false
+	}
+	_, records := host.(dataFeatureRecorder)
+	return records
+}
+
+// admit is dataFeatureRequired for SQL data. The write is not proposed yet, so
+// a refusal is marked ErrNotStored.
+func (r *sqlDataRecord) admit(host Host, shardID uint64) error {
+	if err := dataFeatureRequired(host, shardID, featuregate.SQLData); err != nil {
+		return markNotStored(err)
+	}
+	r.admitted.Store(true)
+	return nil
+}
+
+// admitSwap is sqlKeyWriteAllowed for a compare-and-swap of key from expected.
+// It reports whether the swap is to be proposed: false is its answer, decided
+// by a swap of expected for itself. get reads the stored value; when that
+// matches, the swap of expected for itself is left out, as it would only add a
+// revision.
+func (r *sqlDataRecord) admitSwap(ctx context.Context, host Host, shardID uint64, key string, expected []byte, get func(context.Context, string) ([]byte, error)) (bool, error) {
+	if !sqlDataSupported || !isSQLDataKey(key) {
+		return true, nil
+	}
+	if r.decidesFirst(host) {
+		if stored, err := get(ctx, key); err != nil || !bytes.Equal(stored, expected) {
+			same, err := protocol.EncodeCompareAndSwap([]byte(key), expected, expected)
+			if err != nil {
+				return false, &EncodeRequestError{Err: err}
+			}
+			if swapped, err := proposeSwap(ctx, host, shardID, same); err != nil || !swapped {
+				return false, err
+			}
+		}
+	}
+	return true, r.admit(host, shardID)
+}
+
+// proposeSwap proposes cmd, an encoded compare-and-swap, and reports whether
+// the state machine made the swap.
+func proposeSwap(ctx context.Context, host Host, shardID uint64, cmd []byte) (bool, error) {
+	result, err := propose(ctx, host, shardID, cmd)
+	if err != nil {
+		return false, translateProposeError(err)
+	}
+	if resultErr := checkResultError(result); resultErr != nil {
+		return false, resultErr
+	}
+	return result.Value == protocol.ResultSwapped, nil
+}
+
+// admitBranches asks for SQL data before a transaction is proposed whose
+// success and failure branches store some as the two flags say; conditional is
+// false for a transaction without compares, which never runs its failure
+// branch. When the branches differ and the compares are to be decided first,
+// it runs decide, which proposes the transaction without the operations of the
+// branch that stores SQL data and reports whether the compares held. It
+// reports whether the transaction itself is still to be proposed: if not,
+// decide ran the branch the compares chose, and its answer is the answer.
+func (r *sqlDataRecord) admitBranches(host Host, shardID uint64, conditional, success, failure bool, decide func() (succeeded bool, err error)) (bool, error) {
+	failure = failure && conditional
+	if !sqlDataSupported || (!success && !failure) {
+		return true, nil
+	}
+	if success != failure && conditional && decide != nil && r.decidesFirst(host) {
+		if succeeded, err := decide(); err != nil || succeeded != success {
+			return false, err
+		}
+	}
+	return true, r.admit(host, shardID)
+}
+
+// sqlEntityOpsWriteAllowed is sqlOpsWriteAllowed for entity operations, which
+// store a value under EntityKey of their type and ID. Every type but a read
+// and a delete counts as one that stores a value.
+func sqlEntityOpsWriteAllowed[O BatchEntityOp | TransactionEntityOp](host any, shardID uint64, branches ...[]O) error {
+	if !sqlDataSupported || !slices.ContainsFunc(branches, entityOpsWriteSQLData[O]) {
+		return nil
+	}
+	return markNotStored(dataFeatureRequired(host, shardID, featuregate.SQLData))
+}
+
+func entityOpsWriteSQLData[O BatchEntityOp | TransactionEntityOp](ops []O) bool {
+	return slices.ContainsFunc(ops, func(o O) bool {
+		op := TransactionEntityOp(o)
+		switch entityOpTypeHandlers[op.Type] {
+		case protocol.OpMVCCRange, protocol.OpMVCCDelete:
+			return false
+		}
+		return isSQLDataKey(EntityKey(op.EntityType, op.ID))
+	})
+}
+
+func writesSQLData(ops []Op) bool {
+	return slices.ContainsFunc(ops, func(op Op) bool {
+		switch op.Type {
+		case OpGet, OpRange, OpDelete:
+			return false
+		case OpTxn:
+			return op.Txn != nil && (writesSQLData(op.Txn.Success) || writesSQLData(op.Txn.Failure))
+		default:
+			return isSQLDataKey(string(op.Key))
+		}
+	})
 }
 
 // ReplicaAdmitter is implemented by a Host (or RaftHost) whose groups gate

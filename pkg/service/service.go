@@ -404,6 +404,7 @@ type KVServiceOption func(*KVService)
 type KVService struct {
 	host    Host
 	shardID uint64
+	sqlData sqlDataRecord
 }
 
 // NewKVService creates a new KVServicer that operates on the specified shard.
@@ -429,6 +430,9 @@ func (s *KVService) Put(ctx context.Context, key string, value []byte) error {
 	}
 	if cmd, err = upgradeProbeCommand(s.host, s.shardID, key, value, cmd); err != nil {
 		return &EncodeRequestError{Err: err}
+	}
+	if err := sqlKeyWriteAllowed(s.host, s.shardID, key); err != nil {
+		return err
 	}
 	result, err := propose(ctx, s.host, s.shardID, cmd)
 	if err != nil {
@@ -458,6 +462,9 @@ func (s *KVService) PutIfAbsent(ctx context.Context, key string, value []byte) (
 	cmd, err := kv.EncodePutIfAbsent([]byte(key), value)
 	if err != nil {
 		return false, &EncodeRequestError{Err: err}
+	}
+	if err := sqlKeyWriteAllowed(s.host, s.shardID, key); err != nil {
+		return false, err
 	}
 	result, err := propose(ctx, s.host, s.shardID, cmd)
 	if err != nil {
@@ -505,14 +512,10 @@ func (s *KVService) CompareAndSwap(ctx context.Context, key string, expected, ne
 	if err != nil {
 		return false, &EncodeRequestError{Err: err}
 	}
-	result, err := propose(ctx, s.host, s.shardID, cmd)
-	if err != nil {
-		return false, translateProposeError(err)
+	if stores, err := s.sqlData.admitSwap(ctx, s.host, s.shardID, key, expected, s.Get); err != nil || !stores {
+		return false, err
 	}
-	if resultErr := checkResultError(result); resultErr != nil {
-		return false, resultErr
-	}
-	return result.Value == protocol.ResultSwapped, nil
+	return proposeSwap(ctx, s.host, s.shardID, cmd)
 }
 
 // SwapErasingHistory replaces the record of a named data key and removes its
@@ -743,6 +746,9 @@ func (s *KVService) PutWithMode(ctx context.Context, key string, value []byte, m
 	cmd, err := kv.EncodePut([]byte(key), value)
 	if err != nil {
 		return &EncodeRequestError{Err: err}
+	}
+	if err := sqlKeyWriteAllowed(s.host, s.shardID, key); err != nil {
+		return err
 	}
 	result, err := proposeWithMode(ctx, s.host, s.shardID, cmd, mode)
 	if err != nil {
