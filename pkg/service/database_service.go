@@ -2406,17 +2406,20 @@ func (s *DatabaseService) deliverTenantKey(ctx context.Context, tenantID, name s
 	}
 }
 
-// awaitVoters returns once placement records as many voters as plan's group is
-// to have. One node founds the group and the others join it, so until then a
+// awaitVoters returns once placement records that plan's group is founded and
+// has as many voters as it is to have, one included: the entry of a new group
+// lists observers only. One node founds the group and the others join it, so
+// until then no node may serve it, or a
 // write the group acknowledges may be on a single node. After
 // createVotersTimeout the create goes on without them: a node that is down or
 // closed to the tenant does not fail it, and the group gains the voter when the
 // node is back.
 //
-// It waits only where the node changes Raft groups at all, and not for a group
-// of one, which gains nothing from it.
+// It waits only where the node runs Raft groups: the replica host is composed
+// together with the reconciler that founds them, and without the two no wait
+// would end.
 func (s *DatabaseService) awaitVoters(ctx context.Context, plan *placement.Placement) {
-	if s.raftHost == nil || plan.WantedVoters < 2 {
+	if s.raftHost == nil || plan.WantedVoters == 0 {
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, s.createVotersTimeout)
@@ -2426,7 +2429,7 @@ func (s *DatabaseService) awaitVoters(ctx context.Context, plan *placement.Place
 	for {
 		// A failed read is no answer, so it is made again.
 		p, err := s.placementStore.Get(ctx, plan.TenantID, plan.Database)
-		if err == nil && (p.ShardID != plan.ShardID || p.Dropping || activeReplicas(p) >= p.WantedVoters) {
+		if err == nil && (p.ShardID != plan.ShardID || p.Dropping || (p.Founded && activeReplicas(p) >= p.WantedVoters)) {
 			return
 		}
 		select {

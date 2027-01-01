@@ -19,6 +19,7 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"strconv"
 	"testing"
 	"time"
 
@@ -280,46 +281,56 @@ func TestCreateForTenant_PlacesObserversAndAddsNoReplica(t *testing.T) {
 	}
 }
 
-// A group that serves with one voter cannot lose a node: the create returns
-// once placement records the voters the group is to have.
+// The create returns once placement records that the group is founded and has
+// the voters it is to have, one or several: before that no node may serve it,
+// and a group of several that serves with one voter cannot lose a node.
 func TestCreateForTenant_WaitsForTheVoters(t *testing.T) {
 	t.Parallel()
-	svc, store := newNodeAddDatabaseService(t, leaderNodeID, &fakeRaftHost{}, nodeAddNodes())
-	svc.(*DatabaseService).createVotersTimeout = time.Minute
+	for _, replicas := range []int{1, 3} {
+		t.Run(strconv.Itoa(replicas)+" replicas", func(t *testing.T) {
+			t.Parallel()
+			svc, store := newNodeAddDatabaseService(t, leaderNodeID, &fakeRaftHost{}, nodeAddNodes())
+			svc.(*DatabaseService).createVotersTimeout = time.Minute
 
-	created := make(chan error, 1)
-	go func() {
-		cfg := testDBConfig("orders")
-		cfg.Replicas = 3
-		_, err := svc.CreateForTenant(nodeAddCtx(), cfg)
-		created <- err
-	}()
-	// The reconcilers' part: one more voter at a time.
-	for voters := 1; voters <= 3; voters++ {
-		var p *placement.Placement
-		for deadline := time.Now().Add(30 * time.Second); p == nil; time.Sleep(5 * time.Millisecond) {
-			if time.Now().After(deadline) {
-				t.Fatal("the create never placed the group")
+			created := make(chan error, 1)
+			go func() {
+				cfg := testDBConfig("orders")
+				cfg.Replicas = replicas
+				_, err := svc.CreateForTenant(nodeAddCtx(), cfg)
+				created <- err
+			}()
+			// The reconcilers' part: one more voter at a time, then the mark.
+			for voters := 1; voters <= replicas+1; voters++ {
+				var p *placement.Placement
+				for deadline := time.Now().Add(30 * time.Second); p == nil; time.Sleep(5 * time.Millisecond) {
+					if time.Now().After(deadline) {
+						t.Fatal("the create never placed the group")
+					}
+					p, _ = store.Get(context.Background(), "nodeadd-tenant", "orders")
+				}
+				select {
+				case err := <-created:
+					t.Fatalf("the create returned (%v) with %d voters of %d and no founding mark", err, voters-1, replicas)
+				case <-time.After(2 * createVotersInterval):
+				}
+				if voters <= replicas {
+					p.Replicas[voters-1].State = placement.ReplicaStateActive
+				} else {
+					p.Founded = true
+				}
+				if err := store.Put(context.Background(), p); err != nil {
+					t.Fatalf("placement Put: %v", err)
+				}
 			}
-			p, _ = store.Get(context.Background(), "nodeadd-tenant", "orders")
-		}
-		select {
-		case err := <-created:
-			t.Fatalf("the create returned (%v) with %d voters of 3", err, voters-1)
-		case <-time.After(2 * createVotersInterval):
-		}
-		p.Replicas[voters-1].State = placement.ReplicaStateActive
-		if err := store.Put(context.Background(), p); err != nil {
-			t.Fatalf("placement Put: %v", err)
-		}
-	}
-	select {
-	case err := <-created:
-		if err != nil {
-			t.Fatalf("CreateForTenant: %v", err)
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("the create did not return with every voter there")
+			select {
+			case err := <-created:
+				if err != nil {
+					t.Fatalf("CreateForTenant: %v", err)
+				}
+			case <-time.After(30 * time.Second):
+				t.Fatal("the create did not return with every voter there")
+			}
+		})
 	}
 }
 
