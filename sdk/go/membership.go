@@ -314,18 +314,6 @@ func nodeIDFromKey(prefix, key string) uint64 {
 // surface.
 type sdkReconfigurer struct {
 	client *Client
-
-	// observers holds the replicas this reconfigurer added as observers.
-	// Admin().Peers lists voters only, so IsMember answers for an observer
-	// from here; otherwise a departing observer would never be removed.
-	observersMu sync.Mutex
-	observers   map[shardReplica]struct{}
-}
-
-// shardReplica names one replica of one shard.
-type shardReplica struct {
-	shardID   uint64
-	replicaID uint64
 }
 
 // AddMember adds the replica with the identity the cluster has already
@@ -345,24 +333,10 @@ func (r *sdkReconfigurer) AddMember(ctx context.Context, shardID, replicaID uint
 	if !ok {
 		return err
 	}
-	if err := adder.AddObserverMember(ctx, shardID, replicaID, raftAddr, ""); err != nil {
-		return err
-	}
-	r.observersMu.Lock()
-	defer r.observersMu.Unlock()
-	if r.observers == nil {
-		r.observers = make(map[shardReplica]struct{})
-	}
-	r.observers[shardReplica{shardID: shardID, replicaID: replicaID}] = struct{}{}
-	return nil
+	return adder.AddObserverMember(ctx, shardID, replicaID, raftAddr, "")
 }
 
-// RemoveMember removes the replica. What AddMember remembered of it is
-// dropped whatever the outcome, so a node that registers again is added again.
 func (r *sdkReconfigurer) RemoveMember(ctx context.Context, shardID, replicaID uint64) error {
-	r.observersMu.Lock()
-	delete(r.observers, shardReplica{shardID: shardID, replicaID: replicaID})
-	r.observersMu.Unlock()
 	return r.client.Admin().RemoveMember(ctx, shardID, replicaID)
 }
 
@@ -379,15 +353,9 @@ func (r *sdkReconfigurer) Leader(shardID uint64) (uint64, bool, error) {
 	return st.LeaderID, st.HasLeader, nil
 }
 
-// IsMember reports whether the replica is a voter of the shard, or an observer
-// this reconfigurer added.
+// IsMember reports whether the shard holds the replica, as a voter or as an
+// observer: Admin().Peers lists both.
 func (r *sdkReconfigurer) IsMember(shardID, replicaID uint64) (bool, error) {
-	r.observersMu.Lock()
-	_, observer := r.observers[shardReplica{shardID: shardID, replicaID: replicaID}]
-	r.observersMu.Unlock()
-	if observer {
-		return true, nil
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), reconfigurerProbeTimeout)
 	defer cancel()
 	resp, err := r.client.Admin().Peers(ctx)

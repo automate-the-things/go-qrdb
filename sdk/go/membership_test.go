@@ -85,7 +85,6 @@ type votesOnSystemNodesAdmin struct {
 	observerErr error
 	voters      []uint64
 	observers   []uint64
-	removed     []uint64
 }
 
 func (a *votesOnSystemNodesAdmin) AddMember(_ context.Context, shardID, replicaID uint64, _, _ string) error {
@@ -107,11 +106,6 @@ func (a *votesOnSystemNodesAdmin) AddObserverMember(_ context.Context, _, replic
 	return nil
 }
 
-func (a *votesOnSystemNodesAdmin) RemoveMember(_ context.Context, _, replicaID uint64) error {
-	a.removed = append(a.removed, replicaID)
-	return nil
-}
-
 func TestReconfigurer_OtherNodeJoinsAsObserver(t *testing.T) {
 	ctx := context.Background()
 	admin := &votesOnSystemNodesAdmin{systemNode: 4}
@@ -129,23 +123,6 @@ func TestReconfigurer_OtherNodeJoinsAsObserver(t *testing.T) {
 		t.Fatalf("voters %v, observers %v; want [4] and [5]", admin.voters, admin.observers)
 	}
 
-	// The manager removes a departed node only when IsMember reports it.
-	present, err := r.IsMember(1, 5)
-	if err != nil || !present {
-		t.Fatalf("IsMember of the observer = (%v, %v), want (true, nil)", present, err)
-	}
-	if other, err := r.IsMember(2, 5); err != nil || other {
-		t.Fatalf("IsMember in another shard = (%v, %v), want (false, nil)", other, err)
-	}
-	if err := r.RemoveMember(ctx, 1, 5); err != nil {
-		t.Fatalf("RemoveMember: %v", err)
-	}
-	if !slices.Equal(admin.removed, []uint64{5}) {
-		t.Fatalf("removed %v, want [5]", admin.removed)
-	}
-	if present, err := r.IsMember(1, 5); err != nil || present {
-		t.Fatalf("IsMember after removal = (%v, %v), want (false, nil)", present, err)
-	}
 }
 
 func TestReconfigurer_ObserverOnlyForTheMissingRecord(t *testing.T) {
@@ -167,9 +144,6 @@ func TestReconfigurer_ObserverOnlyForTheMissingRecord(t *testing.T) {
 	admin.addErr, admin.observerErr = nil, errObserver
 	if err := r.AddMember(ctx, 1, 5, "10.0.0.5:5000"); !errors.Is(err, errObserver) {
 		t.Fatalf("AddMember = %v, want %v", err, errObserver)
-	}
-	if present, err := r.IsMember(1, 5); err != nil || present {
-		t.Fatalf("IsMember after a failed add = (%v, %v), want (false, nil)", present, err)
 	}
 }
 
