@@ -15,6 +15,7 @@ package protection
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strconv"
 
@@ -129,9 +130,12 @@ func (r *Reporter) addAlgorithms(ctx context.Context, out *BarrierProtection, te
 	if barrier.Status().Strategy != out.Strategy {
 		return nil
 	}
-	if data := dataAlgorithms(ctx, barrier); data != nil {
-		out.Cipher, out.KeyDerivation = &data[0], &data[1]
+	data := dataAlgorithms(ctx, barrier)
+	if data == nil {
+		// Without a cipher there is no root key, or none go-qrdb can open.
+		return nil
 	}
+	out.Cipher, out.KeyDerivation = &data[0], &data[1]
 	out.SealAlgorithms = sealAlgorithms(ctx, barrier, node, out.Strategy)
 	return nil
 }
@@ -148,28 +152,45 @@ func dataAlgorithms(ctx context.Context, barrier *seal.StorageBarrier) []Algorit
 	encryption.MessageLimit = messageLimit
 	derivation := named(hkdfSHA256)
 	derivation.KeyLength = id.KeySize()
-	if sealed := barrier.EpochBarrier().SealedRootKeyData(); sealed != nil {
+	if sealed := sealedRootKey(ctx, barrier); sealed != nil {
 		derivation.SaltLength = len(sealed.Salt)
 	}
 	return []Algorithm{encryption, derivation}
 }
 
+// sealedRootKey is barrier's sealed root key: the one this process loaded, or
+// before it loaded any the stored one, which a sealed barrier can read. Nil
+// when there is none to read.
+func sealedRootKey(ctx context.Context, barrier *seal.StorageBarrier) *seal.SealedRootKey {
+	if sealed := barrier.EpochBarrier().SealedRootKeyData(); sealed != nil {
+		return sealed
+	}
+	blob, err := barrier.ExportSealedBlob(ctx)
+	if err != nil {
+		return nil
+	}
+	var sealed seal.SealedRootKey
+	if err := json.Unmarshal(blob, &sealed); err != nil {
+		return nil
+	}
+	return &sealed
+}
+
 // sealAlgorithms is what strategy seals barrier's root key with, in the order
 // they are applied when it opens. It is nil for a strategy go-qrdb does not
-// implement, whose algorithms it does not know, and until this process has
-// loaded the sealed root key: what is configured may not be what sealed it.
+// implement, whose algorithms it does not know, and without a sealed root key
+// to read: what is configured may not be what sealed it.
 func sealAlgorithms(ctx context.Context, barrier, node *seal.StorageBarrier, strategy seal.StrategyID) []Algorithm {
-	sealed := barrier.EpochBarrier().SealedRootKeyData()
+	sealed := sealedRootKey(ctx, barrier)
 	if sealed == nil {
 		return nil
 	}
 	switch strategy {
 	case seal.StrategyPassphrase:
-		derivation, ok := passphraseDerivation(barrier, sealed)
-		if !ok {
-			return nil
+		if len(sealed.Metadata) == 0 {
+			return nil // it names no derivation function
 		}
-		return []Algorithm{derivation, cipherAlgorithm(seal.AlgAES256GCM)}
+		return []Algorithm{passphraseDerivation(barrier, seal.KDFVersion(sealed.Metadata[0])), cipherAlgorithm(seal.AlgAES256GCM)}
 	case seal.StrategyShamir:
 		return []Algorithm{shamirAlgorithm(ctx, barrier), cipherAlgorithm(seal.AlgAES256GCM)}
 	case seal.StrategySystemBarrier:
@@ -196,24 +217,19 @@ func shamirAlgorithm(ctx context.Context, barrier *seal.StorageBarrier) Algorith
 }
 
 // passphraseDerivation is the function that derives the key wrapping
-// barrier's root key from its passphrase. The sealed root key records which
-// function that is but not its costs, which only the strategy has. They are
-// those the key was wrapped with when the strategy is set up for the recorded
-// function and has sealed or opened the key, so a sealed barrier leaves them
-// out. The salt length is left out always: the one the strategy is set up with
-// is not the one it wraps with. ok is false when the record names no function
-// or the strategy does not describe its own.
-func passphraseDerivation(barrier *seal.StorageBarrier, sealed *seal.SealedRootKey) (derivation Algorithm, ok bool) {
+// barrier's root key from its passphrase; version is the function the sealed
+// root key records. It does not record the costs, which only the strategy has.
+// They are those the key was wrapped with when the strategy is set up for the
+// recorded function and has sealed or opened the key, so a sealed barrier
+// leaves them out. The salt length is left out always: the one the strategy is
+// set up with is not the one it wraps with.
+func passphraseDerivation(barrier *seal.StorageBarrier, version seal.KDFVersion) Algorithm {
+	derivation := named(derivationName(version))
 	// Read before the strategy: an unseal installs its strategy first.
 	open := !barrier.IsSealed()
 	strategy, ok := barrier.Strategies()[seal.StrategyPassphrase].(seal.KDFDescriber)
-	if !ok || len(sealed.Metadata) == 0 {
-		return Algorithm{}, false
-	}
-	version := seal.KDFVersion(sealed.Metadata[0])
-	derivation = named(derivationName(version))
-	if !open || version != strategy.KDFVersion() {
-		return derivation, true
+	if !open || !ok || version != strategy.KDFVersion() {
+		return derivation
 	}
 	params := strategy.KDFParams()
 	derivation.KeyLength = int(params.KeyLen)
@@ -225,7 +241,7 @@ func passphraseDerivation(barrier *seal.StorageBarrier, sealed *seal.SealedRootK
 	case seal.KDFPbkdf2SHA256:
 		derivation.Iterations = params.Iterations
 	}
-	return derivation, true
+	return derivation
 }
 
 // derivationName names a passphrase derivation function; one go-qrdb does not

@@ -6,5 +6,8 @@ Added:
   derivation of the cipher's key, and what seals the root key: the passphrase
   derivation with its costs, the Shamir split, or the node barrier's own
   algorithms. Each has a class: classical, hybrid, post-quantum, or none for
-  an algorithm without a public-key part. A report leaves out what the node
-  does not know. No API, SDK or CLI serves the report yet.
+  an algorithm without a public-key part. For a barrier this node has not
+  opened they come from the stored root-key record and holder roster; the
+  costs of a passphrase derivation are stated only while the barrier is open.
+  A report leaves out what the node does not know. No API, SDK or CLI serves
+  the report yet.

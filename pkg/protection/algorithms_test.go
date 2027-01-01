@@ -14,7 +14,9 @@
 package protection_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"strings"
@@ -123,17 +125,14 @@ var (
 )
 
 // requireCipher requires got to state the cipher b's sealed root key was
-// written for, with salted saying whether the derivation's salt is known.
-func requireCipher(t *testing.T, b *seal.StorageBarrier, got protection.BarrierProtection, salted bool) {
+// written for, and the derivation of its key with the salt's length.
+func requireCipher(t *testing.T, b *seal.StorageBarrier, got protection.BarrierProtection) {
 	t.Helper()
 	record := b.EpochBarrier().SealedRootKeyData()
 	require.NotNil(t, record)
-	want, derivation := aead(record.Algorithm, 1<<32), dataKeyDerivation
-	if !salted {
-		derivation.SaltLength = 0
-	}
+	want := aead(record.Algorithm, 1<<32)
 	require.Equal(t, &want, got.Cipher)
-	require.Equal(t, &derivation, got.KeyDerivation)
+	require.Equal(t, &dataKeyDerivation, got.KeyDerivation)
 }
 
 func requireNoAlgorithms(t *testing.T, got protection.BarrierProtection) {
@@ -178,16 +177,36 @@ func TestReporter_Cipher_NamedWithParametersAndClass(t *testing.T) {
 		requireNoAlgorithms(t, barrierOf(t, r)) // no key yet
 		require.NoError(t, b.Initialize(t.Context(), creds(t)))
 		got := barrierOf(t, r)
-		requireCipher(t, b, got, true)
+		requireCipher(t, b, got)
 		require.Equal(t, []protection.Algorithm{derivation, keyWrap}, got.SealAlgorithms)
 		require.NoError(t, b.Seal())
 		got = barrierOf(t, r)
-		requireCipher(t, b, got, true)
+		requireCipher(t, b, got)
 		require.Equal(t, uncosted, got.SealAlgorithms, "nothing proves the costs of a sealed barrier")
-		_, r = openTenant(t, node, store, software(t, version, params))
+		restarted, r := openTenant(t, node, store, software(t, version, params))
 		got = barrierOf(t, r)
-		requireCipher(t, b, got, false)
-		require.Empty(t, got.SealAlgorithms, "nothing is loaded that says what sealed the key")
+		require.Nil(t, restarted.EpochBarrier().SealedRootKeyData(), "the stored record is what the report read")
+		requireCipher(t, b, got)
+		require.Equal(t, uncosted, got.SealAlgorithms)
+
+		record, err := restarted.ExportSealedBlob(t.Context())
+		require.NoError(t, err)
+		var sealed seal.SealedRootKey
+		require.NoError(t, json.Unmarshal(record, &sealed))
+		sealed.Salt = nil
+		unusable, err := json.Marshal(&sealed)
+		require.NoError(t, err)
+		paths, err := store.List(t.Context(), "")
+		require.NoError(t, err)
+		for _, path := range paths {
+			if stored, err := store.Get(t.Context(), path); err == nil && bytes.Equal(stored, record) {
+				require.NoError(t, store.Put(t.Context(), path, unusable))
+			}
+		}
+		stored, err := restarted.ExportSealedBlob(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, unusable, stored)
+		requireNoAlgorithms(t, barrierOf(t, r)) // no barrier opens with this record
 	})
 	t.Run("passphrase, sealed on a node set up with other costs", func(t *testing.T) {
 		node, store := sealtest.UnsealedBarrier(t), seal.NewMemoryBackend()
@@ -228,7 +247,7 @@ func TestReporter_Cipher_NamedWithParametersAndClass(t *testing.T) {
 		_, err = b.InitializeShamir(t.Context(), "")
 		require.NoError(t, err)
 		got := barrierOf(t, r)
-		requireCipher(t, b, got, true)
+		requireCipher(t, b, got)
 		require.Equal(t, []protection.Algorithm{
 			{Name: "Shamir", Class: "none", Threshold: 2, Shares: 3}, keyWrap,
 		}, got.SealAlgorithms)
@@ -249,11 +268,12 @@ func TestReporter_Cipher_NamedWithParametersAndClass(t *testing.T) {
 
 		b, r := openTenantSplit(t, node, store, shamir(3, 5), 3, 5)
 		custody.Install(b)
-		require.Empty(t, barrierOf(t, r).SealAlgorithms, "nothing is loaded that says what sealed the key")
+		want := []protection.Algorithm{{Name: "Shamir", Class: "none", Threshold: 2, Shares: 3}, keyWrap}
+		require.Nil(t, b.EpochBarrier().SealedRootKeyData())
+		require.Equal(t, want, barrierOf(t, r).SealAlgorithms, "the stored record and roster, before any unseal")
 		_, err = custody.Quorum(t.Context(), b, seal.DomainUnseal, seal.OpUnseal, "alice", "bob")
 		require.NoError(t, err)
 		require.False(t, b.IsSealed())
-		want := []protection.Algorithm{{Name: "Shamir", Class: "none", Threshold: 2, Shares: 3}, keyWrap}
 		require.Equal(t, want, barrierOf(t, r).SealAlgorithms)
 		require.NoError(t, b.Seal())
 		require.Equal(t, want, barrierOf(t, r).SealAlgorithms, "sealed")
@@ -276,7 +296,7 @@ func TestReporter_Cipher_NamedWithParametersAndClass(t *testing.T) {
 		b, r := openTenant(t, node, seal.NewMemoryBackend(), seal.NewSystemBarrierStrategy(node))
 		require.NoError(t, b.Initialize(t.Context(), seal.Credentials{}))
 		got := barrierOf(t, r)
-		requireCipher(t, b, got, true)
+		requireCipher(t, b, got)
 		id, limit, ok := node.CipherParameters(t.Context())
 		require.True(t, ok)
 		require.Equal(t, []protection.Algorithm{dataKeyDerivation, aead(id, limit)}, got.SealAlgorithms)

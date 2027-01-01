@@ -89,9 +89,10 @@ type BarrierProtection struct {
 	// SealAlgorithms are what the sealing strategy seals the barrier's root
 	// key with, in the order they are applied when the barrier opens. Under
 	// the strategy "system-barrier" they are the node barrier's. Empty under
-	// any strategy but "none" means the report does not state them: this node
-	// has not opened the barrier since it started, or a device or key service
-	// seals the key.
+	// any strategy but "none" means the report does not state them: the
+	// barrier has no key yet, this node cannot read its sealed key, or a device
+	// or key service seals it. The costs of a passphrase derivation are stated
+	// only while the barrier is open: only an unseal proves them.
 	SealAlgorithms []Algorithm `json:"seal_algorithms,omitempty"`
 }
 
