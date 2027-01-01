@@ -30,7 +30,7 @@ import (
 // raft tenant "rt" over a cluster of nodes.
 func newHomeDatabaseService(t *testing.T, nodes []placement.NodeLoad) (*DatabaseService, *placement.Store) {
 	t.Helper()
-	f := &fakeReplicaQuota{q: &quota.Quotas{MaxTotalReplicas: 100}}
+	f := &fakeReplicaQuota{q: &quota.Quotas{MaxTotalReplicas: new(int64(100))}}
 	svc, store := newPlacementDatabaseService(t, raftTenant(t), f, nodes)
 	return svc.(*DatabaseService), store
 }
@@ -132,7 +132,7 @@ func (r *rendezvousPlacementKV) Get(ctx context.Context, key string) ([]byte, er
 func TestProvisionTenantHome_ConcurrentCallsSettleOnOnePlacement(t *testing.T) {
 	const callers = 2
 	kv := newRendezvousPlacementKV(placement.PlacementPrefix+"rt/"+database.TenantHomeName, callers)
-	f := &fakeReplicaQuota{q: &quota.Quotas{MaxTotalReplicas: 100}}
+	f := &fakeReplicaQuota{q: &quota.Quotas{MaxTotalReplicas: new(int64(100))}}
 	svcI, store := newPlacementDatabaseServiceOn(t, raftTenant(t), f, healthyNodes("n1", "n2", "n3"), kv)
 	svc := svcI.(*DatabaseService)
 	ctx := context.Background()
@@ -163,7 +163,7 @@ func TestProvisionTenantHome_ConcurrentCallsSettleOnOnePlacement(t *testing.T) {
 // table that cannot create an entry only if it is absent places nothing,
 // rather than falling back to a write that could overwrite another caller's.
 func TestProvisionTenantHome_RefusesATableWithoutAtomicCreate(t *testing.T) {
-	f := &fakeReplicaQuota{q: &quota.Quotas{MaxTotalReplicas: 100}}
+	f := &fakeReplicaQuota{q: &quota.Quotas{MaxTotalReplicas: new(int64(100))}}
 	svcI, store := newPlacementDatabaseServiceOn(t, raftTenant(t), f, healthyNodes("n1"), putOnlyPlacementKV{newMemPlacementKV()})
 	ctx := context.Background()
 
