@@ -116,10 +116,11 @@ const collectionSequencePrefix = "__collection:"
 // writes it.
 const databaseCollationKey = "__sys:db/collation"
 
-// sqlDataPrefixes are the key spaces that hold SQL schemas and rows: table
-// and view definitions, rows, index entries, generation counters.
+// sqlDataPrefixes are the key spaces that hold SQL schemas, rows and grants:
+// table and view definitions, rows, index entries, generation counters, the
+// privilege catalog.
 var sqlDataPrefixes = []string{
-	tableCatalogPrefix, viewCatalogPrefix, tableDataPrefix, tableIndexPrefix, tableGenerationPrefix,
+	tableCatalogPrefix, viewCatalogPrefix, tableDataPrefix, tableIndexPrefix, tableGenerationPrefix, privilegeCatalogPrefix,
 }
 
 // isSQLDataKey reports whether key holds SQL data, directly or inside a

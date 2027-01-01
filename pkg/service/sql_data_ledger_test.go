@@ -161,6 +161,13 @@ func TestSQLData_RecordedBeforeTheFirstOfEachKind(t *testing.T) {
 			_, _, err := sequences.Allocate(ctx, "shop", "order_ids", 1)
 			return err
 		},
+		"grant": func(ctx context.Context, host service.Host) error {
+			mvcc := service.NewMVCCKVService(host, 1)
+			privileges := service.NewPrivilegeService(service.NewKVService(host, 1), mvcc, service.NewTransactionService(host, 1))
+			return privileges.Grant(ctx, &service.GrantPrivilegesRequest{
+				Database: "shop", Grantee: "app", Grants: []service.PrivilegeGrant{{Table: "orders", Privileges: service.PrivilegeSelect}},
+			})
+		},
 		"index entry": func(ctx context.Context, host service.Host) error {
 			entry := service.Op{Type: service.OpPut, Key: []byte("acme/shop/__idx:1:1:a:1"), Value: []byte("v")}
 			_, err := service.NewTransactionService(host, 1).Execute(ctx, nil, []service.Op{entry}, nil)
