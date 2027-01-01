@@ -1243,7 +1243,9 @@ const (
 // voter to hand the leadership to, and Raft refuses to remove the last one.
 // So when this node holds the source, and the source is the only voter among
 // several replicas, it waits for the leader to promote another one and
-// returns the entry that says so. It changes nothing itself, so a MOVE it
+// returns the entry that says so. The wait is for the entry's own group and
+// source replica: an entry that names another shard, or the source no longer,
+// ends it with a conflict. It changes nothing itself, so a MOVE it
 // refuses can be sent again. Every other MOVE goes on with p at once: one of
 // a group with a single replica, or one this node only forwards.
 func (s *RebalanceService) awaitOtherVoter(ctx context.Context, move RebalanceMovePlan, p *placement.Placement) (*placement.Placement, error) {
@@ -1257,8 +1259,14 @@ func (s *RebalanceService) awaitOtherVoter(ctx context.Context, move RebalanceMo
 	deadline := time.Now().Add(otherVoterWaitTimeout)
 	for {
 		// A failed read is no answer, so it is made again.
-		if current, err := s.placementStore.Get(ctx, p.TenantID, p.Database); err == nil && !isOnlyVoter(current, src.ReplicaID) {
-			return current, nil
+		if current, err := s.placementStore.Get(ctx, p.TenantID, p.Database); err == nil {
+			voter, err := hasOtherVoter(current, p.ShardID, src)
+			if err != nil {
+				return p, err
+			}
+			if voter || current.Dropping {
+				return current, nil
+			}
 		}
 		if time.Now().After(deadline) {
 			return p, &noOtherVoterError{ShardID: p.ShardID, ReplicaID: src.ReplicaID, Timeout: otherVoterWaitTimeout}
@@ -1283,6 +1291,29 @@ func isOnlyVoter(p *placement.Placement, replicaID uint64) bool {
 		}
 	}
 	return true
+}
+
+// hasOtherVoter reports whether p, the entry a waiting MOVE read again, lists
+// a voter beside src. An entry of another shard, or one that lists src no
+// longer or as another node's, is a conflict: the database was dropped and
+// created again, or src was moved or removed meanwhile.
+func hasOtherVoter(p *placement.Placement, shardID uint64, src placement.Replica) (bool, error) {
+	pinned := p.ShardID == shardID
+	other := false
+	if pinned {
+		pinned = false
+		for _, r := range p.Replicas {
+			if r.ReplicaID == src.ReplicaID {
+				pinned = r.NodeID == src.NodeID && r.RaftAddr == src.RaftAddr && r.State == src.State
+				continue
+			}
+			other = other || r.State == placement.ReplicaStateActive
+		}
+	}
+	if !pinned {
+		return false, &placement.StoreError{TenantID: p.TenantID, Database: p.Database, Op: "await-voter", Err: &placement.ConflictError{}}
+	}
+	return other, nil
 }
 
 // checkMoveFence answers the composed MoveFence's refusal for tenantID, nil
