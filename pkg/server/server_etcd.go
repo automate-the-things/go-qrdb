@@ -41,6 +41,7 @@ import (
 
 func init() {
 	startEtcdServerFn = startEtcdOn
+	prepareEtcdServerFn = prepareEtcd
 	stopEtcdServerFn = stopEtcd
 }
 
@@ -49,15 +50,27 @@ func startEtcd(s *Server, tenantID, dbName string, cfg *database.EtcdConfig) (Et
 	return startEtcdOn(s, tenantID, dbName, nil, cfg)
 }
 
-// startEtcd creates and starts an etcd protocol server for tenantID's
-// database dbName.
+// startEtcdOn creates and starts an etcd protocol server for tenantID's
+// database dbName: prepareEtcd and the start it returns.
+func startEtcdOn(s *Server, tenantID, dbName string, db *database.Database, cfg *database.EtcdConfig) (EtcdProtocolServer, error) {
+	start, err := prepareEtcd(s, tenantID, dbName, db, cfg)
+	if err != nil {
+		return nil, err
+	}
+	return start()
+}
+
+// prepareEtcd resolves what an etcd protocol server for tenantID's database
+// dbName needs, and returns the function that starts it. Only start binds the
+// listener's address, and it resolves nothing more, so a caller replacing a
+// running listener stops that one once nothing is left to resolve.
 //
 // The listener is confined to exactly that database: its MVCC, transaction,
 // watch and lease services are resolved through the same per-(tenant,
 // database) service registry every other transport uses, for the database's
 // owning tenant, so it sees the "<tenant>/<database>/" keyspace of the shared
 // shard -- or the tenant's own store under volume and raft isolation -- and
-// nothing else. It refuses to start when that confinement or the node's
+// nothing else. It refuses when that confinement or the node's
 // authentication is unavailable, rather than serve the raw store or an
 // unauthenticated port, and when the database has no transaction service.
 //
@@ -65,7 +78,7 @@ func startEtcd(s *Server, tenantID, dbName string, cfg *database.EtcdConfig) (Et
 // up here (GetOwned). A caller holding etcdMu passes it: GetOwned reconciles
 // the database with its catalog record and can wait for the etcd observer --
 // applyEtcdConfig, which takes etcdMu.
-func startEtcdOn(s *Server, tenantID, dbName string, db *database.Database, cfg *database.EtcdConfig) (EtcdProtocolServer, error) {
+func prepareEtcd(s *Server, tenantID, dbName string, db *database.Database, cfg *database.EtcdConfig) (start func() (EtcdProtocolServer, error), err error) {
 	if err := etcd.ValidateConfig(cfg); err != nil {
 		return nil, err
 	}
@@ -116,14 +129,16 @@ func startEtcdOn(s *Server, tenantID, dbName string, db *database.Database, cfg 
 	opts = append(opts, etcd.WithServingGroup(group))
 
 	srv := etcd.NewServer(dbName, cfg.ListenAddr, opts...)
-	if err := srv.Start(); err != nil {
-		return nil, err
-	}
+	return func() (EtcdProtocolServer, error) {
+		if err := srv.Start(); err != nil {
+			return nil, err
+		}
 
-	s.etcdServers.Store(newEtcdServerKey(owner, dbName), srv)
-	s.logger.Info("etcd server started", "database", dbName, "tenant", owner, "addr", srv.Addr())
+		s.etcdServers.Store(newEtcdServerKey(owner, dbName), srv)
+		s.logger.Info("etcd server started", "database", dbName, "tenant", owner, "addr", srv.Addr())
 
-	return srv, nil
+		return srv, nil
+	}, nil
 }
 
 // etcdScopedServices resolves the etcd listener's engines for (owner, db)

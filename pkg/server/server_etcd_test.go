@@ -310,14 +310,16 @@ func TestApplyEtcdConfig_EnableReplaceDisable(t *testing.T) {
 // errCatalogUnreadable is what an unreadableCatalog answers a read with.
 var errCatalogUnreadable = errors.New("catalog has no leader")
 
-// unreadableCatalog is a catalog whose records cannot be read while down.
+// unreadableCatalog is a catalog whose records cannot be read while down, but
+// for the first reads of them.
 type unreadableCatalog struct {
 	*database.KVCatalog
-	down atomic.Bool
+	down  atomic.Bool
+	reads atomic.Int64
 }
 
 func (c *unreadableCatalog) Get(ctx context.Context, tenantID, name string) (database.DatabaseMeta, error) {
-	if c.down.Load() {
+	if c.down.Load() && c.reads.Add(-1) < 0 {
 		return database.DatabaseMeta{}, errCatalogUnreadable
 	}
 	return c.KVCatalog.Get(ctx, tenantID, name)
@@ -407,6 +409,70 @@ func TestApplyEtcdConfig_UnreadableRecord(t *testing.T) {
 			}
 			if got := assertEtcdServing(t, srv); got != addr {
 				t.Fatalf("EtcdAddr = %q, want the listener left at %q", got, addr)
+			}
+		})
+	}
+}
+
+// TestApplyEtcdConfig_UnreadableWhileResolvingServices: the record can be read
+// when the database is resolved and no longer when what its new listener needs
+// is. The running listener goes on serving, and the same setting applied once
+// the record can be read moves it. The listener of a replaced database stops.
+func TestApplyEtcdConfig_UnreadableWhileResolvingServices(t *testing.T) {
+	cases := map[string]struct {
+		reads    int64 // reads answered before the catalog fails
+		replaced bool
+	}{
+		"mvcc":               {reads: 1},
+		"transactions":       {reads: 2},
+		"replaced, and mvcc": {reads: 1, replaced: true},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			mgr := claimingManager(t, etcdPathLogger(), dir)
+			mgr.SetKeyspaceReclaimer(service.NewKeyspaceReclaimService(service.ReclaimTarget{KV: newMockKVService()}))
+			cat := &unreadableCatalog{KVCatalog: databasetest.Catalog(dir)}
+			mgr.SetCatalog(cat)
+			t.Cleanup(func() { _ = mgr.Close() })
+			if _, err := mgr.CreateForTenant(etcdPathCtx(), raftDB(etcdListenCfg)); err != nil {
+				t.Fatalf("CreateForTenant: %v", err)
+			}
+			srv := startEtcdPathServer(t, mgr)
+			addr := assertEtcdServing(t, srv)
+
+			// The setting changes while the listener is not told of it.
+			mgr.SetEtcdObserver(nil)
+			moved := &database.EtcdConfig{Enabled: true, ListenAddr: freeTCPAddr(t)}
+			if tc.replaced {
+				if err := mgr.DropForTenant(etcdPathCtx(), "app"); err != nil {
+					t.Fatalf("DropForTenant: %v", err)
+				}
+				if _, err := mgr.CreateForTenant(etcdPathCtx(), raftDB(moved)); err != nil {
+					t.Fatalf("CreateForTenant again: %v", err)
+				}
+			} else if err := mgr.UpdateEtcdForTenant(etcdPathCtx(), "app", moved); err != nil {
+				t.Fatalf("UpdateEtcdForTenant: %v", err)
+			}
+
+			cat.reads.Store(tc.reads)
+			cat.down.Store(true)
+			err := srv.applyEtcdConfig("acme", "app", moved)
+			cat.down.Store(false)
+			if !errors.Is(err, errCatalogUnreadable) {
+				t.Errorf("applyEtcdConfig = %v, want %v", err, errCatalogUnreadable)
+			}
+			if tc.replaced {
+				assertEtcdStopped(t, srv, addr)
+			} else if got := assertEtcdServing(t, srv); got != addr {
+				t.Fatalf("EtcdAddr = %q, want the listener left at %q", got, addr)
+			}
+
+			if err := srv.applyEtcdConfig("acme", "app", moved); err != nil {
+				t.Fatalf("applyEtcdConfig with the record readable: %v", err)
+			}
+			if got := assertEtcdServing(t, srv); got != moved.ListenAddr {
+				t.Fatalf("EtcdAddr = %q, want the listener moved to %q", got, moved.ListenAddr)
 			}
 		})
 	}
