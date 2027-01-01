@@ -17,6 +17,8 @@ import (
 	"crypto/tls"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
 func TestWithTLSConfig_SetsTransportOption(t *testing.T) {
@@ -24,6 +26,14 @@ func TestWithTLSConfig_SetsTransportOption(t *testing.T) {
 	WithTLSConfig(&tls.Config{MinVersion: tls.VersionTLS13})(opts)
 	if len(opts.transportOpts) != 1 {
 		t.Errorf("expected 1 transport option, got %d", len(opts.transportOpts))
+	}
+}
+
+func TestWithTLSServerName_SetsTransportOption(t *testing.T) {
+	opts := &clientOptions{}
+	WithTLSServerName("acme.qrdb.test")(opts)
+	if got := transport.ApplyOptions(opts.transportOpts...).TLSServerName; got != "acme.qrdb.test" {
+		t.Errorf("TLSServerName = %q, want the name set", got)
 	}
 }
 

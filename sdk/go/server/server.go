@@ -60,6 +60,17 @@ var WithBarrierKeyProvider = qrdbserver.WithBarrierKeyProvider
 // server's verifiable logs create and sign with their head keys through.
 var WithHeadSignerProvider = qrdbserver.WithHeadSignerProvider
 
+// WithKeyWrapProvider attaches the KeyWrapProvider that wraps the embedded
+// qrdb server's backup keys and tenant data keys. It is registered under its
+// own ProviderID; a backup names that ID in its KeyProviderID, and the tenant
+// data keys use it through node.WithDEKProviderID.
+var WithKeyWrapProvider = qrdbserver.WithKeyWrapProvider
+
+// WithKeyWrapRegistry attaches the KeyWrapRegistry the embedded qrdb server
+// resolves the key-wrap providers of its backups and tenant data keys from,
+// in place of the default one, which holds the software provider.
+var WithKeyWrapRegistry = qrdbserver.WithKeyWrapRegistry
+
 // WithPINBackend attaches a PIN backend to the embedded qrdb server.
 var WithPINBackend = qrdbserver.WithPINBackend
 
@@ -332,6 +343,15 @@ var WithQUICPacketConn = qrdbserver.WithQUICPacketConn
 // WithMCPListener hands the embedded server a TCP listener the caller already
 // bound, which it serves MCP on instead of binding mcp.port.
 var WithMCPListener = qrdbserver.WithMCPListener
+
+// WithPreHandshakeAdmission makes the embedded server ask one check, a
+// func(remote net.Addr) error, for every new QUIC connection before the TLS
+// handshake starts, on REST over HTTP/3 and on the native QUIC API. An error
+// refuses the connection with no handshake. The address is not yet proved to
+// be the sender's, and the check must return quickly, never block, and be
+// safe for concurrent use. The TCP listeners and the cluster's own Raft
+// transport do not ask it.
+var WithPreHandshakeAdmission = qrdbserver.WithPreHandshakeAdmission
 
 // ModuleAuthFallback is the optional ServiceModule extension for capability
 // session-token planes: when the unified server's REST middleware finds no
