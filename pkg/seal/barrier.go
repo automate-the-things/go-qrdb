@@ -750,21 +750,7 @@ func (b *StorageBarrier) unseal(ctx context.Context, chosen SealingStrategy, cre
 	// unseal time as a non-zero sentinel so callers can still distinguish
 	// initialized from never-initialized.
 	b.restoreInitializedAt(ctx)
-
-	// Seed the invocation counter with the number of encrypted entries
-	// in the current epoch. Each stored key represents one encrypt invocation.
-	if ic := b.barrier.InvocationCounter(); ic != nil && ic.IsEnabled() {
-		count, countErr := b.countCurrentEntries(ctx)
-		if countErr != nil {
-			b.logger.Warn("failed to count entries for invocation counter seeding",
-				slog.String("error", countErr.Error()))
-		} else if count > 0 {
-			ic.Seed(count)
-			b.logger.Info("seeded invocation counter",
-				slog.Int64("count", count),
-				slog.Float64("usage_pct", ic.GetUsagePercentage()))
-		}
-	}
+	b.seedInvocationCounter(ctx)
 
 	emitAudit(b.config.AuditLogger, "unseal", "barrier", b.config.RootKeyPath,
 		"allow", map[string]string{"strategy": string(sealed.Strategy)})
@@ -773,6 +759,28 @@ func (b *StorageBarrier) unseal(ctx context.Context, chosen SealingStrategy, cre
 		slog.String("strategy", string(sealed.Strategy)))
 
 	return nil
+}
+
+// seedInvocationCounter seeds the invocation counter of a barrier that has
+// just unsealed with the number of encrypted entries in the current epoch.
+// Each stored key represents one encrypt invocation.
+func (b *StorageBarrier) seedInvocationCounter(ctx context.Context) {
+	ic := b.barrier.InvocationCounter()
+	if ic == nil || !ic.IsEnabled() {
+		return
+	}
+	count, err := b.countCurrentEntries(ctx)
+	if err != nil {
+		b.logger.Warn("failed to count entries for invocation counter seeding",
+			slog.String("error", err.Error()))
+		return
+	}
+	if count > 0 {
+		ic.Seed(count)
+		b.logger.Info("seeded invocation counter",
+			slog.Int64("count", count),
+			slog.Float64("usage_pct", ic.GetUsagePercentage()))
+	}
 }
 
 // lockRootKeyForUnseal takes rootKeyRewrap for an unseal, waiting for a

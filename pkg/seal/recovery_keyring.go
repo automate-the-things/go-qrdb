@@ -62,6 +62,9 @@ func (b *StorageBarrier) ExportRecoveryKeyring(ctx context.Context) ([]byte, err
 	if b.rootKeyAdopted.Load() {
 		return nil, ErrRootKeyAdopted
 	}
+	if b.ActiveStrategy() == StrategyOwnerKey {
+		return nil, &OwnerKeyCeremonyRequiredError{}
+	}
 	// The key is read before the recovery slot is taken, for the reason
 	// GenerateRecoveryKeys gives: holding the slot across this read could
 	// deadlock with an adoption.
@@ -156,7 +159,8 @@ func IsRecoveryKeyring(blob []byte) bool {
 // recovery-domain wrap. The record's MAC can be verified only by the
 // recovered root key, so what is checked here is that there is one: a record
 // without a MAC, or of the no-encryption strategy, whose missing MAC the
-// recovery unseal would supply, is refused.
+// recovery unseal would supply, is refused. So is an owner-key record, which
+// only its owner's client opens.
 func parseRecoveryKeyring(blob []byte) (record, recovery []byte, sealed SealedRootKey, err error) {
 	var k recoveryKeyring
 	if err := json.Unmarshal(blob, &k); err != nil || k.Version != recoveryKeyringVersion {
@@ -170,6 +174,9 @@ func parseRecoveryKeyring(blob []byte) (record, recovery []byte, sealed SealedRo
 	}
 	if sealed.Strategy == StrategyShamir {
 		return nil, nil, sealed, ErrImportSealedBlobShamir
+	}
+	if sealed.Strategy == StrategyOwnerKey {
+		return nil, nil, sealed, &OwnerKeyCeremonyRequiredError{}
 	}
 	if sealed.Strategy == "" || sealed.Strategy == StrategyNone || len(sealed.StateMAC) == 0 {
 		return nil, nil, sealed, ErrRecoveryKeyringInvalid
