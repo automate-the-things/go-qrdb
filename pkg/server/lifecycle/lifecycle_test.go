@@ -795,6 +795,7 @@ func TestStart_ClosesTheDimensionRegistry(t *testing.T) {
 	}{
 		"the layer's registry": {layered, []string{"databases", "sqlite_vfs", "quicbaas.units"}},
 		"no registry":          {nil, []string{"databases", "sqlite_vfs"}},
+		"a zero registry":      {&quota.Registry{}, []string{"databases", "sqlite_vfs"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			host := newLocalHost()
