@@ -476,12 +476,19 @@ func bootCell(t *testing.T, tk transportKind, extraPerms ...permission.Permissio
 // the server handles reads the enrolment written after it.
 func bootSeededCell(t *testing.T, tk transportKind, seed func(*node.Node), extraPerms ...permission.Permission) userClients {
 	t.Helper()
+	return bootConfiguredCell(t, tk, nil, seed, extraPerms...)
+}
+
+// bootConfiguredCell is bootSeededCell on a node whose configuration configure
+// has changed before the node starts; nil changes nothing.
+func bootConfiguredCell(t *testing.T, tk transportKind, configure func(*qrdbconfig.Config), seed func(*node.Node), extraPerms ...permission.Permission) userClients {
+	t.Helper()
 	var (
 		roleID     string
 		realUserID uint64
 		booted     *node.Node
 	)
-	c := bootAuthorizedCell(t, tk, func(n *node.Node) {
+	c := bootCellWith(t, tk, tenantid.System, configure, nil, func(n *node.Node) {
 		booted = n
 		seed(n)
 		roleID, realUserID = seedIdentityFixtures(t, n, extraPerms...)
@@ -515,6 +522,13 @@ func bootAuthorizedCell(t *testing.T, tk transportKind, seed func(*node.Node)) *
 // cell composes an audit logger.
 func bootCellAs(t *testing.T, tk transportKind, callerTenant string, extraOpts []server.ServerOption, seed func(*node.Node)) *sdk.Client {
 	t.Helper()
+	return bootCellWith(t, tk, callerTenant, nil, extraOpts, seed)
+}
+
+// bootCellWith is bootCellAs on a node whose configuration configure has
+// changed before the node starts; nil changes nothing.
+func bootCellWith(t *testing.T, tk transportKind, callerTenant string, configure func(*qrdbconfig.Config), extraOpts []server.ServerOption, seed func(*node.Node)) *sdk.Client {
+	t.Helper()
 
 	cfg := qrdbconfig.DefaultConfig()
 	cfg.Raft.DataDir = t.TempDir()
@@ -542,6 +556,9 @@ func bootCellAs(t *testing.T, tk transportKind, callerTenant string, extraOpts [
 		cfg.Unix.SocketPath = unixSocketPath(t)
 	case mcpTransport:
 		cfg.MCP.Port = freeTCPPort(t)
+	}
+	if configure != nil {
+		configure(cfg)
 	}
 
 	var serverOpts []server.ServerOption
