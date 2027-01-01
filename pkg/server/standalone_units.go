@@ -20,6 +20,7 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -109,8 +110,10 @@ func (u *StandaloneUnits) AttachCatalog(inventory TenantCatalogInventory) {
 	u.inventory = inventory
 }
 
-// SystemDatabaseLister lists a tenant's databases from the database service,
-// sorted: the default database and every database the catalog records.
+// SystemDatabaseLister lists the databases of a tenant that the system store
+// holds, from the database service, sorted: the default database and every
+// database the catalog records, save those served from a store of their own,
+// which a capture of the system store does not read.
 func SystemDatabaseLister(dbs service.DatabaseServicer) func(ctx context.Context, tenantID string) ([]string, error) {
 	return func(ctx context.Context, tenantID string) ([]string, error) {
 		infos, err := dbs.ListForTenant(tenant.WithTenantID(ctx, tenantID))
@@ -119,7 +122,10 @@ func SystemDatabaseLister(dbs service.DatabaseServicer) func(ctx context.Context
 		}
 		names := []string{tenant.DefaultDatabase}
 		for _, info := range infos {
-			names = append(names, info.Name)
+			cfg := database.DatabaseConfig{Backend: info.Backend, DataDir: info.DataDir, Barrier: info.Barrier}
+			if !servesFromNodeLocalStore(&cfg) {
+				names = append(names, info.Name)
+			}
 		}
 		slices.Sort(names)
 		return slices.Compact(names), nil

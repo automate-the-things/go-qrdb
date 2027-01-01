@@ -98,6 +98,27 @@ func TestSystemDatabaseLister_ListsTheDefaultAndEachDatabaseOnce(t *testing.T) {
 	}
 }
 
+// TestSystemDatabaseLister_LeavesOutADatabaseWithItsOwnStore: a database the
+// node serves from a store of its own is in no capture of the system store, so
+// the list leaves it out. One with a directory and no barrier is served from
+// the system store, and stays.
+func TestSystemDatabaseLister_LeavesOutADatabaseWithItsOwnStore(t *testing.T) {
+	sealed := &database.DatabaseBarrierConfig{Enabled: true}
+	got, err := SystemDatabaseLister(&listingDatabases{infos: []database.DatabaseInfo{
+		{Name: "objects", Backend: database.BackendObjstore},
+		{Name: "sealed", Backend: database.BackendPebble, DataDir: "/srv/sealed", Barrier: sealed},
+		{Name: "placed", Backend: database.BackendPebble, DataDir: "/srv/placed"},
+		{Name: "unsealed", Backend: database.BackendPebble, DataDir: "/srv/unsealed", Barrier: &database.DatabaseBarrierConfig{}},
+		{Name: "orders", Backend: database.BackendMemory},
+	}})(context.Background(), tenantid.System)
+	if err != nil {
+		t.Fatalf("lister: %v", err)
+	}
+	if want := []string{"orders", "placed", tenant.DefaultDatabase, "unsealed"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("databases = %v; want %v", got, want)
+	}
+}
+
 // TestStandaloneUnits_SystemUnitRoundTrip: the system unit, captured under
 // the data plane's own fence, comes back through an engine over the restored
 // store, and is refused on a store that holds data, which it leaves alone.
