@@ -124,7 +124,7 @@ func TestFinalizeIdentity_SealedWindowFoldsToo(t *testing.T) {
 //
 // This is not cosmetic. Every tenant-scoped store in the repo already routes
 // "" to the system keyspace through tenantid.IsSystem (store_resolver,
-// identity_index, kv_service, database/manager_tenant), so looking a user up
+// kv_service, database/manager_tenant), so looking a user up
 // under "" and under "system" reaches the same records — but only one of those
 // two spellings is the tenant the request is then authorized as. Folding first
 // makes the tenant the middleware LOOKS IN and the tenant it AUTHORIZES AS the

@@ -54,7 +54,7 @@ const System = "system"
 // authenticated without a tenant binding reached this predicate unnormalized.
 //
 // The empty branch is retained rather than removed because unscoped STORE
-// callers depend on it (identity_index, store_resolver, kv_service and
+// callers depend on it (store_resolver, kv_service and
 // database/manager_tenant all ask "is this the unscoped keyspace?"), and
 // because folding is what the fix does — "" is turned into System at
 // the boundary, not made to mean something new here. It follows that this
