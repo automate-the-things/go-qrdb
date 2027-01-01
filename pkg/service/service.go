@@ -427,6 +427,9 @@ func (s *KVService) Put(ctx context.Context, key string, value []byte) error {
 	if err != nil {
 		return &EncodeRequestError{Err: err}
 	}
+	if cmd, err = indexedWriteCommand(s.host, s.shardID, cmd); err != nil {
+		return &EncodeRequestError{Err: err}
+	}
 	if cmd, err = upgradeProbeCommand(s.host, s.shardID, key, value, cmd); err != nil {
 		return &EncodeRequestError{Err: err}
 	}
@@ -503,6 +506,9 @@ func (s *KVService) CompareAndDelete(ctx context.Context, key string, expected [
 func (s *KVService) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
 	cmd, err := protocol.EncodeCompareAndSwap([]byte(key), expected, next)
 	if err != nil {
+		return false, &EncodeRequestError{Err: err}
+	}
+	if cmd, err = indexedWriteCommand(s.host, s.shardID, cmd); err != nil {
 		return false, &EncodeRequestError{Err: err}
 	}
 	result, err := propose(ctx, s.host, s.shardID, cmd)
@@ -742,6 +748,9 @@ func (s *KVService) ScanStale(ctx context.Context, prefix string) (map[string][]
 func (s *KVService) PutWithMode(ctx context.Context, key string, value []byte, mode writemode.Mode) error {
 	cmd, err := kv.EncodePut([]byte(key), value)
 	if err != nil {
+		return &EncodeRequestError{Err: err}
+	}
+	if cmd, err = indexedWriteCommand(s.host, s.shardID, cmd); err != nil {
 		return &EncodeRequestError{Err: err}
 	}
 	result, err := proposeWithMode(ctx, s.host, s.shardID, cmd, mode)

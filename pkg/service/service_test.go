@@ -34,6 +34,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
+	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/raftadmin"
 	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
 )
@@ -318,10 +319,7 @@ func TestKVService_Put_Success(t *testing.T) {
 	}
 
 	// Verify the command encodes correctly by round-tripping through EncodePut.
-	expected, encErr := kv.EncodePut([]byte("hello"), []byte("world"))
-	if encErr != nil {
-		t.Fatalf("EncodePut error: %v", encErr)
-	}
+	expected := mustEncode(protocol.EncodeIndexedWrite(mustEncode(kv.EncodePut([]byte("hello"), []byte("world")))))
 	if len(capturedCmd) != len(expected) {
 		t.Fatalf("expected cmd length %d, got %d", len(expected), len(capturedCmd))
 	}
@@ -2191,10 +2189,7 @@ func TestUnexpectedResultTypeError_Error(t *testing.T) {
 func TestKVService_Put_EmptyKeyAndValue(t *testing.T) {
 	host := &mockHost{
 		syncProposeFn: func(_ context.Context, _ uint64, cmd []byte) (sm.Result, error) {
-			expected, encErr := kv.EncodePut([]byte(""), []byte(""))
-			if encErr != nil {
-				t.Fatalf("EncodePut error: %v", encErr)
-			}
+			expected := mustEncode(protocol.EncodeIndexedWrite(mustEncode(kv.EncodePut([]byte(""), []byte("")))))
 			if len(cmd) != len(expected) {
 				t.Fatalf("expected cmd length %d, got %d", len(expected), len(cmd))
 			}

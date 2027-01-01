@@ -101,8 +101,8 @@ func TestPutEntity_Success(t *testing.T) {
 
 	host := &mockHost{
 		syncProposeFn: func(_ context.Context, _ uint64, cmd []byte) (sm.Result, error) {
-			// Decode the Put command to verify key/value.
-			decoded, decErr := kv.DecodeCommand(cmd)
+			// Decode the indexed Put command to verify key/value.
+			decoded, decErr := kv.DecodeCommand(indexedInner(t, cmd))
 			if decErr != nil {
 				t.Fatalf("DecodeCommand error: %v", decErr)
 			}
@@ -821,6 +821,9 @@ func TestPutGetEntity_RoundTrip(t *testing.T) {
 
 	host := &mockHost{
 		syncProposeFn: func(_ context.Context, _ uint64, cmd []byte) (sm.Result, error) {
+			if cmd[0] != kv.OpDelete {
+				cmd = indexedInner(t, cmd)
+			}
 			decoded, decErr := kv.DecodeCommand(cmd)
 			if decErr != nil {
 				t.Fatalf("DecodeCommand error: %v", decErr)

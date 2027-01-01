@@ -262,10 +262,14 @@ func TestMVCCKVService_PutIfAbsent(t *testing.T) {
 	}
 	// The conditional opcode, not a plain MVCC put: a put would overwrite a
 	// key another caller created first.
-	if len(*cmds) != 1 || (*cmds)[0][0] != protocol.OpMVCCPutIfAbsent {
+	if len(*cmds) != 1 {
+		t.Fatalf("proposed %x, want one command", *cmds)
+	}
+	put := indexedInner(t, (*cmds)[0])
+	if put[0] != protocol.OpMVCCPutIfAbsent {
 		t.Fatalf("proposed %x, want one OpMVCCPutIfAbsent", *cmds)
 	}
-	key, value, leaseID, err := protocol.DecodeMVCCPut((*cmds)[0][1:])
+	key, value, leaseID, err := protocol.DecodeMVCCPut(put[1:])
 	if err != nil || string(key) != "k" || string(value) != "v" || leaseID != 0 {
 		t.Fatalf("the proposed command decodes as %q, %q, %d, %v", key, value, leaseID, err)
 	}
@@ -345,11 +349,12 @@ func TestServices_CompareAndSwap(t *testing.T) {
 				if len(proposed) == 0 {
 					t.Fatal("nothing was proposed")
 				}
-				if proposed[0] != protocol.OpCompareAndSwap {
+				swap := indexedInner(t, proposed)
+				if swap[0] != protocol.OpCompareAndSwap {
 					t.Fatalf("proposed opcode %d, want OpCompareAndSwap (%d)",
-						proposed[0], protocol.OpCompareAndSwap)
+						swap[0], protocol.OpCompareAndSwap)
 				}
-				key, expected, next, derr := protocol.DecodeCompareAndSwap(proposed[1:])
+				key, expected, next, derr := protocol.DecodeCompareAndSwap(swap[1:])
 				if derr != nil {
 					t.Fatalf("the proposed command does not decode: %v", derr)
 				}
