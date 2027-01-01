@@ -405,6 +405,26 @@ var LookupKEMSuite = keydelivery.LookupSuite
 // KEMSuiteNames lists the supported HPKE suites.
 var KEMSuiteNames = keydelivery.SuiteNames
 
+// AlgorithmClass says what a public-key algorithm's security rests on.
+type AlgorithmClass = keydelivery.AlgorithmClass
+
+// The classes of an algorithm.
+const (
+	// ClassClassical is an algorithm a quantum computer breaks.
+	ClassClassical = keydelivery.ClassClassical
+
+	// ClassHybrid combines a classical and a post-quantum algorithm and holds
+	// while either does.
+	ClassHybrid = keydelivery.ClassHybrid
+
+	// ClassPostQuantum is an algorithm designed to resist a quantum computer.
+	ClassPostQuantum = keydelivery.ClassPostQuantum
+
+	// ClassNone is the class of an algorithm that uses no public key, such as
+	// a cipher. It states no weakness.
+	ClassNone = keydelivery.ClassNone
+)
+
 // The supported HPKE suites.
 const (
 	KEMP256           = keydelivery.KEMP256

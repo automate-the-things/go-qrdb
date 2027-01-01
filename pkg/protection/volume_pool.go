@@ -63,7 +63,7 @@ func (r *Reporter) VolumePool(ctx context.Context, pool string) (*Report, error)
 	if !encrypted {
 		return report, nil
 	}
-	if report.Barrier, err = r.volumeKeyBarrier(); err != nil {
+	if report.Barrier, err = r.volumeKeyBarrier(ctx); err != nil {
 		return nil, err
 	}
 	if reporter, ok := provider.(volume.CipherReporter); ok {
@@ -71,17 +71,20 @@ func (r *Reporter) VolumePool(ctx context.Context, pool string) (*Report, error)
 			return nil, err
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	return report, nil
 }
 
 // volumeKeyBarrier reports what holds this node's volume keys: the injected
 // key provider, else the node barrier they derive from. A volume.KeyProvider
 // states neither a key reference nor a custody, so neither is reported for it.
-func (r *Reporter) volumeKeyBarrier() (BarrierProtection, error) {
+func (r *Reporter) volumeKeyBarrier(ctx context.Context) (BarrierProtection, error) {
 	if r.VolumeKeys != nil {
 		return BarrierProtection{OpenedBy: openedByProvider}, nil
 	}
-	out, err := r.nodeBarrier()
+	out, err := r.nodeBarrier(ctx)
 	if err != nil || out.Strategy == "" {
 		return out, err
 	}

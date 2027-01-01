@@ -72,6 +72,10 @@ type Reporter struct {
 	// (seal.WithVolumeKeyProvider). Nil means none was: volume keys derive
 	// from the node barrier.
 	VolumeKeys volume.KeyProvider
+
+	// Barriers is the node's barrier registry, which holds NodeBarrier as its
+	// system barrier. Nil leaves the algorithms out of every report.
+	Barriers barrierLookup
 }
 
 // TenantStore reports how tenantID's store is protected: by the tenant's own
@@ -79,7 +83,8 @@ type Reporter struct {
 // barrier. A sealed barrier is reported like an open one. An init statement
 // that cannot be read or verified, or that does not confirm the key reference
 // the barrier was keyed under, is an error, never a report without the key
-// reference.
+// reference. So is a ctx that ends under the reads: a report leaves out what
+// this node does not know, never what it had no time to read.
 func (r *Reporter) TenantStore(ctx context.Context, tenantID string) (*Report, error) {
 	info, err := r.Tenants.GetTenant(ctx, tenantID)
 	if err != nil {
@@ -87,11 +92,14 @@ func (r *Reporter) TenantStore(ctx context.Context, tenantID string) (*Report, e
 	}
 	report := &Report{Subject: Subject{Tenant: tenantID}, NodeID: r.NodeID}
 	if !tenant.IAMBehindTenantBarrier(info.IsolationType) {
-		report.Barrier, err = r.nodeBarrier()
+		report.Barrier, err = r.nodeBarrier(ctx)
 	} else {
 		report.Barrier, err = r.tenantBarrier(ctx, tenantID)
 	}
 	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	return report, nil
@@ -100,13 +108,17 @@ func (r *Reporter) TenantStore(ctx context.Context, tenantID string) (*Report, e
 // nodeBarrier reports the node barrier. Nothing records a key reference for
 // it: it opens before the store that holds the init statements, under a
 // strategy chosen by name.
-func (r *Reporter) nodeBarrier() (BarrierProtection, error) {
+func (r *Reporter) nodeBarrier(ctx context.Context) (BarrierProtection, error) {
 	strategy := r.NodeBarrier.Status().Strategy
 	custody, err := namedStrategyCustody(strategy)
 	if err != nil {
 		return BarrierProtection{}, err
 	}
-	return BarrierProtection{Scope: clusterseal.NodeBarrier(), Strategy: strategy, Custody: custody}, nil
+	out := BarrierProtection{Scope: clusterseal.NodeBarrier(), Strategy: strategy, Custody: custody}
+	if err := r.addAlgorithms(ctx, &out, ""); err != nil {
+		return BarrierProtection{}, err
+	}
+	return out, nil
 }
 
 // tenantBarrier reports tenantID's own barrier. The strategy is the barrier's
@@ -140,6 +152,9 @@ func (r *Reporter) tenantBarrier(ctx context.Context, tenantID string) (BarrierP
 		out.Custody, err = namedStrategyCustody(out.Strategy)
 	}
 	if err != nil {
+		return BarrierProtection{}, err
+	}
+	if err := r.addAlgorithms(ctx, &out, tenantID); err != nil {
 		return BarrierProtection{}, err
 	}
 	return out, nil
