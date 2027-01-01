@@ -88,6 +88,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
@@ -104,6 +105,11 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/protobuf/types/known/emptypb"
+
+	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
@@ -949,12 +955,45 @@ func (n *sealNodeAllTransports) initSystem(t *testing.T, cli string, proto multi
 }
 
 // waitForFullBoot mirrors sealNode.waitForFullBoot for the multi-transport
-// harness.
+// harness, and also waits for the gRPC server, which starts after REST.
 func (n *sealNodeAllTransports) waitForFullBoot(t *testing.T) {
 	t.Helper()
 	waitForHealthy(t, n.dataDir, 60*time.Second)
 	waitForAdmin(t, n.ca.Pool, n.adminPort, 90*time.Second)
 	waitForLeaderViaAdmin(t, n.ca, []int{n.adminPort}, 60*time.Second)
+	waitForGRPCServing(t, n.ca, n.grpcPort, 60*time.Second)
+}
+
+// waitForGRPCServing waits until the full gRPC server on port answers Health
+// with OK, and fails the test when timeout passes first. The REST listener
+// serves before the gRPC server starts, and until then a native gRPC call
+// meets the sealed-window listener or a closed port, and a gRPC-Web call on
+// the REST listener is answered Unavailable. The SDK's Connect is no
+// substitute: it accepts a sealed refusal as connected. The native listener
+// accepts only after the server is published to the gRPC-Web handler, so an
+// OK here covers both. Each attempt dials afresh, so no connection backoff
+// outlives a refused attempt.
+func waitForGRPCServing(t *testing.T, ca *testCA, port int, timeout time.Duration) {
+	t.Helper()
+	creds := credentials.NewTLS(&tls.Config{RootCAs: ca.Pool, MinVersion: tls.VersionTLS13})
+	health := func() error {
+		cc, err := grpc.NewClient(fmt.Sprintf("127.0.0.1:%d", port), grpc.WithTransportCredentials(creds))
+		if err != nil {
+			return err
+		}
+		defer cc.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_, err = pb.NewQRDBServiceClient(cc).Health(ctx, &emptypb.Empty{})
+		return err
+	}
+	var lastErr error
+	if !pollUntil(timeout, 200*time.Millisecond, func() bool {
+		lastErr = health()
+		return lastErr == nil
+	}) {
+		t.Fatalf("gRPC server on port %d not serving within %v: last Health error: %v", port, timeout, lastErr)
+	}
 }
 
 // waitForProtocolServing waits until the full server answers on proto's
