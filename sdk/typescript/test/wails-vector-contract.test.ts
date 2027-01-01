@@ -123,6 +123,19 @@ describe('WailsClient vector wire shapes', () => {
         expect(resp).toEqual({ deleted: 2, failed: 0, errors: [] });
     });
 
+    it('rebuildIndex passes the index params as index_config', async () => {
+        const seen: unknown[][] = [];
+        installVectorBinding({
+            RebuildIndex: async (...args: unknown[]) => {
+                seen.push(args);
+                return { job_id: 'r1', timestamp: 5, success: true };
+            },
+        });
+        const client = new WailsClient();
+        await client.vector!.rebuildIndex({ namespace: 'ns', indexParams: { num_bits: 6 }, shardId: 2 });
+        expect(seen[0]!.at(-1)).toEqual({ namespace: 'ns', index_config: { num_bits: '6' }, shard_id: 2 });
+    });
+
     it("databaseScoped('x') passes 'x' first to every VectorBinding call", async () => {
         const calls: Array<{ method: string; args: unknown[] }> = [];
         const record = (method: string, answer: unknown): BindingFn =>

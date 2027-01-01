@@ -1422,6 +1422,8 @@ export interface SearchByIDRequest {
 export interface RebuildIndexRequest {
     /** Target namespace. */
     readonly namespace: string;
+    /** Index parameters to rebuild with in place of the stored ones. */
+    readonly indexParams?: Readonly<Record<string, unknown>>;
     /** Target shard identifier. */
     readonly shardId?: number;
 }

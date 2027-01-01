@@ -134,7 +134,9 @@ entry, so with the defaults a code is 8 bytes whatever the dimension.
 - **A bad value is refused before anything is stored.** Create, update and
   rebuild check the configuration they would use and refuse it with
   `service.InvalidVectorError`, naming the key. An update is checked with its
-  values merged over the stored ones.
+  values merged over the stored ones. The `index_config` of a rebuild takes the
+  place of the stored one, on every transport: a key it leaves out takes its
+  default.
 - **The index trains once.** It needs as many vectors as the greater of
   `num_centroids` and 2^`num_bits`, 256 with the defaults. Below that a
   search is refused with `service.VectorIndexUntrainedError`. It learns its lists and

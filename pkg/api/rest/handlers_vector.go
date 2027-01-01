@@ -353,8 +353,9 @@ type vectorSearchByIDRequest struct {
 // vectorRebuildIndexRequest is the JSON payload for
 // POST /vector/index/rebuild.
 type vectorRebuildIndexRequest struct {
-	Namespace string `json:"namespace"`
-	ShardID   uint64 `json:"shard_id,omitempty"`
+	Namespace   string            `json:"namespace"`
+	IndexConfig map[string]string `json:"index_config,omitempty"`
+	ShardID     uint64            `json:"shard_id,omitempty"`
 }
 
 // vectorRebuildIndexResponse is the JSON payload returned by
@@ -1192,8 +1193,9 @@ func (s *Server) handleVectorRebuildIndex(w http.ResponseWriter, r *http.Request
 	}
 
 	resp, err := vectorSvc.RebuildIndex(ctx, &service.RebuildIndexRequest{
-		Namespace: req.Namespace,
-		ShardID:   req.ShardID,
+		Namespace:   req.Namespace,
+		IndexConfig: req.IndexConfig,
+		ShardID:     req.ShardID,
 	})
 	if err != nil {
 		writeErrorJSON(w, mapHTTPError(err), err)

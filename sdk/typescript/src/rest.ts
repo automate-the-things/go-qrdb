@@ -2036,7 +2036,14 @@ export class RestClient implements Client {
                 this.ensureConnected();
                 // The wire answers {job_id, status, ..., timestamp, success}.
                 const resp = await this.fetchJSON<WireRebuildIndexResponse>('/vector/index/rebuild',
-                    { method: 'POST', ...jsonBody(req) },
+                    {
+                        method: 'POST',
+                        ...jsonBody({
+                            namespace: req.namespace,
+                            index_config: indexParamsToWire(req.indexParams),
+                            shard_id: req.shardId,
+                        }),
+                    },
                 );
                 return { jobId: resp.jobId, started: resp.success, timestamp: resp.timestamp };
             },

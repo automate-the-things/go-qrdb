@@ -815,9 +815,15 @@ func (t *Transport) RebuildIndex(ctx context.Context, req *transport.RebuildInde
 		return nil, &transport.ClosedError{}
 	}
 
+	indexParamsJSON, err := marshalMetadataJSON(req.IndexConfig)
+	if err != nil {
+		return nil, err
+	}
+
 	payload, err := proto.Marshal(&pb.VectorRebuildIndexRequest{
-		Namespace: req.Namespace,
-		ShardId:   req.ShardID,
+		Namespace:       req.Namespace,
+		ShardId:         req.ShardID,
+		IndexParamsJson: indexParamsJSON,
 	})
 	if err != nil {
 		return nil, &marshalError{Err: err}

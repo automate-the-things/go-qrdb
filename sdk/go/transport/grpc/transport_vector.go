@@ -665,9 +665,15 @@ func (t *Transport) RebuildIndex(ctx context.Context, req *transport.RebuildInde
 		return nil, &transport.ClosedError{}
 	}
 
+	indexParamsJSON, err := marshalStringMapJSON(req.IndexConfig)
+	if err != nil {
+		return nil, err
+	}
+
 	resp, err := t.client.VectorRebuildIndex(ctx, &pb.VectorRebuildIndexRequest{
-		Namespace: req.Namespace,
-		ShardId:   req.ShardID,
+		Namespace:       req.Namespace,
+		ShardId:         req.ShardID,
+		IndexParamsJson: indexParamsJSON,
 	})
 	if err != nil {
 		return nil, mapGRPCError("RebuildIndex", err)

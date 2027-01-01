@@ -1030,9 +1030,19 @@ func (s *Server) handleVectorRebuildIndex(ctx context.Context, payload []byte) (
 		return nil, &UnmarshalError{Err: err}
 	}
 
+	var indexConfig map[string]string
+	if req.GetIndexParamsJson() != "" {
+		params, err := unmarshalMetadata(req.GetIndexParamsJson())
+		if err != nil {
+			return nil, err
+		}
+		indexConfig = indexParamsToStringMap(params)
+	}
+
 	resp, err := vectorSvc.RebuildIndex(ctx, &service.RebuildIndexRequest{
-		Namespace: req.GetNamespace(),
-		ShardID:   req.GetShardId(),
+		Namespace:   req.GetNamespace(),
+		IndexConfig: indexConfig,
+		ShardID:     req.GetShardId(),
 	})
 	if err != nil {
 		return nil, err

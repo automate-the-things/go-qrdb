@@ -34,6 +34,7 @@ type mockVectorSvc struct {
 	createNSErr    error
 	updateNSErr    error
 	lastUpdateNS   *service.UpdateNamespaceRequest
+	lastRebuild    *service.RebuildIndexRequest
 	deleteNSErr    error
 	listNSErr      error
 	getNSInfoErr   error
@@ -238,7 +239,8 @@ func (m *mockVectorSvc) SearchByID(_ context.Context, req *service.SearchByIDReq
 	}, nil
 }
 
-func (m *mockVectorSvc) RebuildIndex(_ context.Context, _ *service.RebuildIndexRequest) (*service.RebuildIndexResponse, error) {
+func (m *mockVectorSvc) RebuildIndex(_ context.Context, req *service.RebuildIndexRequest) (*service.RebuildIndexResponse, error) {
+	m.lastRebuild = req
 	if m.rebuildErr != nil {
 		return nil, m.rebuildErr
 	}
@@ -684,12 +686,17 @@ func TestRebuildIndex_Success(t *testing.T) {
 	tr, cleanup := connectVectorInProcess(t, svc)
 	defer cleanup()
 
-	resp, err := tr.RebuildIndex(context.Background(), &transport.RebuildIndexRequest{Namespace: "ns1"})
+	resp, err := tr.RebuildIndex(context.Background(), &transport.RebuildIndexRequest{
+		Namespace: "ns1", IndexConfig: map[string]string{"num_bits": "9"},
+	})
 	if err != nil {
 		t.Fatalf("RebuildIndex: %v", err)
 	}
 	if resp.JobID == "" {
 		t.Error("expected non-empty job id")
+	}
+	if got := svc.lastRebuild.IndexConfig; len(got) != 1 || got["num_bits"] != "9" {
+		t.Errorf("RebuildIndex index config = %v, want num_bits 9", got)
 	}
 }
 

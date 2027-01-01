@@ -9211,11 +9211,15 @@ func (x *VectorSearchByIDRequest) GetEfSearch() int32 {
 
 // VectorRebuildIndexRequest triggers an asynchronous index rebuild.
 type VectorRebuildIndexRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Namespace     string                 `protobuf:"bytes,1,opt,name=namespace,proto3" json:"namespace,omitempty"`
-	ShardId       uint64                 `protobuf:"varint,2,opt,name=shard_id,json=shardId,proto3" json:"shard_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	Namespace string                 `protobuf:"bytes,1,opt,name=namespace,proto3" json:"namespace,omitempty"`
+	ShardId   uint64                 `protobuf:"varint,2,opt,name=shard_id,json=shardId,proto3" json:"shard_id,omitempty"`
+	// index_params_json holds the algorithm-specific index parameters the
+	// rebuild uses in place of the namespace's stored ones: a parameter it
+	// leaves out takes its default. Empty rebuilds with the stored ones.
+	IndexParamsJson string `protobuf:"bytes,3,opt,name=index_params_json,json=indexParamsJson,proto3" json:"index_params_json,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *VectorRebuildIndexRequest) Reset() {
@@ -9260,6 +9264,13 @@ func (x *VectorRebuildIndexRequest) GetShardId() uint64 {
 		return x.ShardId
 	}
 	return 0
+}
+
+func (x *VectorRebuildIndexRequest) GetIndexParamsJson() string {
+	if x != nil {
+		return x.IndexParamsJson
+	}
+	return ""
 }
 
 // VectorRebuildIndexResponse is the result of an index rebuild request.
@@ -37911,10 +37922,11 @@ const file_pkg_api_grpc_proto_qrdbv1_qrdb_proto_rawDesc = "" +
 	"\tmin_score\x18\x06 \x01(\x01H\x00R\bminScore\x88\x01\x01\x12\x1b\n" +
 	"\tef_search\x18\a \x01(\x05R\befSearchB\f\n" +
 	"\n" +
-	"_min_score\"T\n" +
+	"_min_score\"\x80\x01\n" +
 	"\x19VectorRebuildIndexRequest\x12\x1c\n" +
 	"\tnamespace\x18\x01 \x01(\tR\tnamespace\x12\x19\n" +
-	"\bshard_id\x18\x02 \x01(\x04R\ashardId\"k\n" +
+	"\bshard_id\x18\x02 \x01(\x04R\ashardId\x12*\n" +
+	"\x11index_params_json\x18\x03 \x01(\tR\x0findexParamsJson\"k\n" +
 	"\x1aVectorRebuildIndexResponse\x12\x15\n" +
 	"\x06job_id\x18\x01 \x01(\tR\x05jobId\x12\x18\n" +
 	"\astarted\x18\x02 \x01(\bR\astarted\x12\x1c\n" +

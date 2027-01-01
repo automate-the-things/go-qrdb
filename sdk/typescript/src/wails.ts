@@ -357,6 +357,7 @@ import {
     holderEnrolmentWire,
     normalizeDatabaseBarrierStatus,
     normalizeOfficerStatus,
+    indexParamsToWire,
     indexTypeToIpcWire,
     normalizeVectorEnumFields,
     normalizeVectorIDField,
@@ -1283,7 +1284,11 @@ export class WailsClient implements Client {
             rebuildIndex: async (
                 req: RebuildIndexRequest,
             ): Promise<RebuildIndexResponse> => {
-                return b.RebuildIndex(toSnake(req)) as Promise<RebuildIndexResponse>;
+                return b.RebuildIndex(toSnake({
+                    namespace: req.namespace,
+                    indexConfig: indexParamsToWire(req.indexParams),
+                    shardId: req.shardId,
+                })) as Promise<RebuildIndexResponse>;
             },
             getRebuildProgress: async (
                 req: GetRebuildProgressRequest,

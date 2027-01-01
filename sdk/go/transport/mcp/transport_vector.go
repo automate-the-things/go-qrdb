@@ -1045,6 +1045,13 @@ func (t *Transport) RebuildIndex(ctx context.Context, req *transport.RebuildInde
 	if req.ShardID != 0 {
 		args["shard_id"] = req.ShardID
 	}
+	if len(req.IndexConfig) > 0 {
+		data, err := json.Marshal(req.IndexConfig)
+		if err != nil {
+			return nil, &transport.RequestError{Method: "RebuildIndex", Err: &jsonDecodeError{Err: err}}
+		}
+		args["index_config"] = string(data)
+	}
 
 	text, err := t.callTool(ctx, "qrdb_vector_rebuild_index", args)
 	if err != nil {

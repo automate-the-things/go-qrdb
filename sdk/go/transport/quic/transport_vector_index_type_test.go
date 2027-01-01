@@ -75,3 +75,20 @@ func TestCreateNamespace_UnknownIndexTypeRefused(t *testing.T) {
 		t.Error("the unknown index type reached the client")
 	}
 }
+
+// TestRebuildIndex_IndexConfigSent proves a rebuild sends its index
+// parameters, and none when the request has none.
+func TestRebuildIndex_IndexConfigSent(t *testing.T) {
+	for want, config := range map[string]map[string]string{"": nil, `{"num_bits":"9"}`: {"num_bits": "9"}} {
+		frames := newRecordingFrames()
+		tr := NewFrameTransport("", frames.send)
+		if _, err := tr.RebuildIndex(context.Background(), &transport.RebuildIndexRequest{Namespace: "ns", IndexConfig: config}); err != nil {
+			t.Fatalf("RebuildIndex: %v", err)
+		}
+		var req pb.VectorRebuildIndexRequest
+		mustUnmarshalPB(t, frames.sent["vector.RebuildIndex"], &req)
+		if got := req.GetIndexParamsJson(); got != want {
+			t.Errorf("RebuildIndex sent index parameters %q, want %q", got, want)
+		}
+	}
+}

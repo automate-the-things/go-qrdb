@@ -3112,6 +3112,10 @@ message VectorSearchByIDRequest {
 message VectorRebuildIndexRequest {
     string namespace = 1;
     uint64 shard_id = 2;
+    // index_params_json holds the algorithm-specific index parameters the
+    // rebuild uses in place of the namespace's stored ones: a parameter it
+    // leaves out takes its default. Empty rebuilds with the stored ones.
+    string index_params_json = 3;
 }
 
 // VectorRebuildIndexResponse is the result of an index rebuild request.

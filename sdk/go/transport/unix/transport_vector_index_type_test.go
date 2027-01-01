@@ -26,15 +26,21 @@ import (
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
-// namespaceRecorder is a client that records the last namespace create.
+// namespaceRecorder is a client that records the last namespace create and index rebuild.
 type namespaceRecorder struct {
 	pb.QRDBServiceClient
-	last *pb.VectorCreateNamespaceRequest
+	last    *pb.VectorCreateNamespaceRequest
+	rebuild *pb.VectorRebuildIndexRequest
 }
 
 func (c *namespaceRecorder) VectorCreateNamespace(_ context.Context, in *pb.VectorCreateNamespaceRequest, _ ...googlegrpc.CallOption) (*pb.VectorCreateNamespaceResponse, error) {
 	c.last = in
 	return &pb.VectorCreateNamespaceResponse{}, nil
+}
+
+func (c *namespaceRecorder) VectorRebuildIndex(_ context.Context, in *pb.VectorRebuildIndexRequest, _ ...googlegrpc.CallOption) (*pb.VectorRebuildIndexResponse, error) {
+	c.rebuild = in
+	return &pb.VectorRebuildIndexResponse{Started: true}, nil
 }
 
 // createdIndexType creates a namespace of index type name and returns the
@@ -83,5 +89,20 @@ func TestCreateNamespace_UnknownIndexTypeRefused(t *testing.T) {
 	}
 	if sent {
 		t.Error("the unknown index type reached the client")
+	}
+}
+
+// TestRebuildIndex_IndexConfigSent proves a rebuild sends its index
+// parameters, and none when the request has none.
+func TestRebuildIndex_IndexConfigSent(t *testing.T) {
+	for want, config := range map[string]map[string]string{"": nil, `{"num_bits":"9"}`: {"num_bits": "9"}} {
+		client := &namespaceRecorder{}
+		tr := &Transport{config: &transport.Config{}, client: client}
+		if _, err := tr.RebuildIndex(context.Background(), &transport.RebuildIndexRequest{Namespace: "ns", IndexConfig: config}); err != nil {
+			t.Fatalf("RebuildIndex: %v", err)
+		}
+		if got := client.rebuild.GetIndexParamsJson(); got != want {
+			t.Errorf("RebuildIndex sent index parameters %q, want %q", got, want)
+		}
 	}
 }

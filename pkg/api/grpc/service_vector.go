@@ -820,9 +820,19 @@ func (s *qrdbServiceServer) VectorRebuildIndex(ctx context.Context, req *pb.Vect
 		return nil, mapServiceError(svcErr)
 	}
 
+	var indexConfig map[string]string
+	if req.GetIndexParamsJson() != "" {
+		params, err := unmarshalMetadata(req.GetIndexParamsJson())
+		if err != nil {
+			return nil, mapServiceError(err)
+		}
+		indexConfig = indexParamsToStringMap(params)
+	}
+
 	resp, err := vectorSvc.RebuildIndex(ctx, &service.RebuildIndexRequest{
-		Namespace: req.GetNamespace(),
-		ShardID:   req.GetShardId(),
+		Namespace:   req.GetNamespace(),
+		IndexConfig: indexConfig,
+		ShardID:     req.GetShardId(),
 	})
 	if err != nil {
 		return nil, mapServiceError(err)
