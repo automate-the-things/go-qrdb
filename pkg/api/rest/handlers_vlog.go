@@ -16,15 +16,21 @@ package rest
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire"
 )
 
 // The vlog handlers decode and encode the vlogwire shapes, which QUIC, MCP
 // and the SDK carry too.
+
+// tlogSizeContentType is the type of the answer to an add-checkpoint request
+// from another size than the last cosigned one (c2sp.org/tlog-witness).
+const tlogSizeContentType = "text/x.tlog.size"
 
 // logService returns the configured LogService, or writes 501 and returns
 // nil when the node serves no verifiable logs.
@@ -394,6 +400,49 @@ func (s *Server) handleVlogCosign(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, &vlogwire.CosignResult{Signatures: resp.Signatures})
+}
+
+// handleVlogAddCheckpoint is add-checkpoint of c2sp.org/tlog-witness, over the
+// co-signer handleVlogCosign asks: it parses the body and gives each refusal the
+// status and the body that text names.
+func (s *Server) handleVlogAddCheckpoint(w http.ResponseWriter, r *http.Request) {
+	logSvc := s.logService(w)
+	if logSvc == nil {
+		return
+	}
+	body, ok := readBoundedBody(w, r, resolveMaxBodyBytes(s.maxBodyBytes))
+	if !ok {
+		return
+	}
+	oldSize, consistency, checkpoint, err := vlog.ParseAddCheckpoint(body)
+	if err != nil {
+		writeErrorJSON(w, mapHTTPError(err), err)
+		return
+	}
+	resp, err := logSvc.Cosign(r.Context(), &service.CosignRequest{Checkpoint: checkpoint, OldSize: oldSize, Consistency: consistency})
+	if err != nil {
+		s.writeAddCheckpointError(w, r, body, err)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	_, _ = w.Write(resp.Signatures)
+}
+
+// writeAddCheckpointError is writeVlogError with the two answers the witness
+// protocol gives a form of their own: the known size alone, and 422 for a
+// checkpoint that does not extend the last one.
+func (s *Server) writeAddCheckpointError(w http.ResponseWriter, r *http.Request, body []byte, err error) {
+	if stale, ok := errors.AsType[*vlog.StaleCheckpointError](err); ok {
+		w.Header().Set("Content-Type", tlogSizeContentType)
+		w.WriteHeader(http.StatusConflict)
+		_, _ = w.Write(append(strconv.AppendUint(nil, stale.Size, 10), '\n'))
+		return
+	}
+	if _, ok := errors.AsType[*vlog.CheckpointNotExtendingError](err); ok {
+		writeErrorJSON(w, http.StatusUnprocessableEntity, err)
+		return
+	}
+	s.writeVlogError(w, r, body, err)
 }
 
 // handleVlogRotateKey appends a new head key of the named type to a log's

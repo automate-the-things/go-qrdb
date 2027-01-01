@@ -491,6 +491,8 @@ var vlogRules = []rule{
 	// The caller asks again with a proof from the size the answer names.
 	as(&vlog.StaleCheckpointError{}, Aborted),
 	as(&vlog.CheckpointNotExtendingError{}, FailedPrecondition),
+	// The node lost a key of the watch: no answer about the log or the note.
+	as(&vlog.WatchKeyError{}, Internal),
 	as(&vlog.CorruptTableError{}, DataLoss),
 	as(&vlog.NotCompiledError{}, Unimplemented),
 	as(&service.LogFeatureNotActiveError{}, Unavailable),
