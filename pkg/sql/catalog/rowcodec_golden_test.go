@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 //go:build qrdb_sql
 
@@ -18,6 +17,7 @@ package catalog
 
 import (
 	"encoding/binary"
+	"errors"
 	"reflect"
 	"testing"
 
@@ -71,11 +71,28 @@ func TestSQLRowGolden_Current(t *testing.T) {
 	formatgolden.Current(t, sqlRowFormat, sqlRowVersionConst, uint64(rowFormatVersion), "bin", got)
 }
 
-// TestSQLRowGolden_Fixtures reads every checked-in row fixture with current
-// code.
+// TestSQLRowGolden_Fixtures reads every checked-in row fixture with the codec
+// of the table layout that holds that format version, and checks that the
+// codec of the other layout refuses it.
 func TestSQLRowGolden_Fixtures(t *testing.T) {
-	rc := goldenRowCodec(t)
 	for _, f := range formatgolden.Fixtures(t, sqlRowFormat) {
+		def, other := goldenRowTable(), goldenRowTable()
+		def.Layout, other.Layout = service.TableLayoutCurrent, service.TableLayoutNanoseconds
+		if f.Data[2] == rowFormatVersionNanoseconds {
+			def, other = other, def
+		}
+		rc, err := NewRowCodec(def)
+		if err != nil {
+			t.Fatalf("NewRowCodec: %v", err)
+		}
+		otherCodec, err := NewRowCodec(other)
+		if err != nil {
+			t.Fatalf("NewRowCodec: %v", err)
+		}
+		var refused *UnsupportedRowFormatError
+		if _, err := otherCodec.Decode(f.Data); !errors.As(err, &refused) {
+			t.Fatalf("golden fixture %s: codec of layout %d returned %v, want *UnsupportedRowFormatError", f.Path, other.Layout, err)
+		}
 		row, err := rc.Decode(f.Data)
 		if err != nil {
 			formatgolden.DecodeFailed(t, sqlRowFormat, sqlRowVersionConst, f, err)
@@ -86,7 +103,7 @@ func TestSQLRowGolden_Fixtures(t *testing.T) {
 			formatgolden.Field(t, sqlRowFormat, sqlRowVersionConst, f, "row", row, goldenRow())
 			t.Fatalf("golden fixture %s: decoded row %#v, want %#v", f.Path, row, goldenRow())
 		}
-		ok, err := RowSchemaVersionAtLeast("orders", f.Data, goldenRowTable().SchemaVersion)
+		ok, err := RowSchemaVersionAtLeast(def, f.Data, goldenRowTable().SchemaVersion)
 		if err != nil || !ok {
 			formatgolden.DecodeFailed(t, sqlRowFormat, sqlRowVersionConst, f, err)
 		}

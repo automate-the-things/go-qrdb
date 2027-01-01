@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package config
 
@@ -34,17 +33,17 @@ import (
 type ClientRateLimitConfig struct {
 	// RatePerSecond is the sustained number of requests one client address
 	// may make per second.
-	RatePerSecond float64 `yaml:"rate_per_second"`
+	RatePerSecond float64 `yaml:"rate_per_second" scope:"node" apply:"restart"`
 
 	// Burst is the number of requests one client address may make at once.
-	Burst int `yaml:"burst"`
+	Burst int `yaml:"burst" scope:"node" apply:"restart"`
 
 	// TrustedProxies lists the proxies whose connections may name the
 	// client they forward for, each with the one header field it appends
 	// to. A request from any other peer is keyed by that peer's own
 	// address whatever its headers say. Empty, the default, means no header
 	// is ever read.
-	TrustedProxies []TrustedProxyConfig `yaml:"trusted_proxies"`
+	TrustedProxies []TrustedProxyConfig `yaml:"trusted_proxies" scope:"node" apply:"restart"`
 }
 
 // TrustedProxyConfig is one transport.client_rate_limit.trusted_proxies

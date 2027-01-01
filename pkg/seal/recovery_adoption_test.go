@@ -1,3 +1,16 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 package seal
 
 import (
@@ -21,6 +34,7 @@ func withRecoveryHolders(b *StorageBarrier) *captureDistributor {
 // root key a migration target adopted makes no recovery keys: it still holds
 // the pre-migration key, which the canonical blob no longer names.
 func TestGenerateRecoveryKeys_RefusedAfterAdoption(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	src, _ := newNoneBarrier(t)
 	withRecoveryHolders(src)
@@ -47,6 +61,7 @@ func TestGenerateRecoveryKeys_RefusedAfterAdoption(t *testing.T) {
 // reopen would put K1 back over that barrier: it is refused, and the
 // recovery keys over K2 stay.
 func TestAdoptMigratedRootKey_EarlierReopenAfterAnotherAdoptionIsRefused(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	src, creds, _ := newUnsealedTestBarrier(t)
 	if err := src.Unseal(ctx, creds); err != nil {

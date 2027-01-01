@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 //go:build integration
 
@@ -248,14 +247,14 @@ func startFreshSealedNode(t *testing.T, strategy string, threshold, total int) *
 }
 
 // waitForFullBoot blocks until the full RBAC-backed host (not just the
-// pre-host sealed-window listener) is serving on the REST admin port,
-// which every protocol's readiness depends on since QUIC/gRPC/MCP/Unix
-// only start alongside it.
+// pre-host sealed-window listener) is serving on the REST admin port and
+// on the gRPC port, whose server starts after REST.
 func (n *permNode) waitForFullBoot(t *testing.T) {
 	t.Helper()
 	waitForHealthy(t, n.dataDir, 60*time.Second)
 	waitForAdmin(t, n.ca.Pool, n.restPort, 90*time.Second)
 	waitForLeaderViaAdmin(t, n.ca, []int{n.restPort}, 60*time.Second)
+	waitForGRPCServing(t, n.ca, n.grpcPort, 60*time.Second)
 }
 
 // ---------------------------------------------------------------------------

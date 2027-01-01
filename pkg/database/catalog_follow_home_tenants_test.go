@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package database
 
@@ -22,6 +21,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 )
 
 // sealedHomes is fakeCatalogHomes with one more isolated tenant whose home
@@ -54,21 +54,21 @@ func TestFollowCatalog_OpensAnIsolatedTenantsFirstDatabase(t *testing.T) {
 	ctx := context.Background()
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
 	homes := &sealedHomes{
-		fakeCatalogHomes: fakeCatalogHomes{homes: map[string]kvstore.KVStore{"acme": kvstore.NewMemoryKVStore()}},
+		fakeCatalogHomes: fakeCatalogHomes{homes: map[string]kvstore.KVStore{"acme": kvstoretest.NewGuardedMemoryStore()}},
 		sealed:           "vault",
 	}
-	cat, err := NewKVCatalog(kvstore.NewMemoryKVStore(), homes)
+	cat, err := NewKVCatalog(kvstoretest.NewGuardedMemoryStore(), homes)
 	if err != nil {
 		t.Fatalf("NewKVCatalog: %v", err)
 	}
 
-	first := NewManager(logger, t.TempDir())
+	first := NewManager(logger, t.TempDir(), WithKeyspaceReclaimer(&spyReclaimer{}))
 	first.SetCatalog(cat)
 	t.Cleanup(func() { _ = first.Close() })
 	cfg := validMemoryConfig("orders")
 	cfg.TenantID = "acme"
-	if _, err := first.Provision(ctx, cfg); err != nil {
-		t.Fatalf("first node Provision: %v", err)
+	if _, err := first.Create(cfg); err != nil {
+		t.Fatalf("first node create: %v", err)
 	}
 
 	joining := NewManager(logger, t.TempDir())

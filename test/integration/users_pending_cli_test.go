@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 //go:build integration
 
@@ -181,21 +180,18 @@ var usersCreateOnlyPermissions = []string{"users:create", "admin:health"}
 // the pending-user-ttl feature before a TTL create is accepted.
 const pendingTTLActivation = 90 * time.Second
 
-// TestUsers_CLI_PendingTTL_UsersCreateOnly_PerProtocol is the regression test
-// for the Codex P1 on #1638 (sdk/go/transport/auth_types.go:312): a TTL
-// pending-user create must need only the permission the operation itself
+// TestUsers_CLI_PendingTTL_UsersCreateOnly_PerProtocol proves that a TTL
+// pending-user create needs only the permission the operation itself
 // needs. A provisioner whose role grants users:create and no
 // admin:capabilities runs `qrdb users create --pending --pending-ttl` on
-// every transport and gets a pending account with an expiry. On 2d391c5c9e every SDK transport read
-// Capabilities before sending a positive TTL, so the create failed there;
-// ruling 1354 removed that pre-flight (f54b1b1f3). The clause (5) pre-send
-// check of ruling 1888 (pendingttl.Require) reads the report again and
-// refuses the TTL when that read is denied (review finding #2465), so
+// every transport and gets a pending account with an expiry. Before sending
+// a TTL the SDK reads the capability report (pendingttl.Require) and
+// refuses the TTL when that read is denied, so
 // users:create also grants the report (internal/impliedgrant); this test
 // proves the identity reads it and its TTL create still succeeds.
 //
-// It runs on a single-node node and on a three-node Raft cluster (ruling
-// 1350), where each transport's requests go to a different member so a
+// It runs on a single-node node and on a three-node Raft cluster,
+// where each transport's requests go to a different member so a
 // follower forwards the create to the leader.
 func TestUsers_CLI_PendingTTL_UsersCreateOnly_PerProtocol(t *testing.T) {
 	t.Parallel()
@@ -271,8 +267,8 @@ func testUsersCreateOnlyPendingTTL(t *testing.T, admin, target *multiProtoNode, 
 
 	// --- the identity reads capabilities through users:create ---------------
 	// The SDK sends a TTL only once the capability report confirms
-	// pending-user-ttl, and refuses it when the read is denied (review finding
-	// #2465), so the report must be readable with users:create alone
+	// pending-user-ttl, and refuses it when the read is denied,
+	// so the report must be readable with users:create alone
 	// (internal/impliedgrant). Polled, because on the Raft leg target may
 	// be a follower that has not yet applied the identity's user, role and
 	// binding; until it has, a certificate no user is bound to authenticates
@@ -287,7 +283,7 @@ func testUsersCreateOnlyPendingTTL(t *testing.T, admin, target *multiProtoNode, 
 			proto.name, capErr, capOut)
 	}
 
-	// --- the regression: a TTL create under users:create alone --------------
+	// --- a TTL create under users:create alone ------------------------------
 	// The read above does not prove target has applied all of the identity's
 	// user, role and binding: a certificate no user is bound to yet passes
 	// authentication on a follower as a role-less base identity (see

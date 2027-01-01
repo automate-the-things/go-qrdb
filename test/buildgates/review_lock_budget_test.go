@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package buildgates
 
@@ -31,8 +30,12 @@ import (
 // the workflow has them, under a controlled clock: date is a shell function
 // that prints $NOW.
 const (
-	// lockBudgetMinutes is the review job's timeout-minutes.
+	// lockBudgetMinutes is JOB_BUDGET's minutes.
 	lockBudgetMinutes = 75
+	// lockJobTimeoutMinutes is the review job's timeout-minutes (v5.24.0): the
+	// 66 minutes JOB_BUDGET leaves the review on GitHub, plus the two gate
+	// steps' 15 and 6.
+	lockJobTimeoutMinutes = 66 + 15 + 6
 	// lockRefreshNeed is the refresh caller's reserve once it holds the lock:
 	// the refresh call, the module fetch, the largest review and posting.
 	lockRefreshNeed = 130 + 360 + 2730 + 440
@@ -250,8 +253,8 @@ func TestReviewLockBudget_BadStart(t *testing.T) {
 }
 
 // TestReviewLockBudget_MatchesTheWorkflow: the constants above are the
-// workflow's: the review job's timeout-minutes is JOB_BUDGET, and codex's
-// limits are the normal and large ones the tests run. v5.14.6: the large-head
+// workflow's: the review job's timeout-minutes is lockJobTimeoutMinutes
+// (readLockWait checks JOB_BUDGET), and codex's limits are the normal and large ones the tests run. v5.14.6: the large-head
 // count is REVIEW_LARGE_FILES from the workflow env, checked to be a count.
 func TestReviewLockBudget_MatchesTheWorkflow(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join(repoRoot(t), ".github", "workflows", reviewWorkflow))
@@ -264,8 +267,8 @@ func TestReviewLockBudget_MatchesTheWorkflow(t *testing.T) {
 		t.Fatalf("%s has no runs-on: codex job", reviewWorkflow)
 	}
 	m := regexp.MustCompile(`(?m)^    timeout-minutes: (\d+)$`).FindStringSubmatch(text[i:])
-	if m == nil || m[1] != strconv.Itoa(lockBudgetMinutes) {
-		t.Fatalf("the codex review job's timeout-minutes is %v, want %d, JOB_BUDGET's minutes", m, lockBudgetMinutes)
+	if m == nil || m[1] != strconv.Itoa(lockJobTimeoutMinutes) {
+		t.Fatalf("the codex review job's timeout-minutes is %v, want %d", m, lockJobTimeoutMinutes)
 	}
 	l := regexp.MustCompile(`(?s)\n *large=\$REVIEW_LARGE_FILES\n[^\n]*\n *limit=(\d+)\n.{0,200}?\n *limit=(\d+)\n`).FindStringSubmatch(text)
 	if l == nil || l[1] != strconv.Itoa(lockReviewLimit) || l[2] != strconv.Itoa(lockLargeReviewLimit) {

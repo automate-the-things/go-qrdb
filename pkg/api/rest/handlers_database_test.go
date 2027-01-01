@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package rest
 
@@ -247,6 +246,45 @@ func TestHandleCreateDatabase_StaleEngineFieldRefused(t *testing.T) {
 	srv.dispatch(rec, req)
 
 	assertStatus(t, rec, http.StatusBadRequest)
+}
+
+// TestHandleCreateDatabase_Members: the create request accepts a tenantId and
+// passes nothing of it on; mode, connection, another spelling of the tenant
+// and any other member the request does not define are refused by name with
+// 400, and no database is created.
+func TestHandleCreateDatabase_Members(t *testing.T) {
+	for _, tc := range []struct {
+		member, value string
+		want          int
+	}{
+		{"tenantId", `"acme"`, http.StatusCreated},
+		{"tenant_id", `"acme"`, http.StatusBadRequest},
+		{"mode", `"remote"`, http.StatusBadRequest},
+		{"connection", `{"transport":"tcp","address":"db.example.com:63003"}`, http.StatusBadRequest},
+		{"surprise", `1`, http.StatusBadRequest},
+	} {
+		t.Run(tc.member, func(t *testing.T) {
+			dbSvc := newCredentialedMockDatabaseService()
+			srv := NewServer(newDefaultKVSvc(), newDefaultAdminSvc(), "127.0.0.1:0",
+				WithDatabaseService(dbSvc))
+			body := `{"name":"mydb","backend":"pebble","` + tc.member + `":` + tc.value + `}`
+			rec := httptest.NewRecorder()
+			srv.dispatch(rec, httptest.NewRequest(http.MethodPost, "/v1/databases", strings.NewReader(body)))
+			assertStatus(t, rec, tc.want)
+			if tc.want == http.StatusCreated {
+				if dbSvc.gotCfg.Name != "mydb" || dbSvc.gotCfg.TenantID != "" {
+					t.Errorf("the service was asked for %q of tenant %q, want mydb and no tenant from the body", dbSvc.gotCfg.Name, dbSvc.gotCfg.TenantID)
+				}
+				return
+			}
+			if !strings.Contains(rec.Body.String(), tc.member) {
+				t.Errorf("the refusal %s does not name %s", rec.Body.String(), tc.member)
+			}
+			if dbSvc.calledWith != "" {
+				t.Errorf("a refused create reached the service")
+			}
+		})
+	}
 }
 
 // ---------------------------------------------------------------------------

@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package ceremony
 
@@ -196,11 +195,11 @@ func TestRegisterOfficer_RequiresCA(t *testing.T) {
 
 // TestRegisterOfficer_EnvelopeKEMs pins the KEM each key type enrols with.
 func TestRegisterOfficer_EnvelopeKEMs(t *testing.T) {
-	e := newHolderEnv(t, 2, 4)
+	e := newHolderEnv(t, 2, 8)
 	cases := []struct {
-		holder   func() *testHolder
-		kem      string
-		fipsOnly bool // the holder construction itself needs a non-approved suite
+		holder     func() *testHolder
+		kem        string
+		unapproved bool // FIPS 140 mode refuses the suite
 	}{
 		{func() *testHolder { return newHolder(t, "p256", "") }, keydelivery.KEMP256, false},
 		{func() *testHolder { return newP384Holder(t, "p384", "") }, keydelivery.KEMP384, false},
@@ -210,17 +209,29 @@ func TestRegisterOfficer_EnvelopeKEMs(t *testing.T) {
 		{func() *testHolder {
 			return newHolder(t, "hybrid", "").withEncryptionKey(t, keydelivery.KEMMLKEM768X25519)
 		}, keydelivery.KEMMLKEM768X25519, true},
+		{func() *testHolder {
+			return newHolder(t, "hybrid-p256", "").withEncryptionKey(t, keydelivery.KEMMLKEM768P256)
+		}, keydelivery.KEMMLKEM768P256, false},
+		{func() *testHolder {
+			return newHolder(t, "hybrid-p384", "").withEncryptionKey(t, keydelivery.KEMMLKEM1024P384)
+		}, keydelivery.KEMMLKEM1024P384, false},
+		{func() *testHolder {
+			return newHolder(t, "mlkem768", "").withEncryptionKey(t, keydelivery.KEMMLKEM768)
+		}, keydelivery.KEMMLKEM768, false},
+		{func() *testHolder {
+			return newHolder(t, "mlkem1024", "").withEncryptionKey(t, keydelivery.KEMMLKEM1024)
+		}, keydelivery.KEMMLKEM1024, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.kem, func(t *testing.T) {
-			if tc.fipsOnly && seal.FIPSEnabled() {
-				// X25519-based suites (plain and the ML-KEM-768 hybrid) are
-				// refused by keydelivery.LookupSuite under FIPS 140 mode, so
-				// the holder fixture itself cannot be constructed -- the
-				// refusal is covered directly by
-				// TestLookupSuite_FIPSModeRefusesX25519Suites in
-				// pkg/keydelivery; see docs/seal/fips140-mode.md.
-				t.Skip("dhkem-x25519 and the ML-KEM-768 hybrid are refused under FIPS 140 mode; see pkg/keydelivery's TestLookupSuite_FIPSModeRefusesX25519Suites")
+			if tc.unapproved && seal.FIPSEnabled() {
+				// LookupSuite refuses the X25519 suites under FIPS 140 mode,
+				// so no holder can have such a key there: the refusal is what
+				// this case checks (docs/seal/fips140-mode.md).
+				var notApproved *keydelivery.SuiteNotApprovedError
+				_, err := keydelivery.LookupSuite(tc.kem)
+				require.ErrorAs(t, err, &notApproved)
+				return
 			}
 			holder := tc.holder()
 			res, err := e.svc.RegisterOfficer(context.Background(), seal.DomainUnseal, holder.request("admin"))

@@ -1,22 +1,22 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package database
 
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
@@ -495,5 +495,31 @@ func TestDatabase_Info_ReportsDroppingOverStatus(t *testing.T) {
 	info = db.Info()
 	if info.Status != StatusOpen {
 		t.Errorf("Info().Status = %q after clearing the fence, want %q", info.Status, StatusOpen)
+	}
+}
+
+// TestDatabase_Info_RefreshesRecordedRaftReplicaNodes pins that Info names a
+// raft binding's current replicas even when the binding already records
+// nodes, and leaves the recorded binding untouched.
+func TestDatabase_Info_RefreshesRecordedRaftReplicaNodes(t *testing.T) {
+	db := newTestDatabase("info-replicas-db", BackendMemory)
+	db.binding = &DatabaseBinding{Kind: BindingRaft, Nodes: []string{"node-a"}}
+	current := []string{"node-b", "node-c"}
+	db.bindingNodes = func() []string { return current }
+
+	if got := db.Info().Binding.Nodes; !reflect.DeepEqual(got, current) {
+		t.Fatalf("Info().Binding.Nodes = %v, want %v", got, current)
+	}
+	current = []string{"node-c"}
+	if got := db.Info().Binding.Nodes; !reflect.DeepEqual(got, current) {
+		t.Fatalf("Info().Binding.Nodes after a placement change = %v, want %v", got, current)
+	}
+	if got := db.binding.Nodes; !reflect.DeepEqual(got, []string{"node-a"}) {
+		t.Errorf("the recorded binding's nodes = %v, want them unchanged", got)
+	}
+
+	current = nil
+	if got := db.Info().Binding.Nodes; !reflect.DeepEqual(got, []string{"node-a"}) {
+		t.Errorf("Info().Binding.Nodes with no placement = %v, want the recorded nodes", got)
 	}
 }

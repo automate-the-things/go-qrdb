@@ -1,3 +1,16 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 package service
 
 import (
@@ -19,8 +32,12 @@ type capsGatedMetricHost struct {
 	asked  []feature.Feature
 }
 
-func (h *capsGatedMetricHost) FeatureEnabled(_ uint64, feature feature.Feature) bool {
-	h.asked = append(h.asked, feature)
+func (h *capsGatedMetricHost) FeatureEnabled(_ uint64, f feature.Feature) bool {
+	// Time-series data is active on this cluster; the host gates the cap.
+	if featuregate.IsDataFeature(f) {
+		return true
+	}
+	h.asked = append(h.asked, f)
 	return h.active
 }
 

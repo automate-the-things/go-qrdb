@@ -1,21 +1,22 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package cluster
 
 import (
 	"strconv"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/memberidentity"
 )
 
 // QuorumError is returned when quorum cannot be established.
@@ -190,29 +191,11 @@ func (e *MembershipCauseError) Unwrap() error {
 // MemberIdentityParseError is returned when a member-identity specification is
 // not "replicaID=identity" with a non-zero replica ID, or names a replica a
 // second time.
-type MemberIdentityParseError struct {
-	// Input is the malformed specification.
-	Input string
-}
-
-// Error returns a human-readable description of the parse failure.
-func (e *MemberIdentityParseError) Error() string {
-	return "cluster: invalid member identity " + strconv.Quote(e.Input) +
-		", expected a unique replicaID=spki:<sha256-hex> with a non-zero replica ID"
-}
+type MemberIdentityParseError = memberidentity.ParseError
 
 // MemberIdentityFormatError is returned when an identity is not the
 // "spki:<64 lower-case hex digits>" form go-quicraft produces.
-type MemberIdentityFormatError struct {
-	// Identity is the rejected value.
-	Identity string
-}
-
-// Error returns a human-readable description of the format failure.
-func (e *MemberIdentityFormatError) Error() string {
-	return "cluster: member identity " + strconv.Quote(e.Identity) +
-		" is not of the form spki:<64 lower-case hex digits>"
-}
+type MemberIdentityFormatError = memberidentity.FormatError
 
 // MemberIdentityCertificateError is returned when a node identity cannot be
 // derived from certificate material.

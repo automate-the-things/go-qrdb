@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package tenant
 
@@ -185,6 +184,30 @@ func validateReservedTenantID(ctx context.Context, id string) error {
 		return nil
 	}
 	return reservedTenantIDReason(id)
+}
+
+// clusterTrustDomainStore is a tenant store that knows the SPIFFE trust
+// domain of the cluster it belongs to. The node that builds a tenant service
+// knows that domain and this package does not, so it travels with the store.
+type clusterTrustDomainStore interface {
+	ClusterTrustDomain() string
+}
+
+// validateNewTenantID is the whole ID check of the CREATE path, made before
+// the first store read: the reserved set, then ValidateTenantIDTrustDomain
+// against the cluster trust domain store names. A store that names none has
+// the ID checked as a name alone. An internal call is not compared with the
+// cluster trust domain, because it creates the system tenant, which every
+// cluster has whatever its trust domain is.
+func validateNewTenantID(ctx context.Context, store any, id string) error {
+	if err := validateReservedTenantID(ctx, id); err != nil {
+		return err
+	}
+	var clusterTrustDomain string
+	if s, ok := store.(clusterTrustDomainStore); ok && !isInternalCall(ctx) {
+		clusterTrustDomain = s.ClusterTrustDomain()
+	}
+	return ValidateTenantIDTrustDomain(id, clusterTrustDomain)
 }
 
 // validateDeletableTenantID rejects tenant ids that the platform reserves, on

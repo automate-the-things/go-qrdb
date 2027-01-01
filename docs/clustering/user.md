@@ -59,7 +59,11 @@ certificate, so it is collected from the certificates, not from the network:
    A node's own entry can be left out; it is derived from its certificate.
 
 A founding node must list every member of the initial cluster; a node started
-with `raft.join: true` must list at least one existing member. Renewing a
+with `raft.join: true` must know at least one existing member. A node whose
+certificate a member signs (see "Adding a node: member-side CSR join" below)
+gets the members' identities with the certificate and needs no list. It keeps
+them in its data directory for later starts; an entry you do configure takes
+precedence. Renewing a
 certificate on the same key keeps the identity; a new key changes it.
 
 A single-node cluster has no network transport and needs no identities. It
@@ -357,12 +361,23 @@ qrdb admin member add node4.example.com:63001 --shard-id 1 --replica-id 4 \
 qrdb admin member remove 4 --shard-id 1
 ```
 
-A brand-new node needs `--identity` once: the cluster has never committed its
-identity, and cannot learn it safely from the node itself. Start the new node
-with `raft.join: true` and the existing members in its
-`raft.member_identities`. Once it is a member, its identity is committed, and
-every later add of a replica on that node — rebalancing, dedicated databases,
-re-adding it — looks it up without you.
+Leave `--identity` out for a node that joined with a token or an approval: the
+member that signed its certificate recorded the key it signed for, and `member
+add` uses that key. The address must be the one the token was minted for, or
+the `--node-id` the request was approved with.
+
+A node with a certificate issued out of band needs `--identity` once: the
+cluster has never seen its key, and cannot learn it safely from the node
+itself. Start such a node with `raft.join: true` and the existing members in
+its `raft.member_identities`.
+
+Once a node is a member, its identity is committed, and every later add of a
+replica on that node — rebalancing, dedicated databases, re-adding it — looks
+it up without you.
+
+The first record of a node stands. A join or an add that gives a recorded
+address another key, or that names a replica ID or a key recorded for another
+address, is refused.
 
 **Growing a one-node cluster.** A node started with itself as its only peer
 runs no Raft transport, so nothing can reach it until it has one:
@@ -372,10 +387,10 @@ runs no Raft transport, so nothing can reach it until it has one:
    its data and its certificate, and now listens for Raft traffic.
 2. Mint a join token for the new node's Raft address on the founder:
    `qrdb admin join-token mint node2.example.com:63001 --ttl 1h`.
-3. Start the new node with the same peers, `--join`, the founder's identity
-   (`--member-identities 1=spki:…`) and the join flags above.
+3. Start the new node with the same peers, `--join` and the join flags above.
+   It gets the founder's identity with its certificate.
 4. Admit it: `qrdb admin member add node2.example.com:63001 --shard-id 1
-   --replica-id 2 --identity "$(qrdbd node-identity --cert node2-cert.pem)"`.
+   --replica-id 2`.
 
 The founder's own identity is already in the membership it founded, so the new
 member accepts its heartbeats and votes as soon as it is added. A cluster
@@ -435,13 +450,61 @@ qrdb rebalance plan --dry-run --max-moves 10 --output json > plan.json
 qrdb rebalance execute < plan.json
 ```
 
-`--target-balance 0` asks for perfectly balanced; a few percent is usually a
-better goal than churning the cluster for the last point. `--max-moves` bounds
-the disruption.
+`--target-balance` is how far, in percent of the mean load, a node may be from
+the mean. The plan stops once every node is within it, and is empty when they
+all are already. `0`, the default, asks for as balanced as possible; a few
+percent is usually a better goal than churning the cluster for the last point.
+A value outside 0-100 is refused. `--max-moves` bounds the disruption.
+
+A plan names only moves that can run. It leaves out the system shard, which
+every node hosts, a shard with a single voter, and any target that already
+holds a replica of the shard (voter, observer or witness) or was removed from
+it.
 
 The result reports moves completed, moves failed, and the imbalance you actually
 ended up with. Each failed move is listed with the phase it failed in and why,
 so a non-zero `moves_failed` can be acted on without reading node logs.
+
+### What a move does
+
+A move of a shared shard keeps the number of voters as it was:
+
+1. The target is added as an observer. It has no vote yet, so a slow start does
+   not touch the quorum.
+2. The observer catches up with the leader.
+3. It is promoted to a voter and has to be caught up as one.
+4. Only then is the source removed.
+
+**Start the replica on the target.** Nothing starts a shared shard there by
+itself. The node running the move logs `rebalance: adding replica` with the
+shard and the new replica ID; start that replica on the target with the admin
+start-shard call and `join` set. The move gives up after 30 seconds in which
+the new replica makes no progress, or after 10 minutes in all. A move sent over
+REST also ends with its request, after 60 seconds.
+
+The move runs on the shard's leader, and REST forwards the request there. When
+the source is the leader it hands leadership over first.
+
+**A move is one way.** A node removed from a shard can never hold that shard
+again. A later plan does not name it as a target.
+
+**A shard with one voter is not moved.** Add a second replica first.
+
+### When a move fails
+
+The source is still a voter and the shard keeps its quorum. The new replica is
+left where the move got to, because removing it would shut the target out of
+the shard for good. Running the same move again is refused, since the target
+now holds a replica. Finish it by hand once the replica has caught up:
+
+```bash
+qrdb admin member promote 4 --shard-id 7   # the new replica, if still an observer
+qrdb admin member remove 1 --shard-id 7    # the source
+```
+
+Running a plan again after its shared-shard moves completed changes nothing.
+When the shards of one plan are led by different nodes, a later move can fail at
+`leader-routing` with nothing changed: run the plan again for it.
 
 ## From the SDK
 
@@ -677,13 +740,22 @@ from another node, or a certificate reissued on a new key. Remove the local
 entry or correct it.
 
 **`member add` says there is no committed member identity for the replica.**
-The node is new to the cluster. Print its identity with
+No member signed a certificate for a node at that address. Check that the
+address is the one its join token was minted for. If the certificate was issued
+out of band, print its identity with
 `qrdbd node-identity --cert <its certificate>` and pass it with `--identity`.
 
 **`member add` says the identity contradicts the committed identity.** The
-cluster already committed a different key for that replica or host — usually a
+cluster already committed a different key for that replica or host, or signed a
+certificate for a different key at that address — usually a
 copy-paste from another node, or a node reissued on a new key. Check the
 certificate; a node on a new key must be removed and re-added.
+
+**A join is refused because it contradicts the cluster's records.** The
+replica ID or the key of the joining node is recorded for another node, or a
+member with another key was added at its address. The signing member's log names
+the record. Give the node a replica ID of its own, or remove the old member
+first.
 
 **Multicast finds nothing.** Every node needs the *same* operator-chosen
 `discovery.multicast_secret`, and there is no default. A mismatch looks exactly like "no peers on the
@@ -725,8 +797,10 @@ it a poll interval.
 works over unary-only transports. It is not a streaming feed.
 
 **Rebalance execute failed some moves.** The result counts them and reports the
-final imbalance. Re-plan and re-run — the plan is computed from current state,
-so a second pass picks up where the first stopped.
+final imbalance, and names the phase each one failed in. A move that failed
+before it added anything can be planned and run again. A shared
+shard's move that failed at `catch-up`, `promote` or `remove-node` left a new
+replica on the target: finish it by hand, see [When a move fails](#when-a-move-fails).
 
 **A joining node refuses to start with "joining an existing cluster is
 unavailable in this release".** An anchor-fetch method is configured

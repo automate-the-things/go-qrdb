@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package mcp
 
@@ -341,7 +340,7 @@ func handleDatabaseDrop(dbSvc service.DatabaseServicer) mcpserver.ToolHandlerFun
 // toolDatabaseUpdateProtocol defines the qrdb_database_update_protocol tool schema.
 func toolDatabaseUpdateProtocol() mcp.Tool {
 	return mcp.NewTool("qrdb_database_update_protocol",
-		mcp.WithDescription("Update the wire protocol configuration for a database."),
+		mcp.WithDescription("Set the MySQL and PostgreSQL wire protocols of a database. The etcd setting is not changed; qrdb_database_update_etcd changes it."),
 		mcp.WithString("name",
 			mcp.Required(),
 			mcp.Description("The database name to update."),
@@ -386,22 +385,26 @@ func handleDatabaseUpdateProtocol(dbSvc service.DatabaseServicer) mcpserver.Tool
 // toolDatabaseUpdateEtcd defines the qrdb_database_update_etcd tool schema.
 func toolDatabaseUpdateEtcd() mcp.Tool {
 	return mcp.NewTool("qrdb_database_update_etcd",
-		mcp.WithDescription("Update the etcd wire protocol configuration for a database."),
+		mcp.WithDescription("Update the etcd wire protocol configuration for a database. The update replaces the whole etcd configuration: an omitted enabled turns etcd off, an omitted listen_addr clears the listen address, and an omitted etcd_advertise_urls removes the advertised client URLs."),
 		mcp.WithString("name",
 			mcp.Required(),
 			mcp.Description("The database name to update."),
 		),
 		mcp.WithBoolean("enabled",
-			mcp.Description("Enable or disable etcd wire protocol for this database."),
+			mcp.Description("Enable or disable etcd wire protocol for this database. Omitted, etcd is turned off."),
 		),
 		mcp.WithString("listen_addr",
-			mcp.Description("The listen address for the etcd gRPC server (e.g., :2379)."),
+			mcp.Description("The listen address for the etcd gRPC server (e.g., :2379). Required when enabled is true; omitted, the stored address is cleared."),
+		),
+		mcp.WithArray("etcd_advertise_urls",
+			mcp.Description("Etcd advertise client URLs. Omitted, the stored URLs are removed."),
 		),
 	)
 }
 
 // handleDatabaseUpdateEtcd returns a tool handler that delegates to
-// dbSvc.UpdateEtcd.
+// dbSvc.UpdateEtcdForTenant. The update replaces the whole etcd
+// configuration, as on REST: an omitted argument clears its field.
 func handleDatabaseUpdateEtcd(dbSvc service.DatabaseServicer) mcpserver.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		name := mcp.ParseString(req, "name", "")
@@ -409,9 +412,15 @@ func handleDatabaseUpdateEtcd(dbSvc service.DatabaseServicer) mcpserver.ToolHand
 			return mcp.NewToolResultError("name is required"), nil
 		}
 
+		advertiseURLs, err := stringListArg(req, "etcd_advertise_urls")
+		if err != nil {
+			return nil, &ToolError{Tool: "qrdb_database_update_etcd", Err: err}
+		}
+
 		etcdCfg := &database.EtcdConfig{
-			Enabled:    mcp.ParseBoolean(req, "enabled", false),
-			ListenAddr: mcp.ParseString(req, "listen_addr", ""),
+			Enabled:             mcp.ParseBoolean(req, "enabled", false),
+			ListenAddr:          mcp.ParseString(req, "listen_addr", ""),
+			AdvertiseClientURLs: advertiseURLs,
 		}
 
 		info, err := dbSvc.UpdateEtcdForTenant(ctx, name, etcdCfg)

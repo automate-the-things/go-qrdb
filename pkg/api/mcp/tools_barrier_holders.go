@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package mcp
 
@@ -18,6 +17,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"strings"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
@@ -26,6 +26,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/api/mcp/wire"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/authfactors/mtls"
+	"github.com/jeremyhahn/go-qrdb/pkg/keydelivery"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
@@ -106,7 +107,7 @@ func holderRegisterArgs() []mcp.ToolOption {
 		argUsername,
 		mcp.WithString("role", mcp.Description("Holder role: so (default) or custodian.")),
 		mcp.WithString("csr_pem", mcp.Required(), mcp.Description("PEM certificate signing request. Only its public key is used: the node's CA assigns the certificate identity.")),
-		mcp.WithString("encryption_kem", mcp.Description("HPKE suite of a separate share-envelope key: dhkem-p256, dhkem-p384, dhkem-x25519 or mlkem768-x25519.")),
+		mcp.WithString("encryption_kem", mcp.Description("HPKE suite of a separate share-envelope key, one of: "+strings.Join(keydelivery.SuiteNames(), ", ")+".")),
 		mcp.WithString("encryption_key", mcp.Description("Base64 of the separate share-envelope public key in that suite's encoding.")),
 		mcp.WithString("factors", mcp.Description("JSON array of additional factor enrolments: [{\"name\":...,\"params\":{...}}].")),
 		mcp.WithString("designated", mcp.Description("The factor fixed at enrolment under the designated policy; mtls when empty.")),

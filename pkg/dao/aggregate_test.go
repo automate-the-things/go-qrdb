@@ -1,18 +1,17 @@
 //go:build codec_json
 
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package dao
 
@@ -225,6 +224,77 @@ func TestAggregate_EmptyDataset(t *testing.T) {
 	require.NoError(t, err)
 	// Empty dataset produces no groups — there are no entities to accumulate.
 	assert.Empty(t, result.Groups)
+}
+
+// TestAggregate_MixedFunctions proves any mix of functions in one call returns,
+// for each, the value it returns when asked alone. The one-field case is the
+// example in docs/16-query-planner.md, "DAO aggregations".
+func TestAggregate_MixedFunctions(t *testing.T) {
+	d := newSalaryDAO(t)
+	ctx := context.Background()
+
+	for _, r := range []*salaryEntity{
+		{Department: "eng", Salary: 100, Bonus: 7},
+		{Department: "eng", Salary: 200, Bonus: -3},
+		{Department: "hr", Salary: 150, Bonus: 900},
+	} {
+		require.NoError(t, d.Save(ctx, r))
+	}
+
+	// aggregate returns each group's values by key; nil is the ungrouped key.
+	aggregate := func(t *testing.T, groupBy string, aggs ...AggFunc) map[interface{}]map[string]interface{} {
+		t.Helper()
+		q := d.Find(ctx)
+		if groupBy != "" {
+			q = q.GroupBy(groupBy)
+		}
+		result, err := q.Aggregate(aggs...)
+		require.NoError(t, err)
+		groups := make(map[interface{}]map[string]interface{}, len(result.Groups))
+		for _, g := range result.Groups {
+			groups[g.Key] = g.Values
+		}
+		return groups
+	}
+
+	t.Run("documented example", func(t *testing.T) {
+		got := aggregate(t, "Department",
+			Count(), Sum("Salary"), Avg("Salary"), Min("Salary"), Max("Salary"))
+		assert.Equal(t, map[interface{}]map[string]interface{}{
+			"eng": {"count": int64(2), "sum_Salary": 300.0, "avg_Salary": 150.0, "min_Salary": 100.0, "max_Salary": 200.0},
+			"hr":  {"count": int64(1), "sum_Salary": 150.0, "avg_Salary": 150.0, "min_Salary": 150.0, "max_Salary": 150.0},
+		}, got)
+	})
+
+	mixes := map[string][]AggFunc{
+		"sums":        {Sum("Salary"), Sum("Bonus")},
+		"sum and avg": {Sum("Salary"), Avg("Salary")},
+		"mins":        {Min("Salary"), Min("Bonus")},
+		"maxes":       {Max("Salary"), Max("Bonus")},
+		"non-numeric": {Sum("Salary"), Min("Salary"), Sum("Department"), Min("Department")},
+		"everything": {
+			Max("Bonus"), Min("Bonus"), Avg("Bonus"), Sum("Bonus"), Count(),
+			Sum("Salary"), Avg("Salary"), Min("Salary"), Max("Salary"),
+		},
+	}
+	for name, aggs := range mixes {
+		for _, groupBy := range []string{"", "Department"} {
+			t.Run(name+" by "+groupBy, func(t *testing.T) {
+				want := make(map[interface{}]map[string]interface{})
+				for _, agg := range aggs {
+					for key, values := range aggregate(t, groupBy, agg) {
+						if want[key] == nil {
+							want[key] = make(map[string]interface{})
+						}
+						for alias, v := range values {
+							want[key][alias] = v
+						}
+					}
+				}
+				assert.Equal(t, want, aggregate(t, groupBy, aggs...))
+			})
+		}
+	}
 }
 
 func TestToFloat64_AllTypes(t *testing.T) {

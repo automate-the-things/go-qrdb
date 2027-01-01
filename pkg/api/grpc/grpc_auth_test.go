@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 //go:build !integration
 
@@ -20,6 +19,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1458,8 +1458,27 @@ func TestGRPC_ListPermissions_HasCategories(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListPermissions failed: %v", err)
 	}
-	// Categories may or may not be registered. Verify the response is structured.
-	_ = resp.GetCategories()
+	want := permission.Categories()
+	if len(want) == 0 {
+		t.Fatal("no permission categories are registered")
+	}
+	got := resp.GetCategories()
+	if len(got) != len(want) {
+		t.Fatalf("got %d categories, want %d", len(got), len(want))
+	}
+	for i, cat := range want {
+		if got[i].GetName() != cat.Name || got[i].GetGroup() != cat.Group {
+			t.Errorf("category %d = %q in group %q, want %q in group %q",
+				i, got[i].GetName(), got[i].GetGroup(), cat.Name, cat.Group)
+		}
+		perms := make([]string, len(cat.Permissions))
+		for j, p := range cat.Permissions {
+			perms[j] = p.String()
+		}
+		if !slices.Equal(got[i].GetPermissions(), perms) {
+			t.Errorf("category %q permissions = %v, want %v", cat.Name, got[i].GetPermissions(), perms)
+		}
+	}
 }
 
 // ---------------------------------------------------------------------------

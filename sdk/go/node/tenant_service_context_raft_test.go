@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package node
 
@@ -136,8 +135,8 @@ func TestTenantServiceContext_Raft(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, string(user.LifecycleActive), got.Lifecycle)
 
-	// ActivateWithCertBinding is outside the set (ruling 362): refused, and
-	// the pending user stays pending with no binding.
+	// ActivateWithCertBinding is outside the set, because the ceremony changes
+	// no credential: refused, and the pending user stays pending, unbound.
 	_, err = users.ActivateWithCertBinding(svcCtx, pendingCert.ID, raftThumbprint(t.Name()+"/pending"), 0)
 	requireRaftCeremonyRefused(t, "ActivateWithCertBinding", err)
 	stored, err := n.Services().User.GetUser(acme, pendingCert.ID)

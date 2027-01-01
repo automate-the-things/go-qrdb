@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 //go:build integration
 
@@ -45,6 +44,7 @@ package integration_test
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os/exec"
 	"strings"
@@ -52,6 +52,9 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 )
 
 // iraftTrustDomain is the cluster trust domain used for SPIFFE node identities
@@ -82,14 +85,18 @@ type iraftCluster struct {
 	dataDirs      []string
 	configPaths   []string
 	cmds          []*exec.Cmd
+	logs          []*nodeLog
 	leaderPort    int
 	sysClient     *http.Client
+
+	// extraArgs end every node's start arguments.
+	extraArgs []string
 }
 
 // args returns node i's start arguments; they are the same on a restart.
 func (c *iraftCluster) args(t *testing.T, i int) []string {
 	t.Helper()
-	return []string{
+	return append([]string{
 		"start",
 		"--config", c.configPaths[i],
 		"--listen", fmt.Sprintf("0.0.0.0:%d", c.raftPorts[i]),
@@ -107,18 +114,21 @@ func (c *iraftCluster) args(t *testing.T, i int) []string {
 		"--tls-ca-file", c.ca.CertPath,
 		"--tls-cert-file", c.nodeCertPaths[i],
 		"--tls-key-file", c.nodeKeyPaths[i],
-	}
+	}, c.extraArgs...)
 }
 
 // startIsolationRaftCluster starts node i on bins[i], initializes and
-// unseals every node's system barrier, waits for a leader, and creates the
-// "default" volume pool on every node.
-func startIsolationRaftCluster(t *testing.T, bins []string) *iraftCluster {
+// unseals every node's system barrier, waits for a leader, creates the
+// "default" volume pool on every node, and waits until every node has
+// learned that the features a tenant's barrier init needs are active. The
+// caller can create a raft-isolated tenant at once. extraArgs end every
+// node's start arguments.
+func startIsolationRaftCluster(t *testing.T, bins []string, extraArgs ...string) *iraftCluster {
 	t.Helper()
 	if len(bins) != 3 {
 		t.Fatalf("startIsolationRaftCluster: %d binaries, want 3", len(bins))
 	}
-	c := &iraftCluster{ca: generateTestCA(t)}
+	c := &iraftCluster{ca: generateTestCA(t), extraArgs: extraArgs}
 	ca := c.ca
 
 	// Allocate ports: 3 raft (UDP), 3 admin (TCP), 3 gRPC (TCP).
@@ -161,8 +171,11 @@ func startIsolationRaftCluster(t *testing.T, bins []string) *iraftCluster {
 
 	// Start the 3-node cluster.
 	c.cmds = make([]*exec.Cmd, 3)
+	c.logs = make([]*nodeLog, 3)
 	for i := range 3 {
-		cmd := spawnNode(t, bins[i], c.args(t, i), &logWriter{t: t, prefix: fmt.Sprintf("[node%d-R1] ", i+1)})
+		c.logs[i] = &nodeLog{}
+		out := io.MultiWriter(&logWriter{t: t, prefix: fmt.Sprintf("[node%d-R1] ", i+1)}, c.logs[i])
+		cmd := spawnNode(t, bins[i], c.args(t, i), out)
 		c.cmds[i] = cmd
 		t.Cleanup(func() {
 			killNode(t, cmd)
@@ -203,7 +216,46 @@ func startIsolationRaftCluster(t *testing.T, bins []string) *iraftCluster {
 
 	createVolumePoolREST(t, c.sysClient, c.leaderPort, "default")
 	waitForVolumePoolReady(t, c.sysClient, c.leaderPort, "default", len(c.dataDirs), 60*time.Second)
+
+	waitForRaftTenantFeatures(t, c.logs)
 	return c
+}
+
+// waitForRaftTenantFeatures waits until every node, whose logs the caller
+// captured from its start, has the features active that the create of a
+// raft-isolated tenant needs. Each node learns of a feature's activation on
+// its own, and a tenant's barrier init runs on every node: one that has not
+// learned of these two yet refuses it, whatever the node that took the tenant
+// create knows.
+func waitForRaftTenantFeatures(t *testing.T, logs []*nodeLog) {
+	t.Helper()
+	for _, f := range raftTenantFeatures {
+		waitForFeatureActive(t, logs, f, 90*time.Second)
+	}
+}
+
+// raftTenantFeatures are the cluster features the create of a raft-isolated
+// tenant needs active on every node.
+var raftTenantFeatures = []feature.Feature{featuregate.GuardedWrites, featuregate.PerNodeBarrierKeys}
+
+// waitForReportedRaftTenantFeatures is waitForRaftTenantFeatures for nodes
+// whose logs the caller did not capture: it asks the capability report behind
+// each admin port.
+func waitForReportedRaftTenantFeatures(t *testing.T, client *http.Client, adminPorts ...int) {
+	t.Helper()
+	waitForReportedFeatures(t, client, adminPorts, 90*time.Second, raftTenantFeatures...)
+}
+
+// waitForNodeRaftTenantFeatures is waitForRaftTenantFeatures for node and the
+// other nodes of its cluster fixture.
+func waitForNodeRaftTenantFeatures(t *testing.T, node *multiProtoNode) {
+	t.Helper()
+	ports := []int{node.restPort}
+	for _, peer := range node.clusterPeers {
+		ports = append(ports, peer.restPort)
+	}
+	waitForReportedRaftTenantFeatures(t,
+		mtlsHTTPClientFromFiles(t, node.ca, node.clientCert, node.clientKey, 15*time.Second), ports...)
 }
 
 func TestIsolationRaft_EndToEnd(t *testing.T) {

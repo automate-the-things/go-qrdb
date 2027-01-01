@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package rest
 
@@ -22,7 +21,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sort"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -1423,12 +1424,77 @@ func TestTagsMapToSlice(t *testing.T) {
 }
 
 func TestEncodeTagsQuery(t *testing.T) {
-	result := encodeTagsQuery([]transport.TSTag{
+	result, err := encodeTagsQuery([]transport.TSTag{
 		{Key: "host", Value: "a"},
 		{Key: "env", Value: "prod"},
 	})
-	if result != "host=a,env=prod" {
-		t.Errorf("expected 'host=a,env=prod', got %q", result)
+	if err != nil || result != "host=a,env=prod" {
+		t.Errorf("expected 'host=a,env=prod', got %q, %v", result, err)
+	}
+}
+
+// TestTagsQuery_UncarriableTagRefused pins that a tag the comma-separated
+// key=value query form cannot carry is refused before the wire: the server
+// would read another filter, and a delete would remove other points.
+func TestTagsQuery_UncarriableTagRefused(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		_, _ = w.Write([]byte("{}"))
+	}))
+	defer srv.Close()
+	rt := newWiredTransport(srv)
+	ctx := context.Background()
+
+	for name, tag := range map[string]transport.TSTag{
+		"comma in value":     {Key: "host", Value: "a,env=prod"},
+		"comma in key":       {Key: "ho,st", Value: "a"},
+		"equals in key":      {Key: "ho=st", Value: "a"},
+		"empty key":          {Value: "a"},
+		"space around value": {Key: "host", Value: " a"},
+		"space around key":   {Key: "host ", Value: "a"},
+	} {
+		tags := []transport.TSTag{{Key: "region", Value: "eu"}, tag}
+		for method, call := range map[string]func() error{
+			"TSQuery": func() error {
+				_, err := rt.TSQuery(ctx, &transport.TSQueryRequest{Metric: "cpu", Tags: tags})
+				return err
+			},
+			"TSDeleteSeries": func() error {
+				_, err := rt.TSDeleteSeries(ctx, &transport.TSDeleteRequest{Metric: "cpu", Tags: tags})
+				return err
+			},
+		} {
+			t.Run(method+"/"+name, func(t *testing.T) {
+				err := call()
+				var re *transport.RequestError
+				if !errors.As(err, &re) || re.Method != method || !strings.Contains(err.Error(), strconv.Quote(tag.Key)) {
+					t.Fatalf("error = %v, want a %s RequestError naming the tag", err, method)
+				}
+			})
+		}
+	}
+	if n := calls.Load(); n != 0 {
+		t.Fatalf("an uncarriable tag reached the server %d time(s)", n)
+	}
+}
+
+// TestTagsQuery_CarriableTagSent pins the form the server reads: a value may
+// hold "=", which the server splits off the key once.
+func TestTagsQuery_CarriableTagSent(t *testing.T) {
+	var got string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.URL.Query().Get("tags")
+		_, _ = w.Write([]byte("{}"))
+	}))
+	defer srv.Close()
+
+	tags := []transport.TSTag{{Key: "host", Value: "a"}, {Key: "expr", Value: "x=1 & y"}, {Key: "empty"}}
+	if _, err := newWiredTransport(srv).TSQuery(context.Background(), &transport.TSQueryRequest{Metric: "cpu", Tags: tags}); err != nil {
+		t.Fatalf("TSQuery: %v", err)
+	}
+	if want := "host=a,expr=x=1 & y,empty="; got != want {
+		t.Fatalf("tags = %q, want %q", got, want)
 	}
 }
 

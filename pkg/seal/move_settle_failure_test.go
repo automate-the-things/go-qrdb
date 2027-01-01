@@ -1,3 +1,16 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 package seal
 
 import (
@@ -183,6 +196,7 @@ func (s *settleFailureFixture) assertRolledBack(t *testing.T) {
 // never reopens, then a cancel: the move aborts with the node copied, the
 // copy-back restores the source and the destination is removed.
 func TestMoveSettle_PermanentDestinationReopenFailureThenCancel(t *testing.T) {
+	parallelUnderFIPS(t)
 	s := newSettleFailureFixture(t)
 	s.passUntilSettleFails(t)
 	if _, err := s.fx.catalog.CancelMove(context.Background(), moveTestTenant); err != nil {
@@ -197,6 +211,7 @@ func TestMoveSettle_PermanentDestinationReopenFailureThenCancel(t *testing.T) {
 // TestMoveSettle_PermanentDestinationReopenFailureAbortsPastAttempts is the
 // same flow with no cancel: the settle's attempt bound aborts the move.
 func TestMoveSettle_PermanentDestinationReopenFailureAbortsPastAttempts(t *testing.T) {
+	parallelUnderFIPS(t)
 	s := newSettleFailureFixture(t)
 	s.passUntilSettleFails(t)
 	if !s.passUntilGone(t) {

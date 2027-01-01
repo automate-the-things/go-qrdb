@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Error-path round-trip tests: each test wires a real gRPC-over-UDS server
 // whose mock service returns an error, and asserts the transport correctly
@@ -265,7 +264,7 @@ func TestUnixRT_ListCerts_Error(t *testing.T) {
 // ===========================================================================
 
 func TestUnixRT_Put_Error(t *testing.T) {
-	kvsvc := &mockKVService{putErr: errServiceFailed}
+	kvsvc := &mockKVService{PutErr: errServiceFailed}
 	tr, cleanup := startServer(t, kvsvc)
 	defer cleanup()
 
@@ -275,7 +274,7 @@ func TestUnixRT_Put_Error(t *testing.T) {
 }
 
 func TestUnixRT_Delete_Error(t *testing.T) {
-	kvsvc := &mockKVService{delErr: errServiceFailed}
+	kvsvc := &mockKVService{DeleteErr: errServiceFailed}
 	tr, cleanup := startServer(t, kvsvc)
 	defer cleanup()
 
@@ -811,7 +810,7 @@ func TestUnixRT_Put_WithWriteMode(t *testing.T) {
 
 func TestUnixRT_Get_WithConsistency(t *testing.T) {
 	kvsvc := newMockKVService()
-	kvsvc.store["k"] = []byte("v")
+	kvsvc.Store["k"] = []byte("v")
 	tr, cleanup := startServer(t, kvsvc)
 	defer cleanup()
 

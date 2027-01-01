@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package database
 
@@ -180,6 +179,10 @@ type RaftBinding struct {
 	// StateStorage is the store the group's state machine runs the engine
 	// over: pebble, file or memory.
 	StateStorage BackendType
+	// Nodes are the Raft addresses of the group's replicas, read from the
+	// database's placement entry. ResolveBinding leaves it empty; a
+	// describer that reads the placement table fills it.
+	Nodes []string
 }
 
 // Binding is the resolved, concrete placement of one (tenant, database): the
@@ -206,6 +209,29 @@ type Binding struct {
 	DatabaseBarrier bool
 	// Raft is set for a raft binding only.
 	Raft *RaftBinding
+}
+
+// Describe returns the read-only block database info reports for the
+// binding. owner is the node recorded as holding the database
+// (DatabaseMeta.OwnerNode), empty when any node opens it: a standalone
+// record then names no node, and a raft binding names its replicas only
+// once raft bindings are described. A nil binding describes nothing.
+func (b *Binding) Describe(owner string, generation uint64) *DatabaseBinding {
+	if b == nil {
+		return nil
+	}
+	out := &DatabaseBinding{Kind: b.Kind, Encryption: string(b.Encryptor), Generation: generation}
+	if b.DatabaseBarrier {
+		out.Encryption += "+database"
+	}
+	switch {
+	case b.Kind == BindingRaft && b.Raft != nil && len(b.Raft.Nodes) > 0:
+		// Every replica of the database's group serves it.
+		out.Nodes = append([]string(nil), b.Raft.Nodes...)
+	case owner != "":
+		out.Nodes = []string{owner}
+	}
+	return out
 }
 
 // TenantBarrierBound reports whether sealing the owning tenant's barrier
@@ -351,6 +377,12 @@ func RefuseIsolationConflict(name string, backend BackendType, isolation tenant.
 // isolation mode's default.
 func bindingRoot(cfg *DatabaseConfig, t BindingTenant, isolation tenant.IsolationType, placement isolationPlacement, nodeDataDir string) (string, error) {
 	explicit := strings.TrimSpace(cfg.DataDir)
+	// A default the creating node resolved under its own root names that
+	// node's disk, not an operator choice: every node resolves the default
+	// under its own root (DatabaseConfig.DataDirDefault).
+	if cfg.DataDirDefault {
+		explicit = ""
+	}
 	if explicit != "" && !placement.tenantRoot {
 		return filepath.Clean(explicit), nil
 	}

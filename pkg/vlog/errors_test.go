@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package vlog
 
@@ -81,6 +80,10 @@ func TestNamedLogErrors_Error(t *testing.T) {
 		"cosignature":        {err: &CosignatureError{Cosigner: "witness.example.com", Reason: "does not verify"}, want: []string{"cosignature", "witness.example.com", "does not verify"}},
 		"invalid cosigner":   {err: &InvalidCosignerError{Reason: "empty name"}, want: []string{"cosigner", "empty name"}},
 		"not extending":      {err: &CheckpointNotExtendingError{LastSize: 9, Size: 7, Reason: "smaller tree"}, want: []string{"size 7", "size 9", "smaller tree"}},
+		"no checkpoint":      {err: &CheckpointNotFoundError{Size: 6}, want: []string{"no checkpoint", "6"}},
+		"other text":         {err: &CheckpointTextMismatchError{Size: 6}, want: []string{"text", "6"}},
+		"unknown cosigner":   {err: &UnknownCosignerError{Cosigner: "w.example.com"}, want: []string{`"w.example.com"`, "not a cosigner"}},
+		"invalid note":       {err: &InvalidCosignedNoteError{Reason: "no line"}, want: []string{"cosigned note", "no line"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			msg := tc.err.Error()

@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package secret_test
 
@@ -360,6 +359,31 @@ func (f *tenantRetrieveFixture) store(t *testing.T, ctx context.Context, name, v
 	t.Helper()
 	if err := f.svc.CredentialStore(ctx, name, []byte(value)); err != nil {
 		t.Fatalf("CredentialStore(%s): %v", name, err)
+	}
+}
+
+// The tenant-scoped retrieve is no way round the hosting program's reserved
+// names: the system store refuses one, a tenant's store does not.
+func TestNewTenantScopedCredentialRetrieve_ReservedNameRefused(t *testing.T) {
+	f := newTenantRetrieveFixture(t)
+	system := context.Background()
+	acme := tenant.WithTenantID(system, "acme")
+	credentials.WithReservedPrefixes("app/")(f.system)
+	if err := f.system.StoreCredential(system, "app/key", []byte("host")); err != nil {
+		t.Fatal(err)
+	}
+	f.store(t, acme, "app/key", "acme-secret")
+
+	retrieve := secret.NewTenantScopedCredentialRetrieve(f.registry, f.homes, f.system, nil)
+	if _, err := retrieve(system, "app/key"); !errors.Is(err, credentials.ErrReservedCredentialName) {
+		t.Errorf("system scope read a reserved name: err = %v", err)
+	}
+	buf, err := retrieve(acme, "app/key")
+	if err != nil {
+		t.Fatalf("acme reads its own credential: %v", err)
+	}
+	if got := bufferString(t, buf); got != "acme-secret" {
+		t.Errorf("acme read %q, want its own value", got)
 	}
 }
 

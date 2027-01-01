@@ -1,10 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package dek implements the per-tenant data encryption keyring: a versioned
 // set of AES-256-GCM keys that encrypt application data on a tenant's behalf
@@ -214,6 +219,12 @@ type keyringRecord struct {
 	// DestroyedAt is when the named key's material was destroyed. The
 	// record then stays as a tombstone that keeps the name taken.
 	DestroyedAt *time.Time `json:"destroyed_at,omitempty"`
+	// Revision is raised by every RewrapKey, so the bytes it writes differ
+	// from the bytes it read even when the provider returns the wrapping
+	// already stored: otherwise two concurrent replacements could both win.
+	// It is absent until the first one, and a reader that does not know it
+	// ignores it.
+	Revision uint64 `json:"revision,omitempty"`
 }
 
 // versionRecord is one stored version. WrappedKey, ProviderID and KeyRef are
@@ -755,6 +766,14 @@ func (k *Keyring) update(ctx context.Context, tenantID string, store kvstore.Ato
 // updateAt is update for the record of keyName (see readAt). mutate sees an
 // empty record, with no versions, when none is stored.
 func (k *Keyring) updateAt(ctx context.Context, tenantID string, store kvstore.AtomicKVStore, keyName string, mutate func(*keyringRecord) (bool, error)) (*keyringRecord, error) {
+	return k.updateBy(ctx, tenantID, store, keyName, store.CompareAndSwap, mutate)
+}
+
+// updateBy is updateAt writing over a stored record with swap in place of the
+// store's CompareAndSwap, whose contract swap keeps.
+func (k *Keyring) updateBy(ctx context.Context, tenantID string, store kvstore.AtomicKVStore, keyName string,
+	swap func(ctx context.Context, key string, expected, next []byte) (bool, error), mutate func(*keyringRecord) (bool, error),
+) (*keyringRecord, error) {
 	key := recordKey(keyName)
 	for attempt := 0; attempt < maxUpdateAttempts; attempt++ {
 		rec, raw, err := k.readAt(ctx, tenantID, store, keyName)
@@ -779,7 +798,7 @@ func (k *Keyring) updateAt(ctx context.Context, tenantID string, store kvstore.A
 		if raw == nil {
 			written, err = store.PutIfAbsent(ctx, key, next)
 		} else {
-			written, err = store.CompareAndSwap(ctx, key, raw, next)
+			written, err = swap(ctx, key, raw, next)
 		}
 		secure.Wipe(raw)
 		secure.Wipe(next)

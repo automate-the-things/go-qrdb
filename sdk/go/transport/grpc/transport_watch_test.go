@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package grpc
 
@@ -18,6 +17,8 @@ import (
 	"context"
 	"errors"
 	"net"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -179,6 +180,38 @@ func TestTransport_WatchPrefix_StartRevisionThreaded(t *testing.T) {
 	}
 }
 
+// TestTransport_WatchPrefix_WholeKeyspace pins that an empty prefix, and one of
+// only 0xff bytes, open a prefix watch: a request without a range end is an
+// exact-key watch.
+func TestTransport_WatchPrefix_WholeKeyspace(t *testing.T) {
+	for _, prefix := range []string{"", "\xff\xff"} {
+		t.Run(strconv.Quote(prefix), func(t *testing.T) {
+			ch := make(chan watch.WatchResponse)
+			close(ch)
+			svc := &fakeWatchServicer{watcher: &fakeWatcher{ch: ch, id: 1}}
+
+			addr, stop := startWatchTestServer(t, svc)
+			defer stop()
+			tr, cleanup := connectWatchTransport(t, addr)
+			defer cleanup()
+
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+
+			out, err := tr.WatchPrefix(ctx, prefix, transport.WatchOptions{})
+			if err != nil {
+				t.Fatalf("WatchPrefix: %v", err)
+			}
+			for range out {
+			}
+
+			if !svc.lastPrefix {
+				t.Fatal("the server ran an exact-key watch, want a prefix watch")
+			}
+		})
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Mid-stream cancellation: watch.ErrCompacted surfaced as a status error by
 // the server (see errors.go's mapServiceError) must be captured by
@@ -215,5 +248,66 @@ func TestTransport_Watch_MidStreamCompacted(t *testing.T) {
 	var wce *transport.WatchCompactedError
 	if !errors.As(resp.Err(), &wce) {
 		t.Fatalf("resp.Err() = %T (%v), want *transport.WatchCompactedError", resp.Err(), resp.Err())
+	}
+}
+
+// A watch the server ends because its consumer fell behind delivers a
+// terminal response carrying that reason, although the RPC's status is
+// CANCELLED, the status a caller's own cancellation also ends it with.
+func TestTransport_Watch_FellBehind(t *testing.T) {
+	ch := make(chan watch.WatchResponse)
+	close(ch)
+	const reason = "watch consumer fell behind"
+	svc := &fakeWatchServicer{watcher: &fakeWatcher{ch: ch, id: 5, err: &service.WatchCanceledError{Reason: reason}}}
+
+	addr, stop := startWatchTestServer(t, svc)
+	defer stop()
+	tr, cleanup := connectWatchTransport(t, addr)
+	defer cleanup()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	out, err := tr.Watch(ctx, "mykey", transport.WatchOptions{})
+	if err != nil {
+		t.Fatalf("Watch: %v", err)
+	}
+	resp, ok := <-out
+	if !ok {
+		t.Fatal("channel closed without a terminal response")
+	}
+	var canceled *transport.WatchCanceledError
+	if !errors.As(resp.Err(), &canceled) || !strings.Contains(canceled.Reason, reason) {
+		t.Fatalf("resp.Err() = %T (%v), want *transport.WatchCanceledError with %q", resp.Err(), resp.Err(), reason)
+	}
+	if resp, ok = <-out; ok {
+		t.Fatalf("a response followed the terminal one: %+v", resp)
+	}
+}
+
+// A watch the caller's own context ends closes without a terminal response.
+func TestTransport_Watch_CallerCancels(t *testing.T) {
+	ch := make(chan watch.WatchResponse, 1)
+	ch <- watch.WatchResponse{WatchID: 5, Revision: 1}
+	svc := &fakeWatchServicer{watcher: &fakeWatcher{ch: ch, id: 5}}
+
+	addr, stop := startWatchTestServer(t, svc)
+	defer stop()
+	tr, cleanup := connectWatchTransport(t, addr)
+	defer cleanup()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	out, err := tr.Watch(ctx, "mykey", transport.WatchOptions{})
+	if err != nil {
+		t.Fatalf("Watch: %v", err)
+	}
+	if resp, ok := <-out; !ok || resp.Canceled {
+		t.Fatalf("first response = %+v (open %v), want the live one", resp, ok)
+	}
+	cancel()
+	if resp, ok := <-out; ok {
+		t.Fatalf("a canceled watch delivered %+v, want only its channel closed", resp)
 	}
 }

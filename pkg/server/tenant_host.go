@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package server
 
@@ -27,11 +26,14 @@ import (
 	"github.com/jeremyhahn/go-quicraft/pkg/logdb/waldb"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
+	"github.com/jeremyhahn/go-qrdb/internal/shardconfig"
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	raftbackend "github.com/jeremyhahn/go-qrdb/pkg/backend/raft"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -68,7 +70,8 @@ type tenantHost struct {
 }
 
 // buildTenantRaftConfigs builds the Raft host and shard configuration for a
-// per-tenant volume Host rooted at dataRoot.
+// per-tenant volume Host rooted at dataRoot. The shard runs with the per-shard
+// settings of raftCfg, the node's "raft" section.
 //
 // Per-tenant Raft host state lives under {DataRoot}/databases so that the
 // "barrier" sibling directory (the IAM Pebble) stays disjoint. The addresses
@@ -82,7 +85,7 @@ type tenantHost struct {
 // can never grow and its quorum is permanently itself. See
 // cluster.TransportlessRTTMillisecond and cluster.SingleNodeElectionRTT
 // (go-qrdb#250).
-func buildTenantRaftConfigs(dataRoot string) (quicraftconfig.HostConfig, quicraftconfig.Config) {
+func buildTenantRaftConfigs(dataRoot string, raftCfg qrdbconfig.RaftConfig) (quicraftconfig.HostConfig, quicraftconfig.Config) {
 	hostRoot := filepath.Join(dataRoot, "databases")
 	hostCfg := quicraftconfig.HostConfig{
 		WALDir:        filepath.Join(hostRoot, database.TenantHostWALDirName),
@@ -93,7 +96,8 @@ func buildTenantRaftConfigs(dataRoot string) (quicraftconfig.HostConfig, quicraf
 	}
 	cluster.ApplyTransportlessHostTuning(&hostCfg)
 
-	shardCfg := quicraftconfig.Config{ShardID: tenantHostShardID, ReplicaID: 1}
+	shardCfg := shardconfig.FromRaft(raftCfg)
+	shardCfg.ShardID, shardCfg.ReplicaID = tenantHostShardID, 1
 	cluster.ApplyTransportlessShardTuning(&shardCfg)
 
 	return hostCfg, shardCfg
@@ -121,6 +125,48 @@ type ownerSealedBarrier struct {
 // Seal leaves the shared barrier unsealed; its owner seals it.
 func (*ownerSealedBarrier) Seal() error { return nil }
 
+// dataFeatureRecord says how a node's tenant shards record the data features
+// written to them (featuregate.IsDataFeature, SPEC row feature-data-manifest).
+// Only the node's own data directory is checked when a binary starts, so a
+// feature is recorded there and not under the tenant's data root. The zero
+// value records nothing.
+type dataFeatureRecord struct {
+	// gate is the node's feature gate, which writes the node's ledger itself;
+	// nil on a node whose groups hold only this process.
+	gate *featuregate.Gate
+	// ledgerDir is the node's data directory, whose activation ledger a node
+	// without a gate records to. Empty, on an ephemeral node, records nothing.
+	ledgerDir string
+}
+
+// adapter is the service host over the tenant Raft Host host.
+func (r dataFeatureRecord) adapter(host *quicraft.Host) *volumeHostAdapter {
+	var opts []raftbackend.Option
+	if r.gate == nil && r.ledgerDir != "" {
+		opts = append(opts, raftbackend.WithLedgerDir(r.ledgerDir))
+	}
+	return &volumeHostAdapter{HostAdapter: raftbackend.New(host, opts...), gate: r.gate}
+}
+
+// volumeHostAdapter is a tenant Host's service host. Its one group is this
+// process, so it gates no command; a data feature is the exception, since its
+// data makes the node's directory unreadable to a binary without the feature.
+type volumeHostAdapter struct {
+	*raftbackend.HostAdapter
+	gate *featuregate.Gate
+}
+
+// RecordDataFeature is the check a service makes before a write of the data
+// feature f's data. On a gated node it refuses with *feature.NotActiveError
+// until the cluster has activated f, which the gate records in the node's
+// ledger first; on any other it is raftbackend.HostAdapter.RecordDataFeature.
+func (a *volumeHostAdapter) RecordDataFeature(shardID uint64, f feature.Feature) error {
+	if a.gate != nil && !a.gate.Activated(f) {
+		return &feature.NotActiveError{Feature: f, ShardID: shardID}
+	}
+	return a.HostAdapter.RecordDataFeature(shardID, f)
+}
+
 // newTenantHost builds and starts a per-tenant Raft Host rooted at the tenant's
 // DataRoot, encrypting all on-disk state under the tenant barrier's DEK, and
 // returns the host wrapper with its bound data-plane services.
@@ -129,12 +175,12 @@ func (*ownerSealedBarrier) Seal() error { return nil }
 // opens the encrypted Pebble immediately and a sealed barrier would fail every
 // file open with seal.ErrSealed. The caller (TenantHostRegistry) drives the
 // barrier through Initialize (create) or Unseal (boot re-attach) first.
-func newTenantHost(ctx context.Context, tenantID, dataRoot string, tb *seal.TenantBarrier, importSessionCfg qrdbconfig.ImportSessionConfig, indexCfg qrdbconfig.IndexConfig, tsCfg qrdbconfig.TimeSeriesConfig, watchHubOpts []watch.HubOption, logger *slog.Logger) (*tenantHost, error) {
+func newTenantHost(ctx context.Context, tenantID, dataRoot string, tb *seal.TenantBarrier, importSessionCfg qrdbconfig.ImportSessionConfig, indexCfg qrdbconfig.IndexConfig, tsCfg qrdbconfig.TimeSeriesConfig, raftCfg qrdbconfig.RaftConfig, watchHubOpts []watch.HubOption, logger *slog.Logger, records ...dataFeatureRecord) (*tenantHost, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
 
-	hostCfg, shardCfg := buildTenantRaftConfigs(dataRoot)
+	hostCfg, shardCfg := buildTenantRaftConfigs(dataRoot, raftCfg)
 
 	// Encrypt the Raft WAL/LogDB under the tenant barrier's epoch DEK so the
 	// dedicated volume is fully encrypted at rest: the state-machine Pebble is
@@ -196,7 +242,11 @@ func newTenantHost(ctx context.Context, tenantID, dataRoot string, tb *seal.Tena
 		return nil, &TenantHostError{TenantID: tenantID, Op: "await-leader", Err: err}
 	}
 
-	adapter := raftbackend.New(host)
+	var record dataFeatureRecord
+	for _, r := range records {
+		record = r
+	}
+	adapter := record.adapter(host)
 	hostCtx, cancel := context.WithCancel(context.Background())
 
 	th := &tenantHost{

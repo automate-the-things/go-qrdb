@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 //go:build integration
 
@@ -89,6 +88,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
@@ -105,6 +105,11 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/protobuf/types/known/emptypb"
+
+	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
@@ -950,12 +955,45 @@ func (n *sealNodeAllTransports) initSystem(t *testing.T, cli string, proto multi
 }
 
 // waitForFullBoot mirrors sealNode.waitForFullBoot for the multi-transport
-// harness.
+// harness, and also waits for the gRPC server, which starts after REST.
 func (n *sealNodeAllTransports) waitForFullBoot(t *testing.T) {
 	t.Helper()
 	waitForHealthy(t, n.dataDir, 60*time.Second)
 	waitForAdmin(t, n.ca.Pool, n.adminPort, 90*time.Second)
 	waitForLeaderViaAdmin(t, n.ca, []int{n.adminPort}, 60*time.Second)
+	waitForGRPCServing(t, n.ca, n.grpcPort, 60*time.Second)
+}
+
+// waitForGRPCServing waits until the full gRPC server on port answers Health
+// with OK, and fails the test when timeout passes first. The REST listener
+// serves before the gRPC server starts, and until then a native gRPC call
+// meets the sealed-window listener or a closed port, and a gRPC-Web call on
+// the REST listener is answered Unavailable. The SDK's Connect is no
+// substitute: it accepts a sealed refusal as connected. The native listener
+// accepts only after the server is published to the gRPC-Web handler, so an
+// OK here covers both. Each attempt dials afresh, so no connection backoff
+// outlives a refused attempt.
+func waitForGRPCServing(t *testing.T, ca *testCA, port int, timeout time.Duration) {
+	t.Helper()
+	creds := credentials.NewTLS(&tls.Config{RootCAs: ca.Pool, MinVersion: tls.VersionTLS13})
+	health := func() error {
+		cc, err := grpc.NewClient(fmt.Sprintf("127.0.0.1:%d", port), grpc.WithTransportCredentials(creds))
+		if err != nil {
+			return err
+		}
+		defer cc.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_, err = pb.NewQRDBServiceClient(cc).Health(ctx, &emptypb.Empty{})
+		return err
+	}
+	var lastErr error
+	if !pollUntil(timeout, 200*time.Millisecond, func() bool {
+		lastErr = health()
+		return lastErr == nil
+	}) {
+		t.Fatalf("gRPC server on port %d not serving within %v: last Health error: %v", port, timeout, lastErr)
+	}
 }
 
 // waitForProtocolServing waits until the full server answers on proto's
@@ -966,20 +1004,17 @@ func (n *sealNodeAllTransports) waitForFullBoot(t *testing.T) {
 // attempt uses a fresh client so a failed dial leaves no state behind.
 func (n *sealNodeAllTransports) waitForProtocolServing(t *testing.T, proto multiProtocol, timeout time.Duration) {
 	t.Helper()
-	deadline := time.Now().Add(timeout)
 	var lastErr error
-	for time.Now().Before(deadline) {
+	if !pollUntil(timeout, 250*time.Millisecond, func() bool {
 		client := sealNodeAdminClient(t, n, proto)
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		lastErr = client.Connect(ctx)
 		cancel()
 		client.Close()
-		if lastErr == nil {
-			return
-		}
-		time.Sleep(250 * time.Millisecond)
+		return lastErr == nil
+	}) {
+		t.Fatalf("[%s] full server not serving within %v: %v", proto.name, timeout, lastErr)
 	}
-	t.Fatalf("[%s] full server not serving within %v: %v", proto.name, timeout, lastErr)
 }
 
 func (n *sealNodeAllTransports) endpointFor(proto multiProtocol) endpoint {

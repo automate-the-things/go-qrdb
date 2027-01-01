@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package mcp
 
@@ -127,7 +126,6 @@ type mcpFwdCluster struct {
 
 func newMCPFwdCluster(t *testing.T, ca *replicaforwardtest.CA, timeout time.Duration, targets ...*mcpTarget) *mcpFwdCluster {
 	t.Helper()
-	c := &mcpFwdCluster{cache: replicaforward.NewLeaderCache()}
 	refusal := &placement.NotAReplicaError{TenantID: authtest.BindingTenant, Database: "orders", ShardID: 42, NodeID: "node-a", LeaderReplicaID: 1}
 	var members replicaforwardtest.Members
 	for i, mt := range targets {
@@ -135,6 +133,14 @@ func newMCPFwdCluster(t *testing.T, ca *replicaforwardtest.CA, timeout time.Dura
 		members = append(members, cluster.Member{NodeID: uint64(i + 1), Address: mt.raftAddr,
 			APIEndpoints: map[cluster.APIProtocol]string{cluster.APIProtocolMCP: mt.endpoint()}})
 	}
+	return newMCPIngress(t, ca, timeout, members, refusal)
+}
+
+// newMCPIngress starts the node a client reaches: a real listener whose KV
+// refuses every write with refusal, and which resolves members.
+func newMCPIngress(t *testing.T, ca *replicaforwardtest.CA, timeout time.Duration, members replicaforwardtest.Members, refusal error) *mcpFwdCluster {
+	t.Helper()
+	c := &mcpFwdCluster{cache: replicaforward.NewLeaderCache()}
 	kv := newMockKVService()
 	kv.putFn = func(context.Context, string, []byte) error { return refusal }
 	caller := authtest.NewFixedAuthenticator(&auth.Identity{Subject: "alice", TenantID: authtest.BindingTenant})

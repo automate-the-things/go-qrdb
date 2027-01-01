@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package config
 
@@ -230,6 +229,25 @@ func TestEffectiveCapabilities_RaftProfileAndConfigNarrowing(t *testing.T) {
 	}
 	if !caps.MVCC {
 		t.Fatal("narrowing lease/watch must not affect mvcc")
+	}
+}
+
+// TestEffectiveCapabilities_LockNeedsLeaseAndWatch verifies lock is reported
+// only with both of the config-gated features it is built on, in each mode.
+func TestEffectiveCapabilities_LockNeedsLeaseAndWatch(t *testing.T) {
+	for mode, newConfig := range map[string]func() *Config{
+		capabilities.ModeStandalone: standaloneConfig, capabilities.ModeRaft: validConfig,
+	} {
+		for _, lease := range []bool{true, false} {
+			for _, watch := range []bool{true, false} {
+				cfg := newConfig()
+				cfg.Lease.Enabled = boolPtr(lease)
+				cfg.Watch.Enabled = boolPtr(watch)
+				if got, want := cfg.EffectiveCapabilities().Lock, lease && watch; got != want {
+					t.Errorf("%s, lease %v, watch %v: Lock = %v, want %v", mode, lease, watch, got, want)
+				}
+			}
+		}
 	}
 }
 

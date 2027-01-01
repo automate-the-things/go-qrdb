@@ -1,20 +1,24 @@
 //go:build qrdb_sql
 
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package catalog
+
+import (
+	"strconv"
+	"time"
+)
 
 // NilTableDefError is returned when a nil *service.TableDef is passed to a
 // constructor that requires one.
@@ -204,8 +208,21 @@ func (e *InvalidRowMagicError) Error() string {
 	return "catalog: invalid row magic for " + e.Table
 }
 
+// TimeOutOfRangeError is returned when a DATE, DATETIME or TIMESTAMP value
+// lies outside what the table's row format can count. Nothing is stored. A
+// ColumnEncodeError around it names the table and the column.
+type TimeOutOfRangeError struct {
+	Value time.Time
+}
+
+// Error implements the error interface.
+func (e *TimeOutOfRangeError) Error() string {
+	return "catalog: date " + e.Value.Format(time.RFC3339Nano) + " is outside the range this table's row format holds"
+}
+
 // UnsupportedRowFormatError is returned when an encoded row declares a
-// format version this codec does not understand.
+// format version other than the one its table is written in. The row is never
+// decoded: the table is dropped and created again.
 type UnsupportedRowFormatError struct {
 	Table   string
 	Version byte
@@ -213,7 +230,8 @@ type UnsupportedRowFormatError struct {
 
 // Error implements the error interface.
 func (e *UnsupportedRowFormatError) Error() string {
-	return "catalog: unsupported row format version for " + e.Table
+	return "catalog: unsupported row format version " + strconv.Itoa(int(e.Version)) + " for " + e.Table +
+		": drop the table and create it again"
 }
 
 // DecimalParseError is returned when a decoded DECIMAL value's canonical
