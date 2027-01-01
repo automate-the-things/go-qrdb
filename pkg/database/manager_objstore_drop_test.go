@@ -22,10 +22,13 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
+	"time"
 
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
@@ -1045,11 +1048,23 @@ func releaseUnrecorded(t *testing.T, mgr *database.Manager, dataDir, incarnation
 // under the returned directory.
 func nodeBucketManager(t *testing.T, dataDir string, logs *logBuffer) (*database.Manager, string) {
 	t.Helper()
-	bucket := filepath.Join(dataDir, "objstore")
+	return bucketManager(t, dataDir, qrdbconfig.StorageConfig{}, logs), filepath.Join(dataDir, "objstore")
+}
+
+// bucketManager is nodeBucketManager for a node with the storage section
+// storageCfg.
+func bucketManager(t *testing.T, dataDir string, storageCfg qrdbconfig.StorageConfig, logs *logBuffer) *database.Manager {
+	t.Helper()
 	mgr := databasetest.NewManager(slog.New(slog.NewTextHandler(logs, nil)), dataDir,
-		database.WithObjstoreOpener(lifecycle.NewDatabaseObjstoreOpener(dataDir, qrdbconfig.StorageConfig{}, nil)))
+		database.WithObjstoreOpener(lifecycle.NewDatabaseObjstoreOpener(dataDir, storageCfg, nil)))
 	t.Cleanup(func() { _ = mgr.Close() })
-	return mgr, bucket
+	return mgr
+}
+
+// localBucket is the storage section of a node whose bucket is the local
+// directory path.
+func localBucket(path string) qrdbconfig.StorageConfig {
+	return qrdbconfig.StorageConfig{Objstore: qrdbconfig.ObjstoreConfig{Provider: "local", Settings: map[string]string{"path": path}}}
 }
 
 // logLine returns the one line of logs that contains text, "" for none.
@@ -1176,5 +1191,288 @@ func TestManager_ReleaseOfADatabaseWithoutObjectStorageNamesNoObjects(t *testing
 	}
 	if strings.Contains(logs.String(), "release deletes no object") {
 		t.Fatalf("a database without object storage logged kept objects; log:\n%s", logs)
+	}
+}
+
+// A bucket root inside the directory of the released database is not removed
+// with it: every object stays, those of another database in the bucket
+// included, and the line that says so is true. The database's own local state
+// goes, so a successor of the name never opens the old prefix (go-qrdb#3232).
+func TestManager_ReleaseKeepsABucketInsideTheDatabaseDirectory(t *testing.T) {
+	for name, tc := range map[string]struct {
+		bucket  string // below the directory of "blobs"
+		backend database.BackendType
+	}{
+		"directly below":           {bucket: "bucket", backend: database.BackendObjstore},
+		"deeper":                   {bucket: "a/b", backend: database.BackendObjstore},
+		"database without objects": {bucket: "bucket", backend: database.BackendFile},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			dataDir := t.TempDir()
+			dbDir := filepath.Join(dataDir, "databases", "blobs")
+			bucket := filepath.Join(dbDir, filepath.FromSlash(tc.bucket))
+			node := localBucket(bucket)
+			first := bucketManager(t, dataDir, node, &logBuffer{})
+			for _, c := range []database.DatabaseConfig{{Name: "blobs", Backend: tc.backend}, {Name: "other", Backend: database.BackendObjstore}} {
+				db, err := first.Create(c)
+				if err != nil {
+					t.Fatalf("Create %s: %v", c.Name, err)
+				}
+				if err := db.Backend().Put(ctx, []byte("key"), []byte("v")); err != nil {
+					t.Fatalf("Put %s: %v", c.Name, err)
+				}
+			}
+			if err := first.Close(); err != nil {
+				t.Fatalf("Close: %v", err)
+			}
+			logs := &logBuffer{}
+			mgr := bucketManager(t, dataDir, node, logs)
+			if err := mgr.OpenAll(ctx); err != nil {
+				t.Fatalf("OpenAll: %v", err)
+			}
+			db, err := mgr.Get("blobs")
+			if err != nil {
+				t.Fatalf("Get: %v", err)
+			}
+			before := providerSnapshot(t, bucket)
+			if len(before) < 2 {
+				t.Fatalf("the bucket holds %d objects, want the format marker and a segment", len(before))
+			}
+
+			releaseUnrecorded(t, mgr, dataDir, db.Incarnation())
+			requireProviderUnchanged(t, bucket, before)
+			if kept := logLine(t, logs, "provider objects kept"); (kept != "") != (tc.backend == database.BackendObjstore) {
+				t.Fatalf("kept line = %q for backend %s; log:\n%s", kept, tc.backend, logs)
+			}
+			if logLine(t, logs, "directory kept in part") == "" {
+				t.Fatalf("the directory that stays is not logged; log:\n%s", logs)
+			}
+			// Only the way to the bucket, and its journal sibling, are left.
+			top, _, _ := strings.Cut(tc.bucket, "/")
+			entries, err := os.ReadDir(dbDir)
+			if err != nil {
+				t.Fatalf("ReadDir: %v", err)
+			}
+			for _, e := range entries {
+				if e.Name() != top && e.Name() != top+".journal" {
+					t.Fatalf("release left %s of the database", e.Name())
+				}
+			}
+		})
+	}
+}
+
+// A node whose bucket is the directory of the released database itself, or its
+// store directory, keeps every object. The instance file goes, so no later
+// store of the name opens the old prefix (go-qrdb#3232).
+func TestManager_ReleaseKeepsABucketThatIsTheDatabaseDirectory(t *testing.T) {
+	t.Run("database directory", func(t *testing.T) { requireReleaseKeepsBucketAt(t, "") })
+	t.Run("store directory", func(t *testing.T) { requireReleaseKeepsBucketAt(t, "data") })
+}
+
+// requireReleaseKeepsBucketAt releases the database "blobs" of a node bucket
+// at sub of the database's own directory.
+func requireReleaseKeepsBucketAt(t *testing.T, sub string) {
+	t.Helper()
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	bucket := filepath.Join(dataDir, "databases", "blobs", sub)
+	logs := &logBuffer{}
+	mgr := bucketManager(t, dataDir, localBucket(bucket), logs)
+	// The first database of the bucket writes its format marker.
+	if _, err := mgr.Create(database.DatabaseConfig{Name: "other", Backend: database.BackendObjstore}); err != nil {
+		t.Fatalf("Create other: %v", err)
+	}
+	db, err := mgr.Create(database.DatabaseConfig{Name: "blobs", Backend: database.BackendObjstore})
+	if err != nil {
+		t.Fatalf("Create blobs: %v", err)
+	}
+	marker := filepath.Join(db.DataDir(), "QRDB-OBJSTORE-INSTANCE")
+	instance, err := os.ReadFile(marker)
+	if err != nil {
+		t.Fatalf("read the instance file: %v", err)
+	}
+	object := filepath.Join(bucket, "db-"+string(instance), "segment")
+	if err := os.MkdirAll(filepath.Dir(object), 0o700); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	if err := os.WriteFile(object, []byte("v"), 0o600); err != nil {
+		t.Fatalf("write the object: %v", err)
+	}
+
+	if err := databasetest.Catalog(dataDir).Delete(ctx, "", "blobs", db.Incarnation(), ""); err != nil {
+		t.Fatalf("catalog Delete: %v", err)
+	}
+	var notFound *database.NotFoundError
+	if _, err := mgr.GetOwnedIgnoringFence("blobs", ""); !errors.As(err, &notFound) {
+		t.Fatalf("lookup after the record went = %v, want *database.NotFoundError", err)
+	}
+	for _, path := range []string{object, filepath.Join(bucket, "qrdb-objstore-format")} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("release did not keep the object: %v", err)
+		}
+	}
+	if _, err := os.Stat(marker); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the instance file after the release: %v, want it gone", err)
+	}
+	if line := logLine(t, logs, "provider objects kept"); !strings.Contains(line, "prefix=db-"+string(instance)) {
+		t.Fatalf("log line %q does not name the prefix; log:\n%s", line, logs)
+	}
+
+	// No successor of the name finds anything of the old database. One whose
+	// store directory is the bucket is refused: the old store's local files
+	// stay in it, without the instance file that names their prefix.
+	next, err := mgr.Create(database.DatabaseConfig{Name: "blobs", Backend: database.BackendObjstore})
+	if bucket == filepath.Dir(marker) {
+		var refused *lifecycle.ObjstoreInstanceError
+		if !errors.As(err, &refused) {
+			t.Fatalf("Create a successor in the bucket = %v, want *lifecycle.ObjstoreInstanceError", err)
+		}
+		if _, err := os.Stat(object); err != nil {
+			t.Fatalf("the refused successor did not keep the object: %v", err)
+		}
+		return
+	}
+	if err != nil {
+		t.Fatalf("Create a successor: %v", err)
+	}
+	successor, err := os.ReadFile(filepath.Join(next.DataDir(), "QRDB-OBJSTORE-INSTANCE"))
+	if err != nil {
+		t.Fatalf("read the successor's instance file: %v", err)
+	}
+	if bytes.Equal(successor, instance) {
+		t.Fatalf("the successor opened the old prefix db-%s", instance)
+	}
+	if _, err := os.Stat(object); err != nil {
+		t.Fatalf("the successor did not keep the object: %v", err)
+	}
+}
+
+// A database in the node's bucket whose record names another incarnation is
+// released as one whose record is gone: the line names the old prefix, the
+// old objects stay, and the lookup returns the successor (go-qrdb#3232).
+func TestManager_ReleaseOfANodeBucketDatabaseOfAnotherIncarnation(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	logs := &logBuffer{}
+	mgr, bucket := nodeBucketManager(t, dataDir, logs)
+	db, err := mgr.Create(database.DatabaseConfig{Name: "blobs", Backend: database.BackendObjstore})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	instance, err := os.ReadFile(filepath.Join(db.DataDir(), "QRDB-OBJSTORE-INSTANCE"))
+	if err != nil {
+		t.Fatalf("read the instance file: %v", err)
+	}
+	prefix := "db-" + string(instance)
+	// An object under the old prefix, whatever the engine has flushed.
+	if err := os.MkdirAll(filepath.Join(bucket, prefix), 0o700); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(bucket, prefix, "segment"), []byte("v"), 0o600); err != nil {
+		t.Fatalf("write the object: %v", err)
+	}
+	before := providerSnapshot(t, bucket)
+	cat := databasetest.Catalog(dataDir)
+	if err := cat.Delete(ctx, "", "blobs", db.Incarnation(), ""); err != nil {
+		t.Fatalf("catalog Delete: %v", err)
+	}
+	if err := cat.Create(ctx, database.DatabaseMeta{Name: "blobs", Backend: database.BackendObjstore, Incarnation: "successor"}); err != nil {
+		t.Fatalf("catalog Create of the successor: %v", err)
+	}
+
+	got, err := mgr.GetOwnedIgnoringFence("blobs", "")
+	if err != nil {
+		t.Fatalf("lookup after the record was replaced: %v", err)
+	}
+	if got.Incarnation() != "successor" {
+		t.Fatalf("lookup resolved incarnation %q, want the successor", got.Incarnation())
+	}
+	line := logLine(t, logs, "provider objects kept")
+	for _, want := range []string{"level=WARN", "provider=node", "name=blobs", "incarnation=" + db.Incarnation(), "prefix=" + prefix} {
+		if !strings.Contains(line, want) {
+			t.Fatalf("log line %q lacks %q; log:\n%s", line, want, logs)
+		}
+	}
+	after := providerSnapshot(t, bucket)
+	for path, data := range before {
+		if !bytes.Equal(after[path], data) {
+			t.Fatalf("release deleted or changed the object %s", path)
+		}
+	}
+	// The successor's store is a new one, not the old prefix.
+	next, err := os.ReadFile(filepath.Join(got.DataDir(), "QRDB-OBJSTORE-INSTANCE"))
+	if err != nil {
+		t.Fatalf("read the successor's instance file: %v", err)
+	}
+	if bytes.Equal(next, instance) {
+		t.Fatal("the successor opened the prefix of the released database")
+	}
+}
+
+// An instance file that is a named pipe does not hold the release, and one
+// that is large is not read whole (go-qrdb#3232).
+func TestManager_ReleaseReadsNoSpecialOrLargeInstanceFile(t *testing.T) {
+	const large = 256 << 20
+	for name, spoil := range map[string]func(marker string) error{
+		"named pipe": func(marker string) error { return syscall.Mkfifo(marker, 0o600) },
+		"large": func(marker string) error {
+			if err := os.WriteFile(marker, nil, 0o600); err != nil {
+				return err
+			}
+			return os.Truncate(marker, large)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dataDir := t.TempDir()
+			logs := &logBuffer{}
+			mgr, _ := nodeBucketManager(t, dataDir, logs)
+			db, err := mgr.Create(database.DatabaseConfig{Name: "blobs", Backend: database.BackendObjstore})
+			if err != nil {
+				t.Fatalf("Create: %v", err)
+			}
+			marker := filepath.Join(db.DataDir(), "QRDB-OBJSTORE-INSTANCE")
+			if err := os.Remove(marker); err != nil {
+				t.Fatalf("remove the instance file: %v", err)
+			}
+			if err := spoil(marker); err != nil {
+				t.Fatalf("spoil the instance file: %v", err)
+			}
+			if err := databasetest.Catalog(dataDir).Delete(context.Background(), "", "blobs", db.Incarnation(), ""); err != nil {
+				t.Fatalf("catalog Delete: %v", err)
+			}
+			var start, end runtime.MemStats
+			runtime.ReadMemStats(&start)
+			released := make(chan error, 1)
+			go func() {
+				_, err := mgr.GetOwnedIgnoringFence("blobs", "")
+				released <- err
+			}()
+			select {
+			case err = <-released:
+			case <-time.After(10 * time.Second):
+				// A writer that comes and goes ends the blocked read.
+				if w, werr := os.OpenFile(marker, os.O_WRONLY|syscall.O_NONBLOCK, 0); werr == nil {
+					_ = w.Close()
+				}
+				<-released
+				t.Fatal("the release waited for a writer of the instance file")
+			}
+			runtime.ReadMemStats(&end)
+			var notFound *database.NotFoundError
+			if !errors.As(err, &notFound) {
+				t.Fatalf("lookup after the record went = %v, want *database.NotFoundError", err)
+			}
+			if got := end.TotalAlloc - start.TotalAlloc; got >= large/2 {
+				t.Fatalf("the release allocated %d bytes for an instance file of %d", got, large)
+			}
+			if line := logLine(t, logs, "bucket prefix could not be read"); !strings.Contains(line, "does not hold an instance id") {
+				t.Fatalf("log line %q does not say the file is malformed; log:\n%s", line, logs)
+			}
+			if _, err := os.Lstat(marker); !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("the instance file after the release: %v, want it gone", err)
+			}
+		})
 	}
 }
