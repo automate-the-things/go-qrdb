@@ -278,6 +278,7 @@ func TestRegistry_ConfigScopes(t *testing.T) {
 		"tenant.isolation_policy":             scopeCluster,
 		"tenant.default_quotas.max_databases": scopeCluster,
 		"tenant.plans":                        scopeCluster,
+		"tenant.plan_bounds.quotas":           scopeCluster,
 		// The sealed-window server reads these before the system store opens.
 		"seal.credential_rotation_check_period": scopeNode,
 		"tenant.signed_init_ttl":                scopeNode,
