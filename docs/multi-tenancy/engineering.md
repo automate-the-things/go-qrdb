@@ -1246,6 +1246,40 @@ The record also holds the values of the layers above go-qrdb by dimension name:
 `TenantEntitlements` field 9), and the use of each in `Quotas.CurrentLayers`,
 which an update of the quotas keeps.
 
+A layer that creates a resource holds the tenant to those limits through
+`tenant.Reservations` (`Node.Reservations`):
+
+1. `Reserve` names the resource (the holder: a kind that begins with the
+   layer's name and a dot, and an id), its amounts by dimension name and how
+   long the create may take. All amounts are checked and stored in one guarded
+   write of the tenant's record, or none is. Two members cannot both take the
+   last unit: the one whose write loses reads the record again.
+2. `Commit`, once the resource exists, turns the reservation into use. A
+   dimension with a `Count` is counted again at every check and leaves the
+   record here; the use of any other is stored on the record by holder.
+3. `Release` gives the reservation, or the committed use, back.
+
+Any member may commit or release what another reserved, and each call may be
+repeated. A reservation past its time is settled by the question its layer
+registered with `RegisterExists`: a resource that does not exist gives the
+amounts back, one that exists turns them into use, and an error, or no
+question, leaves the reservation open and counted. Every member asks about once
+a minute, until the node stops. A `Commit` after the amounts were given back is
+refused with `*ReservationLapsedError`; the layer then removes the resource or
+reserves again.
+
+| Refusal | Cause |
+|---|---|
+| `*QuotaExceededError` | the amount does not fit; the limit may be below present use, which refuses growth only |
+| `*quota.CountUnavailableError` | a count failed; no lower number is used in its place |
+| `*TooManyReservationsError` | the tenant has 64 open reservations |
+| `*ConcurrentUpdateError` | 32 writes were lost to other writers of the record |
+
+Where a limit is `-1` nothing is reserved, counted or written, so use taken
+under no limit is not on the record when a limit is set later. A layer whose
+tenants may go from no limit to one, or that has very many resources of one
+dimension, registers a `Count`.
+
 ## Encryption at rest
 
 | Data | Encryption |
