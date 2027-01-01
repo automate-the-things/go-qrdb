@@ -117,15 +117,22 @@ func (d *Database) createTable(ctx *sqle.Context, name string, schema sqle.Prima
 // CREATE TABLE IF NOT EXISTS fail. A plain CREATE TABLE still fails, with
 // the engine's own "table with name ... already exists" message.
 //
-// A create that waited in vain for the cluster to activate the current table
-// layout stored nothing and may be sent again, so it becomes
-// sql.ErrLockDeadlock, the engine's kind for a statement to retry (MySQL
-// error 1213, PostgreSQL SQLSTATE 40001).
+// A create refused until the cluster activates a feature is mapped by
+// retryWhenActive.
 func engineCreateTableError(err error, name string) error {
 	var exists *service.TableAlreadyExistsError
 	if errors.As(err, &exists) {
 		return sqle.ErrTableAlreadyExists.Wrap(err, name)
 	}
+	return retryWhenActive(err)
+}
+
+// retryWhenActive maps a write the cluster refuses until a feature is active
+// -- the current table layout, SQL data itself -- to sql.ErrLockDeadlock, the
+// engine's kind for a statement to retry (MySQL error 1213, PostgreSQL
+// SQLSTATE 40001): the refused write stored nothing, and may be sent again
+// unchanged. Every other error is returned as it is.
+func retryWhenActive(err error) error {
 	var notActive *feature.NotActiveError
 	if errors.As(err, &notActive) {
 		return sqle.ErrLockDeadlock.Wrap(err, err.Error())
@@ -258,7 +265,7 @@ func (d *Database) SetCollation(ctx *sqle.Context, collation sqle.CollationID) e
 	if err != nil {
 		return err
 	}
-	return kvSvc.Put(ctx, databaseCollationKey, []byte(collationString(collation)))
+	return retryWhenActive(kvSvc.Put(ctx, databaseCollationKey, []byte(collationString(collation))))
 }
 
 // ValidateSchema rejects any column whose type catalog.ColumnTypeOf cannot

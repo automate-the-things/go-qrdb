@@ -393,9 +393,14 @@ func (s *QRDBSession) CommitTransaction(ctx *sqle.Context, _ sqle.Transaction) e
 	// or loses (see WriteSet.commitAndRelease).
 	resp, err := ws.commitAndRelease(ctx)
 	if err != nil {
-		if ws.implicit {
+		err = retryWhenActive(err)
+		if ws.implicit || sqle.ErrLockDeadlock.Is(err) {
 			// An autocommit statement has no COMMIT to retry: the
-			// statement failed, and nothing of it outlives it.
+			// statement failed, and nothing of it outlives it. A commit
+			// refused until a feature is active tells the client to run
+			// its transaction again, so this one is over: kept, the next
+			// BEGIN would commit its writes, and the client's retry would
+			// apply them a second time.
 			s.ws.CompareAndSwap(ws, nil)
 			s.endTransaction()
 			_ = ws.releaseLocks(ctx)
