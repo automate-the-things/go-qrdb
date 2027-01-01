@@ -68,44 +68,47 @@ func defaultVolumeKeyHeader() algparams.Header {
 // copied from another node or pool one that is refused. A record that cannot
 // be read is an error and is never replaced: another header derives another
 // key, which does not open the volume.
-func (b *StorageBarrier) volumeKeyHeader(ctx context.Context, nodeID, pool string) (algparams.Header, error) {
-	header, err := b.readOrCreateVolumeKeyRecord(ctx, nodeID, pool)
+//
+// created reports that this call wrote the record, also when it then fails.
+func (b *StorageBarrier) volumeKeyHeader(ctx context.Context, nodeID, pool string) (header algparams.Header, created bool, err error) {
+	header, created, err = b.readOrCreateVolumeKeyRecord(ctx, nodeID, pool)
 	if err != nil {
-		return algparams.Header{}, &volumeKeyRecordError{Pool: pool, Err: err}
+		return algparams.Header{}, created, &volumeKeyRecordError{Pool: pool, Err: err}
 	}
-	return header, nil
+	return header, created, nil
 }
 
-func (b *StorageBarrier) readOrCreateVolumeKeyRecord(ctx context.Context, nodeID, pool string) (algparams.Header, error) {
+func (b *StorageBarrier) readOrCreateVolumeKeyRecord(ctx context.Context, nodeID, pool string) (header algparams.Header, created bool, err error) {
 	identity := nodeID + "\x00" + pool
 	path := b.volumeKeyRecordPath(identity)
 	exists, err := b.base.Exists(ctx, path)
 	if err != nil {
-		return algparams.Header{}, err
+		return algparams.Header{}, false, err
 	}
 	if !exists {
 		record, err := defaultVolumeKeyHeader().MarshalBinary()
 		if err != nil {
-			return algparams.Header{}, err
+			return algparams.Header{}, false, err
 		}
 		// Whether this call or a concurrent one stored the record does not
-		// matter: the stored one is read below.
-		if _, err := b.PutIfAbsent(ctx, path, append(record, identity...)); err != nil {
-			return algparams.Header{}, err
+		// matter for the key: the stored one is read below.
+		created, err = b.PutIfAbsent(ctx, path, append(record, identity...))
+		if err != nil {
+			return algparams.Header{}, false, err
 		}
 	}
 	record, err := b.Get(ctx, path)
 	if err != nil {
-		return algparams.Header{}, err
+		return algparams.Header{}, created, err
 	}
 	header, bound, err := algparams.Parse(record)
 	if err != nil {
-		return algparams.Header{}, err
+		return algparams.Header{}, created, err
 	}
 	if string(bound) != identity {
-		return algparams.Header{}, errVolumeKeyRecordIdentity
+		return algparams.Header{}, created, errVolumeKeyRecordIdentity
 	}
-	return header, nil
+	return header, created, nil
 }
 
 // volumeKeyRecordPath returns where the record for identity is stored. A pool

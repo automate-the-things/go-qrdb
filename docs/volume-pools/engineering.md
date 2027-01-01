@@ -854,7 +854,7 @@ Log events (structured, `slog`):
 | `volume pool: failed to open volume; pool will not be served on this node` (`pool`, `error`) -- `lifecycle.OpenConfiguredVolumes`, both boot modes; the default turns this into a fatal `*volume.OpenAtBootError` immediately after, the degraded-boot opt-in does not | ERROR |
 | `volume: tenant refused, pool unavailable` (`tenant`, `pool`) | ERROR |
 | `volume: reservation` (`tenant`, `pool`, `bytes`) | INFO |
-| `volume: unlocked` / `volume: unlock failed` (`pool`[, `error`]) | INFO / ERROR |
+| `volume: unlocked` / `volume: unlock failed` (`pool`[, `error`]) -- the failure of an unlock that wrote the pool's volume key record also says that the pool had none and that its volumes may come from an earlier release | INFO / ERROR |
 | `volume: locked` / `volume: lock failed` (`pool`[, `error`]) | INFO / ERROR |
 
 Metrics:

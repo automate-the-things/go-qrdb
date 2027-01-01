@@ -16,6 +16,8 @@ package seal
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -225,6 +227,63 @@ func TestVolumeLifecycle_UnlockFailureDoesNotBlockOtherPoolsOrUnseal(t *testing.
 	}
 	if !denied {
 		t.Fatal("expected an audited deny for the broken pool's failed unlock")
+	}
+}
+
+// TestVolumeLifecycle_UnlockFailureNamesANewVolumeKeyRecord: a volume an
+// earlier release encrypted has no key record and does not open. The log says
+// so at the unlock that wrote the record, and only there: with a record that
+// was there before, the volume fails for another reason. The pool stays locked
+// and the audit event is the same in both cases.
+func TestVolumeLifecycle_UnlockFailureNamesANewVolumeKeyRecord(t *testing.T) {
+	parallelUnderFIPS(t)
+	const (
+		failed = "volume: unlock failed"
+		note   = "this pool had no key record, its volumes may come from an earlier release"
+	)
+	ctx := context.Background()
+	b, creds, audit := newUnsealedTestBarrier(t)
+	logs := &levelCapture{}
+	rec := &recorder{}
+	errRefused := errors.New("no key slot opens with this key")
+	vl := NewVolumeLifecycle(b, "node-1", slog.New(logs))
+	if err := vl.Track("fast", &fakeLockable{name: "fast", rec: rec, failUnlock: errRefused}); err != nil {
+		t.Fatalf("Track: %v", err)
+	}
+
+	for i, wantNote := range []bool{true, false} {
+		if err := b.Unseal(ctx, creds); err != nil {
+			t.Fatalf("Unseal %d: %v", i+1, err)
+		}
+		msgs := logs.errorRecords()
+		if len(msgs) != i+1 {
+			t.Fatalf("error records after unseal %d: %q, want %d", i+1, msgs, i+1)
+		}
+		got := msgs[i]
+		if !strings.HasPrefix(got, failed) {
+			t.Fatalf("unseal %d logged %q, want it to start with %q", i+1, got, failed)
+		}
+		if strings.Contains(got, note) != wantNote || strings.Contains(got, "upgrade note") != wantNote {
+			t.Fatalf("unseal %d logged %q, names a new record: want %v", i+1, got, wantNote)
+		}
+		if err := b.Seal(); err != nil {
+			t.Fatalf("Seal %d: %v", i+1, err)
+		}
+	}
+
+	want := (&VolumeUnlockError{Pool: "fast", Err: errRefused}).Error()
+	denied := 0
+	for _, e := range audit.Events() {
+		if e.Action != "volume_unlock" {
+			continue
+		}
+		if e.Outcome != "deny" || len(e.Details) != 2 || e.Details["pool"] != "fast" || e.Details["error"] != want {
+			t.Fatalf("audit event = %+v, want a deny with pool fast and error %q only", e, want)
+		}
+		denied++
+	}
+	if denied != 2 {
+		t.Fatalf("%d audited denies, want one per unseal", denied)
 	}
 }
 
