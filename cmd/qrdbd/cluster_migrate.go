@@ -106,21 +106,48 @@ var _ clustermig.LocalRecycler = (*daemonLocalRecycler)(nil)
 // and the request's held credential — before the ack can be written) and across a
 // re-issue: after the reboot+unseal the new reconciler sees the keyed barrier and
 // acks without a credential and without re-recycling. Fails open (false → attempt
-// the recycle) when the barrier is unavailable.
-func (r *daemonLocalRecycler) AtTarget(m *clustermig.ClusterMigration) bool {
+// the recycle) when the barrier is unavailable. A strategy that cannot be read
+// is an error, which the reconciler answers by asking again on its next pass.
+func (r *daemonLocalRecycler) AtTarget(m *clustermig.ClusterMigration) (bool, error) {
 	if r.barrierReg == nil {
-		return false
+		return false, nil
 	}
-	// Resolve the scope's current strategy once, then compare once.
-	var st *seal.BarrierStatus
+	// Resolve the scope's current barrier once, then compare once.
+	var b *seal.StorageBarrier
 	if m.TenantID == "" && m.Database == "" {
-		if sb := r.barrierReg.SystemBarrier(); sb != nil {
-			st = sb.Status()
-		}
+		b = r.barrierReg.SystemBarrier()
 	} else if tb, err := r.barrierReg.GetTenant(m.TenantID); err == nil && tb != nil {
-		st = tb.Status()
+		b = tb.Barrier()
 	}
-	return st != nil && st.Strategy == m.Target
+	if b == nil {
+		return false, nil
+	}
+	strategy, err := barrierStrategy(b)
+	if err != nil {
+		return false, err
+	}
+	return strategy == m.Target, nil
+}
+
+// barrierStrategy returns the strategy b is sealed by, "" for a barrier never
+// initialized. A status that fails for another part of the record, such as its
+// initialization time, still leaves the strategy to be read: the active one,
+// else the persisted one. A corrupt root key record names no strategy.
+func barrierStrategy(b *seal.StorageBarrier) (seal.StrategyID, error) {
+	st, err := b.Status()
+	if err == nil {
+		return st.Strategy, nil
+	}
+	if errors.Is(err, seal.ErrCorruptRootKey) {
+		return "", err
+	}
+	if id := b.ActiveStrategy(); id != "" {
+		return id, nil
+	}
+	if id := b.PersistedStrategy(context.Background()); id != "" {
+		return id, nil
+	}
+	return "", err
 }
 
 // Recycle performs this node's local recycle for the migration record.

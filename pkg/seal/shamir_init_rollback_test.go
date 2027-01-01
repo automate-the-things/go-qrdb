@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -86,7 +87,7 @@ func assertUninitialized(t *testing.T, b *StorageBarrier, backend StorageBackend
 	if got, known := b.InitializedCached(); got || !known {
 		t.Errorf("InitializedCached after the rollback = (%v, %v), want (false, true)", got, known)
 	}
-	status := b.Status()
+	status := mustStatus(t, b)
 	if status.Strategy != "" {
 		t.Errorf("status strategy = %q, want none", status.Strategy)
 	}
@@ -237,4 +238,100 @@ func TestInitializeShamir_FailedRollbackReportsBothFailures(t *testing.T) {
 			}
 		})
 	}
+}
+
+// undoReadStore runs a hook just before the undo deletes the root key, and
+// another just after the root key is written.
+type undoReadStore struct {
+	failOnceBackend
+	beforeDelete, afterWrite func()
+	metadataRead             func()
+}
+
+func (u *undoReadStore) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	if u.beforeDelete != nil {
+		u.beforeDelete()
+	}
+	return u.failOnceBackend.CompareAndDelete(ctx, key, expected)
+}
+
+func (u *undoReadStore) PutIfAbsent(ctx context.Context, key string, data []byte) (bool, error) {
+	stored, err := u.failOnceBackend.PutIfAbsent(ctx, key, data)
+	if hook := u.afterWrite; hook != nil && key == "root-key" {
+		u.afterWrite = nil
+		hook()
+	}
+	return stored, err
+}
+
+func (u *undoReadStore) Get(ctx context.Context, key string) ([]byte, error) {
+	if u.metadataRead != nil && key == "root-key"+metadataPathSuffix {
+		u.metadataRead()
+	}
+	return u.failOnceBackend.Get(ctx, key)
+}
+
+// TestInitializeShamir_StatusReadDuringUndo: a status read that finds the
+// root key while a failed initialization withdraws it is not remembered, and
+// the same barrier can then be initialized.
+func TestInitializeShamir_StatusReadDuringUndo(t *testing.T) {
+	requireFound := func(t *testing.T, status *BarrierStatus, err error) {
+		t.Helper()
+		if err != nil || status.Strategy != StrategyShamir {
+			t.Fatalf("Status = (%+v, %v), want the root key not yet deleted", status, err)
+		}
+	}
+	t.Run("read within the undo", func(t *testing.T) {
+		backend := &undoReadStore{failOnceBackend: failOnceBackend{
+			StorageBackend: NewMemoryBackend(), key: "root-key" + metadataPathSuffix,
+		}}
+		f := newShamirInitNode(t, backend)
+		reads := 0
+		backend.beforeDelete = func() {
+			reads++
+			status, err := f.b.Status()
+			requireFound(t, status, err)
+		}
+		if _, err := f.b.InitializeShamir(context.Background(), ""); !errors.Is(err, errInitWrite) {
+			t.Fatalf("InitializeShamir = %v, want %v", err, errInitWrite)
+		}
+		if reads != 1 {
+			t.Fatalf("the status was read %d times during the undo, want 1", reads)
+		}
+		assertUninitialized(t, f.b, backend)
+		requireInitCompletes(t, f)
+	})
+	t.Run("read begun before the undo and ended after it", func(t *testing.T) {
+		backend := &undoReadStore{failOnceBackend: failOnceBackend{
+			StorageBackend: NewMemoryBackend(), key: "root-key", keep: true,
+		}}
+		f := newShamirInitNode(t, backend)
+		type answer struct {
+			status *BarrierStatus
+			err    error
+		}
+		answers := make(chan answer, 1)
+		found, release := make(chan struct{}), make(chan struct{})
+		var once sync.Once
+		backend.metadataRead = func() {
+			once.Do(func() { close(found) })
+			<-release
+		}
+		backend.afterWrite = func() {
+			go func() {
+				status, err := f.b.Status()
+				answers <- answer{status, err}
+			}()
+			<-found
+		}
+		_, err := f.b.InitializeShamir(context.Background(), "")
+		close(release)
+		got := <-answers
+		if !errors.Is(err, errInitWrite) {
+			t.Fatalf("InitializeShamir = %v, want %v", err, errInitWrite)
+		}
+		requireFound(t, got.status, got.err)
+		assertUninitialized(t, f.b, backend)
+		requireInitCompletes(t, f)
+	})
 }

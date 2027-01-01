@@ -137,7 +137,9 @@ func TestDaemonLocalRecycler_AtTargetWithoutRegistry(t *testing.T) {
 		{Target: seal.StrategyPassphrase},
 		{TenantID: "acme", Target: seal.StrategyPassphrase},
 	} {
-		assert.False(t, r.AtTarget(m), "scope %q", m.TenantID)
+		got, err := r.AtTarget(m)
+		assert.NoError(t, err, "scope %q", m.TenantID)
+		assert.False(t, got, "scope %q", m.TenantID)
 	}
 }
 
@@ -149,10 +151,14 @@ func TestDaemonLocalRecycler_AtTargetReadsTenantBarrier(t *testing.T) {
 	require.NoError(t, err)
 	tb, err := reg.RegisterTenantDefault("acme")
 	require.NoError(t, err)
-	require.NotEqual(t, seal.StrategyShamir, tb.Status().Strategy)
+	st, err := tb.Status()
+	require.NoError(t, err)
+	require.NotEqual(t, seal.StrategyShamir, st.Strategy)
 
 	r := &daemonLocalRecycler{migrator: &recordingMigrator{}, barrierReg: reg}
-	assert.False(t, r.AtTarget(&clustermig.ClusterMigration{TenantID: "acme", Target: seal.StrategyShamir}))
+	got, err := r.AtTarget(&clustermig.ClusterMigration{TenantID: "acme", Target: seal.StrategyShamir})
+	require.NoError(t, err)
+	assert.False(t, got)
 }
 
 // faultCMKV is the cluster-migration store's KV with a failing scan or

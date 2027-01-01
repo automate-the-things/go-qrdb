@@ -261,6 +261,23 @@ func TestReporter_TenantStore_PrefixReportsNodeBarrier(t *testing.T) {
 	}, f.report(ctx, t))
 }
 
+// unreadableBarrier is a node barrier whose status cannot be read.
+type unreadableBarrier struct{ err error }
+
+func (b unreadableBarrier) Status() (*seal.BarrierStatus, error) { return nil, b.err }
+
+// TestReporter_TenantStore_NodeBarrierStatusUnread: a node barrier whose
+// status cannot be read gives the caller that error and no report.
+func TestReporter_TenantStore_NodeBarrierStatusUnread(t *testing.T) {
+	f := newFixture(t)
+	ctx := f.create(t, tenant.IsolationPrefix)
+	down := errors.New("node store down")
+	f.reporter.NodeBarrier = unreadableBarrier{err: down}
+	got, err := f.reporter.TenantStore(ctx, acme)
+	require.Nil(t, got)
+	require.ErrorIs(t, err, down)
+}
+
 // TestReporter_TenantStore_KeyRefFromInitBook: the key reference is the one
 // the owner signed in the init statement, with the custody the provider that
 // released the key declared. When the book cannot confirm it, the report is
@@ -323,7 +340,9 @@ func TestReporter_TenantStore_SealedBarrierStillReports(t *testing.T) {
 		ctx := f.create(t, tenant.IsolationPrefix)
 		open := f.report(ctx, t)
 		require.NoError(t, f.node.Seal())
-		require.True(t, f.node.Status().Sealed)
+		st, err := f.node.Status()
+		require.NoError(t, err)
+		require.True(t, st.Sealed)
 		got, err := f.reporter.TenantStore(ctx, acme)
 		require.NoError(t, err)
 		require.Equal(t, open, got.Barrier)

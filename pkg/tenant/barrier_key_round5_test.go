@@ -121,7 +121,7 @@ func TestTenantBarrierInit_ShamirPrepareOverColdRootKeyRegistersNothing(t *testi
 	svc, ctx := newShamirClaimService(t, book, "acme")
 	// The tenant barrier namespaces its store under "acme/".
 	base := seal.NewMemoryBackend()
-	require.NoError(t, base.Put(ctx, "acme/tenant/acme/root-key", []byte(`{"sealed":"by another strategy"}`)))
+	require.NoError(t, base.Put(ctx, "acme/tenant/acme/root-key", []byte(`{"strategy":"another-strategy"}`)))
 	registerColdBarrier(t, svc, "acme", base)
 	before, err := svc.registry.TenantStatus("acme")
 	require.NoError(t, err)

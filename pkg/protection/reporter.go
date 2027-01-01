@@ -42,7 +42,7 @@ type initTermsSource interface {
 
 // barrierSource is a barrier's live status. *seal.StorageBarrier satisfies it.
 type barrierSource interface {
-	Status() *seal.BarrierStatus
+	Status() (*seal.BarrierStatus, error)
 }
 
 // Reporter computes protection reports from this node's live state. Set every
@@ -89,7 +89,11 @@ func (r *Reporter) TenantStore(ctx context.Context, tenantID string) (*Report, e
 // it: it opens before the store that holds the init statements, under a
 // strategy chosen by name.
 func (r *Reporter) nodeBarrier() (BarrierProtection, error) {
-	strategy := r.NodeBarrier.Status().Strategy
+	status, err := r.NodeBarrier.Status()
+	if err != nil {
+		return BarrierProtection{}, err
+	}
+	strategy := status.Strategy
 	custody, err := namedStrategyCustody(strategy)
 	if err != nil {
 		return BarrierProtection{}, err

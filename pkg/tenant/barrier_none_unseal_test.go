@@ -125,17 +125,18 @@ func TestTenantBarrierUnseal_NoneWithoutKeyUnknownTenantRefused(t *testing.T) {
 // cannot be read, refuses an unseal without a key.
 func TestTenantBarrierUnseal_WithoutKeyRefusedUnlessRecordedNone(t *testing.T) {
 	cases := map[string]struct {
-		record  string
-		readErr error
+		record     string
+		readErr    error
+		unreadable bool // the status reports the record's read error
 	}{
 		"shamir":           {record: `{"strategy":"` + string(seal.StrategyShamir) + `"}`},
 		"platform":         {record: `{"strategy":"` + string(seal.StrategySystemBarrier) + `"}`},
 		"provider":         {record: `{"strategy":"` + string(keyStatusStrategy) + `"}`},
 		"unknown strategy": {record: `{"strategy":"no-such-strategy"}`},
-		"no strategy":      {record: `{}`},
-		"corrupt record":   {record: `not json`},
+		"no strategy":      {record: `{}`, unreadable: true},
+		"corrupt record":   {record: `not json`, unreadable: true},
 		"not initialized":  {},
-		"read failure":     {record: `{"strategy":"none"}`, readErr: errors.New("root key store down")},
+		"read failure":     {record: `{"strategy":"none"}`, readErr: errors.New("root key store down"), unreadable: true},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -145,7 +146,13 @@ func TestTenantBarrierUnseal_WithoutKeyRefusedUnlessRecordedNone(t *testing.T) {
 			if tc.record != "" {
 				require.NoError(t, base.Put(ctx, "acme/tenant/acme/root-key", []byte(tc.record)))
 			}
-			registerColdBarrier(t, svc, "acme", base)
+			if tc.unreadable {
+				registerBarrierOver(t, svc, "acme", base)
+				_, err := svc.registry.TenantStatus("acme")
+				require.Error(t, err, "the status reports the unreadable record")
+			} else {
+				registerColdBarrier(t, svc, "acme", base)
+			}
 
 			require.ErrorIs(t, svc.TenantBarrierUnseal(ctx, "acme", nil), ErrEmptyPassphrase)
 			tb, err := svc.registry.GetTenant("acme")

@@ -543,7 +543,7 @@ func (b *ConnectionManagerBinding) connectExternal(p ConnectionProfile) (*sdk.Cl
 
 // probeBarrierStatus calls the barrier status endpoint to determine whether
 // the server needs initialization, is sealed, or is ready. A node waiting
-// for its first boot answers with no InitializedAt; an initialized sealed
+// for its first boot answers that it is not initialized; an initialized sealed
 // node refuses the call with *transport.BarrierSealedError, which is the
 // answer: connectionStatusSealed. Returns connectionStatusConnected when the probe
 // fails otherwise (barrier may be absent).
@@ -560,7 +560,7 @@ func (b *ConnectionManagerBinding) probeBarrierStatus(client *sdk.Client, p Conn
 		return connectionStatusConnected
 	}
 
-	if resp.InitializedAt == "" {
+	if !resp.Initialized {
 		return connectionStatusNeedsInit
 	}
 	if resp.Sealed {

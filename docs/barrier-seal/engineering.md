@@ -1027,11 +1027,15 @@ discards it along with the reconciler. Its new reconciler therefore asks the
 target strategy, and the reconciler writes `PhaseComplete` without asking for a
 credential. Asking first would leave that owner in `awaiting-credential` for
 good, since it has no credential file, and the migration would never complete.
+When the strategy cannot be read, `AtTarget` returns an error: the reconciler
+logs it and leaves the scope for the next pass, with no credential taken, no
+status written and no attempt counted. An unreadable initialization time alone
+is no such error, since the strategy is still read.
 
 ```go
 type LocalRecycler interface {
 	Recycle(ctx context.Context, m *ClusterMigration, credential []byte) error
-	AtTarget(m *ClusterMigration) bool // true: acknowledge without a credential
+	AtTarget(m *ClusterMigration) (bool, error) // true: acknowledge without a credential
 }
 ```
 
@@ -1971,7 +1975,7 @@ initialized on a private in-memory backend that nothing else reads:
 
 | Verb | Answer |
 |------|--------|
-| `BarrierStatus` | strategy `none`, initialized, unsealed, not hardware-backed; `initialized_at` is zero, because no one initialized it, so `/v1/config/initialized` reads as before |
+| `BarrierStatus` | strategy `none`, initialized, unsealed, not hardware-backed; `initialized_at` is zero, because no one initialized it, and `/v1/config/initialized` answers `false` |
 | `BarrierInitialized` | true |
 | `BarrierHasRecoveryKeys` | false |
 | `BarrierOfficerList` | an empty list |

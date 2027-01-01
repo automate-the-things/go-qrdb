@@ -174,8 +174,7 @@ func (b *DatabaseBinding) UpdateBarrier(name string, req *transport.UpdateDataba
 
 // BarrierStatus reports a database barrier's sealed state, its strategy and
 // when it was first initialized. A Shamir database's custody is initialized
-// once InitializedAt is set: before, it is sealed and its holders hold no
-// share.
+// once Strategy is set: before, it is sealed and its holders hold no share.
 func (b *DatabaseBinding) BarrierStatus(name string) (*transport.DatabaseBarrierStatus, error) {
 	b.logger.Debug("BarrierStatus called", "name", name)
 	cl, err := b.conn.loadClient()

@@ -101,7 +101,7 @@ func (t fakeTransport) BarrierStatus(context.Context) (*transport.BarrierStatusR
 		return nil, t.n.statusErr
 	}
 	if t.n.booted {
-		return &transport.BarrierStatusResponse{InitializedAt: "2026-10-12T00:00:00Z"}, nil
+		return &transport.BarrierStatusResponse{Initialized: true, InitializedAt: "2026-10-12T00:00:00Z"}, nil
 	}
 	return &transport.BarrierStatusResponse{Sealed: true}, nil
 }

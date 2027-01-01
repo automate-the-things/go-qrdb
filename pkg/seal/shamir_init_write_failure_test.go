@@ -19,7 +19,6 @@ import (
 	"errors"
 	"strings"
 	"testing"
-	"time"
 )
 
 // newShamirInitNode returns a 2-of-3 Shamir barrier over base that has holders
@@ -279,19 +278,19 @@ func TestUnseal_WritesMissingMetadata(t *testing.T) {
 			if err := b.Unseal(ctx, initRetryCreds()); err != nil {
 				t.Fatal(err)
 			}
-			want := b.Status().InitializedAt
+			want := mustStatus(t, b).InitializedAt
 			if want.IsZero() {
 				t.Fatal("the unsealed barrier reports it was never initialized")
 			}
 
 			cold := newInitRetryBarrier(t, backend, NewDeferredSoftwareStrategy())
-			if got := cold.Status().InitializedAt; !got.Equal(want) {
+			if got := mustStatus(t, cold).InitializedAt; !got.Equal(want) {
 				t.Errorf("a restarted, sealed barrier reports it initialized at %v, want %v", got, want)
 			}
 			if err := cold.Unseal(ctx, initRetryCreds()); err != nil {
 				t.Fatal(err)
 			}
-			if got := cold.Status().InitializedAt; !got.Equal(want) {
+			if got := mustStatus(t, cold).InitializedAt; !got.Equal(want) {
 				t.Errorf("a later unseal changed the initialization time to %v, want %v", got, want)
 			}
 		})
@@ -320,7 +319,8 @@ func (u *unreadableMetadataStore) PutIfAbsent(ctx context.Context, key string, d
 }
 
 // TestUnseal_UnreadableMetadataIsNotReplaced proves only absent metadata is
-// written: metadata that cannot be read may hold the real time.
+// written: metadata that cannot be read may hold the real time, so no other
+// time is reported in its place.
 func TestUnseal_UnreadableMetadataIsNotReplaced(t *testing.T) {
 	ctx := context.Background()
 	backend := &unreadableMetadataStore{StorageBackend: NewMemoryBackend()}
@@ -329,13 +329,12 @@ func TestUnseal_UnreadableMetadataIsNotReplaced(t *testing.T) {
 		t.Fatal(err)
 	}
 	backend.broken = true
-	before := time.Now().UTC()
 	cold := newInitRetryBarrier(t, backend, NewDeferredSoftwareStrategy())
 	if err := cold.Unseal(ctx, initRetryCreds()); err != nil {
 		t.Fatal(err)
 	}
-	if got := cold.Status().InitializedAt; got.Before(before) {
-		t.Errorf("InitializedAt = %v, want the time of the unseal", got)
+	if status, err := cold.Status(); !errors.Is(err, errInitWrite) {
+		t.Errorf("Status = (%+v, %v), want the failed read of the metadata", status, err)
 	}
 	if backend.writes != 0 {
 		t.Errorf("the unseal wrote unreadable metadata %d times", backend.writes)
@@ -355,14 +354,14 @@ func TestUnseal_FailedMetadataRepairStillUnseals(t *testing.T) {
 	if err := b.Unseal(ctx, initRetryCreds()); err != nil {
 		t.Fatalf("Unseal with a failing metadata repair: %v", err)
 	}
-	want := b.Status().InitializedAt
+	want := mustStatus(t, b).InitializedAt
 	if err := b.Seal(); err != nil {
 		t.Fatal(err)
 	}
 	if err := b.Unseal(ctx, initRetryCreds()); err != nil {
 		t.Fatal(err)
 	}
-	if got := newInitRetryBarrier(t, store, NewDeferredSoftwareStrategy()).Status().InitializedAt; want.IsZero() || !got.Equal(want) {
+	if got := mustStatus(t, newInitRetryBarrier(t, store, NewDeferredSoftwareStrategy())).InitializedAt; want.IsZero() || !got.Equal(want) {
 		t.Errorf("persisted initialization time = %v, want %v", got, want)
 	}
 }

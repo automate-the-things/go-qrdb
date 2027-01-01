@@ -54,8 +54,10 @@ type LocalRecycler interface {
 	// in-memory held credential included, before the ack lands -- acks on
 	// the next pass instead of waiting for a credential it no longer needs.
 	// It reports false when the barrier is unavailable, so the recycle is
-	// attempted rather than skipped.
-	AtTarget(m *ClusterMigration) bool
+	// attempted rather than skipped. An error means the barrier's strategy
+	// could not be read: the Reconciler leaves the scope as it is and asks
+	// again on the next pass.
+	AtTarget(m *ClusterMigration) (bool, error)
 	Recycle(ctx context.Context, m *ClusterMigration, credential []byte) error
 }
 
@@ -112,6 +114,14 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context) (recycled int, err error
 					slog.String("scope", scopeLabel(m.TenantID, m.Database)),
 					slog.Uint64("generation", m.Generation),
 					slog.Any("reason", awaiting.Err))
+				continue
+			}
+			var unread *barrierUnreadError
+			if errors.As(rerr, &unread) {
+				r.logger.Warn("local encryption recycle left for the next pass: this node's barrier strategy was not read",
+					slog.String("scope", scopeLabel(m.TenantID, m.Database)),
+					slog.Uint64("generation", m.Generation),
+					slog.Any("reason", unread.Err))
 				continue
 			}
 			// Record the failure (retried next pass) but keep going.
@@ -191,7 +201,14 @@ func (r *Reconciler) recycleScope(ctx context.Context, m *ClusterMigration) erro
 	// A recycle that already ran is acknowledged without a credential: after
 	// the system scope's in-process reboot the node that accepted the request
 	// no longer holds the request's credential, and has no file for it.
-	if r.recycler.AtTarget(m) {
+	// Whether it ran must be known: a recycle over a barrier already at the
+	// target would repeat it, so an unread strategy ends this pass with no
+	// credential taken, no status written and no attempt counted.
+	atTarget, err := r.recycler.AtTarget(m)
+	if err != nil {
+		return &barrierUnreadError{Err: err}
+	}
+	if atTarget {
 		r.complete(ctx, m)
 		return nil
 	}
@@ -299,6 +316,16 @@ func (e *awaitingCredentialError) Error() string {
 	return "clustermig: awaiting this node's credential: " + e.Err.Error()
 }
 func (e *awaitingCredentialError) Unwrap() error { return e.Err }
+
+// barrierUnreadError reports that this node's barrier strategy could not be
+// read, so whether its recycle already ran is unknown; it is not a failed
+// attempt.
+type barrierUnreadError struct{ Err error }
+
+func (e *barrierUnreadError) Error() string {
+	return "clustermig: this node's barrier strategy was not read: " + e.Err.Error()
+}
+func (e *barrierUnreadError) Unwrap() error { return e.Err }
 
 // wipe zeroes a plaintext credential buffer so it does not linger in memory
 // after the recycle consumes it. It uses the compiler-elision-resistant

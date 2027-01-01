@@ -531,6 +531,14 @@ initialized (`initialized`), the active strategy, the initialization
 timestamp, and — for Shamir barriers — the threshold and total of the share
 set in force.
 
+Barrier status is an error when the barrier's metadata or its sealed root key
+cannot be read or parsed, on every transport and for the node, tenant and
+database barriers alike. Such a barrier is never reported as uninitialized. A
+barrier that has a sealed root key but no metadata is initialized: the node and
+tenant answers carry `initialized: true` and a database's names its `strategy`,
+without `initialized_at`, because the time is not known. The next unseal records
+one.
+
 ## Sealed-window behaviour
 
 While the barrier is sealed the data path returns `ErrBarrierSealed` for every
@@ -559,7 +567,9 @@ Once the barrier is unsealed every request is authenticated again.
 `initialized`.** It answers before the first boot (`initialized: false`, the
 node needs initialization) and after it (`initialized: true`, the node is
 initialized and sealed), on every transport, with no store read: the barrier
-reads the flag once at boot and keeps it. Every other field is empty — no
+reads the flag once at boot and keeps it. When that read failed, the next
+status request reads the store again, and answers an error if it fails too.
+Every other field is empty — no
 strategy, share counts, `initialized_at` or `cluster_seal` record — so it
 carries no secret. **Health and ceremony status are refused while sealed.**
 Unseal progress is in the unseal call's own response (a quorum submission

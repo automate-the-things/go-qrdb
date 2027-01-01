@@ -148,10 +148,7 @@ const undoShamirKeyTimeout = 30 * time.Second
 func (b *StorageBarrier) undoShamirKey(ctx context.Context, blob []byte, metadataTried bool, cause error) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), undoShamirKeyTimeout)
 	defer cancel()
-
-	b.activeStrategy.Store(StrategyID(""))
-	b.persistedStrategyCache.Store(StrategyID(""))
-	b.initializedAt.Store(time.Time{})
+	defer b.beginWithdrawal()()
 
 	var metaErr error
 	if metadataTried {

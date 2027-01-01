@@ -14,7 +14,9 @@ you do. `barrier status` is read-only and is where you start when something is
 refusing requests. A sealed node answers it with two facts, sealed and
 whether it is initialized: `initialized: false` means the node is waiting for
 its first boot and needs `qrdb init`; `initialized: true` means it is
-initialized and needs unsealing. A node held by a cluster seal answers
+initialized and needs unsealing. An error naming the barrier's metadata or root
+key means the node could not read them: do not run `qrdb init`, repair the
+storage and ask again. A node held by a cluster seal answers
 `transport: barrier sealed` instead -- and that answer is the status: the node
 is up, and held. A node cut off from the seal records answers `this node
 cannot confirm the cluster seal state; retry` (`SEAL_STATE_UNCONFIRMED`): its

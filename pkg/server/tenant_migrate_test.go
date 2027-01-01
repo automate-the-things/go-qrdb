@@ -486,11 +486,7 @@ func TestTenantHostRegistry_MigratingGuard(t *testing.T) {
 // tenantStrategy returns the active sealing strategy of a tenant's barrier.
 func tenantStrategy(t *testing.T, reg *seal.BarrierRegistry, id string) seal.StrategyID {
 	t.Helper()
-	tb, err := reg.GetTenant(id)
-	if err != nil {
-		t.Fatalf("GetTenant(%s): %v", id, err)
-	}
-	return tb.Status().Strategy
+	return tenantStatus(t, reg, id).Strategy
 }
 
 // tenantStatus returns the full barrier status of a tenant's barrier.
@@ -500,7 +496,11 @@ func tenantStatus(t *testing.T, reg *seal.BarrierRegistry, id string) *seal.Barr
 	if err != nil {
 		t.Fatalf("GetTenant(%s): %v", id, err)
 	}
-	return tb.Status()
+	st, err := tb.Status()
+	if err != nil {
+		t.Fatalf("Status(%s): %v", id, err)
+	}
+	return st
 }
 
 // encMigratorFunc adapts a function to service.EncryptionMigrator for tests.

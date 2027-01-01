@@ -15,6 +15,7 @@ package tenant
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"strconv"
@@ -765,6 +766,12 @@ func (s *TenantService) unsealBarrier(ctx context.Context, info *TenantInfo, cre
 		// is refused before any strategy is tried: no built-in honors one.
 		err = seal.CheckKeyRef(string(clusterseal.TenantBarrier(info.ID)), terms.StrategyID, terms.KeyRef)
 	}
+	migrated := false
+	if err == nil && found && !marked && terms.StrategyID == seal.StrategyNone {
+		if migrated, err = s.migratedOffNone(ctx, info.ID); err != nil {
+			return &BarrierError{TenantID: info.ID, Op: "unseal", Err: err}
+		}
+	}
 	switch {
 	case err != nil:
 		return &BarrierError{TenantID: info.ID, Op: "init statement", Err: err}
@@ -773,7 +780,7 @@ func (s *TenantService) unsealBarrier(ctx context.Context, info *TenantInfo, cre
 	case marked:
 		// A marked barrier opens only through its provider, with the terms
 		// its marker validated: no registered-strategy fallback below.
-	case !found, terms.StrategyID == seal.StrategyShamir, s.migratedOffNone(info.ID, terms.StrategyID):
+	case !found, terms.StrategyID == seal.StrategyShamir, migrated:
 		return s.unsealRegistered(ctx, info.ID, creds)
 	case terms.StrategyID == seal.StrategySystemBarrier:
 		if !info.BarrierAutoUnseal {
@@ -847,21 +854,35 @@ func (s *TenantService) unsealBarrier(ctx context.Context, info *TenantInfo, cre
 	return nil
 }
 
-// migratedOffNone reports whether tenantID's statement names the none
-// strategy while its root key is now sealed with another one. enable-encryption
+// migratedOffNone reports whether tenantID's root key, whose statement names
+// the none strategy, is now sealed with another one. enable-encryption
 // is the one sanctioned strategy change and records no later-epoch statement,
 // so the epoch-1 statement no longer names the root key's strategy; that
 // barrier unseals with its registered strategies, as it did before the
-// statement was consulted.
-func (s *TenantService) migratedOffNone(tenantID string, stated seal.StrategyID) bool {
-	if stated != seal.StrategyNone {
-		return false
+// statement was consulted. It reads the root key record alone: the unseal it
+// decides for needs no initialization time. A record that cannot be read or
+// parsed is an error, so the barrier is not tried with the strategy its
+// statement no longer names.
+func (s *TenantService) migratedOffNone(ctx context.Context, tenantID string) (bool, error) {
+	tb, err := s.registry.GetTenant(tenantID)
+	if errors.Is(err, seal.ErrTenantNotFound) {
+		return false, nil
 	}
-	st, err := s.registry.TenantStatus(tenantID)
 	if err != nil {
-		return false
+		return false, err
 	}
-	return st.Strategy != "" && st.Strategy != seal.StrategyNone
+	blob, err := tb.Barrier().ExportSealedBlob(ctx)
+	if errors.Is(err, seal.ErrNotInitialized) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var sealed seal.SealedRootKey
+	if json.Unmarshal(blob, &sealed) != nil || sealed.Strategy == "" {
+		return false, seal.ErrCorruptRootKey
+	}
+	return sealed.Strategy != seal.StrategyNone, nil
 }
 
 // unsealRegistered unseals tenantID's barrier with the strategy registered
