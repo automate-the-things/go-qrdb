@@ -65,7 +65,7 @@ func TestSQLiteDatabasesResource(t *testing.T) {
 		t.Errorf("ResourceSQLiteDatabases = %d, want it appended after ResourceDedicatedWALGroups (%d)",
 			ResourceSQLiteDatabases, ResourceDedicatedWALGroups)
 	}
-	q := &Quotas{MaxSQLiteDatabases: 7}
+	q := &Quotas{MaxSQLiteDatabases: new(int64(7))}
 	limit, err := q.Limit(ResourceSQLiteDatabases)
 	if err != nil || limit != 7 {
 		t.Errorf("Limit(ResourceSQLiteDatabases) = %d, %v, want 7, nil", limit, err)
@@ -83,7 +83,7 @@ func TestSQLiteDatabasesResource(t *testing.T) {
 }
 
 func TestSQLiteDatabasesQuotaJSON(t *testing.T) {
-	raw, err := json.Marshal(Quotas{MaxSQLiteDatabases: 4})
+	raw, err := json.Marshal(Quotas{MaxSQLiteDatabases: new(int64(4))})
 	if err != nil {
 		t.Fatalf("Marshal: %v", err)
 	}
@@ -94,7 +94,7 @@ func TestSQLiteDatabasesQuotaJSON(t *testing.T) {
 	if err := json.Unmarshal(raw, &back); err != nil {
 		t.Fatalf("Unmarshal: %v", err)
 	}
-	if back.MaxSQLiteDatabases != 4 {
-		t.Errorf("round trip MaxSQLiteDatabases = %d, want 4", back.MaxSQLiteDatabases)
+	if limit, err := back.Limit(ResourceSQLiteDatabases); err != nil || limit != 4 {
+		t.Errorf("round trip MaxSQLiteDatabases = %d, %v, want 4", limit, err)
 	}
 }

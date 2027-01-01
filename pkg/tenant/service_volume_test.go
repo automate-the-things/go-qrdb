@@ -265,11 +265,11 @@ func TestUpdateQuotas_Volume_AdjustsCatalogReservation(t *testing.T) {
 	}
 	t.Logf("reservation at create: %d bytes", before.ReservedBytes)
 
-	info, err := svc.UpdateQuotas(ctx, "acme", &quota.Quotas{MaxStorageBytes: 12345})
+	info, err := svc.UpdateQuotas(ctx, "acme", &quota.Quotas{MaxStorageBytes: new(int64(12345))})
 	if err != nil {
 		t.Fatalf("UpdateQuotas: %v", err)
 	}
-	if info.Quotas.MaxStorageBytes != 12345 {
+	if *info.Quotas.MaxStorageBytes != 12345 {
 		t.Fatalf("TenantInfo.Quotas.MaxStorageBytes = %d, want 12345", info.Quotas.MaxStorageBytes)
 	}
 
@@ -292,7 +292,7 @@ func TestUpdateQuotas_Prefix_NeverTouchesTheCatalog(t *testing.T) {
 	if _, err := svc.CreateTenant(ctx, "acme-prefix", "Acme Prefix", IsolationPrefix, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
-	if _, err := svc.UpdateQuotas(ctx, "acme-prefix", &quota.Quotas{MaxStorageBytes: 999}); err != nil {
+	if _, err := svc.UpdateQuotas(ctx, "acme-prefix", &quota.Quotas{MaxStorageBytes: new(int64(999))}); err != nil {
 		t.Fatalf("UpdateQuotas: %v", err)
 	}
 
