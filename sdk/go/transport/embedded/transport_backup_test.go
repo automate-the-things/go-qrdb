@@ -151,8 +151,12 @@ func TestTransportBackup_CreateBackup_NilService(t *testing.T) {
 	}
 }
 
-// captureCounter is a standalone node's units that count the captures.
-type captureCounter struct{ captures int }
+// captureCounter is a standalone node's units that count the captures. They
+// are not restored.
+type captureCounter struct {
+	service.StandaloneUnitProvider
+	captures int
+}
 
 func (*captureCounter) Units(context.Context) ([]service.BackupUnit, error) { return nil, nil }
 
@@ -191,6 +195,81 @@ func TestTransportBackup_CreateBackup_UnauthorizedCapturesNothing(t *testing.T) 
 		if errors.Is(err, auth.ErrUnauthorized) != (tc.captures == 0) || units.captures != tc.captures {
 			t.Errorf("%s: CreateBackup = %v after %d captures; want %d", tc.tenantID, err, units.captures, tc.captures)
 		}
+	}
+}
+
+// restoreCounter is a standalone node with an empty system unit, which
+// counts the restores that reach its targets.
+type restoreCounter struct {
+	service.StandaloneUnitProvider
+	restores int
+}
+
+func (*restoreCounter) Capture(context.Context, []service.BackupUnit) (*service.StandaloneCapture, error) {
+	return &service.StandaloneCapture{Units: []service.StandaloneUnitCapture{{Unit: service.BackupUnit{Kind: service.BackupUnitSystem}}}}, nil
+}
+
+func (c *restoreCounter) CheckRestoreTargets(context.Context, []service.BackupUnit, bool) error {
+	c.restores++
+	return nil
+}
+
+func (c *restoreCounter) RestoreAudit(context.Context, []byte) error {
+	c.restores++
+	return nil
+}
+
+func (c *restoreCounter) RestoreUnit(context.Context, service.BackupUnit, []byte) error {
+	c.restores++
+	return nil
+}
+
+// TestTransportBackup_RestoreBackup_UnauthorizedRestoresNothing: a restore
+// checks no permission itself, so the caller must be refused before it. An
+// officer without backup:restore is refused, and so is a tenant's officer who
+// holds it, for a backup holds every tenant's records; the system tenant's
+// officer who holds it reaches the service, which refuses a full restore of a
+// standalone node that serves.
+func TestTransportBackup_RestoreBackup_UnauthorizedRestoresNothing(t *testing.T) {
+	const other = "acme"
+	roles := authtest.BuiltInRoles(t, tenantid.System, other)
+	keyDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(keyDir, "backup.key"), bytes.Repeat([]byte{7}, 32), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	units := &restoreCounter{}
+	backupSvc, err := service.NewBackupService(nil, service.WithKeyDir(keyDir), service.WithStandaloneUnits(units))
+	if err != nil {
+		t.Fatalf("NewBackupService: %v", err)
+	}
+	info, err := backupSvc.CreateBackup(context.Background(), service.BackupOptions{Destination: "local", KeyRef: "backup.key"})
+	if err != nil {
+		t.Fatalf("CreateBackup: %v", err)
+	}
+	tr, err := New(newMockKVService(), &mockAdminService{}, WithBackupService(backupSvc),
+		WithAuthMiddleware(authmw.New(rbac.New(roles), authmw.WithRoleResolver(roles))))
+	if err != nil {
+		t.Fatalf("New transport: %v", err)
+	}
+	officer := func(name, tenantID string, perm permission.Permission) *auth.Identity {
+		return authtest.Grant(t, roles, authtest.SOIdentity(tenantID, name), perm)
+	}
+	for _, tc := range []struct {
+		name string
+		id   *auth.Identity
+	}{
+		{"system officer with backup:create only", officer("creator", tenantid.System, permission.BackupCreate)},
+		{"tenant officer with backup:restore", officer("tenant", other, permission.BackupRestore)},
+	} {
+		_, err := tr.RestoreBackup(ctxFor(tc.id), &transport.RestoreRequest{BackupID: info.ID})
+		if !errors.Is(err, auth.ErrUnauthorized) || units.restores != 0 {
+			t.Errorf("%s: RestoreBackup = %v after %d restores; want it unauthorized", tc.name, err, units.restores)
+		}
+	}
+	id := officer("restorer", tenantid.System, permission.BackupRestore)
+	var online *service.BackupFullRestoreOnlineError
+	if _, err := tr.RestoreBackup(ctxFor(id), &transport.RestoreRequest{BackupID: info.ID}); !errors.As(err, &online) || units.restores != 0 {
+		t.Errorf("system officer with backup:restore: RestoreBackup = %v after %d restores; want it refused because the node serves", err, units.restores)
 	}
 }
 
