@@ -750,14 +750,20 @@ only member, and then records that the group was founded by naming its replica
 as the leader (`Placement.Founded`). The others start as joiners. The
 group's leader adds each placed observer and promotes it to a voter once it has
 caught up, while the group has fewer voters than wanted. A replica whose log is
-on disk goes on from it. A node that holds no record of a replica of a founded
-group joins, and never founds the group again. The founding is not handed on:
-while the node that took it is away before the group was founded, the group
-waits for it. The entry has no field of its own for the founding: a node of the
-release before swaps an entry against the bytes it encodes itself, so it can
-change every entry while a cluster runs two releases, and keeps the founding in
-it. An entry whose group was founded from the list of its replicas names its
-first leader, and so reads as founded.
+on disk goes on from it. A node that holds no log of its replica of a founded
+group joins, on every start until a leader answered it, and never founds the
+group again. Where no leader of the group answers such a voter within 15
+seconds, its node refuses requests for the database with an error that names
+the shard and the missing log, until a leader answers. That is the answer on
+every node where no node holds the group's log, as for an entry of an earlier
+release whose replicas were never started: such an entry is not changed and its
+group is not founded anew. The founding is not handed on: while the node that
+took it is away before the group was founded, the group waits for it. The entry
+has no field of its own for the founding: a node of the release before swaps an
+entry against the bytes it encodes itself, so it can change every entry while a
+cluster runs two releases, and keeps the founding in it. An entry whose group
+was founded from the list of its replicas names its first leader, and so reads
+as founded.
 
 A group with one voter cannot lose a node, so a create that asked for several
 replicas returns once all of them are voters. It waits at most 10 seconds: a

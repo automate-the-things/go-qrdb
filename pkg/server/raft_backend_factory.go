@@ -182,6 +182,11 @@ type raftShard struct {
 	// landing in the window between the placement delete and that eviction
 	// would succeed against a database gone everywhere else in the cluster.
 	hadPlacement bool
+
+	// unansweredFrom is when a replica started as shardStartPlan.unlogged is
+	// refused if no leader has answered it by then (unansweredRefusal). It is
+	// zero for every other replica.
+	unansweredFrom time.Time
 }
 
 // raftDatabaseInfoSource resolves the dedicated shard ID and on-disk DataDir for
@@ -607,6 +612,8 @@ func refusalForCached(db string, rs *raftShard, pInfo *placement.Placement, info
 //     the doomed one must not be.
 //   - placement cannot be READ: an error, on either path. It is never
 //     treated as "gone".
+//   - no leader answers a replica that has no log of its group: Services
+//     refuses it (unansweredRefusal).
 //   - otherwise the cached services are served, after Services re-consults
 //     the replicated drop marker (a drop that started after the shard was
 //     cached).
@@ -630,6 +637,9 @@ func (f *RaftBackendFactory) cachedServices(key raftShardKey, rs *raftShard, hon
 	}
 	if honorFence {
 		if err := refusalForCached(db, rs, pInfo, infoOK); err != nil {
+			return nil, false, err
+		}
+		if err := f.unansweredRefusal(rs); err != nil {
 			return nil, false, err
 		}
 	}
@@ -781,7 +791,7 @@ func (f *RaftBackendFactory) RefuseIfDropping(tenantID, db string) error {
 // When the configured info source carries a placement entry for (tenantID, db)
 // that assigns a replica to the local node, Services starts the shard as that
 // replica: it founds the group when no node has yet, restarts the replica from
-// its own record, or joins the group (startRole). If no placement is found the
+// its own log, or joins the group (startRole). If no placement is found the
 // existing single-node path is used unchanged (Phase-4b compatibility).
 func (f *RaftBackendFactory) Services(ctx context.Context, tenantID, db string) (*DatabaseServices, error) {
 	return f.services(ctx, tenantID, db, true)
@@ -901,22 +911,26 @@ type shardStartPlan struct {
 	// records that this node took the founding and not yet that the group
 	// was founded.
 	founds bool
+	// unlogged marks the start of a replica the entry has past its join,
+	// without a log of it here.
+	unlogged bool
 }
 
 // startRole settles how plan's replica starts, which rests on whether this
-// host holds a record of it. A replica that started here before goes on from
-// its own log, with join off: a populated replica restarted as a joiner answers
-// no reads until the leader has replicated to it again. One that has no record
-// joins, and only the founder of a group that is not founded yet starts it
+// host holds a log of it. A replica that has one goes on from it, with join
+// off: a populated replica restarted as a joiner answers no reads until the
+// leader has replicated to it again. One that has none joins, also where it
+// joined before and no leader answered: started as a member, it would begin a
+// second group. Only the founder of a group that is not founded yet starts it
 // instead, as its only member. An observer whose join has not ended joins
-// again whatever is recorded. A shard with no placement entry starts from its
+// again whatever is logged. A shard with no placement entry starts from its
 // members as it always did.
-func (plan *shardStartPlan) startRole(recorded bool) {
+func (plan *shardStartPlan) startRole(holdsLog bool) {
 	if !plan.hadPlacement || plan.join {
 		return
 	}
-	if !recorded && !plan.founds {
-		plan.join, plan.members = true, nil
+	if !holdsLog && !plan.founds {
+		plan.join, plan.members, plan.unlogged = true, nil, true
 	}
 }
 
@@ -1308,6 +1322,29 @@ func (f *RaftBackendFactory) HasReplicaRecord(shardID, replicaID uint64) bool {
 	return f.host.HasNodeInfo(shardID, replicaID)
 }
 
+// holdsReplicaLog reports whether this host holds a log of the replica, or a
+// snapshot of one: the group gave it to the replica, or the replica founded
+// the group with it. A joiner has a durable record from its start on, and a log
+// only once a leader answered it. Without the host's LogDB (a node whose seal is
+// disabled) the record alone is read.
+func (f *RaftBackendFactory) holdsReplicaLog(shardID, replicaID uint64) (bool, error) {
+	if !f.HasReplicaRecord(shardID, replicaID) {
+		return false, nil
+	}
+	if f.walMux == nil {
+		return true, nil
+	}
+	_, entries, err := f.walMux.EntryRange(shardID, replicaID)
+	if err != nil || entries > 0 {
+		return entries > 0, err
+	}
+	snap, err := f.walMux.GetSnapshot(shardID, replicaID)
+	if errors.Is(err, logdb.ErrNoSnapshot) {
+		return false, nil
+	}
+	return snap.Index > 0, err
+}
+
 // ListOnHost returns a snapshot of every (TenantID, Database) pair whose
 // dedicated raft shard is started on the host: serving, as ListStarted
 // reports, or still waiting to serve. A start in flight runs on the host
@@ -1429,9 +1466,15 @@ func (f *RaftBackendFactory) startShardAsMember(plan *shardStartPlan) (*raftShar
 		return nil, &RaftBackendError{TenantID: tenantID, Database: db, Op: "relocate-bootstrap", Err: err}
 	}
 
-	// Read here and not in planStart: a dedicated WAL holds the record of its
+	// Read here and not in planStart: a dedicated WAL holds the log of its
 	// own shard, and is open only now.
-	plan.startRole(f.HasReplicaRecord(shardID, replicaID))
+	holdsLog, err := f.holdsReplicaLog(shardID, replicaID)
+	if err != nil {
+		err = restoreBootstrapAfterFailedStart(restoreBootstrap, err)
+		unregisterWAL()
+		return nil, &RaftBackendError{TenantID: tenantID, Database: db, Op: "read-log", Err: err}
+	}
+	plan.startRole(holdsLog)
 	shardCfg := f.shardConfig(plan, absDir)
 	// Only the start itself is held against a seal's pause: once StartShard
 	// returns, the pause lists the shard and pauses it, so a slow election
@@ -1466,6 +1509,9 @@ func (f *RaftBackendFactory) startShardAsMember(plan *shardStartPlan) (*raftShar
 
 		startedObserver: isObserver,
 		hadPlacement:    plan.hadPlacement,
+	}
+	if plan.unlogged {
+		rs.unansweredFrom = time.Now().Add(tenantShardLeaderTimeout)
 	}
 	rs.services.Name = db
 	f.collectionMeter.apply(rs.services.Collection)
