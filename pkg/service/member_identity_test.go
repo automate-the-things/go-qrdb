@@ -79,7 +79,6 @@ func TestAdminService_AddMember_Identity(t *testing.T) {
 			return h
 		}, replica: 4, addr: "two.example:1", refusal: refusalPtr(IdentityConflict)},
 		{name: "replica committed at another address", host: clusteredMockHost, replica: 2, addr: "one.example:1", refusal: refusalPtr(IdentityConflict)},
-		{name: "transport-less host commits none", host: func() *mockHost { return &mockHost{} }, replica: 4, addr: "four.example:1", want: ""},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -90,6 +89,9 @@ func TestAdminService_AddMember_Identity(t *testing.T) {
 				return nil, errProposalStopped
 			}
 			svc := NewAdminService(host)
+			if tc.refusal == nil {
+				withSystemNodes(t, svc, systemNodeRecord{tc.replica, tc.addr, tc.want})
+			}
 			err := svc.AddMember(context.Background(), shard.ShardKV, tc.replica, tc.addr, tc.override)
 			if tc.refusal != nil {
 				var mie *MemberIdentityError
@@ -129,9 +131,7 @@ func ledgerAdmin(store kvstore.AtomicKVStore) (*AdminService, *mockHost) {
 func TestAdminService_AddMember_ReadsTheJoinLedger(t *testing.T) {
 	ctx := context.Background()
 	store := kvstore.NewMemoryKVStore()
-	if err := clusterenroll.NewMemberLedger(store, "test.cluster").RecordAdded(ctx, 4, "four.example:1", identityNewNode, nil); err != nil {
-		t.Fatalf("RecordAdded: %v", err)
-	}
+	recordSystemNodes(t, clusterenroll.NewMemberLedger(store, "test.cluster"), nil, systemNodeRecord{4, "four.example:1", identityNewNode})
 	svc, host := ledgerAdmin(store)
 
 	if err := svc.AddMember(ctx, shard.ShardKV, 4, "four.example:1", ""); err != nil {
@@ -173,9 +173,16 @@ func TestAdminService_AddMember_RecordsTheAddedNode(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			store := kvstore.NewMemoryKVStore()
 			svc, host := ledgerAdmin(store)
+			ledger := clusterenroll.NewMemberLedger(store, "test.cluster")
+			if name == "voter" {
+				// A vote needs the system tenant's record before the add, so
+				// the add finds the node recorded.
+				recordSystemNodes(t, ledger, nil, systemNodeRecord{4, "four.example:1", identityNewNode})
+			}
+			before := map[string]string{"voter": identityNewNode}[name]
 			recorded := func() string {
 				t.Helper()
-				identity, err := clusterenroll.NewMemberLedger(store, "test.cluster").AdmittedIdentity(ctx, shard.ShardKV, 4, "four.example:1", "", nil)
+				identity, err := ledger.AdmittedIdentity(ctx, shard.ShardKV, 4, "four.example:1", "", nil)
 				if err != nil {
 					t.Fatalf("AdmittedIdentity: %v", err)
 				}
@@ -185,7 +192,7 @@ func TestAdminService_AddMember_RecordsTheAddedNode(t *testing.T) {
 			if err := add(svc, 77, 1, "four.example:1", identityNewNode); err != nil {
 				t.Fatalf("add to another shard = %v", err)
 			}
-			if got := recorded(); got != "" {
+			if got := recorded(); got != before {
 				t.Fatalf("an add to another shard recorded %q", got)
 			}
 
@@ -197,7 +204,7 @@ func TestAdminService_AddMember_RecordsTheAddedNode(t *testing.T) {
 			if err := add(svc, shard.ShardKV, 4, "four.example:1", identityNewNode); !errors.Is(err, errProposalStopped) {
 				t.Fatalf("refused add = %v, want the refusal", err)
 			}
-			if got := recorded(); got != "" {
+			if got := recorded(); got != before {
 				t.Fatalf("a refused add recorded %q", got)
 			}
 
@@ -225,13 +232,36 @@ func (failingLedgerStore) PutIfAbsent(context.Context, string, []byte) (bool, er
 
 // The add is committed before it is recorded, so a ledger that cannot be
 // written does not turn it into a failure.
-func TestAdminService_AddMember_LedgerWriteFailureKeepsTheAdd(t *testing.T) {
+func TestAdminService_AddObserverMember_LedgerWriteFailureKeepsTheAdd(t *testing.T) {
 	svc, host := ledgerAdmin(failingLedgerStore{kvstore.NewMemoryKVStore()})
-	if err := svc.AddMember(context.Background(), shard.ShardKV, 4, "four.example:1", identityNewNode); err != nil {
-		t.Fatalf("AddMember = %v, want the committed add to stand", err)
+	if err := svc.AddObserverMember(context.Background(), shard.ShardKV, 4, "four.example:1", identityNewNode); err != nil {
+		t.Fatalf("AddObserverMember = %v, want the committed add to stand", err)
 	}
-	if !slices.Equal(host.addedIdentities, []string{identityNewNode}) {
-		t.Fatalf("proposed %v", host.addedIdentities)
+	if !slices.Equal(host.addedObserverIdentities, []string{identityNewNode}) {
+		t.Fatalf("proposed %v", host.addedObserverIdentities)
+	}
+}
+
+// A transport-less host commits no identity. The ledger vouches for a node by
+// its key, so such a node joins the system shard as an observer only.
+func TestAdminService_AddMember_TransportlessHost(t *testing.T) {
+	stop := func(context.Context, uint64, uint64, string) (*quicraft.RequestState, error) {
+		return nil, errProposalStopped
+	}
+	host := &mockHost{requestAddNodeFn: stop, requestAddObserverFn: stop}
+	svc := withSystemNodes(t, NewAdminService(host), systemNodeRecord{4, "four.example:1", identityNewNode})
+	if err := svc.AddObserverMember(context.Background(), shard.ShardKV, 4, "four.example:1", ""); !errors.Is(err, errProposalStopped) {
+		t.Fatalf("AddObserverMember = %v, want the add to reach the proposal", err)
+	}
+	if !slices.Equal(host.addedObserverIdentities, []string{""}) {
+		t.Fatalf("proposed identities %q, want one empty", host.addedObserverIdentities)
+	}
+	var refusal *NotSystemNodeError
+	if err := svc.AddMember(context.Background(), shard.ShardKV, 4, "four.example:1", ""); !errors.As(err, &refusal) {
+		t.Fatalf("AddMember = %v, want *NotSystemNodeError", err)
+	}
+	if len(host.addedIdentities) != 0 {
+		t.Fatalf("a refused add proposed %q", host.addedIdentities)
 	}
 }
 

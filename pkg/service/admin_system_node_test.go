@@ -33,6 +33,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/shard"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
@@ -44,14 +45,31 @@ const (
 	systemNodeCustomer    = "acme"
 )
 
-// systemNodeHost is a host whose system shard commits no member.
+// systemNodeHost leads a system shard with the members of its membership,
+// which has none by default.
 type systemNodeHost struct {
 	service.AdminHost
+	membership    quicraft.Membership
 	membershipErr error
+	// info is what NodeHostInfo reports, and add what an add answers.
+	info *quicraft.NodeHostInfo
+	add  func() (*quicraft.RequestState, error)
 }
 
 func (h *systemNodeHost) SyncGetShardMembership(context.Context, uint64) (*quicraft.Membership, error) {
-	return &quicraft.Membership{}, h.membershipErr
+	return &h.membership, h.membershipErr
+}
+
+func (h *systemNodeHost) LeaderID(uint64) (uint64, bool, error) { return 1, true, nil }
+
+func (h *systemNodeHost) NodeHostInfo(quicraft.NodeHostInfoOption) *quicraft.NodeHostInfo {
+	return h.info
+}
+
+func (h *systemNodeHost) NodeIdentity() string { return "" }
+
+func (h *systemNodeHost) RequestAddNodeWithIdentity(context.Context, uint64, uint64, string, string, uint64, ...quicraft.ConfigChangeOption) (*quicraft.RequestState, error) {
+	return h.add()
 }
 
 // systemNodeTrail keeps the events it is given, or refuses them.
@@ -273,6 +291,81 @@ func TestSetSystemNode_IsAudited(t *testing.T) {
 			if last.Attributes["system_node"] != value || last.Attributes["replica_id"] != uint64(systemNodeReplica) || f.marks(t) != value {
 				t.Fatalf("event %+v, marked %v; want the value %v", last, f.marks(t), value)
 			}
+		}
+	})
+}
+
+func TestSetSystemNode_WithdrawalFromAMemberRefused(t *testing.T) {
+	member := map[uint64]string{systemNodeReplica: systemNodeAddr}
+	marked := func(t *testing.T) (*systemNodeFixture, context.Context) {
+		t.Helper()
+		f := newSystemNodeFixture(t)
+		ctx := f.as(t, tenantid.System, permission.AdminSystemNode)
+		if err := f.admin.SetSystemNode(ctx, systemNodeReplica, true); err != nil {
+			t.Fatalf("SetSystemNode(true): %v", err)
+		}
+		return f, ctx
+	}
+	requireKept := func(t *testing.T, f *systemNodeFixture, err error) {
+		t.Helper()
+		var refusal *service.SystemNodeMemberError
+		if !errors.As(err, &refusal) || refusal.ReplicaID != systemNodeReplica {
+			t.Fatalf("withdrawal = %v, want *service.SystemNodeMemberError", err)
+		}
+		if !strings.Contains(err.Error(), "member remove") {
+			t.Fatalf("the refusal %q does not name member remove", err)
+		}
+		if !f.marks(t) {
+			t.Fatal("a refused withdrawal took the mark")
+		}
+	}
+
+	for name, membership := range map[string]quicraft.Membership{
+		"voter":    {Nodes: member},
+		"observer": {Observers: member},
+		"witness":  {Witnesses: member},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, ctx := marked(t)
+			f.host.membership = membership
+			requireKept(t, f, f.admin.SetSystemNode(ctx, systemNodeReplica, false))
+			if err := f.admin.SetSystemNode(ctx, systemNodeReplica, true); err != nil {
+				t.Fatalf("recording a member again = %v", err)
+			}
+		})
+	}
+
+	t.Run("add under way", func(t *testing.T) {
+		f, ctx := marked(t)
+		var during error
+		stopped := errors.New("proposal stopped")
+		f.host.add = func() (*quicraft.RequestState, error) {
+			// The ledger has vouched for the node, and its vote is not in
+			// the membership yet.
+			during = f.admin.SetSystemNode(ctx, systemNodeReplica, false)
+			return nil, stopped
+		}
+		err := f.admin.AddMember(ctx, shard.ShardKV, systemNodeReplica, systemNodeAddr, "spki:"+strings.Repeat("44", 32))
+		if !errors.Is(err, stopped) {
+			t.Fatalf("AddMember = %v, want it to reach the proposal", err)
+		}
+		requireKept(t, f, during)
+		if err := f.admin.SetSystemNode(ctx, systemNodeReplica, false); err != nil || f.marks(t) {
+			t.Fatalf("withdrawal after the failed add = %v, marked %v; want it withdrawn", err, f.marks(t))
+		}
+	})
+
+	t.Run("follower", func(t *testing.T) {
+		f, ctx := marked(t)
+		f.host.info = &quicraft.NodeHostInfo{ShardInfoList: []quicraft.ShardInfo{{
+			ShardID: shard.ShardKV, ReplicaID: 2, Nodes: map[uint64]string{1: "one.example:1", 2: "two.example:1"},
+		}}}
+		var elsewhere *service.NotLeaderError
+		if err := f.admin.SetSystemNode(ctx, systemNodeReplica, false); !errors.As(err, &elsewhere) || elsewhere.LeaderID != 1 {
+			t.Fatalf("withdrawal on a follower = %v, want *service.NotLeaderError naming replica 1", err)
+		}
+		if !f.marks(t) {
+			t.Fatal("a follower withdrew the mark")
 		}
 	})
 }

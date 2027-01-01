@@ -28,6 +28,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/spiffe"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterca"
 	"github.com/jeremyhahn/go-qrdb/pkg/clustertls"
 	"github.com/jeremyhahn/go-qrdb/pkg/invite"
@@ -331,6 +332,39 @@ func TestMarkJoinIdentityAdmitted_AlreadyRecordedIsNotAnError(t *testing.T) {
 	}
 	if string(first) != string(second) {
 		t.Error("a second admission overwrote the recorded one")
+	}
+}
+
+func TestMemberLedger_IsSystemNode(t *testing.T) {
+	const identity, other = "spki:aa", "spki:bb"
+	uri := spiffe.NodeURI(testTrustDomain, ledgerAddrTwo)
+	for name, tc := range map[string]struct {
+		rec       admittedRecord
+		replicaID uint64
+		addr      string
+		identity  string
+		want      bool
+	}{
+		"its key and number":      {admittedRecord{ReplicaID: 2, Identity: identity, SystemNode: true}, 2, ledgerAddrTwo, identity, true},
+		"admitted, no number yet": {admittedRecord{Identity: identity, SystemNode: true}, 2, ledgerAddrTwo, identity, true},
+		"not marked":              {admittedRecord{ReplicaID: 2, Identity: identity}, 2, ledgerAddrTwo, identity, false},
+		"another key":             {admittedRecord{ReplicaID: 2, Identity: identity, SystemNode: true}, 2, ledgerAddrTwo, other, false},
+		"another number":          {admittedRecord{ReplicaID: 2, Identity: identity, SystemNode: true}, 3, ledgerAddrTwo, identity, false},
+		"another address":         {admittedRecord{ReplicaID: 2, Identity: identity, SystemNode: true}, 2, ledgerAddrThree, identity, false},
+		"no key recorded":         {admittedRecord{ReplicaID: 2, SystemNode: true}, 2, ledgerAddrTwo, "", false},
+		"no address":              {admittedRecord{ReplicaID: 2, Identity: identity, SystemNode: true}, 2, "", identity, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := kvstore.NewMemoryKVStore()
+			tc.rec.AdmittedAt = time.Now().UTC()
+			if err := store.Put(context.Background(), joinIdentityPrefix+uri, encodeAdmittedRecord(tc.rec)); err != nil {
+				t.Fatalf("Put: %v", err)
+			}
+			got, err := NewMemberLedger(store, testTrustDomain).IsSystemNode(context.Background(), tc.replicaID, tc.addr, tc.identity)
+			if err != nil || got != tc.want {
+				t.Fatalf("IsSystemNode = %v, %v; want %v", got, err, tc.want)
+			}
+		})
 	}
 }
 
