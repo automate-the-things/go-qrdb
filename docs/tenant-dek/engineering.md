@@ -258,7 +258,7 @@ which is retired with the tenant before its barrier is destroyed.
 
 ## Tests
 
-**Integration target:** `make integration-test-tenant-dek` (no Docker; selection in `test/integration/features.mk`). It runs the keyring CLI suite per protocol and the REST cluster-replication and restart-survival suites, the latter for the default keyring and for named keys. Per-transport accounting is the `tenant-dek` row of `test/integration/COVERAGE.md`.
+**Integration target:** `make integration-test-tenant-dek` (no Docker; selection in `test/integration/features.mk`). It runs the keyring CLI suite per protocol and the REST cluster-replication and restart-survival suites, the latter for the default keyring and for named keys, and restarts an embedded SDK node after its wrappings moved to a second key-encryption key. Per-transport accounting is the `tenant-dek` row of `test/integration/COVERAGE.md`.
 
 | Property | Where |
 |---|---|
@@ -273,7 +273,7 @@ which is retired with the tenant before its barrier is destroyed.
 | A disabled key refuses encrypt, decrypt and rotate | `pkg/dek`, every transport, `sdk/go/conformance/tenant_dek_test.go` |
 | A replaced wrapping still decrypts old ciphertexts, once the old wrapping key is gone | `pkg/dek/rewrap_key_test.go`, `sdk/go/conformance/tenant_dek_test.go` |
 | Of two concurrent replacements one wins; a record changed underneath refuses the replacement | `pkg/dek/rewrap_key_test.go` |
-| Named keys and a replaced wrapping survive a restart | `test/integration/dek_test.go` |
+| Named keys and a replaced wrapping survive a restart; the stored wrapping names the new key | `test/integration/dek_test.go` |
 | Every node of a 3-node cluster decrypts | `test/integration/dek_test.go` |
 | Barrier wrapping, sealed refusal, reclaim on delete | `pkg/server/lifecycle/dek_test.go` |
 | Concurrent rotations lose no version | `pkg/dek` |
