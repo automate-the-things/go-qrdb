@@ -180,6 +180,98 @@ func TestDrop_WaitsForTheEtcdListener(t *testing.T) {
 // TestManagerClose_EndsTheEtcdTurns: Close returns once the running observer
 // call has ended. The turn behind it is not run, and its waiter is told so, as
 // is one that asks for a turn of the closed manager.
+// TestUpdateEtcd_DatabaseGoneBeforeItsTurn: an update whose turn comes once
+// its database was dropped, or dropped and created anew, says so, whatever the
+// observer made of the database that has the name now.
+func TestUpdateEtcd_DatabaseGoneBeforeItsTurn(t *testing.T) {
+	moved := &EtcdConfig{Enabled: true, ListenAddr: "127.0.0.1:2380"}
+	cases := map[string]struct {
+		recreate bool
+		err      error // what the observer returns for the update's turn
+	}{
+		"dropped":                       {},
+		"created anew":                  {recreate: true},
+		"created anew, and not applied": {recreate: true, err: listenerRefusedError{}},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			a, b, _ := newSettingsOrderNodes(t)
+			o := newBlockingObserver()
+			o.err = tc.err
+			finish := startBlockedFollow(t, a, b, o, settingsOrderEtcd())
+			defer finish()
+
+			updated := make(chan error, 1)
+			go func() { updated <- a.UpdateEtcd(settingsOrderDB, moved) }()
+			eventually(t, "the update asks for a turn", func() bool { return etcdTurnAsked(a) })
+
+			ctx, cancel := context.WithCancel(tenantContext(settingsOrderTenant))
+			defer cancel()
+			dropped := make(chan error, 1)
+			go func() { dropped <- a.DropForTenant(ctx, settingsOrderDB) }()
+			key := keyFor(settingsOrderTenant, settingsOrderDB)
+			eventually(t, "the drop releases its claims on the name", func() bool {
+				if _, held := a.Local(settingsOrderDB, settingsOrderTenant); held {
+					return false
+				}
+				unclaim, ok := a.tryClaim(key)
+				if ok {
+					unclaim()
+				}
+				return ok
+			})
+			cancel()
+			if err := within(t, "DropForTenant", dropped); err != nil {
+				t.Fatalf("DropForTenant: %v", err)
+			}
+			if tc.recreate {
+				cfg := validMemoryConfig(settingsOrderDB)
+				cfg.Backend = BackendRaft
+				cfg.Protocol = ProtocolConfig{Etcd: settingsOrderEtcd()}
+				if _, err := a.CreateForTenant(tenantContext(settingsOrderTenant), cfg); err != nil {
+					t.Fatalf("CreateForTenant again: %v", err)
+				}
+			}
+			finish()
+
+			err := within(t, "UpdateEtcd", updated)
+			var notApplied *SettingsNotAppliedError
+			var notFound *NotFoundError
+			if !errors.As(err, &notApplied) || !errors.As(err, &notFound) || notFound.Name != settingsOrderDB {
+				t.Fatalf("UpdateEtcd = %v, want *SettingsNotAppliedError wrapping *NotFoundError", err)
+			}
+		})
+	}
+}
+
+// TestSameDatabase: a database opened again is the one it was, by its
+// incarnation; two without one are told apart by their entries.
+func TestSameDatabase(t *testing.T) {
+	first, none := &Database{incarnation: "1"}, &Database{}
+	cases := map[string]struct {
+		a, b *Database
+		want bool
+	}{
+		"one entry":             {a: first, b: first, want: true},
+		"one, no incarnation":   {a: none, b: none, want: true},
+		"opened again":          {a: first, b: &Database{incarnation: "1"}, want: true},
+		"created anew":          {a: first, b: &Database{incarnation: "2"}},
+		"two, no incarnation":   {a: none, b: &Database{}},
+		"not open on this node": {a: nil, b: first},
+		"neither is open":       {},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			if got := sameDatabase(tc.a, tc.b); got != tc.want {
+				t.Errorf("sameDatabase = %t, want %t", got, tc.want)
+			}
+			if got := sameDatabase(tc.b, tc.a); got != tc.want {
+				t.Errorf("sameDatabase, the other way round = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestManagerClose_EndsTheEtcdTurns(t *testing.T) {
 	a, b, _ := newSettingsOrderNodes(t)
 	o := newBlockingObserver()

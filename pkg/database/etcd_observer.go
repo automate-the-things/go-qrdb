@@ -92,10 +92,13 @@ func (m *Manager) SetEtcdObserver(fn EtcdObserver) {
 	})
 }
 
-// etcdTurn is one call of the EtcdObserver for one database. err is what the
-// observer returned, set before done is closed.
+// etcdTurn is one call of the EtcdObserver for one database. db and err are
+// set before done is closed: db is the database the turn told the observer of,
+// nil when the name had none on this node or another one by the time the
+// observer returned, and err is what the observer returned.
 type etcdTurn struct {
 	done chan struct{}
+	db   *Database
 	err  error
 }
 
@@ -152,7 +155,13 @@ func (m *Manager) takeEtcdTurn(tenantID, name string) (turn *etcdTurn, starts bo
 func (m *Manager) runEtcdTurns(key dbKey, tenantID, name string, turn *etcdTurn) {
 	defer m.etcdRunners.Done()
 	for turn != nil {
-		err := m.notifyEtcd(tenantID, name, m.heldEtcd(key))
+		db, cfg := m.heldEtcd(key)
+		err := m.notifyEtcd(tenantID, name, cfg)
+		// The observer can resolve the database, which can release it and
+		// open its successor.
+		if now, _ := m.heldEtcd(key); sameDatabase(db, now) {
+			turn.db = db
+		}
 		if err != nil {
 			m.logger.Warn("etcd listener did not follow the database's etcd setting",
 				slog.String("tenant", tenantID),
@@ -195,26 +204,42 @@ func (m *Manager) closeEtcdTurns() {
 	m.etcdRunners.Wait()
 }
 
-// heldEtcd returns the etcd setting key's database holds on this node, nil
-// when the database is not open here.
-func (m *Manager) heldEtcd(key dbKey) *EtcdConfig {
+// heldEtcd returns key's database as it is open on this node and the etcd
+// setting it holds, both nil when it is not open here.
+func (m *Manager) heldEtcd(key dbKey) (*Database, *EtcdConfig) {
 	db, ok := m.Local(key.name, key.tenant)
 	if !ok {
-		return nil
+		return nil, nil
 	}
-	return db.ProtocolConfig().Etcd
+	return db, db.ProtocolConfig().Etcd
+}
+
+// sameDatabase reports whether a and b are one database: the same open entry,
+// or two entries of the same incarnation, as when it was opened again.
+func sameDatabase(a, b *Database) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	return a == b || a.Incarnation() != "" && a.Incarnation() == b.Incarnation()
 }
 
 // applyEtcd has the EtcdObserver told of an etcd update recorded for db. The
 // update stands in the catalog whatever comes of it here, so every failure is a
-// *SettingsNotAppliedError: one that wraps what the observer returned, or
-// ctx's error when the turn has not ended when ctx does -- it still comes.
+// *SettingsNotAppliedError. It wraps ctx's error when the turn has not ended
+// when ctx does -- it still comes -- a *NotFoundError when the turn found db
+// gone from this node, or another database under its name, and otherwise what
+// the observer returned. What it returned for another database is not db's.
 func (m *Manager) applyEtcd(ctx context.Context, db *Database) error {
 	turn, _ := m.takeEtcdTurn(db.TenantID(), db.Name())
 	if !turn.wait(ctx) {
 		return notApplied(db, ctx.Err())
 	}
-	if turn.err != nil {
+	switch {
+	case errors.Is(turn.err, errEtcdTurnsClosed):
+		return notApplied(db, turn.err)
+	case !sameDatabase(turn.db, db):
+		return notApplied(db, &NotFoundError{Name: db.Name()})
+	case turn.err != nil:
 		return notApplied(db, turn.err)
 	}
 	return nil
