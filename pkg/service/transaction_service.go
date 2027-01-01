@@ -55,6 +55,7 @@ type TransactionServicer interface {
 type TransactionService struct {
 	host    Host
 	shardID uint64
+	sqlData sqlDataRecord
 }
 
 // NewTransactionService creates a new TransactionServicer that operates on the
@@ -80,25 +81,9 @@ func (s *TransactionService) Execute(ctx context.Context, compares []Compare, su
 	if err := s.refuseInactiveReads(successOps, failureOps); err != nil {
 		return nil, err
 	}
-	if err := sqlOpsWriteAllowed(s.host, s.shardID, successOps, failureOps); err != nil {
-		return nil, err
-	}
-	cmd, err := s.encodeTransactionCommand(compares, successOps, failureOps)
-	if err != nil {
-		return nil, &EncodeRequestError{Err: err}
-	}
-	result, err := propose(ctx, s.host, s.shardID, cmd)
-	if err != nil {
-		return nil, translateProposeError(err)
-	}
-	// A state-machine-encoded application error (e.g. a unique-index violation
-	// that rejected the transaction without stalling consensus) must be
-	// surfaced before the result.Data success flag is interpreted.
-	if resultErr := checkResultError(result); resultErr != nil {
-		return nil, resultErr
-	}
-
-	return s.buildTransactionResponse(result, successOps, failureOps)
+	return s.proposeTransaction(compares, successOps, failureOps, true, func(cmd []byte) (sm.Result, error) {
+		return propose(ctx, s.host, s.shardID, cmd)
+	})
 }
 
 // ExecuteWithMode atomically evaluates compares and executes the
@@ -115,21 +100,64 @@ func (s *TransactionService) ExecuteWithMode(ctx context.Context, compares []Com
 	if err := s.refuseInactiveReads(successOps, failureOps); err != nil {
 		return nil, err
 	}
-	if err := sqlOpsWriteAllowed(s.host, s.shardID, successOps, failureOps); err != nil {
-		return nil, err
-	}
+	// A WALDurable write returns before the state machine has answered, so it
+	// cannot tell which branch ran.
+	return s.proposeTransaction(compares, successOps, failureOps, mode != writemode.WALDurable, func(cmd []byte) (sm.Result, error) {
+		return proposeWithMode(ctx, s.host, s.shardID, cmd, mode)
+	})
+}
+
+// proposeTransaction encodes the transaction, asks for SQL data if a branch
+// that can run stores some, and proposes it with send. answers reports whether
+// send returns the state machine's answer; without one, a branch that may run
+// counts as one that does.
+func (s *TransactionService) proposeTransaction(compares []Compare, successOps, failureOps []Op, answers bool, send func(cmd []byte) (sm.Result, error)) (*TransactionResponse, error) {
 	cmd, err := s.encodeTransactionCommand(compares, successOps, failureOps)
 	if err != nil {
 		return nil, &EncodeRequestError{Err: err}
 	}
-	result, err := proposeWithMode(ctx, s.host, s.shardID, cmd, mode)
+	var decided *TransactionResponse
+	sqlSuccess, sqlFailure := writesSQLData(successOps), writesSQLData(failureOps)
+	var decide func() (bool, error)
+	if answers {
+		decide = func() (bool, error) {
+			success, failure := successOps, failureOps
+			if sqlSuccess {
+				success = nil
+			} else {
+				failure = nil
+			}
+			cmd, err := s.encodeTransactionCommand(compares, success, failure)
+			if err != nil {
+				return false, &EncodeRequestError{Err: err}
+			}
+			if decided, err = s.runTransaction(cmd, success, failure, send); err != nil {
+				return false, err
+			}
+			return decided.Succeeded, nil
+		}
+	}
+	if propose, err := s.sqlData.admitBranches(s.host, s.shardID, len(compares) > 0, sqlSuccess, sqlFailure, decide); err != nil {
+		return nil, err
+	} else if !propose {
+		return decided, nil
+	}
+	return s.runTransaction(cmd, successOps, failureOps, send)
+}
+
+// runTransaction proposes cmd, the transaction of successOps and failureOps,
+// with send and answers with what it did.
+func (s *TransactionService) runTransaction(cmd []byte, successOps, failureOps []Op, send func(cmd []byte) (sm.Result, error)) (*TransactionResponse, error) {
+	result, err := send(cmd)
 	if err != nil {
 		return nil, translateProposeError(err)
 	}
+	// A state-machine-encoded application error (e.g. a unique-index violation
+	// that rejected the transaction without stalling consensus) must be
+	// surfaced before the result.Data success flag is interpreted.
 	if resultErr := checkResultError(result); resultErr != nil {
 		return nil, resultErr
 	}
-
 	return s.buildTransactionResponse(result, successOps, failureOps)
 }
 
@@ -316,28 +344,45 @@ func (s *TransactionService) ExecuteEntity(ctx context.Context, req *Transaction
 	if req.ShardID != 0 {
 		shardID = req.ShardID
 	}
-	if err := sqlEntityOpsWriteAllowed(s.host, shardID, req.Success, req.Failure); err != nil {
+	// run proposes the transaction of the two branches and reports whether the
+	// compares held.
+	run := func(success, failure [][]byte) (bool, error) {
+		cmd, err := protocol.EncodeTransactionFlags(encodedCompares, success, failure, uniqueCheckFlags(s.host, shardID))
+		if err != nil {
+			return false, &EncodeRequestError{Err: err}
+		}
+		result, err := propose(ctx, s.host, shardID, cmd)
+		if err != nil {
+			return false, translateProposeError(err)
+		}
+		// A state-machine-encoded application error (e.g. a unique-index
+		// violation that rejected the transaction without stalling consensus)
+		// must be surfaced before the result.Data success flag is interpreted.
+		if resultErr := checkResultError(result); resultErr != nil {
+			return false, resultErr
+		}
+		// Value = revision, Data[0] = succeeded flag.
+		return len(result.Data) > 0 && result.Data[0] == 1, nil
+	}
+
+	sqlSuccess, sqlFailure := entityOpsWriteSQLData(req.Success), entityOpsWriteSQLData(req.Failure)
+	var succeeded bool
+	stores, err := s.sqlData.admitBranches(s.host, shardID, len(req.Compares) > 0, sqlSuccess, sqlFailure, func() (held bool, err error) {
+		if sqlSuccess {
+			succeeded, err = run(nil, encodedFailure)
+		} else {
+			succeeded, err = run(encodedSuccess, nil)
+		}
+		return succeeded, err
+	})
+	if err != nil {
 		return nil, err
 	}
-
-	cmd, err := protocol.EncodeTransactionFlags(encodedCompares, encodedSuccess, encodedFailure, uniqueCheckFlags(s.host, shardID))
-	if err != nil {
-		return nil, &EncodeRequestError{Err: err}
+	if stores {
+		if succeeded, err = run(encodedSuccess, encodedFailure); err != nil {
+			return nil, err
+		}
 	}
-
-	result, proposeErr := propose(ctx, s.host, shardID, cmd)
-	if proposeErr != nil {
-		return nil, translateProposeError(proposeErr)
-	}
-	// A state-machine-encoded application error (e.g. a unique-index violation
-	// that rejected the transaction without stalling consensus) must be
-	// surfaced before the result.Data success flag is interpreted.
-	if resultErr := checkResultError(result); resultErr != nil {
-		return nil, resultErr
-	}
-
-	// Parse result: Value = revision, Data[0] = succeeded flag.
-	succeeded := len(result.Data) > 0 && result.Data[0] == 1
 
 	// Build per-operation response data for the executed branch.
 	var executedCount int

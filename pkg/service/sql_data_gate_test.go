@@ -96,12 +96,13 @@ func TestSQLWrites_FollowTheGroupGate(t *testing.T) {
 	nested := func(op Op) []Op {
 		return []Op{{Type: OpTxn, Txn: &TxnOp{Failure: []Op{op}}}}
 	}
-	exec := func(ops, otherwise []Op) func(Host) error {
+	exec := func(ops, otherwise []Op, compares ...Compare) func(Host) error {
 		return func(h Host) error {
-			_, err := NewTransactionService(h, 1).Execute(ctx, nil, ops, otherwise)
+			_, err := NewTransactionService(h, 1).Execute(ctx, compares, ops, otherwise)
 			return err
 		}
 	}
+	absent := Compare{Key: []byte("plain"), Target: CompareVersion, Result: CompareEqual}
 	batch := func(ops ...Op) func(Host) error {
 		return func(h Host) error {
 			_, err := NewBatchService(h, 1).Execute(ctx, ops)
@@ -121,7 +122,8 @@ func TestSQLWrites_FollowTheGroupGate(t *testing.T) {
 		entityType, id, _ := strings.Cut(key, "/")
 		return func(h Host) error {
 			_, err := NewTransactionService(h, 1).ExecuteEntity(ctx, &TransactionEntityRequest{
-				Failure: []TransactionEntityOp{{Type: opType, EntityType: EntityType(entityType), ID: id}},
+				Compares: []EntityCompare{{EntityType: "other", ID: "plain", Target: CompareVersion, Result: CompareEqual}},
+				Failure:  []TransactionEntityOp{{Type: opType, EntityType: EntityType(entityType), ID: id}},
 			})
 			return err
 		}
@@ -201,7 +203,7 @@ func TestSQLWrites_FollowTheGroupGate(t *testing.T) {
 
 	sqlWrites := kvPuts(row)
 	sqlWrites["txn success"] = exec([]Op{put("plain"), put(row)}, nil)
-	sqlWrites["txn failure"] = exec(nil, []Op{put(row)})
+	sqlWrites["txn failure"] = exec(nil, []Op{put(row)}, absent)
 	sqlWrites["txn nested"] = exec(nested(put(row)), nil)
 	sqlWrites["txn with mode"] = func(h Host) error {
 		_, err := NewTransactionService(h, 1).ExecuteWithMode(ctx, nil, []Op{put(row)}, nil, writemode.Sync)
@@ -233,6 +235,8 @@ func TestSQLWrites_FollowTheGroupGate(t *testing.T) {
 
 	others := kvPuts("acme/shop/plain")
 	others["txn plain"] = exec([]Op{put("plain")}, nil)
+	// Without compares the failure branch never runs.
+	others["txn unconditional failure"] = exec(nil, []Op{put(row)})
 	others["txn read"] = exec([]Op{{Type: OpGet, Key: []byte(row)}}, nil)
 	others["kv delete"] = func(h Host) error { return NewKVService(h, 1).Delete(ctx, row) }
 	others["mvcc delete"] = func(h Host) error { return NewMVCCKVService(h, 1).Delete(ctx, row) }

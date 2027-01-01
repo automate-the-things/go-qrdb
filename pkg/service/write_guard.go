@@ -19,6 +19,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync/atomic"
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
@@ -231,26 +232,118 @@ func sqlOpsWriteAllowed(host any, shardID uint64, branches ...[]Op) error {
 	return markNotStored(dataFeatureRequired(host, shardID, featuregate.SQLData))
 }
 
+// sqlDataRecord is a service's part in recording SQL data for a write that
+// stores some only when its condition holds.
+//
+// A cluster's activation does not depend on one write, so there the service
+// asks first. A standalone node records SQL data by writing it into its
+// ledger, for good, so there the service first lets the state machine decide
+// the condition with a command that stores no SQL key. If the condition does
+// not hold, that command's answer is the answer of the write. If it does, the
+// node records SQL data and the service proposes the write itself. SQL data is
+// therefore never applied unrecorded, whatever is written in between.
+type sqlDataRecord struct {
+	// admitted is set once the host admitted SQL data, which it does for good:
+	// from then on no write has to find out first.
+	admitted atomic.Bool
+}
+
+// decidesFirst reports whether the condition of a write to host is to be
+// decided before the host is asked to record SQL data.
+func (r *sqlDataRecord) decidesFirst(host Host) bool {
+	if r.admitted.Load() || host.NodeIdentity() != "" {
+		return false
+	}
+	_, records := host.(dataFeatureRecorder)
+	return records
+}
+
+// admit is dataFeatureRequired for SQL data. The write is not proposed yet, so
+// a refusal is marked ErrNotStored.
+func (r *sqlDataRecord) admit(host Host, shardID uint64) error {
+	if err := dataFeatureRequired(host, shardID, featuregate.SQLData); err != nil {
+		return markNotStored(err)
+	}
+	r.admitted.Store(true)
+	return nil
+}
+
+// admitSwap is sqlKeyWriteAllowed for a compare-and-swap of key from expected.
+// It reports whether the swap is to be proposed: false is its answer, decided
+// by a swap of expected for itself. get reads the stored value; when that
+// matches, the swap of expected for itself is left out, as it would only add a
+// revision.
+func (r *sqlDataRecord) admitSwap(ctx context.Context, host Host, shardID uint64, key string, expected []byte, get func(context.Context, string) ([]byte, error)) (bool, error) {
+	if !sqlDataSupported || !isSQLDataKey(key) {
+		return true, nil
+	}
+	if r.decidesFirst(host) {
+		if stored, err := get(ctx, key); err != nil || !bytes.Equal(stored, expected) {
+			same, err := protocol.EncodeCompareAndSwap([]byte(key), expected, expected)
+			if err != nil {
+				return false, &EncodeRequestError{Err: err}
+			}
+			if swapped, err := proposeSwap(ctx, host, shardID, same); err != nil || !swapped {
+				return false, err
+			}
+		}
+	}
+	return true, r.admit(host, shardID)
+}
+
+// proposeSwap proposes cmd, an encoded compare-and-swap, and reports whether
+// the state machine made the swap.
+func proposeSwap(ctx context.Context, host Host, shardID uint64, cmd []byte) (bool, error) {
+	result, err := propose(ctx, host, shardID, cmd)
+	if err != nil {
+		return false, translateProposeError(err)
+	}
+	if resultErr := checkResultError(result); resultErr != nil {
+		return false, resultErr
+	}
+	return result.Value == protocol.ResultSwapped, nil
+}
+
+// admitBranches asks for SQL data before a transaction is proposed whose
+// success and failure branches store some as the two flags say; conditional is
+// false for a transaction without compares, which never runs its failure
+// branch. When the branches differ and the compares are to be decided first,
+// it runs decide, which proposes the transaction without the operations of the
+// branch that stores SQL data and reports whether the compares held. It
+// reports whether the transaction itself is still to be proposed: if not,
+// decide ran the branch the compares chose, and its answer is the answer.
+func (r *sqlDataRecord) admitBranches(host Host, shardID uint64, conditional, success, failure bool, decide func() (succeeded bool, err error)) (bool, error) {
+	failure = failure && conditional
+	if !sqlDataSupported || (!success && !failure) {
+		return true, nil
+	}
+	if success != failure && conditional && decide != nil && r.decidesFirst(host) {
+		if succeeded, err := decide(); err != nil || succeeded != success {
+			return false, err
+		}
+	}
+	return true, r.admit(host, shardID)
+}
+
 // sqlEntityOpsWriteAllowed is sqlOpsWriteAllowed for entity operations, which
 // store a value under EntityKey of their type and ID. Every type but a read
 // and a delete counts as one that stores a value.
 func sqlEntityOpsWriteAllowed[O BatchEntityOp | TransactionEntityOp](host any, shardID uint64, branches ...[]O) error {
-	if !sqlDataSupported {
+	if !sqlDataSupported || !slices.ContainsFunc(branches, entityOpsWriteSQLData[O]) {
 		return nil
 	}
-	for _, ops := range branches {
-		for i := range ops {
-			op := TransactionEntityOp(ops[i])
-			switch entityOpTypeHandlers[op.Type] {
-			case protocol.OpMVCCRange, protocol.OpMVCCDelete:
-				continue
-			}
-			if isSQLDataKey(EntityKey(op.EntityType, op.ID)) {
-				return markNotStored(dataFeatureRequired(host, shardID, featuregate.SQLData))
-			}
+	return markNotStored(dataFeatureRequired(host, shardID, featuregate.SQLData))
+}
+
+func entityOpsWriteSQLData[O BatchEntityOp | TransactionEntityOp](ops []O) bool {
+	return slices.ContainsFunc(ops, func(o O) bool {
+		op := TransactionEntityOp(o)
+		switch entityOpTypeHandlers[op.Type] {
+		case protocol.OpMVCCRange, protocol.OpMVCCDelete:
+			return false
 		}
-	}
-	return nil
+		return isSQLDataKey(EntityKey(op.EntityType, op.ID))
+	})
 }
 
 func writesSQLData(ops []Op) bool {

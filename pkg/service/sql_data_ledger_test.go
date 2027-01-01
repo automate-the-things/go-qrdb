@@ -18,9 +18,12 @@ package service_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -30,12 +33,18 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/backend"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/store"
+	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
 )
 
+// storedSQLKey matches the SQL keys the tests of this file store.
+var storedSQLKey = regexp.MustCompile(`^([^/]+/[^/]+/)?__(tbl|idx|seq|sys):`)
+
 // sqlLedgerSM is a real MVCC state machine that counts its applies, and those
-// that ran while the ledger under dir did not yet record sql-data.
+// that left a SQL key stored although the ledger under dir did not record
+// sql-data when they started.
 type sqlLedgerSM struct {
 	*store.MVCCStateMachine
 	dir                 string
@@ -48,10 +57,17 @@ func (m *sqlLedgerSM) Update(ctx context.Context, entries []sm.Entry, results []
 		return err
 	}
 	m.applies.Add(1)
-	if !slices.Contains(recorded, featuregate.SQLData) {
+	if err := m.MVCCStateMachine.Update(ctx, entries, results); err != nil || slices.Contains(recorded, featuregate.SQLData) {
+		return err
+	}
+	stored, err := m.Lookup(ctx, service.MVCCRangeQuery{Start: []byte{0}, End: []byte{0xff}, KeysOnly: true})
+	if err != nil {
+		return err
+	}
+	if slices.ContainsFunc(stored.(*service.MVCCRangeResult).KeyValues, func(kv *service.KeyValue) bool { return storedSQLKey.Match(kv.Key) }) {
 		m.unrecorded.Add(1)
 	}
-	return m.MVCCStateMachine.Update(ctx, entries, results)
+	return nil
 }
 
 // newSQLLedgerHost returns a single-process host that keeps its ledger in
@@ -247,7 +263,207 @@ func TestSQLData_FailedRecordRefusesTheWrite(t *testing.T) {
 	if err := createOrders(host); !errors.As(err, &ledgerErr) {
 		t.Fatalf("CreateTable err %v; want *featuregate.LedgerError", err)
 	}
-	if n := probe.applies.Load(); n != 0 {
-		t.Fatalf("%d applies; a refused SQL write must apply nothing", n)
+	if n := probe.unrecorded.Load(); n != 0 {
+		t.Fatalf("%d applies stored SQL data; a refused SQL write must store none", n)
+	}
+	key := "acme/shop/__tbl:1:1"
+	if err := service.NewKVService(host, 1).Put(context.Background(), key, []byte("v")); !errors.As(err, &ledgerErr) {
+		t.Fatalf("Put err %v; want *featuregate.LedgerError", err)
+	}
+	if _, err := service.NewKVService(host, 1).Get(context.Background(), key); err == nil {
+		t.Fatal("a refused SQL write was stored")
+	}
+}
+
+// ledgerWrite writes row through one service of a host and reports whether
+// its condition held.
+type ledgerWrite func(ctx context.Context, host service.Host, row string) (bool, error)
+
+// On a fresh directory a SQL write no command can carry records nothing: it
+// is refused before the host is asked to record sql-data.
+func TestSQLData_AWriteThatCannotBeEncodedRecordsNothing(t *testing.T) {
+	put := func(row string) []service.Op {
+		return []service.Op{{Type: service.OpPut, Key: []byte(row), Value: []byte("v")}}
+	}
+	for name, write := range map[string]ledgerWrite{
+		"kv put": func(ctx context.Context, h service.Host, row string) (bool, error) {
+			return false, service.NewKVService(h, 1).Put(ctx, row, []byte("v"))
+		},
+		"kv put if absent": func(ctx context.Context, h service.Host, row string) (bool, error) {
+			return service.NewKVService(h, 1).PutIfAbsent(ctx, row, []byte("v"))
+		},
+		"kv put with mode": func(ctx context.Context, h service.Host, row string) (bool, error) {
+			return false, service.NewKVService(h, 1).PutWithMode(ctx, row, []byte("v"), writemode.Sync)
+		},
+		"kv compare and swap": func(ctx context.Context, h service.Host, row string) (bool, error) {
+			return service.NewKVService(h, 1).CompareAndSwap(ctx, row, []byte("a"), []byte("v"))
+		},
+		"mvcc put": func(ctx context.Context, h service.Host, row string) (bool, error) {
+			return false, service.NewMVCCKVService(h, 1).Put(ctx, row, []byte("v"))
+		},
+		"mvcc put if absent": func(ctx context.Context, h service.Host, row string) (bool, error) {
+			return service.NewMVCCKVService(h, 1).PutIfAbsent(ctx, row, []byte("v"))
+		},
+		"mvcc put with mode": func(ctx context.Context, h service.Host, row string) (bool, error) {
+			return false, service.NewMVCCKVService(h, 1).PutWithMode(ctx, row, []byte("v"), writemode.Sync)
+		},
+		"mvcc put with lease": func(ctx context.Context, h service.Host, row string) (bool, error) {
+			_, err := service.NewMVCCKVService(h, 1).PutWithLease(ctx, row, []byte("v"), 7)
+			return false, err
+		},
+		"mvcc put with lease and mode": func(ctx context.Context, h service.Host, row string) (bool, error) {
+			_, err := service.NewMVCCKVService(h, 1).PutWithLeaseAndMode(ctx, row, []byte("v"), 7, writemode.Sync)
+			return false, err
+		},
+		"mvcc compare and swap": func(ctx context.Context, h service.Host, row string) (bool, error) {
+			return service.NewMVCCKVService(h, 1).CompareAndSwap(ctx, row, []byte("a"), []byte("v"))
+		},
+		"batch": func(ctx context.Context, h service.Host, row string) (bool, error) {
+			_, err := service.NewBatchService(h, 1).Execute(ctx, put(row))
+			return false, err
+		},
+		"batch entity": func(ctx context.Context, h service.Host, row string) (bool, error) {
+			_, err := service.NewBatchService(h, 1).ExecuteEntity(ctx, &service.BatchEntityRequest{
+				Ops: []service.BatchEntityOp{{Type: "put", EntityType: "acme", ID: strings.TrimPrefix(row, "acme/"), Data: []byte("v")}},
+			})
+			return false, err
+		},
+		"txn": func(ctx context.Context, h service.Host, row string) (bool, error) {
+			_, err := service.NewTransactionService(h, 1).Execute(ctx, nil, put(row), nil)
+			return false, err
+		},
+		"txn entity": func(ctx context.Context, h service.Host, row string) (bool, error) {
+			_, err := service.NewTransactionService(h, 1).ExecuteEntity(ctx, &service.TransactionEntityRequest{
+				Success: []service.TransactionEntityOp{{Type: "put", EntityType: "acme", ID: strings.TrimPrefix(row, "acme/"), Data: []byte("v")}},
+			})
+			return false, err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			host, probe := newSQLLedgerHost(t, dir, dir)
+			tooLong := "acme/shop/__tbl:1:" + strings.Repeat("k", protocol.MaxClientKeyLength)
+			var refused *service.EncodeRequestError
+			if _, err := write(context.Background(), host, tooLong); !errors.As(err, &refused) {
+				t.Fatalf("err %v, want *service.EncodeRequestError", err)
+			}
+			if sqlRecorded(t, dir) || probe.applies.Load() != 0 {
+				t.Fatalf("recorded %v after %d applies; want neither", sqlRecorded(t, dir), probe.applies.Load())
+			}
+		})
+	}
+}
+
+// On a standalone node a conditional SQL write records sql-data only when its
+// condition chooses the SQL write, and then before the row is applied.
+func TestSQLData_RecordedOnlyWhenTheConditionHolds(t *testing.T) {
+	const row = "acme/shop/__tbl:1:1"
+	entity := func(id string) service.TransactionEntityOp {
+		return service.TransactionEntityOp{Type: "put", EntityType: "acme", ID: id, Data: []byte("new")}
+	}
+	put := func(key string) []service.Op {
+		return []service.Op{{Type: service.OpPut, Key: []byte(key), Value: []byte("new")}}
+	}
+	// txn stores the row in one branch and "acme/shop/other" in the other.
+	txn := func(rowOnSuccess bool, execute func(context.Context, service.Host, []service.Compare, []service.Op, []service.Op) (*service.TransactionResponse, error)) ledgerWrite {
+		return func(ctx context.Context, h service.Host, row string) (bool, error) {
+			flag := service.Compare{Key: []byte("flag"), Target: service.CompareValue, Result: service.CompareEqual, Value: []byte("on")}
+			success, failure := put(row), put("acme/shop/other")
+			if !rowOnSuccess {
+				flag.Result = service.CompareNotEqual
+				success, failure = failure, success
+			}
+			resp, err := execute(ctx, h, []service.Compare{flag}, success, failure)
+			if err != nil {
+				return false, err
+			}
+			return resp.Succeeded == rowOnSuccess, nil
+		}
+	}
+	execute := func(ctx context.Context, h service.Host, c []service.Compare, s, f []service.Op) (*service.TransactionResponse, error) {
+		return service.NewTransactionService(h, 1).Execute(ctx, c, s, f)
+	}
+	withMode := func(ctx context.Context, h service.Host, c []service.Compare, s, f []service.Op) (*service.TransactionResponse, error) {
+		return service.NewTransactionService(h, 1).ExecuteWithMode(ctx, c, s, f, writemode.Sync)
+	}
+	txnEntity := func(rowOnSuccess bool) ledgerWrite {
+		return func(ctx context.Context, h service.Host, row string) (bool, error) {
+			req := &service.TransactionEntityRequest{
+				Compares: []service.EntityCompare{{EntityType: "acme", ID: "flag", Target: service.CompareValue, Result: service.CompareEqual, Value: []byte("on")}},
+				Success:  []service.TransactionEntityOp{entity(strings.TrimPrefix(row, "acme/"))},
+				Failure:  []service.TransactionEntityOp{entity("shop/other")},
+			}
+			if !rowOnSuccess {
+				req.Compares[0].Result = service.CompareNotEqual
+				req.Success, req.Failure = req.Failure, req.Success
+			}
+			resp, err := service.NewTransactionService(h, 1).ExecuteEntity(ctx, req)
+			if err != nil {
+				return false, err
+			}
+			return resp.Succeeded == rowOnSuccess, nil
+		}
+	}
+	for name, tc := range map[string]struct {
+		write ledgerWrite
+		other bool // writes "acme/shop/other" when the condition does not hold
+	}{
+		"kv compare and swap": {write: func(ctx context.Context, h service.Host, row string) (bool, error) {
+			// The swap's condition is the plain value the row replaces.
+			return service.NewKVService(h, 1).CompareAndSwap(ctx, row, []byte("on"), []byte("new"))
+		}},
+		"mvcc compare and swap": {write: func(ctx context.Context, h service.Host, row string) (bool, error) {
+			return service.NewMVCCKVService(h, 1).CompareAndSwap(ctx, row, []byte("on"), []byte("new"))
+		}},
+		"txn success":           {write: txn(true, execute), other: true},
+		"txn failure":           {write: txn(false, execute), other: true},
+		"txn with mode success": {write: txn(true, withMode), other: true},
+		"txn with mode failure": {write: txn(false, withMode), other: true},
+		"txn entity success":    {write: txnEntity(true), other: true},
+		"txn entity failure":    {write: txnEntity(false), other: true},
+	} {
+		for _, holds := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/%v", name, holds), func(t *testing.T) {
+				ctx := context.Background()
+				dir := t.TempDir()
+				host, probe := newSQLLedgerHost(t, dir, dir)
+				if holds {
+					// Stored below the services, so nothing records sql-data
+					// for the row a swap compares.
+					seed := []string{"flag", "acme/flag"}
+					if !tc.other {
+						seed = []string{row}
+					}
+					for _, key := range seed {
+						cmd, err := protocol.EncodeMVCCPut([]byte(key), []byte("on"), 0)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if _, err := host.SyncPropose(ctx, 1, cmd); err != nil {
+							t.Fatalf("seed %s: %v", key, err)
+						}
+					}
+				}
+				probe.unrecorded.Store(0)
+
+				got, err := tc.write(ctx, host, row)
+				if err != nil || got != holds {
+					t.Fatalf("write held %v, err %v; want %v", got, err, holds)
+				}
+				if recorded := sqlRecorded(t, dir); recorded != holds {
+					t.Fatalf("sql-data recorded %v, want %v", recorded, holds)
+				}
+				if tc.other && probe.unrecorded.Load() != 0 {
+					t.Fatal("the row was applied before sql-data was recorded")
+				}
+				kv := service.NewKVService(host, 1)
+				if value, err := kv.Get(ctx, row); holds != (err == nil && string(value) == "new") {
+					t.Fatalf("row is %q, err %v; stored must be %v", value, err, holds)
+				}
+				if value, err := kv.Get(ctx, "acme/shop/other"); (tc.other && !holds) != (err == nil && string(value) == "new") {
+					t.Fatalf("the other branch's key is %q, err %v", value, err)
+				}
+			})
+		}
 	}
 }
