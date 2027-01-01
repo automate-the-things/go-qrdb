@@ -45,17 +45,17 @@ func TestQuicProtoToTenantInfo_Full(t *testing.T) {
 		CreatedAt:     now.Format(time.RFC3339),
 		UpdatedAt:     now.Format(time.RFC3339),
 		Quotas: &pb.TenantQuotas{
-			MaxDatabases:    3,
-			MaxRaftGroups:   6,
-			MaxCollections:  9,
-			MaxKeys:         1000,
-			MaxStorageBytes: 1048576,
-			MaxUsers:        50,
-			MaxRoles:        10,
-			MaxCertificates: 20,
-			MaxBackups:      5,
-			MaxVectorDims:   512,
-			MaxTsMetrics:    100,
+			MaxDatabases:    new(int64(3)),
+			MaxRaftGroups:   new(int64(6)),
+			MaxCollections:  new(int64(9)),
+			MaxKeys:         new(int64(1000)),
+			MaxStorageBytes: new(int64(1048576)),
+			MaxUsers:        new(int64(50)),
+			MaxRoles:        new(int64(10)),
+			MaxCertificates: new(int64(20)),
+			MaxBackups:      new(int64(5)),
+			MaxVectorDims:   new(int64(512)),
+			MaxTsMetrics:    new(int64(100)),
 		},
 	}
 	got := quicProtoToTenantInfo(pbResp)
@@ -68,11 +68,11 @@ func TestQuicProtoToTenantInfo_Full(t *testing.T) {
 	if got.Quotas == nil {
 		t.Fatal("expected non-nil Quotas")
 	}
-	if got.Quotas.MaxDatabases != 3 {
-		t.Errorf("MaxDatabases = %d, want 3", got.Quotas.MaxDatabases)
+	if *got.Quotas.MaxDatabases != 3 {
+		t.Errorf("MaxDatabases = %d, want 3", *got.Quotas.MaxDatabases)
 	}
-	if got.Quotas.MaxTSMetrics != 100 {
-		t.Errorf("MaxTSMetrics = %d, want 100", got.Quotas.MaxTSMetrics)
+	if *got.Quotas.MaxTSMetrics != 100 {
+		t.Errorf("MaxTSMetrics = %d, want 100", *got.Quotas.MaxTSMetrics)
 	}
 	if !got.CreatedAt.Equal(now) {
 		t.Errorf("CreatedAt = %v, want %v", got.CreatedAt, now)

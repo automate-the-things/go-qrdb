@@ -229,8 +229,8 @@ func TestUnixRT_UpdateTenant(t *testing.T) {
 func TestUnixRT_UpdateTenantQuotas(t *testing.T) {
 	svc := &mockTenantSvc{
 		quotasFn: func(_ context.Context, id string, q *quota.Quotas) (*tenantpkg.TenantInfo, error) {
-			if id != "t1" || q.MaxDatabases != 10 {
-				t.Errorf("unexpected args: id=%q max=%d", id, q.MaxDatabases)
+			if id != "t1" || *q.MaxDatabases != 10 {
+				t.Errorf("unexpected args: id=%q max=%d", id, *q.MaxDatabases)
 			}
 			return &tenantpkg.TenantInfo{ID: id, Quotas: q}, nil
 		},
@@ -241,17 +241,17 @@ func TestUnixRT_UpdateTenantQuotas(t *testing.T) {
 	resp, err := tr.UpdateTenantQuotas(context.Background(), &transport.UpdateTenantQuotasRequest{
 		TenantID: "t1",
 		Quotas: transport.TenantQuotas{
-			MaxDatabases:    10,
-			MaxRaftGroups:   5,
-			MaxCollections:  20,
-			MaxKeys:         1000,
-			MaxStorageBytes: 1 << 30,
+			MaxDatabases:    new(int64(10)),
+			MaxRaftGroups:   new(int64(5)),
+			MaxCollections:  new(int64(20)),
+			MaxKeys:         new(int64(1000)),
+			MaxStorageBytes: new(int64(1 << 30)),
 		},
 	})
 	if err != nil {
 		t.Fatalf("UpdateTenantQuotas: %v", err)
 	}
-	if resp.Tenant.Quotas == nil || resp.Tenant.Quotas.MaxDatabases != 10 {
+	if resp.Tenant.Quotas == nil || *resp.Tenant.Quotas.MaxDatabases != 10 {
 		t.Errorf("got %+v, want MaxDatabases=10", resp.Tenant.Quotas)
 	}
 }
