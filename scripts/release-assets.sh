@@ -42,6 +42,10 @@
 #   image-sbom <dir> <version> <epoch> <image>
 #       Write the SBOM of the built container image <image> into <dir>, read
 #       from the image's own file system.
+#   image-version <version> <image>
+#       Run `qrdbd version` from the built container image <image> and fail
+#       unless it prints <version>, the full hash of the checkout's commit and
+#       that commit's time in UTC.
 #   image-sbom-standin <dir> <version> <epoch> <assets> <goos/goarch>
 #       Write a file of that name from the platform's server tarball in the
 #       directory <assets>, for a build that has no image and publishes nothing.
@@ -238,6 +242,23 @@ image_sbom() {
 	generate "$ver" "$epoch" -image-id "$id" image "$fsys" "$dir/$prefix-image-$ver.cdx.json"
 }
 
+image_version() {
+	ver=$1 image=$2
+	commit=$(git rev-parse HEAD)
+	case $commit in
+	*[!0-9a-f]* | '') die "image-version: the checkout's commit is $commit" ;;
+	esac
+	built=$(TZ=UTC0 git log -1 --no-show-signature --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ "$commit")
+	[ -n "$built" ] || die "image-version: the commit $commit has no time"
+	want=$(printf 'QuicRaft DB v%s\n  commit: %s\n  built:  %s' "$ver" "$commit" "$built")
+	got=$(docker run --rm --network none "$image" version) || die "image-version: $image does not run \`qrdbd version\`"
+	[ "$got" = "$want" ] || die "image-version: $image prints
+$got
+want
+$want"
+	echo "$me: $image is $ver of $commit, $built"
+}
+
 image_sbom_standin() {
 	dir=$1 ver=$2 epoch=$3 assets=$4
 	platform_parts "$5"
@@ -402,6 +423,11 @@ image-sbom)
 	check_version "$2"
 	image_sbom "$@"
 	;;
+image-version)
+	[ "$#" -eq 2 ] || die "usage: image-version <version> <image>"
+	check_version "$1"
+	image_version "$@"
+	;;
 image-sbom-standin)
 	[ "$#" -eq 5 ] || die "usage: image-sbom-standin <dir> <version> <epoch> <assets> <goos/goarch>"
 	check_version "$2"
@@ -427,6 +453,6 @@ check)
 	check "$@"
 	;;
 *)
-	die "usage: release-assets.sh names|prerelease|server|sbom|image-sbom|image-sbom-standin|sums|sdk|integrity|check ..."
+	die "usage: release-assets.sh names|prerelease|server|sbom|image-sbom|image-version|image-sbom-standin|sums|sdk|integrity|check ..."
 	;;
 esac

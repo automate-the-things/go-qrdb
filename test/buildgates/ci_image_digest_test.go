@@ -145,11 +145,10 @@ var (
 	imageSave         = regexp.MustCompile(`scripts/ci-image\.sh save "\$[A-Za-z_][A-Za-z0-9_]*" "\$RUNNER_TEMP/([a-z-]+)"`)
 	imageLoad         = regexp.MustCompile(`scripts/ci-image\.sh load "\$RUNNER_TEMP/([a-z-]+)" "\$([A-Za-z_][A-Za-z0-9_]*)" "\$([A-Za-z_][A-Za-z0-9_]*)"`)
 	imagePush         = regexp.MustCompile(`scripts/ci-image\.sh push\s`)
-	imageRebuild      = regexp.MustCompile(`docker image inspect|docker (buildx )?build|make (-s )?docker-build|docker-build-(toolchain|it)`)
-	// releaseImageBuild is the one image build a consumer may run: the qrdbd
-	// image, which no build job makes and which is not a CI image (#2783: the
-	// two legs build it to compare the two).
-	releaseImageBuild = regexp.MustCompile(`make docker-build-release(\s|$)`)
+	imageRebuild      = regexp.MustCompile(`docker image inspect|docker (buildx )?build`)
+	// imageBuildTarget is every make target that builds an image, wherever in
+	// a make call it stands.
+	imageBuildTarget = regexp.MustCompile(`\bdocker-build[\w-]*`)
 	// registryAccess is every way a step reaches a registry with a
 	// credential: the script's push, which logs in, and the docker CLI's own
 	// login, push and pull, and ci-image-cache.sh publish, which writes
@@ -1078,9 +1077,16 @@ func loadProblems(name string, job digestJob, s digestStep, i int, m []string,
 }
 
 // rebuildsCIImage reports whether run builds or probes for an image other than
-// the release image.
+// the release image, the one image a consumer may build: no build job makes
+// it and it is not a CI image (#2783: the two legs build it to compare the
+// two). Every image target run names has to be that one.
 func rebuildsCIImage(run string) bool {
-	return imageRebuild.MatchString(releaseImageBuild.ReplaceAllString(run, " "))
+	for _, target := range imageBuildTarget.FindAllString(run, -1) {
+		if target != "docker-build-release" {
+			return true
+		}
+	}
+	return imageRebuild.MatchString(run)
 }
 
 // condHasTerm reports whether the step condition cond requires term: term
@@ -1183,6 +1189,10 @@ func TestCIImageDigest_ReleaseImageBuildIsNoRebuild(t *testing.T) {
 		`make docker-build-release MODULE_ENV_FILE="$F" || rc=$?`: false,
 		"make docker-build-release":                               false,
 		"make docker-build-release docker-build-toolchain":        true,
+		"make docker-build-release docker-build":                  true,
+		"make docker-build docker-build-release":                  true,
+		"make docker-build-release \\\n  docker-build":            true,
+		`make docker-build-release A="x;y" docker-build`:          true,
 		"make docker-build-release && make docker-build-it":       true,
 		"make docker-build-release\ndocker buildx build .":        true,
 		"docker image inspect x || make docker-build-release":     true,

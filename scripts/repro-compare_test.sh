@@ -255,7 +255,45 @@ expect_image "a missing layer fails naming it" 1 \
 archive b early base certs qrdbd
 printf X >>"layout/blobs/sha256/$(printf certs | sha256sum | cut -d' ' -f1)"
 tar -cf b.tar -C layout .
-expect_image "a layer without its digest is refused" 2 ".*/b: blob $d does not have its digest"
+expect_image "a layer without its digest is refused" 2 "b.tar: blob $d does not have its digest"
+
+# A link at each path the script writes a result to, with the archives equal
+# and then different: nothing outside is written, and the archive is refused.
+for name in image.manifest image.config image.layers digests made; do
+	archive b early base certs qrdbd
+	echo untouched >outside
+	ln -s "$work/outside" "layout/$name"
+	tar -cf b.tar -C layout .
+	expect_image "a symbolic link at $name is refused" 2 "b.tar: \./$name -> $work/outside is not a regular file"
+	if [ "$(cat outside)" = untouched ]; then
+		ok "the file a link at $name points to is not written"
+	else
+		cp outside out
+		bad "the file a link at $name points to is not written" "it holds other bytes"
+	fi
+done
+
+archive b early base certs qrdbd
+mv layout/index.json layout/other.json
+ln -s other.json layout/index.json
+tar -cf b.tar -C layout .
+expect_image "a symbolic link in place of the index is refused" 2 "b.tar: \./index.json -> other.json is not a regular file"
+
+archive b early base certs qrdbd
+mv layout/blobs/sha256 layout/blobs/other
+ln -s other layout/blobs/sha256
+tar -cf b.tar -C layout .
+expect_image "a symbolic link in place of the blob directory is refused" 2 \
+	"b.tar: \./blobs/sha256 -> other is not a regular file"
+
+archive b early base certs qrdbd
+tar -rf b.tar -C layout ./index.json
+expect_image "an archive with two indexes is refused" 2 "b.tar holds index.json more than once"
+
+archive b early base certs qrdbd
+for name in image.manifest image.config image.layers; do echo other >"layout/$name"; done
+tar -cf b.tar -C layout .
+expect_image "a file named like a result changes nothing" 0 "OK: a.tar and b.tar hold the same image, $d"
 
 archive b early base certs qrdbd
 jq -c '.manifests += .manifests' layout/index.json >two.json

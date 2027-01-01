@@ -61,6 +61,14 @@ RUN set -eu; \
     -o /build/bin/qrdbd \
     ./cmd/qrdbd
 
+# The CA bundle the runtime stage takes, as a record of the package it comes
+# from and its SHA-256, in dpkg's format: scripts/sbom lists both in the image's
+# SBOM and refuses an image whose bundle has no such record.
+RUN set -eu; \
+    dpkg-query -W -f 'Package: ${Package}\nArchitecture: ${Architecture}\nVersion: ${Version}\n' ca-certificates > /build/ca-certificates.record; \
+    sum=$(sha256sum < /etc/ssl/certs/ca-certificates.crt); \
+    printf 'Bundle-SHA256: %s\n' "${sum%% *}" >> /build/ca-certificates.record
+
 # Stage 2: runtime
 FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 
@@ -69,6 +77,8 @@ FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0
 # dpkg write the time into their logs. The modes are set here because a
 # checkout's umask would otherwise reach the layer.
 COPY --from=builder --chmod=0644 /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=builder --chmod=0644 /build/ca-certificates.record /var/lib/dpkg/status.d/ca-certificates
+COPY --from=builder --chmod=0644 /usr/share/doc/ca-certificates/copyright /usr/share/doc/ca-certificates/copyright
 COPY --from=builder --chmod=0755 /build/bin/qrdbd /app/qrdbd
 COPY --from=builder --chmod=0644 /build/configs/qrdb.yaml /etc/qrdb/qrdb.yaml
 

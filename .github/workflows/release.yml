@@ -298,6 +298,11 @@ jobs:
       - name: Check the release image's history and config
         run: scripts/ci-image-history.sh "qrdbd:${GITHUB_REF_NAME#v}"
 
+      # `qrdbd version` in the image names the tag's version, the full commit
+      # and the commit's time in UTC.
+      - name: Check the release image's version
+        run: make release-image-version BUILD_VERSION="${GITHUB_REF_NAME#v}"
+
       - name: Upload the leg's image
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:

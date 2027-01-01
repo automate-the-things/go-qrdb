@@ -220,6 +220,20 @@ func releaseWorkflowDefects(src []byte) []string {
 			defects = append(defects, leg+" must build the image with make docker-build-release at the tag's version")
 		}
 	}
+	// Leg a's image, the one pushed, prints the tag's version, the commit and
+	// its time before it is uploaded.
+	builtImage, versionChecked := false, false
+	for _, s := range wf.Jobs["reproducible-a"].Steps {
+		builtImage = builtImage || strings.Contains(s.Run, "make docker-build-release ")
+		if s.With["name"] == "reproducible-image-a" {
+			break
+		}
+		versionChecked = versionChecked || builtImage && s.If == "" &&
+			s.Run == `make release-image-version BUILD_VERSION="${GITHUB_REF_NAME#v}"`
+	}
+	if !versionChecked {
+		defects = append(defects, "reproducible-a must run make release-image-version on its image before the upload")
+	}
 	if !strings.Contains(concatRuns(wf.Jobs["reproducible-compare"].Steps), "make repro-compare-image ") {
 		defects = append(defects, "reproducible-compare must compare the two images with make repro-compare-image")
 	}
@@ -494,6 +508,21 @@ func TestTheReleaseGateSeesEachWayTheWorkflowCanDrift(t *testing.T) {
 			" && make docker-build-release BUILD_VERSION=\"$REF\"",
 			"",
 			"reproducible-b must build the image",
+		},
+		"the image's version is not checked": {
+			"        run: make release-image-version BUILD_VERSION=\"${GITHUB_REF_NAME#v}\"\n",
+			"        run: 'true'\n",
+			"must run make release-image-version",
+		},
+		"the image's version is checked against VERSION": {
+			"make release-image-version BUILD_VERSION=\"${GITHUB_REF_NAME#v}\"",
+			"make release-image-version",
+			"must run make release-image-version",
+		},
+		"the image is uploaded before its version is checked": {
+			"      - name: Check the release image's version\n",
+			"      - uses: actions/upload-artifact@v6\n        with:\n          name: reproducible-image-a\n\n      - name: Check the release image's version\n",
+			"must run make release-image-version",
 		},
 		"the images are not compared": {
 			"make repro-compare-image ",

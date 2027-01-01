@@ -441,6 +441,21 @@ func TestGenerateReadsEachKindOfArtifact(t *testing.T) {
 	installed := func(name, status string) string {
 		return "Package: " + name + "\nStatus: " + status + "\nArchitecture: amd64\nVersion: 1\nDescription: x\n Version: 9\n\n"
 	}
+	const bundleSum = "a4e3c20a327766600f2e45b9b0735d26e2f809088dd323d7a5ad5d71d757dc69"
+	const record = "Package: ca-certificates\nArchitecture: all\nVersion: 20230311\nBundle-SHA256: " + bundleSum + "\n"
+	// withBundle is an image with a CA bundle, and the named files over it.
+	withBundle := func(named ...string) map[string]string {
+		files := map[string]string{
+			"app/app":            string(elf),
+			"usr/lib/os-release": "ID=debian\nVERSION_ID=\"12\"\n",
+			caBundle:             "roots",
+			"usr/share/doc/ca-certificates/copyright": "License: MPL-2.0\n",
+		}
+		for i := 0; i < len(named); i += 2 {
+			files[named[i]] = named[i+1]
+		}
+		return files
+	}
 	write(t, out, map[string]string{
 		"app.tar.gz": tgz.String(),
 		"app.tgz":    "packed",
@@ -453,10 +468,19 @@ func TestGenerateReadsEachKindOfArtifact(t *testing.T) {
 			"usr/share/doc/base/copyright": "License: GPL-2+\n",
 			"usr/share/doc/child":          "-> base",
 		})),
+		"bundle.tar": string(tarOf(t, withBundle(caRecord, record))),
+		// The bundle alone, and with each record that does not describe it.
+		"unrecorded.tar":  string(tarOf(t, withBundle("etc/passwd", "x"))),
+		"unnamed.tar":     string(tarOf(t, withBundle(caRecord, strings.Replace(record, "Package: ca-certificates\n", "", 1)))),
+		"unversioned.tar": string(tarOf(t, withBundle(caRecord, strings.Replace(record, "Version: 20230311\n", "", 1)))),
+		"undigested.tar":  string(tarOf(t, withBundle(caRecord, strings.Replace(record, "Bundle-SHA256: "+bundleSum+"\n", "", 1)))),
+		"other.tar":       string(tarOf(t, withBundle(caBundle, "other roots", caRecord, record))),
+		"linked.tar":      string(tarOf(t, withBundle(caBundle, "-> /tmp/roots", caRecord, record))),
 	})
 	t.Chdir(module)
 
 	const dep, std = "pkg:golang/example.com/dep@v1.0.0 MIT", "pkg:golang/stdlib BSD-3-Clause"
+	const bundlePackage = "pkg:deb/debian/ca-certificates@20230311?arch=all&distro=debian-12"
 	const sdk = "pkg:golang/example.com/sdk@v1.2.3 MIT" // built from the tree: the release's version, not go.mod's
 	for _, c := range []struct {
 		kind, source, subject string
@@ -469,6 +493,9 @@ func TestGenerateReadsEachKindOfArtifact(t *testing.T) {
 		{"image", filepath.Join(out, "image.tar"), "container go-qrdb", []string{
 			"pkg:deb/debian/base@1?arch=amd64&distro=debian-12 GPL-2+",
 			"pkg:deb/debian/child@1?arch=amd64&distro=debian-12 GPL-2+", dep, sdk, std,
+		}},
+		{"image", filepath.Join(out, "bundle.tar"), "container go-qrdb", []string{
+			"file:/" + caBundle + " " + bundleSum + " " + bundlePackage, bundlePackage + " MPL-2.0", dep, sdk, std,
 		}},
 	} {
 		file := filepath.Join(out, c.kind+".cdx.json")
@@ -498,6 +525,15 @@ func TestGenerateReadsEachKindOfArtifact(t *testing.T) {
 		var got []string
 		for _, d := range doc.Components {
 			ref := d.PURL
+			if d.Type == "file" {
+				ref = d.Ref
+				for _, h := range d.Hashes {
+					ref += " " + h.Content
+				}
+				for _, p := range d.Properties {
+					ref += " " + p.Value
+				}
+			}
 			if d.Name == standardLibrary {
 				ref, _, _ = strings.Cut(ref, "@")
 			}
@@ -512,14 +548,20 @@ func TestGenerateReadsEachKindOfArtifact(t *testing.T) {
 	}
 
 	for name, args := range map[string][]string{
-		"no version":               {"module", ".", filepath.Join(out, "x")},
-		"no artifact":              {"-version", "1"},
-		"an incomplete triple":     {"-version", "1", "module", "."},
-		"an unknown kind":          {"-version", "1", "disk", ".", filepath.Join(out, "x")},
-		"a file that is no Go":     {"-version", "1", "binary", filepath.Join(out, "app.tgz"), filepath.Join(out, "x")},
-		"a tarball that is no tar": {"-version", "1", "tarball", filepath.Join(out, "app.tgz"), filepath.Join(out, "x")},
-		"an image with no binary":  {"-version", "1", "image", filepath.Join(out, "empty.tar"), filepath.Join(out, "x")},
-		"an absent file":           {"-version", "1", "binary", filepath.Join(out, "absent"), filepath.Join(out, "x")},
+		"no version":                                {"module", ".", filepath.Join(out, "x")},
+		"no artifact":                               {"-version", "1"},
+		"an incomplete triple":                      {"-version", "1", "module", "."},
+		"an unknown kind":                           {"-version", "1", "disk", ".", filepath.Join(out, "x")},
+		"a file that is no Go":                      {"-version", "1", "binary", filepath.Join(out, "app.tgz"), filepath.Join(out, "x")},
+		"a tarball that is no tar":                  {"-version", "1", "tarball", filepath.Join(out, "app.tgz"), filepath.Join(out, "x")},
+		"an image with no binary":                   {"-version", "1", "image", filepath.Join(out, "empty.tar"), filepath.Join(out, "x")},
+		"a CA bundle of no package":                 {"-version", "1", "image", filepath.Join(out, "unrecorded.tar"), filepath.Join(out, "x")},
+		"a CA bundle whose record names no package": {"-version", "1", "image", filepath.Join(out, "unnamed.tar"), filepath.Join(out, "x")},
+		"a CA bundle whose record has no version":   {"-version", "1", "image", filepath.Join(out, "unversioned.tar"), filepath.Join(out, "x")},
+		"a CA bundle whose record has no digest":    {"-version", "1", "image", filepath.Join(out, "undigested.tar"), filepath.Join(out, "x")},
+		"a CA bundle that is not the one recorded":  {"-version", "1", "image", filepath.Join(out, "other.tar"), filepath.Join(out, "x")},
+		"a CA bundle that is a link":                {"-version", "1", "image", filepath.Join(out, "linked.tar"), filepath.Join(out, "x")},
+		"an absent file":                            {"-version", "1", "binary", filepath.Join(out, "absent"), filepath.Join(out, "x")},
 	} {
 		if err := generate(args, &bytes.Buffer{}, &bytes.Buffer{}); err == nil {
 			t.Errorf("%s: accepted", name)

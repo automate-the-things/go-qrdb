@@ -32,6 +32,9 @@
 # leaves there.
 #
 #   usage: scripts/ci-image-history.sh <image>...
+#
+# An <image> is one the docker daemon holds, or oci-archive:<path>: the single
+# image of an OCI archive (buildx's `--output type=oci`), read without a daemon.
 set -euo pipefail
 
 if [ $# -eq 0 ]; then
@@ -88,10 +91,42 @@ runner_lines() {
 	{ grep -Fiwn -f <(printf '%s\n' "$internal") <<<"$1" || :; } | cut -d: -f1
 }
 
+# blob <archive> <digest> prints one blob of an OCI archive.
+blob() {
+	[[ $2 =~ ^sha256:[0-9a-f]{64}$ ]] && tar -xOf "$1" "blobs/sha256/${2#sha256:}"
+}
+
+# archive_config <archive> prints the config blob of the archive's one image,
+# which holds the history and the config. It fails on any other archive.
+archive_config() {
+	local digest
+	digest=$(tar -xOf "$1" index.json |
+		jq -er 'if (.manifests | length) == 1 then .manifests[0].digest else empty end') &&
+		digest=$(blob "$1" "$digest" | jq -er '.config.digest') &&
+		blob "$1" "$digest"
+}
+
+# read_image <image> sets history, one entry a line from the newest, and
+# config.
+read_image() {
+	local archive image_config
+	case $1 in
+	oci-archive:*)
+		archive=${1#oci-archive:}
+		image_config=$(archive_config "$archive") &&
+			history=$(jq -er 'if (.history | length) > 0 then .history | reverse | .[] | "\(.created_by // "") \(.comment // "")" else empty end' <<<"$image_config") &&
+			config=$(jq -ec '.config' <<<"$image_config")
+		;;
+	*)
+		history=$(docker history --no-trunc --format '{{.CreatedBy}} {{.Comment}}' "$1") &&
+			config=$(docker image inspect --format '{{json .Config}}' "$1")
+		;;
+	esac
+}
+
 status=0
 for image in "$@"; do
-	if ! history=$(docker history --no-trunc --format '{{.CreatedBy}} {{.Comment}}' "$image") ||
-		! config=$(docker image inspect --format '{{json .Config}}' "$image"); then
+	if ! read_image "$image"; then
 		echo "ci-image-history: cannot read $image" >&2
 		exit 1
 	fi

@@ -728,14 +728,27 @@ test on arm64 or runs a shipped binary. Three steps close that gap:
   step that executes what ships. A foreign binary cannot run natively, so it
   refuses a `PLATFORM` that is not the host's. `make test-release-smoke` (a
   lint gate) pins it with stub artifacts.
+- Two builds of the image are compared by manifest digest, not by the bytes
+  of their OCI archives. Only the image is published: the Release workflow
+  pushes the compared archive's manifest and blobs with `skopeo copy
+  --preserve-digests`, and the archive itself is a workflow artifact that no
+  release carries. The digest covers the config and every layer; the tar
+  around them has entry times of its own, which two builds do not share.
+  `make repro-compare-image` therefore accepts two archives of one image whose
+  bytes differ. The release archives and binaries, which are published as
+  files, are compared byte for byte (`make repro-compare`).
 - The release's SBOMs come from `scripts/sbom`, run by
   `scripts/release-assets.sh`. `make sbom` writes one for each binary, tarball
   and Go module into `dist/`; `make sbom-image` writes the image's into `bin/`
-  (`IMAGE_SBOM_DIR`), from the image `make docker-build-release` loaded. Both
+  (`IMAGE_SBOM_DIR`), from the image `make docker-build-release` loaded, and
+  fails when the image's CA bundle has no record of its package, version and
+  digest ([architecture.md](architecture.md)). Both
   reproducible builds of the Release workflow run the two before `make
   release-assets`. CI's two builds make the assets before the image, so there
   `make sbom-image-standin` writes a file of that name from a server tarball,
-  never for a release. `make release-assets-check` fails when an artifact has
+  never for a release. Before its upload, `make release-image-version` runs
+  `qrdbd version` from the image that will be pushed and fails unless it prints
+  the tag's version, the full commit hash and the commit's time in UTC. `make release-assets-check` fails when an artifact has
   no SBOM, when an SBOM is not CycloneDX, or when it names another build's
   SHA-256.
   `test/buildgates/release_assets_test.go` pins those refusals, and that a new
