@@ -106,8 +106,12 @@ func (f *faultStore) HasGuardedBatch() bool {
 			return false
 		}
 	}
-	return f.fakeKVStore.HasGuardedBatch()
+	return !f.noBatch && f.fakeKVStore.HasGuardedBatch()
 }
+
+// HasGuardedBatch reports false while onCompareAndDelete is set: it acts on
+// the single-key delete.
+func (f *quotaFaultKV) HasGuardedBatch() bool { return f.onCompareAndDelete == nil }
 
 func (m *memKVStore) PutAllIfAllUnchanged(_ context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
 	m.mu.Lock()

@@ -26,6 +26,11 @@ Fixed:
   stored role whose id is not valid UTF-8 can be renamed, updated and deleted
   by that id. A delete marks the role it read in one conditional step on every
   store that offers one.
+- **`DeleteRole` removes the record it marked and the index entries it read
+  (#3132).** They go in one step where the store offers it, and otherwise one
+  by one, each only while it holds the bytes that were read. A record that
+  changed after the mark stays, and `DeleteRole` returns
+  `tenant.ErrConcurrentUpdate`. An entry that names another role stays.
 - **A role name that is not valid UTF-8 is refused on create and on rename
   (#3132).** The name index and the record kept different spellings of it, so
   the role was found under neither.

@@ -184,42 +184,6 @@ func (s *kvRoleStore) countCustomRoles(ctx context.Context, tenantID string) (in
 	return n, err
 }
 
-// deleteMeteredPrimary removes a role's record and frees its slot. Of two
-// deletes of one role only the one that removed the record frees it; one whose
-// conditional delete failed counts as that one when the record is gone.
-func (s *kvRoleStore) deleteMeteredPrimary(ctx context.Context, tenantID, id string) error {
-	atomicStore, ok := s.store.(kvstore.AtomicKVStore)
-	if !ok {
-		return ErrStoreNotAtomic
-	}
-	for {
-		data, err := s.store.Get(ctx, primaryKey(id))
-		if err != nil || data == nil {
-			return err
-		}
-		removed, err := atomicStore.CompareAndDelete(ctx, primaryKey(id), data)
-		if err != nil {
-			// The delete may have landed with only its answer lost. A retry
-			// would find no role and never free the slot, so read the record
-			// back, under a context that outlives the caller's.
-			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
-			actual, rerr := s.store.Get(rctx, primaryKey(id))
-			cancel()
-			if rerr != nil {
-				return errors.Join(err, rerr)
-			}
-			if actual != nil {
-				return err
-			}
-			removed = true
-		}
-		if removed {
-			s.quota.Release(ctx, tenantID, quota.ResourceRoles)
-			return nil
-		}
-	}
-}
-
 // WithQuotaChecker returns a new kvRoleStore with the given quota.Checker
 // applied. Passing nil disables quota enforcement.
 func (s *kvRoleStore) WithQuotaChecker(checker quota.Checker) *kvRoleStore {
@@ -1498,57 +1462,26 @@ func (s *kvRoleStore) DeleteRole(ctx context.Context, id string) error {
 		return &HolderRevocationError{ID: id, TenantID: existing.TenantID, Err: err}
 	}
 
-	// ORDER IS LOAD-BEARING. The primary record is removed LAST of the
-	// store's writes and the identity claim after it, because that is what
-	// makes an interrupted delete recoverable by a plain retry:
+	// The record and its entries go only for the record this call marked.
+	// Another delete of the same role may have finished during the strip; a
+	// record written since is not this call's. Only the call that removed the
+	// record frees the role's slot.
 	//
-	//   - a failure before the primary delete leaves the record present, so
-	//     GetRole still finds it and the retry re-runs the index deletes,
-	//     which are idempotent;
-	//   - a failure after it leaves ONLY the claim, and "record absent" then
-	//     means every index entry is already gone — which is what lets
-	//     tenant.ReconcileDeletedIdentity finish the job instead of reporting
-	//     success over leaked index entries.
+	// The identity claim goes after the record, and "record absent" means that
+	// every index entry is gone. So a failure before the record is removed
+	// leaves it for a plain retry, and one after it leaves ONLY the claim,
+	// which tenant.ReconcileDeletedIdentity then releases.
 	//
 	// Releasing the claim FIRST would be simpler and is wrong: between the
 	// release and the record delete the id is claimable, and another tenant
 	// taking it would leave this tenant's retry refused by the holder guard
 	// with its record still present — listed, undeletable, unroutable by id.
-
-	// The entries go only for the record this call marked. Another delete of
-	// the same role may have finished during the strip, and removed them
-	// before the record; a record written since is not this call's.
-	current, err := s.store.Get(ctx, primaryKey(id))
+	removed, err := s.removeMarked(ctx, existing, marked)
 	if err != nil {
-		return newStoreError("delete", "primary lookup after the strip", err)
+		return err
 	}
-	if current != nil {
-		if !bytes.Equal(current, marked) {
-			return &StoreError{
-				Op: "delete", Detail: "the role record changed during the delete",
-				Err: &tenant.ConcurrentUpdateError{TenantID: existing.TenantID, Attempts: 1},
-			}
-		}
-
-		// Delete tenant index.
-		if err := s.store.Delete(ctx, tenantIndexKey(existing.TenantID, id)); err != nil {
-			return &StoreError{Op: "delete", Detail: "tenant index", Err: err}
-		}
-
-		// Delete name index.
-		if err := s.store.Delete(ctx, nameIndexKey(existing.TenantID, existing.Name)); err != nil {
-			return &StoreError{Op: "delete", Detail: "name index", Err: err}
-		}
-	}
-
-	// Delete the primary record LAST: it is what a retry keys on.
-	if s.quota != nil {
-		err = s.deleteMeteredPrimary(ctx, existing.TenantID, id)
-	} else {
-		err = s.store.Delete(ctx, primaryKey(id))
-	}
-	if err != nil {
-		return &StoreError{Op: "delete", Detail: "primary", Err: err}
+	if removed && s.quota != nil {
+		s.quota.Release(ctx, existing.TenantID, quota.ResourceRoles)
 	}
 
 	// Release the claim, so a stale one cannot keep routing the id to a
@@ -1565,6 +1498,154 @@ func (s *kvRoleStore) DeleteRole(ctx context.Context, id string) error {
 	})
 
 	return nil
+}
+
+// removeMarked removes the record of r, which holds marked, and r's index
+// entries. removed reports whether this call removed the record; false without
+// an error means that another delete of the same mark did, and left nothing.
+//
+// Both entries are read first, and then the record, which must still be the
+// one that was marked. With a guarded batch all three keys go in one step,
+// while each of them is as it was read. A batch that a guard refused is made
+// again from fresh reads, at most roleWriteAttempts times.
+func (s *kvRoleStore) removeMarked(ctx context.Context, r *Role, marked []byte) (removed bool, err error) {
+	pk := primaryKey(r.ID)
+	batch, ok := s.store.(kvstore.MultiGuardedBatchKVStore)
+	batched := ok && (s.atomicIdentity || kvstore.HasGuardedBatch(s.store))
+	for attempt := 1; ; attempt++ {
+		guards := []kvstore.Guard{{Key: tenantIndexKey(r.TenantID, r.ID)}, {Key: nameIndexKey(r.TenantID, r.Name)}}
+		for i := range guards {
+			if guards[i].Value, err = s.store.Get(ctx, guards[i].Key); err != nil {
+				return false, newStoreError("delete", "index lookup after the strip", err)
+			}
+		}
+		present, err := s.requireMarked(ctx, r, marked, attempt)
+		if err != nil || !present {
+			return false, err
+		}
+		// The key of the tenant entry holds the role's id. The name entry is
+		// the role's only while its value is that id; another role's stays.
+		var entries []kvstore.Guard
+		for i, g := range guards {
+			if g.Value != nil && (i == 0 || bytes.Equal(g.Value, []byte(r.ID))) {
+				entries = append(entries, g)
+			}
+		}
+		if !batched {
+			return s.removeMarkedByKey(ctx, r, marked, entries)
+		}
+
+		writes := []kvstore.KV{{Key: pk, Delete: true}}
+		for _, e := range entries {
+			writes = append(writes, kvstore.KV{Key: e.Key, Delete: true})
+		}
+		applied, err := batch.PutAllIfAllUnchanged(ctx, append(guards, kvstore.Guard{Key: pk, Value: marked}), writes)
+		switch {
+		case errors.Is(err, kvstore.ErrAtomicWriteUnsupported):
+			// The engine refused the batch and wrote nothing.
+			return s.removeMarkedByKey(ctx, r, marked, entries)
+		case err != nil:
+			return s.recordRemoved(ctx, r.ID, err)
+		case applied:
+			return true, nil
+		case attempt == roleWriteAttempts:
+			return false, errDeleteOvertaken(r, attempt)
+		}
+		if err := s.waitToRetry(ctx, "delete"); err != nil {
+			return false, err
+		}
+	}
+}
+
+// removeMarkedByKey is removeMarked on a store without a guarded batch. Each
+// of entries is removed only while it holds the bytes that were read, and the
+// record only while it holds marked. The record goes LAST, because a retry
+// keys on it.
+//
+// One short window is left: after the record was read, another delete of the
+// same mark can finish and a create can take the id and the name again. An
+// entry of that new role holds the same bytes and is removed when it is
+// written before this call reaches its key. The new record stays, this call
+// returns tenant.ErrConcurrentUpdate, and RepairIndexes writes the entry
+// again. A store without any conditional write has the same window at each
+// key, the record's included, between its read and its removal.
+func (s *kvRoleStore) removeMarkedByKey(ctx context.Context, r *Role, marked []byte, entries []kvstore.Guard) (bool, error) {
+	remove := s.removeIfRead
+	if atomicStore, ok := s.store.(kvstore.AtomicKVStore); ok {
+		remove = atomicStore.CompareAndDelete
+	} else if s.quota != nil {
+		// Two deletes of one role could both free its slot.
+		return false, &StoreError{Op: "delete", Detail: "primary", Err: ErrStoreNotAtomic}
+	}
+	for _, e := range entries {
+		// An entry that changed is no longer this role's, and stays.
+		if _, err := remove(ctx, e.Key, e.Value); err != nil {
+			return false, &StoreError{Op: "delete", Detail: "index entry", Err: err}
+		}
+	}
+	removed, err := remove(ctx, primaryKey(r.ID), marked)
+	if err != nil {
+		return s.recordRemoved(ctx, r.ID, err)
+	}
+	if removed {
+		return true, nil
+	}
+	present, err := s.requireMarked(ctx, r, marked, 1)
+	if err == nil && present {
+		err = errDeleteOvertaken(r, 1)
+	}
+	return false, err
+}
+
+// removeIfRead removes key when a read of it returns expected. It is
+// CompareAndDelete in two steps, for a store that has no conditional write.
+func (s *kvRoleStore) removeIfRead(ctx context.Context, key string, expected []byte) (bool, error) {
+	held, err := s.store.Get(ctx, key)
+	if err != nil || held == nil || !bytes.Equal(held, expected) {
+		return false, err
+	}
+	err = s.store.Delete(ctx, key)
+	return err == nil, err
+}
+
+// requireMarked reports whether the record of r is stored, and returns an
+// error when it is not the one that holds marked.
+func (s *kvRoleStore) requireMarked(ctx context.Context, r *Role, marked []byte, attempts int) (present bool, err error) {
+	current, err := s.store.Get(ctx, primaryKey(r.ID))
+	if err != nil {
+		return false, newStoreError("delete", "primary lookup after the strip", err)
+	}
+	if current != nil && !bytes.Equal(current, marked) {
+		return true, errDeleteOvertaken(r, attempts)
+	}
+	return current != nil, nil
+}
+
+// recordRemoved settles a removal of the record id that failed with cause. It
+// may have landed with only its answer lost: a retry would find no role and
+// never free the slot. So unless cause proves that nothing was written, the
+// record is read back, under a context that outlives the caller's, and the
+// removal counts as made when the record is gone.
+func (s *kvRoleStore) recordRemoved(ctx context.Context, id string, cause error) (bool, error) {
+	if !errors.Is(cause, kvstore.ErrNotApplied) {
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
+		defer cancel()
+		actual, rerr := s.store.Get(rctx, primaryKey(id))
+		if rerr == nil && actual == nil {
+			return true, nil
+		}
+		cause = errors.Join(cause, rerr)
+	}
+	return false, &StoreError{Op: "delete", Detail: "primary", Err: cause}
+}
+
+// errDeleteOvertaken reports a delete of r whose record or entries changed
+// after the mark.
+func errDeleteOvertaken(r *Role, attempts int) error {
+	return &StoreError{
+		Op: "delete", Detail: "the role record changed during the delete",
+		Err: &tenant.ConcurrentUpdateError{TenantID: r.TenantID, Attempts: attempts},
+	}
 }
 
 // markDeleting returns the role id marked Deleting, with the bytes its record

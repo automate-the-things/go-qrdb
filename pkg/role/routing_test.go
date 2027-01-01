@@ -948,6 +948,8 @@ var errInjected = errors.New("injected storage fault")
 // so a wrapper that hid it would model a store this code rejects.
 type faultStore struct {
 	*fakeKVStore
+	// noBatch hides the guarded batch.
+	noBatch    bool
 	failPut    map[string]int
 	failDelete map[string]int
 	// failCompareAndDelete injects on the GUARDED delete, which is the one
@@ -1371,6 +1373,7 @@ func TestRoutingRoleService_ARetryNeverFreesAnotherTenantsClaim(t *testing.T) {
 // permanently unusable in that tenant.
 func TestRoutingRoleService_AnInterruptedDeleteLeaksNoIndexEntry(t *testing.T) {
 	tenantStore := newFaultStore()
+	tenantStore.noBatch = true // one batch removes all keys or none
 	resolver := &fakeResolver{
 		shared:  newFakeKVStore(),
 		tenants: map[string]kvstore.KVStore{"acme": tenantStore},
@@ -1390,7 +1393,7 @@ func TestRoutingRoleService_AnInterruptedDeleteLeaksNoIndexEntry(t *testing.T) {
 	}
 
 	// Fail the NAME-INDEX delete once, mid-delete.
-	tenantStore.failDelete["__sys:role_idx/name/acme/reusable"] = 1
+	tenantStore.failCompareAndDelete["__sys:role_idx/name/acme/reusable"] = 1
 	if derr := svc.DeleteRole(ctx, created.ID); !errors.Is(derr, errInjected) {
 		t.Fatalf("first delete = %v, want the injected fault", derr)
 	}
