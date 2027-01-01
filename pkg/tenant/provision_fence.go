@@ -153,6 +153,15 @@ type provisionBatcher interface {
 	PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (applied bool, err error)
 }
 
+// provisionBatcherOf returns store's guarded batch, nil when it has none.
+func provisionBatcherOf(store any) provisionBatcher {
+	batch, ok := store.(provisionBatcher)
+	if !ok || !kvstore.HasGuardedBatch(store) {
+		return nil
+	}
+	return batch
+}
+
 // readProvisionFence returns the exact stored bytes of tenantID's provision
 // fence, nil when there is none.
 func readProvisionFence(ctx context.Context, read tombstoneReader, tenantID string) ([]byte, error) {
@@ -222,8 +231,8 @@ func newFencedCreate(store any, read tombstoneReader, id string, cfg createTenan
 	if cfg.firstAdmin == nil {
 		return nil, &FirstAdminRequiredError{TenantID: id}
 	}
-	batch, ok := store.(provisionBatcher)
-	if !ok || !kvstore.HasGuardedBatch(store) {
+	batch := provisionBatcherOf(store)
+	if batch == nil {
 		return nil, &ProvisionFenceUnavailableError{TenantID: id}
 	}
 	fence, err := json.Marshal(provisionFence{

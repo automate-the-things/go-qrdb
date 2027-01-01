@@ -14,9 +14,11 @@
 package tenant
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"runtime"
 	"slices"
@@ -24,6 +26,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 )
 
 // tombstoneMinter builds the tombstone a teardown's fence writes:
@@ -97,10 +101,17 @@ func WithTenantUndoGate(required func() error) TenantServiceOption {
 // that carries a provision fence with *ProvisionCleanupRefusedError and
 // remove nothing.
 func (s *TenantService) UndoCreateTenant(ctx context.Context, tenantID string) error {
+	return s.undoSelected(ctx, tenantID, nil)
+}
+
+// undoSelected is UndoCreateTenant for the create whose stored record is
+// exactly record: a tenant whose record is another by now is left whole, with
+// errTenantRecordChanged. A nil record undoes whichever record is stored.
+func (s *TenantService) undoSelected(ctx context.Context, tenantID string, record []byte) error {
 	if !s.undoActive() {
-		return s.DeleteTenant(ctx, tenantID)
+		return s.deleteTenant(ctx, tenantID, newTombstone, record)
 	}
-	if err := s.deleteTenant(ctx, tenantID, newUndoneTombstone); err != nil {
+	if err := s.deleteTenant(ctx, tenantID, newUndoneTombstone, record); err != nil {
 		return err
 	}
 	// This node acknowledges its own cleanup now rather than at its next
@@ -115,10 +126,17 @@ func (s *TenantService) UndoCreateTenant(ctx context.Context, tenantID string) e
 
 // UndoCreateTenant undoes a tenant create. See TenantService.UndoCreateTenant.
 func (s *kvTenantService) UndoCreateTenant(ctx context.Context, tenantID string) error {
+	return s.undoSelected(ctx, tenantID, nil)
+}
+
+// undoSelected is UndoCreateTenant for the create whose stored record is
+// exactly record: a tenant whose record is another by now is left whole, with
+// errTenantRecordChanged. A nil record undoes whichever record is stored.
+func (s *kvTenantService) undoSelected(ctx context.Context, tenantID string, record []byte) error {
 	if !s.undoActive() {
-		return s.DeleteTenant(ctx, tenantID)
+		return s.deleteTenant(ctx, tenantID, newTombstone, record)
 	}
-	if err := s.deleteTenant(ctx, tenantID, newUndoneTombstone); err != nil {
+	if err := s.deleteTenant(ctx, tenantID, newUndoneTombstone, record); err != nil {
 		return err
 	}
 	// The teardown above already reclaimed what this service holds; see
@@ -494,6 +512,88 @@ func putTombstone(ctx context.Context, store undoStore, id string, ts *Tombstone
 		}
 	}
 	return &TenantUndoPendingError{TenantID: id, RetryAfter: UndoPendingRetryAfter}
+}
+
+// errTenantRecordChanged answers a teardown of a selected tenant record when
+// the stored record is another by now, or gone. Nothing was written.
+var errTenantRecordChanged = errors.New("tenant: the tenant's record is no longer the one selected")
+
+// retireSelected is the fence of a teardown that was selected by a tenant
+// record: one guarded batch writes id's tombstone ts and deletes the record,
+// only while the stored record is exactly record and the tenant carries no
+// provision fence. So a create that ends first keeps its tenant, and the end
+// of a create that comes later finds no record. A record that is another by
+// now is errTenantRecordChanged, and a provision fence
+// *ProvisionCleanupRefusedError; neither wrote anything. An existing
+// tombstone is kept, replaced or refused as putTombstone does.
+func retireSelected(ctx context.Context, batch provisionBatcher, read tombstoneReader, id string, record []byte, ts *Tombstone) error {
+	data, err := json.Marshal(ts)
+	if err != nil {
+		return &StoreError{Op: "marshal-tombstone", Err: err}
+	}
+	for attempt := 0; attempt < maxTeardownFenceAttempts; attempt++ {
+		prev, err := read(ctx, tombstoneKey(id))
+		if err != nil && !isAbsent(err) {
+			return &StoreError{Op: "tombstone-get", Err: err}
+		}
+		if err != nil {
+			prev = nil
+		}
+		write, err := replacesTombstone(id, prev, ts)
+		if err != nil {
+			return err
+		}
+		writes := []kvstore.KV{{Key: metadataPrefix + id, Delete: true}}
+		if write {
+			writes = append(writes, kvstore.KV{Key: tombstoneKey(id), Value: data})
+		}
+		applied, err := batch.PutAllIfAllUnchanged(ctx,
+			[]kvstore.Guard{
+				{Key: metadataPrefix + id, Value: record},
+				{Key: provisionFenceKey(id)},
+				{Key: tombstoneKey(id), Value: prev},
+			}, writes)
+		if err != nil {
+			return &StoreError{Op: "put-tombstone", Err: err}
+		}
+		if applied {
+			return nil
+		}
+		now, err := read(ctx, metadataPrefix+id)
+		if err != nil && !isAbsent(err) {
+			return newStoreError("get", err)
+		}
+		if err != nil || !bytes.Equal(now, record) {
+			return errTenantRecordChanged
+		}
+		if err := refuseFencedCleanup(ctx, read, id); err != nil {
+			return err
+		}
+	}
+	if ts.Undone() {
+		return &TenantUndoPendingError{TenantID: id, RetryAfter: UndoPendingRetryAfter}
+	}
+	return &StoreError{Op: "put-tombstone", Err: errTombstoneContended}
+}
+
+// replacesTombstone reports whether ts is written over prev, id's stored
+// tombstone or nil, by putTombstone's rules: an undone tombstone over none or
+// an undone one, and refused with the retirement's *TenantDeletedError
+// otherwise; a retirement over all but one that already carries its deletion
+// record, which is kept.
+func replacesTombstone(id string, prev []byte, ts *Tombstone) (bool, error) {
+	if prev == nil {
+		return true, nil
+	}
+	var held Tombstone
+	decoded := json.Unmarshal(prev, &held) == nil
+	if ts.Undone() {
+		if !decoded || !held.Undone() {
+			return false, &TenantDeletedError{TenantID: id, DeletedAt: held.DeletedAt}
+		}
+		return true, nil
+	}
+	return !decoded || held.Undone() || held.Deletion == nil, nil
 }
 
 // putDeletionTombstone writes a delete's tombstone, and its deletion record,
