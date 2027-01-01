@@ -182,6 +182,9 @@ func TestQuantizedIndex_MarshalRoundTrip(t *testing.T) {
 		if err := restored.Unmarshal(data); err != nil {
 			t.Fatalf("Unmarshal: %v", err)
 		}
+		if got, want := restored.(*ivfIndex).Stats(), index.(*ivfIndex).Stats(); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: restored index reports %v, want %v", metric, got, want)
+		}
 		want, err := index.Search(vectors[5], 10, 2)
 		if err != nil {
 			t.Fatalf("Search: %v", err)
