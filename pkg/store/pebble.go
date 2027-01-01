@@ -291,6 +291,7 @@ func (s *PebbleStateMachine) buildUpdateHandlers() map[byte]pebbleUpdateHandler 
 		protocol.OpCompareAndSwap:     pebbleHandleCompareAndSwap,
 		protocol.OpSwapErasingHistory: pebbleHandleSwapErasingHistory,
 		protocol.OpGuarded:            pebbleHandleGuarded,
+		protocol.OpIndexedWrite:       pebbleHandleIndexedWrite,
 
 		// Chunked import session staging (go-qrdb#576): a reserved,
 		// lease-bound raw keyspace (pkg/importstage), never through the
@@ -387,6 +388,35 @@ func pebbleHandleGuarded(s *PebbleStateMachine, batch *pebble.Batch, payload []b
 		return sm.Result{Data: protocol.EncodeGuardRefusal(refusedKey)}, nil, nil
 	}
 	return s.dispatch(batch, inner)
+}
+
+// pebbleHandleIndexedWrite applies an OpIndexedWrite entry: the inner command,
+// through the body it shares with the command alone, under the form's index
+// rules (see protocol.OpIndexedWrite). The unique indexes in scope are checked
+// before anything is staged, the key's index entries move in batch with the
+// record, and the strict mark of an index in scope stays, because the index
+// still holds every record of its scope. The value the key held is read
+// through batch, and a read that fails stops the apply: a replica must not
+// decide the write on a value it could not read.
+func pebbleHandleIndexedWrite(s *PebbleStateMachine, batch *pebble.Batch, payload []byte) (sm.Result, []pebbleNotification, error) {
+	inner, err := protocol.DecodeIndexedWrite(payload)
+	if err != nil {
+		return sm.Result{}, nil, err
+	}
+	switch inner[0] {
+	case kv.OpPut:
+		// A base KV body decodes the whole command (see dispatch).
+		return s.putBaseKV(batch, inner, true)
+	case protocol.OpCompareAndSwap:
+		return s.swap(batch, inner[1:], true)
+	case protocol.OpMVCCPut:
+		return s.putMVCC(batch, inner[1:], true)
+	case protocol.OpMVCCPutIfAbsent:
+		return s.putMVCCIfAbsent(batch, inner[1:], true)
+	case protocol.OpMVCCDelete:
+		return s.deleteMVCC(batch, inner[1:], true)
+	}
+	return sm.Result{}, nil, &protocol.UnknownOpError{Op: inner[0]}
 }
 
 // SetWatchHub attaches a watch hub to the store. When set, the store
@@ -2738,6 +2768,14 @@ func (s *PebbleStateMachine) GetHash() (uint64, error) {
 // pebbleHandlePut processes a base KV Put command (OpPut=1). The payload
 // is the full encoded command including the op byte.
 func pebbleHandlePut(s *PebbleStateMachine, batch *pebble.Batch, payload []byte) (sm.Result, []pebbleNotification, error) {
+	return s.putBaseKV(batch, payload, false)
+}
+
+// putBaseKV is the body of a base KV put. indexed is true for a put in the
+// form protocol.OpIndexedWrite: a value that is not a JSON object then still
+// removes the index entries of the value it replaces (updateIndexesOnWrite),
+// and a failed read of that value stops the apply.
+func (s *PebbleStateMachine) putBaseKV(batch *pebble.Batch, payload []byte, indexed bool) (sm.Result, []pebbleNotification, error) {
 	cmd, err := kv.DecodeCommand(payload)
 	if err != nil {
 		return sm.Result{}, nil, err
@@ -2747,13 +2785,16 @@ func pebbleHandlePut(s *PebbleStateMachine, batch *pebble.Batch, payload []byte)
 	}
 
 	// Capture previous value for index maintenance and watch notifications.
-	oldValue, _ := s.getKeyInBatch(batch, cmd.Key)
+	oldValue, readErr := s.valueInBatch(batch, cmd.Key)
+	if indexed && readErr != nil {
+		return sm.Result{}, nil, readErr
+	}
 	prevKv := s.watchPrevKV(batch, cmd.Key)
 
 	// Index maintenance runs BEFORE the data write is staged: a unique
 	// violation must refuse the whole write, never land it and then
 	// discover the index disagrees.
-	if res, handled, ierr := s.precheckAndUpdateIndexes(batch, cmd.Key, oldValue, cmd.Value); handled {
+	if res, handled, ierr := s.precheckAndUpdateIndexes(batch, cmd.Key, oldValue, cmd.Value, indexed); handled {
 		return res, nil, ierr
 	}
 
@@ -2813,7 +2854,7 @@ func pebbleHandlePutIfAbsent(s *PebbleStateMachine, batch *pebble.Batch, payload
 
 	// The key was absent, so there is no previous value to remove from any
 	// index; still apply a unique violation BEFORE staging the write.
-	if res, handled, ierr := s.precheckAndUpdateIndexes(batch, cmd.Key, nil, cmd.Value); handled {
+	if res, handled, ierr := s.precheckAndUpdateIndexes(batch, cmd.Key, nil, cmd.Value, false); handled {
 		return res, nil, ierr
 	}
 
@@ -2911,6 +2952,13 @@ func pebbleHandleCompareAndDelete(s *PebbleStateMachine, batch *pebble.Batch, pa
 // is not a statement about a record that does not exist. Creating here would
 // also make the operation indistinguishable from PutIfAbsent at a call site.
 func pebbleHandleCompareAndSwap(s *PebbleStateMachine, batch *pebble.Batch, payload []byte) (sm.Result, []pebbleNotification, error) {
+	return s.swap(batch, payload, false)
+}
+
+// swap is the body of a guarded swap; indexed has the meaning it has in
+// putBaseKV. The index check runs only once the guard has passed, so a lost
+// swap is answered as one.
+func (s *PebbleStateMachine) swap(batch *pebble.Batch, payload []byte, indexed bool) (sm.Result, []pebbleNotification, error) {
 	key, expected, next, err := protocol.DecodeCompareAndSwap(payload)
 	if err != nil {
 		return sm.Result{}, nil, err
@@ -2931,7 +2979,7 @@ func pebbleHandleCompareAndSwap(s *PebbleStateMachine, batch *pebble.Batch, payl
 		return sm.Result{Value: protocol.ResultNotSwapped}, nil, nil
 	}
 
-	if res, handled, ierr := s.precheckAndUpdateIndexes(batch, key, current, next); handled {
+	if res, handled, ierr := s.precheckAndUpdateIndexes(batch, key, current, next, indexed); handled {
 		return res, nil, ierr
 	}
 
@@ -3077,6 +3125,14 @@ func pebbleHandleDeleteRange(s *PebbleStateMachine, batch *pebble.Batch, payload
 // bound to the lease the write names -- or released from any lease, when it
 // names none -- in the same batch.
 func pebbleHandleMVCCPut(s *PebbleStateMachine, batch *pebble.Batch, payload []byte) (sm.Result, []pebbleNotification, error) {
+	return s.putMVCC(batch, payload, false)
+}
+
+// putMVCC is the body of an MVCC put. indexed is true for a put in the form
+// protocol.OpIndexedWrite: the key's index entries then move in batch with the
+// record, and a unique conflict refuses the put before anything is staged. A
+// put without the form clears the strict marks over key instead.
+func (s *PebbleStateMachine) putMVCC(batch *pebble.Batch, payload []byte, indexed bool) (sm.Result, []pebbleNotification, error) {
 	key, value, leaseID, err := protocol.DecodeMVCCPut(payload)
 	if err != nil {
 		return sm.Result{}, nil, err
@@ -3091,14 +3147,20 @@ func pebbleHandleMVCCPut(s *PebbleStateMachine, batch *pebble.Batch, payload []b
 	// Capture previous value for watch notifications.
 	prevKv := s.watchPrevKV(batch, key)
 
-	if err := batch.Set(key, value, pebble.Sync); err != nil {
-		return sm.Result{}, nil, &WriteError{Err: err}
+	if indexed {
+		oldValue, rerr := s.valueInBatch(batch, key)
+		if rerr != nil {
+			return sm.Result{}, nil, rerr
+		}
+		if res, handled, ierr := s.precheckAndUpdateIndexes(batch, key, oldValue, value, true); handled {
+			return res, nil, ierr
+		}
+	} else if err := s.dropStrictMarks(batch, key); err != nil {
+		return sm.Result{}, nil, err
 	}
 
-	// The write does not maintain secondary indexes: a strict index over
-	// key loses its mark (dropStrictMarks).
-	if err := s.dropStrictMarks(batch, key); err != nil {
-		return sm.Result{}, nil, err
+	if err := batch.Set(key, value, pebble.Sync); err != nil {
+		return sm.Result{}, nil, &WriteError{Err: err}
 	}
 
 	if err := s.bindLease(batch, key, leaseID); err != nil {
@@ -3128,6 +3190,13 @@ func pebbleHandleMVCCPut(s *PebbleStateMachine, batch *pebble.Batch, payload []b
 // There is no prevKv on the notification: the write only happens when the key
 // was absent, so there is no previous value to report.
 func pebbleHandleMVCCPutIfAbsent(s *PebbleStateMachine, batch *pebble.Batch, payload []byte) (sm.Result, []pebbleNotification, error) {
+	return s.putMVCCIfAbsent(batch, payload, false)
+}
+
+// putMVCCIfAbsent is the body of an MVCC conditional put; indexed has the
+// meaning it has in putMVCC. A present key is answered before the unique
+// check.
+func (s *PebbleStateMachine) putMVCCIfAbsent(batch *pebble.Batch, payload []byte, indexed bool) (sm.Result, []pebbleNotification, error) {
 	key, value, leaseID, err := protocol.DecodeMVCCPut(payload)
 	if err != nil {
 		return sm.Result{}, nil, err
@@ -3147,14 +3216,16 @@ func pebbleHandleMVCCPutIfAbsent(s *PebbleStateMachine, batch *pebble.Batch, pay
 		return sm.Result{Value: kv.ResultNotStored}, nil, nil
 	}
 
-	if err := batch.Set(key, value, pebble.Sync); err != nil {
-		return sm.Result{}, nil, &WriteError{Err: err}
+	if indexed {
+		if res, handled, ierr := s.precheckAndUpdateIndexes(batch, key, nil, value, true); handled {
+			return res, nil, ierr
+		}
+	} else if err := s.dropStrictMarks(batch, key); err != nil {
+		return sm.Result{}, nil, err
 	}
 
-	// The write does not maintain secondary indexes: a strict index over
-	// key loses its mark (dropStrictMarks).
-	if err := s.dropStrictMarks(batch, key); err != nil {
-		return sm.Result{}, nil, err
+	if err := batch.Set(key, value, pebble.Sync); err != nil {
+		return sm.Result{}, nil, &WriteError{Err: err}
 	}
 
 	if err := s.bindLease(batch, key, leaseID); err != nil {
@@ -3176,6 +3247,14 @@ func pebbleHandleMVCCPutIfAbsent(s *PebbleStateMachine, batch *pebble.Batch, pay
 // pebbleHandleMVCCDelete processes an MVCC Delete command without
 // revision tracking. The key is deleted directly from PebbleDB.
 func pebbleHandleMVCCDelete(s *PebbleStateMachine, batch *pebble.Batch, payload []byte) (sm.Result, []pebbleNotification, error) {
+	return s.deleteMVCC(batch, payload, false)
+}
+
+// deleteMVCC is the body of an MVCC delete. indexed is true for a delete in
+// the form protocol.OpIndexedWrite: the key's index entries then leave in
+// batch with the record. A delete without the form clears the strict marks
+// over key instead.
+func (s *PebbleStateMachine) deleteMVCC(batch *pebble.Batch, payload []byte, indexed bool) (sm.Result, []pebbleNotification, error) {
 	key, err := protocol.DecodeMVCCDelete(payload)
 	if err != nil {
 		return sm.Result{}, nil, err
@@ -3187,14 +3266,20 @@ func pebbleHandleMVCCDelete(s *PebbleStateMachine, batch *pebble.Batch, payload 
 	// Capture previous value for watch notifications.
 	prevKv := s.watchPrevKV(batch, key)
 
-	if err := batch.Delete(key, pebble.Sync); err != nil {
-		return sm.Result{}, nil, &WriteError{Err: err}
+	if indexed {
+		oldValue, rerr := s.valueInBatch(batch, key)
+		if rerr != nil {
+			return sm.Result{}, nil, rerr
+		}
+		if err := s.removeIndexesOnDelete(batch, key, oldValue); err != nil {
+			return sm.Result{}, nil, err
+		}
+	} else if err := s.dropStrictMarks(batch, key); err != nil {
+		return sm.Result{}, nil, err
 	}
 
-	// The write does not maintain secondary indexes: a strict index over
-	// key loses its mark (dropStrictMarks).
-	if err := s.dropStrictMarks(batch, key); err != nil {
-		return sm.Result{}, nil, err
+	if err := batch.Delete(key, pebble.Sync); err != nil {
+		return sm.Result{}, nil, &WriteError{Err: err}
 	}
 
 	// Release the key from the lease it was bound to, if any.
@@ -3418,7 +3503,7 @@ func pebbleExecuteOp(s *PebbleStateMachine, batch *pebble.Batch, op protocol.Dec
 		if verr := engine.CheckUniqueViolation(nil, s.updateIndexes(batch), s.indexFields, s.indexScopes, op.Key, op.Value); verr != nil {
 			return nil, verr
 		}
-		if err := s.updateIndexesOnWrite(batch, op.Key, oldValue, op.Value); err != nil {
+		if err := s.updateIndexesOnWrite(batch, op.Key, oldValue, op.Value, false); err != nil {
 			return nil, err
 		}
 
@@ -5167,14 +5252,22 @@ func pebbleStrictScopeEnd(scope []byte) []byte {
 // not at all, so a seal refusing the Put after the Delete was staged (which
 // fails the update) leaves the old entry, and the record it names, in
 // place.
-func (s *PebbleStateMachine) updateIndexesOnWrite(batch *pebble.Batch, key, oldValue, newValue []byte) error {
+//
+// A newValue that is not a JSON object adds no entry. indexed says what
+// becomes of oldValue's: a write in the form protocol.OpIndexedWrite (true)
+// removes them, releasing a unique value the record held; any other write
+// (false) keeps them, as the logs that hold one were applied.
+func (s *PebbleStateMachine) updateIndexesOnWrite(batch *pebble.Batch, key, oldValue, newValue []byte, indexed bool) error {
 	if len(s.indexes) == 0 || statemachine.IsReservedKey(key) {
 		return nil
 	}
 
 	var newFields map[string]json.RawMessage
 	if json.Unmarshal(newValue, &newFields) != nil {
-		return nil // not a flat JSON object; nothing to index
+		if !indexed {
+			return nil // not a flat JSON object; nothing to index
+		}
+		newFields = nil
 	}
 	var oldFields map[string]json.RawMessage
 	if len(oldValue) > 0 {
@@ -5228,8 +5321,8 @@ func (s *PebbleStateMachine) updateIndexesOnWrite(batch *pebble.Batch, key, oldV
 // handled=true means the caller must return (res, notifs, err) immediately
 // without touching its data batch. handled=false means maintenance
 // succeeded (or there was nothing to maintain) and the caller proceeds to
-// its own write.
-func (s *PebbleStateMachine) precheckAndUpdateIndexes(batch *pebble.Batch, key, oldValue, newValue []byte) (res sm.Result, handled bool, err error) {
+// its own write. indexed is updateIndexesOnWrite's.
+func (s *PebbleStateMachine) precheckAndUpdateIndexes(batch *pebble.Batch, key, oldValue, newValue []byte, indexed bool) (res sm.Result, handled bool, err error) {
 	if verr := engine.CheckUniqueViolation(nil, s.updateIndexes(batch), s.indexFields, s.indexScopes, key, newValue); verr != nil {
 		var uce *engine.UniqueConstraintError
 		if errors.As(verr, &uce) {
@@ -5239,7 +5332,7 @@ func (s *PebbleStateMachine) precheckAndUpdateIndexes(batch *pebble.Batch, key, 
 	}
 	// Uniqueness was pre-validated above, so any error here is a genuine
 	// storage fault and is correctly fatal.
-	if err := s.updateIndexesOnWrite(batch, key, oldValue, newValue); err != nil {
+	if err := s.updateIndexesOnWrite(batch, key, oldValue, newValue, indexed); err != nil {
 		return sm.Result{}, true, err
 	}
 	return sm.Result{}, false, nil
@@ -5276,8 +5369,9 @@ func (s *PebbleStateMachine) removeIndexesOnDelete(batch *pebble.Batch, key, old
 
 // dropStrictMarks clears the strict mark (indexUniqueStrict) of every strict
 // index whose scope holds key, for a write that changes key without
-// maintaining secondary indexes: an MVCC-compatible put or delete, or a
-// lease revoke deleting the keys bound to the lease. The index may no longer
+// maintaining secondary indexes: an MVCC-compatible put or delete outside the
+// form protocol.OpIndexedWrite, or a lease revoke deleting the keys bound to
+// the lease. The index may no longer
 // index every record in its scope, so the mark can no longer establish that
 // a same-definition strict create is safe to skip: the next strict create
 // rebuilds the index from its records and checks them for duplicates, as
@@ -5523,6 +5617,18 @@ func (s *PebbleStateMachine) keyIsAbsentInBatch(batch *pebble.Batch, key []byte)
 		return false, err
 	}
 	return false, nil
+}
+
+// valueInBatch returns key's value as the apply batch sees it, or nil when the
+// key is absent. Any other failure to read it is returned, classified as
+// keyIsAbsentInBatch classifies it.
+func (s *PebbleStateMachine) valueInBatch(batch *pebble.Batch, key []byte) ([]byte, error) {
+	value, err := s.getKeyInBatch(batch, key)
+	var notFound *kv.KeyNotFoundError
+	if errors.As(err, &notFound) {
+		return nil, nil
+	}
+	return value, err
 }
 
 // getKeyInBatch retrieves a key's value as the apply batch sees it: the
