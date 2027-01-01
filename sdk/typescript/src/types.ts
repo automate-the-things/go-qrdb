@@ -1013,8 +1013,9 @@ export interface TSListMetricsResponse {
  * - `0` = Cosine
  * - `1` = Euclidean
  * - `2` = DotProduct
+ * - `3` = Manhattan
  */
-export type DistanceMetric = 0 | 1 | 2;
+export type DistanceMetric = 0 | 1 | 2 | 3;
 
 /**
  * Vector index algorithm.

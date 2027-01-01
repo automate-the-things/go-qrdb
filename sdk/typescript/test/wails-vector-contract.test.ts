@@ -136,6 +136,22 @@ describe('WailsClient vector wire shapes', () => {
         expect(seen[0]!.at(-1)).toEqual({ namespace: 'ns', index_config: { num_bits: '6' }, shard_id: 2 });
     });
 
+    it('round-trips a Manhattan namespace from create to inspect', async () => {
+        let sent: Record<string, unknown> = {};
+        installVectorBinding({
+            CreateNamespace: async (...args: unknown[]) => {
+                sent = args.at(-1) as Record<string, unknown>;
+                return { success: true, timestamp: 1 };
+            },
+            GetNamespaceInfo: async () => sent,
+        });
+        const vector = new WailsClient().vector!;
+        await vector.createNamespace({ namespace: 'ns', dimension: 8, distanceMetric: 3, indexType: 3 });
+        expect(sent.distance_metric).toBe('manhattan');
+        const info = await vector.getNamespaceInfo({ namespace: 'ns' });
+        expect(info.distanceMetric).toBe(3);
+    });
+
     it('reports index_type of create, search and rebuild answers', async () => {
         const answer = async () => ({ success: true, timestamp: 1, results: [], index_type: 'ivf_pq' });
         installVectorBinding({

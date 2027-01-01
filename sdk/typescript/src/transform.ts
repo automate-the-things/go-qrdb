@@ -117,12 +117,12 @@ export function deepCamelToSnake(value: unknown): unknown {
 //
 //   - The Go REST API (pkg/api/rest/handlers_vector.go) accepts the service
 //     canonical tokens defined by the gRPC conversion maps in
-//     pkg/api/grpc/service_vector.go: "COSINE" / "L2" / "DOT_PRODUCT" and
-//     "HNSW" / "FLAT" / "IVF" / "IVF_PQ".
+//     pkg/api/grpc/service_vector.go: "COSINE" / "L2" / "DOT_PRODUCT" /
+//     "MANHATTAN" and "HNSW" / "FLAT" / "IVF" / "IVF_PQ".
 //   - The Wails IPC boundary unmarshals into the Go SDK transport structs
 //     (sdk/go/transport/vector_types.go), whose canonical tokens are
-//     "cosine" / "euclidean" / "dot_product" and "hnsw" / "flat" /
-//     "ivf_flat" / "ivf_pq".
+//     "cosine" / "euclidean" / "dot_product" / "manhattan" and "hnsw" /
+//     "flat" / "ivf_flat" / "ivf_pq".
 //
 // Each transport therefore adapts the numeric enum to its own wire contract
 // on requests, and parses wire strings back to the numeric enum on
@@ -135,6 +135,7 @@ const REST_DISTANCE_METRIC_TOKENS: Readonly<Record<DistanceMetric, string>> = {
     0: 'COSINE',
     1: 'L2',
     2: 'DOT_PRODUCT',
+    3: 'MANHATTAN',
 };
 
 /** REST wire tokens for VectorIndexType, indexed by numeric enum value. */
@@ -150,6 +151,7 @@ const IPC_DISTANCE_METRIC_TOKENS: Readonly<Record<DistanceMetric, string>> = {
     0: 'cosine',
     1: 'euclidean',
     2: 'dot_product',
+    3: 'manhattan',
 };
 
 /** Wails IPC (Go SDK transport) tokens for VectorIndexType. */
@@ -187,7 +189,7 @@ export function indexTypeToIpcWire(indexType: VectorIndexType): string {
  */
 export function wireToDistanceMetric(value: unknown): DistanceMetric {
     if (typeof value === 'number') {
-        return value === 0 || value === 2 ? (value as DistanceMetric) : 1;
+        return value === 0 || value === 2 || value === 3 ? (value as DistanceMetric) : 1;
     }
     if (typeof value === 'string') {
         switch (value.toUpperCase()) {
@@ -198,6 +200,8 @@ export function wireToDistanceMetric(value: unknown): DistanceMetric {
                 return 1;
             case 'DOT_PRODUCT':
                 return 2;
+            case 'MANHATTAN':
+                return 3;
         }
     }
     return 1;
