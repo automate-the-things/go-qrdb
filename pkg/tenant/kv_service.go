@@ -273,6 +273,17 @@ func (s *kvTenantService) swapRecord(ctx context.Context, tenantID string, mutat
 	return info, nil
 }
 
+// recordSwapper implements reservationRecords.
+func (s *kvTenantService) recordSwapper() tenantRecordSwapper {
+	swapper, _ := s.store.(tenantRecordSwapper)
+	return swapper
+}
+
+// recordKeys implements reservationRecords.
+func (s *kvTenantService) recordKeys(ctx context.Context) ([]string, error) {
+	return s.store.List(ctx, metadataPrefix)
+}
+
 // ListTenants returns metadata for all tenants stored under the metadata prefix.
 func (s *kvTenantService) ListTenants(ctx context.Context) ([]TenantInfo, error) {
 	keys, err := s.store.List(ctx, metadataPrefix)

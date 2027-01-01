@@ -297,10 +297,12 @@ type tenantRefusalJSON struct {
 // directly. This rebuilds the same "refusal" field from tenant.RefusalOf
 // for MCP's wire, which otherwise silently dropped it. NotEnforced is an
 // answer of the node and no part of the record, so it is named here too.
+// Reservations hides the record's, which are the layers' own bookkeeping.
 type tenantInfoJSON struct {
 	*tenant.TenantInfo
-	NotEnforced []string           `json:"not_enforced,omitempty"`
-	Refusal     *tenantRefusalJSON `json:"refusal,omitempty"`
+	Reservations *struct{}          `json:"reservations,omitempty"`
+	NotEnforced  []string           `json:"not_enforced,omitempty"`
+	Refusal      *tenantRefusalJSON `json:"refusal,omitempty"`
 }
 
 // tenantInfoToJSON converts info to its MCP wire shape, carrying its

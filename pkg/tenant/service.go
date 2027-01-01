@@ -161,6 +161,11 @@ type TenantInfo struct {
 	// administrator; nil for none. It limits nothing.
 	PlanRequest *PlanRequest `json:"plan_request,omitempty"`
 
+	// Reservations are what the layers above go-qrdb have reserved of the
+	// tenant's limits, one line for each resource (type Reservations). No transport
+	// returns them.
+	Reservations []reservation `json:"reservations,omitempty"`
+
 	// NotEnforced names, in order, the values in Quotas.Layers and
 	// Entitlements.Layers whose dimension nobody registered: go-qrdb keeps
 	// and returns them, and nothing in this deployment enforces them. Set on
