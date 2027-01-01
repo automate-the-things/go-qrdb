@@ -461,6 +461,49 @@ func TestInstallCarriedKeyring_RefusesAnotherBarrier(t *testing.T) {
 	}
 }
 
+// A posture record that does not decode says nothing about who manages the
+// tenant's key: the carried keyring is not installed, and the record stays.
+// Without a carried keyring the tenant comes back self-managed.
+func TestRestoreVolumeTenants_InvalidPostureRecord(t *testing.T) {
+	ctx := context.Background()
+	invalid := []byte("}{not valid json")
+	for _, carried := range []bool{true, false} {
+		t.Run(fmt.Sprintf("carried=%v", carried), func(t *testing.T) {
+			f := newRestoreFixture(t)
+			path := tenantBarrierPostureStorePrefix + f.tenantID
+			if err := f.system.Put(ctx, path, invalid); err != nil {
+				t.Fatal(err)
+			}
+			reg := f.restart(t)
+			if !carried {
+				if err := reg.RestoreVolumeTenants(ctx); err != nil {
+					t.Fatalf("RestoreVolumeTenants: %v", err)
+				}
+				if tb, err := reg.GetTenant(f.tenantID); err != nil || !tb.IsSealed() {
+					t.Fatalf("GetTenant = %v; want the tenant registered and sealed", err)
+				}
+				return
+			}
+
+			reg.SetCarriedRecoveryKeyrings(map[string][]byte{f.tenantID: []byte("keyring")})
+			err := reg.RestoreVolumeTenants(ctx)
+			var installErr *CarriedKeyringInstallError
+			if !errors.As(err, &installErr) || installErr.TenantID != f.tenantID || !errors.Is(err, errTenantPostureInvalid) {
+				t.Fatalf("RestoreVolumeTenants = %v; want a CarriedKeyringInstallError for the posture record", err)
+			}
+			if got, err := f.system.Get(ctx, path); err != nil || !bytes.Equal(got, invalid) {
+				t.Fatalf("posture record = %q, %v; want it as it was", got, err)
+			}
+			if _, err := reg.GetTenant(f.tenantID); !errors.Is(err, ErrTenantNotFound) {
+				t.Fatalf("GetTenant = %v, want ErrTenantNotFound", err)
+			}
+			if !reg.hasCarriedKeyring(f.tenantID) {
+				t.Fatal("the keyring was consumed without an install")
+			}
+		})
+	}
+}
+
 func TestIsStaleRecordError(t *testing.T) {
 	for _, err := range []error{ErrDecryptionFailed, ErrNotInitialized, ErrCorruptRootKey} {
 		if !isStaleRecordError(fmt.Errorf("unseal: %w", err)) {

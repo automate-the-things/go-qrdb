@@ -1356,10 +1356,14 @@ func (r *BarrierRegistry) persistTenantBarrierPosture(ctx context.Context, tenan
 	return r.system.Put(ctx, tenantBarrierPostureStorePrefix+tenantID, blob)
 }
 
+// errTenantPostureInvalid is a stored posture record that does not decode.
+var errTenantPostureInvalid = errors.New("qrdb/seal: tenant barrier posture record is not valid")
+
 // loadTenantBarrierPosture reads the persisted posture record for
 // tenantID. Returns (false, false, nil) when the key is absent or the
 // system barrier is sealed: the caller's fail-closed default (self-managed)
-// applies either way.
+// applies either way. A record that does not decode is
+// errTenantPostureInvalid with the decode error.
 func (r *BarrierRegistry) loadTenantBarrierPosture(ctx context.Context, tenantID string) (autoUnseal, found bool, err error) {
 	if r.system == nil || r.system.IsSealed() {
 		return false, false, nil
@@ -1373,9 +1377,7 @@ func (r *BarrierRegistry) loadTenantBarrierPosture(ctx context.Context, tenantID
 	}
 	var rec tenantBarrierPosture
 	if uerr := json.Unmarshal(data, &rec); uerr != nil {
-		// Corrupt entry: treat as absent so a fresh registration can overwrite,
-		// and the fail-closed (self-managed) default applies in the meantime.
-		return false, false, nil
+		return false, false, fmt.Errorf("%w: %w", errTenantPostureInvalid, uerr)
 	}
 	return rec.AutoUnseal, true, nil
 }

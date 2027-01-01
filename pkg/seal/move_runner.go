@@ -494,7 +494,8 @@ func (m *MoveStepRunner) assignmentPath(ctx context.Context, tenantID string) (s
 // persisted, and unseals an auto-unseal tenant through the system barrier,
 // as boot's RestoreVolumeTenants does: the tenant's host and shards attach
 // right after and read through the barrier. A self-managed tenant stays
-// sealed until its admin unseals it, as after a restart. A successful
+// sealed until its admin unseals it, as after a restart; a tenant whose
+// posture record does not decode is taken for one. A successful
 // re-attach ends the hold CloseVolumeTenant began. It is the barrier half of
 // a TenantStoreCloser's reopen.
 //
@@ -509,7 +510,7 @@ func (m *MoveStepRunner) assignmentPath(ctx context.Context, tenantID string) (s
 // *VolumeTenantRootMismatchError rather than serve the wrong directory.
 func (r *BarrierRegistry) ReopenVolumeTenant(ctx context.Context, tenantID string) error {
 	autoUnseal, _, err := r.loadTenantBarrierPosture(ctx, tenantID)
-	if err != nil {
+	if err != nil && !errors.Is(err, errTenantPostureInvalid) {
 		return err
 	}
 	registeredRoot, tb, registered := r.VolumeTenantDataRoot(tenantID)

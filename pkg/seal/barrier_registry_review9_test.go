@@ -161,6 +161,34 @@ func TestCloseVolumeTenant_WaitsForRunningRegistration(t *testing.T) {
 	}
 }
 
+// The move's reopen takes a tenant whose posture record does not decode for a
+// self-managed one: it is registered again, sealed.
+func TestReopenVolumeTenant_InvalidPostureStaysSealed(t *testing.T) {
+	parallelUnderFIPS(t)
+	reg, _, _ := newPooledRegistryUnsealed(t)
+	ctx := context.Background()
+	const tenantID = "vol-reopen-posture"
+	reserveVolumeTenant(t, reg, tenantID)
+	if _, _, err := reg.RegisterVolumeTenant(ctx, tenantID, true); err != nil {
+		t.Fatalf("RegisterVolumeTenant: %v", err)
+	}
+	if err := reg.InitializeTenant(ctx, tenantID, Credentials{}); err != nil {
+		t.Fatalf("InitializeTenant: %v", err)
+	}
+	if err := reg.CloseVolumeTenant(ctx, tenantID); err != nil {
+		t.Fatalf("CloseVolumeTenant: %v", err)
+	}
+	if err := reg.SystemBarrier().Put(ctx, tenantBarrierPostureStorePrefix+tenantID, []byte("}{")); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	if err := reg.ReopenVolumeTenant(ctx, tenantID); err != nil {
+		t.Fatalf("ReopenVolumeTenant: %v", err)
+	}
+	if tb, err := reg.GetTenant(tenantID); err != nil || !tb.IsSealed() {
+		t.Fatalf("GetTenant = %v; want the tenant registered and sealed", err)
+	}
+}
+
 // While a move holds a tenant, a reattach that is not the move's own reopen
 // -- a restore over the source directory -- is refused and inherits
 // nothing; the move's reopen keeps the incarnation (#2615 review 9,
