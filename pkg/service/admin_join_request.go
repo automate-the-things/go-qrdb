@@ -100,8 +100,8 @@ func (s *AdminService) ListPendingJoinRequests(ctx context.Context) ([]*PendingJ
 // operator's word alone, so it would admit the node around the gate.
 func (s *AdminService) ApproveJoinRequest(ctx context.Context, id, nodeID string, systemNode bool) error {
 	if systemNode {
-		return s.sayingSystemNode(ctx, actionApproveSystemNode, map[string]any{
-			"node": nodeID, "request_id": id, "system_node": true,
+		return s.sayingSystemNode(ctx, actionApproveSystemNode, true, map[string]any{
+			"node": nodeID, "request_id": id,
 		}, func(map[string]any) error { return s.approveJoinRequest(ctx, id, nodeID, true) })
 	}
 	return s.approveJoinRequest(ctx, id, nodeID, false)
