@@ -1391,7 +1391,7 @@ describe('tenant layer limits and entitlements cross the wire by the names they 
         vi.unstubAllGlobals();
     });
 
-    const limits = { 'media.max_streams': 12, 'media.max_rooms': 0, 'other.max_seats': -1 };
+    const limits = { 'media.max_streams': 12, 'media.max_rooms': 0, 'other.maxSeats': -1 };
     const grants = {
         'media.can_record': { granted: true },
         'media.video_codecs': { names: ['av1', 'opus'] },
@@ -1409,7 +1409,7 @@ describe('tenant layer limits and entitlements cross the wire by the names they 
             entitlements: { layers: { 'media.can_record': { granted: true } } },
             requested_at: '2026-01-02T03:04:05Z',
         },
-        not_enforced: ['other.max_seats'],
+        not_enforced: ['other.maxSeats'],
         // The one mock answers the capability report as well.
         activeFeatures: ['tenant-plan-record'],
     };
@@ -1454,7 +1454,7 @@ describe('tenant layer limits and entitlements cross the wire by the names they 
             entitlements: { layers: { 'media.can_record': { granted: true } } },
             requestedAt: '2026-01-02T03:04:05Z',
         });
-        expect(tenant.notEnforced).toEqual(['other.max_seats']);
+        expect(tenant.notEnforced).toEqual(['other.maxSeats']);
     });
 });
 
