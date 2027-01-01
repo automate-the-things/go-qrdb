@@ -28,3 +28,19 @@ func (n *Node) tenantEntitlements(cfg *qrdbconfig.Config) *quota.Entitlements {
 	}
 	return cfg.Tenant.DefaultEntitlements.ToEntitlements()
 }
+
+// nodePlans returns the node's catalogue of plans: the configuration's
+// tenant.plans when it is given, which an empty list is, else the plans the
+// embedding program ships. A catalogue with an error in it is refused. An
+// embedding program states every layer it holds, so a dimension nobody
+// registered is an error here.
+func nodePlans(cfg *qrdbconfig.Config, shipped quota.Catalogue) (quota.Catalogue, error) {
+	plans := cfg.Tenant.Plans
+	if plans == nil {
+		plans = shipped
+	}
+	if err := plans.Validate(quota.NewRegistry(false)); err != nil {
+		return nil, &qrdbconfig.ValidationError{Field: "tenant.plans", Reason: err.Error(), Err: err}
+	}
+	return plans, nil
+}
