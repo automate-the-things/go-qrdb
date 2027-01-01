@@ -24,6 +24,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/internal/tlstest"
+	"github.com/jeremyhahn/go-qrdb/pkg/tlsconfig"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
@@ -47,15 +49,14 @@ func startSNIProbe(t *testing.T) (server, caFile string, names func() []string) 
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"status":"ok"}`))
 	}))
-	srv.TLS = &tls.Config{
+	srv.TLS = tlstest.Listener(t, nil, tlsconfig.ServerOptions{
 		GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
 			mu.Lock()
 			defer mu.Unlock()
 			received = append(received, hello.ServerName)
 			return nil, nil
 		},
-		MinVersion: tls.VersionTLS13,
-	}
+	})
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
 	return srv.URL, writeCAFile(t, srv.Certificate().Raw), func() []string {
