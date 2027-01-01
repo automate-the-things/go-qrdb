@@ -150,6 +150,54 @@ func TestBindFirstAdmin_CancelledCallerUndoesOnLiveContext(t *testing.T) {
 	assert.True(t, undoHasDeadline, "the undo context is not bounded on its own")
 }
 
+// undoingBinder is a first-admin binder with an UndoFirstAdmin.
+type undoingBinder struct {
+	bindErr error
+	undo    func(ctx context.Context)
+}
+
+func (b *undoingBinder) BindFirstAdmin(context.Context, *TenantInfo) error { return b.bindErr }
+func (b *undoingBinder) UndoFirstAdmin(ctx context.Context)                { b.undo(ctx) }
+
+// The create undoes what its binder bound right before its record, when the
+// binder failed and when the swap that ends the create did.
+func TestBindFirstAdmin_UndoesTheBinderBeforeTheRecord(t *testing.T) {
+	failed := errors.New("test: failed")
+	for name, tc := range map[string]struct {
+		bindErr, endErr error
+		want            []string
+	}{
+		"bind fails": {bindErr: failed, want: []string{"first admin", "record"}},
+		"end fails":  {endErr: failed, want: []string{"first admin", "record"}},
+		"succeeds":   {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			var undone []string
+			binder := &undoingBinder{bindErr: tc.bindErr, undo: func(ctx context.Context) {
+				undone = append(undone, "first admin")
+				assert.NoError(t, ctx.Err(), "the undo ran on the caller's cancelled context")
+				_, bounded := ctx.Deadline()
+				assert.True(t, bounded, "the undo context is not bounded")
+				assert.Equal(t, "acme", FromContext(ctx))
+			}}
+			err := bindFirstAdmin(ctx, testLogger(), binder, &TenantInfo{ID: "acme"},
+				func(context.Context, string) error {
+					undone = append(undone, "record")
+					return nil
+				},
+				func(context.Context, string) (*TenantInfo, error) { return &TenantInfo{ID: "acme"}, tc.endErr })
+			assert.Equal(t, tc.want, undone)
+			if tc.want == nil {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, failed)
+		})
+	}
+}
+
 func TestCreateTenant_Raft_BindFailureUndoesTheCreate(t *testing.T) {
 	svc, reg := newRaftService(t)
 	ctx, cancel := context.WithCancel(context.Background())

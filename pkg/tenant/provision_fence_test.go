@@ -739,6 +739,36 @@ func TestCreateTenant_BindErrorLeavesFencedTenantProvisioning(t *testing.T) {
 	}
 }
 
+// A fenced create keeps what its binder bound, when the binder failed and
+// when the activation did.
+func TestCreateTenant_FencedCreateKeepsTheFirstAdmin(t *testing.T) {
+	errBind := errors.New("test: bind failed")
+	for name, bindErr := range map[string]error{"bind fails": errBind, "activation fails": nil} {
+		t.Run(name, func(t *testing.T) {
+			eachFenceHarness(t, func(t *testing.T, h *fenceHarness) {
+				want := errBind
+				if bindErr == nil {
+					want = errTestStore
+					batches := 0
+					h.hooks.before = func([]kvstore.KV) error {
+						if batches++; batches > 1 {
+							return errTestStore
+						}
+						return nil
+					}
+				}
+				binder := &undoingBinder{bindErr: bindErr, undo: func(context.Context) {
+					t.Error("a fenced create undid its first admin")
+				}}
+				_, err := h.svc.CreateTenant(context.Background(), "acme", "Acme", h.isolation, WithProvisionFence(), WithFirstAdmin(binder))
+				require.ErrorIs(t, err, want)
+				requireCleanupRefused(t, err)
+				assert.Equal(t, StatusProvisioning, h.status(t))
+			})
+		})
+	}
+}
+
 // The platform's init claim is refused after the record committed. A fenced
 // create leaves the tenant as it is there too.
 func TestCreateTenant_RefusedClaimLeavesFencedTenantProvisioning(t *testing.T) {

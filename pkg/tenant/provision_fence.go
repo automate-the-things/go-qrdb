@@ -299,7 +299,7 @@ func (c *fencedCreate) commit(ctx context.Context, record []byte, release undoRe
 // the binder does, the swap that moves the record to end compares the fence,
 // and a failure undoes nothing. The undo is refused without asking the store:
 // a swap whose outcome is unknown may have landed, and its fence is then gone
-// with it.
+// with it. What the binder bound stays too: beating has no UndoFirstAdmin.
 func (c *fencedCreate) bindFirstAdmin(ctx context.Context, records tenantRecordReader, binder FirstAdminBinder, info *TenantInfo, end Status) error {
 	beating := FirstAdminBinderFunc(func(ctx context.Context, info *TenantInfo) error {
 		stop := c.startBeat(ctx)
