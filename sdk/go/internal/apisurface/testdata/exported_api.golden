@@ -9362,11 +9362,12 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.UpdateTenantQuotas	method(
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.UpdateUser	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.UpdateUserRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.User, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.UpsertVector	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.UpsertVectorRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.UpsertVectorResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.VerifyBackup	method(ctx context.Context, id string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.VerifyResult, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.VlogAddCosignatures	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.AddCosignaturesRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.AddCosignaturesResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.VlogAppend	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.AppendRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.AppendResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.VlogCreate	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.CreateRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.CreateResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.VlogExpireBodies	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.ExpireRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.ExpireResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.VlogGet	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.GetRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.GetResult, error)
-github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.VlogHead	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.LogRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.Head, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.VlogHead	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.HeadRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.Head, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.VlogList	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.ListRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.ListResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.VlogProveConsistency	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.ConsistencyRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.ConsistencyProof, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.VlogProveInclusion	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.InclusionRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.InclusionProof, error)
@@ -12093,11 +12094,12 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.VerifyResult.Errors	field []strin
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.VerifyResult.ExpectedChecksum	field string `json:"expected_checksum"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.VerifyResult.Valid	field bool `json:"valid"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.VlogClient	type interface
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.VlogClient.VlogAddCosignatures	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.AddCosignaturesRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.AddCosignaturesResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.VlogClient.VlogAppend	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.AppendRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.AppendResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.VlogClient.VlogCreate	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.CreateRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.CreateResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.VlogClient.VlogExpireBodies	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.ExpireRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.ExpireResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.VlogClient.VlogGet	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.GetRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.GetResult, error)
-github.com/jeremyhahn/go-qrdb/sdk/go/transport.VlogClient.VlogHead	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.LogRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.Head, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.VlogClient.VlogHead	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.HeadRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.Head, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.VlogClient.VlogList	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.ListRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.ListResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.VlogClient.VlogProveConsistency	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.ConsistencyRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.ConsistencyProof, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.VlogClient.VlogProveInclusion	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.InclusionRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.InclusionProof, error)
@@ -12641,11 +12643,12 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.UpsertVector	m
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.UserAuthFactorClient	method (*T)() github.com/jeremyhahn/go-qrdb/sdk/go/transport.UserAuthFactorClient
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.VerifyBackup	method (*T)(ctx context.Context, id string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.VerifyResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.VerifyFactor	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.VerifyFactorRequest) error
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.VlogAddCosignatures	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.AddCosignaturesRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.AddCosignaturesResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.VlogAppend	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.AppendRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.AppendResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.VlogCreate	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.CreateRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.CreateResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.VlogExpireBodies	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.ExpireRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.ExpireResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.VlogGet	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.GetRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.GetResult, error)
-github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.VlogHead	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.LogRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.Head, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.VlogHead	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.HeadRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.Head, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.VlogList	method (*T)(ctx context.Context, _ *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.ListRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.ListResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.VlogProveConsistency	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.ConsistencyRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.ConsistencyProof, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.VlogProveInclusion	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.InclusionRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.InclusionProof, error)
@@ -13043,11 +13046,12 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.VerifyBackup	metho
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.VerifyChain	method (*T)(ctx context.Context) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.AuditVerifyResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.VerifyFactor	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.VerifyFactorRequest) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.VerifyReplicatedChain	method (*T)(ctx context.Context, tenantID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ChainContinuityResult, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.VlogAddCosignatures	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.AddCosignaturesRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.AddCosignaturesResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.VlogAppend	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.AppendRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.AppendResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.VlogCreate	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.CreateRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.CreateResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.VlogExpireBodies	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.ExpireRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.ExpireResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.VlogGet	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.GetRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.GetResult, error)
-github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.VlogHead	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.LogRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.Head, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.VlogHead	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.HeadRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.Head, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.VlogList	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.ListRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.ListResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.VlogProveConsistency	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.ConsistencyRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.ConsistencyProof, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.VlogProveInclusion	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.InclusionRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.InclusionProof, error)
@@ -13384,11 +13388,12 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.VerifyBackup	method
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.VerifyChain	method (*T)(ctx context.Context) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.AuditVerifyResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.VerifyFactor	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.VerifyFactorRequest) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.VerifyReplicatedChain	method (*T)(ctx context.Context, tenantID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ChainContinuityResult, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.VlogAddCosignatures	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.AddCosignaturesRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.AddCosignaturesResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.VlogAppend	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.AppendRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.AppendResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.VlogCreate	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.CreateRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.CreateResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.VlogExpireBodies	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.ExpireRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.ExpireResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.VlogGet	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.GetRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.GetResult, error)
-github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.VlogHead	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.LogRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.Head, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.VlogHead	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.HeadRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.Head, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.VlogList	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.ListRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.ListResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.VlogProveConsistency	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.ConsistencyRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.ConsistencyProof, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.VlogProveInclusion	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.InclusionRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.InclusionProof, error)
@@ -13769,11 +13774,12 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.VerifyBackup	metho
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.VerifyChain	method (*T)(ctx context.Context) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.AuditVerifyResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.VerifyFactor	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.VerifyFactorRequest) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.VerifyReplicatedChain	method (*T)(ctx context.Context, tenantID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ChainContinuityResult, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.VlogAddCosignatures	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.AddCosignaturesRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.AddCosignaturesResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.VlogAppend	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.AppendRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.AppendResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.VlogCreate	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.CreateRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.CreateResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.VlogExpireBodies	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.ExpireRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.ExpireResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.VlogGet	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.GetRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.GetResult, error)
-github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.VlogHead	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.LogRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.Head, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.VlogHead	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.HeadRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.Head, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.VlogList	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.ListRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.ListResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.VlogProveConsistency	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.ConsistencyRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.ConsistencyProof, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.VlogProveInclusion	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.InclusionRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.InclusionProof, error)
@@ -14117,11 +14123,12 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.VerifyBackup	metho
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.VerifyChain	method (*T)(ctx context.Context) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.AuditVerifyResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.VerifyFactor	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.VerifyFactorRequest) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.VerifyReplicatedChain	method (*T)(ctx context.Context, tenantID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ChainContinuityResult, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.VlogAddCosignatures	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.AddCosignaturesRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.AddCosignaturesResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.VlogAppend	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.AppendRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.AppendResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.VlogCreate	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.CreateRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.CreateResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.VlogExpireBodies	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.ExpireRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.ExpireResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.VlogGet	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.GetRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.GetResult, error)
-github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.VlogHead	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.LogRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.Head, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.VlogHead	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.HeadRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.Head, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.VlogList	method (*T)(ctx context.Context, _ *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.ListRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.ListResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.VlogProveConsistency	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.ConsistencyRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.ConsistencyProof, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.VlogProveInclusion	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.InclusionRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.InclusionProof, error)
@@ -14458,11 +14465,12 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.VerifyBackup	metho
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.VerifyChain	method (*T)(ctx context.Context) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.AuditVerifyResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.VerifyFactor	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.VerifyFactorRequest) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.VerifyReplicatedChain	method (*T)(ctx context.Context, tenantID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ChainContinuityResult, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.VlogAddCosignatures	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.AddCosignaturesRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.AddCosignaturesResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.VlogAppend	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.AppendRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.AppendResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.VlogCreate	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.CreateRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.CreateResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.VlogExpireBodies	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.ExpireRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.ExpireResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.VlogGet	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.GetRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.GetResult, error)
-github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.VlogHead	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.LogRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.Head, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.VlogHead	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.HeadRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.Head, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.VlogList	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.ListRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.ListResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.VlogProveConsistency	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.ConsistencyRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.ConsistencyProof, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.VlogProveInclusion	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.InclusionRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.InclusionProof, error)
@@ -14472,6 +14480,12 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.Watch	method (*T)(
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.WatchPrefix	method (*T)(ctx context.Context, prefix string, opts github.com/jeremyhahn/go-qrdb/sdk/go/transport.WatchOptions) (<-chan github.com/jeremyhahn/go-qrdb/sdk/go/transport.WatchResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.WithDatabase	method (*T)(database string) (github.com/jeremyhahn/go-qrdb/sdk/go/transport.Transport, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.WithdrawFeature	method (*T)(ctx context.Context, feature string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.FeatureWithdrawal, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.AddCosignaturesRequest	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.AddCosignaturesRequest.Checkpoint	field []byte `json:"checkpoint"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.AddCosignaturesRequest.Log	field string `json:"log"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.AddCosignaturesResult	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.AddCosignaturesResult.Checkpoint	field []byte `json:"checkpoint"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.AddCosignaturesResult.Report	field github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.CosignReport `json:"report"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.AppendRequest	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.AppendRequest.Entries	field [][]byte `json:"entries"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.AppendRequest.Log	field string `json:"log"`
@@ -14486,9 +14500,20 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.ConsistencyRequest	type 
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.ConsistencyRequest.Log	field string `json:"log"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.ConsistencyRequest.Size1	field uint64 `json:"size1"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.ConsistencyRequest.Size2	field uint64 `json:"size2"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.CosignReport	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.CosignReport.Cosignatures	field []github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.Cosignature `json:"cosignatures"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.CosignReport.Cosigned	field bool `json:"cosigned"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.CosignReport.Root	field []byte `json:"root,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.CosignReport.Size	field uint64 `json:"size"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.CosignReport.Threshold	field int `json:"threshold"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.Cosignature	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.Cosignature.Cosigner	field string `json:"cosigner"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.Cosignature.Timestamp	field uint64 `json:"timestamp"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.Create	func(id github.com/jeremyhahn/go-qrdb/pkg/vlog.LogID, key *github.com/jeremyhahn/go-qrdb/pkg/vlog.HeadKey) *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.CreateResult
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.CreateRequest	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.CreateRequest.AllowExpireBodies	field bool `json:"allow_expire_bodies,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.CreateRequest.CosignThreshold	field int `json:"cosign_threshold,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.CreateRequest.Cosigners	field []github.com/jeremyhahn/go-qrdb/pkg/vlog.CosignerKey `json:"cosigners,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.CreateRequest.Log	field string `json:"log"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.CreateRequest.Origin	field string `json:"origin,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.CreateRequest.SigningKeyType	field github.com/jeremyhahn/go-qrdb/pkg/vlog.SignatureType `json:"signing_key_type,omitempty"`
@@ -14518,12 +14543,16 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.Head	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.Head.BodiesFrom	field uint64 `json:"bodies_from"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.Head.Checkpoint	field []byte `json:"checkpoint,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.Head.CheckpointSize	field uint64 `json:"checkpoint_size"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.Head.Report	field *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.CosignReport `json:"report,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.Head.Root	field []byte `json:"root"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.Head.Size	field uint64 `json:"size"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.HeadKey	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.HeadKey.PublicKey	field []byte `json:"public_key"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.HeadKey.Version	field uint32 `json:"version"`
-github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.HeadOf	func(h github.com/jeremyhahn/go-qrdb/pkg/vlog.Head) *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.Head
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.HeadOf	func(h github.com/jeremyhahn/go-qrdb/pkg/vlog.Head, report *github.com/jeremyhahn/go-qrdb/pkg/vlog.CosignReport) *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.Head
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.HeadRequest	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.HeadRequest.Cosigned	field bool `json:"cosigned,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.HeadRequest.Log	field string `json:"log"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.InclusionProof	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.InclusionProof.Hashes	field [][]byte `json:"hashes"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.InclusionProof.Index	field uint64 `json:"index"`
@@ -14539,6 +14568,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.ListResult	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.ListResult.Logs	field []string `json:"logs"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.LogRequest	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.LogRequest.Log	field string `json:"log"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.Report	func(r github.com/jeremyhahn/go-qrdb/pkg/vlog.CosignReport) github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.CosignReport
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.RotateKeyRequest	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.RotateKeyRequest.Log	field string `json:"log"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.RotateKeyRequest.SigningKeyType	field github.com/jeremyhahn/go-qrdb/pkg/vlog.SignatureType `json:"signing_key_type"`

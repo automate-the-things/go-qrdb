@@ -424,8 +424,21 @@ strings:
 | Consistency proof | `GET /vlog/proof/consistency` | `VlogProveConsistency` | `vlog.ProveConsistency` | `qrdb_vlog_prove_consistency` | `ProveConsistency` | `vlog:proof` |
 | Head | `GET /vlog/head` | `VlogHead` | `vlog.Head` | `qrdb_vlog_head` | `Head` | `vlog:head` |
 | Sign head | `POST /vlog/head/sign` | `VlogSignHead` | `vlog.SignHead` | `qrdb_vlog_sign_head` | `SignHead` | `vlog:sign_head` |
+| Add cosignatures | `POST /vlog/cosignatures` | `VlogAddCosignatures` | `vlog.AddCosignatures` | `qrdb_vlog_add_cosignatures` | `AddCosignatures` | `vlog:cosign` |
 | Rotate key | `POST /vlog/key/rotate` | `VlogRotateKey` | `vlog.RotateKey` | `qrdb_vlog_rotate_key` | `RotateKey` | `vlog:sign_head` |
 | Expire bodies | `POST /vlog/expire` | `VlogExpireBodies` | `vlog.ExpireBodies` | `qrdb_vlog_expire_bodies` | `ExpireBodies` | `vlog:expire` |
+
+A log created with `cosigners` and `cosign_threshold` takes the C2SP
+cosignatures of those parties on its checkpoints. Adding them sends the
+checkpoint note with the cosigners' lines; each line is verified under a key
+of the log before it is stored, so `vlog:cosign`, which Admin and Operator
+hold, only bounds who may ask. The answer is the stored note and its report:
+the size and root, each cosigner that signed and when, the threshold, and
+`cosigned`, true once that many parties have signed. The head of such a log
+carries the same report. With `cosigned` set, the head's `checkpoint` is the
+newest one that meets the threshold among the log's last 1000 checkpoints; when
+none does, it has no checkpoint and the report says `cosigned: false`. `size`
+and `root` stay those of the tree.
 
 Rotating the head-signing key is a use of that key, like signing a head, so
 it is gated on `vlog:sign_head`: an Operator rotates, and an Admin is refused.
@@ -450,13 +463,14 @@ base64:
 | Route | Request |
 |---|---|
 | `GET /vlog/logs` | none; the logs of the request's database |
-| `POST /vlog/log` | `{"log", "origin", "verifier_keys", "allow_expire_bodies", "signing_key_type"}`; `signing_key_type` is `ed25519`, `ecdsa-p256-sha256` or absent for a log with no key |
+| `POST /vlog/log` | `{"log", "origin", "verifier_keys", "allow_expire_bodies", "signing_key_type", "cosigners", "cosign_threshold"}`; `signing_key_type` is `ed25519`, `ecdsa-p256-sha256` or absent for a log with no key; the last two are for a cosigned log |
 | `POST /vlog/append` | `{"log", "entries"}` |
 | `GET /vlog/entries` | `log`, and optional `from` and `limit` |
 | `GET /vlog/proof/inclusion` | `log`, `index`, `size` |
 | `GET /vlog/proof/consistency` | `log`, `size1`, `size2` |
-| `GET /vlog/head` | `log` |
+| `GET /vlog/head` | `log`, and optional `cosigned` (`true` or `false`) |
 | `POST /vlog/head/sign` | `{"log"}` |
+| `POST /vlog/cosignatures` | `{"log", "checkpoint"}`; `checkpoint` is the signed note with the cosigners' lines |
 | `POST /vlog/key/rotate` | `{"log", "signing_key_type"}`; `signing_key_type` is `ed25519` or `ecdsa-p256-sha256`, and is required |
 | `POST /vlog/expire` | `{"log", "cutoff"}` |
 
@@ -466,11 +480,11 @@ integer with `InvalidParameterError`, before the service is reached.
 
 | Condition | REST | gRPC / Unix |
 |---|---|---|
-| Invalid tenant, log name, descriptor, append batch, key type, or an empty checkpoint | 400 | `INVALID_ARGUMENT` |
+| Invalid tenant, log name, descriptor, append batch, key type, an empty checkpoint, or a cosignature line that does not verify or is by no cosigner of the log | 400 | `INVALID_ARGUMENT` |
 | Log or checkpoint already exists | 409 | `ALREADY_EXISTS` |
 | Unknown log or key | 404 | `NOT_FOUND` |
 | Size or index beyond the tree | 416 | `OUT_OF_RANGE` |
-| Expiry on a log that does not allow it, checkpoint root mismatch, invalid signing key | 409 | `FAILED_PRECONDITION` |
+| Expiry on a log that does not allow it, checkpoint root mismatch, a cosigned note whose text is not the stored checkpoint's, invalid signing key | 409 | `FAILED_PRECONDITION` |
 | Key version conflict | 409 | `ABORTED` |
 | Head signature failure | 500 | `INTERNAL` |
 | Corrupt log table | 500 | `DATA_LOSS` |

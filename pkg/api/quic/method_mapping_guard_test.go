@@ -137,6 +137,7 @@ var expectedMethodPerms = map[string]permission.Permission{
 	"vlog.ProveConsistency":              permission.VlogProof,
 	"vlog.Head":                          permission.VlogHead,
 	"vlog.SignHead":                      permission.VlogSignHead,
+	"vlog.AddCosignatures":               permission.VlogCosign,
 	"vlog.RotateKey":                     permission.VlogSignHead,
 	"vlog.ExpireBodies":                  permission.VlogExpire,
 	"admin.Status":                       permission.AdminStatus,

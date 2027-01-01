@@ -574,7 +574,7 @@ func TestLogService_ReadsTheAuditInstance(t *testing.T) {
 	var routed []vlog.LogID
 	svc := newTestLogService(t, readHost(func(q interface{}) (interface{}, error) {
 		switch r := q.(type) {
-		case vlog.HeadRequest:
+		case vlog.CosignedHeadRequest:
 			routed = append(routed, r.ID)
 		case vlog.InclusionRequest:
 			routed = append(routed, r.ID)

@@ -18,10 +18,13 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -208,9 +211,9 @@ func TestPrintVlogHashes_EmptyPrintsNothing(t *testing.T) {
 	}
 }
 
-func TestNewVlogCmd_RegistersTheTenVerbs(t *testing.T) {
+func TestNewVlogCmd_RegistersTheVerbs(t *testing.T) {
 	cmd := newVlogCmd()
-	want := []string{"append", "create", "expire", "get", "head", "list", "prove-consistency", "prove-inclusion", "rotate-key", "sign-head"}
+	want := []string{"add-cosignatures", "append", "create", "expire", "get", "head", "list", "prove-consistency", "prove-inclusion", "rotate-key", "sign-head"}
 	var got []string
 	for _, sub := range cmd.Commands() {
 		got = append(got, sub.Name())
@@ -367,6 +370,72 @@ func TestVlogSignHead_SecondSignAtTheSameSizeIsRefused(t *testing.T) {
 	}
 	cli.must("append", "--log", "ledger", "--entry", "b")
 	cli.must("sign-head", "--log", "ledger")
+}
+
+// cosignerFlag is k as --cosigner takes it.
+func cosignerFlag(k vlog.CosignerKey) string {
+	return "name=" + k.Name + ",party=" + k.Party + ",type=" + string(k.Type) + ",key=" + base64.StdEncoding.EncodeToString(k.PublicKey)
+}
+
+// TestVlogAddCosignaturesCommand hands in a co-signer's line from a file and
+// from stdin: the command and the head after it report the co-signer.
+func TestVlogAddCosignaturesCommand(t *testing.T) {
+	cli := newVlogCLI(t)
+	w := servicetest.NewCosigner(t, "w1.example.com")
+	out, err := cli.run("json", "create", "--log", "ledger", "--origin", servicetest.LogOrigin, "--signing-key-type", "ed25519",
+		"--cosigner", cosignerFlag(w.Key), "--cosign-threshold", "1")
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	var created vlogwire.CreateResult
+	if err := json.Unmarshal([]byte(out), &created); err != nil || created.Key == nil {
+		t.Fatalf("create printed %q: %v", out, err)
+	}
+	cli.must("append", "--log", "ledger", "--entry", "a")
+	note := []byte(cli.must("sign-head", "--log", "ledger"))
+	requireContains(t, cli.must("head", "--log", "ledger"), "Cosigned:        false (threshold 1)")
+	requireContains(t, cli.must("head", "--log", "ledger", "--cosigned"), "Checkpoint size: 0", "Cosigned:        false (threshold 1)")
+
+	cosigned := w.Cosign(t, servicetest.LogOrigin, vlog.HeadKey{Version: created.Key.Version, PublicKey: created.Key.PublicKey}, note)
+	path := filepath.Join(t.TempDir(), "cosigned")
+	if err := os.WriteFile(path, cosigned, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	report := []string{"Cosigned:        true (threshold 1)", "Cosigner:        w1.example.com at ", string(cosigned)}
+	requireContains(t, cli.must("add-cosignatures", "--log", "ledger", "--checkpoint", path), report...)
+	requireContains(t, cli.must("head", "--log", "ledger", "--cosigned"), report...)
+
+	var buf bytes.Buffer
+	outputWriter = &buf
+	cmd := newVlogCmd()
+	cmd.SetIn(bytes.NewReader(cosigned))
+	cmd.SetArgs([]string{"add-cosignatures", "--log", "ledger", "--checkpoint", "-"})
+	if err := cmd.ExecuteContext(context.Background()); err != nil {
+		t.Fatalf("add-cosignatures from stdin: %v", err)
+	}
+	requireContains(t, buf.String(), report...)
+
+	var unread *FileReadError
+	if _, err := cli.run("table", "add-cosignatures", "--log", "ledger", "--checkpoint", path+".absent"); !errors.As(err, &unread) {
+		t.Fatalf("absent file: err = %v (%T), want *FileReadError", err, err)
+	}
+	if _, err := cli.run("table", "add-cosignatures", "--log", "ledger", "--checkpoint", "-"); err == nil {
+		t.Fatal("an empty checkpoint was accepted")
+	}
+}
+
+func TestVlogCreate_RefusesABadCosigner(t *testing.T) {
+	cli := newVlogCLI(t)
+	for _, value := range []string{
+		"", "w1", "name=w1,party=p,type=ed25519", "name=w1,party=p,type=ed25519,key=!!",
+		"name=w1,name=w2,party=p,type=ed25519,key=aGk=", "name=w1,party=p,type=ed25519,key=aGk=,note=x",
+	} {
+		_, err := cli.run("table", "create", "--log", "l", "--origin", servicetest.LogOrigin, "--cosigner", value)
+		var bad *InvalidFlagValueError
+		if !errors.As(err, &bad) || bad.Flag != "cosigner" {
+			t.Errorf("--cosigner %q: err = %v (%T), want *InvalidFlagValueError", value, err, err)
+		}
+	}
 }
 
 func TestVlogRotateKey_AdvancesTheKeyVersion(t *testing.T) {

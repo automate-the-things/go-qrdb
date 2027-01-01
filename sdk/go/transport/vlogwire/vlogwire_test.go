@@ -123,14 +123,14 @@ func TestConsistency_EqualSizesHaveNoHashes(t *testing.T) {
 }
 
 func TestHeadOf_CarriesTheHeadAndCheckpoint(t *testing.T) {
-	got := HeadOf(vlog.Head{Size: 9, Root: []byte{1}, BodiesFrom: 2, Checkpoint: []byte{2}, CheckpointSize: 8})
+	got := HeadOf(vlog.Head{Size: 9, Root: []byte{1}, BodiesFrom: 2, Checkpoint: []byte{2}, CheckpointSize: 8}, nil)
 	if s := encode(t, got); s != `{"size":9,"root":"AQ==","bodies_from":2,"checkpoint":"Ag==","checkpoint_size":8}` {
 		t.Fatalf("HeadOf = %s", s)
 	}
 }
 
 func TestHeadOf_NoCheckpointOmitsIt(t *testing.T) {
-	got := HeadOf(vlog.Head{Size: 1, Root: []byte{1}})
+	got := HeadOf(vlog.Head{Size: 1, Root: []byte{1}}, nil)
 	if s := encode(t, got); s != `{"size":1,"root":"AQ==","bodies_from":0,"checkpoint_size":0}` {
 		t.Fatalf("HeadOf = %s", s)
 	}

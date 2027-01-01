@@ -314,6 +314,7 @@ var expectedToolPerms = map[string]permission.Permission{
 	"qrdb_vlog_prove_consistency":                permission.VlogProof,
 	"qrdb_vlog_head":                             permission.VlogHead,
 	"qrdb_vlog_sign_head":                        permission.VlogSignHead,
+	"qrdb_vlog_add_cosignatures":                 permission.VlogCosign,
 	"qrdb_vlog_rotate_key":                       permission.VlogSignHead,
 	"qrdb_vlog_expire_bodies":                    permission.VlogExpire,
 	"qrdb_abac_policy_create":                    permission.ABACPoliciesCreate,

@@ -98,8 +98,9 @@ func (b *VlogBinding) ProveConsistency(database string, req *vlogwire.Consistenc
 	return vlogCall(b, "ProveConsistency", database, req, transport.VlogClient.VlogProveConsistency)
 }
 
-// Head returns a log's current tree head and latest checkpoint.
-func (b *VlogBinding) Head(database string, req *vlogwire.LogRequest) (*vlogwire.Head, error) {
+// Head returns a log's current tree head and latest checkpoint, with the
+// co-signers whose cosignatures the checkpoint carries.
+func (b *VlogBinding) Head(database string, req *vlogwire.HeadRequest) (*vlogwire.Head, error) {
 	return vlogCall(b, "Head", database, req, transport.VlogClient.VlogHead)
 }
 
@@ -107,6 +108,11 @@ func (b *VlogBinding) Head(database string, req *vlogwire.LogRequest) (*vlogwire
 // signed note.
 func (b *VlogBinding) SignHead(database string, req *vlogwire.LogRequest) (*vlogwire.SignHeadResult, error) {
 	return vlogCall(b, "SignHead", database, req, transport.VlogClient.VlogSignHead)
+}
+
+// AddCosignatures adds co-signers' lines to a checkpoint of a log.
+func (b *VlogBinding) AddCosignatures(database string, req *vlogwire.AddCosignaturesRequest) (*vlogwire.AddCosignaturesResult, error) {
+	return vlogCall(b, "AddCosignatures", database, req, transport.VlogClient.VlogAddCosignatures)
 }
 
 // RotateKey rotates a log's head-signing key; a checkpoint signed under an

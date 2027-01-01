@@ -205,6 +205,115 @@ func TestAddCosignatures_LaterLineReplacesEarlier(t *testing.T) {
 	}
 }
 
+// readCosignedHead reads l's head as a reader gets it.
+func (l *cosignedLog) readCosignedHead(t *testing.T, cosigned bool) *CosignedHead {
+	t.Helper()
+	got, err := Read(l.stg, CosignedHeadRequest{ID: testLog, Cosigned: cosigned})
+	if err != nil {
+		t.Fatalf("read the head, cosigned %v: %v", cosigned, err)
+	}
+	return got.(*CosignedHead)
+}
+
+// TestReadCosignedHead_ReportsTheCheckpoint reads the head before and after
+// each of two parties signs, and again once a later checkpoint has no line:
+// the latest head reports itself, the cosigned one stays where it was met.
+func TestReadCosignedHead_ReportsTheCheckpoint(t *testing.T) {
+	l := newCosignLog(t)
+	w1, k1 := newTestCosigner(t, l, "w1.example.com")
+	w2, k2 := newMLDSACosigner(t, l, "w2.example.com")
+	c := newCosignedLog(t, l, 2, k1, k2)
+
+	want := func(cosigned bool, size uint64, lines int, met bool) {
+		t.Helper()
+		h := c.readCosignedHead(t, cosigned)
+		if h.CheckpointSize != size || (h.Checkpoint == nil) != (size == 0) {
+			t.Fatalf("head, cosigned %v: checkpoint of size %d (%q), want %d", cosigned, h.CheckpointSize, h.Checkpoint, size)
+		}
+		if h.Report == nil || h.Report.Threshold != 2 || h.Report.Size != size || len(h.Report.Cosignatures) != lines || h.Report.Cosigned != met {
+			t.Fatalf("head, cosigned %v: report %+v, want size %d, %d lines, cosigned %v", cosigned, h.Report, size, lines, met)
+		}
+	}
+	want(false, 6, 0, false)
+	want(true, 0, 0, false)
+
+	if err := c.add(signAt(t, w1, c.note, 0)); err != nil {
+		t.Fatalf("add w1: %v", err)
+	}
+	want(false, 6, 1, false)
+	want(true, 0, 0, false)
+
+	if err := c.add(signAt(t, w2, c.note, 0)); err != nil {
+		t.Fatalf("add w2: %v", err)
+	}
+	want(false, 6, 2, true)
+	want(true, 6, 2, true)
+
+	c.checkpointAt(t, 9)
+	want(false, 9, 0, false)
+	want(true, 6, 2, true)
+	if h := c.readCosignedHead(t, true); h.Size != 9 {
+		t.Fatalf("the tree size of a cosigned head = %d, want the current 9", h.Size)
+	}
+}
+
+// TestReadCosignedHead_NoCosigners reads the head of a log that configures
+// none: it has no report, and no checkpoint of it is cosigned.
+func TestReadCosignedHead_NoCosigners(t *testing.T) {
+	c := newCosignedLog(t, newCosignLog(t), 0)
+	if h := c.readCosignedHead(t, false); h.Report != nil || !bytes.Equal(h.Checkpoint, c.note) {
+		t.Fatalf("head = %+v, want the checkpoint and no report", h)
+	}
+	if h := c.readCosignedHead(t, true); h.Report != nil || h.Checkpoint != nil || h.CheckpointSize != 0 {
+		t.Fatalf("cosigned head = %+v, want no checkpoint and no report", h)
+	}
+}
+
+// TestReadCosignedHead_NoCheckpoint reads a head nobody has signed yet: the
+// report names the threshold.
+func TestReadCosignedHead_NoCheckpoint(t *testing.T) {
+	l := newCosignLog(t)
+	_, k := newTestCosigner(t, l, "w1.example.com")
+	l.desc.Cosigners, l.desc.CosignThreshold = []CosignerKey{k}, 1
+	c := &cosignedLog{cosignLog: l}
+	l.chain, l.stg = NewChain(), memory.NewStorage()
+	if err := l.chain.Create(l.stg, testLog, l.desc); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	for _, cosigned := range []bool{false, true} {
+		if h := c.readCosignedHead(t, cosigned); h.Checkpoint != nil || h.Report == nil || h.Report.Threshold != 1 || h.Report.Cosigned {
+			t.Fatalf("head, cosigned %v = %+v, want no checkpoint and a threshold of 1", cosigned, h)
+		}
+	}
+}
+
+// TestReadCosignedHead_DamagedRecords checks that a stored checkpoint that no
+// longer verifies, parses or is keyed as one fails the read.
+func TestReadCosignedHead_DamagedRecords(t *testing.T) {
+	l := newCosignLog(t)
+	w, k := newTestCosigner(t, l, "w1.example.com")
+	c := newCosignedLog(t, l, 1, k)
+	signed := rewriteLastSignature(t, signAt(t, w, c.note, 0), func(sig []byte) []byte {
+		sig[len(sig)-1] ^= 1
+		return sig
+	})
+	for name, damage := range map[string]struct{ key, note []byte }{
+		"bad line":  {checkpointKey(testLog, 6), signed},
+		"no note":   {checkpointKey(testLog, 6), []byte("x")},
+		"short key": {append(checkpointPrefix(testLog), 0xff), signed},
+	} {
+		if err := l.stg.Set(damage.key, damage.note); err != nil {
+			t.Fatalf("%s: Set: %v", name, err)
+		}
+		for _, cosigned := range []bool{false, true} {
+			var corrupt *CorruptTableError
+			if _, err := ReadCosignedHead(l.stg, testLog, cosigned); !errors.As(err, &corrupt) {
+				t.Errorf("%s, cosigned %v: %v, want *CorruptTableError", name, cosigned, err)
+			}
+		}
+	}
+}
+
 func TestAddCosignatures_InvalidNoteRefused(t *testing.T) {
 	base := newCosignLog(t)
 	c, k := newTestCosigner(t, base, "w1.example.com")

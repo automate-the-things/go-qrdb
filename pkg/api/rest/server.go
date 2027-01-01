@@ -2649,6 +2649,7 @@ func (s *Server) registerRoutes() {
 	s.route(http.MethodGet, "/vlog/proof/consistency", permission.VlogProof, s.handleVlogProveConsistency)
 	s.route(http.MethodGet, "/vlog/head", permission.VlogHead, s.handleVlogHead)
 	s.route(http.MethodPost, "/vlog/head/sign", permission.VlogSignHead, s.handleVlogSignHead)
+	s.route(http.MethodPost, "/vlog/cosignatures", permission.VlogCosign, s.handleVlogAddCosignatures)
 	s.route(http.MethodPost, "/vlog/key/rotate", permission.VlogSignHead, s.handleVlogRotateKey)
 	s.route(http.MethodPost, "/vlog/expire", permission.VlogExpire, s.handleVlogExpireBodies)
 

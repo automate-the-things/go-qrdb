@@ -314,6 +314,7 @@ POST /vector/search/metadata
 POST /vector/search/similar
 POST /vector/upsert
 POST /vlog/append
+POST /vlog/cosignatures
 POST /vlog/expire
 POST /vlog/head/sign
 POST /vlog/key/rotate

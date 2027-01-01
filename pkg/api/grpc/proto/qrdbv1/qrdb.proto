@@ -492,6 +492,12 @@ service QRDBService {
         option (qrdb.v1.permission) = "vlog:sign_head";
     }
 
+    // VlogAddCosignatures stores the signature lines of a log's configured
+    // cosigners with the checkpoint they cover, after verifying each.
+    rpc VlogAddCosignatures(VlogAddCosignaturesRequest) returns (VlogAddCosignaturesResponse) {
+        option (qrdb.v1.permission) = "vlog:cosign";
+    }
+
     // VlogExpireBodies drops the entry bodies below a cutoff, keeping their leaf hashes.
     rpc VlogExpireBodies(VlogExpireBodiesRequest) returns (VlogExpireBodiesResponse) {
         option (qrdb.v1.permission) = "vlog:expire";
@@ -3219,6 +3225,42 @@ message VlogCreateRequest {
     bool allow_expire_bodies = 4;
     // signing_key_type creates an owner key of that type; UNSPECIFIED creates none.
     VlogSignatureType signing_key_type = 5;
+    // cosigners are the keys whose cosignatures the log accepts, and
+    // cosign_threshold the number of parties that make a checkpoint cosigned.
+    repeated VlogCosignerKey cosigners = 6;
+    int64 cosign_threshold = 7;
+}
+
+// VlogCosignerKey is one cosigner key of a log.
+message VlogCosignerKey {
+    // name is the key name of the cosigner's signature lines.
+    string name = 1;
+    // type is the key's algorithm: "ed25519" or "ml-dsa-44".
+    string type = 2;
+    // party names who holds the key; a threshold counts parties.
+    string party = 3;
+    // public_key is the raw public key: 32 bytes for ed25519, the 1312-byte
+    // FIPS 204 encoding for ml-dsa-44.
+    bytes public_key = 4;
+}
+
+// VlogCosignature is one verified cosignature of a checkpoint.
+message VlogCosignature {
+    string cosigner = 1;
+    // timestamp is the POSIX time, in seconds, the cosigner signed at.
+    uint64 timestamp = 2;
+}
+
+// VlogCosignReport is what the cosignatures of a checkpoint amount to.
+message VlogCosignReport {
+    // size and root are the checkpoint's, unset when there is none.
+    uint64 size = 1;
+    bytes root = 2;
+    repeated VlogCosignature cosignatures = 3;
+    // threshold is the number of parties that make a checkpoint cosigned.
+    int64 threshold = 4;
+    // cosigned is true when that many parties signed with every key they have.
+    bool cosigned = 5;
 }
 
 // VlogCreateResponse is the created log and its owner key, if one was created.
@@ -3300,16 +3342,23 @@ message VlogConsistencyProof {
 // VlogHeadRequest reads a log's head.
 message VlogHeadRequest {
     string log = 1;
+    // cosigned asks for the newest checkpoint that meets the log's cosigner
+    // threshold in place of the latest one. The latest 1000 checkpoints are
+    // looked at; without one that does, the response carries no checkpoint.
+    bool cosigned = 2;
 }
 
 // VlogHeadResponse is a log's current size and root, the lowest index whose
-// body is kept, and the latest checkpoint with its tree size.
+// body is kept, and the checkpoint asked for with its tree size and the
+// cosignature lines stored with it.
 message VlogHeadResponse {
     uint64 size = 1;
     bytes root = 2;
     uint64 bodies_from = 3;
     bytes checkpoint = 4;
     uint64 checkpoint_size = 5;
+    // report is unset for a log with no cosigners.
+    VlogCosignReport report = 6;
 }
 
 // VlogSignHeadRequest signs a log's current head.
@@ -3331,6 +3380,20 @@ message VlogSignHeadResponse {
     VlogSignedHead head = 1;
     // checkpoint is the C2SP signed-note checkpoint text.
     bytes checkpoint = 2;
+}
+
+// VlogAddCosignaturesRequest hands a log cosignatures of one checkpoint.
+message VlogAddCosignaturesRequest {
+    string log = 1;
+    // checkpoint is the checkpoint's signed note with the cosigners' lines.
+    bytes checkpoint = 2;
+}
+
+// VlogAddCosignaturesResponse is the checkpoint as the log now stores it and
+// the report on every cosignature it has.
+message VlogAddCosignaturesResponse {
+    bytes checkpoint = 1;
+    VlogCosignReport report = 2;
 }
 
 // VlogExpireBodiesRequest drops the entry bodies below leaf index cutoff.
