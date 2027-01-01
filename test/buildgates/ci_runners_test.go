@@ -115,14 +115,18 @@ const (
 	// onto any other runner fails here.
 	hostedJobFloor = 15
 
-	// The three runner-selection runs-on expressions of ci.yml, byte-exact.
+	// The four runner-selection runs-on expressions of ci.yml, byte-exact.
 	// preflightRunsOn (ci-template v1.95.0) places the first attempt of a
 	// same-repository pull request's run on the self-hosted unit that
 	// CI_LIGHT_RUNNER names, under CI_RUNNER_POOL=balanced, and every other
 	// run, a merge_group's included, on ubuntu-latest; it holds on the
-	// preflight job alone. The other two read preflight's selection (v1.48,
+	// preflight job alone. gateQueueRunsOn (ci-template v1.97.0) places the
+	// first attempt of a merge_group run's CI Gate on that unit, under every
+	// CI_RUNNER_POOL, and every other run on preflight's selection; it holds
+	// on the ci-gate job alone, which only reads results. The other two read preflight's selection (v1.48,
 	// ruling 1024; balanced since v1.54, ruling 1137).
 	preflightRunsOn    = `${{ github.server_url == 'https://github.com' && vars.CI_RUNNER_POOL == 'balanced' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.run_attempt == 1 && contains(fromJSON('["light","bigdisk","bigdisk-docker"]'), vars.CI_LIGHT_RUNNER) && fromJSON(format('["self-hosted","linux","x64","{0}","pr-tier"]', vars.CI_LIGHT_RUNNER)) || 'ubuntu-latest' }}`
+	gateQueueRunsOn    = `${{ github.server_url == 'https://github.com' && github.event_name == 'merge_group' && github.run_attempt == 1 && contains(fromJSON('["light","bigdisk","bigdisk-docker"]'), vars.CI_LIGHT_RUNNER) && fromJSON(format('["self-hosted","linux","x64","{0}","pr-tier"]', vars.CI_LIGHT_RUNNER)) || fromJSON(needs.preflight.outputs.runner || '"ubuntu-latest"') }}`
 	runnerDockerRunsOn = `${{ fromJSON(needs.preflight.outputs.runner_docker) }}`
 	runnerRunsOn       = `${{ fromJSON(needs.preflight.outputs.runner || '"ubuntu-latest"') }}`
 	// DS-10437 (Tenant 03:31Z 11-24, ruling 617): ci.yml's ci-gate and the
@@ -413,9 +417,9 @@ func runnerProblems(file string, body []byte) (problems []string, jobs int) {
 		switch {
 		case runsOn == hostedRunner:
 			// Owner rulings 999 and 1006: the default.
-		case file == ciFile && (name == "preflight" && runsOn == preflightRunsOn || runsOn == runnerDockerRunsOn || runsOn == runnerRunsOn):
-			// ci-template v1.95.0: preflight's own expression, on that job
-			// alone, and the runner selection (ruling 1024; balanced, ruling 1137).
+		case file == ciFile && (name == "preflight" && runsOn == preflightRunsOn || name == "ci-gate" && runsOn == gateQueueRunsOn || runsOn == runnerDockerRunsOn || runsOn == runnerRunsOn):
+			// ci-template v1.95.0 and v1.97.0: preflight's and ci-gate's own
+			// expressions, each on its job alone, and the runner selection (ruling 1024; balanced, ruling 1137).
 		case file == ciFile && slices.Contains(ruling862Jobs, name) && runsOn == ruling862RunsOn,
 			file == ciFile && slices.Contains(ruling862PlainJobs, name) && runsOn == ruling862PlainRunsOn:
 			// DS-10476 (ruling 862): the two routes to the pools for main
@@ -761,7 +765,7 @@ func TestCIRunners(t *testing.T) {
 		// The literal hosted runner, or preflight's balanced selection
 		// (ruling 1137), hosted whenever it cannot count.
 		switch job.RunsOn.Value {
-		case hostedRunner, runnerDockerRunsOn, runnerRunsOn, ruling862RunsOn, ruling862PlainRunsOn, queueDockerRunsOn, queuePlainRunsOn:
+		case hostedRunner, gateQueueRunsOn, runnerDockerRunsOn, runnerRunsOn, ruling862RunsOn, ruling862PlainRunsOn, queueDockerRunsOn, queuePlainRunsOn:
 			hosted++
 		}
 	}
@@ -770,8 +774,9 @@ func TestCIRunners(t *testing.T) {
 	}
 }
 
-// TestCIPreflightRunsOn pins preflight's runs-on: preflightRunsOn exactly,
-// CI_LIGHT_RUNNER read by no other job, and the withdrawn
+// TestCIPreflightRunsOn pins the runs-on of preflight and ci-gate:
+// preflightRunsOn and gateQueueRunsOn exactly, CI_LIGHT_RUNNER read by no
+// other job, and the withdrawn
 // CI_PREFLIGHT_RUNS_ON by none.
 func TestCIPreflightRunsOn(t *testing.T) {
 	var wf runnerWorkflow
@@ -785,9 +790,12 @@ func TestCIPreflightRunsOn(t *testing.T) {
 	if job.RunsOn.Value != preflightRunsOn {
 		t.Errorf("preflight runs on %q, want %q", job.RunsOn.Value, preflightRunsOn)
 	}
+	if gate := wf.Jobs["ci-gate"].RunsOn.Value; gate != gateQueueRunsOn {
+		t.Errorf("ci-gate runs on %q, want %q", gate, gateQueueRunsOn)
+	}
 	for name, job := range wf.Jobs {
-		if name != "preflight" && strings.Contains(nodeText(job.RunsOn), "CI_LIGHT_RUNNER") {
-			t.Errorf("job %s reads CI_LIGHT_RUNNER; only preflight may", name)
+		if name != "preflight" && name != "ci-gate" && strings.Contains(nodeText(job.RunsOn), "CI_LIGHT_RUNNER") {
+			t.Errorf("job %s reads CI_LIGHT_RUNNER; only preflight and ci-gate may", name)
 		}
 		if strings.Contains(nodeText(job.RunsOn), "CI_PREFLIGHT_RUNS_ON") {
 			t.Errorf("job %s reads the withdrawn CI_PREFLIGHT_RUNS_ON", name)
@@ -808,7 +816,8 @@ func TestCIServerURLAbsentFromCI(t *testing.T) {
 	// workflows' runs-on expressions and so names github.server_url in its
 	// python; that is the lint's text, not a dependency of ci.yml on the host.
 	// ci-template v1.95.0 also names it in preflight's
-	// runs-on (preflightRunsOn, exact) and in the env of the step Balanced
+	// runs-on (preflightRunsOn, exact), v1.97.0 in ci-gate's
+	// (gateQueueRunsOn, exact), and in the env of the step Balanced
 	// runner pool (ruling 1137), which selects no self-hosted runner off
 	// github.com. ci-template v1.67 names it in the env of the step Hold a
 	// pull request run (v1.67), which reads the live PR on github.com only.
@@ -816,7 +825,7 @@ func TestCIServerURLAbsentFromCI(t *testing.T) {
 	// (templateHarnessRunsOn, exact), which template-harness-tests.py pins.
 	// ci-template v1.81 names it in the failure-issue job's `if:`
 	// (failureIssueIf, exact), which keeps the issue filing on github.com.
-	// Those six are stripped; any other server_url fails.
+	// Those seven are stripped; any other server_url fails.
 	body := readCIBody(t)
 	if i := strings.Index(body, runnerLabelsStep); i >= 0 {
 		if end := strings.Index(body[i:], "\n          PY\n"); end >= 0 {
@@ -824,6 +833,7 @@ func TestCIServerURLAbsentFromCI(t *testing.T) {
 		}
 	}
 	body = strings.Replace(body, "runs-on: "+preflightRunsOn, "", 1)
+	body = strings.Replace(body, "runs-on: "+gateQueueRunsOn, "", 1)
 	body = strings.Replace(body, "runs-on: "+templateHarnessRunsOn, "", 1)
 	body = strings.Replace(body, "\n    if: "+failureIssueIf+"\n", "\n", 1)
 	for _, step := range []string{holdStep, runnerSelectStep} {
@@ -1085,7 +1095,7 @@ func jobAtLine(t *testing.T, body string, line int) string {
 		}
 	}
 	switch runsOn {
-	case preflightRunsOn, runnerDockerRunsOn, runnerRunsOn, ruling862RunsOn, ruling862PlainRunsOn, queueDockerRunsOn, queuePlainRunsOn:
+	case preflightRunsOn, gateQueueRunsOn, runnerDockerRunsOn, runnerRunsOn, ruling862RunsOn, ruling862PlainRunsOn, queueDockerRunsOn, queuePlainRunsOn:
 	default:
 		t.Fatalf("line %d of %s is in job %q, which runs on %q, not a runner-selection expression", line, ciFile, name, runsOn)
 	}
@@ -1133,6 +1143,11 @@ func TestRunnerProblems_Exemptions(t *testing.T) {
 		{ciFile, "coverage", ruling862PlainRunsOn},
 		// ci-template v1.95.0: preflight's expression holds on preflight alone.
 		{ciFile, "build", preflightRunsOn},
+		// ci-template v1.97.0: ci-gate's expression holds on ci-gate alone.
+		{ciFile, "build", gateQueueRunsOn},
+		{ciFile, "preflight", gateQueueRunsOn},
+		{ciFile, "ci-gate", preflightRunsOn},
+		{reviewWorkflow, "build", gateQueueRunsOn},
 		// ci-template v1.89.0: each queue route holds only on its own jobs.
 		{ciFile, "build", queueRunsOn},
 		{ciFile, "preflight", queueRunsOn},
@@ -1172,6 +1187,9 @@ func TestRunnerProblems_Exemptions(t *testing.T) {
 				t.Errorf("ci.yml's %s keeps its ci-template v1.89.0 queue route, got %v", job, p)
 			}
 		}
+	}
+	if p, _ := runnerProblems(ciFile, []byte(label("ci-gate", gateQueueRunsOn))); len(p) != 0 {
+		t.Errorf("ci.yml's ci-gate keeps its ci-template v1.97.0 merge group route, got %v", p)
 	}
 	if p, _ := runnerProblems(ciFile, []byte(label("ci-gate", gateRunsOn))); len(p) != 0 {
 		t.Errorf("ci.yml's ci-gate keeps its DS-10437 bigdisk route, got %v", p)
