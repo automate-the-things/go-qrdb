@@ -284,8 +284,16 @@ func toolVlogHead() mcp.Tool {
 
 func handleVlogHead(svc service.LogService) mcpserver.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		// A malformed value is refused: read as false, it would answer the
+		// latest checkpoint to a caller that asked for a cosigned one.
+		var args struct {
+			Cosigned bool `json:"cosigned"`
+		}
+		if err := wire.DecodeArgs(req.GetArguments(), &args); err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
 		return vlogCall(ctx, req, "qrdb_vlog_head", func(ref service.LogRef) (*vlogwire.Head, error) {
-			resp, err := svc.Head(ctx, &service.HeadRequest{LogRef: ref, Cosigned: mcp.ParseBoolean(req, "cosigned", false)})
+			resp, err := svc.Head(ctx, &service.HeadRequest{LogRef: ref, Cosigned: args.Cosigned})
 			if err != nil {
 				return nil, err
 			}
