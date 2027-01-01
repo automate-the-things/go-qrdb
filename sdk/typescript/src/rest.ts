@@ -968,6 +968,10 @@ export class RestClient implements Client {
             },
             setSystemNode: async (replicaId: number, systemNode: boolean): Promise<void> => {
                 this.ensureConnected();
+                if (!Number.isSafeInteger(replicaId) || replicaId <= 0) {
+                    throw new UnsupportedOptionError('admin.setSystemNode', 'replicaId',
+                        `${replicaId} does not name one member exactly`);
+                }
                 await this.fetchJSON<unknown>('/v1/cluster/members/system-node', {
                     method: 'POST',
                     ...jsonBody({ replica_id: replicaId, system_node: systemNode }),

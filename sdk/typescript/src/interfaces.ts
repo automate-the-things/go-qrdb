@@ -512,8 +512,9 @@ export interface AdminClient {
     /**
      * Records whether the node admitted as `replicaId` of the system shard is
      * one of the system tenant's own. Requires `admin:system_node`
-     * (`ScopeCross`, platform-only). Maps to
-     * `POST /v1/cluster/members/system-node`.
+     * (`ScopeCross`, platform-only). A `replicaId` that is no positive safe
+     * integer is refused with an `UnsupportedOptionError` and nothing is sent.
+     * Maps to `POST /v1/cluster/members/system-node`.
      */
     setSystemNode(replicaId: number, systemNode: boolean): Promise<void>;
 
