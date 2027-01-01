@@ -90,7 +90,7 @@ func TestRegistry_NameDeclaredTwiceRefused(t *testing.T) {
 
 	t.Run("by go-qrdb", func(t *testing.T) {
 		r := NewRegistry(false)
-		err := r.declare("", []Dimension{{Name: "keys", Kind: DimensionQuota}})
+		err := r.declare("", []Dimension{{Name: "keys", Unit: "keys", Kind: DimensionQuota}})
 		wantRefusal[*DuplicateDimensionError](t, "declare", err, "go-qrdb")
 	})
 }
@@ -110,7 +110,7 @@ func TestRegistry_NameWithoutTheOwnersPrefixRefused(t *testing.T) {
 		{"", ".units"},
 	} {
 		r := NewRegistry(true)
-		err := r.Register(tc.owner, Dimension{Name: tc.name, Kind: DimensionQuota})
+		err := r.Register(tc.owner, Dimension{Name: tc.name, Unit: "units", Kind: DimensionQuota})
 		var refused *DimensionNameError
 		if !errors.As(err, &refused) {
 			t.Errorf("Register(%q, %q) = %v, want *DimensionNameError", tc.owner, tc.name, err)
@@ -125,16 +125,16 @@ func TestRegistry_NameWithoutTheOwnersPrefixRefused(t *testing.T) {
 	}
 
 	r := NewRegistry(false)
-	wantRefusal[*DimensionNameError](t, "a prefixed name of go-qrdb", r.declare("", []Dimension{{Name: "a.b", Kind: DimensionQuota}}), "a.b")
+	wantRefusal[*DimensionNameError](t, "a prefixed name of go-qrdb", r.declare("", []Dimension{{Name: "a.b", Unit: "units", Kind: DimensionQuota}}), "a.b")
 }
 
 func TestRegistry_DeclarationThatDoesNotFitItsKindRefused(t *testing.T) {
 	for what, d := range map[string]Dimension{
 		"no kind":                  {},
 		"unknown kind":             {Kind: "limit"},
-		"quota default below -1":   {Kind: DimensionQuota, Default: -2},
-		"quota with a grant":       {Kind: DimensionQuota, DefaultEntitlement: EntitlementValue{Granted: true}},
-		"per-item quota, count":    {Kind: DimensionQuota, PerItem: true, Count: countOf(1)},
+		"quota default below -1":   {Unit: "units", Kind: DimensionQuota, Default: -2},
+		"quota with a grant":       {Unit: "units", Kind: DimensionQuota, DefaultEntitlement: EntitlementValue{Granted: true}},
+		"per-item quota, count":    {Unit: "units", Kind: DimensionQuota, PerItem: true, Count: countOf(1)},
 		"switch with a number":     {Kind: DimensionSwitch, Default: 1},
 		"switch per item":          {Kind: DimensionSwitch, PerItem: true},
 		"switch with a count":      {Kind: DimensionSwitch, Count: countOf(1)},
@@ -147,14 +147,41 @@ func TestRegistry_DeclarationThatDoesNotFitItsKindRefused(t *testing.T) {
 	}
 }
 
+func TestRegistry_QuotaWithoutAUnitRefused(t *testing.T) {
+	const name = "quicbaas.units"
+	for _, unit := range []string{"", " ", "\t\n"} {
+		for _, perItem := range []bool{false, true} {
+			r := NewRegistry(false)
+			err := r.Register("quicbaas", Dimension{Name: name, Unit: unit, Kind: DimensionQuota, PerItem: perItem})
+			refused := wantRefusal[*DimensionNameError](t, "Register", err, name)
+			if refused.Owner != "quicbaas" || !strings.Contains(refused.Reason, "unit") {
+				t.Errorf("unit %q: %+v does not say who and why", unit, refused)
+			}
+			if _, ok := r.Lookup(name); ok {
+				t.Errorf("unit %q: the refused quota is registered", unit)
+			}
+			wantRefusal[*DimensionNameError](t, "Close", r.Close(), name)
+		}
+	}
+
+	// Only a quota has a number to give a unit for.
+	r := NewRegistry(false)
+	mustRegister(t, r, "quicbaas",
+		Dimension{Name: "quicbaas.gpu", Kind: DimensionSwitch},
+		Dimension{Name: "quicbaas.regions", Kind: DimensionSet})
+	if err := r.Close(); err != nil {
+		t.Errorf("Close: %v", err)
+	}
+}
+
 func TestRegistry_ClosedAfterStart(t *testing.T) {
 	r := NewRegistry(false)
-	mustRegister(t, r, "quicbaas", Dimension{Name: "quicbaas.units", Kind: DimensionQuota})
+	mustRegister(t, r, "quicbaas", Dimension{Name: "quicbaas.units", Unit: "units", Kind: DimensionQuota})
 	if err := r.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
 
-	err := r.Register("platform", Dimension{Name: "platform.vcpus", Kind: DimensionQuota})
+	err := r.Register("platform", Dimension{Name: "platform.vcpus", Unit: "vCPUs", Kind: DimensionQuota})
 	if closed := wantRefusal[*RegistryClosedError](t, "Register", err, "platform"); closed.Owner != "platform" {
 		t.Errorf("Owner = %q, want platform", closed.Owner)
 	}
@@ -315,9 +342,15 @@ func TestRegistry_UsageKindTakesNoLimitAnywhere(t *testing.T) {
 		"default -1": {Default: -1},
 		"per item":   {PerItem: true},
 		"grant":      {DefaultEntitlement: EntitlementValue{Granted: true}},
+		"count":      {Count: countOf(1)},
 	} {
-		d.Name, d.Kind = name, DimensionUsage
-		wantRefusal[*UnlimitedDimensionError](t, what, NewRegistry(false).Register("quicbaas", d), name)
+		d.Name, d.Unit, d.Kind = name, "bytes", DimensionUsage
+		r := NewRegistry(false)
+		wantRefusal[*UnlimitedDimensionError](t, what, r.Register("quicbaas", d), name)
+		if _, ok := r.Lookup(name); ok {
+			t.Errorf("%s: the refused dimension is registered", what)
+		}
+		wantRefusal[*UnlimitedDimensionError](t, what+", Close", r.Close(), name)
 	}
 }
 
@@ -368,9 +401,39 @@ func TestRegistry_CountsOfTwoOwnersAdd(t *testing.T) {
 	wantUse(t, r, "keys", math.MaxInt64-1, math.MaxInt64)
 }
 
+// An owner may declare its dimension first and add its count later: Lookup and
+// Use then answer as if the declaration had held the count.
+func TestRegistry_OwnersLaterCountIsTheDimensionsCount(t *testing.T) {
+	r := NewRegistry(false)
+	mustRegister(t, r, "quicbaas", Dimension{Name: "quicbaas.units", Unit: "units", Kind: DimensionQuota})
+	wantCount := func(when string, want bool) {
+		t.Helper()
+		d, ok := r.Lookup("quicbaas.units")
+		if !ok || (d.Count != nil) != want {
+			t.Fatalf("%s: Lookup = found %v, count %v, want count %v", when, ok, d.Count != nil, want)
+		}
+	}
+
+	if err := r.AddCount("platform", "quicbaas.units", countOf(4)); err != nil {
+		t.Fatalf("AddCount of another layer: %v", err)
+	}
+	wantCount("with the count of another layer", false)
+	wantUse(t, r, "quicbaas.units", 100, 100+4)
+
+	if err := r.AddCount("quicbaas", "quicbaas.units", countOf(3)); err != nil {
+		t.Fatalf("AddCount of the owner: %v", err)
+	}
+	wantCount("with the owner's count", true)
+	wantUse(t, r, "quicbaas.units", 100, 4+3)
+	d, _ := r.Lookup("quicbaas.units")
+	if n, err := d.Count(context.Background(), "acme"); err != nil || n != 3 {
+		t.Errorf("Count of Lookup = %d, %v, want the owner's, 3", n, err)
+	}
+}
+
 func TestRegistry_SecondCountOfOneOwnerRefused(t *testing.T) {
 	r := NewRegistry(false)
-	mustRegister(t, r, "quicbaas", Dimension{Name: "quicbaas.units", Kind: DimensionQuota, Count: countOf(3)})
+	mustRegister(t, r, "quicbaas", Dimension{Name: "quicbaas.units", Unit: "units", Kind: DimensionQuota, Count: countOf(3)})
 	if err := r.AddCount("platform", "quicbaas.units", countOf(4)); err != nil {
 		t.Fatalf("AddCount: %v", err)
 	}
@@ -415,7 +478,7 @@ func TestRegistry_AddedCountThatFailsRefuses(t *testing.T) {
 		"below zero":       {countOf(-1), errNegativeCount},
 	} {
 		r := NewRegistry(false)
-		mustRegister(t, r, "quicbaas", Dimension{Name: "quicbaas.units", Kind: DimensionQuota, Count: countOf(3)})
+		mustRegister(t, r, "quicbaas", Dimension{Name: "quicbaas.units", Unit: "units", Kind: DimensionQuota, Count: countOf(3)})
 		if err := r.AddCount("platform", "quicbaas.units", tc.count); err != nil {
 			t.Fatalf("AddCount: %v", err)
 		}
@@ -431,12 +494,86 @@ func TestRegistry_AddedCountThatFailsRefuses(t *testing.T) {
 }
 
 // The race detector checks the lock of every method against the others.
+// Each method is the first use of a registry that no constructor made.
+func TestRegistry_ZeroValueIsARegistry(t *testing.T) {
+	units := Dimension{Name: "quicbaas.units", Unit: "units", Kind: DimensionQuota, Default: 7}
+	for what, use := range map[string]func(t *testing.T, r *Registry){
+		"Register": func(t *testing.T, r *Registry) {
+			mustRegister(t, r, "quicbaas", units)
+			if d, ok := r.Lookup(units.Name); !ok || d.Default != 7 {
+				t.Errorf("Lookup(%q) = %+v, %v, want the declaration", units.Name, d, ok)
+			}
+		},
+		"AddCount": func(t *testing.T, r *Registry) {
+			if err := r.AddCount("platform", "keys", countOf(2)); err != nil {
+				t.Errorf("AddCount: %v", err)
+			}
+			wantUse(t, r, "keys", 1, 3)
+		},
+		"Lookup": func(t *testing.T, r *Registry) {
+			wantBuiltin(t, r, "keys", DimensionQuota)
+		},
+		"Limitable": func(t *testing.T, r *Registry) {
+			if d, registered, err := r.Limitable("databases"); err != nil || !registered || d.Default != 5 {
+				t.Errorf("Limitable(databases) = %+v, %v, %v, want go-qrdb's own", d, registered, err)
+			}
+			_, _, err := r.Limitable(units.Name)
+			wantRefusal[*UnknownDimensionError](t, "Limitable", err, units.Name)
+		},
+		"Use": func(t *testing.T, r *Registry) {
+			wantUse(t, r, "keys", 4, 4)
+		},
+		"Close": func(*testing.T, *Registry) {},
+	} {
+		t.Run(what, func(t *testing.T) {
+			var r Registry
+			use(t, &r)
+			if err := r.Close(); err != nil {
+				t.Errorf("Close: %v", err)
+			}
+			for _, d := range builtinDimensions() {
+				wantBuiltin(t, &r, d.Name, d.Kind)
+			}
+			wantRefusal[*RegistryClosedError](t, "Register after Close", r.Register("platform", Dimension{Name: "platform.vcpus", Unit: "vCPUs", Kind: DimensionQuota}), "platform")
+		})
+	}
+}
+
+// The race detector checks the first use of a zero value by many callers.
+func TestRegistry_ZeroValueConcurrentFirstUse(t *testing.T) {
+	var r Registry
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for _, owner := range []string{"a", "b", "c", "d"} {
+		wg.Go(func() {
+			<-start
+			if err := r.Register(owner, Dimension{Name: owner + ".x", Unit: "x", Kind: DimensionQuota}); err != nil {
+				t.Errorf("Register(%q): %v", owner, err)
+			}
+		})
+		wg.Go(func() {
+			<-start
+			if _, ok := r.Lookup("databases"); !ok {
+				t.Error("databases is not registered")
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
+	for _, name := range []string{"a.x", "b.x", "c.x", "d.x", "databases"} {
+		wantBuiltin(t, &r, name, DimensionQuota)
+	}
+	if err := r.Close(); err != nil {
+		t.Errorf("Close: %v", err)
+	}
+}
+
 func TestRegistry_ConcurrentUse(t *testing.T) {
 	r := NewRegistry(true)
 	var wg sync.WaitGroup
 	for _, owner := range []string{"a", "b", "c", "d"} {
 		wg.Go(func() {
-			if err := r.Register(owner, Dimension{Name: owner + ".x", Kind: DimensionQuota}); err != nil {
+			if err := r.Register(owner, Dimension{Name: owner + ".x", Unit: "x", Kind: DimensionQuota}); err != nil {
 				t.Errorf("Register(%q): %v", owner, err)
 			}
 			if err := r.AddCount(owner, "keys", countOf(1)); err != nil {
