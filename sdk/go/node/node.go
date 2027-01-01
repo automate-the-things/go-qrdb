@@ -1599,6 +1599,10 @@ type Node struct {
 	// are delivered to. Nil on a standalone node.
 	clusterIdentity *quicraftconfig.MTLSConfig
 
+	// initialMembers are the members a clustered node was built with, by
+	// replica number; nil on a standalone node.
+	initialMembers map[uint64]string
+
 	// enrollAdvertiser is the enrollment listener clusterenroll.Resolve
 	// returned with a resolved identity (resolveClusterIdentity); nil for a
 	// single-node identity, which advertises nothing, and stopped by Close.
@@ -4096,6 +4100,7 @@ func NewClusteredNode(ctx context.Context, cfg *qrdbconfig.Config, members map[u
 		return nil, err
 	}
 	n.clusterIdentity = nOpts.raftMTLS
+	n.initialMembers = members
 	n.keyDecrypter = nOpts.keyDecrypter
 
 	dataDir := cfg.Raft.DataDir

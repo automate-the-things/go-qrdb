@@ -17,14 +17,19 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"log/slog"
+	"maps"
+	"slices"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/spiffe"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterenroll"
 	"github.com/jeremyhahn/go-qrdb/pkg/joinadvertise"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/shard"
 )
 
 // ClusterJoinConfig is what a node's member-side CSR join is composed from:
@@ -45,6 +50,11 @@ type ClusterJoinConfig struct {
 	// NodeCertPEM is this node's own certificate, whose node identity is
 	// recorded as admitted.
 	NodeCertPEM []byte
+	// FoundingIdentities are the nodes this node founds the cluster with, by
+	// replica number: itself and every node raft.member_identities names. They
+	// are the system tenant's, and the join ledger records them so. A node that
+	// joins a cluster founds none and leaves it empty.
+	FoundingIdentities map[uint64]string
 	// Logger receives the listener's logs and the BYO-TLS warning.
 	Logger *slog.Logger
 }
@@ -109,7 +119,8 @@ func (j *ClusterJoin) Stop() {
 // StartClusterJoin composes member-side CSR join on a node, as qrdbd and a
 // clustered sdk/go/node node both do. It binds the join ledger to the admin
 // service, with or without a cluster CA key, so member add reads and completes
-// the records of the nodes it admits. With a cluster CA key (n.ClusterCAProv)
+// the records of the nodes it admits, and records the nodes of
+// c.FoundingIdentities as system nodes. With a cluster CA key (n.ClusterCAProv)
 // it records the node's own identity as admitted -- on every boot, enabled or
 // not, so a later enable finds every member, founders included, refusing a
 // token minted for its node ID -- and, when enabled, starts the join listener
@@ -126,7 +137,11 @@ func StartClusterJoin(ctx context.Context, n *Node, c ClusterJoinConfig) (*Clust
 	store := newKVStoreAdapter(n.KV, nil)
 	adminSvc, _ := n.Admin.(*service.AdminService)
 	if n.KV != nil {
-		service.BindMemberLedger(n.Admin, clusterenroll.NewMemberLedger(store, c.TrustDomain))
+		ledger := clusterenroll.NewMemberLedger(store, c.TrustDomain)
+		service.BindMemberLedger(n.Admin, ledger)
+		if err := recordFoundingNodes(ctx, service.CommittedMembers(n.Admin), ledger, c.FoundingIdentities, logger); err != nil {
+			return nil, err
+		}
 	}
 	if n.ClusterCAProv == nil {
 		if c.Enabled {
@@ -168,15 +183,61 @@ func StartClusterJoin(ctx context.Context, n *Node, c ClusterJoinConfig) (*Clust
 	return j, nil
 }
 
-// JoinIdentityRecordError reports that this node's own join identity could
-// not be recorded as admitted.
+// recordFoundingNodes records each of founders in the join ledger, with its
+// replica number, its address and its key, as a node of the system tenant. It
+// runs on every boot of a founding node and writes nothing once they are
+// recorded.
+//
+// Only a voter that committed the same key counts. A founding node is one from
+// the first entry of the group on, so this gives no node a vote it lacks; a
+// node that was removed, or that came back as an observer, is not marked again
+// because a configuration still names it. A record that contradicts a founder
+// stands and is logged: an administrator decides about it.
+func recordFoundingNodes(ctx context.Context, members cluster.MembershipReader, ledger *clusterenroll.MemberLedger, founders map[uint64]string, logger *slog.Logger) error {
+	if members == nil || len(founders) == 0 {
+		return nil
+	}
+	m, err := members.SyncGetShardMembership(ctx, shard.ShardKV)
+	if err != nil {
+		return &JoinIdentityRecordError{Err: &cluster.MembershipReadError{ShardID: shard.ShardKV, Err: err}}
+	}
+	committed := cluster.MembersOf(m)
+	for _, replicaID := range slices.Sorted(maps.Keys(founders)) {
+		identity := founders[replicaID]
+		addr, voter := committed.Nodes[replicaID]
+		if !voter || identity == "" || committed.Identities[replicaID] != identity {
+			continue
+		}
+		var recorded bool
+		err := ledger.RecordAdded(ctx, replicaID, addr, identity, committed)
+		if err == nil {
+			_, recorded, err = ledger.SetSystemNode(ctx, replicaID, true, committed)
+		}
+		var conflict *cluster.MemberIdentityConflictError
+		var mismatch *cluster.MemberAddressMismatchError
+		switch {
+		case errors.As(err, &conflict), errors.As(err, &mismatch):
+		case err != nil:
+			return &JoinIdentityRecordError{Err: err}
+		case recorded:
+			continue
+		}
+		logger.WarnContext(ctx, "a founding node is not recorded as a system node; "+
+			"record it with `qrdb admin member system-node`",
+			slog.Uint64("replica", replicaID), slog.String("address", addr), slog.Any("error", err))
+	}
+	return nil
+}
+
+// JoinIdentityRecordError reports that this node's own join identity, or a
+// node it founds the cluster with, could not be recorded as admitted.
 type JoinIdentityRecordError struct {
 	Err error
 }
 
 // Error returns a human-readable description.
 func (e *JoinIdentityRecordError) Error() string {
-	return "lifecycle: recording this node's join identity failed: " + e.Err.Error()
+	return "lifecycle: recording a join identity failed: " + e.Err.Error()
 }
 
 // Unwrap returns the cause.
@@ -210,9 +271,8 @@ func (e *JoinIdentityRecordError) Unwrap() error { return e.Err }
 // certificate from explicit TLS files (--tls-ca/--tls-cert/--tls-key),
 // signed outside this package's control -- has no identity to record here.
 // The member add that admits such a node records it instead, under the Raft
-// address it is added at (clusterenroll.MemberLedger). A node that was never
-// added, such as a founder with a certificate like that, stays unrecorded, so
-// MintJoinToken cannot refuse a token for its node ID.
+// address it is added at (clusterenroll.MemberLedger), and recordFoundingNodes
+// records a founder that holds one.
 func recordOwnJoinIdentity(ctx context.Context, store kvstore.AtomicKVStore, certPEM []byte, trustDomain string) error {
 	block, _ := pem.Decode(certPEM)
 	if block == nil {

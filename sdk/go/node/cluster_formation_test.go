@@ -808,8 +808,15 @@ func TestRunningCluster_AddReplica_Identity(t *testing.T) {
 			t.Fatalf("MemberIdentityFromPEM: %v", err)
 		}
 		activated := advertiseJoiner(ctx, t, nodes[leader-1], fourth.id, fourth.addr)
-		if err := admin.AddMember(ctx, shard.ShardKV, fourth.id, fourth.addr, identity); err != nil {
-			t.Fatalf("AddMember(4) with its identity: %v", err)
+		// Nothing records the node as the system tenant's yet, so it gets no
+		// vote: it is added as an observer, recorded and then promoted.
+		err = admin.AddMember(ctx, shard.ShardKV, fourth.id, fourth.addr, identity)
+		var other *service.NotSystemNodeError
+		if !errors.As(err, &other) || other.ReplicaID != fourth.id {
+			t.Fatalf("AddMember(4) = %v, want *service.NotSystemNodeError for replica 4", err)
+		}
+		if err := admin.(transport.ObserverMemberAdder).AddObserverMember(ctx, shard.ShardKV, fourth.id, fourth.addr, identity); err != nil {
+			t.Fatalf("AddObserverMember(4) with its identity: %v", err)
 		}
 
 		// The joiner names the founders as the replicas it accepts its
@@ -854,9 +861,22 @@ func TestRunningCluster_AddReplica_Identity(t *testing.T) {
 			<-poll.C
 		}
 
+		if err := admin.PromoteMember(ctx, shard.ShardKV, fourth.id); !errors.As(err, &other) {
+			t.Fatalf("PromoteMember(4) = %v, want *service.NotSystemNodeError", err)
+		}
+		if err := admin.(transport.SystemNodeSetter).SetSystemNode(ctx, fourth.id, true); err != nil {
+			t.Fatalf("SetSystemNode(4): %v", err)
+		}
+		if err := admin.PromoteMember(ctx, shard.ShardKV, fourth.id); err != nil {
+			t.Fatalf("PromoteMember(4) of a system node: %v", err)
+		}
+
 		m, err := nodes[leader-1].host.(*quicraft.Host).SyncGetShardMembership(ctx, shard.ShardKV)
 		if err != nil {
 			t.Fatalf("SyncGetShardMembership: %v", err)
+		}
+		if _, voter := m.Nodes[fourth.id]; !voter {
+			t.Fatalf("replica 4 is no voter after its promotion: %+v", m)
 		}
 		if m.Identities[fourth.id] != identity {
 			t.Fatalf("committed identity for replica 4 = %q, want %q", m.Identities[fourth.id], identity)

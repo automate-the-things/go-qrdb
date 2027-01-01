@@ -226,6 +226,37 @@ func TestResolveMemberIdentities_MultiNodeSelfMismatchRefused(t *testing.T) {
 	require.Equal(t, uint64(1), mismatch.ReplicaID)
 }
 
+// The nodes the founder records as the system tenant's are itself and the ones
+// its own list names, and never the members a join reply named.
+func TestFoundingIdentities(t *testing.T) {
+	bundle, err := generateCATLS()
+	require.NoError(t, err)
+	self, err := cluster.MemberIdentityFromPEM(bundle.CertPEM)
+	require.NoError(t, err)
+	list := []string{"2=" + peerTwoIdentity}
+
+	ids, err := foundingIdentities(singleNodeIdentityFlags(t, list), bundle)
+	require.NoError(t, err)
+	require.Equal(t, map[uint64]string{1: self}, ids)
+
+	f := multiNodeIdentityFlags(t, list)
+	joined := "3=spki:" + strings.Repeat("3c", 32) + "\n"
+	require.NoError(t, os.WriteFile(filepath.Join(f.dataDir, "join-members"), []byte(joined), 0o600))
+	ids, err = foundingIdentities(f, bundle)
+	require.NoError(t, err)
+	require.Equal(t, map[uint64]string{1: self, 2: peerTwoIdentity}, ids)
+
+	for _, none := range []*TLSBundle{nil, {}} {
+		ids, err = foundingIdentities(f, none)
+		require.NoError(t, err)
+		require.Empty(t, ids, "a node without a certificate has no identity to record")
+	}
+	f.join = true
+	ids, err = foundingIdentities(f, bundle)
+	require.NoError(t, err)
+	require.Empty(t, ids, "a node that joins founds nothing")
+}
+
 // A node that joined starts with the members the signing member named with its
 // certificate; what --member-identities names stands beside them.
 func TestResolveMemberIdentities_JoinedNodeNeedsNoList(t *testing.T) {

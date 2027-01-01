@@ -2317,8 +2317,20 @@ func runStart(f *startFlags) (err error) {
 			if err := lifecycle.StartNodeWatchers(sigCtx, svcNode); err != nil {
 				slog.Warn("node watchers failed to start", slog.Any("error", err))
 			}
-			if svcNode.ClusterCAProv != nil {
-				// A leader must be known before this read-through-Raft check
+			// The nodes this node founds the cluster with; none on a node that
+			// joins one, and on a standalone node, which has no members.
+			var founders map[uint64]string
+			if host != nil {
+				founders, err = foundingIdentities(f, bundle)
+				if err != nil {
+					_ = svcNode.Stop(context.Background())
+					_ = shutdownNode(nodeCloser)
+					return err
+				}
+			}
+			if svcNode.ClusterCAProv != nil || len(founders) > 0 {
+				// A leader must be known before the read-through-Raft check
+				// below, and the founders' records after it,
 				// can mean anything: right after BuildServices the system
 				// shard may not have settled its own leader election yet,
 				// even on a single-node shard -- the same race
@@ -2329,6 +2341,8 @@ func runStart(f *startFlags) (err error) {
 					_ = shutdownNode(nodeCloser)
 					return err
 				}
+			}
+			if svcNode.ClusterCAProv != nil {
 				if err := confirmClusterCAPersisted(sigCtx, svcNode.ClusterCAProv, f.dataDir, len(bundle.CAKeyPEM) > 0); err != nil {
 					_ = svcNode.Stop(context.Background())
 					_ = shutdownNode(nodeCloser)
@@ -2348,7 +2362,9 @@ func runStart(f *startFlags) (err error) {
 				TrustDomain: f.clusterTrustDomain,
 				DataDir:     f.dataDir,
 				NodeCertPEM: bundle.CertPEM,
-				Logger:      slog.Default(),
+
+				FoundingIdentities: founders,
+				Logger:             slog.Default(),
 			})
 			if err != nil {
 				_ = svcNode.Stop(context.Background())
@@ -4528,6 +4544,22 @@ func raftAddrToNodeIDMap(peers []string) map[string]string {
 // always assume multi-node.
 func isSingleNode(f *startFlags) bool {
 	return cluster.IsSingleNode(f.clusterOptions())
+}
+
+// foundingIdentities returns the nodes this node founds its cluster with, by
+// replica ID: itself, by the certificate it holds, and the nodes
+// --member-identities names. A node that joins founds none, the members its
+// join reply named are not its own list, and a single node has no other to
+// name.
+func foundingIdentities(f *startFlags, bundle *TLSBundle) (map[uint64]string, error) {
+	if f.join || bundle == nil || len(bundle.CertPEM) == 0 {
+		return nil, nil
+	}
+	var named []string
+	if !isSingleNode(f) {
+		named = f.memberIdentities
+	}
+	return cluster.ResolveMemberIdentities(named, f.replicaID, bundle.CertPEM)
 }
 
 // resolveMemberIdentities returns the node identities this node seeds into the
