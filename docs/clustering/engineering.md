@@ -322,7 +322,7 @@ symlink to whatever it points at, and the distinction matters for exactly
 the case this refusal protects. A **Kubernetes Secret volume mount is a
 symlink**: each file `kubectl` shows under the mount point is actually a
 symlink into a `..data/<timestamp>` directory the kubelet atomically swaps
-on rotation, not a plain file. A deployment that points `--data-dir` (or
+on rotation, not a plain file. A deployment that points `--raft-data-dir` (or
 any path `PersistMaterial`/`PersistCA`/`clusterenroll`'s key/role writes
 land in) AT a Secret-mounted directory gets `*SymlinkRefusedError` on
 every boot that writes cluster material, rather than silently severing the

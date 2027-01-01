@@ -459,7 +459,7 @@ argument through the remote shell. The commands it runs are:
 | Step | Command (after the template) |
 |---|---|
 | identity | `run --rm --network none -v <tls_dir>:/etc/qrdb/tls:ro <image> node-identity --cert /etc/qrdb/tls/node.pem`; the last line of output is the identity, and it must be `spki:` followed by 64 lower-case hex digits |
-| start | `run -d --name clusterproof-<name> --network <network> [--ip <address>] --cap-add IPC_LOCK --ulimit memlock=-1:-1 -v <tls_dir>:/etc/qrdb/tls:ro -v <data>:/var/lib/qrdb <image> start --config /etc/qrdb/qrdb.yaml --raft-listen-address 0.0.0.0:63001 --raft-address <address>:63001 --data-dir /var/lib/qrdb --discovery-method static --raft-peers <id>=<address>:63001,... --raft-member-identities <id>=<identity>,... --replica-id <id> --protocols-quic --raft-lease-read=true --raft-check-quorum=true --tls-ca-file /etc/qrdb/tls/ca.pem --tls-cert-file /etc/qrdb/tls/node.pem --tls-key-file /etc/qrdb/tls/node-key.pem` |
+| start | `run -d --name clusterproof-<name> --network <network> [--ip <address>] --cap-add IPC_LOCK --ulimit memlock=-1:-1 -v <tls_dir>:/etc/qrdb/tls:ro -v <data>:/var/lib/qrdb <image> start --config /etc/qrdb/qrdb.yaml --raft-listen-address 0.0.0.0:63001 --raft-raft-address <address>:63001 --raft-data-dir /var/lib/qrdb --discovery-method static --raft-peers <id>=<address>:63001,... --raft-member-identities <id>=<identity>,... --raft-replica-id <id> --protocols-quic --raft-lease-read=true --raft-check-quorum=true --tls-ca-file /etc/qrdb/tls/ca.pem --tls-cert-file /etc/qrdb/tls/node.pem --tls-key-file /etc/qrdb/tls/node-key.pem` |
 | logs | `logs --tail <n> clusterproof-<name>` |
 | remove | `rm -f clusterproof-<name>`, on every node, before the run and after it |
 

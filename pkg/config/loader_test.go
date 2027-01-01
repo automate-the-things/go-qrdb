@@ -267,7 +267,7 @@ func TestReferenceTable_OneRowForEveryKey(t *testing.T) {
 		t.Fatalf("%d rows for %d keys", len(rows), len(keys))
 	}
 	for i, key := range keys {
-		if !strings.HasPrefix(rows[i], "| `"+key.name+"` | `"+envName(key.name)+"` | ") || strings.Count(rows[i], " |") != 5 {
+		if !strings.HasPrefix(rows[i], "| `"+key.name+"` | `--"+flagName(key.name)+"` | `"+envName(key.name)+"` | ") || strings.Count(rows[i], " |") != 6 {
 			t.Errorf("row of %s = %s", key.name, rows[i])
 		}
 	}

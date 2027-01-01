@@ -88,12 +88,12 @@ mode-gated, or config-disabled. See
 
 | Stage | Behaviour |
 |---|---|
-| Strict decode | a key naming no field in the schema fails the load as `*UnknownFieldError`, naming the key's full path and, where known, its line |
+| Strict decode | a key naming no field in the schema is reported as `*UnknownFieldError`, together with every other error, naming the key's full path and, where known, its line |
 | Defaults | `DefaultConfig()` populates every field |
 | YAML | only fields present override |
-| Environment | `QRDB_`-prefixed variables override the file; read only when `--config` names one |
+| Environment | `QRDB_`-prefixed variables override the file; read with or without one |
 | Flags | only explicitly-set flags override |
-| `Validate()` | returns the **first** error as `*ValidationError` with the field path and reason |
+| `Validate()` | checks every field and returns one `*InvalidConfigError` holding a `*ValidationError`, with the field path and reason, per failed check |
 | `ValidateCapabilities()` | separate, called by composition roots; fails naming the missing build tag |
 
 `*LoadError` is returned when the YAML cannot be read or parsed, and implements

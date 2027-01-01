@@ -3,9 +3,11 @@
 > **Status: REFERENCE** · Scope: go-qrdb · Last verified: 2026-10-22
 > Companion reference for the YAML keys; the code (`pkg/config`) wins on any disagreement.
 
-QRDB uses YAML-based configuration loaded at startup via the `--config` flag.
-CLI flags override YAML values when both are provided. Omitted fields inherit
-production-ready defaults from `DefaultConfig()`.
+QRDB reads its configuration at start from the YAML file named by `--config`,
+from environment variables and from flags. A flag overrides a variable, a
+variable overrides the file, and a key that none of them names keeps its
+default from `DefaultConfig()`. [All Keys](#all-keys) lists the flag and the
+variable of every key.
 
 ```bash
 qrdbd start --config /etc/qrdb/qrdb.yaml
@@ -231,9 +233,9 @@ Configures the QRDB server's network listeners.
 | `host`       | string | `0.0.0.0` | yes      | `--server-host`       | Bind host for every API listener        |
 | `advertise_host` | string | host of `raft.raft_address` | no | `--server-advertise-host` | Host peers and clients dial to reach this node |
 | `secure_memory_budget_mib` | int | `0` (derived from `RLIMIT_MEMLOCK`) | no | `--server-secure-memory-budget-mib` | Locked-memory budget for secure buffers, in MiB |
-| `grpc_web.enabled` | bool | `false` | no | | Serve gRPC-Web under `/grpc-web/` on the admin server; requires `protocols.grpc` |
-| `grpc_web.allowed_origins` | []string | `[]` | no | | Browser origins CORS admits for gRPC-Web (`https://app.example.com`, or `"*"`); empty admits no cross-origin call |
-| `grpc_web.allow_credentials` | bool | `false` | no | | Let a cross-origin gRPC-Web call carry credentials; not with `"*"` |
+| `grpc_web.enabled` | bool | `false` | no | `--server-grpc-web-enabled` | Serve gRPC-Web under `/grpc-web/` on the admin server; requires `protocols.grpc` |
+| `grpc_web.allowed_origins` | []string | `[]` | no | `--server-grpc-web-allowed-origins` | Browser origins CORS admits for gRPC-Web (`https://app.example.com`, or `"*"`); empty admits no cross-origin call |
+| `grpc_web.allow_credentials` | bool | `false` | no | `--server-grpc-web-allow-credentials` | Let a cross-origin gRPC-Web call carry credentials; not with `"*"` |
 
 **Validation rules:**
 
@@ -328,7 +330,7 @@ above for the joining side).
 | Field | Type | Default | CLI Flag | Description |
 |---|---|---|---|---|
 | `enabled`     | bool   | `false` | `--cluster-join-enabled`      | Run the Noise_NK join listener and register the SPKI/Direct `/v1/enroll/join` route |
-| `listen_host` | string | `""` | `--cluster-join-listen-host` | Bind host for the Noise_NK join listener; the flag defaults to `--server-host`, the YAML key is required when `enabled` is true |
+| `listen_host` | string | `""` | `--cluster-join-listen-host` | Bind host for the Noise_NK join listener; empty means `server.host` |
 | `listen_port` | int    | `63007` | `--cluster-join-listen-port`  | TCP port for the Noise_NK join listener |
 
 `enabled: true` requires `seal.enabled: true`.
@@ -374,7 +376,7 @@ The gRPC-over-Unix-socket service (`protocols.unix`).
 | Field | Type | Default | CLI Flag | Description |
 |---|---|---|---|---|
 | `socket_path` | string | `/var/run/qrdbd/qrdbd.sock` | `--unix-socket-path` | Path of the socket |
-| `peer_credentials` | list | none | — | Maps the connecting process's kernel-reported uid or gid (`SO_PEERCRED`, Linux only) to a go-qrdb account |
+| `peer_credentials` | list | none | `--unix-peer-credentials` | Maps the connecting process's kernel-reported uid or gid (`SO_PEERCRED`, Linux only) to a go-qrdb account |
 | `peer_credentials[].uid` | uint32 | — | — | The uid to match. Set exactly one of `uid` and `gid` |
 | `peer_credentials[].gid` | uint32 | — | — | The primary gid to match |
 | `peer_credentials[].tenant` | string | `""` | — | The account's tenant |
@@ -419,11 +421,11 @@ Configures the QuicRaft consensus layer.
 
 | Field                       | Type   | Default             | Required | CLI Flag                        | Description                                                  |
 |-----------------------------|--------|---------------------|----------|---------------------------------|--------------------------------------------------------------|
-| `data_dir`                  | string | `./data`            | yes      | `--data-dir`                    | Base directory for Raft data files (WAL, snapshots, metadata) |
+| `data_dir`                  | string | `./data`            | yes      | `--raft-data-dir`               | Base directory for Raft data files (WAL, snapshots, metadata) |
 | `deployment_id`             | uint64 | `1`                 | no       | `--raft-deployment-id`               | Isolates Raft clusters on the same network                   |
-| `shard_id`                  | uint64 | `1`                 | yes      | `--shard-id`                    | Raft shard (group) identifier                                |
-| `replica_id`                | uint64 | `1`                 | yes      | `--replica-id`                  | This node's replica identifier within the shard              |
-| `raft_address`              | string | `127.0.0.1:63001`   | yes      | `--raft-address`                | Advertised address for Raft peer communication               |
+| `shard_id`                  | uint64 | `1`                 | yes      | `--raft-shard-id`               | Raft shard (group) identifier                                |
+| `replica_id`                | uint64 | `1`                 | yes      | `--raft-replica-id`             | This node's replica identifier within the shard              |
+| `raft_address`              | string | `127.0.0.1:63001`   | yes      | `--raft-raft-address`           | Advertised address for Raft peer communication               |
 | `listen_address`            | string | `""`                | no       | `--raft-listen-address`                      | Bind address for Raft peer communication                     |
 | `peers`                     | string | `1=127.0.0.1:63001` | no       | `--raft-peers`                       | Comma-separated initial cluster members                      |
 | `member_identities`         | string | `""`                | multi-node | `--raft-member-identities`         | Comma-separated `replicaID=spki:<hex>` Raft identities of the other replicas |
@@ -438,7 +440,7 @@ Configures the QuicRaft consensus layer.
 | `lease_read`                | bool   | `true`              | no       | `--raft-lease-read`                  | Serve linearizable reads from the leader lease; requires `check_quorum` |
 | `check_quorum`              | bool   | `true`              | no       | `--raft-check-quorum`                | Leader steps down without a quorum; `false` requires `lease_read: false` |
 
-Every key is also read from `QRDB_RAFT_<KEY>` when `--config` is given. The
+Every key is also read from `QRDB_RAFT_<KEY>`. The
 per-key bounds and what lease reads guarantee are in
 [configuration/user.md](configuration/user.md#raft-settings).
 
@@ -631,12 +633,12 @@ Configures TLS for all network listeners (REST, gRPC, Raft).
 
 | Field            | Type     | Default   | Required | CLI Flag          | Description                                       |
 |------------------|----------|-----------|----------|-------------------|----------------------------------------------------|
-| `enabled`        | bool     | `true`    | no       | N/A               | Enable TLS for all listeners                       |
+| `enabled`        | bool     | `true`    | no       | `--tls-enabled` | Enable TLS for all listeners                       |
 | `ca_file`        | string   | `""`      | no       | `--tls-ca-file`   | Path to CA certificate PEM file                     |
 | `cert_file`      | string   | `""`      | no       | `--tls-cert-file` | Path to TLS certificate PEM file                    |
 | `key_file`       | string   | `""`      | no       | `--tls-key-file`  | Path to TLS private key PEM file                    |
 | `client_auth`    | string   | `""`      | no       | `--tls-client-auth` | Client certificate requirement; see below        |
-| `additional_cas` | []string | `[]`      | no       | N/A               | Extra CA PEM files layered onto the client-CA pool  |
+| `additional_cas` | []string | `[]`      | no       | `--tls-additional-cas` | Extra CA PEM files layered onto the client-CA pool  |
 
 TLS material comes from `resolveTLS` (`cmd/qrdbd/bootstrap.go`), an ordered
 fallback driven by what is set:
@@ -678,7 +680,7 @@ Configures structured logging output.
 
 | Field    | Type   | Default | CLI Flag       | Description                        |
 |----------|--------|---------|-----------     |------------------------------------|
-| `level`  | string | `info`  | `--log-level`  | Minimum log level                  |
+| `level`  | string | `info`  | `--logging-level` | Minimum log level                  |
 | `format` | string | `text`  | `--logging-format` | Log output format                  |
 
 **Validation rules:**
@@ -719,10 +721,10 @@ detail in [clustering](clustering/architecture.md).
 |-----------------------------|--------|--------------|----------------------------|------------------------------------------------------|
 | `method`                    | string | `static`     | `--discovery-method`              | Discovery mechanism (default: single-node static)    |
 | `multicast_secret`          | string | `""`         | `--discovery-multicast-secret`       | Shared PSK for multicast auth; **required** for multicast, no default, minimum 16 bytes |
-| `multicast_group`           | string | `""`         | —                          | Override multicast address (host:port)               |
+| `multicast_group`           | string | `""`         | `--discovery-multicast-group` | Override multicast address (host:port)               |
 | `dns_domain`                | string | `""`         | `--discovery-dns-domain`             | DNS domain for DNS SRV peer discovery                |
-| `dns_service`               | string | `_raft`      | —                          | SRV service label                                    |
-| `dns_proto`                 | string | `_udp`       | —                          | SRV protocol label                                   |
+| `dns_service`               | string | `_raft`      | `--discovery-dns-service` | SRV service label                                    |
+| `dns_proto`                 | string | `_udp`       | `--discovery-dns-proto` | SRV protocol label                                   |
 | `token_endpoint`            | string | `""`         | `--discovery-token-endpoint`     | Token discovery service URL (token method)           |
 | `token`                     | string | `""`         | `--discovery-token`        | Shared bootstrap token (token method)                |
 | `token_cluster_size`        | int    | `0`          | `--discovery-token-cluster-size` | Expected cluster size for token discovery            |
@@ -884,23 +886,23 @@ Configures authentication and role-based access control (RBAC).
 | Field              | Type   | Default     | Required | CLI Flag           | Description                                  |
 |--------------------|--------|-------------|----------|--------------------|----------------------------------------------|
 | `enabled`          | bool   | `true`      | no       | `--auth-enabled`   | Enable authentication and RBAC               |
-| `admin_username`   | string | `"admin"`   | no       | N/A                | Default admin username (certificate CN)      |
-| `default_tenant`   | string | `"system"`  | no       | N/A                | Bootstrap admin tenant ID (certificate OU)   |
-| `cert_ttl`         | string | `"8760h"`   | no       | N/A                | Default certificate TTL (1 year)             |
-| `perm_cache_ttl`   | int    | `30`        | no       | N/A                | Permission cache TTL in seconds              |
-| `revocation_cache_ttl` | string | `"30s"` | no       | N/A                | **The window during which a revoked certificate still authenticates.** See the note below |
-| `separation_of_duties` | bool | `false`   | no       | N/A                | Enforce strict FIPS/PCI role separation      |
-| `pending_user_sweep_interval` | duration | `1m` | no | N/A | How often the leader deletes pending users past their TTL; `off` disables the reaper |
-| `audit_failure_policy` | string | `"fail-closed"` | no | N/A         | **What happens when a gating decision cannot be audited** — the authorization decision and the SO PIN verification alike. See the note below |
+| `admin_username`   | string | `"admin"`   | no       | `--auth-admin-username` | Default admin username (certificate CN)      |
+| `default_tenant`   | string | `"system"`  | no       | `--auth-default-tenant` | Bootstrap admin tenant ID (certificate OU)   |
+| `cert_ttl`         | string | `"8760h"`   | no       | `--auth-cert-ttl` | Default certificate TTL (1 year)             |
+| `perm_cache_ttl`   | int    | `30`        | no       | `--auth-perm-cache-ttl` | Permission cache TTL in seconds              |
+| `revocation_cache_ttl` | string | `"30s"` | no       | `--auth-revocation-cache-ttl` | **The window during which a revoked certificate still authenticates.** See the note below |
+| `separation_of_duties` | bool | `false`   | no       | `--auth-separation-of-duties` | Enforce strict FIPS/PCI role separation      |
+| `pending_user_sweep_interval` | duration | `1m` | no | `--auth-pending-user-sweep-interval` | How often the leader deletes pending users past their TTL; `off` disables the reaper |
+| `audit_failure_policy` | string | `"fail-closed"` | no | `--auth-audit-failure-policy` | **What happens when a gating decision cannot be audited** — the authorization decision and the SO PIN verification alike. See the note below |
 | `cluster_trust_domain` | string | `"qrdb.cluster"` | no | `--auth-cluster-trust-domain` | The cluster's SPIFFE trust domain: the one its node certificates are under (`spiffe://<trust-domain>/node/<raft-address>`), the one the mTLS authenticator **pins**, and the one no tenant may be. The same value on every node. See the note below |
-| `mtls_binding_policy` | string | `"required"` | no     | N/A                | **Whether every certificate login must present an enrolled key** (`"required"`, the default) or only accounts that enrolled one are held to it (`"enrolled"`). See the note below |
-| `invitation_ttl`   | string | `"24h"`     | no       | N/A                | How long a `users:invite` token stays redeemable. Positive, at most 7 days |
-| `invitation_require_key_pin` | bool | `false` | no   | N/A                | Refuse any invitation not pinned to the invited user's key            |
-| `registration_mode` | string | `"invite_only"` | no | N/A                | **Node default account registration mode.** `"invite_only"` admits no unauthenticated account creation; `"open"` lets a caller with no credential create their own account (`qrdb register`, the public `Register` verb), which gets only the tenant's built-in `user` role. A tenant may set its own mode (`qrdb tenant registration set <tenant> invite_only\|open\|inherit`, permission `tenants:set_registration`); one that does not inherits this default. The system tenant is always `"invite_only"`. See [identity-rbac/registration.md](identity-rbac/registration.md) |
-| `invitation_redeem_limit` | object | see below | no  | N/A                | `per_source`/`per_tenant` token-bucket throttles for invitation redemption, each `{rate_per_second, burst}` |
-| `so_dual_factor`   | bool   | `false`     | no       | N/A                | Require the Security Officer PIN (`X-QRDB-SO-PIN` header) on SO-gated REST routes; needs an SO authenticator wired (`server.WithSOAuthenticator`) |
-| `peer_admin_urls`  | list   | `[]`        | no       | N/A                | Peer admin HTTPS base URLs for cluster key delivery, each `{raft_addr, admin_url}`; a peer not listed is reached on its Raft host at the local `admin_port` |
-| `abac`             | object | disabled    | no       | N/A                | `{enabled, policy_dir}`: YAML attribute-based policies evaluated before RBAC; `policy_dir` is required when `enabled` is `true` |
+| `mtls_binding_policy` | string | `"required"` | no     | `--auth-mtls-binding-policy` | **Whether every certificate login must present an enrolled key** (`"required"`, the default) or only accounts that enrolled one are held to it (`"enrolled"`). See the note below |
+| `invitation_ttl`   | string | `"24h"`     | no       | `--auth-invitation-ttl` | How long a `users:invite` token stays redeemable. Positive, at most 7 days |
+| `invitation_require_key_pin` | bool | `false` | no   | `--auth-invitation-require-key-pin` | Refuse any invitation not pinned to the invited user's key            |
+| `registration_mode` | string | `"invite_only"` | no | `--auth-registration-mode` | **Node default account registration mode.** `"invite_only"` admits no unauthenticated account creation; `"open"` lets a caller with no credential create their own account (`qrdb register`, the public `Register` verb), which gets only the tenant's built-in `user` role. A tenant may set its own mode (`qrdb tenant registration set <tenant> invite_only\|open\|inherit`, permission `tenants:set_registration`); one that does not inherits this default. The system tenant is always `"invite_only"`. See [identity-rbac/registration.md](identity-rbac/registration.md) |
+| `invitation_redeem_limit` | object | see below | no  | `--auth-invitation-redeem-limit-…` | `per_source`/`per_tenant` token-bucket throttles for invitation redemption, each `{rate_per_second, burst}` |
+| `so_dual_factor`   | bool   | `false`     | no       | `--auth-so-dual-factor` | Require the Security Officer PIN (`X-QRDB-SO-PIN` header) on SO-gated REST routes; needs an SO authenticator wired (`server.WithSOAuthenticator`) |
+| `peer_admin_urls`  | list   | `[]`        | no       | `--auth-peer-admin-urls` | Peer admin HTTPS base URLs for cluster key delivery, each `{raft_addr, admin_url}`; a peer not listed is reached on its Raft host at the local `admin_port` |
+| `abac`             | object | disabled    | no       | `--auth-abac-…` | `{enabled, policy_dir}`: YAML attribute-based policies evaluated before RBAC; `policy_dir` is required when `enabled` is `true` |
 
 **Validation rules:**
 
@@ -1016,19 +1018,23 @@ brings the barrier up.
 
 | Field | Type | Default | Required | CLI Flag | Description |
 |---|---|---|---|---|---|
-| `enabled` | bool | `true` | no | N/A | Enable the storage barrier. **Required when `auth.enabled` is `true`** — see Validation rules. |
-| `strategy` | string | `"none"` | no | `--barrier-strategy` (`qrdb init`, `qrdb barrier init`) | `"none"` \| `"passphrase"` \| `"shamir"`. Any other value is refused. |
-| `root_key_path` | string | `"__sys:seal/root_key"` | no | N/A | Storage key the sealed root-key blob is persisted under. |
-| `shamir_threshold` | int | — | when `strategy: shamir` | `--threshold` | Minimum shares required to unseal; `>= 2` and `<= shamir_total`. |
-| `shamir_total` | int | — | when `strategy: shamir` | `--shares` (`qrdb init`) / `--total` (`qrdb barrier init-shamir`) | Total Shamir shares to generate. |
-| `share_ttl` | string | `"15m"` | no | N/A (env `QRDB_SEAL_SHARE_TTL`) | How long an unseal-share quorum session stays open before submitted shares expire. |
-| `credential_strategy` | string | `"barrier"` | no | N/A | `"manual"` \| `"barrier"` — where named credentials (SO/user PINs, rotated credentials) are stored. |
-| `credential_rotation_check_period` | string | `"1m"` | no | N/A | How often each node's scheduler rotates the named credentials whose rotation policy is due. See [credentials/engineering.md](credentials/engineering.md#scheduled-rotation). |
-| `cluster_lease` | string | `"15s"` | no | N/A | How long a successful read of the cluster seal records lets this node serve; a node that cannot read them for longer stops serving, keeping its keys. At most `60s`. |
-| `cluster_poll_interval` | string | `"1s"` | no | N/A | How often this node reads the cluster seal records. At most a third of `cluster_lease`. |
-| `cluster_ack_timeout` | string | `"5s"` | no | N/A | How long a node waits for every node to acknowledge a node-barrier seal before wiping its own key. At most half of `cluster_lease`. |
-| `drain_timeout` | string | `"10s"` | no | N/A (env `QRDB_SEAL_DRAIN_TIMEOUT`) | How long a seal waits for the flushes, durable writes (state-machine commits included) and compactions already in flight on the barrier's encrypted stores to end before it wipes the key. It applies to every barrier: the system barrier and each tenant and database barrier. A seal that waits it out still seals, and reports the stores that had not drained. |
-| `migration_credentials_dir` | string | `""` | no | N/A | Directory of this node's own credentials for a cluster `enable-encryption` migration it did not accept the request for: `system` for the node barrier, `tenant-<id>` for a tenant barrier. Each file mode 0600 or stricter. |
+| `enabled` | bool | `true` | no | `--seal-enabled` | Enable the storage barrier. **Required when `auth.enabled` is `true`** — see Validation rules. |
+| `strategy` | string | `"none"` | no | `--seal-strategy` | `"none"` \| `"passphrase"` \| `"shamir"`. Any other value is refused. |
+| `root_key_path` | string | `"__sys:seal/root_key"` | no | `--seal-root-key-path` | Storage key the sealed root-key blob is persisted under. |
+| `shamir_threshold` | int | — | when `strategy: shamir` | `--seal-shamir-threshold` | Minimum shares required to unseal; `>= 2` and `<= shamir_total`. |
+| `shamir_total` | int | — | when `strategy: shamir` | `--seal-shamir-total` | Total Shamir shares to generate. |
+| `share_ttl` | string | `"15m"` | no | `--seal-share-ttl` | How long an unseal-share quorum session stays open before submitted shares expire. |
+| `credential_strategy` | string | `"barrier"` | no | `--seal-credential-strategy` | `"manual"` \| `"barrier"` — where named credentials (SO/user PINs, rotated credentials) are stored. |
+| `credential_rotation_check_period` | string | `"1m"` | no | `--seal-credential-rotation-check-period` | How often each node's scheduler rotates the named credentials whose rotation policy is due. See [credentials/engineering.md](credentials/engineering.md#scheduled-rotation). |
+| `cluster_lease` | string | `"15s"` | no | `--seal-cluster-lease` | How long a successful read of the cluster seal records lets this node serve; a node that cannot read them for longer stops serving, keeping its keys. At most `60s`. |
+| `cluster_poll_interval` | string | `"1s"` | no | `--seal-cluster-poll-interval` | How often this node reads the cluster seal records. At most a third of `cluster_lease`. |
+| `cluster_ack_timeout` | string | `"5s"` | no | `--seal-cluster-ack-timeout` | How long a node waits for every node to acknowledge a node-barrier seal before wiping its own key. At most half of `cluster_lease`. |
+| `drain_timeout` | string | `"10s"` | no | `--seal-drain-timeout` | How long a seal waits for the flushes, durable writes (state-machine commits included) and compactions already in flight on the barrier's encrypted stores to end before it wipes the key. It applies to every barrier: the system barrier and each tenant and database barrier. A seal that waits it out still seals, and reports the stores that had not drained. |
+| `migration_credentials_dir` | string | `""` | no | `--seal-migration-credentials-dir` | Directory of this node's own credentials for a cluster `enable-encryption` migration it did not accept the request for: `system` for the node barrier, `tenant-<id>` for a tenant barrier. Each file mode 0600 or stricter. |
+
+`qrdb init` and `qrdb barrier init` take the strategy and the shares of one
+ceremony as their own flags: `--barrier-strategy`, `--threshold`, and `--shares`
+or `--total`.
 
 **Validation rules:**
 
@@ -1501,13 +1507,14 @@ observability:
    present in the file override them.
 3. `QRDB_`-prefixed environment variables override both, one for every key,
    with nested keys joined by `_` (`seal.shamir_total` →
-   `QRDB_SEAL_SHAMIR_TOTAL`). An empty variable counts as not set.
-   `qrdbd start` reads this layer only when `--config` is given.
-4. With no `databases` entry, `config.Load` adds one database named
-   `system` on `storage.backend` (`pebble` when that is empty), then runs
-   `Config.Validate()`.
-5. `qrdbd start` applies the CLI flags that are explicitly set over the
-   result and validates the merged configuration again.
+   `QRDB_SEAL_SHAMIR_TOTAL`). An empty variable counts as not set. They are
+   read with or without a file.
+4. The flags given to `qrdbd start` override everything below them. Every key
+   has one, named after it with dashes (`seal.shamir_total` →
+   `--seal-shamir-total`).
+5. With no `databases` entry, one database named `system` on
+   `storage.backend` (`pebble` when that is empty) is added; then
+   `Config.Validate()` runs over the result.
 
 ### Validation
 
@@ -1812,270 +1819,225 @@ timeseries:
 
 ## All Keys
 
-Every key the configuration file may hold, generated from `pkg/config`. A
-`yaml` value in an environment variable is a YAML list or map; `strings` are
-separated by commas. Nodes of a cluster may differ in a `node` key; give a
-`cluster` key the same value on every node.
+Every configuration key, generated from `pkg/config`. A `yaml` value in a flag
+or an environment variable is a YAML list or map; `strings` are separated by
+commas. Nodes of a cluster may differ in a `node` key; give a `cluster` key the
+same value on every node. `qrdbd start --help` lists the flags of the `node`
+keys, `--help-all` those of every key.
 
 <!-- key table: start -->
-| Key | Environment variable | Type | Default | Scope |
-|---|---|---|---|---|
-| `mode` | `QRDB_MODE` | string | `raft` | node |
-| `server.admin_port` | `QRDB_SERVER_ADMIN_PORT` | int | `63002` | node |
-| `server.grpc_port` | `QRDB_SERVER_GRPC_PORT` | int | `63003` | node |
-| `server.quic_port` | `QRDB_SERVER_QUIC_PORT` | int | `63004` | node |
-| `server.mysql_port` | `QRDB_SERVER_MYSQL_PORT` | int | `3306` | node |
-| `server.pgsql_port` | `QRDB_SERVER_PGSQL_PORT` | int | `5432` | node |
-| `server.host` | `QRDB_SERVER_HOST` | string | `0.0.0.0` | node |
-| `server.advertise_host` | `QRDB_SERVER_ADVERTISE_HOST` | string |  | node |
-| `server.secure_memory_budget_mib` | `QRDB_SERVER_SECURE_MEMORY_BUDGET_MIB` | int64 | `0` | node |
-| `server.grpc_web.enabled` | `QRDB_SERVER_GRPC_WEB_ENABLED` | bool | `false` | node |
-| `server.grpc_web.allowed_origins` | `QRDB_SERVER_GRPC_WEB_ALLOWED_ORIGINS` | strings |  | node |
-| `server.grpc_web.allow_credentials` | `QRDB_SERVER_GRPC_WEB_ALLOW_CREDENTIALS` | bool | `false` | node |
-| `protocols.rest` | `QRDB_PROTOCOLS_REST` | bool | `true` | node |
-| `protocols.grpc` | `QRDB_PROTOCOLS_GRPC` | bool | `true` | node |
-| `protocols.quic` | `QRDB_PROTOCOLS_QUIC` | bool | `false` | node |
-| `protocols.http3` | `QRDB_PROTOCOLS_HTTP3` | bool | `true` | node |
-| `protocols.unix` | `QRDB_PROTOCOLS_UNIX` | bool | `false` | node |
-| `protocols.mcp` | `QRDB_PROTOCOLS_MCP` | bool | `false` | node |
-| `protocols.mysql` | `QRDB_PROTOCOLS_MYSQL` | bool | `false` | node |
-| `protocols.postgresql` | `QRDB_PROTOCOLS_POSTGRESQL` | bool | `false` | node |
-| `raft.data_dir` | `QRDB_RAFT_DATA_DIR` | string | `./data` | node |
-| `raft.deployment_id` | `QRDB_RAFT_DEPLOYMENT_ID` | uint64 | `1` | node |
-| `raft.shard_id` | `QRDB_RAFT_SHARD_ID` | uint64 | `1` | node |
-| `raft.replica_id` | `QRDB_RAFT_REPLICA_ID` | uint64 | `1` | node |
-| `raft.raft_address` | `QRDB_RAFT_RAFT_ADDRESS` | string | `127.0.0.1:63001` | node |
-| `raft.listen_address` | `QRDB_RAFT_LISTEN_ADDRESS` | string |  | node |
-| `raft.peers` | `QRDB_RAFT_PEERS` | string | `1=127.0.0.1:63001` | node |
-| `raft.member_identities` | `QRDB_RAFT_MEMBER_IDENTITIES` | string |  | node |
-| `raft.join` | `QRDB_RAFT_JOIN` | bool | `false` | node |
-| `raft.snapshot_entries` | `QRDB_RAFT_SNAPSHOT_ENTRIES` | uint64 | `0` | node |
-| `raft.compaction_overhead` | `QRDB_RAFT_COMPACTION_OVERHEAD` | uint64 | `0` | node |
-| `raft.max_in_mem_log_size` | `QRDB_RAFT_MAX_IN_MEM_LOG_SIZE` | uint64 | `0` | node |
-| `raft.max_total_in_mem_log_size` | `QRDB_RAFT_MAX_TOTAL_IN_MEM_LOG_SIZE` | uint64 | `0` | node |
-| `raft.sm_type` | `QRDB_RAFT_SM_TYPE` | string | `pebble` | node |
-| `raft.sm_backend` | `QRDB_RAFT_SM_BACKEND` | string |  | node |
-| `raft.sm_storage` | `QRDB_RAFT_SM_STORAGE` | string | `pebble` | node |
-| `raft.lease_read` | `QRDB_RAFT_LEASE_READ` | bool | `true` | node |
-| `raft.check_quorum` | `QRDB_RAFT_CHECK_QUORUM` | bool | `true` | node |
-| `storage.backend` | `QRDB_STORAGE_BACKEND` | string | `pebble` | node |
-| `storage.cache_size` | `QRDB_STORAGE_CACHE_SIZE` | int64 | `0` | node |
-| `storage.wal_dir` | `QRDB_STORAGE_WAL_DIR` | string |  | node |
-| `storage.max_open_files` | `QRDB_STORAGE_MAX_OPEN_FILES` | int | `0` | node |
-| `storage.max_open_homes` | `QRDB_STORAGE_MAX_OPEN_HOMES` | int | `128` | node |
-| `storage.volume_pools` | `QRDB_STORAGE_VOLUME_POOLS` | yaml |  | node |
-| `storage.allow_degraded_volume_boot` | `QRDB_STORAGE_ALLOW_DEGRADED_VOLUME_BOOT` | bool | `false` | node |
-| `storage.objstore.provider` | `QRDB_STORAGE_OBJSTORE_PROVIDER` | string | `local` | node |
-| `storage.objstore.settings` | `QRDB_STORAGE_OBJSTORE_SETTINGS` | yaml |  | node |
-| `storage.objstore.credentials.key_file` | `QRDB_STORAGE_OBJSTORE_CREDENTIALS_KEY_FILE` | string |  | node |
-| `storage.objstore.credentials.secret_file` | `QRDB_STORAGE_OBJSTORE_CREDENTIALS_SECRET_FILE` | string |  | node |
-| `backup.destination.provider` | `QRDB_BACKUP_DESTINATION_PROVIDER` | string |  | node |
-| `backup.destination.settings` | `QRDB_BACKUP_DESTINATION_SETTINGS` | yaml |  | node |
-| `backup.destination.credentials.key_file` | `QRDB_BACKUP_DESTINATION_CREDENTIALS_KEY_FILE` | string |  | node |
-| `backup.destination.credentials.secret_file` | `QRDB_BACKUP_DESTINATION_CREDENTIALS_SECRET_FILE` | string |  | node |
-| `tls.enabled` | `QRDB_TLS_ENABLED` | bool | `true` | node |
-| `tls.ca_file` | `QRDB_TLS_CA_FILE` | string |  | node |
-| `tls.cert_file` | `QRDB_TLS_CERT_FILE` | string |  | node |
-| `tls.key_file` | `QRDB_TLS_KEY_FILE` | string |  | node |
-| `tls.client_auth` | `QRDB_TLS_CLIENT_AUTH` | string |  | node |
-| `tls.additional_cas` | `QRDB_TLS_ADDITIONAL_CAS` | strings |  | node |
-| `mtls.client_ca_files` | `QRDB_MTLS_CLIENT_CA_FILES` | strings |  | node |
-| `unix.socket_path` | `QRDB_UNIX_SOCKET_PATH` | string | `/var/run/qrdbd/qrdbd.sock` | node |
-| `unix.peer_credentials` | `QRDB_UNIX_PEER_CREDENTIALS` | yaml |  | node |
-| `mcp.port` | `QRDB_MCP_PORT` | int | `63005` | node |
-| `mcp.endpoint` | `QRDB_MCP_ENDPOINT` | string | `/mcp` | node |
-| `logging.level` | `QRDB_LOGGING_LEVEL` | string | `info` | node |
-| `logging.format` | `QRDB_LOGGING_FORMAT` | string | `text` | node |
-| `discovery.method` | `QRDB_DISCOVERY_METHOD` | string | `static` | node |
-| `discovery.multicast_secret` | `QRDB_DISCOVERY_MULTICAST_SECRET` | string |  | node |
-| `discovery.multicast_group` | `QRDB_DISCOVERY_MULTICAST_GROUP` | string | `239.255.77.77:63777` | node |
-| `discovery.dns_domain` | `QRDB_DISCOVERY_DNS_DOMAIN` | string |  | node |
-| `discovery.dns_service` | `QRDB_DISCOVERY_DNS_SERVICE` | string | `_raft` | node |
-| `discovery.dns_proto` | `QRDB_DISCOVERY_DNS_PROTO` | string | `_udp` | node |
-| `discovery.token_endpoint` | `QRDB_DISCOVERY_TOKEN_ENDPOINT` | string |  | node |
-| `discovery.token` | `QRDB_DISCOVERY_TOKEN` | string |  | node |
-| `discovery.token_cluster_size` | `QRDB_DISCOVERY_TOKEN_CLUSTER_SIZE` | int | `0` | node |
-| `discovery.allow_insecure_token_http` | `QRDB_DISCOVERY_ALLOW_INSECURE_TOKEN_HTTP` | bool | `false` | node |
-| `discovery.min_peers` | `QRDB_DISCOVERY_MIN_PEERS` | int | `3` | node |
-| `discovery.dynamic_membership` | `QRDB_DISCOVERY_DYNAMIC_MEMBERSHIP` | bool | `false` | node |
-| `observability.slow_sync_threshold` | `QRDB_OBSERVABILITY_SLOW_SYNC_THRESHOLD` | string | `1s` | node |
-| `replica_forwarding.enabled` | `QRDB_REPLICA_FORWARDING_ENABLED` | bool | `true` | cluster |
-| `replica_forwarding.timeout` | `QRDB_REPLICA_FORWARDING_TIMEOUT` | string | `10s` | cluster |
-| `mvcc.enabled` | `QRDB_MVCC_ENABLED` | bool | `true` | cluster |
-| `watch.enabled` | `QRDB_WATCH_ENABLED` | bool | `true` | cluster |
-| `watch.buffer_size` | `QRDB_WATCH_BUFFER_SIZE` | int | `1024` | node |
-| `watch.max_watchers` | `QRDB_WATCH_MAX_WATCHERS` | int | `0` | node |
-| `lease.enabled` | `QRDB_LEASE_ENABLED` | bool | `true` | cluster |
-| `lease.min_ttl` | `QRDB_LEASE_MIN_TTL` | int64 | `5` | cluster |
-| `lease.max_ttl` | `QRDB_LEASE_MAX_TTL` | int64 | `0` | cluster |
-| `lease.check_interval` | `QRDB_LEASE_CHECK_INTERVAL` | int64 | `1` | cluster |
-| `lease.checkpoint_interval` | `QRDB_LEASE_CHECKPOINT_INTERVAL` | string | `5m` | cluster |
-| `lease.failover_grace` | `QRDB_LEASE_FAILOVER_GRACE` | string | `5s` | cluster |
-| `index.max_indexes` | `QRDB_INDEX_MAX_INDEXES` | int | `0` | cluster |
-| `timeseries.default_retention` | `QRDB_TIMESERIES_DEFAULT_RETENTION` | int64 | `0` | cluster |
-| `timeseries.max_metrics` | `QRDB_TIMESERIES_MAX_METRICS` | int | `0` | cluster |
-| `write_mode.default` | `QRDB_WRITE_MODE_DEFAULT` | string | `sync` | cluster |
-| `write_mode.batch.max_size` | `QRDB_WRITE_MODE_BATCH_MAX_SIZE` | int | `1000` | cluster |
-| `write_mode.batch.flush_interval_ms` | `QRDB_WRITE_MODE_BATCH_FLUSH_INTERVAL_MS` | int | `50` | cluster |
-| `write_mode.batch.queue_size` | `QRDB_WRITE_MODE_BATCH_QUEUE_SIZE` | int | `10000` | cluster |
-| `auth.enabled` | `QRDB_AUTH_ENABLED` | bool | `true` | node |
-| `auth.admin_username` | `QRDB_AUTH_ADMIN_USERNAME` | string | `admin` | node |
-| `auth.default_tenant` | `QRDB_AUTH_DEFAULT_TENANT` | string | `system` | node |
-| `auth.cert_ttl` | `QRDB_AUTH_CERT_TTL` | string | `8760h` | cluster |
-| `auth.invitation_ttl` | `QRDB_AUTH_INVITATION_TTL` | string | `24h` | cluster |
-| `auth.registration_mode` | `QRDB_AUTH_REGISTRATION_MODE` | string | `invite_only` | cluster |
-| `auth.pending_user_sweep_interval` | `QRDB_AUTH_PENDING_USER_SWEEP_INTERVAL` | string | `1m` | cluster |
-| `auth.invitation_require_key_pin` | `QRDB_AUTH_INVITATION_REQUIRE_KEY_PIN` | bool | `false` | cluster |
-| `auth.invitation_redeem_limit.per_source.rate_per_second` | `QRDB_AUTH_INVITATION_REDEEM_LIMIT_PER_SOURCE_RATE_PER_SECOND` | float64 | `0.1` | cluster |
-| `auth.invitation_redeem_limit.per_source.burst` | `QRDB_AUTH_INVITATION_REDEEM_LIMIT_PER_SOURCE_BURST` | int | `5` | cluster |
-| `auth.invitation_redeem_limit.per_tenant.rate_per_second` | `QRDB_AUTH_INVITATION_REDEEM_LIMIT_PER_TENANT_RATE_PER_SECOND` | float64 | `1` | cluster |
-| `auth.invitation_redeem_limit.per_tenant.burst` | `QRDB_AUTH_INVITATION_REDEEM_LIMIT_PER_TENANT_BURST` | int | `30` | cluster |
-| `auth.perm_cache_ttl` | `QRDB_AUTH_PERM_CACHE_TTL` | int | `30` | cluster |
-| `auth.revocation_cache_ttl` | `QRDB_AUTH_REVOCATION_CACHE_TTL` | string | `30s` | cluster |
-| `auth.separation_of_duties` | `QRDB_AUTH_SEPARATION_OF_DUTIES` | bool | `false` | cluster |
-| `auth.so_dual_factor` | `QRDB_AUTH_SO_DUAL_FACTOR` | bool | `false` | cluster |
-| `auth.cluster_trust_domain` | `QRDB_AUTH_CLUSTER_TRUST_DOMAIN` | string | `qrdb.cluster` | node |
-| `auth.peer_admin_urls` | `QRDB_AUTH_PEER_ADMIN_URLS` | yaml |  | node |
-| `auth.audit_failure_policy` | `QRDB_AUTH_AUDIT_FAILURE_POLICY` | string | `fail-closed` | node |
-| `auth.mtls_binding_policy` | `QRDB_AUTH_MTLS_BINDING_POLICY` | string | `required` | node |
-| `auth.abac.enabled` | `QRDB_AUTH_ABAC_ENABLED` | bool | `false` | node |
-| `auth.abac.policy_dir` | `QRDB_AUTH_ABAC_POLICY_DIR` | string |  | node |
-| `cors.allowed_origins` | `QRDB_CORS_ALLOWED_ORIGINS` | strings |  | node |
-| `cors.allowed_headers` | `QRDB_CORS_ALLOWED_HEADERS` | strings | `Authorization,Content-Type` | node |
-| `cors.max_age` | `QRDB_CORS_MAX_AGE` | int | `3600` | node |
-| `cors.allow_credentials` | `QRDB_CORS_ALLOW_CREDENTIALS` | bool | `false` | node |
-| `sql.default_database` | `QRDB_SQL_DEFAULT_DATABASE` | string | `qrdb` | cluster |
-| `sql.max_connections` | `QRDB_SQL_MAX_CONNECTIONS` | int | `100` | cluster |
-| `sql.query_timeout` | `QRDB_SQL_QUERY_TIMEOUT` | string | `30s` | cluster |
-| `sql.wait_timeout` | `QRDB_SQL_WAIT_TIMEOUT` | string | `8h` | cluster |
-| `sql.write_timeout` | `QRDB_SQL_WRITE_TIMEOUT` | string | `60s` | cluster |
-| `codec.storage_codec` | `QRDB_CODEC_STORAGE_CODEC` | string | `msgpack` | node |
-| `codec.wire_codec` | `QRDB_CODEC_WIRE_CODEC` | string | `json` | cluster |
-| `codec.use_optimized` | `QRDB_CODEC_USE_OPTIMIZED` | bool | `true` | cluster |
-| `seal.enabled` | `QRDB_SEAL_ENABLED` | bool | `true` | node |
-| `seal.strategy` | `QRDB_SEAL_STRATEGY` | string | `none` | node |
-| `seal.root_key_path` | `QRDB_SEAL_ROOT_KEY_PATH` | string | `__sys:seal/root_key` | node |
-| `seal.shamir_threshold` | `QRDB_SEAL_SHAMIR_THRESHOLD` | int | `0` | node |
-| `seal.shamir_total` | `QRDB_SEAL_SHAMIR_TOTAL` | int | `0` | node |
-| `seal.share_ttl` | `QRDB_SEAL_SHARE_TTL` | string | `15m` | node |
-| `seal.credential_strategy` | `QRDB_SEAL_CREDENTIAL_STRATEGY` | string | `barrier` | node |
-| `seal.credential_rotation_check_period` | `QRDB_SEAL_CREDENTIAL_ROTATION_CHECK_PERIOD` | string | `1m` | node |
-| `seal.cluster_lease` | `QRDB_SEAL_CLUSTER_LEASE` | string | `15s` | node |
-| `seal.cluster_poll_interval` | `QRDB_SEAL_CLUSTER_POLL_INTERVAL` | string | `1s` | node |
-| `seal.cluster_ack_timeout` | `QRDB_SEAL_CLUSTER_ACK_TIMEOUT` | string | `5s` | node |
-| `seal.drain_timeout` | `QRDB_SEAL_DRAIN_TIMEOUT` | string | `10s` | node |
-| `seal.migration_credentials_dir` | `QRDB_SEAL_MIGRATION_CREDENTIALS_DIR` | string |  | node |
-| `bootstrap.noise_key` | `QRDB_BOOTSTRAP_NOISE_KEY` | string |  | node |
-| `bootstrap.p256_key` | `QRDB_BOOTSTRAP_P256_KEY` | string |  | node |
-| `bootstrap.noise_addr` | `QRDB_BOOTSTRAP_NOISE_ADDR` | string |  | node |
-| `bootstrap.noise_port` | `QRDB_BOOTSTRAP_NOISE_PORT` | int | `63006` | node |
-| `bootstrap.noise_host` | `QRDB_BOOTSTRAP_NOISE_HOST` | string |  | node |
-| `bootstrap.spki_pin` | `QRDB_BOOTSTRAP_SPKI_PIN` | string |  | node |
-| `bootstrap.dane_dns` | `QRDB_BOOTSTRAP_DANE_DNS` | string |  | node |
-| `bootstrap.dane_dot` | `QRDB_BOOTSTRAP_DANE_DOT` | bool | `false` | node |
-| `bootstrap.direct_url` | `QRDB_BOOTSTRAP_DIRECT_URL` | string |  | node |
-| `bootstrap.addr` | `QRDB_BOOTSTRAP_ADDR` | string |  | node |
-| `bootstrap.join_addr` | `QRDB_BOOTSTRAP_JOIN_ADDR` | string |  | node |
-| `bootstrap.join_key` | `QRDB_BOOTSTRAP_JOIN_KEY` | string |  | node |
-| `bootstrap.join_p256_key` | `QRDB_BOOTSTRAP_JOIN_P256_KEY` | string |  | node |
-| `bootstrap.join_http_url` | `QRDB_BOOTSTRAP_JOIN_HTTP_URL` | string |  | node |
-| `bootstrap.join_token_file` | `QRDB_BOOTSTRAP_JOIN_TOKEN_FILE` | string |  | node |
-| `bootstrap.join_token_env` | `QRDB_BOOTSTRAP_JOIN_TOKEN_ENV` | string |  | node |
-| `bootstrap.join_approval_poll_interval` | `QRDB_BOOTSTRAP_JOIN_APPROVAL_POLL_INTERVAL` | duration | `15s` | node |
-| `cluster_join.enabled` | `QRDB_CLUSTER_JOIN_ENABLED` | bool | `false` | node |
-| `cluster_join.listen_host` | `QRDB_CLUSTER_JOIN_LISTEN_HOST` | string |  | node |
-| `cluster_join.listen_port` | `QRDB_CLUSTER_JOIN_LISTEN_PORT` | int | `63007` | node |
-| `databases` | `QRDB_DATABASES` | yaml | `[{name: system, backend: pebble}]` | node |
-| `database_defaults.backend` | `QRDB_DATABASE_DEFAULTS_BACKEND` | string |  | cluster |
-| `database_defaults.replicas` | `QRDB_DATABASE_DEFAULTS_REPLICAS` | int | `1` | cluster |
-| `database_defaults.raft.cluster_mode` | `QRDB_DATABASE_DEFAULTS_RAFT_CLUSTER_MODE` | string | `none` | cluster |
-| `database_defaults.raft.state_storage` | `QRDB_DATABASE_DEFAULTS_RAFT_STATE_STORAGE` | string | `pebble` | cluster |
-| `embedding.default_provider` | `QRDB_EMBEDDING_DEFAULT_PROVIDER` | string |  | node |
-| `embedding.cache_capacity` | `QRDB_EMBEDDING_CACHE_CAPACITY` | int | `0` | cluster |
-| `embedding.providers` | `QRDB_EMBEDDING_PROVIDERS` | yaml |  | node |
-| `rag.default_chunk_strategy` | `QRDB_RAG_DEFAULT_CHUNK_STRATEGY` | string | `fixed` | cluster |
-| `rag.default_chunk_size` | `QRDB_RAG_DEFAULT_CHUNK_SIZE` | int | `512` | cluster |
-| `rag.default_overlap` | `QRDB_RAG_DEFAULT_OVERLAP` | int | `50` | cluster |
-| `rag.max_document_size` | `QRDB_RAG_MAX_DOCUMENT_SIZE` | int64 | `0` | cluster |
-| `rag.default_top_k` | `QRDB_RAG_DEFAULT_TOP_K` | int | `5` | cluster |
-| `tenant.default_quotas.max_databases` | `QRDB_TENANT_DEFAULT_QUOTAS_MAX_DATABASES` | int64 | `5` | cluster |
-| `tenant.default_quotas.max_raft_groups` | `QRDB_TENANT_DEFAULT_QUOTAS_MAX_RAFT_GROUPS` | int64 | `0` | cluster |
-| `tenant.default_quotas.max_replicas_per_group` | `QRDB_TENANT_DEFAULT_QUOTAS_MAX_REPLICAS_PER_GROUP` | int64 | `3` | cluster |
-| `tenant.default_quotas.max_total_replicas` | `QRDB_TENANT_DEFAULT_QUOTAS_MAX_TOTAL_REPLICAS` | int64 | `3` | cluster |
-| `tenant.default_quotas.max_storage_bytes` | `QRDB_TENANT_DEFAULT_QUOTAS_MAX_STORAGE_BYTES` | int64 | `1073741824` | cluster |
-| `tenant.default_quotas.max_database_size_bytes` | `QRDB_TENANT_DEFAULT_QUOTAS_MAX_DATABASE_SIZE_BYTES` | int64 | `0` | cluster |
-| `tenant.default_quotas.max_dedicated_wal_groups` | `QRDB_TENANT_DEFAULT_QUOTAS_MAX_DEDICATED_WAL_GROUPS` | int64 | `0` | cluster |
-| `tenant.default_quotas.max_sqlite_databases` | `QRDB_TENANT_DEFAULT_QUOTAS_MAX_SQLITE_DATABASES` | int64 | `0` | cluster |
-| `tenant.default_quotas.system_barrier_quota` | `QRDB_TENANT_DEFAULT_QUOTAS_SYSTEM_BARRIER_QUOTA` | int64 | `0` | cluster |
-| `tenant.default_entitlements.allowed_isolation_modes` | `QRDB_TENANT_DEFAULT_ENTITLEMENTS_ALLOWED_ISOLATION_MODES` | strings | `prefix` | cluster |
-| `tenant.default_entitlements.allow_dedicated_raft` | `QRDB_TENANT_DEFAULT_ENTITLEMENTS_ALLOW_DEDICATED_RAFT` | bool | `false` | cluster |
-| `tenant.default_entitlements.allow_volume_storage` | `QRDB_TENANT_DEFAULT_ENTITLEMENTS_ALLOW_VOLUME_STORAGE` | bool | `false` | cluster |
-| `tenant.default_entitlements.allow_system_managed_barrier` | `QRDB_TENANT_DEFAULT_ENTITLEMENTS_ALLOW_SYSTEM_MANAGED_BARRIER` | bool | `false` | cluster |
-| `tenant.default_entitlements.allow_dedicated_wal` | `QRDB_TENANT_DEFAULT_ENTITLEMENTS_ALLOW_DEDICATED_WAL` | bool | `false` | cluster |
-| `tenant.default_entitlements.allow_sqlite_vfs` | `QRDB_TENANT_DEFAULT_ENTITLEMENTS_ALLOW_SQLITE_VFS` | bool | `false` | cluster |
-| `tenant.default_entitlements.allowed_barrier_modes` | `QRDB_TENANT_DEFAULT_ENTITLEMENTS_ALLOWED_BARRIER_MODES` | strings |  | cluster |
-| `tenant.default_entitlements.allowed_volume_pools` | `QRDB_TENANT_DEFAULT_ENTITLEMENTS_ALLOWED_VOLUME_POOLS` | strings |  | cluster |
-| `tenant.default_entitlements.allow_replicated_audit` | `QRDB_TENANT_DEFAULT_ENTITLEMENTS_ALLOW_REPLICATED_AUDIT` | bool | `false` | cluster |
-| `tenant.quota_reconcile_interval` | `QRDB_TENANT_QUOTA_RECONCILE_INTERVAL` | string | `5m` | cluster |
-| `tenant.isolation_policy` | `QRDB_TENANT_ISOLATION_POLICY` | string |  | cluster |
-| `tenant.signed_init_ttl` | `QRDB_TENANT_SIGNED_INIT_TTL` | string | `5m` | node |
-| `transport.max_message_bytes` | `QRDB_TRANSPORT_MAX_MESSAGE_BYTES` | int | `4194304` | node |
-| `transport.max_conns_per_peer` | `QRDB_TRANSPORT_MAX_CONNS_PER_PEER` | int | `256` | node |
-| `transport.max_streams_per_conn` | `QRDB_TRANSPORT_MAX_STREAMS_PER_CONN` | int | `128` | node |
-| `transport.client_rate_limit.rate_per_second` | `QRDB_TRANSPORT_CLIENT_RATE_LIMIT_RATE_PER_SECOND` | float64 | `0` | node |
-| `transport.client_rate_limit.burst` | `QRDB_TRANSPORT_CLIENT_RATE_LIMIT_BURST` | int | `0` | node |
-| `transport.client_rate_limit.trusted_proxies` | `QRDB_TRANSPORT_CLIENT_RATE_LIMIT_TRUSTED_PROXIES` | yaml |  | node |
-| `import_session.max_session_bytes` | `QRDB_IMPORT_SESSION_MAX_SESSION_BYTES` | int64 | `67108864` | cluster |
-| `import_session.max_chunks_per_session` | `QRDB_IMPORT_SESSION_MAX_CHUNKS_PER_SESSION` | int | `16384` | cluster |
-| `import_session.max_sessions_per_tenant` | `QRDB_IMPORT_SESSION_MAX_SESSIONS_PER_TENANT` | int | `16` | cluster |
-| `import_session.session_ttl_seconds` | `QRDB_IMPORT_SESSION_SESSION_TTL_SECONDS` | int64 | `3600` | cluster |
+| Key | Flag | Environment variable | Type | Default | Scope |
+|---|---|---|---|---|---|
+| `mode` | `--mode` | `QRDB_MODE` | string | `raft` | node |
+| `server.admin_port` | `--server-admin-port` | `QRDB_SERVER_ADMIN_PORT` | int | `63002` | node |
+| `server.grpc_port` | `--server-grpc-port` | `QRDB_SERVER_GRPC_PORT` | int | `63003` | node |
+| `server.quic_port` | `--server-quic-port` | `QRDB_SERVER_QUIC_PORT` | int | `63004` | node |
+| `server.mysql_port` | `--server-mysql-port` | `QRDB_SERVER_MYSQL_PORT` | int | `3306` | node |
+| `server.pgsql_port` | `--server-pgsql-port` | `QRDB_SERVER_PGSQL_PORT` | int | `5432` | node |
+| `server.host` | `--server-host` | `QRDB_SERVER_HOST` | string | `0.0.0.0` | node |
+| `server.advertise_host` | `--server-advertise-host` | `QRDB_SERVER_ADVERTISE_HOST` | string |  | node |
+| `server.secure_memory_budget_mib` | `--server-secure-memory-budget-mib` | `QRDB_SERVER_SECURE_MEMORY_BUDGET_MIB` | int64 | `0` | node |
+| `server.grpc_web.enabled` | `--server-grpc-web-enabled` | `QRDB_SERVER_GRPC_WEB_ENABLED` | bool | `false` | node |
+| `server.grpc_web.allowed_origins` | `--server-grpc-web-allowed-origins` | `QRDB_SERVER_GRPC_WEB_ALLOWED_ORIGINS` | strings |  | node |
+| `server.grpc_web.allow_credentials` | `--server-grpc-web-allow-credentials` | `QRDB_SERVER_GRPC_WEB_ALLOW_CREDENTIALS` | bool | `false` | node |
+| `protocols.rest` | `--protocols-rest` | `QRDB_PROTOCOLS_REST` | bool | `true` | node |
+| `protocols.grpc` | `--protocols-grpc` | `QRDB_PROTOCOLS_GRPC` | bool | `true` | node |
+| `protocols.quic` | `--protocols-quic` | `QRDB_PROTOCOLS_QUIC` | bool | `false` | node |
+| `protocols.http3` | `--protocols-http3` | `QRDB_PROTOCOLS_HTTP3` | bool | `true` | node |
+| `protocols.unix` | `--protocols-unix` | `QRDB_PROTOCOLS_UNIX` | bool | `false` | node |
+| `protocols.mcp` | `--protocols-mcp` | `QRDB_PROTOCOLS_MCP` | bool | `false` | node |
+| `protocols.mysql` | `--protocols-mysql` | `QRDB_PROTOCOLS_MYSQL` | bool | `false` | node |
+| `protocols.postgresql` | `--protocols-postgresql` | `QRDB_PROTOCOLS_POSTGRESQL` | bool | `false` | node |
+| `raft.data_dir` | `--raft-data-dir` | `QRDB_RAFT_DATA_DIR` | string | `./data` | node |
+| `raft.deployment_id` | `--raft-deployment-id` | `QRDB_RAFT_DEPLOYMENT_ID` | uint64 | `1` | node |
+| `raft.shard_id` | `--raft-shard-id` | `QRDB_RAFT_SHARD_ID` | uint64 | `1` | node |
+| `raft.replica_id` | `--raft-replica-id` | `QRDB_RAFT_REPLICA_ID` | uint64 | `1` | node |
+| `raft.raft_address` | `--raft-raft-address` | `QRDB_RAFT_RAFT_ADDRESS` | string | `127.0.0.1:63001` | node |
+| `raft.listen_address` | `--raft-listen-address` | `QRDB_RAFT_LISTEN_ADDRESS` | string |  | node |
+| `raft.peers` | `--raft-peers` | `QRDB_RAFT_PEERS` | string | `1=127.0.0.1:63001` | node |
+| `raft.member_identities` | `--raft-member-identities` | `QRDB_RAFT_MEMBER_IDENTITIES` | string |  | node |
+| `raft.join` | `--raft-join` | `QRDB_RAFT_JOIN` | bool | `false` | node |
+| `raft.snapshot_entries` | `--raft-snapshot-entries` | `QRDB_RAFT_SNAPSHOT_ENTRIES` | uint64 | `0` | node |
+| `raft.compaction_overhead` | `--raft-compaction-overhead` | `QRDB_RAFT_COMPACTION_OVERHEAD` | uint64 | `0` | node |
+| `raft.max_in_mem_log_size` | `--raft-max-in-mem-log-size` | `QRDB_RAFT_MAX_IN_MEM_LOG_SIZE` | uint64 | `0` | node |
+| `raft.max_total_in_mem_log_size` | `--raft-max-total-in-mem-log-size` | `QRDB_RAFT_MAX_TOTAL_IN_MEM_LOG_SIZE` | uint64 | `0` | node |
+| `raft.sm_type` | `--raft-sm-type` | `QRDB_RAFT_SM_TYPE` | string | `pebble` | node |
+| `raft.sm_backend` | `--raft-sm-backend` | `QRDB_RAFT_SM_BACKEND` | string |  | node |
+| `raft.sm_storage` | `--raft-sm-storage` | `QRDB_RAFT_SM_STORAGE` | string | `pebble` | node |
+| `raft.lease_read` | `--raft-lease-read` | `QRDB_RAFT_LEASE_READ` | bool | `true` | node |
+| `raft.check_quorum` | `--raft-check-quorum` | `QRDB_RAFT_CHECK_QUORUM` | bool | `true` | node |
+| `storage.backend` | `--storage-backend` | `QRDB_STORAGE_BACKEND` | string | `pebble` | node |
+| `storage.cache_size` | `--storage-cache-size` | `QRDB_STORAGE_CACHE_SIZE` | int64 | `0` | node |
+| `storage.wal_dir` | `--storage-wal-dir` | `QRDB_STORAGE_WAL_DIR` | string |  | node |
+| `storage.max_open_files` | `--storage-max-open-files` | `QRDB_STORAGE_MAX_OPEN_FILES` | int | `0` | node |
+| `storage.max_open_homes` | `--storage-max-open-homes` | `QRDB_STORAGE_MAX_OPEN_HOMES` | int | `128` | node |
+| `storage.volume_pools` | `--storage-volume-pools` | `QRDB_STORAGE_VOLUME_POOLS` | yaml |  | node |
+| `storage.allow_degraded_volume_boot` | `--storage-allow-degraded-volume-boot` | `QRDB_STORAGE_ALLOW_DEGRADED_VOLUME_BOOT` | bool | `false` | node |
+| `storage.objstore.provider` | `--storage-objstore-provider` | `QRDB_STORAGE_OBJSTORE_PROVIDER` | string | `local` | node |
+| `storage.objstore.settings` | `--storage-objstore-settings` | `QRDB_STORAGE_OBJSTORE_SETTINGS` | yaml |  | node |
+| `storage.objstore.credentials.key_file` | `--storage-objstore-credentials-key-file` | `QRDB_STORAGE_OBJSTORE_CREDENTIALS_KEY_FILE` | string |  | node |
+| `storage.objstore.credentials.secret_file` | `--storage-objstore-credentials-secret-file` | `QRDB_STORAGE_OBJSTORE_CREDENTIALS_SECRET_FILE` | string |  | node |
+| `backup.destination.provider` | `--backup-destination-provider` | `QRDB_BACKUP_DESTINATION_PROVIDER` | string |  | node |
+| `backup.destination.settings` | `--backup-destination-settings` | `QRDB_BACKUP_DESTINATION_SETTINGS` | yaml |  | node |
+| `backup.destination.credentials.key_file` | `--backup-destination-credentials-key-file` | `QRDB_BACKUP_DESTINATION_CREDENTIALS_KEY_FILE` | string |  | node |
+| `backup.destination.credentials.secret_file` | `--backup-destination-credentials-secret-file` | `QRDB_BACKUP_DESTINATION_CREDENTIALS_SECRET_FILE` | string |  | node |
+| `tls.enabled` | `--tls-enabled` | `QRDB_TLS_ENABLED` | bool | `true` | node |
+| `tls.ca_file` | `--tls-ca-file` | `QRDB_TLS_CA_FILE` | string |  | node |
+| `tls.cert_file` | `--tls-cert-file` | `QRDB_TLS_CERT_FILE` | string |  | node |
+| `tls.key_file` | `--tls-key-file` | `QRDB_TLS_KEY_FILE` | string |  | node |
+| `tls.client_auth` | `--tls-client-auth` | `QRDB_TLS_CLIENT_AUTH` | string |  | node |
+| `tls.additional_cas` | `--tls-additional-cas` | `QRDB_TLS_ADDITIONAL_CAS` | strings |  | node |
+| `mtls.client_ca_files` | `--mtls-client-ca-files` | `QRDB_MTLS_CLIENT_CA_FILES` | strings |  | node |
+| `unix.socket_path` | `--unix-socket-path` | `QRDB_UNIX_SOCKET_PATH` | string | `/var/run/qrdbd/qrdbd.sock` | node |
+| `unix.peer_credentials` | `--unix-peer-credentials` | `QRDB_UNIX_PEER_CREDENTIALS` | yaml |  | node |
+| `mcp.port` | `--mcp-port` | `QRDB_MCP_PORT` | int | `63005` | node |
+| `mcp.endpoint` | `--mcp-endpoint` | `QRDB_MCP_ENDPOINT` | string | `/mcp` | node |
+| `logging.level` | `--logging-level` | `QRDB_LOGGING_LEVEL` | string | `info` | node |
+| `logging.format` | `--logging-format` | `QRDB_LOGGING_FORMAT` | string | `text` | node |
+| `discovery.method` | `--discovery-method` | `QRDB_DISCOVERY_METHOD` | string | `static` | node |
+| `discovery.multicast_secret` | `--discovery-multicast-secret` | `QRDB_DISCOVERY_MULTICAST_SECRET` | string |  | node |
+| `discovery.multicast_group` | `--discovery-multicast-group` | `QRDB_DISCOVERY_MULTICAST_GROUP` | string | `239.255.77.77:63777` | node |
+| `discovery.dns_domain` | `--discovery-dns-domain` | `QRDB_DISCOVERY_DNS_DOMAIN` | string |  | node |
+| `discovery.dns_service` | `--discovery-dns-service` | `QRDB_DISCOVERY_DNS_SERVICE` | string | `_raft` | node |
+| `discovery.dns_proto` | `--discovery-dns-proto` | `QRDB_DISCOVERY_DNS_PROTO` | string | `_udp` | node |
+| `discovery.token_endpoint` | `--discovery-token-endpoint` | `QRDB_DISCOVERY_TOKEN_ENDPOINT` | string |  | node |
+| `discovery.token` | `--discovery-token` | `QRDB_DISCOVERY_TOKEN` | string |  | node |
+| `discovery.token_cluster_size` | `--discovery-token-cluster-size` | `QRDB_DISCOVERY_TOKEN_CLUSTER_SIZE` | int | `0` | node |
+| `discovery.allow_insecure_token_http` | `--discovery-allow-insecure-token-http` | `QRDB_DISCOVERY_ALLOW_INSECURE_TOKEN_HTTP` | bool | `false` | node |
+| `discovery.min_peers` | `--discovery-min-peers` | `QRDB_DISCOVERY_MIN_PEERS` | int | `3` | node |
+| `discovery.dynamic_membership` | `--discovery-dynamic-membership` | `QRDB_DISCOVERY_DYNAMIC_MEMBERSHIP` | bool | `false` | node |
+| `observability.slow_sync_threshold` | `--observability-slow-sync-threshold` | `QRDB_OBSERVABILITY_SLOW_SYNC_THRESHOLD` | string | `1s` | node |
+| `replica_forwarding.enabled` | `--replica-forwarding-enabled` | `QRDB_REPLICA_FORWARDING_ENABLED` | bool | `true` | cluster |
+| `replica_forwarding.timeout` | `--replica-forwarding-timeout` | `QRDB_REPLICA_FORWARDING_TIMEOUT` | string | `10s` | cluster |
+| `mvcc.enabled` | `--mvcc-enabled` | `QRDB_MVCC_ENABLED` | bool | `true` | cluster |
+| `watch.enabled` | `--watch-enabled` | `QRDB_WATCH_ENABLED` | bool | `true` | cluster |
+| `watch.buffer_size` | `--watch-buffer-size` | `QRDB_WATCH_BUFFER_SIZE` | int | `1024` | node |
+| `watch.max_watchers` | `--watch-max-watchers` | `QRDB_WATCH_MAX_WATCHERS` | int | `0` | node |
+| `lease.enabled` | `--lease-enabled` | `QRDB_LEASE_ENABLED` | bool | `true` | cluster |
+| `lease.min_ttl` | `--lease-min-ttl` | `QRDB_LEASE_MIN_TTL` | int64 | `5` | cluster |
+| `lease.max_ttl` | `--lease-max-ttl` | `QRDB_LEASE_MAX_TTL` | int64 | `0` | cluster |
+| `lease.check_interval` | `--lease-check-interval` | `QRDB_LEASE_CHECK_INTERVAL` | int64 | `1` | cluster |
+| `lease.checkpoint_interval` | `--lease-checkpoint-interval` | `QRDB_LEASE_CHECKPOINT_INTERVAL` | string | `5m` | cluster |
+| `lease.failover_grace` | `--lease-failover-grace` | `QRDB_LEASE_FAILOVER_GRACE` | string | `5s` | cluster |
+| `index.max_indexes` | `--index-max-indexes` | `QRDB_INDEX_MAX_INDEXES` | int | `0` | cluster |
+| `timeseries.default_retention` | `--timeseries-default-retention` | `QRDB_TIMESERIES_DEFAULT_RETENTION` | int64 | `0` | cluster |
+| `timeseries.max_metrics` | `--timeseries-max-metrics` | `QRDB_TIMESERIES_MAX_METRICS` | int | `0` | cluster |
+| `write_mode.default` | `--write-mode-default` | `QRDB_WRITE_MODE_DEFAULT` | string | `sync` | cluster |
+| `write_mode.batch.max_size` | `--write-mode-batch-max-size` | `QRDB_WRITE_MODE_BATCH_MAX_SIZE` | int | `1000` | cluster |
+| `write_mode.batch.flush_interval_ms` | `--write-mode-batch-flush-interval-ms` | `QRDB_WRITE_MODE_BATCH_FLUSH_INTERVAL_MS` | int | `50` | cluster |
+| `write_mode.batch.queue_size` | `--write-mode-batch-queue-size` | `QRDB_WRITE_MODE_BATCH_QUEUE_SIZE` | int | `10000` | cluster |
+| `auth.enabled` | `--auth-enabled` | `QRDB_AUTH_ENABLED` | bool | `true` | node |
+| `auth.admin_username` | `--auth-admin-username` | `QRDB_AUTH_ADMIN_USERNAME` | string | `admin` | node |
+| `auth.default_tenant` | `--auth-default-tenant` | `QRDB_AUTH_DEFAULT_TENANT` | string | `system` | node |
+| `auth.cert_ttl` | `--auth-cert-ttl` | `QRDB_AUTH_CERT_TTL` | string | `8760h` | cluster |
+| `auth.invitation_ttl` | `--auth-invitation-ttl` | `QRDB_AUTH_INVITATION_TTL` | string | `24h` | cluster |
+| `auth.registration_mode` | `--auth-registration-mode` | `QRDB_AUTH_REGISTRATION_MODE` | string | `invite_only` | cluster |
+| `auth.pending_user_sweep_interval` | `--auth-pending-user-sweep-interval` | `QRDB_AUTH_PENDING_USER_SWEEP_INTERVAL` | string | `1m` | cluster |
+| `auth.invitation_require_key_pin` | `--auth-invitation-require-key-pin` | `QRDB_AUTH_INVITATION_REQUIRE_KEY_PIN` | bool | `false` | cluster |
+| `auth.invitation_redeem_limit.per_source.rate_per_second` | `--auth-invitation-redeem-limit-per-source-rate-per-second` | `QRDB_AUTH_INVITATION_REDEEM_LIMIT_PER_SOURCE_RATE_PER_SECOND` | float64 | `0.1` | cluster |
+| `auth.invitation_redeem_limit.per_source.burst` | `--auth-invitation-redeem-limit-per-source-burst` | `QRDB_AUTH_INVITATION_REDEEM_LIMIT_PER_SOURCE_BURST` | int | `5` | cluster |
+| `auth.invitation_redeem_limit.per_tenant.rate_per_second` | `--auth-invitation-redeem-limit-per-tenant-rate-per-second` | `QRDB_AUTH_INVITATION_REDEEM_LIMIT_PER_TENANT_RATE_PER_SECOND` | float64 | `1` | cluster |
+| `auth.invitation_redeem_limit.per_tenant.burst` | `--auth-invitation-redeem-limit-per-tenant-burst` | `QRDB_AUTH_INVITATION_REDEEM_LIMIT_PER_TENANT_BURST` | int | `30` | cluster |
+| `auth.perm_cache_ttl` | `--auth-perm-cache-ttl` | `QRDB_AUTH_PERM_CACHE_TTL` | int | `30` | cluster |
+| `auth.revocation_cache_ttl` | `--auth-revocation-cache-ttl` | `QRDB_AUTH_REVOCATION_CACHE_TTL` | string | `30s` | cluster |
+| `auth.separation_of_duties` | `--auth-separation-of-duties` | `QRDB_AUTH_SEPARATION_OF_DUTIES` | bool | `false` | cluster |
+| `auth.so_dual_factor` | `--auth-so-dual-factor` | `QRDB_AUTH_SO_DUAL_FACTOR` | bool | `false` | cluster |
+| `auth.cluster_trust_domain` | `--auth-cluster-trust-domain` | `QRDB_AUTH_CLUSTER_TRUST_DOMAIN` | string | `qrdb.cluster` | node |
+| `auth.peer_admin_urls` | `--auth-peer-admin-urls` | `QRDB_AUTH_PEER_ADMIN_URLS` | yaml |  | node |
+| `auth.audit_failure_policy` | `--auth-audit-failure-policy` | `QRDB_AUTH_AUDIT_FAILURE_POLICY` | string | `fail-closed` | node |
+| `auth.mtls_binding_policy` | `--auth-mtls-binding-policy` | `QRDB_AUTH_MTLS_BINDING_POLICY` | string | `required` | node |
+| `auth.abac.enabled` | `--auth-abac-enabled` | `QRDB_AUTH_ABAC_ENABLED` | bool | `false` | node |
+| `auth.abac.policy_dir` | `--auth-abac-policy-dir` | `QRDB_AUTH_ABAC_POLICY_DIR` | string |  | node |
+| `cors.allowed_origins` | `--cors-allowed-origins` | `QRDB_CORS_ALLOWED_ORIGINS` | strings |  | node |
+| `cors.allowed_headers` | `--cors-allowed-headers` | `QRDB_CORS_ALLOWED_HEADERS` | strings | `Authorization,Content-Type` | node |
+| `cors.max_age` | `--cors-max-age` | `QRDB_CORS_MAX_AGE` | int | `3600` | node |
+| `cors.allow_credentials` | `--cors-allow-credentials` | `QRDB_CORS_ALLOW_CREDENTIALS` | bool | `false` | node |
+| `sql.default_database` | `--sql-default-database` | `QRDB_SQL_DEFAULT_DATABASE` | string | `qrdb` | cluster |
+| `sql.max_connections` | `--sql-max-connections` | `QRDB_SQL_MAX_CONNECTIONS` | int | `100` | cluster |
+| `sql.query_timeout` | `--sql-query-timeout` | `QRDB_SQL_QUERY_TIMEOUT` | string | `30s` | cluster |
+| `sql.wait_timeout` | `--sql-wait-timeout` | `QRDB_SQL_WAIT_TIMEOUT` | string | `8h` | cluster |
+| `sql.write_timeout` | `--sql-write-timeout` | `QRDB_SQL_WRITE_TIMEOUT` | string | `60s` | cluster |
+| `codec.storage_codec` | `--codec-storage-codec` | `QRDB_CODEC_STORAGE_CODEC` | string | `msgpack` | node |
+| `codec.wire_codec` | `--codec-wire-codec` | `QRDB_CODEC_WIRE_CODEC` | string | `json` | cluster |
+| `codec.use_optimized` | `--codec-use-optimized` | `QRDB_CODEC_USE_OPTIMIZED` | bool | `true` | cluster |
+| `seal.enabled` | `--seal-enabled` | `QRDB_SEAL_ENABLED` | bool | `true` | node |
+| `seal.strategy` | `--seal-strategy` | `QRDB_SEAL_STRATEGY` | string | `none` | node |
+| `seal.root_key_path` | `--seal-root-key-path` | `QRDB_SEAL_ROOT_KEY_PATH` | string | `__sys:seal/root_key` | node |
+| `seal.shamir_threshold` | `--seal-shamir-threshold` | `QRDB_SEAL_SHAMIR_THRESHOLD` | int | `0` | node |
+| `seal.shamir_total` | `--seal-shamir-total` | `QRDB_SEAL_SHAMIR_TOTAL` | int | `0` | node |
+| `seal.share_ttl` | `--seal-share-ttl` | `QRDB_SEAL_SHARE_TTL` | string | `15m` | node |
+| `seal.credential_strategy` | `--seal-credential-strategy` | `QRDB_SEAL_CREDENTIAL_STRATEGY` | string | `barrier` | node |
+| `seal.credential_rotation_check_period` | `--seal-credential-rotation-check-period` | `QRDB_SEAL_CREDENTIAL_ROTATION_CHECK_PERIOD` | string | `1m` | node |
+| `seal.cluster_lease` | `--seal-cluster-lease` | `QRDB_SEAL_CLUSTER_LEASE` | string | `15s` | node |
+| `seal.cluster_poll_interval` | `--seal-cluster-poll-interval` | `QRDB_SEAL_CLUSTER_POLL_INTERVAL` | string | `1s` | node |
+| `seal.cluster_ack_timeout` | `--seal-cluster-ack-timeout` | `QRDB_SEAL_CLUSTER_ACK_TIMEOUT` | string | `5s` | node |
+| `seal.drain_timeout` | `--seal-drain-timeout` | `QRDB_SEAL_DRAIN_TIMEOUT` | string | `10s` | node |
+| `seal.migration_credentials_dir` | `--seal-migration-credentials-dir` | `QRDB_SEAL_MIGRATION_CREDENTIALS_DIR` | string |  | node |
+| `bootstrap.noise_key` | `--bootstrap-noise-key` | `QRDB_BOOTSTRAP_NOISE_KEY` | string |  | node |
+| `bootstrap.p256_key` | `--bootstrap-p256-key` | `QRDB_BOOTSTRAP_P256_KEY` | string |  | node |
+| `bootstrap.noise_addr` | `--bootstrap-noise-addr` | `QRDB_BOOTSTRAP_NOISE_ADDR` | string |  | node |
+| `bootstrap.noise_port` | `--bootstrap-noise-port` | `QRDB_BOOTSTRAP_NOISE_PORT` | int | `63006` | node |
+| `bootstrap.noise_host` | `--bootstrap-noise-host` | `QRDB_BOOTSTRAP_NOISE_HOST` | string |  | node |
+| `bootstrap.spki_pin` | `--bootstrap-spki-pin` | `QRDB_BOOTSTRAP_SPKI_PIN` | string |  | node |
+| `bootstrap.dane_dns` | `--bootstrap-dane-dns` | `QRDB_BOOTSTRAP_DANE_DNS` | string |  | node |
+| `bootstrap.dane_dot` | `--bootstrap-dane-dot` | `QRDB_BOOTSTRAP_DANE_DOT` | bool | `false` | node |
+| `bootstrap.direct_url` | `--bootstrap-direct-url` | `QRDB_BOOTSTRAP_DIRECT_URL` | string |  | node |
+| `bootstrap.addr` | `--bootstrap-addr` | `QRDB_BOOTSTRAP_ADDR` | string |  | node |
+| `bootstrap.join_addr` | `--bootstrap-join-addr` | `QRDB_BOOTSTRAP_JOIN_ADDR` | string |  | node |
+| `bootstrap.join_key` | `--bootstrap-join-key` | `QRDB_BOOTSTRAP_JOIN_KEY` | string |  | node |
+| `bootstrap.join_p256_key` | `--bootstrap-join-p256-key` | `QRDB_BOOTSTRAP_JOIN_P256_KEY` | string |  | node |
+| `bootstrap.join_http_url` | `--bootstrap-join-http-url` | `QRDB_BOOTSTRAP_JOIN_HTTP_URL` | string |  | node |
+| `bootstrap.join_token_file` | `--bootstrap-join-token-file` | `QRDB_BOOTSTRAP_JOIN_TOKEN_FILE` | string |  | node |
+| `bootstrap.join_token_env` | `--bootstrap-join-token-env` | `QRDB_BOOTSTRAP_JOIN_TOKEN_ENV` | string |  | node |
+| `bootstrap.join_approval_poll_interval` | `--bootstrap-join-approval-poll-interval` | `QRDB_BOOTSTRAP_JOIN_APPROVAL_POLL_INTERVAL` | duration | `15s` | node |
+| `cluster_join.enabled` | `--cluster-join-enabled` | `QRDB_CLUSTER_JOIN_ENABLED` | bool | `false` | node |
+| `cluster_join.listen_host` | `--cluster-join-listen-host` | `QRDB_CLUSTER_JOIN_LISTEN_HOST` | string |  | node |
+| `cluster_join.listen_port` | `--cluster-join-listen-port` | `QRDB_CLUSTER_JOIN_LISTEN_PORT` | int | `63007` | node |
+| `databases` | `--databases` | `QRDB_DATABASES` | yaml | `[{name: system, backend: pebble}]` | node |
+| `database_defaults.backend` | `--database-defaults-backend` | `QRDB_DATABASE_DEFAULTS_BACKEND` | string |  | cluster |
+| `database_defaults.replicas` | `--database-defaults-replicas` | `QRDB_DATABASE_DEFAULTS_REPLICAS` | int | `1` | cluster |
+| `database_defaults.raft.cluster_mode` | `--database-defaults-raft-cluster-mode` | `QRDB_DATABASE_DEFAULTS_RAFT_CLUSTER_MODE` | string | `none` | cluster |
+| `database_defaults.raft.state_storage` | `--database-defaults-raft-state-storage` | `QRDB_DATABASE_DEFAULTS_RAFT_STATE_STORAGE` | string | `pebble` | cluster |
+| `embedding.default_provider` | `--embedding-default-provider` | `QRDB_EMBEDDING_DEFAULT_PROVIDER` | string |  | node |
+| `embedding.cache_capacity` | `--embedding-cache-capacity` | `QRDB_EMBEDDING_CACHE_CAPACITY` | int | `0` | cluster |
+| `embedding.providers` | `--embedding-providers` | `QRDB_EMBEDDING_PROVIDERS` | yaml |  | node |
+| `rag.default_chunk_strategy` | `--rag-default-chunk-strategy` | `QRDB_RAG_DEFAULT_CHUNK_STRATEGY` | string | `fixed` | cluster |
+| `rag.default_chunk_size` | `--rag-default-chunk-size` | `QRDB_RAG_DEFAULT_CHUNK_SIZE` | int | `512` | cluster |
+| `rag.default_overlap` | `--rag-default-overlap` | `QRDB_RAG_DEFAULT_OVERLAP` | int | `50` | cluster |
+| `rag.max_document_size` | `--rag-max-document-size` | `QRDB_RAG_MAX_DOCUMENT_SIZE` | int64 | `0` | cluster |
+| `rag.default_top_k` | `--rag-default-top-k` | `QRDB_RAG_DEFAULT_TOP_K` | int | `5` | cluster |
+| `tenant.default_quotas.max_databases` | `--tenant-default-quotas-max-databases` | `QRDB_TENANT_DEFAULT_QUOTAS_MAX_DATABASES` | int64 | `5` | cluster |
+| `tenant.default_quotas.max_raft_groups` | `--tenant-default-quotas-max-raft-groups` | `QRDB_TENANT_DEFAULT_QUOTAS_MAX_RAFT_GROUPS` | int64 | `0` | cluster |
+| `tenant.default_quotas.max_replicas_per_group` | `--tenant-default-quotas-max-replicas-per-group` | `QRDB_TENANT_DEFAULT_QUOTAS_MAX_REPLICAS_PER_GROUP` | int64 | `3` | cluster |
+| `tenant.default_quotas.max_total_replicas` | `--tenant-default-quotas-max-total-replicas` | `QRDB_TENANT_DEFAULT_QUOTAS_MAX_TOTAL_REPLICAS` | int64 | `3` | cluster |
+| `tenant.default_quotas.max_storage_bytes` | `--tenant-default-quotas-max-storage-bytes` | `QRDB_TENANT_DEFAULT_QUOTAS_MAX_STORAGE_BYTES` | int64 | `1073741824` | cluster |
+| `tenant.default_quotas.max_database_size_bytes` | `--tenant-default-quotas-max-database-size-bytes` | `QRDB_TENANT_DEFAULT_QUOTAS_MAX_DATABASE_SIZE_BYTES` | int64 | `0` | cluster |
+| `tenant.default_quotas.max_dedicated_wal_groups` | `--tenant-default-quotas-max-dedicated-wal-groups` | `QRDB_TENANT_DEFAULT_QUOTAS_MAX_DEDICATED_WAL_GROUPS` | int64 | `0` | cluster |
+| `tenant.default_quotas.max_sqlite_databases` | `--tenant-default-quotas-max-sqlite-databases` | `QRDB_TENANT_DEFAULT_QUOTAS_MAX_SQLITE_DATABASES` | int64 | `0` | cluster |
+| `tenant.default_quotas.system_barrier_quota` | `--tenant-default-quotas-system-barrier-quota` | `QRDB_TENANT_DEFAULT_QUOTAS_SYSTEM_BARRIER_QUOTA` | int64 | `0` | cluster |
+| `tenant.default_entitlements.allowed_isolation_modes` | `--tenant-default-entitlements-allowed-isolation-modes` | `QRDB_TENANT_DEFAULT_ENTITLEMENTS_ALLOWED_ISOLATION_MODES` | strings | `prefix` | cluster |
+| `tenant.default_entitlements.allow_dedicated_raft` | `--tenant-default-entitlements-allow-dedicated-raft` | `QRDB_TENANT_DEFAULT_ENTITLEMENTS_ALLOW_DEDICATED_RAFT` | bool | `false` | cluster |
+| `tenant.default_entitlements.allow_volume_storage` | `--tenant-default-entitlements-allow-volume-storage` | `QRDB_TENANT_DEFAULT_ENTITLEMENTS_ALLOW_VOLUME_STORAGE` | bool | `false` | cluster |
+| `tenant.default_entitlements.allow_system_managed_barrier` | `--tenant-default-entitlements-allow-system-managed-barrier` | `QRDB_TENANT_DEFAULT_ENTITLEMENTS_ALLOW_SYSTEM_MANAGED_BARRIER` | bool | `false` | cluster |
+| `tenant.default_entitlements.allow_dedicated_wal` | `--tenant-default-entitlements-allow-dedicated-wal` | `QRDB_TENANT_DEFAULT_ENTITLEMENTS_ALLOW_DEDICATED_WAL` | bool | `false` | cluster |
+| `tenant.default_entitlements.allow_sqlite_vfs` | `--tenant-default-entitlements-allow-sqlite-vfs` | `QRDB_TENANT_DEFAULT_ENTITLEMENTS_ALLOW_SQLITE_VFS` | bool | `false` | cluster |
+| `tenant.default_entitlements.allowed_barrier_modes` | `--tenant-default-entitlements-allowed-barrier-modes` | `QRDB_TENANT_DEFAULT_ENTITLEMENTS_ALLOWED_BARRIER_MODES` | strings |  | cluster |
+| `tenant.default_entitlements.allowed_volume_pools` | `--tenant-default-entitlements-allowed-volume-pools` | `QRDB_TENANT_DEFAULT_ENTITLEMENTS_ALLOWED_VOLUME_POOLS` | strings |  | cluster |
+| `tenant.default_entitlements.allow_replicated_audit` | `--tenant-default-entitlements-allow-replicated-audit` | `QRDB_TENANT_DEFAULT_ENTITLEMENTS_ALLOW_REPLICATED_AUDIT` | bool | `false` | cluster |
+| `tenant.quota_reconcile_interval` | `--tenant-quota-reconcile-interval` | `QRDB_TENANT_QUOTA_RECONCILE_INTERVAL` | string | `5m` | cluster |
+| `tenant.isolation_policy` | `--tenant-isolation-policy` | `QRDB_TENANT_ISOLATION_POLICY` | string |  | cluster |
+| `tenant.signed_init_ttl` | `--tenant-signed-init-ttl` | `QRDB_TENANT_SIGNED_INIT_TTL` | string | `5m` | node |
+| `transport.max_message_bytes` | `--transport-max-message-bytes` | `QRDB_TRANSPORT_MAX_MESSAGE_BYTES` | int | `4194304` | node |
+| `transport.max_conns_per_peer` | `--transport-max-conns-per-peer` | `QRDB_TRANSPORT_MAX_CONNS_PER_PEER` | int | `256` | node |
+| `transport.max_streams_per_conn` | `--transport-max-streams-per-conn` | `QRDB_TRANSPORT_MAX_STREAMS_PER_CONN` | int | `128` | node |
+| `transport.client_rate_limit.rate_per_second` | `--transport-client-rate-limit-rate-per-second` | `QRDB_TRANSPORT_CLIENT_RATE_LIMIT_RATE_PER_SECOND` | float64 | `0` | node |
+| `transport.client_rate_limit.burst` | `--transport-client-rate-limit-burst` | `QRDB_TRANSPORT_CLIENT_RATE_LIMIT_BURST` | int | `0` | node |
+| `transport.client_rate_limit.trusted_proxies` | `--transport-client-rate-limit-trusted-proxies` | `QRDB_TRANSPORT_CLIENT_RATE_LIMIT_TRUSTED_PROXIES` | yaml |  | node |
+| `import_session.max_session_bytes` | `--import-session-max-session-bytes` | `QRDB_IMPORT_SESSION_MAX_SESSION_BYTES` | int64 | `67108864` | cluster |
+| `import_session.max_chunks_per_session` | `--import-session-max-chunks-per-session` | `QRDB_IMPORT_SESSION_MAX_CHUNKS_PER_SESSION` | int | `16384` | cluster |
+| `import_session.max_sessions_per_tenant` | `--import-session-max-sessions-per-tenant` | `QRDB_IMPORT_SESSION_MAX_SESSIONS_PER_TENANT` | int | `16` | cluster |
+| `import_session.session_ttl_seconds` | `--import-session-session-ttl-seconds` | `QRDB_IMPORT_SESSION_SESSION_TTL_SECONDS` | int64 | `3600` | cluster |
 <!-- key table: end -->
-
----
-
-## CLI Flag to YAML Field Mapping
-
-When both a YAML config file and CLI flags are provided, CLI flags take
-precedence. The following table maps CLI flags to their YAML equivalents.
-
-| CLI Flag                        | YAML Path                          |
-|---------------------------------|------------------------------------|
-| `--config`                      | N/A (specifies the YAML file path) |
-| `--server-admin-port`                  | `server.admin_port`                |
-| `--server-grpc-port`                   | `server.grpc_port`                 |
-| `--protocols-rest`                 | `protocols.rest`                   |
-| `--protocols-grpc`                 | `protocols.grpc`                   |
-| `--data-dir`                    | `raft.data_dir`                    |
-| `--raft-deployment-id`               | `raft.deployment_id`               |
-| `--shard-id`                    | `raft.shard_id`                    |
-| `--replica-id`                  | `raft.replica_id`                  |
-| `--raft-address`                | `raft.raft_address`                |
-| `--raft-listen-address`                      | `raft.listen_address`              |
-| `--raft-peers`                       | `raft.peers`                       |
-| `--raft-member-identities`           | `raft.member_identities`           |
-| `--raft-join`                        | `raft.join`                        |
-| `--raft-snapshot-entries`            | `raft.snapshot_entries`            |
-| `--raft-compaction-overhead`         | `raft.compaction_overhead`         |
-| `--raft-max-in-mem-log-size`         | `raft.max_in_mem_log_size`         |
-| `--raft-max-total-in-mem-log-size`   | `raft.max_total_in_mem_log_size`   |
-| `--raft-sm-type`                          | `raft.sm_type`                     |
-| `--raft-sm-backend`                  | `raft.sm_backend`                  |
-| `--raft-sm-storage`                  | `raft.sm_storage`                  |
-| `--raft-lease-read`                  | `raft.lease_read`                  |
-| `--raft-check-quorum`                | `raft.check_quorum`                |
-| `--tls-ca-file`                 | `tls.ca_file`                      |
-| `--tls-cert-file`               | `tls.cert_file`                    |
-| `--tls-key-file`                | `tls.key_file`                     |
-| `--log-level`                   | `logging.level`                    |
-| `--logging-format`                  | `logging.format`                   |
-| `--discovery-method`                   | `discovery.method`                 |
-| `--discovery-multicast-secret`            | `discovery.multicast_secret`       |
-| `--discovery-dns-domain`                  | `discovery.dns_domain`             |
-| `--debug-raft`                  | N/A (forces `logging.level: debug`)|
-| `--auth-enabled`                | `auth.enabled`                     |
-
-There is no `--audit-enabled` flag or `audit.enabled` key -- audit logging is
-always on; see the [audit](#audit) section above.
 
 ---
 

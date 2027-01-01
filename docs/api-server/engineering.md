@@ -567,8 +567,8 @@ func NewHandler(cfg Config, backend http.Handler) (*Handler, error)
 
 The `server.grpc_web` block is `config.GRPCWebConfig`, the same three fields
 with their YAML keys; `pkg/config` imports no API package, so `pkg/server`
-converts the block to `grpcweb.Config`. `qrdbd start` copies it into the server
-configuration (`applyConfigToFlags`, `buildServerConfig`); it has no flag.
+converts the block to `grpcweb.Config`. `qrdbd start` passes it on with the loaded
+configuration (`buildServerConfig`).
 `server.WithGRPCWeb(cfg config.GRPCWebConfig)` (SDK `sdkserver.WithGRPCWeb`,
 `sdkserver.GRPCWebConfig`) replaces the block for an embedded node. `pkg/server` hands
 `rest.WithGRPCWeb(cfg, backend)` a backend that is the gRPC listener's own

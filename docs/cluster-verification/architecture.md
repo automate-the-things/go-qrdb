@@ -178,7 +178,7 @@ and data directory. No host name or address is written into the harness.
    identity goes into every founder's member list.
 2. **Static bootstrap.** Each node starts as container
    `clusterproof-<name>`. Every node gets the same `--raft-peers` and
-   `--raft-member-identities` lists, its own `--replica-id`, and the TLS and data
+   `--raft-member-identities` lists, its own `--raft-replica-id`, and the TLS and data
    directories mounted in.
 3. **First boot.** Each node goes through the first-boot ceremony over REST,
    in parallel ([../firstboot/](../firstboot/architecture.md)). A node whose

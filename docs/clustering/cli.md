@@ -352,7 +352,7 @@ from its certificate — and a node also logs its identity at start
 (`raft member identity`).
 
 ```bash
-qrdbd start --replica-id 1 --raft-peers 1=node1.db.example.com:63001,2=node2.db.example.com:63001,3=node3.db.example.com:63001 \
+qrdbd start --raft-replica-id 1 --raft-peers 1=node1.db.example.com:63001,2=node2.db.example.com:63001,3=node3.db.example.com:63001 \
   --raft-member-identities 2=spki:3f9a...,3=spki:c01d... \
   --tls-ca-file ca.pem --tls-cert-file node1-cert.pem --tls-key-file node1-key.pem
 ```

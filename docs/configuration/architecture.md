@@ -19,19 +19,15 @@ every misconfiguration into a production surprise.
 
 1. `DefaultConfig()` initializes all fields with production-ready defaults.
 2. The YAML file (if provided via `--config`) is unmarshaled on top of the defaults. Only fields present in the YAML file override the defaults.
-3. `QRDB_`-prefixed environment variables override the file. Every default-bearing key is registered with Viper before the file is merged, so an env var works whether or not the file mentions the key; the variable name is the key path upper-cased with separators as underscores (`server.host` -> `QRDB_SERVER_HOST`).
-4. CLI flags that are explicitly set override everything below them.
+3. `QRDB_`-prefixed environment variables override the file, with or without one. Every key has one; the variable name is the key path upper-cased with separators as underscores (`server.host` -> `QRDB_SERVER_HOST`).
+4. CLI flags that are explicitly set override everything below them. Every key has one, named after the key with dashes (`server.host` -> `--server-host`).
 
 **Only fields present in the YAML override the defaults**, and only flags
 explicitly set override the layers below. A flag left at its own default does
 not silently overwrite a YAML or environment value.
 
-Layer 3 lives inside `config.Load`, which the daemon calls only when `--config`
-names a file. A daemon started with no config file therefore resolves from
-defaults and flags alone; environment overrides need a file, even an otherwise
-empty one. The SPEC row stored-configuration moves the environment layer into
-the one loader, which reads it with or without a file
-([below](#what-the-spec-row-stored-configuration-changes)).
+One loader, `config.LoadWithFlags`, applies all four layers, so a daemon without
+a config file reads the environment too.
 
 ### Infrastructure values are never literals
 
@@ -51,30 +47,32 @@ Two shapes follow from it:
   the operator did not ask for, and `*MissingAdminPortError` rather than
   completing a bootstrap URL with a guessed port.
 
-Before any of that, `config.Load` decodes the file **strictly**: a key that
+Before any of that, the loader decodes the file **strictly**: a key that
 names no field anywhere in the `Config` schema fails the load rather than
 being silently dropped. The check walks the YAML document tree against the
-same struct tags Viper's own decode step reads, so the known-key set can
+same struct tags the decode step reads, so the known-key set can
 never drift from what `Load` actually honors into a second, separately
 maintained list.
 
-After merging, `Config.Validate()` checks **every** field and returns the first
-error as a `*ValidationError` carrying the field path and the reason:
+After merging, `Config.Validate()` checks **every** field. The loader returns
+every error at once: the unknown keys, the values that do not parse and the
+failed checks, each a `*ValidationError` with the field path and the reason:
 
 ```
 config: validation failed for "raft.shard_id": must be greater than 0
 ```
 
-### Three error types
+### Error types
 
 | Error | Returned when |
 |---|---|
+| `*InvalidConfigError` | the configuration has errors; it holds each of them |
 | `*LoadError` | the YAML file cannot be read or parsed |
 | `*UnknownFieldError` | the YAML file carries a key that names no field in the schema |
 | `*ValidationError` | a field has an invalid value |
 
-All three implement `error`; `LoadError` and `ValidationError` also implement
-`Unwrap()` for `errors.Is` and `errors.As`.
+All implement `error`; all but `UnknownFieldError` also implement `Unwrap()` for
+`errors.Is` and `errors.As`.
 
 ### Unknown keys are refused, not dropped
 
@@ -156,9 +154,10 @@ create --etcd` uses `localhost:2379`).
 
 ## What the SPEC row stored-configuration changes
 
-**Not built.** This is the design the SPEC row stored-configuration is built
-to; its slices are in [../plans/2813.md](../plans/2813.md). Until a slice
-ships, the rest of this page is what runs.
+This is the design the SPEC row stored-configuration is built to; its slices
+are in [../plans/2813.md](../plans/2813.md). The first four points are built for
+`qrdbd` and `qrdb init`. The others are **not built**: until their slices ship,
+the rest of this page is what runs.
 
 - **One declaration per key.** The struct field is the declaration: its tags
   carry the name, the default, the scope (`node` or `cluster`) and when a

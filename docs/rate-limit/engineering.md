@@ -130,8 +130,8 @@ request before the method authorizer. A nil `*Limiter` admits everything, so
 each listener calls it unconditionally. `sdk/go/server` names the config
 (`ClientRateLimitConfig`) and the refusal (`ClientRateLimitedError`); it
 exports no constructor, so an embedder cannot build a second bucket set. The
-daemon carries the section from its config file in `applyConfigToFlags`
-and `buildServerConfig` (`cmd/qrdbd/start.go`).
+daemon passes the section on with the loaded configuration in
+`buildServerConfig` (`cmd/qrdbd/start.go`).
 
 The Go SDK's `Connect` treats the limiter's refusal of its health probe as
 the server's answer: REST returns the decoded 429, gRPC and the Unix socket
