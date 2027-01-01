@@ -12,19 +12,20 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/util/fsync"
 )
 
-// removalLog records every single removal fsync.RemoveAll makes, and makes it.
+// removalLog records every single removal fsync.RemoveAll makes, and makes it
+// below the directory install names.
 type removalLog struct {
 	mu    sync.Mutex
 	paths []string
 }
 
-func (l *removalLog) install(t *testing.T) {
+func (l *removalLog) install(t *testing.T, base string) {
 	t.Helper()
 	t.Cleanup(fsync.SetRemoveForTest(func(p string) error {
 		l.mu.Lock()
 		l.paths = append(l.paths, p)
 		l.mu.Unlock()
-		return os.Remove(p)
+		return removeIn(base, p)
 	}))
 }
 
@@ -52,15 +53,16 @@ func TestDrop_AdoptedDataDir_KeepsForeignFiles(t *testing.T) {
 			mode = "raft"
 		}
 		t.Run(mode, func(t *testing.T) {
-			node := t.TempDir()
-			catalogPath := filepath.Join(t.TempDir(), "catalog.json")
-			appDir := filepath.Join(t.TempDir(), "app-data")
-			otherDir := filepath.Join(t.TempDir(), "other-data")
+			base := t.TempDir()
+			node := filepath.Join(base, "node")
+			catalogPath := filepath.Join(base, "catalog.json")
+			appDir := filepath.Join(base, "app-data")
+			otherDir := filepath.Join(base, "other-data")
 			foreign := []string{"operator-notes.txt", filepath.Join("keep", "x")}
 			foreignTop := []string{"keep", "operator-notes.txt"}
 			writeForeign(t, appDir, foreign...)
 
-			m := newDropCrashManager(t, node, catalogPath, raft)
+			m := newDropCrashManager(t, base, node, catalogPath, raft)
 			if _, err := m.Create(dropCrashConfig(appDir, raft)); err != nil {
 				t.Fatalf("Create: %v", err)
 			}
@@ -78,7 +80,7 @@ func TestDrop_AdoptedDataDir_KeepsForeignFiles(t *testing.T) {
 			}
 
 			var removed removalLog
-			removed.install(t)
+			removed.install(t, base)
 			if err := m.Drop(context.Background(), dropCrashName); err != nil {
 				t.Fatalf("Drop: %v", err)
 			}
@@ -108,7 +110,7 @@ func TestDrop_AdoptedDataDir_KeepsForeignFiles(t *testing.T) {
 			}
 
 			// The other database reopens whole.
-			restarted := newDropCrashManager(t, node, catalogPath, raft)
+			restarted := newDropCrashManager(t, base, node, catalogPath, raft)
 			if err := restarted.OpenAll(context.Background()); err != nil {
 				t.Fatalf("OpenAll: %v", err)
 			}
@@ -139,13 +141,14 @@ func TestDrop_SharedAdoptedDataDir_KeepsTheOtherDatabase(t *testing.T) {
 		}
 		t.Run(mode, func(t *testing.T) {
 			ctx := context.Background()
-			node := t.TempDir()
-			catalogPath := filepath.Join(t.TempDir(), "catalog.json")
-			shared := filepath.Join(t.TempDir(), "shared-data")
+			base := t.TempDir()
+			node := filepath.Join(base, "node")
+			catalogPath := filepath.Join(base, "catalog.json")
+			shared := filepath.Join(base, "shared-data")
 			foreign := []string{"operator-notes.txt"}
 			writeForeign(t, shared, foreign...)
 
-			m := newDropCrashManager(t, node, catalogPath, raft)
+			m := newDropCrashManager(t, base, node, catalogPath, raft)
 			if _, err := m.Create(dropCrashConfig(shared, raft)); err != nil {
 				t.Fatalf("Create: %v", err)
 			}
@@ -170,7 +173,7 @@ func TestDrop_SharedAdoptedDataDir_KeepsTheOtherDatabase(t *testing.T) {
 				t.Fatalf("Close: %v", err)
 			}
 
-			restarted := newDropCrashManager(t, node, catalogPath, raft)
+			restarted := newDropCrashManager(t, base, node, catalogPath, raft)
 			if err := restarted.OpenAll(ctx); err != nil {
 				t.Fatalf("OpenAll: %v", err)
 			}
@@ -205,18 +208,19 @@ func TestRemoveStoreRoot_RefusesSwappedRoot(t *testing.T) {
 			name = "adopted-root"
 		}
 		t.Run(name, func(t *testing.T) {
-			node := t.TempDir()
-			catalogPath := filepath.Join(t.TempDir(), "catalog.json")
-			appDir := filepath.Join(t.TempDir(), "app-data")
+			base := t.TempDir()
+			node := filepath.Join(base, "node")
+			catalogPath := filepath.Join(base, "catalog.json")
+			appDir := filepath.Join(base, "app-data")
 			if adopted {
 				writeForeign(t, appDir, "operator-notes.txt")
 			}
-			victim := filepath.Join(t.TempDir(), "victim")
+			victim := filepath.Join(base, "victim")
 			victimFiles := []string{"a.sst", "MANIFEST", filepath.Join("sub", "b")}
 			writeForeign(t, victim, victimFiles...)
 			victimTop := entryNames(t, victim)
 
-			m := newDropCrashManager(t, node, catalogPath, false)
+			m := newDropCrashManager(t, base, node, catalogPath, false)
 			t.Cleanup(func() { _ = m.Close() })
 			if _, err := m.Create(dropCrashConfig(appDir, false)); err != nil {
 				t.Fatalf("Create: %v", err)

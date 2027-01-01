@@ -32,18 +32,18 @@ func TestRemoveLegacyStaging_UninspectableRemainderIsRecorded(t *testing.T) {
 	parent := filepath.Join(base, "stores")
 	dir := filepath.Join(parent, "pebble")
 	keyed := dir + keyedSuffix
-	mkdir(t, keyed)
+	mkdir(t, base, keyed)
 	before := identityOf(t, keyed)
 	defer fsync.SetRemoveInForTest(func(p string) error {
 		if p != keyed {
-			return os.Remove(p)
+			return removeIn(base, p)
 		}
 		// The tree survives under a parent the path no longer reaches: the
 		// inspection of <dir>.keyed then fails without finding it absent.
 		if err := os.Rename(parent, filepath.Join(base, "aside")); err != nil {
 			return err
 		}
-		writeFile(t, parent, "x")
+		writeFile(t, base, parent, "x")
 		return errInjected
 	})()
 	outstanding := map[string]*seal.DirIdentity{}
@@ -71,19 +71,19 @@ func TestRecoverInterruptedMigration_LegacyUnlinkUndoneByCrashIsRemoved(t *testi
 	dir := filepath.Join(parent, "pebble")
 	keyed := dir + keyedSuffix
 	ghost := filepath.Join(base, "unsynced")
-	mkdir(t, dir)
-	writeFile(t, filepath.Join(dir, "live"), "source data")
-	mkdir(t, keyed)
-	writeFile(t, filepath.Join(keyed, "data"), "copy")
+	mkdir(t, base, dir)
+	writeFile(t, base, filepath.Join(dir, "live"), "source data")
+	mkdir(t, base, keyed)
+	writeFile(t, base, filepath.Join(keyed, "data"), "copy")
 	before := identityOf(t, keyed)
 
 	// The unlink reaches the page cache only: the entry is held aside, and
 	// every sync of the parent that would make it durable fails.
 	restoreRemove := fsync.SetRemoveInForTest(func(p string) error {
 		if p == keyed {
-			return os.Rename(p, ghost)
+			return renameIn(base, p, ghost)
 		}
-		return os.Remove(p)
+		return removeIn(base, p)
 	})
 	t.Cleanup(restoreRemove)
 	restoreSync := fsync.SetForTest(func(d string) error {
@@ -131,9 +131,10 @@ func TestRecoverInterruptedMigration_LegacyUnlinkUndoneByCrashIsRemoved(t *testi
 // where it belongs: a different directory since placed at <dir>.keyed does
 // not block it, and is left in place.
 func TestMoveLegacyStaging_CompletedMoveIgnoresNewSibling(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "pebble")
+	base := t.TempDir()
+	dir := filepath.Join(base, "pebble")
 	keyed := dir + keyedSuffix
-	j := legacyJournal(t, dir)
+	j := legacyJournal(t, base, dir)
 	if err := claimStagingRoot(dir, testStagingID); err != nil {
 		t.Fatal(err)
 	}
@@ -141,8 +142,8 @@ func TestMoveLegacyStaging_CompletedMoveIgnoresNewSibling(t *testing.T) {
 	if err := os.Rename(keyed, store); err != nil {
 		t.Fatal(err)
 	}
-	mkdir(t, keyed)
-	writeFile(t, filepath.Join(keyed, "operator-file"), "keep me")
+	mkdir(t, base, keyed)
+	writeFile(t, base, filepath.Join(keyed, "operator-file"), "keep me")
 
 	if err := moveLegacyStaging(j, dir); err != nil {
 		t.Fatalf("moveLegacyStaging of a completed move = %v, want nil", err)
@@ -162,19 +163,20 @@ func TestMoveLegacyStaging_CompletedMoveIgnoresNewSibling(t *testing.T) {
 func TestRemoveStaging_RecordedCopyIdentityProvesClaim(t *testing.T) {
 	for _, tc := range []struct {
 		name string
-		fill func(t *testing.T, root string)
+		fill func(t *testing.T, at place)
 	}{
-		{"empty directory", func(*testing.T, string) {}},
-		{"partial owner temp file", func(t *testing.T, root string) {
-			writeFile(t, filepath.Join(root, stagingOwnerTemp), testStagingID[:8])
+		{"empty directory", func(*testing.T, place) {}},
+		{"partial owner temp file", func(t *testing.T, at place) {
+			writeFile(t, at.base, filepath.Join(at.path, stagingOwnerTemp), testStagingID[:8])
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := filepath.Join(t.TempDir(), "pebble")
-			mkdir(t, dir)
+			base := t.TempDir()
+			dir := filepath.Join(base, "pebble")
+			mkdir(t, base, dir)
 			root := stagingRoot(dir, testStagingID)
-			mkdir(t, root)
-			tc.fill(t, root)
+			mkdir(t, base, root)
+			tc.fill(t, place{base, root})
 			j := &seal.MigrationJournal{
 				StagingOwned:  true,
 				Stores:        map[string]bool{dir: false},

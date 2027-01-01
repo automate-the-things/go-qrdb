@@ -15,9 +15,11 @@ package main
 
 import (
 	"bytes"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -173,6 +175,117 @@ func TestRunWritesThePackage(t *testing.T) {
 	}
 	if wantOut := "itdeps: " + dir + " imports 2 dependency packages\n"; stdout.String() != wantOut {
 		t.Errorf("stdout = %q, want %q", stdout.String(), wantOut)
+	}
+}
+
+// An empty argument names no directory: the run is refused and the files of
+// the working directory keep their contents.
+func TestRunRefusesAnEmptyDirectory(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	want := map[string]string{"deps.go": "package kept\n", "deps_test.go": "package kept_test\n"}
+	for name, text := range want {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	in := listing(
+		`{"ImportPath": "example.com/dep/a", `+depMod+`}`,
+		`{"ImportPath": "github.com/jeremyhahn/go-qrdb/cmd/qrdbd", `+repoMod+`, "Imports": ["example.com/dep/a"]}`,
+	)
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{""}, strings.NewReader(in), &stdout, &stderr); code != 1 {
+		t.Errorf("run = %d, want 1", code)
+	}
+	if want := "itdeps: the output directory is empty\n"; stderr.String() != want {
+		t.Errorf("stderr = %q, want %q", stderr.String(), want)
+	}
+	if stdout.Len() != 0 {
+		t.Errorf("stdout = %q, want nothing on a failure", stdout.String())
+	}
+	if got := readDir(t, dir); !maps.Equal(got, want) {
+		t.Errorf("the working directory holds %q, want %q", got, want)
+	}
+}
+
+// A ".." element is refused, whatever the element before it is, and the files
+// of the working directory keep their contents.
+func TestRunRefusesAParentElement(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	want := map[string]string{"deps.go": "package kept\n", "deps_test.go": "package kept_test\n", "marker": "a file\n"}
+	for name, text := range want {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	in := listing(
+		`{"ImportPath": "example.com/dep/a", `+depMod+`}`,
+		`{"ImportPath": "github.com/jeremyhahn/go-qrdb/cmd/qrdbd", `+repoMod+`, "Imports": ["example.com/dep/a"]}`,
+	)
+	for _, arg := range []string{"marker/..", "marker/../out", "absent/..", dir + "/marker/.."} {
+		t.Run(arg, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			if code := run([]string{arg}, strings.NewReader(in), &stdout, &stderr); code != 1 {
+				t.Errorf("run = %d, want 1", code)
+			}
+			if want := "itdeps: the output directory " + strconv.Quote(arg) + " has a \"..\" element\n"; stderr.String() != want {
+				t.Errorf("stderr = %q, want %q", stderr.String(), want)
+			}
+			if stdout.Len() != 0 {
+				t.Errorf("stdout = %q, want nothing on a failure", stdout.String())
+			}
+			if got := readDir(t, dir); !maps.Equal(got, want) {
+				t.Errorf("the working directory holds %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// An output name that is a symlink out of the directory is refused, and the
+// file it leads to keeps its contents.
+func TestRunRefusesALinkOutOfTheDirectory(t *testing.T) {
+	in := listing(
+		`{"ImportPath": "example.com/dep/a", `+depMod+`}`,
+		`{"ImportPath": "github.com/jeremyhahn/go-qrdb/cmd/qrdbd", `+repoMod+`, "Imports": ["example.com/dep/a"]}`,
+	)
+	for _, name := range []string{"deps.go", "deps_test.go"} {
+		for _, target := range []string{"absolute", "relative"} {
+			t.Run(name+"/"+target, func(t *testing.T) {
+				parent := t.TempDir()
+				dir, outside := filepath.Join(parent, "out"), filepath.Join(parent, "outside.go")
+				if err := os.Mkdir(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(outside, []byte("package kept\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				link := outside
+				if target == "relative" {
+					link = filepath.Join("..", "outside.go")
+				}
+				if err := os.Symlink(link, filepath.Join(dir, name)); err != nil {
+					t.Fatal(err)
+				}
+				var stdout, stderr bytes.Buffer
+				if code := run([]string{dir}, strings.NewReader(in), &stdout, &stderr); code != 1 {
+					t.Errorf("run = %d, want 1", code)
+				}
+				if !strings.Contains(stderr.String(), name) {
+					t.Errorf("stderr = %q, want it to name %s", stderr.String(), name)
+				}
+				if stdout.Len() != 0 {
+					t.Errorf("stdout = %q, want nothing on a failure", stdout.String())
+				}
+				got, err := os.ReadFile(outside)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(got) != "package kept\n" {
+					t.Errorf("the file outside holds %q, want it unchanged", got)
+				}
+			})
+		}
 	}
 }
 

@@ -28,6 +28,7 @@ import (
 
 const (
 	dropCrashChildEnv   = "QRDB_DROP_CRASH_CHILD"
+	dropCrashBaseEnv    = "QRDB_DROP_CRASH_BASE"
 	dropCrashNodeEnv    = "QRDB_DROP_CRASH_NODE"
 	dropCrashCatalogEnv = "QRDB_DROP_CRASH_CATALOG"
 	dropCrashKillAtEnv  = "QRDB_DROP_CRASH_KILL_AT"
@@ -49,9 +50,20 @@ type dropCrashKV struct {
 	path  string
 }
 
-func openDropCrashKV(path string) (*dropCrashKV, error) {
+// openDropCrashKV opens the store written to the file path, which is below
+// base. A file that does not exist is a new store; base must exist.
+func openDropCrashKV(base, path string) (*dropCrashKV, error) {
 	s := &dropCrashKV{MemoryKVStore: kvstore.NewMemoryKVStore(), path: path}
-	data, err := os.ReadFile(path) //nolint:gosec // test-owned temp file
+	name, err := filepath.Rel(base, path)
+	if err != nil {
+		return nil, err
+	}
+	dir, err := os.OpenRoot(base)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = dir.Close() }()
+	data, err := dir.ReadFile(name)
 	if errors.Is(err, os.ErrNotExist) {
 		return s, nil
 	}
@@ -68,6 +80,35 @@ func openDropCrashKV(path string) (*dropCrashKV, error) {
 		}
 	}
 	return s, nil
+}
+
+// A base that does not exist is an error, and the catalog stays as it was. In
+// a base that exists, an absent catalog is a new store.
+func TestOpenDropCrashKV_AbsentBaseIsAnError(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "catalog.json")
+	kept := []byte(`{"k":"dg=="}`)
+	if err := os.WriteFile(path, kept, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if store, err := openDropCrashKV(filepath.Join(dir, "absent"), path); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("open with an absent base = %v, want os.ErrNotExist", err)
+		if store != nil {
+			if err := store.Put(context.Background(), "new", []byte("v")); err != nil {
+				t.Errorf("put: %v", err)
+			}
+		}
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(kept) {
+		t.Errorf("the catalog holds %s, want %s", got, kept)
+	}
+	if _, err := openDropCrashKV(dir, filepath.Join(dir, "new.json")); err != nil {
+		t.Errorf("open an absent catalog in a base that exists: %v", err)
+	}
 }
 
 func (s *dropCrashKV) persist() error {
@@ -142,10 +183,11 @@ func (s *dropCrashKV) CompareAndSwap(ctx context.Context, key string, expected, 
 }
 
 // newDropCrashManager opens a Manager over node's data directory and the
-// durable catalog at catalogPath, as a node (re)starting would.
-func newDropCrashManager(t *testing.T, node, catalogPath string, raft bool) *Manager {
+// durable catalog at catalogPath, as a node (re)starting would. Both, and the
+// data directories of its databases, are below base.
+func newDropCrashManager(t *testing.T, base, node, catalogPath string, raft bool) *Manager {
 	t.Helper()
-	store, err := openDropCrashKV(catalogPath)
+	store, err := openDropCrashKV(base, catalogPath)
 	if err != nil {
 		t.Fatalf("open the catalog store: %v", err)
 	}
@@ -153,7 +195,7 @@ func newDropCrashManager(t *testing.T, node, catalogPath string, raft bool) *Man
 	if err != nil {
 		t.Fatalf("NewKVCatalog: %v", err)
 	}
-	f := &rootedFactory{node: node, roots: map[string]*string{}}
+	f := &rootedFactory{base: base, node: node, roots: map[string]*string{}}
 	m := NewManager(slog.Default(), node, WithBackendFactory(f))
 	m.SetCatalog(cat)
 	if raft {
@@ -246,14 +288,15 @@ func containsString(list []string, s string) bool {
 // the drop finished before reaching killAt.
 func killDropAt(t *testing.T, raft bool, killAt int) (string, bool) {
 	t.Helper()
-	node := t.TempDir()
-	catalogPath := filepath.Join(t.TempDir(), "catalog.json")
-	appDir := filepath.Join(t.TempDir(), "app-data")
+	base := t.TempDir()
+	node := filepath.Join(base, "node")
+	catalogPath := filepath.Join(base, "catalog.json")
+	appDir := filepath.Join(base, "app-data")
 	foreign := []string{"operator-notes.txt", filepath.Join("keep", "x")}
 	foreignTop := []string{"keep", "operator-notes.txt"}
 	writeForeign(t, appDir, foreign...)
 
-	m := newDropCrashManager(t, node, catalogPath, raft)
+	m := newDropCrashManager(t, base, node, catalogPath, raft)
 	if _, err := m.Create(dropCrashConfig(appDir, raft)); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -268,6 +311,7 @@ func killDropAt(t *testing.T, raft bool, killAt int) (string, bool) {
 	cmd := exec.Command(os.Args[0], "-test.run=^TestDrop_KillMidRemoval_RestartCompletesOrKeeps$")
 	cmd.Env = append(os.Environ(),
 		dropCrashChildEnv+"=1",
+		dropCrashBaseEnv+"="+base,
 		dropCrashNodeEnv+"="+node,
 		dropCrashCatalogEnv+"="+catalogPath,
 		dropCrashKillAtEnv+"="+strconv.Itoa(killAt),
@@ -311,7 +355,7 @@ func killDropAt(t *testing.T, raft bool, killAt int) (string, bool) {
 
 	// Restart. The database is fenced and whole in the catalog, or gone;
 	// the foreign files are intact either way.
-	restarted := newDropCrashManager(t, node, catalogPath, raft)
+	restarted := newDropCrashManager(t, base, node, catalogPath, raft)
 	if err := restarted.OpenAll(context.Background()); err != nil {
 		t.Fatalf("%s: OpenAll after the restart: %v", when, err)
 	}
@@ -368,7 +412,8 @@ func runDropCrashChild(t *testing.T) {
 	if err != nil {
 		t.Fatalf("kill point: %v", err)
 	}
-	m := newDropCrashManager(t, os.Getenv(dropCrashNodeEnv), os.Getenv(dropCrashCatalogEnv), os.Getenv(dropCrashRaftEnv) == "true")
+	m := newDropCrashManager(t, os.Getenv(dropCrashBaseEnv), os.Getenv(dropCrashNodeEnv),
+		os.Getenv(dropCrashCatalogEnv), os.Getenv(dropCrashRaftEnv) == "true")
 	if err := m.OpenAll(context.Background()); err != nil {
 		t.Fatalf("child OpenAll: %v", err)
 	}

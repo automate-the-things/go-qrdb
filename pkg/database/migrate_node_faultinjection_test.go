@@ -121,7 +121,9 @@ type faultMigration struct {
 	mig         *NodeStoreMigration
 	backend     seal.StorageBackend
 	rootKeyPath string
-	dirs        []string
+	// base is the directory dirs are in.
+	base string
+	dirs []string
 }
 
 func newFaultMigration(t *testing.T, fake *faultJournal) faultMigration {
@@ -136,8 +138,9 @@ func newFaultMigration(t *testing.T, fake *faultJournal) faultMigration {
 	fake.StorageBarrier = source
 
 	noneEnc := atrest.New(source)
-	dirA := t.TempDir() + "/pebble"
-	dirB := t.TempDir() + "/vector"
+	base := t.TempDir()
+	dirA := filepath.Join(base, "pebble")
+	dirB := filepath.Join(base, "vector")
 	writeStore(t, dirA, noneEnc, map[string]string{"a/1": "alpha", "a/2": "alpha2"})
 	writeStore(t, dirB, noneEnc, map[string]string{"b/1": "bravo", "b/2": "bravo2"})
 
@@ -151,6 +154,7 @@ func newFaultMigration(t *testing.T, fake *faultJournal) faultMigration {
 		},
 		backend:     backend,
 		rootKeyPath: rootKeyPath,
+		base:        base,
 		dirs:        []string{dirA, dirB},
 	}
 }
@@ -234,7 +238,7 @@ func TestNodeStoreMigration_CheckpointPendingFault(t *testing.T) {
 	// from the live store's.
 	live := fm.dirs[0]
 	backupMarker := filepath.Join(live+backupSuffix, "stale-backup")
-	writeIdentityFile(t, backupMarker, "not the live store")
+	writeIdentityFile(t, fm.base, backupMarker, "not the live store")
 	liveBefore, lerr := os.ReadDir(live)
 	if lerr != nil || len(liveBefore) == 0 {
 		t.Fatalf("live store entries = %v, %v; want the seeded store", liveBefore, lerr)
