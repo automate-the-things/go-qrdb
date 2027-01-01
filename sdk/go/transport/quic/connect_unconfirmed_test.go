@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	quicgo "github.com/quic-go/quic-go"
@@ -47,35 +48,35 @@ func refuseEveryRequest(conn *quicgo.Conn, body []byte) {
 // at the caller's bound with a ConnectionError that still reads as retryable
 // and unavailable.
 func TestTransport_Connect_UnconfirmedSealStateIsRetryable(t *testing.T) {
-	body, err := wire.EncodeErrorPayload(wire.StatusUnavailable, wire.ErrorPayload{
-		Message: "clusterseal: this node cannot confirm the cluster seal state; retry",
-		Info:    &wire.ErrorInfo{Domain: transport.RefusalDomain, Reason: replicaforward.ReasonSealStateUnconfirmed},
-	})
-	if err != nil {
-		t.Fatalf("EncodeErrorPayload: %v", err)
-	}
-	serverCfg, clientCfg := e2eTLS(t)
-	ln, err := quicgo.ListenAddr("127.0.0.1:0", serverCfg, &quicgo.Config{MaxIdleTimeout: 5 * time.Second})
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-	t.Cleanup(func() { _ = ln.Close() })
-	go func() {
-		for {
-			conn, err := ln.Accept(context.Background())
-			if err != nil {
-				return
-			}
-			go refuseEveryRequest(conn, body)
+	synctest.Test(t, func(t *testing.T) {
+		body, err := wire.EncodeErrorPayload(wire.StatusUnavailable, wire.ErrorPayload{
+			Message: "clusterseal: this node cannot confirm the cluster seal state; retry",
+			Info:    &wire.ErrorInfo{Domain: transport.RefusalDomain, Reason: replicaforward.ReasonSealStateUnconfirmed},
+		})
+		if err != nil {
+			t.Fatalf("EncodeErrorPayload: %v", err)
 		}
-	}()
-	tr := newConnectTransport(t, ln.Addr().String(), clientCfg, 1500*time.Millisecond)
+		serverCfg, clientCfg := e2eTLS(t)
+		mem := newMemNet(t)
+		ln := mem.listen(t, serverCfg)
+		t.Cleanup(func() { _ = ln.Close() })
+		go func() {
+			for {
+				conn, err := ln.Accept(context.Background())
+				if err != nil {
+					return
+				}
+				go refuseEveryRequest(conn, body)
+			}
+		}()
+		tr := mem.newTransport(ln.Addr().String(), clientCfg, 1500*time.Millisecond)
 
-	err = tr.Connect(context.Background())
-	if _, ok := errors.AsType[*transport.ConnectionError](err); !ok {
-		t.Fatalf("Connect error = %T %v, want a ConnectionError", err, err)
-	}
-	if !dberrors.IsRetryable(err) || dberrors.Code(err) != dberrors.ErrUnavailable {
-		t.Errorf("IsRetryable = %v, Code = %v for %v, want true and the unavailable code", dberrors.IsRetryable(err), dberrors.Code(err), err)
-	}
+		err = tr.Connect(context.Background())
+		if _, ok := errors.AsType[*transport.ConnectionError](err); !ok {
+			t.Fatalf("Connect error = %T %v, want a ConnectionError", err, err)
+		}
+		if !dberrors.IsRetryable(err) || dberrors.Code(err) != dberrors.ErrUnavailable {
+			t.Errorf("IsRetryable = %v, Code = %v for %v, want true and the unavailable code", dberrors.IsRetryable(err), dberrors.Code(err), err)
+		}
+	})
 }
