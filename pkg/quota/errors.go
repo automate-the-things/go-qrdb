@@ -149,15 +149,15 @@ func (e *UnknownDimensionError) Error() string {
 	return "quota: unknown dimension: " + strconv.Quote(e.Name)
 }
 
-// UnlimitedDimensionError is returned for a limit on a dimension whose use is
-// recorded and never limited.
+// UnlimitedDimensionError is returned for a limit on, or a count of, a
+// dimension whose use is recorded and never limited.
 type UnlimitedDimensionError struct {
 	Name string
 }
 
-// Error returns a human-readable description of the refused limit.
+// Error returns a human-readable description of the refused limit or count.
 func (e *UnlimitedDimensionError) Error() string {
-	return "quota: dimension " + strconv.Quote(e.Name) + " is recorded and takes no limit"
+	return "quota: dimension " + strconv.Quote(e.Name) + " is recorded and takes no limit and no count"
 }
 
 // RegistryClosedError is returned for a declaration after the node's start.

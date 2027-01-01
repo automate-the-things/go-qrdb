@@ -73,7 +73,7 @@ type Dimension struct {
 	PerItem bool
 	// Count is the tenant's present use of a DimensionQuota, counted from the
 	// owner's records. It is nil where the use is stored on the tenant's
-	// record, and for a PerItem quota.
+	// record, and for a PerItem quota. No other kind has one.
 	Count CountFunc
 }
 
@@ -106,7 +106,7 @@ func (d *Dimension) check(owner string) error {
 		}
 		return nil
 	case DimensionUsage:
-		if d.Default != 0 || !d.DefaultEntitlement.isZero() || d.PerItem {
+		if d.Default != 0 || !d.DefaultEntitlement.isZero() || d.PerItem || d.Count != nil {
 			return &UnlimitedDimensionError{Name: d.Name}
 		}
 		return nil
@@ -189,8 +189,8 @@ func (r *Registry) declareBuiltins() {
 // them, or none when one is refused. It returns *RegistryClosedError after the
 // close, *DuplicateDimensionError for a name that is declared already,
 // *DimensionNameError for a declaration that is not valid, and
-// *UnlimitedDimensionError for a DimensionUsage with a limit. A refusal before
-// the close also stops the node's start: Close returns it.
+// *UnlimitedDimensionError for a DimensionUsage with a limit or a count. A
+// refusal before the close also stops the node's start: Close returns it.
 func (r *Registry) Register(owner string, dimensions ...Dimension) error {
 	r.declareBuiltins()
 	r.mu.Lock()
