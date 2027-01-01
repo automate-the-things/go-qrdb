@@ -1,6 +1,6 @@
 # At-Rest Algorithm Parameters — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-29
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2027-01-01
 > Conflicts with this document are defects. Fix them here first.
 
 SPEC row: `at-rest-algorithm-parameters` ([SPEC.md](../SPEC.md), planned). The
@@ -76,6 +76,7 @@ read. A change of this layout takes a new version byte.
 | Construction | Where the header is | What authenticates it |
 |---|---|---|
 | Record-name key of an encrypted `file` store (`pkg/storage/file`) | in front of the key, in `.qrdb-file-names` | it is MACed before the record's key, and the file is read through the encrypting file system |
+| Encrypted files and objects (`pkg/seal/encfs`) | in the reserved bytes of the file header, 16 to 63 | a copy sealed with the DEK, and the associated data of every block, frame and commit slot |
 
 ## Rules for a construction
 
@@ -108,10 +109,21 @@ read. A change of this layout takes a new version byte.
   refused with `*MalformedHeaderError`, and so is one followed by a byte that
   is not zero. The longest header of the three registered algorithms takes 45.
 - Version 1, which named no algorithm, is refused with
-  `encfs.ErrUnsupportedVersion`. Nothing rewrites such a file.
+  `encfs.ErrUnsupportedVersion`. Nothing rewrites such a file, nor a WAL or
+  MANIFEST whose header a crash cut short after the version byte.
 - A missing, malformed or differing header also matches
   `encfs.ErrInvalidHeader`. An algorithm the build does not have does not: the
   file is whole.
+
+## Record-name key
+
+`pkg/storage/file`, in an encrypted store. Get, Set, a scan, a snapshot, a
+range delete and a batch all return the same error for a key file that is
+refused. A batch checks the file before it publishes its journal. A store
+without a key file holds no records: a read finds nothing and mints no key.
+
+A store of another format version or at-rest posture is refused at open, and
+its records, journal and temporary files stay as they were.
 
 ## Refusals
 
@@ -142,4 +154,8 @@ registered algorithms are approved.
 | `TestFile_BindsAlgorithmHeader` (`pkg/seal/encfs`) | blocks, frames and commit slots bind the header |
 | `TestAlgorithmHeader_FitsReservedBytes` (`pkg/seal/encfs`) | a header that does not fit the reserved bytes is refused |
 | `TestEncfsHeaderGolden_Current`, `TestEncfsHeaderGolden_Fixtures` (`pkg/seal/encfs`) | the bytes of the file header |
-| `TestRecordNameKey_HeaderSelectsMAC`, `TestRecordNameKey_HeaderlessKeyFileRefused` (`pkg/storage/file`) | the record-name key's header names the MAC and is part of its input; a key file without one is refused |
+| `TestRecordNameKey_HeaderSelectsMAC`, `TestRecordNameKey_HeaderlessKeyFileRefused` (`pkg/storage/file`) | the record-name key's header names the MAC and is part of its input; a key file without one is refused by every read, scan and write, and no file of the store changes |
+| `TestBatch_RefusedNameKeyLeavesNoJournal` (`pkg/storage/file`) | a batch refused for the key file leaves no journal |
+| `TestRecordNames_ShortKeyRefusedInFIPSOnlyMode` (`pkg/storage/file`) | a cut key gives `*NameKeyLengthError` under `GODEBUG=fips140=only`, not a panic |
+| `TestNew_RefusedStoreIsUnchanged` (`pkg/storage/file`) | a store refused at open keeps every file byte for byte |
+| `TestHeader_PendingVersion1Refused` (`pkg/seal/encfs`) | an unfinished WAL or MANIFEST header of another version is refused and not overwritten |

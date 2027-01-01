@@ -15,12 +15,16 @@ package file
 
 import (
 	"bytes"
+	"crypto/fips140"
 	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/hex"
 	"errors"
+	"io/fs"
+	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -28,6 +32,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/crypto/algparams"
 	"github.com/jeremyhahn/go-qrdb/pkg/filesys"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/testutil/memdir"
 )
 
@@ -92,21 +97,77 @@ func storedHeader(t *testing.T, h algparams.Header) []byte {
 	return b
 }
 
-// checkNameKeyRefused proves that neither a read nor a write is served under
-// dir's record-name key file, and that each reports an error of type E.
+// storeFiles returns every file below dir with its contents.
+func storeFiles(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	fsys := os.DirFS(dir)
+	err := fs.WalkDir(fsys, ".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		raw, err := fs.ReadFile(fsys, path)
+		files[path] = string(raw)
+		return err
+	})
+	if err != nil {
+		t.Fatalf("read the files of the store: %v", err)
+	}
+	return files
+}
+
+// commitBatch commits one batch that fill has filled.
+func commitBatch(e *Engine, fill func(b storage.Batch) error) error {
+	b := e.Batch()
+	if err := fill(b); err != nil {
+		return err
+	}
+	return b.Commit()
+}
+
+// scanError opens an iterator over the whole store and returns its error.
+func scanError(e *Engine) error {
+	it := e.NewIterator(nil)
+	err := it.Error()
+	if cerr := it.Close(); err == nil {
+		err = cerr
+	}
+	return err
+}
+
+// checkNameKeyRefused proves that no read, scan or write is served under
+// dir's record-name key file, that each reports an error of type E, and that
+// none changes a file of the store.
 func checkNameKeyRefused[E error](t *testing.T, dir string) {
 	t.Helper()
 	e := openIdentityEncrypted(t, dir)
 	defer e.Close()
+	before := storeFiles(t, dir)
 	key := []byte("k")
 	ops := map[string]func() error{
-		"Get":    func() error { _, err := e.Get(key); return err },
-		"Exists": func() error { _, err := e.Exists(key); return err },
-		"Set":    func() error { return e.Set(key, []byte("v")) },
-		"Delete": func() error { return e.Delete(key) },
+		"Get":         func() error { _, err := e.Get(key); return err },
+		"Exists":      func() error { _, err := e.Exists(key); return err },
+		"Set":         func() error { return e.Set(key, []byte("v")) },
+		"Delete":      func() error { return e.Delete(key) },
+		"List":        func() error { _, err := e.List(nil); return err },
+		"NewIterator": func() error { return scanError(e) },
+		"Snapshot":    func() error { _, err := e.Snapshot(); return err },
+		"DeleteRange": func() error { return e.DeleteRange([]byte("a"), []byte("z")) },
+		"batch Set": func() error {
+			return commitBatch(e, func(b storage.Batch) error { return b.Set(key, []byte("v")) })
+		},
+		"batch Delete": func() error {
+			return commitBatch(e, func(b storage.Batch) error { return b.Delete(key) })
+		},
+		"batch DeleteRange": func() error {
+			return commitBatch(e, func(b storage.Batch) error { return b.DeleteRange([]byte("a"), []byte("z")) })
+		},
 	}
 	for name, op := range ops {
 		err := op()
+		if !maps.Equal(storeFiles(t, dir), before) {
+			t.Fatalf("%s, refused with %v, changed the files of the store", name, err)
+		}
 		if want, ok := errors.AsType[E](err); !ok {
 			t.Errorf("%s = %v, want %T", name, err, want)
 		} else if !strings.Contains(err.Error(), nameKeyFileName) {
@@ -296,6 +357,20 @@ func TestRecordNames_ReadsWithoutKeyFindNothing(t *testing.T) {
 	if err := e.Delete(key); err != nil {
 		t.Errorf("Delete = %v, want nil", err)
 	}
+	if keys, err := e.List(nil); len(keys) != 0 || err != nil {
+		t.Errorf("List = %q, %v; want no key, nil", keys, err)
+	}
+	if err := scanError(e); err != nil {
+		t.Errorf("NewIterator: %v, want nil", err)
+	}
+	if snap, err := e.Snapshot(); err != nil {
+		t.Errorf("Snapshot: %v, want nil", err)
+	} else if err := snap.Close(); err != nil {
+		t.Errorf("close the snapshot: %v", err)
+	}
+	if err := e.DeleteRange([]byte("a"), []byte("z")); err != nil {
+		t.Errorf("DeleteRange = %v, want nil", err)
+	}
 	if _, err := os.Stat(filepath.Join(dir, nameKeyFileName)); !os.IsNotExist(err) {
 		t.Errorf("a read minted the record-name key: stat err = %v", err)
 	}
@@ -320,6 +395,86 @@ func TestRecordNames_WrongLengthKeyRefused(t *testing.T) {
 		if lenErr.Len != len("short") || lenErr.Want != nameKeyLen || lenErr.Error() == "" {
 			t.Errorf("%s error = %+v", name, lenErr)
 		}
+	}
+}
+
+const shortNameKeyChildEnv = "QRDB_FILE_SHORT_NAME_KEY_CHILD"
+
+// TestRecordNames_ShortKeyHelper is the child side of
+// TestRecordNames_ShortKeyRefusedInFIPSOnlyMode. It reads key files whose key
+// has every length below the 14 bytes HMAC takes at least in that mode.
+func TestRecordNames_ShortKeyHelper(t *testing.T) {
+	if os.Getenv(shortNameKeyChildEnv) != "1" {
+		return // not a child: nothing to do outside the parent's re-exec
+	}
+	if !fips140.Enabled() {
+		t.Fatal("the child does not run in FIPS 140 mode")
+	}
+	header := storedHeader(t, algparams.Header{MAC: algparams.HMACSHA256})
+	for n := range 14 {
+		dir := memdir.TempDir(t)
+		e := openIdentityEncrypted(t, dir)
+		writeNameKey(t, dir, append(bytes.Clone(header), make([]byte, n)...))
+		_, err := e.Get([]byte("k"))
+		if lenErr, ok := errors.AsType[*NameKeyLengthError](err); !ok || lenErr.Len != n {
+			t.Errorf("Get under a key of %d bytes = %v, want *NameKeyLengthError", n, err)
+		}
+		if err := e.Close(); err != nil {
+			t.Errorf("Close: %v", err)
+		}
+	}
+}
+
+// TestRecordNames_ShortKeyRefusedInFIPSOnlyMode runs the helper above with
+// GODEBUG=fips140=only, where building an HMAC over a key under 112 bits
+// panics: a cut key file is refused with an error, not with a panic.
+func TestRecordNames_ShortKeyRefusedInFIPSOnlyMode(t *testing.T) {
+	// /proc/self/exe is this test binary on Linux, re-executed with fixed
+	// arguments.
+	cmd := exec.Command("/proc/self/exe", "-test.run=^TestRecordNames_ShortKeyHelper$", "-test.count=1")
+	cmd.Env = append(os.Environ(), "GODEBUG=fips140=only", shortNameKeyChildEnv+"=1")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("child: %v\n%s", err, out)
+	}
+}
+
+// TestNew_RefusedStoreIsUnchanged pins that a store this build refuses keeps
+// every file byte for byte: the temporary files and the journal a crash of
+// its own version left are still there for that version.
+func TestNew_RefusedStoreIsUnchanged(t *testing.T) {
+	for name, marker := range map[string]string{
+		"format 4":      "4/" + atRestEncrypted,
+		"other posture": formatMarker(atRestPlaintext),
+		"no marker":     "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := memdir.TempDir(t)
+			e := openIdentityEncrypted(t, dir)
+			if err := e.Set([]byte("k"), []byte("v")); err != nil {
+				t.Fatalf("Set: %v", err)
+			}
+			if err := e.Close(); err != nil {
+				t.Fatalf("Close: %v", err)
+			}
+			for _, file := range []string{tmpFormatPrefix + "crashed", tmpNamesPrefix + "crashed", journalFileName} {
+				if err := os.WriteFile(filepath.Join(dir, file), []byte("partial"), 0o600); err != nil {
+					t.Fatalf("WriteFile: %v", err)
+				}
+			}
+			if marker != "" {
+				writeStoreMarker(t, dir, marker)
+			} else if err := os.Remove(filepath.Join(dir, formatMarkerFileName)); err != nil {
+				t.Fatalf("remove the marker: %v", err)
+			}
+			before := storeFiles(t, dir)
+			if e, err := New(dir, WithEncryptor(identityEncryptor{})); err == nil {
+				_ = e.Close()
+				t.Fatal("New opened the store")
+			}
+			if after := storeFiles(t, dir); !maps.Equal(after, before) {
+				t.Errorf("a refused open left %d files of %d, or changed one", len(after), len(before))
+			}
+		})
 	}
 }
 
