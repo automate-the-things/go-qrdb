@@ -78,7 +78,10 @@ func (m *Manager) GetForTenantIgnoringFence(ctx context.Context, name string) (*
 // created through another node is opened here, a local entry whose record
 // is gone (dropped through another node) or was replaced by a new
 // incarnation is released, and a fence set or rolled back through another
-// node is applied to the local entry.
+// node is applied to the local entry. A database that did not open, or whose
+// entry could not be brought in line with its record, is logged and left out
+// rather than listed as it was; the rest of the tenant's databases are
+// returned.
 func (m *Manager) ListForTenant(ctx context.Context) ([]DatabaseInfo, error) {
 	cat, err := m.catalog("list databases")
 	if err != nil {
@@ -114,6 +117,12 @@ func (m *Manager) followTenant(ctx context.Context, cat Catalog, tenantID string
 	// record opens nothing and releases nothing, so it is not taken for the
 	// entry's record having gone.
 	refused := make(map[string]bool)
+	// unreconciled names the entries that could not be brought in line with
+	// their records. They may hold settings the catalog has since replaced,
+	// so they are left out of infos like every entry skipped here. An
+	// obsolete one (StaleDatabaseError) is not among them: openRecord
+	// refuses it, or opens its successor once it is released.
+	unreconciled := make(map[string]bool)
 	valid := metas[:0:0]
 	for _, meta := range metas {
 		if verr := validateRecordMeta(keyFor(tenantID, meta.Name), meta); verr != nil {
@@ -138,6 +147,10 @@ func (m *Manager) followTenant(ctx context.Context, cat Catalog, tenantID string
 			return true
 		}
 		if _, rerr := m.reconcile(ctx, cat, k, db, meta, ok, readAt); rerr != nil {
+			var stale *StaleDatabaseError
+			if !errors.As(rerr, &stale) {
+				unreconciled[k.name] = true
+			}
 			m.logger.Warn("database entry not brought in line with its catalog record; an obsolete one is refused until it is released",
 				slog.String("tenant", k.tenant), slog.String("name", k.name),
 				slog.String("error", rerr.Error()))
@@ -155,6 +168,9 @@ func (m *Manager) followTenant(ctx context.Context, cat Catalog, tenantID string
 			info := remoteInfo(meta)
 			info.Binding = m.describeBinding(meta)
 			infos = append(infos, info)
+			continue
+		}
+		if unreconciled[meta.Name] {
 			continue
 		}
 		db, oerr := m.openRecord(ctx, key, meta)
