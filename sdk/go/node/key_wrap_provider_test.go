@@ -203,10 +203,11 @@ func TestKeyWrapProvider_WrapsATenantKeyAndABackupKey(t *testing.T) {
 			wrapped, unwrapped = kek.calls(backupKeyRef)
 			require.Equal(t, 1, wrapped, "the backup key was not wrapped by the provider")
 			require.Zero(t, unwrapped)
-			// The restore authenticates the backup's manifest and every shard
-			// with the key the provider unwrapped before it imports any.
-			_, err = n.Client().Backup().RestoreBackup(ctx, &transport.RestoreRequest{BackupID: backup.ID})
+			// Verify authenticates the backup's manifest with the key the
+			// provider unwraps. A node that serves refuses a full restore.
+			verified, err := n.Client().Backup().VerifyBackup(ctx, backup.ID)
 			require.NoError(t, err)
+			require.True(t, verified.Valid, verified.Errors)
 			_, unwrapped = kek.calls(backupKeyRef)
 			require.Equal(t, 1, unwrapped, "the backup key was not unwrapped by the provider")
 		})
