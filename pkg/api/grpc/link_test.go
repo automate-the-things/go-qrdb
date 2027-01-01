@@ -20,6 +20,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -304,18 +305,32 @@ func (n *linkNode) handshake(t *testing.T, cfg *tls.Config) (*tls.Conn, error) {
 }
 
 // firstByte handshakes raw and reads a byte: a TLS 1.3 client learns of a
-// refused certificate only from what follows its handshake.
+// refused certificate only from what follows its handshake. A link the server
+// has already closed refuses the deadline: that error is returned too.
 func firstByte(t *testing.T, raw net.Conn, cfg *tls.Config) (*tls.Conn, error) {
 	t.Helper()
-	if err := raw.SetDeadline(time.Now().Add(linkWait)); err != nil {
-		t.Fatal(err)
-	}
 	conn := tls.Client(raw, cfg)
+	if err := raw.SetDeadline(time.Now().Add(linkWait)); err != nil {
+		return conn, fmt.Errorf("set the deadline of the link: %w", err)
+	}
 	if err := conn.Handshake(); err != nil {
 		return conn, err
 	}
 	_, err := io.ReadFull(conn, make([]byte, 1))
 	return conn, err
+}
+
+// TestFirstByte_ReturnsTheErrorOfAClosedLink: a server that refuses a session
+// may close its link before the client sets a deadline.
+func TestFirstByte_ReturnsTheErrorOfAClosedLink(t *testing.T) {
+	raw, server := net.Pipe()
+	defer func() { _ = raw.Close() }()
+	if err := server.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := firstByte(t, raw, &tls.Config{MinVersion: tls.VersionTLS13}); !errors.Is(err, io.ErrClosedPipe) {
+		t.Errorf("firstByte on a closed link: %v, want %v", err, io.ErrClosedPipe)
+	}
 }
 
 func waitLink[T any](t *testing.T, ch <-chan T, what string) T {
