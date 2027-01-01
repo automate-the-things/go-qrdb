@@ -157,6 +157,90 @@ func TestPebbleStateMachine_CreateSourceFollowsKeyOrder(t *testing.T) {
 	}
 }
 
+// TestPebbleStateMachine_CreateFormDecidesWhatItReads applies two puts and a
+// unique create at their key scope in one Update, for each form of the
+// create. One put repeats a value the scope holds, the other brings a new
+// one: a create whose duplicate check reads the update's batch is refused,
+// and one whose refill reads it indexes the new value. Every other create
+// answers and indexes as committed storage has it.
+func TestPebbleStateMachine_CreateFormDecidesWhatItReads(t *testing.T) {
+	rescope := protocol.IndexCreateOptions{Unique: true, KeyPrefix: "member/", Rescope: true}
+	with := func(opts protocol.IndexCreateOptions, set func(*protocol.IndexCreateOptions)) protocol.IndexCreateOptions {
+		set(&opts)
+		return opts
+	}
+	at := func(opts protocol.IndexCreateOptions) protocol.IndexCreateOptions {
+		opts.KeyPrefix = "other/"
+		return opts
+	}
+	keyOrder := with(rescope, func(o *protocol.IndexCreateOptions) { o.KeyOrder = true })
+	revised := with(keyOrder, func(o *protocol.IndexCreateOptions) { o.KeyOrderRecord = true })
+	numeric := with(rescope, func(o *protocol.IndexCreateOptions) { o.Numeric = true })
+	numericKeyOrder := with(keyOrder, func(o *protocol.IndexCreateOptions) { o.Numeric = true })
+	for _, tc := range []struct {
+		name string
+		// had is the index at other/ the create replaces.
+		had  protocol.IndexCreateOptions
+		opts protocol.IndexCreateOptions
+		// ahead are commands between the puts and the create.
+		ahead [][]byte
+		// refused has the create answer the rescope conflict.
+		refused bool
+		// pending has the index hold the new value.
+		pending bool
+	}{
+		{name: "no flag", had: at(rescope), opts: rescope},
+		{name: "KeyOrder", had: at(keyOrder), opts: keyOrder, pending: true},
+		{name: "KeyOrder and KeyOrderRecord", had: at(revised), opts: revised, refused: true},
+		{name: "no flag over an ordered index", had: at(keyOrder), opts: rescope, pending: true},
+		{name: "numeric", had: at(numeric), opts: numeric},
+		{name: "numeric, KeyOrder", had: at(numericKeyOrder), opts: numericKeyOrder, pending: true},
+		{name: "type and scope change without a flag", had: at(rescope),
+			opts: protocol.IndexCreateOptions{Unique: true, Numeric: true, KeyPrefix: "member/"}},
+		{name: "type and scope change, KeyOrder and KeyOrderRecord", had: at(rescope), refused: true,
+			opts: protocol.IndexCreateOptions{Unique: true, Numeric: true, KeyPrefix: "member/", KeyOrder: true, KeyOrderRecord: true}},
+		{name: "no flag, after a revised create and a drop of the name", had: at(rescope), opts: rescope, pending: true,
+			ahead: [][]byte{createCmd("by_email", "email", at(revised)), mustEncode(protocol.EncodeIndexDrop("by_email"))}},
+		{name: "no flag, after a revised and a numeric create of the name", had: at(rescope), opts: rescope, refused: true,
+			ahead: [][]byte{createCmd("by_email", "email", at(revised)), createCmd("by_email", "email", at(numeric))}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _ := openIndexedSealable(t)
+			if _, err := applyAll(t, s, 2, putCmd("member/1", `{"email":"1"}`), createCmd("by_email", "email", tc.had)); err != nil {
+				t.Fatalf("setup Update: %v", err)
+			}
+			cmds := append([][]byte{putCmd("member/2", `{"email":"1"}`), putCmd("member/3", `{"email":"3"}`)}, tc.ahead...)
+			all, err := applyAll(t, s, 10, append(cmds, createCmd("by_email", "email", tc.opts))...)
+			if err != nil {
+				t.Fatalf("Update: %v", err)
+			}
+			res := all[len(all)-1]
+			if tc.refused {
+				if want := engine.RescopeConflictResult("by_email"); !reflect.DeepEqual(res, want) {
+					t.Errorf("create = %+v; want the rescope conflict %+v", res, want)
+				}
+				if got := string(s.indexScopes["by_email"]); got != "other/" {
+					t.Errorf("scope after the refused create = %q; want other/", got)
+				}
+				return
+			}
+			if res.Value != 1 || len(res.Data) != 0 {
+				t.Fatalf("create = %+v; want success", res)
+			}
+			if got := indexKeys(t, s.indexes["by_email"], "1"); !reflect.DeepEqual(got, []string{"member/1"}) {
+				t.Errorf("by_email 1 = %q; want [member/1]", got)
+			}
+			want := []string{}
+			if tc.pending {
+				want = append(want, "member/3")
+			}
+			if got := indexKeys(t, s.indexes["by_email"], "3"); !reflect.DeepEqual(got, want) {
+				t.Errorf("by_email 3 = %q; want %q", got, want)
+			}
+		})
+	}
+}
+
 // episodeFS is a sealable barrier that also refuses sstables while sealed,
 // so a flush during the seal fails and begins a sealed episode, and the
 // retry after the unseal ends it.

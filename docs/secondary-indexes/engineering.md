@@ -397,14 +397,26 @@ replays unchanged (#1649; `TestEmbeddedKVStore_GuardedBatchUniqueCompoundTuple`)
   create applied, so a restored index keeps the encoding it was written at and
   is never read in the new one before a create rebuilds it. The Pebble state
   machine records a key-order create's definition in the same catalog keys,
-  in the apply batch, and backfills it through the indexed apply batch, so a
-  put earlier in the same `Update` is indexed as it is in a separate one; a
-  create without key order removes the record. Only the revised form adds
-  behaviour: its first create over an ordered index the earlier form built
-  rebuilds it so its definition is recorded, and the Pebble state machine
-  stages the clear and backfill of an ordered create in the apply batch, keeps
-  a later create of that index in the same `Update` in that batch, and on a
-  failed commit puts back the definition and instance the index had before.
+  in the apply batch; a create without key order removes the record.
+  `replaceIndex` in `pkg/store/pebble_index_replace.go` is the one place a
+  create or a drop clears or refills an index's key range. The form of the
+  command decides which records a create reads, so members of every release
+  that apply it reach one state. A create with `KeyOrder` backfills through
+  the indexed apply batch: it sees each delete and put an earlier entry of the
+  same `Update` staged, and the index does not depend on how the log is
+  grouped into `Update`s. A create without `KeyOrder`, unless it
+  replaces an ordered index and so keeps key order, backfills from committed
+  storage, and so does the duplicate check of a rescope without
+  `KeyOrderRecord`; a text create that follows a revised create of its name in
+  the same `Update` reads the batch for both. The entries are staged in the apply batch or, when nothing in the `Update`
+  stands in the way, committed ahead of it in bounded chunks over a backup of
+  the entries they replace, which a failed commit and a reopen after a crash
+  put back. Only the revised form adds behaviour: its first create over an
+  ordered index the earlier form built rebuilds it so its definition is
+  recorded, and the Pebble state machine always stages the clear and backfill
+  of its text create in the apply batch, keeps a later create of that index in
+  the same `Update` in that batch, and on a failed commit puts back the
+  definition and instance the index had before.
   The Pebble state machine removes the record on drop and restores the
   recorded indexes on `Open` and `RecoverFromSnapshot`, replacing an instance
   built at another encoding and withdrawing an instance with no record that
