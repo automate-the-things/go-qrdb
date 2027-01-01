@@ -24,6 +24,7 @@ import (
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/internal/searchopts"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/indexsend"
 )
 
 // Compile-time interface assertion.
@@ -81,6 +82,7 @@ var indexTypeToProto = map[string]pb.VectorIndexType{
 	transport.IndexHNSW:    pb.VectorIndexType_INDEX_HNSW,
 	transport.IndexFlat:    pb.VectorIndexType_INDEX_FLAT,
 	transport.IndexIVFFlat: pb.VectorIndexType_INDEX_IVF_FLAT,
+	transport.IndexIVFPQ:   pb.VectorIndexType_INDEX_IVF_PQ,
 }
 
 // createIndexType converts a caller's index type name, in any case and with
@@ -104,7 +106,7 @@ type unknownIndexTypeError struct {
 
 // Error returns a human-readable description.
 func (e *unknownIndexTypeError) Error() string {
-	return "quic transport: unknown vector index type " + strconv.Quote(e.Name) + " (want hnsw, flat, ivf or ivf_flat)"
+	return "quic transport: unknown vector index type " + strconv.Quote(e.Name) + " (want hnsw, flat, ivf, ivf_flat or ivf_pq)"
 }
 
 // protoIndexTypeToTransport converts proto VectorIndexType values to
@@ -113,6 +115,16 @@ var protoIndexTypeToTransport = map[pb.VectorIndexType]string{
 	pb.VectorIndexType_INDEX_HNSW:     transport.IndexHNSW,
 	pb.VectorIndexType_INDEX_FLAT:     transport.IndexFlat,
 	pb.VectorIndexType_INDEX_IVF_FLAT: transport.IndexIVFFlat,
+	pb.VectorIndexType_INDEX_IVF_PQ:   transport.IndexIVFPQ,
+}
+
+// reportedIndexType is the SDK name of the index type a response carries, or
+// empty when the server sent none or one this client does not know.
+func reportedIndexType(indexType *pb.VectorIndexType) string {
+	if indexType == nil {
+		return ""
+	}
+	return protoIndexTypeToTransport[*indexType]
 }
 
 // ---------------------------------------------------------------------------
@@ -138,6 +150,11 @@ func (t *Transport) CreateNamespace(ctx context.Context, req *transport.CreateNa
 	indexType, err := createIndexType(req.IndexType)
 	if err != nil {
 		return nil, &transport.RequestError{Method: "CreateNamespace", Err: err}
+	}
+	// ivf_pq goes only to a server that lists vector-ivf-pq as active:
+	// another would create the namespace with HNSW.
+	if err := indexsend.Require(ctx, req, t.Capabilities, permissionDeniedStatus); err != nil {
+		return nil, err
 	}
 
 	payload, err := proto.Marshal(&pb.VectorCreateNamespaceRequest{
@@ -167,6 +184,7 @@ func (t *Transport) CreateNamespace(ctx context.Context, req *transport.CreateNa
 		Dimension: req.Dimension,
 		Timestamp: pbResp.GetTimestamp(),
 		Success:   pbResp.GetCreated(),
+		IndexType: reportedIndexType(pbResp.IndexType),
 	}, nil
 }
 
@@ -651,6 +669,7 @@ func (t *Transport) SearchSimilar(ctx context.Context, req *transport.SearchSimi
 	return &transport.SearchSimilarResponse{
 		Results:       results,
 		QueryDuration: pbResp.GetTook(),
+		IndexType:     reportedIndexType(pbResp.IndexType),
 	}, nil
 }
 
@@ -753,6 +772,7 @@ func (t *Transport) HybridSearch(ctx context.Context, req *transport.HybridSearc
 		TotalCandidates: int(pbResp.GetTotalCandidates()),
 		TotalFiltered:   int(pbResp.GetTotalFiltered()),
 		QueryDuration:   pbResp.GetTook(),
+		IndexType:       reportedIndexType(pbResp.IndexType),
 	}, nil
 }
 
@@ -799,6 +819,7 @@ func (t *Transport) SearchByID(ctx context.Context, req *transport.SearchByIDReq
 		SourceID:      req.ID,
 		Results:       results,
 		QueryDuration: pbResp.GetTook(),
+		IndexType:     reportedIndexType(pbResp.IndexType),
 	}, nil
 }
 
@@ -813,9 +834,15 @@ func (t *Transport) RebuildIndex(ctx context.Context, req *transport.RebuildInde
 		return nil, &transport.ClosedError{}
 	}
 
+	indexParamsJSON, err := marshalMetadataJSON(req.IndexConfig)
+	if err != nil {
+		return nil, err
+	}
+
 	payload, err := proto.Marshal(&pb.VectorRebuildIndexRequest{
-		Namespace: req.Namespace,
-		ShardId:   req.ShardID,
+		Namespace:       req.Namespace,
+		ShardId:         req.ShardID,
+		IndexParamsJson: indexParamsJSON,
 	})
 	if err != nil {
 		return nil, &marshalError{Err: err}
@@ -829,6 +856,10 @@ func (t *Transport) RebuildIndex(ctx context.Context, req *transport.RebuildInde
 	var pbResp pb.VectorRebuildIndexResponse
 	if err := proto.Unmarshal(resp, &pbResp); err != nil {
 		return nil, &unmarshalError{Err: err}
+	}
+
+	if err := indexsend.RequireRead(req, reportedIndexType(pbResp.IndexType)); err != nil {
+		return nil, err
 	}
 
 	// pb.VectorRebuildIndexRequest carries no Async field, so the QUIC
@@ -845,6 +876,7 @@ func (t *Transport) RebuildIndex(ctx context.Context, req *transport.RebuildInde
 		Status:    "completed",
 		Timestamp: pbResp.GetTimestamp(),
 		Success:   pbResp.GetStarted(),
+		IndexType: reportedIndexType(pbResp.IndexType),
 	}, nil
 }
 

@@ -23,6 +23,7 @@ import (
 	"sync"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api"
+	"github.com/jeremyhahn/go-qrdb/pkg/vector/quantization"
 )
 
 // Index represents an IVF (Inverted File) index for fast approximate nearest neighbor search.
@@ -83,7 +84,10 @@ type IndexedVector struct {
 	Metadata map[string]interface{}
 }
 
-// ivfIndex is the concrete implementation of the IVF index.
+// ivfIndex is the concrete implementation of the IVF index. With
+// UseQuantization it holds each vector only as its product-quantized code, in
+// quantized, and lists and metadata stay empty; a Search then answers
+// approximate distances.
 type ivfIndex struct {
 	mu sync.RWMutex
 
@@ -91,6 +95,7 @@ type ivfIndex struct {
 	centroids    [][]float32               // Cluster centers
 	lists        [][]Entry                 // Inverted lists (one per centroid)
 	metadata     map[string]*IndexedVector // ID -> vector + metadata
+	quantized    *quantizedLists           // set once a quantized index is trained
 	trained      bool
 	distanceFunc DistanceFunc
 }
@@ -126,11 +131,21 @@ func (idx *ivfIndex) Train(vectors [][]float32) error {
 		}
 	}
 
+	vectors = idx.prepareAll(vectors)
+
 	// Run k-means clustering
 	kmeans := NewKMeans(idx.config)
 	centroids, _, err := kmeans.Cluster(vectors)
 	if err != nil {
 		return api.NewIVFClusteringFailedError("ivf.Train", err)
+	}
+
+	if idx.config.UseQuantization {
+		quantizer, err := trainQuantizer(idx.config, vectors)
+		if err != nil {
+			return api.NewIVFClusteringFailedError("ivf.Train", err)
+		}
+		idx.quantized = newQuantizedLists(quantizer, idx.config.NumCentroids)
 	}
 
 	// Initialize inverted lists
@@ -158,12 +173,16 @@ func (idx *ivfIndex) Add(id string, vector []float32, metadata map[string]interf
 	}
 
 	// Check if ID already exists
-	if _, exists := idx.metadata[id]; exists {
+	if idx.holdsUnsafe(id) {
 		return api.NewIVFDuplicateIDError("ivf.Add", id)
 	}
 
 	// Find nearest centroid
+	vector = idx.prepare(vector)
 	nearestCentroid := idx.findNearestCentroidUnsafe(vector)
+	if idx.quantized != nil {
+		return idx.quantized.add(id, vector, nearestCentroid, metadata)
+	}
 	distToCentroid := idx.distanceFunc(vector, idx.centroids[nearestCentroid])
 
 	// Add to inverted list
@@ -205,7 +224,11 @@ func (idx *ivfIndex) Search(query []float32, k int, nprobe int) ([]Result, error
 	}
 
 	// Find nprobe nearest centroids
+	query = idx.prepare(query)
 	nearestCentroids := FindNearestCentroids(query, idx.centroids, nprobe, idx.distanceFunc)
+	if idx.quantized != nil {
+		return idx.quantized.search(query, nearestCentroids, k, idx.config.DistanceMetric)
+	}
 
 	// Search within those inverted lists
 	candidates := make([]Result, 0, nprobe*10) // Preallocate
@@ -243,6 +266,13 @@ func (idx *ivfIndex) Remove(id string) error {
 		return api.NewIVFNotTrainedError("ivf.Remove", "")
 	}
 
+	if idx.quantized != nil {
+		if !idx.quantized.remove(id) {
+			return api.NewIVFVectorNotFoundError("ivf.Remove", id)
+		}
+		return nil
+	}
+
 	// Check if ID exists
 	vecMeta, exists := idx.metadata[id]
 	if !exists {
@@ -276,6 +306,11 @@ type ivfPersisted struct {
 	Centroids [][]float32
 	Lists     [][]Entry
 	Metadata  map[string]*IndexedVector
+
+	// The fields of a quantized index, whose Lists and Metadata are empty.
+	Quantizer         *quantization.PQQuantizer         `json:",omitempty"`
+	QuantizedLists    []pqList                          `json:",omitempty"`
+	QuantizedMetadata map[string]map[string]interface{} `json:",omitempty"`
 }
 
 // Marshal serializes the trained index to bytes.
@@ -292,6 +327,12 @@ func (idx *ivfIndex) Marshal() ([]byte, error) {
 		Centroids: idx.centroids,
 		Lists:     idx.lists,
 		Metadata:  idx.metadata,
+	}
+	if idx.quantized != nil {
+		data.Lists = nil
+		data.Quantizer = idx.quantized.quantizer
+		data.QuantizedLists = idx.quantized.lists
+		data.QuantizedMetadata = idx.quantized.metadata
 	}
 	jsonData, err := json.Marshal(data)
 	if err != nil {
@@ -310,7 +351,17 @@ func (idx *ivfIndex) Unmarshal(data []byte) error {
 		return api.NewIVFSaveError("ivf.Unmarshal", "unmarshal index", err)
 	}
 
+	var quantized *quantizedLists
+	if persisted.Config != nil && persisted.Config.UseQuantization {
+		restored, err := restoreQuantizedLists(&persisted)
+		if err != nil {
+			return api.NewIVFSaveError("ivf.Unmarshal", "restore quantized lists", err)
+		}
+		quantized = restored
+	}
+
 	idx.config = persisted.Config
+	idx.quantized = quantized
 	idx.centroids = persisted.Centroids
 	idx.lists = persisted.Lists
 	idx.metadata = persisted.Metadata
@@ -346,7 +397,39 @@ func (idx *ivfIndex) Load(path string) error {
 func (idx *ivfIndex) Size() int {
 	idx.mu.RLock()
 	defer idx.mu.RUnlock()
+	if idx.quantized != nil {
+		return len(idx.quantized.listOf)
+	}
 	return len(idx.metadata)
+}
+
+// holdsUnsafe reports whether id is indexed (caller must lock).
+func (idx *ivfIndex) holdsUnsafe(id string) bool {
+	if idx.quantized != nil {
+		_, held := idx.quantized.listOf[id]
+		return held
+	}
+	_, held := idx.metadata[id]
+	return held
+}
+
+// prepare returns the form of vector this index works on: a quantized cosine
+// index works on unit vectors, because the distances of the parts of a vector
+// add up to its cosine distance only when its length is one.
+func (idx *ivfIndex) prepare(vector []float32) []float32 {
+	if idx.config.UseQuantization && idx.config.DistanceMetric == CosineDistance {
+		return unitVector(vector)
+	}
+	return vector
+}
+
+// prepareAll is prepare over a training set.
+func (idx *ivfIndex) prepareAll(vectors [][]float32) [][]float32 {
+	prepared := make([][]float32, len(vectors))
+	for i, vector := range vectors {
+		prepared[i] = idx.prepare(vector)
+	}
+	return prepared
 }
 
 // IsTrained returns whether the index has been trained.
@@ -372,19 +455,35 @@ func (idx *ivfIndex) findNearestCentroidUnsafe(vec []float32) int {
 	return nearest
 }
 
-// Stats returns statistics about the index.
+// listSizesUnsafe returns how many vectors each inverted list holds, as codes
+// or whole (caller must lock).
+func (idx *ivfIndex) listSizesUnsafe() []int {
+	if idx.quantized != nil {
+		sizes := make([]int, len(idx.quantized.lists))
+		for i, list := range idx.quantized.lists {
+			sizes[i] = len(list.IDs)
+		}
+		return sizes
+	}
+	sizes := make([]int, len(idx.lists))
+	for i, list := range idx.lists {
+		sizes[i] = len(list)
+	}
+	return sizes
+}
+
+// Stats returns statistics about the index. "index_bytes", what the index
+// holds in memory, is reported for a quantized index only.
 func (idx *ivfIndex) Stats() map[string]interface{} {
 	idx.mu.RLock()
 	defer idx.mu.RUnlock()
 
-	listSizes := make([]int, len(idx.lists))
+	listSizes := idx.listSizesUnsafe()
 	totalVectors := 0
 	minSize := int(math.MaxInt32)
 	maxSize := 0
 
-	for i, list := range idx.lists {
-		size := len(list)
-		listSizes[i] = size
+	for _, size := range listSizes {
 		totalVectors += size
 		if size < minSize {
 			minSize = size
@@ -395,11 +494,11 @@ func (idx *ivfIndex) Stats() map[string]interface{} {
 	}
 
 	avgSize := 0.0
-	if len(idx.lists) > 0 {
-		avgSize = float64(totalVectors) / float64(len(idx.lists))
+	if len(listSizes) > 0 {
+		avgSize = float64(totalVectors) / float64(len(listSizes))
 	}
 
-	return map[string]interface{}{
+	stats := map[string]interface{}{
 		"num_centroids":   len(idx.centroids),
 		"total_vectors":   totalVectors,
 		"avg_list_size":   avgSize,
@@ -409,4 +508,8 @@ func (idx *ivfIndex) Stats() map[string]interface{} {
 		"dimensions":      idx.config.Dimensions,
 		"distance_metric": idx.config.DistanceMetric.String(),
 	}
+	if idx.quantized != nil {
+		stats["index_bytes"] = idx.quantized.bytes() + len(idx.centroids)*idx.config.Dimensions*float32Bytes
+	}
+	return stats
 }

@@ -114,6 +114,7 @@ func TestRESTVector_ReportsSDKIndexTypes(t *testing.T) {
 			"namespaces": []interface{}{
 				map[string]interface{}{"namespace": "a", "index_type": "FLAT"},
 				map[string]interface{}{"namespace": "b", "index_type": "HNSW"},
+				map[string]interface{}{"namespace": "c", "index_type": "IVF_PQ"},
 			},
 		})
 	})
@@ -137,11 +138,14 @@ func TestRESTVector_ReportsSDKIndexTypes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListNamespaces: %v", err)
 	}
-	if len(list.Namespaces) != 2 {
-		t.Fatalf("namespaces: %d, want 2", len(list.Namespaces))
+	want := []transport.VectorIndexType{transport.IndexFlat, transport.IndexHNSW, transport.IndexIVFPQ}
+	if len(list.Namespaces) != len(want) {
+		t.Fatalf("namespaces: %d, want %d", len(list.Namespaces), len(want))
 	}
-	if list.Namespaces[0].IndexType != transport.IndexFlat || list.Namespaces[1].IndexType != transport.IndexHNSW {
-		t.Errorf("ListNamespaces index types: %q, %q", list.Namespaces[0].IndexType, list.Namespaces[1].IndexType)
+	for i, indexType := range want {
+		if got := list.Namespaces[i].IndexType; got != indexType {
+			t.Errorf("ListNamespaces index type %d: %q, want %q", i, got, indexType)
+		}
 	}
 }
 
@@ -539,5 +543,71 @@ func TestRESTWatchPrefix_Closed(t *testing.T) {
 	_, err := rt.WatchPrefix(context.Background(), "p", transport.WatchOptions{})
 	if err == nil {
 		t.Fatal("expected error")
+	}
+}
+
+// TestVectorOperations_ReportIndexType proves create, each search and rebuild
+// report the namespace's index type by its SDK name.
+func TestVectorOperations_ReportIndexType(t *testing.T) {
+	tr, rs, _ := newExtTransport(t)
+	rs.handle(func(*http.Request) bool { return true }, func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, map[string]interface{}{"index_type": "IVF_PQ"})
+	})
+	ctx := context.Background()
+	query := []float32{1, 2, 3}
+	for operation, call := range map[string]func() (string, error){
+		"CreateNamespace": func() (string, error) {
+			resp, err := tr.CreateNamespace(ctx, &transport.CreateNamespaceRequest{Namespace: "ns", Dimension: 3, DistanceMetric: transport.DistanceCosine, IndexType: transport.IndexIVFPQ})
+			if err != nil {
+				return "", err
+			}
+			return resp.IndexType, nil
+		},
+		"SearchSimilar": func() (string, error) {
+			resp, err := tr.SearchSimilar(ctx, &transport.SearchSimilarRequest{Namespace: "ns", QueryVector: query, K: 1})
+			if err != nil {
+				return "", err
+			}
+			return resp.IndexType, nil
+		},
+		"HybridSearch": func() (string, error) {
+			resp, err := tr.HybridSearch(ctx, &transport.HybridSearchRequest{Namespace: "ns", QueryVector: query, K: 1})
+			if err != nil {
+				return "", err
+			}
+			return resp.IndexType, nil
+		},
+		"SearchByID": func() (string, error) {
+			resp, err := tr.SearchByID(ctx, &transport.SearchByIDRequest{Namespace: "ns", ID: 1, K: 1})
+			if err != nil {
+				return "", err
+			}
+			return resp.IndexType, nil
+		},
+		"RebuildIndex": func() (string, error) {
+			resp, err := tr.RebuildIndex(ctx, &transport.RebuildIndexRequest{Namespace: "ns"})
+			if err != nil {
+				return "", err
+			}
+			return resp.IndexType, nil
+		},
+	} {
+		if got, err := call(); err != nil || got != transport.IndexIVFPQ {
+			t.Errorf("%s reports index type %q, error %v; want %q", operation, got, err, transport.IndexIVFPQ)
+		}
+	}
+}
+
+// TestRebuildIndex_UnreadIndexConfigRefused proves a rebuild with index
+// parameters is not reported as done by a server that does not read them.
+func TestRebuildIndex_UnreadIndexConfigRefused(t *testing.T) {
+	tr, rs, _ := newExtTransport(t)
+	rs.handle(func(*http.Request) bool { return true }, func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, map[string]interface{}{"status": "completed", "success": true})
+	})
+	_, err := tr.RebuildIndex(context.Background(), &transport.RebuildIndexRequest{Namespace: "ns", IndexConfig: map[string]string{"num_bits": "9"}})
+	var unsupported *transport.CapabilityUnsupportedError
+	if !errors.As(err, &unsupported) {
+		t.Errorf("RebuildIndex = %v, want *transport.CapabilityUnsupportedError", err)
 	}
 }

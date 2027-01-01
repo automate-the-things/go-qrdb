@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -719,10 +720,27 @@ func (v *VectorConsensusFSM) applyUpdateMetadata(ctx context.Context, cmd *Vecto
 	return sm.Result{Value: 1}, nil
 }
 
+// validateMergedIndexParams refuses index parameters an IVF_PQ namespace could
+// not be rebuilt with. The proposer checks them against what it has read, and
+// an update applied since may have changed what they are merged over. The
+// parameters do not depend on the metric, so any stands in for it.
+func validateMergedIndexParams(info *vectorStorage.NamespaceInfo, params map[string]string) error {
+	if !strings.EqualFold(info.IndexType, "IVF_PQ") {
+		return nil
+	}
+	_, err := vector.NewLiveIndex(info.Name, vector.NamespaceRecord{
+		Dimension:      info.Dimension,
+		DistanceMetric: vector.DistanceEuclidean,
+		IndexType:      vector.IndexIVFPQ,
+		IndexParams:    params,
+	})
+	return err
+}
+
 // applyUpdateNamespace changes a namespace's index parameters and metadata in
 // place, merging each key of the command over the stored value, and keeps
-// every vector. A missing namespace or a changed dimension is refused on its
-// merits, identically on every replica, so neither halts the apply loop.
+// every vector. A missing namespace, a changed dimension or parameters that
+// are invalid once merged are refused on their merits, identically on every replica, so neither halts the apply loop.
 func (v *VectorConsensusFSM) applyUpdateNamespace(ctx context.Context, cmd *VectorCommand) (sm.Result, error) {
 	v.logger.WithField("namespace", cmd.Namespace).Debug("Applying UpdateNamespace")
 
@@ -750,6 +768,11 @@ func (v *VectorConsensusFSM) applyUpdateNamespace(ctx context.Context, cmd *Vect
 		metadata[k] = fmt.Sprintf("%v", val)
 	}
 	update, requiresRebuild := vectorStorage.MergeNamespaceUpdate(info, cmd.IndexParams, metadata, cmd.Timestamp)
+	if requiresRebuild {
+		if err := validateMergedIndexParams(info, update.IndexConfig); err != nil {
+			return sm.Result{}, err
+		}
+	}
 	if err := v.storage.UpdateNamespace(ctx, cmd.Namespace, update); err != nil {
 		return sm.Result{}, err
 	}

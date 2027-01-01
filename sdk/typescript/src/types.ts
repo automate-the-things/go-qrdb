@@ -1013,8 +1013,9 @@ export interface TSListMetricsResponse {
  * - `0` = Cosine
  * - `1` = Euclidean
  * - `2` = DotProduct
+ * - `3` = Manhattan
  */
-export type DistanceMetric = 0 | 1 | 2;
+export type DistanceMetric = 0 | 1 | 2 | 3;
 
 /**
  * Vector index algorithm.
@@ -1022,8 +1023,9 @@ export type DistanceMetric = 0 | 1 | 2;
  * - `0` = HNSW (hierarchical navigable small world)
  * - `1` = Flat (brute-force exact search)
  * - `2` = IVFFlat (inverted file index with flat quantization)
+ * - `3` = IVFPQ (inverted file index with product-quantized vectors)
  */
-export type VectorIndexType = 0 | 1 | 2;
+export type VectorIndexType = 0 | 1 | 2 | 3;
 
 /** Parameters for creating a vector namespace. */
 export interface CreateNamespaceRequest {
@@ -1047,6 +1049,8 @@ export interface CreateNamespaceResponse {
     readonly created: boolean;
     /** Server timestamp of creation. */
     readonly timestamp: number;
+    /** Type of the namespace's index, absent when the server reports none. */
+    readonly indexType?: VectorIndexType;
 }
 
 /** Parameters for deleting a vector namespace. */
@@ -1350,6 +1354,8 @@ export interface SearchSimilarResponse {
     readonly results: readonly VectorSearchResult[];
     /** Search execution time in nanoseconds. */
     readonly took: number;
+    /** Type of the namespace's index, absent when the server reports none. */
+    readonly indexType?: VectorIndexType;
 }
 
 /** Parameters for metadata-only vector search. */
@@ -1401,6 +1407,8 @@ export interface HybridSearchResponse {
     readonly results: readonly VectorSearchResult[];
     /** Search execution time in nanoseconds. */
     readonly took: number;
+    /** Type of the namespace's index, absent when the server reports none. */
+    readonly indexType?: VectorIndexType;
 }
 
 /** Parameters for searching by an existing vector's ID. */
@@ -1421,6 +1429,8 @@ export interface SearchByIDRequest {
 export interface RebuildIndexRequest {
     /** Target namespace. */
     readonly namespace: string;
+    /** Index parameters to rebuild with in place of the stored ones. */
+    readonly indexParams?: Readonly<Record<string, unknown>>;
     /** Target shard identifier. */
     readonly shardId?: number;
 }
@@ -1433,6 +1443,8 @@ export interface RebuildIndexResponse {
     readonly started: boolean;
     /** Server timestamp of the rebuild request. */
     readonly timestamp: number;
+    /** Type of the namespace's index, absent when the server reports none. */
+    readonly indexType?: VectorIndexType;
 }
 
 /** Parameters for querying rebuild progress. */

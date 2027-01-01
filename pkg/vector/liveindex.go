@@ -16,6 +16,7 @@ package vector
 import (
 	"bytes"
 	"errors"
+	"slices"
 	"sort"
 	"strconv"
 	"sync"
@@ -103,6 +104,7 @@ var liveIndexBuilders = map[IndexType]func(namespace string, rec NamespaceRecord
 	IndexIVFFlat: func(namespace string, rec NamespaceRecord) (LiveIndex, error) {
 		return newIVFLiveIndex(namespace, rec), nil
 	},
+	IndexIVFPQ: newIVFPQLiveIndex,
 }
 
 // NewLiveIndex constructs an empty LiveIndex for a namespace whose geometry
@@ -110,7 +112,9 @@ var liveIndexBuilders = map[IndexType]func(namespace string, rec NamespaceRecord
 // salted with namespace. A zero dimension, or a metric or index type this
 // build does not recognise, is refused with InvalidDimensionError,
 // InvalidDistanceMetricError or InvalidIndexTypeError: building some other
-// index would answer searches from a geometry the namespace never had.
+// index would answer searches from a geometry the namespace never had. An
+// IVF_PQ namespace whose index parameters are out of range is refused with an
+// error naming the parameter.
 func NewLiveIndex(namespace string, rec NamespaceRecord) (LiveIndex, error) {
 	if rec.Dimension == 0 {
 		return nil, &InvalidDimensionError{Namespace: namespace}
@@ -242,20 +246,20 @@ const defaultIVFCentroids = 8
 
 // ivfLiveIndex adapts ivf.Index, which requires Train before any vector can
 // be added, to LiveIndex's incremental Upsert/Delete shape. Vectors are
-// buffered until the namespace has accumulated numCentroids of them, at
+// buffered until the namespace has accumulated trainAt of them, at
 // which point the index trains once, deterministically (vector.DeterministicSeed),
 // and takes every buffered vector. Search and Marshal return
 // ErrIndexNotReady before that point -- a real, documented limit of this
-// phase: an IVF namespace with fewer than numCentroids vectors never
+// phase: an IVF namespace with fewer than trainAt vectors never
 // becomes searchable until more arrive (see docs/vectors/engineering.md
 // "Target: determinism" and the vector-replicated phase-2 report).
 type ivfLiveIndex struct {
-	mu           sync.Mutex
-	namespace    string
-	rec          NamespaceRecord
-	numCentroids int
-	index        ivf.Index
-	pendingIDs   map[uint64][]float32
+	mu         sync.Mutex
+	rec        NamespaceRecord
+	cfg        ivf.Config
+	trainAt    int
+	index      ivf.Index
+	pendingIDs map[uint64][]float32
 }
 
 func newIVFLiveIndex(namespace string, rec NamespaceRecord) *ivfLiveIndex {
@@ -265,11 +269,26 @@ func newIVFLiveIndex(namespace string, rec NamespaceRecord) *ivfLiveIndex {
 			n = parsed
 		}
 	}
+	return newIVFIndexWithConfig(rec, ivf.Config{
+		NumCentroids:   n,
+		Dimensions:     int(rec.Dimension),
+		MaxIterations:  25,
+		Convergence:    0.0001,
+		InitMethod:     "kmeans++",
+		DefaultNProbe:  n,
+		DistanceMetric: ivfDistanceMetrics[rec.DistanceMetric],
+		Seed:           DeterministicSeed(namespace, rec.TrainingGeneration),
+	}, n)
+}
+
+// newIVFIndexWithConfig returns an empty live index that trains with cfg as
+// soon as it holds trainAt vectors.
+func newIVFIndexWithConfig(rec NamespaceRecord, cfg ivf.Config, trainAt int) *ivfLiveIndex {
 	return &ivfLiveIndex{
-		namespace:    namespace,
-		rec:          rec,
-		numCentroids: n,
-		pendingIDs:   make(map[uint64][]float32),
+		rec:        rec,
+		cfg:        cfg,
+		trainAt:    trainAt,
+		pendingIDs: make(map[uint64][]float32),
 	}
 }
 
@@ -291,21 +310,8 @@ func (l *ivfLiveIndex) train() error {
 	for i, id := range ids {
 		vectors[i] = l.pendingIDs[id]
 	}
-	centroids := l.numCentroids
-	if centroids > len(vectors) {
-		centroids = len(vectors)
-	}
-	cfg := &ivf.Config{
-		NumCentroids:   centroids,
-		Dimensions:     int(l.rec.Dimension),
-		MaxIterations:  25,
-		Convergence:    0.0001,
-		InitMethod:     "kmeans++",
-		DefaultNProbe:  centroids,
-		DistanceMetric: ivfDistanceMetrics[l.rec.DistanceMetric],
-		Seed:           DeterministicSeed(l.namespace, l.rec.TrainingGeneration),
-	}
-	index, err := ivf.NewIndex(cfg)
+	cfg := l.cfg
+	index, err := ivf.NewIndex(&cfg)
 	if err != nil {
 		return err
 	}
@@ -327,8 +333,8 @@ func (l *ivfLiveIndex) Upsert(id uint64, embedding []float32) error {
 	defer l.mu.Unlock()
 
 	if l.index == nil {
-		l.pendingIDs[id] = embedding
-		if len(l.pendingIDs) >= l.numCentroids {
+		l.pendingIDs[id] = slices.Clone(embedding) // The caller may reuse its slice.
+		if len(l.pendingIDs) >= l.trainAt {
 			return l.train()
 		}
 		return nil
@@ -362,6 +368,27 @@ func (l *ivfLiveIndex) Search(query []float32, k int) ([]IndexHit, error) {
 	if err != nil {
 		return nil, err
 	}
+	return indexHits(results), nil
+}
+
+// searchLists is Search over the nprobe lists nearest to query. found is how
+// many vectors those lists gave, at most k, and held how many the index holds.
+func (l *ivfLiveIndex) searchLists(query []float32, k, nprobe int) (hits []IndexHit, found, held int, err error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	if l.index == nil {
+		return nil, 0, 0, ErrIndexNotReady
+	}
+	results, err := l.index.Search(query, k, nprobe)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	return indexHits(results), len(results), l.index.Size(), nil
+}
+
+// indexHits returns results with the IDs the live index gave them.
+func indexHits(results []ivf.Result) []IndexHit {
 	hits := make([]IndexHit, 0, len(results))
 	for _, r := range results {
 		id, convErr := strconv.ParseUint(r.ID, 10, 64)
@@ -370,7 +397,7 @@ func (l *ivfLiveIndex) Search(query []float32, k int) ([]IndexHit, error) {
 		}
 		hits = append(hits, IndexHit{ID: id, Distance: r.Distance})
 	}
-	return hits, nil
+	return hits
 }
 
 func (l *ivfLiveIndex) Count() int64 {

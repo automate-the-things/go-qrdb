@@ -29,6 +29,7 @@ import (
 func createdIndexType(t *testing.T, name string) (pb.VectorIndexType, bool, error) {
 	t.Helper()
 	frames := newRecordingFrames()
+	frames.answers["admin.Capabilities"] = mustMarshalPB(t, &pb.CapabilitiesResponse{ActiveFeatures: []string{"guarded-writes", "vector-ivf-pq"}})
 	tr := NewFrameTransport("", frames.send)
 	_, err := tr.CreateNamespace(context.Background(), &transport.CreateNamespaceRequest{Namespace: "ns", Dimension: 3, IndexType: name})
 	payload, sent := frames.sent["vector.CreateNamespace"]
@@ -45,6 +46,7 @@ func TestCreateNamespace_IndexTypeSent(t *testing.T) {
 		transport.IndexHNSW:    pb.VectorIndexType_INDEX_HNSW,
 		transport.IndexFlat:    pb.VectorIndexType_INDEX_FLAT,
 		transport.IndexIVFFlat: pb.VectorIndexType_INDEX_IVF_FLAT,
+		transport.IndexIVFPQ:   pb.VectorIndexType_INDEX_IVF_PQ,
 		"FLAT":                 pb.VectorIndexType_INDEX_FLAT,
 		"IVF":                  pb.VectorIndexType_INDEX_IVF_FLAT,
 		"Ivf_Flat":             pb.VectorIndexType_INDEX_IVF_FLAT,
@@ -72,5 +74,112 @@ func TestCreateNamespace_UnknownIndexTypeRefused(t *testing.T) {
 	}
 	if sent {
 		t.Error("the unknown index type reached the client")
+	}
+}
+
+// TestCreateNamespace_IVFPQNeedsAServerThatListsIt proves ivf_pq is not sent
+// to a server that predates it, which would create the namespace with HNSW,
+// while another index type is.
+func TestCreateNamespace_IVFPQNeedsAServerThatListsIt(t *testing.T) {
+	frames := newRecordingFrames()
+	frames.answers["admin.Capabilities"] = mustMarshalPB(t, &pb.CapabilitiesResponse{ActiveFeatures: []string{"guarded-writes"}})
+	tr := NewFrameTransport("", frames.send)
+	_, err := tr.CreateNamespace(context.Background(), &transport.CreateNamespaceRequest{Namespace: "ns", Dimension: 8, IndexType: "IVF_PQ"})
+	var unsupported *transport.CapabilityUnsupportedError
+	if !errors.As(err, &unsupported) || !strings.Contains(err.Error(), "vector-ivf-pq") {
+		t.Errorf("CreateNamespace(ivf_pq) = %v, want *transport.CapabilityUnsupportedError naming vector-ivf-pq", err)
+	}
+	if _, sent := frames.sent["vector.CreateNamespace"]; sent {
+		t.Error("the create reached the server")
+	}
+	_, err = tr.CreateNamespace(context.Background(), &transport.CreateNamespaceRequest{Namespace: "ns", Dimension: 8, IndexType: transport.IndexFlat})
+	if _, sent := frames.sent["vector.CreateNamespace"]; err != nil || !sent {
+		t.Errorf("CreateNamespace(flat) = %v, sent %t; want it sent", err, sent)
+	}
+}
+
+// TestRebuildIndex_UnreadIndexConfigRefused proves a rebuild with index
+// parameters is not reported as done by a server that does not read them.
+func TestRebuildIndex_UnreadIndexConfigRefused(t *testing.T) {
+	tr := NewFrameTransport("", newRecordingFrames().send)
+	_, err := tr.RebuildIndex(context.Background(), &transport.RebuildIndexRequest{Namespace: "ns", IndexConfig: map[string]string{"num_bits": "9"}})
+	var unsupported *transport.CapabilityUnsupportedError
+	if !errors.As(err, &unsupported) {
+		t.Errorf("RebuildIndex = %v, want *transport.CapabilityUnsupportedError", err)
+	}
+}
+
+// TestRebuildIndex_IndexConfigSent proves a rebuild sends its index
+// parameters, and none when the request has none.
+func TestRebuildIndex_IndexConfigSent(t *testing.T) {
+	for want, config := range map[string]map[string]string{"": nil, `{"num_bits":"9"}`: {"num_bits": "9"}} {
+		frames := newRecordingFrames()
+		frames.answers["vector.RebuildIndex"] = mustMarshalPB(t, &pb.VectorRebuildIndexResponse{IndexType: pb.VectorIndexType_INDEX_IVF_PQ.Enum()})
+		tr := NewFrameTransport("", frames.send)
+		if _, err := tr.RebuildIndex(context.Background(), &transport.RebuildIndexRequest{Namespace: "ns", IndexConfig: config}); err != nil {
+			t.Fatalf("RebuildIndex: %v", err)
+		}
+		var req pb.VectorRebuildIndexRequest
+		mustUnmarshalPB(t, frames.sent["vector.RebuildIndex"], &req)
+		if got := req.GetIndexParamsJson(); got != want {
+			t.Errorf("RebuildIndex sent index parameters %q, want %q", got, want)
+		}
+	}
+}
+
+// TestVectorOperations_ReportIndexType proves create, each search and rebuild
+// report the namespace's index type by its SDK name.
+func TestVectorOperations_ReportIndexType(t *testing.T) {
+	frames := newRecordingFrames()
+	frames.answers["admin.Capabilities"] = mustMarshalPB(t, &pb.CapabilitiesResponse{ActiveFeatures: []string{"guarded-writes", "vector-ivf-pq"}})
+	indexType := pb.VectorIndexType_INDEX_IVF_PQ.Enum()
+	frames.answers["vector.CreateNamespace"] = mustMarshalPB(t, &pb.VectorCreateNamespaceResponse{IndexType: indexType})
+	frames.answers["vector.SearchSimilar"] = mustMarshalPB(t, &pb.VectorSearchSimilarResponse{IndexType: indexType})
+	frames.answers["vector.SearchByID"] = mustMarshalPB(t, &pb.VectorSearchSimilarResponse{IndexType: indexType})
+	frames.answers["vector.HybridSearch"] = mustMarshalPB(t, &pb.VectorHybridSearchResponse{IndexType: indexType})
+	frames.answers["vector.RebuildIndex"] = mustMarshalPB(t, &pb.VectorRebuildIndexResponse{IndexType: indexType})
+	tr := NewFrameTransport("", frames.send)
+	ctx := context.Background()
+	query := []float32{1, 2, 3}
+	for operation, call := range map[string]func() (string, error){
+		"CreateNamespace": func() (string, error) {
+			resp, err := tr.CreateNamespace(ctx, &transport.CreateNamespaceRequest{Namespace: "ns", Dimension: 3, DistanceMetric: transport.DistanceCosine, IndexType: transport.IndexIVFPQ})
+			if err != nil {
+				return "", err
+			}
+			return resp.IndexType, nil
+		},
+		"SearchSimilar": func() (string, error) {
+			resp, err := tr.SearchSimilar(ctx, &transport.SearchSimilarRequest{Namespace: "ns", QueryVector: query, K: 1})
+			if err != nil {
+				return "", err
+			}
+			return resp.IndexType, nil
+		},
+		"HybridSearch": func() (string, error) {
+			resp, err := tr.HybridSearch(ctx, &transport.HybridSearchRequest{Namespace: "ns", QueryVector: query, K: 1})
+			if err != nil {
+				return "", err
+			}
+			return resp.IndexType, nil
+		},
+		"SearchByID": func() (string, error) {
+			resp, err := tr.SearchByID(ctx, &transport.SearchByIDRequest{Namespace: "ns", ID: 1, K: 1})
+			if err != nil {
+				return "", err
+			}
+			return resp.IndexType, nil
+		},
+		"RebuildIndex": func() (string, error) {
+			resp, err := tr.RebuildIndex(ctx, &transport.RebuildIndexRequest{Namespace: "ns"})
+			if err != nil {
+				return "", err
+			}
+			return resp.IndexType, nil
+		},
+	} {
+		if got, err := call(); err != nil || got != transport.IndexIVFPQ {
+			t.Errorf("%s reports index type %q, error %v; want %q", operation, got, err, transport.IndexIVFPQ)
+		}
 	}
 }

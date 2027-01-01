@@ -388,7 +388,7 @@ func parseDistanceMetric(metric string) (hnsw.DistanceMetric, error) {
 }
 
 // newNamespaceIndex builds the empty in-memory index a namespace's stored
-// configuration names: HNSW directly, FLAT and IVF through the live-index
+// configuration names: HNSW directly, FLAT, IVF and IVF_PQ through the live-index
 // path. It is the one constructor behind every index this service holds, so a
 // namespace is searched by the index type, metric and parameters it was
 // created with however its index came to be built. indexConfig, when
@@ -1234,6 +1234,7 @@ func (v *vectorService) CreateNamespace(ctx context.Context, req *CreateNamespac
 			Dimension: req.Dimension,
 			Timestamp: time.Now().UnixNano(),
 			Success:   true,
+			IndexType: reportedIndexType(req.IndexType),
 		}, nil
 	}
 
@@ -1309,6 +1310,7 @@ func (v *vectorService) CreateNamespace(ctx context.Context, req *CreateNamespac
 		Dimension: req.Dimension,
 		Timestamp: time.Now().UnixNano(),
 		Success:   true,
+		IndexType: reportedIndexType(req.IndexType),
 	}, nil
 }
 
@@ -1361,6 +1363,14 @@ func (v *vectorService) UpdateNamespace(ctx context.Context, req *UpdateNamespac
 	metadata := convertToStringMap(req.Metadata)
 	now := time.Now().UnixNano()
 	update, requiresRebuild := vector.MergeNamespaceUpdate(info, req.IndexConfig, metadata, now)
+	if requiresRebuild {
+		if err := validateIndexConfig(info, update.IndexConfig); err != nil {
+			if v.metrics != nil {
+				v.metrics.operationErrors.With("update_namespace", "invalid_input").Inc()
+			}
+			return nil, err
+		}
+	}
 
 	v.logger.WithFields(map[string]interface{}{
 		"namespace":        req.Namespace,
@@ -2156,6 +2166,7 @@ func (v *vectorService) SearchSimilar(ctx context.Context, req *SearchSimilarReq
 		Results:       outcome.results,
 		Timestamp:     time.Now().UnixNano(),
 		QueryDuration: int64(outcome.duration),
+		IndexType:     outcome.indexType,
 	}, nil
 }
 
@@ -2270,6 +2281,7 @@ func (v *vectorService) HybridSearch(ctx context.Context, req *HybridSearchReque
 		TotalFiltered:   len(outcome.results),
 		Timestamp:       time.Now().UnixNano(),
 		QueryDuration:   int64(outcome.duration),
+		IndexType:       outcome.indexType,
 	}, nil
 }
 
@@ -2306,6 +2318,14 @@ func (v *vectorService) RebuildIndex(ctx context.Context, req *RebuildIndexReque
 	info, err := v.storage.GetNamespaceInfo(ctx, scoped)
 	if err != nil {
 		return nil, vectorStorageError("find namespace", req.Namespace, 0, err)
+	}
+	if req.IndexConfig != nil {
+		if err := validateIndexConfig(info, req.IndexConfig); err != nil {
+			if v.metrics != nil {
+				v.metrics.operationErrors.With("rebuild_index", "invalid_input").Inc()
+			}
+			return nil, err
+		}
 	}
 
 	job := &RebuildJobState{
@@ -2350,6 +2370,7 @@ func (v *vectorService) RebuildIndex(ctx context.Context, req *RebuildIndexReque
 			EstimatedTimeRemaining: 0,
 			Timestamp:              time.Now().UnixNano(),
 			Success:                false,
+			IndexType:              reportedIndexType(info.IndexType),
 		}, nil
 	}
 
@@ -2375,6 +2396,7 @@ func (v *vectorService) RebuildIndex(ctx context.Context, req *RebuildIndexReque
 		EstimatedTimeRemaining: 0,
 		Timestamp:              ts,
 		Success:                true,
+		IndexType:              reportedIndexType(info.IndexType),
 	}, nil
 }
 
@@ -2607,9 +2629,15 @@ func (v *vectorService) GetIndexStats(ctx context.Context, req *GetIndexStatsReq
 			perNodeSize := uint64(baseNodeOverhead) + vectorDataSize + connectionDataSize
 
 			indexSizeBytes = uint64(stats.NodeCount) * perNodeSize // #nosec G115 -- NodeCount is int64 from HNSW stats, always non-negative
-
-			memoryUsageBytes = indexSizeBytes + (indexSizeBytes / 5)
 		}
+
+		// An index of codes keeps its codebooks when it holds no vector.
+		if coded, ok := index.(interface{ indexBytes() (uint64, bool) }); ok {
+			if size, ok := coded.indexBytes(); ok {
+				indexSizeBytes = size
+			}
+		}
+		memoryUsageBytes = indexSizeBytes + (indexSizeBytes / 5)
 	}
 
 	var vectorCount uint64
@@ -2701,6 +2729,15 @@ func (v *vectorService) validateCreateNamespaceRequest(req *CreateNamespaceReque
 		return &InvalidVectorError{Reason: "dimension must be greater than 0"}
 	}
 	metric, indexType, err := parseNamespaceGeometry(req.DistanceMetric, req.IndexType)
+	if err != nil {
+		return err
+	}
+	err = validateIndexConfig(&vector.NamespaceInfo{
+		Name:           req.Namespace,
+		Dimension:      req.Dimension,
+		DistanceMetric: req.DistanceMetric,
+		IndexType:      req.IndexType,
+	}, req.IndexConfig)
 	if err != nil {
 		return err
 	}
@@ -3615,5 +3652,6 @@ func (v *vectorService) SearchByID(ctx context.Context, req *SearchByIDRequest) 
 		Results:       outcome.results,
 		Timestamp:     time.Now().UnixNano(),
 		QueryDuration: int64(outcome.duration),
+		IndexType:     outcome.indexType,
 	}, nil
 }

@@ -60,11 +60,39 @@ Unix and QUIC the metric is the `DistanceMetric` enum: `DISTANCE_COSINE` (0,
 the default), `DISTANCE_EUCLIDEAN` (1), `DISTANCE_DOT_PRODUCT` (2),
 `DISTANCE_MANHATTAN` (3); any other value is refused with `INVALID_ARGUMENT`,
 never read as cosine. `index_type`: `hnsw` · `flat` ·
-`ivf_flat` (alias `ivf`), in any case; the server uses `hnsw` when it is omitted
-and refuses any other name with 400. Both are immutable after
+`ivf_flat` (alias `ivf`) · `ivf_pq`, in any case; the server uses `hnsw` when
+it is omitted and refuses any other name with 400. Over gRPC, Unix and QUIC the
+type is the `VectorIndexType` enum, in which `ivf_pq` is `INDEX_IVF_PQ` (3); a
+value outside the enum is refused with `INVALID_ARGUMENT`, never read as hnsw.
+Both are immutable after
 creation. A `manhattan` namespace of any index type needs the
-`vector-manhattan` cluster feature; until it is active the create is refused
+`vector-manhattan` cluster feature and an `ivf_pq` namespace of any metric the
+`vector-ivf-pq` one; until it is active the create is refused
 with 409 (`FAILED_PRECONDITION` over gRPC).
+
+A server without `ivf_pq` reads `INDEX_IVF_PQ` as its default, `hnsw`. Over
+gRPC, Unix and QUIC the Go SDK, and the CLI through it, therefore reads the
+capability report before an `ivf_pq` create and sends the create only when
+`activeFeatures` lists `vector-ivf-pq`; otherwise it returns
+`*transport.CapabilityUnsupportedError` and sends nothing. The report needs
+`admin:capabilities`. A server that does not read the `index_config` of a
+rebuild rebuilds with the stored parameters and names no `index_type` in its
+answer: the Go SDK returns the same error for a rebuild with `index_config`
+answered like that, on every network transport.
+
+An `ivf_pq` namespace takes its parameters as string values of `index_config`:
+
+```json
+{ "namespace": "archive", "dimension": 768,
+  "distance_metric": "cosine", "index_type": "ivf_pq",
+  "index_config": { "num_centroids": "1024", "default_nprobe": "16",
+                    "num_subvectors": "96", "num_bits": "8" } }
+```
+
+A value out of range, or a `num_subvectors` that does not divide the dimension,
+is refused with 400 (`INVALID_ARGUMENT` over gRPC) and the message names the
+key. The ranges and defaults are in
+[engineering.md](engineering.md#the-ivf_pq-index).
 
 Upsert:
 

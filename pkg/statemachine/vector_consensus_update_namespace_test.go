@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	vectorStorage "github.com/jeremyhahn/go-qrdb/pkg/storage/vector"
 	"github.com/jeremyhahn/go-qrdb/pkg/vector"
 )
@@ -93,6 +94,27 @@ func TestVectorConsensusFSM_UpdateNamespace(t *testing.T) {
 		info, err := storage.GetNamespaceInfo(context.Background(), "ns")
 		require.NoError(t, err)
 		assert.NotContains(t, info.Metadata, "k", "a refused update must not write")
+	})
+
+	t.Run("parameters invalid once merged are refused", func(t *testing.T) {
+		fsm, storage := installingFSM(t, nil)
+		defer func() { require.NoError(t, fsm.Close(context.Background())) }()
+		ctx := context.Background()
+		require.NoError(t, storage.CreateNamespace(ctx, &vectorStorage.NamespaceInfo{Name: "pq", Dimension: 8, DistanceMetric: "L2",
+			IndexType: "IVF_PQ", IndexConfig: map[string]string{"num_centroids": "16", "default_nprobe": "4"}}))
+
+		// Each of the two is valid over what the namespace started with.
+		_, err := updateVectorFSM(t, fsm, 1, &VectorCommand{Op: OpUpdateNamespace, Namespace: "pq", IndexParams: map[string]string{"num_centroids": "8"}})
+		require.NoError(t, err)
+		res, err := updateVectorFSM(t, fsm, 2, &VectorCommand{Op: OpUpdateNamespace, Namespace: "pq", IndexParams: map[string]string{"default_nprobe": "12"}})
+		require.NoError(t, err, "a refusal must not halt the apply loop")
+		message, _, refused := protocol.DecodeAppErrorKind(res.Data)
+		require.True(t, refused)
+		assert.Contains(t, message, "default_nprobe")
+
+		info, err := storage.GetNamespaceInfo(ctx, "pq")
+		require.NoError(t, err)
+		assert.Equal(t, map[string]string{"num_centroids": "8", "default_nprobe": "4"}, info.IndexConfig, "a refused update must not write")
 	})
 
 	t.Run("an absent namespace is NamespaceNotFound", func(t *testing.T) {

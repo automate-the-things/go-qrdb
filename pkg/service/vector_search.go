@@ -40,12 +40,20 @@ type efSearcher interface {
 	SearchWithEf(query []float32, k, ef int) ([]*interfaces.HNSWSearchResult, error)
 }
 
+// exactSearcher is the optional side of a namespace index that ranks by
+// vectors it reads from the store, because it holds codes of its own.
+type exactSearcher interface {
+	SearchExact(query []float32, k int, read func(id uint64) ([]float32, error)) ([]*interfaces.HNSWSearchResult, error)
+}
+
 // vectorSearchOutcome is what one similarity search found.
 type vectorSearchOutcome struct {
 	results []*VectorSearchResult
 	// candidates is how many vectors the index offered, before the filter and
 	// the score bound.
 	candidates int
+	// indexType is the canonical type of the index that was searched.
+	indexType string
 	// duration is the time the search took.
 	duration time.Duration
 }
@@ -152,8 +160,9 @@ func (v *vectorService) searchVectors(ctx context.Context, req *SearchSimilarReq
 	if err != nil {
 		if errors.Is(err, hnsw.ErrEmptyIndex) {
 			return &vectorSearchOutcome{
-				results:  []*VectorSearchResult{},
-				duration: time.Since(searchStart),
+				results:   []*VectorSearchResult{},
+				indexType: reportedIndexType(info.IndexType),
+				duration:  time.Since(searchStart),
 			}, nil
 		}
 		if untrained, ok := errors.AsType[*VectorIndexUntrainedError](err); ok {
@@ -161,6 +170,7 @@ func (v *vectorService) searchVectors(ctx context.Context, req *SearchSimilarReq
 		}
 		return nil, v.searchFailed("search_failed", err)
 	}
+	outcome.indexType = reportedIndexType(info.IndexType)
 	outcome.duration = time.Since(searchStart)
 	return outcome, nil
 }
@@ -208,7 +218,7 @@ func (s *candidateSearch) run(ctx context.Context) (*vectorSearchOutcome, error)
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		hits, err := s.ask(width)
+		hits, err := s.ask(ctx, width)
 		if err != nil {
 			return nil, err
 		}
@@ -251,14 +261,23 @@ func (s *candidateSearch) clampWidth(width, factor int, count int64) int {
 }
 
 // ask gets up to width nearest candidates, nearest first.
-func (s *candidateSearch) ask(width int) ([]*interfaces.HNSWSearchResult, error) {
+func (s *candidateSearch) ask(ctx context.Context, width int) ([]*interfaces.HNSWSearchResult, error) {
 	var (
 		hits []*interfaces.HNSWSearchResult
 		err  error
 	)
-	if searcher, ok := s.index.(efSearcher); ok {
+	switch searcher := s.index.(type) {
+	case efSearcher:
 		hits, err = searcher.SearchWithEf(s.req.QueryVector, width, s.req.EfSearch)
-	} else {
+	case exactSearcher:
+		hits, err = searcher.SearchExact(s.req.QueryVector, width, func(id uint64) ([]float32, error) {
+			stored, err := s.load(ctx, id)
+			if err != nil || stored == nil {
+				return nil, err
+			}
+			return stored.Embedding, nil
+		})
+	default:
 		hits, err = s.index.Search(s.req.QueryVector, width)
 	}
 	if err == nil || errors.Is(err, hnsw.ErrEmptyIndex) {
@@ -272,14 +291,15 @@ func (s *candidateSearch) ask(width int) ([]*interfaces.HNSWSearchResult, error)
 
 // accept keeps the first K hits the request accepts. more is false when a
 // wider round cannot add to the answer: it is full, or a hit fell below the
-// score bound and every further one is farther away still.
+// score bound and every further one is farther away still, which
+// matchMayFollowCutoff rules out for an index of codes.
 func (s *candidateSearch) accept(ctx context.Context, hits []*interfaces.HNSWSearchResult) (results []*VectorSearchResult, more bool, err error) {
 	results = make([]*VectorSearchResult, 0, min(len(hits), s.req.K))
 	needsVector := s.req.IncludeVectors || s.req.IncludeMetadata || len(s.req.MetadataFilter) > 0
 	for _, hit := range hits {
 		score := similarityScore(s.metric, hit.Distance)
 		if s.req.MinScore != nil && !(score >= *s.req.MinScore) {
-			return results, false, nil
+			return results, s.matchMayFollowCutoff(), nil
 		}
 		if s.exclude != nil && hit.ID == *s.exclude {
 			continue
@@ -300,6 +320,15 @@ func (s *candidateSearch) accept(ctx context.Context, hits []*interfaces.HNSWSea
 		}
 	}
 	return results, true, nil
+}
+
+// matchMayFollowCutoff reports whether a wider round can offer a match above
+// the score bound after this one offered a hit below it. An index of codes
+// orders only what it offered by exact distance, so a filtered search of one
+// goes on until it has K matches or every vector.
+func (s *candidateSearch) matchMayFollowCutoff() bool {
+	coded, ok := s.index.(interface{ holdsCodes() bool })
+	return ok && coded.holdsCodes() && len(s.req.MetadataFilter) > 0
 }
 
 // fill puts what the request asked for into result and reports whether the

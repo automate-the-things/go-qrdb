@@ -117,12 +117,12 @@ export function deepCamelToSnake(value: unknown): unknown {
 //
 //   - The Go REST API (pkg/api/rest/handlers_vector.go) accepts the service
 //     canonical tokens defined by the gRPC conversion maps in
-//     pkg/api/grpc/service_vector.go: "COSINE" / "L2" / "DOT_PRODUCT" and
-//     "HNSW" / "FLAT" / "IVF".
+//     pkg/api/grpc/service_vector.go: "COSINE" / "L2" / "DOT_PRODUCT" /
+//     "MANHATTAN" and "HNSW" / "FLAT" / "IVF" / "IVF_PQ".
 //   - The Wails IPC boundary unmarshals into the Go SDK transport structs
 //     (sdk/go/transport/vector_types.go), whose canonical tokens are
-//     "cosine" / "euclidean" / "dot_product" and "hnsw" / "flat" /
-//     "ivf_flat".
+//     "cosine" / "euclidean" / "dot_product" / "manhattan" and "hnsw" /
+//     "flat" / "ivf_flat" / "ivf_pq".
 //
 // Each transport therefore adapts the numeric enum to its own wire contract
 // on requests, and parses wire strings back to the numeric enum on
@@ -135,6 +135,7 @@ const REST_DISTANCE_METRIC_TOKENS: Readonly<Record<DistanceMetric, string>> = {
     0: 'COSINE',
     1: 'L2',
     2: 'DOT_PRODUCT',
+    3: 'MANHATTAN',
 };
 
 /** REST wire tokens for VectorIndexType, indexed by numeric enum value. */
@@ -142,6 +143,7 @@ const REST_INDEX_TYPE_TOKENS: Readonly<Record<VectorIndexType, string>> = {
     0: 'HNSW',
     1: 'FLAT',
     2: 'IVF',
+    3: 'IVF_PQ',
 };
 
 /** Wails IPC (Go SDK transport) tokens for DistanceMetric. */
@@ -149,6 +151,7 @@ const IPC_DISTANCE_METRIC_TOKENS: Readonly<Record<DistanceMetric, string>> = {
     0: 'cosine',
     1: 'euclidean',
     2: 'dot_product',
+    3: 'manhattan',
 };
 
 /** Wails IPC (Go SDK transport) tokens for VectorIndexType. */
@@ -156,6 +159,7 @@ const IPC_INDEX_TYPE_TOKENS: Readonly<Record<VectorIndexType, string>> = {
     0: 'hnsw',
     1: 'flat',
     2: 'ivf_flat',
+    3: 'ivf_pq',
 };
 
 /** Converts a numeric DistanceMetric to the Go REST API wire string. */
@@ -185,7 +189,7 @@ export function indexTypeToIpcWire(indexType: VectorIndexType): string {
  */
 export function wireToDistanceMetric(value: unknown): DistanceMetric {
     if (typeof value === 'number') {
-        return value === 0 || value === 2 ? (value as DistanceMetric) : 1;
+        return value === 0 || value === 2 || value === 3 ? (value as DistanceMetric) : 1;
     }
     if (typeof value === 'string') {
         switch (value.toUpperCase()) {
@@ -196,6 +200,8 @@ export function wireToDistanceMetric(value: unknown): DistanceMetric {
                 return 1;
             case 'DOT_PRODUCT':
                 return 2;
+            case 'MANHATTAN':
+                return 3;
         }
     }
     return 1;
@@ -208,7 +214,7 @@ export function wireToDistanceMetric(value: unknown): DistanceMetric {
  */
 export function wireToIndexType(value: unknown): VectorIndexType {
     if (typeof value === 'number') {
-        return value === 1 || value === 2 ? (value as VectorIndexType) : 0;
+        return value === 1 || value === 2 || value === 3 ? (value as VectorIndexType) : 0;
     }
     if (typeof value === 'string') {
         switch (value.toUpperCase()) {
@@ -219,9 +225,19 @@ export function wireToIndexType(value: unknown): VectorIndexType {
             case 'IVF':
             case 'IVF_FLAT':
                 return 2;
+            case 'IVF_PQ':
+                return 3;
         }
     }
     return 0;
+}
+
+/**
+ * Parses the index type an operation's answer reports. An answer without one
+ * gives undefined, so it is not taken for HNSW.
+ */
+export function reportedIndexType(value: unknown): VectorIndexType | undefined {
+    return value === undefined || value === null || value === '' ? undefined : wireToIndexType(value);
 }
 
 // ---------------------------------------------------------------------------
@@ -276,6 +292,7 @@ export interface WireRebuildIndexResponse {
     readonly jobId: string;
     readonly timestamp: number;
     readonly success: boolean;
+    readonly indexType?: string;
 }
 
 /** The REST wire's index-rebuild progress (vectorRebuildProgressResponse). */
@@ -340,19 +357,22 @@ export function compactionProgressFromWire(w: WireCompactionProgress): Compactio
 export interface WireSearchResponse {
     readonly results?: readonly VectorSearchResult[] | null;
     readonly queryDuration?: number;
+    readonly indexType?: string;
 }
 
 /**
  * Maps a vector search answer to the SDK shape: result IDs become
- * strings and query_duration becomes took.
+ * strings, query_duration becomes took and index_type the numeric enum.
  */
 export function searchResponseFromWire(w: WireSearchResponse): {
     results: VectorSearchResult[];
     took: number;
+    indexType?: VectorIndexType;
 } {
     return {
         results: (w.results ?? []).map(normalizeVectorIDField),
         took: w.queryDuration ?? 0,
+        indexType: reportedIndexType(w.indexType),
     };
 }
 

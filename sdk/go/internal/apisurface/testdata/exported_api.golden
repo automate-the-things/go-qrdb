@@ -9703,6 +9703,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateNamespaceRequest.Namespace	
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateNamespaceRequest.ShardID	field uint64 `json:"shard_id,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateNamespaceResponse	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateNamespaceResponse.Dimension	field uint32 `json:"dimension"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateNamespaceResponse.IndexType	field string `json:"index_type,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateNamespaceResponse.Namespace	field string `json:"namespace"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateNamespaceResponse.Success	field bool `json:"success"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateNamespaceResponse.Timestamp	field int64 `json:"timestamp"`
@@ -10374,6 +10375,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.HybridSearchRequest.QueryVector	f
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.HybridSearchRequest.RerankingAlgorithm	field string `json:"reranking_algorithm,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.HybridSearchRequest.ShardID	field uint64 `json:"shard_id,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.HybridSearchResponse	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.HybridSearchResponse.IndexType	field string `json:"index_type,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.HybridSearchResponse.QueryDuration	field int64 `json:"query_duration"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.HybridSearchResponse.Results	field []*github.com/jeremyhahn/go-qrdb/sdk/go/transport.VectorSearchResult `json:"results"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.HybridSearchResponse.Timestamp	field int64 `json:"timestamp"`
@@ -10426,6 +10428,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.IndexExistsError.Name	field strin
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.IndexFlat	const github.com/jeremyhahn/go-qrdb/sdk/go/transport.VectorIndexType = "flat"
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.IndexHNSW	const github.com/jeremyhahn/go-qrdb/sdk/go/transport.VectorIndexType = "hnsw"
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.IndexIVFFlat	const github.com/jeremyhahn/go-qrdb/sdk/go/transport.VectorIndexType = "ivf_flat"
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.IndexIVFPQ	const github.com/jeremyhahn/go-qrdb/sdk/go/transport.VectorIndexType = "ivf_pq"
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.IndexListResponse	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.IndexListResponse.Names	field []string `json:"names"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.IndexNotFoundError	type struct
@@ -11116,6 +11119,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.RebuildIndexRequest.Namespace	fie
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.RebuildIndexRequest.ShardID	field uint64 `json:"shard_id,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.RebuildIndexResponse	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.RebuildIndexResponse.EstimatedTimeRemaining	field int64 `json:"estimated_time_remaining"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.RebuildIndexResponse.IndexType	field string `json:"index_type,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.RebuildIndexResponse.JobID	field string `json:"job_id"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.RebuildIndexResponse.PercentComplete	field float64 `json:"percent_complete"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.RebuildIndexResponse.Status	field string `json:"status"`
@@ -11386,6 +11390,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchByIDRequest.MinScore	field 
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchByIDRequest.Namespace	field string `json:"namespace"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchByIDRequest.ShardID	field uint64 `json:"shard_id,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchByIDResponse	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchByIDResponse.IndexType	field string `json:"index_type,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchByIDResponse.QueryDuration	field int64 `json:"query_duration"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchByIDResponse.Results	field []*github.com/jeremyhahn/go-qrdb/sdk/go/transport.VectorSearchResult `json:"results"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchByIDResponse.SourceID	field uint64 `json:"source_id"`
@@ -11417,6 +11422,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchSimilarRequest.Namespace	fi
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchSimilarRequest.QueryVector	field []float32 `json:"query_vector"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchSimilarRequest.ShardID	field uint64 `json:"shard_id,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchSimilarResponse	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchSimilarResponse.IndexType	field string `json:"index_type,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchSimilarResponse.QueryDuration	field int64 `json:"query_duration"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchSimilarResponse.Results	field []*github.com/jeremyhahn/go-qrdb/sdk/go/transport.VectorSearchResult `json:"results"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchSimilarResponse.Timestamp	field int64 `json:"timestamp"`

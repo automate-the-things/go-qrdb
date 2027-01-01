@@ -71,6 +71,13 @@ describe('vector index_config wire type', () => {
 });
 
 describe('vector rebuild wire names', () => {
+    it('sends the index params as index_config', async () => {
+        const c = await client();
+        const calls = mockFetch({ job_id: 'r1', timestamp: 5, success: true });
+        await c.vector!.rebuildIndex({ namespace: 'ns', indexParams: { num_bits: 6 }, shardId: 2 });
+        expect(calls[0].body).toEqual({ namespace: 'ns', index_config: { num_bits: '6' }, shard_id: 2 });
+    });
+
     it('reads success as started', async () => {
         const c = await client();
         mockFetch({ job_id: 'r1', status: 'running', timestamp: 5, success: true });

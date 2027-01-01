@@ -2824,6 +2824,9 @@ enum VectorIndexType {
 
     // INDEX_IVF_FLAT uses inverted file index with flat quantization.
     INDEX_IVF_FLAT = 2;
+
+    // INDEX_IVF_PQ uses inverted file index with product-quantized vectors.
+    INDEX_IVF_PQ = 3;
 }
 
 // ---------------------------------------------------------------------------
@@ -2844,6 +2847,8 @@ message VectorCreateNamespaceRequest {
 message VectorCreateNamespaceResponse {
     bool created = 1;
     int64 timestamp = 2;
+    // index_type is the index type of the namespace.
+    optional VectorIndexType index_type = 3;
 }
 
 // VectorUpdateNamespaceRequest changes a namespace in place. Each key of the
@@ -3023,7 +3028,7 @@ message VectorSearchSimilarRequest {
     repeated float vector = 2;
     int32 k = 3;
     // ef_search is the hnsw search width for this request only; 0 keeps the
-    // namespace's value. A flat or ivf_flat index ignores it.
+    // namespace's value. A flat, ivf_flat or ivf_pq index ignores it.
     int32 ef_search = 4;
     // min_score is the lowest score a result may have. Absent is no bound; 0
     // and negative values are bounds.
@@ -3036,6 +3041,8 @@ message VectorSearchSimilarRequest {
 message VectorSearchSimilarResponse {
     repeated VectorSearchResultProto results = 1;
     int64 took = 2;
+    // index_type is the index type of the namespace.
+    optional VectorIndexType index_type = 3;
 }
 
 // VectorSearchByMetadataRequest returns vectors matching metadata filters.
@@ -3070,7 +3077,7 @@ message VectorHybridSearchRequest {
     // and negative values are bounds.
     optional double min_score = 9;
     // ef_search is the hnsw search width for this request only; 0 keeps the
-    // namespace's value. A flat or ivf_flat index ignores it.
+    // namespace's value. A flat, ivf_flat or ivf_pq index ignores it.
     int32 ef_search = 10;
 }
 
@@ -3084,6 +3091,8 @@ message VectorHybridSearchResponse {
     int64 total_candidates = 3;
     // total_filtered is how many of them passed and are in the answer.
     int64 total_filtered = 4;
+    // index_type is the index type of the namespace.
+    optional VectorIndexType index_type = 5;
 }
 
 // VectorSearchByIDRequest searches using an existing vector's ID.
@@ -3097,7 +3106,7 @@ message VectorSearchByIDRequest {
     // and negative values are bounds.
     optional double min_score = 6;
     // ef_search is the hnsw search width for this request only; 0 keeps the
-    // namespace's value. A flat or ivf_flat index ignores it.
+    // namespace's value. A flat, ivf_flat or ivf_pq index ignores it.
     int32 ef_search = 7;
 }
 
@@ -3109,6 +3118,10 @@ message VectorSearchByIDRequest {
 message VectorRebuildIndexRequest {
     string namespace = 1;
     uint64 shard_id = 2;
+    // index_params_json holds the algorithm-specific index parameters the
+    // rebuild uses in place of the namespace's stored ones: a parameter it
+    // leaves out takes its default. Empty rebuilds with the stored ones.
+    string index_params_json = 3;
 }
 
 // VectorRebuildIndexResponse is the result of an index rebuild request.
@@ -3116,6 +3129,8 @@ message VectorRebuildIndexResponse {
     string job_id = 1;
     bool started = 2;
     int64 timestamp = 3;
+    // index_type is the index type of the namespace.
+    optional VectorIndexType index_type = 4;
 }
 
 // VectorGetRebuildProgressRequest queries rebuild progress.

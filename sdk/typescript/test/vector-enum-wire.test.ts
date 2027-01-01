@@ -18,7 +18,7 @@
  * adaptation in both directions:
  *
  *   - requests: numeric enums serialize to the canonical service tokens
- *     ("COSINE"/"L2"/"DOT_PRODUCT", "HNSW"/"FLAT"/"IVF") derived from
+ *     ("COSINE"/"L2"/"DOT_PRODUCT"/"MANHATTAN", "HNSW"/"FLAT"/"IVF"/"IVF_PQ") derived from
  *     pkg/api/grpc/service_vector.go;
  *   - responses: wire strings (any accepted casing/alias) parse back to
  *     numeric enums.
@@ -134,14 +134,15 @@ describe('vector createNamespace request wire format', () => {
 
     it('maps every DistanceMetric and VectorIndexType value to its wire token', async () => {
         const cases: Array<{
-            metric: 0 | 1 | 2;
-            index: 0 | 1 | 2;
+            metric: 0 | 1 | 2 | 3;
+            index: 0 | 1 | 2 | 3;
             wireMetric: string;
             wireIndex: string;
         }> = [
             { metric: 0, index: 0, wireMetric: 'COSINE', wireIndex: 'HNSW' },
             { metric: 1, index: 1, wireMetric: 'L2', wireIndex: 'FLAT' },
             { metric: 2, index: 2, wireMetric: 'DOT_PRODUCT', wireIndex: 'IVF' },
+            { metric: 3, index: 3, wireMetric: 'MANHATTAN', wireIndex: 'IVF_PQ' },
         ];
 
         for (const c of cases) {
@@ -160,6 +161,24 @@ describe('vector createNamespace request wire format', () => {
             expect(body.distance_metric).toBe(c.wireMetric);
             expect(body.index_type).toBe(c.wireIndex);
         }
+    });
+
+    it('round-trips a Manhattan ivf_pq namespace from create to inspect', async () => {
+        const client = await connectedClient();
+        const calls = installMockFetch({ success: true });
+        await client.vector!.createNamespace({
+            namespace: 'ns',
+            dimension: 8,
+            distanceMetric: 3,
+            indexType: 3,
+        });
+        // The server stores the strings it was sent and answers them on info.
+        const { distance_metric, index_type } = calls[0]!.body as Record<string, unknown>;
+        expect(distance_metric).toBe('MANHATTAN');
+        installMockFetch({ namespace: 'ns', dimension: 8, distance_metric, index_type });
+        const info = await client.vector!.getNamespaceInfo({ namespace: 'ns' });
+        expect(info.distanceMetric).toBe(3);
+        expect(info.indexType).toBe(3);
     });
 
     it('sends index params under index_config', async () => {
@@ -257,6 +276,22 @@ describe('vector response enum parsing', () => {
         const stats = await client.vector!.getIndexStats({ namespace: 'docs' });
         expect(stats.indexType).toBe(2);
     });
+
+    it('reports index_type of create, search and rebuild answers', async () => {
+        const client = await connectedClient();
+        for (const [answer, want] of [[{ index_type: 'IVF_PQ' }, 3], [{}, undefined]] as const) {
+            installMockFetch({ success: true, timestamp: 1, job_id: 'r1', results: [], ...answer });
+            const vector = client.vector!;
+            const reports = [
+                await vector.createNamespace({ namespace: 'ns', dimension: 8, distanceMetric: 1, indexType: 3 }),
+                await vector.searchSimilar({ namespace: 'ns', vector: [1], k: 1 }),
+                await vector.hybridSearch({ namespace: 'ns', vector: [1], k: 1, metadataFilters: {} }),
+                await vector.searchByID({ namespace: 'ns', id: '1', k: 1 }),
+                await vector.rebuildIndex({ namespace: 'ns' }),
+            ];
+            expect(reports.map((r) => r.indexType)).toEqual([want, want, want, want, want]);
+        }
+    });
 });
 
 // ---------------------------------------------------------------------------
@@ -268,18 +303,22 @@ describe('vector enum codecs', () => {
         expect(distanceMetricToRestWire(0)).toBe('COSINE');
         expect(distanceMetricToRestWire(1)).toBe('L2');
         expect(distanceMetricToRestWire(2)).toBe('DOT_PRODUCT');
+        expect(distanceMetricToRestWire(3)).toBe('MANHATTAN');
         expect(indexTypeToRestWire(0)).toBe('HNSW');
         expect(indexTypeToRestWire(1)).toBe('FLAT');
         expect(indexTypeToRestWire(2)).toBe('IVF');
+        expect(indexTypeToRestWire(3)).toBe('IVF_PQ');
     });
 
     it('maps numeric enums to Wails IPC tokens (sdk/go/transport/vector_types.go canon)', () => {
         expect(distanceMetricToIpcWire(0)).toBe('cosine');
         expect(distanceMetricToIpcWire(1)).toBe('euclidean');
         expect(distanceMetricToIpcWire(2)).toBe('dot_product');
+        expect(distanceMetricToIpcWire(3)).toBe('manhattan');
         expect(indexTypeToIpcWire(0)).toBe('hnsw');
         expect(indexTypeToIpcWire(1)).toBe('flat');
         expect(indexTypeToIpcWire(2)).toBe('ivf_flat');
+        expect(indexTypeToIpcWire(3)).toBe('ivf_pq');
     });
 
     it('parses wire strings case-insensitively with aliases', () => {
@@ -290,11 +329,17 @@ describe('vector enum codecs', () => {
         expect(wireToDistanceMetric('EUCLIDEAN')).toBe(1);
         expect(wireToDistanceMetric('dot_product')).toBe(2);
         expect(wireToDistanceMetric('DOT_PRODUCT')).toBe(2);
+        expect(wireToDistanceMetric('manhattan')).toBe(3);
+        expect(wireToDistanceMetric('MANHATTAN')).toBe(3);
+        expect(wireToDistanceMetric(3)).toBe(3);
         expect(wireToIndexType('HNSW')).toBe(0);
         expect(wireToIndexType('hnsw')).toBe(0);
         expect(wireToIndexType('FLAT')).toBe(1);
         expect(wireToIndexType('ivf')).toBe(2);
         expect(wireToIndexType('IVF_FLAT')).toBe(2);
+        expect(wireToIndexType('ivf_pq')).toBe(3);
+        expect(wireToIndexType('IVF_PQ')).toBe(3);
+        expect(wireToIndexType(3)).toBe(3);
     });
 
     it('falls back to server defaults for unknown values (L2, HNSW)', () => {

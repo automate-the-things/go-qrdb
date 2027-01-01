@@ -2547,6 +2547,7 @@ func (t *Transport) CreateNamespace(ctx context.Context, req *transport.CreateNa
 		Dimension: resp.Dimension,
 		Timestamp: resp.Timestamp,
 		Success:   resp.Success,
+		IndexType: transport.ParseVectorIndexType(resp.IndexType),
 	}, nil
 }
 
@@ -2924,6 +2925,7 @@ func (t *Transport) SearchSimilar(ctx context.Context, req *transport.SearchSimi
 		Results:       toTransportSearchResults(resp.Results),
 		Timestamp:     resp.Timestamp,
 		QueryDuration: resp.QueryDuration,
+		IndexType:     transport.ParseVectorIndexType(resp.IndexType),
 	}, nil
 }
 
@@ -2998,6 +3000,7 @@ func (t *Transport) HybridSearch(ctx context.Context, req *transport.HybridSearc
 		TotalFiltered:   resp.TotalFiltered,
 		Timestamp:       resp.Timestamp,
 		QueryDuration:   resp.QueryDuration,
+		IndexType:       transport.ParseVectorIndexType(resp.IndexType),
 	}, nil
 }
 
@@ -3035,6 +3038,7 @@ func (t *Transport) SearchByID(ctx context.Context, req *transport.SearchByIDReq
 		Results:       toTransportSearchResults(resp.Results),
 		Timestamp:     resp.Timestamp,
 		QueryDuration: resp.QueryDuration,
+		IndexType:     transport.ParseVectorIndexType(resp.IndexType),
 	}, nil
 }
 
@@ -3069,6 +3073,7 @@ func (t *Transport) RebuildIndex(ctx context.Context, req *transport.RebuildInde
 		EstimatedTimeRemaining: resp.EstimatedTimeRemaining,
 		Timestamp:              resp.Timestamp,
 		Success:                resp.Success,
+		IndexType:              transport.ParseVectorIndexType(resp.IndexType),
 	}, nil
 }
 
