@@ -1226,9 +1226,7 @@ func (b *StorageBarrier) strategyOrPersisted(ctx context.Context) (StrategyID, e
 	if err != nil {
 		return "", err
 	}
-	var sealed struct {
-		Strategy StrategyID `json:"strategy"`
-	}
+	var sealed SealedRootKey
 	if json.Unmarshal(blob, &sealed) != nil || sealed.Strategy == "" {
 		return "", ErrCorruptRootKey
 	}
