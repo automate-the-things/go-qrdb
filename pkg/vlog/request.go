@@ -19,7 +19,8 @@ import "github.com/jeremyhahn/go-qrdb/pkg/storage"
 // beside audit.QueryRequest and audit.VerifyRequest. Every request is
 // answered from committed storage alone, so every replica answers it alike.
 // The set is closed: HeadRequest, GetRequest, InclusionRequest,
-// ConsistencyRequest, DescriptorRequest and KeyRequest.
+// ConsistencyRequest, CheckpointRequest, DescriptorRequest, ListRequest,
+// KeyRequest and IncarnationRequest.
 type Request interface {
 	read(r storage.Reader) (any, error)
 }
@@ -101,6 +102,18 @@ func (q InclusionRequest) read(r storage.Reader) (any, error) {
 
 func (q ConsistencyRequest) read(r storage.Reader) (any, error) {
 	return Consistency(r, q.ID, q.Size1, q.Size2)
+}
+
+// CheckpointRequest reads the signed checkpoint a log holds for its tree of
+// Size entries, with the cosignature lines stored with it; Read answers a
+// []byte, nil when there is none.
+type CheckpointRequest struct {
+	ID   LogID
+	Size uint64
+}
+
+func (q CheckpointRequest) read(r storage.Reader) (any, error) {
+	return ReadCheckpoint(r, q.ID, q.Size)
 }
 
 // DescriptorRequest reads a log's descriptor; Read answers a *Descriptor.

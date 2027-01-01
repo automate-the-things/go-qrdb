@@ -197,7 +197,7 @@ func TestEnrollCmd_RedeemFails(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestBuildInvitationClient_Embedded(t *testing.T) {
-	_, _, err := buildInvitationClient(transportEmbedded, "", "", 0)
+	_, _, err := buildInvitationClient(transportEmbedded, "", "", "", 0)
 	var embeddedErr *EmbeddedTransportUnavailableError
 	if !errors.As(err, &embeddedErr) {
 		t.Fatalf("buildInvitationClient(embedded) = %v, want *EmbeddedTransportUnavailableError", err)
@@ -205,7 +205,7 @@ func TestBuildInvitationClient_Embedded(t *testing.T) {
 }
 
 func TestBuildInvitationClient_UnsupportedTransportType(t *testing.T) {
-	_, _, err := buildInvitationClient("not-a-real-transport", "addr", "", 0)
+	_, _, err := buildInvitationClient("not-a-real-transport", "addr", "", "", 0)
 	var transportErr *TransportError
 	if !errors.As(err, &transportErr) {
 		t.Fatalf("buildInvitationClient(bogus) = %v, want *TransportError", err)
@@ -231,7 +231,7 @@ func TestBuildInvitationClient_Success(t *testing.T) {
 		{"unix", transportUnix},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			invitations, closer, err := buildInvitationClient(tt.transportType, "localhost:9999", "", 5*time.Second)
+			invitations, closer, err := buildInvitationClient(tt.transportType, "localhost:9999", "", "", 5*time.Second)
 			if err != nil {
 				t.Fatalf("buildInvitationClient(%q): %v", tt.transportType, err)
 			}

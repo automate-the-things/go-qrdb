@@ -241,6 +241,9 @@ func (p *Planner) planCompoundIndex(predicates []Predicate, indexes []IndexInfo)
 
 	fieldLoop:
 		for i, field := range idx.FieldNames {
+			if i < len(idx.FieldTypes) && idx.FieldTypes[i] == timeFieldType {
+				break // The index answers nothing from this member on.
+			}
 			predIdx, ok := predByField[field]
 			if !ok {
 				break // No predicate for this field; stop prefix matching.
