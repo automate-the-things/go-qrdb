@@ -17,6 +17,7 @@ package rest
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -103,8 +104,8 @@ func reservedNameRequests(name string) []reservedNameRequest {
 // credential verb refuses a name the hosting program keeps to a caller who
 // holds every credential permission, as a permission denial that names the
 // reservation, whether or not the name exists. The same verbs serve that caller
-// on an ordinary name and refuse it to a caller without a role. The list leaves
-// the reserved name out.
+// on an ordinary name and refuse it to a caller without a role. The list and the
+// migration conflicts leave the reserved name out.
 func TestReservedCredentialNames_REST(t *testing.T) {
 	mw, caller := reservedNameAuth(t)
 	h := NewServer(&mockKVService{}, newDefaultAdminSvc(), ":0", WithCredentialService(reservedCredentialSvc(t)), WithAuthMiddleware(mw)).Handler()
@@ -127,6 +128,15 @@ func TestReservedCredentialNames_REST(t *testing.T) {
 	rec := serve(reservedNameRequest{http.MethodGet, "/v1/credentials", ""})
 	if body := rec.Body.String(); rec.Code != http.StatusOK || strings.Contains(body, "app-") || !strings.Contains(body, `"db"`) {
 		t.Errorf("list = %d %s, want db and no reserved name", rec.Code, body)
+	}
+	rec = serve(reservedNameRequest{http.MethodGet, "/v1/credentials/migration-conflicts", ""})
+	var left struct {
+		Conflicts []struct {
+			Name string `json:"name"`
+		} `json:"conflicts"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &left); rec.Code != http.StatusOK || err != nil || len(left.Conflicts) != 1 || left.Conflicts[0].Name != "db" {
+		t.Errorf("migration conflicts = %d %s, %v; want only db", rec.Code, rec.Body, err)
 	}
 
 	caller.Set(&auth.Identity{Subject: "nobody", TenantID: tenantid.System})

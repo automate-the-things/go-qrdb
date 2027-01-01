@@ -28,9 +28,10 @@ import (
 // An embedder that imports nothing of pkg/ tells the refusal of a
 // barrier-isolated tenant on a node without a usable volume pool from an
 // internal fault. sdk.ErrPoolNotConfigured matches the create on a node with
-// no pool configured and on one whose configured pools did not open, and the
-// change of a tenant to barrier on a node whose open pools no longer resolve;
-// that last refusal is a *sdk.PoolsUnresolvedError, which names the pools.
+// no pool configured, on one whose configured pools did not open and on one
+// whose open pools no longer resolve, and the change of a tenant to barrier
+// on that last node; there the refusal is a *sdk.PoolsUnresolvedError, which
+// names the pools.
 func TestBarrierTenant_NoVolumePoolMatchedBySDKNames(t *testing.T) {
 	ctx := context.Background()
 
@@ -45,6 +46,19 @@ func TestBarrierTenant_NoVolumePoolMatchedBySDKNames(t *testing.T) {
 		n := bootPoolNode(t, []sdk.DaemonVolumePoolConfig{{Name: "default", Path: missing}})
 		_, err := n.Services().Tenant.CreateTenant(ctx, "acme", "Acme", sdk.TenantIsolationBarrier, noFirstAdmin())
 		require.ErrorIs(t, err, sdk.ErrPoolNotConfigured)
+	})
+
+	t.Run("create, open pool no longer resolves", func(t *testing.T) {
+		poolDir := filepath.Join(t.TempDir(), "pool")
+		require.NoError(t, os.Mkdir(poolDir, 0o700))
+		n := bootPoolNode(t, []sdk.DaemonVolumePoolConfig{{Name: "default", Path: poolDir}})
+		require.NoError(t, os.Rename(poolDir, poolDir+"-gone"))
+
+		_, err := n.Services().Tenant.CreateTenant(ctx, "acme", "Acme", sdk.TenantIsolationBarrier, noFirstAdmin())
+		require.ErrorIs(t, err, sdk.ErrPoolNotConfigured)
+		var unresolved *sdk.PoolsUnresolvedError
+		require.ErrorAs(t, err, &unresolved)
+		require.Equal(t, []string{"default"}, unresolved.Pools)
 	})
 
 	t.Run("change to barrier, open pool no longer resolves", func(t *testing.T) {

@@ -16,6 +16,8 @@ package mcp
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
+	"fmt"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -134,15 +136,61 @@ func reservedNameFixture(t *testing.T, svc service.CredentialServicer, mw *authm
 	return &isolationFixture{client: client, caller: caller}
 }
 
+// unreadableStore fails every read of one key with an error that names it.
+type unreadableStore struct {
+	credentials.Store
+	key string
+}
+
+func (u *unreadableStore) Get(ctx context.Context, key string) ([]byte, error) {
+	if key == u.key {
+		return nil, fmt.Errorf("get %q: record unreadable", key)
+	}
+	return u.Store.Get(ctx, key)
+}
+
+// TestReservedCredentialNames_MCPUnreadableRecord: when the record an earlier
+// layout holds for a reserved name cannot be read, the reply of both lists
+// reports the failure without the name.
+func TestReservedCredentialNames_MCPUnreadableRecord(t *testing.T) {
+	ctx := context.Background()
+	legacy := seal.NewMemoryBackend()
+	if err := legacy.Put(ctx, "credentials/app-key", []byte("v")); err != nil {
+		t.Fatal(err)
+	}
+	core, err := credentials.NewCredentialService(&credentials.Config{Strategy: credentials.StrategyBarrier}, nil,
+		slog.New(slog.DiscardHandler), credentials.WithLegacyStore(&unreadableStore{Store: legacy, key: "credentials/app-key"}),
+		credentials.WithReservedPrefixes("app-"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := core.BindStore(ctx, seal.NewMemoryBackend()); err != nil {
+		t.Fatal(err)
+	}
+	mw, caller := reservedNameAuth(t)
+	f := reservedNameFixture(t, service.NewCredentialService(core), mw, caller)
+	for _, tool := range []string{"qrdb_credential_list", "qrdb_credential_migration_conflicts"} {
+		res := f.call(t, tool, nil)
+		reply, err := json.Marshal(res)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !res.IsError || strings.Contains(string(reply), "app-") {
+			t.Errorf("%s = %s, want a failure that does not hold the reserved name", tool, reply)
+		}
+	}
+}
+
 // TestReservedCredentialNames_MCP: over MCP, with authorization on, every
 // credential verb refuses a name the hosting program keeps to a caller who
 // holds every credential permission, as a permission denial that names the
 // reservation, whether or not the name exists. The same verbs serve that caller
-// on an ordinary name and refuse it to a caller without a role. The list leaves
-// the reserved name out.
+// on an ordinary name and refuse it to a caller without a role. The list and the
+// migration conflicts leave the reserved name out.
 func TestReservedCredentialNames_MCP(t *testing.T) {
 	svc := reservedCredentialSvc(t)
-	noName := []string{"qrdb_credential_strategy", "qrdb_credential_list", "qrdb_credential_migration_conflicts"}
+	lists := []string{"qrdb_credential_list", "qrdb_credential_migration_conflicts"}
+	noName := append([]string{"qrdb_credential_strategy"}, lists...)
 	for _, tool := range credentialTools(svc) {
 		verb := tool.Tool.Name
 		inTable := slices.ContainsFunc(reservedNameTools(), func(r reservedNameTool) bool { return r.tool == verb })
@@ -168,13 +216,27 @@ func TestReservedCredentialNames_MCP(t *testing.T) {
 			}
 		}
 	}
-	list := f.call(t, "qrdb_credential_list", nil)
-	wantOK(t, "list", list)
-	if len(list.Content) != 1 {
-		t.Fatalf("list = %v, want one content", list.Content)
-	}
-	if text, _ := list.Content[0].(mcpgo.TextContent); strings.Contains(text.Text, "app-") || !strings.Contains(text.Text, `"db"`) {
-		t.Errorf("list = %s, want db and no reserved name", text.Text)
+	for _, tool := range lists {
+		res := f.call(t, tool, nil)
+		wantOK(t, tool, res)
+		if len(res.Content) != 1 {
+			t.Fatalf("%s = %v, want one content", tool, res.Content)
+		}
+		text, _ := res.Content[0].(mcpgo.TextContent)
+		var reply struct {
+			Names     []string `json:"names"`
+			Conflicts []struct {
+				Name string `json:"name"`
+			} `json:"conflicts"`
+		}
+		err := json.Unmarshal([]byte(text.Text), &reply)
+		names := reply.Names
+		for _, c := range reply.Conflicts {
+			names = append(names, c.Name)
+		}
+		if err != nil || !slices.Equal(names, []string{"db"}) {
+			t.Errorf("%s = %s, %v; want only db", tool, text.Text, err)
+		}
 	}
 
 	f.as(&auth.Identity{Subject: "nobody", TenantID: tenantid.System})
