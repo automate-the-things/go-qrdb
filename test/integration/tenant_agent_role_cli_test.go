@@ -13,7 +13,7 @@
 
 //go:build integration
 
-// Row #1877 (tenant-agent-role), slice 2: the built-in tenant-agent role is
+// tenant-agent-role: the built-in tenant-agent role is
 // assignable only within a non-system tenant. The system tenant's would-be
 // tenant-agent id is refused with *role.TenantAgentScopeError, and a
 // tenant's own tenant-agent role assigned from another tenant is refused as
@@ -21,7 +21,7 @@
 // confined to its own tenant, so the refusal names no other tenant. Both
 // hold on the unix transport and on the embedded SDK client alike.
 //
-// Slice 3 (ruling 1876, item 436 (c)): the tenant-agent assigns and
+// The tenant-agent assigns and
 // unassigns custom roles within its own permissions, and is refused every
 // built-in role, to and from any account, with
 // *role.TenantAgentBuiltInRoleError (a permission denial).
@@ -61,7 +61,7 @@ const tenantAgentScopeText = "the tenant-agent role is assignable only within a 
 // permission denial; (2) tenant B's Admin assigning tenant A's tenant-agent
 // role to an account of tenant B is refused as an unknown role; (3) tenant
 // B's tenant-agent is refused a built-in role's assign and unassign with
-// *role.TenantAgentBuiltInRoleError (slice 3). No account's roles change.
+// *role.TenantAgentBuiltInRoleError. No account's roles change.
 func TestTenantAgentRole_Unix_ScopeErrors(t *testing.T) {
 	t.Parallel()
 	n := startMultiProtocolNode(t)
@@ -118,7 +118,7 @@ func TestTenantAgentRole_Unix_ScopeErrors(t *testing.T) {
 
 	// (3) Tenant B's tenant-agent (memberB, bound to its own certificate)
 	// is refused a built-in role's assign and unassign with
-	// *role.TenantAgentBuiltInRoleError (ruling 1876, item 436 (c)).
+	// *role.TenantAgentBuiltInRoleError.
 	agentConn := tenantAgentConn(t, n, unix, tenantB, "ta-agent-"+suffix)
 	operatorB := role.SystemRoleID(tenantB, role.RoleNameOperator)
 	for _, step := range []struct{ verb, op string }{{"assign", "assigned"}, {"unassign", "unassigned"}} {
@@ -183,7 +183,7 @@ func createCLIAccount(t *testing.T, n *multiProtoNode, proto multiProtocol, conn
 // tenant-agent role is *role.ReferenceError; (3) tenant A's Admin
 // assigns tenant A's own tenant-agent role and the account holds it; (4)
 // that tenant-agent's built-in role assign and unassign are
-// *sdk.RoleTenantAgentBuiltInRoleError (slice 3).
+// *sdk.RoleTenantAgentBuiltInRoleError.
 func TestTenantAgentRole_Embedded_ScopeErrors(t *testing.T) {
 	modes := map[string]func(t *testing.T, cfg *qrdbconfig.Config) (*node.Node, error){
 		"standalone": func(t *testing.T, cfg *qrdbconfig.Config) (*node.Node, error) {
@@ -302,8 +302,8 @@ func testEmbeddedTenantAgentScope(t *testing.T, n *node.Node) {
 	}
 
 	// (4) memberA, now tenant A's tenant-agent, is refused a built-in role's
-	// assign and unassign with *sdk.RoleTenantAgentBuiltInRoleError
-	// (ruling 1876, item 436 (c)); the account's roles are unchanged.
+	// assign and unassign with *sdk.RoleTenantAgentBuiltInRoleError;
+	// the account's roles are unchanged.
 	target, err := svc.User.CreateUser(tenant.WithTenantID(context.Background(), tenantA), &user.CreateUserRequest{
 		Username: "ta-target-" + tenantA, Email: "ta-target-" + tenantA + "@example.com", TenantID: tenantA,
 	})
@@ -348,12 +348,12 @@ var tenantAgentKinds = []tenantAgentKind{
 
 // TestTenantAgentRole_CLI_PerProtocol drives the tenant-agent built-in role
 // through the qrdb CLI on every transport, on a standalone node and on a
-// raft cluster, for a shared and an isolated tenant (docs/plans/1877.md,
-// Tests, slice 2): the tenant Admin assigns it; its holder reads users,
+// raft cluster, for a shared and an isolated tenant: the tenant Admin
+// assigns it; its holder reads users,
 // roles, permissions and audit and reads and writes keys; it is refused
 // every tenant, barrier, seal, volume pool and cluster operation, another
 // tenant's records, and every built-in role's assign and unassign
-// (*role.TenantAgentBuiltInRoleError, slice 3); it assigns and unassigns a
+// (*role.TenantAgentBuiltInRoleError); it assigns and unassigns a
 // custom role within its own permissions and is refused one beyond them;
 // the role cannot be
 // assigned from another tenant or in the system tenant, and cannot be
@@ -547,8 +547,8 @@ func (c tenantAgentCase) agentRefusedPrivileged() {
 	}
 }
 
-// agentDataFamilies runs one case per family slice 4 grants (ruling 1873
-// item 464) as the agent, in the tenant's database: SQL on a table, watch,
+// agentDataFamilies runs one case per data family the role grants as the
+// agent, in the tenant's database: SQL on a table, watch,
 // lease with a leased put, index query, time series write and query, vector
 // data, and group read. Schema objects the agent may not create (the index,
 // the vector namespace, the group) are created by the tenant's Admin.
@@ -710,7 +710,7 @@ func (c tenantAgentCase) watchOnDatabaseReplica(args []string, want string) {
 	c.t.Fatalf("%sagent %v: no node replayed %q: %v", c.label(), args, want, tried)
 }
 
-// agentRefusedSchemaAndMaintenance: the slice 4 grants stop at data. The
+// agentRefusedSchemaAndMaintenance: the role's grants stop at data. The
 // agent is refused an index create, a vector namespace create and a compaction
 // (mvcc:compact). secrets:* has no route on any go-qrdb transport, so its
 // refusal is pinned by TestTenantAgentGrants_HoldNoneOfTheRefusedPermissions.
@@ -736,7 +736,7 @@ func (c tenantAgentCase) agentRefusedSchemaAndMaintenance() {
 // up to its operation ("assigned" or "unassigned").
 const tenantAgentBuiltInText = "a built-in role cannot be "
 
-// agentRoleChanges (slice 3, ruling 1876, item 436 (c)): the agent assigns
+// agentRoleChanges: the agent assigns
 // and unassigns no built-in role, to or from any account, refused with
 // *role.TenantAgentBuiltInRoleError (a permission denial); it assigns and
 // unassigns a custom role within its own permissions, and is refused a

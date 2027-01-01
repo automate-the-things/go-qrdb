@@ -100,29 +100,23 @@ func TestHashPINWithConfig_Argon2id_RoundTrip(t *testing.T) {
 	}
 }
 
-func TestVerifyArgon2id_RecordWithoutParamsFailsClosed(t *testing.T) {
-	// A record missing its Params field carries no parameters to verify
-	// against, so it must be refused rather than silently matched against a
-	// hardcoded default.
-	cfg := DefaultHashConfig()
-	cfg.Time = 3
-	cfg.Memory = 64 * 1024
-	cfg.Threads = 4
-	cfg.KeyLen = 32
-	cfg.SaltLen = 16
-
-	full, err := hashPINWithConfig("legacy-pin", cfg)
-	if err != nil {
-		t.Fatalf("hashPINWithConfig: %v", err)
-	}
-	noParams := &PINRecord{
-		Algorithm: full.Algorithm,
-		Hash:      full.Hash,
-		Salt:      full.Salt,
-		// Params intentionally nil.
-	}
-	if _, err := verifyPINRecord("legacy-pin", noParams); err == nil {
-		t.Fatal("verifyPINRecord with no Params: want an error, got nil")
+// A record that carries no parameters is refused, even for the right PIN,
+// rather than matched against a default.
+func TestVerifyPINRecord_RefusesRecordWithoutParams(t *testing.T) {
+	for name, cfg := range map[string]HashConfig{
+		"argon2id": DefaultHashConfig(),
+		"pbkdf2":   FIPSHashConfig(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			record, err := hashPINWithConfig("test-pin", cfg)
+			if err != nil {
+				t.Fatalf("hashPINWithConfig: %v", err)
+			}
+			record.Params = nil
+			if ok, err := verifyPINRecord("test-pin", record); err == nil || ok {
+				t.Fatalf("verifyPINRecord with no Params = %v, %v; want an error", ok, err)
+			}
+		})
 	}
 }
 
