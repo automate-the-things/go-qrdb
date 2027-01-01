@@ -31,10 +31,11 @@ qrdb dek status
 # 2        current  2026-10-01T12:30:00Z                        software  acme
 ```
 
-The built-in `"software"` provider requires `qrdbd start --dek-key-dir
-<dir>` with one 32-byte key file per tenant, named after the tenant's ID
-(see [key-wrapping/cli.md](../key-wrapping/cli.md)); without it, `dek
-encrypt`/`dek rotate` refuse to mint a key.
+A node started without `--dek-key-dir` wraps each tenant's keys under the
+tenant's own key and shows the provider `tenant`. The built-in `"software"`
+provider is named by `qrdbd start --dek-key-dir <dir>`, with one 32-byte key
+file per tenant, named after the tenant's ID (see
+[key-wrapping/cli.md](../key-wrapping/cli.md)).
 
 ## `qrdb dek rotate`
 

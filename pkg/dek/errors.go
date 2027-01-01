@@ -277,7 +277,9 @@ func (e *LegacyKeyringFormatError) Is(target error) bool { return target == ErrL
 
 // KeyDirNotConfiguredError reports that the built-in "software" key-wrap
 // provider was resolved but no key directory was ever configured for it
-// (KeyringOption WithKeyDir, or lifecycle.Infra.DEKKeyDir).
+// (KeyringOption WithKeyDir, or lifecycle.Infra.DEKKeyDir). A node answers it
+// only when it names "software" and gives no directory: a node that names no
+// provider wraps under each tenant's own key (TenantProviderID).
 type KeyDirNotConfiguredError struct{}
 
 func (e *KeyDirNotConfiguredError) Error() string {

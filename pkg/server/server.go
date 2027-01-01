@@ -1507,7 +1507,9 @@ func WithKeyDir(dir string) ServerOption {
 // directories because the keyring's key references default to tenant IDs,
 // a different naming domain than backup's operator-chosen names;
 // WithKeyWrapRegistry/WithKeyWrapProvider, when applied, are shared with
-// the DEK keyring too (one registry, two consumers).
+// the DEK keyring too (one registry, two consumers). Unset, with no provider
+// ID and no key reference named, each tenant's data keys are wrapped under the
+// tenant's own key.
 //
 // Like WithKeyDir, this is forwarded through ResolveCryptoOptions into
 // lifecycle.Infra.DEKKeyDir up front; passing it only to server.New would

@@ -39,8 +39,8 @@ if infra.KeyWrapRegistry != nil {
     opts = append(opts, dek.WithKeyWrapProvider(infra.KeyWrapProvider))
 }
 opts = append(opts, dek.WithKeyDir(infra.DEKKeyDir))
-if infra.DEKProviderID != "" {
-    opts = append(opts, dek.WithProviderID(infra.DEKProviderID))
+if id := dekProviderID(infra); id != "" {
+    opts = append(opts, dek.WithProviderID(id))
 }
 if infra.DEKKeyRef != nil {
     opts = append(opts, dek.WithKeyRef(infra.DEKKeyRef))
@@ -72,13 +72,16 @@ standalone and the clustered boot paths, and `buildDEKService` passes them to
 the keyring as `dek.WithProviderID` and `dek.WithKeyRef`. The provider ID
 must name a provider the key-wrap registry holds (a composer's own, through
 `WithKeyWrapRegistry` or `WithKeyWrapProvider`, or the built-in
-`"software"`), and `fn` maps a tenant ID to a reference that provider
-resolves. Unset, the keyring keeps its defaults: the `"software"` provider and
-the tenant ID as the reference. Existing versions keep the provider and
+`"software"` or `"tenant"`), and `fn` maps a tenant ID to a reference that
+provider resolves. `dekProviderID` fills in an unset provider ID: with a key
+directory, a key reference or a supplied registry that holds `"software"` it is
+`"software"`, and otherwise `"tenant"`, the tenant's own wrapping key
+([architecture.md](architecture.md#the-tenants-own-wrapping-key)). The
+reference defaults to the tenant ID. Existing versions keep the provider and
 reference they were wrapped under; only a new version (first use, `Rotate`)
 takes the configured ones. An injected `DEKProvider` holds its own keys and
 ignores both, as it ignores the key directory. `qrdbd` has no flag for
-either and keeps the defaults.
+either; `--dek-key-dir` is how it names `"software"`.
 
 ### The engine seam: `dek.Provider`
 
@@ -221,8 +224,8 @@ tampering, a different AAD or another tenant's ciphertext; saying which would
 be an oracle. `ErrKeyWrapFailed` holds the identical discipline one layer
 down, at the KEK: an unregistered provider ID, a bad key reference and a
 KEK authentication failure are one answer. `ErrKeyDirNotConfigured` is
-different in kind — a SERVER capability gap (no `--dek-key-dir`/
-`dek.WithKeyDir` ever configured), never a caller-supplied value the
+different in kind — a SERVER capability gap (the node names `"software"` and
+configures no `dek.WithKeyDir`), never a caller-supplied value the
 request could fix — so it is never folded into `ErrKeyWrapFailed`, the
 same split `*service.BackupKeyDirNotConfiguredError` holds for backup.
 
@@ -269,6 +272,9 @@ which is retired with the tenant before its barrier is destroyed.
 | Every version's key is wrapped (never plaintext) under the configured provider/key reference, default and configured | `pkg/dek` |
 | A format-1 record (plaintext key per version) is refused, not migrated | `pkg/dek` |
 | The built-in "software" provider with no key directory configured refuses minting a key | `pkg/dek` |
+| A node that names no provider wraps under the tenant's own key: one random key per tenant, in the tenant's store only, returned by no call | `pkg/dek/tenant_wrap_test.go`; `pkg/server/lifecycle/dek_test.go` |
+| The embedded key-value surface refuses the tenant wrapping key's record | `pkg/service/hard_confined_credentials_test.go` |
 | A go-xkms-shaped hardware/cloud-KMS provider double round-trips through the SAME registry seam backup uses | `pkg/dek` |
 | Backup and the DEK keyring share one injected key-wrap registry/provider with no collision | `pkg/server/lifecycle` |
 | Real `qrdbd` processes mint and unwrap DEK versions through the built-in "software" provider, including across a restart | `test/integration/dek_test.go` |
+| Real `qrdbd` processes with no `--dek-key-dir` mint and unwrap DEK versions, standalone and raft, across a restart | `test/integration/dek_test.go` |

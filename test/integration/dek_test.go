@@ -204,32 +204,74 @@ func TestDEK_Cluster_EveryNodeDecryptsEveryVersion(t *testing.T) {
 // versions exist and checks both still decrypt, and the keyring still reports
 // both, once it is back.
 func TestDEK_VersionsSurviveARestart(t *testing.T) {
-	bin := buildBinary(t)
-	ca := generateTestCA(t)
-	ports := allocatePorts(t, 1)
-	adminPorts := allocateTCPPorts(t, 1)
-	grpcPorts := allocateTCPPorts(t, 1)
-	dataDir := t.TempDir()
 	dekKeyDir := t.TempDir()
 	writeDEKKeyFile(t, dekKeyDir, "system")
-	certPath, keyPath := ca.generateNodeCert(t)
-	args := []string{
-		"start",
-		"--listen", fmt.Sprintf("0.0.0.0:%d", ports[0]),
-		"--raft-address", fmt.Sprintf("127.0.0.1:%d", ports[0]),
-		"--data-dir", dataDir,
+	requireDEKSurvivesARestart(t, "software", append(dekRaftArgs(t), "--dek-key-dir", dekKeyDir)...)
+}
+
+// TestDEK_WorksWithNoKeyDirectory starts nodes that name no wrapping key at
+// all: the keyring mints and opens versions under the tenant's own key, which
+// survives a restart in both modes and reaches every member of a cluster.
+func TestDEK_WorksWithNoKeyDirectory(t *testing.T) {
+	t.Run("standalone", func(t *testing.T) {
+		requireDEKSurvivesARestart(t, "tenant", "--mode", "standalone")
+	})
+	t.Run("raft", func(t *testing.T) {
+		requireDEKSurvivesARestart(t, "tenant", dekRaftArgs(t)...)
+	})
+	t.Run("cluster", func(t *testing.T) {
+		ports, _, ca := startThreeNodeCluster(t, "memory")
+		aad := []byte("no key directory")
+		for from, port := range ports {
+			var enc transport.TenantDEKEncryptResponse
+			mustDEK(t, ca, port, http.MethodPost, "/v1/dek/encrypt",
+				transport.TenantDEKEncryptRequest{Plaintext: []byte("shared"), AAD: aad}, &enc)
+			if enc.Version != 1 {
+				t.Errorf("node %d sealed under v%d, want v1", from+1, enc.Version)
+			}
+			for to, other := range ports {
+				if got := decryptsOn(t, ca, other, enc.Ciphertext, aad); !bytes.Equal(got, []byte("shared")) {
+					t.Errorf("node %d decrypts node %d's ciphertext to %q", to+1, from+1, got)
+				}
+			}
+		}
+	})
+}
+
+// dekRaftArgs is the flags of a durable one-member raft node.
+func dekRaftArgs(t *testing.T) []string {
+	t.Helper()
+	port := allocatePorts(t, 1)[0]
+	return []string{
+		"--listen", fmt.Sprintf("0.0.0.0:%d", port),
+		"--raft-address", fmt.Sprintf("127.0.0.1:%d", port),
 		"--sm", "pebble",
 		"--discovery", "static",
-		"--peers", fmt.Sprintf("1=127.0.0.1:%d", ports[0]),
+		"--peers", fmt.Sprintf("1=127.0.0.1:%d", port),
 		"--shard-id", "1",
 		"--replica-id", "1",
+	}
+}
+
+// requireDEKSurvivesARestart starts one durable node with modeArgs, makes two
+// versions, restarts it and checks that both still decrypt and that the status
+// reports both as wrapped by provider.
+func requireDEKSurvivesARestart(t *testing.T, provider string, modeArgs ...string) {
+	t.Helper()
+	bin := buildBinary(t)
+	ca := generateTestCA(t)
+	adminPorts := allocateTCPPorts(t, 1)
+	grpcPorts := allocateTCPPorts(t, 1)
+	certPath, keyPath := ca.generateNodeCert(t)
+	args := append([]string{
+		"start",
+		"--data-dir", t.TempDir(),
 		"--admin-port", fmt.Sprintf("%d", adminPorts[0]),
 		"--grpc-port", fmt.Sprintf("%d", grpcPorts[0]),
 		"--tls-ca-file", ca.CertPath,
 		"--tls-cert-file", certPath,
 		"--tls-key-file", keyPath,
-		"--dek-key-dir", dekKeyDir,
-	}
+	}, modeArgs...)
 	// boot is bootstrapNodes on the first start and waitForNodesSelfUnsealed
 	// on the restart: the none barrier the first boot initialized survives
 	// the restart and the node unseals it itself.
@@ -266,5 +308,10 @@ func TestDEK_VersionsSurviveARestart(t *testing.T) {
 	mustDEK(t, ca, adminPorts[0], http.MethodGet, "/v1/dek/status", nil, &st)
 	if st.CurrentVersion != 2 || len(st.Versions) != 2 {
 		t.Errorf("status after restart = %+v, want two versions with v2 current", st)
+	}
+	for _, v := range st.Versions {
+		if v.ProviderID != provider {
+			t.Errorf("v%d is wrapped by %q, want %q", v.Version, v.ProviderID, provider)
+		}
 	}
 }

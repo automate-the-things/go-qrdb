@@ -75,10 +75,12 @@ is refused (409 / `FAILED_PRECONDITION`) from then on.
   rest. This is independent of key wrapping, below: even under `none`,
   every version's own key is still wrapped under a KEK, never plaintext.
 - **Every version's key is wrapped under a key-encrypting key (KEK) —
-  there is no unwrapped option.** The operator configures the built-in
-  software provider's key directory (`qrdbd start --dek-key-dir`) or a
-  go-xkms-registered hardware/cloud-KMS provider; without either, encrypt
-  and rotate are refused. See
+  there is no unwrapped option.** By default the KEK is your tenant's own: a
+  random key made at first use and kept in your tenant's store, behind its
+  seal. The operator can name another one: the built-in software provider's key
+  directory (`qrdbd start --dek-key-dir`) or a go-xkms-registered
+  hardware/cloud-KMS provider. `dek status` shows which provider wrapped each
+  version. See
   [key-wrapping/user.md](../key-wrapping/user.md).
 - **Destroying a named key does not reach copies made before.** The store
   keeps the key at no revision, but a snapshot or backup taken before the

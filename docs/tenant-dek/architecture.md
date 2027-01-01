@@ -85,14 +85,42 @@ Each version's own key is itself a data-encrypting key (DEK), wrapped
 under a key-encrypting key (KEK) through
 [pkg/keywrap](../key-wrapping/architecture.md)'s `Provider`/`Registry`
 seam — the same seam [backup](../backup-restore/architecture.md) uses.
-`dek.NewKeyring` resolves the built-in `"software"` provider by default,
-confined to an operator-configured key directory (`dek.WithKeyDir`,
+A node that names no provider wraps each tenant's keys under
+[the tenant's own wrapping key](#the-tenants-own-wrapping-key). The built-in
+`"software"` provider, which a key directory names, is confined to an operator-configured key directory (`dek.WithKeyDir`,
 `lifecycle.Infra.DEKKeyDir`, `qrdbd --dek-key-dir`);
 `dek.WithKeyWrapRegistry`/`WithKeyWrapProvider` install a
 go-xkms-registered hardware or cloud-KMS provider instead — the SAME
 registry/provider Backup consumes
 (`lifecycle.Infra.KeyWrapRegistry`/`KeyWrapProvider`), so an embedder
 registers a hardware KEK once and both consumers resolve it.
+
+#### The tenant's own wrapping key
+
+The built-in `"tenant"` provider (`dek.TenantProviderID`) needs no
+configuration. Each tenant has one random 32-byte wrapping key, a record at
+`__sys:dek/wrapping-key` in the tenant's own store:
+
+- It is made with `PutIfAbsent` by the first call that mints a data key
+  (create, first encryption or rotation), so concurrent first uses on any nodes
+  agree on one key.
+- It rests behind the tenant's seal, replicates with the store and is destroyed
+  with the tenant. While the tenant is sealed the keyring answers
+  `*dek.KeyringUnavailableError`.
+- No call returns it, and the embedded key-value surface refuses its record.
+- `Status` shows `tenant` as the provider and the tenant ID as the key
+  reference.
+
+`lifecycle.BuildServices` chooses it when the node sets none of
+`Infra.DEKProviderID`, `Infra.DEKKeyDir` and `Infra.DEKKeyRef`. A supplied
+`KeyWrapRegistry` that holds a `"software"` provider also names that provider.
+`dek.NewKeyring` on its own keeps `"software"` as its default and takes this
+one through `dek.WithProviderID(dek.TenantProviderID)`. No registered provider
+may claim the ID.
+
+Nothing is migrated: a version keeps the provider its record names, and
+[RewrapKey](#replacing-a-wrapped-key) moves a key from a named provider to the
+tenant's key or back.
 
 **Each tenant's key reference is tenant-scoped and configurable.**
 `dek.WithKeyRef` computes it; the default is the tenant ID itself, which
@@ -118,8 +146,8 @@ in ordinary memory.
 **There is no plaintext escape hatch.** Unlike backup, which may create an
 explicitly plaintext backup, every tenant DEK keyring version is always
 wrapped under a KEK: `Encrypt`/`Rotate` refuse with a typed, server-side
-error (`*dek.KeyDirNotConfiguredError`) when the built-in `"software"`
-provider is resolved but no key directory was ever configured, rather than
+error (`*dek.KeyDirNotConfiguredError`) when the node names the built-in
+`"software"` provider but gives no key directory, rather than
 falling back to an unwrapped key or an implicit location. An unregistered
 provider ID, a bad key reference, or a KEK authentication failure
 (wrong KEK, or a tampered wrapped key) collapse into one answer,

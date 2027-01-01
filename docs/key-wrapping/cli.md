@@ -39,9 +39,10 @@ WHOLE offline sequence (decrypt, bootstrap, stop, import, restart), not
 merely the decrypt step.
 
 The tenant DEK keyring has no plaintext escape hatch: every version's key
-is always wrapped under a KEK, so `--dek-key-dir` (or an injected hardware
-provider) is REQUIRED before `qrdb dek encrypt`/`qrdb dek rotate` can mint
-a version with the built-in provider. The keyring's key reference defaults
+is always wrapped under a KEK. Without `--dek-key-dir` (or an injected
+hardware provider) that is a random key kept in the tenant's own store (see
+[tenant-dek/architecture.md](../tenant-dek/architecture.md#the-tenants-own-wrapping-key)).
+With `--dek-key-dir` the keyring's key reference defaults
 to the tenant ID itself — an operator provisions one key file per tenant,
 named after that tenant's ID, inside `--dek-key-dir`.
 

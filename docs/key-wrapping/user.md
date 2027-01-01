@@ -180,7 +180,8 @@ SEPARATE directory, `--dek-key-dir`, since the keyring's key reference
 defaults to the tenant ID rather than an operator-chosen backup name), and
 the same `--key-provider`-equivalent composition seam for hardware/cloud
 KMS. Register a hardware provider once and both Backup and the DEK
-keyring resolve it — there is no second registration step.
+keyring resolve it — there is no second registration step. A node that names
+neither wraps each tenant's keys under that tenant's own key.
 
 ```bash
 mkdir -p /etc/qrdb/dek-keys && chmod 700 /etc/qrdb/dek-keys
