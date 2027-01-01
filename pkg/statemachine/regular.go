@@ -137,12 +137,17 @@ func NewRegularStateMachine(opts ...RegularOption) *RegularStateMachine {
 		// since they were added; these four maps did not, so every sm_type
 		// served by this package refused them with "unknown opcode: 66"
 		// (go-qrdb#175).
-		protocol.OpCompareAndDelete: r.handleCompareAndDelete,
-		protocol.OpCompareAndSwap:   r.handleCompareAndSwap,
+		protocol.OpCompareAndDelete:   r.handleCompareAndDelete,
+		protocol.OpCompareAndSwap:     r.handleCompareAndSwap,
+		protocol.OpSwapErasingHistory: r.handleSwapErasingHistory,
 
 		// A write wrapped with a guard evaluated at this entry's log
 		// position -- the drop fence rides on it. See guarded_write.go.
 		protocol.OpGuarded: r.handleGuarded,
+
+		// A write whose index entries follow its value; no index is kept
+		// here, so it is its inner command. See indexed_write.go.
+		protocol.OpIndexedWrite: r.handleIndexedWrite,
 
 		// A replicated delete of every key in [start, end), gated by the
 		// range-delete feature. See delete_range.go.
@@ -224,7 +229,7 @@ func (r *RegularStateMachine) Update(_ context.Context, entries []sm.Entry, resu
 //   - kv.ListQuery: returns sorted []string of keys matching the prefix
 //   - index.IndexQueryRequest: exact-match index query
 //   - index.IndexScanRequest: range index scan
-//   - index.IndexPageRequest: refused with *index.PageUnsupportedError, never answered by a scan
+//   - index.IndexPageRequest: refused with *index.PageUnsupportedError, or *index.NotFoundError for a missing index, never answered by a scan
 //   - index.IndexListRequest: list all indexes
 //   - lease.LeaseTimeToLiveQuery: lease TTL lookup
 //   - lease.LeasesQuery: list all leases

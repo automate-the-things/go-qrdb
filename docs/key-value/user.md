@@ -34,6 +34,31 @@ qrdb --server https://db.example.com \
 A URL scheme on `--server` picks the transport for you, so `https://` implies
 REST and `grpcs://` implies gRPC without a separate `--transport`.
 
+When the address you dial is not a name the server's certificate carries, give
+the name with `--tls-server-name`. It is sent as the TLS server name (SNI) and
+the certificate is checked against it:
+
+```bash
+qrdb --server https://192.0.2.10 --tls-server-name db.example.com \
+     --ca-file ca.pem --cert-file client.pem --key-file client-key.pem \
+     kv get hello
+```
+
+In a Go program the option is `transport.WithTLSServerName`, on every transport
+that uses TLS:
+
+```go
+t, err := rest.New(
+    transport.WithAddress("https://192.0.2.10"),
+    transport.WithTLS("client.pem", "client-key.pem", "ca.pem"),
+    transport.WithTLSServerName("db.example.com"),
+)
+```
+
+The name is the full DNS name. It replaces the `ServerName` of a config given
+with `transport.WithTLSConfig`. A name with neither a CA file nor such a config
+is refused.
+
 ## Common tasks
 
 **Write and read back.**
@@ -43,18 +68,20 @@ qrdb kv put app/config/timeout 30s
 qrdb kv get app/config/timeout
 ```
 
-**Pick how fresh the read must be.** The default is good for almost everything.
-Reach for `--consistency strong` only when a stale read would be a correctness
-bug (a balance check before a transfer), and `--consistency eventual` for
-dashboards where staleness is fine and speed matters.
+**Pick how fresh the read must be.** The default, `linearizable`, sees every
+write that completed before the read started, so it is safe for a balance check
+before a transfer. `--consistency strong` gives the same guarantee at the same
+cost. Use `--consistency eventual` for dashboards where staleness is fine and
+speed matters.
 
 ```bash
 qrdb kv get accounts/123/balance --consistency strong
 qrdb kv get metrics/hits --consistency eventual
 ```
 
-**Pick how durable the write must be.** `--write-mode sync` waits for the data
-to be on disk; `batched` is fastest and groups writes together.
+**Write modes.** `--write-mode` accepts `sync` (the default), `wal_durable` and
+`batched`. All three behave the same today: the write is acknowledged once a
+quorum of the cluster has committed it.
 
 ```bash
 qrdb kv put ledger/entry/9 '{"amount":100}' --write-mode sync

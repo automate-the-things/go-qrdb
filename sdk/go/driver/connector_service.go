@@ -153,7 +153,7 @@ func (c *serviceConnector) Connect(_ context.Context) (driver.Conn, error) {
 	}
 
 	identity := resolveIdentity(&c.opts, c.cfg)
-	session := newEmbeddedSession(identity, c.cfg.Database)
+	session := newEmbeddedSession(eng.Variables(), identity, c.cfg.Database)
 	if c.cfg.Concurrency != "" {
 		if err := session.SetSessionVariable(gmssql.NewEmptyContext(), provider.ConcurrencyVariable, c.cfg.Concurrency); err != nil {
 			return nil, err

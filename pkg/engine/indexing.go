@@ -517,9 +517,13 @@ func UpdateIndexesBatch(batch storage.Batch, indexes map[string]index.Index, ind
 // protocol.CmdFlagOrderedUnique, and every existing log) a new value that is
 // not JSON returns at once and the previous value's entries are kept, as the
 // binaries that committed those logs applied them. With ordered true (a
-// transaction or batch proposed with ordered-unique-check) such a value adds
-// no entry and the previous value's entries are removed, releasing a unique
-// value the record held.
+// transaction or batch proposed with ordered-unique-check, or a write in the
+// form protocol.OpIndexedWrite) such a value adds no entry and the previous
+// value's entries are removed, releasing a unique value the record held.
+//
+// With ordered false the entry of a unique numeric index is also written
+// without the index's own refusal (see heldNumbersHidden): the pre-check of
+// the command has answered, and what it accepts is stored.
 func updateIndexesBatch(batch storage.Batch, indexes map[string]index.Index, indexFields map[string]string, indexScopes map[string][]byte, key, value []byte, prevKv *qkv.KeyValue, ordered bool) error {
 	if len(indexes) == 0 || !anyIndexInScope(indexes, indexScopes, key) {
 		return nil
@@ -566,12 +570,42 @@ func updateIndexesBatch(batch storage.Batch, indexes map[string]index.Index, ind
 		// Add new index entry if the field exists in the new value.
 		if newRaw, exists := newFields[fieldName]; exists {
 			newVal := UnquoteJSON(newRaw)
-			if err := bIdx.PutBatch(batch, key, newVal); err != nil {
+			target := batch
+			if !ordered && isUniqueNumeric(idx) {
+				target = heldNumbersHidden{batch}
+			}
+			if err := bIdx.PutBatch(target, key, newVal); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+// isUniqueNumeric reports whether idx is a unique index over numbers.
+func isUniqueNumeric(idx index.Index) bool {
+	c, ok := idx.(interface{ Config() index.IndexConfig })
+	if !ok {
+		return false
+	}
+	cfg := c.Config()
+	return cfg.Unique && cfg.ValueType == index.IndexValueTypeNumeric
+}
+
+// heldNumbersHidden is the batch a unique numeric index writes an entry to for
+// a command without protocol.CmdFlagOrderedUnique. Its iterators cover no key,
+// so the index finds no other holder of the number and queues the entry; every
+// other call reaches the batch. Servers whose index does not refuse a held
+// number apply the same commands during a rolling upgrade, so a set the
+// unordered check accepts (two spellings of one number, a put ahead of the
+// delete that frees its number) has to be stored here as it is there.
+type heldNumbersHidden struct{ storage.Batch }
+
+// NewIterator opens an iterator over an empty range of the batch, so a batch
+// that cannot be read still reports its error.
+func (b heldNumbersHidden) NewIterator(*storage.IteratorOptions) storage.Iterator {
+	bound := []byte{0}
+	return b.Batch.NewIterator(&storage.IteratorOptions{LowerBound: bound, UpperBound: bound, OnlyKeys: true})
 }
 
 // RemoveIndexes removes index entries for a deleted key from every index whose
@@ -902,7 +936,7 @@ func UpdateCompoundIndexesBatch(batch storage.Batch, compoundIndexes map[string]
 
 // updateCompoundIndexesBatch is UpdateCompoundIndexesBatch; ordered checks a
 // unique index through the batch (PutCompoundBatchOrdered), as an op-ordered
-// (CmdFlagOrderedUnique) transaction applies, instead of committed storage,
+// (CmdFlagOrderedUnique) transaction and an OpIndexedWrite apply, instead of committed storage,
 // and removes the previous value's compound entries when the new value is not
 // JSON (unordered keeps them, as existing logs were applied).
 func updateCompoundIndexesBatch(batch storage.Batch, compoundIndexes map[string]*index.CompoundIndex, compoundIndexFields map[string][]string, compoundIndexScopes map[string][]byte, key, value []byte, prevKv *qkv.KeyValue, ordered bool) error {

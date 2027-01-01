@@ -87,10 +87,10 @@ a prefix watch needs `--prefix`, and without it `app/config/` is an exact key
 that probably does not exist. Also confirm the database scope — `--database`
 must match where the writes are going.
 
-**The watch stopped on its own.** A watch the server refused at open exits
-non-zero with the reason on stderr. A cancellation after the stream opened
-prints `watch canceled: <reason>` and exits zero. A watch that reached
-`--timeout`, or that you stopped with Ctrl-C, exits zero with no message.
+**The watch stopped on its own.** A watch the server refused at open, or
+canceled after the stream opened, exits non-zero with the reason on stderr. A
+watch that reached `--timeout`, or that you stopped with Ctrl-C, exits zero
+with no message.
 
 **You need guaranteed delivery over hours or days.** A watch replays only as far
 back as compaction retains. If you need durability beyond that window, record

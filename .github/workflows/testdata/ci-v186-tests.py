@@ -47,6 +47,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOP = os.path.dirname(HERE)
@@ -371,6 +372,35 @@ rr = run_contract(bad, {"CI_COMPONENTS": "web=^web/"})
 check(rr.returncode == 1 and "embeds web/dist/index.html" in rr.stdout, "A13 a package embedding a component file fails the contract")
 rr = run_contract(BASE, {"CI_COMPONENTS": "web=^web/"})
 check(rr.returncode == 0, "A13 no embedding: the contract holds")
+
+# A listing that does not end in time is stopped with everything it started,
+# and the failure names the bound and what the tool said last.
+d = make_repo()
+try:
+    cmd = os.path.join(d, "hang")
+    with open(cmd, "w", encoding="utf-8") as fh:
+        fh.write("#!/bin/sh\ntrap 'echo removed > cleaned; exit 143' TERM\n"
+                 "echo 'the source copy is slow' >&2\nsleep 60 &\necho $! > child\nwait\n")
+    os.chmod(cmd, 0o755)
+    began = time.monotonic()
+    rr = subprocess.run([sys.executable, "-I", SCRIPT, "contract", "--workdir", d, "--golist-cmd", cmd,
+                         "--golist-timeout", "2"],
+                        capture_output=True, text=True, env=dict(os.environ, CI_COMPONENTS="web=^web/"))
+    took = time.monotonic() - began
+    check(rr.returncode == 1 and "did not end within 2 s" in rr.stdout and "the source copy is slow" in rr.stdout,
+          f"A13 a listing that hangs fails by name with its own output: {rr.returncode} {rr.stdout}")
+    check(took < 25, f"A13 a hung listing is stopped at its bound: {took:.0f} s")
+    check(os.path.exists(os.path.join(d, "cleaned")), "A13 a hung listing gets to clean up")
+    with open(os.path.join(d, "child"), encoding="utf-8") as fh:
+        child = int(fh.read())
+    try:
+        with open(f"/proc/{child}/stat", encoding="utf-8") as fh:
+            alive = fh.read().rsplit(")", 1)[1].split()[0] != "Z"
+    except OSError:
+        alive = False
+    check(not alive, "A13 a hung listing leaves no process behind")
+finally:
+    shutil.rmtree(d)
 
 # A14: the audit against fixtures.
 sys.path.insert(0, TOP)

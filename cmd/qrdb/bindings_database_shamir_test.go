@@ -16,10 +16,12 @@ package main
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/errclass"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/service/servicetest"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded"
@@ -105,6 +107,29 @@ func TestDatabaseBinding_CreateWithAnUnservedBarrierIsRefused(t *testing.T) {
 				t.Fatal("the refused create left the database behind")
 			}
 		})
+	}
+}
+
+// A Shamir create on a node without custody stays FailedPrecondition when the
+// service's create deadline has already passed: a retry cannot succeed, so it
+// is not reported as the retryable create timeout.
+func TestDatabaseBinding_CustodyRefusalOutlivesTheCreateDeadline(t *testing.T) {
+	svc := barrierDatabaseService(t)
+	service.WithDatabaseCreateTimeout(time.Nanosecond)(svc)
+	b := NewDatabaseBinding(testLogger(t), newTestConnectionBinding(t, newMockKVService(), newMockAdminService(),
+		embedded.WithDatabaseService(svc)))
+	_, err := b.Create(&transport.CreateDatabaseRequest{
+		Name:    "refused-db",
+		Backend: "pebble",
+		DataDir: t.TempDir(),
+		Barrier: &transport.DatabaseBarrierConfig{Enabled: true, Mode: "shamir", SharesRequired: 2, SharesTotal: 3},
+	})
+	var custody *database.ShamirCustodyNotConfiguredError
+	if !errors.As(err, &custody) {
+		t.Fatalf("create = %v (%T), want *database.ShamirCustodyNotConfiguredError", err, err)
+	}
+	if got := errclass.Classify(err); got != errclass.FailedPrecondition {
+		t.Fatalf("the refusal classifies as %v, want %v", got, errclass.FailedPrecondition)
 	}
 }
 

@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package rest
 
@@ -142,6 +141,22 @@ func TestServer_PeerConnectionTrackedAndClosed_HTTP3(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestServer_Stop_IsNotHeldByAnIdleHTTP3Client pins that Stop waits for
+// HTTP/3 requests and not for HTTP/3 clients: one that keeps its connection
+// open with nothing asked on it does not cost Stop its grace period.
+func TestServer_Stop_IsNotHeldByAnIdleHTTP3Client(t *testing.T) {
+	f := wtMTLSFixture(t)
+	srv := startWTMTLSServer(t, f, wtMTLSMiddleware(t))
+	idle := dialH3Peer(t, srv, f, issueWTClientCert(t, f, "t1", "alice"))
+
+	began := time.Now()
+	srv.Stop()
+	if took := time.Since(began); took > restStopGracePeriod/2 {
+		t.Errorf("Stop took %v with only an idle client, want under %v", took, restStopGracePeriod/2)
+	}
+	idle.closedByServer(t)
 }
 
 // TestWebTransport_SessionEndsWhenPeerClosed: closing a peer in the registry
