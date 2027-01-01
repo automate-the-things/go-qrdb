@@ -2004,10 +2004,9 @@ func buildDEKService(resolver tenant.StoreResolver, infra Infra) (service.DEKSer
 		opts = append(opts, dek.WithKeyWrapProvider(infra.KeyWrapProvider))
 	}
 	opts = append(opts, dek.WithKeyDir(infra.DEKKeyDir))
-	// Unset, the keyring keeps its defaults: the built-in "software"
-	// provider, and the tenant ID as the key reference.
-	if infra.DEKProviderID != "" {
-		opts = append(opts, dek.WithProviderID(infra.DEKProviderID))
+	// Unset, the key reference is the tenant ID.
+	if id := dekProviderID(infra); id != "" {
+		opts = append(opts, dek.WithProviderID(id))
 	}
 	if infra.DEKKeyRef != nil {
 		opts = append(opts, dek.WithKeyRef(infra.DEKKeyRef))
@@ -2021,6 +2020,20 @@ func buildDEKService(resolver tenant.StoreResolver, infra Infra) (service.DEKSer
 		return nil, &DEKServiceError{Err: err}
 	}
 	return svc, nil
+}
+
+// dekProviderID is the provider a tenant's data keys are wrapped under: the one
+// the node names, or the tenant's own key when it names none. A key directory,
+// a key reference, or a supplied registry that holds "software" each name the
+// keyring's "software" default, which the empty ID keeps.
+func dekProviderID(infra Infra) string {
+	if infra.DEKProviderID != "" || infra.DEKKeyDir != "" || infra.DEKKeyRef != nil {
+		return infra.DEKProviderID
+	}
+	if infra.KeyWrapRegistry != nil && slices.Contains(infra.KeyWrapRegistry.ListAvailable(), keywrap.SoftwareProviderID) {
+		return ""
+	}
+	return dek.TenantProviderID
 }
 
 // buildPolicyService builds the tenant-scoped ABAC policy store over
