@@ -1,0 +1,3 @@
+Fixed:
+
+- **A refused encrypted store is not read in part and not written to (#2723).** An encrypted `file` store whose record-name key file is refused now gives the same error for a scan, a snapshot, a range delete and a batch as for a single read or write, and a refused batch leaves no commit journal. A key file with a cut key returns `NameKeyLengthError` in FIPS 140-only mode instead of a panic. A `file` data directory that is refused at open keeps its temporary files. A write-ahead log or manifest of an earlier version whose header a crash cut short is refused instead of being replaced by an empty one.

@@ -665,15 +665,17 @@ func parseNameKey(path string, data []byte) (*nameKey, error) {
 			Reason: "a record-name key takes a MAC alone",
 		}}
 	}
+	// Before the MAC is built: under GODEBUG=fips140=only, HMAC panics on a
+	// key shorter than 112 bits.
+	if len(key) != nameKeyLen {
+		return nil, &NameKeyLengthError{Path: path, Len: len(key), Want: nameKeyLen}
+	}
 	mac, err := h.NewMAC(key)
 	if err != nil {
 		return nil, &nameKeyHeaderError{path: path, err: err}
 	}
 	if err := checkNameTagSize(h.MAC, mac.Size()); err != nil {
 		return nil, &nameKeyHeaderError{path: path, err: err}
-	}
-	if len(key) != nameKeyLen {
-		return nil, &NameKeyLengthError{Path: path, Len: len(key), Want: nameKeyLen}
 	}
 	return &nameKey{header: h, stored: data[:len(data)-len(key)], key: key}, nil
 }
@@ -747,6 +749,21 @@ func (e *Engine) recordNameKey(create bool) (*nameKey, error) {
 	}
 	e.nameKey.Store(k)
 	return k, nil
+}
+
+// checkRecordNameKey returns the error a read or a write of one record would
+// return for the record-name key file of an encrypted store. A scan needs no
+// record name, and a batch needs one only after its journal is published, so
+// both ask here first. A store without the file holds no records and passes;
+// nothing is minted.
+func (e *Engine) checkRecordNameKey() error {
+	if e.atRest != atRestEncrypted {
+		return nil
+	}
+	if _, err := e.recordNameKey(false); err != nil && !isNotExist(err) {
+		return err
+	}
+	return nil
 }
 
 // encodeRecord renders key and value as the on-disk record format:
@@ -1104,9 +1121,15 @@ func (e *Engine) deleteRange(start, end []byte) error {
 // the deliberate tradeoff of a flat, content-addressed layout: constant,
 // bounded path shape for every key, in exchange for List and the iterator
 // needing to read every record once per call.
+//
+// A store whose record-name key file is refused lists nothing and returns the
+// error Get returns (checkRecordNameKey).
 func (e *Engine) List(prefix []byte) ([][]byte, error) {
 	if e.closed.Load() {
 		return nil, &storage.ClosedError{}
+	}
+	if err := e.checkRecordNameKey(); err != nil {
+		return nil, err
 	}
 	var keys [][]byte
 	err := e.walkShardDirs(func(path string, info os.FileInfo, err error) error {
@@ -1368,22 +1391,9 @@ func (e *Engine) writeDurable(fs filesys.FS, path, tmpPrefix string, data []byte
 
 // ensureFormatMarker refuses to open a non-empty data directory that was
 // not written by this exact on-disk format (see FormatMarkerMissingError,
-// FormatVersionMismatchError), and writes the marker into a fresh one.
+// FormatVersionMismatchError), and writes the marker into a fresh one. A
+// directory it refuses keeps every file as it was, stray temp files included.
 func (e *Engine) ensureFormatMarker() error {
-	// A crash between creating the marker's or the record-name key's temp
-	// file and renaming it leaves a stray temp file with no committed file;
-	// clean it up first so it cannot be mistaken for "this directory already
-	// holds data".
-	entries, err := os.ReadDir(e.dir)
-	if err != nil {
-		return err
-	}
-	for _, ent := range entries {
-		if !ent.IsDir() && (strings.HasPrefix(ent.Name(), tmpFormatPrefix) || strings.HasPrefix(ent.Name(), tmpNamesPrefix)) {
-			_ = os.Remove(filepath.Join(e.dir, ent.Name()))
-		}
-	}
-
 	markerPath := filepath.Join(e.dir, formatMarkerFileName)
 	data, err := readFile(filesys.Default, markerPath)
 	switch {
@@ -1395,9 +1405,9 @@ func (e *Engine) ensureFormatMarker() error {
 		if atRest != e.atRest {
 			return &AtRestMismatchError{Dir: e.dir, Found: atRest, Want: e.atRest}
 		}
-		return nil
+		return e.removeStrayTemps()
 	case isNotExist(err):
-		entries, err = os.ReadDir(e.dir)
+		entries, err := os.ReadDir(e.dir)
 		if err != nil {
 			return err
 		}
@@ -1408,12 +1418,42 @@ func (e *Engine) ensureFormatMarker() error {
 			if !ent.IsDir() && ent.Name() == lockFileName {
 				continue
 			}
+			if isStrayTemp(ent) {
+				continue
+			}
 			return &FormatMarkerMissingError{Dir: e.dir}
+		}
+		if err := e.removeStrayTemps(); err != nil {
+			return err
 		}
 		return e.writeFormatMarker()
 	default:
 		return err
 	}
+}
+
+// isStrayTemp reports whether ent, an entry of the store root, is the temp
+// file of the format marker or of the record-name key. A crash between
+// creating one and renaming it leaves it with no committed file, so it is not
+// data.
+func isStrayTemp(ent os.DirEntry) bool {
+	return !ent.IsDir() && (strings.HasPrefix(ent.Name(), tmpFormatPrefix) || strings.HasPrefix(ent.Name(), tmpNamesPrefix))
+}
+
+// removeStrayTemps removes the stray temp files of the store root. Its caller
+// has accepted the directory. A file that cannot be removed stays; it is
+// ignored by every read.
+func (e *Engine) removeStrayTemps() error {
+	entries, err := os.ReadDir(e.dir)
+	if err != nil {
+		return err
+	}
+	for _, ent := range entries {
+		if isStrayTemp(ent) {
+			_ = os.Remove(filepath.Join(e.dir, ent.Name()))
+		}
+	}
+	return nil
 }
 
 // writeFormatMarker durably publishes formatMarkerFileName naming

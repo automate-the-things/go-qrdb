@@ -54,6 +54,10 @@ func newBatch(e *Engine) storage.Batch {
 // written (see expandRanges); a failure to list the keys they cover refuses
 // the batch with nothing published.
 //
+// So does a record-name key file the store cannot read (checkRecordNameKey):
+// no record of the batch could be named, and its journal would fail every
+// later write and open.
+//
 // The commit holds the engine's write lock throughout (see Engine), which is
 // what keeps two commits -- in this process or another -- from interleaving
 // publish/apply/clear on the single journal file.
@@ -72,6 +76,9 @@ func (e *Engine) commitBufferedOps(ops []storage.BufferedOp) (err error) {
 	}
 	defer func() { err = e.unlockWrites(err) }()
 
+	if err := e.checkRecordNameKey(); err != nil {
+		return err
+	}
 	ops, err = e.expandRanges(ops)
 	if err != nil {
 		return err
