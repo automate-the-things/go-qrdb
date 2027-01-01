@@ -94,8 +94,9 @@ big-endian. A wrap therefore opens for one barrier, one node and one entry.
 
 - A wrong root key is refused before anything is written, and delays no later
   attempt.
-- `ReplaceOwnerKeyWrap` and `DropOwnerKeyWrap` change one wrap. The last one
-  cannot be dropped. Neither changes the root key, so a copy of the disk made
+- `ReplaceOwnerKeyWrap` and `DropOwnerKeyWrap` change one wrap. A replacement
+  names the wrap it replaces and is refused when another one is stored. The
+  last wrap cannot be dropped. Neither changes the root key, so a copy of the disk made
   before still opens with the old wrap.
 - `Initialize`, `Unseal` and their variants refuse an owner-key barrier with
   `*OwnerKeyCeremonyRequiredError`: no credential opens it at the node.
