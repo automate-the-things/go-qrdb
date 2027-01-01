@@ -72,7 +72,8 @@ func TestKMeans_HandleEmptyClusters_LargestClusterIsDegenerate(t *testing.T) {
 	assert.NotEqual(t, []float32{0, 0}, result[2], "must not have tried to donate from the degenerate cluster 0")
 }
 
-// TestKMeans_HandleEmptyClusters_MaxSizeOne tests when max cluster size is 1
+// TestKMeans_HandleEmptyClusters_MaxSizeOne checks that clusters of one
+// vector donate nothing: the empty cluster keeps its centroid.
 func TestKMeans_HandleEmptyClusters_MaxSizeOne(t *testing.T) {
 	config := &Config{
 		NumCentroids:   3,
@@ -96,19 +97,21 @@ func TestKMeans_HandleEmptyClusters_MaxSizeOne(t *testing.T) {
 	assignments := []int{0, 1}
 	clusterSizes := []int{1, 1, 0}
 	centroids := [][]float32{
-		{0.0, 0.0},
-		{5.0, 5.0},
-		{0.0, 0.0}, // empty cluster
+		{1.0, 0.0}, // apart from its vector, so only the size stops the donation
+		{5.0, 4.0},
+		{9.0, 9.0}, // empty cluster
 	}
 
 	// Call handleEmptyClusters - maxSize is 1, so can't split
 	result := km.handleEmptyClusters(vectors, assignments, clusterSizes, centroids)
 
-	assert.Len(t, result, 3)
-	// Empty cluster should remain empty since we can't split clusters with size 1
+	assert.Equal(t, [][]float32{{1.0, 0.0}, {5.0, 4.0}, {9.0, 9.0}}, result)
+	assert.Equal(t, []int{0, 1}, assignments)
+	assert.Equal(t, []int{1, 1, 0}, clusterSizes)
 }
 
-// TestKMeans_HandleEmptyClusters_FarthestIdxNegative tests when farthestIdx is -1
+// TestKMeans_HandleEmptyClusters_FarthestIdxNegative checks that a cluster whose
+// vectors all equal its centroid offers no donor: the empty cluster keeps its centroid.
 func TestKMeans_HandleEmptyClusters_FarthestIdxNegative(t *testing.T) {
 	config := &Config{
 		NumCentroids:   2,
@@ -124,19 +127,21 @@ func TestKMeans_HandleEmptyClusters_FarthestIdxNegative(t *testing.T) {
 
 	vectors := [][]float32{
 		{0.0, 0.0},
+		{0.0, 0.0},
 	}
 
-	// Set up a scenario where there are no vectors in the largest cluster
-	// This is an edge case but we need to cover it
-	assignments := []int{0}
-	clusterSizes := []int{1, 0}
+	// Cluster 0 is large enough to split, but both vectors sit on its centroid.
+	assignments := []int{0, 0}
+	clusterSizes := []int{2, 0}
 	centroids := [][]float32{
 		{0.0, 0.0},
-		{0.0, 0.0}, // empty cluster
+		{9.0, 9.0}, // empty cluster
 	}
 
 	// Call handleEmptyClusters
 	result := km.handleEmptyClusters(vectors, assignments, clusterSizes, centroids)
 
-	assert.Len(t, result, 2)
+	assert.Equal(t, [][]float32{{0.0, 0.0}, {9.0, 9.0}}, result)
+	assert.Equal(t, []int{0, 0}, assignments)
+	assert.Equal(t, []int{2, 0}, clusterSizes)
 }
