@@ -733,10 +733,13 @@ command is one entry in the same list.
   `__sys:cluster/features/activated/{feature}`, and enabled for every group from
   then on with one atomic load. A node whose binary lacks an activated feature
   **refuses to start** (`featuregate.UnsupportedFeatureError`), which makes a
-  downgrade impossible for every binary that has the gate. A node embedded
-  through the Go SDK is built before it can read the activations, so it
-  cannot refuse; it never advertises, logs the error, and reports its health
-  as `degraded`. A binary from before the gate cannot refuse, so **after
+  downgrade impossible for every binary that has the gate. A founder embedded
+  through the Go SDK, alone in its member list and with a Raft transport,
+  waits for the check: `NewClusteredNode`, or `Unseal` on a node that starts
+  sealed, returns the refusal and hands out no serving node. Every other
+  embedded clustered node is built before its peers, so before it can read the
+  activations, and cannot refuse its start; it never advertises, logs the
+  error, and reports its health as `degraded`. A binary from before the gate cannot refuse, so **after
   activation, no node may be started or added on an older release**, and after
   a crash, wait out the lease TTL before starting a node on an older release.
   An activation record is trusted as replicated system state: it is written
