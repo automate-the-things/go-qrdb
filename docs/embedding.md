@@ -380,6 +380,17 @@ the two are mutually exclusive, and a node given both fails to build with
 `*sdkserver.CertProviderConflictError`. See
 [certificate-authority/architecture.md](certificate-authority/architecture.md#injection).
 
+#### Issuing node certificates outside the database
+
+An embedder that verifies a joining node and issues its certificate itself --
+after a hardware attestation, say -- records the node with
+`n.RecordNodeAdmission(ctx, node.NodeAdmissionRecord{...})`: its replica
+number, its Raft address, the member identity of its key and the end of its
+certificate. Member add then takes the identity from that record, with no join
+token and no person. It works on any unsealed member, with or without a cluster
+CA key. See
+[clustering/api.md](clustering/api.md#recording-an-admission-from-an-embedding-layer).
+
 #### Tenant defaults
 
 A tenant with no quotas or entitlements of its own gets the configuration's

@@ -185,6 +185,51 @@ takes no identities: it resolves every other member's from the committed
 memberships, as a dedicated database's founders do, and answers the same typed
 refusals with the same codes.
 
+## Recording an admission from an embedding layer
+
+A layer that verifies a joining node and issues its certificate itself tells
+the cluster with one call on any member, in place of a join token or an
+approved join request:
+
+```go
+identity, err := node.MemberIdentityFromPEM(issuedCertPEM)
+if err != nil {
+    return err
+}
+err = n.RecordNodeAdmission(ctx, node.NodeAdmissionRecord{
+    ReplicaID:      4,
+    RaftAddress:    "db4.example.com:63001",
+    MemberIdentity: identity,
+    NotAfter:       issuedCert.NotAfter,
+})
+```
+
+The join ledger then vouches for the node as it does for one a member signed
+for, and member add needs no identity for it. The layer passes what it
+verified and issued, never what the joining node says of itself. The record
+settles who the node is; member add still asks for the node's live feature and
+release advertisement, as for every candidate.
+
+The first record of a number, an address or an identity stands, until the
+certificate ends without the node being a member, or the cluster removes the
+member. The same record again is accepted, and a later `NotAfter` is taken
+over. A refused record leaves the ledger as it was:
+
+| Refusal | When |
+|---|---|
+| `*cluster.MemberIdentityConflictError` | the address is recorded or committed with another identity or another number |
+| `*cluster.MemberAddressMismatchError` | the number or the identity is recorded or committed at another address |
+| `quicraft.ErrNodeRemoved`, `quicraft.ErrRemovedMemberIdentity` | the cluster removed the number or the identity; neither is used again |
+| `*clusterenroll.RetiredJoinIdentityError`, `*clusterenroll.ExistingMemberError` | the node's join identity was retired; its join through a token or an approval is still in flight |
+| `*cluster.MemberIdentityFormatError`, `*clusterenroll.InvalidJoinIdentityError` | the identity is not `spki:<64 hex digits>`; the number is zero, the address is no node ID, or the certificate has already ended |
+| `*cluster.MembershipReadError` | the committed membership could not be read; trying again may succeed |
+| `*node.ClusterJoinError` | the node is sealed (it wraps `seal.ErrSealed`) or its services are not up |
+
+Every refusal of a record is wrapped in a `*service.MemberIdentityError`. A
+quarantined node answers with its `Refusal()`, and a standalone node, which
+keeps no join ledger, refuses the call. No transport carries it: it is a method
+of the node, for the process that embeds it.
+
 ## Replica state hashes
 
 A read of **this node's** replicas: for every shard the node replicates, the
