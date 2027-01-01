@@ -60,11 +60,17 @@ qrdb backup list
 Record the `id`. You need it to verify or restore.
 
 A backup covers the shards loaded on the server you ask. On a multi-node cluster
-that may not be every shard.
+that may not be every shard. Without a shard list, and `qrdb backup create` has
+no flag for one, it also leaves out every shard of a tenant under strict
+isolation, even one loaded on that server, and the command does not name what it
+left out. Those shards have no backup yet: see the status of
+`tenant-only-backups` in [SPEC.md](../SPEC.md), and
+[Strict tenants](engineering.md#strict-tenants) for the rule.
 
 ## Common tasks
 
-**A nightly backup.** Encrypted, and labelled so you can tell it apart.
+**A nightly backup.** Encrypted, and labelled so you can tell it apart. It does
+not cover the shards of strict tenants (see [above](#first-run)).
 
 ```bash
 qrdb backup create --destination /backups/nightly --encryption-key-file backup.key
