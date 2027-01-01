@@ -34,6 +34,12 @@ type backendHolder struct {
 type Database struct {
 	config atomic.Pointer[DatabaseConfig]
 
+	// settingsMu is held by a protocol or SQL settings update on this node
+	// while it sets config and writes the catalog record, so updates run one
+	// after the other and the last one's setting is what both are left with
+	// (Manager.updateSettings). No lookup, list or follow takes it.
+	settingsMu sync.Mutex
+
 	// settingsUpdates counts the protocol and SQL settings updates in
 	// progress on this node: each has set config and may not have written the
 	// catalog record yet, so the record may still hold the setting it
