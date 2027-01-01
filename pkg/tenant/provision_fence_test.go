@@ -30,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	pebblestore "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
+	"github.com/jeremyhahn/go-qrdb/pkg/volume"
 )
 
 // errTestStore stands for a store that did not answer.
@@ -560,6 +561,62 @@ func TestProvisionFence_SecondCreateOfTheIdIsRefused(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, StatusActive, h.status(t))
 		})
+	}
+}
+
+// A create that names another volume pool than the tenant it lost the id to
+// is refused for the fence that tenant carries, and for the pool when it
+// carries none.
+func TestProvisionFence_SecondCreateNamingAnotherPool(t *testing.T) {
+	for _, isolation := range []IsolationType{IsolationVolume, IsolationRaft} {
+		for _, fenced := range []bool{true, false} {
+			name := string(isolation) + "/fenced"
+			if !fenced {
+				name = string(isolation) + "/not fenced"
+			}
+			t.Run(name, func(t *testing.T) {
+				ctx := context.Background()
+				h := newRaftFenceHarness(t)
+				svc, ok := h.svc.(*TenantService)
+				require.True(t, ok)
+				ents := raftEntitlements()
+				ents.AllowedIsolationModes = append(ents.AllowedIsolationModes, quota.IsolationModeVolume)
+				ents.AllowVolumeStorage = true
+				ents.AllowedVolumePools = append(ents.AllowedVolumePools, "other")
+				WithDefaultEntitlements(ents)(svc)
+				binder := FirstAdminBinderFunc(func(context.Context, *TenantInfo) error {
+					before := h.snapshot(t)
+					h.hooks.read = func(key string) error {
+						if key != MetadataKey("acme") {
+							return nil
+						}
+						h.hooks.read = nil
+						return seal.ErrSecretNotFound
+					}
+					_, err := svc.CreateTenant(ctx, "acme", "Second", isolation, WithVolumePool("other"), testFirstAdmin())
+					if fenced {
+						var held *ProvisionFenceHeldError
+						require.ErrorAs(t, err, &held)
+						assert.Equal(t, "acme", held.TenantID)
+					} else {
+						var reserve *VolumePoolReserveError
+						var assigned *volume.TenantAlreadyAssignedError
+						require.ErrorAs(t, err, &reserve)
+						require.ErrorAs(t, err, &assigned)
+						assert.Equal(t, "other", assigned.RequestedPool)
+					}
+					assert.Equal(t, before, h.snapshot(t), "a refused create changed the store")
+					return nil
+				})
+				opts := []CreateTenantOption{WithFirstAdmin(binder)}
+				if fenced {
+					opts = append(opts, WithProvisionFence())
+				}
+				_, err := svc.CreateTenant(ctx, "acme", "Acme", isolation, opts...)
+				require.NoError(t, err)
+				assert.Equal(t, StatusActive, h.status(t))
+			})
+		}
 	}
 }
 

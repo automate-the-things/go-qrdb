@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/volume"
 )
 
 // A provision fence marks a tenant whose create is still filling it: a tenant
@@ -198,9 +199,12 @@ func (s *kvTenantService) ProvisionCleanupRefused(ctx context.Context, tenantID 
 // existsOrFenced returns err, the refusal of a create of tenantID, as
 // *ProvisionFenceHeldError when it says the id is taken and the tenant that
 // has it carries a provision fence. A caller that treats an existing tenant
-// as success must not go on to write into one still being filled.
+// as success must not go on to write into one still being filled. The id is
+// taken too when its volume pool assignment names another pool than the one
+// this create asked for.
 func existsOrFenced(ctx context.Context, read tombstoneReader, tenantID string, err error) error {
-	if !errors.Is(err, ErrTenantAlreadyExists) {
+	var assigned *volume.TenantAlreadyAssignedError
+	if !errors.Is(err, ErrTenantAlreadyExists) && !errors.As(err, &assigned) {
 		return err
 	}
 	fence, rerr := readProvisionFence(ctx, read, tenantID)
