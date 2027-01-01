@@ -43,6 +43,7 @@ type slowGetStore struct {
 
 func (s *slowGetStore) Get(ctx context.Context, key string) ([]byte, error) {
 	v, err := s.MemoryKVStore.Get(ctx, key)
+	// This sleep is the store's latency itself, in the bubble's fake time.
 	time.Sleep(s.delay)
 	return v, err
 }

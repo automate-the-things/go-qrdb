@@ -33,8 +33,8 @@ import (
 // record this node does not serve -- written without an owner node, loaded
 // on a node with an identity (single-writer backend) -- is refused by a REST
 // read and by a stream open with the record's typed refusal, before the
-// objstore resolve: the provider sees no store open (go-qrdb#1600).
-// Standalone and raft (ruling 1350).
+// objstore resolve: the provider sees no store open. A standalone database
+// and a raft one are refused the same way.
 func TestRegistry_RefusesAnUnservedRecordBeforeTheObjstoreResolve(t *testing.T) {
 	clusters := []struct {
 		name string

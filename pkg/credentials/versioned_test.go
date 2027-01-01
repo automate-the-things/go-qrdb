@@ -1265,6 +1265,7 @@ func TestReadCredential_VersionNamesTheValueUnderConcurrentStores(t *testing.T) 
 			var stored atomic.Uint64
 			stored.Store(1)
 			var storing sync.Mutex // held for each store and its count
+			landedStore := make(chan struct{}, 1)
 			var stop atomic.Bool
 			var storeErr error // written before done is closed, read after
 			done := make(chan struct{})
@@ -1275,6 +1276,10 @@ func TestReadCredential_VersionNamesTheValueUnderConcurrentStores(t *testing.T) 
 					storeErr = svc.StoreCredential(ctx, "k", fmt.Appendf(nil, "v%d", i))
 					if storeErr == nil {
 						stored.Store(i)
+						select {
+						case landedStore <- struct{}{}:
+						default: // an earlier store's signal is still there
+						}
 					}
 					storing.Unlock()
 				}
@@ -1348,14 +1353,23 @@ func TestReadCredential_VersionNamesTheValueUnderConcurrentStores(t *testing.T) 
 			release := sync.OnceFunc(storing.Unlock)
 			defer release()
 			v := stored.Load()
+			select {
+			case <-landedStore: // from a store up to v
+			default:
+			}
 			landed := false
 			deadline = time.Now().Add(timeLimit)
 			readVersion(context.WithValue(ctx, betweenReads{}, func() {
 				release()
-				for !landed && time.Now().Before(deadline) {
-					time.Sleep(time.Millisecond)
-					landed = stored.Load() > v
+				if landed {
+					return
 				}
+				select {
+				case <-landedStore:
+				case <-done: // a store failed; the deferred check reports it
+				case <-time.After(time.Until(deadline)):
+				}
+				landed = stored.Load() > v
 			}), v)
 			if !landed {
 				t.Fatalf("no store landed inside the held read of version %d", v)

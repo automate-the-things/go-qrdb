@@ -151,8 +151,8 @@ func (f *tenantIndexFixture) entry(t *testing.T, ctx context.Context, tenantID s
 }
 
 // identityKeys snapshots every claim and entry in the index. The teardown
-// fences are left out: every RemoveTenantClaims moves its tenant's fence by
-// design (go-qrdb#1786).
+// fences are left out: every RemoveTenantClaims moves its tenant's fence, so
+// that a claim batch guarded on the old fence is refused.
 func (f *tenantIndexFixture) identityKeys(t *testing.T, ctx context.Context) map[string]string {
 	t.Helper()
 	out := map[string]string{}
@@ -190,8 +190,8 @@ func (f *tenantIndexFixture) assertEntriesOf(t *testing.T, ctx context.Context, 
 // TestDeleteTenant_RemovesClaimsByTenantIndexWithoutScanningOthers: a delete
 // reads only the deleted tenant's entries and removes its claims, the
 // prefix-colliding acme2 keeps everything, a second removal changes nothing,
-// and neither an isolated tenant nor the system tenant writes an entry
-// (go-qrdb#1787). Standalone and raft (ruling 1350).
+// and neither an isolated tenant nor the system tenant writes an entry.
+// Standalone and raft, since each runs its own tenant service.
 func TestDeleteTenant_RemovesClaimsByTenantIndexWithoutScanningOthers(t *testing.T) {
 	for mode, build := range identityTeardownModes(t) {
 		t.Run(mode, func(t *testing.T) {
@@ -298,7 +298,7 @@ func TestRecord_WritesClaimAndTenantEntryTogether(t *testing.T) {
 		t.Fatalf("acme's entry after a refused Record = %q, want %q", got, token)
 	}
 	// The refused tenant has no entry either: the claim and the entry are one
-	// guarded batch, so a refused claim writes nothing (go-qrdb#1787).
+	// guarded batch, so a refused claim writes nothing.
 	if got := getString(t, ctx, store, identityTenantEntryKey("beta", IdentityUser, "u-1")); got != "" {
 		t.Fatalf("beta's entry after its refused Record = %q, want none", got)
 	}
@@ -377,7 +377,7 @@ func (s *claimGateStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvst
 // every Record that succeeds has its per-tenant entry, naming its own token.
 // Written as an entry and then a claim, the loser's entry write lands between
 // the winner's two writes and overwrites the winner's entry, so the winner
-// holds a claim no teardown can find (go-qrdb#1787).
+// holds a claim no teardown can find.
 func TestRecord_RacingRecordsEachKeepTheirEntry(t *testing.T) {
 	ctx := context.Background()
 	const id = "u-race"
@@ -458,7 +458,7 @@ func (r resolveOnlyResolver) Resolve(context.Context, string) (kvstore.KVStore, 
 // An index over a resolver that is not a HomeLocator cannot write the
 // per-tenant entry a deletable tenant's claim needs, but it can serve lookups:
 // NewResolvedIdentityIndex builds it, and only Record and PrepareClaim refuse
-// a deletable tenant, writing nothing (go-qrdb#1787). The system tenant takes
+// a deletable tenant, writing nothing. The system tenant takes
 // no entry and is served.
 func TestResolvedIdentityIndex_WithoutHomeLocatorRefusesOnlyEntryWrites(t *testing.T) {
 	ctx := context.Background()

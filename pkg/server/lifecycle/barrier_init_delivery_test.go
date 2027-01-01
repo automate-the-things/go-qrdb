@@ -24,6 +24,7 @@ import (
 	"time"
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
+	"github.com/stretchr/testify/assert"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/barrierinit"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
@@ -188,12 +189,10 @@ func TestRunBarrierInitWatcher_StopsOnAClosedRaftHost(t *testing.T) {
 	if err := runBarrierInitWatcher(n, serves, handle, logger); err != nil {
 		t.Fatalf("runBarrierInitWatcher: %v", err)
 	}
-	deadline := time.Now().Add(10 * time.Second)
-	for !strings.Contains(logs.String(), "raft host closed; watcher stopping") {
-		if time.Now().After(deadline) {
-			t.Fatalf("the watcher did not stop on a closed Raft host; serves called %d times; log:\n%s", calls.Load(), logs.String())
-		}
-		time.Sleep(10 * time.Millisecond)
+	if !assert.Eventually(t, func() bool {
+		return strings.Contains(logs.String(), "raft host closed; watcher stopping")
+	}, 10*time.Second, 10*time.Millisecond) {
+		t.Fatalf("the watcher did not stop on a closed Raft host; serves called %d times; log:\n%s", calls.Load(), logs.String())
 	}
 	if strings.Contains(logs.String(), "poll incomplete; retrying") {
 		t.Errorf("the watcher treated a closed host as retryable; log:\n%s", logs.String())

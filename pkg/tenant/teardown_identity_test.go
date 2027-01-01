@@ -53,7 +53,7 @@ type faultingAtomicStore struct {
 func (s *faultingAtomicStore) HasGuardedBatch() bool { return kvstore.HasGuardedBatch(s.AtomicKVStore) }
 
 // PutAllIfAllUnchanged forwards the guarded batch Record writes the claim and
-// its per-tenant entry with (go-qrdb#1787).
+// its per-tenant entry with.
 func (s *faultingAtomicStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
 	return forwardGuardedBatch(ctx, s.AtomicKVStore, guards, writes)
 }
@@ -126,7 +126,7 @@ type identityTeardownService interface {
 
 // identityTeardownModes covers both tenant services: the no-seal KV
 // service a standalone node runs, and the barrier-backed service a raft
-// cluster runs (ruling 1350).
+// cluster runs. A teardown must hold on both.
 func identityTeardownModes(t *testing.T) map[string]func(t *testing.T) identityTeardownService {
 	t.Helper()
 	return map[string]func(t *testing.T) identityTeardownService{
@@ -334,7 +334,7 @@ func TestDeleteTenant_RemovesTheTenantsIdentities(t *testing.T) {
 
 // An isolated tenant's users and roles live in its home store and hold no
 // system index claims; the counts come from that store, taken before the
-// fence destroys it (go-qrdb#1783, Codex round 1).
+// fence destroys it.
 func TestDeleteTenant_IsolatedTenantAuditsItsTrueCounts(t *testing.T) {
 	for mode, build := range identityTeardownModes(t) {
 		t.Run(mode, func(t *testing.T) {
@@ -485,7 +485,7 @@ func (s *syncFaultFileTrail) deletedInRotationSet(t *testing.T) (n, files int) {
 // TestDeleteTenant_UnsyncedFileTrailIsNotDelivered: a tenant_deleted line
 // whose fsync failed is readable but not durable, so a re-issued delete asks
 // the trail (EmitOnce, which syncs) rather than counting a query hit as
-// delivered (go-qrdb#1783).
+// delivered.
 func TestDeleteTenant_UnsyncedFileTrailIsNotDelivered(t *testing.T) {
 	for mode, build := range identityTeardownModes(t) {
 		t.Run(mode, func(t *testing.T) {
@@ -523,7 +523,7 @@ func TestDeleteTenant_UnsyncedFileTrailIsNotDelivered(t *testing.T) {
 // TestDeleteTenant_AppendedEventRotatedBeforeRetryIsNotDuplicated: a pass
 // whose append reached the file but whose delivery was not recorded leaves
 // the event to be found by the retry, even after ordinary traffic rotated it
-// into an archive (go-qrdb#1783).
+// into an archive.
 func TestDeleteTenant_AppendedEventRotatedBeforeRetryIsNotDuplicated(t *testing.T) {
 	for mode, build := range identityTeardownModes(t) {
 		t.Run(mode, func(t *testing.T) {
@@ -644,7 +644,7 @@ func TestNewTeardownAuditor_NilSinkIsNoAuditor(t *testing.T) {
 
 // A sealed tenant's home is never read by its delete: the delete succeeds,
 // releases its identity claims, and tenant_deleted says the identities
-// were not counted because the home was sealed (go-qrdb#1783).
+// were not counted because the home was sealed.
 func TestDeleteTenant_SealedTenantIsDeletedNotCounted(t *testing.T) {
 	for mode, build := range identityTeardownModes(t) {
 		t.Run(mode, func(t *testing.T) {
@@ -744,7 +744,7 @@ func (s *trailSink) deleted() []audit.AuditEvent {
 
 // Overlapping deletes of one tenant deliver exactly one tenant_deleted:
 // the deletion record is written once, and delivery is idempotent by its
-// deletion id (go-qrdb#1783).
+// deletion id.
 func TestDeleteTenant_ConcurrentDeletesAuditOnce(t *testing.T) {
 	const passes = 8
 	for mode, build := range identityTeardownModes(t) {
@@ -927,7 +927,7 @@ func identityKeysOf(t *testing.T, ctx context.Context, store kvstore.KVStore) []
 		t.Fatalf("List: %v", err)
 	}
 	// The teardown fences are not claims or entries: every RemoveTenantClaims
-	// moves its tenant's fence, and none is ever deleted (go-qrdb#1786).
+	// moves its tenant's fence, and none is ever deleted.
 	out := keys[:0]
 	for _, k := range keys {
 		if !strings.HasPrefix(k, identityFenceKeyPrefix) {
@@ -939,7 +939,7 @@ func identityKeysOf(t *testing.T, ctx context.Context, store kvstore.KVStore) []
 
 // A tenant with more entries than a backend's scan returns loses every claim:
 // the release enumerates its entries completely, never stopping at the cap
-// and reporting success with claims left (go-qrdb#1787).
+// and reporting success with claims left.
 func TestRemoveTenantClaims_ReleasesEntriesPastAScanCap(t *testing.T) {
 	ctx := context.Background()
 	store := &cappedScanStore{GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore(), limit: 5}
@@ -999,7 +999,7 @@ func TestRemoveTenantClaims_EntryReadFaultFailsTheRelease(t *testing.T) {
 // A tenant id bearing a slash would build an entry prefix inside another
 // tenant's entries ("acme/user" names acme's user entries): Record,
 // PrepareClaim and RemoveTenantClaims refuse it before building any key, and
-// write or delete nothing (go-qrdb#1787).
+// write or delete nothing.
 func TestIdentityIndex_RefusesASlashBearingTenantID(t *testing.T) {
 	ctx := context.Background()
 	store := &cappedScanStore{GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore()}
@@ -1029,8 +1029,8 @@ func TestIdentityIndex_RefusesASlashBearingTenantID(t *testing.T) {
 // records an isolated type (barrier, volume, raft), on the first pass or a
 // resumed one: Record claims nothing for such a tenant, so no create guards
 // on its fence, and a fence would leave a key naming it in the system shard
-// (Codex round 2 on #2075). A prefix tenant's teardown, the control, writes
-// it, so the liveness source is the one the fence decision reads.
+// that nothing reads. A prefix tenant's teardown, the control, writes it, so
+// the liveness source is the one the fence decision reads.
 func TestRemoveTenantClaims_IsolatedTombstoneWritesNoFence(t *testing.T) {
 	ctx := context.Background()
 	cases := []struct {
