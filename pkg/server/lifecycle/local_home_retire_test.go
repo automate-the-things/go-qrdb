@@ -111,7 +111,7 @@ func TestLocalHome_RetireFencesALaterOpen(t *testing.T) {
 	if _, err := f.homes.openUnleased(tb); !errors.Is(err, errLocalHomeRetired) {
 		t.Fatalf("background open after the retire = %v; want errLocalHomeRetired", err)
 	}
-	if _, _, err := f.homes.OpenHome(ctx, tb); !errors.Is(err, errLocalHomeRetired) {
+	if err := openHomeErr(ctx, f.homes, tb); !errors.Is(err, errLocalHomeRetired) {
 		t.Fatalf("OpenHome after the retire = %v; want errLocalHomeRetired", err)
 	}
 	f.homes.openInBackground(ctx, "acme")
@@ -156,7 +156,7 @@ func TestLocalHome_ObsoleteBarrierKeepsTheRetirementFence(t *testing.T) {
 	f.homes.retired["acme"] = tb.Barrier()
 	f.homes.mu.Unlock()
 
-	if _, _, err := f.homes.OpenHome(ctx, seal.WrapTenantBarrier("acme", obsolete)); !errors.Is(err, seal.ErrSealed) {
+	if err := openHomeErr(ctx, f.homes, seal.WrapTenantBarrier("acme", obsolete)); !errors.Is(err, seal.ErrSealed) {
 		t.Fatalf("OpenHome through an obsolete barrier = %v; want seal.ErrSealed", err)
 	}
 	f.homes.mu.Lock()
@@ -165,7 +165,7 @@ func TestLocalHome_ObsoleteBarrierKeepsTheRetirementFence(t *testing.T) {
 	if fenced != tb.Barrier() {
 		t.Fatal("an obsolete barrier cleared the retirement fence")
 	}
-	if _, _, err := f.homes.OpenHome(ctx, tb); !errors.Is(err, errLocalHomeRetired) {
+	if err := openHomeErr(ctx, f.homes, tb); !errors.Is(err, errLocalHomeRetired) {
 		t.Fatalf("OpenHome through the retired barrier = %v; want errLocalHomeRetired", err)
 	}
 }
@@ -190,6 +190,8 @@ func TestLocalHome_RetireAndCloseDoNotHoldTheLockWhileDraining(t *testing.T) {
 			if err != nil {
 				t.Fatalf("OpenHome: %v", err)
 			}
+			// On every path out, before the fixture's Close, which waits for it.
+			defer release()
 			f.homes.mu.Lock()
 			h := f.homes.homes["acme"]
 			f.homes.mu.Unlock()
@@ -207,7 +209,7 @@ func TestLocalHome_RetireAndCloseDoNotHoldTheLockWhileDraining(t *testing.T) {
 			}()
 			select {
 			case <-opened:
-			case <-time.After(5 * time.Second):
+			case <-time.After(blockedLimit):
 				t.Fatalf("%s held the homes' lock while waiting for the home's operations", tc.name)
 			}
 			release()
@@ -216,7 +218,7 @@ func TestLocalHome_RetireAndCloseDoNotHoldTheLockWhileDraining(t *testing.T) {
 				if err != nil {
 					t.Fatalf("%s: %v", tc.name, err)
 				}
-			case <-time.After(10 * time.Second):
+			case <-time.After(blockedLimit):
 				t.Fatalf("%s did not end once the operation ended", tc.name)
 			}
 		})
@@ -234,6 +236,7 @@ func TestLocalHome_RetireWaitsForARunningClose(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenHome: %v", err)
 	}
+	defer release()
 	f.homes.mu.Lock()
 	h := f.homes.homes["acme"]
 	f.homes.detachLocked(h)

@@ -16,6 +16,7 @@ package lifecycle
 import (
 	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -23,14 +24,27 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 )
 
+// blockedLimit is how long a call may take before the test holds it to be
+// blocked for good: far above what a loaded host needs, far below the
+// package's own limit.
+const blockedLimit = 2 * time.Minute
+
 // waitClosing waits until h's close has begun.
 func waitClosing(t *testing.T, h *LocalTenantHome) {
 	t.Helper()
-	waitFor(t, "the home's close to begin", func() bool {
+	stop := time.Now().Add(blockedLimit)
+	for {
 		h.gateMu.Lock()
-		defer h.gateMu.Unlock()
-		return h.closing
-	})
+		closing := h.closing
+		h.gateMu.Unlock()
+		if closing {
+			return
+		}
+		if time.Now().After(stop) {
+			t.Fatal("the home's close never began")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 }
 
 // endLease ends the one operation leased on h, as its release does.
@@ -55,12 +69,13 @@ func TestLocalHome_SealWaitsForLeasedOperation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenHome: %v", err)
 	}
+	defer release()
 	h := f.homes.homes["acme"]
 
 	sealed := make(chan error, 1)
 	go func() { sealed <- f.reg.SealTenant("acme") }()
 	waitClosing(t, h)
-	if _, err := h.lease(); !errors.Is(err, ErrLocalHomeClosing) {
+	if err := leaseErr(h); !errors.Is(err, ErrLocalHomeClosing) {
 		t.Fatalf("lease on a closing home = %v; want ErrLocalHomeClosing", err)
 	}
 	select {
@@ -99,6 +114,7 @@ func TestLocalHome_SealDoesNotHoldOtherTenants(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenHome: %v", err)
 	}
+	defer release()
 	h := f.homes.homes["acme"]
 	sealed := make(chan error, 1)
 	go func() { sealed <- f.reg.SealTenant("acme") }()
@@ -119,7 +135,7 @@ func TestLocalHome_SealDoesNotHoldOtherTenants(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("another tenant's open waited for the seal")
 	}
-	if _, _, err := f.homes.OpenHome(ctx, tb); err == nil {
+	if err := openHomeErr(ctx, f.homes, tb); err == nil {
 		t.Fatal("the sealing tenant's home reopened during its seal")
 	}
 	release()
@@ -212,6 +228,7 @@ func TestLocalHome_CloseIsBoundedByDeadline(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenHome: %v", err)
 	}
+	defer release()
 	h := f.homes.homes["acme"]
 	f.homes.mu.Lock()
 	delete(f.homes.homes, "acme")
@@ -231,7 +248,7 @@ func TestLocalHome_CloseIsBoundedByDeadline(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("close waited past its deadline")
 	}
-	if _, err := h.lease(); !errors.Is(err, ErrLocalHomeClosing) {
+	if err := leaseErr(h); !errors.Is(err, ErrLocalHomeClosing) {
 		t.Fatalf("lease after the timed-out close = %v; want ErrLocalHomeClosing", err)
 	}
 	release()
@@ -338,6 +355,9 @@ func TestLocalHome_IdleHomeStuckSweeperBoundedByDeadline(t *testing.T) {
 func TestLocalHome_CloseJoinsARunningClose(t *testing.T) {
 	f := encryptedHomeFixture(t)
 	h := &LocalTenantHome{tenantID: "acme", released: make(chan struct{}), stopExp: func() {}, inflight: 1}
+	// On every path out, before the fixture's Close, which waits for it.
+	end := sync.OnceFunc(func() { endLease(h) })
+	defer end()
 	f.homes.mu.Lock()
 	f.homes.detachLocked(h)
 	f.homes.mu.Unlock()
@@ -351,7 +371,7 @@ func TestLocalHome_CloseJoinsARunningClose(t *testing.T) {
 		t.Fatalf("Close returned (%v) while a detached home still held its store", err)
 	case <-time.After(200 * time.Millisecond):
 	}
-	endLease(h)
+	end()
 	select {
 	case <-done:
 	case <-time.After(10 * time.Second):
@@ -378,14 +398,19 @@ func TestLocalHome_OpenRefusedDuringACloseRetriesAfterIt(t *testing.T) {
 	f.homes.mu.Lock()
 	f.homes.detachLocked(old)
 	f.homes.mu.Unlock()
+	// On every path out, before the fixture's Close, which waits for it.
+	end := sync.OnceFunc(func() {
+		close(old.released)
+		f.homes.endClose(old)
+	})
+	defer end()
 
 	f.homes.openInBackground(context.Background(), "acme")
 	f.homes.opens.Wait()
 	if f.homeIsOpen("acme") {
 		t.Fatal("a home opened while the old one was closing")
 	}
-	close(old.released)
-	f.homes.endClose(old)
+	end()
 	f.homes.opens.Wait()
 	if !f.homeIsOpen("acme") {
 		t.Fatal("the refused open was not retried once the close ended")

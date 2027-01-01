@@ -55,7 +55,7 @@ func TestLocalHome_LegacyHomeRecordsRefused(t *testing.T) {
 	if !errors.Is(err, ErrLegacyHomeRecords) {
 		t.Fatalf("Open over legacy home records = %v; want ErrLegacyHomeRecords", err)
 	}
-	if _, _, err := f.homes.OpenHome(context.Background(), tb); !errors.Is(err, ErrLegacyHomeRecords) {
+	if err := openHomeErr(context.Background(), f.homes, tb); !errors.Is(err, ErrLegacyHomeRecords) {
 		t.Fatalf("OpenHome over legacy home records = %v; want ErrLegacyHomeRecords", err)
 	}
 	if _, serr := os.Stat(f.homes.HomeDir("acme")); !errors.Is(serr, os.ErrNotExist) {
