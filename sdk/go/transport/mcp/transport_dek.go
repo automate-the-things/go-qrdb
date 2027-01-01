@@ -16,7 +16,6 @@ package mcp
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
 
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
@@ -150,20 +149,26 @@ func (t *Transport) TenantDEKDestroyKey(ctx context.Context, req *transport.Tena
 	return &resp, nil
 }
 
+// TenantDEKRewrapKey calls qrdb_dek_rewrap_key.
+func (t *Transport) TenantDEKRewrapKey(ctx context.Context, req *transport.TenantDEKRewrapKeyRequest) (*transport.TenantDEKStatusResponse, error) {
+	if req == nil {
+		return nil, &transport.RequestError{Method: "TenantDEKRewrapKey", Err: &transport.NilRequestError{}}
+	}
+	args := dekKeyArgs(req.TenantID, req.KeyName)
+	args["version"] = req.Version
+	var resp transport.TenantDEKStatusResponse
+	if err := t.jsonTool(ctx, "TenantDEKRewrapKey", "qrdb_dek_rewrap_key", args, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
 // jsonTool calls a tool answering with a JSON body (the keyring and ABAC
-// policy tools) and decodes that body into dest.
+// policy tools) and decodes that body into dest. A refusal is returned as
+// mapToolError built it, so the first RequestError in its chain carries the
+// server's status code.
 func (t *Transport) jsonTool(ctx context.Context, method, tool string, args map[string]any, dest any) error {
-	if t.closed.Load() {
-		return &transport.ClosedError{}
-	}
-	text, err := t.callTool(ctx, tool, args)
-	if err != nil {
-		return &transport.RequestError{Method: method, Err: err}
-	}
-	if err := json.Unmarshal([]byte(text), dest); err != nil {
-		return &transport.RequestError{Method: method, Err: &jsonDecodeError{Err: err}}
-	}
-	return nil
+	return t.callToolJSON(ctx, method, tool, args, dest)
 }
 
 // tenantArgs returns the tool arguments carrying the optional tenant.

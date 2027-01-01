@@ -17,9 +17,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 
 	mcpapi "github.com/jeremyhahn/go-qrdb/pkg/api/mcp"
+	"github.com/jeremyhahn/go-qrdb/pkg/api/mcp/wire"
 	"github.com/jeremyhahn/go-qrdb/pkg/dek"
 	"github.com/jeremyhahn/go-qrdb/pkg/dek/dektest"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
@@ -39,11 +41,33 @@ func (d dekStores) Resolve(_ context.Context, tenantID string) (kvstore.KVStore,
 	return s, nil
 }
 
+// losingStore is an in-memory store on which another writer wins every
+// compare-and-swap once lose is set.
+type losingStore struct {
+	*kvstore.MemoryKVStore
+	lose atomic.Bool
+}
+
+func (s *losingStore) Resolve(context.Context, string) (kvstore.KVStore, error) { return s, nil }
+
+func (s *losingStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	if s.lose.Load() {
+		return false, nil
+	}
+	return s.MemoryKVStore.CompareAndSwap(ctx, key, expected, next)
+}
+
 // connectDEKInProcess connects the SDK to the REAL MCP server tools over the
 // production keyring service.
 func connectDEKInProcess(t *testing.T) *Transport {
 	t.Helper()
-	keyring, err := dek.NewKeyring(dekStores{}, dek.WithKeyWrapRegistry(dektest.KeyWrapRegistry()))
+	return connectDEKOver(t, dekStores{})
+}
+
+// connectDEKOver is connectDEKInProcess with the keyring's records in stores.
+func connectDEKOver(t *testing.T, stores dek.StoreResolver) *Transport {
+	t.Helper()
+	keyring, err := dek.NewKeyring(stores, dek.WithKeyWrapRegistry(dektest.KeyWrapRegistry()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,6 +139,16 @@ func TestDEK_NamedKeyLifecycle(t *testing.T) {
 	if dec, err := tr.TenantDEKDecrypt(ctx, open); err != nil || !bytes.Equal(dec.Plaintext, []byte("s3cret")) {
 		t.Fatalf("decrypt = %+v, %v", dec, err)
 	}
+	rewrap := &transport.TenantDEKRewrapKeyRequest{KeyName: "billing", Version: 1}
+	if st, err := tr.TenantDEKRewrapKey(ctx, rewrap); err != nil || st.KeyName != "billing" || st.CurrentVersion != 2 {
+		t.Fatalf("rewrap key = %+v, %v", st, err)
+	}
+	if _, err := tr.TenantDEKRewrapKey(ctx, &transport.TenantDEKRewrapKeyRequest{KeyName: "billing", Version: 9}); err == nil {
+		t.Fatal("a version the key does not have was rewrapped")
+	}
+	if dec, err := tr.TenantDEKDecrypt(ctx, open); err != nil || !bytes.Equal(dec.Plaintext, []byte("s3cret")) {
+		t.Fatalf("decrypt after rewrap key = %+v, %v", dec, err)
+	}
 	if st, err := tr.TenantDEKDisableKey(ctx, key); err != nil || st.KeyName != "billing" || st.DisabledAt == nil {
 		t.Fatalf("disable = %+v, %v", st, err)
 	}
@@ -155,6 +189,57 @@ func TestDEK_RefusalsReachTheClient(t *testing.T) {
 	}
 }
 
+// TestDEK_RefusalsCarryTheServersStatus: the request error errors.As finds
+// first carries the code the server answered with, so a caller can tell a
+// guarded write that lost (read the status, call again) from a refusal that a
+// second call meets again.
+func TestDEK_RefusalsCarryTheServersStatus(t *testing.T) {
+	store := &losingStore{MemoryKVStore: kvstore.NewMemoryKVStore()}
+	tr := connectDEKOver(t, store)
+	ctx := context.Background()
+	billing := &transport.TenantDEKKeyRequest{KeyName: "billing"}
+	if _, err := tr.TenantDEKCreateKey(ctx, billing); err != nil {
+		t.Fatal(err)
+	}
+	enc, err := tr.TenantDEKEncrypt(ctx, &transport.TenantDEKEncryptRequest{Plaintext: []byte("x"), AAD: []byte("a")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.lose.Store(true)
+	for _, tc := range []struct {
+		op   string
+		want wire.Code
+		call func() error
+	}{
+		{"rewrap key that lost its write", wire.CodeAborted, func() error {
+			_, err := tr.TenantDEKRewrapKey(ctx, &transport.TenantDEKRewrapKeyRequest{KeyName: "billing", Version: 1})
+			return err
+		}},
+		{"create of a taken name", wire.CodeAlreadyExists, func() error {
+			_, err := tr.TenantDEKCreateKey(ctx, billing)
+			return err
+		}},
+		{"retire of the current version", wire.CodeFailedPrecondition, func() error {
+			_, err := tr.TenantDEKRetire(ctx, &transport.TenantDEKRetireRequest{Version: 1})
+			return err
+		}},
+		{"decrypt with another AAD", wire.CodeInvalidArgument, func() error {
+			_, err := tr.TenantDEKDecrypt(ctx, &transport.TenantDEKDecryptRequest{Ciphertext: enc.Ciphertext, AAD: []byte("b")})
+			return err
+		}},
+		{"status of another tenant", wire.CodePermissionDenied, func() error {
+			_, err := tr.TenantDEKStatus(ctx, &transport.TenantDEKRequest{TenantID: "another"})
+			return err
+		}},
+	} {
+		err := tc.call()
+		var re *transport.RequestError
+		if !errors.As(err, &re) || re.StatusCode != int(tc.want) {
+			t.Errorf("%s: err = %v, want a request error with status %d", tc.op, err, tc.want)
+		}
+	}
+}
+
 func TestDEK_NilRequests(t *testing.T) {
 	tr := connectDEKInProcess(t)
 	ctx := context.Background()
@@ -169,6 +254,7 @@ func TestDEK_NilRequests(t *testing.T) {
 	_, checks["list"] = tr.TenantDEKListKeys(ctx, nil)
 	_, checks["disable"] = tr.TenantDEKDisableKey(ctx, nil)
 	_, checks["destroy"] = tr.TenantDEKDestroyKey(ctx, nil)
+	_, checks["rewrap key"] = tr.TenantDEKRewrapKey(ctx, nil)
 	for op, err := range checks {
 		var nre *transport.NilRequestError
 		if !errors.As(err, &nre) {

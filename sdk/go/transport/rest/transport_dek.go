@@ -129,6 +129,15 @@ func (t *Transport) TenantDEKDestroyKey(ctx context.Context, req *transport.Tena
 	return &resp, nil
 }
 
+// TenantDEKRewrapKey maps to POST /v1/dek/rewrap-key.
+func (t *Transport) TenantDEKRewrapKey(ctx context.Context, req *transport.TenantDEKRewrapKeyRequest) (*transport.TenantDEKStatusResponse, error) {
+	var resp transport.TenantDEKStatusResponse
+	if err := t.dekPost(ctx, "TenantDEKRewrapKey", "/v1/dek/rewrap-key", req, req == nil, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
 // dekPath appends the optional tenant and key name to a keyring GET route.
 func dekPath(route, tenantID, keyName string) string {
 	query := url.Values{}

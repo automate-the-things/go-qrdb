@@ -1,6 +1,6 @@
 # Tenant DEK Keyring — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-30
 > Conflicts with this document are defects. Fix them here first.
 
 gRPC service `qrdb.v1.QRDBService`. The Unix socket transport serves the same
@@ -17,17 +17,15 @@ the same protobuf messages.
 | Encrypt | `POST /v1/dek/encrypt` | `TenantDEKEncrypt` | `dek.Encrypt` | `qrdb_dek_encrypt` | `TenantDEKEncrypt` | `dek:encrypt` |
 | Decrypt | `POST /v1/dek/decrypt` | `TenantDEKDecrypt` | `dek.Decrypt` | `qrdb_dek_decrypt` | `TenantDEKDecrypt` | `dek:decrypt` |
 | Rewrap | `POST /v1/dek/rewrap` | `TenantDEKRewrap` | `dek.Rewrap` | `qrdb_dek_rewrap` | `TenantDEKRewrap` | `dek:rewrap` |
-| Create named key | `POST /v1/dek/keys/create` | `TenantDEKCreateKey` | `dek.CreateKey` | `qrdb_dek_create_key` | — (embedded `Transport.TenantDEKCreateKey`) | `dek:create` |
-| List named keys | `GET /v1/dek/keys` | `TenantDEKListKeys` | `dek.ListKeys` | `qrdb_dek_list_keys` | — (embedded `Transport.TenantDEKListKeys`) | `dek:list` |
-| Disable named key | `POST /v1/dek/keys/disable` | `TenantDEKDisableKey` | `dek.DisableKey` | `qrdb_dek_disable_key` | — (embedded `Transport.TenantDEKDisableKey`) | `dek:disable` |
-| Destroy named key | `POST /v1/dek/keys/destroy` | `TenantDEKDestroyKey` | `dek.DestroyKey` | `qrdb_dek_destroy_key` | — (embedded `Transport.TenantDEKDestroyKey`) | `dek:destroy` |
-| Replace a wrapped key | `POST /v1/dek/rewrap-key` | `TenantDEKRewrapKey` | `dek.RewrapKey` | `qrdb_dek_rewrap_key` | — (embedded `Transport.TenantDEKRewrapKey`) | `dek:rewrap-key` |
+| Create named key | `POST /v1/dek/keys/create` | `TenantDEKCreateKey` | `dek.CreateKey` | `qrdb_dek_create_key` | `TenantDEKCreateKey` | `dek:create` |
+| List named keys | `GET /v1/dek/keys` | `TenantDEKListKeys` | `dek.ListKeys` | `qrdb_dek_list_keys` | `TenantDEKListKeys` | `dek:list` |
+| Disable named key | `POST /v1/dek/keys/disable` | `TenantDEKDisableKey` | `dek.DisableKey` | `qrdb_dek_disable_key` | `TenantDEKDisableKey` | `dek:disable` |
+| Destroy named key | `POST /v1/dek/keys/destroy` | `TenantDEKDestroyKey` | `dek.DestroyKey` | `qrdb_dek_destroy_key` | `TenantDEKDestroyKey` | `dek:destroy` |
+| Replace a wrapped key | `POST /v1/dek/rewrap-key` | `TenantDEKRewrapKey` | `dek.RewrapKey` | `qrdb_dek_rewrap_key` | `TenantDEKRewrapKey` | `dek:rewrap-key` |
 
-The first six capabilities are on all six transports. Every handler routes
-through the same `service.DEKServicer`, so tenant scoping and behaviour cannot
-diverge. The named-key verbs and Replace a wrapped key are not on `DEKClient`
-yet; the remote SDK transports gain them with the rest of the named-key
-lifecycle.
+Every capability is on all six transports, and `DEKClient` has a method for
+each. Every handler routes through the same `service.DEKServicer`, so tenant
+scoping and behaviour cannot diverge.
 
 `dek:create`, `dek:disable`, `dek:destroy` and `dek:rewrap-key` are held by
 Admin only, like `dek:rotate`. `dek:list` is held by Admin and Operator, like `dek:status`.
@@ -53,8 +51,7 @@ another name, and the reverse (400 / `INVALID_ARGUMENT`). Retire and Rewrap act
 on the default keyring only. Replace a wrapped key takes the same optional
 `key_name`.
 
-The Go SDK request types carry `KeyName`. The embedded transport passes it;
-the remote SDK transports gain it with the rest of the named-key lifecycle.
+The Go SDK request types carry `KeyName`, and every SDK transport sends it.
 
 ## Schemas
 
