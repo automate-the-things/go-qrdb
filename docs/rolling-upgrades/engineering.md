@@ -116,6 +116,13 @@ neither is any node for a tenant whose key is not shipped. No operation goes on
 past a node that does not answer: a move asks the node it moves to and not the
 one it moves from, so a replica still moves off a lost node.
 
+The check is made before a placement is stored, and never for one that already
+is. A placement stored before this check existed, with a replica whose node got
+no key, does not heal by itself: placing the tenant's home group again returns
+the stored placement and sends no key. A node of an earlier release does not
+make the check, so no tenant or dedicated-Raft database is to be placed, and no
+replica added or moved, from such a node while the upgrade is under way.
+
 **Feature gate (clause (4)).** Each node advertises its features.
 `Gate.Enabled` is true only once a feature is activated cluster-wide (every
 member advertises it), and activation is permanent; per-group early enablement
