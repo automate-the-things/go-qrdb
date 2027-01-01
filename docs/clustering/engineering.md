@@ -1174,6 +1174,7 @@ type ImbalanceReport struct {
 | `admin:drain` | drain mode | cross |
 | `admin:snapshot` | requesting a shard snapshot | cross |
 | `admin:add_member` / `admin:remove_member` | Raft reconfiguration — gated apart from reading peers | cross |
+| `admin:system_node` | recording a node as one of the system tenant's own, on a join token, on an approval or of an admitted node | cross |
 | `admin:start_shard` / `admin:stop_shard` / `admin:shard_state` | shard lifecycle and state | cross |
 | `admin:topology` | every shard's replicas and addresses | cross |
 | `admin:state_hash` | every local replica's applied index and state digest, isolated tenants' included | cross |
