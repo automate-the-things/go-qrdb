@@ -250,16 +250,25 @@ func TestListStrict_ChangingSetFailsWithTypedError(t *testing.T) {
 	}
 }
 
+// sealedTenant provisions a dedicated-isolation tenant whose store the harness
+// resolver cannot reach, and returns its id.
+func sealedTenant(t *testing.T, h *factorTenantHarness, id string) string {
+	t.Helper()
+	if _, err := h.tenants.CreateTenant(context.Background(), id, id, tenant.IsolationVolume, tenanttest.FirstAdmin()); err != nil {
+		t.Fatalf("CreateTenant(%s): %v", id, err)
+	}
+	if _, err := h.res.Resolve(context.Background(), id); !errors.Is(err, tenant.ErrTenantSealed) {
+		t.Fatalf("the harness resolver reaches %s (%v); the test would not exercise a sealed tenant", id, err)
+	}
+	return id
+}
+
 // TestRoutedListStrict_PerTenantAndSealedFails: through the tenant router a
 // user's factors are listed from the user's own tenant only, and a user owned
 // by a sealed tenant fails the call with tenant.ErrTenantSealed.
 func TestRoutedListStrict_PerTenantAndSealedFails(t *testing.T) {
 	h := newFactorTenantHarness(t, "acme", "globex")
-	// An isolated tenant on a resolver with no barrier registry is sealed.
-	const sealed = "sealedco"
-	if _, err := h.tenants.CreateTenant(context.Background(), sealed, sealed, tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
-		t.Fatalf("CreateTenant(%s): %v", sealed, err)
-	}
+	sealed := sealedTenant(t, h, "sealedco")
 
 	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	if err := h.svc.Add(ctxFor("acme"), 1, registeredAt(mtlsFactor("acme-1", 1, []byte("c1")), base, 0)); err != nil {
