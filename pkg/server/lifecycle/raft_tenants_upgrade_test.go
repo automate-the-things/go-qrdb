@@ -55,6 +55,10 @@ type upgradeCluster struct {
 	shards    *recordedShards
 	reconcile func(context.Context)
 	upgraded  atomic.Bool
+	// admin is the admin URL each node is reached at, and followerURL the one
+	// node-2 serves its key receiver on.
+	admin       adminURLs
+	followerURL string
 }
 
 func newUpgradeCluster(t *testing.T) *upgradeCluster {
@@ -121,7 +125,9 @@ func newUpgradeCluster(t *testing.T) *upgradeCluster {
 	transport.ForceAttemptHTTP2 = false
 	transport.TLSClientConfig.NextProtos = keydelivery.Protocols
 	transport.TLSClientConfig.Certificates = []tls.Certificate{leaderCert}
-	sender, err := clusterkeys.NewSender(adminURLs{"node-2:9000": srv.URL}, &http.Client{Transport: transport},
+	c.followerURL = srv.URL
+	c.admin = adminURLs{"node-2:9000": srv.URL}
+	sender, err := clusterkeys.NewSender(c.admin, &http.Client{Transport: transport},
 		pool, qrdbconfig.DefaultClusterTrustDomain, nil, nil, logger)
 	if err != nil {
 		t.Fatal(err)
@@ -232,6 +238,63 @@ func TestPlacement_KeyDeliveryAcrossAnUpgrade(t *testing.T) {
 	c.reconcile(ctx)
 	if got := c.shards.attached; len(got) != 1 || got[0] != (server.StartedShard{TenantID: upgradeTenant, Database: "orders"}) {
 		t.Fatalf("attached %v, want node-2's replica of acme/orders", got)
+	}
+}
+
+// A database or home group whose chosen replica's node does not answer when it
+// is asked for its node key is refused, and nothing of it is stored. The node
+// comes back running the earlier release, which is refused by name; once it is
+// upgraded the same call places the group and the node holds the tenant's key.
+func TestPlacement_KeyDeliveryNodeDoesNotAnswer(t *testing.T) {
+	for name, tc := range map[string]struct {
+		db    string
+		place func(context.Context, service.DatabaseServicer) error
+	}{
+		"database": {"orders", func(ctx context.Context, svc service.DatabaseServicer) error {
+			_, err := svc.CreateForTenant(ctx, database.DatabaseConfig{Name: "orders", Backend: database.BackendMemory, Replicas: 2})
+			return err
+		}},
+		"tenant home": {database.TenantHomeName, func(ctx context.Context, svc service.DatabaseServicer) error {
+			_, err := svc.(*service.DatabaseService).ProvisionTenantHome(ctx, upgradeTenant)
+			return err
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newUpgradeCluster(t)
+			ctx := tenant.WithTenantID(context.Background(), upgradeTenant)
+			notStored := func(when string) {
+				t.Helper()
+				if _, err := c.store.Get(ctx, upgradeTenant, tc.db); !errors.Is(err, placement.ErrPlacementNotFound) {
+					t.Fatalf("placement after %s: %v, want ErrPlacementNotFound", when, err)
+				}
+			}
+			stopped := httptest.NewServer(http.NotFoundHandler())
+			stopped.Close()
+
+			c.admin["node-2:9000"] = stopped.URL
+			if err := tc.place(ctx, c.svc); !errors.Is(err, clusterkeys.ErrNodeKeyFetch) {
+				t.Fatalf("place while node-2 is unreachable = %v, want ErrNodeKeyFetch", err)
+			}
+			notStored("the unreachable node's refusal")
+
+			c.admin["node-2:9000"] = c.followerURL
+			var refusal *clusterkeys.WireVersionError
+			if err := tc.place(ctx, c.svc); !errors.As(err, &refusal) {
+				t.Fatalf("place on the earlier release = %v, want *clusterkeys.WireVersionError", err)
+			}
+			notStored("the earlier release's refusal")
+
+			c.upgraded.Store(true)
+			if err := tc.place(ctx, c.svc); err != nil {
+				t.Fatalf("place once node-2 answers: %v", err)
+			}
+			if _, err := c.store.Get(ctx, upgradeTenant, tc.db); err != nil {
+				t.Fatalf("placement once node-2 answers: %v", err)
+			}
+			if err := c.follower.UnsealTenant(ctx, upgradeTenant, seal.Credentials{}); err != nil {
+				t.Fatalf("unseal the tenant on node-2 with the delivered key: %v", err)
+			}
+		})
 	}
 }
 

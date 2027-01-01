@@ -472,7 +472,7 @@ func (s *DatabaseService) reserveQuota(ctx context.Context, tenantID string, res
 type KeyDistributor interface {
 	// CheckTenantKeyDelivery is asked before p is stored: it returns an error
 	// when a replica in p cannot take the key DistributeTenantKey would ship
-	// it, and sends nothing.
+	// it, or its node does not answer, and sends nothing.
 	CheckTenantKeyDelivery(ctx context.Context, p *placement.Placement, leaderBarrier *seal.StorageBarrier, selfNodeID string) error
 	DistributeTenantKey(ctx context.Context, p *placement.Placement, leaderBarrier *seal.StorageBarrier, selfNodeID string) error
 }

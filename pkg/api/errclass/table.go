@@ -784,6 +784,9 @@ var placementRules = []rule{
 	// A placement names a replica on a node that shares no key-delivery wire
 	// version with this one: the operator resolves it by upgrading the node.
 	as(&clusterkeys.WireVersionError{}, FailedPrecondition),
+	// A node gave no node key when asked for it before a placement is stored:
+	// retryable once the node answers, nothing was stored.
+	is(clusterkeys.ErrNodeKeyFetch, Unavailable),
 	// A promote names a replica that is not a committed observer: absent,
 	// already a voter, or a witness.
 	as(&service.MemberNotObserverError{}, FailedPrecondition),

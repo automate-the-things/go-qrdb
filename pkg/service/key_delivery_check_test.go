@@ -112,7 +112,7 @@ func TestPlacement_KeyDeliveryNotChecked(t *testing.T) {
 
 // A replica added by a scale-up or a rebalance move whose node cannot take the
 // tenant's key is refused before the placement names it or the Raft group
-// learns of it.
+// learns of it; once the node can, the same call adds it.
 func TestPlacement_KeyDeliveryRefusedAddsNoReplica(t *testing.T) {
 	lookup := &fakeTenantBarrierLookup{tb: newTestTenantBarrier(t, scaleTenantID)}
 
@@ -121,7 +121,8 @@ func TestPlacement_KeyDeliveryRefusedAddsNoReplica(t *testing.T) {
 		svc, store, _ := newScaleDatabaseService(t, healthyNodes("n1", "n2"),
 			&quota.Quotas{MaxReplicasPerGroup: 5, MaxTotalReplicas: 100}, host)
 		createScaleDB(t, svc, "db1", 1)
-		svc.SetDistributor(&captureDistributor{checkErr: errKeyRefused}, lookup, "n1")
+		dist := &captureDistributor{checkErr: errKeyRefused}
+		svc.SetDistributor(dist, lookup, "n1")
 		before := storedPlacement(t, store, scaleTenantID, "db1")
 
 		if _, err := svc.ScaleForTenant(scaleCtx(), "db1", 2); !errors.Is(err, errKeyRefused) {
@@ -133,19 +134,28 @@ func TestPlacement_KeyDeliveryRefusedAddsNoReplica(t *testing.T) {
 		if n := len(host.observerCalls); n != 0 {
 			t.Fatalf("%d AddObserver calls, want none", n)
 		}
+
+		dist.checkErr = nil
+		if _, err := svc.ScaleForTenant(scaleCtx(), "db1", 2); err != nil {
+			t.Fatalf("ScaleForTenant once the node takes the key: %v", err)
+		}
+		if after := storedPlacement(t, store, scaleTenantID, "db1"); len(after.Replicas) != len(before.Replicas)+1 {
+			t.Fatalf("placement has %d replicas, want %d", len(after.Replicas), len(before.Replicas)+1)
+		}
 	})
 
 	t.Run("move", func(t *testing.T) {
 		p := newTestPlacement("acme", "db1", 10)
 		store := newTestPlacementStore(t, p)
 		host := &fakeRaftHost{leaderID: 2, leaderOK: true}
+		deliverer := &fakeKeyDeliverer{checkErr: errKeyRefused}
 		svc := &RebalanceService{
 			host:           hostForMove(t),
 			placementStore: store,
 			selfNodeID:     "node-b:9100",
 			raftHost:       host,
 			logger:         testLogger(),
-			keyDeliverer:   &fakeKeyDeliverer{checkErr: errKeyRefused},
+			keyDeliverer:   deliverer,
 			barrierLookup:  lookup,
 		}
 		before := storedPlacement(t, store, "acme", "db1")
@@ -159,6 +169,14 @@ func TestPlacement_KeyDeliveryRefusedAddsNoReplica(t *testing.T) {
 		}
 		if len(host.observerCalls) != 0 || len(host.removeCalls) != 0 {
 			t.Fatalf("AddObserver %d, RemoveFollowerNode %d calls, want none", len(host.observerCalls), len(host.removeCalls))
+		}
+
+		deliverer.checkErr = nil
+		if err := svc.moveTenantGroupShard(context.Background(), move, p); err != nil {
+			t.Fatalf("moveTenantGroupShard once the node takes the key: %v", err)
+		}
+		if len(host.observerCalls) != 1 {
+			t.Fatalf("%d AddObserver calls, want 1", len(host.observerCalls))
 		}
 	})
 }

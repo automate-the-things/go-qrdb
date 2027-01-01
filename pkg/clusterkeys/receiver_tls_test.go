@@ -252,8 +252,8 @@ func TestHandler_RealTLS_PreviousWireVersionRefused(t *testing.T) {
 
 // TestCheckTenantKeyDelivery_RealTLS pins what the check before a placement is
 // stored refuses: a replica whose node shares no key-delivery wire version
-// with this one, named in the error. It ships no key, and everything else the
-// delivery itself reports, or has nothing to ship for, is no refusal.
+// with this one, named in the error. It ships no key, and a replica the
+// delivery has no address or nothing to ship for is no refusal.
 func TestCheckTenantKeyDelivery_RealTLS(t *testing.T) {
 	ctx := context.Background()
 	f := newRealTLSFixture(t)
@@ -281,12 +281,11 @@ func TestCheckTenantKeyDelivery_RealTLS(t *testing.T) {
 		p       *placement.Placement
 		barrier *seal.StorageBarrier
 	}{
-		"common wire version":           {current, f.dist, f.leaderBarrier},
-		"barrier without a key":         {previous, f.dist, uninitialized},
-		"own key on every node":         {previous, f.dist, ownKey},
-		"replica without an admin URL":  {previous, unresolved, f.leaderBarrier},
-		"only replica is the node's":    {previous, &placement.Placement{Replicas: f.dist.Replicas[:1]}, f.leaderBarrier},
-		"node not reachable over HTTPS": {&http.Client{}, f.dist, f.leaderBarrier},
+		"common wire version":          {current, f.dist, f.leaderBarrier},
+		"barrier without a key":        {previous, f.dist, uninitialized},
+		"own key on every node":        {previous, f.dist, ownKey},
+		"replica without an admin URL": {previous, unresolved, f.leaderBarrier},
+		"only replica is the node's":   {previous, &placement.Placement{Replicas: f.dist.Replicas[:1]}, f.leaderBarrier},
 	} {
 		if err := f.sender(t, tc.client).CheckTenantKeyDelivery(ctx, tc.p, tc.barrier, "leader-node-1"); err != nil {
 			t.Errorf("%s: CheckTenantKeyDelivery = %v, want nil", name, err)
@@ -294,6 +293,46 @@ func TestCheckTenantKeyDelivery_RealTLS(t *testing.T) {
 	}
 	if _, err := f.followerReg.GetTenant("tenant-tls"); err == nil {
 		t.Fatal("the check delivered the tenant's key")
+	}
+}
+
+// TestCheckTenantKeyDelivery_NodeDoesNotAnswer pins that a replica whose node
+// has an admin URL but gives no node key when asked -- nothing listens there,
+// or it answers without one -- is refused with an error that matches
+// ErrNodeKeyFetch and names the node and not its address, and that the same
+// check passes once the node answers.
+func TestCheckTenantKeyDelivery_NodeDoesNotAnswer(t *testing.T) {
+	ctx := context.Background()
+	f := newRealTLSFixture(t)
+	client := f.nodeClient(t, keydelivery.Protocols, false)
+	resolver := &staticURLResolver{raftAddr: "follower-node-1:9000"}
+	sender, err := clusterkeys.NewSender(resolver, client, f.ca.pool, "cluster.local", nil, nil, newTestLogger())
+	if err != nil {
+		t.Fatalf("NewSender: %v", err)
+	}
+	stopped := httptest.NewServer(http.NotFoundHandler())
+	stopped.Close()
+	starting := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(starting.Close)
+
+	for name, url := range map[string]string{"unreachable": stopped.URL, "no node key": starting.URL} {
+		resolver.adminURL = url
+		err := sender.CheckTenantKeyDelivery(ctx, f.dist, f.leaderBarrier, "leader-node-1")
+		if !errors.Is(err, clusterkeys.ErrNodeKeyFetch) {
+			t.Errorf("%s: CheckTenantKeyDelivery = %v, want ErrNodeKeyFetch", name, err)
+			continue
+		}
+		if msg := err.Error(); !strings.Contains(msg, `node "follower-node-1" did not answer`) ||
+			strings.Contains(msg, strings.TrimPrefix(url, "http://")) {
+			t.Errorf("%s: message %q, want the node named and not its address", name, msg)
+		}
+	}
+
+	resolver.adminURL = f.srv.URL
+	if err := sender.CheckTenantKeyDelivery(ctx, f.dist, f.leaderBarrier, "leader-node-1"); err != nil {
+		t.Fatalf("CheckTenantKeyDelivery once the node answers: %v", err)
 	}
 }
 

@@ -105,7 +105,16 @@ placement (`Sender.CheckTenantKeyDelivery`). A node that shares no wire version
 refuses the operation with the `*clusterkeys.WireVersionError`, which names the
 node (`PeerNode`; gRPC and QUIC `FAILED_PRECONDITION`): that replica is not
 placed, and the operation is repeated once the named node runs this release. A
-node that does not answer does not refuse the operation.
+node that has an admin address and does not answer with its node key refuses
+the operation too: which wire version it speaks is not known, and a delivery
+that fails after the placement is stored is not repeated. That error names the
+node and matches `clusterkeys.ErrNodeKeyFetch` (gRPC and QUIC `UNAVAILABLE`);
+nothing is stored, and the same operation succeeds once the node answers. A
+home group is placed on every node of the cluster, so each of them that has an
+admin address has to answer. A node without an admin address is not asked, and
+neither is any node for a tenant whose key is not shipped. No operation goes on
+past a node that does not answer: a move asks the node it moves to and not the
+one it moves from, so a replica still moves off a lost node.
 
 **Feature gate (clause (4)).** Each node advertises its features.
 `Gate.Enabled` is true only once a feature is activated cluster-wide (every

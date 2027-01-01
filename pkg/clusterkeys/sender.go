@@ -26,6 +26,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -465,16 +466,37 @@ func (s *Sender) DistributeTenantKey(
 	})
 }
 
+// nodeKeyUnansweredError refuses a replica whose node gave no node key when it
+// was asked for one before the placement is stored. It unwraps to the failed
+// fetch, so errors.Is matches ErrNodeKeyFetch; the message leaves the cause
+// out, which names the node's admin URL.
+type nodeKeyUnansweredError struct {
+	node string
+	err  error
+}
+
+// Error implements error.
+func (e *nodeKeyUnansweredError) Error() string {
+	return "clusterkeys: node " + strconv.Quote(e.node) +
+		" did not answer the key-delivery check; retry once it is reachable"
+}
+
+// Unwrap returns the failed node-key fetch.
+func (e *nodeKeyUnansweredError) Unwrap() error { return e.err }
+
 // CheckTenantKeyDelivery reports whether every follower replica in p
-// (skipping selfNodeID) speaks a key-delivery wire version this node does. It
-// is asked before p is stored: a replica of a stored placement waits for its
-// tenant key, and a delivery refused on the wire version is not repeated.
+// (skipping selfNodeID) answers for its node key and speaks a key-delivery
+// wire version this node does. It is asked before p is stored: a replica of a
+// stored placement waits for its tenant key, and a failed delivery is not
+// repeated.
 //
 // It returns a *WireVersionError naming the node for each replica that speaks
-// none, and nil for a barrier DistributeTenantKey ships nothing of. It sends
-// no key. A replica it cannot ask -- unreachable, without an admin URL, or
-// refused by the tenant's placement policy, which is not contacted at all --
-// is no refusal here; the delivery reports it.
+// none, an error naming the node and matching ErrNodeKeyFetch for each whose
+// node does not answer with a node key -- retryable once it does -- and nil
+// for a barrier DistributeTenantKey ships nothing of. It sends no key. A
+// replica without an admin URL, or refused by the tenant's placement policy,
+// is not contacted and is no refusal here; nor is a node certificate the
+// sender does not accept. The delivery reports these.
 func (s *Sender) CheckTenantKeyDelivery(
 	ctx context.Context,
 	p *placement.Placement,
@@ -497,6 +519,12 @@ func (s *Sender) CheckTenantKeyDelivery(
 		var refusal *WireVersionError
 		if errors.As(err, &refusal) {
 			return err
+		}
+		if errors.Is(err, ErrNodeKeyFetch) {
+			s.logger.Warn("clusterkeys: node did not answer the key-delivery check",
+				slog.String("node", replica.NodeID),
+				slog.String("error", err.Error()))
+			return &nodeKeyUnansweredError{node: replica.NodeID, err: err}
 		}
 		return nil
 	})
