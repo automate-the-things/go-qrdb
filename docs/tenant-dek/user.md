@@ -97,16 +97,22 @@ operator moves to a newer KEK, new versions use it at once, and old versions
 stay under the old one until you replace their wrapping. To withdraw the old
 KEK:
 
-1. Read the status of the default keyring and of every named key. Each version
+1. Move every writer to the new KEK first: every node that can encrypt, rotate,
+   create a key or replace a wrapping. A writer left on the old KEK can wrap
+   another key under it after you have checked.
+2. Read the status of the default keyring and of every named key. Each version
    that is not retired names its `ProviderID` and `KeyRef`.
-2. Replace the wrapping of each version still under the old KEK:
+3. Replace the wrapping of each version still under the old KEK:
    ```go
    st, err := dekc.TenantDEKRewrapKey(ctx, &transport.TenantDEKRewrapKeyRequest{
    	KeyName: "billing", // empty for the default keyring
    	Version: 1,
    })
    ```
-3. Read the status again. Withdraw the old KEK once no version names it.
+4. Check every tenant that uses the old KEK. A configured provider can use one
+   KEK for several tenants, and status and list cover only the caller's tenant,
+   so repeat steps 2 and 3 as each of them, then read each status again.
+5. Withdraw the old KEK only when no version of any of these tenants names it.
 
 The key does not change, so stored ciphertexts still decrypt and need no
 rewrite. If the record changed while the call ran, nothing is written and the
