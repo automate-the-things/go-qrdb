@@ -65,8 +65,12 @@ type indexReplacement struct {
 // (recoverAbandonedBuilds).
 //
 // refusal is the result of a create refused for a duplicate, before anything
-// is cleared or written; it is nil for a replacement that was made.
+// is cleared or written; it is nil for a replacement that was made. A nil
+// batch is refused with an indexBindError, before anything is read.
 func (s *PebbleStateMachine) replaceIndex(batch *pebble.Batch, adm *pebbleStorage.Admission, name string, def *indexReplacement) (refusal *sm.Result, err error) {
+	if batch == nil {
+		return nil, &indexBindError{Name: name}
+	}
 	if def == nil {
 		return nil, s.clearIndex(batch, adm, name)
 	}

@@ -325,6 +325,47 @@ func TestIndexReplace_UnflaggedRescope(t *testing.T) {
 	})
 }
 
+// TestIndexReplace_NilBatchRefused applies each form of create and a drop
+// with no apply batch: the command is refused with the typed error and the
+// index stays as it was.
+func TestIndexReplace_NilBatchRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		cmd  []byte
+		drop bool
+	}{
+		{name: "no flag", cmd: replaceCreate(protocol.IndexCreateOptions{Numeric: true})},
+		{name: "KeyOrder", cmd: replaceCreate(protocol.IndexCreateOptions{KeyOrder: true, KeyPrefix: "doc/", Rescope: true})},
+		{name: "KeyOrder and KeyOrderRecord", cmd: replaceCreate(protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true, Catalog: true})},
+		{name: "drop", cmd: mustEncode(protocol.EncodeIndexDrop("by_n")), drop: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := openReplaceStore(t, vfs.NewMem())
+			setUpReplaceStore(t, s, &protocol.IndexCreateOptions{})
+			before, held := rawIndexEntries(t, s, "by_n"), s.indexes["by_n"]
+			cmd, err := protocol.DecodeCommand(tc.cmd)
+			if err != nil {
+				t.Fatalf("DecodeCommand: %v", err)
+			}
+			handle := s.pebbleHandleIndexCreate
+			if tc.drop {
+				handle = s.pebbleHandleIndexDrop
+			}
+			_, _, err = handle(s, nil, cmd.Payload)
+			var refused *indexBindError
+			if !errors.As(err, &refused) || refused.Name != "by_n" {
+				t.Errorf("command without a batch = %v; want an indexBindError for by_n", err)
+			}
+			if got := rawIndexEntries(t, s, "by_n"); !slices.Equal(got, before) {
+				t.Errorf("raw entries after the refusal = %q; want %q", got, before)
+			}
+			if s.indexes["by_n"] != held {
+				t.Error("the refusal replaced the published index")
+			}
+		})
+	}
+}
+
 // TestIndexReplace_CrashAtEachStep stops an Update that deletes a record,
 // puts one and replaces or drops their recorded index: by a crash after each
 // chunk the replacement commits ahead of the Update and before the Update's
