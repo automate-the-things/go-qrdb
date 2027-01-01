@@ -20,6 +20,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -30,6 +31,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
+	"github.com/jeremyhahn/go-qrdb/pkg/release"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/raftharness"
@@ -169,6 +171,111 @@ func TestRaftPromoter_PromoteObserverRefusesOneThatIsBehind(t *testing.T) {
 	}
 }
 
+// upgradingAdverts is a cluster.MembershipStore of two live nodes: node 1 on
+// this binary's release and node 2 on the one set last.
+type upgradingAdverts struct {
+	staticAdverts
+	addrs   []string
+	release atomic.Pointer[string]
+}
+
+func (a *upgradingAdverts) ListMembers(context.Context) ([]cluster.Member, error) {
+	return []cluster.Member{
+		{NodeID: 1, Address: a.addrs[0], Features: featuregate.SupportedNames(), ReleaseVersion: release.Version()},
+		{NodeID: 2, Address: a.addrs[1], Features: featuregate.SupportedNames(), ReleaseVersion: *a.release.Load()},
+	}, nil
+}
+
+// While a group's nodes run two releases its leader neither adds a placed
+// replica nor promotes one that has caught up: the committed membership stays
+// what it is. Each step is made once all the nodes run one release.
+func TestRaftPromoter_RollingUpgradeKeepsTheMembers(t *testing.T) {
+	c := raftharness.NewCluster(t, 2)
+	leader, follower := c.Hosts[0], c.Hosts[1]
+	const groupShard = uint64(1000)
+	if err := leader.StartShard(map[uint64]string{1: c.Addrs[0]}, false, c.CreateFn(), quicraftconfig.Config{
+		ShardID: groupShard, ReplicaID: 1, MemberIdentities: map[uint64]string{1: c.Identities[1]},
+	}); err != nil {
+		t.Fatalf("StartShard(founder): %v", err)
+	}
+	c.WaitReadable(t, groupShard, leader)
+	ctx, cancel := context.WithTimeout(context.Background(), raftharness.Bound)
+	defer cancel()
+
+	adverts := &upgradingAdverts{addrs: c.Addrs}
+	runs := func(version string) { adverts.release.Store(&version) }
+	const older = "0.59.0-alpha"
+	runs(older)
+	gate, err := featuregate.New(featuregate.Config{
+		Self:          featuregate.Self{ReplicaID: 1},
+		SystemShardID: shard.ShardKV,
+		Members: staticGroups{
+			shard.ShardKV: {ConfigChangeID: 1, Replicas: map[uint64]string{1: c.Addrs[0], 2: c.Addrs[1]}},
+			groupShard:    {ConfigChangeID: 1, Replicas: map[uint64]string{1: c.Addrs[0]}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("featuregate.New: %v", err)
+	}
+	t.Cleanup(func() { _ = gate.Close() })
+	if err := gate.Start(ctx, noActivations{}, adverts); err != nil {
+		t.Fatalf("gate.Start: %v", err)
+	}
+	p := newRaftPromoter(leader, gate)
+
+	// refused requires change to be refused for the two releases, with the
+	// committed membership as it was, its change index included.
+	refused := func(what string, change func() error) {
+		t.Helper()
+		before, err := leader.SyncGetShardMembership(ctx, groupShard)
+		if err != nil {
+			t.Fatalf("SyncGetShardMembership: %v", err)
+		}
+		var mixed *mixedReleaseError
+		if err := change(); !errors.As(err, &mixed) || mixed.Address != c.Addrs[1] || mixed.Release != older {
+			t.Fatalf("%s while node 2 runs %s = %v, want *mixedReleaseError naming it", what, older, err)
+		}
+		after, err := leader.SyncGetShardMembership(ctx, groupShard)
+		if err != nil {
+			t.Fatalf("SyncGetShardMembership: %v", err)
+		}
+		if after.ConfigChangeID != before.ConfigChangeID {
+			t.Fatalf("%s changed the membership: voters %v, observers %v", what, after.Nodes, after.Observers)
+		}
+	}
+	add := func() error { return p.addObserver(ctx, groupShard, 2, c.Addrs[1]) }
+	promote := func() error { return p.PromoteObserver(ctx, groupShard, 2, c.Addrs[1]) }
+
+	refused("addObserver", add)
+	runs(release.Version())
+	if err := add(); err != nil {
+		t.Fatalf("addObserver with one release on every node: %v", err)
+	}
+	if err := follower.StartShard(nil, true, c.CreateFn(), quicraftconfig.Config{
+		ShardID: groupShard, ReplicaID: 2, IsObserver: true,
+		MemberIdentities: map[uint64]string{1: c.Identities[1]},
+	}); err != nil {
+		t.Fatalf("StartShard(observer): %v", err)
+	}
+	require.Eventually(t, func() bool {
+		return p.awaitCaughtUp(ctx, groupShard, 2) == nil
+	}, raftharness.Bound, 10*time.Millisecond, "observer replica 2 never caught up")
+
+	runs(older)
+	refused("PromoteObserver", promote)
+	runs(release.Version())
+	if err := promote(); err != nil {
+		t.Fatalf("PromoteObserver with one release on every node: %v", err)
+	}
+	m, err := p.members(ctx, groupShard)
+	if err != nil {
+		t.Fatalf("members: %v", err)
+	}
+	if len(m.voters) != 2 || len(m.observers) != 0 {
+		t.Fatalf("voters %v, observers %v; want both replicas as voters", m.voters, m.observers)
+	}
+}
+
 // staticAdverts is a cluster.MembershipStore holding fixed live advertisements.
 type staticAdverts []cluster.Member
 
@@ -230,9 +337,8 @@ func (d decidedActivation) Get(ctx context.Context, key string) ([]byte, error) 
 // TestRaftPromoter_AddObserver pins what the leader of a founded group does
 // for a placed replica: it commits it as a non-voter under the identity its
 // host has in the cluster. A host the cluster does not know, and one that does
-// not advertise a feature decided activated, are refused and change nothing. A
-// host that lacks only features which are not activated is added: the cluster
-// runs two releases, and the group was founded on the newer one.
+// not advertise a feature the group's members have, activated or not, are
+// refused and change nothing.
 func TestRaftPromoter_AddObserver(t *testing.T) {
 	c := raftharness.NewCluster(t, 2)
 	leader := c.Hosts[0]
@@ -258,8 +364,8 @@ func TestRaftPromoter_AddObserver(t *testing.T) {
 		return m
 	}
 
-	// startGate starts the founder's gate over kv; node 2 advertises nothing.
-	startGate := func(kv featuregate.ActivationKV) *featuregate.Gate {
+	// startGate starts the founder's gate over kv; node 2 has features.
+	startGate := func(kv featuregate.ActivationKV, features ...string) *featuregate.Gate {
 		t.Helper()
 		gate, err := featuregate.New(featuregate.Config{
 			Self:          featuregate.Self{ReplicaID: 1},
@@ -274,8 +380,8 @@ func TestRaftPromoter_AddObserver(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = gate.Close() })
 		if err := gate.Start(ctx, kv, staticAdverts{
-			{NodeID: 1, Address: c.Addrs[0], Features: featuregate.SupportedNames()},
-			{NodeID: 2, Address: c.Addrs[1]},
+			{NodeID: 1, Address: c.Addrs[0], Features: featuregate.SupportedNames(), ReleaseVersion: release.Version()},
+			{NodeID: 2, Address: c.Addrs[1], Features: features, ReleaseVersion: release.Version()},
 		}); err != nil {
 			t.Fatalf("gate.Start: %v", err)
 		}
@@ -290,14 +396,14 @@ func TestRaftPromoter_AddObserver(t *testing.T) {
 	if err := newRaftPromoter(leader, nil).addObserver(ctx, groupShard, 3, "127.0.0.1:9"); !errors.As(err, &unknown) {
 		t.Fatalf("addObserver of an unknown host = %v, want *service.MemberIdentityError", err)
 	}
+	if err := newRaftPromoter(leader, startGate(noActivations{})).addObserver(ctx, groupShard, 2, c.Addrs[1]); !errors.As(err, &unsupported) {
+		t.Fatalf("addObserver of a node without a feature the founder has = %v, want *featuregate.UnsupportedReplicaError", err)
+	}
 	requireMembers(1, 0)
 
-	twoReleases := startGate(noActivations{})
-	if err := twoReleases.AdmitReplica(groupShard, c.Addrs[1]); !errors.As(err, &unsupported) {
-		t.Fatalf("AdmitReplica = %v, want the refusal every other way to add a replica gets", err)
-	}
-	if err := newRaftPromoter(leader, twoReleases).addObserver(ctx, groupShard, 2, c.Addrs[1]); err != nil {
-		t.Fatalf("addObserver of a node that lacks only features not activated: %v", err)
+	gate := startGate(noActivations{}, featuregate.SupportedNames()...)
+	if err := newRaftPromoter(leader, gate).addObserver(ctx, groupShard, 2, c.Addrs[1]); err != nil {
+		t.Fatalf("addObserver: %v", err)
 	}
 	if m := requireMembers(1, 1); m.observers[2] != c.Addrs[1] {
 		t.Fatalf("observers = %v, want replica 2 at %s", m.observers, c.Addrs[1])
