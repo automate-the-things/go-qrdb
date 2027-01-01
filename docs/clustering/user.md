@@ -167,7 +167,9 @@ Add the joined node to the Raft group as usual once it starts
 (`qrdb admin member add`, or dynamic membership) — or
 `qrdb admin member add-observer` to bring it in as a non-voting observer
 first, promoting it to a voter later with `qrdb admin member promote` once
-it has caught up.
+it has caught up. In the system shard (`--shard-id 1`) only a
+[system node](#which-nodes-vote-in-the-system-shard) can be a voter; add any
+other node with `add-observer`.
 
 ### Approving a join without a token
 
@@ -379,6 +381,38 @@ The first record of a node stands. A join or an add that gives a recorded
 address another key, or that names a replica ID or a key recorded for another
 address, is refused.
 
+### Which nodes vote in the system shard
+
+Shard 1, the system shard, holds the metadata of the whole cluster. Only a
+**system node**, one you record as the system tenant's own, gets a vote there.
+Every other node joins it as an observer: it has the metadata and serves
+requests, and its loss stops nothing.
+
+Say so when you admit the node:
+
+```bash
+qrdb admin join-token mint node4.example.com:63001 --ttl 1h --system-node
+# ... start node 4 with the token ...
+qrdb admin member add node4.example.com:63001 --shard-id 1 --replica-id 4
+```
+
+or later:
+
+```bash
+qrdb admin member add-observer node4.example.com:63001 --shard-id 1 --replica-id 4
+qrdb admin member system-node 4
+qrdb admin member promote 4 --shard-id 1
+```
+
+The second way is also the one for a node with a certificate issued out of
+band: `add-observer --identity` makes the record that `system-node` marks. The
+nodes that found the cluster are system nodes already. A node that
+`--dynamic-membership` adds becomes a voter if it is a system node and an
+observer if not.
+
+To take the vote from a node, remove it: `system-node --withdraw` is refused
+while the node is a member.
+
 **Growing a one-node cluster.** A node started with itself as its only peer
 runs no Raft transport, so nothing can reach it until it has one:
 
@@ -386,7 +420,7 @@ runs no Raft transport, so nothing can reach it until it has one:
    (`--peers 1=node1.example.com:63001,2=node2.example.com:63001`). It keeps
    its data and its certificate, and now listens for Raft traffic.
 2. Mint a join token for the new node's Raft address on the founder:
-   `qrdb admin join-token mint node2.example.com:63001 --ttl 1h`.
+   `qrdb admin join-token mint node2.example.com:63001 --ttl 1h --system-node`.
 3. Start the new node with the same peers, `--join` and the join flags above.
    It gets the founder's identity with its certificate.
 4. Admit it: `qrdb admin member add node2.example.com:63001 --shard-id 1
@@ -744,6 +778,11 @@ No member signed a certificate for a node at that address. Check that the
 address is the one its join token was minted for. If the certificate was issued
 out of band, print its identity with
 `qrdbd node-identity --cert <its certificate>` and pass it with `--identity`.
+
+**`member add` or `member promote` says the node is not recorded as a system
+node.** Only a system node votes in the system shard. Add the node with
+`qrdb admin member add-observer`, or, if it is the system tenant's own, record
+it first: see [above](#which-nodes-vote-in-the-system-shard).
 
 **`member add` says the identity contradicts the committed identity.** The
 cluster already committed a different key for that replica or host, or signed a

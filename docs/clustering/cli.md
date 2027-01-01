@@ -117,6 +117,11 @@ needs `--identity`, printed from its certificate by
 `qrdbd node-identity --cert`; without it the add is refused with a message
 saying so. An `--identity` that contradicts the committed one is refused.
 
+The replica is a voter. In the system shard (shard 1) only a node recorded with
+[`member system-node`](#qrdb-admin-member-system-node-replica-id) can be one;
+any other node is refused with `not recorded as a system node`, and is added
+with `member add-observer`.
+
 | Flag | Type | Meaning |
 |---|---|---|
 | `--shard-id` | uint | shard ID (required) |
@@ -182,7 +187,10 @@ could not reach; it is not retried.
 Promote a committed observer of a shard to a voter, keeping the address and
 identity the shard already committed for it; nothing restarts. Refused with
 `admin member promote: ... not a committed observer` for a replica that is
-absent, already a voter, or a witness.
+absent, already a voter, or a witness, and, in the system shard, with
+`not recorded as a system node` for an observer on a node that
+[`member system-node`](#qrdb-admin-member-system-node-replica-id) has not
+recorded.
 
 | Flag | Type | Meaning |
 |---|---|---|
@@ -236,7 +244,9 @@ qrdb admin member system-node 4
 qrdb admin member system-node 4 --withdraw
 ```
 
-Refused for a replica number that no standing admission has. A node can also
+Refused for a replica number that no standing admission has. `--withdraw` is
+refused while the node holds a replica of the system shard: remove the node
+first. A node can also
 be recorded when it is admitted, with `--system-node` on
 `qrdb admin join-token mint` or `qrdb admin join-request approve`.
 

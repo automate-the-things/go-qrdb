@@ -200,9 +200,42 @@ claims. The replica number is the joiner's to ask for, and it is refused if it
 is taken. A node with a certificate issued out of band has no record until
 `member add --identity` names its key (`qrdbd node-identity --cert`).
 
-The record supplies the identity and nothing else. `member add` still decides
-whether the node becomes a member, and the feature gate and the node's
-advertisement apply to it as to any other add.
+The record supplies the identity, and says whether the node is one of the
+system tenant's own ([below](#who-votes-in-the-system-shard)). `member add`
+still decides whether the node becomes a member, and the feature gate and the
+node's advertisement apply to it as to any other add.
+
+#### Who votes in the system shard
+
+The system shard holds every tenant's placement, members and policy, so its
+majority belongs to the system tenant: a replica votes there only on a node the
+join ledger records as a **system node**. Every other node is a member without
+a vote. It receives the log, keeps a copy, routes by it, and no majority needs
+it.
+
+| Change of the system shard | A system node | Any other node |
+|---|---|---|
+| `member add` | a voter | refused with `NotSystemNodeError` |
+| `member add-observer` | an observer | an observer |
+| `member promote`, with or without an attestation | a voter | refused with `NotSystemNodeError` |
+| a node that dynamic membership finds | a voter | an observer |
+
+- **One check, where the change is proposed.** The shard's leader reads the
+  ledger in the request that proposes the change, so the answer is the same on
+  every transport and through every node. A ledger that cannot be read, and a
+  record of another replica number or another key, give no vote.
+- **The administrator says it, never the node**: on the join token, on the
+  approval, or with `member system-node` once the node is admitted. An
+  attestation says what a machine is, not whose it is, and gives no vote.
+- **The founders are system nodes.** A node that founds the cluster records the
+  voters of the membership it founds, each with the identity that membership
+  commits. A founder that cannot write the record does not finish its start.
+- **The record is not taken from a member.** Withdrawing it is refused with
+  `SystemNodeMemberError` while the node holds a replica of the system shard.
+  Remove the node, which bans its key in the shard; it comes back with a new
+  key, as a new node without the record.
+
+No other shard is concerned: their voters are placed as before.
 
 **The first record stands.** An address has one record by its key. A replica
 number and an identity each have one holder through a claim under
@@ -1001,8 +1034,9 @@ the WAL directory (see `storage-latency-observability` in
   as a non-voting observer in the first place (`service.ObserverMemberAdder`,
   `qrdb admin member add-observer`) reuses the identical permission for the
   identical reason — it is how an operator reaches `member promote`'s
-  success path at all: a plain `member add` always votes, so `add-observer`
-  is the only way to create the observer `member promote` promotes. Both are served on every transport — see
+  success path at all: `member add` makes a voter or is refused, so
+  `add-observer` is the only way to create the observer `member promote`
+  promotes. Both are served on every transport — see
   [api.md](api.md#capability-matrix--node-administration).
 - **Replica state hashes are cross-scope** (`admin:state_hash`): they cover
   every tenant's shards on the node. A digest and a record count disclose no
