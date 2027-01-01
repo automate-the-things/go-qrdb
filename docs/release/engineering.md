@@ -375,7 +375,10 @@ stage's container once it exits, which is how a coverage leg hands its
 profile to the upload. The copy of the checkout into the container has
 `IN_IMAGE_COPY_WAIT` seconds (default 240): a shared daemon can accept it and
 never finish it, so past the bound it is tried once more in a new container,
-and a second time out fails the stage by name. The jobs also need the `preflight` job: on a docs-only pull
+and a second time out fails the stage by name. A stage run as another user
+(`IN_IMAGE_UID`) owns the checkout's files but not `/src` itself, so its
+product goes below a directory the step makes in the checkout first. The jobs
+also need the `preflight` job: on a docs-only pull
 request, one whose every changed file matches `DOCS_ONLY_PATTERN` (markdown,
 or under `docs/`), `lint` runs lint and deps-check and `lint-gates` the lint gates, both succeed, and
 `image` is skipped with the unit-suite jobs and `test-typescript`, the code
@@ -729,9 +732,11 @@ test on arm64 or runs a shipped binary. Three steps close that gap:
   `scripts/release-assets.sh`. `make sbom` writes one for each binary, tarball
   and Go module into `dist/`; `make sbom-image` writes the image's into `bin/`
   (`IMAGE_SBOM_DIR`), because the Release workflow builds the image in a job
-  of its own, which hands the file to the publish job. `make
-  release-assets-check` fails when an artifact has no SBOM, when an SBOM is
-  not CycloneDX, or when it names another build's SHA-256.
+  of its own, which hands the file to both reproducible builds. CI's two builds
+  have no image: `make sbom-image-standin` writes a file of that name from a
+  server tarball, never for a release. `make release-assets-check` fails when
+  an artifact has no SBOM, when an SBOM is not CycloneDX, or when it names
+  another build's SHA-256.
   `test/buildgates/release_assets_test.go` pins those refusals, and that a new
   `go.mod` gets an SBOM. They are not signed yet.
 

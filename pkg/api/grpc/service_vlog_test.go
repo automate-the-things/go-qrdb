@@ -149,6 +149,13 @@ func (f *recordingLogService) SignHead(ctx context.Context, req *service.SignHea
 	}, nil
 }
 
+func (f *recordingLogService) AddCosignatures(ctx context.Context, req *service.AddCosignaturesRequest) (*service.AddCosignaturesResponse, error) {
+	if err := f.record(ctx, "AddCosignatures", req.LogRef); err != nil {
+		return nil, err
+	}
+	return &service.AddCosignaturesResponse{Checkpoint: req.Checkpoint}, nil
+}
+
 func (f *recordingLogService) RotateKey(ctx context.Context, req *service.RotateKeyRequest) (*service.RotateKeyResponse, error) {
 	if err := f.record(ctx, "RotateKey", req.LogRef); err != nil {
 		return nil, err
