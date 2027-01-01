@@ -15,8 +15,8 @@
 // functions are those of os, except that the caller names the directory they
 // work in: each takes a root and names relative to it, and goes through an
 // os.Root on that directory. A name that leads out of the root, by ".." or by a
-// symlink anywhere in it, is refused. The root must exist, and is the one path
-// that is followed as given: tests pass their t.TempDir() or a directory they
+// symlink anywhere in it, is refused. The root must exist, an empty one names no
+// directory and is an error, and it is the one path that is followed as given: tests pass their t.TempDir() or a directory they
 // made in it.
 package testfs
 
@@ -30,7 +30,7 @@ import (
 
 // in calls do with an os.Root on root.
 func in(root string, do func(dir *os.Root) error) error {
-	dir, err := os.OpenRoot(filepath.Clean(root))
+	dir, err := os.OpenRoot(root)
 	if err != nil {
 		return err
 	}

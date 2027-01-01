@@ -103,6 +103,33 @@ func TestNamesStayBelowTheRoot(t *testing.T) {
 	require.Equal(t, "x", string(data))
 }
 
+// The root is opened as given: an empty one, and one that leads through a
+// file, name no directory, and the working directory stays as it was.
+func TestRootIsOpenedAsGiven(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "f"), []byte("kept"), 0o600))
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "d"), 0o700))
+	before := tree(t, dir)
+	for _, root := range []string{"", "f/.."} {
+		_, readErr := ReadFile(root, "f")
+		_, lstatErr := Lstat(root, "f")
+		for name, err := range map[string]error{
+			"read":      readErr,
+			"lstat":     lstatErr,
+			"write":     WriteFile(root, "f", []byte("changed"), 0o600),
+			"mkdir":     Mkdir(root, "new", 0o700),
+			"mkdir all": MkdirAll(root, "new/below", 0o700),
+			"rename":    Rename(root, "f", "moved"),
+			"remove":    Remove(root, "d"),
+			"hold mode": holdModeError(t, root, "d", 0o500),
+		} {
+			require.Error(t, err, "%s with the root %q", name, root)
+		}
+		require.Equal(t, before, tree(t, dir), "the root %q", root)
+	}
+}
+
 // fatalTB records what Fatalf is told and ends the call with a panic, as
 // testing.T ends the test.
 type fatalTB struct {
