@@ -488,6 +488,32 @@ func TestRestoreVolumeTenants_KeyDeliveryAfterFailedUnsealStays(t *testing.T) {
 	}
 }
 
+// A carried keyring is installed only over the root-key record the failed
+// unseal read.
+func TestInstallCarriedKeyring_RefusesAnUnreadRecord(t *testing.T) {
+	ctx := context.Background()
+	const tenantID = "vol-unread-record"
+
+	reg, carried := wipedNodeRegistry(t, tenantID)
+	if err := reg.RestoreVolumeTenants(ctx); err != nil {
+		t.Fatalf("RestoreVolumeTenants: %v", err)
+	}
+	tb, err := reg.GetTenant(tenantID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := tenantWrap(t, reg, tenantID)
+	reg.SetCarriedRecoveryKeyrings(map[string][]byte{tenantID: carried.keyring})
+	installed, err := reg.installCarriedKeyring(ctx, tenantID, failedUnseal{barrier: tb})
+	var installErr *CarriedKeyringInstallError
+	if installed || !errors.As(err, &installErr) || !errors.Is(err, errCarriedKeyringRecordUnread) {
+		t.Fatalf("installCarriedKeyring = %v, %v; want errCarriedKeyringRecordUnread", installed, err)
+	}
+	if !bytes.Equal(before, tenantWrap(t, reg, tenantID)) || !reg.hasCarriedKeyring(tenantID) {
+		t.Fatal("the refused install changed the record or dropped the keyring")
+	}
+}
+
 // A carried keyring is installed on the barrier whose unseal failed, not on
 // one registered for the tenant since.
 func TestInstallCarriedKeyring_RefusesAnotherBarrier(t *testing.T) {

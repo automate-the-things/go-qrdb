@@ -1588,11 +1588,15 @@ var (
 	// errCarriedKeyringBarrier is a carried keyring whose tenant was
 	// registered anew between its failed unseal and the install.
 	errCarriedKeyringBarrier = errors.New("qrdb/seal: tenant was registered anew after its unseal failed")
+	// errCarriedKeyringRecordUnread is a carried keyring whose tenant's
+	// failed unseal did not read the stored root-key record.
+	errCarriedKeyringRecordUnread = errors.New("qrdb/seal: the failed unseal did not read the root-key record")
 )
 
 // failedUnseal is what a failed auto-unseal worked on: the tenant's barrier,
 // and the guard that holds while its root-key record is as the unseal left
-// it. A carried keyring is installed over that record only.
+// it. A carried keyring is installed over that record only; the guard is zero,
+// and nothing is installed, when the unseal did not read the record.
 type failedUnseal struct {
 	barrier *TenantBarrier
 	record  kvstore.Guard
@@ -1675,6 +1679,8 @@ func (r *BarrierRegistry) installCarriedKeyring(ctx context.Context, tenantID st
 	case err != nil:
 	case tb != failed.barrier:
 		err = errCarriedKeyringBarrier
+	case failed.record.Key == "":
+		err = errCarriedKeyringRecordUnread
 	default:
 		err = tb.Barrier().replaceRecoveryKeyringOver(ctx, keyring, &failed.record)
 	}
