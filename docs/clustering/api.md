@@ -202,6 +202,7 @@ err = n.RecordNodeAdmission(ctx, node.NodeAdmissionRecord{
     RaftAddress:    "db4.example.com:63001",
     MemberIdentity: identity,
     NotAfter:       issuedCert.NotAfter,
+    SystemNode:     onSystemNodeList, // the administrator's own list
 })
 ```
 
@@ -214,15 +215,36 @@ release advertisement, as for every candidate.
 The first record of a number, an address or an identity stands, until the
 certificate ends without the node being a member, or the cluster removes the
 member. The same record again is accepted, and a later `NotAfter` is taken
-over. A refused record leaves the ledger as it was:
+over.
+
+`SystemNode` says that the node is [one of the system tenant's
+own](#system-nodes-post-v1clustermemberssystem-node); without it the node is
+recorded as none. Setting it takes what the other ways to say it take: on a node
+with authentication the context carries a principal of the system tenant that
+holds `admin:system_node`, the cluster feature `system-node-record` is active,
+and the act is audited. A record without it asks for none of this.
+
+`SystemNode` is part of what a second record repeats. A record with another
+value is refused, and the first stands; the administrator changes the value with
+the [verb](#system-nodes-post-v1clustermemberssystem-node). Two records may
+differ:
+
+- A record that renews a member (the member's own identity and a later
+  `NotAfter`) may leave `SystemNode` out. The member keeps what is recorded.
+- A node that so far was only added by hand, or only recorded itself at its
+  boot, takes `SystemNode: true` from its first record.
+
+A refused record leaves the ledger as it was:
 
 | Refusal | When |
 |---|---|
-| `*cluster.MemberIdentityConflictError` | the address is recorded or committed with another identity or another number |
+| `*cluster.MemberIdentityConflictError` | the address is recorded or committed with another identity or another number, or the node is recorded with another `SystemNode` |
 | `*cluster.MemberAddressMismatchError` | the number or the identity is recorded or committed at another address |
 | `quicraft.ErrNodeRemoved`, `quicraft.ErrRemovedMemberIdentity` | the cluster removed the number or the identity; neither is used again |
 | `*clusterenroll.RetiredJoinIdentityError`, `*clusterenroll.ExistingMemberError` | the node's join identity was retired; its join through a token or an approval is still in flight |
 | `*cluster.MemberIdentityFormatError`, `*clusterenroll.InvalidJoinIdentityError` | the identity is not `spki:<64 hex digits>`; the number is zero, the address is no node ID, or the certificate has already ended |
+| `*feature.NotActiveError` | `SystemNode` is set, and a member of the cluster may not know it yet |
+| `*rbac.PermissionDeniedError`, `auth.ErrUnauthenticated` | `SystemNode` is set, and the context's principal may not say so, or there is none |
 | `*cluster.MembershipReadError` | the committed membership could not be read; trying again may succeed |
 | `*node.ClusterJoinError` | the node is sealed (it wraps `seal.ErrSealed`) or its services are not up |
 
@@ -648,7 +670,10 @@ them.
 The join ledger records with a node's admission whether the node is one of the
 system tenant's own (`system_node`). An administrator says so in one of three
 ways: `"system_node": true` on a join token, the same on an approval, or this
-verb for a node that is already admitted. An admission that does not say it
+verb for a node that is already admitted. A layer that embeds the database and
+admits nodes itself says so with
+[its record of the admission](#recording-an-admission-from-an-embedding-layer),
+under the same permission, feature and audit. An admission that does not say it
 records none, and so does a record written before the field existed. A node
 never says it of itself: no announcement and no signing request carries it. A
 member that renews its admission with the key it was admitted on keeps what
@@ -682,9 +707,10 @@ feature.
 | the caller is of another tenant, or lacks `admin:system_node` | `403` |
 | member-side CSR join not configured on this node | `501` — `*service.ClusterJoinTokenNotConfiguredError` |
 
-Each of the three is audited as an event of the system tenant with the
+Each of them is audited as an event of the system tenant with the
 principal, the node and the value: `cluster.system_node.join_token`,
-`cluster.system_node.join_approval` and `cluster.system_node.set`. The first
+`cluster.system_node.join_approval`, `cluster.system_node.set`, and
+`cluster.system_node.admission` for an embedding layer's record. The first
 event is written before the change, under `auth.audit_failure_policy`; the
 second tells its outcome:
 
@@ -692,7 +718,7 @@ second tells its outcome:
 |---|---|
 | `success` | is recorded with the value. A write whose reply was lost is read back, and counts when the record is there |
 | `failure:not-recorded` | is not: the request was refused, or the store proved that it wrote nothing |
-| `failure:outcome-unknown` | may be: the write failed without that proof, and the record was not there, or could not be read, afterwards. Say it again with the verb, or look the request up |
+| `failure:outcome-unknown` | may be: the write failed without that proof, and the record was not there, or could not be read, afterwards. Say it again with the verb, or look the request up. An embedding layer's record is not read back: record it again |
 
 A node without an audit trail, as an embedded one that is given no audit
 logger, writes the same events to its process log.

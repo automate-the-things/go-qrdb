@@ -30,7 +30,7 @@ import (
 func TestRecordNodeAdmission(t *testing.T) {
 	ctx := context.Background()
 	svc, host := ledgerAdmin(kvstore.NewMemoryKVStore())
-	if err := RecordNodeAdmission(ctx, svc, 4, "four.example:1", identityNewNode, time.Now().Add(time.Hour)); err != nil {
+	if err := RecordNodeAdmission(ctx, svc, 4, "four.example:1", identityNewNode, time.Now().Add(time.Hour), false); err != nil {
 		t.Fatalf("RecordNodeAdmission: %v", err)
 	}
 	if err := svc.AddMember(ctx, shard.ShardKV, 4, "four.example:1", ""); err != nil {
@@ -62,7 +62,7 @@ func TestRecordNodeAdmission_Refused(t *testing.T) {
 		"an identity that is no key": {bound, 4, "four", IdentityInvalid, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
-			err := RecordNodeAdmission(context.Background(), tc.admin, tc.replica, "four.example:1", tc.identity, time.Now().Add(time.Hour))
+			err := RecordNodeAdmission(context.Background(), tc.admin, tc.replica, "four.example:1", tc.identity, time.Now().Add(time.Hour), false)
 			var mie *MemberIdentityError
 			if !errors.As(err, &mie) || mie.Refusal() != tc.refusal || mie.ReplicaID != tc.replica || mie.ShardID != shard.ShardKV {
 				t.Fatalf("RecordNodeAdmission = %v, want *MemberIdentityError with refusal %d", err, tc.refusal)
@@ -93,7 +93,7 @@ func TestRecordNodeAdmission_EngineRefusals(t *testing.T) {
 		"no number":        {0, identityNewNode, quicraft.ErrZeroReplicaID, true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			err := RecordNodeAdmission(context.Background(), svc, tc.replica, "four.example:1", tc.identity, time.Now().Add(time.Hour))
+			err := RecordNodeAdmission(context.Background(), svc, tc.replica, "four.example:1", tc.identity, time.Now().Add(time.Hour), false)
 			cause := tc.want
 			var invalid *clusterenroll.InvalidJoinIdentityError
 			if errors.As(err, &invalid) != tc.invalid {

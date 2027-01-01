@@ -16,13 +16,16 @@
 package node
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/spiffe"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -94,6 +97,102 @@ func TestNode_EmbedderRecordsAnAdmission(t *testing.T) {
 	}
 	if got := members.Identities[joiner.ReplicaID]; got != joiner.MemberIdentity {
 		t.Fatalf("committed identity = %q, want the recorded %q", got, joiner.MemberIdentity)
+	}
+}
+
+// recordedSystemNode reports whether n's join ledger records the node at
+// raftAddr as one of the system tenant's own.
+func recordedSystemNode(ctx context.Context, t *testing.T, n *Node, raftAddr string) bool {
+	t.Helper()
+	key := "__sys:cluster_join_identities/" + spiffe.NodeURI(testTrustDomain, raftAddr)
+	value, err := n.svcNode.Load().KV.Get(ctx, key)
+	if err != nil {
+		t.Fatalf("Get %s: %v", key, err)
+	}
+	var rec struct {
+		SystemNode bool `json:"system_node"`
+	}
+	if err := json.Unmarshal(bytes.TrimPrefix(value, []byte("admitted:")), &rec); err != nil {
+		t.Fatalf("join ledger record %q: %v", value, err)
+	}
+	return rec.SystemNode
+}
+
+// A node that the layer above admits without saying that it is a system node
+// is recorded as none and is added as an observer. Neither the repeat of its
+// record nor its membership makes it one.
+func TestNode_EmbedderAdmissionWithoutTheMarkIsAnObserver(t *testing.T) {
+	ca, replicas := newFormationReplicas(t, 3)
+	nodes, err := bootFormationCluster(t, ca, replicas, func(self uint64) string {
+		return peerIdentitySpecs(t, self, replicas)
+	})
+	if err != nil {
+		t.Fatalf("NewClusteredNode: %v", err)
+	}
+	n := nodes[awaitAgreedLeader(t, nodes)-1]
+	admin, ok := n.AdminService().(*service.AdminService)
+	if !ok {
+		t.Fatalf("admin service is a %T", n.AdminService())
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), clusterFormationBudget)
+	defer cancel()
+	// The refusal below is for the contradiction, not for a mark that some
+	// member does not know yet.
+	awaitActivatedFeatures(t, ctx, nodes)
+
+	joiner := admittedNode(t, newOperatorCA(t), 4, "127.0.0.1:1")
+	recordOnce(t, n, joiner)
+	recordOnce(t, n, joiner)
+	advertiseJoiner(ctx, t, n, joiner.ReplicaID, joiner.RaftAddress)
+	if err := admin.AddObserverMember(ctx, shard.ShardKV, joiner.ReplicaID, joiner.RaftAddress, ""); err != nil {
+		t.Fatalf("adding the admitted node: %v", err)
+	}
+	members, err := service.CommittedMembers(admin).SyncGetShardMembership(ctx, shard.ShardKV)
+	if err != nil {
+		t.Fatalf("SyncGetShardMembership: %v", err)
+	}
+	if _, voter := members.Nodes[joiner.ReplicaID]; voter || members.Observers[joiner.ReplicaID] != joiner.RaftAddress {
+		t.Fatalf("voters %v, observers %v; want the node as an observer only", members.Nodes, members.Observers)
+	}
+
+	says := joiner
+	says.SystemNode, says.NotAfter = true, joiner.NotAfter.Add(time.Hour)
+	var conflict *cluster.MemberIdentityConflictError
+	var refused *service.MemberIdentityError
+	if err := n.RecordNodeAdmission(ctx, says); !errors.As(err, &conflict) || !errors.As(err, &refused) || refused.Refusal() != service.IdentityConflict {
+		t.Fatalf("a second record that says it is a system node = %v (%T), want the typed conflict", err, err)
+	}
+	if recordedSystemNode(ctx, t, n, joiner.RaftAddress) {
+		t.Fatal("the node is recorded as a system node, and no admission of it stands that says so")
+	}
+}
+
+// A node that the layer above says is a system node is recorded as one, and a
+// later record that does not say so is refused and changes nothing.
+func TestNode_EmbedderRecordsASystemNode(t *testing.T) {
+	ctx := context.Background()
+	ca := newOperatorCA(t)
+	n, _ := singleMemberClustered(t, false)
+	system, customer := admittedNode(t, ca, 2, "127.0.0.1:1"), admittedNode(t, ca, 3, "127.0.0.1:2")
+	system.SystemNode = true
+	for range 2 {
+		recordOnce(t, n, system)
+		recordOnce(t, n, customer)
+	}
+	for _, rec := range []NodeAdmissionRecord{system, customer} {
+		if got := recordedSystemNode(ctx, t, n, rec.RaftAddress); got != rec.SystemNode {
+			t.Fatalf("replica %d is recorded as a system node: %t, want %t", rec.ReplicaID, got, rec.SystemNode)
+		}
+	}
+
+	silent := system
+	silent.SystemNode = false
+	var conflict *cluster.MemberIdentityConflictError
+	if err := n.RecordNodeAdmission(ctx, silent); !errors.As(err, &conflict) {
+		t.Fatalf("a second record that does not say it is a system node = %v (%T), want the typed conflict", err, err)
+	}
+	if !recordedSystemNode(ctx, t, n, system.RaftAddress) {
+		t.Fatal("the refused record took the mark away")
 	}
 }
 
