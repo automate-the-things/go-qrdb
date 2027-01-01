@@ -22,6 +22,9 @@ Fixed:
 - **`RepairIndexes` refuses a role that is being deleted (#3132).** It returns
   a `RoleDeletingError`, and gives back the entries it wrote when the delete
   starts during the repair.
+- **`UpdateRole` and `DeleteRole` write the record they read (#3132).** A
+  stored role whose id is not valid UTF-8 can be renamed, updated and deleted
+  by that id.
 - **A role name that is not valid UTF-8 is refused on create and on rename
   (#3132).** The name index and the record kept different spellings of it, so
   the role was found under neither.

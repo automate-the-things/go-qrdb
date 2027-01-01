@@ -1156,6 +1156,9 @@ func (s *kvRoleStore) updateRoleOnce(ctx context.Context, req *UpdateRoleRequest
 	if err != nil {
 		return nil, false, err
 	}
+	// The record's JSON replaces invalid UTF-8 in an id; its keys hold the id
+	// as the request spells it, and the writes below go to those keys.
+	existing.ID = req.ID
 	prior := *existing
 	nameChanged, err := checkRoleUpdate(existing, req)
 	if err != nil {
@@ -1580,6 +1583,9 @@ func (s *kvRoleStore) markDeleting(ctx context.Context, id string) (*Role, []byt
 		if s.holders == nil {
 			return nil, nil, &HolderRevokerRequiredError{ID: id}
 		}
+		// The record is written under the key it was read from. Its JSON
+		// replaces invalid UTF-8 in an id, so the decoded id can differ.
+		r.ID = id
 		if r.Deleting {
 			return r, base, nil
 		}
