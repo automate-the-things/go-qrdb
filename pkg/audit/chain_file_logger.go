@@ -325,6 +325,9 @@ func NewFileLoggerIn(dir, name string, opts ...ChainFileOption) (*ChainFileLogge
 		return nil, err
 	}
 
+	trailWriters.Lock()
+	trailWriters.open[l] = struct{}{}
+	trailWriters.Unlock()
 	return l, nil
 }
 
@@ -971,6 +974,9 @@ func (l *ChainFileLogger) VerifyChainSet(ctx context.Context) (*ChainVerificatio
 // Close flushes and closes the underlying file, and releases the trail's
 // directory. It is idempotent.
 func (l *ChainFileLogger) Close() error {
+	trailWriters.Lock()
+	delete(trailWriters.open, l)
+	trailWriters.Unlock()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.closed {

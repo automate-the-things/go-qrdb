@@ -33,6 +33,8 @@ import (
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 	"github.com/jeremyhahn/go-quicraft/pkg/logdb"
 
+	"github.com/jeremyhahn/go-qrdb/internal/trailhook"
+	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/backend/raft"
 	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
@@ -1799,6 +1801,73 @@ func TestLocalUnitProvider_CaptureTakenAgainWhenTheUnitsChange(t *testing.T) {
 	}
 }
 
+// TestLocalUnitProvider_CaptureHoldsTheRotatedTrail checks a capture against
+// the logger that writes the trail while it rotates: the trail of every
+// capture, restored, is one whole chain from the first record on, with every
+// event recorded before the capture began, and the restored node's logger
+// continues it.
+func TestLocalUnitProvider_CaptureHoldsTheRotatedTrail(t *testing.T) {
+	ctx := context.Background()
+	n := newStandaloneNode(t)
+	logger, err := audit.NewFileLogger(n.audit, audit.WithMaxBytes(1024), audit.WithSyncPerWrite(false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = logger.Close() })
+	var emitted atomic.Int64
+	emit := func() {
+		if err := logger.Emit(ctx, audit.AuditEvent{Actor: "alice", Resource: "kv", Action: "put", Outcome: audit.OutcomeSuccess}); err != nil {
+			t.Errorf("Emit: %v", err)
+		}
+		emitted.Add(1)
+	}
+	for range 50 {
+		emit()
+	}
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				emit()
+			}
+		}
+	}()
+	defer func() { close(stop); <-stopped }()
+
+	for range 10 {
+		before := emitted.Load()
+		c, err := n.provider().Capture(ctx, nil)
+		if err != nil {
+			t.Fatalf("Capture: %v", err)
+		}
+		if c.AuditOffset != int64(len(c.Audit)) {
+			t.Errorf("audit offset = %d, want the captured %d bytes", c.AuditOffset, len(c.Audit))
+		}
+		dst := newStandaloneNode(t)
+		if err := dst.provider().RestoreAudit(ctx, c.Audit); err != nil {
+			t.Fatalf("RestoreAudit: %v", err)
+		}
+		restored, err := audit.NewFileLogger(dst.audit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := restored.Emit(ctx, audit.AuditEvent{Actor: "alice", Resource: "kv", Action: "after", Outcome: audit.OutcomeSuccess}); err != nil {
+			t.Errorf("Emit after the restore: %v", err)
+		}
+		chain, err := restored.VerifyChainSet(ctx)
+		if err := errors.Join(err, restored.Close()); err != nil {
+			t.Fatalf("the restored trail: %v", err)
+		}
+		if !chain.Genesis || chain.Records <= before {
+			t.Fatalf("the restored trail holds %d records, from the first on: %t; want more than the %d recorded before the capture", chain.Records, chain.Genesis, before)
+		}
+	}
+}
+
 // TestCaptureCut_ReadRefusesAShortTrail checks that a trail cut short after
 // its offset was recorded fails the capture, and that a trail file already
 // closed is reported.
@@ -1807,11 +1876,11 @@ func TestCaptureCut_ReadRefusesAShortTrail(t *testing.T) {
 	if err := os.WriteFile(path, []byte("trail"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	f, size, err := openTrail(path)
-	if err != nil || size != 5 {
-		t.Fatalf("openTrail = %d, %v; want 5 bytes", size, err)
+	trail, err := trailhook.Snapshot(path)
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
 	}
-	c := &captureCut{trail: f, offset: size}
+	c := &captureCut{trail: trail}
 	if err := os.Truncate(path, 2); err != nil {
 		t.Fatal(err)
 	}
