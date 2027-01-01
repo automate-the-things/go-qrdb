@@ -63,7 +63,7 @@ func Capped(t *testing.T) service.PolicyServicer {
 
 // RequireTypedRefusal fills a Capped service through a client's create and
 // requires the next one to return the quota error the service returned.
-func RequireTypedRefusal(t *testing.T, create func(context.Context, *abac.Policy) (*abac.Policy, error), policy func(name string) *abac.Policy) {
+func RequireTypedRefusal(t testing.TB, create func(context.Context, *abac.Policy) (*abac.Policy, error), policy func(name string) *abac.Policy) {
 	t.Helper()
 	for _, name := range []string{"p1", "p2"} {
 		if _, err := create(t.Context(), policy(name)); err != nil {
