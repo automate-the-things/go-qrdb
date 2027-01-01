@@ -193,7 +193,7 @@ func TestCosineSIMD_RemainderPath(t *testing.T) {
 
 // TestIndex_Train_KMeansError tests error handling when k-means fails
 func TestIndex_Train_KMeansError(t *testing.T) {
-	// This test ensures the error wrapping path is covered
+	// Train reports the k-means failure in its own error.
 	config := &Config{
 		NumCentroids:   10,
 		Dimensions:     2,
