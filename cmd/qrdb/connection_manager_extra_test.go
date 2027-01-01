@@ -18,6 +18,8 @@ package main
 import (
 	"context"
 	"errors"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -64,6 +66,28 @@ func TestConnectionManager_Connect_Embedded_FeatureDisabled(t *testing.T) {
 	}
 }
 
+// missingCAConfig returns an external connection whose CA file does not exist.
+// Connecting it fails while the TLS configuration is built, before any dial, so
+// the outcome does not depend on what listens at the address.
+func missingCAConfig(t *testing.T) *ConnectionConfig {
+	t.Helper()
+	return &ConnectionConfig{
+		Transport: "grpc",
+		Address:   "localhost:1",
+		CAFile:    filepath.Join(t.TempDir(), "missing-ca.pem"),
+	}
+}
+
+// requireMissingCAState fails the test unless s is the error state of a
+// connect refused because the CA file of p cannot be read.
+func requireMissingCAState(t *testing.T, s *ConnectionState, p ConnectionProfile) {
+	t.Helper()
+	want := "failed to read CA file " + p.External.CAFile
+	if s == nil || s.Status != connectionStatusError || !strings.Contains(s.Error, want) {
+		t.Fatalf("state = %+v, want status %q with a cause containing %q", s, connectionStatusError, want)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // GetState — after Connect stores a connection
 // ---------------------------------------------------------------------------
@@ -78,10 +102,7 @@ func TestConnectionManager_GetState_AfterConnect(t *testing.T) {
 		ID:   "ext-getstate",
 		Name: "External GetState",
 		Type: connectionTypeExternal,
-		External: &ConnectionConfig{
-			Transport: "grpc",
-			Address:   "localhost:1", // bad address → error state stored
-		},
+		External: missingCAConfig(t),
 	}
 	if err := m.SaveProfile(p); err != nil {
 		t.Fatalf("SaveProfile: %v", err)
@@ -100,9 +121,7 @@ func TestConnectionManager_GetState_AfterConnect(t *testing.T) {
 	if s == nil || *s != *state {
 		t.Fatalf("GetState = %+v, want the state Connect returned: %+v", s, state)
 	}
-	if s.Status != connectionStatusError || s.Error == "" {
-		t.Fatalf("GetState = %+v, want status %q with its cause", s, connectionStatusError)
-	}
+	requireMissingCAState(t, s, p)
 }
 
 // ---------------------------------------------------------------------------
@@ -187,10 +206,7 @@ func TestConnectionManager_Startup_WithProfile(t *testing.T) {
 		ID:   "auto-connect-profile",
 		Name: "AutoConnect",
 		Type: connectionTypeExternal,
-		External: &ConnectionConfig{
-			Transport: "grpc",
-			Address:   "localhost:1", // bad → auto-connect fails gracefully
-		},
+		External: missingCAConfig(t),
 	}
 	if err := m.SaveProfile(p); err != nil {
 		t.Fatalf("SaveProfile: %v", err)
@@ -204,9 +220,7 @@ func TestConnectionManager_Startup_WithProfile(t *testing.T) {
 	if len(profiles) != 1 || profiles[0].ID != p.ID {
 		t.Fatalf("expected startup to load profile %q, got %+v", p.ID, profiles)
 	}
-	if s := m2.GetState(p.ID); s == nil || s.Status != connectionStatusError {
-		t.Fatalf("state after a failed auto-connect = %+v, want status %q", s, connectionStatusError)
-	}
+	requireMissingCAState(t, m2.GetState(p.ID), p)
 }
 
 // ---------------------------------------------------------------------------
