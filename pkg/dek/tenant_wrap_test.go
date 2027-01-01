@@ -235,8 +235,8 @@ func TestTenantWrap_SealedTenantIsUnavailable(t *testing.T) {
 			}
 			return stores.Resolve(ctx, id)
 		}), nil)
-		if err := call(late); !errors.Is(err, ErrKeyringUnavailable) {
-			t.Errorf("%s on a tenant sealed midway = %v, want ErrKeyringUnavailable", name, err)
+		if err := call(late); !errors.Is(err, ErrKeyringUnavailable) || errors.Is(err, ErrKeyWrapFailed) {
+			t.Errorf("%s on a tenant sealed midway = %v, want ErrKeyringUnavailable alone", name, err)
 		}
 	}
 	assertOpens(t, k, "", sealed, "s3cret")
