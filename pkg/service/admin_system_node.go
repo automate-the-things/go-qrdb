@@ -52,7 +52,9 @@ const (
 type SystemNodeSetter interface {
 	// SetSystemNode records in the join ledger whether the node admitted as
 	// replicaID of the system shard is the system tenant's. It returns
-	// *UnknownReplicaError when no standing admission has that number.
+	// *UnknownReplicaError when no standing admission has that number. The
+	// record is not withdrawn from a member of the system shard, nor while it
+	// is being added to it: that is *SystemNodeMemberError.
 	SetSystemNode(ctx context.Context, replicaID uint64, systemNode bool) error
 }
 
@@ -97,9 +99,24 @@ func (s *AdminService) SetSystemNode(ctx context.Context, replicaID uint64, syst
 		if ledger == nil {
 			return &ClusterJoinTokenNotConfiguredError{}
 		}
+		if !systemNode {
+			// The adds that give a vote run on the leader, so only there
+			// does the withdrawal see one under way.
+			if err := s.awaitAddLeader(ctx, "set-system-node", shard.ShardKV); err != nil {
+				return err
+			}
+			s.systemVotes.mu.Lock()
+			defer s.systemVotes.mu.Unlock()
+			if s.systemVotes.underWay[replicaID] > 0 {
+				return &SystemNodeMemberError{ShardID: shard.ShardKV, ReplicaID: replicaID}
+			}
+		}
 		members, err := s.host.SyncGetShardMembership(ctx, shard.ShardKV)
 		if err != nil {
 			return &MembershipError{Op: "set-system-node", Err: err}
+		}
+		if !systemNode && membershipHolds(members, replicaID) {
+			return &SystemNodeMemberError{ShardID: shard.ShardKV, ReplicaID: replicaID}
 		}
 		nodeURI, recorded, err := ledger.SetSystemNode(ctx, replicaID, systemNode, cluster.MembersOf(members))
 		if err != nil {

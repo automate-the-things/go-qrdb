@@ -1150,6 +1150,10 @@ type AdminService struct {
 	// (BindMemberLedger); nil until the node has bound one.
 	memberLedger atomic.Pointer[clusterenroll.MemberLedger]
 
+	// systemVotes are the adds of a voter of the system shard under way
+	// (beginSystemVote).
+	systemVotes systemVotes
+
 	// systemNode decides and records who says that a node is the system
 	// tenant's (BindSystemNodeControls); nil until the server has bound it,
 	// and then every such act is refused.
@@ -1462,7 +1466,8 @@ const (
 // ErrStaleConfigChange means the membership moved (the next read ends the
 // resolution), a refused join attestation ends it (an attested join's
 // admission has expired or its leadership changed, and no re-proposal of it
-// can ever be made again: see checkJoinAdmission), and anything else -- a
+// can ever be made again: see checkJoinAdmission), and so does a refused vote
+// in the system shard (checkSystemVote), and anything else -- a
 // change still pending, no leader, another ambiguous wait -- is retried.
 func (s *AdminService) resolveAdd(a pendingAdd, stop <-chan struct{}) {
 	for {
@@ -1476,7 +1481,8 @@ func (s *AdminService) resolveAdd(a pendingAdd, stop <-chan struct{}) {
 		}
 		cancel()
 		switch {
-		case err == nil, errors.Is(err, quicraft.ErrClosed), errors.As(err, new(*cluster.JoinAttestationError)):
+		case err == nil, errors.Is(err, quicraft.ErrClosed), errors.As(err, new(*cluster.JoinAttestationError)),
+			errors.As(err, new(*NotSystemNodeError)):
 			return
 		case errors.Is(err, quicraft.ErrStaleConfigChange):
 			continue
@@ -1525,6 +1531,9 @@ func (s *AdminService) requestAdd(ctx context.Context, stop <-chan struct{}, sha
 		if err := s.checkJoinAdmission(admitted, shardID, replicaID); err != nil {
 			return nil, nil, err
 		}
+		if err := s.checkSystemVote(ctx, shardID, replicaID, raftAddr, identity); err != nil {
+			return nil, nil, err
+		}
 		pctx, cancel := joinProposalContext(admitted, ctx)
 		rs, err = s.host.RequestAddNodeWithIdentity(pctx, shardID, replicaID, raftAddr, identity, configChangeID)
 		if err != nil {
@@ -1540,8 +1549,10 @@ func (s *AdminService) requestAdd(ctx context.Context, stop <-chan struct{}, sha
 		rs, _, err := proposeBound(ctx)
 		return rs, err
 	}
+	voteSettled := s.beginSystemVote(shardID, replicaID)
 	rs, release, err := proposeBound(ctx)
 	if err != nil {
+		voteSettled()
 		return nil, s.translateMembershipError("add", err)
 	}
 	// awaitAdd waits for this proposal's result before it returns (an
@@ -1551,6 +1562,14 @@ func (s *AdminService) requestAdd(ctx context.Context, stop <-chan struct{}, sha
 		shardID: shardID, replicaID: replicaID, configChangeID: configChangeID, repropose: repropose,
 	}, stop)
 	release()
+	if pending == nil {
+		voteSettled()
+	} else {
+		go func() {
+			<-pending
+			voteSettled()
+		}()
+	}
 	if err != nil {
 		return pending, s.translateMembershipError("add", err)
 	}
@@ -1688,6 +1707,10 @@ func (s *AdminService) promoteMember(ctx context.Context, shardID, replicaID uin
 		}
 	}
 
+	if err := s.checkSystemVote(ctx, shardID, replicaID, addr, identity); err != nil {
+		return err
+	}
+
 	// An attested promotion is proposed under its admission's deadline, so
 	// it cannot outlive the evidence that admitted it.
 	ctx, cancel := joinProposalContext(ctx, ctx)
@@ -1713,6 +1736,10 @@ func (s *AdminService) promoteMember(ctx context.Context, shardID, replicaID uin
 func (s *AdminService) translateMembershipError(op string, err error) error {
 	if nle, ok := notLeaderRefusal(err); ok {
 		return nle
+	}
+	var notSystem *NotSystemNodeError
+	if errors.As(err, &notSystem) {
+		return notSystem
 	}
 	return &MembershipError{Op: op, Err: err}
 }

@@ -777,6 +777,10 @@ var placementRules = []rule{
 	// A promote names a replica that is not a committed observer: absent,
 	// already a voter, or a witness.
 	as(&service.MemberNotObserverError{}, FailedPrecondition),
+	// A vote in the system shard for a node that is no system node, and the
+	// withdrawal of that record from a member: an administrator resolves both.
+	as(&service.NotSystemNodeError{}, FailedPrecondition),
+	as(&service.SystemNodeMemberError{}, FailedPrecondition),
 }
 
 // lockRules are the distributed-lock conditions.
