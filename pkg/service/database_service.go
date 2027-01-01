@@ -3259,7 +3259,7 @@ func (s *DatabaseService) scaleUp(ctx context.Context, tenantID, name string, db
 	sort.Slice(newReplicas, func(i, j int) bool { return newReplicas[i].ReplicaID < newReplicas[j].ReplicaID })
 
 	current := p
-	var added int
+	var placed int
 	var loopErr error
 	for _, r := range newReplicas {
 		// Placement must be persisted BEFORE key delivery is attempted, not
@@ -3272,6 +3272,11 @@ func (s *DatabaseService) scaleUp(ctx context.Context, tenantID, name string, db
 			break
 		}
 		updated, kerr, _, err := addObserverReplica(ctx, s.raftHost, s.placementStore, s.keyDistributor, s.barrierLookup, current, r, s.localNodeID, s.joinAttestation)
+		if updated != current {
+			// Stored, and counted even if the add below it failed: the
+			// group's leader adds every replica the entry lists.
+			placed++
+		}
 		current = updated
 		if kerr != nil {
 			s.logger.Warn("clusterkeys: key distribution failed for scale-up replica, follower will reconcile",
@@ -3284,11 +3289,10 @@ func (s *DatabaseService) scaleUp(ctx context.Context, tenantID, name string, db
 			loopErr = err
 			break
 		}
-		added++
 	}
 
 	if reserved {
-		if unconsumed := int64(delta - added); unconsumed > 0 {
+		if unconsumed := int64(delta - placed); unconsumed > 0 {
 			_, _ = s.quotaUsage.DecrementQuotaUsage(ctx, tenantID, quota.ResourceTotalReplicas, unconsumed)
 		}
 	}
@@ -3299,7 +3303,7 @@ func (s *DatabaseService) scaleUp(ctx context.Context, tenantID, name string, db
 	// executed this scale (see ScaleForTenant). The placement table's RF
 	// (current.RF) is the authoritative, cluster-wide value; a missing local
 	// manager entry must never fail an otherwise-successful scale.
-	if added > 0 && db != nil {
+	if placed > 0 && db != nil {
 		if err := s.manager.UpdateReplicasForTenant(ctx, name, current.RF); err != nil {
 			s.logger.Warn("database: local manager UpdateReplicasForTenant failed after scale-up (best-effort; the placement table's RF is authoritative)",
 				slog.String("tenant", tenantID),
