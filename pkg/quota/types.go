@@ -12,65 +12,62 @@
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package quota defines per-tenant resource limits and provides a
-// Checker interface for enforcing them. A limit value of -1 means
-// unlimited and 0 means use the system default.
+// Checker interface for enforcing them. A limit that is absent is the
+// deployment's default, 0 is none and -1 is unlimited.
 package quota
 
 import "strconv"
 
 // Quotas holds per-tenant resource limits and current usage counters.
-// A Max* value of -1 means unlimited; 0 means use the system default.
+// A limit that is absent (nil) is the deployment's default, 0 is none and -1
+// is unlimited. ResolveQuotas puts the default in the place of an absent
+// limit, and Limit reads one; nothing else reads a Max* field to hold it.
 // Current* fields track actual usage and are persisted alongside the
 // tenant metadata so quota enforcement reads a single record.
 type Quotas struct {
 	// Configured limits.
-	MaxDatabases  int64 `json:"max_databases"`
-	MaxRaftGroups int64 `json:"max_raft_groups"`
+	MaxDatabases  *int64 `json:"max_databases,omitempty"`
+	MaxRaftGroups *int64 `json:"max_raft_groups,omitempty"`
 	// MaxReplicasPerGroup caps the replication factor (number of voting
 	// replicas) any single dedicated-raft database may request at create time.
-	// -1 means unlimited; 0 means use the system default. Evaluated per group;
-	// it carries no cumulative usage counter.
-	MaxReplicasPerGroup int64 `json:"max_replicas_per_group"`
+	// Evaluated per group; it carries no cumulative usage counter.
+	MaxReplicasPerGroup *int64 `json:"max_replicas_per_group,omitempty"`
 	// MaxTotalReplicas caps the aggregate number of replicas a tenant may hold
 	// across all of its dedicated-raft groups (the capacity/billing lever).
-	// -1 means unlimited; 0 means use the system default.
-	MaxTotalReplicas int64 `json:"max_total_replicas"`
-	MaxCollections   int64 `json:"max_collections"`
-	MaxKeys          int64 `json:"max_keys"`
-	MaxStorageBytes  int64 `json:"max_storage_bytes"`
+	MaxTotalReplicas *int64 `json:"max_total_replicas,omitempty"`
+	MaxCollections   *int64 `json:"max_collections,omitempty"`
+	MaxKeys          *int64 `json:"max_keys,omitempty"`
+	MaxStorageBytes  *int64 `json:"max_storage_bytes,omitempty"`
 	// MaxDatabaseSizeBytes caps the on-disk size of any single database a
-	// tenant may create. -1 means unlimited; 0 means use the system default.
-	MaxDatabaseSizeBytes int64 `json:"max_database_size_bytes"`
-	MaxUsers             int64 `json:"max_users"`
-	MaxRoles             int64 `json:"max_roles"`
-	MaxCertificates      int64 `json:"max_certificates"`
-	MaxBackups           int64 `json:"max_backups"`
-	MaxVectorDims        int64 `json:"max_vector_dims"`
-	MaxTSMetrics         int64 `json:"max_ts_metrics"`
+	// tenant may create.
+	MaxDatabaseSizeBytes *int64 `json:"max_database_size_bytes,omitempty"`
+	MaxUsers             *int64 `json:"max_users,omitempty"`
+	MaxRoles             *int64 `json:"max_roles,omitempty"`
+	MaxCertificates      *int64 `json:"max_certificates,omitempty"`
+	MaxBackups           *int64 `json:"max_backups,omitempty"`
+	MaxVectorDims        *int64 `json:"max_vector_dims,omitempty"`
+	MaxTSMetrics         *int64 `json:"max_ts_metrics,omitempty"`
 	// MaxDedicatedWALGroups caps the number of dedicated-raft groups a tenant
 	// may run with a per-tenant-KEY WAL (the tenant's Raft log barrier-encrypted
 	// under its own barrier instead of the shared system-barrier WAL). It is the
-	// capacity lever for the 4d Option C per-tenant WAL feature. -1 means
-	// unlimited; 0 means use the system default (which is 0 — opt-in only).
-	MaxDedicatedWALGroups int64 `json:"max_dedicated_wal_groups"`
+	// capacity lever for the 4d Option C per-tenant WAL feature.
+	MaxDedicatedWALGroups *int64 `json:"max_dedicated_wal_groups,omitempty"`
 	// MaxSQLiteDatabases caps the number of SQLite databases a tenant may
 	// keep in its sqlite-vfs page store (docs/sqlite-vfs/architecture.md, Q5
 	// A). It is a soft bound on growth: two concurrent creators can both pass
-	// at the limit minus one, and the storage quota is the hard bound. -1
-	// means unlimited; 0 means use the system default (as for
-	// MaxDedicatedWALGroups).
-	MaxSQLiteDatabases int64 `json:"max_sqlite_databases"`
+	// at the limit minus one, and the storage quota is the hard bound.
+	MaxSQLiteDatabases *int64 `json:"max_sqlite_databases,omitempty"`
 
 	// SystemBarrierQuota governs whether an ISOLATED tenant may opt to use the
 	// shared SYSTEM barrier for its data instead of a dedicated barrier, and how
 	// much system-tenant storage it may consume doing so (in bytes). It is the
 	// admin's lever for controlling system-tenant disk consumption:
 	//   0  -> the "use the system barrier" option is NOT available to the tenant
-	//         (the secure/default-deny value);
+	//         (the secure/default-deny value, and the default);
 	//   -1 -> unlimited;
 	//   >0 -> permitted up to this many bytes (checked against
 	//         CurrentSystemBarrierBytes).
-	SystemBarrierQuota int64 `json:"system_barrier_quota"`
+	SystemBarrierQuota *int64 `json:"system_barrier_quota,omitempty"`
 
 	// Current usage counters (persisted with the tenant record).
 	CurrentDatabases          int64 `json:"current_databases,omitempty"`
@@ -95,26 +92,56 @@ type Quotas struct {
 }
 
 // AllowsSystemBarrier reports whether an isolated tenant may opt to use the
-// shared system barrier. The option is available iff SystemBarrierQuota is
-// non-zero (>0 = capped at that many bytes, -1 = unlimited); a quota of 0 (the
-// default) makes the option unavailable.
+// shared system barrier: its limit is unlimited or above 0. The default is 0,
+// which makes the option unavailable.
 func (q *Quotas) AllowsSystemBarrier() bool {
-	return q.SystemBarrierQuota != 0
+	limit := q.systemBarrierLimit()
+	return limit == unlimited || limit > 0
 }
 
 // SystemBarrierBytesRemaining returns how many more bytes the tenant may consume
 // via the system-barrier option: a large sentinel for unlimited (-1), else the
-// configured quota minus current usage (never negative). Zero means either the
-// option is unavailable or the quota is exhausted.
+// limit minus current usage (never negative). Zero means either the option is
+// unavailable or the quota is exhausted.
 func (q *Quotas) SystemBarrierBytesRemaining() int64 {
-	if q.SystemBarrierQuota < 0 {
+	limit := q.systemBarrierLimit()
+	if limit == unlimited {
 		return 1<<62 - 1
 	}
-	rem := q.SystemBarrierQuota - q.CurrentSystemBarrierBytes
-	if rem < 0 {
-		return 0
+	return max(limit-q.CurrentSystemBarrierBytes, 0)
+}
+
+// systemBarrierLimit is the limit of system_barrier_bytes: the tenant's own
+// value, or the default the dimension was registered with.
+func (q *Quotas) systemBarrierLimit() int64 {
+	if q.SystemBarrierQuota != nil {
+		return *q.SystemBarrierQuota
 	}
-	return rem
+	return builtinLimits[dimensionSystemBarrierBytes]
+}
+
+// ResolveQuotas is the one resolution of a tenant's limits: each limit is the
+// tenant's own, else the one of defaults, else the default its dimension was
+// registered with. The usage counters are the tenant's own. Either argument
+// may be nil and neither is changed; every limit of the result is present.
+func ResolveQuotas(own, defaults *Quotas) *Quotas {
+	var out Quotas
+	if own != nil {
+		out = *own
+	}
+	if defaults == nil {
+		defaults = &Quotas{}
+	}
+	for name, field := range limitFields {
+		value := builtinLimits[name]
+		if v := *field(&out); v != nil {
+			value = *v
+		} else if v := *field(defaults); v != nil {
+			value = *v
+		}
+		*field(&out) = &value
+	}
+	return &out
 }
 
 // Isolation mode identifiers used by the entitlement layer. These mirror the
@@ -385,25 +412,49 @@ func (r Resource) String() string {
 	return "unknown(" + strconv.Itoa(int(r)) + ")"
 }
 
-// resourceLimits maps each Resource to the corresponding limit accessor.
-var resourceLimits = map[Resource]func(*Quotas) int64{
-	ResourceDatabases:          func(q *Quotas) int64 { return q.MaxDatabases },
-	ResourceRaftGroups:         func(q *Quotas) int64 { return q.MaxRaftGroups },
-	ResourceReplicasPerGroup:   func(q *Quotas) int64 { return q.MaxReplicasPerGroup },
-	ResourceTotalReplicas:      func(q *Quotas) int64 { return q.MaxTotalReplicas },
-	ResourceCollections:        func(q *Quotas) int64 { return q.MaxCollections },
-	ResourceKeys:               func(q *Quotas) int64 { return q.MaxKeys },
-	ResourceStorageBytes:       func(q *Quotas) int64 { return q.MaxStorageBytes },
-	ResourceDatabaseSizeBytes:  func(q *Quotas) int64 { return q.MaxDatabaseSizeBytes },
-	ResourceUsers:              func(q *Quotas) int64 { return q.MaxUsers },
-	ResourceRoles:              func(q *Quotas) int64 { return q.MaxRoles },
-	ResourceCertificates:       func(q *Quotas) int64 { return q.MaxCertificates },
-	ResourceBackups:            func(q *Quotas) int64 { return q.MaxBackups },
-	ResourceVectorDims:         func(q *Quotas) int64 { return q.MaxVectorDims },
-	ResourceTSMetrics:          func(q *Quotas) int64 { return q.MaxTSMetrics },
-	ResourceDedicatedWALGroups: func(q *Quotas) int64 { return q.MaxDedicatedWALGroups },
-	ResourceSQLiteDatabases:    func(q *Quotas) int64 { return q.MaxSQLiteDatabases },
+// resourceLimits maps each Resource to the field that holds its limit.
+var resourceLimits = map[Resource]func(*Quotas) **int64{
+	ResourceDatabases:          func(q *Quotas) **int64 { return &q.MaxDatabases },
+	ResourceRaftGroups:         func(q *Quotas) **int64 { return &q.MaxRaftGroups },
+	ResourceReplicasPerGroup:   func(q *Quotas) **int64 { return &q.MaxReplicasPerGroup },
+	ResourceTotalReplicas:      func(q *Quotas) **int64 { return &q.MaxTotalReplicas },
+	ResourceCollections:        func(q *Quotas) **int64 { return &q.MaxCollections },
+	ResourceKeys:               func(q *Quotas) **int64 { return &q.MaxKeys },
+	ResourceStorageBytes:       func(q *Quotas) **int64 { return &q.MaxStorageBytes },
+	ResourceDatabaseSizeBytes:  func(q *Quotas) **int64 { return &q.MaxDatabaseSizeBytes },
+	ResourceUsers:              func(q *Quotas) **int64 { return &q.MaxUsers },
+	ResourceRoles:              func(q *Quotas) **int64 { return &q.MaxRoles },
+	ResourceCertificates:       func(q *Quotas) **int64 { return &q.MaxCertificates },
+	ResourceBackups:            func(q *Quotas) **int64 { return &q.MaxBackups },
+	ResourceVectorDims:         func(q *Quotas) **int64 { return &q.MaxVectorDims },
+	ResourceTSMetrics:          func(q *Quotas) **int64 { return &q.MaxTSMetrics },
+	ResourceDedicatedWALGroups: func(q *Quotas) **int64 { return &q.MaxDedicatedWALGroups },
+	ResourceSQLiteDatabases:    func(q *Quotas) **int64 { return &q.MaxSQLiteDatabases },
 }
+
+// limitFields maps the name of each quota dimension of go-qrdb to the field
+// that holds its limit.
+var limitFields = func() map[string]func(*Quotas) **int64 {
+	fields := map[string]func(*Quotas) **int64{
+		dimensionSystemBarrierBytes: func(q *Quotas) **int64 { return &q.SystemBarrierQuota },
+	}
+	for r, field := range resourceLimits {
+		fields[r.String()] = field
+	}
+	return fields
+}()
+
+// builtinLimits maps the name of each quota dimension of go-qrdb to the
+// default it is registered with.
+var builtinLimits = func() map[string]int64 {
+	limits := map[string]int64{}
+	for _, d := range builtinDimensions() {
+		if d.Kind == DimensionQuota {
+			limits[d.Name] = d.Default
+		}
+	}
+	return limits
+}()
 
 // resourceCurrentUsage maps each Resource to its current-usage accessor.
 var resourceCurrentUsage = map[Resource]func(*Quotas) int64{
@@ -449,14 +500,18 @@ var resourceSetCurrent = map[Resource]func(*Quotas, int64){
 	ResourceSQLiteDatabases:    func(q *Quotas, v int64) { q.CurrentSQLiteDatabases = v },
 }
 
-// Limit returns the configured limit for the given resource. Returns
-// an error if the resource type is not recognized.
+// Limit returns the limit for the given resource: the value q holds, or the
+// default the dimension was registered with where q holds none. 0 is none and
+// -1 is unlimited. Returns an error if the resource type is not recognized.
 func (q *Quotas) Limit(r Resource) (int64, error) {
 	fn, ok := resourceLimits[r]
 	if !ok {
 		return 0, &InvalidResourceError{Resource: r}
 	}
-	return fn(q), nil
+	if v := *fn(q); v != nil {
+		return *v, nil
+	}
+	return builtinLimits[r.String()], nil
 }
 
 // CurrentUsage returns the tracked current usage for the given resource.

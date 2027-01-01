@@ -93,12 +93,10 @@ func swapTenantRecord(ctx context.Context, r tenantRecordReader, swapper tenantR
 		if err != nil {
 			return nil, err
 		}
-		inherited := inheritQuotas(r, info)
 		settle, err := mutate(info)
 		if err != nil {
 			return nil, err
 		}
-		inherited.release(info)
 		if settle == nil {
 			settle = func(error) {}
 		}
@@ -217,65 +215,44 @@ func keepUsage(limits, stored *quota.Quotas) *quota.Quotas {
 	return &next
 }
 
-// inheritedQuotaSource is what a tenant service whose records without quotas
-// of their own inherit operator-configured default limits contributes to
-// swapTenantRecord.
-type inheritedQuotaSource interface {
-	// inheritedQuotas returns a fresh copy of the limits a record without
-	// quotas of its own is held to, with every usage counter at zero, or nil
-	// when there are none (all limits at the system default).
-	inheritedQuotas() *quota.Quotas
+// deploymentQuotas is what a tenant service contributes to the resolution of a
+// limit the tenant's record leaves out.
+type deploymentQuotas interface {
+	// ResolveQuotas returns the limits info is held to, each read by itself:
+	// the record's own, else the deployment's default. The usage counters are
+	// the record's.
+	ResolveQuotas(info *TenantInfo) *quota.Quotas
 }
 
-// inheritedQuotas implements inheritedQuotaSource: the limits are the
-// default quotas TenantService.Quotas reports for a tenant with none.
-func (s *TenantService) inheritedQuotas() *quota.Quotas {
-	if s.defaultQuotas == nil {
-		return nil
-	}
-	return keepUsage(s.defaultQuotas, &quota.Quotas{})
+// Compile-time interface checks.
+var (
+	_ deploymentQuotas = (*TenantService)(nil)
+	_ deploymentQuotas = (*kvTenantService)(nil)
+)
+
+// ResolveQuotas implements deploymentQuotas over the defaults WithDefaultQuotas
+// gave the service. A nil info, a tenant with no record yet, has the defaults.
+func (s *TenantService) ResolveQuotas(info *TenantInfo) *quota.Quotas {
+	return quota.ResolveQuotas(ownQuotas(info), s.defaultQuotas)
 }
 
-// inheritance is the inherited quota a mutation was handed, as handed.
-type inheritance struct {
-	handed *quota.Quotas
-	as     quota.Quotas
+// ownQuotas returns the limits on info's record, nil when it has none.
+func ownQuotas(info *TenantInfo) *quota.Quotas {
+	if info == nil {
+		return nil
+	}
+	return info.Quotas
 }
 
-// inheritQuotas hands a record with no quotas of its own the limits it
-// inherits, so that a usage write checks the limit in force and stores its
-// counter beside that limit: a counter stored beside zero limits would make
-// TenantService.Quotas report the zero limits from then on, and the
-// inherited cap would never bind again. It returns nil when the record has
-// quotas of its own or r has no inherited limits.
-func inheritQuotas(r tenantRecordReader, info *TenantInfo) *inheritance {
-	if info.Quotas != nil {
-		return nil
+// poolReservation is what a volume pool reserves for a tenant held to limits:
+// its storage limit, or nothing where the limit is -1, since no pool can hold
+// back an unlimited amount.
+func poolReservation(limits *quota.Quotas) (int64, error) {
+	limit, err := limits.Limit(quota.ResourceStorageBytes)
+	if err != nil {
+		return 0, err
 	}
-	src, ok := r.(inheritedQuotaSource)
-	if !ok {
-		return nil
-	}
-	handed := src.inheritedQuotas()
-	if handed == nil {
-		return nil
-	}
-	info.Quotas = handed
-	return &inheritance{handed: handed, as: *handed}
-}
-
-// release takes the inherited quota back off info when the mutation left it
-// as it was handed, so a write that recorded no usage (a status or name
-// change, a release of usage the record never held) keeps the record
-// inheriting. A quota the mutation replaced (UpdateQuotas) or moved a
-// counter of stays.
-func (in *inheritance) release(info *TenantInfo) {
-	if in == nil {
-		return
-	}
-	if info.Quotas == in.handed && *in.handed == in.as {
-		info.Quotas = nil
-	}
+	return max(limit, 0), nil
 }
 
 func replaceEntitlements(entitlements *quota.Entitlements) tenantRecordMutation {
@@ -287,8 +264,10 @@ func replaceEntitlements(entitlements *quota.Entitlements) tenantRecordMutation 
 
 // incrementUsage is IncrementQuotaUsage's write: the limit is checked
 // against the committed usage, so two concurrent increments can never both
-// pass a limit only one of them fits under.
-func incrementUsage(tenantID string, resource quota.Resource, delta int64) tenantRecordMutation {
+// pass a limit only one of them fits under. The limit is the one in force, by
+// resolve; only the counter is stored, so a record that leaves the limit out
+// keeps following the deployment's default.
+func incrementUsage(resolve func(*TenantInfo) *quota.Quotas, tenantID string, resource quota.Resource, delta int64) tenantRecordMutation {
 	return func(info *TenantInfo) (func(error), error) {
 		if info.Quotas == nil {
 			info.Quotas = &quota.Quotas{}
@@ -297,11 +276,11 @@ func incrementUsage(tenantID string, resource quota.Resource, delta int64) tenan
 		if err != nil {
 			return nil, &StoreError{Op: "increment-quota", Err: err}
 		}
-		limit, err := info.Quotas.Limit(resource)
+		limit, err := resolve(info).Limit(resource)
 		if err != nil {
 			return nil, &StoreError{Op: "increment-quota", Err: err}
 		}
-		if limit > 0 && current+delta > limit {
+		if limit != -1 && current+delta > limit {
 			return nil, &QuotaExceededError{
 				TenantID: tenantID,
 				Resource: resource.String(),
