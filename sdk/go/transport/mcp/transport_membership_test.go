@@ -207,8 +207,13 @@ func TestMCP_Membership_SystemNode(t *testing.T) {
 	if err := tr.SetSystemNode(ctx, 4, false); err != nil {
 		t.Fatalf("SetSystemNode(false): %v", err)
 	}
+	// Past 2^53 a float64 no longer tells this member from its neighbour.
+	if err := tr.SetSystemNode(ctx, 9007199254740993, true); err != nil {
+		t.Fatalf("SetSystemNode(2^53+1): %v", err)
+	}
 
-	want := []string{"mint n4 1m0s true", "approve req-1 n4 true", "system-node 4 true", "system-node 4 false"}
+	want := []string{"mint n4 1m0s true", "approve req-1 n4 true", "system-node 4 true", "system-node 4 false",
+		"system-node 9007199254740993 true"}
 	if fmt.Sprint(admin.calls) != fmt.Sprint(want) {
 		t.Fatalf("calls = %q, want %q", admin.calls, want)
 	}

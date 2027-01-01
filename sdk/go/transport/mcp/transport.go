@@ -702,15 +702,15 @@ func (t *Transport) RetireJoinIdentity(ctx context.Context, nodeID, reason strin
 }
 
 // SetSystemNode records whether an admitted node is one of the system
-// tenant's own. Calls the qrdb_set_system_node MCP tool. Implements
-// transport.SystemNodeSetter.
+// tenant's own. Calls the qrdb_set_system_node MCP tool, which takes the
+// replica ID as a decimal string. Implements transport.SystemNodeSetter.
 func (t *Transport) SetSystemNode(ctx context.Context, replicaID uint64, systemNode bool) error {
 	if t.closed.Load() {
 		return &transport.ClosedError{}
 	}
 
 	_, err := t.callTool(ctx, "qrdb_set_system_node", map[string]any{
-		"replica_id":  replicaID,
+		"replica_id":  strconv.FormatUint(replicaID, 10),
 		"system_node": systemNode,
 	})
 	return err

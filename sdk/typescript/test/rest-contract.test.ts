@@ -994,6 +994,16 @@ describe('admin join-request review', () => {
             ['POST', '/v1/cluster/members/system-node', { replica_id: 4, system_node: false }],
         ]);
     });
+
+    it('sends no system-node request for a replica number that is not exact', async () => {
+        const client = await connectedClient();
+        const calls = installMockFetch({ status: 'ok' });
+
+        for (const replicaId of [2 ** 53, 9007199254740993, 4.5, 0, -1, Number.NaN]) {
+            await expect(client.admin.setSystemNode(replicaId, true)).rejects.toBeInstanceOf(UnsupportedOptionError);
+        }
+        expect(calls).toEqual([]);
+    });
 });
 
 describe('admin membership and shard controls', () => {
