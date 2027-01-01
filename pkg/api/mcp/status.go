@@ -140,11 +140,16 @@ func classifiedToolError(tool string, err error) *mcpgo.CallToolResult {
 // res's error envelope. It is a no-op for an error that carries none.
 func withRefusal(res *mcpgo.CallToolResult, err error) *mcpgo.CallToolResult {
 	if reason, md, ok := errclass.Refusal(err); ok {
-		if env, isEnvelope := res.StructuredContent.(*wire.ErrorEnvelope); isEnvelope {
-			env.Error.Reason, env.Error.Metadata = reason, md
-		}
+		setRefusal(res, reason, md)
 	}
 	return res
+}
+
+// setRefusal puts a refusal's reason and metadata on res's error envelope.
+func setRefusal(res *mcpgo.CallToolResult, reason string, md map[string]string) {
+	if env, isEnvelope := res.StructuredContent.(*wire.ErrorEnvelope); isEnvelope {
+		env.Error.Reason, env.Error.Metadata = reason, md
+	}
 }
 
 // withRetryAfter stamps the delay err names (errclass.RetryAfter) on res's

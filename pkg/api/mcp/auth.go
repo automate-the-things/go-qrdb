@@ -28,6 +28,7 @@ import (
 	mcpserver "github.com/mark3labs/mcp-go/server"
 	"google.golang.org/grpc/codes"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/api/errclass"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/publicverbs"
 	"github.com/jeremyhahn/go-qrdb/pkg/apimodule"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
@@ -36,6 +37,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/initproof"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/release"
+	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
 )
 
 // authHTTPContext authenticates the mTLS peer of an incoming MCP HTTP request
@@ -424,9 +426,26 @@ func authzToolError(err error) *mcpgo.CallToolResult {
 	code := ServiceErrorCode(authmw.GRPCError(err, codes.PermissionDenied))
 
 	if authmw.ClassifyAuthError(err).Retryable() {
-		return withRefusal(withRetryAfter(toolErrorResult("", code, "authorization unavailable, retry: "+err.Error()), err), err)
+		res := withRetryAfter(toolErrorResult("", code, "authorization unavailable, retry: "+err.Error()), err)
+		if reason := authRefusalReason(err); reason != "" {
+			setRefusal(res, reason, nil)
+		}
+		return res
 	}
 	return toolErrorResult("", code, "authorization denied: "+err.Error())
+}
+
+
+// authRefusalReason returns the reason an authentication or authorization
+// refusal carries: TENANT_SEALED for the sealed tenant of the caller's own
+// certificate, and "" for every other refusal, as on REST and gRPC. Any other
+// structured refusal err holds belongs to the store behind the decision, not
+// to the caller's request.
+func authRefusalReason(err error) string {
+	if reason, _, ok := errclass.Refusal(err); ok && reason == replicaforward.ReasonTenantSealed {
+		return reason
+	}
+	return ""
 }
 
 // limitPublicTool applies the rate-limit dimension publicverbs.Table
