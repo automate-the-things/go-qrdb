@@ -16,10 +16,15 @@ package lifecycle_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/backend"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/engine"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 )
 
 // manhattanFlat is a create whose namespace record carries the Manhattan
@@ -66,5 +71,34 @@ func TestBuildServices_StandaloneVectorNamespacesAreNotGated(t *testing.T) {
 		if _, err := node.Vector.CreateNamespace(context.Background(), req); err != nil {
 			t.Fatalf("CreateNamespace(%s, %s) on a standalone node: %v", req.DistanceMetric, req.IndexType, err)
 		}
+	}
+}
+
+// The vector store is node-local, so the built vector service records
+// vector data through the standalone node's host: nothing at the build, and
+// the feature on the first namespace.
+func TestBuildServices_StandaloneVectorRecordsDataFeatureOnFirstWrite(t *testing.T) {
+	dataDir := t.TempDir()
+	host := backend.NewLocalBackendWithLedger(engine.NewKVEngine(memory.NewStorage()), featuregate.NewDataLedger(dataDir))
+	t.Cleanup(func() { _ = host.Close() })
+	node, _ := buildRoutedIAMNodeOn(t, host)
+	if got, err := featuregate.ReadLedger(dataDir); err != nil || len(got) != 0 {
+		t.Fatalf("ledger after the build = %v, %v; want empty", got, err)
+	}
+
+	_, err := node.Vector.CreateNamespace(context.Background(), manhattanFlat())
+	if !slices.Contains(featuregate.Supported(), featuregate.VectorData) {
+		var unsupported *featuregate.UnsupportedFeatureError
+		if !errors.As(err, &unsupported) {
+			t.Fatalf("CreateNamespace on a binary without %s = %v, want *featuregate.UnsupportedFeatureError", featuregate.VectorData, err)
+		}
+		return
+	}
+	if err != nil {
+		t.Fatalf("CreateNamespace: %v", err)
+	}
+	got, err := featuregate.ReadLedger(dataDir)
+	if err != nil || !slices.Equal(got, []feature.Feature{featuregate.VectorData}) {
+		t.Fatalf("ledger after the first namespace = %v, %v; want %s", got, err, featuregate.VectorData)
 	}
 }
