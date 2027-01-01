@@ -281,7 +281,7 @@ func TestResolve_EntitlementLeftOutIsTheDefault(t *testing.T) {
 		},
 	}
 	if !reflect.DeepEqual(got, want) {
-		t.Errorf("entitlements = %+v, want %+v", got, want)
+		t.Fatalf("entitlements = %+v, want %+v", got, want)
 	}
 
 	// The result is the caller's own.
