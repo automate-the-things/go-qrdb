@@ -74,7 +74,7 @@ func serviceOn(t *testing.T, sm backend.SMAdapter, records *holds.Store, wrap fu
 	); err != nil {
 		t.Fatalf("register: %v", err)
 	}
-	s, follow, err := holds.NewService(reg, records, wrap(service.NewKVService(host, 1)), audit.NewRingBuffer(16), audit.FailClosed)
+	s, follow, err := holds.NewService(context.Background(), reg, records, wrap(service.NewKVService(host, 1)), audit.NewRingBuffer(16), audit.FailClosed)
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}

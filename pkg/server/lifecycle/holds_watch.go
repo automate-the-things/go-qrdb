@@ -25,7 +25,7 @@ type followHolds = func(ctx context.Context, w holds.WatchPrefixer, onRecovered 
 
 // newHolds returns the node's hold service: over the node's system store, with
 // the audit trail and the failure posture of the node, and with the registry
-// the embedder gave or an empty one.
+// the embedder gave or an empty one. Its listeners end when n stops.
 func newHolds(n *Node, infra Infra) (*holds.Service, followHolds, error) {
 	registry := infra.HoldRegistry
 	if registry == nil {
@@ -35,7 +35,7 @@ func newHolds(n *Node, infra Infra) (*holds.Service, followHolds, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	return holds.NewService(registry, records, n.KV, infra.AuditLogger, infra.AuditFailurePolicy)
+	return holds.NewService(n.work.context(), registry, records, n.KV, infra.AuditLogger, infra.AuditFailurePolicy)
 }
 
 // startHoldsWatch makes the node's hold service follow the hold records as
