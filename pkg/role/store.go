@@ -61,6 +61,25 @@ var _ RoleServicer = (*kvRoleStore)(nil)
 //	__sys:roles/tenant/{tenantID}/{roleID}       -> roleID (as bytes)
 //	__sys:role_idx/name/{tenantID}/{roleName}    -> roleID (as bytes)
 //
+// A name index entry holds only the role's id, and an id can be used again,
+// so the entry does not show whose it is. The role record decides, by one
+// rule:
+//
+//   - An entry is written only while its name has none, and only for a record
+//     that carries the name: the one the same request is about to write, or
+//     the one a repair has read.
+//   - An entry is removed only by the request whose write of the record gave
+//     the name up, which is a rename or the mark of a delete, and by the
+//     request that wrote the entry and whose record is not there to carry it.
+//
+// A rename and the mark of a delete replace exactly the record they read, so
+// one request alone gives a name up. With a guarded batch the entry changes
+// in one step with the record, or while the record is as it was read. With
+// single keys the entry is claimed before the record is written and removed
+// after it, and the record is read once more before an entry is removed. That
+// read and the removal are two steps. An entry that one request cannot prove
+// to be its own stays and is reported; GetRoleByName finds nothing under it.
+//
 // One index does NOT live here: the system-plane identity index that maps a
 // role id to the tenant holding it. That entry is cross-tenant by nature and
 // belongs in the system tenant's identity namespace, so it is written
@@ -1198,10 +1217,8 @@ func (s *kvRoleStore) renameRole(ctx context.Context, base []byte, r *Role, oldN
 // putClaimedRename is renameRole on a store without a guarded batch: it claims
 // the new name, writes the record and then removes the old name's entry.
 //
-// An entry holds only the role's id, so it does not show which request wrote
-// it. One rule therefore decides every removal: this rename removes an entry
-// only when it wrote the entry itself and its record write can no longer
-// commit, or when the record gave the entry's name up in this very write. In
+// By the rule of kvRoleStore it gives its claim back when its record write can
+// no longer commit, and removes the old entry when that write is made. In
 // every other case the entry stays and is reported.
 func (s *kvRoleStore) putClaimedRename(ctx context.Context, base []byte, r *Role, old kvstore.Guard) (putOutcome, error) {
 	idBytes := []byte(r.ID)
@@ -1241,18 +1258,28 @@ func (s *kvRoleStore) putClaimedRename(ctx context.Context, base []byte, r *Role
 
 // releaseOldName removes old, the index entry of the name r has just given
 // up, as it was read before the record was written. An entry that pointed to
-// r then is still that one, because no rename claims a name that has an entry.
-// An entry that was absent then and points to r now is either a repair's or
+// r then is still that one while the rule of kvRoleStore holds, because no
+// request claims a name that has an entry and no other one may remove it. The
+// record is read again all the same: when it carries the old name, the id and
+// the name were used again, and the entry is that role's and stays. An entry that was absent then and points to r now is either a repair's or
 // the claim of a later rename back to the name: it stays and is reported.
 func (s *kvRoleStore) releaseOldName(ctx context.Context, r *Role, old kvstore.Guard) error {
 	idBytes := []byte(r.ID)
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
+	defer cancel()
 	var failures []error
 	switch {
 	case bytes.Equal(old.Value, idBytes):
-		failures = s.releaseClaims(ctx, []string{old.Key}, idBytes)
+		again, err := s.recordCarries(rctx, r.ID, old.Key)
+		switch {
+		case err != nil:
+			failures = []error{err}
+		case again:
+			failures = []error{&StoreError{Op: "update", Detail: "the role record carries the old name again"}}
+		default:
+			failures = s.releaseClaims(ctx, []string{old.Key}, idBytes)
+		}
 	case old.Value == nil:
-		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
-		defer cancel()
 		held, err := s.store.Get(rctx, old.Key)
 		if err != nil {
 			failures = []error{err}
@@ -1423,17 +1450,6 @@ func (s *kvRoleStore) DeleteRole(ctx context.Context, id string) error {
 		return &ValidationError{Field: "id", Reason: "must not be empty"}
 	}
 
-	existing, err := s.GetRole(ctx, id)
-	if err != nil {
-		return err
-	}
-	if existing.System {
-		return &SystemRoleImmutableError{ID: id, Op: "deleted"}
-	}
-	if s.holders == nil {
-		return &HolderRevokerRequiredError{ID: id}
-	}
-
 	// Strip the role from every holder BEFORE anything is removed, with the
 	// record marked Deleting first. The mark is what lets the strip converge:
 	// from the moment it lands the role can no longer be assigned
@@ -1443,16 +1459,9 @@ func (s *kvRoleStore) DeleteRole(ctx context.Context, id string) error {
 	// strip that fails part-way leaves the role present and Deleting, and a
 	// retry of this call resumes it. Deleting the record first would leave the
 	// remaining holders with an identifier nothing could find again.
-	if !existing.Deleting {
-		existing.Deleting = true
-		existing.UpdatedAt = time.Now().UTC()
-		data, err := marshalRole(existing)
-		if err != nil {
-			return &StoreError{Op: "delete", Detail: "marshal deleting mark", Err: err}
-		}
-		if err := s.store.Put(ctx, primaryKey(id), data); err != nil {
-			return &StoreError{Op: "delete", Detail: "mark deleting", Err: err}
-		}
+	existing, marked, err := s.markDeleting(ctx, id)
+	if err != nil {
+		return err
 	}
 	revoked, err := s.holders.RevokeRole(ctx, existing.TenantID, id)
 	if err != nil {
@@ -1476,14 +1485,30 @@ func (s *kvRoleStore) DeleteRole(ctx context.Context, id string) error {
 	// taking it would leave this tenant's retry refused by the holder guard
 	// with its record still present — listed, undeletable, unroutable by id.
 
-	// Delete tenant index.
-	if err := s.store.Delete(ctx, tenantIndexKey(existing.TenantID, id)); err != nil {
-		return &StoreError{Op: "delete", Detail: "tenant index", Err: err}
+	// The entries go only for the record this call marked. Another delete of
+	// the same role may have finished during the strip, and removed them
+	// before the record; a record written since is not this call's.
+	current, err := s.store.Get(ctx, primaryKey(id))
+	if err != nil {
+		return newStoreError("delete", "primary lookup after the strip", err)
 	}
+	if current != nil {
+		if !bytes.Equal(current, marked) {
+			return &StoreError{
+				Op: "delete", Detail: "the role record changed during the delete",
+				Err: &tenant.ConcurrentUpdateError{TenantID: existing.TenantID, Attempts: 1},
+			}
+		}
 
-	// Delete name index.
-	if err := s.store.Delete(ctx, nameIndexKey(existing.TenantID, existing.Name)); err != nil {
-		return &StoreError{Op: "delete", Detail: "name index", Err: err}
+		// Delete tenant index.
+		if err := s.store.Delete(ctx, tenantIndexKey(existing.TenantID, id)); err != nil {
+			return &StoreError{Op: "delete", Detail: "tenant index", Err: err}
+		}
+
+		// Delete name index.
+		if err := s.store.Delete(ctx, nameIndexKey(existing.TenantID, existing.Name)); err != nil {
+			return &StoreError{Op: "delete", Detail: "name index", Err: err}
+		}
 	}
 
 	// Delete the primary record LAST: it is what a retry keys on.
@@ -1510,6 +1535,51 @@ func (s *kvRoleStore) DeleteRole(ctx context.Context, id string) error {
 	})
 
 	return nil
+}
+
+// markDeleting returns the role id marked Deleting, with the bytes its record
+// then holds. The mark replaces exactly the record that was read, so it never
+// brings back a name that a rename has given up; a record that changed first
+// is read again, at most roleWriteAttempts times.
+func (s *kvRoleStore) markDeleting(ctx context.Context, id string) (*Role, []byte, error) {
+	for attempt := 1; ; attempt++ {
+		r, base, err := s.loadRole(ctx, id)
+		if err != nil {
+			return nil, nil, err
+		}
+		if r.System {
+			return nil, nil, &SystemRoleImmutableError{ID: id, Op: "deleted"}
+		}
+		if s.holders == nil {
+			return nil, nil, &HolderRevokerRequiredError{ID: id}
+		}
+		if r.Deleting {
+			return r, base, nil
+		}
+		r.Deleting = true
+		r.UpdatedAt = time.Now().UTC()
+		marked, err := marshalRole(r)
+		if err != nil {
+			return nil, nil, &StoreError{Op: "delete", Detail: "marshal deleting mark", Err: err}
+		}
+		if _, ok := s.store.(kvstore.AtomicKVStore); !ok {
+			// Such a store takes no rename either.
+			if err := s.store.Put(ctx, primaryKey(id), marked); err != nil {
+				return nil, nil, &StoreError{Op: "delete", Detail: "mark deleting", Err: err}
+			}
+			return r, marked, nil
+		}
+		outcome, err := s.putRole(ctx, base, r, "delete")
+		if outcome == putCommitted {
+			return r, marked, nil
+		}
+		if outcome != putLost || attempt == roleWriteAttempts {
+			return nil, nil, &StoreError{Op: "delete", Detail: "mark deleting", Err: err}
+		}
+		if err := s.waitToRetry(ctx, "delete"); err != nil {
+			return nil, nil, err
+		}
+	}
 }
 
 // ListRoles returns a paginated list of roles for the given tenant by

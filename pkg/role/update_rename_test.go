@@ -339,6 +339,135 @@ func TestUpdateRole_OldNameEntryMissing(t *testing.T) {
 	}
 }
 
+// reuse creates a role with the id of the fixture's and the name a.
+func (f *renameFixture) reuse() error {
+	_, err := f.other.CreateRole(context.Background(), &CreateRoleRequest{
+		ID: f.role.ID, Name: "a", TenantID: "acme", Permissions: []permission.Permission{permission.KVGet},
+	})
+	return err
+}
+
+// A delete reads the role under the name a, and a rename to b comes first. The
+// delete then removes the renamed role, and both names are free.
+func TestDeleteRole_RenamedAfterItsRead(t *testing.T) {
+	for _, noBatch := range []bool{false, true} {
+		f := newRenameFixture(t, noBatch, WithHolderRevoker(noHolders{}))
+		f.kv.read = func(key string) {
+			if key != primaryKey(f.role.ID) {
+				return
+			}
+			f.kv.read = nil
+			if err := f.rename(f.other, "b"); err != nil {
+				t.Errorf("noBatch=%t: rename during the delete: %v", noBatch, err)
+			}
+		}
+		if err := f.svc.DeleteRole(context.Background(), f.role.ID); err != nil {
+			t.Errorf("noBatch=%t: DeleteRole: %v", noBatch, err)
+		}
+		f.requireEntries(t, map[string]bool{"a": false, "b": false})
+	}
+}
+
+// A delete reads the role under the name a. A rename to b commits, the delete
+// goes on, and a create takes the id and the name a again, all before the
+// rename removes the old entry. The created role is found under its name.
+func TestUpdateRole_IDAndOldNameUsedAgainBeforeTheCleanup(t *testing.T) {
+	ctx := context.Background()
+	f := newRenameFixture(t, true)
+	deleting := &renameStore{memKVStore: f.kv.memKVStore, noBatch: true}
+	deleter, err := NewStore(deleting, WithHolderRevoker(noHolders{}))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	hasRead, renamed, deleted := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	first := true
+	deleting.read = func(key string) {
+		if first && key == primaryKey(f.role.ID) {
+			first = false
+			close(hasRead)
+			<-renamed
+		}
+	}
+	go func() { deleted <- deleter.DeleteRole(ctx, f.role.ID) }()
+	<-hasRead
+
+	var createErr error
+	f.kv.swap = func(_ context.Context, op func() (bool, error)) (bool, error) {
+		swapped, err := op()
+		close(renamed)
+		if err := <-deleted; err != nil {
+			t.Errorf("DeleteRole: %v", err)
+		}
+		createErr = f.reuse()
+		return swapped, err
+	}
+	if err := f.rename(f.svc, "b"); err != nil {
+		t.Errorf("UpdateRole: %v", err)
+	}
+	if createErr != nil {
+		// The old entry still held the name: it is free after the cleanup.
+		if err := f.reuse(); err != nil {
+			t.Fatalf("CreateRole after the cleanup: %v", err)
+		}
+	}
+	f.requireEntries(t, map[string]bool{"a": true, "b": false})
+	requireNames(t, f.svc, f.role.ID, "a", "b")
+}
+
+// The record carries the old name again when the rename comes to remove the
+// old entry: the entry is that record's, and it stays and is reported.
+func TestUpdateRole_OldNameCarriedAgainKeepsItsEntry(t *testing.T) {
+	ctx := context.Background()
+	f := newRenameFixture(t, true)
+	f.kv.swap = func(_ context.Context, op func() (bool, error)) (bool, error) {
+		swapped, err := op()
+		for _, key := range []string{
+			nameIndexKey("acme", "a"), nameIndexKey("acme", "b"), tenantIndexKey("acme", f.role.ID), primaryKey(f.role.ID),
+		} {
+			if err := f.kv.Delete(ctx, key); err != nil {
+				t.Errorf("Delete %s: %v", key, err)
+			}
+		}
+		if err := f.reuse(); err != nil {
+			t.Errorf("CreateRole: %v", err)
+		}
+		return swapped, err
+	}
+	err := f.rename(f.svc, "b")
+	var reported *IndexCompensationError
+	if !errors.As(err, &reported) {
+		t.Errorf("UpdateRole = %v, want *IndexCompensationError", err)
+	}
+	f.requireEntries(t, map[string]bool{"a": true, "b": false})
+	requireNames(t, f.svc, f.role.ID, "a", "b")
+}
+
+// revokerFunc is a HolderRevoker that runs a function.
+type revokerFunc func() error
+
+func (r revokerFunc) RevokeRole(context.Context, string, string) (int, error) { return 0, r() }
+
+// While a delete strips the role from its holders, another delete finishes and
+// a create takes the id and the name again. The first delete leaves that role.
+func TestDeleteRole_IDUsedAgainDuringTheStrip(t *testing.T) {
+	ctx := context.Background()
+	for _, noBatch := range []bool{false, true} {
+		var f *renameFixture
+		f = newRenameFixture(t, noBatch, WithHolderRevoker(revokerFunc(func() error {
+			other, err := NewStore(&renameStore{memKVStore: f.kv.memKVStore, noBatch: noBatch}, WithHolderRevoker(noHolders{}))
+			if err != nil {
+				return err
+			}
+			return errors.Join(other.DeleteRole(ctx, f.role.ID), f.reuse())
+		})))
+		if err := f.svc.DeleteRole(ctx, f.role.ID); !errors.Is(err, tenant.ErrConcurrentUpdate) {
+			t.Errorf("noBatch=%t: DeleteRole = %v, want tenant.ErrConcurrentUpdate", noBatch, err)
+		}
+		f.requireEntries(t, map[string]bool{"a": true, "b": false})
+		requireNames(t, f.svc, f.role.ID, "a", "b")
+	}
+}
+
 // Every attempt runs under one deadline, and an update whose time is used up
 // is not tried again.
 func TestUpdateRole_OneDeadlineForAllAttempts(t *testing.T) {
