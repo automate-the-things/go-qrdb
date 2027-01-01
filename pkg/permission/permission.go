@@ -81,12 +81,17 @@ func Register(perms ...Permission) {
 	}
 }
 
-// All returns every registered permission as a sorted slice.
+// All returns every registered permission as a sorted slice, without those
+// reserved for a service principal (ReserveFor): a role that holds All() holds
+// none of them.
 func All() []Permission {
 	mu.RLock()
 	defer mu.RUnlock()
 	out := make([]Permission, 0, len(registry))
 	for p := range registry {
+		if _, reserved := principalReserved[p]; reserved {
+			continue
+		}
 		out = append(out, p)
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -148,16 +153,27 @@ func IsWildcard(p Permission) bool {
 // nothing expands to nil. The expansion is concrete by construction: a
 // wildcard that something has put in the registry (Register does not refuse
 // one) is a pattern, not a member, and is never returned.
+//
+// A permission reserved for a service principal (ReserveFor) is left out: a
+// wildcard that covers one does not include it, and one named by itself
+// expands to nil. A caller that checks a grant member by member asks
+// ReservedHolder about the grant first.
 func Expand(p Permission) []Permission {
+	mu.RLock()
+	defer mu.RUnlock()
 	if !IsWildcard(p) {
+		if _, reserved := principalReserved[p]; reserved {
+			return nil
+		}
 		return []Permission{p}
 	}
 	resource, action := Resource(p), Action(p)
-	mu.RLock()
-	defer mu.RUnlock()
 	var out []Permission
 	for candidate := range registry {
 		if IsWildcard(candidate) {
+			continue
+		}
+		if _, reserved := principalReserved[candidate]; reserved {
 			continue
 		}
 		if (resource == "*" || Resource(candidate) == resource) &&
