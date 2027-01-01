@@ -1913,7 +1913,17 @@ The routing input of the layer-4 passthrough is the SNI (SPEC row
   any transport, not only from qrdb's built-in tenant routes.
 - **`quota.Entitlements.AllowedBarrierModes` restricts which seal strategies
   a tenant may pick.** Unset, it allows the software strategies (`none`,
-  `passphrase`, `shamir`); a hardware strategy must be granted.
+  `passphrase`, `shamir`); a hardware strategy must be granted. A tenant's
+  own entitlements replace the deployment's defaults, so a deployment that must
+  keep every tenant's store encrypted leaves `none` out of a list that is not
+  empty in both. That also refuses a tenant that asks to turn the encryption of
+  its store off later (SPEC row `tenant-encryption-choice`, planned). It changes
+  no store that is already unencrypted: that one is encrypted with
+  `enable-encryption`. The list gates what a tenant asks for its own barrier and
+  nothing else. A deployment that requires encryption at rest also runs every
+  node with an encrypting barrier (`seal.enabled: true` and a `seal.strategy`
+  other than `none`): a node without one keeps what it stores unencrypted,
+  tenants of the isolation mode `prefix` included, whatever the list says.
 
 ## What this feature deliberately does not do
 
