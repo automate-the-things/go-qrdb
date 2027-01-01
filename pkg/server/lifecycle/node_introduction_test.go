@@ -35,6 +35,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/cert"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/release"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
@@ -285,7 +286,7 @@ func (p barrierProbe) IsSealed() bool {
 func TestNodeIntroduction_SealedRevocationsAnswerNobody(t *testing.T) {
 	n := memberWithCertStore(t)
 	pki := newIntroductionPKI(t)
-	url := serveNodeServiceWith(t, n, pki, cert.NewRevocationCache(n.CertProv, time.Hour), server.WithSealedWindowProbe(barrierProbe{n}))
+	url := serveNodeServiceWith(t, n, pki, cert.NewRevocationCache(n.CertProv, time.Hour))
 	ctx, cancel := context.WithTimeout(context.Background(), introTimeout)
 	defer cancel()
 	if err := n.Barrier.BarrierSeal(ctx); err != nil {
@@ -338,6 +339,54 @@ func TestNodeIntroduction_SealedWindowWritesNothing(t *testing.T) {
 	}
 	if len(keys) != 0 {
 		t.Errorf("a sealed member wrote %v", keys)
+	}
+}
+
+// heldSeal is a cluster seal that holds the node until released.
+type heldSeal struct {
+	server.ClusterSeal
+	released atomic.Bool
+}
+
+func (s *heldSeal) Refusing() bool { return !s.released.Load() }
+
+func (*heldSeal) Status(clusterseal.Barrier) clusterseal.Status {
+	return clusterseal.Status{Active: true, Local: clusterseal.LocalHeld}
+}
+
+// A member a cluster seal holds says that it is in a cluster and takes no
+// introduction, though its own barrier is open. It takes one once released.
+func TestNodeIntroduction_HeldMemberWritesNothing(t *testing.T) {
+	n := memberWithCertStore(t)
+	pki := newIntroductionPKI(t)
+	leaf, err := x509.ParseCertificate(pki.waiting.Certificate[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	admit(t, n, cluster.MemberIdentityFromCertificate(leaf))
+	seal := &heldSeal{}
+	url := serveNodeService(t, n, pki, server.WithSealedWindowProbe(barrierProbe{n}), server.WithClusterSeal(seal))
+	ctx, cancel := context.WithTimeout(context.Background(), introTimeout)
+	defer cancel()
+	client := nodeintro.NewClient(pki.waiting, pki.pool)
+	if answer, err := client.Formation(ctx, url); err != nil || !answer.InCluster {
+		t.Errorf("Formation of a held member = %+v, %v; want that it is in a cluster", answer, err)
+	}
+	waiting := nodeintro.Introduction{ReplicaID: 2, Address: waitingRaftAddr, ReleaseVersion: release.Version()}
+	var refused *nodeintro.StatusError
+	if _, err = client.Introduce(ctx, url, waiting); !errors.As(err, &refused) || refused.Status != http.StatusServiceUnavailable {
+		t.Errorf("Introduce at a held member = %v, want status 503", err)
+	}
+	keys, err := n.KV.List(ctx, featuregate.AdvertisementPrefix)
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(keys) != 0 {
+		t.Errorf("a held member wrote %v", keys)
+	}
+	seal.released.Store(true)
+	if _, err := client.Introduce(ctx, url, waiting); err != nil {
+		t.Errorf("Introduce at the released member = %v", err)
 	}
 }
 

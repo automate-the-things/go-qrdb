@@ -237,8 +237,10 @@ the node is in a cluster, or 503 when it cannot tell, so that a node that asks
 before it founds a cluster does not take a sealed member for none. The
 revocations are behind the barrier, so a sealed member also answers 503 to a
 certificate whose revocation status it did not read shortly before.
-`POST /v1/cluster/introduction` writes nothing: an introduction an open member
-would take is answered with 503, and the waiting node asks the next member.
+`POST /v1/cluster/introduction` writes nothing: every introduction is answered
+with 503, and the waiting node asks the next member. A member a cluster seal
+holds, cuts off or has not yet confirmed answers the same way, though its own
+barrier is open.
 
 ## Scoping
 

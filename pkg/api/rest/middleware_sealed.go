@@ -192,6 +192,18 @@ func sealedWindowGate(barrier sealedWindowProbe, allowlist []string, listener se
 	}
 }
 
+// refusedWhileSealed is h behind the listener's own gate with nothing on its
+// allowlist: the handler of a route that is registered as one the sealed window
+// serves, and that writes. It answers 503 while the listener's probe refuses --
+// the barrier is sealed, or a cluster seal holds the node with its barrier
+// open -- and calls h otherwise.
+func (s *Server) refusedWhileSealed(h http.HandlerFunc) http.HandlerFunc {
+	if s.sealedWindowProbe == nil || h == nil {
+		return h
+	}
+	return sealedWindowGate(s.sealedWindowProbe, []string{}, nil)(h).ServeHTTP
+}
+
 // writeSealedWindowRefusal writes a sealed-window refusal.
 func writeSealedWindowRefusal(w http.ResponseWriter, refusal sealedWindowRefusal) {
 	w.Header().Set("Content-Type", "application/json")
