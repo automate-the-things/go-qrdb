@@ -242,6 +242,53 @@ func TestRunRefusesAParentElement(t *testing.T) {
 	}
 }
 
+// An output name that is a symlink out of the directory is refused, and the
+// file it leads to keeps its contents.
+func TestRunRefusesALinkOutOfTheDirectory(t *testing.T) {
+	in := listing(
+		`{"ImportPath": "example.com/dep/a", `+depMod+`}`,
+		`{"ImportPath": "github.com/jeremyhahn/go-qrdb/cmd/qrdbd", `+repoMod+`, "Imports": ["example.com/dep/a"]}`,
+	)
+	for _, name := range []string{"deps.go", "deps_test.go"} {
+		for _, target := range []string{"absolute", "relative"} {
+			t.Run(name+"/"+target, func(t *testing.T) {
+				parent := t.TempDir()
+				dir, outside := filepath.Join(parent, "out"), filepath.Join(parent, "outside.go")
+				if err := os.Mkdir(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(outside, []byte("package kept\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				link := outside
+				if target == "relative" {
+					link = filepath.Join("..", "outside.go")
+				}
+				if err := os.Symlink(link, filepath.Join(dir, name)); err != nil {
+					t.Fatal(err)
+				}
+				var stdout, stderr bytes.Buffer
+				if code := run([]string{dir}, strings.NewReader(in), &stdout, &stderr); code != 1 {
+					t.Errorf("run = %d, want 1", code)
+				}
+				if !strings.Contains(stderr.String(), name) {
+					t.Errorf("stderr = %q, want it to name %s", stderr.String(), name)
+				}
+				if stdout.Len() != 0 {
+					t.Errorf("stdout = %q, want nothing on a failure", stdout.String())
+				}
+				got, err := os.ReadFile(outside)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(got) != "package kept\n" {
+					t.Errorf("the file outside holds %q, want it unchanged", got)
+				}
+			})
+		}
+	}
+}
+
 func TestRunFailures(t *testing.T) {
 	good := listing(
 		`{"ImportPath": "example.com/dep/a", `+depMod+`}`,
