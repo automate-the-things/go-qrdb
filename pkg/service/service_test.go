@@ -1004,8 +1004,8 @@ func TestAdminService_AddMember_Success(t *testing.T) {
 		},
 	}
 
-	svc := NewAdminService(host)
-	err := svc.AddMember(context.Background(), 1, 4, "10.0.0.4:9100", "")
+	svc := withSystemNodes(t, NewAdminService(host), systemNodeRecord{4, "10.0.0.4:9100", testIdentity(4)})
+	err := svc.AddMember(context.Background(), 1, 4, "10.0.0.4:9100", testIdentity(4))
 	if err != nil {
 		t.Fatalf("expected nil error, got %v", err)
 	}
@@ -1019,8 +1019,8 @@ func TestAdminService_AddMember_RequestError(t *testing.T) {
 		},
 	}
 
-	svc := NewAdminService(host)
-	err := svc.AddMember(context.Background(), 1, 4, "10.0.0.4:9100", "")
+	svc := withSystemNodes(t, NewAdminService(host), systemNodeRecord{4, "10.0.0.4:9100", testIdentity(4)})
+	err := svc.AddMember(context.Background(), 1, 4, "10.0.0.4:9100", testIdentity(4))
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}
@@ -1045,8 +1045,8 @@ func TestAdminService_AddMember_ResultError(t *testing.T) {
 		},
 	}
 
-	svc := NewAdminService(host)
-	err := svc.AddMember(context.Background(), 1, 4, "10.0.0.4:9100", "")
+	svc := withSystemNodes(t, NewAdminService(host), systemNodeRecord{4, "10.0.0.4:9100", testIdentity(4)})
+	err := svc.AddMember(context.Background(), 1, 4, "10.0.0.4:9100", testIdentity(4))
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}
@@ -1163,7 +1163,7 @@ func TestAdminService_PromoteMember_Success(t *testing.T) {
 		},
 	}
 
-	svc := NewAdminService(host)
+	svc := withSystemNodes(t, NewAdminService(host), systemNodeRecord{3, "127.0.0.1:5000", "spki:abc"})
 	if err := promoteMember(t, svc, 1, 3); err != nil {
 		t.Fatalf("expected nil error, got %v", err)
 	}
@@ -1205,10 +1205,7 @@ func TestAdminService_PromoteMember_GatedNeedsAttestation(t *testing.T) {
 			return auth.VerifiedAttestation{Level: auth.AttestationLevelHardware}, nil
 		}),
 	})
-	svc, ok := NewAdminService(host, WithJoinAttestation(gate)).(*AdminService)
-	if !ok {
-		t.Fatal("NewAdminService did not return *AdminService")
-	}
+	svc := withSystemNodes(t, NewAdminService(host, WithJoinAttestation(gate)), systemNodeRecord{3, observerAddr, observerID})
 	ctx := context.Background()
 	attest := func(identity, addr string) *cluster.JoinAttestation {
 		t.Helper()
@@ -1290,11 +1287,7 @@ func newGatedPromoteFixture(t *testing.T) *gatedPromoteFixture {
 			return auth.VerifiedAttestation{Level: auth.AttestationLevelHardware}, nil
 		}),
 	})
-	svc, ok := NewAdminService(f.host, WithJoinAttestation(gate)).(*AdminService)
-	if !ok {
-		t.Fatal("NewAdminService did not return *AdminService")
-	}
-	f.svc = svc
+	f.svc = withSystemNodes(t, NewAdminService(f.host, WithJoinAttestation(gate)), systemNodeRecord{3, gatedObserverAddr, gatedObserverID})
 	return f
 }
 
@@ -1596,7 +1589,7 @@ func TestAdminService_RequestAddReleasesProposalContext(t *testing.T) {
 
 	// Not an attested admission: proposed on the caller's own context.
 	proposed = nil
-	if _, err := f.svc.requestAdd(caller, nil, 1, 4, gatedObserverAddr, gatedObserverID, 0); err != nil {
+	if _, err := f.svc.requestAdd(caller, nil, 1, 3, gatedObserverAddr, gatedObserverID, 0); err != nil {
 		t.Fatalf("requestAdd without admission: %v", err)
 	}
 	if len(proposed) != 1 || proposed[0] != caller {
@@ -1704,14 +1697,14 @@ func TestAdminService_PromoteMember_RequestError(t *testing.T) {
 	sentinel := errors.New("not leader")
 	host := &mockHost{
 		memberships: map[uint64]*quicraft.Membership{
-			1: {Observers: map[uint64]string{3: "127.0.0.1:5000"}},
+			1: {Observers: map[uint64]string{3: "127.0.0.1:5000"}, Identities: map[uint64]string{3: testIdentity(3)}},
 		},
 		requestAddNodeFn: func(_ context.Context, _, _ uint64, _ string) (*quicraft.RequestState, error) {
 			return nil, sentinel
 		},
 	}
 
-	svc := NewAdminService(host)
+	svc := withSystemNodes(t, NewAdminService(host), systemNodeRecord{3, "127.0.0.1:5000", testIdentity(3)})
 	err := promoteMember(t, svc, 1, 3)
 
 	var me *MembershipError
@@ -1727,14 +1720,14 @@ func TestAdminService_PromoteMember_ResultError(t *testing.T) {
 	resultErr := errors.New("membership change in progress")
 	host := &mockHost{
 		memberships: map[uint64]*quicraft.Membership{
-			1: {Observers: map[uint64]string{3: "127.0.0.1:5000"}},
+			1: {Observers: map[uint64]string{3: "127.0.0.1:5000"}, Identities: map[uint64]string{3: testIdentity(3)}},
 		},
 		requestAddNodeFn: func(_ context.Context, _, _ uint64, _ string) (*quicraft.RequestState, error) {
 			return newCompletedRequestState(quicraft.RequestResult{Err: resultErr}), nil
 		},
 	}
 
-	svc := NewAdminService(host)
+	svc := withSystemNodes(t, NewAdminService(host), systemNodeRecord{3, "127.0.0.1:5000", testIdentity(3)})
 	err := promoteMember(t, svc, 1, 3)
 
 	var me *MembershipError
@@ -1816,8 +1809,8 @@ func TestAdminService_AddMember_NotLeaderError_RequestError(t *testing.T) {
 		},
 	}
 
-	svc := NewAdminService(host)
-	err := svc.AddMember(context.Background(), 1, 4, "10.0.0.4:9100", "")
+	svc := withSystemNodes(t, NewAdminService(host), systemNodeRecord{4, "10.0.0.4:9100", testIdentity(4)})
+	err := svc.AddMember(context.Background(), 1, 4, "10.0.0.4:9100", testIdentity(4))
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}
@@ -1855,8 +1848,8 @@ func TestAdminService_AddMember_NotLeaderError_ResultError(t *testing.T) {
 		},
 	}
 
-	svc := NewAdminService(host)
-	err := svc.AddMember(context.Background(), 1, 4, "10.0.0.4:9100", "")
+	svc := withSystemNodes(t, NewAdminService(host), systemNodeRecord{4, "10.0.0.4:9100", testIdentity(4)})
+	err := svc.AddMember(context.Background(), 1, 4, "10.0.0.4:9100", testIdentity(4))
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}

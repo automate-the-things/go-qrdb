@@ -32,6 +32,8 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	raftbackend "github.com/jeremyhahn/go-qrdb/pkg/backend/raft"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
+	"github.com/jeremyhahn/go-qrdb/pkg/clusterenroll"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
 	"github.com/jeremyhahn/go-qrdb/pkg/statemachine"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness"
@@ -79,6 +81,8 @@ type joinFixture struct {
 	identities map[uint64]string
 	createFn   sm.CreateFunc
 	gate       *cluster.JoinAttestationGate
+	// ledger is the join ledger of the leader's AdminService.
+	ledger *clusterenroll.MemberLedger
 	// reissue gives node i a new key and certificate from the CA: the
 	// fresh identity an ephemeral replica rejoins with.
 	reissue func(t *testing.T, n *joinNode)
@@ -106,7 +110,10 @@ func newJoinFixture(t *testing.T) *joinFixture {
 	if err != nil {
 		t.Fatalf("ResolveTyped(memory): %v", err)
 	}
-	f := &joinFixture{identities: map[uint64]string{}, createFn: createFn}
+	f := &joinFixture{
+		identities: map[uint64]string{}, createFn: createFn,
+		ledger: clusterenroll.NewMemberLedger(kvstore.NewMemoryKVStore(), "test.cluster"),
+	}
 	issued := 0
 	f.reissue = func(t *testing.T, n *joinNode) {
 		t.Helper()
@@ -170,6 +177,7 @@ func (f *joinFixture) leader(t *testing.T) (*quicraft.Host, *AdminService, KVSer
 			if !ok {
 				t.Fatal("NewAdminService did not return *AdminService")
 			}
+			BindMemberLedger(admin, f.ledger)
 			kv := NewKVService(adapter, shard.ShardKV)
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			err = kv.Put(ctx, "ready", []byte("1"))
@@ -277,6 +285,7 @@ func TestJoinAttestation_ClusterRefusesUnattestedAndStaleJoins(t *testing.T) {
 		t.Fatal("a refused join changed the group's membership")
 	}
 
+	recordSystemNodes(t, f.ledger, nil, systemNodeRecord{4, joiner.addr, joiner.identity})
 	if err := admin.AddMemberAttested(ctx, shard.ShardKV, 4, joiner.addr, joiner.identity, f.attest(t, admin, 4, joiner)); err != nil {
 		t.Fatalf("AddMemberAttested(fresh) = %v", err)
 	}
@@ -298,6 +307,7 @@ func TestRejoin_RolledBackDataDirTakesTheGroupsState(t *testing.T) {
 	defer cancel()
 	joiner := f.nodes[3]
 
+	recordSystemNodes(t, f.ledger, nil, systemNodeRecord{4, joiner.addr, joiner.identity})
 	if err := admin.AddMemberAttested(ctx, shard.ShardKV, 4, joiner.addr, joiner.identity, f.attest(t, admin, 4, joiner)); err != nil {
 		t.Fatalf("AddMemberAttested(4) = %v", err)
 	}
@@ -353,6 +363,11 @@ func TestRejoin_RolledBackDataDirTakesTheGroupsState(t *testing.T) {
 		t.Fatalf("RemoveMember(4) = %v", err)
 	}
 	f.reissue(t, joiner)
+	without4, err := leader.SyncGetShardMembership(ctx, shard.ShardKV)
+	if err != nil {
+		t.Fatalf("SyncGetShardMembership: %v", err)
+	}
+	recordSystemNodes(t, f.ledger, without4, systemNodeRecord{5, joiner.addr, joiner.identity})
 	if err := admin.AddMemberAttested(ctx, shard.ShardKV, 5, joiner.addr, joiner.identity, f.attest(t, admin, 5, joiner)); err != nil {
 		t.Fatalf("AddMemberAttested(5) = %v", err)
 	}

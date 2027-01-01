@@ -254,6 +254,17 @@ func (h *bindingHost) member(replicaID uint64) bool {
 	return ok
 }
 
+// newBindingAdmin is the AdminService over h whose join ledger records nodes as
+// the system tenant's, each under its testIdentity.
+func newBindingAdmin(t *testing.T, h *bindingHost, nodes ...cluster.Member) *AdminService {
+	t.Helper()
+	records := make([]systemNodeRecord, 0, len(nodes))
+	for _, n := range nodes {
+		records = append(records, systemNodeRecord{n.NodeID, n.Address, testIdentity(n.NodeID)})
+	}
+	return withSystemNodes(t, NewAdminService(h), records...)
+}
+
 // newBindingHost is an all-0.59 three-member system shard with candidates
 // advertising before membership.
 func newBindingHost(t *testing.T, candidates ...cluster.Member) *bindingHost {
@@ -331,14 +342,11 @@ func (a *mutableAdverts) restart(id uint64, rel string) {
 // requested, and returns the add's result.
 func rollbackDuringAdmission(t *testing.T, h *bindingHost, candidate cluster.Member, add func(*AdminService, context.Context, uint64, uint64, string, string) error) error {
 	t.Helper()
-	svc, ok := NewAdminService(h).(*AdminService)
-	if !ok {
-		t.Fatal("NewAdminService did not return *AdminService")
-	}
+	svc := newBindingAdmin(t, h, candidate)
 	h.pauseAddr = candidate.Address
 	done := make(chan error, 1)
 	go func() {
-		done <- add(svc, context.Background(), bindingSystemShard, candidate.NodeID, candidate.Address, "")
+		done <- add(svc, context.Background(), bindingSystemShard, candidate.NodeID, candidate.Address, testIdentity(candidate.NodeID))
 	}()
 	select {
 	case <-h.admitted:
@@ -395,21 +403,18 @@ func raceAdds(t *testing.T, h *bindingHost, first, second cluster.Member) error 
 // an observer addition can race a voter addition.
 func raceAddsVia(t *testing.T, h *bindingHost, first, second cluster.Member, addFirst, addSecond func(*AdminService, context.Context, uint64, uint64, string, string) error) error {
 	t.Helper()
-	svc, ok := NewAdminService(h).(*AdminService)
-	if !ok {
-		t.Fatal("NewAdminService did not return *AdminService")
-	}
+	svc := newBindingAdmin(t, h, first, second)
 	h.pauseAddr = second.Address
 	done := make(chan error, 1)
 	go func() {
-		done <- addSecond(svc, context.Background(), bindingSystemShard, second.NodeID, second.Address, "")
+		done <- addSecond(svc, context.Background(), bindingSystemShard, second.NodeID, second.Address, testIdentity(second.NodeID))
 	}()
 	select {
 	case <-h.admitted:
 	case <-time.After(10 * time.Second):
 		t.Fatal("the second add never reached admission")
 	}
-	if err := addFirst(svc, context.Background(), bindingSystemShard, first.NodeID, first.Address, ""); err != nil {
+	if err := addFirst(svc, context.Background(), bindingSystemShard, first.NodeID, first.Address, testIdentity(first.NodeID)); err != nil {
 		t.Fatalf("first add = %v, want admitted", err)
 	}
 	close(h.resume)
@@ -637,10 +642,7 @@ func TestAdminService_InitialConfigurationSecondNonAdjacentAddRefused(t *testing
 func serializedBoundAdds(t *testing.T, h *bindingHost, old, next cluster.Member,
 	add func(*AdminService, context.Context, uint64, uint64, string, string) error) (first, second error) {
 	t.Helper()
-	svc, ok := NewAdminService(h).(*AdminService)
-	if !ok {
-		t.Fatal("NewAdminService did not return *AdminService")
-	}
+	svc := newBindingAdmin(t, h, old, next)
 	h.pauseRequestAddr = old.Address
 	h.requested = make(chan struct{})
 	h.resumeRequest = make(chan struct{})
@@ -649,7 +651,7 @@ func serializedBoundAdds(t *testing.T, h *bindingHost, old, next cluster.Member,
 
 	firstDone := make(chan error, 1)
 	go func() {
-		firstDone <- add(svc, context.Background(), bindingSystemShard, old.NodeID, old.Address, "")
+		firstDone <- add(svc, context.Background(), bindingSystemShard, old.NodeID, old.Address, testIdentity(old.NodeID))
 	}()
 	select {
 	case <-h.requested:
@@ -658,7 +660,7 @@ func serializedBoundAdds(t *testing.T, h *bindingHost, old, next cluster.Member,
 	}
 	secondDone := make(chan error, 1)
 	go func() {
-		secondDone <- add(svc, context.Background(), bindingSystemShard, next.NodeID, next.Address, "")
+		secondDone <- add(svc, context.Background(), bindingSystemShard, next.NodeID, next.Address, testIdentity(next.NodeID))
 	}()
 	select {
 	case <-h.admitted:
@@ -739,17 +741,14 @@ func TestAdminService_AddObserverMemberBoundAddsAreSerializedThroughCommit(t *te
 func ambiguousBoundAdds(t *testing.T, h *bindingHost, old, next cluster.Member,
 	add func(*AdminService, context.Context, uint64, uint64, string, string) error) (first, second error) {
 	t.Helper()
-	svc, ok := NewAdminService(h).(*AdminService)
-	if !ok {
-		t.Fatal("NewAdminService did not return *AdminService")
-	}
+	svc := newBindingAdmin(t, h, old, next)
 	svc.resultOf = h.resultOf
 	h.ambiguousAddr = old.Address
 	h.ambiguousDelivered = make(chan quicraft.RequestResult, 1)
 	h.entered = make(chan struct{}, 2)
 	close(h.resume)
 
-	first = add(svc, context.Background(), bindingSystemShard, old.NodeID, old.Address, "")
+	first = add(svc, context.Background(), bindingSystemShard, old.NodeID, old.Address, testIdentity(old.NodeID))
 	<-h.entered
 	if h.member(old.NodeID) {
 		t.Fatal("the ambiguous add committed before commitAmbiguous")
@@ -757,7 +756,7 @@ func ambiguousBoundAdds(t *testing.T, h *bindingHost, old, next cluster.Member,
 
 	secondDone := make(chan error, 1)
 	go func() {
-		secondDone <- add(svc, context.Background(), bindingSystemShard, next.NodeID, next.Address, "")
+		secondDone <- add(svc, context.Background(), bindingSystemShard, next.NodeID, next.Address, testIdentity(next.NodeID))
 	}()
 	select {
 	case <-h.entered:
@@ -842,17 +841,14 @@ func TestAdminService_AddObserverMemberAmbiguousTimeoutStaysFenced(t *testing.T)
 func cancelledWhileFenced(t *testing.T, h *bindingHost, old, next cluster.Member,
 	add func(*AdminService, context.Context, uint64, uint64, string, string) error) (cancelled, third error) {
 	t.Helper()
-	svc, ok := NewAdminService(h).(*AdminService)
-	if !ok {
-		t.Fatal("NewAdminService did not return *AdminService")
-	}
+	svc := newBindingAdmin(t, h, old, next)
 	svc.resultOf = h.resultOf
 	h.ambiguousAddr = old.Address
 	h.ambiguousDelivered = make(chan quicraft.RequestResult, 1)
 	h.entered = make(chan struct{}, 3)
 	close(h.resume)
 
-	if err := add(svc, context.Background(), bindingSystemShard, old.NodeID, old.Address, ""); err == nil {
+	if err := add(svc, context.Background(), bindingSystemShard, old.NodeID, old.Address, testIdentity(old.NodeID)); err == nil {
 		t.Fatal("ambiguous add = nil, want its timeout error")
 	}
 	<-h.entered
@@ -861,7 +857,7 @@ func cancelledWhileFenced(t *testing.T, h *bindingHost, old, next cluster.Member
 	defer cancel()
 	cancelledDone := make(chan error, 1)
 	go func() {
-		cancelledDone <- add(svc, ctx, bindingSystemShard, next.NodeID, next.Address, "")
+		cancelledDone <- add(svc, ctx, bindingSystemShard, next.NodeID, next.Address, testIdentity(next.NodeID))
 	}()
 	select {
 	case <-h.entered:
@@ -877,7 +873,7 @@ func cancelledWhileFenced(t *testing.T, h *bindingHost, old, next cluster.Member
 
 	thirdDone := make(chan error, 1)
 	go func() {
-		thirdDone <- add(svc, context.Background(), bindingSystemShard, next.NodeID, next.Address, "")
+		thirdDone <- add(svc, context.Background(), bindingSystemShard, next.NodeID, next.Address, testIdentity(next.NodeID))
 	}()
 	select {
 	case <-h.entered:

@@ -150,7 +150,7 @@ func TestAdminService_AddProposesWhereTheLeaderIsNotElsewhere(t *testing.T) {
 					proposals++
 					return newCompletedRequestState(quicraft.RequestResult{}), nil
 				})
-				if err := op.call(context.Background(), NewAdminService(host).(*AdminService)); err != nil {
+				if err := op.call(context.Background(), withSystemNodes(t, NewAdminService(host), leaderWaitTestNodes()...)); err != nil {
 					t.Fatalf("%s: %v", op.name, err)
 				}
 				if proposals != 1 {

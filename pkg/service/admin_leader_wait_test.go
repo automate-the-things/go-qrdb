@@ -51,6 +51,11 @@ type membershipOp struct {
 
 const leaderWaitTestIdentity = "spki:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
+// leaderWaitTestNodes are the nodes membershipOps give a vote.
+func leaderWaitTestNodes() []systemNodeRecord {
+	return []systemNodeRecord{{4, "10.0.0.4:9100", leaderWaitTestIdentity}, {3, "10.0.0.3:9100", testIdentity(3)}}
+}
+
 func membershipOps() []membershipOp {
 	return []membershipOp{
 		{
@@ -85,7 +90,7 @@ func membershipOps() []membershipOp {
 			wire: func(h *mockHost, propose func() (*quicraft.RequestState, error)) {
 				h.memberships = map[uint64]*quicraft.Membership{1: {
 					Observers:  map[uint64]string{3: "10.0.0.3:9100"},
-					Identities: map[uint64]string{3: leaderWaitTestIdentity},
+					Identities: map[uint64]string{3: testIdentity(3)},
 				}}
 				h.requestAddNodeFn = func(context.Context, uint64, uint64, string) (*quicraft.RequestState, error) { return propose() }
 			},
@@ -98,8 +103,9 @@ func membershipOps() []membershipOp {
 
 // newLeaderWaitAdmin returns an AdminService over host whose leader wait
 // polls every millisecond for at most timeout.
-func newLeaderWaitAdmin(host *mockHost, timeout time.Duration) *AdminService {
-	svc := NewAdminService(host).(*AdminService)
+func newLeaderWaitAdmin(t *testing.T, host *mockHost, timeout time.Duration) *AdminService {
+	t.Helper()
+	svc := withSystemNodes(t, NewAdminService(host), leaderWaitTestNodes()...)
 	svc.leaderWaitTimeout = timeout
 	svc.leaderWaitInterval = time.Millisecond
 	return svc
@@ -122,7 +128,7 @@ func TestAdminService_MembershipWaitsForKnownLeader(t *testing.T) {
 				return newCompletedRequestState(quicraft.RequestResult{}), nil
 			})
 
-			svc := newLeaderWaitAdmin(host, 10*time.Second)
+			svc := newLeaderWaitAdmin(t, host, 10*time.Second)
 			if err := op.call(context.Background(), svc); err != nil {
 				t.Fatalf("%s while electing: %v", op.name, err)
 			}
@@ -146,7 +152,7 @@ func TestAdminService_MembershipLeaderWaitTimesOut(t *testing.T) {
 				return newCompletedRequestState(quicraft.RequestResult{}), nil
 			})
 
-			svc := newLeaderWaitAdmin(host, 20*time.Millisecond)
+			svc := newLeaderWaitAdmin(t, host, 20*time.Millisecond)
 			err := op.call(context.Background(), svc)
 			var timeout *ShardLeaderTimeoutError
 			if !errors.As(err, &timeout) {
@@ -176,7 +182,7 @@ func TestAdminService_MembershipLeaderLookupErrorIsFinal(t *testing.T) {
 				return nil, nil
 			})
 
-			svc := newLeaderWaitAdmin(host, time.Hour)
+			svc := newLeaderWaitAdmin(t, host, time.Hour)
 			err := op.call(context.Background(), svc)
 			if !errors.Is(err, quicraft.ErrShardNotFound) {
 				t.Fatalf("%s: want ErrShardNotFound, got %T: %v", op.name, err, err)
@@ -205,7 +211,7 @@ func TestAdminService_MembershipLeaderWaitHonoursContext(t *testing.T) {
 				return nil, nil
 			})
 
-			svc := newLeaderWaitAdmin(host, time.Hour)
+			svc := newLeaderWaitAdmin(t, host, time.Hour)
 			if err := op.call(ctx, svc); !errors.Is(err, context.Canceled) {
 				t.Fatalf("%s: want context.Canceled, got %T: %v", op.name, err, err)
 			}
