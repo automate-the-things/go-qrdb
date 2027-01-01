@@ -35,6 +35,7 @@ import (
 	api "github.com/jeremyhahn/go-qrdb/pkg/api"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/interfaces"
+	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/statemachine"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/vector"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -94,6 +95,10 @@ type vectorService struct {
 	// racing a create in flight. Nil means no requirement, matching this
 	// service's behavior before the cluster isolation policy existed.
 	policyReader atomic.Pointer[clusterIsolationPolicyReaderBox]
+
+	// dimensions holds a namespace's dimension to its tenant's limit at
+	// create (see SetVectorDimensionChecker). Nil enforces none.
+	dimensions atomic.Pointer[vectorDimensionCheckerBox]
 
 	// nsLocksMu guards nsLocks, the per-composite-namespace lock registry
 	// backing LockVectorNamespaceWrite/LockVectorNamespaceReclaim. Vector
@@ -324,6 +329,35 @@ func (v *vectorService) SetClusterIsolationPolicyReader(r tenant.ClusterIsolatio
 		return
 	}
 	v.policyReader.Store(&clusterIsolationPolicyReaderBox{reader: r})
+}
+
+// vectorDimensionCheckerBox holds the checker behind an atomic pointer.
+type vectorDimensionCheckerBox struct {
+	checker quota.Checker
+}
+
+// SetVectorDimensionChecker wires (or re-wires) the checker CreateNamespace
+// asks for a tenant's vector_dims limit, safe to call while the service is
+// serving requests. The limit caps each namespace on its own, so the checker's
+// counter reports zero. A nil checker enforces no limit.
+func (v *vectorService) SetVectorDimensionChecker(checker quota.Checker) {
+	if checker == nil {
+		v.dimensions.Store(nil)
+		return
+	}
+	v.dimensions.Store(&vectorDimensionCheckerBox{checker: checker})
+}
+
+// validateTenantDimension refuses a dimension above the calling tenant's
+// limit. The system tenant has none. A namespace keeps the dimension it is
+// created with, so a create is the only place to ask.
+func (v *vectorService) validateTenantDimension(ctx context.Context, dimension uint32) error {
+	tenantID := tenant.FromContext(ctx)
+	box := v.dimensions.Load()
+	if box == nil || tenantid.IsSystem(tenantID) {
+		return nil
+	}
+	return box.checker.CheckN(ctx, tenantID, quota.ResourceVectorDims, int64(dimension))
 }
 
 // =============================================================================
@@ -1149,6 +1183,12 @@ func (v *vectorService) CreateNamespace(ctx context.Context, req *CreateNamespac
 	if err := v.validateTenantCreate(ctx); err != nil {
 		if v.metrics != nil {
 			v.metrics.operationErrors.With("create_namespace", "tenant_required").Inc()
+		}
+		return nil, err
+	}
+	if err := v.validateTenantDimension(ctx, req.Dimension); err != nil {
+		if v.metrics != nil {
+			v.metrics.operationErrors.With("create_namespace", "quota_exceeded").Inc()
 		}
 		return nil, err
 	}

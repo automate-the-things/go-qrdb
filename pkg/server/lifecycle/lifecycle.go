@@ -1796,6 +1796,9 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 		if err := meterCollections(n, log); err != nil {
 			return nil, err
 		}
+		if err := limitVectorDimensions(n, log); err != nil {
+			return nil, err
+		}
 		// dbManager.Open warned for the barrier records it can classify
 		// alone; a volume- or raft-isolated tenant's needs the tenant
 		// service, which exists only now.
@@ -2080,6 +2083,35 @@ func meterCollections(n *Node, log *slog.Logger) error {
 		return err
 	}
 	collections.WithCollectionQuotaChecker(checker).WithCollectionQuotaUsage(usage, nil)
+	return nil
+}
+
+// limitVectorDimensions holds the namespaces of the node's vector service to
+// their tenant's dimension limit. Every database's vector surface creates
+// through that one service. The limit caps each namespace on its own, so the
+// counter always reports zero.
+func limitVectorDimensions(n *Node, log *slog.Logger) error {
+	vectors, ok := n.Vector.(interface {
+		SetVectorDimensionChecker(quota.Checker)
+	})
+	if !ok {
+		return nil
+	}
+	provider, ok := n.Tenant.(quota.QuotaProvider)
+	if !ok {
+		return nil
+	}
+	checker, err := quota.NewService(provider, log)
+	if err != nil {
+		return err
+	}
+	checker.RegisterCounter(quota.ResourceVectorDims, func(context.Context, string) (int64, error) {
+		return 0, nil
+	})
+	if err := checker.RequireCounters(quota.ResourceVectorDims); err != nil {
+		return err
+	}
+	vectors.SetVectorDimensionChecker(checker)
 	return nil
 }
 
