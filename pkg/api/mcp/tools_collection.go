@@ -620,19 +620,26 @@ func parseCollectionIndexes(req mcp.CallToolRequest) ([]service.IndexDefinition,
 // float64, no longer names the document. A malformed or zero ID is refused
 // with the tool error result to return.
 func parseDocumentID(req mcp.CallToolRequest) (uint64, *mcp.CallToolResult) {
-	arg, present := req.GetArguments()["id"]
+	return parseDecimalID(req, "id")
+}
+
+// parseDecimalID reads the required argument name, a non-zero uint64 in
+// decimal, exactly. A JSON number is refused, for the reason parseDocumentID
+// gives.
+func parseDecimalID(req mcp.CallToolRequest, name string) (uint64, *mcp.CallToolResult) {
+	arg, present := req.GetArguments()[name]
 	if !present {
-		return 0, mcp.NewToolResultError("id is required")
+		return 0, mcp.NewToolResultError(name + " is required")
 	}
 	// mcp.ParseString would stringify a JSON number; the number form is the
 	// lossy one, so it is refused rather than read.
 	raw, isString := arg.(string)
 	if !isString {
-		return 0, mcp.NewToolResultError("id must be a decimal string, not a JSON number")
+		return 0, mcp.NewToolResultError(name + " must be a decimal string, not a JSON number")
 	}
 	id, err := parseUint64(raw)
 	if err != nil || id == 0 {
-		return 0, mcp.NewToolResultError("id must be a non-zero decimal uint64, got " + strconv.Quote(raw))
+		return 0, mcp.NewToolResultError(name + " must be a non-zero decimal uint64, got " + strconv.Quote(raw))
 	}
 	return id, nil
 }

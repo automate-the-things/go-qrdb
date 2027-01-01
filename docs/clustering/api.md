@@ -634,7 +634,7 @@ second tells its outcome.
 | REST | `POST /v1/cluster/members/system-node`, above |
 | gRPC, Unix | `QRDBService.SetSystemNode` |
 | QUIC | `admin.SetSystemNode` |
-| MCP | the `qrdb_set_system_node` tool |
+| MCP | the `qrdb_set_system_node` tool; `replica_id` is a decimal string, and a JSON number is refused |
 | Embedded | direct in-process call, no serialization |
 
 In Go a caller type-asserts `client.Admin().(transport.SystemNodeSetter)`; the
