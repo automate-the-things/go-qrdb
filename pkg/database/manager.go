@@ -2090,17 +2090,18 @@ func (m *Manager) UpdateProtocol(name string, protocol ProtocolConfig) error {
 	if err != nil {
 		return err
 	}
-	return m.updateProtocol(db, protocol)
+	return m.updateProtocol(context.Background(), db, protocol)
 }
 
-// updateProtocol is UpdateProtocol on a resolved database.
-func (m *Manager) updateProtocol(db *Database, protocol ProtocolConfig) error {
+// updateProtocol is UpdateProtocol on a resolved database. ctx bounds the wait
+// for the etcd listener, not the update.
+func (m *Manager) updateProtocol(ctx context.Context, db *Database, protocol ProtocolConfig) error {
 	etcdChanged, err := m.updateSettings(db, func(meta *DatabaseMeta) { meta.Protocol = meta.Protocol.withSQLProtocols(protocol) })
 	if err != nil {
 		return err
 	}
 	if etcdChanged {
-		m.observeEtcd(context.Background(), db.TenantID(), db.Name())
+		m.observeEtcd(ctx, db.TenantID(), db.Name())
 	}
 
 	m.logger.Info("database protocol config updated",
@@ -2123,6 +2124,12 @@ func (m *Manager) UpdateEtcd(name string, etcd *EtcdConfig) error {
 
 // updateEtcd is UpdateEtcd on a resolved database.
 func (m *Manager) updateEtcd(db *Database, etcd *EtcdConfig) error {
+	return m.updateEtcdWithin(context.Background(), db, etcd)
+}
+
+// updateEtcdWithin is updateEtcd with ctx bounding the wait for the etcd
+// listener, not the update.
+func (m *Manager) updateEtcdWithin(ctx context.Context, db *Database, etcd *EtcdConfig) error {
 	if etcd != nil {
 		if err := etcd.Validate(); err != nil {
 			return err
@@ -2141,7 +2148,7 @@ func (m *Manager) updateEtcd(db *Database, etcd *EtcdConfig) error {
 	// enabling starts (or moves) the listener and disabling stops it. A
 	// listener that cannot follow is the caller's error: the setting is
 	// recorded, and applying it again retries the listener.
-	ctx, cancel := context.WithTimeout(context.Background(), etcdTurnTimeout)
+	ctx, cancel := context.WithTimeout(ctx, etcdTurnTimeout)
 	defer cancel()
 	return m.applyEtcd(ctx, db)
 }
@@ -2421,11 +2428,11 @@ func (m *Manager) UpdateSQL(name string, sqlCfg *SQLConfig) error {
 	if err != nil {
 		return err
 	}
-	return m.updateSQL(db, sqlCfg)
+	return m.updateSQL(context.Background(), db, sqlCfg)
 }
 
 // updateSQL is UpdateSQL on a resolved database.
-func (m *Manager) updateSQL(db *Database, sqlCfg *SQLConfig) error {
+func (m *Manager) updateSQL(ctx context.Context, db *Database, sqlCfg *SQLConfig) error {
 	if sqlCfg != nil {
 		if err := sqlCfg.Validate(); err != nil {
 			return err
@@ -2436,7 +2443,7 @@ func (m *Manager) updateSQL(db *Database, sqlCfg *SQLConfig) error {
 		return err
 	}
 	if etcdChanged {
-		m.observeEtcd(context.Background(), db.TenantID(), db.Name())
+		m.observeEtcd(ctx, db.TenantID(), db.Name())
 	}
 	m.logger.Info("database sql config updated",
 		slog.String("name", db.Name()),

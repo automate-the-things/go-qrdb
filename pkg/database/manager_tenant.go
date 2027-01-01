@@ -439,7 +439,7 @@ func (m *Manager) UpdateProtocolForTenant(ctx context.Context, name string, prot
 	if err != nil {
 		return err
 	}
-	return m.updateProtocol(db, protocol)
+	return m.updateProtocol(ctx, db, protocol)
 }
 
 // UpdateEtcdForTenant updates etcd config after verifying tenant ownership.
@@ -448,7 +448,7 @@ func (m *Manager) UpdateEtcdForTenant(ctx context.Context, name string, etcd *Et
 	if err != nil {
 		return err
 	}
-	return m.updateEtcd(db, etcd)
+	return m.updateEtcdWithin(ctx, db, etcd)
 }
 
 // UpdateRaftForTenant updates Raft config after verifying tenant ownership.
@@ -485,7 +485,7 @@ func (m *Manager) UpdateSQLForTenant(ctx context.Context, name string, sqlCfg *S
 	if err != nil {
 		return err
 	}
-	return m.updateSQL(db, sqlCfg)
+	return m.updateSQL(ctx, db, sqlCfg)
 }
 
 // CompactionOwnerForTenant returns the tenant that owns the named database

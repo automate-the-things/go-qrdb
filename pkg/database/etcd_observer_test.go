@@ -64,15 +64,20 @@ func within(t *testing.T, what string, c <-chan error) error {
 func TestEtcdObserver_BlockedCallDoesNotHoldItsCaller(t *testing.T) {
 	moved := &EtcdConfig{Enabled: true, ListenAddr: "127.0.0.1:2380"}
 	callers := map[string]struct {
-		run  func(ctx context.Context, a *Manager, db *Database) error
+		run  func(ctx context.Context, a, b *Manager) error
 		want error
 	}{
 		"update": {
-			run:  func(ctx context.Context, a *Manager, db *Database) error { return a.applyEtcd(ctx, db) },
+			run: func(ctx context.Context, a, _ *Manager) error {
+				return a.UpdateEtcdForTenant(ctx, settingsOrderDB, settingsOrderEtcd())
+			},
 			want: context.Canceled,
 		},
 		"follow": {
-			run: func(ctx context.Context, a *Manager, _ *Database) error {
+			run: func(ctx context.Context, a, b *Manager) error {
+				if err := b.UpdateEtcd(settingsOrderDB, settingsOrderEtcd()); err != nil {
+					return err
+				}
 				return a.FollowCatalogRecord(ctx, settingsOrderTenant, settingsOrderDB)
 			},
 		},
@@ -83,17 +88,13 @@ func TestEtcdObserver_BlockedCallDoesNotHoldItsCaller(t *testing.T) {
 			if err := a.UpdateEtcd(settingsOrderDB, &EtcdConfig{}); err != nil {
 				t.Fatalf("UpdateEtcd(disabled): %v", err)
 			}
-			if err := b.UpdateEtcd(settingsOrderDB, settingsOrderEtcd()); err != nil {
-				t.Fatalf("UpdateEtcd on node b: %v", err)
-			}
 			o := newBlockingObserver()
 			a.SetEtcdObserver(o.observe)
-			db, _ := a.Local(settingsOrderDB, settingsOrderTenant)
 
-			ctx, cancel := context.WithCancel(context.Background())
+			ctx, cancel := context.WithCancel(tenantContext(settingsOrderTenant))
 			defer cancel()
 			returned := make(chan error, 1)
-			go func() { returned <- caller.run(ctx, a, db) }()
+			go func() { returned <- caller.run(ctx, a, b) }()
 			<-o.entered
 			cancel()
 			select {
