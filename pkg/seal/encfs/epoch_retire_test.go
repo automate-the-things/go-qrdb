@@ -130,6 +130,74 @@ func TestRetireEpoch_DeletedFile(t *testing.T) {
 
 // TestRetireEpoch_HeaderNeverStored covers each way a fresh header is dropped
 // or replaced: none may hold its epoch until a restart.
+// headerWriteFS runs onWrite before each write to a file it creates.
+type headerWriteFS struct {
+	filesys.FS
+	onWrite func()
+}
+
+func (h headerWriteFS) Create(name string) (filesys.File, error) {
+	f, err := h.FS.Create(name)
+	return headerWriteFile{f, h.onWrite}, err
+}
+
+type headerWriteFile struct {
+	filesys.File
+	onWrite func()
+}
+
+func (f headerWriteFile) Write(p []byte) (int, error) {
+	f.onWrite()
+	return f.File.Write(p)
+}
+
+func (f headerWriteFile) WriteAt(p []byte, off int64) (int, error) {
+	f.onWrite()
+	return f.File.WriteAt(p, off)
+}
+
+// TestRetireEpoch_HeaderWritePending rotates and retires while a new file's DEK
+// is wrapped and its header is not yet written. No file names the epoch then,
+// and it must stay: the header is about to be.
+func TestRetireEpoch_HeaderWritePending(t *testing.T) {
+	for _, name := range []string{"000001.sst", "000001.log"} {
+		t.Run(name, func(t *testing.T) {
+			b := newTestBarrier(t)
+			dir := t.TempDir()
+			path := filepath.Join(dir, name)
+			pending := 0
+			fsys := New(headerWriteFS{FS: filesys.Default, onWrite: func() {
+				if pending++; pending == 1 {
+					rotateBarrier(t, b)
+				}
+				wantRetired(t, b, dir, 0)
+			}}, b)
+			f, err := fsys.Create(path)
+			if err != nil {
+				t.Fatalf("Create: %v", err)
+			}
+			if err := f.Close(); err != nil {
+				t.Fatalf("Close: %v", err)
+			}
+			if pending == 0 {
+				t.Fatal("no retirement ran before the header was written")
+			}
+
+			// The header is written and names the epoch itself.
+			wantRetired(t, b, dir, 0)
+			r, err := New(filesys.Default, b).Open(path)
+			if err != nil {
+				t.Fatalf("Open: %v", err)
+			}
+			_ = r.Close()
+			if err := os.Remove(path); err != nil {
+				t.Fatalf("Remove: %v", err)
+			}
+			wantRetired(t, b, dir, 1)
+		})
+	}
+}
+
 func TestRetireEpoch_HeaderNeverStored(t *testing.T) {
 	// torn writes a log cut inside its header while Create ran.
 	torn := func(t *testing.T, b *seal.StorageBarrier, dir string) string {
