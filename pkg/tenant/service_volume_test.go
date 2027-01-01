@@ -270,7 +270,7 @@ func TestUpdateQuotas_Volume_AdjustsCatalogReservation(t *testing.T) {
 		t.Fatalf("UpdateQuotas: %v", err)
 	}
 	if *info.Quotas.MaxStorageBytes != 12345 {
-		t.Fatalf("TenantInfo.Quotas.MaxStorageBytes = %d, want 12345", info.Quotas.MaxStorageBytes)
+		t.Fatalf("TenantInfo.Quotas.MaxStorageBytes = %d, want 12345", *info.Quotas.MaxStorageBytes)
 	}
 
 	after, err := allocator.Resolve(ctx, "acme")
