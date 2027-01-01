@@ -48,6 +48,8 @@ type Volume interface {
 type Lockable interface {
 	// Unlock makes the volume's data readable, given the key the caller
 	// derived from the now-unsealed system barrier with DeriveVolumeKey.
+	// A key that does not open the volume is an error, never a reason to
+	// create or format the volume.
 	Unlock(ctx context.Context, key VolumeKey) error
 	// Lock makes the volume's data unreadable again. Takes no key: it is
 	// the inverse of mapping the device available, not of decrypting it.

@@ -46,6 +46,10 @@ type Lockable interface {
 	// DeriveVolumeKey. Unlock of an already-unlocked volume returns nil.
 	// The caller wipes key immediately after this call returns, so an
 	// implementation that needs the key beyond the call must copy it.
+	//
+	// A key that does not open the volume is an error. An implementation
+	// never creates or formats the volume in answer to it: the volume may
+	// hold data encrypted under another key.
 	Unlock(ctx context.Context, key VolumeKey) error
 	// Lock makes the volume's data unreadable again. Lock of an
 	// already-locked volume returns nil. Lock takes no key: it is the
