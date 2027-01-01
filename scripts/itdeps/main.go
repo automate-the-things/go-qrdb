@@ -22,8 +22,8 @@
 //
 //	go list -deps -json [-test] -tags <set> <pkgs> | go run ./scripts/itdeps DIR
 //
-// reads the listing on stdin and writes DIR/deps.go and DIR/deps_test.go,
-// package itdeps: a blank import of every package outside the repository
+// reads the listing on stdin and writes DIR/deps.go and DIR/deps_test.go (DIR
+// has no ".." element), package itdeps: a blank import of every package outside the repository
 // that a repository package imports, except one that itself depends on a
 // repository package (it cannot compile without the source). Standard-library
 // imports are in it too, bar the internal and vendored ones no package
@@ -137,10 +137,15 @@ func render(imports []string) string {
 const testFile = "package itdeps\n"
 
 // writePackage writes deps.go and deps_test.go for imports into dir. An empty
-// dir is an error: cleaned, it would name the working directory.
+// dir is an error: cleaned, it would name the working directory. So is a dir
+// with a ".." element: cleaned, it would lose the element before it, which may
+// be a file or a symlink.
 func writePackage(dir string, imports []string) error {
 	if dir == "" {
 		return errors.New("the output directory is empty")
+	}
+	if slices.Contains(strings.Split(filepath.ToSlash(dir), "/"), "..") {
+		return fmt.Errorf("the output directory %q has a \"..\" element", dir)
 	}
 	root, err := openDir(filepath.Clean(dir))
 	if err != nil {

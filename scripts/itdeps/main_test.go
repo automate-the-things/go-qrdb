@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -204,6 +205,40 @@ func TestRunRefusesAnEmptyDirectory(t *testing.T) {
 	}
 	if got := readDir(t, dir); !maps.Equal(got, want) {
 		t.Errorf("the working directory holds %q, want %q", got, want)
+	}
+}
+
+// A ".." element is refused, whatever the element before it is, and the files
+// of the working directory keep their contents.
+func TestRunRefusesAParentElement(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	want := map[string]string{"deps.go": "package kept\n", "deps_test.go": "package kept_test\n", "marker": "a file\n"}
+	for name, text := range want {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	in := listing(
+		`{"ImportPath": "example.com/dep/a", `+depMod+`}`,
+		`{"ImportPath": "github.com/jeremyhahn/go-qrdb/cmd/qrdbd", `+repoMod+`, "Imports": ["example.com/dep/a"]}`,
+	)
+	for _, arg := range []string{"marker/..", "marker/../out", "absent/..", dir + "/marker/.."} {
+		t.Run(arg, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			if code := run([]string{arg}, strings.NewReader(in), &stdout, &stderr); code != 1 {
+				t.Errorf("run = %d, want 1", code)
+			}
+			if want := "itdeps: the output directory " + strconv.Quote(arg) + " has a \"..\" element\n"; stderr.String() != want {
+				t.Errorf("stderr = %q, want %q", stderr.String(), want)
+			}
+			if stdout.Len() != 0 {
+				t.Errorf("stdout = %q, want nothing on a failure", stdout.String())
+			}
+			if got := readDir(t, dir); !maps.Equal(got, want) {
+				t.Errorf("the working directory holds %q, want %q", got, want)
+			}
+		})
 	}
 }
 
