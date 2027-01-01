@@ -15,6 +15,8 @@ package service_test
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"slices"
 	"strings"
@@ -204,6 +206,47 @@ func TestSetSystemNode_NeedsItsPermission(t *testing.T) {
 			t.Fatalf("SetSystemNode with no authorizer = %v, want a refusal that names the permission", err)
 		}
 	})
+}
+
+// systemNodePeers attests every peer that has a certificate.
+type systemNodePeers struct{}
+
+func (systemNodePeers) VerifyPeer(_ context.Context, p auth.AttestedPeer) (*auth.PeerAttestation, error) {
+	return &auth.PeerAttestation{PeerThumbprint: p.Thumbprint, CollectedAt: time.Now(), Passed: true}, nil
+}
+
+// A token and an approval that set the mark take the attested peer that
+// admin:system_node asks for, although cluster:join_token asks for none.
+func TestSystemNode_TokenAndApprovalTakeAnAttestedPeer(t *testing.T) {
+	gate, err := authmw.NewPeerAttestationGate(systemNodePeers{}, authmw.PeerAttestationPolicy{
+		Permissions: []permission.Permission{permission.AdminSystemNode}, MaxEvidenceAge: time.Minute,
+	})
+	if err != nil {
+		t.Fatalf("NewPeerAttestationGate: %v", err)
+	}
+	for _, name := range []string{"token", "approval"} {
+		t.Run(name, func(t *testing.T) {
+			f := newSystemNodeFixture(t)
+			service.BindSystemNodeControls(f.admin, authmw.New(rbac.New(f.roles),
+				authmw.WithRoleResolver(f.roles), authmw.WithPeerAttestationGate(gate)), f.trail, audit.FailClosed)
+			act := f.acts(t)[name]
+			ctx := f.as(t, tenantid.System, permission.ClusterJoinToken, permission.AdminSystemNode)
+
+			var refused *authmw.PeerAttestationRefusedError
+			if err := act(ctx); !errors.As(err, &refused) || refused.Permission != permission.AdminSystemNode || f.marks(t) {
+				t.Fatalf("without a peer = %v, marked %v; want *middleware.PeerAttestationRefusedError and no mark", err, f.marks(t))
+			}
+			if _, _, err := f.admin.MintJoinToken(ctx, "seven.example:1", time.Hour, false); err != nil {
+				t.Fatalf("MintJoinToken without the mark = %v", err)
+			}
+			attested := auth.WithTLSState(ctx, &tls.ConnectionState{
+				PeerCertificates: []*x509.Certificate{{RawSubjectPublicKeyInfo: []byte("operator")}},
+			})
+			if err := act(attested); err != nil || !f.marks(t) {
+				t.Fatalf("by an attested peer = %v, marked %v; want the mark", err, f.marks(t))
+			}
+		})
+	}
 }
 
 func TestSetSystemNode_CustomerTenantsAdminRefused(t *testing.T) {

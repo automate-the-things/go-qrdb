@@ -612,8 +612,12 @@ was recorded.
 All three need permission `admin:system_node` (`ScopeCross`, platform-only,
 held by `Owner` and by the cluster `Admin` role), on a token and an approval
 **besides** `cluster:join_token`. The admin service checks it itself, so the
-check is the same one on every transport. It refuses every such request until
-the server has given it an authorizer.
+check is the same one on every transport. A token and an approval get the whole
+authorization for it, as the verb does at its entry: where the
+attested-caller gate covers `admin:system_node`, they need an attested peer
+too. The service refuses every such request until the server has given it an
+authorizer. On a server without authentication the three are as open as
+`AddMember` is.
 
 The mark is a record every member must know, so no token, approval or admission
 gets it before the cluster feature `system-node-record` is active: until every
