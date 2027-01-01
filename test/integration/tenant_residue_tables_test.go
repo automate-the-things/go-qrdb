@@ -52,25 +52,20 @@ var residueOnNode = []residueEntry{
 
 // The owners of the entries of residueStillToMove.
 const (
-	moveIdentityIndex = "slice 4 (identity-index-deleted)"
-	movePendingAdmin  = "slice 7 (pending-first-admin)"
-	moveSOPIN         = "slice 8 (so-pin-in-bootstrap-record)"
-	moveRoster        = "slice 9 (roster-in-bootstrap-record)"
-	moveEncmig        = "slice 10 (encmig-in-home-store)"
-	moveClosed        = "slice 12 (residue-closed)"
-	moveSharedStore   = "row #1729 (tenant-isolated-by-default)"
-	moveCatalog       = "row #2725 (tenant-home-catalog)"
-	moveReplicaKeys   = "row #2726 (per-replica-tenant-keys)"
-	moveAuditTrail    = "row #2729 (tenant-audit-home)"
+	movePendingAdmin = "slice 7 (pending-first-admin)"
+	moveSOPIN        = "slice 8 (so-pin-in-bootstrap-record)"
+	moveRoster       = "slice 9 (roster-in-bootstrap-record)"
+	moveEncmig       = "slice 10 (encmig-in-home-store)"
+	moveClosed       = "slice 12 (residue-closed)"
+	moveSharedStore  = "row #1729 (tenant-isolated-by-default)"
+	moveCatalog      = "row #2725 (tenant-home-catalog)"
+	moveReplicaKeys  = "row #2726 (per-replica-tenant-keys)"
+	moveAuditTrail   = "row #2729 (tenant-audit-home)"
 )
 
 // residueStillToMove lists the records that are in a system store and leave it.
 // The change that moves a record takes its entry out.
 var residueStillToMove = []residueEntry{
-	{systemShard, "system/__sys:identity_idx/tenant/*", moveIdentityIndex},
-	{systemShard, "system/__sys:identity_idx/by-tenant/{prefix}/*", moveIdentityIndex},
-	{systemShard, "system/__sys:identity_idx/fence/{deleted}", moveIdentityIndex},
-
 	{systemShard, "{pending}/__sys:pending-admin", movePendingAdmin},
 	{systemShard, "{pending}/__sys:pending-so", movePendingAdmin},
 
