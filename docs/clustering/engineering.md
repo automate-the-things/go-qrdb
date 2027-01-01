@@ -121,6 +121,11 @@ through `lifecycle.NodeServiceOptions` and `lifecycle.IntroduceWaitingNode`.
   A node with neither, which is one with authentication and the seal both
   disabled, does not register the routes and logs why. A status that cannot be
   read is refused with 503, also while the barrier is sealed.
+- The service runs with the node's Raft group. The listener that serves the
+  window before the first unseal after a start (`rest.NewSealedWindowServer`)
+  does not have its routes: it answers them with 404 and does not offer their
+  wire version, so a waiting node asks the next member. A running node that is
+  sealed again keeps them.
 - The waiting node checks the member the same way: the server certificate must
   chain to the cluster CA, match the host name and carry a node SPIFFE ID of the
   trust domain that the node's own certificate names. An embedded node that

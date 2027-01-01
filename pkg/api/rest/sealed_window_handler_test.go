@@ -41,6 +41,8 @@ func TestNewSealedWindowHandler_RoutesTheAllowlistWhileSealed(t *testing.T) {
 		{http.MethodPost, "/v1/barrier/officers", http.StatusNotImplemented, "barrier"},
 		{http.MethodGet, "/health", http.StatusServiceUnavailable, `"code":"SEALED"`},
 		{http.MethodGet, "/kv/key", http.StatusServiceUnavailable, `"code":"SEALED"`},
+		{http.MethodGet, "/v1/cluster/formation", http.StatusNotFound, ""},
+		{http.MethodPost, "/v1/cluster/introduction", http.StatusNotFound, ""},
 	} {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(c.method, c.path, strings.NewReader("{}")))

@@ -231,8 +231,8 @@ question and the introduction require the same certificate, and an introduction
 is taken only when the join ledger records that certificate's identity for the
 node; see [../clustering/architecture.md](../clustering/architecture.md#the-node-to-node-service).
 
-Both node-to-node routes are also answered while the member's barrier is
-sealed. `GET /v1/cluster/formation` then answers as on an open member: whether
+A running member whose barrier is sealed again still answers both node-to-node
+routes. `GET /v1/cluster/formation` then answers as on an open member: whether
 the node is in a cluster, or 503 when it cannot tell, so that a node that asks
 before it founds a cluster does not take a sealed member for none. The
 revocations are behind the barrier, so a sealed member also answers 503 to a
@@ -241,6 +241,12 @@ certificate whose revocation status it did not read shortly before.
 with 503, and the waiting node asks the next member. A member a cluster seal
 holds, cuts off or has not yet confirmed answers the same way, though its own
 barrier is open.
+
+A node that waits for its first unseal after a start serves only the barrier,
+ceremony and credential routes of that window, on `qrdbd` and on an embedded
+node that serves it. It has not joined its Raft group yet, and answers both
+node-to-node routes with 404. That answer does not say that the node is in no
+cluster: ask another peer, or ask again once it is unsealed.
 
 ## Scoping
 

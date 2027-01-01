@@ -259,7 +259,9 @@ the node's identity and not for what the node supports.
 **Neither request admits anybody.** They change no membership and no join
 ledger record, and no answer names a member's identity: a node learns whom to
 accept from its join reply or its configuration. A node that cannot read the
-membership answers the formation question with 503, never with "no".
+membership answers the formation question with 503, never with "no". A node that
+waits for its first unseal after a start does not serve the two requests yet and
+answers 404, which is no answer to the question either.
 
 ## Member-side CSR join (Key A, cluster CA)
 
