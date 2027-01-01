@@ -53,9 +53,9 @@ func TestStandaloneRefusal_NamesTheVerb(t *testing.T) {
 		"StateHashes":             func() error { _, err := admin.StateHashes(ctx, nil); return err },
 		"WithdrawFeature":         func() error { _, err := admin.WithdrawFeature(ctx, "x"); return err },
 		"ListPendingJoinRequests": func() error { _, err := admin.ListPendingJoinRequests(ctx); return err },
-		"ApproveJoinRequest":      func() error { return admin.ApproveJoinRequest(ctx, "r", "n") },
+		"ApproveJoinRequest":      func() error { return admin.ApproveJoinRequest(ctx, "r", "n", false) },
 		"RejectJoinRequest":       func() error { return admin.RejectJoinRequest(ctx, "r", "no") },
-		"MintJoinToken":           func() error { _, _, err := admin.MintJoinToken(ctx, "n", 0); return err },
+		"MintJoinToken":           func() error { _, _, err := admin.MintJoinToken(ctx, "n", 0, false); return err },
 		"RetireJoinIdentity":      func() error { return admin.RetireJoinIdentity(ctx, "n", "gone") },
 		"GetShardStats":           func() error { _, err := rebalance.GetShardStats(ctx, 1); return err },
 		"CreateRebalancePlan":     func() error { _, err := rebalance.CreateRebalancePlan(ctx, nil); return err },
@@ -92,8 +92,8 @@ func TestStandaloneRefusal_RunsAfterTheAccessChecks(t *testing.T) {
 	ctx := context.Background()
 	gated := standaloneAdmin(t, WithJoinAttestation(mustJoinGate(t, cluster.JoinAttestationConfig{})))
 	for op, call := range map[string]func() error{
-		"MintJoinToken":      func() error { _, _, err := gated.MintJoinToken(ctx, "n", 0); return err },
-		"ApproveJoinRequest": func() error { return gated.ApproveJoinRequest(ctx, "r", "n") },
+		"MintJoinToken":      func() error { _, _, err := gated.MintJoinToken(ctx, "n", 0, false); return err },
+		"ApproveJoinRequest": func() error { return gated.ApproveJoinRequest(ctx, "r", "n", false) },
 	} {
 		var required *JoinAttestationRequiredError
 		if err := call(); !errors.As(err, &required) {
