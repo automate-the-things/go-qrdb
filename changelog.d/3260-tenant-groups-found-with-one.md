@@ -15,7 +15,8 @@ Changed:
   on a slow disk. A rebalance move of the founder's replica waits until another
   replica has been promoted, and is refused unchanged if none is. The wait ends
   with a conflict when the placement entry names another group or the replica
-  has moved.
+  has moved. A move of a group's single replica is refused unchanged with
+  `RebalanceSoleReplicaError`.
 
 Fixed:
 
