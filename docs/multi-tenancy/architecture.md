@@ -1839,8 +1839,6 @@ Standing rules that also apply:
   decision 231 (a)).
 - **Changes ship behind the cluster feature gate** (`pkg/cluster/featuregate`).
 
-Open question: SNI as the passthrough routing input.
-
 ## Component boundaries
 
 | Piece | Package | Owner |

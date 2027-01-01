@@ -76,6 +76,44 @@ scale follows the vector namespace's distance metric.
 `POST /v1/rag/documents/delete` — `{"document_id": ..., "namespace": ...}`.
 Response: `{"document_id": ..., "chunks_removed": 37}`.
 
+## Stored names in the Go SDK
+
+A Go program that reads or removes the parts of a document itself takes their
+names from `sdk/go`, built with the `qrdb_vector` tag, and builds none of its
+own. No transport serves them. The pipeline uses the same functions
+(`pkg/rag/keys.go`).
+
+| Function | Answer |
+|---|---|
+| `RAGDocumentKey(ctx, namespace, documentID)` | the key of the document's record |
+| `RAGChunkKeyPrefix(ctx, namespace, documentID)` | the prefix of the keys of all of the document's chunks |
+| `RAGChunkKey(ctx, namespace, documentID, chunk)` | the key of one chunk's text; chunks count from 0 |
+| `RAGChunkNumber(ctx, namespace, documentID, key)` | the chunk's number read back from its key, and `false` for a key `RAGChunkKey` does not build for the document |
+| `RAGChunkVectorID(namespace, documentID, chunk)` | the ID of the chunk's vector in the vector namespace |
+
+The keys are those of the KV store of the database the document was ingested
+into. Pass the context of the call: a key function answers the form the
+ingestor writes under it. Build the keys for each call and do not store them,
+since the form can change when a cluster is upgraded.
+
+To find a document's chunks, scan `RAGChunkKeyPrefix` and keep the keys
+`RAGChunkNumber` accepts; the scan can also return the document's record and
+keys of other documents.
+
+```go
+stored, err := kv.Scan(ctx, sdk.RAGChunkKeyPrefix(ctx, "docs", "manual-v2"))
+if err != nil {
+	return err
+}
+for key, text := range stored {
+	chunk, ok := sdk.RAGChunkNumber(ctx, "docs", "manual-v2", key)
+	if !ok {
+		continue // not a chunk of this document
+	}
+	use(chunk, text, sdk.RAGChunkVectorID("docs", "manual-v2", chunk))
+}
+```
+
 ## Pagination
 
 `RAGListDocuments` is **offset-based**: `limit` and `offset`, with `total`
