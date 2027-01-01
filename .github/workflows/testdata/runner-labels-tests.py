@@ -50,6 +50,10 @@ step does; nothing reaches the network.
      top-level ||, a label guard alone. A top-level conjunct false for a
      fork's PR (the head guard, a push guard, another forge) or a runs-on
      that resolves hosted for it passes.
+  L. ci-template v1.95.0: the text that places ci.yml's preflight on a
+     self-hosted unit for the first attempt of a same-repository pull request
+     under the balanced pool passes there alone and only as written; its value
+     is worked out over events, pools, labels, servers and attempts.
 
 Run: python3 -I software/templates/github-actions/testdata/runner-labels-tests.py
 """
@@ -335,6 +339,112 @@ case("G12 v1.51: a runs-on that picks a self-hosted label only under pull_reques
 case("G13 v1.51: a runs-on hosted under pull_request_target passes",
      {"t.yml": wf(PRT_ON, job("${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'bigdisk' }}", name="pick"))},
      0, [], ["t.yml:pick:"])
+
+# L (ci-template v1.95.0): LIGHT, the text that places the preflight job of a
+# same-repository pull request on a self-hosted unit. The linter takes off
+# LIGHT, and nothing that differs from it, in ci.yml's preflight alone, and
+# checks what follows. The case names are the template's.
+NS = {}
+exec(SCRIPT.split("\nfiles = sorted(", 1)[0], NS)
+LIGHT = NS["LIGHT"]
+OPEN = "${" + "{"
+L_EVENTS = (("push to main", "push", "refs/heads/main", None),
+            ("same-repository pull_request", "pull_request", "refs/pull/1/merge", "o/r"),
+            ("fork pull_request", "pull_request", "refs/pull/1/merge", "fork/r"),
+            ("merge_group", "merge_group", "refs/heads/gh-readonly-queue/main/pr-1-abc", None),
+            ("schedule", "schedule", "refs/heads/main", None),
+            ("workflow_dispatch on main", "workflow_dispatch", "refs/heads/main", None),
+            ("push of another branch", "push", "refs/heads/feature", None),
+            ("same-repository pull_request_target", "pull_request_target", "refs/heads/main", "o/r"))
+
+
+def check9(label, ok, note=""):
+    global FAILS
+    print(f"{'PASS' if ok else 'FAIL'}: {label}")
+    if not ok:
+        FAILS += 1
+        print(f"  {note}")
+
+
+def light_table():
+    lines, got = WORKFLOW.read_text().splitlines(), {}
+    for i, s in enumerate(lines):
+        if re.match(r"jobs\s*:\s*(#.*)?$", s):
+            for j, name, _ in NS["keys_under"](lines, i):
+                for k, key, inline in NS["keys_under"](lines, j):
+                    if key == "runs-on":
+                        got[name] = NS["body"](lines, k, inline)
+    return got
+
+
+def light_ro(prefix, tail="'ubuntu-latest'"):
+    return f"{OPEN} {prefix}{tail} }}}}"
+
+
+RO9 = light_table()
+WITH = sorted(n for n, ro in RO9.items() if "vars.CI_LIGHT_RUNNER" in ro)
+check9("L9 preflight, and no other job, reads CI_LIGHT_RUNNER", WITH == ["preflight"], WITH)
+check9("L9 preflight's runs-on is LIGHT, exactly, then ubuntu-latest",
+       RO9.get("preflight", "").split("   #")[0] == light_ro(LIGHT), RO9.get("preflight"))
+case("L9 LIGHT before ubuntu-latest passes in ci.yml",
+     {"ci.yml": wf(PR_ON, job(light_ro(LIGHT), name="preflight"))}, 0, ["OK:"])
+case("L9 LIGHT in another job of ci.yml fails",
+     {"ci.yml": wf(PR_ON, job(light_ro(LIGHT), name="lint"))}, 1, ["ci.yml:lint: (c) reads CI_LIGHT_RUNNER"])
+case("L9 LIGHT in another workflow fails",
+     {"other.yml": wf(PR_ON, job(light_ro(LIGHT), name="preflight"))}, 1, ["other.yml:preflight: (c) reads CI_LIGHT_RUNNER"])
+SAME9 = " && github.event.pull_request.head.repo.full_name == github.repository"
+for what, a, b in (("without the fork check", SAME9, ""),
+                   ("without the balanced pool", "vars.CI_RUNNER_POOL == 'balanced' && ", ""),
+                   ("without the list of labels", "contains(", "!contains("),
+                   ("with another label in the list", '"light",', '"light","gpu",'),
+                   ("on every attempt", "github.run_attempt == 1 && ", ""),
+                   ("on every event", "github.event_name == 'pull_request' && ", ""),
+                   ("without the pr-tier label", ',"pr-tier"]', "]")):
+    if LIGHT.count(a) != 1:
+        fatal(f"L9: LIGHT holds {a!r} {LIGHT.count(a)} times")
+    case(f"L9 LIGHT {what} fails", {"ci.yml": wf(PR_ON, job(light_ro(LIGHT.replace(a, b)), name="preflight"))}, 1,
+         ["ci.yml:preflight: (c) reads CI_LIGHT_RUNNER"])
+case("L9 LIGHT twice fails", {"ci.yml": wf(PR_ON, job(light_ro(LIGHT + LIGHT), name="preflight"))}, 1, ["ci.yml:preflight:"])
+case("L9 LIGHT before a runs-on that sends a fork to a self-hosted unit fails (c) for that runs-on",
+     {"ci.yml": wf(PR_ON, job(light_ro(LIGHT, "fromJSON('[\"self-hosted\",\"linux\",\"x64\",\"bigdisk\"]')"), name="preflight"))}, 1,
+     ["ci.yml:preflight: (c)"])
+
+
+# The value of LIGHT itself, by plain evaluation: the expression's operators
+# and the three functions it calls, over each event and each variable value.
+def light_value(ev, ref, head, pool, runner, server="https://github.com", attempt=1):
+    import json
+    env = {"github.server_url": server, "vars.CI_RUNNER_POOL": pool, "vars.CI_LIGHT_RUNNER": runner, "github.event_name": ev,
+           "github.ref": ref, "github.event.pull_request.head.repo.full_name": head or "", "github.repository": "o/r",
+           "github.run_attempt": attempt}
+    e = LIGHT[:-len(" || ")]
+    parts = re.split(r"('[^']*')", e)
+    for i, s in enumerate(parts):
+        if i % 2 == 0:
+            for name in sorted(env, key=len, reverse=True):
+                s = re.sub(r"(?<![\w.])" + re.escape(name) + r"(?![\w.])", lambda m: f"E[{name!r}]", s)
+            parts[i] = s.replace("&&", " and ").replace("||", " or ")
+    return eval("".join(parts), {"__builtins__": {}}, {
+        "E": env, "contains": lambda a, b: b in a, "fromJSON": json.loads,
+        "format": lambda f, *a: re.sub(r"\{(\d)\}", lambda m: a[int(m.group(1))], f)})
+
+
+OWN = {"same-repository pull_request"}   # merge_group is hosted (v1.94.0), a push too (v1.95.0)
+BAD9 = []
+for label, ev, ref, head in L_EVENTS + (("a deleted fork's pull_request", "pull_request", "refs/pull/1/merge", None),
+                                        ("workflow_run", "workflow_run", "refs/heads/main", None),
+                                        ("a tag", "push", "refs/tags/v1", None)):
+    for pool9 in ("", "hosted", "self-hosted", "balanced"):
+        for runner in ("", "light", "bigdisk", "bigdisk-docker", "gpu", "ubuntu-latest", 'light","gpu', "LIGHT", "big"):
+            for server in ("https://github.com", "https://forge.invalid"):
+                for attempt in (1, 2, 3):
+                    got = light_value(ev, ref, head, pool9, runner, server, attempt)
+                    want = (["self-hosted", "linux", "x64", runner, "pr-tier"] if label in OWN and pool9 == "balanced" and attempt == 1
+                            and runner in ("light", "bigdisk", "bigdisk-docker") and server == "https://github.com" else False)
+                    if (got or False) != want:
+                        BAD9.append(f"{label}, {pool9!r}, {runner!r}, {server}, attempt {attempt}: {got}, wanted {want}")
+check9("L9 LIGHT names an own unit for the first attempt of a same-repository pull request alone, "
+       "with the pool balanced and one of three labels, and is false otherwise", not BAD9, "; ".join(BAD9[:6]))
 
 print(f"{'ALL PASS' if not FAILS else f'{FAILS} FAILED'}")
 sys.exit(1 if FAILS else 0)

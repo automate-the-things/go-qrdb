@@ -80,8 +80,14 @@ def main():
     # v1.89.1 (Tenant Agent order 2026-12-26 16:29Z): v1.89.0's merge queue
     # unit for a merge_group run is withdrawn too.
     ro = pre and re.findall(r"\n    runs-on: (.*)\n", pre.group(1))
-    check(ro == ["ubuntu-latest   # v1.76"],
-          f"M7 preflight runs on ubuntu-latest on every event, merge_group included: {ro}")
+    # v1.95.0: only the first attempt of a same-repository pull request's run
+    # may leave ubuntu-latest, by the exact text below; a merge_group never.
+    light = ("github.server_url == 'https://github.com' && vars.CI_RUNNER_POOL == 'balanced' && "
+             "github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && "
+             "github.run_attempt == 1 && contains(fromJSON('[\"light\",\"bigdisk\",\"bigdisk-docker\"]'), vars.CI_LIGHT_RUNNER) && "
+             "fromJSON(format('[\"self-hosted\",\"linux\",\"x64\",\"{0}\",\"pr-tier\"]', vars.CI_LIGHT_RUNNER)) || ")
+    check(ro == ["${{ " + light + "'ubuntu-latest' }}   # a light job"],
+          f"M7 preflight runs on ubuntu-latest in a merge_group run and on every event but a same-repository pull request: {ro}")
     code = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
     check("vars.CI_PREFLIGHT_RUNS_ON" not in code,
           "M8 CI_PREFLIGHT_RUNS_ON is read nowhere (CI_RUNNER_POOL stays in the selection step for the later jobs)")

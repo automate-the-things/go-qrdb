@@ -111,20 +111,18 @@ const (
 	// ubuntu-latest, 8 on preflight's runner or runner_docker output, which
 	// is the GitHub-hosted runner or the Dells' bigdisk pools by the balanced
 	// selection, ruling 1137, and hosted whenever the selection cannot count;
-	// preflight on its own v1.52 expression): a regression of the workflow
+	// preflight on preflightRunsOn): a regression of the workflow
 	// onto any other runner fails here.
 	hostedJobFloor = 15
 
-	// The three runs-on expressions of ci-template v1.53 (ruling 1087), the
-	// only "${{" runs-on ci.yml may carry, byte-exact. preflightRunsOn picks
-	// the bigdisk runner for this repository on github.com and ubuntu-latest
-	// otherwise (v1.52); since v1.66 a push to main with both main labels set
-	// takes ubuntu-latest (the label value is no longer read), and a
-	// merge_group run is placed like a same-repository pull request; the
-	// other two read
-	// preflight's selection (v1.48, ruling 1024; balanced since v1.54,
-	// ruling 1137).
-	preflightRunsOn    = `${{ vars.CI_RUNNER_POOL == 'balanced' && (github.server_url == 'https://github.com' && github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_MAIN_RUNNER_LABEL && vars.CI_MAIN_RUNNER_LABEL_DOCKER && 'ubuntu-latest' || github.server_url == 'https://github.com' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group') && fromJSON(vars.CI_PREFLIGHT_RUNS_ON || '["self-hosted","linux","x64","bigdisk"]') || 'ubuntu-latest') || 'ubuntu-latest' }}`
+	// The three runner-selection runs-on expressions of ci.yml, byte-exact.
+	// preflightRunsOn (ci-template v1.95.0) places the first attempt of a
+	// same-repository pull request's run on the self-hosted unit that
+	// CI_LIGHT_RUNNER names, under CI_RUNNER_POOL=balanced, and every other
+	// run, a merge_group's included, on ubuntu-latest; it holds on the
+	// preflight job alone. The other two read preflight's selection (v1.48,
+	// ruling 1024; balanced since v1.54, ruling 1137).
+	preflightRunsOn    = `${{ github.server_url == 'https://github.com' && vars.CI_RUNNER_POOL == 'balanced' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.run_attempt == 1 && contains(fromJSON('["light","bigdisk","bigdisk-docker"]'), vars.CI_LIGHT_RUNNER) && fromJSON(format('["self-hosted","linux","x64","{0}","pr-tier"]', vars.CI_LIGHT_RUNNER)) || 'ubuntu-latest' }}`
 	runnerDockerRunsOn = `${{ fromJSON(needs.preflight.outputs.runner_docker) }}`
 	runnerRunsOn       = `${{ fromJSON(needs.preflight.outputs.runner || '"ubuntu-latest"') }}`
 	// DS-10437 (Tenant 03:31Z 11-24, ruling 617): ci.yml's ci-gate and the
@@ -409,9 +407,9 @@ func runnerProblems(file string, body []byte) (problems []string, jobs int) {
 		switch {
 		case runsOn == hostedRunner:
 			// Owner rulings 999 and 1006: the default.
-		case file == ciFile && (runsOn == preflightRunsOn || runsOn == runnerDockerRunsOn || runsOn == runnerRunsOn):
-			// ci-template v1.53 (ruling 1087): preflight's v1.52 expression
-			// and the runner selection (ruling 1024; balanced, ruling 1137).
+		case file == ciFile && (name == "preflight" && runsOn == preflightRunsOn || runsOn == runnerDockerRunsOn || runsOn == runnerRunsOn):
+			// ci-template v1.95.0: preflight's own expression, on that job
+			// alone, and the runner selection (ruling 1024; balanced, ruling 1137).
 		case file == ciFile && slices.Contains(ruling862Jobs, name) && runsOn == ruling862RunsOn:
 			// DS-10476 (ruling 862): the no-image legs on the pool for main
 			// and same-repository heads, hosted otherwise.
@@ -765,6 +763,31 @@ func TestCIRunners(t *testing.T) {
 	}
 }
 
+// TestCIPreflightRunsOn pins preflight's runs-on: preflightRunsOn exactly,
+// CI_LIGHT_RUNNER read by no other job, and the withdrawn
+// CI_PREFLIGHT_RUNS_ON by none.
+func TestCIPreflightRunsOn(t *testing.T) {
+	var wf runnerWorkflow
+	if err := yaml.Unmarshal(workflowFiles(t)[ciFile], &wf); err != nil {
+		t.Fatalf("parse %s: %v", ciFile, err)
+	}
+	job, ok := wf.Jobs["preflight"]
+	if !ok {
+		t.Fatalf("%s has no preflight job", ciFile)
+	}
+	if job.RunsOn.Value != preflightRunsOn {
+		t.Errorf("preflight runs on %q, want %q", job.RunsOn.Value, preflightRunsOn)
+	}
+	for name, job := range wf.Jobs {
+		if name != "preflight" && strings.Contains(nodeText(job.RunsOn), "CI_LIGHT_RUNNER") {
+			t.Errorf("job %s reads CI_LIGHT_RUNNER; only preflight may", name)
+		}
+		if strings.Contains(nodeText(job.RunsOn), "CI_PREFLIGHT_RUNS_ON") {
+			t.Errorf("job %s reads the withdrawn CI_PREFLIGHT_RUNS_ON", name)
+		}
+	}
+}
+
 func TestCIRemovedScriptsStayRemoved(t *testing.T) {
 	for _, s := range removedScripts {
 		if _, err := os.Stat(filepath.Join(repoRoot(t), "scripts", s)); err == nil {
@@ -777,7 +800,7 @@ func TestCIServerURLAbsentFromCI(t *testing.T) {
 	// The Runner labels step (ci-template v1.47, verbatim) evaluates other
 	// workflows' runs-on expressions and so names github.server_url in its
 	// python; that is the lint's text, not a dependency of ci.yml on the host.
-	// ci-template v1.53 (ruling 1087) also names it in preflight's v1.52
+	// ci-template v1.95.0 also names it in preflight's
 	// runs-on (preflightRunsOn, exact) and in the env of the step Balanced
 	// runner pool (ruling 1137), which selects no self-hosted runner off
 	// github.com. ci-template v1.67 names it in the env of the step Hold a
@@ -965,7 +988,7 @@ func TestRunnerProblems_CanFail(t *testing.T) {
 		"a disk wipe on an overflow job":          {ciFile, "  build:\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n", "  build:\n    runs-on: " + runnerDockerRunsOn + "\n    timeout-minutes: 30\n    steps:\n      - run: sudo rm -rf /usr/share/dotnet\n", "wipes a hosted runner's disk"},
 		"a cache restore on an overflow job":      {ciFile, "  build:\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n      - if: runner.environment == 'github-hosted'\n", "  build:\n    runs-on: " + runnerDockerRunsOn + "\n    timeout-minutes: 30\n    steps:\n      - if: always()\n", "restores a cache"},
 		"a disk wipe on a hosted-or-overflow job": {ciFile, "  build:\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n", "  build:\n    runs-on: " + runnerRunsOn + "\n    timeout-minutes: 30\n    steps:\n      - run: sudo rm -rf /usr/share/dotnet\n", "wipes a hosted runner's disk"},
-		"a disk wipe on preflight's runner":       {ciFile, "  build:\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n", "  build:\n    runs-on: " + preflightRunsOn + "\n    timeout-minutes: 30\n    steps:\n      - run: sudo rm -rf /usr/share/dotnet\n", "wipes a hosted runner's disk"},
+		"a disk wipe on preflight's runner":       {ciFile, "  build:\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n", "  preflight:\n    runs-on: " + preflightRunsOn + "\n    timeout-minutes: 30\n    steps:\n      - run: sudo rm -rf /usr/share/dotnet\n", "wipes a hosted runner's disk"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -1098,6 +1121,8 @@ func TestRunnerProblems_Exemptions(t *testing.T) {
 		{ciFile, "build", gateRunsOn},
 		// DS-10476: the ruling 862 route holds only on ruling862Jobs.
 		{ciFile, "build", ruling862RunsOn},
+		// ci-template v1.95.0: preflight's expression holds on preflight alone.
+		{ciFile, "build", preflightRunsOn},
 		// ci-template v1.89.0: each queue route holds only on its own jobs.
 		{ciFile, "build", queueRunsOn},
 		{ciFile, "preflight", queueRunsOn},
