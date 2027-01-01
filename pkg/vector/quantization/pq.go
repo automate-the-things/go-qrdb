@@ -67,17 +67,8 @@ func seededRNG(seed uint64) *rand.Rand {
 // NewPQQuantizer creates a new Product Quantizer. The dimensions must be evenly
 // divisible by m. Nbits determines the number of centroids per sub-space (2^nbits).
 func NewPQQuantizer(dimensions, m, nbits int) (*PQQuantizer, error) {
-	if m <= 0 {
-		return nil, &InvalidConfigError{Message: "m must be positive"}
-	}
-	if nbits <= 0 || nbits > 8 {
-		return nil, &InvalidConfigError{Message: "nbits must be between 1 and 8"}
-	}
-	if dimensions <= 0 {
-		return nil, &InvalidConfigError{Message: "dimensions must be positive"}
-	}
-	if dimensions%m != 0 {
-		return nil, &InvalidConfigError{Message: "dimensions must be evenly divisible by m"}
+	if err := validatePQParameters(dimensions, m, nbits); err != nil {
+		return nil, err
 	}
 
 	nCentroids := 1 << nbits
@@ -96,6 +87,23 @@ func NewPQQuantizer(dimensions, m, nbits int) (*PQQuantizer, error) {
 		nCentroids: nCentroids,
 		codebooks:  codebooks,
 	}, nil
+}
+
+// validatePQParameters refuses parameters no quantizer can have.
+func validatePQParameters(dimensions, m, nbits int) error {
+	if m <= 0 {
+		return &InvalidConfigError{Message: "m must be positive"}
+	}
+	if nbits <= 0 || nbits > 8 {
+		return &InvalidConfigError{Message: "nbits must be between 1 and 8"}
+	}
+	if dimensions <= 0 {
+		return &InvalidConfigError{Message: "dimensions must be positive"}
+	}
+	if dimensions%m != 0 {
+		return &InvalidConfigError{Message: "dimensions must be evenly divisible by m"}
+	}
+	return nil
 }
 
 // Train builds codebooks using k-means clustering on the provided training vectors.
@@ -194,26 +202,28 @@ func (pq *PQQuantizer) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &stored); err != nil {
 		return &QuantizationError{Op: "PQQuantizer.UnmarshalJSON", Message: "decode codebooks", Err: err}
 	}
-	restored, err := NewPQQuantizer(stored.Dimensions, stored.M, stored.NBits)
-	if err != nil {
+	if err := validatePQParameters(stored.Dimensions, stored.M, stored.NBits); err != nil {
 		return err
 	}
-	if len(stored.Codebooks) != restored.m {
+	if len(stored.Codebooks) != stored.M {
 		return &InvalidConfigError{Message: "stored codebook count does not match m"}
 	}
+	// The sizes are divided and not multiplied: the stored dimensions are not
+	// bounded, and a product of them can overflow.
+	nCentroids, subDim := 1<<stored.NBits, stored.Dimensions/stored.M
 	for _, codebook := range stored.Codebooks {
-		if len(codebook) != restored.nCentroids*restored.subDim {
+		if len(codebook)%nCentroids != 0 || len(codebook)/nCentroids != subDim {
 			return &InvalidConfigError{Message: "stored codebook size does not match its parameters"}
 		}
 	}
 
 	pq.mu.Lock()
 	defer pq.mu.Unlock()
-	pq.dimensions = restored.dimensions
-	pq.m = restored.m
-	pq.nbits = restored.nbits
-	pq.subDim = restored.subDim
-	pq.nCentroids = restored.nCentroids
+	pq.dimensions = stored.Dimensions
+	pq.m = stored.M
+	pq.nbits = stored.NBits
+	pq.subDim = subDim
+	pq.nCentroids = nCentroids
 	pq.codebooks = stored.Codebooks
 	pq.trained.Store(true)
 	return nil

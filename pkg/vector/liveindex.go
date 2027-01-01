@@ -16,6 +16,7 @@ package vector
 import (
 	"bytes"
 	"errors"
+	"slices"
 	"sort"
 	"strconv"
 	"sync"
@@ -332,7 +333,7 @@ func (l *ivfLiveIndex) Upsert(id uint64, embedding []float32) error {
 	defer l.mu.Unlock()
 
 	if l.index == nil {
-		l.pendingIDs[id] = embedding
+		l.pendingIDs[id] = slices.Clone(embedding) // The caller may reuse its slice.
 		if len(l.pendingIDs) >= l.trainAt {
 			return l.train()
 		}
@@ -367,6 +368,27 @@ func (l *ivfLiveIndex) Search(query []float32, k int) ([]IndexHit, error) {
 	if err != nil {
 		return nil, err
 	}
+	return indexHits(results), nil
+}
+
+// searchLists is Search over the nprobe lists nearest to query. found is how
+// many vectors those lists gave, at most k, and held how many the index holds.
+func (l *ivfLiveIndex) searchLists(query []float32, k, nprobe int) (hits []IndexHit, found, held int, err error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	if l.index == nil {
+		return nil, 0, 0, ErrIndexNotReady
+	}
+	results, err := l.index.Search(query, k, nprobe)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	return indexHits(results), len(results), l.index.Size(), nil
+}
+
+// indexHits returns results with the IDs the live index gave them.
+func indexHits(results []ivf.Result) []IndexHit {
 	hits := make([]IndexHit, 0, len(results))
 	for _, r := range results {
 		id, convErr := strconv.ParseUint(r.ID, 10, 64)
@@ -375,7 +397,7 @@ func (l *ivfLiveIndex) Search(query []float32, k int) ([]IndexHit, error) {
 		}
 		hits = append(hits, IndexHit{ID: id, Distance: r.Distance})
 	}
-	return hits, nil
+	return hits
 }
 
 func (l *ivfLiveIndex) Count() int64 {

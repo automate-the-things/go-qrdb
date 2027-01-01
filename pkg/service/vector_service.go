@@ -296,6 +296,9 @@ type CreateNamespaceResponse struct {
 
 	// Success indicates if creation succeeded
 	Success bool
+
+	// IndexType is the index type of the namespace, by its canonical name
+	IndexType string
 }
 
 // UpdateNamespaceRequest contains parameters for an in-place namespace update.
@@ -762,6 +765,9 @@ type SearchSimilarResponse struct {
 
 	// QueryDuration is the search duration in nanoseconds
 	QueryDuration int64
+
+	// IndexType is the index type of the namespace, by its canonical name
+	IndexType string
 }
 
 // VectorSearchResult represents a single search result.
@@ -895,6 +901,9 @@ type HybridSearchResponse struct {
 
 	// QueryDuration is the search duration in nanoseconds
 	QueryDuration int64
+
+	// IndexType is the index type of the namespace, by its canonical name
+	IndexType string
 }
 
 // SearchByIDRequest contains parameters for searching by vector ID.
@@ -949,6 +958,9 @@ type SearchByIDResponse struct {
 
 	// QueryDuration is the search duration in nanoseconds
 	QueryDuration int64
+
+	// IndexType is the index type of the namespace, by its canonical name
+	IndexType string
 }
 
 // =============================================================================
@@ -995,6 +1007,9 @@ type RebuildIndexResponse struct {
 
 	// Success indicates if rebuild succeeded (for sync operations)
 	Success bool
+
+	// IndexType is the index type of the namespace, by its canonical name
+	IndexType string
 }
 
 // GetRebuildProgressRequest contains parameters for checking rebuild progress.

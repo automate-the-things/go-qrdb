@@ -36,20 +36,23 @@ qrdb --database docs-db vector namespace create --namespace docs --dimension 768
 | `--dimension` | uint32 | — | vector dimensionality |
 | `--distance-metric` | string | `cosine` | `cosine \| euclidean \| dot-product \| manhattan` |
 | `--index-type` | string | `hnsw` | `hnsw \| flat \| ivf-flat \| ivf-pq` |
+| `--index-param` | key=value | — | index parameter (repeatable) |
 | `--shard-id` | uint64 | — | target shard |
 
 ```bash
 qrdb vector namespace create --namespace docs --dimension 768
 qrdb vector namespace create --namespace faces --dimension 512 \
      --distance-metric euclidean --index-type flat
+qrdb vector namespace create --namespace clips --dimension 6 \
+     --index-type ivf-pq --index-param num_subvectors=3
 ```
 
 Geometry is fixed at creation. Changing it means a new namespace.
 
-`create` has no flag for index parameters, so an `ivf-pq` namespace starts with
-the defaults and its dimension must be a multiple of 8. Change them with
-`qrdb vector namespace update --index-param`, then run
-`qrdb vector rebuild-index`.
+An index parameter not given has its default. An `ivf-pq` namespace has 8
+subvectors by default, and `num_subvectors` must divide the dimension. Change
+the parameters later with `qrdb vector namespace update --index-param`, then
+run `qrdb vector rebuild-index`.
 
 ### `qrdb vector namespace update`
 
@@ -213,6 +216,11 @@ qrdb vector rebuild-progress --namespace docs --job-id "$JOB"
 ```
 
 `rebuild-index` flags: `--namespace`, `--shard-id`.
+
+`namespace create`, `search`, `search-hybrid`, `search-by-id` and
+`rebuild-index` print the namespace's index type as `IndexType`, and as
+`index_type` with `--output json`.
+
 `rebuild-progress` flags: `--namespace`, `--job-id`.
 
 ### `qrdb vector compact` / `compact-progress`

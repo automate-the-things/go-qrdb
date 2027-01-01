@@ -113,6 +113,10 @@ func TestPQ_UnmarshalRefusesBadCodebooks(t *testing.T) {
 		"bad parameters": `{"Dimensions":8,"M":3,"NBits":1}`,
 		"codebook count": `{"Dimensions":2,"M":2,"NBits":1,"Codebooks":[[0,1]]}`,
 		"codebook size":  `{"Dimensions":2,"M":2,"NBits":1,"Codebooks":[[0,1],[0]]}`,
+		// 2^50 dimensions of 256 centroids are more than an allocation holds.
+		"dimensions past memory": `{"Dimensions":1125899906842624,"M":1,"NBits":8,"Codebooks":[[0]]}`,
+		// 2^62 dimensions times 256 centroids are 0 in 64 bits.
+		"size overflows": `{"Dimensions":4611686018427387904,"M":1,"NBits":8,"Codebooks":[[]]}`,
 	}
 	for name, data := range cases {
 		t.Run(name, func(t *testing.T) {

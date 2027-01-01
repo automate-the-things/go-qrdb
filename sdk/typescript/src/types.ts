@@ -1013,8 +1013,9 @@ export interface TSListMetricsResponse {
  * - `0` = Cosine
  * - `1` = Euclidean
  * - `2` = DotProduct
+ * - `3` = Manhattan
  */
-export type DistanceMetric = 0 | 1 | 2;
+export type DistanceMetric = 0 | 1 | 2 | 3;
 
 /**
  * Vector index algorithm.
@@ -1048,6 +1049,8 @@ export interface CreateNamespaceResponse {
     readonly created: boolean;
     /** Server timestamp of creation. */
     readonly timestamp: number;
+    /** Type of the namespace's index, absent when the server reports none. */
+    readonly indexType?: VectorIndexType;
 }
 
 /** Parameters for deleting a vector namespace. */
@@ -1351,6 +1354,8 @@ export interface SearchSimilarResponse {
     readonly results: readonly VectorSearchResult[];
     /** Search execution time in nanoseconds. */
     readonly took: number;
+    /** Type of the namespace's index, absent when the server reports none. */
+    readonly indexType?: VectorIndexType;
 }
 
 /** Parameters for metadata-only vector search. */
@@ -1402,6 +1407,8 @@ export interface HybridSearchResponse {
     readonly results: readonly VectorSearchResult[];
     /** Search execution time in nanoseconds. */
     readonly took: number;
+    /** Type of the namespace's index, absent when the server reports none. */
+    readonly indexType?: VectorIndexType;
 }
 
 /** Parameters for searching by an existing vector's ID. */
@@ -1422,6 +1429,8 @@ export interface SearchByIDRequest {
 export interface RebuildIndexRequest {
     /** Target namespace. */
     readonly namespace: string;
+    /** Index parameters to rebuild with in place of the stored ones. */
+    readonly indexParams?: Readonly<Record<string, unknown>>;
     /** Target shard identifier. */
     readonly shardId?: number;
 }
@@ -1434,6 +1443,8 @@ export interface RebuildIndexResponse {
     readonly started: boolean;
     /** Server timestamp of the rebuild request. */
     readonly timestamp: number;
+    /** Type of the namespace's index, absent when the server reports none. */
+    readonly indexType?: VectorIndexType;
 }
 
 /** Parameters for querying rebuild progress. */

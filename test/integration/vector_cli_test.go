@@ -77,6 +77,7 @@ type vectorSearchResultJSON struct {
 type vectorSearchResponseJSON struct {
 	Results       []vectorSearchResultJSON `json:"results"`
 	QueryDuration int64                    `json:"query_duration"`
+	IndexType     string                   `json:"index_type"`
 }
 
 // vectorListResponseJSON mirrors transport.ListVectorsResponse, decoded from
@@ -690,11 +691,20 @@ func testVectorIVFPQNamespaceOverProtocol(t *testing.T, node *multiProtoNode, pr
 	if !strings.Contains(out, "num_subvectors") {
 		t.Fatalf("[%s] refusal of dimension 6 = %q, want it to name num_subvectors", proto.name, out)
 	}
+	out, err = runCLIProto(t, node, proto, "vector", "namespace", "create",
+		"--namespace", ns+"-odd", "--dimension", "6", "--distance-metric", "euclidean", "--index-type", "ivf-pq",
+		"--index-param", "num_subvectors=3")
+	if err != nil {
+		t.Fatalf("[%s] IVF_PQ namespace of dimension 6 with num_subvectors=3: %v\noutput: %s", proto.name, err, out)
+	}
 
 	out, err = runCLIProto(t, node, proto, "vector", "namespace", "create",
 		"--namespace", ns, "--dimension", "8", "--distance-metric", "euclidean", "--index-type", "ivf-pq")
 	if err != nil {
 		t.Fatalf("[%s] vector namespace create --index-type ivf-pq: %v\noutput: %s", proto.name, err, out)
+	}
+	if !strings.Contains(out, "IndexType: ivf-pq\n") {
+		t.Fatalf("[%s] vector namespace create = %q, want IndexType: ivf-pq", proto.name, out)
 	}
 
 	// 300 distinct vectors, more than the 256 the index trains on by default.
@@ -742,6 +752,7 @@ func testVectorIVFPQNamespaceOverProtocol(t *testing.T, node *multiProtoNode, pr
 			args []string
 			want string
 		}{
+			{[]string{"vector", "search", "--namespace", ns, "--vector", query, "--k", "3"}, "IndexType: ivf-pq\n"},
 			{[]string{"vector", "namespace", "info", "--namespace", ns}, "IndexType:      ivf-pq\n"},
 			{[]string{"vector", "index-stats", "--namespace", ns}, "IndexType:        ivf-pq\n"},
 			{[]string{"vector", "get", "--namespace", ns, "--id", fmt.Sprint(target.ID)}, "Vector:    " + query + "\n"},
@@ -758,6 +769,9 @@ func testVectorIVFPQNamespaceOverProtocol(t *testing.T, node *multiProtoNode, pr
 	check("filled")
 	if out, err = runCLIProto(t, node, proto, "vector", "rebuild-index", "--namespace", ns); err != nil {
 		t.Fatalf("[%s] vector rebuild-index %s: %v\noutput: %s", proto.name, ns, err, out)
+	}
+	if !strings.Contains(out, "IndexType: ivf-pq\n") {
+		t.Fatalf("[%s] vector rebuild-index = %q, want IndexType: ivf-pq", proto.name, out)
 	}
 	check("rebuilt")
 }

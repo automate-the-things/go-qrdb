@@ -16,6 +16,7 @@
 package vector
 
 import (
+	"bytes"
 	"errors"
 	"math"
 	"math/rand/v2"
@@ -160,6 +161,35 @@ func TestIVFPQLiveIndex_NotReadyUntilTrained(t *testing.T) {
 // TestIVFPQLiveIndex_SearchExactMatchesFlat proves that a search which takes
 // every vector as a candidate answers what a flat index answers, distances
 // included, on every metric.
+// A caller that refills one buffer for every upsert gets the index it would get
+// with a slice of its own for each vector.
+func TestIVFPQLiveIndex_UpsertKeepsNoCallerSlice(t *testing.T) {
+	vectors := ivfpqVectors(40)
+	rec := ivfpqRecord(DistanceEuclidean, ivfpqParams())
+	want, err := ivfpqIndex(t, rec, vectors).Marshal()
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	reused, err := NewLiveIndex("ns", rec)
+	if err != nil {
+		t.Fatalf("NewLiveIndex: %v", err)
+	}
+	buffer := make([]float32, ivfpqTestDims)
+	for id := uint64(1); id <= uint64(len(vectors)); id++ {
+		copy(buffer, vectors[id])
+		if err := reused.Upsert(id, buffer); err != nil {
+			t.Fatalf("Upsert %d: %v", id, err)
+		}
+	}
+	got, err := reused.Marshal()
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Error("an index filled from one reused buffer differs from one filled from separate slices")
+	}
+}
+
 func TestIVFPQLiveIndex_SearchExactMatchesFlat(t *testing.T) {
 	vectors := ivfpqVectors(90)
 	for _, metric := range []DistanceMetric{DistanceCosine, DistanceEuclidean, DistanceDotProduct, DistanceManhattan} {
@@ -185,6 +215,38 @@ func TestIVFPQLiveIndex_SearchExactMatchesFlat(t *testing.T) {
 			if !reflect.DeepEqual(got, want) {
 				t.Errorf("metric %d, query %d: %v, want %v", metric, id, got, want)
 			}
+		}
+	}
+}
+
+// A search ranks the vectors of default_nprobe lists, and looks at further
+// lists only while it has fewer than k results.
+func TestIVFPQLiveIndex_SearchExactWidensOnlyWhenShort(t *testing.T) {
+	vectors := ivfpqVectors(120)
+	params := ivfpqParams()
+	params["default_nprobe"] = "1"
+	index := ivfpqIndex(t, ivfpqRecord(DistanceEuclidean, params), vectors)
+	_, inFirstList, _, err := index.searchLists(vectors[1], len(vectors), 1)
+	if err != nil {
+		t.Fatalf("searchLists: %v", err)
+	}
+	if inFirstList == 0 || inFirstList >= ivfpqMinRerank {
+		t.Fatalf("the nearest list holds %d vectors, want 1 to %d for this test", inFirstList, ivfpqMinRerank-1)
+	}
+	read := 0
+	counted := func(id uint64) ([]float32, error) {
+		read++
+		return vectors[id], nil
+	}
+	if hits, err := index.SearchExact(vectors[1], 1, counted); err != nil || len(hits) != 1 || hits[0].ID != 1 {
+		t.Errorf("SearchExact = %v, %v; want vector 1", hits, err)
+	}
+	if read != inFirstList {
+		t.Errorf("a search for one result ranked %d vectors, want the %d of one list", read, inFirstList)
+	}
+	for _, k := range []int{inFirstList + 1, len(vectors), math.MaxInt} {
+		if hits, err := index.SearchExact(vectors[1], k, readFrom(vectors)); err != nil || len(hits) != min(k, len(vectors)) {
+			t.Errorf("k=%d: %d hits, %v", k, len(hits), err)
 		}
 	}
 }

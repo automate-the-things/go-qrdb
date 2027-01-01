@@ -1234,6 +1234,7 @@ func (v *vectorService) CreateNamespace(ctx context.Context, req *CreateNamespac
 			Dimension: req.Dimension,
 			Timestamp: time.Now().UnixNano(),
 			Success:   true,
+			IndexType: reportedIndexType(req.IndexType),
 		}, nil
 	}
 
@@ -1309,6 +1310,7 @@ func (v *vectorService) CreateNamespace(ctx context.Context, req *CreateNamespac
 		Dimension: req.Dimension,
 		Timestamp: time.Now().UnixNano(),
 		Success:   true,
+		IndexType: reportedIndexType(req.IndexType),
 	}, nil
 }
 
@@ -2164,6 +2166,7 @@ func (v *vectorService) SearchSimilar(ctx context.Context, req *SearchSimilarReq
 		Results:       outcome.results,
 		Timestamp:     time.Now().UnixNano(),
 		QueryDuration: int64(outcome.duration),
+		IndexType:     outcome.indexType,
 	}, nil
 }
 
@@ -2278,6 +2281,7 @@ func (v *vectorService) HybridSearch(ctx context.Context, req *HybridSearchReque
 		TotalFiltered:   len(outcome.results),
 		Timestamp:       time.Now().UnixNano(),
 		QueryDuration:   int64(outcome.duration),
+		IndexType:       outcome.indexType,
 	}, nil
 }
 
@@ -2366,6 +2370,7 @@ func (v *vectorService) RebuildIndex(ctx context.Context, req *RebuildIndexReque
 			EstimatedTimeRemaining: 0,
 			Timestamp:              time.Now().UnixNano(),
 			Success:                false,
+			IndexType:              reportedIndexType(info.IndexType),
 		}, nil
 	}
 
@@ -2391,6 +2396,7 @@ func (v *vectorService) RebuildIndex(ctx context.Context, req *RebuildIndexReque
 		EstimatedTimeRemaining: 0,
 		Timestamp:              ts,
 		Success:                true,
+		IndexType:              reportedIndexType(info.IndexType),
 	}, nil
 }
 
@@ -2623,15 +2629,15 @@ func (v *vectorService) GetIndexStats(ctx context.Context, req *GetIndexStatsReq
 			perNodeSize := uint64(baseNodeOverhead) + vectorDataSize + connectionDataSize
 
 			indexSizeBytes = uint64(stats.NodeCount) * perNodeSize // #nosec G115 -- NodeCount is int64 from HNSW stats, always non-negative
-
-			if coded, ok := index.(interface{ indexBytes() (uint64, bool) }); ok {
-				if size, ok := coded.indexBytes(); ok {
-					indexSizeBytes = size
-				}
-			}
-
-			memoryUsageBytes = indexSizeBytes + (indexSizeBytes / 5)
 		}
+
+		// An index of codes keeps its codebooks when it holds no vector.
+		if coded, ok := index.(interface{ indexBytes() (uint64, bool) }); ok {
+			if size, ok := coded.indexBytes(); ok {
+				indexSizeBytes = size
+			}
+		}
+		memoryUsageBytes = indexSizeBytes + (indexSizeBytes / 5)
 	}
 
 	var vectorCount uint64
@@ -3646,5 +3652,6 @@ func (v *vectorService) SearchByID(ctx context.Context, req *SearchByIDRequest) 
 		Results:       outcome.results,
 		Timestamp:     time.Now().UnixNano(),
 		QueryDuration: int64(outcome.duration),
+		IndexType:     outcome.indexType,
 	}, nil
 }

@@ -674,7 +674,7 @@ func TestPrintSearchResults_TextFormat_Empty(t *testing.T) {
 	outputFormat = "text"
 	defer func() { outputFormat = oldFmt }()
 
-	if err := printSearchResults(nil, 1234); err != nil {
+	if err := printSearchResults(nil, "", 1234); err != nil {
 		t.Fatalf("printSearchResults: %v", err)
 	}
 }
@@ -693,7 +693,7 @@ func TestPrintSearchResults_TextFormat_WithResults(t *testing.T) {
 		{ID: 1, Score: 0.95, Distance: 0.05, Rank: 1},
 		{ID: 2, Score: 0.80, Distance: 0.20, Rank: 2},
 	}
-	if err := printSearchResults(results, 999); err != nil {
+	if err := printSearchResults(results, transport.IndexIVFPQ, 999); err != nil {
 		t.Fatalf("printSearchResults: %v", err)
 	}
 	out := buf.String()
@@ -712,7 +712,7 @@ func TestPrintSearchResults_JSONFormat(t *testing.T) {
 	outputFormat = "json"
 	defer func() { outputFormat = oldFmt }()
 
-	if err := printSearchResults([]*transport.VectorSearchResult{{ID: 1, Score: 1.0, Rank: 1}}, 100); err != nil {
+	if err := printSearchResults([]*transport.VectorSearchResult{{ID: 1, Score: 1.0, Rank: 1}}, "", 100); err != nil {
 		t.Fatalf("printSearchResults JSON: %v", err)
 	}
 	out := buf.String()
@@ -963,7 +963,7 @@ func TestPrintSearchResults_YAMLFormat(t *testing.T) {
 	defer func() { outputFormat = oldFmt }()
 
 	results := []*transport.VectorSearchResult{{ID: 1, Score: 0.9, Rank: 1}}
-	if err := printSearchResults(results, 42); err != nil {
+	if err := printSearchResults(results, "", 42); err != nil {
 		t.Fatalf("printSearchResults YAML: %v", err)
 	}
 	out := buf.String()

@@ -291,6 +291,7 @@ func newVectorNamespaceCreateCmd() *cobra.Command {
 		dimension      uint32
 		distanceMetric string
 		indexType      string
+		indexParams    map[string]string
 		shardID        uint64
 	)
 
@@ -315,6 +316,9 @@ func newVectorNamespaceCreateCmd() *cobra.Command {
 				IndexType:      it,
 				ShardID:        shardID,
 			}
+			if len(indexParams) > 0 {
+				req.IndexConfig = indexParams
+			}
 
 			resp, err := client.Vector().CreateNamespace(cmd.Context(), req)
 			if err != nil {
@@ -328,6 +332,7 @@ func newVectorNamespaceCreateCmd() *cobra.Command {
 				return printYAML(resp)
 			default:
 				_, _ = fmt.Fprintf(outputWriter, "Success:   %t\n", resp.Success)
+				printReportedIndexType(resp.IndexType)
 				_, _ = fmt.Fprintf(outputWriter, "Timestamp: %d\n", resp.Timestamp)
 				return nil
 			}
@@ -338,11 +343,17 @@ func newVectorNamespaceCreateCmd() *cobra.Command {
 	cmd.Flags().Uint32Var(&dimension, "dimension", 0, "Vector dimensionality")
 	cmd.Flags().StringVar(&distanceMetric, "distance-metric", "cosine", "Distance metric: cosine, euclidean, dot-product, manhattan")
 	cmd.Flags().StringVar(&indexType, "index-type", "hnsw", "Index type: hnsw, flat, ivf-flat, ivf-pq")
+	addIndexParamFlag(cmd, &indexParams)
 	cmd.Flags().Uint64Var(&shardID, "shard-id", 0, "Target shard ID")
 	_ = cmd.MarkFlagRequired("namespace")
 	_ = cmd.MarkFlagRequired("dimension")
 
 	return cmd
+}
+
+// addIndexParamFlag adds the repeatable --index-param flag, which fills params.
+func addIndexParamFlag(cmd *cobra.Command, params *map[string]string) {
+	cmd.Flags().StringToStringVar(params, "index-param", nil, "Index parameter key=value (repeatable)")
 }
 
 func newVectorNamespaceUpdateCmd() *cobra.Command {
@@ -398,7 +409,7 @@ func newVectorNamespaceUpdateCmd() *cobra.Command {
 
 	cmd.Flags().StringVar(&namespace, "namespace", "", "Namespace name")
 	cmd.Flags().Uint32Var(&dimension, "dimension", 0, "Expected vector dimensionality (must equal the namespace's)")
-	cmd.Flags().StringToStringVar(&indexParams, "index-param", nil, "Index parameter key=value (repeatable)")
+	addIndexParamFlag(cmd, &indexParams)
 	cmd.Flags().StringVar(&metadataStr, "metadata", "", "JSON metadata object merged over the namespace's metadata")
 	_ = cmd.MarkFlagRequired("namespace")
 
@@ -973,7 +984,7 @@ func newVectorSearchCmd() *cobra.Command {
 				return err
 			}
 
-			return printSearchResults(resp.Results, resp.QueryDuration)
+			return printSearchResults(resp.Results, resp.IndexType, resp.QueryDuration)
 		},
 	}
 
@@ -1110,7 +1121,7 @@ func newVectorSearchHybridCmd() *cobra.Command {
 				return err
 			}
 
-			return printSearchResults(resp.Results, resp.QueryDuration)
+			return printSearchResults(resp.Results, resp.IndexType, resp.QueryDuration)
 		},
 	}
 
@@ -1169,7 +1180,7 @@ func newVectorSearchByIDCmd() *cobra.Command {
 				return err
 			}
 
-			return printSearchResults(resp.Results, resp.QueryDuration)
+			return printSearchResults(resp.Results, resp.IndexType, resp.QueryDuration)
 		},
 	}
 
@@ -1221,6 +1232,7 @@ func newVectorRebuildIndexCmd() *cobra.Command {
 				_, _ = fmt.Fprintf(outputWriter, "JobID:     %s\n", resp.JobID)
 				_, _ = fmt.Fprintf(outputWriter, "Status:    %s\n", resp.Status)
 				_, _ = fmt.Fprintf(outputWriter, "Success:   %t\n", resp.Success)
+				printReportedIndexType(resp.IndexType)
 				_, _ = fmt.Fprintf(outputWriter, "Timestamp: %d\n", resp.Timestamp)
 				return nil
 			}
@@ -1445,19 +1457,21 @@ func printGetVectorResponse(resp *transport.GetVectorResponse) error {
 	}
 }
 
-// printSearchResults prints vector search results in the current output format.
-func printSearchResults(results []*transport.VectorSearchResult, queryDuration int64) error {
+// printSearchResults prints vector search results, with the type of the index
+// that answered when the server reports it, in the current output format.
+func printSearchResults(results []*transport.VectorSearchResult, indexType transport.VectorIndexType, queryDuration int64) error {
+	report := map[string]interface{}{
+		"results":        results,
+		"query_duration": queryDuration,
+	}
+	if indexType != "" {
+		report["index_type"] = indexType
+	}
 	switch outputFormat {
 	case "json":
-		return printJSON(map[string]interface{}{
-			"results":        results,
-			"query_duration": queryDuration,
-		})
+		return printJSON(report)
 	case "yaml":
-		return printYAML(map[string]interface{}{
-			"results":        results,
-			"query_duration": queryDuration,
-		})
+		return printYAML(report)
 	default:
 		headers := []string{"ID", "SCORE", "DISTANCE", "RANK"}
 		rows := make([][]string, 0, len(results))
@@ -1471,6 +1485,7 @@ func printSearchResults(results []*transport.VectorSearchResult, queryDuration i
 		}
 		printTable(headers, rows)
 		_, _ = fmt.Fprintf(outputWriter, "Query duration: %d ns\n", queryDuration)
+		printReportedIndexType(indexType)
 		return nil
 	}
 }
@@ -1540,6 +1555,14 @@ func distanceMetricName(dm transport.DistanceMetric) string {
 		return name
 	}
 	return dm
+}
+
+// printReportedIndexType prints the index type of an operation's response. A
+// server that reports none leaves the line out.
+func printReportedIndexType(it transport.VectorIndexType) {
+	if it != "" {
+		_, _ = fmt.Fprintf(outputWriter, "IndexType: %s\n", indexTypeName(it))
+	}
 }
 
 // indexTypeName returns the display name for a VectorIndexType value.

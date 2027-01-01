@@ -27,6 +27,7 @@ import {
     normalizeOfficerStatus,
     indexTypeToRestWire,
     normalizeVectorEnumFields,
+    reportedIndexType,
     normalizeVectorIDField,
     vectorIDToWire,
     indexParamsToWire,
@@ -1843,7 +1844,7 @@ export class RestClient implements Client {
                 // distance_metric / index_type as canonical service strings,
                 // not the SDK's numeric proto enums, and the index parameters
                 // under index_config.
-                const resp = await this.fetchJSON<{ success?: boolean; timestamp?: number }>('/vector/namespace',
+                const resp = await this.fetchJSON<{ success?: boolean; timestamp?: number; indexType?: string }>('/vector/namespace',
                     {
                         method: 'POST',
                         ...jsonBody({
@@ -1857,7 +1858,11 @@ export class RestClient implements Client {
                     },
                 );
                 // The wire (vectorCreateNamespaceResponse) reports success.
-                return { created: resp.success === true, timestamp: resp.timestamp ?? 0 };
+                return {
+                    created: resp.success === true,
+                    timestamp: resp.timestamp ?? 0,
+                    indexType: reportedIndexType(resp.indexType),
+                };
             },
             deleteNamespace: async (req: DeleteNamespaceRequest): Promise<void> => {
                 this.ensureConnected();
@@ -2036,9 +2041,21 @@ export class RestClient implements Client {
                 this.ensureConnected();
                 // The wire answers {job_id, status, ..., timestamp, success}.
                 const resp = await this.fetchJSON<WireRebuildIndexResponse>('/vector/index/rebuild',
-                    { method: 'POST', ...jsonBody(req) },
+                    {
+                        method: 'POST',
+                        ...jsonBody({
+                            namespace: req.namespace,
+                            index_config: indexParamsToWire(req.indexParams),
+                            shard_id: req.shardId,
+                        }),
+                    },
                 );
-                return { jobId: resp.jobId, started: resp.success, timestamp: resp.timestamp };
+                return {
+                    jobId: resp.jobId,
+                    started: resp.success,
+                    timestamp: resp.timestamp,
+                    indexType: reportedIndexType(resp.indexType),
+                };
             },
             getRebuildProgress: async (
                 req: GetRebuildProgressRequest,

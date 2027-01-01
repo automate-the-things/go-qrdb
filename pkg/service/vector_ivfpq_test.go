@@ -92,7 +92,7 @@ func searchTop(t *testing.T, svc VectorService, namespace string, query []float3
 func TestVectorIVFPQ_CreateSearchRebuild(t *testing.T) {
 	ctx := context.Background()
 	vectors := clusteredVectors(1, 90, 8, 6, 0.4)
-	params := map[string]string{"num_centroids": "8", "default_nprobe": "2", "num_subvectors": "4", "num_bits": "4"}
+	params := map[string]string{"num_centroids": "8", "default_nprobe": "8", "num_subvectors": "4", "num_bits": "4"}
 	for _, metric := range ivfpqMetrics {
 		t.Run(metric, func(t *testing.T) {
 			storage := vector.NewMemoryVectorStorage()
@@ -100,8 +100,8 @@ func TestVectorIVFPQ_CreateSearchRebuild(t *testing.T) {
 			fillNamespace(t, svc, CreateNamespaceRequest{Namespace: "pq", DistanceMetric: metric, IndexType: "ivf_pq", IndexConfig: params}, vectors)
 			fillNamespace(t, svc, CreateNamespaceRequest{Namespace: "flat", DistanceMetric: metric, IndexType: "flat"}, vectors)
 
-			// Fewer vectors than a search ranks exactly, so it finds what a
-			// full scan does.
+			// Every list is probed, and they hold fewer vectors than a search
+			// ranks exactly, so it finds what a full scan does.
 			check := func(svc VectorService, when string) {
 				t.Helper()
 				for _, query := range vectors[:5] {
@@ -131,7 +131,7 @@ func TestVectorIVFPQ_CreateSearchRebuild(t *testing.T) {
 			check(svc, "after a rebuild")
 
 			_, err = svc.RebuildIndex(ctx, &RebuildIndexRequest{Namespace: "pq", IndexConfig: map[string]string{
-				"num_centroids": "4", "num_subvectors": "2", "num_bits": "5",
+				"num_centroids": "4", "default_nprobe": "4", "num_subvectors": "2", "num_bits": "5",
 			}})
 			require.NoError(t, err)
 			check(svc, "after a rebuild with other parameters")
@@ -287,6 +287,37 @@ func TestLiveIndexAdapter_SearchExactOnWholeVectors(t *testing.T) {
 	assert.Equal(t, []*interfaces.HNSWSearchResult{{ID: 1, Distance: 0}}, hits)
 	_, measured := adapter.indexBytes()
 	assert.False(t, measured)
+}
+
+// A namespace that holds no vector is refused as one that holds too few is.
+func TestVectorIVFPQ_SearchRefusedRightAfterCreate(t *testing.T) {
+	ctx := context.Background()
+	svc := openVectorService(t, vector.NewMemoryVectorStorage())
+	_, err := svc.CreateNamespace(ctx, &CreateNamespaceRequest{Namespace: "pq", Dimension: 8, IndexType: "ivf_pq"})
+	require.NoError(t, err)
+
+	_, err = svc.SearchSimilar(ctx, &SearchSimilarRequest{Namespace: "pq", QueryVector: make([]float32, 8), K: 1})
+	assert.Equal(t, "pq", requireErrorAs[*VectorIndexUntrainedError](t, err).Namespace)
+}
+
+// Codebooks and centroids stay when the last vector goes.
+func TestVectorIVFPQ_StatsReportBytesWithoutVectors(t *testing.T) {
+	ctx := context.Background()
+	vectors := clusteredVectors(5, 40, 8, 2, 0.4)
+	svc := openVectorService(t, vector.NewMemoryVectorStorage())
+	fillNamespace(t, svc, CreateNamespaceRequest{Namespace: "pq", IndexType: "ivf_pq",
+		IndexConfig: map[string]string{"num_centroids": "4", "num_bits": "4"}}, vectors)
+	searchTop(t, svc, "pq", vectors[0], 1)
+	for id := range vectors {
+		_, err := svc.DeleteVector(ctx, &DeleteVectorRequest{Namespace: "pq", ID: uint64(id + 1)})
+		require.NoError(t, err)
+	}
+
+	stats, err := svc.GetIndexStats(ctx, &GetIndexStatsRequest{Namespace: "pq"})
+	require.NoError(t, err)
+	// 4 centroids of 8 floats, and 16 codes of 8 floats.
+	assert.Equal(t, uint64(4*8*4+16*8*4), stats.IndexSizeBytes)
+	assert.GreaterOrEqual(t, stats.MemoryUsageBytes, stats.IndexSizeBytes)
 }
 
 func TestVectorIVFPQ_UntrainedSearchRefused(t *testing.T) {

@@ -192,7 +192,8 @@ type codedIndex interface {
 // liveIndexAdapter presents a vectorindex.LiveIndex as the service's
 // namespace index. Upsert stands in for Insert, an empty index answers
 // hnsw.ErrEmptyIndex as the HNSW index does, and an IVF index below its
-// training floor answers *VectorIndexUntrainedError.
+// training floor answers *VectorIndexUntrainedError. An IVF_PQ index is below
+// that floor from its creation on, so it answers that error while it is empty.
 type liveIndexAdapter struct {
 	namespace string
 	live      vectorindex.LiveIndex
@@ -232,7 +233,7 @@ func (a *liveIndexAdapter) SearchExact(query []float32, k int, read func(id uint
 
 // results runs find and returns its hits in the service's form.
 func (a *liveIndexAdapter) results(find func() ([]vectorindex.IndexHit, error)) ([]*interfaces.HNSWSearchResult, error) {
-	if a.live.Count() == 0 {
+	if a.live.Count() == 0 && !a.holdsCodes() {
 		return nil, hnsw.ErrEmptyIndex
 	}
 	hits, err := find()
@@ -253,6 +254,14 @@ func (a *liveIndexAdapter) results(find func() ([]vectorindex.IndexHit, error)) 
 // Count returns the number of vectors held.
 func (a *liveIndexAdapter) Count() int64 {
 	return a.live.Count()
+}
+
+// holdsCodes reports whether the index holds codes instead of vectors. Such an
+// index picks its candidates by approximate distance, so asking for more of
+// them can bring up one nearer than those already offered.
+func (a *liveIndexAdapter) holdsCodes() bool {
+	_, coded := a.live.(codedIndex)
+	return coded
 }
 
 // indexBytes returns the measured size of an index of codes. ok is false for

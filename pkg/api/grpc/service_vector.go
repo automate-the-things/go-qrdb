@@ -78,6 +78,15 @@ var protoIndexTypeToString = map[pb.VectorIndexType]string{
 	pb.VectorIndexType_INDEX_IVF_PQ:   "IVF_PQ",
 }
 
+// serviceIndexType converts a wire VectorIndexType to the service's name. A
+// value outside the enum is refused, never read as INDEX_HNSW.
+func serviceIndexType(indexType pb.VectorIndexType) (string, error) {
+	if name, ok := protoIndexTypeToString[indexType]; ok {
+		return name, nil
+	}
+	return "", &service.UnknownIndexTypeError{IndexType: indexType.String()}
+}
+
 // stringToProtoIndexType converts service string-based index type identifiers
 // to proto VectorIndexType values.
 var stringToProtoIndexType = map[string]pb.VectorIndexType{
@@ -85,6 +94,16 @@ var stringToProtoIndexType = map[string]pb.VectorIndexType{
 	"FLAT":   pb.VectorIndexType_INDEX_FLAT,
 	"IVF":    pb.VectorIndexType_INDEX_IVF_FLAT,
 	"IVF_PQ": pb.VectorIndexType_INDEX_IVF_PQ,
+}
+
+// indexTypeToProto is the wire value of an index type the service reports, or
+// unset for a name without one.
+func indexTypeToProto(name string) *pb.VectorIndexType {
+	indexType, ok := stringToProtoIndexType[name]
+	if !ok {
+		return nil
+	}
+	return &indexType
 }
 
 // ---------------------------------------------------------------------------
@@ -263,12 +282,16 @@ func (s *qrdbServiceServer) VectorCreateNamespace(ctx context.Context, req *pb.V
 	if err != nil {
 		return nil, mapServiceError(err)
 	}
+	indexType, err := serviceIndexType(req.GetIndexType())
+	if err != nil {
+		return nil, mapServiceError(err)
+	}
 
 	resp, err := vectorSvc.CreateNamespace(ctx, &service.CreateNamespaceRequest{
 		Namespace:      req.GetNamespace(),
 		Dimension:      uint32(req.GetDimension()),
 		DistanceMetric: metric,
-		IndexType:      protoIndexTypeToString[req.GetIndexType()],
+		IndexType:      indexType,
 		IndexConfig:    indexConfig,
 		ShardID:        req.GetShardId(),
 	})
@@ -278,6 +301,7 @@ func (s *qrdbServiceServer) VectorCreateNamespace(ctx context.Context, req *pb.V
 	return &pb.VectorCreateNamespaceResponse{
 		Created:   resp.Success,
 		Timestamp: resp.Timestamp,
+		IndexType: indexTypeToProto(resp.IndexType),
 	}, nil
 }
 
@@ -650,8 +674,9 @@ func (s *qrdbServiceServer) VectorSearchSimilar(ctx context.Context, req *pb.Vec
 	}
 
 	return &pb.VectorSearchSimilarResponse{
-		Results: pbResults,
-		Took:    resp.QueryDuration,
+		Results:   pbResults,
+		Took:      resp.QueryDuration,
+		IndexType: indexTypeToProto(resp.IndexType),
 	}, nil
 }
 
@@ -734,6 +759,7 @@ func (s *qrdbServiceServer) VectorHybridSearch(ctx context.Context, req *pb.Vect
 		Took:            resp.QueryDuration,
 		TotalCandidates: int64(resp.TotalCandidates),
 		TotalFiltered:   int64(resp.TotalFiltered),
+		IndexType:       indexTypeToProto(resp.IndexType),
 	}, nil
 }
 
@@ -769,8 +795,9 @@ func (s *qrdbServiceServer) VectorSearchByID(ctx context.Context, req *pb.Vector
 	}
 
 	return &pb.VectorSearchSimilarResponse{
-		Results: pbResults,
-		Took:    resp.QueryDuration,
+		Results:   pbResults,
+		Took:      resp.QueryDuration,
+		IndexType: indexTypeToProto(resp.IndexType),
 	}, nil
 }
 
@@ -820,9 +847,19 @@ func (s *qrdbServiceServer) VectorRebuildIndex(ctx context.Context, req *pb.Vect
 		return nil, mapServiceError(svcErr)
 	}
 
+	var indexConfig map[string]string
+	if req.GetIndexParamsJson() != "" {
+		params, err := unmarshalMetadata(req.GetIndexParamsJson())
+		if err != nil {
+			return nil, mapServiceError(err)
+		}
+		indexConfig = indexParamsToStringMap(params)
+	}
+
 	resp, err := vectorSvc.RebuildIndex(ctx, &service.RebuildIndexRequest{
-		Namespace: req.GetNamespace(),
-		ShardID:   req.GetShardId(),
+		Namespace:   req.GetNamespace(),
+		IndexConfig: indexConfig,
+		ShardID:     req.GetShardId(),
 	})
 	if err != nil {
 		return nil, mapServiceError(err)
@@ -831,6 +868,7 @@ func (s *qrdbServiceServer) VectorRebuildIndex(ctx context.Context, req *pb.Vect
 		JobId:     resp.JobID,
 		Started:   resp.Success,
 		Timestamp: resp.Timestamp,
+		IndexType: indexTypeToProto(resp.IndexType),
 	}, nil
 }
 

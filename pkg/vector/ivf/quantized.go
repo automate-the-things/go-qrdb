@@ -118,21 +118,16 @@ func (q *quantizedLists) remove(id string) bool {
 	return true
 }
 
-// search ranks the codes of the lists in order, nearest centroid first, by
-// their approximate distance to query. It reads at least nprobe lists, and
-// goes on past them while it has fewer than k candidates, so a search returns
-// k results whenever the index holds k vectors.
-func (q *quantizedLists) search(query []float32, order []int, k, nprobe int, metric DistanceMetric) ([]Result, error) {
+// search ranks the codes of the lists probed by their approximate distance to
+// query and returns the k nearest, or all of them when they are fewer.
+func (q *quantizedLists) search(query []float32, probed []int, k int, metric DistanceMetric) ([]Result, error) {
 	table, err := q.distanceTable(query, metric)
 	if err != nil {
 		return nil, err
 	}
 	m := q.quantizer.EncodedSize()
 	candidates := make([]Result, 0, min(k, len(q.listOf)))
-	for probed, at := range order {
-		if probed >= nprobe && len(candidates) >= k {
-			break
-		}
+	for _, at := range probed {
 		list := q.lists[at]
 		for i, id := range list.IDs {
 			sum := q.quantizer.AsymmetricDistanceFromTable(table, list.Codes[i*m:(i+1)*m])
@@ -202,6 +197,10 @@ func (q *quantizedLists) bytes() int {
 // restoreQuantizedLists rebuilds the lists of a persisted index, refusing any
 // whose shape would make a later search read past its codes.
 func restoreQuantizedLists(persisted *ivfPersisted) (*quantizedLists, error) {
+	if persisted.Quantizer == nil && len(persisted.QuantizedLists) == 0 && len(persisted.Lists) > 0 {
+		return nil, api.NewIVFConfigValidationError("ivf.Unmarshal",
+			"the index asks for quantization but was saved with whole vectors; train a new index from them")
+	}
 	if persisted.Quantizer == nil || !persisted.Quantizer.IsTrained() {
 		return nil, api.NewIVFConfigValidationError("ivf.Unmarshal", "quantized index has no codebooks")
 	}

@@ -134,7 +134,9 @@ entry, so with the defaults a code is 8 bytes whatever the dimension.
 - **A bad value is refused before anything is stored.** Create, update and
   rebuild check the configuration they would use and refuse it with
   `service.InvalidVectorError`, naming the key. An update is checked with its
-  values merged over the stored ones.
+  values merged over the stored ones. The `index_config` of a rebuild takes the
+  place of the stored one, on every transport: a key it leaves out takes its
+  default.
 - **The index trains once.** It needs as many vectors as the greater of
   `num_centroids` and 2^`num_bits`, 256 with the defaults. Below that a
   search is refused with `service.VectorIndexUntrainedError`. It learns its lists and
@@ -145,6 +147,8 @@ entry, so with the defaults a code is 8 bytes whatever the dimension.
   codes. It reads those vectors from storage and ranks them by the namespace's
   metric. `Distance` and `Score` are therefore exact. A true neighbour is missed
   only when it is not among the candidates.
+- **A search looks at `default_nprobe` lists.** It looks at further ones only
+  when those hold fewer vectors than the results asked for.
 - **The stored vectors stay whole.** A get returns the vector as it was written.
 
 Recall at 10 with the default parameters, for 3,000 vectors of 32 dimensions
@@ -335,7 +339,7 @@ An SDK transport whose request message has no field for an option returns
 | `index_config` of an `ivf_pq` namespace out of range, or a `num_subvectors` that does not divide the dimension, at create, update or rebuild | `service.InvalidVectorError` naming the key, invalid-argument (REST 400, gRPC `INVALID_ARGUMENT`); nothing written | **yes** |
 | `ivf_pq` or `manhattan` create before its cluster feature is active | `service.VectorMetricNotActiveError`, failed-precondition | **yes** |
 | Stored namespace whose metric or index type this server does not implement (accepted by an earlier release) | `service.UnsupportedNamespaceGeometryError` on search, hybrid search, upsert, batch upsert and inspect, failed-precondition (REST 409, gRPC `FAILED_PRECONDITION`); delete still drops it | **yes** — never an empty result |
-| Similarity search on an `ivf_flat` namespace holding at least one vector but fewer than its `num_centroids` (default 8), or on an `ivf_pq` one holding fewer than the greater of its `num_centroids` and 2^`num_bits` (default 256) | `service.VectorIndexUntrainedError`, failed-precondition; not retryable — it clears once the namespace holds enough vectors | **yes** |
+| Similarity search on an `ivf_flat` namespace holding at least one vector but fewer than its `num_centroids` (default 8), or on an `ivf_pq` one holding fewer, none included, than the greater of its `num_centroids` and 2^`num_bits` (default 256) | `service.VectorIndexUntrainedError`, failed-precondition; not retryable — it clears once the namespace holds enough vectors | **yes** |
 | Namespace update of an unknown namespace | `NamespaceNotFoundError` (not-found) | **yes** — never auto-created |
 | Namespace update with a nonzero dimension ≠ the namespace's | `DimensionMismatchError` (invalid-argument); nothing written | **yes** |
 | Unknown vector ID on get/delete/search-by-id | not-found | yes |

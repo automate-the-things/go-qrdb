@@ -123,6 +123,55 @@ describe('WailsClient vector wire shapes', () => {
         expect(resp).toEqual({ deleted: 2, failed: 0, errors: [] });
     });
 
+    it('rebuildIndex passes the index params as index_config', async () => {
+        const seen: unknown[][] = [];
+        installVectorBinding({
+            RebuildIndex: async (...args: unknown[]) => {
+                seen.push(args);
+                return { job_id: 'r1', timestamp: 5, success: true };
+            },
+        });
+        const client = new WailsClient();
+        await client.vector!.rebuildIndex({ namespace: 'ns', indexParams: { num_bits: 6 }, shardId: 2 });
+        expect(seen[0]!.at(-1)).toEqual({ namespace: 'ns', index_config: { num_bits: '6' }, shard_id: 2 });
+    });
+
+    it('round-trips a Manhattan namespace from create to inspect', async () => {
+        let sent: Record<string, unknown> = {};
+        installVectorBinding({
+            CreateNamespace: async (...args: unknown[]) => {
+                sent = args.at(-1) as Record<string, unknown>;
+                return { success: true, timestamp: 1 };
+            },
+            GetNamespaceInfo: async () => sent,
+        });
+        const vector = new WailsClient().vector!;
+        await vector.createNamespace({ namespace: 'ns', dimension: 8, distanceMetric: 3, indexType: 3 });
+        expect(sent.distance_metric).toBe('manhattan');
+        const info = await vector.getNamespaceInfo({ namespace: 'ns' });
+        expect(info.distanceMetric).toBe(3);
+    });
+
+    it('reports index_type of create, search and rebuild answers', async () => {
+        const answer = async () => ({ success: true, timestamp: 1, results: [], index_type: 'ivf_pq' });
+        installVectorBinding({
+            CreateNamespace: answer,
+            SearchSimilar: answer,
+            HybridSearch: answer,
+            SearchByID: answer,
+            RebuildIndex: answer,
+        });
+        const vector = new WailsClient().vector!;
+        const reports = [
+            await vector.createNamespace({ namespace: 'ns', dimension: 8, distanceMetric: 1, indexType: 3 }),
+            await vector.searchSimilar({ namespace: 'ns', vector: [1], k: 1 }),
+            await vector.hybridSearch({ namespace: 'ns', vector: [1], k: 1, metadataFilters: {} }),
+            await vector.searchByID({ namespace: 'ns', id: '1', k: 1 }),
+            await vector.rebuildIndex({ namespace: 'ns' }),
+        ];
+        expect(reports.map((r) => r.indexType)).toEqual([3, 3, 3, 3, 3]);
+    });
+
     it("databaseScoped('x') passes 'x' first to every VectorBinding call", async () => {
         const calls: Array<{ method: string; args: unknown[] }> = [];
         const record = (method: string, answer: unknown): BindingFn =>

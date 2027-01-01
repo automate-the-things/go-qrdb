@@ -20,6 +20,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/sdk/go/internal/searchopts"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/indexsend"
 )
 
 // Compile-time interface assertion.
@@ -41,6 +42,7 @@ type serverCreateNamespaceResponse struct {
 	Dimension uint32 `json:"Dimension"`
 	Timestamp int64  `json:"Timestamp"`
 	Success   bool   `json:"Success"`
+	IndexType string `json:"IndexType"`
 }
 
 // serverUpdateNamespaceResponse mirrors service.UpdateNamespaceResponse.
@@ -174,6 +176,7 @@ type serverSearchSimilarResponse struct {
 	Results       []*serverVectorSearchResult `json:"Results"`
 	Timestamp     int64                       `json:"Timestamp"`
 	QueryDuration int64                       `json:"QueryDuration"`
+	IndexType     string                      `json:"IndexType"`
 }
 
 // serverSearchByMetadataResponse mirrors service.SearchByMetadataResponse.
@@ -191,6 +194,7 @@ type serverHybridSearchResponse struct {
 	TotalFiltered   int                         `json:"TotalFiltered"`
 	Timestamp       int64                       `json:"Timestamp"`
 	QueryDuration   int64                       `json:"QueryDuration"`
+	IndexType       string                      `json:"IndexType"`
 }
 
 // serverSearchByIDResponse mirrors service.SearchByIDResponse.
@@ -199,6 +203,7 @@ type serverSearchByIDResponse struct {
 	Results       []*serverVectorSearchResult `json:"Results"`
 	Timestamp     int64                       `json:"Timestamp"`
 	QueryDuration int64                       `json:"QueryDuration"`
+	IndexType     string                      `json:"IndexType"`
 }
 
 // serverRebuildIndexResponse mirrors service.RebuildIndexResponse.
@@ -211,6 +216,7 @@ type serverRebuildIndexResponse struct {
 	EstimatedTimeRemaining int64   `json:"EstimatedTimeRemaining"`
 	Timestamp              int64   `json:"Timestamp"`
 	Success                bool    `json:"Success"`
+	IndexType              string  `json:"IndexType"`
 }
 
 // serverGetRebuildProgressResponse mirrors service.GetRebuildProgressResponse.
@@ -365,6 +371,7 @@ func (t *Transport) CreateNamespace(ctx context.Context, req *transport.CreateNa
 		Dimension: raw.Dimension,
 		Timestamp: raw.Timestamp,
 		Success:   raw.Success,
+		IndexType: transport.ParseVectorIndexType(raw.IndexType),
 	}, nil
 }
 
@@ -879,6 +886,7 @@ func (t *Transport) SearchSimilar(ctx context.Context, req *transport.SearchSimi
 		Results:       results,
 		Timestamp:     raw.Timestamp,
 		QueryDuration: raw.QueryDuration,
+		IndexType:     transport.ParseVectorIndexType(raw.IndexType),
 	}, nil
 }
 
@@ -986,6 +994,7 @@ func (t *Transport) HybridSearch(ctx context.Context, req *transport.HybridSearc
 		TotalFiltered:   raw.TotalFiltered,
 		Timestamp:       raw.Timestamp,
 		QueryDuration:   raw.QueryDuration,
+		IndexType:       transport.ParseVectorIndexType(raw.IndexType),
 	}, nil
 }
 
@@ -1029,6 +1038,7 @@ func (t *Transport) SearchByID(ctx context.Context, req *transport.SearchByIDReq
 		Results:       results,
 		Timestamp:     raw.Timestamp,
 		QueryDuration: raw.QueryDuration,
+		IndexType:     transport.ParseVectorIndexType(raw.IndexType),
 	}, nil
 }
 
@@ -1045,6 +1055,13 @@ func (t *Transport) RebuildIndex(ctx context.Context, req *transport.RebuildInde
 	if req.ShardID != 0 {
 		args["shard_id"] = req.ShardID
 	}
+	if len(req.IndexConfig) > 0 {
+		data, err := json.Marshal(req.IndexConfig)
+		if err != nil {
+			return nil, &transport.RequestError{Method: "RebuildIndex", Err: &jsonDecodeError{Err: err}}
+		}
+		args["index_config"] = string(data)
+	}
 
 	text, err := t.callTool(ctx, "qrdb_vector_rebuild_index", args)
 	if err != nil {
@@ -1054,6 +1071,9 @@ func (t *Transport) RebuildIndex(ctx context.Context, req *transport.RebuildInde
 	var raw serverRebuildIndexResponse
 	if jsonErr := json.Unmarshal([]byte(text), &raw); jsonErr != nil {
 		return nil, &transport.RequestError{Method: "RebuildIndex", Err: &jsonDecodeError{Err: jsonErr}}
+	}
+	if err := indexsend.RequireRead(req, raw.IndexType); err != nil {
+		return nil, err
 	}
 
 	return &transport.RebuildIndexResponse{
@@ -1065,6 +1085,7 @@ func (t *Transport) RebuildIndex(ctx context.Context, req *transport.RebuildInde
 		EstimatedTimeRemaining: raw.EstimatedTimeRemaining,
 		Timestamp:              raw.Timestamp,
 		Success:                raw.Success,
+		IndexType:              transport.ParseVectorIndexType(raw.IndexType),
 	}, nil
 }
 

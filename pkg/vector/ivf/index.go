@@ -223,14 +223,12 @@ func (idx *ivfIndex) Search(query []float32, k int, nprobe int) ([]Result, error
 		nprobe = idx.config.NumCentroids
 	}
 
-	if idx.quantized != nil {
-		query = idx.prepare(query)
-		order := FindNearestCentroids(query, idx.centroids, len(idx.centroids), idx.distanceFunc)
-		return idx.quantized.search(query, order, k, nprobe, idx.config.DistanceMetric)
-	}
-
 	// Find nprobe nearest centroids
+	query = idx.prepare(query)
 	nearestCentroids := FindNearestCentroids(query, idx.centroids, nprobe, idx.distanceFunc)
+	if idx.quantized != nil {
+		return idx.quantized.search(query, nearestCentroids, k, idx.config.DistanceMetric)
+	}
 
 	// Search within those inverted lists
 	candidates := make([]Result, 0, nprobe*10) // Preallocate
@@ -457,23 +455,35 @@ func (idx *ivfIndex) findNearestCentroidUnsafe(vec []float32) int {
 	return nearest
 }
 
+// listSizesUnsafe returns how many vectors each inverted list holds, as codes
+// or whole (caller must lock).
+func (idx *ivfIndex) listSizesUnsafe() []int {
+	if idx.quantized != nil {
+		sizes := make([]int, len(idx.quantized.lists))
+		for i, list := range idx.quantized.lists {
+			sizes[i] = len(list.IDs)
+		}
+		return sizes
+	}
+	sizes := make([]int, len(idx.lists))
+	for i, list := range idx.lists {
+		sizes[i] = len(list)
+	}
+	return sizes
+}
+
 // Stats returns statistics about the index. "index_bytes", what the index
 // holds in memory, is reported for a quantized index only.
 func (idx *ivfIndex) Stats() map[string]interface{} {
 	idx.mu.RLock()
 	defer idx.mu.RUnlock()
 
-	listSizes := make([]int, len(idx.lists))
+	listSizes := idx.listSizesUnsafe()
 	totalVectors := 0
 	minSize := int(math.MaxInt32)
 	maxSize := 0
 
-	for i, list := range idx.lists {
-		size := len(list)
-		if idx.quantized != nil {
-			size = len(idx.quantized.lists[i].IDs)
-		}
-		listSizes[i] = size
+	for _, size := range listSizes {
 		totalVectors += size
 		if size < minSize {
 			minSize = size
@@ -484,8 +494,8 @@ func (idx *ivfIndex) Stats() map[string]interface{} {
 	}
 
 	avgSize := 0.0
-	if len(idx.lists) > 0 {
-		avgSize = float64(totalVectors) / float64(len(idx.lists))
+	if len(listSizes) > 0 {
+		avgSize = float64(totalVectors) / float64(len(listSizes))
 	}
 
 	stats := map[string]interface{}{

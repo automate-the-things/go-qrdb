@@ -1374,6 +1374,9 @@ func toolVectorRebuildIndex() mcp.Tool {
 			mcp.Required(),
 			mcp.Description("The target namespace."),
 		),
+		mcp.WithString("index_config",
+			mcp.Description(`Optional JSON object of index parameters the rebuild uses in place of the stored ones. Example: {"num_centroids":"64"}.`),
+		),
 		mcp.WithNumber("shard_id",
 			mcp.Description("The target shard."),
 		),
@@ -1393,11 +1396,19 @@ func handleVectorRebuildIndex(svc service.VectorServicer) mcpserver.ToolHandlerF
 			return mcp.NewToolResultError("namespace is required"), nil
 		}
 
+		var indexConfig map[string]string
+		if s := mcp.ParseString(req, "index_config", ""); s != "" {
+			if err := json.Unmarshal([]byte(s), &indexConfig); err != nil {
+				return mcp.NewToolResultError("invalid index_config JSON: " + err.Error()), nil
+			}
+		}
+
 		shardID := mcp.ParseUInt64(req, "shard_id", 0)
 
 		resp, err := svc.RebuildIndex(ctx, &service.RebuildIndexRequest{
-			Namespace: namespace,
-			ShardID:   shardID,
+			Namespace:   namespace,
+			IndexConfig: indexConfig,
+			ShardID:     shardID,
 		})
 		if err != nil {
 			return nil, &ToolError{Tool: "qrdb_vector_rebuild_index", Err: err}
