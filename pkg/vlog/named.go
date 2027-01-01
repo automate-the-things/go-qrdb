@@ -121,6 +121,18 @@ type Descriptor struct {
 	// a stale drop leaves the logs of a database created again under the
 	// name alone. Empty where the database recorded none.
 	Incarnation string `json:"incarnation,omitempty"`
+
+	// Cosigners are the C2SP Ed25519 checkpoint cosigners
+	// (docs/reference/c2sp-tlog-cosignature.md) whose cosignatures count
+	// towards CosignThreshold, each a distinct cosigner name with its key.
+	// Absent on a log with no cosigners, so every descriptor stored before
+	// the field existed reads unchanged.
+	Cosigners []CosignerKey `json:"cosigners,omitempty"`
+
+	// CosignThreshold is how many of Cosigners must cosign a checkpoint for
+	// Cosigned to report it co-signed: at least one and at most
+	// len(Cosigners) when there are cosigners, zero when there are none.
+	CosignThreshold int `json:"cosign_threshold,omitempty"`
 }
 
 // Key returns the log's key at version.
@@ -152,7 +164,7 @@ func (d Descriptor) validate() error {
 			return &InvalidDescriptorError{Reason: err.Error()}
 		}
 	}
-	return nil
+	return d.validateCosigners()
 }
 
 // logState is the in-memory half of one log's head record: size is the
