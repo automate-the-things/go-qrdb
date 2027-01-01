@@ -69,7 +69,7 @@ import (
 // listener and the post-unseal server bind the SAME address, so a TCP dial is
 // satisfied while the barrier is still shut.
 func TestRunStart_UnsealCeremony_ProceedsToFullStartup(t *testing.T) {
-	dir := bootThroughUnsealCeremony(t, func(f *startFlags) { f.enableGRPC = false }, nil)
+	dir := bootThroughUnsealCeremony(t, func(f *startFlags) { f.Protocols.GRPC = false }, nil)
 
 	// The cluster CA key (Key A) is confirmed persisted into the replicated
 	// store during this same boot (confirmClusterCAPersisted, called once
@@ -99,10 +99,10 @@ func TestRunStart_UnsealCeremony_ProceedsToFullStartup(t *testing.T) {
 func TestRunStart_UnsealCeremony_HandoverKeepsItsPorts(t *testing.T) {
 	thief := newPortThief(t)
 	bootThroughUnsealCeremony(t, nil, func(step string, f *startFlags) {
-		admin := net.JoinHostPort(f.host, strconv.Itoa(f.adminPort))
+		admin := net.JoinHostPort(f.Server.Host, strconv.Itoa(f.Server.AdminPort))
 		thief.try(step, netport.NetworkTCP, admin)
 		thief.try(step, netport.NetworkUDP, admin)
-		thief.try(step, netport.NetworkTCP, net.JoinHostPort(f.host, strconv.Itoa(f.grpcPort)))
+		thief.try(step, netport.NetworkTCP, net.JoinHostPort(f.Server.Host, strconv.Itoa(f.Server.GRPCPort)))
 	})
 }
 
@@ -114,10 +114,10 @@ func TestRunStart_UnsealCeremony_HandoverKeepsItsPorts(t *testing.T) {
 func TestRunStart_UnsealCeremony_HandoverKeepsTheQUICPort(t *testing.T) {
 	thief := newPortThief(t)
 	bootThroughUnsealCeremony(t, func(f *startFlags) {
-		f.enableQUIC = true
-		f.quicPort = drawTestPort(t, netport.NetworkUDP)
+		f.Protocols.QUIC = true
+		f.Server.QUICPort = drawTestPort(t, netport.NetworkUDP)
 	}, func(step string, f *startFlags) {
-		thief.try(step, netport.NetworkUDP, net.JoinHostPort(f.host, strconv.Itoa(f.quicPort)))
+		thief.try(step, netport.NetworkUDP, net.JoinHostPort(f.Server.Host, strconv.Itoa(f.Server.QUICPort)))
 	})
 }
 
@@ -127,10 +127,10 @@ func TestRunStart_UnsealCeremony_HandoverKeepsTheQUICPort(t *testing.T) {
 func TestRunStart_UnsealCeremony_HandoverKeepsTheMCPPort(t *testing.T) {
 	thief := newPortThief(t)
 	bootThroughUnsealCeremony(t, func(f *startFlags) {
-		f.enableMCP = true
-		f.mcpPort = drawTestPort(t, netport.NetworkTCP)
+		f.Protocols.MCP = true
+		f.MCP.Port = drawTestPort(t, netport.NetworkTCP)
 	}, func(step string, f *startFlags) {
-		thief.try(step, netport.NetworkTCP, net.JoinHostPort(f.host, strconv.Itoa(f.mcpPort)))
+		thief.try(step, netport.NetworkTCP, net.JoinHostPort(f.Server.Host, strconv.Itoa(f.MCP.Port)))
 	})
 }
 
@@ -368,10 +368,10 @@ func bootThroughUnsealCeremony(t *testing.T, configure func(f *startFlags), prob
 		bundle := writeTLSFixtures(t, dir)
 
 		// "pebble", the production default. This test exercises the
-		// unseal-to-serving handover, which does not depend on which --sm
+		// unseal-to-serving handover, which does not depend on which --raft-sm-type
 		// backs it.
 		f = fullStartFlags(dir, p)
-		f.sealConfig = qrdbconfig.SealConfig{
+		f.Seal = qrdbconfig.SealConfig{
 			// Enabled is the gate: without it runStart never brings up the
 			// sealed window and the admin port is the ordinary server, which
 			// is how the first draft of this test 404ed on the ceremony.

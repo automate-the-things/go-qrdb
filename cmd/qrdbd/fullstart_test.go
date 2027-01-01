@@ -45,24 +45,27 @@ func TestRunStart_SealConfig_ShamirInvalidParams_ReturnsError(t *testing.T) {
 	require.NoError(t, err)
 	raftAddr := fmt.Sprintf("127.0.0.1:%d", raftPort)
 
-	f := &startFlags{
-		dataDir:         dir,
-		smType:          "memory",
-		discoveryMethod: "static",
-		peers:           []string{fmt.Sprintf("1=%s", raftAddr)},
-		listen:          fmt.Sprintf("0.0.0.0:%d", raftPort),
-		raftAddress:     raftAddr,
-		shardID:         1,
-		replicaID:       1,
-		deploymentID:    1,
-		sealConfig: qrdbconfig.SealConfig{
+	f := &startFlags{Config: qrdbconfig.Config{
+		Seal: qrdbconfig.SealConfig{
 			Enabled:         true,
 			Strategy:        "shamir",
 			ShamirThreshold: 10,
 			ShamirTotal:     2, // invalid: threshold > total
 		},
-		host: testBindHost,
-	}
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:       dir,
+			SMType:        "memory",
+			Peers:         fmt.Sprintf("1=%s", raftAddr),
+			ListenAddress: fmt.Sprintf("0.0.0.0:%d", raftPort),
+			RaftAddress:   raftAddr,
+			ShardID:       1,
+			ReplicaID:     1,
+			DeploymentID:  1,
+		},
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		Server:    qrdbconfig.ServerConfig{Host: testBindHost},
+		Auth:      qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	err = runStart(f)
 	require.Error(t, err, "runStart must fail with invalid Shamir params")
@@ -80,7 +83,7 @@ func TestRunStart_SealConfig_ShamirInvalidParams_ReturnsError(t *testing.T) {
 // TestRunStart_VolumePoolConfigured_DefaultFailsLoud below); the behavior
 // this test exercises -- a pool that fails to open never aborts boot,
 // invariant 6's old default -- is now opt-in via
-// storageConfig.AllowDegradedVolumeBoot (--allow-degraded-volume-boot). With
+// storageConfig.AllowDegradedVolumeBoot (--storage-allow-degraded-volume-boot). With
 // it set, the SM still fails at initializeNode (unknown type) regardless of
 // whether the configured pool opened.
 // ---------------------------------------------------------------------------
@@ -89,22 +92,25 @@ func TestRunStart_VolumePoolConfigured_DegradedBootFailsAtSM(t *testing.T) {
 	dir := t.TempDir()
 	volDir := filepath.Join(dir, "vol1")
 
-	f := &startFlags{
-		dataDir:         dir,
-		smType:          "nonexistent-sm-vp",
-		discoveryMethod: "static",
-		listen:          "0.0.0.0:0",
-		raftAddress:     "127.0.0.1:0",
-		shardID:         1,
-		replicaID:       1,
-		storageConfig: qrdbconfig.StorageConfig{
+	f := &startFlags{Config: qrdbconfig.Config{
+		Storage: qrdbconfig.StorageConfig{
 			VolumePools: []qrdbconfig.VolumePoolConfig{
 				{Name: "default", Path: volDir},
 			},
 			AllowDegradedVolumeBoot: true,
 		},
-		host: testBindHost,
-	}
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:       dir,
+			SMType:        "nonexistent-sm-vp",
+			ListenAddress: "0.0.0.0:0",
+			RaftAddress:   "127.0.0.1:0",
+			ShardID:       1,
+			ReplicaID:     1,
+		},
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		Server:    qrdbconfig.ServerConfig{Host: testBindHost},
+		Auth:      qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	err := runStart(f)
 	require.Error(t, err)
@@ -117,28 +123,31 @@ func TestRunStart_VolumePoolConfigured_DegradedBootFailsAtSM(t *testing.T) {
 
 // TestRunStart_VolumePoolConfigured_DefaultFailsLoud proves the owner's
 // 2026-10-06 ruling's default: the SAME unopenable pool as above, but
-// WITHOUT --allow-degraded-volume-boot, fails qrdbd start outright with a
+// WITHOUT --storage-allow-degraded-volume-boot, fails qrdbd start outright with a
 // typed *volume.OpenAtBootError naming the pool and the reason -- startup
 // never reaches SM resolution, so UnknownSMError must NOT be the error.
 func TestRunStart_VolumePoolConfigured_DefaultFailsLoud(t *testing.T) {
 	dir := t.TempDir()
 	volDir := filepath.Join(dir, "vol1")
 
-	f := &startFlags{
-		dataDir:         dir,
-		smType:          "nonexistent-sm-vp",
-		discoveryMethod: "static",
-		listen:          "0.0.0.0:0",
-		raftAddress:     "127.0.0.1:0",
-		shardID:         1,
-		replicaID:       1,
-		storageConfig: qrdbconfig.StorageConfig{
+	f := &startFlags{Config: qrdbconfig.Config{
+		Storage: qrdbconfig.StorageConfig{
 			VolumePools: []qrdbconfig.VolumePoolConfig{
 				{Name: "default", Path: volDir},
 			},
 		},
-		host: testBindHost,
-	}
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:       dir,
+			SMType:        "nonexistent-sm-vp",
+			ListenAddress: "0.0.0.0:0",
+			RaftAddress:   "127.0.0.1:0",
+			ShardID:       1,
+			ReplicaID:     1,
+		},
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		Server:    qrdbconfig.ServerConfig{Host: testBindHost},
+		Auth:      qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	err := runStart(f)
 	require.Error(t, err)
@@ -162,14 +171,17 @@ func TestRunStart_VolumePoolConfigured_DefaultFailsLoud(t *testing.T) {
 func TestInitSealSubsystem_SoftwareStrategy(t *testing.T) {
 	dir := t.TempDir()
 
-	f := &startFlags{
-		dataDir:      dir,
-		deploymentID: 1,
-		sealConfig: qrdbconfig.SealConfig{
+	f := &startFlags{Config: qrdbconfig.Config{
+		Seal: qrdbconfig.SealConfig{
 			Strategy:    "", // software/passphrase
 			RootKeyPath: "seal-root",
 		},
-	}
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:      dir,
+			DeploymentID: 1,
+		},
+		Auth: qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	sub, err := initSealSubsystem(f, context.Background(), nil)
 	require.NoError(t, err)
@@ -186,14 +198,17 @@ func TestInitSealSubsystem_SoftwareStrategy(t *testing.T) {
 func TestInitSealSubsystem_SecondBootIdempotent(t *testing.T) {
 	dir := t.TempDir()
 
-	f := &startFlags{
-		dataDir:      dir,
-		deploymentID: 1,
-		sealConfig: qrdbconfig.SealConfig{
+	f := &startFlags{Config: qrdbconfig.Config{
+		Seal: qrdbconfig.SealConfig{
 			Strategy:    "",
 			RootKeyPath: "seal-root",
 		},
-	}
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:      dir,
+			DeploymentID: 1,
+		},
+		Auth: qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	// First boot.
 	sub1, err := initSealSubsystem(f, context.Background(), nil)
@@ -210,16 +225,19 @@ func TestInitSealSubsystem_SecondBootIdempotent(t *testing.T) {
 func TestInitSealSubsystem_ShamirStrategy(t *testing.T) {
 	dir := t.TempDir()
 
-	f := &startFlags{
-		dataDir:      dir,
-		deploymentID: 1,
-		sealConfig: qrdbconfig.SealConfig{
+	f := &startFlags{Config: qrdbconfig.Config{
+		Seal: qrdbconfig.SealConfig{
 			Strategy:        "shamir",
 			ShamirThreshold: 2,
 			ShamirTotal:     3,
 			RootKeyPath:     "seal-root",
 		},
-	}
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:      dir,
+			DeploymentID: 1,
+		},
+		Auth: qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	sub, err := initSealSubsystem(f, context.Background(), nil)
 	require.NoError(t, err)
@@ -230,16 +248,19 @@ func TestInitSealSubsystem_ShamirStrategy(t *testing.T) {
 func TestInitSealSubsystem_InvalidShamirReturnsError(t *testing.T) {
 	dir := t.TempDir()
 
-	f := &startFlags{
-		dataDir:      dir,
-		deploymentID: 1,
-		sealConfig: qrdbconfig.SealConfig{
+	f := &startFlags{Config: qrdbconfig.Config{
+		Seal: qrdbconfig.SealConfig{
 			Strategy:        "shamir",
 			ShamirThreshold: 10,
 			ShamirTotal:     2, // threshold > total — invalid
 			RootKeyPath:     "seal-root",
 		},
-	}
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:      dir,
+			DeploymentID: 1,
+		},
+		Auth: qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	_, err := initSealSubsystem(f, context.Background(), nil)
 	require.Error(t, err)
@@ -257,11 +278,14 @@ func TestInitSealSubsystem_SealStore_ClosedAfterError(t *testing.T) {
 	// Use a path that traverses the blocker file.
 	badDir := filepath.Join(blocker, "sub")
 
-	f := &startFlags{
-		dataDir:      badDir,
-		deploymentID: 1,
-		sealConfig:   qrdbconfig.SealConfig{Strategy: ""},
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Seal: qrdbconfig.SealConfig{Strategy: ""},
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:      badDir,
+			DeploymentID: 1,
+		},
+		Auth: qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	_, err := initSealSubsystem(f, context.Background(), nil)
 	require.Error(t, err)
@@ -285,11 +309,14 @@ func TestInitSealSubsystem_SealPebbleDirectoryLocked(t *testing.T) {
 	require.NoError(t, err, "setup: first pebble open must succeed")
 	t.Cleanup(func() { _ = lockedStore.Close() })
 
-	f := &startFlags{
-		dataDir:      dir,
-		deploymentID: 1,
-		sealConfig:   qrdbconfig.SealConfig{Strategy: ""},
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Seal: qrdbconfig.SealConfig{Strategy: ""},
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:      dir,
+			DeploymentID: 1,
+		},
+		Auth: qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	// Second pebble.Open on the same sealDir must fail ("lock held by current
 	// process"), causing initSealSubsystem to return *SealStorageError at
@@ -317,11 +344,14 @@ func TestInitSealSubsystem_SealPebbleOpenFails(t *testing.T) {
 	pebbleDataPath := filepath.Join(sealPath, "MANIFEST-000001")
 	require.NoError(t, os.WriteFile(pebbleDataPath, []byte("not-a-pebble-manifest"), 0o600))
 
-	f := &startFlags{
-		dataDir:      dir,
-		deploymentID: 1,
-		sealConfig:   qrdbconfig.SealConfig{Strategy: ""},
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Seal: qrdbconfig.SealConfig{Strategy: ""},
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:      dir,
+			DeploymentID: 1,
+		},
+		Auth: qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	// pebblestore.New may succeed even with an existing file — so this test
 	// verifies there's no panic and handles both success and error.
@@ -349,11 +379,14 @@ func TestInitSealSubsystem_LegacyDataDir_ReturnsError(t *testing.T) {
 	require.NoError(t, storage.Set([]byte("legacy/key"), []byte("value")))
 	require.NoError(t, storage.Close())
 
-	f := &startFlags{
-		dataDir:      dir,
-		deploymentID: 1,
-		sealConfig:   qrdbconfig.SealConfig{Strategy: ""},
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Seal: qrdbconfig.SealConfig{Strategy: ""},
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:      dir,
+			DeploymentID: 1,
+		},
+		Auth: qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	_, err = initSealSubsystem(f, context.Background(), nil)
 	require.Error(t, err)
@@ -385,11 +418,14 @@ func TestInitSealSubsystem_LegacyDataDir_ReturnsError(t *testing.T) {
 func TestSealSubsystem_Close_WithRealSealStore(t *testing.T) {
 	dir := t.TempDir()
 
-	f := &startFlags{
-		dataDir:      dir,
-		deploymentID: 1,
-		sealConfig:   qrdbconfig.SealConfig{Strategy: ""},
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Seal: qrdbconfig.SealConfig{Strategy: ""},
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:      dir,
+			DeploymentID: 1,
+		},
+		Auth: qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	sub, err := initSealSubsystem(f, context.Background(), nil)
 	require.NoError(t, err)

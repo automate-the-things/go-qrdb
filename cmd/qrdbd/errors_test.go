@@ -102,9 +102,9 @@ func TestStartErrors_MessageNamesWhatToAct(t *testing.T) {
 		err  error
 		want []string
 	}{
-		{"missing bind host", &MissingBindHostError{}, []string{"no bind host", "server.host", "QRDB_SERVER_HOST", "--host"}},
+		{"missing bind host", &MissingBindHostError{}, []string{"no bind host", "server.host", "QRDB_SERVER_HOST", "--server-host"}},
 		{"sm storage mismatch", &SMStorageTypeMismatchError{Storage: "file", SMType: "standard"},
-			[]string{`sm-storage "file"`, "--sm disk or --sm fast", `got "standard"`}},
+			[]string{`raft.sm_storage "file"`, "--raft-sm-type disk or --raft-sm-type fast", `got "standard"`}},
 		{"data dir", &DataDirError{Path: "/srv/qrdb", Err: cause}, []string{"data directory /srv/qrdb", "permission denied"}},
 		{"restore source required", &RestoreBackupSourceRequiredError{}, []string{"--restore-backup-id requires --backup-dir or backup.destination"}},
 		{"backup destination conflict", &BackupDestinationConflictError{}, []string{"--backup-dir and backup.destination both name a backup repository"}},
@@ -115,7 +115,7 @@ func TestStartErrors_MessageNamesWhatToAct(t *testing.T) {
 		{"restore shard absent", &RestoreBackupShardNotInArtifactError{BackupID: "b-7", ShardID: 9}, []string{`backup "b-7"`, "no data for shard 9"}},
 		{"system migration seal disabled", &SystemMigrationSealDisabledError{}, []string{"cannot enable encryption", "seal.enabled is false"}},
 		{"secure memory mismatch", &SecureMemoryBudgetMismatchError{ConfiguredBytes: 2048, InstalledBytes: 1024},
-			[]string{"(1024 bytes)", "configured budget (2048 bytes)", "--secure-memory-budget-mib"}},
+			[]string{"(1024 bytes)", "configured budget (2048 bytes)", "--server-secure-memory-budget-mib"}},
 		{"inspection opt-out audit", &InspectionOptOutAuditError{Err: cause}, []string{"inspection hardening is disabled", "refused the record", "permission denied"}},
 		{"cluster CA persist", &ClusterCAPersistError{Err: cause}, []string{"cluster CA persistence check failed", "permission denied"}},
 	}

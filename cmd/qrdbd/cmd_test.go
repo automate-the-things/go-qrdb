@@ -140,31 +140,31 @@ func TestParsePeers_EqualsAtStart(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestIsSingleNode_StaticNoPeers(t *testing.T) {
-	f := &startFlags{discoveryMethod: "static", peers: nil}
+	f := &startFlags{Config: qrdbconfig.Config{Discovery: qrdbconfig.DiscoveryConfig{Method: "static"}, Raft: qrdbconfig.RaftConfig{Peers: ""}}}
 	if !isSingleNode(f) {
 		t.Fatal("isSingleNode() = false, want true for static with no peers")
 	}
 }
 
 func TestIsSingleNode_StaticOnePeer(t *testing.T) {
-	f := &startFlags{discoveryMethod: "static", peers: []string{"1=127.0.0.1:63001"}}
+	f := &startFlags{Config: qrdbconfig.Config{Discovery: qrdbconfig.DiscoveryConfig{Method: "static"}, Raft: qrdbconfig.RaftConfig{Peers: "1=127.0.0.1:63001"}}}
 	if !isSingleNode(f) {
 		t.Fatal("isSingleNode() = false, want true for static with 1 peer")
 	}
 }
 
 func TestIsSingleNode_StaticTwoPeers(t *testing.T) {
-	f := &startFlags{
-		discoveryMethod: "static",
-		peers:           []string{"1=127.0.0.1:63001", "2=127.0.0.1:63002"},
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		Raft:      qrdbconfig.RaftConfig{Peers: "1=127.0.0.1:63001,2=127.0.0.1:63002"},
+	}}
 	if isSingleNode(f) {
 		t.Fatal("isSingleNode() = true, want false for static with 2 peers")
 	}
 }
 
 func TestIsSingleNode_NonStatic(t *testing.T) {
-	f := &startFlags{discoveryMethod: "multicast", peers: nil}
+	f := &startFlags{Config: qrdbconfig.Config{Discovery: qrdbconfig.DiscoveryConfig{Method: "multicast"}, Raft: qrdbconfig.RaftConfig{Peers: ""}}}
 	if isSingleNode(f) {
 		t.Fatal("isSingleNode() = true, want false for multicast")
 	}
@@ -172,7 +172,7 @@ func TestIsSingleNode_NonStatic(t *testing.T) {
 
 func TestIsSingleNode_StaticInvalidPeer(t *testing.T) {
 	// Invalid peer format should return false (parse error).
-	f := &startFlags{discoveryMethod: "static", peers: []string{"bad-peer"}}
+	f := &startFlags{Config: qrdbconfig.Config{Discovery: qrdbconfig.DiscoveryConfig{Method: "static"}, Raft: qrdbconfig.RaftConfig{Peers: "bad-peer"}}}
 	if isSingleNode(f) {
 		t.Fatal("isSingleNode() = true, want false for invalid peer format")
 	}
@@ -231,15 +231,20 @@ func TestResolveCreateFunc_Unknown(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestBuildHostConfig(t *testing.T) {
-	f := &startFlags{
-		dataDir:              "/tmp/data",
-		raftAddress:          "10.0.0.1:63001",
-		listen:               "0.0.0.0:63001",
-		deploymentID:         42,
-		maxTotalInMemLogSize: 1024 * 1024,
-		logFormat:            "json",
-		logLevel:             "debug",
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:              "/tmp/data",
+			RaftAddress:          "10.0.0.1:63001",
+			ListenAddress:        "0.0.0.0:63001",
+			DeploymentID:         42,
+			MaxTotalInMemLogSize: 1024 * 1024,
+		},
+		Logging: qrdbconfig.LoggingConfig{
+			Format: "json",
+			Level:  "debug",
+		},
+		Auth: qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	cfg := buildHostConfig(f, nil)
 
@@ -276,15 +281,20 @@ func TestBuildHostConfig(t *testing.T) {
 }
 
 func TestBuildHostConfig_WithMTLS(t *testing.T) {
-	f := &startFlags{
-		dataDir:              "/tmp/data",
-		raftAddress:          "10.0.0.1:63001",
-		listen:               "0.0.0.0:63001",
-		deploymentID:         42,
-		maxTotalInMemLogSize: 1024 * 1024,
-		logFormat:            "json",
-		logLevel:             "debug",
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:              "/tmp/data",
+			RaftAddress:          "10.0.0.1:63001",
+			ListenAddress:        "0.0.0.0:63001",
+			DeploymentID:         42,
+			MaxTotalInMemLogSize: 1024 * 1024,
+		},
+		Logging: qrdbconfig.LoggingConfig{
+			Format: "json",
+			Level:  "debug",
+		},
+		Auth: qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	mtls := &quicraftconfig.MTLSConfig{
 		CACert: []byte("ca-cert-pem"),
@@ -313,13 +323,13 @@ func TestBuildHostConfig_WithMTLS(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestBuildShardConfig(t *testing.T) {
-	f := &startFlags{
-		shardID:            5,
-		replicaID:          3,
-		maxInMemLogSize:    2048,
-		snapshotEntries:    10000,
-		compactionOverhead: 500,
-	}
+	f := &startFlags{Config: qrdbconfig.Config{Raft: qrdbconfig.RaftConfig{
+		ShardID:            5,
+		ReplicaID:          3,
+		MaxInMemLogSize:    2048,
+		SnapshotEntries:    10000,
+		CompactionOverhead: 500,
+	}}}
 
 	cfg := buildShardConfig(f)
 
@@ -367,34 +377,45 @@ func TestGenerateReplicaID_Unique(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestBuildServerConfig(t *testing.T) {
-	f := &startFlags{
-		adminPort:            8443,
-		grpcPort:             8444,
-		enableREST:           true,
-		enableGRPC:           false,
-		dataDir:              "/data/test",
-		deploymentID:         7,
-		shardID:              2,
-		replicaID:            4,
-		raftAddress:          "10.0.0.5:63001",
-		listen:               "0.0.0.0:63001",
-		smType:               "memory",
-		maxInMemLogSize:      4096,
-		maxTotalInMemLogSize: 8192,
-		snapshotEntries:      5000,
-		compactionOverhead:   1000,
-		join:                 true,
-		tlsClientAuth:        "require_and_verify",
-		logLevel:             "warn",
-		logFormat:            "json",
-		discoveryMethod:      "static",
-		multicastSecret:      "secret",
-		dnsDomain:            "example.com",
-		// The bind host has no default of its own inside startFlags:
-		// cobra's --host default supplies it in production, so a
-		// hand-built value has to state it too.
-		host: qrdbconfig.DefaultServerHost,
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Server: qrdbconfig.ServerConfig{
+			AdminPort: 8443,
+			GRPCPort:  8444,
+			// The bind host has no default of its own inside startFlags:
+			// cobra's --server-host default supplies it in production, so a
+			// hand-built value has to state it too.
+			Host: qrdbconfig.DefaultServerHost,
+		},
+		Protocols: qrdbconfig.ProtocolsConfig{
+			REST: true,
+			GRPC: false,
+		},
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:              "/data/test",
+			DeploymentID:         7,
+			ShardID:              2,
+			ReplicaID:            4,
+			RaftAddress:          "10.0.0.5:63001",
+			ListenAddress:        "0.0.0.0:63001",
+			SMType:               "memory",
+			MaxInMemLogSize:      4096,
+			MaxTotalInMemLogSize: 8192,
+			SnapshotEntries:      5000,
+			CompactionOverhead:   1000,
+			Join:                 true,
+		},
+		TLS: qrdbconfig.TLSConfig{ClientAuth: "require_and_verify"},
+		Logging: qrdbconfig.LoggingConfig{
+			Level:  "warn",
+			Format: "json",
+		},
+		Discovery: qrdbconfig.DiscoveryConfig{
+			Method:          "static",
+			MulticastSecret: "secret",
+			DNSDomain:       "example.com",
+		},
+		Auth: qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	cfg, cfgErr := buildServerConfig(f)
 	if cfgErr != nil {
@@ -587,10 +608,10 @@ func TestNewStartCmd_DefaultFlags(t *testing.T) {
 
 	// Verify a few flags are registered.
 	flagNames := []string{
-		"listen", "raft-address", "data-dir", "deployment-id",
-		"sm", "discovery", "peers", "shard-id", "replica-id",
-		"admin-port", "grpc-port", "config", "log-format", "log-level",
-		"enable-rest", "enable-grpc",
+		"raft-listen-address", "raft-raft-address", "raft-data-dir", "raft-deployment-id",
+		"raft-sm-type", "discovery-method", "raft-peers", "raft-shard-id", "raft-replica-id",
+		"server-admin-port", "server-grpc-port", "config", "logging-format", "logging-level",
+		"protocols-rest", "protocols-grpc",
 	}
 	for _, name := range flagNames {
 		f := cmd.Flags().Lookup(name)
@@ -739,277 +760,27 @@ func TestShutdownNode_Error(t *testing.T) {
 // applyConfigToFlags tests
 // ---------------------------------------------------------------------------
 
-func TestApplyConfigToFlags_AllFieldsFromConfig(t *testing.T) {
-	cmd := newStartCmd()
-
-	cfg := &qrdbconfig.Config{
-		Server: qrdbconfig.ServerConfig{
-			Host:      "10.0.0.5",
-			AdminPort: 9443,
-			GRPCPort:  9444,
-		},
-		Protocols: qrdbconfig.ProtocolsConfig{
-			REST: false,
-			GRPC: true,
-		},
-		Raft: qrdbconfig.RaftConfig{
-			RaftAddress:          "10.0.0.5:63001",
-			ListenAddress:        "0.0.0.0:63001",
-			DataDir:              "/var/data/qrdb",
-			DeploymentID:         42,
-			SMType:               "memory",
-			ShardID:              7,
-			ReplicaID:            3,
-			Peers:                "1=10.0.0.1:63001,2=10.0.0.2:63001",
-			MaxInMemLogSize:      4096,
-			MaxTotalInMemLogSize: 8192,
-			SnapshotEntries:      10000,
-			CompactionOverhead:   500,
-			Join:                 true,
-		},
-		Logging: qrdbconfig.LoggingConfig{
-			Format: "json",
-			Level:  "debug",
-		},
-		Discovery: qrdbconfig.DiscoveryConfig{
-			Method:          "dns",
-			MulticastSecret: "testsecret",
-			DNSDomain:       "example.com",
-		},
-	}
-
-	f := &startFlags{host: testBindHost}
-	applyConfigToFlags(cmd, f, cfg)
-
-	// f.listen is the Raft host bind address, sourced from Raft.ListenAddress
-	// (preferred) — NOT the admin HTTP port.
-	if f.listen != "0.0.0.0:63001" {
-		t.Fatalf("listen = %q, want %q", f.listen, "0.0.0.0:63001")
-	}
-	if f.raftAddress != "10.0.0.5:63001" {
-		t.Fatalf("raftAddress = %q, want %q", f.raftAddress, "10.0.0.5:63001")
-	}
-	if f.dataDir != "/var/data/qrdb" {
-		t.Fatalf("dataDir = %q, want %q", f.dataDir, "/var/data/qrdb")
-	}
-	if f.deploymentID != 42 {
-		t.Fatalf("deploymentID = %d, want %d", f.deploymentID, 42)
-	}
-	if f.smType != "memory" {
-		t.Fatalf("smType = %q, want %q", f.smType, "memory")
-	}
-	if f.discoveryMethod != "dns" {
-		t.Fatalf("discoveryMethod = %q, want %q", f.discoveryMethod, "dns")
-	}
-	if len(f.peers) != 2 {
-		t.Fatalf("peers length = %d, want 2", len(f.peers))
-	}
-	if f.peers[0] != "1=10.0.0.1:63001" {
-		t.Fatalf("peers[0] = %q, want %q", f.peers[0], "1=10.0.0.1:63001")
-	}
-	if f.shardID != 7 {
-		t.Fatalf("shardID = %d, want %d", f.shardID, 7)
-	}
-	if f.replicaID != 3 {
-		t.Fatalf("replicaID = %d, want %d", f.replicaID, 3)
-	}
-	if f.multicastSecret != "testsecret" {
-		t.Fatalf("multicastSecret = %q, want %q", f.multicastSecret, "testsecret")
-	}
-	if f.dnsDomain != "example.com" {
-		t.Fatalf("dnsDomain = %q, want %q", f.dnsDomain, "example.com")
-	}
-	if f.adminPort != 9443 {
-		t.Fatalf("adminPort = %d, want %d", f.adminPort, 9443)
-	}
-	if f.grpcPort != 9444 {
-		t.Fatalf("grpcPort = %d, want %d", f.grpcPort, 9444)
-	}
-	if f.maxInMemLogSize != 4096 {
-		t.Fatalf("maxInMemLogSize = %d, want %d", f.maxInMemLogSize, 4096)
-	}
-	if f.maxTotalInMemLogSize != 8192 {
-		t.Fatalf("maxTotalInMemLogSize = %d, want %d", f.maxTotalInMemLogSize, 8192)
-	}
-	if f.snapshotEntries != 10000 {
-		t.Fatalf("snapshotEntries = %d, want %d", f.snapshotEntries, 10000)
-	}
-	if f.compactionOverhead != 500 {
-		t.Fatalf("compactionOverhead = %d, want %d", f.compactionOverhead, 500)
-	}
-	if !f.join {
-		t.Fatal("join = false, want true")
-	}
-	if f.logFormat != "json" {
-		t.Fatalf("logFormat = %q, want %q", f.logFormat, "json")
-	}
-	if f.logLevel != "debug" {
-		t.Fatalf("logLevel = %q, want %q", f.logLevel, "debug")
-	}
-	if f.enableREST {
-		t.Fatal("enableREST = true, want false")
-	}
-	if !f.enableGRPC {
-		t.Fatal("enableGRPC = false, want true")
-	}
-}
-
-func TestApplyConfigToFlags_CLIFlagsPrecedence(t *testing.T) {
-	cmd := newStartCmd()
-
-	// Simulate CLI flags being explicitly set by the user.
-	if err := cmd.Flags().Set("listen", "0.0.0.0:12345"); err != nil {
-		t.Fatalf("Set listen: %v", err)
-	}
-	if err := cmd.Flags().Set("raft-address", "192.168.1.1:12345"); err != nil {
-		t.Fatalf("Set raft-address: %v", err)
-	}
-	if err := cmd.Flags().Set("data-dir", "/cli/data"); err != nil {
-		t.Fatalf("Set data-dir: %v", err)
-	}
-	if err := cmd.Flags().Set("shard-id", "99"); err != nil {
-		t.Fatalf("Set shard-id: %v", err)
-	}
-	if err := cmd.Flags().Set("log-level", "warn"); err != nil {
-		t.Fatalf("Set log-level: %v", err)
-	}
-	if err := cmd.Flags().Set("enable-rest", "false"); err != nil {
-		t.Fatalf("Set enable-rest: %v", err)
-	}
-
-	cfg := &qrdbconfig.Config{
-		Server: qrdbconfig.ServerConfig{
-			Host:      "10.0.0.5",
-			AdminPort: 9443,
-			GRPCPort:  9444,
-		},
-		Protocols: qrdbconfig.ProtocolsConfig{
-			REST: true,
-			GRPC: false,
-		},
-		Raft: qrdbconfig.RaftConfig{
-			RaftAddress:  "10.0.0.5:63001",
-			DataDir:      "/yaml/data",
-			DeploymentID: 100,
-			ShardID:      50,
-			ReplicaID:    10,
-		},
-		Logging: qrdbconfig.LoggingConfig{
-			Level:  "error",
-			Format: "json",
-		},
-		Discovery: qrdbconfig.DiscoveryConfig{
-			Method: "static",
-		},
-	}
-
-	// Pre-populate f with the CLI values to mimic the real flow where
-	// cobra binds the flags to the struct fields via StringVar/Uint64Var.
-	f := &startFlags{
-		listen:      "0.0.0.0:12345",
-		raftAddress: "192.168.1.1:12345",
-		dataDir:     "/cli/data",
-		shardID:     99,
-		logLevel:    "warn",
-		enableREST:  false,
-		host:        testBindHost,
-	}
-	applyConfigToFlags(cmd, f, cfg)
-
-	// CLI flags (marked as Changed) should take precedence -- values
-	// should remain as set on the struct.
-	if f.listen != "0.0.0.0:12345" {
-		t.Fatalf("listen = %q, want CLI value %q", f.listen, "0.0.0.0:12345")
-	}
-	if f.raftAddress != "192.168.1.1:12345" {
-		t.Fatalf("raftAddress = %q, want CLI value %q", f.raftAddress, "192.168.1.1:12345")
-	}
-	if f.dataDir != "/cli/data" {
-		t.Fatalf("dataDir = %q, want CLI value %q", f.dataDir, "/cli/data")
-	}
-	if f.shardID != 99 {
-		t.Fatalf("shardID = %d, want CLI value 99", f.shardID)
-	}
-	if f.logLevel != "warn" {
-		t.Fatalf("logLevel = %q, want CLI value %q", f.logLevel, "warn")
-	}
-	if f.enableREST {
-		t.Fatal("enableREST = true, want CLI value false")
-	}
-
-	// Non-CLI flags (not marked Changed) should get YAML values.
-	if f.deploymentID != 100 {
-		t.Fatalf("deploymentID = %d, want YAML value 100", f.deploymentID)
-	}
-	if f.replicaID != 10 {
-		t.Fatalf("replicaID = %d, want YAML value 10", f.replicaID)
-	}
-	if f.logFormat != "json" {
-		t.Fatalf("logFormat = %q, want YAML value %q", f.logFormat, "json")
-	}
-	if f.discoveryMethod != "static" {
-		t.Fatalf("discoveryMethod = %q, want YAML value %q", f.discoveryMethod, "static")
-	}
-}
-
-func TestApplyConfigToFlags_EmptyPeersNotOverridden(t *testing.T) {
-	cmd := newStartCmd()
-
-	cfg := &qrdbconfig.Config{
-		Raft: qrdbconfig.RaftConfig{
-			Peers: "", // Empty peers in YAML.
-		},
-		Server: qrdbconfig.ServerConfig{Host: "0.0.0.0", AdminPort: 63002},
-	}
-
-	f := &startFlags{peers: []string{"1=127.0.0.1:63001"}, host: testBindHost}
-	applyConfigToFlags(cmd, f, cfg)
-
-	// Peers should remain unchanged because YAML peers is empty.
-	if len(f.peers) != 1 {
-		t.Fatalf("peers length = %d, want 1", len(f.peers))
-	}
-}
-
-func TestApplyConfigToFlags_EmptySecretNotOverridden(t *testing.T) {
-	cmd := newStartCmd()
-
-	cfg := &qrdbconfig.Config{
-		Discovery: qrdbconfig.DiscoveryConfig{
-			MulticastSecret: "",
-			DNSDomain:       "",
-		},
-		Server: qrdbconfig.ServerConfig{Host: "0.0.0.0", AdminPort: 63002},
-	}
-
-	f := &startFlags{multicastSecret: "original", dnsDomain: "original.com", host: testBindHost}
-	applyConfigToFlags(cmd, f, cfg)
-
-	// Empty YAML values should not override existing defaults.
-	if f.multicastSecret != "original" {
-		t.Fatalf("multicastSecret = %q, want %q", f.multicastSecret, "original")
-	}
-	if f.dnsDomain != "original.com" {
-		t.Fatalf("dnsDomain = %q, want %q", f.dnsDomain, "original.com")
-	}
-}
-
 // ---------------------------------------------------------------------------
 // resolveAutoConfig tests
 // ---------------------------------------------------------------------------
 
 func TestResolveAutoConfig_StaticNoOp(t *testing.T) {
 	cmd := newStartCmd()
-	f := &startFlags{
-		discoveryMethod: "static",
-		listen:          "0.0.0.0:63001",
-		raftAddress:     "127.0.0.1:63001",
-		dataDir:         "./data",
-		replicaID:       1,
-		adminPort:       63002,
-		grpcPort:        63003,
-		host:            testBindHost,
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		Raft: qrdbconfig.RaftConfig{
+			ListenAddress: "0.0.0.0:63001",
+			RaftAddress:   "127.0.0.1:63001",
+			DataDir:       "./data",
+			ReplicaID:     1,
+		},
+		Server: qrdbconfig.ServerConfig{
+			AdminPort: 63002,
+			GRPCPort:  63003,
+			Host:      testBindHost,
+		},
+		Auth: qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	err := resolveAutoConfig(cmd, f)
 	if err != nil {
@@ -1017,32 +788,40 @@ func TestResolveAutoConfig_StaticNoOp(t *testing.T) {
 	}
 
 	// Static discovery should leave all values unchanged.
-	if f.listen != "0.0.0.0:63001" {
-		t.Fatalf("listen = %q, want %q", f.listen, "0.0.0.0:63001")
+	if f.Raft.ListenAddress != "0.0.0.0:63001" {
+		t.Fatalf("listen = %q, want %q", f.Raft.ListenAddress, "0.0.0.0:63001")
 	}
-	if f.raftAddress != "127.0.0.1:63001" {
-		t.Fatalf("raftAddress = %q, want %q", f.raftAddress, "127.0.0.1:63001")
+	if f.Raft.RaftAddress != "127.0.0.1:63001" {
+		t.Fatalf("raftAddress = %q, want %q", f.Raft.RaftAddress, "127.0.0.1:63001")
 	}
-	if f.dataDir != "./data" {
-		t.Fatalf("dataDir = %q, want %q", f.dataDir, "./data")
+	if f.Raft.DataDir != "./data" {
+		t.Fatalf("dataDir = %q, want %q", f.Raft.DataDir, "./data")
 	}
-	if f.replicaID != 1 {
-		t.Fatalf("replicaID = %d, want 1", f.replicaID)
+	if f.Raft.ReplicaID != 1 {
+		t.Fatalf("replicaID = %d, want 1", f.Raft.ReplicaID)
 	}
 }
 
 func TestResolveAutoConfig_NonStaticAutoGenerates(t *testing.T) {
 	cmd := newStartCmd()
 	f := &startFlags{
-		discoveryMethod: "multicast",
-		listen:          "0.0.0.0:63001",
-		raftAddress:     "127.0.0.1:63001",
-		dataDir:         "./data",
-		replicaID:       1,
-		adminPort:       63002,
-		grpcPort:        63003,
-		configFile:      "", // No config file, so auto-generation applies.
-		host:            testBindHost,
+		Config: qrdbconfig.Config{
+			Discovery: qrdbconfig.DiscoveryConfig{Method: "multicast"},
+			Raft: qrdbconfig.RaftConfig{
+				ListenAddress: "0.0.0.0:63001",
+				RaftAddress:   "127.0.0.1:63001",
+				DataDir:       "./data",
+				ReplicaID:     1,
+			},
+			Server: qrdbconfig.ServerConfig{
+				AdminPort: 63002,
+				GRPCPort:  63003,
+				// No config file, so auto-generation applies.
+				Host: testBindHost,
+			},
+			Auth: qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+		},
+		configFile: "",
 	}
 
 	err := resolveAutoConfig(cmd, f)
@@ -1051,47 +830,55 @@ func TestResolveAutoConfig_NonStaticAutoGenerates(t *testing.T) {
 	}
 
 	// Replica ID should be auto-generated (non-1, non-zero).
-	if f.replicaID == 1 || f.replicaID == 0 {
-		t.Fatalf("replicaID = %d, want auto-generated non-default", f.replicaID)
+	if f.Raft.ReplicaID == 1 || f.Raft.ReplicaID == 0 {
+		t.Fatalf("replicaID = %d, want auto-generated non-default", f.Raft.ReplicaID)
 	}
 
 	// Listen and raftAddress should have new ports.
-	if f.listen == "0.0.0.0:63001" {
+	if f.Raft.ListenAddress == "0.0.0.0:63001" {
 		t.Fatal("listen should have been auto-changed from default")
 	}
-	if f.raftAddress == "127.0.0.1:63001" {
+	if f.Raft.RaftAddress == "127.0.0.1:63001" {
 		t.Fatal("raftAddress should have been auto-changed from default")
 	}
 
 	// Admin port should differ from default.
-	if f.adminPort == 63002 {
+	if f.Server.AdminPort == 63002 {
 		t.Fatal("adminPort should have been auto-selected")
 	}
 
 	// gRPC port should differ from default.
-	if f.grpcPort == 63003 {
+	if f.Server.GRPCPort == 63003 {
 		t.Fatal("grpcPort should have been auto-selected")
 	}
 
 	// Data dir should include replica ID.
-	expected := fmt.Sprintf("./data/%d", f.replicaID)
-	if f.dataDir != expected {
-		t.Fatalf("dataDir = %q, want %q", f.dataDir, expected)
+	expected := fmt.Sprintf("./data/%d", f.Raft.ReplicaID)
+	if f.Raft.DataDir != expected {
+		t.Fatalf("dataDir = %q, want %q", f.Raft.DataDir, expected)
 	}
 }
 
 func TestResolveAutoConfig_WithConfigFileSkips(t *testing.T) {
 	cmd := newStartCmd()
 	f := &startFlags{
-		discoveryMethod: "multicast",
-		listen:          "0.0.0.0:63001",
-		raftAddress:     "127.0.0.1:63001",
-		dataDir:         "./data",
-		replicaID:       1,
-		adminPort:       63002,
-		grpcPort:        63003,
-		configFile:      "/some/config.yaml", // Config file set, skip auto-gen.
-		host:            testBindHost,
+		Config: qrdbconfig.Config{
+			Discovery: qrdbconfig.DiscoveryConfig{Method: "multicast"},
+			Raft: qrdbconfig.RaftConfig{
+				ListenAddress: "0.0.0.0:63001",
+				RaftAddress:   "127.0.0.1:63001",
+				DataDir:       "./data",
+				ReplicaID:     1,
+			},
+			Server: qrdbconfig.ServerConfig{
+				AdminPort: 63002,
+				GRPCPort:  63003,
+				// Config file set, skip auto-gen.
+				Host: testBindHost,
+			},
+			Auth: qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+		},
+		configFile: "/some/config.yaml",
 	}
 
 	err := resolveAutoConfig(cmd, f)
@@ -1100,54 +887,59 @@ func TestResolveAutoConfig_WithConfigFileSkips(t *testing.T) {
 	}
 
 	// With configFile set, auto-generation should be skipped.
-	if f.replicaID != 1 {
-		t.Fatalf("replicaID = %d, want 1 (no auto-generation with configFile)", f.replicaID)
+	if f.Raft.ReplicaID != 1 {
+		t.Fatalf("replicaID = %d, want 1 (no auto-generation with configFile)", f.Raft.ReplicaID)
 	}
-	if f.listen != "0.0.0.0:63001" {
-		t.Fatalf("listen = %q, want unchanged", f.listen)
+	if f.Raft.ListenAddress != "0.0.0.0:63001" {
+		t.Fatalf("listen = %q, want unchanged", f.Raft.ListenAddress)
 	}
-	if f.adminPort != 63002 {
-		t.Fatalf("adminPort = %d, want 63002 (unchanged)", f.adminPort)
+	if f.Server.AdminPort != 63002 {
+		t.Fatalf("adminPort = %d, want 63002 (unchanged)", f.Server.AdminPort)
 	}
-	if f.grpcPort != 63003 {
-		t.Fatalf("grpcPort = %d, want 63003 (unchanged)", f.grpcPort)
+	if f.Server.GRPCPort != 63003 {
+		t.Fatalf("grpcPort = %d, want 63003 (unchanged)", f.Server.GRPCPort)
 	}
-	if f.dataDir != "./data" {
-		t.Fatalf("dataDir = %q, want unchanged", f.dataDir)
+	if f.Raft.DataDir != "./data" {
+		t.Fatalf("dataDir = %q, want unchanged", f.Raft.DataDir)
 	}
 }
 
 func TestResolveAutoConfig_NonStaticWithExplicitFlags(t *testing.T) {
 	cmd := newStartCmd()
 	// Simulate explicit flag settings via cmd.Flags().Set.
-	if err := cmd.Flags().Set("replica-id", "42"); err != nil {
+	if err := cmd.Flags().Set("raft-replica-id", "42"); err != nil {
 		t.Fatalf("Set replica-id: %v", err)
 	}
-	if err := cmd.Flags().Set("listen", "0.0.0.0:50000"); err != nil {
+	if err := cmd.Flags().Set("raft-listen-address", "0.0.0.0:50000"); err != nil {
 		t.Fatalf("Set listen: %v", err)
 	}
-	if err := cmd.Flags().Set("raft-address", "10.0.0.1:50000"); err != nil {
+	if err := cmd.Flags().Set("raft-raft-address", "10.0.0.1:50000"); err != nil {
 		t.Fatalf("Set raft-address: %v", err)
 	}
-	if err := cmd.Flags().Set("admin-port", "50001"); err != nil {
+	if err := cmd.Flags().Set("server-admin-port", "50001"); err != nil {
 		t.Fatalf("Set admin-port: %v", err)
 	}
-	if err := cmd.Flags().Set("grpc-port", "50002"); err != nil {
+	if err := cmd.Flags().Set("server-grpc-port", "50002"); err != nil {
 		t.Fatalf("Set grpc-port: %v", err)
 	}
-	if err := cmd.Flags().Set("data-dir", "/custom/data"); err != nil {
+	if err := cmd.Flags().Set("raft-data-dir", "/custom/data"); err != nil {
 		t.Fatalf("Set data-dir: %v", err)
 	}
 
-	f := &startFlags{
-		discoveryMethod: "multicast",
-		listen:          "0.0.0.0:50000",
-		raftAddress:     "10.0.0.1:50000",
-		dataDir:         "/custom/data",
-		replicaID:       42,
-		adminPort:       50001,
-		grpcPort:        50002,
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "multicast"},
+		Raft: qrdbconfig.RaftConfig{
+			ListenAddress: "0.0.0.0:50000",
+			RaftAddress:   "10.0.0.1:50000",
+			DataDir:       "/custom/data",
+			ReplicaID:     42,
+		},
+		Server: qrdbconfig.ServerConfig{
+			AdminPort: 50001,
+			GRPCPort:  50002,
+		},
+		Auth: qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	err := resolveAutoConfig(cmd, f)
 	if err != nil {
@@ -1155,20 +947,20 @@ func TestResolveAutoConfig_NonStaticWithExplicitFlags(t *testing.T) {
 	}
 
 	// Explicitly set flags should remain unchanged.
-	if f.replicaID != 42 {
-		t.Fatalf("replicaID = %d, want 42 (explicitly set)", f.replicaID)
+	if f.Raft.ReplicaID != 42 {
+		t.Fatalf("replicaID = %d, want 42 (explicitly set)", f.Raft.ReplicaID)
 	}
-	if f.listen != "0.0.0.0:50000" {
-		t.Fatalf("listen = %q, want unchanged", f.listen)
+	if f.Raft.ListenAddress != "0.0.0.0:50000" {
+		t.Fatalf("listen = %q, want unchanged", f.Raft.ListenAddress)
 	}
-	if f.adminPort != 50001 {
-		t.Fatalf("adminPort = %d, want 50001 (explicitly set)", f.adminPort)
+	if f.Server.AdminPort != 50001 {
+		t.Fatalf("adminPort = %d, want 50001 (explicitly set)", f.Server.AdminPort)
 	}
-	if f.grpcPort != 50002 {
-		t.Fatalf("grpcPort = %d, want 50002 (explicitly set)", f.grpcPort)
+	if f.Server.GRPCPort != 50002 {
+		t.Fatalf("grpcPort = %d, want 50002 (explicitly set)", f.Server.GRPCPort)
 	}
-	if f.dataDir != "/custom/data" {
-		t.Fatalf("dataDir = %q, want unchanged (explicitly set)", f.dataDir)
+	if f.Raft.DataDir != "/custom/data" {
+		t.Fatalf("dataDir = %q, want unchanged (explicitly set)", f.Raft.DataDir)
 	}
 }
 
@@ -1185,10 +977,10 @@ func TestStartShard_StaticDelegation(t *testing.T) {
 		},
 	}
 
-	f := &startFlags{
-		discoveryMethod: "static",
-		peers:           []string{"1=127.0.0.1:63001"},
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		Raft:      qrdbconfig.RaftConfig{Peers: "1=127.0.0.1:63001"},
+	}}
 
 	err := startShard(context.Background(), f, node, nil, quicraftconfig.Config{})
 	if err != nil {
@@ -1203,9 +995,7 @@ func TestStartShard_StaticDelegation(t *testing.T) {
 }
 
 func TestStartShard_NonStaticDelegation(t *testing.T) {
-	f := &startFlags{
-		discoveryMethod: "unknown-method",
-	}
+	f := &startFlags{Config: qrdbconfig.Config{Discovery: qrdbconfig.DiscoveryConfig{Method: "unknown-method"}}}
 
 	err := startShard(context.Background(), f, &mockRaftNode{}, nil, quicraftconfig.Config{})
 	if err == nil {
@@ -1235,10 +1025,10 @@ func TestStartShardStatic_Success(t *testing.T) {
 		},
 	}
 
-	f := &startFlags{
-		peers: []string{"1=10.0.0.1:63001", "2=10.0.0.2:63001"},
-		join:  true,
-	}
+	f := &startFlags{Config: qrdbconfig.Config{Raft: qrdbconfig.RaftConfig{
+		Peers: "1=10.0.0.1:63001,2=10.0.0.2:63001",
+		Join:  true,
+	}}}
 
 	err := startShardStatic(f, node, nil, quicraftconfig.Config{})
 	if err != nil {
@@ -1254,7 +1044,7 @@ func TestStartShardStatic_Success(t *testing.T) {
 
 func TestStartShardStatic_NoPeers(t *testing.T) {
 	node := &mockRaftNode{}
-	f := &startFlags{peers: nil}
+	f := &startFlags{Config: qrdbconfig.Config{Raft: qrdbconfig.RaftConfig{Peers: ""}}}
 
 	err := startShardStatic(f, node, nil, quicraftconfig.Config{})
 	if err == nil {
@@ -1268,7 +1058,7 @@ func TestStartShardStatic_NoPeers(t *testing.T) {
 
 func TestStartShardStatic_InvalidPeers(t *testing.T) {
 	node := &mockRaftNode{}
-	f := &startFlags{peers: []string{"badformat"}}
+	f := &startFlags{Config: qrdbconfig.Config{Raft: qrdbconfig.RaftConfig{Peers: "badformat"}}}
 
 	err := startShardStatic(f, node, nil, quicraftconfig.Config{})
 	if err == nil {
@@ -1288,9 +1078,7 @@ func TestStartShardStatic_NodeError(t *testing.T) {
 		},
 	}
 
-	f := &startFlags{
-		peers: []string{"1=127.0.0.1:63001"},
-	}
+	f := &startFlags{Config: qrdbconfig.Config{Raft: qrdbconfig.RaftConfig{Peers: "1=127.0.0.1:63001"}}}
 
 	err := startShardStatic(f, node, nil, quicraftconfig.Config{})
 	if err == nil {
@@ -1307,7 +1095,7 @@ func TestStartShardStatic_NodeError(t *testing.T) {
 
 func TestStartShardWithBootstrap_UnknownDiscovery(t *testing.T) {
 	node := &mockRaftNode{}
-	f := &startFlags{discoveryMethod: "consul"}
+	f := &startFlags{Config: qrdbconfig.Config{Discovery: qrdbconfig.DiscoveryConfig{Method: "consul"}}}
 
 	err := startShardWithBootstrap(context.Background(), f, node, nil, quicraftconfig.Config{})
 	if err == nil {
@@ -1325,8 +1113,11 @@ func TestStartShardWithBootstrap_UnknownDiscovery(t *testing.T) {
 func TestStartShardWithBootstrap_DNSMissingDomain(t *testing.T) {
 	node := &mockRaftNode{}
 	f := &startFlags{
-		discoveryMethod: "dns",
-		dnsDomain:       "", // Missing required domain.
+		Config: qrdbconfig.Config{Discovery: qrdbconfig.DiscoveryConfig{
+			Method:    "dns",
+			DNSDomain: "",
+		}},
+		// Missing required domain.,
 	}
 
 	err := startShardWithBootstrap(context.Background(), f, node, nil, quicraftconfig.Config{})
@@ -1345,8 +1136,11 @@ func TestStartShardWithBootstrap_DNSMissingDomain(t *testing.T) {
 func TestStartShardWithBootstrap_MulticastMissingSecret(t *testing.T) {
 	node := &mockRaftNode{}
 	f := &startFlags{
-		discoveryMethod: "multicast",
-		multicastSecret: "", // Missing required secret.
+		Config: qrdbconfig.Config{Discovery: qrdbconfig.DiscoveryConfig{
+			Method:          "multicast",
+			MulticastSecret: "",
+		}},
+		// Missing required secret.,
 	}
 
 	err := startShardWithBootstrap(context.Background(), f, node, nil, quicraftconfig.Config{})
@@ -1681,9 +1475,9 @@ func TestNewStartCmd_InvalidLogLevel(t *testing.T) {
 	cmd.SetOut(buf)
 	cmd.SetErr(buf)
 	cmd.SetArgs([]string{
-		"--log-level", "invalid-level",
-		"--discovery", "static",
-		"--peers", "1=127.0.0.1:63001",
+		"--logging-level", "invalid-level",
+		"--discovery-method", "static",
+		"--raft-peers", "1=127.0.0.1:63001",
 	})
 
 	err := cmd.Execute()
@@ -1698,9 +1492,9 @@ func TestNewStartCmd_InvalidLogFormat(t *testing.T) {
 	cmd.SetOut(buf)
 	cmd.SetErr(buf)
 	cmd.SetArgs([]string{
-		"--log-format", "xml",
-		"--discovery", "static",
-		"--peers", "1=127.0.0.1:63001",
+		"--logging-format", "xml",
+		"--discovery-method", "static",
+		"--raft-peers", "1=127.0.0.1:63001",
 	})
 
 	err := cmd.Execute()
@@ -1714,10 +1508,10 @@ func TestNewStartCmd_InvalidLogFormat(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestStartShard_StaticWithEmptyPeersReturnsNoPeersError(t *testing.T) {
-	f := &startFlags{
-		discoveryMethod: "static",
-		peers:           []string{},
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		Raft:      qrdbconfig.RaftConfig{Peers: ""},
+	}}
 	node := &mockRaftNode{}
 
 	err := startShard(context.Background(), f, node, nil, quicraftconfig.Config{})
@@ -1743,10 +1537,10 @@ func TestStartShardStatic_JoinFalse(t *testing.T) {
 		},
 	}
 
-	f := &startFlags{
-		peers: []string{"1=127.0.0.1:63001"},
-		join:  false,
-	}
+	f := &startFlags{Config: qrdbconfig.Config{Raft: qrdbconfig.RaftConfig{
+		Peers: "1=127.0.0.1:63001",
+		Join:  false,
+	}}}
 
 	err := startShardStatic(f, node, nil, quicraftconfig.Config{})
 	if err != nil {
@@ -1766,9 +1560,7 @@ func TestStartShardStatic_ShardConfigPassedThrough(t *testing.T) {
 		},
 	}
 
-	f := &startFlags{
-		peers: []string{"1=127.0.0.1:63001"},
-	}
+	f := &startFlags{Config: qrdbconfig.Config{Raft: qrdbconfig.RaftConfig{Peers: "1=127.0.0.1:63001"}}}
 	shardCfg := quicraftconfig.Config{ShardID: 5, ReplicaID: 3}
 
 	err := startShardStatic(f, node, nil, shardCfg)
@@ -2032,13 +1824,15 @@ func TestStartShardWithBootstrap_StaticDiscovery(t *testing.T) {
 		},
 	}
 
-	f := &startFlags{
-		discoveryMethod: "static",
-		peers:           []string{"1=127.0.0.1:63001", "2=127.0.0.2:63001"},
-		replicaID:       1,
-		raftAddress:     "127.0.0.1:63001",
-		shardID:         1,
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		Raft: qrdbconfig.RaftConfig{
+			Peers:       "1=127.0.0.1:63001,2=127.0.0.2:63001",
+			ReplicaID:   1,
+			RaftAddress: "127.0.0.1:63001",
+			ShardID:     1,
+		},
+	}}
 
 	err := startShardWithBootstrap(context.Background(), f, node, nil, quicraftconfig.Config{ShardID: 1, ReplicaID: 1})
 	if err != nil {
@@ -2057,14 +1851,16 @@ func TestStartShardWithBootstrap_StaticDiscoveryNodeError(t *testing.T) {
 		},
 	}
 
-	f := &startFlags{
-		discoveryMethod: "static",
-		peers:           []string{"1=127.0.0.1:63001"},
-		replicaID:       1,
-		raftAddress:     "127.0.0.1:63001",
-		shardID:         1,
-		host:            testBindHost,
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		Raft: qrdbconfig.RaftConfig{
+			Peers:       "1=127.0.0.1:63001",
+			ReplicaID:   1,
+			RaftAddress: "127.0.0.1:63001",
+			ShardID:     1,
+		},
+		Server: qrdbconfig.ServerConfig{Host: testBindHost},
+	}}
 
 	err := startShardWithBootstrap(context.Background(), f, node, nil, quicraftconfig.Config{ShardID: 1, ReplicaID: 1})
 	if err == nil {
@@ -2079,9 +1875,9 @@ func TestStartShardWithBootstrap_StaticDiscoveryNodeError(t *testing.T) {
 func TestNewStartCmd_UnknownSM_NoConfig(t *testing.T) {
 	// This exercises the RunE path without --config:
 	// logCfg.SetDefaults -> logCfg.Validate -> resolveAutoConfig -> runStart -> initializeNode
-	// It fails at resolveCreateFunc with UnknownSMError.
+	// It fails at the configuration's validation, which names the key.
 	//
-	// --data-dir is given an empty temporary directory rather than left at its
+	// --raft-data-dir is given an empty temporary directory rather than left at its
 	// "./data" default: anything the package directory happens to contain
 	// would be read as partial TLS material, and clustertls would fail before
 	// the state machine name is ever resolved.
@@ -2090,39 +1886,51 @@ func TestNewStartCmd_UnknownSM_NoConfig(t *testing.T) {
 	cmd.SetOut(buf)
 	cmd.SetErr(buf)
 	cmd.SetArgs([]string{
-		"--sm", "invalid-sm",
-		"--discovery", "static",
-		"--peers", "1=127.0.0.1:63001",
-		"--data-dir", t.TempDir(),
+		"--raft-sm-type", "invalid-sm",
+		"--discovery-method", "static",
+		"--raft-peers", "1=127.0.0.1:63001",
+		"--raft-data-dir", t.TempDir(),
 	})
 
 	err := cmd.Execute()
 	if err == nil {
-		t.Fatal("Execute() error = nil, want UnknownSMError")
+		t.Fatal("Execute() error = nil, want InvalidConfigError")
 	}
-	var smErr *UnknownSMError
-	if !errors.As(err, &smErr) {
-		t.Fatalf("error type = %T, want *UnknownSMError; err = %v", err, err)
+	var invalid *qrdbconfig.InvalidConfigError
+	if !errors.As(err, &invalid) {
+		t.Fatalf("error type = %T, want *InvalidConfigError; err = %v", err, err)
+	}
+	if !strings.Contains(err.Error(), "raft.sm_type") {
+		t.Errorf("error %q does not name raft.sm_type", err)
 	}
 }
 
 func TestNewStartCmd_DebugRaftFlag(t *testing.T) {
 	// Test --debug-raft flag path. Still fails at runStart, but exercises
 	// the debugRaft branch.
+	notADir := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(notADir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	cmd := newStartCmd()
 	buf := &bytes.Buffer{}
 	cmd.SetOut(buf)
 	cmd.SetErr(buf)
 	cmd.SetArgs([]string{
 		"--debug-raft",
-		"--sm", "nonexistent",
-		"--discovery", "static",
-		"--peers", "1=127.0.0.1:63001",
+		"--raft-sm-type", "memory",
+		"--raft-data-dir", filepath.Join(notADir, "data"),
+		"--discovery-method", "static",
+		"--raft-peers", "1=127.0.0.1:63001",
 	})
 
 	err := cmd.Execute()
 	if err == nil {
 		t.Fatal("Execute() error = nil, want error")
+	}
+	var invalid *qrdbconfig.InvalidConfigError
+	if errors.As(err, &invalid) {
+		t.Fatalf("Execute() error = %v: the start ended before the log level was set", err)
 	}
 }
 
@@ -2146,11 +1954,12 @@ func TestNewStartCmd_MemorySM_SingleNodeStatic_NoPeers(t *testing.T) {
 	cmd.SetOut(buf)
 	cmd.SetErr(buf)
 	cmd.SetArgs([]string{
-		"--sm", "memory",
-		"--discovery", "static",
-		"--data-dir", dir,
-		"--shard-id", "1",
-		"--replica-id", "1",
+		"--raft-sm-type", "memory",
+		"--discovery-method", "static",
+		"--raft-data-dir", dir,
+		"--raft-shard-id", "1",
+		"--raft-replica-id", "1",
+		"--raft-peers", "",
 		"--auth-enabled=false",
 	})
 
@@ -2171,7 +1980,7 @@ func TestNewStartCmd_MemorySM_SingleNodeStatic_WithPeer(t *testing.T) {
 	// the process is signalled, so SIGINT is sent once the node serves to
 	// unblock it.
 	//
-	// --sm memory runs all the way through first boot, whose atomic
+	// --raft-sm-type memory runs all the way through first boot, whose atomic
 	// role/user creation (go-qrdb#555) commits guarded batches: since
 	// go-qrdb#136 every state machine serves them natively, and this is the
 	// end-to-end proof that a non-default one does.
@@ -2189,31 +1998,29 @@ func TestNewStartCmd_MemorySM_SingleNodeStatic_WithPeer(t *testing.T) {
 	// depend on that port being free on the host, and it went red on
 	// "0.0.0.0:63002: bind: address already in use" beside a concurrent
 	// integration run. The bind host moves to testBindHost with the ports,
-	// and is set on the flags before reserveNoisePort so the Noise port is
-	// probed where its listener binds. The ports are drawn per attempt by
+	// and the Noise port is probed where its listener binds. The ports are drawn per attempt by
 	// startDaemon, which starts again on fresh ones if another process takes
 	// one before Execute binds it.
 	serving := servingHook(t)
 	done := startDaemon(t, func(p daemonPorts) daemonLaunch {
 		raftAddr := net.JoinHostPort(testBindHost, fmt.Sprint(p.raft))
-		cmd, f := newStartCmdWithFlags()
-		f.host = testBindHost
-		reserveNoisePort(t, f)
+		cmd := newStartCmd()
 		buf := &bytes.Buffer{}
 		cmd.SetOut(buf)
 		cmd.SetErr(buf)
 		cmd.SetArgs([]string{
-			"--sm", "memory",
-			"--discovery", "static",
-			"--host", testBindHost,
-			"--listen", net.JoinHostPort(raftListenHost, fmt.Sprint(p.raft)),
-			"--raft-address", raftAddr,
-			"--peers", "1=" + raftAddr,
-			"--admin-port", fmt.Sprint(p.admin),
-			"--grpc-port", fmt.Sprint(p.grpc),
-			"--data-dir", t.TempDir(),
-			"--shard-id", "1",
-			"--replica-id", "1",
+			"--raft-sm-type", "memory",
+			"--discovery-method", "static",
+			"--server-host", testBindHost,
+			"--raft-listen-address", net.JoinHostPort(raftListenHost, fmt.Sprint(p.raft)),
+			"--raft-raft-address", raftAddr,
+			"--raft-peers", "1=" + raftAddr,
+			"--server-admin-port", fmt.Sprint(p.admin),
+			"--server-grpc-port", fmt.Sprint(p.grpc),
+			"--bootstrap-noise-port", fmt.Sprint(freeNoisePort(t, testBindHost)),
+			"--raft-data-dir", t.TempDir(),
+			"--raft-shard-id", "1",
+			"--raft-replica-id", "1",
 			"--auth-enabled=false",
 		})
 		return daemonLaunch{run: cmd.Execute, ready: hookFired(serving)}
@@ -2230,15 +2037,15 @@ func TestNewStartCmd_MemorySM_SingleNodeStatic_WithPeer(t *testing.T) {
 // A file-supplied configuration is overridden by the CLI flag for the same
 // setting.
 //
-// What this exercises is config loading + applyConfigToFlags, so it asserts on
-// those and not on the startup error that used to stand in for them: reaching
-// UnknownSMError meant running most of runStart first, and any of that work
-// can fail earlier under load (go-qrdb#84).
-func TestNewStartCmd_ValidConfig_SMUnknown(t *testing.T) {
+// What this exercises is the resolution of the flags, so it asserts on
+// those and not on a startup error: reaching one means running most of
+// runStart first, and any of that work can fail earlier under load
+// (go-qrdb#84).
+func TestNewStartCmd_FlagOverridesFile(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "config.yaml")
 
-	// Use a valid config but override sm to "unknown" via CLI flag.
+	// Use a valid config but override sm_type via CLI flag.
 	yamlContent := `
 server:
   admin_port: 19443
@@ -2270,30 +2077,30 @@ discovery:
 	cmd, f := newStartCmdWithFlags()
 	// The YAML has no sm_type, so without the flag the default "pebble"
 	// would apply.
-	if err := cmd.ParseFlags([]string{"--config", cfgPath, "--sm", "unknown-sm"}); err != nil {
+	if err := cmd.ParseFlags([]string{"--config", cfgPath, "--raft-sm-type", "mvcc"}); err != nil {
 		t.Fatalf("ParseFlags() error = %v", err)
 	}
 	if err := resolveStartFlags(cmd, f); err != nil {
 		t.Fatalf("resolveStartFlags() error = %v", err)
 	}
 
-	if f.smType != "unknown-sm" {
-		t.Errorf("smType = %q, want %q: the CLI flag did not override the file", f.smType, "unknown-sm")
+	if f.Raft.SMType != "mvcc" {
+		t.Errorf("smType = %q, want %q: the CLI flag did not override the file", f.Raft.SMType, "mvcc")
 	}
-	if f.adminPort != 19443 {
-		t.Errorf("adminPort = %d, want 19443", f.adminPort)
+	if f.Server.AdminPort != 19443 {
+		t.Errorf("adminPort = %d, want 19443", f.Server.AdminPort)
 	}
-	if f.grpcPort != 19444 {
-		t.Errorf("grpcPort = %d, want 19444", f.grpcPort)
+	if f.Server.GRPCPort != 19444 {
+		t.Errorf("grpcPort = %d, want 19444", f.Server.GRPCPort)
 	}
-	if f.raftAddress != "127.0.0.1:19001" {
-		t.Errorf("raftAddress = %q, want %q", f.raftAddress, "127.0.0.1:19001")
+	if f.Raft.RaftAddress != "127.0.0.1:19001" {
+		t.Errorf("raftAddress = %q, want %q", f.Raft.RaftAddress, "127.0.0.1:19001")
 	}
-	if f.dataDir != filepath.Join(dir, "data") {
-		t.Errorf("dataDir = %q, want %q", f.dataDir, filepath.Join(dir, "data"))
+	if f.Raft.DataDir != filepath.Join(dir, "data") {
+		t.Errorf("dataDir = %q, want %q", f.Raft.DataDir, filepath.Join(dir, "data"))
 	}
-	if !f.enableREST || f.enableGRPC {
-		t.Errorf("protocols = rest:%v grpc:%v, want rest:true grpc:false", f.enableREST, f.enableGRPC)
+	if !f.Protocols.REST || f.Protocols.GRPC {
+		t.Errorf("protocols = rest:%v grpc:%v, want rest:true grpc:false", f.Protocols.REST, f.Protocols.GRPC)
 	}
 }
 

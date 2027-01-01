@@ -82,8 +82,8 @@ func TestClientRateLimit_CLI_PerProtocol(t *testing.T) {
 	sqlPorts := allocateTCPPorts(t, 2)
 	node := startMultiProtocolNodeWithConfig(t, "", fmt.Sprintf(
 		"transport:\n  client_rate_limit:\n    rate_per_second: 0.001\n    burst: %d\n", clientRateLimitBurst),
-		"--enable-mysql", "--mysql-port", fmt.Sprintf("%d", sqlPorts[0]),
-		"--enable-pgsql", "--pgsql-port", fmt.Sprintf("%d", sqlPorts[1]))
+		"--protocols-mysql", "--server-mysql-port", fmt.Sprintf("%d", sqlPorts[0]),
+		"--protocols-postgresql", "--server-pgsql-port", fmt.Sprintf("%d", sqlPorts[1]))
 
 	resp := drainLoopbackBucket(t, node.ca.Pool, node.restPort)
 	if resp.Header.Get("Retry-After") == "" {

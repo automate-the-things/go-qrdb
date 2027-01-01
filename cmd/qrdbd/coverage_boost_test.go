@@ -404,15 +404,20 @@ func TestLoadTLSFromDir_WithoutCAKey_ReturnsBundle(t *testing.T) {
 
 func TestRunStart_TLSResolutionError(t *testing.T) {
 	// Provide explicit TLS files that do not exist so resolveTLS fails.
-	f := &startFlags{
-		dataDir:         t.TempDir(),
-		discoveryMethod: "static",
-		peers:           []string{"1=127.0.0.1:63001"},
-		tlsCAFile:       "/nonexistent/ca.pem",
-		tlsCertFile:     "/nonexistent/cert.pem",
-		tlsKeyFile:      "/nonexistent/key.pem",
-		host:            testBindHost,
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Raft: qrdbconfig.RaftConfig{
+			DataDir: t.TempDir(),
+			Peers:   "1=127.0.0.1:63001",
+		},
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		TLS: qrdbconfig.TLSConfig{
+			CAFile:   "/nonexistent/ca.pem",
+			CertFile: "/nonexistent/cert.pem",
+			KeyFile:  "/nonexistent/key.pem",
+		},
+		Server: qrdbconfig.ServerConfig{Host: testBindHost},
+		Auth:   qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	err := runStart(f)
 	require.Error(t, err)
@@ -426,17 +431,20 @@ func TestRunStart_TLSResolutionError(t *testing.T) {
 
 func TestRunStart_SingleNode_SMError(t *testing.T) {
 	dir := t.TempDir()
-	f := &startFlags{
-		dataDir:         dir,
-		smType:          "nonexistent-sm",
-		discoveryMethod: "static",
-		peers:           []string{"1=127.0.0.1:63001"},
-		listen:          "127.0.0.1:0",
-		raftAddress:     "127.0.0.1:0",
-		shardID:         1,
-		replicaID:       1,
-		host:            testBindHost,
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:       dir,
+			SMType:        "nonexistent-sm",
+			Peers:         "1=127.0.0.1:63001",
+			ListenAddress: "127.0.0.1:0",
+			RaftAddress:   "127.0.0.1:0",
+			ShardID:       1,
+			ReplicaID:     1,
+		},
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		Server:    qrdbconfig.ServerConfig{Host: testBindHost},
+		Auth:      qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	err := runStart(f)
 	require.Error(t, err)
@@ -481,17 +489,20 @@ func TestRunStart_DatabaseAlreadyExists_OpensExisting(t *testing.T) {
 
 	// First invocation: creates the default databases and fails at
 	// initializeNode with an unknown SM.
-	f1 := &startFlags{
-		dataDir:         dir,
-		smType:          "nonexistent-sm-db-test",
-		discoveryMethod: "static",
-		peers:           []string{"1=127.0.0.1:63001"},
-		listen:          "127.0.0.1:0",
-		raftAddress:     "127.0.0.1:0",
-		shardID:         1,
-		replicaID:       1,
-		host:            testBindHost,
-	}
+	f1 := &startFlags{Config: qrdbconfig.Config{
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:       dir,
+			SMType:        "nonexistent-sm-db-test",
+			Peers:         "1=127.0.0.1:63001",
+			ListenAddress: "127.0.0.1:0",
+			RaftAddress:   "127.0.0.1:0",
+			ShardID:       1,
+			ReplicaID:     1,
+		},
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		Server:    qrdbconfig.ServerConfig{Host: testBindHost},
+		Auth:      qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 	err := runStart(f1)
 	require.Error(t, err)
 	var smErr *UnknownSMError
@@ -500,17 +511,20 @@ func TestRunStart_DatabaseAlreadyExists_OpensExisting(t *testing.T) {
 
 	// Second invocation: databases already exist, exercises the
 	// AlreadyExistsError -> Open path (lines 691-696).
-	f2 := &startFlags{
-		dataDir:         dir,
-		smType:          "nonexistent-sm-db-test",
-		discoveryMethod: "static",
-		peers:           []string{"1=127.0.0.1:63001"},
-		listen:          "127.0.0.1:0",
-		raftAddress:     "127.0.0.1:0",
-		shardID:         1,
-		replicaID:       1,
-		host:            testBindHost,
-	}
+	f2 := &startFlags{Config: qrdbconfig.Config{
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:       dir,
+			SMType:        "nonexistent-sm-db-test",
+			Peers:         "1=127.0.0.1:63001",
+			ListenAddress: "127.0.0.1:0",
+			RaftAddress:   "127.0.0.1:0",
+			ShardID:       1,
+			ReplicaID:     1,
+		},
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		Server:    qrdbconfig.ServerConfig{Host: testBindHost},
+		Auth:      qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 	err = runStart(f2)
 	require.Error(t, err)
 	// The AlreadyExists path was taken on the second run; still fails at SM.
@@ -521,26 +535,29 @@ func TestRunStart_DatabaseAlreadyExists_OpensExisting(t *testing.T) {
 // ---------------------------------------------------------------------------
 // runStart: SQL database setup path (lines 706-739)
 //
-// Exercises the f.sqlDatabase != "" && (f.enableMySQL || f.enablePgSQL)
+// Exercises the f.SQL.DefaultDatabase != "" && (f.Protocols.MySQL || f.Protocols.PostgreSQL)
 // branch which creates or opens a SQL database before initializeNode.
 // ---------------------------------------------------------------------------
 
 func TestRunStart_SQLDatabaseSetup_CreatesNewDatabase(t *testing.T) {
 	dir := t.TempDir()
 
-	f := &startFlags{
-		dataDir:         dir,
-		smType:          "nonexistent-sm-sql-test",
-		discoveryMethod: "static",
-		peers:           []string{"1=127.0.0.1:63001"},
-		listen:          "127.0.0.1:0",
-		raftAddress:     "127.0.0.1:0",
-		shardID:         1,
-		replicaID:       1,
-		sqlDatabase:     "my-sql-db",
-		enableMySQL:     true,
-		host:            testBindHost,
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:       dir,
+			SMType:        "nonexistent-sm-sql-test",
+			Peers:         "1=127.0.0.1:63001",
+			ListenAddress: "127.0.0.1:0",
+			RaftAddress:   "127.0.0.1:0",
+			ShardID:       1,
+			ReplicaID:     1,
+		},
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		SQL:       qrdbconfig.SQLConfig{DefaultDatabase: "my-sql-db"},
+		Protocols: qrdbconfig.ProtocolsConfig{MySQL: true},
+		Server:    qrdbconfig.ServerConfig{Host: testBindHost},
+		Auth:      qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	// Should fail at initializeNode (unknown SM), but the SQL database
 	// creation branch (lines 706-726) was executed first.
@@ -553,8 +570,8 @@ func TestRunStart_SQLDatabaseSetup_CreatesNewDatabase(t *testing.T) {
 func TestSQLDatabaseConfig_NamesNoBackendWhateverTheSM(t *testing.T) {
 	for _, sm := range []string{"memory", "concurrent", "mvcc"} {
 		t.Run(sm, func(t *testing.T) {
-			cfg := sqlDatabaseConfig(&startFlags{smType: sm, sqlDatabase: "my-sql-db", enablePgSQL: true})
-			assert.Empty(t, cfg.Backend, "--sm %s must not pick the database's backend", sm)
+			cfg := sqlDatabaseConfig(&startFlags{Config: qrdbconfig.Config{Raft: qrdbconfig.RaftConfig{SMType: sm}, SQL: qrdbconfig.SQLConfig{DefaultDatabase: "my-sql-db"}, Protocols: qrdbconfig.ProtocolsConfig{PostgreSQL: true}}})
+			assert.Empty(t, cfg.Backend, "--raft-sm-type %s must not pick the database's backend", sm)
 			assert.Equal(t, "my-sql-db", cfg.Name)
 			assert.False(t, cfg.Protocol.MySQL)
 			assert.True(t, cfg.Protocol.PostgreSQL)
@@ -566,19 +583,22 @@ func TestRunStart_SQLDatabaseSetup_ExistingDatabase_UpdatesProtocol(t *testing.T
 	dir := t.TempDir()
 
 	// First run: create the SQL database.
-	f1 := &startFlags{
-		dataDir:         dir,
-		smType:          "nonexistent-sm-sql2",
-		discoveryMethod: "static",
-		peers:           []string{"1=127.0.0.1:63001"},
-		listen:          "127.0.0.1:0",
-		raftAddress:     "127.0.0.1:0",
-		shardID:         1,
-		replicaID:       1,
-		sqlDatabase:     "qrdb",
-		enableMySQL:     true,
-		host:            testBindHost,
-	}
+	f1 := &startFlags{Config: qrdbconfig.Config{
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:       dir,
+			SMType:        "nonexistent-sm-sql2",
+			Peers:         "1=127.0.0.1:63001",
+			ListenAddress: "127.0.0.1:0",
+			RaftAddress:   "127.0.0.1:0",
+			ShardID:       1,
+			ReplicaID:     1,
+		},
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		SQL:       qrdbconfig.SQLConfig{DefaultDatabase: "qrdb"},
+		Protocols: qrdbconfig.ProtocolsConfig{MySQL: true},
+		Server:    qrdbconfig.ServerConfig{Host: testBindHost},
+		Auth:      qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 	err := runStart(f1)
 	require.Error(t, err)
 	var smErr1 *UnknownSMError
@@ -586,20 +606,25 @@ func TestRunStart_SQLDatabaseSetup_ExistingDatabase_UpdatesProtocol(t *testing.T
 
 	// Second run: database exists, exercises the UpdateProtocol path
 	// (lines 730-738).
-	f2 := &startFlags{
-		dataDir:         dir,
-		smType:          "nonexistent-sm-sql2",
-		discoveryMethod: "static",
-		peers:           []string{"1=127.0.0.1:63001"},
-		listen:          "127.0.0.1:0",
-		raftAddress:     "127.0.0.1:0",
-		shardID:         1,
-		replicaID:       1,
-		sqlDatabase:     "qrdb",
-		enableMySQL:     true,
-		enablePgSQL:     true,
-		host:            testBindHost,
-	}
+	f2 := &startFlags{Config: qrdbconfig.Config{
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:       dir,
+			SMType:        "nonexistent-sm-sql2",
+			Peers:         "1=127.0.0.1:63001",
+			ListenAddress: "127.0.0.1:0",
+			RaftAddress:   "127.0.0.1:0",
+			ShardID:       1,
+			ReplicaID:     1,
+		},
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		SQL:       qrdbconfig.SQLConfig{DefaultDatabase: "qrdb"},
+		Protocols: qrdbconfig.ProtocolsConfig{
+			MySQL:      true,
+			PostgreSQL: true,
+		},
+		Server: qrdbconfig.ServerConfig{Host: testBindHost},
+		Auth:   qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 	err = runStart(f2)
 	require.Error(t, err)
 	var smErr2 *UnknownSMError
@@ -633,17 +658,20 @@ func TestRunStart_WireCertReloaderSuccess_LogsEnabled(t *testing.T) {
 	walPath := filepath.Join(dir, "wal")
 	require.NoError(t, os.WriteFile(walPath, []byte("x"), 0o600))
 
-	f := &startFlags{
-		dataDir:         dir,
-		smType:          "nonexistent-sm-reloader",
-		discoveryMethod: "static",
-		peers:           []string{"1=127.0.0.1:63001"},
-		listen:          "127.0.0.1:0",
-		raftAddress:     "127.0.0.1:0",
-		shardID:         1,
-		replicaID:       1,
-		host:            testBindHost,
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:       dir,
+			SMType:        "nonexistent-sm-reloader",
+			Peers:         "1=127.0.0.1:63001",
+			ListenAddress: "127.0.0.1:0",
+			RaftAddress:   "127.0.0.1:0",
+			ShardID:       1,
+			ReplicaID:     1,
+		},
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		Server:    qrdbconfig.ServerConfig{Host: testBindHost},
+		Auth:      qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	err = runStart(f)
 	require.Error(t, err)
@@ -677,20 +705,25 @@ func TestRunStart_DataDirIsAFile(t *testing.T) {
 	dataDirFile := filepath.Join(tmpDir, "data-as-file")
 	require.NoError(t, os.WriteFile(dataDirFile, []byte("x"), 0o600))
 
-	f := &startFlags{
-		dataDir:         dataDirFile,
-		smType:          "memory",
-		discoveryMethod: "static",
-		peers:           []string{"1=127.0.0.1:63001"},
-		listen:          "127.0.0.1:0",
-		raftAddress:     "127.0.0.1:0",
-		shardID:         1,
-		replicaID:       1,
-		tlsCAFile:       caFile,
-		tlsCertFile:     certFile,
-		tlsKeyFile:      keyFile,
-		host:            testBindHost,
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:       dataDirFile,
+			SMType:        "memory",
+			Peers:         "1=127.0.0.1:63001",
+			ListenAddress: "127.0.0.1:0",
+			RaftAddress:   "127.0.0.1:0",
+			ShardID:       1,
+			ReplicaID:     1,
+		},
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		TLS: qrdbconfig.TLSConfig{
+			CAFile:   caFile,
+			CertFile: certFile,
+			KeyFile:  keyFile,
+		},
+		Server: qrdbconfig.ServerConfig{Host: testBindHost},
+		Auth:   qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	err = runStart(f)
 	require.Error(t, err, "runStart must fail when dataDir is a file")
@@ -934,7 +967,7 @@ func TestRunStart_WithCodecConfig_FullStartup(t *testing.T) {
 	done := startDaemon(t, func(p daemonPorts) daemonLaunch {
 		f := fullStartFlags(t.TempDir(), p)
 		// Set valid codec config to cover lines 790-806.
-		f.codecConfig = qrdbconfig.CodecConfig{
+		f.Codec = qrdbconfig.CodecConfig{
 			StorageCodec: "json",
 			WireCodec:    "json",
 		}
@@ -977,9 +1010,9 @@ func TestRunStart_SealConfig_SoftwareStrategy_SealedWindow_ThenSIGTERM(t *testin
 	// signalAfterReady (go-qrdb#83).
 	done := startDaemon(t, func(p daemonPorts) daemonLaunch {
 		f := fullStartFlags(t.TempDir(), p)
-		f.smType = "memory"
+		f.Raft.SMType = "memory"
 		// Enable seal with default "software" strategy.
-		f.sealConfig = qrdbconfig.SealConfig{
+		f.Seal = qrdbconfig.SealConfig{
 			Enabled:  true,
 			Strategy: "",
 		}
@@ -1003,25 +1036,28 @@ func TestRunStart_SealConfig_ShamirStrategy_InvalidParams_ReturnsError(t *testin
 	require.NoError(t, err)
 	raftAddr := fmt.Sprintf("127.0.0.1:%d", raftPort)
 
-	f := &startFlags{
-		dataDir:         dir,
-		smType:          "memory",
-		discoveryMethod: "static",
-		peers:           []string{fmt.Sprintf("1=%s", raftAddr)},
-		listen:          fmt.Sprintf("0.0.0.0:%d", raftPort),
-		raftAddress:     raftAddr,
-		shardID:         1,
-		replicaID:       1,
-		deploymentID:    1,
+	f := &startFlags{Config: qrdbconfig.Config{
 		// Invalid Shamir params: threshold > total causes seal.NewShamirStrategy to fail.
-		sealConfig: qrdbconfig.SealConfig{
+		Seal: qrdbconfig.SealConfig{
 			Enabled:         true,
 			Strategy:        "shamir",
 			ShamirThreshold: 10,
 			ShamirTotal:     2,
 		},
-		host: testBindHost,
-	}
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:       dir,
+			SMType:        "memory",
+			Peers:         fmt.Sprintf("1=%s", raftAddr),
+			ListenAddress: fmt.Sprintf("0.0.0.0:%d", raftPort),
+			RaftAddress:   raftAddr,
+			ShardID:       1,
+			ReplicaID:     1,
+			DeploymentID:  1,
+		},
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		Server:    qrdbconfig.ServerConfig{Host: testBindHost},
+		Auth:      qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	err = runStart(f)
 	require.Error(t, err, "runStart must return error for invalid Shamir params")
@@ -1050,23 +1086,30 @@ func TestRunStart_AuthEnabled_ContextCanceled_ReturnsNil(t *testing.T) {
 
 	raftAddr := fmt.Sprintf("127.0.0.1:%d", raftPort)
 
-	f := &startFlags{
-		dataDir:         dir,
-		smType:          "memory",
-		discoveryMethod: "static",
-		peers:           []string{fmt.Sprintf("1=%s", raftAddr)},
-		listen:          fmt.Sprintf("0.0.0.0:%d", raftPort),
-		raftAddress:     raftAddr,
-		shardID:         1,
-		replicaID:       1,
-		deploymentID:    1,
-		adminPort:       adminPort,
-		grpcPort:        grpcPort,
-		authEnabled:     true, // triggers bootstrapAuth code path
-		enableREST:      true,
-		enableGRPC:      true,
-		host:            testBindHost,
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:       dir,
+			SMType:        "memory",
+			Peers:         fmt.Sprintf("1=%s", raftAddr),
+			ListenAddress: fmt.Sprintf("0.0.0.0:%d", raftPort),
+			RaftAddress:   raftAddr,
+			ShardID:       1,
+			ReplicaID:     1,
+			DeploymentID:  1,
+		},
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		Server: qrdbconfig.ServerConfig{
+			AdminPort: adminPort,
+			GRPCPort:  grpcPort,
+			Host:      testBindHost,
+		},
+		Auth: qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(true)},
+		Protocols: qrdbconfig.ProtocolsConfig{
+			// triggers bootstrapAuth code path
+			REST: true,
+			GRPC: true,
+		},
+	}}
 	reserveNoisePort(t, f)
 
 	done := make(chan error, 1)
@@ -1107,12 +1150,12 @@ func TestRunStart_AuthEnabled_FullStartup_ThenSIGTERM(t *testing.T) {
 	serving := servingHook(t)
 	done := startDaemon(t, func(p daemonPorts) daemonLaunch {
 		f := fullStartFlags(t.TempDir(), p)
-		f.authEnabled = true // full auth bootstrap path
+		f.Auth.Enabled = qrdbconfig.BoolPtr(true) // full auth bootstrap path
 		// This test is about the full-startup lifecycle (listeners, signal
 		// handling), exercised with no admin certificate ever enrolled --
 		// "enrolled" is the correct, explicit choice for that reason, not a
 		// workaround (go-qrdb#548).
-		f.mtlsBindingPolicy = "enrolled"
+		f.Auth.MTLSBindingPolicy = "enrolled"
 		return runStartLaunch(t, f, hookFired(serving))
 	})
 	if runErr := signalUntilReturn(t, done, syscall.SIGTERM); runErr != nil {
@@ -1160,30 +1203,33 @@ func TestRunStart_SealAndVolumePool_WiredTogether_ThenSIGTERM(t *testing.T) {
 
 	done := startDaemon(t, func(p daemonPorts) daemonLaunch {
 		raftAddr := net.JoinHostPort(raftAdvertiseHost, strconv.Itoa(p.raft))
-		f := &startFlags{
-			dataDir:         t.TempDir(),
-			smType:          "memory",
-			discoveryMethod: "static",
-			peers:           []string{"1=" + raftAddr},
-			listen:          net.JoinHostPort(raftListenHost, strconv.Itoa(p.raft)),
-			raftAddress:     raftAddr,
-			shardID:         1,
-			replicaID:       1,
-			deploymentID:    1,
+		f := &startFlags{Config: qrdbconfig.Config{
 			// Seal enabled: sealSub will be non-nil after initSealSubsystem.
-			sealConfig: qrdbconfig.SealConfig{
+			Seal: qrdbconfig.SealConfig{
 				Enabled:  true,
 				Strategy: "",
 			},
 			// Volume pool configured: the "default" pool maps a fresh
 			// directory on this node.
-			storageConfig: qrdbconfig.StorageConfig{
+			Storage: qrdbconfig.StorageConfig{
 				VolumePools: []qrdbconfig.VolumePoolConfig{
 					{Name: "default", Path: t.TempDir()},
 				},
 			},
-			host: testBindHost,
-		}
+			Raft: qrdbconfig.RaftConfig{
+				DataDir:       t.TempDir(),
+				SMType:        "memory",
+				Peers:         "1=" + raftAddr,
+				ListenAddress: net.JoinHostPort(raftListenHost, strconv.Itoa(p.raft)),
+				RaftAddress:   raftAddr,
+				ShardID:       1,
+				ReplicaID:     1,
+				DeploymentID:  1,
+			},
+			Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+			Server:    qrdbconfig.ServerConfig{Host: testBindHost},
+			Auth:      qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+		}}
 		return runStartLaunch(t, f, hookFired(attached))
 	})
 

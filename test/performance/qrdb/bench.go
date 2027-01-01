@@ -317,7 +317,7 @@ func allocateTCPPorts(n int) ([]int, error) {
 	return ports, nil
 }
 
-// buildPeersFlag builds the --peers flag value from raft ports.
+// buildPeersFlag builds the --raft-peers flag value from raft ports.
 // Format: "1=127.0.0.1:port1,2=127.0.0.1:port2,..."
 func buildPeersFlag(ports []int) string {
 	parts := make([]string, len(ports))
@@ -364,19 +364,19 @@ func SetupQRDBCluster(b *testing.B, nodes int) *QRDBCluster {
 		nodeDataDir := filepath.Join(dataDir, fmt.Sprintf("node%d", i+1))
 		args := []string{
 			"start",
-			"--discovery", "static",
-			"--peers", peers,
-			"--replica-id", fmt.Sprintf("%d", i+1),
-			"--listen", fmt.Sprintf("0.0.0.0:%d", raftPorts[i]),
-			"--raft-address", fmt.Sprintf("127.0.0.1:%d", raftPorts[i]),
-			"--admin-port", fmt.Sprintf("%d", adminPorts[i]),
-			"--grpc-port", fmt.Sprintf("%d", grpcPorts[i]),
-			"--enable-quic",
-			"--quic-port", fmt.Sprintf("%d", quicPorts[i]),
-			"--data-dir", nodeDataDir,
-			"--sm", benchSM,
+			"--discovery-method", "static",
+			"--raft-peers", peers,
+			"--raft-replica-id", fmt.Sprintf("%d", i+1),
+			"--raft-listen-address", fmt.Sprintf("0.0.0.0:%d", raftPorts[i]),
+			"--raft-raft-address", fmt.Sprintf("127.0.0.1:%d", raftPorts[i]),
+			"--server-admin-port", fmt.Sprintf("%d", adminPorts[i]),
+			"--server-grpc-port", fmt.Sprintf("%d", grpcPorts[i]),
+			"--protocols-quic",
+			"--server-quic-port", fmt.Sprintf("%d", quicPorts[i]),
+			"--raft-data-dir", nodeDataDir,
+			"--raft-sm-type", benchSM,
 			"--auth-enabled=false",
-			"--log-level", "warn",
+			"--logging-level", "warn",
 			"--tls-ca-file", ca.certPath,
 			"--tls-cert-file", certPath,
 			"--tls-key-file", keyPath,

@@ -33,8 +33,8 @@
 // requires no change to either quicraft safety invariant.
 //
 // The proof: seed KV data, `backup create` it to a durable, file-backed
-// repository (--backup-dir, OUTSIDE the node's --data-dir so it survives
-// the simulated loss), SIGTERM the daemon and wipe its entire --data-dir
+// repository (--backup-dir, OUTSIDE the node's --raft-data-dir so it survives
+// the simulated loss), SIGTERM the daemon and wipe its entire --raft-data-dir
 // (simulating total loss of the node's on-disk Raft state -- LogDB, WAL,
 // and state-machine Pebble all gone), then relaunch with
 // --restore-backup-id and confirm `kv get` returns the original values.
@@ -67,7 +67,7 @@ import (
 // restoreDRNode holds the connection details and reusable start arguments
 // for a single-node, none-strategy daemon driven by the disaster-recovery
 // restore test. restartWithOfflineRestore lets the test SIGTERM the process,
-// optionally wipe its --data-dir (simulating total node loss), and relaunch
+// optionally wipe its --raft-data-dir (simulating total node loss), and relaunch
 // it with --restore-backup-id appended to the same base arguments.
 type restoreDRNode struct {
 	ca            *testCA
@@ -85,7 +85,7 @@ type restoreDRNode struct {
 
 // startRestoreDRNode boots a fresh single-node daemon with an unencrypted
 // ("none" strategy) system barrier and a durable, file-backed backup
-// repository rooted OUTSIDE the node's --data-dir (so `restart with
+// repository rooted OUTSIDE the node's --raft-data-dir (so `restart with
 // simulated loss` below can wipe the data dir without also destroying the
 // backup artifact restore needs to read). It waits for full serving and
 // returns a handle with the REST connection flags a `qrdb` subprocess needs
@@ -142,12 +142,12 @@ func startRestoreDRNodeFrom(t *testing.T, bin string, prefix string, source rest
 	backupDir := t.TempDir()
 	// The built-in "software" key-wrap provider confines every key file to
 	// one configured directory (go-qrdb security review,
-	// backup-encrypt-default #B4); kept OUTSIDE --data-dir, like backupDir,
+	// backup-encrypt-default #B4); kept OUTSIDE --raft-data-dir, like backupDir,
 	// so a simulated-loss wipe of dataDir never destroys a key an
 	// encrypted backup needs to restore.
 	backupKeyDir := t.TempDir()
 	// The admin client cert lives in its own directory, independent of the
-	// node's --data-dir, so a simulated-loss wipe of dataDir never destroys
+	// node's --raft-data-dir, so a simulated-loss wipe of dataDir never destroys
 	// the credential the test CLI needs to reach the node afterward.
 	certDir := t.TempDir()
 	cfgPath := writeNoneSealConfig(t)
@@ -162,20 +162,20 @@ func startRestoreDRNodeFrom(t *testing.T, bin string, prefix string, source rest
 	args := []string{
 		"start",
 		"--config", cfgPath,
-		"--listen", fmt.Sprintf("0.0.0.0:%d", raftPort),
-		"--raft-address", fmt.Sprintf("127.0.0.1:%d", raftPort),
-		"--data-dir", dataDir,
+		"--raft-listen-address", fmt.Sprintf("0.0.0.0:%d", raftPort),
+		"--raft-raft-address", fmt.Sprintf("127.0.0.1:%d", raftPort),
+		"--raft-data-dir", dataDir,
 	}
 	args = append(args, backupArgs...)
 	args = append(args,
 		"--backup-key-dir", backupKeyDir,
-		"--sm", "mvcc",
-		"--discovery", "static",
-		"--peers", fmt.Sprintf("1=127.0.0.1:%d", raftPort),
-		"--shard-id", "1",
-		"--replica-id", "1",
-		"--admin-port", fmt.Sprintf("%d", adminPort),
-		"--grpc-port", fmt.Sprintf("%d", grpcPort),
+		"--raft-sm-type", "mvcc",
+		"--discovery-method", "static",
+		"--raft-peers", fmt.Sprintf("1=127.0.0.1:%d", raftPort),
+		"--raft-shard-id", "1",
+		"--raft-replica-id", "1",
+		"--server-admin-port", fmt.Sprintf("%d", adminPort),
+		"--server-grpc-port", fmt.Sprintf("%d", grpcPort),
 		"--tls-ca-file", ca.CertPath,
 		"--tls-cert-file", nodeCertPath,
 		"--tls-key-file", nodeKeyPath,
@@ -204,7 +204,7 @@ func startRestoreDRNodeFrom(t *testing.T, bin string, prefix string, source rest
 }
 
 // restartWithOfflineRestore SIGTERMs the node's current process, waits for
-// it to exit, optionally wipes its ENTIRE --data-dir (simulating total loss
+// it to exit, optionally wipes its ENTIRE --raft-data-dir (simulating total loss
 // of the node's on-disk Raft state -- the disaster-recovery scenario this
 // test proves recovery from), and relaunches it with the same start
 // arguments plus --restore-backup-id.
@@ -331,7 +331,7 @@ func unsealInitializedBarrier(ctx context.Context, client, statusClient *http.Cl
 // TestBackupRestore_CLI_DisasterRecovery drives the full offline restore
 // workflow through the real client CLI (REST transport): seed KV data,
 // `backup create` + `backup verify` it into a durable repository, simulate
-// total loss of the node (SIGTERM + wipe --data-dir), relaunch the daemon
+// total loss of the node (SIGTERM + wipe --raft-data-dir), relaunch the daemon
 // with --restore-backup-id, and prove the seeded data is recoverable via
 // `kv get`. It then relaunches a SECOND time with the identical
 // --restore-backup-id and no wipe, proving the idempotent-retry path (the
@@ -460,7 +460,7 @@ func TestBackupRestore_CLI_DisasterRecovery_Encrypted(t *testing.T) {
 
 	node := startRestoreDRNode(t, bin, "[dr-restore-enc] ")
 
-	// The key file lives in node.backupKeyDir -- OUTSIDE --data-dir, so it
+	// The key file lives in node.backupKeyDir -- OUTSIDE --raft-data-dir, so it
 	// survives the simulated total-loss wipe below, exactly like
 	// node.backupDir does and for the same reason. --encryption-key-file
 	// is a bare NAME inside that directory, never a path (go-qrdb security

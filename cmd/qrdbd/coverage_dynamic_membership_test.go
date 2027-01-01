@@ -20,6 +20,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 )
 
 // The service doubles the success-path test below uses live in
@@ -45,12 +47,14 @@ func TestStartDynamicMembership_SuccessPath(t *testing.T) {
 	mvccMock := &mockMVCCKVServicer{mockKVServicer: &mockKVServicer{}}
 	watchMock := &mockWatchServicer{}
 
-	f := &startFlags{
-		replicaID:       1,
-		raftAddress:     "127.0.0.1:63099",
-		shardID:         1,
-		clusterMinPeers: 3,
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Raft: qrdbconfig.RaftConfig{
+			ReplicaID:   1,
+			RaftAddress: "127.0.0.1:63099",
+			ShardID:     1,
+		},
+		Discovery: qrdbconfig.DiscoveryConfig{MinPeers: 3},
+	}}
 
 	mgr, err := startDynamicMembership(ctx, f, kvMock, adminMock, mvccMock, leaseMock, watchMock, nil, nil)
 	require.NoError(t, err, "startDynamicMembership must succeed with valid mock services")

@@ -54,7 +54,7 @@ func TestRunStart_WiresReplicaIDIntoBuildServices(t *testing.T) {
 	t.Cleanup(func() { buildNodeServices = orig })
 
 	f := standaloneStartFlags(t.TempDir(), daemonPorts{}, "memory")
-	f.replicaID = replica
+	f.Raft.ReplicaID = replica
 	if err := runStart(f); !errors.Is(err, errStopAtBuildServices) {
 		t.Fatalf("runStart = %v; want it to reach BuildServices", err)
 	}
@@ -93,7 +93,7 @@ func TestRunStart_RefusesAnOutOfRangeReplicaIDBeforeTheDataPlane(t *testing.T) {
 
 	dir := t.TempDir()
 	f := standaloneStartFlags(dir, daemonPorts{}, "")
-	f.replicaID = 1024
+	f.Raft.ReplicaID = 1024
 	err := runStart(f)
 	var abe *AuthBootstrapError
 	if !errors.As(err, &abe) || abe.Step != "user id generator" {

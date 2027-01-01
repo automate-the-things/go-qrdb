@@ -103,7 +103,7 @@ func TestConfigureObservability_SlowSyncThresholdOutOfRangeRefused(t *testing.T)
 		require.True(t, errors.As(err, &ve), "config %q: %v", bad, err)
 		require.Equal(t, "observability.slow_sync_threshold", ve.Field)
 
-		f := &startFlags{logFormat: "text", logLevel: "info", observability: qrdbconfig.ObservabilityConfig{SlowSyncThreshold: bad}}
+		f := &startFlags{Config: qrdbconfig.Config{Observability: qrdbconfig.ObservabilityConfig{SlowSyncThreshold: bad}, Logging: qrdbconfig.LoggingConfig{Format: "text", Level: "info"}}}
 		err = configureObservability(f)
 		require.True(t, errors.As(err, &ve), "boot step %q: %v", bad, err)
 		require.Equal(t, "observability.slow_sync_threshold", ve.Field)
@@ -116,24 +116,24 @@ func TestConfigureObservability_InvalidLogConfigRefused(t *testing.T) {
 	keepProcessObservability(t)
 	syncwatch.SetSlowThreshold(5 * time.Second)
 	for name, f := range map[string]*startFlags{
-		"format": {logFormat: "xml", logLevel: "info"},
-		"level":  {logFormat: "text", logLevel: "loud"},
+		"format": {Config: qrdbconfig.Config{Logging: qrdbconfig.LoggingConfig{Format: "xml", Level: "info"}}},
+		"level":  {Config: qrdbconfig.Config{Logging: qrdbconfig.LoggingConfig{Format: "text", Level: "loud"}}},
 	} {
-		f.observability = qrdbconfig.ObservabilityConfig{SlowSyncThreshold: "50ms"}
+		f.Observability = qrdbconfig.ObservabilityConfig{SlowSyncThreshold: "50ms"}
 		require.Error(t, configureObservability(f), name)
 		require.Equal(t, 5*time.Second, syncwatch.SlowThreshold(), name)
 	}
 }
 
 // TestConfigureObservability_DebugRaftRaisesLogLevel: --debug-raft makes the
-// process logger emit debug records whatever --log-level says.
+// process logger emit debug records whatever --logging-level says.
 func TestConfigureObservability_DebugRaftRaisesLogLevel(t *testing.T) {
 	keepProcessObservability(t)
 	ctx := context.Background()
 
-	require.NoError(t, configureObservability(&startFlags{logFormat: "text", logLevel: "info"}))
+	require.NoError(t, configureObservability(&startFlags{Config: qrdbconfig.Config{Logging: qrdbconfig.LoggingConfig{Format: "text", Level: "info"}}}))
 	require.False(t, slog.Default().Enabled(ctx, slog.LevelDebug))
 
-	require.NoError(t, configureObservability(&startFlags{logFormat: "text", logLevel: "info", debugRaft: true}))
+	require.NoError(t, configureObservability(&startFlags{Config: qrdbconfig.Config{Logging: qrdbconfig.LoggingConfig{Format: "text", Level: "info"}}, debugRaft: true}))
 	require.True(t, slog.Default().Enabled(ctx, slog.LevelDebug))
 }

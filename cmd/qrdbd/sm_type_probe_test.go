@@ -27,7 +27,7 @@ import (
 
 // TestRequireGuardedBatch_PassesOnEveryRegisteredSMType is the daemon half of
 // go-qrdb#136: the boot-time guarded-batch probe go-qrdb#555 added runs
-// against every --sm the daemon can resolve — the REAL state machine behind
+// against every --raft-sm-type the daemon can resolve — the REAL state machine behind
 // the daemon's own guarded adapter, not a transaction double — and every one
 // of them passes it, so no sm_type is refused at start.
 func TestRequireGuardedBatch_PassesOnEveryRegisteredSMType(t *testing.T) {
@@ -61,7 +61,7 @@ func TestRequireGuardedBatch_PassesOnEveryRegisteredSMType(t *testing.T) {
 				t.Fatalf("newGuardedKVServiceAdapter: %v", err)
 			}
 			if err := requireGuardedBatch(ctx, store.(kvstore.MultiGuardedBatchKVStore)); err != nil {
-				t.Fatalf("--sm %s is refused at start: %v", name, err)
+				t.Fatalf("--raft-sm-type %s is refused at start: %v", name, err)
 			}
 		})
 	}

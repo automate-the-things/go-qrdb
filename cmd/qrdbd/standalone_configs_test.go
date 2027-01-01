@@ -55,12 +55,12 @@ func TestStandaloneConfigs_StoreFollowsStorageBackend(t *testing.T) {
 			done := startDaemon(t, func(p daemonPorts) daemonLaunch {
 				// The test's own listeners, TLS material and a temporary
 				// data directory; the store selection comes from the
-				// shipped file, as applyConfigToFlags carries it.
+				// shipped file, as the loader reads it.
 				f := standaloneStartFlags(t.TempDir(), p, "")
-				f.mode = cfg.Mode
-				f.storageConfig = cfg.Storage
-				f.databases = cfg.Databases
-				dataDir = f.dataDir
+				f.Mode = cfg.Mode
+				f.Storage = cfg.Storage
+				f.Databases = cfg.Databases
+				dataDir = f.Raft.DataDir
 				return runStartLaunch(t, f, hookFired(serving))
 			})
 			if err := signalUntilReturn(t, done, syscall.SIGTERM); err != nil {

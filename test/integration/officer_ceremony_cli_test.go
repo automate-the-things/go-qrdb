@@ -159,16 +159,16 @@ func bootSelfGenCANode(t *testing.T, bin, sealYAML, prefix string) *selfGenCANod
 	args := []string{
 		"start",
 		"--config", cfgPath,
-		"--listen", fmt.Sprintf("0.0.0.0:%d", raftPort),
-		"--raft-address", fmt.Sprintf("127.0.0.1:%d", raftPort),
-		"--data-dir", dataDir,
-		"--sm", "pebble",
-		"--discovery", "static",
-		"--peers", fmt.Sprintf("1=127.0.0.1:%d", raftPort),
-		"--shard-id", "1",
-		"--replica-id", "1",
-		"--admin-port", fmt.Sprintf("%d", adminPort),
-		"--grpc-port", fmt.Sprintf("%d", grpcPort),
+		"--raft-listen-address", fmt.Sprintf("0.0.0.0:%d", raftPort),
+		"--raft-raft-address", fmt.Sprintf("127.0.0.1:%d", raftPort),
+		"--raft-data-dir", dataDir,
+		"--raft-sm-type", "pebble",
+		"--discovery-method", "static",
+		"--raft-peers", fmt.Sprintf("1=127.0.0.1:%d", raftPort),
+		"--raft-shard-id", "1",
+		"--raft-replica-id", "1",
+		"--server-admin-port", fmt.Sprintf("%d", adminPort),
+		"--server-grpc-port", fmt.Sprintf("%d", grpcPort),
 		// Deliberately no --tls-ca-file/--tls-cert-file/--tls-key-file: see
 		// the package doc comment above for why self-generated TLS is
 		// required for the ceremony/officer flows under test.

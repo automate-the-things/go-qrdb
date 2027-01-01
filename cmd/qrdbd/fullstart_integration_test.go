@@ -85,23 +85,30 @@ func TestRunStart_ServerStartFails_PortInUse(t *testing.T) {
 	require.NoError(t, listenErr)
 	defer func() { _ = ln.Close() }()
 
-	f := &startFlags{
-		dataDir:         dir,
-		smType:          "memory",
-		discoveryMethod: "static",
-		peers:           []string{fmt.Sprintf("1=%s", raftAddr)},
-		listen:          fmt.Sprintf("0.0.0.0:%d", raftPort),
-		raftAddress:     raftAddr,
-		shardID:         1,
-		replicaID:       1,
-		deploymentID:    1,
-		adminPort:       adminPort, // port is already in use
-		grpcPort:        grpcPort,
-		authEnabled:     false,
-		enableREST:      true,
-		enableGRPC:      true,
-		host:            testBindHost,
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:       dir,
+			SMType:        "memory",
+			Peers:         fmt.Sprintf("1=%s", raftAddr),
+			ListenAddress: fmt.Sprintf("0.0.0.0:%d", raftPort),
+			RaftAddress:   raftAddr,
+			ShardID:       1,
+			ReplicaID:     1,
+			DeploymentID:  1,
+		},
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		Server: qrdbconfig.ServerConfig{
+			AdminPort: adminPort,
+			// port is already in use
+			GRPCPort: grpcPort,
+			Host:     testBindHost,
+		},
+		Auth: qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+		Protocols: qrdbconfig.ProtocolsConfig{
+			REST: true,
+			GRPC: true,
+		},
+	}}
 	reserveNoisePort(t, f)
 
 	done := make(chan error, 1)
@@ -144,34 +151,40 @@ func TestRunStart_SealEnabled_SoftwareStrategy_ThenSIGTERM(t *testing.T) {
 	require.NoError(t, err)
 	raftAddr := fmt.Sprintf("127.0.0.1:%d", raftPort)
 
-	f := &startFlags{
-		dataDir:         dir,
-		smType:          "memory",
-		discoveryMethod: "static",
-		peers:           []string{fmt.Sprintf("1=%s", raftAddr)},
-		listen:          fmt.Sprintf("0.0.0.0:%d", raftPort),
-		raftAddress:     raftAddr,
-		shardID:         1,
-		replicaID:       1,
-		deploymentID:    1,
-		adminPort:       adminPort,
-		grpcPort:        grpcPort,
-		authEnabled:     false,
-		enableREST:      true,
-		enableGRPC:      true,
-		sealConfig: qrdbconfig.SealConfig{
+	f := &startFlags{Config: qrdbconfig.Config{
+		Seal: qrdbconfig.SealConfig{
 			Enabled:  true,
 			Strategy: "", // default: passphrase/software
 		},
 		// Include a volume pool so the sealSub+volumePool interaction path
 		// (lines 897-902) is exercised during sealed-window boot.
-		storageConfig: qrdbconfig.StorageConfig{
+		Storage: qrdbconfig.StorageConfig{
 			VolumePools: []qrdbconfig.VolumePoolConfig{
 				{Name: "default", Path: filepath.Join(dir, "vol1")},
 			},
 		},
-		host: testBindHost,
-	}
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:       dir,
+			SMType:        "memory",
+			Peers:         fmt.Sprintf("1=%s", raftAddr),
+			ListenAddress: fmt.Sprintf("0.0.0.0:%d", raftPort),
+			RaftAddress:   raftAddr,
+			ShardID:       1,
+			ReplicaID:     1,
+			DeploymentID:  1,
+		},
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		Server: qrdbconfig.ServerConfig{
+			AdminPort: adminPort,
+			GRPCPort:  grpcPort,
+			Host:      testBindHost,
+		},
+		Auth: qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+		Protocols: qrdbconfig.ProtocolsConfig{
+			REST: true,
+			GRPC: true,
+		},
+	}}
 	reserveNoisePort(t, f)
 
 	done := make(chan error, 1)
@@ -216,19 +229,21 @@ func TestRunStart_StandaloneMode_ServesCoordinationFamilies(t *testing.T) {
 	// Wait for the admin listener to report healthy.
 	var base string
 	done := startDaemon(t, func(p daemonPorts) daemonLaunch {
-		f := &startFlags{
-			mode:        "standalone",
-			dataDir:     t.TempDir(),
-			adminPort:   p.admin,
-			authEnabled: false,
-			enableREST:  true,
+		f := &startFlags{Config: qrdbconfig.Config{
+			Mode: "standalone",
 			// storage.backend picks the node store; databases[] never does.
-			storageConfig: qrdbconfig.StorageConfig{Backend: "memory"},
-			databases: []qrdbconfig.DatabaseConfig{
+			Storage: qrdbconfig.StorageConfig{Backend: "memory"},
+			Databases: []qrdbconfig.DatabaseConfig{
 				{Name: "default", Backend: "memory"},
 			},
-			host: testBindHost,
-		}
+			Raft: qrdbconfig.RaftConfig{DataDir: t.TempDir()},
+			Server: qrdbconfig.ServerConfig{
+				AdminPort: p.admin,
+				Host:      testBindHost,
+			},
+			Auth:      qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+			Protocols: qrdbconfig.ProtocolsConfig{REST: true},
+		}}
 		base = fmt.Sprintf("https://%s", net.JoinHostPort(testBindHost, strconv.Itoa(p.admin)))
 		return runStartLaunch(t, f, func() bool {
 			resp, herr := client.Get(base + "/health")

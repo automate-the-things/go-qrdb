@@ -287,3 +287,59 @@ func TestRegisterFlags_RefusesAValueOfAnotherType(t *testing.T) {
 		}
 	}
 }
+
+func TestKeySet(t *testing.T) {
+	tests := []struct {
+		name string
+		env  string
+		args []string
+		key  string
+		want bool
+	}{
+		{name: "nothing set", key: "seal.strategy"},
+		{name: "its flag", args: []string{"--seal-strategy=shamir"}, key: "seal.strategy", want: true},
+		{name: "its flag set to the default", args: []string{"--raft-data-dir=./data"}, key: "raft.data_dir", want: true},
+		{name: "its variable", env: "QRDB_SEAL_STRATEGY", key: "seal.strategy", want: true},
+		{name: "a key of the section", args: []string{"--seal-strategy=shamir"}, key: "seal", want: true},
+		{name: "a variable of the section", env: "QRDB_SEAL_STRATEGY", key: "seal", want: true},
+		{name: "another key", args: []string{"--seal-strategy=shamir"}, key: "seal.enabled"},
+		{name: "another section", args: []string{"--raft-data-dir=/x"}, key: "seal"},
+		{name: "a variable of the prefix that names no key", env: "QRDB_SEAL_OTHER", key: "seal"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.env != "" {
+				t.Setenv(tc.env, "shamir")
+			}
+			flags := pflag.NewFlagSet("test", pflag.ContinueOnError)
+			if err := RegisterFlags(flags); err != nil {
+				t.Fatal(err)
+			}
+			if err := flags.Parse(tc.args); err != nil {
+				t.Fatal(err)
+			}
+			if got := KeySet(flags, tc.key); got != tc.want {
+				t.Fatalf("KeySet(%s) = %v, want %v", tc.key, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestLoad_JoinListenerTakesTheHostOfTheServer(t *testing.T) {
+	const enabled = "server:\n  host: 10.0.0.5\nseal:\n  enabled: true\n  strategy: none\n" +
+		"cluster_join:\n  enabled: true\n"
+	cfg, err := loadSources(t, enabled)
+	if err != nil {
+		t.Fatalf("LoadWithFlags: %v", err)
+	}
+	if cfg.ClusterJoin.ListenHost != "10.0.0.5" {
+		t.Errorf("cluster_join.listen_host = %q, want the host of the server", cfg.ClusterJoin.ListenHost)
+	}
+	cfg, err = loadSources(t, enabled+"  listen_host: 10.0.0.6\n")
+	if err != nil {
+		t.Fatalf("LoadWithFlags: %v", err)
+	}
+	if cfg.ClusterJoin.ListenHost != "10.0.0.6" {
+		t.Errorf("cluster_join.listen_host = %q, want its own host", cfg.ClusterJoin.ListenHost)
+	}
+}

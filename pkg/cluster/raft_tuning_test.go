@@ -149,7 +149,7 @@ func TestTransportlessTunings_PassQuicraftValidation(t *testing.T) {
 			TransportlessRTTMillisecond, err)
 	}
 
-	// LeaseRead is exercised explicitly: --lease-read defaults to true, and
+	// LeaseRead is exercised explicitly: --raft-lease-read defaults to true, and
 	// go-quicraft applies an extra ElectionRTT floor when it is on.
 	for _, leaseRead := range []bool{false, true} {
 		cfg := tunableShardConfig()

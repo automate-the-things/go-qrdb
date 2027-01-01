@@ -185,7 +185,7 @@ type OpenAtBootError struct {
 // Error implements the error interface.
 func (e *OpenAtBootError) Error() string {
 	msg := "volume: " + strconv.Itoa(len(e.Failures)) + " volume pool(s) failed to open at boot" +
-		" (pass --allow-degraded-volume-boot to start anyway, serving every volume and database this node can):"
+		" (pass --storage-allow-degraded-volume-boot to start anyway, serving every volume and database this node can):"
 	for _, f := range e.Failures {
 		msg += " " + strconv.Quote(f.Pool) + " (provider " + strconv.Quote(f.Provider) + "): " + f.Err.Error() + ";"
 	}

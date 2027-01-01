@@ -105,7 +105,7 @@ func OpenConfiguredVolumes(ctx context.Context, nodeID string, pools []qrdbconfi
 // volume.OpenFailure, naming the pool, the provider this node's own
 // configuration selected for it, and the reason. Callers use it to build
 // a *volume.OpenAtBootError for the default, fail-loud boot path, or to
-// decide whether a degraded boot (--allow-degraded-volume-boot) has
+// decide whether a degraded boot (--storage-allow-degraded-volume-boot) has
 // anything to report.
 func FailedOpens(rows []OpenedVolumePool) []volume.OpenFailure {
 	var fails []volume.OpenFailure

@@ -109,7 +109,7 @@ func startReady(t *testing.T, args []string, ready func(*Daemon) error) (*Daemon
 }
 
 func TestStartReadyReturnsAReadyDaemon(t *testing.T) {
-	ready, collisions := collideSetup(t, "--admin-port", 0)
+	ready, collisions := collideSetup(t, "--server-admin-port", 0)
 	d, err := startReady(t, []string{startCommand}, ready)
 	if err != nil {
 		t.Fatalf("StartReady: %v", err)
@@ -120,7 +120,7 @@ func TestStartReadyReturnsAReadyDaemon(t *testing.T) {
 }
 
 func TestStartReadyRetriesAReservedPortCollision(t *testing.T) {
-	ready, collisions := collideSetup(t, "--admin-port", 1)
+	ready, collisions := collideSetup(t, "--server-admin-port", 1)
 	d, err := startReady(t, []string{startCommand}, ready)
 	if err != nil {
 		t.Fatalf("StartReady: %v", err)
@@ -128,14 +128,14 @@ func TestStartReadyRetriesAReservedPortCollision(t *testing.T) {
 	if got := collisions(); got != 1 {
 		t.Errorf("collisions = %d, want the one collision retried", got)
 	}
-	if flagValue(d.args, "--admin-port") == "" {
-		t.Errorf("args = %q, want a re-reserved --admin-port", d.args)
+	if flagValue(d.args, "--server-admin-port") == "" {
+		t.Errorf("args = %q, want a re-reserved --server-admin-port", d.args)
 	}
 }
 
 func TestStartReadyRetriesAQUICPortCollision(t *testing.T) {
-	ready, collisions := collideSetup(t, "--quic-port", 2)
-	if _, err := startReady(t, []string{startCommand, "--enable-quic"}, ready); err != nil {
+	ready, collisions := collideSetup(t, "--server-quic-port", 2)
+	if _, err := startReady(t, []string{startCommand, "--protocols-quic"}, ready); err != nil {
 		t.Fatalf("StartReady: %v", err)
 	}
 	if got := collisions(); got != 2 {
@@ -144,8 +144,8 @@ func TestStartReadyRetriesAQUICPortCollision(t *testing.T) {
 }
 
 func TestStartReadyKeepsACallerFixedPortCollision(t *testing.T) {
-	ready, collisions := collideSetup(t, "--admin-port", startAttempts)
-	d, err := startReady(t, []string{startCommand, "--admin-port", "1"}, ready)
+	ready, collisions := collideSetup(t, "--server-admin-port", startAttempts)
+	d, err := startReady(t, []string{startCommand, "--server-admin-port", "1"}, ready)
 	var collision *PortCollisionError
 	if !errors.As(err, &collision) || collision.Reserved {
 		t.Fatalf("err = %v, want a *PortCollisionError on a caller-fixed port", err)
@@ -163,7 +163,7 @@ func TestStartReadyKeepsACallerFixedPortCollision(t *testing.T) {
 }
 
 func TestStartReadyGivesUpAfterThreeCollisions(t *testing.T) {
-	ready, collisions := collideSetup(t, "--grpc-port", startAttempts+1)
+	ready, collisions := collideSetup(t, "--server-grpc-port", startAttempts+1)
 	d, err := startReady(t, []string{startCommand}, ready)
 	if d != nil {
 		t.Errorf("daemon = %v, want none after every start collided", d)

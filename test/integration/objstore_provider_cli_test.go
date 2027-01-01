@@ -85,7 +85,7 @@ func TestObjstoreProviderCLI_RefusedAtLoad(t *testing.T) {
 					"start",
 					"--config", writeObjstoreProviderConfig(t, where.body),
 					"--mode", "standalone",
-					"--data-dir", dataDir,
+					"--raft-data-dir", dataDir,
 				}, out)
 				if err := awaitNodeExit(t, cmd, 30*time.Second); err == nil {
 					t.Fatalf("qrdbd start accepted %s:\n%s", tc.name, out)
@@ -111,7 +111,7 @@ func TestObjstoreProviderCLI_RaftStorageStillRefused(t *testing.T) {
 		"--config", writeObjstoreProviderConfig(t, "raft:\n  sm_storage: \"objstore\"\n"+
 			"storage:\n  objstore:\n    provider: nosuch\n"),
 		"--mode", "raft",
-		"--data-dir", dataDir,
+		"--raft-data-dir", dataDir,
 	}, out)
 	if err := awaitNodeExit(t, cmd, 30*time.Second); err == nil {
 		t.Fatalf("qrdbd start accepted objstore as raft state storage:\n%s", out)

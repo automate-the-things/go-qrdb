@@ -76,21 +76,24 @@ func TestRunStart_ReleasesTheCertWatcherOnEveryReturn(t *testing.T) {
 
 	before := openInotifyInstances(t)
 
-	f := &startFlags{
-		dataDir:         dir,
-		smType:          "memory",
-		discoveryMethod: "static",
-		listen:          "0.0.0.0:0",
-		raftAddress:     "127.0.0.1:0",
-		shardID:         1,
-		replicaID:       1,
-		deploymentID:    1,
+	f := &startFlags{Config: qrdbconfig.Config{
 		// Refused after the reloader is wired and before any shutdown.
-		databases: []qrdbconfig.DatabaseConfig{
+		Databases: []qrdbconfig.DatabaseConfig{
 			{Name: "testdb", Backend: "invalid-backend"},
 		},
-		host: testBindHost,
-	}
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:       dir,
+			SMType:        "memory",
+			ListenAddress: "0.0.0.0:0",
+			RaftAddress:   "127.0.0.1:0",
+			ShardID:       1,
+			ReplicaID:     1,
+			DeploymentID:  1,
+		},
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		Server:    qrdbconfig.ServerConfig{Host: testBindHost},
+		Auth:      qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	if runErr := runStart(f); runErr == nil {
 		t.Fatal("runStart accepted an invalid database backend, so this test no " +

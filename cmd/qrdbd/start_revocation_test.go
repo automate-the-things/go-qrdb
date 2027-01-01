@@ -18,7 +18,6 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -55,19 +54,4 @@ func TestBootstrapAuthEnforcement_InvalidRevocationTTLFailsBoot(t *testing.T) {
 	var abe *AuthBootstrapError
 	require.True(t, errors.As(err, &abe))
 	assert.Equal(t, "auth.revocation_cache_ttl", abe.Step)
-}
-
-// TestApplyConfigToFlags_RevocationCacheTTL verifies the configured window
-// actually reaches the flag the auth bootstrap reads. A value that stops at
-// the config struct is a setting the operator can write and the node will
-// ignore.
-func TestApplyConfigToFlags_RevocationCacheTTL(t *testing.T) {
-	cmd := &cobra.Command{}
-	f := &startFlags{}
-	cfg := qrdbconfig.DefaultConfig()
-	cfg.Auth.RevocationCacheTTL = "5s"
-
-	applyConfigToFlags(cmd, f, cfg)
-
-	assert.Equal(t, "5s", f.revocationCacheTTL)
 }

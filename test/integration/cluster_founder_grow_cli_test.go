@@ -27,7 +27,7 @@ import (
 // under qrdbd-managed TLS (no --tls-*: the node self-issues the cluster CA)
 // and grows it to two through the CLI, the documented way: restart the
 // founder with the second peer listed so it runs a Raft transport, mint a join
-// token, start the second node with --join, then `admin member add`.
+// token, start the second node with --raft-join, then `admin member add`.
 //
 // The founder runs its first start without a transport, but the membership it
 // commits must still bind replica 1 to the identity of the certificate it
@@ -46,14 +46,14 @@ func TestCluster_JoinedNodeAddedWithoutIdentity(t *testing.T) {
 }
 
 // TestCluster_JoinerStartsWithoutMemberIdentities starts the joiner without
-// --member-identities: the reply with its certificate names the members.
+// --raft-member-identities: the reply with its certificate names the members.
 func TestCluster_JoinerStartsWithoutMemberIdentities(t *testing.T) {
 	growOneNodeFounder(t, growOptions{addNamesIdentity: true})
 }
 
 // growOptions says which identities the administrator hands around.
 type growOptions struct {
-	// joinerNamesFounder starts the joiner with --member-identities.
+	// joinerNamesFounder starts the joiner with --raft-member-identities.
 	joinerNamesFounder bool
 	// addNamesIdentity adds the joiner with --identity.
 	addNamesIdentity bool
@@ -167,14 +167,14 @@ func growOneNodeFounder(t *testing.T, opts growOptions) {
 	var minted mintJoinTokenCLIResponse
 	decodeJSON(t, out, &minted)
 	joinerArgs := append(nodeArgs(1, grownPeers),
-		"--join",
+		"--raft-join",
 		"--bootstrap-join-token-file", writeTokenFile(t, minted.Token),
 		"--bootstrap-spki-pin", founderPin,
 		"--bootstrap-addr", fmt.Sprintf("127.0.0.1:%d", listeners[0].restPort),
-		"--bootstrap-join-url", listeners[0].adminURL(),
+		"--bootstrap-join-http-url", listeners[0].adminURL(),
 	)
 	if opts.joinerNamesFounder {
-		joinerArgs = append(joinerArgs, "--member-identities", fmt.Sprintf("1=%s", founderIdentity))
+		joinerArgs = append(joinerArgs, "--raft-member-identities", fmt.Sprintf("1=%s", founderIdentity))
 	}
 	startNode(t, bin, joinerArgs, "[fgrow-node2] ")
 	joinerLeaf := filepath.Join(dataDirs[1], "node-cert.pem")

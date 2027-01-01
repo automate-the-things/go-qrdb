@@ -330,7 +330,7 @@ func (r *TenantHostRegistry) services(ctx context.Context, tenantID string, hono
 	if err != nil {
 		// A tenant absent from the in-process registry is not necessarily a
 		// tenant that doesn't exist: under a degraded boot
-		// (--allow-degraded-volume-boot, decision D10) a tenant assigned to
+		// (--storage-allow-degraded-volume-boot, decision D10) a tenant assigned to
 		// a pool this node could not open was never registered at all
 		// (reattachVolumeTenants/reattachRaftTenants skip it). Resolve
 		// through the volume allocator directly -- independent of whether

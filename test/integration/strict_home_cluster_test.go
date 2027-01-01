@@ -108,23 +108,23 @@ func TestTenant_StrictHome_AuthenticatesOnEveryNode(t *testing.T) {
 		cmds[i] = startNode(t, bin, []string{
 			"start",
 			"--config", configPaths[i],
-			"--listen", fmt.Sprintf("0.0.0.0:%d", raftPorts[i]),
-			"--raft-address", fmt.Sprintf("127.0.0.1:%d", raftPorts[i]),
-			"--data-dir", dataDirs[i],
-			"--sm", "pebble",
-			"--discovery", "static",
-			"--peers", peersFlag,
-			"--member-identities", memberIdentitiesFlag(t, nodeCertPaths),
-			"--shard-id", "1",
-			"--replica-id", fmt.Sprintf("%d", i+1),
-			"--admin-port", fmt.Sprintf("%d", adminPorts[i]),
-			"--grpc-port", fmt.Sprintf("%d", grpcPorts[i]),
-			"--cluster-trust-domain", iraftTrustDomain,
+			"--raft-listen-address", fmt.Sprintf("0.0.0.0:%d", raftPorts[i]),
+			"--raft-raft-address", fmt.Sprintf("127.0.0.1:%d", raftPorts[i]),
+			"--raft-data-dir", dataDirs[i],
+			"--raft-sm-type", "pebble",
+			"--discovery-method", "static",
+			"--raft-peers", peersFlag,
+			"--raft-member-identities", memberIdentitiesFlag(t, nodeCertPaths),
+			"--raft-shard-id", "1",
+			"--raft-replica-id", fmt.Sprintf("%d", i+1),
+			"--server-admin-port", fmt.Sprintf("%d", adminPorts[i]),
+			"--server-grpc-port", fmt.Sprintf("%d", grpcPorts[i]),
+			"--auth-cluster-trust-domain", iraftTrustDomain,
 			"--tls-ca-file", ca.CertPath,
 			"--tls-cert-file", nodeCertPaths[i],
 			"--tls-key-file", nodeKeyPaths[i],
-			"--snapshot-entries", fmt.Sprintf("%d", strictHomeSnapshotEntries),
-			"--compaction-overhead", fmt.Sprintf("%d", strictHomeCompactionOverhead),
+			"--raft-snapshot-entries", fmt.Sprintf("%d", strictHomeSnapshotEntries),
+			"--raft-compaction-overhead", fmt.Sprintf("%d", strictHomeCompactionOverhead),
 		}, fmt.Sprintf("[node%d-%s] ", i+1, run), tee...)
 	}
 
@@ -312,7 +312,7 @@ func TestTenant_StrictHome_AuthenticatesOnEveryNode(t *testing.T) {
 	waitForAdmin(t, ca.Pool, adminPorts[lagNode], 90*time.Second)
 	waitForShardCount(t, mtlsHTTPClient(t, ca, 15*time.Second), adminPorts[lagNode], 2, 120*time.Second)
 	awaitUser("R1-lag", adminClient, lagNode, lastUser, 120*time.Second)
-	// The system shard is shard 1 (--shard-id), and no database exists, so a
+	// The system shard is shard 1 (--raft-shard-id), and no database exists, so a
 	// snapshot received for any other shard is the home group's.
 	homeSnapshot := ""
 	for _, line := range lagLog.Lines(`msg="snapshot received"`) {

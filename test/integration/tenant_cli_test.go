@@ -448,7 +448,7 @@ func testTenantTrustDomainRefusalOverProtocol(t *testing.T, node *multiProtoNode
 		want string
 	}{
 		{"not a trust domain", fmt.Sprintf("TD-%s-%d", proto.name, time.Now().UnixNano()), "cannot be a spiffe trust domain"},
-		// startMultiProtocolNode runs with the default --cluster-trust-domain.
+		// startMultiProtocolNode runs with the default --auth-cluster-trust-domain.
 		{"the cluster trust domain", "qrdb.cluster", "names the cluster trust domain"},
 	}
 	for _, tc := range cases {
@@ -583,22 +583,22 @@ func startTenantEntitlementNode(t *testing.T, tenantKeys ...string) *multiProtoN
 	args := []string{
 		"start",
 		"--config", cfgPath,
-		"--listen", fmt.Sprintf("0.0.0.0:%d", raftPorts[0]),
-		"--raft-address", fmt.Sprintf("127.0.0.1:%d", raftPorts[0]),
-		"--data-dir", dataDir,
-		"--sm", "mvcc",
-		"--discovery", "static",
-		"--peers", fmt.Sprintf("1=127.0.0.1:%d", raftPorts[0]),
-		"--shard-id", "1",
-		"--replica-id", "1",
-		"--admin-port", fmt.Sprintf("%d", restPort),
-		"--grpc-port", fmt.Sprintf("%d", grpcPort),
+		"--raft-listen-address", fmt.Sprintf("0.0.0.0:%d", raftPorts[0]),
+		"--raft-raft-address", fmt.Sprintf("127.0.0.1:%d", raftPorts[0]),
+		"--raft-data-dir", dataDir,
+		"--raft-sm-type", "mvcc",
+		"--discovery-method", "static",
+		"--raft-peers", fmt.Sprintf("1=127.0.0.1:%d", raftPorts[0]),
+		"--raft-shard-id", "1",
+		"--raft-replica-id", "1",
+		"--server-admin-port", fmt.Sprintf("%d", restPort),
+		"--server-grpc-port", fmt.Sprintf("%d", grpcPort),
 		"--auth-enabled",
-		"--enable-rest",
-		"--enable-grpc",
-		"--enable-quic", "--quic-port", fmt.Sprintf("%d", quicPort),
-		"--enable-mcp", "--mcp-port", fmt.Sprintf("%d", mcpPort),
-		"--enable-unix", "--unix-socket-path", unixSocket,
+		"--protocols-rest",
+		"--protocols-grpc",
+		"--protocols-quic", "--server-quic-port", fmt.Sprintf("%d", quicPort),
+		"--protocols-mcp", "--mcp-port", fmt.Sprintf("%d", mcpPort),
+		"--protocols-unix", "--unix-socket-path", unixSocket,
 	}
 	args = append(args, ca.tlsFlags(t)...)
 

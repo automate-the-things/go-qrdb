@@ -45,10 +45,10 @@ import (
 // backend is set as storage.backend and as the one database's backend.
 func standaloneStartFlags(dir string, p daemonPorts, backend string) *startFlags {
 	f := fullStartFlags(dir, p)
-	f.mode = capabilities.ModeStandalone
+	f.Mode = capabilities.ModeStandalone
 	if backend != "" {
-		f.storageConfig.Backend = backend
-		f.databases = []qrdbconfig.DatabaseConfig{{Name: "app", Backend: backend}}
+		f.Storage.Backend = backend
+		f.Databases = []qrdbconfig.DatabaseConfig{{Name: "app", Backend: backend}}
 	}
 	return f
 }
@@ -60,7 +60,7 @@ func standaloneStartFlags(dir string, p daemonPorts, backend string) *startFlags
 func TestRunStart_Standalone_RefusesAMalformedPeer(t *testing.T) {
 	dir := t.TempDir()
 	f := standaloneStartFlags(dir, daemonPorts{}, "")
-	f.peers = []string{"not-a-peer"}
+	f.Raft.Peers = "not-a-peer"
 	var pe *cluster.PeerParseError
 	if err := runStart(f); !errors.As(err, &pe) {
 		t.Fatalf("runStart = %v; want a *cluster.PeerParseError", err)
@@ -102,8 +102,7 @@ func TestRunStart_ServesWithOptionalWiring(t *testing.T) {
 		{
 			name: "explicit tls client auth",
 			setup: func(t *testing.T, f *startFlags) {
-				f.tlsClientAuthSet = true
-				f.tlsClientAuth = "request"
+				f.TLS.ClientAuth = "request"
 			},
 		},
 		{
@@ -177,13 +176,13 @@ func TestRunStart_Standalone_RefusedBackends(t *testing.T) {
 			t.Fatalf("draw ports: %v", err)
 		}
 		f := standaloneStartFlags(t.TempDir(), p, "pebble")
-		f.databases = append(f.databases, qrdbconfig.DatabaseConfig{Name: "ledger", Backend: "raft"})
+		f.Databases = append(f.Databases, qrdbconfig.DatabaseConfig{Name: "ledger", Backend: "raft"})
 		err = runStartUntilExit(t, f)
 		var target *StandaloneRaftBackendError
 		if !errors.As(err, &target) || target.Database != "ledger" {
 			t.Fatalf("runStart = %v (%T), want *StandaloneRaftBackendError naming %q", err, err, "ledger")
 		}
-		if _, statErr := os.Stat(filepath.Join(f.dataDir, "pebble")); !errors.Is(statErr, os.ErrNotExist) {
+		if _, statErr := os.Stat(filepath.Join(f.Raft.DataDir, "pebble")); !errors.Is(statErr, os.ErrNotExist) {
 			t.Fatalf("pebble root after the refusal: stat err = %v, want not exist", statErr)
 		}
 	})
@@ -225,9 +224,9 @@ func TestRunStart_Standalone_StoreFollowsStorageBackend(t *testing.T) {
 			serving := servingHook(t)
 			done := startDaemon(t, func(p daemonPorts) daemonLaunch {
 				f := standaloneStartFlags(t.TempDir(), p, "")
-				f.storageConfig.Backend = tt.storage
-				f.databases = []qrdbconfig.DatabaseConfig{{Name: "app", Backend: tt.entry0}}
-				dataDir = f.dataDir
+				f.Storage.Backend = tt.storage
+				f.Databases = []qrdbconfig.DatabaseConfig{{Name: "app", Backend: tt.entry0}}
+				dataDir = f.Raft.DataDir
 				return runStartLaunch(t, f, hookFired(serving))
 			})
 			if err := signalUntilReturn(t, done, syscall.SIGTERM); err != nil {
@@ -274,16 +273,18 @@ func TestRunStart_Standalone_WriteSurvivesRestart(t *testing.T) {
 		var base string
 		client = nil
 		done := startDaemon(t, func(p daemonPorts) daemonLaunch {
-			f := &startFlags{
-				mode:          "standalone",
-				dataDir:       dataDir,
-				adminPort:     p.admin,
-				authEnabled:   false,
-				enableREST:    true,
-				storageConfig: qrdbconfig.StorageConfig{Backend: string(database.BackendFile)},
-				databases:     []qrdbconfig.DatabaseConfig{{Name: "default", Backend: string(database.BackendMemory)}},
-				host:          testBindHost,
-			}
+			f := &startFlags{Config: qrdbconfig.Config{
+				Mode:      "standalone",
+				Storage:   qrdbconfig.StorageConfig{Backend: string(database.BackendFile)},
+				Databases: []qrdbconfig.DatabaseConfig{{Name: "default", Backend: string(database.BackendMemory)}},
+				Raft:      qrdbconfig.RaftConfig{DataDir: dataDir},
+				Server: qrdbconfig.ServerConfig{
+					AdminPort: p.admin,
+					Host:      testBindHost,
+				},
+				Auth:      qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+				Protocols: qrdbconfig.ProtocolsConfig{REST: true},
+			}}
 			base = fmt.Sprintf("https://%s", net.JoinHostPort(testBindHost, strconv.Itoa(p.admin)))
 			return runStartLaunch(t, f, func() bool {
 				if client == nil {
@@ -365,7 +366,7 @@ func TestRunStart_Standalone_RefusesOtherBackendStore(t *testing.T) {
 					t.Fatalf("draw ports: %v", err)
 				}
 				f := standaloneStartFlags(t.TempDir(), p, string(configured))
-				stg, err := lifecycle.NewLocalStorage(held, f.dataDir, nil, qrdbconfig.StorageConfig{})
+				stg, err := lifecycle.NewLocalStorage(held, f.Raft.DataDir, nil, qrdbconfig.StorageConfig{})
 				if err != nil {
 					t.Fatalf("NewLocalStorage(%s): %v", held, err)
 				}
@@ -381,11 +382,11 @@ func TestRunStart_Standalone_RefusesOtherBackendStore(t *testing.T) {
 				if !errors.As(err, &mm) {
 					t.Fatalf("runStart = %v (%T), want *StoreBackendMismatchError", err, err)
 				}
-				if mm.DataDir != f.dataDir || mm.Found != held || mm.Configured != configured {
-					t.Fatalf("mismatch = %+v, want {DataDir:%s Found:%s Configured:%s}", mm, f.dataDir, held, configured)
+				if mm.DataDir != f.Raft.DataDir || mm.Found != held || mm.Configured != configured {
+					t.Fatalf("mismatch = %+v, want {DataDir:%s Found:%s Configured:%s}", mm, f.Raft.DataDir, held, configured)
 				}
 				if root, ok := roots[configured]; ok {
-					if _, statErr := os.Stat(filepath.Join(f.dataDir, root)); !errors.Is(statErr, os.ErrNotExist) {
+					if _, statErr := os.Stat(filepath.Join(f.Raft.DataDir, root)); !errors.Is(statErr, os.ErrNotExist) {
 						t.Fatalf("%s root after the refusal: stat err = %v, want not exist", root, statErr)
 					}
 				}
@@ -405,8 +406,8 @@ func TestRunStart_Standalone_SealedRefusesOtherBackendStoreBeforeBootState(t *te
 		t.Fatalf("draw ports: %v", err)
 	}
 	f := standaloneStartFlags(t.TempDir(), p, string(database.BackendFile))
-	f.sealConfig = qrdbconfig.SealConfig{Enabled: true, RootKeyPath: "__sys:seal/root_key"}
-	stg, err := lifecycle.NewLocalStorage(database.BackendPebble, f.dataDir, nil, qrdbconfig.StorageConfig{})
+	f.Seal = qrdbconfig.SealConfig{Enabled: true, RootKeyPath: "__sys:seal/root_key"}
+	stg, err := lifecycle.NewLocalStorage(database.BackendPebble, f.Raft.DataDir, nil, qrdbconfig.StorageConfig{})
 	if err != nil {
 		t.Fatalf("NewLocalStorage(pebble): %v", err)
 	}
@@ -416,7 +417,7 @@ func TestRunStart_Standalone_SealedRefusesOtherBackendStoreBeforeBootState(t *te
 	if err := stg.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	before, err := os.ReadDir(f.dataDir)
+	before, err := os.ReadDir(f.Raft.DataDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -429,7 +430,7 @@ func TestRunStart_Standalone_SealedRefusesOtherBackendStoreBeforeBootState(t *te
 	if mm.Found != database.BackendPebble || mm.Configured != database.BackendFile {
 		t.Fatalf("mismatch = %+v, want {Found:pebble Configured:file}", mm)
 	}
-	after, err := os.ReadDir(f.dataDir)
+	after, err := os.ReadDir(f.Raft.DataDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -475,7 +476,7 @@ func TestRunStart_FailsBeforeServing(t *testing.T) {
 		{
 			name: "unknown audit failure policy",
 			setup: func(t *testing.T, f *startFlags) {
-				f.auditFailurePolicy = "shrug"
+				f.Auth.AuditFailurePolicy = "shrug"
 			},
 			check: func(t *testing.T, err error) {
 				var target *audit.InvalidFailurePolicyError
@@ -502,8 +503,8 @@ func TestRunStart_FailsBeforeServing(t *testing.T) {
 		{
 			name: "invalid mtls binding policy",
 			setup: func(t *testing.T, f *startFlags) {
-				f.authEnabled = true
-				f.mtlsBindingPolicy = "sometimes"
+				f.Auth.Enabled = qrdbconfig.BoolPtr(true)
+				f.Auth.MTLSBindingPolicy = "sometimes"
 			},
 			check: func(t *testing.T, err error) {
 				var target *lifecycle.UserServiceError

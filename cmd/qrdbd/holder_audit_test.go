@@ -104,8 +104,8 @@ func TestOpenComplianceAudit_UnopenableTrailFails(t *testing.T) {
 // initializes it.
 func sealedStartFlags(dir string, p daemonPorts) *startFlags {
 	f := fullStartFlags(dir, p)
-	f.enableGRPC = false
-	f.sealConfig = qrdbconfig.SealConfig{
+	f.Protocols.GRPC = false
+	f.Seal = qrdbconfig.SealConfig{
 		Enabled:     true,
 		RootKeyPath: "__sys:seal/root_key",
 	}
@@ -188,18 +188,21 @@ func newDaemonHolder(t *testing.T, name string) *daemonHolder {
 func TestAwaitUnseal_UnsealQuorumIsAudited(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
-	f := &startFlags{
-		dataDir:      dir,
-		deploymentID: 1,
-		sealConfig: qrdbconfig.SealConfig{
+	f := &startFlags{Config: qrdbconfig.Config{
+		Seal: qrdbconfig.SealConfig{
 			Enabled:         true,
 			Strategy:        "shamir",
 			ShamirThreshold: 2,
 			ShamirTotal:     3,
 			RootKeyPath:     "__sys:seal/root_key",
 		},
-		host: testBindHost,
-	}
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:      dir,
+			DeploymentID: 1,
+		},
+		Server: qrdbconfig.ServerConfig{Host: testBindHost},
+		Auth:   qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 	trail := audit.NewRingBuffer(64)
 	sub, err := initSealSubsystem(f, ctx, trail)
 	require.NoError(t, err)

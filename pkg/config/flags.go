@@ -15,7 +15,9 @@ package config
 
 import (
 	"fmt"
+	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -44,6 +46,21 @@ func RegisterFlags(flags *pflag.FlagSet) error {
 // flagName is the flag of key: raft-data-dir for raft.data_dir.
 func flagName(key string) string {
 	return strings.NewReplacer(".", "-", "_", "-").Replace(key)
+}
+
+// KeySet reports whether a flag in flags or an environment variable sets the
+// key name, or, when name is a section, a key in it. The configuration file
+// does not count.
+func KeySet(flags *pflag.FlagSet, name string) bool {
+	// RegisterFlags and LoadWithFlags return the error of a broken registry.
+	keys, _ := configKeys()
+	return slices.ContainsFunc(keys, func(key registryKey) bool {
+		if key.name != name && !strings.HasPrefix(key.name, name+".") {
+			return false
+		}
+		_, set := setFlagValue(flags, key.name)
+		return set || os.Getenv(envName(key.name)) != ""
+	})
 }
 
 // setFlagValue returns the value of key's flag and whether it was set.

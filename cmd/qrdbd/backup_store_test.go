@@ -29,7 +29,7 @@ import (
 )
 
 func TestOpenBackupStore_LocalDestination(t *testing.T) {
-	f := &startFlags{backupDestination: &qrdbconfig.ObjstoreConfig{Provider: "local", Settings: map[string]string{"path": filepath.Join(t.TempDir(), "repo")}}}
+	f := &startFlags{Config: qrdbconfig.Config{Backup: qrdbconfig.BackupConfig{Destination: &qrdbconfig.ObjstoreConfig{Provider: "local", Settings: map[string]string{"path": filepath.Join(t.TempDir(), "repo")}}}}}
 	store, err := openBackupStore(f)
 	if err != nil || store == nil {
 		t.Fatalf("openBackupStore() = %v, %v, want the destination store", store, err)
@@ -50,7 +50,7 @@ func TestOpenBackupStore_BackupDir(t *testing.T) {
 }
 
 func TestOpenBackupStore_RefusesBothRepositories(t *testing.T) {
-	f := &startFlags{backupDir: t.TempDir(), backupDestination: &qrdbconfig.ObjstoreConfig{Provider: "local", Settings: map[string]string{"path": filepath.Join(t.TempDir(), "repo")}}}
+	f := &startFlags{Config: qrdbconfig.Config{Backup: qrdbconfig.BackupConfig{Destination: &qrdbconfig.ObjstoreConfig{Provider: "local", Settings: map[string]string{"path": filepath.Join(t.TempDir(), "repo")}}}}, backupDir: t.TempDir()}
 	store, err := openBackupStore(f)
 	var conflict *BackupDestinationConflictError
 	if store != nil || !errors.As(err, &conflict) {
@@ -62,7 +62,7 @@ func TestOpenBackupStore_RefusesBothRepositories(t *testing.T) {
 }
 
 func TestOpenBackupStore_UnsupportedProvider(t *testing.T) {
-	_, err := openBackupStore(&startFlags{backupDestination: &qrdbconfig.ObjstoreConfig{Provider: "no-such-provider"}})
+	_, err := openBackupStore(&startFlags{Config: qrdbconfig.Config{Backup: qrdbconfig.BackupConfig{Destination: &qrdbconfig.ObjstoreConfig{Provider: "no-such-provider"}}}})
 	var de *lifecycle.BackupDestinationError
 	if !errors.As(err, &de) {
 		t.Fatalf("openBackupStore() = %v, want a lifecycle.BackupDestinationError", err)
@@ -95,9 +95,9 @@ func TestResolveStartFlags_SetsTheBackupDestination(t *testing.T) {
 	cmd, f := newStartCmdWithFlags()
 	require.NoError(t, cmd.ParseFlags([]string{"--config", writeBackupDestinationConfig(t, "    provider: local\n    settings:\n      path: "+dir+"\n")}))
 	require.NoError(t, resolveStartFlags(cmd, f))
-	require.NotNil(t, f.backupDestination)
-	assert.Equal(t, "local", f.backupDestination.Provider)
-	assert.Equal(t, dir, f.backupDestination.Settings["path"])
+	require.NotNil(t, f.Backup.Destination)
+	assert.Equal(t, "local", f.Backup.Destination.Provider)
+	assert.Equal(t, dir, f.Backup.Destination.Settings["path"])
 }
 
 func TestResolveStartFlags_RefusesBackupDirWithABackupDestination(t *testing.T) {

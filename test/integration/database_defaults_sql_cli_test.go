@@ -23,16 +23,16 @@ import (
 )
 
 // startSQLDefaultsNode starts a multi-protocol node serving MySQL and
-// PostgreSQL wire with --sql-database qrdb (the database waitForMySQL and
+// PostgreSQL wire with --sql-default-database qrdb (the database waitForMySQL and
 // waitForPgSQL connect to) and returns it with its MySQL and PostgreSQL
 // ports.
 func startSQLDefaultsNode(t *testing.T, smType, extraYAML string) (*multiProtoNode, int, int) {
 	t.Helper()
 	sqlPorts := allocateTCPPorts(t, 2)
 	node := startMultiProtocolNodeWithConfig(t, smType, extraYAML,
-		"--enable-mysql", "--mysql-port", fmt.Sprintf("%d", sqlPorts[0]),
-		"--enable-pgsql", "--pgsql-port", fmt.Sprintf("%d", sqlPorts[1]),
-		"--sql-database", "qrdb")
+		"--protocols-mysql", "--server-mysql-port", fmt.Sprintf("%d", sqlPorts[0]),
+		"--protocols-postgresql", "--server-pgsql-port", fmt.Sprintf("%d", sqlPorts[1]),
+		"--sql-default-database", "qrdb")
 	return node, sqlPorts[0], sqlPorts[1]
 }
 
@@ -76,8 +76,8 @@ func assertBackendEverywhere(t *testing.T, node *multiProtoNode, want, why strin
 
 // TestDatabaseDefaults_CLI_SQLCreatesRecordTheNodeDefault proves a database
 // created by SQL CREATE DATABASE (over MySQL and PostgreSQL wire) and the
-// --sql-database database are created through the node's database_defaults:
-// each records the configured backend, not one SQL or --sm picks, on every
+// --sql-default-database database are created through the node's database_defaults:
+// each records the configured backend, not one SQL or --raft-sm-type picks, on every
 // transport.
 func TestDatabaseDefaults_CLI_SQLCreatesRecordTheNodeDefault(t *testing.T) {
 	t.Parallel()
@@ -87,11 +87,11 @@ func TestDatabaseDefaults_CLI_SQLCreatesRecordTheNodeDefault(t *testing.T) {
 }
 
 // TestDatabaseDefaults_CLI_SQLCreatesRecordTheRunModeDefault proves that with
-// no database_defaults backend the SQL-created and --sql-database databases
-// record the raft run mode's default, whatever --sm names.
+// no database_defaults backend the SQL-created and --sql-default-database databases
+// record the raft run mode's default, whatever --raft-sm-type names.
 func TestDatabaseDefaults_CLI_SQLCreatesRecordTheRunModeDefault(t *testing.T) {
 	t.Parallel()
 	node, mysqlPort, pgsqlPort := startSQLDefaultsNode(t, "memory", "")
 	mysqlName, pgsqlName := createSQLDatabases(t, node, mysqlPort, pgsqlPort)
-	assertBackendEverywhere(t, node, "raft", "the raft run mode's default; --sm memory picks no database backend", "qrdb", mysqlName, pgsqlName)
+	assertBackendEverywhere(t, node, "raft", "the raft run mode's default; --raft-sm-type memory picks no database backend", "qrdb", mysqlName, pgsqlName)
 }

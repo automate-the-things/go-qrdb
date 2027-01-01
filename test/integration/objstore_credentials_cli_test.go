@@ -123,7 +123,7 @@ func TestObjstoreCredentials_RefusesAnInlineCredential(t *testing.T) {
 				"start",
 				"--config", writeObjstoreModeConfig(t, tc.objstore),
 				"--mode", "standalone",
-				"--data-dir", t.TempDir(),
+				"--raft-data-dir", t.TempDir(),
 			}, out)
 			if err := awaitNodeExit(t, cmd, 30*time.Second); err == nil {
 				t.Fatalf("qrdbd start accepted an inline credential:\n%s", out)
@@ -225,15 +225,15 @@ func startStandaloneBackendSwitchNode(t *testing.T, backend, objstoreYAML string
 		"start",
 		"--config", cfgPath,
 		"--mode", "standalone",
-		"--data-dir", dataDir,
-		"--admin-port", strconv.Itoa(tcpPorts[0]),
-		"--grpc-port", strconv.Itoa(tcpPorts[1]),
+		"--raft-data-dir", dataDir,
+		"--server-admin-port", strconv.Itoa(tcpPorts[0]),
+		"--server-grpc-port", strconv.Itoa(tcpPorts[1]),
 		"--auth-enabled",
-		"--enable-rest",
-		"--enable-grpc",
-		"--enable-quic", "--quic-port", strconv.Itoa(quicPort),
-		"--enable-mcp", "--mcp-port", strconv.Itoa(tcpPorts[2]),
-		"--enable-unix", "--unix-socket-path", unixSocket,
+		"--protocols-rest",
+		"--protocols-grpc",
+		"--protocols-quic", "--server-quic-port", strconv.Itoa(quicPort),
+		"--protocols-mcp", "--mcp-port", strconv.Itoa(tcpPorts[2]),
+		"--protocols-unix", "--unix-socket-path", unixSocket,
 	}, ca.tlsFlags(t)...)
 
 	proc := startNode(t, bin, args, fmt.Sprintf("[backend-switch %s] ", backend))
@@ -366,9 +366,9 @@ func startObjstoreCredentialNode(t *testing.T, bin, cfg, dataDir string) (*exec.
 		"start",
 		"--config", cfg,
 		"--mode", "standalone",
-		"--data-dir", dataDir,
-		"--admin-port", strconv.Itoa(restPort),
-		"--enable-rest",
+		"--raft-data-dir", dataDir,
+		"--server-admin-port", strconv.Itoa(restPort),
+		"--protocols-rest",
 	}, ca.tlsFlags(t)...)
 	out := &watchOutputBuf{}
 	t.Cleanup(func() {
@@ -583,9 +583,9 @@ func TestObjstoreCredentials_DatabaseCreateRefusesAnUnusableCredential(t *testin
 		"start",
 		"--config", plain,
 		"--mode", "standalone",
-		"--data-dir", dataDir,
-		"--admin-port", strconv.Itoa(restPort),
-		"--enable-rest",
+		"--raft-data-dir", dataDir,
+		"--server-admin-port", strconv.Itoa(restPort),
+		"--protocols-rest",
 	}, ca.tlsFlags(t)...)
 	again := &watchOutputBuf{}
 	node := spawnNode(t, bin, args, again)

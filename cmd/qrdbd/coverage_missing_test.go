@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/statemachine"
 )
@@ -98,12 +99,14 @@ func TestDefaultAuthFactors_CalledTwiceIsStable(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestStartDynamicMembership_EmbeddedNewError(t *testing.T) {
-	f := &startFlags{
-		replicaID:       1,
-		raftAddress:     "127.0.0.1:63001",
-		shardID:         1,
-		clusterMinPeers: 3,
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Raft: qrdbconfig.RaftConfig{
+			ReplicaID:   1,
+			RaftAddress: "127.0.0.1:63001",
+			ShardID:     1,
+		},
+		Discovery: qrdbconfig.DiscoveryConfig{MinPeers: 3},
+	}}
 
 	// Pass nil for kvSvc so embedded.New returns an error.
 	_, err := startDynamicMembership(context.Background(), f, nil, nil, nil, nil, nil, nil, nil)

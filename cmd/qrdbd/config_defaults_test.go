@@ -57,8 +57,8 @@ func declaredDefault(t *testing.T, key string) string {
 // config package leaves zero to the value the node uses when it is unset.
 func TestConfigDefaults_MatchTheNode(t *testing.T) {
 	t.Parallel()
-	cmd, f := newStartCmdWithFlags()
-	applyConfigToFlags(cmd, f, &qrdbconfig.Config{})
+	f := resolveWithArgs(t)
+	shard := buildShardConfig(f)
 	caps := (&qrdbconfig.Config{}).EffectiveCapabilities()
 	auditPolicy, err := audit.ParseFailurePolicy("")
 	if err != nil {
@@ -79,22 +79,22 @@ func TestConfigDefaults_MatchTheNode(t *testing.T) {
 	resolved := new(database.Manager).ResolveDefaults(database.DatabaseConfig{Name: "db", Backend: database.BackendRaft})
 
 	for key, used := range map[string]string{
-		"mode":              f.mode,
-		"raft.lease_read":   strconv.FormatBool(f.leaseRead),
-		"raft.check_quorum": strconv.FormatBool(f.checkQuorum),
+		"mode":              f.Mode,
+		"raft.lease_read":   strconv.FormatBool(shard.LeaseRead),
+		"raft.check_quorum": strconv.FormatBool(*shard.CheckQuorum),
 		"mvcc.enabled":      strconv.FormatBool(caps.MVCC),
 		"watch.enabled":     strconv.FormatBool(caps.Watch),
 		"lease.enabled":     strconv.FormatBool(caps.Lease),
 
-		"discovery.dns_service":     f.dnsService,
-		"discovery.dns_proto":       f.dnsProto,
+		"discovery.dns_service":     f.Discovery.DNSService,
+		"discovery.dns_proto":       f.Discovery.DNSProto,
 		"discovery.multicast_group": discovery.DefaultMulticastGroup,
 
-		"auth.cluster_trust_domain": f.clusterTrustDomain,
+		"auth.cluster_trust_domain": f.Auth.ClusterTrustDomain,
 		"auth.audit_failure_policy": auditPolicy.String(),
 		"auth.mtls_binding_policy":  bindingPolicy.String(),
 
-		"cluster_join.listen_port": strconv.Itoa(f.clusterJoinListenPort),
+		"cluster_join.listen_port": strconv.Itoa(f.ClusterJoin.ListenPort),
 
 		"database_defaults.replicas":           strconv.Itoa(binding.Raft.Replicas),
 		"database_defaults.raft.cluster_mode":  string(resolved.Raft.ClusterMode),

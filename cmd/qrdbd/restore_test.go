@@ -381,7 +381,7 @@ func TestRestoreShardFromBackup_PlaintextRefusedWithoutOptIn(t *testing.T) {
 	f := &startFlags{
 		backupDir:       backupDir,
 		restoreBackupID: "fixture-backup-no-optin",
-		// allowPlaintextRestore left false: the default.
+		// allowPlaintextRestore left false: the default.,
 	}
 
 	err = restoreShardFromBackup(context.Background(), f, nil, nil, quicraftconfig.Config{ShardID: shardID}, ring, audit.FailClosed)

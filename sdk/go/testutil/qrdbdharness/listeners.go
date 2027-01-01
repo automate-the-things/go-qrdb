@@ -41,20 +41,20 @@ type listenerFlag struct {
 // test processes that both leave it unset collide with EADDRINUSE: the CI
 // per-feature integration jobs run in parallel on one runner host.
 //
-// --listen and --raft-address are not here: every peer names them, so a test
+// --raft-listen-address and --raft-raft-address are not here: every peer names them, so a test
 // must choose them itself.
 var defaultPortListeners = []listenerFlag{
-	{port: "--admin-port", reserve: ReserveTCPPort},
-	{port: "--grpc-port", reserve: ReserveTCPPort},
+	{port: "--server-admin-port", reserve: ReserveTCPPort},
+	{port: "--server-grpc-port", reserve: ReserveTCPPort},
 	// A node serving its self-managed CA's trust anchor, or advertising
 	// enrollment as the first node, binds the Noise bootstrap server here
 	// (clusterenroll.AdvertiseOptions.NoisePort).
 	{port: "--bootstrap-noise-port", reserve: ReserveTCPPort},
-	{port: "--quic-port", enabledBy: "--enable-quic", reserve: ReserveUDPPort},
-	{port: "--mcp-port", enabledBy: "--enable-mcp", reserve: ReserveTCPPort},
+	{port: "--server-quic-port", enabledBy: "--protocols-quic", reserve: ReserveUDPPort},
+	{port: "--mcp-port", enabledBy: "--protocols-mcp", reserve: ReserveTCPPort},
 	{port: "--cluster-join-listen-port", enabledBy: "--cluster-join-enabled", reserve: ReserveTCPPort},
-	{port: "--mysql-port", enabledBy: "--enable-mysql", reserve: ReserveTCPPort},
-	{port: "--pgsql-port", enabledBy: "--enable-pgsql", reserve: ReserveTCPPort},
+	{port: "--server-mysql-port", enabledBy: "--protocols-mysql", reserve: ReserveTCPPort},
+	{port: "--server-pgsql-port", enabledBy: "--protocols-postgresql", reserve: ReserveTCPPort},
 }
 
 // ReserveListenerPorts returns a copy of the `qrdbd start` args with a

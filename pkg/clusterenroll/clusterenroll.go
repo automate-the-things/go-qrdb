@@ -485,7 +485,7 @@ type MissingAdminPortError struct {
 // Error returns a human-readable description.
 func (e *MissingAdminPortError) Error() string {
 	return "clusterenroll: cannot derive the bootstrap server URL from " + e.Source +
-		": no admin port configured; set server.admin_port (or --admin-port)"
+		": no admin port configured; set server.admin_port (or --server-admin-port)"
 }
 
 // EnrollmentUnavailableError is returned when this node is configured to

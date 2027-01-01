@@ -294,7 +294,7 @@ func fixedMembership(m *quicraft.Membership, err error, reads *int) systemMember
 
 // TestVolumePoolHealthFilter_JoinedNodeResolvedFromMembership is the #812
 // three-node case: a node admitted with `admin member add` after the
-// founders booted is absent from their --peers snapshot, and is admitted
+// founders booted is absent from their --raft-peers snapshot, and is admitted
 // on its pool report because the system shard's membership names it.
 func TestVolumePoolHealthFilter_JoinedNodeResolvedFromMembership(t *testing.T) {
 	allocator := &fakeAllocatorForReplicaFilter{assignments: map[string]volume.Assignment{

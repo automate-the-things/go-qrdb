@@ -48,6 +48,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
+	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	tenantpkg "github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
@@ -205,79 +206,6 @@ func TestLoadCACertPool_InvalidPEM_Coverage(t *testing.T) {
 // ---------------------------------------------------------------------------
 // applyConfigToFlags TLS fields coverage
 // ---------------------------------------------------------------------------
-
-func TestApplyConfigToFlags_TLSFieldsFromConfig(t *testing.T) {
-	cmd := newStartCmd()
-
-	cfg := &qrdbconfig.Config{
-		Server: qrdbconfig.ServerConfig{Host: "0.0.0.0", AdminPort: 63002},
-		TLS: qrdbconfig.TLSConfig{
-			CAFile:   "/etc/tls/ca.pem",
-			CertFile: "/etc/tls/cert.pem",
-			KeyFile:  "/etc/tls/key.pem",
-		},
-	}
-
-	f := &startFlags{host: testBindHost}
-	applyConfigToFlags(cmd, f, cfg)
-
-	assert.Equal(t, "/etc/tls/ca.pem", f.tlsCAFile)
-	assert.Equal(t, "/etc/tls/cert.pem", f.tlsCertFile)
-	assert.Equal(t, "/etc/tls/key.pem", f.tlsKeyFile)
-}
-
-func TestApplyConfigToFlags_TLSFieldsCLIPrecedence(t *testing.T) {
-	cmd := newStartCmd()
-	require.NoError(t, cmd.Flags().Set("tls-ca-file", "/cli/ca.pem"))
-	require.NoError(t, cmd.Flags().Set("tls-cert-file", "/cli/cert.pem"))
-	require.NoError(t, cmd.Flags().Set("tls-key-file", "/cli/key.pem"))
-
-	cfg := &qrdbconfig.Config{
-		Server: qrdbconfig.ServerConfig{Host: "0.0.0.0", AdminPort: 63002},
-		TLS: qrdbconfig.TLSConfig{
-			CAFile:   "/yaml/ca.pem",
-			CertFile: "/yaml/cert.pem",
-			KeyFile:  "/yaml/key.pem",
-		},
-	}
-
-	f := &startFlags{
-		tlsCAFile:   "/cli/ca.pem",
-		tlsCertFile: "/cli/cert.pem",
-		tlsKeyFile:  "/cli/key.pem",
-		host:        testBindHost,
-	}
-	applyConfigToFlags(cmd, f, cfg)
-
-	assert.Equal(t, "/cli/ca.pem", f.tlsCAFile)
-	assert.Equal(t, "/cli/cert.pem", f.tlsCertFile)
-	assert.Equal(t, "/cli/key.pem", f.tlsKeyFile)
-}
-
-func TestApplyConfigToFlags_EmptyTLSFieldsNotOverridden(t *testing.T) {
-	cmd := newStartCmd()
-
-	cfg := &qrdbconfig.Config{
-		Server: qrdbconfig.ServerConfig{Host: "0.0.0.0", AdminPort: 63002},
-		TLS: qrdbconfig.TLSConfig{
-			CAFile:   "",
-			CertFile: "",
-			KeyFile:  "",
-		},
-	}
-
-	f := &startFlags{
-		tlsCAFile:   "/existing/ca.pem",
-		tlsCertFile: "/existing/cert.pem",
-		tlsKeyFile:  "/existing/key.pem",
-		host:        testBindHost,
-	}
-	applyConfigToFlags(cmd, f, cfg)
-
-	assert.Equal(t, "/existing/ca.pem", f.tlsCAFile)
-	assert.Equal(t, "/existing/cert.pem", f.tlsCertFile)
-	assert.Equal(t, "/existing/key.pem", f.tlsKeyFile)
-}
 
 // ---------------------------------------------------------------------------
 // runFirstBoot tests (mock-based)
@@ -1633,59 +1561,69 @@ func TestBootstrapAuth_NoSideFile_DecisionAuditRidesChain(t *testing.T) {
 func TestResolveAutoConfig_NonStaticWithAllExplicit(t *testing.T) {
 	cmd := newStartCmd()
 	// Mark every auto-gen flag as explicitly set.
-	require.NoError(t, cmd.Flags().Set("replica-id", "99"))
-	require.NoError(t, cmd.Flags().Set("listen", "0.0.0.0:40000"))
-	require.NoError(t, cmd.Flags().Set("raft-address", "10.0.0.1:40000"))
-	require.NoError(t, cmd.Flags().Set("admin-port", "40001"))
-	require.NoError(t, cmd.Flags().Set("grpc-port", "40002"))
-	require.NoError(t, cmd.Flags().Set("data-dir", "/explicit/data"))
+	require.NoError(t, cmd.Flags().Set("raft-replica-id", "99"))
+	require.NoError(t, cmd.Flags().Set("raft-listen-address", "0.0.0.0:40000"))
+	require.NoError(t, cmd.Flags().Set("raft-raft-address", "10.0.0.1:40000"))
+	require.NoError(t, cmd.Flags().Set("server-admin-port", "40001"))
+	require.NoError(t, cmd.Flags().Set("server-grpc-port", "40002"))
+	require.NoError(t, cmd.Flags().Set("raft-data-dir", "/explicit/data"))
 
-	f := &startFlags{
-		discoveryMethod: "dns",
-		replicaID:       99,
-		listen:          "0.0.0.0:40000",
-		raftAddress:     "10.0.0.1:40000",
-		adminPort:       40001,
-		grpcPort:        40002,
-		dataDir:         "/explicit/data",
-		host:            testBindHost,
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "dns"},
+		Raft: qrdbconfig.RaftConfig{
+			ReplicaID:     99,
+			ListenAddress: "0.0.0.0:40000",
+			RaftAddress:   "10.0.0.1:40000",
+			DataDir:       "/explicit/data",
+		},
+		Server: qrdbconfig.ServerConfig{
+			AdminPort: 40001,
+			GRPCPort:  40002,
+			Host:      testBindHost,
+		},
+		Auth: qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	err := resolveAutoConfig(cmd, f)
 	require.NoError(t, err)
 
 	// All values should remain as explicitly set.
-	assert.Equal(t, uint64(99), f.replicaID)
-	assert.Equal(t, "0.0.0.0:40000", f.listen)
-	assert.Equal(t, "10.0.0.1:40000", f.raftAddress)
-	assert.Equal(t, 40001, f.adminPort)
-	assert.Equal(t, 40002, f.grpcPort)
-	assert.Equal(t, "/explicit/data", f.dataDir)
+	assert.Equal(t, uint64(99), f.Raft.ReplicaID)
+	assert.Equal(t, "0.0.0.0:40000", f.Raft.ListenAddress)
+	assert.Equal(t, "10.0.0.1:40000", f.Raft.RaftAddress)
+	assert.Equal(t, 40001, f.Server.AdminPort)
+	assert.Equal(t, 40002, f.Server.GRPCPort)
+	assert.Equal(t, "/explicit/data", f.Raft.DataDir)
 }
 
 func TestResolveAutoConfig_DNSAutoGenerates(t *testing.T) {
 	cmd := newStartCmd()
-	f := &startFlags{
-		discoveryMethod: "dns",
-		listen:          "0.0.0.0:63001",
-		raftAddress:     "127.0.0.1:63001",
-		dataDir:         "./data",
-		replicaID:       1,
-		adminPort:       63002,
-		grpcPort:        63003,
-		host:            testBindHost,
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "dns"},
+		Raft: qrdbconfig.RaftConfig{
+			ListenAddress: "0.0.0.0:63001",
+			RaftAddress:   "127.0.0.1:63001",
+			DataDir:       "./data",
+			ReplicaID:     1,
+		},
+		Server: qrdbconfig.ServerConfig{
+			AdminPort: 63002,
+			GRPCPort:  63003,
+			Host:      testBindHost,
+		},
+		Auth: qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	err := resolveAutoConfig(cmd, f)
 	require.NoError(t, err)
 
 	// replicaID should have been auto-generated.
-	assert.NotEqual(t, uint64(1), f.replicaID)
-	assert.NotEqual(t, uint64(0), f.replicaID)
+	assert.NotEqual(t, uint64(1), f.Raft.ReplicaID)
+	assert.NotEqual(t, uint64(0), f.Raft.ReplicaID)
 	// Ports should have changed.
-	assert.NotEqual(t, "0.0.0.0:63001", f.listen)
-	assert.NotEqual(t, 63002, f.adminPort)
-	assert.NotEqual(t, 63003, f.grpcPort)
+	assert.NotEqual(t, "0.0.0.0:63001", f.Raft.ListenAddress)
+	assert.NotEqual(t, 63002, f.Server.AdminPort)
+	assert.NotEqual(t, 63003, f.Server.GRPCPort)
 }
 
 // ---------------------------------------------------------------------------
@@ -1695,30 +1633,35 @@ func TestResolveAutoConfig_DNSAutoGenerates(t *testing.T) {
 func TestResolveAutoConfig_PartialExplicitFlags(t *testing.T) {
 	cmd := newStartCmd()
 	// Only set listen and raft-address, but not replica-id, admin-port, grpc-port, data-dir.
-	require.NoError(t, cmd.Flags().Set("listen", "0.0.0.0:50000"))
-	require.NoError(t, cmd.Flags().Set("raft-address", "10.0.0.1:50000"))
+	require.NoError(t, cmd.Flags().Set("raft-listen-address", "0.0.0.0:50000"))
+	require.NoError(t, cmd.Flags().Set("raft-raft-address", "10.0.0.1:50000"))
 
-	f := &startFlags{
-		discoveryMethod: "multicast",
-		listen:          "0.0.0.0:50000",
-		raftAddress:     "10.0.0.1:50000",
-		dataDir:         "./data",
-		replicaID:       1,
-		adminPort:       63002,
-		grpcPort:        63003,
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "multicast"},
+		Raft: qrdbconfig.RaftConfig{
+			ListenAddress: "0.0.0.0:50000",
+			RaftAddress:   "10.0.0.1:50000",
+			DataDir:       "./data",
+			ReplicaID:     1,
+		},
+		Server: qrdbconfig.ServerConfig{
+			AdminPort: 63002,
+			GRPCPort:  63003,
+		},
+		Auth: qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	err := resolveAutoConfig(cmd, f)
 	require.NoError(t, err)
 
 	// Listen should remain unchanged (explicitly set).
-	assert.Equal(t, "0.0.0.0:50000", f.listen)
-	assert.Equal(t, "10.0.0.1:50000", f.raftAddress)
+	assert.Equal(t, "0.0.0.0:50000", f.Raft.ListenAddress)
+	assert.Equal(t, "10.0.0.1:50000", f.Raft.RaftAddress)
 
 	// replicaID, adminPort, grpcPort, dataDir should be auto-generated.
-	assert.NotEqual(t, uint64(1), f.replicaID)
-	assert.NotEqual(t, 63002, f.adminPort)
-	assert.NotEqual(t, 63003, f.grpcPort)
+	assert.NotEqual(t, uint64(1), f.Raft.ReplicaID)
+	assert.NotEqual(t, 63002, f.Server.AdminPort)
+	assert.NotEqual(t, 63003, f.Server.GRPCPort)
 }
 
 // ---------------------------------------------------------------------------
@@ -1782,15 +1725,20 @@ func TestNewPeersCmd_InvalidCAFile(t *testing.T) {
 
 func TestRunStart_TLSLoadError(t *testing.T) {
 	dir := t.TempDir()
-	f := &startFlags{
-		discoveryMethod: "static",
-		tlsCAFile:       filepath.Join(dir, "nonexistent-ca.pem"),
-		tlsCertFile:     filepath.Join(dir, "nonexistent-cert.pem"),
-		tlsKeyFile:      filepath.Join(dir, "nonexistent-key.pem"),
-		dataDir:         dir,
-		smType:          "memory",
-		host:            testBindHost,
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		TLS: qrdbconfig.TLSConfig{
+			CAFile:   filepath.Join(dir, "nonexistent-ca.pem"),
+			CertFile: filepath.Join(dir, "nonexistent-cert.pem"),
+			KeyFile:  filepath.Join(dir, "nonexistent-key.pem"),
+		},
+		Raft: qrdbconfig.RaftConfig{
+			DataDir: dir,
+			SMType:  "memory",
+		},
+		Server: qrdbconfig.ServerConfig{Host: testBindHost},
+		Auth:   qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	err := runStart(f)
 	require.Error(t, err)
@@ -1803,7 +1751,7 @@ func TestRunStart_TLSLoadError(t *testing.T) {
 //
 // resolveStartFlags already calls Config.ValidateCapabilities when --config
 // names a YAML file; a protocol enabled by flag alone (no --config) went
-// through runStart without that check, so --enable-mysql on a binary built
+// through runStart without that check, so --protocols-mysql on a binary built
 // without qrdb_mysql silently started with startMySQLFn staying nil instead
 // of refusing. runStart now calls ValidateCapabilities itself, before TLS
 // bootstrap or any other resource is touched, so this covers both outcomes
@@ -1816,16 +1764,21 @@ func TestRunStart_TLSLoadError(t *testing.T) {
 
 func TestRunStart_MySQLCapabilityGate(t *testing.T) {
 	dir := t.TempDir()
-	f := &startFlags{
-		tlsCAFile:       filepath.Join(dir, "nonexistent-ca.pem"),
-		tlsCertFile:     filepath.Join(dir, "nonexistent-cert.pem"),
-		tlsKeyFile:      filepath.Join(dir, "nonexistent-key.pem"),
-		dataDir:         dir,
-		smType:          "memory",
-		host:            testBindHost,
-		enableMySQL:     true,
-		discoveryMethod: "static",
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		TLS: qrdbconfig.TLSConfig{
+			CAFile:   filepath.Join(dir, "nonexistent-ca.pem"),
+			CertFile: filepath.Join(dir, "nonexistent-cert.pem"),
+			KeyFile:  filepath.Join(dir, "nonexistent-key.pem"),
+		},
+		Raft: qrdbconfig.RaftConfig{
+			DataDir: dir,
+			SMType:  "memory",
+		},
+		Server:    qrdbconfig.ServerConfig{Host: testBindHost},
+		Protocols: qrdbconfig.ProtocolsConfig{MySQL: true},
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		Auth:      qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	err := runStart(f)
 	require.Error(t, err)
@@ -1860,12 +1813,15 @@ func TestRunStart_CACertMkdirAllError(t *testing.T) {
 	// Use the blocker file as a path component so MkdirAll fails.
 	badDataDir := filepath.Join(blocker, "subdir")
 
-	f := &startFlags{
-		discoveryMethod: "static",
-		dataDir:         badDataDir,
-		smType:          "memory",
-		host:            testBindHost,
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		Raft: qrdbconfig.RaftConfig{
+			DataDir: badDataDir,
+			SMType:  "memory",
+		},
+		Server: qrdbconfig.ServerConfig{Host: testBindHost},
+		Auth:   qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	// The feature-ledger read comes before the run-mode claim, the first
 	// write into the data directory, and a ledger that cannot be read
@@ -1881,13 +1837,16 @@ func TestRunStart_CACertMkdirAllError(t *testing.T) {
 // restart still claims the directory.
 func TestRunStart_InvalidRunModeRefused(t *testing.T) {
 	dir := t.TempDir()
-	f := &startFlags{
-		discoveryMethod: "static",
-		dataDir:         dir,
-		smType:          "memory",
-		host:            testBindHost,
-		mode:            "rafft",
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Mode:      "rafft",
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		Raft: qrdbconfig.RaftConfig{
+			DataDir: dir,
+			SMType:  "memory",
+		},
+		Server: qrdbconfig.ServerConfig{Host: testBindHost},
+		Auth:   qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 	err := runStart(f)
 	var ie *RunModeInvalidError
 	require.True(t, errors.As(err, &ie), "err = %v (%T)", err, err)
@@ -1916,12 +1875,15 @@ func TestRunStart_CACertWriteFileError(t *testing.T) {
 	caKeyPath := filepath.Join(dataDir, "ca-key.pem")
 	require.NoError(t, os.MkdirAll(caKeyPath, 0o700))
 
-	f := &startFlags{
-		discoveryMethod: "static",
-		dataDir:         dataDir,
-		smType:          "memory",
-		host:            testBindHost,
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		Raft: qrdbconfig.RaftConfig{
+			DataDir: dataDir,
+			SMType:  "memory",
+		},
+		Server: qrdbconfig.ServerConfig{Host: testBindHost},
+		Auth:   qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	err := runStart(f)
 	require.Error(t, err)
@@ -1941,13 +1903,16 @@ func TestRunStart_CACertWriteErrorAfterMarker(t *testing.T) {
 			dataDir := t.TempDir()
 			require.NoError(t, os.MkdirAll(filepath.Join(dataDir, "ca-key.pem"), 0o700))
 
-			f := &startFlags{
-				discoveryMethod: "static",
-				dataDir:         dataDir,
-				smType:          "memory",
-				host:            testBindHost,
-				mode:            mode,
-			}
+			f := &startFlags{Config: qrdbconfig.Config{
+				Mode:      mode,
+				Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+				Raft: qrdbconfig.RaftConfig{
+					DataDir: dataDir,
+					SMType:  "memory",
+				},
+				Server: qrdbconfig.ServerConfig{Host: testBindHost},
+				Auth:   qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+			}}
 
 			err := runStart(f)
 			require.Error(t, err)
@@ -1979,28 +1944,28 @@ func TestRunStart_CACertWriteErrorAfterMarker(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestRunStart_UnknownDiscoveryMethodFailsBeforeAnySideEffect(t *testing.T) {
-	err := runStart(&startFlags{discoveryMethod: "bogus", peers: []string{"1=127.0.0.1:9001"}, dataDir: t.TempDir()})
+	err := runStart(&startFlags{Config: qrdbconfig.Config{Discovery: qrdbconfig.DiscoveryConfig{Method: "bogus"}, Raft: qrdbconfig.RaftConfig{Peers: "1=127.0.0.1:9001", DataDir: t.TempDir()}, Auth: qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)}}})
 	var ude *cluster.UnknownDiscoveryError
 	require.True(t, errors.As(err, &ude), "err = %v (%T)", err, err)
 	assert.Equal(t, "bogus", ude.Name)
 }
 
 func TestRunStart_MalformedPeerFailsBeforeAnySideEffect(t *testing.T) {
-	err := runStart(&startFlags{discoveryMethod: "static", peers: []string{"badformat"}, dataDir: t.TempDir()})
+	err := runStart(&startFlags{Config: qrdbconfig.Config{Discovery: qrdbconfig.DiscoveryConfig{Method: "static"}, Raft: qrdbconfig.RaftConfig{Peers: "badformat", DataDir: t.TempDir()}, Auth: qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)}}})
 	var ppe *cluster.PeerParseError
 	require.True(t, errors.As(err, &ppe), "err = %v (%T)", err, err)
 	assert.Equal(t, "badformat", ppe.Input)
 }
 
 func TestRunStart_MissingMulticastSecretFailsBeforeAnySideEffect(t *testing.T) {
-	err := runStart(&startFlags{discoveryMethod: "multicast", dataDir: t.TempDir()})
+	err := runStart(&startFlags{Config: qrdbconfig.Config{Discovery: qrdbconfig.DiscoveryConfig{Method: "multicast"}, Raft: qrdbconfig.RaftConfig{DataDir: t.TempDir()}, Auth: qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)}}})
 	var mfe *cluster.MissingFlagError
 	require.True(t, errors.As(err, &mfe), "err = %v (%T)", err, err)
 	assert.Equal(t, "multicast-secret", mfe.Flag)
 }
 
 func TestRunStart_MissingDNSDomainFailsBeforeAnySideEffect(t *testing.T) {
-	err := runStart(&startFlags{discoveryMethod: "dns", dataDir: t.TempDir()})
+	err := runStart(&startFlags{Config: qrdbconfig.Config{Discovery: qrdbconfig.DiscoveryConfig{Method: "dns"}, Raft: qrdbconfig.RaftConfig{DataDir: t.TempDir()}, Auth: qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)}}})
 	var mfe *cluster.MissingFlagError
 	require.True(t, errors.As(err, &mfe), "err = %v (%T)", err, err)
 	assert.Equal(t, "dns-domain", mfe.Flag)
@@ -2018,17 +1983,20 @@ func TestInitializeNode_PeerParseError(t *testing.T) {
 	bundle, err := generateCATLS()
 	require.NoError(t, err)
 
-	f := &startFlags{
-		smType:          "memory",
-		discoveryMethod: "static",
-		peers:           []string{"1=127.0.0.1:63001", "invalid-peer-format"},
-		dataDir:         t.TempDir(),
-		listen:          "0.0.0.0:63001",
-		raftAddress:     "127.0.0.1:63001",
-		shardID:         1,
-		replicaID:       1,
-		host:            testBindHost,
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Raft: qrdbconfig.RaftConfig{
+			SMType:        "memory",
+			Peers:         "1=127.0.0.1:63001,invalid-peer-format",
+			DataDir:       t.TempDir(),
+			ListenAddress: "0.0.0.0:63001",
+			RaftAddress:   "127.0.0.1:63001",
+			ShardID:       1,
+			ReplicaID:     1,
+		},
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		Server:    qrdbconfig.ServerConfig{Host: testBindHost},
+		Auth:      qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	_, err = initializeNode(context.Background(), f, bundle, nil, audit.FailClosed)
 	require.Error(t, err)
@@ -2045,16 +2013,19 @@ func TestInitializeNode_PeerParseError(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestInitializeNode_UnknownSMType(t *testing.T) {
-	f := &startFlags{
-		smType:          "nonexistent-sm",
-		discoveryMethod: "static",
-		dataDir:         t.TempDir(),
-		listen:          "0.0.0.0:63001",
-		raftAddress:     "127.0.0.1:63001",
-		shardID:         1,
-		replicaID:       1,
-		host:            testBindHost,
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Raft: qrdbconfig.RaftConfig{
+			SMType:        "nonexistent-sm",
+			DataDir:       t.TempDir(),
+			ListenAddress: "0.0.0.0:63001",
+			RaftAddress:   "127.0.0.1:63001",
+			ShardID:       1,
+			ReplicaID:     1,
+		},
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		Server:    qrdbconfig.ServerConfig{Host: testBindHost},
+		Auth:      qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	_, err := initializeNode(context.Background(), f, nil, nil, audit.FailClosed)
 	require.Error(t, err)
@@ -2174,118 +2145,17 @@ func TestCertReloader_FileWatch_WatcherError(t *testing.T) {
 	require.NotNil(t, cert)
 }
 
-func TestApplyConfigToFlags_BootstrapFields(t *testing.T) {
-	cmd := newStartCmd()
-	f := &startFlags{host: testBindHost}
-	cfg := &qrdbconfig.Config{
-		Bootstrap: qrdbconfig.BootstrapConfig{
-			NoiseKey:  "testnoisekey",
-			NoiseAddr: "10.0.0.1:63006",
-			NoisePort: 63007,
-			SPKIPin:   "testspkipin",
-			DANEDNS:   "8.8.8.8:53",
-			DANEDoT:   true,
-			DirectURL: "https://bootstrap.example.com",
-			Addr:      "10.0.0.1:8443",
-		},
-	}
-	applyConfigToFlags(cmd, f, cfg)
-
-	assert.Equal(t, "testnoisekey", f.bootstrapNoiseKey)
-	assert.Equal(t, "10.0.0.1:63006", f.bootstrapNoiseAddr)
-	assert.Equal(t, 63007, f.bootstrapNoisePort)
-	assert.Equal(t, "testspkipin", f.bootstrapSPKIPin)
-	assert.Equal(t, "8.8.8.8:53", f.bootstrapDANEDNS)
-	assert.True(t, f.bootstrapDANEDoT)
-	assert.Equal(t, "https://bootstrap.example.com", f.bootstrapDirectURL)
-	assert.Equal(t, "10.0.0.1:8443", f.bootstrapAddr)
-}
-
 // ---------------------------------------------------------------------------
 // applyConfigToFlags: CLI flags take precedence over bootstrap config
 // ---------------------------------------------------------------------------
 
-func TestApplyConfigToFlags_BootstrapCLIPrecedence(t *testing.T) {
-	cmd := newStartCmd()
-	require.NoError(t, cmd.Flags().Set("bootstrap-noise-key", "cli-key"))
-	require.NoError(t, cmd.Flags().Set("bootstrap-noise-addr", "cli-addr"))
-	require.NoError(t, cmd.Flags().Set("bootstrap-noise-port", "9999"))
-	require.NoError(t, cmd.Flags().Set("bootstrap-spki-pin", "cli-pin"))
-	require.NoError(t, cmd.Flags().Set("bootstrap-dane-dns", "cli-dns"))
-	require.NoError(t, cmd.Flags().Set("bootstrap-dane-dot", "true"))
-	require.NoError(t, cmd.Flags().Set("bootstrap-direct-url", "cli-url"))
-	require.NoError(t, cmd.Flags().Set("bootstrap-addr", "cli-baddr"))
-
-	cfg := &qrdbconfig.Config{
-		Bootstrap: qrdbconfig.BootstrapConfig{
-			NoiseKey:  "yaml-key",
-			NoiseAddr: "yaml-addr",
-			NoisePort: 1111,
-			SPKIPin:   "yaml-pin",
-			DANEDNS:   "yaml-dns",
-			DANEDoT:   false,
-			DirectURL: "yaml-url",
-			Addr:      "yaml-baddr",
-		},
-	}
-
-	f := &startFlags{
-		bootstrapNoiseKey:  "cli-key",
-		bootstrapNoiseAddr: "cli-addr",
-		bootstrapNoisePort: 9999,
-		bootstrapSPKIPin:   "cli-pin",
-		bootstrapDANEDNS:   "cli-dns",
-		bootstrapDANEDoT:   true,
-		bootstrapDirectURL: "cli-url",
-		bootstrapAddr:      "cli-baddr",
-	}
-	applyConfigToFlags(cmd, f, cfg)
-
-	assert.Equal(t, "cli-key", f.bootstrapNoiseKey)
-	assert.Equal(t, "cli-addr", f.bootstrapNoiseAddr)
-	assert.Equal(t, 9999, f.bootstrapNoisePort)
-	assert.Equal(t, "cli-pin", f.bootstrapSPKIPin)
-	assert.Equal(t, "cli-dns", f.bootstrapDANEDNS)
-	assert.True(t, f.bootstrapDANEDoT)
-	assert.Equal(t, "cli-url", f.bootstrapDirectURL)
-	assert.Equal(t, "cli-baddr", f.bootstrapAddr)
-}
-
-// The P-256 responder keys follow the same overlay rule as every other
-// bootstrap key: YAML fills an unset flag, an explicit flag wins.
-func TestApplyConfigToFlags_BootstrapP256Keys(t *testing.T) {
-	cfg := &qrdbconfig.Config{
-		Bootstrap: qrdbconfig.BootstrapConfig{
-			P256Key:     "yaml-p256",
-			JoinP256Key: "yaml-join-p256",
-		},
-	}
-
-	t.Run("config fills unset flags", func(t *testing.T) {
-		f := &startFlags{host: testBindHost}
-		applyConfigToFlags(newStartCmd(), f, cfg)
-		assert.Equal(t, "yaml-p256", f.bootstrapP256Key)
-		assert.Equal(t, "yaml-join-p256", f.bootstrapJoinP256Key)
-	})
-
-	t.Run("explicit flags win", func(t *testing.T) {
-		cmd := newStartCmd()
-		require.NoError(t, cmd.Flags().Set("bootstrap-p256-key", "cli-p256"))
-		require.NoError(t, cmd.Flags().Set("bootstrap-join-p256-key", "cli-join-p256"))
-		f := &startFlags{bootstrapP256Key: "cli-p256", bootstrapJoinP256Key: "cli-join-p256"}
-		applyConfigToFlags(cmd, f, cfg)
-		assert.Equal(t, "cli-p256", f.bootstrapP256Key)
-		assert.Equal(t, "cli-join-p256", f.bootstrapJoinP256Key)
-	})
-
-	t.Run("flags reach the enrollment options", func(t *testing.T) {
-		f := &startFlags{bootstrapP256Key: "a", bootstrapJoinP256Key: "b"}
-		opts, err := flagsToEnrollOptions(f)
-		require.NoError(t, err)
-		assert.Equal(t, "a", opts.Bootstrap.P256Key)
-		assert.Equal(t, "b", opts.Bootstrap.JoinP256Key)
-		assert.True(t, opts.Bootstrap.HasFlags())
-	})
+func TestFlagsToEnrollOptions_BootstrapP256Keys(t *testing.T) {
+	f := &startFlags{Config: qrdbconfig.Config{Bootstrap: qrdbconfig.BootstrapConfig{P256Key: "a", JoinP256Key: "b"}}}
+	opts, err := flagsToEnrollOptions(f)
+	require.NoError(t, err)
+	assert.Equal(t, "a", opts.Bootstrap.P256Key)
+	assert.Equal(t, "b", opts.Bootstrap.JoinP256Key)
+	assert.True(t, opts.Bootstrap.HasFlags())
 }
 
 // ---------------------------------------------------------------------------
@@ -2320,19 +2190,24 @@ func TestRunStart_WireCertReloaderWarnsOnInvalidCerts(t *testing.T) {
 	require.NoError(t, os.WriteFile(
 		filepath.Join(dataDir, "node-key.pem"), []byte("invalid-key"), 0o600))
 
-	f := &startFlags{
-		tlsCAFile:       caFile,
-		tlsCertFile:     certFile,
-		tlsKeyFile:      keyFile,
-		dataDir:         dataDir,
-		smType:          "nonexistent",
-		discoveryMethod: "static",
-		listen:          "0.0.0.0:63001",
-		raftAddress:     "127.0.0.1:63001",
-		shardID:         1,
-		replicaID:       1,
-		host:            testBindHost,
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		TLS: qrdbconfig.TLSConfig{
+			CAFile:   caFile,
+			CertFile: certFile,
+			KeyFile:  keyFile,
+		},
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:       dataDir,
+			SMType:        "nonexistent",
+			ListenAddress: "0.0.0.0:63001",
+			RaftAddress:   "127.0.0.1:63001",
+			ShardID:       1,
+			ReplicaID:     1,
+		},
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		Server:    qrdbconfig.ServerConfig{Host: testBindHost},
+		Auth:      qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	err = runStart(f)
 	require.Error(t, err)
@@ -2369,20 +2244,20 @@ bootstrap:
 	// the unknown SM meant first binding the bootstrap Noise port that this
 	// very config configures.
 	cmd, f := newStartCmdWithFlags()
-	require.NoError(t, cmd.ParseFlags([]string{"--config", cfgFile, "--sm", "nonexistent"}))
+	require.NoError(t, cmd.ParseFlags([]string{"--config", cfgFile, "--raft-sm-type", "mvcc"}))
 	require.NoError(t, resolveStartFlags(cmd, f))
 
-	assert.Equal(t, "aabbccdd", f.bootstrapNoiseKey)
-	assert.Equal(t, "10.0.0.1:63006", f.bootstrapNoiseAddr)
-	assert.Equal(t, 63007, f.bootstrapNoisePort)
-	assert.Equal(t, "sha256pin", f.bootstrapSPKIPin)
-	assert.Equal(t, "8.8.8.8:53", f.bootstrapDANEDNS)
-	assert.True(t, f.bootstrapDANEDoT)
-	assert.Equal(t, "https://bootstrap.example.com", f.bootstrapDirectURL)
-	assert.Equal(t, "10.0.0.1:8443", f.bootstrapAddr)
+	assert.Equal(t, "aabbccdd", f.Bootstrap.NoiseKey)
+	assert.Equal(t, "10.0.0.1:63006", f.Bootstrap.NoiseAddr)
+	assert.Equal(t, 63007, f.Bootstrap.NoisePort)
+	assert.Equal(t, "sha256pin", f.Bootstrap.SPKIPin)
+	assert.Equal(t, "8.8.8.8:53", f.Bootstrap.DANEDNS)
+	assert.True(t, f.Bootstrap.DANEDoT)
+	assert.Equal(t, "https://bootstrap.example.com", f.Bootstrap.DirectURL)
+	assert.Equal(t, "10.0.0.1:8443", f.Bootstrap.Addr)
 
 	// The CLI flag still overrides the file.
-	assert.Equal(t, "nonexistent", f.smType)
+	assert.Equal(t, "mvcc", f.Raft.SMType)
 }
 
 // ---------------------------------------------------------------------------
@@ -2397,23 +2272,26 @@ bootstrap:
 func TestRunStart_SQLDatabaseCreated(t *testing.T) {
 	dataDir := t.TempDir()
 
-	f := &startFlags{
-		dataDir:         dataDir,
-		smType:          "nonexistent-sm",
-		discoveryMethod: "static",
-		listen:          "0.0.0.0:63001",
-		raftAddress:     "127.0.0.1:63001",
-		shardID:         1,
-		replicaID:       1,
-		sqlDatabase:     "testdb",
-		enableMySQL:     true,
-		host:            testBindHost,
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:       dataDir,
+			SMType:        "nonexistent-sm",
+			ListenAddress: "0.0.0.0:63001",
+			RaftAddress:   "127.0.0.1:63001",
+			ShardID:       1,
+			ReplicaID:     1,
+		},
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		SQL:       qrdbconfig.SQLConfig{DefaultDatabase: "testdb"},
+		Protocols: qrdbconfig.ProtocolsConfig{MySQL: true},
+		Server:    qrdbconfig.ServerConfig{Host: testBindHost},
+		Auth:      qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	err := runStart(f)
 	require.Error(t, err)
 	// On a binary without qrdb_mysql, the capability gate refuses
-	// --enable-mysql before the SQL database creation path this test
+	// --protocols-mysql before the SQL database creation path this test
 	// targets is ever reached; on one with it, the SQL database creation
 	// path is exercised (smType fails after).
 	if !capabilities.Has("mysql") {
@@ -2435,23 +2313,26 @@ func TestRunStart_SQLDatabaseCreated(t *testing.T) {
 func TestRunStart_SQLDatabaseConcurrentMemoryBackend(t *testing.T) {
 	dataDir := t.TempDir()
 
-	f := &startFlags{
-		dataDir:         dataDir,
-		smType:          "nonexistent-sm",
-		discoveryMethod: "static",
-		listen:          "0.0.0.0:63001",
-		raftAddress:     "127.0.0.1:63001",
-		shardID:         1,
-		replicaID:       1,
-		sqlDatabase:     "testdb-concurrent",
-		enablePgSQL:     true,
-		host:            testBindHost,
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:       dataDir,
+			SMType:        "nonexistent-sm",
+			ListenAddress: "0.0.0.0:63001",
+			RaftAddress:   "127.0.0.1:63001",
+			ShardID:       1,
+			ReplicaID:     1,
+		},
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		SQL:       qrdbconfig.SQLConfig{DefaultDatabase: "testdb-concurrent"},
+		Protocols: qrdbconfig.ProtocolsConfig{PostgreSQL: true},
+		Server:    qrdbconfig.ServerConfig{Host: testBindHost},
+		Auth:      qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	err := runStart(f)
 	require.Error(t, err)
 	// On a binary without qrdb_pgsql, the capability gate refuses
-	// --enable-pgsql before the SQL database creation path this test
+	// --protocols-postgresql before the SQL database creation path this test
 	// targets is ever reached; on one with it, the SQL database creation
 	// path is exercised (smType fails after).
 	if !capabilities.Has("pgsql") {
@@ -2475,31 +2356,37 @@ func TestRunStart_DatabaseAlreadyExistsOpensIt(t *testing.T) {
 	dataDir := t.TempDir()
 
 	// First run creates the database and fails at initializeNode.
-	f1 := &startFlags{
-		dataDir:         dataDir,
-		smType:          "nonexistent-sm",
-		discoveryMethod: "static",
-		listen:          "0.0.0.0:63001",
-		raftAddress:     "127.0.0.1:63001",
-		shardID:         1,
-		replicaID:       1,
-		host:            testBindHost,
-	}
+	f1 := &startFlags{Config: qrdbconfig.Config{
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:       dataDir,
+			SMType:        "nonexistent-sm",
+			ListenAddress: "0.0.0.0:63001",
+			RaftAddress:   "127.0.0.1:63001",
+			ShardID:       1,
+			ReplicaID:     1,
+		},
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		Server:    qrdbconfig.ServerConfig{Host: testBindHost},
+		Auth:      qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	err := runStart(f1)
 	require.Error(t, err)
 
 	// Second run: database exists -> AlreadyExistsError -> Open path.
-	f2 := &startFlags{
-		dataDir:         dataDir,
-		smType:          "nonexistent-sm",
-		discoveryMethod: "static",
-		listen:          "0.0.0.0:63001",
-		raftAddress:     "127.0.0.1:63001",
-		shardID:         1,
-		replicaID:       1,
-		host:            testBindHost,
-	}
+	f2 := &startFlags{Config: qrdbconfig.Config{
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:       dataDir,
+			SMType:        "nonexistent-sm",
+			ListenAddress: "0.0.0.0:63001",
+			RaftAddress:   "127.0.0.1:63001",
+			ShardID:       1,
+			ReplicaID:     1,
+		},
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		Server:    qrdbconfig.ServerConfig{Host: testBindHost},
+		Auth:      qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	err = runStart(f2)
 	require.Error(t, err)
@@ -2529,7 +2416,7 @@ func TestApplyTLSClientAuth_RequestAttachesClientCAs(t *testing.T) {
 	bundle, err := generateCATLS()
 	require.NoError(t, err)
 
-	f := &startFlags{tlsClientAuth: "request", tlsClientAuthSet: true}
+	f := &startFlags{Config: qrdbconfig.Config{TLS: qrdbconfig.TLSConfig{ClientAuth: "request"}}}
 	applyTLSClientAuth(f, bundle)
 
 	assert.Equal(t, tls.RequestClientCert, bundle.TLSConfig.ClientAuth)
@@ -2540,7 +2427,7 @@ func TestApplyTLSClientAuth_NoneLeavesClientCAsUnset(t *testing.T) {
 	bundle, err := generateCATLS()
 	require.NoError(t, err)
 
-	f := &startFlags{tlsClientAuth: "none", tlsClientAuthSet: true}
+	f := &startFlags{Config: qrdbconfig.Config{TLS: qrdbconfig.TLSConfig{ClientAuth: "none"}}}
 	applyTLSClientAuth(f, bundle)
 
 	assert.Equal(t, tls.NoClientCert, bundle.TLSConfig.ClientAuth)
@@ -2551,7 +2438,7 @@ func TestApplyTLSClientAuth_RequireAndVerify(t *testing.T) {
 	bundle, err := generateCATLS()
 	require.NoError(t, err)
 
-	f := &startFlags{tlsClientAuth: "require_and_verify", tlsClientAuthSet: true, host: testBindHost}
+	f := &startFlags{Config: qrdbconfig.Config{TLS: qrdbconfig.TLSConfig{ClientAuth: "require_and_verify"}, Server: qrdbconfig.ServerConfig{Host: testBindHost}}}
 	applyTLSClientAuth(f, bundle)
 
 	assert.Equal(t, tls.RequireAndVerifyClientCert, bundle.TLSConfig.ClientAuth)
@@ -2562,122 +2449,35 @@ func TestApplyTLSClientAuth_RequireAndVerify(t *testing.T) {
 // applyConfigToFlags: YAML tls.client_auth marks the mode explicitly set
 // ---------------------------------------------------------------------------
 
-func TestApplyConfigToFlags_TLSClientAuthFromYAML(t *testing.T) {
-	cmd := newStartCmd()
-	f := &startFlags{host: testBindHost}
-
-	cfg := &qrdbconfig.Config{
-		TLS: qrdbconfig.TLSConfig{ClientAuth: "request"},
-	}
-	applyConfigToFlags(cmd, f, cfg)
-
-	assert.Equal(t, "request", f.tlsClientAuth)
-	assert.True(t, f.tlsClientAuthSet)
-}
-
-func TestApplyConfigToFlags_TLSClientAuthUnsetStaysImplicit(t *testing.T) {
-	cmd := newStartCmd()
-	f := &startFlags{host: testBindHost}
-
-	applyConfigToFlags(cmd, f, &qrdbconfig.Config{})
-
-	assert.False(t, f.tlsClientAuthSet)
-}
-
 // ---------------------------------------------------------------------------
 // applyConfigToFlags: ClusterTrustDomain from config
 //
-// When the --cluster-trust-domain flag has not been set on the command line,
+// When the --auth-cluster-trust-domain flag has not been set on the command line,
 // a non-empty Auth.ClusterTrustDomain in the config file must be applied to
-// f.clusterTrustDomain (start.go:611-613).
+// f.Auth.ClusterTrustDomain (start.go:611-613).
 // ---------------------------------------------------------------------------
-
-func TestApplyConfigToFlags_ClusterTrustDomainFromConfig(t *testing.T) {
-	t.Parallel()
-
-	cmd := newStartCmd()
-	f := &startFlags{host: testBindHost}
-
-	cfg := &qrdbconfig.Config{
-		Auth: qrdbconfig.AuthConfig{
-			ClusterTrustDomain: "test.example.cluster",
-		},
-	}
-	applyConfigToFlags(cmd, f, cfg)
-
-	assert.Equal(t, "test.example.cluster", f.clusterTrustDomain)
-}
-
-// TestApplyConfigToFlags_ClusterTrustDomainCLIPrecedence verifies that an
-// explicit --cluster-trust-domain flag is not overwritten by the config value.
-func TestApplyConfigToFlags_ClusterTrustDomainCLIPrecedence(t *testing.T) {
-	t.Parallel()
-
-	cmd := newStartCmd()
-	require.NoError(t, cmd.Flags().Set("cluster-trust-domain", "cli.cluster"))
-
-	f := &startFlags{clusterTrustDomain: "cli.cluster", host: testBindHost}
-	cfg := &qrdbconfig.Config{
-		Auth: qrdbconfig.AuthConfig{
-			ClusterTrustDomain: "yaml.cluster",
-		},
-	}
-	applyConfigToFlags(cmd, f, cfg)
-
-	assert.Equal(t, "cli.cluster", f.clusterTrustDomain)
-}
 
 // ---------------------------------------------------------------------------
 // applyConfigToFlags: PeerAdminURLs from config
 //
 // A non-empty Auth.PeerAdminURLs slice in the config is parsed into the
-// f.peerAdminURLs map (start.go:614-624). Entries with empty RaftAddr or
+// lifecycle.PeerAdminURLMap(f.Auth.PeerAdminURLs) map (start.go:614-624). Entries with empty RaftAddr or
 // AdminURL are silently skipped.
 // ---------------------------------------------------------------------------
 
-func TestApplyConfigToFlags_PeerAdminURLsFromConfig(t *testing.T) {
+// TestPeerAdminURLMap_SkipsIncomplete proves an entry without a raft address
+// or an admin URL is left out of the map.
+func TestPeerAdminURLMap_SkipsIncomplete(t *testing.T) {
 	t.Parallel()
 
-	cmd := newStartCmd()
-	f := &startFlags{host: testBindHost}
-
-	cfg := &qrdbconfig.Config{
-		Auth: qrdbconfig.AuthConfig{
-			PeerAdminURLs: []qrdbconfig.PeerAdminEntry{
-				{RaftAddr: "10.0.0.1:7946", AdminURL: "https://10.0.0.1:8443"},
-				{RaftAddr: "10.0.0.2:7946", AdminURL: "https://10.0.0.2:8443"},
-			},
-		},
-	}
-	applyConfigToFlags(cmd, f, cfg)
-
-	require.NotNil(t, f.peerAdminURLs)
-	assert.Equal(t, "https://10.0.0.1:8443", f.peerAdminURLs["10.0.0.1:7946"])
-	assert.Equal(t, "https://10.0.0.2:8443", f.peerAdminURLs["10.0.0.2:7946"])
-}
-
-// TestApplyConfigToFlags_PeerAdminURLsSkipsIncomplete verifies that entries
-// with missing RaftAddr or AdminURL are not written to f.peerAdminURLs, and
-// that the entire map is nil when no valid entries remain.
-func TestApplyConfigToFlags_PeerAdminURLsSkipsIncomplete(t *testing.T) {
-	t.Parallel()
-
-	cmd := newStartCmd()
-	f := &startFlags{}
-
-	cfg := &qrdbconfig.Config{
-		Auth: qrdbconfig.AuthConfig{
-			PeerAdminURLs: []qrdbconfig.PeerAdminEntry{
-				{RaftAddr: "", AdminURL: "https://10.0.0.1:8443"}, // missing RaftAddr
-				{RaftAddr: "10.0.0.2:7946", AdminURL: ""},         // missing AdminURL
-			},
-		},
-	}
-	applyConfigToFlags(cmd, f, cfg)
-
-	// No valid entries → peerAdminURLs must remain nil (the map is not
-	// assigned when len(m) == 0).
-	assert.Nil(t, f.peerAdminURLs)
+	assert.Nil(t, lifecycle.PeerAdminURLMap([]qrdbconfig.PeerAdminEntry{
+		{RaftAddr: "", AdminURL: "https://10.0.0.1:8443"}, // missing RaftAddr
+		{RaftAddr: "10.0.0.2:7946", AdminURL: ""},         // missing AdminURL
+	}))
+	assert.Equal(t, map[string]string{"10.0.0.1:7946": "https://10.0.0.1:8443"},
+		lifecycle.PeerAdminURLMap([]qrdbconfig.PeerAdminEntry{
+			{RaftAddr: "10.0.0.1:7946", AdminURL: "https://10.0.0.1:8443"},
+		}))
 }
 
 // ReconcileBuiltInRoles satisfies role.RoleServicer; this double never drifts.

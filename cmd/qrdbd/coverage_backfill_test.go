@@ -220,16 +220,19 @@ func TestBootstrapAuthEnforcement_NilComplianceAudit(t *testing.T) {
 func TestInitSealSubsystem_ShamirInvalidTTL(t *testing.T) {
 	dir := t.TempDir()
 
-	f := &startFlags{
-		dataDir:      dir,
-		deploymentID: 1,
-		sealConfig: qrdbconfig.SealConfig{
+	f := &startFlags{Config: qrdbconfig.Config{
+		Seal: qrdbconfig.SealConfig{
 			Strategy:        "shamir",
 			ShamirThreshold: 2,
 			ShamirTotal:     3,
 			ShareTTL:        "not-a-valid-duration",
 		},
-	}
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:      dir,
+			DeploymentID: 1,
+		},
+		Auth: qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	_, err := initSealSubsystem(f, context.Background(), nil)
 	require.Error(t, err)
@@ -245,15 +248,18 @@ func TestInitSealSubsystem_ShamirInvalidTTL(t *testing.T) {
 func TestInitSealSubsystem_ShamirInvalidThreshold(t *testing.T) {
 	dir := t.TempDir()
 
-	f := &startFlags{
-		dataDir:      dir,
-		deploymentID: 1,
-		sealConfig: qrdbconfig.SealConfig{
+	f := &startFlags{Config: qrdbconfig.Config{
+		Seal: qrdbconfig.SealConfig{
 			Strategy:        "shamir",
 			ShamirThreshold: 5,
 			ShamirTotal:     2, // threshold > total → invalid
 		},
-	}
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:      dir,
+			DeploymentID: 1,
+		},
+		Auth: qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	_, err := initSealSubsystem(f, context.Background(), nil)
 	require.Error(t, err)
@@ -275,11 +281,14 @@ func TestInitSealSubsystem_SealStorageMkdirError(t *testing.T) {
 	// Build a path that uses fileAsDir as a directory component so MkdirAll fails.
 	blockingPath := filepath.Join(fileAsDir, "sub")
 
-	f := &startFlags{
-		dataDir:      blockingPath,
-		deploymentID: 1,
-		sealConfig:   qrdbconfig.SealConfig{Strategy: ""},
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Seal: qrdbconfig.SealConfig{Strategy: ""},
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:      blockingPath,
+			DeploymentID: 1,
+		},
+		Auth: qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	_, err := initSealSubsystem(f, context.Background(), nil)
 	require.Error(t, err)
@@ -317,27 +326,38 @@ func TestRunStart_AuthDisabled_ServerStartFails(t *testing.T) {
 
 	raftAddr := fmt.Sprintf("127.0.0.1:%d", raftPort)
 
-	f := &startFlags{
-		dataDir:         dir,
-		smType:          "pebble",
-		discoveryMethod: "static",
-		peers:           []string{fmt.Sprintf("1=%s", raftAddr)},
-		listen:          fmt.Sprintf("0.0.0.0:%d", raftPort),
-		raftAddress:     raftAddr,
-		shardID:         1,
-		replicaID:       1,
-		deploymentID:    1,
-		adminPort:       occupiedTCPPort(t),
-		grpcPort:        9999,  // safe high port (no bind in this test)
-		authEnabled:     false, // covers the else-branch at 1182
-		enableREST:      true,  // triggers bind attempt on adminPort=1
+	f := &startFlags{Config: qrdbconfig.Config{
+		// triggers bind attempt on adminPort=1
 		// Embed a dummy provider so svcNode.Embedding != nil (covers 1315-1317).
-		embeddingConfig: qrdbconfig.EmbeddingConfig{
+		Embedding: qrdbconfig.EmbeddingConfig{
 			Providers: []qrdbconfig.EmbeddingProviderConfig{
 				{Name: "test", BaseURL: "http://localhost:11434", Model: "nomic-embed-text"},
 			},
 		},
-	}
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:       dir,
+			SMType:        "pebble",
+			Peers:         fmt.Sprintf("1=%s", raftAddr),
+			ListenAddress: fmt.Sprintf("0.0.0.0:%d", raftPort),
+			RaftAddress:   raftAddr,
+			ShardID:       1,
+			ReplicaID:     1,
+			DeploymentID:  1,
+		},
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		Server: qrdbconfig.ServerConfig{
+			AdminPort: occupiedTCPPort(t),
+			GRPCPort:  9999,
+		},
+		Auth: qrdbconfig.AuthConfig{
+			// safe high port (no bind in this test)
+			Enabled: qrdbconfig.BoolPtr(false),
+		},
+		Protocols: qrdbconfig.ProtocolsConfig{
+			// covers the else-branch at 1182
+			REST: true,
+		},
+	}}
 
 	err = runStart(f)
 	require.Error(t, err,
@@ -363,21 +383,26 @@ func TestRunStart_VectorStorageFails(t *testing.T) {
 	vectorBlockPath := filepath.Join(dir, "vector")
 	require.NoError(t, os.WriteFile(vectorBlockPath, []byte("x"), 0o600))
 
-	f := &startFlags{
-		dataDir:         dir,
-		smType:          "pebble",
-		discoveryMethod: "static",
-		peers:           []string{fmt.Sprintf("1=%s", raftAddr)},
-		listen:          fmt.Sprintf("0.0.0.0:%d", raftPort),
-		raftAddress:     raftAddr,
-		shardID:         1,
-		replicaID:       1,
-		deploymentID:    1,
-		adminPort:       19999, // safe high port
-		grpcPort:        19998,
-		authEnabled:     false,
-		host:            testBindHost,
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:       dir,
+			SMType:        "pebble",
+			Peers:         fmt.Sprintf("1=%s", raftAddr),
+			ListenAddress: fmt.Sprintf("0.0.0.0:%d", raftPort),
+			RaftAddress:   raftAddr,
+			ShardID:       1,
+			ReplicaID:     1,
+			DeploymentID:  1,
+		},
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		Server: qrdbconfig.ServerConfig{
+			AdminPort: 19999,
+			// safe high port
+			GRPCPort: 19998,
+			Host:     testBindHost,
+		},
+		Auth: qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	err = runStart(f)
 	require.Error(t, err,
@@ -404,26 +429,30 @@ func TestRunStart_SealEnabled_AwaitUnsealFails(t *testing.T) {
 	require.NoError(t, err)
 	raftAddr := fmt.Sprintf("127.0.0.1:%d", raftPort)
 
-	f := &startFlags{
-		dataDir:         dir,
-		smType:          "pebble",
-		discoveryMethod: "static",
-		peers:           []string{fmt.Sprintf("1=%s", raftAddr)},
-		listen:          fmt.Sprintf("0.0.0.0:%d", raftPort),
-		raftAddress:     raftAddr,
-		shardID:         1,
-		replicaID:       1,
-		deploymentID:    1,
-		adminPort:       occupiedTCPPort(t),
-		grpcPort:        9999,
-		enableREST:      true,
-		authEnabled:     false,
-		sealConfig: qrdbconfig.SealConfig{
+	f := &startFlags{Config: qrdbconfig.Config{
+		Seal: qrdbconfig.SealConfig{
 			Enabled:  true,
 			Strategy: "", // passphrase
 		},
-		host: testBindHost,
-	}
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:       dir,
+			SMType:        "pebble",
+			Peers:         fmt.Sprintf("1=%s", raftAddr),
+			ListenAddress: fmt.Sprintf("0.0.0.0:%d", raftPort),
+			RaftAddress:   raftAddr,
+			ShardID:       1,
+			ReplicaID:     1,
+			DeploymentID:  1,
+		},
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		Server: qrdbconfig.ServerConfig{
+			AdminPort: occupiedTCPPort(t),
+			GRPCPort:  9999,
+			Host:      testBindHost,
+		},
+		Protocols: qrdbconfig.ProtocolsConfig{REST: true},
+		Auth:      qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	err = runStart(f)
 	require.Error(t, err,
@@ -453,22 +482,29 @@ func TestRunStart_PebbleSMType_ServerStartFails(t *testing.T) {
 
 	raftAddr := fmt.Sprintf("127.0.0.1:%d", raftPort)
 
-	f := &startFlags{
-		dataDir:         dir,
-		smType:          "pebble", // triggers the SM callback at lines 934-938
-		discoveryMethod: "static",
-		peers:           []string{fmt.Sprintf("1=%s", raftAddr)},
-		listen:          fmt.Sprintf("0.0.0.0:%d", raftPort),
-		raftAddress:     raftAddr,
-		shardID:         1,
-		replicaID:       1,
-		deploymentID:    1,
-		adminPort:       occupiedTCPPort(t),
-		grpcPort:        9999,
-		authEnabled:     false,
-		enableREST:      true,
-		host:            testBindHost,
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:       dir,
+			SMType:        "pebble",
+			Peers:         fmt.Sprintf("1=%s", raftAddr),
+			ListenAddress: fmt.Sprintf("0.0.0.0:%d", raftPort),
+			RaftAddress:   raftAddr,
+			ShardID:       1,
+			ReplicaID:     1,
+			DeploymentID:  1,
+		},
+		Discovery: qrdbconfig.DiscoveryConfig{
+			// triggers the SM callback at lines 934-938
+			Method: "static",
+		},
+		Server: qrdbconfig.ServerConfig{
+			AdminPort: occupiedTCPPort(t),
+			GRPCPort:  9999,
+			Host:      testBindHost,
+		},
+		Auth:      qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+		Protocols: qrdbconfig.ProtocolsConfig{REST: true},
+	}}
 	reserveNoisePort(t, f)
 
 	err = runStart(f)
@@ -501,21 +537,26 @@ func TestRunStart_AuditFileLoggerFails(t *testing.T) {
 	auditPath := filepath.Join(dir, "audit-events.ndjson")
 	require.NoError(t, os.MkdirAll(auditPath, 0o700))
 
-	f := &startFlags{
-		dataDir:         dir,
-		smType:          "pebble",
-		discoveryMethod: "static",
-		peers:           []string{fmt.Sprintf("1=%s", raftAddr)},
-		listen:          fmt.Sprintf("0.0.0.0:%d", raftPort),
-		raftAddress:     raftAddr,
-		shardID:         1,
-		replicaID:       1,
-		deploymentID:    1,
-		adminPort:       adminPort,
-		grpcPort:        grpcPort,
-		authEnabled:     false, // skip auth bootstrap so audit logger error surfaces
-		host:            testBindHost,
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:       dir,
+			SMType:        "pebble",
+			Peers:         fmt.Sprintf("1=%s", raftAddr),
+			ListenAddress: fmt.Sprintf("0.0.0.0:%d", raftPort),
+			RaftAddress:   raftAddr,
+			ShardID:       1,
+			ReplicaID:     1,
+			DeploymentID:  1,
+		},
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		Server: qrdbconfig.ServerConfig{
+			AdminPort: adminPort,
+			GRPCPort:  grpcPort,
+			// skip auth bootstrap so audit logger error surfaces
+			Host: testBindHost,
+		},
+		Auth: qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	err = runStart(f)
 	require.Error(t, err)
@@ -552,7 +593,7 @@ func TestRunStart_DynamicMembership_StartsOnPebble(t *testing.T) {
 
 	done := startDaemon(t, func(p daemonPorts) daemonLaunch {
 		f := fullStartFlags(t.TempDir(), p) // pebble: no MVCC revision history
-		f.dynamicMembership = true
+		f.Discovery.DynamicMembership = true
 		return runStartLaunch(t, f, hookFired(registered))
 	})
 	if runErr := signalUntilReturn(t, done, syscall.SIGTERM); runErr != nil {
@@ -587,7 +628,7 @@ func TestRunStart_WithVolumePool_ThenSIGTERM(t *testing.T) {
 			t.Fatalf("MkdirAll(poolPath): %v", err)
 		}
 		f := fullStartFlags(dir, p)
-		f.storageConfig = qrdbconfig.StorageConfig{
+		f.Storage = qrdbconfig.StorageConfig{
 			VolumePools: []qrdbconfig.VolumePoolConfig{
 				{Name: "default", Path: poolPath},
 			},
@@ -615,12 +656,15 @@ func TestRunStart_WithVolumePool_ThenSIGTERM(t *testing.T) {
 func TestAwaitUnseal_NilSealBarrier(t *testing.T) {
 	dir := t.TempDir()
 
-	f := &startFlags{
-		dataDir:      dir,
-		deploymentID: 1,
-		sealConfig:   qrdbconfig.SealConfig{Strategy: ""},
-		host:         testBindHost,
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Seal: qrdbconfig.SealConfig{Strategy: ""},
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:      dir,
+			DeploymentID: 1,
+		},
+		Server: qrdbconfig.ServerConfig{Host: testBindHost},
+		Auth:   qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	bundle, err := generateCATLS()
 	require.NoError(t, err)
@@ -655,16 +699,25 @@ func TestAwaitUnseal_NilSealBarrier(t *testing.T) {
 // return a SealedListenerStartupError (covers seal_subsystem.go:246-248).
 func TestAwaitUnseal_ServerStartFails(t *testing.T) {
 	dir := t.TempDir()
-	f := &startFlags{
-		dataDir:      dir,
-		deploymentID: 1,
-		sealConfig:   qrdbconfig.SealConfig{Strategy: ""},
-		adminPort:    occupiedTCPPort(t),
-		grpcPort:     occupiedTCPPort(t),
-		enableREST:   true, // triggers bind attempt on adminPort
-		enableGRPC:   true, // triggers bind attempt on grpcPort
-		host:         testBindHost,
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Seal: qrdbconfig.SealConfig{Strategy: ""},
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:      dir,
+			DeploymentID: 1,
+		},
+		Server: qrdbconfig.ServerConfig{
+			AdminPort: occupiedTCPPort(t),
+			GRPCPort:  occupiedTCPPort(t),
+			// triggers bind attempt on grpcPort
+			Host: testBindHost,
+		},
+		Protocols: qrdbconfig.ProtocolsConfig{
+			REST: true,
+			// triggers bind attempt on adminPort
+			GRPC: true,
+		},
+		Auth: qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	sub, err := initSealSubsystem(f, context.Background(), nil)
 	require.NoError(t, err)

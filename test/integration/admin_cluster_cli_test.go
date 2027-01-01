@@ -74,7 +74,7 @@ import (
 const adminClusterPassphrase = "admin-cluster-harness-passphrase"
 
 // adminClusterTrustDomain is the SPIFFE trust domain of the harness's node
-// certificates, and the --cluster-trust-domain every node is started with.
+// certificates, and the --auth-cluster-trust-domain every node is started with.
 const adminClusterTrustDomain = "qrdb.cluster"
 
 // adminClusterSpareReplica is a genesis member of the cluster
@@ -201,23 +201,23 @@ func startMultiProtocolClusterWithNodeConfig(t *testing.T, spareCount int, nodeY
 		args := []string{
 			"start",
 			"--config", cfgPaths[i],
-			"--listen", fmt.Sprintf("0.0.0.0:%d", raftPorts[i]),
-			"--raft-address", raftAddrs[i],
-			"--data-dir", dataDirs[i],
-			"--sm", "mvcc",
-			"--discovery", "static",
-			"--peers", peersFlag,
-			"--member-identities", memberIDs,
-			"--shard-id", "1",
-			"--replica-id", fmt.Sprintf("%d", i+1),
-			"--admin-port", fmt.Sprintf("%d", adminPorts[i]),
-			"--grpc-port", fmt.Sprintf("%d", grpcPorts[i]),
+			"--raft-listen-address", fmt.Sprintf("0.0.0.0:%d", raftPorts[i]),
+			"--raft-raft-address", raftAddrs[i],
+			"--raft-data-dir", dataDirs[i],
+			"--raft-sm-type", "mvcc",
+			"--discovery-method", "static",
+			"--raft-peers", peersFlag,
+			"--raft-member-identities", memberIDs,
+			"--raft-shard-id", "1",
+			"--raft-replica-id", fmt.Sprintf("%d", i+1),
+			"--server-admin-port", fmt.Sprintf("%d", adminPorts[i]),
+			"--server-grpc-port", fmt.Sprintf("%d", grpcPorts[i]),
 			"--auth-enabled",
-			"--enable-rest",
-			"--enable-grpc",
-			"--enable-quic", "--quic-port", fmt.Sprintf("%d", quicPorts[i]),
-			"--enable-mcp", "--mcp-port", fmt.Sprintf("%d", mcpPorts[i]),
-			"--enable-unix", "--unix-socket-path", unixSockets[i],
+			"--protocols-rest",
+			"--protocols-grpc",
+			"--protocols-quic", "--server-quic-port", fmt.Sprintf("%d", quicPorts[i]),
+			"--protocols-mcp", "--mcp-port", fmt.Sprintf("%d", mcpPorts[i]),
+			"--protocols-unix", "--unix-socket-path", unixSockets[i],
 		}
 		args = append(args, nodeTLS[i]...)
 		nodeArgs[i] = args

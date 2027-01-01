@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 )
 
@@ -53,7 +54,7 @@ func TestStandaloneStart_RefusesUnsupportedLedgerFeature(t *testing.T) {
 			require.NoError(t, featuregate.RecordCommitted(dir, newer))
 			before := ledgerDirNames(t, dir)
 
-			err := runStart(&startFlags{discoveryMethod: "static", dataDir: dir, smType: "memory", host: testBindHost, mode: mode})
+			err := runStart(&startFlags{Config: qrdbconfig.Config{Mode: mode, Discovery: qrdbconfig.DiscoveryConfig{Method: "static"}, Raft: qrdbconfig.RaftConfig{DataDir: dir, SMType: "memory"}, Server: qrdbconfig.ServerConfig{Host: testBindHost}, Auth: qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)}}})
 			var unsupported *featuregate.UnsupportedFeatureError
 			require.ErrorAs(t, err, &unsupported)
 			assert.Equal(t, newer, unsupported.Feature)
@@ -64,7 +65,7 @@ func TestStandaloneStart_RefusesUnsupportedLedgerFeature(t *testing.T) {
 			require.NoError(t, os.WriteFile(filepath.Join(dir, featuregate.LedgerFile), []byte("{not json"), 0o600))
 			before := ledgerDirNames(t, dir)
 
-			err := runStart(&startFlags{discoveryMethod: "static", dataDir: dir, smType: "memory", host: testBindHost, mode: mode})
+			err := runStart(&startFlags{Config: qrdbconfig.Config{Mode: mode, Discovery: qrdbconfig.DiscoveryConfig{Method: "static"}, Raft: qrdbconfig.RaftConfig{DataDir: dir, SMType: "memory"}, Server: qrdbconfig.ServerConfig{Host: testBindHost}, Auth: qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)}}})
 			var ledgerErr *featuregate.LedgerError
 			require.ErrorAs(t, err, &ledgerErr)
 			assert.Equal(t, before, ledgerDirNames(t, dir), "the refused start wrote under the data directory")

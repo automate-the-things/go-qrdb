@@ -228,19 +228,19 @@ func startSingleNodeWithSQLDefaultDB(t *testing.T) (adminPort, mysqlPort int, ca
 	args := []string{
 		"start",
 		"--config", cfgPath,
-		"--listen", fmt.Sprintf("0.0.0.0:%d", raftPorts[0]),
-		"--raft-address", fmt.Sprintf("127.0.0.1:%d", raftPorts[0]),
-		"--data-dir", dataDir,
-		"--sm", "mvcc",
-		"--discovery", "static",
-		"--peers", fmt.Sprintf("1=127.0.0.1:%d", raftPorts[0]),
-		"--shard-id", "1",
-		"--replica-id", "1",
-		"--admin-port", fmt.Sprintf("%d", adminPorts[0]),
-		"--grpc-port", fmt.Sprintf("%d", grpcPorts[0]),
-		"--enable-mysql",
-		"--mysql-port", fmt.Sprintf("%d", mysqlPorts[0]),
-		"--sql-database", "system",
+		"--raft-listen-address", fmt.Sprintf("0.0.0.0:%d", raftPorts[0]),
+		"--raft-raft-address", fmt.Sprintf("127.0.0.1:%d", raftPorts[0]),
+		"--raft-data-dir", dataDir,
+		"--raft-sm-type", "mvcc",
+		"--discovery-method", "static",
+		"--raft-peers", fmt.Sprintf("1=127.0.0.1:%d", raftPorts[0]),
+		"--raft-shard-id", "1",
+		"--raft-replica-id", "1",
+		"--server-admin-port", fmt.Sprintf("%d", adminPorts[0]),
+		"--server-grpc-port", fmt.Sprintf("%d", grpcPorts[0]),
+		"--protocols-mysql",
+		"--server-mysql-port", fmt.Sprintf("%d", mysqlPorts[0]),
+		"--sql-default-database", "system",
 	}
 	args = append(args, ca.tlsFlags(t)...)
 
@@ -439,8 +439,8 @@ func startMultiProtocolNodeWithSQLDefaultDB(t *testing.T) (*multiProtoNode, int)
 	t.Helper()
 	mysqlPorts := allocateTCPPorts(t, 1)
 	node := startMultiProtocolNodeWithArgs(t, "mvcc",
-		"--enable-mysql", "--mysql-port", fmt.Sprintf("%d", mysqlPorts[0]),
-		"--sql-database", "system")
+		"--protocols-mysql", "--server-mysql-port", fmt.Sprintf("%d", mysqlPorts[0]),
+		"--sql-default-database", "system")
 	return node, mysqlPorts[0]
 }
 

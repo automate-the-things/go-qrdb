@@ -31,9 +31,9 @@ const relayDatagramLimit = 64 * 1024
 const relayNetwork = "udp4"
 
 // UDPRelay is a test-controlled UDP path in front of one node's Raft
-// listener. The node binds its real listener with --listen and advertises the
-// relay's address with --raft-address, and every peer names it by that
-// address in --peers, so every datagram a peer exchanges with the node
+// listener. The node binds its real listener with --raft-listen-address and advertises the
+// relay's address with --raft-raft-address, and every peer names it by that
+// address in --raft-peers, so every datagram a peer exchanges with the node
 // crosses the relay. A test can then cut and restore that path without
 // touching the host: no firewall rule, no traffic control, no privilege.
 //
@@ -44,7 +44,7 @@ const relayNetwork = "udp4"
 // A blocked source loses every datagram in both directions: what it sends
 // toward the node and what the node sends back to it. A source address
 // identifies a peer node because go-quicraft dials from the same UDP socket it
-// listens on, so a peer's datagrams always come from its --listen address.
+// listens on, so a peer's datagrams always come from its --raft-listen-address address.
 type UDPRelay struct {
 	front  *net.UDPConn
 	target *net.UDPAddr

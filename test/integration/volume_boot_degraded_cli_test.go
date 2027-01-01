@@ -15,7 +15,7 @@
 
 // volume_boot_degraded_cli_test.go proves the owner's 2026-10-06 ruling's
 // second half end to end, against the real qrdbd/qrdb binaries: under
-// --allow-degraded-volume-boot, a node with one healthy pool and one
+// --storage-allow-degraded-volume-boot, a node with one healthy pool and one
 // pool that failed to open SERVES the tenant on the healthy pool and
 // REFUSES the tenant on the failed one with a typed, classified "volume
 // unavailable" error -- on REST and gRPC alike -- never a not-found or a
@@ -81,7 +81,7 @@ storage:
 // TestQrdbdStart_DegradedBoot_ServesGoodPoolRefusesBadPool: a tenant is
 // created on each of two pools while both are healthy. The node is then
 // restarted with the "broken" pool's mount gone and
-// --allow-degraded-volume-boot set: the "good" tenant (on "fast") keeps
+// --storage-allow-degraded-volume-boot set: the "good" tenant (on "fast") keeps
 // serving exactly as before, and the "bad" tenant (on "broken") is
 // refused with a typed, classified "volume unavailable" error -- proven
 // through the qrdb CLI over both REST and gRPC -- never a not-found or a
@@ -105,16 +105,16 @@ func TestQrdbdStart_DegradedBoot_ServesGoodPoolRefusesBadPool(t *testing.T) {
 		args := []string{
 			"start",
 			"--config", cfgPath,
-			"--listen", fmt.Sprintf("0.0.0.0:%d", raftPort),
-			"--raft-address", fmt.Sprintf("127.0.0.1:%d", raftPort),
-			"--data-dir", dataDir,
-			"--sm", "pebble",
-			"--discovery", "static",
-			"--peers", fmt.Sprintf("1=127.0.0.1:%d", raftPort),
-			"--shard-id", "1",
-			"--replica-id", "1",
-			"--admin-port", fmt.Sprintf("%d", adminPort),
-			"--grpc-port", fmt.Sprintf("%d", grpcPort),
+			"--raft-listen-address", fmt.Sprintf("0.0.0.0:%d", raftPort),
+			"--raft-raft-address", fmt.Sprintf("127.0.0.1:%d", raftPort),
+			"--raft-data-dir", dataDir,
+			"--raft-sm-type", "pebble",
+			"--discovery-method", "static",
+			"--raft-peers", fmt.Sprintf("1=127.0.0.1:%d", raftPort),
+			"--raft-shard-id", "1",
+			"--raft-replica-id", "1",
+			"--server-admin-port", fmt.Sprintf("%d", adminPort),
+			"--server-grpc-port", fmt.Sprintf("%d", grpcPort),
 			"--tls-ca-file", ca.CertPath,
 			"--tls-cert-file", nodeCert,
 			"--tls-key-file", nodeKey,
@@ -189,7 +189,7 @@ func TestQrdbdStart_DegradedBoot_ServesGoodPoolRefusesBadPool(t *testing.T) {
 
 	// --- Round 2: "broken" pool's mount is gone; degraded boot opts in -----
 	cfg2 := writeTwoPoolTenantConfig(t, fastDir, brokenDirRound2, true)
-	startNode(t, bin, startArgs(cfg2, "--allow-degraded-volume-boot"), "[degraded-boot-r2] ")
+	startNode(t, bin, startArgs(cfg2, "--storage-allow-degraded-volume-boot"), "[degraded-boot-r2] ")
 
 	// The none barrier was initialized in round 1 (persisted), so the round
 	// 2 process unseals it itself at boot: no initialize, no unseal.

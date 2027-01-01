@@ -213,16 +213,16 @@ func StartDaemon(ctx context.Context, cfg DaemonConfig) (*Daemon, error) {
 	raftAddr := net.JoinHostPort("127.0.0.1", strconv.Itoa(raftPort))
 	// The same flags in both modes, but --mode and the raft-only flags.
 	d.args = []string{"start", "--mode", cfg.Mode, "--config", cfgPath,
-		"--listen", raftAddr, "--raft-address", raftAddr,
-		"--data-dir", d.dataDir, "--sm", "mvcc",
-		"--admin-port", strconv.Itoa(ports[0]),
-		"--enable-grpc", "--grpc-port", strconv.Itoa(ports[1]),
-		"--enable-mysql", "--mysql-port", strconv.Itoa(ports[2]),
-		"--sql-database", "qrdb",
+		"--raft-listen-address", raftAddr, "--raft-raft-address", raftAddr,
+		"--raft-data-dir", d.dataDir, "--raft-sm-type", "mvcc",
+		"--server-admin-port", strconv.Itoa(ports[0]),
+		"--protocols-grpc", "--server-grpc-port", strconv.Itoa(ports[1]),
+		"--protocols-mysql", "--server-mysql-port", strconv.Itoa(ports[2]),
+		"--sql-default-database", "qrdb",
 	}
 	if cfg.Mode == ModeRaft {
-		d.args = append(d.args, "--discovery", "static",
-			"--peers", "1="+raftAddr, "--shard-id", "1", "--replica-id", "1")
+		d.args = append(d.args, "--discovery-method", "static",
+			"--raft-peers", "1="+raftAddr, "--raft-shard-id", "1", "--raft-replica-id", "1")
 	}
 	d.args = append(d.args, ca.TLSFlags(nodeCert)...)
 

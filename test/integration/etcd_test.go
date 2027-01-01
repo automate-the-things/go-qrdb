@@ -92,16 +92,16 @@ func startSingleNodeWithEtcdGRPC(t *testing.T, extraArgs ...string) (adminPort, 
 
 	args := []string{
 		"start",
-		"--listen", fmt.Sprintf("0.0.0.0:%d", raftPorts[0]),
-		"--raft-address", fmt.Sprintf("127.0.0.1:%d", raftPorts[0]),
-		"--data-dir", dataDir,
-		"--sm", "mvcc",
-		"--discovery", "static",
-		"--peers", fmt.Sprintf("1=127.0.0.1:%d", raftPorts[0]),
-		"--shard-id", "1",
-		"--replica-id", "1",
-		"--admin-port", fmt.Sprintf("%d", adminPorts[0]),
-		"--grpc-port", fmt.Sprintf("%d", grpcPorts[0]),
+		"--raft-listen-address", fmt.Sprintf("0.0.0.0:%d", raftPorts[0]),
+		"--raft-raft-address", fmt.Sprintf("127.0.0.1:%d", raftPorts[0]),
+		"--raft-data-dir", dataDir,
+		"--raft-sm-type", "mvcc",
+		"--discovery-method", "static",
+		"--raft-peers", fmt.Sprintf("1=127.0.0.1:%d", raftPorts[0]),
+		"--raft-shard-id", "1",
+		"--raft-replica-id", "1",
+		"--server-admin-port", fmt.Sprintf("%d", adminPorts[0]),
+		"--server-grpc-port", fmt.Sprintf("%d", grpcPorts[0]),
 	}
 	args = append(args, extraArgs...)
 	args = append(args, ca.tlsFlags(t)...)
@@ -1574,17 +1574,17 @@ func startThreeNodesWithEtcd(t *testing.T) (adminPorts []int, etcdPort int, ca *
 		args := []string{
 			"start",
 			"--config", cfgPath,
-			"--listen", fmt.Sprintf("0.0.0.0:%d", ports[i]),
-			"--raft-address", fmt.Sprintf("127.0.0.1:%d", ports[i]),
-			"--data-dir", dataDirs[i],
-			"--sm", "mvcc",
-			"--discovery", "static",
-			"--peers", peersFlag,
-			"--member-identities", memberIDs,
-			"--shard-id", "1",
-			"--replica-id", fmt.Sprintf("%d", i+1),
-			"--admin-port", fmt.Sprintf("%d", adminPorts[i]),
-			"--grpc-port", fmt.Sprintf("%d", grpcPorts[i]),
+			"--raft-listen-address", fmt.Sprintf("0.0.0.0:%d", ports[i]),
+			"--raft-raft-address", fmt.Sprintf("127.0.0.1:%d", ports[i]),
+			"--raft-data-dir", dataDirs[i],
+			"--raft-sm-type", "mvcc",
+			"--discovery-method", "static",
+			"--raft-peers", peersFlag,
+			"--raft-member-identities", memberIDs,
+			"--raft-shard-id", "1",
+			"--raft-replica-id", fmt.Sprintf("%d", i+1),
+			"--server-admin-port", fmt.Sprintf("%d", adminPorts[i]),
+			"--server-grpc-port", fmt.Sprintf("%d", grpcPorts[i]),
 		}
 		args = append(args, nodeTLS[i]...)
 		startNode(t, bin, args, fmt.Sprintf("[etcd-node%d] ", i+1))
@@ -1612,7 +1612,7 @@ func startThreeNodesWithEtcd(t *testing.T) (adminPorts []int, etcdPort int, ca *
 	return adminPorts, etcdPort, ca
 }
 
-// systemGroup is the system Raft group (--shard-id 1). A database of a tenant
+// systemGroup is the system Raft group (--raft-shard-id 1). A database of a tenant
 // that is not raft-isolated is a keyspace of the shared store this group
 // replicates, whatever backend it names, so this group serves it.
 const systemGroup = 1
@@ -1898,16 +1898,16 @@ func TestEtcd_TwoDatabases_Isolated(t *testing.T) {
 
 	args := []string{
 		"start",
-		"--listen", fmt.Sprintf("0.0.0.0:%d", raftPorts[0]),
-		"--raft-address", fmt.Sprintf("127.0.0.1:%d", raftPorts[0]),
-		"--data-dir", dataDir,
-		"--sm", "mvcc",
-		"--discovery", "static",
-		"--peers", fmt.Sprintf("1=127.0.0.1:%d", raftPorts[0]),
-		"--shard-id", "1",
-		"--replica-id", "1",
-		"--admin-port", fmt.Sprintf("%d", adminPorts[0]),
-		"--grpc-port", fmt.Sprintf("%d", grpcPorts[0]),
+		"--raft-listen-address", fmt.Sprintf("0.0.0.0:%d", raftPorts[0]),
+		"--raft-raft-address", fmt.Sprintf("127.0.0.1:%d", raftPorts[0]),
+		"--raft-data-dir", dataDir,
+		"--raft-sm-type", "mvcc",
+		"--discovery-method", "static",
+		"--raft-peers", fmt.Sprintf("1=127.0.0.1:%d", raftPorts[0]),
+		"--raft-shard-id", "1",
+		"--raft-replica-id", "1",
+		"--server-admin-port", fmt.Sprintf("%d", adminPorts[0]),
+		"--server-grpc-port", fmt.Sprintf("%d", grpcPorts[0]),
 	}
 	args = append(args, ca.tlsFlags(t)...)
 

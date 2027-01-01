@@ -40,6 +40,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/internal/netport"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/statemachine"
@@ -74,38 +75,43 @@ func TestResolveCreateFunc_MVCC_ReturnsDifferentFromPebble(t *testing.T) {
 
 func TestResolveAutoConfig_QUICAutoSelectsPort(t *testing.T) {
 	cmd := newStartCmd()
-	f := &startFlags{
-		discoveryMethod: "multicast",
-		enableQUIC:      true,
-		quicPort:        63004, // default
-		host:            testBindHost,
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "multicast"},
+		Protocols: qrdbconfig.ProtocolsConfig{QUIC: true},
+		Server: qrdbconfig.ServerConfig{
+			QUICPort: 63004,
+			// default
+			Host: testBindHost,
+		},
+	}}
 
 	err := resolveAutoConfig(cmd, f)
 	require.NoError(t, err)
 
 	// QUIC port should have been auto-selected (not the default 63004,
 	// though it may coincidentally be 63004 if that port is free).
-	assert.NotEqual(t, 0, f.quicPort)
+	assert.NotEqual(t, 0, f.Server.QUICPort)
 	// Verify other auto-config fields were set.
-	assert.NotEqual(t, uint64(1), f.replicaID)
-	assert.Contains(t, f.dataDir, "/data/")
+	assert.NotEqual(t, uint64(1), f.Raft.ReplicaID)
+	assert.Contains(t, f.Raft.DataDir, "/data/")
 }
 
 func TestResolveAutoConfig_QUICDisabledSkipsAutoPort(t *testing.T) {
 	cmd := newStartCmd()
-	f := &startFlags{
-		discoveryMethod: "multicast",
-		enableQUIC:      false,
-		quicPort:        63004,
-		host:            testBindHost,
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "multicast"},
+		Protocols: qrdbconfig.ProtocolsConfig{QUIC: false},
+		Server: qrdbconfig.ServerConfig{
+			QUICPort: 63004,
+			Host:     testBindHost,
+		},
+	}}
 
 	err := resolveAutoConfig(cmd, f)
 	require.NoError(t, err)
 
 	// QUIC port should remain at the default when QUIC is disabled.
-	assert.Equal(t, 63004, f.quicPort)
+	assert.Equal(t, 63004, f.Server.QUICPort)
 }
 
 // ---------------------------------------------------------------------------
@@ -114,17 +120,19 @@ func TestResolveAutoConfig_QUICDisabledSkipsAutoPort(t *testing.T) {
 
 func TestResolveAutoConfig_ExplicitQUICPortPreserved(t *testing.T) {
 	cmd := newStartCmd()
-	require.NoError(t, cmd.Flags().Set("quic-port", "55555"))
-	f := &startFlags{
-		discoveryMethod: "dns",
-		enableQUIC:      true,
-		quicPort:        55555,
-		dnsDomain:       "example.com",
-	}
+	require.NoError(t, cmd.Flags().Set("server-quic-port", "55555"))
+	f := &startFlags{Config: qrdbconfig.Config{
+		Discovery: qrdbconfig.DiscoveryConfig{
+			Method:    "dns",
+			DNSDomain: "example.com",
+		},
+		Protocols: qrdbconfig.ProtocolsConfig{QUIC: true},
+		Server:    qrdbconfig.ServerConfig{QUICPort: 55555},
+	}}
 
 	err := resolveAutoConfig(cmd, f)
 	require.NoError(t, err)
-	assert.Equal(t, 55555, f.quicPort)
+	assert.Equal(t, 55555, f.Server.QUICPort)
 }
 
 // ---------------------------------------------------------------------------
@@ -201,16 +209,19 @@ func TestWaitForLeaderElection_ImmediateSuccess(t *testing.T) {
 
 func TestRunStart_InitializeNodeError(t *testing.T) {
 	dataDir := t.TempDir()
-	f := &startFlags{
-		dataDir:         dataDir,
-		smType:          "nonexistent-type",
-		discoveryMethod: "static",
-		listen:          "0.0.0.0:63001",
-		raftAddress:     "127.0.0.1:63001",
-		shardID:         1,
-		replicaID:       1,
-		host:            testBindHost,
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:       dataDir,
+			SMType:        "nonexistent-type",
+			ListenAddress: "0.0.0.0:63001",
+			RaftAddress:   "127.0.0.1:63001",
+			ShardID:       1,
+			ReplicaID:     1,
+		},
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		Server:    qrdbconfig.ServerConfig{Host: testBindHost},
+		Auth:      qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	err := runStart(f)
 	require.Error(t, err)
@@ -343,35 +354,48 @@ func TestAdminExists_OtherError(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestBuildServerConfig_AllFieldsPopulated(t *testing.T) {
-	f := &startFlags{
-		adminPort:            9001,
-		grpcPort:             9002,
-		quicPort:             9003,
-		enableREST:           true,
-		enableGRPC:           false,
-		enableQUIC:           true,
-		dataDir:              "/var/data",
-		deploymentID:         42,
-		shardID:              7,
-		replicaID:            3,
-		raftAddress:          "10.0.0.1:63001",
-		listen:               "0.0.0.0:63001",
-		smType:               "mvcc",
-		maxInMemLogSize:      1024,
-		maxTotalInMemLogSize: 4096,
-		snapshotEntries:      100,
-		compactionOverhead:   50,
-		join:                 true,
-		logLevel:             "debug",
-		logFormat:            "json",
-		discoveryMethod:      "dns",
-		multicastSecret:      "secret",
-		dnsDomain:            "example.com",
-		tlsCAFile:            "/ca.pem",
-		tlsCertFile:          "/cert.pem",
-		tlsKeyFile:           "/key.pem",
-		host:                 testBindHost,
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Server: qrdbconfig.ServerConfig{
+			AdminPort: 9001,
+			GRPCPort:  9002,
+			QUICPort:  9003,
+			Host:      testBindHost,
+		},
+		Protocols: qrdbconfig.ProtocolsConfig{
+			REST: true,
+			GRPC: false,
+			QUIC: true,
+		},
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:              "/var/data",
+			DeploymentID:         42,
+			ShardID:              7,
+			ReplicaID:            3,
+			RaftAddress:          "10.0.0.1:63001",
+			ListenAddress:        "0.0.0.0:63001",
+			SMType:               "mvcc",
+			MaxInMemLogSize:      1024,
+			MaxTotalInMemLogSize: 4096,
+			SnapshotEntries:      100,
+			CompactionOverhead:   50,
+			Join:                 true,
+		},
+		Logging: qrdbconfig.LoggingConfig{
+			Level:  "debug",
+			Format: "json",
+		},
+		Discovery: qrdbconfig.DiscoveryConfig{
+			Method:          "dns",
+			MulticastSecret: "secret",
+			DNSDomain:       "example.com",
+		},
+		TLS: qrdbconfig.TLSConfig{
+			CAFile:   "/ca.pem",
+			CertFile: "/cert.pem",
+			KeyFile:  "/key.pem",
+		},
+		Auth: qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	cfg, cfgErr := buildServerConfig(f)
 	if cfgErr != nil {
@@ -443,15 +467,15 @@ func TestKVServiceAdapter_ScanStale_DelegatesToScan(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestIsSingleNode_StaticZeroPeers(t *testing.T) {
-	f := &startFlags{discoveryMethod: "static", peers: []string{}}
+	f := &startFlags{Config: qrdbconfig.Config{Discovery: qrdbconfig.DiscoveryConfig{Method: "static"}, Raft: qrdbconfig.RaftConfig{Peers: ""}}}
 	assert.True(t, isSingleNode(f))
 }
 
 func TestIsSingleNode_MultiplePeers(t *testing.T) {
-	f := &startFlags{
-		discoveryMethod: "static",
-		peers:           []string{"1=10.0.0.1:63001", "2=10.0.0.2:63001", "3=10.0.0.3:63001"},
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		Raft:      qrdbconfig.RaftConfig{Peers: "1=10.0.0.1:63001,2=10.0.0.2:63001,3=10.0.0.3:63001"},
+	}}
 	assert.False(t, isSingleNode(f))
 }
 
@@ -673,20 +697,27 @@ func TestInitializeNode_MultiNodeMTLSConfig(t *testing.T) {
 	require.NoError(t, err)
 
 	dataDir := t.TempDir()
-	f := &startFlags{
-		smType:          "memory",
-		discoveryMethod: "dns",
-		dnsDomain:       "nonexistent.local",
-		dataDir:         dataDir,
-		listen:          "127.0.0.1:" + strconv.Itoa(port),
-		raftAddress:     "127.0.0.1:" + strconv.Itoa(port),
-		shardID:         1,
-		replicaID:       1,
-		deploymentID:    1,
-		logFormat:       "text",
-		logLevel:        "error",
-		host:            testBindHost,
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Raft: qrdbconfig.RaftConfig{
+			SMType:        "memory",
+			DataDir:       dataDir,
+			ListenAddress: "127.0.0.1:" + strconv.Itoa(port),
+			RaftAddress:   "127.0.0.1:" + strconv.Itoa(port),
+			ShardID:       1,
+			ReplicaID:     1,
+			DeploymentID:  1,
+		},
+		Discovery: qrdbconfig.DiscoveryConfig{
+			Method:    "dns",
+			DNSDomain: "nonexistent.local",
+		},
+		Logging: qrdbconfig.LoggingConfig{
+			Format: "text",
+			Level:  "error",
+		},
+		Server: qrdbconfig.ServerConfig{Host: testBindHost},
+		Auth:   qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	_, err = initializeNode(context.Background(), f, bundle, nil, audit.FailClosed)
 	// Expected to fail at bootstrap (DNS discovery finds no peers)
@@ -706,20 +737,25 @@ func TestInitializeNode_MultiNodeNilBundle(t *testing.T) {
 	require.NoError(t, err)
 
 	dataDir := t.TempDir()
-	f := &startFlags{
-		smType:          "memory",
-		discoveryMethod: "static",
-		peers:           []string{"1=127.0.0.1:" + strconv.Itoa(port), "2=127.0.0.2:63001"},
-		dataDir:         dataDir,
-		listen:          "127.0.0.1:" + strconv.Itoa(port),
-		raftAddress:     "127.0.0.1:" + strconv.Itoa(port),
-		shardID:         1,
-		replicaID:       1,
-		deploymentID:    1,
-		logFormat:       "text",
-		logLevel:        "error",
-		host:            testBindHost,
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Raft: qrdbconfig.RaftConfig{
+			SMType:        "memory",
+			Peers:         strings.Join([]string{"1=127.0.0.1:" + strconv.Itoa(port), "2=127.0.0.2:63001"}, ","),
+			DataDir:       dataDir,
+			ListenAddress: "127.0.0.1:" + strconv.Itoa(port),
+			RaftAddress:   "127.0.0.1:" + strconv.Itoa(port),
+			ShardID:       1,
+			ReplicaID:     1,
+			DeploymentID:  1,
+		},
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		Logging: qrdbconfig.LoggingConfig{
+			Format: "text",
+			Level:  "error",
+		},
+		Server: qrdbconfig.ServerConfig{Host: testBindHost},
+		Auth:   qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	// nil bundle means no mTLS config, but multi-node. Host creation
 	// may succeed but shard start could fail.
@@ -733,23 +769,10 @@ func TestInitializeNode_MultiNodeNilBundle(t *testing.T) {
 // overrides it.
 //
 // The assertion is on the RESOLVED FLAGS, not on which error a failed startup
-// happened to reach first. The earlier form set --sm to an unknown value, ran
-// the whole command, and required the resulting error to be *UnknownSMError,
-// reasoning that this proved the config had been read "without actually
-// starting a node". It started one: --sm is not validated until
-// resolveCreateFunc, deep inside runStart, so the command first resolved TLS,
-// created the data directory and bound the bootstrap Noise port -- all of
-// which can fail on their own. Under three concurrent copies of this package
-// it failed two runs in three, on
-//
-//	*clusterenroll.ServerError: bootstrap server (noise) failed to start:
-//	listen tcp 0.0.0.0:63006: bind: address already in use
-//
-// because 63006 is a fixed default port that every concurrent copy wants. The
-// test then read as a config-loading bug (go-qrdb#84). Resolving the flags and
-// reading them binds nothing and cannot lose a race; the unknown-SM error is
-// asserted directly, and deterministically, by
-// TestResolveCreateFunc_UnknownType_NoBackend_IncludesType.
+// happens to reach first. Running the whole command resolves TLS, creates the
+// data directory and binds the bootstrap Noise port, each of which can fail on
+// its own beside a concurrent copy of this package (go-qrdb#84). Resolving the
+// flags and reading them binds nothing and cannot lose a race.
 func TestNewStartCmd_ValidConfigFileApplied(t *testing.T) {
 	dir := t.TempDir()
 	cfgFile := filepath.Join(dir, "config.yaml")
@@ -782,31 +805,31 @@ tls:
 	require.NoError(t, os.WriteFile(cfgFile, []byte(yaml), 0o600))
 
 	cmd, f := newStartCmdWithFlags()
-	require.NoError(t, cmd.ParseFlags([]string{"--config", cfgFile, "--sm", "nonexistent"}))
+	require.NoError(t, cmd.ParseFlags([]string{"--config", cfgFile, "--raft-sm-type", "mvcc"}))
 	require.NoError(t, resolveStartFlags(cmd, f))
 
 	// Every section of the file reached the flags it feeds.
-	assert.Equal(t, filepath.Join(dir, "data"), f.dataDir)
-	assert.Equal(t, "10.0.0.99:63001", f.raftAddress)
+	assert.Equal(t, filepath.Join(dir, "data"), f.Raft.DataDir)
+	assert.Equal(t, "10.0.0.99:63001", f.Raft.RaftAddress)
 	// listen has no dedicated YAML key here, so it follows raft_address --
 	// the Raft transport bind, never the admin port.
-	assert.Equal(t, "10.0.0.99:63001", f.listen)
-	assert.Equal(t, uint64(5), f.deploymentID)
-	assert.Equal(t, uint64(3), f.shardID)
-	assert.Equal(t, uint64(7), f.replicaID)
-	assert.Equal(t, []string{"1=10.0.0.1:63001", "2=10.0.0.2:63001"}, f.peers)
-	assert.Equal(t, "static", f.discoveryMethod)
-	assert.Equal(t, 9100, f.adminPort)
-	assert.Equal(t, 9200, f.grpcPort)
-	assert.Equal(t, 9300, f.quicPort)
-	assert.True(t, f.enableREST)
-	assert.False(t, f.enableGRPC)
-	assert.True(t, f.enableQUIC)
-	assert.Equal(t, "json", f.logFormat)
-	assert.Equal(t, "debug", f.logLevel)
+	assert.Equal(t, "10.0.0.99:63001", f.Raft.ListenAddress)
+	assert.Equal(t, uint64(5), f.Raft.DeploymentID)
+	assert.Equal(t, uint64(3), f.Raft.ShardID)
+	assert.Equal(t, uint64(7), f.Raft.ReplicaID)
+	assert.Equal(t, []string{"1=10.0.0.1:63001", "2=10.0.0.2:63001"}, f.peers())
+	assert.Equal(t, "static", f.Discovery.Method)
+	assert.Equal(t, 9100, f.Server.AdminPort)
+	assert.Equal(t, 9200, f.Server.GRPCPort)
+	assert.Equal(t, 9300, f.Server.QUICPort)
+	assert.True(t, f.Protocols.REST)
+	assert.False(t, f.Protocols.GRPC)
+	assert.True(t, f.Protocols.QUIC)
+	assert.Equal(t, "json", f.Logging.Format)
+	assert.Equal(t, "debug", f.Logging.Level)
 
 	// The flag the operator set wins over the file's sm_type: "memory".
-	assert.Equal(t, "nonexistent", f.smType)
+	assert.Equal(t, "mvcc", f.Raft.SMType)
 }
 
 // ---------------------------------------------------------------------------

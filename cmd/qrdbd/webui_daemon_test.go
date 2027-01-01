@@ -27,6 +27,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 )
 
 // embeddedAsset returns the path, under the web root, of one file of the
@@ -64,10 +66,10 @@ func TestWebUIHandler_DaemonServesBundle(t *testing.T) {
 	serving := servingHook(t)
 	done := startDaemon(t, func(p daemonPorts) daemonLaunch {
 		f := standaloneStartFlags(dir, p, "memory")
-		f.authEnabled = true
+		f.Auth.Enabled = qrdbconfig.BoolPtr(true)
 		// No admin certificate is ever enrolled: the request below carries
 		// no credential at all, as a browser opening the UI does.
-		f.mtlsBindingPolicy = "enrolled"
+		f.Auth.MTLSBindingPolicy = "enrolled"
 		base = fmt.Sprintf("https://%s", net.JoinHostPort(testBindHost, strconv.Itoa(p.admin)))
 		return runStartLaunch(t, f, hookFired(serving))
 	})

@@ -21,6 +21,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
+	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 )
 
 // TestCeremonyCAFromBundle_UndecodableDER pins that a CA certificate or CA
@@ -71,7 +72,7 @@ func TestCeremonyCAFromBundle_UndecodableDER(t *testing.T) {
 // audit failure policy this build does not know before it builds any seal
 // service, rather than resolving it to either posture.
 func TestAwaitUnseal_UnknownAuditPolicy(t *testing.T) {
-	node, err := awaitUnseal(context.Background(), &startFlags{auditFailurePolicy: "sometimes"}, nil, nil, nil, nil, nil)
+	node, err := awaitUnseal(context.Background(), &startFlags{Config: qrdbconfig.Config{Auth: qrdbconfig.AuthConfig{AuditFailurePolicy: "sometimes"}}}, nil, nil, nil, nil, nil)
 	if node != nil {
 		t.Fatalf("awaitUnseal returned a node for an unknown audit policy")
 	}

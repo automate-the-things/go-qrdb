@@ -571,7 +571,7 @@ func testWatchReplayOverProtocol(t *testing.T, node *multiProtoNode, proto multi
 
 // watchRestartNode wraps a multiProtoNode with the process handle and start
 // arguments needed to cleanly SIGTERM and relaunch the SAME daemon against
-// the SAME --data-dir (no wipe, no --restore-backup-id) -- a plain restart,
+// the SAME --raft-data-dir (no wipe, no --restore-backup-id) -- a plain restart,
 // as opposed to backup_restore_test.go's disaster-recovery restore. It uses
 // an unencrypted ("none"-strategy) barrier so a restarted node unseals
 // itself (the shared waitForSelfUnsealed helper in backup_restore_test.go
@@ -603,19 +603,19 @@ func startWatchRestartNode(t *testing.T) *watchRestartNode {
 	args := []string{
 		"start",
 		"--config", cfgPath,
-		"--listen", fmt.Sprintf("0.0.0.0:%d", raftPort),
-		"--raft-address", fmt.Sprintf("127.0.0.1:%d", raftPort),
-		"--data-dir", dataDir,
-		"--sm", "mvcc",
-		"--discovery", "static",
-		"--peers", fmt.Sprintf("1=127.0.0.1:%d", raftPort),
-		"--shard-id", "1",
-		"--replica-id", "1",
-		"--admin-port", fmt.Sprintf("%d", restPort),
-		"--grpc-port", fmt.Sprintf("%d", grpcPort),
+		"--raft-listen-address", fmt.Sprintf("0.0.0.0:%d", raftPort),
+		"--raft-raft-address", fmt.Sprintf("127.0.0.1:%d", raftPort),
+		"--raft-data-dir", dataDir,
+		"--raft-sm-type", "mvcc",
+		"--discovery-method", "static",
+		"--raft-peers", fmt.Sprintf("1=127.0.0.1:%d", raftPort),
+		"--raft-shard-id", "1",
+		"--raft-replica-id", "1",
+		"--server-admin-port", fmt.Sprintf("%d", restPort),
+		"--server-grpc-port", fmt.Sprintf("%d", grpcPort),
 		"--auth-enabled",
-		"--enable-rest",
-		"--enable-grpc",
+		"--protocols-rest",
+		"--protocols-grpc",
 	}
 	args = append(args, ca.tlsFlags(t)...)
 
@@ -650,7 +650,7 @@ func startWatchRestartNode(t *testing.T) *watchRestartNode {
 
 // restart SIGTERMs the node's current process, waits for it to exit, and
 // relaunches it with the IDENTICAL start arguments against the SAME
-// --data-dir -- no wipe, no --restore-backup-id. This is the plain restart
+// --raft-data-dir -- no wipe, no --restore-backup-id. This is the plain restart
 // this test needs, distinct from restartWithOfflineRestore's disaster-
 // recovery path in backup_restore_test.go.
 func (n *watchRestartNode) restart(t *testing.T, prefix string) {
@@ -674,7 +674,7 @@ func (n *watchRestartNode) restart(t *testing.T, prefix string) {
 
 // TestWatchReplay_CLI_RestartSurvival proves the durability payoff of the
 // revision-cursor replay: changes seeded before a clean daemon restart
-// (SIGTERM, SAME --data-dir, no wipe) must still replay from the durable
+// (SIGTERM, SAME --raft-data-dir, no wipe) must still replay from the durable
 // MVCC revision index afterward, over both REST and gRPC.
 func TestWatchReplay_CLI_RestartSurvival(t *testing.T) {
 	node := startWatchRestartNode(t)
@@ -706,7 +706,7 @@ func TestWatchReplay_CLI_RestartSurvival(t *testing.T) {
 			}
 			if out != want.String() {
 				t.Fatalf("[%s] post-restart watch %s --start-revision %d replay = %q, want exactly %q -- "+
-					"the durable revision index must survive a clean daemon restart with the same --data-dir",
+					"the durable revision index must survive a clean daemon restart with the same --raft-data-dir",
 					proto.name, key, startRev, out, want.String())
 			}
 		})

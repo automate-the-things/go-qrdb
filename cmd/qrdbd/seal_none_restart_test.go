@@ -29,11 +29,14 @@ import (
 // each qrdbd start does, and closes it when the test ends.
 func bootSealSubsystem(t *testing.T, dir, strategy string) *sealSubsystem {
 	t.Helper()
-	f := &startFlags{
-		dataDir:      dir,
-		deploymentID: 1,
-		sealConfig:   qrdbconfig.SealConfig{Strategy: strategy, RootKeyPath: "seal-root"},
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Seal: qrdbconfig.SealConfig{Strategy: strategy, RootKeyPath: "seal-root"},
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:      dir,
+			DeploymentID: 1,
+		},
+		Auth: qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 	sub, err := initSealSubsystem(f, context.Background(), nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = sub.Close() })

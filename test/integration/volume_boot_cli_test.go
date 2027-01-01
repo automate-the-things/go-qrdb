@@ -17,7 +17,7 @@
 // cmd/qrdbd) against a volume pool whose configured mount does not exist,
 // proving the owner's 2026-10-06 ruling end to end: the DEFAULT is a loud,
 // non-zero-exit startup failure naming the inaccessible pool and the
-// override flag; --allow-degraded-volume-boot (or its config-file
+// override flag; --storage-allow-degraded-volume-boot (or its config-file
 // equivalent, storage.allow_degraded_volume_boot) is the explicit opt-in
 // that lets the node boot anyway. See docs/volume-pools/{architecture,
 // engineering,cli,user}.md.
@@ -72,20 +72,20 @@ func waitForOutput(out *nodeLog, want string, timeout time.Duration) bool {
 
 // singleNodeVolumeBootArgs returns the minimal `qrdbd start` argument list
 // for a single-node, single-shard boot against dataDir and cfgPath, plus
-// any extra args (e.g. "--allow-degraded-volume-boot"). qrdbdharness.Start
+// any extra args (e.g. "--storage-allow-degraded-volume-boot"). qrdbdharness.Start
 // reserves a port for every listener it would otherwise bind at a fixed
 // default.
 func singleNodeVolumeBootArgs(dataDir, cfgPath string, extra ...string) []string {
 	args := []string{
 		"start",
 		"--config", cfgPath,
-		"--data-dir", dataDir,
-		"--sm", "memory",
-		"--discovery", "static",
-		"--listen", "127.0.0.1:0",
-		"--raft-address", "127.0.0.1:0",
-		"--shard-id", "1",
-		"--replica-id", "1",
+		"--raft-data-dir", dataDir,
+		"--raft-sm-type", "memory",
+		"--discovery-method", "static",
+		"--raft-listen-address", "127.0.0.1:0",
+		"--raft-raft-address", "127.0.0.1:0",
+		"--raft-shard-id", "1",
+		"--raft-replica-id", "1",
 	}
 	return append(args, extra...)
 }
@@ -135,7 +135,7 @@ func TestQrdbdStart_UnopenableVolumePool_DefaultFailsLoud(t *testing.T) {
 
 // TestQrdbdStart_UnopenableVolumePool_DegradedBootOverrideStarts proves the
 // override: the SAME unopenable pool, but with
-// --allow-degraded-volume-boot, lets `qrdbd start` continue -- the node
+// --storage-allow-degraded-volume-boot, lets `qrdbd start` continue -- the node
 // reaches host construction (the data directory's host-id marker appears)
 // despite the pool that failed to open.
 func TestQrdbdStart_UnopenableVolumePool_DegradedBootOverrideStarts(t *testing.T) {
@@ -146,7 +146,7 @@ func TestQrdbdStart_UnopenableVolumePool_DegradedBootOverrideStarts(t *testing.T
 
 	out := &nodeLog{}
 	daemon, err := qrdbdharness.Start(binary,
-		singleNodeVolumeBootArgs(dataDir, cfgPath, "--allow-degraded-volume-boot"),
+		singleNodeVolumeBootArgs(dataDir, cfgPath, "--storage-allow-degraded-volume-boot"),
 		qrdbdharness.WithOutput(out))
 	if err != nil {
 		t.Fatalf("qrdbdharness.Start: %v", err)
@@ -158,7 +158,7 @@ func TestQrdbdStart_UnopenableVolumePool_DegradedBootOverrideStarts(t *testing.T
 	})
 
 	if err := qrdbdharness.WaitForNodeHost(dataDir, 30*time.Second); err != nil {
-		t.Fatalf("node never reached host construction under --allow-degraded-volume-boot: %v\noutput:\n%s", err, out.String())
+		t.Fatalf("node never reached host construction under --storage-allow-degraded-volume-boot: %v\noutput:\n%s", err, out.String())
 	}
 
 	if !waitForOutput(out, "broken", 30*time.Second) {

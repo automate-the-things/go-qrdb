@@ -29,7 +29,7 @@ import (
 // system encryption migration re-encrypts, and as what kind of store: the
 // pebble and mvcc state machines' own Pebble store in the host snapshot
 // directory, or the storage-generic state machines' per-replica stores under
-// sm/ in their --sm-storage backend, never a snapshot directory that is not a
+// sm/ in their --raft-sm-storage backend, never a snapshot directory that is not a
 // store. The vector store is always a Pebble store.
 func TestSystemMigrationStores_ClassifiesByStateMachine(t *testing.T) {
 	dataDir := t.TempDir()

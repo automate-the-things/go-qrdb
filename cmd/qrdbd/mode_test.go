@@ -32,41 +32,13 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 )
 
-// TestApplyConfigToFlags_ModeFromConfig verifies the YAML mode key reaches
-// the start flags when the CLI flag was not explicitly set.
-func TestApplyConfigToFlags_ModeFromConfig(t *testing.T) {
-	t.Parallel()
-
-	cmd := newStartCmd()
-	f := &startFlags{mode: "raft", host: testBindHost}
-	cfg := &qrdbconfig.Config{Mode: capabilities.ModeStandalone}
-	applyConfigToFlags(cmd, f, cfg)
-
-	assert.Equal(t, capabilities.ModeStandalone, f.mode)
-}
-
-// TestApplyConfigToFlags_ModeCLIPrecedence verifies an explicit --mode
-// flag wins over the YAML value.
-func TestApplyConfigToFlags_ModeCLIPrecedence(t *testing.T) {
-	t.Parallel()
-
-	cmd := newStartCmd()
-	require.NoError(t, cmd.Flags().Set("mode", "raft"))
-
-	f := &startFlags{mode: "raft"}
-	cfg := &qrdbconfig.Config{Mode: capabilities.ModeStandalone}
-	applyConfigToFlags(cmd, f, cfg)
-
-	assert.Equal(t, "raft", f.mode)
-}
-
 // TestBuildServerConfig_CarriesMode pins that the flag-derived server
 // config carries the run mode, so EffectiveCapabilities computes the
 // right profile for flags-only boots.
 func TestBuildServerConfig_CarriesMode(t *testing.T) {
 	t.Parallel()
 
-	f := &startFlags{mode: capabilities.ModeStandalone, adminPort: 63002, host: testBindHost}
+	f := &startFlags{Config: qrdbconfig.Config{Mode: capabilities.ModeStandalone, Server: qrdbconfig.ServerConfig{AdminPort: 63002, Host: testBindHost}}}
 	cfg, cfgErr := buildServerConfig(f)
 	if cfgErr != nil {
 		t.Fatalf("buildServerConfig: %v", cfgErr)
@@ -87,11 +59,8 @@ func capabilitiesFromYAML(t *testing.T, mode, yaml string) capabilities.Capabili
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "qrdbd.yaml")
 	require.NoError(t, os.WriteFile(path, []byte("mode: "+mode+"\nraft:\n  sm_type: mvcc\n"+yaml), 0o600))
-	cfg, err := qrdbconfig.Load(path)
-	require.NoError(t, err)
 
-	f := &startFlags{host: testBindHost}
-	applyConfigToFlags(newStartCmd(), f, cfg)
+	f := resolveWithArgs(t, "--config", path)
 	profile, err := nodeCapabilities(f)
 	require.NoError(t, err)
 	require.Equal(t, mode, profile.Mode)
@@ -154,11 +123,11 @@ func TestNodeCapabilities_Lock(t *testing.T) {
 func TestNodeCapabilities_Refusals(t *testing.T) {
 	t.Parallel()
 
-	_, err := nodeCapabilities(&startFlags{mode: capabilities.ModeStandalone})
+	_, err := nodeCapabilities(&startFlags{Config: qrdbconfig.Config{Mode: capabilities.ModeStandalone}})
 	var noHost *MissingBindHostError
 	require.ErrorAs(t, err, &noHost)
 
-	_, err = nodeCapabilities(&startFlags{mode: capabilities.ModeRaft, host: testBindHost, smType: "no-such-sm"})
+	_, err = nodeCapabilities(&startFlags{Config: qrdbconfig.Config{Mode: capabilities.ModeRaft, Server: qrdbconfig.ServerConfig{Host: testBindHost}, Raft: qrdbconfig.RaftConfig{SMType: "no-such-sm"}}})
 	var unknown *UnknownSMError
 	require.ErrorAs(t, err, &unknown)
 	assert.Equal(t, "no-such-sm", unknown.Name)
@@ -192,7 +161,7 @@ func TestLocalDataPlaneCloser_ClosesBackendThenStorage(t *testing.T) {
 	assert.Error(t, err, "storage must be closed by the closer")
 }
 
-// TestResolveCreateFunc_SMStorage pins the --sm-storage rules on the
+// TestResolveCreateFunc_SMStorage pins the --raft-sm-storage rules on the
 // flags-only boot path. Which state machines are storage-generic is the
 // registry's answer (Descriptor.StorageGeneric), so a new storage-generic type
 // needs no change here.

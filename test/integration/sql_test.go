@@ -65,21 +65,21 @@ func startSingleNodeSQL(t *testing.T, bin, stateMachine string) (adminPort, mysq
 
 	args := []string{
 		"start",
-		"--listen", fmt.Sprintf("0.0.0.0:%d", raftPorts[0]),
-		"--raft-address", fmt.Sprintf("127.0.0.1:%d", raftPorts[0]),
-		"--data-dir", dataDir,
-		"--sm", stateMachine,
-		"--discovery", "static",
-		"--peers", fmt.Sprintf("1=127.0.0.1:%d", raftPorts[0]),
-		"--shard-id", "1",
-		"--replica-id", "1",
-		"--admin-port", fmt.Sprintf("%d", adminPorts[0]),
-		"--grpc-port", fmt.Sprintf("%d", grpcPorts[0]),
-		"--enable-mysql",
-		"--mysql-port", fmt.Sprintf("%d", mysqlPorts[0]),
-		"--enable-pgsql",
-		"--pgsql-port", fmt.Sprintf("%d", pgsqlPorts[0]),
-		"--sql-database", "qrdb",
+		"--raft-listen-address", fmt.Sprintf("0.0.0.0:%d", raftPorts[0]),
+		"--raft-raft-address", fmt.Sprintf("127.0.0.1:%d", raftPorts[0]),
+		"--raft-data-dir", dataDir,
+		"--raft-sm-type", stateMachine,
+		"--discovery-method", "static",
+		"--raft-peers", fmt.Sprintf("1=127.0.0.1:%d", raftPorts[0]),
+		"--raft-shard-id", "1",
+		"--raft-replica-id", "1",
+		"--server-admin-port", fmt.Sprintf("%d", adminPorts[0]),
+		"--server-grpc-port", fmt.Sprintf("%d", grpcPorts[0]),
+		"--protocols-mysql",
+		"--server-mysql-port", fmt.Sprintf("%d", mysqlPorts[0]),
+		"--protocols-postgresql",
+		"--server-pgsql-port", fmt.Sprintf("%d", pgsqlPorts[0]),
+		"--sql-default-database", "qrdb",
 	}
 	args = append(args, ca.tlsFlags(t)...)
 
@@ -132,21 +132,21 @@ func startSingleNodeWithSQLOnboarding(t *testing.T) (adminPort, mysqlPort, pgsql
 	args := []string{
 		"start",
 		"--config", cfgPath,
-		"--listen", fmt.Sprintf("0.0.0.0:%d", raftPorts[0]),
-		"--raft-address", fmt.Sprintf("127.0.0.1:%d", raftPorts[0]),
-		"--data-dir", dataDir,
-		"--sm", "mvcc",
-		"--discovery", "static",
-		"--peers", fmt.Sprintf("1=127.0.0.1:%d", raftPorts[0]),
-		"--shard-id", "1",
-		"--replica-id", "1",
-		"--admin-port", fmt.Sprintf("%d", adminPorts[0]),
-		"--grpc-port", fmt.Sprintf("%d", grpcPorts[0]),
-		"--enable-mysql",
-		"--mysql-port", fmt.Sprintf("%d", mysqlPorts[0]),
-		"--enable-pgsql",
-		"--pgsql-port", fmt.Sprintf("%d", pgsqlPorts[0]),
-		"--sql-database", "qrdb",
+		"--raft-listen-address", fmt.Sprintf("0.0.0.0:%d", raftPorts[0]),
+		"--raft-raft-address", fmt.Sprintf("127.0.0.1:%d", raftPorts[0]),
+		"--raft-data-dir", dataDir,
+		"--raft-sm-type", "mvcc",
+		"--discovery-method", "static",
+		"--raft-peers", fmt.Sprintf("1=127.0.0.1:%d", raftPorts[0]),
+		"--raft-shard-id", "1",
+		"--raft-replica-id", "1",
+		"--server-admin-port", fmt.Sprintf("%d", adminPorts[0]),
+		"--server-grpc-port", fmt.Sprintf("%d", grpcPorts[0]),
+		"--protocols-mysql",
+		"--server-mysql-port", fmt.Sprintf("%d", mysqlPorts[0]),
+		"--protocols-postgresql",
+		"--server-pgsql-port", fmt.Sprintf("%d", pgsqlPorts[0]),
+		"--sql-default-database", "qrdb",
 	}
 	args = append(args, ca.tlsFlags(t)...)
 
@@ -242,22 +242,22 @@ func startThreeNodeClusterWithSQL(t *testing.T) *sqlCluster {
 		dataDir := t.TempDir()
 		args := []string{
 			"start",
-			"--listen", fmt.Sprintf("0.0.0.0:%d", raftPorts[i]),
-			"--raft-address", fmt.Sprintf("127.0.0.1:%d", raftPorts[i]),
-			"--data-dir", dataDir,
-			"--sm", "mvcc",
-			"--discovery", "static",
-			"--peers", peersFlag,
-			"--member-identities", memberIDs,
-			"--shard-id", "1",
-			"--replica-id", fmt.Sprintf("%d", i+1),
-			"--admin-port", fmt.Sprintf("%d", adminPorts[i]),
-			"--grpc-port", fmt.Sprintf("%d", grpcPorts[i]),
-			"--enable-mysql",
-			"--mysql-port", fmt.Sprintf("%d", mysqlPorts[i]),
-			"--enable-pgsql",
-			"--pgsql-port", fmt.Sprintf("%d", pgsqlPorts[i]),
-			"--sql-database", sqlClusterDatabase,
+			"--raft-listen-address", fmt.Sprintf("0.0.0.0:%d", raftPorts[i]),
+			"--raft-raft-address", fmt.Sprintf("127.0.0.1:%d", raftPorts[i]),
+			"--raft-data-dir", dataDir,
+			"--raft-sm-type", "mvcc",
+			"--discovery-method", "static",
+			"--raft-peers", peersFlag,
+			"--raft-member-identities", memberIDs,
+			"--raft-shard-id", "1",
+			"--raft-replica-id", fmt.Sprintf("%d", i+1),
+			"--server-admin-port", fmt.Sprintf("%d", adminPorts[i]),
+			"--server-grpc-port", fmt.Sprintf("%d", grpcPorts[i]),
+			"--protocols-mysql",
+			"--server-mysql-port", fmt.Sprintf("%d", mysqlPorts[i]),
+			"--protocols-postgresql",
+			"--server-pgsql-port", fmt.Sprintf("%d", pgsqlPorts[i]),
+			"--sql-default-database", sqlClusterDatabase,
 		}
 		args = append(args, nodeTLS[i]...)
 
@@ -289,7 +289,7 @@ func startThreeNodeClusterWithSQL(t *testing.T) *sqlCluster {
 	return c
 }
 
-// sqlClusterDatabase is the --sql-database every sqlCluster node serves. It
+// sqlClusterDatabase is the --sql-default-database every sqlCluster node serves. It
 // matches the DSN waitForMySQL builds ("/qrdb").
 const sqlClusterDatabase = "qrdb"
 
