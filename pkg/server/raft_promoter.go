@@ -16,17 +16,13 @@ package server
 import (
 	"context"
 	"errors"
-	"maps"
-	"slices"
 	"strconv"
 	"time"
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
-	"github.com/jeremyhahn/go-qrdb/pkg/release"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
-	"github.com/jeremyhahn/go-qrdb/pkg/shard"
 )
 
 // raftPromoter adapts the shared *quicraft.Host to the Promoter interface and
@@ -45,7 +41,7 @@ type raftPromoter struct {
 var _ groupMemberAdder = (*raftPromoter)(nil)
 
 // newRaftPromoter creates a raftPromoter over the shared host. host must be
-// non-nil. A nil gate checks neither releases nor features before a change.
+// non-nil. A nil gate checks no features before a replica is added.
 func newRaftPromoter(host *quicraft.Host, gate *featuregate.Gate) *raftPromoter {
 	return &raftPromoter{host: host, gate: gate}
 }
@@ -73,9 +69,6 @@ func (p *raftPromoter) PromoteObserver(ctx context.Context, shardID, replicaID u
 	if err != nil {
 		return err
 	}
-	if err := p.checkOneRelease(ctx, shardID, raftAddr); err != nil {
-		return err
-	}
 	if err := p.awaitCaughtUp(ctx, shardID, replicaID); err != nil {
 		return err
 	}
@@ -90,71 +83,6 @@ func (p *raftPromoter) PromoteObserver(ctx context.Context, shardID, replicaID u
 	case result := <-rs.ResultC():
 		return result.Err
 	}
-}
-
-// mixedReleaseError refuses a membership change of a group whose live nodes,
-// the changed replica's among them, run different releases.
-type mixedReleaseError struct {
-	ShardID uint64
-
-	// Address is the Raft address of the node that announces Release, which
-	// is not Local, the release of this node.
-	Address, Release, Local string
-}
-
-func (e *mixedReleaseError) Error() string {
-	return "server: the members of shard " + strconv.FormatUint(e.ShardID, 10) +
-		" stay as they are while its nodes run two releases: the node at " + e.Address +
-		" runs " + strconv.Quote(e.Release) + " and this one " + strconv.Quote(e.Local)
-}
-
-// checkOneRelease returns nil when every live node of shardID's group, and the
-// node at raftAddr, announces the release this node runs. It returns
-// *mixedReleaseError when one announces another release. During a rolling
-// upgrade the group so keeps the members it has until all its nodes run one
-// release.
-//
-// The gate reads the releases afresh from the live member records, as it does
-// for an add to the system shard, and its refusals of a member's node there
-// (a release that is not adjacent, a feature the cluster has activated) defer
-// the change too. A member with no live record is silent and does not count;
-// the node at raftAddr has to have one.
-func (p *raftPromoter) checkOneRelease(ctx context.Context, shardID uint64, raftAddr string) error {
-	if p.gate == nil {
-		return nil
-	}
-	self, err := p.gate.AdvertisedSelf()
-	if err != nil {
-		return err
-	}
-	m, err := p.host.SyncGetShardMembership(ctx, shardID)
-	if err != nil {
-		return err
-	}
-	addrs := []string{raftAddr}
-	for _, members := range []map[uint64]string{m.Nodes, m.Observers, m.Witnesses} {
-		addrs = slices.AppendSeq(addrs, maps.Values(members))
-	}
-	slices.Sort(addrs)
-	for _, addr := range slices.Compact(addrs) {
-		if addr == self.Address {
-			continue
-		}
-		binding, err := p.gate.AdmitReplicaAt(shard.ShardKV, addr)
-		var silent *featuregate.UnannouncedCandidateError
-		if addr != raftAddr && errors.As(err, &silent) {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		for _, announced := range binding.CandidateReleases {
-			if announced != release.Version() {
-				return &mixedReleaseError{ShardID: shardID, Address: addr, Release: announced, Local: release.Version()}
-			}
-		}
-	}
-	return nil
 }
 
 // observerCatchUpWait bounds how long one promotion waits for the observer to
@@ -234,17 +162,33 @@ func (p *raftPromoter) members(ctx context.Context, shardID uint64) (groupMember
 // existing cluster node, so the identity committed with it is the one the
 // cluster already committed for that host.
 //
-// The gate's attestation, release and feature checks all apply, and the group's
-// nodes must run one release with the new one (checkOneRelease). A refused
-// replica stays placed, and a later pass asks again.
+// The gate's attestation, release and feature checks all apply, with one
+// refusal set aside: a feature that is not activated, and that the node lacks
+// while the group's present members all have it. A group is founded on one
+// node, so while a cluster runs two releases a founder on the newer one has
+// every feature of that release, and a replica the placement entry already
+// lists on a node of the older release would wait until the upgrade ends. The
+// group founded from its whole list would have had that replica from the start.
+//
+// Setting it aside is safe because activation, and not the group's membership,
+// decides what the group's entries hold. A writer uses a feature only after
+// its activation, and the activation completes only once every committed
+// member of the system shard has acknowledged it. The gate gives this refusal
+// for such a member alone (see unusedFeatureError in package featuregate), so
+// an activation that starts between the check and the add waits for this node
+// too, and the node acknowledges it only on a release that has the feature. An
+// activated feature, and one decided activated whose round still runs, refuse
+// the node here as everywhere else.
 func (p *raftPromoter) addObserver(ctx context.Context, shardID, replicaID uint64, raftAddr string) error {
 	if p.gate != nil {
-		if err := p.gate.AdmitReplica(shardID, raftAddr); err != nil {
+		err := p.gate.AdmitReplica(shardID, raftAddr)
+		var unused interface {
+			error
+			FeatureUnused() bool
+		}
+		if err != nil && (!errors.As(err, &unused) || !unused.FeatureUnused()) {
 			return err
 		}
-	}
-	if err := p.checkOneRelease(ctx, shardID, raftAddr); err != nil {
-		return err
 	}
 	identity, err := service.ResolveMemberIdentity(ctx, p.host, shardID, replicaID, raftAddr, "")
 	if err != nil {
