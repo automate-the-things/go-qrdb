@@ -76,8 +76,8 @@ type PrefixWatcher interface {
 //
 // The feed reads the watch hub on its own goroutine and the hub never waits
 // for a watcher, so nothing here holds up the apply path. When its watch ends
-// (it fell behind, or a snapshot replaced the store) the feed opens another
-// from the revision after the last one it was handed, and the store's history
+// (it fell behind), and when a snapshot replaced the store, which not every
+// store ends its watches for, the feed opens another from the revision after the last one it was handed, and the store's history
 // supplies what lies between. Where that history was compacted, the feed
 // raises the difference between the holds it last knew and those that stand:
 // a hold both placed and lifted inside the gap is then not reported. It does
@@ -93,6 +93,9 @@ type Feed struct {
 	changed func(ID)
 	cancel  context.CancelFunc
 	done    chan struct{}
+	// recovered holds a value once a snapshot replaced the store, until the
+	// feed has opened another watch for it.
+	recovered chan struct{}
 
 	// last is the revision up to which every change was raised, and standing
 	// the holds that stand by what was raised. Only what starts the feed's
@@ -122,7 +125,8 @@ type Feed struct {
 // OpenFeed starts the feed of the holds in store, whose changes watches
 // delivers. Every change applied after it returns is raised; the holds that
 // already stand are not. The feed runs until ctx ends or Close is called.
-func OpenFeed(ctx context.Context, watches PrefixWatcher, store *Store, logger *slog.Logger) (*Feed, error) {
+// onRecovered is that of View.Follow.
+func OpenFeed(ctx context.Context, watches PrefixWatcher, onRecovered func(func()) (stop func()), store *Store, logger *slog.Logger) (*Feed, error) {
 	if watches == nil {
 		return nil, &FeedError{Op: "open", Err: errors.New("a watch service is required")}
 	}
@@ -136,16 +140,30 @@ func OpenFeed(ctx context.Context, watches PrefixWatcher, store *Store, logger *
 	f.watches = watches
 	ctx, cancel := context.WithCancel(ctx)
 	f.cancel = cancel
+	stop := onRecovered(f.signalRecovered)
 	w, err := f.start(ctx)
 	if err != nil {
 		if w != nil {
 			_ = w.Close()
 		}
+		stop()
 		cancel()
 		return nil, err
 	}
-	go f.run(ctx, w)
+	go func() {
+		defer stop()
+		f.run(ctx, w)
+	}()
 	return f, nil
+}
+
+// signalRecovered tells the feed that a snapshot replaced the store. It does
+// not block: one value covers every recovery the feed has not acted on.
+func (f *Feed) signalRecovered() {
+	select {
+	case f.recovered <- struct{}{}:
+	default:
+	}
 }
 
 // start opens the feed's first watch and reads the holds that stand, which
@@ -186,6 +204,7 @@ func newFeed(keys func(ctx context.Context, prefix string) ([]string, error), lo
 		logger:    logger,
 		stream:    stream,
 		done:      make(chan struct{}),
+		recovered: make(chan struct{}, 1),
 		listeners: make(map[*Listener]struct{}),
 	}, nil
 }
@@ -241,9 +260,9 @@ func (f *Feed) run(ctx context.Context, w watch.Watcher) {
 	defer f.endListeners()
 	backoff := feedBackoff
 	for {
-		before := f.last
+		before, recovered := f.last, false
 		if w != nil {
-			f.consume(ctx, w)
+			recovered = f.consume(ctx, w)
 		}
 		if ctx.Err() != nil {
 			return
@@ -251,16 +270,18 @@ func (f *Feed) run(ctx context.Context, w watch.Watcher) {
 		if f.last != before {
 			backoff = feedBackoff
 		}
-		if w != nil {
-			f.logger.Warn("holds: the watch on the hold records ended; opening it again",
-				slog.Any("error", w.Err()))
+		if !recovered {
+			if w != nil {
+				f.logger.Warn("holds: the watch on the hold records ended; opening it again",
+					slog.Any("error", w.Err()))
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(backoff):
+			}
+			backoff = min(2*backoff, feedBackoffCap)
 		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(backoff):
-		}
-		backoff = min(2*backoff, feedBackoffCap)
 		next, err := f.reopen(ctx)
 		if err != nil && ctx.Err() == nil {
 			f.logger.Warn("holds: opening the watch on the hold records failed; will retry",
@@ -270,9 +291,10 @@ func (f *Feed) run(ctx context.Context, w watch.Watcher) {
 	}
 }
 
-// consume raises the changes w delivers until it or ctx ends, and closes it.
-// While the standing holds were not read at start, it reads them.
-func (f *Feed) consume(ctx context.Context, w watch.Watcher) {
+// consume raises the changes w delivers until it or ctx ends, or a snapshot
+// replaced the store, which it reports, and closes w. While the standing holds
+// were not read at start, it reads them.
+func (f *Feed) consume(ctx context.Context, w watch.Watcher) (recovered bool) {
 	defer func() { _ = w.Close() }()
 	backoff := feedBackoff
 	var readAgain <-chan time.Time
@@ -282,7 +304,20 @@ func (f *Feed) consume(ctx context.Context, w watch.Watcher) {
 	for {
 		select {
 		case <-ctx.Done():
-			return
+			return false
+		case <-f.recovered:
+			// What the watch delivered before the recovery comes first.
+			for {
+				select {
+				case resp, ok := <-w.Events():
+					if ok {
+						f.take(resp)
+						continue
+					}
+				default:
+				}
+				return true
+			}
 		case <-readAgain:
 			readAgain = nil
 			if err := f.readBaseline(ctx); err != nil && ctx.Err() == nil {
@@ -293,18 +328,23 @@ func (f *Feed) consume(ctx context.Context, w watch.Watcher) {
 			}
 		case resp, ok := <-w.Events():
 			if !ok {
-				return
+				return false
 			}
-			if len(resp.Events) == 0 {
-				continue
-			}
-			for _, change := range resp.Events {
-				f.apply(change)
-			}
-			// A revision's changes arrive in one response, so this one is whole.
-			f.last = max(f.last, resp.Revision)
+			f.take(resp)
 		}
 	}
+}
+
+// take raises the changes of one response.
+func (f *Feed) take(resp watch.WatchResponse) {
+	if len(resp.Events) == 0 {
+		return
+	}
+	for _, change := range resp.Events {
+		f.apply(change)
+	}
+	// A revision's changes arrive in one response, so this one is whole.
+	f.last = max(f.last, resp.Revision)
 }
 
 // apply raises the event of one change to a hold record. The key alone names

@@ -929,8 +929,8 @@ var (
 )
 
 // OnSnapshotRecovered registers fn to run after every RecoverFromSnapshot of
-// an MVCCStateMachine in this process that succeeded, and returns a function
-// that unregisters it. A recovery replaces the store's records without a
+// an MVCCStateMachine or a PebbleStateMachine in this process that succeeded,
+// and returns a function that unregisters it. A recovery replaces the store's records without a
 // watch event for any of them, so a watcher that acts on records (the
 // database catalog watch) runs a full pass of its own when fn runs. fn runs
 // on the recovering goroutine, after the state machine's lock is released,

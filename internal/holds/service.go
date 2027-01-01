@@ -109,12 +109,16 @@ func Follow(ctx context.Context, s *Service, w WatchPrefixer, onRecovered func(f
 	viewDone, err := s.view.Follow(ctx, w, onRecovered)
 
 	s.feed.watches = w
+	stop := onRecovered(s.feed.signalRecovered)
 	watcher, feedErr := s.feed.start(ctx)
 	if feedErr != nil {
 		s.feed.logger.Warn("holds: starting the hold events failed in part; will retry",
 			slog.Any("error", feedErr))
 	}
-	go s.feed.run(ctx, watcher)
+	go func() {
+		defer stop()
+		s.feed.run(ctx, watcher)
+	}()
 
 	stopped := make(chan struct{})
 	go func() {
