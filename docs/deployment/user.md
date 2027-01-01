@@ -101,7 +101,7 @@ Peer-only rules. Allow these from the other two voters only:
   certificates binds neither 63006 nor 63007.
 - TCP 63007: needed only when `cluster_join.enabled` is set, and only from a
   joining node.
-- UDP 63777: needed only with `--discovery multicast`, on the voters' segment.
+- UDP 63777: needed only with `--discovery-method multicast`, on the voters' segment.
 
 Client-facing rules. Allow these from clients **and** from the other two voters:
 

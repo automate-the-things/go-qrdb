@@ -88,7 +88,7 @@ LeaseRead is a sub-millisecond consistency level based on the **Raft PhD thesis 
 go-qrdb's Raft adapter (`pkg/backend/raft/adapter.go`) sends `Strong`, `LeaseRead`
 and `Linearizable` down the same path, go-quicraft's `SyncRead` (ReadIndex). Whether
 the leader may answer that read from its lease is the shard's lease setting
-(`raft.lease_read`, `--lease-read`), which defaults to `true`
+(`raft.lease_read`, `--raft-lease-read`), which defaults to `true`
 (`pkg/config/config.go`). So the three levels give the same guarantee.
 
 The lease is measured on the leader's **monotonic** clock and anchored at the

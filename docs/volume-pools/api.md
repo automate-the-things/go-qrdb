@@ -142,7 +142,7 @@ paginated, because a cluster has a handful of pools.
 | Move from an encrypted pool to an unencrypted one without `allow_unencrypted_destination`, or under it with no audit sink | 409 | `FAILED_PRECONDITION` | `StatusFailedPrecondition` | `FAILED_PRECONDITION` |
 | The move journal changed under every compare-and-swap | 409 | `ABORTED` | `StatusAborted` | `ABORTED` |
 | Reservation conflict after bounded retries | 409 | `ABORTED` | `StatusAborted` | `ABORTED` |
-| Pool unavailable on the answering node (includes a `Lockable` volume that failed to unlock, or a pool this node skipped at boot under `--allow-degraded-volume-boot`) | 503 | `UNAVAILABLE` | `StatusUnavailable` | `UNAVAILABLE` |
+| Pool unavailable on the answering node (includes a `Lockable` volume that failed to unlock, or a pool this node skipped at boot under `--storage-allow-degraded-volume-boot`) | 503 | `UNAVAILABLE` | `StatusUnavailable` | `UNAVAILABLE` |
 
 The typed errors behind each row are listed in
 [engineering.md](engineering.md#error-semantics). The embedded transport

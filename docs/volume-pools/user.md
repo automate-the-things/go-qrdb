@@ -131,14 +131,14 @@ names every pool it couldn't open and why, so you fix the mount and retry:
 ```bash
 qrdbd start --config qrdbd.yaml
 # volume: 1 volume pool(s) failed to open at boot (pass
-# --allow-degraded-volume-boot to start anyway, serving every volume and
+# --storage-allow-degraded-volume-boot to start anyway, serving every volume and
 # database this node can): "fast" (provider "dir"): stat /mnt/nvme-a: no
 # such file or directory;
 ```
 
 If you'd rather bring the node up serving everything it CAN while that one
 mount is fixed -- for example, during a maintenance window on one disk --
-pass `--allow-degraded-volume-boot` (or set `storage.allow_degraded_volume_boot:
+pass `--storage-allow-degraded-volume-boot` (or set `storage.allow_degraded_volume_boot:
 true` in the node's config). The node starts, the failed pool's tenants are
 refused on this node only (other nodes may still serve them), and the skip
 is never silent: it's an ERROR in this node's log, visible in
@@ -150,7 +150,7 @@ without the flag to go back to the stricter default.
 
 | You see | Meaning | Do |
 |---|---|---|
-| `qrdbd start` fails immediately naming a pool | the default: a configured volume pool could not be opened | fix the mount/device, or pass `--allow-degraded-volume-boot` to start anyway (see above) |
+| `qrdbd start` fails immediately naming a pool | the default: a configured volume pool could not be opened | fix the mount/device, or pass `--storage-allow-degraded-volume-boot` to start anyway (see above) |
 | `volume-pool get` shows a node `unmapped` | that node's configuration does not map the pool | add the mapping and restart the node |
 | a node `unavailable` | the node mapped the pool but could not open it: missing directory, not writable, device absent | fix the directory or device; the node reports again within seconds |
 | a node `locked` | an encrypted pool's device is locked because that node is sealed, or its unlock failed at the last unseal | unseal (or re-unseal) the node; if it stays locked after that, check the provider's detail text for the underlying device error |

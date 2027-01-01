@@ -177,8 +177,8 @@ and data directory. No host name or address is written into the harness.
    from the image over that node's own certificate. Every founder's
    identity goes into every founder's member list.
 2. **Static bootstrap.** Each node starts as container
-   `clusterproof-<name>`. Every node gets the same `--peers` and
-   `--member-identities` lists, its own `--replica-id`, and the TLS and data
+   `clusterproof-<name>`. Every node gets the same `--raft-peers` and
+   `--raft-member-identities` lists, its own `--replica-id`, and the TLS and data
    directories mounted in.
 3. **First boot.** Each node goes through the first-boot ceremony over REST,
    in parallel ([../firstboot/](../firstboot/architecture.md)). A node whose
@@ -282,7 +282,7 @@ later change is a configuration or a single implementation, not a redesign.
 | Binary or container on the nodes | **the `qrdbd` container**: each node runs the image built from the repository's release `Dockerfile`, the same image a hosted deployment runs | the inventory names the image and the nodes, and container mode brings them up ([Bring-up: BOOT-01](#bring-up-boot-01)); the targets file's `exec`, `signal` and `restart` templates address the node's container, so every fault is a target operation, not a hard-coded command |
 | Seal types | **every seal type the release candidate ships**: the gate is run once per seal type | `PROOF_SEAL`: a run names the seal type it proves, and the run record and verdict carry it ([Seal types](#seal-types)); the cluster under test is configured outside the harness |
 | Soak length | **24 h** for every gate run, and **one 72 h** soak before the release-candidate tag | `PROOF_DURATION` |
-| Lease reads | `raft.lease_read` **stays the default (`true`)**, and the gate runs with it on. A problem the proof finds in lease reads is fixed, not avoided by turning them off; the rate nemesis (`pause` on any deployment, `clock-rate` through `adjtimex(2)` on a kernel per replica) and the in-CI lease probe are what exercise them, in bound and out of it ([engineering.md](engineering.md#the-rate-nemesis)) | the cluster's configuration (container mode pins `--lease-read=true` and the `--check-quorum=true` it requires on every node, so the image's file cannot turn them off); the operator declares the read mode in the targets file and the bundle records it with the node's configuration digest |
+| Lease reads | `raft.lease_read` **stays the default (`true`)**, and the gate runs with it on. A problem the proof finds in lease reads is fixed, not avoided by turning them off; the rate nemesis (`pause` on any deployment, `clock-rate` through `adjtimex(2)` on a kernel per replica) and the in-CI lease probe are what exercise them, in bound and out of it ([engineering.md](engineering.md#the-rate-nemesis)) | the cluster's configuration (container mode pins `--raft-lease-read=true` and the `--raft-check-quorum=true` it requires on every node, so the image's file cannot turn them off); the operator declares the read mode in the targets file and the bundle records it with the node's configuration digest |
 
 ## What this feature does not do
 

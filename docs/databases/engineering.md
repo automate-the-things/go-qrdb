@@ -1516,7 +1516,7 @@ Each requirement lands with the tests named here.
   database with a new generation.
 - **Node defaults.** `database_defaults` replaces the standalone
   `databases[0].backend` node-wide override; SQL `CREATE DATABASE` and
-  `--sql-database` create through the defaults; `storage.backend` and
+  `--sql-default-database` create through the defaults; `storage.backend` and
   `raft.sm_type` configure the control plane only. The capability report does
   not gate MVCC, transactions, leases, watches or locks on raft mode, since
   every database serves them; cluster, backup, rebalance and etcd remain
@@ -1524,7 +1524,7 @@ Each requirement lands with the tests named here.
   databases on memory, file, pebble and objstore puts each database's files
   where its binding says and nowhere else, and the control-plane store holds
   none of them; SQL `CREATE DATABASE` produces the default backend; changing
-  `--sm` changes no database's backend.
+  `--raft-sm-type` changes no database's backend.
 - **Relocation.** Data written before bindings -- KV, SQL tables with sequences
   and generation-scoped keys, collections, secondary indexes, time series with
   tags and retention -- reads back identically after relocation; the source

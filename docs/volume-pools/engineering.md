@@ -494,7 +494,7 @@ func (b *StorageBarrier) OnSealing(fn func(context.Context) error)
    isolation tier (`AllowVolumeStorage` / `AllowDedicatedRaft`), then
    `AllowsVolumePool`, then reserves. A denial changes nothing.
 6. **A pool that does not open on a node refuses its tenants on that node
-   only -- under `--allow-degraded-volume-boot`.** Without that flag (or its config-file equivalent,
+   only -- under `--storage-allow-degraded-volume-boot`.** Without that flag (or its config-file equivalent,
    `storage.allow_degraded_volume_boot`), which is the default, a pool that
    fails to open fails `qrdbd start` outright with `*volume.OpenAtBootError`,
    naming every inaccessible pool and the reason, before any tenant
@@ -609,10 +609,10 @@ storage:
 ```
 
 `storage.allow_degraded_volume_boot` (default `false`) and its CLI
-equivalent, `qrdbd start --allow-degraded-volume-boot`, are the opt-in to a
-degraded boot (invariant 6): an explicit `--allow-degraded-volume-boot` on
+equivalent, `qrdbd start --storage-allow-degraded-volume-boot`, are the opt-in to a
+degraded boot (invariant 6): an explicit `--storage-allow-degraded-volume-boot` on
 the command line wins over the config file, the same precedence as
-`--replica-forwarding`. With neither set, any configured pool that fails to
+`--replica-forwarding-enabled`. With neither set, any configured pool that fails to
 open fails `qrdbd start` outright.
 
 Validation (`config.Load`, strict) rejects:

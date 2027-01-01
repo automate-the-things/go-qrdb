@@ -520,7 +520,7 @@ transport is bound by go-quicraft itself and advertised to peers, so
 `raft.raft_address` / `raft.listen_address` with port 0 on a multi-member node
 is refused with `*cluster.RaftPortZeroError` — wrapped in a `*node.ConfigError`
 by the SDK node, and returned directly by `qrdbd start` for `--raft-address` /
-`--listen`, before any directory is created. Without a pre-bound listener, a **zero** admin or gRPC
+`--raft-listen-address`, before any directory is created. Without a pre-bound listener, a **zero** admin or gRPC
 port on the SDK node still selects the SDK node's fixed default (63001 / 63002), not a
 kernel-assigned port. Those SDK defaults differ from the daemon's configuration
 defaults (REST 63002, gRPC 63003, QUIC 63004, `config.DefaultConfig`): the SDK

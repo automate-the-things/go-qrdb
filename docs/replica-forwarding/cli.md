@@ -11,7 +11,7 @@ Daemon configuration (`qrdbd`):
 
 | Flag | Config key | Default | Meaning |
 |---|---|---|---|
-| `--replica-forwarding` | `replica_forwarding.enabled` | `true` | forward a request for a database this node holds no replica of. Off, the node refuses such a request with the replica set. Only a raft-mode node with a placement table forwards |
+| `--replica-forwarding-enabled` | `replica_forwarding.enabled` | `true` | forward a request for a database this node holds no replica of. Off, the node refuses such a request with the replica set. Only a raft-mode node with a placement table forwards |
 | `--replica-forwarding-timeout` | `replica_forwarding.timeout` | `10s` | bound on one forward, leader lookup and connection included; reconnecting to a target gets half of it (a Go duration greater than zero) |
 
 A flag given on the command line wins over the config file, and any key can be
@@ -25,7 +25,7 @@ replica_forwarding:
 ```
 
 ```bash
-qrdbd start --replica-forwarding=false   # refuse instead of forwarding
+qrdbd start --replica-forwarding-enabled=false   # refuse instead of forwarding
 ```
 
 A node verifies a replica's certificate against its cluster CA

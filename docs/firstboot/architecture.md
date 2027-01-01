@@ -440,12 +440,12 @@ check, an SO handed over as a PIN record needs an SOPINs implementing
   That construction-time refusal is necessary but not sufficient: the
   adapter's type says a transaction plane is wired, not that the state
   machine behind it evaluates `PutAllIfUnchanged`/`PutAllIfAllUnchanged`.
-  Every registered `--sm` type does — each runs transactions against its own
+  Every registered `--raft-sm-type` type does — each runs transactions against its own
   keyspace — but `cmd/qrdbd` asks rather than assumes, with a genuine
   runtime probe —
   `kvstore.ProbeGuardedBatch`, a real no-op guarded proposal against the
   shard the daemon just started, not a static capability query — immediately
-  after leader election on **every start**, so an unsupported `--sm` value
+  after leader election on **every start**, so an unsupported `--raft-sm-type` value
   refuses at startup with a typed error rather than an operator discovering
   it at the first role or user create. After the leader wait an inconclusive
   probe also stops the start, with one exception: a follower's probe always

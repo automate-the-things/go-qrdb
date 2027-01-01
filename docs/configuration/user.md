@@ -90,7 +90,7 @@ server:
   host: 127.0.0.1
 ```
 
-or `QRDB_SERVER_HOST=127.0.0.1`, or `--host 127.0.0.1`. It applies to all of
+or `QRDB_SERVER_HOST=127.0.0.1`, or `--server-host 127.0.0.1`. It applies to all of
 them at once, HTTP/3 included: the QUIC listener binds the host the REST
 listener got, and the daemon refuses to start rather than serve the same API on
 a wider surface than you asked for.
@@ -141,7 +141,7 @@ server:
   secure_memory_budget_mib: 128
 ```
 
-or `--secure-memory-budget-mib 128`. `QRDB_SERVER_SECURE_MEMORY_BUDGET_MIB=128`
+or `--server-secure-memory-budget-mib 128`. `QRDB_SERVER_SECURE_MEMORY_BUDGET_MIB=128`
 also works, but only alongside `--config`: environment variables override the
 loaded config file and are not read without one. A value your host's limit cannot satisfy makes `start` fail immediately,
 naming the limit and how to raise it, rather than starting with less
@@ -224,10 +224,10 @@ asking is an error rather than a silent no-op.
 Every API listener binds `server.host`, and the REST server's HTTP/3 sibling
 binds the host its TCP listener got; the daemon refuses to start rather than
 let the two land on different hosts. Check `ss -ltnup` for the process
-answering, and whether the `--host` flag overrides the file.
+answering, and whether the `--server-host` flag overrides the file.
 
 **You set `QRDB_SERVER_HOST` and nothing changed.** The environment layer is
-part of loading the config file. Pass `--config`, or use `--host`.
+part of loading the config file. Pass `--config`, or use `--server-host`.
 
 **Your YAML value was ignored in favour of a flag you did not set.** It should
 not be — only explicitly-set flags override YAML. If you see this, check whether

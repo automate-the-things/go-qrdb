@@ -223,14 +223,14 @@ Configures the QRDB server's network listeners.
 
 | Field        | Type   | Default   | Required | CLI Flag       | Description                             |
 |--------------|--------|-----------|----------|----------------|-----------------------------------------|
-| `admin_port` | int    | `63002`   | yes      | `--admin-port` | Port for the REST/admin server: HTTPS on TCP and HTTP/3 on UDP, both on this number |
-| `grpc_port`  | int    | `63003`   | no       | `--grpc-port`  | TCP port for the gRPC data-plane service |
-| `quic_port`  | int    | `63004`   | no       | `--quic-port`  | UDP port for the native QUIC transport  |
-| `mysql_port` | int    | `3306`    | no       | `--mysql-port` | Port for the MySQL wire protocol server |
-| `pgsql_port` | int    | `5432`    | no       | `--pgsql-port` | Port for the PostgreSQL wire protocol server |
-| `host`       | string | `0.0.0.0` | yes      | `--host`       | Bind host for every API listener        |
-| `advertise_host` | string | host of `raft.raft_address` | no | `--advertise-host` | Host peers and clients dial to reach this node |
-| `secure_memory_budget_mib` | int | `0` (derived from `RLIMIT_MEMLOCK`) | no | `--secure-memory-budget-mib` | Locked-memory budget for secure buffers, in MiB |
+| `admin_port` | int    | `63002`   | yes      | `--server-admin-port` | Port for the REST/admin server: HTTPS on TCP and HTTP/3 on UDP, both on this number |
+| `grpc_port`  | int    | `63003`   | no       | `--server-grpc-port`  | TCP port for the gRPC data-plane service |
+| `quic_port`  | int    | `63004`   | no       | `--server-quic-port`  | UDP port for the native QUIC transport  |
+| `mysql_port` | int    | `3306`    | no       | `--server-mysql-port` | Port for the MySQL wire protocol server |
+| `pgsql_port` | int    | `5432`    | no       | `--server-pgsql-port` | Port for the PostgreSQL wire protocol server |
+| `host`       | string | `0.0.0.0` | yes      | `--server-host`       | Bind host for every API listener        |
+| `advertise_host` | string | host of `raft.raft_address` | no | `--server-advertise-host` | Host peers and clients dial to reach this node |
+| `secure_memory_budget_mib` | int | `0` (derived from `RLIMIT_MEMLOCK`) | no | `--server-secure-memory-budget-mib` | Locked-memory budget for secure buffers, in MiB |
 | `grpc_web.enabled` | bool | `false` | no | | Serve gRPC-Web under `/grpc-web/` on the admin server; requires `protocols.grpc` |
 | `grpc_web.allowed_origins` | []string | `[]` | no | | Browser origins CORS admits for gRPC-Web (`https://app.example.com`, or `"*"`); empty admits no cross-origin call |
 | `grpc_web.allow_credentials` | bool | `false` | no | | Let a cross-origin gRPC-Web call carry credentials; not with `"*"` |
@@ -248,7 +248,7 @@ Configures the QRDB server's network listeners.
 - When using non-static discovery methods (multicast, dns) without a config file, the server auto-selects free ports for `admin_port` and `grpc_port`, and for `quic_port` when QUIC is enabled.
 - `host` binds **every** API listener: REST, the HTTP/3 (QUIC) listener that
   shares the REST port, gRPC, the native QUIC transport, MCP, MySQL and
-  PostgreSQL. Settable by `server.host`, `QRDB_SERVER_HOST` or `--host` under
+  PostgreSQL. Settable by `server.host`, `QRDB_SERVER_HOST` or `--server-host` under
   the documented precedence. The HTTP/3 listener takes the host the REST
   listener actually bound; if the two ever land on different bind hosts the
   daemon returns `*rest.ListenerHostMismatchError` from start rather than
@@ -286,7 +286,7 @@ submitting a CSR to an admitted member for signing (`join_addr`..`join_token_env
 | `join_addr`       | string | `""` | `--bootstrap-join-addr`       | `host:port` of an admitted member's join listener (member-side CSR join, Noise_NK or P-256) |
 | `join_key`        | string | `""` | `--bootstrap-join-key`        | Hex Curve25519 public key of that join listener (Noise_NK) |
 | `join_p256_key`   | string | `""` | `--bootstrap-join-p256-key`   | Hex uncompressed P-256 public key (65 bytes) of that join listener (P-256 suite) |
-| `join_http_url`   | string | `""` | `--bootstrap-join-url`        | Base admin HTTPS URL of an admitted member, for the SPKI/Direct join transport |
+| `join_http_url`   | string | `""` | `--bootstrap-join-http-url`        | Base admin HTTPS URL of an admitted member, for the SPKI/Direct join transport |
 | `join_token_file` | string | `""` | `--bootstrap-join-token-file` | Path to a file holding the join-admission secret |
 | `join_token_env`  | string | `""` | `--bootstrap-join-token-env`  | Name of an environment variable holding the join-admission secret |
 | `join_approval_poll_interval` | duration | `0` (15s) | `--bootstrap-join-approval-poll-interval` | How often a tokenless CSR is re-presented while it waits in the signing member's approval queue |
@@ -328,7 +328,7 @@ above for the joining side).
 | Field | Type | Default | CLI Flag | Description |
 |---|---|---|---|---|
 | `enabled`     | bool   | `false` | `--cluster-join-enabled`      | Run the Noise_NK join listener and register the SPKI/Direct `/v1/enroll/join` route |
-| `listen_host` | string | `""` | `--cluster-join-listen-host` | Bind host for the Noise_NK join listener; the flag defaults to `--host`, the YAML key is required when `enabled` is true |
+| `listen_host` | string | `""` | `--cluster-join-listen-host` | Bind host for the Noise_NK join listener; the flag defaults to `--server-host`, the YAML key is required when `enabled` is true |
 | `listen_port` | int    | `63007` | `--cluster-join-listen-port`  | TCP port for the Noise_NK join listener |
 
 `enabled: true` requires `seal.enabled: true`.
@@ -351,14 +351,14 @@ Controls which API protocols are enabled.
 
 | Field  | Type | Default | CLI Flag        | Description                     |
 |--------|------|---------|-----------------|---------------------------------|
-| `rest` | bool | `true`  | `--enable-rest` | Enable the HTTP/REST admin and KV API |
-| `grpc` | bool | `true`  | `--enable-grpc` | Enable the gRPC KV service      |
-| `quic` | bool | `false` | `--enable-quic` | Enable the native QUIC transport |
-| `http3` | bool | `true` | `--enable-http3` | Serve REST over HTTP/3 on the REST port (UDP) and advertise it with `Alt-Svc`. `false` makes the REST port TCP only: no UDP listener and no `Alt-Svc` header. WebTransport is served over HTTP/3 and needs it. Env override: `QRDB_PROTOCOLS_HTTP3` |
-| `unix` | bool | `false` | `--enable-unix` | Enable the gRPC-over-Unix-socket service |
-| `mcp`  | bool | `false` | `--enable-mcp`  | Enable the Model Context Protocol service |
-| `mysql` | bool | `false` | `--enable-mysql` | Enable the MySQL wire protocol server; requires build tag `qrdb_mysql` |
-| `postgresql` | bool | `false` | `--enable-pgsql` | Enable the PostgreSQL wire protocol server; requires build tag `qrdb_pgsql` |
+| `rest` | bool | `true`  | `--protocols-rest` | Enable the HTTP/REST admin and KV API |
+| `grpc` | bool | `true`  | `--protocols-grpc` | Enable the gRPC KV service      |
+| `quic` | bool | `false` | `--protocols-quic` | Enable the native QUIC transport |
+| `http3` | bool | `true` | `--protocols-http3` | Serve REST over HTTP/3 on the REST port (UDP) and advertise it with `Alt-Svc`. `false` makes the REST port TCP only: no UDP listener and no `Alt-Svc` header. WebTransport is served over HTTP/3 and needs it. Env override: `QRDB_PROTOCOLS_HTTP3` |
+| `unix` | bool | `false` | `--protocols-unix` | Enable the gRPC-over-Unix-socket service |
+| `mcp`  | bool | `false` | `--protocols-mcp`  | Enable the Model Context Protocol service |
+| `mysql` | bool | `false` | `--protocols-mysql` | Enable the MySQL wire protocol server; requires build tag `qrdb_mysql` |
+| `postgresql` | bool | `false` | `--protocols-postgresql` | Enable the PostgreSQL wire protocol server; requires build tag `qrdb_pgsql` |
 
 **Notes:**
 
@@ -420,23 +420,23 @@ Configures the QuicRaft consensus layer.
 | Field                       | Type   | Default             | Required | CLI Flag                        | Description                                                  |
 |-----------------------------|--------|---------------------|----------|---------------------------------|--------------------------------------------------------------|
 | `data_dir`                  | string | `./data`            | yes      | `--data-dir`                    | Base directory for Raft data files (WAL, snapshots, metadata) |
-| `deployment_id`             | uint64 | `1`                 | no       | `--deployment-id`               | Isolates Raft clusters on the same network                   |
+| `deployment_id`             | uint64 | `1`                 | no       | `--raft-deployment-id`               | Isolates Raft clusters on the same network                   |
 | `shard_id`                  | uint64 | `1`                 | yes      | `--shard-id`                    | Raft shard (group) identifier                                |
 | `replica_id`                | uint64 | `1`                 | yes      | `--replica-id`                  | This node's replica identifier within the shard              |
 | `raft_address`              | string | `127.0.0.1:63001`   | yes      | `--raft-address`                | Advertised address for Raft peer communication               |
-| `listen_address`            | string | `""`                | no       | `--listen`                      | Bind address for Raft peer communication                     |
-| `peers`                     | string | `1=127.0.0.1:63001` | no       | `--peers`                       | Comma-separated initial cluster members                      |
-| `member_identities`         | string | `""`                | multi-node | `--member-identities`         | Comma-separated `replicaID=spki:<hex>` Raft identities of the other replicas |
-| `join`                      | bool   | `false`             | no       | `--join`                        | Join an existing cluster instead of forming a new one         |
-| `snapshot_entries`          | uint64 | `0` (100000) | no       | `--snapshot-entries`            | Applied entries between automatic snapshots |
-| `compaction_overhead`       | uint64 | `0` (5000)  | no       | `--compaction-overhead`         | Log entries to keep after a snapshot for follower catch-up    |
-| `max_in_mem_log_size`       | uint64 | `0` (none)  | no       | `--max-in-mem-log-size`         | Per-shard in-memory Raft log size limit in bytes; above it proposals are rate-limited |
-| `max_total_in_mem_log_size` | uint64 | `0` (none)  | no       | `--max-total-in-mem-log-size`   | Total in-memory Raft log size across all shards in bytes; above it proposals fail with `ErrSystemBusy` |
-| `sm_type`                   | string | `pebble`            | no       | `--sm`                          | Raft state machine wrapper type                              |
-| `sm_backend`                | string | `""`                | no       | `--sm-backend`                  | Backend variant: `standard`, `concurrent`, `fast`, `disk`    |
-| `sm_storage`                | string | `""` (`pebble`)     | no       | `--sm-storage`                  | Storage under the storage-generic state machines             |
-| `lease_read`                | bool   | `true`              | no       | `--lease-read`                  | Serve linearizable reads from the leader lease; requires `check_quorum` |
-| `check_quorum`              | bool   | `true`              | no       | `--check-quorum`                | Leader steps down without a quorum; `false` requires `lease_read: false` |
+| `listen_address`            | string | `""`                | no       | `--raft-listen-address`                      | Bind address for Raft peer communication                     |
+| `peers`                     | string | `1=127.0.0.1:63001` | no       | `--raft-peers`                       | Comma-separated initial cluster members                      |
+| `member_identities`         | string | `""`                | multi-node | `--raft-member-identities`         | Comma-separated `replicaID=spki:<hex>` Raft identities of the other replicas |
+| `join`                      | bool   | `false`             | no       | `--raft-join`                        | Join an existing cluster instead of forming a new one         |
+| `snapshot_entries`          | uint64 | `0` (100000) | no       | `--raft-snapshot-entries`            | Applied entries between automatic snapshots |
+| `compaction_overhead`       | uint64 | `0` (5000)  | no       | `--raft-compaction-overhead`         | Log entries to keep after a snapshot for follower catch-up    |
+| `max_in_mem_log_size`       | uint64 | `0` (none)  | no       | `--raft-max-in-mem-log-size`         | Per-shard in-memory Raft log size limit in bytes; above it proposals are rate-limited |
+| `max_total_in_mem_log_size` | uint64 | `0` (none)  | no       | `--raft-max-total-in-mem-log-size`   | Total in-memory Raft log size across all shards in bytes; above it proposals fail with `ErrSystemBusy` |
+| `sm_type`                   | string | `pebble`            | no       | `--raft-sm-type`                          | Raft state machine wrapper type                              |
+| `sm_backend`                | string | `""`                | no       | `--raft-sm-backend`                  | Backend variant: `standard`, `concurrent`, `fast`, `disk`    |
+| `sm_storage`                | string | `""` (`pebble`)     | no       | `--raft-sm-storage`                  | Storage under the storage-generic state machines             |
+| `lease_read`                | bool   | `true`              | no       | `--raft-lease-read`                  | Serve linearizable reads from the leader lease; requires `check_quorum` |
+| `check_quorum`              | bool   | `true`              | no       | `--raft-check-quorum`                | Leader steps down without a quorum; `false` requires `lease_read: false` |
 
 Every key is also read from `QRDB_RAFT_<KEY>` when `--config` is given. The
 per-key bounds and what lease reads guarantee are in
@@ -576,7 +576,7 @@ Configures the underlying storage backend.
 | `max_open_files` | int    | `0`      | no       | Maximum number of open files for PebbleDB         |
 | `max_open_homes` | int    | `128`    | no       | Most tenant homes a standalone node keeps open    |
 | `volume_pools`   | []VolumePoolConfig | `[]` | no | Map of this node's local mounts to catalog pool names; see [volume-pools](volume-pools/user.md#2-map-it-on-each-node) |
-| `allow_degraded_volume_boot` | bool | `false` | no | Start even when a `volume_pools` entry fails to open, skipping only that pool's databases (`--allow-degraded-volume-boot`) |
+| `allow_degraded_volume_boot` | bool | `false` | no | Start even when a `volume_pools` entry fails to open, skipping only that pool's databases (`--storage-allow-degraded-volume-boot`) |
 | `objstore`       | ObjstoreConfig | — | no | Object-storage backend settings, used when a backend is `objstore`; see [storage-engines](storage-engines/engineering.md#configuration) |
 
 **Validation rules:**
@@ -679,7 +679,7 @@ Configures structured logging output.
 | Field    | Type   | Default | CLI Flag       | Description                        |
 |----------|--------|---------|-----------     |------------------------------------|
 | `level`  | string | `info`  | `--log-level`  | Minimum log level                  |
-| `format` | string | `text`  | `--log-format` | Log output format                  |
+| `format` | string | `text`  | `--logging-format` | Log output format                  |
 
 **Validation rules:**
 
@@ -717,18 +717,18 @@ detail in [clustering](clustering/architecture.md).
 
 | Field                       | Type   | Default      | CLI Flag                   | Description                                          |
 |-----------------------------|--------|--------------|----------------------------|------------------------------------------------------|
-| `method`                    | string | `static`     | `--discovery`              | Discovery mechanism (default: single-node static)    |
-| `multicast_secret`          | string | `""`         | `--multicast-secret`       | Shared PSK for multicast auth; **required** for multicast, no default, minimum 16 bytes |
+| `method`                    | string | `static`     | `--discovery-method`              | Discovery mechanism (default: single-node static)    |
+| `multicast_secret`          | string | `""`         | `--discovery-multicast-secret`       | Shared PSK for multicast auth; **required** for multicast, no default, minimum 16 bytes |
 | `multicast_group`           | string | `""`         | —                          | Override multicast address (host:port)               |
-| `dns_domain`                | string | `""`         | `--dns-domain`             | DNS domain for DNS SRV peer discovery                |
+| `dns_domain`                | string | `""`         | `--discovery-dns-domain`             | DNS domain for DNS SRV peer discovery                |
 | `dns_service`               | string | `_raft`      | —                          | SRV service label                                    |
 | `dns_proto`                 | string | `_udp`       | —                          | SRV protocol label                                   |
-| `token_endpoint`            | string | `""`         | `--discovery-endpoint`     | Token discovery service URL (token method)           |
+| `token_endpoint`            | string | `""`         | `--discovery-token-endpoint`     | Token discovery service URL (token method)           |
 | `token`                     | string | `""`         | `--discovery-token`        | Shared bootstrap token (token method)                |
-| `token_cluster_size`        | int    | `0`          | `--discovery-cluster-size` | Expected cluster size for token discovery            |
-| `allow_insecure_token_http` | bool   | `false`      | `--discovery-insecure-http`| Permit http:// token endpoints (dev/testing only)    |
-| `min_peers`                 | int    | `0` (=3)     | `--cluster-min-peers`      | Minimum cluster size for bootstrap quorum + dynamic-membership removal guard |
-| `dynamic_membership`        | bool   | `false`      | `--dynamic-membership`     | Enable opt-in lease/watch dynamic Raft membership (off by default)  |
+| `token_cluster_size`        | int    | `0`          | `--discovery-token-cluster-size` | Expected cluster size for token discovery            |
+| `allow_insecure_token_http` | bool   | `false`      | `--discovery-allow-insecure-token-http`| Permit http:// token endpoints (dev/testing only)    |
+| `min_peers`                 | int    | `0` (=3)     | `--discovery-min-peers`      | Minimum cluster size for bootstrap quorum + dynamic-membership removal guard |
+| `dynamic_membership`        | bool   | `false`      | `--discovery-dynamic-membership`     | Enable opt-in lease/watch dynamic Raft membership (off by default)  |
 
 **Validation rules:**
 
@@ -892,7 +892,7 @@ Configures authentication and role-based access control (RBAC).
 | `separation_of_duties` | bool | `false`   | no       | N/A                | Enforce strict FIPS/PCI role separation      |
 | `pending_user_sweep_interval` | duration | `1m` | no | N/A | How often the leader deletes pending users past their TTL; `off` disables the reaper |
 | `audit_failure_policy` | string | `"fail-closed"` | no | N/A         | **What happens when a gating decision cannot be audited** — the authorization decision and the SO PIN verification alike. See the note below |
-| `cluster_trust_domain` | string | `"qrdb.cluster"` | no | `--cluster-trust-domain` | The cluster's SPIFFE trust domain: the one its node certificates are under (`spiffe://<trust-domain>/node/<raft-address>`), the one the mTLS authenticator **pins**, and the one no tenant may be. The same value on every node. See the note below |
+| `cluster_trust_domain` | string | `"qrdb.cluster"` | no | `--auth-cluster-trust-domain` | The cluster's SPIFFE trust domain: the one its node certificates are under (`spiffe://<trust-domain>/node/<raft-address>`), the one the mTLS authenticator **pins**, and the one no tenant may be. The same value on every node. See the note below |
 | `mtls_binding_policy` | string | `"required"` | no     | N/A                | **Whether every certificate login must present an enrolled key** (`"required"`, the default) or only accounts that enrolled one are held to it (`"enrolled"`). See the note below |
 | `invitation_ttl`   | string | `"24h"`     | no       | N/A                | How long a `users:invite` token stays redeemable. Positive, at most 7 days |
 | `invitation_require_key_pin` | bool | `false` | no   | N/A                | Refuse any invitation not pinned to the invited user's key            |
@@ -2041,36 +2041,36 @@ precedence. The following table maps CLI flags to their YAML equivalents.
 | CLI Flag                        | YAML Path                          |
 |---------------------------------|------------------------------------|
 | `--config`                      | N/A (specifies the YAML file path) |
-| `--admin-port`                  | `server.admin_port`                |
-| `--grpc-port`                   | `server.grpc_port`                 |
-| `--enable-rest`                 | `protocols.rest`                   |
-| `--enable-grpc`                 | `protocols.grpc`                   |
+| `--server-admin-port`                  | `server.admin_port`                |
+| `--server-grpc-port`                   | `server.grpc_port`                 |
+| `--protocols-rest`                 | `protocols.rest`                   |
+| `--protocols-grpc`                 | `protocols.grpc`                   |
 | `--data-dir`                    | `raft.data_dir`                    |
-| `--deployment-id`               | `raft.deployment_id`               |
+| `--raft-deployment-id`               | `raft.deployment_id`               |
 | `--shard-id`                    | `raft.shard_id`                    |
 | `--replica-id`                  | `raft.replica_id`                  |
 | `--raft-address`                | `raft.raft_address`                |
-| `--listen`                      | `raft.listen_address`              |
-| `--peers`                       | `raft.peers`                       |
-| `--member-identities`           | `raft.member_identities`           |
-| `--join`                        | `raft.join`                        |
-| `--snapshot-entries`            | `raft.snapshot_entries`            |
-| `--compaction-overhead`         | `raft.compaction_overhead`         |
-| `--max-in-mem-log-size`         | `raft.max_in_mem_log_size`         |
-| `--max-total-in-mem-log-size`   | `raft.max_total_in_mem_log_size`   |
-| `--sm`                          | `raft.sm_type`                     |
-| `--sm-backend`                  | `raft.sm_backend`                  |
-| `--sm-storage`                  | `raft.sm_storage`                  |
-| `--lease-read`                  | `raft.lease_read`                  |
-| `--check-quorum`                | `raft.check_quorum`                |
+| `--raft-listen-address`                      | `raft.listen_address`              |
+| `--raft-peers`                       | `raft.peers`                       |
+| `--raft-member-identities`           | `raft.member_identities`           |
+| `--raft-join`                        | `raft.join`                        |
+| `--raft-snapshot-entries`            | `raft.snapshot_entries`            |
+| `--raft-compaction-overhead`         | `raft.compaction_overhead`         |
+| `--raft-max-in-mem-log-size`         | `raft.max_in_mem_log_size`         |
+| `--raft-max-total-in-mem-log-size`   | `raft.max_total_in_mem_log_size`   |
+| `--raft-sm-type`                          | `raft.sm_type`                     |
+| `--raft-sm-backend`                  | `raft.sm_backend`                  |
+| `--raft-sm-storage`                  | `raft.sm_storage`                  |
+| `--raft-lease-read`                  | `raft.lease_read`                  |
+| `--raft-check-quorum`                | `raft.check_quorum`                |
 | `--tls-ca-file`                 | `tls.ca_file`                      |
 | `--tls-cert-file`               | `tls.cert_file`                    |
 | `--tls-key-file`                | `tls.key_file`                     |
 | `--log-level`                   | `logging.level`                    |
-| `--log-format`                  | `logging.format`                   |
-| `--discovery`                   | `discovery.method`                 |
-| `--multicast-secret`            | `discovery.multicast_secret`       |
-| `--dns-domain`                  | `discovery.dns_domain`             |
+| `--logging-format`                  | `logging.format`                   |
+| `--discovery-method`                   | `discovery.method`                 |
+| `--discovery-multicast-secret`            | `discovery.multicast_secret`       |
+| `--discovery-dns-domain`                  | `discovery.dns_domain`             |
 | `--debug-raft`                  | N/A (forces `logging.level: debug`)|
 | `--auth-enabled`                | `auth.enabled`                     |
 

@@ -106,7 +106,7 @@ Where each identity comes from:
 | Identity | Source |
 |---|---|
 | This replica's own | derived from the certificate it holds (`WithRaftMTLS` for the SDK node; for `qrdbd`, `--tls-cert-file` or the certificate it enrolled or self-issued) |
-| Every other replica's | `raft.member_identities` (`--member-identities`), `replicaID=identity` specs the operator collects out of band |
+| Every other replica's | `raft.member_identities` (`--raft-member-identities`), `replicaID=identity` specs the operator collects out of band |
 | The members of a cluster this node joined by a CSR | the reply that carried its certificate, from the member that signed it; a configured entry for the same replica takes precedence |
 
 A peer's identity is **never learned from the peer's own connection**: that
@@ -583,7 +583,7 @@ listeners, and the enforcement that no private key is ever served
 **Verification is the same at every member.** A joiner's `FetchAnchor`/`Join`
 validate `ValidateAnchorBundle`, the pinned SPKI hash or Noise static key, and
 the single-use join token, whichever member a joiner points
-`--bootstrap-addr` / `--bootstrap-join-url` / `--bootstrap-noise-addr` at. A
+`--bootstrap-addr` / `--bootstrap-join-http-url` / `--bootstrap-noise-addr` at. A
 deployment that loses the node that generated Key A continues enrolling new
 members through any admitted, unsealed survivor — see
 [cli.md](cli.md#trust-anchor-fetch) and
@@ -650,8 +650,8 @@ already gone. Reconfiguration retries with capped exponential backoff.
 
 **Enabling it.** The `qrdbd` daemon wires the manager onto an in-process
 (embedded) SDK client over its own service layer. Turn it on with
-`--dynamic-membership` (or `discovery.dynamic_membership: true`); the
-auto-removal quorum floor comes from `--cluster-min-peers` /
+`--discovery-dynamic-membership` (or `discovery.dynamic_membership: true`); the
+auto-removal quorum floor comes from `--discovery-min-peers` /
 `discovery.min_peers`. Embedders get the same wiring from any qrdb SDK client
 via `client.NewMembershipManager(self, shardID, cfg)` (or the lower-level
 `client.NewMembershipStore()` / `client.NewMembershipReconfigurer()`).
@@ -858,7 +858,7 @@ when the named replica does.
   a desired cluster size, and within it available servers replace failed ones,
   each added before another is removed. The RaftOperator (row `raft-operator`,
   planned, [plans/3260.md](../plans/3260.md)) is on by default under that policy
-  and replaces `--dynamic-membership`, which stays opt-in, leader-only and
+  and replaces `--discovery-dynamic-membership`, which stays opt-in, leader-only and
   quorum-guarded until then. It never goes below the desired size, never removes
   a healthy voter, and removes a silent node only after a wait and only when its
   replacement has caught up. In the system shard it gives a vote only to a node of
