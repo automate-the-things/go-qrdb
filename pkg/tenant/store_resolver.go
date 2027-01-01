@@ -19,6 +19,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/jeremyhahn/go-qrdb/internal/tenantseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
@@ -345,8 +346,11 @@ func (r *defaultStoreResolver) sharedFor(ctx context.Context, tenantID string) (
 }
 
 // requireUnsealed refuses an isolated tenant whose barrier is absent or sealed
-// on this node, with ErrTenantSealed, before its home store is consulted.
-func (r *defaultStoreResolver) requireUnsealed(tenantID string) error {
+// on this node, with ErrTenantSealed, before its home store is consulted. Only
+// the refusal of a barrier that is here and sealed is marked for the tenant's
+// own caller (tenantseal.ForCaller): a node without the barrier does not know
+// whether the tenant is sealed.
+func (r *defaultStoreResolver) requireUnsealed(ctx context.Context, tenantID string) error {
 	if r.registry == nil {
 		// No barrier registry on this node: an isolated tenant has no barrier
 		// to gate its home store, so its records are unreachable here. Fail
@@ -369,7 +373,7 @@ func (r *defaultStoreResolver) requireUnsealed(tenantID string) error {
 	}
 	// Read the seal state LIVE — never cache the sealed/unsealed decision.
 	if tb.IsSealed() {
-		return ErrTenantSealed
+		return tenantseal.ForCaller(ctx, tenantID, ErrTenantSealed)
 	}
 	return nil
 }

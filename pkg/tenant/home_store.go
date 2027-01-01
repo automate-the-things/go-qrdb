@@ -17,7 +17,6 @@ import (
 	"context"
 	"errors"
 
-	"github.com/jeremyhahn/go-qrdb/internal/tenantseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
@@ -169,8 +168,8 @@ func (e *TenantListUnsupportedError) Error() string {
 // *TenantHomeUnavailableError -- which matches ErrTenantSealed, so it flows
 // through the transports as a retryable unavailable -- when there is no home.
 func (r *defaultStoreResolver) resolveHome(ctx context.Context, tenantID string) (kvstore.KVStore, error) {
-	if err := r.requireUnsealed(tenantID); err != nil {
-		return nil, tenantseal.ForCaller(ctx, tenantID, err)
+	if err := r.requireUnsealed(ctx, tenantID); err != nil {
+		return nil, err
 	}
 	ref := r.home.Load()
 	if ref == nil {

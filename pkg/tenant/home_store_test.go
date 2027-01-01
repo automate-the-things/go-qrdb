@@ -253,6 +253,34 @@ func TestStoreResolver_SealedTenantIsNamedToItsOwnCertificateOnly(t *testing.T) 
 	}
 }
 
+
+// A node that holds no barrier for an isolated tenant refuses it with the same
+// error, and does not know whether the tenant is sealed: its own certificate
+// is not told that it is.
+func TestStoreResolver_AbsentBarrierIsNotNamedSealed(t *testing.T) {
+	f := newHomeFixture(t)
+	putTenant(t, f.svc, "vault", IsolationBarrier, TenantIsolationPolicyInherit)
+	bare, err := NewStoreResolver(newMemKVStore(), nil, f.svc)
+	if err != nil {
+		t.Fatalf("NewStoreResolver: %v", err)
+	}
+	ctx := tenantseal.WithCertificateTenant(context.Background(), "vault")
+	for name, resolver := range map[string]StoreResolver{
+		"no barrier for the tenant": f.resolver,
+		"no barrier registry":       bare,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := resolver.Resolve(ctx, "vault")
+			if !errors.Is(err, ErrTenantSealed) {
+				t.Fatalf("Resolve = %v, want ErrTenantSealed", err)
+			}
+			if tenantseal.Told(err) {
+				t.Fatalf("Told(%v) = true for a tenant whose seal state was not read", err)
+			}
+		})
+	}
+}
+
 // A home store that is not reachable is not a sealed tenant: not even the
 // tenant's own certificate is told that it is.
 func TestStoreResolver_UnreachableHomeIsNotNamedSealed(t *testing.T) {
