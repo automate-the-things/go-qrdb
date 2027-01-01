@@ -111,6 +111,70 @@ func TestReconciler_CorrectsVolumeTenant(t *testing.T) {
 	}
 }
 
+func TestReconciler_CorrectsADatabasesSize(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "data.bin"), make([]byte, 300), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fu := newFakeUsage()
+	a := newTestAccountant(t, fu)
+	measured, other := DatabaseAccount("one", "1"), DatabaseAccount("two", "1")
+	for _, db := range []string{measured, other} {
+		if err := a.ReserveDatabase("acme", db, -1, 900); err != nil {
+			t.Fatalf("ReserveDatabase: %v", err)
+		}
+	}
+	rec, err := NewReconciler(ReconcilerConfig{
+		Accountant: a,
+		Tenants: func(context.Context) ([]StorageTenant, error) {
+			return []StorageTenant{{ID: "acme", Databases: []StorageDatabase{{Account: measured, DataRoot: root}}}}, nil
+		},
+		SetUsage: fu.flushSet,
+	})
+	if err != nil {
+		t.Fatalf("NewReconciler: %v", err)
+	}
+	rec.runOnce(t.Context())
+
+	for db, want := range map[string]int64{measured: 300, other: 900} {
+		var exceeded *ExceededError
+		if err := a.ReserveDatabase("acme", db, want, 1); !errors.As(err, &exceeded) || exceeded.Current != want {
+			t.Errorf("account %q = %v, want %d bytes in use", db, err, want)
+		}
+	}
+}
+
+func TestMeasureDatabase_KeepsWhatLandsMeanwhileAndOnError(t *testing.T) {
+	a := newTestAccountant(t, newFakeUsage())
+	reserve := func(n int64) {
+		t.Helper()
+		if err := a.ReserveDatabase("acme", "one", -1, n); err != nil {
+			t.Fatalf("ReserveDatabase: %v", err)
+		}
+	}
+	used := func() int64 {
+		var exceeded *ExceededError
+		if err := a.ReserveDatabase("acme", "one", 0, 1); !errors.As(err, &exceeded) {
+			t.Fatalf("ReserveDatabase at limit 0 = %v, want a refusal", err)
+		}
+		return exceeded.Current
+	}
+	reserve(500)
+	if err := a.MeasureDatabase("acme", "one", func() (int64, error) { reserve(7); return 100, nil }); err != nil {
+		t.Fatalf("MeasureDatabase: %v", err)
+	}
+	if got := used(); got != 107 {
+		t.Fatalf("in use = %d, want the measured 100 and the 7 reserved meanwhile", got)
+	}
+	failed := errors.New("walk failed")
+	if err := a.MeasureDatabase("acme", "one", func() (int64, error) { return 0, failed }); !errors.Is(err, failed) {
+		t.Fatalf("MeasureDatabase = %v, want %v", err, failed)
+	}
+	if got := used(); got != 107 {
+		t.Fatalf("in use = %d after a failed measurement, want 107", got)
+	}
+}
+
 func TestReconciler_SkipsPrefixTenant(t *testing.T) {
 	fu := newFakeUsage()
 	fu.current["pfx"] = 123
