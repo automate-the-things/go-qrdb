@@ -215,6 +215,88 @@ func TestHandler_RealTLS_UnknownProtocolRefusedByHandshake(t *testing.T) {
 	}
 }
 
+// TestHandler_RealTLS_PreviousWireVersionRefused pins that a node of an earlier
+// build, which speaks key-delivery wire version 1 only, is refused over real
+// TLS with the typed wire-version error and before its envelope is read: by the
+// handshake when version 1 is all it offers, and by the handler (426, where a
+// decoded "{}" would be 400) when only its request header says so.
+func TestHandler_RealTLS_PreviousWireVersionRefused(t *testing.T) {
+	const previous = "qrdb-keydelivery/1"
+	f := newRealTLSFixture(t)
+	replica := placement.Replica{ReplicaID: 2, NodeID: "follower-node-1", RaftAddr: "follower-node-1:9000"}
+
+	err := f.sender(t, f.nodeClient(t, []string{previous}, false)).
+		Deliver(context.Background(), replica, followerMeta(), []byte("key"))
+	var wv *clusterkeys.WireVersionError
+	if !errors.Is(err, clusterkeys.ErrDelivery) || !errors.As(err, &wv) {
+		t.Fatalf("Deliver = %v, want ErrDelivery with *clusterkeys.WireVersionError", err)
+	}
+	if wv.Channel != "key-delivery" {
+		t.Fatalf("WireVersionError.Channel = %q, want key-delivery", wv.Channel)
+	}
+
+	req, err := http.NewRequest(http.MethodPost, f.srv.URL+"/v1/cluster/keydelivery", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set(keydelivery.HeaderWireVersions, previous)
+	resp, err := f.nodeClient(t, keydelivery.Protocols, false).Do(req)
+	if err != nil {
+		t.Fatalf("POST: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusUpgradeRequired {
+		t.Fatalf("a header naming %s only: status %d, want 426", previous, resp.StatusCode)
+	}
+}
+
+// TestCheckTenantKeyDelivery_RealTLS pins what the check before a placement is
+// stored refuses: a replica whose node shares no key-delivery wire version
+// with this one, named in the error. It ships no key, and everything else the
+// delivery itself reports, or has nothing to ship for, is no refusal.
+func TestCheckTenantKeyDelivery_RealTLS(t *testing.T) {
+	ctx := context.Background()
+	f := newRealTLSFixture(t)
+	current := f.nodeClient(t, keydelivery.Protocols, false)
+	previous := f.nodeClient(t, []string{"qrdb-keydelivery/1"}, false)
+
+	err := f.sender(t, previous).CheckTenantKeyDelivery(ctx, f.dist, f.leaderBarrier, "leader-node-1")
+	var wv *clusterkeys.WireVersionError
+	if !errors.As(err, &wv) {
+		t.Fatalf("CheckTenantKeyDelivery = %v, want *clusterkeys.WireVersionError", err)
+	}
+	if wv.PeerNode != "follower-node-1" || !strings.Contains(err.Error(), "the peer node follower-node-1 (release") {
+		t.Fatalf("CheckTenantKeyDelivery = %v (PeerNode %q), want the refused node named", err, wv.PeerNode)
+	}
+
+	uninitialized := newTestSystemBarrier(t)
+	ownKey := newTestSystemBarrier(t)
+	if err := ownKey.Initialize(ctx, seal.Credentials{}); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+	unresolved := &placement.Placement{TenantID: "tenant-tls", Database: "db-main", ShardID: 1, RF: 1,
+		Replicas: []placement.Replica{{ReplicaID: 2, NodeID: "follower-node-1", RaftAddr: "elsewhere:9000"}}}
+	for name, tc := range map[string]struct {
+		client  *http.Client
+		p       *placement.Placement
+		barrier *seal.StorageBarrier
+	}{
+		"common wire version":           {current, f.dist, f.leaderBarrier},
+		"barrier without a key":         {previous, f.dist, uninitialized},
+		"own key on every node":         {previous, f.dist, ownKey},
+		"replica without an admin URL":  {previous, unresolved, f.leaderBarrier},
+		"only replica is the node's":    {previous, &placement.Placement{Replicas: f.dist.Replicas[:1]}, f.leaderBarrier},
+		"node not reachable over HTTPS": {&http.Client{}, f.dist, f.leaderBarrier},
+	} {
+		if err := f.sender(t, tc.client).CheckTenantKeyDelivery(ctx, tc.p, tc.barrier, "leader-node-1"); err != nil {
+			t.Errorf("%s: CheckTenantKeyDelivery = %v, want nil", name, err)
+		}
+	}
+	if _, err := f.followerReg.GetTenant("tenant-tls"); err == nil {
+		t.Fatal("the check delivered the tenant's key")
+	}
+}
+
 // TestHandler_RealTLS_ProtocolNotNegotiatedRefusedBeforeDecode pins the
 // receiver's own check: an authenticated peer whose connection negotiated
 // h2, http/1.1 or no ALPN protocol at all reaches the handler but speaks no
@@ -246,8 +328,8 @@ func TestHandler_RealTLS_ProtocolNotNegotiatedRefusedBeforeDecode(t *testing.T) 
 				t.Fatalf("delivery without the key-delivery protocol: status %d, want 426", resp.StatusCode)
 			}
 			// HTTP/2 drops the connection-specific Upgrade header.
-			if got := resp.Header.Get("Upgrade"); resp.ProtoMajor == 1 && got != keydelivery.ProtocolV1 {
-				t.Fatalf("Upgrade = %q, want %q", got, keydelivery.ProtocolV1)
+			if got := resp.Header.Get("Upgrade"); resp.ProtoMajor == 1 && got != keydelivery.ProtocolV2 {
+				t.Fatalf("Upgrade = %q, want %q", got, keydelivery.ProtocolV2)
 			}
 		})
 	}

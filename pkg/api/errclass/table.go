@@ -35,6 +35,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterenroll"
+	"github.com/jeremyhahn/go-qrdb/pkg/clusterkeys"
 	"github.com/jeremyhahn/go-qrdb/pkg/clustermig"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/compaction"
@@ -781,6 +782,9 @@ var placementRules = []rule{
 	// rolling-upgrades): the request is well formed and the operator
 	// resolves it by running an adjacent release.
 	as(&release.GapError{}, FailedPrecondition),
+	// A placement names a replica on a node that shares no key-delivery wire
+	// version with this one: the operator resolves it by upgrading the node.
+	as(&clusterkeys.WireVersionError{}, FailedPrecondition),
 	// A promote names a replica that is not a committed observer: absent,
 	// already a voter, or a witness.
 	as(&service.MemberNotObserverError{}, FailedPrecondition),

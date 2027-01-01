@@ -195,7 +195,7 @@ func (s *Sender) fetchNodeKey(ctx context.Context, adminURL, expectedNodeID stri
 
 	ecPub, ok := cert.PublicKey.(*ecdsa.PublicKey)
 	if !ok || ecPub.Curve != elliptic.P256() {
-		return nil, ErrNonP256NodeKey
+		return nil, errors.Join(ErrNonP256NodeKey, keydelivery.ErrUnsupportedKey)
 	}
 	return ecPub, nil
 }
@@ -225,11 +225,26 @@ func (s *Sender) SealFor(ctx context.Context, target placement.Replica, meta key
 	if err != nil {
 		return nil, err
 	}
-	env, err := keydelivery.Seal(pub, meta, plaintext)
+	offer, err := certificateOffer(pub)
+	if err != nil {
+		return nil, err
+	}
+	env, err := keydelivery.Seal(offer, meta, plaintext)
 	if err != nil {
 		return nil, errors.Join(ErrDelivery, err)
 	}
 	return env, nil
+}
+
+// certificateOffer returns the offer of a node whose certificate key is its
+// one offered key. A key no suite takes is ErrDelivery with
+// keydelivery.ErrUnsupportedKey and the reason.
+func certificateOffer(pub *ecdsa.PublicKey) ([]keydelivery.OfferedKey, error) {
+	suite, raw, err := keydelivery.RecipientFromPublicKey(pub)
+	if err != nil {
+		return nil, errors.Join(ErrDelivery, keydelivery.ErrUnsupportedKey, err)
+	}
+	return []keydelivery.OfferedKey{{Suite: suite, PublicKey: raw}}, nil
 }
 
 // Deliver seals plaintext to the given replica's delivery key and POSTs the
@@ -318,6 +333,9 @@ type WireVersionError struct {
 	Channel string
 	// Local is this node's release.
 	Local string
+	// PeerNode is the peer's node ID where the refusal names it: key
+	// delivery sets it to the recipient replica's node. Empty otherwise.
+	PeerNode string
 	// Peer is the peer's release; empty when it named none.
 	Peer string
 	// Offered lists the channel's wire versions this node speaks.
@@ -327,8 +345,13 @@ type WireVersionError struct {
 	PeerProtocols []string
 }
 
-// Error names the channel, both sides' wire versions and both releases.
+// Error names the channel, both sides' wire versions and both releases, and
+// the peer's node when it is known.
 func (e *WireVersionError) Error() string {
+	node := ""
+	if e.PeerNode != "" {
+		node = " node " + e.PeerNode
+	}
 	peer := e.Peer
 	if peer == "" {
 		peer = "unknown"
@@ -338,7 +361,7 @@ func (e *WireVersionError) Error() string {
 		peerProtocols = "unknown"
 	}
 	return "clusterkeys: " + e.Channel + ": no common wire version: this node (release " + e.Local +
-		") speaks [" + strings.Join(e.Offered, ", ") + "], the peer (release " + peer +
+		") speaks [" + strings.Join(e.Offered, ", ") + "], the peer" + node + " (release " + peer +
 		") speaks [" + peerProtocols + "]"
 }
 
@@ -357,9 +380,10 @@ func (s *Sender) protocolRefusal(nodeID string, err error) error {
 		return nil
 	}
 	werr := &WireVersionError{
-		Channel: keyDeliveryChannel,
-		Local:   release.Version(),
-		Offered: append([]string(nil), keydelivery.Protocols...),
+		Channel:  keyDeliveryChannel,
+		Local:    release.Version(),
+		PeerNode: nodeID,
+		Offered:  append([]string(nil), keydelivery.Protocols...),
 	}
 	s.logger.Warn("clusterkeys: key delivery refused by the recipient's handshake: no common key-delivery wire version",
 		slog.String("target", nodeID),
@@ -381,6 +405,7 @@ func (s *Sender) wireVersionRefusal(nodeID string, body io.Reader) error {
 	werr := &WireVersionError{
 		Channel:       keyDeliveryChannel,
 		Local:         release.Version(),
+		PeerNode:      nodeID,
 		Peer:          refusal.ReleaseVersion,
 		Offered:       append([]string(nil), keydelivery.Protocols...),
 		PeerProtocols: refusal.Protocols,
@@ -431,39 +456,84 @@ func (s *Sender) DistributeTenantKey(
 	leaderTenantBarrier *seal.StorageBarrier,
 	selfNodeID string,
 ) error {
-	// A barrier not yet initialized -- a tenant's, at create, before its
-	// admin initializes it -- has no key to ship; followers reconcile once
-	// it does.
-	initialized, err := leaderTenantBarrier.Initialized(ctx)
-	if err != nil {
+	ships, err := shipsKey(ctx, leaderTenantBarrier)
+	if err != nil || !ships {
 		return err
 	}
-	if !initialized {
-		return nil
+	return eachFollower(p, selfNodeID, func(replica placement.Replica) error {
+		return s.distributeTo(ctx, p, replica, leaderTenantBarrier)
+	})
+}
+
+// CheckTenantKeyDelivery reports whether every follower replica in p
+// (skipping selfNodeID) speaks a key-delivery wire version this node does. It
+// is asked before p is stored: a replica of a stored placement waits for its
+// tenant key, and a delivery refused on the wire version is not repeated.
+//
+// It returns a *WireVersionError naming the node for each replica that speaks
+// none, and nil for a barrier DistributeTenantKey ships nothing of. It sends
+// no key. A replica it cannot ask -- unreachable, without an admin URL, or
+// refused by the tenant's placement policy, which is not contacted at all --
+// is no refusal here; the delivery reports it.
+func (s *Sender) CheckTenantKeyDelivery(
+	ctx context.Context,
+	p *placement.Placement,
+	leaderTenantBarrier *seal.StorageBarrier,
+	selfNodeID string,
+) error {
+	ships, err := shipsKey(ctx, leaderTenantBarrier)
+	if err != nil || !ships {
+		return err
 	}
-	// The persisted blob names the strategy: a leader still sealed after a
-	// restart has no active one.
-	if ownKeyOnEveryNode[leaderTenantBarrier.PersistedStrategy(ctx)] {
+	return eachFollower(p, selfNodeID, func(replica placement.Replica) error {
+		if admitDelivery(ctx, s.admission, replica, selfManagedMeta(p, replica)) != nil {
+			return nil
+		}
+		adminURL := s.resolver.ResolveAdminURL(replica.RaftAddr)
+		if adminURL == "" {
+			return nil
+		}
+		_, err := s.fetchNodeKey(ctx, adminURL, replica.NodeID)
+		var refusal *WireVersionError
+		if errors.As(err, &refusal) {
+			return err
+		}
 		return nil
+	})
+}
+
+// shipsKey reports whether b's owner-sealed blob is delivered to followers. A
+// barrier not yet initialized -- a tenant's, at create, before its admin
+// initializes it -- has no key to ship; followers reconcile once it does. The
+// persisted blob names the strategy: a leader still sealed after a restart
+// has no active one.
+func shipsKey(ctx context.Context, b *seal.StorageBarrier) (bool, error) {
+	initialized, err := b.Initialized(ctx)
+	if err != nil || !initialized {
+		return false, err
 	}
+	return !ownKeyOnEveryNode[b.PersistedStrategy(ctx)], nil
+}
+
+// eachFollower runs fn concurrently for every replica of p but selfNodeID's
+// and joins the errors.
+func eachFollower(p *placement.Placement, selfNodeID string, fn func(placement.Replica) error) error {
 	errs := make([]error, len(p.Replicas))
 	var wg sync.WaitGroup
 	for i, replica := range p.Replicas {
 		if replica.NodeID == selfNodeID {
-			continue // skip the leader itself
+			continue
 		}
-		wg.Go(func() {
-			errs[i] = s.distributeTo(ctx, p, replica, leaderTenantBarrier)
-		})
+		wg.Go(func() { errs[i] = fn(replica) })
 	}
 	wg.Wait()
 	return errors.Join(errs...)
 }
 
-// distributeTo delivers the tenant barrier blob to one follower replica and
-// logs a failure against that replica's node.
-func (s *Sender) distributeTo(ctx context.Context, p *placement.Placement, replica placement.Replica, b *seal.StorageBarrier) error {
-	meta := keydelivery.Meta{
+// selfManagedMeta is the metadata of the owner-sealed blob's delivery to
+// replica.
+func selfManagedMeta(p *placement.Placement, replica placement.Replica) keydelivery.Meta {
+	return keydelivery.Meta{
 		TenantID:     p.TenantID,
 		Database:     p.Database,
 		ShardID:      p.ShardID,
@@ -471,6 +541,12 @@ func (s *Sender) distributeTo(ctx context.Context, p *placement.Placement, repli
 		TargetNodeID: replica.NodeID,
 		Mode:         keydelivery.ModeSelfManaged,
 	}
+}
+
+// distributeTo delivers the tenant barrier blob to one follower replica and
+// logs a failure against that replica's node.
+func (s *Sender) distributeTo(ctx context.Context, p *placement.Placement, replica placement.Replica, b *seal.StorageBarrier) error {
+	meta := selfManagedMeta(p, replica)
 	err := s.deliverSelfManaged(ctx, replica, meta, b)
 	if err != nil {
 		s.logger.Error("clusterkeys: delivery failed",

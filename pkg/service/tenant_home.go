@@ -41,7 +41,8 @@ func (e *TenantHomeUnplaceableError) Error() string {
 // placement. It is idempotent: an existing placement is returned unchanged,
 // and concurrent calls for one tenant all return the one placement that
 // committed first (placement.Store.ClaimPlacement), whose caller alone invites
-// its replicas.
+// its replicas. A home group with a replica that cannot take the tenant's key
+// is refused and not stored (checkKeyDelivery), so a later call places it.
 //
 // The home group is a placement and nothing else. It is not a catalog
 // database, so it counts against no database or raft-group quota and no
@@ -91,6 +92,9 @@ func (s *DatabaseService) ProvisionTenantHome(ctx context.Context, tenantID stri
 	// the node's: an isolated tenant has no record in a log the platform can
 	// read.
 	plan.DedicatedWAL = true
+	if err := s.checkKeyDelivery(ctx, plan, autoUnseal); err != nil {
+		return nil, err
+	}
 	// Provisioning is not exclusive (bootstrap.ProvisionTenant), so another
 	// call may have placed the group since the read above: the first
 	// placement to commit is the home group, and a later one returns it.

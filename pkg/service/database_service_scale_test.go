@@ -948,6 +948,10 @@ type flakyKeyDistributor struct {
 	cancel    context.CancelFunc
 }
 
+func (f *flakyKeyDistributor) CheckTenantKeyDelivery(context.Context, *placement.Placement, *seal.StorageBarrier, string) error {
+	return nil
+}
+
 func (f *flakyKeyDistributor) DistributeTenantKey(_ context.Context, _ *placement.Placement, _ *seal.StorageBarrier, _ string) error {
 	f.calls++
 	if f.cancel != nil && f.calls == 1 {
