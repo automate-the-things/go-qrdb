@@ -26,6 +26,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/jeremyhahn/go-quicraft/pkg/logdb"
@@ -129,6 +130,10 @@ type tenantEpochScan struct {
 	// beforeOpen, when set, runs before each file is opened. A test seam only:
 	// nil in production.
 	beforeOpen func(path string)
+
+	// beforeList does the same once a directory is recorded and before its
+	// entries are read.
+	beforeList func(path string)
 }
 
 // tenantEpochSources returns the sources that together name every epoch of
@@ -596,65 +601,154 @@ func allListed(required []string, listed map[string]listedDir) error {
 // adding each directory it enters to listed. It reports whether the pass found
 // nothing new and nothing missing.
 func (s *tenantEpochScan) scanTree(ctx context.Context, dir string, read map[string]fs.FileInfo, listed map[string]listedDir, needed func(uint64)) (settled bool, err error) {
-	settled = true
-	err = filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if errors.Is(err, fs.ErrNotExist) {
-			settled = false
-			return nil
-		}
-		if err != nil {
+	w := &epochWalk{scan: s, read: read, listed: listed, needed: needed, settled: true}
+	err = w.visit(ctx, hostPlace{}, dir, dir, false)
+	return w.settled, err
+}
+
+// scanPlace is where the walk looks a name up: an *os.Root for the entries of a
+// directory it has open, hostPlace for a top directory.
+type scanPlace interface {
+	Lstat(name string) (fs.FileInfo, error)
+	Open(name string) (*os.File, error)
+	OpenRoot(name string) (*os.Root, error)
+}
+
+// hostPlace looks up host paths.
+type hostPlace struct{}
+
+func (hostPlace) Lstat(name string) (fs.FileInfo, error) { return os.Lstat(name) }
+func (hostPlace) Open(name string) (*os.File, error)     { return os.Open(filepath.Clean(name)) }
+func (hostPlace) OpenRoot(name string) (*os.Root, error) { return os.OpenRoot(name) }
+
+// epochWalk is one pass over one tree. It opens each directory once: what it
+// records of a directory, the names it lists and the entries it opens all come
+// from that one descriptor. So a directory moved aside during the pass, with
+// another in its place, is still the one that is listed, and sameSinceListed
+// compares the path with the directory the names came from.
+type epochWalk struct {
+	scan    *tenantEpochScan
+	read    map[string]fs.FileInfo // files read and directories entered, by path
+	listed  map[string]listedDir
+	needed  func(uint64)
+	settled bool // nothing new, nothing missing
+}
+
+// visit reads the file, or walks the directory, called name in place. path is
+// its full path, which names it and is not resolved. listedAsDir says that its
+// parent listed it as a directory.
+func (w *epochWalk) visit(ctx context.Context, place scanPlace, name, path string, listedAsDir bool) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	info, err := place.Lstat(name)
+	if err != nil {
+		return w.missing(path, err)
+	}
+	if info.IsDir() {
+		return w.enter(ctx, place, name, path, info)
+	}
+	prior, known := w.read[path]
+	if listedAsDir || (known && prior.IsDir()) {
+		return &fs.PathError{Op: "scan", Path: path, Err: syscall.ENOTDIR}
+	}
+	if known && os.SameFile(prior, info) {
+		return nil
+	}
+	w.settled = false
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("%s: %w", path, errEpochScanUnknown)
+	}
+	return w.readFile(place, name, path, info)
+}
+
+// enter walks the directory called name in place, which is the one info
+// describes.
+func (w *epochWalk) enter(ctx context.Context, place scanPlace, name, path string, info fs.FileInfo) (err error) {
+	if err := w.scan.checkDir(path); errors.Is(err, filepath.SkipDir) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	root, err := place.OpenRoot(name)
+	if err != nil {
+		return w.missing(path, err)
+	}
+	defer func() { err = errors.Join(err, root.Close()) }()
+	entries, same, err := w.list(root, path, info)
+	if err != nil {
+		return w.missing(path, err)
+	}
+	if !same {
+		w.settled = false
+		return nil
+	}
+	for _, entry := range entries {
+		if err := w.visit(ctx, root, entry.Name(), filepath.Join(path, entry.Name()), entry.IsDir()); err != nil {
 			return err
 		}
-		if entry.IsDir() {
-			if err := s.checkDir(path); err != nil {
-				return err
-			}
-		}
-		at := time.Now()
-		info, err := os.Lstat(path)
-		if errors.Is(err, fs.ErrNotExist) {
-			settled = false
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		if entry.IsDir() {
-			listed[path] = listedDir{info: info, at: at}
-			return nil
-		}
-		if prior, ok := read[path]; ok && os.SameFile(prior, info) {
-			return nil
-		}
-		settled = false
-		if !info.Mode().IsRegular() {
-			return fmt.Errorf("%s: %w", path, errEpochScanUnknown)
-		}
-		if s.isHostIdentity(path) {
-			read[path] = info
-			return nil
-		}
-		scan := scanFile
-		if s.isFileStoreMarker(path) {
-			scan = checkFileStoreMarker
-		}
-		if s.beforeOpen != nil {
-			s.beforeOpen(path)
-		}
-		switch opened, err := scanOpened(path, scan, needed); {
-		case errors.Is(err, fs.ErrNotExist):
-			return nil
-		case err != nil:
-			return fmt.Errorf("%s: %w", path, err)
-		default:
-			read[path] = opened
-			return nil
-		}
-	})
-	return settled, err
+	}
+	return nil
+}
+
+// list records the directory root holds and returns its entries in name order.
+// It reports false when root is not the directory info describes: another was
+// put in its place before it was opened.
+func (w *epochWalk) list(root *os.Root, path string, info fs.FileInfo) (entries []fs.DirEntry, same bool, err error) {
+	d, err := root.Open(".")
+	if err != nil {
+		return nil, false, err
+	}
+	defer func() { err = errors.Join(err, d.Close()) }()
+	at := time.Now()
+	opened, err := d.Stat()
+	if err != nil {
+		return nil, false, err
+	}
+	if !os.SameFile(info, opened) {
+		return nil, false, nil
+	}
+	w.read[path] = opened
+	w.listed[path] = listedDir{info: opened, at: at}
+	if w.scan.beforeList != nil {
+		w.scan.beforeList(path)
+	}
+	if entries, err = d.ReadDir(-1); err != nil {
+		return nil, false, err
+	}
+	slices.SortFunc(entries, func(a, b fs.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
+	return entries, true, nil
+}
+
+// readFile names the epochs of the file called name in place.
+func (w *epochWalk) readFile(place scanPlace, name, path string, info fs.FileInfo) error {
+	if w.scan.isHostIdentity(path) {
+		w.read[path] = info
+		return nil
+	}
+	scan := scanFile
+	if w.scan.isFileStoreMarker(path) {
+		scan = checkFileStoreMarker
+	}
+	if w.scan.beforeOpen != nil {
+		w.scan.beforeOpen(path)
+	}
+	opened, err := scanOpened(place, name, path, scan, w.needed)
+	if err != nil {
+		return w.missing(path, err)
+	}
+	w.read[path] = opened
+	return nil
+}
+
+// missing takes the error met at path. Something that has gone since it was
+// listed is no failure, and the pass has to be made again.
+func (w *epochWalk) missing(path string, err error) error {
+	if errors.Is(err, fs.ErrNotExist) {
+		w.settled = false
+		return nil
+	}
+	return fmt.Errorf("%s: %w", path, err)
 }
 
 // checkDir decides whether the walk enters the directory path. It skips the
@@ -741,11 +835,12 @@ func (s *tenantEpochScan) isFileStoreMarker(path string) bool {
 	return filepath.Base(path) == fileStoreMarker && slices.Contains(s.fileStores, filepath.Dir(path))
 }
 
-// scanOpened opens the file at path, reads it with scan, and returns the
-// identity of the file it read. That is the open file's, not the path's: a
-// rename may put another file at path at any time.
-func scanOpened(path string, scan func(path string, file io.Reader, needed func(uint64)) error, needed func(uint64)) (info fs.FileInfo, err error) {
-	f, err := os.Open(filepath.Clean(path))
+// scanOpened opens the file called name in place, reads it with scan, and
+// returns the identity of the file it read. That is the open file's, not the
+// name's: a rename may put another file there at any time. path is its full
+// path, for scan to tell what kind of file it is.
+func scanOpened(place scanPlace, name, path string, scan func(path string, file io.Reader, needed func(uint64)) error, needed func(uint64)) (info fs.FileInfo, err error) {
+	f, err := place.Open(name)
 	if err != nil {
 		return nil, err
 	}

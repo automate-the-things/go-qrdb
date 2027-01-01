@@ -23,9 +23,11 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 	"github.com/jeremyhahn/go-quicraft/pkg/logdb"
@@ -316,7 +318,7 @@ func TestTenantEpochScan_UnattributableFile(t *testing.T) {
 		}
 		wantRefused(t, (&tenantEpochScan{roots: []string{dir}}).files, want)
 		wantRefused(t, func(_ context.Context, needed func(uint64)) error {
-			_, err := scanOpened(filepath.Join(dir, "gone.sst"), scanFile, needed)
+			_, err := scanOpened(hostPlace{}, filepath.Join(dir, "gone.sst"), filepath.Join(dir, "gone.sst"), scanFile, needed)
 			return err
 		}, os.ErrNotExist)
 	})
@@ -498,6 +500,54 @@ func (silentHomes) HoldHome(string) (string, func(), error) { return "", func() 
 
 // TestTenantEpochScan_Home proves a standalone home is covered on disk and in
 // memory.
+// TestTenantEpochScan_DirectorySwappedDuringListing moves a directory aside
+// once it is recorded, puts an empty one in its place while it is listed, and
+// moves it back before the scan compares it: its time and identity are then the
+// recorded ones. The files in it must be found all the same.
+func TestTenantEpochScan_DirectorySwappedDuringListing(t *testing.T) {
+	b := openScanBarrier(t, seal.NewMemoryBackend(), false)
+	for _, swapped := range []string{"", "sub"} {
+		t.Run("directory "+strconv.Quote(swapped), func(t *testing.T) {
+			base := t.TempDir()
+			first, second := filepath.Join(base, "1"), filepath.Join(base, "2")
+			target, aside := filepath.Join(first, swapped), filepath.Join(base, "aside")
+			epoch := b.EpochBarrier().CurrentEpoch()
+			writeEncrypted(t, b, filepath.Join(target, "1.sst"))
+			if err := os.Mkdir(second, 0o700); err != nil {
+				t.Fatalf("Mkdir: %v", err)
+			}
+			// Old enough that the times alone settle the first pass.
+			old := time.Now().Add(-time.Hour)
+			for _, dir := range []string{target, first, second} {
+				if err := os.Chtimes(dir, old, old); err != nil {
+					t.Fatalf("Chtimes: %v", err)
+				}
+			}
+
+			swaps, restores := 0, 0
+			s := &tenantEpochScan{roots: []string{first, second}, beforeList: func(path string) {
+				switch {
+				case path == target && swaps == 0:
+					swaps++
+					if err := errors.Join(os.Rename(target, aside), os.Mkdir(target, 0o700)); err != nil {
+						t.Errorf("swap: %v", err)
+					}
+				case path == second && restores == 0:
+					restores++
+					if err := errors.Join(os.Remove(target), os.Rename(aside, target), os.Chtimes(first, old, old)); err != nil {
+						t.Errorf("restore: %v", err)
+					}
+				}
+			}}
+			got := readEpochs(t, s.files)
+			if swaps != 1 || restores != 1 {
+				t.Fatalf("swaps = %d, restores = %d; want 1 and 1", swaps, restores)
+			}
+			wantEpochs(t, "swapped directory", got, epoch)
+		})
+	}
+}
+
 func TestTenantEpochScan_Home(t *testing.T) {
 	f := newEpochScanFixture(t)
 	dir := filepath.Join(t.TempDir(), "home")
