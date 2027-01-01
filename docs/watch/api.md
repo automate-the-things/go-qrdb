@@ -34,9 +34,19 @@ prefix.
 | `prev_kv` | false | include the previous value |
 | `timeout_seconds` | 5 | how long the call collects events before it returns |
 
-The tool answers once, with `events`, `revision` and `watch_id`. The SDK's MCP
-client turns repeated calls into a stream, passing each `revision` on as its
-cursor.
+The tool answers once, with `events`, `revision` and `watch_id`. `revision` is
+the highest revision the call has seen. It does not say that every event of that
+revision is in `events`: one transaction can change several keys at one revision,
+and the call can end between two of them. To continue without a gap, pass the
+returned `revision` itself as the next `start_revision`, which is inclusive, and
+drop the events you already have (same key and `mod_revision`). A next call from
+`revision` plus one can skip the rest of that revision. A `revision` of 0 means
+the call saw no event and no end of a replay: repeat it with the same
+`start_revision`. A call without one sees only the changes made while it runs.
+
+The SDK's MCP client turns repeated calls into a stream. It asks for the returned
+`revision` plus one on each next call, so that limit applies to it, and to
+`qrdb watch --transport mcp`.
 
 ## Request
 
