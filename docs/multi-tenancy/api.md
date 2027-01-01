@@ -206,8 +206,9 @@ separately by `X-QRDB-Database` or its per-transport equivalent. Detail:
 `barrier_auto_unseal` selects **system-managed** auto-unseal over the secure
 self-managed default and is **entitlement-gated**. `volume_pool` (optional)
 names the volume pool a `volume` or `raft` tenant is placed on; empty uses the
-tenant's default pool, the first of its allowed pools. A tenant's location is a
-volume pool resolved on each node; no request or response names a directory.
+tenant's default pool, the first of its allowed pools. `plan` (optional) is the
+id of the plan of `tenant.plans` the tenant is created under, see
+[Who may call what](#who-may-call-what). A tenant's location is a volume pool resolved on each node; no request or response names a directory.
 
 The first admin:
 
