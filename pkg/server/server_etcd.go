@@ -63,8 +63,8 @@ func startEtcd(s *Server, tenantID, dbName string, cfg *database.EtcdConfig) (Et
 //
 // db is the database the caller already resolved, or nil to have it looked
 // up here (GetOwned). A caller holding etcdMu passes it: GetOwned reconciles
-// the database with its catalog record and can notify the etcd observer --
-// applyEtcdConfig, which takes etcdMu -- on this goroutine.
+// the database with its catalog record and can wait for the etcd observer --
+// applyEtcdConfig, which takes etcdMu.
 func startEtcdOn(s *Server, tenantID, dbName string, db *database.Database, cfg *database.EtcdConfig) (EtcdProtocolServer, error) {
 	if err := etcd.ValidateConfig(cfg); err != nil {
 		return nil, err

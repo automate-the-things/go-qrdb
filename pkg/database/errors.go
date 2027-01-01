@@ -481,10 +481,11 @@ func (e *StaleDatabaseError) Unwrap() error {
 
 // SettingsNotAppliedError is returned for a protocol, etcd or SQL settings
 // update that the catalog recorded but that this node has not applied: the
-// record could not be read again after another change overtook the update, or
-// the etcd listener was still busy with an earlier setting. The recorded
-// setting stands; the next lookup, the catalog watch or the same update sent
-// again applies it.
+// record could not be read again after another change overtook the update, the
+// etcd listener could not follow the setting, or it was still busy with an
+// earlier one. Err is the reason. The recorded setting stands; the next
+// lookup, the catalog watch or the same update sent again applies it, and only
+// the last of them retries a listener that could not follow.
 type SettingsNotAppliedError struct {
 	Name     string
 	TenantID string

@@ -149,9 +149,13 @@ type Manager struct {
 	etcdObserver atomic.Pointer[etcdObserverRef]
 	// etcdTurns holds an entry for every database whose etcdObserver call is
 	// running: the turn to run after it, nil when none was asked for (see
-	// takeEtcdTurn). Guarded by etcdTurnsMu, which is never held over a call.
-	etcdTurnsMu sync.Mutex
-	etcdTurns   map[dbKey]*etcdTurn
+	// takeEtcdTurn). etcdTurnsClosed is set by Close, and no turn starts
+	// after it. Both are guarded by etcdTurnsMu, which is never held over a
+	// call. etcdRunners counts the goroutines that run the turns.
+	etcdTurnsMu     sync.Mutex
+	etcdTurns       map[dbKey]*etcdTurn
+	etcdTurnsClosed bool
+	etcdRunners     sync.WaitGroup
 	// catalogTenants names the tenants whose catalog records live in a home
 	// of their own, for FollowCatalog (see SetCatalogTenants).
 	catalogTenants atomic.Pointer[func() []string]
@@ -964,7 +968,7 @@ func (m *Manager) create(ctx context.Context, cfg DatabaseConfig, creds seal.Cre
 		slog.String("name", cfg.Name),
 		slog.String("backend", string(cfg.Backend)))
 
-	m.observeEtcdEnabled(db)
+	m.observeEtcdEnabled(ctx, db)
 	return db, nil
 }
 
@@ -1030,7 +1034,14 @@ func (m *Manager) openRecord(ctx context.Context, key dbKey, meta DatabaseMeta) 
 	if refusal, held := m.ownerRefusal(key, current); held {
 		return nil, refusal
 	}
-	return m.openMeta(key, current)
+	db, err := m.openMeta(key, current)
+	if err != nil {
+		return nil, err
+	}
+	if !db.Dropping() {
+		m.observeEtcdEnabled(ctx, db)
+	}
+	return db, nil
 }
 
 // currentRecord returns the catalog's record under key, or *NotFoundError
@@ -1255,9 +1266,6 @@ func (m *Manager) openMeta(key dbKey, meta DatabaseMeta) (*Database, error) {
 		slog.String("name", name),
 		slog.String("backend", string(meta.Backend)))
 
-	if !meta.Dropping {
-		m.observeEtcdEnabled(db)
-	}
 	return db, nil
 }
 
@@ -1610,6 +1618,17 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 	if _, inFlight := m.dropping.LoadOrStore(key, struct{}{}); inFlight {
 		return &DropInProgressError{Name: name}
 	}
+	// The listener's teardown is waited for with every claim on the name
+	// released: the observer may resolve the name, and a call of it that is
+	// already running comes first. Registered before the claims' releases,
+	// this runs after them. The database is dropped by then, whether the
+	// teardown ends within ctx or not.
+	var left *etcdTurn
+	defer func() {
+		if left != nil {
+			m.awaitEtcdTurn(ctx, key.tenant, name, left)
+		}
+	}()
 	defer m.dropping.Delete(key)
 
 	// A store root that equals or contains another registered database's
@@ -1896,7 +1915,7 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 			return errors.Join(superseded, &DropError{Name: name, Err: fmt.Errorf("remove the superseded drop's directory %q: %w", dbDir, err)})
 		}
 		if m.databases.CompareAndDelete(key, db) {
-			m.observeEtcd(db.TenantID(), name)
+			left, _ = m.takeEtcdTurn(db.TenantID(), name)
 		}
 		return superseded
 	}
@@ -1916,7 +1935,7 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 	//    adjacent to it, so the window in which the two disagree is as narrow
 	//    as it can be made without a persisted marker (go-qrdb#425).
 	if m.databases.CompareAndDelete(key, db) {
-		m.observeEtcd(db.TenantID(), name)
+		left, _ = m.takeEtcdTurn(db.TenantID(), name)
 	}
 
 	// 6. The provider namespace an object-storage database owned. Only now,
@@ -2071,17 +2090,18 @@ func (m *Manager) UpdateProtocol(name string, protocol ProtocolConfig) error {
 	if err != nil {
 		return err
 	}
-	return m.updateProtocol(db, protocol)
+	return m.updateProtocol(context.Background(), db, protocol)
 }
 
-// updateProtocol is UpdateProtocol on a resolved database.
-func (m *Manager) updateProtocol(db *Database, protocol ProtocolConfig) error {
+// updateProtocol is UpdateProtocol on a resolved database. ctx bounds the wait
+// for the etcd listener, not the update.
+func (m *Manager) updateProtocol(ctx context.Context, db *Database, protocol ProtocolConfig) error {
 	etcdChanged, err := m.updateSettings(db, func(meta *DatabaseMeta) { meta.Protocol = meta.Protocol.withSQLProtocols(protocol) })
 	if err != nil {
 		return err
 	}
 	if etcdChanged {
-		m.observeEtcd(db.TenantID(), db.Name())
+		m.observeEtcd(ctx, db.TenantID(), db.Name())
 	}
 
 	m.logger.Info("database protocol config updated",
@@ -2104,6 +2124,12 @@ func (m *Manager) UpdateEtcd(name string, etcd *EtcdConfig) error {
 
 // updateEtcd is UpdateEtcd on a resolved database.
 func (m *Manager) updateEtcd(db *Database, etcd *EtcdConfig) error {
+	return m.updateEtcdWithin(context.Background(), db, etcd)
+}
+
+// updateEtcdWithin is updateEtcd with ctx bounding the wait for the etcd
+// listener, not the update.
+func (m *Manager) updateEtcdWithin(ctx context.Context, db *Database, etcd *EtcdConfig) error {
 	if etcd != nil {
 		if err := etcd.Validate(); err != nil {
 			return err
@@ -2122,7 +2148,7 @@ func (m *Manager) updateEtcd(db *Database, etcd *EtcdConfig) error {
 	// enabling starts (or moves) the listener and disabling stops it. A
 	// listener that cannot follow is the caller's error: the setting is
 	// recorded, and applying it again retries the listener.
-	ctx, cancel := context.WithTimeout(context.Background(), etcdTurnTimeout)
+	ctx, cancel := context.WithTimeout(ctx, etcdTurnTimeout)
 	defer cancel()
 	return m.applyEtcd(ctx, db)
 }
@@ -2402,11 +2428,11 @@ func (m *Manager) UpdateSQL(name string, sqlCfg *SQLConfig) error {
 	if err != nil {
 		return err
 	}
-	return m.updateSQL(db, sqlCfg)
+	return m.updateSQL(context.Background(), db, sqlCfg)
 }
 
 // updateSQL is UpdateSQL on a resolved database.
-func (m *Manager) updateSQL(db *Database, sqlCfg *SQLConfig) error {
+func (m *Manager) updateSQL(ctx context.Context, db *Database, sqlCfg *SQLConfig) error {
 	if sqlCfg != nil {
 		if err := sqlCfg.Validate(); err != nil {
 			return err
@@ -2417,7 +2443,7 @@ func (m *Manager) updateSQL(db *Database, sqlCfg *SQLConfig) error {
 		return err
 	}
 	if etcdChanged {
-		m.observeEtcd(db.TenantID(), db.Name())
+		m.observeEtcd(ctx, db.TenantID(), db.Name())
 	}
 	m.logger.Info("database sql config updated",
 		slog.String("name", db.Name()),
@@ -2456,13 +2482,15 @@ func metaFromConfig(cfg DatabaseConfig, dropping bool, incarnation string) Datab
 // first: a write that fails leaves db on the settings it had, and a reader of
 // the older record cannot put them back afterwards (settleRecord). The record
 // is read back for it, so a setting another node wrote since is taken too, and
-// one that cannot be read back is settled as it was written. The record may
+// one that cannot be read back is settled as it was written. A record that is
+// gone, replaced or not db's own when it is read back settles nothing. It may
 // carry an etcd setting another node wrote; db takes that as well, and
 // etcdChanged reports it for the caller to tell the observer.
 //
 // *SettingsNotAppliedError means the setting is recorded but db could not be
 // settled with it: applying it again, the next lookup or the catalog watch
-// does so. It wraps *NotFoundError when the record is gone by then.
+// does so. It wraps *NotFoundError when the record is gone or replaced by
+// then.
 func (m *Manager) updateSettings(db *Database, set func(*DatabaseMeta)) (etcdChanged bool, err error) {
 	cat, err := m.catalog("update database")
 	if err != nil {
@@ -2481,12 +2509,17 @@ func (m *Manager) updateSettings(db *Database, set func(*DatabaseMeta)) (etcdCha
 	key := keyFor(db.TenantID(), db.Name())
 	backAt := m.settingsClock.Load()
 	back, current, err := readCurrent(ctx, cat, key, db)
+	var invalid *InvalidCatalogRecordError
 	switch {
+	case errors.As(err, &invalid):
+		return false, notApplied(db, err)
 	case err != nil:
 		m.logger.Warn("database settings not read back after an update; the record as written is applied",
 			slog.String("tenant", db.TenantID()), slog.String("name", db.Name()),
 			slog.String("error", err.Error()))
-	case current:
+	case !current:
+		return false, notApplied(db, &NotFoundError{Name: db.Name()})
+	default:
 		written, readAt = back, backAt
 	}
 	_, current, etcdChanged, err = m.settleRecord(ctx, cat, key, db, written, readAt)
@@ -2494,9 +2527,15 @@ func (m *Manager) updateSettings(db *Database, set func(*DatabaseMeta)) (etcdCha
 		err = &NotFoundError{Name: db.Name()}
 	}
 	if err != nil {
-		return false, &SettingsNotAppliedError{Name: db.Name(), TenantID: db.TenantID(), Err: err}
+		return false, notApplied(db, err)
 	}
 	return etcdChanged, nil
+}
+
+// notApplied is a settings update of db that is recorded but, for err, not
+// applied on this node.
+func notApplied(db *Database, err error) *SettingsNotAppliedError {
+	return &SettingsNotAppliedError{Name: db.Name(), TenantID: db.TenantID(), Err: err}
 }
 
 // rewriteMeta writes a configuration change to db's catalog record: set
@@ -2726,12 +2765,15 @@ func (m *Manager) SealBarrierDatabases() error {
 // seals every database barrier its barrier manager holds, wiping each root
 // key and DEK, so no close -- a shutdown, a failed boot, a data-plane
 // teardown -- leaves a database key in memory: the manager's close is the one
-// owner of that wipe, and every path that drops the manager closes it.
+// owner of that wipe, and every path that drops the manager closes it. It then
+// waits for the running EtcdObserver calls to end, before it closes the
+// databases they may resolve, and starts no other.
 func (m *Manager) Close() error {
 	var firstErr error
 	if bm := m.BarrierManager(); bm != nil {
 		firstErr = bm.SealAll()
 	}
+	m.closeEtcdTurns()
 	m.databases.Range(func(key, value any) bool {
 		db := mustDatabase(value)
 		status := db.Status()
