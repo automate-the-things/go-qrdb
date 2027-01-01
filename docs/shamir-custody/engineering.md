@@ -179,8 +179,10 @@ authenticates submissions against.
    holder enrolled since the last distribution joins.
 2. A fresh 256-bit domain key is generated straight into protected memory
    (`secure.Buffer`). It wraps the root key (AES-256-GCM) with associated data
-   `go-qrdb/seal/wrapped-root-key/v2|<RootKeyPath>|<domain>|<roster digest>`,
-   and the blob stores the roster bytes in clear.
+   `go-qrdb/seal/wrapped-root-key/v3|<RootKeyPath>|<domain>|<roster digest>|<algorithm header>`,
+   and the blob stores the roster bytes and the
+   [algorithm header](../at-rest-algorithm-parameters/engineering.md#wrapped-root-key)
+   in clear.
 3. `Distribute` is handed the key buffer and borrows it only to split it. It
    HPKE-seals share *i* to the holder with share index *i*, into a **staged**
    set. The envelope header — version, KEM, scope, domain, holder, share
@@ -503,15 +505,17 @@ per domain may be open (`ErrQuorumRoundInProgress`).
   (`pin.ErrBackendNotConfigured`); PINs are compared hashed, in constant time,
   by the backend.
 - **Transports wipe decoded share bytes** after the service call.
-- **A barrier whose wrapped blob predates the roster** answers
-  `ErrHolderRosterMissing`; there is no unauthenticated fallback.
+- **A wrapped blob without a roster** is refused with
+  `ErrWrappedRootKeyCorrupt`, on an armed node too; there is no unauthenticated
+  fallback.
 
 ## Error reference
 
 | Error | Condition |
 |---|---|
 | `ErrHolderVerifierNotConfigured` | no verifier installed; every submission refused |
-| `ErrHolderRosterMissing` | the domain has no roster-bearing blob |
+| `ErrHolderRosterMissing` | the domain has no wrapped blob |
+| `ErrWrappedRootKeyCorrupt` | the blob is damaged or has no roster, or its version or algorithm header is not one this build reads |
 | `ErrQuorumRoundNotOpen` | a `rekey` submission with no rekey started |
 | `ErrQuorumRoundInProgress` | a second rekey started on a domain |
 | `ErrShamirQuorumExpired` | the round's TTL elapsed |
@@ -548,8 +552,8 @@ and policy are per distribution, not configuration.
 ## Persistence
 
 - **Wrapped blobs**: `<RootKeyPath>.wrapped` (unseal) and
-  `<RootKeyPath>.recovery.wrapped` (recovery), version 2, each carrying its
-  roster.
+  `<RootKeyPath>.recovery.wrapped` (recovery), version 3, each carrying its
+  algorithm header and its roster.
 - **Holder records**: `ceremony/officers/` behind the barrier.
 - **Envelopes, rounds, challenges**: memory only.
 - **Shares**: nowhere.

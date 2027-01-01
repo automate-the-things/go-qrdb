@@ -24,6 +24,7 @@ import (
 
 	quicraftseal "github.com/jeremyhahn/go-quicraft/pkg/seal"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/crypto/algparams"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 )
 
@@ -190,6 +191,8 @@ func TestRecoveryKeyring_ImportRefusesEachMalformedPart(t *testing.T) {
 	wrapEdit := func(edit func(w *wrappedRootKey)) []byte {
 		return mutateKeyring(t, blob, func(_ *SealedRootKey, w *wrappedRootKey) { edit(w) })
 	}
+	// A well-formed algorithm header that names an AEAD no build has.
+	unknownAEAD := []byte{0x01, 0x04, 'N', 'O', 'N', 'E', 0, 0, 0, 0}
 	cases := []struct {
 		name string
 		blob []byte
@@ -211,7 +214,8 @@ func TestRecoveryKeyring_ImportRefusesEachMalformedPart(t *testing.T) {
 		{"strategy-payload", sealedEdit(func(s *SealedRootKey) { s.HardwarePayload = []byte("w") }), ErrRecoveryKeyringInvalid},
 		{"strategy-metadata", sealedEdit(func(s *SealedRootKey) { s.Metadata = []byte("w") }), ErrRecoveryKeyringInvalid},
 		{"wrap-version", wrapEdit(func(w *wrappedRootKey) { w.Version++ }), ErrRecoveryKeyringInvalid},
-		{"wrap-algorithm", wrapEdit(func(w *wrappedRootKey) { w.Algorithm++ }), ErrRecoveryKeyringInvalid},
+		{"wrap-no-header", wrapEdit(func(w *wrappedRootKey) { w.Header = nil }), ErrRecoveryKeyringInvalid},
+		{"wrap-algorithm", wrapEdit(func(w *wrappedRootKey) { w.Header = unknownAEAD }), ErrRecoveryKeyringInvalid},
 		{"wrap-short-nonce", wrapEdit(func(w *wrappedRootKey) { w.Nonce = w.Nonce[1:] }), ErrRecoveryKeyringInvalid},
 		{"wrap-no-ciphertext", wrapEdit(func(w *wrappedRootKey) { w.Ciphertext = nil }), ErrRecoveryKeyringInvalid},
 		{"wrap-short-tag", wrapEdit(func(w *wrappedRootKey) { w.Ciphertext = w.Ciphertext[:wrapTagSize-1] }), ErrRecoveryKeyringInvalid},
@@ -226,14 +230,113 @@ func TestRecoveryKeyring_ImportRefusesEachMalformedPart(t *testing.T) {
 		assertNothingImported(t, c.name, dst)
 	}
 
-	// A roster that is not a roster object is the roster's own error.
+	// What the wrap's header is refused for stays readable in the error.
+	var unsupported *algparams.UnsupportedAlgorithmError
 	dst := newKeyringDestination(t)
+	named := wrapEdit(func(w *wrappedRootKey) { w.Header = unknownAEAD })
+	if err := dst.ImportRecoveryKeyring(ctx, named); !errors.As(err, &unsupported) || unsupported.Name != "NONE" {
+		t.Fatalf("unknown algorithm: import = %v, want *UnsupportedAlgorithmError for NONE", err)
+	}
+
+	// A roster that is not a roster object is the roster's own error.
+	dst = newKeyringDestination(t)
 	junk := wrapEdit(func(w *wrappedRootKey) { w.Roster = json.RawMessage(`"junk"`) })
 	var rerr *InvalidRosterError
 	if err := dst.ImportRecoveryKeyring(ctx, junk); !errors.As(err, &rerr) {
 		t.Fatalf("junk roster: import = %v, want *InvalidRosterError", err)
 	}
 	assertNothingImported(t, "junk roster", dst)
+}
+
+// The import takes a base64 string as the recovery wrap's algorithm header and
+// nothing else, and its refusal says whether the header is missing or malformed.
+func TestRecoveryKeyring_ImportTakesABase64HeaderOnly(t *testing.T) {
+	blob := exportedRecoveryKeyring(t)
+	for name, tc := range storedHeaderForms(t) {
+		t.Run(name, func(t *testing.T) {
+			k, _, wrapped := decodeKeyring(t, blob)
+			k.Recovery = withHeaderForm(t, &wrapped, tc.form)
+			dst := newKeyringDestination(t)
+			if err := dst.ImportRecoveryKeyring(context.Background(), mustJSON(t, &k)); !errors.Is(err, ErrRecoveryKeyringInvalid) || !errors.As(err, tc.want) {
+				t.Fatalf("import = %v, want ErrRecoveryKeyringInvalid with %T", err, tc.want)
+			}
+			assertNothingImported(t, name, dst)
+		})
+	}
+}
+
+// A barrier that a passphrase opens can hold recovery keys in the version 2
+// form. The passphrase still opens it; those keys recover nothing, are not
+// exported and are refused by an import. Deleting them and generating new ones,
+// in that order, gives a recovery quorum and an export that imports again.
+func TestRecoveryKeyring_Version2RecoveryKeysAreReplaced(t *testing.T) {
+	ctx := context.Background()
+	src := newRecoveryKeyringSource(t)
+	b := src.b
+	if _, err := b.GenerateRecoveryKeys(ctx, 2, ""); err != nil {
+		t.Fatal(err)
+	}
+	exported, err := b.ExportRecoveryKeyring(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, _, wrapped := decodeKeyring(t, exported)
+	fields := wrapFields(t, &wrapped)
+	delete(fields, "header")
+	fields["version"], fields["algorithm"] = json.RawMessage(`2`), json.RawMessage(`1`)
+	k.Recovery = mustJSON(t, fields)
+	if err := b.base.Put(ctx, b.wrappedKeyPath(DomainRecovery), k.Recovery); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := b.Seal(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := src.submit(DomainRecovery, OpRecover, "r1"); !errors.Is(err, ErrWrappedRootKeyCorrupt) {
+		t.Fatalf("recover with version 2 keys = %v, want ErrWrappedRootKeyCorrupt", err)
+	}
+	if err := b.Unseal(ctx, MustCredentials(ctx, []byte("node-password"))); err != nil {
+		t.Fatalf("Unseal with the passphrase: %v", err)
+	}
+	if _, err := b.ExportRecoveryKeyring(ctx); !errors.Is(err, ErrWrappedRootKeyCorrupt) {
+		t.Fatalf("export of version 2 keys = %v, want ErrWrappedRootKeyCorrupt", err)
+	}
+	dst := newKeyringDestination(t)
+	if err := dst.ImportRecoveryKeyring(ctx, mustJSON(t, &k)); !errors.Is(err, ErrRecoveryKeyringInvalid) {
+		t.Fatalf("import of version 2 keys = %v, want ErrRecoveryKeyringInvalid", err)
+	}
+	assertNothingImported(t, "version 2 keys", dst)
+	if _, err := b.GenerateRecoveryKeys(ctx, 2, ""); !errors.Is(err, ErrRecoveryKeysExist) {
+		t.Fatalf("generate beside version 2 keys = %v, want ErrRecoveryKeysExist", err)
+	}
+	if _, err := b.StartRekey(ctx, DomainRecovery, RekeyParams{}); !errors.Is(err, ErrWrappedRootKeyCorrupt) {
+		t.Fatalf("rekey of version 2 keys = %v, want ErrWrappedRootKeyCorrupt", err)
+	}
+
+	if err := b.DeleteRecoveryKeys(ctx); err != nil {
+		t.Fatalf("DeleteRecoveryKeys: %v", err)
+	}
+	if _, err := b.GenerateRecoveryKeys(ctx, 2, ""); err != nil {
+		t.Fatalf("GenerateRecoveryKeys after the deletion: %v", err)
+	}
+	if exported, err = b.ExportRecoveryKeyring(ctx); err != nil {
+		t.Fatalf("export of the new keys: %v", err)
+	}
+	dst.SetHolderVerifier(src.verifier)
+	if err := dst.ImportRecoveryKeyring(ctx, exported); err != nil {
+		t.Fatalf("import of the new keys: %v", err)
+	}
+	for _, at := range []*StorageBarrier{b, dst} {
+		if !at.IsSealed() {
+			if err := at.Seal(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		f := &holderFixture{t: t, b: at, dist: src.dist, verifier: src.verifier}
+		if o := f.quorum(DomainRecovery, OpRecover, "r1", "r3"); !o.Complete || at.IsSealed() {
+			t.Fatalf("recovery with the new keys: %+v, sealed=%v", o, at.IsSealed())
+		}
+	}
 }
 
 // The failed-unseal backoff state is not authenticated, so a keyring cannot
