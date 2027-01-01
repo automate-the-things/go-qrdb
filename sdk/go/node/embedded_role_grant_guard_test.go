@@ -115,6 +115,31 @@ func TestEmbeddedCreateRole_RefusesAGrantPastTheCaller(t *testing.T) {
 	wantGrantExceeds(t, err, permission.KeysSign)
 }
 
+// TestEmbeddedRoleWrites_RefuseANameThatIsNotUTF8: the embedded transport
+// hands a name over as the caller's own bytes, with no encoding in between
+// that would replace invalid ones, so the role store refuses them.
+func TestEmbeddedRoleWrites_RefuseANameThatIsNotUTF8(t *testing.T) {
+	ctx, soCtx, roles, customRoleID := tenantAdminContext(t)
+	const name = "ops\xff"
+	_, createErr := roles.CreateRole(soCtx, &transport.CreateRoleRequest{
+		Name: name, TenantID: grantGuardTenant, Permissions: []string{string(permission.TenantsRead)},
+	})
+	_, updateErr := roles.UpdateRole(ctx, &transport.UpdateRoleRequest{ID: customRoleID, Name: name})
+	for op, err := range map[string]error{"create": createErr, "update": updateErr} {
+		var invalid *role.ValidationError
+		if !errors.As(err, &invalid) || invalid.Field != "name" {
+			t.Errorf("%s = %v, want a *role.ValidationError of the name", op, err)
+		}
+	}
+	got, err := roles.GetRole(ctx, customRoleID)
+	if err != nil {
+		t.Fatalf("GetRole: %v", err)
+	}
+	if got.Name != "custom" {
+		t.Errorf("role name = %q after a refused rename, want %q", got.Name, "custom")
+	}
+}
+
 // TestEmbeddedRoleWrites_AdmitGrantsTheCallerHolds proves the guard admits a
 // grant within the caller's own permissions: the tenant SO's on create, the
 // Admin's on update.
