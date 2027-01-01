@@ -483,17 +483,63 @@ func TestNewCosigner_Refusals(t *testing.T) {
 		log     Descriptor
 		keyName string
 	}{
-		"empty name":       {"", key, l.desc, testLog.String()},
-		"name with space":  {"a b", key, l.desc, testLog.String()},
-		"name with plus":   {"a+b", key, l.desc, testLog.String()},
-		"name too long":    {strings.Repeat("a", 256), key, l.desc, testLog.String()},
-		"short key":        {"w", key[:32], l.desc, testLog.String()},
-		"bad log key name": {"w", key, l.desc, ""},
-		"log without keys": {"w", key, testDescriptor(false), testLog.String()},
+		"empty name":          {"", key, l.desc, testLog.String()},
+		"name with space":     {"a b", key, l.desc, testLog.String()},
+		"name with plus":      {"a+b", key, l.desc, testLog.String()},
+		"name too long":       {strings.Repeat("a", 256), key, l.desc, testLog.String()},
+		"short key":           {"w", key[:32], l.desc, testLog.String()},
+		"bad log key name":    {"w", key, l.desc, ""},
+		"log without keys":    {"w", key, testDescriptor(false), testLog.String()},
+		"origin with space":   {"w", key, withOrigin(l.desc, "a b"), testLog.String()},
+		"origin with plus":    {"w", key, withOrigin(l.desc, "a+b"), testLog.String()},
+		"origin too long":     {"w", key, withOrigin(l.desc, strings.Repeat("a", 256)), testLog.String()},
+		"origin with control": {"w", key, withOrigin(l.desc, "a\x01b"), testLog.String()},
 	} {
 		var ice *InvalidCosignerError
 		if _, err := NewCosigner(tc.name, tc.key, tc.log, tc.keyName); !errors.As(err, &ice) {
 			t.Fatalf("%s: NewCosigner = %v, want *InvalidCosignerError", name, err)
 		}
+	}
+	if _, err := NewCosigner("w", key, withOrigin(l.desc, strings.Repeat("a", 255)), testLog.String()); err != nil {
+		t.Fatalf("NewCosigner with a 255-byte origin: %v", err)
+	}
+}
+
+// withOrigin returns d with its origin replaced.
+func withOrigin(d Descriptor, origin string) Descriptor {
+	d.Origin = origin
+	return d
+}
+
+func TestDescriptor_CosignedOriginRefusals(t *testing.T) {
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, origin := range map[string]string{
+		"space":   "a b",
+		"plus":    "a+b",
+		"256":     strings.Repeat("a", 256),
+		"control": "a\x01b",
+	} {
+		plain := withOrigin(testDescriptor(false), origin)
+		if name != "control" {
+			if err := plain.validate(); err != nil {
+				t.Fatalf("%s: descriptor without cosigners: %v", name, err)
+			}
+		}
+		cosigned := plain
+		cosigned.Cosigners = []CosignerKey{{Name: "w", PublicKey: pub}}
+		cosigned.CosignThreshold = 1
+		var ide *InvalidDescriptorError
+		if err := cosigned.validate(); !errors.As(err, &ide) {
+			t.Fatalf("%s: descriptor with cosigners = %v, want *InvalidDescriptorError", name, err)
+		}
+	}
+	ok := withOrigin(testDescriptor(false), strings.Repeat("a", 255))
+	ok.Cosigners = []CosignerKey{{Name: "w", PublicKey: pub}}
+	ok.CosignThreshold = 1
+	if err := ok.validate(); err != nil {
+		t.Fatalf("255-byte origin with cosigners: %v", err)
 	}
 }
