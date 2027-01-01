@@ -90,7 +90,8 @@ configured, which is the registry-less composition.
   number of times to be fully released. `AcquireCount` is always 1 for
   non-reentrant locks.
 - **`lock.Service.Lock` blocks, `TryLock` does not.** Blocking is implemented as a watch on
-  the lock key plus a CAS retry on release, not a poll loop.
+  the lock key plus a CAS retry once the watch is open and on each release, not a
+  poll loop.
 - **TTL expiry releases the lock.** A crashed holder's lock is released by lease
   expiry with no operator action.
 - **Lock records are invisible to user KV enumeration** — they live under

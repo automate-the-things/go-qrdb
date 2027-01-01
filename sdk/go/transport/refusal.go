@@ -21,6 +21,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/internal/wireconflict"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
+	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/lock"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
@@ -49,6 +50,11 @@ const (
 	// ReasonBarrierUnsealFailed names seal.ErrUnsealFailed: the strategy could not unseal the root key for a reason other than a refused credential.
 	ReasonBarrierUnsealFailed = "BARRIER_UNSEAL_FAILED"
 )
+
+// reasonSealStateUnconfirmed is the reason a node refuses with while it cannot
+// confirm the cluster seal state. pkg/replicaforward names it for the servers;
+// that package imports this one, so the client side spells it again.
+const reasonSealStateUnconfirmed = "SEAL_STATE_UNCONFIRMED"
 
 // barrierRefusal pairs a barrier sentinel with the reason that carries it.
 type barrierRefusal struct {
@@ -145,6 +151,9 @@ var refusalErrors = map[string]func(md map[string]string) error{
 	ReasonPlacementPolicyEpochConflict:  PlacementPolicyEpochConflictFromMetadata,
 	ReasonPlacementPolicyTooFewNodes:    PlacementPolicyTooFewNodesFromMetadata,
 	ReasonPlacementPolicyTenantMismatch: PlacementPolicyTenantMismatchFromMetadata,
+	reasonSealStateUnconfirmed: func(map[string]string) error {
+		return &clusterseal.SealStateUnconfirmedError{}
+	},
 	barrierkeywire.ReasonRefused: func(md map[string]string) error {
 		return &seal.BarrierKeyRefusedError{Barrier: barrierkeywire.Barrier(md)}
 	},

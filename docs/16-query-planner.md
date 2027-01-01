@@ -219,6 +219,8 @@ The query planner supports nine comparison operators:
 | BETWEEN (range) | `BETWEEN` | `Age BETWEEN ? AND ?` | IndexScan (cost 50) |
 | Prefix matching | `PREFIX` | `Name PREFIX ?` | IndexScan (cost 50), not on a numeric field |
 
+Every operator but `PREFIX` compares numbers by value, whatever their Go types: `Where("Age = ?", 30)` matches an `int64` field. The comparison is exact, so two integers above 2^53 that differ are never equal. `=`, `!=` and `IN` compare a number with a value that is not one as different.
+
 Only these nine operators are accepted. `Where` records an unrecognized operator as `*dao.UnsupportedOperatorError`, which the terminal method returns.
 
 ## 6. Security Model
@@ -227,7 +229,7 @@ Only these nine operators are accepted. `Where` records an unrecognized operator
 
 ### Field Validation
 
-The field name must be an exported field of the entity struct, or that field's `json` tag name (`validFieldMap`, `pkg/dao/query.go`). Any other name is `*dao.FieldNotFoundError`, so unexported fields cannot be queried.
+The field name must be an exported field of the entity struct, or that field's `json` tag name (`validFieldMap`, `pkg/dao/query.go`). `Where` resolves a JSON name to the Go field name, so both plan and match alike; when a JSON name equals another field's Go name, the Go name wins. Any other name is `*dao.FieldNotFoundError`, so unexported fields cannot be queried. `OrderBy`, `GroupBy` and the aggregation functions take the Go name only.
 
 ### Operator Whitelist
 
@@ -246,7 +248,7 @@ Values come only from the `?` arguments. The parser reads the field and the oper
 .Where("Email = '" + userInput + "'")
 ```
 
-`BETWEEN` takes two arguments; every other operator takes one. `IN` takes one slice argument, flattened into the membership set.
+`BETWEEN` takes two arguments; every other operator takes one. `IN` takes one slice argument of any element type, flattened into the membership set; a `[]byte` is one value.
 
 ### Predicate
 
@@ -302,7 +304,9 @@ The execution flow from application code through to results is:
 ```
 
 The planner does not consider ordering: `OrderBy` always sorts the full
-result in memory after filtering. If an index plan's store reports
+result in memory after filtering. Numbers sort by value, `time.Time` in time
+order, and every other type by its text; records with equal values keep their
+order. If an index plan's store reports
 `kvstore.ErrIndexUnsupported`, the query falls back to a full scan with
 every predicate as a post-filter.
 

@@ -448,7 +448,8 @@ func (s *Service) reenter(ctx context.Context, key string, createRevision, modRe
 // Lock acquires the distributed lock, blocking until the lock is available
 // or the context is canceled. When TryLock succeeds on the first attempt,
 // it returns immediately. On LockHeldError, Lock watches the key for delete
-// events and retries TryLock on each release.
+// events, retries TryLock once the watch is open, so that a release before it
+// opened is not missed, and then retries on each release.
 func (s *Service) Lock(ctx context.Context, opts LockOptions) (*Lock, error) {
 	acquired, err := s.TryLock(ctx, opts)
 	if err == nil {
@@ -467,6 +468,17 @@ func (s *Service) Lock(ctx context.Context, opts LockOptions) (*Lock, error) {
 	defer func() {
 		_ = watcher.Close()
 	}()
+
+	// The watch delivers only events published after it opened, so a release
+	// that landed since the first TryLock is not among them: try once more
+	// before waiting. A release from here on reaches the watch.
+	acquired, err = s.TryLock(ctx, opts)
+	if err == nil {
+		return acquired, nil
+	}
+	if !errors.As(err, &held) {
+		return nil, err
+	}
 
 	for {
 		select {

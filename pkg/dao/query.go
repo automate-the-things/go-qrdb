@@ -59,8 +59,9 @@ func (d *genericDAO[E]) Find(ctx context.Context) *QueryBuilder[E] {
 	}
 }
 
-// Where adds a parameterized filter to the query. Field names are
-// validated against entity struct fields. Operators are validated
+// Where adds a parameterized filter to the query. A field is named by its
+// Go name or its JSON name, validated against the entity struct; a name that
+// is both is the Go one. Operators are validated
 // against the supported whitelist. Values are always parameterized
 // and never string-interpolated.
 //
@@ -86,6 +87,9 @@ func (q *QueryBuilder[E]) Where(expr string, args ...interface{}) *QueryBuilder[
 		q.err = err
 		return q
 	}
+
+	// The planner and the evaluator know Go field names only.
+	fieldName = q.dao.goFieldName(fieldName)
 
 	// Handle BETWEEN ... AND ... syntax: strip "AND ?" from argCount
 	// (already handled by parseExpression returning argCount=2).
@@ -315,10 +319,15 @@ func (q *QueryBuilder[E]) fullScanWithFilters() ([]E, error) {
 	return q.applyPostFilters(entities, predicates), nil
 }
 
-// executeIndexLookup executes an exact-value index lookup and applies
+// executeIndexLookup executes an exact-value index lookup, one per value of
+// an IN predicate, and applies
 // post-filters to the results.
 func (q *QueryBuilder[E]) executeIndexLookup(plan *planner.Plan) ([]E, error) {
-	entities, err := q.dao.QueryByIndex(q.ctx, plan.IndexField, plan.ExactValue)
+	values := plan.ExactValues // the set of an IN predicate
+	if values == nil {
+		values = []interface{}{plan.ExactValue}
+	}
+	entities, err := q.dao.queryByIndexValues(q.ctx, plan.IndexField, values)
 	if err != nil {
 		return nil, err
 	}
@@ -582,6 +591,31 @@ func (d *genericDAO[E]) validFieldMap() map[string]struct{} {
 		}
 	}
 	return fields
+}
+
+// goFieldName returns the Go name of the field that name, a key of
+// validFieldMap, refers to. A Go name wins over another field's equal JSON
+// name.
+func (d *genericDAO[E]) goFieldName(name string) string {
+	eType := reflect.TypeOf(d.newEntity())
+	if eType.Kind() == reflect.Pointer {
+		eType = eType.Elem()
+	}
+
+	resolved := name
+	for i := 0; i < eType.NumField(); i++ {
+		f := eType.Field(i)
+		if !f.IsExported() {
+			continue
+		}
+		if f.Name == name {
+			return name
+		}
+		if resolved == name && jsonFieldName(eType, f.Name) == name {
+			resolved = f.Name
+		}
+	}
+	return resolved
 }
 
 // isNumericKind reports whether a struct field's kind is ordered numerically

@@ -62,6 +62,12 @@ type BarrierInit struct {
 	// at, and the issue time of the statements the platform signs. Nil is the
 	// real clock.
 	clock clock.Clock
+	// policies reads the tenants' signed placement policies, which admission
+	// judges a node by; nil enforces none.
+	policies placementpolicy.PolicySource
+	// members resolves the member identities a policy names; nil on a node
+	// without a Raft host, which then has no identity a policy admits.
+	members service.MemberIdentityHost
 }
 
 // now is the time on b's clock.
@@ -133,7 +139,8 @@ func (b *BarrierInit) anchors(ctx context.Context, barrier clusterseal.Barrier) 
 // and signing statements at the time on clk (nil is the real clock).
 func newBarrierInit(kv service.KVServicer, clk clock.Clock) *BarrierInit {
 	initKV := server.NewBarrierInitKV(kv)
-	return &BarrierInit{KV: initKV, Anchors: barrierinit.NewPins(initKV), clock: clk}
+	return &BarrierInit{KV: initKV, Anchors: barrierinit.NewPins(initKV), clock: clk,
+		policies: placementpolicy.NewBook(initKV, nil).Policies()}
 }
 
 // claimer is what tenant barrier inits claim their owner's statement through:
@@ -297,7 +304,9 @@ type barrierInitWatch struct {
 }
 
 // handle initializes this node's own key for s's barrier, dispatched on the
-// barrier's level.
+// barrier's level. A node the tenant's placement policy refuses is neither
+// armed nor initialized, even when placement still names it: the refusal is
+// returned, and the watcher asks again on its next poll.
 func (w *barrierInitWatch) handle(ctx context.Context, s barrierinit.InitStatement) error {
 	handlers := map[clusterseal.Kind]func(context.Context, barrierinit.InitStatement) error{
 		clusterseal.KindTenant: func(ctx context.Context, s barrierinit.InitStatement) error {
@@ -306,6 +315,11 @@ func (w *barrierInitWatch) handle(ctx context.Context, s barrierinit.InitStateme
 			// nothing, whichever entry point its strategy dispatches to.
 			if err := seal.CheckKeyRef(string(s.Barrier), s.StrategyID, s.KeyRef); err != nil {
 				return err
+			}
+			if gate := w.init.admission(w.self); gate != nil {
+				if _, err := gate.AdmitReplica(ctx, s.Barrier.Tenant(), 0, placement.Replica{RaftAddr: w.self}); err != nil {
+					return err
+				}
 			}
 			if s.StrategyID == seal.StrategyShamir {
 				return w.init.selfInit.TenantBarrierArmShamir(ctx, s.Barrier.Tenant(), s.Roster, s.UnsealKeyCheck)

@@ -163,7 +163,7 @@ func receive(tb *peerTB, logger *slog.Logger, out *json.Encoder, listen, tlsDir 
 		return res, fmt.Errorf("keydelivery.NewReceiver: %w", err)
 	}
 	recv, err := clusterkeys.NewReceiver(kd, reg, staticPlacement{p: deliveryPlacement()},
-		trustDomain, followerNode, caPool, nil, nodePEM, logger)
+		trustDomain, followerNode, caPool, nil, nil, nodePEM, logger)
 	if err != nil {
 		return res, fmt.Errorf("clusterkeys.NewReceiver: %w", err)
 	}
@@ -253,7 +253,7 @@ func send(tb *peerTB, logger *slog.Logger, to, tlsDir string) (result, error) {
 		}},
 	}
 	sender, err := clusterkeys.NewSender(staticResolver{raftAddr: followerNode + ":9000", url: to},
-		client, caPool, trustDomain, nil, logger)
+		client, caPool, trustDomain, nil, nil, logger)
 	if err != nil {
 		return res, fmt.Errorf("clusterkeys.NewSender: %w", err)
 	}

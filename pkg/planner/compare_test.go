@@ -15,13 +15,14 @@
 package planner_test
 
 import (
+	"math"
 	"reflect"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/planner"
 )
 
-// numericEntity exercises every integer and float width that toFloat64 handles.
+// numericEntity exercises every integer and float width that values compare by.
 type numericEntity struct {
 	VInt    int
 	VInt8   int8
@@ -46,8 +47,8 @@ func newNumericEvaluator(t *testing.T) *planner.EntityEvaluator {
 	return ev
 }
 
-// TestCompareValuesNumericWidths exercises every numeric type that toFloat64
-// handles by feeding values through the OpGt predicate path.
+// TestCompareValuesNumericWidths exercises every numeric type that values
+// compare by, by feeding them through the OpGt predicate path.
 func TestCompareValuesNumericWidths(t *testing.T) {
 	ev := newNumericEvaluator(t)
 
@@ -89,6 +90,60 @@ func TestCompareValuesNumericWidths(t *testing.T) {
 			pred := planner.Predicate{Field: tc.field, Op: planner.OpGt, Value: tc.value}
 			if !ev.Matches(entity, []planner.Predicate{pred}) {
 				t.Errorf("%s: expected entity value 10 > %v to be true", tc.field, tc.value)
+			}
+		})
+	}
+}
+
+// TestCompareValuesExact proves numbers compare by value across Go types, with
+// no rounding, and that a number is never equal to a value that is not one.
+func TestCompareValuesExact(t *testing.T) {
+	type level int
+	type record struct {
+		Int   int64
+		Uint  uint64
+		Float float64
+		NaN   float64
+		Level level
+		Text  string
+	}
+	ev, err := planner.NewEntityEvaluator(reflect.TypeOf(record{}))
+	if err != nil {
+		t.Fatalf("NewEntityEvaluator: %v", err)
+	}
+	entity := record{
+		Int:   1<<53 + 1,
+		Uint:  math.MaxUint64,
+		Float: 1 << 53,
+		NaN:   math.NaN(),
+		Level: 3,
+		Text:  "3",
+	}
+
+	tests := []struct {
+		name  string
+		field string
+		op    planner.Op
+		value interface{}
+		want  bool
+	}{
+		{"int equals uint", "Int", planner.OpEq, uint64(1<<53 + 1), true},
+		{"int above 2^53 differs from float", "Int", planner.OpEq, float64(1 << 53), false},
+		{"int above 2^53 is greater than float", "Int", planner.OpGt, float64(1 << 53), true},
+		{"float is less than int above 2^53", "Float", planner.OpLt, int64(1<<53 + 1), true},
+		{"max uint64 is not -1", "Uint", planner.OpEq, int64(-1), false},
+		{"max uint64 is greater than -1", "Uint", planner.OpGt, int64(-1), true},
+		{"named type equals int", "Level", planner.OpEq, 3, true},
+		{"infinity is above every integer", "Uint", planner.OpLt, math.Inf(1), true},
+		{"NaN equals nothing", "NaN", planner.OpEq, math.NaN(), false},
+		{"NaN is not below a number", "NaN", planner.OpLt, 1, false},
+		{"text is not a number", "Text", planner.OpEq, 3, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			pred := planner.Predicate{Field: tc.field, Op: tc.op, Value: tc.value}
+			if got := ev.Matches(entity, []planner.Predicate{pred}); got != tc.want {
+				t.Errorf("%s %v %v = %v, want %v", tc.field, tc.op, tc.value, got, tc.want)
 			}
 		})
 	}

@@ -42,7 +42,7 @@ func (t *Transport) TenantDEKStatus(ctx context.Context, req *transport.TenantDE
 	if err := t.dekReady("TenantDEKStatus", req == nil); err != nil {
 		return nil, err
 	}
-	st, err := t.dekSvc.Status(ctx, req.TenantID)
+	st, err := t.dekSvc.Status(ctx, req.TenantID, req.KeyName)
 	if err != nil {
 		return nil, err
 	}
@@ -61,7 +61,7 @@ func (t *Transport) TenantDEKRotate(ctx context.Context, req *transport.TenantDE
 	if err := t.dekReady("TenantDEKRotate", req == nil); err != nil {
 		return nil, err
 	}
-	st, err := t.dekSvc.Rotate(ctx, req.TenantID)
+	st, err := t.dekSvc.Rotate(ctx, req.TenantID, req.KeyName)
 	if err != nil {
 		return nil, err
 	}
@@ -99,7 +99,7 @@ func (t *Transport) TenantDEKEncrypt(ctx context.Context, req *transport.TenantD
 	if err := t.dekReady("TenantDEKEncrypt", req == nil); err != nil {
 		return nil, err
 	}
-	sealed, err := t.dekSvc.Encrypt(ctx, req.TenantID, req.Plaintext, req.AAD)
+	sealed, err := t.dekSvc.Encrypt(ctx, req.TenantID, req.KeyName, req.Plaintext, req.AAD)
 	if err != nil {
 		return nil, err
 	}
@@ -118,7 +118,7 @@ func (t *Transport) TenantDEKDecrypt(ctx context.Context, req *transport.TenantD
 	if err := t.dekReady("TenantDEKDecrypt", req == nil); err != nil {
 		return nil, err
 	}
-	opened, err := t.dekSvc.Decrypt(ctx, req.TenantID, req.Ciphertext, req.AAD)
+	opened, err := t.dekSvc.Decrypt(ctx, req.TenantID, req.KeyName, req.Ciphertext, req.AAD)
 	if err != nil {
 		return nil, err
 	}
@@ -182,6 +182,46 @@ func (t *Transport) TenantDEKListKeys(ctx context.Context, req *transport.Tenant
 		return nil, err
 	}
 	return dekwire.ListKeys(keys), nil
+}
+
+// TenantDEKDisableKey disables a named key: encrypt, decrypt and rotate
+// under its name are refused from then on.
+func (t *Transport) TenantDEKDisableKey(ctx context.Context, req *transport.TenantDEKKeyRequest) (*transport.TenantDEKStatusResponse, error) {
+	ctx, err := t.admit(ctx, "TenantDEKDisableKey")
+	if err != nil {
+		return nil, err
+	}
+	if err := t.authorize(ctx, "TenantDEKDisableKey"); err != nil {
+		return nil, err
+	}
+	if err := t.dekReady("TenantDEKDisableKey", req == nil); err != nil {
+		return nil, err
+	}
+	st, err := t.dekSvc.DisableKey(ctx, req.TenantID, req.KeyName)
+	if err != nil {
+		return nil, err
+	}
+	return dekwire.Status(st), nil
+}
+
+// TenantDEKDestroyKey destroys the key of every version of a named key. The
+// name stays taken and the result is the tombstone's status.
+func (t *Transport) TenantDEKDestroyKey(ctx context.Context, req *transport.TenantDEKKeyRequest) (*transport.TenantDEKStatusResponse, error) {
+	ctx, err := t.admit(ctx, "TenantDEKDestroyKey")
+	if err != nil {
+		return nil, err
+	}
+	if err := t.authorize(ctx, "TenantDEKDestroyKey"); err != nil {
+		return nil, err
+	}
+	if err := t.dekReady("TenantDEKDestroyKey", req == nil); err != nil {
+		return nil, err
+	}
+	st, err := t.dekSvc.DestroyKey(ctx, req.TenantID, req.KeyName)
+	if err != nil {
+		return nil, err
+	}
+	return dekwire.Status(st), nil
 }
 
 // dekReady checks the transport is open, the service is wired and the

@@ -78,7 +78,7 @@ func newKeyDeliveryFixture(t *testing.T) *keyDeliveryFixture {
 	// registry is reached (401 at the certificate, 403 at the placement
 	// gate), so an empty registry stands in for one.
 	rcv, err := clusterkeys.NewReceiver(kd, new(seal.BarrierRegistry), refusingPlacements{},
-		"cluster.local", "follower-node-1", pool, nil, []byte("delivery cert"), nil)
+		"cluster.local", "follower-node-1", pool, nil, nil, []byte("delivery cert"), nil)
 	if err != nil {
 		t.Fatalf("clusterkeys.NewReceiver: %v", err)
 	}

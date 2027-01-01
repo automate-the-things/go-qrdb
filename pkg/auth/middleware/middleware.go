@@ -1266,7 +1266,14 @@ func (m *AuthMiddleware) AuthorizeTenantTarget(ctx context.Context, tenantID str
 	// tenant at all, so probing them against the system tenant is enough.
 	if cross, ok := tenantAdminCrossFallback[perm]; ok && ClassifyAuthError(err) == AuthFailureUnauthorized {
 		if cerr := m.decide(tenant.WithTenantID(ctx, tenantid.System), identity, cross); cerr == nil {
-			return nil
+			if !tenantIAMRecordCross[cross] {
+				return nil
+			}
+			// Only a :cross holder gets here, so the refusal discloses the
+			// target's policy to nobody else.
+			if err = m.checkCrossReadIsolation(ctx, identity, tenantid.Normalize(tenantID), cross); err == nil {
+				return nil
+			}
 		}
 	}
 	if auditErr := m.auditDecision(ctx, identity, perm, err); auditErr != nil {
@@ -1287,6 +1294,15 @@ var tenantAdminCrossFallback = map[permission.Permission]permission.Permission{
 	permission.TenantsUpdate:          permission.TenantsUpdateCross,
 	permission.TenantsSetRegistration: permission.TenantsSetRegistrationCross,
 	permission.TenantsSetEnrollment:   permission.TenantsSetEnrollmentCross,
+}
+
+// tenantIAMRecordCross is the :cross permissions of tenantAdminCrossFallback
+// that reach a record the tenant's own IAM store holds, not its registry
+// entry in the system tenant. Such a record is reachable from outside the
+// tenant only under an effective operator-access policy, as its users and
+// roles are (checkCrossReadIsolation).
+var tenantIAMRecordCross = map[permission.Permission]bool{
+	permission.TenantsSetEnrollmentCross: true,
 }
 
 // auditDecision records an authorization decision in the audit log when a

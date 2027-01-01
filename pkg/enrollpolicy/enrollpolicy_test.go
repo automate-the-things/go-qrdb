@@ -17,6 +17,8 @@ package enrollpolicy
 import (
 	"context"
 	"errors"
+	"slices"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -60,19 +62,59 @@ type recorder struct {
 	audit.AuditLogger
 	mu     sync.Mutex
 	events []audit.AuditEvent
+	err    error // when set, every Emit fails with it
 }
 
 func (r *recorder) Emit(_ context.Context, ev audit.AuditEvent) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.err != nil {
+		return r.err
+	}
 	r.events = append(r.events, ev)
 	return nil
 }
 
-// failPut fails every Put.
-type failPut struct{ kvstore.KVStore }
+// outcomes returns the recorded outcomes in order.
+func (r *recorder) outcomes() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]string, len(r.events))
+	for i, ev := range r.events {
+		out[i] = ev.Outcome
+	}
+	return out
+}
 
-func (failPut) Put(context.Context, string, []byte) error { return errors.New("disk full") }
+// failPut fails every write with err.
+type failPut struct {
+	kvstore.AtomicKVStore
+	err error
+}
+
+func (f failPut) Put(context.Context, string, []byte) error { return f.err }
+
+func (f failPut) PutIfAbsent(context.Context, string, []byte) (bool, error) { return false, f.err }
+
+func (f failPut) CompareAndSwap(context.Context, string, []byte, []byte) (bool, error) {
+	return false, f.err
+}
+
+// plainStore hides its store's conditional writes.
+type plainStore struct{ kvstore.KVStore }
+
+// racedStore runs race after each read, so another writer commits between a
+// setter's read and its write.
+type racedStore struct {
+	kvstore.AtomicKVStore
+	race func()
+}
+
+func (r *racedStore) Get(ctx context.Context, k string) ([]byte, error) {
+	raw, err := r.AtomicKVStore.Get(ctx, k)
+	r.race()
+	return raw, err
+}
 
 // failGet fails every Get.
 type failGet struct{ kvstore.KVStore }
@@ -140,10 +182,12 @@ func TestSetEKRequired_ReadBackAndAudited(t *testing.T) {
 		t.Fatalf("read back = %+v, want ek_required false set by admin-1", got)
 	}
 
-	if len(rec.events) != 1 {
-		t.Fatalf("audit events = %d, want 1", len(rec.events))
+	// The change is recorded as permitted before the write and as a success
+	// after it.
+	if got := rec.outcomes(); !slices.Equal(got, []string{audit.OutcomePermitted, audit.OutcomeSuccess}) {
+		t.Fatalf("audit outcomes = %v, want permitted then success", got)
 	}
-	ev := rec.events[0]
+	ev := rec.events[1]
 	if ev.TenantID != "acme" || ev.Actor != "admin-1" || ev.Action != AuditActionSet || ev.Resource != AuditResource || ev.Outcome != audit.OutcomeSuccess {
 		t.Fatalf("audit event = %+v", ev)
 	}
@@ -158,7 +202,7 @@ func TestSetEKRequired_ReadBackAndAudited(t *testing.T) {
 	if got, _ := svc.Get(ctx, "acme"); !got.EKRequired || !got.Set {
 		t.Fatalf("after reset read back = %+v", got)
 	}
-	if len(rec.events) != 2 || rec.events[1].Attributes["previous"] != false {
+	if len(rec.events) != 4 || rec.events[3].Outcome != audit.OutcomeSuccess || rec.events[3].Attributes["previous"] != false {
 		t.Fatalf("second audit event missing or wrong: %+v", rec.events)
 	}
 }
@@ -238,15 +282,46 @@ func TestRefusals(t *testing.T) {
 			t.Fatal("Set over an unreadable record succeeded")
 		}
 	})
-	t.Run("write failure", func(t *testing.T) {
-		before := len(rec.events)
-		failing := newSvc(t, map[string]kvstore.KVStore{"acme": failPut{kvstore.NewMemoryKVStore()}}, rec)
-		var e *Error
-		if _, err := failing.SetEKRequired(ctx, "acme", false); !errors.As(err, &e) || e.Op != "set" {
-			t.Fatalf("Set err = %v, want a set *Error", err)
+	t.Run("record without ek_required", func(t *testing.T) {
+		t.Cleanup(func() { _ = acme.Delete(ctx, key("acme")) })
+		for _, raw := range []string{`{}`, `null`, `{"ek_required":null}`, `{"updated_by":"admin-1"}`} {
+			if err := acme.Put(ctx, key("acme"), []byte(raw)); err != nil {
+				t.Fatal(err)
+			}
+			var e *Error
+			if got, err := svc.Get(ctx, "acme"); !errors.As(err, &e) || e.Op != "get" {
+				t.Fatalf("Get over %s = %+v, %v, want a get *Error", raw, got, err)
+			}
+			if _, err := svc.SetEKRequired(ctx, "acme", true); err == nil {
+				t.Fatalf("Set over %s succeeded", raw)
+			}
 		}
-		if len(rec.events) != before {
-			t.Fatal("a failed write was audited as a change")
+	})
+	t.Run("store without conditional writes", func(t *testing.T) {
+		mem := kvstore.NewMemoryKVStore()
+		plain := newSvc(t, map[string]kvstore.KVStore{"acme": plainStore{mem}}, rec)
+		if _, err := plain.SetEKRequired(ctx, "acme", false); !errors.Is(err, kvstore.ErrAtomicWriteUnsupported) {
+			t.Fatalf("Set err = %v, want ErrAtomicWriteUnsupported", err)
+		}
+		if ok, err := mem.Exists(ctx, key("acme")); err != nil || ok {
+			t.Fatalf("a refused set wrote a record: ok=%v err=%v", ok, err)
+		}
+	})
+	t.Run("write failure", func(t *testing.T) {
+		for want, cause := range map[string]error{
+			audit.OutcomeFailure + ":not-written":     kvstore.ErrNotApplied,
+			audit.OutcomeFailure + ":outcome-unknown": errors.New("disk full"),
+		} {
+			rec := &recorder{}
+			failing := newSvc(t, map[string]kvstore.KVStore{"acme": failPut{kvstore.NewMemoryKVStore(), cause}}, rec)
+			var e *Error
+			if _, err := failing.SetEKRequired(ctx, "acme", false); !errors.As(err, &e) || e.Op != "set" || !errors.Is(err, cause) {
+				t.Fatalf("Set err = %v, want a set *Error over %v", err, cause)
+			}
+			// A failed write is never audited as a change made.
+			if got := rec.outcomes(); !slices.Equal(got, []string{audit.OutcomePermitted, want}) {
+				t.Fatalf("audit outcomes = %v, want permitted then %s", got, want)
+			}
 		}
 	})
 	t.Run("unreadable store", func(t *testing.T) {
@@ -289,6 +364,181 @@ func TestRefusals(t *testing.T) {
 	})
 	if len(rec.events) != 0 {
 		t.Fatalf("refused calls emitted audit events: %+v", rec.events)
+	}
+}
+
+// A change the audit trail cannot take is refused before anything is written.
+func TestSetEKRequired_AuditFailureRefuses(t *testing.T) {
+	down := errors.New("audit sink down")
+	mem := kvstore.NewMemoryKVStore()
+	svc := newSvc(t, map[string]kvstore.KVStore{"acme": mem}, &recorder{err: down})
+	ctx := adminCtx("acme")
+	var gate *audit.GateError
+	if _, err := svc.SetEKRequired(ctx, "acme", false); !errors.As(err, &gate) || !errors.Is(err, down) {
+		t.Fatalf("Set err = %v, want an *audit.GateError over the sink's error", err)
+	}
+	if got, err := svc.Get(ctx, "acme"); err != nil || got.Set || !got.EKRequired {
+		t.Fatalf("after a refused set Get = %+v, %v, want the default", got, err)
+	}
+}
+
+// A setter that loses to another between its read and its write retries on
+// the committed record, so its success names the value it replaced.
+func TestSetEKRequired_LostRaceAuditsCommittedPrevious(t *testing.T) {
+	mem := kvstore.NewMemoryKVStore()
+	other := newSvc(t, map[string]kvstore.KVStore{"acme": mem}, &recorder{})
+	ctx := adminCtx("acme")
+	for _, tc := range []struct {
+		name string
+		seed bool // a record exists before the race
+	}{{"first record", false}, {"existing record", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			_ = mem.Delete(ctx, key("acme"))
+			if tc.seed {
+				if _, err := other.SetEKRequired(ctx, "acme", true); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var once sync.Once
+			raced := &racedStore{AtomicKVStore: mem, race: func() {
+				once.Do(func() {
+					if _, err := other.SetEKRequired(ctx, "acme", false); err != nil {
+						t.Errorf("racing set: %v", err)
+					}
+				})
+			}}
+			rec := &recorder{}
+			svc := newSvc(t, map[string]kvstore.KVStore{"acme": raced}, rec)
+			if _, err := svc.SetEKRequired(ctx, "acme", true); err != nil {
+				t.Fatalf("SetEKRequired: %v", err)
+			}
+			want := []string{
+				audit.OutcomePermitted, audit.OutcomeFailure + ":superseded",
+				audit.OutcomePermitted, audit.OutcomeSuccess,
+			}
+			if got := rec.outcomes(); !slices.Equal(got, want) {
+				t.Fatalf("audit outcomes = %v, want %v", got, want)
+			}
+			last := rec.events[3].Attributes
+			if last["previous"] != false || last["previous_set"] != true || last["value"] != true {
+				t.Fatalf("audited change = %v, want false (set) to true", last)
+			}
+		})
+	}
+}
+
+// Under endless contention the setter gives up with an error, not a blind
+// write, and a cancelled caller stops retrying.
+func TestSetEKRequired_ContentionIsBounded(t *testing.T) {
+	ctx, cancel := context.WithCancel(adminCtx("acme"))
+	defer cancel()
+	assertNeverSets(ctx, t, "contended", func() {})
+	assertNeverSets(ctx, t, "cancelled", cancel)
+}
+
+// assertNeverSets sets over a store where another record lands after every
+// read, and checks the set fails and leaves that record in place.
+func assertNeverSets(ctx context.Context, t *testing.T, name string, onRead func()) {
+	t.Helper()
+	mem := kvstore.NewMemoryKVStore()
+	n := 0
+	raced := &racedStore{AtomicKVStore: mem, race: func() {
+		n++
+		raw := `{"ek_required":true,"updated_by":"other-` + strconv.Itoa(n) + `"}`
+		if err := mem.Put(context.Background(), key("acme"), []byte(raw)); err != nil {
+			t.Errorf("%s: racing put: %v", name, err)
+		}
+		onRead()
+	}}
+	rec := &recorder{}
+	svc := newSvc(t, map[string]kvstore.KVStore{"acme": raced}, rec)
+	var e *Error
+	if _, err := svc.SetEKRequired(ctx, "acme", false); !errors.As(err, &e) || e.Op != "set" {
+		t.Fatalf("%s: Set err = %v, want a set *Error", name, err)
+	}
+	if slices.Contains(rec.outcomes(), audit.OutcomeSuccess) {
+		t.Fatalf("%s: a set that failed was audited as a success", name)
+	}
+	quiet := newSvc(t, map[string]kvstore.KVStore{"acme": mem}, &recorder{})
+	if got, err := quiet.Get(context.Background(), "acme"); err != nil || !got.EKRequired {
+		t.Fatalf("%s: stored setting = %+v, %v, want the other writer's", name, got, err)
+	}
+}
+
+// Setters running at once audit one unbroken chain: every success names as
+// its previous value the one the success before it stored.
+func TestSetEKRequired_ConcurrentSettersAuditOneChain(t *testing.T) {
+	mem := kvstore.NewMemoryKVStore()
+	rec := &recorder{}
+	svc := newSvc(t, map[string]kvstore.KVStore{"acme": mem}, rec)
+	ctx := adminCtx("acme")
+	var wg sync.WaitGroup
+	for i := range 4 {
+		wg.Go(func() {
+			_, err := svc.SetEKRequired(ctx, "acme", i%2 == 0)
+			if err != nil {
+				t.Errorf("setter %d: %v", i, err)
+			}
+		})
+	}
+	wg.Wait()
+	// Each stored value is replaced once, except the last: the previous
+	// values are the default, then every stored value but the final one.
+	var trues, unset, prevTrues int
+	for _, ev := range rec.events {
+		if ev.Outcome != audit.OutcomeSuccess {
+			continue
+		}
+		if ev.Attributes["value"] == true {
+			trues++
+		}
+		if ev.Attributes["previous_set"] == false {
+			unset++
+		} else if ev.Attributes["previous"] == true {
+			prevTrues++
+		}
+	}
+	final, err := svc.Get(ctx, "acme")
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if final.EKRequired {
+		trues--
+	}
+	if unset != 1 || prevTrues != trues {
+		t.Fatalf("audited previous values break the chain: unset=%d previous true=%d, want 1 and %d", unset, prevTrues, trues)
+	}
+}
+
+// Two nodes that serve the tenant's store read one value whichever of them
+// set it; a node that cannot serve the tenant's home fails closed and never
+// answers the default. Replication itself is an integration test's to prove.
+func TestServingNodesReadOneValue(t *testing.T) {
+	home := kvstore.NewMemoryKVStore()
+	nodeA := newSvc(t, map[string]kvstore.KVStore{"strict": home}, &recorder{})
+	nodeB := newSvc(t, map[string]kvstore.KVStore{"strict": home}, &recorder{})
+	outside, err := NewService(&mapResolver{err: &tenant.TenantHomeUnavailableError{
+		TenantID: "strict", Err: tenant.ErrTenantHomeNotAttached,
+	}}, lookup{"strict": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := adminCtx("strict")
+	for _, step := range []struct {
+		setter *Service
+		value  bool
+	}{{nodeA, false}, {nodeB, true}, {nodeA, false}} {
+		if _, err := step.setter.SetEKRequired(ctx, "strict", step.value); err != nil {
+			t.Fatalf("SetEKRequired(%v): %v", step.value, err)
+		}
+		for name, node := range map[string]*Service{"a": nodeA, "b": nodeB} {
+			if got, err := node.Get(ctx, "strict"); err != nil || !got.Set || got.EKRequired != step.value {
+				t.Fatalf("node %s reads %+v, %v, want %v", name, got, err, step.value)
+			}
+		}
+		if got, err := outside.Get(ctx, "strict"); !errors.Is(err, tenant.ErrTenantSealed) || got != (Setting{}) {
+			t.Fatalf("outside node reads %+v, %v, want a refusal", got, err)
+		}
 	}
 }
 
