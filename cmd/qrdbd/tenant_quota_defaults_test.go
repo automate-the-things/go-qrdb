@@ -29,6 +29,10 @@ func TestResolveStartFlags_TenantQuotasWithoutAConfig(t *testing.T) {
 	defaults := reflect.ValueOf(resolveWithArgs(t).tenantConfig.DefaultQuotas)
 	for i := range defaults.NumField() {
 		name, want := defaults.Type().Field(i).Name, int64(-1)
+		if defaults.Field(i).Kind() == reflect.Map {
+			assert.Empty(t, defaults.Field(i).Interface(), name)
+			continue
+		}
 		if name == "SystemBarrierQuota" {
 			want = 0
 		}
