@@ -27,6 +27,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/backend"
@@ -865,6 +866,45 @@ func TestStart_TheTenantServiceReadsTheDimensionRegistry(t *testing.T) {
 				defer func() { _ = n.Stop(ctx) }()
 			}
 			requireDimensionRefusal(t, err, tc.refused)
+		})
+	}
+}
+
+// TestStart_TheNodeReservesForALayer: the node reserves on the records of each
+// tenant service it composes, within the limits of its dimensions.
+func TestStart_TheNodeReservesForALayer(t *testing.T) {
+	ctx := context.Background()
+	for name, sealed := range map[string]bool{"without a barrier": false, "with a barrier": true} {
+		t.Run(name, func(t *testing.T) {
+			dimensions := quota.NewRegistry(false)
+			if err := dimensions.Register("quicbaas", quota.Dimension{Name: "quicbaas.units", Unit: "units", Kind: quota.DimensionQuota, Default: 1}); err != nil {
+				t.Fatalf("Register: %v", err)
+			}
+			host := newLocalHost()
+			defer func() { _ = host.Close() }()
+			infra := lifecycle.Infra{Host: host, WatchHub: watch.NewHub(), DataDir: t.TempDir(), Dimensions: dimensions}
+			if sealed {
+				infra.SealBarrier, infra.BarrierRegistry, infra.CredentialCoreSvc = newTestBarrier(t)
+			}
+			n, err := lifecycle.BuildServices(ctx, infra)
+			if err != nil {
+				t.Fatalf("BuildServices: %v", err)
+			}
+			defer func() { _ = n.Stop(ctx) }()
+			if _, err := n.Tenant.CreateTenant(ctx, "acme", "Acme", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
+				t.Fatalf("CreateTenant: %v", err)
+			}
+			reserve := func(id string) error {
+				return n.Reservations.Reserve(ctx, "acme", tenant.ReservationHolder{Kind: "quicbaas.unit", ID: id},
+					map[string]int64{"quicbaas.units": 1}, time.Minute)
+			}
+			if err := reserve("u-1"); err != nil {
+				t.Fatalf("Reserve: %v", err)
+			}
+			var exceeded *tenant.QuotaExceededError
+			if err := reserve("u-2"); !errors.As(err, &exceeded) {
+				t.Errorf("Reserve beyond the limit = %v, want *tenant.QuotaExceededError", err)
+			}
 		})
 	}
 }
