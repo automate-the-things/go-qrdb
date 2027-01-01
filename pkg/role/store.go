@@ -1164,7 +1164,11 @@ func (s *kvRoleStore) putClaimedRename(ctx context.Context, base []byte, r *Role
 		// Proven not written. A claim that cannot be given back refuses the
 		// name to everyone, so it is reported and the write not repeated.
 		if failures := s.releaseClaims(ctx, claimed, idBytes); len(failures) > 0 {
-			return putFailed, entriesLeft(r, err, failures...)
+			return putFailed, entriesLeft(r, &StoreError{
+				Op:     "update",
+				Detail: "the role was not renamed, and the claim of its new name was not given back",
+				Err:    textOf(err),
+			}, failures...)
 		}
 		return outcome, err
 	default:
@@ -1200,7 +1204,7 @@ func (s *kvRoleStore) releaseOldName(ctx context.Context, r *Role, old kvstore.G
 	return entriesLeft(r, &StoreError{
 		Op:     "update",
 		Detail: "the role was renamed, but its old name index entry was not removed",
-		Err:    errors.Join(failures...),
+		Err:    textOf(errors.Join(failures...)),
 	}, failures...)
 }
 

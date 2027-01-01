@@ -120,13 +120,13 @@ func (f *renameFixture) requireEntries(t *testing.T, want map[string]bool) {
 	}
 }
 
-// requireReported asserts that err reports an entry the update left, around
-// the injected fault.
+// requireReported asserts that err reports an entry the update left, and that
+// the injected fault is among its failures.
 func requireReported(t *testing.T, err error) {
 	t.Helper()
 	var reported *IndexCompensationError
-	if !errors.As(err, &reported) || !errors.Is(err, errInjectedWrite) {
-		t.Errorf("UpdateRole = %v, want *IndexCompensationError around the injected fault", err)
+	if !errors.As(err, &reported) || !errors.Is(errors.Join(reported.Failures...), errInjectedWrite) {
+		t.Errorf("UpdateRole = %v, want *IndexCompensationError with the injected fault", err)
 	}
 }
 

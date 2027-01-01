@@ -413,6 +413,24 @@ func (e *HolderRevocationError) Error() string {
 // Unwrap exposes the revoker's own error.
 func (e *HolderRevocationError) Unwrap() error { return e.Err }
 
+// errorText is an error reduced to its text.
+type errorText string
+
+// Error returns the text.
+func (e errorText) Error() string { return string(e) }
+
+// textOf returns err's text as an error, or nil. An update that has written,
+// or may have, puts the error of a later step into its answer through this.
+// That step's error says nothing about the write: a caller that found a
+// not-leader refusal, or kvstore.ErrNotApplied, in it would take the whole
+// update for one that wrote nothing and send it again.
+func textOf(err error) error {
+	if err == nil {
+		return nil
+	}
+	return errorText(err.Error())
+}
+
 // IndexCompensationError reports that a create failed AND its rollback could
 // not release the name claim it made: the name index may still name a role
 // whose record was never kept, so the name answers "already exists" until an
@@ -422,6 +440,9 @@ func (e *HolderRevocationError) Unwrap() error { return e.Err }
 // record write is open. An entry the rename cannot prove to be its own to
 // remove is left as well. It mirrors pkg/user's IndexCompensationError, the
 // same failure for a username or email claim.
+//
+// The Cause of an update that wrote an entry or the record carries the later
+// steps' errors as text only; Failures holds the errors themselves.
 //
 // Through As it is a non-retryable ErrDataLoss whatever its cause, as the
 // user store's is: a retry that succeeded under another name or id would hide

@@ -653,8 +653,11 @@ func TestUpdateRole_FailedRenameKeepsTheOldName(t *testing.T) {
 	kv.deleteErr = errors.New("delete refused")
 	_, err = svc.UpdateRole(ctx, &UpdateRoleRequest{ID: r.ID, Name: "new"})
 	var comp *IndexCompensationError
-	if !errors.As(err, &comp) || !errors.Is(err, refused) {
-		t.Fatalf("UpdateRole = %v, want an *IndexCompensationError with the write's error", err)
+	if !errors.As(err, &comp) || !strings.Contains(err.Error(), refused.Error()) {
+		t.Fatalf("UpdateRole = %v, want an *IndexCompensationError with the text of the write's error", err)
+	}
+	if errors.Is(err, kvstore.ErrNotApplied) {
+		t.Errorf("UpdateRole = %v reads as an update that wrote nothing, and its claim is left", err)
 	}
 }
 
@@ -842,8 +845,12 @@ func TestUpdateRole_OldNameEntryNotRemoved(t *testing.T) {
 	kv.deleteErr = errors.New("delete refused")
 	_, err := svc.UpdateRole(context.Background(), &UpdateRoleRequest{ID: r.ID, Name: "new"})
 	var se *StoreError
-	if !errors.As(err, &se) || !errors.Is(err, kv.deleteErr) {
-		t.Fatalf("UpdateRole = %v, want a *StoreError with the delete's error", err)
+	if !errors.As(err, &se) {
+		t.Fatalf("UpdateRole = %v, want a *StoreError", err)
+	}
+	var reported *IndexCompensationError
+	if !errors.As(err, &reported) || !errors.Is(errors.Join(reported.Failures...), kv.deleteErr) {
+		t.Fatalf("UpdateRole = %v, want the delete's error among the failures", err)
 	}
 	got, err := svc.GetRoleByName(context.Background(), "acme", "new")
 	if err != nil || got.Name != "new" {
