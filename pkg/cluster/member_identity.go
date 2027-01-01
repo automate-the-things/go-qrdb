@@ -14,22 +14,11 @@
 package cluster
 
 import (
-	"crypto/sha256"
 	"crypto/x509"
-	"encoding/hex"
 	"encoding/pem"
-	"strconv"
-	"strings"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/memberidentity"
 )
-
-// memberIdentityPrefix is the scheme tag go-quicraft puts in front of a node
-// identity. It is part of the value: go-quicraft compares identities as opaque
-// strings, so an identity without it never matches the one a peer presents.
-const memberIdentityPrefix = "spki:"
-
-// memberIdentityHexLen is the length of the hex-encoded SHA-256 digest that
-// follows memberIdentityPrefix.
-const memberIdentityHexLen = sha256.Size * 2
 
 // MemberIdentityFromCertificate returns the Raft member identity a node
 // presents when it holds leaf as its transport certificate: "spki:" followed by
@@ -46,8 +35,7 @@ func MemberIdentityFromCertificate(leaf *x509.Certificate) string {
 	if leaf == nil {
 		return ""
 	}
-	sum := sha256.Sum256(leaf.RawSubjectPublicKeyInfo)
-	return memberIdentityPrefix + hex.EncodeToString(sum[:])
+	return memberidentity.FromPublicKeyInfo(leaf.RawSubjectPublicKeyInfo)
 }
 
 // MemberIdentityFromPEM returns the Raft member identity of the first
@@ -77,17 +65,7 @@ func MemberIdentityFromPEM(certPEM []byte) (string, error) {
 // never match what a peer presents, so it is refused rather than accepted and
 // left to drop every message from the member it names.
 func ValidateMemberIdentity(s string) error {
-	digest, ok := strings.CutPrefix(s, memberIdentityPrefix)
-	if !ok || len(digest) != memberIdentityHexLen {
-		return &MemberIdentityFormatError{Identity: s}
-	}
-	for i := 0; i < len(digest); i++ {
-		c := digest[i]
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return &MemberIdentityFormatError{Identity: s}
-		}
-	}
-	return nil
+	return memberidentity.Validate(s)
 }
 
 // ParseMemberIdentities parses "replicaID=identity" specifications — the
@@ -97,30 +75,7 @@ func ValidateMemberIdentity(s string) error {
 // identity must pass ValidateMemberIdentity, replica ID 0 is refused, and no
 // replica may be named twice.
 func ParseMemberIdentities(specs []string) (map[uint64]string, error) {
-	out := make(map[uint64]string, len(specs))
-	for _, raw := range specs {
-		spec := strings.TrimSpace(raw)
-		if spec == "" {
-			continue
-		}
-		idPart, identity, ok := strings.Cut(spec, "=")
-		if !ok {
-			return nil, &MemberIdentityParseError{Input: spec}
-		}
-		id, err := strconv.ParseUint(strings.TrimSpace(idPart), 10, 64)
-		if err != nil || id == 0 {
-			return nil, &MemberIdentityParseError{Input: spec}
-		}
-		identity = strings.TrimSpace(identity)
-		if err := ValidateMemberIdentity(identity); err != nil {
-			return nil, err
-		}
-		if _, dup := out[id]; dup {
-			return nil, &MemberIdentityParseError{Input: spec}
-		}
-		out[id] = identity
-	}
-	return out, nil
+	return memberidentity.Parse(specs)
 }
 
 // ResolveMemberIdentities builds the Config.MemberIdentities map for a replica
