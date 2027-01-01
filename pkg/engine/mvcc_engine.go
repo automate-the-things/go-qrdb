@@ -180,7 +180,13 @@ func WithMVCCWatchHub(hub *watch.Hub) MVCCOption {
 // hub, if it has one.
 func (e *MVCCEngine) attachHistory() {
 	if e.hub != nil {
-		e.hub.SetHistory(newMVCCHistoryAdapter(e.store))
+		h := newMVCCHistoryAdapter(e.store)
+		// History attaches with no batch being applied (start-up, the end
+		// of a snapshot recovery): every committed change is with the
+		// watchers, so the notified watermark starts at the current
+		// revision. A recovery that moved the store past what the hub's
+		// watches were handed cancels them first (AttachHistory).
+		e.hub.AttachHistory(h, h.CurrentRevision())
 	}
 }
 
@@ -331,7 +337,7 @@ func (e *MVCCEngine) update(entries []sm.Entry, results []sm.Result) error {
 	}
 	e.store.MarkCommitted(rev)
 
-	e.DeliverNotifications(notifications)
+	e.DeliverNotifications(rev, notifications)
 	e.ApplyVectorIndexEffects(vectorEffects)
 	return nil
 }
@@ -657,21 +663,26 @@ func (e *MVCCEngine) VectorIndex() *VectorIndexManager {
 
 // DeliverNotifications sends accumulated notifications to the watch hub.
 // Called after a batch is committed. Safe to call with nil hub or empty slice.
-func (e *MVCCEngine) DeliverNotifications(notifications []Notification) {
+func (e *MVCCEngine) DeliverNotifications(rev int64, notifications []Notification) {
 	// The batch has committed: index creates and drops it applied become
 	// visible to readers now, never ahead of their entries.
 	e.publishReaderIndexes()
-	if e.hub == nil || len(notifications) == 0 {
+	if e.hub == nil {
 		return
 	}
+	changes := make([]watch.Change, 0, len(notifications))
 	for _, n := range notifications {
 		switch n.EventType {
 		case service.EventPut:
-			e.hub.NotifyPut(n.Key, n.KV, n.PrevKV)
+			changes = append(changes, watch.Change{Type: watch.EventPut, Key: n.Key, KV: n.KV, PrevKV: n.PrevKV})
 		case service.EventDelete:
-			e.hub.NotifyDelete(n.Key, n.KV, n.PrevKV)
+			changes = append(changes, watch.Change{Type: watch.EventDelete, Key: n.Key, KV: n.KV, PrevKV: n.PrevKV})
 		}
 	}
+	// The batch's changes reach the watchers as a unit, each revision's
+	// events in one response, and only then may a progress response report
+	// rev (watch.Hub.Publish).
+	e.hub.Publish(rev, changes)
 }
 
 // ---------------------------------------------------------------------------

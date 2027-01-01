@@ -152,7 +152,7 @@ records for the name are deleted. Resolve returns 204 on REST and
 | Refused rotation policy (non-positive or unparsable interval, `retain_versions` below 1, any policy under `manual`) | 400 | `INVALID_ARGUMENT` — `InvalidRotationPolicyError` |
 | Retrieve under `manual` with nothing submitted | **blocks** until submitted or the context ends | same |
 | Barrier sealed under the `barrier` strategy, or the caller's tenant barrier sealed | 503 | `UNAVAILABLE` |
-| Caller's tenant has no dedicated barrier (`prefix` isolation) | 501 | `UNIMPLEMENTED` — `CapabilityUnsupportedError` |
+| Caller's tenant has no dedicated barrier (`prefix` isolation) | 409 | `FAILED_PRECONDITION` — `NoTenantCredentialStoreError` |
 | Enumeration on a strategy that cannot | 501 | `UNIMPLEMENTED` — `ErrEnumerationNotSupported` |
 | Missing permission | 403 | `PERMISSION_DENIED` |
 

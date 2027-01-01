@@ -112,7 +112,7 @@ func TestDatabaseBinding_CreateWithAnUnservedBarrierIsRefused(t *testing.T) {
 // TestBindings_WizardShamirSequence drives, through the desktop bindings the
 // database wizard calls in the desktop app, the wizard's Shamir sequence on a
 // server whose database barrier manager has share-holder custody wired
-// (docs/desktop-gui/engineering.md): the create carries the M-of-N and no
+// (the console's engineering notes, automate-the-things/qrdb-console): the create carries the M-of-N and no
 // secret and leaves the database sealed, exactly N holders are enrolled
 // through the database scope, and initialization splits the key at the
 // create's M-of-N. Initialization refuses before all N are enrolled. No

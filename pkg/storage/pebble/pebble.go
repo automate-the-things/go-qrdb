@@ -863,14 +863,18 @@ func (s *PebbleStorage) forget(it *pebbleIterator) {
 // marks it released, so its holder's later calls report
 // *storage.ClosedError instead of touching a closed database. Close calls it
 // with the gate held exclusive, so no iterator method is inside a call: each
-// holds the gate shared across its use of the Pebble iterator. An error a
-// released iterator reports on close is its own, not the store's, and is
-// dropped with the iterator.
+// holds the gate shared across its use of the Pebble iterator. An error the
+// Pebble iterator had accumulated is the iterator's own, not the store's: it
+// is recorded on the iterator (unless an earlier one is) so the holder's
+// Error still reports it after the release; the close result adds nothing.
 func (s *PebbleStorage) releaseIterators() {
 	s.itersMu.Lock()
 	defer s.itersMu.Unlock()
 	for it := range s.iters {
 		it.released = true
+		if err := it.iter.Error(); err != nil {
+			it.recordErr(err)
+		}
 		_ = it.iter.Close()
 	}
 	s.iters = nil

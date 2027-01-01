@@ -242,6 +242,11 @@ func TestWithdraw_AutoClearAfterRemovalThenActivates(t *testing.T) {
 	if rec := decisionOf(t, kv, f); rec.State != DecisionActivated || rec.Epoch != 1 || rec.ReplicaID != 1 {
 		t.Fatalf("decision = %+v, want member 1's activation at epoch 1", rec)
 	}
+	if g1.Activated(f) {
+		t.Fatalf("member 1 enabled %s before member 3 acknowledged the decision", f)
+	}
+	markCommitted(t, kv, f, 3) // member 3's gate reads the decision
+	g1.activate(ctx, kv)
 
 	if !g1.Activated(f) {
 		t.Fatalf("member 1 did not enable %s after deciding it", f)

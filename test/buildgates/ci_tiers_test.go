@@ -158,10 +158,11 @@ const (
 	// codeTierImageJob ran (it waited 13 minutes for an
 	// image it never loaded).
 	// ci-template v1.86.0: it also skips a pull request under the merge queue
-	// that touches neither the web nor the sdkts component (preflight's
-	// components, ",all," on every other run).
+	// that does not touch the sdkts component (preflight's components,
+	// ",all," on every other run). The web component (the console front end)
+	// moved to the qrdb-console repository (#2351).
 	webTierIf = "needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.verdict == 'run' && " +
-		"(contains(needs.preflight.outputs.components, ',web,') || contains(needs.preflight.outputs.components, ',sdkts,') || " +
+		"(contains(needs.preflight.outputs.components, ',sdkts,') || " +
 		"contains(needs.preflight.outputs.components, ',all,'))"
 
 	// webOnlyGateEnv is ci-gate's WEB_ONLY: the preflight job's web_only.
@@ -281,7 +282,18 @@ var outsideGate = map[string]string{
 	failureIssueJob:      failureIssueIf,
 	queueSweepJob:        queueSweepIf,
 	affectedAuditJob:     affectedAuditIf,
+	// #2155: the standalone suite on arm64 is not a required check; it
+	// runs on the full tier, under integration-standalone's own if:.
+	arm64IntegrationJob: arm64IntegrationIf,
 }
+
+// arm64IntegrationIf is integration-standalone-arm64's if:, integration-standalone's
+// full-tier trigger (#2155).
+const arm64IntegrationIf = "${{ ((github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && " +
+	"(github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && " +
+	"needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && " +
+	"needs.preflight.outputs.integration_paths != 'false' && needs.integration-image.outputs.it_image != '') && " +
+	"!github.event.pull_request.draft }}"
 
 // queueSweepJob and affectedAuditJob are ci-template v1.86.0's jobs outside
 // the gate; queueSweepIf and affectedAuditIf are their `if:`s: the
@@ -329,7 +341,7 @@ var scheduleAllowed = map[string]bool{
 // does a pull request preflight selects, whose skip the gate must not excuse.
 var (
 	prTierJobs           = []string{changesJob, "lint", "lint-gates", "code-review-tests"}
-	webTierJobs          = []string{"test-typescript", "test-e2e-desktop"}
+	webTierJobs          = []string{"test-typescript"}
 	codeTierJobs         = []string{"image", "coverage", "coverage-merge", "test-clusterproof", "coverage-fts", "test-tags", featureClusterJob, templateHarnessJob}
 	fullTierJobs         = []string{"integration-standalone", featureJob, fipsJob}
 	nightlyTierJobs      = []string{"soak"}
@@ -1655,22 +1667,34 @@ func workflowTriggerProblems(name string, wf workflowFile) []string {
 	var problems []string
 	triggers := onTriggers(wf.On)
 	if slices.Contains(triggers, "schedule") && !scheduleAllowed[name] {
-		problems = append(problems, name+" runs on `schedule:`: only ci.yml's in-template nightly, nightly.yml (#1683) and codeql.yml's weekly scan are schedulers (rulings "+
+		problems = append(problems, name+":"+strconv.Itoa(workflowKeyLine(wf.On, "schedule"))+" runs on `schedule:` and "+name+
+			" is not in scheduleAllowed (test/buildgates/ci_tiers_test.go): only ci.yml's in-template nightly, nightly.yml (#1683) and codeql.yml's weekly scan are schedulers (rulings "+
 			"135, 216(1) and 633; host cron and timers stay banned); keep workflow_dispatch and dispatch it by hand")
 	}
 	if !slices.Contains(triggers, "pull_request") {
 		return problems
 	}
 	var group, cancel string
+	groupLine, cancelLine := wf.Concurrency.Line, wf.Concurrency.Line
 	if wf.Concurrency.Kind == yaml.MappingNode {
 		for i := 0; i+1 < len(wf.Concurrency.Content); i += 2 {
 			switch wf.Concurrency.Content[i].Value {
 			case "group":
 				group = wf.Concurrency.Content[i+1].Value
+				groupLine = wf.Concurrency.Content[i].Line
 			case "cancel-in-progress":
 				cancel = wf.Concurrency.Content[i+1].Value
+				cancelLine = wf.Concurrency.Content[i].Line
 			}
 		}
+	}
+	// A workflow with no concurrency block points at its pull_request trigger.
+	prLine := workflowKeyLine(wf.On, "pull_request")
+	if groupLine == 0 {
+		groupLine = prLine
+	}
+	if cancelLine == 0 {
+		cancelLine = prLine
 	}
 	// ci.yml takes ci-template v1.25's group (Company Agent m701, m857) with
 	// v1.81's pull-request-only cancel; the other
@@ -1681,14 +1705,36 @@ func workflowTriggerProblems(name string, wf workflowFile) []string {
 		wantGroup, wantCancel = mainKeyedGroup, cancelPROnly
 	}
 	if group != wantGroup {
-		problems = append(problems, name+" runs on pull_request but its concurrency group is "+
+		problems = append(problems, name+":"+strconv.Itoa(groupLine)+" runs on pull_request but its concurrency group is "+
 			strconv.Quote(group)+", not "+wantGroup+" (devops.md §9)")
 	}
 	if cancel != wantCancel {
-		problems = append(problems, name+" runs on pull_request but cancel-in-progress is "+
+		problems = append(problems, name+":"+strconv.Itoa(cancelLine)+" runs on pull_request but cancel-in-progress is "+
 			strconv.Quote(cancel)+", not "+wantCancel+" (devops.md §9)")
 	}
 	return problems
+}
+
+// workflowKeyLine is the 1-based line of trigger key in a workflow's on:
+// node (a mapping key, a sequence item or the scalar itself), or the on:
+// node's own line when the key is not there, so a problem names the line to
+// read.
+func workflowKeyLine(on yaml.Node, key string) int {
+	switch on.Kind {
+	case yaml.MappingNode:
+		for i := 0; i < len(on.Content); i += 2 {
+			if on.Content[i].Value == key {
+				return on.Content[i].Line
+			}
+		}
+	case yaml.SequenceNode:
+		for _, c := range on.Content {
+			if c.Value == key {
+				return c.Line
+			}
+		}
+	}
+	return on.Line
 }
 
 // ciSchedule is the one cron ci.yml may carry: 04:00 UTC every night, the
@@ -1810,7 +1856,7 @@ func TestPullRequestWorkflowsCancelSupersededRuns(t *testing.T) {
 				withPR++
 			}
 			for _, p := range workflowTriggerProblems(e.Name(), wf) {
-				t.Error(p)
+				t.Error(dir + "/" + p)
 			}
 		}
 	}
@@ -1863,6 +1909,17 @@ func TestWorkflowTriggerProblems_CanFail(t *testing.T) {
 	} {
 		if p := workflowTriggerProblems(c.file, parse(c.on)); len(p) == 0 {
 			t.Errorf("%s with %q passed the schedule rule", c.file, c.on)
+		}
+	}
+	// A problem names the file and the line that disagree (#2374: the next
+	// eviction is read in one line). sweep's schedule: key is line 4; a
+	// missing concurrency block points at the pull_request: key, line 2.
+	if p := workflowTriggerProblems("release.yml", parse(sweep)); len(p) != 1 || !strings.HasPrefix(p[0], "release.yml:4 ") || !strings.Contains(p[0], "scheduleAllowed") {
+		t.Errorf("the schedule problem must start release.yml:4 and name scheduleAllowed, got %q", p)
+	}
+	for _, q := range workflowTriggerProblems("x.yml", parse("on:\n  pull_request:\n")) {
+		if !strings.HasPrefix(q, "x.yml:2 ") {
+			t.Errorf("a concurrency problem must start x.yml:2, got %q", q)
 		}
 	}
 	type fixture struct{ file, body string }

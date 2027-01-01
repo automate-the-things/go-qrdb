@@ -1,0 +1,3 @@
+Added:
+
+- **An embedded standalone node records its features as activated, and an older binary refuses its data directory (#1628).** `node.NewStandaloneNode` in the Go SDK now does what a standalone `qrdbd` does (owner decision QR-4c Q6, ruling 1888). Before it opens or claims anything, it refuses a data directory whose activation ledger commits a feature it lacks, with `featuregate.UnsupportedFeatureError` naming the feature, or a ledger it cannot read, with `featuregate.LedgerError`. Once its run mode is claimed, it commits every feature of its build to the ledger before its store opens. So a standalone downgrade of an embedded node across a release that adds a gated feature is refused.

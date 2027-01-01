@@ -14,6 +14,7 @@
   "scripts": {
     "build": "tsc",
     "clean": "rm -rf dist",
+    "prepack": "npm run build",
     "prepublishOnly": "npm run build",
     "test": "tsc -p tsconfig.test.json && vitest run",
     "test:watch": "vitest"

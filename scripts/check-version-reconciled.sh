@@ -51,6 +51,35 @@ if [ -z "${CHANGELOG_VERSION}" ]; then
 fi
 
 FAILED=0
+ALPHA_ABOVE=0
+
+# core <X.Y.Z[-suffix]> prints "X Y Z" for a well-formed version, or fails.
+core() {
+	printf '%s' "$1" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.]+)?$' || return 1
+	c=${1%%-*}
+	printf '%s %s %s\n' "${c%%.*}" "$(printf '%s' "${c}" | cut -d. -f2)" "${c##*.}"
+}
+
+# alpha_above <tag version> <VERSION> succeeds when the tag version is
+# X.Y.Z-alpha and X.Y.Z is strictly above VERSION's X.Y.Z.
+alpha_above() {
+	case "$1" in *-alpha) ;; *) return 1 ;; esac
+	t=$(core "$1") || return 1
+	v=$(core "$2") || return 1
+	read -r t1 t2 t3 <<EOF
+${t}
+EOF
+	read -r v1 v2 v3 <<EOF
+${v}
+EOF
+	if [ "${t1}" -ne "${v1}" ]; then
+		[ "${t1}" -gt "${v1}" ]
+	elif [ "${t2}" -ne "${v2}" ]; then
+		[ "${t2}" -gt "${v2}" ]
+	else
+		[ "${t3}" -gt "${v3}" ]
+	fi
+}
 
 if [ "${VERSION}" != "${CHANGELOG_VERSION}" ]; then
 	echo "DRIFT    VERSION is ${VERSION} but the newest CHANGELOG release is ${CHANGELOG_VERSION}"
@@ -83,8 +112,19 @@ if [ -n "${TAG}" ]; then
 		;;
 	esac
 	TAG_VERSION=${TAG_VERSION#v}
-	if [ "${TAG_VERSION}" != "${VERSION}" ]; then
+	if [ "${TAG_VERSION}" = "${VERSION}" ]; then
+		:
+	elif alpha_above "${TAG_VERSION}" "${VERSION}"; then
+		# An -alpha tag is cut from main whenever CI is green on it
+		# (release-versioning.md §1a, owner ruling 2015), and the release
+		# takes its version from the tag, not from VERSION (§5). So an alpha
+		# tag may be ABOVE the VERSION its commit carries; it may never be
+		# below it or beside it (§3), and a release or rc tag still names
+		# exactly VERSION.
+		ALPHA_ABOVE=1
+	else
 		echo "DRIFT    tag ${TAG} names ${TAG_VERSION} but VERSION is ${VERSION}"
+		echo "         only an -alpha tag may be above VERSION; no tag may be below it"
 		FAILED=1
 	fi
 else
@@ -96,7 +136,9 @@ if [ "${FAILED}" -ne 0 ]; then
 	exit 1
 fi
 
-if [ -n "${TAG}" ]; then
+if [ "${ALPHA_ABOVE}" -eq 1 ]; then
+	echo "VERSION and the newest CHANGELOG heading both name ${VERSION}; tag ${TAG} is an -alpha cut above it (release-versioning.md §1a, §5)"
+elif [ -n "${TAG}" ]; then
 	echo "VERSION, the CHANGELOG heading and tag ${TAG} all name ${VERSION}"
 else
 	echo "VERSION and the newest CHANGELOG heading both name ${VERSION}"

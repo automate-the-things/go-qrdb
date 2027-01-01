@@ -168,6 +168,13 @@ type BarrierStatusInfo struct {
 	// progress, and on a sealed node, whose barrier keeps the record
 	// unreadable.
 	ClusterMigration *clustermig.Report
+
+	// SealDisabled is true on a node started with seal.enabled: false
+	// (NewSealDisabledBarrierService). Its strategy "none" barrier guards
+	// nothing and no verb changes it: initialize and enable-encryption are
+	// refused. A seal-enabled node with a committed strategy "none" barrier
+	// reports false, and its enable-encryption migration runs.
+	SealDisabled bool
 }
 
 // ShamirInitInfo contains the output of a Shamir initialization or rekey

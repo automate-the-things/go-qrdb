@@ -15,9 +15,8 @@
 package buildgates
 
 // The web-only path (owner order via the Tenant Agent 20:53Z 11-30): a pull
-// request whose every changed file is docs, markdown, the GUI frontend
-// (cmd/qrdb/frontend/) or the TypeScript SDK (sdk/typescript/), and none of
-// them a TypeScript file a Go test reads, runs the PR tier and the web tier
+// request whose every changed file is docs, markdown or the TypeScript SDK
+// (sdk/typescript/), and none of them a TypeScript file a Go test reads, runs the PR tier and the web tier
 // (test-typescript) and skips the Go, integration, coverage and fips jobs.
 //
 // Each property below is one edit from going false without anything else
@@ -27,8 +26,8 @@ package buildgates
 //     (TestPreflightWebOnly runs the step itself);
 //   - a job joining or leaving the web-only skip set, test-typescript or a
 //     PR-tier job among them (TestWebOnlySkipSet);
-//   - a CI Go job embedding a frontend build, so a frontend change could
-//     break it on a run that skipped it;
+//   - a CI Go job embedding a front end build (the console front end is
+//     the qrdb-console repository's, #2351);
 //   - a Go test starting to read a TypeScript file WEB_GO_PATTERN does not
 //     cover, so a web-only PR could break it unseen
 //     (TestGoTestsReadingTypeScriptAreNotWebOnly).
@@ -61,7 +60,7 @@ var webOnlySkipJobs = []string{
 // web-only pull request runs them as any other does (soak and
 // clusterproof-soak have their own selection).
 var webOnlyRunJobs = []string{
-	"preflight", "row", "toolchain", "publish", "lint", "lint-gates", "test-typescript", "test-e2e-desktop", "signatures", "soak", "clusterproof-soak",
+	"preflight", "row", "toolchain", "publish", "lint", "lint-gates", "test-typescript", "signatures", "soak", "clusterproof-soak",
 	"template-harness", "code-review-tests",
 }
 
@@ -72,7 +71,6 @@ var goTestsReadingTypeScript = map[string][]string{
 	"cmd/qrdb/wails_binding_parity_test.go": {
 		"sdk/typescript/src/wails.ts",
 		"sdk/typescript/src/rest.ts",
-		"cmd/qrdb/frontend/e2e/fixtures/wails-mock.ts",
 	},
 	"cmd/qrdb/bindings_users_test.go":        {"sdk/typescript/src/wails.ts"},
 	"cmd/qrdb/bindings_groups_test.go":       {"sdk/typescript/src/wails.ts"},
@@ -92,21 +90,20 @@ func TestPreflightWebOnly(t *testing.T) {
 		webOnly   string
 		docsOnly  string
 	}{
-		"a frontend file":                      {files: "cmd/qrdb/frontend/src/App.svelte\n", rc: "0", webOnly: "true", docsOnly: "false"},
-		"the SDK and a doc":                    {files: "sdk/typescript/src/client.ts\ndocs/gui/x.md\n", rc: "0", webOnly: "true", docsOnly: "false"},
-		"markdown alone":                       {files: "README.md\n", rc: "0", webOnly: "false", docsOnly: "true"},
-		"the frontend and Go":                  {files: "cmd/qrdb/frontend/src/App.svelte\npkg/x/x.go\n", rc: "0", webOnly: "false", docsOnly: "false"},
-		"the Wails client":                     {files: "sdk/typescript/src/wails.ts\n", rc: "0", webOnly: "false", docsOnly: "false"},
-		"the REST client":                      {files: "sdk/typescript/src/rest.ts\n", rc: "0", webOnly: "false", docsOnly: "false"},
-		"a wire fixture":                       {files: "sdk/typescript/test/fixtures/rest-database-info.json\n", rc: "0", webOnly: "false", docsOnly: "false"},
-		"the Wails mock":                       {files: "cmd/qrdb/frontend/e2e/fixtures/wails-mock.ts\n", rc: "0", webOnly: "false", docsOnly: "false"},
-		"a frontend file and the Wails client": {files: "cmd/qrdb/frontend/src/App.svelte\nsdk/typescript/src/wails.ts\n", rc: "0", webOnly: "false", docsOnly: "false"},
-		"a failed diff":                        {files: "cmd/qrdb/frontend/src/App.svelte\n", rc: "1", webOnly: "false", docsOnly: "false"},
-		"an empty list":                        {files: "", rc: "0", webOnly: "false", docsOnly: "false"},
-		"a push":                               {files: "cmd/qrdb/frontend/src/App.svelte\n", rc: "0", extra: []string{"EVENT=push"}, webOnly: "false", docsOnly: "false"},
-		"ci:full":                              {files: "cmd/qrdb/frontend/src/App.svelte\n", rc: "0", extra: []string{"CI_FULL_LABEL=true"}, webOnly: "false", docsOnly: "false"},
-		"an empty web pattern":                 {files: "cmd/qrdb/frontend/src/App.svelte\n", rc: "0", extra: []string{"WEB_ONLY_PATTERN="}, webOnly: "false", docsOnly: "false"},
-		"an empty Go-read pattern":             {files: "cmd/qrdb/frontend/src/App.svelte\n", rc: "0", extra: []string{"WEB_GO_PATTERN="}, webOnly: "false", docsOnly: "false"},
+		"an SDK file":                      {files: "sdk/typescript/src/client.ts\n", rc: "0", webOnly: "true", docsOnly: "false"},
+		"the SDK and a doc":                {files: "sdk/typescript/src/client.ts\ndocs/x.md\n", rc: "0", webOnly: "true", docsOnly: "false"},
+		"markdown alone":                   {files: "README.md\n", rc: "0", webOnly: "false", docsOnly: "true"},
+		"the SDK and Go":                   {files: "sdk/typescript/src/client.ts\npkg/x/x.go\n", rc: "0", webOnly: "false", docsOnly: "false"},
+		"the Wails client":                 {files: "sdk/typescript/src/wails.ts\n", rc: "0", webOnly: "false", docsOnly: "false"},
+		"the REST client":                  {files: "sdk/typescript/src/rest.ts\n", rc: "0", webOnly: "false", docsOnly: "false"},
+		"a wire fixture":                   {files: "sdk/typescript/test/fixtures/rest-database-info.json\n", rc: "0", webOnly: "false", docsOnly: "false"},
+		"an SDK file and the Wails client": {files: "sdk/typescript/src/client.ts\nsdk/typescript/src/wails.ts\n", rc: "0", webOnly: "false", docsOnly: "false"},
+		"a failed diff":                    {files: "sdk/typescript/src/client.ts\n", rc: "1", webOnly: "false", docsOnly: "false"},
+		"an empty list":                    {files: "", rc: "0", webOnly: "false", docsOnly: "false"},
+		"a push":                           {files: "sdk/typescript/src/client.ts\n", rc: "0", extra: []string{"EVENT=push"}, webOnly: "false", docsOnly: "false"},
+		"ci:full":                          {files: "sdk/typescript/src/client.ts\n", rc: "0", extra: []string{"CI_FULL_LABEL=true"}, webOnly: "false", docsOnly: "false"},
+		"an empty web pattern":             {files: "sdk/typescript/src/client.ts\n", rc: "0", extra: []string{"WEB_ONLY_PATTERN="}, webOnly: "false", docsOnly: "false"},
+		"an empty Go-read pattern":         {files: "sdk/typescript/src/client.ts\n", rc: "0", extra: []string{"WEB_GO_PATTERN="}, webOnly: "false", docsOnly: "false"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -225,7 +222,7 @@ func TestWebOnlySkipSet_CanFail(t *testing.T) {
 }
 
 // typeScriptRead matches a Go test line that reads a TypeScript-side file.
-var typeScriptRead = regexp.MustCompile(`"typescript"|sdk/typescript/|frontend/e2e`)
+var typeScriptRead = regexp.MustCompile(`"typescript"|sdk/typescript/`)
 
 func TestGoTestsReadingTypeScriptAreNotWebOnly(t *testing.T) {
 	root := repoRoot(t)

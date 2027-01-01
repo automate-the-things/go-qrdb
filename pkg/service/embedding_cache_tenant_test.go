@@ -74,3 +74,48 @@ func TestEmbeddingService_Cache_TenantIsolated(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 3, calls, "tenant C batch was served from another tenant's entry")
 }
+
+// TestEmbeddingService_Cache_ProviderIsolated proves two providers serving the
+// same model name get separate cache entries (#2095): the second provider's
+// first embed is a miss served by that provider, not the first provider's
+// vector. A request naming the default provider shares the entry of one naming
+// none.
+func TestEmbeddingService_Cache_ProviderIsolated(t *testing.T) {
+	cache, err := embedding.NewCache(16)
+	require.NoError(t, err)
+
+	mk := func(tag float32, calls *int) *mockProvider {
+		return &mockProvider{
+			embedFn: func(_ context.Context, texts []string, model string) (*EmbeddingResult, error) {
+				*calls++
+				out := make([][]float32, len(texts))
+				for i := range texts {
+					out[i] = []float32{tag}
+				}
+				return &EmbeddingResult{Embeddings: out, Model: model}, nil
+			},
+		}
+	}
+	var callsA, callsB int
+	svc := newServiceWithCache("prov-a", mk(1, &callsA), cache)
+	require.NoError(t, svc.RegisterProvider("prov-b", mk(2, &callsB)))
+
+	ctx := tenant.WithTenantID(context.Background(), "tenant-a")
+	texts := []string{"same text"}
+
+	first, err := svc.Embed(ctx, &EmbedRequest{Texts: texts, Model: "shared-model", Provider: "prov-a"})
+	require.NoError(t, err)
+	require.False(t, first.Cached)
+
+	second, err := svc.Embed(ctx, &EmbedRequest{Texts: texts, Model: "shared-model", Provider: "prov-b"})
+	require.NoError(t, err)
+	require.False(t, second.Cached, "prov-b was answered by prov-a's cache entry")
+	require.Equal(t, 1, callsB, "prov-b must be called for its first embed")
+	require.Equal(t, [][]float32{{2}}, second.Embeddings)
+
+	viaDefault, err := svc.Embed(ctx, &EmbedRequest{Texts: texts, Model: "shared-model"})
+	require.NoError(t, err)
+	require.True(t, viaDefault.Cached, "an empty provider must share the default provider's entry")
+	require.Equal(t, [][]float32{{1}}, viaDefault.Embeddings)
+	require.Equal(t, 1, callsA)
+}

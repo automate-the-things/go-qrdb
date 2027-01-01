@@ -143,8 +143,12 @@ func TestNativeTransaction_RefusalsWriteNothing(t *testing.T) {
 			if err != nil {
 				t.Fatalf("unsupported op returned a Go error (would halt apply): %v", err)
 			}
-			if _, ok := protocol.DecodeAppError(res.Data); !ok {
-				t.Fatalf("an unsupported op in the branch was not refused: %v", res)
+			// A read in a branch needs an MVCC state machine: here it is
+			// refused whole as a capability this machine lacks, which the
+			// service layer reports as CapabilityUnsupportedError (REST 501,
+			// gRPC UNIMPLEMENTED; docs/transactions/api.md status table).
+			if _, kind, ok := protocol.DecodeAppErrorKind(res.Data); !ok || kind != protocol.AppErrorCapability {
+				t.Fatalf("a read in the branch was not refused as a capability: kind=%v ok=%v res=%v", kind, ok, res)
 			}
 
 			leased := mustEncode(protocol.EncodeOp(protocol.OpMVCCPut, []byte("written"), []byte("x"), nil, 7))

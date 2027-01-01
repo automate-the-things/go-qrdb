@@ -61,6 +61,24 @@ func (g tenantUndoGate) undoActive() bool {
 	return g.tenantUndoRequired != nil && g.tenantUndoRequired() == nil
 }
 
+// UndoAvailable reports whether UndoCreateTenant leaves the id free to be
+// created again: nil while the tenant-undo feature is active, else why
+// the undo would retire the id as DeleteTenant does.
+func (g tenantUndoGate) UndoAvailable() error {
+	if g.tenantUndoRequired == nil {
+		return &UndoNotWiredError{}
+	}
+	return g.tenantUndoRequired()
+}
+
+// UndoNotWiredError is UndoAvailable's answer on a tenant service built
+// without the tenant-undo activation check.
+type UndoNotWiredError struct{}
+
+func (*UndoNotWiredError) Error() string {
+	return "tenant: the tenant-undo activation check is not wired, so an undo retires the id"
+}
+
 // SetTenantUndoGate injects the tenant-undo activation check on a service
 // built without options (NewKVTenantService); see WithTenantUndoGate.
 func (g *tenantUndoGate) SetTenantUndoGate(required func() error) {

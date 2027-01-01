@@ -349,6 +349,18 @@ func TestBarrierStatusToProto_CarriesInitialized(t *testing.T) {
 	}
 }
 
+// TestBarrierStatusToProto_CarriesSealDisabled: the gRPC and QUIC status
+// answer of a node started with seal.enabled=false says so, as REST's
+// seal_disabled does (#2054).
+func TestBarrierStatusToProto_CarriesSealDisabled(t *testing.T) {
+	for _, disabled := range []bool{false, true} {
+		got := BarrierStatusToProto(&service.BarrierStatusInfo{SealDisabled: disabled})
+		if got.GetSealDisabled() != disabled || got.GetSealed() {
+			t.Errorf("BarrierStatusToProto(sealDisabled %v) = %+v", disabled, got)
+		}
+	}
+}
+
 // TestBarrierStatusToProto_Initialized carries every field, InitializedAt in
 // RFC 3339 with nanoseconds.
 func TestBarrierStatusToProto_Initialized(t *testing.T) {

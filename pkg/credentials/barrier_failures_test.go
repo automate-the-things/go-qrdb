@@ -66,10 +66,13 @@ func TestBarrier_CorruptMetaFailsEveryVersionedOperation(t *testing.T) {
 			requireOperationError(t, op(svc), "decode meta")
 
 			// Nothing the failed operation touched: the current value is
-			// still served.
-			got, err := svc.retrieveBytes(ctx, "k")
+			// still stored. A plain read refuses it while the record does
+			// not decode, since the record may mark it deleted.
+			got, err := svc.store.Get(ctx, credentialPrefix+"k")
 			require.NoError(t, err)
 			assert.Equal(t, []byte("v1"), got)
+			_, err = svc.retrieveBytes(ctx, "k")
+			requireOperationError(t, err, "decode meta")
 		})
 	}
 }

@@ -3,6 +3,7 @@ package bootstrap
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
@@ -442,5 +443,162 @@ func TestProvisionTenant_CancelledRequestUndoesUnboundRecordOnLiveContext(t *tes
 	}
 	if _, err := tenants.GetTenant(context.Background(), "acme"); !errors.Is(err, tenant.ErrTenantNotFound) {
 		t.Errorf("GetTenant after the cancelled provisioning = %v, want ErrTenantNotFound", err)
+	}
+}
+
+func TestProvisionTenant_BeforeActivateRunsAfterAdminWhileProvisioning(t *testing.T) {
+	ctx := context.Background()
+	tenants := newWatchedTenants(t)
+	binder := &fakeBinder{}
+	var calls, bindsAtHook int
+	var statusAtHook tenant.Status
+
+	result, err := ProvisionTenant(ctx, TenantProvisionConfig{AdminUsername: "admin",
+		TenantID:    "acme",
+		Isolation:   tenant.IsolationPrefix,
+		AdminCSRPEM: validAdminCSR(t),
+		BeforeActivate: func(ctx context.Context, info *tenant.TenantInfo) error {
+			calls++
+			bindsAtHook = binder.calls
+			got, err := tenants.GetTenant(ctx, "acme")
+			if err != nil {
+				t.Errorf("GetTenant inside BeforeActivate: %v", err)
+				return nil
+			}
+			statusAtHook = got.Status
+			return nil
+		},
+	}, Dependencies{
+		Tenants: tenants, Users: &fakeUsers{}, Roles: &fakeRoles{},
+		Signer: &fakeSigner{cert: realCertPEM(t)}, Binder: binder,
+		Logger: discardLogger(), TrustDomain: onboardingTrustDomain,
+	})
+	if err != nil {
+		t.Fatalf("ProvisionTenant: %v", err)
+	}
+	if calls != 1 {
+		t.Errorf("BeforeActivate calls = %d, want 1", calls)
+	}
+	if bindsAtHook != 1 {
+		t.Errorf("certificate binds when BeforeActivate ran = %d, want the admin bound first", bindsAtHook)
+	}
+	if statusAtHook != tenant.StatusProvisioning {
+		t.Errorf("tenant status inside BeforeActivate = %q, want %q", statusAtHook, tenant.StatusProvisioning)
+	}
+	if result.AdminUserID == 0 {
+		t.Error("AdminUserID = 0, want the bound admin")
+	}
+	got, err := tenants.GetTenant(ctx, "acme")
+	if err != nil {
+		t.Fatalf("GetTenant after provisioning: %v", err)
+	}
+	if got.Status != tenant.StatusActive {
+		t.Errorf("tenant status after provisioning = %q, want %q", got.Status, tenant.StatusActive)
+	}
+}
+
+func TestProvisionTenant_BeforeActivateErrorUndoesAdminAndCreate(t *testing.T) {
+	ctx := context.Background()
+	tenants := newWatchedTenants(t)
+	hookRefused := errors.New("before-activate refused")
+	var deletes, recordAtDelete int
+	users := &hookedUsers{fakeUsers: &fakeUsers{}, onDelete: func(ctx context.Context) {
+		deletes++
+		if _, err := tenants.GetTenant(ctx, "acme"); err == nil {
+			recordAtDelete++
+		}
+	}}
+
+	_, err := ProvisionTenant(ctx, TenantProvisionConfig{AdminUsername: "admin",
+		TenantID:    "acme",
+		Isolation:   tenant.IsolationPrefix,
+		AdminCSRPEM: validAdminCSR(t),
+		BeforeActivate: func(context.Context, *tenant.TenantInfo) error {
+			return hookRefused
+		},
+	}, Dependencies{
+		Tenants: tenants, Users: users, Roles: &fakeRoles{},
+		Signer: &fakeSigner{cert: realCertPEM(t)}, Binder: &fakeBinder{},
+		Logger: discardLogger(), TrustDomain: onboardingTrustDomain,
+	})
+	var undone *ProvisioningUndoneError
+	if !errors.As(err, &undone) {
+		t.Fatalf("ProvisionTenant = %v, want *ProvisioningUndoneError", err)
+	}
+	if !errors.Is(err, hookRefused) {
+		t.Errorf("ProvisionTenant = %v, want it to wrap the BeforeActivate error", err)
+	}
+	if len(undone.UndoFailures) != 0 {
+		t.Errorf("UndoFailures = %v, want none", undone.UndoFailures)
+	}
+	if deletes != 1 || recordAtDelete != 1 {
+		t.Errorf("admin deletes = %d (record present at %d); want 1, before the record is undone", deletes, recordAtDelete)
+	}
+	if _, err := tenants.GetTenant(ctx, "acme"); !errors.Is(err, tenant.ErrTenantNotFound) {
+		t.Errorf("GetTenant after the failed provisioning = %v, want ErrTenantNotFound", err)
+	}
+}
+
+func TestProvisionTenant_RefusalMessagesNameTheirSubject(t *testing.T) {
+	undoFailed := errors.New("undo refused")
+	cases := []struct {
+		err  error
+		want []string
+	}{
+		{&AdminUsernameRequiredError{TenantID: "acme"}, []string{`"acme"`, "first admin"}},
+		{&InvalidAdminUsernameError{Username: "bad name"}, []string{`"bad name"`, "not valid"}},
+		{&AdminCompletionDeferredError{TenantID: "acme"}, []string{"acme", "deferred"}},
+		{&PendingAdminAccountConflictError{TenantID: "acme", Username: "admin"}, []string{"acme", "admin", role.RoleNameAdmin}},
+		{&PendingAdminAccountConflictError{TenantID: "acme", Username: "so", Role: role.RoleNameSO}, []string{"acme", "so", role.RoleNameSO}},
+		{&ProvisioningUndoneError{TenantID: "acme", Cause: errors.New("bind failed"), UndoFailures: []error{undoFailed}},
+			[]string{"acme", "bind failed", "undo refused"}},
+	}
+	for _, tc := range cases {
+		msg := tc.err.Error()
+		for _, w := range tc.want {
+			if !strings.Contains(msg, w) {
+				t.Errorf("%T.Error() = %q, want it to contain %q", tc.err, msg, w)
+			}
+		}
+	}
+}
+
+// undoLessBinderIgnoringTenants commits the record without running the
+// first-admin binder and has no UndoCreateTenant.
+type undoLessBinderIgnoringTenants struct {
+	svc tenant.TenantServicer
+}
+
+func (u undoLessBinderIgnoringTenants) CreateTenant(ctx context.Context, id, name string, isolation tenant.IsolationType, _ ...tenant.CreateTenantOption) (*tenant.TenantInfo, error) {
+	return u.svc.CreateTenant(ctx, id, name, isolation, tenanttest.FirstAdmin())
+}
+
+func TestProvisionTenant_TenantsIgnoringBinderWithoutUndoReportsUndoFailure(t *testing.T) {
+	ctx := context.Background()
+	tenants := undoLessBinderIgnoringTenants{svc: newWatchedTenants(t).TenantServicer}
+
+	_, err := ProvisionTenant(ctx, TenantProvisionConfig{AdminUsername: "admin",
+		TenantID:    "acme",
+		Isolation:   tenant.IsolationPrefix,
+		AdminCSRPEM: validAdminCSR(t),
+	}, Dependencies{
+		Tenants: tenants, Users: &fakeUsers{}, Roles: &fakeRoles{},
+		Signer: &fakeSigner{cert: realCertPEM(t)}, Binder: &fakeBinder{},
+		Logger: discardLogger(), TrustDomain: onboardingTrustDomain,
+	})
+	var undone *ProvisioningUndoneError
+	if !errors.As(err, &undone) {
+		t.Fatalf("ProvisionTenant = %v, want *ProvisioningUndoneError", err)
+	}
+	if len(undone.UndoFailures) != 1 {
+		t.Fatalf("UndoFailures = %v, want the record's undo reported as failed", undone.UndoFailures)
+	}
+	var step *UndoStepError
+	if !errors.As(undone.UndoFailures[0], &step) || step.Step != "undo tenant create" {
+		t.Errorf("UndoFailures[0] = %v, want the tenant create's undo step", undone.UndoFailures[0])
+	}
+	var seam *MissingProvisioningSeamError
+	if !errors.As(undone.UndoFailures[0], &seam) {
+		t.Errorf("UndoFailures[0] = %v, want it to wrap *MissingProvisioningSeamError", undone.UndoFailures[0])
 	}
 }

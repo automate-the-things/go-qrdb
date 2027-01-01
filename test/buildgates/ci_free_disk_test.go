@@ -25,6 +25,8 @@ var freeDiskKeptJobs = []string{
 	"integration-features",
 	"integration-image",
 	"integration-standalone",
+	// #2155: builds the arm64 integration image, then runs the stack.
+	"integration-standalone-arm64",
 	"lint",
 	"lint-gates",
 	"publish",

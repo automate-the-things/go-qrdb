@@ -558,6 +558,14 @@ type TenantProvisionConfig struct {
 	// refused when it is the admin by username or by key. Nil enrolls none.
 	// It needs AdminEnrollCert.
 	SO *firstboot.SOConfig
+
+	// BeforeActivate, when set, runs inside the create's first-admin
+	// binder after the admin is bound, while the tenant is still
+	// provisioning: the tenant becomes active only when it returns nil.
+	// Its error undoes the admin's credentials and the tenant create, as a
+	// failed bind does; it undoes whatever it wrote itself first. It runs
+	// only for a create this call commits.
+	BeforeActivate func(ctx context.Context, info *tenant.TenantInfo) error
 }
 
 // TenantProvisionResult reports what ProvisionTenant created.
@@ -943,6 +951,9 @@ func ProvisionTenant(ctx context.Context, cfg TenantProvisionConfig, deps Depend
 			slog.String("tenant", cfg.TenantID),
 			slog.String("isolation", string(isolation)))
 		result, err := steps(ctx, info)
+		if err == nil && cfg.BeforeActivate != nil {
+			err = cfg.BeforeActivate(ctx, info)
+		}
 		if err != nil {
 			// The credentials go first: CreateTenant undoes the record
 			// once this returns. undo.run detaches from ctx (undoContext),

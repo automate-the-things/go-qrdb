@@ -15,6 +15,10 @@
 package grpc
 
 import (
+	"context"
+
+	"google.golang.org/grpc/metadata"
+
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -36,6 +40,55 @@ func readOptionsFromProto(level pb.ConsistencyLevel) (consistency.ReadOptions, b
 	default:
 		return consistency.ReadOptions{}, false
 	}
+}
+
+// consistencyMetadataKey is the incoming metadata key the SDK's gRPC and
+// Unix-socket transports set to the requested read consistency. The proto
+// enum has no follower-read value, so the SDK encodes a follower read as
+// EVENTUAL in the body and names it here.
+const consistencyMetadataKey = "x-qrdb-consistency"
+
+// readOptionsFor maps a read request's consistency to read options. A
+// follower read named by the x-qrdb-consistency metadata wins over the body's
+// level (which the SDK sends as EVENTUAL for it); any other metadata value
+// leaves the body's level in charge, as readOptionsFromProto maps it.
+func readOptionsFor(ctx context.Context, level pb.ConsistencyLevel) (consistency.ReadOptions, bool) {
+	// An explicit linearizable or strong read in the request itself wins:
+	// metadata is inherited -- a caller's context, a forwarding hop -- and a
+	// follower_read left in it must never downgrade a call that asked for a
+	// leader-served read.
+	if level == pb.ConsistencyLevel_CONSISTENCY_LEVEL_LINEARIZABLE ||
+		level == pb.ConsistencyLevel_CONSISTENCY_LEVEL_STRONG {
+		return readOptionsFromProto(level)
+	}
+	if md, ok := metadata.FromIncomingContext(ctx); ok {
+		follower, linearizable, strong := false, false, false
+		for _, v := range md.Get(consistencyMetadataKey) {
+			switch l, err := consistency.ParseLevel(v); {
+			case err != nil:
+			case l == consistency.FollowerRead:
+				follower = true
+			case l == consistency.Linearizable:
+				linearizable = true
+			case l == consistency.Strong:
+				strong = true
+			}
+		}
+		// Metadata values accumulate as a context is passed on, so an
+		// inherited follower_read can sit beside the call's own linearizable
+		// or strong; the leader-served level wins whichever order they
+		// arrived in, linearizable over strong.
+		if follower && linearizable {
+			return consistency.ReadOptions{Consistency: consistency.Linearizable}, true
+		}
+		if follower && strong {
+			return consistency.ReadOptions{Consistency: consistency.Strong}, true
+		}
+		if follower {
+			return consistency.ReadOptions{Consistency: consistency.FollowerRead}, true
+		}
+	}
+	return readOptionsFromProto(level)
 }
 
 // vectorConsistencyFromProto maps a proto ConsistencyLevel to the vector

@@ -87,6 +87,10 @@ type CredentialVersion struct {
 	// version becomes unreachable. Zero when IsCurrent==true or
 	// when the version was written without a grace period.
 	GraceUntil time.Time `json:"grace_until,omitempty"`
+
+	// Custody is the custody class of the backend that holds the
+	// version: platform, provider-envelope or provider-plaintext.
+	Custody CustodyClass `json:"custody,omitempty"`
 }
 
 // RotateOptions controls a single RotateCredential call.
@@ -203,12 +207,37 @@ type credentialMeta struct {
 	// is resumed; every write of the current value clears it, so a value
 	// staged before a replacement is never replayed over it.
 	Staged uint64 `json:"staged,omitempty"`
+
+	// Custody is the custody class the current version was written with;
+	// empty reads as CustodyPlatform (backend.go).
+	Custody CustodyClass `json:"custody,omitempty"`
+
+	// Release is the credential's release policy, nil when none was set
+	// (release_policy.go).
+	Release *ReleasePolicy `json:"release_policy,omitempty"`
+
+	// DeletedAt is when the credential was soft-deleted, zero when it is
+	// live. See softdelete.go.
+	DeletedAt time.Time `json:"deleted_at,omitzero"`
+
+	// Destroyed lists the versions whose data was wiped; their numbers
+	// stay taken.
+	Destroyed []uint64 `json:"destroyed,omitempty"`
+
+	// Metadata is the credential's caller-supplied metadata.
+	Metadata map[string]string `json:"metadata,omitempty"`
+
+	// MoveID is the ID of the MoveCredential that wrote this record to its
+	// backend, empty for a record no move wrote. A move retried after its
+	// target write's outcome was lost recognises its own copy by it.
+	MoveID string `json:"move_id,omitempty"`
 }
 
 type credentialMetaEntry struct {
-	Version    uint64    `json:"version"`
-	CreatedAt  time.Time `json:"created_at"`
-	GraceUntil time.Time `json:"grace_until,omitempty"`
+	Version    uint64       `json:"version"`
+	CreatedAt  time.Time    `json:"created_at"`
+	GraceUntil time.Time    `json:"grace_until,omitempty"`
+	Custody    CustodyClass `json:"custody,omitempty"`
 }
 
 // =============================================================================
@@ -543,6 +572,7 @@ func (s *CredentialService) listVersionsManual(name string) ([]CredentialVersion
 			Name:      name,
 			Version:   1,
 			IsCurrent: true,
+			Custody:   meta.custodyOf(0),
 		}}, nil
 	}
 	out := make([]CredentialVersion, 0, 1+len(meta.History))
@@ -550,6 +580,7 @@ func (s *CredentialService) listVersionsManual(name string) ([]CredentialVersion
 		Name:      name,
 		Version:   meta.CurrentVersion,
 		IsCurrent: true,
+		Custody:   meta.custodyOf(0),
 	})
 	now := time.Now().UTC()
 	for _, h := range meta.History {
@@ -561,6 +592,7 @@ func (s *CredentialService) listVersionsManual(name string) ([]CredentialVersion
 			Version:    h.Version,
 			CreatedAt:  h.CreatedAt,
 			GraceUntil: h.GraceUntil,
+			Custody:    h.Custody.orPlatform(),
 		})
 	}
 	return out, nil
@@ -609,8 +641,48 @@ func (s *CredentialService) listBarrier(ctx context.Context) ([]string, error) {
 		// Only values live under the prefix, so every key is a name.
 		names = append(names, strings.TrimPrefix(k, credentialPrefix))
 	}
+	// A credential whose current version was destroyed has no value but
+	// is still one while a retained version lives: its record names it.
+	// An empty record GCExpiredVersions left, or one with nothing live, is
+	// no credential.
+	metaKeys, err := s.store.List(ctx, MetaKeyPrefix)
+	if err != nil {
+		return nil, &OperationError{Op: "list barrier", Cause: err}
+	}
+	listed := make(map[string]struct{}, len(names))
+	for _, n := range names {
+		listed[n] = struct{}{}
+	}
+	for _, k := range metaKeys {
+		name := strings.TrimPrefix(k, MetaKeyPrefix)
+		if _, ok := listed[name]; ok {
+			continue
+		}
+		raw, err := s.getOptional(ctx, k)
+		if err != nil {
+			return nil, &OperationError{Op: "list barrier: read meta", Cause: err}
+		}
+		var meta credentialMeta
+		if raw == nil || json.Unmarshal(raw, &meta) != nil {
+			continue
+		}
+		if meta.currentDestroyed(raw) && meta.hasLiveHistory() {
+			names = append(names, name)
+		}
+	}
 	sortStrings(names)
 	return names, nil
+}
+
+// hasLiveHistory reports whether the record retains a version that was not
+// destroyed.
+func (m *credentialMeta) hasLiveHistory() bool {
+	for _, h := range m.History {
+		if !m.destroyed(h.Version) {
+			return true
+		}
+	}
+	return false
 }
 
 // rotateBarrier lands a rotation in one guarded batch: the retained copy of
@@ -634,6 +706,9 @@ func (s *CredentialService) rotateBarrier(ctx context.Context, name string, opts
 		if err != nil {
 			return nil, err
 		}
+		if sched == nil && !meta.DeletedAt.IsZero() {
+			return nil, ErrCredentialDeleted
+		}
 		prevValue, prevExists, err := s.loadBarrierCurrent(ctx, name)
 		if err != nil {
 			return nil, err
@@ -644,8 +719,11 @@ func (s *CredentialService) rotateBarrier(ctx context.Context, name string, opts
 		// replaced, or a rotation or a stored value since took the staged
 		// version's place, nothing is written, so a deleted credential's
 		// records are never recreated. Any landing write since also ended
-		// the claim's operation, which the fence checks too.
-		if sched != nil && (!prevExists || !sched.holds(meta) ||
+		// the claim's operation, which the fence checks too. A soft
+		// deletion since the claim keeps the claim but ends the rotation:
+		// the batch is guarded on the record read here, so a soft delete
+		// landing after this read fails it and the retry stops here.
+		if sched != nil && (!prevExists || !meta.DeletedAt.IsZero() || !sched.holds(meta) ||
 			meta.Staged != sched.staged || newVersion != sched.staged) {
 			secure.Wipe(prevValue)
 			s.abandonScheduled(ctx, name, sched.staged)
@@ -668,8 +746,10 @@ func (s *CredentialService) rotateBarrier(ctx context.Context, name string, opts
 				Version:    prevVersion,
 				CreatedAt:  now,
 				GraceUntil: graceUntil,
+				Custody:    meta.Custody,
 			})
 		}
+		s.recordCustody(meta)
 		// The version fields are applied to the record as it stands at
 		// the read the batch is guarded on, so a policy change or claim
 		// made before it survives. A scheduled rotation settles its claim
@@ -795,13 +875,21 @@ func (s *CredentialService) stageScheduled(ctx context.Context, name string, sch
 // value, and an idempotent source cannot replay the superseded operation's
 // value over it. The current version is not advanced.
 func (s *CredentialService) storeBarrier(ctx context.Context, name string, value []byte) error {
+	return s.storeBarrierWith(ctx, name, value, nil)
+}
+
+// storeBarrierWith is storeBarrier with edit applied to the metadata in the
+// same guarded batch as the value; edit reports whether it changed it.
+func (s *CredentialService) storeBarrierWith(ctx context.Context, name string, value []byte, edit func(*credentialMeta) bool) error {
 	for range rotationMetaRetries {
 		meta, rawMeta, err := s.readBarrierMeta(ctx, name)
 		if err != nil {
 			return err
 		}
+		edited := edit != nil && edit(meta)
+		revived := meta.reviveForStore()
 		writes := []kvstore.KV{{Key: credentialPrefix + name, Value: value}}
-		if staged := meta.Staged; staged != 0 || meta.RotationOp != "" {
+		if staged, stamped := meta.Staged, s.recordCustody(meta); staged != 0 || meta.RotationOp != "" || stamped || edited || revived {
 			meta.Staged = 0
 			meta.RotationOp = ""
 			nextMeta, err := json.Marshal(meta)
@@ -884,6 +972,9 @@ func (s *CredentialService) retrieveBarrierVersion(ctx context.Context, name str
 	if err != nil {
 		return nil, err
 	}
+	if err := meta.refuseRead(version); err != nil {
+		return nil, err
+	}
 
 	if meta.CurrentVersion == 0 {
 		// Legacy untracked v1.
@@ -926,29 +1017,36 @@ func (s *CredentialService) listVersionsBarrier(ctx context.Context, name string
 	if err != nil {
 		return nil, err
 	}
-	if !exists {
-		return nil, ErrCredentialNotFound
-	}
-	meta, err := s.loadBarrierMeta(ctx, name)
+	meta, rawMeta, err := s.readBarrierMeta(ctx, name)
 	if err != nil {
 		return nil, err
+	}
+	// A destroyed current version leaves no current value, and the
+	// record and its tombstones establish the credential: its surviving
+	// versions are listed without a current one.
+	if !exists && !meta.currentDestroyed(rawMeta) {
+		return nil, ErrCredentialNotFound
 	}
 	if meta.CurrentVersion == 0 {
 		return []CredentialVersion{{
 			Name:      name,
 			Version:   1,
 			IsCurrent: true,
+			Custody:   meta.custodyOf(0),
 		}}, nil
 	}
 	out := make([]CredentialVersion, 0, 1+len(meta.History))
-	out = append(out, CredentialVersion{
-		Name:      name,
-		Version:   meta.CurrentVersion,
-		IsCurrent: true,
-	})
+	if exists {
+		out = append(out, CredentialVersion{
+			Name:      name,
+			Version:   meta.CurrentVersion,
+			IsCurrent: true,
+			Custody:   meta.custodyOf(0),
+		})
+	}
 	now := time.Now().UTC()
 	for _, h := range meta.History {
-		if !h.GraceUntil.IsZero() && now.After(h.GraceUntil) {
+		if !h.GraceUntil.IsZero() && now.After(h.GraceUntil) || meta.destroyed(h.Version) {
 			continue
 		}
 		out = append(out, CredentialVersion{
@@ -956,6 +1054,7 @@ func (s *CredentialService) listVersionsBarrier(ctx context.Context, name string
 			Version:    h.Version,
 			CreatedAt:  h.CreatedAt,
 			GraceUntil: h.GraceUntil,
+			Custody:    h.Custody.orPlatform(),
 		})
 	}
 	return out, nil
@@ -1029,6 +1128,14 @@ func (s *CredentialService) reapBarrierVersions(ctx context.Context, name string
 // SetRotationPolicy or rotation landing between the read and the commit
 // fails the guard: the delete then selects again.
 func (s *CredentialService) deleteBarrierAll(ctx context.Context, name string) error {
+	return s.deleteBarrierAllIf(ctx, name, "", nil)
+}
+
+// deleteBarrierAllIf is deleteBarrierAll that first passes the metadata and
+// current value it read to check, and deletes nothing when check fails; the
+// delete is guarded on what check saw. A non-empty moveID is stamped on the
+// deletion tombstone (deletionFence).
+func (s *CredentialService) deleteBarrierAllIf(ctx context.Context, name, moveID string, check func(rawMeta, rawValue []byte) error) error {
 	metaK, valueK := metaKey(name), credentialPrefix+name
 	stagedPrefix := StagedKeyPrefix + encodedName(name) + "/"
 	for range rotationMetaRetries {
@@ -1046,6 +1153,12 @@ func (s *CredentialService) deleteBarrierAll(ctx context.Context, name string) e
 		rawValue, err := s.getOptional(ctx, valueK)
 		if err != nil {
 			return &OperationError{Op: "read current", Cause: err}
+		}
+		if check != nil {
+			if err := check(rawMeta, rawValue); err != nil {
+				secure.Wipe(rawValue)
+				return err
+			}
 		}
 		staged, err := s.store.List(ctx, stagedPrefix)
 		if err != nil {
@@ -1071,7 +1184,7 @@ func (s *CredentialService) deleteBarrierAll(ctx context.Context, name string) e
 		// pending claim on the name; the delete settles it in the same
 		// batch, so the install, retried after the delete, restores none
 		// of the deleted value, history or policy.
-		rawClaim, fence, err := s.deletionFence(ctx, name)
+		rawClaim, fence, err := s.deletionFence(ctx, name, moveID)
 		if err != nil {
 			secure.Wipe(rawValue)
 			return err

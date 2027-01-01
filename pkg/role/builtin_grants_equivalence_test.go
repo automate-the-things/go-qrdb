@@ -134,6 +134,9 @@ var goldenAdminPermissions = []permission.Permission{
 	// Replica state hashes, ScopeCross: effective only for system-tenant
 	// Admin.
 	permission.AdminStateHash,
+	// Withdrawing a cluster feature's uncommitted activation, ScopeCross:
+	// effective only for system-tenant Admin.
+	permission.AdminFeatureWithdraw,
 	// Starting a shard, ScopeCross: effective only for system-tenant Admin.
 	permission.AdminStartShard,
 	// Minting a cluster join token, ScopeCross: effective only for

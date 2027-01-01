@@ -1739,7 +1739,7 @@ func TestMVCCEngine_DeliverNotifications_NilHub(t *testing.T) {
 	defer func() { _ = eng.Close(context.Background()) }()
 
 	// Should not panic with nil hub.
-	eng.DeliverNotifications([]Notification{
+	eng.DeliverNotifications(0, []Notification{
 		{EventType: service.EventPut, Key: []byte("k")},
 	})
 }
@@ -1758,8 +1758,8 @@ func TestMVCCEngine_DeliverNotifications_Empty(t *testing.T) {
 	defer func() { _ = eng.Close(context.Background()) }()
 
 	// Should not panic with empty notifications.
-	eng.DeliverNotifications(nil)
-	eng.DeliverNotifications([]Notification{})
+	eng.DeliverNotifications(0, nil)
+	eng.DeliverNotifications(0, []Notification{})
 }
 
 // ---------------------------------------------------------------------------

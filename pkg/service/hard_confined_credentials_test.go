@@ -297,6 +297,19 @@ func TestHardConfinedKeys_TheCredentialLayoutMoveMarkerIsConfinedWhole(t *testin
 	requireConfinedWhole(t, source, source+"id")
 }
 
+// The credential keyring holds the wrapped data key and the default
+// software key-encryption key: reading either through the embedded KV
+// hands out key material, and replacing or deleting either leaves every
+// sealed credential unreadable.
+func TestHardConfinedKeys_TheCredentialKeyringIsConfinedWhole(t *testing.T) {
+	root := InternalKeyPrefixSystem + "credential-keys/"
+	if credentials.KeyringKeyPrefix != root {
+		t.Fatalf("KeyringKeyPrefix = %q, want %q", credentials.KeyringKeyPrefix, root)
+	}
+	requireConfinedWhole(t, root, root+"data")
+	requireConfinedWhole(t, root, root+"software-kek")
+}
+
 // requireConfinedWhole asserts key, a record under root, is refused to the
 // embedded KV, transaction and watch surfaces and filtered from broad reads.
 func requireConfinedWhole(t *testing.T, root, key string) {

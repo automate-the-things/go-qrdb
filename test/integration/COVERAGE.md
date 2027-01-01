@@ -133,8 +133,8 @@ itself (it is, deliberately, the CLI-selectable set).
 
 | Feature | R | G | Q | M | U | E | Notes |
 |---|---|---|---|---|---|---|---|
-| [desktop-gui](../../docs/desktop-gui/) | — | — | — | — | — | — | Out of scope for this Go harness: covered by the TypeScript SDK / Playwright suite (`make test-e2e`), which drives the desktop app and web UI against a live `qrdbd` over REST. |
-| [typescript-sdk](../../docs/typescript-sdk/) | — | — | — | — | — | — | Out of scope for this Go harness: covered by `npm test` in `sdk/typescript` and the frontend Playwright suite (`npm run test:e2e` / `npm run test:e2e:real`) under `cmd/qrdb/frontend`. |
+| [desktop-gui](https://github.com/automate-the-things/qrdb-console) | — | — | — | — | — | — | Out of scope for this Go harness: the desktop app and web UI, and their Playwright suites against a live `qrdbd` over REST, live in the qrdb-console repository. |
+| [typescript-sdk](../../docs/typescript-sdk/) | — | — | — | — | — | — | Out of scope for this Go harness: covered by `npm test` in `sdk/typescript` and the console's Playwright suites in the qrdb-console repository (https://github.com/automate-the-things/qrdb-console). |
 
 ## Summary
 

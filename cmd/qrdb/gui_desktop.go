@@ -18,7 +18,6 @@ package main
 
 import (
 	"context"
-	"embed"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
@@ -27,14 +26,16 @@ import (
 	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
 
-//go:embed all:frontend/dist
-var assets embed.FS
-
 // launchGUI creates all Wails bindings and launches the desktop
 // application window. It blocks until the user closes the window.
 // The logFile parameter is the path from --log-file (empty when
-// logging to stdout).
+// logging to stdout). Without a front end built in (the qrdb_console tag,
+// gui_assets.go) it returns errConsoleNotBuilt before opening a window.
 func launchGUI(log *sdk.ConcreteLogger, logFile string) error {
+	if guiAssets == nil {
+		return errConsoleNotBuilt
+	}
+
 	log.Debug("creating Wails bindings")
 
 	b := createGUIBindings(log, logFile)
@@ -46,7 +47,7 @@ func launchGUI(log *sdk.ConcreteLogger, logFile string) error {
 		Width:  1400,
 		Height: 900,
 		AssetServer: &assetserver.Options{
-			Assets: assets,
+			Assets: guiAssets,
 		},
 		OnStartup: func(ctx context.Context) {
 			log.Debug("Wails OnStartup")

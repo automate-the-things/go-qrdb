@@ -502,8 +502,22 @@ func onboardRaftTenantDBAdmin(t *testing.T, ca *testCA, sysClient *http.Client, 
 	createReq, admin := adminBYOCFieldsForTenant(t, tenantID, tenantID+"-admin")
 	createReq["id"], createReq["name"] = tenantID, "Raft Tenant "+tenantID
 	createReq["isolation_type"], createReq["barrier_auto_unseal"] = "raft", false
-	createBody, s := iraftAPIPost(t, tenantCreateClient(sysClient),
-		fmt.Sprintf("https://127.0.0.1:%d/v1/tenants", leaderPort), createReq)
+	// A raft tenant's barrier key needs the cluster feature
+	// per-node-barrier-keys, which activates only once every member has
+	// acknowledged it, learned on the next refresh: right after the cluster
+	// turns healthy the create can be refused as not active yet (503),
+	// before any side effect. Only that refusal is retried, as
+	// replica_forwarding_helpers_test.go does; any other answer is the
+	// test's verdict.
+	var (
+		createBody []byte
+		s          int
+	)
+	pollUntil(90*time.Second, 250*time.Millisecond, func() bool {
+		createBody, s = iraftAPIPost(t, tenantCreateClient(sysClient),
+			fmt.Sprintf("https://127.0.0.1:%d/v1/tenants", leaderPort), createReq)
+		return s != http.StatusServiceUnavailable || !strings.Contains(string(createBody), "is not active yet")
+	})
 	if s != http.StatusCreated && s != http.StatusOK {
 		t.Fatalf("create tenant %s: status %d, body: %s", tenantID, s, createBody)
 	}

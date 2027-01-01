@@ -211,7 +211,9 @@ func newMoveStores(cfg TenantMoveConfig) (*MoveStoreCloser, error) {
 // has then applied up to the group's commit index.
 func readIndexCaughtUp(probe shardLeaderSource, placements *placement.Store) ReplicaCaughtUp {
 	return func(ctx context.Context, tenantID, db string) (bool, error) {
-		p, err := placements.Get(ctx, tenantID, db)
+		getCtx, cancel := boundMoveCall(ctx, 0)
+		p, err := placements.Get(getCtx, tenantID, db)
+		cancel()
 		if errors.Is(err, placement.ErrPlacementNotFound) {
 			return true, nil
 		}
@@ -328,6 +330,20 @@ type moveReplicaNodeSource struct {
 	membership MoveMembership
 	placements *placement.Store
 	local      string
+	// callTimeout bounds the call's raft reads; zero means
+	// volume.DefaultCatalogCallTimeout.
+	callTimeout time.Duration
+}
+
+// boundMoveCall bounds one move-worker raft round trip: a forwarded read
+// or proposal whose reply is lost (its leader stopped) ends only by ctx,
+// and the move worker runs under the node's run context, which has no
+// deadline. A zero d means volume.DefaultCatalogCallTimeout.
+func boundMoveCall(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if d <= 0 {
+		d = volume.DefaultCatalogCallTimeout
+	}
+	return context.WithTimeout(ctx, d)
 }
 
 // MoveReplicaNodes implements tenant.MoveReplicaNodeSource.
@@ -335,6 +351,8 @@ func (s *moveReplicaNodeSource) MoveReplicaNodes(ctx context.Context, tenantID s
 	if s.placements == nil || isNilMoveMembership(s.membership) {
 		return []string{s.local}, nil
 	}
+	ctx, cancel := boundMoveCall(ctx, s.callTimeout)
+	defer cancel()
 	ps, err := s.placements.ListForTenant(ctx, tenantID)
 	if err != nil {
 		return nil, err
@@ -380,6 +398,8 @@ func localMoveReplicas(membership MoveMembership, placements *placement.Store, r
 		return nil
 	}
 	return func(ctx context.Context, tenantID string) ([]string, error) {
+		ctx, cancel := boundMoveCall(ctx, 0)
+		defer cancel()
 		m, err := membership.SyncGetShardMembership(ctx, shard.ShardKV)
 		if err != nil {
 			return nil, err

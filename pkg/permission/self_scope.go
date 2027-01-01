@@ -85,9 +85,10 @@ func selfScopedPermissions() []Permission {
 		//
 		// AdminAddMember, AdminRemoveMember, AdminDrain, AdminSnapshot,
 		// AdminStartShard, AdminStopShard, AdminShardState, AdminTopology,
-		// AdminReplicaState, AdminNodeCompaction and AdminStateHash are ScopeCross
-		// (cluster_admin_scope.go): they change or expose the node's Raft
-		// membership, its shards or its node keyspace, which no tenant owns.
+		// AdminReplicaState, AdminNodeCompaction, AdminStateHash and
+		// AdminFeatureWithdraw are ScopeCross (cluster_admin_scope.go): they
+		// change or expose the node's Raft membership, its shards, its node
+		// keyspace or the cluster's feature activations, which no tenant owns.
 		// AdminPeers stays here because the etcd listener's Cluster.MemberList
 		// is a tenant-facing read authorized against the database's owning
 		// tenant.

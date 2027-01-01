@@ -173,9 +173,22 @@ import textwrap
 import warnings
 import zipfile
 
+# v5.21.0: cr_facts (the forge's trees and dependency blobs) and cr_gen_re (no generated file verified) are stubbed in this suite: every changed path is a
+# regular file at both commits and every dependency change a version bump. code-review-v5210-tests.py runs the
+# real one against a stub forge.
+CR_FACTS_STUB = r"""cr_facts() { jq -c '[.[]? | objects | .filename, .previous_filename | strings] as $n
+  | {modes: ($n | map({key: ., value: {base: {mode: "100644"}, head: {mode: "100644"}}}) | from_entries),
+     deps: ($n | map({key: ., value: "pass"}) | from_entries)}' "$1" 2>/dev/null || echo null; }
+cr_gen_re() { :; }
+"""
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 GTP_1580 = os.path.join(HERE, "gtp-1580-gosum.diff")
 YML = os.environ.get("CODE_REVIEW_TEST_YML") or os.path.join(HERE, "..", "code-review.yml")
+# designed_exit (v5.21.0): the template's own definition, read from code-review.yml.
+with open(YML) as _y:
+    DESIGNED_EXIT = "\n".join(l[10:] for l in re.search(r"\n          designed_exit\(\) \{\n.*?\n          \}\n",
+        _y.read(), re.S).group(0).strip("\n").split("\n")) + "\n"
 
 
 # v5.19.0 (Tenant review B1): the head approval's env, HEAD_APPROVAL_JQ and
@@ -192,7 +205,18 @@ def head_env(src):
     # v5.20.1: skip_cause, which both gates eval (CR_SKIP_SH in the workflow env).
     m = re.search(r"\n  CR_SKIP_SH: \|\n((?:    [^\n]*\n|\n)+?)(?=  \S|\S)", src)
     out["CR_SKIP_SH"] = "".join(l[4:] + "\n" for l in m.group(1).split("\n")) if m else ""
+    # v5.21.0: the not-code split (NOT_CODE_SH, eval'd by the code steps and both gates); the commit status
+    # `Code Review` is stubbed here (code-review-v5210-tests.py runs the real one).
+    m = re.search(r"\n  NOT_CODE_SH: \|\n((?:    [^\n]*\n|\n)+?)(?=  \S|\S)", src)
+    out["NOT_CODE_SH"] = ("".join(l[4:] + "\n" for l in m.group(1).split("\n")) if m else "") + CR_FACTS_STUB
+    out["CR_STATUS_SH"] = "cr_status() { :; }; cr_gate_trap() { :; }"
     out["SENSITIVE_REPO_SH"] = "cr_repo_paths() { SENSITIVE_REPO_PATHS=; export SENSITIVE_REPO_PATHS; }"
+    # v5.21.0 (second review, A): cr_held, which every approval site runs, and cr_sensitive read these.
+    for k in ("NON_CODE_PATHS", "REVIEWED_PATHS", "CONFIG_ONLY_EXCLUDE"):
+        m = re.search(r"\n  " + k + r": '([^']*)'\n", src)
+        out[k] = m.group(1) if m else ""
+    # A direct cr_head_approval reads no held dependency file; a step that runs cr_held sets its own.
+    out["CR_HELD"] = "[]"
     return out
 
 
@@ -512,7 +536,7 @@ def part_d(tmp):
               jq -nc --arg st "$st" '{id: 99, user: {login: "bot"}, state: $st}'; }
             again=$AGAIN
             labels=$LABELS
-            """) + hold + relab + getdiff
+            """) + DESIGNED_EXIT + hold + relab + getdiff
         env = dict(os.environ, **HEAD_ENV, WORK=w, GITHUB_OUTPUT=gho, DFILE=dfile, R=json.dumps(reviews), FORGE=forge,
                    REVIEWER="bot", EVENT_SHA=C, PR_NUM="7", AGAIN=again, LABELS=json.dumps(list(labels)),
                    EVENT_ACTION=action, EVENT_LABEL=label,
@@ -605,8 +629,9 @@ def part_d(tmp):
         hist1, again="1", action="labeled", label="agent:codex", out={"skip": "not-ready"}, absent=("round",))
     run("an approval not reused (again) reviews the same patch again on ready_for_review", hist1, again="1",
         out={"round": "2"})
-    run("a push on a new patch starts no round (v5.18.0): skip=not-ready, nothing posted", hist1,
-        diff=DIFF_MOVED % (90, 90), action="synchronize", out={"skip": "not-ready"}, absent=("round",))
+    # v5.21.0: a push starts the new head's round (once per head, on a green CI Gate).
+    run("a push on a new patch starts its round (v5.21.0)", hist1,
+        diff=DIFF_MOVED % (90, 90), action="synchronize", out={"round": "2"}, absent=("skip",))
     two = [rv(5, A, "CHANGES_REQUESTED", body("REQUEST_CHANGES", A, Pb, 1)),
            rv(6, C, "CHANGES_REQUESTED", body("REQUEST_CHANGES", C, Pc, 2))]
     # v5.12.12 (ruling 1087 (3)): the latest verdict is at EVENT_SHA, so no

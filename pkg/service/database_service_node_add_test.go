@@ -22,6 +22,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
@@ -199,6 +200,45 @@ func nodeAddRaftTenant(t *testing.T) *tenant.TenantInfo {
 // nodeAddCtx returns a context carrying the nodeadd-tenant tenant ID.
 func nodeAddCtx() context.Context {
 	return tenant.WithTenantID(context.Background(), "nodeadd-tenant")
+}
+
+// TestInviteReplicas_RefusedWithJoinAttestationGate: with a join-attestation
+// gate set, the leader adds none of a multi-replica create's followers to
+// the group (an invite carries no attestation) and logs each refusal; the
+// gate's absence still invites them.
+func TestInviteReplicas_RefusedWithJoinAttestationGate(t *testing.T) {
+	plan := &placement.Placement{
+		ShardID:         42,
+		LeaderReplicaID: 1,
+		Replicas: []placement.Replica{
+			{ReplicaID: 1, NodeID: "node-a", RaftAddr: "127.0.0.1:7001"},
+			{ReplicaID: 2, NodeID: "node-b", RaftAddr: "127.0.0.1:7002"},
+			{ReplicaID: 3, NodeID: "node-c", RaftAddr: "127.0.0.1:7003"},
+		},
+	}
+	gate, err := cluster.NewJoinAttestationGate(cluster.JoinAttestationConfig{})
+	if err != nil {
+		t.Fatalf("NewJoinAttestationGate: %v", err)
+	}
+	var logs bytes.Buffer
+	host := &fakeRaftHost{}
+	svc := NewDatabaseService(nil, WithRaftHost(host), WithLocalNodeID("node-a"),
+		WithDatabaseLogger(slog.New(slog.NewTextHandler(&logs, nil))),
+		WithDatabaseJoinAttestation(gate)).(*DatabaseService)
+	svc.inviteReplicas(context.Background(), "t", "db", plan, true)
+	if len(host.calls) != 0 || len(host.observerCalls) != 0 {
+		t.Fatalf("gated invite added followers %v %v; want none", host.calls, host.observerCalls)
+	}
+	if got := bytes.Count(logs.Bytes(), []byte("follower invite refused")); got != 2 {
+		t.Fatalf("logged %d refusals, want one per follower (2): %s", got, logs.String())
+	}
+
+	open := &fakeRaftHost{}
+	ungated := NewDatabaseService(nil, WithRaftHost(open), WithLocalNodeID("node-a")).(*DatabaseService)
+	ungated.inviteReplicas(context.Background(), "t", "db", plan, true)
+	if len(open.calls) != 2 {
+		t.Fatalf("ungated invite added %v; want both followers", open.calls)
+	}
 }
 
 // nodeAddNodes returns a three-node topology where node IDs match the labels

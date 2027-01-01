@@ -37,7 +37,8 @@ func (n *Node) BuiltInRoleSeeder() *BuiltInRoleSeeder {
 // ReconcileBuiltInRoles converges tenantID's built-in roles onto the build's
 // definitions. It resolves the node's current services at each call, so a
 // seeder obtained once keeps working across a data-plane rebuild. It returns
-// *lifecycle.HostRoleSeederError for an empty or invalid tenant id and on a
+// *lifecycle.HostRoleSeederError for an empty or invalid tenant id, for a
+// tenant that does not exist (never provisioned, or deleted), and on a
 // node whose services are not composed.
 func (s *BuiltInRoleSeeder) ReconcileBuiltInRoles(ctx context.Context, tenantID string) (*role.ReconcileReport, error) {
 	if s == nil || s.n == nil {

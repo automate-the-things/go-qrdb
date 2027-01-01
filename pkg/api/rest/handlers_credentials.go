@@ -485,7 +485,9 @@ func (s *Server) handleCredentialByPath(w http.ResponseWriter, r *http.Request) 
 			}
 			s.handleCredentialRetrieve(w, r, name)
 		default:
-			http.NotFound(w, r)
+			if !s.handleCredentialLifecycleOp(w, r, name, parts[1]) {
+				http.NotFound(w, r)
+			}
 		}
 	case 3:
 		// /v1/credentials/{name}/versions/{version}

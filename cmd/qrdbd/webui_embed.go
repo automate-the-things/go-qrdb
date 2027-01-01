@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//go:build qrdbd_webui
+//go:build qrdbd_webui && qrdb_console
 
 package main
 
@@ -26,6 +26,10 @@ import (
 
 //go:embed webui_dist/*
 var webUIFS embed.FS
+
+// The web UI is built in automate-the-things/qrdb-console; its build stages
+// the bundle in webui_dist/ and adds the qrdb_console tag. Without the tag,
+// webui_none.go serves a line naming the console repository instead.
 
 // webUIHandler returns an http.Handler that serves the embedded Svelte web UI
 // with SPA fallback to index.html.

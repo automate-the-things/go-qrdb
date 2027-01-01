@@ -114,6 +114,47 @@ func TestMoveReplicaNodeSource(t *testing.T) {
 	}
 }
 
+// lostReplyMembership answers SyncGetShardMembership only when its context
+// ends: a forwarded membership read whose reply was lost when the system
+// leader stopped.
+type lostReplyMembership struct{ fakeMoveMembership }
+
+func (l *lostReplyMembership) SyncGetShardMembership(ctx context.Context, _ uint64) (*quicraft.Membership, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// TestMoveReplicaNodeSource_LostReplyEndsTheCall proves a membership read
+// with no reply returns under a context with no deadline, so the move
+// worker's tick ends and the next tick retries.
+func TestMoveReplicaNodeSource_LostReplyEndsTheCall(t *testing.T) {
+	ctx := context.Background()
+	store, err := placement.NewStore(newMemKV())
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	if err := store.Put(ctx, &placement.Placement{
+		TenantID: "acme", Database: "a", ShardID: 100, RF: 1, LeaderReplicaID: 1,
+		Replicas: []placement.Replica{{ReplicaID: 1, NodeID: "127.0.0.1:7001", RaftAddr: "127.0.0.1:7001"}},
+	}); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	src := &moveReplicaNodeSource{membership: &lostReplyMembership{}, placements: store, local: "1", callTimeout: 50 * time.Millisecond}
+	done := make(chan error, 1)
+	go func() {
+		_, err := src.MoveReplicaNodes(ctx, "acme")
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("MoveReplicaNodes with a lost reply = %v, want context.DeadlineExceeded", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("MoveReplicaNodes still blocked on a membership read with no reply")
+	}
+}
+
 func TestLocalMoveReplicas(t *testing.T) {
 	ctx := context.Background()
 	store, err := placement.NewStore(newMemKV())

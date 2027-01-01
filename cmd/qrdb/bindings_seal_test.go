@@ -569,6 +569,29 @@ func TestSealBinding_Status_Uninitialized(t *testing.T) {
 	}
 }
 
+// TestSealBinding_Status_SealDisabled: a node started with seal.enabled=false
+// reaches the Seal Manager as SealDisabled, so it shows the supported
+// migration instead of an initialize it cannot do (#2054).
+func TestSealBinding_Status_SealDisabled(t *testing.T) {
+	svc := &mockBarrierService{
+		statusFn: func(_ context.Context) (*service.BarrierStatusInfo, error) {
+			return &service.BarrierStatusInfo{SealDisabled: true}, nil
+		},
+	}
+	b := newSealTestBinding(t, svc)
+
+	status, err := b.Status()
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if !status.SealDisabled {
+		t.Error("expected SealDisabled=true from the served flag")
+	}
+	if status.Sealed {
+		t.Error("expected Sealed=false on a seal-disabled node")
+	}
+}
+
 func TestSealBinding_Status_ServiceError(t *testing.T) {
 	svc := &mockBarrierService{
 		statusFn: func(_ context.Context) (*service.BarrierStatusInfo, error) {

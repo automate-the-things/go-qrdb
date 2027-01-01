@@ -37,12 +37,8 @@ cd sdk/typescript
 npm test
 ```
 
-For the GUI integration path:
-
-```sh
-cd cmd/qrdb/frontend
-npm run test:e2e
-```
+The GUI integration path runs in the qrdb-console repository
+(https://github.com/automate-the-things/qrdb-console).
 
 The feature target is `make integration-test-typescript-sdk`; it is intentionally
 empty in the Go integration harness. Its coverage accounting row is
