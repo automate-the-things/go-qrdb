@@ -132,6 +132,7 @@ GET /vlog/head
 GET /vlog/logs
 GET /vlog/proof/consistency
 GET /vlog/proof/inclusion
+GET /vlog/watches
 GET /watch
 PATCH /v1/databases/{name}/barrier
 PATCH /v1/databases/{name}/compaction
@@ -314,11 +315,14 @@ POST /vector/search/metadata
 POST /vector/search/similar
 POST /vector/upsert
 POST /vlog/append
+POST /vlog/cosign
 POST /vlog/cosignatures
 POST /vlog/expire
 POST /vlog/head/sign
 POST /vlog/key/rotate
 POST /vlog/log
+POST /vlog/watch
+POST /vlog/watch/delete
 PUT /admin/node-compaction
 PUT /groups/{id}
 PUT /kv

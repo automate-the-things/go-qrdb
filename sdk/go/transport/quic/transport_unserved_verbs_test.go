@@ -60,6 +60,22 @@ func jsonVerbCalls(tr *Transport) map[string]func() (bool, error) {
 			r, err := tr.VlogSignHead(ctx, &vlogwire.LogRequest{})
 			return r != nil, err
 		},
+		"vlog.WatchCreate": func() (bool, error) {
+			r, err := tr.VlogWatchCreate(ctx, &vlogwire.WatchCreateRequest{})
+			return r != nil, err
+		},
+		"vlog.WatchList": func() (bool, error) {
+			r, err := tr.VlogWatchList(ctx, &vlogwire.WatchListRequest{})
+			return r != nil, err
+		},
+		"vlog.WatchDelete": func() (bool, error) {
+			r, err := tr.VlogWatchDelete(ctx, &vlogwire.WatchDeleteRequest{})
+			return r != nil, err
+		},
+		"vlog.Cosign": func() (bool, error) {
+			r, err := tr.VlogCosign(ctx, &vlogwire.CosignRequest{})
+			return r != nil, err
+		},
 		"vlog.AddCosignatures": func() (bool, error) {
 			r, err := tr.VlogAddCosignatures(ctx, &vlogwire.AddCosignaturesRequest{})
 			return r != nil, err
@@ -154,6 +170,10 @@ func TestQUICVlog_RefusesANilRequest(t *testing.T) {
 		"VlogHead":             func() error { _, err := tr.VlogHead(ctx, nil); return err },
 		"VlogSignHead":         func() error { _, err := tr.VlogSignHead(ctx, nil); return err },
 		"VlogAddCosignatures":  func() error { _, err := tr.VlogAddCosignatures(ctx, nil); return err },
+		"VlogWatchCreate":      func() error { _, err := tr.VlogWatchCreate(ctx, nil); return err },
+		"VlogWatchList":        func() error { _, err := tr.VlogWatchList(ctx, nil); return err },
+		"VlogWatchDelete":      func() error { _, err := tr.VlogWatchDelete(ctx, nil); return err },
+		"VlogCosign":           func() error { _, err := tr.VlogCosign(ctx, nil); return err },
 		"VlogRotateKey":        func() error { _, err := tr.VlogRotateKey(ctx, nil); return err },
 		"VlogExpireBodies":     func() error { _, err := tr.VlogExpireBodies(ctx, nil); return err },
 	}

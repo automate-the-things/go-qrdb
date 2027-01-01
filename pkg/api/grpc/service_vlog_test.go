@@ -16,6 +16,7 @@ package grpc
 import (
 	"bytes"
 	"context"
+	"strings"
 	"sync"
 	"testing"
 
@@ -170,6 +171,31 @@ func (f *recordingLogService) ExpireBodies(ctx context.Context, req *service.Exp
 	return &service.ExpireBodiesResponse{Expired: req.Cutoff}, nil
 }
 
+func (f *recordingLogService) CreateWatch(ctx context.Context, req *service.CreateWatchRequest) (*vlog.Watch, error) {
+	if err := f.record(ctx, "CreateWatch", service.LogRef{TenantID: req.TenantID}); err != nil {
+		return nil, err
+	}
+	return &req.Watch, nil
+}
+
+func (f *recordingLogService) ListWatches(ctx context.Context, req *service.ListWatchesRequest) ([]vlog.Watch, error) {
+	if err := f.record(ctx, "ListWatches", service.LogRef{TenantID: req.TenantID}); err != nil {
+		return nil, err
+	}
+	return []vlog.Watch{{Origin: "log.example.com", Signed: true, Size: 7, Root: []byte("root")}}, nil
+}
+
+func (f *recordingLogService) DeleteWatch(ctx context.Context, req *service.DeleteWatchRequest) error {
+	return f.record(ctx, "DeleteWatch", service.LogRef{TenantID: req.TenantID})
+}
+
+func (f *recordingLogService) Cosign(ctx context.Context, req *service.CosignRequest) (*service.CosignResponse, error) {
+	if err := f.record(ctx, "Cosign", service.LogRef{TenantID: req.TenantID}); err != nil {
+		return nil, err
+	}
+	return &service.CosignResponse{Signatures: append([]byte("signed "), req.Checkpoint...)}, nil
+}
+
 // vlogMethod is one Vlog* RPC: its full method name, a request, and a call
 // into the handler.
 type vlogMethod struct {
@@ -227,6 +253,22 @@ func vlogMethods() []vlogMethod {
 			func(s *qrdbServiceServer, ctx context.Context, r any) (any, error) {
 				return s.VlogRotateKey(ctx, r.(*pb.VlogRotateKeyRequest))
 			}},
+		{"VlogWatchCreate", pb.QRDBService_VlogWatchCreate_FullMethodName, &pb.VlogWatchCreateRequest{Origin: "log.example.com"}, "CreateWatch",
+			func(s *qrdbServiceServer, ctx context.Context, r any) (any, error) {
+				return s.VlogWatchCreate(ctx, r.(*pb.VlogWatchCreateRequest))
+			}},
+		{"VlogWatchList", pb.QRDBService_VlogWatchList_FullMethodName, &pb.VlogWatchListRequest{}, "ListWatches",
+			func(s *qrdbServiceServer, ctx context.Context, r any) (any, error) {
+				return s.VlogWatchList(ctx, r.(*pb.VlogWatchListRequest))
+			}},
+		{"VlogWatchDelete", pb.QRDBService_VlogWatchDelete_FullMethodName, &pb.VlogWatchDeleteRequest{Origin: "log.example.com"}, "DeleteWatch",
+			func(s *qrdbServiceServer, ctx context.Context, r any) (any, error) {
+				return s.VlogWatchDelete(ctx, r.(*pb.VlogWatchDeleteRequest))
+			}},
+		{"VlogCosign", pb.QRDBService_VlogCosign_FullMethodName, &pb.VlogCosignRequest{Checkpoint: []byte("note")}, "Cosign",
+			func(s *qrdbServiceServer, ctx context.Context, r any) (any, error) {
+				return s.VlogCosign(ctx, r.(*pb.VlogCosignRequest))
+			}},
 	}
 }
 
@@ -249,6 +291,12 @@ func vlogNeedsSignHead(name string) bool {
 	return name == "VlogSignHead" || name == "VlogRotateKey"
 }
 
+// vlogOfWatches reports whether the method works on a tenant's watches, and
+// so names no log.
+func vlogOfWatches(name string) bool {
+	return strings.HasPrefix(name, "VlogWatch") || name == "VlogCosign"
+}
+
 // vlogRoleGrants is the design's role table (docs/databases/architecture.md,
 // "Verifiable log", Authorization): the Vlog* methods each built-in role is
 // admitted to. Every method not listed is refused.
@@ -256,12 +304,13 @@ var vlogRoleGrants = map[string]map[string]bool{
 	role.RoleNameAdmin: {
 		"VlogCreate": true, "VlogList": true, "VlogAppend": true, "VlogGet": true,
 		"VlogProveInclusion": true, "VlogProveConsistency": true, "VlogHead": true, "VlogExpireBodies": true,
-		"VlogAddCosignatures": true,
+		"VlogAddCosignatures": true, "VlogCosign": true,
+		"VlogWatchCreate": true, "VlogWatchList": true, "VlogWatchDelete": true,
 	},
 	role.RoleNameOperator: {
 		"VlogList": true, "VlogAppend": true, "VlogGet": true,
 		"VlogProveInclusion": true, "VlogProveConsistency": true, "VlogHead": true, "VlogSignHead": true,
-		"VlogRotateKey": true, "VlogAddCosignatures": true,
+		"VlogRotateKey": true, "VlogAddCosignatures": true, "VlogCosign": true,
 	},
 	role.RoleNameUser: {
 		"VlogList": true, "VlogAppend": true, "VlogGet": true,
@@ -279,10 +328,16 @@ const vlogTestTenant = "acme"
 // interceptor and RBAC as a caller holding roleName in the test tenant.
 func invokeVlog(t *testing.T, roles role.RoleServicer, roleName string, m vlogMethod, svc service.LogService) (any, error) {
 	t.Helper()
+	return invokeVlogIn(t, roles, vlogTestTenant, roleName, m, svc)
+}
+
+// invokeVlogIn is invokeVlog for a caller of tenantID.
+func invokeVlogIn(t *testing.T, roles role.RoleServicer, tenantID, roleName string, m vlogMethod, svc service.LogService) (any, error) {
+	t.Helper()
 	caller := &auth.Identity{
 		Subject:  roleName + "-caller",
-		TenantID: vlogTestTenant,
-		Roles:    []string{role.SystemRoleID(vlogTestTenant, roleName)},
+		TenantID: tenantID,
+		Roles:    []string{role.SystemRoleID(tenantID, roleName)},
 	}
 	fa := authtest.NewFixedAuthenticator(caller)
 	mw := authmw.New(rbac.New(roles), authmw.WithRoleResolver(roles),
@@ -349,8 +404,13 @@ func TestVlogMethods_ConfineToTheCallersTenant(t *testing.T) {
 			if call.ctxTenant != vlogTestTenant {
 				t.Fatalf("context tenant = %q, want %q", call.ctxTenant, vlogTestTenant)
 			}
-			if call.ref.Database != "ledger" {
-				t.Fatalf("Database = %q, want ledger", call.ref.Database)
+			// A watch belongs to the tenant, not to a database of it.
+			want := "ledger"
+			if vlogOfWatches(m.name) {
+				want = ""
+			}
+			if call.ref.Database != want {
+				t.Fatalf("Database = %q, want %q", call.ref.Database, want)
 			}
 		})
 	}

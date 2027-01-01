@@ -39,7 +39,7 @@ func NewService(t *testing.T) service.LogService {
 // service from NewService, in the default database: create with a key,
 // append, read, list, both proofs, sign and verify the checkpoint, rotate
 // the key and verify under the new one, expire bodies, cosign a checkpoint,
-// and an absent log.
+// watch another log, and an absent log.
 func Run(t *testing.T, c transport.VlogClient) {
 	t.Helper()
 	ctx := context.Background()
@@ -154,6 +154,7 @@ func Run(t *testing.T, c transport.VlogClient) {
 	}
 
 	runCosign(ctx, t, c)
+	RunWatches(ctx, t, c)
 
 	_, missing := c.VlogHead(ctx, &vlogwire.HeadRequest{Log: "absent"})
 	if knf := (*transport.KeyNotFoundError)(nil); !errors.As(missing, &knf) {

@@ -318,6 +318,10 @@ func TestRouteMappingGuard_RoutePermissions(t *testing.T) {
 		{"POST", "/vlog/cosignatures", permission.VlogCosign},
 		{"POST", "/vlog/key/rotate", permission.VlogSignHead},
 		{"POST", "/vlog/expire", permission.VlogExpire},
+		{"POST", "/vlog/watch", permission.VlogWatchManage},
+		{"GET", "/vlog/watches", permission.VlogWatchManage},
+		{"POST", "/vlog/watch/delete", permission.VlogWatchManage},
+		{"POST", "/vlog/cosign", permission.VlogCosign},
 
 		// Embedding + RAG.
 		{"POST", "/v1/embeddings", permission.EmbeddingEmbed},

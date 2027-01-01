@@ -122,6 +122,42 @@ func (f *fakeClient) VlogExpireBodies(_ context.Context, in *pb.VlogExpireBodies
 	return as[pb.VlogExpireBodiesResponse](r), err
 }
 
+// fakeWatch is the watch every fake answer carries.
+func fakeWatch() *pb.VlogWatch {
+	return &pb.VlogWatch{
+		Origin: "o", LogKeyName: "k", LogKeys: [][]byte{[]byte("pk")},
+		Cosigners: []*pb.VlogWatchCosigner{{Name: "n", Type: "ml-dsa-44", PublicKey: []byte("cpk")}},
+		Signed:    true, Size: 3, Root: []byte("r"),
+	}
+}
+
+// wantWatch is what the caller makes of fakeWatch.
+var wantWatch = vlog.Watch{
+	Origin: "o", LogKeyName: "k", LogKeys: [][]byte{[]byte("pk")},
+	Cosigners: []vlog.WatchCosigner{{Name: "n", Type: "ml-dsa-44", PublicKey: []byte("cpk")}},
+	Signed:    true, Size: 3, Root: []byte("r"),
+}
+
+func (f *fakeClient) VlogWatchCreate(_ context.Context, in *pb.VlogWatchCreateRequest, _ ...grpc.CallOption) (*pb.VlogWatchCreateResponse, error) {
+	r, err := f.answer(in, &pb.VlogWatchCreateResponse{Watch: fakeWatch()})
+	return as[pb.VlogWatchCreateResponse](r), err
+}
+
+func (f *fakeClient) VlogWatchList(_ context.Context, in *pb.VlogWatchListRequest, _ ...grpc.CallOption) (*pb.VlogWatchListResponse, error) {
+	r, err := f.answer(in, &pb.VlogWatchListResponse{Watches: []*pb.VlogWatch{fakeWatch()}})
+	return as[pb.VlogWatchListResponse](r), err
+}
+
+func (f *fakeClient) VlogWatchDelete(_ context.Context, in *pb.VlogWatchDeleteRequest, _ ...grpc.CallOption) (*pb.VlogWatchDeleteResponse, error) {
+	r, err := f.answer(in, &pb.VlogWatchDeleteResponse{})
+	return as[pb.VlogWatchDeleteResponse](r), err
+}
+
+func (f *fakeClient) VlogCosign(_ context.Context, in *pb.VlogCosignRequest, _ ...grpc.CallOption) (*pb.VlogCosignResponse, error) {
+	r, err := f.answer(in, &pb.VlogCosignResponse{Signatures: []byte("lines")})
+	return as[pb.VlogCosignResponse](r), err
+}
+
 func as[T any](v any) *T {
 	if v == nil {
 		return nil
@@ -157,6 +193,10 @@ func calls(c Caller, nilReq bool) map[string]error {
 		_, out["VlogAddCosignatures"] = c.AddCosignatures(ctx, nil)
 		_, out["VlogRotateKey"] = c.RotateKey(ctx, nil)
 		_, out["VlogExpireBodies"] = c.ExpireBodies(ctx, nil)
+		_, out["VlogWatchCreate"] = c.WatchCreate(ctx, nil)
+		_, out["VlogWatchList"] = c.WatchList(ctx, nil)
+		_, out["VlogWatchDelete"] = c.WatchDelete(ctx, nil)
+		_, out["VlogCosign"] = c.Cosign(ctx, nil)
 		return out
 	}
 	_, out["VlogCreate"] = c.Create(ctx, &vlogwire.CreateRequest{Log: "l"})
@@ -170,6 +210,10 @@ func calls(c Caller, nilReq bool) map[string]error {
 	_, out["VlogAddCosignatures"] = c.AddCosignatures(ctx, &vlogwire.AddCosignaturesRequest{Log: "l"})
 	_, out["VlogRotateKey"] = c.RotateKey(ctx, &vlogwire.RotateKeyRequest{Log: "l"})
 	_, out["VlogExpireBodies"] = c.ExpireBodies(ctx, &vlogwire.ExpireRequest{Log: "l"})
+	_, out["VlogWatchCreate"] = c.WatchCreate(ctx, &vlogwire.WatchCreateRequest{Origin: "o"})
+	_, out["VlogWatchList"] = c.WatchList(ctx, &vlogwire.WatchListRequest{})
+	_, out["VlogWatchDelete"] = c.WatchDelete(ctx, &vlogwire.WatchDeleteRequest{Origin: "o"})
+	_, out["VlogCosign"] = c.Cosign(ctx, &vlogwire.CosignRequest{Checkpoint: []byte("note")})
 	return out
 }
 
@@ -256,6 +300,31 @@ func TestCaller_ConvertsEveryRequestAndResult(t *testing.T) {
 	expired, err := c.ExpireBodies(ctx, &vlogwire.ExpireRequest{Log: "l", Cutoff: 9})
 	if err != nil || expired.Expired != 9 {
 		t.Fatalf("ExpireBodies = %+v, %v", expired, err)
+	}
+
+	watched, err := c.WatchCreate(ctx, &vlogwire.WatchCreateRequest{Origin: "o", LogKeyName: "k", LogKeys: [][]byte{[]byte("pk")}, Cosigners: []vlog.WatchCosigner{{Name: "n", Type: "ml-dsa-44"}}})
+	if err != nil || !reflect.DeepEqual(*watched, wantWatch) {
+		t.Fatalf("WatchCreate = %+v, %v; want %+v", watched, err, wantWatch)
+	}
+	if in := f.last.(*pb.VlogWatchCreateRequest); in.GetOrigin() != "o" || in.GetLogKeyName() != "k" || string(in.GetLogKeys()[0]) != "pk" || in.GetCosigners()[0].GetName() != "n" || in.GetCosigners()[0].GetType() != "ml-dsa-44" {
+		t.Fatalf("WatchCreate sent %+v", in)
+	}
+	watches, err := c.WatchList(ctx, &vlogwire.WatchListRequest{})
+	if err != nil || !reflect.DeepEqual(watches.Watches, []vlog.Watch{wantWatch}) {
+		t.Fatalf("WatchList = %+v, %v", watches, err)
+	}
+	if _, err := c.WatchDelete(ctx, &vlogwire.WatchDeleteRequest{Origin: "o"}); err != nil {
+		t.Fatalf("WatchDelete: %v", err)
+	}
+	if in := f.last.(*pb.VlogWatchDeleteRequest); in.GetOrigin() != "o" {
+		t.Fatalf("WatchDelete sent %+v", in)
+	}
+	cosigned, err := c.Cosign(ctx, &vlogwire.CosignRequest{Checkpoint: []byte("note"), OldSize: 2, Consistency: [][]byte{[]byte("h")}})
+	if err != nil || string(cosigned.Signatures) != "lines" {
+		t.Fatalf("Cosign = %+v, %v", cosigned, err)
+	}
+	if in := f.last.(*pb.VlogCosignRequest); string(in.GetCheckpoint()) != "note" || in.GetOldSize() != 2 || len(in.GetConsistency()) != 1 {
+		t.Fatalf("Cosign sent %+v", in)
 	}
 }
 

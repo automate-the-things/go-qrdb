@@ -59,6 +59,22 @@ func unservedCalls(tr *Transport) map[string]func() (bool, error) {
 			r, err := tr.VlogSignHead(ctx, &vlogwire.LogRequest{})
 			return r != nil, err
 		},
+		"VlogWatchCreate": func() (bool, error) {
+			r, err := tr.VlogWatchCreate(ctx, &vlogwire.WatchCreateRequest{})
+			return r != nil, err
+		},
+		"VlogWatchList": func() (bool, error) {
+			r, err := tr.VlogWatchList(ctx, &vlogwire.WatchListRequest{})
+			return r != nil, err
+		},
+		"VlogWatchDelete": func() (bool, error) {
+			r, err := tr.VlogWatchDelete(ctx, &vlogwire.WatchDeleteRequest{})
+			return r != nil, err
+		},
+		"VlogCosign": func() (bool, error) {
+			r, err := tr.VlogCosign(ctx, &vlogwire.CosignRequest{})
+			return r != nil, err
+		},
 		"VlogAddCosignatures": func() (bool, error) {
 			r, err := tr.VlogAddCosignatures(ctx, &vlogwire.AddCosignaturesRequest{})
 			return r != nil, err
