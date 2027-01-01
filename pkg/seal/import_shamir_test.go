@@ -92,6 +92,7 @@ func TestImportSealedBlob_RefusesAShamirBlobAndTheQuorumStillKeysTheNode(t *test
 }
 
 func TestBarrierRegistry_ImportTenant_ShamirBlobLeavesTheReplicaToArmShamir(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	first := newHolderFixture(t, 2, 3)
 	blob := shamirBlobOf(t, first)
@@ -141,6 +142,7 @@ func TestBarrierRegistry_ImportTenant_ShamirBlobLeavesTheReplicaToArmShamir(t *t
 }
 
 func TestBarrierRegistry_ImportTenant_NonShamirBlobsStillImport(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	reg, _, _ := newPooledRegistry(t)
 	initSystemBarrierForImport(t, reg)

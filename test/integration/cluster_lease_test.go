@@ -21,6 +21,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -89,7 +91,10 @@ func TestClusterFault_LeaseReadAfterLeaderChange(t *testing.T) {
 			}
 			cut := time.Now()
 
-			next, nextTerm := c.electedWithin(t, c.others(old), term, cut, faultElectionBound)
+			// The lease is what is tested here, so an election that is late,
+			// or seen late, does not stop the check: the partition test
+			// holds the election to its bound.
+			next, nextTerm := c.successor(t, c.others(old), term, cut, faultElectionBound)
 			c.putAcked(t, writer, next, key, after, faultRecoveryTimeout)
 			overwritten := time.Now()
 			t.Logf("leader node %d cut off in term %d; node %d elected in term %d and overwrote %s %v later",
@@ -117,7 +122,10 @@ func TestClusterFault_LeaseReadAfterLeaderChange(t *testing.T) {
 			// slow observer, not a violation, so polling goes on.
 			// A status request that failed (a loaded runner, a node still
 			// resuming) observed nothing, so such a node is polled on, up
-			// to faultRecoveryTimeout, until it answers.
+			// to faultRecoveryTimeout, until it answers or its log shows it
+			// step down. The log is needed: an isolated node cannot renew
+			// its lease on the cluster seal state, and once that runs out it
+			// refuses /status until the heal, which comes after this watch.
 			stepDownBound := 2 * faultMaxElectionTimeout
 			watch := time.Now()
 			var lastOld string
@@ -127,7 +135,7 @@ func TestClusterFault_LeaseReadAfterLeaderChange(t *testing.T) {
 				s, err := c.dataShard(old)
 				if err != nil {
 					lastOld = "not observed: " + err.Error()
-					return false
+					return leadershipLostIn(c.nodes[old].log.String(), faultShardID, term)
 				}
 				lastOld = fmt.Sprintf("leader %d term %d is_leader %v, request began %v and answered %v into the watch",
 					s.LeaderID, s.Term, s.IsLeader, reqStart.Sub(watch), time.Since(watch))
@@ -137,7 +145,7 @@ func TestClusterFault_LeaseReadAfterLeaderChange(t *testing.T) {
 				stillLeads = leadsPastStepDownBound(watch, reqStart, stepDownBound)
 				return stillLeads
 			}) {
-				t.Errorf("node %d was unobservable: no /status answer showed it step down from term %d within %v (last: %s)",
+				t.Errorf("node %d was unobservable: no /status answer and no log line showed it step down from term %d within %v (last: %s)",
 					c.nodes[old].replicaID, term, faultRecoveryTimeout, lastOld)
 			} else if stillLeads {
 				t.Errorf("node %d still leads term %d %v after the cut (observed: %s)", c.nodes[old].replicaID, term, stepDownBound, lastOld)
@@ -202,6 +210,27 @@ func leadsPastStepDownBound(watch, reqStart time.Time, bound time.Duration) bool
 	return reqStart.Sub(watch) >= bound
 }
 
+// leadershipLostIn reports whether the node whose log text this is stopped
+// leading shardID in term: quicraft logs "leader lost", with the shard and
+// the term the node is then in, on the node that gives a shard's leadership
+// up. A node that led term is in term or a later one when it does, and any
+// loss before it led term is logged at an earlier one.
+func leadershipLostIn(log string, shardID, term uint64) bool {
+	for _, line := range strings.Split(log, "\n") {
+		if !strings.Contains(line, `"leader lost"`) {
+			continue
+		}
+		shard, at := leaderShardRE.FindStringSubmatch(line), leaderTermRE.FindStringSubmatch(line)
+		if shard == nil || at == nil || shard[1] != strconv.FormatUint(shardID, 10) {
+			continue
+		}
+		if lost, err := strconv.ParseUint(at[1], 10, 64); err == nil && lost >= term {
+			return true
+		}
+	}
+	return false
+}
+
 // signal sends sig to node i's daemon.
 func (c *faultCluster) signal(t *testing.T, i int, sig syscall.Signal) {
 	t.Helper()
@@ -259,9 +288,18 @@ type leaseProbe struct {
 // that fails before stopping it does not leave its clients reading.
 func (c *faultCluster) startLeaseProbe(t *testing.T, i int, key string) *leaseProbe {
 	t.Helper()
+	return startLeaseReaders(t,
+		func() *http.Client { return mtlsHTTPClient(t, c.ca, faultWriteTimeout) },
+		func(client *http.Client) (string, error) { return c.readLinearizable(client, i, key) })
+}
+
+// startLeaseReaders starts leaseReaders clients made by newClient, each
+// calling read over and over. The probe is stopped when t ends.
+func startLeaseReaders(t *testing.T, newClient func() *http.Client, read func(*http.Client) (string, error)) *leaseProbe {
+	t.Helper()
 	p := &leaseProbe{done: make(chan struct{})}
 	for range leaseReaders {
-		client := mtlsHTTPClient(t, c.ca, faultWriteTimeout)
+		client := newClient()
 		transport, ok := client.Transport.(*http.Transport)
 		if !ok {
 			t.Fatalf("lease probe client transport is %T, want *http.Transport", client.Transport)
@@ -282,7 +320,7 @@ func (c *faultCluster) startLeaseProbe(t *testing.T, i int, key string) *leasePr
 				default:
 				}
 				r := leaseRead{call: time.Now()}
-				r.value, r.err = c.readLinearizable(client, i, key)
+				r.value, r.err = read(client)
 				p.mu.Lock()
 				p.reads = append(p.reads, r)
 				p.mu.Unlock()

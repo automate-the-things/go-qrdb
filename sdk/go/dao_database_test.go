@@ -142,10 +142,10 @@ func TestSDK_NewClientDAOFactoryPlacesTheDAOInTheScopedDatabase(t *testing.T) {
 		if err := d.Save(ctx, &ledgerEntry{ID: 1, Memo: "scoped"}); err != nil {
 			t.Fatalf("Save: %v", err)
 		}
-		if len(defaultKV.store) != 0 {
-			t.Fatalf("the default database was written: %v", defaultKV.store)
+		if len(defaultKV.Store) != 0 {
+			t.Fatalf("the default database was written: %v", defaultKV.Store)
 		}
-		if len(db2.store) == 0 {
+		if len(db2.Store) == 0 {
 			t.Fatal("db2 holds nothing after the save")
 		}
 	})
