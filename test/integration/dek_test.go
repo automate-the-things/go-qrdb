@@ -17,6 +17,8 @@ package integration_test
 
 import (
 	"bytes"
+	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -24,25 +26,28 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
+	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
+	"github.com/jeremyhahn/go-qrdb/pkg/server"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
+	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
-// writeDEKKeyFile provisions the built-in "software" key-wrap provider's
-// key file for the tenant DEK keyring's default key reference -- the
-// caller's tenant ID itself, "system" for every call these tests make
-// (mTLS-authenticated, no tenant header) -- inside dir, so --dek-key-dir
-// resolves it.
-func writeDEKKeyFile(t *testing.T, dir, tenantID string) {
+// writeDEKKeyFile provisions one key file of the built-in "software" key-wrap
+// provider inside dir, so --dek-key-dir resolves keyRef. The tenant DEK
+// keyring's default key reference is the caller's tenant ID itself, "system"
+// for every call these tests make (mTLS-authenticated, no tenant header). The
+// key is derived from keyRef: two references never hold the same key.
+func writeDEKKeyFile(t *testing.T, dir, keyRef string) {
 	t.Helper()
-	key := make([]byte, 32)
-	for i := range key {
-		key[i] = byte(i + 1)
-	}
-	if err := os.WriteFile(filepath.Join(dir, tenantID), key, 0o600); err != nil {
+	key := sha256.Sum256([]byte(keyRef))
+	if err := os.WriteFile(filepath.Join(dir, keyRef), key[:], 0o600); err != nil {
 		t.Fatalf("write DEK key file: %v", err)
 	}
 }
@@ -295,7 +300,9 @@ func TestDEK_VersionsSurviveARestart(t *testing.T) {
 
 // TestDEK_NamedKeysAndRewrapKeySurviveARestart replaces the wrapping of one of
 // two named keys on a durable single node, restarts it, and checks that both
-// keys still decrypt what they sealed before and are still listed.
+// keys still decrypt what they sealed before and are still listed. qrdbd has
+// one key reference per tenant, so the replaced wrapping names the same key as
+// before; TestDEK_ReplacedWrappingSurvivesARestart moves to a second one.
 func TestDEK_NamedKeysAndRewrapKeySurviveARestart(t *testing.T) {
 	n := startDurableDEKNode(t)
 	ca, port := n.ca, n.adminPort
@@ -338,5 +345,78 @@ func TestDEK_NamedKeysAndRewrapKeySurviveARestart(t *testing.T) {
 	mustDEK(t, ca, port, http.MethodGet, "/v1/dek/keys", nil, &list)
 	if len(list.Keys) != 2 || list.Keys[0].Name != "billing" || list.Keys[1].Name != "payments" {
 		t.Errorf("list after restart = %+v, want billing and payments", list)
+	}
+}
+
+// TestDEK_ReplacedWrappingSurvivesARestart moves a durable node to a second
+// key-encryption key, replaces the wrapping of a named key and of the default
+// keyring, takes the first key away and restarts the node. Each stored
+// wrapping then names the second key and opens under it, which a replacement
+// that was answered but not stored would not.
+func TestDEK_ReplacedWrappingSurvivesARestart(t *testing.T) {
+	const oldRef, newRef = "kek-old", "kek-new"
+	keyDir := t.TempDir()
+	writeDEKKeyFile(t, keyDir, oldRef)
+	writeDEKKeyFile(t, keyDir, newRef)
+	var keyRef atomic.Pointer[string]
+	use := func(ref string) { keyRef.Store(&ref) }
+	use(oldRef)
+
+	cfg := homeNodeConfig(t)
+	addr := fmt.Sprintf("127.0.0.1:%d", allocatePorts(t, 1)[0])
+	cfg.Raft.ReplicaID = 1
+	cfg.Raft.RaftAddress = addr
+	cfg.Raft.ListenAddress = addr
+	mode := homeNodeMode{name: "raft", open: func(ctx context.Context, cfg *qrdbconfig.Config) (*qrdbnode.Node, error) {
+		return qrdbnode.NewClusteredNode(ctx, cfg, map[uint64]string{1: addr},
+			[]server.ServerOption{server.WithDEKKeyDir(keyDir)},
+			qrdbnode.WithDEKKeyRef(func(string) string { return *keyRef.Load() }))
+	}}
+	ctx, cancel := context.WithTimeout(tenant.WithTenantID(context.Background(), tenantid.System), 3*time.Minute)
+	defer cancel()
+	wantRef := func(when, name, want string, st *transport.TenantDEKStatusResponse, err error) {
+		t.Helper()
+		if err != nil || len(st.Versions) != 1 || st.Versions[0].KeyRef != want {
+			t.Fatalf("%s: key %q = %+v, %v; want one version wrapped under %s", when, name, st, err, want)
+		}
+	}
+
+	n := openHomeNode(t, mode, cfg)
+	c := n.Client().DEK()
+	if _, err := c.TenantDEKCreateKey(ctx, &transport.TenantDEKKeyRequest{KeyName: "billing"}); err != nil {
+		t.Fatalf("create billing: %v", err)
+	}
+	names := []string{"billing", ""}
+	sealed := map[string][]byte{}
+	for _, name := range names {
+		enc, err := c.TenantDEKEncrypt(ctx, &transport.TenantDEKEncryptRequest{KeyName: name, Plaintext: []byte("for " + name)})
+		if err != nil {
+			t.Fatalf("encrypt under %q: %v", name, err)
+		}
+		sealed[name] = enc.Ciphertext
+		st, err := c.TenantDEKStatus(ctx, &transport.TenantDEKRequest{KeyName: name})
+		wantRef("before the replacement", name, oldRef, st, err)
+	}
+
+	use(newRef)
+	for _, name := range names {
+		st, err := c.TenantDEKRewrapKey(ctx, &transport.TenantDEKRewrapKeyRequest{KeyName: name, Version: 1})
+		wantRef("replacement", name, newRef, st, err)
+	}
+	if err := os.Remove(filepath.Join(keyDir, oldRef)); err != nil {
+		t.Fatalf("remove the first key: %v", err)
+	}
+
+	if err := n.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	c = openHomeNode(t, mode, cfg).Client().DEK()
+	for _, name := range names {
+		st, err := c.TenantDEKStatus(ctx, &transport.TenantDEKRequest{KeyName: name})
+		wantRef("after the restart", name, newRef, st, err)
+		dec, err := c.TenantDEKDecrypt(ctx, &transport.TenantDEKDecryptRequest{KeyName: name, Ciphertext: sealed[name]})
+		if err != nil || string(dec.Plaintext) != "for "+name {
+			t.Errorf("after the restart: decrypt under %q = %+v, %v", name, dec, err)
+		}
 	}
 }
