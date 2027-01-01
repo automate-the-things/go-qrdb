@@ -97,7 +97,7 @@ func TestEnsureLSMFormat_FlatEngineRefusesLSMStore(t *testing.T) {
 	if err := EnsureLSMFormat(context.Background(), store); err != nil {
 		t.Fatalf("EnsureLSMFormat: %v", err)
 	}
-	err := (&Engine{store: store, provider: "memory"}).ensureFormatMarker()
+	err := (&Engine{store: store, provider: "memory"}).ensureFormatMarkerFor("")
 	var mm *FormatVersionMismatchError
 	if !errors.As(err, &mm) || mm.Found != "3" || mm.Want != "2" {
 		t.Fatalf("err = %v, want FormatVersionMismatchError Found 3 Want 2", err)
