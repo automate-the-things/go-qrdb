@@ -316,12 +316,14 @@ func TestNodeServiceOptions_WithoutAPieceTheServiceIsOff(t *testing.T) {
 	noAdmin := &lifecycle.Node{KV: n.KV, CertProv: n.CertProv}
 	noRevocations := joinNodeOver(t, &clusteredHost{LocalBackend: newLocalHost()})
 	for name, c := range map[string]lifecycle.NodeServiceConfig{
-		"no services":       {ReplicaID: 1, CACertPool: pool},
-		"no store":          {ReplicaID: 1, CACertPool: pool, Services: noKV},
-		"no membership":     {ReplicaID: 1, CACertPool: pool, Services: noAdmin},
-		"no authority":      {ReplicaID: 1, Services: n},
-		"no replica number": {CACertPool: pool, Services: n},
-		"no revocations":    {ReplicaID: 1, CACertPool: pool, Services: noRevocations},
+		"no services":       {ReplicaID: 1, TrustDomain: "qrdb.cluster", CACertPool: pool},
+		"no store":          {ReplicaID: 1, TrustDomain: "qrdb.cluster", CACertPool: pool, Services: noKV},
+		"no membership":     {ReplicaID: 1, TrustDomain: "qrdb.cluster", CACertPool: pool, Services: noAdmin},
+		"no authority":      {ReplicaID: 1, TrustDomain: "qrdb.cluster", Services: n},
+		"no replica number": {TrustDomain: "qrdb.cluster", CACertPool: pool, Services: n},
+		"no revocations":    {ReplicaID: 1, TrustDomain: "qrdb.cluster", CACertPool: pool, Services: noRevocations},
+		"no trust domain":   {ReplicaID: 1, CACertPool: pool, Services: n},
+		"a malformed one":   {ReplicaID: 1, TrustDomain: "Not A Domain", CACertPool: pool, Services: n},
 	} {
 		if opts := lifecycle.NodeServiceOptions(c); opts != nil {
 			t.Errorf("%s: %d options, want none", name, len(opts))

@@ -763,4 +763,12 @@ func TestNewService_RequiresWhatItDecidesBy(t *testing.T) {
 			t.Errorf("NewService without the %s = %v, want ErrIncompleteConfig", name, err)
 		}
 	}
+	// Without a trust domain every node certificate would match.
+	for domain, want := range map[string]error{"": spiffe.ErrTrustDomainEmpty, "Not A Domain": spiffe.ErrTrustDomainInvalid} {
+		cfg := f.cfg
+		cfg.TrustDomain = domain
+		if _, err := nodeintro.NewService(cfg); !errors.Is(err, want) {
+			t.Errorf("NewService in the trust domain %q = %v, want %v", domain, err, want)
+		}
+	}
 }

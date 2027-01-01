@@ -18,6 +18,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -63,7 +64,8 @@ type Advertiser interface {
 type Config struct {
 	// ReplicaID is this node's replica number in the system shard.
 	ReplicaID uint64
-	// TrustDomain is the cluster trust domain a node certificate names.
+	// TrustDomain is the cluster trust domain a node certificate names. It is
+	// required.
 	TrustDomain string
 	// CACertPool is the cluster authority a caller's certificate chains to;
 	// nil refuses every caller.
@@ -93,10 +95,15 @@ type Service struct {
 	member atomic.Bool
 }
 
-// NewService returns the service of a node.
+// NewService returns the service of a node. It refuses a configuration that
+// lacks what the service decides by, or whose trust domain is none.
 func NewService(cfg Config) (*Service, error) {
 	if cfg.ReplicaID == 0 || cfg.Members == nil || cfg.Ledger == nil || cfg.Advertiser == nil {
 		return nil, ErrIncompleteConfig
+	}
+	// An empty trust domain matches every node certificate.
+	if err := spiffe.ValidateTrustDomain(cfg.TrustDomain); err != nil {
+		return nil, fmt.Errorf("nodeintro: cluster trust domain: %w", err)
 	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
