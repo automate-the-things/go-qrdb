@@ -1319,6 +1319,34 @@ func requireReleaseKeepsBucketAt(t *testing.T, sub string) {
 	if line := logLine(t, logs, "provider objects kept"); !strings.Contains(line, "prefix=db-"+string(instance)) {
 		t.Fatalf("log line %q does not name the prefix; log:\n%s", line, logs)
 	}
+
+	// No successor of the name finds anything of the old database. One whose
+	// store directory is the bucket is refused: the old store's local files
+	// stay in it, without the instance file that names their prefix.
+	next, err := mgr.Create(database.DatabaseConfig{Name: "blobs", Backend: database.BackendObjstore})
+	if bucket == filepath.Dir(marker) {
+		var refused *lifecycle.ObjstoreInstanceError
+		if !errors.As(err, &refused) {
+			t.Fatalf("Create a successor in the bucket = %v, want *lifecycle.ObjstoreInstanceError", err)
+		}
+		if _, err := os.Stat(object); err != nil {
+			t.Fatalf("the refused successor did not keep the object: %v", err)
+		}
+		return
+	}
+	if err != nil {
+		t.Fatalf("Create a successor: %v", err)
+	}
+	successor, err := os.ReadFile(filepath.Join(next.DataDir(), "QRDB-OBJSTORE-INSTANCE"))
+	if err != nil {
+		t.Fatalf("read the successor's instance file: %v", err)
+	}
+	if bytes.Equal(successor, instance) {
+		t.Fatalf("the successor opened the old prefix db-%s", instance)
+	}
+	if _, err := os.Stat(object); err != nil {
+		t.Fatalf("the successor did not keep the object: %v", err)
+	}
 }
 
 // A database in the node's bucket whose record names another incarnation is

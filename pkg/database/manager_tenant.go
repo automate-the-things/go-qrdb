@@ -433,8 +433,8 @@ func removeDirKeepingBuckets(dir string) (bool, error) {
 // removeDirKeepingBuckets describes. It reports whether anything was kept,
 // and whether name is itself a bucket root, which loses only a database's
 // instance file, never an object, so that no later store there opens the old
-// prefix. A directory that cannot be read may hold a bucket: it stays, with
-// the error.
+// prefix. A directory that cannot be read may hold a bucket: it stays, as does
+// its commit-journal sibling, with the error.
 func removeTreeKeepingBuckets(root *os.Root, name string) (kept, isBucket bool, err error) {
 	entries, err := fs.ReadDir(root.FS(), name)
 	if err != nil {
@@ -459,7 +459,8 @@ func removeTreeKeepingBuckets(root *os.Root, name string) (kept, isBucket bool, 
 		}
 		if e.IsDir() {
 			childKept, bucket, err := removeTreeKeepingBuckets(root, child)
-			if bucket {
+			// A directory that could not be read may be a bucket too.
+			if bucket || err != nil {
 				journals[e.Name()+objstoreJournalSuffix] = true
 			}
 			kept = kept || childKept
