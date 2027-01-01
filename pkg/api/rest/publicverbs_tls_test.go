@@ -99,7 +99,7 @@ func TestPublicVerbsParity_RESTBadCertificateIsHandshakeFailure(t *testing.T) {
 		_ = resp.Body.Close()
 		t.Fatalf("GET %s with an unverifiable certificate = %d, want a handshake failure", path, resp.StatusCode)
 	}
-	// RFC 8446 section 4.4.2.4: the server aborts with a certificate
+	// RFC 9846 section 4.5.1.3: the server aborts with a certificate
 	// alert, which crypto/tls reports to the client as a "remote error".
 	var opErr *net.OpError
 	if !errors.As(err, &opErr) || opErr.Op != "remote error" {

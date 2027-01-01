@@ -19,6 +19,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
+	"slices"
 	"sort"
 	"strconv"
 
@@ -115,25 +117,41 @@ func (t *CollectionTable) PartitionRows(ctx *sqle.Context, part sqle.Partition) 
 	return t.fullScanRows(ctx)
 }
 
+// scanPageSize is the page a full scan asks ListDocuments for: as much as the
+// request can name. A page token is an offset into the collection as it stands
+// at that call, so a document deleted between two pages moves a later one past
+// the token, and every page reads the whole collection again. Asking for
+// everything keeps a scan to one consistent read.
+const scanPageSize = math.MaxInt32
+
 // fullScanRows fetches all documents in the collection for SQL full-scan
-// execution.
+// execution. It follows the page token until the service reports no further
+// page, and stops when the statement's context ends.
 func (t *CollectionTable) fullScanRows(ctx *sqle.Context) (sqle.RowIter, error) {
-	resp, err := t.collectionSvc.ListDocuments(ctx, &service.ListDocumentsRequest{
-		Collection: t.collection,
-		Database:   t.database,
-		PageSize:   10000, // fetch all for SQL scan
-	})
-	if err != nil {
-		return nil, err
+	var rows []sqle.Row
+	token := ""
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		resp, err := t.collectionSvc.ListDocuments(ctx, &service.ListDocumentsRequest{
+			Collection: t.collection,
+			Database:   t.database,
+			PageSize:   scanPageSize,
+			PageToken:  token,
+		})
+		if err != nil {
+			return nil, err
+		}
+		rows = slices.Grow(rows, len(resp.Documents))
+		for _, doc := range resp.Documents {
+			rows = append(rows, t.documentToRow(doc.ID, doc.Document))
+		}
+		if resp.NextPageToken == "" {
+			return &collectionRowIter{rows: rows}, nil
+		}
+		token = resp.NextPageToken
 	}
-
-	rows := make([]sqle.Row, 0, len(resp.Documents))
-	for _, doc := range resp.Documents {
-		row := t.documentToRow(doc.ID, doc.Document)
-		rows = append(rows, row)
-	}
-
-	return &collectionRowIter{rows: rows}, nil
 }
 
 // indexedPartitionRows fetches the documents whose IDs are held in the

@@ -25,6 +25,7 @@ import (
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/rbac"
 	"github.com/jeremyhahn/go-qrdb/pkg/authfactors"
+	"github.com/jeremyhahn/go-qrdb/pkg/backend"
 	"github.com/jeremyhahn/go-qrdb/pkg/barrierinit"
 	"github.com/jeremyhahn/go-qrdb/pkg/bootstrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
@@ -48,6 +49,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/initproof"
 	"github.com/jeremyhahn/go-qrdb/pkg/invite"
 	"github.com/jeremyhahn/go-qrdb/pkg/keydelivery"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/lock"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
@@ -457,9 +459,14 @@ var vlogRules = []rule{
 	as(&vlog.AppendBatchError{}, InvalidArgument),
 	as(&vlog.UnsupportedKeyTypeError{}, InvalidArgument),
 	as(&vlog.EmptyCheckpointError{}, InvalidArgument),
+	// Cosignature lines a caller hands in: the note, not the log, is wrong.
+	as(&vlog.CosignatureError{}, InvalidArgument),
+	as(&vlog.UnknownCosignerError{}, InvalidArgument),
+	as(&vlog.InvalidCosignedNoteError{}, InvalidArgument),
 	as(&vlog.LogExistsError{}, AlreadyExists),
 	as(&vlog.CheckpointExistsError{}, AlreadyExists),
 	as(&vlog.LogNotFoundError{}, NotFound),
+	as(&vlog.CheckpointNotFoundError{}, NotFound),
 	as(&vlog.KeyNotFoundError{}, NotFound),
 	as(&vlog.SizeOutOfRangeError{}, OutOfRange),
 	as(&vlog.IndexOutOfRangeError{}, OutOfRange),
@@ -473,6 +480,7 @@ var vlogRules = []rule{
 	as(&service.ReservedKeyError{}, InvalidArgument),
 	as(&service.SQLiteKeyError{}, InvalidArgument),
 	as(&vlog.CheckpointRootMismatchError{}, FailedPrecondition),
+	as(&vlog.CheckpointTextMismatchError{}, FailedPrecondition),
 	as(&vlog.InvalidSigningKeyError{}, FailedPrecondition),
 	// Another rotation applied first: the caller retries against the new key.
 	as(&vlog.KeyVersionConflictError{}, Aborted),
@@ -907,6 +915,9 @@ var backupRules = []rule{
 	// A strict tenant's groups are not the platform's to back up or restore.
 	as(&service.BackupStrictTenantError{}, PermissionDenied),
 	as(&service.BackupShardOwnerUnresolvedError{}, PermissionDenied),
+	// A raft backup and a standalone one do not convert into each other.
+	as(&service.BackupRunModeMismatchError{}, FailedPrecondition),
+	as(&service.BackupAddressingModeError{}, InvalidArgument),
 	as(&service.BackupEmptyDestinationError{}, InvalidArgument),
 	as(&service.BackupEmptyIDError{}, InvalidArgument),
 	as(&service.BackupEncryptionKeyRequiredError{}, InvalidArgument),
@@ -969,6 +980,9 @@ var clusterJoinTokenRules = []rule{
 	as(&service.ReplicaStateHashesUnsupportedError{}, Unimplemented),
 	as(&service.FeatureWithdrawUnsupportedError{}, Unimplemented),
 	as(&service.ReplicaStateUnsupportedError{}, Unimplemented),
+	// A cluster verb on a standalone node. Claimed here, ahead of the
+	// membership and snapshot wrappers that carry it: they say Internal.
+	as(&backend.ClusterOperationError{}, Unimplemented),
 	as(&service.ReplicaStateReadUnsupportedError{}, Unimplemented),
 	as(&service.StateMachineHashUnsupportedError{}, Unimplemented),
 	as(&service.ReplicaNotHostedError{}, NotFound),
@@ -1387,6 +1401,9 @@ var credentialRules = []rule{
 // by the dominant sealed-tenant row; the Unavailable row here covers the
 // keyring's other unreachable causes.
 var dekRules = []rule{
+	// A store that cannot remove a destroyed key's earlier revisions is a
+	// server-side capability gap: a retry is no answer.
+	is(kvstore.ErrHistoryEraseUnsupported, Unimplemented),
 	is(dek.ErrInvalidInput, InvalidArgument),
 	// Another tenant's keyring is refused even for a system-tenant caller.
 	is(dek.ErrCrossTenant, PermissionDenied),

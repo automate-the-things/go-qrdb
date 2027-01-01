@@ -260,6 +260,7 @@ func (idx *StoragePebbleIndex) getFrom(reader storage.Reader, fieldValue []byte,
 }
 
 // getTermFrom is getFrom for a value already in its stored form (entryTerm).
+// It returns the entity keys of exactly that value.
 func (idx *StoragePebbleIndex) getTermFrom(reader storage.Reader, normalizedValue []byte, op string) ([][]byte, error) {
 	// Build prefix for this field value
 	prefix := idx.buildValuePrefix(normalizedValue)
@@ -281,6 +282,13 @@ func (idx *StoragePebbleIndex) getTermFrom(reader storage.Reader, normalizedValu
 		entityKey, err := idx.extractEntityKey(key)
 		if err != nil {
 			idx.logger.Warnf("Failed to extract entity key from key: %v", err)
+			continue
+		}
+
+		// A value or an entity key that contains ':' puts entries of other
+		// values under this prefix. An entry is of this value only when the
+		// prefix, the entity key and the length suffix are the whole key.
+		if len(key) != len(prefix)+len(entityKey)+4 {
 			continue
 		}
 
@@ -686,15 +694,10 @@ func (idx *StoragePebbleIndex) checkUniqueConstraintInBatch(batch storage.Batch,
 // checkUniqueConstraintFrom is the shared body of checkUniqueConstraint and
 // checkUniqueConstraintInBatch.
 func (idx *StoragePebbleIndex) checkUniqueConstraintFrom(reader storage.Reader, entityKey []byte, fieldValue []byte) error {
-	// fieldValue is the stored term the caller is about to write. A term at
-	// TextEncodingVersion is looked up as it is, since encoding it again
-	// would look up a different value; every other term keeps the lookup it
-	// always had.
-	lookup := idx.getFrom
-	if idx.config.OrdersText() {
-		lookup = idx.getTermFrom
-	}
-	existingKeys, err := lookup(reader, fieldValue, "index.StoragePebbleIndex.checkUniqueConstraint")
+	// fieldValue is the stored term the caller is about to write (entryTerm),
+	// so it is looked up as it is: encoding it again would look up a
+	// different value.
+	existingKeys, err := idx.getTermFrom(reader, fieldValue, "index.StoragePebbleIndex.checkUniqueConstraint")
 	if err != nil {
 		return err
 	}
