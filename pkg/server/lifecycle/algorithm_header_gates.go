@@ -98,24 +98,25 @@ func (p *headerGatedProvider) Wrap(ctx context.Context, keyRef string, dek []byt
 }
 
 // lazySoftwareProvider opens the software provider over keyDir at its first
-// use and keeps it, or the error: the provider holds its directory open, so
-// one per call would leak a descriptor per call.
+// use and keeps it: the provider holds its directory open, so one per call
+// would leak a descriptor per call. An open that fails is not kept, and the
+// next use tries again.
 type lazySoftwareProvider struct {
 	keyDir string
 
 	mu       sync.Mutex
 	provider *keywrap.SoftwareProvider
-	err      error
 }
 
 func (l *lazySoftwareProvider) open() (keywrap.Provider, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.provider == nil && l.err == nil {
-		l.provider, l.err = keywrap.NewSoftwareProvider(l.keyDir)
-	}
-	if l.err != nil {
-		return nil, l.err
+	if l.provider == nil {
+		provider, err := keywrap.NewSoftwareProvider(l.keyDir)
+		if err != nil {
+			return nil, err
+		}
+		l.provider = provider
 	}
 	return l.provider, nil
 }

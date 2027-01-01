@@ -14,6 +14,7 @@
 package keywrap
 
 import (
+	"bytes"
 	"context"
 	"crypto/cipher"
 	"io"
@@ -137,7 +138,8 @@ func (p *SoftwareProvider) Wrap(ctx context.Context, keyRef string, dek []byte) 
 	defer wipeFn(key)
 
 	// The nonce argument must be empty: the AEAD generates and prepends it.
-	return aead.Seal(header, nil, dek, header), nil
+	// The header is cloned because dst and the associated data may not overlap.
+	return aead.Seal(bytes.Clone(header), nil, dek, header), nil
 }
 
 // Unwrap decrypts wrapped, exactly what Wrap returned, under the 32-byte key
