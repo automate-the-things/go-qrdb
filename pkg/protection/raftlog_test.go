@@ -46,35 +46,28 @@ const (
 
 // ownShards is acme's shards on this node. before and after run around the
 // call-th listing, counted from one. host is the barrier of acme's own Raft
-// host, nil while none runs.
+// host, nil while none runs. generation moves on every start and every stop.
 type ownShards struct {
 	host          *seal.EpochBarrier
 	shards        []uint64
-	removals      uint64
+	generation    uint64
 	calls         int
 	before, after func(call int)
 }
 
-func (s *ownShards) TenantShards(tenantID string) ([]uint64, uint64) {
+func (s *ownShards) TenantShards(tenantID string) ([]uint64, *seal.EpochBarrier, uint64) {
 	if tenantID != acme {
-		return nil, s.removals
+		return nil, nil, s.generation
 	}
 	s.calls++
 	if s.before != nil {
 		s.before(s.calls)
 	}
-	shards, removals := slices.Clone(s.shards), s.removals
+	shards, host, generation := slices.Clone(s.shards), s.host, s.generation
 	if s.after != nil {
 		s.after(s.calls)
 	}
-	return shards, removals
-}
-
-func (s *ownShards) TenantHostBarrier(tenantID string) *seal.EpochBarrier {
-	if tenantID != acme {
-		return nil
-	}
-	return s.host
+	return shards, host, generation
 }
 
 // unkeyedBarrier is an open barrier with the strategy that has no key.
@@ -133,8 +126,26 @@ func (n *raftNode) startHost(t *testing.T) logdb.LogDB {
 	db, err := database.OpenWAL(filepath.Join(n.root, "host"), waldb.WithBarrier(barrier))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	n.shards.host = barrier
+	n.listHost(barrier)
 	return db
+}
+
+// listHost lists acme's own host, whose log is written through barrier.
+func (n *raftNode) listHost(barrier *seal.EpochBarrier) {
+	n.shards.host = barrier
+	n.shards.generation++
+}
+
+// stopHost takes acme's own host off the list.
+func (n *raftNode) stopHost() {
+	n.shards.host = nil
+	n.shards.generation++
+}
+
+// listShard lists shardID, as the server does when a shard has started.
+func (n *raftNode) listShard(shardID uint64) {
+	n.shards.shards = append(n.shards.shards, shardID)
+	n.shards.generation++
 }
 
 // dedicate gives shardID a WAL of its own under acme's barrier.
@@ -151,7 +162,7 @@ func (n *raftNode) dedicate(t *testing.T, shardID uint64) {
 func (n *raftNode) stop(t *testing.T, shardID uint64) {
 	t.Helper()
 	n.shards.shards = slices.DeleteFunc(n.shards.shards, func(id uint64) bool { return id == shardID })
-	n.shards.removals++
+	n.shards.generation++
 	db, ok := n.wal.Multiplex.Unregister(shardID)
 	require.True(t, ok)
 	require.NoError(t, db.Close())
@@ -161,7 +172,7 @@ func (n *raftNode) stop(t *testing.T, shardID uint64) {
 func (n *raftNode) restart(t *testing.T, shardID uint64) {
 	t.Helper()
 	n.dedicate(t, shardID)
-	n.shards.shards = append(n.shards.shards, shardID)
+	n.listShard(shardID)
 }
 
 // raftLog is the Raft-log part of acme's report.
@@ -455,7 +466,92 @@ func TestReporter_RaftLog_TenantHost(t *testing.T) {
 		n.startHost(t)
 		n.reporter.RaftLog = nil
 		require.Nil(t, n.raftLog(ctx, t), "a shard runs on a shared host whose log is not known")
-		n.reporter.RaftLog, n.shards.host = n.wal, nil
-		require.Nil(t, n.raftLog(ctx, t), "the tenant's host does not run here")
+		n.reporter.RaftLog, n.shards.host, n.shards.shards = n.wal, nil, nil
+		require.Nil(t, n.raftLog(ctx, t), "neither host runs a shard of the tenant here")
+	})
+	t.Run("home group only, log with a key", func(t *testing.T) {
+		n := newKeyedRaftNode(t, homeShard)
+		ctx := withoutKey(t, n)
+		n.reporter.Tenants = isolated{n.tenants, tenant.IsolationVolume}
+		require.Equal(t, encrypted, n.raftLog(ctx, t))
+		require.False(t, n.readable(t, homeShard))
+	})
+	t.Run("home group only, log without a key", func(t *testing.T) {
+		n := newRaftNode(t, unkeyedBarrier(t), homeShard)
+		ctx := withKey(t, n)
+		n.reporter.Tenants = isolated{n.tenants, tenant.IsolationVolume}
+		require.Equal(t, plaintext, n.raftLog(ctx, t))
+		require.True(t, n.readable(t, homeShard))
+	})
+}
+
+// TestReporter_RaftLog_HostsReadAsOneState: the shards on the shared host and
+// the tenant's own host are judged as they ran together at one moment, when
+// either starts or stops during the read.
+func TestReporter_RaftLog_HostsReadAsOneState(t *testing.T) {
+	// during runs event right after the first listing was taken.
+	during := func(n *raftNode, event func()) {
+		n.shards.after = func(call int) {
+			if call == 1 {
+				event()
+			}
+		}
+	}
+	// volumeTenant creates acme with a volume, and no host of its own yet.
+	volumeTenant := func(t *testing.T, n *raftNode, strategy seal.StrategyID, passphrase []byte) context.Context {
+		t.Helper()
+		ctx := n.createKeyed(t, strategy, passphrase, "")
+		n.reporter.Tenants = isolated{n.tenants, tenant.IsolationVolume}
+		return ctx
+	}
+
+	t.Run("shard without a key starts, then the host with one", func(t *testing.T) {
+		n := newRaftNode(t, unkeyedBarrier(t))
+		ctx := volumeTenant(t, n, seal.StrategyPassphrase, []byte(passphrase))
+		during(n, func() {
+			n.listShard(homeShard)
+			n.startHost(t)
+		})
+		require.Equal(t, &protection.RaftLogProtection{}, n.raftLog(ctx, t),
+			"the host's log was never the tenant's only one")
+		require.True(t, n.readable(t, homeShard))
+	})
+	t.Run("home group starts, then the host stops", func(t *testing.T) {
+		n := newKeyedRaftNode(t)
+		ctx := volumeTenant(t, n, seal.StrategyNone, nil)
+		n.startHost(t)
+		during(n, func() {
+			n.listShard(homeShard)
+			n.stopHost()
+		})
+		require.Equal(t, &protection.RaftLogProtection{Encrypted: true}, n.raftLog(ctx, t),
+			"the tenant had a running log at every moment")
+	})
+	t.Run("host stops beside the home group", func(t *testing.T) {
+		n := newKeyedRaftNode(t, homeShard)
+		ctx := volumeTenant(t, n, seal.StrategyNone, nil)
+		n.startHost(t)
+		during(n, n.stopHost)
+		require.Equal(t, &protection.RaftLogProtection{Encrypted: true}, n.raftLog(ctx, t),
+			"the log of the shard that still runs")
+	})
+	t.Run("the only host stops", func(t *testing.T) {
+		n := newKeyedRaftNode(t)
+		ctx := volumeTenant(t, n, seal.StrategyPassphrase, []byte(passphrase))
+		n.startHost(t)
+		during(n, n.stopHost)
+		require.Nil(t, n.raftLog(ctx, t))
+	})
+	t.Run("does not settle", func(t *testing.T) {
+		n := newKeyedRaftNode(t)
+		ctx := volumeTenant(t, n, seal.StrategyPassphrase, []byte(passphrase))
+		n.startHost(t)
+		host := n.shards.host
+		n.shards.after = func(int) {
+			n.stopHost()
+			n.listHost(host)
+		}
+		require.Nil(t, n.raftLog(ctx, t))
+		require.Less(t, n.shards.calls, 10, "the reads are bounded")
 	})
 }
