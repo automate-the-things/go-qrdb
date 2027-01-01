@@ -206,6 +206,15 @@ func TestIdentityQuota_AFailedReleaseIsRepeated(t *testing.T) {
 				return swap()
 			}
 		},
+		"write not applied": func(kv *releaseFaultKV) {
+			refuse := failFirst(1, &kvstore.NotAppliedError{Err: errors.New("injected refusal")})
+			kv.onSwap = func(swap func() (bool, error)) (bool, error) {
+				if err := refuse(); err != nil {
+					return false, err
+				}
+				return swap()
+			}
+		},
 		"every swap lost": func(kv *releaseFaultKV) {
 			// The tenant service gives up after eight lost swaps.
 			lose := failFirst(8, errors.New("lost"))
@@ -246,7 +255,8 @@ func TestIdentityQuota_AReleaseOfUnknownOutcomeIsNotRepeated(t *testing.T) {
 		"not committed": {err: &service.ProposeError{Err: errors.New("answer lost")}, usage: 2},
 		"unmarked":      {commits: true, err: errors.New("unclassified"), usage: 1},
 		// The marker of an inner error does not settle an unknown outcome.
-		"refusal inside": {commits: true, err: &service.ProposeError{Err: &service.CommandConflictError{Message: "inner"}}, usage: 1},
+		"refusal inside":     {commits: true, err: &service.ProposeError{Err: &service.CommandConflictError{Message: "inner"}}, usage: 1},
+		"not applied inside": {commits: true, err: &service.ProposeError{Err: &kvstore.NotAppliedError{Err: errors.New("inner")}}, usage: 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			forEachIdentityResource(t, func(t *testing.T, resource quota.Resource) {

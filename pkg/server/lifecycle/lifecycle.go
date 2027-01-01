@@ -2270,7 +2270,7 @@ func releaseNotApplied(err error) bool {
 	if errors.Is(err, service.ErrOutcomeUnknown) {
 		return false
 	}
-	if errors.Is(err, tenant.ErrConcurrentUpdate) || errors.Is(err, service.ErrNotStored) {
+	if errors.Is(err, tenant.ErrConcurrentUpdate) || errors.Is(err, service.ErrNotStored) || errors.Is(err, kvstore.ErrNotApplied) {
 		return true
 	}
 	read, ok := errors.AsType[*tenant.StoreError](err)
