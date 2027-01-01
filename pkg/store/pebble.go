@@ -2034,7 +2034,12 @@ func (s *PebbleStateMachine) Lookup(_ context.Context, query interface{}) (inter
 		}
 		return admittedIndex(idx, adm, nil).Scan(q.Start, q.End)
 
+	// The definition and the list are answered from memory, so they check the
+	// admission themselves, as an index scan does through admittedIndex.
 	case index.IndexDefinitionRequest:
+		if err := adm.Readable(); err != nil {
+			return nil, err
+		}
 		if _, ok := s.indexes[q.IndexName]; !ok {
 			return nil, &index.NotFoundError{Name: q.IndexName}
 		}
@@ -2055,6 +2060,9 @@ func (s *PebbleStateMachine) Lookup(_ context.Context, query interface{}) (inter
 		return nil, &index.PageUnsupportedError{IndexName: q.IndexName, Reason: reason}
 
 	case index.IndexListRequest:
+		if err := adm.Readable(); err != nil {
+			return nil, err
+		}
 		names := make([]string, 0, len(s.indexes))
 		for name := range s.indexes {
 			names = append(names, name)
