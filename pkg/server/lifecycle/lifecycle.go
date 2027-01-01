@@ -451,6 +451,12 @@ type Infra struct {
 	// defaults (prefix-only isolation; dedicated raft/volume denied).
 	DefaultTenantEntitlements *quota.Entitlements
 
+	// Dimensions is the registry in which the layers above go-qrdb declared
+	// their quotas and entitlements. BuildServices closes it, and a refused
+	// declaration stops the start. When nil, the node has go-qrdb's own
+	// dimensions only.
+	Dimensions *quota.Registry
+
 	// SignedInitTTL is tenant.signed_init_ttl, parsed: how long a signed
 	// barrier-init reference stays redeemable. Zero is tenant.SignedInitTTL.
 	SignedInitTTL time.Duration
@@ -662,6 +668,11 @@ type Node struct {
 	// hostRoleSeeder is the in-process host's built-in role seeder (ruling
 	// 1957), set when the tenant service is composed; see BuiltInRoleSeeder.
 	hostRoleSeeder *BuiltInRoleSeeder
+
+	// Dimensions is every quota and entitlement of the deployment, go-qrdb's
+	// own and those of the layers above it. It is closed: nothing is declared
+	// after the start. Nil on a node of BuildSealServicesOnly.
+	Dimensions *quota.Registry
 
 	// Core data-plane services.
 	KV          service.KVServicer
@@ -1018,13 +1029,21 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	if infra.CertProvider != nil && infra.CertKeyProviderFactory != nil {
 		return nil, &CertProviderConflictError{}
 	}
+	// Before anything is built: a refused declaration leaves nothing open.
+	dimensions := infra.Dimensions
+	if dimensions == nil {
+		dimensions = quota.NewRegistry(false)
+	}
+	if err := dimensions.Close(); err != nil {
+		return nil, err
+	}
 
 	log := infra.Logger
 	if log == nil {
 		log = slog.Default()
 	}
 
-	n := &Node{sqlDateMicroseconds: sqlDateGate(infra.Host)}
+	n := &Node{sqlDateMicroseconds: sqlDateGate(infra.Host), Dimensions: dimensions}
 
 	// Wire the cluster-wide replicated audit sink (phase 2,
 	// docs/audit/architecture.md#cluster-wide-replicated-trail). The

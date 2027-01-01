@@ -7490,6 +7490,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.DatabaseManager	field
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.DefaultShardConfig	field github.com/jeremyhahn/go-quicraft/pkg/config.Config
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.DefaultTenantEntitlements	field *github.com/jeremyhahn/go-qrdb/pkg/quota.Entitlements
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.DefaultTenantQuotas	field *github.com/jeremyhahn/go-qrdb/pkg/quota.Quotas
+github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.Dimensions	field *github.com/jeremyhahn/go-qrdb/pkg/quota.Registry
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.EmbeddingConfig	field github.com/jeremyhahn/go-qrdb/pkg/config.EmbeddingConfig
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.Encryptor	field *github.com/jeremyhahn/go-qrdb/pkg/atrest.Encryptor
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.FactorRegistry	field *github.com/jeremyhahn/go-qrdb/pkg/authfactors.FactorRegistry
@@ -7553,6 +7554,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.Credential	field githu
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.DEK	field github.com/jeremyhahn/go-qrdb/pkg/service.DEKServicer
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.Database	field github.com/jeremyhahn/go-qrdb/pkg/service.DatabaseServicer
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.DatabaseServices	method (*T)(name string, shardID uint64) *github.com/jeremyhahn/go-qrdb/pkg/server.DatabaseServices
+github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.Dimensions	field *github.com/jeremyhahn/go-qrdb/pkg/quota.Registry
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.Embedding	field github.com/jeremyhahn/go-qrdb/pkg/service.EmbeddingServicer
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.Group	field github.com/jeremyhahn/go-qrdb/pkg/group.GroupServicer
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.Index	field github.com/jeremyhahn/go-qrdb/pkg/service.IndexServicer
