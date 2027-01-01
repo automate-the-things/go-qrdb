@@ -3485,6 +3485,7 @@ export class RestClient implements Client {
                 // quota body (top-level max_* fields), not a wrapper object, and
                 // returns the bare updated tenant. Send only the quotas and wrap
                 // the response to match the SDK contract.
+                await this.requireLayers('tenants.updateQuotas', req.quotas?.layers);
                 const tenant = await this.fetchJSON<TenantInfo>(`/v1/tenants/${encodeURIComponent(req.tenantId)}/quotas`,
                     { method: 'POST', ...jsonBody(req.quotas) },
                 );
@@ -3497,6 +3498,7 @@ export class RestClient implements Client {
                 // fields), not a wrapper object, and returns the bare updated
                 // tenant. Send only the entitlements and wrap the response to match
                 // the SDK contract (mirrors updateQuotas above).
+                await this.requireLayers('tenants.updateEntitlements', req.entitlements?.layers);
                 const tenant = await this.fetchJSON<TenantInfo>(`/v1/tenants/${encodeURIComponent(req.tenantId)}/entitlements`,
                     { method: 'PATCH', ...jsonBody(req.entitlements) },
                 );
@@ -3993,6 +3995,27 @@ export class RestClient implements Client {
     private ensureConnected(): void {
         if (!this.connected) {
             throw new NotConnectedError();
+        }
+    }
+
+    /**
+     * Refuses an update that carries layer values before it is sent, unless
+     * the server's capability report lists the feature that keeps them: a
+     * server without it drops the field. The caller needs leave to read the
+     * report; a read that fails refuses the update too.
+     */
+    private async requireLayers(operation: string, layers?: Readonly<Record<string, unknown>>): Promise<void> {
+        if (layers === undefined || Object.keys(layers).length === 0) {
+            return;
+        }
+        const origin = this.baseUrl;
+        const report = await this.fetchJSON<{ readonly activeFeatures?: readonly string[] | null }>('/capabilities');
+        if (this.baseUrl !== origin) {
+            throw new ConnectionChangedError(operation, origin);
+        }
+        if (!report.activeFeatures?.includes('tenant-plan-record')) {
+            throw new UnsupportedOptionError(operation, 'layers',
+                'the cluster feature tenant-plan-record is not active on the server');
         }
     }
 
