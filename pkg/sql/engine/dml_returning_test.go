@@ -35,7 +35,7 @@ func newDMLReturningEngine(t *testing.T) (*sql.Context, func(string) ([]sql.Row,
 	eng := New(Config{Provider: provider})
 	t.Cleanup(func() { _ = eng.Close() })
 
-	ctx := sql.NewContext(t.Context(), sql.WithSession(memory.NewSession(sql.NewBaseSession(), provider)))
+	ctx := sql.NewContext(t.Context(), sql.WithSession(memory.NewSession(sql.NewBaseSessionWithVariables(eng.Variables()), provider)))
 	ctx.SetCurrentDatabase(dbName)
 
 	run := func(q string) ([]sql.Row, sql.Schema, error) {

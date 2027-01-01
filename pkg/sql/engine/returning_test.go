@@ -185,7 +185,7 @@ func newReturningEngine(t *testing.T) (*sqle.Engine, *gmssql.Context) {
 	provider := memory.NewDBProvider(db)
 	engine := sqle.NewDefault(provider)
 
-	ctx := gmssql.NewContext(t.Context(), gmssql.WithSession(memory.NewSession(gmssql.NewBaseSession(), provider)))
+	ctx := gmssql.NewContext(t.Context(), gmssql.WithSession(memory.NewSession(gmssql.NewBaseSessionWithVariables(engine.Variables()), provider)))
 	ctx.SetCurrentDatabase(dbName)
 
 	execStatement(t, engine, ctx,
