@@ -52,7 +52,8 @@ func (c *Config) validateMode() error {
 
 // ValidateCapabilities checks the configuration against the build-tag
 // registrations of THIS binary and refuses features that are enabled in
-// config but not compiled in, naming the missing tag. It is deliberately
+// config but not compiled in, naming the missing tag, and backup schedules,
+// which nothing runs yet. It is deliberately
 // separate from Validate — which judges only the configuration itself —
 // and is called by composition roots (the daemon, the SDK node) at boot.
 func (c *Config) ValidateCapabilities() error {
@@ -62,7 +63,25 @@ func (c *Config) ValidateCapabilities() error {
 	if c.Protocols.PostgreSQL && !capabilities.Has("pgsql") {
 		return &ValidationError{Field: "protocols.postgresql", Reason: "not compiled in: requires build tag qrdb_pgsql"}
 	}
-	return nil
+	return c.validateBackupCapability()
+}
+
+// validateBackupCapability refuses backup.schedules: on a standalone node,
+// which has no backup capability, and on a cluster because this release runs
+// no capture from a schedule, and a node must not look protected when nothing
+// protects it. A wrong field is named first: a configuration built in code
+// never passes Validate.
+func (c *Config) validateBackupCapability() error {
+	if len(c.Backup.Schedules) == 0 {
+		return nil
+	}
+	if err := c.validateBackupSchedules(); err != nil {
+		return err
+	}
+	if c.IsStandalone() {
+		return &ValidationError{Field: "backup.schedules", Reason: "requires mode: raft (a standalone node has no scheduled backups)"}
+	}
+	return &ValidationError{Field: "backup.schedules", Reason: "is not run by this release: no backup would be taken; remove it and take backups with qrdb backup create"}
 }
 
 // smStorageFactoryTypes are the storage-generic state machine families

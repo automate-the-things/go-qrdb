@@ -14,6 +14,9 @@
 package main
 
 import (
+	"path/filepath"
+
+	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/file"
@@ -26,6 +29,18 @@ func checkBackupRepository(f *startFlags) error {
 		return &BackupDestinationConflictError{}
 	}
 	return nil
+}
+
+// checkBackupKeyDir refuses a boot that names two backup key directories:
+// --backup-key-dir and another backup.key_dir. A flag that silently won would
+// leave backups wrapped with keys from a directory the configuration does not
+// name.
+func checkBackupKeyDir(f *startFlags, cfg *qrdbconfig.Config) error {
+	configured := cfg.Backup.KeyDir
+	if f.backupKeyDir == "" || configured == "" || filepath.Clean(f.backupKeyDir) == filepath.Clean(configured) {
+		return nil
+	}
+	return &qrdbconfig.ValidationError{Field: "backup.key_dir", Reason: "names another directory than --backup-key-dir; set one of them"}
 }
 
 // openBackupStore opens the store the backup repository lives on: the
