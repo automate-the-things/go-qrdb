@@ -552,8 +552,8 @@ and policy are per distribution, not configuration.
 ## Persistence
 
 - **Wrapped blobs**: `<RootKeyPath>.wrapped` (unseal) and
-  `<RootKeyPath>.recovery.wrapped` (recovery), version 2, each carrying its
-  roster.
+  `<RootKeyPath>.recovery.wrapped` (recovery), version 3, each carrying its
+  algorithm header and its roster.
 - **Holder records**: `ceremony/officers/` behind the barrier.
 - **Envelopes, rounds, challenges**: memory only.
 - **Shares**: nowhere.
