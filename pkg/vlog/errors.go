@@ -333,6 +333,51 @@ func (e *CheckpointNotExtendingError) Error() string {
 	return "vlog: checkpoint of size " + strconv.FormatUint(e.Size, 10) + " does not extend the cosigned checkpoint of size " + strconv.FormatUint(e.LastSize, 10) + ": " + e.Reason
 }
 
+// StaleCheckpointError refuses a cosign call whose old size is not the size of
+// the last checkpoint the node cosigned for the log, which Size is: 0 when it
+// has cosigned none.
+type StaleCheckpointError struct {
+	Size uint64
+}
+
+func (e *StaleCheckpointError) Error() string {
+	return "vlog: the last cosigned checkpoint has size " + strconv.FormatUint(e.Size, 10)
+}
+
+// InvalidCosignRequestError refuses a cosign call that is malformed.
+type InvalidCosignRequestError struct {
+	Reason string
+}
+
+func (e *InvalidCosignRequestError) Error() string {
+	return "vlog: invalid cosign request: " + e.Reason
+}
+
+// InvalidWatchError refuses a watch that could cosign nothing.
+type InvalidWatchError struct {
+	Reason string
+}
+
+func (e *InvalidWatchError) Error() string { return "vlog: invalid watch: " + e.Reason }
+
+// WatchExistsError refuses a second watch of the log with Origin.
+type WatchExistsError struct {
+	Origin string
+}
+
+func (e *WatchExistsError) Error() string {
+	return "vlog: the log " + strconv.Quote(e.Origin) + " is already watched"
+}
+
+// WatchNotFoundError refuses a request for a log that is not watched.
+type WatchNotFoundError struct {
+	Origin string
+}
+
+func (e *WatchNotFoundError) Error() string {
+	return "vlog: the log " + strconv.Quote(e.Origin) + " is not watched"
+}
+
 // CheckpointNotFoundError is returned when cosignatures are added for a tree
 // size the log holds no checkpoint of: only a checkpoint the log signed is
 // cosigned.
