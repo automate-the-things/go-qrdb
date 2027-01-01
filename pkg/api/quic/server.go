@@ -33,6 +33,7 @@ import (
 	quicgo "github.com/quic-go/quic-go"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
+	"github.com/jeremyhahn/go-qrdb/internal/peerstanding"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/connlimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/quic/wire"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/sealedwindow"
@@ -272,6 +273,10 @@ type Server struct {
 	// listener swap in pkg/server.ServeSealedWindow -- would stall for up
 	// to 30 seconds behind a single idle connection.
 	conns sync.Map
+
+	// peerConns keeps the open connections by the peer's client certificate,
+	// so a peer that loses standing can be closed. Nil keeps none.
+	peerConns *peerstanding.Registry
 
 	// maxPayloadBytes bounds a single request frame's payload this server
 	// will allocate a buffer for, checked against the frame's declared
@@ -975,6 +980,13 @@ func (s *Server) closePrebound() {
 	}
 }
 
+// stopCloseCode and stopCloseReason are what Stop closes a connection with,
+// and what a connection closed for its peer's standing is closed with too.
+const (
+	stopCloseCode   quicgo.ApplicationErrorCode = 0
+	stopCloseReason                             = "server shutting down"
+)
+
 // Stop gracefully shuts down the QUIC server. It closes the listener (so no
 // new connections are accepted), then gives in-flight handleStream calls up
 // to quicStopGracePeriod to finish -- which includes each one's own
@@ -1048,7 +1060,9 @@ func (s *Server) Stop() {
 	}
 
 	s.conns.Range(func(key, _ any) bool {
-		_ = key.(*quicgo.Conn).CloseWithError(0, "server shutting down") //nolint:errcheck // type assertion on a value this container only ever holds
+		if conn, ok := key.(*quicgo.Conn); ok {
+			_ = conn.CloseWithError(stopCloseCode, stopCloseReason)
+		}
 		return true
 	})
 	if s.testHookConnsClosed != nil {
@@ -1100,7 +1114,7 @@ func (s *Server) acceptLoop() {
 		// stored after it always sees s.closed here and is closed on the spot.
 		if s.closed.Load() {
 			s.conns.Delete(conn)
-			_ = conn.CloseWithError(0, "server shutting down")
+			_ = conn.CloseWithError(stopCloseCode, stopCloseReason)
 			continue
 		}
 		s.wg.Add(1)
@@ -1120,6 +1134,9 @@ func (s *Server) handleConnection(conn *quicgo.Conn) {
 	// span is the span reported to connection observers. Deferred after
 	// wg.Done so the close is reported before Stop's wg.Wait returns.
 	defer s.connObservers.Open(apimodule.TransportQUIC)()
+	// Before the first stream is accepted, so no request is served on a
+	// connection a close of its peer would miss.
+	s.peerConns.TrackQUIC(conn, stopCloseCode, stopCloseReason)
 
 	for {
 		stream, err := conn.AcceptStream(context.Background())

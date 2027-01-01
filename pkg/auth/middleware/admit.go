@@ -102,13 +102,16 @@ func admittedCall(ctx context.Context) (Call, bool) {
 // of refusals is held here, and only here:
 //
 //  1. a public call is throttled by its source address under its policy and
-//     is otherwise admitted, with no authentication or authorization;
+//     is otherwise admitted, with no authentication or authorization,
+//     unless its peer is without standing and the verb is not open to it
+//     (WithPeerStanding), which is audited;
 //  2. no identity: auth.ErrUnauthenticated, not audited (there is no one to
 //     attribute it to, as on every transport before Admit);
 //  3. a method with no permission: *NoPermissionError, audited;
 //  4. authorize: a revoked delegation, then the rate limit (throttled), then
-//     the tenant status and RBAC decision (denied), then the attested-caller
-//     gate, each audited.
+//     the tenant status and RBAC decision (denied), then the open-verbs
+//     check of a peer without standing, then the attested-caller gate, each
+//     audited.
 //
 // Every audit record written for the call names its method and transport.
 // A nil receiver means authentication is disabled, and admits.
@@ -118,7 +121,10 @@ func (m *AuthMiddleware) Admit(ctx context.Context, call Call) error {
 	}
 	ctx = context.WithValue(ctx, admitCallKey{}, call)
 	if call.Public {
-		return m.admitPublic(ctx, call)
+		if err := m.admitPublic(ctx, call); err != nil {
+			return err
+		}
+		return m.checkPublicPeerStanding(ctx, call.Permission)
 	}
 	identity := auth.IdentityFromContext(ctx)
 	if identity == nil {

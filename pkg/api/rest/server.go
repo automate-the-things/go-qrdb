@@ -42,6 +42,7 @@ import (
 	"github.com/quic-go/quic-go/http3"
 
 	"github.com/jeremyhahn/go-qrdb/internal/netport"
+	"github.com/jeremyhahn/go-qrdb/internal/peerstanding"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/connlimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/grpcweb"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/publicverbs"
@@ -394,6 +395,11 @@ type Server struct {
 	// closed by Stop.
 	http3Listener  connlimit.QUICAcceptor
 	http3Transport *quicgo.Transport
+
+	// peerConns keeps the HTTP/3 listener's open connections, WebTransport's
+	// included, by the peer's client certificate, so a peer that loses
+	// standing can be closed. Nil keeps none.
+	peerConns *peerstanding.Registry
 }
 
 // DefaultMaxBodyBytes is the REST request-body cap applied when no
@@ -1693,11 +1699,19 @@ func (s *Server) Start() error {
 			Handler:    s.server.Handler,
 			QUICConfig: http3QUICConfig(s.webTransportFunc != nil),
 		}
-		if len(observers) > 0 {
-			// ConnContext runs once per accepted connection, and the
-			// connection's own context ends when it closes.
+		if peerConns := s.peerConns; len(observers) > 0 || peerConns != nil {
+			// A connection closed for its peer's standing is closed with
+			// the code Stop closes this listener's connections with.
+			stopCode := quicgo.ApplicationErrorCode(http3.ErrCodeNoError)
+			if s.webTransportFunc != nil {
+				stopCode = webTransportStopCode
+			}
+			// ConnContext runs once per accepted connection, before its
+			// first request, and the connection's own context ends when it
+			// closes.
 			s.http3Server.ConnContext = func(ctx context.Context, c *quicgo.Conn) context.Context {
 				context.AfterFunc(c.Context(), observers.Open(apimodule.TransportHTTP3))
+				peerConns.TrackQUIC(c, stopCode, "")
 				return ctx
 			}
 		}

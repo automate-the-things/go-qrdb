@@ -182,6 +182,10 @@ which registers the option, so the shared interceptor resolves the annotated
 method's permission like any of qrdb's own. The option is field 51000 of
 `google.protobuf.MethodOptions`.
 
+The same directory holds `google/api/annotations.proto` and
+`google/api/http.proto`, so a `.proto` that declares a `google.api.http` rule
+compiles with the same include path.
+
 **The registry is populated unconditionally**, even for routes a given server
 does not enable, so SO dual-factor gating recognizes SO-permissioned paths on
 servers that do not serve them.

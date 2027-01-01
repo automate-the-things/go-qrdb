@@ -23,7 +23,10 @@
 #       Print every asset name of a release, sorted, one per line:
 #       qrdbd and qrdb, plain and -fips, per platform, each with a .sha256;
 #       SHA256SUMS; go-qrdb-server-<version>-<goos>-<goarch>.tar.gz and its
-#       .sha256 per platform; go-qrdb-sdk-<version>.tgz and its .sha256.
+#       .sha256 per platform; go-qrdb-sdk-<version>.tgz and its .sha256; and
+#       the SBOMs, each with a .sha256: <file>.cdx.json for each binary and
+#       tarball, go-qrdb-module-[<directory>-]<version>.cdx.json for each Go
+#       module and go-qrdb-image-<version>.cdx.json for the container image.
 #   prerelease <tag>
 #       Print true for a v<X.Y.Z>-alpha, -beta or -rc.N tag, false for
 #       v<X.Y.Z>; refuse anything else.
@@ -32,9 +35,16 @@
 #       with the standalone memory configuration and LICENSE, into
 #       <dir>/go-qrdb-server-<version>-<goos>-<goarch>.tar.gz: one top
 #       directory, sorted entries, owner 0 and mtime <epoch>.
+#   sbom <dir> <version> <epoch> <image SBOM directory> <goos/goarch>...
+#       Write the CycloneDX JSON SBOM of every binary, tarball and Go module
+#       into <dir>, each read from the built file or the module, and copy the
+#       image's there from the directory image-sbom wrote it to.
+#   image-sbom <dir> <version> <epoch> <image>
+#       Write the SBOM of the built container image <image> into <dir>, read
+#       from the image's own file system.
 #   sums <dir> <version> <goos/goarch>...
 #       Write a sha256sum-format .sha256 beside every binary, server
-#       tarball and SDK tarball of the release.
+#       tarball, SDK tarball and SBOM of the release.
 #   sdk <dir> <version> <sdk directory>
 #       npm ci and npm pack the TypeScript SDK (its prepack builds dist/)
 #       with version <version>, into <dir>/go-qrdb-sdk-<version>.tgz. The
@@ -42,8 +52,9 @@
 #   integrity <file>
 #       Print the file's npm integrity value, sha512-<base64>.
 #   check <dir> <version> <goos/goarch>...
-#       The files in <dir> are exactly `names`, every .sha256 verifies, and
-#       each server tarball holds qrdbd under its one top directory.
+#       The files in <dir> are exactly `names`, every .sha256 verifies, each
+#       server tarball holds qrdbd under its one top directory, and each SBOM
+#       is CycloneDX and records the checksum of the file it describes.
 #
 # Regression test: test/buildgates/release_assets_test.go.
 
@@ -52,6 +63,8 @@ set -eu
 me=release-assets
 prefix=go-qrdb
 binaries="qrdbd qrdb"
+# Every Go module of the repository, as the Makefile's DEPS_CHECK_MODULES.
+modules=". sdk/go sdk/go/gorm/conformance test/clusterproof test/performance/cmd/kvcompare test/performance/etcd-benchmark test/performance/qrdb test/performance/tikv test/vanguardprobe"
 
 die() {
 	echo "$me: $*" >&2
@@ -72,25 +85,51 @@ check_version() {
 		die "'$1' is not a release version X.Y.Z[-alpha|-beta|-rc.N] (no leading v)"
 }
 
-names() {
+# shipped <version> <goos/goarch>... prints each binary and tarball.
+shipped() {
 	ver=$1
 	shift
-	[ "$#" -gt 0 ] || die "names: no platform given"
+	for p in "$@"; do
+		platform_parts "$p"
+		for b in $binaries; do
+			echo "$b-$ver-$goos-$goarch"
+			echo "$b-$ver-$goos-$goarch-fips"
+		done
+		echo "$prefix-server-$ver-$goos-$goarch.tar.gz"
+	done
+	echo "$prefix-sdk-$ver.tgz"
+}
+
+# module_sbom <version> <module directory> prints the module's SBOM name.
+module_sbom() {
+	case "$2" in
+	.) echo "$prefix-module-$1.cdx.json" ;;
+	*) echo "$prefix-module-$(printf '%s' "$2" | tr / -)-$1.cdx.json" ;;
+	esac
+}
+
+# summed <version> <goos/goarch>... prints each asset with a .sha256.
+summed() {
+	files=$(shipped "$@")
+	for f in $files; do
+		echo "$f"
+		echo "$f.cdx.json"
+	done
+	for m in $modules; do
+		module_sbom "$1" "$m"
+	done
+	echo "$prefix-image-$1.cdx.json"
+}
+
+names() {
+	[ "$#" -gt 1 ] || die "names: no platform given"
+	files=$(summed "$@")
 	{
-		for p in "$@"; do
-			platform_parts "$p"
-			for b in $binaries; do
-				for v in '' -fips; do
-					echo "$b-$ver-$goos-$goarch$v"
-					echo "$b-$ver-$goos-$goarch$v.sha256"
-				done
-			done
-			echo "$prefix-server-$ver-$goos-$goarch.tar.gz"
-			echo "$prefix-server-$ver-$goos-$goarch.tar.gz.sha256"
+		for f in $files; do
+			echo "$f"
+			echo "$f.sha256"
 		done
 		echo SHA256SUMS
-		echo "$prefix-sdk-$ver.tgz"
-		echo "$prefix-sdk-$ver.tgz.sha256"
 	} | LC_ALL=C sort
 }
 
@@ -147,17 +186,53 @@ server() {
 	done
 }
 
+# generate <version> <epoch> <arguments>... runs the SBOM generator.
+generate() {
+	gver=$1 gepoch=$2
+	shift 2
+	printf '%s' "$gepoch" | grep -Eq '^[0-9]+$' || die "sbom: epoch '$gepoch' is not a Unix time"
+	"${GO:-go}" run ./scripts/sbom generate -version "$gver" -epoch "$gepoch" "$@"
+}
+
+sbom() {
+	dir=$1 ver=$2 epoch=$3 imagedir=$4
+	shift 4
+	files=$(shipped "$ver" "$@")
+	image="$prefix-image-$ver.cdx.json"
+	[ -f "$imagedir/$image" ] || die "sbom: $imagedir/$image is missing; run make sbom-image where the image was built first"
+	set --
+	for f in $files; do
+		[ -f "$dir/$f" ] || die "sbom: $dir/$f is missing"
+		case "$f" in
+		*.tar.gz) kind=tarball ;;
+		*.tgz) kind=npm ;;
+		*) kind=binary ;;
+		esac
+		set -- "$@" "$kind" "$dir/$f" "$dir/$f.cdx.json"
+	done
+	for m in $modules; do
+		set -- "$@" module "$m" "$dir/$(module_sbom "$ver" "$m")"
+	done
+	generate "$ver" "$epoch" -lock sdk/typescript/package-lock.json "$@"
+	cp "$imagedir/$image" "$dir/$image"
+}
+
+image_sbom() {
+	dir=$1 ver=$2 epoch=$3 image=$4
+	mkdir -p "$dir"
+	id=$(docker image inspect --format '{{.Id}}' "$image")
+	fsys=$(mktemp)
+	container=
+	trap 'rm -f "$fsys"; [ -z "$container" ] || docker rm -f "$container" >/dev/null' EXIT
+	container=$(docker create "$id")
+	docker export -o "$fsys" "$container"
+	generate "$ver" "$epoch" -image-id "$id" image "$fsys" "$dir/$prefix-image-$ver.cdx.json"
+}
+
 sums() {
 	dir=$1 ver=$2
 	shift 2
-	files="$prefix-sdk-$ver.tgz"
-	for p in "$@"; do
-		platform_parts "$p"
-		for b in $binaries; do
-			files="$files $b-$ver-$goos-$goarch $b-$ver-$goos-$goarch-fips"
-		done
-		files="$files $prefix-server-$ver-$goos-$goarch.tar.gz"
-	done
+	files=$(summed "$ver" "$@")
 	for f in $files; do
 		[ -f "$dir/$f" ] || die "sums: $dir/$f is missing"
 		(cd "$dir" && sha256sum "$f" >"$f.sha256")
@@ -247,6 +322,21 @@ check() {
 			findings=$((findings + 1))
 		}
 	done
+	for n in $want; do
+		case "$n" in *.cdx.json) ;; *) continue ;; esac
+		[ -f "$dir/$n" ] || continue
+		grep -q '"bomFormat": "CycloneDX"' "$dir/$n" || {
+			echo "$me: $n: not a CycloneDX SBOM" >&2
+			findings=$((findings + 1))
+			continue
+		}
+		f="$dir/${n%.cdx.json}"
+		[ -f "$f" ] || continue # a module's or the image's, or a file reported missing above
+		grep -qF "\"$(sha256sum "$f" | cut -c1-64)\"" "$dir/$n" || {
+			echo "$me: $n: does not record the checksum of ${n%.cdx.json}" >&2
+			findings=$((findings + 1))
+		}
+	done
 	if [ "$findings" -ne 0 ]; then
 		die "FAILED: $findings findings in $dir"
 	fi
@@ -270,6 +360,16 @@ server)
 	check_version "$2"
 	server "$@"
 	;;
+sbom)
+	[ "$#" -ge 5 ] || die "usage: sbom <dir> <version> <epoch> <image SBOM directory> <goos/goarch>..."
+	check_version "$2"
+	sbom "$@"
+	;;
+image-sbom)
+	[ "$#" -eq 4 ] || die "usage: image-sbom <dir> <version> <epoch> <image>"
+	check_version "$2"
+	image_sbom "$@"
+	;;
 sums)
 	[ "$#" -ge 3 ] || die "usage: sums <dir> <version> <goos/goarch>..."
 	check_version "$2"
@@ -290,6 +390,6 @@ check)
 	check "$@"
 	;;
 *)
-	die "usage: release-assets.sh names|prerelease|server|sums|sdk|integrity|check ..."
+	die "usage: release-assets.sh names|prerelease|server|sbom|image-sbom|sums|sdk|integrity|check ..."
 	;;
 esac

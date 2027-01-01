@@ -39,8 +39,14 @@ var (
 	warmTestBuild = regexp.MustCompile(`go test -c -tags "\$\{IT_TAGS\}" -o \S+ \./test/integration(?:[\s;]|$)`)
 	// warmHarnessBuild is one of the stage's builds the way BuildBinary runs
 	// them: go build -buildvcs=false -tags <set> from the source root.
-	warmHarnessBuild = regexp.MustCompile(`go build -buildvcs=false -tags "([^"]*)" -o \S+ (\./\S+?);`)
+	warmHarnessBuild = regexp.MustCompile(`go build -buildvcs=false -tags "([^"]*)" -o \S+ (\S+?);`)
 )
+
+// releasedBuildStage builds the packages a suite names by import path: those of
+// a release pinned in a module of its own (test/integration/testdata/released),
+// which no change of the tree rebuilds. The integration stage is built FROM it
+// (integration_image_deps_test.go), so its /gocache holds them.
+const releasedBuildStage = "integration-deps"
 
 // stageRuns returns the RUN instructions of the named stage of src.
 func stageRuns(src, stage string) []string {
@@ -75,17 +81,26 @@ func integrationWarmDefects(src string, required []warmBuild) []string {
 		defects = append(defects, "the `"+integrationStage+"` stage does not build the "+integrationSuiteDir+
 			` test binary (go test -c -tags "${IT_TAGS}" -o <file> ./test/integration)`)
 	}
-	var built []warmBuild
-	for _, m := range warmHarnessBuild.FindAllStringSubmatch(all, -1) {
-		// ${IT_HARNESS_TAGS} is the Makefile's IT_HARNESS_TAGS, which
-		// TestIntegrationImagePrebuildsFeatureBuilds holds to
-		// qrdbdharness.DefaultBuildTags.
-		tags := strings.ReplaceAll(m[1], "${IT_HARNESS_TAGS}", qrdbdharness.DefaultBuildTags)
-		built = append(built, warmBuild{pkg: m[2], tags: tags})
+	harnessBuilt := func(runs string) []warmBuild {
+		var built []warmBuild
+		for _, m := range warmHarnessBuild.FindAllStringSubmatch(runs, -1) {
+			// ${IT_HARNESS_TAGS} is the Makefile's IT_HARNESS_TAGS, which
+			// TestIntegrationImagePrebuildsFeatureBuilds holds to
+			// qrdbdharness.DefaultBuildTags.
+			tags := strings.ReplaceAll(m[1], "${IT_HARNESS_TAGS}", qrdbdharness.DefaultBuildTags)
+			built = append(built, warmBuild{pkg: m[2], tags: tags})
+		}
+		return built
 	}
+	built := harnessBuilt(all)
+	released := harnessBuilt(strings.Join(stageRuns(src, releasedBuildStage), "\n"))
 	for _, b := range required {
-		if !slices.Contains(built, b) {
-			defects = append(defects, "the `"+integrationStage+"` stage does not build "+b.String()+
+		stage, in := integrationStage, built
+		if !strings.HasPrefix(b.pkg, "./") {
+			stage, in = releasedBuildStage, released
+		}
+		if !slices.Contains(in, b) {
+			defects = append(defects, "the `"+stage+"` stage does not build "+b.String()+
 				" (go build -buildvcs=false -tags \"<set>\" -o <file> <pkg>;), which a suite builds through qrdbdharness.BuildBinary")
 		}
 	}
@@ -271,6 +286,28 @@ func TestIntegrationWarmDefectsFixtures(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := integrationWarmDefects(tc.src, required); len(got) != tc.want {
+				t.Errorf("defects = %q, want %d", got, tc.want)
+			}
+		})
+	}
+
+	// A package named by import path is a pinned release's, built in
+	// releasedBuildStage and nowhere else.
+	release := []warmBuild{{pkg: "example.com/mod/cmd/d", tags: "a b"}}
+	const releaseBuild = "    go build -buildvcs=false -tags \"a b\" -o /tmp/w/d example.com/mod/cmd/d; \\\n"
+	const depsHead = "FROM golang AS base\nFROM base AS integration-deps\nRUN set -eu; \\\n"
+	const suite = "    true\nFROM integration-deps AS integration\nRUN go test -c -tags \"${IT_TAGS}\" -o /tmp/w/it.test ./test/integration; \\\n"
+	for _, tc := range []struct {
+		name string
+		src  string
+		want int
+	}{
+		{name: "release built in the dependency stage", src: depsHead + releaseBuild + suite + "    true\n", want: 0},
+		{name: "release not built", src: depsHead + suite + "    true\n", want: 1},
+		{name: "release built in the integration stage", src: depsHead + suite + releaseBuild + "    true\n", want: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := integrationWarmDefects(tc.src, release); len(got) != tc.want {
 				t.Errorf("defects = %q, want %d", got, tc.want)
 			}
 		})

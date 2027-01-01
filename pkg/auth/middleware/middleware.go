@@ -28,6 +28,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/internal/peerstanding"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/initproof"
@@ -87,6 +88,12 @@ type AuthMiddleware struct {
 	// (go-qrdb#278): for its gated permissions, a request RBAC granted is
 	// admitted only when the peer's measured state is currently acceptable.
 	peerAttestation *PeerAttestationGate
+
+	// peerStanding, when non-nil, holds which peers are without standing. Such
+	// a peer may call only what openVerbs names, each up to its limit
+	// (WithPeerStanding).
+	peerStanding *peerstanding.Registry
+	openVerbs    *ratelimit.Registry
 
 	// bindingPolicy is the fleet-wide mTLS enrolment posture
 	// (auth.mtls_binding_policy, go-qrdb#517). Its zero value is
@@ -1141,7 +1148,14 @@ func (m *AuthMiddleware) authorize(ctx context.Context, identity *auth.Identity,
 		// has side effects on a refusal (its own log line and audit record),
 		// and it is a property of the caller's connection, not of the tenant a
 		// request names, so AuthorizeTenantTarget's re-check does not repeat it.
-		err = m.checkPeerAttestation(ctx, identity, perm)
+		//
+		// The open-verbs check comes before it for the same reasons, and
+		// first because it asks no verifier. An open verb the gate also
+		// guards still needs the gate's own verdict.
+		err = m.checkPeerStanding(ctx, identity, perm)
+		if err == nil {
+			err = m.checkPeerAttestation(ctx, identity, perm)
+		}
 	}
 	if auditErr := m.auditDecision(ctx, identity, perm, err); auditErr != nil {
 		return auditErr
