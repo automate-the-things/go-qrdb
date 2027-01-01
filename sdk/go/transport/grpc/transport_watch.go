@@ -119,7 +119,9 @@ func readGRPCWatchResponses(ctx context.Context, stream pb.QRDBService_WatchClie
 			// rather than leaking the transport's RST_STREAM text into the
 			// caller's watch output. A genuine server-initiated terminal error
 			// (compacted → OutOfRange, unsupported → Unimplemented, overflow, …)
-			// carries a different code and still surfaces as a Canceled response.
+			// carries a different code and still surfaces as a Canceled response;
+			// one whose status is Canceled (a consumer that fell behind) is
+			// preceded by a terminal WatchResponse, which ends this loop below.
 			if code := status.Code(err); code == codes.Canceled || code == codes.DeadlineExceeded {
 				return
 			}
