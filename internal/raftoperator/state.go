@@ -81,6 +81,11 @@ type node struct {
 	// joinAttested says that the node passes the join attestation, or that
 	// the cluster asks for none.
 	joinAttested bool
+
+	// systemNode says that the join ledger records the node as a system node.
+	// The loop that runs the passes sets it from the ledger. Only the system
+	// shard's rules read it.
+	systemNode bool
 }
 
 // groupKind says which nodes belong in a group.
@@ -97,7 +102,7 @@ const (
 	kindHome
 
 	// kindSystem is the system shard. Every admitted node belongs in it, and
-	// no serving set limits it.
+	// no serving set limits it. Only system nodes get a vote in it.
 	kindSystem
 )
 
@@ -188,6 +193,12 @@ type site struct {
 // waiting node becomes one.
 func (n node) present(kind groupKind) bool {
 	return n.live || (kind == kindSystem && n.advertised)
+}
+
+// mayVote says whether a group of the given kind can give a replica on the
+// node a vote. The mark counts in the system shard only.
+func (n node) mayVote(kind groupKind) bool {
+	return kind != kindSystem || n.systemNode
 }
 
 // silentPast says whether the node has been silent for the wait.
