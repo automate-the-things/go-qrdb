@@ -147,36 +147,49 @@ func TestReporter_Cipher_NamedWithParametersAndClass(t *testing.T) {
 	}
 	argon, pbkdf2 := quicraftseal.DefaultKDFParams(), quicraftseal.DefaultFIPSKDFParams()
 	argonDerivation := protection.Algorithm{
-		Name: "Argon2id", Class: "none", KeyLength: int(argon.KeyLen), SaltLength: int(argon.SaltLen),
+		Name: "Argon2id", Class: "none", KeyLength: int(argon.KeyLen),
 		Iterations: int(argon.Time), MemoryKiB: argon.Memory, Threads: argon.Threads,
 	}
 	pbkdf2Derivation := protection.Algorithm{
-		Name: "PBKDF2-SHA-256", Class: "none", KeyLength: int(pbkdf2.KeyLen), SaltLength: int(pbkdf2.SaltLen),
+		Name: "PBKDF2-SHA-256", Class: "none", KeyLength: int(pbkdf2.KeyLen),
 		Iterations: pbkdf2.Iterations,
 	}
 	version, params, derivation := seal.KDFArgon2id, argon, argonDerivation
 	if seal.FIPSEnabled() {
 		version, params, derivation = seal.KDFPbkdf2SHA256, pbkdf2, pbkdf2Derivation
 	}
+	uncosted := []protection.Algorithm{{Name: derivation.Name, Class: "none"}, keyWrap}
 
 	t.Run("passphrase, open, sealed and after a restart", func(t *testing.T) {
 		node, store := sealtest.UnsealedBarrier(t), seal.NewMemoryBackend()
 		b, r := openTenant(t, node, store, software(t, version, params))
 		requireNoAlgorithms(t, barrierOf(t, r)) // no key yet
 		require.NoError(t, b.Initialize(t.Context(), creds(t)))
-		want := []protection.Algorithm{derivation, keyWrap}
-		for _, sealed := range []bool{false, true} {
-			if sealed {
-				require.NoError(t, b.Seal())
-			}
-			got := barrierOf(t, r)
-			requireCipher(t, b, got, true)
-			require.Equal(t, want, got.SealAlgorithms)
-		}
-		_, r = openTenant(t, node, store, software(t, version, params))
 		got := barrierOf(t, r)
+		requireCipher(t, b, got, true)
+		require.Equal(t, []protection.Algorithm{derivation, keyWrap}, got.SealAlgorithms)
+		require.NoError(t, b.Seal())
+		got = barrierOf(t, r)
+		requireCipher(t, b, got, true)
+		require.Equal(t, uncosted, got.SealAlgorithms, "nothing proves the costs of a sealed barrier")
+		_, r = openTenant(t, node, store, software(t, version, params))
+		got = barrierOf(t, r)
 		requireCipher(t, b, got, false)
 		require.Empty(t, got.SealAlgorithms, "nothing is loaded that says what sealed the key")
+	})
+	t.Run("passphrase, sealed on a node set up with other costs", func(t *testing.T) {
+		node, store := sealtest.UnsealedBarrier(t), seal.NewMemoryBackend()
+		b, _ := openTenant(t, node, store, software(t, version, params))
+		require.NoError(t, b.Initialize(t.Context(), creds(t)))
+		require.NoError(t, b.Seal())
+
+		changed := params
+		changed.Time++
+		changed.Iterations++
+		b, r := openTenant(t, node, store, software(t, version, changed))
+		require.Error(t, b.Unseal(t.Context(), creds(t)), "the costs are not those the key was wrapped with")
+		require.NotNil(t, b.EpochBarrier().SealedRootKeyData())
+		require.Equal(t, uncosted, barrierOf(t, r).SealAlgorithms)
 	})
 	t.Run("PBKDF2, and a node set up for Argon2id", func(t *testing.T) {
 		node, store := sealtest.UnsealedBarrier(t), seal.NewMemoryBackend()

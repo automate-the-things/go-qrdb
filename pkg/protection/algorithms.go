@@ -197,21 +197,26 @@ func shamirAlgorithm(ctx context.Context, barrier *seal.StorageBarrier) Algorith
 
 // passphraseDerivation is the function that derives the key wrapping
 // barrier's root key from its passphrase. The sealed root key records which
-// function that is, and only the strategy knows the costs, so a strategy set
-// up for the other function leaves them out. ok is false when the record names
-// no function or the strategy does not describe its own.
+// function that is but not its costs, which only the strategy has. They are
+// those the key was wrapped with when the strategy is set up for the recorded
+// function and has sealed or opened the key, so a sealed barrier leaves them
+// out. The salt length is left out always: the one the strategy is set up with
+// is not the one it wraps with. ok is false when the record names no function
+// or the strategy does not describe its own.
 func passphraseDerivation(barrier *seal.StorageBarrier, sealed *seal.SealedRootKey) (derivation Algorithm, ok bool) {
+	// Read before the strategy: an unseal installs its strategy first.
+	open := !barrier.IsSealed()
 	strategy, ok := barrier.Strategies()[seal.StrategyPassphrase].(seal.KDFDescriber)
 	if !ok || len(sealed.Metadata) == 0 {
 		return Algorithm{}, false
 	}
 	version := seal.KDFVersion(sealed.Metadata[0])
 	derivation = named(derivationName(version))
-	if version != strategy.KDFVersion() {
+	if !open || version != strategy.KDFVersion() {
 		return derivation, true
 	}
 	params := strategy.KDFParams()
-	derivation.KeyLength, derivation.SaltLength = int(params.KeyLen), int(params.SaltLen)
+	derivation.KeyLength = int(params.KeyLen)
 	switch version {
 	case seal.KDFArgon2id:
 		derivation.Iterations = int(params.Time)
