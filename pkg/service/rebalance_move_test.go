@@ -1391,7 +1391,7 @@ func admitAfterFenceRead(kv *memPlacementKV) func(context.Context, string) error
 func TestScaleForTenant_ScaleUp_JournalAdmittedAfterFenceReadRefusedAtPlacementWrite(t *testing.T) {
 	host := &fakeRaftHost{leaderOK: true}
 	svc, plain, quotas := newScaleDatabaseService(t, healthyNodes("n1", "n2", "n3", "n4", "n5"),
-		&quota.Quotas{MaxReplicasPerGroup: 10, MaxTotalReplicas: 100}, host)
+		&quota.Quotas{MaxReplicasPerGroup: new(int64(10)), MaxTotalReplicas: new(int64(100))}, host)
 	createScaleDB(t, svc, "db1", 2)
 	p, err := plain.Get(scaleCtx(), scaleTenantID, "db1")
 	if err != nil {
