@@ -342,9 +342,15 @@ func TestRegistry_UsageKindTakesNoLimitAnywhere(t *testing.T) {
 		"default -1": {Default: -1},
 		"per item":   {PerItem: true},
 		"grant":      {DefaultEntitlement: EntitlementValue{Granted: true}},
+		"count":      {Count: countOf(1)},
 	} {
-		d.Name, d.Kind = name, DimensionUsage
-		wantRefusal[*UnlimitedDimensionError](t, what, NewRegistry(false).Register("quicbaas", d), name)
+		d.Name, d.Unit, d.Kind = name, "bytes", DimensionUsage
+		r := NewRegistry(false)
+		wantRefusal[*UnlimitedDimensionError](t, what, r.Register("quicbaas", d), name)
+		if _, ok := r.Lookup(name); ok {
+			t.Errorf("%s: the refused dimension is registered", what)
+		}
+		wantRefusal[*UnlimitedDimensionError](t, what+", Close", r.Close(), name)
 	}
 }
 
