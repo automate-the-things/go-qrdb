@@ -183,16 +183,6 @@ func sqlKeyWriteAllowed(host any, shardID uint64, key string) error {
 	return markNotStored(dataFeatureRequired(host, shardID, featuregate.SQLData))
 }
 
-// sqlMoveWriteAllowed is sqlKeyWriteAllowed for the keys a prefix move stores.
-// Which keys those are is known only when the move applies, so it asks
-// whenever one of them can hold SQL data.
-func sqlMoveWriteAllowed(host any, shardID uint64, dst string) error {
-	if !sqlDataSupported || !canHoldSQLData(dst) {
-		return nil
-	}
-	return markNotStored(dataFeatureRequired(host, shardID, featuregate.SQLData))
-}
-
 // canHoldSQLData reports whether some key that starts with prefix holds SQL
 // data. A moved key is the destination prefix and the rest of its source key,
 // and that rest is any bytes, so it can complete a "<tenant>/<database>/"
