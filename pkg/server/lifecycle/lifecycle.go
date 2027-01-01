@@ -1603,9 +1603,10 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 				return nil, &UserServiceError{Err: werr}
 			}
 			// An isolated tenant's CA and certificate records follow its
-			// identity into its home store.
+			// identity into its home store, and every tenant is held to its
+			// certificate limit.
 			if router, ok := n.CertProv.(cert.TenantStoreRouter); ok {
-				router.SetStoreResolver(resolver)
+				router.SetStoreResolver(newCertificateStores(resolver, n.Tenant, infra.Dimensions))
 			}
 
 			routedUsers, err := user.NewRoutingService(resolver, userIDGen, userOpts...)
@@ -2171,6 +2172,46 @@ func buildDatabaseQuotaOpts(tenantSvc tenant.TenantServicer, entitlements bool, 
 		opts = append(opts, service.WithQuotaUsageRecorder(rec))
 	}
 	return opts, nil
+}
+
+// certificateStores is the store resolver of the certificate provider. Beside
+// each tenant's store it gives the tenant's record, its limits and the
+// certificates of the layers above, and a provider that finds these holds the
+// tenant to its certificate limit.
+type certificateStores struct {
+	tenant.StoreResolver
+	tenant.HomeLocator
+	quota.QuotaProvider
+
+	tenants    tenant.TenantServicer
+	dimensions *quota.Registry
+}
+
+// newCertificateStores adds the limits of tenants to resolver. It returns
+// resolver as it is when one of the two cannot answer what the provider asks.
+func newCertificateStores(resolver tenant.StoreResolver, tenants tenant.TenantServicer, dimensions *quota.Registry) tenant.StoreResolver {
+	homes, located := resolver.(tenant.HomeLocator)
+	quotas, limited := tenants.(quota.QuotaProvider)
+	if !located || !limited || dimensions == nil {
+		return resolver
+	}
+	return &certificateStores{
+		StoreResolver: resolver,
+		HomeLocator:   homes,
+		QuotaProvider: quotas,
+		tenants:       tenants,
+		dimensions:    dimensions,
+	}
+}
+
+// GetTenant returns the tenant's record.
+func (c *certificateStores) GetTenant(ctx context.Context, tenantID string) (*tenant.TenantInfo, error) {
+	return c.tenants.GetTenant(ctx, tenantID)
+}
+
+// Use adds to recorded what the layers above count of the dimension.
+func (c *certificateStores) Use(ctx context.Context, tenantID, name string, recorded int64) (int64, error) {
+	return c.dimensions.Use(ctx, tenantID, name, recorded)
 }
 
 // identityQuota holds a tenant's users and roles to their limits. The stores

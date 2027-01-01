@@ -37,6 +37,8 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/spiffe"
 	"github.com/jeremyhahn/go-qrdb/pkg/cakey"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/quota"
+	"github.com/jeremyhahn/go-qrdb/pkg/retry"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
@@ -67,9 +69,28 @@ const (
 	// prefixCertsRevoked is the KVStore key prefix for revoked certs.
 	prefixCertsRevoked = "__sys:certs_revoked/"
 
+	// issuedRecordSuffix ends the key, under prefixCertCA and the tenant's id,
+	// of the serial the tenant's authority recorded last. Every issue a limit
+	// holds replaces it in the write that stores the certificate's record, so
+	// of two issues that counted the same certificates one is stored.
+	issuedRecordSuffix = "/issued"
+
+	// maxIssueAttempts bounds how often one issue counts the tenant's
+	// certificates, when others record theirs in between.
+	maxIssueAttempts = 32
+
 	// serialBitSize is the size in bits of the serial number.
 	serialBitSize = 128
 )
+
+// issueBackoff is the random wait after an issue lost its write to another of
+// the same tenant.
+var issueBackoff = &retry.ExponentialBackoff{
+	InitialDelay: 2 * time.Millisecond,
+	MaxDelay:     250 * time.Millisecond,
+	Multiplier:   2,
+	Jitter:       1,
+}
 
 // Compile-time interface check.
 var _ CertProvider = (*DefaultCertProvider)(nil)
@@ -315,8 +336,22 @@ type DefaultCertProvider struct {
 	routing atomic.Pointer[storeRouting]
 
 	// now is the clock perTenant entries are aged by against
-	// perTenantRevalidateTTL; time.Now outside tests.
+	// perTenantRevalidateTTL, and a certificate's expiry is judged by when a
+	// tenant's are counted; time.Now outside tests.
 	now func() time.Time
+}
+
+// tenantLimits is what the resolver given to SetStoreResolver offers beside the
+// tenants' stores when tenants are held to a number of certificates. Under a
+// resolver without it no tenant has a limit.
+type tenantLimits interface {
+	quota.QuotaProvider
+
+	// GetTenant returns the tenant's record (tenant.TenantServicer).
+	GetTenant(ctx context.Context, tenantID string) (*tenant.TenantInfo, error)
+
+	// Use adds what the layers above count to recorded (quota.Registry).
+	Use(ctx context.Context, tenantID, name string, recorded int64) (int64, error)
 }
 
 // SkippedTenantCACount returns how many tenants CACertPEMs has skipped,
@@ -578,6 +613,13 @@ func (p *DefaultCertProvider) Seal() error {
 // (delegation.DefaultLifetime, at most delegation.MaxLifetime) rather than the
 // provider's. A grant for another tenant, for the system tenant, or whose
 // principal is not req.Username's is refused with *ValidationError.
+//
+// A tenant that has as many certificates in force as its limit allows
+// (tenantLimits) is refused with *quota.ExceededError, and nothing is
+// written. A certificate is in force until it expires or is revoked. The first
+// certificate of a tenant that is being created is its first administrator's:
+// it counts and is never refused. An issue that lost its write to others of the
+// tenant maxIssueAttempts times fails with *tenant.ConcurrentUpdateError.
 func (p *DefaultCertProvider) IssueClientCert(ctx context.Context, req *IssueRequest) (*IssuedCert, error) {
 	if err := validateIssueRequest(req); err != nil {
 		return nil, err
@@ -594,6 +636,12 @@ func (p *DefaultCertProvider) IssueClientCert(ctx context.Context, req *IssueReq
 		extensions = []pkix.Extension{ext}
 	}
 	uris, err := p.clientSPIFFEURIs(req)
+	if err != nil {
+		return nil, err
+	}
+
+	// Before the CA is touched: a tenant's first issue creates it.
+	slot, err := p.admitIssue(ctx, req.TenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -662,21 +710,12 @@ func (p *DefaultCertProvider) IssueClientCert(ctx context.Context, req *IssueReq
 		Username:   req.Username,
 		TenantID:   req.TenantID,
 		IssuedAt:   now,
-		ExpiresAt:  now.Add(ttl),
+		ExpiresAt:  notAfter,
 		Revoked:    false,
 		Delegation: req.Delegation,
 	}
-	recordKey := prefixCerts + req.TenantID + "/" + serialHex
-	recordBytes, err := json.Marshal(record)
-	if err != nil {
-		return nil, &CertGenerateError{Err: err}
-	}
-	store, _, err := p.recordStore(ctx, req.TenantID)
-	if err != nil {
+	if err := p.storeIssued(ctx, record, slot); err != nil {
 		return nil, err
-	}
-	if err := store.Put(ctx, recordKey, recordBytes); err != nil {
-		return nil, &StoreError{Op: "put", Detail: recordKey, Err: err}
 	}
 
 	return &IssuedCert{
@@ -684,6 +723,189 @@ func (p *DefaultCertProvider) IssueClientCert(ctx context.Context, req *IssueReq
 		Serial:   serialHex,
 		NotAfter: clientTemplate.NotAfter,
 	}, nil
+}
+
+// issueSlot is the leave to record one more certificate. The zero value is that
+// of a tenant without a limit.
+type issueSlot struct {
+	limited bool
+
+	// last is the key and value of the serial recorded last, read before the
+	// certificates were counted. The leave holds while it is unchanged.
+	last kvstore.Guard
+}
+
+// admitIssue refuses with *quota.ExceededError when the tenant has as many
+// certificates in force as its limit allows. It writes nothing.
+func (p *DefaultCertProvider) admitIssue(ctx context.Context, tenantID string) (issueSlot, error) {
+	routing := p.routing.Load()
+	if routing == nil {
+		return issueSlot{}, nil
+	}
+	limits, ok := routing.resolver.(tenantLimits)
+	if !ok {
+		return issueSlot{}, nil
+	}
+	if p.barrier.IsSealed() {
+		return issueSlot{}, &BarrierSealedError{}
+	}
+	quotas, err := limits.Quotas(ctx, tenantID)
+	// A tenant without a record, as the system tenant on a node without a
+	// seal, has nowhere to set a limit.
+	if errors.Is(err, tenant.ErrTenantNotFound) {
+		return issueSlot{}, nil
+	}
+	if err != nil {
+		return issueSlot{}, err
+	}
+	limit, err := quotas.Limit(quota.ResourceCertificates)
+	if err != nil || limit < 0 {
+		return issueSlot{}, err
+	}
+
+	store, home, err := p.recordStore(ctx, tenantID)
+	if err != nil {
+		return issueSlot{}, err
+	}
+	slot := issueSlot{limited: true, last: kvstore.Guard{Key: prefixCertCA + tenantID + issuedRecordSuffix}}
+	if slot.last.Value, err = store.Get(ctx, slot.last.Key); err != nil {
+		return issueSlot{}, &StoreError{Op: "get", Detail: slot.last.Key, Err: err}
+	}
+	serials, err := p.unexpiredSerials(ctx, store, tenantID)
+	if err != nil {
+		return issueSlot{}, err
+	}
+	count := func() (int64, error) {
+		return limits.Use(ctx, tenantID, quota.ResourceCertificates.String(), int64(len(serials)))
+	}
+	use, err := count()
+	if err != nil {
+		return issueSlot{}, err
+	}
+	// Each marker is a read of its own, and they can only lower the count: they
+	// are read when it stands in the way.
+	if use >= limit && len(serials) > 0 {
+		if serials, err = p.withoutMarked(ctx, store, home, serials); err != nil {
+			return issueSlot{}, err
+		}
+		if use, err = count(); err != nil {
+			return issueSlot{}, err
+		}
+	}
+	if use < limit {
+		return slot, nil
+	}
+	if len(serials) == 0 {
+		info, err := limits.GetTenant(ctx, tenantID)
+		if err != nil {
+			return issueSlot{}, err
+		}
+		if info.Status == tenant.StatusProvisioning {
+			return slot, nil
+		}
+	}
+	return issueSlot{}, &quota.ExceededError{
+		TenantID: tenantID,
+		Resource: quota.ResourceCertificates,
+		Current:  use,
+		Limit:    limit,
+	}
+}
+
+// unexpiredSerials returns the serials of the tenant's certificates in store
+// that are not expired and whose record does not say revoked. A record that
+// cannot be read says neither, and its serial is among them.
+func (p *DefaultCertProvider) unexpiredSerials(ctx context.Context, store kvstore.KVStore, tenantID string) ([]string, error) {
+	prefix := prefixCerts + tenantID + "/"
+	now := p.now()
+	var serials []string
+	err := store.Scan(ctx, prefix, func(key string, value []byte) error {
+		var record CertRecord
+		if json.Unmarshal(value, &record) == nil && (record.Revoked || now.After(record.ExpiresAt)) {
+			return nil
+		}
+		serials = append(serials, strings.TrimPrefix(key, prefix))
+		return nil
+	})
+	if err != nil {
+		return nil, &StoreError{Op: "scan", Detail: prefix, Err: err}
+	}
+	return serials, nil
+}
+
+// withoutMarked returns the serials that have no revocation marker. An isolated
+// tenant's marker is in its home store, or in the system store when the caller
+// that revoked was not the tenant.
+func (p *DefaultCertProvider) withoutMarked(ctx context.Context, store kvstore.KVStore, home bool, serials []string) ([]string, error) {
+	stores := []kvstore.KVStore{store}
+	if home {
+		stores = append(stores, p.kvStore)
+	}
+	var unmarked []string
+	for _, serial := range serials {
+		marked := false
+		for _, in := range stores {
+			found, err := in.Exists(ctx, prefixCertsRevoked+serial)
+			if err != nil {
+				return nil, &StoreError{Op: "get", Detail: prefixCertsRevoked + serial, Err: err}
+			}
+			marked = marked || found
+		}
+		if !marked {
+			unmarked = append(unmarked, serial)
+		}
+	}
+	return unmarked, nil
+}
+
+// storeIssued stores the record of a signed certificate. Under a limit it does
+// so only while slot holds, and asks for a new one when another issue of the
+// tenant was recorded first.
+func (p *DefaultCertProvider) storeIssued(ctx context.Context, record *CertRecord, slot issueSlot) error {
+	key := prefixCerts + record.TenantID + "/" + record.Serial
+	value, err := json.Marshal(record)
+	if err != nil {
+		return &CertGenerateError{Err: err}
+	}
+	lost := false
+	return retry.Do(ctx, &retry.Config{
+		MaxAttempts:   maxIssueAttempts,
+		Backoff:       issueBackoff,
+		RetryableFunc: func(error) bool { return lost },
+	}, func(ctx context.Context) error {
+		if lost {
+			lost = false
+			if slot, err = p.admitIssue(ctx, record.TenantID); err != nil {
+				return err
+			}
+		}
+		store, _, err := p.recordStore(ctx, record.TenantID)
+		if err != nil {
+			return err
+		}
+		if !slot.limited {
+			if err := store.Put(ctx, key, value); err != nil {
+				return &StoreError{Op: "put", Detail: key, Err: err}
+			}
+			return nil
+		}
+		guarded, ok := store.(kvstore.MultiGuardedBatchKVStore)
+		if !ok {
+			return &HomeStoreNotGuardedError{TenantID: record.TenantID}
+		}
+		stored, err := guarded.PutAllIfAllUnchanged(ctx, []kvstore.Guard{slot.last}, []kvstore.KV{
+			{Key: key, Value: value},
+			{Key: slot.last.Key, Value: []byte(record.Serial)},
+		})
+		if err != nil {
+			return &StoreError{Op: "put", Detail: key, Err: err}
+		}
+		if !stored {
+			lost = true
+			return &tenant.ConcurrentUpdateError{TenantID: record.TenantID, Attempts: maxIssueAttempts}
+		}
+		return nil
+	})
 }
 
 // clientSPIFFEURIs returns the URI SANs a client certificate for req carries:
