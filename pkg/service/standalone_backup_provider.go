@@ -474,12 +474,9 @@ func (p *LocalUnitProvider) RestoreUnit(ctx context.Context, unit BackupUnit, da
 	if err := checkRestoreUnit(unit); err != nil {
 		return err
 	}
-	storePart, shardPart, catalogPart, vectorPart, err := decodeUnitParts(data)
+	storePart, err := decodeStoreUnit(data)
 	if err != nil {
 		return restoreFault(unit, err)
-	}
-	if len(shardPart)+len(catalogPart)+len(vectorPart) > 0 {
-		return restoreFault(unit, errors.New("the backup holds a part the target unit does not have"))
 	}
 	p.serial.Lock()
 	defer p.serial.Unlock()
@@ -839,6 +836,20 @@ func (p *LocalUnitProvider) loadUnit(ctx context.Context, unit BackupUnit, store
 // batch. A record under a prefix another unit carries (Exclude) is refused:
 // it would land in that unit, and leaving it out would lose it unnoticed.
 func stageStorePart(ctx context.Context, src StandaloneUnitSource, batch storage.Batch, part []byte) error {
+	return eachRecord(ctx, part, func(key, val []byte) error {
+		if hasAnyKeyPrefix(key, src.Exclude) {
+			return errors.New("the backup holds a record that belongs to another unit of the node")
+		}
+		if err := batch.Set(key, val); err != nil {
+			return fmt.Errorf("stage a record: %w", err)
+		}
+		return nil
+	})
+}
+
+// eachRecord calls visit with every record of a store part, in the part's
+// order, until visit fails or the part cannot be read.
+func eachRecord(ctx context.Context, part []byte, visit func(key, val []byte) error) error {
 	for r := bytes.NewReader(part); r.Len() > 0; {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -851,11 +862,8 @@ func stageStorePart(ctx context.Context, src StandaloneUnitSource, batch storage
 		if err != nil {
 			return fmt.Errorf("read a record's value: %w", err)
 		}
-		if hasAnyKeyPrefix(key, src.Exclude) {
-			return errors.New("the backup holds a record that belongs to another unit of the node")
-		}
-		if err := batch.Set(key, val); err != nil {
-			return fmt.Errorf("stage a record: %w", err)
+		if err := visit(key, val); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -969,6 +977,29 @@ func decodeUnitParts(data []byte) (storePart, shardPart, catalogPart, vectorPart
 	return storePart, shardPart, catalogPart, vectorPart, nil
 }
 
+// decodeStoreUnit returns the store part of a unit, the only part a unit of
+// this node has: one that holds another is refused, since that part would be
+// left out without a word.
+func decodeStoreUnit(data []byte) ([]byte, error) {
+	storePart, shardPart, catalogPart, vectorPart, err := decodeUnitParts(data)
+	if err != nil {
+		return nil, err
+	}
+	if len(shardPart)+len(catalogPart)+len(vectorPart) > 0 {
+		return nil, errors.New("the backup holds a part the target unit does not have")
+	}
+	return storePart, nil
+}
+
+// checkStoreUnit refuses a unit whose parts or records cannot be read.
+func checkStoreUnit(ctx context.Context, data []byte) error {
+	storePart, err := decodeStoreUnit(data)
+	if err != nil {
+		return err
+	}
+	return eachRecord(ctx, storePart, func(_, _ []byte) error { return nil })
+}
+
 // hasAnyKeyPrefix reports whether key is under one of prefixes.
 func hasAnyKeyPrefix(key []byte, prefixes [][]byte) bool {
 	return slices.ContainsFunc(prefixes, func(p []byte) bool { return bytes.HasPrefix(key, p) })
@@ -998,13 +1029,14 @@ func readUvarintBytes(r *bytes.Reader) ([]byte, error) {
 
 // sortUnits orders units system first, then tenants by ID, then the audit
 // trail.
-func sortUnits(units []BackupUnit) {
+func sortUnits(units []BackupUnit) { slices.SortStableFunc(units, compareUnits) }
+
+// compareUnits is the order of sortUnits.
+func compareUnits(a, b BackupUnit) int {
 	rank := func(u BackupUnit) int {
 		return slices.Index([]BackupUnitKind{BackupUnitSystem, BackupUnitTenant, backupUnitAudit}, u.Kind)
 	}
-	slices.SortStableFunc(units, func(a, b BackupUnit) int {
-		return cmp.Or(cmp.Compare(rank(a), rank(b)), cmp.Compare(a.TenantID, b.TenantID))
-	})
+	return cmp.Or(cmp.Compare(rank(a), rank(b)), cmp.Compare(a.TenantID, b.TenantID))
 }
 
 // createStandaloneBackup backs up every unit the node holds at one
@@ -1111,9 +1143,9 @@ func (s *BackupService) createStandaloneBackup(ctx context.Context, opts BackupO
 
 // restoreStandaloneBackup is RestoreBackup on a standalone node: it imports
 // opts.Part of a whole-node backup, the audit trail first, then the system
-// unit, then the tenants. It authenticates and decrypts every unit of the
-// backup, those outside the part too, and checks that every target of the
-// part is empty, before it writes anything. An import that fails stops the
+// unit, then the tenants. It decrypts and decodes every unit of the backup,
+// those outside the part too, and checks that every target of the part is
+// empty, before it writes anything. An import that fails stops the
 // restore: the result counts the units imported until then. It checks no
 // permission: the caller must have authorised a restore of the whole node.
 func (s *BackupService) restoreStandaloneBackup(ctx context.Context, opts RestoreOptions) (*RestoreResult, error) {
@@ -1144,7 +1176,7 @@ func (s *BackupService) restoreStandaloneBackup(ctx context.Context, opts Restor
 
 	targets := make([]BackupUnit, 0, len(units))
 	for _, u := range units {
-		targets = append(targets, u.Unit)
+		targets = append(targets, u.unit)
 	}
 	withAudit := opts.Part == RestorePartAll || opts.Part == RestorePartAudit
 	if err := s.units.CheckRestoreTargets(ctx, targets, withAudit); err != nil {
@@ -1152,12 +1184,20 @@ func (s *BackupService) restoreStandaloneBackup(ctx context.Context, opts Restor
 	}
 	result := &RestoreResult{BackupID: opts.BackupID}
 	if withAudit {
-		if err := s.units.RestoreAudit(ctx, trail); err != nil {
+		data, err := trail.open()
+		if err != nil {
+			return nil, err
+		}
+		if err := s.units.RestoreAudit(ctx, data); err != nil {
 			return nil, err
 		}
 	}
 	for _, u := range units {
-		if err := s.units.RestoreUnit(ctx, u.Unit, u.Data); err != nil {
+		data, err := u.open()
+		if err == nil {
+			err = s.units.RestoreUnit(ctx, u.unit, data)
+		}
+		if err != nil {
 			result.Duration = time.Since(start)
 			return result, err
 		}
@@ -1167,91 +1207,109 @@ func (s *BackupService) restoreStandaloneBackup(ctx context.Context, opts Restor
 	return result, nil
 }
 
-// openStandaloneUnits authenticates and decrypts every unit of the
-// whole-node backup entry. It returns the units of opts.Part in the order
-// they are imported, and the audit trail, nil when the backup has none.
-func (s *BackupService) openStandaloneUnits(ctx context.Context, entry *backupEntry, opts RestoreOptions) ([]StandaloneUnitCapture, []byte, error) {
+// checkedUnit is one unit of a backup, or its audit trail, that was decrypted
+// and decoded once. Its payload is not kept, so a restore holds one at a
+// time: open decrypts the stored bytes again.
+type checkedUnit struct {
+	unit BackupUnit
+	open func() ([]byte, error)
+}
+
+// openStandaloneUnits authenticates, decrypts and decodes every unit of the
+// whole-node backup entry, one after the other. One that cannot be read
+// refuses a restore of any part: the parts are one restore of the node, and
+// the part that holds it would be refused once the others are written. It
+// returns the units of opts.Part in the order they are imported, and the
+// audit trail, which opens as no data when the backup has none.
+func (s *BackupService) openStandaloneUnits(ctx context.Context, entry *backupEntry, opts RestoreOptions) ([]checkedUnit, checkedUnit, error) {
 	id := entry.info.ID
+	trail := checkedUnit{unit: BackupUnit{Kind: backupUnitAudit}, open: func() ([]byte, error) { return nil, nil }}
 	if err := checkEncryptionConsistency(entry); err != nil {
-		return nil, nil, err
+		return nil, trail, err
 	}
 	if entry.envelope == nil {
 		// Only a raft node writes a backup without encryption.
-		return nil, nil, &BackupRunModeMismatchError{BackupID: id, BackupMode: BackupRunModeRaft, NodeMode: BackupRunModeStandalone}
+		return nil, trail, &BackupRunModeMismatchError{BackupID: id, BackupMode: BackupRunModeRaft, NodeMode: BackupRunModeStandalone}
 	}
 	gcm, manifest, err := s.resolveManifest(ctx, entry, opts.DecryptionKeyRef)
 	if err != nil {
-		return nil, nil, err
+		return nil, trail, err
 	}
 	if manifest.RunMode != BackupRunModeStandalone {
-		return nil, nil, &BackupRunModeMismatchError{BackupID: id, BackupMode: manifest.RunMode, NodeMode: BackupRunModeStandalone}
+		return nil, trail, &BackupRunModeMismatchError{BackupID: id, BackupMode: manifest.RunMode, NodeMode: BackupRunModeStandalone}
 	}
 	if !manifest.WholeNode {
-		return nil, nil, &BackupNotWholeNodeError{BackupID: id}
+		return nil, trail, &BackupNotWholeNodeError{BackupID: id}
 	}
 	if err := checkWholeNodeUnits(manifest); err != nil {
-		return nil, nil, err
+		return nil, trail, err
 	}
 
-	var trail []byte
-	data := make(map[string][]byte, len(manifest.Units))
-	units := make([]BackupUnit, 0, len(manifest.Units))
+	var trailSize int64
+	units := make([]checkedUnit, 0, len(manifest.Units))
 	for _, mu := range manifest.Units {
 		if err := ctx.Err(); err != nil {
-			return nil, nil, &BackupRestoreError{BackupID: id, Err: err}
+			return nil, trail, &BackupRestoreError{BackupID: id, Err: err}
 		}
-		plain, err := s.openStandaloneUnit(ctx, entry, gcm, mu, opts.DecryptionKeyRef)
+		u, size, err := s.openStandaloneUnit(ctx, entry, gcm, mu, opts.DecryptionKeyRef)
 		if err != nil {
-			return nil, nil, err
+			return nil, trail, err
 		}
 		if mu.Kind == backupUnitAudit {
-			trail = plain
+			trail, trailSize = u, size
 			continue
 		}
-		unit := BackupUnit{Kind: mu.Kind, TenantID: mu.TenantID}
-		units = append(units, unit)
-		data[unit.Name()] = plain
+		units = append(units, u)
 	}
-	if int64(len(trail)) != manifest.AuditOffset {
-		return nil, nil, &BackupManifestInvalidError{BackupID: id}
+	if trailSize != manifest.AuditOffset {
+		return nil, trail, &BackupManifestInvalidError{BackupID: id}
 	}
 	units = unitsOfPart(units, opts.Part)
-	sortUnits(units)
-	out := make([]StandaloneUnitCapture, 0, len(units))
-	for _, u := range units {
-		out = append(out, StandaloneUnitCapture{Unit: u, Data: data[u.Name()]})
-	}
-	return out, trail, nil
+	slices.SortFunc(units, func(a, b checkedUnit) int { return compareUnits(a.unit, b.unit) })
+	return units, trail, nil
 }
 
 // openStandaloneUnit checks the stored bytes of the unit mu against their
-// digest, then decrypts them: a tenant's unit under its own data key, any
-// other under gcm, the backup's.
-func (s *BackupService) openStandaloneUnit(ctx context.Context, entry *backupEntry, gcm cipher.AEAD, mu backupManifestUnit, keyRef string) ([]byte, error) {
+// digest, then decrypts them, a tenant's unit under its own data key, any
+// other under gcm, the backup's, and decodes them. It returns the unit and
+// the size of its payload.
+func (s *BackupService) openStandaloneUnit(ctx context.Context, entry *backupEntry, gcm cipher.AEAD, mu backupManifestUnit, keyRef string) (checkedUnit, int64, error) {
 	id := entry.info.ID
-	fail := func(err error) ([]byte, error) {
-		return nil, &BackupVerificationFailedError{BackupID: id, ShardID: mu.Artifact, Err: err}
+	fail := func(err error) error {
+		return &BackupVerificationFailedError{BackupID: id, ShardID: mu.Artifact, Err: err}
 	}
 	stored, ok := entry.shards[mu.Artifact]
 	if !ok {
-		return fail(&BackupShardNotFoundError{BackupID: id, ShardID: mu.Artifact})
+		return checkedUnit{}, 0, fail(&BackupShardNotFoundError{BackupID: id, ShardID: mu.Artifact})
 	}
 	if actual := shardDigest(stored); actual != mu.Digest {
-		return fail(&BackupChecksumMismatchError{Expected: mu.Digest, Actual: actual})
+		return checkedUnit{}, 0, fail(&BackupChecksumMismatchError{Expected: mu.Digest, Actual: actual})
 	}
 	if mu.Kind == BackupUnitTenant {
 		envelope := *entry.envelope
 		envelope.WrappedDEK = mu.WrappedDEK
 		var err error
 		if gcm, err = s.resolveDEK(ctx, &backupEntry{info: entry.info, envelope: &envelope}, keyRef); err != nil {
-			return nil, err
+			return checkedUnit{}, 0, err
 		}
 	}
-	plain, err := decryptShard(gcm, buildShardAAD(id, entry.info.Destination, mu.Artifact, entry.envelope.FormatVersion), stored)
+	u := checkedUnit{unit: BackupUnit{Kind: mu.Kind, TenantID: mu.TenantID}, open: func() ([]byte, error) {
+		plain, err := decryptShard(gcm, buildShardAAD(id, entry.info.Destination, mu.Artifact, entry.envelope.FormatVersion), stored)
+		if err != nil {
+			return nil, fail(err)
+		}
+		return plain, nil
+	}}
+	plain, err := u.open()
 	if err != nil {
-		return fail(err)
+		return checkedUnit{}, 0, err
 	}
-	return plain, nil
+	if mu.Kind != backupUnitAudit {
+		if err := checkStoreUnit(ctx, plain); err != nil {
+			return checkedUnit{}, 0, fail(err)
+		}
+	}
+	return u, int64(len(plain)), nil
 }
 
 // checkWholeNodeUnits refuses a manifest whose units are not those of a
@@ -1274,15 +1332,15 @@ func checkWholeNodeUnits(manifest *backupManifest) error {
 
 // unitsOfPart keeps the units a restore of part imports. The audit trail is
 // not among them.
-func unitsOfPart(units []BackupUnit, part RestorePart) []BackupUnit {
-	return slices.DeleteFunc(slices.Clone(units), func(u BackupUnit) bool {
+func unitsOfPart(units []checkedUnit, part RestorePart) []checkedUnit {
+	return slices.DeleteFunc(slices.Clone(units), func(u checkedUnit) bool {
 		switch part {
 		case RestorePartAll:
 			return false
 		case RestorePartSystem:
-			return u.Kind != BackupUnitSystem
+			return u.unit.Kind != BackupUnitSystem
 		case RestorePartTenants:
-			return u.Kind != BackupUnitTenant
+			return u.unit.Kind != BackupUnitTenant
 		default:
 			return true
 		}

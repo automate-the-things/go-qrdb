@@ -3071,6 +3071,53 @@ func TestStandaloneBackup_TamperedUnitRefusedBeforeImport(t *testing.T) {
 	}
 }
 
+// A unit whose digest and key are right but whose content cannot be read
+// refuses the restore, and each of its parts, before anything is written:
+// the last tenant is as good a reason as the first unit.
+func TestStandaloneBackup_UnreadableUnitRefusedBeforeImport(t *testing.T) {
+	ctx := context.Background()
+	src, _, _ := backedUpNode(t)
+	record := storeRecords("k", "v")
+	for name, data := range map[string][]byte{
+		"no parts":          {},
+		"parts cut short":   encodeUnitParts(record, nil, nil, nil)[:5],
+		"trailing bytes":    append(encodeUnitParts(record, nil, nil, nil), 0),
+		"record cut short":  encodeUnitParts(record[:len(record)-1], nil, nil, nil),
+		"key with no value": encodeUnitParts(append(slices.Clone(record), 1, 'x'), nil, nil, nil),
+		"a shard part":      encodeUnitParts(record, []byte("shard"), nil, nil),
+	} {
+		for bad, unit := range []string{"system", "tenant/acme", "tenant/globex"} {
+			provider := src.provider()
+			sink := newMapSink()
+			info, err := newStandaloneService(t, captureFunc(func(ctx context.Context, units []BackupUnit) (*StandaloneCapture, error) {
+				c, err := provider.Capture(ctx, units)
+				if err != nil {
+					return nil, err
+				}
+				if got := c.Units[bad].Unit.Name(); got != unit {
+					t.Fatalf("unit %d is %s, want %s", bad, got, unit)
+				}
+				c.Units[bad].Data = data
+				return c, nil
+			}), WithBackupSink(sink)).CreateBackup(ctx, standaloneOpts(t))
+			if err != nil {
+				t.Fatalf("CreateBackup: %v", err)
+			}
+			dst := newStandaloneNode(t)
+			before := dst.state(t)
+			for part := RestorePartAll; part <= RestorePartTenants; part++ {
+				var vf *BackupVerificationFailedError
+				if res, err := dst.restorer(t, sink).RestoreBackup(ctx, RestoreOptions{BackupID: info.ID, Part: part}); res != nil || !errors.As(err, &vf) || vf.ShardID != uint64(bad) {
+					t.Errorf("%s in %s: part %d = %v, %v; want artifact %d refused", name, unit, part, res, err, bad)
+				}
+			}
+			if after := dst.state(t); !maps.Equal(before, after) {
+				t.Errorf("%s in %s: the refused restore changed the target from %v to %v", name, unit, before, after)
+			}
+		}
+	}
+}
+
 // Metadata that names another backup than the one asked for refuses the
 // restore before anything is written, also when every artifact is that other
 // backup's: the restore would report one backup and import another.
