@@ -20,6 +20,8 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicraft/pkg/logdb"
@@ -40,14 +42,28 @@ const (
 	databaseShard = 8
 )
 
-// ownShards is acme's shards on this node.
-type ownShards []uint64
+// ownShards is acme's shards on this node. before and after run around the
+// call-th listing, counted from one.
+type ownShards struct {
+	shards        []uint64
+	removals      uint64
+	calls         int
+	before, after func(call int)
+}
 
-func (s ownShards) TenantShards(tenantID string) []uint64 {
+func (s *ownShards) TenantShards(tenantID string) ([]uint64, uint64) {
 	if tenantID != acme {
-		return nil
+		return nil, s.removals
 	}
-	return s
+	s.calls++
+	if s.before != nil {
+		s.before(s.calls)
+	}
+	shards, removals := slices.Clone(s.shards), s.removals
+	if s.after != nil {
+		s.after(s.calls)
+	}
+	return shards, removals
 }
 
 // unkeyedBarrier is an open barrier with the strategy that has no key.
@@ -64,8 +80,9 @@ func unkeyedBarrier(t *testing.T) *seal.StorageBarrier {
 // raftNode is a fixture with a Raft log on disk under root.
 type raftNode struct {
 	*fixture
-	wal  *database.RaftWAL
-	root string
+	wal    *database.RaftWAL
+	shards *ownShards
+	root   string
 }
 
 // newRaftNode gives a node whose barrier is node a Raft log written through
@@ -83,8 +100,9 @@ func newRaftNode(t *testing.T, node *seal.StorageBarrier, shards ...uint64) *raf
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, wal.Close()) })
 	f.reporter.RaftLog = wal
-	f.reporter.RaftShards = ownShards(shards)
-	return &raftNode{fixture: f, wal: wal, root: root}
+	own := &ownShards{shards: shards}
+	f.reporter.RaftShards = own
+	return &raftNode{fixture: f, wal: wal, shards: own, root: root}
 }
 
 // dedicate gives shardID a WAL of its own under acme's barrier.
@@ -93,9 +111,27 @@ func (n *raftNode) dedicate(t *testing.T, shardID uint64) {
 	tb, err := n.registry.GetTenant(acme)
 	require.NoError(t, err)
 	barrier := tb.Barrier().EpochBarrier()
-	db, err := database.OpenWAL(filepath.Join(n.root, "dedicated"), waldb.WithBarrier(barrier))
+	db, err := database.OpenWAL(filepath.Join(n.root, "dedicated", strconv.FormatUint(shardID, 10)), waldb.WithBarrier(barrier))
 	require.NoError(t, err)
 	require.NoError(t, n.wal.Multiplex.Register(shardID, db, barrier))
+}
+
+// stop takes shardID off the list and then closes its dedicated WAL, in the
+// order the server stops a shard.
+func (n *raftNode) stop(t *testing.T, shardID uint64) {
+	t.Helper()
+	n.shards.shards = slices.DeleteFunc(n.shards.shards, func(id uint64) bool { return id == shardID })
+	n.shards.removals++
+	db, ok := n.wal.Multiplex.Unregister(shardID)
+	require.True(t, ok)
+	require.NoError(t, db.Close())
+}
+
+// restart gives shardID its dedicated WAL back and then lists it again.
+func (n *raftNode) restart(t *testing.T, shardID uint64) {
+	t.Helper()
+	n.dedicate(t, shardID)
+	n.shards.shards = append(n.shards.shards, shardID)
 }
 
 // raftLog is the Raft-log part of acme's report.
@@ -263,5 +299,62 @@ func TestReporter_RaftLog_BarrierFormatUnderKeyedBarrier(t *testing.T) {
 		require.Nil(t, n.raftLog(ctx, t))
 		n.reporter.RaftShards = nil
 		require.Nil(t, n.raftLog(ctx, t))
+	})
+}
+
+// TestReporter_RaftLog_ShardStopsBetweenReads: a shard that stops after it was
+// listed loses its dedicated route, and the report never states the shared log
+// in its place.
+func TestReporter_RaftLog_ShardStopsBetweenReads(t *testing.T) {
+	t.Run("last shard, log without a key on a node with one", func(t *testing.T) {
+		n := newKeyedRaftNode(t, homeShard)
+		ctx := n.createKeyed(t, seal.StrategyNone, nil, "")
+		n.dedicate(t, homeShard)
+		n.shards.after = func(call int) {
+			if call == 1 {
+				n.stop(t, homeShard)
+			}
+		}
+		require.Nil(t, n.raftLog(ctx, t))
+	})
+	t.Run("one of two shards", func(t *testing.T) {
+		n := newRaftNode(t, unkeyedBarrier(t), homeShard, databaseShard)
+		ctx := n.createKeyed(t, seal.StrategyPassphrase, []byte(passphrase), "")
+		n.dedicate(t, homeShard)
+		n.dedicate(t, databaseShard)
+		n.shards.after = func(call int) {
+			if call == 1 {
+				n.stop(t, homeShard)
+			}
+		}
+		require.Equal(t, &protection.RaftLogProtection{Encrypted: true}, n.raftLog(ctx, t),
+			"the log of the shard that still runs")
+	})
+	t.Run("started again before the next listing", func(t *testing.T) {
+		n := newKeyedRaftNode(t, homeShard)
+		ctx := n.createKeyed(t, seal.StrategyNone, nil, "")
+		n.dedicate(t, homeShard)
+		n.shards.after = func(call int) {
+			if call == 1 {
+				n.stop(t, homeShard)
+			}
+		}
+		n.shards.before = func(call int) {
+			if call == 2 {
+				n.restart(t, homeShard)
+			}
+		}
+		require.Equal(t, &protection.RaftLogProtection{}, n.raftLog(ctx, t))
+	})
+	t.Run("does not settle", func(t *testing.T) {
+		n := newKeyedRaftNode(t, homeShard)
+		ctx := n.createKeyed(t, seal.StrategyPassphrase, []byte(passphrase), "")
+		n.dedicate(t, homeShard)
+		n.shards.after = func(int) {
+			n.stop(t, homeShard)
+			n.restart(t, homeShard)
+		}
+		require.Nil(t, n.raftLog(ctx, t))
+		require.Less(t, n.shards.calls, 10, "the reads are bounded")
 	})
 }
