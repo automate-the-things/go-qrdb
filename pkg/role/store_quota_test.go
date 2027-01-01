@@ -283,9 +283,9 @@ func TestRoleQuota_DeleteOfARecordAlreadyGoneFreesNothing(t *testing.T) {
 	q.requireCount(t, "acme", 1, 0)
 }
 
-// The record changes between the read and the conditional delete: the delete
-// reads it again and removes the new version.
-func TestRoleQuota_DeleteRetriesARecordThatChanged(t *testing.T) {
+// The record changes between the read and the conditional delete: it is no
+// longer the one the delete marked, so it stays, and so does its quota slot.
+func TestRoleQuota_DeleteKeepsARecordThatChanged(t *testing.T) {
 	kv := &quotaFaultKV{memKVStore: newMemKVStore()}
 	q := newMemQuota(1)
 	s := newMeteredRoleStore(t, kv, q)
@@ -302,14 +302,14 @@ func TestRoleQuota_DeleteRetriesARecordThatChanged(t *testing.T) {
 		}
 		return false, false, nil
 	}
-	if err := s.DeleteRole(ctx, "ops-id"); err != nil {
-		t.Fatalf("DeleteRole: %v", err)
+	if err := s.DeleteRole(ctx, "ops-id"); !errors.Is(err, tenant.ErrConcurrentUpdate) {
+		t.Fatalf("DeleteRole = %v, want tenant.ErrConcurrentUpdate", err)
 	}
-	if tries != 2 {
-		t.Fatalf("conditional deletes = %d, want 2", tries)
+	if tries != 1 {
+		t.Fatalf("conditional deletes = %d, want 1", tries)
 	}
-	q.requireCount(t, "acme", 0, 1)
-	requireRoleStored(t, kv.memKVStore, "ops-id", false)
+	q.requireCount(t, "acme", 1, 0)
+	requireRoleStored(t, kv.memKVStore, "ops-id", true)
 }
 
 func TestRoleQuota_AFailedDeleteKeepsTheSlot(t *testing.T) {
