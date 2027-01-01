@@ -1111,7 +1111,7 @@ holds on every path that writes a user and with or without the gate:
   user exactly as for any other, so no binding grants anything outside its
   holder's tenant. Any other is refused with `*user.RoleBindingTenantError`
   (`InvalidArgument`, 400). This does not by itself confine a system-tenant
-  Admin: `tenant.EffectiveTenant` / `tenant.OwningTenant` route a
+  Admin: `tenant.EffectiveTenant` routes a
   system-tenant caller into the tenant a request names and the ScopeSelf rule
   admits it there, so it can still administer a tenant's users and roles.
   That gap is the strict tenant-isolation design's to close.
@@ -1338,7 +1338,7 @@ every operation — ambient-self throughout: a RoleBinding is confined to its
 holder's own tenant, so there is no per-request target to resolve. `transport_identity_authz.go` carries the user/role entry
 checks (`authorizeUserTarget`/`authorizeRoleTarget`), which authorize in the
 caller's own tenant and rely on the routed user/role service
-(`tenant.OwningTenant`) to confine a by-id lookup. `transport_authz_coverage_test.go`'s
+to confine a by-id lookup to it. `transport_authz_coverage_test.go`'s
 `TestTransportClientAuthorizationSurface_CoversEveryMethod` widens the
 tenant-only buildgate above to reflect over every exported method of the
 concrete `*Transport` type (not `transport.Client`, which omits RAG,

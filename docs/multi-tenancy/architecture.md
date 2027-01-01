@@ -843,9 +843,6 @@ weakens that promise:
   these records instead.
 - **Seal metadata.** The tenant's SO PIN commitment (`__sys:so-pin-commit/`)
   is in the system store, outside every tenant barrier.
-- **Routing.** The keyspace of the global identity index is still in the system
-  tenant. No by-id call reads or writes it; the migration of early auth-factor
-  records still reads it.
 
 Two more facts make it worse:
 
@@ -950,7 +947,6 @@ is in
 | Permission-scope overrides | home store | home store |
 | DEK keyring | home store | home store |
 | Named credentials (`credentials:*`) | home store, the store of record; the tenant barrier on each node is read once, as the migration source of records under the old layout. A `prefix` tenant has no dedicated barrier and is refused ([../credentials/architecture.md](../credentials/architecture.md#tenant-stores)) | home store |
-| Identity index (user and role id → tenant) | `system/__sys:identity_idx/…` | **removed**; see [Identity routing without a global index](#identity-routing-without-a-global-index) |
 | Tenant CA private key and CA certificate | home store; the public CA certificate is also published at `__sys:cert_ca_pub/{t}/` | home store, with the public certificate published |
 | Issued-certificate records | home store | home store |
 | Revocation of tenant-issued certificates | `__sys:certs_revoked/{serial}` (global) | home store, enforced by the serving replicas when they authenticate the tenant's users |
@@ -1169,24 +1165,15 @@ one.**
 
 ### Identity routing without a global index
 
-The global id → tenant index exists so that a by-id operation from a
-system-tenant caller can find the tenant that holds the id. Under this design,
-by-id operations never cross tenants:
+No store maps an id to its tenant, and a by-id operation never crosses tenants:
 
 - **An id is resolved in the caller's own tenant.** A caller can only act in
   its own tenant, so the question "which store?" always has one answer.
-- **Role-id capture becomes impossible by construction.** The index's claims
-  exist to stop one tenant redirecting another tenant's by-id routing. With no
-  shared routing table, there is nothing to redirect.
+- **One tenant cannot capture another's role id.** Two tenants may hold the same
+  id, and no shared table exists that a claim on it could redirect.
 - **Under `operator-access`, an operator names the tenant explicitly**
   (`qrdb users get --tenant acme <id>`). The id is resolved in that tenant's
   store, on that tenant's serving set.
-
-The design removes `tenant.IdentityIndex`, `tenant.OwningTenant` and the
-system-namespace index records. An isolated tenant already keeps no index
-entry; its ids are resolved in its own home store. The shared tenants'
-entries go with the index itself (status in
-[engineering.md](engineering.md#remaining-work)).
 
 ### Trusted domains
 
