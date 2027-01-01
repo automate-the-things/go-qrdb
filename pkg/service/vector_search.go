@@ -287,14 +287,15 @@ func (s *candidateSearch) ask(ctx context.Context, width int) ([]*interfaces.HNS
 
 // accept keeps the first K hits the request accepts. more is false when a
 // wider round cannot add to the answer: it is full, or a hit fell below the
-// score bound and every further one is farther away still.
+// score bound and every further one is farther away still, which
+// matchMayFollowCutoff rules out for an index of codes.
 func (s *candidateSearch) accept(ctx context.Context, hits []*interfaces.HNSWSearchResult) (results []*VectorSearchResult, more bool, err error) {
 	results = make([]*VectorSearchResult, 0, min(len(hits), s.req.K))
 	needsVector := s.req.IncludeVectors || s.req.IncludeMetadata || len(s.req.MetadataFilter) > 0
 	for _, hit := range hits {
 		score := similarityScore(s.metric, hit.Distance)
 		if s.req.MinScore != nil && !(score >= *s.req.MinScore) {
-			return results, false, nil
+			return results, s.matchMayFollowCutoff(), nil
 		}
 		if s.exclude != nil && hit.ID == *s.exclude {
 			continue
@@ -315,6 +316,15 @@ func (s *candidateSearch) accept(ctx context.Context, hits []*interfaces.HNSWSea
 		}
 	}
 	return results, true, nil
+}
+
+// matchMayFollowCutoff reports whether a wider round can offer a match above
+// the score bound after this one offered a hit below it. An index of codes
+// orders only what it offered by exact distance, so a filtered search of one
+// goes on until it has K matches or every vector.
+func (s *candidateSearch) matchMayFollowCutoff() bool {
+	coded, ok := s.index.(interface{ holdsCodes() bool })
+	return ok && coded.holdsCodes() && len(s.req.MetadataFilter) > 0
 }
 
 // fill puts what the request asked for into result and reports whether the

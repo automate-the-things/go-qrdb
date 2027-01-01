@@ -183,6 +183,29 @@ func TestVectorSearch_FilterReachesMatchesBehindNearerOnes(t *testing.T) {
 	}
 }
 
+// TestVectorSearch_FilteredCodesSearchGoesOnPastTheBound has two codes. The
+// match shares its code with far vectors, so every vector of the other code is
+// offered before it, all of them below the score bound.
+func TestVectorSearch_FilteredCodesSearchGoesOnPastTheBound(t *testing.T) {
+	const each, match = 150, 1000
+	vecs, kinds := map[uint64][]float32{match: {0, -1.6}}, map[uint64]string{match: "match"}
+	for i := uint64(1); i <= each; i++ {
+		jitter := float32(i) / (100 * each)
+		// The index trains on the first vectors, so they take turns.
+		vecs[2*i], kinds[2*i] = []float32{jitter, 5}, "other"
+		vecs[2*i+1], kinds[2*i+1] = []float32{jitter, -8}, "other"
+	}
+	svc := newOptionService(t, vector.NamespaceInfo{
+		Dimension: 2, DistanceMetric: "L2", IndexType: "IVF_PQ",
+		IndexConfig: map[string]string{"num_centroids": "1", "num_subvectors": "1", "num_bits": "1"},
+	}, vecs, kinds)
+	bound := float32(0.3)
+	resp, err := svc.SearchSimilar(context.Background(), &SearchSimilarRequest{Namespace: "opts", QueryVector: []float32{0, 0}, K: 1,
+		MetadataFilter: map[string]interface{}{"kind": "match"}, MinScore: &bound})
+	require.NoError(t, err)
+	assert.Equal(t, []uint64{match}, resultIDs(resp.Results))
+}
+
 func TestVectorSearch_ExcludeSelfStillReturnsK(t *testing.T) {
 	vecs := map[uint64][]float32{1: {1, 0}, 2: {2, 0}, 3: {3, 0}, 4: {4, 0}}
 	svc := newOptionService(t, vector.NamespaceInfo{Dimension: 2, DistanceMetric: "L2", IndexType: "FLAT"}, vecs, nil)
