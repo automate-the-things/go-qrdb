@@ -905,13 +905,16 @@ func (s *kvRoleStore) loadRoleByName(ctx context.Context, tenantID, name string)
 // requires the record to be the one the repair read. A rename or a delete that
 // comes first refuses the step, and the repair writes nothing.
 //
-// On any other store the repair claims the name index, reads the record again
-// and gives its claim back when the record no longer carries the name; the
-// tenant index follows. A rename between the two reads therefore leaves no
-// entry. The steps are separate, so a repair cannot promise that for a claim
-// it stopped after or failed to give back, which it returns as an error, nor
-// for a record that changes after the second read. A rename that runs then
-// removes the entry, or reports it as *IndexCompensationError.
+// On any other store the repair claims the name index and then the tenant
+// index, and reads the record again after each. It gives back what it wrote
+// when the record no longer carries the name or is marked for deletion. The
+// steps are separate, so a repair cannot promise that for an entry it stopped
+// after or failed to give back, which it returns as an error, nor for a record
+// that changes after the last read. A delete that runs then removes both
+// entries, and a rename removes the name entry or reports it as
+// *IndexCompensationError.
+//
+// A role marked for deletion is refused with *RoleDeletingError.
 func (s *kvRoleStore) RepairIndexes(ctx context.Context, r *Role) error {
 	if r == nil || r.ID == "" || r.Name == "" {
 		return &ValidationError{Field: "role", Reason: "id and name must not be empty"}
@@ -935,6 +938,11 @@ func (s *kvRoleStore) RepairIndexes(ctx context.Context, r *Role) error {
 	}
 	if stored.Name != r.Name || stored.TenantID != tenantID {
 		return &ValidationError{Field: "role", Reason: "does not match the stored record under its id"}
+	}
+	// The delete removes the entries before the record, so entries written for
+	// a marked record would outlive it.
+	if stored.Deleting {
+		return &RoleDeletingError{ID: r.ID, Op: "repaired"}
 	}
 
 	guarded, ok := s.store.(kvstore.MultiGuardedBatchKVStore)
@@ -1011,21 +1019,40 @@ func (s *kvRoleStore) repairByKey(ctx context.Context, r *Role) error {
 			return err
 		}
 	}
-	carried, err := s.recordCarries(ctx, r.ID, nameKey)
+	var written []string
+	if claimed {
+		written = append(written, nameKey)
+	}
+	if err := s.confirmRepair(ctx, r.ID, nameKey, written, idBytes); err != nil {
+		return err
+	}
+	tenantKey := tenantIndexKey(r.TenantID, r.ID)
+	added, err := atomicStore.PutIfAbsent(ctx, tenantKey, idBytes)
+	if err != nil {
+		return &StoreError{Op: "repair_indexes", Detail: "put tenant index", Err: err}
+	}
+	if !added {
+		return nil
+	}
+	// A delete reads the entries after its mark. A record without the mark
+	// here means that a later delete finds both.
+	return s.confirmRepair(ctx, r.ID, nameKey, append(written, tenantKey), idBytes)
+}
+
+// confirmRepair returns nil while the record of the role id carries the name
+// that nameKey indexes and is not marked for deletion. Otherwise it gives the
+// entries back that the repair wrote, and reports the repair as overtaken.
+func (s *kvRoleStore) confirmRepair(ctx context.Context, id, nameKey string, written []string, idBytes []byte) error {
+	carried, deleting, err := s.recordCarries(ctx, id, nameKey)
 	if err != nil {
 		return newStoreError("repair_indexes", "primary lookup after the claim", err)
 	}
-	if !carried {
-		overtaken := errRepairOvertaken()
-		if claimed {
-			overtaken.Err = errors.Join(s.releaseClaims(ctx, []string{nameKey}, idBytes)...)
-		}
-		return overtaken
+	if carried && !deleting {
+		return nil
 	}
-	if _, err := atomicStore.PutIfAbsent(ctx, tenantIndexKey(r.TenantID, r.ID), idBytes); err != nil {
-		return &StoreError{Op: "repair_indexes", Detail: "put tenant index", Err: err}
-	}
-	return nil
+	overtaken := errRepairOvertaken()
+	overtaken.Err = errors.Join(s.releaseClaims(ctx, written, idBytes)...)
+	return overtaken
 }
 
 // errRepairOvertaken reports a repair whose record changed after it was read.
@@ -1034,17 +1061,17 @@ func errRepairOvertaken() *StoreError {
 }
 
 // recordCarries reports whether the record of the role id is stored and
-// carries the name that nameKey indexes.
-func (s *kvRoleStore) recordCarries(ctx context.Context, id, nameKey string) (bool, error) {
+// carries the name that nameKey indexes, and whether it is marked Deleting.
+func (s *kvRoleStore) recordCarries(ctx context.Context, id, nameKey string) (carried, deleting bool, err error) {
 	data, err := s.store.Get(ctx, primaryKey(id))
 	if err != nil || data == nil {
-		return false, err
+		return false, false, err
 	}
 	var stored Role
 	if err := json.Unmarshal(data, &stored); err != nil {
-		return false, err
+		return false, false, err
 	}
-	return nameIndexKey(stored.TenantID, stored.Name) == nameKey, nil
+	return nameIndexKey(stored.TenantID, stored.Name) == nameKey, stored.Deleting, nil
 }
 
 // requireNameIndexHeldBy returns nil when nameKey points to r.ID,
@@ -1270,7 +1297,7 @@ func (s *kvRoleStore) releaseOldName(ctx context.Context, r *Role, old kvstore.G
 	var failures []error
 	switch {
 	case bytes.Equal(old.Value, idBytes):
-		again, err := s.recordCarries(rctx, r.ID, old.Key)
+		again, _, err := s.recordCarries(rctx, r.ID, old.Key)
 		switch {
 		case err != nil:
 			failures = []error{err}

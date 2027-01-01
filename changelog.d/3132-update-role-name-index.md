@@ -19,6 +19,9 @@ Fixed:
   `RepairIndexes` writes index entries only for the record it read, and
   returns an error when a rename comes first. A rename leaves and reports an
   old entry that the stored record names.
+- **`RepairIndexes` refuses a role that is being deleted (#3132).** It returns
+  a `RoleDeletingError`, and gives back the entries it wrote when the delete
+  starts during the repair.
 - **A role name that is not valid UTF-8 is refused on create and on rename
   (#3132).** The name index and the record kept different spellings of it, so
   the role was found under neither.

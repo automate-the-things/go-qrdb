@@ -368,7 +368,7 @@ func (e *ResolverRequiredError) Error() string {
 // are refused.
 type RoleDeletingError struct {
 	ID string
-	// Op is the refused operation: "assigned" or "updated".
+	// Op is the refused operation: "assigned", "updated" or "repaired".
 	Op string
 }
 
