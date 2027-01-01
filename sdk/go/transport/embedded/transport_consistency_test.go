@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package embedded
 
@@ -329,9 +328,9 @@ func TestEmbedded_Get_PlainWhenNoOpts(t *testing.T) {
 func TestEmbedded_Get_WithConsistencyUsesConsistencyMethod(t *testing.T) {
 	svc := newCaptureKVSvc()
 	// Seed via the underlying store so Put doesn't set called.
-	svc.mockKVService.mu.Lock()
-	svc.mockKVService.store["k"] = []byte("v")
-	svc.mockKVService.mu.Unlock()
+	svc.mockKVService.Mu.Lock()
+	svc.mockKVService.Store["k"] = []byte("v")
+	svc.mockKVService.Mu.Unlock()
 
 	tr, err := New(svc, &mockAdminService{})
 	if err != nil {
@@ -357,9 +356,9 @@ func TestEmbedded_Get_WithConsistencyUsesConsistencyMethod(t *testing.T) {
 func TestEmbedded_Get_EventualSetsAllowStale(t *testing.T) {
 	svc := newCaptureKVSvc()
 	// Seed via the underlying store so no prior method sets called.
-	svc.mockKVService.mu.Lock()
-	svc.mockKVService.store["k"] = []byte("v")
-	svc.mockKVService.mu.Unlock()
+	svc.mockKVService.Mu.Lock()
+	svc.mockKVService.Store["k"] = []byte("v")
+	svc.mockKVService.Mu.Unlock()
 
 	tr, err := New(svc, &mockAdminService{})
 	if err != nil {

@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package sdk
 
@@ -56,13 +55,35 @@ const (
 var CredentialKey = auth.CredentialKey
 
 // ---------------------------------------------------------------------------
-// Attestation (the server-owned attest_* metadata namespace)
+// Attestation (the server-owned attest_* and passkey_* metadata namespaces)
 // ---------------------------------------------------------------------------
 
 // ReservedMetadataPrefix is the AuthFactor.Metadata namespace only the server
 // writes. Caller-supplied keys under it are refused on Add and Rotate over
 // every transport; see ReservedMetadataKeyError.
 const ReservedMetadataPrefix = auth.ReservedMetadataPrefix
+
+// PasskeyMetadataPrefix is the server-owned AuthFactor.Metadata namespace of
+// the passkey record. Keys under it are refused on Add and Rotate over every
+// transport; see ReservedMetadataKeyError.
+const PasskeyMetadataPrefix = auth.PasskeyMetadataPrefix
+
+// Metadata keys inside PasskeyMetadataPrefix, on a fido2 factor. The host that
+// ran the enrollment ceremony hands them to AttestationRecorder, the one path
+// that accepts them.
+const (
+	// MetadataPasskeyPublicKey holds the credential's COSE public key, as
+	// base64 raw-URL.
+	MetadataPasskeyPublicKey = auth.MetadataPasskeyPublicKey
+
+	// MetadataPasskeyFlags holds the authenticator data flags byte seen at
+	// enrollment, in decimal.
+	MetadataPasskeyFlags = auth.MetadataPasskeyFlags
+
+	// MetadataPasskeySignCount holds the authenticator's 32-bit signature
+	// counter, in decimal.
+	MetadataPasskeySignCount = auth.MetadataPasskeySignCount
+)
 
 // Metadata keys inside ReservedMetadataPrefix that the server writes. Read
 // them with these names; never write them -- AttestationRecorder is the one
@@ -112,8 +133,9 @@ type InvalidAttestationError = auth.InvalidAttestationError
 var ErrInvalidAttestation = auth.ErrInvalidAttestation
 
 // ReservedMetadataKeyError is returned by Add and Rotate when caller-supplied
-// factor metadata carries a key inside ReservedMetadataPrefix. It names the
-// key and the prefix.
+// factor metadata carries a key inside ReservedMetadataPrefix or
+// PasskeyMetadataPrefix, and by AttestationRecorder for a key there it does not
+// accept. It names the key and the prefix.
 type ReservedMetadataKeyError = auth.ReservedMetadataKeyError
 
 // ErrReservedMetadata is the sentinel ReservedMetadataKeyError unwraps to.

@@ -1,20 +1,23 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package rest
 
-import "net/http"
+import (
+	"net/http"
+
+	"github.com/jeremyhahn/go-qrdb/internal/requestpath"
+)
 
 // canonicalPathMiddleware makes every layer of the REST stack route and
 // authorize on ONE path: the decoded r.URL.Path.
@@ -41,6 +44,10 @@ import "net/http"
 // addressable through a single-segment route -- the handlers split the decoded
 // path -- and now simply routes as the path it decodes to.
 //
+// The path as sent stays in the request context (internal/requestpath) for the
+// DPoP target URI, which the client signed with its escapes. No routing or
+// authorization reads it.
+//
 // The request is copied, not mutated: middleware must not change the caller's
 // *http.Request.
 func canonicalPathMiddleware(next http.Handler) http.Handler {
@@ -48,7 +55,7 @@ func canonicalPathMiddleware(next http.Handler) http.Handler {
 		if r.URL.RawPath != "" {
 			u := *r.URL
 			u.RawPath = ""
-			r2 := r.WithContext(r.Context())
+			r2 := r.WithContext(requestpath.WithSent(r))
 			r2.URL = &u
 			r = r2
 		}

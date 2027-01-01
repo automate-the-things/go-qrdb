@@ -1,24 +1,21 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package wiring
 
 import (
 	"bytes"
 	"context"
-	"crypto/aes"
-	"crypto/cipher"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -46,61 +43,9 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/cert/certtest"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 )
-
-// ---------------------------------------------------------------------------
-// Test barrier
-// ---------------------------------------------------------------------------
-
-// testBarrier is a real AES-GCM seal.EncryptionBarrier, so the certificate
-// authority under test performs genuine wrap/unwrap of its CA key rather than
-// running against a pass-through.
-type testBarrier struct {
-	key    []byte
-	sealed atomic.Bool
-}
-
-func newTestBarrier(t *testing.T) *testBarrier {
-	t.Helper()
-	key := make([]byte, 32)
-	_, err := io.ReadFull(rand.Reader, key)
-	require.NoError(t, err)
-	return &testBarrier{key: key}
-}
-
-func (b *testBarrier) aead() (cipher.AEAD, error) {
-	block, err := aes.NewCipher(b.key)
-	if err != nil {
-		return nil, err
-	}
-	return cipher.NewGCMWithRandomNonce(block)
-}
-
-func (b *testBarrier) Encrypt(plaintext []byte) ([]byte, error) {
-	if b.sealed.Load() {
-		return nil, &cert.BarrierSealedError{}
-	}
-	gcm, err := b.aead()
-	if err != nil {
-		return nil, err
-	}
-	// #nosec G407 -- the nonce argument MUST be nil here: this AEAD is cipher.NewGCMWithRandomNonce, which samples a fresh 96-bit nonce inside the FIPS module on every Seal and prepends it to the ciphertext. gosec reads the nil as a hardcoded IV; passing anything else makes Seal panic.
-	return gcm.Seal(nil, nil, plaintext, nil), nil
-}
-
-func (b *testBarrier) Decrypt(ciphertext []byte) ([]byte, error) {
-	if b.sealed.Load() {
-		return nil, &cert.BarrierSealedError{}
-	}
-	gcm, err := b.aead()
-	if err != nil {
-		return nil, err
-	}
-	return gcm.Open(nil, nil, ciphertext, nil)
-}
-
-func (b *testBarrier) IsSealed() bool { return b.sealed.Load() }
 
 // ---------------------------------------------------------------------------
 // End-to-end: issue -> authenticate -> revoke -> refuse
@@ -110,14 +55,14 @@ func (b *testBarrier) IsSealed() bool { return b.sealed.Load() }
 // certificate it issued.
 type revocationFixture struct {
 	provider *cert.DefaultCertProvider
-	barrier  *testBarrier
+	barrier  *sealtest.AEADBarrier
 	serial   string
 	peer     *x509.Certificate
 }
 
 func newRevocationFixture(t *testing.T, username, tenantID string) *revocationFixture {
 	t.Helper()
-	barrier := newTestBarrier(t)
+	barrier := sealtest.NewAEADBarrier(t)
 	// The trust domain makes the provider issue the SPIFFE ID SAN agreeing
 	// with the OU, which TenantFromClientCert requires of every client cert.
 	provider := cert.NewDefaultProvider(kvstoretest.NewGuardedMemoryStore(), barrier,
@@ -249,7 +194,7 @@ func TestRevocation_SealedBarrierDoesNotLockOutTheOperator(t *testing.T) {
 	// state is unreadable, not because there was nothing to find.
 	_, err := f.provider.RevokeCert(context.Background(), f.serial)
 	require.NoError(t, err)
-	f.barrier.sealed.Store(true)
+	f.barrier.SealWith(&cert.BarrierSealedError{})
 
 	handler := mw.RESTMiddleware(statusRoutes(), http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -261,7 +206,7 @@ func TestRevocation_SealedBarrierDoesNotLockOutTheOperator(t *testing.T) {
 		"a sealed barrier must not lock every mTLS caller out of the unseal path")
 
 	// And the moment the barrier opens, the revocation takes effect.
-	f.barrier.sealed.Store(false)
+	f.barrier.Unseal()
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, f.request())
 	assert.Equal(t, http.StatusUnauthorized, rec.Code,

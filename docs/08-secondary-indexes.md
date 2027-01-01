@@ -380,7 +380,7 @@ contiguous prefix of its fields:
 | Query Pattern | Usable? | Plan Type |
 |---|---|---|
 | `A = ?` | **No** (a compound plan needs 2+ matched fields) | Falls back to single-field |
-| `A = ? AND B = ?` | Yes (2 field prefix) | CompoundIndexLookup |
+| `A = ? AND B = ?` | Yes (2 field prefix) | CompoundIndexScan |
 | `A = ? AND B = ? AND C = ?` | Yes (full match) | CompoundIndexLookup |
 | `A = ? AND B > ?` | Yes (prefix + range) | CompoundIndexScan |
 | `B = ?` alone | **No** (no leading prefix) | Falls back to single-field |

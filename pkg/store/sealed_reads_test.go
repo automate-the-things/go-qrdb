@@ -1,5 +1,15 @@
 // Copyright (c) 2025 Jeremy Hahn
-// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package store_test
 
@@ -17,6 +27,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
 	"github.com/jeremyhahn/go-qrdb/pkg/statedigest"
 	"github.com/jeremyhahn/go-qrdb/pkg/statemachine"
 	pebbleStorage "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
@@ -29,7 +40,7 @@ import (
 // snapshot context prepared while the barrier was still unsealed.
 func openSealedStateMachine(t *testing.T) (*store.PebbleStateMachine, interface{}) {
 	t.Helper()
-	barrier := newTestBarrier(t, t.TempDir())
+	barrier := sealtest.UnsealedBarrier(t)
 	var opts pebble.Options
 	store.WithEncryptor(atrest.New(barrier))(&opts)
 	s := store.NewPebbleStateMachine(&opts)
@@ -114,18 +125,14 @@ func TestPebbleStateMachine_SealedStoreRefusesReads(t *testing.T) {
 	wantSealed(t, "SaveSnapshot", err)
 }
 
-// TestPebbleStateMachine_SealedStoreRefusesIndexCreate proves an index create
-// applied on a sealed store refuses before it scans the store for its
-// backfill or rescope check.
-func TestPebbleStateMachine_SealedStoreRefusesIndexCreate(t *testing.T) {
+// TestPebbleStateMachine_SealedStoreRefusesIndexList proves the index list
+// Lookup refuses on a sealed store. The index create half lives in
+// TestPebbleStateMachine_IndexCreateRefusesBarrierSealedAfterAdmission
+// (sealed_index_gate_test.go): an Update sealed before admission refuses at
+// admission whatever the create handler does, so it must seal after.
+func TestPebbleStateMachine_SealedStoreRefusesIndexList(t *testing.T) {
 	s, _ := openSealedStateMachine(t)
-	create, err := protocol.EncodeIndexCreateOpts("by_team2", "team", protocol.IndexCreateOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = s.Update(context.Background(), []sm.Entry{{Index: 3, Cmd: create}}, make([]sm.Result, 1))
-	wantSealed(t, "Update index create", err)
-	_, err = s.Lookup(context.Background(), index.IndexListRequest{})
+	_, err := s.Lookup(context.Background(), index.IndexListRequest{})
 	wantSealed(t, "Lookup index list", err)
 }
 
@@ -136,7 +143,7 @@ func TestPebbleStateMachine_SealedStoreRefusesIndexCreate(t *testing.T) {
 // (#1798). The same MVCCStateMachine backs a standalone store and every raft
 // replica (ruling 1350), so the refusal holds in both modes.
 func TestMVCCStateMachine_SealedStoreRefusesSnapshotHashAndDigest(t *testing.T) {
-	barrier := newTestBarrier(t, t.TempDir())
+	barrier := sealtest.UnsealedBarrier(t)
 	var opts pebble.Options
 	store.WithEncryptor(atrest.New(barrier))(&opts)
 	s := store.NewMVCCStateMachine(&opts)

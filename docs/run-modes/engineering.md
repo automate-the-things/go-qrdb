@@ -266,6 +266,21 @@ a typed error, not a silent no-op.
 | Run mode | Structurally possible? | `mode: standalone \| raft`; raft-only features are not composed in standalone |
 | Config | Operator-enabled? | Each feature's config section; `enabled` on `mvcc`/`watch`/`lease` disables it in either mode |
 
+The config gate turns off what a node serves, not what it builds. With
+`mvcc.enabled`, `watch.enabled` or `lease.enabled` set to `false` the node
+still builds the MVCC engine, the lessor and the watch hub, and its own uses of
+them keep working (locks for cluster join, the catalog watch, lease expiry,
+membership). A caller of a service that is off is refused with
+`service.CapabilityUnsupportedError`, whose message names the key, on every
+transport, the embedded one included. The lock service is off, and refused the
+same way, when `lease` or `watch` is off. The capability report and the refusal
+are read from the one sealed profile, so they agree on the daemon and on an
+embedded node, in standalone and in Raft mode. The etcd listener serves no
+watch or lease for a database whose gate is off, and a configuration with
+`mvcc.enabled: false` and an etcd listener is refused at load with a
+validation error that names both keys. The three keys are never removed and
+never ignored.
+
 ## Standalone: what is and is not served
 
 **Served** — the whole per-database data plane:

@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 import {
     ceremonyOfficerWire,
@@ -370,6 +369,7 @@ import {
     ConnectionChangedError,
     UnsupportedOptionError,
 } from './errors.js';
+import { auditEventsQuery } from './audit.js';
 import type { AuditFilter, AuditPage, AuditVerifyResult, ChainContinuityResult } from './audit.js';
 import {
     createGroupWire,
@@ -1607,7 +1607,18 @@ export class RestClient implements Client {
                 // scanResult.entries as an array regardless of transport.
                 // Its keys are the indexed values, so they are read as sent.
                 const raw = await this.fetchRawJSON<{ entries?: Record<string, string[]> }>(
-                    `/index/scan${buildQuery({ index_name: indexName, start, end })}`,
+                    '/index/scan',
+                    {
+                        method: 'POST',
+                        // An empty bound is this method's open bound, and the
+                        // server's is an absent one: JSON.stringify leaves
+                        // undefined fields out.
+                        ...jsonBody({
+                            indexName,
+                            start: start || undefined,
+                            end: end || undefined,
+                        }),
+                    },
                 );
                 const entries = raw.entries ?? {};
                 return {
@@ -3860,15 +3871,7 @@ export class RestClient implements Client {
         return {
             query: async (f: AuditFilter = {}): Promise<AuditPage> => {
                 this.ensureConnected();
-                const snake = deepCamelToSnake(f) as Record<string, unknown>;
-                const params = new URLSearchParams();
-                for (const [k, v] of Object.entries(snake)) {
-                    if (v !== undefined && v !== null && v !== '') {
-                        params.set(k, String(v));
-                    }
-                }
-                const query = params.size > 0 ? `?${params.toString()}` : '';
-                return this.fetchJSON<AuditPage>(`/v1/audit/events${query}`);
+                return this.fetchJSON<AuditPage>(`/v1/audit/events${auditEventsQuery(f)}`);
             },
             verifyChain: async (): Promise<AuditVerifyResult> => {
                 this.ensureConnected();

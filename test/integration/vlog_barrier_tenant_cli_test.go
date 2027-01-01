@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 //go:build integration
 
@@ -115,8 +114,8 @@ func TestVlog_CLI_BarrierDatabase_PerProtocol(t *testing.T) {
 	}
 }
 
-// TestVlog_CLI_BarrierDatabase_Standalone_PerProtocol is the standalone half
-// of option A (ruling 1234): a standalone node has no Raft group, so a
+// TestVlog_CLI_BarrierDatabase_Standalone_PerProtocol covers a barrier
+// database's logs on a standalone node, which has no Raft group, so a
 // barrier database's logs live in the node's local store, each entry and the
 // signing key sealed under the database's barrier key. Every verb is served
 // unsealed, refused sealed, and the log is unchanged after the unseal; no
@@ -358,7 +357,7 @@ func testVlogBarrierTenantOverProtocol(t *testing.T, node *multiProtoNode, proto
 
 // testVlogBarrierTenantNamedDatabase drives a log in a named database of the
 // barrier tenant: its logs are proposed to the tenant's home group, which is
-// where the database's drop fence is kept (go-qrdb#1655), so a live
+// where the database's drop fence is kept, so a live
 // database serves them, and once it is dropped and created again its old
 // log is gone and a new one is created under the new incarnation.
 func testVlogBarrierTenantNamedDatabase(t *testing.T, node *multiProtoNode, proto multiProtocol, conn []string) {

@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package service
 
@@ -100,8 +99,8 @@ func TestKVService_GuardsEnforced_UngatedHost(t *testing.T) {
 }
 
 // A gated Host carries the guard only for a group whose gate has enabled
-// guarded writes; for any other group guardCommand drops it, and
-// GuardsEnforced has to say so.
+// guarded writes; for any other group guardCommand drops a drop fence and
+// refuses every other guard, and GuardsEnforced has to say so.
 func TestKVService_GuardsEnforced_FollowsTheGroupGate(t *testing.T) {
 	inner, _ := recordingHost(sm.Result{})
 	host := &gatedHost{mockHost: inner, enabled: map[uint64]bool{1: true}}
@@ -109,7 +108,7 @@ func TestKVService_GuardsEnforced_FollowsTheGroupGate(t *testing.T) {
 		t.Fatal("GuardsEnforced = false for a group with guarded writes enabled")
 	}
 	if NewKVService(host, 2).(*KVService).GuardsEnforced() {
-		t.Fatal("GuardsEnforced = true for a group whose gate drops the guard")
+		t.Fatal("GuardsEnforced = true for a group whose gate does not enable guarded writes")
 	}
 }
 

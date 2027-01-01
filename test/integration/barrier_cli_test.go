@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 //go:build integration
 
@@ -966,20 +965,17 @@ func (n *sealNodeAllTransports) waitForFullBoot(t *testing.T) {
 // attempt uses a fresh client so a failed dial leaves no state behind.
 func (n *sealNodeAllTransports) waitForProtocolServing(t *testing.T, proto multiProtocol, timeout time.Duration) {
 	t.Helper()
-	deadline := time.Now().Add(timeout)
 	var lastErr error
-	for time.Now().Before(deadline) {
+	if !pollUntil(timeout, 250*time.Millisecond, func() bool {
 		client := sealNodeAdminClient(t, n, proto)
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		lastErr = client.Connect(ctx)
 		cancel()
 		client.Close()
-		if lastErr == nil {
-			return
-		}
-		time.Sleep(250 * time.Millisecond)
+		return lastErr == nil
+	}) {
+		t.Fatalf("[%s] full server not serving within %v: %v", proto.name, timeout, lastErr)
 	}
-	t.Fatalf("[%s] full server not serving within %v: %v", proto.name, timeout, lastErr)
 }
 
 func (n *sealNodeAllTransports) endpointFor(proto multiProtocol) endpoint {

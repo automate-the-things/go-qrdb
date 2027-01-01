@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 //go:build integration
 
@@ -37,6 +36,33 @@ import (
 // heartbeat and vote from the founder as missing_identity, and no leader is
 // ever elected.
 func TestCluster_OneNodeManagedTLSFounderGrows(t *testing.T) {
+	growOneNodeFounder(t, growOptions{joinerNamesFounder: true, addNamesIdentity: true})
+}
+
+// TestCluster_JoinedNodeAddedWithoutIdentity adds the joined node without
+// --identity: the member that signed its request recorded the key.
+func TestCluster_JoinedNodeAddedWithoutIdentity(t *testing.T) {
+	growOneNodeFounder(t, growOptions{joinerNamesFounder: true})
+}
+
+// TestCluster_JoinerStartsWithoutMemberIdentities starts the joiner without
+// --member-identities: the reply with its certificate names the members.
+func TestCluster_JoinerStartsWithoutMemberIdentities(t *testing.T) {
+	growOneNodeFounder(t, growOptions{addNamesIdentity: true})
+}
+
+// growOptions says which identities the administrator hands around.
+type growOptions struct {
+	// joinerNamesFounder starts the joiner with --member-identities.
+	joinerNamesFounder bool
+	// addNamesIdentity adds the joiner with --identity.
+	addNamesIdentity bool
+}
+
+// growOneNodeFounder founds a cluster with one node, joins a second one to it
+// and requires that both serve each other's writes.
+func growOneNodeFounder(t *testing.T, opts growOptions) {
+	t.Helper()
 	bin := buildBinary(t)
 	cli := buildCLIBinary(t)
 
@@ -140,22 +166,28 @@ func TestCluster_OneNodeManagedTLSFounderGrows(t *testing.T) {
 	}
 	var minted mintJoinTokenCLIResponse
 	decodeJSON(t, out, &minted)
-	startNode(t, bin, append(nodeArgs(1, grownPeers),
+	joinerArgs := append(nodeArgs(1, grownPeers),
 		"--join",
-		"--member-identities", fmt.Sprintf("1=%s", founderIdentity),
 		"--bootstrap-join-token-file", writeTokenFile(t, minted.Token),
 		"--bootstrap-spki-pin", founderPin,
 		"--bootstrap-addr", fmt.Sprintf("127.0.0.1:%d", listeners[0].restPort),
 		"--bootstrap-join-url", listeners[0].adminURL(),
-	), "[fgrow-node2] ")
+	)
+	if opts.joinerNamesFounder {
+		joinerArgs = append(joinerArgs, "--member-identities", fmt.Sprintf("1=%s", founderIdentity))
+	}
+	startNode(t, bin, joinerArgs, "[fgrow-node2] ")
 	joinerLeaf := filepath.Join(dataDirs[1], "node-cert.pem")
 	waitForFile(t, joinerLeaf, 30*time.Second)
 	joinerIdentity, _ := nodeIdentityAndPin(t, joinerLeaf)
 
 	// Admission comes first: the joiner exits if it sees no leader within its
 	// fixed internal budget.
-	out, err = runMemberAddWhenAdvertised(t, founder, rest, joinerAddr,
-		"--shard-id", "1", "--replica-id", "2", "--identity", joinerIdentity)
+	addArgs := []string{joinerAddr, "--shard-id", "1", "--replica-id", "2"}
+	if opts.addNamesIdentity {
+		addArgs = append(addArgs, "--identity", joinerIdentity)
+	}
+	out, err = runMemberAddWhenAdvertised(t, founder, rest, addArgs...)
 	if err != nil {
 		t.Fatalf("admin member add %s: %v\noutput: %s", joinerAddr, err, out)
 	}

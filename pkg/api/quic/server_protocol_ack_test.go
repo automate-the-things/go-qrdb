@@ -1,20 +1,20 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package quic
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -170,5 +170,75 @@ func TestServer_ProtocolV3_HoldsTheRequestUntilTheClientAcknowledges(t *testing.
 		}
 	case <-time.After(limit):
 		t.Fatalf("Stop did not return within %v of the client's acknowledgement", limit)
+	}
+}
+
+// lateReadDelay is how late a client of
+// TestServer_Stop_LeavesAnAnswerToAClientThatReadsItLate reads its answer.
+const lateReadDelay = 3 * time.Second
+
+// TestServer_Stop_LeavesAnAnswerToAClientThatReadsItLate pins that Stop leaves
+// a finished answer to a client slow to read it: closing the connection
+// takes an answer the client has not read yet with it, and a request that
+// takes effect once -- the init that ends a sealed window -- has no second
+// answer to give. The client reads later than its request ran, and well
+// inside quicStopGracePeriod.
+func TestServer_Stop_LeavesAnAnswerToAClientThatReadsItLate(t *testing.T) {
+	t.Parallel()
+	env := startAckTestServer(t)
+	conn := env.dialServer(t)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	stream, err := conn.OpenStreamSync(ctx)
+	if err != nil {
+		t.Fatalf("open stream: %v", err)
+	}
+	if err := wire.WriteRequest(stream, ackTestMethod, "", 1, nil); err != nil {
+		t.Fatalf("write request: %v", err)
+	}
+	// The first byte read shows the handler has answered; the rest waits.
+	first := make([]byte, 1)
+	if _, err := io.ReadFull(stream, first); err != nil {
+		t.Fatalf("read the first byte of the answer: %v", err)
+	}
+	stopDone := stopAsync(env.srv)
+
+	timer := time.NewTimer(lateReadDelay)
+	defer timer.Stop()
+	select {
+	case <-stopDone:
+		t.Error("Stop returned with the answer still unread")
+	case <-timer.C:
+	}
+	_, status, payload, err := wire.ReadResponse(io.MultiReader(bytes.NewReader(first), stream))
+	if err != nil {
+		t.Fatalf("the answer was lost to Stop: %v", err)
+	}
+	if status != wire.StatusOK || string(payload) != "answered" {
+		t.Fatalf("answer = %s %q, want OK %q", wire.StatusName(status), payload, "answered")
+	}
+	if err := stream.Close(); err != nil {
+		t.Fatalf("close (acknowledge): %v", err)
+	}
+	select {
+	case <-stopDone:
+	case <-time.After(quicStopGracePeriod):
+		t.Fatal("Stop did not return after the client acknowledged")
+	}
+}
+
+// TestServer_Stop_IsBoundedByAClientThatNeverAcknowledges pins the other end
+// of that wait: a client that never closes its side holds Stop for
+// quicStopGracePeriod at the most.
+func TestServer_Stop_IsBoundedByAClientThatNeverAcknowledges(t *testing.T) {
+	t.Parallel()
+	env := startAckTestServer(t)
+	requestWithoutClosing(t, env.dialServer(t), ackTestMethod)
+
+	select {
+	case <-stopAsync(env.srv):
+	case <-time.After(quicStopGracePeriod + 3*time.Second):
+		t.Fatalf("Stop outlasted its %v grace period on a client that never acknowledged", quicStopGracePeriod)
 	}
 }

@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 //go:build integration
 
@@ -174,6 +173,8 @@ func TestRunCLIWithin_StepDeadlineReportsGoroutineDump(t *testing.T) {
 	const startupWait = limit + time.Second
 	var start time.Time
 	_, err = runCLIStep(t, limit, cliStallHelperOptions(t, func() {
+		// This sleep is what the test measures: a start-up of known length,
+		// not a wait for something to happen.
 		time.Sleep(startupWait)
 		start = time.Now()
 	}), self)
@@ -222,6 +223,8 @@ func TestRunCLIWithin_StepDeadlineCoversLaunch(t *testing.T) {
 	const launch = limit + time.Second
 	opts := cliStallHelperOptions(t, nil)
 	opts.awaitReady = nil
+	// This sleep is what the test measures: a launch of known length, not a
+	// wait for something to happen.
 	opts.beforeStart = func() { time.Sleep(launch) }
 	begin := time.Now()
 	_, err = runCLIStep(t, limit, opts, self)

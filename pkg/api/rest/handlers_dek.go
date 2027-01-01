@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package rest
 
@@ -36,9 +35,10 @@ import (
 //   GET  /v1/dek/keys[?tenant_id=]    -> ListKeys
 //   POST /v1/dek/keys/disable         -> DisableKey
 //   POST /v1/dek/keys/destroy         -> DestroyKey
+//   POST /v1/dek/rewrap-key           -> RewrapKey
 //
 // Every route acts on the caller's tenant; service.DEKServicer refuses any
-// other with 403. Status, rotate, encrypt and decrypt take an optional
+// other with 403. Status, rotate, encrypt, decrypt and rewrap-key take an optional
 // key_name naming one of the tenant's named keys; without it they act on the
 // tenant's default keyring. Byte fields travel base64-encoded in JSON.
 // ---------------------------------------------------------------------------
@@ -166,6 +166,20 @@ func (s *Server) handleDEKDestroyKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	st, err := s.dekSvc.DestroyKey(r.Context(), req.TenantID, req.KeyName)
+	if err != nil {
+		writeDEKError(w, err)
+		return
+	}
+	writeJSON(w, dekwire.Status(st))
+}
+
+// handleDEKRewrapKey handles POST /v1/dek/rewrap-key.
+func (s *Server) handleDEKRewrapKey(w http.ResponseWriter, r *http.Request) {
+	var req transport.TenantDEKRewrapKeyRequest
+	if !decodeDEKBody(w, r, &req) {
+		return
+	}
+	st, err := s.dekSvc.RewrapKey(r.Context(), req.TenantID, req.KeyName, req.Version)
 	if err != nil {
 		writeDEKError(w, err)
 		return

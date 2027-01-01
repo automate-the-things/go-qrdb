@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package buildgates
 
@@ -34,6 +33,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	gocodecyaml "github.com/jeremyhahn/go-codec/pkg/yaml"
 )
 
 // releaseAssetNames is the asset set of 1.2.3-alpha on both platforms, less
@@ -172,7 +173,8 @@ func writeReleaseFixture(t *testing.T, dir, version string, platforms ...string)
 		case strings.HasSuffix(n, ".sha256"), strings.HasSuffix(n, ".cdx.json"):
 			continue
 		case strings.HasSuffix(n, ".tar.gz"):
-			body = serverTarball(t, strings.TrimSuffix(n, ".tar.gz"))
+			top := strings.TrimSuffix(n, ".tar.gz")
+			body = serverTarball(t, top, serverTarballFiles(top))
 		default:
 			body = []byte("stand-in " + n + "\n")
 		}
@@ -220,8 +222,14 @@ func writeSHA256(t *testing.T, dir, name string) {
 	}
 }
 
-// serverTarball is a gzipped tar of top/ holding qrdbd and qrdb.yaml.
-func serverTarball(t *testing.T, top string, extra ...string) []byte {
+// serverTarballFiles are the files a server tarball of the fixture holds
+// under top/.
+func serverTarballFiles(top string) []string {
+	return []string{top + "/qrdbd", top + "/qrdb.yaml", top + "/LICENSE", top + "/LICENSE-COMMERCIAL.md", top + "/NOTICE"}
+}
+
+// serverTarball is a gzipped tar of the directory top/ and the named files.
+func serverTarball(t *testing.T, top string, files []string) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
@@ -229,7 +237,7 @@ func serverTarball(t *testing.T, top string, extra ...string) []byte {
 	if err := tw.WriteHeader(&tar.Header{Name: top + "/", Typeflag: tar.TypeDir, Mode: 0o755}); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range append([]string{top + "/qrdbd", top + "/qrdb.yaml"}, extra...) {
+	for _, name := range files {
 		body := []byte("stand-in\n")
 		if err := tw.WriteHeader(&tar.Header{Name: name, Typeflag: tar.TypeReg, Mode: 0o755, Size: int64(len(body))}); err != nil {
 			t.Fatal(err)
@@ -258,10 +266,33 @@ func TestTheReleaseAssetCheckPassesTheExactSet(t *testing.T) {
 func TestTheReleaseAssetCheckSeesEachWayDistCanDrift(t *testing.T) {
 	const ver = "1.2.3-alpha"
 	const top = "go-qrdb-server-" + ver + "-linux-amd64"
+	packServer := func(t *testing.T, dir string, files []string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, top+".tar.gz"), serverTarball(t, top, files), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		writeSHA256(t, dir, top+".tar.gz")
+	}
+	// without returns a mutation that packs the server tarball without name.
+	without := func(name string) func(t *testing.T, dir string) {
+		return func(t *testing.T, dir string) {
+			t.Helper()
+			var files []string
+			for _, f := range serverTarballFiles(top) {
+				if f != top+"/"+name {
+					files = append(files, f)
+				}
+			}
+			packServer(t, dir, files)
+		}
+	}
 	for name, tc := range map[string]struct {
 		mutate func(t *testing.T, dir string)
 		want   string
 	}{
+		"the server tarball has no LICENSE":               {without("LICENSE"), "no " + top + "/LICENSE\n"},
+		"the server tarball has no LICENSE-COMMERCIAL.md": {without("LICENSE-COMMERCIAL.md"), "no " + top + "/LICENSE-COMMERCIAL.md\n"},
+		"the server tarball has no NOTICE":                {without("NOTICE"), "no " + top + "/NOTICE\n"},
 		"an asset is missing": {
 			func(t *testing.T, dir string) {
 				if err := os.Remove(filepath.Join(dir, "go-qrdb-sdk-"+ver+".tgz")); err != nil {
@@ -301,10 +332,7 @@ func TestTheReleaseAssetCheckSeesEachWayDistCanDrift(t *testing.T) {
 		},
 		"the server tarball has an entry outside its top directory": {
 			func(t *testing.T, dir string) {
-				if err := os.WriteFile(filepath.Join(dir, top+".tar.gz"), serverTarball(t, top, "LICENSE"), 0o600); err != nil {
-					t.Fatal(err)
-				}
-				writeSHA256(t, dir, top+".tar.gz")
+				packServer(t, dir, append(serverTarballFiles(top), "LICENSE"))
 			},
 			"is outside the top directory",
 		},
@@ -354,6 +382,52 @@ func TestTheReleaseAssetCheckSeesEachWayDistCanDrift(t *testing.T) {
 	}
 }
 
+// fakeNpm stands in for npm in release-assets.sh sdk: pack builds dist/ under
+// the caller's umask, as the SDK's prepack does, and packs it with the licence
+// files the script copied in, keeping each file's mode, as npm pack does.
+const fakeNpm = `#!/bin/sh
+set -eu
+[ "$1" = pack ] || exit 0
+mkdir -p dist
+echo built >dist/index.js
+tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 \
+	--transform='s|^|package/|' -cf - \
+	dist/index.js LICENSE LICENSE-COMMERCIAL.md NOTICE | gzip -n >"$3/sdk.tgz"
+echo sdk.tgz
+`
+
+// TestTheSDKPackageDoesNotDependOnTheUmask packs the SDK as the two
+// reproducible legs do, under umask 022 and 027 (#2783): the bytes must be the
+// same.
+func TestTheSDKPackageDoesNotDependOnTheUmask(t *testing.T) {
+	script := filepath.Join(repoRoot(t), "scripts", "release-assets.sh")
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "npm"), []byte(fakeNpm), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pack := func(umask string) []byte {
+		t.Helper()
+		dir, sdk := t.TempDir(), t.TempDir()
+		if err := os.WriteFile(filepath.Join(sdk, "package.json"), []byte("{}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("sh", "-c", `umask "$1"; shift; exec sh "$@"`, "sh", umask, script, "sdk", dir, "1.2.3-alpha", sdk)
+		cmd.Dir = repoRoot(t) // the script reads the licence texts from the root
+		cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("sdk under umask %s: %v\n%s", umask, err, out)
+		}
+		raw, err := os.ReadFile(filepath.Join(dir, "go-qrdb-sdk-1.2.3-alpha.tgz"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	if !bytes.Equal(pack("022"), pack("027")) {
+		t.Fatal("the SDK package differs between umask 022 and 027")
+	}
+}
+
 // TestTheMakefileChecksTheReleaseAssetNames pins the make target release.yml
 // relies on: release-assets ends in release-assets-check, which runs the
 // script's check.
@@ -384,6 +458,44 @@ func TestTheMakefileChecksTheReleaseAssetNames(t *testing.T) {
 	}
 }
 
+// TestTheReleaseRecipesPassEveryArgument runs the recipes that take the
+// commit's time, with a stand-in for release-assets.sh that prints its
+// arguments. An undefined variable in a recipe expands to nothing and shifts
+// the arguments after it, which failed every release run (#3179).
+func TestTheReleaseRecipesPassEveryArgument(t *testing.T) {
+	stub := filepath.Join(t.TempDir(), "release-assets-args")
+	if err := os.WriteFile(stub, []byte("#!/bin/sh\nprintf 'arg:%s\\n' \"$@\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const version, epoch = "1.2.3-alpha", "1700000000"
+	for target, want := range map[string][]string{
+		"release-server-tarballs": {"server", "out", version, epoch, "linux/amd64", "linux/arm64"},
+		"sbom":                    {"sbom", "out", version, epoch, "images", "linux/amd64", "linux/arm64"},
+		"sbom-image":              {"image-sbom", "images", version, epoch, "qrdbd:" + version},
+	} {
+		t.Run(target, func(t *testing.T) {
+			cmd := exec.Command("make", "-s", "--no-print-directory", target,
+				"RELEASE_ASSETS_SH="+stub, "BUILD_VERSION="+version, "RELEASE_DIR=out",
+				"IMAGE_SBOM_DIR=images", "RELEASE_PLATFORMS=linux/amd64 linux/arm64")
+			cmd.Dir = repoRoot(t)
+			cmd.Env = append(os.Environ(), "SOURCE_DATE_EPOCH="+epoch)
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("make %s: %v\n%s", target, err, out)
+			}
+			var got []string
+			for line := range strings.Lines(string(out)) {
+				if arg, ok := strings.CutPrefix(line, "arg:"); ok {
+					got = append(got, strings.TrimSuffix(arg, "\n"))
+				}
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("make %s runs release-assets.sh with %q, want %q", target, got, want)
+			}
+		})
+	}
+}
+
 // TestEveryModuleHasAReleaseSBOM holds the script's module list to the
 // Makefile's, which deps_modules_test.go holds to the go.mod files.
 func TestEveryModuleHasAReleaseSBOM(t *testing.T) {
@@ -411,7 +523,8 @@ func TestEveryModuleHasAReleaseSBOM(t *testing.T) {
 
 // TestTheReleaseWorkflowWritesTheImageSBOMWhereTheImageIsBuilt: the image
 // exists only in the image job, so its SBOM is written there, before the push,
-// and handed to the publish job before the assets are built.
+// and handed to both reproducible builds before they build the assets, each
+// into the bin/ of its own checkout.
 func TestTheReleaseWorkflowWritesTheImageSBOMWhereTheImageIsBuilt(t *testing.T) {
 	wf := parseReleaseWorkflow(t)
 	inOrder := func(job string, wants ...string) {
@@ -426,25 +539,83 @@ func TestTheReleaseWorkflowWritesTheImageSBOMWhereTheImageIsBuilt(t *testing.T) 
 		}
 	}
 	inOrder("image", "make docker-build-release", `make sbom-image BUILD_VERSION="${GITHUB_REF_NAME#v}"`, "actions/upload-artifact@", "docker push")
-	inOrder("publish", "actions/download-artifact@", "make release-assets")
+	for leg, dir := range map[string]string{"reproducible-a": "bin", "reproducible-b": "repro-b/go-qrdb/bin"} {
+		if !slices.Contains(wf.Jobs[leg].Needs, "image") {
+			t.Errorf("%s does not need the image job, which writes the image's SBOM", leg)
+		}
+		inOrder(leg, "actions/download-artifact@", "make release-assets BUILD_VERSION=")
+		into := ""
+		for _, s := range wf.Jobs[leg].Steps {
+			if s.With["name"] == "image-sbom" {
+				into = s.With["path"]
+			}
+		}
+		if into != dir {
+			t.Errorf("%s downloads image-sbom into %q, want %q", leg, into, dir)
+		}
+	}
+}
+
+// TestTheSBOMsAreStampedWithTheCommitsTime: every SBOM recipe passes
+// SOURCE_DATE_EPOCH, the build's one time source (#2783), and the Makefile
+// defines it; make expands an undefined variable to nothing.
+func TestTheSBOMsAreStampedWithTheCommitsTime(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(repoRoot(t), "Makefile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mk := string(raw)
+	for _, command := range []string{"sbom $(RELEASE_DIR)", "image-sbom $(IMAGE_SBOM_DIR)", "image-sbom-standin $(IMAGE_SBOM_DIR)"} {
+		if want := "$(RELEASE_ASSETS_SH) " + command + " $(BUILD_VERSION) '$(SOURCE_DATE_EPOCH)' "; !strings.Contains(mk, want) {
+			t.Errorf("the Makefile has no recipe with %q", want)
+		}
+	}
+	if !regexp.MustCompile(`(?m)^SOURCE_DATE_EPOCH\s*[?:]?=`).MatchString(mk) {
+		t.Error("the Makefile does not define SOURCE_DATE_EPOCH")
+	}
 }
 
 // pinnedUses is an action reference pinned to a full commit SHA.
 var pinnedUses = regexp.MustCompile(`^[\w.-]+/[\w./-]+@[0-9a-f]{40}$`)
 
-// TestTheReleaseWorkflowPublishesTheAssets covers the workflow half: the
-// publish job builds and checks the assets and takes the pre-release flag
-// from the script; only the image job may write packages; every action is
-// pinned by SHA.
+// TestTheReleaseWorkflowPublishesTheAssets covers the workflow half: both
+// reproducible legs build the assets and write their facts; the publish job
+// takes leg a's build, checks it and takes the pre-release flag from the
+// script; only the image job may write packages; every action is pinned by
+// SHA.
 func TestTheReleaseWorkflowPublishesTheAssets(t *testing.T) {
 	wf := parseReleaseWorkflow(t)
+	for _, leg := range []string{"reproducible-a", "reproducible-b"} {
+		job, ok := wf.Jobs[leg]
+		if !ok {
+			t.Fatalf("no %s job", leg)
+		}
+		legRuns := concatRuns(job.Steps)
+		for _, want := range []string{"make release-assets BUILD_VERSION=", "make repro-facts"} {
+			if !strings.Contains(legRuns, want) {
+				t.Errorf("%s does not run %s", leg, want)
+			}
+		}
+	}
+	if !strings.Contains(concatRuns(wf.Jobs["reproducible-compare"].Steps), "make repro-compare") {
+		t.Error("reproducible-compare does not run make repro-compare")
+	}
 	publish, ok := wf.Jobs["publish"]
 	if !ok {
 		t.Fatal("no publish job")
 	}
+	fromLegA := false
+	for _, s := range publish.Steps {
+		if strings.HasPrefix(s.Uses, "actions/download-artifact@") && s.With["name"] == "reproducible-a" {
+			fromLegA = true
+		}
+	}
+	if !fromLegA {
+		t.Error("publish does not take leg a's assets (download-artifact reproducible-a)")
+	}
 	runs := concatRuns(publish.Steps)
 	for _, want := range []string{
-		`make release-assets BUILD_VERSION="${GITHUB_REF_NAME#v}"`,
+		`make release-assets-check BUILD_VERSION="${GITHUB_REF_NAME#v}"`,
 		`./scripts/release-assets.sh prerelease "${GITHUB_REF_NAME}"`,
 		`./scripts/release-assets.sh integrity`,
 		"for f in dist/*",
@@ -482,5 +653,94 @@ func TestTheReleaseWorkflowPublishesTheAssets(t *testing.T) {
 	}
 	if wf.Permissions["packages"] != "" {
 		t.Error("the workflow-level permissions grant packages; only the image job may")
+	}
+}
+
+// TestCIsReproducibleBuildsWriteTheSBOMs: ci.yml's two builds make the set the
+// asset check demands, SBOMs included, before the check runs (#2783).
+func TestCIsReproducibleBuildsWriteTheSBOMs(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(repoRoot(t), ".github", "workflows", "ci.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	type workflow struct {
+		Jobs map[string]struct {
+			Steps []struct {
+				Run string `yaml:"run"`
+			} `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	var wf workflow
+	if err := gocodecyaml.New[workflow]().Unmarshal(raw, &wf); err != nil {
+		t.Fatal(err)
+	}
+	for _, leg := range []string{"reproducible-a", "reproducible-b"} {
+		found := false
+		for _, s := range wf.Jobs[leg].Steps {
+			found = found || strings.Contains(s.Run, "make release-sdk-pack sbom-image-standin sbom release-sums release-assets-check\n")
+		}
+		if !found {
+			t.Errorf("ci.yml's %s has no step that writes the SBOMs, then the .sha256 files, then checks the set", leg)
+		}
+	}
+}
+
+// copyOutProblems names each step of ci.yml that runs its stage as another
+// user than the toolchain image's and copies a product out of a directory the
+// stage cannot write. in-toolchain-image.sh gives the checkout's files to that
+// user, but /src itself stays the image user's: the product has to sit below a
+// directory the runner made in the checkout before the stage (#2783).
+func copyOutProblems(body []byte) ([]string, error) {
+	wf, err := parseLegWorkflow(body)
+	if err != nil {
+		return nil, err
+	}
+	var problems []string
+	for name, job := range wf.Jobs {
+		for _, s := range job.Steps {
+			out := s.Env["IN_IMAGE_COPY_OUT"]
+			if s.Env["IN_IMAGE_UID"] == "" || out == "" {
+				continue
+			}
+			parent, _, below := strings.Cut(out, "/")
+			before, _, runs := strings.Cut(s.Run, "scripts/in-toolchain-image.sh")
+			if !below || !runs || !slices.Contains(strings.Split(before, "\n"), "mkdir -p "+parent) {
+				problems = append(problems, name+"'s step "+s.Name+" copies "+out+
+					" out as uid "+s.Env["IN_IMAGE_UID"]+", which cannot create it in /src")
+			}
+		}
+	}
+	return problems, nil
+}
+
+// TestAStageOfAnotherUserCanWriteItsProduct: leg b builds as nobody, and
+// failed on `mkdir /src/repro` after the whole build.
+func TestAStageOfAnotherUserCanWriteItsProduct(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(repoRoot(t), ".github", "workflows", "ci.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	problems, err := copyOutProblems(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range problems {
+		t.Error(p)
+	}
+	body := string(raw)
+	for name, edit := range map[string][2]string{
+		"the product in /src itself":   {"IN_IMAGE_COPY_OUT: repro/out\n", "IN_IMAGE_COPY_OUT: repro\n"},
+		"no directory made beforehand": {"          mkdir -p repro\n          scripts/in-toolchain-image.sh", "          scripts/in-toolchain-image.sh"},
+	} {
+		if strings.Count(body, edit[0]) != 1 {
+			t.Fatalf("%s: ci.yml holds %q %d times, want once", name, edit[0], strings.Count(body, edit[0]))
+		}
+		problems, err := copyOutProblems([]byte(strings.Replace(body, edit[0], edit[1], 1)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(problems) != 1 || !strings.Contains(problems[0], "reproducible-b") {
+			t.Errorf("%s: problems = %q, want one that names reproducible-b", name, problems)
+		}
 	}
 }

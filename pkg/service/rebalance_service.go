@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package service
 
@@ -865,7 +864,8 @@ func (s *RebalanceService) genericMoveDone(ctx context.Context, m *quicraft.Memb
 // stepLeaderRouting the error is the *NotLeaderError naming the node the move
 // must run on. A leader that is the source first hands leadership to another
 // voter, because a leader that removes itself can strand the voters left
-// behind (see transferLeadershipAwayFromRemoved).
+// behind (see transferLeadershipAwayFromRemoved). It checkpoints the leases
+// ahead of the request, and again if the request has to be repeated.
 func (s *RebalanceService) routeGenericMove(ctx context.Context, m *quicraft.Membership, shardID, localID, sourceID uint64) (step string, err error) {
 	resolver := hostLeaderResolver{host: s.host}
 	if err := waitForShardLeaderKnown(ctx, resolver, shardID, defaultScaleLeaderWaitTimeout, defaultScaleLeaderWaitInterval); err != nil {
@@ -891,6 +891,8 @@ func (s *RebalanceService) routeGenericMove(ctx context.Context, m *quicraft.Mem
 				return id, ok, err
 			},
 			func(id uint64) bool { return id != sourceID },
+			leaseCheckpointBeforeRepeat(s.host, s.logger, shardID),
+			func() error { return s.host.RequestLeaderTransfer(ctx, shardID, target) },
 			&LeaderTransferTimeoutError{ShardID: shardID, FromReplicaID: sourceID, ToReplicaID: target, Timeout: defaultLeaderTransferWaitTimeout})
 		if err != nil {
 			return "leader-transfer", err

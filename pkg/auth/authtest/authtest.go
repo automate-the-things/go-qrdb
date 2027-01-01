@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package authtest holds test support for driving a transport's REAL
 // authentication and authorization chain: a fixed authenticator standing in
@@ -27,6 +26,7 @@ package authtest
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"sync/atomic"
@@ -156,7 +156,10 @@ type Tenants struct {
 	unseals atomic.Int64
 }
 
-var _ tenant.TenantServicer = (*Tenants)(nil)
+var (
+	_ tenant.TenantServicer               = (*Tenants)(nil)
+	_ tenant.ClusterIsolationPolicyReader = (*Tenants)(nil)
+)
 
 // NewTenants returns a Tenants holding every id in ids. The system tenant is
 // created the way first boot creates it, through tenant.WithInternalCall.
@@ -173,6 +176,26 @@ func NewTenants(t testing.TB, ids ...string) *Tenants {
 		}
 	}
 	return &Tenants{TenantServicer: svc}
+}
+
+// ClusterIsolationPolicy returns the service's cluster-wide isolation floor,
+// so a Tenants is the isolation policy reader a middleware is given in
+// production: the tenant service itself.
+func (s *Tenants) ClusterIsolationPolicy(ctx context.Context) (tenant.ClusterIsolationPolicy, error) {
+	r, ok := s.TenantServicer.(tenant.ClusterIsolationPolicyReader)
+	if !ok {
+		return "", errors.New("authtest: the tenant service serves no isolation floor")
+	}
+	return r.ClusterIsolationPolicy(ctx)
+}
+
+// MakeStrict sets the isolation policy of tenant id to strict.
+func (s *Tenants) MakeStrict(t testing.TB, id string) {
+	t.Helper()
+	ctx := tenant.WithInternalCall(context.Background())
+	if _, err := s.UpdateTenant(ctx, id, tenant.TenantPatch{IsolationPolicy: tenant.TenantIsolationPolicyStrict}); err != nil {
+		t.Fatalf("authtest: make tenant %q strict: %v", id, err)
+	}
 }
 
 // TenantBarrierUnseal admits and counts the unseal.

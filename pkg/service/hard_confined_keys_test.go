@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package service
 
@@ -20,10 +19,13 @@ import (
 	"go/parser"
 	"go/token"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/internal/holds"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 )
 
 // delegationPolicyKey is a standing delegation policy's record, as pkg/cert writes
@@ -324,6 +326,77 @@ func TestHardConfined_RefusesClientWritesToTheDatabaseCatalog(t *testing.T) {
 	}
 }
 
+// Every key the database catalog writes for a database is confined: the
+// record and each record kept beside it.
+func TestHardConfined_CoversEveryRecordTheCatalogWrites(t *testing.T) {
+	ctx := context.Background()
+	store := kvstoretest.NewGuardedMemoryStore()
+	catalog, err := database.NewKVCatalog(store, nil)
+	if err != nil {
+		t.Fatalf("NewKVCatalog: %v", err)
+	}
+	if err := catalog.Create(ctx, database.DatabaseMeta{
+		TenantID:    "acme",
+		Name:        "orders",
+		Incarnation: "inc-1",
+		Backend:     database.BackendPebble,
+		DataDir:     "/var/lib/qrdb/orders",
+	}); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	keys, err := store.List(ctx, "")
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	for _, key := range keys {
+		if !isHardConfinedKey(key) {
+			t.Errorf("isHardConfinedKey(%q) = false, want true", key)
+		}
+	}
+	for _, prefix := range []string{
+		database.CatalogKeyPrefix,
+		catalogExtensionConfinedPrefix,
+		catalogGenerationConfinedPrefix,
+		catalogRevisionConfinedPrefix,
+	} {
+		if !slices.ContainsFunc(keys, func(key string) bool { return strings.HasPrefix(key, prefix) }) {
+			t.Errorf("the catalog wrote no key under %q: %q", prefix, keys)
+		}
+	}
+}
+
+// The embedded decorators refuse a write to each record the catalog keeps
+// beside a database's record.
+func TestHardConfined_RefusesClientWritesBesideTheCatalogRecord(t *testing.T) {
+	ctx := context.Background()
+	for _, key := range []string{
+		catalogExtensionConfinedPrefix + "acme/orders",
+		catalogGenerationConfinedPrefix + "acme/orders",
+		catalogRevisionConfinedPrefix + "acme/orders",
+		database.RootClaimKeyPrefix + "acme/inc-1",
+		database.RootClaimIndexedPrefix + "acme",
+	} {
+		t.Run(key, func(t *testing.T) {
+			fake := newFakeKV()
+			fake.store[key] = []byte("before")
+			kvSvc := NewHardConfinedKV(fake)
+			if err := kvSvc.Put(ctx, key, []byte("after")); err == nil {
+				t.Error("Put succeeded, want a refusal")
+			} else {
+				assertHardConfinedError(t, err)
+			}
+			if err := kvSvc.Delete(ctx, key); err == nil {
+				t.Error("Delete succeeded, want a refusal")
+			} else {
+				assertHardConfinedError(t, err)
+			}
+			if got := string(fake.store[key]); got != "before" {
+				t.Errorf("the record holds %q after refused writes, want %q", got, "before")
+			}
+		})
+	}
+}
+
 // interfaceMethodNames returns every method name an interface declares,
 // discovered via reflection on a nil pointer typed to that interface (e.g.
 // (*KVServicer)(nil)).
@@ -460,5 +533,60 @@ func TestHardConfinedDecorators_OverrideEveryInterfaceMethod(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A hold record keeps its target out of service until its source lifts it: a
+// delete through the embedded KV would lift another source's hold, and a put
+// would place one no source asked for. The embedded decorators refuse every
+// read and write of one.
+func TestHardConfined_RefusesClientAccessToHolds(t *testing.T) {
+	ctx := context.Background()
+	record, err := holds.ID{Kind: "tenant", Target: "acme", Source: "billing"}.Key()
+	if err != nil {
+		t.Fatalf("Key: %v", err)
+	}
+	requireConfinedWhole(t, holds.KeyPrefix, record)
+
+	fake := newFakeKV()
+	fake.store[record] = []byte("{}")
+	if err := NewHardConfinedKV(fake).Delete(ctx, record); err == nil {
+		t.Fatal("Delete of a hold succeeded, want a refusal")
+	} else {
+		assertHardConfinedError(t, err)
+	}
+	if string(fake.store[record]) != "{}" {
+		t.Fatalf("the hold changed to %q despite the delete being refused", fake.store[record])
+	}
+
+	mvcc := NewHardConfinedMVCC(newFakeMVCC())
+	if _, err := mvcc.PutWithLease(ctx, record, []byte("{}"), 0); err == nil {
+		t.Fatal("an MVCC put of a hold succeeded, want a refusal")
+	} else {
+		assertHardConfinedError(t, err)
+	}
+
+	ops := [][]Op{
+		{{Type: OpPut, Key: []byte(record), Value: []byte("{}")}},
+		{{Type: OpDelete, Key: []byte(record)}},
+		{{Type: OpDelete, Key: []byte(holds.KeyPrefix), RangeEnd: []byte(holds.KeyPrefix + "\xff")}},
+		{{Type: OpDelete, Key: []byte("__sys:"), RangeEnd: []byte("__sys;")}},
+	}
+	txnFake, batchFake := &fakeTxn{}, &fakeBatch{}
+	txn, batch := NewHardConfinedTransaction(txnFake), NewHardConfinedBatch(batchFake)
+	for _, op := range ops {
+		if _, err := txn.Execute(ctx, nil, op, nil); err == nil {
+			t.Fatalf("a transaction %v on the holds succeeded, want a refusal", op)
+		} else {
+			assertHardConfinedError(t, err)
+		}
+		if _, err := batch.Execute(ctx, op); err == nil {
+			t.Fatalf("a batch %v on the holds succeeded, want a refusal", op)
+		} else {
+			assertHardConfinedError(t, err)
+		}
+	}
+	if txnFake.called || batchFake.called {
+		t.Fatal("an operation on the holds reached the underlying servicer despite the refusal")
 	}
 }

@@ -1,17 +1,15 @@
-// Copyright 2026 Jeremy Hahn
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 //go:build qrdb_vector
 
@@ -206,18 +204,34 @@ func TestVectorIndexBuild_HoldsWritesMadeDuringTheScan(t *testing.T) {
 				require.NotNil(t, index)
 				assert.Equal(t, int64(len(stored)), index.Count())
 
-				nearest := func(query []float32) uint64 {
-					resp, err := searchDocs(ctx, svc, query, 1)
-					require.NoError(t, err)
-					require.Len(t, resp.Results, 1)
-					return resp.Results[0].ID
+				// HNSW ranks approximately, so its search is as wide as the
+				// index: every vector must be in the answer. The flat index
+				// must answer the exact nearest vector.
+				k := 1
+				if mode == "HNSW" {
+					k = len(stored)
 				}
-				assert.Equal(t, uint64(4), nearest(moved), "the overwritten vector is searched at its new value")
+				search := func(query []float32) map[uint64]float32 {
+					resp, err := searchDocs(ctx, svc, query, k)
+					require.NoError(t, err)
+					require.Equal(t, k, len(resp.Results), "the number of vectors found")
+					distances := make(map[uint64]float32, len(resp.Results))
+					for _, r := range resp.Results {
+						distances[r.ID] = r.Distance
+					}
+					return distances
+				}
+				assertHeld := func(id uint64, value []float32) {
+					distance, found := search(value)[id]
+					assert.True(t, found, "vector %d is not found", id)
+					assert.Zero(t, distance, "vector %d is not searched at its written value", id)
+				}
+				assertHeld(4, moved)
 				for _, id := range []uint64{1, 3, 401} {
-					assert.Equal(t, id, nearest(buildVector(id)))
+					assertHeld(id, buildVector(id))
 				}
 				for _, id := range []uint64{6, 8, 10} {
-					assert.NotEqual(t, id, nearest(buildVector(id)), "a deleted vector is not found")
+					assert.NotContains(t, search(buildVector(id)), id, "a deleted vector is not found")
 				}
 			})
 		}

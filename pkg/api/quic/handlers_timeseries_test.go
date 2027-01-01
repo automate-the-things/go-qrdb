@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package quic
 
@@ -24,6 +23,8 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
+	"github.com/jeremyhahn/go-qrdb/pkg/api/quic/wire"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/timeseries"
 )
 
@@ -1329,5 +1330,32 @@ func TestHandleTSListMetrics_UnmarshalError(t *testing.T) {
 	var ume *UnmarshalError
 	if !errors.As(err, &ume) {
 		t.Fatalf("expected *UnmarshalError, got %T: %v", err, err)
+	}
+}
+
+// refusingTSHost refuses a reversed time range with the store's own error, so
+// a test drives the real time-series service behind the transport.
+type refusingTSHost struct{ service.Host }
+
+func (refusingTSHost) SyncRead(_ context.Context, _ uint64, query interface{}) (interface{}, error) {
+	if q, ok := query.(service.TSQueryRequest); ok && q.End.Before(q.Start) {
+		return nil, &timeseries.InvalidTimeRangeError{Start: q.Start, End: q.End}
+	}
+	return []service.DataPoint{}, nil
+}
+
+// TestHandleTSQuery_ReversedRangeIsInvalidArgument pins
+// docs/time-series/api.md "Status and error mapping" for a reversed range.
+func TestHandleTSQuery_ReversedRangeIsInvalidArgument(t *testing.T) {
+	srv := newTestServer(&mockKVService{}, &mockAdminService{},
+		WithTimeSeries(service.NewTimeSeriesService(refusingTSHost{}, 1)))
+	payload, err := proto.Marshal(&pb.TSQueryRequest{Metric: "cpu", StartNs: 200, EndNs: 100})
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+
+	_, err = srv.handleTSQuery(context.Background(), payload)
+	if got := ServiceErrorStatus(err); got != wire.StatusInvalidArgument {
+		t.Fatalf("status = %d (%v), want StatusInvalidArgument", got, err)
 	}
 }

@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package rest
 
@@ -1794,7 +1793,7 @@ func TestSnapshotRequestError(t *testing.T) {
 	}
 }
 
-func TestHttpStatusText(t *testing.T) {
+func TestFetchResponseError_StatusCodes(t *testing.T) {
 	tests := []struct {
 		code int
 		want string
@@ -1803,11 +1802,17 @@ func TestHttpStatusText(t *testing.T) {
 		{404, "404"},
 		{503, "503"},
 		{100, "100"},
+		// Outside the three-digit range the code is still printed as it is.
+		{0, "0"},
+		{99, "99"},
+		{1000, "1000"},
+		{-1, "-1"},
 	}
 	for _, tt := range tests {
-		got := httpStatusText(tt.code)
-		if got != tt.want {
-			t.Fatalf("httpStatusText(%d) = %q, want %q", tt.code, got, tt.want)
+		err := &FetchResponseError{URL: "http://localhost/status", StatusCode: tt.code}
+		want := "rest: unexpected status " + tt.want + " for http://localhost/status"
+		if got := err.Error(); got != want {
+			t.Errorf("FetchResponseError{StatusCode: %d}.Error() = %q, want %q", tt.code, got, want)
 		}
 	}
 }

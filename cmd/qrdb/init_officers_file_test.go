@@ -1,18 +1,17 @@
 //go:build !integration
 
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // init_officers_file_test.go verifies `qrdb init --officers-file`
 // (parseOfficersFile and its wiring into runInit / CeremonyInitializeRequest),
@@ -57,7 +56,7 @@ func TestParseOfficersFile_ValidEntry_FullShape(t *testing.T) {
 		Username:          "alice",
 		Role:              "so",
 		CSRPEMPath:        csrPath,
-		EncryptionKEM:     "dhkem-p256",
+		EncryptionKEM:     "DHKEM-P-256/HKDF-SHA-256/AES-256-GCM",
 		EncryptionKeyPath: encKeyPath,
 		Designated:        "fido2",
 	}}})
@@ -71,7 +70,7 @@ func TestParseOfficersFile_ValidEntry_FullShape(t *testing.T) {
 	}
 	o := got[0]
 	if o.Username != "alice" || o.Role != "so" || o.CSRPEM != "ALICE-CSR-PEM" ||
-		o.EncryptionKEM != "dhkem-p256" || string(o.EncryptionKey) != "ALICE-ENC-PUB" || o.Designated != "fido2" {
+		o.EncryptionKEM != "DHKEM-P-256/HKDF-SHA-256/AES-256-GCM" || string(o.EncryptionKey) != "ALICE-ENC-PUB" || o.Designated != "fido2" {
 		t.Errorf("unexpected officer: %+v", o)
 	}
 }
@@ -139,7 +138,7 @@ func TestParseOfficersFile_MissingEncryptionKeyFile(t *testing.T) {
 	path := writeOfficersFile(t, officersFileDocument{Officers: []officersFileEntry{{
 		Username:          "alice",
 		CSRPEMPath:        csrPath,
-		EncryptionKEM:     "dhkem-p256",
+		EncryptionKEM:     "DHKEM-P-256/HKDF-SHA-256/AES-256-GCM",
 		EncryptionKeyPath: filepath.Join(t.TempDir(), "missing.pub"),
 	}}})
 	_, err := parseOfficersFile(path)
@@ -186,7 +185,7 @@ func TestInitCmd_ShamirWithOfficersFile_Success(t *testing.T) {
 		{Username: "alice", Role: "so", CSRPEMPath: alicePath},
 		{
 			Username: "bob", Role: "custodian", CSRPEMPath: bobPath,
-			EncryptionKEM: "dhkem-p256", EncryptionKeyPath: bobEncPath,
+			EncryptionKEM: "DHKEM-P-256/HKDF-SHA-256/AES-256-GCM", EncryptionKeyPath: bobEncPath,
 			Designated: "fido2",
 		},
 	}})
@@ -214,7 +213,7 @@ func TestInitCmd_ShamirWithOfficersFile_Success(t *testing.T) {
 		t.Errorf("holder[0] mismatch: %+v", o)
 	}
 	if o := svc.gotOpts.Officers[1]; o.Username != "bob" || o.CSRPEM != "BOB-CSR-PEM" || o.Role != seal.RoleCustodian ||
-		o.EncryptionKEM != "dhkem-p256" || string(o.EncryptionKey) != "BOB-ENC-PUB" || o.Designated != "fido2" {
+		o.EncryptionKEM != "DHKEM-P-256/HKDF-SHA-256/AES-256-GCM" || string(o.EncryptionKey) != "BOB-ENC-PUB" || o.Designated != "fido2" {
 		t.Errorf("holder[1] mismatch: %+v", o)
 	}
 }

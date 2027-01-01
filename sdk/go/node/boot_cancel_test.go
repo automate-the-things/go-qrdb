@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 //go:build !integration
 
@@ -22,12 +21,14 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
+	"github.com/jeremyhahn/go-qrdb/pkg/volume"
 )
 
 // TestNewClusteredNode_CancelledContextBuildsNoHost: a clustered boot whose
@@ -220,6 +221,57 @@ func TestNode_TeardownDataPlaneStopsVolumeReporter(t *testing.T) {
 
 	n.teardownDataPlane()
 	require.Nil(t, n.volumeReporter, "teardownDataPlane left the volume-pool Reporter running over the closed data plane")
+}
+
+// usageCtxProvider opens "dir" volumes that record the ctx of their latest
+// Usage call, which is the ctx the volume-pool Reporter builds its report on.
+type usageCtxProvider struct {
+	volume.Provider
+	last atomic.Pointer[context.Context]
+}
+
+func (p *usageCtxProvider) Name() string { return "usagectx" }
+
+func (p *usageCtxProvider) Open(ctx context.Context, spec volume.Spec) (volume.Volume, error) {
+	inner, err := p.Provider.Open(ctx, spec)
+	if err != nil {
+		return nil, err
+	}
+	return &usageCtxVolume{Volume: inner, last: &p.last}, nil
+}
+
+type usageCtxVolume struct {
+	volume.Volume
+	last *atomic.Pointer[context.Context]
+}
+
+func (v *usageCtxVolume) Usage(ctx context.Context) (volume.Usage, error) {
+	v.last.Store(&ctx)
+	return v.Volume.Usage(ctx)
+}
+
+// TestNode_VolumeReporterOutlivesBootContext: a caller may bound the boot with
+// a ctx and cancel it once the node is up. The volume-pool Reporter runs on the
+// node's lifetime, so that cancel does not stop it -- a stopped one lets its
+// lease expire, and the node's pools read as unreported -- while Close does.
+func TestNode_VolumeReporterOutlivesBootContext(t *testing.T) {
+	provider := &usageCtxProvider{Provider: volume.NewDirProvider()}
+	cfg := sealedStandaloneConfig(t, t.TempDir())
+	cfg.Storage.VolumePools = []qrdbconfig.VolumePoolConfig{{Name: "default", Path: t.TempDir(), Provider: "usagectx"}}
+	bootCtx, cancelBoot := context.WithCancel(context.Background())
+	defer cancelBoot()
+	n, err := NewStandaloneNode(bootCtx, cfg, nil,
+		WithVolumeProvider(provider), WithSealPassphrase([]byte("reporter-boot-ctx")))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = n.Close() })
+	require.NotNil(t, n.volumeReporter, "a node with a volume pool runs a volume-pool Reporter")
+	reporterCtx := provider.last.Load()
+	require.NotNil(t, reporterCtx, "the initial report reads the pool's usage")
+
+	cancelBoot()
+	require.NoError(t, (*reporterCtx).Err(), "the Reporter ends with the boot ctx")
+	require.NoError(t, n.Close())
+	require.ErrorIs(t, (*reporterCtx).Err(), context.Canceled, "Close left the Reporter's ctx live")
 }
 
 // standaloneReclaimSweeperOrigin is the stack line every goroutine

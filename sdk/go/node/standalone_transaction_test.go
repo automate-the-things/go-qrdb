@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package node
 
@@ -73,17 +72,12 @@ func putIfAbsent(ctx context.Context, tx transport.TransactionClient, key, value
 	})
 }
 
-// TestStandaloneNode_ServesCompareAndSwap is the verification go-qrdb#62 asks
-// for, and the owner ruling of 2026-08-23 that resolved it.
+// TestStandaloneNode_ServesCompareAndSwap: the client of a standalone node
+// serves compare-and-swap. A consumer's key store reaches its guarded create
+// on the first write of a fresh node, so without a transaction service it
+// could not boot on a standalone node at all.
 //
-// buildEmbeddedOpts gated the transaction service behind `if !standalone`, so
-// a consumer holding node.Client() from NewStandaloneNode had NO
-// compare-and-swap primitive at all: ExecuteTransaction returned
-// "embedded: TransactionServicer must not be nil". go-xkms therefore failed to
-// boot on every `storage.backend: qrdb` configuration, because its CA key
-// store reaches PutIfAbsent on the first write of a fresh node.
-//
-// The ruling: a standalone node is engine-direct and single-process, so a
+// A standalone node is engine-direct and single-process, so a
 // compare-and-swap there is already linearizable -- consensus is what makes it
 // linearizable across REPLICAS, and a standalone node has none.
 //
@@ -115,8 +109,8 @@ func TestStandaloneNode_ServesCompareAndSwap(t *testing.T) {
 }
 
 // TestStandaloneNode_CoordinationFamiliesServed: MVCC and lease are served on
-// a standalone node alongside transactions (go-qrdb#582). A missing key is
-// the typed not-found, not a capability refusal.
+// a standalone node alongside transactions. A missing key is the typed
+// not-found, not a capability refusal.
 func TestStandaloneNode_CoordinationFamiliesServed(t *testing.T) {
 	n := newStandaloneNodeForTX(t)
 	ctx := context.Background()

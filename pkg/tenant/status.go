@@ -1,3 +1,16 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 package tenant
 
 import (
@@ -7,19 +20,21 @@ import (
 
 // Status is a tenant's operational status. A tenant with a first-admin
 // binder is created StatusProvisioning and moves to StatusActive when the
-// binder succeeds; the exempt system tenant is created StatusActive. A
-// system administrator may suspend or disable it and
-// reactivate it again. Only StatusActive reads as active: an empty or
+// binder succeeds, or to StatusSuspended when the create is held
+// (WithCreateSuspended); the exempt system tenant is created StatusActive. A
+// system administrator may suspend or disable it and reactivate it again. Only StatusActive reads as active: an empty or
 // unknown value — including a record written before the field existed —
 // fails closed.
 type Status string
 
 const (
-	// StatusActive is a tenant in normal service. New tenants start here.
+	// StatusActive is a tenant in normal service. A create ends here unless
+	// it is held (WithCreateSuspended).
 	StatusActive Status = "active"
 
 	// StatusSuspended is a tenant temporarily out of service, typically
-	// pending an administrative action; it is expected to be reactivated.
+	// pending an administrative action; it is expected to be reactivated. A
+	// held create (WithCreateSuspended) ends here.
 	StatusSuspended Status = "suspended"
 
 	// StatusDisabled is a tenant taken out of service until a system
@@ -29,8 +44,9 @@ const (
 	// StatusProvisioning is a tenant whose record has committed but whose
 	// first Admin principal is not bound yet (ruling 1876, item 436, Q3 b).
 	// It is not active, so auth refuses every principal of it. Only
-	// CreateTenant leaves it, by activating the record once the binder
-	// succeeds or undoing the create when it fails; a record left in it by
+	// CreateTenant leaves it, by activating the record (or suspending it,
+	// for a held create) once the binder succeeds or undoing the create when
+	// it fails; a record left in it by
 	// a create that never finished is undone by ReconcileProvisioning. No
 	// status change sets it or leaves it.
 	StatusProvisioning Status = "provisioning"
@@ -52,7 +68,7 @@ var statusTransitions = map[Status]map[Status]struct{}{
 		StatusActive: {},
 	},
 	// A provisioning tenant moves to no status by hand: CreateTenant alone
-	// activates it (activateProvisioned) or undoes it.
+	// ends it active or suspended (endProvisioning) or undoes it.
 	StatusProvisioning: {},
 }
 

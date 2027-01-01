@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 //go:build integration
 
@@ -127,9 +126,8 @@ func adminPostJSON(t *testing.T, client *http.Client, port int, path string, pay
 // Tenant creation itself (POST /v1/tenants) is made as the SYSTEM tenant
 // admin identity (ScopeCross tenants:create); everything after that --
 // the "sql-reader" role and its bound user -- is created authenticating as
-// the tenant's own onboarded admin instead, since the system tenant can no
-// longer provision records inside another tenant's IAM at all (owner
-// ruling, 2026-10-01).
+// the tenant's own onboarded admin instead, since the system tenant
+// cannot provision records inside another tenant's IAM at all.
 //
 // Tenant creation now requires an admin_username/admin_csr_pem pair (the
 // onboarding trust-on-first-init flow); this test does not authenticate the
@@ -150,13 +148,13 @@ func provisionTenantWithSQLReader(t *testing.T, ca *testCA, adminClient *http.Cl
 		"admin_csr_pem":  string(adminCSRPEM),
 	}, http.StatusCreated)
 
-	// The system tenant can no longer provision records inside another
-	// tenant's IAM at all (owner ruling, 2026-10-01), so the "sql-reader"
+	// The system tenant cannot provision records inside another
+	// tenant's IAM at all, so the "sql-reader"
 	// role below is created authenticating as the tenant's own onboarded
 	// admin (a prefix tenant's admin account and cert are bound
 	// synchronously in this same create call, not deferred); its built-in Admin role lets it seat a second account with
 	// Admin and Operator (seatTenantProvisioner), which creates the role
-	// from what it holds (the grant rule, go-qrdb#1278).
+	// from what it holds (the grant rule).
 	var createResp struct {
 		Admin struct {
 			CertPEM string `json:"cert_pem"`
@@ -205,7 +203,7 @@ func provisionTenantWithSQLReader(t *testing.T, ca *testCA, adminClient *http.Cl
 // both address for an arbitrary, freshly-provisioned tenant.
 //
 // The state machine is "mvcc", not "memory" — see startSingleNodeWithSQL's
-// doc for why: "memory" cannot even complete first boot (go-qrdb#555).
+// doc for why: "memory" cannot even complete first boot.
 //
 // The daemon boots with a seal barrier (strategy "none", via
 // writeNoneSealConfig) rather than unsealed outright: the tenant-onboarding

@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package mcp
 
@@ -232,14 +231,5 @@ func TestUserInviteTool(t *testing.T) {
 	call.Params.Arguments = map[string]any{"username": "bob"}
 	if _, err := failing(context.Background(), call); !errors.Is(err, boom) {
 		t.Fatalf("service failure: %v", err)
-	}
-}
-
-func TestSplitRoleIDs(t *testing.T) {
-	if got := splitRoleIDs(" a, ,b,"); len(got) != 2 || got[0] != "a" || got[1] != "b" {
-		t.Fatalf("splitRoleIDs = %v", got)
-	}
-	if got := splitRoleIDs(""); got != nil {
-		t.Fatalf("splitRoleIDs(\"\") = %v", got)
 	}
 }

@@ -1,10 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package seal
 
@@ -76,6 +81,7 @@ func TestStorageBarrier_LoggerAccessor(t *testing.T) {
 }
 
 func TestStorageBarrier_Scan_Success(t *testing.T) {
+	parallelUnderFIPS(t)
 	backend := NewMemoryBackend()
 	b, err := NewStorageBarrier(slog.Default(), backend, BarrierConfig{
 		RootKeyPath: "test/root-key",
@@ -164,6 +170,7 @@ func TestMemoryBackend_Scan(t *testing.T) {
 }
 
 func TestStorageBarrier_Put_EncryptError(t *testing.T) {
+	parallelUnderFIPS(t)
 	backend := NewMemoryBackend()
 	b, err := NewStorageBarrier(slog.Default(), backend, BarrierConfig{
 		RootKeyPath: "test/root-key",
@@ -209,6 +216,7 @@ func TestStorageBarrier_Encrypt_ErrSealed(t *testing.T) {
 
 // TestStorageBarrier_Decrypt_Success verifies an Encrypt/Decrypt round trip.
 func TestStorageBarrier_Decrypt_Success(t *testing.T) {
+	parallelUnderFIPS(t)
 	backend := NewMemoryBackend()
 	b, err := NewStorageBarrier(slog.Default(), backend, BarrierConfig{
 		RootKeyPath: "test/root",
@@ -253,6 +261,7 @@ func TestStorageBarrier_Decrypt_ErrSealed(t *testing.T) {
 }
 
 func TestNewStorageBarrier_WithOptionalConfig(t *testing.T) {
+	parallelUnderFIPS(t)
 	cfg := BarrierConfig{
 		RootKeyPath:       "test/root",
 		InvocationLimit:   2,
@@ -280,6 +289,7 @@ func TestNewStorageBarrier_WithOptionalConfig(t *testing.T) {
 // Unseal counts the current entries for the invocation counter; a List
 // failure there is logged and must not fail the unseal.
 func TestStorageBarrier_Unseal_ListErrorIsTolerated(t *testing.T) {
+	parallelUnderFIPS(t)
 	fb := newFailingBackend()
 	cfg := BarrierConfig{
 		RootKeyPath:     "test/root",
@@ -309,6 +319,7 @@ func TestStorageBarrier_Unseal_ListErrorIsTolerated(t *testing.T) {
 // TestStorageBarrier_NonceTracker verifies the barrier exposes the nonce
 // tracker of the epoch barrier it wraps.
 func TestStorageBarrier_NonceTracker(t *testing.T) {
+	parallelUnderFIPS(t)
 	backend := NewMemoryBackend()
 	b, err := NewStorageBarrier(slog.Default(), backend, BarrierConfig{
 		RootKeyPath: "test/root",
@@ -327,6 +338,7 @@ func TestStorageBarrier_NonceTracker(t *testing.T) {
 // TestStorageBarrier_Scan_DecryptError verifies Scan reports a value that
 // fails to decrypt as a *GetError naming its key.
 func TestStorageBarrier_Scan_DecryptError(t *testing.T) {
+	parallelUnderFIPS(t)
 	backend := NewMemoryBackend()
 	cfg := BarrierConfig{RootKeyPath: "test/root"}
 	b, err := NewStorageBarrier(testLogger(), backend, cfg, testSoftwareStrategy(t))
@@ -660,6 +672,7 @@ func TestNewBarrier_CustomPreferenceOrder(t *testing.T) {
 // --- Initialize -----------------------------------------------------------
 
 func TestBarrier_Initialize_Success(t *testing.T) {
+	parallelUnderFIPS(t)
 	b, audit := newBarrierWithAudit(t)
 	ctx := context.Background()
 	creds := MustCredentials(context.Background(), []byte("strong-password"))
@@ -696,6 +709,7 @@ func TestBarrier_Initialize_Success(t *testing.T) {
 // "Server needs initialization. Use the CLI: qrdb barrier init" toast even
 // though the embedded server's barrier was just initialized successfully.
 func TestBarrier_Status_InitializedAtPopulatedAfterInitialize(t *testing.T) {
+	parallelUnderFIPS(t)
 	b, _ := newBarrierWithAudit(t)
 	ctx := context.Background()
 
@@ -724,6 +738,7 @@ func TestBarrier_Status_InitializedAtPopulatedAfterInitialize(t *testing.T) {
 // previously initialized in another process (then unsealed in this one) must
 // still report itself as initialized so the GUI doesn't prompt for init again.
 func TestBarrier_Status_InitializedAtPopulatedAfterUnseal(t *testing.T) {
+	parallelUnderFIPS(t)
 	b, _ := newBarrierWithAudit(t)
 	ctx := context.Background()
 	creds := MustCredentials(context.Background(), []byte("unseal-test-password"))
@@ -755,6 +770,7 @@ func TestBarrier_Status_InitializedAtPopulatedAfterUnseal(t *testing.T) {
 // a sentinel. This is the regression guard for the gap where InitializedAt
 // lived only in memory and read back zero after a restart.
 func TestBarrier_Status_InitializedAtPersistsAcrossWarmBoot(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	store := NewMemoryBackend()
 	cfg := BarrierConfig{
@@ -830,6 +846,7 @@ func TestBarrier_Status_InitializedAtZeroWhenNeverInitialized(t *testing.T) {
 // bug where GET /v1/barrier/status returned {"sealed":true,"strategy":""}
 // during the post-migration sealed window.
 func TestBarrier_Status_StrategyPersistsAcrossWarmBoot(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	store := NewMemoryBackend()
 	cfg := BarrierConfig{
@@ -933,6 +950,7 @@ func TestBarrier_Status_StrategyNoneSelfDescribesAcrossWarmBoot(t *testing.T) {
 }
 
 func TestBarrier_Initialize_AlreadyInitialized(t *testing.T) {
+	parallelUnderFIPS(t)
 	b, _ := newBarrierWithAudit(t)
 	ctx := context.Background()
 	creds := MustCredentials(context.Background(), []byte("test-password"))
@@ -978,6 +996,7 @@ func TestBarrier_Initialize_NoAvailableStrategy(t *testing.T) {
 }
 
 func TestBarrier_Initialize_BasePutFails(t *testing.T) {
+	parallelUnderFIPS(t)
 	putErr := errors.New("disk full")
 	backend := &failingPutBackend{
 		inner:   NewMemoryBackend(),
@@ -1004,6 +1023,7 @@ func TestBarrier_Initialize_BasePutFails(t *testing.T) {
 }
 
 func TestBarrier_Initialize_BarrierEncryptorFails(t *testing.T) {
+	parallelUnderFIPS(t)
 	cfg := BarrierConfig{
 		RootKeyPath:     "test/root-key",
 		PreferenceOrder: []StrategyID{"failing-seal"},
@@ -1026,6 +1046,7 @@ func TestBarrier_Initialize_BarrierEncryptorFails(t *testing.T) {
 // --- Unseal ---------------------------------------------------------------
 
 func TestBarrier_Unseal_AlreadyUnsealed(t *testing.T) {
+	parallelUnderFIPS(t)
 	b, _ := newBarrierWithAudit(t)
 	ctx := context.Background()
 	creds := initBarrier(t, b)
@@ -1045,6 +1066,7 @@ func TestBarrier_Unseal_NotInitialized(t *testing.T) {
 }
 
 func TestBarrier_Unseal_InvalidCredentials(t *testing.T) {
+	parallelUnderFIPS(t)
 	// The SoftwareStrategy uses its construction-time passphrase, not the
 	// Credentials argument. To test credential mismatch, we initialize with
 	// one passphrase strategy and attempt unseal with a barrier that has a
@@ -1115,6 +1137,7 @@ func TestBarrier_Unseal_CorruptRootKey(t *testing.T) {
 }
 
 func TestBarrier_Unseal_StrategyNotFound(t *testing.T) {
+	parallelUnderFIPS(t)
 	// Initialize with software strategy, then create a new barrier without it.
 	backend := NewMemoryBackend()
 	audit := &mockAuditLogger{}
@@ -1161,6 +1184,7 @@ func TestBarrier_Unseal_StrategyNotFound(t *testing.T) {
 }
 
 func TestBarrier_Unseal_BarrierEncryptorFails(t *testing.T) {
+	parallelUnderFIPS(t)
 	// Initialize with a normal strategy, then swap the strategy map entry to
 	// one whose BarrierEncryptor fails on unseal.
 	backend := NewMemoryBackend()
@@ -1207,6 +1231,7 @@ func TestBarrier_Seal_Idempotent(t *testing.T) {
 }
 
 func TestBarrier_Seal_ZeroesDEK(t *testing.T) {
+	parallelUnderFIPS(t)
 	b, _ := newBarrierWithAudit(t)
 	initBarrier(t, b)
 
@@ -1234,6 +1259,7 @@ func TestBarrier_Seal_ZeroesDEK(t *testing.T) {
 }
 
 func TestBarrier_Seal_WithHardwareEncryptor(t *testing.T) {
+	parallelUnderFIPS(t)
 	// Exercise the Seal path where the encryptor is not a software
 	// encryptor (hardware mock), ensuring it does not panic and still
 	// transitions to sealed.
@@ -1261,6 +1287,7 @@ func TestBarrier_Seal_WithHardwareEncryptor(t *testing.T) {
 // --- Get/Put/Delete/List/Exists -------------------------------------------
 
 func TestBarrier_Put_EncryptsData(t *testing.T) {
+	parallelUnderFIPS(t)
 	b, _ := newBarrierWithAudit(t)
 	initBarrier(t, b)
 	ctx := context.Background()
@@ -1330,6 +1357,7 @@ func TestBarrier_Exists_Sealed(t *testing.T) {
 }
 
 func TestBarrier_Get_CorruptData(t *testing.T) {
+	parallelUnderFIPS(t)
 	b, _ := newBarrierWithAudit(t)
 	initBarrier(t, b)
 	ctx := context.Background()
@@ -1347,6 +1375,7 @@ func TestBarrier_Get_CorruptData(t *testing.T) {
 }
 
 func TestBarrier_Get_TamperedCiphertext(t *testing.T) {
+	parallelUnderFIPS(t)
 	b, _ := newBarrierWithAudit(t)
 	initBarrier(t, b)
 	ctx := context.Background()
@@ -1382,6 +1411,7 @@ func TestBarrier_Get_TamperedCiphertext(t *testing.T) {
 }
 
 func TestBarrier_Get_KeyNotFound(t *testing.T) {
+	parallelUnderFIPS(t)
 	b, _ := newBarrierWithAudit(t)
 	initBarrier(t, b)
 	ctx := context.Background()
@@ -1393,6 +1423,7 @@ func TestBarrier_Get_KeyNotFound(t *testing.T) {
 }
 
 func TestBarrier_Delete_Success(t *testing.T) {
+	parallelUnderFIPS(t)
 	b, _ := newBarrierWithAudit(t)
 	initBarrier(t, b)
 	ctx := context.Background()
@@ -1413,6 +1444,7 @@ func TestBarrier_Delete_Success(t *testing.T) {
 }
 
 func TestBarrier_List_WithPrefix(t *testing.T) {
+	parallelUnderFIPS(t)
 	b, _ := newBarrierWithAudit(t)
 	initBarrier(t, b)
 	ctx := context.Background()
@@ -1438,6 +1470,7 @@ func TestBarrier_List_WithPrefix(t *testing.T) {
 }
 
 func TestBarrier_Exists_Success(t *testing.T) {
+	parallelUnderFIPS(t)
 	b, _ := newBarrierWithAudit(t)
 	initBarrier(t, b)
 	ctx := context.Background()
@@ -1467,6 +1500,7 @@ func TestBarrier_Exists_Success(t *testing.T) {
 // --- GetMasterKey ---------------------------------------------------------
 
 func TestBarrier_GetMasterKey_Success(t *testing.T) {
+	parallelUnderFIPS(t)
 	b, _ := newBarrierWithAudit(t)
 	initBarrier(t, b)
 
@@ -1507,6 +1541,7 @@ func TestBarrier_GetMasterKey_Sealed(t *testing.T) {
 }
 
 func TestBarrier_GetMasterKey_HardwareEncryptor(t *testing.T) {
+	parallelUnderFIPS(t)
 	// In the new architecture, GetMasterKey() delegates to the EpochBarrier's
 	// RootKey() which succeeds even in hardware mode because the root key is
 	// stored in a secure.Secret enclave. The hardware encryptor handles
@@ -1550,6 +1585,7 @@ func TestBarrier_Status_Sealed(t *testing.T) {
 }
 
 func TestBarrier_Status_Unsealed(t *testing.T) {
+	parallelUnderFIPS(t)
 	b, _ := newBarrierWithAudit(t)
 	initBarrier(t, b)
 
@@ -1566,6 +1602,7 @@ func TestBarrier_Status_Unsealed(t *testing.T) {
 }
 
 func TestBarrier_Status_HardwareBacked(t *testing.T) {
+	parallelUnderFIPS(t)
 	backend := NewMemoryBackend()
 	cfg := BarrierConfig{
 		RootKeyPath:     "root-key",
@@ -1596,6 +1633,7 @@ func TestBarrier_ActiveStrategy_Empty(t *testing.T) {
 }
 
 func TestBarrier_ActiveStrategy_AfterInit(t *testing.T) {
+	parallelUnderFIPS(t)
 	b, _ := newBarrierWithAudit(t)
 	initBarrier(t, b)
 	if id := b.ActiveStrategy(); id != StrategyPassphrase {
@@ -1606,6 +1644,7 @@ func TestBarrier_ActiveStrategy_AfterInit(t *testing.T) {
 // --- Close ----------------------------------------------------------------
 
 func TestBarrier_Close_SealsAndCloses(t *testing.T) {
+	parallelUnderFIPS(t)
 	b, _ := newBarrierWithAudit(t)
 	initBarrier(t, b)
 
@@ -1632,6 +1671,7 @@ func TestBarrier_Close_AlreadySealed(t *testing.T) {
 // --- Encryptor ------------------------------------------------------------
 
 func TestBarrier_Encryptor_Success(t *testing.T) {
+	parallelUnderFIPS(t)
 	// After the refactor to epoch-based encryption, Encryptor() returns
 	// (nil, ErrEncryptorNotAvailable) because encryption is handled
 	// internally by the EpochBarrier. Verify the expected behavior.
@@ -1673,6 +1713,7 @@ func TestBarrier_BestStrategy_AllUnavailable(t *testing.T) {
 // --- Encryptor round-trip via Barrier --------------------------------------
 
 func TestBarrier_Encryptor_EncryptDecrypt_RoundTrip(t *testing.T) {
+	parallelUnderFIPS(t)
 	// Use the EpochBarrier's Encrypt/Decrypt directly since the old
 	// Encryptor() accessor no longer returns a usable encryptor.
 	b, _ := newBarrierWithAudit(t)
@@ -1694,6 +1735,7 @@ func TestBarrier_Encryptor_EncryptDecrypt_RoundTrip(t *testing.T) {
 }
 
 func TestBarrier_Encryptor_DecryptInvalidData(t *testing.T) {
+	parallelUnderFIPS(t)
 	// Use the EpochBarrier's Decrypt directly since the old Encryptor()
 	// accessor no longer returns a usable encryptor.
 	b, _ := newBarrierWithAudit(t)
@@ -1707,6 +1749,7 @@ func TestBarrier_Encryptor_DecryptInvalidData(t *testing.T) {
 }
 
 func TestBarrier_Encryptor_EncryptEmpty(t *testing.T) {
+	parallelUnderFIPS(t)
 	// Use the EpochBarrier's Encrypt/Decrypt directly since the old
 	// Encryptor() accessor no longer returns a usable encryptor.
 	b, _ := newBarrierWithAudit(t)
@@ -1819,6 +1862,7 @@ func TestBarrier_UnsealFromRootKey_RefusesWhenUnsealed(t *testing.T) {
 }
 
 func TestBarrier_UnsealFromRootKey_SealingStrategyNotRegistered(t *testing.T) {
+	parallelUnderFIPS(t)
 	b, _ := newBarrierWithAudit(t)
 	initBarrier(t, b)
 	key, err := b.masterKeyBuffer(context.Background())
@@ -1838,6 +1882,7 @@ func TestBarrier_UnsealFromRootKey_SealingStrategyNotRegistered(t *testing.T) {
 }
 
 func TestBarrier_UnsealFromRootKey_EncryptorError(t *testing.T) {
+	parallelUnderFIPS(t)
 	b, _ := newBarrierWithAudit(t)
 	initBarrier(t, b)
 	key, err := b.masterKeyBuffer(context.Background())
@@ -1862,6 +1907,7 @@ func TestBarrier_UnsealFromRootKey_EncryptorError(t *testing.T) {
 // --- Unseal then data round-trip ------------------------------------------
 
 func TestBarrier_UnsealThenDataRoundTrip(t *testing.T) {
+	parallelUnderFIPS(t)
 	b, _ := newBarrierWithAudit(t)
 	ctx := context.Background()
 	creds := MustCredentials(context.Background(), []byte("round-trip-pw"))
@@ -2222,6 +2268,7 @@ func TestStorageBarrier_PutIfAbsent_Sealed(t *testing.T) {
 }
 
 func TestStorageBarrier_PutIfAbsent_Success(t *testing.T) {
+	parallelUnderFIPS(t)
 	b := newUnsealedStorageBarrier(t)
 	ctx := context.Background()
 
@@ -2245,6 +2292,7 @@ func TestStorageBarrier_PutIfAbsent_Success(t *testing.T) {
 }
 
 func TestStorageBarrier_PutIfAbsent_KeyAlreadyExists(t *testing.T) {
+	parallelUnderFIPS(t)
 	b := newUnsealedStorageBarrier(t)
 	ctx := context.Background()
 
@@ -2276,6 +2324,7 @@ func TestStorageBarrier_PutIfAbsent_KeyAlreadyExists(t *testing.T) {
 // --------------------------------------------------------------------------
 
 func TestPersistMetadata_PutError(t *testing.T) {
+	parallelUnderFIPS(t)
 	fb := newFailingBackend()
 	cfg := BarrierConfig{RootKeyPath: "test/root"}
 	b, err := NewStorageBarrier(testLogger(), fb, cfg, testSoftwareStrategy(t))
@@ -2317,6 +2366,7 @@ func TestPersistMetadata_PutError(t *testing.T) {
 // --------------------------------------------------------------------------
 
 func TestLoadInitializedAt_GetError(t *testing.T) {
+	parallelUnderFIPS(t)
 	fb := newFailingBackend()
 	cfg := BarrierConfig{RootKeyPath: "test/root"}
 	b, err := NewStorageBarrier(testLogger(), fb, cfg, testSoftwareStrategy(t))
@@ -2341,6 +2391,7 @@ func TestLoadInitializedAt_GetError(t *testing.T) {
 // Test the cold-boot path: a fresh barrier over an existing store reads
 // loadInitializedAt when Status() is called (no in-memory timestamp).
 func TestLoadInitializedAt_CorruptJSON(t *testing.T) {
+	parallelUnderFIPS(t)
 	backend := NewMemoryBackend()
 	ctx := context.Background()
 
@@ -2421,6 +2472,7 @@ func (m *metaFailBackend) Exists(ctx context.Context, key string) (bool, error) 
 func (m *metaFailBackend) Close() error { return m.inner.Close() }
 
 func TestRestoreInitializedAt_LoadError(t *testing.T) {
+	parallelUnderFIPS(t)
 	// Use a backend that fails GET only on the metadata path so Unseal
 	// (which reads the root key blob) succeeds but loadInitializedAt fails.
 	// restoreInitializedAt catches the error, logs a warning, and falls
@@ -2463,6 +2515,7 @@ func TestRestoreInitializedAt_LoadError(t *testing.T) {
 // --------------------------------------------------------------------------
 
 func TestBarrierInitialize_PutIfAbsentFails(t *testing.T) {
+	parallelUnderFIPS(t)
 	// Use a backend whose PutIfAbsent always returns an error.
 	fb := newFailingBackend()
 	cfg := BarrierConfig{RootKeyPath: "test/root"}
@@ -2487,6 +2540,7 @@ func TestBarrierInitialize_PutIfAbsentFails(t *testing.T) {
 // --------------------------------------------------------------------------
 
 func TestInitializedAtOrPersisted_WarmBoot(t *testing.T) {
+	parallelUnderFIPS(t)
 	backend := NewMemoryBackend()
 	ctx := context.Background()
 	cfg := BarrierConfig{RootKeyPath: "test/root"}

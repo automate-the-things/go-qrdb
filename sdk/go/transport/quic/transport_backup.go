@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package quic
 
@@ -48,7 +47,7 @@ func (t *Transport) CreateBackup(ctx context.Context, req *transport.BackupReque
 
 	respBytes, err := t.call(ctx, "backup.Create", payload)
 	if err != nil {
-		return nil, &transport.RequestError{Method: "CreateBackup", Err: err}
+		return nil, err
 	}
 
 	var resp pb.BackupInfo
@@ -66,7 +65,7 @@ func (t *Transport) ListBackups(ctx context.Context) ([]transport.BackupInfo, er
 
 	respBytes, err := t.call(ctx, "backup.List", nil)
 	if err != nil {
-		return nil, &transport.RequestError{Method: "ListBackups", Err: err}
+		return nil, err
 	}
 
 	var resp pb.BackupListResponse
@@ -93,7 +92,7 @@ func (t *Transport) GetBackup(ctx context.Context, id string) (*transport.Backup
 
 	respBytes, err := t.call(ctx, "backup.Get", payload)
 	if err != nil {
-		return nil, &transport.RequestError{Method: "GetBackup", Err: err}
+		return nil, err
 	}
 
 	var resp pb.BackupInfo
@@ -115,7 +114,7 @@ func (t *Transport) DeleteBackup(ctx context.Context, id string) error {
 	}
 
 	if _, err := t.call(ctx, "backup.Delete", payload); err != nil {
-		return &transport.RequestError{Method: "DeleteBackup", Err: err}
+		return err
 	}
 	return nil
 }
@@ -139,7 +138,7 @@ func (t *Transport) RestoreBackup(ctx context.Context, req *transport.RestoreReq
 
 	respBytes, err := t.call(ctx, "backup.Restore", payload)
 	if err != nil {
-		return nil, &transport.RequestError{Method: "RestoreBackup", Err: err}
+		return nil, err
 	}
 
 	var resp pb.BackupRestoreResponse
@@ -171,7 +170,7 @@ func (t *Transport) VerifyBackup(ctx context.Context, id string) (*transport.Ver
 
 	respBytes, err := t.call(ctx, "backup.Verify", payload)
 	if err != nil {
-		return nil, &transport.RequestError{Method: "VerifyBackup", Err: err}
+		return nil, err
 	}
 
 	var resp pb.BackupVerifyResponse

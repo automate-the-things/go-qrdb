@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package service
 
@@ -497,7 +496,7 @@ func TestTableService_ForeignKeyFieldsDefaultOnLegacyRecord(t *testing.T) {
 		`"columns":[{"name":"id","type":"BIGINT UNSIGNED","nullable":false},` +
 		`{"name":"company_id","type":"BIGINT UNSIGNED","nullable":true}],` +
 		`"foreign_keys":[{"name":"fk_legacy","columns":["company_id"],` +
-		`"parent_table":"companies","parent_columns":["id"]}],"schema_version":1,"layout":1}`
+		`"parent_table":"companies","parent_columns":["id"]}],"schema_version":1,"layout":2}`
 	_, err := store.Execute(ctx, nil, []Op{{
 		Type: OpPut, Key: []byte(tableMetadataKey("shop", "users")), Value: []byte(legacy),
 	}}, nil)
