@@ -29,7 +29,8 @@ import (
 
 // TestBuildServices_PolicyRidesTheStoreResolver pins that a node with a
 // StoreResolver serves the ABAC policy store, that a stored policy is
-// confined to its tenant, and that the tenant's own quota holds its creates.
+// confined to its tenant, that the tenant's own quota holds its creates, and
+// that a tenant without a registration is served from its own prefix.
 func TestBuildServices_PolicyRidesTheStoreResolver(t *testing.T) {
 	host := newLocalHost()
 	defer func() { _ = host.Close() }()
@@ -87,11 +88,17 @@ func TestBuildServices_PolicyRidesTheStoreResolver(t *testing.T) {
 		t.Fatalf("CreatePolicy at max_abac_policies 1 = %v, want *quota.ExceededError", err)
 	}
 	other := tenant.WithTenantID(context.Background(), "globex")
-	if _, err := node.Policy.CreatePolicy(other, p); !errors.Is(err, tenant.ErrTenantNotFound) {
-		t.Fatalf("CreatePolicy in an unregistered tenant = %v, want ErrTenantNotFound", err)
-	}
 	var notFound *service.PolicyNotFoundError
 	if _, err := node.Policy.GetPolicy(other, "", "deny-secrets"); !errors.As(err, &notFound) {
 		t.Fatalf("globex GetPolicy error = %v, want *service.PolicyNotFoundError", err)
+	}
+	own := *p
+	own.Metadata.Tenant = ""
+	if _, err := node.Policy.CreatePolicy(other, &own); err != nil {
+		t.Fatalf("CreatePolicy in an unregistered tenant: %v", err)
+	}
+	got, err = node.Policy.GetPolicy(other, "", "deny-secrets")
+	if err != nil || got.Metadata.Tenant != "globex" {
+		t.Fatalf("GetPolicy = %+v, %v; want globex's policy", got, err)
 	}
 }
