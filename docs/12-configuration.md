@@ -1323,7 +1323,7 @@ model.
 |-------|------|---------|-------------|
 | `default_quotas` | object | see below | The limit of each quota a tenant's own record does not set |
 | `default_entitlements` | object | see below | Entitlements applied to a tenant whose own entitlements are unset |
-| `quota_reconcile_interval` | duration | `"5m"` | How often the storage-quota reconciler flushes byte counters and re-measures dedicated-volume tenants |
+| `quota_reconcile_interval` | duration | `"5m"` | How often the storage-quota reconciler flushes byte counters and re-measures dedicated-volume tenants, and the databases of a tenant with a `max_database_size_bytes` limit that have a directory of their own |
 | `isolation_policy` | string | `""` | Cluster isolation-policy floor applied at start: `strict` or `operator-access`. Empty applies nothing. The floor tightens only: this key can set or tighten it, never loosen it; a refused change is logged and the stored floor stands |
 | `signed_init_ttl` | duration | `"5m"` | How long a signed barrier-init reference (`qrdb tenant barrier-init-begin`) stays redeemable; positive and at most `5m`, so it can only shorten the default. Overridable via `QRDB_TENANT_SIGNED_INIT_TTL` |
 
