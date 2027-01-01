@@ -1024,11 +1024,11 @@ func TestHandleSetTenantQuotas_Success(t *testing.T) {
 			if tenantID != "acme" {
 				t.Fatalf("unexpected tenantID: %q", tenantID)
 			}
-			if q.MaxKeys != 1000 {
-				t.Fatalf("MaxKeys = %d, want 1000", q.MaxKeys)
+			if *q.MaxKeys != 1000 {
+				t.Fatalf("MaxKeys = %d, want 1000", *q.MaxKeys)
 			}
-			if q.MaxSQLiteDatabases != 3 {
-				t.Fatalf("MaxSQLiteDatabases = %d, want 3", q.MaxSQLiteDatabases)
+			if *q.MaxSQLiteDatabases != 3 {
+				t.Fatalf("MaxSQLiteDatabases = %d, want 3", *q.MaxSQLiteDatabases)
 			}
 			info := testTenantInfo()
 			info.Quotas = q
@@ -1049,8 +1049,8 @@ func TestHandleSetTenantQuotas_Success(t *testing.T) {
 	if resp.Quotas == nil {
 		t.Fatal("quotas should not be nil")
 	}
-	if resp.Quotas.MaxKeys != 1000 {
-		t.Fatalf("MaxKeys = %d, want 1000", resp.Quotas.MaxKeys)
+	if *resp.Quotas.MaxKeys != 1000 {
+		t.Fatalf("MaxKeys = %d, want 1000", *resp.Quotas.MaxKeys)
 	}
 }
 
