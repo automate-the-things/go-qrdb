@@ -155,10 +155,44 @@ records for the name are deleted. Resolve returns 204 on REST and
 | Caller's tenant has no dedicated barrier (`prefix` isolation) | 409 | `FAILED_PRECONDITION` — `NoTenantCredentialStoreError` |
 | Enumeration on a strategy that cannot | 501 | `UNIMPLEMENTED` — `ErrEnumerationNotSupported` |
 | Missing permission | 403 | `PERMISSION_DENIED` |
+| A system-store name the hosting program reserves, whatever permission the caller holds | 403 | `PERMISSION_DENIED` — `ReservedCredentialNameError` |
 
 **The blocking read is deliberate.** Returning an empty value would let a boot
 continue with no credential at all, which is exactly the failure the `manual`
 strategy exists to prevent.
+
+## Reserved credential names
+
+A program that embeds a node can keep credential names for itself:
+
+```go
+n, err := node.NewStandaloneNode(ctx, cfg, nil,
+    node.WithReservedCredentialPrefixes("host/"))
+```
+
+In the system store every credential verb, on every transport and the embedded
+one, then refuses a name under `host/` with `ReservedCredentialNameError`
+(matching `ErrReservedCredentialName`), a permission denial. The answer is the
+same whether or not the credential exists. The credential list and the list of
+migration conflicts leave such names out. A tenant's store reserves nothing: a
+tenant may use the same name for a credential of its own.
+
+The program itself works through an in-process handle that no transport serves:
+
+```go
+creds, err := n.ReservedCredentials("host/")
+err = creds.Store(ctx, "host/signing-key", value)
+buf, err := creds.Retrieve(ctx, "host/signing-key") // the caller must Destroy buf
+```
+
+The handle has `Store`, `Retrieve`, `Rotate` and `Delete`. It takes whole names,
+prefix included. It checks no permission, so the program must not lend it to a
+caller it would not trust with the credentials.
+
+An empty prefix, and one that names go-qrdb's own records (`__sys:`), fails
+the node's constructor with a `*node.ConfigError`; so does asking for a handle
+on a prefix the node does not reserve. Give every node of a cluster the same
+prefixes: each node refuses for the callers it serves.
 
 ## Secret resolution SPI
 

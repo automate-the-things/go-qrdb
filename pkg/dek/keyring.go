@@ -219,6 +219,12 @@ type keyringRecord struct {
 	// DestroyedAt is when the named key's material was destroyed. The
 	// record then stays as a tombstone that keeps the name taken.
 	DestroyedAt *time.Time `json:"destroyed_at,omitempty"`
+	// Revision is raised by every RewrapKey, so the bytes it writes differ
+	// from the bytes it read even when the provider returns the wrapping
+	// already stored: otherwise two concurrent replacements could both win.
+	// It is absent until the first one, and a reader that does not know it
+	// ignores it.
+	Revision uint64 `json:"revision,omitempty"`
 }
 
 // versionRecord is one stored version. WrappedKey, ProviderID and KeyRef are
@@ -760,6 +766,14 @@ func (k *Keyring) update(ctx context.Context, tenantID string, store kvstore.Ato
 // updateAt is update for the record of keyName (see readAt). mutate sees an
 // empty record, with no versions, when none is stored.
 func (k *Keyring) updateAt(ctx context.Context, tenantID string, store kvstore.AtomicKVStore, keyName string, mutate func(*keyringRecord) (bool, error)) (*keyringRecord, error) {
+	return k.updateBy(ctx, tenantID, store, keyName, store.CompareAndSwap, mutate)
+}
+
+// updateBy is updateAt writing over a stored record with swap in place of the
+// store's CompareAndSwap, whose contract swap keeps.
+func (k *Keyring) updateBy(ctx context.Context, tenantID string, store kvstore.AtomicKVStore, keyName string,
+	swap func(ctx context.Context, key string, expected, next []byte) (bool, error), mutate func(*keyringRecord) (bool, error),
+) (*keyringRecord, error) {
 	key := recordKey(keyName)
 	for attempt := 0; attempt < maxUpdateAttempts; attempt++ {
 		rec, raw, err := k.readAt(ctx, tenantID, store, keyName)
@@ -784,7 +798,7 @@ func (k *Keyring) updateAt(ctx context.Context, tenantID string, store kvstore.A
 		if raw == nil {
 			written, err = store.PutIfAbsent(ctx, key, next)
 		} else {
-			written, err = store.CompareAndSwap(ctx, key, raw, next)
+			written, err = swap(ctx, key, raw, next)
 		}
 		secure.Wipe(raw)
 		secure.Wipe(next)

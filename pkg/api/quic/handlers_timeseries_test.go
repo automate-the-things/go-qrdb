@@ -23,6 +23,8 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
+	"github.com/jeremyhahn/go-qrdb/pkg/api/quic/wire"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/timeseries"
 )
 
@@ -1328,5 +1330,32 @@ func TestHandleTSListMetrics_UnmarshalError(t *testing.T) {
 	var ume *UnmarshalError
 	if !errors.As(err, &ume) {
 		t.Fatalf("expected *UnmarshalError, got %T: %v", err, err)
+	}
+}
+
+// refusingTSHost refuses a reversed time range with the store's own error, so
+// a test drives the real time-series service behind the transport.
+type refusingTSHost struct{ service.Host }
+
+func (refusingTSHost) SyncRead(_ context.Context, _ uint64, query interface{}) (interface{}, error) {
+	if q, ok := query.(service.TSQueryRequest); ok && q.End.Before(q.Start) {
+		return nil, &timeseries.InvalidTimeRangeError{Start: q.Start, End: q.End}
+	}
+	return []service.DataPoint{}, nil
+}
+
+// TestHandleTSQuery_ReversedRangeIsInvalidArgument pins
+// docs/time-series/api.md "Status and error mapping" for a reversed range.
+func TestHandleTSQuery_ReversedRangeIsInvalidArgument(t *testing.T) {
+	srv := newTestServer(&mockKVService{}, &mockAdminService{},
+		WithTimeSeries(service.NewTimeSeriesService(refusingTSHost{}, 1)))
+	payload, err := proto.Marshal(&pb.TSQueryRequest{Metric: "cpu", StartNs: 200, EndNs: 100})
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+
+	_, err = srv.handleTSQuery(context.Background(), payload)
+	if got := ServiceErrorStatus(err); got != wire.StatusInvalidArgument {
+		t.Fatalf("status = %d (%v), want StatusInvalidArgument", got, err)
 	}
 }

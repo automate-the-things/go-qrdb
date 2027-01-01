@@ -60,7 +60,7 @@ func (t *Transport) Embed(ctx context.Context, req *transport.EmbedRequest) (*tr
 	}
 	respBytes, err := t.call(ctx, "embedding.Embed", payload)
 	if err != nil {
-		return nil, &transport.RequestError{Method: "Embed", Err: err}
+		return nil, err
 	}
 	var resp pb.EmbedResponse
 	if err := proto.Unmarshal(respBytes, &resp); err != nil {
@@ -90,7 +90,7 @@ func (t *Transport) BatchEmbed(ctx context.Context, req *transport.BatchEmbedReq
 	}
 	respBytes, err := t.call(ctx, "embedding.BatchEmbed", payload)
 	if err != nil {
-		return nil, &transport.RequestError{Method: "BatchEmbed", Err: err}
+		return nil, err
 	}
 	var resp pb.BatchEmbedResponse
 	if err := proto.Unmarshal(respBytes, &resp); err != nil {
@@ -114,7 +114,7 @@ func (t *Transport) ListEmbeddingModels(ctx context.Context, provider string) (*
 	}
 	respBytes, err := t.call(ctx, "embedding.ListModels", payload)
 	if err != nil {
-		return nil, &transport.RequestError{Method: "ListEmbeddingModels", Err: err}
+		return nil, err
 	}
 	var resp pb.ListEmbeddingModelsResponse
 	if err := proto.Unmarshal(respBytes, &resp); err != nil {

@@ -246,7 +246,7 @@ def main():
     DOCS = NON_CODE
 
     # T
-    check(re.search(r"\n    timeout-minutes: 10\n", gate) is not None, "T1 the gate's timeout-minutes is 10")
+    check(re.search(r"\n    timeout-minutes: 25\n", gate) is not None, "T1 the gate's timeout-minutes is 25 (v5.24.0)")
     check("4500" not in gate, "T2 no 4500 is left in the gate")
     check(re.search(r"\bsleep\b", script) is None, "T3 the gate's step never sleeps")
     check("\n# v5.12.6 (" in src + CHANGELOG, "T4 the header keeps the v5.12.6 entry")

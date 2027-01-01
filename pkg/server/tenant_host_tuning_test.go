@@ -18,10 +18,11 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
+	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 )
 
 func TestBuildTenantRaftConfigs_AppliesTransportlessTunings(t *testing.T) {
-	hostCfg, shardCfg := buildTenantRaftConfigs(t.TempDir())
+	hostCfg, shardCfg := buildTenantRaftConfigs(t.TempDir(), qrdbconfig.RaftConfig{})
 
 	if hostCfg.RTTMillisecond != cluster.TransportlessRTTMillisecond {
 		t.Errorf("RTTMillisecond = %d, want %d",
@@ -36,7 +37,7 @@ func TestBuildTenantRaftConfigs_AppliesTransportlessTunings(t *testing.T) {
 func TestBuildTenantRaftConfigs_RootsStateUnderDatabases(t *testing.T) {
 	root := t.TempDir()
 
-	hostCfg, shardCfg := buildTenantRaftConfigs(root)
+	hostCfg, shardCfg := buildTenantRaftConfigs(root, qrdbconfig.RaftConfig{})
 
 	hostRoot := filepath.Join(root, "databases")
 	if want := filepath.Join(hostRoot, "wal"); hostCfg.WALDir != want {
@@ -54,7 +55,7 @@ func TestBuildTenantRaftConfigs_RootsStateUnderDatabases(t *testing.T) {
 }
 
 func TestBuildTenantRaftConfigs_PassQuicraftValidation(t *testing.T) {
-	hostCfg, shardCfg := buildTenantRaftConfigs(t.TempDir())
+	hostCfg, shardCfg := buildTenantRaftConfigs(t.TempDir(), qrdbconfig.RaftConfig{})
 
 	hostCfg.TransportConfig.TransportDisabled = true // models WithoutTransport
 	hostCfg.SetDefaults()

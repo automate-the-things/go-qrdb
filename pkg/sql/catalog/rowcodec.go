@@ -33,10 +33,10 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
-// Row format v1:
+// Row format v2:
 //
 //	magic:         2 bytes, 'Q','R'
-//	format:        1 byte, always 1 for this version
+//	format:        1 byte, always 2 for this version
 //	schemaVersion: 4 bytes, little-endian uint32 — the TableDef.SchemaVersion
 //	               in effect when this row was encoded
 //	columnCount:   uvarint — the number of columns in effect when this row
@@ -68,13 +68,19 @@ import (
 //	                  no float round trip; see decimalText)
 //	CHAR/VARCHAR/TEXT uvarint length + UTF-8 bytes
 //	BINARY/VARBINARY/BLOB uvarint length + raw bytes
-//	DATE/DATETIME/TIMESTAMP int64 UTC nanoseconds, 8 bytes LE
+//	DATE/DATETIME/TIMESTAMP int64 UTC microseconds since the Unix epoch,
+//	                  8 bytes LE
 //	TIME             int64 microseconds, 8 bytes LE
 //	YEAR             2 bytes LE
 //	BIT              uint64, 8 bytes LE
 //	ENUM             uint16 ordinal, 2 bytes LE
 //	SET              uint64 bitmask, 8 bytes LE
 //	JSON             uvarint length + canonical JSON bytes
+//
+// Row format v1, the previous release's, differs from v2 in two
+// ways only: the format byte is 1 and the three date types are counted in
+// nanoseconds, which cannot hold a year outside 1678 to 2262. A codec speaks
+// exactly one version (see formatVersionOf) and refuses a row of any other.
 //
 // Two properties matter more than the exact byte layout above:
 //
@@ -94,7 +100,11 @@ import (
 const (
 	rowMagic0        byte = 'Q'
 	rowMagic1        byte = 'R'
-	rowFormatVersion byte = 1
+	rowFormatVersion byte = 2
+
+	// rowFormatVersionNanoseconds is the previous release's version, written
+	// and read only until featuregate.SQLDateMicroseconds is active.
+	rowFormatVersionNanoseconds byte = 1
 
 	// rowHeaderLen is the fixed-size prefix of an encoded row: magic (2) +
 	// format version (1) + schemaVersion (4), before the variable-length
@@ -114,15 +124,21 @@ const (
 // skipped on the resumed pass, rather than being decoded again with the
 // pre-rewrite codec -- which would misread bytes laid out under the new
 // column list and either fail outright or silently produce garbage values.
-func RowSchemaVersionAtLeast(table string, data []byte, version uint32) (bool, error) {
+//
+// def is the table's definition: a row of any format version but the one the
+// table is written in is refused, as Decode refuses it.
+func RowSchemaVersionAtLeast(def *service.TableDef, data []byte, version uint32) (bool, error) {
+	if def == nil {
+		return false, &NilTableDefError{}
+	}
 	if len(data) < rowHeaderLen {
-		return false, &TruncatedRowError{Table: table}
+		return false, &TruncatedRowError{Table: def.Name}
 	}
 	if data[0] != rowMagic0 || data[1] != rowMagic1 {
-		return false, &InvalidRowMagicError{Table: table}
+		return false, &InvalidRowMagicError{Table: def.Name}
 	}
-	if data[2] != rowFormatVersion {
-		return false, &UnsupportedRowFormatError{Table: table, Version: data[2]}
+	if data[2] != formatVersionOf(def) {
+		return false, &UnsupportedRowFormatError{Table: def.Name, Version: data[2]}
 	}
 	sv := binary.LittleEndian.Uint32(data[3:7])
 	return sv >= version, nil
@@ -148,6 +164,10 @@ type RowCodec struct {
 	types         []sqle.Type
 	codecs        []*columnCodec
 	schemaVersion uint32
+
+	// formatVersion is the one row format version this codec writes and
+	// reads; see formatVersionOf.
+	formatVersion byte
 
 	// rowIDSlot records that this codec's table carries the trailing hidden
 	// row id column (see rowid.go), so its rows are one slot wider than its
@@ -181,6 +201,7 @@ func NewRowCodec(def *service.TableDef) (*RowCodec, error) {
 		return nil, &EmptyColumnsError{Table: def.Name}
 	}
 
+	version := formatVersionOf(def)
 	resolved := make([]sqle.Type, len(def.Columns))
 	codecs := make([]*columnCodec, len(def.Columns))
 	for i, col := range def.Columns {
@@ -192,6 +213,9 @@ func NewRowCodec(def *service.TableDef) (*RowCodec, error) {
 		if !ok {
 			return nil, &UnsupportedColumnTypeError{Column: col.Name, Type: col.Type}
 		}
+		if cc == microsecondCodec && version == rowFormatVersionNanoseconds {
+			cc = nanosecondCodec
+		}
 		resolved[i] = t
 		codecs[i] = cc
 	}
@@ -202,6 +226,7 @@ func NewRowCodec(def *service.TableDef) (*RowCodec, error) {
 		types:         resolved,
 		codecs:        codecs,
 		schemaVersion: def.SchemaVersion,
+		formatVersion: version,
 		rowIDSlot:     HasRowID(def),
 	}, nil
 }
@@ -218,7 +243,7 @@ func (c *RowCodec) Encode(row sqle.Row) ([]byte, error) {
 	bitmapLen := (n + 7) / 8
 
 	buf := make([]byte, 0, c.EncodedSize(row))
-	buf = append(buf, rowMagic0, rowMagic1, rowFormatVersion)
+	buf = append(buf, rowMagic0, rowMagic1, c.formatVersion)
 	var sv [4]byte
 	binary.LittleEndian.PutUint32(sv[:], c.schemaVersion)
 	buf = append(buf, sv[:]...)
@@ -259,7 +284,7 @@ func (c *RowCodec) Decode(data []byte) (sqle.Row, error) {
 	if data[0] != rowMagic0 || data[1] != rowMagic1 {
 		return nil, &InvalidRowMagicError{Table: c.tableName}
 	}
-	if data[2] != rowFormatVersion {
+	if data[2] != c.formatVersion {
 		return nil, &UnsupportedRowFormatError{Table: c.tableName, Version: data[2]}
 	}
 
@@ -379,9 +404,9 @@ var columnCodecs = map[query.Type]*columnCodec{
 	sqltypes.Binary:    {encodeBytes, decodeBytes, sizeBytes},
 	sqltypes.VarBinary: {encodeBytes, decodeBytes, sizeBytes},
 	sqltypes.Blob:      {encodeBytes, decodeBytes, sizeBytes},
-	sqltypes.Date:      {encodeTime, decodeTime, constSize(8)},
-	sqltypes.Datetime:  {encodeTime, decodeTime, constSize(8)},
-	sqltypes.Timestamp: {encodeTime, decodeTime, constSize(8)},
+	sqltypes.Date:      microsecondCodec,
+	sqltypes.Datetime:  microsecondCodec,
+	sqltypes.Timestamp: microsecondCodec,
 	sqltypes.Time:      {encodeTimespan, decodeTimespan, constSize(8)},
 	sqltypes.Year:      {encodeInt16, decodeInt16, constSize(2)},
 	sqltypes.Bit:       {encodeUint64, decodeUint64, constSize(8)},
@@ -733,22 +758,36 @@ func marshalJSONValue(v any) ([]byte, error) {
 // Temporal codecs
 // ---------------------------------------------------------------------------
 
-func encodeTime(buf []byte, v any) ([]byte, error) {
-	t, ok := v.(time.Time)
-	if !ok {
-		return nil, typeMismatch("time.Time", v)
-	}
-	var b [8]byte
-	binary.LittleEndian.PutUint64(b[:], uint64(t.UTC().UnixNano()))
-	return append(buf, b[:]...), nil
-}
+// microsecondCodec and nanosecondCodec are the DATE, DATETIME and TIMESTAMP
+// codecs of row format versions 2 and 1.
+var (
+	microsecondCodec = timeCodec(rowFormatVersion)
+	nanosecondCodec  = timeCodec(rowFormatVersionNanoseconds)
+)
 
-func decodeTime(buf []byte) (any, int, error) {
-	if len(buf) < 8 {
-		return nil, 0, &TruncatedValueError{Width: 8}
+// timeCodec returns the DATE, DATETIME and TIMESTAMP codec of a row format
+// version.
+func timeCodec(version byte) *columnCodec {
+	return &columnCodec{
+		encode: func(buf []byte, v any) ([]byte, error) {
+			t, ok := v.(time.Time)
+			if !ok {
+				return nil, typeMismatch("time.Time", v)
+			}
+			n, err := timeToStored(version, t)
+			if err != nil {
+				return nil, err
+			}
+			return binary.LittleEndian.AppendUint64(buf, uint64(n)), nil
+		},
+		decode: func(buf []byte) (any, int, error) {
+			if len(buf) < 8 {
+				return nil, 0, &TruncatedValueError{Width: 8}
+			}
+			return timeFromStored(version, int64(binary.LittleEndian.Uint64(buf[:8]))), 8, nil
+		},
+		size: constSize(8),
 	}
-	ns := int64(binary.LittleEndian.Uint64(buf[:8]))
-	return time.Unix(0, ns).UTC(), 8, nil
 }
 
 func encodeTimespan(buf []byte, v any) ([]byte, error) {

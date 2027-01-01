@@ -459,7 +459,7 @@ func TestQUICRoundTrip_ListDeletedTenants_PagesThroughTheService(t *testing.T) {
 
 	svc.fail(errors.New("tombstones unreadable"))
 	_, err = tr.ListDeletedTenants(ctx, nil)
-	requireQUICRequestError(t, err, "ListDeletedTenants")
+	requireQUICRequestError(t, err, "tenant.ListDeleted")
 }
 
 func TestQUICRoundTrip_UpdateTenantEntitlements_ForwardsEveryField(t *testing.T) {
@@ -489,7 +489,7 @@ func TestQUICRoundTrip_UpdateTenantEntitlements_ForwardsEveryField(t *testing.T)
 
 	svc.fail(errors.New("tenant locked"))
 	_, err = tr.UpdateTenantEntitlements(ctx, &transport.UpdateTenantEntitlementsRequest{TenantID: "acme", Entitlements: want})
-	requireQUICRequestError(t, err, "UpdateTenantEntitlements")
+	requireQUICRequestError(t, err, "tenant.UpdateEntitlements")
 }
 
 func TestQUICRoundTrip_UpdateTenantEntitlements_NilRequest(t *testing.T) {

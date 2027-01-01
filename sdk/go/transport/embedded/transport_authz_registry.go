@@ -107,6 +107,7 @@ var operationPermissions = map[string]permission.Permission{
 	"IndexDrop":   permission.IndexDrop,
 	"IndexQuery":  permission.IndexQuery,
 	"IndexScan":   permission.IndexScan,
+	"IndexPage":   permission.IndexScan,
 	"IndexList":   permission.IndexList,
 
 	// Timeseries
@@ -248,6 +249,7 @@ var operationPermissions = map[string]permission.Permission{
 	"TenantDEKListKeys":   permission.DEKList,
 	"TenantDEKDisableKey": permission.DEKDisable,
 	"TenantDEKDestroyKey": permission.DEKDestroy,
+	"TenantDEKRewrapKey":  permission.DEKRewrapKey,
 	"TenantDEKRotate":     permission.DEKRotate,
 	"TenantDEKStatus":     permission.DEKStatus,
 
