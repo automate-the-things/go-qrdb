@@ -167,11 +167,12 @@ func undoUnfinished(ctx context.Context, r provisioningRecords, tenantID string,
 // StatusProvisioning and was created at least ProvisioningReconcileAge before
 // now (the same undo a failed bind runs, so the id is retired as for any
 // undone create). Each undo is of the record it was selected by: a create
-// that ends while the pass runs keeps its tenant. It returns the ids it
-// undid; a failed undo is collected in *ProvisioningReconcileError and the
-// pass goes on. A tenant that carries a provision fence is such a failure:
-// the undo refuses it with *ProvisionCleanupRefusedError and it is reported,
-// not removed.
+// that ends before its undo commits keeps its tenant. On a store without a
+// guarded batch only one that ends before the undo's read of the record is
+// sure to; see TenantService.retire. It returns the ids it undid; a failed
+// undo is collected in *ProvisioningReconcileError and the pass goes on. A
+// tenant that carries a provision fence is such a failure: the undo refuses
+// it with *ProvisionCleanupRefusedError and it is reported, not removed.
 func reconcileProvisioning(ctx context.Context, logger *slog.Logger, r provisioningRecords, now time.Time) ([]string, error) {
 	infos, err := r.ListTenants(ctx)
 	if err != nil {
