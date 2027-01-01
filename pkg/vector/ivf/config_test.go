@@ -239,7 +239,7 @@ func TestConfigValidate(t *testing.T) {
 				NumBits:         20,
 			},
 			wantErr: true,
-			errMsg:  "num_bits must be between 1 and 16",
+			errMsg:  "num_bits must be between 1 and 8",
 		},
 	}
 

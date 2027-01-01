@@ -117,6 +117,7 @@ var indexTypeMap = map[string]transport.VectorIndexType{
 	"hnsw":     transport.IndexHNSW,
 	"flat":     transport.IndexFlat,
 	"ivf-flat": transport.IndexIVFFlat,
+	"ivf-pq":   transport.IndexIVFPQ,
 }
 
 // consistencyLevelMap maps CLI consistency level strings to uint8 values.
@@ -140,6 +141,7 @@ var indexTypeNames = map[transport.VectorIndexType]string{
 	transport.IndexHNSW:    "hnsw",
 	transport.IndexFlat:    "flat",
 	transport.IndexIVFFlat: "ivf-flat",
+	transport.IndexIVFPQ:   "ivf-pq",
 }
 
 // ---------------------------------------------------------------------------
@@ -335,7 +337,7 @@ func newVectorNamespaceCreateCmd() *cobra.Command {
 	cmd.Flags().StringVar(&namespace, "namespace", "", "Namespace name")
 	cmd.Flags().Uint32Var(&dimension, "dimension", 0, "Vector dimensionality")
 	cmd.Flags().StringVar(&distanceMetric, "distance-metric", "cosine", "Distance metric: cosine, euclidean, dot-product, manhattan")
-	cmd.Flags().StringVar(&indexType, "index-type", "hnsw", "Index type: hnsw, flat, ivf-flat")
+	cmd.Flags().StringVar(&indexType, "index-type", "hnsw", "Index type: hnsw, flat, ivf-flat, ivf-pq")
 	cmd.Flags().Uint64Var(&shardID, "shard-id", 0, "Target shard ID")
 	_ = cmd.MarkFlagRequired("namespace")
 	_ = cmd.MarkFlagRequired("dimension")

@@ -556,6 +556,20 @@ func TestCheckGeometryFeature_RefusesManhattanOnEveryTypeUntilActive(t *testing.
 	}
 }
 
+func TestCheckGeometryFeature_RefusesIVFPQOnEveryMetricUntilActive(t *testing.T) {
+	for _, metric := range []hnsw.DistanceMetric{hnsw.L2Distance, hnsw.CosineDistance, hnsw.DotProductDistance, hnsw.ManhattanDistance} {
+		node := &gatedRaftNode{enabled: map[feature.Feature]bool{featuregate.VectorManhattan: true}}
+		vs := &vectorService{raftNode: node, shardID: 9}
+		notActive := requireErrorAs[*VectorMetricNotActiveError](t, vs.checkGeometryFeature(metric, "IVF_PQ"))
+		assert.Equal(t, featuregate.VectorIVFPQ, notActive.Feature)
+		assert.Equal(t, "IVF_PQ", notActive.IndexType)
+		assert.Equal(t, uint64(9), notActive.ShardID)
+
+		node.enabled[featuregate.VectorIVFPQ] = true
+		assert.NoError(t, vs.checkGeometryFeature(metric, "IVF_PQ"), "%v once the gate is active", metric)
+	}
+}
+
 func TestCheckGeometryFeature_AdmitsWhatNeedsNoGate(t *testing.T) {
 	node := &gatedRaftNode{}
 	vs := &vectorService{raftNode: node}

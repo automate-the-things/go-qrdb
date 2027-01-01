@@ -118,11 +118,11 @@ export function deepCamelToSnake(value: unknown): unknown {
 //   - The Go REST API (pkg/api/rest/handlers_vector.go) accepts the service
 //     canonical tokens defined by the gRPC conversion maps in
 //     pkg/api/grpc/service_vector.go: "COSINE" / "L2" / "DOT_PRODUCT" and
-//     "HNSW" / "FLAT" / "IVF".
+//     "HNSW" / "FLAT" / "IVF" / "IVF_PQ".
 //   - The Wails IPC boundary unmarshals into the Go SDK transport structs
 //     (sdk/go/transport/vector_types.go), whose canonical tokens are
 //     "cosine" / "euclidean" / "dot_product" and "hnsw" / "flat" /
-//     "ivf_flat".
+//     "ivf_flat" / "ivf_pq".
 //
 // Each transport therefore adapts the numeric enum to its own wire contract
 // on requests, and parses wire strings back to the numeric enum on
@@ -142,6 +142,7 @@ const REST_INDEX_TYPE_TOKENS: Readonly<Record<VectorIndexType, string>> = {
     0: 'HNSW',
     1: 'FLAT',
     2: 'IVF',
+    3: 'IVF_PQ',
 };
 
 /** Wails IPC (Go SDK transport) tokens for DistanceMetric. */
@@ -156,6 +157,7 @@ const IPC_INDEX_TYPE_TOKENS: Readonly<Record<VectorIndexType, string>> = {
     0: 'hnsw',
     1: 'flat',
     2: 'ivf_flat',
+    3: 'ivf_pq',
 };
 
 /** Converts a numeric DistanceMetric to the Go REST API wire string. */
@@ -208,7 +210,7 @@ export function wireToDistanceMetric(value: unknown): DistanceMetric {
  */
 export function wireToIndexType(value: unknown): VectorIndexType {
     if (typeof value === 'number') {
-        return value === 1 || value === 2 ? (value as VectorIndexType) : 0;
+        return value === 1 || value === 2 || value === 3 ? (value as VectorIndexType) : 0;
     }
     if (typeof value === 'string') {
         switch (value.toUpperCase()) {
@@ -219,6 +221,8 @@ export function wireToIndexType(value: unknown): VectorIndexType {
             case 'IVF':
             case 'IVF_FLAT':
                 return 2;
+            case 'IVF_PQ':
+                return 3;
         }
     }
     return 0;
