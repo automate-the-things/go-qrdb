@@ -1351,6 +1351,23 @@ then the default above. `qrdbd start` without a configuration file leaves
 `allow_sqlite_vfs` (the tenant may create sqlite-vfs databases)
 (the booleans default `false`, the lists empty).
 
+Both take `layers`: the values of the quotas and entitlements that a layer above
+go-qrdb declared, by the layer's dotted name. A quota follows the same number
+rule; an entitlement is `granted` or a list of `names`. `layers` is read from
+the configuration file only, and a name is one key, dots and all:
+
+```yaml
+tenant:
+  default_quotas:
+    layers:
+      example.queues: 10
+  default_entitlements:
+    layers:
+      example.streams: {granted: true}
+```
+
+A name no layer declared is kept and enforced by nobody.
+
 **Vector namespace creation and the cluster isolation-policy floor**
 ([docs/multi-tenancy/architecture.md#the-isolation-policy](multi-tenancy/architecture.md#the-isolation-policy)):
 

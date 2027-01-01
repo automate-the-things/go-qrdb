@@ -20,6 +20,7 @@ package config
 import (
 	"crypto/tls"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"slices"
@@ -538,6 +539,10 @@ type TenantQuotaDefaults struct {
 	// barrier (bytes): 0 (default) makes the option unavailable, -1 unlimited,
 	// >0 a cap accounted against the system tenant's storage.
 	SystemBarrierQuota int64 `yaml:"system_barrier_quota" scope:"cluster" apply:"restart"`
+	// Layers holds the default limits of the layers above go-qrdb, by the
+	// name of their dimension. A name holds one dot and is one key. Read from
+	// the file only: no environment variable names such a key.
+	Layers map[string]int64 `yaml:"layers,omitempty" scope:"cluster" apply:"restart"`
 }
 
 // ToQuotas converts the config defaults into a quota.Quotas value in which
@@ -561,6 +566,7 @@ func (d TenantQuotaDefaults) ToQuotas() *quota.Quotas {
 		MaxDedicatedWALGroups: new(d.MaxDedicatedWALGroups),
 		MaxSQLiteDatabases:    new(d.MaxSQLiteDatabases),
 		SystemBarrierQuota:    new(d.SystemBarrierQuota),
+		Layers:                maps.Clone(d.Layers),
 	}
 }
 
@@ -595,6 +601,10 @@ type TenantEntitlementDefaults struct {
 	// this so every tenant is covered without a per-tenant
 	// tenants:set_entitlements grant.
 	AllowReplicatedAudit bool `yaml:"allow_replicated_audit" scope:"cluster" apply:"restart"`
+	// Layers holds the default entitlements of the layers above go-qrdb, by
+	// the name of their dimension. Read from the file only, as
+	// TenantQuotaDefaults.Layers.
+	Layers map[string]quota.EntitlementValue `yaml:"layers,omitempty" scope:"cluster" apply:"restart"`
 }
 
 // ToEntitlements converts the config defaults into a quota.Entitlements value.
@@ -613,6 +623,7 @@ func (d TenantEntitlementDefaults) ToEntitlements() *quota.Entitlements {
 		AllowedBarrierModes:       d.AllowedBarrierModes,
 		AllowedVolumePools:        d.AllowedVolumePools,
 		AllowReplicatedAudit:      d.AllowReplicatedAudit,
+		Layers:                    maps.Clone(d.Layers),
 	}
 }
 
@@ -2320,10 +2331,14 @@ func Load(path string) (*Config, error) {
 	cfg := DefaultConfig()
 	if err := v.Unmarshal(cfg, func(dc *mapstructure.DecoderConfig) {
 		dc.TagName = "yaml"
+		dc.DecodeHook = mapstructure.ComposeDecodeHookFunc(dc.DecodeHook, skipLayerDefaults)
 	}); err != nil {
 		return nil, &LoadError{Path: path, Err: err}
 	}
 	if err := restoreProviderKeyCase(cfg, data); err != nil {
+		return nil, &LoadError{Path: path, Err: err}
+	}
+	if err := readLayerDefaults(cfg, data); err != nil {
 		return nil, &LoadError{Path: path, Err: err}
 	}
 
