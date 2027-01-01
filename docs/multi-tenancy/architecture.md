@@ -1787,6 +1787,21 @@ acknowledgements are ordinary metadata writes.
 - **A deletion is unchanged.** A deleted id is retired for good whether or
   not the feature is active.
 
+**`tenant-plan-record` (`featuregate.TenantPlanRecord`)** is an
+activation-based feature too. It adds no Raft command: the tenant's record
+stays one metadata value.
+
+- **Why it exists.** The record holds the plan, the plan request and the
+  limits, entitlements and use of the layers above go-qrdb, by dimension name.
+  A member whose binary lacks the fields would write the record back without
+  them.
+- **Not yet active:** an update that carries a layer's value is refused with
+  `*feature.NotActiveError` and writes nothing. Every other update works.
+- **Active:** the values are kept and read back as written. A standalone node
+  is active from its first start.
+- **Clients ask first.** The capability report lists the feature once it is
+  active, and a client sends a layer's value only to a server that lists it.
+
 ### Alternatives rejected
 
 - **Keep identity in the shared store, encrypted.** Rejected for three

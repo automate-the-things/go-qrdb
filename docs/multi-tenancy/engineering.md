@@ -1241,6 +1241,11 @@ share the last slot, and a drop frees its slot. A node without a seal enforces
 the limits set on the tenant; it reads no `default_quotas`, and a limit the
 tenant does not set is unlimited there.
 
+The record also holds the values of the layers above go-qrdb by dimension name:
+`Quotas.Layers` and `Entitlements.Layers` (`TenantQuotas` field 18,
+`TenantEntitlements` field 9), and the use of each in `Quotas.CurrentLayers`,
+which an update of the quotas keeps.
+
 ## Encryption at rest
 
 | Data | Encryption |
