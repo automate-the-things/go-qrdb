@@ -37,8 +37,8 @@ func (h writeHook) run(ctx context.Context, op func() (bool, error)) (bool, erro
 }
 
 // renameStore is a memKVStore with a hook for each kind of write a rename
-// makes, and one that runs after a key is read. noBatch hides the guarded
-// batch.
+// makes, one that runs after a key is read and one that runs before a single
+// key is deleted. noBatch hides the guarded batch.
 type renameStore struct {
 	*memKVStore
 	noBatch bool
@@ -47,6 +47,14 @@ type renameStore struct {
 	swap    writeHook
 	remove  writeHook
 	batch   writeHook
+	erase   func(key string)
+}
+
+func (s *renameStore) Delete(ctx context.Context, key string) error {
+	if s.erase != nil {
+		s.erase(key)
+	}
+	return s.memKVStore.Delete(ctx, key)
 }
 
 func (s *renameStore) HasGuardedBatch() bool { return !s.noBatch }
@@ -68,6 +76,9 @@ func (s *renameStore) CompareAndSwap(ctx context.Context, key string, expected, 
 }
 
 func (s *renameStore) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	if s.erase != nil {
+		s.erase(key)
+	}
 	return s.remove.run(ctx, func() (bool, error) { return s.memKVStore.CompareAndDelete(ctx, key, expected) })
 }
 
