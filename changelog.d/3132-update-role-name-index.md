@@ -17,8 +17,9 @@ Fixed:
   update to the leader only when the update's own write was refused.
 - **A rename and an index repair leave each other's entries alone (#3132).**
   `RepairIndexes` writes index entries only for the record it read, and
-  returns an error when a rename comes first. A rename leaves and reports an
-  old entry that the stored record names.
+  returns an error when a rename comes first. A rename removes its old entry
+  only while the stored record carries another name. It leaves and reports the
+  entry when the record carries the old name or is gone.
 - **`RepairIndexes` refuses a role that is being deleted (#3132).** It returns
   a `RoleDeletingError`, and gives back the entries it wrote when the delete
   starts during the repair.
