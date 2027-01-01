@@ -45,6 +45,10 @@ var ErrRecoveryKeyringReplaceUnsealed = errors.New("qrdb/seal: a recovery keyrin
 // was being prepared: nothing is written.
 var ErrRecoveryKeyringReplaceConflict = errors.New("qrdb/seal: the barrier's key records changed during the recovery keyring replacement")
 
+// recoveryWrapSize is the size in bytes of a recovery wrap's ciphertext: the
+// barrier's 256-bit root key and the 128-bit AES-GCM tag.
+const recoveryWrapSize = 32 + 16
+
 // recoveryKeyring is the portable keyring of a barrier whose root key is
 // sealed by the node (a system-managed tenant). It carries the root key only
 // under the barrier's recovery domain, which the recovery-key holders' shares
@@ -194,7 +198,7 @@ func parseRecoveryKeyring(blob []byte) (record, recovery []byte, sealed SealedRo
 	if err := json.Unmarshal(k.Recovery, &wrapped); err != nil ||
 		wrapped.Version != wrappedRootKeyVersion || len(wrapped.Roster) == 0 ||
 		wrapped.Algorithm != byte(AlgAES256GCM) ||
-		len(wrapped.Nonce) != AlgAES256GCM.NonceSize() || len(wrapped.Ciphertext) == 0 {
+		len(wrapped.Nonce) != AlgAES256GCM.NonceSize() || len(wrapped.Ciphertext) != recoveryWrapSize {
 		return nil, nil, sealed, ErrRecoveryKeyringInvalid
 	}
 	roster, _, err := decodeRoster(wrapped.Roster)
