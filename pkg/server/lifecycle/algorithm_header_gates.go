@@ -33,10 +33,11 @@ func keyWrapAlgorithmHeaderRequired(host service.Host) func() error {
 // and what releases it. injected is the composer's registry, and keyDir the
 // service's key directory, used when there is none.
 //
-// On a host that gates nothing that is injected itself. Otherwise every
-// keywrap.SoftwareProvider the registry resolves refuses to wrap until the
-// feature is active, one a composer registered included; unwrapping, and every
-// other provider, is untouched. A nil registry leaves the service its default:
+// On a host that gates nothing that is injected itself. Otherwise the provider
+// the registry resolves keywrap.SoftwareProviderID to refuses to wrap until the
+// feature is active, whoever registered it and whatever its Go type, and so
+// does one that reports that ID under another; unwrapping, and every other
+// provider, is untouched. A nil registry leaves the service its default:
 // without a key directory that is a refusal of its own.
 func keyWrapRegistryFor(host service.Host, injected keywrap.Registry, keyDir string) (keywrap.Registry, func() error) {
 	release := func() error { return nil }
@@ -57,15 +58,17 @@ func keyWrapRegistryFor(host service.Host, injected keywrap.Registry, keyDir str
 	return &headerGatedRegistry{Registry: registry, required: required}, software.close
 }
 
-// headerGatedRegistry is a key-wrap registry whose software providers wrap
+// headerGatedRegistry is a key-wrap registry whose "software" provider wraps
 // only while required allows it.
 type headerGatedRegistry struct {
 	keywrap.Registry
 	required func() error
 }
 
-// LookupFactory returns the factory registered under id, with a software
-// provider it makes put behind the activation check.
+// LookupFactory returns the factory registered under id, with the provider it
+// makes put behind the activation check if id, or the provider itself, says it
+// is keywrap.SoftwareProviderID. The ID decides and not the Go type: a composer
+// may register the built-in provider inside one that logs or measures.
 func (r *headerGatedRegistry) LookupFactory(id string) (keywrap.ProviderFactory, error) {
 	factory, err := r.Registry.LookupFactory(id)
 	if err != nil {
@@ -76,7 +79,7 @@ func (r *headerGatedRegistry) LookupFactory(id string) (keywrap.ProviderFactory,
 		if err != nil {
 			return nil, err
 		}
-		if _, ok := provider.(*keywrap.SoftwareProvider); !ok {
+		if id != keywrap.SoftwareProviderID && provider.ProviderID() != keywrap.SoftwareProviderID {
 			return provider, nil
 		}
 		return &headerGatedProvider{Provider: provider, required: r.required}, nil

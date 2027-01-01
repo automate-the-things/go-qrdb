@@ -19,6 +19,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
@@ -114,7 +115,22 @@ func TestSoftwareWrap_RefusedBeforeFeatureActive(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewDefaultRegistry: %v", err)
 	}
-	for name, injected := range map[string]keywrap.Registry{"the node's own": nil, "a composer's": composed} {
+	software, err := keywrap.NewSoftwareProvider(headerGateKeyDir(t))
+	if err != nil {
+		t.Fatalf("NewSoftwareProvider: %v", err)
+	}
+	t.Cleanup(func() { _ = software.Close() })
+	wrapper := keywrap.NewRegistry()
+	if err := wrapper.Register(keywrap.SoftwareProviderID, func() (keywrap.Provider, error) {
+		return &countingKeyWrapProvider{Provider: software}, nil
+	}); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	for name, injected := range map[string]keywrap.Registry{
+		"the node's own":              nil,
+		"a composer's":                composed,
+		"a composer's, in a provider": wrapper,
+	} {
 		t.Run(name, func(t *testing.T) {
 			host := gatedHost{enabled: map[feature.Feature]bool{}}
 			registry, release := keyWrapRegistryFor(host, injected, headerGateKeyDir(t))
@@ -167,6 +183,30 @@ func TestAlgorithmHeaderGates_OtherProvidersPass(t *testing.T) {
 	var unknown *keywrap.ProviderNotRegisteredError
 	if _, err := keywrap.Lookup(registry, "absent"); !errors.As(err, &unknown) {
 		t.Fatalf("Lookup(absent) = %v, want *keywrap.ProviderNotRegisteredError", err)
+	}
+}
+
+// TestAlgorithmHeaderGates_SoftwareUnderAnotherID: the built-in provider writes
+// the same form under whatever ID a composer registers it.
+func TestAlgorithmHeaderGates_SoftwareUnderAnotherID(t *testing.T) {
+	software, err := keywrap.NewSoftwareProvider(headerGateKeyDir(t))
+	if err != nil {
+		t.Fatalf("NewSoftwareProvider: %v", err)
+	}
+	t.Cleanup(func() { _ = software.Close() })
+	injected := keywrap.NewRegistry()
+	if err := injected.Register("files", func() (keywrap.Provider, error) {
+		return &countingKeyWrapProvider{Provider: software}, nil
+	}); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	registry, _ := keyWrapRegistryFor(gatedHost{enabled: map[feature.Feature]bool{}}, injected, "")
+	provider, err := keywrap.Lookup(registry, "files")
+	if err != nil {
+		t.Fatalf("Lookup: %v", err)
+	}
+	if _, err := provider.Wrap(context.Background(), headerGateKeyRef, make([]byte, 32)); !headerInactive(err) {
+		t.Fatalf("Wrap before activation = %v, want *feature.NotActiveError", err)
 	}
 }
 
@@ -237,6 +277,18 @@ func TestAlgorithmHeaderGates_KeyDirectoryTriedAgain(t *testing.T) {
 	if _, err := opened[0].Wrap(context.Background(), headerGateKeyRef, make([]byte, 32)); !errors.As(err, &closed) {
 		t.Fatalf("Wrap after release = %v, want *keywrap.ProviderClosedError", err)
 	}
+}
+
+// countingKeyWrapProvider stands for a composer's provider around the built-in
+// one, which counts what it wraps.
+type countingKeyWrapProvider struct {
+	keywrap.Provider
+	wraps atomic.Int64
+}
+
+func (p *countingKeyWrapProvider) Wrap(ctx context.Context, keyRef string, dek []byte) ([]byte, error) {
+	p.wraps.Add(1)
+	return p.Provider.Wrap(ctx, keyRef, dek)
 }
 
 // echoKeyWrapProvider stands for a composer's own provider.
