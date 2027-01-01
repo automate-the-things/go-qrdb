@@ -196,7 +196,7 @@ func TestApplyQuota_InstallsForLimitedTenant(t *testing.T) {
 	r := &restServiceRegistry{accountant: acct, systemTenant: tenantid.System}
 
 	svcs := &DatabaseServices{KV: inner}
-	info := &tenant.TenantInfo{ID: "t1", Quotas: &quota.Quotas{MaxStorageBytes: 100}}
+	info := &tenant.TenantInfo{ID: "t1", Quotas: &quota.Quotas{MaxStorageBytes: new(int64(100))}}
 	out := r.applyQuota(svcs, "t1", info)
 
 	if _, ok := out.KV.(*quotaKVService); !ok {
@@ -210,7 +210,7 @@ func TestApplyQuota_SkipsSystemTenant(t *testing.T) {
 	r := &restServiceRegistry{accountant: acct, systemTenant: tenantid.System}
 
 	svcs := &DatabaseServices{KV: inner}
-	info := &tenant.TenantInfo{ID: tenantid.System, Quotas: &quota.Quotas{MaxStorageBytes: 100}}
+	info := &tenant.TenantInfo{ID: tenantid.System, Quotas: &quota.Quotas{MaxStorageBytes: new(int64(100))}}
 	out := r.applyQuota(svcs, tenantid.System, info)
 
 	if out != svcs {
@@ -218,17 +218,33 @@ func TestApplyQuota_SkipsSystemTenant(t *testing.T) {
 	}
 }
 
-func TestApplyQuota_SkipsUnlimitedTenant(t *testing.T) {
+// TestApplyQuota_WrapsEveryLimitedTenant: a tenant is served without the
+// storage quota only when its limit is -1. A limit of 0 refuses the first
+// byte, and an absent limit is the default.
+func TestApplyQuota_WrapsEveryLimitedTenant(t *testing.T) {
 	inner := newMockKVService()
 	acct, _ := newTestAccountant(t, nil)
 	r := &restServiceRegistry{accountant: acct, systemTenant: tenantid.System}
 
 	svcs := &DatabaseServices{KV: inner}
-	// MaxStorageBytes <= 0 means unlimited -> no wrapper, hot path untouched.
-	for _, limit := range []int64{0, -1} {
-		info := &tenant.TenantInfo{ID: "t1", Quotas: &quota.Quotas{MaxStorageBytes: limit}}
-		if out := r.applyQuota(svcs, "t1", info); out != svcs {
-			t.Fatalf("limit %d: expected passthrough, got wrapped", limit)
+	unlimited := &tenant.TenantInfo{ID: "t1", Quotas: &quota.Quotas{MaxStorageBytes: new(int64(-1))}}
+	if out := r.applyQuota(svcs, "t1", unlimited); out != svcs {
+		t.Fatal("limit -1: expected passthrough, got wrapped")
+	}
+
+	none := &tenant.TenantInfo{ID: "t2", Quotas: &quota.Quotas{MaxStorageBytes: new(int64(0))}}
+	var exceeded *quota.ExceededError
+	if err := r.applyQuota(svcs, "t2", none).KV.Put(t.Context(), "k", []byte("v")); !errors.As(err, &exceeded) || exceeded.Limit != 0 {
+		t.Fatalf("limit 0: Put = %v, want *quota.ExceededError with limit 0", err)
+	}
+
+	for name, info := range map[string]*tenant.TenantInfo{
+		"no quotas":    {ID: "t3"},
+		"absent limit": {ID: "t3", Quotas: &quota.Quotas{MaxDatabases: new(int64(2))}},
+	} {
+		out := r.applyQuota(svcs, "t3", info)
+		if err := out.KV.Put(t.Context(), "k", []byte("v")); out == svcs || err != nil {
+			t.Fatalf("%s: wrapped = %v, Put = %v; want a write inside the default limit", name, out != svcs, err)
 		}
 	}
 }
@@ -237,7 +253,7 @@ func TestApplyQuota_SkipsWhenNoAccountant(t *testing.T) {
 	inner := newMockKVService()
 	r := &restServiceRegistry{systemTenant: tenantid.System}
 	svcs := &DatabaseServices{KV: inner}
-	info := &tenant.TenantInfo{ID: "t1", Quotas: &quota.Quotas{MaxStorageBytes: 100}}
+	info := &tenant.TenantInfo{ID: "t1", Quotas: &quota.Quotas{MaxStorageBytes: new(int64(100))}}
 	if out := r.applyQuota(svcs, "t1", info); out != svcs {
 		t.Fatal("nil accountant must be passthrough")
 	}

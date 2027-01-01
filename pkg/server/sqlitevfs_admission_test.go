@@ -50,7 +50,7 @@ func (e *admissionEnts) CheckVolumePool(context.Context, string, string) error {
 type admissionQuotas struct{ max int64 }
 
 func (p admissionQuotas) Quotas(context.Context, string) (*quota.Quotas, error) {
-	return &quota.Quotas{MaxSQLiteDatabases: p.max}, nil
+	return &quota.Quotas{MaxSQLiteDatabases: new(int64(p.max))}, nil
 }
 
 // admissionScene is one isolation scene's two tenant page stores, the
@@ -260,7 +260,7 @@ func (s *gatingTenantServicer) CheckFeature(_ context.Context, tenantID, feature
 func (s *gatingTenantServicer) Quotas(context.Context, string) (*quota.Quotas, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return &quota.Quotas{MaxSQLiteDatabases: s.max}, nil
+	return &quota.Quotas{MaxSQLiteDatabases: new(int64(s.max))}, nil
 }
 
 func (s *gatingTenantServicer) GetQuotaUsage(_ context.Context, _ string, resource quota.Resource) (int64, error) {
