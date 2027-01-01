@@ -433,7 +433,7 @@ func (r *Recorder) recordFile(h *os.File, p string) error {
 	if err != nil {
 		return err
 	}
-	blob, err := os.OpenFile(filepath.Join(r.imageDir, blobDir, id), os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600) // #nosec G304 -- the recorder's own image
+	blob, err := openIn(filepath.Join(r.imageDir, blobDir), id, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
 	if err != nil {
 		return err
 	}
@@ -664,7 +664,7 @@ func (b *builder) file(p string, e entry) (err error) {
 			err = cerr
 		}
 	}()
-	blob, err := os.Open(filepath.Join(b.blobs, e.ID)) // #nosec G304 -- the recorder's own image
+	blob, err := openIn(b.blobs, e.ID, os.O_RDONLY)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
@@ -821,6 +821,17 @@ func copyHandle(dst, h *os.File) error {
 		return err
 	}
 	return cerr
+}
+
+// openIn opens name in dir, and nothing outside dir. A file it creates is the
+// owner's alone.
+func openIn(dir, name string, flag int) (*os.File, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	return root.OpenFile(name, flag, 0o600)
 }
 
 // copySparse makes the empty file dst hold the bytes of src and skips src's
