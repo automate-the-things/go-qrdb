@@ -1271,7 +1271,7 @@ func TestTenantService_UpdateQuotas(t *testing.T) {
 		t.Fatal("expected persisted quotas")
 	}
 	if *got.Quotas.MaxDatabases != 10 {
-		t.Errorf("persisted MaxDatabases = %d, want 10", got.Quotas.MaxDatabases)
+		t.Errorf("persisted MaxDatabases = %d, want 10", *got.Quotas.MaxDatabases)
 	}
 }
 
@@ -1419,10 +1419,10 @@ func TestTenantInfo_QuotasRoundTrip(t *testing.T) {
 		t.Fatal("expected quotas in listed tenant")
 	}
 	if *tenants[0].Quotas.MaxCollections != 100 {
-		t.Errorf("MaxCollections = %d, want 100", tenants[0].Quotas.MaxCollections)
+		t.Errorf("MaxCollections = %d, want 100", *tenants[0].Quotas.MaxCollections)
 	}
 	if *tenants[0].Quotas.MaxBackups != 5 {
-		t.Errorf("MaxBackups = %d, want 5", tenants[0].Quotas.MaxBackups)
+		t.Errorf("MaxBackups = %d, want 5", *tenants[0].Quotas.MaxBackups)
 	}
 }
 
