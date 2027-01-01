@@ -211,7 +211,10 @@ func TestTenantDatabaseSizeLimit_CLI(t *testing.T) {
 	for _, proto := range multiProtocols {
 		t.Run(proto.name, func(t *testing.T) {
 			tenantID := fmt.Sprintf("dbsize-%s-%d", proto.name, time.Now().UnixNano())
-			conn := tenantAdminConn(t, node, proto, tenantID)
+			createTenant(t, node, proto, tenantID, "Database Size", "prefix", false)
+			cert, key := provisionTenantIdentity(t, node, tenantID, "kv-user",
+				append([]string{"kv:delete"}, dataPlanePermissions...))
+			conn := tenantCLIArgsForProto(node, proto, cert, key)
 			if out, err := runCLIProto(t, node, proto, "tenant", "update-quotas", tenantID, "--max-database-size-bytes", "1000"); err != nil {
 				t.Fatalf("tenant update-quotas: %v\noutput: %s", err, out)
 			}
@@ -231,7 +234,7 @@ func TestTenantDatabaseSizeLimit_CLI(t *testing.T) {
 				t.Fatalf("a write above the database's limit = %v, want a quota refusal\noutput: %s", err, out)
 			}
 			must("--database", "two", "kv", "put", "a", value)
-			must("--database", "one", "kv", "delete", "a")
+			must("--database", "one", "kv", "del", "a")
 			must("--database", "one", "kv", "put", "b", value)
 		})
 	}

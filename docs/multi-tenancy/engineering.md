@@ -493,6 +493,12 @@ type TenantFieldError struct{ Field, Reason string } // errclass.InvalidArgument
   `quota.Reconciler`, which walks each volume tenant's data root
   (`quota.StorageTenant.DataRoot`), at
   `tenant.quota_reconcile_interval` (default `5m`), to correct drift.
+- **`MaxDatabaseSizeBytes` is held per database, beside the tenant's storage.**
+  The same wrappers admit a write against both accounts, and a write one of
+  them refuses leaves nothing reserved in the other. A database's account is
+  held in the memory of the process that serves it and counts the writes that
+  process admits. `quota.Reconciler` measures a database that has a directory
+  of its own (`quota.StorageTenant.Databases`) on the same interval.
 - **Tenant identity is sourced only from the authenticated mTLS identity**,
   never from a header or metadata field.
 - **An absent tenant is FOLDED at the boundary, never inferred at the
