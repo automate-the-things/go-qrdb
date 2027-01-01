@@ -85,7 +85,7 @@ big-endian. A wrap therefore opens for one barrier, one node and one entry.
 | Seal | `BeginOwnerKeySeal` makes the root key and stores nothing | wraps it for each entry (`Seal`) |
 |      | `OwnerKeySeal.Finish` stores the sealed root key and all wraps in one step, and opens the barrier | |
 | Open | `BeginOwnerKeyOpen` returns the wrap of one entry | opens it (`Open`) and wraps the same key under a fresh salt (`Seal`) |
-|      | `FinishOwnerKeyOpen` checks the root key, replaces the wrap in one write, then opens the barrier | |
+|      | `FinishOwnerKeyOpen` checks the root key, replaces the wrap this open began with in one write, then opens the barrier | |
 
 - A wrong root key is refused before anything is written, and delays no later
   attempt.

@@ -179,28 +179,28 @@ func sealedForKeys(t *testing.T, base StorageBackend, keys ...*ownerKeyTestKey) 
 }
 
 // recover begins an open with k and returns the root key, as the client gives
-// it back, and the next wrap.
-func (k *ownerKeyTestKey) recover(t *testing.T, b *StorageBarrier) (*secure.Buffer, OwnerKeyWrap, error) {
+// it back, the wrap it opened and the next one.
+func (k *ownerKeyTestKey) recover(t *testing.T, b *StorageBarrier) (rootKey *secure.Buffer, opened, next OwnerKeyWrap, err error) {
 	t.Helper()
 	opening, err := b.BeginOwnerKeyOpen(context.Background(), k.entry, ownerKeyTestAlgorithms)
 	if err != nil {
-		return nil, OwnerKeyWrap{}, err
+		return nil, OwnerKeyWrap{}, OwnerKeyWrap{}, err
 	}
-	rootKey, err := k.open(t, opening.Wrap, ownerKeyTestBarrier, ownerKeyTestNode, k.entry)
+	key, err := k.open(t, opening.Wrap, ownerKeyTestBarrier, ownerKeyTestNode, k.entry)
 	if err != nil {
-		return nil, OwnerKeyWrap{}, err
+		return nil, OwnerKeyWrap{}, OwnerKeyWrap{}, err
 	}
-	next := k.wrap(t, rootKey, opening.NextAlgorithms, ownerKeyTestBarrier, ownerKeyTestNode)
-	return ownerKeyTestBuffer(t, rootKey), next, nil
+	next = k.wrap(t, key, opening.NextAlgorithms, ownerKeyTestBarrier, ownerKeyTestNode)
+	return ownerKeyTestBuffer(t, key), opening.Wrap, next, nil
 }
 
 func (k *ownerKeyTestKey) openBarrier(t *testing.T, b *StorageBarrier) error {
 	t.Helper()
-	rootKey, next, err := k.recover(t, b)
+	rootKey, opened, next, err := k.recover(t, b)
 	if err != nil {
 		return err
 	}
-	return b.FinishOwnerKeyOpen(context.Background(), rootKey, next)
+	return b.FinishOwnerKeyOpen(context.Background(), rootKey, opened, next)
 }
 
 // ownerKeyTestBuffer moves key to protected memory.
@@ -428,12 +428,12 @@ func TestOwnerKey_WrongKeyOpensNothing(t *testing.T) {
 	for range 12 {
 		rootKey := randomOwnerKeyTestBuffer(t, 32)
 		next := owner.wrap(t, make([]byte, 32), opening.NextAlgorithms, ownerKeyTestBarrier, ownerKeyTestNode)
-		wantErrorType[*OwnerKeyMismatchError](t, "a random root key", b.FinishOwnerKeyOpen(ctx, rootKey, next))
+		wantErrorType[*OwnerKeyMismatchError](t, "a random root key", b.FinishOwnerKeyOpen(ctx, rootKey, opening.Wrap, next))
 	}
 	next := owner.wrap(t, make([]byte, 32), opening.NextAlgorithms, ownerKeyTestBarrier, ownerKeyTestNode)
 	wantErrorType[*OwnerKeyMismatchError](t, "a short root key",
-		b.FinishOwnerKeyOpen(ctx, randomOwnerKeyTestBuffer(t, 16), next))
-	wantErrorType[*secure.NilBufferError](t, "no root key", b.FinishOwnerKeyOpen(ctx, nil, next))
+		b.FinishOwnerKeyOpen(ctx, randomOwnerKeyTestBuffer(t, 16), opening.Wrap, next))
+	wantErrorType[*secure.NilBufferError](t, "no root key", b.FinishOwnerKeyOpen(ctx, nil, opening.Wrap, next))
 	wantErrorType[*OwnerKeyCeremonyRequiredError](t, "a passphrase",
 		b.Unseal(ctx, MustCredentials(ctx, []byte("a passphrase"))))
 	wantErrorType[*OwnerKeyCeremonyRequiredError](t, "the strategy itself",
@@ -496,11 +496,11 @@ func TestOwnerKey_WrapBoundToBarrierNodeAndEntry(t *testing.T) {
 
 	// The root key of one barrier does not open another one.
 	b2, _ := sealedForKeys(t, NewMemoryBackend(), k)
-	rootKey, next, err := k.recover(t, b)
+	rootKey, opened, next, err := k.recover(t, b)
 	if err != nil {
 		t.Fatalf("recover: %v", err)
 	}
-	wantErrorType[*OwnerKeyMismatchError](t, "the root key of another barrier", b2.FinishOwnerKeyOpen(ctx, rootKey, next))
+	wantErrorType[*OwnerKeyMismatchError](t, "the root key of another barrier", b2.FinishOwnerKeyOpen(ctx, rootKey, opened, next))
 	wantSealed(t, b2)
 
 	for _, names := range [][2]string{{"", ownerKeyTestNode}, {ownerKeyTestBarrier, ""}} {
@@ -662,16 +662,78 @@ func TestOwnerKey_ReplacedWrapNoLongerOpens(t *testing.T) {
 	}
 
 	// A new wrap under the used salt would keep the used secret alive.
-	rootKey, next, err := k.recover(t, b)
+	rootKey, opened, next, err := k.recover(t, b)
 	if err != nil {
 		t.Fatalf("recover: %v", err)
 	}
 	next.Salt = now.Wrap.Salt
-	wantErrorType[*OwnerKeyWrapInvalidError](t, "a new wrap under the old salt", b.FinishOwnerKeyOpen(ctx, rootKey, next))
+	wantErrorType[*OwnerKeyWrapInvalidError](t, "a new wrap under the old salt", b.FinishOwnerKeyOpen(ctx, rootKey, opened, next))
 	wantSealed(t, b)
 	if err := k.openBarrier(t, b); err != nil {
 		t.Fatalf("open with the new wrap: %v", err)
 	}
+}
+
+// TestOwnerKey_FinishIsBoundToItsBegin finishes an open after the wrap it began
+// with was replaced: by another open of the same entry, and by a replacement
+// between the check and the write.
+func TestOwnerKey_FinishIsBoundToItsBegin(t *testing.T) {
+	parallelUnderFIPS(t)
+	ctx := context.Background()
+
+	t.Run("another open in between", func(t *testing.T) {
+		store := NewMemoryBackend()
+		k := newOwnerKeyTestKey("first")
+		b, _ := sealedForKeys(t, store, k)
+		rootKey, opened, next, err := k.recover(t, b)
+		if err != nil {
+			t.Fatalf("recover: %v", err)
+		}
+		if err := k.openBarrier(t, b); err != nil {
+			t.Fatalf("the open in between: %v", err)
+		}
+		if err := b.Seal(); err != nil {
+			t.Fatal(err)
+		}
+		before := ownerKeyTestRecords(t, store)
+		wantErrorType[*OwnerKeyWrapInvalidError](t, "a stale finish", b.FinishOwnerKeyOpen(ctx, rootKey, opened, next))
+		wantSealed(t, b)
+		if !slices.Equal(before, ownerKeyTestRecords(t, store)) {
+			t.Fatal("a stale finish changed what is stored")
+		}
+		if err := k.openBarrier(t, b); err != nil {
+			t.Fatalf("open after the stale finish: %v", err)
+		}
+	})
+
+	t.Run("a replacement before the write", func(t *testing.T) {
+		store := &ownerKeyTestStore{MemoryBackend: NewMemoryBackend()}
+		k := newOwnerKeyTestKey("first")
+		b, _ := sealedForKeys(t, store, k)
+		rootKey, opened, next, err := k.recover(t, b)
+		if err != nil {
+			t.Fatalf("recover: %v", err)
+		}
+		otherRoot, _, between, err := k.recover(t, b)
+		if err != nil {
+			t.Fatalf("recover: %v", err)
+		}
+		otherRoot.Destroy()
+		store.reset(nil, func() {
+			if err := b.ReplaceOwnerKeyWrap(ctx, between); err != nil {
+				t.Errorf("the replacement in between: %v", err)
+			}
+		})
+		wantErrorType[*OwnerKeyWrapInvalidError](t, "a finish after a replacement", b.FinishOwnerKeyOpen(ctx, rootKey, opened, next))
+		wantSealed(t, b)
+		opening, err := b.BeginOwnerKeyOpen(ctx, k.entry, ownerKeyTestAlgorithms)
+		if err != nil {
+			t.Fatalf("BeginOwnerKeyOpen: %v", err)
+		}
+		if !bytes.Equal(opening.Wrap.Salt, between.Salt) {
+			t.Fatal("the replacement in between was lost")
+		}
+	})
 }
 
 // ownerKeyTestStore records the writes of a MemoryBackend, and fails a batch
@@ -729,7 +791,7 @@ func TestOwnerKey_ReplaceIsOneWrite(t *testing.T) {
 		t.Fatalf("the seal wrote %v first, want %v in one batch", got, want)
 	}
 
-	rootKey, next, err := first.recover(t, b)
+	rootKey, opened, next, err := first.recover(t, b)
 	if err != nil {
 		t.Fatalf("recover: %v", err)
 	}
@@ -745,12 +807,12 @@ func TestOwnerKey_ReplaceIsOneWrite(t *testing.T) {
 	// A failed write leaves the old wrap whole and the barrier sealed.
 	broken := errors.New("the disk is full")
 	before := ownerKeyTestRecords(t, store)
-	rootKey, next, err = first.recover(t, b)
+	rootKey, opened, next, err = first.recover(t, b)
 	if err != nil {
 		t.Fatalf("recover: %v", err)
 	}
 	store.reset(broken, nil)
-	if err := b.FinishOwnerKeyOpen(ctx, rootKey, next); !errors.Is(err, broken) {
+	if err := b.FinishOwnerKeyOpen(ctx, rootKey, opened, next); !errors.Is(err, broken) {
 		t.Fatalf("FinishOwnerKeyOpen over a failing store: %v, want %v", err, broken)
 	}
 	wantSealed(t, b)
@@ -760,11 +822,11 @@ func TestOwnerKey_ReplaceIsOneWrite(t *testing.T) {
 
 	// A replacement of the other entry's wrap in between is kept.
 	store.reset(nil, nil)
-	rootKey, next, err = first.recover(t, b)
+	rootKey, opened, next, err = first.recover(t, b)
 	if err != nil {
 		t.Fatalf("recover: %v", err)
 	}
-	otherRoot, otherNext, err := second.recover(t, b)
+	otherRoot, _, otherNext, err := second.recover(t, b)
 	if err != nil {
 		t.Fatalf("recover: %v", err)
 	}
@@ -774,7 +836,7 @@ func TestOwnerKey_ReplaceIsOneWrite(t *testing.T) {
 			t.Errorf("the replacement in between: %v", err)
 		}
 	})
-	if err := b.FinishOwnerKeyOpen(ctx, rootKey, next); err != nil {
+	if err := b.FinishOwnerKeyOpen(ctx, rootKey, opened, next); err != nil {
 		t.Fatalf("FinishOwnerKeyOpen: %v", err)
 	}
 	if err := b.Seal(); err != nil {
@@ -850,13 +912,13 @@ func TestOwnerKey_NoSecretReachesTheNode(t *testing.T) {
 		if err := b.Seal(); err != nil {
 			t.Fatal(err)
 		}
-		rootKey, next, err := k.recover(t, b)
+		rootKey, opened, next, err := k.recover(t, b)
 		if err != nil {
 			t.Fatalf("recover: %v", err)
 		}
 		send(k, next)
-		wantErrorType[*OwnerKeyMismatchError](t, "a wrong key", b.FinishOwnerKeyOpen(ctx, randomOwnerKeyTestBuffer(t, 32), next))
-		if err := b.FinishOwnerKeyOpen(ctx, rootKey, next); err != nil {
+		wantErrorType[*OwnerKeyMismatchError](t, "a wrong key", b.FinishOwnerKeyOpen(ctx, randomOwnerKeyTestBuffer(t, 32), opened, next))
+		if err := b.FinishOwnerKeyOpen(ctx, rootKey, opened, next); err != nil {
 			t.Fatalf("FinishOwnerKeyOpen: %v", err)
 		}
 	}
@@ -957,44 +1019,44 @@ func TestOwnerKey_RootKeyWipedOnEveryPath(t *testing.T) {
 		ok   bool
 	}{
 		{"opened", func(t *testing.T, _ *ownerKeyTestStore, b *StorageBarrier) (*secure.Buffer, error) {
-			rootKey, next, err := k.recover(t, b)
+			rootKey, opened, next, err := k.recover(t, b)
 			if err != nil {
 				t.Fatal(err)
 			}
-			return rootKey, b.FinishOwnerKeyOpen(ctx, rootKey, next)
+			return rootKey, b.FinishOwnerKeyOpen(ctx, rootKey, opened, next)
 		}, true},
 		{"with a wrong key", func(t *testing.T, _ *ownerKeyTestStore, b *StorageBarrier) (*secure.Buffer, error) {
-			_, next, err := k.recover(t, b)
+			_, opened, next, err := k.recover(t, b)
 			if err != nil {
 				t.Fatal(err)
 			}
 			wrong := randomOwnerKeyTestBuffer(t, 32)
-			return wrong, b.FinishOwnerKeyOpen(ctx, wrong, next)
+			return wrong, b.FinishOwnerKeyOpen(ctx, wrong, opened, next)
 		}, false},
 		{"without a new wrap", func(t *testing.T, _ *ownerKeyTestStore, b *StorageBarrier) (*secure.Buffer, error) {
-			rootKey, _, err := k.recover(t, b)
+			rootKey, opened, _, err := k.recover(t, b)
 			if err != nil {
 				t.Fatal(err)
 			}
-			return rootKey, b.FinishOwnerKeyOpen(ctx, rootKey, OwnerKeyWrap{})
+			return rootKey, b.FinishOwnerKeyOpen(ctx, rootKey, opened, OwnerKeyWrap{})
 		}, false},
 		{"not stored", func(t *testing.T, store *ownerKeyTestStore, b *StorageBarrier) (*secure.Buffer, error) {
-			rootKey, next, err := k.recover(t, b)
+			rootKey, opened, next, err := k.recover(t, b)
 			if err != nil {
 				t.Fatal(err)
 			}
 			store.reset(errors.New("the disk is full"), nil)
-			return rootKey, b.FinishOwnerKeyOpen(ctx, rootKey, next)
+			return rootKey, b.FinishOwnerKeyOpen(ctx, rootKey, opened, next)
 		}, false},
 		{"already open", func(t *testing.T, _ *ownerKeyTestStore, b *StorageBarrier) (*secure.Buffer, error) {
-			rootKey, next, err := k.recover(t, b)
+			rootKey, opened, next, err := k.recover(t, b)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if err := k.openBarrier(t, b); err != nil {
 				t.Fatal(err)
 			}
-			return rootKey, b.FinishOwnerKeyOpen(ctx, rootKey, next)
+			return rootKey, b.FinishOwnerKeyOpen(ctx, rootKey, opened, next)
 		}, false},
 	} {
 		t.Run("open "+tc.name, func(t *testing.T) {
@@ -1157,7 +1219,7 @@ func TestOwnerKey_Drop(t *testing.T) {
 	ctx := context.Background()
 	first, second := newOwnerKeyTestKey("first"), newOwnerKeyTestKey("second")
 	b, audit := sealedForKeys(t, NewMemoryBackend(), first, second)
-	rootKey, next, err := second.recover(t, b)
+	rootKey, opened, next, err := second.recover(t, b)
 	if err != nil {
 		t.Fatalf("recover: %v", err)
 	}
@@ -1165,7 +1227,7 @@ func TestOwnerKey_Drop(t *testing.T) {
 		t.Fatalf("DropOwnerKeyWrap: %v", err)
 	}
 	// An open that began before the drop does not finish after it.
-	wantErrorType[*OwnerKeyNotListedError](t, "finish with a dropped entry", b.FinishOwnerKeyOpen(ctx, rootKey, next))
+	wantErrorType[*OwnerKeyNotListedError](t, "finish with a dropped entry", b.FinishOwnerKeyOpen(ctx, rootKey, opened, next))
 	wantErrorType[*OwnerKeyNotListedError](t, "begin with a dropped entry", second.openBarrier(t, b))
 	wantErrorType[*OwnerKeyNotListedError](t, "drop it again", b.DropOwnerKeyWrap(ctx, second.entry))
 	wantErrorType[*LastOwnerKeyError](t, "drop the last entry", b.DropOwnerKeyWrap(ctx, first.entry))
@@ -1289,14 +1351,14 @@ func TestOwnerKey_ConcurrentFinishes(t *testing.T) {
 
 	keys := []*ownerKeyTestKey{first, second}
 	var roots [2]*secure.Buffer
-	var nexts [2]OwnerKeyWrap
+	var opens, nexts [2]OwnerKeyWrap
 	for i, k := range keys {
 		var err error
-		if roots[i], nexts[i], err = k.recover(t, b); err != nil {
+		if roots[i], opens[i], nexts[i], err = k.recover(t, b); err != nil {
 			t.Fatalf("recover: %v", err)
 		}
 	}
-	failed = both(func(i int) error { return b.FinishOwnerKeyOpen(ctx, roots[i], nexts[i]) })
+	failed = both(func(i int) error { return b.FinishOwnerKeyOpen(ctx, roots[i], opens[i], nexts[i]) })
 	if len(failed) > 1 || (len(failed) == 1 && !errors.Is(failed[0], ErrAlreadyUnsealed)) {
 		t.Fatalf("two opens at once: failures = %v, want at most one %v", failed, ErrAlreadyUnsealed)
 	}

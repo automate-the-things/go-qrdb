@@ -401,7 +401,7 @@ func TestCeremony(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Seal: %v", err)
 		}
-		if err := b.FinishOwnerKeyOpen(ctx, rootKey, next); err != nil {
+		if err := b.FinishOwnerKeyOpen(ctx, rootKey, opening.Wrap, next); err != nil {
 			t.Fatalf("FinishOwnerKeyOpen: %v", err)
 		}
 		if b.IsSealed() {

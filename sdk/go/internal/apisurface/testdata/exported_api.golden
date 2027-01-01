@@ -5522,7 +5522,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.Exists	method (*T)(ctx conte
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.ExportRecoveryKeyring	method (*T)(ctx context.Context) ([]byte, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.ExportSealedBlob	method (*T)(ctx context.Context) ([]byte, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.FinishMigration	method (*T)(ctx context.Context) error
-github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.FinishOwnerKeyOpen	method (*T)(ctx context.Context, rootKey *github.com/jeremyhahn/go-qrdb/pkg/secure.Buffer, next github.com/jeremyhahn/go-qrdb/pkg/seal.OwnerKeyWrap) error
+github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.FinishOwnerKeyOpen	method (*T)(ctx context.Context, rootKey *github.com/jeremyhahn/go-qrdb/pkg/secure.Buffer, opened github.com/jeremyhahn/go-qrdb/pkg/seal.OwnerKeyWrap, next github.com/jeremyhahn/go-qrdb/pkg/seal.OwnerKeyWrap) error
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.GenerateRecoveryKeys	method (*T)(ctx context.Context, threshold int, policy github.com/jeremyhahn/go-qrdb/pkg/seal.FactorPolicy) (*github.com/jeremyhahn/go-qrdb/pkg/seal.RecoveryKeyResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.Get	method (*T)(ctx context.Context, key string) ([]byte, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.GetMasterKey	method (*T)(ctx context.Context) ([]byte, error)
