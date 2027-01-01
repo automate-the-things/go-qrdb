@@ -604,11 +604,11 @@ func TestOwnerKey_HeaderNamesItsAlgorithms(t *testing.T) {
 	} {
 		w := k.wrap(t, make([]byte, 32), header, ownerKeyTestBarrier, ownerKeyTestNode)
 		w.Algorithms = bad
-		wantErrorType[*OwnerKeyWrapInvalidError](t, name, b.ReplaceOwnerKeyWrap(ctx, w))
+		wantErrorType[*OwnerKeyWrapInvalidError](t, name, b.ReplaceOwnerKeyWrap(ctx, opening.Wrap, w))
 	}
 	w := k.wrap(t, make([]byte, 32), header, ownerKeyTestBarrier, ownerKeyTestNode)
 	w.Algorithms = unknown
-	wantErrorType[*algparams.UnsupportedAlgorithmError](t, "an unknown AEAD", b.ReplaceOwnerKeyWrap(ctx, w))
+	wantErrorType[*algparams.UnsupportedAlgorithmError](t, "an unknown AEAD", b.ReplaceOwnerKeyWrap(ctx, opening.Wrap, w))
 
 	for use, client := range map[string]OwnerKeyAlgorithms{
 		"AEAD": {AEAD: []string{"AES-256-XYZ"}, KDF: ownerKeyTestAlgorithms.KDF},
@@ -720,7 +720,7 @@ func TestOwnerKey_FinishIsBoundToItsBegin(t *testing.T) {
 		}
 		otherRoot.Destroy()
 		store.reset(nil, func() {
-			if err := b.ReplaceOwnerKeyWrap(ctx, between); err != nil {
+			if err := b.ReplaceOwnerKeyWrap(ctx, opened, between); err != nil {
 				t.Errorf("the replacement in between: %v", err)
 			}
 		})
@@ -733,6 +733,85 @@ func TestOwnerKey_FinishIsBoundToItsBegin(t *testing.T) {
 		if !bytes.Equal(opening.Wrap.Salt, between.Salt) {
 			t.Fatal("the replacement in between was lost")
 		}
+	})
+}
+
+// TestOwnerKey_ReplaceNamesTheStoredWrap replaces a wrap that is no longer the
+// stored one: late, a second time, and while another replacement is under way.
+func TestOwnerKey_ReplaceNamesTheStoredWrap(t *testing.T) {
+	parallelUnderFIPS(t)
+	ctx := context.Background()
+
+	// prepare returns a sealed barrier, its stored wrap and two to follow it.
+	prepare := func(t *testing.T) (b *StorageBarrier, store *ownerKeyTestStore, stored OwnerKeyWrap, next [2]OwnerKeyWrap) {
+		t.Helper()
+		store = &ownerKeyTestStore{MemoryBackend: NewMemoryBackend()}
+		k := newOwnerKeyTestKey("first")
+		b, _ = sealedForKeys(t, store, k)
+		for i := range next {
+			rootKey, opened, w, err := k.recover(t, b)
+			if err != nil {
+				t.Fatalf("recover: %v", err)
+			}
+			rootKey.Destroy()
+			stored, next[i] = opened, w
+		}
+		return b, store, stored, next
+	}
+	wantStored := func(t *testing.T, b *StorageBarrier, want OwnerKeyWrap) {
+		t.Helper()
+		opening, err := b.BeginOwnerKeyOpen(ctx, want.Entry, ownerKeyTestAlgorithms)
+		if err != nil {
+			t.Fatalf("BeginOwnerKeyOpen: %v", err)
+		}
+		if !opening.Wrap.equal(&want) {
+			t.Fatal("another wrap is stored")
+		}
+	}
+
+	t.Run("late", func(t *testing.T) {
+		b, _, stored, next := prepare(t)
+		if err := b.ReplaceOwnerKeyWrap(ctx, stored, next[0]); err != nil {
+			t.Fatalf("ReplaceOwnerKeyWrap: %v", err)
+		}
+		wantErrorType[*OwnerKeyWrapInvalidError](t, "a late replacement", b.ReplaceOwnerKeyWrap(ctx, stored, next[1]))
+		wantStored(t, b, next[0])
+	})
+
+	t.Run("repeated", func(t *testing.T) {
+		b, _, stored, next := prepare(t)
+		if err := b.ReplaceOwnerKeyWrap(ctx, stored, next[0]); err != nil {
+			t.Fatalf("ReplaceOwnerKeyWrap: %v", err)
+		}
+		if err := b.ReplaceOwnerKeyWrap(ctx, next[0], next[1]); err != nil {
+			t.Fatalf("the replacement after it: %v", err)
+		}
+		wantErrorType[*OwnerKeyWrapInvalidError](t, "the first replacement again", b.ReplaceOwnerKeyWrap(ctx, stored, next[0]))
+		wantStored(t, b, next[1])
+	})
+
+	t.Run("two at the same time", func(t *testing.T) {
+		b, store, stored, next := prepare(t)
+		type result struct {
+			wrap OwnerKeyWrap
+			err  error
+		}
+		results := make(chan result, len(next))
+		// The one that comes to its write first has read the record; it waits
+		// there until the other is done.
+		var other result
+		store.reset(nil, func() { other = <-results })
+		var wg sync.WaitGroup
+		for _, w := range next {
+			wg.Go(func() { results <- result{wrap: w, err: b.ReplaceOwnerKeyWrap(ctx, stored, w)} })
+		}
+		wg.Wait()
+		held := <-results
+		if other.err != nil {
+			t.Fatalf("the replacement that wrote first: %v", other.err)
+		}
+		wantErrorType[*OwnerKeyWrapInvalidError](t, "the replacement that wrote second", held.err)
+		wantStored(t, b, other.wrap)
 	})
 }
 
@@ -796,7 +875,7 @@ func TestOwnerKey_ReplaceIsOneWrite(t *testing.T) {
 		t.Fatalf("recover: %v", err)
 	}
 	store.reset(nil, nil)
-	if err := b.ReplaceOwnerKeyWrap(ctx, next); err != nil {
+	if err := b.ReplaceOwnerKeyWrap(ctx, opened, next); err != nil {
 		t.Fatalf("ReplaceOwnerKeyWrap: %v", err)
 	}
 	if want := [][]string{{ownerKeyTestRoot + ownerKeyPathSuffix}}; !slices.EqualFunc(store.writes, want, slices.Equal[[]string]) {
@@ -826,13 +905,13 @@ func TestOwnerKey_ReplaceIsOneWrite(t *testing.T) {
 	if err != nil {
 		t.Fatalf("recover: %v", err)
 	}
-	otherRoot, _, otherNext, err := second.recover(t, b)
+	otherRoot, otherOpened, otherNext, err := second.recover(t, b)
 	if err != nil {
 		t.Fatalf("recover: %v", err)
 	}
 	otherRoot.Destroy()
 	store.reset(nil, func() {
-		if err := b.ReplaceOwnerKeyWrap(ctx, otherNext); err != nil {
+		if err := b.ReplaceOwnerKeyWrap(ctx, otherOpened, otherNext); err != nil {
 			t.Errorf("the replacement in between: %v", err)
 		}
 	})
@@ -852,7 +931,7 @@ func TestOwnerKey_ReplaceIsOneWrite(t *testing.T) {
 
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
-	if err := b.ReplaceOwnerKeyWrap(canceled, next); !errors.Is(err, context.Canceled) {
+	if err := b.ReplaceOwnerKeyWrap(canceled, opened, next); !errors.Is(err, context.Canceled) {
 		t.Fatalf("a canceled replacement: %v, want %v", err, context.Canceled)
 	}
 }

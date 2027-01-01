@@ -399,7 +399,7 @@ func (b *StorageBarrier) finishOwnerKeyOpen(ctx context.Context, rootKey *secure
 	}); err != nil {
 		return err
 	}
-	if err := b.replaceOwnerKeyWrap(ctx, &opened, next); err != nil {
+	if err := b.ReplaceOwnerKeyWrap(ctx, opened, next); err != nil {
 		return err
 	}
 	b.setStrategy(StrategyOwnerKey, ownerKeyStrategy{})
@@ -427,18 +427,13 @@ func (b *StorageBarrier) checkOwnerRootKey(key []byte, sealed *SealedRootKey) er
 	return nil
 }
 
-// ReplaceOwnerKeyWrap replaces the wrap of next.Entry by next in one write. It
-// refuses an entry that has no wrap with *OwnerKeyNotListedError, and a wrap
-// under the salt of the one it replaces with *OwnerKeyWrapInvalidError. The
-// node cannot check that next holds the root key.
-func (b *StorageBarrier) ReplaceOwnerKeyWrap(ctx context.Context, next OwnerKeyWrap) error {
-	return b.replaceOwnerKeyWrap(ctx, nil, next)
-}
-
-// replaceOwnerKeyWrap is ReplaceOwnerKeyWrap for a caller that knows which wrap
-// it replaces: unless expected is nil, the stored wrap of next.Entry must be
-// expected. The check is part of the guarded write.
-func (b *StorageBarrier) replaceOwnerKeyWrap(ctx context.Context, expected *OwnerKeyWrap, next OwnerKeyWrap) error {
+// ReplaceOwnerKeyWrap replaces replaced, the stored wrap of next.Entry, by next
+// in one write. It refuses an entry that has no wrap with
+// *OwnerKeyNotListedError. When another wrap than replaced is stored for the
+// entry, or next has the salt of the stored one, it is refused with
+// *OwnerKeyWrapInvalidError and changes nothing. The node cannot check that
+// next holds the root key.
+func (b *StorageBarrier) ReplaceOwnerKeyWrap(ctx context.Context, replaced, next OwnerKeyWrap) error {
 	if err := next.validate(); err != nil {
 		return err
 	}
@@ -447,8 +442,8 @@ func (b *StorageBarrier) replaceOwnerKeyWrap(ctx context.Context, expected *Owne
 		if i < 0 {
 			return &OwnerKeyNotListedError{}
 		}
-		if expected != nil && !record.Wraps[i].equal(expected) {
-			return &OwnerKeyWrapInvalidError{Reason: "the entry's wrap is not the one this open began with"}
+		if !record.Wraps[i].equal(&replaced) {
+			return &OwnerKeyWrapInvalidError{Reason: "the wrap to replace is not the one stored for the entry"}
 		}
 		if bytes.Equal(record.Wraps[i].Salt, next.Salt) {
 			return &OwnerKeyWrapInvalidError{Reason: "the new wrap has the salt of the old one"}

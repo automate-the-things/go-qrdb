@@ -64,8 +64,9 @@ func (e *LastOwnerKeyError) Error() string {
 }
 
 // OwnerKeyWrapInvalidError is returned when a client gives a wrap, or a list
-// of wraps, the barrier does not store. Err is the cause where there is one,
-// for example *algparams.UnsupportedAlgorithmError.
+// of wraps, the barrier does not store, or names a wrap to replace that is not
+// the stored one. Err is the cause where there is one, for example
+// *algparams.UnsupportedAlgorithmError.
 type OwnerKeyWrapInvalidError struct {
 	Reason string
 	Err    error
