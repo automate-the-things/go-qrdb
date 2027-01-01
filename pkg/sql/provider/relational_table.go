@@ -357,6 +357,9 @@ func (t *RelationalTable) fullScanRows(ctx *sqle.Context) (sqle.RowIter, error) 
 	var data map[string][]byte
 	if req.mode != 0 {
 		data, err = t.lockingScan(ctx, g.dataPrefix, req)
+		if err != nil {
+			return &failedReadIter{err: err}, nil
+		}
 	} else {
 		data, err = t.txScan(ctx, g.dataPrefix)
 	}
@@ -415,6 +418,22 @@ func (t *RelationalTable) indexedPartitionRows(ctx *sqle.Context, ip *indexedPar
 	return &indexedRowIter{rows: rows}, nil
 }
 
+// failedReadIter reports a failed locking read on its first Next. The engine
+// may open a partition while it builds the plan's iterators, drop the error
+// and open the partition again to read it (sql.TableRowIter's
+// IsValueRowWriter). Taking the locks a second time would wait a second lock
+// timeout, and would report a deadlock victim's already aborted transaction in
+// place of the deadlock, so the failure travels in the iterator instead.
+type failedReadIter struct {
+	err error
+}
+
+// Next returns the read's failure.
+func (i *failedReadIter) Next(*sqle.Context) (sqle.Row, error) { return nil, i.err }
+
+// Close releases nothing: a failed read holds no rows.
+func (i *failedReadIter) Close(*sqle.Context) error { return nil }
+
 // lockedPartitionRows is indexedPartitionRows for a locking read: every
 // looked-up key is locked, then read at its latest committed version.
 func (t *RelationalTable) lockedPartitionRows(ctx *sqle.Context, g *tableGeneration, ip *indexedPartition, req lockRequest) (sqle.RowIter, error) {
@@ -424,7 +443,7 @@ func (t *RelationalTable) lockedPartitionRows(ctx *sqle.Context, g *tableGenerat
 	}
 	values, err := t.lockAndRead(ctx, keys, req)
 	if err != nil {
-		return nil, err
+		return &failedReadIter{err: err}, nil
 	}
 	rows := make([]sqle.Row, 0, len(keys))
 	for i, k := range keys {
