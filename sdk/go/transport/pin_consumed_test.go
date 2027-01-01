@@ -115,6 +115,22 @@ func TestRefuseConsumedPINs_AfterWipe(t *testing.T) {
 	}
 }
 
+// An unseal request whose backend PIN an earlier call consumed is refused and
+// names that PIN; the unseal secret beside it is not one.
+func TestRefuseConsumedPINs_BackendPIN(t *testing.T) {
+	req := &BarrierUnsealRequest{Secret: []byte("unseal"), BackendPin: Secret("backend-4821")}
+	if err := RefuseConsumedPINs("BarrierUnseal", req); err != nil {
+		t.Fatalf("first send: %v", err)
+	}
+	req.WipePINs()
+	for name, resent := range map[string]any{"pointer": req, "value": *req} {
+		var cErr *ConsumedPINError
+		if err := RefuseConsumedPINs("BarrierUnseal", resent); !errors.As(err, &cErr) || cErr.Field != "backend PIN" {
+			t.Fatalf("%s resent = %v, want *ConsumedPINError on the backend PIN", name, err)
+		}
+	}
+}
+
 func TestRefuseConsumedPINs_NoPINsOrNil(t *testing.T) {
 	for name, req := range map[string]any{
 		"nil":                  nil,

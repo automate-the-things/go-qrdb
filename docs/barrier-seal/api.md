@@ -458,7 +458,7 @@ The arguments are `passphrase` on `qrdb_barrier_enable_encryption`,
 `qrdb_tenant_barrier_signed_init_complete`; `current` and `next` on
 `qrdb_barrier_change_passphrase`; `secret` on `qrdb_barrier_initialize`,
 `qrdb_barrier_unseal`, `qrdb_database_unseal` and `qrdb_ceremony_initialize`;
-`barrier_secret` on `qrdb_database_create`; and `so_pin` and `user_pin`
+`backend_pin` on `qrdb_barrier_unseal`; `barrier_secret` on `qrdb_database_create`; and `so_pin` and `user_pin`
 wherever those tools, `qrdb_barrier_change_passphrase`, `qrdb_barrier_seal`, `qrdb_barrier_shamir_initialize`,
 `qrdb_barrier_recovery_generate`, `qrdb_barrier_rekey_start`,
 `qrdb_barrier_officer_revoke` and `qrdb_ceremony_sign_csr` take them. A JSON string cannot hold bytes that are
@@ -511,7 +511,8 @@ which must equal the number of enrolled holders) and `policy`. There is no
 secret: the barrier generates its keys. **The response is share-free** — each
 share is sealed to its holder.
 
-`POST /v1/barrier/unseal`: the base64 `secret` alone.
+`POST /v1/barrier/unseal`: the base64 `secret`, and optionally `backend_pin`,
+the [backend PIN](#backend-pin), a plain string.
 
 `POST /v1/barrier/enable-encryption`:
 
@@ -530,6 +531,33 @@ the typed sealed refusal when the migration leaves the barrier sealed.
 initialized (`initialized`), the active strategy, the initialization
 timestamp, and — for Shamir barriers — the threshold and total of the share
 set in force.
+
+## Backend PIN
+
+A program that embeds a node can hold its own key backend behind a PIN. The
+unseal request carries that PIN as `backend_pin` (`BackendPin` in the Go SDK)
+on every transport, and the called node hands it to the receiver the program
+registered with `node.WithBackendPinReceiver`:
+
+- The receiver is called once the barrier is open, never before. A failed
+  unseal does not call it.
+- A node with no receiver refuses the request with
+  `seal.BackendPinUnsupportedError` before it touches the barrier.
+- When the receiver refuses, the caller gets `seal.BackendPinRefusedError` and
+  the barrier stays open. In process the error wraps the receiver's; over the
+  wire it carries no text of it, since that text may quote the PIN.
+- On a barrier already open, a request with a PIN hands it over and leaves the
+  barrier as it is, so a refused PIN is given again without a seal. That needs
+  `seal:unseal`.
+- The PIN is not replicated, stored or logged, and transports wipe it when the
+  call returns. The audit record of the call carries `backend_pin`:
+  `accepted`, `refused`, `unsupported` or `not_delivered`.
+
+On a sealed node a network unseal is anonymous, because the accounts are behind
+the barrier: the unseal secret authorizes it, not `seal:unseal`, and with it
+the PIN. Such a request that finds the barrier already open is refused with
+`seal.ErrAlreadyUnsealed` and the receiver is not called. The embedded
+transport checks `seal:unseal` for a request with a PIN, sealed or open.
 
 ## Sealed-window behaviour
 
@@ -581,6 +609,8 @@ seal record from a serving node.
 | Credential unseal or single-caller seal of a Shamir barrier | 409 / 422 | `FAILED_PRECONDITION` — use the holder quorum |
 | Several strategies registered, none named | 400 | `INVALID_ARGUMENT` — `ErrNoStrategySpecified` |
 | Unknown strategy name | 400 | `INVALID_ARGUMENT` |
+| Unseal with a backend PIN on a node with no receiver | 409 | `FAILED_PRECONDITION` — `seal.BackendPinUnsupportedError`, reason `BACKEND_PIN_UNSUPPORTED`; the barrier is not touched |
+| Backend PIN refused by the receiver | 409 | `FAILED_PRECONDITION` — `seal.BackendPinRefusedError`, reason `BACKEND_PIN_REFUSED`; the barrier is open |
 | One PIN supplied without the other | 400 | `INVALID_ARGUMENT` — dual control |
 | Any PIN with `strategy: none` | 400 | `INVALID_ARGUMENT` — `PINsNotAllowedError` |
 | `enable-encryption` on a tenant using the shared system barrier | 409 | `FAILED_PRECONDITION` |

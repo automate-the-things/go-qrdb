@@ -14,6 +14,7 @@
 package grpc
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"testing"
@@ -260,4 +261,21 @@ func TestGRPCTenantBarrierQuorumSubmit_WipesShare(t *testing.T) {
 		t.Fatal("expected the refusal to surface")
 	}
 	assertGRPCWiped(t, "TenantBarrierQuorumSubmit (refused)", svc.seen)
+}
+
+// A backend PIN on a service that takes none is refused before the barrier is
+// touched, and the decoded PIN is wiped.
+func TestGRPCBarrierUnseal_BackendPinUnsupported(t *testing.T) {
+	svc := newCapturingBarrierSvc()
+	s := &qrdbServiceServer{barrierSvc: svc}
+	req := &pb.BarrierUnsealRequest{Secret: []byte("hunter2"), BackendPin: []byte("backend-pin")}
+	if _, err := s.BarrierUnseal(context.Background(), req); status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("BarrierUnseal = %v, want FailedPrecondition", err)
+	}
+	if len(svc.seen) != 0 {
+		t.Fatal("the barrier was handed the secret of a refused request")
+	}
+	if !bytes.Equal(req.GetBackendPin(), make([]byte, len("backend-pin"))) {
+		t.Fatal("the decoded backend PIN outlived the call")
+	}
 }

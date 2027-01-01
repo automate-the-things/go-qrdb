@@ -217,3 +217,21 @@ func TestQUICTenantBarrierInitFrameIsBase64(t *testing.T) {
 		t.Fatalf("frame = %s, want %s", data, want)
 	}
 }
+
+// A backend PIN on a service that takes none is refused before the barrier is
+// touched.
+func TestQUICBarrierUnseal_BackendPinUnsupported(t *testing.T) {
+	svc := &capturingQUICBarrierSvc{}
+	srv := NewServer(nil, nil, "localhost:0", WithBarrierService(svc))
+	payload, err := proto.Marshal(&pb.BarrierUnsealRequest{Secret: []byte("hunter2"), BackendPin: []byte("backend-pin")})
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	var unsupported *seal.BackendPinUnsupportedError
+	if _, err := srv.handleBarrierUnseal(context.Background(), payload); !errors.As(err, &unsupported) {
+		t.Fatalf("handleBarrierUnseal = %v, want *seal.BackendPinUnsupportedError", err)
+	}
+	if len(svc.seen) != 0 {
+		t.Fatal("the barrier was handed the secret of a refused request")
+	}
+}

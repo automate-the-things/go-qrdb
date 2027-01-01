@@ -58,6 +58,10 @@ func (t *Transport) BarrierInitialize(ctx context.Context, req *transport.Barrie
 
 // BarrierUnseal unseals the barrier using the master key.
 func (t *Transport) BarrierUnseal(ctx context.Context, req *transport.BarrierUnsealRequest) error {
+	defer req.WipePINs()
+	if err := transport.RefuseConsumedPINs("BarrierUnseal", req); err != nil {
+		return err
+	}
 	if err := t.requireTLS(req); err != nil {
 		return err
 	}
@@ -65,7 +69,8 @@ func (t *Transport) BarrierUnseal(ctx context.Context, req *transport.BarrierUns
 		return &transport.ClosedError{}
 	}
 	payload, err := proto.Marshal(&pb.BarrierUnsealRequest{
-		Secret: req.Secret,
+		Secret:     req.Secret,
+		BackendPin: req.BackendPin,
 	})
 	if err != nil {
 		return &marshalError{Err: err}

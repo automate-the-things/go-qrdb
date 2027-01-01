@@ -273,6 +273,12 @@ qrdb uses a **per-node-independent key model** (not a shared cluster-wide DEK):
   [../multi-tenancy.md → Per-node-independent key design](../multi-tenancy/architecture.md#per-node-independent-key-design).
 
 
+**A backend PIN rides on the unseal.** An embedding program's key backend may
+need a PIN of its own. The unseal request carries it, and the called node hands
+it to the program after its barrier opens. It is never replicated: every node
+is unsealed with its own request, so every node is given its own PIN
+([api.md](api.md#backend-pin)).
+
 ## Sealing the node barrier seals the whole node
 
 A seal of the node (system) barrier is a seal of **everything that node

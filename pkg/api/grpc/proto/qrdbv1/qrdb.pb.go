@@ -19875,8 +19875,12 @@ func (x *BarrierInitializeRequest) GetUserPin() string {
 // BarrierUnsealRequest unseals the barrier with a master key. secret is
 // `bytes` so callers can zeroize it; see BarrierInitializeRequest.
 type BarrierUnsealRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Secret        []byte                 `protobuf:"bytes,1,opt,name=secret,proto3" json:"secret,omitempty"`
+	state  protoimpl.MessageState `protogen:"open.v1"`
+	Secret []byte                 `protobuf:"bytes,1,opt,name=secret,proto3" json:"secret,omitempty"`
+	// Optional PIN of the embedding program's own key backend. The node hands it
+	// to the program's receiver once the barrier is open, and never logs or
+	// stores it.
+	BackendPin    []byte `protobuf:"bytes,2,opt,name=backend_pin,json=backendPin,proto3" json:"backend_pin,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -19914,6 +19918,13 @@ func (*BarrierUnsealRequest) Descriptor() ([]byte, []int) {
 func (x *BarrierUnsealRequest) GetSecret() []byte {
 	if x != nil {
 		return x.Secret
+	}
+	return nil
+}
+
+func (x *BarrierUnsealRequest) GetBackendPin() []byte {
+	if x != nil {
+		return x.BackendPin
 	}
 	return nil
 }
@@ -38707,9 +38718,11 @@ const file_pkg_api_grpc_proto_qrdbv1_qrdb_proto_rawDesc = "" +
 	"\x18BarrierInitializeRequest\x12\x16\n" +
 	"\x06secret\x18\x01 \x01(\fR\x06secret\x12\x15\n" +
 	"\x06so_pin\x18\x02 \x01(\tR\x05soPin\x12\x19\n" +
-	"\buser_pin\x18\x03 \x01(\tR\auserPin\".\n" +
+	"\buser_pin\x18\x03 \x01(\tR\auserPin\"O\n" +
 	"\x14BarrierUnsealRequest\x12\x16\n" +
-	"\x06secret\x18\x01 \x01(\fR\x06secret\"e\n" +
+	"\x06secret\x18\x01 \x01(\fR\x06secret\x12\x1f\n" +
+	"\vbackend_pin\x18\x02 \x01(\fR\n" +
+	"backendPin\"e\n" +
 	"\x1eBarrierChangePassphraseRequest\x12\x18\n" +
 	"\acurrent\x18\x01 \x01(\fR\acurrent\x12\x12\n" +
 	"\x04next\x18\x02 \x01(\fR\x04next\x12\x15\n" +

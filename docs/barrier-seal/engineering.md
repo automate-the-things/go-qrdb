@@ -1440,6 +1440,14 @@ key.
 | Rolling migration: the owner on its turn never acks (no credential, recycle failing, left sealed) | its step stays `recycling` and every later owner stays `pending`; the cluster keeps quorum on the owners not yet recycled | **yes** |
 | Rolling migration: the coordinating leader changes mid-migration | the new leader's coordinator resumes from the replicated `Steps`; no owner is recycled twice | **yes** |
 
+**Backend PIN.** `service.UnsealWithBackendPin` refuses a node with no receiver
+(`*seal.BackendPinUnsupportedError`) before the barrier is touched, and returns
+`*seal.BackendPinRefusedError` with the barrier open when the receiver refuses.
+`pkg/api/errclass` ends the wire chain at the second: the receiver's error never
+leaves the process. Pinned by `TestUnsealWithBackendPin`,
+`TestWire_BackendPinRefusedEndsTheChain` and the `TestBackendPin_*` tests of
+`sdk/go/node`.
+
 ## Permission model
 
 | Permission | Gates | Scope |

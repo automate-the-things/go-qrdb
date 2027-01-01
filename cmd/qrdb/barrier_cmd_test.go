@@ -676,7 +676,7 @@ var canonicalBarrierVerbs = []struct {
 	},
 	{
 		path:  []string{"barrier", "unseal"},
-		flags: []string{"passphrase"},
+		flags: []string{"passphrase", "backend-pin-file", "backend-pin-stdin"},
 	},
 	{
 		path:  []string{"barrier", "change-passphrase"},

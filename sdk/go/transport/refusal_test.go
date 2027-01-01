@@ -18,6 +18,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/internal/barrierkeywire"
 	"github.com/jeremyhahn/go-qrdb/internal/wireconflict"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
@@ -80,6 +81,18 @@ func TestBarrierRefusal_roundTripsEverySentinel(t *testing.T) {
 		if got := RefusalError(reason, nil); !errors.Is(got, sentinel) {
 			t.Fatalf("RefusalError(%q) = %v, want %v", reason, got, sentinel)
 		}
+	}
+}
+
+// Each backend PIN refusal is rebuilt as its own type; a remote refusal has no
+// receiver's error, which never leaves the node.
+func TestRefusalError_backendPin(t *testing.T) {
+	if _, ok := errors.AsType[*seal.BackendPinUnsupportedError](RefusalError(barrierkeywire.ReasonBackendPinUnsupported, nil)); !ok {
+		t.Fatal("the unsupported reason did not rebuild *seal.BackendPinUnsupportedError")
+	}
+	refused, ok := errors.AsType[*seal.BackendPinRefusedError](RefusalError(barrierkeywire.ReasonBackendPinRefused, nil))
+	if !ok || refused.Err != nil {
+		t.Fatalf("the refused reason rebuilt %+v, want *seal.BackendPinRefusedError with no cause", refused)
 	}
 }
 

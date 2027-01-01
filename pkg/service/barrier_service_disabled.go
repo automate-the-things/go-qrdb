@@ -94,6 +94,12 @@ func (s *sealDisabledBarrierService) BarrierUnseal(context.Context, []byte) erro
 	return &SealDisabledError{Op: "barrier unseal"}
 }
 
+// unsealWithBackendPIN refuses as BarrierUnseal does: there is no barrier to
+// open, so the PIN is not handed over.
+func (s *sealDisabledBarrierService) unsealWithBackendPIN(context.Context, []byte, []byte) error {
+	return &SealDisabledError{Op: "barrier unseal"}
+}
+
 // BarrierChangePassphrase implements BarrierServicer: refused.
 func (s *sealDisabledBarrierService) BarrierChangePassphrase(context.Context, []byte, []byte) error {
 	return &SealDisabledError{Op: "barrier change passphrase"}

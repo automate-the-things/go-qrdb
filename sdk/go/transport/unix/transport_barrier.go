@@ -64,14 +64,19 @@ func (t *Transport) requireTLS(req transport.BarrierSecretCarrier) error {
 
 // BarrierUnseal unseals the barrier using the master key.
 func (t *Transport) BarrierUnseal(ctx context.Context, req *transport.BarrierUnsealRequest) error {
+	defer req.WipePINs()
 	if t.closed.Load() {
 		return &transport.ClosedError{}
+	}
+	if err := transport.RefuseConsumedPINs("BarrierUnseal", req); err != nil {
+		return err
 	}
 	if err := t.requireTLS(req); err != nil {
 		return err
 	}
 	_, err := t.client.BarrierUnseal(ctx, &pb.BarrierUnsealRequest{
-		Secret: req.Secret,
+		Secret:     req.Secret,
+		BackendPin: req.BackendPin,
 	})
 	if err != nil {
 		return mapGRPCError("BarrierUnseal", err)

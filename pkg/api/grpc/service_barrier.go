@@ -59,15 +59,18 @@ func (s *qrdbServiceServer) BarrierInitialize(ctx context.Context, req *pb.Barri
 	return &emptypb.Empty{}, nil
 }
 
-// BarrierUnseal unseals the storage barrier with a secret credential.
+// BarrierUnseal unseals the storage barrier with a secret credential, then
+// hands the optional backend PIN to the embedding program
+// (service.UnsealWithBackendPin).
 func (s *qrdbServiceServer) BarrierUnseal(ctx context.Context, req *pb.BarrierUnsealRequest) (*emptypb.Empty, error) {
 	if s.barrierSvc == nil {
 		return nil, mapServiceError(&ServiceNotConfiguredError{Service: "barrier"})
 	}
 
 	defer secure.Wipe(req.GetSecret())
+	defer secure.Wipe(req.GetBackendPin())
 
-	if err := s.barrierSvc.BarrierUnseal(ctx, req.GetSecret()); err != nil {
+	if err := service.UnsealWithBackendPin(ctx, s.barrierSvc, req.GetSecret(), req.GetBackendPin()); err != nil {
 		return nil, mapServiceError(err)
 	}
 

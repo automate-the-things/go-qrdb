@@ -413,6 +413,7 @@ func renderShamirInit(resp *transport.BarrierInitializeShamirResponse) error {
 // is handled by the separate `barrier unseal-shares` verb.
 func newBarrierUnsealCmd() *cobra.Command {
 	var passphrase string
+	var backendPin pinInput
 
 	cmd := &cobra.Command{
 		Use:   "unseal",
@@ -425,13 +426,30 @@ none. A none barrier holds no secret and opens itself when its node starts;
 should one be sealed, unseal it with no --passphrase. For Shamir M-of-N
 unseal use 'barrier unseal-shares' with --share or --shares-file.
 
+--backend-pin-file or --backend-pin-stdin carries one more secret: the PIN of
+the key backend of the program the node is embedded in. The node hands it to
+that program once the barrier is open. If the program refuses it the barrier
+stays open: run the command again with the right PIN and no --passphrase. A
+node whose program takes no such PIN refuses the command and stays sealed.
+
 Examples:
   qrdb barrier unseal --passphrase '<passphrase>'
+  qrdb barrier unseal --passphrase '<passphrase>' --backend-pin-file /run/secrets/backend.pin
   qrdb barrier unseal`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			req := &transport.BarrierUnsealRequest{Secret: secretBytes(passphrase)}
 			defer secure.Wipe(req.Secret)
+			defer req.WipePINs()
+			// Read only from a named source: most programs take no backend
+			// PIN, so its absence is never prompted for.
+			if backendPin.explicit() {
+				pin, err := readPIN(cmd, &backendPin, pinRequired)
+				if err != nil {
+					return err
+				}
+				req.BackendPin = pin
+			}
 			if err := client.Barrier().BarrierUnseal(cmd.Context(), req); err != nil {
 				return err
 			}
@@ -441,6 +459,7 @@ Examples:
 	}
 
 	cmd.Flags().StringVar(&passphrase, "passphrase", "", "Master passphrase (omit for a none barrier)")
+	bindPINInput(cmd, &backendPin, "backend-pin", PINNameBackend)
 
 	return cmd
 }

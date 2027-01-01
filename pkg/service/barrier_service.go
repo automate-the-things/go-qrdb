@@ -18,6 +18,7 @@ import (
 	"encoding/hex"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
 	"github.com/jeremyhahn/go-qrdb/pkg/clustermig"
@@ -341,6 +342,12 @@ type BarrierService struct {
 	// migrations, when set, has the status report the node barrier's
 	// cluster-wide encryption migration (WithClusterMigrations).
 	migrations ClusterMigrations
+	// receiveBackendPIN, when set, is handed the backend PIN of an unseal
+	// request once the barrier is open (WithBackendPinReceiver).
+	receiveBackendPIN func(ctx context.Context, pin []byte) error
+	// audit, when set, records the unseal requests that carried a backend PIN
+	// (WithBarrierAuditLogger).
+	audit audit.AuditLogger
 }
 
 // Compile-time interface check.

@@ -138,6 +138,9 @@ func secretCalls() ([]SecretCall, *pinLog) {
 		{"BarrierUnseal unseal key", transport.BarrierSecretUnsealKey, func(ctx context.Context, c SecretClient, on bool) error {
 			return c.BarrierUnseal(ctx, &transport.BarrierUnsealRequest{Secret: secretBytes(on)})
 		}},
+		{"BarrierUnseal backend PIN", "backend PIN", func(ctx context.Context, c SecretClient, on bool) error {
+			return c.BarrierUnseal(ctx, &transport.BarrierUnsealRequest{BackendPin: log.pin(on)})
+		}},
 		{"BarrierInitializeShamir SO PIN", "", func(ctx context.Context, c SecretClient, on bool) error {
 			_, err := c.BarrierInitializeShamir(ctx, &transport.BarrierInitializeShamirRequest{Threshold: 2, TotalShares: 3, SOPin: log.pin(on)})
 			return err

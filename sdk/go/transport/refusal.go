@@ -160,6 +160,12 @@ var refusalErrors = map[string]func(md map[string]string) error{
 	barrierkeywire.ReasonUnavailable: func(md map[string]string) error {
 		return &seal.BarrierKeyUnavailableError{Barrier: barrierkeywire.Barrier(md)}
 	},
+	barrierkeywire.ReasonBackendPinUnsupported: func(map[string]string) error {
+		return &seal.BackendPinUnsupportedError{}
+	},
+	barrierkeywire.ReasonBackendPinRefused: func(map[string]string) error {
+		return &seal.BackendPinRefusedError{}
+	},
 	indexpagewire.ReasonLimit: func(md map[string]string) error {
 		return indexpagewire.Limit(md)
 	},

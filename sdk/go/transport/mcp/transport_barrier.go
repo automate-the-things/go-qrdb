@@ -69,8 +69,12 @@ func (t *Transport) guardSecret(ctx context.Context, req transport.BarrierSecret
 // BarrierUnseal unseals the barrier using the master key by calling the
 // qrdb_barrier_unseal MCP tool.
 func (t *Transport) BarrierUnseal(ctx context.Context, req *transport.BarrierUnsealRequest) error {
+	defer req.WipePINs()
 	if t.closed.Load() {
 		return &transport.ClosedError{}
+	}
+	if err := transport.RefuseConsumedPINs("BarrierUnseal", req); err != nil {
+		return err
 	}
 	ctx, err := t.guardSecret(ctx, req)
 	if err != nil {
@@ -79,6 +83,9 @@ func (t *Transport) BarrierUnseal(ctx context.Context, req *transport.BarrierUns
 
 	args := map[string]any{}
 	putSecret(args, "secret", req.Secret)
+	if len(req.BackendPin) != 0 {
+		putSecret(args, "backend_pin", req.BackendPin)
+	}
 	if _, err := t.callTool(ctx, "qrdb_barrier_unseal", args); err != nil {
 		return &transport.RequestError{Method: "BarrierUnseal", Err: err}
 	}
