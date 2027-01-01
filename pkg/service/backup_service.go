@@ -1353,6 +1353,12 @@ func (s *BackupService) loadEntry(ctx context.Context, id string) (*backupEntry,
 		if err != nil {
 			return nil, err
 		}
+		// The ID the metadata gives names the backup everywhere from here on,
+		// the associated data its artifacts are opened with included: it must
+		// be the one that was asked for.
+		if pInfo.ID != id {
+			return nil, &BackupMetadataMismatchError{BackupID: id}
+		}
 		info = *pInfo
 	}
 	shards, err := s.sink.ReadShards(ctx, id)

@@ -2970,6 +2970,31 @@ func TestStandaloneBackup_TamperedUnitRefusedBeforeImport(t *testing.T) {
 	}
 }
 
+// Metadata that names another backup than the one asked for refuses the
+// restore before anything is written, also when every artifact is that other
+// backup's: the restore would report one backup and import another.
+func TestStandaloneBackup_MetadataOfAnotherBackupRefused(t *testing.T) {
+	ctx := context.Background()
+	_, sink, id := backedUpNode(t)
+	const asked = "asked-for"
+	info := sink.infos[id]
+	if info.ID != id {
+		t.Fatalf("the stored metadata names %q, want %q", info.ID, id)
+	}
+	sink.infos[asked], sink.shards[asked], sink.envs[asked] = info, sink.shards[id], sink.envs[id]
+	dst := newStandaloneNode(t)
+	before := dst.state(t)
+	for _, part := range []RestorePart{RestorePartAll, RestorePartAudit, RestorePartSystem, RestorePartTenants} {
+		var mismatch *BackupMetadataMismatchError
+		if _, err := dst.restorer(t, sink).RestoreBackup(ctx, RestoreOptions{BackupID: asked, Part: part}); !errors.As(err, &mismatch) || mismatch.BackupID != asked {
+			t.Errorf("part %d: RestoreBackup = %v, want the metadata refused", part, err)
+		}
+	}
+	if after := dst.state(t); !maps.Equal(before, after) {
+		t.Errorf("the refused restore changed the target from %v to %v", before, after)
+	}
+}
+
 // Whatever else is wrong with the request or the backup refuses the whole
 // restore too.
 func TestStandaloneBackup_RestoreFaults(t *testing.T) {
