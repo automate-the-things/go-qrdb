@@ -19,9 +19,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/mark3labs/mcp-go/mcp"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
 	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
@@ -856,6 +859,42 @@ func TestHandleTenantUpdateQuotas_Success(t *testing.T) {
 	}
 	if info.Quotas == nil || *info.Quotas.MaxSQLiteDatabases != 3 {
 		t.Errorf("expected MaxSQLiteDatabases 3, got %+v", info.Quotas)
+	}
+}
+
+// TestHandleTenantUpdateQuotas_AbsentZeroUnlimited: 0 and -1 reach the
+// service as given, a limit that is not given is absent, and one that is not
+// a whole number is refused before the service is called.
+func TestHandleTenantUpdateQuotas_AbsentZeroUnlimited(t *testing.T) {
+	var got *quota.Quotas
+	svc := newMockTenantService()
+	svc.updateQuotasFn = func(_ context.Context, id string, q *quota.Quotas) (*tenant.TenantInfo, error) {
+		got = q
+		return &tenant.TenantInfo{ID: id, Quotas: q}, nil
+	}
+	call := func(args map[string]any) *mcp.CallToolResult {
+		t.Helper()
+		args["id"] = "acme"
+		result, err := handleTenantUpdateQuotas(svc, nil)(context.Background(), buildCallToolRequest(t, "qrdb_tenant_update_quotas", args))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		return result
+	}
+
+	if result := call(map[string]any{"max_databases": float64(0), "max_keys": float64(-1)}); result.IsError {
+		t.Fatalf("unexpected error result: %s", resultText(t, result))
+	}
+	want := &quota.Quotas{MaxDatabases: new(int64(0)), MaxKeys: new(int64(-1))}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("service saw %+v, want only max_databases 0 and max_keys -1", got)
+	}
+
+	for _, bad := range []any{"five", 1.5, true, 1e300} {
+		got = nil
+		if result := call(map[string]any{"max_databases": bad}); !result.IsError || got != nil {
+			t.Fatalf("max_databases %v: error result = %v, service saw %+v; want a refusal", bad, result.IsError, got)
+		}
 	}
 }
 
