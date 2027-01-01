@@ -2698,10 +2698,12 @@ message RetireJoinIdentityRequest {
 }
 
 // SetSystemNodeRequest is the request payload for SetSystemNode. replica_id is
-// the replica number the node joined the cluster with.
+// the replica number the node joined the cluster with. system_node is required:
+// a request without it is refused with INVALID_ARGUMENT, and false, sent,
+// withdraws the mark.
 message SetSystemNodeRequest {
-    uint64 replica_id  = 1;
-    bool   system_node = 2;
+    uint64        replica_id  = 1;
+    optional bool system_node = 2;
 }
 
 // CapabilitiesRequest is the request payload for Capabilities.

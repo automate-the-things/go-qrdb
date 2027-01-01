@@ -618,7 +618,7 @@ the server has given it an authorizer.
 | Request | Response |
 |---|---|
 | `{"replica_id", "system_node"}` | `200` → `{"status":"ok"}` — the node admitted as that replica of the system shard is, or with `false` is not, one of the system tenant's |
-| `system_node` missing | `400` — the verb never guesses the value |
+| `system_node` missing | `400`, `INVALID_ARGUMENT` in gRPC and on Unix, the same refusal in QUIC and MCP — the verb never guesses the value, and nothing changes |
 | no standing admission has that replica number | `404` — `*service.UnknownReplicaError` |
 | the caller is of another tenant, or lacks `admin:system_node` | `403` |
 | member-side CSR join not configured on this node | `501` — `*service.ClusterJoinTokenNotConfiguredError` |
