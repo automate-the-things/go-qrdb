@@ -26,7 +26,6 @@ import (
 	"github.com/go-viper/mapstructure/v2"
 	gocodecyaml "github.com/jeremyhahn/go-codec/pkg/yaml"
 	"github.com/spf13/pflag"
-	"gopkg.in/yaml.v3"
 )
 
 // configKeys returns the registry of Config, built once.
@@ -281,13 +280,11 @@ func parseKeyValue(key registryKey, text, source string) (reflect.Value, error) 
 			field.Set(reflect.ValueOf(items))
 			return value, nil
 		}
-		var root yaml.Node
-		if err := yaml.Unmarshal([]byte(text), &root); err != nil || len(root.Content) == 0 {
+		unknown, err := unknownValueFields(text, field.Type(), key.name, source)
+		if err != nil {
 			return refused("YAML")
 		}
-		var errs errorList
-		checkNode(root.Content[0], field.Type(), key.name, source, &errs)
-		if err := errs.err(); err != nil {
+		if err := unknown.err(); err != nil {
 			return reflect.Value{}, err
 		}
 		target := yamlTarget{ptr: field.Addr().Interface()}

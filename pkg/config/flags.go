@@ -19,7 +19,6 @@ import (
 	"strings"
 	"time"
 
-	gocodecyaml "github.com/jeremyhahn/go-codec/pkg/yaml"
 	"github.com/spf13/pflag"
 )
 
@@ -117,10 +116,5 @@ func formatKeyValue(value any) string {
 	if v.Len() == 0 {
 		return ""
 	}
-	// A default was decoded from YAML, so it encodes.
-	text, err := gocodecyaml.New[any]().Marshal(v.Interface())
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(text))
+	return flowYAML(v.Interface())
 }
