@@ -16,6 +16,8 @@ package server
 import (
 	"context"
 	"errors"
+	"strconv"
+	"time"
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 
@@ -56,11 +58,18 @@ func (p *raftPromoter) LeaderReplicaID(_ context.Context, shardID uint64) (uint6
 // issue this call; TenantShardReconciler.leadGroup confirms
 // local leadership via LeaderReplicaID before calling it.
 //
+// An observer that has not caught up with this leader is not proposed: it
+// reports itself ready once it has applied its own admission, which says
+// nothing of the entries after that, or of whether it still runs.
+//
 // The observer is already in the shard's committed membership, so its
 // committed identity is carried into the promotion.
 func (p *raftPromoter) PromoteObserver(ctx context.Context, shardID, replicaID uint64, raftAddr string) error {
 	identity, err := service.ResolveMemberIdentity(ctx, p.host, shardID, replicaID, raftAddr, "")
 	if err != nil {
+		return err
+	}
+	if err := p.awaitCaughtUp(ctx, shardID, replicaID); err != nil {
 		return err
 	}
 	rs, err := p.host.RequestAddNodeWithIdentity(ctx, shardID, replicaID, raftAddr, identity, 0)
@@ -73,6 +82,69 @@ func (p *raftPromoter) PromoteObserver(ctx context.Context, shardID, replicaID u
 		return ctx.Err()
 	case result := <-rs.ResultC():
 		return result.Err
+	}
+}
+
+// observerCatchUpWait bounds how long one promotion waits for the observer to
+// hold what the leader had applied. A later pass tries again, so a slow
+// observer does not hold up the node's other groups.
+const observerCatchUpWait = time.Second
+
+// observerCatchUpPoll is how often that wait reads the leader's progress. The
+// host publishes it from the tick after the first read.
+const observerCatchUpPoll = 20 * time.Millisecond
+
+// observerNotCaughtUpError refuses the promotion of an observer that did not
+// answer this leader, or did not hold the entries the leader had applied.
+type observerNotCaughtUpError struct {
+	ShardID, ReplicaID uint64
+
+	// Match is the last log index the observer is known to hold, Applied the
+	// one it had to reach.
+	Match, Applied uint64
+}
+
+func (e *observerNotCaughtUpError) Error() string {
+	return "server: observer replica " + strconv.FormatUint(e.ReplicaID, 10) +
+		" of shard " + strconv.FormatUint(e.ShardID, 10) +
+		" has not caught up: it holds the log up to index " + strconv.FormatUint(e.Match, 10) +
+		" and the leader had applied " + strconv.FormatUint(e.Applied, 10)
+}
+
+// awaitCaughtUp returns once this leader sees replicaID answer and hold every
+// entry the leader had applied one poll earlier, as a rebalance move does
+// before its promotion. It returns *observerNotCaughtUpError when that does not
+// happen within observerCatchUpWait, and *service.NotLeaderError when this node
+// does not lead shardID.
+func (p *raftPromoter) awaitCaughtUp(ctx context.Context, shardID, replicaID uint64) error {
+	wait, cancel := context.WithTimeout(ctx, observerCatchUpWait)
+	defer cancel()
+	refused := &observerNotCaughtUpError{ShardID: shardID, ReplicaID: replicaID}
+	for {
+		info, err := p.host.ShardInfo(shardID)
+		if err != nil {
+			return &ReplicationProgressError{Op: "shard-info", ShardID: shardID, Err: err}
+		}
+		if !info.IsLeader {
+			return &service.NotLeaderError{ShardID: shardID, LeaderID: info.LeaderID}
+		}
+		for _, r := range info.Replicas {
+			if r.ReplicaID != replicaID {
+				continue
+			}
+			refused.Match = r.Match
+			if refused.Applied > 0 && r.Active && r.State == "replicate" && r.Match >= refused.Applied {
+				return nil
+			}
+		}
+		refused.Applied = info.LastApplied
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-wait.Done():
+			return refused
+		case <-time.After(observerCatchUpPoll):
+		}
 	}
 }
 

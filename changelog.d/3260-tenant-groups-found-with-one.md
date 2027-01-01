@@ -5,14 +5,14 @@ Changed:
   placed node as a founding voter, and could serve nothing until a majority of
   them had the tenant's barrier open. Now the first placed node whose barrier is
   open starts the group with itself as the only member. The leader adds the
-  other nodes as observers and promotes each once it has caught up, until the
-  group has the number of replicas asked for. It does so during a rolling
-  upgrade too, on nodes of either release. A group founded by an earlier
-  release goes on from its log. The `RaftHost` interface of `pkg/service` no
-  longer has `AddFollowerNode`, and `pkg/server` no longer exports
-  `ReplicaRecordReader`. A create returns once the group is founded and
-  every replica it asked for, one or several, is a voter, or after 10 seconds without the ones that are not, as can happen
-  on a slow disk. A rebalance move of the founder's replica waits until another
+  other nodes as observers and promotes each once it answers and holds what the
+  leader has applied, until the group has the number of replicas asked for. It
+  does so during a rolling upgrade too, on nodes of either release. A group
+  founded by an earlier release goes on from its log. The `RaftHost` interface
+  of `pkg/service` no longer has `AddFollowerNode`, and `pkg/server` no longer
+  exports `ReplicaRecordReader`. A create returns once the group is founded and
+  every replica it asked for, one or several, is a voter, or after 10 seconds
+  without the ones that are not, as can happen on a slow disk. A rebalance move of the founder's replica waits until another
   replica has been promoted, and is refused unchanged if none is. The wait ends
   with a conflict when the placement entry names another group or the replica
   has moved. A move of a group's single replica is refused unchanged with
