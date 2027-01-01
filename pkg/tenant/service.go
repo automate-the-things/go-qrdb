@@ -29,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
@@ -179,6 +180,10 @@ type createTenantConfig struct {
 	// record has committed (WithFirstAdmin). CreateTenant refuses a create
 	// with none unless FirstAdminExempt holds (requireFirstAdmin).
 	firstAdmin FirstAdminBinder
+
+	// provisionFence commits a provision fence with the record
+	// (WithProvisionFence).
+	provisionFence bool
 
 	// createSuspended ends the create StatusSuspended instead of
 	// StatusActive (WithCreateSuspended). It needs a firstAdmin.
@@ -1015,7 +1020,16 @@ func (s *TenantService) CreateTenant(ctx context.Context, id, name string, isola
 	}
 	// The metadata commit below must be atomic against the tombstone; a store
 	// that cannot do that is refused before anything is provisioned.
-	fenced, err := fencedCreatorOf(s.store)
+	// A create with a provision fence commits through the guarded batch
+	// instead, which holds the tombstone and the fence in the same condition.
+	var fenced kvstore.FencedCreator
+	var filling *fencedCreate
+	var err error
+	if cfg.provisionFence {
+		filling, err = newFencedCreate(s.store, s.store.Get, id, cfg, s.logger)
+	} else {
+		fenced, err = fencedCreatorOf(s.store)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1064,7 +1078,7 @@ func (s *TenantService) CreateTenant(ctx context.Context, id, name string, isola
 	key := metadataPrefix + id
 	_, err = s.store.Get(ctx, key)
 	if err == nil {
-		return nil, ErrTenantAlreadyExists
+		return nil, existsOrFenced(ctx, s.store.Get, id, ErrTenantAlreadyExists)
 	}
 	if !errors.Is(err, seal.ErrSecretNotFound) {
 		return nil, &StoreError{Op: "check-exists", Err: err}
@@ -1114,7 +1128,7 @@ func (s *TenantService) CreateTenant(ctx context.Context, id, name string, isola
 	case IsolationBarrier:
 		pool, regErr := s.registerDedicatedBarrier(ctx, id, cfg.barrierAutoUnseal)
 		if regErr != nil {
-			return nil, regErr
+			return nil, existsOrFenced(ctx, s.store.Get, id, regErr)
 		}
 		volumePool = pool
 	case IsolationVolume:
@@ -1129,7 +1143,7 @@ func (s *TenantService) CreateTenant(ctx context.Context, id, name string, isola
 		}
 		pool, regErr := s.reserveAndRegisterVolumeTenant(ctx, id, cfg)
 		if regErr != nil {
-			return nil, regErr
+			return nil, existsOrFenced(ctx, s.store.Get, id, regErr)
 		}
 		volumePool = pool
 	case IsolationRaft:
@@ -1150,7 +1164,7 @@ func (s *TenantService) CreateTenant(ctx context.Context, id, name string, isola
 		// provisioned here.
 		pool, regErr := s.reserveAndRegisterVolumeTenant(ctx, id, cfg)
 		if regErr != nil {
-			return nil, regErr
+			return nil, existsOrFenced(ctx, s.store.Get, id, regErr)
 		}
 		volumePool = pool
 	}
@@ -1185,7 +1199,12 @@ func (s *TenantService) CreateTenant(ctx context.Context, id, name string, isola
 	// Commit the record only while it AND the tombstone are absent, in one
 	// atomic step. This, not the reads above, is what keeps a create racing a
 	// delete of the same id from committing a live tenant under a retired id.
-	if err := commitCreate(ctx, fenced, s.store.Get, id, data, s.undoRefusal(s.store)); err != nil {
+	if filling != nil {
+		err = filling.commit(ctx, data, s.undoRefusal(s.store))
+	} else {
+		err = existsOrFenced(ctx, s.store.Get, id, commitCreate(ctx, fenced, s.store.Get, id, data, s.undoRefusal(s.store)))
+	}
+	if err != nil {
 		// The hold passes to the rollback, which releases it only once
 		// nothing it does can reach a later generation's records.
 		held := unhold
@@ -1202,6 +1221,10 @@ func (s *TenantService) CreateTenant(ctx context.Context, id, name string, isola
 		if unhold != nil {
 			s.reconcileDeferred(ctx, id, unhold())
 			unhold = nil
+		}
+		if filling != nil {
+			// The tenant stays provisioning under its fence.
+			return nil, errors.Join(err, filling.cleanupRefused())
 		}
 		s.undoCommittedCreate(ctx, id, err)
 		return nil, err
@@ -1241,7 +1264,13 @@ func (s *TenantService) CreateTenant(ctx context.Context, id, name string, isola
 		s.reconcileDeferred(ctx, id, unhold())
 		unhold = nil
 	}
-	if err := bindFirstAdmin(ctx, s.logger, cfg.firstAdmin, info, s.UndoCreateTenant, s.endCreate(createEndStatus(cfg.createSuspended))); err != nil {
+	end := createEndStatus(cfg.createSuspended)
+	if filling != nil {
+		err = filling.bindFirstAdmin(ctx, s, cfg.firstAdmin, info, end)
+	} else {
+		err = bindFirstAdmin(ctx, s.logger, cfg.firstAdmin, info, s.UndoCreateTenant, s.endCreate(end))
+	}
+	if err != nil {
 		return nil, err
 	}
 
@@ -1819,13 +1848,18 @@ func (s *TenantService) checkLocalResolution(ctx context.Context, info *TenantIn
 // record. That is strictly less work than DROP DATABASE already performs
 // synchronously on the same key-at-a-time path.
 func (s *TenantService) DeleteTenant(ctx context.Context, tenantID string) error {
-	return s.deleteTenant(ctx, tenantID, newTombstone)
+	return s.deleteTenant(ctx, tenantID, newTombstone, nil)
 }
 
 // deleteTenant is DeleteTenant with the tombstone its fence writes built by
 // mint: newTombstone for a deletion, newUndoneTombstone for an undone create
 // (see UndoCreateTenant). Every other step is the same for both.
-func (s *TenantService) deleteTenant(ctx context.Context, tenantID string, mint tombstoneMinter) error {
+//
+// selected is the tenant record a caller chose this teardown by, or nil to
+// tear down whichever is stored. When the stored record is another by now, or
+// gone, the teardown returns errTenantRecordChanged and has written nothing;
+// see retire.
+func (s *TenantService) deleteTenant(ctx context.Context, tenantID string, mint tombstoneMinter, selected []byte) error {
 	if tenantID == "" {
 		return ErrEmptyTenantID
 	}
@@ -1842,7 +1876,10 @@ func (s *TenantService) deleteTenant(ctx context.Context, tenantID string, mint 
 
 	// Read the tenant BEFORE anything is destroyed: the tombstone records
 	// what the tenant was, and the reclamation needs to know where it lived.
-	info, err := s.GetTenant(ctx, tenantID)
+	record, info, err := s.GetTenantRecord(ctx, tenantID)
+	if selected != nil && (errors.Is(err, ErrTenantNotFound) || err == nil && !bytes.Equal(record, selected)) {
+		return errTenantRecordChanged
+	}
 	if err != nil {
 		if errors.Is(err, ErrTenantNotFound) {
 			// A tenant whose metadata is already gone but whose id is
@@ -1858,6 +1895,12 @@ func (s *TenantService) deleteTenant(ctx context.Context, tenantID string, mint 
 		return err
 	}
 
+	// A tenant still being filled under a provision fence is left as it is:
+	// checked on the record just read and before the first write.
+	if err := refuseFencedCleanup(ctx, s.store.Get, tenantID); err != nil {
+		return err
+	}
+
 	// The tombstone the fence writes; an undone create's decides the
 	// bottom-up refusal below too.
 	tomb := mint(info, time.Now().UTC())
@@ -1866,28 +1909,11 @@ func (s *TenantService) deleteTenant(ctx context.Context, tenantID string, mint 
 	if err := s.refuseIfDatabasesRemain(ctx, tenantID); err != nil && !undoWithoutHome(s.logger, info, tomb, err) {
 		return err
 	}
-	// A tenant whose volume move is running is refused (decision Q10),
-	// before any tombstone or teardown: the move worker still owns its data
-	// and barrier. The refusal is a conditional transition in the
-	// replicated volume catalog, not a read: fenceMoves marks the
-	// assignment retiring in the same transaction that proves no journal
-	// exists, and AdmitMove refuses a retiring assignment, so a move cannot
-	// be admitted between this check and the teardown. The mark is never
-	// lifted: a delete that fails later is re-issued, and moves stay
-	// refused meanwhile.
-	if err := s.fenceMoves(ctx, tenantID); err != nil {
-		return err
-	}
-
-	// 2 and 3. The fence. Nothing here destroys anything, so a failure
-	//          leaves the tenant intact and the error says only that.
-	//          The tombstone carries the deletion record, counted while the
-	//          tenant's own store still exists.
-	ts, err := s.stampDeletion(ctx, tenantID, tomb)
+	// The refusal of a tenant whose volume move is running, and 2 and 3, the
+	// fence. Nothing here destroys anything, so a failure leaves the tenant
+	// intact and the error says only that.
+	movesFenced, err := s.retire(ctx, tenantID, selected, tomb)
 	if err != nil {
-		return err
-	}
-	if err := s.fence(ctx, tenantID, ts); err != nil {
 		return err
 	}
 
@@ -1896,7 +1922,75 @@ func (s *TenantService) deleteTenant(ctx context.Context, tenantID string, mint 
 		slog.String("isolation_type", string(info.EffectiveIsolationType())))
 
 	// 4 and 5.
-	return s.finishTeardown(ctx, tenantID)
+	return s.destroyRetired(ctx, tenantID, movesFenced)
+}
+
+// retire refuses a tenant whose volume move is running (decision Q10) and
+// then runs deleteTenant's steps 2 and 3. It reports whether the tenant's
+// moves are fenced already; if not, destroyRetired fences them. The tombstone
+// carries the deletion record, counted while the tenant's own store still
+// exists.
+//
+// A teardown of whichever record is stored fences the moves first. The
+// refusal is a conditional transition in the replicated volume catalog, not a
+// read: fenceMoves marks the assignment retiring in the same transaction that
+// proves no journal exists, and AdmitMove refuses a retiring assignment, so a
+// move cannot be admitted between this check and the teardown. The mark is
+// never lifted: a delete that fails later is re-issued, and moves stay
+// refused meanwhile.
+//
+// A teardown of a selected record may still find that the record is another
+// by now, and that tenant keeps its volume moves. So the moves are only read
+// here, and fenced once retireSelected committed. A move admitted between the
+// two stops the teardown before anything is destroyed.
+func (s *TenantService) retire(ctx context.Context, tenantID string, selected []byte, tomb *Tombstone) (movesFenced bool, err error) {
+	batch := provisionBatcherOf(s.store)
+	if selected == nil || batch == nil {
+		// A store without a guarded batch keeps this order for a selected
+		// record too: deleteTenant's read alone compared the record, so a
+		// create that ends after that read is still torn down.
+		if err := s.fenceMoves(ctx, tenantID); err != nil {
+			return false, err
+		}
+		ts, err := s.stampDeletion(ctx, tenantID, tomb)
+		if err != nil {
+			return true, err
+		}
+		return true, s.fence(ctx, tenantID, ts)
+	}
+	if err := s.refuseRunningMove(ctx, tenantID); err != nil {
+		return false, err
+	}
+	ts, err := s.stampDeletion(ctx, tenantID, tomb)
+	if err != nil {
+		return false, err
+	}
+	return false, retireSelected(ctx, batch, s.store.Get, tenantID, selected, ts)
+}
+
+// moveReader is the part of the volume catalog retire reads a running move
+// from. The catalog (*volume.Catalog) implements it.
+type moveReader interface {
+	GetMove(ctx context.Context, tenantID string) (*volume.Move, error)
+}
+
+// refuseRunningMove returns *volume.MoveConflictError while a move of
+// tenantID is journalled. It writes nothing. A journal that cannot be read
+// refuses too.
+func (s *TenantService) refuseRunningMove(ctx context.Context, tenantID string) error {
+	moves, ok := s.volumeAllocator.(moveReader)
+	if !ok {
+		return nil
+	}
+	_, err := moves.GetMove(ctx, tenantID)
+	var none *volume.MoveNotFoundError
+	if errors.As(err, &none) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return &volume.MoveConflictError{TenantID: tenantID, Reason: "tenant delete is refused while a move runs"}
 }
 
 // moveFencer is the part of the volume catalog deleteTenant fences moves
@@ -1959,10 +2053,26 @@ func (s *TenantService) fence(ctx context.Context, tenantID string, ts *Tombston
 // tells the operator the tenant is gone from the system's view even though
 // this call failed.
 func (s *TenantService) finishTeardown(ctx context.Context, tenantID string) error {
+	return s.destroyRetired(ctx, tenantID, false)
+}
+
+// destroyRetired is finishTeardown for a caller that knows whether the
+// tenant's volume moves are fenced already.
+func (s *TenantService) destroyRetired(ctx context.Context, tenantID string, movesFenced bool) error {
 	// Under deleteTenant's hold: void every acknowledgement given before it,
 	// and destroy nothing once the id was released. See guardTeardown.
 	if destroy, err := guardTeardown(ctx, s.store, s.logger, tenantID); !destroy {
 		return err
+	}
+
+	// The move fence of a teardown that retired its tenant first (see
+	// retire), after the guard: a released id's assignment is the next
+	// tenant's. A move that runs still owns the data and the barrier, so
+	// nothing is destroyed before it ends.
+	if !movesFenced {
+		if err := s.fenceMoves(ctx, tenantID); err != nil {
+			return &TeardownError{TenantID: tenantID, Err: err}
+		}
 	}
 
 	// 3a. Revoke the tenant's credentials (go-qrdb#1788) before anything is

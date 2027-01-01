@@ -782,8 +782,8 @@ func ProvisionTenant(ctx context.Context, cfg TenantProvisionConfig, deps Depend
 		}
 	}
 	// A step failure is returned as is. On a fresh create the steps run as
-	// the first-admin binder, which undoes the credentials before
-	// CreateTenant undoes the record; on an existing tenant (never
+	// the first-admin binder, whose credentials CreateTenant undoes before
+	// the record, unless it keeps the tenant; on an existing tenant (never
 	// exclusive) the steps converge on a re-run and nothing is undone.
 	fail := func(cause error) (*TenantProvisionResult, error) {
 		return nil, cause
@@ -955,13 +955,10 @@ func ProvisionTenant(ctx context.Context, cfg TenantProvisionConfig, deps Depend
 	// Step 1: the tenant record, with Steps 1a to 5 as its first-admin
 	// binder. Already-exists is idempotent success, unless this provisioning
 	// is exclusive.
-	var (
-		bound       bool
-		boundResult *TenantProvisionResult
-		credsUndone []error
-	)
-	binder := tenant.FirstAdminBinderFunc(func(ctx context.Context, info *tenant.TenantInfo) error {
-		bound = true
+	var boundResult *TenantProvisionResult
+	binder := &adminBinder{}
+	binder.undo = func(ctx context.Context) []error { return undo.run(ctx, deps.Logger, cfg.TenantID) }
+	binder.bind = func(ctx context.Context, info *tenant.TenantInfo) error {
 		deps.Logger.Info("bootstrap: tenant record created",
 			slog.String("tenant", cfg.TenantID),
 			slog.String("isolation", string(isolation)))
@@ -970,22 +967,17 @@ func ProvisionTenant(ctx context.Context, cfg TenantProvisionConfig, deps Depend
 			err = cfg.BeforeActivate(ctx, info)
 		}
 		if err != nil {
-			// The credentials go first: CreateTenant undoes the record
-			// once this returns. undo.run detaches from ctx (undoContext),
-			// which may already be cancelled or expired.
-			credsUndone = undo.run(ctx, deps.Logger, cfg.TenantID)
-			undo.steps = nil
 			return err
 		}
 		boundResult = result
 		return nil
-	})
+	}
 	createOpts := append(slices.Clip(cfg.CreateOptions), tenant.WithFirstAdmin(binder))
 	_, err = deps.Tenants.CreateTenant(ctx, cfg.TenantID, displayName, isolation, createOpts...)
 	var bindErr *tenant.FirstAdminBindError
 	switch {
 	case errors.As(err, &bindErr):
-		failures := credsUndone
+		failures := binder.settle(ctx, bindErr)
 		if bindErr.UndoErr != nil {
 			failures = append(failures, &UndoStepError{Step: "undo tenant create", Cause: bindErr.UndoErr})
 		}
@@ -997,7 +989,7 @@ func ProvisionTenant(ctx context.Context, cfg TenantProvisionConfig, deps Depend
 		deps.Logger.Debug("bootstrap: tenant already exists",
 			slog.String("tenant", cfg.TenantID))
 		return steps(ctx, nil)
-	case bound:
+	case binder.bound:
 		return boundResult, nil
 	}
 
@@ -1017,6 +1009,50 @@ func ProvisionTenant(ctx context.Context, cfg TenantProvisionConfig, deps Depend
 		undoFailures = append(undoFailures, &UndoStepError{Step: "undo tenant create", Cause: &MissingProvisioningSeamError{Seam: "Tenants.UndoCreateTenant"}})
 	}
 	return nil, &ProvisioningUndoneError{TenantID: cfg.TenantID, Cause: cause, UndoFailures: undoFailures}
+}
+
+// adminBinder is the tenant.FirstAdminBinder of a fresh create. CreateTenant
+// decides whether what it bound is undone: it calls UndoFirstAdmin right
+// before it undoes the record, and not at all when it keeps the tenant
+// (tenant.WithProvisionFence).
+type adminBinder struct {
+	bind func(ctx context.Context, info *tenant.TenantInfo) error
+	undo func(ctx context.Context) []error
+
+	// bound and undone report that BindFirstAdmin and UndoFirstAdmin ran.
+	bound, undone bool
+
+	// failures are the undo steps that failed.
+	failures []error
+}
+
+// BindFirstAdmin implements tenant.FirstAdminBinder.
+func (b *adminBinder) BindFirstAdmin(ctx context.Context, info *tenant.TenantInfo) error {
+	b.bound = true
+	return b.bind(ctx, info)
+}
+
+// UndoFirstAdmin removes what BindFirstAdmin bound, once.
+func (b *adminBinder) UndoFirstAdmin(ctx context.Context) {
+	if b.undone {
+		return
+	}
+	b.undone = true
+	b.failures = b.undo(ctx)
+}
+
+// settle returns the undo failures of a create that failed with bindErr. A
+// create that kept its tenant says so in bindErr.UndoErr, and the first admin
+// stays with it. Any other Dependencies.Tenants that did not call
+// UndoFirstAdmin runs the binder without knowing the method: the first admin
+// is undone here.
+func (b *adminBinder) settle(ctx context.Context, bindErr *tenant.FirstAdminBindError) []error {
+	var kept *tenant.ProvisionCleanupRefusedError
+	if !b.undone && errors.As(bindErr.UndoErr, &kept) {
+		return []error{&UndoStepError{Step: "undo the first admin", Cause: kept}}
+	}
+	b.UndoFirstAdmin(ctx)
+	return b.failures
 }
 
 // provisioningUndoTimeout bounds every undo of a failed ProvisionTenant:

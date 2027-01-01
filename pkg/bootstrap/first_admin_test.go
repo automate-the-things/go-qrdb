@@ -22,13 +22,16 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
+	"maps"
 	"math/big"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
+	"github.com/jeremyhahn/go-qrdb/pkg/firstboot"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
@@ -587,6 +590,129 @@ func TestProvisionTenant_BeforeActivateErrorUndoesAdminAndCreate(t *testing.T) {
 	}
 	if _, err := tenants.GetTenant(ctx, "acme"); !errors.Is(err, tenant.ErrTenantNotFound) {
 		t.Errorf("GetTenant after the failed provisioning = %v, want ErrTenantNotFound", err)
+	}
+}
+
+// embeddingTenants is an adapter that embeds the servicer interface, so no
+// other method of the service below it is visible.
+type embeddingTenants struct{ tenant.TenantServicer }
+
+// A create with a provision fence that fails keeps everything: the first
+// admin that was bound, its role and pin, and the tenant record. The create
+// decides it, so an adapter around the tenant service changes nothing.
+func TestProvisionTenant_FencedCreateFailureUndoesNothing(t *testing.T) {
+	for name, adapt := range map[string]func(tenant.TenantServicer) firstboot.TenantCreator{
+		"service": func(svc tenant.TenantServicer) firstboot.TenantCreator { return svc },
+		"adapter": func(svc tenant.TenantServicer) firstboot.TenantCreator { return embeddingTenants{svc} },
+	} {
+		t.Run(name, func(t *testing.T) { testFencedCreateFailure(t, adapt) })
+	}
+}
+
+func testFencedCreateFailure(t *testing.T, adapt func(tenant.TenantServicer) firstboot.TenantCreator) {
+	ctx := context.Background()
+	hookRefused := errors.New("before-activate refused")
+	store := kvstoretest.NewGuardedMemoryStore()
+	svc, err := tenant.NewKVTenantService(store, discardLogger())
+	if err != nil {
+		t.Fatalf("NewKVTenantService: %v", err)
+	}
+	contents := func() map[string]string {
+		all := map[string]string{}
+		if err := store.Scan(ctx, "", func(key string, value []byte) error {
+			all[key] = string(value)
+			return nil
+		}); err != nil {
+			t.Fatalf("Scan: %v", err)
+		}
+		return all
+	}
+	provision := func(id string, opts ...tenant.CreateTenantOption) (deletes int, before map[string]string, undone *ProvisioningUndoneError) {
+		users := &hookedUsers{fakeUsers: &fakeUsers{}, onDelete: func(context.Context) { deletes++ }}
+		reqCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		_, err := ProvisionTenant(reqCtx, TenantProvisionConfig{AdminUsername: "admin",
+			TenantID:      id,
+			Isolation:     tenant.IsolationPrefix,
+			AdminCSRPEM:   validAdminCSR(t),
+			CreateOptions: opts,
+			BeforeActivate: func(context.Context, *tenant.TenantInfo) error {
+				before = contents()
+				// The request ending is no reason to miss the fence.
+				cancel()
+				return hookRefused
+			},
+		}, Dependencies{
+			Tenants: adapt(svc), Users: users, Roles: &fakeRoles{},
+			Signer: &fakeSigner{cert: realCertPEM(t)}, Binder: &fakeBinder{},
+			Logger: discardLogger(), TrustDomain: onboardingTrustDomain,
+		})
+		if !errors.As(err, &undone) || !errors.Is(err, hookRefused) {
+			t.Fatalf("ProvisionTenant = %v, want *ProvisioningUndoneError wrapping the BeforeActivate error", err)
+		}
+		return deletes, before, undone
+	}
+
+	deletes, before, undone := provision("acme", tenant.WithProvisionFence())
+	if deletes != 0 {
+		t.Errorf("admin deletes = %d, want 0", deletes)
+	}
+	if len(undone.UndoFailures) != 2 {
+		t.Fatalf("UndoFailures = %v, want the refusal of each undo", undone.UndoFailures)
+	}
+	for _, failure := range undone.UndoFailures {
+		var refused *tenant.ProvisionCleanupRefusedError
+		if !errors.As(failure, &refused) || refused.TenantID != "acme" {
+			t.Errorf("undo failure = %v, want *tenant.ProvisionCleanupRefusedError of acme", failure)
+		}
+	}
+	if after := contents(); !maps.Equal(before, after) {
+		t.Errorf("the failed provisioning changed the store:\nbefore %v\nafter  %v", before, after)
+	}
+	info, err := svc.GetTenant(ctx, "acme")
+	if err != nil || info.Status != tenant.StatusProvisioning {
+		t.Errorf("GetTenant = %+v, %v; want the tenant still provisioning", info, err)
+	}
+
+	// Without a fence the same service undoes the admin and the record.
+	deletes, _, undone = provision("beta")
+	if deletes != 1 || len(undone.UndoFailures) != 0 {
+		t.Errorf("without a fence: admin deletes = %d, UndoFailures = %v; want 1 and none", deletes, undone.UndoFailures)
+	}
+	if _, err := svc.GetTenant(ctx, "beta"); !errors.Is(err, tenant.ErrTenantNotFound) {
+		t.Errorf("GetTenant after the undone create = %v, want ErrTenantNotFound", err)
+	}
+}
+
+// The first admin goes with a create that is undone because its tenant could
+// not be activated, as it does with one whose binder failed.
+func TestProvisionTenant_ActivationFailureUndoesAdmin(t *testing.T) {
+	ctx := context.Background()
+	store := kvstore.NewMemoryKVStore()
+	svc, err := tenant.NewKVTenantService(store, discardLogger())
+	if err != nil {
+		t.Fatalf("NewKVTenantService: %v", err)
+	}
+	users := &fakeUsers{}
+	_, err = ProvisionTenant(ctx, TenantProvisionConfig{AdminUsername: "admin",
+		TenantID:    "acme",
+		Isolation:   tenant.IsolationPrefix,
+		AdminCSRPEM: validAdminCSR(t),
+		BeforeActivate: func(ctx context.Context, _ *tenant.TenantInfo) error {
+			return store.Delete(ctx, tenant.MetadataKey("acme"))
+		},
+	}, Dependencies{
+		Tenants: svc, Users: users, Roles: &fakeRoles{},
+		Signer: &fakeSigner{cert: realCertPEM(t)}, Binder: &fakeBinder{},
+		Logger: discardLogger(), TrustDomain: onboardingTrustDomain,
+	})
+	var undone *ProvisioningUndoneError
+	var activation *tenant.TenantActivationError
+	if !errors.As(err, &undone) || !errors.As(err, &activation) {
+		t.Fatalf("ProvisionTenant = %v, want *ProvisioningUndoneError wrapping *tenant.TenantActivationError", err)
+	}
+	if len(users.createCalls) != 1 || len(users.deleteCalls) != 1 {
+		t.Errorf("admin creates = %d, deletes = %d; want 1 and 1", len(users.createCalls), len(users.deleteCalls))
 	}
 }
 

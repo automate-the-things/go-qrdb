@@ -19,7 +19,11 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/volume"
 )
 
@@ -70,6 +74,17 @@ func (m *movingAllocator) FenceForDelete(ctx context.Context, tenantID string) e
 		return f.FenceForDelete(ctx, tenantID)
 	}
 	return nil
+}
+
+// GetMove answers as a catalog with move's journal, or err, would.
+func (m *movingAllocator) GetMove(_ context.Context, tenantID string) (*volume.Move, error) {
+	if m.err != nil {
+		return nil, m.err
+	}
+	if m.move == nil {
+		return nil, &volume.MoveNotFoundError{TenantID: tenantID}
+	}
+	return m.move, nil
 }
 
 // TestDeleteTenant_RefusedWhileMoving: a delete of a moving tenant returns
@@ -178,6 +193,79 @@ func TestDeleteTenant_RacingAdmitNeverDestroysMovingTenant(t *testing.T) {
 	if err := svc.DeleteTenant(ctx, "vtenant"); err != nil {
 		t.Fatalf("DeleteTenant after the move: %v", err)
 	}
+}
+
+// requireNotRetiring asserts that id has an assignment that admits moves.
+func requireNotRetiring(t *testing.T, allocator volume.Allocator, id string) {
+	t.Helper()
+	assigned, err := allocator.Resolve(context.Background(), id)
+	require.NoError(t, err)
+	assert.False(t, assigned.Retiring, "the assignment of %q is marked for deletion", id)
+}
+
+// The residue pass fences the moves of an id only while the id is retired and
+// this node still owes its cleanup. Once the id was released, or this node
+// acknowledged its undo, the assignment is the next create's: a pass that
+// selected the id before that leaves it unmarked, also while that create has
+// no tenant record yet.
+func TestReconcileRetired_LeavesTheMovesOfAReleasedID(t *testing.T) {
+	ctx := context.Background()
+	for name, next := range map[string]func(t *testing.T, svc *TenantService, store *seal.MemoryBackend){
+		"released, the next create has no record yet": func(t *testing.T, svc *TenantService, store *seal.MemoryBackend) {
+			_, err := svc.CreateTenant(ctx, "vund", "Next", IsolationVolume, testFirstAdmin())
+			require.NoError(t, err)
+			require.NoError(t, store.Delete(ctx, metadataPrefix+"vund"))
+		},
+		"released, the next create committed": func(t *testing.T, svc *TenantService, _ *seal.MemoryBackend) {
+			_, err := svc.CreateTenant(ctx, "vund", "Next", IsolationVolume, testFirstAdmin())
+			require.NoError(t, err)
+		},
+		"acknowledged by every node": func(t *testing.T, svc *TenantService, store *seal.MemoryBackend) {
+			undoneVolumeResidue(t, svc, store, "vund", "node-a", "node-b")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := seal.NewMemoryBackend()
+			svc, reg := newRollbackService(t, store)
+			next(t, svc, store)
+			guards, err := svc.residueGuards(ctx)
+			require.NoError(t, err)
+
+			failed, abort := svc.reconcileRetired(ctx, "vund", guards, &ReconcileReport{})
+			require.NoError(t, abort)
+			assert.Empty(t, failed)
+			requireNotRetiring(t, volumeAllocatorFor(t, reg), "vund")
+		})
+	}
+}
+
+// The id cannot be released between the pass's read of the tombstone and its
+// fence of the moves: until the pass is over this node does not acknowledge
+// the undo, not even through another pass. The tenant created after it has an
+// assignment that admits moves.
+func TestReconcileRetired_TheIDIsNotReleasedBeforeTheMoveFence(t *testing.T) {
+	ctx := context.Background()
+	store := seal.NewMemoryBackend()
+	svc, reg := newRollbackService(t, store)
+	undoneVolumeResidue(t, svc, store, "vund", "node-a")
+	racing := &racingAdmitAllocator{movingAllocator: movingAllocator{Allocator: svc.volumeAllocator}}
+	racing.fenceAt = func() {
+		if racing.fenced > 1 {
+			return
+		}
+		var pending *TenantUndoPendingError
+		assert.ErrorAs(t, svc.ReconcileUndone(ctx, "vund"), &pending)
+		released, err := releaseUndone(ctx, store, rosterOf("node-a", "node-b"), "vund")
+		assert.False(t, released, "the id was released before the pass fenced its moves")
+		assert.ErrorAs(t, err, &pending)
+	}
+	svc.volumeAllocator = racing
+
+	require.NoError(t, svc.ReconcileUndone(ctx, "vund"))
+	assert.Equal(t, 2, racing.fenced, "fence calls of the two passes")
+	_, err := svc.CreateTenant(ctx, "vund", "Next", IsolationVolume, testFirstAdmin())
+	require.NoError(t, err)
+	requireNotRetiring(t, volumeAllocatorFor(t, reg), "vund")
 }
 
 func TestAdmitTenantMove_TenantNotFound(t *testing.T) {

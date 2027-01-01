@@ -464,6 +464,14 @@ func (s *TenantService) reconcileRetired(ctx context.Context, id string, g *resi
 		return s.ackUndoneCleanup(ctx, pass), nil
 	}
 
+	// A tenant can be retired before its volume moves are fenced (see
+	// TenantService.retire): never remove a directory a running move owns.
+	// The mark is never lifted, and the assignment it goes on is the retired
+	// id's: beginCleanupPass read the tombstone under this pass's hold, and
+	// the id is not released before that hold ends.
+	if err := s.fenceMoves(ctx, id); err != nil {
+		return fail("fence-moves", "", err), nil
+	}
 	if closer := s.TenantRuntimeCloser(); closer != nil {
 		if err := closer.CloseTenantRuntime(ctx, id); err != nil {
 			// Never remove a directory from under a runtime that would not
