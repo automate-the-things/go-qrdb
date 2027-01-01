@@ -317,10 +317,11 @@ func (n *linkNode) handshake(t *testing.T, cfg *tls.Config) (*tls.Conn, error) {
 // refused certificate only from what follows its handshake.
 func firstByte(t *testing.T, raw net.Conn, cfg *tls.Config) (*tls.Conn, error) {
 	t.Helper()
-	if err := raw.SetDeadline(time.Now().Add(linkWait)); err != nil {
-		t.Fatal(err)
-	}
 	conn := tls.Client(raw, cfg)
+	// A server that refuses at once may have closed the pipe already.
+	if err := raw.SetDeadline(time.Now().Add(linkWait)); err != nil {
+		return conn, err
+	}
 	if err := conn.Handshake(); err != nil {
 		return conn, err
 	}
