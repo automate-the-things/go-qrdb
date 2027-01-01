@@ -150,7 +150,8 @@ func TestRegisterService_RegistersQRDBService(t *testing.T) {
 }
 
 // TestRegisterService_NoEmbeddedOnlyRPCs: the seal-store verbs are
-// embedded-only (ruling 1234), so no method or stream of the QRDB service is
+// embedded-only, because the seal store's data is never reachable over the
+// network, so no method or stream of the QRDB service is
 // named in transport.EmbeddedOnlyOperations.
 func TestRegisterService_NoEmbeddedOnlyRPCs(t *testing.T) {
 	for _, m := range pb.QRDBService_ServiceDesc.Methods {

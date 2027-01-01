@@ -379,11 +379,19 @@ func (b *StorageBarrier) replaceRecoveryKeyring(ctx context.Context, blob []byte
 	if err == nil && !swapped {
 		return sealed, ErrRecoveryKeyringReplaceConflict
 	}
-	// After an error the batch may still have been applied, so what this
-	// barrier remembers of the old record goes either way: status reads the
-	// strategy from storage again, and shares of the old key are destroyed.
+	// The store kept the old records, so what this barrier remembers of them
+	// and a running recovery round stay good.
+	if errors.Is(err, kvstore.ErrNotApplied) {
+		return sealed, fmt.Errorf("replace recovery keyring: write the key records: %w", err)
+	}
+	// After any other error the batch may still have been applied, so what
+	// this barrier remembers of the old record goes either way: status reads
+	// the strategy and the initialization from storage again, and shares of
+	// the old key are destroyed.
 	b.activeStrategy.Store(StrategyID(""))
 	b.persistedStrategyCache.Store(StrategyID(""))
+	b.initializedAt.Store(time.Time{})
+	b.uninitializedRead.Store(false)
 	b.destroyRounds()
 	if err != nil {
 		return sealed, fmt.Errorf("replace recovery keyring: write the key records: %w", err)

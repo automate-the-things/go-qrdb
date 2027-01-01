@@ -256,9 +256,13 @@ type StorageBarrier struct {
 	// they wait for it rather than refuse: each runs after shares or a
 	// migrated keyspace are already committed. An unseal waits for it too and
 	// holds it from its read of the blob through its adoption and the persist
-	// Barrier.Unseal makes (see lockRootKeyForUnseal): an unseal that read the
+	// Barrier.Unseal makes (see lockRootKey): an unseal that read the
 	// blob a passphrase change was replacing and adopted it after the change
-	// would have its persister write the revoked wrapper back. Lock order is
+	// would have its persister write the revoked wrapper back. An
+	// initialization holds it from the generation of its root key until the
+	// key and its metadata are stored or the key is discarded: a
+	// ReplaceRecoveryKeyring between them would overwrite the only record of
+	// a key the barrier is open with. Lock order is
 	// rootKeyRewrap, then the EpochBarrier's lock, for every holder; the
 	// persister, the one path entered with the EpochBarrier's lock held,
 	// never waits for rootKeyRewrap. Shared by pointer with the persister
@@ -320,8 +324,9 @@ type StorageBarrier struct {
 	// pointer with the persister closure.
 	rootKeyUnsealWrote *atomic.Pointer[[]byte]
 
-	// rootKeyUnsealWaiting, when set, runs when an unseal finds rootKeyRewrap
-	// held, before it waits for it. A test seam only: nil in production.
+	// rootKeyUnsealWaiting, when set, runs when an unseal or an
+	// initialization finds rootKeyRewrap held, before it waits for it. A test
+	// seam only: nil in production.
 	rootKeyUnsealWaiting func()
 
 	// guardPlaintextDropped, when set, is handed each decrypted copy a
@@ -564,7 +569,14 @@ func (b *StorageBarrier) InitializeWithStrategy(ctx context.Context, strategy Se
 // another barrier over the same store may already have unsealed with it. The
 // exception is a Shamir root key, which no credentials open and no holder has
 // a share of yet: undoShamirKey withdraws it.
+//
+// It holds rootKeyRewrap until the outcome is stored or discarded, so a
+// ReplaceRecoveryKeyring runs wholly before it, and the existence CAS then
+// refuses the initialization, or wholly after it, and finds the epoch barrier
+// open.
 func (b *StorageBarrier) initializeWithStrategy(ctx context.Context, strategy SealingStrategy, creds Credentials) error {
+	release := b.lockRootKey()
+	defer release()
 	if b.rolledBack.Load() {
 		return ErrRestartRequired
 	}
@@ -625,7 +637,8 @@ func (b *StorageBarrier) initializeWithStrategy(ctx context.Context, strategy Se
 		return err
 	}
 
-	// Transition to unsealed.
+	// Transition to unsealed. The observers run without the lock.
+	release()
 	b.markUnsealed()
 	b.notifyUnsealed(ctx)
 
@@ -694,7 +707,7 @@ func (b *StorageBarrier) unseal(ctx context.Context, chosen SealingStrategy, cre
 
 	// The blob's read, its adoption and the persist Barrier.Unseal makes
 	// are one operation against every root-key rewrite (see rootKeyRewrap).
-	release := b.lockRootKeyForUnseal()
+	release := b.lockRootKey()
 	defer release()
 	if b.state.Load() == stateUnsealed {
 		return ErrAlreadyUnsealed
@@ -798,11 +811,12 @@ func (b *StorageBarrier) unseal(ctx context.Context, chosen SealingStrategy, cre
 	return nil
 }
 
-// lockRootKeyForUnseal takes rootKeyRewrap for an unseal, waiting for a
-// rewrite in flight to finish, and returns its idempotent release. The unseal
-// holds no EpochBarrier lock when it takes it, so waiting is safe; it then
-// reads the blob only after the rewrite has written and adopted its own.
-func (b *StorageBarrier) lockRootKeyForUnseal() func() {
+// lockRootKey takes rootKeyRewrap for an unseal or an initialization, waiting
+// for a rewrite in flight to finish, and returns its idempotent release. The
+// caller holds no EpochBarrier lock when it takes it, so waiting is safe; it
+// then reads or creates the blob only after the rewrite has written and
+// adopted its own.
+func (b *StorageBarrier) lockRootKey() func() {
 	if !b.rootKeyRewrap.TryLock() {
 		if hook := b.rootKeyUnsealWaiting; hook != nil {
 			hook()
