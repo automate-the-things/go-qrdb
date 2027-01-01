@@ -757,7 +757,7 @@ command is one entry in the same list.
   database is resolved. A write with any other guard is refused with a
   `*NotActivatedError` and proposes nothing.
 - **One binary, no gate.** A standalone node, and a host with no transport
-  (`cluster.HasTransport` says when a single-node cluster has one; a volume
+  (`rafttransport.Needed` says when a single-node cluster has one; a volume
   tenant's host has none), holds only this binary: it
   uses every feature from the start. A single-node cluster with a transport
   activates at once, since its only member is itself.

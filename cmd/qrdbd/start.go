@@ -45,6 +45,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/internal/homestorage"
 	"github.com/jeremyhahn/go-qrdb/internal/netport"
+	"github.com/jeremyhahn/go-qrdb/internal/rafttransport"
 	"github.com/jeremyhahn/go-qrdb/internal/shardconfig"
 	"github.com/jeremyhahn/go-qrdb/internal/useridgen"
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
@@ -4543,10 +4544,10 @@ func isSingleNode(f *startFlags) bool {
 
 // hasRaftTransport reports whether this node's host runs a Raft transport. A
 // founder alone in its list does when it can admit a second member, see
-// cluster.HasTransport, and when its Raft log says it has admitted one: that
+// rafttransport.Needed, and when its Raft log says it has admitted one: that
 // shard has no quorum without a transport, whatever the flags of this start.
 func hasRaftTransport(f *startFlags) bool {
-	return cluster.HasTransport(cluster.TransportInputs{
+	return rafttransport.Needed(rafttransport.Inputs{
 		Alone:         isSingleNode(f) && !f.raftGrown,
 		Joins:         f.join,
 		Certificate:   f.raftCertificate,

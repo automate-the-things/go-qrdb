@@ -111,6 +111,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/internal/homestorage"
 	"github.com/jeremyhahn/go-qrdb/internal/nodestore"
+	"github.com/jeremyhahn/go-qrdb/internal/rafttransport"
 	"github.com/jeremyhahn/go-qrdb/internal/shardconfig"
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
@@ -695,7 +696,7 @@ type nodeOptions struct {
 	// quicraft HostConfig.TransportConfig.MTLSConfig so inter-node
 	// connections use the caller-supplied CA and per-node certificate.
 	// A founder alone in its members runs a transport only with it; see
-	// cluster.HasTransport.
+	// rafttransport.Needed.
 	raftMTLS *quicraftconfig.MTLSConfig
 
 	// keyDecrypter opens the tenant keys peers deliver to this node. See
@@ -6310,7 +6311,7 @@ func buildClusteredHost(
 // founder that would have no transport, and the members file of a node that
 // joined.
 //
-// cluster.HasTransport decides whether the host has a Raft transport: a node
+// rafttransport.Needed decides whether the host has a Raft transport: a node
 // that names other members or joins does, and so does a founder alone in
 // members that can admit a second one. A founder it would give none keeps the
 // transport when its Raft log, which systemBarrier opens, says it has admitted
@@ -6388,7 +6389,7 @@ func buildClusteredRaftConfigs(
 	if shardCfg.ReplicaID == 0 {
 		shardCfg.ReplicaID = 1
 	}
-	transport := cluster.HasTransport(cluster.TransportInputs{
+	transport := rafttransport.Needed(rafttransport.Inputs{
 		Alone:         alone,
 		Joins:         cfg.Raft.Join,
 		Certificate:   len(selfCert) != 0,
