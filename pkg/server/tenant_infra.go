@@ -260,7 +260,9 @@ func BuildTenantInfra(cfg TenantInfraConfig) (*TenantInfra, error) {
 	// cluster comes up together, and a read made before the shard has a
 	// leader would otherwise leave the tenant unrestored on this node until
 	// the next restart. Failures that outlast the wait are logged rather than
-	// aborting.
+	// aborting, except a recovery keyring a restored backup carried that was
+	// not installed (*seal.CarriedKeyringInstallError): it is held in memory
+	// only, so the start ends here and the restore that carries it runs again.
 	//
 	// Retired tenants are reclaimed FIRST: RestoreVolumeTenants restores a
 	// barrier from any tenant-root record it finds, and a node that missed a
@@ -277,6 +279,10 @@ func BuildTenantInfra(cfg TenantInfraConfig) (*TenantInfra, error) {
 	}
 	if cfg.BarrierReg != nil && cfg.VolumePoolConfigured {
 		if err := cfg.BarrierReg.RestoreVolumeTenants(cfg.Ctx); err != nil {
+			var notInstalled *seal.CarriedKeyringInstallError
+			if errors.As(err, &notInstalled) {
+				return nil, err
+			}
 			logger.Warn("start: RestoreVolumeTenants failed; some tenant barriers may be deferred",
 				slog.Any("error", err))
 		}
