@@ -14,6 +14,7 @@
 package tenant
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -313,12 +314,12 @@ func (s *kvTenantService) ListTenants(ctx context.Context) ([]TenantInfo, error)
 
 // DeleteTenant removes tenant metadata from the KV store.
 func (s *kvTenantService) DeleteTenant(ctx context.Context, tenantID string) error {
-	return s.deleteTenant(ctx, tenantID, newTombstone)
+	return s.deleteTenant(ctx, tenantID, newTombstone, nil)
 }
 
 // deleteTenant is DeleteTenant with the fence's tombstone built by mint. See
-// TenantService.deleteTenant.
-func (s *kvTenantService) deleteTenant(ctx context.Context, tenantID string, mint tombstoneMinter) error {
+// TenantService.deleteTenant, for selected too.
+func (s *kvTenantService) deleteTenant(ctx context.Context, tenantID string, mint tombstoneMinter, selected []byte) error {
 	if tenantID == "" {
 		return ErrEmptyTenantID
 	}
@@ -338,6 +339,9 @@ func (s *kvTenantService) deleteTenant(ctx context.Context, tenantID string, min
 	data, err := s.store.Get(ctx, key)
 	if err != nil {
 		return &StoreError{Op: "get", Err: err}
+	}
+	if selected != nil && !bytes.Equal(data, selected) {
+		return errTenantRecordChanged
 	}
 	if data == nil {
 		// A teardown interrupted on the far side of the fence: the metadata
@@ -383,17 +387,31 @@ func (s *kvTenantService) deleteTenant(ctx context.Context, tenantID string, min
 	if err != nil {
 		return err
 	}
-	if err := putTombstone(ctx, s.store, tenantID, ts); err != nil {
+	if err := s.fence(ctx, tenantID, selected, ts); err != nil {
 		return err
-	}
-	if err := s.store.Delete(ctx, key); err != nil {
-		return &StoreError{Op: "delete", Err: err}
 	}
 
 	s.logger.Info("tenant retired", slog.String("tenant_id", tenantID))
 
 	// 4.
 	return s.finishTeardown(ctx, tenantID)
+}
+
+// fence runs deleteTenant's steps 2 and 3: one guarded batch when the
+// teardown was selected by a tenant record, else the tombstone and then the
+// record. See TenantService.retire: on a store without a guarded batch a
+// selected record is compared by deleteTenant's read alone.
+func (s *kvTenantService) fence(ctx context.Context, tenantID string, selected []byte, ts *Tombstone) error {
+	if batch := provisionBatcherOf(s.store); selected != nil && batch != nil {
+		return retireSelected(ctx, batch, s.store.Get, tenantID, selected, ts)
+	}
+	if err := putTombstone(ctx, s.store, tenantID, ts); err != nil {
+		return err
+	}
+	if err := s.store.Delete(ctx, metadataPrefix+tenantID); err != nil {
+		return &StoreError{Op: "delete", Err: err}
+	}
+	return nil
 }
 
 // finishTeardown runs the step past the fence: reclaim the keyspace, which

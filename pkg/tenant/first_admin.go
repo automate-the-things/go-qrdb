@@ -31,11 +31,25 @@ const firstAdminUndoTimeout = 30 * time.Second
 //
 // A binder error undoes the create: CreateTenant calls its own
 // UndoCreateTenant, which retires the id as for any undone create, and
-// returns a *FirstAdminBindError. A binder that writes records of its own
-// removes them before it returns its error; CreateTenant undoes only the
-// tenant record and what CreateTenant itself provisioned.
+// returns a *FirstAdminBindError. CreateTenant undoes only the tenant record
+// and what CreateTenant itself provisioned. A binder that writes records of
+// its own either removes them before it returns its error or has a method
+// UndoFirstAdmin(ctx context.Context) that removes them (firstAdminUndoer).
+// Only the latter keeps them for a create that keeps its tenant
+// (WithProvisionFence).
 type FirstAdminBinder interface {
 	BindFirstAdmin(ctx context.Context, info *TenantInfo) error
+}
+
+// firstAdminUndoer is the optional capability of a FirstAdminBinder to take
+// back what it bound. CreateTenant decides whether that happens: it calls
+// UndoFirstAdmin once, right before it undoes the record, whether the binder
+// failed or the swap that ends the create did, and never when the create
+// keeps the tenant. The context is bound to the tenant as the binder's is,
+// detached from the caller's and bounded by firstAdminUndoTimeout. The binder
+// keeps account of what it could not remove.
+type firstAdminUndoer interface {
+	UndoFirstAdmin(ctx context.Context)
 }
 
 // FirstAdminBinderFunc adapts a function to a FirstAdminBinder.
@@ -133,9 +147,10 @@ func requireFirstAdmin(ctx context.Context, id string, binder FirstAdminBinder, 
 // moves the record to the status the create ends in (createEndStatus)
 // through end and updates info to the committed record, before CreateTenant
 // returns. On a binder error, or an error of end (*TenantActivationError),
-// it undoes the create through undo, on a context detached from the caller's deadline and bounded by
-// firstAdminUndoTimeout, and returns a *FirstAdminBindError carrying both
-// errors. A nil binder binds nothing: requireFirstAdmin already refused the
+// it undoes what the binder bound (firstAdminUndoer) and then the create
+// through undo, each on a context detached from the caller's deadline and
+// bounded by firstAdminUndoTimeout, and returns a *FirstAdminBindError
+// carrying both errors. A nil binder binds nothing: requireFirstAdmin already refused the
 // create unless it is exempt, and an exempt create committed StatusActive.
 //
 // The binder writes into the provisioning tenant from inside the service,
@@ -153,6 +168,11 @@ func bindFirstAdmin(ctx context.Context, logger *slog.Logger, binder FirstAdminB
 			return nil
 		}
 		bindErr = &TenantActivationError{TenantID: info.ID, Err: endErr}
+	}
+	if b, ok := binder.(firstAdminUndoer); ok {
+		adminCtx, cancel := context.WithTimeout(WithTenantID(context.WithoutCancel(ctx), info.ID), firstAdminUndoTimeout)
+		b.UndoFirstAdmin(adminCtx)
+		cancel()
 	}
 	undoCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), firstAdminUndoTimeout)
 	defer cancel()

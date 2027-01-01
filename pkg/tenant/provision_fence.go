@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/volume"
 )
 
 // A provision fence marks a tenant whose create is still filling it: a tenant
@@ -152,6 +153,15 @@ type provisionBatcher interface {
 	PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (applied bool, err error)
 }
 
+// provisionBatcherOf returns store's guarded batch, nil when it has none.
+func provisionBatcherOf(store any) provisionBatcher {
+	batch, ok := store.(provisionBatcher)
+	if !ok || !kvstore.HasGuardedBatch(store) {
+		return nil
+	}
+	return batch
+}
+
 // readProvisionFence returns the exact stored bytes of tenantID's provision
 // fence, nil when there is none.
 func readProvisionFence(ctx context.Context, read tombstoneReader, tenantID string) ([]byte, error) {
@@ -181,26 +191,15 @@ func refuseFencedCleanup(ctx context.Context, read tombstoneReader, tenantID str
 	return nil
 }
 
-// ProvisionCleanupRefused reports whether a cleanup of tenantID must leave it
-// alone: *ProvisionCleanupRefusedError while the tenant carries a provision
-// fence, the store's error when that cannot be read, else nil. A caller that
-// undoes records of its own for a failed create asks it first.
-func (s *TenantService) ProvisionCleanupRefused(ctx context.Context, tenantID string) error {
-	return refuseFencedCleanup(ctx, s.store.Get, tenantID)
-}
-
-// ProvisionCleanupRefused reports whether a cleanup of tenantID must leave it
-// alone. See TenantService.ProvisionCleanupRefused.
-func (s *kvTenantService) ProvisionCleanupRefused(ctx context.Context, tenantID string) error {
-	return refuseFencedCleanup(ctx, s.store.Get, tenantID)
-}
-
 // existsOrFenced returns err, the refusal of a create of tenantID, as
 // *ProvisionFenceHeldError when it says the id is taken and the tenant that
 // has it carries a provision fence. A caller that treats an existing tenant
-// as success must not go on to write into one still being filled.
+// as success must not go on to write into one still being filled. The id is
+// taken too when its volume pool assignment names another pool than the one
+// this create asked for.
 func existsOrFenced(ctx context.Context, read tombstoneReader, tenantID string, err error) error {
-	if !errors.Is(err, ErrTenantAlreadyExists) {
+	var assigned *volume.TenantAlreadyAssignedError
+	if !errors.Is(err, ErrTenantAlreadyExists) && !errors.As(err, &assigned) {
 		return err
 	}
 	fence, rerr := readProvisionFence(ctx, read, tenantID)
@@ -232,8 +231,8 @@ func newFencedCreate(store any, read tombstoneReader, id string, cfg createTenan
 	if cfg.firstAdmin == nil {
 		return nil, &FirstAdminRequiredError{TenantID: id}
 	}
-	batch, ok := store.(provisionBatcher)
-	if !ok || !kvstore.HasGuardedBatch(store) {
+	batch := provisionBatcherOf(store)
+	if batch == nil {
 		return nil, &ProvisionFenceUnavailableError{TenantID: id}
 	}
 	fence, err := json.Marshal(provisionFence{
@@ -295,7 +294,7 @@ func (c *fencedCreate) commit(ctx context.Context, record []byte, release undoRe
 // the binder does, the swap that moves the record to end compares the fence,
 // and a failure undoes nothing. The undo is refused without asking the store:
 // a swap whose outcome is unknown may have landed, and its fence is then gone
-// with it.
+// with it. What the binder bound stays too: beating has no UndoFirstAdmin.
 func (c *fencedCreate) bindFirstAdmin(ctx context.Context, records tenantRecordReader, binder FirstAdminBinder, info *TenantInfo, end Status) error {
 	beating := FirstAdminBinderFunc(func(ctx context.Context, info *TenantInfo) error {
 		stop := c.startBeat(ctx)
