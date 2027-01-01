@@ -223,7 +223,8 @@ qrdbd and the headless qrdb CLI twice:
   pinned by digest, the CA bundle of the builder base instead of an
   `apt-get install`, and its created and layer times set to the commit's;
   the release pushes the archive `make repro-compare-image` found the same in
-  both builds. The image therefore carries the CA bundle alone, not the
+  both builds. Each build writes the image's SBOM from the image it built, so
+  the comparison covers that file too. The image therefore carries the CA bundle alone, not the
   `ca-certificates` or `openssl` packages: an image built on it that runs
   `update-ca-certificates` installs `ca-certificates` first.
 - **Integrity is `SHA256SUMS`,** over every binary, attached with them. The

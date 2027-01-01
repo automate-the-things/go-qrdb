@@ -44,7 +44,7 @@
 #       from the image's own file system.
 #   image-sbom-standin <dir> <version> <epoch> <assets> <goos/goarch>
 #       Write a file of that name from the platform's server tarball in the
-#       directory <assets>, where no image is built and nothing is published.
+#       directory <assets>, for a build that has no image and publishes nothing.
 #   sums <dir> <version> <goos/goarch>...
 #       Write a sha256sum-format .sha256 beside every binary, server
 #       tarball, SDK tarball and SBOM of the release.

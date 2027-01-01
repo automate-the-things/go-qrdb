@@ -26,6 +26,7 @@ import (
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -35,6 +36,7 @@ import (
 	"testing"
 
 	gocodecyaml "github.com/jeremyhahn/go-codec/pkg/yaml"
+	"gopkg.in/yaml.v3"
 )
 
 // releaseAssetNames is the asset set of 1.2.3-alpha on both platforms, less
@@ -521,38 +523,140 @@ func TestEveryModuleHasAReleaseSBOM(t *testing.T) {
 	}
 }
 
-// TestTheReleaseWorkflowWritesTheImageSBOMWhereTheImageIsBuilt: the image
-// exists only in the image job, so its SBOM is written there, before the push,
-// and handed to both reproducible builds before they build the assets, each
-// into the bin/ of its own checkout.
-func TestTheReleaseWorkflowWritesTheImageSBOMWhereTheImageIsBuilt(t *testing.T) {
-	wf := parseReleaseWorkflow(t)
-	inOrder := func(job string, wants ...string) {
-		at := 0
-		for _, s := range wf.Jobs[job].Steps {
-			if at < len(wants) && strings.Contains(s.Uses+"\n"+s.Run, wants[at]) {
-				at++
+// imageCommands matches each command of a reproducible build that makes the
+// image, names another as qrdbd, or reads the image into an SBOM or the SBOM
+// into the assets, with its version argument.
+var imageCommands = regexp.MustCompile(`(?:make (?:docker-build|sbom|release-assets)|docker (?:image |buildx )?(?:build|tag|load|import|pull|commit)|skopeo copy)\b[\w-]*(?: BUILD_VERSION="[^"]*")?`)
+
+// imageSBOMDefects says where release.yml could publish the SBOM of another
+// image than the one it pushes. Each reproducible build makes the image once
+// at the tag's version, which writes dist-image/ and loads the image, reads
+// the SBOM from it, and only then builds the assets that carry the SBOM; it
+// uploads that dist-image/ and takes no file from another job. The image
+// pushed and the assets published are then those of one build.
+func imageSBOMDefects(wf releaseWorkflow) []string {
+	var defects []string
+	const tag = `"${GITHUB_REF_NAME#v}"`
+	for _, leg := range []struct{ job, version, image string }{
+		{"reproducible-a", tag, "dist-image"},
+		{"reproducible-b", `"$REF"`, "repro-b/go-qrdb/dist-image"},
+	} {
+		job := wf.Jobs[leg.job]
+		runs := concatRuns(job.Steps)
+		want := []string{
+			"make docker-build-release BUILD_VERSION=" + leg.version,
+			"make sbom-image BUILD_VERSION=" + leg.version,
+			"make release-assets BUILD_VERSION=" + leg.version,
+		}
+		if got := imageCommands.FindAllString(runs, -1); !slices.Equal(got, want) {
+			defects = append(defects, fmt.Sprintf("%s runs %q, want %q: the SBOM is of the one image the job builds", leg.job, got, want))
+		}
+		if leg.version != tag && !strings.Contains(runs, "REF="+tag) {
+			defects = append(defects, leg.job+" does not build at the tag's version")
+		}
+		for _, dir := range []string{"IMAGE_SBOM_DIR", "RELEASE_IMAGE_DIR", "RELEASE_IMAGE_ARCHIVE"} {
+			if strings.Contains(runs, dir) || job.Env[dir] != "" {
+				defects = append(defects, leg.job+" sets "+dir+"; the image and its SBOM stay where the Makefile puts them")
 			}
 		}
-		if at < len(wants) {
-			t.Errorf("job %s has no step with %q after %q", job, wants[at], wants[:at])
+		if slices.Contains(job.Needs, "image") {
+			defects = append(defects, leg.job+" needs the image job, which pushes what this job builds")
+		}
+		uploaded, built := "", false
+		for _, s := range job.Steps {
+			built = built || strings.Contains(s.Run, want[0])
+			if strings.HasPrefix(s.Uses, "actions/download-artifact@") {
+				defects = append(defects, leg.job+" takes an artifact of another job")
+			}
+			if built && strings.HasPrefix(s.Uses, "actions/upload-artifact@") && s.With["name"] == strings.Replace(leg.job, "reproducible-", "reproducible-image-", 1) {
+				uploaded = s.With["path"]
+			}
+		}
+		if uploaded != leg.image {
+			defects = append(defects, fmt.Sprintf("%s uploads %q as its image, want %q", leg.job, uploaded, leg.image))
 		}
 	}
-	inOrder("image", "make docker-build-release", `make sbom-image BUILD_VERSION="${GITHUB_REF_NAME#v}"`, "actions/upload-artifact@", "docker push")
-	for leg, dir := range map[string]string{"reproducible-a": "bin", "reproducible-b": "repro-b/go-qrdb/bin"} {
-		if !slices.Contains(wf.Jobs[leg].Needs, "image") {
-			t.Errorf("%s does not need the image job, which writes the image's SBOM", leg)
-		}
-		inOrder(leg, "actions/download-artifact@", "make release-assets BUILD_VERSION=")
-		into := ""
-		for _, s := range wf.Jobs[leg].Steps {
-			if s.With["name"] == "image-sbom" {
-				into = s.With["path"]
+
+	downloads := func(job string) []string {
+		var names []string
+		for _, s := range wf.Jobs[job].Steps {
+			if strings.HasPrefix(s.Uses, "actions/download-artifact@") {
+				names = append(names, s.With["name"])
 			}
 		}
-		if into != dir {
-			t.Errorf("%s downloads image-sbom into %q, want %q", leg, into, dir)
+		return names
+	}
+	if got := downloads("image"); !slices.Equal(got, []string{"reproducible-image-a"}) {
+		defects = append(defects, fmt.Sprintf("image pushes from the artifacts %q, want leg a's image alone", got))
+	}
+	if got := downloads("publish"); !slices.Equal(got, []string{"reproducible-a"}) {
+		defects = append(defects, fmt.Sprintf("publish attaches the artifacts %q, want leg a's assets alone", got))
+	}
+	for name, job := range wf.Jobs {
+		if !strings.HasPrefix(name, "reproducible-") && strings.Contains(concatRuns(job.Steps), "make sbom") {
+			defects = append(defects, name+" writes an SBOM; only the two reproducible builds may")
 		}
+	}
+	return defects
+}
+
+// TestTheReleaseWorkflowWritesTheImageSBOMWhereTheImageIsBuilt: both
+// reproducible builds make the image, so each writes its SBOM from that image,
+// before the assets that carry it, and the release pushes the same image. Each
+// way the SBOM could come from another image is a defect.
+func TestTheReleaseWorkflowWritesTheImageSBOMWhereTheImageIsBuilt(t *testing.T) {
+	for _, d := range imageSBOMDefects(parseReleaseWorkflow(t)) {
+		t.Error(d)
+	}
+
+	real := string(readReleaseWorkflow(t))
+	const (
+		buildA = "          make docker-build-release BUILD_VERSION=\"${GITHUB_REF_NAME#v}\"\n"
+		sbomA  = "          make sbom-image BUILD_VERSION=\"${GITHUB_REF_NAME#v}\"\n"
+		sbomB  = `make sbom-image BUILD_VERSION="$REF" && `
+	)
+	for name, tc := range map[string]struct{ from, to, want string }{
+		"leg a writes the SBOM before its image is built": {buildA + sbomA, sbomA + buildA, "reproducible-a runs"},
+		"leg a builds the image again after the SBOM":     {sbomA, sbomA + buildA, "reproducible-a runs"},
+		"leg a names another image qrdbd":                 {sbomA, "          docker tag other \"qrdbd:1\"\n" + sbomA, "reproducible-a runs"},
+		"leg a reads the image of another version":        {sbomA, "          make sbom-image BUILD_VERSION=\"1.2.3\"\n", "reproducible-a runs"},
+		"leg a writes a stand-in":                         {sbomA, "          make sbom-image-standin BUILD_VERSION=\"${GITHUB_REF_NAME#v}\"\n", "reproducible-a runs"},
+		"leg b writes no SBOM":                            {sbomB, "", "reproducible-b runs"},
+		"leg b writes the SBOM after the assets": {
+			sbomB + `make release-assets BUILD_VERSION="$REF"`,
+			`make release-assets BUILD_VERSION="$REF" && make sbom-image BUILD_VERSION="$REF"`,
+			"reproducible-b runs",
+		},
+		"leg b builds another version": {`REF="${GITHUB_REF_NAME#v}"`, `REF="1.2.3"`, "does not build at the tag's version"},
+		"leg a uploads another image":  {"          path: dist-image\n          if-no-files-found", "          path: other-image\n          if-no-files-found", "as its image"},
+		"leg a takes the SBOM from another job": {
+			"      - name: Build the release assets\n",
+			"      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131\n        with:\n          name: image-sbom\n          path: bin\n\n      - name: Build the release assets\n",
+			"takes an artifact of another job",
+		},
+		"the image pushed is leg b's": {
+			"          name: reproducible-image-a\n          path: dist-image\n\n      # The login",
+			"          name: reproducible-image-b\n          path: dist-image\n\n      # The login",
+			"want leg a's image alone",
+		},
+		"the image job writes the SBOM": {
+			"      # The login lives in a config",
+			"      - run: make sbom-image\n\n      # The login lives in a config",
+			"image writes an SBOM",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if !strings.Contains(real, tc.from) {
+				t.Fatalf("the real workflow no longer contains %q; update this mutation", tc.from)
+			}
+			var wf releaseWorkflow
+			if err := yaml.Unmarshal([]byte(strings.Replace(real, tc.from, tc.to, 1)), &wf); err != nil {
+				t.Fatal(err)
+			}
+			if d := strings.Join(imageSBOMDefects(wf), "\n"); !strings.Contains(d, tc.want) {
+				t.Fatalf("mutation %q not caught; defects:\n%s", name, d)
+			}
+		})
 	}
 }
 
