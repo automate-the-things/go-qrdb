@@ -42,6 +42,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/rbac"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
+	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/service/servicetest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
@@ -55,6 +56,10 @@ type isolationFixture struct {
 	client  *mcpclient.Client
 	tenants *authtest.Tenants
 	caller  *authtest.FixedAuthenticator
+	// onboarding records the create a handler passes on; roles resolves the
+	// caller's.
+	onboarding *fakeTenantOnboarding
+	roles      role.RoleServicer
 }
 
 func newIsolationFixture(t *testing.T, opts ...authmw.Option) *isolationFixture {
@@ -65,8 +70,9 @@ func newIsolationFixture(t *testing.T, opts ...authmw.Option) *isolationFixture 
 	mw := authmw.New(rbac.New(roles), append([]authmw.Option{authmw.WithRoleResolver(roles), authmw.WithAuthenticator(caller), authmw.WithUserService(caller.Users()), authmw.WithIsolationPolicyReader(tenants)}, opts...)...)
 
 	tlsCfg := testTLSConfig(t)
+	onboarding := &fakeTenantOnboarding{tenants: tenants}
 	srv := NewServer(nil, nil, "127.0.0.1:0",
-		WithTLS(tlsCfg), WithTenantService(tenants), WithTenantOnboarding(&fakeTenantOnboarding{tenants: tenants}),
+		WithTLS(tlsCfg), WithTenantService(tenants), WithTenantOnboarding(onboarding),
 		WithTenantEnrollment(servicetest.NewTenantEnrollment(t, tenants, nil, "globex")),
 		WithAuthMiddleware(mw))
 	if err := srv.Start(); err != nil {
@@ -89,7 +95,7 @@ func newIsolationFixture(t *testing.T, opts ...authmw.Option) *isolationFixture 
 	if _, err := client.Initialize(ctx, init); err != nil {
 		t.Fatalf("initialize: %v", err)
 	}
-	return &isolationFixture{client: client, tenants: tenants, caller: caller}
+	return &isolationFixture{client: client, tenants: tenants, caller: caller, onboarding: onboarding, roles: roles}
 }
 
 // callBound caps one MCP call issued under callCtx. It is generous on
@@ -178,6 +184,27 @@ func (f *isolationFixture) unchanged(t *testing.T, id string) {
 	}
 	if got.Name != id || got.Quotas != nil || got.Entitlements != nil || got.IsolationType != tenant.IsolationPrefix {
 		t.Fatalf("a refused call changed %s: %+v", id, got)
+	}
+}
+
+// TestTenantIsolation_APlanOnCreateNeedsSetPlan: a system-tenant operator who
+// may create tenants names a plan only with tenants:set_plan; refused, nothing
+// reaches the tenant service.
+func TestTenantIsolation_APlanOnCreateNeedsSetPlan(t *testing.T) {
+	f := newIsolationFixture(t)
+	creator := authtest.CustomRole(t, f.roles, tenantid.System, "creator", permission.TenantsCreate, permission.TenantsCreateCross)
+	f.as(&auth.Identity{Subject: "creator", TenantID: tenantid.System, Roles: []string{creator}})
+	args := map[string]any{"id": "initech", "name": "Initech", "admin_username": "admin", "plan": "team"}
+	wantToolCode(t, "a plan without tenants:set_plan", f.call(t, "qrdb_tenant_create", args), wire.CodePermissionDenied)
+	if f.onboarding.gotReq != nil {
+		t.Fatalf("a refused create reached the tenant service: %+v", f.onboarding.gotReq)
+	}
+	wantOK(t, "the same caller naming no plan", f.call(t, "qrdb_tenant_create",
+		map[string]any{"id": "hooli", "name": "Hooli", "admin_username": "admin"}))
+	f.operator()
+	wantOK(t, "a plan with tenants:set_plan", f.call(t, "qrdb_tenant_create", args))
+	if f.onboarding.gotReq == nil || f.onboarding.gotReq.Plan != "team" {
+		t.Fatalf("the tenant service received %+v, want the plan team", f.onboarding.gotReq)
 	}
 }
 
