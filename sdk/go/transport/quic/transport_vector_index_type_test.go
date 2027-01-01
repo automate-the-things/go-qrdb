@@ -29,6 +29,7 @@ import (
 func createdIndexType(t *testing.T, name string) (pb.VectorIndexType, bool, error) {
 	t.Helper()
 	frames := newRecordingFrames()
+	frames.answers["admin.Capabilities"] = mustMarshalPB(t, &pb.CapabilitiesResponse{ActiveFeatures: []string{"guarded-writes", "vector-ivf-pq"}})
 	tr := NewFrameTransport("", frames.send)
 	_, err := tr.CreateNamespace(context.Background(), &transport.CreateNamespaceRequest{Namespace: "ns", Dimension: 3, IndexType: name})
 	payload, sent := frames.sent["vector.CreateNamespace"]
@@ -76,11 +77,44 @@ func TestCreateNamespace_UnknownIndexTypeRefused(t *testing.T) {
 	}
 }
 
+// TestCreateNamespace_IVFPQNeedsAServerThatListsIt proves ivf_pq is not sent
+// to a server that predates it, which would create the namespace with HNSW,
+// while another index type is.
+func TestCreateNamespace_IVFPQNeedsAServerThatListsIt(t *testing.T) {
+	frames := newRecordingFrames()
+	frames.answers["admin.Capabilities"] = mustMarshalPB(t, &pb.CapabilitiesResponse{ActiveFeatures: []string{"guarded-writes"}})
+	tr := NewFrameTransport("", frames.send)
+	_, err := tr.CreateNamespace(context.Background(), &transport.CreateNamespaceRequest{Namespace: "ns", Dimension: 8, IndexType: "IVF_PQ"})
+	var unsupported *transport.CapabilityUnsupportedError
+	if !errors.As(err, &unsupported) || !strings.Contains(err.Error(), "vector-ivf-pq") {
+		t.Errorf("CreateNamespace(ivf_pq) = %v, want *transport.CapabilityUnsupportedError naming vector-ivf-pq", err)
+	}
+	if _, sent := frames.sent["vector.CreateNamespace"]; sent {
+		t.Error("the create reached the server")
+	}
+	_, err = tr.CreateNamespace(context.Background(), &transport.CreateNamespaceRequest{Namespace: "ns", Dimension: 8, IndexType: transport.IndexFlat})
+	if _, sent := frames.sent["vector.CreateNamespace"]; err != nil || !sent {
+		t.Errorf("CreateNamespace(flat) = %v, sent %t; want it sent", err, sent)
+	}
+}
+
+// TestRebuildIndex_UnreadIndexConfigRefused proves a rebuild with index
+// parameters is not reported as done by a server that does not read them.
+func TestRebuildIndex_UnreadIndexConfigRefused(t *testing.T) {
+	tr := NewFrameTransport("", newRecordingFrames().send)
+	_, err := tr.RebuildIndex(context.Background(), &transport.RebuildIndexRequest{Namespace: "ns", IndexConfig: map[string]string{"num_bits": "9"}})
+	var unsupported *transport.CapabilityUnsupportedError
+	if !errors.As(err, &unsupported) {
+		t.Errorf("RebuildIndex = %v, want *transport.CapabilityUnsupportedError", err)
+	}
+}
+
 // TestRebuildIndex_IndexConfigSent proves a rebuild sends its index
 // parameters, and none when the request has none.
 func TestRebuildIndex_IndexConfigSent(t *testing.T) {
 	for want, config := range map[string]map[string]string{"": nil, `{"num_bits":"9"}`: {"num_bits": "9"}} {
 		frames := newRecordingFrames()
+		frames.answers["vector.RebuildIndex"] = mustMarshalPB(t, &pb.VectorRebuildIndexResponse{IndexType: pb.VectorIndexType_INDEX_IVF_PQ.Enum()})
 		tr := NewFrameTransport("", frames.send)
 		if _, err := tr.RebuildIndex(context.Background(), &transport.RebuildIndexRequest{Namespace: "ns", IndexConfig: config}); err != nil {
 			t.Fatalf("RebuildIndex: %v", err)
@@ -97,6 +131,7 @@ func TestRebuildIndex_IndexConfigSent(t *testing.T) {
 // report the namespace's index type by its SDK name.
 func TestVectorOperations_ReportIndexType(t *testing.T) {
 	frames := newRecordingFrames()
+	frames.answers["admin.Capabilities"] = mustMarshalPB(t, &pb.CapabilitiesResponse{ActiveFeatures: []string{"guarded-writes", "vector-ivf-pq"}})
 	indexType := pb.VectorIndexType_INDEX_IVF_PQ.Enum()
 	frames.answers["vector.CreateNamespace"] = mustMarshalPB(t, &pb.VectorCreateNamespaceResponse{IndexType: indexType})
 	frames.answers["vector.SearchSimilar"] = mustMarshalPB(t, &pb.VectorSearchSimilarResponse{IndexType: indexType})

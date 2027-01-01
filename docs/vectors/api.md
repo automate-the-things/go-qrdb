@@ -62,12 +62,23 @@ the default), `DISTANCE_EUCLIDEAN` (1), `DISTANCE_DOT_PRODUCT` (2),
 never read as cosine. `index_type`: `hnsw` · `flat` ·
 `ivf_flat` (alias `ivf`) · `ivf_pq`, in any case; the server uses `hnsw` when
 it is omitted and refuses any other name with 400. Over gRPC, Unix and QUIC the
-type is the `VectorIndexType` enum, in which `ivf_pq` is `INDEX_IVF_PQ` (3).
+type is the `VectorIndexType` enum, in which `ivf_pq` is `INDEX_IVF_PQ` (3); a
+value outside the enum is refused with `INVALID_ARGUMENT`, never read as hnsw.
 Both are immutable after
 creation. A `manhattan` namespace of any index type needs the
 `vector-manhattan` cluster feature and an `ivf_pq` namespace of any metric the
 `vector-ivf-pq` one; until it is active the create is refused
 with 409 (`FAILED_PRECONDITION` over gRPC).
+
+A server without `ivf_pq` reads `INDEX_IVF_PQ` as its default, `hnsw`. Over
+gRPC, Unix and QUIC the Go SDK, and the CLI through it, therefore reads the
+capability report before an `ivf_pq` create and sends the create only when
+`activeFeatures` lists `vector-ivf-pq`; otherwise it returns
+`*transport.CapabilityUnsupportedError` and sends nothing. The report needs
+`admin:capabilities`. A server that does not read the `index_config` of a
+rebuild rebuilds with the stored parameters and names no `index_type` in its
+answer: the Go SDK returns the same error for a rebuild with `index_config`
+answered like that, on every network transport.
 
 An `ivf_pq` namespace takes its parameters as string values of `index_config`:
 

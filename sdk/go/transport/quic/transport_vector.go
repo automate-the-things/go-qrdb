@@ -24,6 +24,7 @@ import (
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/internal/searchopts"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/indexsend"
 )
 
 // Compile-time interface assertion.
@@ -149,6 +150,11 @@ func (t *Transport) CreateNamespace(ctx context.Context, req *transport.CreateNa
 	indexType, err := createIndexType(req.IndexType)
 	if err != nil {
 		return nil, &transport.RequestError{Method: "CreateNamespace", Err: err}
+	}
+	// ivf_pq goes only to a server that lists vector-ivf-pq as active:
+	// another would create the namespace with HNSW.
+	if err := indexsend.Require(ctx, req, t.Capabilities, permissionDeniedStatus); err != nil {
+		return nil, err
 	}
 
 	payload, err := proto.Marshal(&pb.VectorCreateNamespaceRequest{
@@ -850,6 +856,10 @@ func (t *Transport) RebuildIndex(ctx context.Context, req *transport.RebuildInde
 	var pbResp pb.VectorRebuildIndexResponse
 	if err := proto.Unmarshal(resp, &pbResp); err != nil {
 		return nil, &unmarshalError{Err: err}
+	}
+
+	if err := indexsend.RequireRead(req, reportedIndexType(pbResp.IndexType)); err != nil {
+		return nil, err
 	}
 
 	// pb.VectorRebuildIndexRequest carries no Async field, so the QUIC

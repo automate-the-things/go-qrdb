@@ -16,6 +16,7 @@ package quic
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"strings"
 	"testing"
@@ -137,4 +138,20 @@ func TestHandleVectorOperations_ReportIndexType(t *testing.T) {
 	call("similarity search", srv.handleVectorSearchSimilar, &pb.VectorSearchSimilarRequest{Namespace: "pq", Vector: query, K: 1}, &pb.VectorSearchSimilarResponse{})
 	call("hybrid search", srv.handleVectorHybridSearch, &pb.VectorHybridSearchRequest{Namespace: "pq", Vector: query, K: 1}, &pb.VectorHybridSearchResponse{})
 	call("search by ID", srv.handleVectorSearchByID, &pb.VectorSearchByIDRequest{Namespace: "pq", Id: "3", K: 1}, &pb.VectorSearchSimilarResponse{})
+}
+
+// TestHandleVectorCreateNamespace_UnknownIndexTypeRefused proves an index type
+// value this server has no name for is refused and creates nothing.
+func TestHandleVectorCreateNamespace_UnknownIndexTypeRefused(t *testing.T) {
+	ctx := context.Background()
+	srv := newVectorServer(pendingIVFPQService(t))
+	payload, err := proto.Marshal(&pb.VectorCreateNamespaceRequest{Namespace: "later", Dimension: 4, IndexType: 99})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	_, err = srv.handleVectorCreateNamespace(ctx, payload)
+	var unknown *service.UnknownIndexTypeError
+	if !errors.As(err, &unknown) || unknown.IndexType != "99" {
+		t.Errorf("create with index type 99 = %v, want *service.UnknownIndexTypeError for 99", err)
+	}
 }

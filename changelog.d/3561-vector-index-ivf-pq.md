@@ -5,5 +5,7 @@ Added:
   - The stored vectors stay whole. A get returns the vector as written, and a search ranks its best candidates by exact distance. Every distance metric is supported, and the TypeScript SDK's `DistanceMetric` has `3` for Manhattan.
   - The answers to a create, a search and a rebuild carry the index type, on every transport and in the CLI and the SDKs.
   - A search is refused until the namespace holds enough vectors to train the index, 256 with the defaults. That includes an empty namespace.
-  - A create waits for the `vector-ivf-pq` cluster feature to be active.
+  - A create waits for the `vector-ivf-pq` cluster feature to be active. Over gRPC, the unix socket and QUIC the Go SDK and the CLI send it only to a server whose capability report lists that feature, and return `CapabilityUnsupportedError` otherwise; reading the report needs `admin:capabilities`.
+  - The gRPC, unix and QUIC servers refuse an index type value they do not know with `INVALID_ARGUMENT`.
+  - The Go SDK returns `CapabilityUnsupportedError` for a rebuild with `index_config` when the server's answer shows that it did not read it.
   - The IVF index package quantizes when its configuration asks for it. An index file that asks for it and holds whole vectors is refused by name.

@@ -20,6 +20,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/sdk/go/internal/searchopts"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/indexsend"
 )
 
 // Compile-time interface assertion.
@@ -1070,6 +1071,9 @@ func (t *Transport) RebuildIndex(ctx context.Context, req *transport.RebuildInde
 	var raw serverRebuildIndexResponse
 	if jsonErr := json.Unmarshal([]byte(text), &raw); jsonErr != nil {
 		return nil, &transport.RequestError{Method: "RebuildIndex", Err: &jsonDecodeError{Err: jsonErr}}
+	}
+	if err := indexsend.RequireRead(req, raw.IndexType); err != nil {
+		return nil, err
 	}
 
 	return &transport.RebuildIndexResponse{

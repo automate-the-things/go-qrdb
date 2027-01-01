@@ -35,6 +35,7 @@ type mockVectorSvc struct {
 	updateNSErr    error
 	lastUpdateNS   *service.UpdateNamespaceRequest
 	lastRebuild    *service.RebuildIndexRequest
+	rebuildUntyped bool // answer a rebuild without an index type
 	deleteNSErr    error
 	listNSErr      error
 	getNSInfoErr   error
@@ -248,7 +249,11 @@ func (m *mockVectorSvc) RebuildIndex(_ context.Context, req *service.RebuildInde
 	if m.rebuildErr != nil {
 		return nil, m.rebuildErr
 	}
-	return &service.RebuildIndexResponse{JobID: "job-1", Status: "started", Success: true, IndexType: "IVF_PQ"}, nil
+	resp := &service.RebuildIndexResponse{JobID: "job-1", Status: "started", Success: true, IndexType: "IVF_PQ"}
+	if m.rebuildUntyped {
+		resp.IndexType = ""
+	}
+	return resp, nil
 }
 
 func (m *mockVectorSvc) GetRebuildProgress(_ context.Context, _ *service.GetRebuildProgressRequest) (*service.GetRebuildProgressResponse, error) {
@@ -701,6 +706,23 @@ func TestRebuildIndex_Success(t *testing.T) {
 	}
 	if got := svc.lastRebuild.IndexConfig; len(got) != 1 || got["num_bits"] != "9" {
 		t.Errorf("RebuildIndex index config = %v, want num_bits 9", got)
+	}
+}
+
+// TestRebuildIndex_UnreadIndexConfigRefused proves a rebuild with index
+// parameters is not reported as done by a server that does not read them.
+func TestRebuildIndex_UnreadIndexConfigRefused(t *testing.T) {
+	svc := newMockVectorSvc()
+	svc.rebuildUntyped = true
+	tr, cleanup := connectVectorInProcess(t, svc)
+	defer cleanup()
+
+	_, err := tr.RebuildIndex(context.Background(), &transport.RebuildIndexRequest{
+		Namespace: "ns1", IndexConfig: map[string]string{"num_bits": "9"},
+	})
+	var unsupported *transport.CapabilityUnsupportedError
+	if !errors.As(err, &unsupported) {
+		t.Errorf("RebuildIndex = %v, want *transport.CapabilityUnsupportedError", err)
 	}
 }
 

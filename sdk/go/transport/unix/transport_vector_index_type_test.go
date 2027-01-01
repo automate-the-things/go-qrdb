@@ -31,6 +31,16 @@ type namespaceRecorder struct {
 	pb.QRDBServiceClient
 	last    *pb.VectorCreateNamespaceRequest
 	rebuild *pb.VectorRebuildIndexRequest
+	// older is a server that predates ivf_pq: its capability report does not
+	// list the feature and its answers name no index type.
+	older bool
+}
+
+func (c *namespaceRecorder) Capabilities(context.Context, *pb.CapabilitiesRequest, ...googlegrpc.CallOption) (*pb.CapabilitiesResponse, error) {
+	if c.older {
+		return &pb.CapabilitiesResponse{ActiveFeatures: []string{"guarded-writes"}}, nil
+	}
+	return &pb.CapabilitiesResponse{ActiveFeatures: []string{"guarded-writes", "vector-ivf-pq"}}, nil
 }
 
 func (c *namespaceRecorder) VectorCreateNamespace(_ context.Context, in *pb.VectorCreateNamespaceRequest, _ ...googlegrpc.CallOption) (*pb.VectorCreateNamespaceResponse, error) {
@@ -40,6 +50,9 @@ func (c *namespaceRecorder) VectorCreateNamespace(_ context.Context, in *pb.Vect
 
 func (c *namespaceRecorder) VectorRebuildIndex(_ context.Context, in *pb.VectorRebuildIndexRequest, _ ...googlegrpc.CallOption) (*pb.VectorRebuildIndexResponse, error) {
 	c.rebuild = in
+	if c.older {
+		return &pb.VectorRebuildIndexResponse{Started: true}, nil
+	}
 	return &pb.VectorRebuildIndexResponse{Started: true, IndexType: pb.VectorIndexType_INDEX_IVF_PQ.Enum()}, nil
 }
 
@@ -101,6 +114,36 @@ func TestCreateNamespace_UnknownIndexTypeRefused(t *testing.T) {
 	}
 	if sent {
 		t.Error("the unknown index type reached the client")
+	}
+}
+
+// TestCreateNamespace_IVFPQNeedsAServerThatListsIt proves ivf_pq is not sent
+// to a server that predates it, which would create the namespace with HNSW,
+// while another index type is.
+func TestCreateNamespace_IVFPQNeedsAServerThatListsIt(t *testing.T) {
+	client := &namespaceRecorder{older: true}
+	tr := &Transport{config: &transport.Config{}, client: client}
+	_, err := tr.CreateNamespace(context.Background(), &transport.CreateNamespaceRequest{Namespace: "ns", Dimension: 8, IndexType: "IVF_PQ"})
+	var unsupported *transport.CapabilityUnsupportedError
+	if !errors.As(err, &unsupported) || !strings.Contains(err.Error(), "vector-ivf-pq") {
+		t.Errorf("CreateNamespace(ivf_pq) = %v, want *transport.CapabilityUnsupportedError naming vector-ivf-pq", err)
+	}
+	if client.last != nil {
+		t.Errorf("the create reached the server: %v", client.last)
+	}
+	if _, err := tr.CreateNamespace(context.Background(), &transport.CreateNamespaceRequest{Namespace: "ns", Dimension: 8, IndexType: transport.IndexFlat}); err != nil || client.last == nil {
+		t.Errorf("CreateNamespace(flat) = %v, sent %t; want it sent", err, client.last != nil)
+	}
+}
+
+// TestRebuildIndex_UnreadIndexConfigRefused proves a rebuild with index
+// parameters is not reported as done by a server that does not read them.
+func TestRebuildIndex_UnreadIndexConfigRefused(t *testing.T) {
+	tr := &Transport{config: &transport.Config{}, client: &namespaceRecorder{older: true}}
+	_, err := tr.RebuildIndex(context.Background(), &transport.RebuildIndexRequest{Namespace: "ns", IndexConfig: map[string]string{"num_bits": "9"}})
+	var unsupported *transport.CapabilityUnsupportedError
+	if !errors.As(err, &unsupported) {
+		t.Errorf("RebuildIndex = %v, want *transport.CapabilityUnsupportedError", err)
 	}
 }
 

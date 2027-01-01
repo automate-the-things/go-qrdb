@@ -21,6 +21,7 @@ import (
 	"strconv"
 
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/indexsend"
 )
 
 // Compile-time interface assertion.
@@ -412,6 +413,9 @@ func (t *Transport) RebuildIndex(ctx context.Context, req *transport.RebuildInde
 
 	var resp transport.RebuildIndexResponse
 	if err := t.postJSONDecode(ctx, "RebuildIndex", "/vector/index/rebuild", req, &resp); err != nil {
+		return nil, err
+	}
+	if err := indexsend.RequireRead(req, resp.IndexType); err != nil {
 		return nil, err
 	}
 	resp.IndexType = transport.ParseVectorIndexType(resp.IndexType)

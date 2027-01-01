@@ -78,6 +78,15 @@ var protoIndexTypeToString = map[pb.VectorIndexType]string{
 	pb.VectorIndexType_INDEX_IVF_PQ:   "IVF_PQ",
 }
 
+// serviceIndexType converts a wire VectorIndexType to the service's name. A
+// value outside the enum is refused, never read as INDEX_HNSW.
+func serviceIndexType(indexType pb.VectorIndexType) (string, error) {
+	if name, ok := protoIndexTypeToString[indexType]; ok {
+		return name, nil
+	}
+	return "", &service.UnknownIndexTypeError{IndexType: indexType.String()}
+}
+
 // stringToProtoIndexType converts service string-based index type identifiers
 // to proto VectorIndexType values.
 var stringToProtoIndexType = map[string]pb.VectorIndexType{
@@ -273,12 +282,16 @@ func (s *qrdbServiceServer) VectorCreateNamespace(ctx context.Context, req *pb.V
 	if err != nil {
 		return nil, mapServiceError(err)
 	}
+	indexType, err := serviceIndexType(req.GetIndexType())
+	if err != nil {
+		return nil, mapServiceError(err)
+	}
 
 	resp, err := vectorSvc.CreateNamespace(ctx, &service.CreateNamespaceRequest{
 		Namespace:      req.GetNamespace(),
 		Dimension:      uint32(req.GetDimension()),
 		DistanceMetric: metric,
-		IndexType:      protoIndexTypeToString[req.GetIndexType()],
+		IndexType:      indexType,
 		IndexConfig:    indexConfig,
 		ShardID:        req.GetShardId(),
 	})

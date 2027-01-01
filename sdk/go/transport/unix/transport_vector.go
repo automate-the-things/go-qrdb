@@ -19,9 +19,12 @@ import (
 	"strconv"
 	"strings"
 
+	"google.golang.org/grpc/codes"
+
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/internal/searchopts"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/indexsend"
 )
 
 // Compile-time interface assertion.
@@ -197,6 +200,11 @@ func (t *Transport) CreateNamespace(ctx context.Context, req *transport.CreateNa
 	indexType, err := createIndexType(req.IndexType)
 	if err != nil {
 		return nil, &transport.RequestError{Method: "CreateNamespace", Err: err}
+	}
+	// ivf_pq goes only to a server that lists vector-ivf-pq as active:
+	// another would create the namespace with HNSW.
+	if err := indexsend.Require(ctx, req, t.Capabilities, int(codes.PermissionDenied)); err != nil {
+		return nil, err
 	}
 
 	resp, err := t.client.VectorCreateNamespace(ctx, &pb.VectorCreateNamespaceRequest{
@@ -730,6 +738,9 @@ func (t *Transport) RebuildIndex(ctx context.Context, req *transport.RebuildInde
 	})
 	if err != nil {
 		return nil, mapGRPCError("RebuildIndex", err)
+	}
+	if err := indexsend.RequireRead(req, reportedIndexType(resp.IndexType)); err != nil {
+		return nil, err
 	}
 
 	// pb.VectorRebuildIndexRequest carries no Async field, so the shared

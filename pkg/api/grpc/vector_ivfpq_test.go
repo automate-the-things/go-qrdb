@@ -118,3 +118,18 @@ func TestGRPC_VectorOperations_ReportIndexType(t *testing.T) {
 	byID, err := client.VectorSearchByID(ctx, &pb.VectorSearchByIDRequest{Namespace: "pq", Id: "3", K: 1})
 	check("search by ID", byID.IndexType, err)
 }
+
+// TestGRPC_VectorCreateNamespace_UnknownIndexTypeRefused proves an index type
+// value this server has no name for is refused and creates nothing.
+func TestGRPC_VectorCreateNamespace_UnknownIndexTypeRefused(t *testing.T) {
+	ctx := context.Background()
+	client, cleanup := startTestServerFull(t, WithVector(pendingIVFPQService(t)))
+	defer cleanup()
+	_, err := client.VectorCreateNamespace(ctx, &pb.VectorCreateNamespaceRequest{Namespace: "later", Dimension: 4, IndexType: 99})
+	if code := status.Code(err); code != codes.InvalidArgument {
+		t.Errorf("create with index type 99 = %v, want InvalidArgument", err)
+	}
+	if _, err := client.VectorGetNamespaceInfo(ctx, &pb.VectorGetNamespaceInfoRequest{Namespace: "later"}); status.Code(err) != codes.NotFound {
+		t.Errorf("the refused namespace answers %v, want NotFound", err)
+	}
+}
