@@ -174,7 +174,9 @@ type StandaloneUnitProvider interface {
 type LocalUnitProvider struct {
 	fence BackupFence
 	// sources lists the node's units; with create set it also creates
-	// (under the target's own barrier) a tenant unit that does not exist.
+	// (under the target's own barrier) a tenant unit that does not exist. It
+	// is never called with create set while fence is held. A tenant it
+	// created is empty.
 	sources   func(ctx context.Context, create []BackupUnit) ([]StandaloneUnitSource, error)
 	auditPath string
 	// serial keeps a capture and a restore of the node's units apart, so a
@@ -456,20 +458,23 @@ func (c *captureCut) close() error {
 
 // RestoreUnit imports data into the target unit under the write fence, all
 // of it or nothing, and refuses a target that holds any record. A tenant the
-// node does not hold is created by its sources. It checks no permission: the
-// caller must authorise access to the unit, and must have authenticated data.
+// node does not hold is created by its sources, before the fence is taken,
+// since the fence holds that write too. It stays, empty, when the restore
+// fails after that, and a later restore takes it as its target. It checks no
+// permission: the caller must authorise access to the unit, and must have
+// authenticated data.
 func (p *LocalUnitProvider) RestoreUnit(ctx context.Context, unit BackupUnit, data []byte) error {
-	// What can be refused by the request alone is refused before the sources
-	// create a tenant for it.
+	// What can be refused by the request alone, a record that cannot be read
+	// included, is refused before the sources create a tenant for it.
 	if err := checkRestoreUnit(unit); err != nil {
 		return err
 	}
-	storePart, shardPart, catalogPart, vectorPart, err := decodeUnitParts(data)
+	storePart, err := decodeStoreUnit(data)
 	if err != nil {
 		return restoreFault(unit, err)
 	}
-	if len(shardPart)+len(catalogPart)+len(vectorPart) > 0 {
-		return restoreFault(unit, errors.New("the backup holds a part the target unit does not have"))
+	if err := eachRecord(ctx, storePart, func(_, _ []byte) error { return nil }); err != nil {
+		return restoreFault(unit, err)
 	}
 	p.serial.Lock()
 	defer p.serial.Unlock()
@@ -649,6 +654,20 @@ func (p *LocalUnitProvider) loadUnit(ctx context.Context, unit BackupUnit, store
 // batch. A record under a prefix another unit carries (Exclude) is refused:
 // it would land in that unit, and leaving it out would lose it unnoticed.
 func stageStorePart(ctx context.Context, src StandaloneUnitSource, batch storage.Batch, part []byte) error {
+	return eachRecord(ctx, part, func(key, val []byte) error {
+		if hasAnyKeyPrefix(key, src.Exclude) {
+			return errors.New("the backup holds a record that belongs to another unit of the node")
+		}
+		if err := batch.Set(key, val); err != nil {
+			return fmt.Errorf("stage a record: %w", err)
+		}
+		return nil
+	})
+}
+
+// eachRecord calls visit with every record of a store part, in the part's
+// order, until visit fails or the part cannot be read.
+func eachRecord(ctx context.Context, part []byte, visit func(key, val []byte) error) error {
 	for r := bytes.NewReader(part); r.Len() > 0; {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -661,11 +680,8 @@ func stageStorePart(ctx context.Context, src StandaloneUnitSource, batch storage
 		if err != nil {
 			return fmt.Errorf("read a record's value: %w", err)
 		}
-		if hasAnyKeyPrefix(key, src.Exclude) {
-			return errors.New("the backup holds a record that belongs to another unit of the node")
-		}
-		if err := batch.Set(key, val); err != nil {
-			return fmt.Errorf("stage a record: %w", err)
+		if err := visit(key, val); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -777,6 +793,20 @@ func decodeUnitParts(data []byte) (storePart, shardPart, catalogPart, vectorPart
 		return nil, nil, nil, nil, errors.New("trailing bytes after the unit's parts")
 	}
 	return storePart, shardPart, catalogPart, vectorPart, nil
+}
+
+// decodeStoreUnit returns the store part of a unit, the only part a unit of
+// this node has: one that holds another is refused, since that part would be
+// left out without a word.
+func decodeStoreUnit(data []byte) ([]byte, error) {
+	storePart, shardPart, catalogPart, vectorPart, err := decodeUnitParts(data)
+	if err != nil {
+		return nil, err
+	}
+	if len(shardPart)+len(catalogPart)+len(vectorPart) > 0 {
+		return nil, errors.New("the backup holds a part the target unit does not have")
+	}
+	return storePart, nil
 }
 
 // hasAnyKeyPrefix reports whether key is under one of prefixes.

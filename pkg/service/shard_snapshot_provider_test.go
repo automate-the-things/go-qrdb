@@ -2749,3 +2749,41 @@ func TestLocalUnitProvider_RestoreSettlesAPendingCommit(t *testing.T) {
 		t.Errorf("RestoreUnit with a commit left pending before the fence = %v, want the target not empty", err)
 	}
 }
+
+// A unit that cannot be read creates no tenant. A restore that fails once its
+// tenant is created leaves that tenant empty, and the next one fills it.
+func TestLocalUnitProvider_RefusedRestoreCreatesNoTenant(t *testing.T) {
+	ctx := context.Background()
+	unit := BackupUnit{Kind: BackupUnitTenant, TenantID: "acme"}
+	record := storeRecords("k", "v")
+	node := newStandaloneNode(t)
+	for name, data := range map[string][]byte{
+		"no parts":          {},
+		"a shard part":      encodeUnitParts(record, []byte("shard"), nil, nil),
+		"record cut short":  encodeUnitParts(record[:len(record)-1], nil, nil, nil),
+		"key with no value": encodeUnitParts(append(slices.Clone(record), 1, 'x'), nil, nil, nil),
+	} {
+		var fault *BackupRestoreError
+		if err := node.provider().RestoreUnit(ctx, unit, data); !errors.As(err, &fault) {
+			t.Errorf("%s: RestoreUnit = %v, want a refusal", name, err)
+		}
+		if len(node.tenants) != 0 {
+			t.Fatalf("%s: the refused restore created a tenant", name)
+		}
+	}
+
+	data := encodeUnitParts(record, nil, nil, nil)
+	closed := NewLocalUnitProvider(BackupFenceFunc(func(context.Context) (func(), error) { return nil, errCaptureFault }), node.sources, "")
+	if err := closed.RestoreUnit(ctx, unit, data); !errors.Is(err, errCaptureFault) {
+		t.Fatalf("RestoreUnit without the fence = %v, want the fence's fault", err)
+	}
+	if st := node.tenants["acme"]; st == nil || len(dumpStore(t, st)) != 0 {
+		t.Fatal("the failed restore did not leave its tenant empty")
+	}
+	if err := node.provider().RestoreUnit(ctx, unit, data); err != nil {
+		t.Fatalf("RestoreUnit into the tenant a failed restore left = %v", err)
+	}
+	if got := dumpStore(t, node.tenants["acme"]); !maps.Equal(got, map[string]string{"k": "v"}) {
+		t.Errorf("restored %v, want the backup's record", got)
+	}
+}
