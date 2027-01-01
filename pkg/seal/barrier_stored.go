@@ -19,8 +19,9 @@ import "context"
 // stores it: the barrier's ciphertext, not decrypted. A backup pins a
 // consistent copy of a store this way inside its write fence and decrypts
 // the copy with Decrypt once the fence is released, so the fence never
-// waits on a decryption (#1777). fn must copy a value it keeps. An error fn
-// returns ends the scan and is returned. A sealed barrier is refused with
+// waits on a decryption (#1777). fn must copy a value it keeps, and a copy is
+// outside the backend: RetireUnreferencedEpochs needs a source that names its
+// epoch for as long as the copy is to be decrypted. An error fn returns ends the scan and is returned. A sealed barrier is refused with
 // ErrSealed.
 func (b *StorageBarrier) ScanStored(ctx context.Context, prefix string, fn func(key string, stored []byte) error) error {
 	if b.state.Load() != stateUnsealed {

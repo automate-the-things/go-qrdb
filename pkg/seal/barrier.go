@@ -242,6 +242,14 @@ type StorageBarrier struct {
 	// long-lived ciphertext still needs (see epoch_pins.go).
 	epochPins sync.Map
 
+	// unstored counts the ciphertexts this barrier produced that are not known
+	// to be stored, by epoch. RetireUnreferencedEpochs keeps those epochs.
+	unstored unstoredEpochs
+
+	// retirement orders RetireUnreferencedEpochs against reads, reopens and
+	// other retirements.
+	retirement epochRetirement
+
 	// rootKeyRewrap is held by every read-modify-write of the root-key blob
 	// outside the state persister, from its read through its write to the
 	// live barrier's adoption of what it wrote: ChangePassword,
@@ -1270,6 +1278,7 @@ func (b *StorageBarrier) Get(ctx context.Context, key string) ([]byte, error) {
 	if b.state.Load() != stateUnsealed {
 		return nil, ErrSealed
 	}
+	defer b.retirement.reads.end(b.retirement.reads.begin())
 	ciphertext, err := b.base.Get(ctx, key)
 	if err != nil {
 		return nil, err
@@ -1289,11 +1298,13 @@ func (b *StorageBarrier) Put(ctx context.Context, key string, value []byte) erro
 	if b.state.Load() != stateUnsealed {
 		return ErrSealed
 	}
-	encrypted, err := b.encrypt(value)
+	encrypted, epoch, err := b.encrypt(value)
 	if err != nil {
 		return &PutError{Key: key, Err: err}
 	}
-	return b.base.Put(ctx, key, encrypted)
+	err = b.base.Put(ctx, key, encrypted)
+	b.stored(err, epoch)
+	return err
 }
 
 // PutIfAbsent encrypts the value and atomically stores it under the given key
@@ -1305,11 +1316,13 @@ func (b *StorageBarrier) PutIfAbsent(ctx context.Context, key string, value []by
 	if b.state.Load() != stateUnsealed {
 		return false, ErrSealed
 	}
-	encrypted, err := b.encrypt(value)
+	encrypted, epoch, err := b.encrypt(value)
 	if err != nil {
 		return false, &PutError{Key: key, Err: err}
 	}
-	return b.base.PutIfAbsent(ctx, key, encrypted)
+	created, err := b.base.PutIfAbsent(ctx, key, encrypted)
+	b.stored(err, epoch)
+	return created, err
 }
 
 // ErrFencedCreateUnsupported is returned when a storage backend cannot create
@@ -1331,11 +1344,13 @@ func (b *StorageBarrier) PutIfAllAbsent(ctx context.Context, key string, value [
 	if !ok {
 		return false, ErrFencedCreateUnsupported
 	}
-	encrypted, err := b.encrypt(value)
+	encrypted, epoch, err := b.encrypt(value)
 	if err != nil {
 		return false, &PutError{Key: key, Err: err}
 	}
-	return fenced.PutIfAllAbsent(ctx, key, encrypted, fences...)
+	created, err := fenced.PutIfAllAbsent(ctx, key, encrypted, fences...)
+	b.stored(err, epoch)
+	return created, err
 }
 
 // guardedDeleteBackend is the release half of the storage-backend contract:
@@ -1402,6 +1417,7 @@ func (b *StorageBarrier) CompareAndDelete(ctx context.Context, key string, expec
 	if b.state.Load() != stateUnsealed {
 		return false, ErrSealed
 	}
+	defer b.retirement.reads.end(b.retirement.reads.begin())
 	stored, err := b.base.Get(ctx, key)
 	if err != nil {
 		// Absent is an ordinary unchanged outcome, not a failure, and it must
@@ -1444,6 +1460,7 @@ func (b *StorageBarrier) CompareAndSwap(ctx context.Context, key string, expecte
 	if b.state.Load() != stateUnsealed {
 		return false, ErrSealed
 	}
+	defer b.retirement.reads.end(b.retirement.reads.begin())
 	stored, err := b.base.Get(ctx, key)
 	if err != nil {
 		// A StorageBackend signals a missing key with ErrSecretNotFound, not
@@ -1466,11 +1483,13 @@ func (b *StorageBarrier) CompareAndSwap(ctx context.Context, key string, expecte
 	if !ok {
 		return false, ErrGuardedSwapUnsupported
 	}
-	ciphertext, eerr := b.encrypt(next)
+	ciphertext, epoch, eerr := b.encrypt(next)
 	if eerr != nil {
 		return false, eerr
 	}
-	return guarded.CompareAndSwap(ctx, key, stored, ciphertext)
+	swapped, err := guarded.CompareAndSwap(ctx, key, stored, ciphertext)
+	b.stored(err, epoch)
+	return swapped, err
 }
 
 // guardedBatchBackend is the batch half of the storage-backend contract:
@@ -1549,6 +1568,7 @@ func (b *StorageBarrier) PutAllIfAllUnchanged(ctx context.Context, guards []kvst
 	if !ok {
 		return false, &kvstore.GuardedBatchUnsupportedError{Err: ErrGuardedBatchUnsupported}
 	}
+	defer b.retirement.reads.end(b.retirement.reads.begin())
 	baseGuards := make([]kvstore.Guard, len(guards))
 	for i, g := range guards {
 		// Absent reads as ErrSecretNotFound or (nil, nil) depending on the
@@ -1576,18 +1596,24 @@ func (b *StorageBarrier) PutAllIfAllUnchanged(ctx context.Context, guards []kvst
 		baseGuards[i] = kvstore.Guard{Key: g.Key, Value: stored}
 	}
 	baseWrites := make([]kvstore.KV, len(writes))
+	epochs := make([]uint64, 0, len(writes))
 	for i, w := range writes {
 		if w.Delete {
 			baseWrites[i] = kvstore.KV{Key: w.Key, Delete: true}
 			continue
 		}
-		ciphertext, err := b.encrypt(w.Value)
+		ciphertext, epoch, err := b.encrypt(w.Value)
 		if err != nil {
+			// Nothing sealed so far leaves this function.
+			b.stored(nil, epochs...)
 			return false, &PutError{Key: w.Key, Err: err}
 		}
+		epochs = append(epochs, epoch)
 		baseWrites[i] = kvstore.KV{Key: w.Key, Value: ciphertext}
 	}
-	return batcher.PutAllIfAllUnchanged(ctx, baseGuards, baseWrites)
+	written, err := batcher.PutAllIfAllUnchanged(ctx, baseGuards, baseWrites)
+	b.stored(err, epochs...)
+	return written, err
 }
 
 // Delete removes the key from storage.
@@ -1612,6 +1638,7 @@ func (b *StorageBarrier) Scan(ctx context.Context, prefix string, fn func(key st
 	if b.state.Load() != stateUnsealed {
 		return ErrSealed
 	}
+	defer b.retirement.reads.end(b.retirement.reads.begin())
 	return b.base.Scan(ctx, prefix, func(key string, ciphertext []byte) error {
 		plaintext, decErr := b.barrier.Decrypt(nil, ciphertext)
 		if decErr != nil {
@@ -1645,7 +1672,8 @@ func (b *StorageBarrier) Encrypt(plaintext []byte) ([]byte, error) {
 	if b.state.Load() != stateUnsealed {
 		return nil, ErrSealed
 	}
-	return b.encrypt(plaintext)
+	ciphertext, _, err := b.encrypt(plaintext)
+	return ciphertext, err
 }
 
 // Decrypt decrypts ciphertext using the epoch barrier's master key.
