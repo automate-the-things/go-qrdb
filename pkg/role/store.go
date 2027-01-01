@@ -877,14 +877,22 @@ func (s *kvRoleStore) loadRoleByName(ctx context.Context, tenantID, name string)
 // role is invisible to GetRoleByName and its name is free for another create.
 //
 // r must name the stored record: its id, name and tenant are checked against
-// the primary before anything is written. The writes use the same keys and
-// conditional semantics CreateRole uses. Under WithAtomicIdentity both
-// indexes go in one guarded batch that also requires the primary to be
-// unchanged, as createRoleAtomic writes them; otherwise the name index is
-// claimed with PutIfAbsent, as claimName does. A name index that already
-// points to r.ID is a completed repair, not a conflict; one that points to
-// another id is refused with *RoleNameExistsError. Any read or write fault is
-// returned: a nil error means both indexes now point to r.ID.
+// the primary before anything is written. A name index that already points to
+// r.ID is kept; one that points to another id is refused with
+// *RoleNameExistsError. Any read or write fault is returned: a nil error means
+// both indexes pointed to r.ID while the record carried the name.
+//
+// On a store with a guarded batch both entries are written in one step that
+// requires the record to be the one the repair read. A rename or a delete that
+// comes first refuses the step, and the repair writes nothing.
+//
+// On any other store the repair claims the name index, reads the record again
+// and gives its claim back when the record no longer carries the name; the
+// tenant index follows. A rename between the two reads therefore leaves no
+// entry. The steps are separate, so a repair cannot promise that for a claim
+// it stopped after or failed to give back, which it returns as an error, nor
+// for a record that changes after the second read. A rename that runs then
+// removes the entry, or reports it as *IndexCompensationError.
 func (s *kvRoleStore) RepairIndexes(ctx context.Context, r *Role) error {
 	if r == nil || r.ID == "" || r.Name == "" {
 		return &ValidationError{Field: "role", Reason: "id and name must not be empty"}
@@ -910,53 +918,23 @@ func (s *kvRoleStore) RepairIndexes(ctx context.Context, r *Role) error {
 		return &ValidationError{Field: "role", Reason: "does not match the stored record under its id"}
 	}
 
-	nameKey := nameIndexKey(tenantID, r.Name)
-	tk := tenantIndexKey(tenantID, r.ID)
-	idBytes := []byte(r.ID)
-
-	if s.atomicIdentity {
-		guarded, ok := s.store.(kvstore.MultiGuardedBatchKVStore)
-		if !ok {
-			// Unreachable: NewStore refuses WithAtomicIdentity over a store
-			// without guarded batches.
-			return &StoreError{Op: "repair_indexes", Detail: "atomic identity requires a kvstore.MultiGuardedBatchKVStore"}
-		}
-		guards := []kvstore.Guard{
-			{Key: pk, Value: data},
-			{Key: nameKey},
-		}
-		writes := []kvstore.KV{
-			{Key: tk, Value: idBytes},
-			{Key: nameKey, Value: idBytes},
-		}
-		applied, err := guarded.PutAllIfAllUnchanged(ctx, guards, writes)
-		if err != nil {
-			return &StoreError{Op: "repair_indexes", Detail: "atomic index write", Err: err}
-		}
-		if !applied {
-			// The name index is taken or the primary changed. Only a name
-			// index already pointing to this id (a concurrent repair) is a
-			// success; a held name index means the tenant index went with
-			// it in the same batch.
-			return s.requireNameIndexHeldBy(ctx, nameKey, r, tenantID)
-		}
-	} else {
-		atomicStore, ok := s.store.(kvstore.AtomicKVStore)
-		if !ok {
-			return ErrStoreNotAtomic
-		}
-		claimed, err := atomicStore.PutIfAbsent(ctx, nameKey, idBytes)
-		if err != nil {
-			return &StoreError{Op: "repair_indexes", Detail: "claim name index", Err: err}
-		}
-		if !claimed {
-			if err := s.requireNameIndexHeldBy(ctx, nameKey, r, tenantID); err != nil {
-				return err
-			}
-		}
-		if _, err := atomicStore.PutIfAbsent(ctx, tk, idBytes); err != nil {
-			return &StoreError{Op: "repair_indexes", Detail: "put tenant index", Err: err}
-		}
+	guarded, ok := s.store.(kvstore.MultiGuardedBatchKVStore)
+	if !ok && s.atomicIdentity {
+		// Unreachable: NewStore refuses WithAtomicIdentity over a store
+		// without guarded batches.
+		return &StoreError{Op: "repair_indexes", Detail: "atomic identity requires a kvstore.MultiGuardedBatchKVStore"}
+	}
+	err = kvstore.ErrAtomicWriteUnsupported
+	if ok && (s.atomicIdentity || kvstore.HasGuardedBatch(s.store)) {
+		err = s.repairInOneBatch(ctx, guarded, data, &stored)
+	}
+	// A store can offer the batch and its engine refuse it; that refusal
+	// wrote nothing, so the single keys follow it.
+	if errors.Is(err, kvstore.ErrAtomicWriteUnsupported) {
+		err = s.repairByKey(ctx, &stored)
+	}
+	if err != nil {
+		return err
 	}
 
 	s.emitAudit(ctx, "repair_indexes", "role:"+r.ID, map[string]any{
@@ -964,6 +942,90 @@ func (s *kvRoleStore) RepairIndexes(ctx context.Context, r *Role) error {
 		"tenantID": tenantID,
 	})
 	return nil
+}
+
+// repairInOneBatch is RepairIndexes on a store with a guarded batch. data is
+// the record of r as it was read.
+func (s *kvRoleStore) repairInOneBatch(ctx context.Context, store kvstore.MultiGuardedBatchKVStore, data []byte, r *Role) error {
+	nameKey, idBytes := nameIndexKey(r.TenantID, r.Name), []byte(r.ID)
+	held, err := s.store.Get(ctx, nameKey)
+	if err != nil {
+		return newStoreError("repair_indexes", "name index lookup", err)
+	}
+	if held != nil && !bytes.Equal(held, idBytes) {
+		return &RoleNameExistsError{Name: r.Name, TenantID: r.TenantID}
+	}
+	guards := []kvstore.Guard{{Key: primaryKey(r.ID), Value: data}, {Key: nameKey, Value: held}}
+	writes := []kvstore.KV{{Key: tenantIndexKey(r.TenantID, r.ID), Value: idBytes}, {Key: nameKey, Value: idBytes}}
+	applied, err := store.PutAllIfAllUnchanged(ctx, guards, writes)
+	if err != nil {
+		return &StoreError{Op: "repair_indexes", Detail: "atomic index write", Err: err}
+	}
+	if applied {
+		return nil
+	}
+	// The record or the name index changed. Only a concurrent repair of the
+	// same record is a success: it wrote both entries in its own batch.
+	now, err := s.store.Get(ctx, primaryKey(r.ID))
+	if err != nil {
+		return newStoreError("repair_indexes", "primary lookup", err)
+	}
+	if !bytes.Equal(now, data) {
+		return errRepairOvertaken()
+	}
+	return s.requireNameIndexHeldBy(ctx, nameKey, r, r.TenantID)
+}
+
+// repairByKey is RepairIndexes on a store without a guarded batch.
+func (s *kvRoleStore) repairByKey(ctx context.Context, r *Role) error {
+	atomicStore, ok := s.store.(kvstore.AtomicKVStore)
+	if !ok {
+		return ErrStoreNotAtomic
+	}
+	nameKey, idBytes := nameIndexKey(r.TenantID, r.Name), []byte(r.ID)
+	claimed, err := atomicStore.PutIfAbsent(ctx, nameKey, idBytes)
+	if err != nil {
+		return &StoreError{Op: "repair_indexes", Detail: "claim name index", Err: err}
+	}
+	if !claimed {
+		if err := s.requireNameIndexHeldBy(ctx, nameKey, r, r.TenantID); err != nil {
+			return err
+		}
+	}
+	carried, err := s.recordCarries(ctx, r.ID, nameKey)
+	if err != nil {
+		return newStoreError("repair_indexes", "primary lookup after the claim", err)
+	}
+	if !carried {
+		overtaken := errRepairOvertaken()
+		if claimed {
+			overtaken.Err = errors.Join(s.releaseClaims(ctx, []string{nameKey}, idBytes)...)
+		}
+		return overtaken
+	}
+	if _, err := atomicStore.PutIfAbsent(ctx, tenantIndexKey(r.TenantID, r.ID), idBytes); err != nil {
+		return &StoreError{Op: "repair_indexes", Detail: "put tenant index", Err: err}
+	}
+	return nil
+}
+
+// errRepairOvertaken reports a repair whose record changed after it was read.
+func errRepairOvertaken() *StoreError {
+	return &StoreError{Op: "repair_indexes", Detail: "primary record changed during the repair"}
+}
+
+// recordCarries reports whether the record of the role id is stored and
+// carries the name that nameKey indexes.
+func (s *kvRoleStore) recordCarries(ctx context.Context, id, nameKey string) (bool, error) {
+	data, err := s.store.Get(ctx, primaryKey(id))
+	if err != nil || data == nil {
+		return false, err
+	}
+	var stored Role
+	if err := json.Unmarshal(data, &stored); err != nil {
+		return false, err
+	}
+	return nameIndexKey(stored.TenantID, stored.Name) == nameKey, nil
 }
 
 // requireNameIndexHeldBy returns nil when nameKey points to r.ID,
@@ -980,7 +1042,7 @@ func (s *kvRoleStore) requireNameIndexHeldBy(ctx context.Context, nameKey string
 	case held != nil:
 		return &RoleNameExistsError{Name: r.Name, TenantID: tenantID}
 	default:
-		return &StoreError{Op: "repair_indexes", Detail: "primary record changed during the repair"}
+		return &StoreError{Op: "repair_indexes", Detail: "name index entry removed during the repair"}
 	}
 }
 
@@ -1271,8 +1333,6 @@ func (s *kvRoleStore) putRenamedRole(ctx context.Context, store kvstore.MultiGua
 	return outcome, &StoreError{Op: "update", Detail: "atomic rename, outcome unknown", Err: err}
 }
 
-// staleNames returns the name index keys, of a role's prior name and the name
-// an update tried to give it, that its record does not carry now.
 // checkRoleUpdate decides whether req may be applied to existing, before
 // anything is written, and reports whether it renames the role.
 func checkRoleUpdate(existing *Role, req *UpdateRoleRequest) (nameChanged bool, err error) {

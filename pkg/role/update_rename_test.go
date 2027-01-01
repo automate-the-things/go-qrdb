@@ -37,10 +37,12 @@ func (h writeHook) run(ctx context.Context, op func() (bool, error)) (bool, erro
 }
 
 // renameStore is a memKVStore with a hook for each kind of write a rename
-// makes. noBatch hides the guarded batch.
+// makes, and one that runs after a key is read. noBatch hides the guarded
+// batch.
 type renameStore struct {
 	*memKVStore
 	noBatch bool
+	read    func(key string)
 	claim   writeHook
 	swap    writeHook
 	remove  writeHook
@@ -48,6 +50,14 @@ type renameStore struct {
 }
 
 func (s *renameStore) HasGuardedBatch() bool { return !s.noBatch }
+
+func (s *renameStore) Get(ctx context.Context, key string) ([]byte, error) {
+	value, err := s.memKVStore.Get(ctx, key)
+	if s.read != nil {
+		s.read(key)
+	}
+	return value, err
+}
 
 func (s *renameStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
 	return s.claim.run(ctx, func() (bool, error) { return s.memKVStore.PutIfAbsent(ctx, key, value) })
@@ -257,6 +267,62 @@ func TestUpdateRole_OldNameRepairedMeanwhile(t *testing.T) {
 		f.requireEntries(t, map[string]bool{"a": true, "b": true})
 		requireNames(t, f.svc, f.role.ID, "b", "a")
 	})
+}
+
+// A repair reads the role under the name a and is held there while the role is
+// renamed to b. It leaves no entry of a, whose next owner can take the name.
+func TestRepairIndexes_RenamedAfterItsRead(t *testing.T) {
+	ctx := context.Background()
+	unsupported := func(context.Context, func() (bool, error)) (bool, error) {
+		return false, &kvstore.GuardedBatchUnsupportedError{Err: errInjectedWrite}
+	}
+	for name, tc := range map[string]struct {
+		noBatch bool
+		batch   writeHook
+	}{
+		"guarded batch":                       {},
+		"single-key writes":                   {noBatch: true},
+		"a batch that the engine has not got": {batch: unsupported},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newRenameFixture(t, tc.noBatch)
+			f.kv.batch = tc.batch
+			f.kv.read = func(key string) {
+				if key != primaryKey(f.role.ID) {
+					return
+				}
+				f.kv.read = nil
+				if err := f.rename(f.other, "b"); err != nil {
+					t.Errorf("rename during the repair: %v", err)
+				}
+			}
+			var changed *StoreError
+			if err := asKV(t, f.svc).RepairIndexes(ctx, f.role); !errors.As(err, &changed) {
+				t.Errorf("RepairIndexes = %v, want a *StoreError: the record changed", err)
+			}
+			f.requireEntries(t, map[string]bool{"a": false, "b": true})
+			requireNames(t, f.svc, f.role.ID, "b", "a")
+			next := createTestRole(t, f.svc, "a", "acme")
+			if got, err := f.svc.GetRoleByName(ctx, "acme", "a"); err != nil || got.ID != next.ID {
+				t.Errorf("GetRoleByName(a) = %v, %v, want the role created under it", got, err)
+			}
+		})
+	}
+}
+
+// A repair in one batch completes a tenant index whose name index is there.
+func TestRepairIndexes_OnlyTheTenantIndexIsMissing(t *testing.T) {
+	ctx := context.Background()
+	for _, noBatch := range []bool{false, true} {
+		f := newRenameFixture(t, noBatch)
+		if err := f.kv.Delete(ctx, tenantIndexKey("acme", f.role.ID)); err != nil {
+			t.Fatalf("Delete: %v", err)
+		}
+		if err := asKV(t, f.svc).RepairIndexes(ctx, f.role); err != nil {
+			t.Errorf("noBatch=%t: RepairIndexes: %v", noBatch, err)
+		}
+		assertIndexed(t, ctx, f.svc, f.kv, f.role)
+	}
 }
 
 // A missing entry of the old name that stays missing is no failure.
