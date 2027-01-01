@@ -30,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/database/databasetest"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
+	"github.com/jeremyhahn/go-qrdb/pkg/placement"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/sqlitevfs"
@@ -593,6 +594,59 @@ func TestCountDatabaseCollections_UnresolvedDatabase(t *testing.T) {
 	_, err := rr.countDatabaseCollections(ctx, "ghost", "app", false)
 	if _, ok := errors.AsType[*service.TenantNotFoundError](err); !ok {
 		t.Fatalf("count for an unknown tenant = %v (%T), want *service.TenantNotFoundError", err, err)
+	}
+}
+
+// TestCountTenantCollections_DatabaseOnOtherNodes: a database whose replicas
+// are all on other nodes does not refuse the tenant's creates on this one. Its
+// collections hold their slots through the tenant's usage record, which the
+// nodes that serve it reserved them in. Nor does the unnamed default database,
+// which has no placement.
+func TestCountTenantCollections_DatabaseOnOtherNodes(t *testing.T) {
+	ctx := tenant.WithTenantID(context.Background(), "rt")
+	reg := newVolumePooledRegistry(t)
+	registerVolumeTenant(t, reg, "rt")
+	mgr := databasetest.NewManager(nil, t.TempDir())
+	t.Cleanup(func() { _ = mgr.Close() })
+	placements := newPlacementStore(t)
+	for shardID, at := range map[uint64]struct{ db, node string }{
+		5090: {"app", sharedHostRaftAddr},
+		5091: {"orders", "elsewhere:1"},
+	} {
+		if _, err := mgr.Create(database.DatabaseConfig{Name: at.db, TenantID: "rt", Backend: database.BackendMemory}); err != nil {
+			t.Fatalf("create %s: %v", at.db, err)
+		}
+		if err := placements.Put(ctx, &placement.Placement{
+			TenantID: "rt", Database: at.db, ShardID: shardID, RF: 1, LeaderReplicaID: 1,
+			Replicas: []placement.Replica{{ReplicaID: 1, NodeID: at.node, RaftAddr: at.node}},
+		}); err != nil {
+			t.Fatalf("place %s: %v", at.db, err)
+		}
+	}
+	f := newPlacementRaftFactory(t, placements, sharedHostRaftAddr, reg)
+	tenants := newFakeTenantStore()
+	tenants.add(&tenant.TenantInfo{ID: "rt", IsolationType: tenant.IsolationRaft, Quotas: &quota.Quotas{MaxCollections: 2}})
+	store := countingTenantStore{usageTenantStore{tenants}}
+	rr := newRESTRegistry(NewDatabaseServiceRegistry("system"), reg, tenantid.System,
+		WithTenantServicer(store), withRaftBackendFactory(f), WithRegistryDatabaseManager(mgr))
+
+	// The other node's create in orders.
+	if _, err := store.IncrementQuotaUsage(ctx, "rt", quota.ResourceCollections, 1); err != nil {
+		t.Fatalf("reserve: %v", err)
+	}
+	svc, err := rr.CollectionService("rt", "app")
+	if err != nil {
+		t.Fatalf("CollectionService: %v", err)
+	}
+	if _, err := svc.CreateCollection(ctx, &service.CreateCollectionRequest{Database: "app", Name: "one"}); err != nil {
+		t.Fatalf("create beside a database on another node: %v", err)
+	}
+	if n, err := rr.countTenantCollections(ctx, "rt"); err != nil || n != 1 {
+		t.Fatalf("count = %d, %v; want the 1 collection this node holds", n, err)
+	}
+	_, err = svc.CreateCollection(ctx, &service.CreateCollectionRequest{Database: "app", Name: "two"})
+	if exceeded, ok := errors.AsType[*quota.ExceededError](err); !ok || exceeded.Current != 2 {
+		t.Fatalf("create past the limit = %v, want a *quota.ExceededError at 2 collections, the other node's included", err)
 	}
 }
 
