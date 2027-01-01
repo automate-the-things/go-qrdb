@@ -16,7 +16,6 @@ package mcp
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
 
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
@@ -165,19 +164,11 @@ func (t *Transport) TenantDEKRewrapKey(ctx context.Context, req *transport.Tenan
 }
 
 // jsonTool calls a tool answering with a JSON body (the keyring and ABAC
-// policy tools) and decodes that body into dest.
+// policy tools) and decodes that body into dest. A refusal is returned as
+// mapToolError built it, so the first RequestError in its chain carries the
+// server's status code.
 func (t *Transport) jsonTool(ctx context.Context, method, tool string, args map[string]any, dest any) error {
-	if t.closed.Load() {
-		return &transport.ClosedError{}
-	}
-	text, err := t.callTool(ctx, tool, args)
-	if err != nil {
-		return &transport.RequestError{Method: method, Err: err}
-	}
-	if err := json.Unmarshal([]byte(text), dest); err != nil {
-		return &transport.RequestError{Method: method, Err: &jsonDecodeError{Err: err}}
-	}
-	return nil
+	return t.callToolJSON(ctx, method, tool, args, dest)
 }
 
 // tenantArgs returns the tool arguments carrying the optional tenant.
