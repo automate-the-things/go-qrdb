@@ -155,6 +155,9 @@ type setTenantQuotasRequest struct {
 	// MaxSQLiteDatabases caps the number of SQLite databases the tenant may
 	// hold in the sqlite-vfs page store (a soft bound).
 	MaxSQLiteDatabases *int64 `json:"max_sqlite_databases"`
+	// Layers holds the limits of the layers above go-qrdb, by name. A name
+	// that is left out keeps the value the tenant has.
+	Layers map[string]int64 `json:"layers,omitempty"`
 }
 
 // setTenantEntitlementsRequest is the JSON payload for
@@ -175,6 +178,9 @@ type setTenantEntitlementsRequest struct {
 	// may be placed on; the first entry is its default. Fail-closed: empty
 	// entitles no pool.
 	AllowedVolumePools []string `json:"allowed_volume_pools,omitempty"`
+	// Layers holds the entitlements of the layers above go-qrdb, by name. A
+	// name that is left out keeps the value the tenant has.
+	Layers map[string]quota.EntitlementValue `json:"layers,omitempty"`
 }
 
 // tenantBarrierInitBeginResponse is the JSON answer to
@@ -254,9 +260,17 @@ type tenantResponse struct {
 	Metadata     map[string]string   `json:"metadata,omitempty"`
 	// Status is the tenant's operational status; a principal of a tenant
 	// that is not active is refused.
-	Status    tenant.Status `json:"status"`
-	CreatedAt string        `json:"createdAt"`
-	UpdatedAt string        `json:"updatedAt"`
+	Status tenant.Status `json:"status"`
+	// Plan is the plan the tenant is on, and PlanRequest the plan asked for
+	// and not decided.
+	Plan        string              `json:"plan,omitempty"`
+	PlanRequest *tenant.PlanRequest `json:"plan_request,omitempty"`
+	// NotEnforced names the limits and entitlements of Quotas.Layers and
+	// Entitlements.Layers that no part of the answering node enforces.
+	NotEnforced []string `json:"not_enforced,omitempty"`
+
+	CreatedAt string `json:"createdAt"`
+	UpdatedAt string `json:"updatedAt"`
 	// Refusal is set when the answering node will not serve this tenant's
 	// data; absent otherwise. Another node may still serve it.
 	Refusal *tenantRefusal `json:"refusal,omitempty"`
@@ -756,6 +770,7 @@ func (s *Server) handleSetTenantQuotas(w http.ResponseWriter, r *http.Request, i
 		SystemBarrierQuota:    req.SystemBarrierQuota,
 		MaxDedicatedWALGroups: req.MaxDedicatedWALGroups,
 		MaxSQLiteDatabases:    req.MaxSQLiteDatabases,
+		Layers:                req.Layers,
 	}
 
 	ctx := r.Context()
@@ -789,6 +804,7 @@ func (s *Server) handleSetTenantEntitlements(w http.ResponseWriter, r *http.Requ
 		AllowSQLiteVFS:            req.AllowSQLiteVFS,
 		AllowedBarrierModes:       req.AllowedBarrierModes,
 		AllowedVolumePools:        req.AllowedVolumePools,
+		Layers:                    req.Layers,
 	}
 
 	ctx := r.Context()
@@ -1191,6 +1207,9 @@ func tenantToResponse(info *tenant.TenantInfo) *tenantResponse {
 		Description:   info.Description,
 		Metadata:      info.Metadata,
 		Status:        info.Status,
+		Plan:          info.Plan,
+		PlanRequest:   info.PlanRequest,
+		NotEnforced:   info.NotEnforced,
 		CreatedAt:     info.CreatedAt.Format(time.RFC3339),
 		UpdatedAt:     info.UpdatedAt.Format(time.RFC3339),
 	}

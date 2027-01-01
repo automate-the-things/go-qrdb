@@ -5129,6 +5129,10 @@ message TenantQuotas {
     // hold in the sqlite-vfs page store (Q5 A; a soft bound, counted at
     // admission).
     optional int64 max_sqlite_databases = 17;
+    // layers holds the limits that the layers above go-qrdb declared, by the
+    // layer's dotted name. The same number rule holds. An update changes the
+    // names it carries and leaves the others.
+    map<string, int64> layers = 18;
 }
 
 // TenantEntitlements describes which isolation tiers and dedicated-storage
@@ -5154,6 +5158,27 @@ message TenantEntitlements {
     // sqlite-vfs page store (the sqlite-vfs entitlement, Q5 A). Fail-closed:
     // false refuses every new SQLite database.
     bool allow_sqlite_vfs                   = 8;
+    // layers holds the entitlements that the layers above go-qrdb declared, by
+    // the layer's dotted name. An update changes the names it carries and
+    // leaves the others.
+    map<string, TenantEntitlementValue> layers = 9;
+}
+
+// TenantEntitlementValue is a tenant's value for one entitlement of a layer:
+// granted or not, or the names it allows.
+message TenantEntitlementValue {
+    bool            granted = 1;
+    repeated string names   = 2;
+}
+
+// TenantPlanRequest is a plan asked for a tenant that is not in force yet.
+message TenantPlanRequest {
+    string plan = 1;
+    // quotas and entitlements are the values asked for beside the plan.
+    TenantQuotas quotas             = 2;
+    TenantEntitlements entitlements = 3;
+    // requested_at is when it was asked, in RFC 3339.
+    string requested_at = 4;
 }
 
 // TenantRefusal is the answering node's own view of why it will not serve
@@ -5195,6 +5220,15 @@ message TenantResponse {
     // status is the tenant's operational status: "active", "suspended" or
     // "disabled". A principal of a tenant that is not active is refused.
     string status = 13;
+    // plan names the plan the tenant is on; empty when it is on none.
+    string plan = 14;
+    // plan_request is the plan asked for and not in force yet; absent when
+    // there is none.
+    TenantPlanRequest plan_request = 15;
+    // not_enforced lists, in order, the names in quotas.layers and
+    // entitlements.layers that no layer of this node declared: their values
+    // are kept and nothing enforces them.
+    repeated string not_enforced = 16;
 }
 
 // TenantCreateRequest creates a new tenant.
