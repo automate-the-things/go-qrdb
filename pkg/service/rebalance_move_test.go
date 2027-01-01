@@ -39,6 +39,12 @@ import (
 // fakeKeyDeliverer is a test double for RebalanceKeyDeliverer.
 type fakeKeyDeliverer struct {
 	deliverFn func(ctx context.Context, p *placement.Placement, barrier *seal.StorageBarrier, selfNodeID string) error
+	// checkErr is what CheckTenantKeyDelivery returns.
+	checkErr error
+}
+
+func (f *fakeKeyDeliverer) CheckTenantKeyDelivery(context.Context, *placement.Placement, *seal.StorageBarrier, string) error {
+	return f.checkErr
 }
 
 func (f *fakeKeyDeliverer) DistributeTenantKey(ctx context.Context, p *placement.Placement, barrier *seal.StorageBarrier, selfNodeID string) error {

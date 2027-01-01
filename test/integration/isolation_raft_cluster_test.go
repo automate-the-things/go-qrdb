@@ -224,9 +224,9 @@ func startIsolationRaftCluster(t *testing.T, bins []string, extraArgs ...string)
 // waitForRaftTenantFeatures waits until every node, whose logs the caller
 // captured from its start, has the features active that the create of a
 // raft-isolated tenant needs. Each node learns of a feature's activation on
-// its own, and a tenant's barrier init runs on every node: one that has not
-// learned of these two yet refuses it, whatever the node that took the tenant
-// create knows.
+// its own: the node that takes the tenant create needs all of them, and a
+// tenant's barrier init runs on every node and is refused by one that has not
+// learned of the features it needs yet.
 func waitForRaftTenantFeatures(t *testing.T, logs []*nodeLog) {
 	t.Helper()
 	for _, f := range raftTenantFeatures {
@@ -236,7 +236,7 @@ func waitForRaftTenantFeatures(t *testing.T, logs []*nodeLog) {
 
 // raftTenantFeatures are the cluster features the create of a raft-isolated
 // tenant needs active on every node.
-var raftTenantFeatures = []feature.Feature{featuregate.GuardedWrites, featuregate.PerNodeBarrierKeys}
+var raftTenantFeatures = []feature.Feature{featuregate.GuardedWrites, featuregate.PerNodeBarrierKeys, featuregate.ClusterShardIDs}
 
 // waitForReportedRaftTenantFeatures is waitForRaftTenantFeatures for nodes
 // whose logs the caller did not capture: it asks the capability report behind
