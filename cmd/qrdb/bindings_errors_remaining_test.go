@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -223,7 +224,7 @@ func TestInstanceAlreadyExistsError_Error(t *testing.T) {
 func TestInstanceAlreadyExistsError_Error_DifferentName(t *testing.T) {
 	e := &InstanceAlreadyExistsError{Name: "otherdb"}
 	msg := e.Error()
-	if !containsStr(msg, "otherdb") {
+	if !strings.Contains(msg, "otherdb") {
 		t.Fatalf("expected name in error, got: %q", msg)
 	}
 }
@@ -254,7 +255,7 @@ func TestInstanceNotFoundError_Error(t *testing.T) {
 func TestInstanceNotFoundError_Error_DifferentName(t *testing.T) {
 	e := &InstanceNotFoundError{Name: "missing-db"}
 	msg := e.Error()
-	if !containsStr(msg, "missing-db") {
+	if !strings.Contains(msg, "missing-db") {
 		t.Fatalf("expected name in error, got: %q", msg)
 	}
 }
@@ -282,7 +283,7 @@ func TestDaemonAlreadyRunningError_Error(t *testing.T) {
 func TestDaemonAlreadyRunningError_Error_DifferentPID(t *testing.T) {
 	e := &DaemonAlreadyRunningError{PID: 42}
 	msg := e.Error()
-	if !containsStr(msg, "42") {
+	if !strings.Contains(msg, "42") {
 		t.Fatalf("expected PID in error message, got: %q", msg)
 	}
 }
@@ -407,7 +408,7 @@ func TestUnknownEngineError_Error(t *testing.T) {
 func TestUnknownEngineError_Error_DifferentEngine(t *testing.T) {
 	e := &UnknownEngineError{Engine: "mongo"}
 	msg := e.Error()
-	if !containsStr(msg, "mongo") {
+	if !strings.Contains(msg, "mongo") {
 		t.Fatalf("expected engine name in error, got: %q", msg)
 	}
 }
@@ -450,7 +451,7 @@ func TestDaemonBinding_Restart_NotRunning_ErrorMessage(t *testing.T) {
 		t.Fatal("expected error")
 	}
 	msg := err.Error()
-	if !containsStr(msg, "daemon start failed") {
+	if !strings.Contains(msg, "daemon start failed") {
 		t.Errorf("expected 'daemon start failed' in error, got: %q", msg)
 	}
 }
@@ -531,22 +532,4 @@ func TestDaemonBinding_ResolveConfigDir_MkdirAllError(t *testing.T) {
 	if dir != "" {
 		t.Errorf("a failed resolve must return no directory, got %q", dir)
 	}
-}
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-// containsStr returns true when s contains substr.
-func containsStr(s, substr string) bool {
-	return len(s) >= len(substr) && (s == substr || len(substr) == 0 || findStr(s, substr))
-}
-
-func findStr(s, substr string) bool {
-	for i := 0; i <= len(s)-len(substr); i++ {
-		if s[i:i+len(substr)] == substr {
-			return true
-		}
-	}
-	return false
 }

@@ -31,6 +31,27 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 )
 
+// awaitQuorumLoss waits until a linearizable read on a node whose peers have
+// stopped is no longer answered. A node that led when they stopped may answer
+// from its read lease until the lease runs out, so the first answers prove
+// nothing about the quorum.
+func awaitQuorumLoss(t *testing.T, answered func(context.Context) bool) {
+	t.Helper()
+	deadline := time.Now().Add(60 * time.Second)
+	for {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		ok := answered(ctx)
+		cancel()
+		if !ok {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("linearizable reads are still answered; the survivor still has a quorum")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
 // A strict clustered node restarting while its peers are down must not
 // block on the startup holder check: the check reads the user and role
 // stores locally, as cmd/qrdbd's boot stores do, and with no conflicting
@@ -58,12 +79,9 @@ func TestBootIdentityServices_StrictHolderCheckNeedsNoQuorum(t *testing.T) {
 
 	// The runtime services cannot answer without a quorum: this is the
 	// read the strict startup check used to block on.
-	short, cancelShort := context.WithTimeout(context.Background(), 2*time.Second)
-	linErr := firstboot.CheckStrictSeparationHolders(short, svcNode.User, svcNode.Role)
-	cancelShort()
-	if linErr == nil {
-		t.Fatal("runtime holder check answered without a quorum; the survivor still has one")
-	}
+	awaitQuorumLoss(t, func(ctx context.Context) bool {
+		return firstboot.CheckStrictSeparationHolders(ctx, svcNode.User, svcNode.Role) == nil
+	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

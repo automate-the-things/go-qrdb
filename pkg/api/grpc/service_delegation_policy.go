@@ -15,7 +15,6 @@ package grpc
 
 import (
 	"context"
-	"time"
 
 	"google.golang.org/grpc/codes"
 
@@ -51,11 +50,9 @@ func (s *qrdbServiceServer) PutDelegationPolicy(ctx context.Context, req *pb.Put
 	if err != nil {
 		return nil, err
 	}
-	var ttl time.Duration
-	if req.GetTtl() != "" {
-		if ttl, err = time.ParseDuration(req.GetTtl()); err != nil {
-			return nil, mapServiceError(&TTLParseError{Value: req.GetTtl(), Err: err})
-		}
+	ttl, err := parseOptionalTTL(req.GetTtl())
+	if err != nil {
+		return nil, mapServiceError(err)
 	}
 	p, err := s.certEnroll.PutDelegationPolicy(ctx, &service.DelegationPolicyRequest{
 		TenantID:  tenantID,
