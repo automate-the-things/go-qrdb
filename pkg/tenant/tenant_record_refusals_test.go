@@ -231,20 +231,18 @@ func TestReleaseVolumeReservation_LogsAFailedRelease(t *testing.T) {
 func TestReconcileProvisioning_CollectsFailedUndos(t *testing.T) {
 	now := time.Now()
 	old := now.Add(-2 * ProvisioningReconcileAge)
-	list := func(context.Context) ([]TenantInfo, error) {
-		return []TenantInfo{
-			{ID: "stuck-a", Status: StatusProvisioning, CreatedAt: old},
-			{ID: "stuck-b", Status: StatusProvisioning, CreatedAt: old},
-			{ID: "done", Status: StatusProvisioning, CreatedAt: old},
-		}, nil
+	infos := []TenantInfo{
+		{ID: "stuck-a", Status: StatusProvisioning, CreatedAt: old},
+		{ID: "stuck-b", Status: StatusProvisioning, CreatedAt: old},
+		{ID: "done", Status: StatusProvisioning, CreatedAt: old},
 	}
-	undo := func(_ context.Context, id string) error {
+	undo := func(id string) error {
 		if id == "done" {
 			return nil
 		}
 		return errStoreFault
 	}
-	undone, err := reconcileProvisioning(context.Background(), testLogger(), list, undo, now)
+	undone, err := reconcileProvisioning(context.Background(), testLogger(), &fakeProvisioningRecords{infos: infos, undo: undo}, now)
 	var pe *ProvisioningReconcileError
 	if !errors.As(err, &pe) || len(pe.Failed) != 2 || !errors.Is(pe.Failed["stuck-a"], errStoreFault) {
 		t.Fatalf("reconcileProvisioning err = %v, want both failed undos", err)

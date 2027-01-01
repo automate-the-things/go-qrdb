@@ -116,16 +116,64 @@ func (e *ProvisioningReconcileError) Error() string {
 	return "tenant: undo unfinished creates: " + errors.Join(errs...).Error()
 }
 
-// reconcileProvisioning undoes every tenant record list returns that is
-// still StatusProvisioning and was created at least ProvisioningReconcileAge
-// before now, through undo (the service's UndoCreateTenant, the same undo a
-// failed bind runs, so the id is retired as for any undone create). It
-// returns the ids it undid; a failed undo is collected in
-// *ProvisioningReconcileError and the pass goes on. A tenant that carries a
-// provision fence is such a failure: undo refuses it with
-// *ProvisionCleanupRefusedError and it is reported, not removed.
-func reconcileProvisioning(ctx context.Context, logger *slog.Logger, list func(context.Context) ([]TenantInfo, error), undo func(context.Context, string) error, now time.Time) ([]string, error) {
-	infos, err := list(ctx)
+// provisioningRecords is what each tenant service contributes to
+// reconcileProvisioning.
+type provisioningRecords interface {
+	tenantRecordReader
+
+	ListTenants(ctx context.Context) ([]TenantInfo, error)
+
+	// undoSelected undoes the create whose stored record is exactly record,
+	// and returns errTenantRecordChanged, with the tenant left whole, when it
+	// is another by now.
+	undoSelected(ctx context.Context, tenantID string, record []byte) error
+}
+
+var (
+	_ provisioningRecords = (*TenantService)(nil)
+	_ provisioningRecords = (*kvTenantService)(nil)
+)
+
+// unfinishedCreate reports whether info is the record of a create that never
+// finished: still StatusProvisioning ProvisioningReconcileAge after it was
+// created.
+func unfinishedCreate(info *TenantInfo, now time.Time) bool {
+	return info.Status == StatusProvisioning && now.Sub(info.CreatedAt) >= ProvisioningReconcileAge
+}
+
+// undoUnfinished reads tenantID's record and, when it is still that of an
+// unfinished create, undoes the create through undoSelected with the bytes it
+// read. It reports false when there is nothing to undo: the create ended, or
+// the tenant is gone, since the list or since this read.
+func undoUnfinished(ctx context.Context, r provisioningRecords, tenantID string, now time.Time) (undone bool, err error) {
+	record, info, err := r.readTenantRecord(ctx, tenantID)
+	if errors.Is(err, ErrTenantNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !unfinishedCreate(info, now) {
+		return false, nil
+	}
+	err = r.undoSelected(ctx, tenantID, record)
+	if errors.Is(err, errTenantRecordChanged) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// reconcileProvisioning undoes every tenant r lists whose record is still
+// StatusProvisioning and was created at least ProvisioningReconcileAge before
+// now (the same undo a failed bind runs, so the id is retired as for any
+// undone create). Each undo is of the record it was selected by: a create
+// that ends while the pass runs keeps its tenant. It returns the ids it
+// undid; a failed undo is collected in *ProvisioningReconcileError and the
+// pass goes on. A tenant that carries a provision fence is such a failure:
+// the undo refuses it with *ProvisionCleanupRefusedError and it is reported,
+// not removed.
+func reconcileProvisioning(ctx context.Context, logger *slog.Logger, r provisioningRecords, now time.Time) ([]string, error) {
+	infos, err := r.ListTenants(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -133,16 +181,22 @@ func reconcileProvisioning(ctx context.Context, logger *slog.Logger, list func(c
 	var failed map[string]error
 	for i := range infos {
 		info := &infos[i]
-		if info.Status != StatusProvisioning || now.Sub(info.CreatedAt) < ProvisioningReconcileAge {
+		if !unfinishedCreate(info, now) {
 			continue
 		}
-		if err := undo(ctx, info.ID); err != nil {
+		done, err := undoUnfinished(ctx, r, info.ID, now)
+		if err != nil {
 			if failed == nil {
 				failed = make(map[string]error)
 			}
 			failed[info.ID] = err
 			logger.Error("tenant reconcile: undoing a create whose first admin was never bound failed",
 				slog.String("tenant_id", info.ID), slog.Any("error", err))
+			continue
+		}
+		if !done {
+			logger.Info("tenant reconcile: a create ended before it was undone; its tenant is left as it is",
+				slog.String("tenant_id", info.ID))
 			continue
 		}
 		logger.Warn("tenant reconcile: undid a create whose first admin was never bound",
@@ -160,13 +214,13 @@ func reconcileProvisioning(ctx context.Context, logger *slog.Logger, list func(c
 // its creation. It runs at the start of ReconcileDeletedTenants, so at boot
 // and on every pass of that reconcile. It returns the ids it undid.
 func (s *TenantService) ReconcileProvisioning(ctx context.Context) ([]string, error) {
-	return reconcileProvisioning(ctx, s.logger, s.ListTenants, s.UndoCreateTenant, time.Now().UTC())
+	return reconcileProvisioning(ctx, s.logger, s, time.Now().UTC())
 }
 
 // ReconcileProvisioning undoes every create whose first admin was never
 // bound. See TenantService.ReconcileProvisioning.
 func (s *kvTenantService) ReconcileProvisioning(ctx context.Context) ([]string, error) {
-	return reconcileProvisioning(ctx, s.logger, s.ListTenants, s.UndoCreateTenant, time.Now().UTC())
+	return reconcileProvisioning(ctx, s.logger, s, time.Now().UTC())
 }
 
 // reconcileProvisioningFirst runs ReconcileProvisioning ahead of the residue

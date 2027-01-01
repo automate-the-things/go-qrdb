@@ -593,23 +593,27 @@ func TestProvisionTenant_BeforeActivateErrorUndoesAdminAndCreate(t *testing.T) {
 	}
 }
 
-// fenceBlindTenants is a tenant service that cannot read whether a tenant
-// carries a provision fence.
-type fenceBlindTenants struct {
-	*watchedTenants
-	err error
-}
-
-func (f fenceBlindTenants) ProvisionCleanupRefused(context.Context, string) error { return f.err }
+// embeddingTenants is an adapter that embeds the servicer interface, so no
+// other method of the service below it is visible.
+type embeddingTenants struct{ tenant.TenantServicer }
 
 // A create with a provision fence that fails keeps everything: the first
-// admin that was bound, its role and pin, and the tenant record.
+// admin that was bound, its role and pin, and the tenant record. The create
+// decides it, so an adapter around the tenant service changes nothing.
 func TestProvisionTenant_FencedCreateFailureUndoesNothing(t *testing.T) {
+	for name, adapt := range map[string]func(tenant.TenantServicer) firstboot.TenantCreator{
+		"service": func(svc tenant.TenantServicer) firstboot.TenantCreator { return svc },
+		"adapter": func(svc tenant.TenantServicer) firstboot.TenantCreator { return embeddingTenants{svc} },
+	} {
+		t.Run(name, func(t *testing.T) { testFencedCreateFailure(t, adapt) })
+	}
+}
+
+func testFencedCreateFailure(t *testing.T, adapt func(tenant.TenantServicer) firstboot.TenantCreator) {
 	ctx := context.Background()
 	hookRefused := errors.New("before-activate refused")
-	unreadable := errors.New("fence unreadable")
 	store := kvstoretest.NewGuardedMemoryStore()
-	fenced, err := tenant.NewKVTenantService(store, discardLogger())
+	svc, err := tenant.NewKVTenantService(store, discardLogger())
 	if err != nil {
 		t.Fatalf("NewKVTenantService: %v", err)
 	}
@@ -623,12 +627,12 @@ func TestProvisionTenant_FencedCreateFailureUndoesNothing(t *testing.T) {
 		}
 		return all
 	}
-	provision := func(tenants firstboot.TenantCreator, opts ...tenant.CreateTenantOption) (deletes int, before map[string]string, undone *ProvisioningUndoneError) {
+	provision := func(id string, opts ...tenant.CreateTenantOption) (deletes int, before map[string]string, undone *ProvisioningUndoneError) {
 		users := &hookedUsers{fakeUsers: &fakeUsers{}, onDelete: func(context.Context) { deletes++ }}
 		reqCtx, cancel := context.WithCancel(ctx)
 		defer cancel()
 		_, err := ProvisionTenant(reqCtx, TenantProvisionConfig{AdminUsername: "admin",
-			TenantID:      "acme",
+			TenantID:      id,
 			Isolation:     tenant.IsolationPrefix,
 			AdminCSRPEM:   validAdminCSR(t),
 			CreateOptions: opts,
@@ -639,7 +643,7 @@ func TestProvisionTenant_FencedCreateFailureUndoesNothing(t *testing.T) {
 				return hookRefused
 			},
 		}, Dependencies{
-			Tenants: tenants, Users: users, Roles: &fakeRoles{},
+			Tenants: adapt(svc), Users: users, Roles: &fakeRoles{},
 			Signer: &fakeSigner{cert: realCertPEM(t)}, Binder: &fakeBinder{},
 			Logger: discardLogger(), TrustDomain: onboardingTrustDomain,
 		})
@@ -649,7 +653,7 @@ func TestProvisionTenant_FencedCreateFailureUndoesNothing(t *testing.T) {
 		return deletes, before, undone
 	}
 
-	deletes, before, undone := provision(fenced, tenant.WithProvisionFence())
+	deletes, before, undone := provision("acme", tenant.WithProvisionFence())
 	if deletes != 0 {
 		t.Errorf("admin deletes = %d, want 0", deletes)
 	}
@@ -665,24 +669,50 @@ func TestProvisionTenant_FencedCreateFailureUndoesNothing(t *testing.T) {
 	if after := contents(); !maps.Equal(before, after) {
 		t.Errorf("the failed provisioning changed the store:\nbefore %v\nafter  %v", before, after)
 	}
-	info, err := fenced.GetTenant(ctx, "acme")
+	info, err := svc.GetTenant(ctx, "acme")
 	if err != nil || info.Status != tenant.StatusProvisioning {
 		t.Errorf("GetTenant = %+v, %v; want the tenant still provisioning", info, err)
 	}
 
-	// A service that cannot say whether the tenant is fenced keeps the admin.
-	deletes, _, undone = provision(fenceBlindTenants{watchedTenants: newWatchedTenants(t), err: unreadable})
-	if deletes != 0 {
-		t.Errorf("admin deletes with an unreadable fence = %d, want 0", deletes)
-	}
-	if len(undone.UndoFailures) != 1 || !errors.Is(undone.UndoFailures[0], unreadable) {
-		t.Errorf("UndoFailures = %v, want the read error", undone.UndoFailures)
-	}
-
-	// Without a fence the same service undoes as before.
-	deletes, _, undone = provision(fenceBlindTenants{watchedTenants: newWatchedTenants(t)})
+	// Without a fence the same service undoes the admin and the record.
+	deletes, _, undone = provision("beta")
 	if deletes != 1 || len(undone.UndoFailures) != 0 {
 		t.Errorf("without a fence: admin deletes = %d, UndoFailures = %v; want 1 and none", deletes, undone.UndoFailures)
+	}
+	if _, err := svc.GetTenant(ctx, "beta"); !errors.Is(err, tenant.ErrTenantNotFound) {
+		t.Errorf("GetTenant after the undone create = %v, want ErrTenantNotFound", err)
+	}
+}
+
+// The first admin goes with a create that is undone because its tenant could
+// not be activated, as it does with one whose binder failed.
+func TestProvisionTenant_ActivationFailureUndoesAdmin(t *testing.T) {
+	ctx := context.Background()
+	store := kvstore.NewMemoryKVStore()
+	svc, err := tenant.NewKVTenantService(store, discardLogger())
+	if err != nil {
+		t.Fatalf("NewKVTenantService: %v", err)
+	}
+	users := &fakeUsers{}
+	_, err = ProvisionTenant(ctx, TenantProvisionConfig{AdminUsername: "admin",
+		TenantID:    "acme",
+		Isolation:   tenant.IsolationPrefix,
+		AdminCSRPEM: validAdminCSR(t),
+		BeforeActivate: func(ctx context.Context, _ *tenant.TenantInfo) error {
+			return store.Delete(ctx, tenant.MetadataKey("acme"))
+		},
+	}, Dependencies{
+		Tenants: svc, Users: users, Roles: &fakeRoles{},
+		Signer: &fakeSigner{cert: realCertPEM(t)}, Binder: &fakeBinder{},
+		Logger: discardLogger(), TrustDomain: onboardingTrustDomain,
+	})
+	var undone *ProvisioningUndoneError
+	var activation *tenant.TenantActivationError
+	if !errors.As(err, &undone) || !errors.As(err, &activation) {
+		t.Fatalf("ProvisionTenant = %v, want *ProvisioningUndoneError wrapping *tenant.TenantActivationError", err)
+	}
+	if len(users.createCalls) != 1 || len(users.deleteCalls) != 1 {
+		t.Errorf("admin creates = %d, deletes = %d; want 1 and 1", len(users.createCalls), len(users.deleteCalls))
 	}
 }
 

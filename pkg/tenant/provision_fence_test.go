@@ -30,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	pebblestore "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
+	"github.com/jeremyhahn/go-qrdb/pkg/volume"
 )
 
 // errTestStore stands for a store that did not answer.
@@ -275,7 +276,6 @@ func TestProvisionFence_CreateCommitsRecordAndFenceTogether(t *testing.T) {
 		assert.Equal(t, StatusActive, info.Status)
 		assert.Equal(t, StatusActive, h.status(t))
 		assert.Empty(t, h.get(t, provisionFenceKey("acme")), "the activation left the fence")
-		require.NoError(t, h.svc.(provisionGate).ProvisionCleanupRefused(context.Background(), "acme"))
 
 		batches = nil
 		_, err = h.svc.CreateTenant(context.Background(), "other", "Other", h.isolation, WithProvisionFence(), WithFirstAdmin(FirstAdminBinderFunc(binder)))
@@ -289,23 +289,55 @@ func TestProvisionFence_CreateCommitsRecordAndFenceTogether(t *testing.T) {
 	})
 }
 
-// A held create ends suspended under a fence as it does without one, and the
-// swap that ends it deletes the fence.
+// A held create ends suspended under a fence as it does without one: its
+// record goes from provisioning to suspended in one batch, which deletes the
+// fence, and no write publishes it active.
 func TestProvisionFence_HeldCreateEndsSuspended(t *testing.T) {
+	key := MetadataKey("acme")
 	eachFenceHarness(t, func(t *testing.T, h *fenceHarness) {
+		var statuses []Status
+		last := ""
+		h.hooks.before = func(writes []kvstore.KV) error {
+			if writesKey(writes, key) {
+				assert.Equal(t, last, h.get(t, key), "the record was written outside the batches")
+			}
+			return nil
+		}
+		h.hooks.after = func(writes []kvstore.KV) error {
+			for _, w := range writes {
+				if w.Key != key {
+					continue
+				}
+				var info TenantInfo
+				require.NoError(t, json.Unmarshal(w.Value, &info))
+				statuses = append(statuses, info.Status)
+				last = string(w.Value)
+			}
+			if len(statuses) == 2 {
+				assert.Empty(t, h.get(t, provisionFenceKey("acme")), "the batch that ended the create left the fence")
+			}
+			return nil
+		}
 		info, err := h.svc.CreateTenant(context.Background(), "acme", "Acme", h.isolation,
 			WithProvisionFence(), WithCreateSuspended(), WithFirstAdmin(FirstAdminBinderFunc(bindNothing)))
 		require.NoError(t, err)
+		assert.Equal(t, []Status{StatusProvisioning, StatusSuspended}, statuses, "the statuses the create wrote")
+		assert.Equal(t, last, h.get(t, key), "the record was written outside the batches")
 		assert.Equal(t, StatusSuspended, info.Status)
 		assert.Equal(t, StatusSuspended, h.status(t))
 		assert.Empty(t, h.get(t, provisionFenceKey("acme")), "the end of the held create left the fence")
 	})
 }
 
-// provisionGate is the question a caller asks before it undoes records of
-// its own.
-type provisionGate interface {
-	ProvisionCleanupRefused(ctx context.Context, tenantID string) error
+// A caller learns that a cleanup was refused from the error of the call it
+// made: the services have no method beside it that answers the same question.
+func TestProvisionFence_NoSeparateCleanupQuestion(t *testing.T) {
+	eachFenceHarness(t, func(t *testing.T, h *fenceHarness) {
+		_, ok := h.svc.(interface {
+			ProvisionCleanupRefused(ctx context.Context, tenantID string) error
+		})
+		assert.False(t, ok, "%T has a method ProvisionCleanupRefused", h.svc)
+	})
 }
 
 // A create whose commit gets no answer, or loses to a tombstone, leaves no
@@ -536,6 +568,62 @@ func TestProvisionFence_SecondCreateOfTheIdIsRefused(t *testing.T) {
 	}
 }
 
+// A create that names another volume pool than the tenant it lost the id to
+// is refused for the fence that tenant carries, and for the pool when it
+// carries none.
+func TestProvisionFence_SecondCreateNamingAnotherPool(t *testing.T) {
+	for _, isolation := range []IsolationType{IsolationVolume, IsolationRaft} {
+		for _, fenced := range []bool{true, false} {
+			name := string(isolation) + "/fenced"
+			if !fenced {
+				name = string(isolation) + "/not fenced"
+			}
+			t.Run(name, func(t *testing.T) {
+				ctx := context.Background()
+				h := newRaftFenceHarness(t)
+				svc, ok := h.svc.(*TenantService)
+				require.True(t, ok)
+				ents := raftEntitlements()
+				ents.AllowedIsolationModes = append(ents.AllowedIsolationModes, quota.IsolationModeVolume)
+				ents.AllowVolumeStorage = true
+				ents.AllowedVolumePools = append(ents.AllowedVolumePools, "other")
+				WithDefaultEntitlements(ents)(svc)
+				binder := FirstAdminBinderFunc(func(context.Context, *TenantInfo) error {
+					before := h.snapshot(t)
+					h.hooks.read = func(key string) error {
+						if key != MetadataKey("acme") {
+							return nil
+						}
+						h.hooks.read = nil
+						return seal.ErrSecretNotFound
+					}
+					_, err := svc.CreateTenant(ctx, "acme", "Second", isolation, WithVolumePool("other"), testFirstAdmin())
+					if fenced {
+						var held *ProvisionFenceHeldError
+						require.ErrorAs(t, err, &held)
+						assert.Equal(t, "acme", held.TenantID)
+					} else {
+						var reserve *VolumePoolReserveError
+						var assigned *volume.TenantAlreadyAssignedError
+						require.ErrorAs(t, err, &reserve)
+						require.ErrorAs(t, err, &assigned)
+						assert.Equal(t, "other", assigned.RequestedPool)
+					}
+					assert.Equal(t, before, h.snapshot(t), "a refused create changed the store")
+					return nil
+				})
+				opts := []CreateTenantOption{WithFirstAdmin(binder)}
+				if fenced {
+					opts = append(opts, WithProvisionFence())
+				}
+				_, err := svc.CreateTenant(ctx, "acme", "Acme", isolation, opts...)
+				require.NoError(t, err)
+				assert.Equal(t, StatusActive, h.status(t))
+			})
+		}
+	}
+}
+
 func TestProvisionFence_RefusedWithoutGuardedBatch(t *testing.T) {
 	services := map[string]func(t *testing.T) (TenantServicer, rawStore){
 		"standalone": func(t *testing.T) (TenantServicer, rawStore) {
@@ -608,7 +696,6 @@ func TestDeleteTenant_RefusesFencedTenant(t *testing.T) {
 		before := h.snapshot(t)
 
 		requireCleanupRefused(t, h.svc.DeleteTenant(ctx, "acme"))
-		requireCleanupRefused(t, h.svc.(provisionGate).ProvisionCleanupRefused(ctx, "acme"))
 		assert.Equal(t, before, h.snapshot(t), "a refused delete changed the store")
 
 		// A fence that cannot be read is no licence to delete.
@@ -649,6 +736,36 @@ func TestCreateTenant_BindErrorLeavesFencedTenantProvisioning(t *testing.T) {
 				require.ErrorIs(t, bindErr.Cause, errBind)
 				requireCleanupRefused(t, bindErr.UndoErr)
 				assert.Equal(t, before, h.snapshot(t), "the failed create removed something")
+				assert.Equal(t, StatusProvisioning, h.status(t))
+			})
+		})
+	}
+}
+
+// A fenced create keeps what its binder bound, when the binder failed and
+// when the activation did.
+func TestCreateTenant_FencedCreateKeepsTheFirstAdmin(t *testing.T) {
+	errBind := errors.New("test: bind failed")
+	for name, bindErr := range map[string]error{"bind fails": errBind, "activation fails": nil} {
+		t.Run(name, func(t *testing.T) {
+			eachFenceHarness(t, func(t *testing.T, h *fenceHarness) {
+				want := errBind
+				if bindErr == nil {
+					want = errTestStore
+					batches := 0
+					h.hooks.before = func([]kvstore.KV) error {
+						if batches++; batches > 1 {
+							return errTestStore
+						}
+						return nil
+					}
+				}
+				binder := &undoingBinder{bindErr: bindErr, undo: func(context.Context) {
+					t.Error("a fenced create undid its first admin")
+				}}
+				_, err := h.svc.CreateTenant(context.Background(), "acme", "Acme", h.isolation, WithProvisionFence(), WithFirstAdmin(binder))
+				require.ErrorIs(t, err, want)
+				requireCleanupRefused(t, err)
 				assert.Equal(t, StatusProvisioning, h.status(t))
 			})
 		})

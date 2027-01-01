@@ -72,6 +72,17 @@ func (m *movingAllocator) FenceForDelete(ctx context.Context, tenantID string) e
 	return nil
 }
 
+// GetMove answers as a catalog with move's journal, or err, would.
+func (m *movingAllocator) GetMove(_ context.Context, tenantID string) (*volume.Move, error) {
+	if m.err != nil {
+		return nil, m.err
+	}
+	if m.move == nil {
+		return nil, &volume.MoveNotFoundError{TenantID: tenantID}
+	}
+	return m.move, nil
+}
+
 // TestDeleteTenant_RefusedWhileMoving: a delete of a moving tenant returns
 // the move conflict before any tombstone or teardown, leaving its metadata,
 // data root and barrier intact; once the move is gone the delete proceeds.
