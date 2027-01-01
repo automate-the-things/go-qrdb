@@ -252,7 +252,9 @@ the address and number the node gives. If they agree, it publishes the
 advertisement; the node repeats the introduction before the advertisement
 lapses, so it stays addable for as long as it waits. If they do not, the
 member writes nothing, audits the refusal and answers 403. The refused node
-logs it and asks again.
+logs it and asks again. The features and the release the member publishes are
+the waiting node's own statement, as in its enrolment: the member vouches for
+the node's identity and not for what the node supports.
 
 **Neither request admits anybody.** They change no membership and no join
 ledger record, and no answer names a member's identity: a node learns whom to

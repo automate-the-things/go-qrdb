@@ -3038,7 +3038,10 @@ func (s *Server) registerRoutes() {
 
 	// The node-to-node service, exempt like the key-transport endpoints: a
 	// node that waits to be added is no principal of the cluster yet. The
-	// service itself verifies the node certificate on the connection.
+	// service itself verifies the node certificate on the connection. Both are
+	// on the SealedWindowAllowlist (/v1/cluster/ prefix): a sealed member says
+	// whether it is in a cluster, so that nobody founds another beside it, and
+	// answers an introduction it would take with 503, writing nothing.
 	s.publicIf(s.clusterFormation != nil, http.MethodGet, nodeintro.FormationPath, s.clusterFormation)
 	s.publicIf(s.clusterIntroduction != nil, http.MethodPost, nodeintro.IntroductionPath, s.clusterIntroduction)
 

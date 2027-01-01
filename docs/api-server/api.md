@@ -231,6 +231,13 @@ question and the introduction require the same certificate, and an introduction
 is taken only when the join ledger records that certificate's identity for the
 node; see [../clustering/architecture.md](../clustering/architecture.md#the-node-to-node-service).
 
+Both node-to-node routes are also answered while the member's barrier is
+sealed. `GET /v1/cluster/formation` then answers as on an open member: whether
+the node is in a cluster, or 503 when it cannot tell, so that a node that asks
+before it founds a cluster does not take a sealed member for none.
+`POST /v1/cluster/introduction` writes nothing: an introduction an open member
+would take is answered with 503, and the waiting node asks the next member.
+
 ## Scoping
 
 | What | How it travels |

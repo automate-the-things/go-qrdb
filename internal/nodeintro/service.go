@@ -149,18 +149,13 @@ func (s *Service) IntroductionHandler() http.HandlerFunc {
 			refuse(w, http.StatusBadRequest, "an introduction names a replica number and an address")
 			return
 		}
-		if err := release.Check(channel, in.ReleaseVersion); err != nil {
-			s.cfg.Logger.Warn("introduction refused: release gap",
-				slog.String("node", node.String()), slog.String("error", err.Error()))
-			refuse(w, http.StatusConflict, err.Error())
-			return
-		}
 		s.introduce(w, r, cluster.MemberIdentityFromCertificate(leaf), node, in)
 	}
 }
 
 // introduce decides on a well-formed introduction of the node that holds
-// identity.
+// identity. The identity is decided first: only a node the cluster knows hears
+// about its release, and a refused identity is audited whatever its release.
 func (s *Service) introduce(w http.ResponseWriter, r *http.Request, identity string, node spiffe.NodeIdentity, in Introduction) {
 	ctx := r.Context()
 	members, err := s.membership(ctx)
@@ -173,7 +168,9 @@ func (s *Service) introduce(w http.ResponseWriter, r *http.Request, identity str
 			s.refuseIdentity(w, r, node, in, "the replica number belongs to a member with another identity")
 			return
 		}
-		writeJSON(w, http.StatusOK, IntroductionAnswer{Member: true})
+		if s.releaseFits(w, node, in) {
+			writeJSON(w, http.StatusOK, IntroductionAnswer{Member: true})
+		}
 		return
 	}
 	recorded, err := s.cfg.Ledger.AdmittedIdentity(ctx, shard.ShardKV, in.ReplicaID, in.Address, "", members)
@@ -192,11 +189,27 @@ func (s *Service) introduce(w http.ResponseWriter, r *http.Request, identity str
 		s.refuseIdentity(w, r, node, in, "the join ledger holds another identity for the address")
 		return
 	}
+	if !s.releaseFits(w, node, in) {
+		return
+	}
 	if err := s.cfg.Advertiser.AdvertiseJoiner(ctx, in.ReplicaID, in.Address, in.Features, in.ReleaseVersion); err != nil {
 		s.unavailable(w, node, "the advertisement cannot be written", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, IntroductionAnswer{})
+}
+
+// releaseFits reports whether the node's release may be in a cluster with this
+// one, and answers 409 with the gap when it may not.
+func (s *Service) releaseFits(w http.ResponseWriter, node spiffe.NodeIdentity, in Introduction) bool {
+	err := release.Check(channel, in.ReleaseVersion)
+	if err == nil {
+		return true
+	}
+	s.cfg.Logger.Warn("introduction refused: release gap",
+		slog.String("node", node.String()), slog.String("error", err.Error()))
+	refuse(w, http.StatusConflict, err.Error())
+	return false
 }
 
 // refuseIdentity audits an introduction whose identity the ledger does not

@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/internal/nodeintro"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/spiffe"
 	"github.com/jeremyhahn/go-qrdb/pkg/backend"
 	"github.com/jeremyhahn/go-qrdb/pkg/clock/clocktest"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
@@ -263,6 +264,51 @@ func TestClient_Answers(t *testing.T) {
 	}
 	if _, err := c.Formation(ctx, "https://bad host"); err == nil {
 		t.Fatal("a malformed address was asked")
+	}
+}
+
+// TestClient_AsksOnlyNodesOfItsCluster: a server certificate of the cluster's
+// authority with the right host name is not enough. One that names no node of
+// the asker's trust domain gets no request, and an asker whose own certificate
+// names no node asks nobody.
+func TestClient_AsksOnlyNodesOfItsCluster(t *testing.T) {
+	f := newFixture(t)
+	node, noNode := f.self, f.ca.issue(t, "")
+	otherDomain := f.ca.issue(t, spiffe.NodeURI("other.cluster", addrOne))
+	noLeaf := f.ca.issueNode(t, addrTwo)
+	noLeaf.Leaf = nil
+	ctx, cancel := context.WithTimeout(context.Background(), testBudget)
+	defer cancel()
+	for _, tc := range []struct {
+		name           string
+		asker, server  tls.Certificate
+		want           error
+		requestsServed int32
+	}{
+		{"a node", node, node, nil, 2},
+		{"an asker with an unparsed certificate", noLeaf, node, nil, 2},
+		{"a server that is no node", node, noNode, spiffe.ErrNoNodeSPIFFEID, 0},
+		{"a node of another trust domain", node, otherDomain, spiffe.ErrTrustDomainMismatch, 0},
+		{"an asker that is no node", noNode, node, spiffe.ErrNoNodeSPIFFEID, 0},
+		{"an asker without a certificate", tls.Certificate{}, node, spiffe.ErrNoNodeSPIFFEID, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var served atomic.Int32
+			f.self = tc.server
+			base := serveTLS(t, f, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				served.Add(1)
+				_, _ = io.WriteString(w, "{}")
+			}))
+			c := f.client(tc.asker)
+			_, formation := c.Formation(ctx, base)
+			_, introduction := c.Introduce(ctx, base, intro(2, addrTwo))
+			if !errors.Is(formation, tc.want) || !errors.Is(introduction, tc.want) {
+				t.Errorf("Formation = %v, Introduce = %v; want %v", formation, introduction, tc.want)
+			}
+			if n := served.Load(); n != tc.requestsServed {
+				t.Errorf("the server saw %d requests, want %d", n, tc.requestsServed)
+			}
+		})
 	}
 }
 
