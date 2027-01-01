@@ -16,7 +16,9 @@ package main
 import (
 	"archive/tar"
 	"bytes"
+	"crypto/sha256"
 	"debug/buildinfo"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -40,6 +42,8 @@ type dependency struct {
 	Arch      string   // a deb package's architecture
 	Distro    string   // a deb package's distribution and release, as debian-12
 	Local     bool     // built from this repository's tree, so at the release's own version
+	File      string   // a file taken from the package without installing it
+	SHA256    string   // that file's digest
 }
 
 // goModule is the part of `go list -m -json` and `go mod download -json` read here.
@@ -257,6 +261,14 @@ func linkedModules(info *buildinfo.BuildInfo, licences map[string][]string) ([]d
 	return deps, nil
 }
 
+// An image that takes the CA bundle of another one has no ca-certificates in
+// its package database. caRecord, in dpkg's format, names the package the
+// bundle comes from and the bundle's SHA-256 (the Dockerfile writes it).
+const (
+	caBundle = "etc/ssl/certs/ca-certificates.crt"
+	caRecord = "var/lib/dpkg/status.d/ca-certificates"
+)
+
 var (
 	// docFile matches a Debian package's documentation directory, or the
 	// copyright file in it.
@@ -302,10 +314,12 @@ func fields(text, sep string) map[string]string {
 
 // packed returns what the files in a tar hold: the modules linked into each Go
 // binary, and each installed Debian package when it is an image's file system.
-// A tar with no Go binary is refused: every one the release ships has one.
+// A tar with no Go binary is refused: every one the release ships has one. So
+// is one whose CA bundle has no record of its package, or another's.
 func packed(r io.Reader, licences map[string][]string) ([]dependency, error) {
 	var deps []dependency
-	var status, release string
+	var status, release, record, bundleSum string
+	bundle := false
 	copyrights := map[string]string{} // Debian package -> its copyright file
 	links := map[string]string{}      // Debian package -> the one whose documentation it shares
 	for tr := tar.NewReader(r); ; {
@@ -317,6 +331,7 @@ func packed(r io.Reader, licences map[string][]string) ([]dependency, error) {
 			return nil, fmt.Errorf("read the tar: %w", err)
 		}
 		name := strings.TrimPrefix(path.Clean("/"+h.Name), "/")
+		bundle = bundle || name == caBundle
 		doc := docFile.FindStringSubmatch(name)
 		if h.Typeflag == tar.TypeSymlink || h.Typeflag == tar.TypeLink {
 			if doc != nil {
@@ -338,6 +353,11 @@ func packed(r io.Reader, licences map[string][]string) ([]dependency, error) {
 			status = string(body)
 		case name == "usr/lib/os-release":
 			release = string(body)
+		case name == caRecord:
+			record = string(body)
+		case name == caBundle:
+			sum := sha256.Sum256(body)
+			bundleSum = hex.EncodeToString(sum[:])
 		case bytes.HasPrefix(body, []byte("\x7fELF")):
 			info, err := buildinfo.Read(bytes.NewReader(body))
 			if err != nil {
@@ -366,6 +386,20 @@ func packed(r io.Reader, licences map[string][]string) ([]dependency, error) {
 		deps = append(deps, dependency{
 			Ecosystem: "deb", Name: f["Package"], Version: f["Version"], Licences: debLicences(copyrights[from]),
 			Shipped: true, Arch: f["Architecture"], Distro: system["ID"] + "-" + system["VERSION_ID"],
+		})
+	}
+	if bundle {
+		f := fields(record, ":")
+		if f["Package"] == "" || f["Version"] == "" || f["Architecture"] == "" {
+			return nil, fmt.Errorf("the image has /%s and no record of its package in /%s", caBundle, caRecord)
+		}
+		if bundleSum == "" || f["Bundle-SHA256"] != bundleSum {
+			return nil, fmt.Errorf("/%s is not the file /%s records", caBundle, caRecord)
+		}
+		deps = append(deps, dependency{
+			Ecosystem: "deb", Name: f["Package"], Version: f["Version"], Licences: debLicences(copyrights[f["Package"]]),
+			Shipped: true, Arch: f["Architecture"], Distro: system["ID"] + "-" + system["VERSION_ID"],
+			File: "/" + caBundle, SHA256: bundleSum,
 		})
 	}
 	return deps, nil

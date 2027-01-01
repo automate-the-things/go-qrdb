@@ -189,7 +189,7 @@ type (
 		Type       string          `json:"type"`
 		Ref        string          `json:"bom-ref"`
 		Name       string          `json:"name"`
-		Version    string          `json:"version"`
+		Version    string          `json:"version,omitempty"`
 		Scope      string          `json:"scope,omitempty"`
 		Hashes     []hash          `json:"hashes,omitempty"`
 		Licenses   []licenceChoice `json:"licenses,omitempty"`
@@ -276,7 +276,8 @@ func purl(d dependency) string {
 }
 
 // components writes each dependency once, sorted by package URL. One that npm
-// installs only to build or test the package is marked excluded.
+// installs only to build or test the package is marked excluded. A file taken
+// from a package is a component of its own, with its digest and the package.
 func components(deps []dependency) []component {
 	byRef := map[string]component{}
 	for _, d := range deps {
@@ -287,6 +288,14 @@ func components(deps []dependency) []component {
 		}
 		if seen, ok := byRef[c.Ref]; !ok || seen.Scope != "" {
 			byRef[c.Ref] = c
+		}
+		if d.File != "" {
+			ref := "file:" + d.File
+			byRef[ref] = component{
+				Type: "file", Ref: ref, Name: d.File,
+				Hashes:     []hash{{Algorithm: "SHA-256", Content: d.SHA256}},
+				Properties: []property{{Name: "go-qrdb:package", Value: c.Ref}},
+			}
 		}
 	}
 	out := make([]component, 0, len(byRef))

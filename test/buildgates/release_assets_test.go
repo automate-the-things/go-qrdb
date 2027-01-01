@@ -542,6 +542,59 @@ func TestTheReleaseImagePrintsItsStamps(t *testing.T) {
 	}
 }
 
+// TestTheReleaseImageRecordsItsCABundle runs the Dockerfile's step that
+// records the CA bundle's package, with a dpkg-query that knows it. The image
+// holds the bundle, that record and the package's copyright file.
+func TestTheReleaseImageRecordsItsCABundle(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join(repoRoot(t), "Dockerfile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	instructions := dockerInstructions(string(src))
+	for _, want := range []string{
+		"/etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt",
+		"/build/ca-certificates.record /var/lib/dpkg/status.d/ca-certificates",
+		"/usr/share/doc/ca-certificates/copyright /usr/share/doc/ca-certificates/copyright",
+	} {
+		if !slices.Contains(instructions, "COPY --from=builder --chmod=0644 "+want) {
+			t.Errorf("the image does not copy %s from the builder", want)
+		}
+	}
+
+	i := slices.IndexFunc(instructions, func(s string) bool {
+		return strings.HasPrefix(s, "RUN ") && strings.Contains(s, "/build/ca-certificates.record")
+	})
+	if i < 0 {
+		t.Fatal("the builder writes no /build/ca-certificates.record")
+	}
+	dir := t.TempDir()
+	bundle, record := filepath.Join(dir, "bundle"), filepath.Join(dir, "record")
+	for name, body := range map[string]string{
+		bundle: "roots",
+		filepath.Join(dir, "dpkg-query"): "#!/bin/sh\n[ \"$1 $2 $4\" = '-W -f ca-certificates' ] || exit 1\n" +
+			"printf '%b' \"$3\" | sed -e 's/${Package}/ca-certificates/' -e 's/${Architecture}/all/' -e 's/${Version}/20230311/'\n",
+	} {
+		if err := os.WriteFile(name, []byte(body), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	step := strings.NewReplacer("/build/ca-certificates.record", record, "/etc/ssl/certs/ca-certificates.crt", bundle).
+		Replace(strings.TrimPrefix(instructions[i], "RUN "))
+	cmd := exec.Command("sh", "-c", step)
+	cmd.Env = append(os.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("the step fails: %v\n%s", err, out)
+	}
+	got, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf("Package: ca-certificates\nArchitecture: all\nVersion: 20230311\nBundle-SHA256: %x\n", sha256.Sum256([]byte("roots")))
+	if string(got) != want {
+		t.Errorf("the record is %q, want %q", got, want)
+	}
+}
+
 // releaseImageBuild runs make docker-build-release against a docker that knows
 // the named builders by what `docker buildx inspect` prints of them. It returns
 // each docker command, make's output and make's error.

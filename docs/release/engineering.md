@@ -731,7 +731,9 @@ test on arm64 or runs a shipped binary. Three steps close that gap:
 - The release's SBOMs come from `scripts/sbom`, run by
   `scripts/release-assets.sh`. `make sbom` writes one for each binary, tarball
   and Go module into `dist/`; `make sbom-image` writes the image's into `bin/`
-  (`IMAGE_SBOM_DIR`), from the image `make docker-build-release` loaded. Both
+  (`IMAGE_SBOM_DIR`), from the image `make docker-build-release` loaded, and
+  fails when the image's CA bundle has no record of its package, version and
+  digest ([architecture.md](architecture.md)). Both
   reproducible builds of the Release workflow run the two before `make
   release-assets`. CI's two builds make the assets before the image, so there
   `make sbom-image-standin` writes a file of that name from a server tarball,
