@@ -142,7 +142,7 @@ func StartClusterJoin(ctx context.Context, n *Node, c ClusterJoinConfig) (*Clust
 		return j, nil
 	}
 	var advertiser clusterenroll.FeatureAdvertiser
-	if a := joinadvertise.New(n.Lease, n.MVCC, n.KV); a != nil {
+	if a := joinadvertise.New(n.Lease, n.MVCC, n.KV, n.Transaction); a != nil {
 		if members := service.CommittedMembers(n.Admin); members != nil {
 			a.WithMembers(members)
 		}

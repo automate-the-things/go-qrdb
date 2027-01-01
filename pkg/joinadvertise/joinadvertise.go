@@ -68,15 +68,21 @@ const DefaultTTL = 15 * time.Minute
 // which services are wired: production always wires both lease and MVCC
 // services, whatever the state machine type.
 //
-// Each call writes once (a lease grant plus one PutWithLease, or one Put,
-// never a keepalive loop): at the join, and at every introduction of a node
-// that waits to be added. A new call for the same node moves the record to its
-// own lease, so it stays live as long as the node introduces itself and
-// lapses after that.
+// Each call writes one record (never a keepalive loop): at the join, and at
+// every introduction of a node that waits to be added. A new call for the same
+// node moves the record to its own lease, so it stays live as long as the node
+// introduces itself and lapses after that.
+//
+// The record is marked provisional, and a call replaces only the record it
+// read: one marked provisional, or an unmarked one whose replica number no
+// committed membership names. A member that runs keeps the advertisement it
+// wrote, and the lease it is attached to, however late a call for its number
+// arrives.
 type Advertiser struct {
 	lease service.LeaseServicer
 	mvcc  service.MVCCKVServicer
 	kv    KVWriter
+	txn   service.TransactionServicer
 	ttl   time.Duration
 
 	// members reads the committed memberships (WithMembers); nil reads none.
@@ -105,9 +111,19 @@ type KVWriter interface {
 // non-nil interface wrapping a nil pointer); callers check New's result
 // before assigning, so HandleJoinRequest sees a true nil interface and skips
 // advertising silently, exactly as when none was configured at all.
-func New(leaseSvc service.LeaseServicer, mvcc service.MVCCKVServicer, kv KVWriter) *Advertiser {
+//
+// txn is the transaction service of the store mvcc writes to: the leased write
+// is conditional on the record it replaces only through it, and a caller whose
+// nodes advertise themselves in the same store passes it. Without one the
+// record is checked before the write and not within it. The plain write is
+// conditional when kv has the conditional writes of a service.KVServicer.
+func New(leaseSvc service.LeaseServicer, mvcc service.MVCCKVServicer, kv KVWriter, txn ...service.TransactionServicer) *Advertiser {
 	if leaseSvc != nil && mvcc != nil {
-		return &Advertiser{lease: leaseSvc, mvcc: mvcc, kv: kv, ttl: DefaultTTL}
+		a := &Advertiser{lease: leaseSvc, mvcc: mvcc, kv: kv, ttl: DefaultTTL}
+		if len(txn) != 0 {
+			a.txn = txn[0]
+		}
+		return a
 	}
 	if kv != nil {
 		return &Advertiser{kv: kv}
@@ -143,7 +159,8 @@ var _ clusterenroll.MemberSource = (*Advertiser)(nil)
 // filtered to the names this binary's own featuregate.Supported() knows --
 // an unknown name is dropped, never trusted onto the wire of the
 // advertisement record -- so the result is bounded by that fixed set
-// regardless of how many names the joiner claimed.
+// regardless of how many names the joiner claimed. A running member's own
+// record stays as it is, and the call succeeds: the member is advertised.
 func (a *Advertiser) AdvertiseJoiner(ctx context.Context, replicaID uint64, raftAddress string, features []string, releaseVersion string) error {
 	known := featuregate.SupportedNames()
 	filtered := make([]string, 0, len(features))
@@ -154,30 +171,157 @@ func (a *Advertiser) AdvertiseJoiner(ctx context.Context, replicaID uint64, raft
 	}
 
 	member := cluster.Member{NodeID: replicaID, Address: raftAddress, Features: filtered, ReleaseVersion: releaseVersion}
-	data, err := json.Marshal(member)
+	data, err := json.Marshal(provisionalRecord{Member: member, Provisional: true})
 	if err != nil {
 		return &EncodeError{Err: err}
 	}
 
 	key := featuregate.AdvertisementPrefix + strconv.FormatUint(replicaID, 10)
 	if a.lease == nil {
-		return a.putUnleased(ctx, key, data)
+		return a.putUnleased(ctx, replicaID, key, data)
 	}
 	granted, err := a.lease.Grant(ctx, int64(a.ttl.Seconds()))
 	if err != nil {
 		if a.refusedByStateMachine(err) {
-			return a.putUnleased(ctx, key, data)
+			return a.putUnleased(ctx, replicaID, key, data)
 		}
 		return &LeaseError{Err: err}
 	}
-	if _, err := a.mvcc.PutWithLease(ctx, key, data, granted.ID); err != nil {
+	written, err := a.writeProvisional(ctx, replicaID, key, a.mvcc.Get, func(ctx context.Context, replaced []byte) (bool, error) {
+		return a.putLeased(ctx, key, data, replaced, granted.ID)
+	})
+	if !written {
 		_ = a.lease.Revoke(ctx, granted.ID)
+	}
+	if err != nil {
 		if a.refusedByStateMachine(err) {
-			return a.putUnleased(ctx, key, data)
+			return a.putUnleased(ctx, replicaID, key, data)
 		}
 		return &WriteError{Err: err}
 	}
 	return nil
+}
+
+// provisionalRecord is the advertisement an Advertiser writes for a node that
+// does not advertise itself yet. The mark keeps its bytes apart from every
+// record a running node writes, so a write that compares the value it replaces
+// never takes one for the other. A reader of advertisements ignores it.
+type provisionalRecord struct {
+	cluster.Member
+	Provisional bool `json:"provisional"`
+}
+
+// isProvisional reports whether data is a record an Advertiser wrote.
+func isProvisional(data []byte) bool {
+	var record provisionalRecord
+	return json.Unmarshal(data, &record) == nil && record.Provisional
+}
+
+// writeAttempts bounds how often one call reads the record again after another
+// writer changed it. The caller calls again: a join retries, and a waiting
+// node introduces itself again.
+const writeAttempts = 4
+
+// errRecordChanges reports that the record changed between the read and the
+// write in every attempt.
+var errRecordChanges = errors.New("joinadvertise: the record keeps changing")
+
+// writeProvisional writes the record of a node that does not advertise itself
+// yet, and reports whether it did. put writes it where the key still holds
+// replaced, nil for no record, and reports whether it did; get reads the key.
+// The record a member wrote for itself is left as it is: false, and no error.
+//
+// The membership is read after the record it is about. A node that is added
+// and starts in between writes another record, which put does not replace.
+func (a *Advertiser) writeProvisional(ctx context.Context, replicaID uint64, key string,
+	get func(ctx context.Context, key string) ([]byte, error),
+	put func(ctx context.Context, replaced []byte) (bool, error),
+) (bool, error) {
+	for range writeAttempts {
+		if written, err := put(ctx, nil); written || err != nil {
+			return written, err
+		}
+		current, err := get(ctx, key)
+		var absent *service.KeyNotFoundError
+		if errors.As(err, &absent) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		if !isProvisional(current) {
+			members, err := a.SystemMembers(ctx)
+			if err != nil {
+				return false, err
+			}
+			if isMember(members, replicaID) {
+				return false, nil
+			}
+		}
+		if current == nil {
+			current = []byte{}
+		}
+		if written, err := put(ctx, current); written || err != nil {
+			return written, err
+		}
+	}
+	return false, errRecordChanges
+}
+
+// isMember reports whether the membership, nil when none is known, names a
+// replica as a voter, an observer or a witness.
+func isMember(m *memberidentity.Membership, replicaID uint64) bool {
+	if m == nil {
+		return false
+	}
+	for _, replicas := range []map[uint64]string{m.Nodes, m.Observers, m.Witnesses} {
+		if _, ok := replicas[replicaID]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+// putLeased writes the record under the lease where the key still holds
+// replaced, nil for no record, and reports whether it did. The conditions are
+// the ones every state machine with leases evaluates, with or without
+// revisions.
+func (a *Advertiser) putLeased(ctx context.Context, key string, data, replaced []byte, leaseID int64) (bool, error) {
+	if a.txn == nil {
+		return a.putLeasedUnguarded(ctx, key, data, replaced, leaseID)
+	}
+	k := []byte(key)
+	compares := []service.Compare{{Key: k, Target: service.CompareVersion, Result: service.CompareEqual, Version: 0}}
+	if replaced != nil {
+		compares = []service.Compare{
+			{Key: k, Target: service.CompareVersion, Result: service.CompareGreater, Version: 0},
+			{Key: k, Target: service.CompareValue, Result: service.CompareEqual, Value: replaced},
+		}
+	}
+	resp, err := a.txn.Execute(ctx, compares, []service.Op{{Type: service.OpPut, Key: k, Value: data, LeaseID: leaseID}}, nil)
+	if err != nil {
+		return false, err
+	}
+	return resp.Succeeded, nil
+}
+
+// putLeasedUnguarded is putLeased without a transaction service: it reads
+// whether the key holds a record, and writes.
+func (a *Advertiser) putLeasedUnguarded(ctx context.Context, key string, data, replaced []byte, leaseID int64) (bool, error) {
+	if replaced == nil {
+		_, err := a.mvcc.Get(ctx, key)
+		if err == nil {
+			return false, nil
+		}
+		var absent *service.KeyNotFoundError
+		if !errors.As(err, &absent) {
+			return false, err
+		}
+	}
+	if _, err := a.mvcc.PutWithLease(ctx, key, data, leaseID); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // ErrNoActivationReader reports an Advertiser whose store cannot list the
@@ -272,9 +416,28 @@ func (a *Advertiser) refusedByStateMachine(err error) bool {
 	return a.kv != nil && errors.As(err, &unsupported)
 }
 
-// putUnleased writes the record with a plain KV Put and no lease.
-func (a *Advertiser) putUnleased(ctx context.Context, key string, data []byte) error {
-	if err := a.kv.Put(ctx, key, data); err != nil {
+// conditionalKV is the part of a service.KVServicer the plain write replaces
+// only the record it read through.
+type conditionalKV interface {
+	Get(ctx context.Context, key string) ([]byte, error)
+	PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error)
+	CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error)
+}
+
+// putUnleased writes the record with a plain KV write and no lease.
+func (a *Advertiser) putUnleased(ctx context.Context, replicaID uint64, key string, data []byte) error {
+	var err error
+	if kv, ok := a.kv.(conditionalKV); ok {
+		_, err = a.writeProvisional(ctx, replicaID, key, kv.Get, func(ctx context.Context, replaced []byte) (bool, error) {
+			if replaced == nil {
+				return kv.PutIfAbsent(ctx, key, data)
+			}
+			return kv.CompareAndSwap(ctx, key, replaced, data)
+		})
+	} else {
+		err = a.kv.Put(ctx, key, data)
+	}
+	if err != nil {
 		return &WriteError{Err: err}
 	}
 	return nil

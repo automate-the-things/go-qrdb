@@ -14,6 +14,7 @@
 package lifecycle_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -25,6 +26,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -32,14 +35,18 @@ import (
 	"github.com/jeremyhahn/go-qrdb/internal/nodeintro"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/spiffe"
+	"github.com/jeremyhahn/go-qrdb/pkg/backend"
 	"github.com/jeremyhahn/go-qrdb/pkg/cert"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
+	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/release"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness"
 )
@@ -103,7 +110,12 @@ func newIntroductionPKI(t *testing.T) introductionPKI {
 // with the certificate store that holds the revocations.
 func memberWithCertStore(t *testing.T) *lifecycle.Node {
 	t.Helper()
-	host := &clusteredHost{LocalBackend: newLocalHost()}
+	return memberWithCertStoreOver(t, &clusteredHost{LocalBackend: newLocalHost()})
+}
+
+// memberWithCertStoreOver is memberWithCertStore on a given host.
+func memberWithCertStoreOver(t *testing.T, host *clusteredHost) *lifecycle.Node {
+	t.Helper()
 	t.Cleanup(func() { _ = host.Close() })
 	hub := watch.NewHub()
 	t.Cleanup(hub.Close)
@@ -339,6 +351,104 @@ func TestNodeIntroduction_SealedWindowWritesNothing(t *testing.T) {
 	}
 	if len(keys) != 0 {
 		t.Errorf("a sealed member wrote %v", keys)
+	}
+}
+
+// startsBeforePut runs start right before a leased write.
+type startsBeforePut struct {
+	service.MVCCKVServicer
+	start func()
+}
+
+func (s startsBeforePut) PutWithLease(ctx context.Context, key string, value []byte, leaseID int64) (*service.KeyValue, error) {
+	s.start()
+	return s.MVCCKVServicer.PutWithLease(ctx, key, value, leaseID)
+}
+
+// startsBeforeReplace runs start right before a transaction that replaces a
+// value.
+type startsBeforeReplace struct {
+	service.TransactionServicer
+	start func()
+}
+
+func (s startsBeforeReplace) Execute(ctx context.Context, compares []service.Compare, success, failure []service.Op) (*service.TransactionResponse, error) {
+	if slices.ContainsFunc(compares, func(c service.Compare) bool { return c.Target == service.CompareValue }) {
+		s.start()
+	}
+	return s.TransactionServicer.Execute(ctx, compares, success, failure)
+}
+
+// A node that is added and starts while an introduction of it is still being
+// answered keeps the advertisement it wrote, under its own lease.
+func TestNodeIntroduction_LateOneKeepsTheStartedNodesRecord(t *testing.T) {
+	stg, err := lifecycle.NewLocalStorage(database.BackendMemory, t.TempDir(), nil, qrdbconfig.StorageConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = stg.Close() })
+	eng, err := lifecycle.NewLocalEngine(database.BackendMemory, stg, nil, lease.NewLessor())
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := &clusteredHost{LocalBackend: backend.NewLocalBackend(eng)}
+	n := memberWithCertStoreOver(t, host)
+	pki := newIntroductionPKI(t)
+	leaf, err := x509.ParseCertificate(pki.waiting.Certificate[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	admit(t, n, cluster.MemberIdentityFromCertificate(leaf))
+	ctx, cancel := context.WithTimeout(context.Background(), introTimeout)
+	defer cancel()
+	const key = featuregate.AdvertisementPrefix + "2"
+	record, err := json.Marshal(cluster.Member{NodeID: 2, Address: waitingRaftAddr, Features: featuregate.SupportedNames(), ReleaseVersion: release.Version()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mvcc := n.MVCC
+	var own int64
+	startNode := sync.OnceFunc(func() {
+		host.waitingAdded.Store(true)
+		granted, err := n.Lease.Grant(ctx, 600)
+		if err != nil {
+			t.Errorf("Grant: %v", err)
+			return
+		}
+		own = granted.ID
+		if _, err := mvcc.PutWithLease(ctx, key, record, own); err != nil {
+			t.Errorf("PutWithLease: %v", err)
+		}
+	})
+	var late atomic.Bool
+	start := func() {
+		if late.Load() {
+			startNode()
+		}
+	}
+	n.MVCC = startsBeforePut{mvcc, start}
+	n.Transaction = startsBeforeReplace{n.Transaction, start}
+	url := serveNodeService(t, n, pki)
+	client := nodeintro.NewClient(pki.waiting, pki.pool)
+	waiting := nodeintro.Introduction{ReplicaID: 2, Address: waitingRaftAddr, Features: featuregate.SupportedNames(), ReleaseVersion: release.Version()}
+	for _, isLate := range []bool{false, true} {
+		late.Store(isLate)
+		if _, err := client.Introduce(ctx, url, waiting); err != nil {
+			t.Fatalf("Introduce (late: %t): %v", isLate, err)
+		}
+	}
+	if own == 0 {
+		t.Fatal("the node did not start while an introduction was written")
+	}
+	if got, err := mvcc.Get(ctx, key); err != nil || !bytes.Equal(got, record) {
+		t.Errorf("the record = %s, %v; want the one the started node wrote", got, err)
+	}
+	if err := n.Lease.Revoke(ctx, own); err != nil {
+		t.Fatalf("Revoke: %v", err)
+	}
+	var gone *service.KeyNotFoundError
+	if got, err := mvcc.Get(ctx, key); !errors.As(err, &gone) {
+		t.Errorf("without the started node's lease the record = %s, %v; want none", got, err)
 	}
 }
 

@@ -86,7 +86,7 @@ func NodeServiceOptions(c NodeServiceConfig) []server.ServerOption {
 		}
 		c.Revocation = cert.NewRevocationCache(n.CertProv, 0)
 	}
-	advertiser := joinadvertise.New(n.Lease, n.MVCC, n.KV).WithMembers(members)
+	advertiser := joinadvertise.New(n.Lease, n.MVCC, n.KV, n.Transaction).WithMembers(members)
 	svc, err := nodeintro.NewService(nodeintro.Config{
 		ReplicaID:   c.ReplicaID,
 		TrustDomain: c.TrustDomain,

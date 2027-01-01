@@ -25,6 +25,7 @@ import (
 	"math/big"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -161,15 +162,21 @@ var founderIdentity = "spki:" + strings.Repeat("11", 32)
 type clusteredHost struct {
 	*backend.LocalBackend
 	added []string
+	// waitingAdded makes the membership name the waiting node as node 2.
+	waitingAdded atomic.Bool
 }
 
 func (h *clusteredHost) NodeIdentity() string { return founderIdentity }
 
 func (h *clusteredHost) SyncGetShardMembership(context.Context, uint64) (*quicraft.Membership, error) {
-	return &quicraft.Membership{
+	m := &quicraft.Membership{
 		Nodes:      map[uint64]string{1: "one.example:1"},
 		Identities: map[uint64]string{1: founderIdentity},
-	}, nil
+	}
+	if h.waitingAdded.Load() {
+		m.Nodes[2] = waitingRaftAddr
+	}
+	return m, nil
 }
 
 func (h *clusteredHost) RequestAddNodeWithIdentity(_ context.Context, _, _ uint64, _, identity string, _ uint64, _ ...quicraft.ConfigChangeOption) (*quicraft.RequestState, error) {

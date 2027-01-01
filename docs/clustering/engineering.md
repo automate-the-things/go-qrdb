@@ -131,7 +131,11 @@ through `lifecycle.NodeServiceOptions` and `lifecycle.IntroduceWaitingNode`.
 - The identity compared with the join ledger is always the certificate's. The
   request body is what the node says of itself, and proves nothing.
 - The advertisement goes through `joinadvertise.Advertiser.AdvertiseJoiner`, as
-  the one an enrolment publishes does. A second call renews it.
+  the one an enrolment publishes does. A second call renews it. The record is
+  marked `provisional`, and a call replaces only the record it read, in one
+  transaction: a provisional one, or one whose replica number no committed
+  membership names. An introduction that is answered late therefore leaves a
+  started node's own record, and its lease, as they are.
 - The waiter stops when the node's host knows a leader of the system shard, and
   before the node publishes its own advertisement.
 - The wire version is negotiated in the TLS handshake by ALPN (`qrdb-node/1`),
@@ -657,7 +661,8 @@ func HostMembership(h ShardMembershipReader) MembershipSource
   `clusterenroll.FeatureAdvertiser.AdvertiseJoiner` (implemented by
   `pkg/joinadvertise.Advertiser`, which `pkg/server/lifecycle`'s Noise_NK
   listener and `pkg/server`'s REST `/v1/enroll/join` route both wire from the
-  node's own `service.LeaseServicer` and `service.MVCCKVServicer`) to grant a
+  node's own `service.LeaseServicer`, `service.MVCCKVServicer` and
+  `service.TransactionServicer`) to grant a
   short lease (`joinadvertise.DefaultTTL`, 15 minutes) and write a
   `cluster.Member` record under `featuregate.AdvertisementPrefix` keyed by
   the claimed replica ID, with the claimed features filtered to the names
@@ -667,7 +672,7 @@ func HostMembership(h ShardMembershipReader) MembershipSource
   substitute for the node's own advertisement: it lapses with its lease, and
   once the node is a member and running, its own gate replaces it. When the
 state machine has no lease support, `joinadvertise.New` writes the joiner
-record with a plain Put instead; such a record does not lapse, and the member
+record with a plain conditional write instead; such a record does not lapse, and the member
 deletes it once its own release is recorded (`Gate.StartAdmission`, which a
 node without leases starts in place of `Gate.Start`). A
   `FeatureAdvertiser` failure is logged, not fatal -- the certificate

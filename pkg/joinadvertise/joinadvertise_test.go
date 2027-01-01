@@ -46,6 +46,13 @@ import (
 // implementations, not a hand-rolled double standing in for them.
 func newTestServices(t *testing.T) (service.LeaseServicer, service.MVCCKVServicer) {
 	t.Helper()
+	host := newTestHost(t)
+	return service.NewLeaseService(host, 1), service.NewMVCCKVService(host, 1)
+}
+
+// newTestHost is the in-memory local engine the services run on.
+func newTestHost(t *testing.T) service.Host {
+	t.Helper()
 	stg, err := lifecycle.NewLocalStorage(database.BackendMemory, t.TempDir(), nil, qrdbconfig.StorageConfig{})
 	if err != nil {
 		t.Fatalf("NewLocalStorage: %v", err)
@@ -56,8 +63,7 @@ func newTestServices(t *testing.T) (service.LeaseServicer, service.MVCCKVService
 	if err != nil {
 		t.Fatalf("NewLocalEngine: %v", err)
 	}
-	host := backend.NewLocalBackend(eng)
-	return service.NewLeaseService(host, 1), service.NewMVCCKVService(host, 1)
+	return backend.NewLocalBackend(eng)
 }
 
 func TestNew_NilWithoutBothServices(t *testing.T) {
