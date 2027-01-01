@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
+	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
@@ -108,6 +109,29 @@ func TestBuildClusteredRaftConfigs_FounderTransport(t *testing.T) {
 	requireTransport(t, routable, nil, false)
 
 	requireTransport(t, tuningTestConfig(t), mtls, false)
+}
+
+// TestBuildClusteredRaftConfigs_FounderSigningJoinsNeedsAFixedPort: a founder
+// that signs joins is refused on port 0 as a multi-member node is. One that
+// signs none has no transport there, so its port is never bound.
+func TestBuildClusteredRaftConfigs_FounderSigningJoinsNeedsAFixedPort(t *testing.T) {
+	der, _ := selfSignedIdentity(t)
+	mtls := &RaftMTLSConfig{Cert: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})}
+
+	for _, tc := range []struct{ field, raft, listen string }{
+		{field: "raft.raft_address", raft: "127.0.0.1:0", listen: "127.0.0.1:63901"},
+		{field: "raft.listen_address", raft: "127.0.0.1:63901", listen: "0.0.0.0:0"},
+	} {
+		cfg := tuningTestConfig(t)
+		cfg.Raft.RaftAddress, cfg.Raft.ListenAddress = tc.raft, tc.listen
+		requireTransport(t, cfg, mtls, false)
+
+		cfg.ClusterJoin.Enabled = true
+		_, _, _, err := buildClusteredRaftConfigs(cfg, singleMember(), mtls, nil)
+		var cfgErr *ConfigError
+		require.ErrorAs(t, err, &cfgErr)
+		require.Equal(t, tc.field, cfgErr.Field)
+	}
 }
 
 // requireTransport builds the Raft configuration of a node alone in its

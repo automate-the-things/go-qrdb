@@ -4,11 +4,12 @@ Changed:
   alone in its peer list runs its Raft transport from its first start when it
   holds a Raft certificate and either signs joins (`--cluster-join-enabled`) or
   has a Raft address that another host can dial. It then uses the ordinary
-  election timing, and a second node is added while it keeps running. A node on
-  a loopback Raft address that signs no joins still has no transport, unless
-  its Raft log names another member: a founder that has grown keeps its
-  transport, whatever it is started with. A node
-  started with `--join` always has one, so it needs a fixed Raft port. Like
+  election timing, and a second node is added while it keeps running. A node
+  that signs joins needs a fixed port in its Raft and its listen address: on
+  port 0 it does not start. A node on a loopback Raft address that signs no
+  joins still has no transport, unless its Raft log names another member: a
+  founder that has grown keeps its transport, whatever it is started with. A
+  node started with `--join` always has one, so it needs a fixed Raft port. Like
   every node with a transport, a `qrdbd` founder answers with a retryable
   `SEAL_STATE_UNCONFIRMED` for a moment after its start, until it has read which
   features its cluster has activated. An embedded founder is handed out by

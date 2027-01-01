@@ -214,6 +214,42 @@ func TestInitializeNode_FounderTransport(t *testing.T) {
 	}
 }
 
+// TestInitializeNode_FounderSigningJoinsNeedsAFixedPort: a daemon alone in its
+// peer list that signs joins is refused on port 0 as a multi-node one is, and
+// before any host directory is created. One that signs none has no transport
+// there, so its port is never bound.
+func TestInitializeNode_FounderSigningJoinsNeedsAFixedPort(t *testing.T) {
+	bundle, err := generateCATLS()
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		field  string
+		mutate func(f *startFlags)
+	}{
+		{field: "--raft-address", mutate: func(f *startFlags) { f.raftAddress = "127.0.0.1:0" }},
+		{field: "--listen", mutate: func(f *startFlags) { f.listen = "127.0.0.1:0" }},
+	} {
+		t.Run(tc.field, func(t *testing.T) {
+			f := singleNodeIdentityFlags(t, nil)
+			f.clusterJoinEnabled = true
+			tc.mutate(f)
+			_, err := initializeNode(context.Background(), f, bundle, nil, audit.FailClosed)
+			var zero *cluster.RaftPortZeroError
+			require.ErrorAs(t, err, &zero)
+			require.Equal(t, tc.field, zero.Field)
+			_, statErr := os.Stat(filepath.Join(f.dataDir, "wal"))
+			require.ErrorIs(t, statErr, os.ErrNotExist)
+
+			f = singleNodeIdentityFlags(t, nil)
+			tc.mutate(f)
+			host, err := initializeNode(context.Background(), f, bundle, nil, audit.FailClosed)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = host.Close() })
+			require.Empty(t, host.NodeIdentity())
+		})
+	}
+}
+
 // TestInitializeNode_GrownFounderKeepsItsTransport: a founder that admitted a
 // second member while it signed joins is started again signing none. Its Raft
 // log still names that member, so the host keeps its transport, whichever
