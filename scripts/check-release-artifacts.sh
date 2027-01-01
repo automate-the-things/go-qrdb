@@ -23,10 +23,14 @@
 # record the name's GOOS and GOARCH, CGO_ENABLED=0, -trimpath=true and every
 # release tag in -tags, and no vcs setting: a -buildvcs build records the
 # checkout's state, so its bytes are not a function of the commit alone
-# (docs/release/architecture.md "Reproducible builds"). The -fips variant must record GOFIPS140=<module> (the
-# setting Go writes when GOFIPS140 selects the FIPS 140-3 module at build
-# time); the plain one must record none, or off -- a build with
-# GOFIPS140=off records no GOFIPS140 setting at all. The ELF header's
+# (docs/release/architecture.md "Reproducible builds"). The -fips variant must record the module this
+# script pins, GOFIPS140=v1.26.0-cd900eea (what Go writes when GOFIPS140=v1.26.0
+# selects the module at build time: the version and the hash of its frozen
+# source, so an earlier iteration of v1.26.0 is refused too); the plain one must
+# record none, or off -- a build with GOFIPS140=off records no GOFIPS140 setting
+# at all. The pin is a literal here, apart from the Makefile's
+# RELEASE_FIPS_MODULE, and the two must agree: a change of the build variable
+# alone fails the release. The ELF header's
 # e_machine must be the name's goarch: 62 for amd64, 183 for arm64. A goarch
 # with no known ELF machine, or a goos that does not produce ELF, is refused
 # before anything is checked: the script refuses what it cannot check.
@@ -46,7 +50,8 @@
 #   CRA_PLATFORMS    space-separated goos/goarch list
 #   CRA_BINARIES     space-separated binary names (SERVER_BINARY CLIENT_BINARY)
 #   CRA_SUMS         1 = also check SHA256SUMS, 0 = skip it
-#   CRA_FIPS_MODULE  RELEASE_FIPS_MODULE, the GOFIPS140 of the -fips variant
+#   CRA_FIPS_MODULE  RELEASE_FIPS_MODULE, the GOFIPS140 the -fips variant was
+#                    built with; anything but this script's pin is refused
 #   CRA_TAGS         RELEASE_TAGS, space-separated
 #   GO               go toolchain (default go)
 #
@@ -56,6 +61,11 @@
 set -eu
 
 me=check-release-artifacts
+# The -fips variant's module: Built on the Go Cryptographic Module v1.26.0,
+# NIST certificate 5581, run in its approved mode. fips_pin is the GOFIPS140
+# that selects it, fips_recorded what `go version -m` reports for it.
+fips_pin=v1.26.0
+fips_recorded=v1.26.0-cd900eea
 dir=${CRA_DIR:?CRA_DIR is not set}
 ver=${CRA_VERSION:?CRA_VERSION is not set}
 platforms=${CRA_PLATFORMS:?CRA_PLATFORMS is not set}
@@ -70,11 +80,10 @@ case "$sums" in 0 | 1) ;; *)
 	exit 2
 	;;
 esac
-case "$module" in off)
-	echo "$me: CRA_FIPS_MODULE is off; the -fips variant needs a FIPS module" >&2
+if [ "$module" != "$fips_pin" ]; then
+	echo "$me: CRA_FIPS_MODULE is $module, want $fips_pin, the module the -fips variant is pinned to" >&2
 	exit 2
-	;;
-esac
+fi
 
 # elf_machine <goarch> prints the ELF e_machine the goarch builds for.
 elf_machine() {
@@ -184,7 +193,7 @@ EOF
 	fi
 
 	if [ "$is_fips" -eq 1 ]; then
-		setting GOFIPS140 "$seen_fips" "$got_fips" "$module"
+		setting GOFIPS140 "$seen_fips" "$got_fips" "$fips_recorded"
 	elif [ "$seen_fips" -eq 1 ] && [ "$got_fips" != off ]; then
 		finding "$name" "GOFIPS140 is $got_fips, want off or none"
 	fi
