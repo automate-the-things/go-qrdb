@@ -2478,9 +2478,10 @@ func (s *kvUserStore) deleteUser(ctx context.Context, id uint64, guard func(*Use
 	}
 	committed = true
 	// Only the call whose conditional delete removed the record gets here, so
-	// the account's slot is freed once.
+	// the account's slot is freed once. Deferred: a release may retry past the
+	// caller's deadline, which the steps below still depend on.
 	if s.quota != nil {
-		s.quota.Release(ctx, existing.TenantID, quota.ResourceUsers)
+		defer s.quota.Release(ctx, existing.TenantID, quota.ResourceUsers)
 	}
 
 	// Release the claim. A stale one would keep routing the id to a tenant
