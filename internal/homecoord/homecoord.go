@@ -57,3 +57,19 @@ func OnSealingUnlessBegun(b *seal.StorageBarrier, fn func(context.Context) error
 func SameIncarnation(t, other *seal.TenantBarrier) bool {
 	return sealhook.SameIncarnation(t, other)
 }
+
+// KeepBootstrapRecords makes keeper the keeper of the bootstrap record of
+// every tenant barrier registry holds now or later: each init and re-wrap
+// writes the record, and each unseal checks it before the barrier serves. A
+// tenant already open is checked at once and sealed when its record is
+// refused.
+func KeepBootstrapRecords(registry *seal.BarrierRegistry, keeper sealhook.BootstrapRecordKeeper) {
+	sealhook.KeepBootstrapRecords(registry, keeper)
+}
+
+// ForgetBootstrapRecord deletes the bootstrap record stored beside the sealed
+// root key at rootKeyPath, for a caller that replaces that key without opening
+// a barrier. The next unseal writes the new key's record.
+func ForgetBootstrapRecord(ctx context.Context, backend seal.StorageBackend, rootKeyPath string) error {
+	return sealhook.ForgetBootstrapRecord(ctx, backend, rootKeyPath)
+}

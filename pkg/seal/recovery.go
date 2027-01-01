@@ -211,6 +211,9 @@ func (b *StorageBarrier) unsealFromRootKey(ctx context.Context, rootKey *secure.
 	if err := b.unsealEpochBarrier(ctx, recStrat, Credentials{}); err != nil {
 		return err
 	}
+	if err := b.checkBootstrapRecord(ctx, &sealed); err != nil {
+		return b.refuseOpenedKey(active, err)
+	}
 	release()
 
 	b.activeStrategy.Store(active)

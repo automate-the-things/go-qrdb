@@ -438,7 +438,7 @@ func (b *StorageBarrier) wrapArmedRootKey(ctx context.Context, a *shamirArming, 
 	if !bytes.Equal(digest, a.digest) {
 		return &InvalidRosterError{Reason: "the armed roster does not re-encode to the digest it was armed with"}
 	}
-	if err := b.base.Put(ctx, b.wrappedKeyPath(DomainUnseal), blob); err != nil {
+	if err := b.putWrappedRootKey(ctx, DomainUnseal, rootKey, blob); err != nil {
 		return err
 	}
 	if a.wrapped != nil {
@@ -446,5 +446,5 @@ func (b *StorageBarrier) wrapArmedRootKey(ctx context.Context, a *shamirArming, 
 			return err
 		}
 	}
-	return b.recordShamirParams(ctx, a.roster.Threshold, a.roster.Total)
+	return b.recordShamirParams(ctx, rootKey, a.roster.Threshold, a.roster.Total)
 }

@@ -496,7 +496,10 @@ func (b *StorageBarrier) DeleteRootKey(ctx context.Context) error {
 	if err := b.base.Delete(ctx, b.wrappedKeyPath(DomainUnseal)); err != nil && !isSecretNotFound(err) {
 		return err
 	}
-	return nil
+	if b.records.Load() == nil {
+		return nil
+	}
+	return forgetBootstrapRecord(ctx, b.base, b.config.RootKeyPath)
 }
 
 // isSecretNotFound reports whether err signals a missing backend key,
@@ -819,7 +822,9 @@ func (b *StorageBarrier) AdoptMigratedRootKey(ctx context.Context, target *Stora
 	// ordering comment above): its presence is the boot marker, and for a
 	// Shamir target it must only ever be observed alongside an already-durable
 	// wrapped blob.
-	if err := b.base.Put(ctx, b.config.RootKeyPath, blob); err != nil {
+	if err := b.adoptBootstrapRecord(ctx, target, sealed, func() error {
+		return b.base.Put(ctx, b.config.RootKeyPath, blob)
+	}); err != nil {
 		if !keepRecovery {
 			// The canonical blob still names the source's key, so the
 			// marker already reads as "not committed"; removing it is tidy,
