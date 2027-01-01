@@ -2041,13 +2041,18 @@ func (s *PebbleStateMachine) Lookup(_ context.Context, query interface{}) (inter
 		return index.IndexDefinition{Owner: s.indexOwners[q.IndexName], ValueType: s.indexValueTypes[q.IndexName]}, nil
 
 	case index.IndexPageRequest:
-		if _, ok := s.indexes[q.IndexName]; !ok {
+		idx, ok := s.indexes[q.IndexName]
+		if !ok {
 			return nil, &index.NotFoundError{Name: q.IndexName}
 		}
-		return nil, &index.PageUnsupportedError{
-			IndexName: q.IndexName,
-			Reason:    "this state machine does not serve index pages",
+		reason := "this state machine does not serve index pages"
+		// A text index at another encoding than TextEncodingVersion is
+		// refused by that encoding (SPEC row index-paging). A numeric index
+		// has no text encoding.
+		if enc := index.TextEncodingOf(idx); s.indexValueTypes[q.IndexName] != index.IndexValueTypeNumeric && enc != index.TextEncodingVersion {
+			reason = fmt.Sprintf("its text entries are recorded at encoding version %d, which does not sort by value, and %s", enc, reason)
 		}
+		return nil, &index.PageUnsupportedError{IndexName: q.IndexName, Reason: reason}
 
 	case index.IndexListRequest:
 		names := make([]string, 0, len(s.indexes))

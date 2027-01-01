@@ -69,9 +69,10 @@ func (e *CertificateLoadError) Unwrap() error {
 type TLSBuildOptions struct {
 	// Custom is a pre-built tls.Config that takes precedence over all
 	// file-based fields. BuildTLSConfig returns a clone of it, never
-	// the caller's own pointer, with the ALPN protocols appended and/or
-	// GetClientCertificate applied over a lone static certificate -- see
-	// BuildTLSConfig's own doc comment for why the latter matters.
+	// the caller's own pointer, with ServerName set, the ALPN protocols
+	// appended and/or GetClientCertificate applied over a lone static
+	// certificate -- see BuildTLSConfig's own doc comment for why the
+	// latter matters.
 	Custom *tls.Config
 
 	// Enabled controls whether a file-based configuration is built when
@@ -91,6 +92,12 @@ type TLSBuildOptions struct {
 	// KeyFile is the path to the PEM-encoded private key for CertFile.
 	// It is only loaded when CertFile is also set.
 	KeyFile string
+
+	// ServerName is the name sent as SNI and checked against the server's
+	// certificate. It overrides the ServerName of a Custom config. When
+	// empty, a Custom config keeps its own and otherwise the transport
+	// uses the host it dials.
+	ServerName string
 
 	// NextProtos lists ALPN protocols the connection must advertise
 	// (e.g. "qrdb-quic/3" for the QUIC transport). Protocols already
@@ -132,6 +139,9 @@ func BuildTLSConfig(opts TLSBuildOptions) (*tls.Config, error) {
 		cfg.NextProtos = slices.Clone(cfg.NextProtos)
 		needsALPN := len(opts.NextProtos) != 0
 		needsClientCertFix := len(cfg.Certificates) == 1 && cfg.GetClientCertificate == nil
+		if opts.ServerName != "" {
+			cfg.ServerName = opts.ServerName
+		}
 		if needsALPN {
 			cfg.NextProtos = mergeALPN(cfg.NextProtos, opts.NextProtos)
 		}
@@ -148,7 +158,7 @@ func BuildTLSConfig(opts TLSBuildOptions) (*tls.Config, error) {
 		return nil, nil
 	}
 
-	client := tlsconfig.ClientOptions{NextProtos: opts.NextProtos}
+	client := tlsconfig.ClientOptions{ServerName: opts.ServerName, NextProtos: opts.NextProtos}
 
 	// Load CA certificate pool.
 	if opts.CAFile != "" {
