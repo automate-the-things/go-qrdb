@@ -22,10 +22,8 @@ Four layers, in order:
 4. CLI flags **explicitly set** — a flag left at its own default does not
    overwrite what the layers below said.
 
-Layer 3 is applied by the config loader, so it needs `--config` to point at a
-file. Without one, only defaults and flags apply. The SPEC row
-stored-configuration reads the environment with or without a file and
-generates every flag from its key ([architecture.md](architecture.md#what-the-spec-row-stored-configuration-changes)).
+The environment is read with or without a file. An empty variable counts as
+not set.
 
 The file is decoded **strictly**: a key that names no field in the schema —
 misspelled, or left over from a renamed or removed setting — refuses the
@@ -35,64 +33,31 @@ file rather than loading with that key silently having no effect:
 config: unknown key "storage.cach_size" in /etc/qrdb/qrdb.yaml:14
 ```
 
-## Flag to YAML mapping
+Every error is reported at once: the unknown keys, each variable whose value
+does not parse and each failed check, one to a line.
 
-| CLI flag | YAML path |
+## Flags
+
+Every configuration key has one flag, named after the key with dots and
+underscores as dashes: `raft.data_dir` is `--raft-data-dir`. The flag, the
+variable, the type and the default of every key are in
+[All Keys](../12-configuration.md#all-keys), generated from the same
+declaration the flags are. A list of strings is separated by commas; any other
+list or map is written as YAML. A flag given twice holds the last value.
+
+`qrdbd start --help` lists the flags of the keys a node sets for itself;
+`--help-all` adds those that every node of a cluster sets to the same value.
+
+These flags are input of `start` itself and have no key:
+
+| Flag | Meaning |
 |---|---|
-| `--config` | *(names the YAML file)* |
-| `--server-host` | `server.host` |
-| `--server-admin-port` | `server.admin_port` |
-| `--server-grpc-port` | `server.grpc_port` |
-| `--server-secure-memory-budget-mib` | `server.secure_memory_budget_mib` |
-| `--protocols-rest` | `protocols.rest` |
-| `--protocols-grpc` | `protocols.grpc` |
-| `--data-dir` | `raft.data_dir` |
-| `--raft-deployment-id` | `raft.deployment_id` |
-| `--shard-id` | `raft.shard_id` |
-| `--replica-id` | `raft.replica_id` |
-| `--raft-address` | `raft.raft_address` |
-| `--raft-listen-address` | `raft.listen_address` |
-| `--raft-peers` | `raft.peers` |
-| `--raft-member-identities` | `raft.member_identities` |
-| `--raft-join` | `raft.join` |
-| `--raft-snapshot-entries` | `raft.snapshot_entries` |
-| `--raft-compaction-overhead` | `raft.compaction_overhead` |
-| `--raft-max-in-mem-log-size` | `raft.max_in_mem_log_size` |
-| `--raft-max-total-in-mem-log-size` | `raft.max_total_in_mem_log_size` |
-| `--raft-sm-type` | `raft.sm_type` — `pebble` (default), `mvcc`, `memory`, `standard`, `concurrent`, `fast`, `disk` or `highperf`; every type serves transactions, guarded batches and durable leases ([what differs](../run-modes/architecture.md#raft--single--or-multi-node)). `regular` is refused at start (`SMLeasesUnsupportedError`): it keeps no leases, which cluster membership requires; use `standard` |
-| `--raft-sm-backend` | `raft.sm_backend` |
-| `--raft-sm-storage` | `raft.sm_storage` |
-| `--raft-lease-read` | `raft.lease_read` |
-| `--raft-check-quorum` | `raft.check_quorum` |
-| `--tls-ca-file` | `tls.ca_file` |
-| `--tls-cert-file` | `tls.cert_file` |
-| `--tls-key-file` | `tls.key_file` |
-| `--log-level` | `logging.level` |
-| `--logging-format` | `logging.format` |
-| `--discovery-method` | `discovery.method` |
-| `--bootstrap-noise-host` | `bootstrap.noise_host` |
-| `--bootstrap-noise-port` | `bootstrap.noise_port` |
-| `--discovery-multicast-secret` | `discovery.multicast_secret` |
-| `--discovery-dns-domain` | `discovery.dns_domain` |
-| `--auth-enabled` | `auth.enabled` |
-| `--debug-raft` | *(forces `logging.level: debug`)* |
-| `--server-advertise-host` | `server.advertise_host` |
-| `--tls-client-auth` | `tls.client_auth` |
-| `--protocols-quic` | `protocols.quic` |
-| `--protocols-http3` | `protocols.http3` |
-| `--server-quic-port` | `server.quic_port` |
-| `--protocols-mcp` | `protocols.mcp` |
-| `--mcp-port` | `mcp.port` |
-| `--mcp-endpoint` | `mcp.endpoint` |
-| `--protocols-unix` | `protocols.unix` |
-| `--unix-socket-path` | `unix.socket_path` |
-| `--discovery-multicast-group` | `discovery.multicast_group` |
-| `--discovery-dns-service` | `discovery.dns_service` |
-| `--discovery-dns-proto` | `discovery.dns_proto` |
-| `--auth-cluster-trust-domain` | `auth.cluster_trust_domain` |
-
-The table covers the general flags; the feature-specific flags listed below
-map in their own folders.
+| `--config` | the YAML file |
+| `--debug-raft` | forces `logging.level: debug` |
+| `--backup-dir` | directory of the backups ([../backup-restore/cli.md](../backup-restore/cli.md)) |
+| `--backup-key-dir`, `--dek-key-dir` | key directories ([../key-wrapping/cli.md](../key-wrapping/cli.md)) |
+| `--restore-backup-id`, `--restore-decryption-key-file`, `--allow-plaintext-restore` | restore at start ([../backup-restore/cli.md](../backup-restore/cli.md)) |
+| `--help-all` | the help with the flags of every key |
 
 `qrdbd` exits `0` on success and `1` on any error, which it prints to stderr;
 a configuration that fails to load or validate is one such error.
@@ -124,7 +89,7 @@ Feature-specific flags are documented in their own folders: `--mode`
 Every `qrdbd start` flag that configures the Raft layer, with the `raft.*` key
 and environment variable that set the same value. Every `raft.*` key takes
 `QRDB_RAFT_<KEY>` (`raft.lease_read` → `QRDB_RAFT_LEASE_READ`); like any
-environment override it is read only with `--config`. [user.md](user.md#raft-settings)
+environment override it is read with or without `--config`. [user.md](user.md#raft-settings)
 has an example `raft:` section.
 
 Two defaults depend on whether `--config` is given. Without it, `--raft-listen-address` is
@@ -134,13 +99,13 @@ Both forms describe a single-node cluster.
 
 | Flag | YAML key / env var | Type | Default | Validation | Effect |
 |---|---|---|---|---|---|
-| `--data-dir` | `raft.data_dir` / `QRDB_RAFT_DATA_DIR` | string | `./data` | must not be empty | Base directory for Raft state: the WAL in `wal/`, host metadata in `nodehost/`. With `--discovery-method` other than `static` and no `--config`, an unset value becomes `./data/<replica-id>`. |
+| `--raft-data-dir` | `raft.data_dir` / `QRDB_RAFT_DATA_DIR` | string | `./data` | must not be empty | Base directory for Raft state: the WAL in `wal/`, host metadata in `nodehost/`. With `--discovery-method` other than `static` and no `--config`, an unset value becomes `./data/<replica-id>`. |
 | `--raft-deployment-id` | `raft.deployment_id` / `QRDB_RAFT_DEPLOYMENT_ID` | uint64 | `1` | none | Isolates Raft clusters on the same network. Set the same value on every node of a cluster. |
-| `--shard-id` | `raft.shard_id` / `QRDB_RAFT_SHARD_ID` | uint64 | `1` (`shard.ShardKV`) | raft mode: greater than 0 and below 1000 (`shard.UserMin`) | ID of the node's own Raft group, the system shard. IDs from 1000 up are issued to databases. The flag's help text calls it deprecated; leave it at 1. |
-| `--replica-id` | `raft.replica_id` / `QRDB_RAFT_REPLICA_ID` | uint64 | `1` | raft mode: greater than 0 | This node's replica ID in the shard; unique per node. With `--discovery-method` other than `static` and no `--config`, an unset value is generated at random. |
-| `--raft-address` | `raft.raft_address` / `QRDB_RAFT_RAFT_ADDRESS` | `host:port` | `127.0.0.1:63001` | raft mode: must not be empty | Address peers dial for Raft traffic (QUIC over UDP). Its host is the default `server.advertise_host`. |
+| `--raft-shard-id` | `raft.shard_id` / `QRDB_RAFT_SHARD_ID` | uint64 | `1` (`shard.ShardKV`) | raft mode: greater than 0 and below 1000 (`shard.UserMin`) | ID of the node's own Raft group, the system shard. IDs from 1000 up are issued to databases. Leave it at 1. |
+| `--raft-replica-id` | `raft.replica_id` / `QRDB_RAFT_REPLICA_ID` | uint64 | `1` | raft mode: greater than 0 | This node's replica ID in the shard; unique per node. With `--discovery-method` other than `static` and no `--config`, an unset value is generated at random. |
+| `--raft-raft-address` | `raft.raft_address` / `QRDB_RAFT_RAFT_ADDRESS` | `host:port` | `127.0.0.1:63001` | raft mode: must not be empty | Address peers dial for Raft traffic (QUIC over UDP). Its host is the default `server.advertise_host`. |
 | `--raft-listen-address` | `raft.listen_address` / `QRDB_RAFT_LISTEN_ADDRESS` | `host:port` | flag: `0.0.0.0:63001`; YAML: empty, meaning `raft.raft_address` | none | Bind address of the Raft transport. |
-| `--raft-peers` | `raft.peers` / `QRDB_RAFT_PEERS` | flag: list, repeated or comma-separated; YAML: comma-separated string | flag: empty; YAML: `1=127.0.0.1:63001` | each entry `replicaID=host:port`, else `PeerParseError` at start; standalone mode: at most one entry | Initial voting membership. None or one entry is a single-node cluster. |
+| `--raft-peers` | `raft.peers` / `QRDB_RAFT_PEERS` | comma-separated string | flag: empty; YAML: `1=127.0.0.1:63001` | each entry `replicaID=host:port`, else `PeerParseError` at start; standalone mode: at most one entry | Initial voting membership. None or one entry is a single-node cluster. |
 | `--raft-member-identities` | `raft.member_identities` / `QRDB_RAFT_MEMBER_IDENTITIES` | same shapes as `--raft-peers` | empty | each entry `replicaID=spki:<hex>`; required on a multi-node replica | Raft identities of the other replicas ([../clustering/user.md](../clustering/user.md)). Ignored on a single-node cluster. |
 | `--raft-join` | `raft.join` / `QRDB_RAFT_JOIN` | bool | `false` | refused in standalone mode | Join an existing cluster rather than form a new one. |
 | `--raft-snapshot-entries` | `raft.snapshot_entries` / `QRDB_RAFT_SNAPSHOT_ENTRIES` | uint64 | `0`, which go-quicraft replaces with its default, 100000 | go-quicraft refuses the shard at start unless the effective value exceeds the effective `compaction_overhead` | Applied entries between automatic snapshots. `0` does **not** turn snapshots off; `18446744073709551615` (go-quicraft's `SnapshotsDisabled`) does, except the ones a set `--raft-max-in-mem-log-size` starts. |
@@ -154,10 +119,9 @@ Both forms describe a single-node cluster.
 | `--raft-check-quorum` | `raft.check_quorum` / `QRDB_RAFT_CHECK_QUORUM` | bool | `true` | turning it off also needs `lease_read` off | The leader steps down when it cannot reach a quorum within an election timeout. go-quicraft calls turning it off unsafe in production. |
 | `--debug-raft` | none | bool | `false` | none | Raises the log level to `debug`, which includes Raft protocol logging. |
 
-The validation column is enforced in two places. A value from the file or the
-environment is checked at config load and refused with a `ValidationError`
-naming the key. A value from a flag is not checked at config load. The checks
-that go-quicraft makes when the shard starts apply to both.
+A value from the file, the environment or a flag is checked when the
+configuration is loaded and refused with a `ValidationError` naming the key.
+The checks go-quicraft makes come later, when the shard starts.
 
 No flag or key sets election or heartbeat timing (`ElectionRTT`,
 `HeartbeatRTT`, `RTTMillisecond`) or pre-vote. A networked node runs
@@ -179,10 +143,10 @@ shorter tuning instead (`cluster.ApplyTransportlessHostTuning`).
 | `QRDB_SERVER_SECURE_MEMORY_BUDGET_MIB` | `server.secure_memory_budget_mib` |
 | `QRDB_BOOTSTRAP_NOISE_HOST` | `bootstrap.noise_host` |
 
-The last three are examples of the general rule, not a closed list: with
-`--config` in play, **any** config key can be overridden by
-`QRDB_<PATH_UPPER_CASED>`. The rows above `QRDB_SEAL_SHARE_TTL` are different —
-they are command-scoped bindings that do not go through the config file.
+The rows from `QRDB_SEAL_SHARE_TTL` on are examples of the general rule, not a
+closed list: **any** config key can be overridden by
+`QRDB_<PATH_UPPER_CASED>`. The rows above it are different — they are inputs of
+`qrdb init` that do not go through the config file.
 
 One variable is neither: `QRDB_SECURE_ALLOW_PROCESS_INSPECTION` has no config
 key or flag at all, by design. `start` reads it from the environment to leave
@@ -206,7 +170,7 @@ qrdbd start --config /etc/qrdb/qrdb.yaml --server-host 127.0.0.1
 `server.host` is a **bind** host. The address peers and clients dial is
 `server.advertise_host` (`--server-advertise-host`), which also supplies the admin URL
 this node publishes for itself in the leader-forward peer registry; it defaults
-to the host portion of `--raft-address`.
+to the host portion of `--raft-raft-address`.
 
 The Noise enrollment listener follows `server.host` unless
 `bootstrap.noise_host` says otherwise.
@@ -247,12 +211,9 @@ raise the limit (`ulimit -l`, `LimitMEMLOCK=` in the systemd unit, or
 [../deployment/](../deployment/) for shipping those caps.
 
 A negative value, or one large enough to overflow converting MiB to bytes, is
-refused. From the config file or `QRDB_SERVER_SECURE_MEMORY_BUDGET_MIB` it is
-refused at config load with a `ValidationError` naming
-`server.secure_memory_budget_mib`; from the `--server-secure-memory-budget-mib` flag,
-which does not pass through config validation, `start` refuses it with a
-`SecureMemoryBudgetError` before any other startup work. Either way it never
-reaches the allocator.
+refused when the configuration is loaded, wherever it was set, with a
+`ValidationError` naming `server.secure_memory_budget_mib`. It never reaches the
+allocator.
 
 ### Locked memory outside the budget
 
@@ -294,7 +255,7 @@ move them:
 
 | Service | Port | Field | Flag |
 |---|---|---|---|
-| Raft | 63001 | `raft.listen_address` / `raft.raft_address` | `--raft-listen-address` / `--raft-address` |
+| Raft | 63001 | `raft.listen_address` / `raft.raft_address` | `--raft-listen-address` / `--raft-raft-address` |
 | REST/admin | 63002 | `server.admin_port` | `--server-admin-port` |
 | gRPC | 63003 | `server.grpc_port` | `--server-grpc-port` |
 | Native QUIC | 63004 | `server.quic_port` | `--server-quic-port` |

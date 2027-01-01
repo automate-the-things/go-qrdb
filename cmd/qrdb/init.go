@@ -117,7 +117,7 @@ rejected when --barrier-strategy is "none". A fresh node's system barrier
 cannot be brought up any other way: ` + "`barrier init`" + ` refuses it and
 names this command instead.
 
-Canonical environment variables (Viper-bound):
+Environment variables, each overridden by its flag:
   QRDB_BARRIER_STRATEGY    equivalent to --barrier-strategy
   QRDB_PASSPHRASE          equivalent to --passphrase
   QRDB_SHARES              equivalent to --shares

@@ -29,10 +29,10 @@ Four layers, in this order:
 qrdbd start --config /etc/qrdb/qrdb.yaml
 ```
 
-Layer 3 is read while the config file is loaded, so it needs `--config`. If you
-start the daemon with no config file, only the defaults and your flags apply —
-an otherwise empty file is enough to turn the environment layer on. The SPEC
-row stored-configuration removes the need for a file.
+The environment is read with or without a config file. An empty variable counts
+as not set. Every field has a flag named after it: `server.host` is
+`--server-host`; `qrdbd start --help-all` lists them. If something is wrong, the
+daemon refuses to start and lists every mistake at once.
 
 ## A minimal file
 
@@ -142,12 +142,10 @@ server:
 ```
 
 or `--server-secure-memory-budget-mib 128`. `QRDB_SERVER_SECURE_MEMORY_BUDGET_MIB=128`
-also works, but only alongside `--config`: environment variables override the
-loaded config file and are not read without one. A value your host's limit cannot satisfy makes `start` fail immediately,
+also works. A value your host's limit cannot satisfy makes `start` fail immediately,
 naming the limit and how to raise it, rather than starting with less
-protection than configured. A negative number is refused before the server
-starts: at config load when it comes from the file or the environment, and by
-`start` itself when it comes from the flag.
+protection than configured. A negative number is refused when the configuration
+is loaded, wherever it was set.
 
 **Not covered by the budget:** a few things lock memory outside it — sealing a
 secret, and Shamir shares submitted during a barrier unseal. See

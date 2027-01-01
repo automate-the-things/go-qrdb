@@ -24,7 +24,7 @@ go-qrdb is dual-licensed:
 The same `qrdbd` binary (tags `codec_json raft qrdb_sql qrdb_mysql
 qrdb_vector`), started once with `--mode standalone` and once with
 `--mode raft` as a one-replica group (`--discovery-method static --raft-peers 1=<addr>
---shard-id 1 --replica-id 1`). Everything else is identical: the config file
+--raft-shard-id 1 --raft-replica-id 1`). Everything else is identical: the config file
 (a pebble `default` database), `--raft-sm-type mvcc`, the gRPC and MySQL listeners, mTLS,
 and the work directory on the same disk. KV writes use the client's default
 write option, `Sync`, in both modes.

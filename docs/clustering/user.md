@@ -774,7 +774,7 @@ on rotation, not a plain file. qrdb writes `ca.pem`, `node-cert.pem`,
 `node-key.pem`, `ca-key.pem` and its enrollment/role files into the data
 directory, and refuses rather than silently replacing the kubelet's
 symlink itself with a plain file, which severs that path from the
-Secret's rotation from then on. Point `--data-dir` at a writable volume
+Secret's rotation from then on. Point `--raft-data-dir` at a writable volume
 (an `emptyDir` or a
 `PersistentVolumeClaim`) instead of a Secret mount, or copy the Secret's
 contents into one with an init container before qrdb starts. See

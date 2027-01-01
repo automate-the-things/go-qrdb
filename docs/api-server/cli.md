@@ -26,8 +26,8 @@ qrdbd start \
 The per-database etcd listener is configured on the database, not here — see
 [../etcd-compatibility/cli.md](../etcd-compatibility/cli.md).
 
-gRPC-Web has no flag: it is the `server.grpc_web` block of the configuration
-file `qrdbd start --config` reads, served on the REST listener under
+gRPC-Web is the `server.grpc_web` block of the configuration, whose keys have
+the flags `--server-grpc-web-…` of `qrdbd start`. It is served on the REST listener under
 `/grpc-web/` — see [user.md](user.md#calling-from-a-browser--grpc-web). It is a
 browser transport; `qrdb` never uses it, so it is not a `--transport` value.
 

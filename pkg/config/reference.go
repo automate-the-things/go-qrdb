@@ -26,14 +26,14 @@ func ReferenceTable() (string, error) {
 		return "", err
 	}
 	var table strings.Builder
-	table.WriteString("| Key | Environment variable | Type | Default | Scope |\n|---|---|---|---|---|\n")
+	table.WriteString("| Key | Flag | Environment variable | Type | Default | Scope |\n|---|---|---|---|---|---|\n")
 	for _, key := range keys {
 		def := formatKeyValue(key.defaultValue)
 		if def != "" {
 			def = "`" + strings.ReplaceAll(def, "|", `\|`) + "`"
 		}
-		fmt.Fprintf(&table, "| `%s` | `%s` | %s | %s | %s |\n",
-			key.name, envName(key.name), (&keyFlag{key: key}).Type(), def, key.scope)
+		fmt.Fprintf(&table, "| `%s` | `--%s` | `%s` | %s | %s | %s |\n",
+			key.name, flagName(key.name), envName(key.name), (&keyFlag{key: key}).Type(), def, key.scope)
 	}
 	return table.String(), nil
 }

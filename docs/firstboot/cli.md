@@ -88,7 +88,7 @@ restart strict.
 
 ### Environment variables
 
-All Viper-bound, and equivalent to the flags. No PIN is read from the
+Each is equivalent to its flag; a flag that is set wins. No PIN is read from the
 environment: the PINs come only from a no-echo prompt, a PIN file or stdin.
 
 | Variable | Flag |
