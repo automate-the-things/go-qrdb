@@ -789,6 +789,10 @@ type nodeOptions struct {
 	// the TenantService uses quota.DefaultEntitlements (prefix isolation only).
 	defaultTenantEntitlements *quota.Entitlements
 
+	// plans are the plans the embedding program ships: the node's catalogue
+	// where tenant.plans is not given.
+	plans quota.Catalogue
+
 	// abacPolicies are caller-supplied ABAC policies that decorate the RBAC
 	// authorizer built in buildEmbeddedOpts. When both abacPolicies and
 	// abacPolicyDir are empty the RBAC authorizer is used undecorated.
@@ -1764,6 +1768,9 @@ type Node struct {
 	// defaultTenantEntitlements are forwarded to lifecycle.Infra so the built-in
 	// TenantService permits the isolation modes and features the embedder needs.
 	defaultTenantEntitlements *quota.Entitlements
+
+	// plans is the node's catalogue of plans (nodePlans).
+	plans quota.Catalogue
 
 	// tenantHosts is the IsolationVolume per-tenant Host registry built by
 	// server.BuildTenantInfra when tenantIsolation is true. It is nil for nodes
@@ -3739,6 +3746,10 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 	if err := checkAuthDisabledMethodRules(cfg, nOpts.rateLimitPolicies); err != nil {
 		return nil, err
 	}
+	plans, err := nodePlans(cfg, nOpts.plans)
+	if err != nil {
+		return nil, err
+	}
 	// An objstore section the node would fail to open is refused before
 	// anything is opened or written (row object-storage-provider-seam).
 	if err := checkNodeObjstoreConfig(cfg, true); err != nil {
@@ -3800,6 +3811,7 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 		objectStorageCheck:        nOpts.objectStorageCheck,
 		watchHubOpts:              server.WatchHubOptions(cfg.Watch),
 		defaultTenantEntitlements: nOpts.defaultTenantEntitlements,
+		plans:                     plans,
 		abacPolicies:              nOpts.abacPolicies,
 		abacPolicyDir:             nOpts.abacPolicyDir,
 		abacLiveReload:            nOpts.abacLiveReload,
@@ -4039,6 +4051,10 @@ func NewClusteredNode(ctx context.Context, cfg *qrdbconfig.Config, members map[u
 	if err := checkAuthDisabledMethodRules(cfg, nOpts.rateLimitPolicies); err != nil {
 		return nil, err
 	}
+	plans, err := nodePlans(cfg, nOpts.plans)
+	if err != nil {
+		return nil, err
+	}
 	// backup.destination becomes the backup sink seam; a failed constructor
 	// closes the store it opened, a built node closes it in Close.
 	backupStore, err := openNodeBackupDestination(cfg, nOpts, serverOpts)
@@ -4074,6 +4090,7 @@ func NewClusteredNode(ctx context.Context, cfg *qrdbconfig.Config, members map[u
 		objectStorageCheck:        nOpts.objectStorageCheck,
 		watchHubOpts:              server.WatchHubOptions(cfg.Watch),
 		defaultTenantEntitlements: nOpts.defaultTenantEntitlements,
+		plans:                     plans,
 		abacPolicies:              nOpts.abacPolicies,
 		abacPolicyDir:             nOpts.abacPolicyDir,
 		abacLiveReload:            nOpts.abacLiveReload,
