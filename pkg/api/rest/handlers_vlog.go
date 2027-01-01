@@ -438,11 +438,17 @@ func (s *Server) writeAddCheckpointError(w http.ResponseWriter, r *http.Request,
 		_, _ = w.Write(append(strconv.AppendUint(nil, stale.Size, 10), '\n'))
 		return
 	}
-	if _, ok := errors.AsType[*vlog.CheckpointNotExtendingError](err); ok {
-		writeErrorJSON(w, http.StatusUnprocessableEntity, err)
+	if refused, ok := errors.AsType[*vlog.CheckpointNotExtendingError](err); ok {
+		writeCheckpointNotExtending(w, refused)
 		return
 	}
 	s.writeVlogError(w, r, body, err)
+}
+
+// writeCheckpointNotExtending answers the status add-checkpoint gives a
+// checkpoint that does not extend the last one the node cosigned.
+func writeCheckpointNotExtending(w http.ResponseWriter, refused *vlog.CheckpointNotExtendingError) {
+	writeErrorJSON(w, http.StatusUnprocessableEntity, refused)
 }
 
 // handleVlogRotateKey appends a new head key of the named type to a log's
