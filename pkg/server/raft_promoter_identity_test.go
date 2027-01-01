@@ -108,6 +108,67 @@ func TestRaftPromoter_PromoteObserverRefusesAnUnknownHost(t *testing.T) {
 	}
 }
 
+// An observer that applied its own admission reports itself ready. Its leader
+// promotes it only while it answers and holds what the leader has applied: a
+// voter that is behind or gone would count towards the group's majority.
+func TestRaftPromoter_PromoteObserverRefusesOneThatIsBehind(t *testing.T) {
+	c := raftharness.NewCluster(t, 3)
+	leader, follower := c.Hosts[0], c.Hosts[1]
+	const shardID = uint64(1000)
+	if err := leader.StartShard(map[uint64]string{1: c.Addrs[0]}, false, c.CreateFn(), quicraftconfig.Config{
+		ShardID: shardID, ReplicaID: 1, MemberIdentities: map[uint64]string{1: c.Identities[1]},
+	}); err != nil {
+		t.Fatalf("StartShard(founder): %v", err)
+	}
+	c.WaitReadable(t, shardID, leader)
+	ctx, cancel := context.WithTimeout(context.Background(), raftharness.Bound)
+	defer cancel()
+	if err := leader.SyncRequestAddObserverWithIdentity(ctx, shardID, 2, c.Addrs[1], c.Identities[2], 0); err != nil {
+		t.Fatalf("admit observer: %v", err)
+	}
+	startObserver := func() {
+		t.Helper()
+		if err := follower.StartShard(nil, true, c.CreateFn(), quicraftconfig.Config{
+			ShardID: shardID, ReplicaID: 2, IsObserver: true,
+			MemberIdentities: map[uint64]string{1: c.Identities[1]},
+		}); err != nil {
+			t.Fatalf("StartShard(observer): %v", err)
+		}
+	}
+	startObserver()
+	require.Eventually(t, func() bool {
+		m, err := follower.ShardMembership(shardID)
+		if err != nil {
+			return false
+		}
+		_, admitted := m.Observers[2]
+		return admitted
+	}, raftharness.Bound, 10*time.Millisecond, "observer replica 2 never applied its own admission")
+
+	// The observer stops, and the leader applies one more entry.
+	if err := follower.StopShard(shardID); err != nil {
+		t.Fatalf("StopShard(observer): %v", err)
+	}
+	if err := leader.SyncRequestAddObserverWithIdentity(ctx, shardID, 3, c.Addrs[2], c.Identities[3], 0); err != nil {
+		t.Fatalf("admit a second observer: %v", err)
+	}
+	p := newRaftPromoter(leader, nil)
+	var behind *observerNotCaughtUpError
+	if err := p.PromoteObserver(ctx, shardID, 2, c.Addrs[1]); !errors.As(err, &behind) {
+		t.Fatalf("PromoteObserver of a stopped observer = %v, want *observerNotCaughtUpError", err)
+	}
+	if behind.ReplicaID != 2 || behind.Match >= behind.Applied {
+		t.Fatalf("refusal = %+v, want replica 2 behind the leader's applied index", behind)
+	}
+	m, err := leader.SyncGetShardMembership(ctx, shardID)
+	if err != nil {
+		t.Fatalf("SyncGetShardMembership: %v", err)
+	}
+	if _, still := m.Observers[2]; !still || len(m.Nodes) != 1 {
+		t.Fatalf("voters %v, observers %v; want the refused promotion to change nothing", m.Nodes, m.Observers)
+	}
+}
+
 // staticAdverts is a cluster.MembershipStore holding fixed live advertisements.
 type staticAdverts []cluster.Member
 

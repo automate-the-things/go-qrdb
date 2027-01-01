@@ -2409,8 +2409,8 @@ func (s *DatabaseService) deliverTenantKey(ctx context.Context, tenantID, name s
 // awaitVoters returns once placement records that plan's group is founded and
 // has as many voters as it is to have, one included: the entry of a new group
 // lists observers only. One node founds the group and the others join it, so
-// until then no node may serve it, or a
-// write the group acknowledges may be on a single node. After
+// until then no node may serve it, or a write the group acknowledges may be on
+// a single node. After
 // createVotersTimeout the create goes on without them: a node that is down or
 // closed to the tenant does not fail it, and the group gains the voter when the
 // node is back.
