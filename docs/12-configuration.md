@@ -1326,6 +1326,7 @@ model.
 | `quota_reconcile_interval` | duration | `"5m"` | How often the storage-quota reconciler flushes byte counters and re-measures dedicated-volume tenants |
 | `isolation_policy` | string | `""` | Cluster isolation-policy floor applied at start: `strict` or `operator-access`. Empty applies nothing. The floor tightens only: this key can set or tighten it, never loosen it; a refused change is logged and the stored floor stands |
 | `signed_init_ttl` | duration | `"5m"` | How long a signed barrier-init reference (`qrdb tenant barrier-init-begin`) stays redeemable; positive and at most `5m`, so it can only shorten the default. Overridable via `QRDB_TENANT_SIGNED_INIT_TTL` |
+| `plans` | list | none | The deployment's catalogue of plans, see below. Read from the configuration file only |
 
 `default_quotas` has a key for every quota. A quota is `-1` for unlimited, `0`
 for none, or the most the tenant may hold; a key that is left out keeps the
@@ -1367,6 +1368,62 @@ tenant:
 ```
 
 A name no layer declared is kept and enforced by nobody.
+
+`plans` is the catalogue of plans. A plan is a named set of limits and
+entitlements, with the fields of the Open Service Broker plan object:
+
+| Field | Required | Description |
+|-------|----------|-------------|
+| `id` | yes | Never changes and never names another plan. `custom` is reserved |
+| `name` | yes | Unique in the catalogue |
+| `description` | no | Text for a person |
+| `free` | no | `false` for a paid plan; a plan that leaves it out is free |
+| `metadata` | no | Anything a product on top shows, such as bullets or a price. go-qrdb does not read it |
+| `quotas` | no | Limits by dimension name, in the same numbers: `-1` unlimited, `0` none |
+| `entitlements` | no | Per dimension name, `granted` or a list of `names` |
+| `grace_time` | for a paid plan | Duration (`168h`; `0s` is none) that a product on top waits after the plan lapses |
+| `keeping_time` | no | Duration that a product on top keeps the data of a tenant whose plan lapsed |
+
+go-qrdb does nothing by itself when either time ends.
+
+```yaml
+tenant:
+  plans:
+    - id: free
+      name: Free
+      quotas: {databases: 1}
+    - id: team
+      name: Team
+      free: false
+      grace_time: 168h
+      quotas:
+        databases: 20
+        example.queues: 50
+      entitlements:
+        isolation_modes: {names: [prefix, raft]}
+        dedicated_raft: {granted: true}
+        example.streams: {granted: true}
+```
+
+A plan names go-qrdb's own dimensions without a prefix, and a layer's by its
+dotted name:
+
+- Quotas: `databases`, `replicas_per_group`, `total_replicas`, `storage_bytes`,
+  `system_barrier_bytes`, `raft_groups`, `dedicated_wal_groups`,
+  `sqlite_databases`, `database_size_bytes`, `collections`, `keys`, `users`,
+  `roles`, `certificates`, `backups`, `vector_dims`, `ts_metrics`.
+- Entitlements that are `granted`: `dedicated_raft`, `volume_storage`,
+  `system_managed_barrier`, `dedicated_wal`, `replicated_audit`, `sqlite_vfs`.
+- Entitlements with `names`: `isolation_modes`, `barrier_modes`,
+  `volume_pools`.
+
+A dimension a plan leaves out has the deployment's default.
+
+The catalogue is accepted whole or not at all: an error in one plan stops the
+start, and the message lists every error of every plan. A name without a dot
+that is none of the above is an error. A program that embeds a node states its
+layers, so there a dotted name that no layer declared is an error too. An empty
+list (`plans: []`) is a catalogue without a plan.
 
 **Vector namespace creation and the cluster isolation-policy floor**
 ([docs/multi-tenancy/architecture.md#the-isolation-policy](multi-tenancy/architecture.md#the-isolation-policy)):
