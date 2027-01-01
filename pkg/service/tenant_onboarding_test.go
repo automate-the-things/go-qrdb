@@ -41,6 +41,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/firstboot"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
+	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
@@ -325,6 +326,73 @@ func TestOnboardTenant_VolumePoolOptionPlumbedThrough(t *testing.T) {
 // path: the admin supplies its own certificate, chaining to the trust
 // anchors registered alongside the tenant. Unlike the CSR path, this
 // cluster never issued the certificate, so no serial is recorded.
+// TestOnboardTenant_CreatesTheTenantUnderItsPlan: the record has the plan and
+// what the plan grants, and the audit record names the plan.
+func TestOnboardTenant_CreatesTheTenantUnderItsPlan(t *testing.T) {
+	deps := newOnboardingDeps(t)
+	ring := audit.NewRingBuffer(16)
+	deps.Audit = ring
+	deps.Plans = func(id string) (quota.Grant, error) {
+		return quota.Grant{
+			Plan:         id,
+			Quotas:       &quota.Quotas{MaxDatabases: new(int64(7))},
+			Entitlements: &quota.Entitlements{AllowDedicatedRaft: true, AllowedIsolationModes: []string{string(tenant.IsolationPrefix)}},
+		}, nil
+	}
+	_, csrPEM, err := certtest.NewCSR("irrelevant-csr-subject")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewTenantOnboardingService(deps).OnboardTenant(t.Context(), &OnboardTenantRequest{
+		ID: "acme", AdminUsername: "admin", AdminCSRPEM: csrPEM, Plan: "team",
+	}); err != nil {
+		t.Fatalf("OnboardTenant: %v", err)
+	}
+	got, err := deps.Tenants.GetTenant(t.Context(), "acme")
+	if err != nil {
+		t.Fatalf("GetTenant: %v", err)
+	}
+	if got.Plan != "team" || got.Quotas == nil || got.Quotas.MaxDatabases == nil || *got.Quotas.MaxDatabases != 7 ||
+		got.Entitlements == nil || !got.Entitlements.AllowDedicatedRaft {
+		t.Fatalf("tenant = %+v (quotas %+v, entitlements %+v), want the plan team and its limits", got, got.Quotas, got.Entitlements)
+	}
+	ev := findEvent(ring.Snapshot(), ActionTenantOnboard)
+	if ev == nil || ev.Attributes["plan"] != "team" {
+		t.Fatalf("event = %+v, want one that names the plan team", ev)
+	}
+}
+
+// TestOnboardTenant_RefusesAPlanTheDeploymentDoesNotHave: a plan the catalogue
+// does not have, and any plan where there is no catalogue, creates nothing.
+func TestOnboardTenant_RefusesAPlanTheDeploymentDoesNotHave(t *testing.T) {
+	unknown := func(id string) (quota.Grant, error) { return quota.Grant{}, &quota.UnknownPlanError{ID: id} }
+	for name, plans := range map[string]func(string) (quota.Grant, error){"unknown": unknown, "no catalogue": nil} {
+		t.Run(name, func(t *testing.T) {
+			deps := newOnboardingDeps(t)
+			ring := audit.NewRingBuffer(16)
+			deps.Audit = ring
+			deps.Plans = plans
+			_, csrPEM, err := certtest.NewCSR("irrelevant-csr-subject")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = NewTenantOnboardingService(deps).OnboardTenant(t.Context(), &OnboardTenantRequest{
+				ID: "acme", AdminUsername: "admin", AdminCSRPEM: csrPEM, Plan: "gold",
+			})
+			var unknownPlan *quota.UnknownPlanError
+			if !errors.As(err, &unknownPlan) || unknownPlan.ID != "gold" {
+				t.Fatalf("OnboardTenant = %v, want UnknownPlanError for gold", err)
+			}
+			if _, err := deps.Tenants.GetTenant(t.Context(), "acme"); err == nil {
+				t.Fatal("a refused plan created the tenant")
+			}
+			if ev := findEvent(ring.Snapshot(), ActionTenantOnboard); ev != nil {
+				t.Fatalf("a refused plan recorded a create: %+v", ev)
+			}
+		})
+	}
+}
+
 func TestOnboardTenant_BYOCSuccess_NoSerialIssued(t *testing.T) {
 	ctx := context.Background()
 	svc := NewTenantOnboardingService(newOnboardingDeps(t))

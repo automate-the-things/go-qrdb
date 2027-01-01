@@ -36,6 +36,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/rbac"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
+	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/service/servicetest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
@@ -46,6 +47,10 @@ type isolationFixture struct {
 	srv     *Server
 	tenants *authtest.Tenants
 	caller  *authtest.FixedAuthenticator
+	// onboarding records the create a handler passes on; roles resolves the
+	// caller's.
+	onboarding *fakeTenantOnboarding
+	roles      role.RoleServicer
 }
 
 func newIsolationFixture(t *testing.T, opts ...authmw.Option) *isolationFixture {
@@ -54,13 +59,14 @@ func newIsolationFixture(t *testing.T, opts ...authmw.Option) *isolationFixture 
 	caller := authtest.NewFixedAuthenticator(authtest.AdminIdentity("acme", "acme-admin"))
 	roles := authtest.BuiltInRoles(t, tenantid.System, "acme", "globex")
 	mw := authmw.New(rbac.New(roles), append([]authmw.Option{authmw.WithRoleResolver(roles), authmw.WithAuthenticator(caller), authmw.WithUserService(caller.Users()), authmw.WithIsolationPolicyReader(tenants)}, opts...)...)
+	onboarding := &fakeTenantOnboarding{tenants: tenants}
 	srv := NewServer(newDefaultKVSvc(), newDefaultAdminSvc(), "127.0.0.1:0",
 		WithTenantService(tenants),
-		WithTenantOnboarding(&fakeTenantOnboarding{tenants: tenants}),
+		WithTenantOnboarding(onboarding),
 		WithTenantEnrollment(servicetest.NewTenantEnrollment(t, tenants, nil, "globex")),
 		WithAuthMiddleware(mw),
 	)
-	return &isolationFixture{srv: srv, tenants: tenants, caller: caller}
+	return &isolationFixture{srv: srv, tenants: tenants, caller: caller, onboarding: onboarding, roles: roles}
 }
 
 func (f *isolationFixture) as(id *auth.Identity) { f.caller.Set(id) }
@@ -137,6 +143,32 @@ func TestTenantIsolation_TenantAdminCannotChangeItsOwnPlan(t *testing.T) {
 				t.Fatalf("a refused %s changed acme's plan: %+v", tc.name, got)
 			}
 		})
+	}
+}
+
+// TestTenantIsolation_APlanOnCreateNeedsSetPlan: a system-tenant operator who
+// may create tenants names a plan only with tenants:set_plan; refused, nothing
+// reaches the tenant service.
+func TestTenantIsolation_APlanOnCreateNeedsSetPlan(t *testing.T) {
+	f := newIsolationFixture(t)
+	creator := authtest.CustomRole(t, f.roles, tenantid.System, "creator", permission.TenantsCreate, permission.TenantsCreateCross)
+	f.as(&auth.Identity{Subject: "creator", TenantID: tenantid.System, Roles: []string{creator}})
+	const body = `{"id":"initech","name":"Initech","admin_username":"admin","plan":"team"}`
+	if rec := f.do(http.MethodPost, "/v1/tenants", body); rec.Code != http.StatusForbidden {
+		t.Fatalf("a plan without tenants:set_plan = %d, want 403 (%s)", rec.Code, rec.Body.String())
+	}
+	if f.onboarding.gotReq != nil {
+		t.Fatalf("a refused create reached the tenant service: %+v", f.onboarding.gotReq)
+	}
+	if rec := f.do(http.MethodPost, "/v1/tenants", `{"id":"hooli","name":"Hooli","admin_username":"admin"}`); rec.Code != http.StatusCreated {
+		t.Fatalf("the same caller naming no plan = %d, want 201 (%s)", rec.Code, rec.Body.String())
+	}
+	f.as(authtest.AdminIdentity(tenantid.System, "root"))
+	if rec := f.do(http.MethodPost, "/v1/tenants", body); rec.Code != http.StatusCreated {
+		t.Fatalf("a plan with tenants:set_plan = %d, want 201 (%s)", rec.Code, rec.Body.String())
+	}
+	if f.onboarding.gotReq == nil || f.onboarding.gotReq.Plan != "team" {
+		t.Fatalf("the tenant service received %+v, want the plan team", f.onboarding.gotReq)
 	}
 }
 

@@ -309,6 +309,30 @@ func TestTenantCreateCmd_Success(t *testing.T) {
 	}
 }
 
+// TestTenantCreateCmd_Plan: --plan is the plan of the request, which has none
+// without the flag.
+func TestTenantCreateCmd_Plan(t *testing.T) {
+	csrFile := adminCSRFile(t, "admin1")
+	for _, tc := range []struct {
+		flag []string
+		want string
+	}{{nil, ""}, {[]string{"--plan", "team"}, "team"}} {
+		var got *service.OnboardTenantRequest
+		onboard := &mockTenantOnboarding{onboardFn: func(_ context.Context, req *service.OnboardTenantRequest) (*service.OnboardTenantResult, error) {
+			got = req
+			return &service.OnboardTenantResult{Tenant: &tenant.TenantInfo{ID: req.ID}}, nil
+		}}
+		args := append([]string{"create", "--id", "tenant-001", "--name", "Alpha",
+			"--admin-username", "admin1", "--admin-csr", csrFile}, tc.flag...)
+		if _, err := executeTenantCmdOnboard(t, onboard, args...); err != nil {
+			t.Fatalf("tenant create %v: %v", tc.flag, err)
+		}
+		if got == nil || got.Plan != tc.want {
+			t.Errorf("tenant create %v sent %+v, want the plan %q", tc.flag, got, tc.want)
+		}
+	}
+}
+
 // TestTenantCreateCmd_OneFileForAdminAndSO names the admin the SO with the
 // admin's own CSR file: both flags carry the file's PEM.
 func TestTenantCreateCmd_OneFileForAdminAndSO(t *testing.T) {
