@@ -64,6 +64,9 @@ var lateWrites = []struct {
 	{"CompareAndDelete", false, "", func(ctx context.Context, s *kvstoretest.LateStore) (bool, error) {
 		return s.CompareAndDelete(ctx, "k", []byte("old"))
 	}},
+	{"PutAllIfUnchanged", false, "new", func(ctx context.Context, s *kvstoretest.LateStore) (bool, error) {
+		return s.PutAllIfUnchanged(ctx, "k", []byte("old"), []kvstore.KV{{Key: "k", Value: []byte("new")}})
+	}},
 	{"PutAllIfAllUnchanged", false, "new", func(ctx context.Context, s *kvstoretest.LateStore) (bool, error) {
 		return s.PutAllIfAllUnchanged(ctx,
 			[]kvstore.Guard{{Key: "k", Value: []byte("old")}},

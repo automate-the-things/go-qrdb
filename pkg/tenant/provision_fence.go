@@ -292,9 +292,10 @@ func (c *fencedCreate) commit(ctx context.Context, record []byte, release undoRe
 }
 
 // bindFirstAdmin is bindFirstAdmin for a fenced create: the beat runs while
-// the binder does, the activation compares the fence, and a failure undoes
-// nothing. The undo is refused without asking the store: an activation whose
-// outcome is unknown may have landed, and its fence is then gone with it.
+// the binder does, the swap that ends the create in status end
+// (createEndStatus) compares the fence, and a failure undoes nothing. The
+// undo is refused without asking the store: a swap whose outcome is unknown
+// may have landed, and its fence is then gone with it.
 func (c *fencedCreate) bindFirstAdmin(ctx context.Context, records tenantRecordReader, binder FirstAdminBinder, info *TenantInfo, end Status) error {
 	beating := FirstAdminBinderFunc(func(ctx context.Context, info *TenantInfo) error {
 		stop := c.startBeat(ctx)
@@ -304,10 +305,10 @@ func (c *fencedCreate) bindFirstAdmin(ctx context.Context, records tenantRecordR
 	refuse := func(context.Context, string) error {
 		return c.cleanupRefused()
 	}
-	activate := func(ctx context.Context, tenantID string) (*TenantInfo, error) {
+	endCreate := func(ctx context.Context, tenantID string) (*TenantInfo, error) {
 		return swapTenantRecord(ctx, records, fencedActivation{c}, tenantID, endProvisioning(end))
 	}
-	return bindFirstAdmin(ctx, c.logger, beating, info, refuse, activate)
+	return bindFirstAdmin(ctx, c.logger, beating, info, refuse, endCreate)
 }
 
 // cleanupRefused is the refusal of this create's own undo.

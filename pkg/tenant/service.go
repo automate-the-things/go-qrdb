@@ -184,6 +184,7 @@ type createTenantConfig struct {
 	// provisionFence commits a provision fence with the record
 	// (WithProvisionFence).
 	provisionFence bool
+
 	// createSuspended ends the create StatusSuspended instead of
 	// StatusActive (WithCreateSuspended). It needs a firstAdmin.
 	createSuspended bool

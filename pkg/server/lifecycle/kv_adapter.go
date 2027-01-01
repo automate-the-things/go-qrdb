@@ -322,7 +322,8 @@ var _ kvstore.AtomicKVStore = (*kvStoreAdapter)(nil)
 //
 // The seal-disabled tenant service is built over it, so creating a tenant
 // commits its metadata only while the tenant's tombstone is also absent,
-// exactly as the seal-enabled service does through kvSealBackend.
+// exactly as the seal-enabled service does through kvSealBackend, and
+// a create with a provision fence commits through its guarded batch.
 type fencedKVStoreAdapter struct {
 	*kvStoreAdapter
 	tx service.TransactionServicer
