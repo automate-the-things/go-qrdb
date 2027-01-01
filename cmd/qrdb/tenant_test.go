@@ -749,7 +749,7 @@ func TestTenantUpdateQuotasCmd_MaxSQLiteDatabases(t *testing.T) {
 	if _, err := executeTenantCmd(t, svc, "update-quotas", "tenant-001", "--max-sqlite-databases", "4"); err != nil {
 		t.Fatalf("tenant update-quotas --max-sqlite-databases: %v", err)
 	}
-	if svc.quotas == nil || svc.quotas.MaxSQLiteDatabases != 4 {
+	if svc.quotas == nil || *svc.quotas.MaxSQLiteDatabases != 4 {
 		t.Fatalf("service saw quotas %+v, want MaxSQLiteDatabases 4", svc.quotas)
 	}
 }
