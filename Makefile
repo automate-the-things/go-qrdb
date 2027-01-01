@@ -32,6 +32,8 @@ LDFLAGS       := -X main.version=$(BUILD_VERSION) -X github.com/jeremyhahn/go-qr
 # Pinned tool versions, shared with the CI image's toolchain stage.
 TOOL_PINS := scripts/tool-pins.sh
 include $(TOOL_PINS)
+# The pinned release of the web console (CONSOLE_VERSION and the values that go with it).
+include scripts/console-pins.sh
 
 # Go tooling
 GO            := go
@@ -216,6 +218,9 @@ endif
 # WEBUI_BUILD_TAGS are qrdbd's tags in build-server-webui: the tag set above, GO_BUILD_TAGS included, plus
 # webui, the tag that embeds the staged bundle (cmd/qrdbd/webui_embed.go).
 WEBUI_BUILD_TAGS := $(strip $(filter-out webui,$(BUILD_TAG_LIST)) webui)
+# webui-stage is the prerequisite of a target that builds qrdbd with the tags $(1), separated by spaces or commas:
+# stage-console when webui is one of them, so the build embeds the pinned bundle, and nothing for a headless build.
+webui-stage = $(if $(filter webui,$(subst $(tag_comma),$(tag_space),$(1))),stage-console)
 # HEADLESS_TAGS are build-headless's tags: the tag set above, GO_BUILD_TAGS included, without any UI tag.
 HEADLESS_TAGS := $(strip $(filter-out webui desktop production webkit2_41,$(BUILD_TAG_LIST)))
 
@@ -304,8 +309,9 @@ build: build-headless
 .PHONY: build-headless
 build-headless: build-server-headless build-cli
 
+# build-server builds qrdbd with BUILD_TAGS; with webui among them it stages the pinned console bundle first.
 .PHONY: build-server
-build-server:
+build-server: $(call webui-stage,$(BUILD_TAGS))
 	$(GOBUILD) $(TAG_FLAG) -o bin/$(SERVER_BINARY) ./cmd/qrdbd
 
 # build-server-headless builds qrdbd with HEADLESS_TAGS: never the embedded web UI, whatever the tags ask.
@@ -318,15 +324,22 @@ build-server-headless:
 build-cli:
 	$(GOBUILD) -tags "$(HEADLESS_TAGS)" -o bin/$(CLIENT_BINARY) ./cmd/qrdb
 
-# build-server-webui builds qrdbd around a web UI bundle someone staged in cmd/qrdbd/webui_dist/. The bundle is
-# built in https://github.com/automate-the-things/qrdb-console; with none staged the target stops at once.
-WEBUI_DIST := cmd/qrdbd/webui_dist
+# fetch-console brings the console bundle scripts/console-pins.sh pins into bin/console/, by digest and with its
+# signature checked. It is the one step that needs the network. The script requires oras and cosign itself, after it
+# has emptied cmd/qrdbd/webui_dist/; with no release pinned it installs nothing.
+.PHONY: fetch-console
+fetch-console:
+	@./scripts/stage-console.sh fetch
+
+# stage-console checks the fetched bundle against its pin again and unpacks it into cmd/qrdbd/webui_dist/.
+.PHONY: stage-console
+stage-console:
+	@./scripts/stage-console.sh stage
+
+# build-server-webui builds qrdbd around the pinned console bundle (`make fetch-console` first). It stages the bundle
+# itself, so what someone else left in cmd/qrdbd/webui_dist/ is never what it embeds.
 .PHONY: build-server-webui
-build-server-webui:
-	@if [ -z "$$(ls -A $(WEBUI_DIST) 2>/dev/null)" ]; then \
-		echo "build-server-webui: $(WEBUI_DIST)/ is empty: build the web UI from https://github.com/automate-the-things/qrdb-console and stage it there" >&2; \
-		exit 1; \
-	fi
+build-server-webui: stage-console
 	$(GOBUILD) -tags "$(WEBUI_BUILD_TAGS)" -o bin/$(SERVER_BINARY) ./cmd/qrdbd
 
 # Release artifacts: qrdbd and the qrdb CLI per platform, plain and FIPS, static with CGO_ENABLED=0 and gms_pure_go.
@@ -350,7 +363,7 @@ release-platform = $(call release-build,$(word 1,$(subst /, ,$(1))),$(word 2,$(s
 # release-cross builds one platform, plain and FIPS: make release-cross PLATFORM=linux/arm64
 # It ends with check-release-artifacts for $(PLATFORM) without SHA256SUMS.
 .PHONY: release-cross
-release-cross:
+release-cross: $(call webui-stage,$(RELEASE_TAGS))
 	@case "$(PLATFORM)" in */*) ;; *) echo "release-cross: set PLATFORM=<goos>/<goarch>, e.g. make release-cross PLATFORM=linux/arm64" >&2; exit 2 ;; esac
 	@mkdir -p $(RELEASE_DIR)
 	$(call release-platform,$(PLATFORM))
@@ -385,7 +398,7 @@ test-test-cross:
 
 # release-artifacts builds every RELEASE_PLATFORMS entry into a clean $(RELEASE_DIR), writes SHA256SUMS and checks the set with check-release-artifacts.
 .PHONY: release-artifacts
-release-artifacts:
+release-artifacts: $(call webui-stage,$(RELEASE_TAGS))
 	rm -rf $(RELEASE_DIR)
 	mkdir -p $(RELEASE_DIR)
 	$(foreach p,$(RELEASE_PLATFORMS),$(call release-platform,$(p)) && ) true
@@ -2148,7 +2161,7 @@ LINT_GATES_buildgates := check-action-pins test-it-prebuild-trace test-secure-an
 LINT_GATES_gates      := test-require-tool check-bundled-gosec test-bundled-gosec \
 	check-tool-versions test-tool-versions check-proto-breaking test-proto-breaking \
 	check-licence-headers test-licence-headers test-deps-check test-trivy-db \
-	test-cluster-cpus test-build-webui test-ci-image test-in-toolchain-image \
+	test-cluster-cpus test-build-webui test-stage-console test-ci-image test-in-toolchain-image \
 	test-nightly-signal test-coverratchet test-coverage-merge-subprocess \
 	check-publication-bound test-publication-bound test-public-releasable \
 	check-changelog-fragments test-changelog-fragments test-changelog-assemble \
@@ -2297,10 +2310,15 @@ test-compose-targets: ## Test the compose-target guard
 test-cluster-cpus: ## Test the cluster stage's host-bounded CPU cap
 	@./scripts/cluster-cpus_test.sh
 
-# Tests that make build and the headless targets embed no web UI and build-server-webui embeds the staged one.
+# Tests that make build and the headless targets embed no web UI and build-server-webui embeds the pinned one.
 .PHONY: test-build-webui
-test-build-webui: ## Test make build stays headless and build-server-webui embeds a staged bundle or names the console repo
+test-build-webui: ## Test make build stays headless and build-server-webui stages the pinned bundle before it compiles
 	@WEBUI_TEST_TAGS="$(WEBUI_BUILD_TAGS)" ./scripts/build-webui_test.sh
+
+# Tests for scripts/stage-console.sh with stub oras and cosign.
+.PHONY: test-stage-console
+test-stage-console: ## Test fetching, staging and bumping the pinned console bundle
+	@./scripts/stage-console_test.sh
 
 # Tests for scripts/ci-image.sh against a stub docker.
 .PHONY: test-ci-image
@@ -3418,8 +3436,10 @@ help:
 	@echo "  all                    Build, test, and lint (default)"
 	@echo "  build                  Compile headless server and client binaries (as build-headless)"
 	@echo "  build-headless         Compile headless server and client binaries (no frontend)"
-	@echo "  build-server           Compile headless daemon binary to bin/qrdbd"
-	@echo "  build-server-webui     Compile bin/qrdbd around a bundle staged in cmd/qrdbd/webui_dist"
+	@echo "  build-server           Compile daemon binary to bin/qrdbd, headless unless WITH_WEBUI=1"
+	@echo "  build-server-webui     Compile bin/qrdbd around the pinned console bundle (after fetch-console)"
+	@echo "  fetch-console          Fetch the pinned console bundle and check its digest and signature"
+	@echo "  stage-console          Unpack the fetched bundle into cmd/qrdbd/webui_dist"
 	@echo "  clean                  Remove build artifacts, coverage, and frontend"
 	@echo "  proto                  Regenerate protobuf code"
 	@echo ""
