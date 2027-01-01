@@ -89,9 +89,10 @@ Typed errors: `WatchCanceledError`, `WatchCompactedError`,
   events are delivered before live ones with no gap and no duplicate at the
   join point. This holds for a consumer that reads the stream to its end. The
   MCP transport reads a bounded collection window instead, so a SINGLE call may
-  return a partial replay — but it reports a cursor covering only what it
-  delivered, so the polling sequence as a whole is still gap-free and
-  duplicate-free; see *Known limitations*.
+  return a partial replay, and it can end between two events of one revision.
+  Its `revision` is the highest one the call has seen, so the next call has to
+  start at that revision, not after it, and drop the events it already has; see
+  *Known limitations*.
 - **`PrevKV` is opt-in** because retaining the prior value costs a lookup per
   event.
 - **A watch ended for a reason says so.** `pkg/watch` never sets `Canceled`

@@ -41,9 +41,10 @@ The system shard cannot be restored live because the server itself runs on it.
 A shard with several voting replicas is refused because importing on one replica
 would leave it disagreeing with the others.
 
-**A restore only moves a shard forward.** An artifact that is not newer than the
-snapshot the shard already holds is skipped, not applied. Restore therefore
-rebuilds a lost shard; it does not roll a healthy one back.
+**A restore only moves a shard forward.** A live restore refuses an artifact that
+is not newer than the snapshot the shard already holds; the restore at boot skips
+it with a warning. Restore therefore rebuilds a lost shard; it does not roll a
+healthy one back.
 
 ### Alternatives rejected
 
