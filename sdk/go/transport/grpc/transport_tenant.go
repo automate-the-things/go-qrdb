@@ -29,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/holderconv"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/peertls"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/placementsend"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/policycap"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/sealconv"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/tenantconv"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/tenantinit"
@@ -236,7 +237,7 @@ func (t *Transport) UpdateTenantQuotas(ctx context.Context, req *transport.Updat
 	if err := sqliteQuotaApplied(req.Quotas, info.Quotas); err != nil {
 		return nil, err
 	}
-	if err := abacPolicyQuotaApplied(req.Quotas, info.Quotas); err != nil {
+	if err := policycap.QuotaApplied(req.Quotas, info.Quotas); err != nil {
 		return nil, err
 	}
 	return &transport.UpdateTenantQuotasResponse{Tenant: info}, nil
@@ -253,18 +254,6 @@ func sqliteQuotaApplied(want transport.TenantQuotas, got *transport.TenantQuotas
 	return &transport.CapabilityUnsupportedError{
 		Message: "server ignored max_sqlite_databases " + strconv.FormatInt(want.MaxSQLiteDatabases, 10) +
 			": it has no sqlite-vfs quota, and the rest of the update may have applied; upgrade the server",
-	}
-}
-
-// abacPolicyQuotaApplied refuses a quota update whose max_abac_policies the
-// server did not store, for the reason sqliteQuotaApplied gives.
-func abacPolicyQuotaApplied(want transport.TenantQuotas, got *transport.TenantQuotas) error {
-	if want.MaxABACPolicies == 0 || (got != nil && got.MaxABACPolicies == want.MaxABACPolicies) {
-		return nil
-	}
-	return &transport.CapabilityUnsupportedError{
-		Message: "server ignored max_abac_policies " + strconv.FormatInt(want.MaxABACPolicies, 10) +
-			": it has no ABAC policy quota, and the rest of the update may have applied; upgrade the server",
 	}
 }
 

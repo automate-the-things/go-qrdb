@@ -289,6 +289,24 @@ func TestE2E_UpdateTenantQuotas_HappyPath(t *testing.T) {
 	}
 }
 
+// A server without the policy quota ignores the field and still succeeds:
+// the quotas it answers with do not carry the limit.
+func TestE2E_UpdateTenantQuotas_ABACPolicyQuotaNeedsServerCapability(t *testing.T) {
+	srv, tr := startE2EServer(t)
+	srv.SetResponder("tenant.UpdateQuotas", func(_ []byte) (uint16, []byte) {
+		return wire.StatusOK, mustMarshal(&pb.TenantResponse{
+			Id: "t1", Quotas: &pb.TenantQuotas{MaxDatabases: 10},
+		})
+	})
+	_, err := tr.UpdateTenantQuotas(context.Background(), &transport.UpdateTenantQuotasRequest{
+		TenantID: "t1", Quotas: transport.TenantQuotas{MaxDatabases: 10, MaxABACPolicies: 6},
+	})
+	var unsupported *transport.CapabilityUnsupportedError
+	if !errors.As(err, &unsupported) {
+		t.Fatalf("UpdateTenantQuotas = %v, want *transport.CapabilityUnsupportedError", err)
+	}
+}
+
 func TestE2E_TenantBarrierInit_HappyPath(t *testing.T) {
 	srv, tr := startE2EServer(t)
 	srv.SetResponder("tenant.BarrierInitBegin", func(_ []byte) (uint16, []byte) {

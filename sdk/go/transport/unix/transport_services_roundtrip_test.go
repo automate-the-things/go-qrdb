@@ -256,6 +256,28 @@ func TestUnixRT_UpdateTenantQuotas(t *testing.T) {
 	}
 }
 
+// A server without the policy quota ignores the field and still succeeds:
+// the quotas it answers with do not carry the limit.
+func TestUnixRT_UpdateTenantQuotas_ABACPolicyQuotaNeedsServerCapability(t *testing.T) {
+	svc := &mockTenantSvc{
+		quotasFn: func(_ context.Context, id string, q *quota.Quotas) (*tenantpkg.TenantInfo, error) {
+			stored := *q
+			stored.MaxABACPolicies = 0
+			return &tenantpkg.TenantInfo{ID: id, Quotas: &stored}, nil
+		},
+	}
+	tr, cleanup := startAuthServer(t, unixserver.WithTenantService(svc))
+	defer cleanup()
+
+	_, err := tr.UpdateTenantQuotas(context.Background(), &transport.UpdateTenantQuotasRequest{
+		TenantID: "t1", Quotas: transport.TenantQuotas{MaxDatabases: 10, MaxABACPolicies: 6},
+	})
+	var unsupported *transport.CapabilityUnsupportedError
+	if !errors.As(err, &unsupported) {
+		t.Fatalf("UpdateTenantQuotas = %v, want *transport.CapabilityUnsupportedError", err)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // mockCollectionSvc — service.CollectionServicer stub
 // ---------------------------------------------------------------------------

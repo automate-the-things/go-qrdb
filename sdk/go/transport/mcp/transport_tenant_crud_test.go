@@ -389,10 +389,14 @@ func TestUpdateTenantQuotas_EveryLimitRoundTrips(t *testing.T) {
 // The arguments sent are compared with the JSON form of the quota type, so a
 // field added to the type later fails here until the transport sends it.
 func TestUpdateTenantQuotas_SendsEveryQuotaField(t *testing.T) {
-	rec := &lifecycleToolRecorder{reply: `{"id":"acme"}`}
+	quotas := distinctTenantQuotas(t)
+	stored, err := json.Marshal(map[string]any{"id": "acme", "quotas": quotas})
+	if err != nil {
+		t.Fatalf("marshal the reply: %v", err)
+	}
+	rec := &lifecycleToolRecorder{reply: string(stored)}
 	tr := connectToolRecorder(t, rec, "qrdb_tenant_update_quotas")
 
-	quotas := distinctTenantQuotas(t)
 	if _, err := tr.UpdateTenantQuotas(context.Background(), &transport.UpdateTenantQuotasRequest{
 		TenantID: "acme", Quotas: quotas,
 	}); err != nil {
@@ -415,6 +419,20 @@ func TestUpdateTenantQuotas_SendsEveryQuotaField(t *testing.T) {
 		if _, ok := want[name]; !ok {
 			t.Errorf("argument %s is no field of the quota type", name)
 		}
+	}
+}
+
+// A server without the policy quota ignores the field and still succeeds:
+// the quotas it answers with do not carry the limit.
+func TestUpdateTenantQuotas_ABACPolicyQuotaNeedsServerCapability(t *testing.T) {
+	rec := &lifecycleToolRecorder{reply: `{"id":"t1","quotas":{"max_databases":10}}`}
+	tr := connectToolRecorder(t, rec, "qrdb_tenant_update_quotas")
+	_, err := tr.UpdateTenantQuotas(context.Background(), &transport.UpdateTenantQuotasRequest{
+		TenantID: "t1", Quotas: transport.TenantQuotas{MaxDatabases: 10, MaxABACPolicies: 6},
+	})
+	var unsupported *transport.CapabilityUnsupportedError
+	if !errors.As(err, &unsupported) {
+		t.Fatalf("UpdateTenantQuotas = %v, want *transport.CapabilityUnsupportedError", err)
 	}
 }
 

@@ -28,6 +28,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/holderconv"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/peertls"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/placementsend"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/policycap"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/sealconv"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/tenantconv"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/tenantinit"
@@ -233,7 +234,11 @@ func (t *Transport) UpdateTenantQuotas(ctx context.Context, req *transport.Updat
 		return nil, mapGRPCError("UpdateTenantQuotas", err)
 	}
 
-	return &transport.UpdateTenantQuotasResponse{Tenant: tenantconv.ToTenantInfo(resp)}, nil
+	info := tenantconv.ToTenantInfo(resp)
+	if err := policycap.QuotaApplied(req.Quotas, info.Quotas); err != nil {
+		return nil, err
+	}
+	return &transport.UpdateTenantQuotasResponse{Tenant: info}, nil
 }
 
 // UpdateTenantEntitlements sets the feature entitlements for a tenant via the

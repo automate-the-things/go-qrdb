@@ -466,6 +466,22 @@ func TestRESTTenant_DeleteTenant_Success(t *testing.T) {
 	}
 }
 
+// A server without the policy quota ignores the field and still succeeds:
+// the quotas it answers with do not carry the limit.
+func TestRESTTenant_UpdateTenantQuotas_ABACPolicyQuotaNeedsServerCapability(t *testing.T) {
+	rt, rs, _ := newExtTransport(t)
+	rs.handle(exactPath(http.MethodPost, "/v1/tenants/t1/quotas"), func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, map[string]any{"id": "t1", "quotas": map[string]any{"max_databases": 10}})
+	})
+	_, err := rt.UpdateTenantQuotas(context.Background(), &transport.UpdateTenantQuotasRequest{
+		TenantID: "t1", Quotas: transport.TenantQuotas{MaxDatabases: 10, MaxABACPolicies: 6},
+	})
+	var unsupported *transport.CapabilityUnsupportedError
+	if !errors.As(err, &unsupported) {
+		t.Fatalf("UpdateTenantQuotas = %v, want *transport.CapabilityUnsupportedError", err)
+	}
+}
+
 // TestRESTTenant_UpdateTenantEntitlements_NilRequest refuses a nil request
 // with a typed error before any HTTP round trip.
 func TestRESTTenant_UpdateTenantEntitlements_NilRequest(t *testing.T) {

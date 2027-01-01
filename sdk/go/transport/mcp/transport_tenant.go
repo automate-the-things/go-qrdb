@@ -25,6 +25,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/placementsend"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/policycap"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/tenantinit"
 )
 
@@ -400,7 +401,11 @@ func (t *Transport) UpdateTenantQuotas(ctx context.Context, req *transport.Updat
 		return nil, &transport.RequestError{Method: "UpdateTenantQuotas", Err: &jsonDecodeError{Err: jsonErr}}
 	}
 
-	return &transport.UpdateTenantQuotasResponse{Tenant: mcpTenantInfoToTransport(&info)}, nil
+	stored := mcpTenantInfoToTransport(&info)
+	if err := policycap.QuotaApplied(req.Quotas, stored.Quotas); err != nil {
+		return nil, err
+	}
+	return &transport.UpdateTenantQuotasResponse{Tenant: stored}, nil
 }
 
 // UpdateTenantEntitlements sets the feature entitlements for a tenant by
