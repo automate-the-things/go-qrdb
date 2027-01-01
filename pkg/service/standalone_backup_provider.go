@@ -184,7 +184,11 @@ type StandaloneUnitProvider interface {
 type LocalUnitProvider struct {
 	fence BackupFence
 	// sources lists the node's units; with create set it also creates
-	// (under the target's own barrier) a tenant unit that does not exist.
+	// (under the target's own barrier) a tenant unit that does not exist. It
+	// is never called with create set while fence is held. A tenant it
+	// created is empty, and leaves no record in the system unit's scope: a
+	// restore creates its tenants before it checks that the system unit is
+	// empty.
 	sources   func(ctx context.Context, create []BackupUnit) ([]StandaloneUnitSource, error)
 	auditPath string
 	// serial keeps a capture and a restore of the node's units apart, so a
@@ -496,20 +500,29 @@ func (p *LocalUnitProvider) RestoreUnit(ctx context.Context, unit BackupUnit, da
 // the write fence from that check to the last byte, as loadUnit does. A write
 // that fails leaves the trail empty. It checks no permission: the caller must
 // authorise a restore of the node's trail, and must have authenticated data.
-func (p *LocalUnitProvider) RestoreAudit(ctx context.Context, data []byte) (err error) {
+func (p *LocalUnitProvider) RestoreAudit(ctx context.Context, data []byte) error {
 	p.serial.Lock()
 	defer p.serial.Unlock()
 	if len(data) == 0 {
 		return refuseNonemptyAudit(p.auditPath)
 	}
 	if p.auditPath == "" {
-		return auditFault(errors.New("the node has no audit trail"))
+		return errNoTrail()
 	}
 	release, err := p.fence.Acquire(ctx)
 	if err != nil {
 		return auditFault(fmt.Errorf("acquire the restore's write fence: %w", err))
 	}
 	defer release()
+	return p.importAudit(data)
+}
+
+// errNoTrail is the refusal of a trail's restore onto a node without one.
+func errNoTrail() error { return auditFault(errors.New("the node has no audit trail")) }
+
+// importAudit writes data to the node's empty audit trail. The caller holds
+// p.serial and the write fence.
+func (p *LocalUnitProvider) importAudit(data []byte) (err error) {
 	f, err := openAuditTarget(p.auditPath)
 	if err != nil {
 		return err
@@ -651,61 +664,78 @@ func openEmptyTrail(root *os.Root, name string, create bool) (*os.File, error) {
 // could not restore, and with audit set an audit trail that holds a byte. It
 // creates nothing: a tenant the node does not hold yet is empty. Units and the
 // audit trail together are a full restore, and then a unit of the node that
-// units does not name must be empty too. It takes no
-// write fence, so its answer is what the node holds now; RestoreUnit and
-// RestoreAudit check again under the fence. It checks no permission: the
-// caller must authorise access to every unit it names.
+// units does not name must be empty too. It takes no write fence, so its
+// answer is what the node holds now; RestoreUnit and RestoreAudit check again
+// under the fence. It checks no permission: the caller must authorise access
+// to every unit it names.
 func (p *LocalUnitProvider) CheckRestoreTargets(ctx context.Context, units []BackupUnit, audit bool) error {
+	p.serial.Lock()
+	defer p.serial.Unlock()
+	_, err := p.checkTargets(ctx, units, audit, true)
+	return err
+}
+
+// checkTargets is CheckRestoreTargets for a caller that holds p.serial. It
+// returns the targets of units, in their order, as the node lists them now. A
+// tenant the node does not hold has none yet when absent allows it, and is
+// refused otherwise.
+func (p *LocalUnitProvider) checkTargets(ctx context.Context, units []BackupUnit, audit, absent bool) ([]StandaloneUnitSource, error) {
 	named := make(map[string]bool, len(units))
 	for _, u := range units {
 		if err := checkRestoreUnit(u); err != nil {
-			return err
+			return nil, err
 		}
 		if named[u.Name()] {
-			return restoreFault(u, errors.New("it is requested twice"))
+			return nil, restoreFault(u, errors.New("it is requested twice"))
 		}
 		named[u.Name()] = true
 	}
-	p.serial.Lock()
-	defer p.serial.Unlock()
 	if audit {
 		if err := refuseNonemptyAudit(p.auditPath); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if len(units) == 0 {
 		// The trail is restored before the node can list its units.
-		return nil
+		return nil, nil
 	}
 	srcs, err := p.sources(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("list the node's backup units: %w", err)
+		return nil, fmt.Errorf("list the node's backup units: %w", err)
 	}
-	if audit {
-		// Every unit of the node is a target of a full restore: one the
-		// backup does not have would keep its records beside the restored
-		// ones.
-		for _, src := range srcs {
-			if !named[src.Unit.Name()] {
-				named[src.Unit.Name()] = true
-				units = append(slices.Clip(units), BackupUnit{Kind: src.Unit.Kind, TenantID: src.Unit.TenantID, SharedStore: src.Unit.SharedStore})
-			}
-		}
-	}
+	targets := make([]StandaloneUnitSource, 0, len(units))
 	for _, u := range units {
 		held := slices.ContainsFunc(srcs, func(src StandaloneUnitSource) bool { return src.Unit.Name() == u.Name() })
-		if !held && u.Kind == BackupUnitTenant {
+		if absent && !held && u.Kind == BackupUnitTenant {
 			continue
 		}
 		src, err := restoreSource(srcs, u)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if err := requireEmpty(ctx, src); err != nil {
-			return err
+			return nil, err
+		}
+		targets = append(targets, src)
+	}
+	if !audit {
+		return targets, nil
+	}
+	// Every unit of the node is a target of a full restore: one the backup
+	// does not have would keep its records beside the restored ones.
+	for _, listed := range srcs {
+		if named[listed.Unit.Name()] {
+			continue
+		}
+		src, err := restoreSource(srcs, listed.Unit)
+		if err != nil {
+			return nil, err
+		}
+		if err := requireEmpty(ctx, src); err != nil {
+			return nil, err
 		}
 	}
-	return nil
+	return targets, nil
 }
 
 // restoreFault is the refusal or failure of unit's restore.
@@ -797,7 +827,7 @@ func scopeEmpty(ctx context.Context, src StandaloneUnitSource) (empty bool, err 
 // between them to be overwritten: one that starts meanwhile waits, and lands
 // after the restored records. The batch goes to the store itself, beneath the
 // fenced writers. The caller holds p.serial.
-func (p *LocalUnitProvider) loadUnit(ctx context.Context, unit BackupUnit, storePart []byte) (err error) {
+func (p *LocalUnitProvider) loadUnit(ctx context.Context, unit BackupUnit, storePart []byte) error {
 	release, err := p.fence.Acquire(ctx)
 	if err != nil {
 		return restoreFault(unit, fmt.Errorf("acquire the restore's write fence: %w", err))
@@ -817,6 +847,12 @@ func (p *LocalUnitProvider) loadUnit(ctx context.Context, unit BackupUnit, store
 	if err := requireEmpty(ctx, src); err != nil {
 		return err
 	}
+	return importUnit(ctx, src, unit, storePart)
+}
+
+// importUnit writes a store part into the empty target src of unit, in one
+// batch. The caller holds the provider's serial lock and the write fence.
+func importUnit(ctx context.Context, src StandaloneUnitSource, unit BackupUnit, storePart []byte) (err error) {
 	batch := src.Store.Batch()
 	defer func() {
 		if cerr := batch.Close(); cerr != nil {
@@ -832,19 +868,120 @@ func (p *LocalUnitProvider) loadUnit(ctx context.Context, unit BackupUnit, store
 	return nil
 }
 
+// targetsRestorer is a StandaloneUnitProvider that checks every target of a
+// restore and imports into all of them while no other write can land.
+type targetsRestorer interface {
+	// restoreTargets imports units in their order, behind the audit trail
+	// unless trail is nil, and returns how many units it imported. Units and
+	// the trail together are a full restore, as for CheckRestoreTargets. It
+	// checks no permission: the caller must authorise a restore of every
+	// unit, and of the trail.
+	restoreTargets(ctx context.Context, units []checkedUnit, trail *checkedUnit) (int, error)
+}
+
+var _ targetsRestorer = (*LocalUnitProvider)(nil)
+
+// restoreTargets holds the write fence once, from the last check of every
+// target to the last import: what was written to a target before it refuses
+// the restore while nothing is imported, and a later write waits until the
+// restore is complete. A tenant the node does not hold is created before,
+// since the fence holds that write too, and stays, empty, when the restore is
+// refused after all. The caller must authorise a restore of every unit, and
+// of the trail.
+func (p *LocalUnitProvider) restoreTargets(ctx context.Context, units []checkedUnit, trail *checkedUnit) (int, error) {
+	targets := make([]BackupUnit, 0, len(units))
+	for _, u := range units {
+		targets = append(targets, u.unit)
+	}
+	p.serial.Lock()
+	defer p.serial.Unlock()
+	// What is refused already now creates no tenant.
+	if _, err := p.checkTargets(ctx, targets, trail != nil, true); err != nil {
+		return 0, err
+	}
+	if trail != nil && trail.size > 0 && p.auditPath == "" {
+		return 0, errNoTrail()
+	}
+	if len(targets) > 0 {
+		if _, err := p.sources(ctx, targets); err != nil {
+			return 0, &BackupRestoreError{Err: fmt.Errorf("create the tenants it restores: %w", err)}
+		}
+	}
+	release, err := p.fence.Acquire(ctx)
+	if err != nil {
+		return 0, &BackupRestoreError{Err: fmt.Errorf("acquire the restore's write fence: %w", err)}
+	}
+	defer release()
+	srcs, err := p.checkTargets(ctx, targets, trail != nil, false)
+	if err != nil {
+		return 0, err
+	}
+	for i, u := range units {
+		if err := checkScope(ctx, srcs[i], u); err != nil {
+			return 0, err
+		}
+	}
+	if trail != nil && trail.size > 0 {
+		data, err := trail.open()
+		if err != nil {
+			return 0, err
+		}
+		if err := p.importAudit(data); err != nil {
+			return 0, err
+		}
+	}
+	for i, u := range units {
+		storePart, err := u.storePart()
+		if err != nil {
+			return i, err
+		}
+		if err := importUnit(ctx, srcs[i], u.unit, storePart); err != nil {
+			return i, err
+		}
+	}
+	return len(units), nil
+}
+
+// checkScope refuses u when it holds a record its target src leaves to
+// another unit, which its import would refuse after other units are written.
+func checkScope(ctx context.Context, src StandaloneUnitSource, u checkedUnit) error {
+	if len(src.Exclude) == 0 {
+		return nil
+	}
+	storePart, err := u.storePart()
+	if err != nil {
+		return err
+	}
+	if err := eachRecord(ctx, storePart, func(key, _ []byte) error {
+		if hasAnyKeyPrefix(key, src.Exclude) {
+			return errForeignRecord()
+		}
+		return nil
+	}); err != nil {
+		return restoreFault(u.unit, err)
+	}
+	return nil
+}
+
 // stageStorePart writes every record of a whole unit's store part into
 // batch. A record under a prefix another unit carries (Exclude) is refused:
 // it would land in that unit, and leaving it out would lose it unnoticed.
 func stageStorePart(ctx context.Context, src StandaloneUnitSource, batch storage.Batch, part []byte) error {
 	return eachRecord(ctx, part, func(key, val []byte) error {
 		if hasAnyKeyPrefix(key, src.Exclude) {
-			return errors.New("the backup holds a record that belongs to another unit of the node")
+			return errForeignRecord()
 		}
 		if err := batch.Set(key, val); err != nil {
 			return fmt.Errorf("stage a record: %w", err)
 		}
 		return nil
 	})
+}
+
+// errForeignRecord is the refusal of a record under a prefix another unit of
+// the node carries.
+func errForeignRecord() error {
+	return errors.New("the backup holds a record that belongs to another unit of the node")
 }
 
 // eachRecord calls visit with every record of a store part, in the part's
@@ -1145,9 +1282,11 @@ func (s *BackupService) createStandaloneBackup(ctx context.Context, opts BackupO
 // opts.Part of a whole-node backup, the audit trail first, then the system
 // unit, then the tenants. It decrypts and decodes every unit of the backup,
 // those outside the part too, and checks that every target of the part is
-// empty, before it writes anything. An import that fails stops the
-// restore: the result counts the units imported until then. It checks no
-// permission: the caller must have authorised a restore of the whole node.
+// empty, before it writes anything. No other write lands between that check
+// and the last import. An import that fails stops the restore: the result
+// counts the units imported until then, and is nil when there are none. It
+// checks no permission: the caller must have authorised a restore of the
+// whole node.
 func (s *BackupService) restoreStandaloneBackup(ctx context.Context, opts RestoreOptions) (*RestoreResult, error) {
 	if len(opts.TargetShards) > 0 {
 		return nil, &BackupAddressingModeError{Field: "target_shards", Mode: BackupRunModeStandalone}
@@ -1174,37 +1313,53 @@ func (s *BackupService) restoreStandaloneBackup(ctx context.Context, opts Restor
 		return nil, err
 	}
 
+	var withTrail *checkedUnit
+	if opts.Part == RestorePartAll || opts.Part == RestorePartAudit {
+		withTrail = &trail
+	}
+	restore := s.restoreEachTarget
+	if r, ok := s.units.(targetsRestorer); ok {
+		restore = r.restoreTargets
+	}
+	restored, err := restore(ctx, units, withTrail)
+	if err != nil && restored == 0 {
+		return nil, err
+	}
+	return &RestoreResult{BackupID: opts.BackupID, ShardsRestored: restored, Duration: time.Since(start)}, err
+}
+
+// restoreEachTarget is restoreTargets over a provider that has only the
+// methods of StandaloneUnitProvider: each target is checked before the first
+// import, and again by its own import, but a write that lands between them
+// stops the restore there. The caller must authorise a restore of every unit,
+// and of the trail.
+func (s *BackupService) restoreEachTarget(ctx context.Context, units []checkedUnit, trail *checkedUnit) (int, error) {
 	targets := make([]BackupUnit, 0, len(units))
 	for _, u := range units {
 		targets = append(targets, u.unit)
 	}
-	withAudit := opts.Part == RestorePartAll || opts.Part == RestorePartAudit
-	if err := s.units.CheckRestoreTargets(ctx, targets, withAudit); err != nil {
-		return nil, err
+	if err := s.units.CheckRestoreTargets(ctx, targets, trail != nil); err != nil {
+		return 0, err
 	}
-	result := &RestoreResult{BackupID: opts.BackupID}
-	if withAudit {
+	if trail != nil {
 		data, err := trail.open()
 		if err != nil {
-			return nil, err
+			return 0, err
 		}
 		if err := s.units.RestoreAudit(ctx, data); err != nil {
-			return nil, err
+			return 0, err
 		}
 	}
-	for _, u := range units {
+	for i, u := range units {
 		data, err := u.open()
-		if err == nil {
-			err = s.units.RestoreUnit(ctx, u.unit, data)
-		}
 		if err != nil {
-			result.Duration = time.Since(start)
-			return result, err
+			return i, err
 		}
-		result.ShardsRestored++
+		if err := s.units.RestoreUnit(ctx, u.unit, data); err != nil {
+			return i, err
+		}
 	}
-	result.Duration = time.Since(start)
-	return result, nil
+	return len(units), nil
 }
 
 // checkedUnit is one unit of a backup, or its audit trail, that was decrypted
@@ -1212,7 +1367,22 @@ func (s *BackupService) restoreStandaloneBackup(ctx context.Context, opts Restor
 // time: open decrypts the stored bytes again.
 type checkedUnit struct {
 	unit BackupUnit
+	// size is the length of the payload.
+	size int
 	open func() ([]byte, error)
+}
+
+// storePart decrypts u again and returns its store part.
+func (u checkedUnit) storePart() ([]byte, error) {
+	data, err := u.open()
+	if err != nil {
+		return nil, err
+	}
+	storePart, err := decodeStoreUnit(data)
+	if err != nil {
+		return nil, restoreFault(u.unit, err)
+	}
+	return storePart, nil
 }
 
 // openStandaloneUnits authenticates, decrypts and decodes every unit of the
@@ -1245,23 +1415,22 @@ func (s *BackupService) openStandaloneUnits(ctx context.Context, entry *backupEn
 		return nil, trail, err
 	}
 
-	var trailSize int64
 	units := make([]checkedUnit, 0, len(manifest.Units))
 	for _, mu := range manifest.Units {
 		if err := ctx.Err(); err != nil {
 			return nil, trail, &BackupRestoreError{BackupID: id, Err: err}
 		}
-		u, size, err := s.openStandaloneUnit(ctx, entry, gcm, mu, opts.DecryptionKeyRef)
+		u, err := s.openStandaloneUnit(ctx, entry, gcm, mu, opts.DecryptionKeyRef)
 		if err != nil {
 			return nil, trail, err
 		}
 		if mu.Kind == backupUnitAudit {
-			trail, trailSize = u, size
+			trail = u
 			continue
 		}
 		units = append(units, u)
 	}
-	if trailSize != manifest.AuditOffset {
+	if int64(trail.size) != manifest.AuditOffset {
 		return nil, trail, &BackupManifestInvalidError{BackupID: id}
 	}
 	units = unitsOfPart(units, opts.Part)
@@ -1271,26 +1440,25 @@ func (s *BackupService) openStandaloneUnits(ctx context.Context, entry *backupEn
 
 // openStandaloneUnit checks the stored bytes of the unit mu against their
 // digest, then decrypts them, a tenant's unit under its own data key, any
-// other under gcm, the backup's, and decodes them. It returns the unit and
-// the size of its payload.
-func (s *BackupService) openStandaloneUnit(ctx context.Context, entry *backupEntry, gcm cipher.AEAD, mu backupManifestUnit, keyRef string) (checkedUnit, int64, error) {
+// other under gcm, the backup's, and decodes them.
+func (s *BackupService) openStandaloneUnit(ctx context.Context, entry *backupEntry, gcm cipher.AEAD, mu backupManifestUnit, keyRef string) (checkedUnit, error) {
 	id := entry.info.ID
 	fail := func(err error) error {
 		return &BackupVerificationFailedError{BackupID: id, ShardID: mu.Artifact, Err: err}
 	}
 	stored, ok := entry.shards[mu.Artifact]
 	if !ok {
-		return checkedUnit{}, 0, fail(&BackupShardNotFoundError{BackupID: id, ShardID: mu.Artifact})
+		return checkedUnit{}, fail(&BackupShardNotFoundError{BackupID: id, ShardID: mu.Artifact})
 	}
 	if actual := shardDigest(stored); actual != mu.Digest {
-		return checkedUnit{}, 0, fail(&BackupChecksumMismatchError{Expected: mu.Digest, Actual: actual})
+		return checkedUnit{}, fail(&BackupChecksumMismatchError{Expected: mu.Digest, Actual: actual})
 	}
 	if mu.Kind == BackupUnitTenant {
 		envelope := *entry.envelope
 		envelope.WrappedDEK = mu.WrappedDEK
 		var err error
 		if gcm, err = s.resolveDEK(ctx, &backupEntry{info: entry.info, envelope: &envelope}, keyRef); err != nil {
-			return checkedUnit{}, 0, err
+			return checkedUnit{}, err
 		}
 	}
 	u := checkedUnit{unit: BackupUnit{Kind: mu.Kind, TenantID: mu.TenantID}, open: func() ([]byte, error) {
@@ -1302,14 +1470,15 @@ func (s *BackupService) openStandaloneUnit(ctx context.Context, entry *backupEnt
 	}}
 	plain, err := u.open()
 	if err != nil {
-		return checkedUnit{}, 0, err
+		return checkedUnit{}, err
 	}
 	if mu.Kind != backupUnitAudit {
 		if err := checkStoreUnit(ctx, plain); err != nil {
-			return checkedUnit{}, 0, fail(err)
+			return checkedUnit{}, fail(err)
 		}
 	}
-	return u, int64(len(plain)), nil
+	u.size = len(plain)
+	return u, nil
 }
 
 // checkWholeNodeUnits refuses a manifest whose units are not those of a
