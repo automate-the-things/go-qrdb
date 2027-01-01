@@ -335,10 +335,10 @@ func distinctTenantQuotas(t *testing.T) transport.TenantQuotas {
 	var q transport.TenantQuotas
 	v := reflect.ValueOf(&q).Elem()
 	for i := range v.NumField() {
-		if !v.Field(i).CanInt() {
-			t.Fatalf("TenantQuotas.%s is no integer: give it a value here", v.Type().Field(i).Name)
+		if _, ok := v.Field(i).Interface().(*int64); !ok {
+			t.Fatalf("TenantQuotas.%s is no *int64: give it a value here", v.Type().Field(i).Name)
 		}
-		v.Field(i).SetInt(int64(i) + 1)
+		v.Field(i).Set(reflect.ValueOf(new(int64(i) + 1)))
 	}
 	return q
 }
@@ -357,17 +357,17 @@ func jsonObject(t *testing.T, v any) map[string]any {
 	return out
 }
 
-// The tool reads a missing number as 0, so a limit the transport does not
-// send is stored as 0. The service double answers with the quotas it was
-// given: every limit must reach it and come back.
+// An absent limit means the deployment's default, so a limit the transport
+// does not send would change its meaning. The service double answers with the
+// quotas it was given: every limit must reach it and come back.
 func TestUpdateTenantQuotas_EveryLimitRoundTrips(t *testing.T) {
 	svc := newMockTenantSvc()
 	tr, cleanup := connectTenantInProcess(t, svc)
 	defer cleanup()
 
 	want := distinctTenantQuotas(t)
-	want.SystemBarrierQuota = 1 << 30
-	want.MaxDedicatedWALGroups = -1
+	want.SystemBarrierQuota = new(int64(1 << 30))
+	want.MaxDedicatedWALGroups = new(int64(-1))
 	resp, err := tr.UpdateTenantQuotas(context.Background(), &transport.UpdateTenantQuotasRequest{
 		TenantID: "acme", Quotas: want,
 	})
@@ -377,8 +377,8 @@ func TestUpdateTenantQuotas_EveryLimitRoundTrips(t *testing.T) {
 	if resp.Tenant.Quotas == nil {
 		t.Fatal("the answer carries no quotas")
 	}
-	if got := *resp.Tenant.Quotas; got != want {
-		t.Errorf("quotas after the round trip:\n got %+v\nwant %+v", got, want)
+	if got := *resp.Tenant.Quotas; !reflect.DeepEqual(got, want) {
+		t.Errorf("quotas after the round trip:\n got %v\nwant %v", jsonObject(t, got), jsonObject(t, want))
 	}
 }
 
