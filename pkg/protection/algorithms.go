@@ -107,9 +107,9 @@ type barrierLookup interface {
 // addAlgorithms states in out the algorithms of the barrier out describes:
 // tenantID's own, or the node barrier for an empty tenantID. It states none
 // for a barrier this node does not have, and none when the barrier's strategy
-// is no longer the one out names: a change of strategy landed in between. A
-// ctx that ends under the reads is an error, not a report that leaves out what
-// was not read.
+// is no longer the one out names: a change of strategy landed in between. What
+// a ctx that ends leaves unread is left out too: the caller checks ctx before
+// it returns the report.
 func (r *Reporter) addAlgorithms(ctx context.Context, out *BarrierProtection, tenantID string) error {
 	if r.Barriers == nil {
 		return nil
@@ -133,7 +133,7 @@ func (r *Reporter) addAlgorithms(ctx context.Context, out *BarrierProtection, te
 		out.Cipher, out.KeyDerivation = &data[0], &data[1]
 	}
 	out.SealAlgorithms = sealAlgorithms(ctx, barrier, node, out.Strategy)
-	return ctx.Err()
+	return nil
 }
 
 // dataAlgorithms is the cipher barrier encrypts new values with, then the

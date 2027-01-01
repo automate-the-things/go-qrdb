@@ -68,6 +68,18 @@ type failingBarriers struct {
 
 func (f failingBarriers) GetTenant(string) (*seal.TenantBarrier, error) { return nil, f.err }
 
+// endingBarriers is a registry during whose tenant lookup the reader's context
+// ends.
+type endingBarriers struct {
+	failingBarriers
+	end context.CancelFunc
+}
+
+func (e endingBarriers) GetTenant(tenantID string) (*seal.TenantBarrier, error) {
+	e.end()
+	return e.failingBarriers.GetTenant(tenantID)
+}
+
 // openTenant registers acme's barrier over store with a new registry, as a
 // process start does, and returns it with a reporter over that registry.
 func openTenant(t *testing.T, node *seal.StorageBarrier, store seal.StorageBackend, strategy seal.SealingStrategy) (*seal.StorageBarrier, *protection.Reporter) {
@@ -326,5 +338,14 @@ func TestReporter_Cipher_NamedWithParametersAndClass(t *testing.T) {
 		cancel()
 		_, err = r.TenantStore(ended, acme)
 		require.ErrorIs(t, err, context.Canceled, "what was not read is not reported as unknown")
+
+		ending, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		r.Barriers = endingBarriers{failingBarriers{registry, seal.ErrTenantNotFound}, cancel}
+		live.strategy = kmsStrategy // needs no lookup of its own
+		r.Tenants = live
+		got, err := r.TenantStore(ending, acme)
+		require.ErrorIs(t, err, context.Canceled, "the context ended while a missing barrier was looked up")
+		require.Nil(t, got)
 	})
 }
