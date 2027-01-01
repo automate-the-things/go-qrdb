@@ -18,6 +18,7 @@ package hnsw
 import (
 	"bytes"
 	"encoding/gob"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -54,9 +55,11 @@ func (op IndexOperation) String() string {
 }
 
 const (
-	// Key prefixes for transaction log storage.
-	prefixTxnLog     = "hnsw:txn:"
+	// Key prefixes for transaction log storage. A namespace or an ID follows
+	// the prefix, so neither prefix may start with the other: that keeps every
+	// state marker apart from every log entry.
 	prefixTxnPending = "hnsw:txn:pending:"
+	prefixTxnState   = "hnsw:txnstate:"
 )
 
 // IndexLogEntry represents a single logged operation for rollback.
@@ -552,10 +555,13 @@ func (l *IndexTransactionLog) buildKeyPrefix(txnID string) string {
 	return prefixTxnPending + l.namespace + ":" + txnID
 }
 
+// sequenceWidth is the number of digits a log entry's key ends with.
+const sequenceWidth = 20
+
 // formatSequence formats a sequence number for lexicographic sorting.
 func formatSequence(seq int64) string {
 	// Use fixed-width formatting for proper lexicographic sorting
-	return padLeft(seq, 20)
+	return padLeft(seq, sequenceWidth)
 }
 
 // padLeft pads a number with leading zeros.
@@ -594,7 +600,7 @@ func (l *IndexTransactionLog) persistEntry(entry *IndexLogEntry) error {
 
 // persistTxnState writes transaction state to storage.
 func (l *IndexTransactionLog) persistTxnState(txnID string, state TxnState) error {
-	key := []byte(prefixTxnLog + l.namespace + ":state:" + txnID)
+	key := []byte(prefixTxnState + l.namespace + ":" + txnID)
 	data := []byte{byte(state)}
 
 	if err := l.store.Set(key, data); err != nil {
@@ -608,10 +614,15 @@ func (l *IndexTransactionLog) persistTxnState(txnID string, state TxnState) erro
 	return nil
 }
 
-// clearPersistedEntries removes all persisted entries for a transaction.
+// clearPersistedEntries removes all persisted entries for a transaction, and
+// those of no other: the range ends each ID at its ":", so "tx1" does not
+// reach "tx10", and the key length tells "tx1" from an ID such as "tx1:a".
+// It deletes nothing when the scan did not reach the end of the range, and a
+// key that is already gone is not an error.
 func (l *IndexTransactionLog) clearPersistedEntries(txnID string) error {
-	prefix := []byte(l.buildKeyPrefix(txnID))
-	upperBound := append(prefix, 0xFF)
+	prefix := []byte(l.buildKeyPrefix(txnID) + ":")
+	upperBound := []byte(l.buildKeyPrefix(txnID) + ";") // ";" follows ":"
+	keyLen := len(prefix) + sequenceWidth
 
 	opts := &storage.IteratorOptions{
 		LowerBound: prefix,
@@ -627,35 +638,33 @@ func (l *IndexTransactionLog) clearPersistedEntries(txnID string) error {
 	keysToDelete := make([][]byte, 0)
 
 	for iter.SeekToFirst(); iter.Valid(); iter.Next() {
-		if err := iter.Error(); err != nil {
-			return &TransactionLogError{
-				Op:    "clearPersistedEntries",
-				TxnID: txnID,
-				Err:   err,
-			}
+		// The store can close between Valid and Key, which is then nil.
+		if key := iter.Key(); len(key) == keyLen {
+			keysToDelete = append(keysToDelete, bytes.Clone(key))
 		}
-
-		keyCopy := make([]byte, len(iter.Key()))
-		copy(keyCopy, iter.Key())
-		keysToDelete = append(keysToDelete, keyCopy)
+	}
+	if err := iter.Error(); err != nil {
+		return &TransactionLogError{
+			Op:    "clearPersistedEntries",
+			TxnID: txnID,
+			Err:   err,
+		}
 	}
 
-	// Delete collected keys
+	// The state marker goes last, after the entries it describes.
+	keysToDelete = append(keysToDelete, []byte(prefixTxnState+l.namespace+":"+txnID))
+
 	for _, key := range keysToDelete {
-		if err := l.store.Delete(key); err != nil {
-			return &TransactionLogError{
-				Op:    "clearPersistedEntries",
-				TxnID: txnID,
-				Err:   err,
-			}
+		err := l.store.Delete(key)
+		var missing *storage.KeyNotFoundError
+		if err == nil || errors.Is(err, storage.ErrKeyNotFound) || errors.As(err, &missing) {
+			continue
 		}
-	}
-
-	// Also delete state key
-	stateKey := []byte(prefixTxnLog + l.namespace + ":state:" + txnID)
-	if err := l.store.Delete(stateKey); err != nil {
-		// Ignore not found errors
-		return nil
+		return &TransactionLogError{
+			Op:    "clearPersistedEntries",
+			TxnID: txnID,
+			Err:   err,
+		}
 	}
 
 	return nil

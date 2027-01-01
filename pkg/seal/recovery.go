@@ -318,32 +318,6 @@ func (b *StorageBarrier) HasRecoveryKeys(ctx context.Context) (bool, error) {
 	return b.base.Exists(ctx, b.wrappedKeyPath(DomainRecovery))
 }
 
-// itoa converts an int to a string without importing strconv.
-func itoa(i int) string {
-	if i == 0 {
-		return "0"
-	}
-	if i < 0 {
-		return "-" + uitoa(uint(-i))
-	}
-	return uitoa(uint(i))
-}
-
-// uitoa converts an unsigned int to a string.
-func uitoa(u uint) string {
-	if u == 0 {
-		return "0"
-	}
-	var buf [20]byte
-	i := len(buf)
-	for u > 0 {
-		i--
-		buf[i] = byte('0' + u%10)
-		u /= 10
-	}
-	return string(buf[i:])
-}
-
 // stampNoneOriginSealedState stamps the metadata MAC onto a sealed
 // root-key record that legitimately carries none. quicraft's Initialize
 // deliberately leaves a StrategyNone-sealed blob unstamped -- that strategy

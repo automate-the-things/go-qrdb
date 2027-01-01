@@ -1,0 +1,4 @@
+Removed:
+
+- **Unused index helpers of `pkg/engine` (#3046).** `UpdateIndexes` is gone: use `UpdateIndexesBatch`, which queues the updates into a batch and keeps the old entries when the new value is not JSON. `BackfillIndex` is gone: use `BackfillIndexWithPrefix`, which scans a key prefix of a storage and returns the first error. `BackfillIndexInBatch` is gone and has no exported replacement.
+- **Unused constructors and helpers of `pkg/statemachine` (#3046).** `NewFastCreateFunc` is gone: call `NewFastStateMachine` from your own create function. `NewCreateNamespaceCommandWithMetric` is gone: use `NewCreateNamespaceCommandFull` with `NamespaceConfig.DistanceMetric`. `EncodeUint32` and `DecodeUint32` are gone: use `binary.BigEndian` of `encoding/binary`, and check the length first, because `DecodeUint32` returned 0 for fewer than four bytes.

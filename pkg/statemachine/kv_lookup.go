@@ -14,14 +14,11 @@
 package statemachine
 
 import (
-	"fmt"
 	"sort"
 
 	"github.com/jeremyhahn/go-quicraft/pkg/sm/kv"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/statedigest"
-	"github.com/jeremyhahn/go-qrdb/pkg/timeseries"
 )
 
 // Lookup reads state without going through Raft. Supported query types:
@@ -46,7 +43,7 @@ import (
 //   - timeseries.TSListMetricsRequest: list metrics by prefix
 func (k *KVStateMachine) Lookup(query interface{}) (interface{}, error) {
 	// Try index lookups.
-	if result, handled, err := k.lookupIndex(query); handled {
+	if result, handled, err := queryIndex(k.indexManager, query); handled {
 		return result, err
 	}
 
@@ -61,12 +58,12 @@ func (k *KVStateMachine) Lookup(query interface{}) (interface{}, error) {
 	}
 
 	// Try MVCC lookups.
-	if result, handled, err := k.lookupMVCC(query); handled {
+	if result, handled, err := queryMVCC(k.mvccStore, query); handled {
 		return result, err
 	}
 
 	// Try time-series lookups.
-	if result, handled, err := k.lookupTimeSeries(query); handled {
+	if result, handled, err := queryTimeSeries(k.tsStore, query); handled {
 		return result, err
 	}
 
@@ -147,231 +144,4 @@ func (k *KVStateMachine) listKeys(prefix string) ([]string, error) {
 	}
 	sort.Strings(result)
 	return result, nil
-}
-
-// ---------------------------------------------------------------------------
-// Index lookups
-// ---------------------------------------------------------------------------
-
-// indexPageUnsupportedReason is why the state machines of this package refuse
-// an index page: IndexManager has no bounded read, and answering a page from
-// its Scan would read every match (SPEC row index-paging).
-const indexPageUnsupportedReason = "this state machine has no bounded index read"
-
-// refuseIndexPage returns the refusal of a page of the named index:
-// *index.NotFoundError when the manager's catalog does not hold it,
-// *index.PageUnsupportedError when it does, and the catalog's own error when
-// it cannot be read. A dropped or misspelled index is never reported as one
-// that exists and cannot be paged.
-func refuseIndexPage(im IndexManager, name string) error {
-	listed, err := im.List()
-	if err != nil {
-		return err
-	}
-	for _, entry := range listed {
-		have, ok := entry.(string)
-		if !ok {
-			return &IncompleteDataError{Reason: fmt.Sprintf("index catalog entry is a %T, not an index name", entry)}
-		}
-		if have == name {
-			return &index.PageUnsupportedError{IndexName: name, Reason: indexPageUnsupportedReason}
-		}
-	}
-	return &index.NotFoundError{Name: name}
-}
-
-func (k *KVStateMachine) lookupIndex(query interface{}) (interface{}, bool, error) {
-	switch q := query.(type) {
-	case index.IndexQueryRequest:
-		if k.indexManager == nil {
-			return nil, true, &ServiceNotConfiguredError{Service: "index"}
-		}
-		result, err := k.indexManager.Query(q.IndexName, q.Value)
-		return result, true, err
-
-	case index.IndexScanRequest:
-		if k.indexManager == nil {
-			return nil, true, &ServiceNotConfiguredError{Service: "index"}
-		}
-		result, err := k.indexManager.Scan(q.IndexName, q.Start, q.End)
-		return result, true, err
-
-	case index.IndexPageRequest:
-		if k.indexManager == nil {
-			return nil, true, &ServiceNotConfiguredError{Service: "index"}
-		}
-		return nil, true, refuseIndexPage(k.indexManager, q.IndexName)
-
-	case index.IndexListRequest:
-		if k.indexManager == nil {
-			return nil, true, &ServiceNotConfiguredError{Service: "index"}
-		}
-		result, err := k.indexManager.List()
-		return result, true, err
-
-	default:
-		return nil, false, nil
-	}
-}
-
-// ---------------------------------------------------------------------------
-// MVCC lookups
-// ---------------------------------------------------------------------------
-
-func (k *KVStateMachine) lookupMVCC(query interface{}) (interface{}, bool, error) {
-	switch q := query.(type) {
-	case MVCCGetQuery:
-		if k.mvccStore == nil {
-			return nil, true, &ServiceNotConfiguredError{Service: "mvcc"}
-		}
-		result, _, err := k.mvccStore.Range(q.Key, nil, 0, 1, false, false)
-		return result, true, err
-
-	case *MVCCGetQuery:
-		if k.mvccStore == nil {
-			return nil, true, &ServiceNotConfiguredError{Service: "mvcc"}
-		}
-		result, _, err := k.mvccStore.Range(q.Key, nil, 0, 1, false, false)
-		return result, true, err
-
-	case MVCCGetAtRevisionQuery:
-		if k.mvccStore == nil {
-			return nil, true, &ServiceNotConfiguredError{Service: "mvcc"}
-		}
-		result, _, err := k.mvccStore.Range(q.Key, nil, q.Revision, 1, false, false)
-		return result, true, err
-
-	case *MVCCGetAtRevisionQuery:
-		if k.mvccStore == nil {
-			return nil, true, &ServiceNotConfiguredError{Service: "mvcc"}
-		}
-		result, _, err := k.mvccStore.Range(q.Key, nil, q.Revision, 1, false, false)
-		return result, true, err
-
-	case MVCCRangeQuery:
-		if k.mvccStore == nil {
-			return nil, true, &ServiceNotConfiguredError{Service: "mvcc"}
-		}
-		result, _, err := k.mvccStore.Range(q.Start, q.End, q.Revision, q.Limit, q.CountOnly, q.KeysOnly)
-		return result, true, err
-
-	case *MVCCRangeQuery:
-		if k.mvccStore == nil {
-			return nil, true, &ServiceNotConfiguredError{Service: "mvcc"}
-		}
-		result, _, err := k.mvccStore.Range(q.Start, q.End, q.Revision, q.Limit, q.CountOnly, q.KeysOnly)
-		return result, true, err
-
-	case MVCCRevisionQuery:
-		if k.mvccStore == nil {
-			return nil, true, &ServiceNotConfiguredError{Service: "mvcc"}
-		}
-		_, rev, err := k.mvccStore.Range(nil, nil, 0, 0, true, false)
-		return rev, true, err
-
-	case *MVCCRevisionQuery:
-		if k.mvccStore == nil {
-			return nil, true, &ServiceNotConfiguredError{Service: "mvcc"}
-		}
-		_, rev, err := k.mvccStore.Range(nil, nil, 0, 0, true, false)
-		return rev, true, err
-
-	case MVCCScanChangesQuery:
-		if k.mvccStore == nil {
-			return nil, true, &ServiceNotConfiguredError{Service: "mvcc"}
-		}
-		result, err := k.mvccStore.ScanChanges(q.StartRevision, q.EndRevision, q.Prefix, q.Limit)
-		return result, true, err
-
-	case *MVCCScanChangesQuery:
-		if k.mvccStore == nil {
-			return nil, true, &ServiceNotConfiguredError{Service: "mvcc"}
-		}
-		result, err := k.mvccStore.ScanChanges(q.StartRevision, q.EndRevision, q.Prefix, q.Limit)
-		return result, true, err
-
-	default:
-		return nil, false, nil
-	}
-}
-
-// ---------------------------------------------------------------------------
-// Time-series lookups
-// ---------------------------------------------------------------------------
-
-func (k *KVStateMachine) lookupTimeSeries(query interface{}) (interface{}, bool, error) {
-	switch q := query.(type) {
-	case timeseries.TSQueryRequest:
-		if k.tsStore == nil {
-			return nil, true, &ServiceNotConfiguredError{Service: "timeseries"}
-		}
-		result, err := k.tsStore.QueryRange(q.Metric, q.Start.UnixNano(), q.End.UnixNano())
-		return result, true, err
-
-	case *timeseries.TSQueryRequest:
-		if k.tsStore == nil {
-			return nil, true, &ServiceNotConfiguredError{Service: "timeseries"}
-		}
-		result, err := k.tsStore.QueryRange(q.Metric, q.Start.UnixNano(), q.End.UnixNano())
-		return result, true, err
-
-	case timeseries.TSAggregateRequest:
-		if k.tsStore == nil {
-			return nil, true, &ServiceNotConfiguredError{Service: "timeseries"}
-		}
-		result, err := k.tsStore.QueryAggregate(q.Metric, q.Start.UnixNano(), q.End.UnixNano(), byte(q.Func), q.Interval.Nanoseconds())
-		return result, true, err
-
-	case *timeseries.TSAggregateRequest:
-		if k.tsStore == nil {
-			return nil, true, &ServiceNotConfiguredError{Service: "timeseries"}
-		}
-		result, err := k.tsStore.QueryAggregate(q.Metric, q.Start.UnixNano(), q.End.UnixNano(), byte(q.Func), q.Interval.Nanoseconds())
-		return result, true, err
-
-	case timeseries.TSRichQueryRequest:
-		if k.tsStore == nil {
-			return nil, true, &ServiceNotConfiguredError{Service: "timeseries"}
-		}
-		result, err := k.tsStore.QueryRich(q.Request)
-		return result, true, err
-
-	case *timeseries.TSRichQueryRequest:
-		if k.tsStore == nil {
-			return nil, true, &ServiceNotConfiguredError{Service: "timeseries"}
-		}
-		result, err := k.tsStore.QueryRich(q.Request)
-		return result, true, err
-
-	case timeseries.TSGetRetentionRequest:
-		if k.tsStore == nil {
-			return nil, true, &ServiceNotConfiguredError{Service: "timeseries"}
-		}
-		result, err := k.tsStore.GetRetentionPolicy(q.Metric)
-		return result, true, err
-
-	case *timeseries.TSGetRetentionRequest:
-		if k.tsStore == nil {
-			return nil, true, &ServiceNotConfiguredError{Service: "timeseries"}
-		}
-		result, err := k.tsStore.GetRetentionPolicy(q.Metric)
-		return result, true, err
-
-	case timeseries.TSListMetricsRequest:
-		if k.tsStore == nil {
-			return nil, true, &ServiceNotConfiguredError{Service: "timeseries"}
-		}
-		result, err := k.tsStore.ListMetrics(q.Prefix, q.Limit)
-		return result, true, err
-
-	case *timeseries.TSListMetricsRequest:
-		if k.tsStore == nil {
-			return nil, true, &ServiceNotConfiguredError{Service: "timeseries"}
-		}
-		result, err := k.tsStore.ListMetrics(q.Prefix, q.Limit)
-		return result, true, err
-
-	default:
-		return nil, false, nil
-	}
 }

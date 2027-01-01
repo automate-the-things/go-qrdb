@@ -426,6 +426,22 @@ func TestFieldValue_NilPointer_ReturnsEmpty(t *testing.T) {
 	assert.Equal(t, "", got, "nil pointer entity should return empty string")
 }
 
+// TestStructFieldHelpers_ReachThroughPointers: the three helpers share one
+// lookup, so a field is found behind any number of pointers by all of them.
+func TestStructFieldHelpers_ReachThroughPointers(t *testing.T) {
+	e := &salaryEntity{Bonus: 500}
+	assert.Equal(t, 500, extractFieldValue(&e, "Bonus"))
+	assert.Equal(t, "500", fieldValue(&e, "Bonus"))
+	value, ok := structFieldString(&e, "Bonus")
+	assert.True(t, ok)
+	assert.Equal(t, "500", value)
+
+	var none *salaryEntity
+	value, ok = structFieldString(&none, "Bonus")
+	assert.False(t, ok, "a nil pointer behind a pointer has no field")
+	assert.Empty(t, value)
+}
+
 func TestFieldValue_InvalidFieldName_ReturnsEmpty(t *testing.T) {
 	e := &salaryEntity{Salary: 1000.0}
 	got := fieldValue(e, "NonExistentField")
