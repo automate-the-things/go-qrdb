@@ -22,7 +22,7 @@ import (
 var (
 	// ErrHolderRosterMissing is returned when a domain has no wrapped blob. A
 	// blob that is there but holds no roster is ErrWrappedRootKeyCorrupt.
-	ErrHolderRosterMissing = errors.New("qrdb/seal: no holder roster for this key domain; the barrier predates authenticated share holders or was never initialized")
+	ErrHolderRosterMissing = errors.New("qrdb/seal: no wrapped root key for this key domain; the barrier was never initialized")
 
 	// ErrHolderVerifierNotConfigured is returned when a share submission
 	// arrives and no HolderVerifier has been wired. Submissions fail closed:
