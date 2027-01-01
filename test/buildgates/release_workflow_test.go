@@ -61,8 +61,14 @@ type releaseWorkflow struct {
 // parseReleaseWorkflow is release.yml, parsed.
 func parseReleaseWorkflow(t *testing.T) releaseWorkflow {
 	t.Helper()
+	return decodeReleaseWorkflow(t, readReleaseWorkflow(t))
+}
+
+// decodeReleaseWorkflow is src, release.yml or a changed copy of it, parsed.
+func decodeReleaseWorkflow(t *testing.T, src []byte) releaseWorkflow {
+	t.Helper()
 	var wf releaseWorkflow
-	if err := yaml.Unmarshal(readReleaseWorkflow(t), &wf); err != nil {
+	if err := yaml.Unmarshal(src, &wf); err != nil {
 		t.Fatalf("parse release.yml: %v", err)
 	}
 	return wf
