@@ -440,6 +440,11 @@ type TenantConfig struct {
 	// Overridable via QRDB_TENANT_ISOLATION_POLICY.
 	IsolationPolicy string `yaml:"isolation_policy" scope:"cluster" apply:"restart"`
 
+	// Plans is the catalogue of plans. It is read from the file only. Nil is
+	// not given, which is go-qrdb's own catalogue, without a plan, or the one
+	// an embedding program ships; an empty list is a catalogue without a plan.
+	Plans quota.Catalogue `yaml:"plans,omitempty" scope:"cluster" apply:"restart"`
+
 	// SignedInitTTL is how long a signed barrier-init reference
 	// (barrier-init-begin) stays redeemable. Accepts a Go duration string,
 	// positive and at most MaxSignedInitTTL. Default: "5m". Overridable via
@@ -2984,6 +2989,11 @@ func (c *Config) Validate() error {
 	}
 	if _, ok := tenantIsolationPolicies[c.Tenant.IsolationPolicy]; !ok {
 		return &ValidationError{Field: "tenant.isolation_policy", Reason: `must be "strict" or "operator-access"`}
+	}
+	// qrdbd serves every layer, so a layer's name that no layer registered is
+	// kept, as it is in the tenant defaults.
+	if err := c.Tenant.Plans.Validate(quota.NewRegistry(true)); err != nil {
+		return &ValidationError{Field: "tenant.plans", Reason: err.Error(), Err: err}
 	}
 
 	// Database validation.
