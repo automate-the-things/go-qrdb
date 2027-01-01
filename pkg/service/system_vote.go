@@ -58,9 +58,13 @@ func (s *AdminService) beginSystemVote(shardID, replicaID uint64) (settled func(
 // unless the join ledger records the replica's node as a system node. Every
 // proposal that ends in a vote there passes it, on the node that proposes. A
 // node with no ledger bound vouches for nobody. Other shards have no such rule.
+// A standalone node has no vote to give and refuses the add as its host does.
 func (s *AdminService) checkSystemVote(ctx context.Context, shardID, replicaID uint64, raftAddr, identity string) error {
 	if shardID != shard.ShardKV {
 		return nil
+	}
+	if err := refuseStandalone(s.host, "AddNode"); err != nil {
+		return err
 	}
 	refusal := &NotSystemNodeError{ShardID: shardID, ReplicaID: replicaID}
 	ledger := s.memberLedger.Load()

@@ -117,6 +117,9 @@ func (s *AdminService) SetSystemNode(ctx context.Context, replicaID uint64, syst
 	return s.sayingSystemNode(ctx, actionSetSystemNode, systemNode, map[string]any{
 		"replica_id": replicaID,
 	}, func(attrs map[string]any) error {
+		if err := refuseStandalone(s.host, "SetSystemNode"); err != nil {
+			return err
+		}
 		ledger := s.memberLedger.Load()
 		if ledger == nil {
 			return &ClusterJoinTokenNotConfiguredError{}
