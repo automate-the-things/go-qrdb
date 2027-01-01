@@ -2215,9 +2215,18 @@ func (q *identityQuota) reserve(ctx context.Context, tenantID string, resource q
 	return err
 }
 
+// The pause between two tries of a failed release doubles from the first to
+// the second of these.
+const (
+	releaseRetryMin = 10 * time.Millisecond
+	releaseRetryMax = time.Second
+)
+
 // Release gives one unit back, under a context detached from the caller's: a
 // create that failed because its deadline expired still returns its slot. A
-// unit whose return fails is owed until the next Reserve.
+// failure that provably freed nothing is tried again until that context ends.
+// A unit still not returned, or whose return has an unknown outcome, is owed
+// until the next Reserve, which recounts the objects held after returning it.
 func (q *identityQuota) Release(ctx context.Context, tenantID string, resource quota.Resource) {
 	if q.usage == nil {
 		return
@@ -2225,9 +2234,14 @@ func (q *identityQuota) Release(ctx context.Context, tenantID string, resource q
 	rctx, cancel := database.DropRollbackContext(ctx)
 	defer cancel()
 	unit := quotaUnit{tenantID: tenantID, resource: resource}
-	if q.giveBack(rctx, unit, 1) {
+	err := q.lower(rctx, unit, 1)
+	for pause := releaseRetryMin; releaseNotApplied(err) && waitRetry(rctx, pause); pause = min(2*pause, releaseRetryMax) {
+		err = q.lower(rctx, unit, 1)
+	}
+	if err == nil {
 		return
 	}
+	q.logNotReturned(unit, 1, err)
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.owed[unit] == nil {
@@ -2237,6 +2251,30 @@ func (q *identityQuota) Release(ctx context.Context, tenantID string, resource q
 		q.owed[unit] = &owedUnits{returning: make(chan struct{}, 1)}
 	}
 	q.owed[unit].n++
+}
+
+// waitRetry waits for pause and reports whether ctx outlasted it.
+func waitRetry(ctx context.Context, pause time.Duration) bool {
+	select {
+	case <-time.After(pause):
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// releaseNotApplied reports whether err proves that a decrement changed
+// nothing: every swap lost to another writer, the record could not be read, or
+// the store refused the write. An unmarked error may hide a committed write.
+func releaseNotApplied(err error) bool {
+	if errors.Is(err, service.ErrOutcomeUnknown) {
+		return false
+	}
+	if errors.Is(err, tenant.ErrConcurrentUpdate) || errors.Is(err, service.ErrNotStored) {
+		return true
+	}
+	read, ok := errors.AsType[*tenant.StoreError](err)
+	return ok && read.Op == "get" && read.ReadTransient()
 }
 
 // returnOwed lowers unit's counter by the units whose return failed before.
@@ -2267,16 +2305,28 @@ func (q *identityQuota) returnOwed(ctx context.Context, unit quotaUnit) {
 	q.mu.Unlock()
 }
 
-// giveBack lowers unit's counter by n, and logs and reports a failure to. A
-// tenant without a record has no counter to lower.
+// giveBack lowers unit's counter by n, and logs and reports a failure to.
 func (q *identityQuota) giveBack(ctx context.Context, unit quotaUnit, n int64) bool {
-	_, err := q.usage.DecrementQuotaUsage(ctx, unit.tenantID, unit.resource, n)
-	if err == nil || errors.Is(err, tenant.ErrTenantNotFound) {
-		return true
+	if err := q.lower(ctx, unit, n); err != nil {
+		q.logNotReturned(unit, n, err)
+		return false
 	}
+	return true
+}
+
+// lower lowers unit's counter by n. A tenant without a record has no counter
+// to lower.
+func (q *identityQuota) lower(ctx context.Context, unit quotaUnit, n int64) error {
+	_, err := q.usage.DecrementQuotaUsage(ctx, unit.tenantID, unit.resource, n)
+	if errors.Is(err, tenant.ErrTenantNotFound) {
+		return nil
+	}
+	return err
+}
+
+func (q *identityQuota) logNotReturned(unit quotaUnit, n int64, err error) {
 	q.log.Warn("quota units not returned, retrying before the tenant's next create",
 		"tenant_id", unit.tenantID, "resource", unit.resource.String(), "units", n, "error", err)
-	return false
 }
 
 // credentialServiceOptions binds the barrier registry, when the node has one,
