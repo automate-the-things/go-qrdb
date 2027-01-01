@@ -33,6 +33,9 @@ import (
 // extracting the TLS connection state and running it through the auth
 // middleware chain.
 type sessionBuilder struct {
+	// vars are the variables of the engine that runs the sessions'
+	// statements; the engine refuses a session built from any other.
+	vars   *sql.EngineVariables
 	authMW *authmw.AuthMiddleware
 	// sealedProbe gates session creation while the storage barrier is
 	// sealed. Nil disables the gate.
@@ -45,10 +48,10 @@ type sessionBuilder struct {
 	clientLimit *clientlimit.Limiter
 }
 
-// newSessionBuilder creates a session builder with auth middleware and
-// an optional sealed-window probe.
-func newSessionBuilder(authMW *authmw.AuthMiddleware, probe sealedWindowProbe) *sessionBuilder {
-	return &sessionBuilder{authMW: authMW, sealedProbe: probe}
+// newSessionBuilder creates a session builder for the engine owning vars, with
+// auth middleware and an optional sealed-window probe.
+func newSessionBuilder(vars *sql.EngineVariables, authMW *authmw.AuthMiddleware, probe sealedWindowProbe) *sessionBuilder {
+	return &sessionBuilder{vars: vars, authMW: authMW, sealedProbe: probe}
 }
 
 // Build creates a QRDBSession for a MySQL connection. It extracts the TLS
@@ -69,10 +72,10 @@ func (b *sessionBuilder) Build(ctx context.Context, conn *mysql.Conn, addr strin
 		return nil, err
 	}
 
-	base := sql.NewBaseSessionWithClientServer(addr, sql.Client{
+	base := sql.NewBaseSessionWithClientServerWithVariables(addr, sql.Client{
 		Address: addr,
 		User:    conn.User,
-	}, conn.ConnectionID)
+	}, conn.ConnectionID, b.vars)
 
 	// No auth middleware: return a default tenant session.
 	if b.authMW == nil {

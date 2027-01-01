@@ -53,6 +53,18 @@ func (p *SoftwareProvider) Close() error
 `keyRef` is a bare file NAME inside `keyDir`, opened through an `*os.Root` —
 never a path. `Close` releases that root.
 
+An embedder that imports only `sdk/go` uses the same types under these names.
+They are aliases, so `errors.As` matches either name:
+
+| `sdk/go` | Aliases |
+|---|---|
+| `sdk.KeyWrapProvider`, `sdk.KeyWrapProviderFactory` | `keywrap.Provider`, `keywrap.ProviderFactory` |
+| `sdk.KeyWrapRegistry`, `sdk.NewKeyWrapRegistry` | `keywrap.Registry`, `keywrap.NewRegistry` |
+| `sdk.KeyWrapWrapFailedError`, `sdk.KeyWrapUnwrapFailedError` | `keywrap.WrapFailedError`, `keywrap.UnwrapFailedError` |
+| `sdk.KeyWrapProviderClosedError` | `keywrap.ProviderClosedError` |
+| `sdk.KeyWrapProviderNotRegisteredError`, `sdk.KeyWrapProviderAlreadyRegisteredError`, `sdk.KeyWrapProviderRegisterError` | `keywrap.ProviderNotRegisteredError`, `keywrap.ProviderAlreadyRegisteredError`, `keywrap.ProviderRegisterError` |
+| `sdk/go/server.WithKeyWrapProvider`, `sdk/go/server.WithKeyWrapRegistry` | the `pkg/server` options of the same names |
+
 `pkg/service` (backup), additions over the existing surface in
 [backup-restore/engineering.md](../backup-restore/engineering.md):
 
@@ -257,12 +269,19 @@ not work, not a server-side failure.
   list (confirms `KeyProviderID` on `BackupInfo` matches), and restore —
   proving the service layer never special-cases `"software"` anywhere in
   its own logic.
+- **Unit, `sdk/go/node`**: `TestKeyWrapProvider_WrapsATenantKeyAndABackupKey`
+  and `TestKeyWrapProvider_FailuresKeepTheirNames` import nothing of `pkg/`:
+  an AES-GCM provider of the test's own wraps and unwraps a tenant data key
+  and a backup key of an embedded node, and every failure is matched by its
+  `sdk` name.
 
 ## Configuration
 
 The `Registry` itself is composed in code (`WithKeyWrapRegistry`/
 `WithKeyWrapProvider`), matching `StrategyRegistry`'s own
-composition-not-configuration shape. The one genuinely configured value is
+composition-not-configuration shape. An embedded node takes both as server
+options, from `sdk/go/server`, and wraps its tenant data keys with the
+provider `node.WithDEKProviderID` names. The one genuinely configured value is
 the built-in `"software"` provider's key DIRECTORY (`WithKeyDir`/
 `lifecycle.Infra.KeyDir`/`--backup-key-dir`): every key file it reads must
 live inside it, by NAME, confined via `*os.Root`. The backup surface's own flags/fields
