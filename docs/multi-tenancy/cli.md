@@ -339,8 +339,9 @@ implicitly.
 
 ### `qrdb tenant update-quotas <id>`
 
-How much of each resource the tenant may hold. **`-1` means unlimited; `0` means
-use the system default.**
+How much of each resource the tenant may hold. **`-1` means unlimited and `0`
+means none. A flag that is left out gives the tenant the deployment's default
+(`tenant.default_quotas`)**, also when an earlier update set that quota.
 
 | Flag | Caps |
 |---|---|

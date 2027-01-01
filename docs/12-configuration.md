@@ -1321,18 +1321,28 @@ model.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `default_quotas` | object | see below | Limits applied to a tenant whose own quotas are unset |
+| `default_quotas` | object | see below | The limit of each quota a tenant's own record does not set |
 | `default_entitlements` | object | see below | Entitlements applied to a tenant whose own entitlements are unset |
 | `quota_reconcile_interval` | duration | `"5m"` | How often the storage-quota reconciler flushes byte counters and re-measures dedicated-volume tenants |
 | `isolation_policy` | string | `""` | Cluster isolation-policy floor applied at start: `strict` or `operator-access`. Empty applies nothing. The floor tightens only: this key can set or tighten it, never loosen it; a refused change is logged and the stored floor stands |
 | `signed_init_ttl` | duration | `"5m"` | How long a signed barrier-init reference (`qrdb tenant barrier-init-begin`) stays redeemable; positive and at most `5m`, so it can only shorten the default. Overridable via `QRDB_TENANT_SIGNED_INIT_TTL` |
 
-`default_quotas` keys: `max_databases` (default `5`), `max_raft_groups`
-(`0`), `max_replicas_per_group` (`3`), `max_total_replicas` (`3`),
-`max_storage_bytes` (`1073741824`, 1 GiB), `max_database_size_bytes` (`0`),
-`max_dedicated_wal_groups` (`0`), `system_barrier_quota` (`0`: unavailable;
-`-1` unlimited; greater than 0 a byte cap), `max_sqlite_databases` (`0`:
-unlimited, as is `-1`; the most sqlite-vfs databases the tenant may hold).
+`default_quotas` has a key for every quota. A quota is `-1` for unlimited, `0`
+for none, or the most the tenant may hold; a key that is left out keeps the
+default below.
+
+| Key | Default |
+|-----|---------|
+| `max_databases` | `5` |
+| `max_replicas_per_group`, `max_total_replicas` | `3` |
+| `max_storage_bytes` | `1073741824` (1 GiB) |
+| `system_barrier_quota` | `0` (an isolated tenant may not use the shared system barrier) |
+| `max_raft_groups`, `max_dedicated_wal_groups`, `max_sqlite_databases`, `max_database_size_bytes`, `max_collections`, `max_keys`, `max_users`, `max_roles`, `max_certificates`, `max_backups`, `max_vector_dims`, `max_ts_metrics` | `-1` |
+
+Limits are resolved one by one: the tenant's own value, then `default_quotas`,
+then the default above. `qrdbd start` without a configuration file leaves
+`max_databases`, `max_replicas_per_group`, `max_total_replicas` and
+`max_storage_bytes` unlimited too.
 
 `default_entitlements` keys: `allowed_isolation_modes` (default
 `["prefix"]`), `allow_dedicated_raft`, `allow_volume_storage`,
