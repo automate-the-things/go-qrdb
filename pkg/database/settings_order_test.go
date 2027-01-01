@@ -401,10 +401,28 @@ func TestUpdateEtcd_ReturnsTheRefusalOfItsOwnTurn(t *testing.T) {
 	default:
 	}
 	finish()
-	if err := <-updated; !errors.Is(err, listenerRefusedError{}) {
-		t.Fatalf("UpdateEtcd = %v, want the observer's refusal", err)
-	}
+	assertListenerRefused(t, <-updated)
 	assertSettings(t, a, ProtocolConfig{Etcd: moved}, nil)
+}
+
+// TestUpdateEtcd_ReportsARefusalAsRecorded: an etcd update the observer
+// refuses is recorded, and its error says so and carries the refusal.
+func TestUpdateEtcd_ReportsARefusalAsRecorded(t *testing.T) {
+	a, _, _ := newSettingsOrderNodes(t)
+	a.SetEtcdObserver(func(_, _ string, _ *EtcdConfig) error { return listenerRefusedError{} })
+	moved := &EtcdConfig{Enabled: true, ListenAddr: "127.0.0.1:2380"}
+	assertListenerRefused(t, a.UpdateEtcd(settingsOrderDB, moved))
+	assertSettings(t, a, ProtocolConfig{Etcd: moved}, nil)
+}
+
+// assertListenerRefused requires err to be an update that is recorded and that
+// the observer refused.
+func assertListenerRefused(t *testing.T, err error) {
+	t.Helper()
+	var notApplied *SettingsNotAppliedError
+	if !errors.As(err, &notApplied) || !errors.Is(err, listenerRefusedError{}) {
+		t.Fatalf("UpdateEtcd = %v, want *SettingsNotAppliedError for the observer's refusal", err)
+	}
 }
 
 // listenerRefusedError is an observer's refusal.
@@ -727,6 +745,45 @@ func TestFollowCatalogRecord_FailedSecondReadKeepsTheDropFence(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestListForTenant_LeavesOutAnEntryItCouldNotReconcile: an entry whose
+// settings differ from the listed record, and whose record cannot be read
+// again, is not listed with the settings it holds. The tenant's other
+// databases are listed, and the pass reports the failure for its retry.
+func TestListForTenant_LeavesOutAnEntryItCouldNotReconcile(t *testing.T) {
+	a, b, cat := newSettingsOrderNodes(t)
+	ctx := tenantContext(settingsOrderTenant)
+	if _, err := a.CreateForTenant(ctx, validMemoryConfig("other")); err != nil {
+		t.Fatalf("CreateForTenant(other): %v", err)
+	}
+	if err := b.UpdateProtocol(settingsOrderDB, ProtocolConfig{MySQL: true}); err != nil {
+		t.Fatalf("UpdateProtocol on node b: %v", err)
+	}
+	names := func() (got []string) {
+		t.Helper()
+		infos, err := a.ListForTenant(ctx)
+		if err != nil {
+			t.Fatalf("ListForTenant: %v", err)
+		}
+		for _, info := range infos {
+			got = append(got, info.Name)
+		}
+		return got
+	}
+
+	cat.getErr = catalogGetFailedError{}
+	if got := names(); len(got) != 1 || got[0] != "other" {
+		t.Fatalf("listed %v, want only the database that was brought in line", got)
+	}
+	if err := a.FollowCatalog(context.Background()); !errors.Is(err, catalogGetFailedError{}) {
+		t.Fatalf("FollowCatalog = %v, want the second read's failure", err)
+	}
+	cat.getErr = nil
+	if got := names(); len(got) != 2 {
+		t.Fatalf("listed %v once the record can be read, want both databases", got)
+	}
+	assertSettings(t, a, ProtocolConfig{MySQL: true, Etcd: settingsOrderEtcd()}, nil)
 }
 
 // TestFollowCatalogRecord_StopsWhenItsContextEnds: a follow that has to read

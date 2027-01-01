@@ -140,22 +140,25 @@ func (m *Manager) heldEtcd(key dbKey) *EtcdConfig {
 	return db.ProtocolConfig().Etcd
 }
 
-// applyEtcd has the EtcdObserver told of an etcd update recorded for db, and
-// returns what it returned. An update whose turn has not ended when ctx does
-// is recorded, and its turn still comes: *SettingsNotAppliedError.
+// applyEtcd has the EtcdObserver told of an etcd update recorded for db. The
+// update stands in the catalog whatever comes of it here, so every failure is a
+// *SettingsNotAppliedError: one that wraps what the observer returned, or
+// ctx's error when the turn has not ended when ctx does -- it still comes.
 func (m *Manager) applyEtcd(ctx context.Context, db *Database) error {
 	turn := m.takeEtcdTurn(db.TenantID(), db.Name())
 	select {
 	case <-turn.done:
-		return turn.err
 	default:
+		select {
+		case <-turn.done:
+		case <-ctx.Done():
+			return notApplied(db, ctx.Err())
+		}
 	}
-	select {
-	case <-turn.done:
-		return turn.err
-	case <-ctx.Done():
-		return &SettingsNotAppliedError{Name: db.Name(), TenantID: db.TenantID(), Err: ctx.Err()}
+	if turn.err != nil {
+		return notApplied(db, turn.err)
 	}
+	return nil
 }
 
 // notifyEtcd calls the registered EtcdObserver, if any, with cfg and returns
