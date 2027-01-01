@@ -280,6 +280,16 @@ Two shapes stay off the numeric index:
   alone; `buildCatalog` leaves such an index out and the planner chooses a
   correct full scan or another index.
 
+**Time fields** (`time.Time`, `*time.Time`) are not served from an index
+either. The index holds the time's JSON text, which gives two offsets of one
+instant two entries and does not sort in time order. `buildCatalog` leaves an
+index on a time field out, and advertises a compound index by the fields before
+its first time member, if at least two remain. The predicate on the time is
+answered by filtering records. The DAO's index verbs (`QueryByIndex`,
+`ScanByIndex`, `PageByIndex`, `CountByIndex`) scan the records when they are
+given a time value for such a field. The index itself is still registered and
+maintained; nothing on disk differs.
+
 A **PREFIX plan on a text index** scans from the prefix to the end of the
 index — there is no exact upper bound, because a case-insensitive index folds
 its bounds and an incremented byte can fold below the prefix — so the prefix
@@ -305,7 +315,7 @@ used for prefix scans.
 | Query pattern | Usable | Plan |
 |---|---|---|
 | `A = ?` | yes (1-field prefix) | CompoundIndexScan |
-| `A = ? AND B = ?` | yes (2-field prefix) | CompoundIndexLookup |
+| `A = ? AND B = ?` | yes (2-field prefix) | CompoundIndexScan |
 | `A = ? AND B = ? AND C = ?` | yes (full match) | CompoundIndexLookup |
 | `A = ? AND B > ?` | yes (prefix + range) | CompoundIndexScan |
 | `B = ?` alone | **no** — no leading prefix | falls back to a single-field index |

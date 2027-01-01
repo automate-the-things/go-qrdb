@@ -42,6 +42,8 @@ import (
 //	unsigned integers  8-byte big-endian magnitude
 //	signed integers    8-byte big-endian, sign bit flipped so negative
 //	                   values sort below positive ones
+//	dates              DATE, DATETIME and TIMESTAMP: microseconds since the
+//	                   Unix epoch in UTC, as a signed integer
 //	floats             IEEE-754 bits, sign-magnitude normalized (see
 //	                   floatOrderedBits) so that -0 < ... < -epsilon <
 //	                   0 <= epsilon < ... regardless of the raw bit
@@ -83,11 +85,16 @@ func (c *KeyCodec) Synthetic() bool { return c.synthetic }
 
 // keyComponent describes one column's contribution to an encoded key.
 type keyComponent struct {
+	table     string
 	name      string
 	colIndex  int // index into the row/TableDef.Columns; -1 for the synthetic row id
 	kind      query.Type
 	numeric   bool
 	prefixLen int
+
+	// format is the table's row format version, which sets the unit a date
+	// is counted in; see formatVersionOf.
+	format byte
 }
 
 // NewKeyCodec builds a KeyCodec for a table's declared primary key, or, for
@@ -136,11 +143,13 @@ func NewKeyCodec(def *service.TableDef) (*KeyCodec, error) {
 			return nil, &PrefixLengthNotSupportedError{Table: def.Name, Column: pk.Name, Type: col.Type}
 		}
 		components = append(components, keyComponent{
+			table:     def.Name,
 			name:      pk.Name,
 			colIndex:  idx,
 			kind:      t.Type(),
 			numeric:   numeric,
 			prefixLen: int(pk.PrefixLength),
+			format:    formatVersionOf(def),
 		})
 	}
 	return &KeyCodec{tableName: def.Name, components: components}, nil
@@ -340,7 +349,11 @@ func encodeKeyComponent(comp keyComponent, v any) (numeric bool, raw []byte, err
 		if !ok {
 			return false, nil, componentTypeMismatch(comp, "time.Time", v)
 		}
-		return true, beUint64(signedOrderedBits(x.UTC().UnixNano())), nil
+		n, err := timeToStored(comp.format, x)
+		if err != nil {
+			return false, nil, &ColumnEncodeError{Table: comp.table, Column: comp.name, Err: err}
+		}
+		return true, beUint64(signedOrderedBits(n)), nil
 	case sqltypes.Time:
 		x, ok := v.(types.Timespan)
 		if !ok {
@@ -405,7 +418,7 @@ func decodeKeyComponent(table string, comp keyComponent, raw []byte) (any, error
 	case sqltypes.Float64:
 		return floatOrderedBitsToFloat(bits), nil
 	case sqltypes.Date, sqltypes.Datetime, sqltypes.Timestamp:
-		return time.Unix(0, signedFromOrderedBits(bits)).UTC(), nil
+		return timeFromStored(comp.format, signedFromOrderedBits(bits)), nil
 	case sqltypes.Time:
 		return types.Timespan(signedFromOrderedBits(bits)), nil
 	default:

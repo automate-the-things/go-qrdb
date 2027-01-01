@@ -64,17 +64,23 @@ var refusals = []refusalEncoder{
 // indexPageRefusal encodes a refused index page -- a limit out of range, a
 // position that is not one of the index, an index that cannot be paged -- so
 // a remote client rebuilds the same pkg/index error. As with lockRefusal,
-// only an error that classifies as its outcome is one.
+// only an error that classifies as its outcome is one. The page errors are
+// looked for first, so an error that holds none is not classified again here.
 func indexPageRefusal(err error) (string, map[string]string, bool) {
+	limit, isLimit := errors.AsType[*index.PageLimitError](err)
+	position, isPosition := errors.AsType[*index.InvalidPagePositionError](err)
+	unsupported, isUnsupported := errors.AsType[*index.PageUnsupportedError](err)
+	if !isLimit && !isPosition && !isUnsupported {
+		return "", nil, false
+	}
 	class := Classify(err)
-	if e, ok := errors.AsType[*index.PageLimitError](err); ok && class == InvalidArgument {
-		return indexpagewire.ReasonLimit, indexpagewire.LimitMetadata(e), true
-	}
-	if e, ok := errors.AsType[*index.InvalidPagePositionError](err); ok && class == InvalidArgument {
-		return indexpagewire.ReasonInvalidPosition, indexpagewire.InvalidPositionMetadata(e), true
-	}
-	if e, ok := errors.AsType[*index.PageUnsupportedError](err); ok && class == FailedPrecondition {
-		return indexpagewire.ReasonUnsupported, indexpagewire.UnsupportedMetadata(e), true
+	switch {
+	case isLimit && class == InvalidArgument:
+		return indexpagewire.ReasonLimit, indexpagewire.LimitMetadata(limit), true
+	case isPosition && class == InvalidArgument:
+		return indexpagewire.ReasonInvalidPosition, indexpagewire.InvalidPositionMetadata(position), true
+	case isUnsupported && class == FailedPrecondition:
+		return indexpagewire.ReasonUnsupported, indexpagewire.UnsupportedMetadata(unsupported), true
 	}
 	return "", nil, false
 }
@@ -186,7 +192,7 @@ func placementPolicyWire(err error) (interface {
 // A key provider's outcome is encoded from the outcome alone
 // (keyOutcomeEncoded): no reason or metadata comes from a cause it wraps.
 func Refusal(err error) (reason string, md map[string]string, ok bool) {
-	if err = keyOutcomeEncoded(err); err == nil {
+	if err = keyOutcomeEncoded(wireView(err)); err == nil {
 		return "", nil, false
 	}
 	for _, encode := range refusals {
@@ -344,7 +350,7 @@ func barrierKeyRefusal(err error) (string, map[string]string, bool) {
 // error anywhere in the chain is redacted all the same. Any other error is
 // sent as err.Error().
 func Message(err error) string {
-	return sanitizedKeyOutcome(err).Error()
+	return sanitizedKeyOutcome(wireView(err)).Error()
 }
 
 // sanitizedKeyOutcome returns, for an error whose outermost key provider outcome is a

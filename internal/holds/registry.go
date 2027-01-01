@@ -1,21 +1,16 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
-// Package holds is the one hold mechanism for every kind of target: a source
-// holds a target, and the target is active only while no hold on it stands.
-// The embedder names the kinds of target and the sources; this package names
-// none of them.
 package holds
 
 import (
@@ -28,18 +23,18 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 )
 
-// maxRegisteredNameLen bounds the name of a kind or a source.
+// maxRegisteredNameLen bounds the name of a kind or a source, and a reason.
 const maxRegisteredNameLen = 64
 
-// registeredName is the form of a kind's and a source's name. Both are parts
-// of a hold's key, so neither may carry a separator, a space or a control
-// character, and one name has one spelling.
+// registeredName is the form of a kind's and a source's name, and of a reason.
+// The first two are parts of a hold's key, so neither may carry a separator, a
+// space or a control character, and one name has one spelling.
 var registeredName = regexp.MustCompile(`^[a-z]([a-z0-9._-]*[a-z0-9])?$`)
 
 // errNoIdentity is why a caller with no identity may act as no source.
 var errNoIdentity = errors.New("no authenticated identity")
 
-// NameRole says which of the two registered names an error is about.
+// NameRole says which of the registered names an error is about.
 type NameRole string
 
 const (
@@ -47,6 +42,8 @@ const (
 	RoleKind NameRole = "kind"
 	// RoleSource is the name of a source.
 	RoleSource NameRole = "source"
+	// RoleReason is the code of a reason.
+	RoleReason NameRole = "reason"
 )
 
 // ActRule is a source's own rule of who may act as it. It returns nil to allow
@@ -91,7 +88,19 @@ func (e *MissingRuleError) Error() string {
 	return fmt.Sprintf("holds: source %q has no rule of who may act as it", e.Source)
 }
 
-// UnregisteredError refuses a kind or a source nobody registered.
+// MissingReasonError refuses to register a source without a reason it may
+// give: it could place no hold.
+type MissingReasonError struct {
+	Source string
+}
+
+// Error names the source.
+func (e *MissingReasonError) Error() string {
+	return fmt.Sprintf("holds: source %q has no reason it may give", e.Source)
+}
+
+// UnregisteredError refuses a kind or a source nobody registered, and a reason
+// that the hold's source did not register.
 type UnregisteredError struct {
 	Role NameRole
 	Name string
@@ -118,20 +127,27 @@ func (e *NotSourceError) Error() string {
 // Unwrap returns the rule's reason.
 func (e *NotSourceError) Unwrap() error { return e.Err }
 
-// Registry holds the kinds of target and the sources the embedder registered.
+// registeredSource is what a source was registered with.
+type registeredSource struct {
+	rule    ActRule
+	reasons map[Reason]struct{}
+}
+
+// Registry holds the kinds of target and the sources the embedder registered,
+// each source with its rule and its reasons.
 // It is safe for concurrent use, and names may be registered while it answers.
 // Nothing is ever unregistered.
 type Registry struct {
 	mu      sync.RWMutex
 	kinds   map[string]struct{}
-	sources map[string]ActRule
+	sources map[string]registeredSource
 }
 
 // NewRegistry returns a registry with no kind and no source.
 func NewRegistry() *Registry {
 	return &Registry{
 		kinds:   make(map[string]struct{}),
-		sources: make(map[string]ActRule),
+		sources: make(map[string]registeredSource),
 	}
 }
 
@@ -150,22 +166,33 @@ func (r *Registry) RegisterKind(kind string) error {
 	return nil
 }
 
-// RegisterSource registers a source and its rule of who may act as it. It
-// refuses a malformed name (*MalformedNameError), a nil rule
-// (*MissingRuleError) and a name already taken (*AlreadyRegisteredError).
-func (r *Registry) RegisterSource(source string, rule ActRule) error {
+// RegisterSource registers a source, its rule of who may act as it and the
+// reasons it may give, at least one. It refuses a malformed name or reason
+// (*MalformedNameError), a nil rule (*MissingRuleError), no reason
+// (*MissingReasonError) and a name already taken (*AlreadyRegisteredError).
+func (r *Registry) RegisterSource(source string, rule ActRule, reasons ...Reason) error {
 	if !validRegisteredName(source) {
 		return &MalformedNameError{Role: RoleSource, Name: source}
 	}
 	if rule == nil {
 		return &MissingRuleError{Source: source}
 	}
+	if len(reasons) == 0 {
+		return &MissingReasonError{Source: source}
+	}
+	own := make(map[Reason]struct{}, len(reasons))
+	for _, reason := range reasons {
+		if !validRegisteredName(string(reason)) {
+			return &MalformedNameError{Role: RoleReason, Name: string(reason)}
+		}
+		own[reason] = struct{}{}
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if _, taken := r.sources[source]; taken {
 		return &AlreadyRegisteredError{Role: RoleSource, Name: source}
 	}
-	r.sources[source] = rule
+	r.sources[source] = registeredSource{rule: rule, reasons: own}
 	return nil
 }
 
@@ -183,12 +210,23 @@ func (r *Registry) Check(kind, source string) error {
 	return nil
 }
 
+// checkReason refuses, with an *UnregisteredError, a reason that source did not
+// register.
+func (r *Registry) checkReason(source string, reason Reason) error {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if _, ok := r.sources[source].reasons[reason]; !ok {
+		return &UnregisteredError{Role: RoleReason, Name: string(reason)}
+	}
+	return nil
+}
+
 // MayAct asks the source's own rule whether id may act as the source. It
 // returns nil when the rule allows it, an *UnregisteredError for a source
 // nobody registered, and a *NotSourceError when the rule refuses or id is nil.
 func (r *Registry) MayAct(ctx context.Context, source string, id *auth.Identity) error {
 	r.mu.RLock()
-	rule, ok := r.sources[source]
+	registered, ok := r.sources[source]
 	r.mu.RUnlock()
 	if !ok {
 		return &UnregisteredError{Role: RoleSource, Name: source}
@@ -198,13 +236,14 @@ func (r *Registry) MayAct(ctx context.Context, source string, id *auth.Identity)
 	}
 	// The rule is the embedder's code: it runs outside the lock, so it may
 	// take its time or use the registry itself.
-	if err := rule(ctx, id); err != nil {
+	if err := registered.rule(ctx, id); err != nil {
 		return &NotSourceError{Source: source, Err: err}
 	}
 	return nil
 }
 
-// validRegisteredName reports whether name has the form of a kind or a source.
+// validRegisteredName reports whether name has the form of a kind, a source or a
+// reason.
 func validRegisteredName(name string) bool {
 	return len(name) <= maxRegisteredNameLen && registeredName.MatchString(name)
 }

@@ -140,6 +140,15 @@ the `ResourceExhausted` status, QUIC the `RESOURCE_EXHAUSTED` frame
 `*transport.RequestError` carrying `RetryAfter`, never a
 `*transport.ConnectionError`.
 
+### The pre-handshake admission check
+
+`pkg/server.WithPreHandshakeAdmission(check func(remote net.Addr) error)`
+stores one check, and `startREST` and `startQUIC` hand it to the option of the
+same name in `pkg/api/rest` and `pkg/api/quic`. Each package's `Start` sets
+`quic.Transport.ConnContext` from it, and leaves the field nil when no check
+was passed. The sealed-window listener is built from the same options, so it
+asks the check when `ServeSealedWindow` is given the option. `sdk/go/server` re-exports the option.
+
 ## Enforcement point
 
 `AuthMiddleware.authorize` — the single function every transport's
@@ -190,6 +199,15 @@ the `Registry`.
   for a sweep that never locks against `Allow` is the correct side of that
   trade.
 
+- **A `TokenBucketLimiter` holds at most 65536 keys** (`maxKeys`). A bucket is
+  in the map only while it holds one of that many cells. A new key takes an
+  empty cell or, when the 32 it looks at are all taken, the cell of the bucket
+  among them that refills to its burst first. While concurrent calls add keys,
+  the map can hold one more key per call in flight. A replaced key starts over
+  at full burst, the same direction as the reaper's race.
+- **A QUIC listener of the server's APIs that does not ask the admission check
+  is a defect.** A new listener sets `ConnContext` on its own transport.
+
 ## Error and status mapping
 
 | Transport | Mapping |
@@ -232,7 +250,14 @@ the `Registry`.
   refill cap is exercised by an hour of simulated idle. The reaper is driven by
   explicit ticks (`withSweepTicks`) on an unbuffered channel, so a second tick
   proves the first sweep finished. The package's coverage is therefore the same
-  on every run; only the two unreachable type-assertion panics are uncovered.
+  on every run; only the unreachable type-assertion panic is uncovered. The
+  key bound is tested by filling a limiter past it, by a flood that leaves a
+  drained key refused, and by concurrent new keys under `-race`.
+- **Unit, the pre-handshake admission check**: `pkg/api/rest` and
+  `pkg/api/quic` count the ClientHellos their server reads, none for a refused
+  address and one for an admitted one. `pkg/server` lists the UDP sockets a
+  started server opened, from the kernel's socket table, and connects to each:
+  one that does not ask the check fails the test (Linux only).
 - **Unit, `pkg/auth/middleware`**: `checkRateLimit` no-op paths (unconfigured
   limiter, unconfigured registry, unregistered permission), denial and its
   error fields, per-caller independence, an identity with an empty `TenantID`
