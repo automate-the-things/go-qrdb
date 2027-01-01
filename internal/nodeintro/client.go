@@ -76,6 +76,10 @@ type Client struct {
 // was verified.
 var errNoServerCertificate = errors.New("nodeintro: the server presented no certificate")
 
+// errNotHTTPS refuses an address whose scheme carries no certificate: who the
+// peer is, and that this node is who it says, is settled by TLS alone.
+var errNotHTTPS = errors.New("nodeintro: a node is asked over https only, not over")
+
 // errNoDecision refuses an answer that does not say what was asked: a missing
 // decision is not a "no".
 var errNoDecision = errors.New("nodeintro: the answer carries no decision")
@@ -172,6 +176,9 @@ func (c *Client) do(ctx context.Context, method, url string, body []byte, out an
 	req, err := http.NewRequestWithContext(ctx, method, url, bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("nodeintro: build the request: %w", err)
+	}
+	if req.URL.Scheme != "https" {
+		return fmt.Errorf("%w: %q", errNotHTTPS, req.URL.Scheme)
 	}
 	req.Header.Set(HeaderWireVersions, headerValue())
 	if body != nil {

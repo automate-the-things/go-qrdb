@@ -312,6 +312,30 @@ func TestClient_AsksOnlyNodesOfItsCluster(t *testing.T) {
 	}
 }
 
+// TestClient_AsksOverHTTPSOnly: an address with another scheme gets no request,
+// whatever would answer there.
+func TestClient_AsksOverHTTPSOnly(t *testing.T) {
+	f := newFixture(t)
+	ctx, cancel := context.WithTimeout(context.Background(), testBudget)
+	defer cancel()
+	var served atomic.Int32
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		served.Add(1)
+		_, _ = io.WriteString(w, `{"in_cluster":false,"member":false}`)
+	}))
+	t.Cleanup(plain.Close)
+	c := f.client(f.self)
+	if answer, err := c.Formation(ctx, plain.URL); err == nil {
+		t.Errorf("Formation over http = %+v, want an error", answer)
+	}
+	if answer, err := c.Introduce(ctx, plain.URL, intro(2, addrTwo)); err == nil {
+		t.Errorf("Introduce over http = %+v, want an error", answer)
+	}
+	if n := served.Load(); n != 0 {
+		t.Errorf("the server saw %d requests, want none", n)
+	}
+}
+
 // TestClient_AnswerWithoutADecision: an answer that leaves out what was asked,
 // or says it in another type, is an error and no "no".
 func TestClient_AnswerWithoutADecision(t *testing.T) {
