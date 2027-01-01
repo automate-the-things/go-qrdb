@@ -117,7 +117,7 @@ func TestReconciler_SkipsPrefixTenant(t *testing.T) {
 	a := newTestAccountant(t, fu)
 	// Accumulate a pending delta for the prefix tenant; the reconciler flushes
 	// it (the documented approximation) but does NOT overwrite via SetUsage.
-	if err := a.Reserve(context.Background(), "pfx", 0, 40); err != nil {
+	if err := a.Reserve(context.Background(), "pfx", -1, 40); err != nil {
 		t.Fatalf("reserve: %v", err)
 	}
 
@@ -149,7 +149,7 @@ func TestReconciler_SkipsPrefixTenant(t *testing.T) {
 func TestReconciler_RunFinalFlushOnCancel(t *testing.T) {
 	fu := newFakeUsage()
 	a := newTestAccountant(t, fu)
-	if err := a.Reserve(context.Background(), "t1", 0, 77); err != nil {
+	if err := a.Reserve(context.Background(), "t1", -1, 77); err != nil {
 		t.Fatalf("reserve: %v", err)
 	}
 	rec, err := NewReconciler(ReconcilerConfig{

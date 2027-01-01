@@ -455,18 +455,39 @@ func (s *kvTenantService) UpdateEntitlements(ctx context.Context, tenantID strin
 	return info, nil
 }
 
-// Quotas returns the tenant's resource limits. The no-seal service configures
-// no operator defaults, so a tenant without its own is unlimited. Implements
+// Quotas returns the limits the tenant is held to (ResolveQuotas). Implements
 // quota.QuotaProvider, without which the node enforces no database quota.
 func (s *kvTenantService) Quotas(ctx context.Context, tenantID string) (*quota.Quotas, error) {
 	info, err := s.GetTenant(ctx, tenantID)
 	if err != nil {
 		return nil, err
 	}
-	if info.Quotas != nil {
-		return info.Quotas, nil
-	}
-	return &quota.Quotas{}, nil
+	return s.ResolveQuotas(info), nil
+}
+
+// ResolveQuotas implements deploymentQuotas. A node without a seal reads no
+// tenant.default_quotas: a limit the tenant's record leaves out is unlimited
+// there, and system_barrier_quota, which has no barrier to use, is 0.
+func (s *kvTenantService) ResolveQuotas(info *TenantInfo) *quota.Quotas {
+	return quota.ResolveQuotas(ownQuotas(info), &quota.Quotas{
+		MaxDatabases:          new(int64(-1)),
+		MaxRaftGroups:         new(int64(-1)),
+		MaxReplicasPerGroup:   new(int64(-1)),
+		MaxTotalReplicas:      new(int64(-1)),
+		MaxCollections:        new(int64(-1)),
+		MaxKeys:               new(int64(-1)),
+		MaxStorageBytes:       new(int64(-1)),
+		MaxDatabaseSizeBytes:  new(int64(-1)),
+		MaxUsers:              new(int64(-1)),
+		MaxRoles:              new(int64(-1)),
+		MaxCertificates:       new(int64(-1)),
+		MaxBackups:            new(int64(-1)),
+		MaxVectorDims:         new(int64(-1)),
+		MaxTSMetrics:          new(int64(-1)),
+		MaxDedicatedWALGroups: new(int64(-1)),
+		MaxSQLiteDatabases:    new(int64(-1)),
+		SystemBarrierQuota:    new(int64(0)),
+	})
 }
 
 // CheckIsolation returns nil if the tenant is entitled to the given isolation
@@ -518,11 +539,7 @@ func (s *kvTenantService) CheckBarrierMode(ctx context.Context, tenantID string,
 		if err != nil {
 			return err
 		}
-		q := info.Quotas
-		if q == nil {
-			q = &quota.Quotas{}
-		}
-		if q.AllowsSystemBarrier() {
+		if s.ResolveQuotas(info).AllowsSystemBarrier() {
 			return nil
 		}
 		return &quota.EntitlementError{TenantID: tenantID, Feature: "barrier_mode:" + string(mode)}
@@ -560,7 +577,7 @@ func (s *kvTenantService) IncrementQuotaUsage(ctx context.Context, tenantID stri
 	if delta <= 0 {
 		return nil, &StoreError{Op: "increment-quota", Err: errors.New("delta must be positive")}
 	}
-	info, err := s.swapRecord(ctx, tenantID, incrementUsage(tenantID, resource, delta))
+	info, err := s.swapRecord(ctx, tenantID, incrementUsage(s.ResolveQuotas, tenantID, resource, delta))
 	if err != nil {
 		return nil, err
 	}

@@ -74,7 +74,7 @@ func TestNewServiceNilLoggerUsesDefault(t *testing.T) {
 // --- Check: unlimited (-1) ---
 
 func TestCheckUnlimitedQuotaReturnsNil(t *testing.T) {
-	p := &staticProvider{quotas: &Quotas{MaxKeys: -1}}
+	p := &staticProvider{quotas: &Quotas{MaxKeys: new(int64(-1))}}
 	svc, _ := NewService(p, nil)
 	// No counter registered; should short-circuit before calling it.
 	err := svc.Check(context.Background(), "tenant1", ResourceKeys)
@@ -83,21 +83,10 @@ func TestCheckUnlimitedQuotaReturnsNil(t *testing.T) {
 	}
 }
 
-// --- Check: zero (system default) ---
-
-func TestCheckSystemDefaultQuotaReturnsNil(t *testing.T) {
-	p := &staticProvider{quotas: &Quotas{MaxKeys: 0}}
-	svc, _ := NewService(p, nil)
-	err := svc.Check(context.Background(), "tenant1", ResourceKeys)
-	if err != nil {
-		t.Errorf("Check with zero quota (system default) returned unexpected error: %v", err)
-	}
-}
-
 // --- Check: within limit ---
 
 func TestCheckWithinLimitReturnsNil(t *testing.T) {
-	p := &staticProvider{quotas: &Quotas{MaxKeys: 100}}
+	p := &staticProvider{quotas: &Quotas{MaxKeys: new(int64(100))}}
 	svc, _ := NewService(p, nil)
 	svc.RegisterCounter(ResourceKeys, fixedCounter(50))
 	err := svc.Check(context.Background(), "tenant1", ResourceKeys)
@@ -107,7 +96,7 @@ func TestCheckWithinLimitReturnsNil(t *testing.T) {
 }
 
 func TestCheckAtLimitReturnsExceededError(t *testing.T) {
-	p := &staticProvider{quotas: &Quotas{MaxKeys: 10}}
+	p := &staticProvider{quotas: &Quotas{MaxKeys: new(int64(10))}}
 	svc, _ := NewService(p, nil)
 	svc.RegisterCounter(ResourceKeys, fixedCounter(10))
 	err := svc.Check(context.Background(), "acme", ResourceKeys)
@@ -135,7 +124,7 @@ func TestCheckAtLimitReturnsExceededError(t *testing.T) {
 // --- CheckN ---
 
 func TestCheckNWithinLimitReturnsNil(t *testing.T) {
-	p := &staticProvider{quotas: &Quotas{MaxUsers: 50}}
+	p := &staticProvider{quotas: &Quotas{MaxUsers: new(int64(50))}}
 	svc, _ := NewService(p, nil)
 	svc.RegisterCounter(ResourceUsers, fixedCounter(40))
 	err := svc.CheckN(context.Background(), "t1", ResourceUsers, 5)
@@ -145,7 +134,7 @@ func TestCheckNWithinLimitReturnsNil(t *testing.T) {
 }
 
 func TestCheckNExceedingLimitReturnsExceededError(t *testing.T) {
-	p := &staticProvider{quotas: &Quotas{MaxUsers: 50}}
+	p := &staticProvider{quotas: &Quotas{MaxUsers: new(int64(50))}}
 	svc, _ := NewService(p, nil)
 	svc.RegisterCounter(ResourceUsers, fixedCounter(48))
 	// current(48) + n(5) = 53 > limit(50)
@@ -189,7 +178,7 @@ func TestUsageWithUnregisteredCounterReturnsError(t *testing.T) {
 // --- Check with unregistered counter ---
 
 func TestCheckWithUnregisteredCounterReturnsError(t *testing.T) {
-	p := &staticProvider{quotas: &Quotas{MaxBackups: 5}}
+	p := &staticProvider{quotas: &Quotas{MaxBackups: new(int64(5))}}
 	svc, _ := NewService(p, nil)
 	// No counter registered for ResourceBackups.
 	err := svc.Check(context.Background(), "tenant1", ResourceBackups)
@@ -220,7 +209,7 @@ func TestRequireCountersNamesTheMissingOne(t *testing.T) {
 
 func TestCheckPropagatesCounterError(t *testing.T) {
 	injected := errors.New("counter: storage unavailable")
-	p := &staticProvider{quotas: &Quotas{MaxKeys: 100}}
+	p := &staticProvider{quotas: &Quotas{MaxKeys: new(int64(100))}}
 	svc, _ := NewService(p, nil)
 	svc.RegisterCounter(ResourceKeys, errorCounter(injected))
 	err := svc.Check(context.Background(), "t", ResourceKeys)
@@ -244,7 +233,7 @@ func TestCheckPropagatesProviderError(t *testing.T) {
 // --- RegisterCounter replaces previous ---
 
 func TestRegisterCounterReplacesExisting(t *testing.T) {
-	p := &staticProvider{quotas: &Quotas{MaxKeys: 100}}
+	p := &staticProvider{quotas: &Quotas{MaxKeys: new(int64(100))}}
 	svc, _ := NewService(p, nil)
 	svc.RegisterCounter(ResourceKeys, fixedCounter(10))
 	svc.RegisterCounter(ResourceKeys, fixedCounter(99))

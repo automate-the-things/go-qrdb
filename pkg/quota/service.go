@@ -81,7 +81,7 @@ func (s *Service) Check(ctx context.Context, tenantID string, resource Resource)
 
 // CheckN returns nil if the tenant has capacity for n additional units
 // of the given resource. Returns *ExceededError if adding n would exceed
-// the configured limit.
+// the limit: 0 refuses the first unit, -1 refuses nothing.
 func (s *Service) CheckN(ctx context.Context, tenantID string, resource Resource, n int64) error {
 	quotas, err := s.provider.Quotas(ctx, tenantID)
 	if err != nil {
@@ -93,13 +93,8 @@ func (s *Service) CheckN(ctx context.Context, tenantID string, resource Resource
 		return err
 	}
 
-	// -1 means unlimited; skip counter lookup entirely.
-	if limit == -1 {
-		return nil
-	}
-
-	// 0 means use system default; treat as unlimited for now.
-	if limit == 0 {
+	// Unlimited: skip the counter lookup entirely.
+	if limit == unlimited {
 		return nil
 	}
 
