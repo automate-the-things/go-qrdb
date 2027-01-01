@@ -970,6 +970,12 @@ func ProvisionTenant(ctx context.Context, cfg TenantProvisionConfig, deps Depend
 			err = cfg.BeforeActivate(ctx, info)
 		}
 		if err != nil {
+			// A tenant that carries a provision fence keeps what was bound
+			// for it, as CreateTenant keeps its record: nothing is undone.
+			if refused := provisionCleanupRefused(ctx, deps.Tenants, cfg.TenantID); refused != nil {
+				credsUndone = []error{&UndoStepError{Step: "undo the first admin", Cause: refused}}
+				return err
+			}
 			// The credentials go first: CreateTenant undoes the record
 			// once this returns. undo.run detaches from ctx (undoContext),
 			// which may already be cancelled or expired.
@@ -1017,6 +1023,26 @@ func ProvisionTenant(ctx context.Context, cfg TenantProvisionConfig, deps Depend
 		undoFailures = append(undoFailures, &UndoStepError{Step: "undo tenant create", Cause: &MissingProvisioningSeamError{Seam: "Tenants.UndoCreateTenant"}})
 	}
 	return nil, &ProvisioningUndoneError{TenantID: cfg.TenantID, Cause: cause, UndoFailures: undoFailures}
+}
+
+// provisionCleanupGate is the tenant service's answer to whether a cleanup of
+// a tenant must leave it alone. It is optional: a service without it makes no
+// tenant with a provision fence.
+type provisionCleanupGate interface {
+	ProvisionCleanupRefused(ctx context.Context, tenantID string) error
+}
+
+// provisionCleanupRefused asks tenants whether a cleanup of tenantID is
+// refused, on the context an undo runs on. A fence that cannot be read
+// refuses too: the undo may not remove what it cannot prove is its own.
+func provisionCleanupRefused(ctx context.Context, tenants any, tenantID string) error {
+	gate, ok := tenants.(provisionCleanupGate)
+	if !ok {
+		return nil
+	}
+	gateCtx, cancel := undoContext(ctx)
+	defer cancel()
+	return gate.ProvisionCleanupRefused(gateCtx, tenantID)
 }
 
 // provisioningUndoTimeout bounds every undo of a failed ProvisionTenant:
