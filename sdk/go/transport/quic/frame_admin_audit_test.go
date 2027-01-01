@@ -111,6 +111,14 @@ func TestFrameTransport_JoinAdminCallsCarryEveryField(t *testing.T) {
 	if systemNode.GetReplicaId() != 6 || !systemNode.GetSystemNode() {
 		t.Fatalf("SetSystemNode frame = %v", &systemNode)
 	}
+	if err := tr.SetSystemNode(ctx, 6, false); err != nil {
+		t.Fatalf("SetSystemNode withdrawal: %v", err)
+	}
+	var withdrawal pb.SetSystemNodeRequest
+	mustUnmarshalPB(t, frames.sent["admin.SetSystemNode"], &withdrawal)
+	if withdrawal.SystemNode == nil || withdrawal.GetSystemNode() {
+		t.Fatalf("SetSystemNode withdrawal frame = %v; want an explicit false", &withdrawal)
+	}
 
 	if err := tr.RejectJoinRequest(ctx, "jr-2", "unknown host"); err != nil {
 		t.Fatalf("RejectJoinRequest: %v", err)
