@@ -106,7 +106,7 @@ func TestCheckBarrierModeAllowsTheSystemBarrierWhenQuotaIsGranted(t *testing.T) 
 	if _, err := svc.CreateTenant(ctx, "acme", "Acme", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
-	if _, err := svc.UpdateQuotas(ctx, "acme", &quota.Quotas{SystemBarrierQuota: -1}); err != nil {
+	if _, err := svc.UpdateQuotas(ctx, "acme", &quota.Quotas{SystemBarrierQuota: new(int64(-1))}); err != nil {
 		t.Fatalf("UpdateQuotas: %v", err)
 	}
 
