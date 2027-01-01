@@ -197,6 +197,9 @@ func (s *AdminService) mintJoinToken(ctx context.Context, nodeID string, ttl tim
 	if s.joinAttestation != nil {
 		return "", time.Time{}, &JoinAttestationRequiredError{Op: "mint-join-token"}
 	}
+	if err := refuseStandalone(s.host, "MintJoinToken"); err != nil {
+		return "", time.Time{}, err
+	}
 	store, trustDomain := s.clusterJoinStoreAndDomain()
 	if store == nil || trustDomain == "" {
 		return "", time.Time{}, &ClusterJoinTokenNotConfiguredError{}
@@ -248,6 +251,9 @@ type JoinIdentityRetirer interface {
 
 // RetireJoinIdentity implements JoinIdentityRetirer.
 func (s *AdminService) RetireJoinIdentity(ctx context.Context, nodeID, reason string) error {
+	if err := refuseStandalone(s.host, "RetireJoinIdentity"); err != nil {
+		return err
+	}
 	s.joinToken.mu.RLock()
 	store, trustDomain := s.joinToken.store, s.joinToken.trustDomain
 	s.joinToken.mu.RUnlock()
