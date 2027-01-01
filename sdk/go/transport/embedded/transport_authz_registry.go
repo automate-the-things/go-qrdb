@@ -351,6 +351,7 @@ var operationPermissions = map[string]permission.Permission{
 	"ApproveJoinRequest":      permission.ClusterJoinToken,
 	"RejectJoinRequest":       permission.ClusterJoinToken,
 	"RetireJoinIdentity":      permission.ClusterJoinIdentityRetire,
+	"SetSystemNode":           permission.AdminSystemNode,
 
 	// Audit (the read-side sub-client; EmitAudit is handled on its own in
 	// audit.go, because its tenant is stamped from the caller, not read

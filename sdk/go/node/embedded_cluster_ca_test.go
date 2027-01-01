@@ -156,13 +156,13 @@ func TestEmbeddedNode_InjectedClusterCAKeySignsAndMintsJoinTokens(t *testing.T) 
 		t.Fatalf("admin service %T mints no join tokens", n.Services().Admin)
 	}
 	var existing *clusterenroll.ExistingMemberError
-	if _, _, err := minter.MintJoinToken(ctx, raftAddr, time.Minute); !errors.As(err, &existing) {
+	if _, _, err := minter.MintJoinToken(ctx, raftAddr, time.Minute, false); !errors.As(err, &existing) {
 		t.Fatalf("MintJoinToken for the node's own identity = %v; want *clusterenroll.ExistingMemberError", err)
 	}
 	const joiner = "127.0.0.1:1"
 	var token string
 	if err := retryUntil(ctx, func() (err error) {
-		token, _, err = minter.MintJoinToken(ctx, joiner, time.Minute)
+		token, _, err = minter.MintJoinToken(ctx, joiner, time.Minute, false)
 		return err
 	}); err != nil || token == "" {
 		t.Fatalf("MintJoinToken = %q, %v; want a token", token, err)

@@ -470,7 +470,7 @@ func HandleJoinRequest(ctx context.Context, provider cakey.Provider, store kvsto
 		return handleTokenlessJoin(ctx, provider, store, csr, req, advertiser)
 	}
 
-	boundNodeURI, err := ConsumeJoinToken(ctx, store, trustDomain, req.Token)
+	boundNodeURI, systemNode, err := consumeJoinToken(ctx, store, trustDomain, req.Token)
 	if err != nil {
 		var refused *JoinRefusedError
 		if errors.As(err, &refused) {
@@ -483,7 +483,7 @@ func HandleJoinRequest(ctx context.Context, provider cakey.Provider, store kvsto
 		return &JoinResponse{Error: "join request could not be processed"}
 	}
 
-	return issueAndAdmit(ctx, provider, store, boundNodeURI, csr, req.ReplicaID, req.Features, req.ReleaseVersion, advertiser)
+	return issueAndAdmit(ctx, provider, store, boundNodeURI, csr, req.ReplicaID, req.Features, req.ReleaseVersion, systemNode, advertiser)
 }
 
 // issueAndAdmit runs the reserve -> sign -> promote -> advertise sequence
@@ -493,7 +493,7 @@ func HandleJoinRequest(ctx context.Context, provider cakey.Provider, store kvsto
 // See ReserveJoinIdentity, PromoteJoinIdentityAdmitted and
 // ReleaseJoinIdentityReservation's own doc comments for why each step runs
 // in this exact order.
-func issueAndAdmit(ctx context.Context, provider cakey.Provider, store kvstore.AtomicKVStore, boundNodeURI string, csr *x509.CertificateRequest, replicaID uint64, features []string, releaseVersion string, advertiser FeatureAdvertiser) *JoinResponse {
+func issueAndAdmit(ctx context.Context, provider cakey.Provider, store kvstore.AtomicKVStore, boundNodeURI string, csr *x509.CertificateRequest, replicaID uint64, features []string, releaseVersion string, systemNode bool, advertiser FeatureAdvertiser) *JoinResponse {
 	// What the joiner is measured against, and told, is read before anything
 	// is written: a member that cannot read it admits nobody.
 	members, err := systemMembership(ctx, advertiser)
@@ -510,7 +510,7 @@ func issueAndAdmit(ctx context.Context, provider cakey.Provider, store kvstore.A
 		return refusedByLedger(ctx, boundNodeURI, replicaID, err)
 	}
 
-	reserved, pending, err := ReserveJoinIdentity(ctx, store, boundNodeURI, 0)
+	reserved, pending, replaced, err := reserveJoinIdentity(ctx, store, boundNodeURI, 0)
 	if err != nil {
 		return &JoinResponse{Error: "join request could not be processed"}
 	}
@@ -554,6 +554,7 @@ func issueAndAdmit(ctx context.Context, provider cakey.Provider, store kvstore.A
 
 	if err := promoteJoinRecord(ctx, store, boundNodeURI, pending, admittedRecord{
 		NotAfter: leafNotAfter, Serial: leafSerial, ReplicaID: replicaID, Identity: identity,
+		SystemNode: systemNode || memberKeepsMark(replaced, identity, members),
 	}); err != nil {
 		// The leaf was signed, but this package cannot confirm the ledger
 		// correctly reflects it -- refuse the issue rather than hand out a

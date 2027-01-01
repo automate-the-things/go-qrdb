@@ -118,10 +118,13 @@ type SnapshotRequest struct {
 
 // MintJoinTokenRequest is the JSON payload for minting a member-side CSR
 // join token. TTLSeconds <= 0 uses the server's default TTL (see
-// clusterenroll.DefaultJoinTokenTTL).
+// clusterenroll.DefaultJoinTokenTTL). SystemNode records the node the token
+// admits as one of the system tenant's own; it needs
+// permission.AdminSystemNode as well.
 type MintJoinTokenRequest struct {
 	NodeID     string `json:"node_id"`
 	TTLSeconds int64  `json:"ttl_seconds,omitempty"`
+	SystemNode bool   `json:"system_node,omitempty"`
 }
 
 // MintJoinTokenResponse is the JSON payload returned by a successful mint.
@@ -153,9 +156,11 @@ type PendingJoinRequest struct {
 }
 
 // ApproveJoinRequestRequest is the JSON payload for approving a queued CSR.
+// SystemNode is as in MintJoinTokenRequest.
 type ApproveJoinRequestRequest struct {
-	ID     string `json:"id"`
-	NodeID string `json:"node_id"`
+	ID         string `json:"id"`
+	NodeID     string `json:"node_id"`
+	SystemNode bool   `json:"system_node,omitempty"`
 }
 
 // RejectJoinRequestRequest is the JSON payload for rejecting a queued CSR.
@@ -171,6 +176,14 @@ type RejectJoinRequestRequest struct {
 type RetireJoinIdentityRequest struct {
 	NodeID string `json:"node_id"`
 	Reason string `json:"reason,omitempty"`
+}
+
+// SetSystemNodeRequest is the JSON payload for recording whether an admitted
+// node is one of the system tenant's own (see SystemNodeSetter). ReplicaID is
+// the node's number in the system shard.
+type SetSystemNodeRequest struct {
+	ReplicaID  uint64 `json:"replica_id"`
+	SystemNode bool   `json:"system_node"`
 }
 
 // CapabilitiesResponse describes the compile-time feature set of the QRDB binary.

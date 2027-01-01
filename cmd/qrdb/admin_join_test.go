@@ -48,9 +48,16 @@ func (m *fnAdminService) ListPendingJoinRequests(ctx context.Context) ([]*servic
 	return nil, &service.ClusterJoinTokenNotConfiguredError{}
 }
 
-func (m *fnAdminService) ApproveJoinRequest(ctx context.Context, id, nodeID string) error {
+func (m *fnAdminService) ApproveJoinRequest(ctx context.Context, id, nodeID string, systemNode bool) error {
 	if m.approveJoinRequestFn != nil {
-		return m.approveJoinRequestFn(ctx, id, nodeID)
+		return m.approveJoinRequestFn(ctx, id, nodeID, systemNode)
+	}
+	return &service.ClusterJoinTokenNotConfiguredError{}
+}
+
+func (m *fnAdminService) SetSystemNode(ctx context.Context, replicaID uint64, systemNode bool) error {
+	if m.setSystemNodeFn != nil {
+		return m.setSystemNodeFn(ctx, replicaID, systemNode)
 	}
 	return &service.ClusterJoinTokenNotConfiguredError{}
 }
@@ -300,8 +307,11 @@ func TestJoinRequestReviewUnsupportedError(t *testing.T) {
 func TestAdminJoinRequestApprove_Success(t *testing.T) {
 	var gotID, gotNode string
 	adminSvc := &fnAdminService{
-		approveJoinRequestFn: func(_ context.Context, id, nodeID string) error {
+		approveJoinRequestFn: func(_ context.Context, id, nodeID string, systemNode bool) error {
 			gotID, gotNode = id, nodeID
+			if systemNode {
+				t.Error("an approval without --system-node says the node is the system tenant's")
+			}
 			return nil
 		},
 	}
@@ -323,7 +333,7 @@ func TestAdminJoinRequestApprove_Success(t *testing.T) {
 
 func TestAdminJoinRequestApprove_MissingNodeID(t *testing.T) {
 	adminSvc := &fnAdminService{
-		approveJoinRequestFn: func(context.Context, string, string) error { return nil },
+		approveJoinRequestFn: func(context.Context, string, string, bool) error { return nil },
 	}
 
 	_, err := executeAdminCmd(t, adminSvc, "join-request", "approve", "req-1")
@@ -337,7 +347,7 @@ func TestAdminJoinRequestApprove_MissingNodeID(t *testing.T) {
 
 func TestAdminJoinRequestApprove_ServiceError(t *testing.T) {
 	adminSvc := &fnAdminService{
-		approveJoinRequestFn: func(context.Context, string, string) error {
+		approveJoinRequestFn: func(context.Context, string, string, bool) error {
 			return errors.New("join request not found")
 		},
 	}

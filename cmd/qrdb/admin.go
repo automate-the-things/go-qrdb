@@ -160,6 +160,7 @@ func newAdminMemberCmd() *cobra.Command {
 		newAdminMemberRemoveCmd(),
 		newAdminMemberPromoteCmd(),
 		newAdminMemberTransferLeadershipCmd(),
+		newAdminMemberSystemNodeCmd(),
 	)
 
 	return cmd
@@ -329,6 +330,51 @@ func newAdminMemberTransferLeadershipCmd() *cobra.Command {
 
 	cmd.Flags().Uint64Var(&shardID, "shard-id", 0, "Shard ID")
 	_ = cmd.MarkFlagRequired("shard-id")
+
+	return cmd
+}
+
+// SystemNodeUnsupportedError is returned when the connected transport does
+// not implement transport.SystemNodeSetter.
+type SystemNodeUnsupportedError struct{}
+
+// Error returns a human-readable description.
+func (e *SystemNodeUnsupportedError) Error() string {
+	return "admin member system-node: the connected transport does not support recording system nodes"
+}
+
+// newAdminMemberSystemNodeCmd returns the admin member system-node
+// subcommand: it records that an admitted node is one of the system tenant's
+// own, or with --withdraw that it is not.
+func newAdminMemberSystemNodeCmd() *cobra.Command {
+	var withdraw bool
+
+	cmd := &cobra.Command{
+		Use:   "system-node <replica-id>",
+		Short: "Record a member's node as one of the system tenant's own",
+		Long: "Record that the node admitted as this replica of the system shard is one of the system " +
+			"tenant's own, or with --withdraw that it is not (permission admin:system_node).",
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			replicaID, err := strconv.ParseUint(args[0], 10, 64)
+			if err != nil {
+				return &InvalidReplicaIDError{Input: args[0]}
+			}
+
+			setter, ok := client.Admin().(transport.SystemNodeSetter)
+			if !ok {
+				return &SystemNodeUnsupportedError{}
+			}
+			if err := setter.SetSystemNode(cmd.Context(), replicaID, !withdraw); err != nil {
+				return err
+			}
+
+			printOK()
+			return nil
+		},
+	}
+
+	cmd.Flags().BoolVar(&withdraw, "withdraw", false, "Record that the node is not the system tenant's")
 
 	return cmd
 }
@@ -535,6 +581,9 @@ func (e *InvalidReplicaIDError) Error() string {
 	return "invalid replica ID: " + e.Input + ": must be a positive integer"
 }
 
+// systemNodeFlagHelp describes --system-node on a join token and an approval.
+const systemNodeFlagHelp = "Record the node as one of the system tenant's own (needs permission admin:system_node too)"
+
 // newAdminJoinTokenCmd returns the admin join-token parent command.
 func newAdminJoinTokenCmd() *cobra.Command {
 	cmd := &cobra.Command{
@@ -562,6 +611,7 @@ func (e *JoinTokenMintUnsupportedError) Error() string {
 // newAdminJoinTokenMintCmd returns the admin join-token mint subcommand.
 func newAdminJoinTokenMintCmd() *cobra.Command {
 	var ttl time.Duration
+	var systemNode bool
 
 	cmd := &cobra.Command{
 		Use:   "mint <node-id>",
@@ -578,6 +628,7 @@ func newAdminJoinTokenMintCmd() *cobra.Command {
 			resp, err := minter.MintJoinToken(cmd.Context(), &transport.MintJoinTokenRequest{
 				NodeID:     nodeID,
 				TTLSeconds: int64(ttl.Seconds()),
+				SystemNode: systemNode,
 			})
 			if err != nil {
 				return err
@@ -597,6 +648,7 @@ func newAdminJoinTokenMintCmd() *cobra.Command {
 	}
 
 	cmd.Flags().DurationVar(&ttl, "ttl", 0, "Token time-to-live (default: the server's default TTL)")
+	cmd.Flags().BoolVar(&systemNode, "system-node", false, systemNodeFlagHelp)
 
 	return cmd
 }
@@ -677,6 +729,7 @@ func newAdminJoinRequestListCmd() *cobra.Command {
 // listener, not by this command.
 func newAdminJoinRequestApproveCmd() *cobra.Command {
 	var nodeID string
+	var systemNode bool
 
 	cmd := &cobra.Command{
 		Use:   "approve <id>",
@@ -690,7 +743,7 @@ func newAdminJoinRequestApproveCmd() *cobra.Command {
 				return &JoinRequestReviewUnsupportedError{}
 			}
 
-			if err := reviewer.ApproveJoinRequest(cmd.Context(), id, nodeID); err != nil {
+			if err := reviewer.ApproveJoinRequest(cmd.Context(), id, nodeID, systemNode); err != nil {
 				return err
 			}
 
@@ -700,6 +753,7 @@ func newAdminJoinRequestApproveCmd() *cobra.Command {
 	}
 
 	cmd.Flags().StringVar(&nodeID, "node-id", "", "The node identity to bind the eventual leaf to")
+	cmd.Flags().BoolVar(&systemNode, "system-node", false, systemNodeFlagHelp)
 	_ = cmd.MarkFlagRequired("node-id")
 
 	return cmd

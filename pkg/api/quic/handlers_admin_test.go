@@ -746,7 +746,7 @@ func (a *joinReviewAdmin) ListPendingJoinRequests(context.Context) ([]*service.P
 	return a.pending, a.err
 }
 
-func (a *joinReviewAdmin) ApproveJoinRequest(_ context.Context, id, nodeID string) error {
+func (a *joinReviewAdmin) ApproveJoinRequest(_ context.Context, id, nodeID string, _ bool) error {
 	a.gotID, a.gotArg = id, nodeID
 	return a.err
 }

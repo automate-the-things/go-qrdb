@@ -429,7 +429,7 @@ func TestJoin_TokenlessApprovalQueue_PollsUntilApproved(t *testing.T) {
 		return false
 	}, 5*time.Second, 10*time.Millisecond, "the tokenless CSR never appeared in the pending queue")
 	require.NoError(t, listErr, "ListPendingJoinRequests")
-	if _, err := ApproveJoinRequest(context.Background(), store, testTrustDomain, requestID, "63199", "operator-1"); err != nil {
+	if _, err := ApproveJoinRequest(context.Background(), store, testTrustDomain, requestID, "63199", "operator-1", false); err != nil {
 		t.Fatalf("ApproveJoinRequest: %v", err)
 	}
 
@@ -532,7 +532,7 @@ func (f *approvalWaitFixture) queued(t *testing.T) string {
 }
 
 func (f *approvalWaitFixture) approve(t *testing.T, id string) {
-	if _, err := ApproveJoinRequest(context.Background(), f.store, testTrustDomain, id, "63299", "operator-1"); err != nil {
+	if _, err := ApproveJoinRequest(context.Background(), f.store, testTrustDomain, id, "63299", "operator-1", false); err != nil {
 		t.Errorf("ApproveJoinRequest: %v", err)
 	}
 }

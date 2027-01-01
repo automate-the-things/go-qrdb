@@ -1,0 +1,314 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package service_test
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/audit"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
+	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/rbac"
+	"github.com/jeremyhahn/go-qrdb/pkg/clusterenroll"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/permission"
+	"github.com/jeremyhahn/go-qrdb/pkg/role"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
+)
+
+const (
+	systemNodeTrustDomain = "test.cluster"
+	systemNodeReplica     = 4
+	systemNodeAddr        = "four.example:1"
+	systemNodeURI         = "spiffe://test.cluster/node/four.example:1"
+	systemNodeCustomer    = "acme"
+)
+
+// systemNodeHost is a host whose system shard commits no member.
+type systemNodeHost struct {
+	service.AdminHost
+	membershipErr error
+}
+
+func (h *systemNodeHost) SyncGetShardMembership(context.Context, uint64) (*quicraft.Membership, error) {
+	return &quicraft.Membership{}, h.membershipErr
+}
+
+// systemNodeTrail keeps the events it is given, or refuses them.
+type systemNodeTrail struct {
+	audit.AuditLogger
+	events []audit.AuditEvent
+	err    error
+}
+
+func (l *systemNodeTrail) Emit(_ context.Context, ev audit.AuditEvent) error {
+	if l.err != nil {
+		return l.err
+	}
+	l.events = append(l.events, ev)
+	return nil
+}
+
+// systemNodeFixture is an admin service with a join ledger that has admitted
+// one node, over the real authorizer and the built-in roles.
+type systemNodeFixture struct {
+	admin *service.AdminService
+	host  *systemNodeHost
+	store kvstore.AtomicKVStore
+	trail *systemNodeTrail
+	roles role.RoleServicer
+}
+
+func newSystemNodeFixture(t *testing.T) *systemNodeFixture {
+	t.Helper()
+	f := &systemNodeFixture{
+		host:  &systemNodeHost{},
+		store: kvstore.NewMemoryKVStore(),
+		trail: &systemNodeTrail{},
+		roles: authtest.BuiltInRoles(t, tenantid.System, systemNodeCustomer),
+	}
+	f.admin = service.NewAdminService(f.host, service.WithClusterJoinTokenStore(f.store, systemNodeTrustDomain)).(*service.AdminService)
+	ledger := clusterenroll.NewMemberLedger(f.store, systemNodeTrustDomain)
+	if err := ledger.RecordAdded(context.Background(), systemNodeReplica, systemNodeAddr, "spki:"+strings.Repeat("44", 32), nil); err != nil {
+		t.Fatalf("RecordAdded: %v", err)
+	}
+	service.BindMemberLedger(f.admin, ledger)
+	service.BindSystemNodeControls(f.admin, authmw.New(rbac.New(f.roles), authmw.WithRoleResolver(f.roles)), f.trail, audit.FailClosed)
+	return f
+}
+
+// as is a request of a principal of tenantID that holds exactly perms.
+func (f *systemNodeFixture) as(t *testing.T, tenantID string, perms ...permission.Permission) context.Context {
+	t.Helper()
+	id := authtest.Grant(t, f.roles, &auth.Identity{Subject: "operator@" + tenantID, TenantID: tenantID}, perms...)
+	return auth.WithIdentity(context.Background(), id)
+}
+
+// marks reports whether the store has a record that says system_node.
+func (f *systemNodeFixture) marks(t *testing.T) bool {
+	t.Helper()
+	keys, err := f.store.List(context.Background(), "")
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	for _, key := range keys {
+		value, err := f.store.Get(context.Background(), key)
+		if err != nil {
+			t.Fatalf("Get %s: %v", key, err)
+		}
+		if strings.Contains(string(value), `"system_node":true`) {
+			return true
+		}
+	}
+	return false
+}
+
+// pending queues a signing request and returns its ID.
+func (f *systemNodeFixture) pending(t *testing.T) string {
+	t.Helper()
+	rec, err := clusterenroll.SubmitPendingJoinRequest(context.Background(), f.store, &clusterenroll.JoinRequest{CSRDER: []byte("csr")}, 0)
+	if err != nil {
+		t.Fatalf("SubmitPendingJoinRequest: %v", err)
+	}
+	return rec.ID
+}
+
+// acts are the acts that say a node is the system tenant's.
+func (f *systemNodeFixture) acts(t *testing.T) map[string]func(context.Context) error {
+	id := f.pending(t)
+	return map[string]func(context.Context) error{
+		"verb": func(ctx context.Context) error { return f.admin.SetSystemNode(ctx, systemNodeReplica, true) },
+		"token": func(ctx context.Context) error {
+			_, _, err := f.admin.MintJoinToken(ctx, "five.example:1", time.Hour, true)
+			return err
+		},
+		"approval": func(ctx context.Context) error { return f.admin.ApproveJoinRequest(ctx, id, "six.example:1", true) },
+	}
+}
+
+func TestSetSystemNode_NeedsItsPermission(t *testing.T) {
+	for _, name := range []string{"verb", "token", "approval"} {
+		t.Run(name, func(t *testing.T) {
+			f := newSystemNodeFixture(t)
+			act := f.acts(t)[name]
+
+			// Every other permission an admission takes is not enough.
+			var denied *rbac.PermissionDeniedError
+			err := act(f.as(t, tenantid.System, permission.AdminAddMember, permission.ClusterJoinToken, permission.ClusterJoinIdentityRetire))
+			if !errors.As(err, &denied) {
+				t.Fatalf("without %s = %v, want *rbac.PermissionDeniedError", permission.AdminSystemNode, err)
+			}
+			if err := act(context.Background()); !errors.Is(err, auth.ErrUnauthenticated) {
+				t.Fatalf("without an identity = %v, want auth.ErrUnauthenticated", err)
+			}
+			if f.marks(t) {
+				t.Fatal("a refused act recorded the mark")
+			}
+			f = newSystemNodeFixture(t)
+			act = f.acts(t)[name]
+			if err := act(f.as(t, tenantid.System, permission.AdminSystemNode)); err != nil {
+				t.Fatalf("with %s = %v", permission.AdminSystemNode, err)
+			}
+			if !f.marks(t) {
+				t.Fatal("the permitted act recorded no mark")
+			}
+		})
+	}
+
+	t.Run("an admission without the mark needs none", func(t *testing.T) {
+		f := newSystemNodeFixture(t)
+		ctx := f.as(t, tenantid.System, permission.ClusterJoinToken)
+		if _, _, err := f.admin.MintJoinToken(ctx, "five.example:1", time.Hour, false); err != nil {
+			t.Fatalf("MintJoinToken: %v", err)
+		}
+		if err := f.admin.ApproveJoinRequest(ctx, f.pending(t), "six.example:1", false); err != nil {
+			t.Fatalf("ApproveJoinRequest: %v", err)
+		}
+		if f.marks(t) || len(f.trail.events) != 0 {
+			t.Fatalf("mark %v, audit %+v; want neither", f.marks(t), f.trail.events)
+		}
+	})
+
+	t.Run("nothing bound that decides", func(t *testing.T) {
+		admin := service.NewAdminService(&systemNodeHost{}).(*service.AdminService)
+		if err := admin.SetSystemNode(context.Background(), systemNodeReplica, true); err == nil ||
+			!strings.Contains(err.Error(), string(permission.AdminSystemNode)) {
+			t.Fatalf("SetSystemNode with no authorizer = %v, want a refusal that names the permission", err)
+		}
+	})
+}
+
+func TestSetSystemNode_CustomerTenantsAdminRefused(t *testing.T) {
+	f := newSystemNodeFixture(t)
+	admin := &auth.Identity{
+		Subject: "admin@" + systemNodeCustomer, TenantID: systemNodeCustomer,
+		Roles: []string{role.SystemRoleID(systemNodeCustomer, role.RoleNameAdmin)},
+	}
+	for principal, ctx := range map[string]context.Context{
+		"built-in admin": auth.WithIdentity(context.Background(), admin),
+		"granted role":   f.as(t, systemNodeCustomer, permission.AdminSystemNode, permission.ClusterJoinToken),
+	} {
+		for name, act := range f.acts(t) {
+			t.Run(principal+"/"+name, func(t *testing.T) {
+				var denied *rbac.PermissionDeniedError
+				if err := act(ctx); !errors.As(err, &denied) {
+					t.Fatalf("err = %v, want *rbac.PermissionDeniedError", err)
+				}
+				if f.marks(t) {
+					t.Fatal("a refused act recorded the mark")
+				}
+			})
+		}
+	}
+}
+
+func TestSetSystemNode_IsAudited(t *testing.T) {
+	for _, tc := range []struct{ name, action, node string }{
+		{"verb", "cluster.system_node.set", systemNodeURI},
+		{"token", "cluster.system_node.join_token", "five.example:1"},
+		{"approval", "cluster.system_node.join_approval", "six.example:1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newSystemNodeFixture(t)
+			act := f.acts(t)[tc.name]
+			ctx := f.as(t, tenantid.System, permission.AdminSystemNode)
+			if err := act(ctx); err != nil {
+				t.Fatalf("act: %v", err)
+			}
+			var outcomes []string
+			for _, ev := range f.trail.events {
+				outcomes = append(outcomes, ev.Outcome)
+				if ev.Action != tc.action || ev.Actor != "operator@"+tenantid.System || ev.Attributes["system_node"] != true {
+					t.Fatalf("event = %+v, want %s by the principal with the value", ev, tc.action)
+				}
+			}
+			if want := []string{audit.OutcomePermitted, audit.OutcomeSuccess}; !slices.Equal(outcomes, want) {
+				t.Fatalf("outcomes = %v, want %v", outcomes, want)
+			}
+			if got := f.trail.events[1].Attributes["node"]; got != tc.node {
+				t.Fatalf("node = %v, want %s", got, tc.node)
+			}
+		})
+		t.Run(tc.name+" that cannot be recorded in the trail", func(t *testing.T) {
+			f := newSystemNodeFixture(t)
+			act := f.acts(t)[tc.name]
+			f.trail.err = errors.New("disk full")
+			if err := act(f.as(t, tenantid.System, permission.AdminSystemNode)); !errors.Is(err, f.trail.err) {
+				t.Fatalf("err = %v, want the trail's own", err)
+			}
+			if f.marks(t) {
+				t.Fatal("an act the trail refused recorded the mark")
+			}
+		})
+	}
+
+	t.Run("withdrawal", func(t *testing.T) {
+		f := newSystemNodeFixture(t)
+		ctx := f.as(t, tenantid.System, permission.AdminSystemNode)
+		for _, value := range []bool{true, false} {
+			if err := f.admin.SetSystemNode(ctx, systemNodeReplica, value); err != nil {
+				t.Fatalf("SetSystemNode(%v): %v", value, err)
+			}
+			last := f.trail.events[len(f.trail.events)-1]
+			if last.Attributes["system_node"] != value || last.Attributes["replica_id"] != uint64(systemNodeReplica) || f.marks(t) != value {
+				t.Fatalf("event %+v, marked %v; want the value %v", last, f.marks(t), value)
+			}
+		}
+	})
+}
+
+// A verb that records nothing says why, and its audit record says it failed.
+func TestSetSystemNode_FailureIsReported(t *testing.T) {
+	unread := errors.New("no leader")
+	for name, tc := range map[string]struct {
+		prepare func(*systemNodeFixture)
+		replica uint64
+		want    func(error) bool
+	}{
+		"no admission with that number": {func(*systemNodeFixture) {}, 9, func(err error) bool {
+			var unknown *service.UnknownReplicaError
+			return errors.As(err, &unknown) && unknown.ReplicaID == 9
+		}},
+		"membership unreadable": {func(f *systemNodeFixture) { f.host.membershipErr = unread }, systemNodeReplica, func(err error) bool {
+			var membership *service.MembershipError
+			return errors.As(err, &membership) && errors.Is(err, unread)
+		}},
+		"no join ledger": {func(f *systemNodeFixture) { service.BindMemberLedger(f.admin, nil) }, systemNodeReplica, func(err error) bool {
+			var unconfigured *service.ClusterJoinTokenNotConfiguredError
+			return errors.As(err, &unconfigured)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newSystemNodeFixture(t)
+			tc.prepare(f)
+			err := f.admin.SetSystemNode(f.as(t, tenantid.System, permission.AdminSystemNode), tc.replica, true)
+			if !tc.want(err) {
+				t.Fatalf("SetSystemNode = %v", err)
+			}
+			last := f.trail.events[len(f.trail.events)-1]
+			if !strings.HasPrefix(last.Outcome, audit.OutcomeFailure) || f.marks(t) {
+				t.Fatalf("outcome %q, marked %v; want a failure and no mark", last.Outcome, f.marks(t))
+			}
+		})
+	}
+}

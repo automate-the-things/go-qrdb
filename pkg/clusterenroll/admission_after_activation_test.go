@@ -171,7 +171,7 @@ func TestAdmission_JoinerIsAdmittedWhileAFeatureGateIsActive(t *testing.T) {
 	}
 	tokenStore := kvstoretest.NewGuardedMemoryStore()
 	const trustDomain = "test.cluster"
-	token, _, err := clusterenroll.MintJoinToken(ctx, tokenStore, trustDomain, joinerAddr, time.Hour)
+	token, _, err := clusterenroll.MintJoinToken(ctx, tokenStore, trustDomain, joinerAddr, time.Hour, false)
 	if err != nil {
 		t.Fatalf("MintJoinToken: %v", err)
 	}

@@ -28,10 +28,13 @@ import (
 const mintJoinTokenRequestTimeout = 10 * time.Second
 
 // mintJoinTokenRequest is the JSON payload for POST /v1/cluster/join-tokens.
-// TTLSeconds <= 0 uses clusterenroll.DefaultJoinTokenTTL.
+// TTLSeconds <= 0 uses clusterenroll.DefaultJoinTokenTTL. SystemNode records the
+// node that joins as one of the system tenant's own; it needs
+// permission.AdminSystemNode as well.
 type mintJoinTokenRequest struct {
 	NodeID     string `json:"node_id"`
 	TTLSeconds int64  `json:"ttl_seconds,omitempty"`
+	SystemNode bool   `json:"system_node,omitempty"`
 }
 
 // mintJoinTokenResponse is the JSON payload returned by POST
@@ -70,7 +73,7 @@ func (s *Server) handleMintJoinToken(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), mintJoinTokenRequestTimeout)
 	defer cancel()
-	token, expiresAt, err := minter.MintJoinToken(ctx, req.NodeID, ttl)
+	token, expiresAt, err := minter.MintJoinToken(ctx, req.NodeID, ttl, req.SystemNode)
 	if err != nil {
 		writeErrorJSON(w, mapHTTPError(err), err)
 		return

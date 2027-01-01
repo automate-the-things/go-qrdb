@@ -420,7 +420,7 @@ func (s *Server) handleMintJoinToken(ctx context.Context, payload []byte) ([]byt
 	if err != nil {
 		return nil, err
 	}
-	token, expiresAt, err := minter.MintJoinToken(ctx, req.GetNodeId(), ttl)
+	token, expiresAt, err := minter.MintJoinToken(ctx, req.GetNodeId(), ttl, req.GetSystemNode())
 	if err != nil {
 		return nil, err
 	}
@@ -504,7 +504,7 @@ func (s *Server) handleApproveJoinRequest(ctx context.Context, payload []byte) (
 	if !ok {
 		return nil, &service.ClusterJoinRequestReviewUnsupportedError{}
 	}
-	if err := reviewer.ApproveJoinRequest(ctx, req.GetId(), req.GetNodeId()); err != nil {
+	if err := reviewer.ApproveJoinRequest(ctx, req.GetId(), req.GetNodeId(), req.GetSystemNode()); err != nil {
 		return nil, err
 	}
 
@@ -529,6 +529,31 @@ func (s *Server) handleRejectJoinRequest(ctx context.Context, payload []byte) ([
 		return nil, &service.ClusterJoinRequestReviewUnsupportedError{}
 	}
 	if err := reviewer.RejectJoinRequest(ctx, req.GetId(), req.GetReason()); err != nil {
+		return nil, err
+	}
+
+	resp, err := proto.Marshal(&emptypb.Empty{})
+	if err != nil {
+		return nil, &MarshalError{Err: err}
+	}
+	return resp, nil
+}
+
+// handleSetSystemNode unmarshals a SetSystemNodeRequest, records on the
+// member's admission whether its node is one of the system tenant's own via the
+// admin service's SystemNodeSetter capability, and returns an empty serialized
+// response.
+func (s *Server) handleSetSystemNode(ctx context.Context, payload []byte) ([]byte, error) {
+	var req pb.SetSystemNodeRequest
+	if err := proto.Unmarshal(payload, &req); err != nil {
+		return nil, &UnmarshalError{Err: err}
+	}
+
+	setter, ok := s.adminSvc.(service.SystemNodeSetter)
+	if !ok {
+		return nil, &service.ClusterJoinTokenNotConfiguredError{}
+	}
+	if err := setter.SetSystemNode(ctx, req.GetReplicaId(), req.GetSystemNode()); err != nil {
 		return nil, err
 	}
 

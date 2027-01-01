@@ -169,7 +169,7 @@ func registerGovernanceDuties() {
 		AuditRead, AuditQuery, AuditDelete, AuditVerify, AuditVerifyReplicated,
 		// Cluster and node control.
 		AdminHealth, AdminStatus, AdminPeers,
-		AdminAddMember, AdminRemoveMember,
+		AdminAddMember, AdminSystemNode, AdminRemoveMember,
 		AdminSnapshot, AdminDrain, AdminCapabilities,
 		// Authentication-factor lifecycle. Enrolling and revoking a factor is
 		// identity governance; authfactor:challenge / authfactor:verify — the
