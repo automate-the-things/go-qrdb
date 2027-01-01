@@ -99,7 +99,7 @@ func TestEmbeddedSQL_SealedDatabaseRefused(t *testing.T) {
 	reg := sqlScopeRegistry{newScopeRegistry(ledger)}
 	reg.sealed[ledger] = true
 	defaultKV := newMockKVService()
-	defaultKV.store[tenant.ComposeNamespace(tenantid.System, "ledger")+"raw"] = []byte("plaintext")
+	defaultKV.Store[tenant.ComposeNamespace(tenantid.System, "ledger")+"raw"] = []byte("plaintext")
 	tr := newSQLScopeTransport(t, defaultKV, reg)
 
 	res, err := tr.Query(context.Background(), "ledger", "SELECT `key` FROM kv")

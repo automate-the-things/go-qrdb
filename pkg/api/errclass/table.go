@@ -458,9 +458,14 @@ var vlogRules = []rule{
 	as(&vlog.AppendBatchError{}, InvalidArgument),
 	as(&vlog.UnsupportedKeyTypeError{}, InvalidArgument),
 	as(&vlog.EmptyCheckpointError{}, InvalidArgument),
+	// Cosignature lines a caller hands in: the note, not the log, is wrong.
+	as(&vlog.CosignatureError{}, InvalidArgument),
+	as(&vlog.UnknownCosignerError{}, InvalidArgument),
+	as(&vlog.InvalidCosignedNoteError{}, InvalidArgument),
 	as(&vlog.LogExistsError{}, AlreadyExists),
 	as(&vlog.CheckpointExistsError{}, AlreadyExists),
 	as(&vlog.LogNotFoundError{}, NotFound),
+	as(&vlog.CheckpointNotFoundError{}, NotFound),
 	as(&vlog.KeyNotFoundError{}, NotFound),
 	as(&vlog.SizeOutOfRangeError{}, OutOfRange),
 	as(&vlog.IndexOutOfRangeError{}, OutOfRange),
@@ -474,6 +479,7 @@ var vlogRules = []rule{
 	as(&service.ReservedKeyError{}, InvalidArgument),
 	as(&service.SQLiteKeyError{}, InvalidArgument),
 	as(&vlog.CheckpointRootMismatchError{}, FailedPrecondition),
+	as(&vlog.CheckpointTextMismatchError{}, FailedPrecondition),
 	as(&vlog.InvalidSigningKeyError{}, FailedPrecondition),
 	// Another rotation applied first: the caller retries against the new key.
 	as(&vlog.KeyVersionConflictError{}, Aborted),
@@ -910,6 +916,9 @@ var backupRules = []rule{
 	// A strict tenant's groups are not the platform's to back up or restore.
 	as(&service.BackupStrictTenantError{}, PermissionDenied),
 	as(&service.BackupShardOwnerUnresolvedError{}, PermissionDenied),
+	// A raft backup and a standalone one do not convert into each other.
+	as(&service.BackupRunModeMismatchError{}, FailedPrecondition),
+	as(&service.BackupAddressingModeError{}, InvalidArgument),
 	as(&service.BackupEmptyDestinationError{}, InvalidArgument),
 	as(&service.BackupEmptyIDError{}, InvalidArgument),
 	as(&service.BackupEncryptionKeyRequiredError{}, InvalidArgument),
