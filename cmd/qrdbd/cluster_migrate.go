@@ -106,29 +106,48 @@ var _ clustermig.LocalRecycler = (*daemonLocalRecycler)(nil)
 // and the request's held credential — before the ack can be written) and across a
 // re-issue: after the reboot+unseal the new reconciler sees the keyed barrier and
 // acks without a credential and without re-recycling. Fails open (false → attempt
-// the recycle) when the barrier is unavailable, and when its status cannot be
-// read, which is logged.
-func (r *daemonLocalRecycler) AtTarget(m *clustermig.ClusterMigration) bool {
+// the recycle) when the barrier is unavailable. A strategy that cannot be read
+// is an error, which the reconciler answers by asking again on its next pass.
+func (r *daemonLocalRecycler) AtTarget(m *clustermig.ClusterMigration) (bool, error) {
 	if r.barrierReg == nil {
-		return false
+		return false, nil
 	}
-	// Resolve the scope's current strategy once, then compare once.
-	var st *seal.BarrierStatus
-	var err error
+	// Resolve the scope's current barrier once, then compare once.
+	var b *seal.StorageBarrier
 	if m.TenantID == "" && m.Database == "" {
-		if sb := r.barrierReg.SystemBarrier(); sb != nil {
-			st, err = sb.Status()
-		}
-	} else if tb, lookupErr := r.barrierReg.GetTenant(m.TenantID); lookupErr == nil && tb != nil {
-		st, err = tb.Status()
+		b = r.barrierReg.SystemBarrier()
+	} else if tb, err := r.barrierReg.GetTenant(m.TenantID); err == nil && tb != nil {
+		b = tb.Barrier()
 	}
+	if b == nil {
+		return false, nil
+	}
+	strategy, err := barrierStrategy(b)
 	if err != nil {
-		slog.Warn("cluster-migration: local barrier status not read; recycling",
-			slog.String("tenant", m.TenantID), slog.String("database", m.Database),
-			slog.Any("error", err))
-		return false
+		return false, err
 	}
-	return st != nil && st.Strategy == m.Target
+	return strategy == m.Target, nil
+}
+
+// barrierStrategy returns the strategy b is sealed by, "" for a barrier never
+// initialized. A status that fails for another part of the record, such as its
+// initialization time, still leaves the strategy to be read: the active one,
+// else the persisted one. A corrupt root key record names no strategy.
+func barrierStrategy(b *seal.StorageBarrier) (seal.StrategyID, error) {
+	st, err := b.Status()
+	if err == nil {
+		return st.Strategy, nil
+	}
+	if errors.Is(err, seal.ErrCorruptRootKey) {
+		return "", err
+	}
+	if id := b.ActiveStrategy(); id != "" {
+		return id, nil
+	}
+	if id := b.PersistedStrategy(context.Background()); id != "" {
+		return id, nil
+	}
+	return "", err
 }
 
 // Recycle performs this node's local recycle for the migration record.

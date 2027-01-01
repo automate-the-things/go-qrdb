@@ -167,49 +167,95 @@ func TestDaemonLocalRecycler_AtTarget(t *testing.T) {
 		t.Fatalf("Status: %v", err)
 	}
 	target := st.Strategy
-	if !r.AtTarget(&clustermig.ClusterMigration{Target: target}) {
-		t.Fatalf("AtTarget(%s) = false on a barrier sealed by %s", target, target)
+	if got, err := r.AtTarget(&clustermig.ClusterMigration{Target: target}); err != nil || !got {
+		t.Fatalf("AtTarget(%s) = %v, %v on a barrier sealed by %s", target, got, err, target)
 	}
 	// A DIFFERENT target → not at target → the recycle runs the migrator.
 	other := &clustermig.ClusterMigration{Target: seal.StrategyShamir}
-	if r.AtTarget(other) {
-		t.Fatal("AtTarget(shamir) = true on a passphrase barrier")
+	if got, err := r.AtTarget(other); err != nil || got {
+		t.Fatalf("AtTarget(shamir) = %v, %v on a passphrase barrier", got, err)
 	}
 	r.Recycle(ctx, other, []byte("x"))
 	if mig.scope.Kind != service.ScopeSystem {
 		t.Fatal("migrator should run when the target differs from the current strategy")
 	}
 	// No registry, or a tenant scope with no barrier, fails open.
-	if (&daemonLocalRecycler{migrator: mig}).AtTarget(&clustermig.ClusterMigration{Target: target}) {
-		t.Fatal("AtTarget = true with no barrier registry")
+	if got, err := (&daemonLocalRecycler{migrator: mig}).AtTarget(&clustermig.ClusterMigration{Target: target}); err != nil || got {
+		t.Fatalf("AtTarget = %v, %v with no barrier registry", got, err)
 	}
-	if r.AtTarget(&clustermig.ClusterMigration{TenantID: "absent", Target: target}) {
-		t.Fatal("AtTarget = true for a tenant with no barrier")
+	if got, err := r.AtTarget(&clustermig.ClusterMigration{TenantID: "absent", Target: target}); err != nil || got {
+		t.Fatalf("AtTarget = %v, %v for a tenant with no barrier", got, err)
 	}
 }
 
-// TestDaemonLocalRecycler_AtTarget_UnreadableStatus: a barrier whose status
-// cannot be read is not known to be at target, so the recycle runs.
+// TestDaemonLocalRecycler_AtTarget_UnreadableStatus: a restarted barrier whose
+// strategy cannot be read answers an error, and one that only lost its
+// initialization time is still judged by its strategy.
 func TestDaemonLocalRecycler_AtTarget_UnreadableStatus(t *testing.T) {
+	const rootKey, metadata = "system/root-key", "system/root-key.meta"
 	ctx := context.Background()
 	logger := slog.New(slog.DiscardHandler)
-	store := seal.NewMemoryBackend()
-	open := func() *seal.StorageBarrier {
-		b, err := seal.NewStorageBarrier(logger, store, seal.BarrierConfig{RootKeyPath: "system/root-key"}, seal.NewNoneStrategy())
-		require.NoError(t, err)
-		return b
+	errRead := errors.New("store read failed")
+	put := func(key, value string) func(*testing.T, *unreadableKeyStore, *seal.StorageBarrier) {
+		return func(t *testing.T, store *unreadableKeyStore, _ *seal.StorageBarrier) {
+			require.NoError(t, store.Put(ctx, key, []byte(value)))
+		}
 	}
-	atTarget := func() bool {
-		reg, err := seal.NewBarrierRegistry(logger, open())
-		require.NoError(t, err)
-		r := &daemonLocalRecycler{migrator: &recordingMigrator{}, barrierReg: reg}
-		return r.AtTarget(&clustermig.ClusterMigration{Target: seal.StrategyNone})
+	fail := func(key string) func(*testing.T, *unreadableKeyStore, *seal.StorageBarrier) {
+		return func(_ *testing.T, store *unreadableKeyStore, _ *seal.StorageBarrier) { store.fail(key, errRead) }
 	}
-	require.NoError(t, open().Initialize(ctx, seal.Credentials{}))
-	require.True(t, atTarget(), "a restarted barrier sealed by the target strategy")
+	cases := map[string]struct {
+		damage  func(*testing.T, *unreadableKeyStore, *seal.StorageBarrier)
+		wantErr error
+	}{
+		"nothing damaged":              {damage: func(*testing.T, *unreadableKeyStore, *seal.StorageBarrier) {}},
+		"initialization time unparsed": {damage: put(metadata, "not-json")},
+		"initialization time unread":   {damage: fail(metadata)},
+		"active strategy, record unread": {damage: func(t *testing.T, store *unreadableKeyStore, b *seal.StorageBarrier) {
+			store.fail(metadata, errRead)
+			require.NoError(t, b.Unseal(ctx, seal.Credentials{}))
+			store.fail(rootKey, errRead)
+		}},
+		"root key unread": {damage: fail(rootKey), wantErr: errRead},
+		"root key corrupt, strategy legible": {
+			damage: put(rootKey, `{"strategy":"none","epoch":"one"}`), wantErr: seal.ErrCorruptRootKey,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			store := &unreadableKeyStore{StorageBackend: seal.NewMemoryBackend(), errs: map[string]error{}}
+			open := func() *seal.StorageBarrier {
+				b, err := seal.NewStorageBarrier(logger, store, seal.BarrierConfig{RootKeyPath: rootKey}, seal.NewNoneStrategy())
+				require.NoError(t, err)
+				return b
+			}
+			require.NoError(t, open().Initialize(ctx, seal.Credentials{}))
+			restarted := open()
+			reg, err := seal.NewBarrierRegistry(logger, restarted)
+			require.NoError(t, err)
+			tc.damage(t, store, restarted)
 
-	require.NoError(t, store.Put(ctx, "system/root-key.meta", []byte("not-json")))
-	require.False(t, atTarget(), "a barrier whose status cannot be read")
+			r := &daemonLocalRecycler{migrator: &recordingMigrator{}, barrierReg: reg}
+			got, err := r.AtTarget(&clustermig.ClusterMigration{Target: seal.StrategyNone})
+			require.ErrorIs(t, err, tc.wantErr)
+			require.Equal(t, tc.wantErr == nil, got, "at target")
+		})
+	}
+}
+
+// unreadableKeyStore fails the reads of the keys given to fail.
+type unreadableKeyStore struct {
+	seal.StorageBackend
+	errs map[string]error
+}
+
+func (s *unreadableKeyStore) fail(key string, err error) { s.errs[key] = err }
+
+func (s *unreadableKeyStore) Get(ctx context.Context, key string) ([]byte, error) {
+	if err := s.errs[key]; err != nil {
+		return nil, err
+	}
+	return s.StorageBackend.Get(ctx, key)
 }
 
 // fixedResolver satisfies the clustermig owner seam for the coordinator
@@ -497,7 +543,7 @@ func TestRunClusterMigReconciler_StopsOnContextCancel(t *testing.T) {
 
 type noopRecycler struct{}
 
-func (noopRecycler) AtTarget(*clustermig.ClusterMigration) bool                          { return false }
+func (noopRecycler) AtTarget(*clustermig.ClusterMigration) (bool, error)                 { return false, nil }
 func (noopRecycler) Recycle(context.Context, *clustermig.ClusterMigration, []byte) error { return nil }
 
 // TestRunClusterMigReconciler_Tick proves a running loop performs a reconcile +
