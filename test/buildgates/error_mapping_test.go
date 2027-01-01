@@ -179,6 +179,8 @@ var restFixedStatusExemptions = map[string]string{
 	"forward_version.go:writeWireVersionRefusal": "only a *clusterkeys.WireVersionError reaches it; " +
 		"a forward with no common wire version answers 426 Upgrade Required with the Upgrade " +
 		"header (docs/rolling-upgrades/engineering.md), a status no errclass class carries",
+	"handlers_vlog.go:writeCheckpointNotExtending": "its parameter is a *vlog.CheckpointNotExtendingError; " +
+		"the add-checkpoint protocol answers it 422 Unprocessable Entity, while its errclass class answers 409",
 }
 
 // minimumWriteErrorCalls is the REST discovery floor.
