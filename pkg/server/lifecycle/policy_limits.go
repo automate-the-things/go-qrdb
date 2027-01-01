@@ -15,23 +15,33 @@ package lifecycle
 
 import (
 	"context"
+	"errors"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
 // policyLimits reports the max_abac_policies in force for a tenant: the
 // limit its administrator set, and the operator's default where that is 0
-// (the system default).
+// (the system default) and for a tenant that is not registered but that
+// resolver serves from its own prefix.
 type policyLimits struct {
 	tenants  quota.QuotaProvider
+	resolver tenant.StoreResolver
 	defaults *quota.Quotas // nil: no operator default
 }
 
 var _ quota.QuotaProvider = policyLimits{}
 
-// Quotas implements quota.QuotaProvider. Only MaxABACPolicies is set.
+// Quotas implements quota.QuotaProvider. Only MaxABACPolicies is set. A
+// tenant without a record is asked of the resolver, whose refusal (a deleted
+// tenant, a lookup that failed) is returned.
 func (p policyLimits) Quotas(ctx context.Context, tenantID string) (*quota.Quotas, error) {
 	set, err := p.tenants.Quotas(ctx, tenantID)
+	if errors.Is(err, tenant.ErrTenantNotFound) {
+		set = nil
+		_, err = p.resolver.Resolve(ctx, tenantID)
+	}
 	if err != nil {
 		return nil, err
 	}

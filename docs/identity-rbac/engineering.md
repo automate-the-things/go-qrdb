@@ -573,8 +573,10 @@ Invariants:
   create count, checks the name, counts the keys of the policy records
   against `max_abac_policies`, and commits the record and the count plus one in one
   batch guarded on the count it read. A create that loses the batch counts
-  again, up to `maxPolicyCreateAttempts` times. A limit that cannot be read,
-  a tenant that is not registered included, refuses the create. A delete
+  again, up to `maxPolicyCreateAttempts` times. A tenant that is not registered,
+  which the resolver serves from its own prefix, is held to the operator's
+  default. A limit that cannot be read, a deleted tenant's included, refuses
+  the create. A delete
   leaves the create count alone: the records are what is counted.
 - **The document is never normalised.** Reads return the stored JSON decoded
   as written, so `spec.enabled` keeps its presence (the gRPC message carries it
@@ -1531,7 +1533,7 @@ authenticated value — whether or not the authenticator set one.
 | Stored ABAC policy document or name invalid, does not decode, or does not compile | `*service.PolicyInvalidError` (400 / `INVALID_ARGUMENT`), nothing written | **yes** |
 | Policy create of a name the tenant already holds | `*service.PolicyExistsError` (409 / `ALREADY_EXISTS`) | **yes** |
 | Policy create beyond the tenant's `max_abac_policies` | `*quota.ExceededError` for `abac_policies` (429 / `RESOURCE_EXHAUSTED`), nothing written | **yes** |
-| Policy create whose tenant quota cannot be read, an unregistered tenant included (`tenant.ErrTenantNotFound`, 404 / `NOT_FOUND`) | the read's error, nothing written | **yes** |
+| Policy create whose tenant quota cannot be read, a deleted tenant's included (`*tenant.TenantDeletedError`) | the read's error, nothing written | **yes** |
 | Policy create that keeps losing its batch to other creates of the tenant | `*service.PolicyConflictError` (409 / `ABORTED`), nothing written; retry | **yes** |
 | Policy get, update or delete of a name the tenant does not hold | `*service.PolicyNotFoundError` (404 / `NOT_FOUND`) | — |
 | Policy update or delete loses a guarded write to a concurrent writer | `*service.PolicyConflictError` (409 / `ABORTED`), store unchanged; re-read and retry | **yes** |
