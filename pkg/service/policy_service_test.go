@@ -64,6 +64,8 @@ type failingStore struct {
 
 func (f failingStore) Get(context.Context, string) ([]byte, error) { return nil, f.err }
 
+func (f failingStore) PutIfAbsent(context.Context, string, []byte) (bool, error) { return false, f.err }
+
 func (f failingStore) Scan(context.Context, string, func(string, []byte) error) error {
 	return f.err
 }

@@ -36,8 +36,8 @@ import (
 // confines it to that tenant (docs/multi-tenancy/architecture.md).
 const policyKeyPrefix = "__sys:abac_policy/"
 
-// policyCreatesKey counts the policy creates of a tenant, beside its
-// policies and outside their prefix. Every create is guarded on the value it
+// policyCreatesKey counts the policy creates of a tenant that is held to a
+// quota, beside its policies and outside their prefix. Each is guarded on the value it
 // read before counting the policies and moves it in the batch that writes
 // the policy, so of two creates that counted the same policies only one
 // commits and the other counts again. A delete leaves it alone: fewer
@@ -186,7 +186,7 @@ func (s *PolicyService) CreatePolicy(ctx context.Context, policy *abac.Policy) (
 	if err != nil {
 		return nil, err
 	}
-	store, err := s.batchStore(ctx, tenantID)
+	commit, err := s.createCommit(ctx, tenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -197,16 +197,46 @@ func (s *PolicyService) CreatePolicy(ctx context.Context, policy *abac.Policy) (
 	if err != nil {
 		return nil, &PolicyInvalidError{Name: doc.Metadata.Name, Reason: "encode", Err: err}
 	}
-	if err := s.commitCreate(ctx, store, tenantID, doc.Metadata.Name, data); err != nil {
+	if err := commit(ctx, doc.Metadata.Name, data); err != nil {
 		return nil, err
 	}
 	return decodePolicy(tenantID, policyKey(doc.Metadata.Name), data)
 }
 
-// commitCreate writes a new policy record and moves policyCreatesKey in one
+// createCommit returns how a create of tenantID writes its record: counted
+// against the quota where one is enforced, and as one guarded write of the
+// record alone without a quota provider and for the system tenant, which is
+// exempt.
+func (s *PolicyService) createCommit(ctx context.Context, tenantID string) (func(ctx context.Context, name string, data []byte) error, error) {
+	if s.checker == nil || tenantid.IsSystem(tenantID) {
+		store, err := s.atomicStore(ctx, tenantID)
+		if err != nil {
+			return nil, err
+		}
+		return func(ctx context.Context, name string, data []byte) error {
+			stored, err := store.PutIfAbsent(ctx, policyKey(name), data)
+			if err != nil {
+				return err
+			}
+			if !stored {
+				return &PolicyExistsError{Tenant: tenantID, Name: name}
+			}
+			return nil
+		}, nil
+	}
+	store, err := s.batchStore(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context, name string, data []byte) error {
+		return s.commitCounted(ctx, store, tenantID, name, data)
+	}, nil
+}
+
+// commitCounted writes a new policy record and moves policyCreatesKey in one
 // batch, guarded on the record's absence and on the create count read before
 // the tenant's policies were counted against its quota.
-func (s *PolicyService) commitCreate(ctx context.Context, store kvstore.MultiGuardedBatchKVStore, tenantID, name string, data []byte) error {
+func (s *PolicyService) commitCounted(ctx context.Context, store kvstore.MultiGuardedBatchKVStore, tenantID, name string, data []byte) error {
 	key := policyKey(name)
 	for range maxPolicyCreateAttempts {
 		if err := ctx.Err(); err != nil {
@@ -227,10 +257,8 @@ func (s *PolicyService) commitCreate(ctx context.Context, store kvstore.MultiGua
 		if held != nil {
 			return &PolicyExistsError{Tenant: tenantID, Name: name}
 		}
-		if s.checker != nil && !tenantid.IsSystem(tenantID) {
-			if err := s.checker.Check(ctx, tenantID, quota.ResourceABACPolicies); err != nil {
-				return err
-			}
+		if err := s.checker.Check(ctx, tenantID, quota.ResourceABACPolicies); err != nil {
+			return err
 		}
 		stored, err := store.PutAllIfAllUnchanged(ctx,
 			[]kvstore.Guard{{Key: key}, {Key: policyCreatesKey, Value: creates}},
@@ -493,7 +521,7 @@ func (s *PolicyService) atomicStore(ctx context.Context, tenantID string) (kvsto
 }
 
 // batchStore resolves the tenant's store and asserts the guarded batch a
-// create commits through, failing closed without it.
+// counted create commits through, failing closed without it.
 func (s *PolicyService) batchStore(ctx context.Context, tenantID string) (kvstore.MultiGuardedBatchKVStore, error) {
 	store, err := s.resolver.Resolve(ctx, tenantID)
 	if err != nil {

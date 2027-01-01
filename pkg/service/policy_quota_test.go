@@ -41,6 +41,12 @@ func (l policyLimits) Quotas(_ context.Context, tenantID string) (*quota.Quotas,
 	return &quota.Quotas{MaxABACPolicies: limit}, nil
 }
 
+// unlimitedPolicies enforces quotas with policyTestTenant at no limit, so
+// its creates are counted ones.
+func unlimitedPolicies() PolicyServiceOption {
+	return WithPolicyQuotas(policyLimits{max: map[string]int64{policyTestTenant: -1}})
+}
+
 func newQuotaPolicyService(t *testing.T, limit int64) (*PolicyService, *kvstoretest.GuardedMemoryStore) {
 	t.Helper()
 	store := kvstoretest.NewGuardedMemoryStore()
@@ -260,7 +266,7 @@ func (s *lostBatchStore) PutAllIfAllUnchanged(context.Context, []kvstore.Guard, 
 func newLostBatchService(t *testing.T, store *lostBatchStore) *PolicyService {
 	t.Helper()
 	store.GuardedMemoryStore = kvstoretest.NewGuardedMemoryStore()
-	svc, err := NewPolicyService(policyStores{policyTestTenant: store})
+	svc, err := NewPolicyService(policyStores{policyTestTenant: store}, unlimitedPolicies())
 	if err != nil {
 		t.Fatalf("NewPolicyService: %v", err)
 	}
@@ -305,13 +311,46 @@ type noBatchStore struct {
 
 func (noBatchStore) HasGuardedBatch() bool { return false }
 
+// TestPolicyCreate_UncountedNeedsNoGuardedBatch creates over a store with no
+// guarded batch where no quota applies: without a quota provider, and in the
+// system tenant with one. The name is still taken only once and no create
+// count is stored.
+func TestPolicyCreate_UncountedNeedsNoGuardedBatch(t *testing.T) {
+	system := tenant.FromContext(context.Background())
+	for name, tc := range map[string]struct {
+		tenantID string
+		opts     []PolicyServiceOption
+	}{
+		"no quota provider": {tenantID: policyTestTenant},
+		"system tenant":     {tenantID: system, opts: []PolicyServiceOption{unlimitedPolicies()}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := kvstore.NewMemoryKVStore()
+			svc, err := NewPolicyService(policyStores{tc.tenantID: store}, tc.opts...)
+			if err != nil {
+				t.Fatalf("NewPolicyService: %v", err)
+			}
+			ctx := policyCtx(tc.tenantID)
+			mustCreatePolicies(t, svc, ctx, "p")
+			var exists *PolicyExistsError
+			if _, err := svc.CreatePolicy(ctx, testPolicy("p", nil)); !errors.As(err, &exists) {
+				t.Fatalf("second CreatePolicy = %v, want *PolicyExistsError", err)
+			}
+			records := storeRecords(t, store)
+			if _, held := records[policyKey("p")]; !held || len(records) != 1 {
+				t.Fatalf("stored %v, want the policy alone", records)
+			}
+		})
+	}
+}
+
 func TestPolicyCreate_StoreWithoutGuardedBatchRefused(t *testing.T) {
 	for name, store := range map[string]kvstore.KVStore{
 		"no batch method":     kvstore.NewMemoryKVStore(),
 		"batch not supported": noBatchStore{kvstoretest.NewGuardedMemoryStore()},
 	} {
 		t.Run(name, func(t *testing.T) {
-			svc, err := NewPolicyService(policyStores{policyTestTenant: store})
+			svc, err := NewPolicyService(policyStores{policyTestTenant: store}, unlimitedPolicies())
 			if err != nil {
 				t.Fatalf("NewPolicyService: %v", err)
 			}

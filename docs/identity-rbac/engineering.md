@@ -560,13 +560,16 @@ Invariants:
   document as the evaluator would, and work on a copy: the caller's policy is
   never modified. A name is 1 to 253 bytes of letters, digits, `.`, `_` and
   `-`, starting with a letter or digit, because it is a key segment.
-- **Guarded writes.** Create is a guarded batch on the name's absence; update
+- **Guarded writes.** Create is guarded on the name's absence; update
   is a guarded swap against the document read; delete is a guarded delete. A
   lost race is `*PolicyConflictError` with the store unchanged. A tenant store
-  without the capability (`kvstore.MultiGuardedBatchKVStore` for a create,
-  `kvstore.AtomicKVStore` for the others) fails closed with
+  without the capability (`kvstore.MultiGuardedBatchKVStore` for a create held
+  to a quota, `kvstore.AtomicKVStore` for everything else) fails closed with
   `*PolicyStoreUnsupportedError`; nothing falls back to an unguarded write.
-- **The quota holds under concurrent creates.** A create reads the tenant's
+- **A create no quota applies to is one guarded write.** Without
+  `WithPolicyQuotas`, and in the system tenant, a create is a `PutIfAbsent` of
+  the record alone and leaves the create count as it is.
+- **The quota holds under concurrent creates.** A create held to a quota reads the tenant's
   create count, checks the name, counts the policy records against
   `max_abac_policies`, and commits the record and the count plus one in one
   batch guarded on the count it read. A create that loses the batch counts
@@ -1534,7 +1537,7 @@ authenticated value — whether or not the authenticator set one.
 | Policy update or delete loses a guarded write to a concurrent writer | `*service.PolicyConflictError` (409 / `ABORTED`), store unchanged; re-read and retry | **yes** |
 | Policy call naming a tenant other than the caller's own, a system-tenant caller included | `*service.PolicyCrossTenantError` (403 / `PERMISSION_DENIED`) | **yes** |
 | Stored policy record does not decode, or its name does not match its key | `*service.PolicyCorruptError` (500 / `DATA_LOSS`) | **yes** |
-| Tenant store without guarded writes (`kvstore.AtomicKVStore`, and for a create `kvstore.MultiGuardedBatchKVStore`) | `*service.PolicyStoreUnsupportedError` (501 / `UNIMPLEMENTED`), no unguarded fallback | **yes** |
+| Tenant store without guarded writes (`kvstore.AtomicKVStore`, and for a create held to a quota `kvstore.MultiGuardedBatchKVStore`) | `*service.PolicyStoreUnsupportedError` (501 / `UNIMPLEMENTED`), no unguarded fallback | **yes** |
 | `RBAC()` on an unsupporting transport | returns **nil** — callers must nil-check | — |
 
 **The StaleRead user fallback answers for the system tenant only.** qrdbd
@@ -1699,7 +1702,8 @@ unchecked call panics rather than failing cleanly.
   `__sys:abac_policy/<name>` in the tenant's own store, resolved through
   `tenant.StoreResolver`, so no tenant's policies share a keyspace with
   another's. `__sys:abac_policy_creates` beside them holds, in decimal, how
-  many creates the tenant has committed; every create is guarded on it.
+  many creates held to a quota the tenant has committed; each is guarded on
+  it.
 - The separation-of-duties posture last recorded, `strict` or `standard`, is
   the cluster record `__sys:cluster/separation_of_duties`, beside
   `__sys:cluster/isolation_policy`. It is written only through
