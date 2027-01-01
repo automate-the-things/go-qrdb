@@ -402,6 +402,37 @@ var ErrNoPeerCertificate = auth.ErrNoPeerCertificate
 // verdict on the certificate. (Aliases pkg/auth.TrustStateUnavailableError.)
 type TrustStateUnavailableError = auth.TrustStateUnavailableError
 
+// ErrNoExpectedClientCertificateTenant is returned by
+// node.Node.VerifyClientCertificate when it is given no tenant to hold the
+// certificate to. (Aliases pkg/auth.ErrNoExpectedTenant.)
+var ErrNoExpectedClientCertificateTenant = auth.ErrNoExpectedTenant
+
+// ClientCertificateOtherTenantError is the cause a
+// *ClientCertificateTenantError carries when node.Node.VerifyClientCertificate
+// is asked about one tenant and the certificate belongs to another.
+// (Aliases pkg/auth.OtherTenantError.)
+type ClientCertificateOtherTenantError = auth.OtherTenantError
+
+// ClientCertificateUnknownTenantError is the cause a
+// *ClientCertificateTenantError carries when the certificate names a tenant
+// that does not exist. (Aliases pkg/auth.UnknownTenantError.)
+type ClientCertificateUnknownTenantError = auth.UnknownTenantError
+
+// ClientCertificateTenantLookupError reports a client certificate refused
+// because its tenant could not be looked up: a refusal the client may retry,
+// not a verdict on the certificate. (Aliases pkg/auth.TenantLookupError.)
+type ClientCertificateTenantLookupError = auth.TenantLookupError
+
+// ClientCertificateIssuerMismatchError reports a client certificate whose
+// issuing authority does not speak for the tenant it names. It matches
+// ErrInvalidClientCertificate. (Aliases pkg/auth.IssuerTenantMismatchError.)
+type ClientCertificateIssuerMismatchError = auth.IssuerTenantMismatchError
+
+// DelegationRefusedError reports a tenant-issued delegation certificate the
+// node does not accept. It matches ErrInvalidClientCertificate.
+// (Aliases pkg/auth.DelegationRefusedError.)
+type DelegationRefusedError = auth.DelegationRefusedError
+
 // HTTPAuthorizationFromContext returns the caller's raw Authorization value
 // (for example "Bearer eyJ..."), or "" when the request carried none. It is
 // the one credential carrier every network transport fills: REST and MCP from
