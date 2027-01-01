@@ -68,8 +68,14 @@ func newRefusingIndex(err error) *mockTransportIndex {
 	}
 }
 
+// guardedStore is a store with every kind of guarded write.
+type guardedStore interface {
+	kvstore.AtomicKVStore
+	kvstore.MultiGuardedBatchKVStore
+}
+
 // storeCalls is every call of the store that reaches the server.
-func storeCalls(a *kvStoreAdapter) map[string]func(context.Context) error {
+func storeCalls(a guardedStore) map[string]func(context.Context) error {
 	return map[string]func(context.Context) error{
 		"Put":    func(ctx context.Context) error { return a.Put(ctx, "k", []byte("v")) },
 		"Get":    func(ctx context.Context) error { _, err := a.Get(ctx, "k"); return err },

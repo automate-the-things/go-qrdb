@@ -1,0 +1,4 @@
+Added:
+
+- **A program that dials a cluster gets a tenant store resolver (#3735).** `sdk.NewRemoteTenantStoreResolver` returns a `sdk.TenantStoreResolver` over REST, gRPC, QUIC, MCP or the Unix socket. The store of a tenant is one named database of that tenant, reached over a connection of the tenant's own that is authenticated with the client certificate the tenant issued. The certificate is checked before anything is sent: one that is missing, names another tenant or is a delegation is refused with `*sdk.TenantCredentialNotFoundError` or `*sdk.TenantCredentialMismatchError`. A sealed tenant and one that cannot be reached match `sdk.ErrTenantStoreSealed`; a write whose answer was lost does not.
+- **A gRPC or Unix socket call that found no connection says so (#3735).** In the Go SDK the error of a unary call that was never sent holds a `*transport.ConnectionError`, so it can be told from a call whose answer was lost.

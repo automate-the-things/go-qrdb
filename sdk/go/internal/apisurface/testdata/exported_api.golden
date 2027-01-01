@@ -4022,6 +4022,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.NewPeerCredentialAuthenticator	var func(map
 github.com/jeremyhahn/go-qrdb/sdk/go.NewQuotaExceededError	var func(resource string, namespace string, tenantID string, limit int64, current int64, requested int64) *github.com/jeremyhahn/go-qrdb/pkg/errors.QRDBError
 github.com/jeremyhahn/go-qrdb/sdk/go.NewRBACAuthorizer	var func(roles github.com/jeremyhahn/go-qrdb/pkg/role.RoleServicer, opts ...github.com/jeremyhahn/go-qrdb/pkg/auth/rbac.Option) *github.com/jeremyhahn/go-qrdb/pkg/auth/rbac.RBACAuthorizer
 github.com/jeremyhahn/go-qrdb/sdk/go.NewRateLimitRegistry	var func() *github.com/jeremyhahn/go-qrdb/pkg/ratelimit.Registry
+github.com/jeremyhahn/go-qrdb/sdk/go.NewRemoteTenantStoreResolver	func(cfg github.com/jeremyhahn/go-qrdb/sdk/go.RemoteTenantStoreConfig) (*github.com/jeremyhahn/go-qrdb/sdk/go.RemoteTenantStoreResolver, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.NewRevocationCache	var func(provider github.com/jeremyhahn/go-qrdb/pkg/cert.CertProvider, ttl time.Duration) *github.com/jeremyhahn/go-qrdb/pkg/cert.RevocationCache
 github.com/jeremyhahn/go-qrdb/sdk/go.NewSealStore	var func(barrier *github.com/jeremyhahn/go-qrdb/pkg/seal.StorageBarrier, prefix string, logger *log/slog.Logger) (*github.com/jeremyhahn/go-qrdb/pkg/seal.SealStore, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.NewServiceCeremonyService	var func(c *github.com/jeremyhahn/go-qrdb/pkg/ceremony.CeremonyService) github.com/jeremyhahn/go-qrdb/pkg/service.CeremonyServicer
@@ -4863,6 +4864,15 @@ github.com/jeremyhahn/go-qrdb/sdk/go.RegisterPermissionRoleGrant	var func(role s
 github.com/jeremyhahn/go-qrdb/sdk/go.RegisterPermissionScope	var func(scope github.com/jeremyhahn/go-qrdb/pkg/permission.Scope, perms ...github.com/jeremyhahn/go-qrdb/pkg/permission.Permission)
 github.com/jeremyhahn/go-qrdb/sdk/go.RegisterPermissions	var func(perms ...github.com/jeremyhahn/go-qrdb/pkg/permission.Permission)
 github.com/jeremyhahn/go-qrdb/sdk/go.RegisteredCredentialBackends	var func() []string
+github.com/jeremyhahn/go-qrdb/sdk/go.RemoteTenantStoreConfig	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go.RemoteTenantStoreConfig.Credentials	field github.com/jeremyhahn/go-qrdb/sdk/go.TenantCredentialSource
+github.com/jeremyhahn/go-qrdb/sdk/go.RemoteTenantStoreConfig.Database	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.RemoteTenantStoreConfig.Dial	field func(ctx context.Context, tenantID string, tlsConfig *crypto/tls.Config) (github.com/jeremyhahn/go-qrdb/sdk/go/transport.Transport, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.RemoteTenantStoreConfig.RootCAs	field *crypto/x509.CertPool
+github.com/jeremyhahn/go-qrdb/sdk/go.RemoteTenantStoreConfig.TrustDomain	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.RemoteTenantStoreResolver	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go.RemoteTenantStoreResolver.Close	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go.RemoteTenantStoreResolver.Resolve	method (*T)(ctx context.Context, tenantID string) (github.com/jeremyhahn/go-qrdb/pkg/kvstore.KVStore, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.RequestError	type = github.com/jeremyhahn/go-qrdb/sdk/go/transport.RequestError
 github.com/jeremyhahn/go-qrdb/sdk/go.RequestError.Err	field error
 github.com/jeremyhahn/go-qrdb/sdk/go.RequestError.Error	method (*T)() string
@@ -5688,6 +5698,17 @@ github.com/jeremyhahn/go-qrdb/sdk/go.TenantBarrierInitVerifier.Begin	method (*T)
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantBarrierInitVerifier.Complete	method (*T)(tenantID string, cs *crypto/tls.ConnectionState, proof *github.com/jeremyhahn/go-qrdb/pkg/auth/middleware.TenantBarrierInitProof, key github.com/jeremyhahn/go-qrdb/pkg/auth/middleware.TenantBarrierInitKey) error
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantBarrierInitVerifier.Outstanding	method (*T)() int
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantClaimLabel	var func(tenantID string) string
+github.com/jeremyhahn/go-qrdb/sdk/go.TenantCredentialMismatchError	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go.TenantCredentialMismatchError.CertificateTenantID	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.TenantCredentialMismatchError.Err	field error
+github.com/jeremyhahn/go-qrdb/sdk/go.TenantCredentialMismatchError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.TenantCredentialMismatchError.TenantID	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.TenantCredentialMismatchError.Unwrap	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go.TenantCredentialNotFoundError	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go.TenantCredentialNotFoundError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.TenantCredentialNotFoundError.TenantID	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.TenantCredentialSource	type interface
+github.com/jeremyhahn/go-qrdb/sdk/go.TenantCredentialSource.TenantCredential	method(ctx context.Context, tenantID string) (*crypto/tls.Certificate, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantDatabaseListError	type = github.com/jeremyhahn/go-qrdb/pkg/tenant.DatabaseListError
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantDatabaseListError.Err	field error
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantDatabaseListError.Error	method (*T)() string
@@ -5754,6 +5775,11 @@ github.com/jeremyhahn/go-qrdb/sdk/go.TenantStatusProvisioning	const github.com/j
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantStatusSuspended	const github.com/jeremyhahn/go-qrdb/pkg/tenant.Status = "suspended"
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantStoreResolver	type = github.com/jeremyhahn/go-qrdb/pkg/tenant.StoreResolver
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantStoreResolver.Resolve	method(ctx context.Context, tenantID string) (github.com/jeremyhahn/go-qrdb/pkg/kvstore.KVStore, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.TenantStoreUnreachableError	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go.TenantStoreUnreachableError.Err	field error
+github.com/jeremyhahn/go-qrdb/sdk/go.TenantStoreUnreachableError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.TenantStoreUnreachableError.TenantID	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.TenantStoreUnreachableError.Unwrap	method (*T)() []error
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantTeardownError	type = github.com/jeremyhahn/go-qrdb/pkg/tenant.TeardownError
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantTeardownError.Err	field error
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantTeardownError.Error	method (*T)() string
