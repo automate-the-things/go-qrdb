@@ -22,9 +22,10 @@ import (
 )
 
 // defaultSingleNodeRaftAddress is the Raft address a single-member cluster
-// configured with none runs under. Its host has no transport, so the address
-// carries no traffic; it names the node, in its host config and in the SPIFFE
-// URI of the certificate resolveClusterIdentity issues it.
+// configured with none runs under. It is a loopback address, so the host has a
+// transport on it only when the node signs joins; it always names the node, in
+// its host config and in the SPIFFE URI of the certificate
+// resolveClusterIdentity issues it.
 const defaultSingleNodeRaftAddress = "127.0.0.1:63901"
 
 // resolveClusterIdentity gives a single-member clustered node handed no
