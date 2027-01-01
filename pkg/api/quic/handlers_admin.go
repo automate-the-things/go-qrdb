@@ -542,7 +542,8 @@ func (s *Server) handleRejectJoinRequest(ctx context.Context, payload []byte) ([
 // handleSetSystemNode unmarshals a SetSystemNodeRequest, records on the
 // member's admission whether its node is one of the system tenant's own via the
 // admin service's SystemNodeSetter capability, and returns an empty serialized
-// response.
+// response. A request that does not say the value is refused and changes
+// nothing.
 func (s *Server) handleSetSystemNode(ctx context.Context, payload []byte) ([]byte, error) {
 	var req pb.SetSystemNodeRequest
 	if err := proto.Unmarshal(payload, &req); err != nil {
@@ -552,6 +553,9 @@ func (s *Server) handleSetSystemNode(ctx context.Context, payload []byte) ([]byt
 	setter, ok := s.adminSvc.(service.SystemNodeSetter)
 	if !ok {
 		return nil, &service.ClusterJoinTokenNotConfiguredError{}
+	}
+	if req.SystemNode == nil {
+		return nil, &InvalidArgumentError{Reason: "system_node is required"}
 	}
 	if err := setter.SetSystemNode(ctx, req.GetReplicaId(), req.GetSystemNode()); err != nil {
 		return nil, err
