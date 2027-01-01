@@ -22,7 +22,9 @@
 package integration_test
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -30,6 +32,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/abac"
+	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 )
 
 // abacPolicyCLIJSON mirrors the fields of abac.Policy the test reads.
@@ -287,6 +292,7 @@ func testABACPolicyPagingAndQuotaOverProtocol(t *testing.T, node *multiProtoNode
 	} else if !strings.Contains(strings.ToLower(out+err.Error()), "quota") {
 		t.Fatalf("[%s] a create beyond max_abac_policies was refused for another reason: %v\noutput: %s", proto.name, err, out)
 	}
+	requireTypedPolicyQuotaRefusal(t, node, proto, tenantID, "p4", 3)
 	wantStored("after the refused create", "p1", "p2", "p3")
 
 	// A delete frees a place.
@@ -341,6 +347,44 @@ func testABACPolicyPagingAndQuotaOverProtocol(t *testing.T, node *multiProtoNode
 	}
 	if out, err := runQRDB(t, node.cli, conn, "abac", "policy", "list", "--page-size", "-1"); err == nil {
 		t.Fatalf("[%s] a negative page size was served: %s", proto.name, out)
+	}
+}
+
+// requireTypedPolicyQuotaRefusal creates the policy name through the SDK
+// transport of proto, as the admin of a tenant that holds limit policies under
+// a quota of limit, and requires the typed quota error.
+func requireTypedPolicyQuotaRefusal(t *testing.T, node *multiProtoNode, proto multiProtocol, tenantID, name string, limit int64) {
+	t.Helper()
+	cred, ok := lookupTenantAdminCred(tenantID)
+	if !ok {
+		t.Fatalf("[%s] no admin credential for tenant %s", proto.name, tenantID)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	client := sdkClientForProtocolAs(t, node, proto, cred.certPath, cred.keyPath)
+	if err := client.Connect(ctx); err != nil {
+		t.Fatalf("[%s] connect: %v", proto.name, err)
+	}
+	defer func() { _ = client.Close() }()
+
+	_, err := client.ABACPolicies().CreateABACPolicy(ctx, &abac.Policy{
+		APIVersion: "abac.qrdb.io/v1",
+		Kind:       abac.PolicyKind,
+		Metadata:   abac.PolicyMetadata{Name: name},
+		Spec: abac.PolicySpec{
+			Subjects: abac.SubjectSelector{Roles: []string{"auditor"}},
+			Rules: []abac.Rule{{
+				Name: "deny-secrets", Effect: abac.EffectDeny, Actions: []string{"read"}, Resources: []string{"/secrets/**"},
+			}},
+		},
+	})
+	var exceeded *quota.ExceededError
+	if !errors.As(err, &exceeded) {
+		t.Fatalf("[%s] a create beyond max_abac_policies = %v (%T), want *quota.ExceededError", proto.name, err, err)
+	}
+	want := quota.ExceededError{TenantID: tenantID, Resource: quota.ResourceABACPolicies, Current: limit, Limit: limit}
+	if *exceeded != want {
+		t.Fatalf("[%s] refusal = %+v, want %+v", proto.name, *exceeded, want)
 	}
 }
 

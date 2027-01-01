@@ -26,6 +26,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/abac"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/policytest"
 )
 
 // connectPolicyTransport serves the policy RPCs of a real PolicyService
@@ -36,6 +37,12 @@ func connectPolicyTransport(t *testing.T) *Transport {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return connectPolicyService(t, svc)
+}
+
+// connectPolicyService serves svc over loopback gRPC and returns a connected client.
+func connectPolicyService(t *testing.T, svc service.PolicyServicer) *Transport {
+	t.Helper()
 	srv := googlegrpc.NewServer()
 	grpcpkg.RegisterService(srv, nil, nil, grpcpkg.WithRegisterPolicyService(svc))
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
@@ -69,6 +76,11 @@ func grpcTestPolicy(name string, enabled *bool) *abac.Policy {
 			}},
 		},
 	}
+}
+
+func TestTransportPolicy_QuotaRefusalIsTyped(t *testing.T) {
+	tr := connectPolicyService(t, policytest.Capped(t))
+	policytest.RequireTypedRefusal(t, tr.CreateABACPolicy, func(name string) *abac.Policy { return grpcTestPolicy(name, nil) })
 }
 
 func TestTransportPolicy_LifecycleOverTheWire(t *testing.T) {

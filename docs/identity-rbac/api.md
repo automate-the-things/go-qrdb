@@ -343,7 +343,7 @@ starting with a letter or digit.
 | Deleted | 204 | `OK` |
 | Document or name invalid, does not decode, or does not compile; REST path name differs from `metadata.name` | 400 | `INVALID_ARGUMENT` |
 | List with a bad `page_size` or `page_token` | 400 | `INVALID_ARGUMENT` |
-| Create beyond the tenant's `max_abac_policies` quota; nothing is written | 429 | `RESOURCE_EXHAUSTED` |
+| Create beyond the tenant's `max_abac_policies` quota; nothing is written. The Go SDK returns `*quota.ExceededError` with the count and the limit on every transport | 429 | `RESOURCE_EXHAUSTED` |
 | Create of a name the tenant already holds | 409 | `ALREADY_EXISTS` |
 | Get, update or delete of a name the tenant does not hold | 404 | `NOT_FOUND` |
 | Update or delete lost to a concurrent write (re-read and retry) | 409 | `ABORTED` |

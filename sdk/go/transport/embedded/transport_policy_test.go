@@ -24,6 +24,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/policytest"
 )
 
 // policyStores resolves each tenant to its own in-memory store; a tenant it
@@ -62,6 +63,11 @@ func embeddedTestPolicy(name string, enabled *bool) *abac.Policy {
 			}},
 		},
 	}
+}
+
+func TestEmbeddedPolicy_QuotaRefusalIsTyped(t *testing.T) {
+	tr := newExtTransport(t, WithPolicyService(policytest.Capped(t)))
+	policytest.RequireTypedRefusal(t, tr.CreateABACPolicy, func(name string) *abac.Policy { return embeddedTestPolicy(name, nil) })
 }
 
 // TestEmbeddedPolicy_LifecycleForTheBoundTenant drives every method for the

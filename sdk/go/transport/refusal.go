@@ -23,6 +23,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/lock"
+	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
 )
@@ -153,6 +154,9 @@ var refusalErrors = map[string]func(md map[string]string) error{
 	ReasonPlacementPolicyTenantMismatch: PlacementPolicyTenantMismatchFromMetadata,
 	reasonSealStateUnconfirmed: func(map[string]string) error {
 		return &clusterseal.SealStateUnconfirmedError{}
+	},
+	quota.ReasonQuotaExceeded: func(md map[string]string) error {
+		return quota.ExceededFromMetadata(md)
 	},
 	barrierkeywire.ReasonRefused: func(md map[string]string) error {
 		return &seal.BarrierKeyRefusedError{Barrier: barrierkeywire.Barrier(md)}

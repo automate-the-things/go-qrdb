@@ -20,11 +20,13 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/api/errclass"
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/quic/wire"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/abac"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/policytest"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/policywire"
 )
 
@@ -123,6 +125,36 @@ func quicTestPolicy(name string, enabled *bool) *abac.Policy {
 			}},
 		},
 	}
+}
+
+func TestQUICPolicy_QuotaRefusalIsTyped(t *testing.T) {
+	svc := policytest.Capped(t)
+	srv, tr := startE2EServer(t)
+	srv.SetFrameResponder("abacpolicy.Create", func(payload []byte) (uint16, []byte) {
+		var in pb.ABACPolicy
+		if err := proto.Unmarshal(payload, &in); err != nil {
+			return wire.StatusInvalidArgument, nil
+		}
+		p, err := policywire.FromProto(&in)
+		if err != nil {
+			return wire.StatusInvalidArgument, nil
+		}
+		stored, err := svc.CreatePolicy(context.Background(), p)
+		if err != nil {
+			reason, md, _ := errclass.Refusal(err)
+			body, _ := wire.EncodeErrorPayload(wire.StatusResourceExhausted, wire.ErrorPayload{
+				Message: err.Error(),
+				Info:    &wire.ErrorInfo{Domain: transport.RefusalDomain, Reason: reason, Metadata: md},
+			})
+			return wire.StatusResourceExhausted, body
+		}
+		out, err := policywire.ToProto(stored)
+		if err != nil {
+			return wire.StatusError, nil
+		}
+		return wire.StatusOK, mustMarshal(out)
+	})
+	policytest.RequireTypedRefusal(t, tr.CreateABACPolicy, func(name string) *abac.Policy { return quicTestPolicy(name, nil) })
 }
 
 // TestQUICPolicy_ListPages lists more policies than the page size: one

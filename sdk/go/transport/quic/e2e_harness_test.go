@@ -49,6 +49,7 @@ type wireResponder func(req []byte) (uint16, []byte)
 type e2eServer struct {
 	listener   *quicgo.Listener
 	responders map[string]wireResponder
+	framed     map[string]bool // methods set by SetFrameResponder
 	mu         sync.RWMutex
 	closed     atomic.Bool
 	wg         sync.WaitGroup
@@ -140,6 +141,18 @@ func (s *e2eServer) SetResponder(method string, fn wireResponder) {
 	s.mu.Unlock()
 }
 
+// SetFrameResponder installs a responder whose body is written as given, a
+// non-OK one as the encoded wire.ErrorPayload it is.
+func (s *e2eServer) SetFrameResponder(method string, fn wireResponder) {
+	s.mu.Lock()
+	s.responders[method] = fn
+	if s.framed == nil {
+		s.framed = make(map[string]bool)
+	}
+	s.framed[method] = true
+	s.mu.Unlock()
+}
+
 // Recorded returns a copy of all requests recorded by the server.
 func (s *e2eServer) Recorded() []recordedRequest {
 	s.recordMu.Lock()
@@ -228,6 +241,7 @@ func (s *e2eServer) handleStream(stream *quicgo.Stream) {
 
 	s.mu.RLock()
 	responder, ok := s.responders[method]
+	framed := s.framed[method]
 	s.mu.RUnlock()
 
 	if !ok {
@@ -236,6 +250,10 @@ func (s *e2eServer) handleStream(stream *quicgo.Stream) {
 	}
 
 	status, resp := responder(payload)
+	if framed {
+		_ = wire.WriteResponse(stream, requestID, status, resp)
+		return
+	}
 	writeHarnessResponse(stream, requestID, status, resp)
 }
 

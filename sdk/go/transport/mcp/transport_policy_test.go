@@ -22,6 +22,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/abac"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/policytest"
 )
 
 // connectPolicyInProcess serves the qrdb_abac_policy_* tools of a real
@@ -32,6 +33,12 @@ func connectPolicyInProcess(t *testing.T) *Transport {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return connectPolicyService(t, svc)
+}
+
+// connectPolicyService serves svc in process and returns a connected client.
+func connectPolicyService(t *testing.T, svc service.PolicyServicer) *Transport {
+	t.Helper()
 	srv := mcpapi.NewServer(newMockKVService(), newMockAdminService(), ":0", mcpapi.WithPolicyService(svc))
 	tr, err := NewInProcess(srv.MCPServer())
 	if err != nil {
@@ -60,6 +67,11 @@ func mcpTestPolicy(name string, enabled *bool) *abac.Policy {
 			}},
 		},
 	}
+}
+
+func TestPolicy_QuotaRefusalIsTyped(t *testing.T) {
+	tr := connectPolicyService(t, policytest.Capped(t))
+	policytest.RequireTypedRefusal(t, tr.CreateABACPolicy, func(name string) *abac.Policy { return mcpTestPolicy(name, nil) })
 }
 
 func TestPolicy_RoundTripThroughTheServerTools(t *testing.T) {

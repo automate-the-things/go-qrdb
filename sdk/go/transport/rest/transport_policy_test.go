@@ -20,8 +20,10 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/api/errclass"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/abac"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/policytest"
 )
 
 // TestRESTPolicy_EveryVerbHitsItsRoute holds each method to its route, verb,
@@ -109,6 +111,37 @@ func TestRESTPolicy_ServerRefusalIsReturned(t *testing.T) {
 	if err := rt.DeleteABACPolicy(context.Background(), &transport.ABACPolicyRequest{Name: "missing"}); err == nil {
 		t.Fatal("a 404 must surface as an error")
 	}
+}
+
+func TestRESTPolicy_QuotaRefusalIsTyped(t *testing.T) {
+	rt, rs, _ := newExtTransport(t)
+	svc := policytest.Capped(t)
+	rs.handle(exactPath(http.MethodPost, "/v1/abac/policies"), func(w http.ResponseWriter, r *http.Request) {
+		var p abac.Policy
+		if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		stored, err := svc.CreatePolicy(r.Context(), &p)
+		if err != nil {
+			reason, md, _ := errclass.Refusal(err)
+			w.WriteHeader(http.StatusTooManyRequests)
+			writeJSON(w, transport.ErrorResponse{Error: err.Error(), Code: reason, Metadata: md})
+			return
+		}
+		writeJSON(w, stored)
+	})
+	policytest.RequireTypedRefusal(t, rt.CreateABACPolicy, func(name string) *abac.Policy {
+		return &abac.Policy{
+			APIVersion: "abac.qrdb.io/v1",
+			Kind:       abac.PolicyKind,
+			Metadata:   abac.PolicyMetadata{Name: name},
+			Spec: abac.PolicySpec{
+				Subjects: abac.SubjectSelector{Roles: []string{"auditor"}},
+				Rules:    []abac.Rule{{Name: "r", Effect: abac.EffectDeny, Actions: []string{"read"}, Resources: []string{"/secrets/**"}}},
+			},
+		}
+	})
 }
 
 func TestRESTPolicy_NilRequestAndClosed(t *testing.T) {
