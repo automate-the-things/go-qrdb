@@ -2507,8 +2507,12 @@ func TestLocalUnitProvider_CaptureIsTheCut(t *testing.T) {
 			if tc.trail {
 				wantTrail = trail
 			}
-			if string(c.Audit) != wantTrail || c.AuditOffset != int64(len(wantTrail)) {
-				t.Errorf("captured trail = %q up to %d, want %q", c.Audit, c.AuditOffset, wantTrail)
+			parts, err := decodeTrail(c.Audit)
+			if err != nil || c.AuditOffset != int64(len(wantTrail)) {
+				t.Errorf("captured trail = %q up to %d, %v; want %q", c.Audit, c.AuditOffset, err, wantTrail)
+			}
+			if tc.trail && (len(parts) != 1 || string(parts[0].data) != wantTrail) || !tc.trail && len(parts) != 0 {
+				t.Errorf("captured trail files = %q, want only %q", parts, wantTrail)
 			}
 			if len(c.Units) != len(tc.wantUnits) {
 				t.Fatalf("captured %d units, want %d", len(c.Units), len(tc.wantUnits))
@@ -2665,11 +2669,11 @@ func TestCaptureCut_ReadRefusesAShortTrail(t *testing.T) {
 	if err := os.WriteFile(path, []byte("trail"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	f, size, err := openTrail(path)
-	if err != nil || size != 5 {
-		t.Fatalf("openTrail = %d, %v; want 5 bytes", size, err)
+	files, err := openTrail(context.Background(), path)
+	if err != nil || len(files) != 1 || files[0].size != 5 {
+		t.Fatalf("openTrail = %v, %v; want one file of 5 bytes", files, err)
 	}
-	c := &captureCut{trail: f, offset: size}
+	c := &captureCut{trail: files, offset: files[0].size}
 	if err := os.Truncate(path, 2); err != nil {
 		t.Fatal(err)
 	}
@@ -2974,8 +2978,8 @@ func TestStandaloneBackup_FullBackupHoldsTheUnitsAtTheFence(t *testing.T) {
 			t.Errorf("%s = %v, want %v", name, got, want)
 		}
 	}
-	if got := string(units["audit"]); got != "trail" {
-		t.Errorf("the audit unit = %q, want the trail", got)
+	if parts, err := decodeTrail(units["audit"]); err != nil || len(parts) != 1 || string(parts[0].data) != "trail" {
+		t.Errorf("the audit unit = %q, %v; want only the trail", parts, err)
 	}
 	if bytes.Equal(manifest.Units[1].WrappedDEK, manifest.Units[2].WrappedDEK) {
 		t.Error("two tenants' units share one key")
@@ -4177,7 +4181,7 @@ func TestStandaloneBackup_AuditRestoreRefusesSymlinkOutsideTrailDir(t *testing.T
 		t.Helper()
 		for verb, err := range map[string]error{
 			"CheckRestoreTargets": p.CheckRestoreTargets(ctx, nil, true),
-			"RestoreAudit":        p.RestoreAudit(ctx, []byte("restored")),
+			"RestoreAudit":        p.RestoreAudit(ctx, frameTrail("", "restored")),
 			"RestoreAudit(nil)":   p.RestoreAudit(ctx, nil),
 		} {
 			if !hasError[*BackupRestoreError](err) {
@@ -4198,8 +4202,8 @@ func TestStandaloneBackup_AuditRestoreRefusesSymlinkOutsideTrailDir(t *testing.T
 		}
 		refused(what)
 		// The write itself is confined too, not only the check before it.
-		if f, err := openAuditTarget(trail); err == nil {
-			t.Errorf("openAuditTarget opened %s: %v", what, f.Close())
+		if err := restoreTrail(trail, frameTrail("", "restored")); err == nil {
+			t.Errorf("restoreTrail wrote through %s", what)
 		}
 		if err := os.Remove(trail); err != nil {
 			t.Fatal(err)
@@ -4220,7 +4224,7 @@ func TestStandaloneBackup_AuditRestoreRefusesSymlinkOutsideTrailDir(t *testing.T
 	if err := os.Remove(trail); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.RestoreAudit(ctx, []byte("restored")); err != nil {
+	if err := p.RestoreAudit(ctx, frameTrail("", "restored")); err != nil {
 		t.Fatalf("RestoreAudit of a regular trail: %v", err)
 	}
 	if data, err := os.ReadFile(trail); err != nil || string(data) != "restored" {
@@ -4259,7 +4263,7 @@ func TestLocalUnitProvider_RestoreAuditRefusals(t *testing.T) {
 	if err := p.RestoreAudit(ctx, nil); err != nil {
 		t.Errorf("RestoreAudit of no trail onto none = %v", err)
 	}
-	if err := p.RestoreAudit(ctx, []byte("trail")); !hasError[*BackupRestoreError](err) {
+	if err := p.RestoreAudit(ctx, frameTrail("", "trail")); !hasError[*BackupRestoreError](err) {
 		t.Errorf("RestoreAudit on a node without a trail = %v, want a BackupRestoreError", err)
 	}
 
@@ -4269,7 +4273,7 @@ func TestLocalUnitProvider_RestoreAuditRefusals(t *testing.T) {
 	if err := p.CheckRestoreTargets(ctx, nil, true); err != nil {
 		t.Errorf("CheckRestoreTargets of a missing directory = %v", err)
 	}
-	if err := p.RestoreAudit(ctx, []byte("trail")); !errors.Is(err, os.ErrNotExist) || !hasError[*BackupRestoreError](err) {
+	if err := p.RestoreAudit(ctx, frameTrail("", "trail")); !errors.Is(err, os.ErrNotExist) || !hasError[*BackupRestoreError](err) {
 		t.Errorf("RestoreAudit into a missing directory = %v, want it refused", err)
 	}
 	file := filepath.Join(dir, "file")
@@ -4290,7 +4294,7 @@ func TestLocalUnitProvider_RestoreAuditRefusals(t *testing.T) {
 		return func() { held-- }, os.WriteFile(trail, []byte("own"), 0o600)
 	}), fixedSources(), trail)
 	var notEmpty *RestoreTargetNotEmptyError
-	if err := p.RestoreAudit(ctx, []byte("restored")); !errors.As(err, &notEmpty) || notEmpty.Unit != "audit" {
+	if err := p.RestoreAudit(ctx, frameTrail("", "restored")); !errors.As(err, &notEmpty) || notEmpty.Unit != "audit" {
 		t.Errorf("RestoreAudit over a trail = %v, want it not empty", err)
 	}
 	if err := p.RestoreAudit(ctx, nil); !errors.As(err, &notEmpty) {
@@ -4304,8 +4308,22 @@ func TestLocalUnitProvider_RestoreAuditRefusals(t *testing.T) {
 	}
 
 	p = NewLocalUnitProvider(BackupFenceFunc(func(context.Context) (func(), error) { return nil, errCaptureFault }), fixedSources(), filepath.Join(dir, "other"))
-	if err := p.RestoreAudit(ctx, []byte("trail")); !errors.Is(err, errCaptureFault) || !hasError[*BackupRestoreError](err) {
+	if err := p.RestoreAudit(ctx, frameTrail("", "trail")); !errors.Is(err, errCaptureFault) || !hasError[*BackupRestoreError](err) {
 		t.Errorf("RestoreAudit without the fence = %v, want the fence's fault", err)
+	}
+
+	// A rotated file is a trail of the target too, beside an empty active one.
+	rotated := filepath.Join(t.TempDir(), "audit.trail")
+	writeTrailFiles(t, filepath.Dir(rotated), map[string]string{"audit.trail": "", "audit-1.trail": "old"})
+	p = NewLocalUnitProvider(openFence(), fixedSources(), rotated)
+	for verb, err := range map[string]error{
+		"CheckRestoreTargets": p.CheckRestoreTargets(ctx, nil, true),
+		"RestoreAudit":        p.RestoreAudit(ctx, frameTrail("", "trail")),
+		"RestoreAudit(nil)":   p.RestoreAudit(ctx, nil),
+	} {
+		if !errors.As(err, &notEmpty) || notEmpty.Unit != "audit" {
+			t.Errorf("%s over a rotated file = %v, want it not empty", verb, err)
+		}
 	}
 
 	// A write that fails leaves no part of the trail behind.
