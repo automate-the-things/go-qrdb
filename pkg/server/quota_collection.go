@@ -18,7 +18,6 @@ import (
 	"errors"
 	"time"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
@@ -80,7 +79,7 @@ import (
 // over-count is permanent.
 type quotaCollectionService struct {
 	inner    service.CollectionServicer
-	acct     *quota.Accountant
+	acct     storageAccount
 	tenantID string
 	limit    int64
 }
@@ -94,7 +93,7 @@ var (
 
 // newQuotaCollectionService wraps inner with document storage-byte quota
 // enforcement for the given tenant and limit (MaxStorageBytes).
-func newQuotaCollectionService(inner service.CollectionServicer, acct *quota.Accountant, tenantID string, limit int64) *quotaCollectionService {
+func newQuotaCollectionService(inner service.CollectionServicer, acct storageAccount, tenantID string, limit int64) *quotaCollectionService {
 	return &quotaCollectionService{inner: inner, acct: acct, tenantID: tenantID, limit: limit}
 }
 

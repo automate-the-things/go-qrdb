@@ -81,6 +81,17 @@ type Accountant struct {
 	flush   StorageFlushFunc
 	logger  *slog.Logger
 	tenants sync.Map // tenantID -> *storageCounter
+
+	// databases holds the account of each database whose size is limited,
+	// beside its tenant's. Flush does not persist it: the tenant's record
+	// has no count per database.
+	databases sync.Map // databaseAccountKey -> *storageCounter
+}
+
+// databaseAccountKey names one database's account.
+type databaseAccountKey struct {
+	tenantID string
+	database string
 }
 
 // NewAccountant creates an Accountant from cfg. It returns ErrNilQuotaFunc or
@@ -192,6 +203,76 @@ func (a *Accountant) SetBase(tenantID string, bytes int64) {
 	c.baseGen++
 	c.loaded = true
 	c.mu.Unlock()
+}
+
+// DatabaseAccount is the name of a database's account: its name and its
+// incarnation, so a database created again under a dropped one's name starts
+// with an account of its own.
+func DatabaseAccount(name, incarnation string) string {
+	return name + "\x00" + incarnation
+}
+
+// databaseCounter returns the counter of one database, creating it on first use.
+func (a *Accountant) databaseCounter(tenantID, database string) *storageCounter {
+	key := databaseAccountKey{tenantID: tenantID, database: database}
+	actual, _ := a.databases.LoadOrStore(key, &storageCounter{})
+	return actual.(*storageCounter) //nolint:errcheck // type assertion on a value this container only ever holds
+}
+
+// ReserveDatabase admits n bytes against the account of one database, as
+// Reserve does against its tenant's. A limit of 0 refuses the first byte and -1
+// is unlimited. n <= 0 is a no-op. It returns *ExceededError for
+// ResourceDatabaseSizeBytes when the database would grow past limit, and then
+// reserves nothing. The tenant's account is not touched.
+func (a *Accountant) ReserveDatabase(tenantID, database string, limit, n int64) error {
+	if n <= 0 {
+		return nil
+	}
+	c := a.databaseCounter(tenantID, database)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	cur := c.effectiveLocked()
+	if limit != unlimited && cur+n > limit {
+		return &ExceededError{
+			TenantID: tenantID,
+			Resource: ResourceDatabaseSizeBytes,
+			Current:  cur,
+			Limit:    limit,
+		}
+	}
+	c.pending += n
+	return nil
+}
+
+// ReleaseDatabase takes n bytes off the account of one database: a reservation
+// whose write failed, or bytes a delete freed. n <= 0 is a no-op.
+func (a *Accountant) ReleaseDatabase(tenantID, database string, n int64) {
+	if n <= 0 {
+		return
+	}
+	c := a.databaseCounter(tenantID, database)
+	c.mu.Lock()
+	c.pending -= n
+	c.mu.Unlock()
+}
+
+// MeasureDatabase sets the account of one database to the size measure
+// returns. Bytes admitted or freed while measure runs stay counted on top of
+// it. An error of measure is returned and leaves the account as it was.
+func (a *Accountant) MeasureDatabase(tenantID, database string, measure func() (int64, error)) error {
+	c := a.databaseCounter(tenantID, database)
+	c.mu.Lock()
+	before := c.pending
+	c.mu.Unlock()
+	size, err := measure()
+	if err != nil {
+		return err
+	}
+	c.mu.Lock()
+	c.base = size
+	c.pending -= before
+	c.mu.Unlock()
+	return nil
 }
 
 // Usage returns the effective current usage (base+pending) the Accountant is

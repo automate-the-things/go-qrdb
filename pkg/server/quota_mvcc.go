@@ -49,7 +49,7 @@ var (
 
 // newQuotaMVCCService wraps inner with storage-byte quota enforcement for the
 // given tenant and limit (MaxStorageBytes).
-func newQuotaMVCCService(inner service.MVCCKVServicer, acct *quota.Accountant, tenantID string, limit int64) *quotaMVCCService {
+func newQuotaMVCCService(inner service.MVCCKVServicer, acct storageAccount, tenantID string, limit int64) *quotaMVCCService {
 	return &quotaMVCCService{
 		quotaKVService: newQuotaKVService(inner, acct, tenantID, limit),
 		mvcc:           inner,
@@ -314,7 +314,7 @@ var tenantRestoreLocks = struct {
 
 // restoreLock returns the mutex that serialises the tenant's restores.
 func (s *quotaMVCCService) restoreLock() *sync.Mutex {
-	key := restoreLockKey{acct: s.acct, tenantID: s.tenantID}
+	key := restoreLockKey{acct: tenantAccountant(s.acct), tenantID: s.tenantID}
 	tenantRestoreLocks.Lock()
 	defer tenantRestoreLocks.Unlock()
 	mu, ok := tenantRestoreLocks.byTenant[key]

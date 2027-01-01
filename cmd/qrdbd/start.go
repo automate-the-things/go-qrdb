@@ -3474,7 +3474,7 @@ func runStart(f *startFlags) (err error) {
 			// accumulator value (documented approximation). Skipped when the accountant
 			// or tenant service is absent.
 			if quotaAccountant != nil && tenantSvcInst != nil {
-				if rec := buildQuotaReconciler(quotaAccountant, tenantSvcInst, f.tenantConfig, barrierRegistry); rec != nil {
+				if rec := buildQuotaReconciler(quotaAccountant, tenantSvcInst, f.tenantConfig, barrierRegistry, dbManager); rec != nil {
 					go rec.Run(bootCtx)
 					slog.Info("storage-quota reconciler started")
 				}
@@ -3681,6 +3681,41 @@ type quotaUsageSetter interface {
 	SetQuotaUsage(ctx context.Context, tenantID string, resource quota.Resource, value int64) (*tenant.TenantInfo, error)
 }
 
+// measuredDatabases lists the databases of a tenant that the reconciler
+// measures by their directory: those served from a local directory of their
+// own, when the tenant's databases have a size limit.
+func measuredDatabases(dbs *database.Manager, tenantSvc tenant.TenantServicer, ti *tenant.TenantInfo) []quota.StorageDatabase {
+	resolver, ok := tenantSvc.(interface {
+		ResolveQuotas(info *tenant.TenantInfo) *quota.Quotas
+	})
+	if !ok || dbs == nil {
+		return nil
+	}
+	limit, err := resolver.ResolveQuotas(ti).Limit(quota.ResourceDatabaseSizeBytes)
+	if err != nil || limit == -1 {
+		return nil
+	}
+	var out []quota.StorageDatabase
+	for _, info := range dbs.List() {
+		if info.TenantID != ti.ID {
+			continue
+		}
+		dbase, err := dbs.GetOwnedIgnoringFence(info.Name, ti.ID)
+		if err != nil {
+			continue
+		}
+		cfg := dbase.Config()
+		if strings.TrimSpace(cfg.DataDir) == "" || cfg.Backend == database.BackendRaft || cfg.Backend == database.BackendObjstore {
+			continue
+		}
+		out = append(out, quota.StorageDatabase{
+			Account:  quota.DatabaseAccount(info.Name, dbase.Incarnation()),
+			DataRoot: dbase.DataDir(),
+		})
+	}
+	return out
+}
+
 // buildQuotaReconciler constructs the storage-quota reconciler that flushes the
 // accountant and corrects per-volume-tenant on-disk usage. Returns nil when the
 // tenant service cannot set absolute usage (no SetQuotaUsage support) or the
@@ -3691,8 +3726,9 @@ type quotaUsageSetter interface {
 // on this node) is reported with an empty DataRoot, which the reconciler's
 // own "!t.Volume || t.DataRoot == \"\"" guard already skips rather than
 // erroring the whole pass. barrierReg may be nil (seal disabled), in which
-// case every tenant resolves to an empty DataRoot.
-func buildQuotaReconciler(acct *quota.Accountant, tenantSvc tenant.TenantServicer, tcfg qrdbconfig.TenantConfig, barrierReg *seal.BarrierRegistry) *quota.Reconciler {
+// case every tenant resolves to an empty DataRoot. dbs lists the databases a
+// cycle measures (measuredDatabases); nil lists none.
+func buildQuotaReconciler(acct *quota.Accountant, tenantSvc tenant.TenantServicer, tcfg qrdbconfig.TenantConfig, barrierReg *seal.BarrierRegistry, dbs *database.Manager) *quota.Reconciler {
 	setter, ok := tenantSvc.(quotaUsageSetter)
 	if !ok {
 		slog.Warn("tenant service does not support SetQuotaUsage; storage-quota reconciler disabled")
@@ -3728,9 +3764,10 @@ func buildQuotaReconciler(acct *quota.Accountant, tenantSvc tenant.TenantService
 					}
 				}
 				out = append(out, quota.StorageTenant{
-					ID:       ti.ID,
-					DataRoot: dataRoot,
-					Volume:   isVolume,
+					ID:        ti.ID,
+					DataRoot:  dataRoot,
+					Volume:    isVolume,
+					Databases: measuredDatabases(dbs, tenantSvc, ti),
 				})
 			}
 			return out, nil
