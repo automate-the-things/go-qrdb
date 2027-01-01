@@ -73,7 +73,8 @@ func TestClusteredNode_WaitingNodeStaysAddable(t *testing.T) {
 	defer cancel()
 	awaitActivatedFeatures(t, ctx, nodes)
 
-	// What the node's enrolment left behind: the identity in the join ledger
+	// What the node's enrolment left behind: the identity and the replica
+	// number in the join ledger
 	// and the activations the node was told of. Its advertisement has lapsed.
 	identity, err := MemberIdentityFromPEM(waiting.cert.CertPEM)
 	if err != nil {
@@ -83,6 +84,10 @@ func TestClusteredNode_WaitingNodeStaysAddable(t *testing.T) {
 	record := fmt.Sprintf(`admitted:{"admitted_at":"2026-01-02T03:04:05Z","not_after":"0001-01-01T00:00:00Z","replica_id":%d,"identity":%q}`, waiting.id, identity)
 	if err := svc.KV.Put(ctx, "__sys:cluster_join_identities/"+spiffe.NodeURI(qrdbconfig.DefaultClusterTrustDomain, waiting.addr), []byte(record)); err != nil {
 		t.Fatalf("record the admitted identity: %v", err)
+	}
+	claim := fmt.Sprintf(`{"node_uri":%q,"nonce":"1"}`, spiffe.NodeURI(qrdbconfig.DefaultClusterTrustDomain, waiting.addr))
+	if err := svc.KV.Put(ctx, fmt.Sprintf("__sys:cluster_join_members/replica/%d", waiting.id), []byte(claim)); err != nil {
+		t.Fatalf("record the replica number: %v", err)
 	}
 	enrolment := joinadvertise.New(svc.Lease, svc.MVCC, nil)
 	activated, err := enrolment.ActivatedFeatures(ctx)

@@ -152,12 +152,16 @@ func serveNodeService(t *testing.T, n *lifecycle.Node, pki introductionPKI, extr
 	return "https://" + srv.RESTAddr()
 }
 
-// admit records identity for the waiting node's address in the join ledger, as
-// its enrolment does.
+// admit records identity and the replica number for the waiting node's address
+// in the join ledger, as its enrolment does.
 func admit(t *testing.T, n *lifecycle.Node, identity string) {
 	t.Helper()
 	record := fmt.Sprintf(`admitted:{"admitted_at":"2026-01-02T03:04:05Z","not_after":"0001-01-01T00:00:00Z","replica_id":2,"identity":%q}`, identity)
 	if err := n.KV.Put(context.Background(), "__sys:cluster_join_identities/"+spiffe.NodeURI("qrdb.cluster", waitingRaftAddr), []byte(record)); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	claim := fmt.Sprintf(`{"node_uri":%q,"nonce":"1"}`, spiffe.NodeURI("qrdb.cluster", waitingRaftAddr))
+	if err := n.KV.Put(context.Background(), "__sys:cluster_join_members/replica/2", []byte(claim)); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
 }

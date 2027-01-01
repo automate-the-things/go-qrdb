@@ -189,6 +189,15 @@ func (s *Service) introduce(w http.ResponseWriter, r *http.Request, identity str
 		s.refuseIdentity(w, r, node, in, "the join ledger holds another identity for the address")
 		return
 	}
+	numbered, err := s.numberRecordedFor(ctx, in, members)
+	switch {
+	case err != nil:
+		s.unavailable(w, node, "the join ledger cannot be read", err)
+		return
+	case !numbered:
+		s.refuseIdentity(w, r, node, in, "the join ledger does not hold the replica number for the address")
+		return
+	}
 	if !s.releaseFits(w, node, in) {
 		return
 	}
@@ -197,6 +206,24 @@ func (s *Service) introduce(w http.ResponseWriter, r *http.Request, identity str
 		return
 	}
 	writeJSON(w, http.StatusOK, IntroductionAnswer{})
+}
+
+// numberRecordedFor reports whether the join ledger records the replica number
+// for the address of the introduction. The identity the ledger returns for an
+// address does not say which number it was admitted under, so the ledger is
+// asked for this member's own address: it refuses a number recorded for
+// another node and names the address that holds it.
+func (s *Service) numberRecordedFor(ctx context.Context, in Introduction, members *memberidentity.Membership) (bool, error) {
+	own, ok := memberAddress(members, s.cfg.ReplicaID)
+	if !ok {
+		return false, errNotAMember
+	}
+	_, err := s.cfg.Ledger.AdmittedIdentity(ctx, shard.ShardKV, in.ReplicaID, own, "", members)
+	var held *cluster.MemberAddressMismatchError
+	if errors.As(err, &held) {
+		return held.Committed == in.Address, nil
+	}
+	return false, err
 }
 
 // releaseFits reports whether the node's release may be in a cluster with this
@@ -322,6 +349,10 @@ func (s *Service) verifyChain(chain []*x509.Certificate) error {
 	return err
 }
 
+// errNotAMember reports that the committed membership does not name this node,
+// which then takes no introduction.
+var errNotAMember = errors.New("nodeintro: this node is not a member")
+
 // errNoMembership reports a reader that returned neither a membership nor an
 // error.
 var errNoMembership = errors.New("nodeintro: no committed membership")
@@ -343,12 +374,19 @@ func (s *Service) membership(ctx context.Context) (*memberidentity.Membership, e
 // isMember reports whether the membership names a replica as a voter, an
 // observer or a witness.
 func isMember(m *memberidentity.Membership, replicaID uint64) bool {
+	_, ok := memberAddress(m, replicaID)
+	return ok
+}
+
+// memberAddress returns the committed address of a voter, an observer or a
+// witness.
+func memberAddress(m *memberidentity.Membership, replicaID uint64) (string, bool) {
 	for _, replicas := range []map[uint64]string{m.Nodes, m.Observers, m.Witnesses} {
-		if _, ok := replicas[replicaID]; ok {
-			return true
+		if addr, ok := replicas[replicaID]; ok {
+			return addr, true
 		}
 	}
-	return false
+	return "", false
 }
 
 // refuse writes a refusal with this node's release.

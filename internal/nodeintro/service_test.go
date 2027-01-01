@@ -408,6 +408,7 @@ func TestIntroduction_OtherIdentityRefusedAndAudited(t *testing.T) {
 		{"another key for a recorded address", impostor, intro(2, addrTwo), "another identity for the address"},
 		{"an admitted node at another node's address", three, intro(2, addrTwo), "another identity for the address"},
 		{"an admitted node with another node's number", two, intro(3, addrTwo), "recorded for another node"},
+		{"an admitted node with a number nobody holds", two, intro(7, addrTwo), "does not hold the replica number"},
 		{"an address the ledger does not hold", stranger, intro(9, "10.0.0.9:63001"), "no identity for the address"},
 		{"the number of a member", two, intro(1, addrTwo), "belongs to a member"},
 	} {
@@ -487,6 +488,9 @@ func TestIntroduction_UndecidedWritesNothing(t *testing.T) {
 	}{
 		{"the membership cannot be read", func(f *fixture) { f.members.set(nil, errBroken) }},
 		{"there is no membership", func(f *fixture) { f.members.set(nil, nil) }},
+		{"the membership does not name the asked node", func(f *fixture) {
+			f.members.set(&memberidentity.Membership{Nodes: map[uint64]string{5: "10.0.0.5:63001"}}, nil)
+		}},
 		{"the ledger cannot be read", func(f *fixture) { f.cfg.Ledger = brokenLedger{} }},
 		{"the advertisement cannot be written", func(f *fixture) { f.adverts.err = errBroken }},
 	} {
