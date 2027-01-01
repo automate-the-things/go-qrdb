@@ -42,10 +42,9 @@ semantics as raft mode:
 Plus the **always-on security core** (below). What stays raft-only is
 cluster-shaped — membership, rebalance, shard backup/restore, IsolationRaft
 tenancy — and the etcd compatibility listener. The etcd listener is refused
-with a typed error whose text names the remedy, `requires mode: raft`; a
-membership or snapshot call fails in `LocalBackend` with
-`backend.ClusterOperationError`, naming the operation. The daemon does not
-serve the backup and rebalance services in this mode. Every refusal is listed
+with a typed error whose text names the remedy, `requires mode: raft`; so is
+every cluster and rebalance verb, on every transport. The daemon does not
+serve the backup service in this mode. Every refusal is listed
 in [engineering.md](engineering.md#standalone-what-is-and-is-not-served).
 
 Tenants with barrier or volume isolation are served in standalone: each has a

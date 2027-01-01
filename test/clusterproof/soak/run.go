@@ -28,6 +28,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-qrdb/test/clusterproof/history"
 	"github.com/jeremyhahn/go-qrdb/test/clusterproof/nemesis"
 	"github.com/jeremyhahn/go-qrdb/test/clusterproof/workload"
@@ -493,6 +494,10 @@ func (o *Options) livenessRound(ctx context.Context, prefix string) (why string,
 		shards, err := o.Cluster.Shards(ctx, n.Name)
 		if errors.Is(err, ErrUnavailable) {
 			return "", false, err
+		}
+		if refused := (*transport.CapabilityUnsupportedError)(nil); errors.As(err, &refused) {
+			// A standalone node refuses the read because it has no raft shard.
+			shards, err = nil, nil
 		}
 		if err != nil {
 			return err.Error(), sharded, nil

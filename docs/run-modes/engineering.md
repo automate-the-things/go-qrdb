@@ -88,9 +88,9 @@ The daemon selects the mode with `mode: standalone | raft` in YAML or
   membership, rebalance, shard backup/restore, IsolationRaft, and the etcd
   listener. The etcd listener refuses with `*service.CapabilityUnsupportedError`
   naming the remedy, `requires mode: raft` (`server.WithStandaloneMode`);
-  membership and snapshot calls fail in `LocalBackend` with
-  `*backend.ClusterOperationError`, naming the operation; the per-replica
-  state report answers `service: replica states requires mode: raft`.
+  every cluster and rebalance verb refuses with
+  `*backend.ClusterOperationError` or `*service.CapabilityUnsupportedError`,
+  naming the same remedy (REST `501`, gRPC `UNIMPLEMENTED`).
 - **The data plane is the same in both modes.** MVCC, watch, lease and lock are
   composed over the same engine, lessor and watch hub as raft mode's MVCC state
   machine, resolved through the same per-(tenant, db) registry, and exercised
@@ -505,9 +505,11 @@ mode: raft   # "standalone" | "raft"; absent = raft
   build-independent.
 - The daemon serves `mode: standalone` natively: the data-plane families are
   wired exactly as in raft mode. The etcd listener is refused with the
-  `requires mode: raft` hint; membership and snapshot calls fail with
-  `*backend.ClusterOperationError`; the backup and rebalance services are not
-  passed in this mode, so a call to either answers each transport's
+  `requires mode: raft` hint. The cluster verbs refuse with
+  `*backend.ClusterOperationError`, and the server registers a rebalance
+  service that refuses every verb; both name the same remedy and answer
+  REST `501 Not Implemented`, after the permission check. The backup service
+  is not passed in this mode, so a call to it answers each transport's
   not-configured error (REST `501 Not Implemented`).
 - A standalone node's store is chosen by `storage.backend` (`pebble` when
   empty). `storage.backend: raft`, or a `databases[]` entry with
@@ -521,6 +523,8 @@ mode: raft   # "standalone" | "raft"; absent = raft
 | Condition | Behavior | Fails closed? |
 |---|---|---|
 | etcd listener on a standalone node | `*service.CapabilityUnsupportedError`, `requires mode: raft`; no listener starts, the node keeps serving | **yes** |
+| Cluster verb in standalone | `*backend.ClusterOperationError` naming the operation and `requires mode: raft`; REST `501`, gRPC `UNIMPLEMENTED` | **yes** |
+| Rebalance verb in standalone | refused with `requires mode: raft`; REST `501`, gRPC `UNIMPLEMENTED` | **yes** |
 | etcd enabled on a database whose backend is not `raft` | `*database.EtcdRequiresRaftBackendError` | **yes** |
 | Data directory first started in the other mode | `*lifecycle.RunModeMismatchError` before any store opens | **yes** |
 | Run-mode marker unreadable, or holding an unknown mode | `*lifecycle.RunModeMarkerError` | **yes** |
@@ -530,7 +534,6 @@ mode: raft   # "standalone" | "raft"; absent = raft
 | Data directory holding another backend's standalone store | `*lifecycle.StoreBackendMismatchError` | **yes** |
 | `backend: raft` configured under `mode: standalone` | the daemon refuses to start, `requires mode: raft` | **yes** |
 | In-process system encryption migration on a standalone daemon | `cli: system encryption migration requires mode: raft` | **yes** |
-| Membership or snapshot call in standalone | `*backend.ClusterOperationError` naming the operation | **yes** |
 | `mode: standalone` with `raft.join` or multi-member `raft.peers` | validation error at boot | **yes** |
 | Wire protocol enabled whose build tag is absent | boot-time error **naming the tag** (`Config.ValidateCapabilities`) | **yes** |
 | Objstore configured as `raft.sm_storage` | validation error | **yes** |
