@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 )
 
 // decoratedTx is a TransactionServicer decorator, the shape of a tenant's
@@ -71,6 +72,37 @@ func TestBaseTransactionService(t *testing.T) {
 			t.Fatalf("baseTransactionService = %p, true, want false", got)
 		}
 	})
+}
+
+// etcdTxnHost answers whether the cluster has activated etcd-txn.
+type etcdTxnHost struct {
+	*mockHost
+	active bool
+}
+
+func (h etcdTxnHost) FeatureEnabled(_ uint64, f feature.Feature) bool {
+	return f != featuregate.EtcdTxn || h.active
+}
+
+// TestEtcdTxnActive checks the feature is read from the host of the service
+// under any chain of decorators, and is active where nothing gates it.
+func TestEtcdTxnActive(t *testing.T) {
+	over := func(host Host) TransactionServicer {
+		return &decoratedTx{&decoratedTx{NewTransactionService(host, 7)}}
+	}
+	for name, tc := range map[string]struct {
+		svc  TransactionServicer
+		want bool
+	}{
+		"active":                          {over(etcdTxnHost{&mockHost{}, true}), true},
+		"inactive":                        {over(etcdTxnHost{&mockHost{}, false}), false},
+		"a host without features":         {over(&mockHost{}), true},
+		"no transaction service to reach": {&opaqueTx{}, true},
+	} {
+		if got := EtcdTxnActive(tc.svc); got != tc.want {
+			t.Errorf("%s: EtcdTxnActive = %v, want %v", name, got, tc.want)
+		}
+	}
 }
 
 // TestBaseTransactionService_DecoratedGateKeepsTokenField checks a lock

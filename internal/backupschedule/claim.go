@@ -209,24 +209,39 @@ func (c *claim) beat(ctx context.Context) error {
 // itself is a guard of the batch. It returns a *claimLostError, and changes
 // nothing, when the claim is another member's by now.
 func (c *claim) write(ctx context.Context, writes []kvstore.KV) error {
+	applied, err := c.writeIf(ctx, nil, writes)
+	if err != nil {
+		return err
+	}
+	if !applied {
+		return c.refused()
+	}
+	return nil
+}
+
+// writeIf is write with more guards beside the claim. It returns false and no
+// error, and changes nothing, when this member still holds the claim and one of
+// guards does not hold.
+func (c *claim) writeIf(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.over {
-		return &claimLostError{claim: c.name}
+		return false, &claimLostError{claim: c.name}
 	}
 	for {
-		guard := []kvstore.Guard{{Key: c.name.key(), Value: c.stored}}
-		applied, err := c.kv.PutAllIfAllUnchanged(ctx, guard, writes)
+		all := append([]kvstore.Guard{{Key: c.name.key(), Value: c.stored}}, guards...)
+		applied, err := c.kv.PutAllIfAllUnchanged(ctx, all, writes)
 		if err != nil {
-			return &storeError{op: "write under claim", key: c.name.key(), err: err}
+			return false, &storeError{op: "write under claim", key: c.name.key(), err: err}
 		}
 		if applied {
-			return nil
+			return true, nil
 		}
 		// Each round needs a higher beat than the one before, and only an
 		// earlier beat of this claim, whose outcome was unknown, can give one.
-		if err := c.settle(ctx); err != nil {
-			return err
+		raised, err := c.reread(ctx)
+		if err != nil || !raised {
+			return false, err
 		}
 	}
 }
@@ -257,25 +272,42 @@ func (c *claim) release(ctx context.Context) error {
 	}
 }
 
-// settle reads the claim back after a compare on it failed, with the mutex
-// held. It returns nil when the claim is still this holding's with a higher
-// beat, which an earlier beat of unknown outcome wrote, and takes that beat
-// over. Any other claim means this one is lost.
+// settle reads the claim back after a compare on it alone failed, with the
+// mutex held. It returns nil when an earlier beat of unknown outcome explains
+// the failure; see reread.
 func (c *claim) settle(ctx context.Context) error {
+	raised, err := c.reread(ctx)
+	if err == nil && !raised {
+		return c.refused()
+	}
+	return err
+}
+
+// refused reports a compare on the claim that failed although the claim stands
+// as this member knows it.
+func (c *claim) refused() error {
+	return &storeError{op: "compare claim", key: c.name.key(), err: kvstore.ErrNotApplied}
+}
+
+// reread reads the claim back, with the mutex held. It returns true when the
+// claim is still this holding's with a higher beat, which an earlier beat of
+// unknown outcome wrote, and takes that beat over; and false when the claim
+// stands unchanged. Any other claim means this one is lost.
+func (c *claim) reread(ctx context.Context) (raised bool, err error) {
 	current, err := c.kv.Get(ctx, c.name.key())
 	if err != nil {
-		return &storeError{op: "read claim", key: c.name.key(), err: err}
+		return false, &storeError{op: "read claim", key: c.name.key(), err: err}
 	}
 	rec := decodeClaim(current)
 	switch {
 	case rec.ID != c.rec.ID || rec.Beat < c.rec.Beat:
 		c.over = true
-		return &claimLostError{claim: c.name, holder: rec.Member}
+		return false, &claimLostError{claim: c.name, holder: rec.Member}
 	case rec.Beat == c.rec.Beat:
-		return &storeError{op: "compare claim", key: c.name.key(), err: kvstore.ErrNotApplied}
+		return false, nil
 	default:
 		c.rec, c.stored = rec, current
-		return nil
+		return true, nil
 	}
 }
 

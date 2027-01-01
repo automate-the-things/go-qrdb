@@ -33,10 +33,11 @@ func (e *BarrierStoreUnavailableError) Error() string {
 }
 
 // LogFeatureNotActiveError is returned by a LogService write while a cluster
-// feature the write's command needs (featuregate.VerifiableLog, and for a
-// create or a key rotation featuregate.VerifiableLogKeys) is not yet active on
-// every replica of the tenant's group: a replica that cannot apply a command
-// must never be sent it.
+// feature the write's command needs is not yet active on every replica of the
+// tenant's group: a replica that cannot apply a command must never be sent
+// it. Every write needs featuregate.VerifiableLog, a create or a key rotation
+// also featuregate.VerifiableLogKeys, and adding cosignatures, or a create or
+// rotation of a log with cosigners, featuregate.VerifiableLogCosignatures.
 type LogFeatureNotActiveError struct {
 	TenantID string
 	ShardID  uint64
