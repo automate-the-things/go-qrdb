@@ -1,6 +1,6 @@
 # etcd Compatibility — Architecture
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-21
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 > **Build-tag gated.** `qrdb_etcd` (`WITH_QRDB_ETCD=1`, on by default in the
@@ -11,14 +11,14 @@
 A large amount of existing software — `etcdctl`, `clientv3`, and above all
 `kube-apiserver` — speaks etcd v3 and nothing else. Asking those to adopt a new
 protocol is not a realistic migration path. `kube-apiserver` is the target
-client: it is supported once the SPEC row etcd-kubernetes-conformance passes
+client; it is not supported until the SPEC row etcd-kubernetes-conformance passes
 ([api.md](api.md#kubernetes)).
 
 ## Shape chosen
 
 **Per-database etcd listeners, not one global facade.** Each database with
 `etcd.enabled: true` gets its own etcd-compatible gRPC server, confined to that
-database: its MVCC, transaction, watch and lease services are resolved through
+database on every node that has the database open: its MVCC, transaction, watch and lease services are resolved through
 the node's per-(tenant, database) service registry for the database's owning
 tenant, exactly as every other transport resolves a request.
 
@@ -28,7 +28,7 @@ etcd v3 client         --> etcd gRPC server --> service registry --> qrdb servic
 ```
 
 The etcd gRPC server implements the core etcd v3 API surface (`etcdserverpb`)
-by translating etcd protobuf types to QRDB service calls. What a listener sees
+by translating etcd protobuf types to qrdb service calls. What a listener sees
 is its database's keyspace, and nothing else:
 
 - **Keys** are the database's `<tenant>/<database>/` namespace on the shared
@@ -83,6 +83,9 @@ and authorized against the database's owning tenant:
   `mvcc:compact` is `ScopeSelfStrict`.
 - A client that presents **no certificate** is refused (`UNAUTHENTICATED`).
 
+The caller's address is admitted by the node's shared client-address limiter
+before any of this runs.
+
 The listener **refuses to start** (`etcd.AuthRequiredError`) unless the node has
 TLS and its authentication configured, and refuses to start
 (`etcd.ScopeUnavailableError`) when it cannot resolve the database through the
@@ -113,6 +116,17 @@ example is in [api.md](api.md#key-namespacing). A database that is sealed,
 dropped or whose tenant barrier is sealed is refused on the next request: the
 listener re-resolves the database on every RPC.
 
+## Listener lifecycle
+
+The listener follows the etcd setting the database applies on the node. It
+starts when a database with etcd enabled is opened or created, moves when the
+listen address changes, and stops when etcd is disabled or the database is
+dropped or leaves the node. No restart is needed. A setting adopted from another
+node's update is followed the same way.
+
+Stopping lets running RPCs finish for 5 seconds, then ends the rest and frees
+the port.
+
 `Compact` compacts the database's own history, on the shared shard as on a
 dedicated one: a client compacting its database never discards
 another database's or another tenant's revisions. Watches and leases resolve
@@ -130,8 +144,9 @@ pkg/api/etcd/
   auth.go          AuthServer, registered but never reached (Auth RPCs are refused)
   authorize.go     RPC-to-permission map; unary and stream authorize interceptors
   cluster.go       ClusterServer (MemberList)
+  cluster_group.go Serving Raft group lookup for MemberList and Status
   maintenance.go   MaintenanceServer (Status, Alarm; the rest are refused)
-  translate.go     kv.KeyValue -> mvccpb.KeyValue; response headers
+  translate.go     kv.KeyValue -> mvccpb.KeyValue; range bounds; response headers
   config.go        Config validation
   errors.go        Typed errors
 ```
@@ -148,10 +163,13 @@ the tag at its own declaration, not merely at `pkg/server/server_etcd.go`
 |---|---|
 | `pkg/api/etcd` (this whole package) | The per-database `EtcdConfig` schema (`pkg/database`) — configuring etcd on a binary without the tag is refused with a typed `service.CapabilityUnsupportedError`, naming the missing build tag, not silently accepted |
 | `go.etcd.io/*` (the etcd protobuf/client dependency) | `pkg/mvcc`, `pkg/watch`, `pkg/lease` — serve every transport, not etcd-specific |
+| `replica.EtcdSource` (`pkg/replica`) | The other replica sources |
 | `qrdb database update-etcd`, and `database create`'s `--etcd*` flags | `qrdb database create`'s other flags; `qrdb admin capabilities` still reports `etcd: false` |
 
-`go.etcd.io/*` is reached from nowhere else in this module: unlike the SQL
-wire protocols, where go-mysql-server remains as PostgreSQL's engine even
+The only other package that imports `go.etcd.io/*` is `pkg/replica`, whose
+`EtcdSource` reads a remote database's etcd listener
+([../async-replica/](../async-replica/README.md)); that file carries the same
+tag. Unlike the SQL wire protocols, where go-mysql-server remains as PostgreSQL's engine even
 with MySQL off, etcd has no shared core another family depends on, so
 removing it removes the upstream dependency entirely. `test/buildgates`
 (`etcd_dependency_test.go`) checks this with `go list -deps` over `cmd/qrdbd`
@@ -160,7 +178,7 @@ one `go.etcd.io` package (the discovery floor); with `qrdb_etcd` off, neither
 is reachable from either binary.
 
 `test/performance/etcd-benchmark` pins its own `go.etcd.io/etcd/client/v3` in
-a **separate** `go.mod`, against a released qrdb version, to benchmark this
+a **separate** `go.mod` to benchmark this
 feature from the outside — deliberately not part of this module's dependency
 graph, and not affected by `WITH_QRDB_ETCD`.
 
@@ -178,10 +196,13 @@ graph, and not affected by `WITH_QRDB_ETCD`.
 ## What this feature deliberately does not do
 
 - **No etcd `Auth` RPCs.** They are refused; use mTLS.
-- **No global etcd cluster view.** `MemberList` and `Status` report the qrdb
-  cluster, per database.
+- **No global etcd cluster view.** `MemberList` and `Status` report the Raft
+  group that serves the listener's database.
 - **No etcd v2 API.**
 - **No support on a standalone node.** Its listener refuses to start
   (`service.CapabilityUnsupportedError`): the etcd listener is a raft-only
   surface by its own capability flag, although a standalone node serves MVCC,
-  leases and watches on its other transports. Any backend serves it.
+  leases and watches on its other transports.
+- **No support on a backend other than `raft`.** Enabling etcd on such a
+  database is refused (`database.EtcdRequiresRaftBackendError`): etcd's
+  revision counter needs a replicated log.

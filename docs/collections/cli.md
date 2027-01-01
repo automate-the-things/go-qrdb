@@ -1,6 +1,6 @@
 # Document Collections — CLI
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Command group: `qrdb collection`, with a `doc` subgroup for the documents
@@ -11,6 +11,9 @@ Every verb in this group takes its own `--database` flag (default `system`).
 When it is not given, the root `--database` persistent flag is used if set;
 when both are given, the verb's own flag wins.
 
+The database must exist. Create one with `qrdb database create <name>`; a
+collection request naming a database that does not exist is refused.
+
 ## `qrdb collection create <name>`
 
 Create a new collection within a database.
@@ -18,7 +21,7 @@ Create a new collection within a database.
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
 | `--database` | string | `system` | target database |
-| `--id-strategy` | string | `unix_nano` | `unix_nano \| increment \| field_hash` |
+| `--id-strategy` | string | server default (`unix_nano`) | `unix_nano \| increment \| field_hash` |
 | `--field-hash` | string | — | document field to hash; **required** when `--id-strategy=field_hash` |
 | `--storage-codec` | string | server default | document storage codec override |
 | `--index` | string, repeatable | — | secondary index as `FIELD[,unique][,sparse]` |
@@ -32,7 +35,11 @@ qrdb collection create accounts --database app \
      --index email,unique --index region
 ```
 
-The ID strategy is fixed for the collection's life.
+The command prints the new collection's details, in the same form as
+`collection info`.
+
+The ID strategy is fixed for the collection's life. A collection name may not
+contain `#`.
 
 `--index` declares a secondary index the collection creates, owns and drops
 with itself. An unknown option or an empty field name is refused rather than
@@ -46,9 +53,9 @@ conflict instead of being shared.
 ## `qrdb collection info <name>`
 
 Show collection details: lifecycle state, ID strategy, hashed field, storage
-codec, document count, creation time, declared indexes and schema. A collection that is not `active`
-shows when it entered its state, e.g. `State: dropping (since
-2026-09-25T12:00:00Z)`.
+codec, document count, creation time, declared indexes and schema. A collection
+that is not `active` shows when it entered its state, e.g. `State: dropping
+(since <timestamp>)`.
 
 | Flag | Type | Default |
 |---|---|---|
@@ -62,8 +69,9 @@ An unknown collection exits non-zero with a not-found error.
 
 ## `qrdb collection list`
 
-List all collections in a database, with a `STATE` column. A collection
-that is `creating` or `dropping` is listed, not hidden.
+List all collections in a database. The table columns are `NAME`, `DATABASE`,
+`STATE`, `ID_STRATEGY`, `DOCUMENTS`, `STORAGE_CODEC` and `CREATED_AT`. A
+collection that is `creating` or `dropping` is listed, not hidden.
 
 | Flag | Type | Default |
 |---|---|---|
@@ -79,7 +87,7 @@ database exits non-zero with a not-found error.
 ## `qrdb collection drop <name>`
 
 Drop a collection and delete all of its documents, together with any secondary
-index the collection declared. **Irreversible.**
+index the collection declared. **Irreversible.** Prints `OK`.
 
 The collection is marked `dropping` first — from then on it accepts no document
 reads or writes — and its metadata is removed last. An interrupted drop leaves
@@ -100,7 +108,8 @@ qrdb collection drop scratch --database app
 
 ## `qrdb collection doc insert <collection>`
 
-Insert a document. Supply the JSON inline or from a file.
+Insert a document. Supply the JSON inline or from a file. Exactly one of
+`--data` and `--file` is required; giving both is refused.
 
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
@@ -116,7 +125,8 @@ qrdb collection doc insert users --database app --file user.json
 cat user.json | qrdb collection doc insert users --database app --file -
 ```
 
-The response carries the allocated document `id` as a JSON string.
+The command prints the allocated document ID as `ID: <n>`. With
+`--output json` the response carries `id` as a JSON string.
 
 A document that carries its own `_id` is stored under that ID rather than a
 generated one, and that ID is reserved against every ID the collection
@@ -132,14 +142,23 @@ exits non-zero with "document already exists" rather than replacing it. Use
 [user.md](user.md#supplying-your-own-document-id).
 
 `_id` names the document; it is not stored as one of its fields, so
-`qrdb collection doc get events 42` prints `{"kind": "deploy"}` and not
+`qrdb collection doc get events 42` prints `Document: {"kind":"deploy"}` and not
 `{"_id": 42, "kind": "deploy"}`. The same insert is available over SQL — see
 [user.md](user.md#doing-the-same-thing-over-sql) and
 [`qrdb sql`](../sql/cli.md).
 
 ## `qrdb collection doc get <collection> <id>`
 
-Retrieve a document by ID. Prints the document's JSON, without `_id`.
+Retrieve a document by ID. `<id>` is a positive decimal integer. The default
+output is two lines, the ID and the document without `_id`:
+
+```text
+ID:       42
+Document: {"kind":"deploy"}
+```
+
+With `--output json` or `--output yaml` the command prints the full response
+(`id` and `document`).
 
 | Flag | Type | Default |
 |---|---|---|
@@ -156,7 +175,8 @@ failed-precondition error.
 ## `qrdb collection doc update <collection> <id>`
 
 **Replace** an existing document. This is not a merge — the document you supply
-becomes the document.
+becomes the document. Exactly one of `--data` and `--file` is required. Prints
+`OK`.
 
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
@@ -175,7 +195,7 @@ argument and nothing is stored.
 
 ## `qrdb collection doc delete <collection> <id>`
 
-Delete a document by ID.
+Delete a document by ID. Prints `OK`.
 
 | Flag | Type | Default |
 |---|---|---|
@@ -189,12 +209,14 @@ An unknown ID exits non-zero with a not-found error.
 
 ## `qrdb collection doc list <collection>`
 
-List documents in a collection. **Paginated.**
+List documents in a collection. **Paginated.** The table columns are `ID` and
+`DOCUMENT`; when more pages remain, a `NextPageToken: <token> (Total: <n>)` line
+follows the table.
 
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
 | `--database` | string | `system` | target database |
-| `--page-size` | int32 | server default | results per page |
+| `--page-size` | int32 | `0` (server default) | results per page |
 | `--page-token` | string | — | pagination token from a previous response |
 
 ```bash

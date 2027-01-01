@@ -1,6 +1,6 @@
 # Leases — Architecture
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-21
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 ## Problem
@@ -87,6 +87,12 @@ log on every renewal:
   group runs a binary with the lease-checkpoint feature: a replica that
   predates it counts leases only from the log, and on winning an election
   would revoke a lease whose renewals were made in its predecessor's memory.
+- **An expired lease is not renewed.** A keep-alive that reaches the leader
+  after the lease's deadline never answers success, because the leader is about
+  to revoke the lease. It waits until the revoke applies and answers not-found.
+  If the replica stops leading first, the renewal goes through the log and the
+  next leader decides. If the caller's deadline ends first, the call
+  fails.
 - **Checkpoints record what is left, not what was renewed.** Every
   `lease.checkpoint_interval` (default `5m`) the leader proposes one
   `OpLeaseCheckpoint` entry per batch of up to 1000 leases, carrying each lease's
@@ -160,24 +166,27 @@ The measured effect on the renewal round trip is in
 | Lease objects, TTL accounting, expiry sweep | `pkg/lease` | go-qrdb |
 | Key attachment and cascade delete | `pkg/service`, `pkg/mvcc` | go-qrdb |
 | Leader election that decides who sweeps | — | **go-quicraft** |
-| **Starting the sweeper** | `cmd/qrdbd`, `pkg/server`, `sdk/go/node` | go-qrdb |
+| **Starting the sweeper** | `cmd/qrdbd`, `cmd/qrdb`, `pkg/server`, `pkg/server/lifecycle`, `sdk/go/node`, `sdk/go/standalone` | go-qrdb |
 | SDK surface | `sdk/go` (`Client.Lease()`) | go-qrdb |
 
 **Owning the sweeper and starting it are different jobs, and the second is the
 composer's.** `(*lease.Lessor).RunExpiry` is a loop somebody has to run; it
-does not start itself. Every clustered composition must start it, and there are
-three: the daemon (`cmd/qrdbd`), the tenant host (`pkg/server`), and the
-embedded clustered node (`sdk/go/node`).
+does not start itself. Every composition that replicates through Raft must start
+it: the daemon (`cmd/qrdbd`), the embedded clustered node (`sdk/go/node`), and
+in `pkg/server` each dedicated database's Raft shard and the tenant volume host.
+The tenant volume host runs one replica per tenant, so its sweep takes no
+checkpoints and gives no failover grace.
 
 **Standalone compositions start it too**: the daemon in mode
-`standalone`, `sdk/go/node.NewStandaloneNode` and the flat
-`sdk/go/standalone.NewServer`, all through
+`standalone`, `sdk/go/node.NewStandaloneNode`, the flat
+`sdk/go/standalone.NewServer`, the server embedded in the desktop application
+(`cmd/qrdb`) and each local tenant home (`pkg/server/lifecycle`), all through
 `lifecycle.StartLocalLeaseExpiry`. It is the same `RunExpiry` loop with a
 constant leadership gate — a standalone node is the only replica — and it
 revokes through `LeaseService.Revoke`, the same apply path a raft leader's
 revoke takes. So leases expire, delete their keys and notify watchers the same
 way in both modes, and "expiry is decided in one place" holds: one sweeper per
-node, never two clocks for the same lease.
+lessor, never two clocks for the same lease.
 
 A composition that does not start the sweeper fails quietly, and not
 symmetrically: the holder learns it lost the lease, and the keys bound to it are

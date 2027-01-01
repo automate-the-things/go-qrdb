@@ -32,14 +32,14 @@ or needs raw key bytes.
 | `server.ResolveCryptoOptions` / `CryptoOptions` | Lets a caller read the resolved options and forward them into `Infra`. | Only options surfaced here can be forwarded. |
 | `lifecycle.Infra` | The dependency bag consumed by `BuildServices` and `BuildSealServicesOnly`. | `qrdbd` builds it directly; `sdk/go/node` builds it from its options. |
 | `sdk/go/node` `NodeOption`s | The embedder entry point. | Options the caller passes as server options come last and win over the node's own. |
-| Embedded transport | In-process calls with a caller identity. | The node-sanctioned service principal acts in the system tenant only (see the scope note). |
+| Embedded transport | In-process calls with a caller identity. | The node-sanctioned service principal acts in the system tenant; inside a tenant only under a delegation the tenant issued or through the bounded ceremony context (see the scope note). |
 | `sdk/go` re-exports | The seam types an embedder implements (`sdk.CAKeyProvider`, `sdk.CAKeyProviderFactory`, `sdk.ClientCertProvider`, `sdk.VolumeKeyProvider`, `sdk.BarrierKeyProvider`, ...), the SDK constructors over them, and the typed failures a seam returns (`sdk.BarrierKeyRefusedError`, `sdk.BarrierKeyUnavailableError`, matched by `sdk.ErrBarrierKeyRefused` and `sdk.ErrBarrierKeyUnavailable`). | An embedder imports only `sdk/go/...`; every row below marked `Y` is reachable that way, and `test/buildgates/sdk_external_composer_test.go` builds an embedder in a module of its own to prove it. |
 
 ## Capability inventory
 
 **Reachable** `Y` means a composer can supply the implementation through
-`sdk/go/node` and `pkg/server` and it takes effect. The last column links a
-remaining gap, listed under [Open gaps](#open-gaps).
+`sdk/go/node` and `pkg/server` and it takes effect. The last column says what
+remains; a remaining gap is listed under [Open gaps](#open-gaps).
 
 | Capability | Seam | Option | Reachable | Remaining |
 | --- | --- | --- | --- | --- |
@@ -69,8 +69,8 @@ remaining gap, listed under [Open gaps](#open-gaps).
 | Peer attestation verifier | `auth.PeerAttestationVerifier` through `middleware.PeerAttestationGate` | `WithPeerAttestationGate` | Y | none |
 | Extra authenticators | the auth chain (`auth.Authenticator` at an `auth.ChainPosition`) | `node.WithAuthenticators` | Y | none |
 | Storage backend, standalone data plane | `storage.Storage` | `WithStorageFactory` | Y | none |
-| DAO store over embedder-owned storage or services | `sdk.KVStore`; `sdk.NewEmbeddedKVStore(storage.Storage)` runs the KV engine in process with indexes maintained on every write, `server.NewServiceKVStore` (package `sdk/go/server`, so the `sdk/go` root links no server package) adapts a `sdk.KVServicer` with its index and transaction servicers; entities declare compound indexes as `sdk.CompoundIndexDef` through `sdk.CompoundIndexRegisterer`, and the index request types are `sdk.IndexQueryRequest`, `sdk.IndexScanRequest`, `sdk.CompoundIndexQueryRequest`, `sdk.CompoundIndexScanRequest`; both stores offer guarded batches (`sdk.MultiGuardedBatchKVStore`) | `sdk.NewDAO` and `sdk.NewDAOTransactional` over either store | Y | none. Consumer: go-signal (#1649, docs/18 V38). The embedded store refuses a numeric, caller-named or foreign-prefix index, and any index on a nested entity type (one containing `/`, whose namespace the engine would compose twice), with `sdk.ErrKVIndexUnsupported`, so a DAO falls back to scans rather than query an index nobody built. Which store to use, and what each maintains: [embedding.md](../embedding.md#dao-stores-over-your-own-storage-or-the-nodes-services). |
-| Object-storage provider | the go-objstore backend behind an objstore store, by name, settings and credential files; go-objstore supplies the backends and go-qrdb designs none (ruling 228(3)) | `sdk/go/storage` `ObjStoreProviders`, `CheckObjStoreProvider`, `NewObjStoreStorage`, `RegisterObjStoreProvider` | Y, in process | none. Consumer: go-quicbaas, which reaches it through `sdk/go/storage` only (boundary violation V26 is its go-objstore import, removed on its side); higher projects reach it through the go-quicbaas SDK. Refusals and the owner's decided answers (rulings 1835 and 1888): [architecture.md](../storage-engines/architecture.md#consumers-outside-this-repo), [object-storage-provider-seam.md](../decisions/object-storage-provider-seam.md). |
+| DAO store over embedder-owned storage or services | `sdk.KVStore`; `sdk.NewEmbeddedKVStore(storage.Storage)` runs the KV engine in process with indexes maintained on every write, `server.NewServiceKVStore` (package `sdk/go/server`, so the `sdk/go` root links no server package) adapts a `sdk.KVServicer` with its index and transaction servicers; entities declare compound indexes as `sdk.CompoundIndexDef` through `sdk.CompoundIndexRegisterer`, and the index request types are `sdk.IndexQueryRequest`, `sdk.IndexScanRequest`, `sdk.CompoundIndexQueryRequest`, `sdk.CompoundIndexScanRequest`; both stores offer guarded batches (`sdk.MultiGuardedBatchKVStore`) | `sdk.NewDAO` and `sdk.NewDAOTransactional` over either store | Y | none. The embedded store refuses a numeric, caller-named or foreign-prefix index, and any index on a nested entity type (one containing `/`, whose namespace the engine would compose twice), with `sdk.ErrKVIndexUnsupported`, so a DAO falls back to scans rather than query an index nobody built. Which store to use, and what each maintains: [../run-modes/user.md](../run-modes/user.md#store-go-entities-with-a-dao). |
+| Object-storage provider | the go-objstore backend behind an objstore store, by name, settings and credential files; go-objstore supplies the backends and go-qrdb designs none | `sdk/go/storage` `ObjStoreProviders`, `CheckObjStoreProvider`, `NewObjStoreStorage`, `RegisterObjStoreProvider` | Y, in process | none. Consumer: go-quicbaas, which reaches it through `sdk/go/storage` only, with no go-objstore import of its own; higher projects reach it through the go-quicbaas SDK. Refusals and design choices: [architecture.md](../storage-engines/architecture.md#consumers-outside-this-repo). |
 | Storage backend, clustered replicas | `node.ReplicaStorageFactory` | `node.WithReplicaStorageFactory` | Y, `disk` and `fast` | none. The MVCC store and the state machines that carry their own storage refuse the option with `statemachine.ReplicaStorageNotApplicableError`. |
 | Backup sink | `service.BackupSink` | `WithBackupSink` | Y | none |
 | Audit sink | `audit.AuditLogger` | `WithAuditLogger` | Y | none |
@@ -86,9 +86,10 @@ remaining gap, listed under [Open gaps](#open-gaps).
 | Tenant SPIFFE identity in issued certificates | `spiffe.ID.URI` (`sdk.SpiffeID.URI`) | the composer's own CA calls it | Y | none. It builds only a SAN `TenantFromCert` reads back as the same identity. |
 | Tenant of a verified client certificate, before any tenant is bound | `sdk.TenantFromCert(cert, trustDomain)`, the composer-side form of `MTLSAuthenticator.TenantFromCert` | the composer calls it on a public route | Y | none. The same rule, refusals and errors as `sdk.TenantFromClientCert`. |
 | System role identifiers | `sdk.SystemRoleIDs(tenantID)` (name to ID for every system role), `sdk.SystemRoleID(tenantID, name)` | the composer calls it to bind or match canonical roles | Y | none. One canonical UUIDv8 ID per role; a fresh map per call. |
-| Permission matching (whole-segment wildcard) | `permission.Matches`, `permission.Granted` (`sdk.PermissionMatches`, `sdk.PermissionGranted`), the RBAC authorizer's own matcher | the composer calls it to decide a required permission against held grants | Y | none. Exact `resource:action`, `resource:*`, `*:action`, `*:*` only; a glob prefix admits nothing. Consumer: go-quicbaas D5 (#1652). |
+| Permission matching (whole-segment wildcard) | `permission.Matches`, `permission.Granted` (`sdk.PermissionMatches`, `sdk.PermissionGranted`), the RBAC authorizer's own matcher | the composer calls it to decide a required permission against held grants | Y | none. Exact `resource:action`, `resource:*`, `*:action`, `*:*` only; a glob prefix admits nothing. Consumer: go-quicbaas. |
 | Authorization of a service module's RPCs | the `(qrdb.v1.permission)` method option, `qrdb/v1/permission.proto` under `sdk/go/proto` | the module's own `.proto` imports it | Y | none |
 | Service identity (embedder in-process calls) | `node.WithServicePrincipal`, `Node.ServiceContext` | `sdk/go/node` | Y, system tenant | see the scope note |
+| Service identity inside a tenant (ceremony context) | `node.WithServicePrincipal`, `Node.TenantServiceContext` | `sdk/go/node` | Y, three operations: read a user, activate a pending user, record a login | refused in a strict-isolation tenant; see the scope note |
 | Service identity inside a tenant (tenant-issued delegation) | `sdk.DelegationGrant`, `sdk.DelegationFromCertificate`, `sdk.DelegationCheckLifetime`; issued by `CertClient.IssueDelegation` | `node.WithServicePrincipal` names the one principal a node accepts delegations for | Y | none. Only the tenant's own CA issues one; see the scope note. |
 
 ## What the seams guarantee
@@ -168,20 +169,33 @@ tenant**, its permissions are exactly those registered for it, and no network
 transport accepts it on its own say-so. See
 [api-server engineering](../api-server/engineering.md#service-principal).
 
-It cannot act in an isolated tenant on the platform's authority, and that is
-deliberate. The system owner and the platform never read tenant data, so no
-platform-side setting may let a service principal act as a tenant. It acts
-inside a tenant only under a delegation the **tenant** issues. That
-certificate is the one mechanism: there is no tenant-scoped `ServiceContext`,
-no option that turns delegation on or off or changes its scope, and no
-fallback. A delegation is:
+With the one exception below, it cannot act in another tenant on the platform's
+authority, and that is deliberate. The system owner and the platform never read
+tenant data, so no platform-side setting may let a service principal act as a
+tenant.
+
+The exception is the login ceremony. It is in process only, and it reaches one
+tenant's user records and no other tenant data.
+`Node.TenantServiceContext(ctx, tenantID)` returns a context in which the
+principal can, inside that one tenant, read a user by id or email, activate a
+pending user and record a login, and nothing else. It holds only those of
+`users:read`, `users:enable` and `users:record_login` that the principal was
+granted, acts for two minutes, is never forwarded to another node, and is
+refused for the system tenant, for a tenant that is not active and for a
+tenant under strict isolation. Its authorization decisions are audited to the
+tenant's trail, and a call that cannot be recorded is refused.
+
+For everything else the principal acts inside a tenant only under a delegation
+the **tenant** issues. No option turns delegation on or off or changes its
+scope, and there is no fallback. A delegation is:
 
 - a short-lived X.509 client certificate from the tenant's own login CA (which
   may be hardware-held through `WithCertKeyProviderFactory`), at most 24 hours;
 - naming the principal and the delegated permissions in a **critical**
   extension, so a verifier that does not understand it rejects it;
-- issued only through the tenant's own `certs:delegate` path — the system
-  tenant cannot issue one, and neither can a delegated caller;
+- issued only on the tenant's authority — its own `certs:delegate` path, or a
+  standing delegation policy it wrote. The system tenant cannot issue one, and
+  a delegated caller can only renew its own under such a policy;
 - verified by the existing mTLS chain on every transport, re-verified when
   forwarded to the leader, and audited to the tenant's trail on every use;
 - holding the delegated scope intersected with the permissions registered

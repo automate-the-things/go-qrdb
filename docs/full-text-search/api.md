@@ -1,6 +1,6 @@
 # Full-Text Search — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 ## Capability matrix
@@ -32,13 +32,12 @@ Closing it would need, at minimum:
 - `sdk/go/transport` client interface plus the five transport implementations;
 - a `qrdb fts` CLI verb group with `_PerProtocol` integration tests.
 
-The shape of that surface is an architecture decision and belongs to the owner,
-not to this document.
+The shape of that surface is not decided here.
 
 ## Capability reporting
 
-The one thing observable over the wire is whether the daemon was compiled with
-FTS:
+The one thing observable over the wire is whether the connected node was
+compiled with FTS, as the boolean `fts` field of the capability report:
 
 ```bash
 qrdb admin capabilities
@@ -47,6 +46,7 @@ qrdb admin capabilities
 `fts` is registered in `pkg/capabilities` under the `qrdb_fts` build tag,
 alongside `sql`, `mysql`, `pgsql`, `etcd`, `vector` and `timeSeries`.
 
-## Versioning
-
-Not applicable — there are no routes to version or deprecate.
+The field says what the node carries. It says nothing about a Go program that
+imports `pkg/fts`: that program needs the tag in its own build, and asks
+`fts.Available()`. The rest of the report is in
+[capabilities/api.md](../capabilities/api.md).

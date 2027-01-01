@@ -1,6 +1,6 @@
 # Document Collections — Architecture
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 ## Problem
@@ -164,8 +164,8 @@ and an asynchronous proposal has no answer to report. An insert that *may*
 overwrite makes no claim and still honours it.
 
 **A backend without the guarded write refuses the insert rather than degrading
-to a read-then-write.** The only such backend is the remote proxy, whose wire
-protocol does not carry the verbs; an insert through it fails with
+to a read-then-write.** A store that does not implement the atomic
+conditional write fails the insert with
 `kvstore.ErrAtomicWriteUnsupported` (`kvstore: store does not support atomic
 conditional writes`) instead of quietly offering the weaker promise.
 
@@ -641,8 +641,9 @@ These compositions legitimately keep a single collection servicer:
 
 - **No schema validation on write.** Documents are free-form.
 - **No bulk import.** `qrdb batch import` targets the raw KV keyspace only;
-  documents go in one at a time. This is stated in the CLI help and is a real
-  constraint, not an oversight to route around.
+  documents go in one at a time. `POST /batch/import/begin` with a collection
+  target is refused with HTTP 422 (`CollectionImportUnsupportedError`). This is
+  a real constraint, not an oversight to route around.
 - **No query language over documents.** Filtering is by secondary index or by
   the SQL layer, not by a document query DSL.
 - **No partial update.** `UpdateDocument` replaces the document.
