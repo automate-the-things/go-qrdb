@@ -173,9 +173,12 @@ volume opens only with the same one, so the node keeps it: at a pool's first
 unlock qrdb writes the pool's **volume key record** beside the root key, sealed
 by the system barrier, and reads it at every later unseal. A record that is
 changed, or that belongs to another node or pool, is refused, and that pool
-stays locked. The record is local to the node and is never replicated. Back it
-up with the root key: a missing record is written anew with the default
-header, which opens the volume only if that is the header it was made with.
+stays locked. A marker beside the record says that it was written: a pool that
+has the marker and lost the record stays locked until the record is restored.
+Record and marker are local to the node and are never replicated. Back them up
+with the root key: a pool that lost both counts as new and is recorded with the
+default header, which opens the volume only if that is the header it was made
+with.
 
 **The key itself is never stored**: it is re-derived fresh at every
 unseal and wiped immediately after the `Unlock` call returns. A sealed

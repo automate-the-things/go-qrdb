@@ -3,8 +3,9 @@ Changed:
 - **An encrypted volume pool records how its key is derived (#2723).** At a
   pool's first unlock the node writes a small sealed record beside the root
   key. It names the algorithm and the key length, and both are bound into the
-  derivation. At every later unseal the node reads it; a changed record keeps
-  that pool locked. Back the records up with the root key.
+  derivation. At every later unseal the node reads it; a changed or
+  missing record keeps that pool locked. Back up every key whose name starts
+  with `<root key path>.volume-key` together with the root key.
 - **Breaking: volumes encrypted by an earlier release do not open (#2723).**
   The derivation of the volume key changed and nothing is migrated. Move the
   tenants off an encrypted pool before the upgrade, or create the pool's

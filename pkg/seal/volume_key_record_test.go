@@ -275,6 +275,109 @@ func TestVolumeKeyRecord_ContentRefused(t *testing.T) {
 	})
 }
 
+// TestVolumeKeyRecord_LostRecordKeepsThePoolLocked deletes the record of a pool
+// that has been unlocked: after a restart that pool stays locked and gets no
+// new record, and the other pool of the node opens. With the record back from
+// a backup the pool has the key it had.
+func TestVolumeKeyRecord_LostRecordKeepsThePoolLocked(t *testing.T) {
+	parallelUnderFIPS(t)
+	ctx := context.Background()
+	backend := NewMemoryBackend()
+	b := newVolumeKeyRecordBarrier(t, backend)
+	creds := initBarrier(t, b)
+	want := mustVolumeKey(t, b, "node-1", "fast")
+	path := volumeKeyRecords(t, backend)[0]
+	backup, err := backend.Get(ctx, path)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if err := b.Seal(); err != nil {
+		t.Fatalf("Seal: %v", err)
+	}
+	if err := backend.Delete(ctx, path); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+
+	restarted := newVolumeKeyRecordBarrier(t, backend)
+	rec := &recorder{}
+	vl := NewVolumeLifecycle(restarted, "node-1", testLogger())
+	for _, pool := range []string{"fast", "bulk"} {
+		if err := vl.Track(pool, &fakeLockable{name: pool, rec: rec}); err != nil {
+			t.Fatalf("Track(%q): %v", pool, err)
+		}
+	}
+	if err := restarted.Unseal(ctx, creds); err != nil {
+		t.Fatalf("Unseal: %v", err)
+	}
+	if got := rec.all(); !slices.Equal(got, []string{"unlock:bulk"}) {
+		t.Fatalf("events = %v, want only the pool that lost no record unlocked", got)
+	}
+	if err := refusedVolumeKey(t, restarted, "node-1", "fast"); !errors.Is(err, errVolumeKeyRecordMissing) {
+		t.Fatalf("error = %v, want errVolumeKeyRecordMissing", err)
+	}
+	if exists, err := backend.Exists(ctx, path); err != nil || exists {
+		t.Fatalf("the lost record: exists = %v, %v, want it not written anew", exists, err)
+	}
+
+	if err := backend.Put(ctx, path, backup); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	if mustVolumeKey(t, restarted, "node-1", "fast") != want {
+		t.Fatal("the restored record gives another key")
+	}
+}
+
+// markerFailingBackend fails the write of every marker while err is set.
+type markerFailingBackend struct {
+	StorageBackend
+	err error
+}
+
+func (m *markerFailingBackend) PutIfAbsent(ctx context.Context, key string, data []byte) (bool, error) {
+	if m.err != nil && strings.HasPrefix(key, volumeKeyRecordTestRoot+volumeKeyRecordMarkerSuffix) {
+		return false, m.err
+	}
+	return m.StorageBackend.PutIfAbsent(ctx, key, data)
+}
+
+// TestVolumeKeyRecord_NoKeyWithoutTheMarker: a first unlock that stored the
+// record and not its marker gives no key. The next one keeps the record and
+// stores the marker, and from then on a lost record is noticed.
+func TestVolumeKeyRecord_NoKeyWithoutTheMarker(t *testing.T) {
+	parallelUnderFIPS(t)
+	ctx := context.Background()
+	backend := &markerFailingBackend{StorageBackend: NewMemoryBackend(), err: errStorageInject}
+	b := newVolumeKeyRecordBarrier(t, backend)
+	initBarrier(t, b)
+	if err := refusedVolumeKey(t, b, "node-1", "fast"); !errors.Is(err, errStorageInject) {
+		t.Fatalf("error = %v, want the storage fault", err)
+	}
+	paths := volumeKeyRecords(t, backend)
+	if len(paths) != 1 {
+		t.Fatalf("records after the fault: %v, want one", paths)
+	}
+	stored, err := backend.Get(ctx, paths[0])
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+
+	backend.err = nil
+	mustVolumeKey(t, b, "node-1", "fast")
+	after, err := backend.Get(ctx, paths[0])
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if !bytes.Equal(stored, after) {
+		t.Fatal("the record was written again")
+	}
+	if err := backend.Delete(ctx, paths[0]); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	if err := refusedVolumeKey(t, b, "node-1", "fast"); !errors.Is(err, errVolumeKeyRecordMissing) {
+		t.Fatalf("error = %v, want errVolumeKeyRecordMissing", err)
+	}
+}
+
 // TestVolumeKeyRecord_NamesWithSeparatorsStayApart: a node ID and a pool name
 // may hold a zero byte. Two pairs that read the same when a zero byte joins
 // them have records, identities and keys of their own.
@@ -531,8 +634,8 @@ func TestVolumeKeyRecord_RollbackStoppedAtAnyStep(t *testing.T) {
 		t.Fatalf("no stop left every record behind: most = %d, want %d", most, len(pools))
 	}
 
-	// The list, and the deletion of one record after the other.
-	for left := range 1 + len(pools) {
+	// The two lists, and the deletion of one record or marker after the other.
+	for left := range 2 + 2*len(pools) {
 		t.Run("next initialization stops after step "+strconv.Itoa(left), func(t *testing.T) {
 			b, store, dist := newUninitializedShamirBarrier(t, 2, 3)
 			if _, records := rollBack(t, store, b.config, dist, 0); records != len(pools) {
@@ -675,11 +778,12 @@ func TestVolumeKeyRecord_DeleteRootKeyKeepsARootKeyUnderThePrefix(t *testing.T) 
 	parallelUnderFIPS(t)
 	ctx := context.Background()
 	for name, tail := range map[string]string{
-		"a word":               "archive",
-		"a digest cut short":   strings.Repeat("0a", 31),
-		"more than a digest":   strings.Repeat("0a", 33),
-		"upper case hex":       strings.Repeat("0A", 32),
-		"a digest and a child": strings.Repeat("0a", 32) + "/root",
+		"a word":               volumeKeyRecordSuffix + "archive",
+		"a digest cut short":   volumeKeyRecordSuffix + strings.Repeat("0a", 31),
+		"more than a digest":   volumeKeyRecordSuffix + strings.Repeat("0a", 33),
+		"upper case hex":       volumeKeyRecordSuffix + strings.Repeat("0A", 32),
+		"a digest and a child": volumeKeyRecordSuffix + strings.Repeat("0a", 32) + "/root",
+		"a word like a marker": volumeKeyRecordMarkerSuffix + "archive",
 	} {
 		t.Run(name, func(t *testing.T) {
 			backend := NewMemoryBackend()
@@ -687,7 +791,7 @@ func TestVolumeKeyRecord_DeleteRootKeyKeepsARootKeyUnderThePrefix(t *testing.T) 
 			initBarrier(t, b)
 			mustVolumeKey(t, b, "node-1", "fast")
 
-			cfg := BarrierConfig{RootKeyPath: volumeKeyRecordTestRoot + volumeKeyRecordSuffix + tail}
+			cfg := BarrierConfig{RootKeyPath: volumeKeyRecordTestRoot + tail}
 			neighbour, err := NewStorageBarrier(testLogger(), backend, cfg, testSoftwareStrategy(t))
 			if err != nil {
 				t.Fatalf("NewStorageBarrier: %v", err)
@@ -702,7 +806,7 @@ func TestVolumeKeyRecord_DeleteRootKeyKeepsARootKeyUnderThePrefix(t *testing.T) 
 			if err := b.DeleteRootKey(ctx); err != nil {
 				t.Fatalf("DeleteRootKey: %v", err)
 			}
-			left, err := backend.List(ctx, volumeKeyRecordTestRoot+volumeKeyRecordSuffix)
+			left, err := backend.List(ctx, volumeKeyRecordTestRoot+".volume-key")
 			if err != nil {
 				t.Fatalf("List: %v", err)
 			}

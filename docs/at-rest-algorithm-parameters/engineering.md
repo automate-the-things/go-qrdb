@@ -125,14 +125,19 @@ it in the pool's volume key record (`volume_key_record.go`):
 | Content | `header \|\| identity`, sealed by the system barrier |
 | Identity | `len(node id) \|\| node id \|\| len(pool) \|\| pool`, each length 8 bytes, big-endian |
 | Written | at the pool's first unlock, before the key is derived, only if absent |
-| Deleted | with the root key it is sealed under (`DeleteRootKey`, a rolled-back Shamir initialization); only keys of exactly this form, so a root key whose own path starts with `<root key path>.volume-key.` is kept. The root key goes first; what a stopped deletion leaves is cleared when the next root key is created, before it is stored |
+| Marker | `<root key path>.volume-key-recorded.<the same digest>`, holding the sealed identity; written after the record and before the key is derived |
+| Deleted | record and marker, with the root key they are sealed under (`DeleteRootKey`, a rolled-back Shamir initialization); only keys of exactly these two forms, so a root key whose own path starts with `<root key path>.volume-key.` is kept. The root key goes first; what a stopped deletion leaves is cleared when the next root key is created, before it is stored |
 
 The record is read at every unlock. One that does not open, has no valid
 header or carries another identity is refused: the pool stays locked, the
 refusal is logged and audited as a failed `volume_unlock`, and the record is
-not replaced. The record is node-local, so it has no feature gate. A
-`volume.KeyProvider` a composer supplies derives its keys its own way and has
-no record. A system barrier with strategy `none` derives no volume key and
+not replaced. So is a pool that has the marker and no record: its record is
+lost, no new one is written, and the pool stays locked until the record is
+restored from a backup. A pool with neither counts as at its first unlock. The
+store cannot tell it from a pool of an earlier release, nor from one that lost
+both, and then the default header is recorded. Record and marker are
+node-local, so they have no feature gate. A `volume.KeyProvider` a composer
+supplies derives its keys its own way and has no record. A system barrier with strategy `none` derives no volume key and
 writes no record.
 
 A volume locked under the `v1` derivation does not open: nothing is migrated.
@@ -153,6 +158,8 @@ A volume locked under the `v1` derivation does not open: nothing is migrated.
 | `TestVolumeKeyRecord_ReadBackAfterReopen` (`pkg/seal`) | the record is written once, sealed, and gives the same key after a restart |
 | `TestVolumeKeyRecord_TamperedRecordRefused` (`pkg/seal`) | a changed record keeps its pool locked, and only that pool |
 | `TestVolumeKeyRecord_ContentRefused` (`pkg/seal`) | a record of another node or pool, or without a fitting header |
+| `TestVolumeKeyRecord_LostRecordKeepsThePoolLocked` (`pkg/seal`) | a pool whose record was deleted after an unlock stays locked and gets no new record; with the record restored it has its key |
+| `TestVolumeKeyRecord_NoKeyWithoutTheMarker` (`pkg/seal`) | no key is given before the marker is stored |
 | `TestVolumeKeyRecord_RolledBackInitialization` (`pkg/seal`) | a rolled-back initialization leaves no record behind |
 | `TestVolumeKeyRecord_RollbackStoppedAtAnyStep` (`pkg/seal`) | a rollback stopped after any step that follows the deletion of the root key, and an initialization stopped while it clears what was left: the next start initializes and unlocks |
 | `TestVolumeKeyRecord_LostInitializationRaceKeepsTheRecords` (`pkg/seal`) | an initializer that lost to another one clears none of its records |
