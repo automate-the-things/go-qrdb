@@ -13,12 +13,13 @@
 
 // Object form. SealObject and OpenObject seal a whole object (for
 // example an SST in an object store) in the encfs layout: the QENC
-// header (version 1, flags 0, block size 4096, the barrier-wrapped
-// per-object 32-byte DEK) followed by BlockSize plaintext chunks, each
-// stored as [nonce 12 | ciphertext | tag 16]. Unlike an encfs file,
-// every block's AEAD additional data binds it to the object:
+// header (version 2, flags 0, block size 4096, the algorithm header, the
+// barrier-wrapped per-object 32-byte DEK) followed by BlockSize plaintext
+// chunks, each stored as [nonce 12 | ciphertext | tag 16] under the AEAD the
+// algorithm header names. Unlike an encfs file, every block's AEAD additional
+// data binds it to the object:
 //
-//	"QOBJ" || uint32 LE len(objName) || objName || uint64 LE block index || final
+//	algorithm header || "QOBJ" || uint32 LE len(objName) || objName || uint64 LE block index || final
 //
 // where final is one byte, 1 for the last block and 0 otherwise. Block
 // reorder, truncation at a block boundary, appended blocks and a whole
@@ -60,7 +61,7 @@ func SealObject(barrier barrierKEK, objName string, plaintext []byte) ([]byte, e
 	if err != nil {
 		return nil, err
 	}
-	c, err := newBlockCrypto(h.DEK[:])
+	c, err := newBlockCrypto(h.Algorithms, h.DEK[:])
 	if err != nil {
 		return nil, err
 	}
@@ -109,7 +110,7 @@ func OpenObject(barrier barrierKEK, objName string, sealed []byte) ([]byte, erro
 	if err != nil {
 		return nil, err
 	}
-	c, err := newBlockCrypto(h.DEK[:])
+	c, err := newBlockCrypto(h.Algorithms, h.DEK[:])
 	if err != nil {
 		return nil, err
 	}
@@ -130,8 +131,9 @@ func OpenObject(barrier barrierKEK, objName string, sealed []byte) ([]byte, erro
 
 // ObjectLogicalSize returns the plaintext size of a sealed object from
 // its first fixedHeaderSize (64) bytes and its stored size, without the
-// barrier. The header is checked as FS.Stat checks it; the size is not
-// authenticated (OpenObject does that).
+// barrier. The version and the algorithm header are checked as OpenObject
+// checks them; neither they nor the size are authenticated (OpenObject does
+// that).
 func ObjectLogicalSize(fixedHeader []byte, physicalSize int64) (int64, error) {
 	if len(fixedHeader) < fixedHeaderSize {
 		return 0, ErrTruncatedHeader
@@ -141,6 +143,9 @@ func ObjectLogicalSize(fixedHeader []byte, physicalSize int64) (int64, error) {
 	}
 	if fixedHeader[offVersion] != headerVersion {
 		return 0, ErrUnsupportedVersion
+	}
+	if _, err := readAlgorithmHeader(fixedHeader[offReserved : offReserved+lenReserved]); err != nil {
+		return 0, err
 	}
 	headerSize := int64(binary.LittleEndian.Uint16(fixedHeader[offHeaderSize:]))
 	if headerSize < fixedHeaderSize || headerSize > maxHeaderSize {

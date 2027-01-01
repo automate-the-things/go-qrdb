@@ -27,17 +27,25 @@
 //	                            framed log has not yet synced its header
 //	                            and commit slots; only such a file may be
 //	                            recovered as an empty log)
-//	4       1     version       = 0x01
-//	5       1     flags         (reserved, MUST be 0)
+//	4       1     version       = 0x02; any other is refused
+//	5       1     flags         (bit 0: framed log layout)
 //	6       2     header_size   = 64 + len(wrapped_dek)
 //	8       4     block_size    = 4096
 //	12      4     wrapped_dek_size
-//	16      48    reserved      (zero)
-//	64      N     wrapped_dek   (sealed by barrier)
+//	16      48    algorithms    (algorithm header, then zero)
+//	64      N     wrapped_dek   (dek | flags | algorithm header,
+//	                            sealed by barrier)
 //	64+N    *     payload       (sequence of encrypted blocks)
 //
-// Each payload block is at most BlockSize plaintext bytes encrypted
-// with AES-256-GCM. On disk a block is laid out as:
+// The algorithm header (pkg/crypto/algparams) names the AEAD the payload is
+// sealed under. New files name AES-256-GCM. An open uses the AEAD the file
+// names and tries no other one. The header's length varies with the names in
+// it; one longer than the 48 bytes is refused. It is stored in the clear, so
+// the wrapped DEK carries a copy, and a header that differs from its copy is
+// refused.
+//
+// Each payload block is at most BlockSize plaintext bytes. Its additional
+// data starts with the algorithm header. On disk a block is laid out as:
 //
 //	[ nonce (12B) | ciphertext (1..BlockSize bytes) | tag (16B) ]
 //

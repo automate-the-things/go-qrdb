@@ -239,7 +239,7 @@ func TestNewReadFile_NegativePayload(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newHeader: %v", err)
 	}
-	crypto, err := newBlockCrypto(h.DEK[:])
+	crypto, err := newBlockCrypto(h.Algorithms, h.DEK[:])
 	if err != nil {
 		t.Fatalf("newBlockCrypto: %v", err)
 	}
