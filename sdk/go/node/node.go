@@ -6306,15 +6306,17 @@ func buildClusteredHost(
 
 // buildClusteredRaftConfigs derives the quicraft host configuration, KV shard
 // configuration and host options from the qrdb config and the initial member
-// set. It opens no socket.
+// set. It opens no socket, but it reads the data directory: the Raft log of a
+// founder that would have no transport, and the members file of a node that
+// joined.
 //
 // cluster.HasTransport decides whether the host has a Raft transport: a node
 // that names other members or joins does, and so does a founder alone in
 // members that can admit a second one. A founder it would give none keeps the
 // transport when its Raft log, which systemBarrier opens, says it has admitted
-// a member: that shard has no quorum without one. A host built WithoutTransport has no
-// network at all, which is the precondition for both transport-less Raft
-// tunings — see cluster.TransportlessRTTMillisecond and
+// a member: that shard has no quorum without one. A host built
+// WithoutTransport has no network at all, which is the precondition for both
+// transport-less Raft tunings — see cluster.TransportlessRTTMillisecond and
 // cluster.SingleNodeElectionRTT (go-qrdb#250).
 //
 // On a host with a transport go-quicraft admits a member by its node identity
@@ -6457,7 +6459,12 @@ func buildClusteredRaftConfigs(
 		}
 		if namesOthers {
 			if err := clusterenroll.AddJoinedMemberIdentities(dataDir, identities); err != nil {
-				return quicraftconfig.HostConfig{}, quicraftconfig.Config{}, nil, err
+				return quicraftconfig.HostConfig{}, quicraftconfig.Config{}, nil,
+					&ConfigError{
+						Field:   "raft.member_identities",
+						Message: "the members recorded when this node joined: " + err.Error(),
+						Err:     err,
+					}
 			}
 		}
 		shardCfg.MemberIdentities = identities

@@ -18,6 +18,7 @@ package node
 import (
 	"context"
 	"crypto/tls"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"net"
@@ -1371,6 +1372,32 @@ func TestClusteredNode_UnsealRetriesAfterACancelledBoot_TenantBarriersSealed(t *
 		if tb.IsSealed() {
 			t.Fatalf("tenant %s barrier must be unsealed after the retried boot completes", id)
 		}
+	}
+}
+
+// TestFormation_BrokenJoinMembersFileIsAConfigError: a joined node whose record
+// of the members it was told of cannot be read fails with the configuration
+// error a broken raft.member_identities gives, and says which of the two it is.
+func TestFormation_BrokenJoinMembersFileIsAConfigError(t *testing.T) {
+	der, _ := selfSignedIdentity(t)
+	mtls := &RaftMTLSConfig{Cert: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})}
+	cfg := tuningTestConfig(t)
+	cfg.Raft.RaftAddress, cfg.Raft.ListenAddress = "127.0.0.1:63901", "127.0.0.1:63901"
+	if err := os.WriteFile(filepath.Join(cfg.Raft.DataDir, "join-members"), []byte("2=not-an-identity\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	_, _, _, err := buildClusteredRaftConfigs(cfg, threeMembers(), mtls, nil)
+	var cfgErr *ConfigError
+	if !errors.As(err, &cfgErr) || cfgErr.Field != "raft.member_identities" {
+		t.Fatalf("err = %v, want a *ConfigError for raft.member_identities", err)
+	}
+	var formatErr *cluster.MemberIdentityFormatError
+	if !errors.As(err, &formatErr) {
+		t.Errorf("err = %v does not carry the *cluster.MemberIdentityFormatError", err)
+	}
+	if !strings.Contains(cfgErr.Message, "recorded when this node joined") {
+		t.Errorf("message %q does not say that the recorded members are at fault", cfgErr.Message)
 	}
 }
 
