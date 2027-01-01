@@ -289,8 +289,8 @@ func TestTransport_Connect_StalledProbesSpendBoundAcrossAttempts(t *testing.T) {
 			t.Fatalf("Connect: %v (%T); want *transport.ConnectionError", err, err)
 		}
 		var bound *connectBoundError
-		if !errors.As(err, &bound) {
-			t.Fatalf("Connect: %v; want a *connectBoundError", err)
+		if !errors.As(connErr, &bound) {
+			t.Fatalf("Connect: %v; want a *transport.ConnectionError wrapping a *connectBoundError", err)
 		}
 		if bound.Attempts < 2 {
 			t.Errorf("Attempts = %d, want >= 2", bound.Attempts)
@@ -400,7 +400,9 @@ func TestTransport_Connect_GivesUpWhenCallerBoundIsSpent(t *testing.T) {
 		if !errors.As(err, &connErr) {
 			t.Fatalf("Connect error = %T (%v), want *transport.ConnectionError", err, err)
 		}
-		if !errors.Is(err, context.DeadlineExceeded) {
+		// connErr and not err: the last attempt's failure, which err carries
+		// too, is a ConnectionError of its own, without the deadline.
+		if !errors.Is(connErr, context.DeadlineExceeded) {
 			t.Errorf("Connect error = %v, want it to wrap context.DeadlineExceeded", err)
 		}
 		var appErr *quicgo.ApplicationError
@@ -433,7 +435,7 @@ func TestTransport_Connect_HonoursCallerContextDeadline(t *testing.T) {
 		elapsed := time.Since(start)
 
 		var connErr *transport.ConnectionError
-		if !errors.As(err, &connErr) || !errors.Is(err, context.DeadlineExceeded) {
+		if !errors.As(err, &connErr) || !errors.Is(connErr, context.DeadlineExceeded) {
 			t.Fatalf("Connect error = %v, want a *transport.ConnectionError wrapping context.DeadlineExceeded", err)
 		}
 		if elapsed != bound {
