@@ -623,7 +623,7 @@ func TestUpdateRole_LostAnswerDoesNotUndoALaterEdit(t *testing.T) {
 }
 
 // A rename to b commits and loses its answer. The role is then renamed to c
-// and back to b while the update decides what to remove: b's entry is live.
+// and back to b before the update reads the record back: b's entry is live.
 func TestUpdateRole_NameTakenAgainKeepsItsEntry(t *testing.T) {
 	f := newRenameFixture(t, true)
 	f.kv.swap = func(_ context.Context, op func() (bool, error)) (bool, error) {
@@ -631,21 +631,14 @@ func TestUpdateRole_NameTakenAgainKeepsItsEntry(t *testing.T) {
 		if swapped, err := op(); err != nil || !swapped {
 			t.Errorf("swap = %t, %v, want it to commit", swapped, err)
 		}
-		if err := f.rename(f.other, "c"); err != nil {
-			t.Errorf("rename to c: %v", err)
+		for _, name := range []string{"c", "b"} {
+			if err := f.rename(f.other, name); err != nil {
+				t.Errorf("rename to %s: %v", name, err)
+			}
 		}
 		return false, errInjectedWrite
 	}
-	f.kv.remove = func(_ context.Context, op func() (bool, error)) (bool, error) {
-		f.kv.remove = nil
-		if err := f.rename(f.other, "b"); err != nil {
-			t.Errorf("rename back to b: %v", err)
-		}
-		return op()
-	}
 	requireReported(t, f.rename(f.svc, "b"))
-	stored := mustGet(t, f.svc, f.role.ID)
-	if got, err := f.svc.GetRoleByName(context.Background(), "acme", stored.Name); err != nil || got.ID != f.role.ID {
-		t.Errorf("GetRoleByName(%q) = %v, %v, want the role", stored.Name, got, err)
-	}
+	f.requireEntries(t, map[string]bool{"b": true})
+	requireNames(t, f.svc, f.role.ID, "b", "c")
 }
