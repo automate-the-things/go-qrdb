@@ -25,6 +25,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -421,6 +422,20 @@ func TestVlogAddCosignaturesCommand(t *testing.T) {
 	}
 	if _, err := cli.run("table", "add-cosignatures", "--log", "ledger", "--checkpoint", "-"); err == nil {
 		t.Fatal("an empty checkpoint was accepted")
+	}
+}
+
+// TestParseVlogCosigner_ReadsEveryField reads a key of each type, with the
+// fields in two orders, as the SDK's key.
+func TestParseVlogCosigner_ReadsEveryField(t *testing.T) {
+	for value, want := range map[string]sdk.VlogCosignerKey{
+		"name=w1.example.com,party=p1,type=ed25519,key=AQI=":   {Name: "w1.example.com", Party: "p1", Type: "ed25519", PublicKey: []byte{1, 2}},
+		"key=AwQ=,type=ml-dsa-44,party=p2,name=w2.example.com": {Name: "w2.example.com", Party: "p2", Type: "ml-dsa-44", PublicKey: []byte{3, 4}},
+	} {
+		got, err := parseVlogCosigner(value)
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("parseVlogCosigner(%q) = %+v, %v; want %+v", value, got, err, want)
+		}
 	}
 }
 
