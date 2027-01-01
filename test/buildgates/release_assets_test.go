@@ -35,6 +35,7 @@ import (
 	"testing"
 
 	gocodecyaml "github.com/jeremyhahn/go-codec/pkg/yaml"
+
 	"github.com/jeremyhahn/go-qrdb/pkg/testutil/command"
 	"github.com/jeremyhahn/go-qrdb/pkg/testutil/testfs"
 )
