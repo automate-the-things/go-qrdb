@@ -311,6 +311,79 @@ func TestOwnerKey_OpenSeedsInvocationCounter(t *testing.T) {
 	}
 }
 
+// TestOwnerKey_HasNoRecoveryDomain tries every operation of the recovery domain
+// on an owner-key barrier. Each is refused and the owner's key still opens it.
+func TestOwnerKey_HasNoRecoveryDomain(t *testing.T) {
+	parallelUnderFIPS(t)
+	ctx := context.Background()
+	base := NewMemoryBackend()
+	owner := newOwnerKeyTestKey("owner")
+	b, _ := sealedForKeys(t, base, owner)
+	f := &holderFixture{t: t, b: b, dist: newCaptureDistributor(), verifier: newTestVerifier()}
+	f.dist.setHolders(DomainRecovery, "r1", "r2", "r3")
+	b.SetCeremonyDistributor(f.dist)
+	b.SetHolderVerifier(f.verifier)
+	if err := owner.openBarrier(t, b); err != nil {
+		t.Fatalf("open: %v", err)
+	}
+
+	t.Run("generate", func(t *testing.T) {
+		_, err := b.GenerateRecoveryKeys(ctx, 2, "")
+		wantErrorType[*OwnerKeyCeremonyRequiredError](t, "GenerateRecoveryKeys", err)
+		if exists, err := b.HasRecoveryKeys(ctx); err != nil || exists {
+			t.Fatalf("HasRecoveryKeys = %v, %v after the refusal", exists, err)
+		}
+	})
+
+	// A recovery wrap with working shares, stored past GenerateRecoveryKeys.
+	rootKey, err := b.masterKeyBuffer(ctx)
+	if err != nil {
+		t.Fatalf("read the root key: %v", err)
+	}
+	defer rootKey.Destroy()
+	if _, err := b.redistributeTo(ctx, b, DomainRecovery, rootKey, 2, "", nil, 0); err != nil {
+		t.Fatalf("store a recovery wrap: %v", err)
+	}
+
+	t.Run("export", func(t *testing.T) {
+		blob, err := b.ExportRecoveryKeyring(ctx)
+		wantErrorType[*OwnerKeyCeremonyRequiredError](t, "ExportRecoveryKeyring", err)
+		if blob != nil {
+			t.Fatalf("a refused export returned %d bytes", len(blob))
+		}
+	})
+	t.Run("import", func(t *testing.T) {
+		blob := mutateKeyring(t, exportedRecoveryKeyring(t), func(sealed *SealedRootKey, _ *wrappedRootKey) {
+			sealed.Strategy = StrategyOwnerKey
+		})
+		dst := newKeyringDestination(t)
+		wantErrorType[*OwnerKeyCeremonyRequiredError](t, "ImportRecoveryKeyring", dst.ImportRecoveryKeyring(ctx, blob))
+		assertNothingImported(t, "owner-key keyring", dst)
+	})
+	if err := b.Seal(); err != nil {
+		t.Fatalf("Seal: %v", err)
+	}
+	t.Run("recover", func(t *testing.T) {
+		restarted, _ := newOwnerKeyTestBarrier(t, base)
+		restarted.SetHolderVerifier(f.verifier)
+		for name, sealed := range map[string]*StorageBarrier{"same process": b, "restarted": restarted} {
+			rf := &holderFixture{t: t, b: sealed, dist: f.dist, verifier: f.verifier}
+			for _, holder := range []string{"r1", "r2"} {
+				_, err := rf.submit(DomainRecovery, OpRecover, holder)
+				wantErrorType[*OwnerKeyCeremonyRequiredError](t, name+": a recovery share", err)
+			}
+			wantSealed(t, sealed)
+			if got := rf.openRounds(); got != 0 {
+				t.Fatalf("%s: %d rounds are open after the refusals, want 0", name, got)
+			}
+		}
+	})
+	if err := owner.openBarrier(t, b); err != nil {
+		t.Fatalf("the owner after the refusals: %v", err)
+	}
+	wantOpenWithRecord(t, b)
+}
+
 // TestOwnerKey_SealBeginsWhileShamirIsConfigured begins owner-key seals while
 // another goroutine sets the barrier's Shamir configuration. The race detector
 // judges it: a begin reads only the settings that never change.

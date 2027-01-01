@@ -96,6 +96,9 @@ big-endian. A wrap therefore opens for one barrier, one node and one entry.
   `*OwnerKeyCeremonyRequiredError`: no credential opens it at the node.
   `ImportSealedBlob` refuses its sealed blob the same way, because the blob
   carries none of the wraps.
+- It has no recovery domain. `GenerateRecoveryKeys`, `ExportRecoveryKeyring`,
+  `ImportRecoveryKeyring` and a holder's share for a recovery are refused the
+  same way; the owner's recovery key is an entry of the list.
 - The caller decides who may begin and finish a seal or an open.
 - The storage backend must support guarded batches.
 
