@@ -620,6 +620,7 @@ the server has given it an authorizer.
 | `{"replica_id", "system_node"}` | `200` → `{"status":"ok"}` — the node admitted as that replica of the system shard is, or with `false` is not, one of the system tenant's |
 | `system_node` missing | `400` — the verb never guesses the value |
 | no standing admission has that replica number | `404` — `*service.UnknownReplicaError` |
+| `false` for a node that holds a replica of the system shard | `409` — `*service.SystemNodeMemberError`; remove the node first |
 | the caller is of another tenant, or lacks `admin:system_node` | `403` |
 | member-side CSR join not configured on this node | `501` — `*service.ClusterJoinTokenNotConfiguredError` |
 
@@ -636,6 +637,11 @@ second tells its outcome.
 | QUIC | `admin.SetSystemNode` |
 | MCP | the `qrdb_set_system_node` tool |
 | Embedded | direct in-process call, no serialization |
+
+An add of a voter to the system shard, or a promotion there, for a node that is
+not recorded answers `409` with `*service.NotSystemNodeError`; in Go both
+refusals are `*transport.NotSystemNodeError` and
+`*transport.SystemNodeMemberError` on every transport.
 
 In Go a caller type-asserts `client.Admin().(transport.SystemNodeSetter)`; the
 CLI is `qrdb admin member system-node` ([cli.md](cli.md)).

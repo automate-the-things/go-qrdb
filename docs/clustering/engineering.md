@@ -106,6 +106,50 @@ cannot be written after a committed add is logged and does not fail the add:
 committed membership answers first from then on. See
 [architecture.md](architecture.md#the-join-ledger).
 
+**Votes in the system shard** (`pkg/service/system_vote.go`,
+[architecture.md](architecture.md#who-votes-in-the-system-shard)).
+`checkSystemVote` stands before the two proposals that end in a vote there,
+`addMember` and `promoteMember` (which `PromoteMemberAttested` uses too), after
+the identity is resolved and on the node that proposes, which is the shard's
+leader. It asks `MemberLedger.IsSystemNode`, which wants the record at the
+replica's address to name the same replica number and the same identity. No
+ledger, a read that fails and a record that differs all refuse. Rebalance
+refuses the system shard, and the promoters of ready replicas
+(`raftPromoter`, `maybePromoteReadyObservers`) act on other shards only, so no
+other path ends in such a vote.
+
+`SetSystemNode` refuses to take the record from a member, and
+`beginSystemVote` closes the gap between an add's check and its commit: an add
+of a voter announces itself before it reads the ledger and until its outcome is
+settled, and a withdrawal looks at both the announced adds and the membership
+under the same lock. A follower forwards a withdrawal to the leader, which is
+where the adds are.
+
+`lifecycle.StartClusterJoin` writes the founders' records
+(`recordFoundingNodes`): each node passes the identities it founds the system
+shard with as `ClusterJoinConfig.FoundingIdentities`, and it records those that
+the committed membership holds as voters with that same identity. A node that
+joins founds nothing and passes none. The write is repeated at each start and
+leaves a record that is there as it is.
+
+Dynamic membership asks for a voter first and adds the node with
+`AddObserverMember` when the answer is `*transport.NotSystemNodeError`, and
+only then. An observer that departs is removed as a voter is:
+`AdminClient.Peers`, which the reconfigurer asks, lists both.
+
+**What an observer's routing asks.** The values come from the node's own copy
+of the system shard. Who else has to answer depends on the read:
+
+| Read | Needs a leader |
+|---|---|
+| a database's placement (`placement.Store.Get`, `List`), a member record and its address (`replicaforward` through `ListMembers`), a tenant's home | yes: a linearizable read of the own copy, which asks the leader for its index first |
+| the watches that feed the placement and member caches, the leader this node knows | no |
+| a read asked for with `eventual` consistency | no |
+
+So an observer routes as a voter that does not lead does. It goes on answering
+eventual reads while the system shard has no leader, and the linearizable ones
+wait for one.
+
 Every add then goes through go-quicraft's `*WithIdentity` API
 (`raftadmin.Host.RequestAddNodeWithIdentity`, `RequestAddObserverWithIdentity`);
 the identity-less forms are not called. The dedicated-shard
@@ -700,9 +744,10 @@ reason: it adds a replica as a non-voting observer through `host.
 RequestAddObserverWithIdentity` (go-quicraft's own observer-add primitive)
 rather than `RequestAddNodeWithIdentity`, with every other check
 (`admitReplica`'s feature-gate admission, `ResolveMemberIdentity`'s
-committed-identity resolution) shared verbatim with `AddMember`. A plain
-`AddMember` always produces a voter, so this is the one way to create an
-observer for `PromoteMember` to promote.
+committed-identity resolution) shared verbatim with `AddMember`. `AddMember`
+makes a voter or is refused, so this is the one way to create an observer for
+`PromoteMember` to promote, and in the system shard the one way to add a node
+that is no system node.
 
 `ListPendingJoinRequests`/`ApproveJoinRequest`/`RejectJoinRequest` are
 `service.JoinRequestReviewer`, a third capability interface over the SAME
