@@ -34,7 +34,7 @@ func quotaBundle(t *testing.T, limit int64) (*DatabaseServices, *quota.Accountan
 	acct, _ := newTestAccountant(t, nil)
 	r := &restServiceRegistry{accountant: acct, systemTenant: tenantid.System}
 	svcs := &DatabaseServices{KV: kv, Collection: service.NewCollectionService(kv)}
-	info := &tenant.TenantInfo{ID: "t1", Quotas: &quota.Quotas{MaxStorageBytes: limit}}
+	info := &tenant.TenantInfo{ID: "t1", Quotas: &quota.Quotas{MaxStorageBytes: new(int64(limit))}}
 	return r.applyQuota(svcs, "t1", info), acct
 }
 

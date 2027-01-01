@@ -57,7 +57,7 @@ func TestReplicaResourceStrings(t *testing.T) {
 }
 
 func TestReplicaResourceLimits(t *testing.T) {
-	q := &Quotas{MaxReplicasPerGroup: 3, MaxTotalReplicas: 9}
+	q := &Quotas{MaxReplicasPerGroup: new(int64(3)), MaxTotalReplicas: new(int64(9))}
 	if got, err := q.Limit(ResourceReplicasPerGroup); err != nil || got != 3 {
 		t.Errorf("Limit(ResourceReplicasPerGroup) = %d, %v; want 3, nil", got, err)
 	}
@@ -112,17 +112,17 @@ func TestResourceStringUnknownValue(t *testing.T) {
 
 func TestQuotasLimitReturnsCorrectFieldForEachResource(t *testing.T) {
 	q := &Quotas{
-		MaxDatabases:    1,
-		MaxRaftGroups:   2,
-		MaxCollections:  3,
-		MaxKeys:         4,
-		MaxStorageBytes: 5,
-		MaxUsers:        6,
-		MaxRoles:        7,
-		MaxCertificates: 8,
-		MaxBackups:      9,
-		MaxVectorDims:   10,
-		MaxTSMetrics:    11,
+		MaxDatabases:    new(int64(1)),
+		MaxRaftGroups:   new(int64(2)),
+		MaxCollections:  new(int64(3)),
+		MaxKeys:         new(int64(4)),
+		MaxStorageBytes: new(int64(5)),
+		MaxUsers:        new(int64(6)),
+		MaxRoles:        new(int64(7)),
+		MaxCertificates: new(int64(8)),
+		MaxBackups:      new(int64(9)),
+		MaxVectorDims:   new(int64(10)),
+		MaxTSMetrics:    new(int64(11)),
 	}
 	tests := []struct {
 		resource Resource

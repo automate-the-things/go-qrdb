@@ -178,7 +178,8 @@ qrdb tenant update-quotas acme \
      --max-databases 20 --max-storage-bytes 107374182400 --max-total-replicas 9
 ```
 
-`-1` means unlimited; `0` means use the system default.
+`-1` means unlimited and `0` means none. A quota that is left out is the
+deployment's default.
 
 Entitlements are checked **before** quotas, so a tenant with no entitlement for
 a tier is refused without the counters being consulted at all.
