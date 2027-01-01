@@ -218,7 +218,8 @@ func (r *Registry) declare(owner string, dimensions []Dimension) error {
 
 // AddCount adds the count of owner to the registered quota name: the use of
 // the quota is the sum of its counts, and each owner counts only what it
-// created. It returns *RegistryClosedError after the close,
+// created. The count of the dimension's own owner is its Count, as if Register
+// had declared it. It returns *RegistryClosedError after the close,
 // *UnknownDimensionError for a name nobody registered,
 // *UnlimitedDimensionError for a DimensionUsage, *DuplicateDimensionError for
 // a second count of one owner, and *DimensionNameError for a dimension that
@@ -256,6 +257,9 @@ func (r *Registry) addCount(owner, name string, count CountFunc) error {
 		}
 	}
 	entry.counts = append(entry.counts, dimensionCount{owner: owner, count: count})
+	if owner == entry.owner {
+		entry.Count = count
+	}
 	return nil
 }
 
