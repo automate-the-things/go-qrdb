@@ -38,6 +38,27 @@ type tenantRecordSwapper interface {
 	CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error)
 }
 
+// storedTenant is a tenant record as it is stored: the tenant, and what only
+// this package's usage accounting reads of it.
+type storedTenant struct {
+	*TenantInfo
+
+	RolesWithoutOwner bool `json:"roles_without_owner,omitempty"`
+}
+
+func encodeTenantRecord(info *TenantInfo) ([]byte, error) {
+	return json.Marshal(storedTenant{TenantInfo: info, RolesWithoutOwner: info.rolesWithoutOwner})
+}
+
+func decodeTenantRecord(data []byte) (*TenantInfo, error) {
+	stored := storedTenant{TenantInfo: &TenantInfo{}}
+	if err := json.Unmarshal(data, &stored); err != nil {
+		return nil, err
+	}
+	stored.rolesWithoutOwner = stored.RolesWithoutOwner
+	return stored.TenantInfo, nil
+}
+
 // tenantRecordReader is what each tenant service contributes to
 // swapTenantRecord.
 type tenantRecordReader interface {
@@ -108,7 +129,7 @@ func swapTenantRecord(ctx context.Context, r tenantRecordReader, swapper tenantR
 		}
 		info.UpdatedAt = time.Now().UTC()
 
-		next, err := json.Marshal(info)
+		next, err := encodeTenantRecord(info)
 		if err != nil {
 			serr := &StoreError{Op: "marshal", Err: err}
 			settle(serr)
@@ -351,41 +372,75 @@ func setUsage(resource quota.Resource, value int64) tenantRecordMutation {
 	}
 }
 
-// errUsageMoved ends a raiseUsage whose counter changed since it was read.
+// errUsageMoved ends a recordCount whose counter changed since it was read.
 var errUsageMoved = errors.New("tenant: quota usage changed since it was read")
 
-// raiseUsage sets the counter from the value it was read at to the counted
-// one, and refuses with errUsageMoved when the committed counter is no longer
-// that value: a create or a delete moved it, so the count may be stale.
-func raiseUsage(resource quota.Resource, from, to int64) tenantRecordMutation {
-	set := setUsage(resource, to)
+// recordedUsage returns the usage counter info holds for resource.
+func recordedUsage(info *TenantInfo, resource quota.Resource) (int64, error) {
+	if info.Quotas == nil {
+		return 0, nil
+	}
+	usage, err := info.Quotas.CurrentUsage(resource)
+	if err != nil {
+		return 0, &StoreError{Op: "count-quota-usage", Err: err}
+	}
+	return usage, nil
+}
+
+// mayCountOwner reports whether info's usage of resource may still hold a slot
+// for the built-in Owner: nothing notes yet that it does not.
+func mayCountOwner(info *TenantInfo, resource quota.Resource) bool {
+	return resource == quota.ResourceRoles && !info.rolesWithoutOwner
+}
+
+// recordCount moves the counter from the value it was read at to the one the
+// count calls for, and refuses with errUsageMoved when the committed counter
+// is no longer that value: a create or a delete moved it, so the count may be
+// stale. countsOwner is mayCountOwner of the record as read, which the first
+// count to commit ends.
+func recordCount(resource quota.Resource, from, to int64, countsOwner bool) tenantRecordMutation {
 	return func(info *TenantInfo) (func(error), error) {
-		var current int64
-		if info.Quotas != nil {
-			var err error
-			if current, err = info.Quotas.CurrentUsage(resource); err != nil {
-				return nil, &StoreError{Op: "count-quota-usage", Err: err}
-			}
+		current, err := recordedUsage(info, resource)
+		if err != nil {
+			return nil, err
 		}
-		if current != from {
+		if current != from || mayCountOwner(info, resource) != countsOwner {
 			return nil, errUsageMoved
 		}
-		return set(info)
+		if countsOwner {
+			info.rolesWithoutOwner = true
+		}
+		if to == from {
+			return nil, nil
+		}
+		return setUsage(resource, to)(info)
 	}
 }
 
 // usageRecord is the part of a tenant service countUsage needs.
 type usageRecord interface {
-	GetQuotaUsage(ctx context.Context, tenantID string, resource quota.Resource) (int64, error)
+	tenantRecordReader
 	swapRecord(ctx context.Context, tenantID string, mutate tenantRecordMutation) (*TenantInfo, error)
 }
 
 // countUsage is CountQuotaUsage's write. The counter is read before the
 // count, so an object deleted after it was counted has moved the counter by
 // the time the count is written, and the count is taken again.
+//
+// Role counts once included the built-in Owner. The first count of a record
+// that may come from then lowers a counter above what exists by that one slot,
+// in the write that notes it on the record: any further units above the count
+// are the reservations of creates in flight, and stay.
 func countUsage(ctx context.Context, r usageRecord, tenantID string, resource quota.Resource, count func(context.Context) (int64, error)) error {
+	if tenantID == "" {
+		return ErrEmptyTenantID
+	}
 	for attempt := 1; attempt <= maxTenantUpdateAttempts; attempt++ {
-		recorded, err := r.GetQuotaUsage(ctx, tenantID, resource)
+		_, info, err := r.readTenantRecord(ctx, tenantID)
+		if err != nil {
+			return err
+		}
+		recorded, err := recordedUsage(info, resource)
 		if err != nil {
 			return err
 		}
@@ -393,10 +448,14 @@ func countUsage(ctx context.Context, r usageRecord, tenantID string, resource qu
 		if err != nil {
 			return &StoreError{Op: "count-quota-usage", Err: err}
 		}
-		if existing <= recorded {
+		usage, countsOwner := max(recorded, existing), mayCountOwner(info, resource)
+		if countsOwner && recorded > existing {
+			usage = recorded - 1
+		}
+		if usage == recorded && !countsOwner {
 			return nil
 		}
-		_, err = r.swapRecord(ctx, tenantID, raiseUsage(resource, recorded, existing))
+		_, err = r.swapRecord(ctx, tenantID, recordCount(resource, recorded, usage, countsOwner))
 		if !errors.Is(err, errUsageMoved) {
 			return err
 		}

@@ -85,6 +85,7 @@ type releaseFixture struct {
 	logs    *bytes.Buffer
 	// deleteLimit is the deadline of the caller of a delete.
 	deleteLimit time.Duration
+	roles       role.RoleServicer
 	// stopNode ends the context the releases run under.
 	stopNode context.CancelFunc
 	// create makes an object of the resource and returns its delete.
@@ -128,6 +129,7 @@ func newReleaseFixture(t *testing.T, limit int64) *releaseFixture {
 	if err != nil {
 		t.Fatalf("role.NewStore: %v", err)
 	}
+	f.roles = roles
 	f.create = map[quota.Resource]func(*testing.T, string) func() error{
 		quota.ResourceUsers: func(t *testing.T, name string) func() error {
 			t.Helper()
@@ -197,6 +199,65 @@ func forEachIdentityResource(t *testing.T, test func(t *testing.T, resource quot
 	for _, resource := range []quota.Resource{quota.ResourceUsers, quota.ResourceRoles} {
 		t.Run(resource.String(), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) { test(t, resource) })
+		})
+	}
+}
+
+// A stored tenant whose role counter holds a slot for the built-in Owner can
+// create as many custom roles as its limit names. The slot of a create in
+// progress stays taken.
+func TestIdentityQuota_AnOlderRecordFreesTheOwnersSlot(t *testing.T) {
+	for name, tc := range map[string]struct {
+		record string
+		usage  int64 // with the one role that fits
+	}{
+		"Owner alone": {
+			record: `{"id":"acme","name":"Acme","isolation_type":"prefix","status":"active","quotas":{"max_roles":1,"current_roles":1}}`,
+			usage:  1,
+		},
+		"a create in progress": {
+			record: `{"id":"acme","name":"Acme","isolation_type":"prefix","status":"active","quotas":{"max_roles":2,"current_roles":2}}`,
+			usage:  2,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx := tenant.WithTenantID(context.Background(), "acme")
+				f := newReleaseFixture(t, 1)
+				owner := role.OwnerRole("acme")
+				if _, err := f.roles.CreateRole(ctx, &role.CreateRoleRequest{
+					ID: owner.ID, Name: owner.Name, TenantID: "acme", Permissions: owner.Permissions,
+				}); err != nil {
+					t.Fatalf("CreateRole(%s): %v", owner.Name, err)
+				}
+				if err := f.kv.Put(ctx, tenant.MetadataKey("acme"), []byte(tc.record)); err != nil {
+					t.Fatalf("Put: %v", err)
+				}
+
+				remove := f.create[quota.ResourceRoles](t, "one")
+				f.requireUsage(t, quota.ResourceRoles, tc.usage)
+				requireRefused := func(name string) {
+					t.Helper()
+					_, err := f.roles.CreateRole(ctx, &role.CreateRoleRequest{
+						Name: name, TenantID: "acme", Permissions: []permission.Permission{permission.UsersRead},
+					})
+					var exceeded *quota.ExceededError
+					if !errors.As(err, &exceeded) {
+						t.Fatalf("create past the limit = %v, want a *quota.ExceededError", err)
+					}
+				}
+				requireRefused("two")
+
+				// The slot is freed once: a create that takes the place of
+				// the deleted role is not mistaken for Owner.
+				if err := remove(); err != nil {
+					t.Fatalf("delete: %v", err)
+				}
+				letReleasesEnd()
+				f.reserveOne(t, quota.ResourceRoles)
+				requireRefused("three")
+				f.requireUsage(t, quota.ResourceRoles, tc.usage)
+			})
 		})
 	}
 }
