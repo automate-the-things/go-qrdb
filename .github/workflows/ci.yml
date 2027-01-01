@@ -3762,9 +3762,12 @@ jobs:
           CI_AFFECTED_SELECTION: ${{ vars.CI_AFFECTED_SELECTION }}   # `off` turns selection off
         run: python3 -I scripts/ci-affected.py select --event "$EVENT" --image "$TOOLCHAIN_IMAGE" --makefile-var GO_LINT_PKGS
 
+      # GOMEMLIMIT bounds golangci-lint's heap, which otherwise grows to the
+      # container's memory limit. It is a soft limit, and make passes it on to
+      # every command of the target.
       - name: make lint
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && steps.affected.outputs.scope != 'scoped' }}
-        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make lint GO_BUILD_TAGS='$GO_BUILD_TAGS'"
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make lint GO_BUILD_TAGS='$GO_BUILD_TAGS' GOMEMLIMIT=8GiB"
 
       # v1.86.0: lint by package selection, not golangci-lint
       # --new-from-rev. A diff filter hides a finding on an unchanged line
@@ -3780,7 +3783,7 @@ jobs:
         env:
           PKGS: ${{ steps.affected.outputs.pkgs }}
           TAGS: ${{ steps.affected.outputs.tags }}
-        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make lint GO_BUILD_TAGS='$TAGS' GO_LINT_PKGS='$PKGS'"
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make lint GO_BUILD_TAGS='$TAGS' GO_LINT_PKGS='$PKGS' GOMEMLIMIT=8GiB"
 
       # v1.86.0: the component contract, on every event: a Go package that
       # embeds a file of a CI_COMPONENTS component would let a component-only
