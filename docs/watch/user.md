@@ -51,14 +51,30 @@ qrdb --timeout 0 --output json watch app/config/ --prefix |
 
 `type` is `0` for a put and `1` for a delete.
 
-**Catch up after a disconnect without missing changes.** Record the revision you
-last processed, then start from the next one: the start revision itself is
-replayed. The server replays the gap and continues live with no seam.
+**Catch up after a disconnect without missing changes.** Record the
+`mod_revision` of the last event you processed; `--output json` shows it under
+`kv`. Then start from that same revision: the start revision itself is replayed.
+The server replays the gap and continues live with no seam.
 
 ```bash
-qrdb kv revision                 # prints 4710: note it before you go offline
-qrdb watch app/config/ --prefix --start-revision 4711
+# The last event processed had mod_revision 4710.
+qrdb --output json watch app/config/ --prefix --start-revision 4710
 ```
+
+Drop the events you have already processed: those with the same key and
+`mod_revision`. Do not start from 4711 instead. One transaction can change
+several keys at one revision, and a live watch sends each change in a response of
+its own, so the connection can drop after the first of them. Starting from the
+next revision then loses the others.
+
+Only a progress answer confirms that a revision is complete. A client that opened
+the watch with `progress_notify` (over gRPC, QUIC or the Unix socket) gets one
+after the replay and then every 10 seconds in which the watch has advanced: a
+response without events, whose `revision` R means that every matching event up to
+and including R came before it. That client can resume from R+1. The first
+response of a watch with a start revision has no events either, but it comes
+before the replay and confirms nothing. `qrdb watch` does not ask for progress
+answers, so with it always resume from the `mod_revision` of the last event.
 
 This is the difference between a watch and a poll: with `--start-revision` you
 see every change in order, including two changes to the same key.
