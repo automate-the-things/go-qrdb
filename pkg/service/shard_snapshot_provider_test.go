@@ -2993,6 +2993,38 @@ func TestStandaloneBackup_FullRestoreChecksEveryUnitFirst(t *testing.T) {
 	}
 }
 
+// A full restore is refused by a unit of the node that the backup does not
+// have when it holds a record. An empty one stays as it is, and a restore of
+// one part does not look at it.
+func TestStandaloneBackup_FullRestoreChecksUnitsTheBackupLacks(t *testing.T) {
+	ctx := context.Background()
+	src, sink, id := backedUpNode(t)
+	from := src.state(t)
+
+	dst := newStandaloneNode(t, "acme", "own")
+	dst.put(t, "k", "own", dst.tenants["own"])
+	before := dst.state(t)
+	var notEmpty *RestoreTargetNotEmptyError
+	if _, err := dst.restorer(t, sink).RestoreBackup(ctx, RestoreOptions{BackupID: id}); !errors.As(err, &notEmpty) || notEmpty.Unit != "tenant/own" {
+		t.Errorf("RestoreBackup onto a node with a written tenant of its own = %v, want tenant/own not empty", err)
+	}
+	if after := dst.state(t); !maps.Equal(before, after) {
+		t.Errorf("the refused restore changed the target from %v to %v", before, after)
+	}
+	if _, err := dst.restorer(t, sink).RestoreBackup(ctx, RestoreOptions{BackupID: id, Part: RestorePartSystem}); err != nil {
+		t.Errorf("RestoreBackup of the system part = %v, want the node's own tenant left alone", err)
+	}
+
+	empty := newStandaloneNode(t, "own")
+	from["tenant/own"] = empty.state(t)["tenant/own"]
+	if _, err := empty.restorer(t, sink).RestoreBackup(ctx, RestoreOptions{BackupID: id}); err != nil {
+		t.Errorf("RestoreBackup onto a node with an empty tenant of its own = %v", err)
+	}
+	if got := empty.state(t); !maps.Equal(got, from) {
+		t.Errorf("the restored node holds %v, want %v", got, from)
+	}
+}
+
 // A unit or a manifest that was changed in the store refuses the restore,
 // and each of its parts, before anything is written.
 func TestStandaloneBackup_TamperedUnitRefusedBeforeImport(t *testing.T) {

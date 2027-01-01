@@ -171,7 +171,9 @@ type StandaloneUnitProvider interface {
 	RestoreAudit(ctx context.Context, data []byte) error
 	// CheckRestoreTargets refuses units, and with audit set the audit trail,
 	// whose restore the node would refuse for what it holds now, so a restore
-	// of several units learns it before the first import. RestoreUnit and
+	// of several units learns it before the first import. Units and the trail
+	// together are a full restore: then every unit the node holds must be
+	// empty, also one that units does not name. RestoreUnit and
 	// RestoreAudit check their target again. It checks no permission: the
 	// caller must authorise access to every unit, since the answer tells
 	// whether a unit holds data.
@@ -614,7 +616,9 @@ func openAuditTarget(path string) (*os.File, error) {
 
 // CheckRestoreTargets refuses a unit that holds a record, or that the node
 // could not restore, and with audit set an audit trail that holds a byte. It
-// creates nothing: a tenant the node does not hold yet is empty. It takes no
+// creates nothing: a tenant the node does not hold yet is empty. Units and the
+// audit trail together are a full restore, and then a unit of the node that
+// units does not name must be empty too. It takes no
 // write fence, so its answer is what the node holds now; RestoreUnit and
 // RestoreAudit check again under the fence. It checks no permission: the
 // caller must authorise access to every unit it names.
@@ -643,6 +647,17 @@ func (p *LocalUnitProvider) CheckRestoreTargets(ctx context.Context, units []Bac
 	srcs, err := p.sources(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("list the node's backup units: %w", err)
+	}
+	if audit {
+		// Every unit of the node is a target of a full restore: one the
+		// backup does not have would keep its records beside the restored
+		// ones.
+		for _, src := range srcs {
+			if !named[src.Unit.Name()] {
+				named[src.Unit.Name()] = true
+				units = append(slices.Clip(units), BackupUnit{Kind: src.Unit.Kind, TenantID: src.Unit.TenantID, SharedStore: src.Unit.SharedStore})
+			}
+		}
 	}
 	for _, u := range units {
 		held := slices.ContainsFunc(srcs, func(src StandaloneUnitSource) bool { return src.Unit.Name() == u.Name() })
