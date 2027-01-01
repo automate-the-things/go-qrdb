@@ -38,6 +38,7 @@ type clusterVerbClient interface {
 	transport.ReplicaStateHasher
 	transport.FeatureWithdrawer
 	transport.JoinRequestReviewer
+	transport.SystemNodeSetter
 
 	GetShardStats(ctx context.Context, shardID uint64) (*transport.ShardStatsResponse, error)
 	CreateRebalancePlan(ctx context.Context, req *transport.RebalancePlanRequest) (*transport.RebalancePlan, error)
@@ -76,11 +77,13 @@ var raftOnlyVerbs = []struct {
 		return err
 	}},
 	{"ApproveJoinRequest", func(ctx context.Context, c clusterVerbClient) error {
-		return c.ApproveJoinRequest(ctx, "request-1", "node-2")
+		return c.ApproveJoinRequest(ctx, "request-1", "node-2", false)
 	}},
 	{"RejectJoinRequest", func(ctx context.Context, c clusterVerbClient) error {
 		return c.RejectJoinRequest(ctx, "request-1", "no")
 	}},
+	{"SetSystemNode", func(ctx context.Context, c clusterVerbClient) error { return c.SetSystemNode(ctx, 2, true) }},
+	{"WithdrawSystemNode", func(ctx context.Context, c clusterVerbClient) error { return c.SetSystemNode(ctx, 2, false) }},
 	{"StartShard", func(ctx context.Context, c clusterVerbClient) error {
 		return c.StartShard(ctx, &transport.StartShardRequest{ShardID: 7, ReplicaID: 1, Members: map[uint64]string{1: "127.0.0.1:9"}})
 	}},
