@@ -107,8 +107,8 @@ func CatalogRecordOfManagerForTest(t *testing.T, m *Manager, name string) (meta 
 const DropCrashNameForTest = dropCrashName
 
 // NewDropCrashManagerForTest is newDropCrashManager.
-func NewDropCrashManagerForTest(t *testing.T, node, catalogPath string, raft bool) *Manager {
-	return newDropCrashManager(t, node, catalogPath, raft)
+func NewDropCrashManagerForTest(t *testing.T, base, node, catalogPath string, raft bool) *Manager {
+	return newDropCrashManager(t, base, node, catalogPath, raft)
 }
 
 // DropCrashConfigForTest is dropCrashConfig.
@@ -118,9 +118,9 @@ func DropCrashConfigForTest(dataDir string, raft bool) DatabaseConfig {
 
 // CatalogRecordForTest reads the system tenant's record of name from the
 // drop crash catalog file at path; found is false when it holds none.
-func CatalogRecordForTest(t *testing.T, path, name string) (meta DatabaseMeta, found bool) {
+func CatalogRecordForTest(t *testing.T, base, path, name string) (meta DatabaseMeta, found bool) {
 	t.Helper()
-	store, err := openDropCrashKV(path)
+	store, err := openDropCrashKV(base, path)
 	if err != nil {
 		t.Fatalf("open the catalog store: %v", err)
 	}

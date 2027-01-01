@@ -19,7 +19,6 @@ import (
 	"context"
 	"errors"
 	"math"
-	"math/rand"
 	"slices"
 	"sync"
 	"testing"
@@ -30,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/interfaces"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/vector"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
+	"github.com/jeremyhahn/go-qrdb/pkg/testutil/seeded"
 )
 
 // newOptionService returns a service over a two-dimensional namespace "opts"
@@ -203,14 +203,8 @@ func TestVectorSearch_ExcludeSelfStillReturnsK(t *testing.T) {
 // alone.
 func TestVectorSearch_EfSearchHoldsForOneRequest(t *testing.T) {
 	const count, queries, k = 800, 20, 5
-	rng := rand.New(rand.NewSource(7))
-	random := func() []float32 {
-		vec := make([]float32, 16)
-		for i := range vec {
-			vec[i] = float32(rng.NormFloat64())
-		}
-		return vec
-	}
+	stream := seeded.New(7)
+	random := func() []float32 { return stream.Vector(16) }
 	vecs := make(map[uint64][]float32, count)
 	for id := uint64(1); id <= count; id++ {
 		vecs[id] = random()

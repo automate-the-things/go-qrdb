@@ -383,29 +383,44 @@ func TestLocalHome_RestartKeepsRecords(t *testing.T) {
 	}
 }
 
-// copyTree copies every regular file under src to the same path under dst.
-func copyTree(t *testing.T, src, dst string) {
+// copyTree copies every regular file under src to the same path under the
+// directory dst names below root, which it creates. Nothing is written outside
+// root.
+func copyTree(t *testing.T, src, root, dst string) {
 	t.Helper()
-	err := filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
+	base, err := os.OpenRoot(root)
+	if err != nil {
+		t.Fatalf("copy %s: %v", src, err)
+	}
+	defer func() { _ = base.Close() }()
+	if err := base.MkdirAll(dst, 0o700); err != nil {
+		t.Fatalf("copy %s: %v", src, err)
+	}
+	from, err := os.OpenRoot(src)
+	if err != nil {
+		t.Fatalf("copy %s: %v", src, err)
+	}
+	defer func() { _ = from.Close() }()
+	to, err := base.OpenRoot(dst)
+	if err != nil {
+		t.Fatalf("copy %s: %v", src, err)
+	}
+	defer func() { _ = to.Close() }()
+	err = fs.WalkDir(from.FS(), ".", func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		rel, err := filepath.Rel(src, path)
-		if err != nil {
-			return err
-		}
-		target := filepath.Join(dst, rel)
 		if d.IsDir() {
-			return os.MkdirAll(target, 0o700)
+			return to.MkdirAll(path, 0o700)
 		}
 		if !d.Type().IsRegular() {
 			return nil
 		}
-		data, err := os.ReadFile(path)
+		data, err := from.ReadFile(path)
 		if err != nil {
 			return err
 		}
-		return os.WriteFile(target, data, 0o600)
+		return to.WriteFile(path, data, 0o600)
 	})
 	if err != nil {
 		t.Fatalf("copy %s: %v", src, err)
@@ -438,7 +453,7 @@ func TestLocalHome_CrashBetweenWritesLeavesWholeEntry(t *testing.T) {
 	// The crash: the files as they are now, before the home is closed.
 	homeDir := f.homes.HomeDir("acme")
 	crashed := t.TempDir()
-	copyTree(t, homeDir, crashed)
+	copyTree(t, homeDir, crashed, ".")
 	// A write after the crash point never reaches the crashed copy.
 	if err := store.Put(ctx, "member/2", []byte(`{"team":"alpha"}`)); err != nil {
 		t.Fatalf("Put(after): %v", err)
@@ -449,7 +464,11 @@ func TestLocalHome_CrashBetweenWritesLeavesWholeEntry(t *testing.T) {
 	if err := os.RemoveAll(homeDir); err != nil {
 		t.Fatalf("RemoveAll: %v", err)
 	}
-	copyTree(t, crashed, homeDir)
+	name, err := filepath.Rel(f.poolRoot, homeDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copyTree(t, crashed, f.poolRoot, name)
 
 	store = openHome(t, f.newHomes(t), tb).Store()
 	if v, err := store.Get(ctx, "member/1"); err != nil || string(v) != `{"team":"alpha"}` {
@@ -475,25 +494,29 @@ func TestLocalHome_CrashBetweenWritesLeavesWholeEntry(t *testing.T) {
 func filesContaining(t *testing.T, marker []byte, roots ...string) []string {
 	t.Helper()
 	var hits []string
-	for _, root := range roots {
-		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+	for _, dir := range roots {
+		root, err := os.OpenRoot(dir)
+		if err != nil {
+			t.Fatalf("walk %s: %v", dir, err)
+		}
+		err = fs.WalkDir(root.FS(), ".", func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return err
 			}
 			if !d.Type().IsRegular() {
 				return nil
 			}
-			data, err := os.ReadFile(path)
+			data, err := root.ReadFile(path)
 			if err != nil {
 				return err
 			}
 			if bytes.Contains(data, marker) {
-				hits = append(hits, path)
+				hits = append(hits, filepath.Join(dir, path))
 			}
 			return nil
 		})
-		if err != nil {
-			t.Fatalf("walk %s: %v", root, err)
+		if err = errors.Join(err, root.Close()); err != nil {
+			t.Fatalf("walk %s: %v", dir, err)
 		}
 	}
 	return hits
