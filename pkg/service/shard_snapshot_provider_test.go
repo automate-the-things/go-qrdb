@@ -2676,3 +2676,76 @@ func TestLocalUnitProvider_RestoreTargetFaults(t *testing.T) {
 		t.Error("CheckRestoreTargets left the provider locked")
 	}
 }
+
+// pendingStore is a store whose failed batch left a commit pending: its keys
+// are not visible until the commit is settled.
+type pendingStore struct {
+	storage.Storage
+	pending   []string
+	settleErr error
+}
+
+func (s *pendingStore) SettlePending() error {
+	if s.settleErr != nil {
+		return s.settleErr
+	}
+	for _, key := range s.pending {
+		if err := s.Set([]byte(key), []byte("v")); err != nil {
+			return err
+		}
+	}
+	s.pending = nil
+	return nil
+}
+
+// A target whose store holds a pending commit is judged by what that commit
+// leaves, before a restore and under its write fence, and is refused while
+// the commit cannot be settled.
+func TestLocalUnitProvider_RestoreSettlesAPendingCommit(t *testing.T) {
+	ctx := context.Background()
+	unit := BackupUnit{Kind: BackupUnitTenant, TenantID: "acme"}
+	data := encodeUnitParts(storeRecords("k", "restored"), nil, nil, nil)
+	fence := BackupFenceFunc(func(context.Context) (func(), error) { return func() {}, nil })
+	calls := map[string]func(*LocalUnitProvider) error{
+		"CheckRestoreTargets": func(p *LocalUnitProvider) error { return p.CheckRestoreTargets(ctx, []BackupUnit{unit}) },
+		"RestoreUnit":         func(p *LocalUnitProvider) error { return p.RestoreUnit(ctx, unit, data) },
+	}
+	for name, call := range calls {
+		held := &pendingStore{Storage: memory.NewStorage(), pending: []string{"k"}}
+		p := NewLocalUnitProvider(fence, fixedSources(tenantSource("acme", held)), "")
+		var notEmpty *RestoreTargetNotEmptyError
+		if err := call(p); !errors.As(err, &notEmpty) {
+			t.Errorf("%s with a pending commit = %v, want the target not empty", name, err)
+		}
+		if got := dumpStore(t, held); !maps.Equal(got, map[string]string{"k": "v"}) {
+			t.Errorf("%s left %v, want the settled commit alone", name, got)
+		}
+
+		stuck := &pendingStore{Storage: memory.NewStorage(), pending: []string{"k"}, settleErr: errCaptureFault}
+		p = NewLocalUnitProvider(fence, fixedSources(tenantSource("acme", stuck)), "")
+		var fault *BackupRestoreError
+		if err := call(p); !errors.Is(err, errCaptureFault) || !errors.As(err, &fault) {
+			t.Errorf("%s with a commit that cannot be settled = %v, want the store's fault", name, err)
+		}
+		if got := dumpStore(t, stuck); len(got) != 0 {
+			t.Errorf("%s wrote %v over a pending commit", name, got)
+		}
+
+		settled := &pendingStore{Storage: memory.NewStorage()}
+		p = NewLocalUnitProvider(fence, fixedSources(tenantSource("acme", settled)), "")
+		if err := call(p); err != nil {
+			t.Errorf("%s with nothing pending = %v", name, err)
+		}
+	}
+
+	// The commit is left pending by a write that ends as the fence is taken.
+	late := &pendingStore{Storage: memory.NewStorage()}
+	p := NewLocalUnitProvider(BackupFenceFunc(func(context.Context) (func(), error) {
+		late.pending = []string{"k"}
+		return func() {}, nil
+	}), fixedSources(tenantSource("acme", late)), "")
+	var notEmpty *RestoreTargetNotEmptyError
+	if err := calls["RestoreUnit"](p); !errors.As(err, &notEmpty) {
+		t.Errorf("RestoreUnit with a commit left pending before the fence = %v, want the target not empty", err)
+	}
+}

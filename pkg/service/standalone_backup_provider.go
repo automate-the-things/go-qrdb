@@ -583,8 +583,15 @@ func requireEmpty(ctx context.Context, src StandaloneUnitSource) error {
 }
 
 // scopeEmpty reports whether src's store holds no record of the unit, in any
-// database. Records another unit carries (Exclude) do not count.
+// database. Records another unit carries (Exclude) do not count. A commit the
+// store left pending counts: it is settled first, since the next write would
+// apply it, and a store that cannot settle it is not known to be empty.
 func scopeEmpty(ctx context.Context, src StandaloneUnitSource) (empty bool, err error) {
+	if settler, ok := src.Store.(storage.PendingSettler); ok {
+		if err := settler.SettlePending(); err != nil {
+			return false, fmt.Errorf("settle its pending commit: %w", err)
+		}
+	}
 	it := src.Store.NewIterator(&storage.IteratorOptions{OnlyKeys: true})
 	defer func() { err = errors.Join(err, it.Close()) }()
 	for ok := it.SeekToFirst(); ok && it.Valid(); ok = it.Next() {
