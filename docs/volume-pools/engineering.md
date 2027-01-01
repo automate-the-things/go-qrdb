@@ -48,6 +48,8 @@ type Volume interface {
 type Lockable interface {
 	// Unlock makes the volume's data readable, given the key the caller
 	// derived from the now-unsealed system barrier with DeriveVolumeKey.
+	// A key that does not open the volume is an error, never a reason to
+	// create or format the volume.
 	Unlock(ctx context.Context, key VolumeKey) error
 	// Lock makes the volume's data unreadable again. Takes no key: it is
 	// the inverse of mapping the device available, not of decrypting it.
@@ -61,10 +63,14 @@ type VolumeKey [32]byte
 func (k *VolumeKey) Wipe()
 
 // DeriveVolumeKey derives the key for the volume identified by nodeID and
-// pool from the system barrier's unwrapped root key, with HKDF-SHA256 --
-// the same primitive go-quicraft's EpochBarrier already uses for its own
-// per-epoch data keys. masterKey is never retained by this function.
-func DeriveVolumeKey(masterKey []byte, nodeID, pool string) (VolumeKey, error)
+// pool from the system barrier's unwrapped root key, with the KDF header
+// names. The info string binds the header's bytes, and nodeID and pool each
+// with its length before it. A header
+// that is anything but a KDF deriving 32 bytes is refused with
+// *VolumeKeyDerivationError. masterKey is never retained by this function.
+// The header comes from the pool's volume key record: see
+// docs/at-rest-algorithm-parameters/engineering.md, "Volume key".
+func DeriveVolumeKey(masterKey []byte, header algparams.Header, nodeID, pool string) (VolumeKey, error)
 
 // Reporter publishes this node's own NodeReport on a lease, the SAME
 // mechanism cluster.Advertiser uses to publish a cluster.Member: Grant,
@@ -668,8 +674,9 @@ A raft-tenant move is covered by the three-node E2E (`TestVolumePool_CLI_MoveTen
 **Unit, per package, in memory:**
 
 - `pkg/volume`: registry, `dir` provider (including statfs, writability and
-  symlink/relative-path rejection), `DeriveVolumeKey` (determinism, and that
-  node/pool each change the derived key), `VolumeKey.Wipe`;
+  symlink/relative-path rejection), `DeriveVolumeKey` (determinism, that
+  header, node and pool each change the derived key, and that a header which
+  does not fit is refused), `VolumeKey.Wipe`;
 - `pkg/volume` (`move_copy.go`): `CopyTree` round trip against
   `BuildManifest` of both trees, its refusals (path rules, overlap, symlink,
   named pipe, cancelled context), every `VerifyCopy` mismatch reason, and no
@@ -850,7 +857,7 @@ Log events (structured, `slog`):
 | `volume pool: failed to open volume; pool will not be served on this node` (`pool`, `error`) -- `lifecycle.OpenConfiguredVolumes`, both boot modes; the default turns this into a fatal `*volume.OpenAtBootError` immediately after, the degraded-boot opt-in does not | ERROR |
 | `volume: tenant refused, pool unavailable` (`tenant`, `pool`) | ERROR |
 | `volume: reservation` (`tenant`, `pool`, `bytes`) | INFO |
-| `volume: unlocked` / `volume: unlock failed` (`pool`[, `error`]) | INFO / ERROR |
+| `volume: unlocked` / `volume: unlock failed` (`pool`[, `error`]) -- the failure of an unlock that wrote the pool's volume key record also says that the pool had none and that its volumes may come from an earlier release | INFO / ERROR |
 | `volume: locked` / `volume: lock failed` (`pool`[, `error`]) | INFO / ERROR |
 
 Metrics:
