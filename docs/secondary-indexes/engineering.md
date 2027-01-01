@@ -230,6 +230,22 @@ replays unchanged (#1649; `TestEmbeddedKVStore_GuardedBatchUniqueCompoundTuple`)
   it, written by an older binary or proposed before the feature was enabled,
   keeps the legacy check, in which only a key deleted in the set frees its
   values (an overwrite does not), so a log replays to the state it committed.
+- **A write of one key moves its entries in the commit that holds the record.**
+  The KV service's `Put` and `CompareAndSwap` and every put, conditional put,
+  swap and delete of the MVCC service, leased or not, are proposed as
+  `protocol.OpIndexedWrite` (85) around the plain command
+  (`pkg/service/indexed_write.go`). Each state machine that keeps entries checks
+  the unique indexes first; a conflict is `protocol.AppErrorConflict` and writes
+  nothing: no record, no entry, no lease binding. The entries of the value the
+  key held then leave and those of the new value enter in the apply batch of the
+  record. A value that is no JSON object, or lacks the indexed field, adds none,
+  and a strict unique index keeps its strict mark. The other writes of the KV
+  service replace no value by another and stay plain commands. A write guard
+  goes around the form, never inside it. This holds for a write proposed once
+  the cluster feature `indexed-writes` (`featuregate.IndexedWrites`) is enabled
+  for the group, at once on a standalone node and on any host that gates
+  nothing. A command without the form keeps its own rules, so a log replays to
+  the state it committed.
 - **A key-scope change rebuilds only a flagged create.** A same-owner
   re-create with a different key scope rebuilds the index at the new scope
   only for a command carrying the rescope flag

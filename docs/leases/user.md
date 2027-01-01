@@ -70,6 +70,13 @@ qrdb kv get registry/web-1   # addr=192.0.2.6, still there
 A compare-and-swap is different. It edits the value and keeps whatever lease
 the key already had.
 
+**Index a leased record.** A put with a lease updates the secondary indexes over
+its key as any other put does. If it takes a value that a unique index already
+holds for another record, it is refused with the same conflict, and the key
+keeps the value and the lease it had. In a cluster this holds once the cluster
+feature `indexed-writes` is active; see
+[secondary indexes](../secondary-indexes/user.md#troubleshooting).
+
 **Check how long you have left.**
 
 ```bash

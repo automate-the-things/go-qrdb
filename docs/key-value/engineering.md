@@ -522,6 +522,14 @@ middle decided nowhere.
   `mvcc.Store.RangeInBatchAt` over the branch's staged writes, and every other
   state machine refuses it (see
   [../transactions/engineering.md](../transactions/engineering.md)).
+- **A put or a swap carries its index update.** `KVService.Put` and
+  `KVService.CompareAndSwap`, and the single-key writes of the MVCC service,
+  are proposed as `protocol.OpIndexedWrite` (85) around the plain command once
+  the cluster feature `indexed-writes` is active, and at once on a host that
+  gates nothing. The result is the inner command's own. Every state machine
+  applies the form; one that keeps no index entries applies the inner command.
+  `Delete`, `PutIfAbsent` and `CompareAndDelete` of the KV service stay plain.
+  See [../secondary-indexes/engineering.md](../secondary-indexes/engineering.md#invariants).
 - **Every state machine runs transactions against its OWN keyspace.** The
   `pkg/statemachine` state machines have no MVCC store; `OpTransaction` and
   `OpBatch` are decided against, and committed to, the same keyspace `Put`,
