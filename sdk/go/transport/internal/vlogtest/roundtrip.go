@@ -153,7 +153,7 @@ func Run(t *testing.T, c transport.VlogClient) {
 		t.Fatalf("VlogExpireBodies on a log without expiry: err = %v (%T), want *vlog.ExpireNotAllowedError naming %+v", err, err, plainID)
 	}
 
-	runCosign(ctx, t, c)
+	RunCosign(ctx, t, c)
 	RunWatches(ctx, t, c)
 
 	_, missing := c.VlogHead(ctx, &vlogwire.HeadRequest{Log: "absent"})

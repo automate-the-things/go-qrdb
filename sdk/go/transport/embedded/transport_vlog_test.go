@@ -23,6 +23,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/service/servicetest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/vlogtest"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire"
 )
 
@@ -103,6 +104,13 @@ func TestVlog_EveryMethodRoundTripsThroughTheService(t *testing.T) {
 	if err != nil || len(after.Entries) != 4 || !after.Entries[1].Expired || after.Entries[2].Expired {
 		t.Fatalf("VlogGet after expiry = %+v, %v; want entries 0 and 1 expired", after, err)
 	}
+}
+
+// TestVlog_CosignaturesRoundTrip hands in cosignatures and reads them back in
+// the head, the round trip every remote transport runs.
+func TestVlog_CosignaturesRoundTrip(t *testing.T) {
+	tr, ctx := vlogTransport(t)
+	vlogtest.RunCosign(ctx, t, tr)
 }
 
 func TestVlog_ServiceErrorsKeepTheirType(t *testing.T) {
