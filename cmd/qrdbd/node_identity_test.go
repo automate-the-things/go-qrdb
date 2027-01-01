@@ -16,6 +16,11 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"os"
 	"path/filepath"
@@ -25,11 +30,15 @@ import (
 	"time"
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
+	"github.com/jeremyhahn/go-quicraft/pkg/proto"
+	"github.com/jeremyhahn/go-quicraft/pkg/sm/kv"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-qrdb/internal/netport"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
+	"github.com/jeremyhahn/go-qrdb/pkg/clustertls"
+	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 )
@@ -315,6 +324,128 @@ func TestInitializeNode_GrownFounderKeepsItsTransport(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestInitializeNode_FounderKeepsItsTransportUntilARemovalCommits: a founder of
+// two voters asks to remove the other one while it is down, so its Raft log
+// holds a removal the shard has not committed. Started again signing no joins,
+// it keeps its transport, and the shard commits writes again once the other
+// voter is back.
+func TestInitializeNode_FounderKeepsItsTransportUntilARemovalCommits(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	start := func(f *startFlags, bundle *TLSBundle) *quicraft.Host {
+		t.Helper()
+		host, err := initializeNode(ctx, f, bundle, nil, audit.FailClosed)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = host.Close() })
+		return host
+	}
+
+	bundle, err := generateCATLS()
+	require.NoError(t, err)
+	f := singleNodeIdentityFlags(t, nil)
+	f.clusterJoinEnabled = true
+	founder := start(f, bundle)
+	require.NoError(t, server.WaitForShardServing(ctx, founder, 1))
+
+	peerBundle := issueFromCA(t, bundle)
+	peerFlags := joinerIdentityFlags(t, f.raftAddress, founder.NodeIdentity())
+	peerIdentity, err := cluster.MemberIdentityFromPEM(peerBundle.CertPEM)
+	require.NoError(t, err)
+	require.NoError(t, founder.SyncRequestAddNodeWithIdentity(ctx, 1, 2, peerFlags.raftAddress, peerIdentity, 0))
+	peer := start(peerFlags, peerBundle)
+	proposeUntilCommitted(ctx, t, founder, "both", "up")
+
+	require.NoError(t, peer.Close())
+	removal, cancelRemoval := context.WithTimeout(ctx, 2*time.Second)
+	defer cancelRemoval()
+	require.Error(t, founder.SyncRequestRemoveNode(removal, 1, 2, 0))
+	require.NoError(t, founder.Close())
+	requireUncommittedRemoval(t, f, 2)
+
+	f.clusterJoinEnabled = false
+	again := start(f, bundle)
+	require.Equal(t, founder.NodeIdentity(), again.NodeIdentity())
+	start(peerFlags, peerBundle)
+	proposeUntilCommitted(ctx, t, again, "peer", "back")
+}
+
+// issueFromCA is a node's TLS material under the CA of bundle.
+func issueFromCA(t *testing.T, bundle *TLSBundle) *TLSBundle {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	certPEM, err := clustertls.IssueLeafForKey(bundle.CACertPEM, bundle.CAKeyPEM, key.Public())
+	require.NoError(t, err)
+	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+	require.NoError(t, err)
+	issued, err := tlsBundleFromMaterial(&clustertls.Material{
+		CACertPEM: bundle.CACertPEM,
+		CertPEM:   certPEM,
+		KeyPEM:    pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}),
+	})
+	require.NoError(t, err)
+	return issued
+}
+
+// joinerIdentityFlags starts replica 2 of the shard the founder at
+// founderAddress has with --join.
+func joinerIdentityFlags(t *testing.T, founderAddress, founderIdentity string) *startFlags {
+	t.Helper()
+	f := multiNodeIdentityFlags(t, []string{"1=" + founderIdentity})
+	f.replicaID = 2
+	f.join = true
+	f.peers = []string{"1=" + founderAddress, "2=" + f.raftAddress}
+	return f
+}
+
+// proposeUntilCommitted writes key through host, again while the shard has no
+// leader that can commit it.
+func proposeUntilCommitted(ctx context.Context, t *testing.T, host *quicraft.Host, key, value string) {
+	t.Helper()
+	put, err := kv.EncodePut([]byte(key), []byte(value))
+	require.NoError(t, err)
+	for {
+		attempt, cancel := context.WithTimeout(ctx, 2*time.Second)
+		_, err = host.SyncPropose(attempt, 1, put)
+		cancel()
+		if err == nil {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			require.NoError(t, err, "the write of %q never committed", key)
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+// requireUncommittedRemoval requires that the Raft log f's host left ends with
+// the removal of replicaID, above what the log knows to be committed.
+func requireUncommittedRemoval(t *testing.T, f *startFlags, replicaID uint64) {
+	t.Helper()
+	log, err := database.OpenWAL(raftWALDir(f))
+	require.NoError(t, err)
+	defer func() { require.NoError(t, log.Close()) }()
+	state, _, err := log.ReadState(f.shardID, f.replicaID)
+	require.NoError(t, err)
+	first, length, err := log.EntryRange(f.shardID, f.replicaID)
+	require.NoError(t, err)
+	entries, _, err := log.IterateEntries(nil, 0, f.shardID, f.replicaID, first, first+length, 0)
+	require.NoError(t, err)
+	for _, entry := range entries {
+		var change proto.ConfigChange
+		if entry.Index <= state.Commit || entry.Type&proto.EntryTypeMask != proto.EntryConfigChange {
+			continue
+		}
+		_, err := change.UnmarshalFrom(entry.Cmd)
+		require.NoError(t, err)
+		if change.Type == proto.RemoveNode && change.ReplicaID == replicaID {
+			return
+		}
+	}
+	t.Fatalf("the log holds no removal of replica %d above its commit index %d", replicaID, state.Commit)
 }
 
 // encryptingSystemBarrier is an unsealed system barrier under a software
