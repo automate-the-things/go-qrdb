@@ -100,9 +100,9 @@ func (idx *HNSWIndex) Insert(id uint64, vector []float32) error {
 	return idx.insertAtLayer(id, vector, idx.selectLayer())
 }
 
-// maxNodeLayer is the highest layer a node may be placed on. It is far above
-// what a layer draw gives: with M = 2 and the Ml that follows from it, that
-// stays below 70.
+// maxNodeLayer is the highest layer a node may be placed on. InsertAtLayer
+// refuses a layer above it, and selectLayer places a draw above it on it: a
+// large Config.Ml gives such draws.
 const maxNodeLayer = 4095
 
 // InsertAtLayer adds a new vector to the index at a caller-supplied layer,
@@ -314,16 +314,18 @@ func (idx *HNSWIndex) Count() int64 {
 }
 
 // selectLayer randomly selects a layer for a new node using exponential decay.
+// The layer is at most maxNodeLayer, whatever positive Ml the index has.
 func (idx *HNSWIndex) selectLayer() int {
 	idx.rngMu.Lock()
 	defer idx.rngMu.Unlock()
 
-	// Generate random number in (0, 1)
+	// Generate random number in [0, 1)
 	uniform := idx.rng.Float64()
-	// Use exponential decay: -ln(uniform) * ml
-	layer := int(math.Floor(-math.Log(uniform) * idx.config.Ml))
+	// Use exponential decay: -ln(uniform) * ml. The product is bounded while it
+	// is a float64: it can be infinite, and an int holds no such value.
+	layer := math.Min(math.Floor(-math.Log(uniform)*idx.config.Ml), maxNodeLayer)
 
-	return layer
+	return int(layer)
 }
 
 // updateEntryPoint updates the entry point to the node with the highest layer,

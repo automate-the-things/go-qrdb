@@ -18,6 +18,7 @@ package hnsw
 import (
 	"errors"
 	"math"
+	"math/rand"
 	"testing"
 )
 
@@ -49,6 +50,60 @@ func TestHNSWIndex_InsertAtLayerRefusesALayerOutOfRange(t *testing.T) {
 			t.Errorf("layer %d: %d vectors up to layer %d, want 1 on layer 0", layer, count, top)
 		}
 		requireAllFound(t, idx, 1)
+	}
+}
+
+// A large Ml draws layers above the highest one the index supports. Insert
+// takes the vector all the same, and a search finds it.
+func TestHNSWIndex_InsertTakesEveryVectorWithALargeMl(t *testing.T) {
+	// Of the draws of the index's fixed seed, the 101st and the 118th are the
+	// first above maxNodeLayer with this Ml. The draws before the 91st are
+	// passed over, which keeps the graph small.
+	const skipped, count = 90, 30
+	idx, err := NewHNSWIndex(&Config{M: 2, MMax: 4, EfConstruction: 8, EfSearch: 8, Ml: 1000, DistanceMetric: L2Distance})
+	if err != nil {
+		t.Fatalf("NewHNSWIndex: %v", err)
+	}
+	for range skipped {
+		idx.selectLayer()
+	}
+	ids := make([]uint64, 0, count)
+	for id := uint64(1); id <= count; id++ {
+		if err := idx.Insert(id, []float32{float32(id)}); err != nil {
+			t.Fatalf("Insert(%d): %v", id, err)
+		}
+		ids = append(ids, id)
+	}
+	if top := idx.maxLayer.Load(); top != maxNodeLayer {
+		t.Errorf("the highest layer is %d, want %d", top, maxNodeLayer)
+	}
+	requireAllFound(t, idx, ids...)
+}
+
+// zeroSource is a random source whose every draw is 0, for which the layer
+// formula gives infinity.
+type zeroSource struct{}
+
+func (zeroSource) Int63() int64 { return 0 }
+func (zeroSource) Seed(int64)   {}
+
+// TestHNSWIndex_SelectLayerStaysInRange checks the drawn layer for the
+// smallest and the largest Ml, with ordinary draws and with a draw of 0.
+func TestHNSWIndex_SelectLayerStaysInRange(t *testing.T) {
+	for _, ml := range []float64{math.SmallestNonzeroFloat64, 1, 1000, math.MaxFloat64, math.Inf(1)} {
+		idx, err := NewHNSWIndex(&Config{M: 2, EfConstruction: 8, EfSearch: 8, Ml: ml})
+		if err != nil {
+			t.Fatalf("NewHNSWIndex with Ml %g: %v", ml, err)
+		}
+		for range 1000 {
+			if layer := idx.selectLayer(); layer < 0 || layer > maxNodeLayer {
+				t.Fatalf("Ml %g: layer %d, want 0 to %d", ml, layer, maxNodeLayer)
+			}
+		}
+		idx.rng = rand.New(zeroSource{})
+		if layer := idx.selectLayer(); layer != maxNodeLayer {
+			t.Errorf("Ml %g: a draw of 0 gives layer %d, want %d", ml, layer, maxNodeLayer)
+		}
 	}
 }
 
