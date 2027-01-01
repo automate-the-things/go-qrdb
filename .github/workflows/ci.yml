@@ -1,4 +1,12 @@
 # ci-template: v1.89.2 — canonical CI for all first-party Go repos.
+# ci-template v1.94.0, taken ahead of the full catch-up: every merge_group job is
+# hosted, whatever CI_RUNNER_POOL holds, so `balanced` and `self-hosted` steer
+# only pull requests and pushes to main. CI_QUEUE_RUNNER_LABEL is no longer read
+# here; the notes on it below describe earlier versions. Cases:
+# runner-select-tests.py part N.
+# ci-template v1.95.0, taken ahead of the full catch-up: under `balanced`, the
+# preflight of a same-repository pull request may run on a self-hosted unit,
+# the one CI_LIGHT_RUNNER names; see the job's comment.
 # v1.89.2 (Tenant Agent order 2026-12-26 21:51Z): the Row job's limit is 25
 # minutes, not 5: on a slow path to GitHub a self-hosted checkout alone took 5
 # to 21 minutes. go-qrdb raises Signatures and CI Gate from 5 to 25 and Code
@@ -583,8 +591,6 @@
 #     (DS-7377)
 #   - pull_request lists `ready_for_review`, ci-template v1.35.3's trigger,
 #     taken ahead of the v1.35.2 Signatures move (DS-8544, m2586)
-#   - preflight's timeout is 15 minutes against the template's 10, because it
-#     runs the diff and every full-tree architecture gate
 #   - a changes-gated `code` tier beside pr, full and nightly (DS-3160)
 #   - the toolchain and integration-image jobs build each image at most once
 #     and hand it on as a run artifact (scripts/ci-image.sh); on a push to
@@ -961,8 +967,14 @@ jobs:
     # v1.76 (Tenant Agent order 17:34Z, item 412): ubuntu-latest on every
     # event. The v1.65/v1.66 CI_RUNNER_POOL=balanced placement and the
     # CI_PREFLIGHT_RUNS_ON fallback described above are withdrawn here.
-    runs-on: ubuntu-latest   # v1.76
-    timeout-minutes: 15   # CUSTOMIZE (go-qrdb): the template's 10, plus the full-tree gates
+    # v1.95.0, taken ahead of the full catch-up: under CI_RUNNER_POOL=balanced,
+    # the first attempt of a same-repository pull request's run is placed on a
+    # self-hosted unit that carries the pool label in CI_LIGHT_RUNNER (light,
+    # bigdisk or bigdisk-docker) and pr-tier. An unset or other value, a fork's
+    # pull request, a re-run, a push, a merge group and every other event stay
+    # on ubuntu-latest, so a re-run is the way out when no unit takes the job.
+    runs-on: ${{ github.server_url == 'https://github.com' && vars.CI_RUNNER_POOL == 'balanced' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.run_attempt == 1 && contains(fromJSON('["light","bigdisk","bigdisk-docker"]'), vars.CI_LIGHT_RUNNER) && fromJSON(format('["self-hosted","linux","x64","{0}","pr-tier"]', vars.CI_LIGHT_RUNNER)) || 'ubuntu-latest' }}   # a light job
+    timeout-minutes: 25   # the template's value: the full-tree gates are slower on a self-hosted unit
     # v1.48 (ruling 1024): actions: read lets the selection step count this
     # repository's hosted jobs with the job token.
     permissions:
@@ -1392,37 +1404,12 @@ jobs:
           POOL: ${{ vars.CI_RUNNER_POOL }}                    # v1.64
           ML: ${{ vars.CI_MAIN_RUNNER_LABEL }}                # v1.63
           MLD: ${{ vars.CI_MAIN_RUNNER_LABEL_DOCKER }}        # v1.63
-          QL: ${{ vars.CI_QUEUE_RUNNER_LABEL }}               # v1.67; v1.68 merge_group only
           PL: ${{ vars.CI_PR_RUNNER_LABEL }}                  # v1.88.0 pull request and push to main only
         run: |
           set -uo pipefail
           HOSTED='"ubuntu-latest"'
-          # v1.68 (dept-software 772, the Infra Department, 20:15Z; it replaces
-          # v1.67's append): on a merge_group run with CI_QUEUE_RUNNER_LABEL
-          # (QL) set and valid, each self-hosted label list this step outputs
-          # is replaced by the queue label: a host-Docker list (bigdisk-docker)
-          # becomes [self-hosted, linux, x64, QL-docker], every other
-          # self-hosted list [self-hosted, linux, x64, QL]. The queue units
-          # carry those labels, so a queue job runs only there, and no pull
-          # request job, which never asks for them, can take a queue unit. A
-          # push to main never takes QL: its lists are v1.66's (main-only or
-          # the pool); v1.67 appended QL to the main-only lists, which no
-          # runner matched. Unset or empty: unchanged, as in v1.66 (a label no
-          # runner has yet would leave the jobs waiting for ever). An invalid
-          # value: unchanged, with a ::warning. A pull request and a hosted
-          # selection never take it. v1.82: appended beside the pool label,
-          # not in its place; see queued() below.
           QEXTRA=
           case "$EVENT" in
-            merge_group)
-              if [ -n "${QL:-}" ]; then
-                if [[ "$QL" =~ ^[a-z0-9][a-z0-9-]{0,38}$ ]]; then
-                  QEXTRA=$QL
-                else
-                  shown=$(printf '%s' "$QL" | tr -c 'A-Za-z0-9._-' '?' | cut -c1-60)
-                  echo "::warning::runner selection: CI_QUEUE_RUNNER_LABEL='$shown' is not a runner label (^[a-z0-9][a-z0-9-]{0,38}\$); the queue label is not used (ci-template v1.68)"
-                fi
-              fi ;;
             # v1.88.0: a pull request or push job asks for one more label,
             # which no merge queue unit carries, so it cannot take one.
             pull_request|pull_request_target|push)
@@ -1470,6 +1457,15 @@ jobs:
           }
           if [ "$SERVER" != https://github.com ]; then
             echo "not github.com: each job keeps its forge label (bigdisk, ci-gate); no selection"
+            emit "$HOSTED" "$HOSTED"
+            exit 0
+          fi
+          # v1.94.0, taken ahead of the full catch-up: a merge_group run has
+          # every job hosted, whatever CI_RUNNER_POOL says. It comes before
+          # the value is checked, so no setting of the variable can put a
+          # merge group on a self-hosted runner.
+          if [ "$EVENT" = merge_group ]; then
+            echo "::notice::runner selection: a merge_group run; every job of this run takes the GitHub-hosted default, ubuntu-latest, under every CI_RUNNER_POOL value (ci-template v1.94.0)"
             emit "$HOSTED" "$HOSTED"
             exit 0
           fi
@@ -2188,6 +2184,18 @@ jobs:
           POOL_VAR = "vars.ci_runner_pool"
           POOL_READ = re.compile(r"(?<![\w.])vars\.CI_RUNNER_POOL(?![\w-])", re.I)
           PRE_SELS = PRE_SELS + tuple("bal-" + x for x in PRE_SELS)
+          # v1.95.0: ci.yml's preflight job puts exactly this in front of
+          # ubuntu-latest: a self-hosted unit for the first attempt of a
+          # same-repository pull request's run, under the balanced pool, when
+          # CI_LIGHT_RUNNER is one of three labels. The text is matched whole and
+          # taken off; what is left is checked as before. One character more or
+          # less is not matched.
+          LIGHT = (
+              "github.server_url == 'https://github.com' && vars.CI_RUNNER_POOL == 'balanced' && "
+              "github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && "
+              "github.run_attempt == 1 && "
+              "contains(fromJSON('[\"light\",\"bigdisk\",\"bigdisk-docker\"]'), vars.CI_LIGHT_RUNNER) && "
+              "fromJSON(format('[\"self-hosted\",\"linux\",\"x64\",\"{0}\",\"pr-tier\"]', vars.CI_LIGHT_RUNNER)) || ")
 
 
           def pre_base(sel):
@@ -2373,6 +2381,11 @@ jobs:
                               elif key == "if":
                                   cond = body(lines, k, inline)
                           where = f"{path}:{job}"
+                          if ro is not None and path.replace("\\", "/").rsplit("/", 1)[-1] in SEL_FILES and job == PRE_JOB:
+                              ro = ro.replace(OPEN + " " + LIGHT, OPEN + " ", 1)
+                          if ro is not None and re.search(r"(?<![\w.])vars\.CI_LIGHT_RUNNER(?![\w-])", ro, re.I):
+                              bad.append(f"{where}: (c) reads CI_LIGHT_RUNNER in its runs-on outside the exact text of ci.yml's preflight job")
+                              continue
                           if ro is not None and not names_release(ro):
                               # v1.43 (ruling 833): hosted first.
                               if LARGER.search(ro) and re.search(r"ubuntu|windows|macos", ro):
