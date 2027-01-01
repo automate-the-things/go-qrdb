@@ -942,7 +942,7 @@ func WithHTTP3(enabled bool) NodeOption {
 }
 
 // WithSessionIssuer injects the SessionIssuer that the unified-login
-// ceremony uses to mint, resolve, and revoke opaque bearer tokens after a
+// ceremony uses to mint, refresh, resolve and revoke sessions after a
 // factor proof succeeds. It is forwarded to the in-process embedded
 // transport via embedded.WithSessionIssuer. qrdb owns no session store, so
 // without an issuer the login ceremony can resolve the principal/factor but
@@ -2193,7 +2193,7 @@ func (n *Node) completeStandaloneBoot(ctx context.Context, pending *pendingStand
 		return &EngineCreateError{Engine: "mvcc", Err: err}
 	}
 
-	localHost := backend.NewLocalBackend(smAdapter)
+	localHost := newLocalHost(smAdapter, pending.dataDir)
 
 	dbManager := n.newStandaloneDatabaseManager(pending.dataDir, pending.cfg)
 
@@ -2324,7 +2324,8 @@ func (n *Node) completeStandaloneBoot(ctx context.Context, pending *pendingStand
 			TimeSeries:           pending.cfg.TimeSeries,
 			Raft:                 pending.cfg.Raft,
 			VolumeNodeID:         strconv.FormatUint(pending.cfg.Raft.ReplicaID, 10),
-			// Phase 1: Host, Manager, ReplicaID, RaftAddr, SystemTenant,
+			Manager:              n.dbManager,
+			// Phase 1: Host, ReplicaID, RaftAddr, SystemTenant,
 			// PlacementStore, MultiplexLogDB are all left zero — IsolationRaft
 			// is not wired in the embedded standalone node yet (Phase 2).
 		})
@@ -2917,7 +2918,7 @@ func (n *Node) completeClusteredBoot(ctx context.Context, pending *pendingCluste
 	// Closed to callers until the release check admits this node; set
 	// before any listener or caller client exists.
 	n.releasePending.Store(true)
-	hostAdapter := raftbackend.New(host, raftbackend.WithFeatureGate(gate))
+	hostAdapter := newRaftHostAdapter(host, gate, pending.cfg.Raft.DataDir)
 
 	// Attach the volume-pool catalog BEFORE buildServices: the TenantService
 	// it constructs needs the allocator at construction time. See
@@ -3925,7 +3926,7 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 		return nil, &EngineCreateError{Engine: "mvcc", Err: err}
 	}
 
-	localHost := backend.NewLocalBackend(smAdapter)
+	localHost := newLocalHost(smAdapter, dataDir)
 
 	dbManager := n.newStandaloneDatabaseManager(dataDir, cfg)
 
@@ -4223,7 +4224,7 @@ func NewClusteredNode(ctx context.Context, cfg *qrdbconfig.Config, members map[u
 	// Closed to callers until the release check admits this node; set
 	// before any listener or caller client exists.
 	n.releasePending.Store(true)
-	hostAdapter := raftbackend.New(host, raftbackend.WithFeatureGate(gate))
+	hostAdapter := newRaftHostAdapter(host, gate, cfg.Raft.DataDir)
 
 	// Pinned per instance, as the sealed path pins it: without it the node
 	// would report the process-global profile, not its own state machine's.
@@ -6060,6 +6061,33 @@ func resolveBackend(cfg *qrdbconfig.Config) (database.BackendType, string, error
 	return bt, dataDir, nil
 }
 
+// newLocalHost is a standalone node's host over smAdapter. Over a data
+// directory it commits each data feature to the directory's activation ledger
+// before the feature's first write (backend.NewLocalBackendWithLedger), so a
+// binary built without the feature's tag refuses the directory only once it
+// holds that data; the start-up recording leaves the data features out
+// (featuregate.StartupFeatures). An ephemeral node, with no directory,
+// records nothing.
+func newLocalHost(smAdapter backend.SMAdapter, dataDir string) *backend.LocalBackend {
+	if dataDir == "" {
+		return backend.NewLocalBackend(smAdapter)
+	}
+	return backend.NewLocalBackendWithLedger(smAdapter, featuregate.NewDataLedger(dataDir))
+}
+
+// newRaftHostAdapter is the service host over a Raft host whose feature gate
+// is gate. A host with no gate -- no transport, so its groups hold only this
+// process -- commits each data feature to the activation ledger under dataDir
+// before the feature's first write (raftbackend.WithLedgerDir); a gated host
+// leaves the ledger to its gate.
+func newRaftHostAdapter(host *quicraft.Host, gate *featuregate.Gate, dataDir string) *raftbackend.HostAdapter {
+	opts := []raftbackend.Option{raftbackend.WithFeatureGate(gate)}
+	if dataDir != "" {
+		opts = append(opts, raftbackend.WithLedgerDir(dataDir))
+	}
+	return raftbackend.New(host, opts...)
+}
+
 // checkStandaloneNodeStore is the read-only backend check a seal-disabled
 // standalone boot runs before its first side effect (the backup
 // destination, the run-mode claim): a data directory holding another
@@ -6289,7 +6317,7 @@ func buildClusteredHost(
 
 // buildClusteredRaftConfigs derives the quicraft host configuration, KV shard
 // configuration and host options from the qrdb config and the initial member
-// set. It performs no I/O.
+// set. It opens no store and no socket.
 //
 // A single-entry members map means the host is built WithoutTransport and has
 // no network at all, which is the precondition for both transport-less Raft
@@ -6300,7 +6328,9 @@ func buildClusteredHost(
 // go-quicraft then admits a member by its node identity and by nothing else
 // (go-qrdb#556). The shard configuration's MemberIdentities is resolved from
 // cfg.Raft.MemberIdentities plus this replica's own identity, derived from the
-// certificate in mtls; see cluster.ResolveMemberIdentities.
+// certificate in mtls (see cluster.ResolveMemberIdentities), plus the members a
+// node that joined was told of with its certificate, which its data directory
+// keeps (see clusterenroll.AddJoinedMemberIdentities).
 func buildClusteredRaftConfigs(
 	cfg *qrdbconfig.Config,
 	members map[uint64]string,
@@ -6405,6 +6435,9 @@ func buildClusteredRaftConfigs(
 		if err != nil {
 			return quicraftconfig.HostConfig{}, quicraftconfig.Config{}, nil,
 				&ConfigError{Field: "raft.member_identities", Message: err.Error(), Err: err}
+		}
+		if err := clusterenroll.AddJoinedMemberIdentities(dataDir, identities); err != nil {
+			return quicraftconfig.HostConfig{}, quicraftconfig.Config{}, nil, err
 		}
 		shardCfg.MemberIdentities = identities
 	} else if self := identityCertPEM(mtls); len(self) > 0 {
