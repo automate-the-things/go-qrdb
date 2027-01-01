@@ -14,6 +14,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -58,12 +59,15 @@ func (e *InvalidConfigError) Unwrap() []error { return e.Errs }
 type errorList []error
 
 // add appends err, or the errors it holds when it is an InvalidConfigError.
-// A nil err adds nothing.
+// An error that only wraps one stays whole, so its own text is not lost. A nil
+// err adds nothing.
 func (l *errorList) add(err error) {
 	if err == nil {
 		return
 	}
-	if all, ok := err.(*InvalidConfigError); ok {
+	// all is found in err, so err is found in all only when they are the same.
+	var all *InvalidConfigError
+	if errors.As(err, &all) && errors.Is(all, err) {
 		*l = append(*l, all.Errs...)
 		return
 	}
@@ -205,7 +209,10 @@ func overrideEntries(key registryKey, target reflect.Value) {
 		}
 		field = field.FieldByName(structYAMLFields(field.Type())[name].Name)
 	}
-	entries := field.Interface().(map[string]string)
+	entries, ok := field.Interface().(map[string]string)
+	if !ok {
+		return
+	}
 	for entry := range entries {
 		if text := os.Getenv(envName(key.name + "." + entry)); text != "" {
 			entries[entry] = text
