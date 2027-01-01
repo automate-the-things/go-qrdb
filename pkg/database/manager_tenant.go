@@ -317,13 +317,13 @@ func (m *Manager) release(ctx context.Context, cat Catalog, key dbKey, db *Datab
 
 // logObjectsKeptOnRelease records the provider namespace an object-storage
 // database owned when release forgets it. release never reclaims or
-// releases that namespace (ruling 1888, QR-9c (a)): a record can be gone
-// because a drop finished, and also because the catalog was restored to an
-// earlier state, and a wrongly deleted database cannot be recovered while an
-// orphan can be cleaned up later. The line names the namespace -- provider,
-// tenant, database and incarnation -- and never a setting, credential or
-// key. A database in the node's own bucket has the provider "node", the one
-// the node's storage.objstore section names, and the line adds prefix, what
+// releases that namespace: a record can be gone because a drop finished, and
+// also because the catalog was restored to an earlier state, and a wrongly
+// deleted database cannot be recovered while an orphan can be cleaned up
+// later. The line names the namespace -- provider, tenant, database and
+// incarnation -- and never a setting, credential or key. A database in the
+// node's own bucket has the provider "node", the one the node's
+// storage.objstore section names, and the line adds prefix, what
 // nodeBucketPrefix read before the directory went; prefixErr, when set, is
 // logged in its place. A database that keeps nothing in object storage gets
 // no line.

@@ -65,7 +65,7 @@ const (
 	RoleNameOwner = "owner"
 
 	// RoleNameTenantAgent is the tenant-agent role name (row #1877): the
-	// built-in role of a Tenant Agent principal. It is seeded in every
+	// built-in role of a tenant-agent principal. It is seeded in every
 	// non-system tenant only, is assignable only within its own tenant, and
 	// is not one of the five FIPS 140-3 roles.
 	RoleNameTenantAgent = "tenant-agent"
