@@ -5099,36 +5099,36 @@ message CeremonySignCSRResponse {
 // Tenant messages
 // ===========================================================================
 
-// TenantQuotas holds per-tenant resource limits. -1 means unlimited, 0 means
-// use the system default.
+// TenantQuotas holds per-tenant resource limits. An absent limit is the
+// deployment's default, 0 is none and -1 is unlimited.
 message TenantQuotas {
-    int64 max_databases     = 1;
-    int64 max_raft_groups   = 2;
-    int64 max_collections   = 3;
-    int64 max_keys          = 4;
-    int64 max_storage_bytes = 5;
-    int64 max_users         = 6;
-    int64 max_roles         = 7;
-    int64 max_certificates  = 8;
-    int64 max_backups       = 9;
-    int64 max_vector_dims   = 10;
-    int64 max_ts_metrics    = 11;
-    int64 max_database_size_bytes = 12;
+    optional int64 max_databases = 1;
+    optional int64 max_raft_groups = 2;
+    optional int64 max_collections = 3;
+    optional int64 max_keys = 4;
+    optional int64 max_storage_bytes = 5;
+    optional int64 max_users = 6;
+    optional int64 max_roles = 7;
+    optional int64 max_certificates = 8;
+    optional int64 max_backups = 9;
+    optional int64 max_vector_dims = 10;
+    optional int64 max_ts_metrics = 11;
+    optional int64 max_database_size_bytes = 12;
     // max_replicas_per_group caps the replication factor of any single
     // dedicated-raft database. max_total_replicas caps the aggregate replicas a
-    // tenant may hold across all of its raft groups. -1 = unlimited; 0 = default.
-    int64 max_replicas_per_group = 13;
-    int64 max_total_replicas = 14;
+    // tenant may hold across all of its raft groups.
+    optional int64 max_replicas_per_group = 13;
+    optional int64 max_total_replicas = 14;
     // system_barrier_quota governs an isolated tenant's use of the shared system
-    // barrier (bytes): 0 makes the option unavailable, -1 unlimited, >0 a cap.
-    int64 system_barrier_quota = 15;
+    // barrier (bytes): 0 makes the option unavailable.
+    optional int64 system_barrier_quota = 15;
     // max_dedicated_wal_groups caps the number of dedicated-raft groups a tenant
-    // may grant a dedicated WAL. -1 = unlimited; 0 = default (no dedicated WAL).
-    int64 max_dedicated_wal_groups = 16;
+    // may grant a dedicated WAL.
+    optional int64 max_dedicated_wal_groups = 16;
     // max_sqlite_databases caps the number of SQLite databases a tenant may
     // hold in the sqlite-vfs page store (Q5 A; a soft bound, counted at
-    // admission). -1 = unlimited; 0 = default (unlimited).
-    int64 max_sqlite_databases = 17;
+    // admission).
+    optional int64 max_sqlite_databases = 17;
 }
 
 // TenantEntitlements describes which isolation tiers and dedicated-storage
