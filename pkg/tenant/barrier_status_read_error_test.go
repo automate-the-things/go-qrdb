@@ -85,7 +85,7 @@ func TestTenantBarrier_UnreadableStatus(t *testing.T) {
 	t.Run("init checks", func(t *testing.T) {
 		_, err := svc.requireUninitialized(ctx, tenantID, seal.NewNoneStrategy())
 		wantRefusal(t, "initialize", err)
-		_, err = requireNoRootKey(ctx, tenantID, tb)
+		err = requireNoRootKey(ctx, tenantID, tb)
 		wantRefusal(t, "initialize", err)
 	})
 	t.Run("repeated request", func(t *testing.T) {
@@ -353,6 +353,48 @@ func TestTenantBarrierInit_ShamirOverReleasedRootKey(t *testing.T) {
 	}
 	if _, err := svc.registry.GetTenant("acme"); !errors.Is(err, seal.ErrTenantNotFound) {
 		t.Fatalf("GetTenant = %v, want the refused barrier unregistered", err)
+	}
+}
+
+// TestTenantBarrierInit_ReleasedInitializationTimeWithoutRootKey: a barrier
+// this node released, whose store kept the initialization time and lost the
+// root key, refuses every init and is left unregistered.
+func TestTenantBarrierInit_ReleasedInitializationTimeWithoutRootKey(t *testing.T) {
+	svc, ctx := newHolderTenant(t)
+	tb, err := svc.registry.RegisterTenantPooledWithStrategy(ctx, "acme", seal.NewNoneStrategy())
+	if err != nil {
+		t.Fatalf("RegisterTenantPooledWithStrategy: %v", err)
+	}
+	if err := svc.registry.InitializeTenant(ctx, "acme", seal.Credentials{}); err != nil {
+		t.Fatalf("InitializeTenant: %v", err)
+	}
+	if err := tb.Barrier().DeleteRootKey(ctx); err != nil {
+		t.Fatalf("DeleteRootKey: %v", err)
+	}
+	if err := svc.registry.ReleaseTenant(ctx, "acme"); err != nil {
+		t.Fatalf("ReleaseTenant: %v", err)
+	}
+	inits := map[string]func() error{
+		"owner init check": func() error {
+			_, err := svc.requireUninitialized(ctx, "acme", seal.NewNoneStrategy())
+			return err
+		},
+		"shamir prepare": func() error {
+			_, err := svc.TenantBarrierInitWithStrategy(ctx, "acme", nil, 2, 3, seal.StrategyShamir, nil)
+			return err
+		},
+	}
+	for name, init := range inits {
+		t.Run(name, func(t *testing.T) {
+			err := init()
+			wantBarrierError(t, err, "initialize")
+			if !errors.Is(err, seal.ErrAlreadyInitialized) {
+				t.Fatalf("init = %v, want seal.ErrAlreadyInitialized", err)
+			}
+			if _, err := svc.registry.GetTenant("acme"); !errors.Is(err, seal.ErrTenantNotFound) {
+				t.Fatalf("GetTenant = %v, want the refused barrier unregistered", err)
+			}
+		})
 	}
 }
 
