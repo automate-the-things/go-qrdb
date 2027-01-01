@@ -848,7 +848,7 @@ func TestEmbeddedTenant_Create(t *testing.T) {
 				ID:            id,
 				Name:          name,
 				IsolationType: iso,
-				Quotas:        &quota.Quotas{MaxDatabases: 5},
+				Quotas:        &quota.Quotas{MaxDatabases: new(int64(5))},
 				CreatedAt:     time.Unix(100, 0),
 				UpdatedAt:     time.Unix(200, 0),
 			}, nil
@@ -869,7 +869,7 @@ func TestEmbeddedTenant_Create(t *testing.T) {
 	if resp.Tenant.ID != "t1" {
 		t.Errorf("ID = %q", resp.Tenant.ID)
 	}
-	if resp.Tenant.Quotas == nil || resp.Tenant.Quotas.MaxDatabases != 5 {
+	if resp.Tenant.Quotas == nil || *resp.Tenant.Quotas.MaxDatabases != 5 {
 		t.Errorf("Quotas = %+v", resp.Tenant.Quotas)
 	}
 }
@@ -952,7 +952,7 @@ func TestEmbeddedTenant_List(t *testing.T) {
 		listFn: func(context.Context) ([]tenant.TenantInfo, error) {
 			return []tenant.TenantInfo{
 				{ID: "a"},
-				{ID: "b", Quotas: &quota.Quotas{MaxUsers: 10}},
+				{ID: "b", Quotas: &quota.Quotas{MaxUsers: new(int64(10))}},
 			}, nil
 		},
 	}
@@ -964,7 +964,7 @@ func TestEmbeddedTenant_List(t *testing.T) {
 	if len(resp.Tenants) != 2 {
 		t.Errorf("len = %d", len(resp.Tenants))
 	}
-	if resp.Tenants[1].Quotas == nil || resp.Tenants[1].Quotas.MaxUsers != 10 {
+	if resp.Tenants[1].Quotas == nil || *resp.Tenants[1].Quotas.MaxUsers != 10 {
 		t.Errorf("Quotas = %+v", resp.Tenants[1].Quotas)
 	}
 }
@@ -1051,23 +1051,23 @@ func TestEmbeddedTenant_UpdateQuotas(t *testing.T) {
 	resp, err := tr.UpdateTenantQuotas(context.Background(), &transport.UpdateTenantQuotasRequest{
 		TenantID: "t1",
 		Quotas: transport.TenantQuotas{
-			MaxDatabases:    3,
-			MaxRaftGroups:   4,
-			MaxCollections:  5,
-			MaxKeys:         6,
-			MaxStorageBytes: 7,
-			MaxUsers:        8,
-			MaxRoles:        9,
-			MaxCertificates: 10,
-			MaxBackups:      11,
-			MaxVectorDims:   12,
-			MaxTSMetrics:    13,
+			MaxDatabases:    new(int64(3)),
+			MaxRaftGroups:   new(int64(4)),
+			MaxCollections:  new(int64(5)),
+			MaxKeys:         new(int64(6)),
+			MaxStorageBytes: new(int64(7)),
+			MaxUsers:        new(int64(8)),
+			MaxRoles:        new(int64(9)),
+			MaxCertificates: new(int64(10)),
+			MaxBackups:      new(int64(11)),
+			MaxVectorDims:   new(int64(12)),
+			MaxTSMetrics:    new(int64(13)),
 		},
 	})
 	if err != nil {
 		t.Fatalf("UpdateTenantQuotas: %v", err)
 	}
-	if resp.Tenant.Quotas == nil || resp.Tenant.Quotas.MaxDatabases != 3 {
+	if resp.Tenant.Quotas == nil || *resp.Tenant.Quotas.MaxDatabases != 3 {
 		t.Errorf("Quotas = %+v", resp.Tenant.Quotas)
 	}
 }

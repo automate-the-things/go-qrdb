@@ -310,11 +310,11 @@ func TestUpdateTenantQuotas_Success(t *testing.T) {
 	resp, err := tr.UpdateTenantQuotas(context.Background(), &transport.UpdateTenantQuotasRequest{
 		TenantID: "acme",
 		Quotas: transport.TenantQuotas{
-			MaxDatabases:    10,
-			MaxKeys:         1000,
-			MaxStorageBytes: 1 << 30,
+			MaxDatabases:    new(int64(10)),
+			MaxKeys:         new(int64(1000)),
+			MaxStorageBytes: new(int64(1 << 30)),
 
-			MaxSQLiteDatabases: 3,
+			MaxSQLiteDatabases: new(int64(3)),
 		},
 	})
 	if err != nil {
@@ -323,7 +323,7 @@ func TestUpdateTenantQuotas_Success(t *testing.T) {
 	if resp.Tenant.ID != "acme" {
 		t.Errorf("id: got %q, want %q", resp.Tenant.ID, "acme")
 	}
-	if resp.Tenant.Quotas == nil || resp.Tenant.Quotas.MaxSQLiteDatabases != 3 {
+	if resp.Tenant.Quotas == nil || *resp.Tenant.Quotas.MaxSQLiteDatabases != 3 {
 		t.Errorf("MaxSQLiteDatabases: got %+v, want 3", resp.Tenant.Quotas)
 	}
 }
@@ -543,7 +543,7 @@ func TestMcpTenantInfoToTransport_Populated(t *testing.T) {
 		ID:            "t1",
 		Name:          "tenant 1",
 		IsolationType: transport.TenantIsolationBarrier,
-		Quotas:        &transport.TenantQuotas{MaxKeys: 100},
+		Quotas:        &transport.TenantQuotas{MaxKeys: new(int64(100))},
 	}
 	out := mcpTenantInfoToTransport(in)
 	if out.ID != "t1" || out.Name != "tenant 1" {
@@ -552,7 +552,7 @@ func TestMcpTenantInfoToTransport_Populated(t *testing.T) {
 	if out.IsolationType != transport.TenantIsolationBarrier {
 		t.Errorf("isolation: got %q", out.IsolationType)
 	}
-	if out.Quotas == nil || out.Quotas.MaxKeys != 100 {
+	if out.Quotas == nil || *out.Quotas.MaxKeys != 100 {
 		t.Errorf("quotas: got %+v", out.Quotas)
 	}
 }

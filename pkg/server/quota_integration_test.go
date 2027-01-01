@@ -217,7 +217,7 @@ func TestQuotaPhase3_EndToEnd(t *testing.T) {
 	store.add(&tenant.TenantInfo{
 		ID:            "acme",
 		IsolationType: tenant.IsolationPrefix,
-		Quotas:        &quota.Quotas{MaxStorageBytes: 100},
+		Quotas:        &quota.Quotas{MaxStorageBytes: new(int64(100))},
 	})
 	reg, acct, rec := buildQuotaStack(t, store)
 
@@ -269,7 +269,7 @@ func TestQuotaPhase3_EndToEnd(t *testing.T) {
 		ID:            "vol",
 		IsolationType: tenant.IsolationVolume,
 		VolumePool:    "default",
-		Quotas:        &quota.Quotas{MaxStorageBytes: 1 << 20, CurrentStorageBytes: 99999}, // skewed
+		Quotas:        &quota.Quotas{MaxStorageBytes: new(int64(1 << 20)), CurrentStorageBytes: 99999}, // skewed
 	}, root)
 	rec.RunOnce(ctx)
 	if got := store.current("vol"); got != 300 {

@@ -202,7 +202,7 @@ func TestCreateTenant_Volume_ReservesTheDefaultStorageQuota(t *testing.T) {
 	const quotaBytes = int64(64 << 20)
 	svc, err := NewTenantService(seal.NewMemoryBackend(), reg, testLogger(),
 		WithDefaultEntitlements(volumeEntitlements()), WithVolumeAllocator(catalog),
-		WithDefaultQuotas(&quota.Quotas{MaxStorageBytes: quotaBytes}))
+		WithDefaultQuotas(&quota.Quotas{MaxStorageBytes: new(int64(quotaBytes))}))
 	if err != nil {
 		t.Fatalf("NewTenantService: %v", err)
 	}

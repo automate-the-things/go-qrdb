@@ -117,7 +117,7 @@ func TestScaleForTenant_FloorRejection(t *testing.T) {
 	t.Parallel()
 
 	svc, store, f := newScaleDatabaseService(t, healthyNodes("n1", "n2", "n3"),
-		&quota.Quotas{MaxReplicasPerGroup: 5, MaxTotalReplicas: 100}, nil)
+		&quota.Quotas{MaxReplicasPerGroup: new(int64(5)), MaxTotalReplicas: new(int64(100))}, nil)
 	createScaleDB(t, svc, "db1", 2)
 
 	_, err := svc.ScaleForTenant(scaleCtx(), "db1", 0)
@@ -147,7 +147,7 @@ func TestScaleForTenant_NegativeFloorRejection(t *testing.T) {
 	t.Parallel()
 
 	svc, _, _ := newScaleDatabaseService(t, healthyNodes("n1", "n2"),
-		&quota.Quotas{MaxReplicasPerGroup: 5, MaxTotalReplicas: 100}, nil)
+		&quota.Quotas{MaxReplicasPerGroup: new(int64(5)), MaxTotalReplicas: new(int64(100))}, nil)
 	createScaleDB(t, svc, "db1", 1)
 
 	_, err := svc.ScaleForTenant(scaleCtx(), "db1", -3)
@@ -163,7 +163,7 @@ func TestScaleForTenant_NoopIdempotent(t *testing.T) {
 	t.Parallel()
 
 	svc, _, f := newScaleDatabaseService(t, healthyNodes("n1", "n2", "n3"),
-		&quota.Quotas{MaxReplicasPerGroup: 5, MaxTotalReplicas: 100}, nil)
+		&quota.Quotas{MaxReplicasPerGroup: new(int64(5)), MaxTotalReplicas: new(int64(100))}, nil)
 	createScaleDB(t, svc, "db1", 3)
 
 	incTotalBefore := f.incTotal
@@ -201,7 +201,7 @@ func TestScaleForTenant_NotDedicatedRaftDatabase(t *testing.T) {
 		t.Fatalf("placement.NewScheduler: %v", err)
 	}
 	info := &tenant.TenantInfo{ID: "pf-scale", IsolationType: tenant.IsolationPrefix}
-	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: 5, MaxTotalReplicas: 100}}
+	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: new(int64(5)), MaxTotalReplicas: new(int64(100))}}
 	svc := NewDatabaseService(mgr,
 		WithEntitlementChecker(&mockEntitlementChecker{}),
 		WithTenantInfoLookup(&fakeTenantInfoLookup{info: info}),
@@ -234,7 +234,7 @@ func TestScaleForTenant_PlacementSubsystemUnavailable(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
 	mgr := claimingManager(t, logger, t.TempDir())
 	t.Cleanup(func() { _ = mgr.Close() })
-	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: 5, MaxTotalReplicas: 100}}
+	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: new(int64(5)), MaxTotalReplicas: new(int64(100))}}
 	svc := NewDatabaseService(mgr,
 		WithEntitlementChecker(&mockEntitlementChecker{}),
 		WithTenantInfoLookup(&fakeTenantInfoLookup{info: scaleRaftTenant(t)}),
@@ -267,7 +267,7 @@ func TestScaleForTenant_QuotaRejection_PerGroupCap(t *testing.T) {
 	t.Parallel()
 
 	svc, store, f := newScaleDatabaseService(t, healthyNodes("n1", "n2", "n3", "n4", "n5"),
-		&quota.Quotas{MaxReplicasPerGroup: 3, MaxTotalReplicas: 100}, nil)
+		&quota.Quotas{MaxReplicasPerGroup: new(int64(3)), MaxTotalReplicas: new(int64(100))}, nil)
 	createScaleDB(t, svc, "db1", 2)
 	incTotalBefore := f.incTotal
 
@@ -298,10 +298,10 @@ func TestScaleForTenant_QuotaRejection_PerGroupCap(t *testing.T) {
 func TestScaleForTenant_QuotaRejection_TotalBudget(t *testing.T) {
 	t.Parallel()
 
-	// Per-group cap unlimited (0); aggregate budget 3, already at 2 from the
+	// Per-group cap unlimited (-1); aggregate budget 3, already at 2 from the
 	// create (RF=2). Scaling to 4 needs +2 more (delta=2), 2+2=4 > 3.
 	svc, store, f := newScaleDatabaseService(t, healthyNodes("n1", "n2", "n3", "n4"),
-		&quota.Quotas{MaxReplicasPerGroup: 0, MaxTotalReplicas: 3}, nil)
+		&quota.Quotas{MaxReplicasPerGroup: new(int64(-1)), MaxTotalReplicas: new(int64(3))}, nil)
 	createScaleDB(t, svc, "db1", 2)
 	incTotalBefore := f.incTotal
 
@@ -336,7 +336,7 @@ func TestScaleForTenant_QuotaReservationRollback_OnSchedulerFailure(t *testing.T
 	// Only 2 nodes in the cluster; db1 already occupies both. A scale-up to 3
 	// needs 1 more distinct healthy node, which does not exist.
 	svc, store, f := newScaleDatabaseService(t, healthyNodes("n1", "n2"),
-		&quota.Quotas{MaxReplicasPerGroup: 10, MaxTotalReplicas: 100}, nil)
+		&quota.Quotas{MaxReplicasPerGroup: new(int64(10)), MaxTotalReplicas: new(int64(100))}, nil)
 	createScaleDB(t, svc, "db1", 2)
 
 	_, err := svc.ScaleForTenant(scaleCtx(), "db1", 3)
@@ -470,7 +470,7 @@ func TestScaleForTenant_ScaleUp_PlacementThenKeyDeliveryThenAddNodeOrdering(t *t
 	tb := newTestTenantBarrier(t, scaleTenantID)
 	lookup := &fakeTenantBarrierLookup{tb: tb}
 
-	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: 10, MaxTotalReplicas: 100}}
+	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: new(int64(10)), MaxTotalReplicas: new(int64(100))}}
 	svc := NewDatabaseService(mgr,
 		WithEntitlementChecker(&mockEntitlementChecker{}),
 		WithTenantInfoLookup(&fakeTenantInfoLookup{info: scaleRaftTenant(t)}),
@@ -520,7 +520,7 @@ func TestScaleForTenant_ScaleUp_AddObserverCalledForNewReplicas(t *testing.T) {
 
 	host := &fakeRaftHost{leaderOK: true}
 	svc, store, f := newScaleDatabaseService(t, healthyNodes("n1", "n2", "n3", "n4", "n5"),
-		&quota.Quotas{MaxReplicasPerGroup: 10, MaxTotalReplicas: 100}, host)
+		&quota.Quotas{MaxReplicasPerGroup: new(int64(10)), MaxTotalReplicas: new(int64(100))}, host)
 	info := createScaleDB(t, svc, "db1", 2)
 
 	out, err := svc.ScaleForTenant(scaleCtx(), "db1", 5)
@@ -583,7 +583,7 @@ func TestScaleForTenant_ScaleUp_AddObserverErrorFailsCall(t *testing.T) {
 	addErr := errors.New("shard not yet started")
 	host := &fakeRaftHost{leaderOK: true, observerErr: addErr}
 	svc, store, f := newScaleDatabaseService(t, healthyNodes("n1", "n2", "n3"),
-		&quota.Quotas{MaxReplicasPerGroup: 10, MaxTotalReplicas: 100}, host)
+		&quota.Quotas{MaxReplicasPerGroup: new(int64(10)), MaxTotalReplicas: new(int64(100))}, host)
 	createScaleDB(t, svc, "db1", 2)
 	decTotalBefore := f.decTotal
 
@@ -619,7 +619,7 @@ func TestScaleForTenant_ScaleUp_AddObserverErrorFailsCall(t *testing.T) {
 func TestScaleForTenant_RejectsDroppingPlacement(t *testing.T) {
 	t.Parallel()
 
-	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: 10, MaxTotalReplicas: 100}}
+	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: new(int64(10)), MaxTotalReplicas: new(int64(100))}}
 	svc, store, _ := newScaleDatabaseService(t, healthyNodes("n1", "n2", "n3"), f.q, nil)
 	createScaleDB(t, svc, "db1", 2)
 
@@ -651,7 +651,7 @@ func TestScaleForTenant_ScaleUp_SkippedWhenRaftHostNil(t *testing.T) {
 	t.Parallel()
 
 	svc, store, _ := newScaleDatabaseService(t, healthyNodes("n1", "n2", "n3"),
-		&quota.Quotas{MaxReplicasPerGroup: 10, MaxTotalReplicas: 100}, nil)
+		&quota.Quotas{MaxReplicasPerGroup: new(int64(10)), MaxTotalReplicas: new(int64(100))}, nil)
 	createScaleDB(t, svc, "db1", 2)
 
 	out, err := svc.ScaleForTenant(scaleCtx(), "db1", 3)
@@ -683,7 +683,7 @@ func TestScaleForTenant_ScaleDown_RemovesReplicasAndDecrementsQuota(t *testing.T
 
 	host := &fakeRaftHost{leaderOK: true}
 	svc, store, f := newScaleDatabaseService(t, healthyNodes("n1", "n2", "n3", "n4", "n5"),
-		&quota.Quotas{MaxReplicasPerGroup: 10, MaxTotalReplicas: 100}, host)
+		&quota.Quotas{MaxReplicasPerGroup: new(int64(10)), MaxTotalReplicas: new(int64(100))}, host)
 	info := createScaleDB(t, svc, "db1", 5)
 
 	out, err := svc.ScaleForTenant(scaleCtx(), "db1", 2)
@@ -755,7 +755,7 @@ func TestScaleForTenant_ScaleDown_NoQuotaCheck(t *testing.T) {
 	if err != nil {
 		t.Fatalf("placement.NewScheduler: %v", err)
 	}
-	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: 10, MaxTotalReplicas: 100}}
+	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: new(int64(10)), MaxTotalReplicas: new(int64(100))}}
 	counting := &countingChecker{inner: newReplicaQuotaChecker(t, f)}
 	host := &fakeRaftHost{leaderOK: true}
 	svc := NewDatabaseService(mgr,
@@ -794,7 +794,7 @@ func TestScaleForTenant_ScaleDown_RemoveFollowerNodeErrorFailsCall(t *testing.T)
 	removeErr := errors.New("config change rejected")
 	host := &fakeRaftHost{leaderOK: true, removeErr: removeErr}
 	svc, _, _ := newScaleDatabaseService(t, healthyNodes("n1", "n2", "n3"),
-		&quota.Quotas{MaxReplicasPerGroup: 10, MaxTotalReplicas: 100}, host)
+		&quota.Quotas{MaxReplicasPerGroup: new(int64(10)), MaxTotalReplicas: new(int64(100))}, host)
 	createScaleDB(t, svc, "db1", 3)
 
 	_, err := svc.ScaleForTenant(scaleCtx(), "db1", 1)
@@ -813,7 +813,7 @@ func TestScaleForTenant_ScaleDown_SkippedWhenRaftHostNil(t *testing.T) {
 	t.Parallel()
 
 	svc, store, _ := newScaleDatabaseService(t, healthyNodes("n1", "n2", "n3"),
-		&quota.Quotas{MaxReplicasPerGroup: 10, MaxTotalReplicas: 100}, nil)
+		&quota.Quotas{MaxReplicasPerGroup: new(int64(10)), MaxTotalReplicas: new(int64(100))}, nil)
 	createScaleDB(t, svc, "db1", 3)
 
 	out, err := svc.ScaleForTenant(scaleCtx(), "db1", 1)
@@ -1087,7 +1087,7 @@ func TestScaleForTenant_NotLeader_LocalNodeNotMember(t *testing.T) {
 	// scale request landing on a node that never hosted this group's
 	// replica.
 	svc, store, f := newScaleDatabaseServiceWithLocalNode(t, healthyNodes("node1"),
-		&quota.Quotas{MaxReplicasPerGroup: 5, MaxTotalReplicas: 100}, host, "node2")
+		&quota.Quotas{MaxReplicasPerGroup: new(int64(5)), MaxTotalReplicas: new(int64(100))}, host, "node2")
 	createScaleDB(t, svc, "db1", 1)
 
 	_, err := svc.ScaleForTenant(scaleCtx(), "db1", 2)
@@ -1126,7 +1126,7 @@ func TestScaleForTenant_NotLeader_LocalIsMemberButNotLeader(t *testing.T) {
 	t.Parallel()
 
 	svc, store, _ := newScaleDatabaseServiceWithLocalNode(t, healthyNodes("node1", "node2"),
-		&quota.Quotas{MaxReplicasPerGroup: 5, MaxTotalReplicas: 100}, nil, "node2")
+		&quota.Quotas{MaxReplicasPerGroup: new(int64(5)), MaxTotalReplicas: new(int64(100))}, nil, "node2")
 	createScaleDB(t, svc, "db1", 2)
 
 	p, gerr := store.Get(scaleCtx(), scaleTenantID, "db1")
@@ -1172,7 +1172,7 @@ func TestScaleForTenant_ExecutesLocally_WhenLocalIsLiveLeader(t *testing.T) {
 	t.Parallel()
 
 	svc, store, _ := newScaleDatabaseServiceWithLocalNode(t, healthyNodes("node1", "node2"),
-		&quota.Quotas{MaxReplicasPerGroup: 5, MaxTotalReplicas: 100}, nil, "node1")
+		&quota.Quotas{MaxReplicasPerGroup: new(int64(5)), MaxTotalReplicas: new(int64(100))}, nil, "node1")
 	createScaleDB(t, svc, "db1", 2)
 
 	p, gerr := store.Get(scaleCtx(), scaleTenantID, "db1")
@@ -1219,7 +1219,7 @@ func TestScaleForTenant_ManagerMissesDB_PlacementIsAuthoritative(t *testing.T) {
 	t.Parallel()
 
 	svc, store, _ := newScaleDatabaseService(t, healthyNodes("n1", "n2", "n3"),
-		&quota.Quotas{MaxReplicasPerGroup: 10, MaxTotalReplicas: 100}, nil)
+		&quota.Quotas{MaxReplicasPerGroup: new(int64(10)), MaxTotalReplicas: new(int64(100))}, nil)
 
 	plan, err := svc.placementScheduler.Place(scaleCtx(), placement.PlaceRequest{
 		TenantID: scaleTenantID,
@@ -1267,7 +1267,7 @@ func TestScaleForTenant_ManagerMissesDB_ScaleDownAlsoWorks(t *testing.T) {
 	t.Parallel()
 
 	svc, store, _ := newScaleDatabaseService(t, healthyNodes("n1", "n2", "n3"),
-		&quota.Quotas{MaxReplicasPerGroup: 10, MaxTotalReplicas: 100}, nil)
+		&quota.Quotas{MaxReplicasPerGroup: new(int64(10)), MaxTotalReplicas: new(int64(100))}, nil)
 
 	plan, err := svc.placementScheduler.Place(scaleCtx(), placement.PlaceRequest{
 		TenantID: scaleTenantID,
@@ -1363,7 +1363,7 @@ func TestScaleForTenant_ScaleUp_WaitsForLeaderBeforeAddObserver(t *testing.T) {
 
 	host := &flakyLeaderRaftHost{fakeRaftHost: &fakeRaftHost{leaderOK: true, leaderID: 1}, readyAfter: 4}
 	svc, store, _ := newFlakyLeaderScaleService(t, healthyNodes("n1", "n2", "n3"),
-		&quota.Quotas{MaxReplicasPerGroup: 10, MaxTotalReplicas: 100}, host)
+		&quota.Quotas{MaxReplicasPerGroup: new(int64(10)), MaxTotalReplicas: new(int64(100))}, host)
 	createScaleDB(t, svc, "db1", 2)
 
 	out, err := svc.ScaleForTenant(scaleCtx(), "db1", 3)
@@ -1399,7 +1399,7 @@ func TestScaleForTenant_ScaleUp_LeaderNeverKnownTimesOut(t *testing.T) {
 
 	host := &fakeRaftHost{leaderOK: false}
 	svc, store, f := newFlakyLeaderScaleService(t, healthyNodes("n1", "n2", "n3"),
-		&quota.Quotas{MaxReplicasPerGroup: 10, MaxTotalReplicas: 100}, host)
+		&quota.Quotas{MaxReplicasPerGroup: new(int64(10)), MaxTotalReplicas: new(int64(100))}, host)
 	svc.scaleLeaderWaitTimeout = 30 * time.Millisecond
 	svc.scaleLeaderWaitInterval = 5 * time.Millisecond
 	createScaleDB(t, svc, "db1", 2)
@@ -1433,7 +1433,7 @@ func TestScaleForTenant_ScaleDown_LeaderNeverKnownTimesOut(t *testing.T) {
 
 	host := &fakeRaftHost{leaderOK: false}
 	svc, store, _ := newFlakyLeaderScaleService(t, healthyNodes("n1", "n2", "n3"),
-		&quota.Quotas{MaxReplicasPerGroup: 10, MaxTotalReplicas: 100}, host)
+		&quota.Quotas{MaxReplicasPerGroup: new(int64(10)), MaxTotalReplicas: new(int64(100))}, host)
 	svc.scaleLeaderWaitTimeout = 30 * time.Millisecond
 	svc.scaleLeaderWaitInterval = 5 * time.Millisecond
 	createScaleDB(t, svc, "db1", 3)
@@ -1488,7 +1488,7 @@ func TestGetForTenant_ReplicasSourcedFromPlacementWhenManagerStale(t *testing.T)
 	t.Parallel()
 
 	svc, store, _ := newScaleDatabaseService(t, healthyNodes("n1", "n2", "n3"),
-		&quota.Quotas{MaxReplicasPerGroup: 10, MaxTotalReplicas: 100}, nil)
+		&quota.Quotas{MaxReplicasPerGroup: new(int64(10)), MaxTotalReplicas: new(int64(100))}, nil)
 	createScaleDB(t, svc, "db1", 2)
 	bumpPlacementRF(t, store, "db1", 5)
 
@@ -1508,7 +1508,7 @@ func TestListForTenant_ReplicasSourcedFromPlacementWhenManagerStale(t *testing.T
 	t.Parallel()
 
 	svc, store, _ := newScaleDatabaseService(t, healthyNodes("n1", "n2", "n3"),
-		&quota.Quotas{MaxReplicasPerGroup: 10, MaxTotalReplicas: 100}, nil)
+		&quota.Quotas{MaxReplicasPerGroup: new(int64(10)), MaxTotalReplicas: new(int64(100))}, nil)
 	createScaleDB(t, svc, "db1", 2)
 	bumpPlacementRF(t, store, "db1", 4)
 
@@ -1550,7 +1550,7 @@ func TestGetForTenant_NonRaftDatabase_ReplicasUntouchedByPlacementLookup(t *test
 		t.Fatalf("placement.NewScheduler: %v", err)
 	}
 	info := &tenant.TenantInfo{ID: "pf-get-scale", IsolationType: tenant.IsolationPrefix}
-	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: 5, MaxTotalReplicas: 100}}
+	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: new(int64(5)), MaxTotalReplicas: new(int64(100))}}
 	svc := NewDatabaseService(mgr,
 		WithEntitlementChecker(&mockEntitlementChecker{}),
 		WithTenantInfoLookup(&fakeTenantInfoLookup{info: info}),
@@ -2117,7 +2117,7 @@ func TestScaleForTenant_RefusedWithJoinAttestationGate(t *testing.T) {
 	t.Parallel()
 
 	svc, store, f := newScaleDatabaseService(t, healthyNodes("n1", "n2", "n3"),
-		&quota.Quotas{MaxReplicasPerGroup: 10, MaxTotalReplicas: 100}, nil)
+		&quota.Quotas{MaxReplicasPerGroup: new(int64(10)), MaxTotalReplicas: new(int64(100))}, nil)
 	createScaleDB(t, svc, "db1", 2)
 	gate, err := cluster.NewJoinAttestationGate(cluster.JoinAttestationConfig{})
 	if err != nil {

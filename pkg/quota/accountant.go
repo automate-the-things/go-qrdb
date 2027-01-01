@@ -126,9 +126,9 @@ func (a *Accountant) loadBase(ctx context.Context, tenantID string) int64 {
 }
 
 // Reserve verifies that adding n bytes keeps the tenant within limit and, when
-// allowed, records the reservation in the in-memory accumulator. A limit <= 0
-// is treated as unlimited. n <= 0 is a no-op. It returns *ExceededError when the
-// write would exceed the limit; the caller must NOT proceed with the write in
+// allowed, records the reservation in the in-memory accumulator. A limit of 0
+// refuses the first byte and -1 is unlimited. n <= 0 is a no-op. It returns
+// *ExceededError when the write would exceed the limit; the caller must NOT proceed with the write in
 // that case. After a reserved write fails downstream, call Release to roll back.
 func (a *Accountant) Reserve(ctx context.Context, tenantID string, limit, n int64) error {
 	if n <= 0 {
@@ -142,7 +142,7 @@ func (a *Accountant) Reserve(ctx context.Context, tenantID string, limit, n int6
 		c.loaded = true
 	}
 	cur := c.effectiveLocked()
-	if limit > 0 && cur+n > limit {
+	if limit != unlimited && cur+n > limit {
 		return &ExceededError{
 			TenantID: tenantID,
 			Resource: ResourceStorageBytes,

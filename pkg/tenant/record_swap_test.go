@@ -39,7 +39,7 @@ var (
 // read.
 var recordWrites = map[string]func(ctx context.Context, svc TenantServicer) (*TenantInfo, error){
 	"UpdateQuotas": func(ctx context.Context, svc TenantServicer) (*TenantInfo, error) {
-		return svc.UpdateQuotas(ctx, "acme", &quota.Quotas{MaxKeys: 100})
+		return svc.UpdateQuotas(ctx, "acme", &quota.Quotas{MaxKeys: new(int64(100))})
 	},
 	"UpdateEntitlements": func(ctx context.Context, svc TenantServicer) (*TenantInfo, error) {
 		return svc.UpdateEntitlements(ctx, "acme", &quota.Entitlements{})
@@ -89,7 +89,7 @@ func TestIncrementQuotaUsage_LimitCheckedAgainstCommittedUsage(t *testing.T) {
 	for name, c := range racedServices(t) {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
-			if _, err := c.svc.UpdateQuotas(ctx, "acme", &quota.Quotas{MaxKeys: 1}); err != nil {
+			if _, err := c.svc.UpdateQuotas(ctx, "acme", &quota.Quotas{MaxKeys: new(int64(1))}); err != nil {
 				t.Fatalf("UpdateQuotas: %v", err)
 			}
 			c.race.write = func() {
@@ -174,14 +174,14 @@ func TestUpdateQuotas_KeepsUsage(t *testing.T) {
 	for name, c := range racedServices(t) {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
-			limits := &quota.Quotas{MaxSQLiteDatabases: 1}
+			limits := &quota.Quotas{MaxSQLiteDatabases: new(int64(1))}
 			if _, err := c.svc.UpdateQuotas(ctx, "acme", limits); err != nil {
 				t.Fatalf("UpdateQuotas: %v", err)
 			}
 			if _, err := c.svc.IncrementQuotaUsage(ctx, "acme", quota.ResourceSQLiteDatabases, 1); err != nil {
 				t.Fatalf("IncrementQuotaUsage: %v", err)
 			}
-			if _, err := c.svc.UpdateQuotas(ctx, "acme", &quota.Quotas{MaxSQLiteDatabases: 1}); err != nil {
+			if _, err := c.svc.UpdateQuotas(ctx, "acme", &quota.Quotas{MaxSQLiteDatabases: new(int64(1))}); err != nil {
 				t.Fatalf("second UpdateQuotas: %v", err)
 			}
 			usage, err := c.svc.GetQuotaUsage(ctx, "acme", quota.ResourceSQLiteDatabases)
@@ -210,7 +210,7 @@ func TestUpdateQuotas_KeepsUsage(t *testing.T) {
 // service, counting the persisted usage).
 func TestIncrementQuotaUsage_KeepsInheritedCap(t *testing.T) {
 	ctx := context.Background()
-	defaults := &quota.Quotas{MaxSQLiteDatabases: 1, MaxDatabases: 7}
+	defaults := &quota.Quotas{MaxSQLiteDatabases: new(int64(1)), MaxDatabases: new(int64(7))}
 	svc, err := NewTenantService(seal.NewMemoryBackend(), newTestBarrierRegistry(t), testLogger(), WithDefaultQuotas(defaults))
 	if err != nil {
 		t.Fatalf("NewTenantService: %v", err)
@@ -226,7 +226,7 @@ func TestIncrementQuotaUsage_KeepsInheritedCap(t *testing.T) {
 		return svc.GetQuotaUsage(ctx, tenantID, quota.ResourceSQLiteDatabases)
 	})
 
-	// A write that records no usage leaves the record inheriting.
+	// A write of usage leaves every limit of the record absent.
 	if _, err := svc.DecrementQuotaUsage(ctx, "acme", quota.ResourceSQLiteDatabases, 1); err != nil {
 		t.Fatalf("DecrementQuotaUsage: %v", err)
 	}
@@ -234,8 +234,8 @@ func TestIncrementQuotaUsage_KeepsInheritedCap(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetTenant: %v", err)
 	}
-	if info.Quotas != nil {
-		t.Fatalf("a release of usage never held stored quotas %+v", *info.Quotas)
+	if info.Quotas != nil && (info.Quotas.MaxSQLiteDatabases != nil || info.Quotas.MaxDatabases != nil) {
+		t.Fatalf("a release of usage stored limits %+v", *info.Quotas)
 	}
 
 	if err := lim.Check(ctx, "acme", quota.ResourceSQLiteDatabases); err != nil {
@@ -249,7 +249,7 @@ func TestIncrementQuotaUsage_KeepsInheritedCap(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Quotas: %v", err)
 	}
-	if q.MaxSQLiteDatabases != 1 || q.MaxDatabases != 7 {
+	if *q.MaxSQLiteDatabases != 1 || *q.MaxDatabases != 7 {
 		t.Fatalf("Quotas after the first database = %+v, want the defaults' limits", *q)
 	}
 	if q.CurrentSQLiteDatabases != 1 {
@@ -274,7 +274,7 @@ func TestIncrementQuotaUsage_KeepsInheritedCap(t *testing.T) {
 func TestIncrementQuotaUsage_InheritedCapBindsFirstWrite(t *testing.T) {
 	ctx := context.Background()
 	svc, err := NewTenantService(seal.NewMemoryBackend(), newTestBarrierRegistry(t), testLogger(),
-		WithDefaultQuotas(&quota.Quotas{MaxSQLiteDatabases: 1}))
+		WithDefaultQuotas(&quota.Quotas{MaxSQLiteDatabases: new(int64(1))}))
 	if err != nil {
 		t.Fatalf("NewTenantService: %v", err)
 	}

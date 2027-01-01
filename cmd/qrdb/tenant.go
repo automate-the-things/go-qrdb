@@ -396,53 +396,52 @@ func tenantMetadataFlag(entries []string, clear bool) (map[string]string, error)
 
 // newTenantUpdateQuotasCmd creates the "tenant update-quotas" subcommand.
 func newTenantUpdateQuotasCmd() *cobra.Command {
-	var (
-		maxDatabases         int64
-		maxRaftGroups        int64
-		maxReplicasPerGroup  int64
-		maxTotalReplicas     int64
-		maxCollections       int64
-		maxKeys              int64
-		maxStorageBytes      int64
-		maxDatabaseSizeBytes int64
-		maxUsers             int64
-		maxRoles             int64
-		maxCertificates      int64
-		maxBackups           int64
-		maxVectorDims        int64
-		maxTSMetrics         int64
-		systemBarrierQuota   int64
-		maxSQLiteDatabases   int64
-	)
+	var quotas transport.TenantQuotas
+	limits := []struct {
+		flag  string
+		field **int64
+		usage string
+	}{
+		{"max-databases", &quotas.MaxDatabases, "Maximum number of databases"},
+		{"max-raft-groups", &quotas.MaxRaftGroups, "Maximum number of Raft groups"},
+		{"max-replicas-per-group", &quotas.MaxReplicasPerGroup, "Maximum replication factor per dedicated-raft database"},
+		{"max-total-replicas", &quotas.MaxTotalReplicas, "Maximum aggregate replicas across all the tenant's raft groups"},
+		{"max-collections", &quotas.MaxCollections, "Maximum number of collections"},
+		{"max-keys", &quotas.MaxKeys, "Maximum number of keys"},
+		{"max-storage-bytes", &quotas.MaxStorageBytes, "Maximum storage in bytes"},
+		{"max-database-size-bytes", &quotas.MaxDatabaseSizeBytes, "Maximum size in bytes of any single database"},
+		{"max-users", &quotas.MaxUsers, "Maximum number of users"},
+		{"max-roles", &quotas.MaxRoles, "Maximum number of roles"},
+		{"max-certificates", &quotas.MaxCertificates, "Maximum number of certificates"},
+		{"max-backups", &quotas.MaxBackups, "Maximum number of backups"},
+		{"max-vector-dims", &quotas.MaxVectorDims, "Maximum vector dimensions"},
+		{"max-ts-metrics", &quotas.MaxTSMetrics, "Maximum number of time-series metrics"},
+		{"system-barrier-quota", &quotas.SystemBarrierQuota, "Bytes an isolated tenant may consume via the shared system barrier"},
+		{"max-sqlite-databases", &quotas.MaxSQLiteDatabases, "Maximum number of SQLite databases in the sqlite-vfs page store"},
+	}
 
 	cmd := &cobra.Command{
 		Use:   "update-quotas <id>",
 		Short: "Set resource quotas for a tenant",
-		Args:  cobra.ExactArgs(1),
+		Long: "Set the resource quotas of a tenant. The flags given are the tenant's own limits from now on: " +
+			"a quota whose flag is left out is the deployment's default, 0 is none and -1 is unlimited.",
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			req := &transport.UpdateTenantQuotasRequest{
-				TenantID: args[0],
-				Quotas: transport.TenantQuotas{
-					MaxDatabases:         maxDatabases,
-					MaxRaftGroups:        maxRaftGroups,
-					MaxReplicasPerGroup:  maxReplicasPerGroup,
-					MaxTotalReplicas:     maxTotalReplicas,
-					MaxCollections:       maxCollections,
-					MaxKeys:              maxKeys,
-					MaxStorageBytes:      maxStorageBytes,
-					MaxDatabaseSizeBytes: maxDatabaseSizeBytes,
-					MaxUsers:             maxUsers,
-					MaxRoles:             maxRoles,
-					MaxCertificates:      maxCertificates,
-					MaxBackups:           maxBackups,
-					MaxVectorDims:        maxVectorDims,
-					MaxTSMetrics:         maxTSMetrics,
-					SystemBarrierQuota:   systemBarrierQuota,
-					MaxSQLiteDatabases:   maxSQLiteDatabases,
-				},
+			for _, limit := range limits {
+				if !cmd.Flags().Changed(limit.flag) {
+					continue
+				}
+				value, err := cmd.Flags().GetInt64(limit.flag)
+				if err != nil {
+					return err
+				}
+				*limit.field = &value
 			}
 
-			resp, err := client.Tenants().UpdateTenantQuotas(cmd.Context(), req)
+			resp, err := client.Tenants().UpdateTenantQuotas(cmd.Context(), &transport.UpdateTenantQuotasRequest{
+				TenantID: args[0],
+				Quotas:   quotas,
+			})
 			if err != nil {
 				return err
 			}
@@ -451,22 +450,9 @@ func newTenantUpdateQuotasCmd() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().Int64Var(&maxDatabases, "max-databases", 0, "Maximum number of databases (-1 = unlimited)")
-	cmd.Flags().Int64Var(&maxRaftGroups, "max-raft-groups", 0, "Maximum number of Raft groups")
-	cmd.Flags().Int64Var(&maxReplicasPerGroup, "max-replicas-per-group", 0, "Maximum replication factor per dedicated-raft database (-1 = unlimited)")
-	cmd.Flags().Int64Var(&maxTotalReplicas, "max-total-replicas", 0, "Maximum aggregate replicas across all the tenant's raft groups (-1 = unlimited)")
-	cmd.Flags().Int64Var(&maxCollections, "max-collections", 0, "Maximum number of collections")
-	cmd.Flags().Int64Var(&maxKeys, "max-keys", 0, "Maximum number of keys")
-	cmd.Flags().Int64Var(&maxStorageBytes, "max-storage-bytes", 0, "Maximum storage in bytes")
-	cmd.Flags().Int64Var(&maxDatabaseSizeBytes, "max-database-size-bytes", 0, "Maximum size in bytes of any single database")
-	cmd.Flags().Int64Var(&maxUsers, "max-users", 0, "Maximum number of users")
-	cmd.Flags().Int64Var(&maxRoles, "max-roles", 0, "Maximum number of roles")
-	cmd.Flags().Int64Var(&maxCertificates, "max-certificates", 0, "Maximum number of certificates")
-	cmd.Flags().Int64Var(&maxBackups, "max-backups", 0, "Maximum number of backups")
-	cmd.Flags().Int64Var(&maxVectorDims, "max-vector-dims", 0, "Maximum vector dimensions")
-	cmd.Flags().Int64Var(&maxTSMetrics, "max-ts-metrics", 0, "Maximum number of time-series metrics")
-	cmd.Flags().Int64Var(&systemBarrierQuota, "system-barrier-quota", 0, "Bytes an isolated tenant may consume via the shared system barrier (0 = option unavailable, -1 = unlimited)")
-	cmd.Flags().Int64Var(&maxSQLiteDatabases, "max-sqlite-databases", 0, "Maximum number of SQLite databases in the sqlite-vfs page store (0 or -1 = unlimited)")
+	for _, limit := range limits {
+		cmd.Flags().Int64(limit.flag, 0, limit.usage+" (0 = none, -1 = unlimited; left out = the deployment's default)")
+	}
 
 	return cmd
 }

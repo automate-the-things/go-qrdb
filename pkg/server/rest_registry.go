@@ -720,7 +720,8 @@ func (r *restServiceRegistry) refuseSealedRecord(dbase *database.Database, tenan
 
 // applyQuota wraps the resolved KV and MVCC servicers with storage-byte quota
 // enforcement when an accountant is configured, the tenant is known, it is not
-// the system tenant, and it has a positive MaxStorageBytes limit. Otherwise it
+// the system tenant, and the storage limit it is held to is not unlimited; a
+// limit of 0 refuses the first byte. Otherwise it
 // returns svcs unchanged so unlimited and system-tenant workloads keep a plain
 // passthrough on the data-plane hot path.
 func (r *restServiceRegistry) applyQuota(svcs *DatabaseServices, tenantID string, info *tenant.TenantInfo) *DatabaseServices {
@@ -739,11 +740,12 @@ func (r *restServiceRegistry) applyQuota(svcs *DatabaseServices, tenantID string
 		return svc, nil
 	}
 	svcs = withSQLiteAdmission(withSQLiteRestoreHook(svcs, locks), tenantID, r.sqliteAdm)
-	if r.accountant == nil || info == nil || info.Quotas == nil || tenantID == r.systemTenant {
+	if r.accountant == nil || info == nil || tenantID == r.systemTenant {
 		return svcs
 	}
-	limit := info.Quotas.MaxStorageBytes
-	if limit <= 0 {
+	// Limit's one error is an unknown resource, and storage is a known one.
+	limit, err := heldQuotas(r.tenantSvc, info).Limit(quota.ResourceStorageBytes)
+	if err == nil && limit == -1 {
 		return svcs
 	}
 	out := *svcs

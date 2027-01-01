@@ -940,7 +940,7 @@ func TestTenant_UpdateQuotas_Mini_Success(t *testing.T) {
 
 	resp, err := client.TenantUpdateQuotas(context.Background(), &pb.TenantUpdateQuotasRequest{
 		Id:     "acme",
-		Quotas: &pb.TenantQuotas{MaxDatabases: 5, MaxKeys: 1000},
+		Quotas: &pb.TenantQuotas{MaxDatabases: new(int64(5)), MaxKeys: new(int64(1000))},
 	})
 	if err != nil {
 		t.Fatalf("TenantUpdateQuotas failed: %v", err)
@@ -955,7 +955,7 @@ func TestTenant_UpdateQuotas_Mini_NilService(t *testing.T) {
 	defer cleanup()
 
 	_, err := client.TenantUpdateQuotas(context.Background(), &pb.TenantUpdateQuotasRequest{
-		Id: "t1", Quotas: &pb.TenantQuotas{MaxDatabases: 1},
+		Id: "t1", Quotas: &pb.TenantQuotas{MaxDatabases: new(int64(1))},
 	})
 	requireCode(t, err, codes.Unimplemented)
 }

@@ -1136,7 +1136,7 @@ func TestCreateForTenant_IsolationRaft_ClusterModeDefault(t *testing.T) {
 			if err != nil {
 				t.Fatalf("placement.NewScheduler: %v", err)
 			}
-			f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: 5, MaxTotalReplicas: 100}}
+			f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: new(int64(5)), MaxTotalReplicas: new(int64(100))}}
 			svc := NewDatabaseService(mgr,
 				WithEntitlementChecker(&mockEntitlementChecker{}),
 				WithTenantInfoLookup(&fakeTenantInfoLookup{info: raftTenant(t)}),
