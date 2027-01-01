@@ -399,6 +399,10 @@ and nothing can reach it. Restart it with `--cluster-join-enabled` or with a
 Raft address another host can dial before you add a node: it keeps its data and
 its certificate.
 
+A founder that has grown keeps its Raft transport over every restart, also one
+without `--cluster-join-enabled`: it reads from its Raft log that the cluster
+has another member.
+
 The founder's own identity is already in the membership it founded, so the new
 member accepts its heartbeats and votes as soon as it is added. A cluster
 founded by a release that did not record it cannot be grown this way; found it

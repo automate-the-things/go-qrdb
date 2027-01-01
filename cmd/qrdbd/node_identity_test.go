@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 	"github.com/stretchr/testify/require"
@@ -29,6 +30,8 @@ import (
 	"github.com/jeremyhahn/go-qrdb/internal/netport"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/server"
 )
 
 func TestNodeIdentityCmd_PrintsCertificateIdentity(t *testing.T) {
@@ -208,6 +211,90 @@ func TestInitializeNode_FounderTransport(t *testing.T) {
 		} else {
 			require.Empty(t, host.NodeIdentity())
 		}
+	}
+}
+
+// TestInitializeNode_GrownFounderKeepsItsTransport: a founder that admitted a
+// second member while it signed joins is started again signing none. Its Raft
+// log still names that member, so the host keeps its transport, whichever
+// at-rest format the log has and whether the member is in the log or in the
+// snapshot that replaced it. A founder whose member was removed again has no
+// transport, like one that never grew.
+func TestInitializeNode_GrownFounderKeepsItsTransport(t *testing.T) {
+	type grow func(ctx context.Context, host *quicraft.Host) error
+	addVoter := func(ctx context.Context, host *quicraft.Host) error {
+		return host.SyncRequestAddNodeWithIdentity(ctx, 1, 2, "127.0.0.2:63001", peerTwoIdentity, 0)
+	}
+	addObserver := func(ctx context.Context, host *quicraft.Host) error {
+		return host.SyncRequestAddObserverWithIdentity(ctx, 1, 2, "127.0.0.2:63001", peerTwoIdentity, 0)
+	}
+	for _, tc := range []struct {
+		name   string
+		sealed bool
+		grow   []grow
+		want   bool
+	}{
+		{"never grew", false, nil, false},
+		{"voter", false, []grow{addVoter}, true},
+		{"voter, encrypted log", true, []grow{addVoter}, true},
+		{"member behind a snapshot", false, []grow{addObserver, func(ctx context.Context, host *quicraft.Host) error {
+			_, err := host.SyncRequestSnapshot(ctx, 1, quicraft.SnapshotOption{CompactionOverhead: 1, OverrideCompactionOverhead: true})
+			return err
+		}}, true},
+		{"member removed again", false, []grow{addObserver, func(ctx context.Context, host *quicraft.Host) error {
+			return host.SyncRequestRemoveNode(ctx, 1, 2, 0)
+		}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bundle, err := generateCATLS()
+			require.NoError(t, err)
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			f := singleNodeIdentityFlags(t, nil)
+			f.clusterJoinEnabled = true
+			unseal := func() {}
+			if tc.sealed {
+				f.walSystemBarrier, unseal = encryptingSystemBarrier(t)
+			}
+			host, err := initializeNode(ctx, f, bundle, nil, audit.FailClosed)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = host.Close() })
+			require.NoError(t, server.WaitForShardServing(ctx, host, 1))
+			for _, step := range tc.grow {
+				require.NoError(t, step(ctx, host))
+			}
+			require.NoError(t, host.Close())
+
+			unseal()
+			f.clusterJoinEnabled = false
+			again, err := initializeNode(ctx, f, bundle, nil, audit.FailClosed)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = again.Close() })
+			if tc.want {
+				require.Equal(t, host.NodeIdentity(), again.NodeIdentity())
+			} else {
+				require.Empty(t, again.NodeIdentity())
+			}
+		})
+	}
+}
+
+// encryptingSystemBarrier is an unsealed system barrier under a software
+// strategy, so a Raft log written under it is ciphertext, and the function that
+// unseals it again once the host it was given to has closed and sealed it.
+func encryptingSystemBarrier(t *testing.T) (*seal.EpochBarrier, func()) {
+	t.Helper()
+	barrier, err := seal.NewEpochBarrier(seal.DefaultEpochBarrierConfig(1))
+	require.NoError(t, err)
+	strategy, err := seal.NewSoftwareStrategy(context.Background(), []byte("grown-founder"))
+	require.NoError(t, err)
+	credentials := func() seal.Credentials {
+		return seal.MustCredentials(context.Background(), []byte("grown-founder"))
+	}
+	require.NoError(t, barrier.Initialize(context.Background(), strategy, credentials()))
+	require.False(t, barrier.IsPlaintextMode())
+	return barrier, func() {
+		require.NoError(t, barrier.Unseal(context.Background(), strategy, credentials()))
 	}
 }
 

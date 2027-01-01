@@ -89,6 +89,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -104,6 +105,8 @@ import (
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
+	"github.com/jeremyhahn/go-quicraft/pkg/logdb"
+	"github.com/jeremyhahn/go-quicraft/pkg/proto"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
 	"github.com/jeremyhahn/go-qrdb/internal/homestorage"
@@ -6220,7 +6223,7 @@ func buildClusteredHost(
 	events *server.LeaderEvents,
 	log *slog.Logger,
 ) (*quicraft.Host, *database.MultiplexLogDB, error) {
-	hostCfg, shardCfg, hostOpts, err := buildClusteredRaftConfigs(cfg, members, mtls)
+	hostCfg, shardCfg, hostOpts, err := buildClusteredRaftConfigs(cfg, members, mtls, systemBarrier)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -6251,11 +6254,7 @@ func buildClusteredHost(
 		return nil, nil, err
 	}
 
-	wal, err := database.NewRaftWAL(database.RaftWALConfig{
-		Dir:            hostCfg.WALDir,
-		SystemBarrier:  systemBarrier,
-		UnmarkedFormat: database.WALFormatPlaintext,
-	})
+	wal, err := database.NewRaftWAL(raftWALConfig(hostCfg.WALDir, systemBarrier))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -6307,11 +6306,13 @@ func buildClusteredHost(
 
 // buildClusteredRaftConfigs derives the quicraft host configuration, KV shard
 // configuration and host options from the qrdb config and the initial member
-// set. It opens no store and no socket.
+// set. It opens no socket.
 //
 // cluster.HasTransport decides whether the host has a Raft transport: a node
 // that names other members or joins does, and so does a founder alone in
-// members that can admit a second one. A host built WithoutTransport has no
+// members that can admit a second one. A founder it would give none keeps the
+// transport when its Raft log, which systemBarrier opens, says it has admitted
+// a member: that shard has no quorum without one. A host built WithoutTransport has no
 // network at all, which is the precondition for both transport-less Raft
 // tunings — see cluster.TransportlessRTTMillisecond and
 // cluster.SingleNodeElectionRTT (go-qrdb#250).
@@ -6327,6 +6328,7 @@ func buildClusteredRaftConfigs(
 	cfg *qrdbconfig.Config,
 	members map[uint64]string,
 	mtls *quicraftconfig.MTLSConfig,
+	systemBarrier *seal.EpochBarrier,
 ) (quicraftconfig.HostConfig, quicraftconfig.Config, []quicraft.HostOption, error) {
 	dataDir := cfg.Raft.DataDir
 	if dataDir == "" {
@@ -6375,6 +6377,15 @@ func buildClusteredRaftConfigs(
 	// depend on the system barrier.
 	var hostOpts []quicraft.HostOption
 	selfCert := identityCertPEM(mtls)
+	shardCfg := shardconfig.FromRaft(cfg.Raft)
+	shardCfg.ShardID = cfg.Raft.ShardID
+	shardCfg.ReplicaID = cfg.Raft.ReplicaID
+	if shardCfg.ShardID == 0 {
+		shardCfg.ShardID = shard.ShardKV
+	}
+	if shardCfg.ReplicaID == 0 {
+		shardCfg.ReplicaID = 1
+	}
 	transport := cluster.HasTransport(cluster.TransportInputs{
 		Alone:         alone,
 		Joins:         cfg.Raft.Join,
@@ -6383,6 +6394,13 @@ func buildClusteredRaftConfigs(
 		RaftAddress:   raftAddress,
 		ListenAddress: listenAddress,
 	})
+	if !transport {
+		var err error
+		transport, err = logNamesOtherMembers(raftWALConfig(walDir, systemBarrier), shardCfg.ShardID, shardCfg.ReplicaID)
+		if err != nil {
+			return quicraftconfig.HostConfig{}, quicraftconfig.Config{}, nil, err
+		}
+	}
 	if !transport {
 		hostOpts = append(hostOpts, quicraft.WithoutTransport())
 
@@ -6396,15 +6414,6 @@ func buildClusteredRaftConfigs(
 		hostCfg.TransportConfig.MTLSConfig = mtls
 	}
 
-	shardCfg := shardconfig.FromRaft(cfg.Raft)
-	shardCfg.ShardID = cfg.Raft.ShardID
-	shardCfg.ReplicaID = cfg.Raft.ReplicaID
-	if shardCfg.ShardID == 0 {
-		shardCfg.ShardID = shard.ShardKV
-	}
-	if shardCfg.ReplicaID == 0 {
-		shardCfg.ReplicaID = 1
-	}
 	if !transport {
 		// No peer can reach a transport-less host, so this shard's voting
 		// membership can never grow and its quorum is permanently itself.
@@ -6455,6 +6464,109 @@ func buildClusteredRaftConfigs(
 	}
 
 	return hostCfg, shardCfg, hostOpts, nil
+}
+
+// raftWALConfig describes the host's Raft log to database.NewRaftWAL. This
+// node once wrote every log in plaintext, so an unmarked one is judged that.
+func raftWALConfig(dir string, systemBarrier *seal.EpochBarrier) database.RaftWALConfig {
+	return database.RaftWALConfig{
+		Dir:            dir,
+		SystemBarrier:  systemBarrier,
+		UnmarkedFormat: database.WALFormatPlaintext,
+	}
+}
+
+// raftLogReadBatch bounds the payload bytes logNamesOtherMembers holds at once.
+const raftLogReadBatch = 4 << 20
+
+// logNamesOtherMembers reports whether the Raft log a node left in cfg.Dir
+// gives the shard a member besides replicaID: a voter, a witness or a
+// non-voting member. It reads the membership the replica was started with, the
+// one its latest snapshot carries, and every change its log holds after that
+// snapshot. A change the log holds and the shard had not yet committed counts
+// as well, since the member it adds may hold it too. A node that never ran has
+// no log and so no other member.
+//
+// It opens the log as the host does, so a log written in the other at-rest
+// format is refused here as the host would refuse it, and closes it again
+// before the host opens it.
+func logNamesOtherMembers(cfg database.RaftWALConfig, shardID, replicaID uint64) (_ bool, err error) {
+	if _, err := os.Stat(cfg.Dir); errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	wal, err := database.NewRaftWAL(cfg)
+	if err != nil {
+		return false, err
+	}
+	var log logdb.LogDB = wal.Multiplex
+	if wal.Multiplex == nil {
+		if log, err = database.OpenWAL(cfg.Dir); err != nil {
+			return false, err
+		}
+	}
+	defer func() {
+		if closeErr := log.Close(); err == nil {
+			err = closeErr
+		}
+	}()
+
+	boot, _, err := log.GetBootstrap(shardID, replicaID)
+	if err != nil {
+		return false, err
+	}
+	members := map[uint64]bool{}
+	setMembers := func(roles ...map[uint64]string) {
+		clear(members)
+		for _, role := range roles {
+			for id := range role {
+				members[id] = true
+			}
+		}
+	}
+	setMembers(boot.Addresses)
+
+	snapshot, err := log.GetSnapshot(shardID, replicaID)
+	switch {
+	case err == nil:
+		setMembers(snapshot.Membership.Addresses, snapshot.Membership.Observers, snapshot.Membership.Witnesses)
+	case !errors.Is(err, logdb.ErrNoSnapshot):
+		return false, err
+	}
+
+	first, length, err := log.EntryRange(shardID, replicaID)
+	if err != nil {
+		return false, err
+	}
+	var entries []logdb.Entry
+	for next, end := max(first, snapshot.Index+1), first+length; next < end; next += uint64(len(entries)) {
+		entries, _, err = log.IterateEntries(entries[:0], 0, shardID, replicaID, next, end, raftLogReadBatch)
+		if err != nil {
+			return false, err
+		}
+		for _, entry := range entries {
+			switch entry.Type & proto.EntryTypeMask {
+			case proto.EntryInitialMembership:
+				var initial proto.Membership
+				if _, err := initial.UnmarshalFrom(entry.Cmd); err != nil {
+					return false, err
+				}
+				setMembers(initial.Addresses, initial.Observers, initial.Witnesses)
+			case proto.EntryConfigChange:
+				var change proto.ConfigChange
+				if _, err := change.UnmarshalFrom(entry.Cmd); err != nil {
+					return false, err
+				}
+				switch change.Type {
+				case proto.AddNode, proto.AddNonVoting, proto.AddWitness:
+					members[change.ReplicaID] = true
+				case proto.RemoveNode:
+					delete(members, change.ReplicaID)
+				}
+			}
+		}
+	}
+	delete(members, replicaID)
+	return len(members) != 0, nil
 }
 
 // splitMemberIdentities splits the comma-separated raft.member_identities

@@ -870,7 +870,8 @@ func TestRunningCluster_AddReplica_Identity(t *testing.T) {
 // of one node that signs joins and adds a second node to it while the founder
 // keeps running: the founder has a Raft transport from its first start, under
 // the identity its founding membership commits, and the write it took alone
-// reaches the member it admits.
+// reaches the member it admits. Started again with its own address as the only
+// member and signing no joins, the grown founder keeps the transport.
 func TestClusteredNode_FounderWithTransportGrowsWithoutRestart(t *testing.T) {
 	ca := newOperatorCA(t)
 	ports, err := qrdbdharness.ReserveUDPPorts(2)
@@ -967,6 +968,25 @@ func TestClusteredNode_FounderWithTransportGrowsWithoutRestart(t *testing.T) {
 		if m.Identities[r.id] != identities[i] {
 			t.Errorf("committed identity for replica %d = %q, want %q", r.id, m.Identities[r.id], identities[i])
 		}
+	}
+
+	// Its flags alone would give the founder no transport now. Its Raft log
+	// names the member it admitted, without which the shard has no quorum.
+	if err := founder.Close(); err != nil {
+		t.Fatalf("Close(founder): %v", err)
+	}
+	cfg.ClusterJoin.Enabled = false
+	again, err := NewClusteredNode(ctx, cfg, map[uint64]string{1: replicas[0].addr}, nil,
+		WithRaftMTLS(mtls[0]), WithClusterCAKeyProvider(provider))
+	if err != nil {
+		t.Fatalf("NewClusteredNode(founder, signing no joins): %v", err)
+	}
+	t.Cleanup(func() { _ = again.Close() })
+	if got := again.host.(*quicraft.Host).NodeIdentity(); got != identities[0] {
+		t.Fatalf("the grown founder's transport identity = %q, want %q: it runs no Raft transport", got, identities[0])
+	}
+	if err := putUntilCommitted(ctx, again.Client().KV(), "growth/restarted", []byte("still two")); err != nil {
+		t.Fatalf("write after the grown founder's restart: %v", err)
 	}
 }
 

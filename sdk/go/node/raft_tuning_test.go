@@ -45,7 +45,7 @@ func threeMembers() map[uint64]string {
 }
 
 func TestBuildClusteredRaftConfigs_SingleMemberAppliesTransportlessTunings(t *testing.T) {
-	hostCfg, shardCfg, _, err := buildClusteredRaftConfigs(tuningTestConfig(t), singleMember(), nil)
+	hostCfg, shardCfg, _, err := buildClusteredRaftConfigs(tuningTestConfig(t), singleMember(), nil, nil)
 	if err != nil {
 		t.Fatalf("buildClusteredRaftConfigs: %v", err)
 	}
@@ -61,7 +61,7 @@ func TestBuildClusteredRaftConfigs_SingleMemberAppliesTransportlessTunings(t *te
 }
 
 func TestBuildClusteredRaftConfigs_MultiMemberKeepsQuicraftDefaults(t *testing.T) {
-	hostCfg, shardCfg, opts, err := buildClusteredRaftConfigs(tuningTestConfig(t), threeMembers(), nil)
+	hostCfg, shardCfg, opts, err := buildClusteredRaftConfigs(tuningTestConfig(t), threeMembers(), nil, nil)
 	if err != nil {
 		t.Fatalf("buildClusteredRaftConfigs: %v", err)
 	}
@@ -115,7 +115,7 @@ func TestBuildClusteredRaftConfigs_FounderTransport(t *testing.T) {
 // timing settings all follow whether it has a transport.
 func requireTransport(t *testing.T, cfg *qrdbconfig.Config, mtls *RaftMTLSConfig, want bool) {
 	t.Helper()
-	hostCfg, shardCfg, opts, err := buildClusteredRaftConfigs(cfg, singleMember(), mtls)
+	hostCfg, shardCfg, opts, err := buildClusteredRaftConfigs(cfg, singleMember(), mtls, nil)
 	if err != nil {
 		t.Fatalf("buildClusteredRaftConfigs: %v", err)
 	}
@@ -138,7 +138,7 @@ func requireTransport(t *testing.T, cfg *qrdbconfig.Config, mtls *RaftMTLSConfig
 }
 
 func TestBuildClusteredRaftConfigs_SingleMemberPassesQuicraftValidation(t *testing.T) {
-	hostCfg, shardCfg, opts, err := buildClusteredRaftConfigs(tuningTestConfig(t), singleMember(), nil)
+	hostCfg, shardCfg, opts, err := buildClusteredRaftConfigs(tuningTestConfig(t), singleMember(), nil, nil)
 	if err != nil {
 		t.Fatalf("buildClusteredRaftConfigs: %v", err)
 	}
@@ -172,7 +172,7 @@ func TestBuildClusteredRaftConfigs_TakesRaftSettings(t *testing.T) {
 		cfg.Raft.SnapshotEntries, cfg.Raft.CompactionOverhead, cfg.Raft.MaxInMemLogSize = 40, 10, 1<<20
 		cfg.Raft.LeaseRead, cfg.Raft.CheckQuorum = qrdbconfig.BoolPtr(on), qrdbconfig.BoolPtr(on)
 
-		_, got, _, err := buildClusteredRaftConfigs(cfg, threeMembers(), nil)
+		_, got, _, err := buildClusteredRaftConfigs(cfg, threeMembers(), nil, nil)
 		if err != nil {
 			t.Fatalf("buildClusteredRaftConfigs: %v", err)
 		}
