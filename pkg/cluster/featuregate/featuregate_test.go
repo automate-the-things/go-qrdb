@@ -718,8 +718,8 @@ func TestNew_Validates(t *testing.T) {
 var testTaggedFeatures []feature.Feature
 
 func TestSupported(t *testing.T) {
-	want := append([]feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, EtcdTxn, CredentialSealedValues, IndexKeyOrder, IndexKeyOrderRecord, IndexKeyOrderUnique, IndexNameRanges, EtcdTxnReadOptions, IndexUniqueStrict, IndexNameRangesRebuild, SQLDateMicroseconds, KeyHistoryErase, VerifiableLogCosignatures}, testTaggedFeatures...)
-	wantNames := []string{string(GuardedWrites), string(ClusterShardIDs), string(PrefixCompaction), string(NodeCompaction), string(ClusterSeal), string(ImportStaging), string(RangeDelete), string(PrefixMove), string(AuditAppend), string(VectorEngine), string(TimeSeriesRetention), string(LeaseCheckpoint), string(PerNodeBarrierKeys), string(VerifiableLog), string(RollingMigration), string(TenantUndo), string(VerifiableLogKeys), string(VectorManhattan), string(CommandCaps), string(LockCreateRevisionToken), string(TransactionReads), string(VerifiableLogAudit), string(PendingUserTTL), string(VerifiableLogDrop), string(VerifiableLogSealed), string(OrderedUniqueCheck), string(IndexRescope), string(IndexCatalog), string(VerifiableLogAuditOnce), string(EtcdTxn), string(CredentialSealedValues), string(IndexKeyOrder), string(IndexKeyOrderRecord), string(IndexKeyOrderUnique), string(IndexNameRanges), string(EtcdTxnReadOptions), string(IndexUniqueStrict), string(IndexNameRangesRebuild), string(SQLDateMicroseconds), string(KeyHistoryErase), string(VerifiableLogCosignatures)}
+	want := append([]feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, EtcdTxn, CredentialSealedValues, IndexKeyOrder, IndexKeyOrderRecord, IndexKeyOrderUnique, IndexNameRanges, EtcdTxnReadOptions, IndexUniqueStrict, IndexNameRangesRebuild, SQLDateMicroseconds, KeyHistoryErase, VerifiableLogCosignatures, TenantPlanRecord}, testTaggedFeatures...)
+	wantNames := []string{string(GuardedWrites), string(ClusterShardIDs), string(PrefixCompaction), string(NodeCompaction), string(ClusterSeal), string(ImportStaging), string(RangeDelete), string(PrefixMove), string(AuditAppend), string(VectorEngine), string(TimeSeriesRetention), string(LeaseCheckpoint), string(PerNodeBarrierKeys), string(VerifiableLog), string(RollingMigration), string(TenantUndo), string(VerifiableLogKeys), string(VectorManhattan), string(CommandCaps), string(LockCreateRevisionToken), string(TransactionReads), string(VerifiableLogAudit), string(PendingUserTTL), string(VerifiableLogDrop), string(VerifiableLogSealed), string(OrderedUniqueCheck), string(IndexRescope), string(IndexCatalog), string(VerifiableLogAuditOnce), string(EtcdTxn), string(CredentialSealedValues), string(IndexKeyOrder), string(IndexKeyOrderRecord), string(IndexKeyOrderUnique), string(IndexNameRanges), string(EtcdTxnReadOptions), string(IndexUniqueStrict), string(IndexNameRangesRebuild), string(SQLDateMicroseconds), string(KeyHistoryErase), string(VerifiableLogCosignatures), string(TenantPlanRecord)}
 	for _, f := range testTaggedFeatures {
 		wantNames = append(wantNames, string(f))
 	}
@@ -809,6 +809,22 @@ func TestGate_VerifiableLogSealedActivation(t *testing.T) {
 	require.NoError(t, g.CheckActivated(context.Background(), kv))
 	assert.True(t, g.Activated(VerifiableLogSealed))
 	assert.True(t, g.Enabled(0, VerifiableLogSealed))
+}
+
+// TestGate_TenantPlanRecordActivation pins that this binary implements
+// TenantPlanRecord and that it stays off until it is activated.
+func TestGate_TenantPlanRecordActivation(t *testing.T) {
+	assert.Contains(t, Supported(), TenantPlanRecord)
+	g := newGate(t, threeNodes())
+	require.NoError(t, g.CheckActivated(context.Background(), newMemKV()))
+	assert.False(t, g.Enabled(0, TenantPlanRecord))
+
+	kv := newMemKV()
+	_, err := kv.PutIfAbsent(context.Background(), ActivationPrefix+string(TenantPlanRecord), []byte(`{}`))
+	require.NoError(t, err)
+	g = newGate(t, threeNodes())
+	require.NoError(t, g.CheckActivated(context.Background(), kv))
+	assert.True(t, g.Enabled(0, TenantPlanRecord))
 }
 
 // TestGate_VerifiableLogCosignaturesActivation pins that this binary
