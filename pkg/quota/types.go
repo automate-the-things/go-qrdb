@@ -183,10 +183,10 @@ type Entitlements struct {
 
 	// AllowedBarrierModes lists the dedicated-barrier sealing strategies an
 	// isolated tenant may select for its own barrier (e.g. "none", "passphrase",
-	// "shamir", or an xkms-registered hardware strategy id like "tpm2"/"pkcs11").
-	// An EMPTY list means the built-in software defaults (none/passphrase/shamir)
-	// are permitted and any hardware strategy must be explicitly granted — so
-	// hardware modes are fail-closed. A non-empty list is the exact allowed set.
+	// "shamir", "owner-key", or an xkms-registered hardware strategy id like
+	// "tpm2"/"pkcs11"). An EMPTY list means the built-in software defaults
+	// (none/passphrase/shamir/owner-key) are permitted and any hardware strategy
+	// must be explicitly granted — so hardware modes are fail-closed. A non-empty list is the exact allowed set.
 	// It does NOT govern the "use the shared system barrier" option, which is
 	// gated by the SystemBarrierQuota (see Quotas).
 	AllowedBarrierModes []string `json:"allowed_barrier_modes,omitempty"`
@@ -227,6 +227,7 @@ var defaultBarrierModes = map[string]struct{}{
 	"none":       {},
 	"passphrase": {},
 	"shamir":     {},
+	"owner-key":  {},
 }
 
 // AllowsIsolation reports whether mode is present in AllowedIsolationModes.
@@ -241,9 +242,9 @@ func (e *Entitlements) AllowsIsolation(mode string) bool {
 
 // AllowsBarrierMode reports whether an isolated tenant may select the given
 // dedicated-barrier sealing strategy. With an empty AllowedBarrierModes the
-// built-in software defaults (none/passphrase/shamir) are permitted and all
-// other modes (hardware) are denied; with a non-empty list only listed modes
-// are permitted.
+// built-in software defaults (none/passphrase/shamir/owner-key) are permitted
+// and all other modes (hardware) are denied; with a non-empty list only listed
+// modes are permitted.
 func (e *Entitlements) AllowsBarrierMode(mode string) bool {
 	if len(e.AllowedBarrierModes) == 0 {
 		_, ok := defaultBarrierModes[mode]

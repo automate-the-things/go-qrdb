@@ -221,6 +221,11 @@ const (
 	// StrategyPassphrase identifies the canonical passphrase-protected software
 	// sealing strategy.
 	StrategyPassphrase = seal.StrategyPassphrase
+
+	// StrategyOwnerKey identifies the strategy that keeps a barrier's key
+	// wrapped for its owner's passkeys and devices. Package ownerkey makes and
+	// opens the wraps.
+	StrategyOwnerKey = seal.StrategyOwnerKey
 )
 
 // DefaultQuorumTTL is the default time-to-live for a Shamir quorum session.
