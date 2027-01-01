@@ -484,7 +484,7 @@ func New(kvSvc service.KVServicer, adminSvc service.AdminServicer, opts ...Optio
 		// go-qrdb's own mtls verifier (#1803); fido2, piv and pkcs11 have
 		// none until the embedding host registers one via WithFactorVerifier.
 		factorVerifiers: map[transport.FactorType]FactorVerifier{
-			transport.FactorTypeMTLS: mtlsFactorVerifier{},
+			transport.FactorTypeMTLS: NewMTLSFactorVerifier(),
 		},
 	}
 	for _, opt := range opts {
@@ -721,6 +721,7 @@ var requestHandlers = map[string]requestHandler{
 	"IndexDrop":                          handleIndexDrop,
 	"IndexQuery":                         handleIndexQuery,
 	"IndexScan":                          handleIndexScan,
+	"IndexPage":                          handleIndexPage,
 	"IndexList":                          handleIndexList,
 }
 
@@ -1369,6 +1370,9 @@ func (t *Transport) StartShard(ctx context.Context, req *transport.StartShardReq
 		Join:      req.Join,
 	}
 	if err := t.adminSvc.StartShard(ctx, svcReq); err != nil {
+		if refusal := standaloneRefusal(err); refusal != nil {
+			return refusal
+		}
 		return &transport.ShardStartError{ShardID: req.ShardID, Err: err}
 	}
 	return nil
@@ -1385,6 +1389,9 @@ func (t *Transport) StopShard(ctx context.Context, shardID uint64) error {
 		return err
 	}
 	if err := t.adminSvc.StopShard(ctx, shardID); err != nil {
+		if refusal := standaloneRefusal(err); refusal != nil {
+			return refusal
+		}
 		return &transport.ShardStopError{ShardID: shardID, Err: err}
 	}
 	return nil
@@ -1402,6 +1409,9 @@ func (t *Transport) GetShardState(ctx context.Context, shardID uint64) (*transpo
 	}
 	resp, err := t.adminSvc.GetShardState(ctx, shardID)
 	if err != nil {
+		if refusal := standaloneRefusal(err); refusal != nil {
+			return nil, refusal
+		}
 		return nil, &transport.ShardStateError{ShardID: shardID, Err: err}
 	}
 	return &transport.ShardStateResponse{
@@ -1425,6 +1435,9 @@ func (t *Transport) GetTopology(ctx context.Context) (*transport.TopologyRespons
 	}
 	resp, err := t.adminSvc.GetTopology(ctx)
 	if err != nil {
+		if refusal := standaloneRefusal(err); refusal != nil {
+			return nil, refusal
+		}
 		return nil, &transport.TopologyError{Err: err}
 	}
 	shards := make([]transport.ShardInfo, len(resp.Shards))

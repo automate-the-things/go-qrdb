@@ -73,6 +73,7 @@ type Reporter struct {
 	// (seal.WithVolumeKeyProvider). Nil means none was: volume keys derive
 	// from the node barrier.
 	VolumeKeys volume.KeyProvider
+
 	// RaftLog is the node's Raft log, whose shared WAL is written through
 	// NodeBarrier. Nil on a node that runs none.
 	RaftLog *database.RaftWAL
