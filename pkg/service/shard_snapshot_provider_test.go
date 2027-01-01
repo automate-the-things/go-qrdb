@@ -3361,6 +3361,46 @@ func verifyValid(t *testing.T, svc *BackupService, id string) {
 	}
 }
 
+// unreadableInfo is a repository whose metadata objects cannot be read.
+type unreadableInfo struct{ *mapSink }
+
+func (unreadableInfo) ReadInfo(context.Context, string) (*BackupInfo, error) {
+	return nil, errCaptureFault
+}
+
+// A backup whose metadata is lost from the repository, or cannot be read
+// there, does not verify, neither on the service that made it nor on one
+// that only reads the repository.
+func TestStandaloneBackup_VerifyReadsTheStoredMetadata(t *testing.T) {
+	ctx := context.Background()
+	stored := newMapSink()
+	node := newStandaloneNode(t, "acme")
+	creator := newStandaloneService(t, node.provider(), WithBackupSink(stored))
+	info, err := creator.CreateBackup(ctx, standaloneOpts(t))
+	if err != nil {
+		t.Fatalf("CreateBackup: %v", err)
+	}
+	services := map[string]*BackupService{"creating": creator, "fresh": verifyReader(t, stored)}
+	for _, svc := range services {
+		verifyValid(t, svc, info.ID)
+	}
+
+	for name, svc := range services {
+		svc.sink = unreadableInfo{stored}
+		if vr, err := svc.VerifyBackup(ctx, info.ID); !errors.Is(err, errCaptureFault) {
+			t.Errorf("%s service, metadata unreadable: VerifyBackup = %+v, %v; want the read fault", name, vr, err)
+		}
+		svc.sink = stored
+	}
+
+	delete(stored.infos, info.ID)
+	for name, svc := range services {
+		if vr, err := svc.VerifyBackup(ctx, info.ID); !hasError[*BackupNotFoundError](err) {
+			t.Errorf("%s service, metadata lost: VerifyBackup = %+v, %v; want it not found", name, vr, err)
+		}
+	}
+}
+
 // matchChecksum rewrites the stored checksum of backup id to that of its
 // stored artifacts, as whoever can write to the repository can.
 func (m *mapSink) matchChecksum(id string) {

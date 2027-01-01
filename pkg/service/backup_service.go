@@ -1353,16 +1353,13 @@ func (s *BackupService) loadEntry(ctx context.Context, id string) (*backupEntry,
 		return entry, nil
 	}
 
-	var info BackupInfo
-	if ok {
-		info = entry.info
-	} else {
-		pInfo, err := s.sink.ReadInfo(ctx, id)
-		if err != nil {
-			return nil, err
-		}
-		info = *pInfo
+	// The metadata is read back too, also by the service that wrote it: what
+	// is verified and restored is what any other service finds in the sink.
+	stored, err := s.sink.ReadInfo(ctx, id)
+	if err != nil {
+		return nil, err
 	}
+	info := *stored
 	// Everything after this names the backup by info.ID, so a record copied
 	// over another backup's would be opened as the backup it came from.
 	if info.ID != id {
