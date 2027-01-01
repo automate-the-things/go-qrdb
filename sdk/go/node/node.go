@@ -3173,7 +3173,11 @@ func (n *Node) completeClusteredBoot(ctx context.Context, pending *pendingCluste
 		}()
 	}
 
-	if err := n.wireClientAndServer(ctx, svcNode, pending.cfg, pending.serverOpts, false); err != nil {
+	err = n.wireClientAndServer(ctx, svcNode, pending.cfg, pending.serverOpts, false)
+	if err == nil {
+		err = n.admitClusteredNode(ctx, host, svcNode, pending.members, pending.cfg)
+	}
+	if err != nil {
 		// Stop the lease-expiry sweeper, the reclaim sweeper and (if tenant
 		// isolation wired one) the reconciler goroutine, and WAIT for them to
 		// actually exit, before tearing down the resources they access:
@@ -3215,9 +3219,6 @@ func (n *Node) completeClusteredBoot(ctx context.Context, pending *pendingCluste
 		}
 		return err
 	}
-	admission := n.startFeatureGate(host, svcNode.KV)
-	n.startMemberRecord(host, pending.cfg)
-	awaitFounderAdmission(ctx, pending.members, pending.cfg.Raft.Join, admission)
 	return nil
 }
 
@@ -4288,6 +4289,9 @@ func NewClusteredNode(ctx context.Context, cfg *qrdbconfig.Config, members map[u
 		n.startReclaimSweep(host, svcNode.ReclaimSweeper, cfg.Raft.ReplicaID)
 		err = n.wireClientAndServer(ctx, svcNode, cfg, serverOpts, false)
 	}
+	if err == nil {
+		err = n.admitClusteredNode(ctx, host, svcNode, members, cfg)
+	}
 	if err != nil {
 		// Stop the sweepers and WAIT for them to exit before tearing down
 		// what they read, as completeClusteredBoot's failure branch does.
@@ -4301,10 +4305,6 @@ func NewClusteredNode(ctx context.Context, cfg *qrdbconfig.Config, members map[u
 		n.closeDatabaseManager()
 		return nil, err
 	}
-	admission := n.startFeatureGate(host, svcNode.KV)
-	n.startMemberRecord(host, cfg)
-	awaitFounderAdmission(ctx, members, cfg.Raft.Join, admission)
-
 	return n, nil
 }
 

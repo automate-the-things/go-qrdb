@@ -16,4 +16,6 @@ Changed:
   every node with a transport, a `qrdbd` founder answers with a retryable
   `SEAL_STATE_UNCONFIRMED` for a moment after its start, until it has read which
   features its cluster has activated. An embedded founder is handed out by
-  `node.NewClusteredNode` after that check.
+  `node.NewClusteredNode` after that check. When the check refuses the founder,
+  times out or is cancelled, the constructor and `Unseal` return that error:
+  the constructor hands out no node, and `Unseal` leaves the node sealed.
