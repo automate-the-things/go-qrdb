@@ -23,9 +23,12 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 	"github.com/jeremyhahn/go-quicraft/pkg/logdb"
@@ -36,6 +39,8 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/encfs"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/file"
+	"github.com/jeremyhahn/go-qrdb/pkg/util/fsync"
+	"github.com/jeremyhahn/go-qrdb/pkg/util/fsync/powerloss"
 	"github.com/jeremyhahn/go-qrdb/pkg/volume"
 )
 
@@ -316,7 +321,7 @@ func TestTenantEpochScan_UnattributableFile(t *testing.T) {
 		}
 		wantRefused(t, (&tenantEpochScan{roots: []string{dir}}).files, want)
 		wantRefused(t, func(_ context.Context, needed func(uint64)) error {
-			_, err := scanOpened(filepath.Join(dir, "gone.sst"), scanFile, needed)
+			_, err := scanOpened(hostPlace{}, filepath.Join(dir, "gone.sst"), filepath.Join(dir, "gone.sst"), scanFile, needed)
 			return err
 		}, os.ErrNotExist)
 	})
@@ -498,6 +503,155 @@ func (silentHomes) HoldHome(string) (string, func(), error) { return "", func() 
 
 // TestTenantEpochScan_Home proves a standalone home is covered on disk and in
 // memory.
+// TestTenantEpochScan_DirectorySwappedDuringListing moves a directory aside
+// once it is recorded, puts an empty one in its place while it is listed, and
+// moves it back before the scan compares it: its time and identity are then the
+// recorded ones. The files in it must be found all the same.
+func TestTenantEpochScan_DirectorySwappedDuringListing(t *testing.T) {
+	b := openScanBarrier(t, seal.NewMemoryBackend(), false)
+	for _, swapped := range []string{"", "sub"} {
+		t.Run("directory "+strconv.Quote(swapped), func(t *testing.T) {
+			base := t.TempDir()
+			first, second := filepath.Join(base, "1"), filepath.Join(base, "2")
+			target, aside := filepath.Join(first, swapped), filepath.Join(base, "aside")
+			epoch := b.EpochBarrier().CurrentEpoch()
+			writeEncrypted(t, b, filepath.Join(target, "1.sst"))
+			if err := os.Mkdir(second, 0o700); err != nil {
+				t.Fatalf("Mkdir: %v", err)
+			}
+			// Old enough that the times alone settle the first pass.
+			old := time.Now().Add(-time.Hour)
+			for _, dir := range []string{target, first, second} {
+				if err := os.Chtimes(dir, old, old); err != nil {
+					t.Fatalf("Chtimes: %v", err)
+				}
+			}
+
+			swaps, restores := 0, 0
+			s := &tenantEpochScan{roots: []string{first, second}, beforeList: func(path string) {
+				switch {
+				case path == target && swaps == 0:
+					swaps++
+					if err := errors.Join(os.Rename(target, aside), os.Mkdir(target, 0o700)); err != nil {
+						t.Errorf("swap: %v", err)
+					}
+				case path == second && restores == 0:
+					restores++
+					if err := errors.Join(os.Remove(target), os.Rename(aside, target), os.Chtimes(first, old, old)); err != nil {
+						t.Errorf("restore: %v", err)
+					}
+				}
+			}}
+			got := readEpochs(t, s.files)
+			if swaps != 1 || restores != 1 {
+				t.Fatalf("swaps = %d, restores = %d; want 1 and 1", swaps, restores)
+			}
+			wantEpochs(t, "swapped directory", got, epoch)
+		})
+	}
+}
+
+// TestTenantEpochScan_ChangeNotYetDurable retires while a file store has
+// removed or replaced a record and has not synced the directory, and then loses
+// power. What comes back must not need the key that was retired.
+func TestTenantEpochScan_ChangeNotYetDurable(t *testing.T) {
+	key := []byte("k")
+	for _, tc := range []struct {
+		name   string
+		change func(store *file.Engine) error
+		want   []byte
+	}{
+		{"removed", func(store *file.Engine) error { return store.Delete(key) }, nil},
+		{"replaced", func(store *file.Engine) error { return store.Set(key, []byte("new")) }, []byte("new")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			root, image := t.TempDir(), t.TempDir()
+			powerloss.New(t, root, image)
+			backend := seal.NewMemoryBackend()
+			open := func(b *seal.StorageBarrier, root string) *file.Engine {
+				store, err := file.New(filepath.Join(root, "file"), file.WithEncryptor(atrest.New(b)))
+				if err != nil {
+					t.Fatalf("file.New: %v", err)
+				}
+				t.Cleanup(func() { _ = store.Close() })
+				return store
+			}
+
+			// The store's own files stay under the first epoch. The record is
+			// written again under the second, which only it uses.
+			for _, restart := range []bool{false, true} {
+				b := openScanBarrier(t, backend, restart)
+				store := open(b, root)
+				if err := errors.Join(store.Set(key, []byte("old")), store.Close(), b.Seal()); err != nil {
+					t.Fatalf("write the record: %v", err)
+				}
+			}
+			b := openScanBarrier(t, backend, true)
+			store := open(b, root)
+			path, record := onlyRecord(t, root)
+
+			// The first directory sync after the change waits.
+			paused, resume, changed := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+			var first atomic.Bool
+			restoreSync := fsync.SetForTest(func(string) error {
+				if now, err := os.Lstat(path); err != nil || !os.SameFile(now, record) {
+					if first.CompareAndSwap(false, true) {
+						close(paused)
+						<-resume
+					}
+				}
+				return nil
+			})
+			go func() { changed <- tc.change(store) }()
+			defer func() {
+				close(resume)
+				if err := <-changed; err != nil {
+					t.Errorf("change: %v", err)
+				}
+				restoreSync()
+			}()
+			select {
+			case <-paused:
+			case <-time.After(30 * time.Second):
+				t.Fatal("the store never synced the directory of the record")
+			}
+
+			s := &tenantEpochScan{roots: []string{root}, fileStores: []string{filepath.Join(root, "file")}}
+			if n, err := b.RetireUnreferencedEpochs(ctx, s.files); n != 1 || err != nil {
+				t.Fatalf("retire = (%d, %v); want (1, nil)", n, err)
+			}
+			after := t.TempDir()
+			powerloss.Restore(t, after, image)
+			got, err := open(b, after).Get(key)
+			if err != nil || !bytes.Equal(got, tc.want) {
+				t.Fatalf("record after a power loss = (%q, %v); want %q", got, err, tc.want)
+			}
+		})
+	}
+}
+
+// onlyRecord returns the one file under root that is not one of a file store's
+// own files.
+func onlyRecord(t *testing.T, root string) (path string, info os.FileInfo) {
+	t.Helper()
+	err := filepath.WalkDir(root, func(p string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() || strings.HasPrefix(entry.Name(), ".qrdb-file-") {
+			return err
+		}
+		if path != "" {
+			return fmt.Errorf("both %s and %s", path, p)
+		}
+		path = p
+		info, err = entry.Info()
+		return err
+	})
+	if err != nil || path == "" {
+		t.Fatalf("find the record: %q, %v", path, err)
+	}
+	return path, info
+}
+
 func TestTenantEpochScan_Home(t *testing.T) {
 	f := newEpochScanFixture(t)
 	dir := filepath.Join(t.TempDir(), "home")
@@ -610,6 +764,55 @@ func TestTenantEpochScan_NestedWALDirMissing(t *testing.T) {
 
 // TestTenantEpochScan_TenantHostDatabase proves a raft database hosted on the
 // tenant's own Host is covered while that Host runs, and refused otherwise.
+// TestTenantEpochScan_StoreDirMissing proves a database or home directory whose
+// store directory is gone, or is a link, is refused like a missing log directory.
+func TestTenantEpochScan_StoreDirMissing(t *testing.T) {
+	f := newEpochScanFixture(t)
+	for _, tc := range []struct {
+		name, store string
+		place       func(dir string) tenantDatabaseLister
+	}{
+		{"pebble database", "pebble", func(dir string) tenantDatabaseLister {
+			return placesOf(tenantDatabasePlace{name: "local", backend: database.BackendPebble, dataDir: dir, walDir: dir})
+		}},
+		{"file database", "file", func(dir string) tenantDatabaseLister {
+			return placesOf(tenantDatabasePlace{name: "docs", backend: database.BackendFile, dataDir: dir})
+		}},
+		{"home", "pebble", func(dir string) tenantDatabaseLister {
+			f.hosts.SetLocalHomeHolder(fakeEpochHomes{dir: dir})
+			return placesOf()
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, aside := filepath.Join(t.TempDir(), "local"), filepath.Join(t.TempDir(), "aside")
+			store := filepath.Join(dir, tc.store)
+			inStore := f.tb.Barrier().EpochBarrier().CurrentEpoch()
+			writeEncrypted(t, f.tb.Barrier(), filepath.Join(store, "000001.sst"))
+			rotateEpoch(t, f.tb)
+
+			databases := tc.place(dir)
+			got, err := f.runAll(databases)
+			if err != nil {
+				t.Fatalf("scan with the store directory present: %v", err)
+			}
+			wantEpochs(t, "store", got, inStore)
+
+			if err := os.Rename(store, aside); err != nil {
+				t.Fatalf("Rename: %v", err)
+			}
+			if _, err := f.runAll(databases); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("scan with the store directory gone = %v; want %v", err, os.ErrNotExist)
+			}
+			if err := os.Symlink(aside, store); err != nil {
+				t.Fatalf("Symlink: %v", err)
+			}
+			if _, err := f.runAll(databases); !errors.Is(err, errEpochScanUnknown) {
+				t.Errorf("scan with a link in place of the store directory = %v; want %v", err, errEpochScanUnknown)
+			}
+		})
+	}
+}
+
 func TestTenantEpochScan_TenantHostDatabase(t *testing.T) {
 	f := newEpochScanFixture(t)
 	hosted := placesOf(
@@ -979,7 +1182,7 @@ func TestTenantEpochScan_StandaloneNode(t *testing.T) {
 	inRoot := tb.Barrier().EpochBarrier().CurrentEpoch()
 	writeEncrypted(t, tb.Barrier(), filepath.Join(root, "000001.sst"))
 	inHome := rotateEpoch(t, tb)
-	writeEncrypted(t, tb.Barrier(), filepath.Join(home, "000001.sst"))
+	writeEncrypted(t, tb.Barrier(), filepath.Join(home, "pebble", "000001.sst"))
 
 	none := func(context.Context, string) ([]tenantDatabasePlace, error) { return nil, nil }
 	errLookup := errors.New("lookup")
