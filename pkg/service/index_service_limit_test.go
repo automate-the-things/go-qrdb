@@ -16,6 +16,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -27,6 +28,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
+	"github.com/jeremyhahn/go-qrdb/pkg/statemachine"
 )
 
 // indexRegistryHost is a shard whose apply path decides index.max_indexes the
@@ -160,9 +162,12 @@ func TestIndexService_CreateIndex_RescopeFollowsTheFeatureGate(t *testing.T) {
 		}
 		want bool
 	}{
-		"gated off": {host: &capsGatedIndexHost{indexRegistryHost: newIndexRegistryHost()}, want: false},
-		"gated on":  {host: &capsGatedIndexHost{indexRegistryHost: newIndexRegistryHost(), active: true}, want: true},
-		"ungated":   {host: newIndexRegistryHost(), want: true},
+		"gated off": {host: &featureSetIndexHost{
+			indexRegistryHost: newIndexRegistryHost(),
+			active:            []feature.Feature{featuregate.IndexKeyOrder, featuregate.IndexCatalog},
+		}, want: false},
+		"gated on": {host: &capsGatedIndexHost{indexRegistryHost: newIndexRegistryHost(), active: true}, want: true},
+		"ungated":  {host: newIndexRegistryHost(), want: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			svc := NewIndexService(c.host, 1)
@@ -174,7 +179,7 @@ func TestIndexService_CreateIndex_RescopeFollowsTheFeatureGate(t *testing.T) {
 			}
 		})
 	}
-	gated := &capsGatedIndexHost{indexRegistryHost: newIndexRegistryHost()}
+	gated := &capsGatedIndexHost{indexRegistryHost: newIndexRegistryHost(), active: true}
 	if err := NewIndexService(gated, 1).CreateIndex(context.Background(), "a", "f", IndexConfig{}); err != nil {
 		t.Fatalf("CreateIndex: %v", err)
 	}
@@ -188,35 +193,48 @@ func TestIndexService_CreateIndex_RescopeFollowsTheFeatureGate(t *testing.T) {
 type featureSetIndexHost struct {
 	*indexRegistryHost
 	active []feature.Feature
+	asked  []feature.Feature
 }
 
 func (h *featureSetIndexHost) FeatureEnabled(_ uint64, f feature.Feature) bool {
+	h.asked = append(h.asked, f)
 	return slices.Contains(h.active, f)
 }
 
 var _ FeatureGatedHost = (*featureSetIndexHost)(nil)
 
-// A scope-changing re-create is proposed with the rescope flag only in the
-// key-order form: an unflagged create backfills from committed storage, so a
-// rescope sharing an Update with the delete of a record it covers would index
-// the deleted record on one replica and not on another that applies the two
-// in separate Updates.
+// The rescope flag is proposed only in the key-order form: an unflagged create
+// backfills from committed storage, so a rescope sharing an Update with the
+// delete of a record it covers would index the deleted record on one replica
+// and not on another that applies the two in separate Updates. Until that form
+// is enabled the create of a new name is refused and nothing is proposed.
 func TestIndexService_CreateIndex_RescopeOnlyInTheKeyOrderForm(t *testing.T) {
 	for name, c := range map[string]struct {
-		active []feature.Feature
-		want   bool
+		active  []feature.Feature
+		missing feature.Feature
 	}{
-		"rescope without key order":          {active: []feature.Feature{featuregate.IndexRescope, featuregate.IndexCatalog}, want: false},
-		"rescope and key order, no catalog":  {active: []feature.Feature{featuregate.IndexRescope, featuregate.IndexKeyOrder}, want: false},
-		"rescope, key order and the catalog": {active: []feature.Feature{featuregate.IndexRescope, featuregate.IndexKeyOrder, featuregate.IndexCatalog}, want: true},
+		"rescope without key order":          {active: []feature.Feature{featuregate.IndexRescope, featuregate.IndexCatalog}, missing: featuregate.IndexKeyOrder},
+		"rescope and key order, no catalog":  {active: []feature.Feature{featuregate.IndexRescope, featuregate.IndexKeyOrder}, missing: featuregate.IndexCatalog},
+		"rescope, key order and the catalog": {active: []feature.Feature{featuregate.IndexRescope, featuregate.IndexKeyOrder, featuregate.IndexCatalog}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			host := &featureSetIndexHost{indexRegistryHost: newIndexRegistryHost(), active: c.active}
-			if err := NewIndexService(host, 1).CreateIndex(context.Background(), "a", "f", IndexConfig{KeyPrefix: "member/"}); err != nil {
+			err := NewIndexService(host, 1).CreateIndex(context.Background(), "a", "f", IndexConfig{KeyPrefix: "member/"})
+			if c.missing != "" {
+				var inactive *feature.NotActiveError
+				if !errors.As(err, &inactive) || inactive.Feature != c.missing {
+					t.Fatalf("CreateIndex = %v, want *feature.NotActiveError for %s", err, c.missing)
+				}
+				if got := host.proposedRescopes(); len(got) != 0 {
+					t.Fatalf("proposed Rescope = %v, want no proposal", got)
+				}
+				return
+			}
+			if err != nil {
 				t.Fatalf("CreateIndex: %v", err)
 			}
-			if got := host.proposedRescopes(); !slices.Equal(got, []bool{c.want}) {
-				t.Fatalf("proposed Rescope = %v, want [%v]", got, c.want)
+			if got := host.proposedRescopes(); !slices.Equal(got, []bool{true}) {
+				t.Fatalf("proposed Rescope = %v, want [true]", got)
 			}
 		})
 	}
@@ -334,7 +352,7 @@ type keyOrderOffHost struct {
 	defs        map[string]index.IndexDefinition
 	proposed    int
 	typeChanges []string
-	// readBarrier, when set, holds each of the first barrierCount reads until
+	// readBarrier, when set, holds each of the first barrierCount deciding reads until
 	// all of them are in flight, so creates through several nodes all read
 	// the shard before any proposes.
 	readBarrier  *sync.WaitGroup
@@ -343,12 +361,27 @@ type keyOrderOffHost struct {
 	// noDefinitionRead answers index.IndexDefinitionRequest as a state
 	// machine that does not know it.
 	noDefinitionRead bool
+	// definitionErr and scanErr, when set, fail that read.
+	definitionErr error
+	scanErr       error
+	// afterRead, when set, runs once after the deciding read is answered: the
+	// commands that commit between a create's read and its proposal.
+	afterRead func()
 }
 
 func newKeyOrderOffHost(defs map[string]index.IndexDefinition) *keyOrderOffHost {
 	h := &keyOrderOffHost{defs: defs}
 	h.syncReadFn = func(_ context.Context, _ uint64, query interface{}) (interface{}, error) {
 		result, err := h.read(query)
+		// The deciding read is the one a create acts on: the definition read,
+		// or the scan that follows a refused one.
+		if _, scan := query.(IndexScanRequest); h.noDefinitionRead && !scan {
+			return result, err
+		}
+		if after := h.afterRead; after != nil {
+			h.afterRead = nil
+			after()
+		}
 		if h.readBarrier != nil && h.barrierReads.Add(1) <= h.barrierCount {
 			h.readBarrier.Done()
 			h.readBarrier.Wait()
@@ -369,7 +402,10 @@ func (h *keyOrderOffHost) read(query interface{}) (interface{}, error) {
 	switch q := query.(type) {
 	case IndexDefinitionRequest:
 		if h.noDefinitionRead {
-			return nil, errors.New("invalid query: unsupported query type")
+			return nil, &statemachine.IncompleteDataError{Reason: "unsupported query type"}
+		}
+		if h.definitionErr != nil {
+			return nil, h.definitionErr
 		}
 		def, ok := h.defs[q.IndexName]
 		if !ok {
@@ -377,6 +413,9 @@ func (h *keyOrderOffHost) read(query interface{}) (interface{}, error) {
 		}
 		return def, nil
 	case IndexScanRequest:
+		if h.scanErr != nil {
+			return nil, h.scanErr
+		}
 		def, ok := h.defs[q.IndexName]
 		if !ok {
 			return nil, &index.NotFoundError{Name: q.IndexName}
@@ -422,8 +461,8 @@ var _ FeatureGatedHost = (*keyOrderOffHost)(nil)
 // Two creates of one name with different value types, read through two nodes
 // before either is proposed, cannot both reach the log: whichever committed
 // second would rebuild the index as the other type from committed storage.
-// Without the key-order form only the text create of the missing name is
-// proposed; the numeric one waits for the feature.
+// Without the key-order form neither is proposed: a create of a missing name
+// waits for the feature, whatever its value type.
 func TestIndexService_CreateIndex_KeyOrderOff_TwoOutstandingCreatesKeepTheValueType(t *testing.T) {
 	for _, definitionRead := range []bool{true, false} {
 		host := newKeyOrderOffHost(map[string]index.IndexDefinition{})
@@ -442,15 +481,14 @@ func TestIndexService_CreateIndex_KeyOrderOff_TwoOutstandingCreatesKeepTheValueT
 			}(i, config)
 		}
 		wg.Wait()
-		if errs[0] != nil {
-			t.Fatalf("definition read %v: text create: %v, want proposed", definitionRead, errs[0])
+		for i, kind := range []string{"text", "numeric"} {
+			var notActive *feature.NotActiveError
+			if !errors.As(errs[i], &notActive) {
+				t.Fatalf("definition read %v: %s create = %v, want *feature.NotActiveError", definitionRead, kind, errs[i])
+			}
 		}
-		var notActive *feature.NotActiveError
-		if !errors.As(errs[1], &notActive) {
-			t.Fatalf("definition read %v: numeric create = %v, want *feature.NotActiveError", definitionRead, errs[1])
-		}
-		if len(host.typeChanges) != 0 || host.proposed != 1 {
-			t.Fatalf("definition read %v: proposed %d, type changes %v; want 1 proposal and none", definitionRead, host.proposed, host.typeChanges)
+		if len(host.typeChanges) != 0 || host.proposed != 0 {
+			t.Fatalf("definition read %v: proposed %d, type changes %v; want neither", definitionRead, host.proposed, host.typeChanges)
 		}
 	}
 }
@@ -500,5 +538,106 @@ func TestIndexService_CreateIndex_KeyOrderOff_ReCreate(t *testing.T) {
 	}
 	if host.proposed != 0 {
 		t.Fatalf("proposed %d creates, want 0", host.proposed)
+	}
+}
+
+// A state machine that does not know the definition read cannot tell a
+// held name's owner or value type, so every create of one -- same or other
+// owner, same or other value type -- is refused as unsupported, never as an
+// unavailable feature a retry could wait for, and never proposed.
+func TestIndexService_CreateIndex_KeyOrderOff_NoDefinitionReadRefusesHeldNames(t *testing.T) {
+	for _, held := range []index.IndexValueType{index.IndexValueTypeNumeric, index.IndexValueTypeString} {
+		for _, asked := range []index.IndexValueType{index.IndexValueTypeNumeric, index.IndexValueTypeString} {
+			for _, owner := range []string{"collection:x", "collection:y"} {
+				host := newKeyOrderOffHost(map[string]index.IndexDefinition{"a": {Owner: "collection:x", ValueType: held}})
+				host.noDefinitionRead = true
+				err := NewIndexService(host, 1).CreateIndex(context.Background(), "a", "f", IndexConfig{ValueType: asked, Owner: owner})
+				var unsupported *CapabilityUnsupportedError
+				if !errors.As(err, &unsupported) {
+					t.Errorf("held %v, asked %v, owner %s: CreateIndex = %v, want *CapabilityUnsupportedError", held, asked, owner, err)
+				}
+				if host.proposed != 0 {
+					t.Errorf("held %v, asked %v, owner %s: proposed %d creates, want 0", held, asked, owner, host.proposed)
+				}
+			}
+		}
+	}
+}
+
+// A numeric index dropped and created again as text between a numeric
+// re-create's read and its proposal is not rebuilt as numeric, whether or not
+// the state machine answers the definition read.
+func TestIndexService_CreateIndex_KeyOrderOff_DropAndReCreateAfterTheRead(t *testing.T) {
+	numeric := index.IndexDefinition{Owner: "o", ValueType: index.IndexValueTypeNumeric}
+	text := index.IndexDefinition{Owner: "o", ValueType: index.IndexValueTypeString}
+	for _, definitionRead := range []bool{true, false} {
+		host := newKeyOrderOffHost(map[string]index.IndexDefinition{"a": numeric})
+		host.noDefinitionRead = !definitionRead
+		host.afterRead = func() {
+			host.mu.Lock()
+			defer host.mu.Unlock()
+			host.defs["a"] = text
+		}
+		err := NewIndexService(host, 1).CreateIndex(context.Background(), "a", "f", IndexConfig{ValueType: index.IndexValueTypeNumeric, Owner: "o"})
+		if definitionRead && err != nil {
+			t.Errorf("definition read: numeric re-create: %v", err)
+		}
+		var unsupported *CapabilityUnsupportedError
+		if !definitionRead && !errors.As(err, &unsupported) {
+			t.Errorf("no definition read: numeric re-create = %v, want *CapabilityUnsupportedError", err)
+		}
+		if host.proposed != 0 || len(host.typeChanges) != 0 || host.defs["a"] != text {
+			t.Errorf("definition read %v: proposed %d, type changes %v, index %v; want the text index untouched", definitionRead, host.proposed, host.typeChanges, host.defs["a"])
+		}
+	}
+}
+
+// A definition read or an existence scan that fails, rather than answering or
+// not knowing the query, fails the create: nothing is proposed on it.
+func TestIndexService_CreateIndex_KeyOrderOff_FailedReadIsReturned(t *testing.T) {
+	failed := errors.New("read timed out")
+	for name, prepare := range map[string]func(*keyOrderOffHost){
+		"definition":      func(h *keyOrderOffHost) { h.definitionErr = failed },
+		"incomplete data": func(h *keyOrderOffHost) { h.definitionErr = &statemachine.IncompleteDataError{Reason: "short read"} },
+		"existence scan":  func(h *keyOrderOffHost) { h.noDefinitionRead, h.scanErr = true, failed },
+	} {
+		for _, config := range []IndexConfig{{}, {ValueType: index.IndexValueTypeNumeric}} {
+			host := newKeyOrderOffHost(map[string]index.IndexDefinition{})
+			prepare(host)
+			err := NewIndexService(host, 1).CreateIndex(context.Background(), "a", "f", config)
+			var read *ReadError
+			if !errors.As(err, &read) {
+				t.Errorf("%s, value type %v: CreateIndex = %v, want *ReadError", name, config.ValueType, err)
+			}
+			if host.proposed != 0 {
+				t.Errorf("%s, value type %v: proposed %d creates, want 0", name, config.ValueType, host.proposed)
+			}
+		}
+	}
+}
+
+// structuralUnsupportedError is a refusal the engines' InvalidQueryError has the
+// shape of.
+type structuralUnsupportedError bool
+
+func (structuralUnsupportedError) Error() string                { return "invalid query" }
+func (e structuralUnsupportedError) UnsupportedQueryType() bool { return bool(e) }
+
+// Both shapes a state machine refuses an unknown query in are recognised, and
+// no other error is.
+func TestUnsupportedIndexQuery(t *testing.T) {
+	for _, c := range []struct {
+		err  error
+		want bool
+	}{
+		{structuralUnsupportedError(true), true},
+		{structuralUnsupportedError(false), false},
+		{fmt.Errorf("read: %w", &statemachine.IncompleteDataError{Reason: "unsupported query type"}), true},
+		{&statemachine.IncompleteDataError{Reason: "short read"}, false},
+		{errors.New("unsupported query type"), false},
+	} {
+		if got := unsupportedIndexQuery(c.err); got != c.want {
+			t.Errorf("unsupportedIndexQuery(%v) = %v, want %v", c.err, got, c.want)
+		}
 	}
 }
