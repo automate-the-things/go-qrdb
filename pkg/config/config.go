@@ -445,6 +445,12 @@ type TenantConfig struct {
 	// an embedding program ships; an empty list is a catalogue without a plan.
 	Plans quota.Catalogue `yaml:"plans,omitempty" scope:"cluster" apply:"restart"`
 
+	// PlanBounds are the highest values a tenant may ask for in a custom plan,
+	// a plan of its own, and the terms of such a plan. They are read from the
+	// file only. Nil is not given: then every custom plan waits for an
+	// administrator's approval.
+	PlanBounds *quota.Bounds `yaml:"plan_bounds,omitempty"`
+
 	// SignedInitTTL is how long a signed barrier-init reference
 	// (barrier-init-begin) stays redeemable. Accepts a Go duration string,
 	// positive and at most MaxSignedInitTTL. Default: "5m". Overridable via
@@ -2994,6 +3000,12 @@ func (c *Config) Validate() error {
 	// kept, as it is in the tenant defaults.
 	if err := c.Tenant.Plans.Validate(quota.NewRegistry(true)); err != nil {
 		return &ValidationError{Field: "tenant.plans", Reason: err.Error(), Err: err}
+	}
+	// A custom plan without a value of its own is refused for the bounds alone.
+	if _, _, _, _, err := quota.ResolveChoice(
+		quota.NewRegistry(true), nil, c.Tenant.PlanBounds, nil, nil, quota.Choice{Plan: "custom"},
+	); err != nil {
+		return &ValidationError{Field: "tenant.plan_bounds", Reason: err.Error(), Err: err}
 	}
 
 	// Database validation.

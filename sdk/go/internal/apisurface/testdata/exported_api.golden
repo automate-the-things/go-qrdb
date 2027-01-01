@@ -1956,6 +1956,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.DaemonTenantConfig	type = github.com/jeremy
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonTenantConfig.DefaultEntitlements	field github.com/jeremyhahn/go-qrdb/pkg/config.TenantEntitlementDefaults `yaml:"default_entitlements"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonTenantConfig.DefaultQuotas	field github.com/jeremyhahn/go-qrdb/pkg/config.TenantQuotaDefaults `yaml:"default_quotas"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonTenantConfig.IsolationPolicy	field string `yaml:"isolation_policy" scope:"cluster" apply:"restart"`
+github.com/jeremyhahn/go-qrdb/sdk/go.DaemonTenantConfig.PlanBounds	field *github.com/jeremyhahn/go-qrdb/pkg/quota.Bounds `yaml:"plan_bounds,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonTenantConfig.Plans	field github.com/jeremyhahn/go-qrdb/pkg/quota.Catalogue `yaml:"plans,omitempty" scope:"cluster" apply:"restart"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonTenantConfig.QuotaReconcileInterval	field string `yaml:"quota_reconcile_interval" default:"5m" scope:"cluster" apply:"restart"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonTenantConfig.QuotaReconcileIntervalDuration	method (T)() (time.Duration, error)
