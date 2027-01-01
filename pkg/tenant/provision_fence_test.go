@@ -284,6 +284,19 @@ func TestProvisionFence_CreateCommitsRecordAndFenceTogether(t *testing.T) {
 	})
 }
 
+// A fenced create that is held (WithCreateSuspended) ends suspended, and its
+// fence goes with the swap that ends it.
+func TestProvisionFence_HeldCreateEndsSuspendedWithoutFence(t *testing.T) {
+	eachFenceHarness(t, func(t *testing.T, h *fenceHarness) {
+		info, err := h.svc.CreateTenant(context.Background(), "acme", "Acme", h.isolation,
+			WithProvisionFence(), WithCreateSuspended(), WithFirstAdmin(FirstAdminBinderFunc(bindNothing)))
+		require.NoError(t, err)
+		assert.Equal(t, StatusSuspended, info.Status)
+		assert.Equal(t, StatusSuspended, h.status(t))
+		assert.Empty(t, h.get(t, provisionFenceKey("acme")), "the end of the create left the fence")
+	})
+}
+
 // provisionGate is the question a caller asks before it undoes records of
 // its own.
 type provisionGate interface {
