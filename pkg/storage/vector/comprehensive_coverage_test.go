@@ -22,6 +22,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/storage/vector/schema"
 )
 
 // TestNewPebbleVectorStorage_LoadNamespacesSuccess tests successful namespace loading
@@ -156,6 +158,11 @@ func TestUpsertVector_UpdateWithMetadataCleanup(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "new", retrieved.Metadata["category"])
 	assert.Equal(t, "blue", retrieved.Metadata["color"])
+
+	// The index no longer finds the vector under the replaced value.
+	stale, err := storage.ScanByMetadata(ctx, ns, "category", "old", nil)
+	require.NoError(t, err)
+	assert.Empty(t, stale)
 }
 
 // TestGetVector_ContextCancellation tests context cancellation during get
@@ -324,13 +331,18 @@ func TestCleanupTombstones_Comprehensive(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	// Clean up old tombstones
-	err := storage.CleanupTombstones(ctx, 0)
-	assert.NoError(t, err)
+	prefix := schema.EncodeTombstonePrefix(ns)
+	require.Equal(t, 5, countPrefix(t, storage.db, prefix))
 
-	// Clean up tombstones older than 1 hour (should not clean recent ones)
-	err = storage.CleanupTombstones(ctx, 1*time.Hour)
+	// Tombstones younger than the retention stay.
+	err := storage.CleanupTombstones(ctx, 1*time.Hour)
 	assert.NoError(t, err)
+	assert.Equal(t, 5, countPrefix(t, storage.db, prefix))
+
+	// A negative retention puts the cutoff in the future: all of them go.
+	err = storage.CleanupTombstones(ctx, -1*time.Hour)
+	assert.NoError(t, err)
+	assert.Zero(t, countPrefix(t, storage.db, prefix))
 }
 
 // TestCleanupTombstones_NoNamespaces tests cleanup with no namespaces
@@ -369,8 +381,7 @@ func TestCompact_Success(t *testing.T) {
 	}
 
 	// Compact the namespace
-	err := storage.Compact(ctx, ns)
-	assert.NoError(t, err)
+	requireCompacts(t, storage, ns)
 }
 
 // TestBatchAllocateIDs_Success tests batch ID allocation
@@ -564,6 +575,7 @@ func TestDeleteNamespace_WithVectors(t *testing.T) {
 	// Verify namespace is gone
 	_, err = storage.GetNamespaceInfo(ctx, ns)
 	assert.Equal(t, ErrNamespaceNotFound, err)
+	assert.Zero(t, countPrefix(t, storage.db, schema.EncodeNamespacePrefix(ns)))
 }
 
 // TestScanByMetadata_WithPagination tests scan with pagination
