@@ -105,6 +105,8 @@ func dataFeatureRequired(host any, shardID uint64, f feature.Feature) error {
 // sqlDataSupported reports whether this build has SQL (qrdb_sql). A build
 // without it has no SQL writer and no SQLData feature to record or wait for,
 // so a write of a key that only looks like SQL data is an ordinary one there.
+// featuregate.Supported is fixed when the program is built, so one read of it
+// at start holds for the life of the process.
 var sqlDataSupported = slices.Contains(featuregate.Supported(), featuregate.SQLData)
 
 // collectionSequencePrefix starts the name of every collection-owned sequence.
