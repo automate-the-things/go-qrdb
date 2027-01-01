@@ -4762,25 +4762,25 @@ github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.CurrentUsage	method (*T)(r github.co
 github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.CurrentUsers	field int64 `json:"current_users,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.CurrentVectorDims	field int64 `json:"current_vector_dims,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.Limit	method (*T)(r github.com/jeremyhahn/go-qrdb/pkg/quota.Resource) (int64, error)
-github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.MaxBackups	field int64 `json:"max_backups"`
-github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.MaxCertificates	field int64 `json:"max_certificates"`
-github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.MaxCollections	field int64 `json:"max_collections"`
-github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.MaxDatabaseSizeBytes	field int64 `json:"max_database_size_bytes"`
-github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.MaxDatabases	field int64 `json:"max_databases"`
-github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.MaxDedicatedWALGroups	field int64 `json:"max_dedicated_wal_groups"`
-github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.MaxKeys	field int64 `json:"max_keys"`
-github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.MaxRaftGroups	field int64 `json:"max_raft_groups"`
-github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.MaxReplicasPerGroup	field int64 `json:"max_replicas_per_group"`
-github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.MaxRoles	field int64 `json:"max_roles"`
-github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.MaxSQLiteDatabases	field int64 `json:"max_sqlite_databases"`
-github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.MaxStorageBytes	field int64 `json:"max_storage_bytes"`
-github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.MaxTSMetrics	field int64 `json:"max_ts_metrics"`
-github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.MaxTotalReplicas	field int64 `json:"max_total_replicas"`
-github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.MaxUsers	field int64 `json:"max_users"`
-github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.MaxVectorDims	field int64 `json:"max_vector_dims"`
+github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.MaxBackups	field *int64 `json:"max_backups,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.MaxCertificates	field *int64 `json:"max_certificates,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.MaxCollections	field *int64 `json:"max_collections,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.MaxDatabaseSizeBytes	field *int64 `json:"max_database_size_bytes,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.MaxDatabases	field *int64 `json:"max_databases,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.MaxDedicatedWALGroups	field *int64 `json:"max_dedicated_wal_groups,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.MaxKeys	field *int64 `json:"max_keys,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.MaxRaftGroups	field *int64 `json:"max_raft_groups,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.MaxReplicasPerGroup	field *int64 `json:"max_replicas_per_group,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.MaxRoles	field *int64 `json:"max_roles,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.MaxSQLiteDatabases	field *int64 `json:"max_sqlite_databases,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.MaxStorageBytes	field *int64 `json:"max_storage_bytes,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.MaxTSMetrics	field *int64 `json:"max_ts_metrics,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.MaxTotalReplicas	field *int64 `json:"max_total_replicas,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.MaxUsers	field *int64 `json:"max_users,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.MaxVectorDims	field *int64 `json:"max_vector_dims,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.SetCurrentUsage	method (*T)(r github.com/jeremyhahn/go-qrdb/pkg/quota.Resource, v int64) error
 github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.SystemBarrierBytesRemaining	method (*T)() int64
-github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.SystemBarrierQuota	field int64 `json:"system_barrier_quota"`
+github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.SystemBarrierQuota	field *int64 `json:"system_barrier_quota,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.RAGChunkKey	func(ctx context.Context, namespace string, documentID string, chunk int) string
 github.com/jeremyhahn/go-qrdb/sdk/go.RAGChunkKeyPrefix	func(ctx context.Context, namespace string, documentID string) string
 github.com/jeremyhahn/go-qrdb/sdk/go.RAGChunkNumber	func(ctx context.Context, namespace string, documentID string, key string) (int, bool)
@@ -7401,6 +7401,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.DatabaseManager	field
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.DefaultShardConfig	field github.com/jeremyhahn/go-quicraft/pkg/config.Config
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.DefaultTenantEntitlements	field *github.com/jeremyhahn/go-qrdb/pkg/quota.Entitlements
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.DefaultTenantQuotas	field *github.com/jeremyhahn/go-qrdb/pkg/quota.Quotas
+github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.Dimensions	field *github.com/jeremyhahn/go-qrdb/pkg/quota.Registry
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.EmbeddingConfig	field github.com/jeremyhahn/go-qrdb/pkg/config.EmbeddingConfig
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.Encryptor	field *github.com/jeremyhahn/go-qrdb/pkg/atrest.Encryptor
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.FactorRegistry	field *github.com/jeremyhahn/go-qrdb/pkg/authfactors.FactorRegistry
@@ -7462,6 +7463,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.Credential	field githu
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.DEK	field github.com/jeremyhahn/go-qrdb/pkg/service.DEKServicer
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.Database	field github.com/jeremyhahn/go-qrdb/pkg/service.DatabaseServicer
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.DatabaseServices	method (*T)(name string, shardID uint64) *github.com/jeremyhahn/go-qrdb/pkg/server.DatabaseServices
+github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.Dimensions	field *github.com/jeremyhahn/go-qrdb/pkg/quota.Registry
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.Embedding	field github.com/jeremyhahn/go-qrdb/pkg/service.EmbeddingServicer
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.Group	field github.com/jeremyhahn/go-qrdb/pkg/group.GroupServicer
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.Index	field github.com/jeremyhahn/go-qrdb/pkg/service.IndexServicer
@@ -11828,23 +11830,23 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuorumSubmitRequest.Share	f
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuorumSubmitRequest.TenantID	field string `json:"tenant_id"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuorumSubmitRequest.Username	field string `json:"username"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuotas	type struct
-github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuotas.MaxBackups	field int64 `json:"max_backups"`
-github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuotas.MaxCertificates	field int64 `json:"max_certificates"`
-github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuotas.MaxCollections	field int64 `json:"max_collections"`
-github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuotas.MaxDatabaseSizeBytes	field int64 `json:"max_database_size_bytes"`
-github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuotas.MaxDatabases	field int64 `json:"max_databases"`
-github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuotas.MaxDedicatedWALGroups	field int64 `json:"max_dedicated_wal_groups"`
-github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuotas.MaxKeys	field int64 `json:"max_keys"`
-github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuotas.MaxRaftGroups	field int64 `json:"max_raft_groups"`
-github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuotas.MaxReplicasPerGroup	field int64 `json:"max_replicas_per_group"`
-github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuotas.MaxRoles	field int64 `json:"max_roles"`
-github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuotas.MaxSQLiteDatabases	field int64 `json:"max_sqlite_databases"`
-github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuotas.MaxStorageBytes	field int64 `json:"max_storage_bytes"`
-github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuotas.MaxTSMetrics	field int64 `json:"max_ts_metrics"`
-github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuotas.MaxTotalReplicas	field int64 `json:"max_total_replicas"`
-github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuotas.MaxUsers	field int64 `json:"max_users"`
-github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuotas.MaxVectorDims	field int64 `json:"max_vector_dims"`
-github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuotas.SystemBarrierQuota	field int64 `json:"system_barrier_quota"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuotas.MaxBackups	field *int64 `json:"max_backups,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuotas.MaxCertificates	field *int64 `json:"max_certificates,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuotas.MaxCollections	field *int64 `json:"max_collections,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuotas.MaxDatabaseSizeBytes	field *int64 `json:"max_database_size_bytes,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuotas.MaxDatabases	field *int64 `json:"max_databases,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuotas.MaxDedicatedWALGroups	field *int64 `json:"max_dedicated_wal_groups,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuotas.MaxKeys	field *int64 `json:"max_keys,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuotas.MaxRaftGroups	field *int64 `json:"max_raft_groups,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuotas.MaxReplicasPerGroup	field *int64 `json:"max_replicas_per_group,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuotas.MaxRoles	field *int64 `json:"max_roles,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuotas.MaxSQLiteDatabases	field *int64 `json:"max_sqlite_databases,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuotas.MaxStorageBytes	field *int64 `json:"max_storage_bytes,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuotas.MaxTSMetrics	field *int64 `json:"max_ts_metrics,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuotas.MaxTotalReplicas	field *int64 `json:"max_total_replicas,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuotas.MaxUsers	field *int64 `json:"max_users,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuotas.MaxVectorDims	field *int64 `json:"max_vector_dims,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuotas.SystemBarrierQuota	field *int64 `json:"system_barrier_quota,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantRefusal	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantRefusal.Code	field string `json:"code"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantRefusal.Message	field string `json:"message"`
