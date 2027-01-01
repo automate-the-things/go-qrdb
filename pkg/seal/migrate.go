@@ -488,7 +488,8 @@ func (b *StorageBarrier) FinishMigration(ctx context.Context) error {
 // ciphertext behind — it carries no plaintext secret, but cleanup should
 // still be complete. Unlike Delete it is not seal-gated — cleanup of a
 // staging blob must succeed regardless of seal state. A missing blob (either
-// one) is not an error.
+// one) is not an error. The volume key records sealed under the root key (see
+// volume_key_record.go) go with it.
 func (b *StorageBarrier) DeleteRootKey(ctx context.Context) error {
 	if err := b.base.Delete(ctx, b.config.RootKeyPath); err != nil && !isSecretNotFound(err) {
 		return err
@@ -496,7 +497,7 @@ func (b *StorageBarrier) DeleteRootKey(ctx context.Context) error {
 	if err := b.base.Delete(ctx, b.wrappedKeyPath(DomainUnseal)); err != nil && !isSecretNotFound(err) {
 		return err
 	}
-	return nil
+	return b.deleteVolumeKeyRecords(ctx)
 }
 
 // isSecretNotFound reports whether err signals a missing backend key,

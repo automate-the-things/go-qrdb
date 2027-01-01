@@ -606,7 +606,7 @@ func TestSoftwareVolumeKeyProvider_SealedBarrierYieldsNoKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetMasterKey: %v", err)
 	}
-	want, err := volume.DeriveVolumeKey(master, "node-1", "fast")
+	want, err := volume.DeriveVolumeKey(master, defaultVolumeKeyHeader(), "node-1", "fast")
 	if err != nil {
 		t.Fatalf("DeriveVolumeKey: %v", err)
 	}
