@@ -2224,9 +2224,10 @@ const (
 
 // Release gives one unit back, under a context detached from the caller's: a
 // create that failed because its deadline expired still returns its slot. A
-// failure that provably freed nothing is tried again until that context ends.
-// A unit still not returned, or whose return has an unknown outcome, is owed
-// until the next Reserve, which recounts the objects held after returning it.
+// failure that provably freed nothing is tried again until that context ends,
+// and a unit still not returned then is owed until the next Reserve, which
+// recounts the objects held after returning it. A return of unknown outcome is
+// never repeated: a second one could free the slot of a create in progress.
 func (q *identityQuota) Release(ctx context.Context, tenantID string, resource quota.Resource) {
 	if q.usage == nil {
 		return
@@ -2242,6 +2243,9 @@ func (q *identityQuota) Release(ctx context.Context, tenantID string, resource q
 		return
 	}
 	q.logNotReturned(unit, 1, err)
+	if !releaseNotApplied(err) {
+		return
+	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.owed[unit] == nil {
@@ -2278,8 +2282,10 @@ func releaseNotApplied(err error) bool {
 }
 
 // returnOwed lowers unit's counter by the units whose return failed before.
-// When that fails again they stay owed and the counter stays too high: a
-// create may then be refused below the limit, but none passes beyond it.
+// When that provably changed nothing they stay owed; when its outcome is
+// unknown they are dropped, so that they cannot be returned twice. Either way
+// the counter may stay too high: a create may then be refused below the
+// limit, but none passes beyond it.
 func (q *identityQuota) returnOwed(ctx context.Context, unit quotaUnit) {
 	q.mu.Lock()
 	owed := q.owed[unit]
@@ -2297,21 +2303,18 @@ func (q *identityQuota) returnOwed(ctx context.Context, unit quotaUnit) {
 	q.mu.Lock()
 	n := owed.n
 	q.mu.Unlock()
-	if n == 0 || !q.giveBack(ctx, unit, n) {
+	if n == 0 {
 		return
+	}
+	if err := q.lower(ctx, unit, n); err != nil {
+		q.logNotReturned(unit, n, err)
+		if releaseNotApplied(err) {
+			return
+		}
 	}
 	q.mu.Lock()
 	owed.n -= n
 	q.mu.Unlock()
-}
-
-// giveBack lowers unit's counter by n, and logs and reports a failure to.
-func (q *identityQuota) giveBack(ctx context.Context, unit quotaUnit, n int64) bool {
-	if err := q.lower(ctx, unit, n); err != nil {
-		q.logNotReturned(unit, n, err)
-		return false
-	}
-	return true
 }
 
 // lower lowers unit's counter by n. A tenant without a record has no counter
@@ -2325,7 +2328,11 @@ func (q *identityQuota) lower(ctx context.Context, unit quotaUnit, n int64) erro
 }
 
 func (q *identityQuota) logNotReturned(unit quotaUnit, n int64, err error) {
-	q.log.Warn("quota units not returned, retrying before the tenant's next create",
+	msg := "quota units not returned, retrying before the tenant's next create"
+	if !releaseNotApplied(err) {
+		msg = "quota units may not have been returned, and the return is not repeated"
+	}
+	q.log.Warn(msg,
 		"tenant_id", unit.tenantID, "resource", unit.resource.String(), "units", n, "error", err)
 }
 

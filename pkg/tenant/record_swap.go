@@ -19,6 +19,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 )
@@ -80,6 +81,9 @@ type tenantRecordMutation func(info *TenantInfo) (settle func(error), err error)
 // (swapper nil, or a swap answering seal.ErrGuardedSwapUnsupported) is
 // refused with ErrTenantUpdateNotAtomic: a blind write in its place is the
 // defect this closes.
+//
+// A ctx that ends before an attempt is reported as *kvstore.NotAppliedError:
+// every attempt before it lost its swap.
 func swapTenantRecord(ctx context.Context, r tenantRecordReader, swapper tenantRecordSwapper, tenantID string, mutate tenantRecordMutation) (*TenantInfo, error) {
 	if swapper == nil {
 		return nil, ErrTenantUpdateNotAtomic
@@ -87,7 +91,7 @@ func swapTenantRecord(ctx context.Context, r tenantRecordReader, swapper tenantR
 	key := metadataPrefix + tenantID
 	for attempt := 1; attempt <= maxTenantUpdateAttempts; attempt++ {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, &kvstore.NotAppliedError{Err: err}
 		}
 		read, info, err := r.readTenantRecord(ctx, tenantID)
 		if err != nil {
