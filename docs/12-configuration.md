@@ -1327,6 +1327,7 @@ model.
 | `isolation_policy` | string | `""` | Cluster isolation-policy floor applied at start: `strict` or `operator-access`. Empty applies nothing. The floor tightens only: this key can set or tighten it, never loosen it; a refused change is logged and the stored floor stands |
 | `signed_init_ttl` | duration | `"5m"` | How long a signed barrier-init reference (`qrdb tenant barrier-init-begin`) stays redeemable; positive and at most `5m`, so it can only shorten the default. Overridable via `QRDB_TENANT_SIGNED_INIT_TTL` |
 | `plans` | list | none | The deployment's catalogue of plans, see below. Read from the configuration file only |
+| `plan_bounds` | object | none | What a tenant may ask for in a custom plan, see below. Read from the configuration file only |
 
 `default_quotas` has a key for every quota. A quota is `-1` for unlimited, `0`
 for none, or the most the tenant may hold; a key that is left out keeps the
@@ -1424,6 +1425,46 @@ start, and the message lists every error of every plan. A name without a dot
 that is none of the above is an error. A program that embeds a node states its
 layers, so there a dotted name that no layer declared is an error too. An empty
 list (`plans: []`) is a catalogue without a plan.
+
+`plan_bounds` says what a tenant may ask for in a custom plan, a plan it defines
+itself. The bounds have these fields of a plan:
+
+| Field | Required | Description |
+|-------|----------|-------------|
+| `free` | no | `false` where a custom plan is paid; bounds that leave it out make it free |
+| `quotas` | no | The highest limit per dimension name; `-1` bounds nothing |
+| `entitlements` | no | Per dimension name, `granted` where a custom plan may have it, or the `names` it may choose from |
+| `grace_time` | where `free` is `false` | As in a plan, for every custom plan |
+| `keeping_time` | no | As in a plan, for every custom plan |
+
+```yaml
+tenant:
+  plan_bounds:
+    free: false
+    grace_time: 168h
+    quotas:
+      databases: 50
+      example.queues: 100
+    entitlements:
+      isolation_modes: {names: [prefix, raft]}
+      dedicated_raft: {granted: true}
+```
+
+The rules a custom plan is compared by:
+
+- A dimension the bounds leave out is bounded by the deployment's default.
+- A dimension the custom plan leaves out has the deployment's default, and that
+  default is compared too: bounds below it put the plan above them.
+- An unlimited quota (`-1`) is above every number.
+- A plan above the bounds in any dimension, and every paid one, needs an
+  administrator's approval.
+- Without `plan_bounds` every custom plan needs an administrator's approval.
+  `plan_bounds: {}` sets bounds: the deployment's defaults, for a free plan.
+
+A plan of the catalogue is never above the bounds; a paid one needs approval as
+well. The bounds are checked when the node starts, by the rules for names and
+values that hold for a plan: an error stops the start, and the message lists
+every error. No command or API call takes a custom plan yet.
 
 **Vector namespace creation and the cluster isolation-policy floor**
 ([docs/multi-tenancy/architecture.md#the-isolation-policy](multi-tenancy/architecture.md#the-isolation-policy)):
