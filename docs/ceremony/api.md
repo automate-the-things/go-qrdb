@@ -151,6 +151,42 @@ through the certs CSR-sign or BYOC flow
 requires an authenticated, authorized caller rather than only the SO PIN.
 `sign-csr` refuses any other role with `ceremony.ErrInvalidRole`.
 
+## Go SDK
+
+Defined in `sdk/go/transport/client.go`:
+
+```go
+type CeremonyClient interface {
+    CeremonyInitialize(ctx context.Context, req *CeremonyInitializeRequest) (*CeremonyInitializeResponse, error)
+    CeremonyStatus(ctx context.Context) (*CeremonyStatusResponse, error)
+    CeremonySignCSR(ctx context.Context, req *SignCSRInitRequest) (*SignCSRInitResponse, error)
+}
+```
+
+Each method delegates to the method of the same name on `CeremonyServicer`
+(`pkg/service/ceremony_service.go`). The request types are in
+`sdk/go/transport/ceremony_types.go`:
+
+| Type | Fields |
+|---|---|
+| `CeremonyInitializeRequest` | `SOPin`, `UserPin` (both `transport.Secret`, a `[]byte`), `Threshold`, `Policy`, `Officers`, `Hostname`, `SANs`, `AdminCSRPEM`, `AdminCertPEM`, `AdminCertPoolPEM`, `AdminGenerate`, `SOUsername`, `SOCSRPEM`, `SOCertPEM`, `SOChainPEM`, `Secret`, `CredentialSealStrategy` |
+| `CeremonyOfficerRequest` | `Username`, `Role` (`transport.RoleSecurityOfficer` or `transport.RoleCustodian`), `CSRPEM`, `EncryptionKEM`, `EncryptionKey`, `Factors`, `Designated` |
+| `CeremonyInitializeResponse` | `SPKIPin`, `CACertPEM`, `TLSCertPEM`, `State`, `ShareCount`, `Holders` (`[]CeremonyHolderCert{Username, Role, CertPEM}`), `AdminCertPEM`, `AdminKeyPEM`, `AdminCredentialSource`, `SOCertPEM` |
+| `CeremonyStatusResponse` | `State`, `SPKIPin` |
+| `SignCSRInitRequest` | `Username`, `SOPin`, `CSRPEM`, `Role` |
+| `SignCSRInitResponse` | `CertPEM` |
+
+The transport consumes and zeroes `SOPin` and `UserPin` on every
+`CeremonyInitialize` call, success or failure. Build a new request for each
+attempt.
+
+Every SDK transport (embedded, REST, gRPC, Unix, QUIC and MCP) implements
+`CeremonyClient` with a compile-time interface assertion.
+
+`CeremonyInitialize` must name the bootstrap admin's credential path: exactly
+one of `AdminCSRPEM`, `AdminCertPEM` or `AdminGenerate`. A request that selects
+none is refused with `*NoAdminCredentialSelectedError`.
+
 ## Bootstrap-window routes
 
 | Route | Auth | Purpose |
@@ -169,7 +205,7 @@ requires an authenticated, authorized caller rather than only the SO PIN.
 | Wrong SO PIN (sign-csr) | 401 | `UNAUTHENTICATED` |
 | SO PIN locked out after repeated wrong PINs | 429 with `Retry-After` | `RESOURCE_EXHAUSTED` |
 | No PIN backend | 412 | `FAILED_PRECONDITION` |
-| CSR-sign or generate admin path on a node with no CA key (a composer's gRPC registration without `sdk.WithRegisterCeremonyCA`) | 409 | `FAILED_PRECONDITION` — `*ceremony.AdminCredentialRequiresCAError`, refusal reason `ADMIN_CREDENTIAL_REQUIRES_CA` with metadata `path` (`csr-sign` or `generate`); the SDK rebuilds the typed error on every transport |
+| CSR-sign or generate admin path on a node with no CA key (a composer's gRPC registration without `sdk/go/server.WithRegisterCeremonyCA`) | 409 | `FAILED_PRECONDITION` — `*ceremony.AdminCredentialRequiresCAError`, refusal reason `ADMIN_CREDENTIAL_REQUIRES_CA` with metadata `path` (`csr-sign` or `generate`); the SDK rebuilds the typed error on every transport |
 | System SO given in part, with both inputs, matching the admin (by username or key under strict; by key alone, for an SO other than the admin, under standard), without `so_pin`, or with a bad CSR or certificate | 400 | `INVALID_ARGUMENT` — `*ceremony.SystemSORejectedError` |
 | Ceremony already performed | 409 | `FAILED_PRECONDITION` — `ErrAlreadyInitialized` |
 | Missing permission | 403 | `PERMISSION_DENIED` |

@@ -16,7 +16,8 @@ gRPC wire over a UDS, so its methods match the gRPC column.
 | Delete document | `POST /v1/rag/documents/delete` | `RAGDeleteDocument` | `rag.DeleteDocument` | `qrdb_rag_delete_document` | `RAGClient.RAGDeleteDocument` | `rag:delete_document` |
 
 All four are present on all six transports. Routes are registered only when the
-RAG service is wired (`server.WithRAG`), which requires an embedding service.
+RAG service is wired (`server.WithRAG`), which requires an embedding service
+and a vector service.
 
 Delete is a `POST` to `/v1/rag/documents/delete` rather than a `DELETE` on the
 document path, because the request carries both a document ID and a namespace.

@@ -3,8 +3,6 @@
 > **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-21
 > Conflicts with this document are defects. Fix them here first.
 
-Test reference: `make integration-test-volume-pools`; coverage row: `test/integration/COVERAGE.md` `[volume-pools](../../docs/volume-pools/)`.
-
 A volume pool is a named place on disk where dedicated tenants live. You give a
 pool a name once for the whole cluster. Each node then says, in its own
 configuration, which of its directories or disks that name means on that node.
@@ -17,6 +15,30 @@ A `volume` or `raft` tenant is placed on one pool and lives at
 - On every node that should serve the pool: a directory (or, with an encrypted
   provider, a block device) the qrdb daemon can write to, and that is not
   inside the node's data directory.
+
+### First run on a new node
+
+If the node is already initialised, skip to step 1. On a fresh node:
+
+```bash
+# Start the daemon. REST listens on 63002, gRPC on 63003, and the Raft
+# bind is --listen (default 0.0.0.0:63001).
+qrdbd start --mode standalone --data-dir ./data
+
+# Make the administrator key and CSR locally.
+qrdb ca csr --username admin --out ./admin
+
+# Initialise the node (needs the PIN files, a barrier strategy and an admin CSR).
+qrdb --server db.example.com:63003 init \
+     --so-pin-file so.pin --user-pin-file user.pin \
+     --barrier-strategy passphrase --passphrase '<passphrase>' \
+     --admin-csr ./admin/csr.pem
+```
+
+The `qrdb` client defaults to the unix socket, which exists only when
+`qrdbd` runs with `--enable-unix`. Otherwise pass `--server` with
+`https://host:63002` (REST) or `host:63003` (gRPC). See the first-boot guide
+for the full sequence.
 
 ## 1. Create the pool
 
@@ -39,7 +61,9 @@ storage:
 ```
 
 The directory can differ from node to node. That is the point: the cluster
-records only the name.
+records only the name. The path must be absolute and unique, pool paths must
+not overlap, and a pool path must not be inside (or contain) the node's data
+directory.
 
 Then check that every node reports the pool ready:
 
@@ -57,6 +81,10 @@ qrdb tenant set-entitlement acme --isolation-modes prefix,volume \
      --allow-volume-storage --allowed-volume-pools fast,bulk
 ```
 
+`set-entitlement` and `update-quotas` replace the tenant's whole record. Any
+flag you leave out is reset, so pass every flag you want to keep each time
+you run them.
+
 A tenant's storage quota is the space it reserves on its pool (here 200 GiB):
 
 ```bash
@@ -66,8 +94,13 @@ qrdb tenant update-quotas acme --max-storage-bytes 214748364800
 ## 4. Create tenants on the pool
 
 ```bash
-qrdb tenant create --id acme --name "Acme" --isolation-type volume --pool fast
+qrdb tenant create --id acme --name "Acme" --isolation-type volume --pool fast \
+     --admin-username acme-admin --admin-csr acme-admin.csr
 ```
+
+`--id`, `--name` and `--admin-username` are required, and so is one of
+`--admin-csr` or `--admin-cert`. Make a CSR with
+`qrdb ca csr --username acme-admin --out <dir>`.
 
 If the pool cannot fit the tenant's reservation, the create is refused and
 nothing is created. Raise the pool's capacity or choose another pool.
@@ -90,15 +123,11 @@ nothing is created. Raise the pool's capacity or choose another pool.
   you are retiring). The drop is always audited
   (`volume_pool.move_encryption_drop`) before the move starts, and the move
   is refused when that record cannot be written or the server has no audit
-  sink; the move then shows `Encryption: dropped`. An auto-unseal tenant is unsealed again
-  when the move reopens it; a self-managed tenant comes back sealed after a
-  move, as after a restart, until its admin unseals it. A `raft` tenant's move
-  across a three-node cluster is covered end to end, with a replica restart
-  during the move and a cancel after a replica acknowledged a new write.
+  sink; the move then shows `Encryption: dropped`.
   While a tenant moves, the cluster adds no replica of it: a scale-up or
   rebalance that would place one is refused ("failed precondition", the
-  tenant is moving) until the move ends or is cancelled, even when it
-  started just before the move was admitted. Run it again afterwards.
+  tenant is moving) until the move ends or is cancelled. Run it again
+  afterwards.
 - **Retire a pool:** move or delete its tenants, then
   `qrdb volume-pool delete fast`. Remove the mapping from each node's
   configuration afterwards.

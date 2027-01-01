@@ -1,6 +1,6 @@
 # Row Locking — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-22
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Design and boundaries are in [architecture.md](architecture.md). This file is
@@ -19,6 +19,8 @@ const (
 	ModeExclusive Mode = 2
 )
 
+func (m Mode) String() string
+
 // Deps are the (tenant, database)-scoped servicers one Table locks through.
 type Deps struct {
 	Txn   service.TransactionServicer
@@ -29,6 +31,7 @@ type Deps struct {
 
 // New returns the lock table of one store; scope is "<tenant>/<database>".
 func New(deps Deps, scope string, opts ...Option) (*Table, error)
+type Option func(*Table)
 func WithLeaseTTL(seconds int64) Option
 func (t *Table) Scope() string
 
@@ -58,7 +61,8 @@ const SQLCodeLockNowait = 3572
 
 // Errors: LockWaitTimeoutError, LockNotAvailableError, DeadlockError,
 // LockLostError, ScopeMismatchError, OwnerReleasedError, InvalidModeError,
-// MissingDependencyError, CorruptRecordError.
+// MissingDependencyError, CorruptRecordError. DeadlockError.Unsearched is true
+// when the lock table was too large to search rather than a cycle found.
 ```
 
 `pkg/sql/provider`:
@@ -67,6 +71,8 @@ const SQLCodeLockNowait = 3572
 const ConcurrencyVariable = "qrdb_concurrency"           // database | optimistic | pessimistic
 const ConcurrencyDatabase = "database"
 const LockWaitTimeoutVariable = "innodb_lock_wait_timeout" // seconds, 1..1073741824, default 50
+const DefaultLockWaitTimeoutSeconds int64 = 50
+const MaxLockWaitTimeoutSeconds int64 = 1073741824
 const SQLCodeSkipLockedUnsupported = 1235
 
 // SQLConfigResolver resolves a database's SQL settings; a provider built
@@ -96,6 +102,17 @@ func Normalize(query string) Normalized          // FOR SHARE -> LOCK IN SHARE M
 func Analyze(ctx context.Context, query string, opts ast.ParserOptions) *Intent
 func (in *Intent) Locking(table string) Strength // None | Shared | Exclusive
 func (in *Intent) Targets(table string) bool     // UPDATE/DELETE target
+func (in *Intent) Empty() bool                   // no lock clause, no target
+// Intent.NoWait and Intent.SkipLocked are statement-wide: true when any lock
+// clause of the statement carries the option.
+```
+
+`pkg/sql/pgsql` — refusals of a `SET` the wire routes to the engine:
+
+```go
+type InvalidSettingError struct{ Name, Value string }     // 22023
+type LocalSettingUnsupportedError struct{ Name string }   // 0A000
+type MultipleStatementsError struct{}                     // 42601
 ```
 
 `pkg/service`:
@@ -266,7 +283,7 @@ lease  = the owning session's lease in this store
 
 | Input | Source |
 |---|---|
-| The statement's lock clauses | the first statement of `ctx.Query()`, parsed with the parser options of the session's `sql_mode` and walked once; cached in a bounded map keyed by (parser options, text), since one text can parse differently under two `sql_mode`s (`ANSI_QUOTES`). Under `CLIENT_MULTI_STATEMENTS` go-mysql-server runs each statement with the remainder starting at it as `ctx.Query()`, so the first statement is always the current one |
+| The statement's lock clauses | the first statement of `ctx.Query()`, parsed with the parser options of the session's `sql_mode` and walked once; cached in a map of at most 4,096 entries, emptied when full, keyed by (parser options, text), since one text can parse differently under two `sql_mode`s (`ANSI_QUOTES`). Under `CLIENT_MULTI_STATEMENTS` go-mysql-server runs each statement with the remainder starting at it as `ctx.Query()`, so the first statement is always the current one |
 | The session's concurrency mode | `qrdb_concurrency`; `database` (the default) defers to the database's `sql.concurrency`; absent everywhere means `optimistic` |
 | The session's lock-wait timeout | `innodb_lock_wait_timeout` (seconds) |
 
@@ -329,9 +346,9 @@ its next lookup (`Manager.GetOwned` reconciles the open entry with the
 record). A database declared in YAML with an `sql` section takes that setting at every
 start; one without it keeps whatever `UpdateDatabaseSQL` last set.
 
-The in-process `node://` driver serves a database registered with its node
-rather than created through the database API, so it has no catalog entry to
-read the mode from; use the DSN parameter below there.
+The in-process driver (`node://` and `embedded://`) does not read a database's
+`sql.concurrency`: a session there is optimistic unless the DSN parameter below
+or `SET qrdb_concurrency` says otherwise.
 
 Per session:
 
@@ -350,7 +367,8 @@ SET lock_timeout = '5s';                -- PostgreSQL wire
   every other tenant's default; `SET GLOBAL` is refused.
 - PostgreSQL `lock_timeout` is translated to `innodb_lock_wait_timeout`: a
   duration or a bare millisecond count is rounded **up** to whole seconds, and
-  `0` (PostgreSQL's "no limit") becomes the maximum. The PostgreSQL default is
+  `0` (PostgreSQL's "no limit") becomes the maximum. The units are `ms`, `s`,
+  `min`, `h` and `d`, and `DEFAULT` restores the default. The PostgreSQL default is
   therefore 50 seconds, not unlimited.
 - The PostgreSQL wire passes `SET [SESSION] qrdb_* {=|TO} value` through to the
   engine instead of treating it as a no-op, which is also what makes
@@ -369,8 +387,10 @@ SET lock_timeout = '5s';                -- PostgreSQL wire
   refused with SQLSTATE 42601 instead of being read with the rest of the text
   as its value.
 
-The driver DSN parameter `concurrency=optimistic|pessimistic` sets
-`qrdb_concurrency` on every connection it opens.
+The in-process driver's DSN parameter `concurrency=optimistic|pessimistic` sets
+`qrdb_concurrency` on every connection it opens; any other value is refused when
+the DSN is parsed. The network schemes (`rest://`, `grpc://`) do not read the
+parameter: each of their statements is an ad-hoc query in a session of its own.
 
 ## Error mapping
 
@@ -474,7 +494,8 @@ mean.
   cycle enqueues before any detector reads (only the request that closed the
   cycle aborts, the others are granted), the detection bound, lease
   expiry releasing a crashed holder's locks, keepalive keeping a live holder's,
-  lost-lock detection, release idempotence, fault injection on every servicer.
+  lost-lock detection, release idempotence, fault injection on every servicer,
+  and golden fixtures of the record's bytes.
   The session lease: successive owners sharing one lease (one grant, no
   revoke), release deleting the owner's records and waking the next waiter, a
   deadlock victim's records deleted while its session keeps the lease, a
