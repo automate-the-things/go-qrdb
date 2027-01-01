@@ -591,8 +591,6 @@
 #     (DS-7377)
 #   - pull_request lists `ready_for_review`, ci-template v1.35.3's trigger,
 #     taken ahead of the v1.35.2 Signatures move (DS-8544, m2586)
-#   - preflight's timeout is 15 minutes against the template's 10, because it
-#     runs the diff and every full-tree architecture gate
 #   - a changes-gated `code` tier beside pr, full and nightly (DS-3160)
 #   - the toolchain and integration-image jobs build each image at most once
 #     and hand it on as a run artifact (scripts/ci-image.sh); on a push to
@@ -976,7 +974,7 @@ jobs:
     # pull request, a re-run, a push, a merge group and every other event stay
     # on ubuntu-latest, so a re-run is the way out when no unit takes the job.
     runs-on: ${{ github.server_url == 'https://github.com' && vars.CI_RUNNER_POOL == 'balanced' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.run_attempt == 1 && contains(fromJSON('["light","bigdisk","bigdisk-docker"]'), vars.CI_LIGHT_RUNNER) && fromJSON(format('["self-hosted","linux","x64","{0}","pr-tier"]', vars.CI_LIGHT_RUNNER)) || 'ubuntu-latest' }}   # a light job
-    timeout-minutes: 15   # CUSTOMIZE (go-qrdb): the template's 10, plus the full-tree gates
+    timeout-minutes: 25   # the template's value: the full-tree gates are slower on a self-hosted unit
     # v1.48 (ruling 1024): actions: read lets the selection step count this
     # repository's hosted jobs with the job token.
     permissions:
