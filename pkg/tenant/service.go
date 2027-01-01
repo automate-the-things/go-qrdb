@@ -152,6 +152,20 @@ type TenantInfo struct {
 	// for it. One such tenant never fails ListTenants as a whole. Never
 	// persisted.
 	Refusal error `json:"-"`
+
+	// Plan is the id of the plan the tenant has; empty for none. The plan
+	// verbs write it, and no other update reaches it.
+	Plan string `json:"plan,omitempty"`
+
+	// PlanRequest is a plan the tenant has asked for that waits for an
+	// administrator; nil for none. It limits nothing.
+	PlanRequest *PlanRequest `json:"plan_request,omitempty"`
+
+	// NotEnforced names, in order, the values in Quotas.Layers and
+	// Entitlements.Layers whose dimension nobody registered: go-qrdb keeps
+	// and returns them, and nothing in this deployment enforces them. Set on
+	// every read and never persisted.
+	NotEnforced []string `json:"-"`
 }
 
 // CreateTenantOption configures optional CreateTenant behavior. Options are
@@ -642,6 +656,8 @@ type TenantService struct {
 	// tenantUndoGate decides whether an undone create may release its id;
 	// see WithTenantUndoGate.
 	tenantUndoGate
+	// planRecord holds the deployment's dimensions; see WithPlanRecord.
+	planRecord
 	// isolationFloorGate decides whether the cluster isolation floor may
 	// change; see WithIsolationFloorGate.
 	isolationFloorGate
@@ -959,7 +975,8 @@ var (
 // NewTenantService creates a new TenantService. The store parameter is
 // used for persisting tenant metadata, and the registry manages the
 // per-tenant barrier lifecycle. Optional TenantServiceOptions may be
-// supplied; see WithBarrierKeyProvider.
+// supplied; see WithBarrierKeyProvider. A default for a name that
+// WithPlanRecord's dimensions refuse is an error.
 func NewTenantService(
 	store seal.StorageBackend,
 	registry *seal.BarrierRegistry,
@@ -988,6 +1005,9 @@ func NewTenantService(
 	}
 	if svc.keyProvider == nil {
 		svc.keyProvider = seal.NewBarrierKeyProvider(nil)
+	}
+	if err := svc.checkDefaultLayers(svc.defaultQuotas, svc.defaultEnts); err != nil {
+		return nil, err
 	}
 	return svc, nil
 }
@@ -1546,6 +1566,7 @@ func (s *TenantService) UpdateTenant(ctx context.Context, tenantID string, patch
 	if err != nil {
 		return nil, err
 	}
+	s.markNotEnforced(info)
 
 	s.logger.Info("tenant updated",
 		slog.String("tenant_id", tenantID))
@@ -1583,6 +1604,7 @@ func (s *TenantService) GetTenantRecord(ctx context.Context, tenantID string) ([
 			slog.String("tenant_id", info.ID),
 			slog.Any("error", rerr))
 	}
+	s.markNotEnforced(info)
 
 	return data, info, nil
 }
@@ -1627,7 +1649,12 @@ func (s *TenantService) checkTenantUpdate(ctx context.Context, info *TenantInfo,
 // swapRecord commits mutate against tenantID's record. See swapTenantRecord.
 func (s *TenantService) swapRecord(ctx context.Context, tenantID string, mutate tenantRecordMutation) (*TenantInfo, error) {
 	swapper, _ := s.store.(tenantRecordSwapper)
-	return swapTenantRecord(ctx, s, swapper, tenantID, mutate)
+	info, err := swapTenantRecord(ctx, s, swapper, tenantID, mutate)
+	if err != nil {
+		return nil, err
+	}
+	s.markNotEnforced(info)
+	return info, nil
 }
 
 // MigrateMetadata copies tenant metadata records from src into dst for any
@@ -1724,6 +1751,7 @@ func (s *TenantService) ListTenants(ctx context.Context) ([]TenantInfo, error) {
 				slog.String("tenant_id", info.ID),
 				slog.Any("error", rerr))
 		}
+		s.markNotEnforced(&info)
 		tenants = append(tenants, info)
 	}
 
@@ -2082,6 +2110,9 @@ func (s *TenantService) UpdateQuotas(ctx context.Context, tenantID string, quota
 	if quotas == nil {
 		return nil, ErrNilQuotas
 	}
+	if err := s.admitQuotaLayers(quotas); err != nil {
+		return nil, err
+	}
 
 	info, err := s.GetTenant(ctx, tenantID)
 	if err != nil {
@@ -2131,6 +2162,9 @@ func (s *TenantService) UpdateEntitlements(ctx context.Context, tenantID string,
 	}
 	if entitlements == nil {
 		return nil, ErrNilEntitlements
+	}
+	if err := s.admitEntitlementLayers(entitlements); err != nil {
+		return nil, err
 	}
 
 	info, err := s.swapRecord(ctx, tenantID, replaceEntitlements(entitlements))
