@@ -76,7 +76,9 @@ Response — `BackupInfo`:
 failed backup.
 
 `status`: `pending` · `running` · `complete` · `failed` (with `error_message`).
-A failed create is **recorded**, not discarded, so it appears in `list`.
+A failed create is **recorded**, not discarded, so it appears in `list`. The
+node that made the attempt keeps the record in memory, not in the repository:
+another node, or this one after a restart, does not list it.
 `key_provider_id` is empty for a `"none"` backup.
 
 `GET /v1/backups/list` returns `{ "backups": [BackupInfo, …], "total": n }`,
@@ -171,7 +173,7 @@ The checksum provides **integrity**; authenticated encryption provides
 | Checksum mismatch under `validate_first` | 409 | `FAILED_PRECONDITION` — restore aborts before touching shards |
 | Snapshot capture failed | 500 | `INTERNAL` — recorded as `status: failed` |
 | Missing permission | 403 | `PERMISSION_DENIED` |
-| Standalone mode | 501 on the routes it registers (see above) | `UNIMPLEMENTED` — `backup service is not configured` |
+| Restore of a standalone node while it serves | 409 | `FAILED_PRECONDITION` — `BackupFullRestoreOnlineError`, before the backup is looked up |
 
 ## Pagination
 

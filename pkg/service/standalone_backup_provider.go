@@ -31,6 +31,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/internal/trailhook"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 )
 
@@ -140,8 +141,8 @@ type StandaloneUnitCapture struct {
 // StandaloneCapture is one consistent point across every captured unit.
 type StandaloneCapture struct {
 	Units []StandaloneUnitCapture
-	// Audit is the audit trail file up to AuditOffset, the byte offset of
-	// the fence point.
+	// Audit is the audit trail at the fence point as one file, the records
+	// of its rotated archives first, and AuditOffset its length.
 	Audit       []byte
 	AuditOffset int64
 }
@@ -279,10 +280,8 @@ func (p *LocalUnitProvider) capture(ctx context.Context, units []BackupUnit) (*S
 // the fence and is read once the fence is released.
 type captureCut struct {
 	units []cutUnit
-	// trail is the audit trail file, nil when the node has none, and offset
-	// its size at the cut.
-	trail  *os.File
-	offset int64
+	// trail is the audit trail, nil when the node has none.
+	trail trailhook.Trail
 }
 
 // cutUnit is one unit at the cut. src.Unit.Databases is the selection, and
@@ -342,8 +341,10 @@ func (p *LocalUnitProvider) cut(ctx context.Context, units []BackupUnit) (_ *cap
 		}
 		u.snap = snap
 	}
-	if c.trail, c.offset, err = openTrail(p.auditPath); err != nil {
-		return nil, err
+	if p.auditPath != "" {
+		if c.trail, err = trailhook.Snapshot(p.auditPath); err != nil {
+			return nil, fmt.Errorf("open the audit trail: %w", err)
+		}
 	}
 	return c, nil
 }
@@ -399,34 +400,9 @@ func cutUnits(srcs []StandaloneUnitSource, units []BackupUnit) ([]cutUnit, error
 	return out, nil
 }
 
-// openTrail opens the audit trail file at path and returns its size, or no
-// file when path is empty or nothing was written there yet. The capture
-// reads the file opened here, so a trail replaced after the cut does not
-// reach the backup.
-func openTrail(path string) (*os.File, int64, error) {
-	if path == "" {
-		return nil, 0, nil
-	}
-	f, err := os.OpenInRoot(filepath.Dir(path), filepath.Base(path))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, 0, nil
-	}
-	if err != nil {
-		return nil, 0, fmt.Errorf("open the audit trail: %w", err)
-	}
-	fi, err := f.Stat()
-	if err == nil && !fi.Mode().IsRegular() {
-		err = fmt.Errorf("%s is not a regular file", path)
-	}
-	if err != nil {
-		return nil, 0, fmt.Errorf("open the audit trail: %w", errors.Join(err, f.Close()))
-	}
-	return f, fi.Size(), nil
-}
-
-// read dumps every unit of the cut and the audit trail up to its offset.
+// read dumps every unit of the cut and the audit trail.
 func (c *captureCut) read(ctx context.Context) (*StandaloneCapture, error) {
-	out := &StandaloneCapture{AuditOffset: c.offset, Units: make([]StandaloneUnitCapture, 0, len(c.units))}
+	out := &StandaloneCapture{Units: make([]StandaloneUnitCapture, 0, len(c.units))}
 	for _, u := range c.units {
 		storePart, err := dumpUnit(ctx, u.snap, u.src)
 		if err != nil {
@@ -434,11 +410,12 @@ func (c *captureCut) read(ctx context.Context) (*StandaloneCapture, error) {
 		}
 		out.Units = append(out.Units, StandaloneUnitCapture{Unit: u.src.Unit, Listed: u.listed, Data: encodeUnitParts(storePart, nil, nil, nil)})
 	}
-	if c.offset > 0 {
-		out.Audit = make([]byte, c.offset)
-		if _, err := io.ReadFull(c.trail, out.Audit); err != nil {
-			return nil, fmt.Errorf("read the audit trail up to offset %d: %w", c.offset, err)
+	if c.trail != nil {
+		trail, err := c.trail.Read()
+		if err != nil {
+			return nil, fmt.Errorf("read the audit trail: %w", err)
 		}
+		out.Audit, out.AuditOffset = trail, int64(len(trail))
 	}
 	return out, nil
 }

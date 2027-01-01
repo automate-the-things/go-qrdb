@@ -33,6 +33,8 @@ import (
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 	"github.com/jeremyhahn/go-quicraft/pkg/logdb"
 
+	"github.com/jeremyhahn/go-qrdb/internal/trailhook"
+	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/backend/raft"
 	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
@@ -1799,6 +1801,73 @@ func TestLocalUnitProvider_CaptureTakenAgainWhenTheUnitsChange(t *testing.T) {
 	}
 }
 
+// TestLocalUnitProvider_CaptureHoldsTheRotatedTrail checks a capture against
+// the logger that writes the trail while it rotates: the trail of every
+// capture, restored, is one whole chain from the first record on, with every
+// event recorded before the capture began, and the restored node's logger
+// continues it.
+func TestLocalUnitProvider_CaptureHoldsTheRotatedTrail(t *testing.T) {
+	ctx := context.Background()
+	n := newStandaloneNode(t)
+	logger, err := audit.NewFileLogger(n.audit, audit.WithMaxBytes(1024), audit.WithSyncPerWrite(false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = logger.Close() })
+	var emitted atomic.Int64
+	emit := func() {
+		if err := logger.Emit(ctx, audit.AuditEvent{Actor: "alice", Resource: "kv", Action: "put", Outcome: audit.OutcomeSuccess}); err != nil {
+			t.Errorf("Emit: %v", err)
+		}
+		emitted.Add(1)
+	}
+	for range 50 {
+		emit()
+	}
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				emit()
+			}
+		}
+	}()
+	defer func() { close(stop); <-stopped }()
+
+	for range 10 {
+		before := emitted.Load()
+		c, err := n.provider().Capture(ctx, nil)
+		if err != nil {
+			t.Fatalf("Capture: %v", err)
+		}
+		if c.AuditOffset != int64(len(c.Audit)) {
+			t.Errorf("audit offset = %d, want the captured %d bytes", c.AuditOffset, len(c.Audit))
+		}
+		dst := newStandaloneNode(t)
+		if err := dst.provider().RestoreAudit(ctx, c.Audit); err != nil {
+			t.Fatalf("RestoreAudit: %v", err)
+		}
+		restored, err := audit.NewFileLogger(dst.audit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := restored.Emit(ctx, audit.AuditEvent{Actor: "alice", Resource: "kv", Action: "after", Outcome: audit.OutcomeSuccess}); err != nil {
+			t.Errorf("Emit after the restore: %v", err)
+		}
+		chain, err := restored.VerifyChainSet(ctx)
+		if err := errors.Join(err, restored.Close()); err != nil {
+			t.Fatalf("the restored trail: %v", err)
+		}
+		if !chain.Genesis || chain.Records <= before {
+			t.Fatalf("the restored trail holds %d records, from the first on: %t; want more than the %d recorded before the capture", chain.Records, chain.Genesis, before)
+		}
+	}
+}
+
 // TestCaptureCut_ReadRefusesAShortTrail checks that a trail cut short after
 // its offset was recorded fails the capture, and that a trail file already
 // closed is reported.
@@ -1807,11 +1876,11 @@ func TestCaptureCut_ReadRefusesAShortTrail(t *testing.T) {
 	if err := os.WriteFile(path, []byte("trail"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	f, size, err := openTrail(path)
-	if err != nil || size != 5 {
-		t.Fatalf("openTrail = %d, %v; want 5 bytes", size, err)
+	trail, err := trailhook.Snapshot(path)
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
 	}
-	c := &captureCut{trail: f, offset: size}
+	c := &captureCut{trail: trail}
 	if err := os.Truncate(path, 2); err != nil {
 		t.Fatal(err)
 	}
@@ -1868,8 +1937,25 @@ func (m *mapSink) ReadEnvelope(_ context.Context, id string) (*BackupEnvelope, e
 	return m.envs[id], nil
 }
 
-func (m *mapSink) List(context.Context) ([]BackupInfo, error) { return nil, nil }
-func (m *mapSink) Delete(context.Context, string) error       { return nil }
+func (m *mapSink) List(context.Context) ([]BackupInfo, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.SortedFunc(maps.Values(m.infos), func(a, b BackupInfo) int {
+		return b.Timestamp.Compare(a.Timestamp)
+	}), nil
+}
+
+func (m *mapSink) Delete(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.infos[id]; !ok {
+		return &BackupNotFoundError{ID: id}
+	}
+	delete(m.infos, id)
+	delete(m.shards, id)
+	delete(m.envs, id)
+	return nil
+}
 
 // failingSink stores nothing: every write fails.
 type failingSink struct{ *mapSink }
@@ -2305,6 +2391,75 @@ func TestStandaloneBackup_CreateFaults(t *testing.T) {
 		})
 	}
 }
+
+// A failed attempt is listed beside the repository's backups, newest first
+// and once, and deleting it takes it off the list.
+func TestStandaloneBackup_FailedAttemptIsListedWithARepository(t *testing.T) {
+	ctx := context.Background()
+	node := newStandaloneNode(t, "acme")
+	sink := newMapSink()
+	failing := false
+	svc := newStandaloneService(t, captureFunc(func(ctx context.Context, units []BackupUnit) (*StandaloneCapture, error) {
+		if failing {
+			return nil, &BackupCreateError{Err: errCaptureFault}
+		}
+		return node.provider().Capture(ctx, units)
+	}), WithBackupSink(sink))
+	var ids []string
+	for _, failing = range []bool{false, true, false} {
+		info, err := svc.CreateBackup(ctx, standaloneOpts(t))
+		if (err != nil) != failing || info == nil {
+			t.Fatalf("CreateBackup = %+v, %v; want a failure: %t", info, err, failing)
+		}
+		ids = append([]string{info.ID}, ids...)
+	}
+	listed := func(want ...string) []BackupInfo {
+		t.Helper()
+		infos, err := svc.ListBackups(ctx)
+		if err != nil {
+			t.Fatalf("ListBackups: %v", err)
+		}
+		var got []string
+		for _, info := range infos {
+			got = append(got, info.ID)
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("ListBackups = %v, want %v", got, want)
+		}
+		return infos
+	}
+
+	failed := ids[1]
+	if got := listed(ids...)[1]; got.Status != BackupStatusFailed || got.ErrorMessage == "" {
+		t.Errorf("the failed attempt is listed as %+v", got)
+	}
+	// An unfinished write that left its record in the repository.
+	sink.infos[failed] = BackupInfo{ID: failed, Status: BackupStatusComplete}
+	if got := listed(ids...)[1]; got.Status != BackupStatusFailed {
+		t.Errorf("the failed attempt is listed as %q once the repository holds its record", got.Status)
+	}
+
+	svc.sink = undeletable{sink}
+	if err := svc.DeleteBackup(ctx, failed); !errors.Is(err, errCaptureFault) {
+		t.Errorf("DeleteBackup = %v, want the repository's fault", err)
+	}
+	svc.sink = sink
+	listed(ids...)
+
+	delete(sink.infos, failed)
+	if err := svc.DeleteBackup(ctx, failed); err != nil {
+		t.Errorf("DeleteBackup of the failed attempt: %v", err)
+	}
+	listed(ids[0], ids[2])
+	if err := svc.DeleteBackup(ctx, failed); !hasError[*BackupNotFoundError](err) {
+		t.Errorf("DeleteBackup again = %v, want it not found", err)
+	}
+}
+
+// undeletable is a repository that deletes nothing: every delete fails.
+type undeletable struct{ *mapSink }
+
+func (undeletable) Delete(context.Context, string) error { return errCaptureFault }
 
 // batchStore is a store whose batches fail as set and are counted while
 // open.
@@ -2852,6 +3007,36 @@ func TestStandaloneBackup_FullAndSelectiveRestore(t *testing.T) {
 	}
 }
 
+// The record stored under a backup's ID must be that backup's: with all of
+// another backup's objects in its place, which are intact by themselves,
+// nothing is verified or imported.
+func TestStandaloneBackup_RecordOfAnotherBackupRefused(t *testing.T) {
+	ctx := context.Background()
+	_, sink, id := backedUpNode(t)
+	_, others, other := backedUpNode(t)
+	sink.infos[id], sink.shards[id], sink.envs[id] = others.infos[other], others.shards[other], others.envs[other]
+
+	refused := func(what string, err error) {
+		t.Helper()
+		var mismatch *BackupMetadataMismatchError
+		if !errors.As(err, &mismatch) || mismatch.BackupID != id || !strings.Contains(err.Error(), other) {
+			t.Errorf("%s = %v, want the record of %s refused for %s", what, err, other, id)
+		}
+	}
+	_, err := verifyReader(t, sink).VerifyBackup(ctx, id)
+	refused("VerifyBackup", err)
+
+	dst := newStandaloneNode(t)
+	before := dst.state(t)
+	for part := RestorePartAll; part <= RestorePartTenants; part++ {
+		_, err := dst.restorer(t, sink).RestoreBackup(ctx, RestoreOptions{BackupID: id, Part: part})
+		refused(fmt.Sprintf("RestoreBackup part %d", part), err)
+	}
+	if after := dst.state(t); !maps.Equal(before, after) {
+		t.Errorf("the refused restore changed the target from %v to %v", before, after)
+	}
+}
+
 // Each part of a restore writes that part only, and looks at no other: the
 // node appends its own records to the trail between the parts.
 func TestStandaloneBackup_RestoreByPart(t *testing.T) {
@@ -3328,6 +3513,46 @@ func verifyValid(t *testing.T, svc *BackupService, id string) {
 	t.Helper()
 	if vr, err := svc.VerifyBackup(context.Background(), id); err != nil || !vr.Valid || len(vr.Errors) != 0 {
 		t.Fatalf("VerifyBackup = %+v, %v; want valid", vr, err)
+	}
+}
+
+// unreadableInfo is a repository whose metadata objects cannot be read.
+type unreadableInfo struct{ *mapSink }
+
+func (unreadableInfo) ReadInfo(context.Context, string) (*BackupInfo, error) {
+	return nil, errCaptureFault
+}
+
+// A backup whose metadata is lost from the repository, or cannot be read
+// there, does not verify, neither on the service that made it nor on one
+// that only reads the repository.
+func TestStandaloneBackup_VerifyReadsTheStoredMetadata(t *testing.T) {
+	ctx := context.Background()
+	stored := newMapSink()
+	node := newStandaloneNode(t, "acme")
+	creator := newStandaloneService(t, node.provider(), WithBackupSink(stored))
+	info, err := creator.CreateBackup(ctx, standaloneOpts(t))
+	if err != nil {
+		t.Fatalf("CreateBackup: %v", err)
+	}
+	services := map[string]*BackupService{"creating": creator, "fresh": verifyReader(t, stored)}
+	for _, svc := range services {
+		verifyValid(t, svc, info.ID)
+	}
+
+	for name, svc := range services {
+		svc.sink = unreadableInfo{stored}
+		if vr, err := svc.VerifyBackup(ctx, info.ID); !errors.Is(err, errCaptureFault) {
+			t.Errorf("%s service, metadata unreadable: VerifyBackup = %+v, %v; want the read fault", name, vr, err)
+		}
+		svc.sink = stored
+	}
+
+	delete(stored.infos, info.ID)
+	for name, svc := range services {
+		if vr, err := svc.VerifyBackup(ctx, info.ID); !hasError[*BackupNotFoundError](err) {
+			t.Errorf("%s service, metadata lost: VerifyBackup = %+v, %v; want it not found", name, vr, err)
+		}
 	}
 }
 

@@ -768,7 +768,7 @@ func newStartCmdWithFlags() (*cobra.Command, *startFlags) {
 	cmd.Flags().StringVar(&f.backupDir, "backup-dir", "",
 		"Directory for a durable, file-backed backup repository; exclusive with the config file's backup.destination (object storage). Neither = in-memory only, lost on restart")
 	cmd.Flags().StringVar(&f.restoreBackupID, "restore-backup-id", "",
-		"Perform a one-shot OFFLINE restore of this backup ID into the system shard before serving traffic (requires --backup-dir or backup.destination)")
+		"Perform a one-shot OFFLINE restore of this backup ID into the system shard before serving traffic (raft mode only; requires --backup-dir or backup.destination)")
 	cmd.Flags().StringVar(&f.restoreDecryptionKeyRef, "restore-decryption-key-file", "",
 		"Name of the key file, inside --backup-key-dir, that overrides the key reference stored in the restored backup's own envelope (only needed if the backup's own key reference is not usable on this node)")
 	cmd.Flags().BoolVar(&f.allowPlaintextRestore, "allow-plaintext-restore", false,
@@ -1455,6 +1455,15 @@ func standaloneNodeBackend(f *startFlags) (database.BackendType, error) {
 // silent-budget-loss go-qrdb#114's review flagged (round 3) — so a mismatch
 // is fatal precisely because a MATCH is what makes the non-fatal case safe.
 func runStart(f *startFlags) (err error) {
+	// A standalone start restores no backup, so the flag is refused before
+	// anything is created: a start that ignored it would serve an empty node.
+	if f.mode == capabilities.ModeStandalone && f.restoreBackupID != "" {
+		return &qrdbconfig.ValidationError{
+			Field:  "restore-backup-id",
+			Reason: "a standalone node does not restore a backup at start",
+		}
+	}
+
 	// Discovery/peer flag validation runs FIRST, before anything with a
 	// side effect -- the secure memory budget, TLS/bootstrap servers, and
 	// (since a flag-only `qrdbd start` now defaults to seal enabled,

@@ -14,8 +14,11 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -26,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/engine"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/service/backupsink"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -95,6 +99,27 @@ func TestSystemDatabaseLister_ListsTheDefaultAndEachDatabaseOnce(t *testing.T) {
 	boom := errors.New("catalog down")
 	if _, err := SystemDatabaseLister(&listingDatabases{err: boom})(context.Background(), "acme"); !errors.Is(err, boom) {
 		t.Fatalf("lister = %v; want %v", err, boom)
+	}
+}
+
+// TestSystemDatabaseLister_LeavesOutADatabaseWithItsOwnStore: a database the
+// node serves from a store of its own is in no capture of the system store, so
+// the list leaves it out. One with a directory and no barrier is served from
+// the system store, and stays.
+func TestSystemDatabaseLister_LeavesOutADatabaseWithItsOwnStore(t *testing.T) {
+	sealed := &database.DatabaseBarrierConfig{Enabled: true}
+	got, err := SystemDatabaseLister(&listingDatabases{infos: []database.DatabaseInfo{
+		{Name: "objects", Backend: database.BackendObjstore},
+		{Name: "sealed", Backend: database.BackendPebble, DataDir: "/srv/sealed", Barrier: sealed},
+		{Name: "placed", Backend: database.BackendPebble, DataDir: "/srv/placed"},
+		{Name: "unsealed", Backend: database.BackendPebble, DataDir: "/srv/unsealed", Barrier: &database.DatabaseBarrierConfig{}},
+		{Name: "orders", Backend: database.BackendMemory},
+	}})(context.Background(), tenantid.System)
+	if err != nil {
+		t.Fatalf("lister: %v", err)
+	}
+	if want := []string{"orders", "placed", tenant.DefaultDatabase, "unsealed"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("databases = %v; want %v", got, want)
 	}
 }
 
@@ -173,6 +198,62 @@ func TestStandaloneUnits_OtherTenantRefusesTheBackup(t *testing.T) {
 	wantRefused("Capture of the system unit", err)
 	_, err = units.Provider("").Units(ctx)
 	wantRefused("Units", err)
+}
+
+// TestStandaloneUnits_RestoreNeedingAnotherTenantWritesNothing: a backup that
+// holds a tenant the node cannot create is refused before the first import,
+// so the node's store and its audit trail stay empty.
+func TestStandaloneUnits_RestoreNeedingAnotherTenantWritesNothing(t *testing.T) {
+	ctx := context.Background()
+	srcDir, dstDir, keyDir := t.TempDir(), t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(keyDir, "backup.key"), bytes.Repeat([]byte{7}, 32), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	trail := filepath.Join(srcDir, "audit.ndjson")
+	if err := os.WriteFile(trail, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	system, acme := memory.NewStorage(), memory.NewStorage()
+	for _, stg := range []storage.Storage{system, acme} {
+		if err := stg.Set([]byte("k"), []byte("v")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	src := service.NewLocalUnitProvider(
+		service.BackupFenceFunc(func(context.Context) (func(), error) { return func() {}, nil }),
+		func(context.Context, []service.BackupUnit) ([]service.StandaloneUnitSource, error) {
+			return []service.StandaloneUnitSource{
+				{Unit: systemUnit, Store: system},
+				{Unit: service.BackupUnit{Kind: service.BackupUnitTenant, TenantID: "acme"}, Store: acme},
+			}, nil
+		}, trail)
+	sink := backupsink.New(memory.NewStorage())
+	backups := func(units service.StandaloneUnitProvider) service.BackupServicer {
+		t.Helper()
+		svc, err := service.NewBackupService(nil, service.WithStandaloneUnits(units), service.WithBackupSink(sink), service.WithKeyDir(keyDir))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return svc
+	}
+	info, err := backups(src).CreateBackup(ctx, service.BackupOptions{Destination: "local", KeyRef: "backup.key"})
+	if err != nil {
+		t.Fatalf("CreateBackup: %v", err)
+	}
+
+	dst := memory.NewStorage()
+	units := unitsOver(dst, localOver(t, dst)).Provider(filepath.Join(dstDir, "audit.ndjson"))
+	_, err = backups(units).RestoreBackup(ctx, service.RestoreOptions{BackupID: info.ID})
+	var refused *TenantHostError
+	if !errors.As(err, &refused) || refused.TenantID != "acme" || !errors.Is(err, ErrTenantHostUnavailable) {
+		t.Errorf("RestoreBackup = %v; want *TenantHostError for acme", err)
+	}
+	if held, err := dst.Exists([]byte("k")); err != nil || held {
+		t.Errorf("the refused restore wrote the system store: %t, %v", held, err)
+	}
+	if files, err := os.ReadDir(dstDir); err != nil || len(files) != 0 {
+		t.Errorf("the refused restore left %v beside the audit trail, %v; want nothing", files, err)
+	}
 }
 
 // TestStandaloneUnits_UnknownStateRefusesTheBackup: whatever the node cannot

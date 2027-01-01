@@ -20,6 +20,7 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -109,8 +110,10 @@ func (u *StandaloneUnits) AttachCatalog(inventory TenantCatalogInventory) {
 	u.inventory = inventory
 }
 
-// SystemDatabaseLister lists a tenant's databases from the database service,
-// sorted: the default database and every database the catalog records.
+// SystemDatabaseLister lists the databases of a tenant that the system store
+// holds, from the database service, sorted: the default database and every
+// database the catalog records, save those served from a store of their own,
+// which a capture of the system store does not read.
 func SystemDatabaseLister(dbs service.DatabaseServicer) func(ctx context.Context, tenantID string) ([]string, error) {
 	return func(ctx context.Context, tenantID string) ([]string, error) {
 		infos, err := dbs.ListForTenant(tenant.WithTenantID(ctx, tenantID))
@@ -119,7 +122,10 @@ func SystemDatabaseLister(dbs service.DatabaseServicer) func(ctx context.Context
 		}
 		names := []string{tenant.DefaultDatabase}
 		for _, info := range infos {
-			names = append(names, info.Name)
+			cfg := database.DatabaseConfig{Backend: info.Backend, DataDir: info.DataDir, Barrier: info.Barrier}
+			if !servesFromNodeLocalStore(&cfg) {
+				names = append(names, info.Name)
+			}
 		}
 		slices.Sort(names)
 		return slices.Compact(names), nil
@@ -202,6 +208,32 @@ func (u *StandaloneUnits) Sources(ctx context.Context, create []service.BackupUn
 // Provider is the backup service's view of the units. auditPath is the audit
 // trail file, empty when the node has none. Like Sources, it checks no
 // permission.
-func (u *StandaloneUnits) Provider(auditPath string) *service.LocalUnitProvider {
-	return service.NewLocalUnitProvider(service.BackupFenceFunc(u.Fence), u.Sources, auditPath).WithSerial(&u.serial)
+func (u *StandaloneUnits) Provider(auditPath string) service.StandaloneUnitProvider {
+	return &standaloneProvider{
+		LocalUnitProvider: service.NewLocalUnitProvider(service.BackupFenceFunc(u.Fence), u.Sources, auditPath).WithSerial(&u.serial),
+		sources:           u.Sources,
+	}
+}
+
+// standaloneProvider is the provider over a StandaloneUnits.
+type standaloneProvider struct {
+	*service.LocalUnitProvider
+	sources func(ctx context.Context, create []service.BackupUnit) ([]service.StandaloneUnitSource, error)
+}
+
+// CheckRestoreTargets also refuses a unit the node does not hold and would
+// not create, which the embedded check takes for an empty target. It asks
+// Sources, which writes nothing; an audit trail alone (no units) is restored
+// before the node can list its units, so then it is not asked.
+func (p *standaloneProvider) CheckRestoreTargets(ctx context.Context, units []service.BackupUnit, audit bool) error {
+	if err := p.LocalUnitProvider.CheckRestoreTargets(ctx, units, audit); err != nil {
+		return err
+	}
+	if len(units) == 0 {
+		return nil
+	}
+	if _, err := p.sources(ctx, units); err != nil {
+		return fmt.Errorf("list the node's restore targets: %w", err)
+	}
+	return nil
 }
