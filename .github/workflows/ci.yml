@@ -4669,6 +4669,10 @@ jobs:
           rm -f "$RUNNER_TEMP/gomodauth.env"
           exit "$rc"
 
+      # #2061: no cache address in the image's history or config.
+      - name: Check the release image's history and config
+        run: scripts/ci-image-history.sh "oci-archive:dist-image/qrdbd-image-$(cat VERSION).oci.tar"
+
       - name: Upload the leg's assets and facts
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
@@ -4855,6 +4859,10 @@ jobs:
           make docker-build-release RELEASE_IMAGE_LOAD=0 MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" || rc=$?
           rm -f "$RUNNER_TEMP/gomodauth.env"
           exit "$rc"
+
+      # #2061: no cache address in the image's history or config.
+      - name: Check the release image's history and config
+        run: scripts/ci-image-history.sh "oci-archive:dist-image/qrdbd-image-$(cat VERSION).oci.tar"
 
       - name: Upload the leg's assets and facts
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0

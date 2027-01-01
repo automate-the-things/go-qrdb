@@ -630,7 +630,8 @@ func TestTheReleaseImageIsLoadedOnRequest(t *testing.T) {
 
 // imageLegDefects says where ci.yml's two builds of the release image do not
 // stand apart: each builds on a builder no other job or run names, removes it
-// whatever became of the build, and leaves no image in the runner's daemon.
+// whatever became of the build, and leaves no image in the runner's daemon. The
+// archive's history and config are checked before the archive is uploaded.
 func imageLegDefects(body []byte) []string {
 	type workflow struct {
 		Jobs map[string]struct {
@@ -648,7 +649,7 @@ func imageLegDefects(body []byte) []string {
 		if want := "qrdb-release-${{ github.run_id }}-${{ github.run_attempt }}-" + leg; job.Env["RELEASE_BUILDER"] != want {
 			defects = append(defects, "leg "+leg+" builds on the builder "+job.Env["RELEASE_BUILDER"]+", want "+want)
 		}
-		build, remove := -1, -1
+		build, check, upload, remove := -1, -1, -1, -1
 		for i, s := range job.Steps {
 			if strings.Contains(s.Run, "make docker-build-release") {
 				build = i
@@ -656,12 +657,21 @@ func imageLegDefects(body []byte) []string {
 					defects = append(defects, "leg "+leg+" loads the image into the daemon")
 				}
 			}
+			if s.Run == `scripts/ci-image-history.sh "oci-archive:dist-image/qrdbd-image-$(cat VERSION).oci.tar"` && s.If == "" {
+				check = i
+			}
+			if upload < 0 && strings.HasPrefix(s.Uses, "actions/upload-artifact@") {
+				upload = i
+			}
 			if s.Run == "make release-builder-rm" && s.If == "${{ always() }}" {
 				remove = i
 			}
 			if s.Env["RELEASE_BUILDER"] != "" || strings.Contains(s.Run, "RELEASE_BUILDER") {
 				defects = append(defects, "leg "+leg+"'s step "+s.Name+" names another builder")
 			}
+		}
+		if build < 0 || check < build || upload < check {
+			defects = append(defects, "leg "+leg+" uploads the archive before its history and config are checked")
 		}
 		if build < 0 || remove < build {
 			defects = append(defects, "leg "+leg+" has no step after the image build that always removes its builder")
@@ -683,7 +693,12 @@ func TestCIsImageLegsStandApart(t *testing.T) {
 		remove = "        if: ${{ always() }}\n        run: make release-builder-rm\n"
 		build  = "          make docker-build-release RELEASE_IMAGE_LOAD=0 MODULE_ENV_FILE="
 	)
+	check := `        run: scripts/ci-image-history.sh "oci-archive:dist-image/qrdbd-image-$(cat VERSION).oci.tar"` + "\n"
 	for what, edit := range map[string][2]string{
+		"an archive never checked":       {check, "        run: 'true'\n"},
+		"another archive checked":        {check, strings.Replace(check, "$(cat VERSION)", "x", 1)},
+		"a check that may be skipped":    {check, "        if: ${{ github.event_name == 'push' }}\n" + check},
+		"an archive uploaded unchecked":  {"      # #2061: no cache address in the image's history or config.\n", "      - uses: actions/upload-artifact@v6\n"},
 		"leg a on the shared builder":    {name + "a\n", ""},
 		"leg b on leg a's builder":       {name + "b\n", name + "a\n"},
 		"one builder for every run":      {name + "b\n", "      RELEASE_BUILDER: qrdb-release-b\n"},
