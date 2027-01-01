@@ -24136,8 +24136,11 @@ type TenantQuotas struct {
 	// hold in the sqlite-vfs page store (Q5 A; a soft bound, counted at
 	// admission). -1 = unlimited; 0 = default (unlimited).
 	MaxSqliteDatabases int64 `protobuf:"varint,17,opt,name=max_sqlite_databases,json=maxSqliteDatabases,proto3" json:"max_sqlite_databases,omitempty"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	// max_abac_policies caps the number of stored ABAC policies a tenant may
+	// hold. -1 = unlimited; 0 = system default.
+	MaxAbacPolicies int64 `protobuf:"varint,18,opt,name=max_abac_policies,json=maxAbacPolicies,proto3" json:"max_abac_policies,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *TenantQuotas) Reset() {
@@ -24285,6 +24288,13 @@ func (x *TenantQuotas) GetMaxDedicatedWalGroups() int64 {
 func (x *TenantQuotas) GetMaxSqliteDatabases() int64 {
 	if x != nil {
 		return x.MaxSqliteDatabases
+	}
+	return 0
+}
+
+func (x *TenantQuotas) GetMaxAbacPolicies() int64 {
+	if x != nil {
+		return x.MaxAbacPolicies
 	}
 	return 0
 }
@@ -39954,7 +39964,7 @@ const file_pkg_api_grpc_proto_qrdbv1_qrdb_proto_rawDesc = "" +
 	"\acsr_pem\x18\x03 \x01(\tR\x06csrPem\x12\x12\n" +
 	"\x04role\x18\x04 \x01(\tR\x04role\"4\n" +
 	"\x17CeremonySignCSRResponse\x12\x19\n" +
-	"\bcert_pem\x18\x01 \x01(\tR\acertPem\"\xd6\x05\n" +
+	"\bcert_pem\x18\x01 \x01(\tR\acertPem\"\x82\x06\n" +
 	"\fTenantQuotas\x12#\n" +
 	"\rmax_databases\x18\x01 \x01(\x03R\fmaxDatabases\x12&\n" +
 	"\x0fmax_raft_groups\x18\x02 \x01(\x03R\rmaxRaftGroups\x12'\n" +
@@ -39974,7 +39984,8 @@ const file_pkg_api_grpc_proto_qrdbv1_qrdb_proto_rawDesc = "" +
 	"\x12max_total_replicas\x18\x0e \x01(\x03R\x10maxTotalReplicas\x120\n" +
 	"\x14system_barrier_quota\x18\x0f \x01(\x03R\x12systemBarrierQuota\x127\n" +
 	"\x18max_dedicated_wal_groups\x18\x10 \x01(\x03R\x15maxDedicatedWalGroups\x120\n" +
-	"\x14max_sqlite_databases\x18\x11 \x01(\x03R\x12maxSqliteDatabases\"\xb1\x03\n" +
+	"\x14max_sqlite_databases\x18\x11 \x01(\x03R\x12maxSqliteDatabases\x12*\n" +
+	"\x11max_abac_policies\x18\x12 \x01(\x03R\x0fmaxAbacPolicies\"\xb1\x03\n" +
 	"\x12TenantEntitlements\x126\n" +
 	"\x17allowed_isolation_modes\x18\x01 \x03(\tR\x15allowedIsolationModes\x120\n" +
 	"\x14allow_dedicated_raft\x18\x02 \x01(\bR\x12allowDedicatedRaft\x120\n" +

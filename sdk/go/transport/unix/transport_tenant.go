@@ -219,6 +219,7 @@ func (t *Transport) UpdateTenantQuotas(ctx context.Context, req *transport.Updat
 			SystemBarrierQuota:    req.Quotas.SystemBarrierQuota,
 			MaxDedicatedWalGroups: req.Quotas.MaxDedicatedWALGroups,
 			MaxSqliteDatabases:    req.Quotas.MaxSQLiteDatabases,
+			MaxAbacPolicies:       req.Quotas.MaxABACPolicies,
 		},
 	})
 	if err != nil {

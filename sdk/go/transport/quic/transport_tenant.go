@@ -284,6 +284,7 @@ func (t *Transport) UpdateTenantQuotas(ctx context.Context, req *transport.Updat
 			SystemBarrierQuota:    req.Quotas.SystemBarrierQuota,
 			MaxDedicatedWalGroups: req.Quotas.MaxDedicatedWALGroups,
 			MaxSqliteDatabases:    req.Quotas.MaxSQLiteDatabases,
+			MaxAbacPolicies:       req.Quotas.MaxABACPolicies,
 		},
 	})
 	if err != nil {
@@ -784,6 +785,7 @@ func quicProtoToTenantInfo(resp *pb.TenantResponse) transport.TenantInfo {
 			SystemBarrierQuota:    pbQ.GetSystemBarrierQuota(),
 			MaxDedicatedWALGroups: pbQ.GetMaxDedicatedWalGroups(),
 			MaxSQLiteDatabases:    pbQ.GetMaxSqliteDatabases(),
+			MaxABACPolicies:       pbQ.GetMaxAbacPolicies(),
 		}
 	}
 

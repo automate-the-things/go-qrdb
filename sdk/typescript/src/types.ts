@@ -3637,6 +3637,11 @@ export interface TenantQuotas {
      * Wire name: `max_sqlite_databases`.
      */
     readonly maxSqliteDatabases?: number;
+    /**
+     * Maximum number of stored ABAC policies the tenant may hold.
+     * Wire name: `max_abac_policies`.
+     */
+    readonly maxAbacPolicies?: number;
     /** Maximum number of collections across all databases. */
     readonly maxCollections: number;
     /** Maximum total KV entries. */

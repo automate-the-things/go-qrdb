@@ -380,6 +380,7 @@ func (t *Transport) UpdateTenantQuotas(ctx context.Context, req *transport.Updat
 		"max_vector_dims":         req.Quotas.MaxVectorDims,
 		"max_ts_metrics":          req.Quotas.MaxTSMetrics,
 		"max_sqlite_databases":    req.Quotas.MaxSQLiteDatabases,
+		"max_abac_policies":       req.Quotas.MaxABACPolicies,
 	}
 
 	text, err := t.callTool(ctx, "qrdb_tenant_update_quotas", args)

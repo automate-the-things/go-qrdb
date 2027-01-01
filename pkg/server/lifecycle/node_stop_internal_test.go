@@ -69,7 +69,7 @@ func TestBuildDEKService_RefusesANilResolver(t *testing.T) {
 // is nowhere to keep a tenant's policies, so the service is refused with a
 // typed error rather than built to fail on first use.
 func TestBuildPolicyService_RefusesANilResolver(t *testing.T) {
-	svc, err := buildPolicyService(nil)
+	svc, err := buildPolicyService(nil, nil)
 	if svc != nil {
 		t.Fatalf("buildPolicyService(nil) returned a service: %v", svc)
 	}

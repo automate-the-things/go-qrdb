@@ -619,6 +619,7 @@ func TestHandleTenantUpdateQuotas_ExtendedFieldsRoundTrip(t *testing.T) {
 			SystemBarrierQuota:    2048,
 			MaxDedicatedWalGroups: 4,
 			MaxSqliteDatabases:    3,
+			MaxAbacPolicies:       6,
 		},
 	})
 	resp, err := srv.handleTenantUpdateQuotas(context.Background(), payload)
@@ -641,6 +642,9 @@ func TestHandleTenantUpdateQuotas_ExtendedFieldsRoundTrip(t *testing.T) {
 	if captured.MaxSQLiteDatabases != 3 {
 		t.Errorf("expected MaxSQLiteDatabases 3, got %d", captured.MaxSQLiteDatabases)
 	}
+	if captured.MaxABACPolicies != 6 {
+		t.Errorf("expected MaxABACPolicies 6, got %d", captured.MaxABACPolicies)
+	}
 
 	var tenantResp pb.TenantResponse
 	if err := proto.Unmarshal(resp, &tenantResp); err != nil {
@@ -654,6 +658,9 @@ func TestHandleTenantUpdateQuotas_ExtendedFieldsRoundTrip(t *testing.T) {
 	}
 	if tenantResp.GetQuotas().GetMaxSqliteDatabases() != 3 {
 		t.Errorf("expected response MaxSqliteDatabases 3, got %d", tenantResp.GetQuotas().GetMaxSqliteDatabases())
+	}
+	if tenantResp.GetQuotas().GetMaxAbacPolicies() != 6 {
+		t.Errorf("expected response MaxAbacPolicies 6, got %d", tenantResp.GetQuotas().GetMaxAbacPolicies())
 	}
 }
 

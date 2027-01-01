@@ -545,6 +545,9 @@ func toolTenantUpdateQuotas() mcp.Tool {
 		mcp.WithNumber("max_sqlite_databases",
 			mcp.Description("Maximum SQLite databases the tenant may hold in the sqlite-vfs page store (a soft bound). 0 or -1 = unlimited."),
 		),
+		mcp.WithNumber("max_abac_policies",
+			mcp.Description("Maximum stored ABAC policies the tenant may hold. -1 = unlimited, 0 = system default."),
+		),
 	)
 }
 
@@ -577,6 +580,7 @@ func handleTenantUpdateQuotas(svc tenant.TenantServicer, mw *authmw.AuthMiddlewa
 			SystemBarrierQuota:    int64(mcp.ParseInt(req, "system_barrier_quota", 0)),
 			MaxDedicatedWALGroups: int64(mcp.ParseInt(req, "max_dedicated_wal_groups", 0)),
 			MaxSQLiteDatabases:    int64(mcp.ParseInt(req, "max_sqlite_databases", 0)),
+			MaxABACPolicies:       int64(mcp.ParseInt(req, "max_abac_policies", 0)),
 		}
 
 		info, err := svc.UpdateQuotas(ctx, id, q)

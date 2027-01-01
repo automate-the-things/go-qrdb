@@ -47,6 +47,7 @@ func TestToTenantInfo_Full(t *testing.T) {
 			SystemBarrierQuota:    2,
 			MaxDedicatedWalGroups: 3,
 			MaxSqliteDatabases:    4,
+			MaxAbacPolicies:       6,
 		},
 		Entitlements: &pb.TenantEntitlements{
 			AllowDedicatedRaft:  true,
@@ -62,7 +63,7 @@ func TestToTenantInfo_Full(t *testing.T) {
 	}
 	if got.Quotas == nil || got.Quotas.MaxDatabases != 5 || got.Quotas.MaxKeys != 100 ||
 		got.Quotas.SystemBarrierQuota != 2 || got.Quotas.MaxDedicatedWALGroups != 3 ||
-		got.Quotas.MaxSQLiteDatabases != 4 {
+		got.Quotas.MaxSQLiteDatabases != 4 || got.Quotas.MaxABACPolicies != 6 {
 		t.Fatalf("quotas wrong: %+v", got.Quotas)
 	}
 	if got.Entitlements == nil || !got.Entitlements.AllowDedicatedRaft ||

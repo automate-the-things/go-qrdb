@@ -153,6 +153,9 @@ type setTenantQuotasRequest struct {
 	// MaxSQLiteDatabases caps the number of SQLite databases the tenant may
 	// hold in the sqlite-vfs page store (a soft bound): -1 or 0 = unlimited.
 	MaxSQLiteDatabases int64 `json:"max_sqlite_databases"`
+	// MaxABACPolicies caps the number of stored ABAC policies the tenant may
+	// hold: -1 = unlimited; 0 = system default.
+	MaxABACPolicies int64 `json:"max_abac_policies"`
 }
 
 // setTenantEntitlementsRequest is the JSON payload for
@@ -746,6 +749,7 @@ func (s *Server) handleSetTenantQuotas(w http.ResponseWriter, r *http.Request, i
 		SystemBarrierQuota:    req.SystemBarrierQuota,
 		MaxDedicatedWALGroups: req.MaxDedicatedWALGroups,
 		MaxSQLiteDatabases:    req.MaxSQLiteDatabases,
+		MaxABACPolicies:       req.MaxABACPolicies,
 	}
 
 	ctx := r.Context()

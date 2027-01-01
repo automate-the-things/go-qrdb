@@ -521,6 +521,9 @@ type TenantQuotaDefaults struct {
 	// page store. 0 (the default) or -1 = unlimited, so no cap appears on
 	// upgrade; the sqlite-vfs entitlement is what gates creation.
 	MaxSQLiteDatabases int64 `yaml:"max_sqlite_databases"`
+	// MaxABACPolicies caps a tenant's stored ABAC policies. 0 (the default)
+	// or -1 = unlimited.
+	MaxABACPolicies int64 `yaml:"max_abac_policies"`
 	// SystemBarrierQuota governs an isolated tenant's use of the shared system
 	// barrier (bytes): 0 (default) makes the option unavailable, -1 unlimited,
 	// >0 a cap accounted against the system tenant's storage.
@@ -538,6 +541,7 @@ func (d TenantQuotaDefaults) ToQuotas() *quota.Quotas {
 		MaxDatabaseSizeBytes:  d.MaxDatabaseSizeBytes,
 		MaxDedicatedWALGroups: d.MaxDedicatedWALGroups,
 		MaxSQLiteDatabases:    d.MaxSQLiteDatabases,
+		MaxABACPolicies:       d.MaxABACPolicies,
 		SystemBarrierQuota:    d.SystemBarrierQuota,
 	}
 }

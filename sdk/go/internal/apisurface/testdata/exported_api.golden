@@ -4621,6 +4621,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.CurrentUsage	method (*T)(r github.co
 github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.CurrentUsers	field int64 `json:"current_users,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.CurrentVectorDims	field int64 `json:"current_vector_dims,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.Limit	method (*T)(r github.com/jeremyhahn/go-qrdb/pkg/quota.Resource) (int64, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.MaxABACPolicies	field int64 `json:"max_abac_policies"`
 github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.MaxBackups	field int64 `json:"max_backups"`
 github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.MaxCertificates	field int64 `json:"max_certificates"`
 github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.MaxCollections	field int64 `json:"max_collections"`
@@ -11455,6 +11456,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuorumSubmitRequest.Share	f
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuorumSubmitRequest.TenantID	field string `json:"tenant_id"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuorumSubmitRequest.Username	field string `json:"username"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuotas	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuotas.MaxABACPolicies	field int64 `json:"max_abac_policies"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuotas.MaxBackups	field int64 `json:"max_backups"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuotas.MaxCertificates	field int64 `json:"max_certificates"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuotas.MaxCollections	field int64 `json:"max_collections"`

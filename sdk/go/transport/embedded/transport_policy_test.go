@@ -21,6 +21,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/abac"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -39,7 +40,7 @@ func (p policyStores) Resolve(_ context.Context, tenantID string) (kvstore.KVSto
 
 func newPolicyTransport(t *testing.T) *Transport {
 	t.Helper()
-	svc, err := service.NewPolicyService(policyStores{"acme": kvstore.NewMemoryKVStore()})
+	svc, err := service.NewPolicyService(policyStores{"acme": kvstoretest.NewGuardedMemoryStore()})
 	if err != nil {
 		t.Fatal(err)
 	}

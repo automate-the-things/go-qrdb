@@ -23,10 +23,11 @@ type tenantEntitlementsJSON struct {
 	AllowedBarrierModes       []string `json:"allowed_barrier_modes"`
 }
 
-// tenantQuotasJSON is the subset of the CLI's JSON tenant quotas the
-// sqlite-vfs e2e reads.
+// tenantQuotasJSON is the subset of the CLI's JSON tenant quotas the quota
+// e2e tests read.
 type tenantQuotasJSON struct {
 	MaxSQLiteDatabases int64 `json:"max_sqlite_databases"`
+	MaxABACPolicies    int64 `json:"max_abac_policies"`
 }
 
 // tenantInfoJSON mirrors the JSON shape of transport.TenantInfo as produced

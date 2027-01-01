@@ -24,6 +24,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/api/mcp/wire"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/abac"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
@@ -41,7 +42,7 @@ func (p mcpPolicyStores) Resolve(_ context.Context, tenantID string) (kvstore.KV
 
 func newTestPolicyService(t *testing.T) service.PolicyServicer {
 	t.Helper()
-	svc, err := service.NewPolicyService(mcpPolicyStores{"acme": kvstore.NewMemoryKVStore()})
+	svc, err := service.NewPolicyService(mcpPolicyStores{"acme": kvstoretest.NewGuardedMemoryStore()})
 	if err != nil {
 		t.Fatal(err)
 	}

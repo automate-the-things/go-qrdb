@@ -838,6 +838,7 @@ func TestHandleTenantUpdateQuotas_Success(t *testing.T) {
 		"max_keys":      float64(1000),
 
 		"max_sqlite_databases": float64(3),
+		"max_abac_policies":    float64(6),
 	})
 	result, err := handler(context.Background(), req)
 	if err != nil {
@@ -857,6 +858,9 @@ func TestHandleTenantUpdateQuotas_Success(t *testing.T) {
 	}
 	if info.Quotas == nil || info.Quotas.MaxSQLiteDatabases != 3 {
 		t.Errorf("expected MaxSQLiteDatabases 3, got %+v", info.Quotas)
+	}
+	if info.Quotas == nil || info.Quotas.MaxABACPolicies != 6 {
+		t.Errorf("expected MaxABACPolicies 6, got %+v", info.Quotas)
 	}
 }
 

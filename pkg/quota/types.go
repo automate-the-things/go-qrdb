@@ -61,6 +61,11 @@ type Quotas struct {
 	// means unlimited; 0 means use the system default (as for
 	// MaxDedicatedWALGroups).
 	MaxSQLiteDatabases int64 `json:"max_sqlite_databases"`
+	// MaxABACPolicies caps the number of stored ABAC policy documents a
+	// tenant may hold (service.PolicyServicer). It is a hard bound: a create
+	// commits only while no other create has committed since the count was
+	// taken. -1 means unlimited; 0 means use the system default.
+	MaxABACPolicies int64 `json:"max_abac_policies"`
 
 	// SystemBarrierQuota governs whether an ISOLATED tenant may opt to use the
 	// shared SYSTEM barrier for its data instead of a dedicated barrier, and how
@@ -355,6 +360,12 @@ const (
 	// may keep in its sqlite-vfs page store (a soft bound, see
 	// Quotas.MaxSQLiteDatabases).
 	ResourceSQLiteDatabases
+	// ResourceABACPolicies limits the number of stored ABAC policy documents
+	// a tenant may hold. The documents themselves are the count
+	// (service.PolicyService), so the tenant record keeps no usage counter:
+	// CurrentUsage and SetCurrentUsage refuse this resource rather than
+	// answer with a zero that would let a limit pass.
+	ResourceABACPolicies
 )
 
 // resourceNames maps each Resource to its human-readable string name.
@@ -375,6 +386,7 @@ var resourceNames = map[Resource]string{
 	ResourceTSMetrics:          "ts_metrics",
 	ResourceDedicatedWALGroups: "dedicated_wal_groups",
 	ResourceSQLiteDatabases:    "sqlite_databases",
+	ResourceABACPolicies:       "abac_policies",
 }
 
 // String returns the string representation of the resource type.
@@ -403,6 +415,7 @@ var resourceLimits = map[Resource]func(*Quotas) int64{
 	ResourceTSMetrics:          func(q *Quotas) int64 { return q.MaxTSMetrics },
 	ResourceDedicatedWALGroups: func(q *Quotas) int64 { return q.MaxDedicatedWALGroups },
 	ResourceSQLiteDatabases:    func(q *Quotas) int64 { return q.MaxSQLiteDatabases },
+	ResourceABACPolicies:       func(q *Quotas) int64 { return q.MaxABACPolicies },
 }
 
 // resourceCurrentUsage maps each Resource to its current-usage accessor.

@@ -543,7 +543,8 @@ evaluator**, which reads only the `policy_dir` files and the SDK's
 | Symbol | Where | What |
 |---|---|---|
 | `PolicyServicer` | `pkg/service/policy_service.go` | `CreatePolicy`, `GetPolicy`, `ListPolicies`, `UpdatePolicy`, `DeletePolicy`. Every transport's policy endpoints delegate to it |
-| `PolicyService`, `NewPolicyService(tenant.StoreResolver)` | `pkg/service/policy_service.go` | the implementation; a nil resolver is `*SubsystemNotConfiguredError` |
+| `PolicyService`, `NewPolicyService(tenant.StoreResolver, ...PolicyServiceOption)` | `pkg/service/policy_service.go` | the implementation; a nil resolver is `*SubsystemNotConfiguredError` |
+| `WithPolicyQuotas(quota.QuotaProvider)` | `pkg/service/policy_service.go` | holds every tenant but the system tenant to its `max_abac_policies`; the node passes `tenant.QuotasOf(<tenant service>)` |
 | `server.WithPolicyService` | `pkg/server/server.go` | hands the service to the REST, gRPC, Unix, QUIC and MCP servers. The node lifecycle builds it over the node's `StoreResolver` whenever it has one |
 | `abac_policies:create`, `:read`, `:list`, `:update`, `:delete` | `pkg/permission/constants.go` | one permission per verb, ScopeSelf (`selfScopedPermissions`), granted to the built-in Admin role |
 | `transport.ABACPolicyClient`, `ABACPolicyRequest`, `ABACPolicyListRequest`, `ABACPolicyListResponse` | `sdk/go/transport/policy_types.go` | the SDK surface, `Client.ABACPolicies()`, implemented by all six transports |
@@ -559,11 +560,19 @@ Invariants:
   document as the evaluator would, and work on a copy: the caller's policy is
   never modified. A name is 1 to 253 bytes of letters, digits, `.`, `_` and
   `-`, starting with a letter or digit, because it is a key segment.
-- **Guarded writes.** Create is a put-if-absent; update is a guarded swap
-  against the document read; delete is a guarded delete. A lost race is
-  `*PolicyConflictError` with the store unchanged. A tenant store without the
-  guarded-write capability (`kvstore.AtomicKVStore`) fails closed with
+- **Guarded writes.** Create is a guarded batch on the name's absence; update
+  is a guarded swap against the document read; delete is a guarded delete. A
+  lost race is `*PolicyConflictError` with the store unchanged. A tenant store
+  without the capability (`kvstore.MultiGuardedBatchKVStore` for a create,
+  `kvstore.AtomicKVStore` for the others) fails closed with
   `*PolicyStoreUnsupportedError`; nothing falls back to an unguarded write.
+- **The quota holds under concurrent creates.** A create reads the tenant's
+  create count, checks the name, counts the policy records against
+  `max_abac_policies`, and commits the record and the count plus one in one
+  batch guarded on the count it read. A create that loses the batch counts
+  again, up to `maxPolicyCreateAttempts` times. A limit that cannot be read,
+  a tenant that is not registered included, refuses the create. A delete
+  leaves the create count alone: the records are what is counted.
 - **The document is never normalised.** Reads return the stored JSON decoded
   as written, so `spec.enabled` keeps its presence (the gRPC message carries it
   as `optional bool`). The server sets `metadata.created` on create and
@@ -1509,11 +1518,14 @@ authenticated value — whether or not the authenticator set one.
 | Mapped account's `auth_methods` set without `peercred` | refused as for any other method; never a grant from the mapping | **yes** |
 | Stored ABAC policy document or name invalid, does not decode, or does not compile | `*service.PolicyInvalidError` (400 / `INVALID_ARGUMENT`), nothing written | **yes** |
 | Policy create of a name the tenant already holds | `*service.PolicyExistsError` (409 / `ALREADY_EXISTS`) | **yes** |
+| Policy create beyond the tenant's `max_abac_policies` | `*quota.ExceededError` for `abac_policies` (429 / `RESOURCE_EXHAUSTED`), nothing written | **yes** |
+| Policy create whose tenant quota cannot be read, an unregistered tenant included (`tenant.ErrTenantNotFound`, 404 / `NOT_FOUND`) | the read's error, nothing written | **yes** |
+| Policy create that keeps losing its batch to other creates of the tenant | `*service.PolicyConflictError` (409 / `ABORTED`), nothing written; retry | **yes** |
 | Policy get, update or delete of a name the tenant does not hold | `*service.PolicyNotFoundError` (404 / `NOT_FOUND`) | — |
 | Policy update or delete loses a guarded write to a concurrent writer | `*service.PolicyConflictError` (409 / `ABORTED`), store unchanged; re-read and retry | **yes** |
 | Policy call naming a tenant other than the caller's own, a system-tenant caller included | `*service.PolicyCrossTenantError` (403 / `PERMISSION_DENIED`) | **yes** |
 | Stored policy record does not decode, or its name does not match its key | `*service.PolicyCorruptError` (500 / `DATA_LOSS`) | **yes** |
-| Tenant store without guarded writes (`kvstore.AtomicKVStore`) | `*service.PolicyStoreUnsupportedError` (501 / `UNIMPLEMENTED`), no unguarded fallback | **yes** |
+| Tenant store without guarded writes (`kvstore.AtomicKVStore`, and for a create `kvstore.MultiGuardedBatchKVStore`) | `*service.PolicyStoreUnsupportedError` (501 / `UNIMPLEMENTED`), no unguarded fallback | **yes** |
 | `RBAC()` on an unsupporting transport | returns **nil** — callers must nil-check | — |
 
 **The StaleRead user fallback answers for the system tenant only.** qrdbd
@@ -1677,7 +1689,8 @@ unchecked call panics rather than failing cleanly.
 - Stored ABAC policies are tenant-scoped: each is one JSON record at
   `__sys:abac_policy/<name>` in the tenant's own store, resolved through
   `tenant.StoreResolver`, so no tenant's policies share a keyspace with
-  another's.
+  another's. `__sys:abac_policy_creates` beside them holds, in decimal, how
+  many creates the tenant has committed; every create is guarded on it.
 - The separation-of-duties posture last recorded, `strict` or `standard`, is
   the cluster record `__sys:cluster/separation_of_duties`, beside
   `__sys:cluster/isolation_policy`. It is written only through

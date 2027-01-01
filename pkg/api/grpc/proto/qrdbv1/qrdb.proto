@@ -5225,6 +5225,9 @@ message TenantQuotas {
     // hold in the sqlite-vfs page store (Q5 A; a soft bound, counted at
     // admission). -1 = unlimited; 0 = default (unlimited).
     int64 max_sqlite_databases = 17;
+    // max_abac_policies caps the number of stored ABAC policies a tenant may
+    // hold. -1 = unlimited; 0 = system default.
+    int64 max_abac_policies = 18;
 }
 
 // TenantEntitlements describes which isolation tiers and dedicated-storage

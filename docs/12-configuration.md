@@ -1315,7 +1315,9 @@ model.
 `max_storage_bytes` (`1073741824`, 1 GiB), `max_database_size_bytes` (`0`),
 `max_dedicated_wal_groups` (`0`), `system_barrier_quota` (`0`: unavailable;
 `-1` unlimited; greater than 0 a byte cap), `max_sqlite_databases` (`0`:
-unlimited, as is `-1`; the most sqlite-vfs databases the tenant may hold).
+unlimited, as is `-1`; the most sqlite-vfs databases the tenant may hold),
+`max_abac_policies` (`0`: unlimited, as is `-1`; the most stored ABAC policies
+the tenant may hold).
 
 `default_entitlements` keys: `allowed_isolation_modes` (default
 `["prefix"]`), `allow_dedicated_raft`, `allow_volume_storage`,
