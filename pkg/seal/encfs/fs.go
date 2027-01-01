@@ -196,7 +196,9 @@ func (fs *FS) openEncryptedRO(base filesys.File, appendLog bool) (filesys.File, 
 // size field of any other in-bounds value is corruption, which refuses (its
 // file may hold synced records). When two fresh headers differ in size the
 // barrier's wrapped-DEK length is not deterministic, so the size a tear cut
-// from cannot be known: that refuses too, rather than guess.
+// from cannot be known: that refuses too, rather than guess. A tear that
+// reaches the version byte and names another version is refused with
+// ErrUnsupportedVersion, as a whole header of that version is.
 func (fs *FS) tornFramedHeader(base filesys.File, physicalSize int64) (*header, error) {
 	// Inspect the on-disk marker before asking the barrier for anything:
 	// only an empty file or one under the pending marker can be an
@@ -210,6 +212,17 @@ func (fs *FS) tornFramedHeader(base filesys.File, physicalSize int64) (*header, 
 		}
 		if !pending {
 			return nil, nil
+		}
+		// A build of another version wrote the start of this file, and the
+		// header this one would write over it is not that version's.
+		if physicalSize > int64(offVersion) {
+			var version [1]byte
+			if _, err := base.ReadAt(version[:], int64(offVersion)); err != nil && !errors.Is(err, io.EOF) {
+				return nil, err
+			}
+			if version[0] != headerVersion {
+				return nil, ErrUnsupportedVersion
+			}
 		}
 	}
 	h, err := fs.freshFramedHeader()
