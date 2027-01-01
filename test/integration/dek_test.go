@@ -24,6 +24,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"testing"
 	"time"
@@ -279,7 +280,9 @@ func requireDEKSurvivesARestart(t *testing.T, provider string, modeArgs ...strin
 		cmd := startNode(t, bin, args, prefix)
 		boot(t, ca, adminPorts[0])
 		waitForAdmin(t, ca.Pool, adminPorts[0], 90*time.Second)
-		waitForLeaderViaAdmin(t, ca, adminPorts, 60*time.Second)
+		if !slices.Contains(modeArgs, "standalone") { // it has no leader to wait for
+			waitForLeaderViaAdmin(t, ca, adminPorts, 60*time.Second)
+		}
 		return cmd
 	}
 
