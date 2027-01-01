@@ -276,7 +276,6 @@ func TestProvisionFence_CreateCommitsRecordAndFenceTogether(t *testing.T) {
 		assert.Equal(t, StatusActive, info.Status)
 		assert.Equal(t, StatusActive, h.status(t))
 		assert.Empty(t, h.get(t, provisionFenceKey("acme")), "the activation left the fence")
-		require.NoError(t, h.svc.(provisionGate).ProvisionCleanupRefused(context.Background(), "acme"))
 
 		batches = nil
 		_, err = h.svc.CreateTenant(context.Background(), "other", "Other", h.isolation, WithProvisionFence(), WithFirstAdmin(FirstAdminBinderFunc(binder)))
@@ -330,10 +329,15 @@ func TestProvisionFence_HeldCreateEndsSuspended(t *testing.T) {
 	})
 }
 
-// provisionGate is the question a caller asks before it undoes records of
-// its own.
-type provisionGate interface {
-	ProvisionCleanupRefused(ctx context.Context, tenantID string) error
+// A caller learns that a cleanup was refused from the error of the call it
+// made: the services have no method beside it that answers the same question.
+func TestProvisionFence_NoSeparateCleanupQuestion(t *testing.T) {
+	eachFenceHarness(t, func(t *testing.T, h *fenceHarness) {
+		_, ok := h.svc.(interface {
+			ProvisionCleanupRefused(ctx context.Context, tenantID string) error
+		})
+		assert.False(t, ok, "%T has a method ProvisionCleanupRefused", h.svc)
+	})
 }
 
 // A create whose commit gets no answer, or loses to a tombstone, leaves no
@@ -692,7 +696,6 @@ func TestDeleteTenant_RefusesFencedTenant(t *testing.T) {
 		before := h.snapshot(t)
 
 		requireCleanupRefused(t, h.svc.DeleteTenant(ctx, "acme"))
-		requireCleanupRefused(t, h.svc.(provisionGate).ProvisionCleanupRefused(ctx, "acme"))
 		assert.Equal(t, before, h.snapshot(t), "a refused delete changed the store")
 
 		// A fence that cannot be read is no licence to delete.

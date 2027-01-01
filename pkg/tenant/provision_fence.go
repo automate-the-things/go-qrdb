@@ -182,20 +182,6 @@ func refuseFencedCleanup(ctx context.Context, read tombstoneReader, tenantID str
 	return nil
 }
 
-// ProvisionCleanupRefused reports whether a cleanup of tenantID must leave it
-// alone: *ProvisionCleanupRefusedError while the tenant carries a provision
-// fence, the store's error when that cannot be read, else nil. A caller that
-// undoes records of its own for a failed create asks it first.
-func (s *TenantService) ProvisionCleanupRefused(ctx context.Context, tenantID string) error {
-	return refuseFencedCleanup(ctx, s.store.Get, tenantID)
-}
-
-// ProvisionCleanupRefused reports whether a cleanup of tenantID must leave it
-// alone. See TenantService.ProvisionCleanupRefused.
-func (s *kvTenantService) ProvisionCleanupRefused(ctx context.Context, tenantID string) error {
-	return refuseFencedCleanup(ctx, s.store.Get, tenantID)
-}
-
 // existsOrFenced returns err, the refusal of a create of tenantID, as
 // *ProvisionFenceHeldError when it says the id is taken and the tenant that
 // has it carries a provision fence. A caller that treats an existing tenant
