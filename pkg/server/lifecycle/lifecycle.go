@@ -664,6 +664,12 @@ type Node struct {
 	// after the start. Nil on a node of BuildSealServicesOnly.
 	Dimensions *quota.Registry
 
+	// Reservations is where a layer above go-qrdb reserves, commits and
+	// releases what it creates for a tenant, within the limits of Dimensions.
+	// Nil on a node of BuildSealServicesOnly. StartNodeWatchers starts the
+	// sweep that settles the abandoned ones.
+	Reservations *tenant.Reservations
+
 	// Core data-plane services.
 	KV          service.KVServicer
 	Admin       service.AdminServicer
@@ -997,6 +1003,31 @@ func (n *Node) Stop(_ context.Context) error {
 // next start's watcher.
 func (n *Node) StopWork() {
 	n.work.stop()
+}
+
+// reservationSweepInterval is about how long this node waits between two
+// passes over the abandoned reservations.
+var reservationSweepInterval = time.Minute
+
+// startReservationSweep settles the reservations whose creates neither
+// committed nor released them in their time (tenant.Reservations.Run), until
+// ctx ends or n stops. It is n's own work: Stop cancels it and waits for it to
+// return, as the sweep reads and writes through the tenant service. A node
+// without reservations starts nothing.
+func startReservationSweep(ctx context.Context, n *Node) {
+	if n == nil || n.Reservations == nil {
+		return
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	stopWithNode := context.AfterFunc(n.work.context(), cancel)
+	if !n.work.start(func(context.Context) {
+		defer cancel()
+		defer stopWithNode()
+		n.Reservations.Run(ctx, reservationSweepInterval)
+	}) {
+		stopWithNode()
+		cancel()
+	}
 }
 
 // BuildServices constructs all service-layer objects from the provided
@@ -1630,6 +1661,9 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 			w.SetPlanRecord(infra.Dimensions, planRecordRequired(infra.Host))
 		}
 		n.Tenant = kvTenantSvc
+		if n.Reservations, err = tenant.NewReservations(kvTenantSvc, log); err != nil {
+			return nil, &TenantServiceError{Err: err}
+		}
 
 		// Barrier protection none is a valid barrier, not an unconfigured
 		// one: a node whose composer chose seal.enabled: false serves
@@ -2710,6 +2744,9 @@ func (n *Node) buildSealServices(ctx context.Context, infra Infra, log *slog.Log
 			return &TenantServiceError{Err: err}
 		}
 		n.Tenant = tenantSvcInst
+		if n.Reservations, err = tenant.NewReservations(tenantSvcInst, log); err != nil {
+			return &TenantServiceError{Err: err}
+		}
 		// The host seeder refuses a tenant with no stored record (#2292).
 		n.hostRoleSeeder.tenants = tenantSvcInst
 		barrierInit.selfInit = tenantSvcInst
