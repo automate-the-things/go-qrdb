@@ -88,7 +88,6 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
@@ -110,6 +109,7 @@ import (
 	"google.golang.org/protobuf/types/known/emptypb"
 
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
+	"github.com/jeremyhahn/go-qrdb/pkg/tlsconfig"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
@@ -975,7 +975,11 @@ func (n *sealNodeAllTransports) waitForFullBoot(t *testing.T) {
 // outlives a refused attempt.
 func waitForGRPCServing(t *testing.T, ca *testCA, port int, timeout time.Duration) {
 	t.Helper()
-	creds := credentials.NewTLS(&tls.Config{RootCAs: ca.Pool, MinVersion: tls.VersionTLS13})
+	clientTLS, err := tlsconfig.Client(tlsconfig.ClientOptions{RootCAs: ca.Pool})
+	if err != nil {
+		t.Fatalf("build the client's TLS configuration: %v", err)
+	}
+	creds := credentials.NewTLS(clientTLS)
 	health := func() error {
 		cc, err := grpc.NewClient(fmt.Sprintf("127.0.0.1:%d", port), grpc.WithTransportCredentials(creds))
 		if err != nil {
