@@ -25,16 +25,13 @@ import (
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
-// TestGuardedVerbConformanceMatrix is the go-qrdb#121 deliverable and the
-// v0.12 release gate.
+// TestGuardedVerbConformanceMatrix walks every combination of storage backend,
+// deployment mode and transport. CAS and transactions are a first-class
+// capability of the database server and must behave IDENTICALLY on all of them,
+// so this asserts exactly that, rather than asserting it in a document and
+// testing one corner of it.
 //
-// The owner ruling on go-qrdb#117 is that CAS and transactions are a
-// first-class capability of the database server that must behave IDENTICALLY
-// regardless of storage backend, deployment mode, or transport. This walks all
-// twelve combinations and asserts exactly that, rather than asserting it in a
-// document and testing one corner of it.
-//
-// WHAT THIS CERTIFIES, EXACTLY (go-qrdb#276): every cell here calls each
+// WHAT THIS CERTIFIES, EXACTLY: every cell here calls each
 // guarded verb SEQUENTIALLY -- once, observe the result, once more, observe
 // again -- and inspects the store afterward. That proves SEQUENTIAL
 // CONFORMANCE (the right answer, in the right order, on the right engine,
@@ -43,10 +40,9 @@ import (
 // Put returns the correct booleans in sequence -- store-and-report-true when
 // called on an absent key, decline when called again -- so it satisfies every
 // assertion below. What it cannot survive is two callers inside its Get-to-Put
-// window at the same time, which nothing in this file ever produces: 29 of the
-// (then) 30 cells here passed such an emulation outright (go-qrdb#276,
-// reproducing PR #230's mutation). Atomicity under contention is asserted
-// separately, in TestGuardedVerbConcurrency (concurrency_test.go), and only on
+// window at the same time, which nothing in this file sets out to produce.
+// Atomicity under contention is asserted separately, in
+// TestGuardedVerbConcurrency (concurrency_test.go), and only on
 // the cells that suite runs -- see its doc comment for which those are and
 // why running it on every cell here would not widen what gets caught.
 //
@@ -96,8 +92,8 @@ func assertGuardedPlaneWorks(t *testing.T, c cell, cl clients) {
 
 // assertGuardedBatchMoveIsAtomic proves kvstore.MultiGuardedBatchKVStore --
 // reached here exactly as an SDK consumer reaches it, through
-// sdk.NewKVStoreAdapter over cl.kv -- is one atomic step on every cell
-// (go-qrdb#589): a move (delete the old key, put the new one) guarded on the
+// sdk.NewKVStoreAdapter over cl.kv -- is one atomic step on every cell:
+// a move (delete the old key, put the new one) guarded on the
 // old key's value lands as a whole, and a batch whose guard does not hold
 // applies NEITHER of its writes. The underlying ExecuteTransaction RPC's own
 // atomicity is already the subject of assertTransactionsWork above; what this
@@ -204,7 +200,7 @@ func (a *conformanceAccount) SetEntityID(id uint64) { a.ID = id }
 // conformanceCollidingGenerator is a consumer-defined
 // sdk.DeterministicIDGenerator that maps every natural-key value to the
 // SAME id, forcing the collision a real hash generator would only hit by
-// chance (go-qrdb#589). Implemented against the SDK-exported interface
+// chance. Implemented against the SDK-exported interface
 // (never an internal pkg/dao type), proving a CONSUMER's own generator gets
 // the same protection the built-in ones do, exactly as
 // TestSDK_IDCollisionIsTestableByConsumers already proves outside this
@@ -218,15 +214,15 @@ func (g *conformanceCollidingGenerator) IDForValue(string) uint64 { return g.id 
 
 var _ sdk.DeterministicIDGenerator = (*conformanceCollidingGenerator)(nil)
 
-// assertUnitOfWorkCollisionRefusedAtomically proves the go-qrdb#589 review's
-// BLOCKER fix end to end, through the real sdk.DAOUnitOfWork, on every
-// engine, mode and transport this matrix covers: a RegisterDAOSave whose
-// deterministic ID collides with a DIFFERENT already-stored entity refuses
-// the WHOLE Commit with *sdk.DAOIDCollisionError, and nothing in the batch
-// -- not even an unrelated save queued alongside it -- applies. The
-// coordinator ruling's other half is proven in the same cell: re-saving the
-// SAME natural key through the SAME UnitOfWork path is an update, not a
-// refused collision.
+// assertUnitOfWorkCollisionRefusedAtomically proves, end to end through the
+// real sdk.DAOUnitOfWork, on every engine, mode and transport this matrix
+// covers, that an ID collision never overwrites another entity: a
+// RegisterDAOSave whose deterministic ID collides with a DIFFERENT
+// already-stored entity refuses the WHOLE Commit with
+// *sdk.DAOIDCollisionError, and nothing in the batch -- not even an unrelated
+// save queued alongside it -- applies. The other half is proven in the same
+// cell: re-saving the SAME natural key through the SAME UnitOfWork path is an
+// update, not a refused collision.
 func assertUnitOfWorkCollisionRefusedAtomically(t *testing.T, cl clients) {
 	t.Helper()
 	ctx := boundedCtx(t)
@@ -283,7 +279,7 @@ func assertUnitOfWorkCollisionRefusedAtomically(t *testing.T, cl clients) {
 		t.Fatalf("Get(unrelated) after a refused batch = %v, want DAONotFoundError (nothing in the batch applies)", getErr)
 	}
 
-	// The coordinator ruling's other half: the SAME natural key is an
+	// The other half: the SAME natural key is an
 	// update, applied through the SAME UnitOfWork path, not refused.
 	renamed := &conformanceAccount{Name: "alice renamed", Email: "alice@example.com"}
 	uow2 := sdk.NewDAOUnitOfWork(store)
@@ -303,7 +299,7 @@ func assertUnitOfWorkCollisionRefusedAtomically(t *testing.T, cl clients) {
 }
 
 // assertUnitOfWorkGuardsClaimUniqueName proves the guarded unit-of-work
-// verbs (go-qrdb#2568) end to end, on every engine, mode and transport:
+// verbs end to end, on every engine, mode and transport:
 // two callers that each create a record and claim the same unique name in
 // one DAOUnitOfWork, committing at once, end with exactly one record and
 // one name -- the loser's commit is refused with *sdk.DAOGuardRefusedError
@@ -476,7 +472,7 @@ func assertUnitOfWorkGuardsClaimUniqueName(t *testing.T, cl clients) {
 
 // assertGuardedBatchCarriesBinaryValues proves a guarded batch's values are
 // written and compared byte for byte, a value that is not valid UTF-8
-// included (go-qrdb#2568): a DAO with a binary codec (MessagePack, protobuf)
+// included: a DAO with a binary codec (MessagePack, protobuf)
 // stores such values. REST /tx carries a value as a JSON string, which would
 // replace every invalid byte, so on the REST cell the batch is refused before
 // it is sent (the store reports no atomic batch for it) and nothing is
@@ -563,23 +559,20 @@ func assertGuardedBatchCarriesBinaryValues(t *testing.T, c cell, cl clients) {
 // sm_types' lease-bearing transaction write.
 //
 // Every `pkg/statemachine` KV family (`memory`/`standard`, `fast`, `disk`,
-// and their siblings) keeps a durable lease table of its own since
-// go-qrdb's "the KV state machines keep durable leases" change — only the
-// legacy `regular` type refuses one at all. A transaction write naming a
+// and their siblings) keeps a durable lease table of its own; only the
+// legacy `regular` type refuses a lease at all. A transaction write naming a
 // lease this state machine actually granted binds the key to it, the same
-// as a plain `Put` naming one would; this is no longer a capability gap, so
-// asserting a blanket refusal (as this test did before that change shipped)
-// pins behavior the product deliberately stopped having. A lease ID the
-// state machine's own table does NOT hold is still refused — the same
+// as a plain `Put` naming one would. A lease ID the state machine's own table
+// does NOT hold is refused — the same
 // `lease-not-found` answer a plain lease-bound `Put` naming it would give,
 // typed `*transport.LeaseNotFoundError` rather than a capability refusal,
 // since the capability to bind a lease is present; the named one just does
 // not exist.
 //
-// Refusing must not cost the shard. Before go-qrdb#129 a refused verb tripped
-// the shard's circuit breaker, after which every proposal failed including a
-// plain Put, and a linearizable read never returned; the Put and Get after the
-// refusal are that regression's pin.
+// Refusing must not cost the shard. A refusal that tripped the shard's circuit
+// breaker would fail every later proposal, a plain Put included, and a
+// linearizable read would never return; the Put and Get after the refusal
+// check that neither happens.
 func assertLeasedWriteBindsAndRefusesUnknownLease(t *testing.T, c cell, cl clients) {
 	t.Helper()
 	ctx := boundedCtx(t)
@@ -620,7 +613,7 @@ func assertLeasedWriteBindsAndRefusesUnknownLease(t *testing.T, c cell, cl clien
 
 	if err := cl.kv.Put(ctx, "after", []byte("2")); err != nil {
 		t.Fatalf("%s: a plain Put FAILED after the refusal (%v). Refusing an unsupported "+
-			"write must not cost the cluster its shard (go-qrdb#129)", c.name(), err)
+			"write must not cost the cluster its shard", c.name(), err)
 	}
 	got, err := cl.kv.Get(ctx, "after")
 	if err != nil || string(got) != "2" {
@@ -631,14 +624,14 @@ func assertLeasedWriteBindsAndRefusesUnknownLease(t *testing.T, c cell, cl clien
 // assertSingleKeyGuardedVerbsWork is the acquire / edit / release battery for
 // the three verbs that are decided against ONE key.
 //
-// It is shared by both outcomes, as assertPutIfAbsentWorks already was and for
-// the same reason: since go-qrdb#175 every cell of the matrix carries these
+// It is shared by both outcomes, as assertPutIfAbsentWorks is and for
+// the same reason: every cell of the matrix carries these
 // three. They are native opcodes dispatched against the state machine's own
 // store (kv.OpPutIfAbsent, protocol.OpCompareAndDelete, protocol.OpCompareAndSwap)
 // and need no MVCC store, so a cell without the multi-key plane still has
 // them. Writing the battery twice would let the two copies drift into two
-// different definitions of "works", which is the whole reason "identical
-// regardless of backend, mode or transport" is the ruling being tested.
+// different definitions of "works", when the requirement being tested is that
+// they are identical regardless of backend, mode or transport.
 func assertSingleKeyGuardedVerbsWork(t *testing.T, cl clients) {
 	t.Helper()
 	ctx := boundedCtx(t)
@@ -709,17 +702,14 @@ func assertSingleKeyGuardedVerbsWork(t *testing.T, cl clients) {
 // "Get returned an error" is satisfied by an authorization failure, a timeout,
 // a closed transport or an internal fault — none of which say the key is
 // absent, and all of which would let a real regression through while the
-// assertion reported success. Measured: with Get returning an unrelated error
-// for absent keys, the previous version of this helper PASSED and this one
-// fails on all four memory cells.
+// assertion reported success.
 //
 // Asserting Get and not only Exists matters for a reason worth stating exactly,
 // because the obvious reason is wrong. Every SDK transport derives Exists FROM
 // Get — embedded, gRPC, REST, unix, QUIC and MCP all call Get and map a
-// KeyNotFoundError to false — so the two cannot disagree here, and go-qrdb#214
-// was not a case of them disagreeing. It was a case of them failing TOGETHER:
-// Get reported an absent key as a successful read of an empty value, so Exists
-// derived "true" from it and was wrong in the same breath.
+// KeyNotFoundError to false — so the two cannot disagree here. They can only
+// fail TOGETHER: if Get reports an absent key as a successful read of an empty
+// value, Exists derives "true" from it and is wrong in the same breath.
 //
 // That is precisely why Exists alone is the weaker assertion. It tests the
 // DERIVATION; Get's typed error tests the SOURCE the derivation reads. A
@@ -731,9 +721,8 @@ func assertSingleKeyGuardedVerbsWork(t *testing.T, cl clients) {
 // — a HEAD request, a server-side existence RPC — at which point the two CAN
 // diverge and this matrix is the gate that should see it.
 //
-// These assertions previously went through List, as a deliberate concession
-// while #214 was open. #237 fixed it and the concession has expired; restoring
-// them is what that issue named as its acceptance test.
+// These assertions use the point reads and not List, because a List that omits
+// an absent key says nothing about whether Get and Exists report it absent.
 func assertKeyAbsent(t *testing.T, cl clients, key, msg string) {
 	t.Helper()
 	ctx := boundedCtx(t)
@@ -837,9 +826,9 @@ func assertTransactionsWork(t *testing.T, c cell, cl clients) {
 
 // assertEmptyKeyRefusedSafely: a transaction naming an empty key is refused —
 // by the service layer before it is proposed, and by every state machine at
-// apply — and refusing it costs nothing. Before go-qrdb#136's review fix the
-// empty key reached storage on the disk and fast state machines, and the
-// storage error halted Apply on every replica.
+// apply — and refusing it costs nothing. An empty key that reached storage on
+// the disk and fast state machines would be a storage error, which halts Apply
+// on every replica.
 func assertEmptyKeyRefusedSafely(t *testing.T, c cell, cl clients) {
 	t.Helper()
 	ctx := boundedCtx(t)
@@ -867,8 +856,7 @@ func assertEmptyKeyRefusedSafely(t *testing.T, c cell, cl clients) {
 // daemon's pebble state machine does), and they refuse them explicitly rather
 // than reading revision 0 — because a client written for the MVCC engine does
 // read-then-CAS on a revision, would read 0 here, compare equal, and commit, so
-// two concurrent writers both "succeed" and one update is lost with no signal
-// (go-qrdb#117 / the #120 engine work).
+// two concurrent writers both "succeed" and one update is lost with no signal.
 //
 // The refusal is therefore the correct behaviour, not a gap, and asserting it
 // per-engine is what stops someone "fixing" it into a silent fail-open. Note
@@ -898,8 +886,8 @@ func assertRevisionCompareBehaviour(t *testing.T, c cell, cl clients) {
 		if got, gerr := cl.kv.Get(ctx, "fresh"); gerr == nil {
 			t.Errorf("a refused revision compare wrote fresh=%q", got)
 		}
-		// The refusal must not cost the shard: before go-qrdb#129 a refused
-		// verb tripped the circuit breaker and every later call failed.
+		// The refusal must not cost the shard: one that tripped the
+		// circuit breaker would make every later call fail.
 		if err := cl.kv.Put(ctx, "after-refusal", []byte("2")); err != nil {
 			t.Fatalf("%s: a plain Put FAILED after the refusal (%v)", c.name(), err)
 		}
@@ -959,20 +947,18 @@ func assertPutIfAbsentWorks(t *testing.T, cl clients) {
 // absence
 // ---------------------------------------------------------------------------
 
-// assertAbsenceIsObservable is go-qrdb#214's acceptance test: on every cell,
+// assertAbsenceIsObservable: on every cell,
 // Exists and Get must be able to tell "this key is not here" from "this key
 // holds a value".
 //
-// It runs on EVERY cell rather than on the sm_types that were observed broken.
-// The defect was invisible for exactly as long as the matrix asserted absence
-// only where it already worked: on raft.sm_type disk and highperf the state
-// machine adapter implements sm.NALookup, go-quicraft's Lookup fast path boxed
-// its typed nil []byte into a non-nil interface{}, and service.KVService
-// reported every missing key as a successful read of an empty value — so
-// Exists was true for keys never written and stayed true after a delete
-// (measured 2026-09-02, file/raft). The sm_types without NALookup took the
-// generic path and were correct. A per-cell assertion is the only thing that
-// separates those two populations, which is why this is a matrix assertion and
+// It runs on EVERY cell because the read path differs between them. On
+// raft.sm_type disk and highperf the state machine adapter implements
+// sm.NALookup, and a typed nil []byte from go-quicraft's Lookup fast path, once
+// boxed, is a non-nil interface{}: service.KVService must not report it as a
+// successful read of an empty value, or Exists is true for keys never written
+// and stays true after a delete. The sm_types without NALookup take the generic
+// path. A per-cell assertion is the only thing that separates those two
+// populations, which is why this is a matrix assertion and
 // not a unit test in the affected package.
 //
 // The delete half is asserted separately from the never-written half. They

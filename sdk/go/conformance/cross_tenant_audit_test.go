@@ -41,13 +41,14 @@ import (
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
-// Cross-tenant confinement (owner ruling: NO cross-tenant access for anyone).
+// Cross-tenant confinement: no caller reads another tenant's data, whatever
+// role it holds.
 //
-// The audit query took tenant_id from the request unchecked, and an omitted
-// one read every tenant's events, so a tenant Admin read the whole node's
-// trail. The cells here, and the certificate cells that share their harness,
-// boot one listener each and act as the built-in Admin of ONE tenant, over
-// that transport, through real mTLS and real RBAC on the remote cells.
+// The audit query takes tenant_id from the request, so an unchecked or omitted
+// one would let a tenant Admin read the whole node's trail. The cells here, and
+// the certificate cells that share their harness, boot one listener each and
+// act as the built-in Admin of ONE tenant, over that transport, through real
+// mTLS and real RBAC on the remote cells.
 
 const (
 	confineAcme   = "acme"

@@ -47,11 +47,11 @@ func activationThumbprint(i int) string {
 }
 
 // TestActivateWithCertBinding_Matrix drives UserClient.ActivateWithCertBinding
-// against a real node on every harness transport, standalone and raft
-// (ruling 1350): of N concurrent activations of one pending account exactly
-// one commits and every other caller learns of the lost race as a typed
-// *transport.AccountNotPendingError; an account disabled first is refused and
-// keeps no binding.
+// against a real node on every harness transport, standalone and raft, because
+// the answer must not depend on either: of N concurrent activations of one
+// pending account exactly one commits and every other caller learns of the
+// lost race as a typed *transport.AccountNotPendingError; an account disabled
+// first is refused and keeps no binding.
 func TestActivateWithCertBinding_Matrix(t *testing.T) {
 	for _, c := range coordinationCells() {
 		// The objstore identity store cannot hold a user record at all (see

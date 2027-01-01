@@ -43,10 +43,11 @@ var activatePendingPermissions = []permission.Permission{
 const activatePendingRacers = 8
 
 // TestActivatePending_Matrix drives UserClient.ActivatePending against a real
-// node on every harness transport, standalone and raft (ruling 1350): of N
-// concurrent activations of one pending account exactly one commits and every
-// other caller is refused with a typed *transport.AccountNotPendingError; an
-// account disabled first is refused and stays disabled.
+// node on every harness transport, standalone and raft, because the answer must
+// not depend on either: of N concurrent activations of one pending account
+// exactly one commits and every other caller is refused with a typed
+// *transport.AccountNotPendingError; an account disabled first is refused and
+// stays disabled.
 func TestActivatePending_Matrix(t *testing.T) {
 	for _, c := range coordinationCells() {
 		// The objstore identity store cannot hold a user record at all (see

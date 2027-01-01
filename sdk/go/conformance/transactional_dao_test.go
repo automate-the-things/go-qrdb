@@ -40,7 +40,7 @@ func newTxAccount() *txAccount { return &txAccount{} }
 // transactionalStoreCase is one store the transactional cases run over: the
 // standalone embedded pebble store and the node's service-backed store in
 // every serviceStoreCells shape (standalone memory, standalone pebble, raft
-// pebble), ruling 1350.
+// pebble), because a transaction must behave the same on each.
 type transactionalStoreCase struct {
 	name string
 	open func(t *testing.T) sdk.KVStore
@@ -90,7 +90,7 @@ func requireAccountAbsent(t *testing.T, d sdk.DAOTransactional[*txAccount], id u
 }
 
 // TestTransactional_ThirdOpFailureAppliesNothing: a WithTx whose third
-// queued op fails its condition writes none of the three (go-qrdb#1737).
+// queued op fails its condition writes none of the three.
 func TestTransactional_ThirdOpFailureAppliesNothing(t *testing.T) {
 	forEachTransactionalStore(t, func(t *testing.T, store sdk.KVStore) {
 		ctx := context.Background()
