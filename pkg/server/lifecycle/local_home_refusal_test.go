@@ -46,14 +46,14 @@ func TestNewLocalTenantHomes_RefusesNoRegistryAndUnknownBackend(t *testing.T) {
 func TestLocalHome_OpenRefusesNoBarrierAndClosedHomes(t *testing.T) {
 	ctx := context.Background()
 	f := encryptedHomeFixture(t)
-	if _, _, err := f.homes.OpenHome(ctx, nil); !errors.Is(err, seal.ErrSealed) {
+	if err := openHomeErr(ctx, f.homes, nil); !errors.Is(err, seal.ErrSealed) {
 		t.Fatalf("OpenHome(nil) = %v; want seal.ErrSealed", err)
 	}
 	tb := f.addTenant(t, "acme")
 	if err := f.homes.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	if _, _, err := f.homes.OpenHome(ctx, tb); !errors.Is(err, ErrLocalHomesClosed) {
+	if err := openHomeErr(ctx, f.homes, tb); !errors.Is(err, ErrLocalHomesClosed) {
 		t.Fatalf("OpenHome after Close = %v; want ErrLocalHomesClosed", err)
 	}
 	if f.homeIsOpen("acme") {

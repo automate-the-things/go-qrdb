@@ -2834,17 +2834,17 @@ func TestGRPC_Watch_ChannelClosedWithError(t *testing.T) {
 	w.closed = true
 	close(w.events)
 
-	_, err = stream.Recv()
-	if err == nil {
-		t.Fatal("expected error, got nil")
+	// The reason arrives in a terminal response, then the status ends the
+	// stream.
+	resp, err := stream.Recv()
+	if err != nil {
+		t.Fatalf("Recv = %v, want a terminal response", err)
 	}
-	st, ok := status.FromError(err)
-	if !ok {
-		// Could be EOF wrapped.
-		return
+	if !resp.GetCanceled() || resp.GetCancelReason() != w.err.Error() || resp.GetWatchId() != w.WatchID() {
+		t.Fatalf("terminal response = %+v, want watch %d canceled with %q", resp, w.WatchID(), w.err)
 	}
-	if st.Code() != codes.Canceled {
-		t.Fatalf("expected Canceled, got %s", st.Code())
+	if _, err = stream.Recv(); status.Code(err) != codes.Canceled {
+		t.Fatalf("Recv after the terminal response = %v, want status Canceled", err)
 	}
 }
 
