@@ -63,8 +63,10 @@ func TestSystemNodeTools_ReachTheService(t *testing.T) {
 		"token n1 false":       {"qrdb_mint_join_token", handleMintJoinToken, map[string]any{"node_id": "n1"}},
 		"approval r1 n1 true":  {"qrdb_approve_join_request", handleApproveJoinRequest, map[string]any{"id": "r1", "node_id": "n1", "system_node": true}},
 		"approval r1 n1 false": {"qrdb_approve_join_request", handleApproveJoinRequest, map[string]any{"id": "r1", "node_id": "n1"}},
-		"member 4 true":        {"qrdb_set_system_node", handleSetSystemNode, map[string]any{"replica_id": 4, "system_node": true}},
-		"member 4 false":       {"qrdb_set_system_node", handleSetSystemNode, map[string]any{"replica_id": 4, "system_node": false}},
+		"member 4 true":        {"qrdb_set_system_node", handleSetSystemNode, map[string]any{"replica_id": "4", "system_node": true}},
+		"member 4 false":       {"qrdb_set_system_node", handleSetSystemNode, map[string]any{"replica_id": "4", "system_node": false}},
+		"member 9007199254740993 true": {"qrdb_set_system_node", handleSetSystemNode,
+			map[string]any{"replica_id": "9007199254740993", "system_node": true}},
 	} {
 		t.Run(want, func(t *testing.T) {
 			admin := &systemNodeAdmin{}
@@ -81,7 +83,7 @@ func TestSystemNodeTools_ReachTheService(t *testing.T) {
 
 // A value that is no boolean is refused rather than read as false.
 func TestSystemNodeTools_ValueThatIsNoBooleanRefused(t *testing.T) {
-	args := map[string]any{"id": "r1", "node_id": "n1", "replica_id": 4, "system_node": "yes"}
+	args := map[string]any{"id": "r1", "node_id": "n1", "replica_id": "4", "system_node": "yes"}
 	for tool, handler := range map[string]systemNodeHandler{
 		"qrdb_mint_join_token":      handleMintJoinToken,
 		"qrdb_approve_join_request": handleApproveJoinRequest,
@@ -102,7 +104,7 @@ func TestSetSystemNodeTool_Refusals(t *testing.T) {
 	const tool = "qrdb_set_system_node"
 	for missing, args := range map[string]map[string]any{
 		"replica_id":  {"system_node": true},
-		"system_node": {"replica_id": 4},
+		"system_node": {"replica_id": "4"},
 	} {
 		admin := &systemNodeAdmin{}
 		res, err := handleSetSystemNode(admin)(context.Background(), buildCallToolRequest(t, tool, args))
@@ -110,7 +112,16 @@ func TestSetSystemNodeTool_Refusals(t *testing.T) {
 			t.Fatalf("without %s = (%+v, %v), service got %q", missing, res, err, admin.got)
 		}
 	}
-	args := map[string]any{"replica_id": 4, "system_node": true}
+	// A JSON number is read as a float64, which cannot hold every uint64.
+	for _, id := range []any{4, uint64(9007199254740993), "0", "-4", "4.0", "node-4"} {
+		admin := &systemNodeAdmin{}
+		args := map[string]any{"replica_id": id, "system_node": true}
+		res, err := handleSetSystemNode(admin)(context.Background(), buildCallToolRequest(t, tool, args))
+		if err != nil || !res.IsError || admin.got != "" {
+			t.Fatalf("replica_id %v = (%+v, %v), service got %q; want a refusal", id, res, err, admin.got)
+		}
+	}
+	args := map[string]any{"replica_id": "4", "system_node": true}
 	_, err := handleSetSystemNode(&systemNodeAdmin{err: errJoinBackend})(context.Background(), buildCallToolRequest(t, tool, args))
 	assertToolErr(t, err, tool)
 	_, err = handleSetSystemNode(&mockAdminService{})(context.Background(), buildCallToolRequest(t, tool, args))

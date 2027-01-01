@@ -484,7 +484,9 @@ export interface AdminClient {
      * @param ttlSeconds - Token lifetime in seconds. Omitted or `<= 0` uses
      * the server's default TTL.
      * @param systemNode - Records the node as one of the system tenant's own.
-     * Requires `admin:system_node` as well.
+     * Requires `admin:system_node` as well. Refused with
+     * `UnsupportedOptionError`, and nothing is sent, unless the server's
+     * capability report lists `system-node-record`.
      */
     mintJoinToken(nodeId: string, ttlSeconds?: number, systemNode?: boolean): Promise<MintJoinTokenResponse>;
     /**
@@ -504,16 +506,18 @@ export interface AdminClient {
     /**
      * Approves a pending join request, binding the joining node to
      * `nodeId`. `systemNode` records the node as one of the system tenant's
-     * own and requires `admin:system_node` as well. Maps to
-     * `POST /v1/cluster/join-requests/approve`.
+     * own and requires `admin:system_node` as well; it is refused as on
+     * {@link mintJoinToken} by a server that does not report
+     * `system-node-record`. Maps to `POST /v1/cluster/join-requests/approve`.
      */
     approveJoinRequest(id: string, nodeId: string, systemNode?: boolean): Promise<void>;
 
     /**
      * Records whether the node admitted as `replicaId` of the system shard is
      * one of the system tenant's own. Requires `admin:system_node`
-     * (`ScopeCross`, platform-only). Maps to
-     * `POST /v1/cluster/members/system-node`.
+     * (`ScopeCross`, platform-only). A `replicaId` that is no positive safe
+     * integer is refused with an `UnsupportedOptionError` and nothing is sent.
+     * Maps to `POST /v1/cluster/members/system-node`.
      */
     setSystemNode(replicaId: number, systemNode: boolean): Promise<void>;
 

@@ -6316,11 +6316,13 @@ func (x *RetireJoinIdentityRequest) GetReason() string {
 }
 
 // SetSystemNodeRequest is the request payload for SetSystemNode. replica_id is
-// the replica number the node joined the cluster with.
+// the replica number the node joined the cluster with. system_node is required:
+// a request without it is refused with INVALID_ARGUMENT, and false, sent,
+// withdraws the mark.
 type SetSystemNodeRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	ReplicaId     uint64                 `protobuf:"varint,1,opt,name=replica_id,json=replicaId,proto3" json:"replica_id,omitempty"`
-	SystemNode    bool                   `protobuf:"varint,2,opt,name=system_node,json=systemNode,proto3" json:"system_node,omitempty"`
+	SystemNode    *bool                  `protobuf:"varint,2,opt,name=system_node,json=systemNode,proto3,oneof" json:"system_node,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -6363,8 +6365,8 @@ func (x *SetSystemNodeRequest) GetReplicaId() uint64 {
 }
 
 func (x *SetSystemNodeRequest) GetSystemNode() bool {
-	if x != nil {
-		return x.SystemNode
+	if x != nil && x.SystemNode != nil {
+		return *x.SystemNode
 	}
 	return false
 }
@@ -37738,12 +37740,13 @@ const file_pkg_api_grpc_proto_qrdbv1_qrdb_proto_rawDesc = "" +
 	"\x06reason\x18\x02 \x01(\tR\x06reason\"L\n" +
 	"\x19RetireJoinIdentityRequest\x12\x17\n" +
 	"\anode_id\x18\x01 \x01(\tR\x06nodeId\x12\x16\n" +
-	"\x06reason\x18\x02 \x01(\tR\x06reason\"V\n" +
+	"\x06reason\x18\x02 \x01(\tR\x06reason\"k\n" +
 	"\x14SetSystemNodeRequest\x12\x1d\n" +
 	"\n" +
-	"replica_id\x18\x01 \x01(\x04R\treplicaId\x12\x1f\n" +
-	"\vsystem_node\x18\x02 \x01(\bR\n" +
-	"systemNode\"\x15\n" +
+	"replica_id\x18\x01 \x01(\x04R\treplicaId\x12$\n" +
+	"\vsystem_node\x18\x02 \x01(\bH\x00R\n" +
+	"systemNode\x88\x01\x01B\x0e\n" +
+	"\f_system_node\"\x15\n" +
 	"\x13CapabilitiesRequest\"\xe1\x04\n" +
 	"\x14CapabilitiesResponse\x12\x0e\n" +
 	"\x02kv\x18\x01 \x01(\bR\x02kv\x12\x12\n" +
@@ -42245,6 +42248,7 @@ func file_pkg_api_grpc_proto_qrdbv1_qrdb_proto_init() {
 		(*Compare_Value)(nil),
 	}
 	file_pkg_api_grpc_proto_qrdbv1_qrdb_proto_msgTypes[76].OneofWrappers = []any{}
+	file_pkg_api_grpc_proto_qrdbv1_qrdb_proto_msgTypes[98].OneofWrappers = []any{}
 	file_pkg_api_grpc_proto_qrdbv1_qrdb_proto_msgTypes[133].OneofWrappers = []any{}
 	file_pkg_api_grpc_proto_qrdbv1_qrdb_proto_msgTypes[137].OneofWrappers = []any{}
 	file_pkg_api_grpc_proto_qrdbv1_qrdb_proto_msgTypes[139].OneofWrappers = []any{}

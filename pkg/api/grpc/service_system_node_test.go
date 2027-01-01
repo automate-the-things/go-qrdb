@@ -22,6 +22,7 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -73,11 +74,11 @@ func TestGRPC_SystemNode_ReachesTheService(t *testing.T) {
 			return err
 		},
 		"member 4 true": func(s *qrdbServiceServer) error {
-			_, err := s.SetSystemNode(ctx, &pb.SetSystemNodeRequest{ReplicaId: 4, SystemNode: true})
+			_, err := s.SetSystemNode(ctx, &pb.SetSystemNodeRequest{ReplicaId: 4, SystemNode: proto.Bool(true)})
 			return err
 		},
 		"member 4 false": func(s *qrdbServiceServer) error {
-			_, err := s.SetSystemNode(ctx, &pb.SetSystemNodeRequest{ReplicaId: 4})
+			_, err := s.SetSystemNode(ctx, &pb.SetSystemNodeRequest{ReplicaId: 4, SystemNode: proto.Bool(false)})
 			return err
 		},
 	} {
@@ -90,6 +91,19 @@ func TestGRPC_SystemNode_ReachesTheService(t *testing.T) {
 				t.Fatalf("service got %q, want %q", admin.got, want)
 			}
 		})
+	}
+}
+
+// A request that does not say the value is refused before the service sees it.
+func TestGRPC_SetSystemNode_RequiresTheValue(t *testing.T) {
+	admin := &systemNodeAdmin{mockAdminService: newMockAdminService()}
+	srv := &qrdbServiceServer{adminSvc: admin}
+	_, err := srv.SetSystemNode(context.Background(), &pb.SetSystemNodeRequest{ReplicaId: 4})
+	if status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("err = %v, want InvalidArgument", err)
+	}
+	if admin.got != "" {
+		t.Fatalf("service got %q, want no call", admin.got)
 	}
 }
 
@@ -108,7 +122,7 @@ func TestGRPC_SetSystemNode_Refusals(t *testing.T) {
 		}}, codes.Internal},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := tc.server.SetSystemNode(context.Background(), &pb.SetSystemNodeRequest{ReplicaId: 9, SystemNode: true})
+			_, err := tc.server.SetSystemNode(context.Background(), &pb.SetSystemNodeRequest{ReplicaId: 9, SystemNode: proto.Bool(true)})
 			if status.Code(err) != tc.want {
 				t.Fatalf("err = %v, want %s", err, tc.want)
 			}

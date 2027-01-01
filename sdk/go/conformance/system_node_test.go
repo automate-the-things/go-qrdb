@@ -155,7 +155,7 @@ func seedJoinOnlyCaller(t *testing.T, n *node.Node) string {
 	svc := n.Services()
 	ctx := tenant.WithTenantID(boundedCtx(t), tenantid.System)
 	created, err := svc.Role.CreateRole(ctx, &role.CreateRoleRequest{
-		Name: joinOnlyRole, TenantID: tenantid.System, Permissions: []permission.Permission{permission.ClusterJoinToken},
+		Name: joinOnlyRole, TenantID: tenantid.System, Permissions: []permission.Permission{permission.ClusterJoinToken, permission.AdminCapabilities},
 	})
 	if err != nil {
 		t.Fatalf("CreateRole: %v", err)
@@ -294,7 +294,8 @@ func TestSystemNode_RefusalsAreTyped(t *testing.T) {
 
 // TestSystemNode_NeedsItsPermission: cluster:join_token admits a node and does
 // not say that it is the system tenant's, and a customer tenant's Admin says
-// it of none.
+// it of none. The role reads the capability report too, so that the mark is
+// sent and the node is what refuses it.
 func TestSystemNode_NeedsItsPermission(t *testing.T) {
 	for _, tk := range transportKinds {
 		t.Run(string(tk)+"/join-token-only", func(t *testing.T) {

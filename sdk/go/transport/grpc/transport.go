@@ -41,6 +41,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/replicaconv"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/retryinfo"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/sealedinfo"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/systemnodesend"
 )
 
 // Compile-time interface assertions.
@@ -587,7 +588,7 @@ func (t *Transport) SetSystemNode(ctx context.Context, replicaID uint64, systemN
 		return &transport.ClosedError{}
 	}
 
-	_, err := t.client.SetSystemNode(ctx, &pb.SetSystemNodeRequest{ReplicaId: replicaID, SystemNode: systemNode})
+	_, err := t.client.SetSystemNode(ctx, &pb.SetSystemNodeRequest{ReplicaId: replicaID, SystemNode: &systemNode})
 	if err != nil {
 		return mapGRPCError("SetSystemNode", err)
 	}
@@ -770,6 +771,11 @@ func (t *Transport) MintJoinToken(ctx context.Context, req *transport.MintJoinTo
 	if req == nil {
 		return nil, &transport.RequestError{Method: "MintJoinToken", Err: &transport.NilRequestError{}}
 	}
+	// The mark goes only to a server that lists system-node-record as active:
+	// another would drop it.
+	if err := systemnodesend.Require(ctx, "MintJoinToken", req.SystemNode, t.Capabilities, int(codes.PermissionDenied)); err != nil {
+		return nil, err
+	}
 
 	resp, err := t.client.MintJoinToken(ctx, &pb.MintJoinTokenRequest{
 		NodeId:     req.NodeID,
@@ -851,6 +857,9 @@ func (t *Transport) ListPendingJoinRequests(ctx context.Context) ([]*transport.P
 func (t *Transport) ApproveJoinRequest(ctx context.Context, id, nodeID string, systemNode bool) error {
 	if t.closed.Load() {
 		return &transport.ClosedError{}
+	}
+	if err := systemnodesend.Require(ctx, "ApproveJoinRequest", systemNode, t.Capabilities, int(codes.PermissionDenied)); err != nil {
+		return err
 	}
 
 	_, err := t.client.ApproveJoinRequest(ctx, &pb.ApproveJoinRequestRequest{Id: id, NodeId: nodeID, SystemNode: systemNode})
