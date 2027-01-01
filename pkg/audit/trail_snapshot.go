@@ -26,7 +26,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/internal/trailhook"
 )
 
-func init() { trailhook.Snapshot = snapshotTrail }
+func init() { trailhook.Register(snapshotTrail) }
 
 // trailWriters are the open chain-file loggers of this process, from
 // NewFileLoggerIn to Close.
@@ -56,7 +56,7 @@ func trailWriter(path string) *ChainFileLogger {
 	return nil
 }
 
-// snapshotTrail is trailhook.Snapshot.
+// snapshotTrail is the function trailhook.Snapshot calls.
 func snapshotTrail(path string) (trailhook.Trail, error) {
 	if l := trailWriter(path); l != nil {
 		snap, err := l.snapshot()
