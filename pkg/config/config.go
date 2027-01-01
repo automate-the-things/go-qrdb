@@ -505,20 +505,28 @@ func (c TenantConfig) QuotaReconcileIntervalDuration() (time.Duration, error) {
 	return parseDuration(s)
 }
 
-// TenantQuotaDefaults configures the operator-settable default resource quotas
-// applied to tenants that have not had explicit quotas set. A value of -1 means
-// unlimited; 0 means use the built-in system default.
+// TenantQuotaDefaults configures the operator-settable default resource quotas:
+// the limit a tenant is held to for each quota its own record does not set.
+// Every quota has a key. A key that is absent keeps the built-in default, 0
+// allows none of the resource and -1 is unlimited.
 type TenantQuotaDefaults struct {
 	MaxDatabases          int64 `yaml:"max_databases"`
 	MaxRaftGroups         int64 `yaml:"max_raft_groups"`
 	MaxReplicasPerGroup   int64 `yaml:"max_replicas_per_group"`
 	MaxTotalReplicas      int64 `yaml:"max_total_replicas"`
+	MaxCollections        int64 `yaml:"max_collections"`
+	MaxKeys               int64 `yaml:"max_keys"`
 	MaxStorageBytes       int64 `yaml:"max_storage_bytes"`
 	MaxDatabaseSizeBytes  int64 `yaml:"max_database_size_bytes"`
+	MaxUsers              int64 `yaml:"max_users"`
+	MaxRoles              int64 `yaml:"max_roles"`
+	MaxCertificates       int64 `yaml:"max_certificates"`
+	MaxBackups            int64 `yaml:"max_backups"`
+	MaxVectorDims         int64 `yaml:"max_vector_dims"`
+	MaxTSMetrics          int64 `yaml:"max_ts_metrics"`
 	MaxDedicatedWALGroups int64 `yaml:"max_dedicated_wal_groups"`
 	// MaxSQLiteDatabases caps a tenant's SQLite databases in the sqlite-vfs
-	// page store. 0 (the default) or -1 = unlimited, so no cap appears on
-	// upgrade; the sqlite-vfs entitlement is what gates creation.
+	// page store; the sqlite-vfs entitlement is what gates creation.
 	MaxSQLiteDatabases int64 `yaml:"max_sqlite_databases"`
 	// SystemBarrierQuota governs an isolated tenant's use of the shared system
 	// barrier (bytes): 0 (default) makes the option unavailable, -1 unlimited,
@@ -526,18 +534,27 @@ type TenantQuotaDefaults struct {
 	SystemBarrierQuota int64 `yaml:"system_barrier_quota"`
 }
 
-// ToQuotas converts the config defaults into a quota.Quotas value.
+// ToQuotas converts the config defaults into a quota.Quotas value in which
+// every limit is present.
 func (d TenantQuotaDefaults) ToQuotas() *quota.Quotas {
 	return &quota.Quotas{
-		MaxDatabases:          d.MaxDatabases,
-		MaxRaftGroups:         d.MaxRaftGroups,
-		MaxReplicasPerGroup:   d.MaxReplicasPerGroup,
-		MaxTotalReplicas:      d.MaxTotalReplicas,
-		MaxStorageBytes:       d.MaxStorageBytes,
-		MaxDatabaseSizeBytes:  d.MaxDatabaseSizeBytes,
-		MaxDedicatedWALGroups: d.MaxDedicatedWALGroups,
-		MaxSQLiteDatabases:    d.MaxSQLiteDatabases,
-		SystemBarrierQuota:    d.SystemBarrierQuota,
+		MaxDatabases:          new(d.MaxDatabases),
+		MaxRaftGroups:         new(d.MaxRaftGroups),
+		MaxReplicasPerGroup:   new(d.MaxReplicasPerGroup),
+		MaxTotalReplicas:      new(d.MaxTotalReplicas),
+		MaxCollections:        new(d.MaxCollections),
+		MaxKeys:               new(d.MaxKeys),
+		MaxStorageBytes:       new(d.MaxStorageBytes),
+		MaxDatabaseSizeBytes:  new(d.MaxDatabaseSizeBytes),
+		MaxUsers:              new(d.MaxUsers),
+		MaxRoles:              new(d.MaxRoles),
+		MaxCertificates:       new(d.MaxCertificates),
+		MaxBackups:            new(d.MaxBackups),
+		MaxVectorDims:         new(d.MaxVectorDims),
+		MaxTSMetrics:          new(d.MaxTSMetrics),
+		MaxDedicatedWALGroups: new(d.MaxDedicatedWALGroups),
+		MaxSQLiteDatabases:    new(d.MaxSQLiteDatabases),
+		SystemBarrierQuota:    new(d.SystemBarrierQuota),
 	}
 }
 
@@ -2169,11 +2186,23 @@ func DefaultConfig() *Config {
 			// 1 GiB, and use only shared prefix isolation. Dedicated raft and
 			// volume tiers are denied until the operator grants them.
 			DefaultQuotas: TenantQuotaDefaults{
-				MaxDatabases:        5,
-				MaxRaftGroups:       0,
-				MaxReplicasPerGroup: 3,
-				MaxTotalReplicas:    3,
-				MaxStorageBytes:     1 << 30, // 1 GiB
+				MaxDatabases:          5,
+				MaxRaftGroups:         -1,
+				MaxReplicasPerGroup:   3,
+				MaxTotalReplicas:      3,
+				MaxCollections:        -1,
+				MaxKeys:               -1,
+				MaxStorageBytes:       1 << 30, // 1 GiB
+				MaxDatabaseSizeBytes:  -1,
+				MaxUsers:              -1,
+				MaxRoles:              -1,
+				MaxCertificates:       -1,
+				MaxBackups:            -1,
+				MaxVectorDims:         -1,
+				MaxTSMetrics:          -1,
+				MaxDedicatedWALGroups: -1,
+				MaxSQLiteDatabases:    -1,
+				SystemBarrierQuota:    0,
 			},
 			DefaultEntitlements: TenantEntitlementDefaults{
 				AllowedIsolationModes: []string{quota.IsolationModePrefix},

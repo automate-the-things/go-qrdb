@@ -486,12 +486,12 @@ func TestKVUpdateQuotas_Success(t *testing.T) {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 
-	q := &quota.Quotas{MaxKeys: 1000}
+	q := &quota.Quotas{MaxKeys: new(int64(1000))}
 	info, err := svc.UpdateQuotas(ctx, "acme", q)
 	if err != nil {
 		t.Fatalf("UpdateQuotas: %v", err)
 	}
-	if info.Quotas == nil || info.Quotas.MaxKeys != 1000 {
+	if info.Quotas == nil || *info.Quotas.MaxKeys != 1000 {
 		t.Fatalf("want MaxKeys=1000, got %v", info.Quotas)
 	}
 }
@@ -520,7 +520,7 @@ func TestKVUpdateQuotas_NotFound(t *testing.T) {
 	ctx := context.Background()
 	svc := newKVService(t)
 
-	_, err := svc.UpdateQuotas(ctx, "missing", &quota.Quotas{MaxKeys: 10})
+	_, err := svc.UpdateQuotas(ctx, "missing", &quota.Quotas{MaxKeys: new(int64(10))})
 	if !errors.Is(err, ErrTenantNotFound) {
 		t.Fatalf("want ErrTenantNotFound, got %v", err)
 	}
