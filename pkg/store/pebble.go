@@ -164,6 +164,11 @@ type PebbleStateMachine struct {
 	// builds in the apply batch too (go-qrdb#2677).
 	batchReplacements map[string]bool
 
+	// batchBuilt holds the name of each index a strict create of the running
+	// Update built in its apply batch (refillInBatch), which decides what a
+	// later text create of the name reads (readsBatchBuild).
+	batchBuilt map[string]bool
+
 	// ts is the time-series storage engine. Nil if not configured.
 	ts *timeseries.Storage
 	// reader is the database's storage view, built once by Open and
@@ -3867,10 +3872,11 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 	// rescoped has the replacement refused when two records of the scope hold
 	// one value of a unique index.
 	rescoped := false
-	// The replacement reads the store (replaceIndex), so the create runs under one admission throughout: the update's own, so a
-	// quiesce gate that closes while the update drains does not abort a
-	// create the drain is waiting for. An actual seal refuses the create
-	// before it reads or changes anything.
+	// The replacement reads the store (replaceIndex), so the create runs
+	// under one admission throughout: the update's own, so a quiesce gate
+	// that closes while the update drains does not abort a create the drain
+	// is waiting for. An actual seal refuses the create before it reads or
+	// changes anything.
 	adm, release, err := s.indexAdmission()
 	if err != nil {
 		return sm.Result{}, nil, err
@@ -3894,9 +3900,10 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 	// value-ordered path below that stages the rebuild with its catalog
 	// record in the apply batch. A create without the flag applies the rules
 	// every member applied before the flag, whatever index it applies over,
-	// so a member that predates the flag reaches the same state. Both read
-	// the records through the apply batch (replaceIndex). The catalog record carries the flag, so a restore knows the revised form
-	// built the index. The flag covers text indexes only: a numeric create
+	// so a member that predates the flag reaches the same state. The form
+	// also decides which records the create reads (refillView, rescopeView).
+	// The catalog record carries the flag, so a restore knows the revised
+	// form built the index. The flag covers text indexes only: a numeric create
 	// carrying it applies the rules a create without it applies.
 	revised := opts.KeyOrderRecord && valueType != index.IndexValueTypeNumeric
 	// The shard's index cap is checked against the index set the create
@@ -4350,14 +4357,15 @@ func pebbleIndexCreatePayload(cmd []byte) ([]byte, bool) {
 	return cmd[1:], true
 }
 
-// unbindIndexes ends the record of the Update that is ending
-// (bindReplacements), so no create of a later Update builds where this one's
-// entries had it build. No index served is bound to the batch: the Update's
+// unbindIndexes ends the records of the Update that is ending
+// (bindReplacements, batchBuilt), so no create of a later Update builds or
+// reads where this one's entries had it do so. No index served is bound to the batch: the Update's
 // index writes are staged through views of it (updateIndexes), and a failed
 // Update's undo (stageIndexChange) puts back every index the Update replaced
 // or dropped.
 func (s *PebbleStateMachine) unbindIndexes() {
 	s.batchReplacements = nil
+	s.batchBuilt = nil
 }
 
 // noteDropped records that the update in progress staged in batch the
@@ -4596,9 +4604,8 @@ func backfillPut(put func(key, value []byte) error, strict bool, key, value []by
 // the seal's error, so the create publishes no index missing the entries
 // the seal cut off. The backfill re-checks adm, the create's admission,
 // every backfillSealStride keys and once before it returns. It reads the
-// records from src, the create's update batch (replaceIndex), so a record an
-// earlier entry of the same update wrote is indexed and one it deleted is
-// not.
+// records from src, the create's update batch or committed storage, as the
+// form of the command decides (refillView).
 //
 // A strict backfill, a value-ordered text create of the revised form
 // staged in the apply batch (pebbleHandleIndexCreate), returns a scan,

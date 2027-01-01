@@ -53,12 +53,9 @@ type indexReplacement struct {
 // store holds under name. It is the only code that does either for a create
 // or a drop.
 //
-// The duplicate checks and the refill read the records through batch, the
-// Update's indexed apply batch, whatever form the command has. They see
-// every delete and put an earlier entry of the same Update staged, so the
-// index holds an entry for each live record and none for a deleted one, and
-// the command leaves the state it leaves when each entry of the log is
-// applied in an Update of its own.
+// The form of the command decides which records the duplicate checks and the
+// refill read: those of batch, the Update's indexed apply batch, or those of
+// committed storage (rescopeView, refillView).
 //
 // The replaced entries stay the ones a reopen serves until batch commits.
 // The new entries are staged in batch, or, where nothing in the Update
@@ -68,8 +65,12 @@ type indexReplacement struct {
 // (recoverAbandonedBuilds).
 //
 // refusal is the result of a create refused for a duplicate, before anything
-// is cleared or written; it is nil for a replacement that was made.
+// is cleared or written; it is nil for a replacement that was made. A nil
+// batch is refused with an indexBindError, before anything is read.
 func (s *PebbleStateMachine) replaceIndex(batch *pebble.Batch, adm *pebbleStorage.Admission, name string, def *indexReplacement) (refusal *sm.Result, err error) {
+	if batch == nil {
+		return nil, &indexBindError{Name: name}
+	}
 	if def == nil {
 		return nil, s.clearIndex(batch, adm, name)
 	}
@@ -79,7 +80,7 @@ func (s *PebbleStateMachine) replaceIndex(batch *pebble.Batch, adm *pebbleStorag
 	if def.rescoped {
 		// Only a flagged rescope scans the strict range: a numeric create
 		// changing type and scope is refilled over the ordinary one.
-		conflict, err := s.rescopeHasDuplicates(batch, def.field, def.scope, engine.UniqueCheckConfig(cfg, valueType, opts), opts.Rescope && opts.UniqueStrict)
+		conflict, err := s.rescopeHasDuplicates(s.rescopeView(batch, name, def), def.field, def.scope, engine.UniqueCheckConfig(cfg, valueType, opts), opts.Rescope && opts.UniqueStrict)
 		if err != nil {
 			return nil, err
 		}
@@ -167,10 +168,50 @@ func (s *PebbleStateMachine) clearIndex(batch *pebble.Batch, adm *pebbleStorage.
 	return nil
 }
 
+// refillView returns the reader a create of index name takes its records
+// from: batch, the indexed apply batch, for a create applied with
+// protocol.IndexCreateOptions.KeyOrder, so its entries follow the deletes and
+// puts earlier entries of the same Update staged, and for a text create of a
+// name a strict create of the same Update built (batchBuilt). A command
+// without the flag applies with it over an ordered index
+// (indexdef.KeepTextEncoding); otherwise it reads committed storage: a
+// command form keeps the rules it was proposed under, so members of every
+// release that apply it reach one state (docs/SPEC.md, index-key-order).
+func (s *PebbleStateMachine) refillView(batch *pebble.Batch, name string, def *indexReplacement) pebble.Reader {
+	if def.opts.KeyOrder || s.readsBatchBuild(name, def) {
+		return batch
+	}
+	return s.db
+}
+
+// rescopeView returns the reader the rescope check of a create of index name
+// reads (indexReplacement.rescoped): batch for a strict create, for a text
+// create of a name a strict create of the same Update built, and for a
+// numeric create without Rescope, which checks what its refill reads. The
+// check of any other rescope reads committed storage, with KeyOrder too, as
+// refillView says of a command form.
+func (s *PebbleStateMachine) rescopeView(batch *pebble.Batch, name string, def *indexReplacement) pebble.Reader {
+	if def.strict || s.readsBatchBuild(name, def) {
+		return batch
+	}
+	if !def.opts.Rescope {
+		return s.refillView(batch, name, def)
+	}
+	return s.db
+}
+
+// readsBatchBuild reports whether def is a text create of a name a strict
+// create earlier in the same Update built: it replaces entries the batch
+// alone holds, so it reads the records that create read.
+func (s *PebbleStateMachine) readsBatchBuild(name string, def *indexReplacement) bool {
+	return s.batchBuilt[name] && engine.IndexCreateValueType(def.opts) != index.IndexValueTypeNumeric
+}
+
 // replacementPath decides where a create of index name builds its entries:
 // staged in the update batch (inBatch), or committed ahead of it in bounded
 // chunks, over a backup of the entries it replaces when there are any
-// (inPlace). Every path reads the same records and leaves the same entries.
+// (inPlace). The path does not change which records the create reads
+// (refillView), so either leaves the same entries.
 //
 // The batch holds the build of a strict create, whose crash or failed commit
 // leaves nothing of it (go-qrdb#2633); of a create whose key range overlaps
@@ -216,7 +257,13 @@ func (s *PebbleStateMachine) refillInBatch(batch *pebble.Batch, adm *pebbleStora
 		return err
 	}
 	s.noteDropped(batch, name)
-	return s.backfillEntries(batch, view.Put, def.field, def.scope, adm, def.strict, def.strict && def.opts.UniqueStrict)
+	if def.strict {
+		if s.batchBuilt == nil {
+			s.batchBuilt = make(map[string]bool)
+		}
+		s.batchBuilt[name] = true
+	}
+	return s.backfillEntries(s.refillView(batch, name, def), view.Put, def.field, def.scope, adm, def.strict, def.strict && def.opts.UniqueStrict)
 }
 
 // refillInChunks commits idx's entries at def to storage ahead of the
@@ -256,7 +303,7 @@ func (s *PebbleStateMachine) refillInChunks(batch *pebble.Batch, adm *pebbleStor
 	}
 	chunks := &backfillChunks{db: s.db, idx: idx, adm: adm, update: batch}
 	defer chunks.close()
-	err := s.backfillEntries(batch, chunks.put, def.field, def.scope, adm, false, false)
+	err := s.backfillEntries(s.refillView(batch, name, def), chunks.put, def.field, def.scope, adm, false, false)
 	if err == nil {
 		err = chunks.flush()
 	}
@@ -279,9 +326,8 @@ func (s *PebbleStateMachine) refillInChunks(batch *pebble.Batch, adm *pebbleStor
 // the range outside the batch and a failed commit leaves none of them
 // (go-qrdb#2677).
 //
-// Recording a name changes only where entries are written: every create
-// reads the batch over committed storage, so it reaches the same index
-// either way.
+// Recording a name changes only where entries are written, not which records
+// a create reads (refillView), so it reaches the same index either way.
 func (s *PebbleStateMachine) bindReplacements(entries []sm.Entry) {
 	s.batchReplacements = nil
 	for _, e := range entries {

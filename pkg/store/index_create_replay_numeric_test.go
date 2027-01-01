@@ -29,9 +29,7 @@ import (
 // (mergeBaseHandleIndexCreate) and through the current one, then reopens
 // both stores and recovers both from a snapshot that holds no index. It
 // fails unless both leave the same results, write refusals, catalog
-// records, index answers and index lists after every step, and unless the
-// current handler leaves for the whole log in one Update what the merge
-// base leaves for a command per Update (go-qrdb#2639, go-qrdb#1821).
+// records, index answers and index lists after every step (go-qrdb#2639).
 func TestIndexCreateReplay_MergeBaseNumeric(t *testing.T) {
 	numeric := protocol.IndexCreateOptions{Numeric: true, KeyOrder: true, Catalog: true}
 	flagged := numeric
@@ -67,10 +65,10 @@ func TestIndexCreateReplay_MergeBaseNumeric(t *testing.T) {
 	snapshot := openExtendedStore(t)
 	applyExtEntries(t, snapshot, []sm.Entry{replayPut(t, 1, "doc/0", "7"), replayPut(t, 2, "doc/4", "8")})
 
-	// run replays steps through one handler, reopens the store and recovers
-	// it from the snapshot. It returns the state after every step, or with
-	// whole only the state after the last, with the results of all steps.
-	run := func(t *testing.T, mergeBase, whole bool, steps [][]sm.Entry) []string {
+	// run replays the log through one handler, a command per Update or the
+	// whole log in one Update, reopens the store and recovers it from the
+	// snapshot, and returns the state after every step.
+	run := func(t *testing.T, mergeBase, oneUpdate bool) []string {
 		t.Helper()
 		dir := filepath.Join(t.TempDir(), "db")
 		open := func() *PebbleStateMachine {
@@ -84,13 +82,16 @@ func TestIndexCreateReplay_MergeBaseNumeric(t *testing.T) {
 			}
 			return s
 		}
-		s := open()
-		var out []string
-		if whole {
-			out = []string{replayLog(t, s, steps)}
-		} else {
-			out = replay(t, s, steps)
+		steps := log
+		if oneUpdate {
+			var all []sm.Entry
+			for _, step := range log {
+				all = append(all, step...)
+			}
+			steps = [][]sm.Entry{all}
 		}
+		s := open()
+		out := replay(t, s, steps)
 		if err := s.Close(context.Background()); err != nil {
 			t.Fatalf("Close: %v", err)
 		}
@@ -105,23 +106,14 @@ func TestIndexCreateReplay_MergeBaseNumeric(t *testing.T) {
 		})...)
 	}
 
-	var all []sm.Entry
-	for _, step := range log {
-		all = append(all, step...)
-	}
-	for _, tc := range []struct {
-		name string
-		// whole compares the state after the whole log only.
-		whole               bool
-		mergeBase, replayed [][]sm.Entry
-	}{
-		{name: "a command per update", mergeBase: perCommand(log), replayed: perCommand(log)},
-		{name: "puts and create in one update", whole: true, mergeBase: perCommand(log), replayed: log},
-		{name: "the log in one update", whole: true, mergeBase: perCommand(log), replayed: [][]sm.Entry{all}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			want := run(t, true, tc.whole, tc.mergeBase)
-			got := run(t, false, tc.whole, tc.replayed)
+	for _, oneUpdate := range []bool{false, true} {
+		name := "a command per update"
+		if oneUpdate {
+			name = "the log in one update"
+		}
+		t.Run(name, func(t *testing.T) {
+			want := run(t, true, oneUpdate)
+			got := run(t, false, oneUpdate)
 			if len(got) != len(want) {
 				t.Fatalf("current handler left %d states, merge base %d", len(got), len(want))
 			}
