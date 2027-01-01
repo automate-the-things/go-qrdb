@@ -178,6 +178,18 @@ legacy token; against v0.14.0 that case fails. Whether a release that
 accepts the legacy token can replace this copy is an open owner question
 (question 6 of the row's plan).
 
+## TLS and early data
+
+Not a patch: go-qrdb's own rule (SPEC row `tls13-only`), which upstream does
+not have to share. `Server` listens with `quic.Listen`, not
+`quic.ListenEarly`, and refuses a `QUICConfig` that sets `Allow0RTT`, so it
+accepts no early data and serves a connection only after its handshake.
+Where the caller gives no TLS configuration, `Server.ListenAndServeTLS` and
+`Transport.Dial` build one with `pkg/tlsconfig`, with the h3 ALPN. The tests
+are in `server_tls_test.go`. go-qrdb's REST server hands its own accepted
+connections to `ServeQUICConn` and uses none of this, so the rule does not
+hold up "Dropping this copy".
+
 ## Tests
 
 `TestSessionManagerBufferedStreamCaps` and
