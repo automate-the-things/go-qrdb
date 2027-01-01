@@ -11,9 +11,10 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package main
+package certreload
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -26,6 +27,8 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -95,15 +98,15 @@ func testLogger() *slog.Logger {
 }
 
 // ---------------------------------------------------------------------------
-// TestCertReloader_InitialLoad
+// TestReloader_InitialLoad
 // ---------------------------------------------------------------------------
 
-func TestCertReloader_InitialLoad(t *testing.T) {
+func TestReloader_InitialLoad(t *testing.T) {
 	dir := t.TempDir()
 	certPEM, keyPEM := testCertPair(t)
 	certPath, keyPath := writeCertFiles(t, dir, certPEM, keyPEM)
 
-	r, err := NewCertReloader(certPath, keyPath, testLogger())
+	r, err := New(certPath, keyPath, testLogger())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = r.Stop() })
 
@@ -118,10 +121,10 @@ func TestCertReloader_InitialLoad(t *testing.T) {
 		"loaded certificate DER bytes must match the original")
 }
 
-// TestCertReloader_SeparateDirectories verifies the reloader watches both
+// TestReloader_SeparateDirectories verifies the reloader watches both
 // parent directories when the cert and key live under different paths (a common
 // Kubernetes secret layout), exercising the keyDir != certDir watch branch.
-func TestCertReloader_SeparateDirectories(t *testing.T) {
+func TestReloader_SeparateDirectories(t *testing.T) {
 	certPEM, keyPEM := testCertPair(t)
 	certDir := t.TempDir()
 	keyDir := t.TempDir()
@@ -130,14 +133,14 @@ func TestCertReloader_SeparateDirectories(t *testing.T) {
 	require.NoError(t, os.WriteFile(certPath, certPEM, 0o600))
 	require.NoError(t, os.WriteFile(keyPath, keyPEM, 0o600))
 
-	r, err := NewCertReloader(certPath, keyPath, testLogger())
+	r, err := New(certPath, keyPath, testLogger())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = r.Stop() })
 
 	require.NotNil(t, r.cert.Load(), "initial certificate must be loaded")
 }
 
-func TestCertReloader_InitialLoad_InvalidCert(t *testing.T) {
+func TestReloader_InitialLoad_InvalidCert(t *testing.T) {
 	dir := t.TempDir()
 
 	certPath := filepath.Join(dir, "bad.crt")
@@ -145,36 +148,36 @@ func TestCertReloader_InitialLoad_InvalidCert(t *testing.T) {
 	require.NoError(t, os.WriteFile(certPath, []byte("not-a-cert"), 0o600))
 	require.NoError(t, os.WriteFile(keyPath, []byte("not-a-key"), 0o600))
 
-	_, err := NewCertReloader(certPath, keyPath, testLogger())
+	_, err := New(certPath, keyPath, testLogger())
 	require.Error(t, err)
 
-	var reloadErr *CertReloadError
-	assert.True(t, errors.As(err, &reloadErr), "error must be CertReloadError")
+	var reloadErr *Error
+	assert.True(t, errors.As(err, &reloadErr), "error must be *Error")
 }
 
-func TestCertReloader_InitialLoad_MissingFile(t *testing.T) {
+func TestReloader_InitialLoad_MissingFile(t *testing.T) {
 	dir := t.TempDir()
 
 	certPath := filepath.Join(dir, "nonexistent.crt")
 	keyPath := filepath.Join(dir, "nonexistent.key")
 
-	_, err := NewCertReloader(certPath, keyPath, testLogger())
+	_, err := New(certPath, keyPath, testLogger())
 	require.Error(t, err)
 
-	var reloadErr *CertReloadError
-	assert.True(t, errors.As(err, &reloadErr), "error must be CertReloadError")
+	var reloadErr *Error
+	assert.True(t, errors.As(err, &reloadErr), "error must be *Error")
 }
 
 // ---------------------------------------------------------------------------
-// TestCertReloader_GetCertificate
+// TestReloader_GetCertificate
 // ---------------------------------------------------------------------------
 
-func TestCertReloader_GetCertificate(t *testing.T) {
+func TestReloader_GetCertificate(t *testing.T) {
 	dir := t.TempDir()
 	certPEM, keyPEM := testCertPair(t)
 	certPath, keyPath := writeCertFiles(t, dir, certPEM, keyPEM)
 
-	r, err := NewCertReloader(certPath, keyPath, testLogger())
+	r, err := New(certPath, keyPath, testLogger())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = r.Stop() })
 
@@ -189,12 +192,12 @@ func TestCertReloader_GetCertificate(t *testing.T) {
 		"GetCertificate must return the currently loaded cert")
 }
 
-func TestCertReloader_GetCertificate_WithClientHello(t *testing.T) {
+func TestReloader_GetCertificate_WithClientHello(t *testing.T) {
 	dir := t.TempDir()
 	certPEM, keyPEM := testCertPair(t)
 	certPath, keyPath := writeCertFiles(t, dir, certPEM, keyPEM)
 
-	r, err := NewCertReloader(certPath, keyPath, testLogger())
+	r, err := New(certPath, keyPath, testLogger())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = r.Stop() })
 
@@ -204,12 +207,12 @@ func TestCertReloader_GetCertificate_WithClientHello(t *testing.T) {
 	require.NotNil(t, cert, "GetCertificate must work with non-nil ClientHelloInfo")
 }
 
-func TestCertReloader_GetClientCertificate(t *testing.T) {
+func TestReloader_GetClientCertificate(t *testing.T) {
 	dir := t.TempDir()
 	certPEM, keyPEM := testCertPair(t)
 	certPath, keyPath := writeCertFiles(t, dir, certPEM, keyPEM)
 
-	r, err := NewCertReloader(certPath, keyPath, testLogger())
+	r, err := New(certPath, keyPath, testLogger())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = r.Stop() })
 
@@ -224,12 +227,12 @@ func TestCertReloader_GetClientCertificate(t *testing.T) {
 		"GetClientCertificate must present the currently loaded cert")
 }
 
-func TestCertReloader_GetClientCertificate_AfterReload(t *testing.T) {
+func TestReloader_GetClientCertificate_AfterReload(t *testing.T) {
 	dir := t.TempDir()
 	origCert, origKey := testCertPair(t)
 	certPath, keyPath := writeCertFiles(t, dir, origCert, origKey)
 
-	r, err := NewCertReloader(certPath, keyPath, testLogger())
+	r, err := New(certPath, keyPath, testLogger())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = r.Stop() })
 
@@ -249,15 +252,15 @@ func TestCertReloader_GetClientCertificate_AfterReload(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// TestCertReloader_Reload
+// TestReloader_Reload
 // ---------------------------------------------------------------------------
 
-func TestCertReloader_Reload(t *testing.T) {
+func TestReloader_Reload(t *testing.T) {
 	dir := t.TempDir()
 	origCert, origKey := testCertPair(t)
 	certPath, keyPath := writeCertFiles(t, dir, origCert, origKey)
 
-	r, err := NewCertReloader(certPath, keyPath, testLogger())
+	r, err := New(certPath, keyPath, testLogger())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = r.Stop() })
 
@@ -279,12 +282,12 @@ func TestCertReloader_Reload(t *testing.T) {
 		"after Reload the new certificate must be served")
 }
 
-func TestCertReloader_Reload_PreservesOldOnError(t *testing.T) {
+func TestReloader_Reload_PreservesOldOnError(t *testing.T) {
 	dir := t.TempDir()
 	origCert, origKey := testCertPair(t)
 	certPath, keyPath := writeCertFiles(t, dir, origCert, origKey)
 
-	r, err := NewCertReloader(certPath, keyPath, testLogger())
+	r, err := New(certPath, keyPath, testLogger())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = r.Stop() })
 
@@ -297,7 +300,7 @@ func TestCertReloader_Reload_PreservesOldOnError(t *testing.T) {
 	err = r.Reload()
 	require.Error(t, err)
 
-	var reloadErr *CertReloadError
+	var reloadErr *Error
 	assert.True(t, errors.As(err, &reloadErr))
 
 	// The original certificate must still be served.
@@ -308,15 +311,15 @@ func TestCertReloader_Reload_PreservesOldOnError(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// TestCertReloader_FileWatch
+// TestReloader_FileWatch
 // ---------------------------------------------------------------------------
 
-func TestCertReloader_FileWatch(t *testing.T) {
+func TestReloader_FileWatch(t *testing.T) {
 	dir := t.TempDir()
 	origCert, origKey := testCertPair(t)
 	certPath, keyPath := writeCertFiles(t, dir, origCert, origKey)
 
-	r, err := NewCertReloader(certPath, keyPath, testLogger())
+	r, err := New(certPath, keyPath, testLogger())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = r.Stop() })
 
@@ -340,12 +343,12 @@ func TestCertReloader_FileWatch(t *testing.T) {
 		"auto-reloaded certificate must match the newly written files")
 }
 
-func TestCertReloader_FileWatch_IgnoresUnrelatedFiles(t *testing.T) {
+func TestReloader_FileWatch_IgnoresUnrelatedFiles(t *testing.T) {
 	dir := t.TempDir()
 	origCert, origKey := testCertPair(t)
 	certPath, keyPath := writeCertFiles(t, dir, origCert, origKey)
 
-	r, err := NewCertReloader(certPath, keyPath, testLogger())
+	r, err := New(certPath, keyPath, testLogger())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = r.Stop() })
 
@@ -363,15 +366,15 @@ func TestCertReloader_FileWatch_IgnoresUnrelatedFiles(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// TestCertReloader_InvalidCert (Reload with bad data)
+// TestReloader_InvalidCert (Reload with bad data)
 // ---------------------------------------------------------------------------
 
-func TestCertReloader_InvalidCert(t *testing.T) {
+func TestReloader_InvalidCert(t *testing.T) {
 	dir := t.TempDir()
 	origCert, origKey := testCertPair(t)
 	certPath, keyPath := writeCertFiles(t, dir, origCert, origKey)
 
-	r, err := NewCertReloader(certPath, keyPath, testLogger())
+	r, err := New(certPath, keyPath, testLogger())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = r.Stop() })
 
@@ -384,7 +387,7 @@ func TestCertReloader_InvalidCert(t *testing.T) {
 	err = r.Reload()
 	require.Error(t, err)
 
-	var reloadErr *CertReloadError
+	var reloadErr *Error
 	require.True(t, errors.As(err, &reloadErr))
 	assert.Contains(t, reloadErr.Error(), "TLS certificate reload failed")
 
@@ -394,12 +397,12 @@ func TestCertReloader_InvalidCert(t *testing.T) {
 	assert.Equal(t, origLoaded.Certificate, current.Certificate)
 }
 
-func TestCertReloader_InvalidCert_MismatchedKeyPair(t *testing.T) {
+func TestReloader_InvalidCert_MismatchedKeyPair(t *testing.T) {
 	dir := t.TempDir()
 	origCert, origKey := testCertPair(t)
 	certPath, keyPath := writeCertFiles(t, dir, origCert, origKey)
 
-	r, err := NewCertReloader(certPath, keyPath, testLogger())
+	r, err := New(certPath, keyPath, testLogger())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = r.Stop() })
 
@@ -410,20 +413,20 @@ func TestCertReloader_InvalidCert_MismatchedKeyPair(t *testing.T) {
 	err = r.Reload()
 	require.Error(t, err)
 
-	var reloadErr *CertReloadError
+	var reloadErr *Error
 	assert.True(t, errors.As(err, &reloadErr))
 }
 
 // ---------------------------------------------------------------------------
-// TestCertReloader_Stop
+// TestReloader_Stop
 // ---------------------------------------------------------------------------
 
-func TestCertReloader_Stop(t *testing.T) {
+func TestReloader_Stop(t *testing.T) {
 	dir := t.TempDir()
 	certPEM, keyPEM := testCertPair(t)
 	certPath, keyPath := writeCertFiles(t, dir, certPEM, keyPEM)
 
-	r, err := NewCertReloader(certPath, keyPath, testLogger())
+	r, err := New(certPath, keyPath, testLogger())
 	require.NoError(t, err)
 
 	require.NoError(t, r.Stop())
@@ -434,12 +437,12 @@ func TestCertReloader_Stop(t *testing.T) {
 	require.NotNil(t, cert)
 }
 
-func TestCertReloader_Stop_Idempotent(t *testing.T) {
+func TestReloader_Stop_Idempotent(t *testing.T) {
 	dir := t.TempDir()
 	certPEM, keyPEM := testCertPair(t)
 	certPath, keyPath := writeCertFiles(t, dir, certPEM, keyPEM)
 
-	r, err := NewCertReloader(certPath, keyPath, testLogger())
+	r, err := New(certPath, keyPath, testLogger())
 	require.NoError(t, err)
 
 	require.NoError(t, r.Stop())
@@ -451,12 +454,98 @@ func TestCertReloader_Stop_Idempotent(t *testing.T) {
 	})
 }
 
-func TestCertReloader_Stop_NoReloadAfterStop(t *testing.T) {
+// TestReloader_New_DirectoryGone removes one of the two directories after the
+// pair was read and before it is watched. The key is a named pipe, so the
+// removal happens while New waits for the key.
+func TestReloader_New_DirectoryGone(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		gone func(certDir, keyDir string) string
+	}{
+		{"certificate", func(certDir, _ string) string { return certDir }},
+		{"key", func(_, keyDir string) string { return keyDir }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			certPEM, keyPEM := testCertPair(t)
+			certDir, keyDir := filepath.Join(t.TempDir(), "certs"), filepath.Join(t.TempDir(), "keys")
+			require.NoError(t, os.Mkdir(certDir, 0o700))
+			require.NoError(t, os.Mkdir(keyDir, 0o700))
+			certPath, keyPath := filepath.Join(certDir, "tls.crt"), filepath.Join(keyDir, "tls.key")
+			require.NoError(t, os.WriteFile(certPath, certPEM, 0o600))
+			require.NoError(t, syscall.Mkfifo(keyPath, 0o600))
+			gone := tc.gone(certDir, keyDir)
+
+			written := make(chan error, 1)
+			go func() {
+				pipe, err := os.OpenFile(keyPath, os.O_WRONLY, 0)
+				if err != nil {
+					written <- err
+					return
+				}
+				err = os.RemoveAll(gone)
+				_, writeErr := pipe.Write(keyPEM)
+				written <- errors.Join(err, writeErr, pipe.Close())
+			}()
+
+			r, err := New(certPath, keyPath, testLogger())
+			require.NoError(t, <-written)
+			require.Nil(t, r)
+			var reloadErr *Error
+			require.ErrorAs(t, err, &reloadErr)
+			assert.Equal(t, gone, reloadErr.Path)
+			assert.ErrorIs(t, err, os.ErrNotExist)
+		})
+	}
+}
+
+// TestReloader_New_WorkingDirectoryGone gives a relative path, which cannot be
+// resolved once the working directory was removed.
+func TestReloader_New_WorkingDirectoryGone(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "gone")
+	require.NoError(t, os.Mkdir(dir, 0o700))
+	t.Chdir(dir)
+	require.NoError(t, os.Remove(dir))
+
+	for relative, paths := range map[string][2]string{
+		"tls.crt": {"tls.crt", "/tls.key"},
+		"tls.key": {"/tls.crt", "tls.key"},
+	} {
+		r, err := New(paths[0], paths[1], testLogger())
+		require.Nil(t, r)
+		var reloadErr *Error
+		require.ErrorAs(t, err, &reloadErr)
+		assert.Equal(t, relative, reloadErr.Path)
+	}
+}
+
+func TestReloader_Stop_Concurrent(t *testing.T) {
+	certPEM, keyPEM := testCertPair(t)
+	certPath, keyPath := writeCertFiles(t, t.TempDir(), certPEM, keyPEM)
+	r, err := New(certPath, keyPath, testLogger())
+	require.NoError(t, err)
+
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() { assert.NoError(t, r.Stop()) })
+	}
+	wg.Wait()
+}
+
+func TestReloader_NilLoggerIsTheDefault(t *testing.T) {
+	certPEM, keyPEM := testCertPair(t)
+	certPath, keyPath := writeCertFiles(t, t.TempDir(), certPEM, keyPEM)
+	r, err := New(certPath, keyPath, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = r.Stop() })
+	require.NoError(t, r.Reload())
+}
+
+func TestReloader_Stop_NoReloadAfterStop(t *testing.T) {
 	dir := t.TempDir()
 	origCert, origKey := testCertPair(t)
 	certPath, keyPath := writeCertFiles(t, dir, origCert, origKey)
 
-	r, err := NewCertReloader(certPath, keyPath, testLogger())
+	r, err := New(certPath, keyPath, testLogger())
 	require.NoError(t, err)
 
 	origLoaded := r.cert.Load()
@@ -475,12 +564,119 @@ func TestCertReloader_Stop_NoReloadAfterStop(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// TestCertReloader_CertReloadError
+// Reloader watch: debounce Reload error path
+//
+// When the watched cert file is overwritten with invalid data, the
+// debounce timer fires and Reload fails. This covers the error branch
+// inside the debounce callback.
 // ---------------------------------------------------------------------------
 
-func TestCertReloadError_Error(t *testing.T) {
+// recordingHandler is a test-only slog.Handler that sends each record's
+// message on a buffered channel, so a test can wait for the watch goroutine
+// to log a given message instead of sleeping. A full channel drops the
+// message rather than blocking the logger.
+type recordingHandler struct {
+	messages chan string
+}
+
+func newRecordingHandler() *recordingHandler {
+	return &recordingHandler{messages: make(chan string, 64)}
+}
+
+func (h *recordingHandler) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h *recordingHandler) Handle(_ context.Context, r slog.Record) error {
+	select {
+	case h.messages <- r.Message:
+	default:
+	}
+	return nil
+}
+
+func (h *recordingHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+
+func (h *recordingHandler) WithGroup(string) slog.Handler { return h }
+
+// waitFor blocks until msg is logged, skipping other messages, and fails
+// the test if it is not logged within 5 s.
+func (h *recordingHandler) waitFor(t *testing.T, msg string) {
+	t.Helper()
+	timeout := time.After(5 * time.Second)
+	for {
+		select {
+		case got := <-h.messages:
+			if got == msg {
+				return
+			}
+		case <-timeout:
+			t.Fatalf("log message %q never recorded", msg)
+		}
+	}
+}
+
+func TestReloader_FileWatch_DebounceReloadError(t *testing.T) {
+	dir := t.TempDir()
+	certPEM, keyPEM := testCertPair(t)
+	certPath, keyPath := writeCertFiles(t, dir, certPEM, keyPEM)
+
+	h := newRecordingHandler()
+	r, err := New(certPath, keyPath, slog.New(h))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = r.Stop() })
+
+	origLoaded := r.cert.Load()
+
+	// Overwrite the cert file with invalid data to make the debounced
+	// Reload fail. Write to both files to ensure the fsnotify event fires.
+	require.NoError(t, os.WriteFile(certPath, []byte("invalid-cert"), 0o600))
+	require.NoError(t, os.WriteFile(keyPath, []byte("invalid-key"), 0o600))
+
+	// Wait for the debounced Reload to report its failure.
+	h.waitFor(t, "debounced reload failed")
+
+	// The original certificate must still be served because the reload
+	// failed and the old cert is preserved.
+	current := r.cert.Load()
+	assert.Equal(t, origLoaded.Certificate, current.Certificate,
+		"failed debounce reload must preserve the original certificate")
+}
+
+// ---------------------------------------------------------------------------
+// Reloader watch: watcher.Errors path
+//
+// Sends an error through the fsnotify watcher's Errors channel to exercise
+// the error logging branch in the watch goroutine.
+// ---------------------------------------------------------------------------
+
+func TestReloader_FileWatch_WatcherError(t *testing.T) {
+	dir := t.TempDir()
+	certPEM, keyPEM := testCertPair(t)
+	certPath, keyPath := writeCertFiles(t, dir, certPEM, keyPEM)
+
+	h := newRecordingHandler()
+	r, err := New(certPath, keyPath, slog.New(h))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = r.Stop() })
+
+	// Send a synthetic error through the watcher's error channel.
+	r.watcher.Errors <- errors.New("synthetic watcher error")
+
+	// Wait for the watch goroutine to log the error.
+	h.waitFor(t, "filesystem watcher error")
+
+	// The reloader should still be functional.
+	cert, err := r.GetCertificate(nil)
+	require.NoError(t, err)
+	require.NotNil(t, cert)
+}
+
+// ---------------------------------------------------------------------------
+// TestError
+// ---------------------------------------------------------------------------
+
+func TestError_Error(t *testing.T) {
 	inner := errors.New("permission denied")
-	e := &CertReloadError{Path: "/etc/tls/cert.pem", Err: inner}
+	e := &Error{Path: "/etc/tls/cert.pem", Err: inner}
 
 	msg := e.Error()
 	assert.Contains(t, msg, "TLS certificate reload failed")
@@ -488,19 +684,39 @@ func TestCertReloadError_Error(t *testing.T) {
 	assert.Contains(t, msg, "permission denied")
 }
 
-func TestCertReloadError_Unwrap(t *testing.T) {
+func TestError_Unwrap(t *testing.T) {
 	inner := errors.New("io error")
-	e := &CertReloadError{Path: "/tmp/cert.pem", Err: inner}
+	e := &Error{Path: "/tmp/cert.pem", Err: inner}
 
 	assert.Equal(t, inner, e.Unwrap())
 	assert.True(t, errors.Is(e, inner))
 }
 
+func TestError_ErrorAndUnwrap(t *testing.T) {
+	inner := errors.New("file not found")
+	err := &Error{Path: "/etc/certs/node.pem", Err: inner}
+	want := `cli: TLS certificate reload failed for "/etc/certs/node.pem": file not found`
+	if err.Error() != want {
+		t.Fatalf("Error.Error() = %q, want %q", err.Error(), want)
+	}
+	if err.Unwrap() != inner {
+		t.Fatal("Error.Unwrap() did not return inner error")
+	}
+}
+
+func TestError_ErrorsIs(t *testing.T) {
+	inner := errors.New("bad certificate")
+	err := &Error{Path: "/data/tls.pem", Err: inner}
+	if !errors.Is(err, inner) {
+		t.Fatal("errors.Is() should find inner error through Unwrap")
+	}
+}
+
 // ---------------------------------------------------------------------------
-// TestCertReloader_KeyInDifferentDir
+// TestReloader_KeyInDifferentDir
 // ---------------------------------------------------------------------------
 
-func TestCertReloader_KeyInDifferentDir(t *testing.T) {
+func TestReloader_KeyInDifferentDir(t *testing.T) {
 	certDir := t.TempDir()
 	keyDir := t.TempDir()
 
@@ -511,7 +727,7 @@ func TestCertReloader_KeyInDifferentDir(t *testing.T) {
 	require.NoError(t, os.WriteFile(certPath, certPEM, 0o600))
 	require.NoError(t, os.WriteFile(keyPath, keyPEM, 0o600))
 
-	r, err := NewCertReloader(certPath, keyPath, testLogger())
+	r, err := New(certPath, keyPath, testLogger())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = r.Stop() })
 
@@ -544,10 +760,10 @@ func TestCertReloader_KeyInDifferentDir(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// TestCertReloader_FileWatch_KeyDirChange
+// TestReloader_FileWatch_KeyDirChange
 // ---------------------------------------------------------------------------
 
-func TestCertReloader_FileWatch_KeyDirChange(t *testing.T) {
+func TestReloader_FileWatch_KeyDirChange(t *testing.T) {
 	certDir := t.TempDir()
 	keyDir := t.TempDir()
 
@@ -558,7 +774,7 @@ func TestCertReloader_FileWatch_KeyDirChange(t *testing.T) {
 	require.NoError(t, os.WriteFile(certPath, origCert, 0o600))
 	require.NoError(t, os.WriteFile(keyPath, origKey, 0o600))
 
-	r, err := NewCertReloader(certPath, keyPath, testLogger())
+	r, err := New(certPath, keyPath, testLogger())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = r.Stop() })
 
