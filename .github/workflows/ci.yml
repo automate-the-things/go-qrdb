@@ -1,12 +1,15 @@
 # ci-template: v1.89.2 — canonical CI for all first-party Go repos.
 # ci-template v1.94.0, taken ahead of the full catch-up: every merge_group job is
-# hosted, whatever CI_RUNNER_POOL holds, so `balanced` and `self-hosted` steer
-# only pull requests and pushes to main. CI_QUEUE_RUNNER_LABEL is no longer read
+# hosted (but CI Gate, v1.97.0 below), whatever CI_RUNNER_POOL holds, so
+# `balanced` and `self-hosted` steer only pull requests and pushes to main. CI_QUEUE_RUNNER_LABEL is no longer read
 # here; the notes on it below describe earlier versions. Cases:
 # runner-select-tests.py part N.
 # ci-template v1.95.0, taken ahead of the full catch-up: under `balanced`, the
 # preflight of a same-repository pull request may run on a self-hosted unit,
 # the one CI_LIGHT_RUNNER names; see the job's comment.
+# ci-template v1.97.0, taken ahead of the full catch-up: the CI Gate job of a
+# merge_group run, and no other job of it, may run on that unit too, under
+# every CI_RUNNER_POOL; see the job's comment.
 # v1.89.2 (Tenant Agent order 2026-12-26 21:51Z): the Row job's limit is 25
 # minutes, not 5: on a slow path to GitHub a self-hosted checkout alone took 5
 # to 21 minutes. go-qrdb raises Signatures and CI Gate from 5 to 25 and Code
@@ -2196,6 +2199,15 @@ jobs:
               "github.run_attempt == 1 && "
               "contains(fromJSON('[\"light\",\"bigdisk\",\"bigdisk-docker\"]'), vars.CI_LIGHT_RUNNER) && "
               "fromJSON(format('[\"self-hosted\",\"linux\",\"x64\",\"{0}\",\"pr-tier\"]', vars.CI_LIGHT_RUNNER)) || ")
+          # The ci-gate job of ci.yml puts exactly this in front of its own
+          # runs-on: a self-hosted list only on the first attempt of a
+          # merge_group run, under every CI_RUNNER_POOL, and only from the
+          # same three literals. Matched whole and taken off, like LIGHT.
+          GATE_JOB = "ci-gate"
+          GATE_LIGHT = (
+              "github.server_url == 'https://github.com' && github.event_name == 'merge_group' && github.run_attempt == 1 && "
+              "contains(fromJSON('[\"light\",\"bigdisk\",\"bigdisk-docker\"]'), vars.CI_LIGHT_RUNNER) && "
+              "fromJSON(format('[\"self-hosted\",\"linux\",\"x64\",\"{0}\",\"pr-tier\"]', vars.CI_LIGHT_RUNNER)) || ")
 
 
           def pre_base(sel):
@@ -2381,10 +2393,10 @@ jobs:
                               elif key == "if":
                                   cond = body(lines, k, inline)
                           where = f"{path}:{job}"
-                          if ro is not None and path.replace("\\", "/").rsplit("/", 1)[-1] in SEL_FILES and job == PRE_JOB:
-                              ro = ro.replace(OPEN + " " + LIGHT, OPEN + " ", 1)
+                          if ro is not None and path.replace("\\", "/").rsplit("/", 1)[-1] in SEL_FILES and job in (PRE_JOB, GATE_JOB):
+                              ro = ro.replace(OPEN + " " + (LIGHT if job == PRE_JOB else GATE_LIGHT), OPEN + " ", 1)
                           if ro is not None and re.search(r"(?<![\w.])vars\.CI_LIGHT_RUNNER(?![\w-])", ro, re.I):
-                              bad.append(f"{where}: (c) reads CI_LIGHT_RUNNER in its runs-on outside the exact text of ci.yml's preflight job")
+                              bad.append(f"{where}: (c) reads CI_LIGHT_RUNNER in its runs-on outside the exact text of ci.yml's preflight or ci-gate job")
                               continue
                           if ro is not None and not names_release(ro):
                               # v1.43 (ruling 833): hosted first.
@@ -7400,10 +7412,15 @@ jobs:
   ci-gate:
     name: CI Gate
     # m2479 (m2475 h): the gate reads the jobs' results only: no checkout, no
-    # Go, no Docker. On the self-hosted bigdisk pool for a push to main and a
-    # same-repository PR, so it never waits in the hosted queue; hosted
-    # otherwise.
-    runs-on: ${{ fromJSON(needs.preflight.outputs.runner || '"ubuntu-latest"') }}   # v1.48 (ruling 1024)
+    # Go, no Docker.
+    # In a merge_group run this job alone takes the self-hosted unit that
+    # CI_LIGHT_RUNNER names, under every CI_RUNNER_POOL: a finished group must
+    # not wait for one short job behind the hosted jobs of the groups after it.
+    # Only a run's first attempt takes it: a run that finds no unit is
+    # cancelled and re-run, and its re-run is hosted. This job must stay as it
+    # is: it reads the needs results and has no checkout, no action, no cache
+    # and no secret.
+    runs-on: ${{ github.server_url == 'https://github.com' && github.event_name == 'merge_group' && github.run_attempt == 1 && contains(fromJSON('["light","bigdisk","bigdisk-docker"]'), vars.CI_LIGHT_RUNNER) && fromJSON(format('["self-hosted","linux","x64","{0}","pr-tier"]', vars.CI_LIGHT_RUNNER)) || fromJSON(needs.preflight.outputs.runner || '"ubuntu-latest"') }}   # v1.48 (ruling 1024)
     timeout-minutes: 25   # v1.89.2: room for a slow checkout
     # v1.53 (Tenant Agent on trusted-firmware #821): with main-{event} a newer
     # push cancels the older main run, and an always() gate then read the
