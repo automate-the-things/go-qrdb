@@ -396,7 +396,10 @@ func tenantMetadataFlag(entries []string, clear bool) (map[string]string, error)
 
 // newTenantUpdateQuotasCmd creates the "tenant update-quotas" subcommand.
 func newTenantUpdateQuotasCmd() *cobra.Command {
-	var quotas transport.TenantQuotas
+	var (
+		quotas      transport.TenantQuotas
+		layerLimits []string
+	)
 	limits := []struct {
 		flag  string
 		field **int64
@@ -424,7 +427,9 @@ func newTenantUpdateQuotasCmd() *cobra.Command {
 		Use:   "update-quotas <id>",
 		Short: "Set resource quotas for a tenant",
 		Long: "Set the resource quotas of a tenant. The flags given are the tenant's own limits from now on: " +
-			"a quota whose flag is left out is the deployment's default, 0 is none and -1 is unlimited.",
+			"a quota whose flag is left out is the deployment's default, 0 is none and -1 is unlimited.\n\n" +
+			"--limit sets the limit of a layer above the database by its name, such as media.max_streams=12. " +
+			"A layer's limit whose name is left out keeps the value it has.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			for _, limit := range limits {
@@ -437,6 +442,11 @@ func newTenantUpdateQuotasCmd() *cobra.Command {
 				}
 				*limit.field = &value
 			}
+			layers, err := tenantLayerLimits(layerLimits)
+			if err != nil {
+				return err
+			}
+			quotas.Layers = layers
 
 			resp, err := client.Tenants().UpdateTenantQuotas(cmd.Context(), &transport.UpdateTenantQuotasRequest{
 				TenantID: args[0],
@@ -453,8 +463,30 @@ func newTenantUpdateQuotasCmd() *cobra.Command {
 	for _, limit := range limits {
 		cmd.Flags().Int64(limit.flag, 0, limit.usage+" (0 = none, -1 = unlimited; left out = the deployment's default)")
 	}
+	cmd.Flags().StringArrayVar(&layerLimits, "limit", nil, "Limit of a layer as <name>=<value> (repeatable; 0 = none, -1 = unlimited; a name left out keeps its value)")
 
 	return cmd
+}
+
+// tenantLayerLimits reads the --limit entries, each <name>=<value>. A name
+// given twice is refused; no entry at all is nil.
+func tenantLayerLimits(entries []string) (map[string]int64, error) {
+	if len(entries) == 0 {
+		return nil, nil
+	}
+	out := make(map[string]int64, len(entries))
+	for _, e := range entries {
+		name, text, _ := strings.Cut(e, "=")
+		value, err := strconv.ParseInt(text, 10, 64)
+		if name == "" || err != nil {
+			return nil, &InvalidFlagValueError{Flag: "limit", Value: e, Want: "<name>=<whole number>"}
+		}
+		if _, twice := out[name]; twice {
+			return nil, &InvalidFlagValueError{Flag: "limit", Value: e, Want: "each name once"}
+		}
+		out[name] = value
+	}
+	return out, nil
 }
 
 // newTenantSetEntitlementCmd creates the "tenant set-entitlement" subcommand,
@@ -921,12 +953,46 @@ func printTenant(t transport.TenantInfo) error {
 		if len(t.Metadata) > 0 {
 			_, _ = fmt.Fprintf(outputWriter, "Metadata:   %s\n", formatTenantMetadata(t.Metadata))
 		}
+		printTenantPlan(t)
 		_, _ = fmt.Fprintf(outputWriter, "CreatedAt:  %s\n", t.CreatedAt.String())
 		_, _ = fmt.Fprintf(outputWriter, "UpdatedAt:  %s\n", t.UpdatedAt.String())
 		if t.Refusal != nil {
 			_, _ = fmt.Fprintf(outputWriter, "Refused:    %s: %s\n", t.Refusal.Code, t.Refusal.Message)
 		}
 		return nil
+	}
+}
+
+// printTenantPlan prints the tenant's plan, the change of plan that waits for
+// an answer, and the limits and entitlements of the layers in name order. A
+// name the answering node does not enforce is marked.
+func printTenantPlan(t transport.TenantInfo) {
+	if t.Plan != "" {
+		_, _ = fmt.Fprintf(outputWriter, "Plan:       %s\n", t.Plan)
+	}
+	if t.PlanRequest != nil {
+		_, _ = fmt.Fprintf(outputWriter, "Requested:  %s at %s\n", t.PlanRequest.Plan, t.PlanRequest.RequestedAt.UTC().Format(time.RFC3339))
+	}
+	mark := func(name string) string {
+		if slices.Contains(t.NotEnforced, name) {
+			return " (not enforced)"
+		}
+		return ""
+	}
+	if t.Quotas != nil {
+		for _, name := range slices.Sorted(maps.Keys(t.Quotas.Layers)) {
+			_, _ = fmt.Fprintf(outputWriter, "Limit:      %s=%d%s\n", name, t.Quotas.Layers[name], mark(name))
+		}
+	}
+	if t.Entitlements != nil {
+		for _, name := range slices.Sorted(maps.Keys(t.Entitlements.Layers)) {
+			v := t.Entitlements.Layers[name]
+			value := strconv.FormatBool(v.Granted)
+			if len(v.Names) > 0 {
+				value = strings.Join(v.Names, ",")
+			}
+			_, _ = fmt.Fprintf(outputWriter, "Entitled:   %s=%s%s\n", name, value, mark(name))
+		}
 	}
 }
 
