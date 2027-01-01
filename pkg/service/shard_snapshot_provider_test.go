@@ -1903,6 +1903,10 @@ func (f captureFunc) Capture(ctx context.Context, units []BackupUnit) (*Standalo
 	return f(ctx, units)
 }
 
+func (captureFunc) RestoreUnit(context.Context, BackupUnit, []byte) error { return errCaptureFault }
+
+func (captureFunc) CheckRestoreTargets(context.Context, []BackupUnit) error { return errCaptureFault }
+
 // failingWrap is a keywrap provider that hands a key back as it is, and
 // fails from the wrap numbered failFrom on.
 type failingWrap struct{ calls, failFrom int }
