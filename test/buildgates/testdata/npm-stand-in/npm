@@ -1,0 +1,27 @@
+#!/bin/sh
+#
+# Copyright (c) 2026 Jeremy Hahn
+# Copyright (c) 2026 Automate The Things, LLC
+#
+# This file is part of go-qrdb.
+#
+# go-qrdb is dual-licensed:
+#
+# 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+#    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+#
+# 2. Commercial License
+#    Contact licensing@automatethethings.com for commercial licensing options.
+
+# The npm that TestTheSDKPackRestoresTheSDKDirectory puts first on PATH.
+case "$1" in
+pkg) echo changed >package.json ;;
+pack)
+	[ -z "$NPM_FAILS" ] || exit 1
+	mkdir -p "$STAGE/package/dist"
+	echo x >"$STAGE/package/dist/index.js"
+	cp LICENSE LICENSE-COMMERCIAL.md NOTICE "$STAGE/package/"
+	tar -czf "$3/packed.tgz" -C "$STAGE" package
+	echo packed.tgz
+	;;
+esac
