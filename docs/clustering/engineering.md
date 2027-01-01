@@ -504,11 +504,12 @@ func HostMembership(h ShardMembershipReader) MembershipSource
   (`placement.WithReplicaFilter`, wired in `lifecycle.BuildServices`). A refusal
   is REST 409 and gRPC/QUIC `FailedPrecondition`. The check covers every
   activated feature, every feature decided activated, and every feature the
-  group's present members all support. The leader that adds a placed replica
-  sets the last of these aside when the node is a committed member of the
-  system shard: a group founded on one node of the newer release supports all
-  of that release's features, and uses none before its activation, which waits
-  for that node too.
+  group's present members all support. The leader of a tenant
+  group makes one more check before it adds a placed replica, and before it
+  promotes one: every live node of the group announces the leader's release, and
+  so does the changed replica's node. While a rolling upgrade runs, the group
+  keeps the members it has, and a later pass makes the change. A member with no
+  live record is silent and does not count.
 - **Release admission.** On the system shard, `AdmitReplicaAt` compares the
   candidate's announced releases with every committed member's live or
   recorded release (`__sys:cluster/features/releases/`), read afresh from the
