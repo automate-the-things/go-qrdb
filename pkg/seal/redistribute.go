@@ -149,7 +149,7 @@ func (b *StorageBarrier) redistributeToLocked(ctx context.Context, target *Stora
 		return nil, err
 	}
 
-	if err := target.base.Put(ctx, target.wrappedKeyPath(domain), blob); err != nil {
+	if err := target.putWrappedRootKey(ctx, domain, rootKey, blob); err != nil {
 		return nil, err
 	}
 	// The previous share set wraps nothing now: the rounds open on it hold
@@ -162,7 +162,7 @@ func (b *StorageBarrier) redistributeToLocked(ctx context.Context, target *Stora
 		return nil, err
 	}
 	if domain == DomainUnseal {
-		if err := target.recordShamirParams(ctx, roster.Threshold, roster.Total); err != nil {
+		if err := target.recordShamirParams(ctx, rootKey, roster.Threshold, roster.Total); err != nil {
 			return nil, err
 		}
 	}
@@ -198,8 +198,9 @@ func (b *StorageBarrier) lockRedistribution(ctx context.Context, domain QuorumDo
 
 // recordShamirParams writes threshold/total into the persisted
 // (key-material-free) sealed envelope and replaces the in-memory
-// ShamirStrategy and config, so Status reports the share set in force.
-func (b *StorageBarrier) recordShamirParams(ctx context.Context, threshold, total int) error {
+// ShamirStrategy and config, so Status reports the share set in force. The
+// envelope's bootstrap record moves with it, authenticated under rootKey.
+func (b *StorageBarrier) recordShamirParams(ctx context.Context, rootKey *secure.Buffer, threshold, total int) error {
 	// The read, the write and the live barrier's adoption below are one
 	// operation (see rootKeyRewrap): a rotation persisting between the read
 	// and the write would have its new epoch overwritten, and one after the
@@ -223,7 +224,14 @@ func (b *StorageBarrier) recordShamirParams(ctx context.Context, threshold, tota
 		if err != nil {
 			return err
 		}
-		if err := b.base.Put(ctx, b.config.RootKeyPath, updated); err != nil {
+		digest, err := b.storedSealedKeyDigest(ctx, &sealed)
+		if err != nil {
+			return err
+		}
+		mac := rootKeyMAC(rootKey)
+		if err := b.rewrapSealedKey(ctx, digest, mac, mac, func() error {
+			return b.base.Put(ctx, b.config.RootKeyPath, updated)
+		}); err != nil {
 			return err
 		}
 		if hook := b.rootKeyWritten; hook != nil {

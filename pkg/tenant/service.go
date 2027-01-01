@@ -26,6 +26,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/internal/homecoord"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
@@ -961,7 +962,9 @@ var (
 // NewTenantService creates a new TenantService. The store parameter is
 // used for persisting tenant metadata, and the registry manages the
 // per-tenant barrier lifecycle. Optional TenantServiceOptions may be
-// supplied; see WithBarrierKeyProvider.
+// supplied; see WithBarrierKeyProvider. From here on the registry's tenant
+// barriers keep a bootstrap record (bootstrap_record.go): a tenant already
+// open whose record is refused is sealed again before this returns.
 func NewTenantService(
 	store seal.StorageBackend,
 	registry *seal.BarrierRegistry,
@@ -991,6 +994,7 @@ func NewTenantService(
 	if svc.keyProvider == nil {
 		svc.keyProvider = seal.NewBarrierKeyProvider(nil)
 	}
+	homecoord.KeepBootstrapRecords(registry, bootstrapRecordKeeper{book: svc.initBook})
 	return svc, nil
 }
 

@@ -253,14 +253,16 @@ func (b *StorageBarrier) ChangePassword(ctx context.Context, current, next Crede
 		_ = newStrat.Close()
 		return ErrGuardedSwapUnsupported
 	}
-	swapped, err := guarded.CompareAndSwap(ctx, b.config.RootKeyPath, persistedBlob, blob)
-	if err != nil {
+	mac := b.epochBarrierMAC(ctx)
+	if err := b.rewrapSealedKey(ctx, sealedKeyDigest(sealed, nil), mac, mac, func() error {
+		swapped, serr := guarded.CompareAndSwap(ctx, b.config.RootKeyPath, persistedBlob, blob)
+		if serr == nil && !swapped {
+			return ErrPassphraseChangeConflict
+		}
+		return serr
+	}); err != nil {
 		_ = newStrat.Close()
 		return err
-	}
-	if !swapped {
-		_ = newStrat.Close()
-		return ErrPassphraseChangeConflict
 	}
 
 	if hook := b.rootKeyWritten; hook != nil {
