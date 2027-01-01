@@ -224,9 +224,9 @@ const PerNodeBarrierKeys feature.Feature = "per-node-barrier-keys"
 // it is judged by ACTIVATION, cluster-wide (group 0): until then a strict
 // tenant's database create is refused and the scheduler places nothing for
 // an isolated tenant (docs/multi-tenancy/architecture.md "Feature gate and
-// upgrade"). Keying placements and key-delivery envelopes by the opaque
-// database id is NOT gated: it is a format change, and pre-release tenants
-// are re-created, never migrated.
+// upgrade"). Keying placements by the opaque database id is NOT gated: an
+// entry from before it is read under its name key and never re-keyed, and an
+// entry written after it has no name for an older node to read.
 const StrictIsolation feature.Feature = "strict-isolation"
 
 // VerifiableLog is protocol.OpVerifiableLog: a deterministic, apply-time

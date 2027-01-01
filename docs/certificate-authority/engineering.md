@@ -253,18 +253,6 @@ func WithRevocationChecker(rc auth.RevocationChecker) Option
 func (m *AuthMiddleware) RevocationChecker() auth.RevocationChecker
 ```
 
-`pkg/clusterkeys` (the third enforcement point):
-
-```go
-// revocation is REQUIRED as a parameter and may be nil as a value: nil is
-// "not enforced", the posture of a node with no certificate authority wired.
-// A parameter rather than an option, so every construction site states which.
-func NewReceiver(kd *keydelivery.Receiver, placements PlacementGetter,
-	pinnedTrustDomain, selfNodeID string,
-	caPool *x509.CertPool, revocation auth.RevocationChecker,
-	deliveryCertPEM []byte, logger *slog.Logger) (*Receiver, error)
-```
-
 `pkg/auth/wiring` (the single production wiring point):
 
 ```go
@@ -385,27 +373,23 @@ type AuthMiddlewareConfig struct {
 - **Enforcement is on the authentication path, per request** — never a TLS
   handshake callback, which would leave an established QUIC connection
   authorised indefinitely.
-- **THREE enforcement points, one policy.** REST's on-behalf forwarding path
+- **TWO enforcement points, one policy.** The authenticator chain checks every
+  client certificate. REST's on-behalf forwarding path
   (`pkg/auth/middleware/onbehalf.go`) verifies the forwarding node's
-  certificate without running the authenticator chain, so it gates on
-  revocation itself via `middleware.WithRevocationChecker`. The cluster key
-  plane (`pkg/clusterkeys`) authorizes on routes that are on the REST public
-  allowlist and never reach the middleware at all, so its receiver gates on
-  revocation itself, through a REQUIRED `auth.RevocationChecker` parameter on
-  `clusterkeys.NewReceiver`. Required
-  rather than optional: a nil checker is a legitimate posture for a node with
-  no certificate authority wired, and making it a parameter is what forces
-  every construction site to say which posture it chose.
-  Production wiring passes the SAME checker to all three, so they share one
+  certificate without running that chain, so it gates on revocation itself via
+  `middleware.WithRevocationChecker`. The third, the cluster key plane, is gone
+  with its routes: no key is delivered between nodes.
+  Production wiring passes the SAME checker to both, so they share one
   cache; `middleware.AuthMiddleware.RevocationChecker` is how a site outside
   the middleware obtains it, rather than building a second cache over the same
   provider and giving that plane its own TTL window. A test in
   `pkg/auth/wiring` drives a forwarded write through `BuildAuthMiddleware` to
   keep that wiring load-bearing: without it, dropping a gate leaves every
   authenticator-path test green.
-- **Each added gate ships with its own control test.** For the cluster key
-  plane, one test asserts a revoked peer is refused and a second asserts the
-  same certificate on the same request is admitted when no checker is wired.
+- **The added gate ships with its own control test.** For on-behalf forwarding,
+  `TestOnBehalf_RevokedForwarderIsRefused` asserts a revoked peer is refused and
+  `TestOnBehalf_NoCheckerDoesNotEnforce` that the same request is admitted when
+  no checker is wired.
   The pair is what makes the guard, rather than some other check, the reason
   for the refusal — removing the guard flips exactly the first of the two.
 

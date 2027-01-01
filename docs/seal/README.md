@@ -46,8 +46,8 @@ go-quicraft/pkg/seal/          Interfaces + go-enclave + minimal Barrier + Passp
         ↑
 go-qrdb/pkg/seal/              StorageBarrier: multi-tenant, storage wrapping, recovery, root tokens,
                                share exchange, StrategyRegistry (Passphrase + None pre-registered)
-go-qrdb/pkg/keydelivery/       Per-node tenant root-key transport over mTLS + HPKE
-go-qrdb/pkg/clusterkeys/       Node-identity and peer-authentication for key delivery
+go-qrdb/pkg/keydelivery/       HPKE envelope and suites for ceremony share envelopes
+go-qrdb/pkg/clusterkeys/       Typed wire-version refusal between nodes
         ↑
 go-xkms/pkg/seal/              Hardware strategies (TPM2, PKCS#11, AWS KMS, GCP KMS, Azure KV, Vault)
                                registered into a qrdb StrategyRegistry at composition time
@@ -186,15 +186,12 @@ qrdb uses a **per-node-independent key model** (not a shared cluster-wide DEK):
 - Each cluster node holds its own **system barrier** with its own **master key (KEK)**. The KEK is never
   shared across nodes and is managed per-node by the system barrier's configured strategy.
 - **Per-tenant barriers** in multi-node clusters: when a tenant database replicates across nodes,
-  each replica node receives the tenant's root key over a secure channel and re-wraps it under that
-  *node's own system barrier* for storage. The wrapping KEK is per node, but the tenant root key is
-  the same on every replica of a raft tenant, so a compromised node exposes that tenant's key — see
+  each replica node makes its own tenant barrier key from the barrier owner's signed init statement.
+  No root key or sealed blob crosses nodes, and every node's key differs — see
   [../barrier-seal/architecture.md](../barrier-seal/architecture.md#per-node-key-architecture).
-- **Key delivery**: `pkg/keydelivery/` implements secure cross-node transport of tenant root keys
-  over the cluster mTLS control plane, with HPKE encryption to bind the payload to the recipient
-  node's certificate. `pkg/clusterkeys/` handles node-identity authentication — chain validity, the
-  node SPIFFE SAN, the placement gate, and **certificate revocation**, on the receiving\n  side (no node sends envelopes yet). Revocation is checked separately because the other three are all satisfied by a
-  revoked certificate. See
+- **No key delivery between nodes**: `POST /v1/cluster/keydelivery` and `GET /v1/cluster/nodekey` are
+  removed. `pkg/keydelivery/` holds the HPKE envelope and suites the ceremony share envelopes use. For
+  certificate revocation on the paths between nodes, see
   [certificate-authority → Where revocation is enforced](../certificate-authority/architecture.md#where-revocation-is-enforced)
   and
   [multi-tenancy → Per-node-independent key design](../multi-tenancy/architecture.md#per-node-independent-key-design).

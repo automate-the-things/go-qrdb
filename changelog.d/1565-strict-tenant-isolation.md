@@ -1,5 +1,19 @@
 Changed:
 
+- **Placements are keyed by an opaque database id, with no feature gate.** An
+  entry written before the upgrade keeps its name key and stays readable; it is
+  never re-keyed. An entry an upgraded node writes carries no database name, so
+  an older node reads it with an empty one. During a rolling upgrade, do not
+  create, scale, rebalance or drop a raft database until every node runs the
+  new version (#1565).
+- **Vector data of an isolated tenant goes to its home store.** Every vector
+  read and write is routed by the namespace's tenant; other tenants keep the
+  shared store. On a home store an upsert is committed against the namespace
+  it was checked against, so a delete and re-create in between refuses it, and
+  a metadata update is one guarded read-modify-write, so updates on two
+  replicas are merged and neither is lost. A vector service that writes through
+  the shared raft shard refuses a write for an isolated tenant
+  (`RaftVectorIsolatedHomeError`) (#1565).
 - A strict tenant's first admin (and the security officer a FIPS-140 create names) waits on the platform store as username and public-key fingerprint only, nothing secret, never in the tenant's home store; the completion after the admin initializes the barrier binds the account and deletes the platform record (#1565, ruling 1888 QR-1a (c)).
 - The strict-tenant-isolation engineering contract's status note, phase 7 row and remaining-work list now match what is built (isolation-policy transports, serving set, dedicated WAL, unseal fan-out) (#1565).
 - A barrier tenant's `system` audit route is held from resolution until the append's proposal returns, so a refused append no longer retires it while another append to it is in flight; only a `home` audit route is cached, and an unmarked onboarding audit event that applies after its marked retry appends nothing (#1565).

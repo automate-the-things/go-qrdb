@@ -1824,9 +1824,19 @@ feature judged cluster-wide. It adds no Raft command.
   delay shows as a refused FIPS start, not a hang.
 - **Active:** once every member advertises both features, as above; a
   standalone node gates nothing.
-- **Not gated:** keying placements and key-delivery envelopes by the opaque
-  database id is a format change. Nothing is migrated: pre-release tenants are
-  re-created.
+- **Not gated:** keying placements by the opaque database id. No feature holds
+  it back, so an upgraded node writes the new format from its first start:
+  - **An entry from before the upgrade keeps working and is not rewritten.** It
+    is stored under `__sys:placement/{tenant}/{name}`, with the name in its
+    value and no id. An upgraded node reads the name as the database's id, in
+    the placement table and in the catalog alike, so it finds the entry under
+    the key it has. A later write keeps that key and drops the name from the
+    value (`TestStore_BaseVersionPlacementSurvivesUpgrade`,
+    `TestKVCatalog_RecordWithoutIDReadsItsNameAsID`).
+  - **An entry an upgraded node writes is not readable by name on an older
+    node.** The value carries no name, so a node on the earlier version reads
+    it with an empty one. Until every node runs the new version, do not create,
+    scale, rebalance or drop a raft database.
 
 **`vector-stored-count` (`featuregate.VectorStoredCount`)** is a per-shard
 feature that changes how a vector command applies.
@@ -2004,7 +2014,8 @@ Standing rules that also apply:
 | Tenant records, isolation modes, provisioning | `pkg/tenant` | go-qrdb |
 | Quotas, entitlements, usage counters, reconciler | `pkg/quota` | go-qrdb |
 | Per-tenant barriers, `BarrierRegistry`, `TenantBarrier` | `pkg/seal` — see [../barrier-seal/](../barrier-seal/) | go-qrdb |
-| Node-to-node HPKE envelope over mTLS (no tenant key is carried; verifier delivery to be built) | `pkg/keydelivery`, `pkg/clusterkeys` | go-qrdb |
+| HPKE envelope for ceremony shares; no route carries it between nodes | `pkg/keydelivery` | go-qrdb |
+| The typed wire-version refusal between nodes | `pkg/clusterkeys` | go-qrdb |
 | The multi-node composition of `raft` isolation: the key plane, the rebalance dependencies, the replica host, the peer admin registry | `pkg/server/lifecycle` (`ComposeRaftTenantCluster`, `NewPeerAdminRegistry`), composed identically by `qrdbd` and a clustered `sdk/go/node` node | go-qrdb |
 | Replica placement and reconciliation | `pkg/placement` | go-qrdb |
 | Volume allocation | `pkg/volume` — see [../volume-pools/](../volume-pools/) | go-qrdb (the seam and the `dir` provider); **go-xkms** registers its own providers |

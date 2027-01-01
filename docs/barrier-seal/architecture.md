@@ -26,7 +26,7 @@ go-quicraft/pkg/seal/          Interfaces + go-enclave protected memory + minima
 go-qrdb/pkg/seal/              StorageBarrier: multi-tenant, storage wrapping, recovery, root tokens,
                                share exchange, StrategyRegistry (Software + None pre-registered)
 go-qrdb/pkg/keydelivery/       HPKE envelope and suites (ceremony share envelopes; no tenant key)
-go-qrdb/pkg/clusterkeys/       Node-identity and peer-authentication (no key route)
+go-qrdb/pkg/clusterkeys/       Typed wire-version refusal between nodes (no key route)
 go-qrdb/pkg/clusterseal/       Replicated seal records, per-node enforcement, the serving lease
         ↑
 go-xkms/pkg/seal/              Hardware strategies (TPM2, PKCS#11, AWS KMS, GCP KMS, Azure KV, Vault)
@@ -259,13 +259,8 @@ qrdb uses a **per-node-independent key model** (not a shared cluster-wide DEK):
 - **Key plane**: `pkg/keydelivery/` implements the HPKE envelope and suites the ceremony share
   envelopes use. No route carries it between nodes: `POST /v1/cluster/keydelivery` and
   `GET /v1/cluster/nodekey` are removed, and each node makes its own tenant barrier key from the
-  barrier owner's signed init statement. `pkg/clusterkeys/` handles node-identity authentication — chain validity, the
-  node SPIFFE SAN, the placement gate, and **certificate revocation**, on both the receiving and the
-  sending side. It does not authenticate the recipient by measured state: a deployment that requires
-  attestation uses a `KeyRef` strategy whose key is released on evidence, and the SPEC row
-  serving-set-placement refuses this delivery for a tenant whose placement policy requires attestation. Revocation is checked separately because the other three are all satisfied by a
-  revoked certificate: without it, a node whose certificate an operator has withdrawn keeps taking
-  part in the key plane. See
+  barrier owner's signed init statement. `pkg/clusterkeys/` holds only the typed
+  refusal of an unknown wire version. For certificate revocation on the paths between nodes, see
   [certificate-authority → Where revocation is enforced](../certificate-authority/architecture.md#where-revocation-is-enforced)
   and
   [../multi-tenancy.md → Per-node-independent key design](../multi-tenancy/architecture.md#per-node-independent-key-design).
@@ -1360,9 +1355,10 @@ A joining node comes up sealed. It has a shell and the verified statement.
 - **`CredentialShares`:** holders submit their shares to the joiner, which
   checks the result against `UnsealKeyCheck`.
 - **`CredentialPassphrase`:** an unsealed serving node delivers the
-  verifier `(VerifierSalt, tag)` to the joiner over the `clusterkeys` HPKE
-  channel. That channel is placement-gated, revocation-checked and addressed
-  to one node.
+  verifier `(VerifierSalt, tag)` to the joiner over an HPKE channel that is
+  placement-gated, revocation-checked and addressed to one node. *Not
+  implemented:* the `clusterkeys` channel this was to use is deleted, so today
+  the joiner gets the salt from the signed init statement and no check value.
   - The verifier is not a key. It is an offline-guessing oracle, but so is the
     sealed blob every serving node already holds.
   - It never enters the replicated system store.
@@ -1535,8 +1531,8 @@ database service's distributor, its key step in `inviteReplicas` and the
 rebalance deliverer. The `/v1/cluster/keydelivery` and `/v1/cluster/nodekey`
 routes, their receiver and sender, `rest.WithClusterKeyReceiver`,
 `server.WithClusterKeyReceiver` and `node.WithKeyDeliveryDecrypter` are deleted
-too: each node makes its own key, and `pkg/clusterkeys` keeps only node
-identity. *Not implemented:* every row below is still in the code.
+too: each node makes its own key, and `pkg/clusterkeys` keeps only the typed
+wire-version refusal. *Not implemented:* every row below is still in the code.
 
 | Where | What |
 |---|---|
