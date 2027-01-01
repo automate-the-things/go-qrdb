@@ -510,7 +510,7 @@ func issueAndAdmit(ctx context.Context, provider cakey.Provider, store kvstore.A
 		return refusedByLedger(ctx, boundNodeURI, replicaID, err)
 	}
 
-	reserved, pending, replaced, err := reserveJoinIdentity(ctx, store, boundNodeURI, 0)
+	reserved, pending, replaced, err := reserveJoinIdentity(ctx, store, boundNodeURI, 0, true)
 	if err != nil {
 		return &JoinResponse{Error: "join request could not be processed"}
 	}
@@ -525,7 +525,7 @@ func issueAndAdmit(ctx context.Context, provider cakey.Provider, store kvstore.A
 	}
 
 	if err := claimLedgerMember(ctx, store, boundNodeURI, replicaID, identity); err != nil {
-		if _, relErr := ReleaseJoinIdentityReservation(ctx, store, boundNodeURI, pending); relErr != nil {
+		if _, relErr := releaseHeldIdentity(ctx, store, boundNodeURI, pending, replaced); relErr != nil {
 			slog.ErrorContext(ctx, "member-side CSR join: the join ledger refused the node and the reservation could not be released",
 				"node_uri", boundNodeURI, "release_error", relErr)
 		}
@@ -534,7 +534,7 @@ func issueAndAdmit(ctx context.Context, provider cakey.Provider, store kvstore.A
 
 	certPEM, err := clusterca.IssueLeafForKey(ctx, provider, csr.PublicKey, boundNodeURI)
 	if err != nil {
-		if _, relErr := ReleaseJoinIdentityReservation(ctx, store, boundNodeURI, pending); relErr != nil {
+		if _, relErr := releaseHeldIdentity(ctx, store, boundNodeURI, pending, replaced); relErr != nil {
 			slog.ErrorContext(ctx, "member-side CSR join: signing failed and the reservation could not be released",
 				"node_uri", boundNodeURI, "sign_error", err, "release_error", relErr)
 		}
@@ -543,7 +543,7 @@ func issueAndAdmit(ctx context.Context, provider cakey.Provider, store kvstore.A
 
 	leafNotAfter, leafSerial, err := parseLeafExpiry(certPEM)
 	if err != nil {
-		if _, relErr := ReleaseJoinIdentityReservation(ctx, store, boundNodeURI, pending); relErr != nil {
+		if _, relErr := releaseHeldIdentity(ctx, store, boundNodeURI, pending, replaced); relErr != nil {
 			slog.ErrorContext(ctx, "member-side CSR join: could not read back the issued leaf's own expiry, and the reservation could not be released",
 				"node_uri", boundNodeURI, "parse_error", err, "release_error", relErr)
 		}
@@ -552,10 +552,11 @@ func issueAndAdmit(ctx context.Context, provider cakey.Provider, store kvstore.A
 		return &JoinResponse{Error: "join request could not be processed"}
 	}
 
-	if err := promoteJoinRecord(ctx, store, boundNodeURI, pending, admittedRecord{
+	promoted := admittedRecord{
 		NotAfter: leafNotAfter, Serial: leafSerial, ReplicaID: replicaID, Identity: identity,
 		SystemNode: systemNode || memberKeepsMark(replaced, identity, members),
-	}); err != nil {
+	}
+	if err := promoteJoinRecord(ctx, store, boundNodeURI, pending, promoted); err != nil {
 		// The leaf was signed, but this package cannot confirm the ledger
 		// correctly reflects it -- refuse the issue rather than hand out a
 		// certificate MintJoinToken's own already-admitted check might not
@@ -583,7 +584,7 @@ func issueAndAdmit(ctx context.Context, provider cakey.Provider, store kvstore.A
 			// admission back and withhold the leaf instead, so the identity
 			// stays retryable (a new token, or the approved request's next
 			// poll) and the daemon is never enrolled and unadvertised.
-			if deleted, rbErr := rollbackJoinIdentityAdmission(ctx, store, boundNodeURI, leafNotAfter, leafSerial); rbErr != nil || !deleted {
+			if undone, rbErr := rollbackJoinIdentityAdmission(ctx, store, boundNodeURI, promoted, replaced); rbErr != nil || !undone {
 				slog.ErrorContext(ctx, "member-side CSR join: could not publish the joiner's feature advertisement, and the admission could not be rolled back; the leaf is withheld",
 					"node_uri", boundNodeURI, "replica_id", replicaID, "advertise_error", aerr, "rollback_error", rbErr)
 			} else {
@@ -608,7 +609,7 @@ func issueAndAdmit(ctx context.Context, provider cakey.Provider, store kvstore.A
 			// entry needing one before its gate records it: withhold the
 			// leaf and roll the admission back so the identity stays
 			// retryable.
-			if deleted, rbErr := rollbackJoinIdentityAdmission(ctx, store, boundNodeURI, leafNotAfter, leafSerial); rbErr != nil || !deleted {
+			if undone, rbErr := rollbackJoinIdentityAdmission(ctx, store, boundNodeURI, promoted, replaced); rbErr != nil || !undone {
 				slog.ErrorContext(ctx, "member-side CSR join: could not read the cluster's activations, and the admission could not be rolled back; the leaf is withheld",
 					"node_uri", boundNodeURI, "activation_error", aerr, "rollback_error", rbErr)
 			} else {
@@ -671,10 +672,23 @@ func advertiseJoinerWithRetry(ctx context.Context, advertiser FeatureAdvertiser,
 	}
 }
 
-// rollbackJoinIdentityAdmission deletes nodeURI's admitted record if it is
-// still the one PromoteJoinIdentityAdmitted wrote for this leaf, leaving
-// the identity free for a later join. It reports whether it deleted it.
-func rollbackJoinIdentityAdmission(ctx context.Context, store kvstore.AtomicKVStore, nodeURI string, notAfter time.Time, serial string) (bool, error) {
+// releaseHeldIdentity ends an issuance that did not reach its promotion. A
+// reservation is released; a lapsed admission renewed in place (pending and
+// replaced are the same value, see reserveJoinIdentity) was never touched and
+// stays as it is.
+func releaseHeldIdentity(ctx context.Context, store kvstore.AtomicKVStore, nodeURI string, pending, replaced []byte) (bool, error) {
+	if bytes.Equal(pending, replaced) {
+		return true, nil
+	}
+	return ReleaseJoinIdentityReservation(ctx, store, nodeURI, pending)
+}
+
+// rollbackJoinIdentityAdmission takes back nodeURI's admitted record if it is
+// still the one promoted for this leaf, leaving the identity free for a later
+// join. The admission the promotion replaced is put back; where there was
+// none, the record is deleted. A mark the administrator changed in between
+// stands. It reports whether it took the record back.
+func rollbackJoinIdentityAdmission(ctx context.Context, store kvstore.AtomicKVStore, nodeURI string, promoted admittedRecord, replaced []byte) (bool, error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), promoteReleaseTimeout)
 	defer cancel()
 	identityKey := joinIdentityPrefix + nodeURI
@@ -685,8 +699,20 @@ func rollbackJoinIdentityAdmission(ctx context.Context, store kvstore.AtomicKVSt
 	// The record carries its own admission time, so match it by the leaf it
 	// names: a different serial is a later admission this call must not undo.
 	rec, ok := parseAdmitted(current)
-	if !ok || rec.Serial != serial || !rec.NotAfter.Equal(notAfter.UTC()) {
+	if !ok || rec.Serial != promoted.Serial || !rec.NotAfter.Equal(promoted.NotAfter.UTC()) {
 		return false, nil
+	}
+	if previous, wasAdmitted := parseAdmitted(replaced); wasAdmitted {
+		restored := replaced
+		if rec.SystemNode != promoted.SystemNode {
+			previous.SystemNode = rec.SystemNode
+			restored = encodeAdmittedRecord(previous)
+		}
+		swapped, err := store.CompareAndSwap(ctx, identityKey, current, restored)
+		if err != nil {
+			return false, &JoinTokenStoreError{Op: "compareandswap", Detail: identityKey, Err: err}
+		}
+		return swapped, nil
 	}
 	deleted, err := store.CompareAndDelete(ctx, identityKey, current)
 	if err != nil {
