@@ -265,6 +265,10 @@ decrypts, and it never leaves the keyring: the result is the key's status.
   `*dek.UnknownKeyError`.
 - A provider without `dek.KeyRewrapper` answers `*dek.UnsupportedError`.
 
+The Go SDK calls it as `DEKClient.TenantDEKRewrapKey`, on every transport. The
+configured provider ID and key reference are the composer's
+`node.WithDEKProviderID` and `node.WithDEKKeyRef`.
+
 ### Tenant scoping
 
 Every operation acts on the **caller's** tenant: the tenant authentication

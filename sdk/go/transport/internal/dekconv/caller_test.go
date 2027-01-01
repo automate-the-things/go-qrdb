@@ -35,16 +35,17 @@ type dekClient struct {
 
 	err error
 
-	statusReq  *pb.TenantDEKRequest
-	rotateReq  *pb.TenantDEKRequest
-	retireReq  *pb.TenantDEKRetireRequest
-	encryptReq *pb.TenantDEKEncryptRequest
-	decryptReq *pb.TenantDEKDecryptRequest
-	rewrapReq  *pb.TenantDEKRewrapRequest
-	createReq  *pb.TenantDEKKeyRequest
-	listReq    *pb.TenantDEKRequest
-	disableReq *pb.TenantDEKKeyRequest
-	destroyReq *pb.TenantDEKKeyRequest
+	statusReq    *pb.TenantDEKRequest
+	rotateReq    *pb.TenantDEKRequest
+	retireReq    *pb.TenantDEKRetireRequest
+	encryptReq   *pb.TenantDEKEncryptRequest
+	decryptReq   *pb.TenantDEKDecryptRequest
+	rewrapReq    *pb.TenantDEKRewrapRequest
+	createReq    *pb.TenantDEKKeyRequest
+	listReq      *pb.TenantDEKRequest
+	disableReq   *pb.TenantDEKKeyRequest
+	destroyReq   *pb.TenantDEKKeyRequest
+	rewrapKeyReq *pb.TenantDEKRewrapKeyRequest
 
 	statusResp *pb.TenantDEKStatusResponse
 }
@@ -131,6 +132,14 @@ func (c *dekClient) TenantDEKDestroyKey(_ context.Context, in *pb.TenantDEKKeyRe
 	return &pb.TenantDEKStatusResponse{KeyName: in.GetKeyName(), DestroyedAtUnix: 400}, nil
 }
 
+func (c *dekClient) TenantDEKRewrapKey(_ context.Context, in *pb.TenantDEKRewrapKeyRequest, _ ...grpc.CallOption) (*pb.TenantDEKStatusResponse, error) {
+	c.rewrapKeyReq = in
+	if c.err != nil {
+		return nil, c.err
+	}
+	return &pb.TenantDEKStatusResponse{TenantId: in.GetTenantId(), KeyName: in.GetKeyName(), CurrentVersion: 5}, nil
+}
+
 // mappedError is what the test's MapError wraps a client error in, so a test
 // can see both which method was named and that the original error survived.
 type mappedError struct {
@@ -207,6 +216,19 @@ func TestCallerEncryptDecryptRewrapCarryAAD(t *testing.T) {
 	}
 }
 
+// TestCallerRewrapKeyForwardsKeyAndVersion: the key name and the version to
+// wrap again reach the RPC, and the key's status comes back.
+func TestCallerRewrapKeyForwardsKeyAndVersion(t *testing.T) {
+	c := &dekClient{}
+	st, err := newCaller(c).RewrapKey(context.Background(), &transport.TenantDEKRewrapKeyRequest{TenantID: "acme", KeyName: "billing", Version: 3})
+	if err != nil || c.rewrapKeyReq.GetTenantId() != "acme" || c.rewrapKeyReq.GetKeyName() != "billing" || c.rewrapKeyReq.GetVersion() != 3 {
+		t.Fatalf("RewrapKey: err=%v req=%v", err, c.rewrapKeyReq)
+	}
+	if st.TenantID != "acme" || st.KeyName != "billing" || st.CurrentVersion != 5 {
+		t.Fatalf("RewrapKey = %+v", st)
+	}
+}
+
 // TestCallerMapsClientErrorsWithMethodName: every RPC failure goes through
 // MapError under the RPC's own name, and the client's error is not lost.
 func TestCallerMapsClientErrorsWithMethodName(t *testing.T) {
@@ -255,6 +277,10 @@ func TestCallerMapsClientErrorsWithMethodName(t *testing.T) {
 			_, err := caller.DestroyKey(ctx, &transport.TenantDEKKeyRequest{TenantID: "a"})
 			return err
 		},
+		"TenantDEKRewrapKey": func() error {
+			_, err := caller.RewrapKey(ctx, &transport.TenantDEKRewrapKeyRequest{TenantID: "a", Version: 1})
+			return err
+		},
 	}
 	for method, call := range calls {
 		err := call()
@@ -301,6 +327,10 @@ func TestCallerRefusesNilRequestsWithoutCalling(t *testing.T) {
 			_, err := caller.DestroyKey(ctx, nil)
 			return err
 		},
+		"TenantDEKRewrapKey": func() error {
+			_, err := caller.RewrapKey(ctx, nil)
+			return err
+		},
 	}
 	for method, call := range calls {
 		err := call()
@@ -311,7 +341,7 @@ func TestCallerRefusesNilRequestsWithoutCalling(t *testing.T) {
 		}
 	}
 	if c.statusReq != nil || c.rotateReq != nil || c.retireReq != nil || c.encryptReq != nil || c.decryptReq != nil || c.rewrapReq != nil ||
-		c.createReq != nil || c.listReq != nil || c.disableReq != nil || c.destroyReq != nil {
+		c.createReq != nil || c.listReq != nil || c.disableReq != nil || c.destroyReq != nil || c.rewrapKeyReq != nil {
 		t.Fatal("a nil request reached the client")
 	}
 }
