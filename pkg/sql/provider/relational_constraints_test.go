@@ -118,7 +118,7 @@ func TestRelationalIndexOrigin_StatementIndexAndForeignKeyIndex(t *testing.T) {
 }
 
 func TestTransactionToken_NamesItsMode(t *testing.T) {
-	sess := NewSession(sqle.NewBaseSession(), nil)
+	sess := NewSession(sqle.NewBaseSessionWithVariables(engineVariables()), nil)
 	ctx := sqle.NewContext(t.Context(), sqle.WithSession(sess))
 
 	tx, err := sess.StartTransaction(ctx, sqle.ReadOnly)

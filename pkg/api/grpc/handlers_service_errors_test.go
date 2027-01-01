@@ -97,7 +97,7 @@ func TestWithRegisterEmbedding(t *testing.T) {
 }
 
 func TestWithRegisterCredentialService(t *testing.T) {
-	svc := &coverageGRPCCredentialService{}
+	svc := &acceptingCredentialService{}
 	var got *qrdbServiceServer
 	grpcSrv := newGRPCServer()
 	defer grpcSrv.Stop()
@@ -127,62 +127,62 @@ func TestWithEmbedding_ServerOption(t *testing.T) {
 // Credential service mock for RegisterService option test
 // ---------------------------------------------------------------------------
 
-type coverageGRPCCredentialService struct{}
+type acceptingCredentialService struct{}
 
-func (c *coverageGRPCCredentialService) CredentialSubmit(_ context.Context, _ string, _ []byte) error {
+func (c *acceptingCredentialService) CredentialSubmit(_ context.Context, _ string, _ []byte) error {
 	return nil
 }
-func (c *coverageGRPCCredentialService) CredentialStrategy(context.Context) (string, error) {
+func (c *acceptingCredentialService) CredentialStrategy(context.Context) (string, error) {
 	return c.credentialStrategy(), nil
 }
 
-func (c *coverageGRPCCredentialService) credentialStrategy() string { return "manual" }
-func (c *coverageGRPCCredentialService) CredentialDelete(_ context.Context, _ string) error {
+func (c *acceptingCredentialService) credentialStrategy() string { return "manual" }
+func (c *acceptingCredentialService) CredentialDelete(_ context.Context, _ string) error {
 	return nil
 }
-func (c *coverageGRPCCredentialService) CredentialStore(_ context.Context, _ string, _ []byte) error {
+func (c *acceptingCredentialService) CredentialStore(_ context.Context, _ string, _ []byte) error {
 	return nil
 }
-func (c *coverageGRPCCredentialService) CredentialRetrieveBuffer(_ context.Context, _ string) (*secure.Buffer, error) {
-	return secure.NewBufferFromBytes([]byte("coverage-value"))
+func (c *acceptingCredentialService) CredentialRetrieveBuffer(_ context.Context, _ string) (*secure.Buffer, error) {
+	return secure.NewBufferFromBytes([]byte("stored-value"))
 }
 
-func (c *coverageGRPCCredentialService) CredentialRetrieveVersionBuffer(_ context.Context, _ string, _ uint64) (*secure.Buffer, error) {
-	return secure.NewBufferFromBytes([]byte("coverage-value"))
+func (c *acceptingCredentialService) CredentialRetrieveVersionBuffer(_ context.Context, _ string, _ uint64) (*secure.Buffer, error) {
+	return secure.NewBufferFromBytes([]byte("stored-value"))
 }
 
-func (c *coverageGRPCCredentialService) CredentialList(_ context.Context) ([]string, error) {
+func (c *acceptingCredentialService) CredentialList(_ context.Context) ([]string, error) {
 	return nil, nil
 }
-func (c *coverageGRPCCredentialService) CredentialRotate(_ context.Context, _ string, _ credentials.RotateOptions) (*credentials.RotateResult, error) {
+func (c *acceptingCredentialService) CredentialRotate(_ context.Context, _ string, _ credentials.RotateOptions) (*credentials.RotateResult, error) {
 	return &credentials.RotateResult{}, nil
 }
-func (c *coverageGRPCCredentialService) CredentialListVersions(_ context.Context, _ string) ([]credentials.CredentialVersion, error) {
+func (c *acceptingCredentialService) CredentialListVersions(_ context.Context, _ string) ([]credentials.CredentialVersion, error) {
 	return nil, nil
 }
-func (c *coverageGRPCCredentialService) CredentialGCExpired(_ context.Context, _ string) (int, error) {
+func (c *acceptingCredentialService) CredentialGCExpired(_ context.Context, _ string) (int, error) {
 	return 0, nil
 }
 
-func (c *coverageGRPCCredentialService) CredentialSetRotationPolicy(_ context.Context, name string, _ credentials.RotationPolicy) error {
+func (c *acceptingCredentialService) CredentialSetRotationPolicy(_ context.Context, name string, _ credentials.RotationPolicy) error {
 	if name == "missing" {
 		return credentials.ErrCredentialNotFound
 	}
 	return nil
 }
 
-func (c *coverageGRPCCredentialService) CredentialRotationPolicy(_ context.Context, name string) (*service.CredentialRotationPolicyStatus, error) {
+func (c *acceptingCredentialService) CredentialRotationPolicy(_ context.Context, name string) (*service.CredentialRotationPolicyStatus, error) {
 	if name == "missing" {
 		return nil, credentials.ErrCredentialNotFound
 	}
 	return &service.CredentialRotationPolicyStatus{Policy: credentials.RotationPolicy{Enabled: true, Interval: time.Hour, RetainVersions: 2}}, nil
 }
 
-func (c *coverageGRPCCredentialService) CredentialMigrationConflicts(_ context.Context) ([]credentials.CredentialMigrationConflictError, error) {
+func (c *acceptingCredentialService) CredentialMigrationConflicts(_ context.Context) ([]credentials.CredentialMigrationConflictError, error) {
 	return []credentials.CredentialMigrationConflictError{{Name: "db", Value: true, Policy: true}}, nil
 }
 
-func (c *coverageGRPCCredentialService) CredentialResolveMigrationConflict(_ context.Context, name string, _ credentials.MigrationResolution) error {
+func (c *acceptingCredentialService) CredentialResolveMigrationConflict(_ context.Context, name string, _ credentials.MigrationResolution) error {
 	if name == "missing" {
 		return credentials.ErrMigrationConflictNotFound
 	}
@@ -569,7 +569,7 @@ func TestGRPC_UnassignRole_Error(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// Mock role/user services for gRPC auth coverage
+// Mock role/user services for the role assignment tests
 // ---------------------------------------------------------------------------
 
 type mockRoleServiceForGRPC struct {
