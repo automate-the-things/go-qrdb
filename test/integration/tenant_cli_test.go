@@ -35,6 +35,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -227,6 +228,76 @@ func TestTenant_CLI_UserAndRoleQuota_PerProtocol(t *testing.T) {
 			refused("roles", "create", "--name", "two-"+tenantID, "--permissions", "users:read")
 			if names := roleNamesIn(t, node, proto, conn, tenantID); stringSliceContains(names, "two-"+tenantID) {
 				t.Fatalf("[%s] the refused role exists: %v", proto.name, names)
+			}
+		})
+	}
+}
+
+// TestTenantCertificateLimit_CLI sets a tenant's certificate limit with
+// `tenant update-quotas` and goes past it with `ca issue` as the tenant's own
+// admin. The certificates the create issued count: with room for one more, the
+// second issue is refused and records nothing, and a revocation frees the place.
+func TestTenantCertificateLimit_CLI(t *testing.T) {
+	t.Parallel()
+	node := startMultiProtocolNode(t)
+	for _, proto := range multiProtocols {
+		t.Run(proto.name, func(t *testing.T) {
+			tenantID := fmt.Sprintf("crt-%s-%d", proto.name, time.Now().UnixNano())
+			conn := tenantAdminConn(t, node, proto, tenantID)
+			username := "alice-" + tenantID
+			if out, err := runQRDB(t, node.cli, conn, "users", "create", "--username", username, "--without-email-login-key"); err != nil {
+				t.Fatalf("users create: %v\noutput: %s", err, out)
+			}
+			issue := func() (string, error) {
+				return runQRDB(t, node.cli, conn, "ca", "issue", "--username", username, "--out", t.TempDir())
+			}
+			type record struct {
+				Serial   string `json:"serial"`
+				Username string `json:"username"`
+			}
+			records := func() []record {
+				t.Helper()
+				out, err := runQRDB(t, node.cli, conn, "--output", "json", "ca", "list")
+				if err != nil {
+					t.Fatalf("ca list: %v\noutput: %s", err, out)
+				}
+				var got struct {
+					Certs []record `json:"certs"`
+				}
+				if err := json.Unmarshal([]byte(out), &got); err != nil {
+					t.Fatalf("decode ca list: %v\nraw: %s", err, out)
+				}
+				return got.Certs
+			}
+
+			created := records()
+			if len(created) == 0 {
+				t.Fatal("the tenant's create recorded no certificate")
+			}
+			limit := len(created) + 1
+			if out, err := runCLIProto(t, node, proto, "tenant", "update-quotas", tenantID, "--max-certificates", strconv.Itoa(limit)); err != nil {
+				t.Fatalf("tenant update-quotas: %v\noutput: %s", err, out)
+			}
+			if out, err := issue(); err != nil {
+				t.Fatalf("ca issue within the limit: %v\noutput: %s", err, out)
+			}
+			if out, err := issue(); err == nil || !strings.Contains(strings.ToLower(out+err.Error()), "quota") {
+				t.Fatalf("ca issue past the limit = %v, want a quota refusal\noutput: %s", err, out)
+			}
+			held := records()
+			if len(held) != limit {
+				t.Fatalf("certificates = %+v, want those of the create and one of %s", held, username)
+			}
+			for _, r := range held {
+				if r.Username != username {
+					continue
+				}
+				if out, err := runQRDB(t, node.cli, conn, "ca", "revoke", "--serial", r.Serial); err != nil {
+					t.Fatalf("ca revoke: %v\noutput: %s", err, out)
+				}
+			}
+			if out, err := issue(); err != nil {
+				t.Fatalf("ca issue after the revocation: %v\noutput: %s", err, out)
 			}
 		})
 	}
