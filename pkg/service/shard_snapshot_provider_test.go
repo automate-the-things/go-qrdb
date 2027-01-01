@@ -2852,6 +2852,36 @@ func TestStandaloneBackup_FullAndSelectiveRestore(t *testing.T) {
 	}
 }
 
+// The record stored under a backup's ID must be that backup's: with all of
+// another backup's objects in its place, which are intact by themselves,
+// nothing is verified or imported.
+func TestStandaloneBackup_RecordOfAnotherBackupRefused(t *testing.T) {
+	ctx := context.Background()
+	_, sink, id := backedUpNode(t)
+	_, others, other := backedUpNode(t)
+	sink.infos[id], sink.shards[id], sink.envs[id] = others.infos[other], others.shards[other], others.envs[other]
+
+	refused := func(what string, err error) {
+		t.Helper()
+		var mismatch *BackupMetadataMismatchError
+		if !errors.As(err, &mismatch) || mismatch.BackupID != id || !strings.Contains(err.Error(), other) {
+			t.Errorf("%s = %v, want the record of %s refused for %s", what, err, other, id)
+		}
+	}
+	_, err := verifyReader(t, sink).VerifyBackup(ctx, id)
+	refused("VerifyBackup", err)
+
+	dst := newStandaloneNode(t)
+	before := dst.state(t)
+	for part := RestorePartAll; part <= RestorePartTenants; part++ {
+		_, err := dst.restorer(t, sink).RestoreBackup(ctx, RestoreOptions{BackupID: id, Part: part})
+		refused(fmt.Sprintf("RestoreBackup part %d", part), err)
+	}
+	if after := dst.state(t); !maps.Equal(before, after) {
+		t.Errorf("the refused restore changed the target from %v to %v", before, after)
+	}
+}
+
 // Each part of a restore writes that part only, and looks at no other: the
 // node appends its own records to the trail between the parts.
 func TestStandaloneBackup_RestoreByPart(t *testing.T) {

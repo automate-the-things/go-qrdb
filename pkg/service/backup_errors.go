@@ -264,13 +264,21 @@ func (e *BackupManifestInvalidError) Error() string {
 // the backup's metadata was tampered with independently of its
 // cryptographic artifact (go-qrdb security review, backup-encrypt-default
 // #B2): restore refuses rather than trusting whichever side the caller's
-// code path happens to read first.
+// code path happens to read first. The metadata stored under one backup's ID
+// that records another one is refused the same way.
 type BackupMetadataMismatchError struct {
 	BackupID string
+
+	// recorded is the ID the metadata records, quoted, when it is not
+	// BackupID.
+	recorded string
 }
 
 // Error returns a human-readable description.
 func (e *BackupMetadataMismatchError) Error() string {
+	if e.recorded != "" {
+		return "service: the metadata stored for backup " + e.BackupID + " records backup " + e.recorded
+	}
 	return "service: backup " + e.BackupID + "'s stored metadata and its artifact disagree about encryption"
 }
 

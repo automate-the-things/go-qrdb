@@ -1363,6 +1363,11 @@ func (s *BackupService) loadEntry(ctx context.Context, id string) (*backupEntry,
 		}
 		info = *pInfo
 	}
+	// Everything after this names the backup by info.ID, so a record copied
+	// over another backup's would be opened as the backup it came from.
+	if info.ID != id {
+		return nil, &BackupMetadataMismatchError{BackupID: id, recorded: strconv.Quote(info.ID)}
+	}
 	shards, err := s.sink.ReadShards(ctx, id)
 	if err != nil {
 		return nil, err
