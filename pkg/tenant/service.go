@@ -3235,11 +3235,11 @@ func requireNoRootKey(ctx context.Context, tenantID string, tb *seal.TenantBarri
 	case !errors.Is(err, seal.ErrNotInitialized):
 		return &BarrierError{TenantID: tenantID, Op: "initialize", Err: err}
 	}
-	st, err := tb.Status()
+	initialized, err := tb.Barrier().Initialized(ctx)
 	if err != nil {
 		return &BarrierError{TenantID: tenantID, Op: "initialize", Err: err}
 	}
-	if barrierInitialized(st) {
+	if initialized {
 		return &BarrierError{TenantID: tenantID, Op: "initialize", Err: seal.ErrAlreadyInitialized}
 	}
 	return nil

@@ -41,6 +41,24 @@ func (b unreadableBarrierMetadata) Get(ctx context.Context, key string) ([]byte,
 
 // reregisterOver registers tenantID's barrier over store, as a restart does,
 // in place of the one registered.
+// cancelingBarrierMetadata cancels the caller's context when a barrier's
+// metadata record is read, and answers with the error of the context the read
+// was given.
+type cancelingBarrierMetadata struct {
+	seal.StorageBackend
+	cancel context.CancelFunc
+}
+
+func (b cancelingBarrierMetadata) Get(ctx context.Context, key string) ([]byte, error) {
+	if strings.HasSuffix(key, "root-key.meta") {
+		b.cancel()
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+	return b.StorageBackend.Get(ctx, key)
+}
+
 func reregisterOver(t *testing.T, reg *seal.BarrierRegistry, tenantID string, store seal.StorageBackend) *seal.TenantBarrier {
 	t.Helper()
 	ctx := context.Background()
@@ -99,6 +117,19 @@ func TestTenantBarrier_UnreadableStatus(t *testing.T) {
 			t.Fatalf("hook fired %d times over an unreadable barrier, want 0", got)
 		}
 	})
+}
+
+// TestRequireNoRootKey_CallerContext: the check reads the initialization time
+// with its caller's context, so a canceled caller ends it.
+func TestRequireNoRootKey_CallerContext(t *testing.T) {
+	const tenantID = "acme"
+	ctx, cancel := context.WithCancel(WithTenantID(context.Background(), tenantID))
+	defer cancel()
+	_, reg, _ := newHookService(t)
+	tb := reregisterOver(t, reg, tenantID, cancelingBarrierMetadata{seal.NewMemoryBackend(), cancel})
+	if err := requireNoRootKey(ctx, tenantID, tb); !errors.Is(err, context.Canceled) {
+		t.Fatalf("requireNoRootKey = %v, want context.Canceled", err)
+	}
 }
 
 // TestTenantBarrierStatus_InitializedWithoutMetadata: a restarted tenant
