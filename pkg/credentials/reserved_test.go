@@ -16,6 +16,7 @@ package credentials
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -83,6 +84,50 @@ func TestReservedName_FailedDueRotationWithheld(t *testing.T) {
 	requireRotationErrorFor(t, err, "db")
 	requireRotationErrorFor(t, err, withheldName)
 	require.NotContains(t, err.Error(), "app/")
+}
+
+// A legacy record of a reserved credential that cannot be read fails the list
+// and the migration conflicts of every caller: the error keeps the cause and
+// withholds the record's key.
+func TestReservedName_UnreadableLegacyRecordWithheld(t *testing.T) {
+	ctx := t.Context()
+	for _, tc := range []struct {
+		name, credential, suffix string
+		withheld                 bool
+	}{
+		{"reserved value", "app/key", "", true},
+		{"reserved metadata", "app/key", metaSuffix, true},
+		{"reserved version", "app/key", versionPrefix + "1", true},
+		{"not reserved", "db", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			legacy := seal.NewMemoryBackend()
+			writeLegacy(t, legacy, tc.credential, "v2", "v1", nil)
+			svc := newMigratingService(t, &unreadableStore{Store: legacy, key: legacyCredentialPrefix + tc.credential + tc.suffix},
+				WithReservedPrefixes("app/"))
+			require.NoError(t, svc.BindStore(ctx, seal.NewMemoryBackend()))
+
+			_, listErr := svc.ListCredentials(ctx)
+			_, conflictsErr := svc.ListMigrationConflicts(ctx)
+			for _, err := range []error{listErr, conflictsErr} {
+				require.ErrorIs(t, err, errInjected)
+				require.Equal(t, !tc.withheld, strings.Contains(err.Error(), tc.credential), "error = %v", err)
+			}
+		})
+	}
+}
+
+// unreadableStore fails every read of one key with an error that names it.
+type unreadableStore struct {
+	Store
+	key string
+}
+
+func (u *unreadableStore) Get(ctx context.Context, key string) ([]byte, error) {
+	if key == u.key {
+		return nil, fmt.Errorf("get %q: %w", key, errInjected)
+	}
+	return u.Store.Get(ctx, key)
 }
 
 // A legacy migration that fails on a reserved credential refuses every verb,

@@ -16,6 +16,8 @@ package mcp
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
+	"fmt"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -132,6 +134,51 @@ func reservedNameFixture(t *testing.T, svc service.CredentialServicer, mw *authm
 		t.Fatal(err)
 	}
 	return &isolationFixture{client: client, caller: caller}
+}
+
+// unreadableStore fails every read of one key with an error that names it.
+type unreadableStore struct {
+	credentials.Store
+	key string
+}
+
+func (u *unreadableStore) Get(ctx context.Context, key string) ([]byte, error) {
+	if key == u.key {
+		return nil, fmt.Errorf("get %q: record unreadable", key)
+	}
+	return u.Store.Get(ctx, key)
+}
+
+// TestReservedCredentialNames_MCPUnreadableRecord: when the record an earlier
+// layout holds for a reserved name cannot be read, the reply of both lists
+// reports the failure without the name.
+func TestReservedCredentialNames_MCPUnreadableRecord(t *testing.T) {
+	ctx := context.Background()
+	legacy := seal.NewMemoryBackend()
+	if err := legacy.Put(ctx, "credentials/app-key", []byte("v")); err != nil {
+		t.Fatal(err)
+	}
+	core, err := credentials.NewCredentialService(&credentials.Config{Strategy: credentials.StrategyBarrier}, nil,
+		slog.New(slog.DiscardHandler), credentials.WithLegacyStore(&unreadableStore{Store: legacy, key: "credentials/app-key"}),
+		credentials.WithReservedPrefixes("app-"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := core.BindStore(ctx, seal.NewMemoryBackend()); err != nil {
+		t.Fatal(err)
+	}
+	mw, caller := reservedNameAuth(t)
+	f := reservedNameFixture(t, service.NewCredentialService(core), mw, caller)
+	for _, tool := range []string{"qrdb_credential_list", "qrdb_credential_migration_conflicts"} {
+		res := f.call(t, tool, nil)
+		reply, err := json.Marshal(res)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !res.IsError || strings.Contains(string(reply), "app-") {
+			t.Errorf("%s = %s, want a failure that does not hold the reserved name", tool, reply)
+		}
+	}
 }
 
 // TestReservedCredentialNames_MCP: over MCP, with authorization on, every
