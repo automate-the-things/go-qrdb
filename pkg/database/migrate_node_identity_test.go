@@ -25,6 +25,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/testutil/testfs"
 	"github.com/jeremyhahn/go-qrdb/pkg/util/fsync"
 )
 
@@ -52,14 +53,12 @@ func identityOf(t *testing.T, path string) seal.DirIdentity {
 	return ident
 }
 
-func writeIdentityFile(t *testing.T, path, content string) {
+// writeIdentityFile writes the file path, which is below base, and makes the
+// directories above it.
+func writeIdentityFile(t *testing.T, base, path, content string) {
 	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatalf("mkdir %s: %v", filepath.Dir(path), err)
-	}
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-		t.Fatalf("write %s: %v", path, err)
-	}
+	mkdir(t, base, filepath.Dir(path))
+	writeFile(t, base, path, content)
 }
 
 func wantIdentityFile(t *testing.T, path, want string) {
@@ -84,10 +83,11 @@ func wantNoJournal(t *testing.T, backend seal.StorageBackend) {
 func TestRecoverInterruptedMigration_OwnershipJournalRestoresNoBackup(t *testing.T) {
 	backend := seal.NewMemoryBackend()
 	_ = initNoneBarrierBackend(t, backend, "root-key")
-	dir := filepath.Join(t.TempDir(), "pebble")
-	writeIdentityFile(t, filepath.Join(dir, "live"), "current")
-	writeIdentityFile(t, filepath.Join(dir+backupSuffix, "live"), "stale")
-	writeIdentityFile(t, filepath.Join(dir+keyedSuffix, "operator-file"), "keep me")
+	base := t.TempDir()
+	dir := filepath.Join(base, "pebble")
+	writeIdentityFile(t, base, filepath.Join(dir, "live"), "current")
+	writeIdentityFile(t, base, filepath.Join(dir+backupSuffix, "live"), "stale")
+	writeIdentityFile(t, base, filepath.Join(dir+keyedSuffix, "operator-file"), "keep me")
 	putIdentityJournal(t, backend, &seal.MigrationJournal{
 		Phase:          seal.PhaseFailed,
 		TargetStrategy: seal.StrategyPassphrase,
@@ -113,12 +113,13 @@ func TestRecoverInterruptedMigration_CommittedSkipsReplacementAtConsumedStaging(
 		t.Run(fmt.Sprintf("owner=%q", owner), func(t *testing.T) {
 			backend := seal.NewMemoryBackend()
 			_ = initNoneBarrierBackend(t, backend, "root-key")
-			dir := filepath.Join(t.TempDir(), "pebble")
+			base := t.TempDir()
+			dir := filepath.Join(base, "pebble")
 			root := stagingRoot(dir, identityTestID)
-			writeIdentityFile(t, filepath.Join(dir, "live"), "keyed data")
-			writeIdentityFile(t, filepath.Join(root, stagingStoreName, "live"), "foreign")
+			writeIdentityFile(t, base, filepath.Join(dir, "live"), "keyed data")
+			writeIdentityFile(t, base, filepath.Join(root, stagingStoreName, "live"), "foreign")
 			if owner != "" {
-				writeIdentityFile(t, filepath.Join(root, stagingOwnerFile), owner)
+				writeIdentityFile(t, base, filepath.Join(root, stagingOwnerFile), owner)
 			}
 			putIdentityJournal(t, backend, &seal.MigrationJournal{
 				Phase:          seal.PhaseCommitting,
@@ -150,13 +151,14 @@ func TestRecoverInterruptedMigration_CommittedSkipsReplacementAtConsumedStaging(
 func TestRecoverInterruptedMigration_CommittedSwapsOwnedStaging(t *testing.T) {
 	backend := seal.NewMemoryBackend()
 	_ = initNoneBarrierBackend(t, backend, "root-key")
-	dir := filepath.Join(t.TempDir(), "pebble")
-	writeIdentityFile(t, filepath.Join(dir, "live"), "plaintext")
+	base := t.TempDir()
+	dir := filepath.Join(base, "pebble")
+	writeIdentityFile(t, base, filepath.Join(dir, "live"), "plaintext")
 	if _, err := claimStaging(dir, identityTestID); err != nil {
 		t.Fatalf("claim: %v", err)
 	}
 	root := stagingRoot(dir, identityTestID)
-	writeIdentityFile(t, filepath.Join(root, stagingStoreName, "live"), "keyed data")
+	writeIdentityFile(t, base, filepath.Join(root, stagingStoreName, "live"), "keyed data")
 	putIdentityJournal(t, backend, &seal.MigrationJournal{
 		Phase:          seal.PhaseCommitting,
 		TargetStrategy: seal.StrategyPassphrase,
@@ -187,12 +189,13 @@ func TestRecoverInterruptedMigration_RollbackSkipsReplacementAtRemovedStaging(t 
 		t.Run(fmt.Sprintf("owner=%q", owner), func(t *testing.T) {
 			backend := seal.NewMemoryBackend()
 			_ = initNoneBarrierBackend(t, backend, "root-key")
-			dir := filepath.Join(t.TempDir(), "pebble")
+			base := t.TempDir()
+			dir := filepath.Join(base, "pebble")
 			root := stagingRoot(dir, identityTestID)
-			writeIdentityFile(t, filepath.Join(dir, "live"), "current")
-			writeIdentityFile(t, filepath.Join(root, "operator-file"), "keep me")
+			writeIdentityFile(t, base, filepath.Join(dir, "live"), "current")
+			writeIdentityFile(t, base, filepath.Join(root, "operator-file"), "keep me")
 			if owner != "" {
-				writeIdentityFile(t, filepath.Join(root, stagingOwnerFile), owner)
+				writeIdentityFile(t, base, filepath.Join(root, stagingOwnerFile), owner)
 			}
 			putIdentityJournal(t, backend, &seal.MigrationJournal{
 				Phase:          seal.PhaseFailed,
@@ -218,25 +221,26 @@ func TestRecoverInterruptedMigration_RollbackSkipsReplacementAtRemovedStaging(t 
 // (holding at most the claim's temporary owner file): recovery removes it,
 // so no manual cleanup is needed.
 func TestRecoverInterruptedMigration_RemovesInterruptedClaim(t *testing.T) {
-	cases := map[string]func(t *testing.T, root string){
-		"never created": func(*testing.T, string) {},
-		"empty": func(t *testing.T, root string) {
-			if err := os.Mkdir(root, 0o700); err != nil {
+	cases := map[string]func(t *testing.T, at place){
+		"never created": func(*testing.T, place) {},
+		"empty": func(t *testing.T, at place) {
+			if err := testfs.Mkdir(at.base, nameIn(t, at.base, at.path), 0o700); err != nil {
 				t.Fatalf("mkdir: %v", err)
 			}
 		},
-		"owner file not committed": func(t *testing.T, root string) {
-			writeIdentityFile(t, filepath.Join(root, stagingOwnerTemp), identityTestID[:5])
+		"owner file not committed": func(t *testing.T, at place) {
+			writeIdentityFile(t, at.base, filepath.Join(at.path, stagingOwnerTemp), identityTestID[:5])
 		},
 	}
 	for name, seed := range cases {
 		t.Run(name, func(t *testing.T) {
 			backend := seal.NewMemoryBackend()
 			_ = initNoneBarrierBackend(t, backend, "root-key")
-			dir := filepath.Join(t.TempDir(), "pebble")
-			writeIdentityFile(t, filepath.Join(dir, "live"), "current")
+			base := t.TempDir()
+			dir := filepath.Join(base, "pebble")
+			writeIdentityFile(t, base, filepath.Join(dir, "live"), "current")
 			root := stagingRoot(dir, identityTestID)
-			seed(t, root)
+			seed(t, place{base, root})
 			putIdentityJournal(t, backend, &seal.MigrationJournal{
 				Phase:          seal.PhaseCopying,
 				TargetStrategy: seal.StrategyPassphrase,
@@ -271,15 +275,12 @@ func TestRecoverInterruptedMigration_LegacyRetryRecordsOnlyOutstanding(t *testin
 	base := t.TempDir()
 	dirA := filepath.Join(base, "pebble")
 	dirB := filepath.Join(base, "vector") // supplied by the caller only
-	writeIdentityFile(t, filepath.Join(dirA, "live"), "a")
-	writeIdentityFile(t, filepath.Join(dirB, "live"), "b")
-	writeIdentityFile(t, filepath.Join(dirA+keyedSuffix, "partial"), "a")
+	writeIdentityFile(t, base, filepath.Join(dirA, "live"), "a")
+	writeIdentityFile(t, base, filepath.Join(dirB, "live"), "b")
+	writeIdentityFile(t, base, filepath.Join(dirA+keyedSuffix, "partial"), "a")
 	locked := filepath.Join(dirB+keyedSuffix, "sub")
-	writeIdentityFile(t, filepath.Join(locked, "partial"), "b")
-	if err := os.Chmod(locked, 0o500); err != nil {
-		t.Fatalf("lock: %v", err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+	writeIdentityFile(t, base, filepath.Join(locked, "partial"), "b")
+	unlock := testfs.HoldMode(t, base, nameIn(t, base, locked), 0o500)
 	putIdentityJournal(t, backend, &seal.MigrationJournal{
 		Phase:          seal.PhaseCopying,
 		TargetStrategy: seal.StrategyPassphrase,
@@ -304,7 +305,6 @@ func TestRecoverInterruptedMigration_LegacyRetryRecordsOnlyOutstanding(t *testin
 	// The remaining tree now lives under that identity, not at the fixed
 	// sibling path.
 	moved := filepath.Join(stagingRoot(dirB, idB), stagingStoreName, "sub")
-	t.Cleanup(func() { _ = os.Chmod(moved, 0o700) })
 	wantIdentityFile(t, filepath.Join(moved, "partial"), "b")
 	if _, err := os.Lstat(dirB + keyedSuffix); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("the outstanding tree must leave the fixed sibling path, lstat err = %v", err)
@@ -312,11 +312,9 @@ func TestRecoverInterruptedMigration_LegacyRetryRecordsOnlyOutstanding(t *testin
 
 	// An operator places new directories at both fixed sibling paths before
 	// the retry: neither is this migration's, and both survive it.
-	writeIdentityFile(t, filepath.Join(dirA+keyedSuffix, "operator-file"), "keep me")
-	writeIdentityFile(t, filepath.Join(dirB+keyedSuffix, "operator-file"), "keep me too")
-	if err := os.Chmod(moved, 0o700); err != nil {
-		t.Fatalf("unlock: %v", err)
-	}
+	writeIdentityFile(t, base, filepath.Join(dirA+keyedSuffix, "operator-file"), "keep me")
+	writeIdentityFile(t, base, filepath.Join(dirB+keyedSuffix, "operator-file"), "keep me too")
+	unlock()
 	if err := RecoverInterruptedMigration(context.Background(), backend, "root-key", nil); err != nil {
 		t.Fatalf("retry: %v", err)
 	}
@@ -427,8 +425,9 @@ func TestNodeStoreMigration_RollbackRemovalDurableBeforeRetire(t *testing.T) {
 func TestRecoverInterruptedMigration_RemovalDurable(t *testing.T) {
 	backend := seal.NewMemoryBackend()
 	_ = initNoneBarrierBackend(t, backend, "root-key")
-	dir := filepath.Join(t.TempDir(), "pebble")
-	writeIdentityFile(t, filepath.Join(dir, "live"), "current")
+	base := t.TempDir()
+	dir := filepath.Join(base, "pebble")
+	writeIdentityFile(t, base, filepath.Join(dir, "live"), "current")
 	if _, err := claimStaging(dir, identityTestID); err != nil {
 		t.Fatalf("claim: %v", err)
 	}

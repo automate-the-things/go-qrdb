@@ -24,6 +24,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/testutil/testfs"
 )
 
 func stagingTestOpts() seal.MigrationOptions {
@@ -125,9 +126,10 @@ func TestRecoverInterruptedMigration_RemovesOnlyRecordedStaging(t *testing.T) {
 	ctx := context.Background()
 	backend := seal.NewMemoryBackend()
 	_ = initNoneBarrierBackend(t, backend, "root-key")
-	dirA := filepath.Join(t.TempDir(), "pebble")
-	dirB := filepath.Join(t.TempDir(), "vector")
-	dirC := filepath.Join(t.TempDir(), "ts") // recorded without an identity
+	base := t.TempDir()
+	dirA := filepath.Join(base, "pebble")
+	dirB := filepath.Join(base, "vector")
+	dirC := filepath.Join(base, "ts") // recorded without an identity
 	for _, d := range []string{dirA, dirB, dirC} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			t.Fatalf("mkdir %s: %v", d, err)
@@ -136,14 +138,14 @@ func TestRecoverInterruptedMigration_RemovesOnlyRecordedStaging(t *testing.T) {
 	if _, err := claimStaging(dirA, identityTestID); err != nil {
 		t.Fatalf("claim: %v", err)
 	}
-	writeIdentityFile(t, filepath.Join(stagingRoot(dirA, identityTestID), stagingStoreName, "partial"), "a")
+	writeIdentityFile(t, base, filepath.Join(stagingRoot(dirA, identityTestID), stagingStoreName, "partial"), "a")
 	keep := []string{
 		filepath.Join(dirA+keyedSuffix, "operator-file"),
 		filepath.Join(dirB+keyedSuffix, "operator-file"),
 		filepath.Join(dirC+keyedSuffix, "operator-file"),
 	}
 	for _, marker := range keep {
-		writeIdentityFile(t, marker, "keep me")
+		writeIdentityFile(t, base, marker, "keep me")
 	}
 
 	j := &seal.MigrationJournal{
@@ -185,10 +187,15 @@ func TestRecoverInterruptedMigration_RemovesOnlyRecordedStaging(t *testing.T) {
 // that follows cannot remove it.
 type stagingLockJournal struct {
 	*seal.StorageBarrier
+	t *testing.T
+	// base is the directory lockDir is in.
+	base    string
 	lockDir string
 	locked  bool
 	// lockedPath is the staging copy made unremovable.
 	lockedPath string
+	// unlock makes it removable again, wherever the rollback moved it.
+	unlock func()
 }
 
 var errStagingCheckpoint = errors.New("injected checkpoint failure")
@@ -197,9 +204,7 @@ func (f *stagingLockJournal) CheckpointMigration(ctx context.Context, j *seal.Mi
 	if !f.locked && j.Stores[f.lockDir] {
 		f.locked = true
 		f.lockedPath = stagingDir(j, f.lockDir)
-		if err := os.Chmod(f.lockedPath, 0o500); err != nil {
-			return err
-		}
+		f.unlock = testfs.HoldMode(f.t, f.base, nameIn(f.t, f.base, f.lockedPath), 0o500)
 		return errStagingCheckpoint
 	}
 	return f.StorageBarrier.CheckpointMigration(ctx, j)
@@ -217,20 +222,15 @@ func TestNodeStoreMigration_RollbackRemoveFailureSurfaces(t *testing.T) {
 	source := initNoneBarrier(t, backend, "root-key")
 	target := initKeyedBarrier(t, backend, "root-key.migrating", "pw")
 
-	dir := filepath.Join(t.TempDir(), "pebble")
+	base := t.TempDir()
+	dir := filepath.Join(base, "pebble")
 	writeStore(t, dir, atrest.New(source), map[string]string{"a": "1"})
-	lock := &stagingLockJournal{StorageBarrier: source, lockDir: dir}
+	lock := &stagingLockJournal{StorageBarrier: source, t: t, base: base, lockDir: dir}
 	// The rollback isolates the staging directory before it removes the
 	// copy, so the unremovable copy is held at the isolated path.
 	held := func() string {
 		return filepath.Join(filepath.Dir(lock.lockedPath)+".removing", stagingStoreName)
 	}
-	t.Cleanup(func() {
-		if lock.lockedPath != "" {
-			_ = os.Chmod(lock.lockedPath, 0o700)
-			_ = os.Chmod(held(), 0o700)
-		}
-	})
 
 	mig := &NodeStoreMigration{
 		Source: source, Target: target, StoreDirs: []string{dir}, Logger: reencTestLogger(),
@@ -274,9 +274,7 @@ func TestNodeStoreMigration_RollbackRemoveFailureSurfaces(t *testing.T) {
 	}
 
 	// Once the copy can be removed, the next Run removes it, then migrates.
-	if cerr := os.Chmod(held(), 0o700); cerr != nil {
-		t.Fatalf("unlock: %v", cerr)
-	}
+	lock.unlock()
 	if err := mig.Run(ctx, stagingTestOpts()); err != nil {
 		t.Fatalf("third Run: %v", err)
 	}
