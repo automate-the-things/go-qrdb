@@ -12,7 +12,7 @@ wire over a UDS.
 
 | Capability | REST | gRPC / Unix | QUIC | MCP tool | Embedded (`Client.Tenants()`) | `scp` permission |
 |---|---|---|---|---|---|---|
-| Create | `POST /v1/tenants` | `TenantCreate` | `tenant.Create` | `qrdb_tenant_create` | `CreateTenant` | `tenants:create` (platform operator) |
+| Create | `POST /v1/tenants` | `TenantCreate` | `tenant.Create` | `qrdb_tenant_create` | `CreateTenant` | `tenants:create`; a `plan` also needs `tenants:set_plan` (platform operator) |
 | Get | `GET /v1/tenants/{id}` | `TenantGet` | `tenant.Get` | `qrdb_tenant_get` | `GetTenant` | `tenants:read` |
 | List | `GET /v1/tenants/list` | `TenantList` | `tenant.List` | `qrdb_tenant_list` | `ListTenants` | `tenants:list`; the full list needs `tenants:list:cross`; optional `status` filter, see [Status](#status) |
 | Update | `PUT /v1/tenants/{id}` | `TenantUpdate` | `tenant.Update` | `qrdb_tenant_update` | `UpdateTenant` | `tenants:update`; an isolation change also needs `tenants:set_isolation`, a status change `tenants:set_status` (platform operator) |
@@ -40,10 +40,11 @@ after its per-route permission check. The built-in Admin role holds
 `tenants:read`, `tenants:update`, `tenants:delete` and `tenants:list` in every
 tenant, and these rules are what keep a tenant's Admin inside its own tenant.
 
-- **A tenant's plan is set by the platform operator only.** Creating a tenant
-  and setting its quotas, its entitlements or its isolation tier need
-  `tenants:create`, `tenants:set_quotas`, `tenants:set_entitlements` and
-  `tenants:set_isolation`. All four are **cross-scope**: only an identity in the
+- **A tenant's plan is set by the platform operator only.** Creating a tenant,
+  naming the plan it is created under, and setting its quotas, its
+  entitlements or its isolation tier need `tenants:create`,
+  `tenants:set_plan`, `tenants:set_quotas`, `tenants:set_entitlements` and
+  `tenants:set_isolation`. All five are **cross-scope**: only an identity in the
   `system` tenant can exercise them, whichever tenant the request names. The
   built-in Admin role carries them in every tenant, as it carries its other
   cross-scope grants, so only Admin in the `system` tenant can use them. A
@@ -51,6 +52,14 @@ tenant, and these rules are what keep a tenant's Admin inside its own tenant.
   its own isolation tier, or create tenants. A tenant-local caller is refused
   with `*rbac.PermissionDeniedError` (403 / `PERMISSION_DENIED`), on every
   transport including the embedded one.
+- **A create may name a plan.** `plan` is the id of a plan of `tenant.plans`.
+  The isolation, the features, the volume pool and the storage the create asks
+  for are checked against what that plan grants, and the plan's id and limits
+  are in the first record of the tenant. An id the catalogue does not have is
+  refused and creates nothing. Without `plan` the deployment's defaults count.
+  A Go SDK client sends a plan only to a server whose capability report lists
+  `tenant-plan-record`; otherwise it returns
+  `*transport.CapabilityUnsupportedError` and sends nothing.
 - **Get, update and delete are authorized against the tenant they name.** A
   tenant's Admin may read, rename and delete its own tenant and no other; the
   platform operator may act on any tenant. Deleting its own tenant is

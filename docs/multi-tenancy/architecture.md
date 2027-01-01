@@ -1891,14 +1891,17 @@ Standing rules that also apply:
   `tenants:set_isolation`, `tenants:set_entitlements`,
   `databases:create_raft`, `databases:create_volume`.
 - **A tenant's plan belongs to the platform operator.** `tenants:create`,
-  `tenants:set_quotas`, `tenants:set_entitlements`, `tenants:set_isolation`
-  and `tenants:set_status` are cross-scope
+  `tenants:set_plan`, `tenants:set_quotas`, `tenants:set_entitlements`,
+  `tenants:set_isolation` and `tenants:set_status` are cross-scope
   (`pkg/permission/tenant_provisioning_scope.go`): only a `system`-tenant
   identity can exercise them, so a tenant's Admin cannot mint tenants or raise
   its own limits. `tenants:update` stays self-scoped and covers only the
-  display name, description and metadata. Row `tenant-plans` (planned) adds
-  the catalogue: the operator defines plans, assigns them
-  (`tenants:set_plan`, cross-scope) and publishes the bounds of a custom plan.
+  display name, description and metadata. The operator defines plans in
+  `tenant.plans` and creates a tenant under one (`tenants:set_plan`): the
+  create is checked against what the plan grants, and the plan's id and limits
+  are committed with the tenant's record. Row `tenant-plans` (planned) adds
+  the rest: the operator assigns a plan to a tenant that exists and publishes
+  the bounds of a custom plan.
   A tenant's Admin asks for a plan (`tenants:request_plan`) and gets one
   above the bounds only by an administrator's approval.
 - **The tenant a request names is authorized, not only the caller's.** Every
