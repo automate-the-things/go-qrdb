@@ -11,10 +11,9 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// Coverage-uplift tests for the QUIC SDK transport targeting previously-uncovered
-// code paths: backup, database barrier, embedding, rebalance,
-// GetUserByCertThumbprint, AddCertBinding, closed-path guards, and helper
-// functions quicProtoToBackupInfo / quicCustodianToInfo / protoToRebalancePlan
+// Tests of the QUIC SDK transport against a fake wire server: backup, database
+// barrier, embedding, rebalance, GetUserByCertThumbprint, AddCertBinding, the
+// refusal of a closed transport, and the helper functions quicProtoToBackupInfo / quicCustodianToInfo / protoToRebalancePlan
 // / quicEmbeddingsToMatrix / quicEmbeddingUsage.
 
 package quic
@@ -23,8 +22,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
+
+	"google.golang.org/protobuf/proto"
 
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/quic/wire"
@@ -56,6 +58,19 @@ func assertQuicRequestError(t *testing.T, err error) {
 	var re *transport.RequestError
 	if !errors.As(err, &re) {
 		t.Fatalf("expected RequestError, got %T: %v", err, err)
+	}
+}
+
+// assertQuicRPCError requires the request error of the given wire method, with
+// the server's error status and message.
+func assertQuicRPCError(t *testing.T, err error, method, message string) {
+	t.Helper()
+	var re *transport.RequestError
+	if !errors.As(err, &re) {
+		t.Fatalf("expected RequestError, got %T: %v", err, err)
+	}
+	if re.Method != method || re.StatusCode != int(wire.StatusError) || !strings.Contains(re.Error(), message) {
+		t.Fatalf("error = %v, want method %s, status %d, message %q", err, method, wire.StatusError, message)
 	}
 }
 
@@ -163,12 +178,21 @@ func TestE2E_Backup_GetBackup_RPCError(t *testing.T) {
 }
 
 func TestE2E_Backup_DeleteBackup_Success(t *testing.T) {
+	got := make(chan []byte, 1)
 	srv, tr := startE2EServer(t)
-	srv.SetResponder("backup.Delete", func(_ []byte) (uint16, []byte) {
+	srv.SetResponder("backup.Delete", func(payload []byte) (uint16, []byte) {
+		got <- payload
 		return wire.StatusOK, nil
 	})
 	if err := tr.DeleteBackup(context.Background(), "bk-1"); err != nil {
 		t.Fatalf("DeleteBackup: %v", err)
+	}
+	var req pb.BackupDeleteRequest
+	if err := proto.Unmarshal(<-got, &req); err != nil {
+		t.Fatalf("decode the request the server received: %v", err)
+	}
+	if req.GetId() != "bk-1" {
+		t.Fatalf("server received %v, want backup bk-1", &req)
 	}
 }
 
@@ -182,9 +206,8 @@ func TestE2E_Backup_DeleteBackup_RPCError(t *testing.T) {
 	srv.SetResponder("backup.Delete", func(_ []byte) (uint16, []byte) {
 		return wire.StatusError, []byte("access denied")
 	})
-	if err := tr.DeleteBackup(context.Background(), "bk-1"); err == nil {
-		t.Fatal("expected error")
-	}
+	err := tr.DeleteBackup(context.Background(), "bk-1")
+	assertQuicRPCError(t, err, "backup.Delete", "access denied")
 }
 
 func TestE2E_Backup_RestoreBackup_Success(t *testing.T) {
@@ -262,12 +285,21 @@ func TestE2E_Backup_QuicProtoToBackupInfo_Nil(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestE2E_DatabaseBarrier_SealDatabase_Success(t *testing.T) {
+	got := make(chan []byte, 1)
 	srv, tr := startE2EServer(t)
-	srv.SetResponder("db.Seal", func(_ []byte) (uint16, []byte) {
+	srv.SetResponder("db.Seal", func(payload []byte) (uint16, []byte) {
+		got <- payload
 		return wire.StatusOK, nil
 	})
 	if err := tr.SealDatabase(context.Background(), "mydb"); err != nil {
 		t.Fatalf("SealDatabase: %v", err)
+	}
+	var req pb.DatabaseSealRequest
+	if err := proto.Unmarshal(<-got, &req); err != nil {
+		t.Fatalf("decode the request the server received: %v", err)
+	}
+	if req.GetName() != "mydb" {
+		t.Fatalf("server received %v, want database mydb", &req)
 	}
 }
 
@@ -276,18 +308,26 @@ func TestE2E_DatabaseBarrier_SealDatabase_RPCError(t *testing.T) {
 	srv.SetResponder("db.Seal", func(_ []byte) (uint16, []byte) {
 		return wire.StatusError, []byte("forbidden")
 	})
-	if err := tr.SealDatabase(context.Background(), "mydb"); err == nil {
-		t.Fatal("expected error")
-	}
+	err := tr.SealDatabase(context.Background(), "mydb")
+	assertQuicRPCError(t, err, "db.Seal", "forbidden")
 }
 
 func TestE2E_DatabaseBarrier_UnsealDatabase_Success(t *testing.T) {
+	got := make(chan []byte, 1)
 	srv, tr := startE2EServer(t)
-	srv.SetResponder("db.Unseal", func(_ []byte) (uint16, []byte) {
+	srv.SetResponder("db.Unseal", func(payload []byte) (uint16, []byte) {
+		got <- payload
 		return wire.StatusOK, nil
 	})
 	if err := tr.UnsealDatabase(context.Background(), "mydb", "secret"); err != nil {
 		t.Fatalf("UnsealDatabase: %v", err)
+	}
+	var req pb.DatabaseUnsealRequest
+	if err := proto.Unmarshal(<-got, &req); err != nil {
+		t.Fatalf("decode the request the server received: %v", err)
+	}
+	if req.GetName() != "mydb" || req.GetSecret() != "secret" {
+		t.Fatalf("server received %v, want mydb with the caller's secret", &req)
 	}
 }
 
@@ -296,9 +336,8 @@ func TestE2E_DatabaseBarrier_UnsealDatabase_RPCError(t *testing.T) {
 	srv.SetResponder("db.Unseal", func(_ []byte) (uint16, []byte) {
 		return wire.StatusError, []byte("bad secret")
 	})
-	if err := tr.UnsealDatabase(context.Background(), "mydb", "wrong"); err == nil {
-		t.Fatal("expected error")
-	}
+	err := tr.UnsealDatabase(context.Background(), "mydb", "wrong")
+	assertQuicRPCError(t, err, "db.Unseal", "bad secret")
 }
 
 func TestE2E_DatabaseBarrier_Status_Success(t *testing.T) {
@@ -655,7 +694,7 @@ func TestE2E_Auth_AddCertBinding_RPCError(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// RemoveCertBinding — the withdrawal verb (go-qrdb#518)
+// RemoveCertBinding — the withdrawal verb
 // ---------------------------------------------------------------------------
 
 func TestE2E_Auth_RemoveCertBinding_Success(t *testing.T) {

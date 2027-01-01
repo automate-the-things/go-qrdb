@@ -16,7 +16,9 @@ package grpc
 import (
 	"context"
 	"crypto/x509"
+	"fmt"
 	"net"
+	"slices"
 	"testing"
 	"time"
 
@@ -55,19 +57,39 @@ func (f *fakeCeremonyServicer) CeremonyStatus(_ context.Context) (*service.Cerem
 // fakeCollectionServicer
 // ===========================================================================
 
-type fakeCollectionServicer struct{}
+// callLog holds the calls a fake service received since the last wantCall,
+// each written as the method and the arguments that reached it.
+type callLog struct{ calls []string }
+
+func (l *callLog) record(format string, args ...any) {
+	l.calls = append(l.calls, fmt.Sprintf(format, args...))
+}
+
+// wantCall requires that the service received the given calls, and only them.
+func (l *callLog) wantCall(t *testing.T, want ...string) {
+	t.Helper()
+	if !slices.Equal(l.calls, want) {
+		t.Errorf("service received %q, want %q", l.calls, want)
+	}
+	l.calls = nil
+}
+
+type fakeCollectionServicer struct{ callLog }
 
 var _ service.CollectionServicer = (*fakeCollectionServicer)(nil)
 
 func (f *fakeCollectionServicer) CreateCollection(_ context.Context, req *service.CreateCollectionRequest) (*service.CollectionInfo, error) {
+	f.record("create %s/%s", req.Database, req.Name)
 	return &service.CollectionInfo{Name: req.Name, Database: req.Database, CreatedAt: time.Unix(1700000000, 0).UTC()}, nil
 }
 
-func (f *fakeCollectionServicer) DropCollection(_ context.Context, _ *service.DropCollectionRequest) error {
+func (f *fakeCollectionServicer) DropCollection(_ context.Context, req *service.DropCollectionRequest) error {
+	f.record("drop %s/%s", req.Database, req.Name)
 	return nil
 }
 
 func (f *fakeCollectionServicer) ListCollections(_ context.Context, req *service.ListCollectionsRequest) (*service.ListCollectionsResponse, error) {
+	f.record("list %s", req.Database)
 	return &service.ListCollectionsResponse{
 		Collections: []service.CollectionInfo{
 			{Name: "users", Database: req.Database, CreatedAt: time.Unix(1700000000, 0).UTC()},
@@ -76,18 +98,22 @@ func (f *fakeCollectionServicer) ListCollections(_ context.Context, req *service
 }
 
 func (f *fakeCollectionServicer) GetCollectionInfo(_ context.Context, database, name string) (*service.CollectionInfo, error) {
+	f.record("info %s/%s", database, name)
 	return &service.CollectionInfo{Name: name, Database: database, CreatedAt: time.Unix(1700000000, 0).UTC()}, nil
 }
 
-func (f *fakeCollectionServicer) InsertDocument(_ context.Context, _ *service.InsertDocumentRequest) (*service.InsertDocumentResponse, error) {
+func (f *fakeCollectionServicer) InsertDocument(_ context.Context, req *service.InsertDocumentRequest) (*service.InsertDocumentResponse, error) {
+	f.record("insert %s/%s %v", req.Database, req.Collection, req.Document)
 	return &service.InsertDocumentResponse{ID: 42}, nil
 }
 
 func (f *fakeCollectionServicer) GetDocument(_ context.Context, req *service.GetDocumentRequest) (*service.GetDocumentResponse, error) {
+	f.record("get %s/%s %d", req.Database, req.Collection, req.ID)
 	return &service.GetDocumentResponse{ID: req.ID, Document: map[string]interface{}{"k": "v"}}, nil
 }
 
 func (f *fakeCollectionServicer) UpdateDocument(_ context.Context, req *service.UpdateDocumentRequest) (*service.UpdateDocumentResponse, error) {
+	f.record("update %s/%s %d %v", req.Database, req.Collection, req.ID, req.Document)
 	return &service.UpdateDocumentResponse{ID: req.ID}, nil
 }
 
@@ -97,11 +123,13 @@ func (f *fakeCollectionServicer) UpsertDocument(_ context.Context, req *service.
 	return &service.UpsertDocumentResponse{ID: req.ID}, nil
 }
 
-func (f *fakeCollectionServicer) DeleteDocument(_ context.Context, _ *service.DeleteDocumentRequest) (*service.DeleteDocumentResponse, error) {
+func (f *fakeCollectionServicer) DeleteDocument(_ context.Context, req *service.DeleteDocumentRequest) (*service.DeleteDocumentResponse, error) {
+	f.record("delete %s/%s %d", req.Database, req.Collection, req.ID)
 	return &service.DeleteDocumentResponse{Deleted: true}, nil
 }
 
-func (f *fakeCollectionServicer) ListDocuments(_ context.Context, _ *service.ListDocumentsRequest) (*service.ListDocumentsResponse, error) {
+func (f *fakeCollectionServicer) ListDocuments(_ context.Context, req *service.ListDocumentsRequest) (*service.ListDocumentsResponse, error) {
+	f.record("documents %s/%s %d %s", req.Database, req.Collection, req.PageSize, req.PageToken)
 	return &service.ListDocumentsResponse{
 		Documents:  []service.GetDocumentResponse{{ID: 1, Document: map[string]interface{}{"k": "v"}}},
 		TotalCount: 1,
@@ -112,11 +140,12 @@ func (f *fakeCollectionServicer) ListDocuments(_ context.Context, _ *service.Lis
 // fakeUserAuthFactorServicer
 // ===========================================================================
 
-type fakeUserAuthFactorServicer struct{}
+type fakeUserAuthFactorServicer struct{ callLog }
 
 var _ service.UserAuthFactorServicer = (*fakeUserAuthFactorServicer)(nil)
 
 func (f *fakeUserAuthFactorServicer) Add(_ context.Context, userID uint64, factor *auth.AuthFactor) error {
+	f.record("add %d %s %s %s", userID, factor.Type, factor.Label, factor.Credential)
 	factor.ID = "f1"
 	factor.UserID = userID
 	factor.RegisteredAt = time.Unix(1700000000, 0)
@@ -124,30 +153,38 @@ func (f *fakeUserAuthFactorServicer) Add(_ context.Context, userID uint64, facto
 }
 
 func (f *fakeUserAuthFactorServicer) List(_ context.Context, userID uint64) ([]*auth.AuthFactor, error) {
+	f.record("list %d", userID)
 	return []*auth.AuthFactor{{ID: "f1", UserID: userID, Type: "mtls", RegisteredAt: time.Unix(1700000000, 0)}}, nil
 }
 
 func (f *fakeUserAuthFactorServicer) Get(_ context.Context, factorID string) (*auth.AuthFactor, error) {
+	f.record("get %s", factorID)
 	return &auth.AuthFactor{ID: factorID, Type: "mtls", RegisteredAt: time.Unix(1700000000, 0)}, nil
 }
 
-func (f *fakeUserAuthFactorServicer) LookupByCredentialKey(_ context.Context, t auth.AuthFactorType, _ []byte) (*auth.AuthFactor, error) {
+func (f *fakeUserAuthFactorServicer) LookupByCredentialKey(_ context.Context, t auth.AuthFactorType, key []byte) (*auth.AuthFactor, error) {
+	f.record("lookup %s %s", t, key)
 	return &auth.AuthFactor{ID: "f1", UserID: 1, Type: t, RegisteredAt: time.Unix(1700000000, 0)}, nil
 }
 
-func (f *fakeUserAuthFactorServicer) Remove(_ context.Context, _ string, _ bool) error {
+func (f *fakeUserAuthFactorServicer) Remove(_ context.Context, factorID string, force bool) error {
+	f.record("remove %s %t", factorID, force)
 	return nil
 }
 
-func (f *fakeUserAuthFactorServicer) Delete(_ context.Context, _ string, _ bool) error {
+func (f *fakeUserAuthFactorServicer) Delete(_ context.Context, factorID string, force bool) error {
+	f.record("delete %s %t", factorID, force)
 	return nil
 }
 
-func (f *fakeUserAuthFactorServicer) Rotate(_ context.Context, _ string, _ *auth.AuthFactor) error {
+func (f *fakeUserAuthFactorServicer) Rotate(_ context.Context, oldFactorID string, factor *auth.AuthFactor) error {
+	f.record("rotate %s %s %s", oldFactorID, factor.Type, factor.Credential)
+	factor.ID = "f2"
 	return nil
 }
 
-func (f *fakeUserAuthFactorServicer) Relabel(_ context.Context, _ string, _ string) error {
+func (f *fakeUserAuthFactorServicer) Relabel(_ context.Context, factorID string, label string) error {
+	f.record("relabel %s %s", factorID, label)
 	return nil
 }
 
@@ -168,7 +205,7 @@ func (f *fakeUserAuthFactorServicer) FactorSetVersion(_ context.Context, _ uint6
 // ===========================================================================
 
 // stubCeremonyCA is a non-nil CeremonyCA placeholder. The ceremony handler
-// requires a configured CA (fail-closed since #54's nil-guard) before it
+// refuses to run without a configured CA, checked before it
 // delegates to the servicer; the fake servicer ignores the CA argument, so
 // these stub methods are never actually invoked.
 type stubCeremonyCA struct{}
@@ -184,13 +221,20 @@ func (stubCeremonyCA) IssueCertificate(context.Context, *ceremony.IssueCertReque
 
 func startMiscServer(t *testing.T) (string, func()) {
 	t.Helper()
+	return startMiscServerWith(t, &fakeCollectionServicer{}, &fakeUserAuthFactorServicer{})
+}
+
+// startMiscServerWith serves the caller's fakes, so a test can check which
+// calls reached them.
+func startMiscServerWith(t *testing.T, collections *fakeCollectionServicer, factors *fakeUserAuthFactorServicer) (string, func()) {
+	t.Helper()
 	srv := googlegrpc.NewServer()
 	grpc.RegisterService(srv, nil, nil,
 		grpc.WithRegisterCeremonyService(&fakeCeremonyServicer{}),
 		grpc.WithRegisterCeremonyCA(stubCeremonyCA{}),
-		grpc.WithRegisterCollectionService(&fakeCollectionServicer{}),
+		grpc.WithRegisterCollectionService(collections),
 	)
-	grpc.RegisterUserAuthFactorService(srv, &fakeUserAuthFactorServicer{}, nil)
+	grpc.RegisterUserAuthFactorService(srv, factors, nil)
 
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -223,56 +267,90 @@ func connectMiscTransport(t *testing.T, addr string) (*Transport, func()) {
 // ===========================================================================
 
 func TestGRPCCollection_AllMethods_Success(t *testing.T) {
-	addr, stop := startMiscServer(t)
+	svc := &fakeCollectionServicer{}
+	addr, stop := startMiscServerWith(t, svc, &fakeUserAuthFactorServicer{})
 	defer stop()
 	tr, cleanup := connectMiscTransport(t, addr)
 	defer cleanup()
 	ctx := context.Background()
 
 	t.Run("CreateCollection", func(t *testing.T) {
-		if _, err := tr.CreateCollection(ctx, transport.CreateCollectionRequest{Database: "db", Name: "users"}); err != nil {
+		resp, err := tr.CreateCollection(ctx, transport.CreateCollectionRequest{Database: "db", Name: "users"})
+		if err != nil {
 			t.Fatalf("CreateCollection: %v", err)
 		}
+		if resp.Database != "db" || resp.Name != "users" {
+			t.Errorf("CreateCollection = %+v, want db/users", resp)
+		}
+		svc.wantCall(t, "create db/users")
 	})
 	t.Run("GetCollectionInfo", func(t *testing.T) {
-		if _, err := tr.GetCollectionInfo(ctx, "db", "users"); err != nil {
+		resp, err := tr.GetCollectionInfo(ctx, "db", "users")
+		if err != nil {
 			t.Fatalf("GetCollectionInfo: %v", err)
 		}
+		if resp.Database != "db" || resp.Name != "users" {
+			t.Errorf("GetCollectionInfo = %+v, want db/users", resp)
+		}
+		svc.wantCall(t, "info db/users")
 	})
 	t.Run("ListCollections", func(t *testing.T) {
-		if _, err := tr.ListCollections(ctx, "db"); err != nil {
+		resp, err := tr.ListCollections(ctx, "db")
+		if err != nil {
 			t.Fatalf("ListCollections: %v", err)
 		}
+		if len(resp.Collections) != 1 || resp.Collections[0].Database != "db" || resp.Collections[0].Name != "users" {
+			t.Errorf("ListCollections = %+v, want db/users alone", resp)
+		}
+		svc.wantCall(t, "list db")
 	})
 	t.Run("DropCollection", func(t *testing.T) {
 		if err := tr.DropCollection(ctx, "db", "users"); err != nil {
 			t.Fatalf("DropCollection: %v", err)
 		}
+		svc.wantCall(t, "drop db/users")
 	})
 	t.Run("InsertDocument", func(t *testing.T) {
-		if _, err := tr.InsertDocument(ctx, transport.InsertDocumentRequest{Database: "db", Collection: "users", Document: map[string]interface{}{"x": 1}}); err != nil {
+		resp, err := tr.InsertDocument(ctx, transport.InsertDocumentRequest{Database: "db", Collection: "users", Document: map[string]interface{}{"x": 1}})
+		if err != nil {
 			t.Fatalf("InsertDocument: %v", err)
 		}
+		if resp.ID != 42 {
+			t.Errorf("InsertDocument = %+v, want ID 42", resp)
+		}
+		svc.wantCall(t, "insert db/users map[x:1]")
 	})
 	t.Run("GetDocument", func(t *testing.T) {
-		if _, err := tr.GetDocument(ctx, "db", "users", 1); err != nil {
+		resp, err := tr.GetDocument(ctx, "db", "users", 1)
+		if err != nil {
 			t.Fatalf("GetDocument: %v", err)
 		}
+		if resp.ID != 1 || resp.Document["k"] != "v" {
+			t.Errorf("GetDocument = %+v, want document 1 with k=v", resp)
+		}
+		svc.wantCall(t, "get db/users 1")
 	})
 	t.Run("UpdateDocument", func(t *testing.T) {
-		if err := tr.UpdateDocument(ctx, transport.UpdateDocumentRequest{Database: "db", Collection: "users", ID: 1}); err != nil {
+		if err := tr.UpdateDocument(ctx, transport.UpdateDocumentRequest{Database: "db", Collection: "users", ID: 1, Document: map[string]interface{}{"x": 2}}); err != nil {
 			t.Fatalf("UpdateDocument: %v", err)
 		}
+		svc.wantCall(t, "update db/users 1 map[x:2]")
 	})
 	t.Run("DeleteDocument", func(t *testing.T) {
 		if err := tr.DeleteDocument(ctx, "db", "users", 1); err != nil {
 			t.Fatalf("DeleteDocument: %v", err)
 		}
+		svc.wantCall(t, "delete db/users 1")
 	})
 	t.Run("ListDocuments", func(t *testing.T) {
-		if _, err := tr.ListDocuments(ctx, transport.ListDocumentsRequest{Database: "db", Collection: "users"}); err != nil {
+		resp, err := tr.ListDocuments(ctx, transport.ListDocumentsRequest{Database: "db", Collection: "users", PageSize: 7, PageToken: "p"})
+		if err != nil {
 			t.Fatalf("ListDocuments: %v", err)
 		}
+		if len(resp.Documents) != 1 || resp.Documents[0].ID != 1 || resp.Documents[0].Document["k"] != "v" || resp.TotalCount != 1 {
+			t.Errorf("ListDocuments = %+v, want document 1 with k=v alone", resp)
+		}
+		svc.wantCall(t, "documents db/users 7 p")
 	})
 }
 
@@ -281,31 +359,52 @@ func TestGRPCCollection_AllMethods_Success(t *testing.T) {
 // ===========================================================================
 
 func TestGRPCUserAuthFactor_AllMethods_Success(t *testing.T) {
-	addr, stop := startMiscServer(t)
+	svc := &fakeUserAuthFactorServicer{}
+	addr, stop := startMiscServerWith(t, &fakeCollectionServicer{}, svc)
 	defer stop()
 	tr, cleanup := connectMiscTransport(t, addr)
 	defer cleanup()
 	ctx := context.Background()
 
 	t.Run("AddAuthFactor", func(t *testing.T) {
-		if _, err := tr.AddAuthFactor(ctx, &transport.AuthFactorAddRequest{UserID: 1, Type: "mtls", Credential: []byte("c")}); err != nil {
+		resp, err := tr.AddAuthFactor(ctx, &transport.AuthFactorAddRequest{UserID: 1, Type: "mtls", Credential: []byte("c")})
+		if err != nil {
 			t.Fatalf("AddAuthFactor: %v", err)
 		}
+		if resp.Factor.ID != "f1" || resp.Factor.UserID != 1 || resp.Factor.Type != "mtls" {
+			t.Errorf("AddAuthFactor = %+v, want the mtls factor f1 of user 1", resp.Factor)
+		}
+		svc.wantCall(t, "add 1 mtls  c")
 	})
 	t.Run("ListAuthFactors", func(t *testing.T) {
-		if _, err := tr.ListAuthFactors(ctx, &transport.AuthFactorListRequest{UserID: 1}); err != nil {
+		resp, err := tr.ListAuthFactors(ctx, &transport.AuthFactorListRequest{UserID: 1})
+		if err != nil {
 			t.Fatalf("ListAuthFactors: %v", err)
 		}
+		if resp.Total != 1 || len(resp.Factors) != 1 || resp.Factors[0].ID != "f1" || resp.Factors[0].UserID != 1 {
+			t.Errorf("ListAuthFactors = %+v, want the factor f1 of user 1 alone", resp)
+		}
+		svc.wantCall(t, "list 1")
 	})
 	t.Run("GetAuthFactor", func(t *testing.T) {
-		if _, err := tr.GetAuthFactor(ctx, &transport.AuthFactorGetRequest{FactorID: "f1"}); err != nil {
+		resp, err := tr.GetAuthFactor(ctx, &transport.AuthFactorGetRequest{FactorID: "f1"})
+		if err != nil {
 			t.Fatalf("GetAuthFactor: %v", err)
 		}
+		if resp.Factor.ID != "f1" || resp.Factor.Type != "mtls" {
+			t.Errorf("GetAuthFactor = %+v, want the mtls factor f1", resp.Factor)
+		}
+		svc.wantCall(t, "get f1")
 	})
 	t.Run("RemoveAuthFactor", func(t *testing.T) {
-		if _, err := tr.RemoveAuthFactor(ctx, &transport.AuthFactorRemoveRequest{FactorID: "f1"}); err != nil {
+		resp, err := tr.RemoveAuthFactor(ctx, &transport.AuthFactorRemoveRequest{FactorID: "f1"})
+		if err != nil {
 			t.Fatalf("RemoveAuthFactor: %v", err)
 		}
+		if resp.Status != "revoked" {
+			t.Errorf("RemoveAuthFactor = %+v, want status revoked", resp)
+		}
+		svc.wantCall(t, "remove f1 false")
 	})
 	t.Run("DeleteAuthFactor", func(t *testing.T) {
 		resp, err := tr.DeleteAuthFactor(ctx, &transport.AuthFactorDeleteRequest{FactorID: "f1", Force: true})
@@ -315,23 +414,39 @@ func TestGRPCUserAuthFactor_AllMethods_Success(t *testing.T) {
 		if resp.Status != "deleted" {
 			t.Fatalf("Status = %q, want deleted", resp.Status)
 		}
+		svc.wantCall(t, "delete f1 true")
 	})
 	t.Run("RotateAuthFactor", func(t *testing.T) {
-		if _, err := tr.RotateAuthFactor(ctx, &transport.AuthFactorRotateRequest{
+		resp, err := tr.RotateAuthFactor(ctx, &transport.AuthFactorRotateRequest{
 			OldFactorID: "f1",
 			NewFactor:   transport.AuthFactorAddRequest{UserID: 1, Type: "mtls", Credential: []byte("c2")},
-		}); err != nil {
+		})
+		if err != nil {
 			t.Fatalf("RotateAuthFactor: %v", err)
 		}
+		if resp.NewFactor.ID != "f2" {
+			t.Errorf("RotateAuthFactor = %+v, want the new factor f2", resp.NewFactor)
+		}
+		svc.wantCall(t, "rotate f1 mtls c2")
 	})
 	t.Run("RelabelAuthFactor", func(t *testing.T) {
-		if _, err := tr.RelabelAuthFactor(ctx, &transport.AuthFactorRelabelRequest{FactorID: "f1", Label: "L"}); err != nil {
+		resp, err := tr.RelabelAuthFactor(ctx, &transport.AuthFactorRelabelRequest{FactorID: "f1", Label: "L"})
+		if err != nil {
 			t.Fatalf("RelabelAuthFactor: %v", err)
 		}
+		if resp.Factor.ID != "f1" {
+			t.Errorf("RelabelAuthFactor = %+v, want the factor f1", resp.Factor)
+		}
+		svc.wantCall(t, "relabel f1 L", "get f1")
 	})
 	t.Run("LoginAuthFactor", func(t *testing.T) {
-		if _, err := tr.LoginAuthFactor(ctx, &transport.AuthFactorLoginRequest{Type: "mtls", LookupKey: []byte("k")}); err != nil {
+		resp, err := tr.LoginAuthFactor(ctx, &transport.AuthFactorLoginRequest{Type: "mtls", LookupKey: []byte("k")})
+		if err != nil {
 			t.Fatalf("LoginAuthFactor: %v", err)
 		}
+		if resp.UserID != 1 || resp.Factor.ID != "f1" {
+			t.Errorf("LoginAuthFactor = %+v, want user 1 with factor f1", resp)
+		}
+		svc.wantCall(t, "lookup mtls k")
 	})
 }
