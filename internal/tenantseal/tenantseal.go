@@ -55,6 +55,41 @@ func ForCaller(ctx context.Context, tenantID string, err error) error {
 	return &callerError{err: err}
 }
 
+// sealedError is a refusal given because the barrier of tenantID was read and
+// is sealed. Its text, and what it matches, are those of the error it holds.
+type sealedError struct {
+	tenantID string
+	err      error
+}
+
+// Error returns the text of the refusal itself.
+func (e *sealedError) Error() string { return e.err.Error() }
+
+// Unwrap returns the refusal itself.
+func (e *sealedError) Unwrap() error { return e.err }
+
+// Sealed returns err, the refusal of a request for the tenant tenantID whose
+// barrier was read and is sealed, for a caller that Resolve serves. By itself
+// it tells nobody the reason: it is for code that refuses without knowing who
+// asks.
+func Sealed(tenantID string, err error) error {
+	if err == nil || tenantID == "" {
+		return err
+	}
+	return &sealedError{tenantID: tenantID, err: err}
+}
+
+// Resolve returns the service resolve gives for (tenantID, db). A refusal that
+// Sealed made is marked for the caller of ctx, as ForCaller does; every other
+// outcome is returned unchanged.
+func Resolve[T any](ctx context.Context, resolve func(tenantID, db string) (T, error), tenantID, db string) (T, error) {
+	svc, err := resolve(tenantID, db)
+	if sealed, ok := errors.AsType[*sealedError](err); ok {
+		err = ForCaller(ctx, sealed.tenantID, err)
+	}
+	return svc, err
+}
+
 // Told reports whether err is a sealed-tenant refusal its caller may be told
 // the reason of.
 func Told(err error) bool {

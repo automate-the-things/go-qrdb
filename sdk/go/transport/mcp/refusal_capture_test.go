@@ -153,6 +153,36 @@ func TestConnect_RefusalCarriesRetryAfter(t *testing.T) {
 	}
 }
 
+// TestConnect_503TenantSealedIsTheTypedRefusal: a 503 during authentication
+// whose body names TENANT_SEALED is the sealed tenant's refusal. A 503 that
+// names no qrdb reason keeps the connection error.
+func TestConnect_503TenantSealedIsTheTypedRefusal(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		sealed     bool
+	}{
+		{"qrdb's reason", `{"error":"tenant is sealed","code":"TENANT_SEALED"}`, true},
+		{"no reason", `{"error":"tenant is sealed"}`, false},
+		{"another domain's reason", `{"error":"busy","code":"TENANT_SEALED","domain":"example.com"}`, false},
+		{"plain text", "upstream unavailable", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := connectRefused(t, refusingServer(t, http.StatusServiceUnavailable, map[string]string{"Retry-After": "3"}, tc.body))
+			if got := transport.IsTenantSealed(err); got != tc.sealed {
+				t.Fatalf("IsTenantSealed(%T %v) = %v, want %v", err, err, got, tc.sealed)
+			}
+			var connErr *transport.ConnectionError
+			if got := errors.As(err, &connErr); got == tc.sealed {
+				t.Fatalf("err = %T %v, ConnectionError = %v", err, err, got)
+			}
+			var reqErr *transport.RequestError
+			if tc.sealed && (!errors.As(err, &reqErr) || reqErr.StatusCode != int(wire.CodeUnavailable) || reqErr.RetryAfter != 3*time.Second) {
+				t.Fatalf("err = %#v, want UNAVAILABLE with the server's delay", err)
+			}
+		})
+	}
+}
+
 func TestConnect_NonAuth4xxKeepsTheConnectionError(t *testing.T) {
 	for _, status := range []int{http.StatusNotFound, http.StatusMethodNotAllowed} {
 		t.Run(http.StatusText(status), func(t *testing.T) {

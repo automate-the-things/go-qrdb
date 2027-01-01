@@ -253,6 +253,33 @@ func TestStoreResolver_SealedTenantIsNamedToItsOwnCertificateOnly(t *testing.T) 
 	}
 }
 
+// A node that holds no barrier for an isolated tenant refuses it with the same
+// error, and does not know whether the tenant is sealed: its own certificate
+// is not told that it is.
+func TestStoreResolver_AbsentBarrierIsNotNamedSealed(t *testing.T) {
+	f := newHomeFixture(t)
+	putTenant(t, f.svc, "vault", IsolationBarrier, TenantIsolationPolicyInherit)
+	bare, err := NewStoreResolver(newMemKVStore(), nil, f.svc)
+	if err != nil {
+		t.Fatalf("NewStoreResolver: %v", err)
+	}
+	ctx := tenantseal.WithCertificateTenant(context.Background(), "vault")
+	for name, resolver := range map[string]StoreResolver{
+		"no barrier for the tenant": f.resolver,
+		"no barrier registry":       bare,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := resolver.Resolve(ctx, "vault")
+			if !errors.Is(err, ErrTenantSealed) {
+				t.Fatalf("Resolve = %v, want ErrTenantSealed", err)
+			}
+			if tenantseal.Told(err) {
+				t.Fatalf("Told(%v) = true for a tenant whose seal state was not read", err)
+			}
+		})
+	}
+}
+
 // A home store that is not reachable is not a sealed tenant: not even the
 // tenant's own certificate is told that it is.
 func TestStoreResolver_UnreachableHomeIsNotNamedSealed(t *testing.T) {
@@ -450,6 +477,61 @@ func TestLocalHomes_RecordsLiveInTheTenantHome(t *testing.T) {
 	}
 	if _, err := again.Get(ctx, "users/alice"); !errors.Is(err, seal.ErrSealed) {
 		t.Fatalf("Get on a sealed barrier = %v, want seal.ErrSealed", err)
+	}
+}
+
+// sealingOpener is a HomeOpener whose tenant seals while its home is opened.
+type sealingOpener struct{ reg *seal.BarrierRegistry }
+
+func (o sealingOpener) OpenHome(_ context.Context, tb *seal.TenantBarrier) (HomeKVStore, func(), error) {
+	if err := o.reg.SealTenant(tb.TenantID()); err != nil {
+		return nil, nil, err
+	}
+	return nil, nil, seal.ErrSealed
+}
+
+// A tenant that seals after its store was resolved is refused at the next
+// operation with seal.ErrSealed, and only its own certificate is told why.
+func TestLocalHomes_SealedAfterResolveIsNamedToItsOwnCertificateOnly(t *testing.T) {
+	bg := context.Background()
+	for at, sealing := range map[string]bool{"before the operation": false, "while the home opens": true} {
+		f := newHomeFixture(t)
+		f.createIsolated(t, "vault", TenantIsolationPolicyInherit)
+		homes := newTestLocalHomes(t, f.reg)
+		if sealing {
+			var err error
+			if homes, err = NewLocalHomes(f.reg, sealingOpener{reg: f.reg}); err != nil {
+				t.Fatalf("NewLocalHomes: %v", err)
+			}
+		}
+		for _, tc := range []struct {
+			name string
+			ctx  context.Context
+			told bool
+		}{
+			{"certificate of the tenant", tenantseal.WithCertificateTenant(bg, "vault"), true},
+			{"certificate of another tenant", tenantseal.WithCertificateTenant(bg, "acme"), false},
+			{"no certificate", bg, false},
+		} {
+			t.Run(at+"/"+tc.name, func(t *testing.T) {
+				store, err := homes.HomeStore(tc.ctx, "vault")
+				if err != nil {
+					t.Fatalf("HomeStore: %v", err)
+				}
+				if !sealing {
+					if err := f.reg.SealTenant("vault"); err != nil {
+						t.Fatalf("SealTenant: %v", err)
+					}
+				}
+				_, err = store.Get(tc.ctx, "users/alice")
+				if !errors.Is(err, seal.ErrSealed) {
+					t.Fatalf("Get = %v, want seal.ErrSealed", err)
+				}
+				if got := tenantseal.Told(err); got != tc.told {
+					t.Fatalf("Told(%v) = %v, want %v", err, got, tc.told)
+				}
+			})
+		}
 	}
 }
 

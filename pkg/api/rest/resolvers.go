@@ -17,6 +17,7 @@ import (
 	"context"
 	"net/http"
 
+	"github.com/jeremyhahn/go-qrdb/internal/tenantseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
@@ -38,7 +39,7 @@ func (s *Server) kvSvcFor(w http.ResponseWriter, ctx context.Context) service.KV
 	}
 	tenant := tenantFromContext(ctx)
 	db := databaseFromContext(ctx)
-	svc, err := s.serviceRegistry.KVService(tenant, db)
+	svc, err := tenantseal.Resolve(ctx, s.serviceRegistry.KVService, tenant, db)
 	if err != nil {
 		writeErrorJSON(w, mapHTTPError(err), err)
 		return nil
@@ -53,7 +54,7 @@ func (s *Server) mvccSvcFor(w http.ResponseWriter, ctx context.Context) service.
 	}
 	tenant := tenantFromContext(ctx)
 	db := databaseFromContext(ctx)
-	svc, err := s.serviceRegistry.MVCCService(tenant, db)
+	svc, err := tenantseal.Resolve(ctx, s.serviceRegistry.MVCCService, tenant, db)
 	if err != nil {
 		writeErrorJSON(w, mapHTTPError(err), err)
 		return nil
@@ -68,7 +69,7 @@ func (s *Server) watchSvcFor(w http.ResponseWriter, ctx context.Context) service
 	}
 	tenant := tenantFromContext(ctx)
 	db := databaseFromContext(ctx)
-	svc, err := s.serviceRegistry.WatchService(tenant, db)
+	svc, err := tenantseal.Resolve(ctx, s.serviceRegistry.WatchService, tenant, db)
 	if err != nil {
 		writeErrorJSON(w, mapHTTPError(err), err)
 		return nil
@@ -83,7 +84,7 @@ func (s *Server) leaseSvcFor(w http.ResponseWriter, ctx context.Context) service
 	}
 	tenant := tenantFromContext(ctx)
 	db := databaseFromContext(ctx)
-	svc, err := s.serviceRegistry.LeaseService(tenant, db)
+	svc, err := tenantseal.Resolve(ctx, s.serviceRegistry.LeaseService, tenant, db)
 	if err != nil {
 		writeErrorJSON(w, mapHTTPError(err), err)
 		return nil
@@ -98,7 +99,7 @@ func (s *Server) indexSvcFor(w http.ResponseWriter, ctx context.Context) service
 	}
 	tenant := tenantFromContext(ctx)
 	db := databaseFromContext(ctx)
-	svc, err := s.serviceRegistry.IndexService(tenant, db)
+	svc, err := tenantseal.Resolve(ctx, s.serviceRegistry.IndexService, tenant, db)
 	if err != nil {
 		writeErrorJSON(w, mapHTTPError(err), err)
 		return nil
@@ -113,7 +114,7 @@ func (s *Server) tsSvcFor(w http.ResponseWriter, ctx context.Context) service.Ti
 	}
 	tenant := tenantFromContext(ctx)
 	db := databaseFromContext(ctx)
-	svc, err := s.serviceRegistry.TimeSeriesService(tenant, db)
+	svc, err := tenantseal.Resolve(ctx, s.serviceRegistry.TimeSeriesService, tenant, db)
 	if err != nil {
 		writeErrorJSON(w, mapHTTPError(err), err)
 		return nil
@@ -128,7 +129,7 @@ func (s *Server) vectorSvcFor(w http.ResponseWriter, ctx context.Context) servic
 	}
 	tenant := tenantFromContext(ctx)
 	db := databaseFromContext(ctx)
-	svc, err := s.serviceRegistry.VectorService(tenant, db)
+	svc, err := tenantseal.Resolve(ctx, s.serviceRegistry.VectorService, tenant, db)
 	if err != nil {
 		writeErrorJSON(w, mapHTTPError(err), err)
 		return nil
@@ -143,7 +144,7 @@ func (s *Server) txSvcFor(w http.ResponseWriter, ctx context.Context) service.Tr
 	}
 	tenant := tenantFromContext(ctx)
 	db := databaseFromContext(ctx)
-	svc, err := s.serviceRegistry.TransactionService(tenant, db)
+	svc, err := tenantseal.Resolve(ctx, s.serviceRegistry.TransactionService, tenant, db)
 	if err != nil {
 		writeErrorJSON(w, mapHTTPError(err), err)
 		return nil
@@ -158,7 +159,7 @@ func (s *Server) batchSvcFor(w http.ResponseWriter, ctx context.Context) service
 	}
 	tenant := tenantFromContext(ctx)
 	db := databaseFromContext(ctx)
-	svc, err := s.serviceRegistry.BatchService(tenant, db)
+	svc, err := tenantseal.Resolve(ctx, s.serviceRegistry.BatchService, tenant, db)
 	if err != nil {
 		writeErrorJSON(w, mapHTTPError(err), err)
 		return nil
@@ -185,7 +186,7 @@ func (s *Server) lockSvcFor(w http.ResponseWriter, ctx context.Context) service.
 		}
 		return s.lockSvc
 	}
-	svc, err := s.serviceRegistry.LockService(tenantFromContext(ctx), databaseFromContext(ctx))
+	svc, err := tenantseal.Resolve(ctx, s.serviceRegistry.LockService, tenantFromContext(ctx), databaseFromContext(ctx))
 	if err != nil {
 		writeErrorJSON(w, mapHTTPError(err), err)
 		return nil
@@ -223,7 +224,7 @@ func (s *Server) collectionSvcFor(w http.ResponseWriter, ctx context.Context, da
 		}
 		return s.collectionSvc
 	}
-	svc, err := s.serviceRegistry.CollectionService(tenantFromContext(ctx), database)
+	svc, err := tenantseal.Resolve(ctx, s.serviceRegistry.CollectionService, tenantFromContext(ctx), database)
 	if err != nil {
 		writeErrorJSON(w, mapHTTPError(err), err)
 		return nil
