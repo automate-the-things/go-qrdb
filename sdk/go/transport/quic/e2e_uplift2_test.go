@@ -21,8 +21,6 @@ import (
 	"context"
 	"testing"
 
-	"google.golang.org/protobuf/proto"
-
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/quic/wire"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -33,19 +31,15 @@ import (
 // ---------------------------------------------------------------------------
 
 func TestE2E_CredentialStore_Success(t *testing.T) {
-	got := make(chan []byte, 1)
 	srv, tr := startE2EServer(t)
-	srv.SetResponder("credential.Store", func(payload []byte) (uint16, []byte) {
-		got <- payload
+	srv.SetResponder("credential.Store", func(_ []byte) (uint16, []byte) {
 		return wire.StatusOK, nil
 	})
 	if err := tr.CredentialStore(context.Background(), "key", []byte("val")); err != nil {
 		t.Fatalf("CredentialStore: %v", err)
 	}
 	var req pb.CredentialStoreRequest
-	if err := proto.Unmarshal(<-got, &req); err != nil {
-		t.Fatalf("decode the request the server received: %v", err)
-	}
+	decodeOnlyRequest(t, srv, "credential.Store", &req)
 	if req.GetName() != "key" || string(req.GetValue()) != "val" {
 		t.Fatalf("server received %v, want key with value val", &req)
 	}
