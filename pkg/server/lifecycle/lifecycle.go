@@ -430,9 +430,9 @@ type Infra struct {
 	// to 1 (standalone) when zero. Must be <= 1023 (the Snowflake node field).
 	ReplicaID uint64
 
-	// DefaultTenantQuotas are the operator-configured default resource quotas
-	// applied to tenants whose own quotas are unset. When nil, nil-quota
-	// tenants fall back to the zero-value Quotas (all limits at system default).
+	// DefaultTenantQuotas are the operator-configured default resource quotas.
+	// A limit a tenant does not set is taken from here, and one absent here
+	// too from the registered defaults of pkg/quota.
 	DefaultTenantQuotas *quota.Quotas
 
 	// DefaultTenantEntitlements are the operator-configured default feature

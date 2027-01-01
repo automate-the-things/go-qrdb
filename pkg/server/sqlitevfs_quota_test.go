@@ -47,7 +47,7 @@ func (s *quotaTenantServicer) GetTenant(ctx context.Context, tenantID string) (*
 	if err != nil || tenantID != lockTenantA {
 		return info, err
 	}
-	info.Quotas = &quota.Quotas{MaxStorageBytes: s.limit.Load()}
+	info.Quotas = &quota.Quotas{MaxStorageBytes: new(int64(s.limit.Load()))}
 	return info, nil
 }
 
