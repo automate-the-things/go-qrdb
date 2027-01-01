@@ -727,7 +727,9 @@ Only a caller that authenticated with a client certificate naming that tenant
 gets the reason. A caller of another tenant, a password or token login, a
 delegated service principal and a request another node forwarded get the status
 alone. So does every caller of a tenant that is not sealed but whose home store
-this node cannot reach.
+this node cannot reach, and of a tenant that is refused because this node has
+not read its cluster seal record or cannot read it. A record that was read and
+is sealed gives the reason before this node has wiped the tenant's key.
 
 | Transport | Where the reason is |
 |---|---|

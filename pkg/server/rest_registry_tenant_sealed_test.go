@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/internal/tenantseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/errclass"
@@ -68,24 +69,90 @@ func TestRegistry_TenantSealedReason(t *testing.T) {
 	}
 }
 
-// A refusal that does not rest on the tenant's own barrier carries no reason:
-// the seal of one database, and the cluster's seal record.
-func TestRegistry_TenantSealedReasonOnlyForTheTenantsBarrier(t *testing.T) {
+// The seal of one database does not seal its tenant, so its refusal carries no
+// reason.
+func TestRegistry_TenantSealedReasonNotForOneDatabase(t *testing.T) {
 	own := tenantseal.WithCertificateTenant(context.Background(), "acme")
+	r, db := newSealedDatabaseRegistry(t, "acme", "vaultdb")
+	db.SetStatus(database.StatusSealed)
+	if got := reasonFor(own, t, r, "acme", "vaultdb"); got != "" {
+		t.Fatalf("reason = %q, want none", got)
+	}
+}
 
-	t.Run("one sealed database", func(t *testing.T) {
-		r, db := newSealedDatabaseRegistry(t, "acme", "vaultdb")
-		db.SetStatus(database.StatusSealed)
-		if got := reasonFor(own, t, r, "acme", "vaultdb"); got != "" {
-			t.Fatalf("reason = %q, want none", got)
-		}
-	})
-	t.Run("the cluster record", func(t *testing.T) {
-		cs := newTestClusterSeal()
-		cs.Put(clusterseal.Record{Barrier: clusterseal.TenantBarrier("acme"), Epoch: 1, Sealed: true})
-		r := &restServiceRegistry{barrierReg: newEnforcerRegistry(t), systemTenant: "system", clusterSeal: cs}
-		if got := reasonFor(own, t, r, "acme", "mydb"); got != "" {
-			t.Fatalf("reason = %q, want none", got)
-		}
-	})
+// unwipedEnforcer leaves a sealed tenant's barrier open on this node: the
+// window between a read of its sealed record and the wipe of its key.
+type unwipedEnforcer struct{ *SealEnforcer }
+
+func (unwipedEnforcer) SealTenant(context.Context, string) error { return nil }
+
+// stepClock is a clusterseal.Clock that a test moves by hand.
+type stepClock struct{ now time.Time }
+
+func (c *stepClock) Now() time.Time                         { return c.now }
+func (c *stepClock) After(d time.Duration) <-chan time.Time { return time.After(d) }
+
+// The cluster's seal record refuses its tenant on a node that still holds the
+// key. The caller whose certificate names the tenant is told that it is sealed
+// only where the record was read and says so.
+func TestRegistry_TenantSealedReasonOfTheClusterRecord(t *testing.T) {
+	acme := clusterseal.TenantBarrier("acme")
+	read := func(m *clusterseal.Monitor) { m.Run(cancelledCtx()) }
+	own := tenantseal.WithCertificateTenant(context.Background(), "acme")
+	other := tenantseal.WithCertificateTenant(context.Background(), "vault")
+
+	for _, tc := range []struct {
+		name  string
+		setup func(*reunsealKV, *clusterseal.Monitor, *stepClock)
+		want  string
+	}{
+		{"read and sealed", func(_ *reunsealKV, m *clusterseal.Monitor, _ *stepClock) {
+			read(m)
+		}, replicaforward.ReasonTenantSealed},
+		{"unread", func(*reunsealKV, *clusterseal.Monitor, *stepClock) {}, ""},
+		{"unreadable", func(kv *reunsealKV, m *clusterseal.Monitor, _ *stepClock) {
+			kv.m[clusterseal.RecordsPrefix+string(acme)] = []byte("{")
+			read(m)
+		}, ""},
+		{"read before the node was cut off", func(_ *reunsealKV, m *clusterseal.Monitor, clock *stepClock) {
+			read(m)
+			clock.now = clock.now.Add(2 * clusterseal.DefaultLease)
+		}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			kv := &reunsealKV{m: map[string][]byte{}}
+			clock := &stepClock{now: time.Now()}
+			barriers := newEnforcerRegistry(t)
+			monitor := func(self string) *clusterseal.Monitor {
+				m, err := clusterseal.NewMonitor(clusterseal.Config{
+					KV: kv, Gate: reunsealGate{}, Enforcer: unwipedEnforcer{&SealEnforcer{Barriers: barriers}},
+					Self: self, Clock: clock,
+					Members: func(context.Context) ([]string, error) { return []string{"1", "2"}, nil },
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return m
+			}
+			// Another node records the seal; this one reads it, or does not.
+			if _, err := monitor("2").Seal(context.Background(), acme, clusterseal.Principal{Name: "admin", Tenant: "acme"}); err != nil {
+				t.Fatal(err)
+			}
+			here := monitor("1")
+			tc.setup(kv, here, clock)
+			if tb, err := barriers.GetTenant("acme"); err != nil || tb.IsSealed() {
+				t.Fatalf("precondition: the tenant's barrier is open here (sealed here or %v)", err)
+			}
+
+			r := &restServiceRegistry{barrierReg: barriers, systemTenant: "system", clusterSeal: here}
+			if got := reasonFor(own, t, r, "acme", "mydb"); got != tc.want {
+				t.Fatalf("reason = %q, want %q", got, tc.want)
+			}
+			for name, ctx := range map[string]context.Context{"another tenant's certificate": other, "no certificate": context.Background()} {
+				if got := reasonFor(ctx, t, r, "acme", "mydb"); got != "" {
+					t.Fatalf("%s: reason = %q, want none", name, got)
+				}
+			}
+		})
+	}
 }

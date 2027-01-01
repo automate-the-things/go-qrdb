@@ -951,9 +951,9 @@ func validateTenantScopeCharset(tenantID string) error {
 
 // checkTenantBarrier validates the tenant against the barrier registry when
 // applicable. It is a no-op for the system tenant or when no registry is
-// configured. The refusal of a tenant whose barrier is sealed here is made by
-// tenantseal.Sealed, so the transport can name the reason to that tenant's own
-// caller.
+// configured. The refusal of a tenant whose barrier is sealed here, or whose
+// cluster seal record was read and is sealed, is made by tenantseal.Sealed, so
+// the transport can name the reason to that tenant's own caller.
 func (r *restServiceRegistry) checkTenantBarrier(tenantID string) error {
 	if r.barrierReg == nil || tenantID == r.systemTenant {
 		return nil
@@ -967,12 +967,18 @@ func (r *restServiceRegistry) checkTenantBarrier(tenantID string) error {
 	if tb.IsSealed() {
 		return tenantseal.Sealed(tenantID, &rest.BarrierSealedError{TenantID: tenantID})
 	}
-	// The record also refuses while it is unread or unreadable, so it does
-	// not say that the tenant is sealed.
-	if r.clusterSeal != nil && r.clusterSeal.Refuses(clusterseal.TenantBarrier(tenantID)) {
-		return &rest.BarrierSealedError{TenantID: tenantID}
+	barrier := clusterseal.TenantBarrier(tenantID)
+	if r.clusterSeal == nil || !r.clusterSeal.Refuses(barrier) {
+		return nil
 	}
-	return nil
+	refusal := &rest.BarrierSealedError{TenantID: tenantID}
+	// The record also refuses while it is unread or unreadable, and a node
+	// cut off from the records cannot say that one still holds. Only a
+	// record that was read and is sealed says that the tenant is sealed.
+	if st := r.clusterSeal.Status(barrier); st.Record.Sealed && st.Local == clusterseal.LocalSealed {
+		return tenantseal.Sealed(tenantID, refusal)
+	}
+	return refusal
 }
 
 // applyComposite returns a copy of svcs with every non-nil engine wrapped so

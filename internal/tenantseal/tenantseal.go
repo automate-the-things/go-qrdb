@@ -55,8 +55,9 @@ func ForCaller(ctx context.Context, tenantID string, err error) error {
 	return &callerError{err: err}
 }
 
-// sealedError is a refusal given because the barrier of tenantID was read and
-// is sealed. Its text, and what it matches, are those of the error it holds.
+// sealedError is a refusal given because the barrier of tenantID, or its
+// cluster seal record, was read and is sealed. Its text, and what it matches,
+// are those of the error it holds.
 type sealedError struct {
 	tenantID string
 	err      error
@@ -69,9 +70,9 @@ func (e *sealedError) Error() string { return e.err.Error() }
 func (e *sealedError) Unwrap() error { return e.err }
 
 // Sealed returns err, the refusal of a request for the tenant tenantID whose
-// barrier was read and is sealed, for a caller that Resolve serves. By itself
-// it tells nobody the reason: it is for code that refuses without knowing who
-// asks.
+// barrier, or cluster seal record, was read and is sealed, for a caller that
+// Resolve serves. By itself it tells nobody the reason: it is for code that
+// refuses without knowing who asks.
 func Sealed(tenantID string, err error) error {
 	if err == nil || tenantID == "" {
 		return err
