@@ -89,7 +89,7 @@ func TestBuildQuotaReconciler_RunOnceDrivesClosures(t *testing.T) {
 	if acct == nil {
 		t.Fatal("expected non-nil accountant")
 	}
-	rec := buildQuotaReconciler(acct, svc, qrdbconfig.TenantConfig{}, nil)
+	rec := buildQuotaReconciler(acct, svc, qrdbconfig.TenantConfig{}, nil, nil)
 	if rec == nil {
 		t.Fatal("expected non-nil reconciler")
 	}
@@ -133,7 +133,7 @@ func TestBuildQuotaReconciler_RunOnceWalksVolumeDataRoot(t *testing.T) {
 	if acct == nil {
 		t.Fatal("expected non-nil accountant")
 	}
-	rec := buildQuotaReconciler(acct, svc, qrdbconfig.TenantConfig{}, reg)
+	rec := buildQuotaReconciler(acct, svc, qrdbconfig.TenantConfig{}, reg, nil)
 	if rec == nil {
 		t.Fatal("expected non-nil reconciler")
 	}

@@ -743,27 +743,26 @@ func (r *restServiceRegistry) applyQuota(svcs *DatabaseServices, tenantID string
 	if r.accountant == nil || info == nil || tenantID == r.systemTenant {
 		return svcs
 	}
-	// Limit's one error is an unknown resource, and storage is a known one.
-	limit, err := heldQuotas(r.tenantSvc, info).Limit(quota.ResourceStorageBytes)
-	if err == nil && limit == -1 {
+	acct, limit := r.storageAccountFor(svcs, tenantID, info)
+	if acct == nil {
 		return svcs
 	}
 	out := *svcs
 	if out.KV != nil {
-		out.KV = newQuotaKVService(out.KV, r.accountant, tenantID, limit)
+		out.KV = newQuotaKVService(out.KV, acct, tenantID, limit)
 	}
 	if out.MVCC != nil {
-		out.MVCC = newQuotaMVCCService(out.MVCC, r.accountant, tenantID, limit)
+		out.MVCC = newQuotaMVCCService(out.MVCC, acct, tenantID, limit)
 	}
 	// Batch and Transaction engines commit KV/MVCC Puts directly to the host,
 	// bypassing the wrapped KV/MVCC servicers above, so they are wrapped here
 	// too — otherwise a tenant could exceed MaxStorageBytes through batched or
 	// transactional writes.
 	if out.Batch != nil {
-		out.Batch = newQuotaBatchService(out.Batch, r.accountant, tenantID, limit)
+		out.Batch = newQuotaBatchService(out.Batch, acct, tenantID, limit)
 	}
 	if out.Transaction != nil {
-		tx := newQuotaTransactionService(out.Transaction, r.accountant, tenantID, limit)
+		tx := newQuotaTransactionService(out.Transaction, acct, tenantID, limit)
 		// A transactional delete credits the bytes it removed, read in
 		// the same transaction.
 		tx.credit = true
@@ -774,10 +773,10 @@ func (r *restServiceRegistry) applyQuota(svcs *DatabaseServices, tenantID string
 	// wrapped here too. See the package note in quota_batch.go for the byte-size
 	// measures and the rationale for leaving the Index engine unwrapped (N/A).
 	if out.TimeSeries != nil {
-		out.TimeSeries = newQuotaTimeSeriesService(out.TimeSeries, r.accountant, tenantID, limit)
+		out.TimeSeries = newQuotaTimeSeriesService(out.TimeSeries, acct, tenantID, limit)
 	}
 	if out.Vector != nil {
-		out.Vector = newQuotaVectorService(out.Vector, r.accountant, tenantID, limit)
+		out.Vector = newQuotaVectorService(out.Vector, acct, tenantID, limit)
 	}
 	// Collection documents are tenant payload too, and the collection service
 	// writes them through the KV servicer it was BUILT over -- which, for the
@@ -785,7 +784,7 @@ func (r *restServiceRegistry) applyQuota(svcs *DatabaseServices, tenantID string
 	// never sees them. Wrapping the collection surface here, per resolve, is
 	// what counts them against the CURRENT limit (go-qrdb#456).
 	if out.Collection != nil {
-		out.Collection = newQuotaCollectionService(out.Collection, r.accountant, tenantID, limit)
+		out.Collection = newQuotaCollectionService(out.Collection, acct, tenantID, limit)
 	}
 	return &out
 }

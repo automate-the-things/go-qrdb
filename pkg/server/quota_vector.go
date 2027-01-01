@@ -16,7 +16,6 @@ package server
 import (
 	"context"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
@@ -44,7 +43,7 @@ import (
 // corrects the persisted counter for volume tenants.
 type quotaVectorService struct {
 	service.VectorServicer
-	acct     *quota.Accountant
+	acct     storageAccount
 	tenantID string
 	limit    int64
 }
@@ -54,7 +53,7 @@ var _ service.VectorServicer = (*quotaVectorService)(nil)
 
 // newQuotaVectorService wraps inner with storage-byte quota enforcement for the
 // given tenant and limit (MaxStorageBytes).
-func newQuotaVectorService(inner service.VectorServicer, acct *quota.Accountant, tenantID string, limit int64) *quotaVectorService {
+func newQuotaVectorService(inner service.VectorServicer, acct storageAccount, tenantID string, limit int64) *quotaVectorService {
 	return &quotaVectorService{
 		VectorServicer: inner,
 		acct:           acct,

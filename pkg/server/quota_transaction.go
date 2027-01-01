@@ -19,7 +19,6 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
-	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
 )
@@ -38,7 +37,7 @@ import (
 // volume tenants).
 type quotaTransactionService struct {
 	inner    service.TransactionServicer
-	acct     *quota.Accountant
+	acct     storageAccount
 	tenantID string
 	limit    int64
 	// credit gives a transactional delete's bytes back, as
@@ -211,7 +210,7 @@ var (
 
 // newQuotaTransactionService wraps inner with storage-byte quota enforcement for
 // the given tenant and limit (MaxStorageBytes).
-func newQuotaTransactionService(inner service.TransactionServicer, acct *quota.Accountant, tenantID string, limit int64) *quotaTransactionService {
+func newQuotaTransactionService(inner service.TransactionServicer, acct storageAccount, tenantID string, limit int64) *quotaTransactionService {
 	return &quotaTransactionService{inner: inner, acct: acct, tenantID: tenantID, limit: limit}
 }
 

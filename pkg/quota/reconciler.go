@@ -44,6 +44,17 @@ type StorageTenant struct {
 	DataRoot string
 	// Volume reports whether the tenant uses IsolationVolume (dedicated DataRoot).
 	Volume bool
+	// Databases are the tenant's databases that have a size limit and a
+	// directory of their own.
+	Databases []StorageDatabase
+}
+
+// StorageDatabase is a database the Reconciler measures by its directory.
+type StorageDatabase struct {
+	// Account is the name the database's account has in the Accountant.
+	Account string
+	// DataRoot is the directory that holds this database and no other.
+	DataRoot string
 }
 
 // TenantListFunc enumerates the tenants the Reconciler should reconcile.
@@ -155,6 +166,7 @@ func (r *Reconciler) runOnce(ctx context.Context) {
 	}
 
 	for _, t := range tenants {
+		r.measureDatabases(t)
 		if !t.Volume || t.DataRoot == "" {
 			// Shared/prefix tenants rely on the flushed accumulator value
 			// (documented approximation; no per-tenant on-disk scan).
@@ -180,6 +192,20 @@ func (r *Reconciler) runOnce(ctx context.Context) {
 		r.cfg.Accountant.SetBase(t.ID, size)
 		r.logger.Debug("quota reconciler: corrected volume tenant usage",
 			slog.String("tenant_id", t.ID), slog.Int64("bytes", size))
+	}
+}
+
+// measureDatabases sets the account of each of t's databases that has a
+// directory of its own to the size of that directory.
+func (r *Reconciler) measureDatabases(t StorageTenant) {
+	for _, db := range t.Databases {
+		err := r.cfg.Accountant.MeasureDatabase(t.ID, db.Account, func() (int64, error) { return dirSize(db.DataRoot) })
+		if err != nil {
+			r.logger.Warn("quota reconciler: database directory walk failed",
+				slog.String("tenant_id", t.ID),
+				slog.String("data_root", db.DataRoot),
+				slog.Any("error", err))
+		}
 	}
 }
 

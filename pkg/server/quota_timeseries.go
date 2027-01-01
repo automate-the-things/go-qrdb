@@ -17,7 +17,6 @@ import (
 	"context"
 	"time"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/timeseries"
 )
@@ -44,7 +43,7 @@ import (
 // counter for volume tenants.
 type quotaTimeSeriesService struct {
 	service.TimeSeriesServicer
-	acct     *quota.Accountant
+	acct     storageAccount
 	tenantID string
 	limit    int64
 }
@@ -54,7 +53,7 @@ var _ service.TimeSeriesServicer = (*quotaTimeSeriesService)(nil)
 
 // newQuotaTimeSeriesService wraps inner with storage-byte quota enforcement for
 // the given tenant and limit (MaxStorageBytes).
-func newQuotaTimeSeriesService(inner service.TimeSeriesServicer, acct *quota.Accountant, tenantID string, limit int64) *quotaTimeSeriesService {
+func newQuotaTimeSeriesService(inner service.TimeSeriesServicer, acct storageAccount, tenantID string, limit int64) *quotaTimeSeriesService {
 	return &quotaTimeSeriesService{
 		TimeSeriesServicer: inner,
 		acct:               acct,

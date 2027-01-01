@@ -18,7 +18,6 @@ import (
 	"errors"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
-	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
 )
@@ -42,7 +41,7 @@ import (
 // volume tenants and it is the documented approximation for shared tenants.
 type quotaKVService struct {
 	inner    service.KVServicer
-	acct     *quota.Accountant
+	acct     storageAccount
 	tenantID string
 	limit    int64
 }
@@ -52,7 +51,7 @@ var _ service.KVServicer = (*quotaKVService)(nil)
 
 // newQuotaKVService wraps inner with storage-byte quota enforcement for the
 // given tenant and limit (MaxStorageBytes).
-func newQuotaKVService(inner service.KVServicer, acct *quota.Accountant, tenantID string, limit int64) *quotaKVService {
+func newQuotaKVService(inner service.KVServicer, acct storageAccount, tenantID string, limit int64) *quotaKVService {
 	return &quotaKVService{inner: inner, acct: acct, tenantID: tenantID, limit: limit}
 }
 

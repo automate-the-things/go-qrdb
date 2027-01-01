@@ -16,7 +16,6 @@ package server
 import (
 	"context"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
 )
@@ -55,7 +54,7 @@ import (
 // prior read per key on the batch hot path.
 type quotaBatchService struct {
 	inner    service.BatchServicer
-	acct     *quota.Accountant
+	acct     storageAccount
 	tenantID string
 	limit    int64
 }
@@ -65,7 +64,7 @@ var _ service.BatchServicer = (*quotaBatchService)(nil)
 
 // newQuotaBatchService wraps inner with storage-byte quota enforcement for the
 // given tenant and limit (MaxStorageBytes).
-func newQuotaBatchService(inner service.BatchServicer, acct *quota.Accountant, tenantID string, limit int64) *quotaBatchService {
+func newQuotaBatchService(inner service.BatchServicer, acct storageAccount, tenantID string, limit int64) *quotaBatchService {
 	return &quotaBatchService{inner: inner, acct: acct, tenantID: tenantID, limit: limit}
 }
 
