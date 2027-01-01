@@ -37,11 +37,39 @@ const headerGateKeyRef = "acme"
 // the tenant the tests wrap for.
 func headerGateKeyDir(t *testing.T) string {
 	t.Helper()
-	dir := t.TempDir()
+	dir := filepath.Join(t.TempDir(), "keys")
+	writeHeaderGateKey(t, dir)
+	return dir
+}
+
+// writeHeaderGateKey creates the key directory dir with that key file in it.
+func writeHeaderGateKey(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatalf("Mkdir: %v", err)
+	}
 	if err := os.WriteFile(filepath.Join(dir, headerGateKeyRef), bytes.Repeat([]byte{0x42}, 32), 0o600); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
-	return dir
+}
+
+// wrapOnce resolves the software provider as a service does, once per wrap, and
+// wraps a key. It returns the provider and the error of the wrap.
+func wrapOnce(t *testing.T, registry keywrap.Registry) (*headerGatedProvider, error) {
+	t.Helper()
+	provider, err := keywrap.Lookup(registry, keywrap.SoftwareProviderID)
+	if err != nil {
+		t.Fatalf("Lookup: %v", err)
+	}
+	_, err = provider.Wrap(context.Background(), headerGateKeyRef, make([]byte, 32))
+	return provider.(*headerGatedProvider), err
+}
+
+// isNoKeyDirectory reports whether err is the refusal of a key directory that
+// cannot be opened.
+func isNoKeyDirectory(err error) bool {
+	var noDir *keywrap.KeyDirectoryError
+	return errors.As(err, &noDir)
 }
 
 // headerInactive reports whether err is the refusal of a wrap before the
@@ -227,13 +255,58 @@ func TestAlgorithmHeaderGates_KeyDirectoryRefusals(t *testing.T) {
 
 	registry, release := keyWrapRegistryFor(host, nil, filepath.Join(t.TempDir(), "absent"))
 	for range 2 {
-		var noDir *keywrap.KeyDirectoryError
-		if _, err := keywrap.Lookup(registry, keywrap.SoftwareProviderID); !errors.As(err, &noDir) {
-			t.Fatalf("Lookup over an absent directory = %v, want *keywrap.KeyDirectoryError", err)
+		if _, err := wrapOnce(t, registry); !isNoKeyDirectory(err) {
+			t.Fatalf("Wrap over an absent directory = %v, want *keywrap.KeyDirectoryError", err)
 		}
 	}
 	if err := release(); err != nil {
 		t.Fatalf("release with nothing open: %v", err)
+	}
+}
+
+// TestAlgorithmHeaderGates_ActivationBeforeKeyDirectory: while the feature is
+// not active, that is the answer to a wrap, also where the key directory is not
+// mounted yet. An unwrap has no such check and opens the directory.
+func TestAlgorithmHeaderGates_ActivationBeforeKeyDirectory(t *testing.T) {
+	ctx := tenant.WithTenantID(context.Background(), headerGateKeyRef)
+	dir := filepath.Join(t.TempDir(), "late")
+	registry, release := keyWrapRegistryFor(gatedHost{enabled: map[feature.Feature]bool{}}, nil, dir)
+	t.Cleanup(func() { _ = release() })
+
+	if _, err := wrapOnce(t, registry); !headerInactive(err) {
+		t.Fatalf("Wrap before activation over an absent directory = %v (%T), want *feature.NotActiveError itself", err, err)
+	}
+	svc, err := buildDEKService(oneTenantStore{kv: kvstore.NewMemoryKVStore()}, Infra{}, registry)
+	if err != nil {
+		t.Fatalf("buildDEKService: %v", err)
+	}
+	if _, err := svc.(*service.DEKService).Encrypt(ctx, headerGateKeyRef, "", []byte("v"), nil); !headerInactive(err) {
+		t.Fatalf("Encrypt before activation over an absent directory = %v (%T), want *feature.NotActiveError itself", err, err)
+	}
+
+	member, err := keywrap.NewSoftwareProvider(headerGateKeyDir(t))
+	if err != nil {
+		t.Fatalf("NewSoftwareProvider: %v", err)
+	}
+	t.Cleanup(func() { _ = member.Close() })
+	key := bytes.Repeat([]byte{0x17}, 32)
+	wrapped, err := member.Wrap(ctx, headerGateKeyRef, key)
+	if err != nil {
+		t.Fatalf("Wrap by another member: %v", err)
+	}
+	unwrap := func() ([]byte, error) {
+		provider, err := keywrap.Lookup(registry, keywrap.SoftwareProviderID)
+		if err != nil {
+			return nil, err
+		}
+		return provider.Unwrap(ctx, headerGateKeyRef, wrapped)
+	}
+	if _, err := unwrap(); !isNoKeyDirectory(err) {
+		t.Fatalf("Unwrap over an absent directory = %v, want *keywrap.KeyDirectoryError", err)
+	}
+	writeHeaderGateKey(t, dir)
+	if got, err := unwrap(); err != nil || !bytes.Equal(got, key) {
+		t.Fatalf("Unwrap once the directory is there = %d bytes, %v, want the key", len(got), err)
 	}
 }
 
@@ -244,30 +317,23 @@ func TestAlgorithmHeaderGates_KeyDirectoryTriedAgain(t *testing.T) {
 	host := gatedHost{enabled: map[feature.Feature]bool{featuregate.KeyWrapAlgorithmHeader: true}}
 	dir := filepath.Join(t.TempDir(), "late")
 	registry, release := keyWrapRegistryFor(host, nil, dir)
-	var noDir *keywrap.KeyDirectoryError
-	if _, err := keywrap.Lookup(registry, keywrap.SoftwareProviderID); !errors.As(err, &noDir) {
-		t.Fatalf("Lookup over an absent directory = %v, want *keywrap.KeyDirectoryError", err)
+	if _, err := wrapOnce(t, registry); !isNoKeyDirectory(err) {
+		t.Fatalf("Wrap over an absent directory = %v, want *keywrap.KeyDirectoryError", err)
 	}
 
-	if err := os.Mkdir(dir, 0o700); err != nil {
-		t.Fatalf("Mkdir: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, headerGateKeyRef), bytes.Repeat([]byte{0x42}, 32), 0o600); err != nil {
-		t.Fatalf("WriteFile: %v", err)
-	}
+	writeHeaderGateKey(t, dir)
 	var opened [2]keywrap.Provider
 	for i := range opened {
-		provider, err := keywrap.Lookup(registry, keywrap.SoftwareProviderID)
+		provider, err := wrapOnce(t, registry)
 		if err != nil {
-			t.Fatalf("Lookup %d once the directory is there: %v", i, err)
+			t.Fatalf("Wrap %d once the directory is there: %v", i, err)
 		}
-		if _, err := provider.Wrap(context.Background(), headerGateKeyRef, make([]byte, 32)); err != nil {
-			t.Fatalf("Wrap %d: %v", i, err)
+		if opened[i], err = provider.open(); err != nil {
+			t.Fatalf("open %d: %v", i, err)
 		}
-		opened[i] = provider.(*headerGatedProvider).Provider
 	}
 	if opened[0] != opened[1] {
-		t.Fatal("the second Lookup opened the key directory again")
+		t.Fatal("the second call opened the key directory again")
 	}
 
 	if err := release(); err != nil {

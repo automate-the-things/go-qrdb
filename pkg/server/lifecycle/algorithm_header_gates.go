@@ -68,36 +68,61 @@ type headerGatedRegistry struct {
 // LookupFactory returns the factory registered under id, with the provider it
 // makes put behind the activation check if id, or the provider itself, says it
 // is keywrap.SoftwareProviderID. The ID decides and not the Go type: a composer
-// may register the built-in provider inside one that logs or measures.
+// may register the built-in provider inside one that logs or measures. The
+// provider under that ID is made at its first use and not here, so a wrap the
+// check refuses opens no key directory.
 func (r *headerGatedRegistry) LookupFactory(id string) (keywrap.ProviderFactory, error) {
 	factory, err := r.Registry.LookupFactory(id)
 	if err != nil {
 		return nil, err
 	}
 	return func() (keywrap.Provider, error) {
+		if id == keywrap.SoftwareProviderID {
+			return &headerGatedProvider{open: sync.OnceValues(factory), required: r.required}, nil
+		}
 		provider, err := factory()
 		if err != nil {
 			return nil, err
 		}
-		if id != keywrap.SoftwareProviderID && provider.ProviderID() != keywrap.SoftwareProviderID {
+		if provider.ProviderID() != keywrap.SoftwareProviderID {
 			return provider, nil
 		}
-		return &headerGatedProvider{Provider: provider, required: r.required}, nil
+		open := func() (keywrap.Provider, error) { return provider, nil }
+		return &headerGatedProvider{open: open, required: r.required}, nil
 	}, nil
 }
 
-// headerGatedProvider is a provider that wraps only while required allows it.
+// headerGatedProvider is the provider open returns, which wraps only while
+// required allows it. open runs when a call needs the provider, and its error
+// is that call's.
 type headerGatedProvider struct {
-	keywrap.Provider
+	open     func() (keywrap.Provider, error)
 	required func() error
 }
 
-// Wrap refuses with *feature.NotActiveError before the feature is active.
+// ProviderID returns keywrap.SoftwareProviderID, the one ID that is gated.
+func (p *headerGatedProvider) ProviderID() string { return keywrap.SoftwareProviderID }
+
+// Wrap refuses with *feature.NotActiveError before the feature is active, and
+// opens the provider only after that.
 func (p *headerGatedProvider) Wrap(ctx context.Context, keyRef string, dek []byte) ([]byte, error) {
 	if err := p.required(); err != nil {
 		return nil, err
 	}
-	return p.Provider.Wrap(ctx, keyRef, dek)
+	provider, err := p.open()
+	if err != nil {
+		return nil, err
+	}
+	return provider.Wrap(ctx, keyRef, dek)
+}
+
+// Unwrap opens the provider and unwraps, whether the feature is active or not.
+func (p *headerGatedProvider) Unwrap(ctx context.Context, keyRef string, wrapped []byte) ([]byte, error) {
+	provider, err := p.open()
+	if err != nil {
+		return nil, err
+	}
+	return provider.Unwrap(ctx, keyRef, wrapped)
 }
 
 // lazySoftwareProvider opens the software provider over keyDir at its first
