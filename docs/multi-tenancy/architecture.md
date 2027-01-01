@@ -1792,11 +1792,12 @@ activation-based feature too. It adds no Raft command: the tenant's record
 stays one metadata value.
 
 - **Why it exists.** The record holds the plan, the plan request and the
-  limits, entitlements and use of the layers above go-qrdb, by dimension name.
-  A member whose binary lacks the fields would write the record back without
+  limits, entitlements, use and reservations of the layers above go-qrdb, by
+  dimension name. A member whose binary lacks the fields would write the record back without
   them.
 - **Not yet active:** an update that carries a layer's value is refused with
-  `*feature.NotActiveError` and writes nothing. Every other update works.
+  `*feature.NotActiveError` and writes nothing, and so is a reservation. Every
+  other update works.
 - **Active:** the values are kept and read back as written. A standalone node
   is active from its first start.
 - **Clients ask first.** The capability report lists the feature once it is
