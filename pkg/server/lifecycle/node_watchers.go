@@ -19,7 +19,8 @@ import (
 )
 
 // StartNodeWatchers starts every watcher a serving node runs for its whole
-// life, so qrdbd and sdk/go/node compose the same set from one place:
+// life, so qrdbd, sdk/go/node and the desktop binding compose the same set from
+// one place:
 //
 //   - Key B cache eviction (WatchCertProviderEvictions), so a retired
 //     tenant's CA stops being cached and trusted promptly rather than aging
