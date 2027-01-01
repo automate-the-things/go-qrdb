@@ -16,5 +16,3 @@ A role assignment may name one object of one kind, for example one project. The 
 Seam: go-quicbaas `authorization` keeps an agent's place in a project as such an assignment.
 
 Seam: go-quicbaas `plugin-data` confines a plugin to its own storage namespace `ext/<plugin id>/` through it.
-
-Seam: go-xkms `attestation-verifier-nodes` confines the principal of its program `xkms-verifierd` to the databases `attestation` and `trust_roots` through it.
