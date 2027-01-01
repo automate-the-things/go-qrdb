@@ -146,10 +146,11 @@ func WithQuota(q quotaReserver) Option {
 }
 
 // countCustomRoles counts tenantID's roles, the built-in ones and Owner
-// excluded: CreateRole takes no slot for any of them.
+// excluded: CreateRole takes no slot for any of them. Owner is known by its
+// canonical ID, so another role holding that name counts.
 func (s *kvRoleStore) countCustomRoles(ctx context.Context, tenantID string) (int64, error) {
-	builtIn := make(map[string]bool)
-	for _, canonical := range append(BuiltInRoles(tenantID), OwnerRole(tenantID)) {
+	builtIn := map[string]bool{SystemRoleID(tenantID, RoleNameOwner): true}
+	for _, canonical := range BuiltInRoles(tenantID) {
 		id, err := s.store.Get(ctx, nameIndexKey(tenantID, canonical.Name))
 		if err != nil {
 			return 0, err
