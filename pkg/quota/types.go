@@ -16,7 +16,10 @@
 // deployment's default, 0 is none and -1 is unlimited.
 package quota
 
-import "strconv"
+import (
+	"maps"
+	"strconv"
+)
 
 // Quotas holds per-tenant resource limits and current usage counters.
 // A limit that is absent (nil) is the deployment's default, 0 is none and -1
@@ -89,6 +92,14 @@ type Quotas struct {
 	// is consuming via the "use the system barrier" option, checked against
 	// SystemBarrierQuota.
 	CurrentSystemBarrierBytes int64 `json:"current_system_barrier_bytes,omitempty"`
+
+	// Layers holds the limits of the layers above go-qrdb, by the name of
+	// their dimension ("quicbaas.units"). A name that is absent has the
+	// deployment's default, and go-qrdb stores a value without judging it.
+	Layers map[string]int64 `json:"layers,omitempty"`
+	// CurrentLayers holds the use of those limits that is stored on the
+	// record, by the same names.
+	CurrentLayers map[string]int64 `json:"current_layers,omitempty"`
 }
 
 // AllowsSystemBarrier reports whether an isolated tenant may opt to use the
@@ -123,7 +134,9 @@ func (q *Quotas) systemBarrierLimit() int64 {
 // ResolveQuotas is the one resolution of a tenant's limits: each limit is the
 // tenant's own, else the one of defaults, else the default its dimension was
 // registered with. The usage counters are the tenant's own. Either argument
-// may be nil and neither is changed; every limit of the result is present.
+// may be nil and neither is changed; every limit of go-qrdb's own is present in
+// the result. A limit of a layer above is in Layers where the tenant or
+// defaults has a value for it.
 func ResolveQuotas(own, defaults *Quotas) *Quotas {
 	var out Quotas
 	if own != nil {
@@ -141,6 +154,12 @@ func ResolveQuotas(own, defaults *Quotas) *Quotas {
 		}
 		*field(&out) = &value
 	}
+	if own := out.Layers; len(own)+len(defaults.Layers) > 0 {
+		out.Layers = make(map[string]int64, len(own)+len(defaults.Layers))
+		maps.Copy(out.Layers, defaults.Layers)
+		maps.Copy(out.Layers, own)
+	}
+	out.CurrentLayers = maps.Clone(out.CurrentLayers)
 	return &out
 }
 
@@ -245,6 +264,11 @@ type Entitlements struct {
 	// refuses creation with an EntitlementError; existing databases still
 	// open.
 	AllowSQLiteVFS bool `json:"allow_sqlite_vfs,omitempty"`
+
+	// Layers holds the entitlements of the layers above go-qrdb, by the name
+	// of their dimension ("xkms.hsm_keys"). go-qrdb stores a value without
+	// judging it.
+	Layers map[string]EntitlementValue `json:"layers,omitempty"`
 }
 
 // defaultBarrierModes are the built-in software sealing strategies an isolated

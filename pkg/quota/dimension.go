@@ -43,8 +43,8 @@ const unlimited int64 = -1
 // EntitlementValue is the value of an entitlement: Granted of a
 // DimensionSwitch, Names of a DimensionSet.
 type EntitlementValue struct {
-	Granted bool
-	Names   []string
+	Granted bool     `json:"granted,omitempty" yaml:"granted,omitempty"`
+	Names   []string `json:"names,omitempty" yaml:"names,omitempty"`
 }
 
 // isZero reports whether the value grants nothing.
