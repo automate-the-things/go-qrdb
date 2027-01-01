@@ -27,6 +27,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/interfaces"
+	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/statemachine"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/vector"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -219,6 +220,64 @@ func TestStrictTenantIsolation_AllowsExplicitTenant(t *testing.T) {
 
 // TestStrictTenantIsolation_DisabledAllowsSystemTenant verifies that when strict
 // mode is disabled (default), the system tenant can create namespaces.
+// dimensionLimits answers each tenant's own vector_dims limit.
+type dimensionLimits map[string]*int64
+
+func (l dimensionLimits) Quotas(_ context.Context, tenantID string) (*quota.Quotas, error) {
+	return &quota.Quotas{MaxVectorDims: l[tenantID]}, nil
+}
+
+// TestCreateNamespace_DimensionAboveTheLimitRefused: a namespace is created up
+// to its tenant's vector_dims limit and refused above it, before anything is
+// stored. Zero allows none, -1 and absent any, and the system tenant has no
+// limit.
+func TestCreateNamespace_DimensionAboveTheLimitRefused(t *testing.T) {
+	zero, eight, unlimited := int64(0), int64(8), int64(-1)
+	checker, err := quota.NewService(dimensionLimits{
+		"none": &zero, "eight": &eight, "any": &unlimited, tenantid.System: &zero,
+	}, nil)
+	require.NoError(t, err)
+	checker.RegisterCounter(quota.ResourceVectorDims, func(context.Context, string) (int64, error) { return 0, nil })
+
+	tests := []struct {
+		tenant    string
+		dimension uint32
+		limit     int64 // the limit that refuses; -1 when the create succeeds
+	}{
+		{"eight", 8, -1},
+		{"eight", 9, 8},
+		{"none", 1, 0},
+		{"any", 4096, -1},
+		{"default", 4096, -1},
+		{tenantid.System, 4096, -1},
+	}
+	for _, tc := range tests {
+		t.Run(fmt.Sprintf("%s/%d", tc.tenant, tc.dimension), func(t *testing.T) {
+			svc, err := NewVectorService(newMockVectorStorage(), newMockLogger())
+			require.NoError(t, err)
+			svc.(*vectorService).SetVectorDimensionChecker(checker)
+			ctx := tenant.WithTenantID(t.Context(), tc.tenant)
+
+			_, err = svc.CreateNamespace(ctx, &CreateNamespaceRequest{Namespace: "docs", Dimension: tc.dimension})
+			listed, listErr := svc.ListNamespaces(ctx, &ListNamespacesRequest{})
+			require.NoError(t, listErr)
+			if tc.limit < 0 {
+				require.NoError(t, err)
+				assert.Len(t, listed.Namespaces, 1)
+				return
+			}
+			exceeded := requireErrorAs[*quota.ExceededError](t, err)
+			assert.Equal(t, quota.ResourceVectorDims, exceeded.Resource)
+			assert.Equal(t, tc.limit, exceeded.Limit)
+			assert.Empty(t, listed.Namespaces)
+
+			svc.(*vectorService).SetVectorDimensionChecker(nil)
+			_, err = svc.CreateNamespace(ctx, &CreateNamespaceRequest{Namespace: "docs", Dimension: tc.dimension})
+			require.NoError(t, err, "without a checker no limit holds")
+		})
+	}
+}
+
 func TestStrictTenantIsolation_DisabledAllowsSystemTenant(t *testing.T) {
 	storage := newMockVectorStorage()
 	logger := newMockLogger()
