@@ -10,8 +10,11 @@ Changed:
   The derivation of the volume key changed and nothing is migrated. Move the
   tenants off an encrypted pool before the upgrade, or create the pool's
   volumes again. The log of the first unlock that fails for such a pool says
-  that it had no key record. A pool on a plain directory (`dir`) is not affected, and
-  neither is a pool whose keys come from a key provider of your own.
+  that it had no key record. A pool on a plain directory (`dir`) is not
+  affected. With a key provider of your own, a pool opens only if the provider
+  returns the same key as before the upgrade. One that calls
+  `volume.DeriveVolumeKey` returns another key now: move that pool's tenants
+  off before the upgrade too, or create its volumes again.
 - **`volume.DeriveVolumeKey` takes the algorithm header (#2723).** Its second
   argument is an `algparams.Header`. One that does not describe a 32-byte key
   is refused with `*volume.VolumeKeyDerivationError`.
