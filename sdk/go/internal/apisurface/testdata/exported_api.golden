@@ -10701,6 +10701,11 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.NotLeaderError.LeaderAddress	fiel
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.NotLeaderError.LeaderID	field uint64
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.NotLeaderError.NotLeaderShard	method (*T)() uint64
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.NotLeaderError.ShardID	field uint64
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.NotSystemNodeError	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.NotSystemNodeError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.NotSystemNodeError.Metadata	method (*T)() map[string]string
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.NotSystemNodeError.ReplicaID	field uint64
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.NotSystemNodeError.ShardID	field uint64
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.OKResponse	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.OKResponse.Status	field string `json:"status"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ObserverMemberAdder	type interface
@@ -10977,10 +10982,12 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReasonBarrierPassphraseChangeConf
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReasonBarrierRootKeyWriteInProgress	const untyped string = "BARRIER_ROOT_KEY_WRITE_IN_PROGRESS"
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReasonBarrierUnsealFailed	const untyped string = "BARRIER_UNSEAL_FAILED"
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReasonEmbeddedOnly	const untyped string = "EMBEDDED_ONLY"
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReasonNotSystemNode	const untyped string = "NOT_SYSTEM_NODE"
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReasonPlacementPolicyEpochConflict	const untyped string = "PLACEMENT_POLICY_EPOCH_CONFLICT"
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReasonPlacementPolicyRefused	const untyped string = "PLACEMENT_POLICY_REFUSED"
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReasonPlacementPolicyTenantMismatch	const untyped string = "PLACEMENT_POLICY_TENANT_MISMATCH"
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReasonPlacementPolicyTooFewNodes	const untyped string = "PLACEMENT_POLICY_TOO_FEW_NODES"
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReasonSystemNodeMember	const untyped string = "SYSTEM_NODE_MEMBER"
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReasonUserConcurrentUpdate	const untyped string = "USER_CONCURRENT_UPDATE"
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReasonVectorDimensionMismatch	const untyped string = "VECTOR_DIMENSION_MISMATCH"
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReasonVectorNamespaceNotFound	const untyped string = "VECTOR_NAMESPACE_NOT_FOUND"
@@ -11467,6 +11474,11 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.StatusResponse.ShardCount	field i
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.StatusResponse.Shards	field any `json:"shards"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.StopShardRequest	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.StopShardRequest.ShardID	field uint64 `json:"shard_id"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.SystemNodeMemberError	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.SystemNodeMemberError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.SystemNodeMemberError.Metadata	method (*T)() map[string]string
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.SystemNodeMemberError.ReplicaID	field uint64
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.SystemNodeMemberError.ShardID	field uint64
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SystemNodeSetter	type interface
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SystemNodeSetter.SetSystemNode	method(ctx context.Context, replicaID uint64, systemNode bool) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TLSBuildOptions	type struct

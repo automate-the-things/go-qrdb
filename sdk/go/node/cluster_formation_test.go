@@ -811,9 +811,9 @@ func TestRunningCluster_AddReplica_Identity(t *testing.T) {
 		// Nothing records the node as the system tenant's yet, so it gets no
 		// vote: it is added as an observer, recorded and then promoted.
 		err = admin.AddMember(ctx, shard.ShardKV, fourth.id, fourth.addr, identity)
-		var other *service.NotSystemNodeError
+		var other *transport.NotSystemNodeError
 		if !errors.As(err, &other) || other.ReplicaID != fourth.id {
-			t.Fatalf("AddMember(4) = %v, want *service.NotSystemNodeError for replica 4", err)
+			t.Fatalf("AddMember(4) = %v, want *transport.NotSystemNodeError for replica 4", err)
 		}
 		if err := admin.(transport.ObserverMemberAdder).AddObserverMember(ctx, shard.ShardKV, fourth.id, fourth.addr, identity); err != nil {
 			t.Fatalf("AddObserverMember(4) with its identity: %v", err)
@@ -862,7 +862,7 @@ func TestRunningCluster_AddReplica_Identity(t *testing.T) {
 		}
 
 		if err := admin.PromoteMember(ctx, shard.ShardKV, fourth.id); !errors.As(err, &other) {
-			t.Fatalf("PromoteMember(4) = %v, want *service.NotSystemNodeError", err)
+			t.Fatalf("PromoteMember(4) = %v, want *transport.NotSystemNodeError", err)
 		}
 		if err := admin.(transport.SystemNodeSetter).SetSystemNode(ctx, fourth.id, true); err != nil {
 			t.Fatalf("SetSystemNode(4): %v", err)

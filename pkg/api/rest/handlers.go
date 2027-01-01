@@ -709,7 +709,7 @@ func (s *Server) handleKVScan(w http.ResponseWriter, r *http.Request) {
 // membershipChangeStatus is the HTTP status for a failed membership change
 // (add, add-observer, promote, remove): the status pkg/api/errclass gives a
 // member-identity refusal, a feature-gate admission refusal, a release-gap
-// refusal or a transient
+// refusal, a vote refused to a node that is no system node, or a transient
 // (Unavailable) Raft condition when the failure is one of those, else 500. Deliberately
 // narrower than a blanket mapHTTPError(err): a membership change reaches
 // go-quicraft directly, and errclass's Unclassified default (500) is the
@@ -734,6 +734,10 @@ func membershipChangeStatus(err error) int {
 	}
 	var noe *service.MemberNotObserverError
 	if errors.As(err, &noe) {
+		return mapHTTPError(err)
+	}
+	var nsn *service.NotSystemNodeError
+	if errors.As(err, &nsn) {
 		return mapHTTPError(err)
 	}
 	// A NotLeaderError reaches here only when tryForwardWrite declined to

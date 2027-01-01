@@ -21,6 +21,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
+	"errors"
 	"net/url"
 	"testing"
 
@@ -37,6 +38,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/shard"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
@@ -79,6 +81,7 @@ type systemNodeCell struct {
 	minter   transport.ClusterJoinTokenMinter
 	reviewer transport.JoinRequestReviewer
 	setter   transport.SystemNodeSetter
+	members  transport.AdminClient
 	ca       signingProvider
 }
 
@@ -125,6 +128,7 @@ func bootSystemNodeCell(t *testing.T, tk transportKind, callerTenant, roleName s
 	out.minter, hasMinter = admin.(transport.ClusterJoinTokenMinter)
 	out.reviewer, hasReviewer = admin.(transport.JoinRequestReviewer)
 	out.setter, hasSetter = admin.(transport.SystemNodeSetter)
+	out.members = admin
 	if !hasMinter || !hasReviewer || !hasSetter {
 		t.Fatalf("%s: AdminClient mints %t, reviews %t, sets system nodes %t; want all", tk, hasMinter, hasReviewer, hasSetter)
 	}
@@ -260,6 +264,29 @@ func TestSystemNode_AdministratorSaysSo(t *testing.T) {
 			}
 			if err := c.setter.SetSystemNode(c.ctx, 99, true); err == nil {
 				t.Fatal("SetSystemNode of a replica nobody admitted succeeded")
+			}
+		})
+	}
+}
+
+// TestSystemNode_RefusalsAreTyped: on every transport a vote in the system
+// shard is refused to a node that is no system node, and a member's record is
+// not withdrawn, each with the error that names the replica.
+func TestSystemNode_RefusalsAreTyped(t *testing.T) {
+	for _, tk := range transportKinds {
+		t.Run(string(tk), func(t *testing.T) {
+			c := bootSystemNodeCell(t, tk, tenantid.System, role.RoleNameAdmin)
+
+			err := c.members.AddMember(c.ctx, shard.ShardKV, systemNodeReplica, systemNodeAdmitted, "")
+			var vote *transport.NotSystemNodeError
+			if !errors.As(err, &vote) || *vote != (transport.NotSystemNodeError{ShardID: shard.ShardKV, ReplicaID: systemNodeReplica}) {
+				t.Fatalf("AddMember of a node that is no system node = %T %v, want *transport.NotSystemNodeError", err, err)
+			}
+
+			err = c.setter.SetSystemNode(c.ctx, 1, false)
+			var member *transport.SystemNodeMemberError
+			if !errors.As(err, &member) || *member != (transport.SystemNodeMemberError{ShardID: shard.ShardKV, ReplicaID: 1}) {
+				t.Fatalf("withdrawal from a member = %T %v, want *transport.SystemNodeMemberError", err, err)
 			}
 		})
 	}

@@ -151,6 +151,12 @@ var refusalErrors = map[string]func(md map[string]string) error{
 	ReasonPlacementPolicyEpochConflict:  PlacementPolicyEpochConflictFromMetadata,
 	ReasonPlacementPolicyTooFewNodes:    PlacementPolicyTooFewNodesFromMetadata,
 	ReasonPlacementPolicyTenantMismatch: PlacementPolicyTenantMismatchFromMetadata,
+	ReasonNotSystemNode: func(md map[string]string) error {
+		return &NotSystemNodeError{ShardID: mdUint(md, systemNodeMDShard), ReplicaID: mdUint(md, systemNodeMDReplica)}
+	},
+	ReasonSystemNodeMember: func(md map[string]string) error {
+		return &SystemNodeMemberError{ShardID: mdUint(md, systemNodeMDShard), ReplicaID: mdUint(md, systemNodeMDReplica)}
+	},
 	reasonSealStateUnconfirmed: func(map[string]string) error {
 		return &clusterseal.SealStateUnconfirmedError{}
 	},

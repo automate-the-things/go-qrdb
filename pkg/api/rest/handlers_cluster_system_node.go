@@ -35,7 +35,9 @@ type setSystemNodeRequest struct {
 }
 
 // handleSetSystemNode handles POST /v1/cluster/members/system-node: records on
-// the member's admission whether its node is one of the system tenant's own.
+// the member's admission whether its node is one of the system tenant's own. A
+// withdrawal runs on the system shard's leader; leader forwarding follows the
+// same pattern as handleMembershipAdd.
 func (s *Server) handleSetSystemNode(w http.ResponseWriter, r *http.Request) {
 	setter, ok := s.adminSvc.(service.SystemNodeSetter)
 	if !ok {
@@ -43,8 +45,13 @@ func (s *Server) handleSetSystemNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	body, ok := readBoundedBody(w, r, maxControlPlaneRequestBytes)
+	if !ok {
+		return
+	}
+
 	var req setSystemNodeRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.Unmarshal(body, &req); err != nil {
 		writeErrorJSON(w, http.StatusBadRequest, &ReadBodyError{Err: err})
 		return
 	}
@@ -60,6 +67,9 @@ func (s *Server) handleSetSystemNode(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), setSystemNodeRequestTimeout)
 	defer cancel()
 	if err := setter.SetSystemNode(ctx, req.ReplicaID, *req.SystemNode); err != nil {
+		if s.tryForwardWrite(w, r, body, err) {
+			return
+		}
 		writeErrorJSON(w, mapHTTPError(err), err)
 		return
 	}
