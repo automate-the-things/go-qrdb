@@ -1595,14 +1595,15 @@ func (s *kvRoleStore) markDeleting(ctx context.Context, id string) (*Role, []byt
 		if err != nil {
 			return nil, nil, &StoreError{Op: "delete", Detail: "marshal deleting mark", Err: err}
 		}
-		if _, ok := s.store.(kvstore.AtomicKVStore); !ok {
+		swap := s.recordSwap()
+		if swap == nil {
 			// Such a store takes no rename either.
 			if err := s.store.Put(ctx, primaryKey(id), marked); err != nil {
 				return nil, nil, &StoreError{Op: "delete", Detail: "mark deleting", Err: err}
 			}
 			return r, marked, nil
 		}
-		outcome, err := s.putRole(ctx, base, r, "delete")
+		outcome, err := s.replaceRole(ctx, swap, base, r, "delete")
 		if outcome == putCommitted {
 			return r, marked, nil
 		}
@@ -1612,6 +1613,23 @@ func (s *kvRoleStore) markDeleting(ctx context.Context, id string) (*Role, []byt
 		if err := s.waitToRetry(ctx, "delete"); err != nil {
 			return nil, nil, err
 		}
+	}
+}
+
+// recordSwap returns the conditional write of one key that the store offers,
+// with its guarded batch where it has no single-key one, and nil when it has
+// neither.
+func (s *kvRoleStore) recordSwap() swapFunc {
+	if atomicStore, ok := s.store.(kvstore.AtomicKVStore); ok {
+		return atomicStore.CompareAndSwap
+	}
+	batch, ok := s.store.(kvstore.MultiGuardedBatchKVStore)
+	if !ok || !s.atomicIdentity && !kvstore.HasGuardedBatch(s.store) {
+		return nil
+	}
+	return func(ctx context.Context, key string, expected, next []byte) (bool, error) {
+		return batch.PutAllIfAllUnchanged(ctx,
+			[]kvstore.Guard{{Key: key, Value: expected}}, []kvstore.KV{{Key: key, Value: next}})
 	}
 }
 
