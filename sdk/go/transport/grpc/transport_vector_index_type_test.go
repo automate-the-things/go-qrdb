@@ -35,12 +35,24 @@ type namespaceRecorder struct {
 
 func (c *namespaceRecorder) VectorCreateNamespace(_ context.Context, in *pb.VectorCreateNamespaceRequest, _ ...googlegrpc.CallOption) (*pb.VectorCreateNamespaceResponse, error) {
 	c.last = in
-	return &pb.VectorCreateNamespaceResponse{}, nil
+	return &pb.VectorCreateNamespaceResponse{IndexType: pb.VectorIndexType_INDEX_IVF_PQ.Enum()}, nil
 }
 
 func (c *namespaceRecorder) VectorRebuildIndex(_ context.Context, in *pb.VectorRebuildIndexRequest, _ ...googlegrpc.CallOption) (*pb.VectorRebuildIndexResponse, error) {
 	c.rebuild = in
-	return &pb.VectorRebuildIndexResponse{Started: true}, nil
+	return &pb.VectorRebuildIndexResponse{Started: true, IndexType: pb.VectorIndexType_INDEX_IVF_PQ.Enum()}, nil
+}
+
+func (c *namespaceRecorder) VectorSearchSimilar(context.Context, *pb.VectorSearchSimilarRequest, ...googlegrpc.CallOption) (*pb.VectorSearchSimilarResponse, error) {
+	return &pb.VectorSearchSimilarResponse{IndexType: pb.VectorIndexType_INDEX_IVF_PQ.Enum()}, nil
+}
+
+func (c *namespaceRecorder) VectorSearchByID(context.Context, *pb.VectorSearchByIDRequest, ...googlegrpc.CallOption) (*pb.VectorSearchSimilarResponse, error) {
+	return &pb.VectorSearchSimilarResponse{IndexType: pb.VectorIndexType_INDEX_IVF_PQ.Enum()}, nil
+}
+
+func (c *namespaceRecorder) VectorHybridSearch(context.Context, *pb.VectorHybridSearchRequest, ...googlegrpc.CallOption) (*pb.VectorHybridSearchResponse, error) {
+	return &pb.VectorHybridSearchResponse{IndexType: pb.VectorIndexType_INDEX_IVF_PQ.Enum()}, nil
 }
 
 // createdIndexType creates a namespace of index type name and returns the
@@ -103,6 +115,55 @@ func TestRebuildIndex_IndexConfigSent(t *testing.T) {
 		}
 		if got := client.rebuild.GetIndexParamsJson(); got != want {
 			t.Errorf("RebuildIndex sent index parameters %q, want %q", got, want)
+		}
+	}
+}
+
+// TestVectorOperations_ReportIndexType proves create, each search and rebuild
+// report the namespace's index type by its SDK name.
+func TestVectorOperations_ReportIndexType(t *testing.T) {
+	tr := &Transport{config: &transport.Config{}, client: &namespaceRecorder{}}
+	ctx := context.Background()
+	query := []float32{1, 2, 3}
+	for operation, call := range map[string]func() (string, error){
+		"CreateNamespace": func() (string, error) {
+			resp, err := tr.CreateNamespace(ctx, &transport.CreateNamespaceRequest{Namespace: "ns", Dimension: 3, DistanceMetric: transport.DistanceCosine, IndexType: transport.IndexIVFPQ})
+			if err != nil {
+				return "", err
+			}
+			return resp.IndexType, nil
+		},
+		"SearchSimilar": func() (string, error) {
+			resp, err := tr.SearchSimilar(ctx, &transport.SearchSimilarRequest{Namespace: "ns", QueryVector: query, K: 1})
+			if err != nil {
+				return "", err
+			}
+			return resp.IndexType, nil
+		},
+		"HybridSearch": func() (string, error) {
+			resp, err := tr.HybridSearch(ctx, &transport.HybridSearchRequest{Namespace: "ns", QueryVector: query, K: 1})
+			if err != nil {
+				return "", err
+			}
+			return resp.IndexType, nil
+		},
+		"SearchByID": func() (string, error) {
+			resp, err := tr.SearchByID(ctx, &transport.SearchByIDRequest{Namespace: "ns", ID: 1, K: 1})
+			if err != nil {
+				return "", err
+			}
+			return resp.IndexType, nil
+		},
+		"RebuildIndex": func() (string, error) {
+			resp, err := tr.RebuildIndex(ctx, &transport.RebuildIndexRequest{Namespace: "ns"})
+			if err != nil {
+				return "", err
+			}
+			return resp.IndexType, nil
+		},
+	} {
+		if got, err := call(); err != nil || got != transport.IndexIVFPQ {
+			t.Errorf("%s reports index type %q, error %v; want %q", operation, got, err, transport.IndexIVFPQ)
 		}
 	}
 }

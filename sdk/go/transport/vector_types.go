@@ -107,6 +107,9 @@ type CreateNamespaceResponse struct {
 	Dimension uint32 `json:"dimension"`
 	Timestamp int64  `json:"timestamp"`
 	Success   bool   `json:"success"`
+	// IndexType is the namespace's index type; empty when the server does not
+	// report it.
+	IndexType string `json:"index_type,omitempty"`
 }
 
 // UpdateNamespaceRequest changes a namespace in place. Each key of
@@ -359,6 +362,9 @@ type SearchSimilarResponse struct {
 	Results       []*VectorSearchResult `json:"results"`
 	Timestamp     int64                 `json:"timestamp"`
 	QueryDuration int64                 `json:"query_duration"`
+	// IndexType is the namespace's index type; empty when the server does not
+	// report it.
+	IndexType string `json:"index_type,omitempty"`
 }
 
 // SearchByMetadataRequest contains the parameters for metadata-only search.
@@ -407,6 +413,9 @@ type HybridSearchResponse struct {
 	TotalFiltered   int                   `json:"total_filtered"`
 	Timestamp       int64                 `json:"timestamp"`
 	QueryDuration   int64                 `json:"query_duration"`
+	// IndexType is the namespace's index type; empty when the server does not
+	// report it.
+	IndexType string `json:"index_type,omitempty"`
 }
 
 // SearchByIDRequest contains the parameters for searching by existing vector ID.
@@ -432,6 +441,9 @@ type SearchByIDResponse struct {
 	Results       []*VectorSearchResult `json:"results"`
 	Timestamp     int64                 `json:"timestamp"`
 	QueryDuration int64                 `json:"query_duration"`
+	// IndexType is the namespace's index type; empty when the server does not
+	// report it.
+	IndexType string `json:"index_type,omitempty"`
 }
 
 // ---------------------------------------------------------------------------
@@ -456,6 +468,9 @@ type RebuildIndexResponse struct {
 	EstimatedTimeRemaining int64   `json:"estimated_time_remaining"`
 	Timestamp              int64   `json:"timestamp"`
 	Success                bool    `json:"success"`
+	// IndexType is the namespace's index type; empty when the server does not
+	// report it.
+	IndexType string `json:"index_type,omitempty"`
 }
 
 // GetRebuildProgressRequest contains the parameters for querying rebuild progress.

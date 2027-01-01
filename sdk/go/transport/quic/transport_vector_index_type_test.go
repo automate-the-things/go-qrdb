@@ -92,3 +92,59 @@ func TestRebuildIndex_IndexConfigSent(t *testing.T) {
 		}
 	}
 }
+
+// TestVectorOperations_ReportIndexType proves create, each search and rebuild
+// report the namespace's index type by its SDK name.
+func TestVectorOperations_ReportIndexType(t *testing.T) {
+	frames := newRecordingFrames()
+	indexType := pb.VectorIndexType_INDEX_IVF_PQ.Enum()
+	frames.answers["vector.CreateNamespace"] = mustMarshalPB(t, &pb.VectorCreateNamespaceResponse{IndexType: indexType})
+	frames.answers["vector.SearchSimilar"] = mustMarshalPB(t, &pb.VectorSearchSimilarResponse{IndexType: indexType})
+	frames.answers["vector.SearchByID"] = mustMarshalPB(t, &pb.VectorSearchSimilarResponse{IndexType: indexType})
+	frames.answers["vector.HybridSearch"] = mustMarshalPB(t, &pb.VectorHybridSearchResponse{IndexType: indexType})
+	frames.answers["vector.RebuildIndex"] = mustMarshalPB(t, &pb.VectorRebuildIndexResponse{IndexType: indexType})
+	tr := NewFrameTransport("", frames.send)
+	ctx := context.Background()
+	query := []float32{1, 2, 3}
+	for operation, call := range map[string]func() (string, error){
+		"CreateNamespace": func() (string, error) {
+			resp, err := tr.CreateNamespace(ctx, &transport.CreateNamespaceRequest{Namespace: "ns", Dimension: 3, DistanceMetric: transport.DistanceCosine, IndexType: transport.IndexIVFPQ})
+			if err != nil {
+				return "", err
+			}
+			return resp.IndexType, nil
+		},
+		"SearchSimilar": func() (string, error) {
+			resp, err := tr.SearchSimilar(ctx, &transport.SearchSimilarRequest{Namespace: "ns", QueryVector: query, K: 1})
+			if err != nil {
+				return "", err
+			}
+			return resp.IndexType, nil
+		},
+		"HybridSearch": func() (string, error) {
+			resp, err := tr.HybridSearch(ctx, &transport.HybridSearchRequest{Namespace: "ns", QueryVector: query, K: 1})
+			if err != nil {
+				return "", err
+			}
+			return resp.IndexType, nil
+		},
+		"SearchByID": func() (string, error) {
+			resp, err := tr.SearchByID(ctx, &transport.SearchByIDRequest{Namespace: "ns", ID: 1, K: 1})
+			if err != nil {
+				return "", err
+			}
+			return resp.IndexType, nil
+		},
+		"RebuildIndex": func() (string, error) {
+			resp, err := tr.RebuildIndex(ctx, &transport.RebuildIndexRequest{Namespace: "ns"})
+			if err != nil {
+				return "", err
+			}
+			return resp.IndexType, nil
+		},
+	} {
+		if got, err := call(); err != nil || got != transport.IndexIVFPQ {
+			t.Errorf("%s reports index type %q, error %v; want %q", operation, got, err, transport.IndexIVFPQ)
+		}
+	}
+}

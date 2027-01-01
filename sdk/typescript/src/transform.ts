@@ -228,6 +228,14 @@ export function wireToIndexType(value: unknown): VectorIndexType {
     return 0;
 }
 
+/**
+ * Parses the index type an operation's answer reports. An answer without one
+ * gives undefined, so it is not taken for HNSW.
+ */
+export function reportedIndexType(value: unknown): VectorIndexType | undefined {
+    return value === undefined || value === null || value === '' ? undefined : wireToIndexType(value);
+}
+
 // ---------------------------------------------------------------------------
 // Vector ID wire codecs
 // ---------------------------------------------------------------------------
@@ -280,6 +288,7 @@ export interface WireRebuildIndexResponse {
     readonly jobId: string;
     readonly timestamp: number;
     readonly success: boolean;
+    readonly indexType?: string;
 }
 
 /** The REST wire's index-rebuild progress (vectorRebuildProgressResponse). */
@@ -344,19 +353,22 @@ export function compactionProgressFromWire(w: WireCompactionProgress): Compactio
 export interface WireSearchResponse {
     readonly results?: readonly VectorSearchResult[] | null;
     readonly queryDuration?: number;
+    readonly indexType?: string;
 }
 
 /**
  * Maps a vector search answer to the SDK shape: result IDs become
- * strings and query_duration becomes took.
+ * strings, query_duration becomes took and index_type the numeric enum.
  */
 export function searchResponseFromWire(w: WireSearchResponse): {
     results: VectorSearchResult[];
     took: number;
+    indexType?: VectorIndexType;
 } {
     return {
         results: (w.results ?? []).map(normalizeVectorIDField),
         took: w.queryDuration ?? 0,
+        indexType: reportedIndexType(w.indexType),
     };
 }
 

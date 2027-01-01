@@ -89,3 +89,32 @@ func TestGRPC_VectorRebuildIndex_UsesIndexParams(t *testing.T) {
 		t.Errorf("search after the rebuild = %v, want vector 3", got)
 	}
 }
+
+// TestGRPC_VectorOperations_ReportIndexType proves create, rebuild and each
+// search answer with the namespace's index type.
+func TestGRPC_VectorOperations_ReportIndexType(t *testing.T) {
+	ctx := context.Background()
+	client, cleanup := startTestServerFull(t, WithVector(pendingIVFPQService(t)))
+	defer cleanup()
+	const params = `{"num_centroids":"1","num_subvectors":"2","num_bits":"1"}`
+	query := []float32{3, 1, 0, 2}
+	check := func(operation string, got *pb.VectorIndexType, err error) {
+		t.Helper()
+		if err != nil || got == nil || *got != pb.VectorIndexType_INDEX_IVF_PQ {
+			t.Errorf("%s reports index type %v, error %v; want INDEX_IVF_PQ", operation, got, err)
+		}
+	}
+
+	created, err := client.VectorCreateNamespace(ctx, &pb.VectorCreateNamespaceRequest{
+		Namespace: "new", Dimension: 4, IndexType: pb.VectorIndexType_INDEX_IVF_PQ, IndexParamsJson: params,
+	})
+	check("create", created.IndexType, err)
+	rebuilt, err := client.VectorRebuildIndex(ctx, &pb.VectorRebuildIndexRequest{Namespace: "pq", IndexParamsJson: params})
+	check("rebuild", rebuilt.IndexType, err)
+	similar, err := client.VectorSearchSimilar(ctx, &pb.VectorSearchSimilarRequest{Namespace: "pq", Vector: query, K: 1})
+	check("similarity search", similar.IndexType, err)
+	hybrid, err := client.VectorHybridSearch(ctx, &pb.VectorHybridSearchRequest{Namespace: "pq", Vector: query, K: 1})
+	check("hybrid search", hybrid.IndexType, err)
+	byID, err := client.VectorSearchByID(ctx, &pb.VectorSearchByIDRequest{Namespace: "pq", Id: "3", K: 1})
+	check("search by ID", byID.IndexType, err)
+}

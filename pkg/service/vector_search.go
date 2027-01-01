@@ -52,6 +52,8 @@ type vectorSearchOutcome struct {
 	// candidates is how many vectors the index offered, before the filter and
 	// the score bound.
 	candidates int
+	// indexType is the canonical type of the index that was searched.
+	indexType string
 	// duration is the time the search took.
 	duration time.Duration
 }
@@ -158,8 +160,9 @@ func (v *vectorService) searchVectors(ctx context.Context, req *SearchSimilarReq
 	if err != nil {
 		if errors.Is(err, hnsw.ErrEmptyIndex) {
 			return &vectorSearchOutcome{
-				results:  []*VectorSearchResult{},
-				duration: time.Since(searchStart),
+				results:   []*VectorSearchResult{},
+				indexType: reportedIndexType(info.IndexType),
+				duration:  time.Since(searchStart),
 			}, nil
 		}
 		if untrained, ok := errors.AsType[*VectorIndexUntrainedError](err); ok {
@@ -167,6 +170,7 @@ func (v *vectorService) searchVectors(ctx context.Context, req *SearchSimilarReq
 		}
 		return nil, v.searchFailed("search_failed", err)
 	}
+	outcome.indexType = reportedIndexType(info.IndexType)
 	outcome.duration = time.Since(searchStart)
 	return outcome, nil
 }

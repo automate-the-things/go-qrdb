@@ -1163,14 +1163,15 @@ export class WailsClient implements Client {
                 // expects distance_metric / index_type as its canonical
                 // lowercase strings, not the SDK's numeric proto enums, and
                 // the index parameters under index_config.
-                return b.CreateNamespace(toSnake({
+                const resp = await b.CreateNamespace(toSnake({
                     namespace: req.namespace,
                     dimension: req.dimension,
                     distanceMetric: distanceMetricToIpcWire(req.distanceMetric),
                     indexType: indexTypeToIpcWire(req.indexType),
                     indexConfig: req.indexParams,
                     shardId: req.shardId,
-                })) as Promise<CreateNamespaceResponse>;
+                })) as CreateNamespaceResponse;
+                return normalizeVectorEnumFields(resp);
             },
             deleteNamespace: async (req: DeleteNamespaceRequest): Promise<void> => {
                 await b.DeleteNamespace(toSnake(req));
@@ -1248,7 +1249,7 @@ export class WailsClient implements Client {
             searchSimilar: async (
                 req: SearchSimilarRequest,
             ): Promise<SearchSimilarResponse> => {
-                const resp = await b.SearchSimilar(toSnake(req)) as SearchSimilarResponse;
+                const resp = normalizeVectorEnumFields(await b.SearchSimilar(toSnake(req)) as SearchSimilarResponse);
                 return { ...resp, results: (resp.results ?? []).map(normalizeVectorIDField) };
             },
             searchByMetadata: async (
@@ -1275,20 +1276,21 @@ export class WailsClient implements Client {
                 return searchResponseFromWire(resp ?? {});
             },
             searchByID: async (req: SearchByIDRequest): Promise<SearchSimilarResponse> => {
-                const resp = await b.SearchByID(toSnake({
+                const resp = normalizeVectorEnumFields(await b.SearchByID(toSnake({
                     ...req,
                     id: vectorIDToWire(req.id),
-                })) as SearchSimilarResponse;
+                })) as SearchSimilarResponse);
                 return { ...resp, results: (resp.results ?? []).map(normalizeVectorIDField) };
             },
             rebuildIndex: async (
                 req: RebuildIndexRequest,
             ): Promise<RebuildIndexResponse> => {
-                return b.RebuildIndex(toSnake({
+                const resp = await b.RebuildIndex(toSnake({
                     namespace: req.namespace,
                     indexConfig: indexParamsToWire(req.indexParams),
                     shardId: req.shardId,
-                })) as Promise<RebuildIndexResponse>;
+                })) as RebuildIndexResponse;
+                return normalizeVectorEnumFields(resp);
             },
             getRebuildProgress: async (
                 req: GetRebuildProgressRequest,

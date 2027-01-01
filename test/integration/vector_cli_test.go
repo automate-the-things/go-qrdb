@@ -77,6 +77,7 @@ type vectorSearchResultJSON struct {
 type vectorSearchResponseJSON struct {
 	Results       []vectorSearchResultJSON `json:"results"`
 	QueryDuration int64                    `json:"query_duration"`
+	IndexType     string                   `json:"index_type"`
 }
 
 // vectorListResponseJSON mirrors transport.ListVectorsResponse, decoded from
@@ -696,6 +697,9 @@ func testVectorIVFPQNamespaceOverProtocol(t *testing.T, node *multiProtoNode, pr
 	if err != nil {
 		t.Fatalf("[%s] vector namespace create --index-type ivf-pq: %v\noutput: %s", proto.name, err, out)
 	}
+	if !strings.Contains(out, "IndexType: ivf-pq\n") {
+		t.Fatalf("[%s] vector namespace create = %q, want IndexType: ivf-pq", proto.name, out)
+	}
 
 	// 300 distinct vectors, more than the 256 the index trains on by default.
 	type entry struct {
@@ -742,6 +746,7 @@ func testVectorIVFPQNamespaceOverProtocol(t *testing.T, node *multiProtoNode, pr
 			args []string
 			want string
 		}{
+			{[]string{"vector", "search", "--namespace", ns, "--vector", query, "--k", "3"}, "IndexType: ivf-pq\n"},
 			{[]string{"vector", "namespace", "info", "--namespace", ns}, "IndexType:      ivf-pq\n"},
 			{[]string{"vector", "index-stats", "--namespace", ns}, "IndexType:        ivf-pq\n"},
 			{[]string{"vector", "get", "--namespace", ns, "--id", fmt.Sprint(target.ID)}, "Vector:    " + query + "\n"},
@@ -758,6 +763,9 @@ func testVectorIVFPQNamespaceOverProtocol(t *testing.T, node *multiProtoNode, pr
 	check("filled")
 	if out, err = runCLIProto(t, node, proto, "vector", "rebuild-index", "--namespace", ns); err != nil {
 		t.Fatalf("[%s] vector rebuild-index %s: %v\noutput: %s", proto.name, ns, err, out)
+	}
+	if !strings.Contains(out, "IndexType: ivf-pq\n") {
+		t.Fatalf("[%s] vector rebuild-index = %q, want IndexType: ivf-pq", proto.name, out)
 	}
 	check("rebuilt")
 }

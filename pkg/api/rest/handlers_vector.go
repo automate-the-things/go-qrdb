@@ -42,6 +42,7 @@ type vectorCreateNamespaceResponse struct {
 	Dimension uint32 `json:"dimension"`
 	Timestamp int64  `json:"timestamp"`
 	Success   bool   `json:"success"`
+	IndexType string `json:"index_type"`
 }
 
 // vectorUpdateNamespaceRequest is the JSON body for POST
@@ -263,6 +264,7 @@ type vectorSearchSimilarResponse struct {
 	Results       []vectorSearchResultJSON `json:"results"`
 	Timestamp     int64                    `json:"timestamp"`
 	QueryDuration int64                    `json:"query_duration"`
+	IndexType     string                   `json:"index_type"`
 }
 
 // vectorSearchByMetadataRequest is the JSON payload for
@@ -327,6 +329,7 @@ type vectorHybridSearchResponse struct {
 	TotalFiltered   int                      `json:"total_filtered"`
 	Timestamp       int64                    `json:"timestamp"`
 	QueryDuration   int64                    `json:"query_duration"`
+	IndexType       string                   `json:"index_type"`
 }
 
 // vectorSearchByIDRequest is the JSON payload for POST /vector/search/by-id.
@@ -369,6 +372,7 @@ type vectorRebuildIndexResponse struct {
 	EstimatedTimeRemaining int64   `json:"estimated_time_remaining"`
 	Timestamp              int64   `json:"timestamp"`
 	Success                bool    `json:"success"`
+	IndexType              string  `json:"index_type"`
 }
 
 // vectorRebuildProgressResponse is the JSON payload returned by
@@ -476,6 +480,7 @@ func (s *Server) handleVectorCreateNamespace(w http.ResponseWriter, r *http.Requ
 		Dimension: resp.Dimension,
 		Timestamp: resp.Timestamp,
 		Success:   resp.Success,
+		IndexType: resp.IndexType,
 	})
 }
 
@@ -1035,6 +1040,7 @@ func (s *Server) handleVectorSearchSimilar(w http.ResponseWriter, r *http.Reques
 		Results:       searchResultPtrsToJSON(resp.Results),
 		Timestamp:     resp.Timestamp,
 		QueryDuration: resp.QueryDuration,
+		IndexType:     resp.IndexType,
 	})
 }
 
@@ -1123,6 +1129,7 @@ func (s *Server) handleVectorHybridSearch(w http.ResponseWriter, r *http.Request
 		TotalFiltered:   resp.TotalFiltered,
 		Timestamp:       resp.Timestamp,
 		QueryDuration:   resp.QueryDuration,
+		IndexType:       resp.IndexType,
 	})
 }
 
@@ -1167,6 +1174,7 @@ func (s *Server) handleVectorSearchByID(w http.ResponseWriter, r *http.Request) 
 		Results:       searchResultPtrsToJSON(resp.Results),
 		Timestamp:     resp.Timestamp,
 		QueryDuration: resp.QueryDuration,
+		IndexType:     resp.IndexType,
 	})
 }
 
@@ -1211,6 +1219,7 @@ func (s *Server) handleVectorRebuildIndex(w http.ResponseWriter, r *http.Request
 		EstimatedTimeRemaining: resp.EstimatedTimeRemaining,
 		Timestamp:              resp.Timestamp,
 		Success:                resp.Success,
+		IndexType:              resp.IndexType,
 	})
 }
 

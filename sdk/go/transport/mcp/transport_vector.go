@@ -41,6 +41,7 @@ type serverCreateNamespaceResponse struct {
 	Dimension uint32 `json:"Dimension"`
 	Timestamp int64  `json:"Timestamp"`
 	Success   bool   `json:"Success"`
+	IndexType string `json:"IndexType"`
 }
 
 // serverUpdateNamespaceResponse mirrors service.UpdateNamespaceResponse.
@@ -174,6 +175,7 @@ type serverSearchSimilarResponse struct {
 	Results       []*serverVectorSearchResult `json:"Results"`
 	Timestamp     int64                       `json:"Timestamp"`
 	QueryDuration int64                       `json:"QueryDuration"`
+	IndexType     string                      `json:"IndexType"`
 }
 
 // serverSearchByMetadataResponse mirrors service.SearchByMetadataResponse.
@@ -191,6 +193,7 @@ type serverHybridSearchResponse struct {
 	TotalFiltered   int                         `json:"TotalFiltered"`
 	Timestamp       int64                       `json:"Timestamp"`
 	QueryDuration   int64                       `json:"QueryDuration"`
+	IndexType       string                      `json:"IndexType"`
 }
 
 // serverSearchByIDResponse mirrors service.SearchByIDResponse.
@@ -199,6 +202,7 @@ type serverSearchByIDResponse struct {
 	Results       []*serverVectorSearchResult `json:"Results"`
 	Timestamp     int64                       `json:"Timestamp"`
 	QueryDuration int64                       `json:"QueryDuration"`
+	IndexType     string                      `json:"IndexType"`
 }
 
 // serverRebuildIndexResponse mirrors service.RebuildIndexResponse.
@@ -211,6 +215,7 @@ type serverRebuildIndexResponse struct {
 	EstimatedTimeRemaining int64   `json:"EstimatedTimeRemaining"`
 	Timestamp              int64   `json:"Timestamp"`
 	Success                bool    `json:"Success"`
+	IndexType              string  `json:"IndexType"`
 }
 
 // serverGetRebuildProgressResponse mirrors service.GetRebuildProgressResponse.
@@ -365,6 +370,7 @@ func (t *Transport) CreateNamespace(ctx context.Context, req *transport.CreateNa
 		Dimension: raw.Dimension,
 		Timestamp: raw.Timestamp,
 		Success:   raw.Success,
+		IndexType: transport.ParseVectorIndexType(raw.IndexType),
 	}, nil
 }
 
@@ -879,6 +885,7 @@ func (t *Transport) SearchSimilar(ctx context.Context, req *transport.SearchSimi
 		Results:       results,
 		Timestamp:     raw.Timestamp,
 		QueryDuration: raw.QueryDuration,
+		IndexType:     transport.ParseVectorIndexType(raw.IndexType),
 	}, nil
 }
 
@@ -986,6 +993,7 @@ func (t *Transport) HybridSearch(ctx context.Context, req *transport.HybridSearc
 		TotalFiltered:   raw.TotalFiltered,
 		Timestamp:       raw.Timestamp,
 		QueryDuration:   raw.QueryDuration,
+		IndexType:       transport.ParseVectorIndexType(raw.IndexType),
 	}, nil
 }
 
@@ -1029,6 +1037,7 @@ func (t *Transport) SearchByID(ctx context.Context, req *transport.SearchByIDReq
 		Results:       results,
 		Timestamp:     raw.Timestamp,
 		QueryDuration: raw.QueryDuration,
+		IndexType:     transport.ParseVectorIndexType(raw.IndexType),
 	}, nil
 }
 
@@ -1072,6 +1081,7 @@ func (t *Transport) RebuildIndex(ctx context.Context, req *transport.RebuildInde
 		EstimatedTimeRemaining: raw.EstimatedTimeRemaining,
 		Timestamp:              raw.Timestamp,
 		Success:                raw.Success,
+		IndexType:              transport.ParseVectorIndexType(raw.IndexType),
 	}, nil
 }
 

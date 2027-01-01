@@ -88,6 +88,16 @@ var stringToProtoIndexType = map[string]pb.VectorIndexType{
 	"IVF_PQ": pb.VectorIndexType_INDEX_IVF_PQ,
 }
 
+// indexTypeToProto is the wire value of an index type the service reports, or
+// unset for a name without one.
+func indexTypeToProto(name string) *pb.VectorIndexType {
+	indexType, ok := stringToProtoIndexType[name]
+	if !ok {
+		return nil
+	}
+	return &indexType
+}
+
 // ---------------------------------------------------------------------------
 // ID conversion helpers
 // ---------------------------------------------------------------------------
@@ -359,6 +369,7 @@ func (s *Server) handleVectorCreateNamespace(ctx context.Context, payload []byte
 	out, err := proto.Marshal(&pb.VectorCreateNamespaceResponse{
 		Created:   resp.Success,
 		Timestamp: resp.Timestamp,
+		IndexType: indexTypeToProto(resp.IndexType),
 	})
 	if err != nil {
 		return nil, &MarshalError{Err: err}
@@ -836,8 +847,9 @@ func (s *Server) handleVectorSearchSimilar(ctx context.Context, payload []byte) 
 	}
 
 	out, err := proto.Marshal(&pb.VectorSearchSimilarResponse{
-		Results: pbResults,
-		Took:    resp.QueryDuration,
+		Results:   pbResults,
+		Took:      resp.QueryDuration,
+		IndexType: indexTypeToProto(resp.IndexType),
 	})
 	if err != nil {
 		return nil, &MarshalError{Err: err}
@@ -939,6 +951,7 @@ func (s *Server) handleVectorHybridSearch(ctx context.Context, payload []byte) (
 		Took:            resp.QueryDuration,
 		TotalCandidates: int64(resp.TotalCandidates),
 		TotalFiltered:   int64(resp.TotalFiltered),
+		IndexType:       indexTypeToProto(resp.IndexType),
 	})
 	if err != nil {
 		return nil, &MarshalError{Err: err}
@@ -1004,8 +1017,9 @@ func (s *Server) handleVectorSearchByID(ctx context.Context, payload []byte) ([]
 	}
 
 	out, err := proto.Marshal(&pb.VectorSearchSimilarResponse{
-		Results: pbResults,
-		Took:    resp.QueryDuration,
+		Results:   pbResults,
+		Took:      resp.QueryDuration,
+		IndexType: indexTypeToProto(resp.IndexType),
 	})
 	if err != nil {
 		return nil, &MarshalError{Err: err}
@@ -1052,6 +1066,7 @@ func (s *Server) handleVectorRebuildIndex(ctx context.Context, payload []byte) (
 		JobId:     resp.JobID,
 		Started:   resp.Success,
 		Timestamp: resp.Timestamp,
+		IndexType: indexTypeToProto(resp.IndexType),
 	})
 	if err != nil {
 		return nil, &MarshalError{Err: err}

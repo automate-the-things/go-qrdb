@@ -115,6 +115,15 @@ var protoIndexTypeToSDK = map[pb.VectorIndexType]string{
 	pb.VectorIndexType_INDEX_IVF_PQ:   transport.IndexIVFPQ,
 }
 
+// reportedIndexType is the SDK name of the index type a response carries, or
+// empty when the server sent none or one this client does not know.
+func reportedIndexType(indexType *pb.VectorIndexType) string {
+	if indexType == nil {
+		return ""
+	}
+	return protoIndexTypeToSDK[*indexType]
+}
+
 // ---------------------------------------------------------------------------
 // Namespace operations
 // ---------------------------------------------------------------------------
@@ -157,6 +166,7 @@ func (t *Transport) CreateNamespace(ctx context.Context, req *transport.CreateNa
 		Dimension: req.Dimension,
 		Timestamp: resp.GetTimestamp(),
 		Success:   resp.GetCreated(),
+		IndexType: reportedIndexType(resp.IndexType),
 	}, nil
 }
 
@@ -534,6 +544,7 @@ func (t *Transport) SearchSimilar(ctx context.Context, req *transport.SearchSimi
 	return &transport.SearchSimilarResponse{
 		Results:       results,
 		QueryDuration: resp.GetTook(),
+		IndexType:     reportedIndexType(resp.IndexType),
 	}, nil
 }
 
@@ -616,6 +627,7 @@ func (t *Transport) HybridSearch(ctx context.Context, req *transport.HybridSearc
 		TotalCandidates: int(resp.GetTotalCandidates()),
 		TotalFiltered:   int(resp.GetTotalFiltered()),
 		QueryDuration:   resp.GetTook(),
+		IndexType:       reportedIndexType(resp.IndexType),
 	}, nil
 }
 
@@ -651,6 +663,7 @@ func (t *Transport) SearchByID(ctx context.Context, req *transport.SearchByIDReq
 		SourceID:      req.ID,
 		Results:       results,
 		QueryDuration: resp.GetTook(),
+		IndexType:     reportedIndexType(resp.IndexType),
 	}, nil
 }
 
@@ -693,6 +706,7 @@ func (t *Transport) RebuildIndex(ctx context.Context, req *transport.RebuildInde
 		Status:    "completed",
 		Timestamp: resp.GetTimestamp(),
 		Success:   resp.GetStarted(),
+		IndexType: reportedIndexType(resp.IndexType),
 	}, nil
 }
 

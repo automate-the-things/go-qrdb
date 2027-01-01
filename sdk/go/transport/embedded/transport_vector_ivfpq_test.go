@@ -59,10 +59,14 @@ func TestEmbeddedVector_IVFPQNamespace(t *testing.T) {
 	}
 	target := vectors[122]
 
-	if _, err := tr.CreateNamespace(ctx, &transport.CreateNamespaceRequest{
+	created, err := tr.CreateNamespace(ctx, &transport.CreateNamespaceRequest{
 		Namespace: "pq", Dimension: 8, DistanceMetric: transport.DistanceEuclidean, IndexType: transport.IndexIVFPQ,
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("CreateNamespace: %v", err)
+	}
+	if created.IndexType != transport.IndexIVFPQ {
+		t.Errorf("CreateNamespace index type = %q, want %q", created.IndexType, transport.IndexIVFPQ)
 	}
 	if _, err := tr.BatchUpsert(ctx, &transport.BatchUpsertRequest{Namespace: "pq", Vectors: vectors}); err != nil {
 		t.Fatalf("BatchUpsert: %v", err)
@@ -76,6 +80,19 @@ func TestEmbeddedVector_IVFPQNamespace(t *testing.T) {
 		}
 		if len(found.Results) != 3 || found.Results[0].ID != target.ID || found.Results[0].Distance != 0 {
 			t.Fatalf("%s: SearchSimilar = %+v, want three results with %d first at distance 0", stage, found.Results, target.ID)
+		}
+		byID, err := tr.SearchByID(ctx, &transport.SearchByIDRequest{Namespace: "pq", ID: target.ID, K: 3})
+		if err != nil {
+			t.Fatalf("%s: SearchByID: %v", stage, err)
+		}
+		hybrid, err := tr.HybridSearch(ctx, &transport.HybridSearchRequest{Namespace: "pq", QueryVector: target.Vector, K: 3})
+		if err != nil {
+			t.Fatalf("%s: HybridSearch: %v", stage, err)
+		}
+		for _, got := range []string{found.IndexType, byID.IndexType, hybrid.IndexType} {
+			if got != transport.IndexIVFPQ {
+				t.Errorf("%s: a search reports index type %q, want %q", stage, got, transport.IndexIVFPQ)
+			}
 		}
 		got, err := tr.GetVector(ctx, &transport.GetVectorRequest{Namespace: "pq", ID: target.ID, IncludeVector: true})
 		if err != nil {
@@ -106,8 +123,8 @@ func TestEmbeddedVector_IVFPQNamespace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RebuildIndex: %v", err)
 	}
-	if rebuilt.VectorsProcessed != count {
-		t.Errorf("RebuildIndex processed %d vectors, want %d", rebuilt.VectorsProcessed, count)
+	if rebuilt.VectorsProcessed != count || rebuilt.IndexType != transport.IndexIVFPQ {
+		t.Errorf("RebuildIndex = %d vectors, index type %q; want %d and %q", rebuilt.VectorsProcessed, rebuilt.IndexType, count, transport.IndexIVFPQ)
 	}
 	check(tr, "rebuilt")
 	check(open(), "opened again")

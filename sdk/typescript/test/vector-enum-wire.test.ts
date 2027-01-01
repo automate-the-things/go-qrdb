@@ -258,6 +258,22 @@ describe('vector response enum parsing', () => {
         const stats = await client.vector!.getIndexStats({ namespace: 'docs' });
         expect(stats.indexType).toBe(2);
     });
+
+    it('reports index_type of create, search and rebuild answers', async () => {
+        const client = await connectedClient();
+        for (const [answer, want] of [[{ index_type: 'IVF_PQ' }, 3], [{}, undefined]] as const) {
+            installMockFetch({ success: true, timestamp: 1, job_id: 'r1', results: [], ...answer });
+            const vector = client.vector!;
+            const reports = [
+                await vector.createNamespace({ namespace: 'ns', dimension: 8, distanceMetric: 1, indexType: 3 }),
+                await vector.searchSimilar({ namespace: 'ns', vector: [1], k: 1 }),
+                await vector.hybridSearch({ namespace: 'ns', vector: [1], k: 1, metadataFilters: {} }),
+                await vector.searchByID({ namespace: 'ns', id: '1', k: 1 }),
+                await vector.rebuildIndex({ namespace: 'ns' }),
+            ];
+            expect(reports.map((r) => r.indexType)).toEqual([want, want, want, want, want]);
+        }
+    });
 });
 
 // ---------------------------------------------------------------------------

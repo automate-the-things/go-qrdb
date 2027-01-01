@@ -213,6 +213,11 @@ qrdb vector rebuild-progress --namespace docs --job-id "$JOB"
 ```
 
 `rebuild-index` flags: `--namespace`, `--shard-id`.
+
+`namespace create`, `search`, `search-hybrid`, `search-by-id` and
+`rebuild-index` print the namespace's index type as `IndexType`, and as
+`index_type` with `--output json`.
+
 `rebuild-progress` flags: `--namespace`, `--job-id`.
 
 ### `qrdb vector compact` / `compact-progress`

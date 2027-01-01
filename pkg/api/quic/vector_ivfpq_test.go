@@ -103,3 +103,38 @@ func TestHandleVectorRebuildIndex_UsesIndexParams(t *testing.T) {
 		t.Errorf("search after the rebuild = %v, want vector 3", got)
 	}
 }
+
+// TestHandleVectorOperations_ReportIndexType proves create, rebuild and each
+// search answer with the namespace's index type.
+func TestHandleVectorOperations_ReportIndexType(t *testing.T) {
+	ctx := context.Background()
+	srv := newVectorServer(pendingIVFPQService(t))
+	const params = `{"num_centroids":"1","num_subvectors":"2","num_bits":"1"}`
+	query := []float32{3, 1, 0, 2}
+	call := func(operation string, handle func(context.Context, []byte) ([]byte, error), req, resp proto.Message) {
+		t.Helper()
+		payload, err := proto.Marshal(req)
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		out, err := handle(ctx, payload)
+		if err != nil {
+			t.Fatalf("%s: %v", operation, err)
+		}
+		if err := proto.Unmarshal(out, resp); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		typed, ok := resp.(interface{ GetIndexType() pb.VectorIndexType })
+		if !ok || typed.GetIndexType() != pb.VectorIndexType_INDEX_IVF_PQ {
+			t.Errorf("%s answered %v, want index type INDEX_IVF_PQ", operation, resp)
+		}
+	}
+
+	call("create", srv.handleVectorCreateNamespace, &pb.VectorCreateNamespaceRequest{
+		Namespace: "new", Dimension: 4, IndexType: pb.VectorIndexType_INDEX_IVF_PQ, IndexParamsJson: params,
+	}, &pb.VectorCreateNamespaceResponse{})
+	call("rebuild", srv.handleVectorRebuildIndex, &pb.VectorRebuildIndexRequest{Namespace: "pq", IndexParamsJson: params}, &pb.VectorRebuildIndexResponse{})
+	call("similarity search", srv.handleVectorSearchSimilar, &pb.VectorSearchSimilarRequest{Namespace: "pq", Vector: query, K: 1}, &pb.VectorSearchSimilarResponse{})
+	call("hybrid search", srv.handleVectorHybridSearch, &pb.VectorHybridSearchRequest{Namespace: "pq", Vector: query, K: 1}, &pb.VectorHybridSearchResponse{})
+	call("search by ID", srv.handleVectorSearchByID, &pb.VectorSearchByIDRequest{Namespace: "pq", Id: "3", K: 1}, &pb.VectorSearchSimilarResponse{})
+}

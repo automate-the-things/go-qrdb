@@ -136,6 +136,26 @@ describe('WailsClient vector wire shapes', () => {
         expect(seen[0]!.at(-1)).toEqual({ namespace: 'ns', index_config: { num_bits: '6' }, shard_id: 2 });
     });
 
+    it('reports index_type of create, search and rebuild answers', async () => {
+        const answer = async () => ({ success: true, timestamp: 1, results: [], index_type: 'ivf_pq' });
+        installVectorBinding({
+            CreateNamespace: answer,
+            SearchSimilar: answer,
+            HybridSearch: answer,
+            SearchByID: answer,
+            RebuildIndex: answer,
+        });
+        const vector = new WailsClient().vector!;
+        const reports = [
+            await vector.createNamespace({ namespace: 'ns', dimension: 8, distanceMetric: 1, indexType: 3 }),
+            await vector.searchSimilar({ namespace: 'ns', vector: [1], k: 1 }),
+            await vector.hybridSearch({ namespace: 'ns', vector: [1], k: 1, metadataFilters: {} }),
+            await vector.searchByID({ namespace: 'ns', id: '1', k: 1 }),
+            await vector.rebuildIndex({ namespace: 'ns' }),
+        ];
+        expect(reports.map((r) => r.indexType)).toEqual([3, 3, 3, 3, 3]);
+    });
+
     it("databaseScoped('x') passes 'x' first to every VectorBinding call", async () => {
         const calls: Array<{ method: string; args: unknown[] }> = [];
         const record = (method: string, answer: unknown): BindingFn =>

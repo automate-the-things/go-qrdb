@@ -85,3 +85,23 @@ func TestHandleVectorRebuildIndex_UsesIndexConfig(t *testing.T) {
 		t.Errorf("search after the rebuild = %+v, want vector 3", found.Results)
 	}
 }
+
+// TestHandleVectorOperations_ReportIndexType proves create, rebuild and each
+// search answer with the namespace's index type.
+func TestHandleVectorOperations_ReportIndexType(t *testing.T) {
+	srv := NewServer(newDefaultKVSvc(), newDefaultAdminSvc(), "127.0.0.1:0", WithVector(pendingIVFPQService(t)))
+	const params = `"index_config":{"num_centroids":"1","num_subvectors":"2","num_bits":"1"}`
+	for _, call := range []struct{ path, body string }{
+		{"/vector/namespace", `{"namespace":"new","dimension":4,"index_type":"ivf_pq",` + params + `}`},
+		{"/vector/index/rebuild", `{"namespace":"pq",` + params + `}`},
+		{"/vector/search/similar", `{"namespace":"pq","query_vector":[3,1,0,2],"k":1}`},
+		{"/vector/search/hybrid", `{"namespace":"pq","query_vector":[3,1,0,2],"k":1}`},
+		{"/vector/search/by-id", `{"namespace":"pq","id":3,"k":1}`},
+	} {
+		rec := httptest.NewRecorder()
+		srv.dispatch(rec, httptest.NewRequest(http.MethodPost, call.path, strings.NewReader(call.body)))
+		if rec.Code != http.StatusOK && rec.Code != http.StatusCreated || !strings.Contains(rec.Body.String(), `"index_type":"IVF_PQ"`) {
+			t.Errorf("%s answered %d %s, want index type IVF_PQ", call.path, rec.Code, rec.Body)
+		}
+	}
+}

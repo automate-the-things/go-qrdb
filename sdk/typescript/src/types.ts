@@ -1048,6 +1048,8 @@ export interface CreateNamespaceResponse {
     readonly created: boolean;
     /** Server timestamp of creation. */
     readonly timestamp: number;
+    /** Type of the namespace's index, absent when the server reports none. */
+    readonly indexType?: VectorIndexType;
 }
 
 /** Parameters for deleting a vector namespace. */
@@ -1351,6 +1353,8 @@ export interface SearchSimilarResponse {
     readonly results: readonly VectorSearchResult[];
     /** Search execution time in nanoseconds. */
     readonly took: number;
+    /** Type of the namespace's index, absent when the server reports none. */
+    readonly indexType?: VectorIndexType;
 }
 
 /** Parameters for metadata-only vector search. */
@@ -1402,6 +1406,8 @@ export interface HybridSearchResponse {
     readonly results: readonly VectorSearchResult[];
     /** Search execution time in nanoseconds. */
     readonly took: number;
+    /** Type of the namespace's index, absent when the server reports none. */
+    readonly indexType?: VectorIndexType;
 }
 
 /** Parameters for searching by an existing vector's ID. */
@@ -1436,6 +1442,8 @@ export interface RebuildIndexResponse {
     readonly started: boolean;
     /** Server timestamp of the rebuild request. */
     readonly timestamp: number;
+    /** Type of the namespace's index, absent when the server reports none. */
+    readonly indexType?: VectorIndexType;
 }
 
 /** Parameters for querying rebuild progress. */

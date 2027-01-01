@@ -87,6 +87,16 @@ var stringToProtoIndexType = map[string]pb.VectorIndexType{
 	"IVF_PQ": pb.VectorIndexType_INDEX_IVF_PQ,
 }
 
+// indexTypeToProto is the wire value of an index type the service reports, or
+// unset for a name without one.
+func indexTypeToProto(name string) *pb.VectorIndexType {
+	indexType, ok := stringToProtoIndexType[name]
+	if !ok {
+		return nil
+	}
+	return &indexType
+}
+
 // ---------------------------------------------------------------------------
 // ID conversion helpers
 // ---------------------------------------------------------------------------
@@ -278,6 +288,7 @@ func (s *qrdbServiceServer) VectorCreateNamespace(ctx context.Context, req *pb.V
 	return &pb.VectorCreateNamespaceResponse{
 		Created:   resp.Success,
 		Timestamp: resp.Timestamp,
+		IndexType: indexTypeToProto(resp.IndexType),
 	}, nil
 }
 
@@ -650,8 +661,9 @@ func (s *qrdbServiceServer) VectorSearchSimilar(ctx context.Context, req *pb.Vec
 	}
 
 	return &pb.VectorSearchSimilarResponse{
-		Results: pbResults,
-		Took:    resp.QueryDuration,
+		Results:   pbResults,
+		Took:      resp.QueryDuration,
+		IndexType: indexTypeToProto(resp.IndexType),
 	}, nil
 }
 
@@ -734,6 +746,7 @@ func (s *qrdbServiceServer) VectorHybridSearch(ctx context.Context, req *pb.Vect
 		Took:            resp.QueryDuration,
 		TotalCandidates: int64(resp.TotalCandidates),
 		TotalFiltered:   int64(resp.TotalFiltered),
+		IndexType:       indexTypeToProto(resp.IndexType),
 	}, nil
 }
 
@@ -769,8 +782,9 @@ func (s *qrdbServiceServer) VectorSearchByID(ctx context.Context, req *pb.Vector
 	}
 
 	return &pb.VectorSearchSimilarResponse{
-		Results: pbResults,
-		Took:    resp.QueryDuration,
+		Results:   pbResults,
+		Took:      resp.QueryDuration,
+		IndexType: indexTypeToProto(resp.IndexType),
 	}, nil
 }
 
@@ -841,6 +855,7 @@ func (s *qrdbServiceServer) VectorRebuildIndex(ctx context.Context, req *pb.Vect
 		JobId:     resp.JobID,
 		Started:   resp.Success,
 		Timestamp: resp.Timestamp,
+		IndexType: indexTypeToProto(resp.IndexType),
 	}, nil
 }
 

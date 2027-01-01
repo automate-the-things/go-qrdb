@@ -75,6 +75,7 @@ func (m *mockVectorSvc) CreateNamespace(_ context.Context, req *service.CreateNa
 		Dimension: req.Dimension,
 		Success:   true,
 		Timestamp: 1700000000,
+		IndexType: "IVF_PQ",
 	}, nil
 }
 
@@ -205,6 +206,7 @@ func (m *mockVectorSvc) SearchSimilar(_ context.Context, _ *service.SearchSimila
 		Results: []*service.VectorSearchResult{
 			{ID: 1, Score: 0.95, Rank: 1, Distance: 0.05},
 		},
+		IndexType: "IVF_PQ",
 	}, nil
 }
 
@@ -226,6 +228,7 @@ func (m *mockVectorSvc) HybridSearch(_ context.Context, _ *service.HybridSearchR
 		Results:         []*service.VectorSearchResult{{ID: 1, Score: 0.9, Rank: 1}},
 		TotalCandidates: 100,
 		TotalFiltered:   1,
+		IndexType:       "IVF_PQ",
 	}, nil
 }
 
@@ -234,8 +237,9 @@ func (m *mockVectorSvc) SearchByID(_ context.Context, req *service.SearchByIDReq
 		return nil, m.searchByIDErr
 	}
 	return &service.SearchByIDResponse{
-		SourceID: req.ID,
-		Results:  []*service.VectorSearchResult{{ID: 2, Score: 0.85, Rank: 1}},
+		SourceID:  req.ID,
+		Results:   []*service.VectorSearchResult{{ID: 2, Score: 0.85, Rank: 1}},
+		IndexType: "IVF_PQ",
 	}, nil
 }
 
@@ -244,7 +248,7 @@ func (m *mockVectorSvc) RebuildIndex(_ context.Context, req *service.RebuildInde
 	if m.rebuildErr != nil {
 		return nil, m.rebuildErr
 	}
-	return &service.RebuildIndexResponse{JobID: "job-1", Status: "started", Success: true}, nil
+	return &service.RebuildIndexResponse{JobID: "job-1", Status: "started", Success: true, IndexType: "IVF_PQ"}, nil
 }
 
 func (m *mockVectorSvc) GetRebuildProgress(_ context.Context, _ *service.GetRebuildProgressRequest) (*service.GetRebuildProgressResponse, error) {
@@ -1217,5 +1221,55 @@ func TestRebuildIndex_WithConfig(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("RebuildIndex: %v", err)
+	}
+}
+
+// TestVectorOperations_ReportIndexType proves create, each search and rebuild
+// report the namespace's index type by its SDK name.
+func TestVectorOperations_ReportIndexType(t *testing.T) {
+	tr, cleanup := connectVectorInProcess(t, newMockVectorSvc())
+	defer cleanup()
+	ctx := context.Background()
+	query := []float32{1, 2, 3}
+	for operation, call := range map[string]func() (string, error){
+		"CreateNamespace": func() (string, error) {
+			resp, err := tr.CreateNamespace(ctx, &transport.CreateNamespaceRequest{Namespace: "ns", Dimension: 3, DistanceMetric: transport.DistanceCosine, IndexType: transport.IndexIVFPQ})
+			if err != nil {
+				return "", err
+			}
+			return resp.IndexType, nil
+		},
+		"SearchSimilar": func() (string, error) {
+			resp, err := tr.SearchSimilar(ctx, &transport.SearchSimilarRequest{Namespace: "ns", QueryVector: query, K: 1})
+			if err != nil {
+				return "", err
+			}
+			return resp.IndexType, nil
+		},
+		"HybridSearch": func() (string, error) {
+			resp, err := tr.HybridSearch(ctx, &transport.HybridSearchRequest{Namespace: "ns", QueryVector: query, K: 1})
+			if err != nil {
+				return "", err
+			}
+			return resp.IndexType, nil
+		},
+		"SearchByID": func() (string, error) {
+			resp, err := tr.SearchByID(ctx, &transport.SearchByIDRequest{Namespace: "ns", ID: 1, K: 1})
+			if err != nil {
+				return "", err
+			}
+			return resp.IndexType, nil
+		},
+		"RebuildIndex": func() (string, error) {
+			resp, err := tr.RebuildIndex(ctx, &transport.RebuildIndexRequest{Namespace: "ns"})
+			if err != nil {
+				return "", err
+			}
+			return resp.IndexType, nil
+		},
+	} {
+		if got, err := call(); err != nil || got != transport.IndexIVFPQ {
+			t.Errorf("%s reports index type %q, error %v; want %q", operation, got, err, transport.IndexIVFPQ)
+		}
 	}
 }

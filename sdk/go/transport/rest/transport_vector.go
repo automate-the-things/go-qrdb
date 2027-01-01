@@ -41,6 +41,7 @@ func (t *Transport) CreateNamespace(ctx context.Context, req *transport.CreateNa
 	if err := t.postJSONDecode(ctx, "CreateNamespace", "/vector/namespace", req, &resp); err != nil {
 		return nil, err
 	}
+	resp.IndexType = transport.ParseVectorIndexType(resp.IndexType)
 	return &resp, nil
 }
 
@@ -350,6 +351,7 @@ func (t *Transport) SearchSimilar(ctx context.Context, req *transport.SearchSimi
 	if err := t.postJSONDecode(ctx, "SearchSimilar", "/vector/search/similar", req, &resp); err != nil {
 		return nil, err
 	}
+	resp.IndexType = transport.ParseVectorIndexType(resp.IndexType)
 	return &resp, nil
 }
 
@@ -378,6 +380,7 @@ func (t *Transport) HybridSearch(ctx context.Context, req *transport.HybridSearc
 	if err := t.postJSONDecode(ctx, "HybridSearch", "/vector/search/hybrid", req, &resp); err != nil {
 		return nil, err
 	}
+	resp.IndexType = transport.ParseVectorIndexType(resp.IndexType)
 	return &resp, nil
 }
 
@@ -392,6 +395,7 @@ func (t *Transport) SearchByID(ctx context.Context, req *transport.SearchByIDReq
 	if err := t.postJSONDecode(ctx, "SearchByID", "/vector/search/by-id", req, &resp); err != nil {
 		return nil, err
 	}
+	resp.IndexType = transport.ParseVectorIndexType(resp.IndexType)
 	return &resp, nil
 }
 
@@ -410,6 +414,7 @@ func (t *Transport) RebuildIndex(ctx context.Context, req *transport.RebuildInde
 	if err := t.postJSONDecode(ctx, "RebuildIndex", "/vector/index/rebuild", req, &resp); err != nil {
 		return nil, err
 	}
+	resp.IndexType = transport.ParseVectorIndexType(resp.IndexType)
 	return &resp, nil
 }
 
