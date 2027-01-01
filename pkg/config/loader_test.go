@@ -253,6 +253,26 @@ func TestRegisterFlags_OneForEveryKey(t *testing.T) {
 	}
 }
 
+func TestReferenceTable_OneRowForEveryKey(t *testing.T) {
+	keys, err := configKeys()
+	if err != nil {
+		t.Fatal(err)
+	}
+	table, err := ReferenceTable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := strings.Split(strings.TrimSpace(table), "\n")[2:]
+	if len(rows) != len(keys) {
+		t.Fatalf("%d rows for %d keys", len(rows), len(keys))
+	}
+	for i, key := range keys {
+		if !strings.HasPrefix(rows[i], "| `"+key.name+"` | `"+envName(key.name)+"` | ") || strings.Count(rows[i], " |") != 5 {
+			t.Errorf("row of %s = %s", key.name, rows[i])
+		}
+	}
+}
+
 func TestRegisterFlags_RefusesAValueOfAnotherType(t *testing.T) {
 	flags := pflag.NewFlagSet("test", pflag.ContinueOnError)
 	if err := RegisterFlags(flags); err != nil {

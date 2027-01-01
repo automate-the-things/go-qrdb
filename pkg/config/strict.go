@@ -52,6 +52,36 @@ func unknownFields(path string, data []byte) ([]error, error) {
 	return errs, nil
 }
 
+// unknownValueFields returns every unknown key inside text, the YAML value
+// that source gives for key, whose type is t. Empty text is an error.
+func unknownValueFields(text string, t reflect.Type, key, source string) (errorList, error) {
+	var root yaml.Node
+	if err := yaml.Unmarshal([]byte(text), &root); err != nil {
+		return nil, err
+	}
+	if len(root.Content) == 0 {
+		return nil, &ValidationError{Field: key, Reason: source + " holds no value"}
+	}
+	var errs errorList
+	checkNode(root.Content[0], t, key, source, &errs)
+	return errs, nil
+}
+
+// flowYAML writes a list or a map as YAML on one line, and is empty for a
+// value that does not encode.
+func flowYAML(value any) string {
+	var node yaml.Node
+	if err := node.Encode(value); err != nil {
+		return ""
+	}
+	node.Style = yaml.FlowStyle
+	text, err := yaml.Marshal(&node)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(text))
+}
+
 // checkNode validates node against the schema described by t, recursing into
 // struct fields and slice elements. Maps are deliberately left unchecked:
 // every map-typed field in Config (e.g. ObjstoreConfig.Settings) is an
