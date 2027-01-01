@@ -567,20 +567,20 @@ func newVlogWatchCmd() *cobra.Command {
 
 // parseVlogWatchCosigner reads a --cosigner value of a watch, name=NAME and
 // optionally type=TYPE: the node makes the key.
-func parseVlogWatchCosigner(value string) (vlog.WatchCosigner, error) {
+func parseVlogWatchCosigner(value string) (sdk.VlogWatchCosigner, error) {
 	fields, ok := parseVlogFields(value)
-	c := vlog.WatchCosigner{Name: fields["name"], Type: vlog.SignatureType(fields["type"])}
+	c := sdk.VlogWatchCosigner{Name: fields["name"], Type: sdk.HeadSignatureType(fields["type"])}
 	delete(fields, "name")
 	delete(fields, "type")
 	if !ok || c.Name == "" || len(fields) != 0 {
-		return vlog.WatchCosigner{}, &InvalidFlagValueError{Flag: "cosigner", Value: value, Want: "name=NAME[,type=ed25519|ml-dsa-44]"}
+		return sdk.VlogWatchCosigner{}, &InvalidFlagValueError{Flag: "cosigner", Value: value, Want: "name=NAME[,type=ed25519|ml-dsa-44]"}
 	}
 	return c, nil
 }
 
 // printVlogWatch writes a watch. A cosigner's line has its name, type and key
 // in the form vlog create --cosigner reads.
-func printVlogWatch(w *vlog.Watch) {
+func printVlogWatch(w *sdk.VlogWatch) {
 	last := "none"
 	if w.Signed {
 		last = strconv.FormatUint(w.Size, 10)
