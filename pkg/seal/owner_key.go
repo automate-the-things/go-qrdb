@@ -35,11 +35,10 @@ import (
 // The owner-key strategy.
 //
 // The node makes its own root key and stores it only wrapped, once for each
-// entry of the owner's list: a passkey, a device or a recovery key. The
-// owner's client makes and opens the wraps (sdk/go/ownerkey). The secret that
-// opens a wrap never reaches the node, and the node cannot open or check a
-// wrap: it checks the root key a client gives back, by the MAC of the sealed
-// root-key record.
+// entry of the owner's list: a passkey or a recovery key. The owner's client
+// makes and opens the wraps (sdk/go/ownerkey). The secret that opens a wrap
+// never reaches the node, and the node cannot open or check a wrap: it checks
+// the root key a client gives back, by the MAC of the sealed root-key record.
 //
 // A wrap is made as follows, with the algorithms its header names:
 //
@@ -52,7 +51,7 @@ import (
 // replacing one is one write.
 
 // StrategyOwnerKey keeps the root key wrapped for the owner's passkeys and
-// devices, which alone open it.
+// recovery keys, which alone open it.
 const StrategyOwnerKey StrategyID = "owner-key"
 
 const (
@@ -94,8 +93,8 @@ type OwnerKeyAlgorithms struct {
 
 // OwnerKeyWrap is a root key wrapped for one entry. It holds no secret.
 type OwnerKeyWrap struct {
-	// Entry is the entry's ID: the SHA-256 of the credential ID or of the
-	// device's public key.
+	// Entry is the entry's ID, 32 bytes: for a passkey the SHA-256 of its
+	// credential ID.
 	Entry []byte `json:"entry"`
 	// Algorithms is the algparams.Header the wrap was made with, in its
 	// stored form.
@@ -178,7 +177,7 @@ func (b *StorageBarrier) BeginOwnerKeySeal(ctx context.Context, barrier, node st
 	if exists {
 		return nil, ErrAlreadyInitialized
 	}
-	rootKey, sealed, err := newOwnerKeyRoot(ctx, b.config)
+	rootKey, sealed, err := newOwnerKeyRoot(ctx, b.config.DeploymentID, b.config.AEADProvider)
 	if err != nil {
 		return nil, fmt.Errorf("begin owner-key seal: make the root key: %w", err)
 	}
@@ -193,10 +192,10 @@ func (b *StorageBarrier) BeginOwnerKeySeal(ctx context.Context, barrier, node st
 
 // newOwnerKeyRoot has an EpochBarrier of its own, which it then seals, make a
 // root key and the sealed record that authenticates it.
-func newOwnerKeyRoot(ctx context.Context, config BarrierConfig) (*secure.Buffer, *SealedRootKey, error) {
-	epochConfig := quicraftseal.DefaultBarrierConfig(config.DeploymentID)
-	if config.AEADProvider != nil {
-		epochConfig.AEADProvider = config.AEADProvider
+func newOwnerKeyRoot(ctx context.Context, deploymentID uint64, aead AEADProvider) (*secure.Buffer, *SealedRootKey, error) {
+	epochConfig := quicraftseal.DefaultBarrierConfig(deploymentID)
+	if aead != nil {
+		epochConfig.AEADProvider = aead
 	}
 	maker, err := quicraftseal.NewBarrier(epochConfig)
 	if err != nil {
@@ -365,20 +364,24 @@ func (b *StorageBarrier) BeginOwnerKeyOpen(ctx context.Context, entry []byte, cl
 }
 
 // FinishOwnerKeyOpen opens the barrier with the root key a client recovered
-// from the wrap of next.Entry, and replaces that wrap by next, which holds the
-// same key under a fresh salt. rootKey is consumed: it is wiped whatever
-// FinishOwnerKeyOpen returns.
+// from opened, the wrap BeginOwnerKeyOpen returned, and replaces that wrap by
+// next, which holds the same key under a fresh salt. rootKey is consumed: it
+// is wiped whatever FinishOwnerKeyOpen returns.
+//
+// It finishes only the open that began with the wrap now stored. When another
+// open or a replacement has changed the entry's wrap since, it is refused with
+// *OwnerKeyWrapInvalidError and changes nothing: begin again.
 //
 // The key is checked first, so a wrong one is refused with
 // *OwnerKeyMismatchError, changes nothing and delays no later attempt. The
 // wrap is replaced in one write before the barrier opens, so the barrier is
 // never open while the wrap that opened it is still stored.
-func (b *StorageBarrier) FinishOwnerKeyOpen(ctx context.Context, rootKey *secure.Buffer, next OwnerKeyWrap) error {
+func (b *StorageBarrier) FinishOwnerKeyOpen(ctx context.Context, rootKey *secure.Buffer, opened, next OwnerKeyWrap) error {
 	defer rootKey.Destroy()
 	if !b.IsSealed() {
 		return ErrAlreadyUnsealed
 	}
-	if err := b.finishOwnerKeyOpen(ctx, rootKey, next); err != nil {
+	if err := b.finishOwnerKeyOpen(ctx, rootKey, opened, next); err != nil {
 		b.auditOwnerKey("unseal", next.Entry, err)
 		return err
 	}
@@ -386,7 +389,7 @@ func (b *StorageBarrier) FinishOwnerKeyOpen(ctx context.Context, rootKey *secure
 	return nil
 }
 
-func (b *StorageBarrier) finishOwnerKeyOpen(ctx context.Context, rootKey *secure.Buffer, next OwnerKeyWrap) error {
+func (b *StorageBarrier) finishOwnerKeyOpen(ctx context.Context, rootKey *secure.Buffer, opened, next OwnerKeyWrap) error {
 	sealed, err := b.ownerKeySealedRoot(ctx)
 	if err != nil {
 		return err
@@ -396,7 +399,7 @@ func (b *StorageBarrier) finishOwnerKeyOpen(ctx context.Context, rootKey *secure
 	}); err != nil {
 		return err
 	}
-	if err := b.ReplaceOwnerKeyWrap(ctx, next); err != nil {
+	if err := b.replaceOwnerKeyWrap(ctx, &opened, next); err != nil {
 		return err
 	}
 	b.setStrategy(StrategyOwnerKey, ownerKeyStrategy{})
@@ -429,6 +432,13 @@ func (b *StorageBarrier) checkOwnerRootKey(key []byte, sealed *SealedRootKey) er
 // under the salt of the one it replaces with *OwnerKeyWrapInvalidError. The
 // node cannot check that next holds the root key.
 func (b *StorageBarrier) ReplaceOwnerKeyWrap(ctx context.Context, next OwnerKeyWrap) error {
+	return b.replaceOwnerKeyWrap(ctx, nil, next)
+}
+
+// replaceOwnerKeyWrap is ReplaceOwnerKeyWrap for a caller that knows which wrap
+// it replaces: unless expected is nil, the stored wrap of next.Entry must be
+// expected. The check is part of the guarded write.
+func (b *StorageBarrier) replaceOwnerKeyWrap(ctx context.Context, expected *OwnerKeyWrap, next OwnerKeyWrap) error {
 	if err := next.validate(); err != nil {
 		return err
 	}
@@ -436,6 +446,9 @@ func (b *StorageBarrier) ReplaceOwnerKeyWrap(ctx context.Context, next OwnerKeyW
 		i := record.index(next.Entry)
 		if i < 0 {
 			return &OwnerKeyNotListedError{}
+		}
+		if expected != nil && !record.Wraps[i].equal(expected) {
+			return &OwnerKeyWrapInvalidError{Reason: "the entry's wrap is not the one this open began with"}
 		}
 		if bytes.Equal(record.Wraps[i].Salt, next.Salt) {
 			return &OwnerKeyWrapInvalidError{Reason: "the new wrap has the salt of the old one"}
@@ -569,6 +582,12 @@ func (b *StorageBarrier) auditOwnerKey(action string, entry []byte, err error) {
 		details["error"] = err.Error()
 	}
 	b.Audit(action, outcome, details)
+}
+
+// equal reports whether w and other are the same wrap.
+func (w *OwnerKeyWrap) equal(other *OwnerKeyWrap) bool {
+	return bytes.Equal(w.Entry, other.Entry) && bytes.Equal(w.Algorithms, other.Algorithms) &&
+		bytes.Equal(w.Salt, other.Salt) && bytes.Equal(w.Ciphertext, other.Ciphertext)
 }
 
 // header reads the algorithms w names.

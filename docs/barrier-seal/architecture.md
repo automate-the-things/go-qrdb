@@ -47,7 +47,7 @@ hardware code**; it calls a registered factory by name.
 |------------|----------|--------|-------------|
 | `passphrase` | `seal.StrategyPassphrase` | go-quicraft (re-exported) | Single passphrase, FIPS-aware KDF (Argon2id or PBKDF2-SHA256). The default. |
 | `shamir`   | `seal.StrategyShamir`   | go-qrdb (`pkg/seal/strategy_shamir.go`) | M-of-N quorum unseal; the Shamir secret is a random unseal key that AEAD-wraps the root key (Vault-style indirection, see [shamir-custody](../shamir-custody/)). |
-| `owner-key` | `seal.StrategyOwnerKey` | go-qrdb (`pkg/seal/owner_key.go`) | Each node's root key is wrapped once for each passkey, device or recovery key of the owner's list, and only the owner's client opens a wrap. See [The owner-key strategy](#the-owner-key-strategy). |
+| `owner-key` | `seal.StrategyOwnerKey` | go-qrdb (`pkg/seal/owner_key.go`) | Each node's root key is wrapped under a symmetric key once for each passkey or recovery key of the owner's list, and only the owner's client opens a wrap. See [The owner-key strategy](#the-owner-key-strategy). |
 | `none`     | `seal.StrategyNone`     | go-quicraft (re-exported) | Barrier disabled; data stored plaintext. Dev/test or OS-level FDE deployments. Valid enable-encryption source (plaintext→keyed migration). |
 | `system-barrier` | `seal.StrategySystemBarrier` | go-qrdb (tenant strategy only) | Auto-unseal with per-tenant root key wrapped under the system barrier; no per-tenant credential required. System-managed convenience mode for dedicated tenants. Valid enable-encryption source (credential-free→keyed migration). |
 
@@ -63,9 +63,14 @@ one is selected unconditionally.
 ### The owner-key strategy
 
 Each serving node makes a root key of its own and stores it only wrapped, once
-for each entry of the owner's list: 1 to 16 passkeys, devices or recovery keys.
-The secret behind a wrap stays on the owner's device. The node never receives
-it, and cannot open or check a wrap.
+for each entry of the owner's list: 1 to 16 passkeys or recovery keys. The
+secret behind a wrap stays with the owner's client. The node never receives it,
+and cannot open or check a wrap.
+
+Every wrap is symmetric: its key is derived from a 32-byte secret. An entry for
+a device that holds a private key (a card, a token or a TPM), which needs a wrap
+to a public key, is planned: slice 8, `device-entry`, of
+[the plan](../plans/3749.md).
 
 A wrap is AES-256-GCM under a key derived with HKDF-SHA-256
 ([RFC 5869](../reference/rfc5869.txt)). Its header names both algorithms, and a
@@ -85,7 +90,7 @@ big-endian. A wrap therefore opens for one barrier, one node and one entry.
 | Seal | `BeginOwnerKeySeal` makes the root key and stores nothing | wraps it for each entry (`Seal`) |
 |      | `OwnerKeySeal.Finish` stores the sealed root key and all wraps in one step, and opens the barrier | |
 | Open | `BeginOwnerKeyOpen` returns the wrap of one entry | opens it (`Open`) and wraps the same key under a fresh salt (`Seal`) |
-|      | `FinishOwnerKeyOpen` checks the root key, replaces the wrap in one write, then opens the barrier | |
+|      | `FinishOwnerKeyOpen` checks the root key, replaces the wrap this open began with in one write, then opens the barrier | |
 
 - A wrong root key is refused before anything is written, and delays no later
   attempt.
@@ -96,6 +101,9 @@ big-endian. A wrap therefore opens for one barrier, one node and one entry.
   `*OwnerKeyCeremonyRequiredError`: no credential opens it at the node.
   `ImportSealedBlob` refuses its sealed blob the same way, because the blob
   carries none of the wraps.
+- It has no recovery domain. `GenerateRecoveryKeys`, `ExportRecoveryKeyring`,
+  `ImportRecoveryKeyring` and a holder's share for a recovery are refused the
+  same way; the owner's recovery key is an entry of the list.
 - The caller decides who may begin and finish a seal or an open.
 - The storage backend must support guarded batches.
 

@@ -17,6 +17,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
+	"errors"
 	"log/slog"
 	"sync"
 	"sync/atomic"
@@ -397,11 +399,38 @@ func (b *StorageBarrier) SubmitHolderShareWith(ctx context.Context, sub *HolderS
 	if err := b.holderVerifier.AdmitSubmission(ctx, sub.Domain); err != nil {
 		return nil, err
 	}
+	if sub.Op == OpRecover {
+		if err := b.refuseOwnerKeyRecover(ctx); err != nil {
+			return nil, err
+		}
+	}
 	roster, digest, err := b.quorumRoster(ctx, sub.Domain, sub.Op)
 	if err != nil {
 		return nil, err
 	}
 	return b.submitAgainst(ctx, sub, roster, digest, seal)
+}
+
+// refuseOwnerKeyRecover refuses a recovery share for a barrier whose stored
+// root key is an owner-key one with *OwnerKeyCeremonyRequiredError, before the
+// share is counted. It reads the record, because a sealed barrier that has not
+// been opened in this process has no active strategy.
+func (b *StorageBarrier) refuseOwnerKeyRecover(ctx context.Context) error {
+	blob, err := b.persistedRootKeyBlob(ctx)
+	if errors.Is(err, ErrNotInitialized) {
+		return nil // the roster read says what is missing
+	}
+	if err != nil {
+		return err
+	}
+	var sealed SealedRootKey
+	if err := json.Unmarshal(blob, &sealed); err != nil {
+		return ErrCorruptRootKey
+	}
+	if sealed.Strategy == StrategyOwnerKey {
+		return &OwnerKeyCeremonyRequiredError{}
+	}
+	return nil
 }
 
 // submitAgainst admits sub against roster, the domain's roster as read at

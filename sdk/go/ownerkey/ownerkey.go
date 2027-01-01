@@ -30,6 +30,7 @@
 package ownerkey
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/binary"
 	"fmt"
@@ -61,8 +62,8 @@ type Binding struct {
 	Barrier string
 	// Node is the ID of the node whose root key is wrapped.
 	Node string
-	// Entry is the entry's ID: the SHA-256 of the credential ID or of the
-	// device's public key.
+	// Entry is the entry's ID, 32 bytes: for a passkey the SHA-256 of its
+	// credential ID.
 	Entry []byte
 }
 
@@ -82,13 +83,13 @@ func NewSalt() []byte {
 }
 
 // Seal wraps rootKey under secret and salt with the algorithms the node named.
-// It reads secret and rootKey and leaves them to the caller. Every wrap needs
-// a salt of its own.
+// It reads secret and rootKey and leaves them to the caller; the wrap holds
+// copies of salt, algorithms and the entry. Every wrap needs a salt of its own.
 func Seal(secret, rootKey *secure.Buffer, salt, algorithms []byte, binding Binding) (Wrap, error) {
 	if size := rootKey.Size(); size != keySize {
 		return Wrap{}, &InputError{Reason: fmt.Sprintf("the root key has %d bytes, not %d", size, keySize)}
 	}
-	wrap := Wrap{Entry: binding.Entry, Algorithms: algorithms, Salt: salt}
+	wrap := Wrap{Entry: bytes.Clone(binding.Entry), Algorithms: bytes.Clone(algorithms), Salt: bytes.Clone(salt)}
 	err := withKEK(secret, wrap, binding, func(header algparams.Header, kek []byte) error {
 		aead, err := header.NewAEAD(kek)
 		if err != nil {
