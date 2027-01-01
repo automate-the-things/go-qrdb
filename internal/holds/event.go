@@ -88,8 +88,11 @@ type Feed struct {
 	keys   func(ctx context.Context, prefix string) ([]string, error)
 	logger *slog.Logger
 	stream watch.WatchOption
-	cancel context.CancelFunc
-	done   chan struct{}
+	// changed, if set, is told of each hold that changed before any listener is
+	// handed the event.
+	changed func(ID)
+	cancel  context.CancelFunc
+	done    chan struct{}
 
 	// last is the revision up to which every change was raised, and standing
 	// the holds that stand by what was raised. Only what starts the feed's
@@ -220,6 +223,9 @@ func (f *Feed) raise(ev Event) {
 		f.standing[ev.ID] = struct{}{}
 	} else {
 		delete(f.standing, ev.ID)
+	}
+	if f.changed != nil {
+		f.changed(ev.ID)
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()

@@ -82,6 +82,9 @@ func NewService(registry *Registry, store *Store, local LocalReader, logger audi
 	if err != nil {
 		return nil, err
 	}
+	// The view and the feed each have a watch. A listener that asks about the
+	// target of its event must not get the answer from before the change.
+	feed.changed = view.drop
 	return &Service{registry: registry, store: store, view: view, feed: feed, audit: logger, policy: policy}, nil
 }
 
@@ -142,7 +145,8 @@ func (s *Service) BySource(ctx context.Context, source string) ([]Record, error)
 }
 
 // Listen adds a listener, which is handed every hold placed or lifted from now
-// on, as this member applies it. Before the member follows its holds the
+// on, as this member applies it: IsHeld, asked once it has the event, answers
+// from a copy that holds the change. Before the member follows its holds the
 // listener waits: it gets the changes applied once it does. After the member
 // has stopped, it has ended.
 func (s *Service) Listen() *Listener { return s.feed.Listen() }
