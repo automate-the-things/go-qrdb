@@ -40,6 +40,13 @@ func (s *qrdbServiceServer) TenantCreate(ctx context.Context, req *pb.TenantCrea
 	if s.onboarding == nil {
 		return nil, mapServiceError(&ServiceNotConfiguredError{Service: "tenant onboarding"})
 	}
+	// A plan raises or lowers the tenant's limits: naming one needs
+	// tenants:set_plan beside the tenants:create the interceptor checked.
+	if req.GetPlan() != "" {
+		if err := s.authorizeTenantTarget(ctx, req.GetId(), permission.TenantsSetPlan); err != nil {
+			return nil, err
+		}
+	}
 
 	result, err := s.onboarding.OnboardTenant(ctx, &service.OnboardTenantRequest{
 		ID:                req.GetId(),
@@ -47,6 +54,7 @@ func (s *qrdbServiceServer) TenantCreate(ctx context.Context, req *pb.TenantCrea
 		IsolationType:     tenant.IsolationType(req.GetIsolationType()),
 		BarrierAutoUnseal: req.GetBarrierAutoUnseal(),
 		VolumePool:        req.GetVolumePool(),
+		Plan:              req.GetPlan(),
 		AdminUsername:     req.GetAdminUsername(),
 		AdminCSRPEM:       []byte(req.GetAdminCsrPem()),
 		AdminCertPEM:      []byte(req.GetAdminCertPem()),

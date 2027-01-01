@@ -54,6 +54,10 @@ func (t *Transport) CreateTenant(ctx context.Context, req *transport.CreateTenan
 	if err := placementsend.Require(ctx, req, t.Capabilities, int(codes.PermissionDenied)); err != nil {
 		return nil, err
 	}
+	// A plan goes only to a server that lists tenant-plan-record as active.
+	if err := layersend.RequirePlan(ctx, "CreateTenant", req.Plan, t.Capabilities, int(codes.PermissionDenied)); err != nil {
+		return nil, err
+	}
 
 	resp, err := t.client.TenantCreate(ctx, enrollconv.TenantCreateRequest(req))
 	if err != nil {

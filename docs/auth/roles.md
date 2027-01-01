@@ -343,8 +343,8 @@ The five roles are built-in roles of qrdb's RBAC system (`pkg/role/`, `pkg/auth/
 
 ### Tenant plan permissions are platform-operator only
 
-`tenants:create`, `tenants:set_quotas`, `tenants:set_entitlements` and
-`tenants:set_isolation` are **cross-scope** (`ScopeCross`): the RBAC authorizer
+`tenants:create`, `tenants:set_plan`, `tenants:set_quotas`,
+`tenants:set_entitlements` and `tenants:set_isolation` are **cross-scope** (`ScopeCross`): the RBAC authorizer
 admits them only for an identity in the `system` tenant, whatever tenant the
 request names. The built-in Admin role carries them in every tenant, exactly as
 it carries its other cross-scope grants (`tenants:list:cross`,
@@ -356,6 +356,10 @@ tenants, raise its own quotas, grant itself entitlements or change its own
 isolation tier. The SO role's `tenants:create`, `tenants:set_isolation`,
 `tenants:set_entitlements` and `tenants:set_status` grants are cross-scope for
 the same reason.
+
+A create that names a plan needs `tenants:set_plan` beside `tenants:create`.
+The Security Officer creates tenants under the deployment's defaults and holds
+no `tenants:set_plan`.
 
 The quotas routes check `tenants:set_quotas`, not `tenants:update`, and
 `tenants:update` covers only a tenant's display name. `tenants:delete` stays

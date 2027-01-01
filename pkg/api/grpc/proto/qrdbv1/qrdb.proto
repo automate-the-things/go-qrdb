@@ -5284,6 +5284,13 @@ message TenantCreateRequest {
     // It is checked before anything is created: an invalid policy creates
     // nothing.
     bytes placement_policy = 17;
+    // plan is the id of the plan of the deployment's catalogue the tenant is
+    // created under: its first record holds the plan and its limits. Empty
+    // is a tenant with the deployment's defaults. Naming one needs
+    // tenants:set_plan beside tenants:create; an id the catalogue does not
+    // have is INVALID_ARGUMENT and creates nothing. Sent only to a server
+    // whose feature tenant-plan-record is enabled.
+    string plan = 18;
 }
 
 // SetTenantPlacementPolicyRequest carries a signed placement policy, the

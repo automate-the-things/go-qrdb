@@ -132,6 +132,7 @@ func TenantCreateRequest(req *transport.CreateTenantRequest) *pb.TenantCreateReq
 		IsolationType:     string(req.IsolationType),
 		BarrierAutoUnseal: req.BarrierAutoUnseal,
 		VolumePool:        req.VolumePool,
+		Plan:              req.Plan,
 		AdminUsername:     req.AdminUsername,
 		AdminCsrPem:       req.AdminCSRPEM,
 		AdminCertPem:      req.AdminCertPEM,

@@ -168,7 +168,7 @@ var goldenAdminPermissions = []permission.Permission{
 	// rather than tenants:update, and the platform operator must hold it.
 	permission.TenantsCreate, permission.TenantsSetQuotas,
 	permission.TenantsSetEntitlements, permission.TenantsSetIsolation,
-	permission.TenantsSetStatus,
+	permission.TenantsSetPlan, permission.TenantsSetStatus,
 	// Retired-tenant listing and reconcile, cross-scope: effective only for
 	// system-tenant Admin.
 	permission.TenantsListDeleted, permission.TenantsReconcileDeleted,

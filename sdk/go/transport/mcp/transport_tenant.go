@@ -114,6 +114,10 @@ func (t *Transport) CreateTenant(ctx context.Context, req *transport.CreateTenan
 	if err := placementsend.Require(ctx, req, t.Capabilities, permissionDeniedStatus); err != nil {
 		return nil, err
 	}
+	// A plan goes only to a server that lists tenant-plan-record as active.
+	if err := layersend.RequirePlan(ctx, "CreateTenant", req.Plan, t.Capabilities, permissionDeniedStatus); err != nil {
+		return nil, err
+	}
 
 	args := map[string]any{
 		"id":   req.ID,
@@ -127,6 +131,9 @@ func (t *Transport) CreateTenant(ctx context.Context, req *transport.CreateTenan
 	}
 	if req.VolumePool != "" {
 		args["volume_pool"] = req.VolumePool
+	}
+	if req.Plan != "" {
+		args["plan"] = req.Plan
 	}
 	args["admin_username"] = req.AdminUsername
 	for name, value := range map[string]string{

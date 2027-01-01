@@ -48,6 +48,13 @@ func (s *Server) handleTenantCreate(ctx context.Context, payload []byte) ([]byte
 	if err := proto.Unmarshal(payload, &req); err != nil {
 		return nil, &UnmarshalError{Err: err}
 	}
+	// A plan raises or lowers the tenant's limits: naming one needs
+	// tenants:set_plan beside the tenants:create the dispatcher checked.
+	if req.GetPlan() != "" {
+		if err := s.authorizeTenantTarget(ctx, req.GetId(), permission.TenantsSetPlan); err != nil {
+			return nil, err
+		}
+	}
 
 	result, err := s.onboarding.OnboardTenant(ctx, &service.OnboardTenantRequest{
 		ID:                req.GetId(),
@@ -55,6 +62,7 @@ func (s *Server) handleTenantCreate(ctx context.Context, payload []byte) ([]byte
 		IsolationType:     tenant.IsolationType(req.GetIsolationType()),
 		BarrierAutoUnseal: req.GetBarrierAutoUnseal(),
 		VolumePool:        req.GetVolumePool(),
+		Plan:              req.GetPlan(),
 		AdminUsername:     req.GetAdminUsername(),
 		AdminCSRPEM:       []byte(req.GetAdminCsrPem()),
 		AdminCertPEM:      []byte(req.GetAdminCertPem()),

@@ -15,6 +15,7 @@ package lifecycle
 import (
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
+	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
@@ -34,5 +35,21 @@ func planRecordRequired(host service.Host) func() error {
 			return nil
 		}
 		return &feature.NotActiveError{Feature: featuregate.TenantPlanRecord}
+	}
+}
+
+// planGrants resolves a plan of the node's catalogue to what it grants, over
+// the deployment's default entitlements.
+func planGrants(infra Infra) func(id string) (quota.Grant, error) {
+	dimensions := infra.Dimensions
+	if dimensions == nil {
+		dimensions = quota.NewRegistry(false)
+	}
+	return func(id string) (quota.Grant, error) {
+		quotas, entitlements, err := infra.Plans.Resolve(dimensions, id, infra.DefaultTenantEntitlements)
+		if err != nil {
+			return quota.Grant{}, err
+		}
+		return quota.Grant{Plan: id, Quotas: quotas, Entitlements: entitlements}, nil
 	}
 }

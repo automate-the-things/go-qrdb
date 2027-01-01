@@ -109,6 +109,7 @@ func newTenantCreateCmd() *cobra.Command {
 		isolationType     string
 		barrierAutoUnseal bool
 		volumePool        string
+		plan              string
 		adminUsername     string
 		adminCSRFile      string
 		adminCertFile     string
@@ -156,6 +157,7 @@ be named the SO, by its username and key together.`,
 				IsolationType:     transport.TenantIsolationType(isolationType),
 				BarrierAutoUnseal: barrierAutoUnseal,
 				VolumePool:        volumePool,
+				Plan:              plan,
 				AdminUsername:     adminUsername,
 				SOUsername:        soUsername,
 				SOPin:             pin,
@@ -212,6 +214,8 @@ be named the SO, by its username and key together.`,
 		"For a dedicated-isolation tenant (barrier/volume/raft), use system-managed auto-unseal instead of the secure self-managed default (entitlement-gated)")
 	cmd.Flags().StringVar(&volumePool, "pool", "",
 		"For a volume/raft isolation tenant, place it on this volume pool instead of its default; the tenant must be entitled to the pool")
+	cmd.Flags().StringVar(&plan, "plan", "",
+		"Create the tenant under this plan of the deployment's catalogue (needs tenants:set_plan); empty = the deployment's defaults")
 	cmd.Flags().StringVar(&adminUsername, "admin-username", "", "The tenant's first admin")
 	_ = cmd.MarkFlagRequired("admin-username")
 	cmd.Flags().StringVar(&adminCSRFile, "admin-csr", "", "The first admin's PEM certificate signing request")

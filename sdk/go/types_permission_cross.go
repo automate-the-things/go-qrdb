@@ -98,6 +98,10 @@ const (
 	// quotas.
 	PermissionTenantsSetQuotas = permission.TenantsSetQuotas
 
+	// PermissionTenantsSetPlan ("tenants:set_plan") puts a tenant under a
+	// plan.
+	PermissionTenantsSetPlan = permission.TenantsSetPlan
+
 	// PermissionTenantsListDeleted ("tenants:list_deleted") enumerates retired
 	// tenant ids and their deletion records.
 	PermissionTenantsListDeleted = permission.TenantsListDeleted

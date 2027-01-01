@@ -190,6 +190,14 @@ type CreateTenantRequest struct {
 	// pool, the first entry of its AllowedVolumePools. Rejected for
 	// prefix/barrier isolation.
 	VolumePool string `json:"volume_pool,omitempty"`
+	// Plan is the id of the plan of the deployment's catalogue the tenant is
+	// created under: it is never seen without the plan's limits. Empty is a
+	// tenant with the deployment's defaults. Naming one needs
+	// tenants:set_plan beside tenants:create. An id the catalogue does not
+	// have creates nothing. A network transport sends it only to a server
+	// whose capability report lists tenant-plan-record, and otherwise refuses
+	// the create with *CapabilityUnsupportedError before anything is sent.
+	Plan string `json:"plan,omitempty"`
 
 	// AdminUsername is the tenant's first admin. Required: a tenant is
 	// created with its first admin's login credential, or not at all.

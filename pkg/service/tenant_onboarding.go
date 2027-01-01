@@ -30,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/bootstrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/cert"
 	"github.com/jeremyhahn/go-qrdb/pkg/firstboot"
+	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -76,6 +77,10 @@ type OnboardTenantRequest struct {
 	// VolumePool places an IsolationVolume/IsolationRaft tenant on this
 	// pool (tenant.WithVolumePool). Empty uses the tenant's default pool.
 	VolumePool string
+	// Plan is the id of the plan of the deployment's catalogue the tenant is
+	// created under: its limits are in the first record of the tenant. Empty
+	// is a tenant with the deployment's defaults.
+	Plan string
 
 	// AdminUsername is the first admin's account name. Required.
 	AdminUsername string
@@ -191,6 +196,8 @@ type TenantOnboardingService struct {
 	strictSoD bool
 	// policies is TenantOnboardingDeps.PlacementPolicies.
 	policies PlacementPolicyCreator
+	// plans is TenantOnboardingDeps.Plans.
+	plans func(id string) (quota.Grant, error)
 }
 
 // PlacementPolicyCreator checks the placement policy submitted with a
@@ -297,6 +304,11 @@ type TenantOnboardingDeps struct {
 	// PlacementPolicies checks and records a placement policy submitted with
 	// a create. Nil refuses a request that carries one.
 	PlacementPolicies PlacementPolicyCreator
+
+	// Plans resolves a plan's id to what it grants, or answers
+	// *quota.UnknownPlanError. Nil is a deployment without plans: a request
+	// that names one is refused so.
+	Plans func(id string) (quota.Grant, error)
 }
 
 // NewTenantOnboardingService returns the production TenantOnboardingServicer.
@@ -324,6 +336,7 @@ func NewTenantOnboardingService(deps TenantOnboardingDeps) *TenantOnboardingServ
 		pendingSOs:  deps.PendingSOs,
 		strictSoD:   deps.SeparationOfDuties,
 		policies:    deps.PlacementPolicies,
+		plans:       deps.Plans,
 	}
 	if deps.SOPINs != nil {
 		s.AttachSOPINs(deps.SOPINs)
@@ -353,16 +366,28 @@ func onboardEvent(ctx context.Context, req *OnboardTenantRequest) audit.AuditEve
 	if id := auth.IdentityFromContext(ctx); id != nil {
 		actor = id.Subject
 	}
-	return audit.AuditEvent{
-		Actor:    actor,
-		TenantID: req.ID,
-		Resource: "tenant",
-		Action:   ActionTenantOnboard,
-		Attributes: map[string]any{
-			"admin_username": req.AdminUsername,
-			"isolation_type": string(req.IsolationType),
-		},
+	attrs := map[string]any{
+		"admin_username": req.AdminUsername,
+		"isolation_type": string(req.IsolationType),
 	}
+	if req.Plan != "" {
+		attrs["plan"] = req.Plan
+	}
+	return audit.AuditEvent{
+		Actor:      actor,
+		TenantID:   req.ID,
+		Resource:   "tenant",
+		Action:     ActionTenantOnboard,
+		Attributes: attrs,
+	}
+}
+
+// grantOf returns what the plan id grants.
+func (s *TenantOnboardingService) grantOf(id string) (quota.Grant, error) {
+	if s.plans == nil {
+		return quota.Grant{}, &quota.UnknownPlanError{ID: id}
+	}
+	return s.plans(id)
 }
 
 // OnboardTenant implements TenantOnboardingServicer.
@@ -402,6 +427,13 @@ func (s *TenantOnboardingService) OnboardTenant(ctx context.Context, req *Onboar
 	opts := []tenant.CreateTenantOption{tenant.WithBarrierAutoUnseal(req.BarrierAutoUnseal)}
 	if req.VolumePool != "" {
 		opts = append(opts, tenant.WithVolumePool(req.VolumePool))
+	}
+	if req.Plan != "" {
+		grant, err := s.grantOf(req.Plan)
+		if err != nil {
+			return nil, err
+		}
+		opts = append(opts, tenant.WithLimits(grant))
 	}
 
 	ev := onboardEvent(ctx, req)
