@@ -137,7 +137,7 @@ func TestManager_Reconcile_CurrentRecordClearsObsoleteMark(t *testing.T) {
 
 	old.obsolete.Store(true)
 	meta.Incarnation = old.Incarnation()
-	released, err := mgr.reconcile(ctx, cat, key, old, meta, true)
+	released, err := mgr.reconcile(ctx, cat, key, old, meta, true, mgr.settingsClock.Load())
 	require.NoError(t, err)
 	assert.False(t, released)
 	db, err := mgr.Open(ctx, "", "orders")
