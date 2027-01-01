@@ -570,7 +570,11 @@ func TestIntroduction_IdentityBeforeRelease(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			before := f.audit.count()
 			tc.in.ReleaseVersion = "0.50.0"
-			wantStatus(t, introduce(t, s, &tc.cert, tc.in), tc.want)
+			w := introduce(t, s, &tc.cert, tc.in)
+			wantStatus(t, w, tc.want)
+			if named := strings.Contains(w.Body.String(), "0.60.0"); named != (tc.want == http.StatusConflict) {
+				t.Fatalf("answer = %s, want this member's release only for a node the cluster knows", w.Body.String())
+			}
 			if n := f.audit.count() - before; n != tc.records {
 				t.Fatalf("%d audit records, want %d", n, tc.records)
 			}
@@ -636,6 +640,9 @@ func TestNodeRequests_OnlyClusterNodes(t *testing.T) {
 			wantStatus(t, call(s.IntroductionHandler(), http.MethodPost, tc.cert, tc.wire, body), tc.want)
 			w := call(s.FormationHandler(), http.MethodGet, tc.cert, tc.wire, nil)
 			wantStatus(t, w, tc.want)
+			if tc.want != http.StatusUpgradeRequired && strings.Contains(w.Body.String(), "release_version") {
+				t.Fatalf("a caller that is no accepted node hears the release: %s", w.Body.String())
+			}
 			if strings.Contains(w.Body.String(), "in_cluster") {
 				t.Fatalf("a refused caller got an answer: %s", w.Body.String())
 			}

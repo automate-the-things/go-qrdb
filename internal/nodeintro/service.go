@@ -235,7 +235,7 @@ func (s *Service) releaseFits(w http.ResponseWriter, node spiffe.NodeIdentity, i
 	}
 	s.cfg.Logger.Warn("introduction refused: release gap",
 		slog.String("node", node.String()), slog.String("error", err.Error()))
-	refuse(w, http.StatusConflict, err.Error())
+	writeJSON(w, http.StatusConflict, refusal{Error: err.Error(), ReleaseVersion: release.Version()})
 	return false
 }
 
@@ -389,9 +389,10 @@ func memberAddress(m *memberidentity.Membership, replicaID uint64) (string, bool
 	return "", false
 }
 
-// refuse writes a refusal with this node's release.
+// refuse writes a refusal. It names no release: only a node the cluster knows
+// hears which one this member runs, in the refusal of releaseFits.
 func refuse(w http.ResponseWriter, code int, reason string) {
-	writeJSON(w, code, refusal{Error: reason, ReleaseVersion: release.Version()})
+	writeJSON(w, code, refusal{Error: reason})
 }
 
 // writeJSON writes v with the given status.
