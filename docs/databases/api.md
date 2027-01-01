@@ -99,13 +99,19 @@ Shipped:
 ```json
 { "name": "billing", "backend": "raft",
   "dataDir": "<install-dir>/data/billing",
-  "mode": "distributed", "replicas": 3,
+  "replicas": 3,
   "protocol": { "mysql": false, "postgresql": true,
                 "etcd": { "enabled": false, "listenAddr": ":2379" } },
   "barrier": { "enabled": true, "mode": "passphrase",
-               "secret": "correct horse battery" },
-  "connection": { "transport": "tcp", "address": "db2.example.com:63003" } }
+               "secret": "correct horse battery" } }
 ```
+
+A request may also carry `tenantId`, as the Go SDK's `TenantDatabaseClient`
+sends it. The server accepts and discards it: the new database belongs to the
+caller's authenticated tenant, whatever tenant the request names. Any other
+member is refused with 400. The REST request has no `mode` and no
+`connection`; the Go SDK's REST client refuses a create that sets either,
+before sending, with a `transport.ConfigError` naming the field.
 
 Response — `DatabaseInfo`, which adds `tenantId`, `status`, `shardId`,
 `storageCodec` (absent for the node's default codec) and `dedicatedWal`. A
@@ -269,6 +275,13 @@ changes, and it is reported only as `DatabaseInfo.shardId`. gRPC reserves
 field 2 (`shard_id`) of `DatabaseRaftConfig`; on the JSON transports the key is
 not a field and is ignored. See
 [engineering.md](engineering.md#cluster-wide-shard-ids).
+
+On MCP, `qrdb_database_update_etcd` takes `enabled`, `listen_addr` and
+`etcd_advertise_urls` (array of strings, named as on `qrdb_database_create`).
+The update replaces the whole etcd configuration: an omitted `enabled` turns
+etcd off, an omitted `listen_addr` clears the listen address, and an omitted
+`etcd_advertise_urls` removes the advertised client URLs. With `enabled` true,
+`listen_addr` is required.
 
 On MCP the Raft configuration is flat tool arguments, reaching every field the
 other transports carry. `qrdb_database_create` names the top-level fields with
@@ -535,7 +548,7 @@ integer with `InvalidParameterError`, before the service is reached.
 |---|---|---|
 | Invalid tenant, log name, descriptor, append batch, key type, an empty checkpoint, or a cosignature line that does not verify or is by no cosigner of the log; an invalid watch, or a malformed request to cosign | 400 | `INVALID_ARGUMENT` |
 | Log, checkpoint or watch already exists | 409 | `ALREADY_EXISTS` |
-| Unknown log or key, or a log the tenant does not watch | 404 | `NOT_FOUND` |
+| Unknown log or key, cosignatures for a size the log has no checkpoint of, or a log the tenant does not watch | 404 | `NOT_FOUND` |
 | A checkpoint to cosign that no key of the watched log signed | 403 | `PERMISSION_DENIED` |
 | Size or index beyond the tree | 416 | `OUT_OF_RANGE` |
 | Expiry on a log that does not allow it, checkpoint root mismatch, a cosigned note whose text is not the stored checkpoint's, a checkpoint to cosign that does not extend the last one (422 on `add-checkpoint`), invalid signing key | 409 | `FAILED_PRECONDITION` |
