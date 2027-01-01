@@ -35,16 +35,20 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
-// The shards of the fixture's node: the system shard and two of acme's own.
+// The shards of the fixture's node: the system shard, two of acme's own, and
+// the one on acme's own host, whose ID is the system shard's.
 const (
 	systemShard   = 1
+	hostShard     = 1
 	homeShard     = 7
 	databaseShard = 8
 )
 
 // ownShards is acme's shards on this node. before and after run around the
-// call-th listing, counted from one.
+// call-th listing, counted from one. host is the barrier of acme's own Raft
+// host, nil while none runs.
 type ownShards struct {
+	host          *seal.EpochBarrier
 	shards        []uint64
 	removals      uint64
 	calls         int
@@ -64,6 +68,13 @@ func (s *ownShards) TenantShards(tenantID string) ([]uint64, uint64) {
 		s.after(s.calls)
 	}
 	return shards, removals
+}
+
+func (s *ownShards) TenantHostBarrier(tenantID string) *seal.EpochBarrier {
+	if tenantID != acme {
+		return nil
+	}
+	return s.host
 }
 
 // unkeyedBarrier is an open barrier with the strategy that has no key.
@@ -105,12 +116,31 @@ func newRaftNode(t *testing.T, node *seal.StorageBarrier, shards ...uint64) *raf
 	return &raftNode{fixture: f, wal: wal, shards: own, root: root}
 }
 
-// dedicate gives shardID a WAL of its own under acme's barrier.
-func (n *raftNode) dedicate(t *testing.T, shardID uint64) {
+// tenantBarrier is acme's own barrier.
+func (n *raftNode) tenantBarrier(t *testing.T) *seal.EpochBarrier {
 	t.Helper()
 	tb, err := n.registry.GetTenant(acme)
 	require.NoError(t, err)
-	barrier := tb.Barrier().EpochBarrier()
+	return tb.Barrier().EpochBarrier()
+}
+
+// startHost gives acme a volume and a Raft host of its own, whose log is
+// written through acme's barrier, and returns that log.
+func (n *raftNode) startHost(t *testing.T) logdb.LogDB {
+	t.Helper()
+	n.reporter.Tenants = isolated{n.tenants, tenant.IsolationVolume}
+	barrier := n.tenantBarrier(t)
+	db, err := database.OpenWAL(filepath.Join(n.root, "host"), waldb.WithBarrier(barrier))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	n.shards.host = barrier
+	return db
+}
+
+// dedicate gives shardID a WAL of its own under acme's barrier.
+func (n *raftNode) dedicate(t *testing.T, shardID uint64) {
+	t.Helper()
+	barrier := n.tenantBarrier(t)
 	db, err := database.OpenWAL(filepath.Join(n.root, "dedicated", strconv.FormatUint(shardID, 10)), waldb.WithBarrier(barrier))
 	require.NoError(t, err)
 	require.NoError(t, n.wal.Multiplex.Register(shardID, db, barrier))
@@ -146,9 +176,15 @@ func (n *raftNode) raftLog(ctx context.Context, t *testing.T) *protection.RaftLo
 // them can be read from the disk: what the report must agree with.
 func (n *raftNode) readable(t *testing.T, shards ...uint64) bool {
 	t.Helper()
+	return n.readableIn(t, n.wal.Multiplex, shards...)
+}
+
+// readableIn is readable for the shards of the host that db is the log of.
+func (n *raftNode) readableIn(t *testing.T, db logdb.LogDB, shards ...uint64) bool {
+	t.Helper()
 	record := []byte("a record of acme's store")
 	for _, shardID := range shards {
-		require.NoError(t, n.wal.Multiplex.SaveState([]logdb.Update{{
+		require.NoError(t, db.SaveState([]logdb.Update{{
 			ShardID: shardID, ReplicaID: 1,
 			State:   logdb.State{Term: 1, Vote: 1, Commit: 1},
 			Entries: []logdb.Entry{{Index: 1, Term: 1, Cmd: record}},
@@ -356,5 +392,70 @@ func TestReporter_RaftLog_ShardStopsBetweenReads(t *testing.T) {
 		}
 		require.Nil(t, n.raftLog(ctx, t))
 		require.Less(t, n.shards.calls, 10, "the reads are bounded")
+	})
+}
+
+// TestReporter_RaftLog_TenantHost: the log of a volume tenant's own Raft host
+// is written through the tenant's barrier, whatever the node's shared log is
+// written through, and is stated on a node without a shared log too. The
+// tenant's shards on the shared host count beside it.
+func TestReporter_RaftLog_TenantHost(t *testing.T) {
+	encrypted := &protection.RaftLogProtection{Encrypted: true}
+	plaintext := &protection.RaftLogProtection{}
+	withKey := func(t *testing.T, n *raftNode) context.Context {
+		t.Helper()
+		return n.createKeyed(t, seal.StrategyPassphrase, []byte(passphrase), "")
+	}
+	withoutKey := func(t *testing.T, n *raftNode) context.Context {
+		t.Helper()
+		return n.createKeyed(t, seal.StrategyNone, nil, "")
+	}
+
+	t.Run("key, no shared log", func(t *testing.T) {
+		n := newRaftNode(t, unkeyedBarrier(t))
+		ctx := withKey(t, n)
+		host := n.startHost(t)
+		n.reporter.RaftLog = nil
+		require.Equal(t, encrypted, n.raftLog(ctx, t))
+		require.False(t, n.readableIn(t, host, hostShard))
+	})
+	t.Run("key, shared log without one", func(t *testing.T) {
+		n := newRaftNode(t, unkeyedBarrier(t))
+		ctx := withKey(t, n)
+		host := n.startHost(t)
+		require.Equal(t, encrypted, n.raftLog(ctx, t))
+		require.False(t, n.readableIn(t, host, hostShard))
+	})
+	t.Run("no key, no shared log", func(t *testing.T) {
+		n := newKeyedRaftNode(t)
+		ctx := withoutKey(t, n)
+		host := n.startHost(t)
+		n.reporter.RaftLog = nil
+		require.Equal(t, plaintext, n.raftLog(ctx, t))
+		require.True(t, n.readableIn(t, host, hostShard))
+	})
+	t.Run("no key, shared log with one", func(t *testing.T) {
+		n := newKeyedRaftNode(t)
+		ctx := withoutKey(t, n)
+		host := n.startHost(t)
+		require.Equal(t, plaintext, n.raftLog(ctx, t))
+		require.True(t, n.readableIn(t, host, hostShard))
+	})
+	t.Run("home group in the shared log", func(t *testing.T) {
+		n := newRaftNode(t, unkeyedBarrier(t), homeShard)
+		ctx := withKey(t, n)
+		n.startHost(t)
+		require.Equal(t, plaintext, n.raftLog(ctx, t), "the home group's log has no key")
+		n.dedicate(t, homeShard)
+		require.Equal(t, encrypted, n.raftLog(ctx, t))
+	})
+	t.Run("not known", func(t *testing.T) {
+		n := newKeyedRaftNode(t, homeShard)
+		ctx := withKey(t, n)
+		n.startHost(t)
+		n.reporter.RaftLog = nil
+		require.Nil(t, n.raftLog(ctx, t), "a shard runs on a shared host whose log is not known")
+		n.reporter.RaftLog, n.shards.host = n.wal, nil
+		require.Nil(t, n.raftLog(ctx, t), "the tenant's host does not run here")
 	})
 }

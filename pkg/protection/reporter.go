@@ -64,12 +64,13 @@ type Reporter struct {
 	// it without a check.
 	NodeBarrier barrierSource
 
-	// RaftLog is the node's Raft log, whose shared WAL is written through
-	// NodeBarrier. Nil on a node that runs none.
+	// RaftLog is the log of the node's shared Raft host, whose shared WAL is
+	// written through NodeBarrier. Nil on a node that runs none.
 	RaftLog *database.RaftWAL
 
-	// RaftShards lists the shards of a tenant's own store. Without it the
-	// reports of tenants that have one do not state the log.
+	// RaftShards knows where a tenant's own store runs: its shards on the
+	// shared host, and its own host when it has a volume. Without it the
+	// reports of tenants that have such a store do not state the log.
 	RaftShards raftShardSource
 }
 
