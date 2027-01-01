@@ -533,11 +533,11 @@ func TestRollbackJoinIdentityAdmission_LeavesAnotherLeafsAdmission(t *testing.T)
 		t.Fatalf("PromoteJoinIdentityAdmitted: %v", err)
 	}
 
-	deleted, err := rollbackJoinIdentityAdmission(ctx, store, nodeURI, notAfter, "serial-b")
+	deleted, err := rollbackJoinIdentityAdmission(ctx, store, nodeURI, admittedRecord{NotAfter: notAfter, Serial: "serial-b"}, nil)
 	if err != nil || deleted {
 		t.Fatalf("rollback of another leaf = %v, %v; want false, nil", deleted, err)
 	}
-	deleted, err = rollbackJoinIdentityAdmission(ctx, store, nodeURI, notAfter, "serial-a")
+	deleted, err = rollbackJoinIdentityAdmission(ctx, store, nodeURI, admittedRecord{NotAfter: notAfter, Serial: "serial-a"}, nil)
 	if err != nil || !deleted {
 		t.Fatalf("rollback of its own leaf = %v, %v; want true, nil", deleted, err)
 	}
