@@ -15,13 +15,18 @@ package database
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 )
 
-// etcdTurnTimeout bounds an etcd update's wait for the EtcdObserver to be told
-// of it. It covers a call already running and the one after it.
+// etcdTurnTimeout bounds every wait for the EtcdObserver to be told of a
+// change, beside the waiting caller's own context. It covers a call already
+// running and the one after it.
 const etcdTurnTimeout = 2 * time.Minute
+
+// errEtcdTurnsClosed ends a turn the closed manager no longer runs.
+var errEtcdTurnsClosed = errors.New("database: manager closed: the etcd listener is no longer told of changes")
 
 // EtcdObserver is told the etcd setting a database applies on this node,
 // each time that setting takes effect here: when the database is created or
@@ -33,13 +38,30 @@ const etcdTurnTimeout = 2 * time.Minute
 // so the listener follows the applied setting on every path rather than on
 // the one transport that used to call it.
 //
-// The calls for one database never overlap, and each carries the setting the
-// database holds on this node when the call starts. A setting that changes
-// during a call is told in another call after it, so the last call always
-// carries the setting the database holds. fn may resolve the database, which
-// can adopt a setting: that one is told once fn has returned. fn must not
-// update the etcd setting of the database it is called for through the same
-// manager, which would wait for the call it is made from.
+// The calls for one database are turns. They never overlap, and each carries
+// the setting the database holds on this node when the turn starts:
+//
+//   - A goroutine of the manager's own runs them, one for each database that
+//     has turns to run, and ends with the last of them. A turn asked for
+//     while another runs comes after it; every change made before it starts
+//     shares it. So the last turn always carries the setting the database
+//     holds.
+//   - Whoever changes the setting asks for a turn after the change and then
+//     waits for it, never longer than its context and etcdTurnTimeout. A wait
+//     that ends first leaves the turn to run.
+//   - An update and a drop wait for their turn wherever it is in line. A drop
+//     gives up its claims on the name first, so a turn that resolves the
+//     database is not held up by the drop that waits for it. Every other path
+//     (create, open, adopt, release) waits only for a turn that starts at
+//     once, and not at all while one runs: it may be reached from inside that
+//     one.
+//   - Close runs no further turn and returns once the running ones have
+//     ended.
+//
+// fn may therefore resolve the database, which can adopt a setting: that one
+// is told once fn has returned. fn must not update the etcd setting of the
+// database it is called for, drop that database or close the manager: each
+// waits for the call it is made from.
 type EtcdObserver func(tenantID, name string, cfg *EtcdConfig) error
 
 // etcdObserverRef boxes an EtcdObserver for an atomic.Pointer.
@@ -48,20 +70,23 @@ type etcdObserverRef struct{ fn EtcdObserver }
 // SetEtcdObserver registers fn as the manager's EtcdObserver, replacing any
 // earlier one; nil unregisters it. fn is called at once for every database
 // open on this node whose applied setting enables etcd: the databases opened
-// at boot, before anything could observe them.
+// at boot, before anything could observe them. It waits for those calls for
+// etcdTurnTimeout in all; the rest go on without it.
 func (m *Manager) SetEtcdObserver(fn EtcdObserver) {
 	if fn == nil {
 		m.etcdObserver.Store(nil)
 		return
 	}
 	m.etcdObserver.Store(&etcdObserverRef{fn: fn})
+	ctx, cancel := context.WithTimeout(context.Background(), etcdTurnTimeout)
+	defer cancel()
 	m.databases.Range(func(_, value any) bool {
 		db, ok := value.(*Database)
 		if !ok {
 			return true
 		}
 		if cfg := db.ProtocolConfig().Etcd; cfg != nil && cfg.Enabled && !db.Dropping() {
-			m.observeEtcd(db.TenantID(), db.Name())
+			m.observeEtcd(ctx, db.TenantID(), db.Name())
 		}
 		return true
 	})
@@ -74,60 +99,100 @@ type etcdTurn struct {
 	err  error
 }
 
+// wait waits for the turn to end and reports whether it did before ctx.
+func (t *etcdTurn) wait(ctx context.Context) bool {
+	select {
+	case <-t.done:
+		return true
+	default:
+	}
+	select {
+	case <-t.done:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
 // takeEtcdTurn has the EtcdObserver told the etcd setting tenantID's database
-// name holds, in a turn that starts after this call, and returns that turn.
-//
-// When no turn of the database is running, this goroutine runs it, and every
-// turn asked for meanwhile, before it returns. When one is running, its
-// goroutine runs the next one too, and this call returns at once without
-// waiting: the caller may be inside the observer itself, or hold the claim
-// the observer waits for.
+// name holds, in a turn that starts after this call, and returns that turn
+// without waiting for it. starts reports that no turn of the database was
+// running, so this one starts at once; only then may a caller that can be
+// inside the observer wait for it.
 //
 // Whoever changes the setting takes a turn after the change, so a turn that
 // read the setting before it is always followed by one that reads it after.
-func (m *Manager) takeEtcdTurn(tenantID, name string) *etcdTurn {
+func (m *Manager) takeEtcdTurn(tenantID, name string) (turn *etcdTurn, starts bool) {
 	key := keyFor(tenantID, name)
 	m.etcdTurnsMu.Lock()
-	first, running := m.etcdTurns[key]
-	if first == nil {
-		first = &etcdTurn{done: make(chan struct{})}
+	defer m.etcdTurnsMu.Unlock()
+	turn, running := m.etcdTurns[key]
+	if turn == nil {
+		turn = &etcdTurn{done: make(chan struct{})}
 	}
-	if running {
-		m.etcdTurns[key] = first
-		m.etcdTurnsMu.Unlock()
-		return first
+	switch {
+	case m.etcdTurnsClosed:
+		turn.err = errEtcdTurnsClosed
+		close(turn.done)
+		return turn, false
+	case running:
+		m.etcdTurns[key] = turn
+		return turn, false
 	}
 	if m.etcdTurns == nil {
 		m.etcdTurns = make(map[dbKey]*etcdTurn)
 	}
 	m.etcdTurns[key] = nil
-	m.etcdTurnsMu.Unlock()
+	m.etcdRunners.Add(1)
+	go m.runEtcdTurns(key, tenantID, name, turn)
+	return turn, true
+}
 
-	for turn := first; turn != nil; turn = m.nextEtcdTurn(key) {
-		turn.err = m.notifyEtcd(tenantID, name, m.heldEtcd(key))
-		if turn.err != nil {
+// runEtcdTurns runs turn, and every turn of key asked for meanwhile.
+func (m *Manager) runEtcdTurns(key dbKey, tenantID, name string, turn *etcdTurn) {
+	defer m.etcdRunners.Done()
+	for turn != nil {
+		err := m.notifyEtcd(tenantID, name, m.heldEtcd(key))
+		if err != nil {
 			m.logger.Warn("etcd listener did not follow the database's etcd setting",
 				slog.String("tenant", tenantID),
 				slog.String("name", name),
-				slog.String("error", turn.err.Error()))
+				slog.String("error", err.Error()))
 		}
-		close(turn.done)
+		turn = m.endEtcdTurn(key, turn, err)
 	}
-	return first
 }
 
-// nextEtcdTurn returns the turn asked for while key's last one ran, or ends
-// the run and returns nil when there is none.
-func (m *Manager) nextEtcdTurn(key dbKey) *etcdTurn {
+// endEtcdTurn ends turn with err and returns the turn asked for while it ran.
+// When there is none, or the manager is closed, it ends key's run and returns
+// nil. The run has ended by the time a waiter of turn sees it done, so that
+// waiter's next turn starts at once.
+func (m *Manager) endEtcdTurn(key dbKey, turn *etcdTurn, err error) *etcdTurn {
 	m.etcdTurnsMu.Lock()
 	defer m.etcdTurnsMu.Unlock()
+	turn.err = err
+	defer close(turn.done)
 	next := m.etcdTurns[key]
+	if next != nil && m.etcdTurnsClosed {
+		next.err = errEtcdTurnsClosed
+		close(next.done)
+		next = nil
+	}
 	if next == nil {
 		delete(m.etcdTurns, key)
 		return nil
 	}
 	m.etcdTurns[key] = nil
 	return next
+}
+
+// closeEtcdTurns has no further turn run and waits for the running ones to
+// end, so none outlives the manager.
+func (m *Manager) closeEtcdTurns() {
+	m.etcdTurnsMu.Lock()
+	m.etcdTurnsClosed = true
+	m.etcdTurnsMu.Unlock()
+	m.etcdRunners.Wait()
 }
 
 // heldEtcd returns the etcd setting key's database holds on this node, nil
@@ -140,22 +205,19 @@ func (m *Manager) heldEtcd(key dbKey) *EtcdConfig {
 	return db.ProtocolConfig().Etcd
 }
 
-// applyEtcd has the EtcdObserver told of an etcd update recorded for db, and
-// returns what it returned. An update whose turn has not ended when ctx does
-// is recorded, and its turn still comes: *SettingsNotAppliedError.
+// applyEtcd has the EtcdObserver told of an etcd update recorded for db. The
+// update stands in the catalog whatever comes of it here, so every failure is a
+// *SettingsNotAppliedError: one that wraps what the observer returned, or
+// ctx's error when the turn has not ended when ctx does -- it still comes.
 func (m *Manager) applyEtcd(ctx context.Context, db *Database) error {
-	turn := m.takeEtcdTurn(db.TenantID(), db.Name())
-	select {
-	case <-turn.done:
-		return turn.err
-	default:
+	turn, _ := m.takeEtcdTurn(db.TenantID(), db.Name())
+	if !turn.wait(ctx) {
+		return notApplied(db, ctx.Err())
 	}
-	select {
-	case <-turn.done:
-		return turn.err
-	case <-ctx.Done():
-		return &SettingsNotAppliedError{Name: db.Name(), TenantID: db.TenantID(), Err: ctx.Err()}
+	if turn.err != nil {
+		return notApplied(db, turn.err)
 	}
+	return nil
 }
 
 // notifyEtcd calls the registered EtcdObserver, if any, with cfg and returns
@@ -170,18 +232,34 @@ func (m *Manager) notifyEtcd(tenantID, name string, cfg *EtcdConfig) error {
 }
 
 // observeEtcd takes a turn on a path that has no caller to report the
-// observer's failure to (create, open, adopt, drop): the setting is applied
-// all the same, and the turn logs the failure.
-func (m *Manager) observeEtcd(tenantID, name string) {
-	m.takeEtcdTurn(tenantID, name)
+// observer's failure to (create, open, adopt, release): the setting is applied
+// all the same, and the turn logs the failure. It waits only for a turn that
+// starts at once, because such a path can be reached from inside the observer.
+func (m *Manager) observeEtcd(ctx context.Context, tenantID, name string) {
+	if turn, starts := m.takeEtcdTurn(tenantID, name); starts {
+		m.awaitEtcdTurn(ctx, tenantID, name, turn)
+	}
+}
+
+// awaitEtcdTurn waits for turn to end, for as long as ctx and etcdTurnTimeout
+// allow. A turn that takes longer is logged and goes on.
+func (m *Manager) awaitEtcdTurn(ctx context.Context, tenantID, name string, turn *etcdTurn) {
+	ctx, cancel := context.WithTimeout(ctx, etcdTurnTimeout)
+	defer cancel()
+	if !turn.wait(ctx) {
+		m.logger.Warn("etcd listener has not followed the database's etcd setting yet",
+			slog.String("tenant", tenantID),
+			slog.String("name", name),
+			slog.String("error", ctx.Err().Error()))
+	}
 }
 
 // observeEtcdEnabled is observeEtcd for a database that has just come to
 // this node (created or opened): a database without etcd enabled has no
 // listener to stop, so the observer is told only of an enabled one.
-func (m *Manager) observeEtcdEnabled(db *Database) {
+func (m *Manager) observeEtcdEnabled(ctx context.Context, db *Database) {
 	if cfg := db.ProtocolConfig().Etcd; cfg != nil && cfg.Enabled {
-		m.observeEtcd(db.TenantID(), db.Name())
+		m.observeEtcd(ctx, db.TenantID(), db.Name())
 	}
 }
 

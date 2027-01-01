@@ -234,9 +234,12 @@ type Server struct {
 	// listener on the stopped server (go-qrdb#2015).
 	etcdMu      sync.Mutex
 	etcdStopped bool
-	wg          sync.WaitGroup
-	logger      *slog.Logger
-	opts        serverOptions
+	// etcdServed holds the opened database applyEtcdConfig started each
+	// running etcd listener for. Guarded by etcdMu.
+	etcdServed map[etcdServerKey]*database.Database
+	wg         sync.WaitGroup
+	logger     *slog.Logger
+	opts       serverOptions
 
 	// sweeperCancel stops the collection sweeper (see collection_sweeper.go);
 	// nil when none is running.
@@ -3982,10 +3985,9 @@ var errEtcdServerStopped = errors.New("server: etcd listeners stopped with the s
 // are themselves reached from here: resolving the database (GetOwned)
 // reconciles it with its catalog record, and adopting another node's etcd
 // setting, or releasing a replaced incarnation and opening its successor,
-// asks for another notification, which can run on this goroutine
-// (go-qrdb#2015). So the database is resolved before etcdMu is taken, never
-// under it, and the listener started under etcdMu is handed the resolved
-// database.
+// asks for another notification and can wait for it (go-qrdb#2015). So the
+// database is resolved before etcdMu is taken, never under it, and the
+// listener started under etcdMu is handed the resolved database.
 //
 // The manager never overlaps two notifications of one database, but the
 // resolution above can adopt a setting newer than cfg, which it tells only
@@ -3993,6 +3995,10 @@ var errEtcdServerStopped = errors.New("server: etcd listeners stopped with the s
 // database holds on this node now, not cfg; cfg decides only whether the database is
 // resolved first. A database no longer open on this node (dropped,
 // released, dropping) gets no listener.
+//
+// A database that cannot be resolved because its record cannot be read now
+// says nothing about the listener: a running one goes on as it is, and the
+// failure is returned (keepsEtcdListener).
 func (s *Server) applyEtcdConfig(tenantID, dbName string, cfg *database.EtcdConfig) error {
 	mgr := s.opts.dbManager
 	var resolveErr error
@@ -4018,9 +4024,14 @@ func (s *Server) applyEtcdConfig(tenantID, dbName string, cfg *database.EtcdConf
 		}
 		return errEtcdServerStopped
 	}
+	key := newEtcdServerKey(tenantID, dbName)
+	if resolveErr != nil && cfg != nil && cfg.Enabled && keepsEtcdListener(s.etcdServed[key], db, resolveErr) {
+		return resolveErr
+	}
 	// A running listener holds its address: it stops before the new one
 	// binds, whether the address changed or not.
 	s.StopEtcd(tenantID, dbName)
+	delete(s.etcdServed, key)
 	if resolveErr != nil {
 		return resolveErr
 	}
@@ -4030,8 +4041,29 @@ func (s *Server) applyEtcdConfig(tenantID, dbName string, cfg *database.EtcdConf
 	if startEtcdServerFn == nil {
 		return notImplemented("etcd", "requires build tag qrdb_etcd")
 	}
-	_, err := startEtcdServerFn(s, tenantID, dbName, db, cfg)
-	return err
+	if _, err := startEtcdServerFn(s, tenantID, dbName, db, cfg); err != nil {
+		return err
+	}
+	if s.etcdServed == nil {
+		s.etcdServed = make(map[etcdServerKey]*database.Database)
+	}
+	s.etcdServed[key] = db
+	return nil
+}
+
+// keepsEtcdListener reports whether the listener started for served goes on
+// when held, the database open on this node under its name, has etcd enabled
+// but could not be resolved for resolveErr. It does not when its database is
+// known to be gone: the catalog has no record of it or records another
+// incarnation, or this node has opened the name anew since. served is nil
+// when applyEtcdConfig has started none.
+func keepsEtcdListener(served, held *database.Database, resolveErr error) bool {
+	var notFound *database.NotFoundError
+	var stale *database.StaleDatabaseError
+	if errors.As(resolveErr, &notFound) || errors.As(resolveErr, &stale) {
+		return false
+	}
+	return served == held
 }
 
 // stopMySQL stops the MySQL server if it was started.
@@ -4054,6 +4086,7 @@ func (s *Server) stopAllEtcd() {
 	s.etcdMu.Lock()
 	defer s.etcdMu.Unlock()
 	s.etcdStopped = true
+	clear(s.etcdServed)
 	if stopEtcdServerFn == nil {
 		return
 	}

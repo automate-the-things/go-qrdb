@@ -23,6 +23,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -35,6 +36,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/database/databasetest"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
@@ -302,6 +304,111 @@ func TestApplyEtcdConfig_EnableReplaceDisable(t *testing.T) {
 	// Disabling a database with no listener is a no-op.
 	if err := apply(nil); err != nil {
 		t.Fatalf("applyEtcdConfig(nil) with no listener: %v", err)
+	}
+}
+
+// errCatalogUnreadable is what an unreadableCatalog answers a read with.
+var errCatalogUnreadable = errors.New("catalog has no leader")
+
+// unreadableCatalog is a catalog whose records cannot be read while down.
+type unreadableCatalog struct {
+	*database.KVCatalog
+	down atomic.Bool
+}
+
+func (c *unreadableCatalog) Get(ctx context.Context, tenantID, name string) (database.DatabaseMeta, error) {
+	if c.down.Load() {
+		return database.DatabaseMeta{}, errCatalogUnreadable
+	}
+	return c.KVCatalog.Get(ctx, tenantID, name)
+}
+
+// TestApplyEtcdConfig_UnreadableRecord: a listener whose database cannot be
+// resolved, because its record cannot be read now, goes on serving and the
+// failure is returned. One whose database this node knows to be disabled,
+// dropped or replaced stops all the same.
+func TestApplyEtcdConfig_UnreadableRecord(t *testing.T) {
+	cases := map[string]struct {
+		// change is made while nodeB's listener is not told of it.
+		change func(t *testing.T, nodeA, nodeB *database.Manager)
+		down   bool
+		serves bool
+	}{
+		"unchanged": {
+			change: func(*testing.T, *database.Manager, *database.Manager) {},
+			down:   true,
+			serves: true,
+		},
+		"disabled": {
+			change: func(t *testing.T, _, nodeB *database.Manager) {
+				if err := nodeB.UpdateEtcdForTenant(etcdPathCtx(), "app", &database.EtcdConfig{}); err != nil {
+					t.Fatalf("UpdateEtcdForTenant: %v", err)
+				}
+			},
+			down: true,
+		},
+		"dropped": {
+			change: func(t *testing.T, nodeA, _ *database.Manager) {
+				if err := nodeA.DropForTenant(etcdPathCtx(), "app"); err != nil {
+					t.Fatalf("DropForTenant: %v", err)
+				}
+			},
+		},
+		"replaced": {
+			change: func(t *testing.T, nodeA, nodeB *database.Manager) {
+				if err := nodeA.DropForTenant(etcdPathCtx(), "app"); err != nil {
+					t.Fatalf("DropForTenant: %v", err)
+				}
+				if _, err := nodeA.CreateForTenant(etcdPathCtx(), raftDB(etcdListenCfg)); err != nil {
+					t.Fatalf("CreateForTenant again: %v", err)
+				}
+				before, _ := nodeB.Local("app", "acme")
+				after, err := nodeB.GetOwned("app", "acme")
+				if err != nil || after == before {
+					t.Fatalf("GetOwned on node B = (%p, %v), want the successor of %p", after, err, before)
+				}
+			},
+			down: true,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			nodeA := claimingManager(t, etcdPathLogger(), dir)
+			// A manager with a reclaimer gives each database an incarnation
+			// of its own, which tells a replaced one apart.
+			nodeA.SetKeyspaceReclaimer(service.NewKeyspaceReclaimService(service.ReclaimTarget{KV: newMockKVService()}))
+			t.Cleanup(func() { _ = nodeA.Close() })
+			nodeB := database.NewManager(etcdPathLogger(), t.TempDir())
+			cat := &unreadableCatalog{KVCatalog: databasetest.Catalog(dir)}
+			nodeB.SetCatalog(cat)
+			nodeB.SetShardIDClaimer(testShardClaimer(t))
+			t.Cleanup(func() { _ = nodeB.Close() })
+			if _, err := nodeA.CreateForTenant(etcdPathCtx(), raftDB(etcdListenCfg)); err != nil {
+				t.Fatalf("CreateForTenant: %v", err)
+			}
+			srv := startEtcdPathServer(t, nodeB)
+			if _, err := nodeB.GetOwned("app", "acme"); err != nil {
+				t.Fatalf("GetOwned on node B: %v", err)
+			}
+			addr := assertEtcdServing(t, srv)
+
+			nodeB.SetEtcdObserver(func(string, string, *database.EtcdConfig) error { return nil })
+			tc.change(t, nodeA, nodeB)
+			cat.down.Store(tc.down)
+			err := srv.applyEtcdConfig("acme", "app", etcdListenCfg)
+			cat.down.Store(false)
+			if err == nil || errors.Is(err, errCatalogUnreadable) != tc.down {
+				t.Errorf("applyEtcdConfig = %v, want the failed resolution (record unreadable: %t)", err, tc.down)
+			}
+			if !tc.serves {
+				assertEtcdStopped(t, srv, addr)
+				return
+			}
+			if got := assertEtcdServing(t, srv); got != addr {
+				t.Fatalf("EtcdAddr = %q, want the listener left at %q", got, addr)
+			}
+		})
 	}
 }
 
