@@ -68,6 +68,8 @@ type kvTenantService struct {
 	// tenantUndoGate decides whether an undone create may release its id;
 	// see SetTenantUndoGate.
 	tenantUndoGate
+	// planRecord holds the deployment's dimensions; see SetPlanRecord.
+	planRecord
 	// isolationFloorGate decides whether the cluster isolation floor may
 	// change; see WithIsolationFloorGate.
 	isolationFloorGate
@@ -213,6 +215,7 @@ func (s *kvTenantService) UpdateTenant(ctx context.Context, tenantID string, pat
 	if err != nil {
 		return nil, err
 	}
+	s.markNotEnforced(info)
 
 	s.logger.Info("tenant updated", slog.String("tenant_id", tenantID))
 
@@ -225,7 +228,11 @@ func (s *kvTenantService) GetTenant(ctx context.Context, tenantID string) (*Tena
 		return nil, ErrEmptyTenantID
 	}
 	_, info, err := s.readTenantRecord(ctx, tenantID)
-	return info, err
+	if err != nil {
+		return nil, err
+	}
+	s.markNotEnforced(info)
+	return info, nil
 }
 
 // readTenantRecord returns the stored bytes of tenantID's record and their
@@ -258,7 +265,12 @@ func (s *kvTenantService) checkTenantUpdate(ctx context.Context, info *TenantInf
 // swapRecord commits mutate against tenantID's record. See swapTenantRecord.
 func (s *kvTenantService) swapRecord(ctx context.Context, tenantID string, mutate tenantRecordMutation) (*TenantInfo, error) {
 	swapper, _ := s.store.(tenantRecordSwapper)
-	return swapTenantRecord(ctx, s, swapper, tenantID, mutate)
+	info, err := swapTenantRecord(ctx, s, swapper, tenantID, mutate)
+	if err != nil {
+		return nil, err
+	}
+	s.markNotEnforced(info)
+	return info, nil
 }
 
 // ListTenants returns metadata for all tenants stored under the metadata prefix.
@@ -286,6 +298,7 @@ func (s *kvTenantService) ListTenants(ctx context.Context) ([]TenantInfo, error)
 				slog.String("error", err.Error()))
 			continue
 		}
+		s.markNotEnforced(&info)
 		tenants = append(tenants, info)
 	}
 
@@ -425,6 +438,9 @@ func (s *kvTenantService) UpdateQuotas(ctx context.Context, tenantID string, quo
 	if quotas == nil {
 		return nil, ErrNilQuotas
 	}
+	if err := s.admitQuotaLayers(quotas); err != nil {
+		return nil, err
+	}
 
 	info, err := s.swapRecord(ctx, tenantID, replaceQuotas(quotas))
 	if err != nil {
@@ -443,6 +459,9 @@ func (s *kvTenantService) UpdateEntitlements(ctx context.Context, tenantID strin
 	}
 	if entitlements == nil {
 		return nil, ErrNilEntitlements
+	}
+	if err := s.admitEntitlementLayers(entitlements); err != nil {
+		return nil, err
 	}
 
 	info, err := s.swapRecord(ctx, tenantID, replaceEntitlements(entitlements))

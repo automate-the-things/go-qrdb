@@ -18,6 +18,7 @@ import (
 	"errors"
 	"math"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -249,7 +250,10 @@ func TestRegistry_EveryResourceIsRegistered(t *testing.T) {
 
 func TestRegistry_EveryEntitlementFieldIsRegistered(t *testing.T) {
 	r := NewRegistry(false)
-	fields := reflect.VisibleFields(reflect.TypeFor[Entitlements]())
+	// Layers holds the entitlements of other owners, which they declare.
+	fields := slices.DeleteFunc(reflect.VisibleFields(reflect.TypeFor[Entitlements]()), func(f reflect.StructField) bool {
+		return f.Name == "Layers"
+	})
 	defaults := reflect.ValueOf(*DefaultEntitlements())
 	for _, field := range fields {
 		tag, _, _ := strings.Cut(field.Tag.Get("json"), ",")
