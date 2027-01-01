@@ -18,7 +18,7 @@ import (
 	"time"
 )
 
-func TestParsePendingUserSweepInterval(t *testing.T) {
+func TestParsePendingUserSweepInterval_Values(t *testing.T) {
 	tests := []struct {
 		in      string
 		want    time.Duration
