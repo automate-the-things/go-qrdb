@@ -16,6 +16,7 @@
 package hnsw
 
 import (
+	"fmt"
 	"math"
 	"math/rand"
 	"slices"
@@ -99,12 +100,19 @@ func (idx *HNSWIndex) Insert(id uint64, vector []float32) error {
 	return idx.insertAtLayer(id, vector, idx.selectLayer())
 }
 
+// maxNodeLayer is the highest layer a node may be placed on. It is far above
+// what a layer draw gives: with M = 2 and the Ml that follows from it, that
+// stays below 70.
+const maxNodeLayer = 4095
+
 // InsertAtLayer adds a new vector to the index at a caller-supplied layer,
 // instead of drawing one from the index's internal random source. It exists
 // so a replicated namespace can place a node deterministically -- the same
 // (namespace, id) pair always computes to the same layer on every replica
 // (see vector.DeterministicLayer) -- without disturbing Insert's existing
-// behaviour for every other caller, which still draws from idx.rng.
+// behaviour for every other caller, which still draws from idx.rng. A layer
+// below 0 or above 4095 is refused with ErrInvalidOperation, and the index
+// stays as it was.
 func (idx *HNSWIndex) InsertAtLayer(id uint64, vector []float32, layer int) error {
 	return idx.insertAtLayer(id, vector, layer)
 }
@@ -113,6 +121,9 @@ func (idx *HNSWIndex) InsertAtLayer(id uint64, vector []float32, layer int) erro
 func (idx *HNSWIndex) insertAtLayer(id uint64, vector []float32, layer int) error {
 	if id == 0 {
 		return ErrInvalidID
+	}
+	if layer < 0 || layer > maxNodeLayer {
+		return fmt.Errorf("%w: layer %d is outside 0 to %d", ErrInvalidOperation, layer, maxNodeLayer)
 	}
 
 	idx.structureMu.RLock()
