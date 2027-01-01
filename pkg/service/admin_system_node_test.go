@@ -28,7 +28,9 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/rbac"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterenroll"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
@@ -87,14 +89,20 @@ func newSystemNodeFixture(t *testing.T) *systemNodeFixture {
 		trail: &systemNodeTrail{},
 		roles: authtest.BuiltInRoles(t, tenantid.System, systemNodeCustomer),
 	}
-	f.admin = service.NewAdminService(f.host, service.WithClusterJoinTokenStore(f.store, systemNodeTrustDomain)).(*service.AdminService)
+	f.bind(t, f.host)
+	return f
+}
+
+// bind makes f.admin an admin service on host, over f's store and trail.
+func (f *systemNodeFixture) bind(t *testing.T, host service.AdminHost) {
+	t.Helper()
+	f.admin = service.NewAdminService(host, service.WithClusterJoinTokenStore(f.store, systemNodeTrustDomain)).(*service.AdminService)
 	ledger := clusterenroll.NewMemberLedger(f.store, systemNodeTrustDomain)
 	if err := ledger.RecordAdded(context.Background(), systemNodeReplica, systemNodeAddr, "spki:"+strings.Repeat("44", 32), nil); err != nil {
 		t.Fatalf("RecordAdded: %v", err)
 	}
 	service.BindMemberLedger(f.admin, ledger)
 	service.BindSystemNodeControls(f.admin, authmw.New(rbac.New(f.roles), authmw.WithRoleResolver(f.roles)), f.trail, audit.FailClosed)
-	return f
 }
 
 // as is a request of a principal of tenantID that holds exactly perms.
@@ -275,6 +283,50 @@ func TestSetSystemNode_IsAudited(t *testing.T) {
 			}
 		}
 	})
+}
+
+// systemNodeGatedHost is a raft host whose cluster has activated the features
+// in active.
+type systemNodeGatedHost struct {
+	*systemNodeHost
+	active []feature.Feature
+}
+
+func (h *systemNodeGatedHost) FeatureEnabled(_ uint64, f feature.Feature) bool {
+	return slices.Contains(h.active, f)
+}
+
+// Nothing is marked while a member may not know the mark: every act that sets
+// it is refused and records nothing, and an admission without it is not.
+func TestSetSystemNode_RefusedUntilEveryMemberKnowsTheMark(t *testing.T) {
+	for _, name := range []string{"verb", "token", "approval"} {
+		t.Run(name, func(t *testing.T) {
+			f := newSystemNodeFixture(t)
+			host := &systemNodeGatedHost{systemNodeHost: f.host, active: []feature.Feature{featuregate.GuardedWrites}}
+			f.bind(t, host)
+			act := f.acts(t)[name]
+			ctx := f.as(t, tenantid.System, permission.AdminSystemNode)
+
+			var inactive *feature.NotActiveError
+			if err := act(ctx); !errors.As(err, &inactive) || inactive.Feature != featuregate.SystemNodeRecord {
+				t.Fatalf("before the activation = %v, want *feature.NotActiveError for %s", err, featuregate.SystemNodeRecord)
+			}
+			if f.marks(t) || len(f.trail.events) != 0 {
+				t.Fatalf("mark %v, audit %+v; want neither", f.marks(t), f.trail.events)
+			}
+			if err := f.admin.SetSystemNode(ctx, systemNodeReplica, false); err != nil {
+				t.Fatalf("SetSystemNode(false) before the activation = %v", err)
+			}
+			if _, _, err := f.admin.MintJoinToken(ctx, "seven.example:1", time.Hour, false); err != nil {
+				t.Fatalf("MintJoinToken without the mark before the activation = %v", err)
+			}
+
+			host.active = append(host.active, featuregate.SystemNodeRecord)
+			if err := act(ctx); err != nil || !f.marks(t) {
+				t.Fatalf("after the activation = %v, marked %v; want the mark", err, f.marks(t))
+			}
+		})
+	}
 }
 
 // A verb that records nothing says why, and its audit record says it failed.

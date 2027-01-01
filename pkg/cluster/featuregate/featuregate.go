@@ -457,10 +457,18 @@ const KeyHistoryErase feature.Feature = "key-history-erase"
 // standalone ledger, while still placing replicas outside the signed set.
 const ServingSetPlacement feature.Feature = "serving-set-placement"
 
+// SystemNodeRecord is the mark "system_node" in a record of the join ledger: an
+// admission, a join token or a pending join request that says the node is the
+// system tenant's (docs/plans/3770.md). It adds no Raft command, but a member
+// that predates it drops the mark when it signs, approves or renews such a
+// record, so nothing is marked until every member supports it: until then an
+// act that sets the mark is refused with *feature.NotActiveError.
+const SystemNodeRecord feature.Feature = "system-node-record"
+
 // supported lists the features this binary implements. A new feature is
 // added here, and to nothing else in this package; the feature of a build
 // tag is appended by a file under that tag (data_features.go).
-var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, EtcdTxn, CredentialSealedValues, IndexKeyOrder, IndexKeyOrderRecord, IndexKeyOrderUnique, IndexNameRanges, EtcdTxnReadOptions, IndexUniqueStrict, IndexNameRangesRebuild, SQLDateMicroseconds, KeyHistoryErase}
+var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, EtcdTxn, CredentialSealedValues, IndexKeyOrder, IndexKeyOrderRecord, IndexKeyOrderUnique, IndexNameRanges, EtcdTxnReadOptions, IndexUniqueStrict, IndexNameRangesRebuild, SQLDateMicroseconds, KeyHistoryErase, SystemNodeRecord}
 
 // Supported returns the features this binary implements.
 func Supported() []feature.Feature {

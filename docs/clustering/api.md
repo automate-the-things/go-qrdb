@@ -615,10 +615,20 @@ held by `Owner` and by the cluster `Admin` role), on a token and an approval
 check is the same one on every transport. It refuses every such request until
 the server has given it an authorizer.
 
+The mark is a record every member must know, so no token, approval or admission
+gets it before the cluster feature `system-node-record` is active: until every
+member runs a release that has it, the request is refused and nothing is
+written. Saying `false` with the verb needs no feature. A release without the
+feature would drop `system_node` from a token or an approval and answer
+success, so the SDKs read the capability report first (permission
+`admin:capabilities`) and send neither unless its `activeFeatures` lists the
+feature.
+
 | Request | Response |
 |---|---|
 | `{"replica_id", "system_node"}` | `200` → `{"status":"ok"}` — the node admitted as that replica of the system shard is, or with `false` is not, one of the system tenant's |
 | `system_node` missing | `400`, `INVALID_ARGUMENT` in gRPC and on Unix, the same refusal in QUIC and MCP — the verb never guesses the value, and nothing changes |
+| `system-node-record` not active in the cluster yet | `503` — `*feature.NotActiveError`, and nothing changes |
 | no standing admission has that replica number | `404` — `*service.UnknownReplicaError` |
 | the caller is of another tenant, or lacks `admin:system_node` | `403` |
 | member-side CSR join not configured on this node | `501` — `*service.ClusterJoinTokenNotConfiguredError` |

@@ -940,6 +940,9 @@ export class RestClient implements Client {
                 systemNode?: boolean,
             ): Promise<MintJoinTokenResponse> => {
                 this.ensureConnected();
+                if (systemNode) {
+                    await this.requireSystemNodeRecord('admin.mintJoinToken');
+                }
                 return this.fetchJSON<MintJoinTokenResponse>('/v1/cluster/join-tokens', {
                     method: 'POST',
                     ...jsonBody({
@@ -961,6 +964,9 @@ export class RestClient implements Client {
             },
             approveJoinRequest: async (id: string, nodeId: string, systemNode?: boolean): Promise<void> => {
                 this.ensureConnected();
+                if (systemNode) {
+                    await this.requireSystemNodeRecord('admin.approveJoinRequest');
+                }
                 await this.fetchJSON<unknown>('/v1/cluster/join-requests/approve', {
                     method: 'POST',
                     ...jsonBody({ id, node_id: nodeId, ...(systemNode ? { system_node: true } : {}) }),
@@ -4012,6 +4018,19 @@ export class RestClient implements Client {
     private ensureConnected(): void {
         if (!this.connected) {
             throw new NotConnectedError();
+        }
+    }
+
+    /**
+     * Refuses `operation` unless the server's capability report lists the
+     * cluster feature `system-node-record`. A server without it drops
+     * `system_node` from the request and answers success.
+     */
+    private async requireSystemNodeRecord(operation: string): Promise<void> {
+        const report = await this.fetchJSON<{ activeFeatures?: readonly string[] }>('/capabilities');
+        if (!report.activeFeatures?.includes('system-node-record')) {
+            throw new UnsupportedOptionError(operation, 'systemNode',
+                'the server does not report the cluster feature system-node-record');
         }
     }
 

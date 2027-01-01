@@ -21,6 +21,8 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
@@ -52,7 +54,9 @@ const (
 type SystemNodeSetter interface {
 	// SetSystemNode records in the join ledger whether the node admitted as
 	// replicaID of the system shard is the system tenant's. It returns
-	// *UnknownReplicaError when no standing admission has that number.
+	// *UnknownReplicaError when no standing admission has that number, and
+	// *feature.NotActiveError for systemNode true while a member of the cluster
+	// may not know the mark (featuregate.SystemNodeRecord).
 	SetSystemNode(ctx context.Context, replicaID uint64, systemNode bool) error
 }
 
@@ -90,8 +94,8 @@ func (e *systemNodeUnboundError) Error() string {
 
 // SetSystemNode implements SystemNodeSetter.
 func (s *AdminService) SetSystemNode(ctx context.Context, replicaID uint64, systemNode bool) error {
-	return s.sayingSystemNode(ctx, actionSetSystemNode, map[string]any{
-		"replica_id": replicaID, "system_node": systemNode,
+	return s.sayingSystemNode(ctx, actionSetSystemNode, systemNode, map[string]any{
+		"replica_id": replicaID,
 	}, func(attrs map[string]any) error {
 		ledger := s.memberLedger.Load()
 		if ledger == nil {
@@ -117,7 +121,11 @@ func (s *AdminService) SetSystemNode(ctx context.Context, replicaID uint64, syst
 // tenant's, for a caller that holds admin:system_node in the system tenant,
 // and audits it: what is about to happen, under the failure policy, and then
 // its outcome. act may add to attrs what it learned about the node.
-func (s *AdminService) sayingSystemNode(ctx context.Context, action string, attrs map[string]any, act func(attrs map[string]any) error) error {
+//
+// An act that sets the mark is refused with *feature.NotActiveError until every
+// member of the cluster knows it: one that does not would sign, approve or
+// renew the node's record without it. A withdrawal needs no such check.
+func (s *AdminService) sayingSystemNode(ctx context.Context, action string, systemNode bool, attrs map[string]any, act func(attrs map[string]any) error) error {
 	controls := s.systemNode.Load()
 	if controls == nil || controls.authorizer == nil {
 		return &systemNodeUnboundError{}
@@ -125,6 +133,10 @@ func (s *AdminService) sayingSystemNode(ctx context.Context, action string, attr
 	if err := controls.authorizer.AuthorizeTenantTarget(ctx, tenantid.System, permission.AdminSystemNode); err != nil {
 		return err
 	}
+	if gated, ok := s.host.(FeatureGatedHost); ok && systemNode && !gated.FeatureEnabled(shard.ShardKV, featuregate.SystemNodeRecord) {
+		return &feature.NotActiveError{Feature: featuregate.SystemNodeRecord, ShardID: shard.ShardKV}
+	}
+	attrs["system_node"] = systemNode
 	if controls.trail == nil {
 		return act(attrs)
 	}

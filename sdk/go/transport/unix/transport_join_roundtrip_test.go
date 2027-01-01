@@ -193,6 +193,7 @@ func TestUnixRT_Join_MintListApproveReject(t *testing.T) {
 // the service that the node is the system tenant's.
 func TestUnixRT_Join_SystemNode(t *testing.T) {
 	admin := &joinAdminSvc{mockAdminService: newMockAdminService()}
+	admin.activeFeatures = []string{"system-node-record"}
 	tr, cleanup := startJoinServer(t, admin)
 	defer cleanup()
 	ctx := context.Background()
@@ -209,6 +210,39 @@ func TestUnixRT_Join_SystemNode(t *testing.T) {
 		if err := tr.SetSystemNode(ctx, 4, systemNode); err != nil || admin.replicaID != 4 || admin.systemNode != systemNode {
 			t.Fatalf("SetSystemNode(4, %t) reached the service as %d %t, %v", systemNode, admin.replicaID, admin.systemNode, err)
 		}
+	}
+}
+
+// TestUnixRT_Join_SystemNodeNeedsTheFeature: on a server whose capability report
+// does not list system-node-record a token or an approval that says the node is
+// the system tenant's is refused before it is sent, as an older server drops the
+// mark and reports success; without the mark both are sent.
+func TestUnixRT_Join_SystemNodeNeedsTheFeature(t *testing.T) {
+	for name, active := range map[string][]string{"older server": nil, "not activated": {"guarded-writes"}} {
+		t.Run(name, func(t *testing.T) {
+			admin := &joinAdminSvc{mockAdminService: newMockAdminService()}
+			admin.activeFeatures = active
+			tr, cleanup := startJoinServer(t, admin)
+			defer cleanup()
+			ctx := context.Background()
+
+			var unsupported *transport.CapabilityUnsupportedError
+			if _, err := tr.MintJoinToken(ctx, &transport.MintJoinTokenRequest{NodeID: "n4", SystemNode: true}); !errors.As(err, &unsupported) {
+				t.Fatalf("MintJoinToken with the mark = %v, want CapabilityUnsupportedError", err)
+			}
+			if err := tr.ApproveJoinRequest(ctx, "req-1", "n4", true); !errors.As(err, &unsupported) {
+				t.Fatalf("ApproveJoinRequest with the mark = %v, want CapabilityUnsupportedError", err)
+			}
+			if admin.nodeID != "" {
+				t.Fatalf("a refused call reached the service for node %q", admin.nodeID)
+			}
+			if _, err := tr.MintJoinToken(ctx, &transport.MintJoinTokenRequest{NodeID: "n4"}); err != nil || admin.nodeID != "n4" {
+				t.Fatalf("MintJoinToken without the mark reached the service for node %q, %v", admin.nodeID, err)
+			}
+			if err := tr.ApproveJoinRequest(ctx, "req-1", "n5", false); err != nil || admin.nodeID != "n5" {
+				t.Fatalf("ApproveJoinRequest without the mark reached the service for node %q, %v", admin.nodeID, err)
+			}
+		})
 	}
 }
 
@@ -229,7 +263,7 @@ func TestUnixRT_Join_ServiceErrors(t *testing.T) {
 			return err
 		},
 		"ListPendingJoinRequests": func() error { _, err := tr.ListPendingJoinRequests(ctx); return err },
-		"ApproveJoinRequest":      func() error { return tr.ApproveJoinRequest(ctx, "r", "n", true) },
+		"ApproveJoinRequest":      func() error { return tr.ApproveJoinRequest(ctx, "r", "n", false) },
 		"SetSystemNode":           func() error { return tr.SetSystemNode(ctx, 4, true) },
 		"RejectJoinRequest":       func() error { return tr.RejectJoinRequest(ctx, "r", "x") },
 	}
