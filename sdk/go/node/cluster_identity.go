@@ -39,12 +39,14 @@ const defaultSingleNodeRaftAddress = "127.0.0.1:63901"
 // offers it.
 //
 // It resolves nothing for a node whose identity its embedder chose: one handed
-// WithRaftMTLS, WithClusterCAKeyProvider or WithClusterCAMaterial. A
-// multi-member node needs WithRaftMTLS for its transport, so it is never
-// reached either. A node without an identity carries no signer, and refuses a
-// Raft auto-unseal tenant create with *tenant.InitStatementRequiredError.
+// WithRaftMTLS, WithClusterCAKeyProvider or WithClusterCAMaterial. Nor for a
+// multi-member node, or one that joins a cluster whatever its members map
+// names: each needs WithRaftMTLS for its transport, and the cluster it belongs
+// to has a CA already. A node without an identity carries no signer, and
+// refuses a Raft auto-unseal tenant create with *tenant.InitStatementRequiredError.
 func (n *Node) resolveClusterIdentity(ctx context.Context, cfg *qrdbconfig.Config, members map[uint64]string, dataDir string) error {
-	if n.clusterIdentity != nil || n.clusterCAKeyProvider != nil || len(n.clusterCACertPEM) != 0 || len(members) != 1 {
+	if n.clusterIdentity != nil || n.clusterCAKeyProvider != nil || len(n.clusterCACertPEM) != 0 ||
+		len(members) != 1 || cfg.Raft.Join {
 		return nil
 	}
 	raftAddress := cfg.Raft.RaftAddress

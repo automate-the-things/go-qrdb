@@ -38,6 +38,8 @@ import (
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
+	"github.com/jeremyhahn/go-quicraft/pkg/logdb"
+	"github.com/jeremyhahn/go-quicraft/pkg/proto"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 	"github.com/spf13/cobra"
 
@@ -281,6 +283,12 @@ type startFlags struct {
 	// resolved at start, not set by a flag: initializeNode takes it from the
 	// node's TLS material before anything asks hasRaftTransport.
 	raftCertificate bool
+
+	// raftGrown reports that the Raft log in the data directory gives the
+	// system shard a member besides this node. Like raftCertificate it is
+	// resolved by initializeNode, which reads the log only for a node the
+	// flags alone give no transport.
+	raftGrown bool
 
 	leaseRead   bool
 	checkQuorum bool
@@ -3867,6 +3875,14 @@ func initializeNode(ctx context.Context, f *startFlags, bundle *TLSBundle, compl
 	)
 
 	f.raftCertificate = bundle != nil && len(bundle.CertPEM) != 0
+	f.raftGrown = false
+	if !hasRaftTransport(f) {
+		grown, err := logNamesOtherMembers(raftWALConfig(f), f.shardID, f.replicaID)
+		if err != nil {
+			return nil, err
+		}
+		f.raftGrown = grown
+	}
 	transport := hasRaftTransport(f)
 
 	// A binary that lacks a feature this node has seen activated refuses
@@ -3955,17 +3971,7 @@ func initializeNode(ctx context.Context, f *startFlags, bundle *TLSBundle, compl
 	// still in plaintext mode -- is decided by database.NewRaftWAL, the one
 	// path qrdbd and the SDK node share. f.walSystemBarrier is set in runStart
 	// only after the barrier is unsealed, and is nil when seal is disabled.
-	// qrdbd has always written the format it writes now, so an unmarked WAL
-	// from an earlier build is adopted as that format.
-	walFormat := database.WALFormatPlaintext
-	if f.walSystemBarrier != nil {
-		walFormat = database.WALFormatBarrier
-	}
-	wal, err := database.NewRaftWAL(database.RaftWALConfig{
-		Dir:            hostCfg.WALDir,
-		SystemBarrier:  f.walSystemBarrier,
-		UnmarkedFormat: walFormat,
-	})
+	wal, err := database.NewRaftWAL(raftWALConfig(f))
 	if err != nil {
 		return nil, err
 	}
@@ -4380,11 +4386,10 @@ func resolveCreateFunc(smType, smBackend string, sc statemachine.StorageConfig, 
 // When mtls is non-nil it is attached to the TransportConfig for QUIC
 // transport mTLS.
 func buildHostConfig(f *startFlags, mtls *quicraftconfig.MTLSConfig) quicraftconfig.HostConfig {
-	walDir := filepath.Join(f.dataDir, "wal")
 	nodeHostDir := filepath.Join(f.dataDir, "nodehost")
 
 	hc := quicraftconfig.HostConfig{
-		WALDir:               walDir,
+		WALDir:               raftWALDir(f),
 		NodeHostDir:          nodeHostDir,
 		RaftAddress:          f.raftAddress,
 		ListenAddress:        f.listen,
@@ -4537,17 +4542,129 @@ func isSingleNode(f *startFlags) bool {
 }
 
 // hasRaftTransport reports whether this node's host runs a Raft transport. A
-// founder alone in its list does when it can admit a second member; see
-// cluster.HasTransport.
+// founder alone in its list does when it can admit a second member, see
+// cluster.HasTransport, and when its Raft log says it has admitted one: that
+// shard has no quorum without a transport, whatever the flags of this start.
 func hasRaftTransport(f *startFlags) bool {
 	return cluster.HasTransport(cluster.TransportInputs{
-		Alone:         isSingleNode(f),
+		Alone:         isSingleNode(f) && !f.raftGrown,
 		Joins:         f.join,
 		Certificate:   f.raftCertificate,
 		SignsJoins:    f.clusterJoinEnabled,
 		RaftAddress:   f.raftAddress,
 		ListenAddress: f.listen,
 	})
+}
+
+// raftWALDir is the directory of the host's Raft log.
+func raftWALDir(f *startFlags) string { return filepath.Join(f.dataDir, "wal") }
+
+// raftWALConfig describes the host's Raft log to database.NewRaftWAL. qrdbd
+// has always written the format it writes now, so an unmarked log from an
+// earlier build is adopted as that format.
+func raftWALConfig(f *startFlags) database.RaftWALConfig {
+	format := database.WALFormatPlaintext
+	if f.walSystemBarrier != nil {
+		format = database.WALFormatBarrier
+	}
+	return database.RaftWALConfig{
+		Dir:            raftWALDir(f),
+		SystemBarrier:  f.walSystemBarrier,
+		UnmarkedFormat: format,
+	}
+}
+
+// raftLogReadBatch bounds the payload bytes logNamesOtherMembers holds at once.
+const raftLogReadBatch = 4 << 20
+
+// logNamesOtherMembers reports whether the Raft log a node left in cfg.Dir
+// gives the shard a member besides replicaID: a voter, a witness or a
+// non-voting member. It reads the membership the replica was started with, the
+// one its latest snapshot carries, and every change its log holds after that
+// snapshot. A change the log holds and the shard had not yet committed counts
+// as well, since the member it adds may hold it too. A node that never ran has
+// no log and so no other member.
+//
+// It opens the log as the host does, so a log written in the other at-rest
+// format is refused here as the host would refuse it, and closes it again
+// before the host opens it.
+func logNamesOtherMembers(cfg database.RaftWALConfig, shardID, replicaID uint64) (_ bool, err error) {
+	if _, err := os.Stat(cfg.Dir); errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	wal, err := database.NewRaftWAL(cfg)
+	if err != nil {
+		return false, err
+	}
+	var log logdb.LogDB = wal.Multiplex
+	if wal.Multiplex == nil {
+		if log, err = database.OpenWAL(cfg.Dir); err != nil {
+			return false, err
+		}
+	}
+	defer func() {
+		if closeErr := log.Close(); err == nil {
+			err = closeErr
+		}
+	}()
+
+	boot, _, err := log.GetBootstrap(shardID, replicaID)
+	if err != nil {
+		return false, err
+	}
+	members := map[uint64]bool{}
+	setMembers := func(roles ...map[uint64]string) {
+		clear(members)
+		for _, role := range roles {
+			for id := range role {
+				members[id] = true
+			}
+		}
+	}
+	setMembers(boot.Addresses)
+
+	snapshot, err := log.GetSnapshot(shardID, replicaID)
+	switch {
+	case err == nil:
+		setMembers(snapshot.Membership.Addresses, snapshot.Membership.Observers, snapshot.Membership.Witnesses)
+	case !errors.Is(err, logdb.ErrNoSnapshot):
+		return false, err
+	}
+
+	first, length, err := log.EntryRange(shardID, replicaID)
+	if err != nil {
+		return false, err
+	}
+	var entries []logdb.Entry
+	for next, end := max(first, snapshot.Index+1), first+length; next < end; next += uint64(len(entries)) {
+		entries, _, err = log.IterateEntries(entries[:0], 0, shardID, replicaID, next, end, raftLogReadBatch)
+		if err != nil {
+			return false, err
+		}
+		for _, entry := range entries {
+			switch entry.Type & proto.EntryTypeMask {
+			case proto.EntryInitialMembership:
+				var initial proto.Membership
+				if _, err := initial.UnmarshalFrom(entry.Cmd); err != nil {
+					return false, err
+				}
+				setMembers(initial.Addresses, initial.Observers, initial.Witnesses)
+			case proto.EntryConfigChange:
+				var change proto.ConfigChange
+				if _, err := change.UnmarshalFrom(entry.Cmd); err != nil {
+					return false, err
+				}
+				switch change.Type {
+				case proto.AddNode, proto.AddNonVoting, proto.AddWitness:
+					members[change.ReplicaID] = true
+				case proto.RemoveNode:
+					delete(members, change.ReplicaID)
+				}
+			}
+		}
+	}
+	delete(members, replicaID)
+	return len(members) != 0, nil
 }
 
 // resolveMemberIdentities returns the node identities this node seeds into the

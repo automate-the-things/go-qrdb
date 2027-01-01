@@ -199,18 +199,18 @@ func TestBuildClusteredRaftConfigs_TransportlessSeedsItsOwnIdentity(t *testing.T
 	cfg := tuningTestConfig(t)
 	cfg.Raft.MemberIdentities = "2=spki:" + strings.Repeat("ab", 32)
 
-	_, shardCfg, _, err := buildClusteredRaftConfigs(cfg, singleMember(), &RaftMTLSConfig{Cert: leafPEM})
+	_, shardCfg, _, err := buildClusteredRaftConfigs(cfg, singleMember(), &RaftMTLSConfig{Cert: leafPEM}, nil)
 	require.NoError(t, err)
 	require.Equal(t, map[uint64]string{1: self}, shardCfg.MemberIdentities)
 
-	_, shardCfg, _, err = buildClusteredRaftConfigs(tuningTestConfig(t), singleMember(), nil)
+	_, shardCfg, _, err = buildClusteredRaftConfigs(tuningTestConfig(t), singleMember(), nil, nil)
 	require.NoError(t, err)
 	require.Empty(t, shardCfg.MemberIdentities, "a node with no certificate has no identity to seed")
 }
 
 func TestBuildClusteredRaftConfigs_TransportlessBadCertificateIsTyped(t *testing.T) {
 	_, _, _, err := buildClusteredRaftConfigs(tuningTestConfig(t), singleMember(),
-		&RaftMTLSConfig{Cert: []byte("not a certificate")})
+		&RaftMTLSConfig{Cert: []byte("not a certificate")}, nil)
 	var cfgErr *ConfigError
 	require.ErrorAs(t, err, &cfgErr)
 	require.Equal(t, "raft.member_identities", cfgErr.Field)
@@ -229,12 +229,12 @@ func TestBuildClusteredRaftConfigs_JoinedNodeNeedsNoMemberIdentities(t *testing.
 	members := filepath.Join(cfg.Raft.DataDir, "join-members")
 	require.NoError(t, os.WriteFile(members, []byte("2="+two+"\n3="+three+"\n"), 0o600))
 
-	_, shardCfg, _, err := buildClusteredRaftConfigs(cfg, threeMembers(), mtls)
+	_, shardCfg, _, err := buildClusteredRaftConfigs(cfg, threeMembers(), mtls, nil)
 	require.NoError(t, err)
 	require.Equal(t, map[uint64]string{1: self, 2: two, 3: three}, shardCfg.MemberIdentities)
 
 	require.NoError(t, os.WriteFile(members, []byte("2=not-an-identity\n"), 0o600))
-	_, _, _, err = buildClusteredRaftConfigs(cfg, threeMembers(), mtls)
+	_, _, _, err = buildClusteredRaftConfigs(cfg, threeMembers(), mtls, nil)
 	var formatErr *cluster.MemberIdentityFormatError
 	require.ErrorAs(t, err, &formatErr)
 }

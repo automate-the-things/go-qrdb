@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterenroll"
@@ -198,6 +199,55 @@ func TestResolveTLS_SingleNode(t *testing.T) {
 	if !fileExists(filepath.Join(dir, "ca-key.pem")) {
 		t.Error("expected ca-key.pem to be persisted")
 	}
+}
+
+// TestResolveTLS_JoinerWithOnePeerEnrolls: a node started with --join enrolls
+// even when its peer list names one entry. It makes no CA of its own, neither
+// when its bootstrap flags are incomplete nor when it has none.
+func TestResolveTLS_JoinerWithOnePeerEnrolls(t *testing.T) {
+	joiner := func(t *testing.T) *startFlags {
+		return &startFlags{
+			dataDir:         t.TempDir(),
+			discoveryMethod: "static",
+			peers:           []string{"2=127.0.0.1:63001"},
+			join:            true,
+			host:            testBindHost,
+		}
+	}
+	requireNoMaterial := func(t *testing.T, dir string) {
+		t.Helper()
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatalf("ReadDir: %v", err)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("the joiner wrote %d files into its data directory, want none", len(entries))
+		}
+	}
+
+	t.Run("incomplete bootstrap flags", func(t *testing.T) {
+		f := joiner(t)
+		f.bootstrapDirectURL = "https://127.0.0.1:1/v1/ca/bootstrap"
+		_, _, err := resolveTLS(f, testLogger())
+		var refused *clusterenroll.EnrollmentUnavailableError
+		if !errors.As(err, &refused) {
+			t.Fatalf("resolveTLS error = %v, want *clusterenroll.EnrollmentUnavailableError", err)
+		}
+		requireNoMaterial(t, f.dataDir)
+	})
+
+	t.Run("no bootstrap flags", func(t *testing.T) {
+		f := joiner(t)
+		_, _, err := resolveTLS(f, testLogger())
+		var refused *joinerWithoutCertificateError
+		if !errors.As(err, &refused) {
+			t.Fatalf("resolveTLS error = %v, want *joinerWithoutCertificateError", err)
+		}
+		if !strings.Contains(refused.Error(), f.dataDir) {
+			t.Errorf("error %q does not name the data directory", refused.Error())
+		}
+		requireNoMaterial(t, f.dataDir)
+	})
 }
 
 func TestResolveTLS_FirstNode(t *testing.T) {

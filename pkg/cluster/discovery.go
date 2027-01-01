@@ -303,8 +303,10 @@ type TransportInputs struct {
 // it can admit a second member: it holds the certificate the transport
 // authenticates with, and it signs joins or advertises an address another
 // host can dial. That founder is grown without a restart. Every other host
-// alone in its list has none, and neither does one whose addresses name no
-// fixed port, which no member could dial.
+// alone in its list has none, and neither does one that signs no joins and
+// whose addresses name no fixed port, which no member could dial. A host that
+// signs joins has asked to be grown, so a port no member could dial does not
+// turn its transport off: CheckRaftTransportPort refuses it.
 //
 // It is the one predicate for quicraft.WithoutTransport and for everything
 // that follows from it: the mTLS material, the port check and the
@@ -316,6 +318,9 @@ func HasTransport(in TransportInputs) bool {
 	if !in.Certificate {
 		return false
 	}
+	if in.SignsJoins {
+		return true
+	}
 	host, ok := splitFixedPort(in.RaftAddress)
 	if !ok {
 		return false
@@ -323,7 +328,7 @@ func HasTransport(in TransportInputs) bool {
 	if _, ok := splitFixedPort(in.ListenAddress); !ok {
 		return false
 	}
-	return in.SignsJoins || dialableHost(host)
+	return dialableHost(host)
 }
 
 // splitFixedPort returns the host of addr, and whether addr names a port a

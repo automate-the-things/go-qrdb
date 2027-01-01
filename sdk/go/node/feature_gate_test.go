@@ -573,7 +573,8 @@ func TestNewConnectedEmbeddedClient_RefusesAnEmptyNode(t *testing.T) {
 }
 
 // TestAwaitFounderAdmission holds only the boot of a founder alone in its
-// members, until its release check ends or its caller gives up.
+// members, until its release check ends or its caller gives up, and returns
+// how the wait ended.
 func TestAwaitFounderAdmission(t *testing.T) {
 	alone := map[uint64]string{1: "127.0.0.1:1"}
 	waits := func(members map[uint64]string, join bool) bool {
@@ -581,7 +582,7 @@ func TestAwaitFounderAdmission(t *testing.T) {
 		returned := make(chan struct{})
 		go func() {
 			defer close(returned)
-			awaitFounderAdmission(context.Background(), members, join, done)
+			assert.NoError(t, (&Node{}).awaitFounderAdmission(context.Background(), members, join, done))
 		}()
 		defer func() { close(done); <-returned }()
 		select {
@@ -603,19 +604,34 @@ func TestAwaitFounderAdmission(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	start := time.Now()
-	awaitFounderAdmission(ctx, alone, false, make(chan struct{}))
+	err := (&Node{}).awaitFounderAdmission(ctx, alone, false, make(chan struct{}))
+	require.ErrorIs(t, err, context.Canceled, "a cancelled wait must not hand the founder out")
 	if waited := time.Since(start); waited >= founderAdmissionBudget {
 		t.Errorf("the wait outlived its cancelled caller by %v", waited)
 	}
 }
 
-// TestAwaitFounderAdmission_EndsWithItsBudget hands the founder out once
-// founderAdmissionBudget has passed, and no earlier, when its release check
-// does not end.
+// TestAwaitFounderAdmission_ReturnsTheRefusal returns the refusal of a release
+// check that ended by refusing the founder.
+func TestAwaitFounderAdmission_ReturnsTheRefusal(t *testing.T) {
+	n := &Node{}
+	refused := &featuregate.UnsupportedFeatureError{}
+	n.refusal.Store(&nodeRefusal{err: refused})
+	done := make(chan struct{})
+	close(done)
+	err := n.awaitFounderAdmission(context.Background(), map[uint64]string{1: "127.0.0.1:1"}, false, done)
+	var unsupported *featuregate.UnsupportedFeatureError
+	require.ErrorAs(t, err, &unsupported)
+}
+
+// TestAwaitFounderAdmission_EndsWithItsBudget refuses to hand the founder out
+// once founderAdmissionBudget has passed, and no earlier, when its release
+// check does not end.
 func TestAwaitFounderAdmission_EndsWithItsBudget(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		start := time.Now()
-		awaitFounderAdmission(context.Background(), map[uint64]string{1: "127.0.0.1:1"}, false, make(chan struct{}))
+		err := (&Node{}).awaitFounderAdmission(context.Background(), map[uint64]string{1: "127.0.0.1:1"}, false, make(chan struct{}))
+		require.ErrorIs(t, err, context.DeadlineExceeded)
 		if waited := time.Since(start); waited != founderAdmissionBudget {
 			t.Errorf("a founder whose release check does not end waited %v, want %v", waited, founderAdmissionBudget)
 		}

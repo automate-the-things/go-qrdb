@@ -264,13 +264,13 @@ func TestTransport_FollowsCertificateAndAddress(t *testing.T) {
 		{"unspecified IPv6", at("[::]:63001"), false},
 		{"no host", at(":63001"), false},
 
-		// Alone, at an address that names no port: it starts without a
-		// transport, whether it signs joins or not.
+		// Alone, at an address that names no port: it has a transport, which
+		// CheckRaftTransportPort then refuses, only when it signs joins.
 		{"routable, port 0", at("192.0.2.10:0"), false},
 		{"no address", at(""), false},
 		{"no port", at("192.0.2.10"), false},
-		{"signs joins, port 0", alone(func(in *TransportInputs) { in.SignsJoins, in.RaftAddress = true, "127.0.0.1:0" }), false},
-		{"signs joins, listens on port 0", alone(func(in *TransportInputs) { in.SignsJoins, in.ListenAddress = true, "127.0.0.1:0" }), false},
+		{"signs joins, port 0", alone(func(in *TransportInputs) { in.SignsJoins, in.RaftAddress = true, "127.0.0.1:0" }), true},
+		{"signs joins, listens on port 0", alone(func(in *TransportInputs) { in.SignsJoins, in.ListenAddress = true, "127.0.0.1:0" }), true},
 	}
 	for _, tc := range cases {
 		if got := HasTransport(tc.in); got != tc.want {
