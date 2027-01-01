@@ -19,32 +19,32 @@ import (
 	"time"
 )
 
-// TenantQuotas holds per-tenant resource limits. A value of -1 means
-// unlimited and 0 means use the system default.
+// TenantQuotas holds per-tenant resource limits. An absent (nil) limit is the
+// deployment's default, 0 is none and -1 is unlimited.
 type TenantQuotas struct {
-	MaxDatabases         int64 `json:"max_databases"`
-	MaxRaftGroups        int64 `json:"max_raft_groups"`
-	MaxReplicasPerGroup  int64 `json:"max_replicas_per_group"`
-	MaxTotalReplicas     int64 `json:"max_total_replicas"`
-	MaxCollections       int64 `json:"max_collections"`
-	MaxKeys              int64 `json:"max_keys"`
-	MaxStorageBytes      int64 `json:"max_storage_bytes"`
-	MaxDatabaseSizeBytes int64 `json:"max_database_size_bytes"`
-	MaxUsers             int64 `json:"max_users"`
-	MaxRoles             int64 `json:"max_roles"`
-	MaxCertificates      int64 `json:"max_certificates"`
-	MaxBackups           int64 `json:"max_backups"`
-	MaxVectorDims        int64 `json:"max_vector_dims"`
-	MaxTSMetrics         int64 `json:"max_ts_metrics"`
+	MaxDatabases         *int64 `json:"max_databases,omitempty"`
+	MaxRaftGroups        *int64 `json:"max_raft_groups,omitempty"`
+	MaxReplicasPerGroup  *int64 `json:"max_replicas_per_group,omitempty"`
+	MaxTotalReplicas     *int64 `json:"max_total_replicas,omitempty"`
+	MaxCollections       *int64 `json:"max_collections,omitempty"`
+	MaxKeys              *int64 `json:"max_keys,omitempty"`
+	MaxStorageBytes      *int64 `json:"max_storage_bytes,omitempty"`
+	MaxDatabaseSizeBytes *int64 `json:"max_database_size_bytes,omitempty"`
+	MaxUsers             *int64 `json:"max_users,omitempty"`
+	MaxRoles             *int64 `json:"max_roles,omitempty"`
+	MaxCertificates      *int64 `json:"max_certificates,omitempty"`
+	MaxBackups           *int64 `json:"max_backups,omitempty"`
+	MaxVectorDims        *int64 `json:"max_vector_dims,omitempty"`
+	MaxTSMetrics         *int64 `json:"max_ts_metrics,omitempty"`
 	// SystemBarrierQuota governs an isolated tenant's use of the shared system
-	// barrier (bytes): 0 makes the option unavailable, -1 unlimited, >0 a cap.
-	SystemBarrierQuota int64 `json:"system_barrier_quota"`
+	// barrier (bytes): 0 makes the option unavailable.
+	SystemBarrierQuota *int64 `json:"system_barrier_quota,omitempty"`
 	// MaxDedicatedWALGroups caps the number of dedicated-raft groups a tenant
-	// may grant a dedicated WAL. -1 = unlimited; 0 = default (no dedicated WAL).
-	MaxDedicatedWALGroups int64 `json:"max_dedicated_wal_groups"`
+	// may grant a dedicated WAL.
+	MaxDedicatedWALGroups *int64 `json:"max_dedicated_wal_groups,omitempty"`
 	// MaxSQLiteDatabases caps the number of SQLite databases a tenant may hold
-	// in the sqlite-vfs page store (a soft bound). -1 or 0 = unlimited.
-	MaxSQLiteDatabases int64 `json:"max_sqlite_databases"`
+	// in the sqlite-vfs page store (a soft bound).
+	MaxSQLiteDatabases *int64 `json:"max_sqlite_databases,omitempty"`
 }
 
 // TenantEntitlements describes which isolation tiers and dedicated-storage

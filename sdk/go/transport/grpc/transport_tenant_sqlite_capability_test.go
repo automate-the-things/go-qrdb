@@ -37,7 +37,7 @@ func dropSQLiteFields(ctx context.Context, req any, _ *googlegrpc.UnaryServerInf
 	switch r := req.(type) {
 	case *pb.TenantUpdateQuotasRequest:
 		if r.GetQuotas() != nil {
-			r.Quotas.MaxSqliteDatabases = 0
+			r.Quotas.MaxSqliteDatabases = nil
 		}
 	case *pb.TenantUpdateEntitlementsRequest:
 		if r.GetEntitlements() != nil {
@@ -81,7 +81,7 @@ func connectSQLiteTenants(t *testing.T, oldServer bool) *Transport {
 // *transport.CapabilityUnsupportedError instead of succeeding, and that a
 // server with the field stores it and succeeds.
 func TestGRPCTenant_UpdateQuotas_SQLiteQuotaNeedsServerCapability(t *testing.T) {
-	req := &transport.UpdateTenantQuotasRequest{TenantID: "acme", Quotas: transport.TenantQuotas{MaxDatabases: 7, MaxSQLiteDatabases: 3}}
+	req := &transport.UpdateTenantQuotasRequest{TenantID: "acme", Quotas: transport.TenantQuotas{MaxDatabases: new(int64(7)), MaxSQLiteDatabases: new(int64(3))}}
 
 	resp, err := connectSQLiteTenants(t, true).UpdateTenantQuotas(t.Context(), req)
 	var unsupported *transport.CapabilityUnsupportedError
@@ -93,14 +93,14 @@ func TestGRPCTenant_UpdateQuotas_SQLiteQuotaNeedsServerCapability(t *testing.T) 
 	if err != nil {
 		t.Fatalf("UpdateTenantQuotas: %v", err)
 	}
-	if q := resp.Tenant.Quotas; q == nil || q.MaxSQLiteDatabases != 3 {
+	if q := resp.Tenant.Quotas; q == nil || *q.MaxSQLiteDatabases != 3 {
 		t.Fatalf("quotas = %+v, want max_sqlite_databases 3", q)
 	}
 
 	// A quota that leaves the sqlite cap at its default asks nothing of the
 	// server's sqlite-vfs support.
 	if _, err := connectSQLiteTenants(t, true).UpdateTenantQuotas(t.Context(),
-		&transport.UpdateTenantQuotasRequest{TenantID: "acme", Quotas: transport.TenantQuotas{MaxDatabases: 7}}); err != nil {
+		&transport.UpdateTenantQuotasRequest{TenantID: "acme", Quotas: transport.TenantQuotas{MaxDatabases: new(int64(7))}}); err != nil {
 		t.Fatalf("old server, no sqlite cap: %v", err)
 	}
 }
