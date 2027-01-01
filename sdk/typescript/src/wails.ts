@@ -263,6 +263,8 @@ import type {
     UpdateTenantEntitlementsResponse,
     VolumePool,
     ABACPolicy,
+    ListABACPoliciesRequest,
+    ListABACPoliciesResponse,
     VolumePoolDetail,
     ListVolumePoolsResponse,
     ListVolumePoolTenantsResponse,
@@ -317,6 +319,7 @@ import type {
 import type { AuditFilter, AuditPage, AuditVerifyResult, ChainContinuityResult } from './audit.js';
 import { NotImplementedError } from './errors.js';
 import { parsePrometheusText } from './metrics.js';
+import { abacPolicyPage, type ABACPolicyPageWire } from './abac-policy-wire.js';
 import {
     createGroupWire,
     groupFromWire,
@@ -1961,9 +1964,10 @@ export class WailsClient implements Client {
             get: async (name: string, tenantId?: string): Promise<ABACPolicy> => {
                 return b.Get(tenantId ?? '', name) as Promise<ABACPolicy>;
             },
-            list: async (tenantId?: string): Promise<ABACPolicy[]> => {
-                const resp = (await b.List(tenantId ?? '')) as { policies?: ABACPolicy[] | null } | null;
-                return resp?.policies ?? [];
+            list: async (req?: ListABACPoliciesRequest): Promise<ListABACPoliciesResponse> => {
+                return abacPolicyPage((await b.List(
+                    req?.tenantId ?? '', req?.pageSize ?? 0, req?.pageToken ?? '',
+                )) as ABACPolicyPageWire | null);
             },
             update: async (policy: ABACPolicy): Promise<ABACPolicy> => {
                 return b.Update(policy) as Promise<ABACPolicy>;

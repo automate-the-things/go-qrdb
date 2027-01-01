@@ -647,7 +647,7 @@ func (e *TenantDataProbeError) Error() string {
 // Unwrap returns the probe's error.
 func (e *TenantDataProbeError) Unwrap() error { return e.Err }
 
-// InvalidPageRequestError is returned by ListDeletedTenants for a page size or
+// InvalidPageRequestError is returned by a paged listing for a page size or
 // page token the caller supplied that cannot be honoured. It is the caller's
 // error, and maps to 400 / InvalidArgument.
 type InvalidPageRequestError struct {

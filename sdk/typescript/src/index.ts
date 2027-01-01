@@ -544,6 +544,8 @@ export type {
 export { isABACPolicyEnabled } from './types.js';
 export type {
     ABACPolicy,
+    ListABACPoliciesRequest,
+    ListABACPoliciesResponse,
     ABACPolicyMetadata,
     ABACPolicySpec,
     ABACSubjectSelector,

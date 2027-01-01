@@ -111,6 +111,28 @@ func TestHandlePolicy_FramesRoundTrip(t *testing.T) {
 	}
 }
 
+// TestHandlePolicy_ListPages lists more policies than the page size: one
+// page with the total and a token, and the token returns the rest once.
+func TestHandlePolicy_ListPages(t *testing.T) {
+	s := newPolicyQUICServer(t)
+	for _, name := range []string{"c", "a", "b"} {
+		var created pb.ABACPolicy
+		if err := dekFrame(t, s, "abacpolicy.Create", quicTestPolicy(name, nil), &created); err != nil {
+			t.Fatalf("create %s: %v", name, err)
+		}
+	}
+	var first, last pb.ABACPolicyListResponse
+	if err := dekFrame(t, s, "abacpolicy.List", &pb.ABACPolicyListRequest{PageSize: 2}, &first); err != nil ||
+		len(first.GetPolicies()) != 2 || first.GetNextPageToken() == "" || first.GetTotal() != 3 {
+		t.Fatalf("first page = %v, %v; want two policies, a token and total 3", &first, err)
+	}
+	if err := dekFrame(t, s, "abacpolicy.List", &pb.ABACPolicyListRequest{PageSize: 2, PageToken: first.GetNextPageToken()}, &last); err != nil ||
+		len(last.GetPolicies()) != 1 || last.GetPolicies()[0].GetMetadata().GetName() != "c" ||
+		last.GetNextPageToken() != "" || last.GetTotal() != 3 {
+		t.Fatalf("last page = %v, %v; want c, no token and total 3", &last, err)
+	}
+}
+
 // TestHandlePolicy_ErrorsMapToTheSharedStatuses pins the wire status of
 // every refusal the handlers return.
 func TestHandlePolicy_ErrorsMapToTheSharedStatuses(t *testing.T) {
@@ -138,6 +160,8 @@ func TestHandlePolicy_ErrorsMapToTheSharedStatuses(t *testing.T) {
 		{"get missing", "abacpolicy.Get", &pb.ABACPolicyRequest{Name: "missing"}, &out, wire.StatusNotFound},
 		{"get cross tenant", "abacpolicy.Get", &pb.ABACPolicyRequest{TenantId: "globex", Name: "p"}, &out, wire.StatusPermissionDenied},
 		{"list cross tenant", "abacpolicy.List", &pb.ABACPolicyListRequest{TenantId: "globex"}, &list, wire.StatusPermissionDenied},
+		{"list bad token", "abacpolicy.List", &pb.ABACPolicyListRequest{PageToken: "%%"}, &list, wire.StatusInvalidArgument},
+		{"list negative size", "abacpolicy.List", &pb.ABACPolicyListRequest{PageSize: -1}, &list, wire.StatusInvalidArgument},
 		{"update missing", "abacpolicy.Update", quicTestPolicy("missing", nil), &out, wire.StatusNotFound},
 		{"delete missing", "abacpolicy.Delete", &pb.ABACPolicyRequest{Name: "missing"}, &out, wire.StatusNotFound},
 	}
@@ -184,8 +208,8 @@ func (u unencodablePolicyService) GetPolicy(context.Context, string, string) (*a
 	return u.unencodable(), nil
 }
 
-func (u unencodablePolicyService) ListPolicies(context.Context, string) ([]*abac.Policy, error) {
-	return []*abac.Policy{u.unencodable()}, nil
+func (u unencodablePolicyService) ListPolicies(context.Context, string, string, int) (*service.PolicyPage, error) {
+	return &service.PolicyPage{Policies: []*abac.Policy{u.unencodable()}, Total: 1}, nil
 }
 
 // TestHandlePolicy_RefusesUnencodableResponse pins that a stored document

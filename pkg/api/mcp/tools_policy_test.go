@@ -111,6 +111,28 @@ func TestPolicyToolsLifecycle(t *testing.T) {
 	}
 }
 
+// TestPolicyListToolPages lists more policies than the page size: one page
+// with the total and a token, and the token returns the rest once.
+func TestPolicyListToolPages(t *testing.T) {
+	svc := newTestPolicyService(t)
+	ctx := tenant.WithTenantID(context.Background(), "acme")
+	for _, name := range []string{"c", "a", "b"} {
+		var created abac.Policy
+		if err := dekCall(t, ctx, handlePolicyCreate(svc), map[string]any{"policy": mcpPolicyJSON(name, "")}, &created); err != nil {
+			t.Fatalf("create %s: %v", name, err)
+		}
+	}
+	var first, last policyListResult
+	if err := dekCall(t, ctx, handlePolicyList(svc), map[string]any{"page_size": 2}, &first); err != nil ||
+		len(first.Policies) != 2 || first.NextPageToken == "" || first.Total != 3 {
+		t.Fatalf("first page = %+v, %v; want two policies, a token and total 3", first, err)
+	}
+	if err := dekCall(t, ctx, handlePolicyList(svc), map[string]any{"page_size": 2, "page_token": first.NextPageToken}, &last); err != nil ||
+		len(last.Policies) != 1 || last.Policies[0].Metadata.Name != "c" || last.NextPageToken != "" || last.Total != 3 {
+		t.Fatalf("last page = %+v, %v; want c, no token and total 3", last, err)
+	}
+}
+
 // TestPolicyToolErrorsCarryTheSharedClassification holds each refusal to
 // the wire code the other transports give it.
 func TestPolicyToolErrorsCarryTheSharedClassification(t *testing.T) {
@@ -132,6 +154,8 @@ func TestPolicyToolErrorsCarryTheSharedClassification(t *testing.T) {
 		{"create cross tenant", handlePolicyCreate(svc), map[string]any{"policy": strings.Replace(mcpPolicyJSON("q", ""), `"name":"q"`, `"name":"q","tenant":"globex"`, 1)}, wire.CodePermissionDenied},
 		{"get missing", handlePolicyGet(svc), map[string]any{"name": "missing"}, wire.CodeNotFound},
 		{"list cross tenant", handlePolicyList(svc), map[string]any{"tenant_id": "globex"}, wire.CodePermissionDenied},
+		{"list bad token", handlePolicyList(svc), map[string]any{"page_token": "%%"}, wire.CodeInvalidArgument},
+		{"list negative size", handlePolicyList(svc), map[string]any{"page_size": -1}, wire.CodeInvalidArgument},
 		{"update bad json", handlePolicyUpdate(svc), map[string]any{"policy": "["}, wire.CodeInvalidArgument},
 		{"update missing", handlePolicyUpdate(svc), map[string]any{"policy": mcpPolicyJSON("missing", "")}, wire.CodeNotFound},
 		{"delete missing", handlePolicyDelete(svc), map[string]any{"name": "missing"}, wire.CodeNotFound},

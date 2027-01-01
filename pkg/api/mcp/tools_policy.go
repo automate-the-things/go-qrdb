@@ -37,7 +37,9 @@ const policyDocumentArg = "The ABAC policy document (apiVersion, kind, metadata,
 // policyListResult is the qrdb_abac_policy_list result, the shape of the
 // REST list response.
 type policyListResult struct {
-	Policies []*abac.Policy `json:"policies"`
+	Policies      []*abac.Policy `json:"policies"`
+	NextPageToken string         `json:"next_page_token,omitempty"`
+	Total         int64          `json:"total"`
 }
 
 // policyTools returns the qrdb_abac_policy_* tools over the tenant ABAC
@@ -97,21 +99,22 @@ func handlePolicyGet(svc service.PolicyServicer) mcpserver.ToolHandlerFunc {
 
 func toolPolicyList() mcp.Tool {
 	return mcp.NewTool("qrdb_abac_policy_list",
-		mcp.WithDescription("List every ABAC policy document the tenant holds, sorted by name."),
+		mcp.WithDescription("List one page of the ABAC policy documents the tenant holds, sorted by name, with the total and, when more follow, next_page_token."),
 		mcp.WithString("tenant_id", mcp.Description(policyTenantArg)),
+		mcp.WithNumber("page_size", mcp.Description("Policies per page. 0 or absent uses the server default.")),
+		mcp.WithString("page_token", mcp.Description("The next_page_token of the previous page. Absent for the first page.")),
 	)
 }
 
 func handlePolicyList(svc service.PolicyServicer) mcpserver.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		policies, err := svc.ListPolicies(ctx, mcp.ParseString(req, "tenant_id", ""))
+		page, err := svc.ListPolicies(ctx, mcp.ParseString(req, "tenant_id", ""),
+			mcp.ParseString(req, "page_token", ""), mcp.ParseInt(req, "page_size", 0))
 		if err != nil {
 			return nil, &ToolError{Tool: "qrdb_abac_policy_list", Err: err}
 		}
-		if policies == nil {
-			policies = []*abac.Policy{}
-		}
-		return toolJSONResult("qrdb_abac_policy_list", policyListResult{Policies: policies})
+		return toolJSONResult("qrdb_abac_policy_list",
+			policyListResult{Policies: page.Policies, NextPageToken: page.NextPageToken, Total: page.Total})
 	}
 }
 

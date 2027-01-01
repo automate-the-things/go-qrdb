@@ -68,15 +68,16 @@ func (b *ABACPolicyBinding) Get(tenantID, name string) (*sdk.ABACPolicy, error) 
 	return p, nil
 }
 
-// List returns every policy the tenant holds.
-func (b *ABACPolicyBinding) List(tenantID string) (*transport.ABACPolicyListResponse, error) {
+// List returns one page of the tenant's policies. A pageSize of 0 is the
+// server default and an empty pageToken the first page.
+func (b *ABACPolicyBinding) List(tenantID string, pageSize int32, pageToken string) (*transport.ABACPolicyListResponse, error) {
 	cl, err := b.conn.loadClient()
 	if err != nil {
 		b.logger.Error("List failed", "error", err)
 		return nil, err
 	}
 	resp, err := cl.ABACPolicies().ListABACPolicies(context.Background(),
-		&transport.ABACPolicyListRequest{TenantID: tenantID})
+		&transport.ABACPolicyListRequest{TenantID: tenantID, PageSize: pageSize, PageToken: pageToken})
 	if err != nil {
 		b.logger.Error("List failed", "error", err)
 		return nil, err

@@ -219,9 +219,12 @@ func TestFromProto_EmptyMessage(t *testing.T) {
 func TestListRoundTrip(t *testing.T) {
 	in := []*abac.Policy{fullPolicy(nil), fullPolicy(boolPtr(false))}
 	in[1].Metadata.Name = "second"
-	resp, err := ListToProto(in)
+	resp, err := ListToProto(in, "next", 9)
 	if err != nil {
 		t.Fatalf("ListToProto: %v", err)
+	}
+	if resp.GetNextPageToken() != "next" || resp.GetTotal() != 9 {
+		t.Fatalf("ListToProto = token %q total %d, want next and 9", resp.GetNextPageToken(), resp.GetTotal())
 	}
 	out, err := ListFromProto(resp)
 	if err != nil {
@@ -230,7 +233,7 @@ func TestListRoundTrip(t *testing.T) {
 	if !reflect.DeepEqual(in, out) {
 		t.Fatalf("list round trip changed the documents")
 	}
-	empty, err := ListToProto(nil)
+	empty, err := ListToProto(nil, "", 0)
 	if err != nil || empty.Policies == nil || len(empty.Policies) != 0 {
 		t.Fatalf("ListToProto(nil) = %v, %v; want an empty list", empty, err)
 	}
@@ -244,7 +247,7 @@ func TestListRoundTrip(t *testing.T) {
 func TestListConversionsPropagateErrors(t *testing.T) {
 	bad := fullPolicy(nil)
 	bad.Spec.Subjects.Match = map[string]interface{}{"bad": make(chan int)}
-	if _, err := ListToProto([]*abac.Policy{fullPolicy(nil), bad}); err == nil {
+	if _, err := ListToProto([]*abac.Policy{fullPolicy(nil), bad}, "", 2); err == nil {
 		t.Fatal("ListToProto accepted an unencodable element")
 	}
 	resp := &pb.ABACPolicyListResponse{Policies: []*pb.ABACPolicy{{Metadata: &pb.ABACPolicyMetadata{Created: "never"}}}}

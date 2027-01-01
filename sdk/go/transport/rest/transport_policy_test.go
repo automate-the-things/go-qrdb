@@ -53,6 +53,10 @@ func TestRESTPolicy_EveryVerbHitsItsRoute(t *testing.T) {
 			writeJSON(w, map[string]any{"policies": nil})
 			return
 		}
+		if q := r.URL.Query(); q.Get("page_size") == "2" && q.Get("page_token") == "tok/1" {
+			writeJSON(w, map[string]any{"policies": []*abac.Policy{doc}, "next_page_token": "tok-2", "total": 7})
+			return
+		}
 		writeJSON(w, &transport.ABACPolicyListResponse{Policies: []*abac.Policy{doc}})
 	})
 	rs.handle(exactPath(http.MethodDelete, "/v1/abac/policies/a b"), func(w http.ResponseWriter, _ *http.Request) {
@@ -71,6 +75,10 @@ func TestRESTPolicy_EveryVerbHitsItsRoute(t *testing.T) {
 	}
 	if l, err := rt.ListABACPolicies(ctx, &transport.ABACPolicyListRequest{TenantID: "empty"}); err != nil || l.Policies == nil {
 		t.Errorf("empty list = %#v, %v, want an empty array", l, err)
+	}
+	if l, err := rt.ListABACPolicies(ctx, &transport.ABACPolicyListRequest{PageSize: 2, PageToken: "tok/1"}); err != nil ||
+		len(l.Policies) != 1 || l.NextPageToken != "tok-2" || l.Total != 7 {
+		t.Errorf("page = %+v, %v, want the next token tok-2 and total 7", l, err)
 	}
 	if p, err := rt.UpdateABACPolicy(ctx, doc); err != nil || p.Metadata.Name != "a b" {
 		t.Errorf("update = %+v, %v", p, err)

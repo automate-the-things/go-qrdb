@@ -170,9 +170,14 @@ func FromProto(m *pb.ABACPolicy) (*abac.Policy, error) {
 	}, nil
 }
 
-// ListToProto converts a list of policy documents to the gRPC list response.
-func ListToProto(policies []*abac.Policy) (*pb.ABACPolicyListResponse, error) {
-	out := &pb.ABACPolicyListResponse{Policies: make([]*pb.ABACPolicy, 0, len(policies))}
+// ListToProto converts one page of policy documents, the token of the next
+// page and the total to the gRPC list response.
+func ListToProto(policies []*abac.Policy, nextPageToken string, total int64) (*pb.ABACPolicyListResponse, error) {
+	out := &pb.ABACPolicyListResponse{
+		Policies:      make([]*pb.ABACPolicy, 0, len(policies)),
+		NextPageToken: nextPageToken,
+		Total:         total,
+	}
 	for _, p := range policies {
 		m, err := ToProto(p)
 		if err != nil {

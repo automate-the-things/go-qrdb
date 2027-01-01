@@ -28,16 +28,26 @@ type ABACPolicyRequest struct {
 	Name     string `json:"name"`
 }
 
-// ABACPolicyListRequest names the tenant whose policies are listed. An
-// empty TenantID is the caller's own tenant.
+// ABACPolicyListRequest names the tenant whose policies are listed, and the
+// page. An empty TenantID is the caller's own tenant.
 type ABACPolicyListRequest struct {
 	TenantID string `json:"tenant_id,omitempty"`
+	// PageSize is the number of policies per page. 0 uses the server default;
+	// a value above the server maximum is served at the maximum.
+	PageSize int32 `json:"page_size,omitempty"`
+	// PageToken is the previous response's NextPageToken; empty for the
+	// first page.
+	PageToken string `json:"page_token,omitempty"`
 }
 
-// ABACPolicyListResponse carries a tenant's policy documents, sorted by
-// name.
+// ABACPolicyListResponse carries one page of a tenant's policy documents,
+// sorted by name.
 type ABACPolicyListResponse struct {
 	Policies []*abac.Policy `json:"policies"`
+	// NextPageToken resumes the listing; empty on the last page.
+	NextPageToken string `json:"next_page_token,omitempty"`
+	// Total is the number of policies the tenant holds, whatever the page.
+	Total int64 `json:"total"`
 }
 
 // ABACPolicyClient manages the caller's tenant ABAC policy documents.
@@ -57,7 +67,8 @@ type ABACPolicyClient interface {
 	// GetABACPolicy returns one stored policy document, or NotFound.
 	GetABACPolicy(ctx context.Context, req *ABACPolicyRequest) (*abac.Policy, error)
 
-	// ListABACPolicies returns every policy document the tenant holds.
+	// ListABACPolicies returns one page of the tenant's policy documents,
+	// sorted by name, with the total. Follow NextPageToken for the rest.
 	ListABACPolicies(ctx context.Context, req *ABACPolicyListRequest) (*ABACPolicyListResponse, error)
 
 	// UpdateABACPolicy replaces an existing policy's document, named by its

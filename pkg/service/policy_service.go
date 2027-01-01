@@ -15,9 +15,11 @@
 package service
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -51,6 +53,30 @@ const maxPolicyCreateAttempts = 32
 // maxPolicyNameLen bounds a policy name, which is also a key segment.
 const maxPolicyNameLen = 253
 
+// The page sizes of ListPolicies are those of the tenant listing.
+const (
+	// DefaultPolicyPageSize is the page size ListPolicies uses for 0.
+	DefaultPolicyPageSize = tenant.DefaultDeletedTenantsPageSize
+
+	// MaxPolicyPageSize is the largest page ListPolicies returns.
+	MaxPolicyPageSize = tenant.MaxDeletedTenantsPageSize
+)
+
+// PolicyPage is one page of a tenant's ABAC policies, in ascending name
+// order.
+type PolicyPage struct {
+	// Policies holds this page's documents; empty, never nil.
+	Policies []*abac.Policy
+
+	// NextPageToken resumes the listing after this page. It is empty on the
+	// last page. It is opaque: callers pass it back unchanged.
+	NextPageToken string
+
+	// Total is the number of policies the tenant held when this page was
+	// read, whatever the page.
+	Total int64
+}
+
 // PolicyServicer manages ABAC policy documents (pkg/auth/abac.Policy) as
 // tenant-scoped records stored in qrdb. Every transport's policy endpoints
 // delegate to it.
@@ -78,9 +104,13 @@ type PolicyServicer interface {
 	// *PolicyNotFoundError.
 	GetPolicy(ctx context.Context, tenantID, name string) (*abac.Policy, error)
 
-	// ListPolicies returns every policy document the tenant holds, sorted
-	// by name.
-	ListPolicies(ctx context.Context, tenantID string) ([]*abac.Policy, error)
+	// ListPolicies returns one page of the tenant's policy documents, sorted
+	// by name. pageToken is the previous page's NextPageToken, empty for the
+	// first page. A pageSize of 0 is DefaultPolicyPageSize and one above
+	// MaxPolicyPageSize is served at that maximum. A negative pageSize, or a
+	// pageToken that is not one of this tenant's listing, is refused with
+	// *tenant.InvalidPageRequestError.
+	ListPolicies(ctx context.Context, tenantID, pageToken string, pageSize int) (*PolicyPage, error)
 
 	// UpdatePolicy replaces an existing policy's document as a guarded
 	// swap, keeping its creation time. It returns *PolicyNotFoundError when
@@ -252,9 +282,25 @@ func (s *PolicyService) GetPolicy(ctx context.Context, tenantID, name string) (*
 	return decodePolicy(target, policyKey(name), data)
 }
 
-// ListPolicies implements PolicyServicer.
-func (s *PolicyService) ListPolicies(ctx context.Context, tenantID string) ([]*abac.Policy, error) {
+// policyRecord is one stored policy, not yet decoded.
+type policyRecord struct {
+	key   string
+	value []byte
+}
+
+// ListPolicies implements PolicyServicer. One scan of the tenant's policies
+// counts them all and keeps only the records of the page, plus one that
+// tells whether another page follows.
+func (s *PolicyService) ListPolicies(ctx context.Context, tenantID, pageToken string, pageSize int) (*PolicyPage, error) {
 	target, err := policyTenant(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	size, err := policyPageSize(pageSize)
+	if err != nil {
+		return nil, err
+	}
+	after, err := decodePolicyPageToken(target, pageToken)
 	if err != nil {
 		return nil, err
 	}
@@ -262,20 +308,73 @@ func (s *PolicyService) ListPolicies(ctx context.Context, tenantID string) ([]*a
 	if err != nil {
 		return nil, err
 	}
-	policies := make([]*abac.Policy, 0)
+	page := &PolicyPage{}
+	var records []policyRecord
 	err = store.Scan(ctx, policyKeyPrefix, func(key string, value []byte) error {
-		p, derr := decodePolicy(target, key, value)
-		if derr != nil {
-			return derr
+		page.Total++
+		if after != "" && key <= policyKey(after) {
+			return nil
 		}
-		policies = append(policies, p)
+		// Not every store scans in key order, so each record is placed.
+		at, _ := slices.BinarySearchFunc(records, key, func(r policyRecord, k string) int { return strings.Compare(r.key, k) })
+		if at > size {
+			return nil
+		}
+		records = slices.Insert(records, at, policyRecord{key: key, value: bytes.Clone(value)})
+		records = records[:min(len(records), size+1)]
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	sort.Slice(policies, func(i, j int) bool { return policies[i].Metadata.Name < policies[j].Metadata.Name })
-	return policies, nil
+	more := len(records) > size
+	records = records[:min(len(records), size)]
+	page.Policies = make([]*abac.Policy, 0, len(records))
+	for _, r := range records {
+		p, err := decodePolicy(target, r.key, r.value)
+		if err != nil {
+			return nil, err
+		}
+		page.Policies = append(page.Policies, p)
+	}
+	if more {
+		page.NextPageToken = encodePolicyPageToken(target, page.Policies[size-1].Metadata.Name)
+	}
+	return page, nil
+}
+
+// policyPageSize resolves a requested page size: negative is refused, 0 is
+// the default, and anything above the maximum is served at the maximum.
+func policyPageSize(size int) (int, error) {
+	if size < 0 {
+		return 0, &tenant.InvalidPageRequestError{Field: "page_size", Reason: "must not be negative"}
+	}
+	if size == 0 {
+		return DefaultPolicyPageSize, nil
+	}
+	return min(size, MaxPolicyPageSize), nil
+}
+
+// encodePolicyPageToken returns the token that resumes tenantID's listing
+// after the policy named last. It names the tenant, so that a token taken
+// from another tenant's listing is refused rather than read as a position
+// in this one. A policy name holds no '/', so the last one ends the tenant.
+func encodePolicyPageToken(tenantID, last string) string {
+	return base64.RawURLEncoding.EncodeToString([]byte(tenantID + "/" + last))
+}
+
+// decodePolicyPageToken returns the policy name a token resumes after, and
+// "" for the empty token of the first page.
+func decodePolicyPageToken(tenantID, token string) (string, error) {
+	if token == "" {
+		return "", nil
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(token)
+	at := strings.LastIndexByte(string(raw), '/')
+	if err != nil || at < 0 || string(raw[:at]) != tenantID || validatePolicyName(string(raw[at+1:])) != nil {
+		return "", &tenant.InvalidPageRequestError{Field: "page_token", Reason: "not a valid page token for this listing"}
+	}
+	return string(raw[at+1:]), nil
 }
 
 // UpdatePolicy implements PolicyServicer.

@@ -52,7 +52,7 @@ func DecodeList(method string, resp *pb.ABACPolicyListResponse) (*transport.ABAC
 	if err != nil {
 		return nil, &transport.RequestError{Method: method, Err: err}
 	}
-	return &transport.ABACPolicyListResponse{Policies: policies}, nil
+	return &transport.ABACPolicyListResponse{Policies: policies, NextPageToken: resp.GetNextPageToken(), Total: resp.GetTotal()}, nil
 }
 
 // Request converts a request naming one policy.
@@ -62,7 +62,7 @@ func Request(req *transport.ABACPolicyRequest) *pb.ABACPolicyRequest {
 
 // ListRequest converts a list request.
 func ListRequest(req *transport.ABACPolicyListRequest) *pb.ABACPolicyListRequest {
-	return &pb.ABACPolicyListRequest{TenantId: req.TenantID}
+	return &pb.ABACPolicyListRequest{TenantId: req.TenantID, PageSize: req.PageSize, PageToken: req.PageToken}
 }
 
 // NilRequest is the error every policy method returns for a nil request.
@@ -94,7 +94,7 @@ func (c Caller) Get(ctx context.Context, req *transport.ABACPolicyRequest) (*aba
 	return Decode("GetABACPolicy", resp)
 }
 
-// List returns every policy the tenant holds.
+// List returns one page of the tenant's policies.
 func (c Caller) List(ctx context.Context, req *transport.ABACPolicyListRequest) (*transport.ABACPolicyListResponse, error) {
 	if req == nil {
 		return nil, NilRequest("ListABACPolicies")

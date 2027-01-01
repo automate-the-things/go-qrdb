@@ -146,19 +146,29 @@ describe('ABAC policies REST contract', () => {
 
     it('list unwraps policies and keeps each document verbatim', async () => {
         const client = await connectedClient();
-        const { calls } = installRouter({ 'GET /v1/abac/policies': { body: { policies: [STORED] } } });
-        const got = await client.abacPolicies.list('acme');
+        const { calls } = installRouter({ 'GET /v1/abac/policies': { body: { policies: [STORED], total: 1 } } });
+        const got = await client.abacPolicies.list({ tenantId: 'acme' });
         expect(calls[0].method).toBe('GET');
         expect(calls[0].path).toBe('/v1/abac/policies');
         expect(query(calls[0])).toEqual({ tenant_id: 'acme' });
-        expect(got).toEqual([STORED]);
-        expect(isABACPolicyEnabled(got[0])).toBe(false);
+        expect(got).toEqual({ policies: [STORED], total: 1 });
+        expect(isABACPolicyEnabled(got.policies[0])).toBe(false);
+    });
+
+    it('list sends the page size and token and returns the next token and the total', async () => {
+        const client = await connectedClient();
+        const { calls } = installRouter({
+            'GET /v1/abac/policies': { body: { policies: [STORED], next_page_token: 'tok-2', total: 7 } },
+        });
+        const got = await client.abacPolicies.list({ pageSize: 1, pageToken: 'tok-1' });
+        expect(query(calls[0])).toEqual({ page_size: '1', page_token: 'tok-1' });
+        expect(got).toEqual({ policies: [STORED], nextPageToken: 'tok-2', total: 7 });
     });
 
     it('list tolerates a null policies array', async () => {
         const client = await connectedClient();
-        installRouter({ 'GET /v1/abac/policies': { body: { policies: null } } });
-        expect(await client.abacPolicies.list()).toEqual([]);
+        installRouter({ 'GET /v1/abac/policies': { body: { policies: null, total: 0 } } });
+        expect(await client.abacPolicies.list()).toEqual({ policies: [], total: 0 });
     });
 
     it('update puts the document to its own name', async () => {

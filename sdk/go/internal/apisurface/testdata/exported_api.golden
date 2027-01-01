@@ -8270,9 +8270,13 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.ABACPolicyClient.GetABACPolicy	me
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ABACPolicyClient.ListABACPolicies	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.ABACPolicyListRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ABACPolicyListResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ABACPolicyClient.UpdateABACPolicy	method(ctx context.Context, policy *github.com/jeremyhahn/go-qrdb/pkg/auth/abac.Policy) (*github.com/jeremyhahn/go-qrdb/pkg/auth/abac.Policy, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ABACPolicyListRequest	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.ABACPolicyListRequest.PageSize	field int32 `json:"page_size,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.ABACPolicyListRequest.PageToken	field string `json:"page_token,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ABACPolicyListRequest.TenantID	field string `json:"tenant_id,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ABACPolicyListResponse	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.ABACPolicyListResponse.NextPageToken	field string `json:"next_page_token,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ABACPolicyListResponse.Policies	field []*github.com/jeremyhahn/go-qrdb/pkg/auth/abac.Policy `json:"policies"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.ABACPolicyListResponse.Total	field int64 `json:"total"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ABACPolicyRequest	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ABACPolicyRequest.Name	field string `json:"name"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ABACPolicyRequest.TenantID	field string `json:"tenant_id,omitempty"`
@@ -13118,7 +13122,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/policywire.Encode	func(method str
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/policywire.FromProto	func(m *github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1.ABACPolicy) (*github.com/jeremyhahn/go-qrdb/pkg/auth/abac.Policy, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/policywire.ListFromProto	func(resp *github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1.ABACPolicyListResponse) ([]*github.com/jeremyhahn/go-qrdb/pkg/auth/abac.Policy, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/policywire.ListRequest	func(req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.ABACPolicyListRequest) *github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1.ABACPolicyListRequest
-github.com/jeremyhahn/go-qrdb/sdk/go/transport/policywire.ListToProto	func(policies []*github.com/jeremyhahn/go-qrdb/pkg/auth/abac.Policy) (*github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1.ABACPolicyListResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/policywire.ListToProto	func(policies []*github.com/jeremyhahn/go-qrdb/pkg/auth/abac.Policy, nextPageToken string, total int64) (*github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1.ABACPolicyListResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/policywire.MatchEncodingError	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/policywire.MatchEncodingError.Err	field error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/policywire.MatchEncodingError.Error	method (*T)() string

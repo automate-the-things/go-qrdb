@@ -205,9 +205,9 @@ func TestPolicyQuota_InterleavedCreateCountsAgain(t *testing.T) {
 	store.between = func() { mustCreatePolicies(t, svc, ctx, "winner") }
 	_, err = svc.CreatePolicy(ctx, testPolicy("loser", nil))
 	requirePolicyQuotaExceeded(t, err, 1, 1)
-	list, err := svc.ListPolicies(ctx, "")
-	if err != nil || len(list) != 1 || list[0].Metadata.Name != "winner" {
-		t.Fatalf("policies = %v, %v; want only the winner", list, err)
+	page, err := svc.ListPolicies(ctx, "", "", 0)
+	if err != nil || len(page.Policies) != 1 || page.Policies[0].Metadata.Name != "winner" {
+		t.Fatalf("policies = %+v, %v; want only the winner", page, err)
 	}
 }
 
@@ -233,12 +233,12 @@ func TestPolicyQuota_ConcurrentCreatesHoldTheCap(t *testing.T) {
 		}
 		requirePolicyQuotaExceeded(t, err, limit, limit)
 	}
-	list, err := svc.ListPolicies(ctx, "")
+	page, err := svc.ListPolicies(ctx, "", "", 0)
 	if err != nil {
 		t.Fatalf("ListPolicies: %v", err)
 	}
-	if created != limit || len(list) != limit {
-		t.Fatalf("created %d, stored %d, want %d of each", created, len(list), limit)
+	if created != limit || page.Total != limit {
+		t.Fatalf("created %d, stored %d, want %d of each", created, page.Total, limit)
 	}
 }
 

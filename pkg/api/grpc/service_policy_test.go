@@ -132,6 +132,26 @@ func TestABACPolicyRPCsRoundTrip(t *testing.T) {
 	}
 }
 
+// TestListABACPoliciesPages lists more policies than the page size: one
+// page with the total and a token, and the token returns the rest once.
+func TestListABACPoliciesPages(t *testing.T) {
+	s, ctx := newPolicyServiceServer(t)
+	for _, name := range []string{"c", "a", "b"} {
+		if _, err := s.CreateABACPolicy(ctx, grpcTestPolicy(name, nil)); err != nil {
+			t.Fatalf("CreateABACPolicy %s: %v", name, err)
+		}
+	}
+	first, err := s.ListABACPolicies(ctx, &pb.ABACPolicyListRequest{PageSize: 2})
+	if err != nil || len(first.GetPolicies()) != 2 || first.GetNextPageToken() == "" || first.GetTotal() != 3 {
+		t.Fatalf("first page = %v, %v; want two policies, a token and total 3", first, err)
+	}
+	last, err := s.ListABACPolicies(ctx, &pb.ABACPolicyListRequest{PageSize: 2, PageToken: first.GetNextPageToken()})
+	if err != nil || len(last.GetPolicies()) != 1 || last.GetPolicies()[0].GetMetadata().GetName() != "c" ||
+		last.GetNextPageToken() != "" || last.GetTotal() != 3 {
+		t.Fatalf("last page = %v, %v; want c, no token and total 3", last, err)
+	}
+}
+
 // TestABACPolicyRPCsMapRefusals pins the status code of every service
 // refusal the handlers render.
 func TestABACPolicyRPCsMapRefusals(t *testing.T) {
@@ -160,6 +180,8 @@ func TestABACPolicyRPCsMapRefusals(t *testing.T) {
 		{"get bad name", second(s.GetABACPolicy(ctx, &pb.ABACPolicyRequest{Name: "a/b"})), codes.InvalidArgument},
 		{"get cross tenant", second(s.GetABACPolicy(ctx, &pb.ABACPolicyRequest{TenantId: "globex", Name: "p"})), codes.PermissionDenied},
 		{"list cross tenant", second(s.ListABACPolicies(ctx, &pb.ABACPolicyListRequest{TenantId: "globex"})), codes.PermissionDenied},
+		{"list bad token", second(s.ListABACPolicies(ctx, &pb.ABACPolicyListRequest{PageToken: "%%"})), codes.InvalidArgument},
+		{"list negative size", second(s.ListABACPolicies(ctx, &pb.ABACPolicyListRequest{PageSize: -1})), codes.InvalidArgument},
 		{"update missing", second(s.UpdateABACPolicy(ctx, grpcTestPolicy("missing", nil))), codes.NotFound},
 		{"update bad match", second(s.UpdateABACPolicy(ctx, badMatch)), codes.InvalidArgument},
 		{"delete missing", second(s.DeleteABACPolicy(ctx, &pb.ABACPolicyRequest{Name: "missing"})), codes.NotFound},
@@ -220,8 +242,8 @@ func (u unencodablePolicyService) GetPolicy(context.Context, string, string) (*a
 	return u.unencodable(), nil
 }
 
-func (u unencodablePolicyService) ListPolicies(context.Context, string) ([]*abac.Policy, error) {
-	return []*abac.Policy{u.unencodable()}, nil
+func (u unencodablePolicyService) ListPolicies(context.Context, string, string, int) (*service.PolicyPage, error) {
+	return &service.PolicyPage{Policies: []*abac.Policy{u.unencodable()}, Total: 1}, nil
 }
 
 // TestABACPolicyRPCsRefuseUnencodableResponse pins that a stored document

@@ -99,6 +99,30 @@ func TestTransportPolicy_LifecycleOverTheSocket(t *testing.T) {
 	}
 }
 
+// TestTransportPolicy_ListPages lists more policies than the page size: one
+// page with the total and a token, and the token returns the rest once.
+func TestTransportPolicy_ListPages(t *testing.T) {
+	tr := connectPolicyTransport(t)
+	ctx := context.Background()
+	for _, name := range []string{"c", "a", "b"} {
+		if _, err := tr.CreateABACPolicy(ctx, unixTestPolicy(name, nil)); err != nil {
+			t.Fatalf("create %s: %v", name, err)
+		}
+	}
+	first, err := tr.ListABACPolicies(ctx, &transport.ABACPolicyListRequest{PageSize: 2})
+	if err != nil || len(first.Policies) != 2 || first.Policies[0].Metadata.Name != "a" || first.Policies[1].Metadata.Name != "b" ||
+		first.NextPageToken == "" || first.Total != 3 {
+		t.Fatalf("first page = %+v, %v; want a and b, a token and total 3", first, err)
+	}
+	last, err := tr.ListABACPolicies(ctx, &transport.ABACPolicyListRequest{PageSize: 2, PageToken: first.NextPageToken})
+	if err != nil || len(last.Policies) != 1 || last.Policies[0].Metadata.Name != "c" || last.NextPageToken != "" || last.Total != 3 {
+		t.Fatalf("last page = %+v, %v; want c, no token and total 3", last, err)
+	}
+	if _, err := tr.ListABACPolicies(ctx, &transport.ABACPolicyListRequest{PageToken: "%%"}); err == nil {
+		t.Fatal("a page token the server did not issue must be refused")
+	}
+}
+
 func TestTransportPolicy_CrossTenantNilAndClosed(t *testing.T) {
 	tr := connectPolicyTransport(t)
 	ctx := context.Background()

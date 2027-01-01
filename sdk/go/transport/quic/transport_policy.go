@@ -49,7 +49,7 @@ func (t *Transport) GetABACPolicy(ctx context.Context, req *transport.ABACPolicy
 	return policywire.Decode("GetABACPolicy", &resp)
 }
 
-// ListABACPolicies returns every policy the tenant holds.
+// ListABACPolicies returns one page of the tenant's policies.
 func (t *Transport) ListABACPolicies(ctx context.Context, req *transport.ABACPolicyListRequest) (*transport.ABACPolicyListResponse, error) {
 	if req == nil {
 		return nil, policywire.NilRequest("ListABACPolicies")

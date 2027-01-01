@@ -47,13 +47,20 @@ func (t *Transport) GetABACPolicy(ctx context.Context, req *transport.ABACPolicy
 	return &p, nil
 }
 
-// ListABACPolicies returns every policy the tenant holds.
+// ListABACPolicies returns one page of the tenant's policies.
 func (t *Transport) ListABACPolicies(ctx context.Context, req *transport.ABACPolicyListRequest) (*transport.ABACPolicyListResponse, error) {
 	if req == nil {
 		return nil, &transport.RequestError{Method: "ListABACPolicies", Err: &transport.NilRequestError{}}
 	}
+	args := tenantArgs(req.TenantID)
+	if req.PageSize != 0 {
+		args["page_size"] = req.PageSize
+	}
+	if req.PageToken != "" {
+		args["page_token"] = req.PageToken
+	}
 	var resp transport.ABACPolicyListResponse
-	if err := t.jsonTool(ctx, "ListABACPolicies", "qrdb_abac_policy_list", tenantArgs(req.TenantID), &resp); err != nil {
+	if err := t.jsonTool(ctx, "ListABACPolicies", "qrdb_abac_policy_list", args, &resp); err != nil {
 		return nil, err
 	}
 	if resp.Policies == nil {

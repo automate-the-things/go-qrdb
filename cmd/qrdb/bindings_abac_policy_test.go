@@ -111,11 +111,11 @@ func TestABACPolicyBinding_CallsTheClient(t *testing.T) {
 		t.Errorf("Get sent %+v, want tenant t1 name p1", fake.req)
 	}
 
-	if got, err := b.List("t2"); err != nil || got != list {
+	if got, err := b.List("t2", 5, "tok"); err != nil || got != list {
 		t.Errorf("List = %v, %v", got, err)
 	}
-	if fake.listReq == nil || fake.listReq.TenantID != "t2" {
-		t.Errorf("List sent %+v, want tenant t2", fake.listReq)
+	if fake.listReq == nil || *fake.listReq != (transport.ABACPolicyListRequest{TenantID: "t2", PageSize: 5, PageToken: "tok"}) {
+		t.Errorf("List sent %+v, want tenant t2, size 5 and the token", fake.listReq)
 	}
 
 	upd := &sdk.ABACPolicy{}
@@ -141,7 +141,7 @@ func TestABACPolicyBinding_ReturnsClientErrors(t *testing.T) {
 	if got, err := b.Get("", "p"); got != nil || !errors.Is(err, want) {
 		t.Errorf("Get = %v, %v", got, err)
 	}
-	if got, err := b.List(""); got != nil || !errors.Is(err, want) {
+	if got, err := b.List("", 0, ""); got != nil || !errors.Is(err, want) {
 		t.Errorf("List = %v, %v", got, err)
 	}
 	if got, err := b.Update(&sdk.ABACPolicy{}); got != nil || !errors.Is(err, want) {
@@ -163,7 +163,7 @@ func TestABACPolicyBinding_NotConnected(t *testing.T) {
 	_, err = b.Get("", "p")
 	assertNotConnected(t, err)
 
-	_, err = b.List("")
+	_, err = b.List("", 0, "")
 	assertNotConnected(t, err)
 
 	_, err = b.Update(&sdk.ABACPolicy{})

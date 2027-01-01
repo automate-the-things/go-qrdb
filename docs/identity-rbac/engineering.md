@@ -577,7 +577,14 @@ Invariants:
   as written, so `spec.enabled` keeps its presence (the gRPC message carries it
   as `optional bool`). The server sets `metadata.created` on create and
   `metadata.updated` on create and update; an update keeps `created`.
-- **List is sorted by name** and returns the whole set, unpaginated.
+- **List pages by name.** `ListPolicies` returns a `PolicyPage`: the policies
+  sorted by name, `NextPageToken` and `Total`. The page sizes are those of the
+  deleted-tenant listing (`DefaultPolicyPageSize`, `MaxPolicyPageSize`). One
+  scan counts every record and keeps those of the page plus one, and only the
+  page is decoded, so a corrupt record fails the page that holds it and no
+  other. The token carries the tenant and the last name; one that does not
+  decode, or that another tenant's listing issued, is
+  `*tenant.InvalidPageRequestError`.
 
 **The object-owner condition.** A policy limits an action to the object's
 owner with the built-in boolean `subject.owns_resource`

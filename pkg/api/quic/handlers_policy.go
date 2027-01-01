@@ -53,11 +53,11 @@ func (s *Server) handlePolicyList(ctx context.Context, payload []byte) ([]byte, 
 	if err := proto.Unmarshal(payload, &req); err != nil {
 		return nil, &UnmarshalError{Err: err}
 	}
-	policies, err := s.policySvc.ListPolicies(ctx, req.GetTenantId())
+	page, err := s.policySvc.ListPolicies(ctx, req.GetTenantId(), req.GetPageToken(), int(req.GetPageSize()))
 	if err != nil {
 		return nil, err
 	}
-	resp, err := policywire.ListToProto(policies)
+	resp, err := policywire.ListToProto(page.Policies, page.NextPageToken, page.Total)
 	if err != nil {
 		return nil, err
 	}
