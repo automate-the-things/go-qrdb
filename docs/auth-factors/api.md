@@ -264,6 +264,66 @@ Nil-check it anyway; the nil is not an error value. The same nil-check
 applies to `Factors()`, `Login()` and `Sessions()`, whose transport coverage
 is not this feature's claim to make.
 
+## In-process checks for a host (`sdk/go`)
+
+A process that embeds a node runs two of go-qrdb's own certificate checks
+itself. Neither has a wire call: both answer about the node they run in.
+
+### `embedded.NewMTLSFactorVerifier` — the built-in `mtls` verifier
+
+`embedded.NewMTLSFactorVerifier()` (package `sdk/go/transport/embedded`) returns
+the verifier the login ceremony runs for an `mtls` factor. A host that adds a
+rule of its own wraps it and registers the wrapper with
+`node.WithLoginFactorVerifier`; without one, the built-in verifier is
+registered.
+
+```go
+type certRule struct{ embedded.FactorVerifier }
+
+func (r certRule) Verify(ctx context.Context, f *auth.AuthFactor, c transport.VerifyChallenge) error {
+	if err := r.FactorVerifier.Verify(ctx, f, c); err != nil {
+		return err // *embedded.MTLSProofError or *auth.FactorRevokedError
+	}
+	return hostRule(ctx, f)
+}
+
+node.WithLoginFactorVerifier(certRule{embedded.NewMTLSFactorVerifier()})
+```
+
+The wrapper replaces the built-in verifier, so one that does not call it drops
+the proof of possession.
+
+### `Node.VerifyClientCertificate` — the check a listener makes
+
+`(*node.Node).VerifyClientCertificate(ctx, tenantID, chain)` reports whether the
+node admits `chain[0]` as a client certificate of `tenantID`. It runs the mTLS
+authenticator the node's listeners run: the chain to the node's client
+authorities, a delegation the certificate carries, revocation, and the tenant
+the certificate names under the node's trust domain. Then it compares that
+tenant with `tenantID`. `chain` is what the client presented, leaf first; the
+certificates after the leaf are intermediates, never a chain taken as verified.
+`nil` means admitted; everything else is a refusal:
+
+| Condition | Error |
+|---|---|
+| Empty chain | `sdk.ErrNoPeerCertificate` |
+| Empty `tenantID` | `sdk.ErrNoExpectedClientCertificateTenant` |
+| Nil or malformed certificate, unknown authority, expired, not for client authentication | `sdk.ErrInvalidClientCertificate` |
+| Not verified while the node could not read its client authorities in full | `*sdk.TrustStateUnavailableError` |
+| Revoked (a not-revoked answer is kept for `auth.revocation_cache_ttl`, as on a listener) | `sdk.ErrCertificateRevoked` |
+| Revocation state not readable | `*sdk.RevocationCheckError` |
+| Names no usable tenant, or one that does not exist | `*sdk.ClientCertificateTenantError` |
+| Names a tenant other than `tenantID` | `*sdk.ClientCertificateTenantError` wrapping `*sdk.ClientCertificateOtherTenantError` |
+| The tenant could not be looked up | `*sdk.ClientCertificateTenantLookupError` |
+| Signed by an authority that does not speak for the tenant it names | `*sdk.ClientCertificateIssuerMismatchError` |
+| Carries a delegation this node does not accept | `*sdk.DelegationRefusedError` |
+| Authentication disabled, node not started or closed | `node.ErrClientCertificateCheckNotWired` |
+| Quarantined node | the node's `Refusal()` |
+
+The call writes nothing. It covers the certificate only: it proves neither
+possession of the private key nor that an enabled account is bound to the
+certificate.
+
 ## PINs
 
 **PINs have no wire capability of their own.** They are set and verified as part
@@ -323,8 +383,11 @@ Enrolment data is stored as an **opaque blob**. qrdb never parses it.
 
 ### The `attest_*` metadata namespace is server-owned
 
-`metadata` is free-form with one exception: **any key beginning `attest_` is
-refused on `Add` and on `Rotate`, over every transport.**
+`metadata` is free-form with two exceptions: **any key beginning `attest_` or
+`passkey_` is refused on `Add` and on `Rotate`, over every transport.** This
+section is about `attest_*`; the refusal of `passkey_*` follows the same rules
+and is described under
+[the `passkey_*` namespace](#the-passkey_-metadata-namespace-is-server-owned).
 
 Those keys record what an enrolment ceremony actually *proved* about an
 authenticator — `hardware` only when an attestation chain verified against
@@ -371,6 +434,33 @@ The namespace is refused as *input* and always written as *output*:
   (`none`, `software`, `hardware`) with `ErrInvalidAttestation` before
   anything is written. The typed attestation is the only input.
 
+### The `passkey_*` metadata namespace is server-owned
+
+A passkey sign-in is verified against three values on the `fido2` factor:
+
+| Key | Value |
+|---|---|
+| `passkey_public_key` | the credential's COSE public key, base64 raw-URL without padding |
+| `passkey_flags` | the flags byte of the authenticator data at enrolment, decimal, 0 to 255 |
+| `passkey_sign_count` | the authenticator's signature counter, decimal, 32-bit unsigned |
+
+A caller who could set one would be choosing the key their own sign-in is
+checked with, so `Add` (with or without a condition) and `Rotate` refuse every
+key beginning `passkey_`, in any letter case, over every transport. The error is
+the one of an `attest_*` key and names the prefix `passkey_`.
+
+The host that ran the enrolment ceremony records them, in process, through
+`AddAttested` / `RotateAttested`:
+
+- The three keys are accepted in `metadata` on a `fido2` factor only. On another
+  factor type they are refused with `ErrReservedMetadata`, as is any other key
+  beginning `passkey_` and any other spelling of the three.
+- A value that is not in the form of the table is refused with
+  `ErrInvalidFactor` before anything is written.
+
+Each factor holds its own three values: a second passkey on the account does not
+change the first. They are returned with the rest of `metadata` on a read.
+
 ## Every call is scoped to the caller's tenant
 
 The user-side factor surface is per-tenant IAM, and the tenant is the store the
@@ -410,7 +500,7 @@ call is routed to rather than anything in the request:
 | Conditional add on a server composed over a store without compare-and-swap (never a production store) | 500 | `INTERNAL` — `ErrUserAuthFactorAtomicStoreRequired` |
 | Delete on a server composed over a store without a multi-key guarded batch (never a production store) | 500 | `INTERNAL` — `ErrUserAuthFactorBatchStoreRequired` |
 | Unknown factor type or method | 400 | `INVALID_ARGUMENT` |
-| Metadata key inside the server-owned `attest_*` namespace | 400 | `INVALID_ARGUMENT` — `ErrReservedMetadata` |
+| Metadata key inside the server-owned `attest_*` or `passkey_*` namespace | 400 | `INVALID_ARGUMENT` — `ErrReservedMetadata` |
 | Login tuple resolves to no factor | 404 | `NOT_FOUND` — `*auth.FactorNotFoundError` |
 | PIN shorter than 6 characters | 400 | `INVALID_ARGUMENT` — `pin.ErrPINTooShort` |
 | PIN does not verify | 401 | `UNAUTHENTICATED` — `pin.ErrPINInvalid` |

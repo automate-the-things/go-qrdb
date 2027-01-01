@@ -251,7 +251,7 @@ func TestRouteMappingGuard_RoutePermissions(t *testing.T) {
 		{"POST", "/index/create", permission.IndexCreate},
 		{"POST", "/index/drop", permission.IndexDrop},
 		{"GET", "/index/query", permission.IndexQuery},
-		{"GET", "/index/scan", permission.IndexScan},
+		{"POST", "/index/scan", permission.IndexScan},
 		{"GET", "/index/list", permission.IndexList},
 
 		// TimeSeries, including the per-metric family.

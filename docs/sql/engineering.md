@@ -197,7 +197,7 @@ field, which is why the projection guards it rather than assuming.
 
 | SQL | Service call |
 |-----|--------------|
-| `SELECT * FROM <collection>` | `collectionSvc.ListDocuments` |
+| `SELECT * FROM <collection>` | `collectionSvc.ListDocuments`, following the page token until the last page |
 | `INSERT INTO <collection> (_id, …) VALUES (N, …)` | `collectionSvc.InsertDocument` with `_id = N` — a **claim** |
 | `INSERT INTO <collection> (…) VALUES (…)` | `collectionSvc.InsertDocument` with no `_id` — an **allocation** |
 | `UPDATE <collection> SET … WHERE _id = N` | `GetDocument(N)` compared with the row read, then `UpsertDocument` guarded by its revision |

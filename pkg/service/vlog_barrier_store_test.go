@@ -39,6 +39,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
 )
 
@@ -55,14 +56,35 @@ type standaloneBarrierFixture struct {
 	ctx     context.Context
 	// wrap, when set, replaces the KV store the source hands out.
 	wrap func(kvstore.KVStore) kvstore.KVStore
+	// node is the node's own host, which the system tenant resolves to.
+	node dataFeatureHost
 }
 
-// standaloneBarrierResolver resolves no group for any tenant, as a
-// standalone node's resolver does for a barrier tenant, and is the
-// fixture's LogBarrierStoreSource.
+// dataFeatureHost is a Host that records the data features written to it, or
+// refuses each with err.
+type dataFeatureHost struct {
+	*mockHost
+	err      error
+	recorded []feature.Feature
+}
+
+func (h *dataFeatureHost) RecordDataFeature(_ uint64, f feature.Feature) error {
+	if h.err != nil {
+		return h.err
+	}
+	h.recorded = append(h.recorded, f)
+	return nil
+}
+
+// standaloneBarrierResolver resolves the system tenant to the node's host and
+// no group for any other, as a standalone node's resolver does for a barrier
+// tenant, and is the fixture's LogBarrierStoreSource.
 type standaloneBarrierResolver struct{ f *standaloneBarrierFixture }
 
 func (r *standaloneBarrierResolver) ResolveAuditShard(_ context.Context, tenantID string) (Host, uint64, error) {
+	if tenantID == tenantid.System {
+		return &r.f.node, 1, nil
+	}
 	return nil, 0, &BarrierStoreUnavailableError{TenantID: tenantID}
 }
 
@@ -214,6 +236,67 @@ func TestLogService_ServesABarrierTenantOnItsStandaloneBarrier(t *testing.T) {
 				t.Errorf("raw record %s holds %q in plaintext", k, e)
 			}
 		}
+	}
+}
+
+// A barrier tenant's standalone log store is under the node's data directory,
+// so its first write records verifiable-log data through the node's own host,
+// and a record that fails refuses the write before the store holds anything.
+func TestLogService_StandaloneBarrierWriteRecordsLogData(t *testing.T) {
+	refused := &featuregate.LedgerError{Op: "write", Path: "ledger", Err: errors.New("read-only")}
+	f := newStandaloneBarrierFixture(t)
+	f.node.err = refused
+	create := &CreateLogRequest{LogRef: barrierTenantRef, Origin: "example.test/vault/events", SigningKeyType: vlog.SignatureEd25519}
+	if _, err := f.svc.CreateLog(f.ctx, create); !errors.Is(err, refused) {
+		t.Fatalf("CreateLog whose feature cannot be recorded = %v, want the ledger's error", err)
+	}
+	listed, err := f.svc.ListLogs(f.ctx, &ListLogsRequest{Database: barrierTenantRef.Database})
+	if err != nil || len(listed.Logs) != 0 {
+		t.Fatalf("ListLogs after the refusal = %+v, %v; want no log", listed, err)
+	}
+	if len(f.node.recorded) != 0 {
+		t.Fatalf("a read recorded %v", f.node.recorded)
+	}
+
+	f.node.err = nil
+	f.createAndAppend(t, [][]byte{[]byte("one")})
+	for _, got := range f.node.recorded {
+		if got != featuregate.VerifiableLogData {
+			t.Fatalf("recorded %v, want only %s", f.node.recorded, featuregate.VerifiableLogData)
+		}
+	}
+	if len(f.node.recorded) == 0 {
+		t.Fatalf("the first write recorded nothing, want %s", featuregate.VerifiableLogData)
+	}
+}
+
+// A barrier database's logs are in its parent's group: a write records
+// verifiable-log data through that group's host first, and one whose record
+// fails leaves no log.
+func TestLogService_BarrierDatabaseWriteRecordsLogData(t *testing.T) {
+	mgr := newBarrierDatabaseManager(t, t.TempDir())
+	refused := &featuregate.LedgerError{Op: "write", Path: "ledger", Err: errors.New("read-only")}
+	host := &dataFeatureHost{mockHost: newFenceGroup(t).host(t), err: refused}
+	svc, err := NewLogService(LogServiceConfig{Resolver: &fixedShardResolver{host: host, shardID: 1}, Databases: mgr})
+	if err != nil {
+		t.Fatalf("NewLogService: %v", err)
+	}
+	mgr.SetLogReclaimer(svc.(*logService))
+	create := &CreateLogRequest{LogRef: LogRef{Database: "secure", Log: "events"}, Origin: "acme/secure/events", SigningKeyType: vlog.SignatureEd25519}
+	if _, err := svc.CreateLog(acmeCtx(), create); !errors.Is(err, refused) {
+		t.Fatalf("CreateLog whose feature cannot be recorded = %v, want the ledger's error", err)
+	}
+	listed, err := svc.ListLogs(acmeCtx(), &ListLogsRequest{Database: "secure"})
+	if err != nil || len(listed.Logs) != 0 {
+		t.Fatalf("ListLogs after the refusal = %+v, %v; want no log", listed, err)
+	}
+
+	host.err = nil
+	if _, err := svc.CreateLog(acmeCtx(), create); err != nil {
+		t.Fatalf("CreateLog: %v", err)
+	}
+	if len(host.recorded) == 0 || host.recorded[0] != featuregate.VerifiableLogData {
+		t.Fatalf("the first write recorded %v, want %s", host.recorded, featuregate.VerifiableLogData)
 	}
 }
 
