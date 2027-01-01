@@ -148,8 +148,8 @@ func reservedNameCalls() []reservedNameCall {
 // credential verb refuses a name the hosting program keeps to a caller who
 // holds every credential permission, as the typed refusal that names the
 // reservation, whether or not the name exists. The same verbs serve that caller
-// on an ordinary name and refuse it to a caller without a role. The list leaves
-// the reserved name out.
+// on an ordinary name and refuse it to a caller without a role. The list and the
+// migration conflicts leave the reserved name out.
 func TestReservedCredentialNames_Embedded(t *testing.T) {
 	tr := newExtTransport(t, WithCredentialService(reservedCredentialSvc(t)), WithAuthMiddleware(reservedNameAuth(t)))
 	admin := ctxFor(authtest.AdminIdentity(tenantid.System, "root"))
@@ -170,6 +170,13 @@ func TestReservedCredentialNames_Embedded(t *testing.T) {
 	}
 	if !slices.Equal(list.Names, []string{"db"}) {
 		t.Errorf("list = %v, want only db", list.Names)
+	}
+	left, err := tr.CredentialMigrationConflicts(admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(left.Conflicts) != 1 || left.Conflicts[0].Name != "db" {
+		t.Errorf("migration conflicts = %v, want only db", left.Conflicts)
 	}
 
 	for _, c := range reservedNameCalls() {

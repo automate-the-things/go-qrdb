@@ -110,8 +110,8 @@ func reservedNameCalls(name string) []reservedNameCall {
 // credential verb refuses a name the hosting program keeps to a caller who
 // holds every credential permission, as a permission denial that names the
 // reservation, whether or not the name exists. The same verbs serve that caller
-// on an ordinary name and refuse it to a caller without a role. The list leaves
-// the reserved name out.
+// on an ordinary name and refuse it to a caller without a role. The list and the
+// migration conflicts leave the reserved name out.
 func TestReservedCredentialNames_Unix(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -150,6 +150,13 @@ func TestReservedCredentialNames_Unix(t *testing.T) {
 	}
 	if names := reply.(*pb.CredentialListResponse).GetNames(); !slices.Equal(names, []string{"db"}) {
 		t.Errorf("list = %v, want only db", names)
+	}
+	reply, err = call("MigrationConflicts", &pb.CredentialMigrationConflictsRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if conflicts := reply.(*pb.CredentialMigrationConflictsResponse).GetConflicts(); len(conflicts) != 1 || conflicts[0].GetName() != "db" {
+		t.Errorf("migration conflicts = %v, want only db", conflicts)
 	}
 
 	caller.Set(&auth.Identity{Subject: "nobody", TenantID: tenantid.System})
