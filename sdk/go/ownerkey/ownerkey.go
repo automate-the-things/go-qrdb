@@ -62,8 +62,8 @@ type Binding struct {
 	Barrier string
 	// Node is the ID of the node whose root key is wrapped.
 	Node string
-	// Entry is the entry's ID: the SHA-256 of the credential ID or of the
-	// device's public key.
+	// Entry is the entry's ID, 32 bytes: for a passkey the SHA-256 of its
+	// credential ID.
 	Entry []byte
 }
 

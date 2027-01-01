@@ -35,11 +35,10 @@ import (
 // The owner-key strategy.
 //
 // The node makes its own root key and stores it only wrapped, once for each
-// entry of the owner's list: a passkey, a device or a recovery key. The
-// owner's client makes and opens the wraps (sdk/go/ownerkey). The secret that
-// opens a wrap never reaches the node, and the node cannot open or check a
-// wrap: it checks the root key a client gives back, by the MAC of the sealed
-// root-key record.
+// entry of the owner's list: a passkey or a recovery key. The owner's client
+// makes and opens the wraps (sdk/go/ownerkey). The secret that opens a wrap
+// never reaches the node, and the node cannot open or check a wrap: it checks
+// the root key a client gives back, by the MAC of the sealed root-key record.
 //
 // A wrap is made as follows, with the algorithms its header names:
 //
@@ -52,7 +51,7 @@ import (
 // replacing one is one write.
 
 // StrategyOwnerKey keeps the root key wrapped for the owner's passkeys and
-// devices, which alone open it.
+// recovery keys, which alone open it.
 const StrategyOwnerKey StrategyID = "owner-key"
 
 const (
@@ -94,8 +93,8 @@ type OwnerKeyAlgorithms struct {
 
 // OwnerKeyWrap is a root key wrapped for one entry. It holds no secret.
 type OwnerKeyWrap struct {
-	// Entry is the entry's ID: the SHA-256 of the credential ID or of the
-	// device's public key.
+	// Entry is the entry's ID, 32 bytes: for a passkey the SHA-256 of its
+	// credential ID.
 	Entry []byte `json:"entry"`
 	// Algorithms is the algparams.Header the wrap was made with, in its
 	// stored form.
