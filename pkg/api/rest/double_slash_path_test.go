@@ -42,8 +42,9 @@ func TestREST_PathWithTwoSlashesIsNeverPublic(t *testing.T) {
 	srv := NewServer(newDefaultKVSvc(), newDefaultAdminSvc(), "127.0.0.1:0", anonymousOnly(t))
 	for _, path := range publicpath.Paths() {
 		for _, method := range []string{http.MethodGet, http.MethodPost} {
-			if got := serveRaw(srv, method, path).Code; got == http.StatusUnauthorized {
-				t.Errorf("%s %s = 401: the path is public", method, path)
+			public := publicpath.Is(method, path)
+			if got := serveRaw(srv, method, path).Code; (got != http.StatusUnauthorized) != public {
+				t.Errorf("%s %s = %d, want it public: %t", method, path, got, public)
 			}
 			if got := serveRaw(srv, method, "/"+path).Code; got != http.StatusUnauthorized {
 				t.Errorf("%s /%s = %d, want 401", method, path, got)

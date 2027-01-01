@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -66,11 +67,12 @@ type WebTransportHandler func(sess *WebTransportSession, caller *auth.Identity, 
 // fails Start with *InvalidWebTransportHandlerError.
 func WithWebTransportHandler(path string, h WebTransportHandler) ServerOption {
 	return func(s *Server) {
-		// A path on the middleware's public allowlist is exempt from
-		// authentication for every method, CONNECT included, so the
-		// session handler would never see a caller and every upgrade
-		// would be refused with 401 while Start advertised WebTransport.
-		public := publicpath.Is(path)
+		// A path on the middleware's public allowlist belongs to a built-in
+		// route. Most are exempt from authentication for every method,
+		// CONNECT included, so the session handler would never see a caller
+		// and every upgrade would be refused with 401 while Start advertised
+		// WebTransport.
+		public := slices.Contains(publicpath.Paths(), path)
 		if h == nil || !strings.HasPrefix(path, "/") || public {
 			s.webTransportErr = &InvalidWebTransportHandlerError{Path: path, NilHandler: h == nil, PublicPath: public}
 			return

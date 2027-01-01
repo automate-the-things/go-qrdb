@@ -1540,23 +1540,28 @@ func TestRESTMiddleware_CABootstrapPublic(t *testing.T) {
 // authorized inside the handler by node identity (SPIFFE SAN) and placement
 // table, not by user RBAC. Authenticators must NOT be called for these paths.
 func TestRESTMiddleware_ClusterPathsPublic(t *testing.T) {
-	// Only the two EXACT cluster key-transport routes are pre-auth-exempt
-	// (they self-authorize via node cert + placement). A deep/unknown path
-	// under /v1/cluster/ is NOT exempt and must require authentication, so a
-	// future handler mounted there is never silently unauthenticated.
+	// Only the EXACT routes of the cluster peer plane are pre-auth-exempt
+	// (they self-authorize via node cert). A deep/unknown path under
+	// /v1/cluster/, or another method on a node-to-node route, is NOT exempt
+	// and must require authentication, so a future handler mounted there is
+	// never silently unauthenticated.
 	cases := []struct {
-		path       string
-		wantExempt bool
+		method, path string
+		wantExempt   bool
 	}{
-		{"/v1/cluster/keydelivery", true},
-		{"/v1/cluster/nodekey", true},
-		{"/v1/cluster/formation", true},
-		{"/v1/cluster/introduction", true},
-		{"/v1/cluster/anything/deep", false},
+		{http.MethodPost, "/v1/cluster/keydelivery", true},
+		{http.MethodPost, "/v1/cluster/nodekey", true},
+		{http.MethodGet, "/v1/cluster/formation", true},
+		{http.MethodPost, "/v1/cluster/formation", false},
+		{http.MethodDelete, "/v1/cluster/formation", false},
+		{http.MethodPost, "/v1/cluster/introduction", true},
+		{http.MethodGet, "/v1/cluster/introduction", false},
+		{http.MethodPut, "/v1/cluster/introduction", false},
+		{http.MethodPost, "/v1/cluster/anything/deep", false},
 	}
 
 	for _, tc := range cases {
-		t.Run(tc.path, func(t *testing.T) {
+		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
 			authn := &mockAuthenticator{name: "test-authn", err: auth.ErrUnauthenticated}
 			m := newTestMiddleware(&mockAuthorizer{}, WithAuthenticator(authn))
 			handlerCalled := false
@@ -1565,7 +1570,7 @@ func TestRESTMiddleware_ClusterPathsPublic(t *testing.T) {
 				w.WriteHeader(http.StatusOK)
 			})
 			handler := m.RESTMiddleware(testRESTRoutes(), next)
-			req := httptest.NewRequest(http.MethodPost, tc.path, nil)
+			req := httptest.NewRequest(tc.method, tc.path, nil)
 			rec := httptest.NewRecorder()
 			handler.ServeHTTP(rec, req)
 

@@ -83,7 +83,7 @@ func (m *AuthMiddleware) RESTMiddleware(routes *RESTRouteRegistry, next http.Han
 		// which the lookup below honours. /v1/ca/bootstrap lets joining
 		// nodes fetch the trust anchor before they have credentials; /v1/config/initialized lets the
 		// first-boot setup wizard check provisioning state before any user or
-		// certificate exists; the two /v1/cluster/ key-transport routes are the
+		// certificate exists; the /v1/cluster/ routes are the
 		// cluster peer plane — authorized by node identity (peer cert SPIFFE SAN)
 		// and the placement table inside the handler itself, not by user RBAC.
 		//
@@ -92,7 +92,9 @@ func (m *AuthMiddleware) RESTMiddleware(routes *RESTRouteRegistry, next http.Han
 		// unauthenticated; each exact path here is a route that self-authorizes.
 		// The same routes are registered as RESTRoutePublic in the registry so
 		// the server's default-deny startup assertion accounts for them.
-		if publicpath.Is(r.URL.Path) {
+		// The two node-to-node requests are exempt for their own method only:
+		// another verb on those paths is no route of the cluster peer plane.
+		if publicpath.Is(r.Method, r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
 		}
