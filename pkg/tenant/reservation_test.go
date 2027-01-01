@@ -462,17 +462,34 @@ func TestReserve_UnlimitedWritesNothing(t *testing.T) {
 func TestReserve_CommittedIsNotGivenBack(t *testing.T) {
 	eachReservationCluster(t, func(t *testing.T, c *reservationCluster) {
 		ctx := t.Context()
-		c.limit(t, units(2))
-		// The commit of the second arrives while its question is asked.
-		c.answer(t, func() (bool, error) { return false, c.a.Commit(ctx, "acme", unit("2")) })
+		c.limit(t, units(3))
+		// The second is committed, and the third reserved again, while the
+		// question about them is asked.
+		for _, member := range []*Reservations{c.a, c.b} {
+			must(t, member.RegisterExists("quicbaas", func(_ context.Context, _ string, holder ReservationHolder) (bool, error) {
+				if holder == unit("3") {
+					return false, c.a.Reserve(ctx, "acme", holder, units(1), 2*time.Minute)
+				}
+				return false, c.a.Commit(ctx, "acme", holder)
+			}))
+		}
 		must(t,
 			c.a.Reserve(ctx, "acme", unit("1"), units(1), time.Minute),
 			c.a.Commit(ctx, "acme", unit("1")),
-			c.a.Reserve(ctx, "acme", unit("2"), units(1), time.Minute))
+			c.a.Reserve(ctx, "acme", unit("2"), units(1), time.Minute),
+			c.a.Reserve(ctx, "acme", unit("3"), units(1), time.Minute))
 		c.b.sweep(ctx, afterTheTime())
-		c.wantUse(t, "quicbaas.units", 2, 0)
+		c.wantUse(t, "quicbaas.units", 2, 1)
+		must(t,
+			c.a.Commit(ctx, "acme", unit("2")),
+			c.a.Commit(ctx, "acme", unit("3")))
 		c.b.sweep(ctx, afterTheTime())
-		c.wantUse(t, "quicbaas.units", 2, 0)
+		c.wantUse(t, "quicbaas.units", 3, 0)
+		must(t,
+			c.a.Release(ctx, "acme", unit("1")),
+			c.a.Release(ctx, "acme", unit("2")),
+			c.a.Release(ctx, "acme", unit("3")))
+		c.wantUse(t, "quicbaas.units", 0, 0)
 	})
 }
 
