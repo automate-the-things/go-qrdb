@@ -2064,9 +2064,9 @@ func (m *Manager) UpdateProtocol(name string, protocol ProtocolConfig) error {
 
 // updateProtocol is UpdateProtocol on a resolved database.
 func (m *Manager) updateProtocol(db *Database, protocol ProtocolConfig) error {
-	db.UpdateProtocol(protocol)
-
-	if err := m.rewriteMeta(db, func(meta *DatabaseMeta) { meta.Protocol = meta.Protocol.withSQLProtocols(protocol) }); err != nil {
+	if err := m.updateSettings(db,
+		func() { db.UpdateProtocol(protocol) },
+		func(meta *DatabaseMeta) { meta.Protocol = meta.Protocol.withSQLProtocols(protocol) }); err != nil {
 		return err
 	}
 
@@ -2101,10 +2101,15 @@ func (m *Manager) updateEtcd(db *Database, etcd *EtcdConfig) error {
 			return &EtcdRequiresRaftBackendError{Name: db.Name(), Backend: db.BackendType()}
 		}
 	}
-	db.UpdateEtcd(etcd)
-
-	if err := m.rewriteMeta(db, func(meta *DatabaseMeta) { meta.Protocol.Etcd = etcd }); err != nil {
+	if err := m.updateSettings(db,
+		func() { db.UpdateEtcd(etcd) },
+		func(meta *DatabaseMeta) { meta.Protocol.Etcd = etcd }); err != nil {
 		return err
+	}
+	if !sameEtcd(db.ProtocolConfig().Etcd, etcd) {
+		// A newer setting has replaced this one already, and the observer
+		// is told that one by whatever set it.
+		return nil
 	}
 	// Every update reaches the observer, whichever transport carried it:
 	// enabling starts (or moves) the listener and disabling stops it. A
@@ -2398,15 +2403,45 @@ func (m *Manager) updateSQL(db *Database, sqlCfg *SQLConfig) error {
 			return err
 		}
 	}
-	db.updateSQL(sqlCfg)
-
-	if err := m.rewriteMeta(db, func(meta *DatabaseMeta) { meta.SQL = sqlCfg }); err != nil {
+	if err := m.updateSettings(db,
+		func() { db.updateSQL(sqlCfg) },
+		func(meta *DatabaseMeta) { meta.SQL = sqlCfg }); err != nil {
 		return err
 	}
 	m.logger.Info("database sql config updated",
 		slog.String("name", db.Name()),
 		slog.String("concurrency", string(sqlCfg.EffectiveConcurrency())))
 	return nil
+}
+
+// updateSettings makes a protocol or SQL settings change on this node: apply
+// sets it on db, and set writes it to db's catalog record. Until the record
+// is written no reconcile adopts it (Database.settingsUpdates). Once it is,
+// the record is read back and adopted, for what a reconcile meanwhile had to
+// leave: a setting another node wrote, whose change was already delivered
+// here and is not delivered again. The error is that of the write alone: a
+// record that cannot be read back leaves db on the setting just written, and
+// the next access reconciles it.
+func (m *Manager) updateSettings(db *Database, apply func(), set func(*DatabaseMeta)) error {
+	err := func() error {
+		db.settingsUpdates.Add(1)
+		defer db.settingsUpdates.Add(-1)
+		apply()
+		return m.rewriteMeta(db, set)
+	}()
+
+	cat, cerr := m.catalog("read back database settings")
+	if cerr != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), catalogTimeout)
+	defer cancel()
+	if _, _, rerr := m.adoptRecord(ctx, cat, keyFor(db.TenantID(), db.Name()), db, DatabaseMeta{}); rerr != nil {
+		m.logger.Warn("database settings not read back after an update; the next access reads them",
+			slog.String("tenant", db.TenantID()), slog.String("name", db.Name()),
+			slog.String("error", rerr.Error()))
+	}
+	return err
 }
 
 // metaFromConfig builds the DatabaseMeta the catalog records for cfg.

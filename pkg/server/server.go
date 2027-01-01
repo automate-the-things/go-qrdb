@@ -1775,6 +1775,9 @@ func New(cfg *config.Config, kvSvc service.KVServicer, adminSvc service.AdminSer
 	if s.opts.adminSvc != nil {
 		s.adminSvc = s.opts.adminSvc
 	}
+	if s.opts.standaloneMode {
+		s.opts.rebalanceSvc = standaloneRebalance{}
+	}
 
 	s.wireTenantHostShards()
 	s.wireStoreResolver()
@@ -2858,6 +2861,9 @@ func (s *Server) startREST() error {
 	if s.opts.clusterJoinProvider != nil {
 		restOpts = append(restOpts, rest.WithClusterJoin(s.opts.clusterJoinProvider, s.opts.clusterJoinStore, s.opts.clusterJoinTrustDomain))
 		if a := joinadvertise.New(s.opts.leaseSvc, s.opts.mvccSvc, s.kvSvc); a != nil {
+			if members := service.CommittedMembers(s.adminSvc); members != nil {
+				a.WithMembers(members)
+			}
 			restOpts = append(restOpts, rest.WithClusterJoinAdvertiser(a))
 		}
 	}
