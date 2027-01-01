@@ -352,7 +352,9 @@ Quotas — `-1` unlimited, `0` system default:
   "max_abac_policies": 100, "system_barrier_quota": 0 }
 ```
 
-`max_abac_policies` caps the ABAC policies the tenant stores. A policy create
+`max_abac_policies` caps the ABAC policies the tenant stores: `-1` is
+unlimited, and `0` is the server's `tenant.default_quotas.max_abac_policies`.
+A policy create
 beyond it is refused with 429 / `RESOURCE_EXHAUSTED` and writes nothing;
 updates and deletes are never refused by it, and a delete frees a place. See
 [../identity-rbac/api.md](../identity-rbac/api.md) for the policy surface.

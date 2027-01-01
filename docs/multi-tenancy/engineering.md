@@ -1190,7 +1190,10 @@ bytes, an isolated tenant's use of the shared system barrier: `0` denies it,
 `-1` is unlimited. The `Current*` fields beside them are the usage counters.
 
 `MaxABACPolicies` (`max_abac_policies`, `TenantQuotas` field 18) caps the ABAC
-policies a tenant stores. It has no `Current*` counter: the policy records in
+policies a tenant stores. A `0`, on a stored quota record too, is the operator's
+`tenant.default_quotas.max_abac_policies`, and unlimited when that is unset;
+`-1` is unlimited whatever the default (`policyLimits`,
+`pkg/server/lifecycle/policy_limits.go`). It has no `Current*` counter: the policy records in
 the tenant's own store are the count, so a delete frees a place by itself. The
 cap is hard. A create counts the policies and commits its record in one batch
 guarded on the tenant's create count, so concurrent creates never pass it

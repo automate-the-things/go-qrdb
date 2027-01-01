@@ -544,7 +544,7 @@ evaluator**, which reads only the `policy_dir` files and the SDK's
 |---|---|---|
 | `PolicyServicer` | `pkg/service/policy_service.go` | `CreatePolicy`, `GetPolicy`, `ListPolicies`, `UpdatePolicy`, `DeletePolicy`. Every transport's policy endpoints delegate to it |
 | `PolicyService`, `NewPolicyService(tenant.StoreResolver, ...PolicyServiceOption)` | `pkg/service/policy_service.go` | the implementation; a nil resolver is `*SubsystemNotConfiguredError` |
-| `WithPolicyQuotas(quota.QuotaProvider)` | `pkg/service/policy_service.go` | holds every tenant but the system tenant to its `max_abac_policies`; the node passes the limits its tenant service reports |
+| `WithPolicyQuotas(quota.QuotaProvider)` | `pkg/service/policy_service.go` | holds every tenant but the system tenant to its `max_abac_policies`; the node passes the limits its tenant service reports, and the operator's default for a limit of 0 |
 | `server.WithPolicyService` | `pkg/server/server.go` | hands the service to the REST, gRPC, Unix, QUIC and MCP servers. The node lifecycle builds it over the node's `StoreResolver` whenever it has one |
 | `abac_policies:create`, `:read`, `:list`, `:update`, `:delete` | `pkg/permission/constants.go` | one permission per verb, ScopeSelf (`selfScopedPermissions`), granted to the built-in Admin role |
 | `transport.ABACPolicyClient`, `ABACPolicyRequest`, `ABACPolicyListRequest`, `ABACPolicyListResponse` | `sdk/go/transport/policy_types.go` | the SDK surface, `Client.ABACPolicies()`, implemented by all six transports |

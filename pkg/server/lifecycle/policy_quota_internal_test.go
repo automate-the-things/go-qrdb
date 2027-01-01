@@ -65,7 +65,7 @@ func TestBuildPolicyService_HoldsTenantQuota(t *testing.T) {
 	}
 	ctx := tenant.WithTenantID(t.Context(), "acme")
 
-	held, err := buildPolicyService(oneStore{kvstoretest.NewGuardedMemoryStore()}, tenants)
+	held, err := buildPolicyService(oneStore{kvstoretest.NewGuardedMemoryStore()}, tenants, nil)
 	if err != nil {
 		t.Fatalf("buildPolicyService: %v", err)
 	}
@@ -77,13 +77,54 @@ func TestBuildPolicyService_HoldsTenantQuota(t *testing.T) {
 		t.Fatalf("second policy at max_abac_policies 1 = %v, want *quota.ExceededError", err)
 	}
 
-	free, err := buildPolicyService(oneStore{kvstoretest.NewGuardedMemoryStore()}, nil)
+	free, err := buildPolicyService(oneStore{kvstoretest.NewGuardedMemoryStore()}, nil, nil)
 	if err != nil {
 		t.Fatalf("buildPolicyService without a tenant service: %v", err)
 	}
 	for _, name := range []string{"first", "second"} {
 		if _, err := free.CreatePolicy(ctx, quotaTestPolicy(name)); err != nil {
 			t.Fatalf("%s policy without a tenant service: %v", name, err)
+		}
+	}
+}
+
+// TestBuildPolicyService_ZeroQuotaTakesTheDefault: under a finite operator
+// default, a stored max_abac_policies of 0 holds the tenant to that default
+// and one of -1 is unlimited.
+func TestBuildPolicyService_ZeroQuotaTakesTheDefault(t *testing.T) {
+	defaults := &quota.Quotas{MaxABACPolicies: 3}
+	tenants, err := tenant.NewKVTenantService(kvstore.NewMemoryKVStore(), slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("NewKVTenantService: %v", err)
+	}
+	admin := tenant.WithInternalCall(t.Context())
+	for id, limit := range map[string]int64{"zero": 0, "unlimited": -1} {
+		if _, err := tenants.CreateTenant(admin, id, id, tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
+			t.Fatalf("CreateTenant(%s): %v", id, err)
+		}
+		if _, err := tenants.UpdateQuotas(admin, id, &quota.Quotas{MaxABACPolicies: limit}); err != nil {
+			t.Fatalf("UpdateQuotas(%s): %v", id, err)
+		}
+		svc, err := buildPolicyService(oneStore{kvstoretest.NewGuardedMemoryStore()}, tenants, defaults)
+		if err != nil {
+			t.Fatalf("buildPolicyService: %v", err)
+		}
+		ctx := tenant.WithTenantID(t.Context(), id)
+		for _, name := range []string{"p1", "p2", "p3"} {
+			if _, err := svc.CreatePolicy(ctx, quotaTestPolicy(name)); err != nil {
+				t.Fatalf("%s: %s: %v", id, name, err)
+			}
+		}
+		_, err = svc.CreatePolicy(ctx, quotaTestPolicy("p4"))
+		if limit == -1 {
+			if err != nil {
+				t.Errorf("max_abac_policies -1: fourth policy = %v, want stored", err)
+			}
+			continue
+		}
+		var exceeded *quota.ExceededError
+		if !errors.As(err, &exceeded) || exceeded.Limit != 3 {
+			t.Errorf("max_abac_policies 0 under a default of 3: fourth policy = %v, want *quota.ExceededError at 3", err)
 		}
 	}
 }
