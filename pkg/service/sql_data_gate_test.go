@@ -48,7 +48,14 @@ func TestIsSQLDataKey(t *testing.T) {
 		"acme/shop/" + tableDataPrefix + "1:x":                                        true,
 		"acme/shop/" + tableSequencePrefix + "shop:":                                  true,
 
-		tableSequenceKey("shop", collectionSequenceName(&CollectionInfo{Name: "a:b", Incarnation: "3f"})): false,
+		tableSequenceKey("a:__collection:b", TableAutoIncrementSequenceName(7)):       true,
+		tableSequenceKey("a:__collection:b", TableRowIDSequenceName(7)):               true,
+		tableSequenceKey("a:__collection:b", tableIDSequenceName):                     true,
+
+		tableSequenceKey("shop", collectionSequenceName(&CollectionInfo{Name: "a:b", Incarnation: "3f"})):             false,
+		tableSequenceKey("shop", collectionSequenceName(&CollectionInfo{Name: "notes:__archive", Incarnation: "3f"})): false,
+		tableSequenceKey("shop", collectionSequenceName(&CollectionInfo{Name: "audit:__daily"})):                      false,
+		tableSequenceKey("a:b", collectionSequenceName(&CollectionInfo{Name: "audit:__rowid:x1"})):                    false,
 
 		"":                               false,
 		"plain":                          false,

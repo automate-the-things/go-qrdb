@@ -147,12 +147,23 @@ func isUnscopedSQLDataKey(key string) bool {
 
 // isCollectionSequence reports whether seq, a sequence key without
 // tableSequencePrefix, is a collection's: "<database>:__collection:<name>".
-// Collection and SQL sequence names all start with "__", and no part escapes
-// a ':', so a sequence name can start at any ":__". A key with a second one
-// can be a SQL sequence's too, and counts as that.
+// No part escapes a ':', so one key can also read as a SQL sequence's, and
+// then counts as that.
 func isCollectionSequence(seq string) bool {
-	_, name, ok := strings.Cut(seq, ":__")
-	return ok && strings.HasPrefix("__"+name, collectionSequencePrefix) && !strings.Contains(name, ":__")
+	return strings.Contains(seq, ":"+collectionSequencePrefix) && !canBeSQLSequence(seq)
+}
+
+// canBeSQLSequence reports whether some split of seq at a ':' into database
+// and name gives a name SQL writes: tableIDSequenceName, UserSequenceName,
+// TableAutoIncrementSequenceName or TableRowIDSequenceName. The last two end
+// in a table ID, which is digits only.
+func canBeSQLSequence(seq string) bool {
+	if strings.Contains(seq, ":"+userSequencePrefix) || strings.HasSuffix(seq, ":"+tableIDSequenceName) {
+		return true
+	}
+	rest := strings.TrimRight(seq, "0123456789")
+	return rest != seq &&
+		(strings.HasSuffix(rest, ":"+autoIncrementSequencePrefix) || strings.HasSuffix(rest, ":"+rowIDSequencePrefix))
 }
 
 // sqlKeyWriteAllowed is dataFeatureRequired for a write of key: it asks for
