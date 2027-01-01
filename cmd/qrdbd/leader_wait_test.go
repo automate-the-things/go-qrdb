@@ -74,13 +74,13 @@ func TestLeaderWaitBudget_SingleNodeIsElectionsAtTransportlessTuning(t *testing.
 	assert.GreaterOrEqual(t, leaderWaitBudget(f), replacedLeaderWait)
 }
 
-// TestLeaderWaitBudget_SingleNodeJoinKeepsTheDefaultElectionRTT: --join keeps
-// go-quicraft's ElectionRTT on the transport-less RTT (buildShardConfig), and
-// the budget follows the configuration actually built.
-func TestLeaderWaitBudget_SingleNodeJoinKeepsTheDefaultElectionRTT(t *testing.T) {
+// TestLeaderWaitBudget_FounderWithATransportIsAtQuicraftDefaults: a founder
+// alone in its peer list that has a Raft transport elects on go-quicraft's
+// timing, and the budget follows the configuration actually built.
+func TestLeaderWaitBudget_FounderWithATransportIsAtQuicraftDefaults(t *testing.T) {
 	f := singleNodeFlags()
-	f.join = true
+	f.raftCertificate, f.clusterJoinEnabled = true, true
 
-	electionTimeout := time.Duration(quicraftconfig.DefaultElectionRTT*cluster.TransportlessRTTMillisecond) * time.Millisecond
+	electionTimeout := time.Duration(quicraftconfig.DefaultElectionRTT*quicraftconfig.DefaultRTTMillisecond) * time.Millisecond
 	assert.Equal(t, leaderWaitElections*electionTimeout, leaderWaitBudget(f))
 }

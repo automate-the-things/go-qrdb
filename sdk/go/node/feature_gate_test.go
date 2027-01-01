@@ -22,6 +22,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -569,4 +570,54 @@ func TestNewConnectedEmbeddedClient_RefusesAnEmptyNode(t *testing.T) {
 	if c, err := newConnectedEmbeddedClient(context.Background(), &lifecycle.Node{}, nil); c != nil || !errors.As(err, &create) {
 		t.Fatalf("client over an empty node = %v, %v; want *ClientCreateError", c, err)
 	}
+}
+
+// TestAwaitFounderAdmission holds only the boot of a founder alone in its
+// members, until its release check ends or its caller gives up.
+func TestAwaitFounderAdmission(t *testing.T) {
+	alone := map[uint64]string{1: "127.0.0.1:1"}
+	waits := func(members map[uint64]string, join bool) bool {
+		done := make(chan struct{})
+		returned := make(chan struct{})
+		go func() {
+			defer close(returned)
+			awaitFounderAdmission(context.Background(), members, join, done)
+		}()
+		defer func() { close(done); <-returned }()
+		select {
+		case <-returned:
+			return false
+		case <-time.After(200 * time.Millisecond):
+			return true
+		}
+	}
+	if !waits(alone, false) {
+		t.Error("a founder alone in its members was handed out with its release check pending")
+	}
+	if waits(alone, true) {
+		t.Error("a joining node waited for its release check")
+	}
+	if waits(map[uint64]string{1: "127.0.0.1:1", 2: "127.0.0.1:2"}, false) {
+		t.Error("a founder with peers still to start waited for its release check")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	start := time.Now()
+	awaitFounderAdmission(ctx, alone, false, make(chan struct{}))
+	if waited := time.Since(start); waited >= founderAdmissionBudget {
+		t.Errorf("the wait outlived its cancelled caller by %v", waited)
+	}
+}
+
+// TestAwaitFounderAdmission_EndsWithItsBudget hands the founder out once
+// founderAdmissionBudget has passed, and no earlier, when its release check
+// does not end.
+func TestAwaitFounderAdmission_EndsWithItsBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		awaitFounderAdmission(context.Background(), map[uint64]string{1: "127.0.0.1:1"}, false, make(chan struct{}))
+		if waited := time.Since(start); waited != founderAdmissionBudget {
+			t.Errorf("a founder whose release check does not end waited %v, want %v", waited, founderAdmissionBudget)
+		}
+	})
 }

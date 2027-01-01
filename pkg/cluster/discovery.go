@@ -14,6 +14,8 @@
 package cluster
 
 import (
+	"net"
+	"net/netip"
 	"strconv"
 	"strings"
 
@@ -276,6 +278,71 @@ func IsSingleNode(opts Options) bool {
 		return len(members) == 1
 	}
 	return false
+}
+
+// TransportInputs is what HasTransport decides from.
+type TransportInputs struct {
+	// Alone reports that the member list names no other node.
+	Alone bool
+	// Joins reports that the node joins a cluster that exists already.
+	Joins bool
+	// Certificate reports that the node holds a Raft certificate.
+	Certificate bool
+	// SignsJoins reports that the node signs the certificate requests of
+	// joining nodes.
+	SignsJoins bool
+	// RaftAddress is the address other members dial, and ListenAddress the
+	// one the transport binds.
+	RaftAddress, ListenAddress string
+}
+
+// HasTransport reports whether a host runs a Raft transport.
+//
+// A host that names another member, finds its peers at run time, or joins a
+// cluster has one. A host alone in its list has one from its first start when
+// it can admit a second member: it holds the certificate the transport
+// authenticates with, and it signs joins or advertises an address another
+// host can dial. That founder is grown without a restart. Every other host
+// alone in its list has none, and neither does one whose addresses name no
+// fixed port, which no member could dial.
+//
+// It is the one predicate for quicraft.WithoutTransport and for everything
+// that follows from it: the mTLS material, the port check and the
+// transport-less Raft timing.
+func HasTransport(in TransportInputs) bool {
+	if !in.Alone || in.Joins {
+		return true
+	}
+	if !in.Certificate {
+		return false
+	}
+	host, ok := splitFixedPort(in.RaftAddress)
+	if !ok {
+		return false
+	}
+	if _, ok := splitFixedPort(in.ListenAddress); !ok {
+		return false
+	}
+	return in.SignsJoins || dialableHost(host)
+}
+
+// splitFixedPort returns the host of addr, and whether addr names a port a
+// member can dial: one that is set and not chosen by the kernel.
+func splitFixedPort(addr string) (host string, ok bool) {
+	host, port, err := net.SplitHostPort(addr)
+	return host, err == nil && port != "" && port != "0"
+}
+
+// dialableHost reports whether another machine can dial host: it is neither
+// empty, nor unspecified, nor this machine's loopback. A name is taken at its
+// word and not resolved.
+func dialableHost(host string) bool {
+	if ip, err := netip.ParseAddr(host); err == nil {
+		ip = ip.Unmap()
+		return !ip.IsLoopback() && !ip.IsUnspecified()
+	}
+	name := strings.ToLower(strings.TrimSuffix(host, "."))
+	return name != "" && name != "localhost" && !strings.HasSuffix(name, ".localhost")
 }
 
 // minPeers returns the effective minimum cluster size for opts, applying

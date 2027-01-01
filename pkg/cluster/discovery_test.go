@@ -214,6 +214,71 @@ func TestIsSingleNode(t *testing.T) {
 	}
 }
 
+// TestTransport_FollowsCertificateAndAddress holds HasTransport to its rule:
+// a host alone in its member list has a Raft transport when it holds a
+// certificate and can admit a second member, and never otherwise.
+func TestTransport_FollowsCertificateAndAddress(t *testing.T) {
+	const loopback, routable = "127.0.0.1:63001", "192.0.2.10:63001"
+	alone := func(change func(*TransportInputs)) TransportInputs {
+		in := TransportInputs{Alone: true, Certificate: true, RaftAddress: loopback, ListenAddress: loopback}
+		change(&in)
+		return in
+	}
+	at := func(addr string) TransportInputs {
+		return alone(func(in *TransportInputs) { in.RaftAddress, in.ListenAddress = addr, addr })
+	}
+	cases := []struct {
+		name string
+		in   TransportInputs
+		want bool
+	}{
+		// Not alone in its list, or joining: as every member of a cluster.
+		{"names another node", TransportInputs{RaftAddress: loopback, ListenAddress: loopback}, true},
+		{"joins", TransportInputs{Alone: true, Joins: true, RaftAddress: loopback, ListenAddress: loopback}, true},
+		{"names another node on port 0", TransportInputs{RaftAddress: "127.0.0.1:0", ListenAddress: loopback}, true},
+
+		// Alone, with a certificate, and able to admit a second member.
+		{"signs joins on loopback", alone(func(in *TransportInputs) { in.SignsJoins = true }), true},
+		{"routable IPv4", at(routable), true},
+		{"routable IPv6", at("[2001:db8::1]:63001"), true},
+		{"host name", at("node-1.example.org:63001"), true},
+		{"routable address on a wildcard bind", alone(func(in *TransportInputs) {
+			in.RaftAddress, in.ListenAddress = routable, "0.0.0.0:63001"
+		}), true},
+
+		// Alone, without a certificate.
+		{"no certificate, routable", alone(func(in *TransportInputs) {
+			in.Certificate, in.RaftAddress, in.ListenAddress = false, routable, routable
+		}), false},
+		{"no certificate, signs joins", alone(func(in *TransportInputs) { in.Certificate, in.SignsJoins = false, true }), false},
+
+		// Alone, signing no joins, at an address no other host can dial.
+		{"loopback IPv4", at(loopback), false},
+		{"another loopback IPv4", at("127.0.0.2:63001"), false},
+		{"loopback IPv6", at("[::1]:63001"), false},
+		{"loopback IPv4 written as IPv6", at("[::ffff:127.0.0.1]:63001"), false},
+		{"localhost", at("LocalHost:63001"), false},
+		{"localhost, fully qualified", at("localhost.:63001"), false},
+		{"below localhost", at("node.localhost:63001"), false},
+		{"unspecified IPv4", at("0.0.0.0:63001"), false},
+		{"unspecified IPv6", at("[::]:63001"), false},
+		{"no host", at(":63001"), false},
+
+		// Alone, at an address that names no port: it starts without a
+		// transport, whether it signs joins or not.
+		{"routable, port 0", at("192.0.2.10:0"), false},
+		{"no address", at(""), false},
+		{"no port", at("192.0.2.10"), false},
+		{"signs joins, port 0", alone(func(in *TransportInputs) { in.SignsJoins, in.RaftAddress = true, "127.0.0.1:0" }), false},
+		{"signs joins, listens on port 0", alone(func(in *TransportInputs) { in.SignsJoins, in.ListenAddress = true, "127.0.0.1:0" }), false},
+	}
+	for _, tc := range cases {
+		if got := HasTransport(tc.in); got != tc.want {
+			t.Errorf("HasTransport(%s) = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
 // TestValidateOptions covers the same checks BuildDiscovery's own builders
 // apply, WITHOUT constructing anything or starting a side effect
 // (multicast's own builder calls md.Start()) -- the fast-fail validation a
