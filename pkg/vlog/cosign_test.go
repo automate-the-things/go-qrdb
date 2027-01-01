@@ -438,7 +438,6 @@ func TestCosigner_Resume(t *testing.T) {
 	}
 }
 
-
 // TestCosigner_EmptyTreeRoot checks that a size-0 checkpoint is cosigned,
 // or resumed from, only with the RFC 6962 empty-tree root.
 func TestCosigner_EmptyTreeRoot(t *testing.T) {
