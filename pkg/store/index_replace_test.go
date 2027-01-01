@@ -411,16 +411,17 @@ func TestIndexReplace_CrashAtEachStep(t *testing.T) {
 		name string
 		cmd  []byte
 		want []string
-		// chunked replacements commit their entries ahead of the Update.
-		chunked bool
+		// chunks counts the chunks the replacement commits ahead of the
+		// Update, two entries to a chunk.
+		chunks int
 		// recorded replacements are published again by a reopen.
 		recorded bool
 	}{
 		// The create replaces an ordered index, so it applies with KeyOrder
 		// (indexdef.KeepTextEncoding) and reads the Update's batch.
-		{name: "legacy", chunked: true, want: []string{"doc/1", "doc/3", "doc/4", "doc/5", "other/1"},
+		{name: "legacy", chunks: 3, want: []string{"doc/1", "doc/3", "doc/4", "doc/5", "other/1"},
 			cmd: replaceCreate(protocol.IndexCreateOptions{Numeric: true})},
-		{name: "flagged rescope", chunked: true, recorded: true, want: []string{"doc/1", "doc/3", "doc/4", "doc/5", "other/1"},
+		{name: "flagged rescope", chunks: 3, recorded: true, want: []string{"doc/1", "doc/3", "doc/4", "doc/5", "other/1"},
 			cmd: replaceCreate(protocol.IndexCreateOptions{Numeric: true, KeyOrder: true, Catalog: true, Rescope: true})},
 		{name: "ordered", recorded: true, want: []string{"doc/1", "doc/3", "doc/4", "doc/5", "other/1"},
 			cmd: replaceCreate(protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true, Catalog: true, Rescope: true})},
@@ -462,13 +463,18 @@ func TestIndexReplace_CrashAtEachStep(t *testing.T) {
 			if !errors.Is(err, commitFailed) {
 				t.Fatalf("Update with a failing commit = %v; want %v", err, commitFailed)
 			}
-			if (chunks > 0) != tc.chunked {
-				t.Fatalf("the replacement committed %d chunks; want some = %v", chunks, tc.chunked)
+			if chunks != tc.chunks {
+				t.Fatalf("the replacement committed %d chunks; want %d", chunks, tc.chunks)
 			}
 			if err := s.Close(context.Background()); err != nil {
 				t.Fatalf("Close: %v", err)
 			}
 			stopped["failed commit"] = fs
+			// One store for each chunk, one for the crash at the commit and
+			// one for the commit that failed.
+			if len(stopped) != tc.chunks+2 {
+				t.Fatalf("the Update was stopped at %d steps; want %d", len(stopped), tc.chunks+2)
+			}
 
 			for step, fs := range stopped {
 				t.Run(step, func(t *testing.T) {
