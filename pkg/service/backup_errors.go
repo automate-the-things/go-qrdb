@@ -380,3 +380,20 @@ type RestoreTargetNotEmptyError struct {
 func (e *RestoreTargetNotEmptyError) Error() string {
 	return "service: restore target " + e.Unit + " is not empty"
 }
+
+// restoreOutcomeUnknownError is a restore whose commit failed in a way that
+// does not tell whether the unit's records were kept: they may be in the
+// store, or land when it settles the commit.
+type restoreOutcomeUnknownError struct {
+	err error
+}
+
+// Error returns a human-readable description.
+func (e *restoreOutcomeUnknownError) Error() string {
+	return "the outcome of its commit is unknown; check what the unit holds before restoring it again: " + e.err.Error()
+}
+
+// Unwrap returns the underlying error.
+func (e *restoreOutcomeUnknownError) Unwrap() error {
+	return e.err
+}

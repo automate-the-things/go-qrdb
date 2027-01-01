@@ -158,7 +158,10 @@ type StandaloneUnitProvider interface {
 	Capture(ctx context.Context, units []BackupUnit) (*StandaloneCapture, error)
 	// RestoreUnit imports data, one unit as Capture encoded it, into the
 	// node's unit of the same name, all of it or nothing. A target that
-	// holds a record is refused with *RestoreTargetNotEmptyError. It checks
+	// holds a record is refused with *RestoreTargetNotEmptyError. A nil
+	// error means the records are in the unit. Any other error means none
+	// of them is, so the restore can be run again, except one that says the
+	// outcome is unknown: the records may be there, or land later. It checks
 	// no permission: the caller must authorise access to the unit, and must
 	// have authenticated data.
 	RestoreUnit(ctx context.Context, unit BackupUnit, data []byte) error
@@ -460,8 +463,11 @@ func (c *captureCut) close() error {
 // of it or nothing, and refuses a target that holds any record. A tenant the
 // node does not hold is created by its sources, before the fence is taken,
 // since the fence holds that write too. It stays, empty, when the restore
-// fails after that, and a later restore takes it as its target. It checks no
-// permission: the caller must authorise access to the unit, and must have
+// fails after that, and a later restore takes it as its target. A commit the
+// store reports as failed is resolved before RestoreUnit returns (see
+// failedCommit); one that cannot be says its outcome is unknown, and a later
+// restore settles it and refuses the unit if it holds the records. It checks
+// no permission: the caller must authorise access to the unit, and must have
 // authenticated data.
 func (p *LocalUnitProvider) RestoreUnit(ctx context.Context, unit BackupUnit, data []byte) error {
 	// What can be refused by the request alone, a record that cannot be read
@@ -637,7 +643,8 @@ func (p *LocalUnitProvider) loadUnit(ctx context.Context, unit BackupUnit, store
 	}
 	batch := src.Store.Batch()
 	defer func() {
-		if cerr := batch.Close(); cerr != nil {
+		// Committed records stand, whatever the close of their batch reports.
+		if cerr := batch.Close(); cerr != nil && err != nil {
 			err = errors.Join(err, restoreFault(unit, fmt.Errorf("close its batch: %w", cerr)))
 		}
 	}()
@@ -645,7 +652,28 @@ func (p *LocalUnitProvider) loadUnit(ctx context.Context, unit BackupUnit, store
 		return restoreFault(unit, errors.Join(err, batch.Rollback()))
 	}
 	if err := batch.Commit(); err != nil {
-		return restoreFault(unit, fmt.Errorf("commit its records: %w", err))
+		return failedCommit(ctx, src, err)
+	}
+	return nil
+}
+
+// failedCommit resolves a restore whose batch commit returned commitErr from
+// what src's unit, empty before it, holds once nothing is pending. Records
+// mean the store kept the batch: the restore is complete. None mean it was
+// refused. The outcome is unknown when the store cannot tell, and when
+// records are left by a store that settles nothing, which may hold only part
+// of the batch. The caller's cancellation does not stop the check, and the
+// caller still holds the write fence, so every record found is the batch's.
+func failedCommit(ctx context.Context, src StandaloneUnitSource, commitErr error) error {
+	empty, err := scopeEmpty(context.WithoutCancel(ctx), src)
+	if err != nil {
+		return restoreFault(src.Unit, &restoreOutcomeUnknownError{err: errors.Join(commitErr, err)})
+	}
+	if empty {
+		return restoreFault(src.Unit, fmt.Errorf("commit its records: %w", commitErr))
+	}
+	if _, ok := src.Store.(storage.PendingSettler); !ok {
+		return restoreFault(src.Unit, &restoreOutcomeUnknownError{err: commitErr})
 	}
 	return nil
 }

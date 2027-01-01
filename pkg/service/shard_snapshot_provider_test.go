@@ -2488,8 +2488,7 @@ func TestLoadUnit_RefusalsAndFaults(t *testing.T) {
 		"stage":           {store: batchStore{setErr: errCaptureFault}, want: errCaptureFault, text: "stage a record"},
 		"commit":          {store: batchStore{commitErr: errCaptureFault}, want: errCaptureFault, text: "commit its records"},
 		"batch close": {
-			store: batchStore{closeErr: errCaptureFault}, want: errCaptureFault, text: "close its batch",
-			wantKeys: []string{"default/k", "default/l"},
+			store: batchStore{commitErr: errCaptureFault, closeErr: errCaptureFault}, want: errCaptureFault, text: "close its batch",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -2786,4 +2785,138 @@ func TestLocalUnitProvider_RefusedRestoreCreatesNoTenant(t *testing.T) {
 	if got := dumpStore(t, node.tenants["acme"]); !maps.Equal(got, map[string]string{"k": "v"}) {
 		t.Errorf("restored %v, want the backup's record", got)
 	}
+}
+
+// journalStore is a store whose batch commit publishes its journal and then
+// fails. The journal lands when the store settles it.
+type journalStore struct {
+	storage.Storage
+	journal   storage.Batch
+	settleErr error
+	// inCommit runs in each commit.
+	inCommit func()
+}
+
+func (s *journalStore) Batch() storage.Batch {
+	return &journalBatch{Batch: s.Storage.Batch(), s: s}
+}
+
+func (s *journalStore) SettlePending() error {
+	if s.settleErr != nil || s.journal == nil {
+		return s.settleErr
+	}
+	journal := s.journal
+	s.journal = nil
+	return errors.Join(journal.Commit(), journal.Close())
+}
+
+type journalBatch struct {
+	storage.Batch
+	s *journalStore
+}
+
+func (b *journalBatch) Commit() error {
+	if b.s.inCommit != nil {
+		b.s.inCommit()
+	}
+	b.s.journal = b.Batch
+	return errCaptureFault
+}
+
+// Close keeps a batch the journal holds.
+func (b *journalBatch) Close() error {
+	if b.s.journal == b.Batch {
+		return nil
+	}
+	return b.Batch.Close()
+}
+
+// partialStore is a store that settles nothing and whose batch commit fails
+// with its records written.
+type partialStore struct{ storage.Storage }
+
+func (s *partialStore) Batch() storage.Batch { return &partialBatch{s.Storage.Batch()} }
+
+type partialBatch struct{ storage.Batch }
+
+func (b *partialBatch) Commit() error { return errors.Join(b.Batch.Commit(), errCaptureFault) }
+
+// A restore whose commit fails reports what the store kept: complete when the
+// records are in the unit, refused when none is, and unknown when the store
+// cannot tell. A fault after the commit does not turn it into a failure.
+func TestLocalUnitProvider_RestoreReportsItsCommitOutcome(t *testing.T) {
+	unit := BackupUnit{Kind: BackupUnitTenant, TenantID: "acme"}
+	data := encodeUnitParts(storeRecords("k", "v", "l", "v"), nil, nil, nil)
+	records := map[string]string{"k": "v", "l": "v"}
+	fence := BackupFenceFunc(func(context.Context) (func(), error) { return func() {}, nil })
+	restore := func(ctx context.Context, st storage.Storage) error {
+		return NewLocalUnitProvider(fence, fixedSources(tenantSource("acme", st)), "").RestoreUnit(ctx, unit, data)
+	}
+
+	t.Run("journal published", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		// A caller that gives up during the commit does not hide its outcome.
+		st := &journalStore{Storage: memory.NewStorage(), inCommit: cancel}
+		if err := restore(ctx, st); err != nil {
+			t.Errorf("RestoreUnit whose commit the store kept = %v, want it complete", err)
+		}
+		if got := dumpStore(t, st); !maps.Equal(got, records) {
+			t.Errorf("the unit holds %v, want the restored records", got)
+		}
+	})
+
+	t.Run("journal not settled", func(t *testing.T) {
+		errStuck := errors.New("store unreachable")
+		st := &journalStore{Storage: memory.NewStorage()}
+		st.inCommit = func() { st.settleErr = errStuck }
+		err := restore(context.Background(), st)
+		var unknown *restoreOutcomeUnknownError
+		var fault *BackupRestoreError
+		if !errors.As(err, &unknown) || !errors.As(err, &fault) {
+			t.Fatalf("RestoreUnit whose commit is still pending = %v, want its outcome unknown", err)
+		}
+		if !errors.Is(err, errCaptureFault) || !errors.Is(err, errStuck) {
+			t.Errorf("RestoreUnit error %v does not wrap both causes", err)
+		}
+		st.settleErr = nil
+		var notEmpty *RestoreTargetNotEmptyError
+		if err := restore(context.Background(), st); !errors.As(err, &notEmpty) {
+			t.Errorf("RestoreUnit after the commit landed = %v, want the target not empty", err)
+		}
+		if got := dumpStore(t, st); !maps.Equal(got, records) {
+			t.Errorf("the unit holds %v, want the restored records", got)
+		}
+	})
+
+	t.Run("refused", func(t *testing.T) {
+		st := &batchStore{Storage: memory.NewStorage(), commitErr: errCaptureFault}
+		err := restore(context.Background(), st)
+		var unknown *restoreOutcomeUnknownError
+		if !errors.Is(err, errCaptureFault) || errors.As(err, &unknown) {
+			t.Fatalf("RestoreUnit whose commit the store refused = %v, want a plain failure", err)
+		}
+		st.commitErr = nil
+		if err := restore(context.Background(), st); err != nil {
+			t.Errorf("RestoreUnit again after a refused commit = %v", err)
+		}
+	})
+
+	t.Run("records left by a store that settles nothing", func(t *testing.T) {
+		err := restore(context.Background(), &partialStore{memory.NewStorage()})
+		var unknown *restoreOutcomeUnknownError
+		if !errors.Is(err, errCaptureFault) || !errors.As(err, &unknown) {
+			t.Errorf("RestoreUnit = %v, want its outcome unknown", err)
+		}
+	})
+
+	t.Run("close fails after the commit", func(t *testing.T) {
+		st := &batchStore{Storage: memory.NewStorage(), closeErr: errCaptureFault}
+		if err := restore(context.Background(), st); err != nil {
+			t.Errorf("RestoreUnit whose batch does not close = %v, want it complete", err)
+		}
+		if got := dumpStore(t, st); !maps.Equal(got, records) {
+			t.Errorf("the unit holds %v, want the restored records", got)
+		}
+	})
 }
