@@ -1,0 +1,3 @@
+Changed:
+
+- **One number means one thing in every tenant quota (#3741).** `-1` is unlimited, `0` is none, and a quota that is not set is the deployment's default, for every quota on REST, gRPC, QUIC, MCP, the Unix socket, the embedded transport, the Go and TypeScript clients and `qrdb tenant update-quotas`, where a flag counts only when it is given. Limits are resolved one by one: the tenant's own value, then `tenant.default_quotas`, then the built-in default. `tenant.default_quotas` has a key for every quota, and each quota without a limit is written `-1` there. In Go the limits of `quota.Quotas` and `transport.TenantQuotas` are `*int64`, and in TypeScript every field of `TenantQuotas` is optional.

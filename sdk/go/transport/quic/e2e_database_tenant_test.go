@@ -275,16 +275,16 @@ func TestE2E_UpdateTenantQuotas_HappyPath(t *testing.T) {
 	srv, tr := startE2EServer(t)
 	srv.SetResponder("tenant.UpdateQuotas", func(_ []byte) (uint16, []byte) {
 		return wire.StatusOK, mustMarshal(&pb.TenantResponse{
-			Id: "t1", Quotas: &pb.TenantQuotas{MaxDatabases: 10},
+			Id: "t1", Quotas: &pb.TenantQuotas{MaxDatabases: new(int64(10))},
 		})
 	})
 	resp, err := tr.UpdateTenantQuotas(context.Background(), &transport.UpdateTenantQuotasRequest{
-		TenantID: "t1", Quotas: transport.TenantQuotas{MaxDatabases: 10},
+		TenantID: "t1", Quotas: transport.TenantQuotas{MaxDatabases: new(int64(10))},
 	})
 	if err != nil {
 		t.Fatalf("UpdateTenantQuotas: %v", err)
 	}
-	if resp.Tenant.Quotas == nil || resp.Tenant.Quotas.MaxDatabases != 10 {
+	if resp.Tenant.Quotas == nil || *resp.Tenant.Quotas.MaxDatabases != 10 {
 		t.Fatalf("resp = %+v", resp)
 	}
 }

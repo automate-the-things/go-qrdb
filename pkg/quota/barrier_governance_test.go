@@ -49,26 +49,26 @@ func TestEntitlements_AllowsBarrierMode_Explicit(t *testing.T) {
 // TestQuotas_AllowsSystemBarrier proves the quota gates the system-barrier option:
 // 0 disallows; >0 and -1 allow.
 func TestQuotas_AllowsSystemBarrier(t *testing.T) {
-	if (&Quotas{SystemBarrierQuota: 0}).AllowsSystemBarrier() {
+	if (&Quotas{SystemBarrierQuota: new(int64(0))}).AllowsSystemBarrier() {
 		t.Error("SystemBarrierQuota=0 must disallow the system-barrier option")
 	}
-	if !(&Quotas{SystemBarrierQuota: 1024}).AllowsSystemBarrier() {
+	if !(&Quotas{SystemBarrierQuota: new(int64(1024))}).AllowsSystemBarrier() {
 		t.Error("SystemBarrierQuota>0 must allow the option")
 	}
-	if !(&Quotas{SystemBarrierQuota: -1}).AllowsSystemBarrier() {
+	if !(&Quotas{SystemBarrierQuota: new(int64(-1))}).AllowsSystemBarrier() {
 		t.Error("SystemBarrierQuota=-1 (unlimited) must allow the option")
 	}
 }
 
 // TestQuotas_SystemBarrierBytesRemaining covers unlimited, capped, and exhausted.
 func TestQuotas_SystemBarrierBytesRemaining(t *testing.T) {
-	if got := (&Quotas{SystemBarrierQuota: -1}).SystemBarrierBytesRemaining(); got <= 0 {
+	if got := (&Quotas{SystemBarrierQuota: new(int64(-1))}).SystemBarrierBytesRemaining(); got <= 0 {
 		t.Errorf("unlimited remaining = %d, want large positive", got)
 	}
-	if got := (&Quotas{SystemBarrierQuota: 1000, CurrentSystemBarrierBytes: 300}).SystemBarrierBytesRemaining(); got != 700 {
+	if got := (&Quotas{SystemBarrierQuota: new(int64(1000)), CurrentSystemBarrierBytes: 300}).SystemBarrierBytesRemaining(); got != 700 {
 		t.Errorf("remaining = %d, want 700", got)
 	}
-	if got := (&Quotas{SystemBarrierQuota: 1000, CurrentSystemBarrierBytes: 1500}).SystemBarrierBytesRemaining(); got != 0 {
+	if got := (&Quotas{SystemBarrierQuota: new(int64(1000)), CurrentSystemBarrierBytes: 1500}).SystemBarrierBytesRemaining(); got != 0 {
 		t.Errorf("exhausted remaining = %d, want 0", got)
 	}
 }

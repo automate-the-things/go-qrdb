@@ -124,7 +124,7 @@ func (n *collectionQuotaNode) createDedicated(t *testing.T, name string) *databa
 func TestCollectionQuota_CreatePastTheLimitIsRefusedUntilADrop(t *testing.T) {
 	for name, db := range map[string]string{"default": lifecycle.SystemDatabase, "named": "app", "dedicated store": "blobs"} {
 		t.Run(name, func(t *testing.T) {
-			n := newCollectionQuotaNode(t, &quota.Quotas{MaxDatabases: -1, MaxCollections: 2})
+			n := newCollectionQuotaNode(t, &quota.Quotas{MaxDatabases: new(int64(-1)), MaxCollections: new(int64(2))})
 			switch db {
 			case "app":
 				mustCreateDB(t, n.ctx, n.Node, db)
@@ -152,7 +152,7 @@ func TestCollectionQuota_CreatePastTheLimitIsRefusedUntilADrop(t *testing.T) {
 // TestCollectionQuota_OneLimitForAllDatabases: collections from before the
 // counter, wherever they are, hold their slots.
 func TestCollectionQuota_OneLimitForAllDatabases(t *testing.T) {
-	n := newCollectionQuotaNode(t, &quota.Quotas{MaxDatabases: -1, MaxCollections: 3})
+	n := newCollectionQuotaNode(t, &quota.Quotas{MaxDatabases: new(int64(-1)), MaxCollections: new(int64(3))})
 	mustCreateDB(t, n.ctx, n.Node, "app")
 	n.createDedicated(t, "blobs")
 	for _, db := range []string{lifecycle.SystemDatabase, "app", "blobs"} {
@@ -166,14 +166,14 @@ func TestCollectionQuota_OneLimitForAllDatabases(t *testing.T) {
 // TestCollectionQuota_LimitSetLaterCountsWhatExists: a tenant without a limit
 // is not counted, and one set later meets what was created before it.
 func TestCollectionQuota_LimitSetLaterCountsWhatExists(t *testing.T) {
-	n := newCollectionQuotaNode(t, &quota.Quotas{MaxCollections: -1})
+	n := newCollectionQuotaNode(t, &quota.Quotas{MaxCollections: new(int64(-1))})
 	n.mustCreate(t, lifecycle.SystemDatabase, "one")
 	n.mustCreate(t, lifecycle.SystemDatabase, "two")
 	setUsage(t, n.Node, quota.ResourceCollections, 0)
 	n.mustCreate(t, lifecycle.SystemDatabase, "three")
 	wantUsage(t, n.Node, quota.ResourceCollections, 1)
 
-	if _, err := n.Tenant.UpdateQuotas(context.Background(), "acme", &quota.Quotas{MaxCollections: 3}); err != nil {
+	if _, err := n.Tenant.UpdateQuotas(context.Background(), "acme", &quota.Quotas{MaxCollections: new(int64(3))}); err != nil {
 		t.Fatalf("UpdateQuotas: %v", err)
 	}
 	wantExceeded(t, n.create(t, lifecycle.SystemDatabase, "four"), quota.ResourceCollections)
@@ -183,7 +183,7 @@ func TestCollectionQuota_LimitSetLaterCountsWhatExists(t *testing.T) {
 // TestCollectionQuota_AbandonedCreateGivesItsSlotBack: a create that fails
 // after its reservation leaves the usage as it was.
 func TestCollectionQuota_AbandonedCreateGivesItsSlotBack(t *testing.T) {
-	n := newCollectionQuotaNode(t, &quota.Quotas{MaxCollections: 2})
+	n := newCollectionQuotaNode(t, &quota.Quotas{MaxCollections: new(int64(2))})
 	n.mustCreate(t, lifecycle.SystemDatabase, "one")
 	for range 2 {
 		if err := n.create(t, lifecycle.SystemDatabase, "one"); err == nil {
@@ -197,7 +197,7 @@ func TestCollectionQuota_AbandonedCreateGivesItsSlotBack(t *testing.T) {
 // TestCollectionQuota_DatabaseDropGivesTheSlotsBack: dropping a database frees
 // the slots of the collections in it, and only those.
 func TestCollectionQuota_DatabaseDropGivesTheSlotsBack(t *testing.T) {
-	n := newCollectionQuotaNode(t, &quota.Quotas{MaxDatabases: -1, MaxCollections: 3})
+	n := newCollectionQuotaNode(t, &quota.Quotas{MaxDatabases: new(int64(-1)), MaxCollections: new(int64(3))})
 	mustCreateDB(t, n.ctx, n.Node, "app")
 	n.mustCreate(t, lifecycle.SystemDatabase, "kept")
 	n.mustCreate(t, "app", "one")
@@ -216,7 +216,7 @@ func TestCollectionQuota_DatabaseDropGivesTheSlotsBack(t *testing.T) {
 // TestCollectionQuota_UncountableDatabaseRefusesTheCreate: a limit that cannot
 // be checked is not taken as met.
 func TestCollectionQuota_UncountableDatabaseRefusesTheCreate(t *testing.T) {
-	n := newCollectionQuotaNode(t, &quota.Quotas{MaxDatabases: -1, MaxCollections: 3})
+	n := newCollectionQuotaNode(t, &quota.Quotas{MaxDatabases: new(int64(-1)), MaxCollections: new(int64(3))})
 	db := n.createDedicated(t, "blobs")
 	if err := db.Backend().Close(); err != nil {
 		t.Fatalf("close the store: %v", err)
@@ -231,7 +231,7 @@ func TestCollectionQuota_UncountableDatabaseRefusesTheCreate(t *testing.T) {
 // TestCollectionQuota_NodeServiceIsMetered: the node's own collection service,
 // which no registry builds, holds the limit too.
 func TestCollectionQuota_NodeServiceIsMetered(t *testing.T) {
-	node, ctx := newQuotaTenant(t, &quota.Quotas{MaxCollections: 1})
+	node, ctx := newQuotaTenant(t, &quota.Quotas{MaxCollections: new(int64(1))})
 	create := func(name string) error {
 		_, err := node.Collection.CreateCollection(ctx, &service.CreateCollectionRequest{Database: lifecycle.SystemDatabase, Name: name})
 		return err
@@ -246,7 +246,7 @@ func TestCollectionQuota_NodeServiceIsMetered(t *testing.T) {
 // tenant record, and creates collections through the metered services as it
 // did before there was a limit. A tenant that does not exist is refused.
 func TestCollectionQuota_SystemTenantIsNotMetered(t *testing.T) {
-	n := newCollectionQuotaNode(t, &quota.Quotas{MaxCollections: 1})
+	n := newCollectionQuotaNode(t, &quota.Quotas{MaxCollections: new(int64(1))})
 	served, err := n.reg.CollectionService(tenantid.System, lifecycle.SystemDatabase)
 	if err != nil {
 		t.Fatalf("CollectionService: %v", err)

@@ -1024,11 +1024,11 @@ func TestHandleSetTenantQuotas_Success(t *testing.T) {
 			if tenantID != "acme" {
 				t.Fatalf("unexpected tenantID: %q", tenantID)
 			}
-			if q.MaxKeys != 1000 {
-				t.Fatalf("MaxKeys = %d, want 1000", q.MaxKeys)
+			if *q.MaxKeys != 1000 {
+				t.Fatalf("MaxKeys = %d, want 1000", *q.MaxKeys)
 			}
-			if q.MaxSQLiteDatabases != 3 {
-				t.Fatalf("MaxSQLiteDatabases = %d, want 3", q.MaxSQLiteDatabases)
+			if *q.MaxSQLiteDatabases != 3 {
+				t.Fatalf("MaxSQLiteDatabases = %d, want 3", *q.MaxSQLiteDatabases)
 			}
 			info := testTenantInfo()
 			info.Quotas = q
@@ -1049,8 +1049,38 @@ func TestHandleSetTenantQuotas_Success(t *testing.T) {
 	if resp.Quotas == nil {
 		t.Fatal("quotas should not be nil")
 	}
-	if resp.Quotas.MaxKeys != 1000 {
-		t.Fatalf("MaxKeys = %d, want 1000", resp.Quotas.MaxKeys)
+	if *resp.Quotas.MaxKeys != 1000 {
+		t.Fatalf("MaxKeys = %d, want 1000", *resp.Quotas.MaxKeys)
+	}
+}
+
+// TestHandleSetTenantQuotas_AbsentZeroUnlimited: 0 and -1 reach the service
+// as given, and a limit the body leaves out, or sets to null, is absent there
+// and in the response.
+func TestHandleSetTenantQuotas_AbsentZeroUnlimited(t *testing.T) {
+	var got *quota.Quotas
+	srv := newTenantServer(&mockTenantService{
+		updateQuotasFn: func(_ context.Context, _ string, q *quota.Quotas) (*tenant.TenantInfo, error) {
+			got = q
+			info := testTenantInfo()
+			info.Quotas = q
+			return info, nil
+		},
+	})
+	req := httptest.NewRequest(http.MethodPost, "/v1/tenants/acme/quotas",
+		strings.NewReader(`{"max_databases":0,"max_keys":-1,"max_users":null}`))
+	rec := httptest.NewRecorder()
+	srv.dispatch(rec, req)
+	assertStatus(t, rec, http.StatusOK)
+
+	want := &quota.Quotas{MaxDatabases: new(int64(0)), MaxKeys: new(int64(-1))}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("service saw %+v, want only max_databases 0 and max_keys -1", got)
+	}
+	var resp tenantResponse
+	decodeJSON(t, rec, &resp)
+	if q := resp.Quotas; q == nil || q.MaxDatabases == nil || *q.MaxDatabases != 0 || q.MaxUsers != nil {
+		t.Fatalf("response quotas = %+v, want max_databases 0 and no max_users", q)
 	}
 }
 
