@@ -447,3 +447,64 @@ func TestExecuteGuardedBatch_ProvenNotStoredIsNotApplied(t *testing.T) {
 		})
 	}
 }
+
+// TestConditionalWrites_ProvenNotStoredIsNotApplied: every conditional write
+// of the adapters follows the rule of the guarded batch. A refusal the
+// service layer marks service.ErrNotStored reads as kvstore.ErrNotApplied; a
+// write whose outcome is unknown does not.
+func TestConditionalWrites_ProvenNotStoredIsNotApplied(t *testing.T) {
+	ctx := context.Background()
+	refused := &service.NotLeaderError{ShardID: 1}
+	unknown := &service.ProposeError{Err: errors.New("proposal timed out")}
+	old, next := []byte("old"), []byte("next")
+
+	for _, tc := range []struct {
+		name       string
+		err        error
+		notApplied bool
+	}{
+		{name: "refused", err: refused, notApplied: true},
+		{name: "unknown", err: unknown, notApplied: false},
+	} {
+		svc := &mockKVServicer{
+			putIfAbsentFn:      func(context.Context, string, []byte) (bool, error) { return false, tc.err },
+			compareAndDeleteFn: func(context.Context, string, []byte) (bool, error) { return false, tc.err },
+			compareAndSwapFn:   func(context.Context, string, []byte, []byte) (bool, error) { return false, tc.err },
+		}
+		tx := &mockTransactionServicer{executeFn: func(context.Context, []service.Compare, []service.Op, []service.Op) (*service.TransactionResponse, error) {
+			return nil, tc.err
+		}}
+		guarded, err := NewGuardedKVStoreAdapter(svc, nil, tx)
+		if err != nil {
+			t.Fatalf("NewGuardedKVStoreAdapter: %v", err)
+		}
+		fenced := &fencedKVStoreAdapter{kvStoreAdapter: &kvStoreAdapter{svc: svc}, tx: tx}
+		sealed := kvSealBackend{KVStore: newKVStoreAdapter(svc, nil), tx: tx}
+
+		for name, store := range map[string]kvstore.AtomicKVStore{
+			"guarded": guarded.(kvstore.AtomicKVStore),
+			"fenced":  fenced,
+			"seal":    sealed,
+		} {
+			writes := map[string]func() (bool, error){
+				"PutIfAbsent":      func() (bool, error) { return store.PutIfAbsent(ctx, "k", next) },
+				"CompareAndSwap":   func() (bool, error) { return store.CompareAndSwap(ctx, "k", old, next) },
+				"CompareAndDelete": func() (bool, error) { return store.CompareAndDelete(ctx, "k", old) },
+			}
+			if creator, ok := store.(kvstore.FencedCreator); ok {
+				writes["PutIfAllAbsent"] = func() (bool, error) { return creator.PutIfAllAbsent(ctx, "k", next, "fence") }
+			}
+			for verb, write := range writes {
+				t.Run(tc.name+"/"+name+"/"+verb, func(t *testing.T) {
+					applied, err := write()
+					if applied || !errors.Is(err, tc.err) {
+						t.Fatalf("%s = (%v, %v), want (false, the service's error)", verb, applied, err)
+					}
+					if got := errors.Is(err, kvstore.ErrNotApplied); got != tc.notApplied {
+						t.Errorf("errors.Is(err, kvstore.ErrNotApplied) = %v, want %v", got, tc.notApplied)
+					}
+				})
+			}
+		}
+	}
+}

@@ -98,6 +98,17 @@ func (m *memKVStore) HasGuardedBatch() bool { return true }
 // writes, which are how a store without a guarded batch renames a role.
 func (h *swapHookKVStore) HasGuardedBatch() bool { return false }
 
+// HasGuardedBatch reports false while a write is set to fail: failPut acts on
+// the single-key writes.
+func (f *faultStore) HasGuardedBatch() bool {
+	for _, n := range f.failPut {
+		if n > 0 {
+			return false
+		}
+	}
+	return f.fakeKVStore.HasGuardedBatch()
+}
+
 func (m *memKVStore) PutAllIfAllUnchanged(_ context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

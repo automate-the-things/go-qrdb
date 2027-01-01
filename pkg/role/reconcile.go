@@ -491,7 +491,7 @@ func (s *kvRoleStore) putRole(ctx context.Context, base []byte, r *Role, op stri
 	if rerr == nil && bytes.Equal(stored, data) {
 		return putCommitted, nil
 	}
-	open := &StoreError{Op: op, Detail: "put primary, outcome unknown", Err: errors.Join(err, rerr)}
+	open := &StoreError{Op: op, Detail: "put primary, outcome unknown", Err: errors.Join(err, textOf(rerr))}
 	if rerr != nil || bytes.Equal(stored, base) {
 		return putUnknown, open
 	}

@@ -1863,12 +1863,15 @@ func TestUpdateRole_EachWriteFailing(t *testing.T) {
 						if !lands && reached && uerr == nil {
 							t.Error("UpdateRole reported success over a failed write")
 						}
-						if uerr != nil && !errors.Is(uerr, errInjectedWrite) {
-							t.Errorf("UpdateRole = %v, want the injected fault in its chain", uerr)
-						}
 						var reported *IndexCompensationError
 						if errors.As(uerr, &reported) {
+							if !errors.Is(errors.Join(append(reported.Failures, reported.Cause)...), errInjectedWrite) {
+								t.Errorf("UpdateRole = %v, want the injected fault in its report", uerr)
+							}
 							return
+						}
+						if uerr != nil && !errors.Is(uerr, errInjectedWrite) {
+							t.Errorf("UpdateRole = %v, want the injected fault in its chain", uerr)
 						}
 						if uerr != nil && held != "a" {
 							t.Errorf("UpdateRole = %v, but the rename was made", uerr)
