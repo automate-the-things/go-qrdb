@@ -499,13 +499,14 @@ func ceremonyBringUpBarrierWithCertHTTP(t *testing.T, client *http.Client, admin
 }
 
 // mintJoinTokenHTTP drives POST /v1/cluster/join-tokens and returns the
-// minted token. Retried on 503 (NOT_LEADER): minting right after a
+// minted token. It records the node as a system node, since its callers go on
+// to add it to the system shard as a voter. Retried on 503 (NOT_LEADER): minting right after a
 // membership change races the Raft group settling on a new leader between
 // the survivors.
 func mintJoinTokenHTTP(t *testing.T, client *http.Client, adminPort int, nodeID string) string {
 	t.Helper()
 	url := fmt.Sprintf("https://127.0.0.1:%d/v1/cluster/join-tokens", adminPort)
-	reqBody, err := json.Marshal(map[string]any{"node_id": nodeID, "ttl_seconds": 3600})
+	reqBody, err := json.Marshal(map[string]any{"node_id": nodeID, "ttl_seconds": 3600, "system_node": true})
 	if err != nil {
 		t.Fatalf("marshal join-tokens request: %v", err)
 	}
