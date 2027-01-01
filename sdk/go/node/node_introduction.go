@@ -45,6 +45,8 @@ func (n *Node) nodeServiceOptions(svcNode *lifecycle.Node, cfg *qrdbconfig.Confi
 		AuditPolicy: policy,
 		Logger:      n.logger,
 	}
+	// Without the middleware NodeServiceOptions reads the revocations from the
+	// node's certificate store, and serves nothing on a node without one.
 	if authMW != nil {
 		c.Revocation = authMW.RevocationChecker()
 	}

@@ -164,7 +164,9 @@ func TestClusteredNode_WaitingNodeStaysAddable(t *testing.T) {
 
 // bootServingFounders boots the founders of a cluster, each serving REST under
 // its own certificate on its port. Each has its own server options: a server
-// adds its trust to the TLS configuration it is given.
+// adds its trust to the TLS configuration it is given. They run without an
+// authentication middleware, so the seal is what gives them the certificate
+// store the node-to-node service reads revocations from.
 func bootServingFounders(t *testing.T, ca *qrdbdharness.CA, founders []formationReplica, ports []int) []*Node {
 	t.Helper()
 	members := make(map[uint64]string, len(founders))
@@ -180,6 +182,8 @@ func bootServingFounders(t *testing.T, ca *qrdbdharness.CA, founders []formation
 			t.Fatalf("TLSCertificate: %v", err)
 		}
 		cfg := formationConfig(t, r, peerIdentitySpecs(t, r.id, founders))
+		cfg.Seal.Enabled = true
+		cfg.Seal.Strategy = "none"
 		cfg.Protocols.REST = true
 		cfg.Server.Host = "127.0.0.1"
 		cfg.Server.AdminPort = ports[i]

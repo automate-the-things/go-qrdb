@@ -8,4 +8,5 @@ Added:
   Any other introduction is refused and audited.
 - **A cluster node answers whether it is in a cluster (#3260).**
   `GET /v1/cluster/formation`, for callers with a node certificate of the
-  cluster CA.
+  cluster CA. A node with authentication and the seal both disabled has no
+  certificate revocations to check and serves neither request.

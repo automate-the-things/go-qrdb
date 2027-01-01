@@ -17,6 +17,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"log/slog"
 	"maps"
 	"slices"
@@ -24,6 +25,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/internal/nodeintro"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/cert"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterenroll"
 	"github.com/jeremyhahn/go-qrdb/pkg/joinadvertise"
@@ -49,8 +51,9 @@ type NodeServiceConfig struct {
 	// Without one the node has no cluster identity to check and serves
 	// nothing.
 	CACertPool *x509.CertPool
-	// Revocation is the authentication middleware's revocation checker; nil
-	// without one.
+	// Revocation is the authentication middleware's revocation checker. Nil,
+	// on a node without that middleware, reads the services' certificate
+	// store on every request; a node with neither serves nothing.
 	Revocation auth.RevocationChecker
 	// Audit records every refused introduction under AuditPolicy.
 	Audit       audit.AuditLogger
@@ -62,7 +65,8 @@ type NodeServiceConfig struct {
 // NodeServiceOptions composes the service on a cluster node, as qrdbd and a
 // clustered sdk/go/node node both do, with or without a cluster CA key and
 // whether or not the node signs joiners' requests. It returns no option on a
-// node without a cluster CA pool, a Raft membership or a system store.
+// node without a cluster CA pool, a Raft membership, a system store or a
+// source of certificate revocations.
 func NodeServiceOptions(c NodeServiceConfig) []server.ServerOption {
 	n := c.Services
 	if n == nil || n.KV == nil || c.CACertPool == nil {
@@ -75,6 +79,13 @@ func NodeServiceOptions(c NodeServiceConfig) []server.ServerOption {
 	if c.Logger == nil {
 		c.Logger = slog.Default()
 	}
+	if c.Revocation == nil {
+		if n.CertProv == nil {
+			c.Logger.Warn("the node-to-node service is off: this node has no source of certificate revocations")
+			return nil
+		}
+		c.Revocation = cert.NewRevocationCache(n.CertProv, 0)
+	}
 	advertiser := joinadvertise.New(n.Lease, n.MVCC, n.KV).WithMembers(members)
 	svc, err := nodeintro.NewService(nodeintro.Config{
 		ReplicaID:   c.ReplicaID,
@@ -83,7 +94,7 @@ func NodeServiceOptions(c NodeServiceConfig) []server.ServerOption {
 		Revocation:  c.Revocation,
 		Members:     advertiser,
 		Ledger:      clusterenroll.NewMemberLedger(newKVStoreAdapter(n.KV, nil), c.TrustDomain),
-		Advertiser:  advertiser,
+		Advertiser:  unsealedAdvertiser{Advertiser: advertiser, barrier: n.Barrier},
 		Audit:       c.Audit,
 		AuditPolicy: c.AuditPolicy,
 		Logger:      c.Logger,
@@ -93,6 +104,33 @@ func NodeServiceOptions(c NodeServiceConfig) []server.ServerOption {
 		return nil
 	}
 	return []server.ServerOption{server.WithClusterNodeService(svc.FormationHandler(), svc.IntroductionHandler())}
+}
+
+// errIntroductionSealed refuses an advertisement on a node whose barrier is
+// sealed.
+var errIntroductionSealed = errors.New("lifecycle: the barrier is sealed")
+
+// unsealedAdvertiser publishes a waiting node's advertisement only while the
+// node's barrier is open. The service answers in the sealed window too, and
+// sealing does not stop a write to the system store by itself.
+type unsealedAdvertiser struct {
+	nodeintro.Advertiser
+	// barrier is nil on a node without one, which is never sealed.
+	barrier service.BarrierServicer
+}
+
+// AdvertiseJoiner implements nodeintro.Advertiser.
+func (a unsealedAdvertiser) AdvertiseJoiner(ctx context.Context, replicaID uint64, raftAddress string, features []string, releaseVersion string) error {
+	if a.barrier != nil {
+		status, err := a.barrier.BarrierStatus(ctx)
+		if err != nil {
+			return err
+		}
+		if status.Sealed {
+			return errIntroductionSealed
+		}
+	}
+	return a.Advertiser.AdvertiseJoiner(ctx, replicaID, raftAddress, features, releaseVersion)
 }
 
 // WaitingNodeConfig is what a node that starts to be added to a running
