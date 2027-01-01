@@ -245,6 +245,23 @@ func TestRecoveryKeyring_ImportRefusesEachMalformedPart(t *testing.T) {
 	assertNothingImported(t, "junk roster", dst)
 }
 
+// The import takes a base64 string as the recovery wrap's algorithm header and
+// nothing else, and its refusal says whether the header is missing or malformed.
+func TestRecoveryKeyring_ImportTakesABase64HeaderOnly(t *testing.T) {
+	blob := exportedRecoveryKeyring(t)
+	for name, tc := range storedHeaderForms(t) {
+		t.Run(name, func(t *testing.T) {
+			k, _, wrapped := decodeKeyring(t, blob)
+			k.Recovery = withHeaderForm(t, &wrapped, tc.form)
+			dst := newKeyringDestination(t)
+			if err := dst.ImportRecoveryKeyring(context.Background(), mustJSON(t, &k)); !errors.Is(err, ErrRecoveryKeyringInvalid) || !errors.As(err, tc.want) {
+				t.Fatalf("import = %v, want ErrRecoveryKeyringInvalid with %T", err, tc.want)
+			}
+			assertNothingImported(t, name, dst)
+		})
+	}
+}
+
 // The failed-unseal backoff state is not authenticated, so a keyring cannot
 // bring one that would delay the recovery.
 func TestRecoveryKeyring_ImportDropsTheUnsealBackoff(t *testing.T) {

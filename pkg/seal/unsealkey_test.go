@@ -319,11 +319,11 @@ func TestWrappedRootKey_RefusesHeaderThatDoesNotFit(t *testing.T) {
 			if !errors.Is(err, ErrWrappedRootKeyCorrupt) || !errors.As(err, tc.want) {
 				t.Fatalf("unwrap: err = %v, want ErrWrappedRootKeyCorrupt with %T", err, tc.want)
 			}
-			blob, err := json.Marshal(w)
-			if err != nil {
-				t.Fatal(err)
+			fields := wrapFields(t, w)
+			if tc.header == nil {
+				delete(fields, "header")
 			}
-			if err := b.base.Put(ctx, b.wrappedKeyPath(DomainUnseal), blob); err != nil {
+			if err := b.base.Put(ctx, b.wrappedKeyPath(DomainUnseal), mustJSON(t, fields)); err != nil {
 				t.Fatal(err)
 			}
 			if _, _, err := b.HolderRoster(ctx, DomainUnseal); !errors.Is(err, ErrWrappedRootKeyCorrupt) || !errors.As(err, tc.want) {
@@ -459,6 +459,62 @@ func TestArmedNode_RefusesAStoredBlobWithoutARoster(t *testing.T) {
 			refused("roster", err)
 			_, err = n.submit("h1", first.dist.share(DomainUnseal, "h1"))
 			refused("share", err)
+		})
+	}
+}
+
+// storedHeaderForms returns forms the header field of a stored wrapped blob can
+// have and the error each is refused with. A nil form is a field that is absent.
+func storedHeaderForms(t *testing.T) map[string]struct {
+	form json.RawMessage
+	want any
+} {
+	t.Helper()
+	var numbers []int
+	for _, c := range mustHex(t, headerHex) {
+		numbers = append(numbers, int(c))
+	}
+	var (
+		missing   *algparams.MissingHeaderError
+		malformed *algparams.MalformedHeaderError
+	)
+	return map[string]struct {
+		form json.RawMessage
+		want any
+	}{
+		"absent":           {nil, &missing},
+		"array of numbers": {mustJSON(t, numbers), &malformed},
+		"invalid base64":   {json.RawMessage(`"AQ*="`), &malformed},
+		"null":             {json.RawMessage(`null`), &malformed},
+		"object":           {json.RawMessage(`{}`), &malformed},
+	}
+}
+
+// withHeaderForm returns w's stored JSON with form as its header field.
+func withHeaderForm(t *testing.T, w *wrappedRootKey, form json.RawMessage) []byte {
+	t.Helper()
+	fields := wrapFields(t, w)
+	if fields["header"] = form; form == nil {
+		delete(fields, "header")
+	}
+	return mustJSON(t, fields)
+}
+
+// TestLoadWrapped_HeaderIsABase64String holds that a load takes a base64 string
+// as the algorithm header and nothing else, and that the refusal says whether
+// the header is missing or malformed.
+func TestLoadWrapped_HeaderIsABase64String(t *testing.T) {
+	ctx := context.Background()
+	for name, tc := range storedHeaderForms(t) {
+		t.Run(name, func(t *testing.T) {
+			b := &StorageBarrier{base: NewMemoryBackend(), config: BarrierConfig{RootKeyPath: fixtureRootKeyPath}}
+			w, _ := wrapFixture(t, b, DomainUnseal)
+			if err := b.base.Put(ctx, b.wrappedKeyPath(DomainUnseal), withHeaderForm(t, w, tc.form)); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := b.HolderRoster(ctx, DomainUnseal); !errors.Is(err, ErrWrappedRootKeyCorrupt) || !errors.As(err, tc.want) {
+				t.Fatalf("load: err = %v, want ErrWrappedRootKeyCorrupt with %T", err, tc.want)
+			}
 		})
 	}
 }
