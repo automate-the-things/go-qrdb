@@ -55,7 +55,7 @@ func serviceReading(t *testing.T, m *member, wrap func(holds.LocalReader) holds.
 	); err != nil {
 		t.Fatalf("register: %v", err)
 	}
-	s, err := holds.NewService(reg, storeOver(t, m.eng), wrap(service.NewKVService(host, 1)), nil, audit.FailClosed)
+	s, err := holds.NewService(reg, storeOver(t, m.eng), wrap(service.NewKVService(host, 1)), audit.NewRingBuffer(16), audit.FailClosed)
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}

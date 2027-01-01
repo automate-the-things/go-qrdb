@@ -347,7 +347,8 @@ type Infra struct {
 	// that serves a sealed window passes the SAME trail to
 	// BuildSealServicesOnly as to BuildServices, opened before the window:
 	// that is where holders claim envelopes and unseal quorums are gathered.
-	// Nil records no holder events.
+	// Nil records no holder events, and under FailClosed no hold can be placed
+	// or lifted.
 	AuditLogger audit.AuditLogger
 
 	// AuditFailurePolicy is the node's audit failure posture

@@ -38,8 +38,8 @@ var (
 	errAudit   = errors.New("audit sink down")
 )
 
-// holdsNode builds a node over a memory engine. adjust, if any, changes its
-// Infra first.
+// holdsNode builds a node over a memory engine, with an audit trail. adjust, if
+// any, changes its Infra first.
 func holdsNode(t *testing.T, adjust func(*Infra)) *Node {
 	t.Helper()
 	hub := watch.NewHub()
@@ -50,7 +50,7 @@ func holdsNode(t *testing.T, adjust func(*Infra)) *Node {
 	}
 	host := backend.NewLocalBackend(eng)
 	t.Cleanup(func() { _ = host.Close() })
-	infra := Infra{Host: host, WatchHub: hub, DataDir: t.TempDir()}
+	infra := Infra{Host: host, WatchHub: hub, DataDir: t.TempDir(), AuditLogger: audit.NewRingBuffer(16)}
 	if adjust != nil {
 		adjust(&infra)
 	}
@@ -191,6 +191,34 @@ func TestBuildServices_HoldsAuditUsesInfraLoggerAndPolicy(t *testing.T) {
 			}) {
 				t.Fatalf("the node's trail holds no record of the placing: %+v", ring.Snapshot())
 			}
+		})
+	}
+}
+
+// A node without an audit trail refuses to place and to lift under fail
+// closed, which is the posture of a node that names none. Under fail open it
+// does both.
+func TestBuildServices_HoldsWithoutAnAuditTrail(t *testing.T) {
+	for policy, changes := range map[audit.FailurePolicy]bool{audit.FailClosed: false, audit.FailOpen: true} {
+		t.Run(policy.String(), func(t *testing.T) {
+			n := holdsNode(t, func(i *Infra) {
+				i.HoldRegistry, i.AuditLogger, i.AuditFailurePolicy = billingRegistry(t), nil, policy
+			})
+			check := func(call string, changed bool, err error) {
+				t.Helper()
+				var gate *audit.GateError
+				if changed != changes || (err == nil) != changes || (err != nil && !errors.As(err, &gate)) {
+					t.Fatalf("%s = %v, %v, want a change: %v", call, changed, err, changes)
+				}
+			}
+			placed, err := n.Holds.Place(asAda(), acmeUnpaid, "unpaid", "")
+			check("Place", placed, err)
+			held, _, err := n.Holds.IsHeld(context.Background(), "tenant", "acme")
+			if err != nil || held != changes {
+				t.Fatalf("IsHeld = %v, %v, want %v", held, err, changes)
+			}
+			lifted, err := n.Holds.Lift(asAda(), acmeUnpaid)
+			check("Lift", lifted, err)
 		})
 	}
 }

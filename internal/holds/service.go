@@ -15,6 +15,7 @@ package holds
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 
@@ -40,6 +41,10 @@ const auditComponent = "holds"
 // after the store answered and so does not ride on the request's budget.
 const auditSettleTimeout = 5 * time.Second
 
+// errNoTrail is why a service without an audit logger refuses a change under
+// audit.FailClosed.
+var errNoTrail = errors.New("the service has no audit trail")
+
 // Service is one member's holds: it places and lifts them, answers which stand
 // and hands out their events.
 //
@@ -63,8 +68,8 @@ type Service struct {
 // NewService returns the service over registry, store and local, this member's
 // own copy of what store writes. It records to logger under policy: with
 // audit.FailClosed, a call whose record cannot be written is refused and
-// changes nothing. A nil logger records nothing. Follow starts its cache and
-// its events.
+// changes nothing, and so is every call when logger is nil. Follow starts its
+// cache and its events.
 func NewService(registry *Registry, store *Store, local LocalReader, logger audit.AuditLogger, policy audit.FailurePolicy) (*Service, error) {
 	if registry == nil {
 		return nil, &RegistryRequiredError{}
@@ -235,6 +240,9 @@ func (s *Service) authorize(ctx context.Context, id ID) (*auth.Identity, error) 
 // newEvent builds the event afresh for each record: a sink may keep the first
 // one's attributes.
 func (s *Service) audited(ctx context.Context, newEvent func() audit.AuditEvent, change func() (bool, error)) (bool, error) {
+	if s.audit == nil && s.policy != audit.FailOpen {
+		return false, &audit.GateError{Component: auditComponent, Err: errNoTrail}
+	}
 	permitted := newEvent()
 	permitted.Outcome = audit.OutcomePermitted
 	if err := audit.EmitGated(ctx, s.audit, auditComponent, s.policy, permitted); err != nil {
