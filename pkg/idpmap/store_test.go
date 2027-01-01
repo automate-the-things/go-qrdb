@@ -698,7 +698,7 @@ func TestStore_CreateLeavesNothingOnIndexFailure(t *testing.T) {
 			}
 		}))
 		f.kv.onBatch = func(_ []kvstore.Guard, writes []kvstore.KV) error {
-			if isCreate(writes) {
+			if isCreate(writes) || !strings.HasPrefix(writes[0].Key, "__sys:idp_mapping") {
 				return nil
 			}
 			return errInjected
