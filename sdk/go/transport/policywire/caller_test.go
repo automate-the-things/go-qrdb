@@ -79,7 +79,7 @@ func (f *fakeClient) ListABACPolicies(_ context.Context, _ *pb.ABACPolicyListReq
 	if f.err != nil {
 		return nil, f.err
 	}
-	resp := &pb.ABACPolicyListResponse{}
+	resp := &pb.ABACPolicyListResponse{Total: int64(len(f.stored))}
 	for _, m := range f.stored {
 		resp.Policies = append(resp.Policies, m)
 	}
@@ -127,6 +127,20 @@ func TestCallerRoundTripsEveryOperation(t *testing.T) {
 	list, err := c.List(ctx, &transport.ABACPolicyListRequest{})
 	if err != nil || list.Policies == nil || len(list.Policies) != 0 {
 		t.Fatalf("list after delete = %#v, %v, want an empty slice", list, err)
+	}
+}
+
+// A server without policy paging answers with every policy and no total. The
+// gRPC, Unix and QUIC transports all decode a page with DecodeList.
+func TestDecodeList_UnpagedListNeedsServerCapability(t *testing.T) {
+	doc, err := Encode("x", testPolicy("p"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := DecodeList("ListABACPolicies", &pb.ABACPolicyListResponse{Policies: []*pb.ABACPolicy{doc}})
+	var unsupported *transport.CapabilityUnsupportedError
+	if !errors.As(err, &unsupported) {
+		t.Fatalf("DecodeList = %+v, %v, want *transport.CapabilityUnsupportedError", page, err)
 	}
 }
 

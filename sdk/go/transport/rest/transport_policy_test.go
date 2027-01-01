@@ -56,7 +56,7 @@ func TestRESTPolicy_EveryVerbHitsItsRoute(t *testing.T) {
 			writeJSON(w, map[string]any{"policies": []*abac.Policy{doc}, "next_page_token": "tok-2", "total": 7})
 			return
 		}
-		writeJSON(w, &transport.ABACPolicyListResponse{Policies: []*abac.Policy{doc}})
+		writeJSON(w, &transport.ABACPolicyListResponse{Policies: []*abac.Policy{doc}, Total: 1})
 	})
 	rs.handle(exactPath(http.MethodDelete, "/v1/abac/policies/a b"), func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
@@ -84,6 +84,19 @@ func TestRESTPolicy_EveryVerbHitsItsRoute(t *testing.T) {
 	}
 	if err := rt.DeleteABACPolicy(ctx, &transport.ABACPolicyRequest{Name: "a b"}); err != nil {
 		t.Errorf("delete: %v", err)
+	}
+}
+
+// A server without policy paging answers with every policy and no total.
+func TestRESTPolicy_UnpagedListNeedsServerCapability(t *testing.T) {
+	rt, rs, _ := newExtTransport(t)
+	rs.handle(exactPath(http.MethodGet, "/v1/abac/policies"), func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, map[string]any{"policies": []*abac.Policy{{Metadata: abac.PolicyMetadata{Name: "p"}}}})
+	})
+	page, err := rt.ListABACPolicies(context.Background(), &transport.ABACPolicyListRequest{PageSize: 1})
+	var unsupported *transport.CapabilityUnsupportedError
+	if !errors.As(err, &unsupported) {
+		t.Fatalf("list = %+v, %v, want *transport.CapabilityUnsupportedError", page, err)
 	}
 }
 

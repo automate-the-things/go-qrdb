@@ -468,7 +468,7 @@ export class CertKeyMismatchError extends CertExportError {
 // Feature errors
 // ---------------------------------------------------------------------------
 
-/** Raised when a compile-time feature is not enabled in the server binary. */
+/** Raised when the server does not have a feature: its build or its release is without it. */
 export class FeatureDisabledError extends QRDBError {
     /** The feature that is not available. */
     readonly feature: string;

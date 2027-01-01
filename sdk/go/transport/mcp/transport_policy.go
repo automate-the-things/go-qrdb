@@ -19,6 +19,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/abac"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/policycap"
 )
 
 // Compile-time interface assertion.
@@ -64,6 +65,9 @@ func (t *Transport) ListABACPolicies(ctx context.Context, req *transport.ABACPol
 	}
 	if resp.Policies == nil {
 		resp.Policies = []*abac.Policy{}
+	}
+	if err := policycap.PageServed(&resp); err != nil {
+		return nil, err
 	}
 	return &resp, nil
 }

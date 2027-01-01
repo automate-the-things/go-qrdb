@@ -321,7 +321,10 @@ Request and response bodies:
   `total` is the number of policies the tenant holds, on every page.
   `next_page_token` is absent on the last page. Following it returns each
   policy once; a policy created or deleted between two pages shows or not by
-  its place in the name order.
+  its place in the name order. A server without paging answers with every
+  policy and no `total`: the Go SDK's network transports refuse such a list
+  with `*transport.CapabilityUnsupportedError` and the TypeScript SDK with
+  `FeatureDisabledError`.
 - **Delete** returns REST 204 and gRPC `google.protobuf.Empty`.
 
 Every read returns the document exactly as it was written. `spec.enabled` is

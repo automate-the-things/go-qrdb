@@ -149,6 +149,21 @@ func TestQUICPolicy_ListPages(t *testing.T) {
 	}
 }
 
+// A server without policy paging answers with every policy and no total.
+func TestQUICPolicy_UnpagedListNeedsServerCapability(t *testing.T) {
+	srv, tr := startE2EServer(t)
+	srv.SetResponder("abacpolicy.List", func(_ []byte) (uint16, []byte) {
+		return wire.StatusOK, mustMarshal(&pb.ABACPolicyListResponse{
+			Policies: []*pb.ABACPolicy{{Metadata: &pb.ABACPolicyMetadata{Name: "p"}}},
+		})
+	})
+	page, err := tr.ListABACPolicies(context.Background(), &transport.ABACPolicyListRequest{PageSize: 1})
+	var unsupported *transport.CapabilityUnsupportedError
+	if !errors.As(err, &unsupported) {
+		t.Fatalf("list = %+v, %v, want *transport.CapabilityUnsupportedError", page, err)
+	}
+}
+
 func TestQUICPolicy_LifecycleOverTheWire(t *testing.T) {
 	tr := startPolicyServer(t)
 	ctx := context.Background()

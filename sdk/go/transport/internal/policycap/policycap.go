@@ -12,10 +12,10 @@
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package policycap tells from a server's reply whether it supports the ABAC
-// policy quota. A server without it ignores the field a client sends and
-// still succeeds, so the reply is the only capability signal. Every network
-// transport checks it here. It is internal: only the transport
-// implementations may import it.
+// policy quota and policy paging. A server without them ignores the fields a
+// client sends and still succeeds, so the reply is the only capability
+// signal. Every network transport checks it here. It is internal: only the
+// transport implementations may import it.
 package policycap
 
 import (
@@ -34,5 +34,17 @@ func QuotaApplied(want transport.TenantQuotas, got *transport.TenantQuotas) erro
 	return &transport.CapabilityUnsupportedError{
 		Message: "server ignored max_abac_policies " + strconv.FormatInt(want.MaxABACPolicies, 10) +
 			": it has no ABAC policy quota, and the rest of the update may have applied; upgrade the server",
+	}
+}
+
+// PageServed returns a *transport.CapabilityUnsupportedError when page lists
+// policies but counts none: a server that pages reports the tenant's total on
+// every page, and one that does not answers with the whole list and no total.
+func PageServed(page *transport.ABACPolicyListResponse) error {
+	if len(page.Policies) == 0 || page.Total != 0 {
+		return nil
+	}
+	return &transport.CapabilityUnsupportedError{
+		Message: "server answered with an unpaged ABAC policy list: it has no policy paging; upgrade the server",
 	}
 }

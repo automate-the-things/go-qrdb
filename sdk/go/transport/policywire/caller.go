@@ -21,6 +21,7 @@ import (
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/abac"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/policycap"
 )
 
 // Encode converts a policy document into its protobuf message. A document
@@ -45,13 +46,18 @@ func Decode(method string, m *pb.ABACPolicy) (*abac.Policy, error) {
 }
 
 // DecodeList converts a protobuf list reply. An empty list is an empty,
-// non-nil slice, as on every other transport.
+// non-nil slice, as on every other transport. A list that carries no total
+// is a *transport.CapabilityUnsupportedError.
 func DecodeList(method string, resp *pb.ABACPolicyListResponse) (*transport.ABACPolicyListResponse, error) {
 	policies, err := ListFromProto(resp)
 	if err != nil {
 		return nil, &transport.RequestError{Method: method, Err: err}
 	}
-	return &transport.ABACPolicyListResponse{Policies: policies, NextPageToken: resp.GetNextPageToken(), Total: resp.GetTotal()}, nil
+	page := &transport.ABACPolicyListResponse{Policies: policies, NextPageToken: resp.GetNextPageToken(), Total: resp.GetTotal()}
+	if err := policycap.PageServed(page); err != nil {
+		return nil, err
+	}
+	return page, nil
 }
 
 // Request converts a request naming one policy.

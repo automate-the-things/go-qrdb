@@ -112,6 +112,17 @@ func TestPolicy_ListPages(t *testing.T) {
 	}
 }
 
+// A server without policy paging answers with every policy and no total.
+func TestPolicy_UnpagedListNeedsServerCapability(t *testing.T) {
+	rec := &lifecycleToolRecorder{reply: `{"policies":[{"metadata":{"name":"p"}}]}`}
+	tr := connectToolRecorder(t, rec, "qrdb_abac_policy_list")
+	page, err := tr.ListABACPolicies(context.Background(), &transport.ABACPolicyListRequest{PageSize: 1})
+	var unsupported *transport.CapabilityUnsupportedError
+	if !errors.As(err, &unsupported) {
+		t.Fatalf("list = %+v, %v, want *transport.CapabilityUnsupportedError", page, err)
+	}
+}
+
 func TestPolicy_RefusalsReachTheClient(t *testing.T) {
 	tr := connectPolicyInProcess(t)
 	ctx := context.Background()

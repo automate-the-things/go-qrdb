@@ -22,6 +22,7 @@
 
 /// <reference types="vite/client" />
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { FeatureDisabledError } from '../src/errors.js';
 import { RestClient } from '../src/rest.js';
 import { isABACPolicyEnabled, type ABACPolicy } from '../src/types.js';
 
@@ -162,6 +163,12 @@ describe('ABAC policies REST contract', () => {
         const got = await client.abacPolicies.list({ pageSize: 1, pageToken: 'tok-1' });
         expect(query(calls[0])).toEqual({ page_size: '1', page_token: 'tok-1' });
         expect(got).toEqual({ policies: [STORED], nextPageToken: 'tok-2', total: 7 });
+    });
+
+    it('list refuses an unpaged list, which carries policies and no total', async () => {
+        const client = await connectedClient();
+        installRouter({ 'GET /v1/abac/policies': { body: { policies: [STORED] } } });
+        await expect(client.abacPolicies.list({ pageSize: 1 })).rejects.toBeInstanceOf(FeatureDisabledError);
     });
 
     it('list tolerates a null policies array', async () => {
