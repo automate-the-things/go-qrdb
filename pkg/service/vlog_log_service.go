@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 //go:build qrdb_vlog
 
@@ -32,6 +31,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
 )
 
@@ -350,7 +350,19 @@ var (
 	// incarnation instead (CreateLog), so the log is legacy and belongs to
 	// the database holding its name (vlog.IncarnationRequest).
 	logIncarnationFeatures = []feature.Feature{featuregate.VerifiableLog, featuregate.VerifiableLogKeys, featuregate.VerifiableLogDrop}
+	// logCosignFeatures gates adding cosignatures to a checkpoint.
+	logCosignFeatures = []feature.Feature{featuregate.VerifiableLog, featuregate.VerifiableLogCosignatures}
 )
+
+// cosignedFeatures is features for a write of desc: a descriptor with
+// cosigners also needs featuregate.VerifiableLogCosignatures, because a
+// replica without it would persist the descriptor without them.
+func cosignedFeatures(features []feature.Feature, desc *vlog.Descriptor) []feature.Feature {
+	if len(desc.Cosigners) == 0 {
+		return features
+	}
+	return append(slices.Clone(features), featuregate.VerifiableLogCosignatures)
+}
 
 // propose sends one encoded OpVerifiableLog command to the tenant's group,
 // refused while any of features is not active there, and returns the apply's
@@ -437,6 +449,9 @@ func (s *logService) admit(ctx context.Context, id vlog.LogID, features []featur
 		g.incarnation = db.Incarnation()
 	}
 	if !s.route.fenced(id) {
+		if err := s.route.logDataRequired(ctx, target); err != nil {
+			return logGroup{}, err
+		}
 		return g, nil
 	}
 	// The incarnation is the one resolve found the target by, in the same
@@ -457,7 +472,30 @@ func (s *logService) admit(ctx context.Context, id vlog.LogID, features []featur
 	if g.fence, err = s.route.fence(tenantID, id.Database, g.incarnation, held); err != nil {
 		return logGroup{}, err
 	}
+	if err := s.route.logDataRequired(ctx, target); err != nil {
+		return logGroup{}, err
+	}
 	return g, nil
+}
+
+// logDataRequired is the check made before a write to target reaches storage:
+// featuregate.VerifiableLogData is recorded in the data directory's activation
+// ledger, or active on the group, first (dataFeatureRequired). A database's
+// logs are in its parent's store. A barrier tenant's store on a standalone
+// node is under the node's data directory, so the node's own host, the one the
+// system tenant resolves to, records it.
+func (r *logRoute) logDataRequired(ctx context.Context, target logTarget) error {
+	if bt, ok := target.(*barrierDatabaseTarget); ok {
+		target = bt.parent
+	}
+	if rt, ok := target.(raftTarget); ok {
+		return dataFeatureRequired(rt.host, rt.shardID, featuregate.VerifiableLogData)
+	}
+	host, shardID, err := r.resolver.ResolveAuditShard(ctx, tenantid.System)
+	if err != nil {
+		return err
+	}
+	return dataFeatureRequired(host, shardID, featuregate.VerifiableLogData)
 }
 
 // fenced reports whether a write to id is fenced to its database's
@@ -622,8 +660,15 @@ func (s *logService) CreateLog(ctx context.Context, req *CreateLogRequest) (*Cre
 		Hash:              vlog.HashSHA256,
 		VerifierKeys:      req.VerifierKeys,
 		AllowExpireBodies: req.AllowExpireBodies,
+		Cosigners:         req.Cosigners,
+		CosignThreshold:   req.CosignThreshold,
 	}
-	g, err := s.admit(ctx, id, logKeyFeatures)
+	// The apply refuses an invalid descriptor too, but only after the
+	// provider has minted a key no log records.
+	if err := desc.Validate(); err != nil {
+		return nil, err
+	}
+	g, err := s.admit(ctx, id, cosignedFeatures(logKeyFeatures, &desc))
 	if err != nil {
 		return nil, err
 	}
@@ -681,7 +726,7 @@ func (s *logService) RotateKey(ctx context.Context, req *RotateKeyRequest) (*Rot
 	if desc.Incarnation != "" {
 		features = logIncarnationFeatures
 	}
-	g, err := s.admit(ctx, id, features)
+	g, err := s.admit(ctx, id, cosignedFeatures(features, desc))
 	if err != nil {
 		return nil, err
 	}
@@ -908,6 +953,60 @@ func (s *logService) SignHead(ctx context.Context, req *SignHeadRequest) (*SignH
 		return nil, err
 	}
 	return &SignHeadResponse{Head: signed, Checkpoint: note}, nil
+}
+
+// AddCosignatures adds the cosignature lines of the request's note to the
+// checkpoint the log holds for the size the note names. Each line is verified
+// here against the cosigners the descriptor configures, before anything is
+// proposed; the apply checks the text and the cosigners again and keeps the
+// newest line of each cosigner (vlog.Chain.AddCosignatures). The response is
+// read back from the group, so it also has the lines other callers added.
+//
+// The tenant's audit instance has no cosigners, so each line is refused with
+// *vlog.UnknownCosignerError.
+func (s *logService) AddCosignatures(ctx context.Context, req *AddCosignaturesRequest) (*AddCosignaturesResponse, error) {
+	id, err := s.logID(ctx, req.LogRef, "add cosignatures to a verifiable log")
+	if err != nil {
+		return nil, err
+	}
+	note, err := vlog.ParseCheckpoint(req.Checkpoint)
+	if err != nil {
+		return nil, &vlog.InvalidCosignedNoteError{Reason: err.Error()}
+	}
+	// Admit first, as SignHead does: the descriptor and the checkpoint are
+	// read and the lines proposed under one incarnation.
+	g, err := s.admit(ctx, id, logCosignFeatures)
+	if err != nil {
+		return nil, err
+	}
+	desc, err := groupRead[*vlog.Descriptor](ctx, g, vlog.DescriptorRequest{ID: id})
+	if err != nil {
+		return nil, err
+	}
+	read := vlog.CheckpointRequest{ID: id, Size: note.Size}
+	stored, err := groupRead[[]byte](ctx, g, read)
+	if err != nil {
+		return nil, err
+	}
+	if stored == nil {
+		return nil, &vlog.CheckpointNotFoundError{Size: note.Size}
+	}
+	if _, err := desc.MergeCosignatures(stored, req.Checkpoint); err != nil {
+		return nil, err
+	}
+	if _, err := g.propose(ctx, id, func() ([]byte, error) {
+		return protocol.EncodeVerifiableLogAddCosignatures(id, req.Checkpoint)
+	}); err != nil {
+		return nil, err
+	}
+	if stored, err = groupRead[[]byte](ctx, g, read); err != nil {
+		return nil, err
+	}
+	report, err := desc.Cosigned(stored)
+	if err != nil {
+		return nil, err
+	}
+	return &AddCosignaturesResponse{Checkpoint: stored, Report: report}, nil
 }
 
 // ExpireBodies removes the bodies of entries below the cutoff.

@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package seal
 
@@ -55,6 +54,7 @@ func newRecordsMigration(t *testing.T) (*StorageBarrier, *StorageBarrier, Storag
 }
 
 func TestStageMigratedRecords_ReencryptsEveryHomeRecordUnderTarget(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	src, target, backend := newRecordsMigration(t)
 
@@ -81,6 +81,7 @@ func TestStageMigratedRecords_ReencryptsEveryHomeRecordUnderTarget(t *testing.T)
 }
 
 func TestStageMigratedRecords_DiscardsAPriorAttemptsLeftovers(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	src, target, backend := newRecordsMigration(t)
 	leftover := testStagedRecords.StagingPrefix + "__home/deleted-since"
@@ -97,6 +98,7 @@ func TestStageMigratedRecords_DiscardsAPriorAttemptsLeftovers(t *testing.T) {
 }
 
 func TestStageMigratedRecords_SealedSourceFails(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	src, target, _ := newRecordsMigration(t)
 	_ = src.Seal()
@@ -107,6 +109,7 @@ func TestStageMigratedRecords_SealedSourceFails(t *testing.T) {
 }
 
 func TestVerifyMigratedRecords_AcceptsAFaithfulCopy(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	src, target, _ := newRecordsMigration(t)
 	if _, err := src.StageMigratedRecords(ctx, target, testStagedRecords); err != nil {
@@ -118,6 +121,7 @@ func TestVerifyMigratedRecords_AcceptsAFaithfulCopy(t *testing.T) {
 }
 
 func TestVerifyMigratedRecords_RefusesAMissingCopy(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	src, target, backend := newRecordsMigration(t)
 	if _, err := src.StageMigratedRecords(ctx, target, testStagedRecords); err != nil {
@@ -132,6 +136,7 @@ func TestVerifyMigratedRecords_RefusesAMissingCopy(t *testing.T) {
 }
 
 func TestVerifyMigratedRecords_RefusesADifferentCopy(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	src, target, _ := newRecordsMigration(t)
 	if _, err := src.StageMigratedRecords(ctx, target, testStagedRecords); err != nil {
@@ -146,6 +151,7 @@ func TestVerifyMigratedRecords_RefusesADifferentCopy(t *testing.T) {
 }
 
 func TestVerifyMigratedRecords_RefusesACopyUnderTheWrongKey(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	src, target, backend := newRecordsMigration(t)
 	if _, err := src.StageMigratedRecords(ctx, target, testStagedRecords); err != nil {
@@ -163,6 +169,7 @@ func TestVerifyMigratedRecords_RefusesACopyUnderTheWrongKey(t *testing.T) {
 }
 
 func TestCommitStagedRecords_LiveRecordsReadUnderTheTarget(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	src, target, backend := newRecordsMigration(t)
 	if _, err := src.StageMigratedRecords(ctx, target, testStagedRecords); err != nil {
@@ -187,6 +194,7 @@ func TestCommitStagedRecords_LiveRecordsReadUnderTheTarget(t *testing.T) {
 }
 
 func TestCommitStagedRecordsFrom_IsIdempotent(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	src, target, backend := newRecordsMigration(t)
 	if _, err := src.StageMigratedRecords(ctx, target, testStagedRecords); err != nil {
@@ -204,6 +212,7 @@ func TestCommitStagedRecordsFrom_IsIdempotent(t *testing.T) {
 }
 
 func TestRollbackStagedRecords_LeavesTheLiveRecords(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	src, target, backend := newRecordsMigration(t)
 	if _, err := src.StageMigratedRecords(ctx, target, testStagedRecords); err != nil {

@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package dektest provides a fake device-backed dek.Provider for tests.
 package dektest
@@ -80,6 +79,7 @@ type sealedEntry struct {
 var (
 	_ dek.Provider      = (*Device)(nil)
 	_ dek.NamedProvider = (*Device)(nil)
+	_ dek.KeyRewrapper  = (*Device)(nil)
 )
 
 // New returns an empty Device.
@@ -472,6 +472,53 @@ func (d *Device) DestroyKey(_ context.Context, tenantID, keyName string) (*dek.S
 		}
 	}
 	return namedStatus(tenantID, keyName, n), nil
+}
+
+// RewrapKey implements dek.KeyRewrapper. The device holds its keys itself, so
+// moving one to another wrapping key changes nothing a caller can see: the
+// call checks the version is there to rewrap and reports the key's status.
+func (d *Device) RewrapKey(_ context.Context, tenantID, keyName string, version uint64) (*dek.Status, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.ops = append(d.ops, "rewrap-key:"+tenantID)
+	if err := validTenant("RewrapKey", tenantID); err != nil {
+		return nil, err
+	}
+	if version == 0 {
+		return nil, &dek.InvalidInputError{Op: "RewrapKey", Field: "version"}
+	}
+	if keyName == "" {
+		if err := rewrappable(tenantID, version, d.tenants[tenantID]); err != nil {
+			return nil, err
+		}
+		return d.status(tenantID), nil
+	}
+	n, err := d.namedKey("RewrapKey", tenantID, keyName)
+	if err != nil {
+		return nil, err
+	}
+	if n.destroyed != nil {
+		return nil, &dek.KeyDestroyedError{TenantID: tenantID, KeyName: keyName}
+	}
+	if err := rewrappable(tenantID, version, n.ring); err != nil {
+		return nil, err
+	}
+	return namedStatus(tenantID, keyName, n), nil
+}
+
+// rewrappable refuses a version r does not hold, or holds retired. r is nil
+// for a tenant with no default keyring.
+func rewrappable(tenantID string, version uint64, r *tenantRing) error {
+	if r == nil {
+		return &dek.UnknownVersionError{TenantID: tenantID, Version: version}
+	}
+	if _, ok := r.created[version]; !ok {
+		return &dek.UnknownVersionError{TenantID: tenantID, Version: version}
+	}
+	if _, gone := r.retired[version]; gone {
+		return &dek.VersionRetiredError{TenantID: tenantID, Version: version}
+	}
+	return nil
 }
 
 // EncryptKey implements dek.NamedProvider.

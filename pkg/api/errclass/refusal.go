@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package errclass
 
@@ -57,7 +56,7 @@ var refusals = []refusalEncoder{
 	backendIsolationRefusal,
 	vlogRefusal,
 	vectorRefusal,
-	featureWithdrawRefusal,
+	featureGateRefusal,
 	placementPolicyRefusal,
 	indexPageRefusal,
 }
@@ -65,31 +64,41 @@ var refusals = []refusalEncoder{
 // indexPageRefusal encodes a refused index page -- a limit out of range, a
 // position that is not one of the index, an index that cannot be paged -- so
 // a remote client rebuilds the same pkg/index error. As with lockRefusal,
-// only an error that classifies as its outcome is one.
+// only an error that classifies as its outcome is one. The page errors are
+// looked for first, so an error that holds none is not classified again here.
 func indexPageRefusal(err error) (string, map[string]string, bool) {
+	limit, isLimit := errors.AsType[*index.PageLimitError](err)
+	position, isPosition := errors.AsType[*index.InvalidPagePositionError](err)
+	unsupported, isUnsupported := errors.AsType[*index.PageUnsupportedError](err)
+	if !isLimit && !isPosition && !isUnsupported {
+		return "", nil, false
+	}
 	class := Classify(err)
-	if e, ok := errors.AsType[*index.PageLimitError](err); ok && class == InvalidArgument {
-		return indexpagewire.ReasonLimit, indexpagewire.LimitMetadata(e), true
-	}
-	if e, ok := errors.AsType[*index.InvalidPagePositionError](err); ok && class == InvalidArgument {
-		return indexpagewire.ReasonInvalidPosition, indexpagewire.InvalidPositionMetadata(e), true
-	}
-	if e, ok := errors.AsType[*index.PageUnsupportedError](err); ok && class == FailedPrecondition {
-		return indexpagewire.ReasonUnsupported, indexpagewire.UnsupportedMetadata(e), true
+	switch {
+	case isLimit && class == InvalidArgument:
+		return indexpagewire.ReasonLimit, indexpagewire.LimitMetadata(limit), true
+	case isPosition && class == InvalidArgument:
+		return indexpagewire.ReasonInvalidPosition, indexpagewire.InvalidPositionMetadata(position), true
+	case isUnsupported && class == FailedPrecondition:
+		return indexpagewire.ReasonUnsupported, indexpagewire.UnsupportedMetadata(unsupported), true
 	}
 	return "", nil, false
 }
 
-// featureWithdrawRefusal names the feature a withdrawal was refused for --
-// one whose activation committed, or one the node does not gate -- so the
-// SDK rebuilds the typed *featuregate.WithdrawActivatedError and
-// *featuregate.UnknownFeatureError on every transport (go-qrdb#2124).
-func featureWithdrawRefusal(err error) (string, map[string]string, bool) {
+// featureGateRefusal names the feature a withdrawal was refused for -- one
+// whose activation committed, or one the node does not gate -- so the SDK
+// rebuilds the typed *featuregate.WithdrawActivatedError and
+// *featuregate.UnknownFeatureError on every transport (go-qrdb#2124), and
+// the activated feature a binary lacks (*featuregate.UnsupportedFeatureError).
+func featureGateRefusal(err error) (string, map[string]string, bool) {
 	if e, ok := errors.AsType[*featuregate.WithdrawActivatedError](err); ok {
 		return featuregate.ReasonWithdrawActivated, e.Metadata(), true
 	}
 	if e, ok := errors.AsType[*featuregate.UnknownFeatureError](err); ok {
 		return featuregate.ReasonUnknownFeature, e.Metadata(), true
+	}
+	if e, ok := errors.AsType[*featuregate.UnsupportedFeatureError](err); ok {
+		return featuregate.ReasonUnsupportedFeature, e.Metadata(), true
 	}
 	return "", nil, false
 }
@@ -183,7 +192,7 @@ func placementPolicyWire(err error) (interface {
 // A key provider's outcome is encoded from the outcome alone
 // (keyOutcomeEncoded): no reason or metadata comes from a cause it wraps.
 func Refusal(err error) (reason string, md map[string]string, ok bool) {
-	if err = keyOutcomeEncoded(err); err == nil {
+	if err = keyOutcomeEncoded(wireView(err)); err == nil {
 		return "", nil, false
 	}
 	for _, encode := range refusals {
@@ -341,7 +350,7 @@ func barrierKeyRefusal(err error) (string, map[string]string, bool) {
 // error anywhere in the chain is redacted all the same. Any other error is
 // sent as err.Error().
 func Message(err error) string {
-	return sanitizedKeyOutcome(err).Error()
+	return sanitizedKeyOutcome(wireView(err)).Error()
 }
 
 // sanitizedKeyOutcome returns, for an error whose outermost key provider outcome is a

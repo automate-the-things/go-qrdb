@@ -1,3 +1,16 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 //go:build integration
 
 package integration_test
@@ -30,8 +43,7 @@ type cliVolumePoolMoveJSON struct {
 	NodesCopied []string `json:"nodesCopied"`
 	StepNode    string   `json:"stepNode"`
 	// EncryptionDropped is set only on a Lockable-to-non-Lockable move
-	// admitted with --allow-unencrypted-destination (decision Q9, ruling
-	// 1234).
+	// admitted with --allow-unencrypted-destination.
 	EncryptionDropped bool `json:"encryptionDropped"`
 }
 
@@ -426,7 +438,7 @@ func testVolumeMoveCompletesOverProtocol(t *testing.T, node *multiProtoNode, pro
 }
 
 // testVolumeMoveAllowFlagAuditedOverProtocol drives `volume-pool
-// move-tenant --allow-unencrypted-destination` (decision Q9, ruling 1234)
+// move-tenant --allow-unencrypted-destination`
 // over one transport. Both of the test node's pools are unencrypted, so the
 // move drops no encryption: it proves the flag travels the transport, the
 // move completes as without it, the answer carries no encryptionDropped, and
@@ -781,7 +793,7 @@ func startVolumeMoveNodeWithDirs(t *testing.T) (*multiProtoNode, volumeMovePoolD
 	}
 
 	// The replicated catalog has no pool until an API call creates one
-	// (docs/volume-pools/architecture.md D2).
+	// (docs/volume-pools/architecture.md).
 	for _, pool := range []string{"default", "second", "stranger"} {
 		createVolumePoolCLI(t, cli, n.cliArgsFor(multiProtocols[0]), pool)
 	}
@@ -795,8 +807,8 @@ func startVolumeMoveNodeWithDirs(t *testing.T) (*multiProtoNode, volumeMovePoolD
 // stores, copies, reopens from second and catches up. Every value then reads
 // back from every node, and a new write lands and replicates.
 // TestVolumePool_CLI_MoveTenant_ThreeNode_DestinationUnreadyRefused proves
-// the decision's admit check (docs/decisions/volume-pool-tenant-moves.md,
-// Q3) end to end on every transport: a three-node cluster where node 3's
+// the decision's admit check (docs/decisions/volume-pool-tenant-moves.md)
+// end to end on every transport: a three-node cluster where node 3's
 // "second" pool path does not exist and node 3 boots degraded
 // (storage.allow_degraded_volume_boot) with that pool skipped. A move of a
 // raft tenant placed on all three nodes from default to second is refused
@@ -1414,7 +1426,7 @@ func volumeMoveClusterWaitGone(t *testing.T, node *multiProtoNode, proto multiPr
 
 // volumeMoveClusterAwaitRejoined waits, after a node of the cluster restarted
 // at since, until every node's view of each pool the tests use shows all the
-// cluster's nodes ready by a report made after since (go-qrdb#2754).
+// cluster's nodes ready by a report made after since.
 // startAgain returns once the restarted node serves, but raft placement
 // admits a node only on its latest report showing the tenant's pool ready
 // (pkg/server/lifecycle/volume_pool_replica_filter.go), and before the

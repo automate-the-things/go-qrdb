@@ -1,3 +1,16 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 //go:build qrdb_vector
 
 package hnsw
@@ -95,11 +108,12 @@ func TestIndexFactory_CreateIndex_AllMetrics(t *testing.T) {
 	tests := []struct {
 		name   string
 		metric string
+		want   DistanceMetric
 	}{
-		{"cosine", "cosine"},
-		{"l2", "l2"},
-		{"dot_product", "dot_product"},
-		{"default", ""},
+		{"cosine", "cosine", CosineDistance},
+		{"l2", "l2", L2Distance},
+		{"dot_product", "dot_product", DotProductDistance},
+		{"default", "", L2Distance},
 	}
 
 	for _, tt := range tests {
@@ -116,8 +130,12 @@ func TestIndexFactory_CreateIndex_AllMetrics(t *testing.T) {
 			if err != nil {
 				t.Fatalf("failed to create index: %v", err)
 			}
-			if idx == nil {
-				t.Fatal("expected non-nil index")
+			adapter, ok := idx.(*IndexAdapter)
+			if !ok {
+				t.Fatalf("expected *IndexAdapter, got %T", idx)
+			}
+			if got := adapter.index.GetConfig().DistanceMetric; got != tt.want {
+				t.Errorf("expected metric %v, got %v", tt.want, got)
 			}
 		})
 	}

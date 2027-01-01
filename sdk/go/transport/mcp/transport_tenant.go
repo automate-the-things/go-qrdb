@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package mcp
 
@@ -370,23 +369,25 @@ func (t *Transport) UpdateTenantQuotas(ctx context.Context, req *transport.Updat
 	}
 
 	args := map[string]any{
-		"id":                      req.TenantID,
-		"max_databases":           req.Quotas.MaxDatabases,
-		"max_raft_groups":         req.Quotas.MaxRaftGroups,
-		"max_replicas_per_group":  req.Quotas.MaxReplicasPerGroup,
-		"max_total_replicas":      req.Quotas.MaxTotalReplicas,
-		"max_collections":         req.Quotas.MaxCollections,
-		"max_keys":                req.Quotas.MaxKeys,
-		"max_storage_bytes":       req.Quotas.MaxStorageBytes,
-		"max_database_size_bytes": req.Quotas.MaxDatabaseSizeBytes,
-		"max_users":               req.Quotas.MaxUsers,
-		"max_roles":               req.Quotas.MaxRoles,
-		"max_certificates":        req.Quotas.MaxCertificates,
-		"max_backups":             req.Quotas.MaxBackups,
-		"max_vector_dims":         req.Quotas.MaxVectorDims,
-		"max_ts_metrics":          req.Quotas.MaxTSMetrics,
-		"max_sqlite_databases":    req.Quotas.MaxSQLiteDatabases,
-		"max_abac_policies":       req.Quotas.MaxABACPolicies,
+		"id":                       req.TenantID,
+		"max_databases":            req.Quotas.MaxDatabases,
+		"max_raft_groups":          req.Quotas.MaxRaftGroups,
+		"max_replicas_per_group":   req.Quotas.MaxReplicasPerGroup,
+		"max_total_replicas":       req.Quotas.MaxTotalReplicas,
+		"max_collections":          req.Quotas.MaxCollections,
+		"max_keys":                 req.Quotas.MaxKeys,
+		"max_storage_bytes":        req.Quotas.MaxStorageBytes,
+		"max_database_size_bytes":  req.Quotas.MaxDatabaseSizeBytes,
+		"max_users":                req.Quotas.MaxUsers,
+		"max_roles":                req.Quotas.MaxRoles,
+		"max_certificates":         req.Quotas.MaxCertificates,
+		"max_backups":              req.Quotas.MaxBackups,
+		"max_vector_dims":          req.Quotas.MaxVectorDims,
+		"max_ts_metrics":           req.Quotas.MaxTSMetrics,
+		"system_barrier_quota":     req.Quotas.SystemBarrierQuota,
+		"max_dedicated_wal_groups": req.Quotas.MaxDedicatedWALGroups,
+		"max_sqlite_databases":     req.Quotas.MaxSQLiteDatabases,
+		"max_abac_policies":        req.Quotas.MaxABACPolicies,
 	}
 
 	text, err := t.callTool(ctx, "qrdb_tenant_update_quotas", args)
@@ -457,16 +458,57 @@ func (t *Transport) GetTenantRegistration(ctx context.Context, tenantID string) 
 	return t.callRegistration(ctx, "GetTenantRegistration", "qrdb_tenant_get_registration", map[string]any{"id": tenantID})
 }
 
-func (t *Transport) callRegistration(ctx context.Context, method, tool string, args map[string]any) (*transport.TenantRegistration, error) {
-	text, err := t.callTool(ctx, tool, args)
-	if err != nil {
-		return nil, &transport.RequestError{Method: method, Err: err}
+// SetTenantEnrollment sets the enrollment settings req names
+// (qrdb_tenant_set_enrollment).
+func (t *Transport) SetTenantEnrollment(ctx context.Context, req *transport.SetTenantEnrollmentRequest) (*transport.TenantEnrollment, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
 	}
-	var out transport.TenantRegistration
-	if jsonErr := json.Unmarshal([]byte(text), &out); jsonErr != nil {
-		return nil, &transport.RequestError{Method: method, Err: &jsonDecodeError{Err: jsonErr}}
+	if req == nil {
+		return nil, &transport.RequestError{Method: "SetTenantEnrollment", Err: &transport.NilRequestError{}}
+	}
+	args := map[string]any{"id": req.TenantID}
+	if req.EKRequired != nil {
+		args["ek_required"] = *req.EKRequired
+	}
+	var out transport.TenantEnrollment
+	if err := t.callTenantSetting(ctx, "SetTenantEnrollment", "qrdb_tenant_set_enrollment", args, &out); err != nil {
+		return nil, err
 	}
 	return &out, nil
+}
+
+// GetTenantEnrollment reads a tenant's enrollment settings
+// (qrdb_tenant_get_enrollment).
+func (t *Transport) GetTenantEnrollment(ctx context.Context, tenantID string) (*transport.TenantEnrollment, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	var out transport.TenantEnrollment
+	if err := t.callTenantSetting(ctx, "GetTenantEnrollment", "qrdb_tenant_get_enrollment", map[string]any{"id": tenantID}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (t *Transport) callRegistration(ctx context.Context, method, tool string, args map[string]any) (*transport.TenantRegistration, error) {
+	var out transport.TenantRegistration
+	if err := t.callTenantSetting(ctx, method, tool, args, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// callTenantSetting calls tool and decodes its JSON answer into out.
+func (t *Transport) callTenantSetting(ctx context.Context, method, tool string, args map[string]any, out any) error {
+	text, err := t.callTool(ctx, tool, args)
+	if err != nil {
+		return &transport.RequestError{Method: method, Err: err}
+	}
+	if jsonErr := json.Unmarshal([]byte(text), out); jsonErr != nil {
+		return &transport.RequestError{Method: method, Err: &jsonDecodeError{Err: jsonErr}}
+	}
+	return nil
 }
 
 // TenantBarrierInit initializes a per-tenant barrier through the

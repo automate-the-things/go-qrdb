@@ -1,24 +1,24 @@
 //go:build qrdb_sql
 
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package provider
 
 import (
 	"context"
 	"io"
+	"strconv"
 	"testing"
 
 	sqle "github.com/dolthub/go-mysql-server/sql"
@@ -249,6 +249,92 @@ func TestCollectionTable_PartitionRows_ListError(t *testing.T) {
 
 	_, err := tbl.PartitionRows(ctx, &collectionPartition{})
 	assert.Equal(t, listErr, err)
+}
+
+// pagedDocuments serves total documents, with IDs from 1, at most perPage of
+// them a call and never more than the request asks for. The page token is the
+// offset of the next page, as service.CollectionService spells it.
+func pagedDocuments(total, perPage int) func(context.Context, *service.ListDocumentsRequest) (*service.ListDocumentsResponse, error) {
+	return func(_ context.Context, req *service.ListDocumentsRequest) (*service.ListDocumentsResponse, error) {
+		offset := 0
+		if req.PageToken != "" {
+			parsed, err := strconv.Atoi(req.PageToken)
+			if err != nil {
+				return nil, &service.InvalidPageTokenError{Token: req.PageToken}
+			}
+			offset = parsed
+		}
+		end := min(offset+min(perPage, int(req.PageSize)), total)
+		resp := &service.ListDocumentsResponse{TotalCount: int64(total)}
+		for i := offset; i < end; i++ {
+			resp.Documents = append(resp.Documents, service.GetDocumentResponse{ID: uint64(i + 1)})
+		}
+		if end < total {
+			resp.NextPageToken = strconv.Itoa(end)
+		}
+		return resp, nil
+	}
+}
+
+// TestCollectionTable_PartitionRows_FollowsEveryPage proves a scan returns
+// every document of a collection the service serves in several pages
+// (go-qrdb#3355).
+func TestCollectionTable_PartitionRows_FollowsEveryPage(t *testing.T) {
+	const total = 7
+	tbl := NewCollectionTable(&mockCollectionService{listDocsFn: pagedDocuments(total, 3)}, "mydb", "users", nil, nil)
+	ctx := newTestContext()
+
+	iter, err := tbl.PartitionRows(ctx, &collectionPartition{})
+	require.NoError(t, err)
+	rows, err := sqle.RowIterToRows(ctx, iter)
+	require.NoError(t, err)
+
+	require.Len(t, rows, total)
+	for i, row := range rows {
+		assert.Equal(t, uint64(i+1), row[0])
+	}
+}
+
+// TestCollectionTable_PartitionRows_LaterPageError proves an error on a later
+// page fails the scan instead of returning the pages read before it.
+func TestCollectionTable_PartitionRows_LaterPageError(t *testing.T) {
+	listErr := &service.CollectionNotFoundError{Database: "mydb", Collection: "users"}
+	pages := pagedDocuments(7, 3)
+	svc := &mockCollectionService{
+		listDocsFn: func(ctx context.Context, req *service.ListDocumentsRequest) (*service.ListDocumentsResponse, error) {
+			if req.PageToken != "" {
+				return nil, listErr
+			}
+			return pages(ctx, req)
+		},
+	}
+	tbl := NewCollectionTable(svc, "mydb", "users", nil, nil)
+
+	iter, err := tbl.PartitionRows(newTestContext(), &collectionPartition{})
+	assert.Equal(t, listErr, err)
+	assert.Nil(t, iter)
+}
+
+// TestCollectionTable_PartitionRows_StopsWithTheStatement proves no further
+// page is read once the statement's context has ended.
+func TestCollectionTable_PartitionRows_StopsWithTheStatement(t *testing.T) {
+	stmtCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	calls := 0
+	pages := pagedDocuments(7, 3)
+	svc := &mockCollectionService{
+		listDocsFn: func(ctx context.Context, req *service.ListDocumentsRequest) (*service.ListDocumentsResponse, error) {
+			calls++
+			cancel()
+			return pages(ctx, req)
+		},
+	}
+	tbl := NewCollectionTable(svc, "mydb", "users", nil, nil)
+
+	_, err := tbl.PartitionRows(sqle.NewContext(stmtCtx), &collectionPartition{})
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, 1, calls)
 }
 
 // ---------------------------------------------------------------------------

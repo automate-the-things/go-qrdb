@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package mcp
 
@@ -494,20 +493,41 @@ func (t *Transport) TSGetRetention(ctx context.Context, req *transport.TSGetRete
 	}, nil
 }
 
+// wholeSeconds converts the retention field named field from nanoseconds to
+// the whole seconds the MCP tool takes. A value the tool cannot carry exactly
+// is refused.
+func wholeSeconds(field string, ns int64) (int64, error) {
+	if ns < 0 || ns%int64(time.Second) != 0 {
+		return 0, &inexactSecondsError{Field: field, Value: time.Duration(ns)}
+	}
+	return ns / int64(time.Second), nil
+}
+
 // TSSetRetention sets the retention policy for a metric. Calls the
-// qrdb_ts_set_retention_policy MCP tool.
+// qrdb_ts_set_retention_policy MCP tool, whose arguments are whole seconds: a
+// duration or resolution that is negative or has a part of a second is
+// refused, never rounded.
 func (t *Transport) TSSetRetention(ctx context.Context, req *transport.TSSetRetentionRequest) error {
 	if t.closed.Load() {
 		return &transport.ClosedError{}
 	}
 
-	args := map[string]any{
-		"metric":           req.Metric,
-		"duration_seconds": req.Policy.DurationNs / int64(time.Second),
+	duration, err := wholeSeconds("duration", req.Policy.DurationNs)
+	if err != nil {
+		return &transport.RequestError{Method: "TSSetRetention", Err: err}
+	}
+	resolution, err := wholeSeconds("resolution", req.Policy.ResolutionNs)
+	if err != nil {
+		return &transport.RequestError{Method: "TSSetRetention", Err: err}
 	}
 
-	if req.Policy.ResolutionNs > 0 {
-		args["resolution_seconds"] = req.Policy.ResolutionNs / int64(time.Second)
+	args := map[string]any{
+		"metric":           req.Metric,
+		"duration_seconds": duration,
+	}
+
+	if resolution > 0 {
+		args["resolution_seconds"] = resolution
 	}
 
 	if req.Policy.Aggregation != transport.AggNone {

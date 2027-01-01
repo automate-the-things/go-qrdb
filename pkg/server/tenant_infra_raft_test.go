@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package server
 
@@ -19,6 +18,8 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
+
+	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
@@ -79,13 +80,13 @@ func raftTenantBootConfig(t *testing.T) TenantInfraConfig {
 // restarting node re-attaches its auto-unseal raft tenant's database shards
 // eagerly, so the data plane serves as soon as the node does; the configured
 // import-session bounds reach those shards (a second concurrent session is
-// refused when the limit is one); the system shard's snapshot cadence reaches
-// the factory that starts them; the node reports leading the single-replica
+// refused when the limit is one); the system shard's raft settings reach
+// the factory and the volume registry that start them; the node reports leading the single-replica
 // group; and with no placement table no reconciler is built.
 func TestBuildTenantInfra_RaftTenantShardsServeAtBoot(t *testing.T) {
 	cfg := raftTenantBootConfig(t)
 	cfg.ImportSession = qrdbconfig.ImportSessionConfig{MaxSessionsPerTenant: 1}
-	cfg.SnapshotEntries, cfg.CompactionOverhead = 40, 10
+	cfg.Raft = qrdbconfig.RaftConfig{SnapshotEntries: 40, CompactionOverhead: 10, LeaseRead: qrdbconfig.BoolPtr(false)}
 
 	ti, err := BuildTenantInfra(cfg)
 	if err != nil {
@@ -98,8 +99,16 @@ func TestBuildTenantInfra_RaftTenantShardsServeAtBoot(t *testing.T) {
 	if ti.Raft == nil {
 		t.Fatal("BuildTenantInfra built no raft factory with a Host, Manager and volume pool")
 	}
-	if ti.Raft.snapshotEntries != 40 || ti.Raft.compactionOverhead != 10 {
-		t.Fatalf("raft factory snapshot cadence = (%d, %d), want the system shard's (40, 10)", ti.Raft.snapshotEntries, ti.Raft.compactionOverhead)
+	// Both kinds of tenant shard run with the system shard's raft settings.
+	_, volume := buildTenantRaftConfigs(t.TempDir(), ti.Hosts.raftCfg)
+	for kind, got := range map[string]quicraftconfig.Config{
+		"dedicated": ti.Raft.shardConfig(&shardStartPlan{shardID: 1000, replicaID: 1}, t.TempDir()),
+		"volume":    volume,
+	} {
+		if got.SnapshotEntries != 40 || got.CompactionOverhead != 10 || got.LeaseRead {
+			t.Errorf("%s tenant shard: snapshot %d, overhead %d, lease read %v; want the system shard's 40, 10, false",
+				kind, got.SnapshotEntries, got.CompactionOverhead, got.LeaseRead)
+		}
 	}
 	if ti.Reconciler != nil {
 		t.Fatal("a reconciler was built without a placement table to converge on")

@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package keydelivery
 
@@ -33,7 +32,8 @@ func withFIPSMode(t *testing.T, on bool) {
 // TestLookupSuite_FIPSModeRefusesX25519Suites proves a deployment in FIPS
 // 140-3 mode is never handed an envelope built on X25519, which is not an
 // approved key agreement: both the classic DHKEM(X25519) suite and the
-// ML-KEM-768 + X25519 hybrid are refused, while the NIST-curve suites remain.
+// ML-KEM-768 + X25519 hybrid are refused, while the NIST-curve DHKEM suites
+// remain.
 func TestLookupSuite_FIPSModeRefusesX25519Suites(t *testing.T) {
 	withFIPSMode(t, true)
 	for _, name := range []string{KEMX25519, KEMMLKEM768X25519} {
@@ -46,6 +46,25 @@ func TestLookupSuite_FIPSModeRefusesX25519Suites(t *testing.T) {
 	for _, name := range []string{KEMP256, KEMP384} {
 		if _, err := LookupSuite(name); err != nil {
 			t.Errorf("LookupSuite(%s) = %v in FIPS mode, want the suite", name, err)
+		}
+	}
+}
+
+// TestLookupSuite_FIPSModeAdmitsMLKEMAndP256Hybrid proves a deployment in FIPS
+// 140-3 mode still has post-quantum suites: ML-KEM alone and its hybrids with
+// the NIST curves are served, and only the two X25519 suites are refused.
+func TestLookupSuite_FIPSModeAdmitsMLKEMAndP256Hybrid(t *testing.T) {
+	withFIPSMode(t, true)
+	for _, name := range []string{KEMMLKEM768, KEMMLKEM1024, KEMMLKEM768P256, KEMMLKEM1024P384} {
+		s, err := LookupSuite(name)
+		if err != nil || s.Name() != name {
+			t.Errorf("LookupSuite(%s) = %v, want the suite in FIPS mode", name, err)
+		}
+	}
+	for _, name := range []string{KEMX25519, KEMMLKEM768X25519} {
+		var notApproved *SuiteNotApprovedError
+		if _, err := LookupSuite(name); !errors.As(err, &notApproved) {
+			t.Errorf("LookupSuite(%s) = %v, want SuiteNotApprovedError", name, err)
 		}
 	}
 }

@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package main
 
@@ -127,6 +126,7 @@ func newRootCmd() *cobra.Command {
 		caFile        string
 		certFile      string
 		keyFile       string
+		tlsServerName string
 		timeout       time.Duration
 		databaseFlag  string
 	)
@@ -193,7 +193,7 @@ Supported transports:
 			transportType, address := resolveTransport(serverFlag, effectiveTransport)
 
 			// Build and connect the SDK client.
-			c, err := buildClient(cmd.Context(), transportType, address, caFile, certFile, keyFile, timeout)
+			c, err := buildClient(cmd.Context(), transportType, address, caFile, certFile, keyFile, tlsServerName, timeout)
 			if err != nil {
 				return err
 			}
@@ -226,6 +226,8 @@ Supported transports:
 	pflags.StringVar(&caFile, "ca-file", "", "TLS CA certificate file")
 	pflags.StringVar(&certFile, "cert-file", "", "TLS client certificate file")
 	pflags.StringVar(&keyFile, "key-file", "", "TLS client key file")
+	pflags.StringVar(&tlsServerName, "tls-server-name", "",
+		"Full host name to send as the TLS server name (SNI) and to check the server certificate against (default: the host of --server; needs --ca-file)")
 	pflags.StringVar(&outputFormat, "output", "table", "Output format: table | json | yaml")
 	pflags.DurationVar(&timeout, "timeout", 10*time.Second, "Request timeout")
 	pflags.StringVar(&logLevel, "log-level", "info", "Log level: trace | debug | info | warn | error")

@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package role
 
@@ -71,13 +70,13 @@ func strandBuiltIn(t *testing.T, kv kvstore.KVStore, tenantID, name string) {
 	if _, err := ks.ReconcileBuiltInRoles(ctx, tenantID); err != nil {
 		t.Fatalf("seed %s: %v", tenantID, err)
 	}
-	stored, err := ks.GetRoleByName(ctx, tenantID, name)
+	stored, base, err := ks.loadRoleByName(ctx, tenantID, name)
 	if err != nil {
-		t.Fatalf("GetRoleByName(%s, %s): %v", tenantID, name, err)
+		t.Fatalf("loadRoleByName(%s, %s): %v", tenantID, name, err)
 	}
 	stored.Permissions = []permission.Permission{staleRetiredPermission}
-	if err := ks.putRole(ctx, stored, "test_strand"); err != nil {
-		t.Fatalf("putRole: %v", err)
+	if outcome, err := ks.putRole(ctx, base, stored, "test_strand"); outcome != putCommitted {
+		t.Fatalf("putRole = %v, %v; want committed", outcome, err)
 	}
 }
 

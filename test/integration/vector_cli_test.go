@@ -1,17 +1,15 @@
-// Copyright 2026 Jeremy Hahn
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 //go:build integration
 
@@ -59,6 +57,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -326,6 +325,35 @@ func testVectorLifecycleOverProtocol(t *testing.T, node *multiProtoNode, proto m
 	for _, r := range hybridResp.Results {
 		if r.ID == 2 {
 			t.Fatalf("[%s] vector search-hybrid filtered by category=alpha returned id=2 (category=beta): %+v", proto.name, hybridResp.Results)
+		}
+	}
+
+	// Both options, for a query whose nearest vector (id 2) fails the filter.
+	// The two matches score 0.6 and 0: a bound of 0 keeps both and one of 0.5
+	// the first only.
+	for _, tc := range []struct {
+		minScore string
+		want     []uint64
+	}{
+		{"0", []uint64{1, 3}},
+		{"0.5", []uint64{1}},
+	} {
+		out, err = runCLIProto(t, node, proto, "--output", "json", "vector", "search-hybrid",
+			"--namespace", ns, "--vector", "0.6,0.8,0,0", "--filters", `{"category":"alpha"}`, "--k", "2",
+			"--min-score", tc.minScore, "--ef-search", "64")
+		if err != nil {
+			t.Fatalf("[%s] vector search-hybrid --min-score %s --ef-search 64: %v\noutput: %s", proto.name, tc.minScore, err, out)
+		}
+		var bounded vectorSearchResponseJSON
+		if jerr := json.Unmarshal([]byte(out), &bounded); jerr != nil {
+			t.Fatalf("[%s] decode `vector search-hybrid --min-score --output json`: %v\noutput: %s", proto.name, jerr, out)
+		}
+		var got []uint64
+		for _, r := range bounded.Results {
+			got = append(got, r.ID)
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Fatalf("[%s] vector search-hybrid --min-score %s = ids %v, want %v", proto.name, tc.minScore, got, tc.want)
 		}
 	}
 

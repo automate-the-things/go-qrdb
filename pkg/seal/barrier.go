@@ -1,10 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package seal
 
@@ -67,6 +72,17 @@ func (b *StorageBarrier) persistMetadata(ctx context.Context, meta barrierMetada
 		return err
 	}
 	return b.base.Put(ctx, b.metadataPath(), blob)
+}
+
+// persistMissingMetadata writes the barrier metadata blob unless the store
+// already holds one, so it never replaces the time an initializer recorded.
+func (b *StorageBarrier) persistMissingMetadata(ctx context.Context, meta barrierMetadata) error {
+	blob, err := json.Marshal(meta)
+	if err != nil {
+		return err
+	}
+	_, err = b.base.PutIfAbsent(ctx, b.metadataPath(), blob)
+	return err
 }
 
 // loadInitializedAt reads the persisted initialization timestamp from the
@@ -529,8 +545,10 @@ func (b *StorageBarrier) InitializeWithStrategy(ctx context.Context, strategy Se
 // next initialization is a fresh one. When it was -- the metadata write failed,
 // or the store kept the root key and still reported an error -- the next
 // initialization answers ErrAlreadyInitialized and Unseal opens the barrier
-// with the same credentials. The stored root key is never deleted here:
-// another barrier over the same store may already have unsealed with it.
+// with the same credentials. Such a stored root key is not deleted here:
+// another barrier over the same store may already have unsealed with it. The
+// exception is a Shamir root key, which no credentials open and no holder has
+// a share of yet: undoShamirKey withdraws it.
 func (b *StorageBarrier) initializeWithStrategy(ctx context.Context, strategy SealingStrategy, creds Credentials) error {
 	if b.rolledBack.Load() {
 		return ErrRestartRequired
@@ -556,6 +574,9 @@ func (b *StorageBarrier) initializeWithStrategy(ctx context.Context, strategy Se
 	stored, err := b.base.PutIfAbsent(ctx, b.config.RootKeyPath, blob)
 	if err != nil {
 		b.discardEpochKey()
+		if strategy.ID() == StrategyShamir {
+			return b.undoShamirKey(ctx, blob, false, err)
+		}
 		return err
 	}
 	if !stored {
@@ -583,6 +604,9 @@ func (b *StorageBarrier) initializeWithStrategy(ctx context.Context, strategy Se
 		b.discardEpochKey()
 		emitAudit(b.config.AuditLogger, "initialize", "barrier", b.config.RootKeyPath,
 			"deny", map[string]string{"error": err.Error(), "strategy": string(strategy.ID())})
+		if strategy.ID() == StrategyShamir {
+			return b.undoShamirKey(ctx, blob, true, err)
+		}
 		return err
 	}
 
@@ -772,25 +796,34 @@ func (b *StorageBarrier) unsealEpochBarrier(ctx context.Context, strategy Sealin
 
 // restoreInitializedAt populates the in-memory initialization timestamp on an
 // unseal. It prefers the persisted metadata timestamp (the real
-// initialization time) and falls back to the current time as a non-zero
-// sentinel when no metadata is present, preserving the prior "signal
-// initialized" semantics for pre-metadata barriers.
+// initialization time). When the store holds none, because the initialization
+// failed to write it or predates it, the time this process initialized the
+// barrier or else the current time stands in, and is persisted so that the
+// barrier reports the same time after a restart, before it is unsealed again.
+// The unseal succeeded, so a failure here is only logged: the next unseal
+// tries again.
 func (b *StorageBarrier) restoreInitializedAt(ctx context.Context) {
-	if v := b.initializedAt.Load(); v != nil {
-		if t, ok := v.(time.Time); ok && !t.IsZero() {
-			return
-		}
-	}
 	persisted, err := b.loadInitializedAt(ctx)
 	if err != nil {
 		b.logger.Warn("failed to load persisted barrier metadata on unseal",
 			slog.String("error", err.Error()))
-		persisted = time.Time{}
 	}
-	if persisted.IsZero() {
-		persisted = time.Now().UTC()
+	if err == nil && !persisted.IsZero() {
+		b.initializedAt.Store(persisted)
+		return
 	}
-	b.initializedAt.Store(persisted)
+	initAt, ok := b.initializedAt.Load().(time.Time)
+	if !ok || initAt.IsZero() {
+		initAt = time.Now().UTC()
+		b.initializedAt.Store(initAt)
+	}
+	if err != nil {
+		return
+	}
+	if err := b.persistMissingMetadata(ctx, barrierMetadata{InitializedAt: initAt}); err != nil {
+		b.logger.Warn("failed to persist missing barrier metadata on unseal",
+			slog.String("error", err.Error()))
+	}
 }
 
 // strategyByID returns the registered strategy for id and whether it was

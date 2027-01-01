@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package seal
 
@@ -124,6 +123,7 @@ func assertUsableAcrossRestart(t *testing.T, b *StorageBarrier, backend StorageB
 // TestInitialize_RootKeyWriteFails_RetrySucceeds proves a failed root-key
 // write leaves nothing behind: the same barrier initializes on the next call.
 func TestInitialize_RootKeyWriteFails_RetrySucceeds(t *testing.T) {
+	parallelUnderFIPS(t)
 	strategies := map[string]func() SealingStrategy{
 		"software": func() SealingStrategy { return NewDeferredSoftwareStrategy() },
 		"none":     func() SealingStrategy { return NewNoneStrategy() },
@@ -149,6 +149,7 @@ func TestInitialize_RootKeyWriteFails_RetrySucceeds(t *testing.T) {
 // that leave the root key in the store: the retry is refused as already
 // initialized, and only the secret of the failed call opens the barrier.
 func TestInitialize_StoredRootKeyThenError_UnsealConverges(t *testing.T) {
+	parallelUnderFIPS(t)
 	cases := map[string]failOnceBackend{
 		"ambiguous root-key write": {key: initRetryRootKey, keep: true},
 		"failed metadata write":    {key: initRetryRootKey + metadataPathSuffix},

@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package seal
 
@@ -59,6 +58,7 @@ func requireOutside(t *testing.T, reg *BarrierRegistry, path string) {
 // TestRequirePathInsideLocalPools_SiblingWithTheSamePrefixIsOutside: /pool10 is
 // not inside /pool1. Containment is by path component, never by string prefix.
 func TestRequirePathInsideLocalPools_SiblingWithTheSamePrefixIsOutside(t *testing.T) {
+	parallelUnderFIPS(t)
 	parent := t.TempDir()
 	reg, _ := newPooledTestRegistryAt(t, filepath.Join(parent, "pool1"))
 	sibling := filepath.Join(parent, "pool10", "tenant")
@@ -80,6 +80,7 @@ func TestRequirePathInsideLocalPools_SiblingWithTheSamePrefixIsOutside(t *testin
 // itself is always absolute and clean by contract (pkg/volume.Volume), so
 // there is no pool base to exercise this against.
 func TestRequirePathInsideLocalPools_TrailingSeparators(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	pool := t.TempDir()
 	reg, _ := newPooledTestRegistryAt(t, pool)
@@ -112,6 +113,7 @@ func TestRequirePathInsideLocalPools_TrailingSeparators(t *testing.T) {
 // directory and removes its entries, so following the link would empty the
 // target.
 func TestRequirePathInsideLocalPools_SymlinkedTenantDirectoryIsOutside(t *testing.T) {
+	parallelUnderFIPS(t)
 	reg, _ := newPooledTestRegistry(t)
 	base := poolBase(t, reg)
 	target, file := victim(t)
@@ -128,6 +130,7 @@ func TestRequirePathInsideLocalPools_SymlinkedTenantDirectoryIsOutside(t *testin
 // above the path -- here a directory in the pool that points outside it --
 // carries the removal outside just the same.
 func TestRequirePathInsideLocalPools_SymlinkedAncestorIsOutside(t *testing.T) {
+	parallelUnderFIPS(t)
 	reg, _ := newPooledTestRegistry(t)
 	base := poolBase(t, reg)
 	target, _ := victim(t)
@@ -158,6 +161,7 @@ func TestRequirePathInsideLocalPools_SymlinkedAncestorIsOutside(t *testing.T) {
 // symlinked pool base: resolving both sides keeps its tenants inside, and
 // their removal proceeds.
 func TestRequirePathInsideLocalPools_SymlinkedPoolPathStillContainsItsTenants(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	real := t.TempDir()
 	alias := filepath.Join(t.TempDir(), "pool-alias")
@@ -185,6 +189,7 @@ func TestRequirePathInsideLocalPools_SymlinkedPoolPathStillContainsItsTenants(t 
 // resolution fails for a reason other than not existing -- here a link loop
 // -- is refused, carrying the cause.
 func TestRequirePathInsideLocalPools_UnresolvablePathIsRefused(t *testing.T) {
+	parallelUnderFIPS(t)
 	reg, _ := newPooledTestRegistry(t)
 	base := poolBase(t, reg)
 	a, b := filepath.Join(base, "a"), filepath.Join(base, "b")

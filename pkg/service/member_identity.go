@@ -1,24 +1,25 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package service
 
 import (
 	"context"
 	"errors"
+	"log/slog"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
+	"github.com/jeremyhahn/go-qrdb/pkg/clusterenroll"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
 )
 
@@ -38,12 +39,64 @@ type MemberIdentityHost interface {
 // transport. Every refusal is a *MemberIdentityError. See
 // cluster.IdentityResolver.
 func ResolveMemberIdentity(ctx context.Context, host MemberIdentityHost, shardID, replicaID uint64, raftAddr, override string) (string, error) {
+	return resolveMemberIdentity(ctx, host, nil, shardID, replicaID, raftAddr, override)
+}
+
+// resolveMemberIdentity is ResolveMemberIdentity that also asks ledger, when
+// there is one, for a node no committed membership names.
+func resolveMemberIdentity(ctx context.Context, host MemberIdentityHost, ledger *clusterenroll.MemberLedger, shardID, replicaID uint64, raftAddr, override string) (string, error) {
 	r := cluster.NewIdentityResolver(host, shard.ShardKV, host.NodeIdentity() != "")
+	if ledger != nil {
+		r = r.WithLedger(ledger)
+	}
 	identity, err := r.Resolve(ctx, shardID, replicaID, raftAddr, override)
 	if err != nil {
 		return "", &MemberIdentityError{ShardID: shardID, ReplicaID: replicaID, Err: err}
 	}
 	return identity, nil
+}
+
+// BindMemberLedger binds the join ledger to admin: from then on AddMember and
+// AddObserverMember take the identity of a node that a member admitted from
+// it, and record the nodes they add to the system shard in it. It is safe to
+// call while the service is in use. An admin that is no *AdminService has no
+// members to add and is left as it is. It is a function and no method because
+// the SDK exports AdminService's methods, and this is wiring.
+func BindMemberLedger(admin AdminServicer, ledger *clusterenroll.MemberLedger) {
+	if s, ok := admin.(*AdminService); ok && s != nil {
+		s.memberLedger.Store(ledger)
+	}
+}
+
+// CommittedMembers returns the reader of the committed memberships admin
+// changes, or nil when admin is no *AdminService. The member that signs a
+// joiner's request learns from it which identities to send with the
+// certificate.
+func CommittedMembers(admin AdminServicer) cluster.MembershipReader {
+	if s, ok := admin.(*AdminService); ok && s != nil && s.host != nil {
+		return s.host
+	}
+	return nil
+}
+
+// recordAdded records a node that was just added to the system shard in the
+// join ledger, and returns addErr, the outcome of the add. A record that
+// cannot be written does not fail an add that is committed: the committed
+// membership answers for the node before the ledger does.
+func (s *AdminService) recordAdded(ctx context.Context, shardID, replicaID uint64, raftAddr, identity string, addErr error) error {
+	ledger := s.memberLedger.Load()
+	if addErr != nil || ledger == nil || shardID != shard.ShardKV || identity == "" {
+		return addErr
+	}
+	members, err := s.host.SyncGetShardMembership(ctx, shardID)
+	if err == nil {
+		err = ledger.RecordAdded(ctx, replicaID, raftAddr, identity, cluster.MembersOf(members))
+	}
+	if err != nil {
+		slog.WarnContext(ctx, "member add: the node was added, but the join ledger has no record of it",
+			"shard", shardID, "replica", replicaID, "error", err)
+	}
+	return nil
 }
 
 // MemberIdentityError is returned when the identity a membership add needs
@@ -79,7 +132,8 @@ const (
 	IdentityInvalid MemberIdentityRefusal = iota
 	// IdentityConflict: the supplied identity contradicts a committed one,
 	// the committed membership binds the address to more than one identity,
-	// or it already places the replica ID at another address.
+	// it already places the replica ID at another address, or the join
+	// ledger records the node, its number or its identity otherwise.
 	IdentityConflict
 	// IdentityUnknown: the node is in no committed membership and no
 	// identity was supplied.

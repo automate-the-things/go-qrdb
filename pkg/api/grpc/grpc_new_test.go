@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package grpc
 
@@ -379,6 +378,10 @@ func (m *mockIndexService) Scan(_ context.Context, _ string, _, _ []byte) (map[s
 		return nil, m.scanErr
 	}
 	return m.scanResult, nil
+}
+
+func (m *mockIndexService) Page(_ context.Context, req index.IndexPageRequest) (*index.Page, error) {
+	return nil, &index.PageUnsupportedError{IndexName: req.IndexName}
 }
 
 func (m *mockIndexService) ListIndexes(_ context.Context) ([]string, error) {
@@ -2831,17 +2834,17 @@ func TestGRPC_Watch_ChannelClosedWithError(t *testing.T) {
 	w.closed = true
 	close(w.events)
 
-	_, err = stream.Recv()
-	if err == nil {
-		t.Fatal("expected error, got nil")
+	// The reason arrives in a terminal response, then the status ends the
+	// stream.
+	resp, err := stream.Recv()
+	if err != nil {
+		t.Fatalf("Recv = %v, want a terminal response", err)
 	}
-	st, ok := status.FromError(err)
-	if !ok {
-		// Could be EOF wrapped.
-		return
+	if !resp.GetCanceled() || resp.GetCancelReason() != w.err.Error() || resp.GetWatchId() != w.WatchID() {
+		t.Fatalf("terminal response = %+v, want watch %d canceled with %q", resp, w.WatchID(), w.err)
 	}
-	if st.Code() != codes.Canceled {
-		t.Fatalf("expected Canceled, got %s", st.Code())
+	if _, err = stream.Recv(); status.Code(err) != codes.Canceled {
+		t.Fatalf("Recv after the terminal response = %v, want status Canceled", err)
 	}
 }
 

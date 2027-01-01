@@ -1,3 +1,16 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 package seal
 
 import (
@@ -31,6 +44,7 @@ func newBarrierOver(t *testing.T, base StorageBackend) *StorageBarrier {
 // tenant KV store reports what the backend under it can do, so a barrier
 // over a backend without the batch says so before any write.
 func TestHasGuardedBatch_ReportsTheBackend(t *testing.T) {
+	parallelUnderFIPS(t)
 	cases := []struct {
 		name string
 		base StorageBackend

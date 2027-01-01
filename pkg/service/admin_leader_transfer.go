@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package service
 
@@ -56,7 +55,11 @@ func (e *LeaderTransferUnsupportedError) Error() string {
 // leader, to targetReplicaID and returns once targetReplicaID is the leader
 // this node observes. Raft only starts the transfer when asked (the target
 // must catch up and win an election), so this bounds the wait with the same
-// loop RemoveMember uses to move leadership off a replica it removes.
+// loop RemoveMember uses to move leadership off a replica it removes. A
+// target that has just restarted ignores the first request, so the wait sends
+// it once more after that window (defaultLeaderTransferRetryInterval); a
+// repeat the host refuses is tried again and does not count. It takes no lease
+// checkpoint: the new leader counts leases from the periodic ones.
 //
 // It returns:
 //   - *UnknownReplicaError when targetReplicaID is 0 or a replica the shard
@@ -90,6 +93,8 @@ func (s *AdminService) TransferLeadership(ctx context.Context, shardID, targetRe
 	return awaitLeaderTransfer(ctx,
 		func() (uint64, bool, error) { return s.host.LeaderID(shardID) },
 		func(id uint64) bool { return id == targetReplicaID },
+		nil,
+		func() error { return s.host.RequestLeaderTransfer(ctx, shardID, targetReplicaID) },
 		&LeaderTransferTimeoutError{ShardID: shardID, FromReplicaID: from, ToReplicaID: targetReplicaID, Timeout: timeout})
 }
 

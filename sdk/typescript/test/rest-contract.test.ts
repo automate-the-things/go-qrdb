@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 /**
  * REST contract tests: verify that the SDK sends exactly the URLs and JSON
@@ -367,7 +366,8 @@ describe('Bug 2 – watchPrefix query parameters', () => {
 });
 
 // ---------------------------------------------------------------------------
-// Bug 3: Index query and scan use index_name (snake_case), not indexName.
+// Bug 3: Index query and scan use index_name (snake_case), not indexName: the
+// query in its parameters, the scan in its body.
 // ---------------------------------------------------------------------------
 
 describe('Bug 3 – index query parameter naming', () => {
@@ -389,7 +389,7 @@ describe('Bug 3 – index query parameter naming', () => {
         expect(url.searchParams.get('indexName')).toBeNull();
     });
 
-    it('scan sends index_name=<val>&start=<val>&end=<val>', async () => {
+    it('scan posts index_name, start and end in the body', async () => {
         const client = await connectedClient();
         const calls = installMockFetch({ entries: {} });
 
@@ -398,10 +398,23 @@ describe('Bug 3 – index query parameter naming', () => {
         expect(calls).toHaveLength(1);
         const url = new URL(calls[0].url);
         expect(url.pathname).toBe('/index/scan');
-        expect(url.searchParams.get('index_name')).toBe('my-index');
-        expect(url.searchParams.get('start')).toBe('aaa');
-        expect(url.searchParams.get('end')).toBe('zzz');
-        expect(url.searchParams.get('indexName')).toBeNull();
+        expect(url.search).toBe('');
+        expect(calls[0].method).toBe('POST');
+        expect(calls[0].headers['content-type']).toBe('application/json');
+        expect(calls[0].body).toEqual({ index_name: 'my-index', start: 'aaa', end: 'zzz' });
+    });
+
+    it.each([
+        ['start', '', 'zzz', { index_name: 'my-index', end: 'zzz' }],
+        ['end', 'aaa', '', { index_name: 'my-index', start: 'aaa' }],
+        ['start and end', '', '', { index_name: 'my-index' }],
+    ])('scan leaves an empty %s out of the body: an open bound', async (_name, start, end, body) => {
+        const client = await connectedClient();
+        const calls = installMockFetch({ entries: {} });
+
+        await client.index.scan('my-index', start, end);
+
+        expect(calls[0].body).toEqual(body);
     });
 });
 

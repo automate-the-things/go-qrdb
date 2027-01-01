@@ -104,6 +104,49 @@ keys itself and runs the AEAD, the rotation and the retirement. `dektest.Device`
 counts operations, which is what the tests assert to show no key bytes cross
 the seam. See [extension-seams](../release/extension-seams.md).
 
+#### Writing a provider
+
+An embedder writes its provider from the names of `sdk/go` and imports nothing
+of `pkg/` (`sdk/go/types_dek.go`; each name is an alias of the `pkg/dek` type):
+
+| To | Use |
+|---|---|
+| Serve the default keyring (required) | `sdk.DEKProvider` |
+| Serve named keys (optional) | `sdk.DEKNamedProvider`, on the same value |
+| Wrap a key version again (optional) | `sdk.DEKKeyRewrapper`, on the same value |
+| Return results | `sdk.DEKStatus`, `DEKVersionInfo`, `DEKSealed`, `DEKOpened`, `DEKRewrapped`, `DEKKeyInfo` |
+
+Without an optional half, its calls are answered with
+`*sdk.DEKUnsupportedError`. Pass the provider to `node.WithDEKProvider`:
+
+```go
+var p sdk.DEKProvider = openDevice() // the embedder's own type
+n, err := node.NewStandaloneNode(ctx, cfg, nil, node.WithDEKProvider(p))
+```
+
+A provider returns a refusal as a pointer to one of these types. The embedded
+client hands it to the caller unchanged, so `errors.As` matches it by the same
+name; the other transports send its class (see [Error classes](#error-classes)).
+
+| Return | When |
+|---|---|
+| `DEKInvalidInputError` | an argument is missing or malformed |
+| `DEKMalformedCiphertextError` | the input is not one of the provider's ciphertexts |
+| `DEKAuthenticationFailedError` | the ciphertext does not authenticate; do not say why |
+| `DEKUnknownVersionError` | the key never had that version |
+| `DEKVersionRetiredError` | that version's key was destroyed |
+| `DEKRetireCurrentVersionError` | a retire names the current version |
+| `DEKConcurrentUpdateError` | a change lost to another writer and changed nothing |
+| `DEKUnknownKeyError` | the tenant has no key of that name |
+| `DEKKeyExistsError` | a create names a taken name, a destroyed key's too |
+| `DEKKeyDisabledError` | an encrypt, a decrypt or a rotate names a disabled key |
+| `DEKKeyDestroyedError` | the named key's material was destroyed |
+| `DEKUnsupportedError` | the device cannot do the operation |
+
+The comments on the three interfaces in `pkg/dek/provider.go` state what every
+implementation preserves. `sdk/go/node/dekprovider` is a complete provider
+written this way, run against an embedded node.
+
 ## The stored record
 
 Key `__sys:dek/keyring` inside the tenant's resolved store. JSON (format

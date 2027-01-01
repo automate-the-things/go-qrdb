@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 //go:build integration
 
@@ -392,19 +391,29 @@ func startFwdClusterWith(t *testing.T, n int, embedded map[int]fwdEmbedded, behi
 	return c
 }
 
-// waitForFeatures waits until every node reports each of features active. It
-// asks each node's own capability report, which answers from the feature gate
-// that refuses the create; waitForFeatureActive cannot serve here, because an
-// embedded node's gate logs to this process's default logger, not to a log of
-// its own.
+// waitForFeatures waits until every node reports each of features active.
 func (c *fwdCluster) waitForFeatures(t *testing.T, timeout time.Duration, features ...feature.Feature) {
 	t.Helper()
-	deadline := time.Now().Add(timeout)
+	ports := make([]int, len(c.nodes))
 	for i, n := range c.nodes {
+		ports[i] = n.admin
+	}
+	waitForReportedFeatures(t, c.sys, ports, timeout, features...)
+}
+
+// waitForReportedFeatures waits until the node behind every admin port reports
+// each of features active. It asks each node's own capability report, which
+// answers from the feature gate that refuses the create; waitForFeatureActive
+// cannot serve where a node's log is not captured, or where an embedded node's
+// gate logs to this process's default logger.
+func waitForReportedFeatures(t *testing.T, client *http.Client, adminPorts []int, timeout time.Duration, features ...feature.Feature) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for i, port := range adminPorts {
 		var body []byte
 		var st int
 		if !pollUntil(time.Until(deadline), 200*time.Millisecond, func() bool {
-			body, st = iraftAPIGetTolerant(t, c.sys, fmt.Sprintf("https://127.0.0.1:%d/capabilities", n.admin))
+			body, st = iraftAPIGetTolerant(t, client, fmt.Sprintf("https://127.0.0.1:%d/capabilities", port))
 			if st != http.StatusOK {
 				return false
 			}

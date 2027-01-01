@@ -1,25 +1,29 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package quic
 
 import (
+	"bytes"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/api/quic/wire"
 )
 
 // ---------------------------------------------------------------------------
@@ -312,6 +316,8 @@ func TestBuildHandlers_RegistersAllMethods_NoExtras(t *testing.T) {
 		"tenant.UpdateEntitlements": true,
 		"tenant.SetRegistration":    true,
 		"tenant.GetRegistration":    true,
+		"tenant.SetEnrollment":      true,
+		"tenant.GetEnrollment":      true,
 		"tenant.SetPlacementPolicy": true,
 		"tenant.GetPlacementPolicy": true,
 		"tenant.ListDeleted":        true,
@@ -669,15 +675,52 @@ func TestServer_Addr_ReturnsConfiguredAddr(t *testing.T) {
 // logRequest (covers status != StatusOK path)
 // ---------------------------------------------------------------------------
 
-func TestLogRequest_OKStatus(t *testing.T) {
+// loggedRequest returns the one record logRequest writes to the default logger
+// for the given call.
+func loggedRequest(t *testing.T, method string, requestID uint64, status uint16) map[string]any {
+	t.Helper()
 	srv := NewServer(&mockKVService{}, &mockAdminService{}, "127.0.0.1:0")
-	// logRequest should not panic for any status.
-	srv.logRequest("kv.Put", 1, 0, time.Now())
+
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	defer slog.SetDefault(prev)
+	srv.logRequest(method, requestID, status, time.Now())
+
+	var record map[string]any
+	if err := json.Unmarshal(buf.Bytes(), &record); err != nil {
+		t.Fatalf("logRequest must write exactly one JSON record: %v; output %q", err, buf.String())
+	}
+	return record
+}
+
+func assertLoggedRequest(t *testing.T, record map[string]any, level, method string, requestID uint64, status uint16) {
+	t.Helper()
+	want := map[string]any{
+		"level":      level,
+		"msg":        "quic: request",
+		"method":     method,
+		"request_id": float64(requestID),
+		"status":     float64(status),
+	}
+	for key, value := range want {
+		if record[key] != value {
+			t.Errorf("record[%q] = %v, want %v", key, record[key], value)
+		}
+	}
+	if d, ok := record["duration"].(float64); !ok || d < 0 {
+		t.Errorf("record[duration] = %v, want a non-negative duration", record["duration"])
+	}
+}
+
+func TestLogRequest_OKStatus(t *testing.T) {
+	record := loggedRequest(t, "kv.Put", 1, wire.StatusOK)
+	assertLoggedRequest(t, record, "DEBUG", "kv.Put", 1, wire.StatusOK)
 }
 
 func TestLogRequest_ErrorStatus(t *testing.T) {
-	srv := NewServer(&mockKVService{}, &mockAdminService{}, "127.0.0.1:0")
-	srv.logRequest("kv.Get", 2, 1, time.Now())
+	record := loggedRequest(t, "kv.Get", 2, wire.StatusInvalidArgument)
+	assertLoggedRequest(t, record, "WARN", "kv.Get", 2, wire.StatusInvalidArgument)
 }
 
 func TestMaxLimitOptions_Resolve(t *testing.T) {
@@ -704,22 +747,6 @@ func TestMaxLimitOptions_Resolve(t *testing.T) {
 				t.Fatalf("resolveMaxStreamsPerConn = %d, want %d", got, tc.wantStreams)
 			}
 		})
-	}
-}
-
-func TestWithKVService_SetsField(t *testing.T) {
-	kv := &mockKVService{}
-	srv := NewServer(nil, nil, "localhost:0", WithKVService(kv))
-	if srv.kvSvc != kv {
-		t.Errorf("kvSvc = %v, want the supplied service", srv.kvSvc)
-	}
-}
-
-func TestWithAdminService_SetsField(t *testing.T) {
-	admin := &mockAdminService{}
-	srv := NewServer(nil, nil, "localhost:0", WithAdminService(admin))
-	if srv.adminSvc != admin {
-		t.Errorf("adminSvc = %v, want the supplied service", srv.adminSvc)
 	}
 }
 

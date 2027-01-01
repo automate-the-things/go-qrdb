@@ -1,26 +1,27 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package main
 
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/errclass"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/service/servicetest"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded"
@@ -106,6 +107,29 @@ func TestDatabaseBinding_CreateWithAnUnservedBarrierIsRefused(t *testing.T) {
 				t.Fatal("the refused create left the database behind")
 			}
 		})
+	}
+}
+
+// A Shamir create on a node without custody stays FailedPrecondition when the
+// service's create deadline has already passed: a retry cannot succeed, so it
+// is not reported as the retryable create timeout.
+func TestDatabaseBinding_CustodyRefusalOutlivesTheCreateDeadline(t *testing.T) {
+	svc := barrierDatabaseService(t)
+	service.WithDatabaseCreateTimeout(time.Nanosecond)(svc)
+	b := NewDatabaseBinding(testLogger(t), newTestConnectionBinding(t, newMockKVService(), newMockAdminService(),
+		embedded.WithDatabaseService(svc)))
+	_, err := b.Create(&transport.CreateDatabaseRequest{
+		Name:    "refused-db",
+		Backend: "pebble",
+		DataDir: t.TempDir(),
+		Barrier: &transport.DatabaseBarrierConfig{Enabled: true, Mode: "shamir", SharesRequired: 2, SharesTotal: 3},
+	})
+	var custody *database.ShamirCustodyNotConfiguredError
+	if !errors.As(err, &custody) {
+		t.Fatalf("create = %v (%T), want *database.ShamirCustodyNotConfiguredError", err, err)
+	}
+	if got := errclass.Classify(err); got != errclass.FailedPrecondition {
+		t.Fatalf("the refusal classifies as %v, want %v", got, errclass.FailedPrecondition)
 	}
 }
 

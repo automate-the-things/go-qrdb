@@ -1,0 +1,3 @@
+Fixed:
+
+- **The TypeScript SDK returns and stores user-named keys unchanged over the Wails transport (#3140).** `collection.insertDocument` and `collection.updateDocument` store the fields of a document as written, and `collection.getDocument` and `collection.listDocuments` return them as stored. They were converted between camelCase and snake_case, so `{firstName: 1}` was stored as `{first_name: 1}`. `kv.scan` returns each key, and `sql.query` each row's column names, exactly as the server sent them. Documents written earlier over this transport keep their renamed fields: they are now returned as `first_name`, and an application that needs the original names must write those documents again.

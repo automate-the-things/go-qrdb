@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package auth
 
@@ -76,6 +75,23 @@ const (
 	MetadataAttestAAGUID = ReservedMetadataPrefix + "aaguid"
 )
 
+// Keys inside PasskeyMetadataPrefix: what a passkey sign-in is verified
+// against. They are recorded on a fido2 factor by service.AttestationRecorder
+// from the enrollment ceremony's result, and refused everywhere else.
+const (
+	// MetadataPasskeyPublicKey holds the credential's COSE public key, as
+	// base64 raw-URL (RFC 4648 section 5, no padding).
+	MetadataPasskeyPublicKey = PasskeyMetadataPrefix + "public_key"
+
+	// MetadataPasskeyFlags holds the flags byte of the authenticator data
+	// seen at enrollment, as a decimal number from 0 to 255.
+	MetadataPasskeyFlags = PasskeyMetadataPrefix + "flags"
+
+	// MetadataPasskeySignCount holds the authenticator's signature counter,
+	// as a decimal 32-bit unsigned number.
+	MetadataPasskeySignCount = PasskeyMetadataPrefix + "sign_count"
+)
+
 // ErrInvalidAttestation is returned when a VerifiedAttestation handed to the
 // trusted recording path does not describe a defined level. Callers match it
 // with errors.Is; the payload is on *InvalidAttestationError.
@@ -135,9 +151,9 @@ func (a VerifiedAttestation) Validate() error {
 }
 
 // Stamp writes the attestation into md under the reserved keys and returns
-// the map, allocating one when md is nil. It is the ONLY writer of those keys
-// in this codebase; ValidateMetadata has already established that md carries
-// none of them, so Stamp never overwrites a caller's value -- the two together
+// the map, allocating one when md is nil. It is the ONLY writer of the
+// MetadataAttest* keys in this codebase; the service has already established
+// that md carries none of them, so Stamp never overwrites a caller's value -- the two together
 // are the rule that the server-owned namespace is written by the server only.
 //
 // MetadataAttestAAGUID is set only when a model was attested; an absent key,

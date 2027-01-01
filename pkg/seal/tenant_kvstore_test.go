@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package seal
 
@@ -49,6 +48,7 @@ func TestTenantBarrierKVStore_NilBarrier(t *testing.T) {
 // namespace in the base backend, and are stored as CIPHERTEXT (the
 // plaintext never appears in the base backend's stored bytes).
 func TestTenantBarrierKVStore_RoundTripAndCryptoSeparation(t *testing.T) {
+	parallelUnderFIPS(t)
 	base := NewMemoryBackend()
 	tb := newInitializedTenantBarrier(t, "alpha", base)
 
@@ -107,6 +107,7 @@ func TestTenantBarrierKVStore_RoundTripAndCryptoSeparation(t *testing.T) {
 // ErrSealed once the tenant barrier is sealed — they do NOT silently treat
 // a sealed barrier as an empty store.
 func TestTenantBarrierKVStore_SealedFailsClosed(t *testing.T) {
+	parallelUnderFIPS(t)
 	base := NewMemoryBackend()
 	tb := newInitializedTenantBarrier(t, "beta", base)
 
@@ -139,6 +140,7 @@ func TestTenantBarrierKVStore_SealedFailsClosed(t *testing.T) {
 // over the SAME base backend cannot read each other's records (namespace
 // isolation) and decrypt with their own DEK.
 func TestTenantBarrierKVStore_TwoTenantsIsolated(t *testing.T) {
+	parallelUnderFIPS(t)
 	base := NewMemoryBackend()
 	tbA := newInitializedTenantBarrier(t, "a", base)
 	tbB := newInitializedTenantBarrier(t, "b", base)
@@ -171,6 +173,7 @@ func TestTenantBarrierKVStore_TwoTenantsIsolated(t *testing.T) {
 // RegisterBarrierTenant creates a durable, independent per-tenant Pebble via
 // the volume pool, inheriting the system strategies.
 func TestRegisterBarrierTenant_DurableIndependentBackend(t *testing.T) {
+	parallelUnderFIPS(t)
 	reg, _, perTenantReg := newPooledRegistryUnsealed(t)
 	ctx := context.Background()
 
@@ -204,6 +207,7 @@ func TestRegisterBarrierTenant_DurableIndependentBackend(t *testing.T) {
 // flow fails closed with ErrPoolNotConfigured when a per-tenant registry IS
 // configured but no volume allocator/resolver is.
 func TestRegisterBarrierTenant_NoVolumeAllocatorConfigured(t *testing.T) {
+	parallelUnderFIPS(t)
 	system := newPoolSystemBarrier(t)
 	if err := system.Initialize(context.Background(), MustCredentials(context.Background(), []byte("pool-test-pass"))); err != nil {
 		t.Fatalf("system barrier Initialize: %v", err)

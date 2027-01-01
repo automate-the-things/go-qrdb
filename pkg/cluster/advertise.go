@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package cluster
 
@@ -231,6 +230,28 @@ func (c AdvertiseConfig) withDefaults() AdvertiseConfig {
 		c.KeepAliveInterval = DefaultKeepAliveInterval
 	}
 	return c
+}
+
+// keepAliveRetryDelay is how long the refresh loop waits before it tries a
+// failed renewal again. A leader refuses every proposal while it hands its
+// leadership over, about two seconds per request, so a loop that waited out
+// the interval could miss every gap between two transfers until the lease
+// ended (go-qrdb#2976).
+const keepAliveRetryDelay = 500 * time.Millisecond
+
+// keepAliveRetriesPerInterval bounds the retry delay from above for a short
+// KeepAliveInterval: at the default interval it equals keepAliveRetryDelay.
+const keepAliveRetriesPerInterval = 6
+
+// retryDelay is keepAliveRetryDelay, or the matching share of a shorter
+// KeepAliveInterval. It is never zero, so a store that always refuses is not
+// called in a busy loop.
+func (c AdvertiseConfig) retryDelay() time.Duration {
+	share := c.KeepAliveInterval / keepAliveRetriesPerInterval
+	if share <= 0 {
+		return c.KeepAliveInterval
+	}
+	return min(keepAliveRetryDelay, share)
 }
 
 // AdvertiseOption customizes an Advertiser.
@@ -501,7 +522,9 @@ func (a *Advertiser) deregister(parent context.Context) error {
 // refresh periodically renews the registration so its lease does not expire
 // while the node is healthy. runCtx stops the loop; each keepalive runs on
 // flightCtx, bounded by the keep-alive interval, so stopping the loop lets a
-// keepalive in flight finish rather than cutting it off mid-answer.
+// keepalive in flight finish rather than cutting it off mid-answer. A failed
+// keepalive is tried again after the retry delay, counted from its answer,
+// until one succeeds and the loop returns to the keep-alive interval.
 func (a *Advertiser) refresh(runCtx, flightCtx context.Context) {
 	defer a.wg.Done()
 
@@ -513,6 +536,7 @@ func (a *Advertiser) refresh(runCtx, flightCtx context.Context) {
 
 	ticker := time.NewTicker(a.cfg.KeepAliveInterval)
 	defer ticker.Stop()
+	retrying := false
 
 	for {
 		select {
@@ -527,10 +551,17 @@ func (a *Advertiser) refresh(runCtx, flightCtx context.Context) {
 				continue
 			}
 			ctx, cancel := context.WithTimeout(flightCtx, a.cfg.KeepAliveInterval)
-			if err := a.store.PutMember(ctx, a.self.NodeID, data, a.cfg.LeaseTTL); err != nil {
-				a.logger.Warn("membership keepalive failed", "node_id", a.self.NodeID, "error", err)
-			}
+			err := a.store.PutMember(ctx, a.self.NodeID, data, a.cfg.LeaseTTL)
 			cancel()
+			switch {
+			case err != nil:
+				a.logger.Warn("membership keepalive failed", "node_id", a.self.NodeID, "error", err)
+				ticker.Reset(a.cfg.retryDelay())
+				retrying = true
+			case retrying:
+				ticker.Reset(a.cfg.KeepAliveInterval)
+				retrying = false
+			}
 		}
 	}
 }

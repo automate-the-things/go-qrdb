@@ -1,3 +1,16 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 //go:build integration
 
 package integration_test
@@ -481,8 +494,8 @@ func TestRollingUpgrade_RollBackBeforeActivation_CLI(t *testing.T) {
 	requireNoProbeApplied(t, c, "after the rollback to N")
 }
 
-// TestRollingUpgrade_StandaloneBack is plan 1628's B4 test (ruling 1350,
-// Q6 (a)): a standalone node on the synthetic N+1 commits every feature it
+// TestRollingUpgrade_StandaloneBack proves a standalone node cannot go back
+// to N: a standalone node on the synthetic N+1 commits every feature it
 // supports to its data directory's ledger before its shard starts
 // (checkFeatureLedger), so the N build, which lacks upgradeProbeFeature,
 // refuses that data directory at start with an error naming the feature,

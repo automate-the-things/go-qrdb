@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package tenant
 
@@ -132,7 +131,8 @@ type TenantInfo struct {
 	// written before the field existed decodes with it nil.
 	Metadata map[string]string `json:"metadata,omitempty"`
 
-	// Status is the tenant's operational status, StatusActive at create.
+	// Status is the tenant's operational status, StatusActive once created,
+	// or StatusSuspended for a held create (WithCreateSuspended).
 	// Only StatusActive reads as active (Status.IsActive); a record written
 	// before the field existed decodes with it empty and fails closed.
 	Status Status `json:"status,omitempty"`
@@ -179,6 +179,10 @@ type createTenantConfig struct {
 	// record has committed (WithFirstAdmin). CreateTenant refuses a create
 	// with none unless FirstAdminExempt holds (requireFirstAdmin).
 	firstAdmin FirstAdminBinder
+
+	// createSuspended ends the create StatusSuspended instead of
+	// StatusActive (WithCreateSuspended). It needs a firstAdmin.
+	createSuspended bool
 }
 
 // WithIsolationPolicy opts the new tenant into TenantIsolationPolicyStrict
@@ -285,7 +289,9 @@ type TenantServicer interface {
 	// used (barrier isolation is opt-in). Registers barrier-isolated
 	// tenants in the barrier registry and persists metadata. Optional
 	// CreateTenantOptions select the barrier key-management mode (see
-	// WithBarrierAutoUnseal); the default is self-managed.
+	// WithBarrierAutoUnseal); the default is self-managed. They also name
+	// the first admin (WithFirstAdmin) and may hold the tenant, which then
+	// ends the create StatusSuspended (WithCreateSuspended).
 	CreateTenant(ctx context.Context, id, name string, isolationType IsolationType, opts ...CreateTenantOption) (*TenantInfo, error)
 
 	// GetTenant retrieves tenant metadata by ID.
@@ -999,10 +1005,10 @@ func (s *TenantService) CreateTenant(ctx context.Context, id, name string, isola
 	if name == "" {
 		return nil, ErrEmptyTenantName
 	}
-	if err := requireFirstAdmin(ctx, id, cfg.firstAdmin); err != nil {
+	if err := requireFirstAdmin(ctx, id, cfg.firstAdmin, cfg.createSuspended); err != nil {
 		return nil, err
 	}
-	if err := validateReservedTenantID(ctx, id); err != nil {
+	if err := validateNewTenantID(ctx, s.store, id); err != nil {
 		return nil, err
 	}
 	// The metadata commit below must be atomic against the tombstone; a store
@@ -1233,7 +1239,7 @@ func (s *TenantService) CreateTenant(ctx context.Context, id, name string, isola
 		s.reconcileDeferred(ctx, id, unhold())
 		unhold = nil
 	}
-	if err := bindFirstAdmin(ctx, s.logger, cfg.firstAdmin, info, s.UndoCreateTenant, s.activate); err != nil {
+	if err := bindFirstAdmin(ctx, s.logger, cfg.firstAdmin, info, s.UndoCreateTenant, s.endCreate(createEndStatus(cfg.createSuspended))); err != nil {
 		return nil, err
 	}
 
@@ -2331,6 +2337,15 @@ func (s *TenantService) SetQuotaUsage(ctx context.Context, tenantID string, reso
 		slog.String("resource", resource.String()),
 		slog.Int64("value", value))
 	return info, nil
+}
+
+// CountQuotaUsage raises the current-usage counter for the given resource to
+// the number of objects count finds, when the counter is below it. It never
+// lowers the counter, which may hold the reservation of a create in flight,
+// and it does not enforce the limit. A metered create calls it before its
+// reservation, so an object that predates the metering is counted.
+func (s *TenantService) CountQuotaUsage(ctx context.Context, tenantID string, resource quota.Resource, count func(context.Context) (int64, error)) error {
+	return countUsage(ctx, s, tenantID, resource, count)
 }
 
 // GetQuotaUsage returns the current-usage value for the given resource

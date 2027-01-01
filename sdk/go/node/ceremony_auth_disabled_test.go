@@ -1,3 +1,16 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 package node
 
 import (
@@ -26,7 +39,8 @@ type authDisabledCeremonyUsers interface {
 
 // authDisabledCeremonyNode boots a node with auth disabled, a service
 // principal holding the ceremony grants and tenant acme: standalone with a
-// prefix tenant, or clustered with a raft tenant (ruling 1350).
+// prefix tenant, or clustered with a raft tenant, because the refusal must
+// hold in both modes.
 func authDisabledCeremonyNode(t *testing.T, prefix string, raft bool) *Node {
 	t.Helper()
 	ctx := context.Background()

@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // What the QUIC SDK client does with each wire status (go-qrdb#437).
 //
@@ -173,7 +172,7 @@ func TestIsWireOutOfRange(t *testing.T) {
 func TestMapUserNotFound_TypesTheIdTheCallerAsked(t *testing.T) {
 	absent := mapWireError("user.Get", wire.StatusNotFound, errorBody(t, wire.StatusNotFound, "user: not found: 999999"))
 
-	err := mapUserNotFound("GetUser", 999999, absent)
+	err := mapUserNotFound(999999, absent)
 	var unf *transport.UserNotFoundError
 	if !errors.As(err, &unf) {
 		t.Fatalf("expected *transport.UserNotFoundError, got %T: %v", err, err)
@@ -194,7 +193,7 @@ func TestMapUserNotFound_LeavesEverythingElseAlone(t *testing.T) {
 		wire.StatusError, wire.StatusPermissionDenied, wire.StatusUnavailable,
 		wire.StatusInvalidArgument,
 	} {
-		err := mapUserNotFound("GetUser", 7, mapWireError("user.Get", st, errorBody(t, st, "user: not found: 7")))
+		err := mapUserNotFound(7, mapWireError("user.Get", st, errorBody(t, st, "user: not found: 7")))
 		var unf *transport.UserNotFoundError
 		if errors.As(err, &unf) {
 			t.Errorf("%s was classified as a missing user", wire.StatusName(st))
@@ -212,7 +211,7 @@ func TestMapUserNotFound_LeavesEverythingElseAlone(t *testing.T) {
 func TestMapUserLookupNotFound_TypesTheKeyTheCallerAsked(t *testing.T) {
 	absent := mapWireError("user.GetByUsername", wire.StatusNotFound, errorBody(t, wire.StatusNotFound, "user: not found: system/nobody"))
 
-	err := mapUserLookupNotFound("GetUserByUsername", "system/nobody", absent)
+	err := mapUserLookupNotFound("system/nobody", absent)
 	var unf *transport.UserNotFoundError
 	if !errors.As(err, &unf) {
 		t.Fatalf("expected *transport.UserNotFoundError, got %T: %v", err, err)
@@ -227,7 +226,7 @@ func TestMapUserLookupNotFound_TypesTheKeyTheCallerAsked(t *testing.T) {
 
 // TestMapUserLookupNotFound_LeavesEverythingElseAlone.
 func TestMapUserLookupNotFound_LeavesEverythingElseAlone(t *testing.T) {
-	err := mapUserLookupNotFound("GetUserByEmail", "system/a@example.com",
+	err := mapUserLookupNotFound("system/a@example.com",
 		mapWireError("user.GetByEmail", wire.StatusPermissionDenied, errorBody(t, wire.StatusPermissionDenied, "no grant")))
 	var unf *transport.UserNotFoundError
 	if errors.As(err, &unf) {

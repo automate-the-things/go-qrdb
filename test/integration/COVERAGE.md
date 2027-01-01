@@ -1,17 +1,16 @@
 <!--
-Copyright 2026 Jeremy Hahn
+Copyright (c) 2026 Jeremy Hahn
+Copyright (c) 2026 Automate The Things, LLC
 
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
+This file is part of go-qrdb.
 
-http://www.apache.org/licenses/LICENSE-2.0
+go-qrdb is dual-licensed:
 
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
+1. GNU Affero General Public License v3.0 (AGPL-3.0)
+   See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+
+2. Commercial License
+   Contact licensing@automatethethings.com for commercial licensing options.
 -->
 
 # Integration test coverage matrix
@@ -54,19 +53,25 @@ Unix) **and that table does not include embedded**, because the `qrdb` CLI
 itself has no `--server`/`--transport` form that selects embedded
 (`cmd/qrdb/root.go`'s `schemePrefixes` has no `embedded://` entry, and
 `cmd/qrdb/config.go`'s `buildClient` refuses `--transport embedded`
-unconditionally). The practical effect: embedded is the one transport with
-no CLI-level coverage for any feature below except
-[replica-forwarding](#replica-forwarding) (its mixed-cluster suite) and [api-server](#storage-and-operations),
-each of which drives embedded directly through `sdk/go/node`'s in-process
-`*sdk.Client` instead of the CLI binary — forwarding because its behavior
-differs for an embedded caller (no network hop to itself), api-server
-because it is the one feature whose job is to prove behavioral parity
-across every transport the server hosts, embedded included. auth-factors'
-conditional add is driven over embedded the same way, and only that part
-of the feature is. A command's
-`_PerProtocol` test passing is not evidence the command works over
+unconditionally). The practical effect: no feature has embedded coverage
+through the CLI binary. Six rows below mark **E** ✓, and each drives embedded
+in-process instead, through the Go SDK:
+
+- [coordination](#data-plane): the SDK conformance suite, embedded included;
+  the feature has no CLI surface.
+- [api-server](#storage-and-operations): its job is to prove behavioral parity
+  across every transport the server hosts, embedded included.
+- [replica-forwarding](#storage-and-operations): the mixed-cluster suite,
+  because forwarding differs for an embedded caller (no network hop to itself).
+- [identity-rbac](#security-and-identity): the identity hydrator and
+  `Identity.TenantOwner` on the embedded login.
+- [auth-factors](#security-and-identity): the conditional add, and only that
+  part of the feature.
+- [rate-limit](#security-and-identity): the per-permission `Policy`.
+
+A command's `_PerProtocol` test passing is not evidence the command works over
 embedded; closing this gap for a given feature means adding a dedicated
-embedded subtest the way those two files do, not widening `multiProtocols`
+embedded subtest the way those suites do, not widening `multiProtocols`
 itself (it is, deliberately, the CLI-selectable set).
 
 ## Data plane
@@ -76,7 +81,7 @@ itself (it is, deliberately, the CLI-selectable set).
 | [key-value](../../docs/key-value/) | ✓ | ✓ | ✓ | ✓ | ✓ | — | `kv_cli_test.go`, `kv_restore_cli_test.go`, `batch_cli_test.go`, `batch_import_cli_test.go` are `_PerProtocol`. `kv_test.go`'s cluster-correctness suite (single/three-node, concurrent load) talks REST only. |
 | [transactions](../../docs/transactions/) | ✓ | ✓ | ✓ | ✓ | ✓ | — | `tx_cli_test.go` is `_PerProtocol`. `sql_transaction_test.go` tests MySQL-wire transaction semantics (deadlock detection), a different protocol axis, not a qrdb-transport gap. |
 | [guarded-swap](../../docs/guarded-swap/) | ✓ | ✓ | ✓ | ✓ | ✓ | — | `feature_gate_cluster_test.go`'s `TestCluster_FeatureGateActivatesGuardedWrites_CLI_PerProtocol` drives the post-drop guarded-write refusal over every remote transport; the three-node activation/drop-fence correctness suite itself (`TestCluster_FeatureGateActivatesGuardedWrites`) stays REST-only since the transport is not its axis. |
-| [watch](../../docs/watch/) | ✓ | ✓ | ✓ | ✓ | ✓ | — | `_PerProtocol`, plus an MCP-specific no-loss replay case. |
+| [watch](../../docs/watch/) | ✓ | ✓ | ✓ | ✓ | ✓ | — | `_PerProtocol`, plus an MCP-specific no-loss replay case. `watch_progress_sdk_test.go` checks the progress mark over gRPC and QUIC through the SDK. |
 | [leases](../../docs/leases/) | ✓ | ✓ | ✓ | ✓ | ✓ | — | `lease_cli_test.go` is `_PerProtocol`, including keep-alive past the granted TTL and expiry once renewals stop. `lease_binding_test.go`'s three-node restart-survival cases and `lease_keepalive_test.go`'s leader-failover case are REST only. etcd keep-alive and expiry are `TestEtcd_LeaseKeepAliveAndExpiry` in `etcd_test.go`. |
 | [distributed-locks](../../docs/distributed-locks/) | ✓ | ✓ | ✓ | ✓ | ✓ | — | `_PerProtocol`. |
 | [coordination](../../docs/coordination/) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | `TestCoordinator_SameOnEveryTransport` (`sdk/go/conformance/coordination_parity_test.go`) drives Get/Put/CompareAndSwap/AcquireLease/Watch through `Client.Coordination()` on every transport, including embedded, across the backend/mode grid. `coordination_sdk_test.go` (the `make integration-test-coordination` target) drives the same SDK `Client.Coordination()` surface over the shared multi-protocol node. Coordination is a client-side composition over leases/transactions/watch with deliberately no CLI surface (`docs/coordination/cli.md`), so this is SDK-level coverage rather than a CLI integration test. |
@@ -87,7 +92,7 @@ itself (it is, deliberately, the CLI-selectable set).
 | [row-locking](../../docs/row-locking/) | — | — | — | — | — | — | **Gap** on the qrdb-transport axis: `sql_row_lock_test.go` drives lock/deadlock behavior over the MySQL wire protocol only (no PgSQL, no qrdb CLI transport). |
 | [vectors](../../docs/vectors/) | ✓ | ✓ | ✓ | ✓ | ✓ | — | `_PerProtocol`. |
 | [time-series](../../docs/time-series/) | ✓ | ✓ | ✓ | ✓ | ✓ | — | `_PerProtocol`. |
-| [embeddings](../../docs/embeddings/) | ✓ | ✓ | ✓ | ✓ | ✓ | — | `_PerProtocol`, but only the "provider not configured" refusal path — no suite drives a configured embedding provider end to end. `test/integration/api/embedding_rag_test.go` (Docker, `docker-compose.embedding.yml`, a real Ollama sidecar) is the one suite that does, and it is out of scope for this mapping. |
+| [embeddings](../../docs/embeddings/) | ✓ | ✓ | ✓ | ✓ | ✓ | — | `_PerProtocol`, the "provider not configured" refusal, and against a stub HTTP provider the batch split and the refusal of an incomplete reply (embed, batch-embed, RAG ingest). A real provider is driven only by `test/integration/api/embedding_rag_test.go` (Docker, `docker-compose.embedding.yml`, an Ollama sidecar), which is out of scope for this mapping. |
 | [rag](../../docs/rag/) | ✓ | ✓ | ✓ | ✓ | ✓ | — | Same shape as embeddings: `_PerProtocol` refusal path only here; the configured path is Docker-only (`embedding_rag_test.go`). |
 | [etcd-compatibility](../../docs/etcd-compatibility/) | — | — | — | — | — | — | **Gap** on the qrdb-transport axis: `etcd_test.go` drives the etcd v3 wire protocol directly with a real etcd client; no qrdb CLI command exists to select here, so there is nothing to run over REST/gRPC/QUIC/MCP/Unix/embedded. |
 
@@ -105,8 +110,8 @@ itself (it is, deliberately, the CLI-selectable set).
 | [configuration](../../docs/configuration/) | — | — | — | — | — | — | **Gap.** No dedicated integration test; exercised only incidentally through other features' config fixtures. |
 | [deployment](../../docs/deployment/) | — | — | — | — | — | — | **Gap.** The locked-memory budget is a host/kernel property (`RLIMIT_MEMLOCK`); no integration test exercises it. |
 | [release](../../docs/release/) | — | — | — | — | — | — | **Gap**, by nature: a release is a tagging and CI process, not a runtime surface. Its own test coverage is `test/buildgates/release_workflow_test.go` and the `scripts/check-release-alpha_test.sh` / `check-tag-lockstep_test.sh` suites (see `docs/release/engineering.md`), not a CLI integration test. |
-| [api-server](../../docs/api-server/) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | `test/integration/cli_multiprotocol_test.go` is the self-spawned, non-Docker `_PerProtocol` suite for `version`, `--server` flag-format parsing, and `admin health`/`status`/`peers` (including `--output json`/`yaml`) over REST/gRPC/QUIC/MCP/Unix, plus a dedicated embedded-transport subtest per command (the CLI has no `--server`/`--transport` form that selects embedded). `test/integration/api/rest_test.go` and its own `cli_multiprotocol_test.go` remain the Docker-based suite (the per-transport health and KV round trips over gRPC, MCP and Unix are `TestCLIMultiProtocolAdminStatus` and `TestCLIMultiProtocolKVPutGetDelete` there, which drive every transport) run by `make integration-test-standalone` for CI; the `kv` command tree itself is covered by [key-value](#data-plane), not duplicated here. `test/integration/metrics_test.go` scrapes `/metrics` on a raft `qrdbd` (REST only; Prometheus has no other transport) and asserts the WAL fsync histogram counted a committed write. A service module's `HandleOptional` route is unit-tested: `pkg/api/rest` `TestModuleOptionalRoute_ServesEveryCase` and `pkg/auth/middleware` `TestRESTMiddleware_OptionalRoute_*` (no credential is anonymous, a bound client certificate is its user, an invalid bearer token or an unbound certificate is refused as on the module's `Handle` route), and `pkg/clienttrust` `TestPool_UntrustedIssuerRefusedAtHandshake` (an untrusted certificate is refused at the handshake). |
-| [replica-forwarding](../../docs/replica-forwarding/) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | The one feature with real embedded coverage: the mixed-cluster case (`replica_forwarding_mixed_test.go`) tests an embedded caller specifically, because forwarding has no network hop to itself. The embedded forwarding scope's decisions (forward as the configured caller, return the replica's answer or its denial, refuse a node with no caller) are unit tests in `sdk/go/transport/embedded` (`TestForwardingScope_*`, `TestWithReplicaForwarding_NeedsAForwarderAndACaller`). `replica_forwarding_test.go` drives the Unix socket too: `fwdTransports` carries `grpcFwdTransport{unix: true}`. |
+| [api-server](../../docs/api-server/) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | `test/integration/cli_multiprotocol_test.go` is the self-spawned, non-Docker `_PerProtocol` suite for `version`, `--server` flag-format parsing, and `admin health`/`status`/`peers` (including `--output json`/`yaml`) over REST/gRPC/QUIC/MCP/Unix, plus a dedicated embedded-transport subtest per command (the CLI has no `--server`/`--transport` form that selects embedded). `test/integration/api/rest_test.go` and its own `cli_multiprotocol_test.go` remain the Docker-based suite (the per-transport health and KV round trips over gRPC, MCP and Unix are `TestCLIMultiProtocolAdminStatus` and `TestCLIMultiProtocolKVPutGetDelete` there, which drive every transport) run by `make integration-test-standalone` for CI; the `kv` command tree itself is covered by [key-value](#data-plane), not duplicated here. `test/integration/metrics_test.go` scrapes `/metrics` on a raft `qrdbd` (REST only; Prometheus has no other transport) and asserts the WAL fsync histogram counted a committed write. `test/integration/dpop_uri_test.go` runs an embedded node whose authenticator compares a DPoP proof's `htu` with the URI the server carried, over REST, gRPC-Web and native gRPC. A service module's `HandleOptional` route is unit-tested: `pkg/api/rest` `TestModuleOptionalRoute_ServesEveryCase` and `pkg/auth/middleware` `TestRESTMiddleware_OptionalRoute_*` (no credential is anonymous, a bound client certificate is its user, an invalid bearer token or an unbound certificate is refused as on the module's `Handle` route), and `pkg/clienttrust` `TestPool_UntrustedIssuerRefusedAtHandshake` (an untrusted certificate is refused at the handshake). |
+| [replica-forwarding](../../docs/replica-forwarding/) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | The mixed-cluster case (`replica_forwarding_mixed_test.go`) tests an embedded caller specifically, because forwarding has no network hop to itself. The embedded forwarding scope's decisions (forward as the configured caller, return the replica's answer or its denial, refuse a node with no caller) are unit tests in `sdk/go/transport/embedded` (`TestForwardingScope_*`, `TestWithReplicaForwarding_NeedsAForwarderAndACaller`). `replica_forwarding_test.go` drives the Unix socket too: `fwdTransports` carries `grpcFwdTransport{unix: true}`. |
 
 ## Security and identity
 
@@ -149,6 +154,7 @@ itself (it is, deliberately, the CLI-selectable set).
   `--server` flag formats, and `admin health`/`status`/`peers`; the
   Docker-based `test/integration/api` suite is kept as-is for CI, and the
   `kv` command tree stays with key-value, not duplicated into api-server.
-- **Embedded has no CLI-level coverage anywhere** except
-  replica-forwarding's and api-server's dedicated suites — see "The
-  cross-cutting gap: embedded" above.
+- **No feature has embedded coverage through the CLI binary.** Coordination,
+  api-server, replica-forwarding, identity-rbac, auth-factors and rate-limit
+  drive embedded in-process through the Go SDK — see "The cross-cutting gap:
+  embedded" above.

@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package statemachine
 
@@ -215,64 +214,22 @@ func (b *HighPerfBackend) runlockAll() {
 	}
 }
 
-// SaveSnapshot captures a consistent point-in-time deep copy of all
-// shards by locking them in order, then serializes to the writer.
+// captureSnapshot captures every shard at one moment, under all their read
+// locks; see recordCapture for what it holds and captureShards for how long
+// writers wait.
+func (b *HighPerfBackend) captureSnapshot() (snapshotCapture, error) {
+	b.rlockAll()
+	defer b.runlockAll()
+	return captureShards(len(b.shards), func(i int) map[string][]byte { return b.shards[i].data }), nil
+}
+
+// SaveSnapshot captures all shards at one moment, then serializes the capture
+// to the writer.
 //
 // Format: [entryCount:4 LE][entries...]
 // Each entry: [keyLen:4 LE][key][valueLen:4 LE][value].
 func (b *HighPerfBackend) SaveSnapshot(w io.Writer, stopper <-chan struct{}) error {
-	// Lock all shards in order for a consistent snapshot.
-	for i := range b.shards {
-		b.shards[i].mu.RLock()
-	}
-
-	clone := make(map[string][]byte)
-	for i := range b.shards {
-		for k, v := range b.shards[i].data {
-			cp := make([]byte, len(v))
-			copy(cp, v)
-			clone[k] = cp
-		}
-	}
-
-	for i := range b.shards {
-		b.shards[i].mu.RUnlock()
-	}
-
-	// Write entry count.
-	countBuf := make([]byte, 4)
-	binary.LittleEndian.PutUint32(countBuf, uint32(len(clone)))
-	if _, err := w.Write(countBuf); err != nil {
-		return &SnapshotError{Op: "save", Inner: err}
-	}
-
-	buf := make([]byte, 4)
-	for k, v := range clone {
-		select {
-		case <-stopper:
-			return &SnapshotError{Op: "save", Inner: context.Canceled}
-		default:
-		}
-
-		keyBytes := []byte(k)
-		binary.LittleEndian.PutUint32(buf, uint32(len(keyBytes)))
-		if _, err := w.Write(buf); err != nil {
-			return &SnapshotError{Op: "save", Inner: err}
-		}
-		if _, err := w.Write(keyBytes); err != nil {
-			return &SnapshotError{Op: "save", Inner: err}
-		}
-
-		binary.LittleEndian.PutUint32(buf, uint32(len(v)))
-		if _, err := w.Write(buf); err != nil {
-			return &SnapshotError{Op: "save", Inner: err}
-		}
-		if _, err := w.Write(v); err != nil {
-			return &SnapshotError{Op: "save", Inner: err}
-		}
-	}
-
-	return nil
+	return saveCaptured(b, w, stopper)
 }
 
 // RecoverSnapshot clears all shards and rebuilds from the reader.

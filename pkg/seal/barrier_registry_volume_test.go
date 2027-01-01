@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package seal
 
@@ -78,6 +77,7 @@ func reserveVolumeTenant(t *testing.T, reg *BarrierRegistry, tenantID string) {
 // dedicated "barrier" subdirectory, leaving "databases" free for the
 // per-tenant Host.
 func TestRegisterVolumeTenant_AllocatesDataRootAndBarrier(t *testing.T) {
+	parallelUnderFIPS(t)
 	reg, roots, _ := newPooledRegistryUnsealed(t)
 	ctx := context.Background()
 
@@ -116,6 +116,7 @@ func TestRegisterVolumeTenant_AllocatesDataRootAndBarrier(t *testing.T) {
 // disk: reg1 creates it, a fresh reg2 (same system barrier + catalog)
 // re-attaches it.
 func TestReattachVolumeTenant_PresentStoreSucceeds(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	system, opts, roots := newShareableComponents(t)
 	if err := system.Initialize(ctx, MustCredentials(context.Background(), []byte("pool-test-pass"))); err != nil {
@@ -158,6 +159,7 @@ func TestReattachVolumeTenant_PresentStoreSucceeds(t *testing.T) {
 // dir) must fail closed with DataRootMountMissingError and must NOT mint a
 // fresh empty barrier.
 func TestReattachVolumeTenant_AbsentStoreReturnsMountMissing(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 
 	t.Run("missing directory", func(t *testing.T) {
@@ -246,6 +248,7 @@ func TestRegisterVolumeTenant_SealedSystemBarrierRefusesClosed(t *testing.T) {
 // instead of silently opening a fresh empty barrier -- and does not abort
 // the whole node.
 func TestRestoreVolumeTenants_MissingMountSkipped(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	system, opts, roots := newShareableComponents(t)
 	if err := system.Initialize(ctx, MustCredentials(context.Background(), []byte("pool-test-pass"))); err != nil {
@@ -279,6 +282,7 @@ func TestRestoreVolumeTenants_MissingMountSkipped(t *testing.T) {
 // after sealing, re-attaches and unseals credential-free because its DEK is
 // wrapped under the (unsealed) system barrier.
 func TestRegisterVolumeTenant_SystemManagedAutoUnseal(t *testing.T) {
+	parallelUnderFIPS(t)
 	reg, _, _ := newPooledRegistry(t)
 	ctx := context.Background()
 
@@ -319,6 +323,7 @@ func TestRegisterVolumeTenant_SystemManagedAutoUnseal(t *testing.T) {
 // (default) volume path: the barrier is registered but NOT initialized, so it
 // stays sealed until the tenant admin drives Initialize/Unseal.
 func TestRegisterVolumeTenant_SelfManagedStaysSealed(t *testing.T) {
+	parallelUnderFIPS(t)
 	reg, _, _ := newPooledRegistryUnsealed(t)
 	ctx := context.Background()
 
@@ -376,6 +381,7 @@ func TestRegisterVolumeTenant_NoPoolConfigured(t *testing.T) {
 // path that RegisterVolumeTenant allocated for the tenant, without opening
 // any storage.
 func TestLocalTenantDataRoot(t *testing.T) {
+	parallelUnderFIPS(t)
 	reg, roots, _ := newPooledRegistryUnsealed(t)
 	ctx := context.Background()
 
@@ -437,6 +443,7 @@ func TestLocalTenantDataRoot_NotRegistered(t *testing.T) {
 // registry run (R1), a fresh BarrierRegistry (R2) backed by the same system
 // barrier and catalog can restore the tenant and answer LocalTenantDataRoot.
 func TestRestoreVolumeTenants_RestoredAfterFreshRegistry(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	system, opts, roots := newShareableComponents(t)
 
@@ -499,6 +506,7 @@ func TestRestoreVolumeTenants_RestoredAfterFreshRegistry(t *testing.T) {
 // boot path: key delivery wrote the DEK to disk wrapped under the (unsealed)
 // system barrier, and the boot restore must unseal it credential-free.
 func TestRestoreVolumeTenants_AutoUnsealUnsealed(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	system, opts, _ := newShareableComponents(t)
 
@@ -543,6 +551,7 @@ func TestRestoreVolumeTenants_AutoUnsealUnsealed(t *testing.T) {
 // self-managed tenant (autoUnseal=false) remains sealed after restore —
 // RestoreVolumeTenants must NOT attempt an unseal for self-managed tenants.
 func TestRestoreVolumeTenants_SelfManagedStaysSealed(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	system, opts, _ := newShareableComponents(t)
 
@@ -584,6 +593,7 @@ func TestRestoreVolumeTenants_SelfManagedStaysSealed(t *testing.T) {
 // registry, a system-managed one comes back unsealed with its data readable,
 // and a self-managed one stays sealed.
 func TestRestoreVolumeTenants_RestoresBarrierTenants(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	system, opts, roots := newShareableComponents(t)
 	if err := system.Initialize(ctx, MustCredentials(ctx, []byte("pool-test-pass"))); err != nil {
@@ -648,6 +658,7 @@ func TestRestoreVolumeTenants_RestoresBarrierTenants(t *testing.T) {
 // Calling it on the same registry that ran RegisterVolumeTenant must not
 // return an error or alter the existing registration.
 func TestRestoreVolumeTenants_IdempotentWhenAlreadyRegistered(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	system, opts, _ := newShareableComponents(t)
 
@@ -694,6 +705,7 @@ func TestRestoreVolumeTenants_SealedSystemBarrierIsNoop(t *testing.T) {
 // RestoreVolumeTenants must return nil and the tenant must still be registered
 // in the in-memory registry (registration succeeded; only the unseal failed).
 func TestRestoreVolumeTenants_AutoUnsealFailure(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	system, opts, _ := newShareableComponents(t)
 
@@ -736,6 +748,7 @@ func TestRestoreVolumeTenants_AutoUnsealFailure(t *testing.T) {
 // system barrier is unsealed but the tenant was never registered on any
 // node, LocalTenantDataRoot returns an AssignmentNotFoundError.
 func TestLocalTenantDataRoot_NotInPersistentStoreEither(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	system, opts, _ := newShareableComponents(t)
 
@@ -767,6 +780,7 @@ func TestLocalTenantDataRoot_NotInPersistentStoreEither(t *testing.T) {
 // path, BEFORE the barrier is registered — the seam that closes the
 // tenant-scope enable-encryption crash window.
 func TestRegisterVolumeTenant_MigrationRecoverer_RunsBeforeBarrierBuild(t *testing.T) {
+	parallelUnderFIPS(t)
 	reg, _, _ := newPooledRegistryUnsealed(t)
 	ctx := context.Background()
 
@@ -804,6 +818,7 @@ func TestRegisterVolumeTenant_MigrationRecoverer_RunsBeforeBarrierBuild(t *testi
 // failure aborts the registration with a typed MigrationRecoveryError: the
 // barrier must never be built over unreconciled (half-swapped) state.
 func TestRegisterVolumeTenant_MigrationRecoverer_FailsClosed(t *testing.T) {
+	parallelUnderFIPS(t)
 	reg, _, _ := newPooledRegistryUnsealed(t)
 	ctx := context.Background()
 
@@ -834,6 +849,7 @@ func TestRegisterVolumeTenant_MigrationRecoverer_FailsClosed(t *testing.T) {
 // serves) is skipped quietly by RestoreVolumeTenants rather than causing a
 // failure.
 func TestRestoreVolumeTenants_UnmappedPoolSkipped(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	system, opts, _ := newShareableComponents(t)
 	if err := system.Initialize(ctx, MustCredentials(context.Background(), []byte("pool-test-pass"))); err != nil {
@@ -873,6 +889,7 @@ func TestRestoreVolumeTenants_UnmappedPoolSkipped(t *testing.T) {
 // -- (false, false, nil) -- so the fail-closed self-managed default
 // applies rather than propagating a decode error.
 func TestLoadTenantBarrierPosture_CorruptRecordDefaultsSelfManaged(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	reg, _, _ := newPooledRegistryUnsealed(t)
 

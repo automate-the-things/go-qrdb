@@ -1,20 +1,20 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package statemachine
 
 import (
+	"fmt"
 	"sort"
 
 	"github.com/jeremyhahn/go-quicraft/pkg/sm/kv"
@@ -30,7 +30,7 @@ import (
 //   - kv.ListQuery: returns sorted []string of keys matching the prefix
 //   - index.IndexQueryRequest: exact-match index query
 //   - index.IndexScanRequest: range index scan
-//   - index.IndexPageRequest: refused with *index.PageUnsupportedError, never answered by a scan
+//   - index.IndexPageRequest: refused with *index.PageUnsupportedError, or *index.NotFoundError for a missing index, never answered by a scan
 //   - index.IndexListRequest: list all indexes
 //   - lease.LeaseTimeToLiveQuery: lease TTL lookup
 //   - lease.LeasesQuery: list all leases
@@ -158,6 +158,28 @@ func (k *KVStateMachine) listKeys(prefix string) ([]string, error) {
 // its Scan would read every match (SPEC row index-paging).
 const indexPageUnsupportedReason = "this state machine has no bounded index read"
 
+// refuseIndexPage returns the refusal of a page of the named index:
+// *index.NotFoundError when the manager's catalog does not hold it,
+// *index.PageUnsupportedError when it does, and the catalog's own error when
+// it cannot be read. A dropped or misspelled index is never reported as one
+// that exists and cannot be paged.
+func refuseIndexPage(im IndexManager, name string) error {
+	listed, err := im.List()
+	if err != nil {
+		return err
+	}
+	for _, entry := range listed {
+		have, ok := entry.(string)
+		if !ok {
+			return &IncompleteDataError{Reason: fmt.Sprintf("index catalog entry is a %T, not an index name", entry)}
+		}
+		if have == name {
+			return &index.PageUnsupportedError{IndexName: name, Reason: indexPageUnsupportedReason}
+		}
+	}
+	return &index.NotFoundError{Name: name}
+}
+
 func (k *KVStateMachine) lookupIndex(query interface{}) (interface{}, bool, error) {
 	switch q := query.(type) {
 	case index.IndexQueryRequest:
@@ -178,7 +200,7 @@ func (k *KVStateMachine) lookupIndex(query interface{}) (interface{}, bool, erro
 		if k.indexManager == nil {
 			return nil, true, &ServiceNotConfiguredError{Service: "index"}
 		}
-		return nil, true, &index.PageUnsupportedError{IndexName: q.IndexName, Reason: indexPageUnsupportedReason}
+		return nil, true, refuseIndexPage(k.indexManager, q.IndexName)
 
 	case index.IndexListRequest:
 		if k.indexManager == nil {

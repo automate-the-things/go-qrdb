@@ -1,26 +1,30 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package lifecycle_test
 
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/backend"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/engine"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 )
 
 // manhattanFlat is a create whose namespace record carries the Manhattan
@@ -54,5 +58,34 @@ func TestBuildServices_StandaloneVectorManhattanFlatIsNotGated(t *testing.T) {
 
 	if _, err := node.Vector.CreateNamespace(context.Background(), manhattanFlat()); err != nil {
 		t.Fatalf("CreateNamespace(manhattan, flat) on a standalone node: %v", err)
+	}
+}
+
+// The vector store is node-local, so the built vector service records
+// vector data through the standalone node's host: nothing at the build, and
+// the feature on the first namespace.
+func TestBuildServices_StandaloneVectorRecordsDataFeatureOnFirstWrite(t *testing.T) {
+	dataDir := t.TempDir()
+	host := backend.NewLocalBackendWithLedger(engine.NewKVEngine(memory.NewStorage()), featuregate.NewDataLedger(dataDir))
+	t.Cleanup(func() { _ = host.Close() })
+	node, _ := buildRoutedIAMNodeOn(t, host)
+	if got, err := featuregate.ReadLedger(dataDir); err != nil || len(got) != 0 {
+		t.Fatalf("ledger after the build = %v, %v; want empty", got, err)
+	}
+
+	_, err := node.Vector.CreateNamespace(context.Background(), manhattanFlat())
+	if !slices.Contains(featuregate.Supported(), featuregate.VectorData) {
+		var unsupported *featuregate.UnsupportedFeatureError
+		if !errors.As(err, &unsupported) {
+			t.Fatalf("CreateNamespace on a binary without %s = %v, want *featuregate.UnsupportedFeatureError", featuregate.VectorData, err)
+		}
+		return
+	}
+	if err != nil {
+		t.Fatalf("CreateNamespace: %v", err)
+	}
+	got, err := featuregate.ReadLedger(dataDir)
+	if err != nil || !slices.Equal(got, []feature.Feature{featuregate.VectorData}) {
+		t.Fatalf("ledger after the first namespace = %v, %v; want %s", got, err, featuregate.VectorData)
 	}
 }
