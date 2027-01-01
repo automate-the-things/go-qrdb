@@ -441,6 +441,10 @@ type Infra struct {
 	// defaults (prefix-only isolation; dedicated raft/volume denied).
 	DefaultTenantEntitlements *quota.Entitlements
 
+	// Plans is the deployment's catalogue of plans. Empty is a deployment
+	// without plans: a tenant created under one is refused.
+	Plans quota.Catalogue
+
 	// Dimensions is the registry in which the layers above go-qrdb declared
 	// their quotas and entitlements. BuildServices closes it, and a refused
 	// declaration stops the start. When nil, the node has go-qrdb's own
@@ -2842,6 +2846,7 @@ func (n *Node) buildEnrollmentServices(infra Infra, log *slog.Logger) {
 		ClientTrust: service.ClientTrustRefresherFunc(n.RefreshClientTrust),
 
 		SeparationOfDuties: infra.SeparationOfDuties,
+		Plans:              planGrants(infra),
 	}
 	// The anchor every node verifies a tenant barrier's epoch-1 init statement
 	// against is the first admin onboarding records.

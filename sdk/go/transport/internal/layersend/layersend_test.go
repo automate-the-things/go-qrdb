@@ -24,6 +24,42 @@ import (
 
 const denied = 403
 
+// RequirePlan answers a create that names a plan as Require answers values of
+// layers, and reads nothing for one that names none.
+func TestRequirePlan(t *testing.T) {
+	down := &transport.RequestError{Method: "Capabilities", StatusCode: 503, Err: errors.New("unavailable")}
+	for _, tc := range []struct {
+		name        string
+		plan        string
+		active      []string
+		err         error
+		send        bool
+		unsupported bool
+	}{
+		{name: "no plan reads nothing", err: down, send: true},
+		{name: "listed", plan: "pro", active: []string{Feature}, send: true},
+		{name: "not listed", plan: "pro", active: []string{"guarded-writes"}, unsupported: true},
+		{name: "report failed", plan: "pro", err: down},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := RequirePlan(context.Background(), "CreateTenant", tc.plan,
+				func(context.Context) (*transport.CapabilitiesResponse, error) {
+					return &transport.CapabilitiesResponse{ActiveFeatures: tc.active}, tc.err
+				}, denied)
+			if tc.send != (err == nil) {
+				t.Fatalf("RequirePlan = %v; want send %t", err, tc.send)
+			}
+			var unsupported *transport.CapabilityUnsupportedError
+			if errors.As(err, &unsupported) != tc.unsupported {
+				t.Fatalf("RequirePlan = %v; want CapabilityUnsupportedError %t", err, tc.unsupported)
+			}
+			if tc.unsupported && !strings.Contains(err.Error(), "CreateTenant: plan not sent") {
+				t.Fatalf("refusal %q does not say that the plan was not sent", err)
+			}
+		})
+	}
+}
+
 // Feature is the server's own name for it.
 func TestFeature_IsTheServersName(t *testing.T) {
 	if Feature != string(featuregate.TenantPlanRecord) {

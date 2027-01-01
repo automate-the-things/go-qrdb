@@ -204,7 +204,7 @@ func (m *mockTenantService) TenantBarrierShareClaimComplete(_ context.Context, _
 
 func TestHandleTenantCreate_EmptyID(t *testing.T) {
 	svc := newMockTenantService()
-	handler := handleTenantCreate(&fakeTenantOnboarding{tenants: svc})
+	handler := handleTenantCreate(&fakeTenantOnboarding{tenants: svc}, nil)
 
 	req := buildCallToolRequest(t, "qrdb_tenant_create", map[string]any{
 		"name": "ACME Corp",
@@ -220,7 +220,7 @@ func TestHandleTenantCreate_EmptyID(t *testing.T) {
 
 func TestHandleTenantCreate_EmptyName(t *testing.T) {
 	svc := newMockTenantService()
-	handler := handleTenantCreate(&fakeTenantOnboarding{tenants: svc})
+	handler := handleTenantCreate(&fakeTenantOnboarding{tenants: svc}, nil)
 
 	req := buildCallToolRequest(t, "qrdb_tenant_create", map[string]any{
 		"id": "acme",
@@ -245,7 +245,7 @@ func TestHandleTenantCreate_Success(t *testing.T) {
 			UpdatedAt:     time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
 		}, nil
 	}
-	handler := handleTenantCreate(&fakeTenantOnboarding{tenants: svc})
+	handler := handleTenantCreate(&fakeTenantOnboarding{tenants: svc}, nil)
 
 	req := buildCallToolRequest(t, "qrdb_tenant_create", map[string]any{
 		"id":             "acme",
@@ -294,7 +294,7 @@ func TestHandleTenantCreate_SO(t *testing.T) {
 				return &tenant.TenantInfo{ID: id, Name: name, IsolationType: iso}, nil
 			}
 			onboarding := &fakeTenantOnboarding{tenants: svc, so: tc.so}
-			result, err := handleTenantCreate(onboarding)(context.Background(), buildCallToolRequest(t, "qrdb_tenant_create", tc.args))
+			result, err := handleTenantCreate(onboarding, nil)(context.Background(), buildCallToolRequest(t, "qrdb_tenant_create", tc.args))
 			if err != nil || result.IsError {
 				t.Fatalf("qrdb_tenant_create = %v, %v", result, err)
 			}
@@ -324,7 +324,7 @@ func TestHandleTenantCreate_AlreadyExists(t *testing.T) {
 	svc.createFn = func(_ context.Context, _, _ string, _ tenant.IsolationType) (*tenant.TenantInfo, error) {
 		return nil, tenant.ErrTenantAlreadyExists
 	}
-	handler := handleTenantCreate(&fakeTenantOnboarding{tenants: svc})
+	handler := handleTenantCreate(&fakeTenantOnboarding{tenants: svc}, nil)
 
 	req := buildCallToolRequest(t, "qrdb_tenant_create", map[string]any{
 		"id":   "dup",
@@ -348,7 +348,7 @@ func TestHandleTenantCreate_StoreError(t *testing.T) {
 	svc.createFn = func(_ context.Context, _, _ string, _ tenant.IsolationType) (*tenant.TenantInfo, error) {
 		return nil, &tenant.StoreError{Op: "put", Err: errors.New("disk full")}
 	}
-	handler := handleTenantCreate(&fakeTenantOnboarding{tenants: svc})
+	handler := handleTenantCreate(&fakeTenantOnboarding{tenants: svc}, nil)
 
 	req := buildCallToolRequest(t, "qrdb_tenant_create", map[string]any{
 		"id":   "t1",
@@ -1084,7 +1084,7 @@ func TestHandleTenantCreate_PlacementPolicyType(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			onboarding := &fakeTenantOnboarding{tenants: newMockTenantService()}
 			args["id"], args["name"] = "acme", "Acme"
-			res, err := handleTenantCreate(onboarding)(ctx, buildCallToolRequest(t, "qrdb_tenant_create", args))
+			res, err := handleTenantCreate(onboarding, nil)(ctx, buildCallToolRequest(t, "qrdb_tenant_create", args))
 			if err != nil || res == nil || !res.IsError {
 				t.Fatalf("got %v, %v; want an error result", res, err)
 			}

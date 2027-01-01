@@ -325,7 +325,7 @@ func registerAdminGrants() {
 		// ScopeCross (tenant_provisioning_scope.go): only effective for
 		// system-tenant Admin, so a tenant Admin cannot raise its own limits.
 		TenantsCreate, TenantsSetQuotas, TenantsSetEntitlements, TenantsSetIsolation,
-		TenantsSetStatus,
+		TenantsSetPlan, TenantsSetStatus,
 		TenantsListDeleted, TenantsReconcileDeleted,
 		// Cross-tenant built-in role convergence -- only effective for
 		// system-tenant Admin. Under strict separation the transports

@@ -59,7 +59,7 @@ import (
 // AuthorizeTenantUpdate, AuthorizeTenantBarrierInit,
 // AuthorizeTenantBarrierSealedOp) every network transport uses.
 var tenantClientAuthorizationSurface = map[string]string{
-	"CreateTenant":                    "ambient self: " + string(permission.TenantsCreate),
+	"CreateTenant":                    "ambient self: " + string(permission.TenantsCreate) + " (+ " + string(permission.TenantsSetPlan) + " with a plan)",
 	"GetTenant":                       "target: " + string(permission.TenantsRead),
 	"ListTenants":                     "ambient self: " + string(permission.TenantsList) + " + FilterTenantList narrowing",
 	"ListDeletedTenants":              "ambient self: " + string(permission.TenantsListDeleted),

@@ -2310,6 +2310,7 @@ func runStart(f *startFlags) (err error) {
 				TimeSeries:                f.timeSeriesConfig,
 				DefaultTenantQuotas:       f.tenantConfig.DefaultQuotas.ToQuotas(),
 				DefaultTenantEntitlements: f.tenantConfig.DefaultEntitlements.ToEntitlements(),
+				Plans:                     f.tenantConfig.Plans,
 				SignedInitTTL:             f.tenantConfig.SignedInitTTLDuration(),
 				Encryptor:                 enc,
 				// Key A: in-memory bootstrap material (populated only when

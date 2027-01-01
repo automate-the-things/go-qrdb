@@ -35,7 +35,7 @@ import (
 // management: create, get, list, update, delete, and quota management.
 func tenantTools(svc tenant.TenantServicer, onboarding service.TenantOnboardingServicer, reg service.RegistrationServicer, mw *authmw.AuthMiddleware) []serverTool {
 	return []serverTool{
-		{Tool: toolTenantCreate(), Perm: permission.TenantsCreate, Handler: handleTenantCreate(onboarding)},
+		{Tool: toolTenantCreate(), Perm: permission.TenantsCreate, Handler: handleTenantCreate(onboarding, mw)},
 		{Tool: toolTenantGet(), Perm: permission.TenantsRead, Handler: handleTenantGet(svc, mw)},
 		{Tool: toolTenantList(), Perm: permission.TenantsList, Handler: handleTenantList(svc, mw)},
 		{Tool: toolTenantUpdate(), Perm: permission.TenantsUpdate, Handler: handleTenantUpdate(svc, mw)},
@@ -125,6 +125,9 @@ func toolTenantCreate() mcp.Tool {
 		mcp.WithString("volume_pool",
 			mcp.Description("The named volume pool an IsolationVolume/IsolationRaft tenant is placed on. Empty (default) uses the tenant's default pool, the first entry of its AllowedVolumePools."),
 		),
+		mcp.WithString("plan",
+			mcp.Description("The id of the plan of the deployment's catalogue the tenant is created under; needs tenants:set_plan. Empty (default) creates it with the deployment's defaults."),
+		),
 		mcp.WithString("admin_username",
 			mcp.Required(),
 			mcp.Description("The tenant's first admin. A tenant is created with its first admin's login credential, or not at all."),
@@ -165,7 +168,7 @@ func toolTenantCreate() mcp.Tool {
 // tenantCreateStringArgs are qrdb_tenant_create's string arguments: each,
 // when present, must be a JSON string.
 var tenantCreateStringArgs = []string{
-	"id", "name", "isolation_type", "volume_pool", "admin_username",
+	"id", "name", "isolation_type", "volume_pool", "plan", "admin_username",
 	"admin_csr_pem", "admin_cert_pem", "admin_chain_pem", "trust_anchors_pem",
 	"so_username", "so_csr_pem", "so_cert_pem", "so_chain_pem", "so_pin",
 	"placement_policy",
@@ -204,7 +207,7 @@ func credentialJSON(c service.TenantAdminCredential) tenantAdminCredentialJSON {
 
 // handleTenantCreate returns a tool handler that onboards a new tenant with
 // its first admin.
-func handleTenantCreate(svc service.TenantOnboardingServicer) mcpserver.ToolHandlerFunc {
+func handleTenantCreate(svc service.TenantOnboardingServicer, mw *authmw.AuthMiddleware) mcpserver.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		if svc == nil {
 			return nil, &ToolError{Tool: "qrdb_tenant_create", Err: &service.TenantOnboardingNotConfiguredError{}}
@@ -230,6 +233,14 @@ func handleTenantCreate(svc service.TenantOnboardingServicer) mcpserver.ToolHand
 		if policy, present, _ := stringArg(req, "placement_policy"); present && policy == "" {
 			return mcp.NewToolResultError((&ToolArgumentError{Argument: "placement_policy", Reason: "must not be empty"}).Error()), nil
 		}
+		plan := mcp.ParseString(req, "plan", "")
+		// A plan raises or lowers the tenant's limits: naming one needs
+		// tenants:set_plan beside the tenants:create the tool check made.
+		if plan != "" {
+			if refusal := tenantTargetRefusal(ctx, "qrdb_tenant_create", mw, id, permission.TenantsSetPlan); refusal != nil {
+				return refusal, nil
+			}
+		}
 
 		result, err := svc.OnboardTenant(ctx, &service.OnboardTenantRequest{
 			ID:                id,
@@ -237,6 +248,7 @@ func handleTenantCreate(svc service.TenantOnboardingServicer) mcpserver.ToolHand
 			IsolationType:     tenant.IsolationType(mcp.ParseString(req, "isolation_type", "")),
 			BarrierAutoUnseal: mcp.ParseBoolean(req, "barrier_auto_unseal", false),
 			VolumePool:        mcp.ParseString(req, "volume_pool", ""),
+			Plan:              plan,
 			AdminUsername:     mcp.ParseString(req, "admin_username", ""),
 			AdminCSRPEM:       []byte(mcp.ParseString(req, "admin_csr_pem", "")),
 			AdminCertPEM:      []byte(mcp.ParseString(req, "admin_cert_pem", "")),

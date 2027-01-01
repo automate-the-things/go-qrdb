@@ -23619,8 +23619,15 @@ type TenantCreateRequest struct {
 	// It is checked before anything is created: an invalid policy creates
 	// nothing.
 	PlacementPolicy []byte `protobuf:"bytes,17,opt,name=placement_policy,json=placementPolicy,proto3" json:"placement_policy,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// plan is the id of the plan of the deployment's catalogue the tenant is
+	// created under: its first record holds the plan and its limits. Empty
+	// is a tenant with the deployment's defaults. Naming one needs
+	// tenants:set_plan beside tenants:create; an id the catalogue does not
+	// have is INVALID_ARGUMENT and creates nothing. Sent only to a server
+	// whose feature tenant-plan-record is enabled.
+	Plan          string `protobuf:"bytes,18,opt,name=plan,proto3" json:"plan,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *TenantCreateRequest) Reset() {
@@ -23763,6 +23770,13 @@ func (x *TenantCreateRequest) GetPlacementPolicy() []byte {
 		return x.PlacementPolicy
 	}
 	return nil
+}
+
+func (x *TenantCreateRequest) GetPlan() string {
+	if x != nil {
+		return x.Plan
+	}
+	return ""
 }
 
 // SetTenantPlacementPolicyRequest carries a signed placement policy, the
@@ -39239,7 +39253,7 @@ const file_pkg_api_grpc_proto_qrdbv1_qrdb_proto_rawDesc = "" +
 	"\fnot_enforced\x18\x10 \x03(\tR\vnotEnforced\x1a;\n" +
 	"\rMetadataEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01J\x04\b\b\x10\tR\tdata_root\"\xca\x04\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01J\x04\b\b\x10\tR\tdata_root\"\xde\x04\n" +
 	"\x13TenantCreateRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12%\n" +
@@ -39261,7 +39275,8 @@ const file_pkg_api_grpc_proto_qrdbv1_qrdb_proto_rawDesc = "" +
 	"\fso_chain_pem\x18\x0f \x01(\tR\n" +
 	"soChainPem\x12\x15\n" +
 	"\x06so_pin\x18\x10 \x01(\tR\x05soPin\x12)\n" +
-	"\x10placement_policy\x18\x11 \x01(\fR\x0fplacementPolicyJ\x04\b\x05\x10\x06R\tdata_root\"9\n" +
+	"\x10placement_policy\x18\x11 \x01(\fR\x0fplacementPolicy\x12\x12\n" +
+	"\x04plan\x18\x12 \x01(\tR\x04planJ\x04\b\x05\x10\x06R\tdata_root\"9\n" +
 	"\x1fSetTenantPlacementPolicyRequest\x12\x16\n" +
 	"\x06policy\x18\x01 \x01(\fR\x06policy\">\n" +
 	"\x1fGetTenantPlacementPolicyRequest\x12\x1b\n" +

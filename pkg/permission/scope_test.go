@@ -154,6 +154,7 @@ func TestLookupScope_TenantProvisioningIsCrossScope(t *testing.T) {
 	for _, p := range []Permission{
 		TenantsCreate,
 		TenantsSetQuotas,
+		TenantsSetPlan,
 		TenantsSetEntitlements,
 		TenantsSetIsolation,
 		TenantsSetStatus,

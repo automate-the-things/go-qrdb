@@ -846,6 +846,12 @@ const (
 	// plan-management operation exercisable only by system administrators.
 	TenantsSetQuotas Permission = "tenants:set_quotas"
 
+	// TenantsSetPlan grants access to put a tenant under a plan: to name one
+	// when the tenant is created. A plan carries quotas and entitlements
+	// together, so this is a plan-management operation exercisable only by
+	// system administrators.
+	TenantsSetPlan Permission = "tenants:set_plan"
+
 	// TenantsSetStatus grants access to change a tenant's status (active,
 	// suspended, disabled). A system-admin control-plane operation: a
 	// suspended or disabled tenant cannot reactivate itself.
@@ -1373,7 +1379,7 @@ var categories = []Category{
 		Group: "Management Services",
 		Permissions: []Permission{
 			TenantsCreate, TenantsRead, TenantsUpdate, TenantsDelete, TenantsList,
-			TenantsSetIsolation, TenantsSetEntitlements, TenantsSetQuotas, TenantsSetStatus,
+			TenantsSetIsolation, TenantsSetEntitlements, TenantsSetQuotas, TenantsSetPlan, TenantsSetStatus,
 			TenantsSetRegistration, TenantsSetEnrollment,
 			TenantsListCross, TenantsCreateCross, TenantsApprove,
 			TenantsReadCross, TenantsDeleteCross, TenantsUpdateCross,

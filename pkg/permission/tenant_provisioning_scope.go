@@ -46,6 +46,7 @@ func tenantProvisioningPermissions() []Permission {
 	return []Permission{
 		TenantsCreate,
 		TenantsSetQuotas,
+		TenantsSetPlan,
 		TenantsSetEntitlements,
 		TenantsSetIsolation,
 		TenantsSetStatus,

@@ -56,6 +56,10 @@ type createTenantRequest struct {
 	// uses the tenant's default pool, the first entry of its
 	// AllowedVolumePools.
 	VolumePool string `json:"volume_pool,omitempty"`
+	// Plan is the id of the plan of the deployment's catalogue the tenant is
+	// created under. Empty is a tenant with the deployment's defaults. Naming
+	// one needs tenants:set_plan.
+	Plan string `json:"plan,omitempty"`
 
 	// AdminUsername is the tenant's first admin. Required: a tenant is
 	// created with its first admin's login credential, or not at all.
@@ -316,6 +320,11 @@ func (s *Server) handleCreateTenant(w http.ResponseWriter, r *http.Request) {
 		writeErrorJSON(w, http.StatusNotImplemented, &ServiceNotImplementedError{Service: "tenant onboarding"})
 		return
 	}
+	// A plan raises or lowers the tenant's limits: naming one needs
+	// tenants:set_plan beside the tenants:create the route checked.
+	if req.Plan != "" && !s.authorizeTenantTarget(r.Context(), w, req.ID, permission.TenantsSetPlan) {
+		return
+	}
 
 	// Onboarding is bounded by the service's own deadline, the same on every
 	// transport, which is longer than the server's WriteTimeout: the
@@ -328,6 +337,7 @@ func (s *Server) handleCreateTenant(w http.ResponseWriter, r *http.Request) {
 		IsolationType:     req.IsolationType,
 		BarrierAutoUnseal: req.BarrierAutoUnseal,
 		VolumePool:        req.VolumePool,
+		Plan:              req.Plan,
 		AdminUsername:     req.AdminUsername,
 		AdminCSRPEM:       []byte(req.AdminCSRPEM),
 		AdminCertPEM:      []byte(req.AdminCertPEM),

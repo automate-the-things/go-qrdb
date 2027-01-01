@@ -544,6 +544,7 @@ func awaitUnseal(sigCtx context.Context, f *startFlags, bundle *TLSBundle, sub *
 		Dimensions:                quota.NewRegistry(true),
 		DefaultTenantQuotas:       f.tenantConfig.DefaultQuotas.ToQuotas(),
 		DefaultTenantEntitlements: f.tenantConfig.DefaultEntitlements.ToEntitlements(),
+		Plans:                     f.tenantConfig.Plans,
 		SignedInitTTL:             f.tenantConfig.SignedInitTTLDuration(),
 		// The initial ceremony runs in this window: a strict node must
 		// refuse one that names no system SO here, before any write.

@@ -144,6 +144,13 @@ func (t *Transport) CreateTenant(ctx context.Context, req *transport.CreateTenan
 	if err := t.authorizeTenantSelf(ctx, permission.TenantsCreate); err != nil {
 		return nil, err
 	}
+	// Naming a plan needs tenants:set_plan beside tenants:create, as on every
+	// network transport.
+	if req.Plan != "" {
+		if err := t.authorizeTenantSelf(ctx, permission.TenantsSetPlan); err != nil {
+			return nil, err
+		}
+	}
 
 	result, err := t.onboarding.OnboardTenant(ctx, &service.OnboardTenantRequest{
 		ID:                req.ID,
@@ -151,6 +158,7 @@ func (t *Transport) CreateTenant(ctx context.Context, req *transport.CreateTenan
 		IsolationType:     tenant.IsolationType(req.IsolationType),
 		BarrierAutoUnseal: req.BarrierAutoUnseal,
 		VolumePool:        req.VolumePool,
+		Plan:              req.Plan,
 		AdminUsername:     req.AdminUsername,
 		AdminCSRPEM:       []byte(req.AdminCSRPEM),
 		AdminCertPEM:      []byte(req.AdminCertPEM),

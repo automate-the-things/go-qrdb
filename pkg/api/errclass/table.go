@@ -739,6 +739,8 @@ var placementRules = []rule{
 	as(&quota.DimensionNameError{}, InvalidArgument),
 	as(&quota.UnknownDimensionError{}, InvalidArgument),
 	as(&quota.UnlimitedDimensionError{}, InvalidArgument),
+	// A create that names a plan the deployment's catalogue does not have.
+	as(&quota.UnknownPlanError{}, InvalidArgument),
 	// A tenant-wide replica reservation lost a race: the quota family.
 	as(&tenant.QuotaExceededError{}, ResourceExhausted),
 	// Within quota, but the cluster has no free node: retryable once capacity

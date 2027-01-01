@@ -186,6 +186,10 @@ func (t *Transport) CreateTenant(ctx context.Context, req *transport.CreateTenan
 	if err := placementsend.Require(ctx, req, t.Capabilities, http.StatusForbidden); err != nil {
 		return nil, err
 	}
+	// A plan goes only to a server that lists tenant-plan-record as active.
+	if err := layersend.RequirePlan(ctx, "CreateTenant", req.Plan, t.Capabilities, http.StatusForbidden); err != nil {
+		return nil, err
+	}
 	// The 201 body is the tenant's fields with its first admin, and its SO
 	// when one was given, alongside.
 	var wire struct {
