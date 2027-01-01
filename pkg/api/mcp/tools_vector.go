@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/mark3labs/mcp-go/mcp"
@@ -964,10 +965,10 @@ func toolVectorSearchSimilar() mcp.Tool {
 			mcp.Description("The number of nearest neighbors to return."),
 		),
 		mcp.WithNumber("ef_search",
-			mcp.Description("Search accuracy-speed tradeoff for HNSW indexes. Higher values yield more accurate results."),
+			mcp.Description("The search width of an hnsw index for this request only: higher is more accurate and slower. Absent or 0 keeps the namespace's value. A flat or ivf_flat index ignores it."),
 		),
 		mcp.WithNumber("min_score",
-			mcp.Description("Filter results below this similarity threshold."),
+			mcp.Description("The lowest score a result may have. Higher scores are more similar: cosine is 1 - distance, dot_product is the dot product, euclidean and manhattan are 1 / (1 + distance). Absent is no bound; 0 and negative values are bounds."),
 		),
 		mcp.WithString("consistency",
 			mcp.Description("Read consistency level: strong, linearizable, or eventual. Defaults to strong."),
@@ -1011,12 +1012,17 @@ func handleVectorSearchSimilar(svc service.VectorServicer) mcpserver.ToolHandler
 
 		shardID := mcp.ParseUInt64(req, "shard_id", 0)
 
+		options, err := parseSearchOptions(req)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+
 		resp, searchErr := svc.SearchSimilar(ctx, &service.SearchSimilarRequest{
 			Namespace:   namespace,
 			QueryVector: vector,
 			K:           k,
-			EfSearch:    mcp.ParseInt(req, "ef_search", 0),
-			MinScore:    mcp.ParseFloat32(req, "min_score", 0),
+			EfSearch:    options.efSearch,
+			MinScore:    options.minScore,
 			Consistency: consistency,
 			ShardID:     shardID,
 		})
@@ -1031,6 +1037,48 @@ func handleVectorSearchSimilar(svc service.VectorServicer) mcpserver.ToolHandler
 
 		return mcp.NewToolResultText(string(data)), nil
 	}
+}
+
+// vectorSearchOptions are the options every vector search tool takes.
+type vectorSearchOptions struct {
+	efSearch int
+	minScore *float32
+}
+
+// parseSearchOptions reads ef_search and min_score. An absent min_score is no
+// bound, which is not the same as 0; a value that is no number is refused.
+func parseSearchOptions(req mcp.CallToolRequest) (vectorSearchOptions, error) {
+	var options vectorSearchOptions
+	ef, _, err := optionalNumber(req, "ef_search")
+	if err != nil {
+		return options, err
+	}
+	if ef != math.Trunc(ef) || math.Abs(ef) > math.MaxInt32 {
+		return options, &ToolArgumentError{Argument: "ef_search", Reason: "must be a whole number"}
+	}
+	options.efSearch = int(ef)
+	minScore, given, err := optionalNumber(req, "min_score")
+	if err != nil {
+		return options, err
+	}
+	if given {
+		options.minScore = new(float32(minScore))
+	}
+	return options, nil
+}
+
+// optionalNumber reads the numeric argument key and reports whether it was
+// given.
+func optionalNumber(req mcp.CallToolRequest, key string) (value float64, given bool, err error) {
+	raw, ok := req.GetArguments()[key]
+	if !ok || raw == nil {
+		return 0, false, nil
+	}
+	value, err = req.RequireFloat(key)
+	if err != nil || math.IsNaN(value) {
+		return 0, false, &ToolArgumentError{Argument: key, Reason: "must be a number"}
+	}
+	return value, true, nil
 }
 
 // toolVectorSearchByMetadata defines the qrdb_vector_search_by_metadata tool schema.
@@ -1132,16 +1180,16 @@ func toolVectorHybridSearch() mcp.Tool {
 			mcp.Description("The number of results to return."),
 		),
 		mcp.WithNumber("ef_search",
-			mcp.Description("Search accuracy-speed tradeoff for HNSW indexes."),
+			mcp.Description("The search width of an hnsw index for this request only: higher is more accurate and slower. Absent or 0 keeps the namespace's value. A flat or ivf_flat index ignores it."),
 		),
 		mcp.WithNumber("min_score",
-			mcp.Description("Filter results below this similarity threshold."),
+			mcp.Description("The lowest score a result may have. Higher scores are more similar: cosine is 1 - distance, dot_product is the dot product, euclidean and manhattan are 1 / (1 + distance). Absent is no bound; 0 and negative values are bounds."),
 		),
 		mcp.WithString("filter_operator",
-			mcp.Description("How to combine metadata filters: AND or OR. Defaults to AND."),
+			mcp.Description("How metadata filters are combined. AND is the default and the only value: any other is refused."),
 		),
 		mcp.WithString("reranking_algorithm",
-			mcp.Description("The reranking strategy to apply to results."),
+			mcp.Description("Not supported: a request that sets it is refused."),
 		),
 		mcp.WithString("consistency",
 			mcp.Description("Read consistency level: strong, linearizable, or eventual. Defaults to strong."),
@@ -1195,13 +1243,18 @@ func handleVectorHybridSearch(svc service.VectorServicer) mcpserver.ToolHandlerF
 
 		shardID := mcp.ParseUInt64(req, "shard_id", 0)
 
+		options, err := parseSearchOptions(req)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+
 		resp, searchErr := svc.HybridSearch(ctx, &service.HybridSearchRequest{
 			Namespace:          namespace,
 			QueryVector:        vector,
 			MetadataFilter:     metadataFilter,
 			K:                  k,
-			EfSearch:           mcp.ParseInt(req, "ef_search", 0),
-			MinScore:           mcp.ParseFloat32(req, "min_score", 0),
+			EfSearch:           options.efSearch,
+			MinScore:           options.minScore,
 			FilterOperator:     mcp.ParseString(req, "filter_operator", ""),
 			RerankingAlgorithm: mcp.ParseString(req, "reranking_algorithm", ""),
 			Consistency:        consistency,
@@ -1235,6 +1288,12 @@ func toolVectorSearchByID() mcp.Tool {
 		mcp.WithNumber("k",
 			mcp.Required(),
 			mcp.Description("The number of nearest neighbors to return."),
+		),
+		mcp.WithNumber("ef_search",
+			mcp.Description("The search width of an hnsw index for this request only: higher is more accurate and slower. Absent or 0 keeps the namespace's value. A flat or ivf_flat index ignores it."),
+		),
+		mcp.WithNumber("min_score",
+			mcp.Description("The lowest score a result may have. Higher scores are more similar: cosine is 1 - distance, dot_product is the dot product, euclidean and manhattan are 1 / (1 + distance). Absent is no bound; 0 and negative values are bounds."),
 		),
 		mcp.WithString("consistency",
 			mcp.Description("Read consistency level: strong, linearizable, or eventual. Defaults to strong."),
@@ -1274,10 +1333,17 @@ func handleVectorSearchByID(svc service.VectorServicer) mcpserver.ToolHandlerFun
 
 		shardID := mcp.ParseUInt64(req, "shard_id", 0)
 
+		options, err := parseSearchOptions(req)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+
 		resp, searchErr := svc.SearchByID(ctx, &service.SearchByIDRequest{
 			Namespace:   namespace,
 			ID:          id,
 			K:           k,
+			EfSearch:    options.efSearch,
+			MinScore:    options.minScore,
 			Consistency: consistency,
 			ShardID:     shardID,
 		})

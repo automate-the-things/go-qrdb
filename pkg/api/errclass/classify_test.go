@@ -333,6 +333,8 @@ func TestClassify_ServiceConditionsTheTableOnceMissed(t *testing.T) {
 		{"shard snapshot export timed out", &service.ShardSnapshotTimeoutError{ShardID: 1}, Unavailable},
 		{"platform backup of a strict tenant's shard", &service.BackupStrictTenantError{ShardID: 1000}, PermissionDenied},
 		{"platform backup of a shard whose tenant is gone", &service.BackupShardOwnerUnresolvedError{ShardID: 1000, Err: tenant.ErrTenantNotFound}, PermissionDenied},
+		{"standalone backup restored on a raft node", &service.BackupRunModeMismatchError{BackupID: "b", BackupMode: service.BackupRunModeStandalone, NodeMode: service.BackupRunModeRaft}, FailedPrecondition},
+		{"shard ids on a standalone node", &service.BackupAddressingModeError{Field: "shard_ids", Mode: service.BackupRunModeStandalone}, InvalidArgument},
 		{"factor migration left records behind", &service.FactorMigrationRefusedError{}, FailedPrecondition},
 		{"barrier verb on a seal-disabled node", &service.SealDisabledError{Op: "barrier seal"}, FailedPrecondition},
 		{"credential store for a tenant without a dedicated barrier", &service.NoTenantCredentialStoreError{TenantID: "t"}, FailedPrecondition},
@@ -528,6 +530,7 @@ func TestClassify_CredentialLifecycleRefusals(t *testing.T) {
 		"wrapped inactive gate": {fmt.Errorf("tenant acme: %w", &credentials.LifecycleInactiveError{Op: "destroy"}), FailedPrecondition},
 		"strategy":              {credentials.ErrStrategyNotSupported, Unimplemented},
 		"metadata":              {credentials.ErrInvalidMetadata, InvalidArgument},
+		"reserved name":         {&credentials.ReservedCredentialNameError{Name: "app/key"}, PermissionDenied},
 	} {
 		if got := Classify(tc.err); got != tc.want {
 			t.Errorf("%s: Classify = %v, want %v", name, got, tc.want)
@@ -764,6 +767,30 @@ func TestClassify_BarrierInit(t *testing.T) {
 		{"key provider unavailable with a cause", &tenant.BarrierError{TenantID: "t", Op: "strategy", Err: &seal.BarrierKeyUnavailableError{Barrier: string(b), Err: context.DeadlineExceeded}}, Unavailable},
 		{"key provider outage wrapping a refusal", &tenant.BarrierError{TenantID: "t", Op: "strategy", Err: &seal.BarrierKeyUnavailableError{Barrier: string(b), Err: &seal.BarrierKeyRefusedError{Barrier: string(b)}}}, Unavailable},
 		{"store failure is its cause", &barrierinit.StoreError{Op: "claim init record", Err: context.DeadlineExceeded}, Classify(context.DeadlineExceeded)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := Classify(wrapped{tc.err}); got != tc.want {
+				t.Errorf("got %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestClassify_WriteGuardRefusals pins how every transport answers a write
+// whose condition was refused: by the state machine, or before the write
+// because the condition could not be enforced.
+func TestClassify_WriteGuardRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want Class
+	}{
+		{"condition did not hold", &service.WriteGuardRefusedError{Key: "k"}, Aborted},
+		{"guarded writes not active", &featuregate.NotActivatedError{
+			Missing: []feature.Feature{featuregate.GuardedWrites},
+			Cause:   &feature.NotActiveError{Feature: featuregate.GuardedWrites, ShardID: 1},
+		}, Unavailable},
+		{"store or write mode cannot enforce it", &service.CapabilityUnsupportedError{Message: "x"}, Unimplemented},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := Classify(wrapped{tc.err}); got != tc.want {

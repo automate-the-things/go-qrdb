@@ -26,7 +26,8 @@ import (
 
 // A credential store over a node client's KVStore constructs: the SDK
 // store reports its guarded batch, so the atomic-batch refusal in
-// credentials.NewKVStore does not fire (#1796), in either mode (ruling 1350).
+// credentials.NewKVStore does not fire, on a standalone node and on a raft
+// node alike.
 func TestNodeClientKVStore_BacksACredentialStore(t *testing.T) {
 	t.Run("standalone", func(t *testing.T) {
 		n, err := NewStandaloneNode(context.Background(), sealedStandaloneConfig(t, t.TempDir()), nil,

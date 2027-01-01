@@ -50,6 +50,7 @@ func newUnsealedSystemBarrier(t *testing.T) *StorageBarrier {
 // wrapped under the system barrier round-trips back to the identical bytes,
 // composing only the system barrier's existing AEAD (no new crypto).
 func TestSystemBarrierStrategy_SealUnsealRoundTrip(t *testing.T) {
+	parallelUnderFIPS(t)
 	system := newUnsealedSystemBarrier(t)
 	strategy := NewSystemBarrierStrategy(system)
 	ctx := context.Background()
@@ -93,6 +94,7 @@ func TestSystemBarrierStrategy_SealUnsealRoundTrip(t *testing.T) {
 // the system barrier is nil or sealed: it is unavailable and seal/unseal return
 // ErrSystemBarrierUnavailable.
 func TestSystemBarrierStrategy_Unavailable(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 
 	nilStrat := NewSystemBarrierStrategy(nil)
@@ -130,6 +132,7 @@ func TestSystemBarrierStrategy_Close(t *testing.T) {
 // TestSystemBarrierStrategy_UnsealRootKey_NilSealed verifies that
 // UnsealRootKey returns ErrCorruptRootKey when passed a nil SealedRootKey.
 func TestSystemBarrierStrategy_UnsealRootKey_NilSealed(t *testing.T) {
+	parallelUnderFIPS(t)
 	system := newUnsealedSystemBarrier(t)
 	strategy := NewSystemBarrierStrategy(system)
 
@@ -146,6 +149,7 @@ func TestSystemBarrierStrategy_UnsealRootKey_NilSealed(t *testing.T) {
 // UnsealRootKey returns ErrStrategyMismatch when the SealedRootKey was
 // sealed by a different strategy.
 func TestSystemBarrierStrategy_UnsealRootKey_WrongStrategy(t *testing.T) {
+	parallelUnderFIPS(t)
 	system := newUnsealedSystemBarrier(t)
 	strategy := NewSystemBarrierStrategy(system)
 
@@ -174,6 +178,7 @@ func TestSystemBarrierStrategy_UnsealRootKey_WrongStrategy(t *testing.T) {
 }
 
 func TestSystemBarrierStrategy_AutoUnsealTenantBarrier(t *testing.T) {
+	parallelUnderFIPS(t)
 	system := newUnsealedSystemBarrier(t)
 	ctx := context.Background()
 	backend := NewMemoryBackend()

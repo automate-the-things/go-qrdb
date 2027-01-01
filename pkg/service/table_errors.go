@@ -328,11 +328,10 @@ func (e *TableGenerationStaleError) Error() string {
 
 // TableLayoutUnsupportedError is returned when a table's catalog record was
 // written under a physical key layout this build does not read
-// (TableDef.Layout other than TableLayoutCurrent) -- in practice, a table
-// created by v0.20.0 through v0.21.0, before rows and index entries carried
-// a generation and index incarnation. Its data is not reachable under the
-// current layout, and reading it anyway would return an empty table and
-// let every one of its indexes share one keyspace, so the table is refused.
+// (TableDef.Layout other than TableLayoutCurrent): a table of an earlier
+// release. Reading it by the current layout would miss its rows -- by date
+// for a table of row format version 1, altogether for one created by v0.20.0
+// through v0.21.0 -- so the table is refused, never opened as an empty one.
 // The remedy is to DROP it (which reclaims its data) and re-create it. It is
 // not retryable.
 type TableLayoutUnsupportedError struct {
@@ -350,8 +349,8 @@ type TableLayoutUnsupportedError struct {
 
 // Error returns a human-readable description naming the remedy.
 func (e *TableLayoutUnsupportedError) Error() string {
-	return "service: table " + e.Database + "/" + e.Name + " was created under key layout " +
-		strconv.FormatUint(uint64(e.Layout), 10) + ", which this version cannot read (tables created by v0.20.0 through v0.21.0 predate layout " +
+	return "service: table " + e.Database + "/" + e.Name + " was created by an earlier release in layout " +
+		strconv.FormatUint(uint64(e.Layout), 10) + ", which this version does not read (it reads layout " +
 		strconv.FormatUint(uint64(TableLayoutCurrent), 10) + "); drop the table and re-create it"
 }
 
@@ -365,7 +364,7 @@ func (e *TableLayoutUnsupportedError) Error() string {
 const TableLayoutUnsupportedSQLCode = 1459
 
 // IsTableLayoutUnsupported reports whether err is, or carries, the refusal
-// of a table whose key layout predates TableLayoutCurrent: either the typed
+// of a table whose layout predates TableLayoutCurrent: either the typed
 // *TableLayoutUnsupportedError, or the SQL engine's rendering of it -- an
 // error in the chain reporting Number() == TableLayoutUnsupportedSQLCode.
 // Transport classifiers use it so a refusal raised through a SQL statement

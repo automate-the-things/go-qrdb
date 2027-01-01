@@ -17,6 +17,7 @@ package hnsw
 
 import (
 	"math/rand"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -304,6 +305,69 @@ func TestConcurrentSearch(t *testing.T) {
 	default:
 		// No errors
 	}
+}
+
+// TestSearchWithEf_HoldsForOneCall runs searches of two widths and radius
+// searches side by side: each finds what it finds alone, and the index keeps
+// its configured width.
+func TestSearchWithEf_HoldsForOneCall(t *testing.T) {
+	config := DefaultConfig()
+	config.M, config.EfConstruction, config.EfSearch = 4, 40, 1
+	idx, err := NewHNSWIndex(config)
+	require.NoError(t, err)
+
+	const count, k = 800, 5
+	rng := rand.New(rand.NewSource(42))
+	vectors := make([][]float32, count)
+	for i := range vectors {
+		vectors[i] = randomVector(16, rng)
+		require.NoError(t, idx.Insert(uint64(i+1), vectors[i]))
+	}
+	queries := make([][]float32, 20)
+	for i := range queries {
+		queries[i] = randomVector(16, rng)
+	}
+
+	configured, wide, radius := make([][]*SearchResult, len(queries)), make([][]*SearchResult, len(queries)), make([][]*SearchResult, len(queries))
+	var configuredRecall, wideRecall float64
+	for i, query := range queries {
+		configured[i], err = idx.Search(query, k)
+		require.NoError(t, err)
+		zero, err := idx.searchWithEf(query, k, 0)
+		require.NoError(t, err)
+		require.Equal(t, configured[i], zero, "0 keeps the configured width")
+		wide[i], err = idx.searchWithEf(query, k, count)
+		require.NoError(t, err)
+		radius[i], err = idx.SearchRadius(query, 2, k)
+		require.NoError(t, err)
+		exact := bruteForceSearch(query, vectors, k, idx.distanceFunc)
+		configuredRecall += CalculateRecall(configured[i], exact, k)
+		wideRecall += CalculateRecall(wide[i], exact, k)
+	}
+	require.Greater(t, wideRecall, configuredRecall)
+
+	var wg sync.WaitGroup
+	for range 4 {
+		for i, query := range queries {
+			wg.Go(func() {
+				got, err := idx.Search(query, k)
+				assert.NoError(t, err)
+				assert.Equal(t, configured[i], got)
+			})
+			wg.Go(func() {
+				got, err := idx.searchWithEf(query, k, count)
+				assert.NoError(t, err)
+				assert.Equal(t, wide[i], got)
+			})
+			wg.Go(func() {
+				got, err := idx.SearchRadius(query, 2, k)
+				assert.NoError(t, err)
+				assert.Equal(t, radius[i], got)
+			})
+		}
+	}
+	wg.Wait()
+	assert.Equal(t, 1, config.EfSearch)
 }
 
 func BenchmarkSearchLayer(b *testing.B) {

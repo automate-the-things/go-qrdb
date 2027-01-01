@@ -42,13 +42,15 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/rbac"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
+	"github.com/jeremyhahn/go-qrdb/pkg/service/servicetest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp/mcphttp"
 )
 
 // isolationFixture is one started MCP server holding the system tenant, acme
-// and globex, with an acme Admin as the caller until as() rebinds it.
+// and globex, with an acme Admin as the caller until as() rebinds it. Every change of
+// globex's enrollment settings loses to another writer.
 type isolationFixture struct {
 	client  *mcpclient.Client
 	tenants *authtest.Tenants
@@ -60,11 +62,12 @@ func newIsolationFixture(t *testing.T, opts ...authmw.Option) *isolationFixture 
 	tenants := authtest.NewTenants(t, tenantid.System, "acme", "globex")
 	caller := authtest.NewFixedAuthenticator(authtest.AdminIdentity("acme", "acme-admin"))
 	roles := authtest.BuiltInRoles(t, tenantid.System, "acme", "globex")
-	mw := authmw.New(rbac.New(roles), append([]authmw.Option{authmw.WithRoleResolver(roles), authmw.WithAuthenticator(caller), authmw.WithUserService(caller.Users())}, opts...)...)
+	mw := authmw.New(rbac.New(roles), append([]authmw.Option{authmw.WithRoleResolver(roles), authmw.WithAuthenticator(caller), authmw.WithUserService(caller.Users()), authmw.WithIsolationPolicyReader(tenants)}, opts...)...)
 
 	tlsCfg := testTLSConfig(t)
 	srv := NewServer(nil, nil, "127.0.0.1:0",
 		WithTLS(tlsCfg), WithTenantService(tenants), WithTenantOnboarding(&fakeTenantOnboarding{tenants: tenants}),
+		WithTenantEnrollment(servicetest.NewTenantEnrollment(t, tenants, nil, "globex")),
 		WithAuthMiddleware(mw))
 	if err := srv.Start(); err != nil {
 		t.Fatalf("Start: %v", err)

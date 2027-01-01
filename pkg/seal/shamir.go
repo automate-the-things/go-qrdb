@@ -15,6 +15,8 @@ package seal
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"time"
 
 	"github.com/jeremyhahn/go-quicraft/pkg/crypto/shamir"
@@ -42,14 +44,15 @@ import (
 // policy is the factor policy for the share set; empty selects
 // FactorPolicyDesignated.
 //
-// Initialization is all or nothing. If the distribution fails at any step,
-// the root key is discarded and deleted, so storage and status are sealed and
-// uninitialized again; a barrier left initialized with a key no holder has a
-// share of could never be unsealed. The in-memory epoch barrier cannot leave
-// the initialized state within the process, so a retry needs a node restart:
-// until then every initialization of this barrier answers
-// ErrRestartRequired. Should the rollback itself fail, the error is a
-// *ShamirInitRollbackError carrying both failures.
+// Initialization is all or nothing. If it fails at any step, the root key is
+// discarded and deleted, so storage and status are sealed and uninitialized
+// again; a barrier left initialized with a key no holder has a share of could
+// never be unsealed. After a failure to store the root key or its metadata,
+// this barrier can be initialized again. After a later one, in the
+// distribution, a retry needs a node restart, as the error says: until then
+// every initialization of this barrier answers ErrRestartRequired. Should the
+// rollback itself fail, the error is a *ShamirInitRollbackError carrying both
+// failures.
 func (b *StorageBarrier) InitializeShamir(ctx context.Context, policy FactorPolicy) (*ShamirInitParams, error) {
 	cfg := b.shamirConfig()
 	if cfg == nil || b.ShamirStrategy() == nil {
@@ -89,40 +92,94 @@ func (b *StorageBarrier) InitializeShamir(ctx context.Context, policy FactorPoli
 	}
 	rootKey, err := b.masterKeyBuffer(ctx)
 	if err != nil {
-		return nil, err
+		return nil, b.rollBackAfter(ctx, err)
 	}
 	defer rootKey.Destroy()
 
 	params, err := b.redistribute(ctx, DomainUnseal, rootKey, threshold, policy, nil, total)
 	if err != nil {
-		if rbErr := b.rollbackInitialization(ctx); rbErr != nil {
-			return nil, &ShamirInitRollbackError{Distribution: err, Rollback: rbErr}
-		}
-		return nil, err
+		return nil, b.rollBackAfter(ctx, err)
 	}
 	return params, nil
 }
 
-// ShamirInitRollbackError is returned by InitializeShamir when the share
-// distribution failed and discarding the new root key failed too. The barrier
-// may then be left initialized without distributed shares; an operator must
-// clear it before initializing again.
+// ShamirInitRollbackError is returned when a Shamir initialization failed and
+// discarding what it stored failed too. The barrier may then be left
+// initialized without distributed shares; an operator must clear it before
+// initializing again.
 type ShamirInitRollbackError struct {
-	// Distribution is the error that failed the distribution.
+	// Distribution is the error that failed the initialization: storing the
+	// root key or its metadata, or distributing the shares.
 	Distribution error
-	// Rollback is the error that failed discarding the root key.
+	// Rollback is the error that failed discarding what was stored.
 	Rollback error
 }
 
 // Error returns a human-readable description.
 func (e *ShamirInitRollbackError) Error() string {
-	return "qrdb/seal: share distribution failed (" + e.Distribution.Error() +
-		") and the new root key could not be discarded: " + e.Rollback.Error()
+	return "qrdb/seal: shamir initialization failed (" + e.Distribution.Error() +
+		") and what it stored could not be discarded: " + e.Rollback.Error()
 }
 
 // Unwrap returns both failures, so errors.Is and errors.As match either.
 func (e *ShamirInitRollbackError) Unwrap() []error {
 	return []error{e.Distribution, e.Rollback}
+}
+
+// undoShamirKeyTimeout bounds the store calls that withdraw a Shamir root key
+// after its initialization failed.
+const undoShamirKeyTimeout = 30 * time.Second
+
+// undoShamirKey withdraws the root key blob of a Shamir initialization that
+// cause failed while storing the key or, with metadataTried set, its metadata.
+// No holder has a share of that key, so a barrier left holding it could never
+// be unsealed or initialized again. It returns cause, or a
+// *ShamirInitRollbackError when the store could not be cleared.
+//
+// The key write may have failed, reached the store all the same, or lost to
+// another initializer, so the root key is deleted only while it is exactly
+// blob. A blob carries its own random salt, so no other initializer's equals
+// it. The metadata goes first: until the root key is gone no other initializer
+// can have written any.
+//
+// The epoch barrier is already discarded, so unlike rollbackInitialization
+// this leaves the barrier ready to be initialized again without a restart. The
+// caller's context may be what failed the write; the undo does not end with it.
+func (b *StorageBarrier) undoShamirKey(ctx context.Context, blob []byte, metadataTried bool, cause error) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), undoShamirKeyTimeout)
+	defer cancel()
+
+	b.activeStrategy.Store(StrategyID(""))
+	b.persistedStrategyCache.Store(StrategyID(""))
+	b.initializedAt.Store(time.Time{})
+
+	var metaErr error
+	if metadataTried {
+		if metaErr = b.base.Delete(ctx, b.metadataPath()); isSecretNotFound(metaErr) {
+			metaErr = nil
+		}
+	}
+	deleted, keyErr := b.base.CompareAndDelete(ctx, b.config.RootKeyPath, blob)
+	if err := errors.Join(keyErr, metaErr); err != nil {
+		return &ShamirInitRollbackError{Distribution: cause, Rollback: err}
+	}
+	if deleted {
+		b.uninitializedRead.Store(true)
+		emitAudit(b.config.AuditLogger, "initialize", "barrier", b.config.RootKeyPath,
+			"deny", map[string]string{"strategy": string(StrategyShamir), "rolled_back": "true"})
+	}
+	return cause
+}
+
+// rollBackAfter rolls back an initialization that cause failed once the root
+// key was stored. The error it returns wraps cause and says that the node must
+// be restarted before the barrier is initialized again; it is a
+// *ShamirInitRollbackError when the rollback failed too.
+func (b *StorageBarrier) rollBackAfter(ctx context.Context, cause error) error {
+	if err := b.rollbackInitialization(ctx); err != nil {
+		return &ShamirInitRollbackError{Distribution: cause, Rollback: err}
+	}
+	return fmt.Errorf("%w; the initialization was rolled back: restart the node before initializing again", cause)
 }
 
 // rollbackInitialization returns a barrier whose initialization did not

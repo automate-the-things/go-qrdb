@@ -1,0 +1,86 @@
+// Copyright (c) 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package grpc
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	googlegrpc "google.golang.org/grpc"
+
+	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+)
+
+// namespaceRecorder is a client that records the last namespace create.
+type namespaceRecorder struct {
+	pb.QRDBServiceClient
+	last *pb.VectorCreateNamespaceRequest
+}
+
+func (c *namespaceRecorder) VectorCreateNamespace(_ context.Context, in *pb.VectorCreateNamespaceRequest, _ ...googlegrpc.CallOption) (*pb.VectorCreateNamespaceResponse, error) {
+	c.last = in
+	return &pb.VectorCreateNamespaceResponse{}, nil
+}
+
+// createdIndexType creates a namespace of index type name and returns the
+// index type sent, whether anything was sent, and the call's error.
+func createdIndexType(t *testing.T, name string) (pb.VectorIndexType, bool, error) {
+	t.Helper()
+	client := &namespaceRecorder{}
+	tr := &Transport{config: &transport.Config{}, client: client}
+	_, err := tr.CreateNamespace(context.Background(), &transport.CreateNamespaceRequest{Namespace: "ns", Dimension: 3, IndexType: name})
+	return client.last.GetIndexType(), client.last != nil, err
+}
+
+// TestCreateNamespace_IndexTypeSent proves an index type name in any case is
+// sent as its own wire value, and an unset one as the wire default.
+func TestCreateNamespace_IndexTypeSent(t *testing.T) {
+	for name, want := range map[string]pb.VectorIndexType{
+		"":                     pb.VectorIndexType_INDEX_HNSW,
+		transport.IndexHNSW:    pb.VectorIndexType_INDEX_HNSW,
+		transport.IndexFlat:    pb.VectorIndexType_INDEX_FLAT,
+		transport.IndexIVFFlat: pb.VectorIndexType_INDEX_IVF_FLAT,
+		"FLAT":                 pb.VectorIndexType_INDEX_FLAT,
+		"IVF":                  pb.VectorIndexType_INDEX_IVF_FLAT,
+		"Ivf_Flat":             pb.VectorIndexType_INDEX_IVF_FLAT,
+	} {
+		got, sent, err := createdIndexType(t, name)
+		if err != nil || !sent {
+			t.Fatalf("CreateNamespace(%q): sent = %v, err = %v", name, sent, err)
+		}
+		if got != want {
+			t.Errorf("CreateNamespace(%q) sent %v, want %v", name, got, want)
+		}
+	}
+}
+
+// TestCreateNamespace_UnknownIndexTypeRefused proves a name with no wire
+// value is refused before the wire rather than sent as HNSW.
+func TestCreateNamespace_UnknownIndexTypeRefused(t *testing.T) {
+	_, sent, err := createdIndexType(t, "bogus")
+	var re *transport.RequestError
+	if !errors.As(err, &re) || re.Method != "CreateNamespace" {
+		t.Fatalf("CreateNamespace(bogus) error = %v, want *transport.RequestError", err)
+	}
+	if want := `unknown vector index type "bogus"`; !strings.Contains(err.Error(), want) {
+		t.Errorf("error = %q, want it to contain %q", err, want)
+	}
+	if sent {
+		t.Error("the unknown index type reached the client")
+	}
+}
