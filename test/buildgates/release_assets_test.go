@@ -36,7 +36,6 @@ import (
 	"testing"
 
 	gocodecyaml "github.com/jeremyhahn/go-codec/pkg/yaml"
-	"gopkg.in/yaml.v3"
 )
 
 // releaseAssetNames is the asset set of 1.2.3-alpha on both platforms, less
@@ -649,10 +648,7 @@ func TestTheReleaseWorkflowWritesTheImageSBOMWhereTheImageIsBuilt(t *testing.T) 
 			if !strings.Contains(real, tc.from) {
 				t.Fatalf("the real workflow no longer contains %q; update this mutation", tc.from)
 			}
-			var wf releaseWorkflow
-			if err := yaml.Unmarshal([]byte(strings.Replace(real, tc.from, tc.to, 1)), &wf); err != nil {
-				t.Fatal(err)
-			}
+			wf := decodeReleaseWorkflow(t, []byte(strings.Replace(real, tc.from, tc.to, 1)))
 			if d := strings.Join(imageSBOMDefects(wf), "\n"); !strings.Contains(d, tc.want) {
 				t.Fatalf("mutation %q not caught; defects:\n%s", name, d)
 			}

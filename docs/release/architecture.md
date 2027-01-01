@@ -219,14 +219,14 @@ qrdbd and the headless qrdb CLI twice:
   file in which two builds differ or which holds its builder's path, home,
   user or host name ([cli.md](cli.md)). `release.yml` builds the assets twice,
   on two runners, and publishes the first build only when that comparison
-  passes. The `qrdbd` image has the same stamps, both bases
-  pinned by digest, the CA bundle of the builder base instead of an
-  `apt-get install`, and its created and layer times set to the commit's;
-  the release pushes the archive `make repro-compare-image` found the same in
-  both builds. Each build writes the image's SBOM from the image it built, so
-  the comparison covers that file too. The image therefore carries the CA bundle alone, not the
-  `ca-certificates` or `openssl` packages: an image built on it that runs
-  `update-ca-certificates` installs `ca-certificates` first.
+  passes. The `qrdbd` image has the same stamps, both bases pinned by digest,
+  the CA bundle of the builder base instead of an `apt-get install`, and its
+  created and layer times set to the commit's. It therefore carries the CA
+  bundle alone, not the `ca-certificates` or `openssl` packages: an image
+  built on it that runs `update-ca-certificates` installs `ca-certificates`
+  first. The release pushes the archive `make repro-compare-image` found the
+  same in both builds, and each build writes the image's SBOM from the image
+  it built, so the comparison covers that file too.
 - **Integrity is `SHA256SUMS`,** over every binary, attached with them. The
   release carries no separate signature; the tag is the provenance of the
   tree the binaries were built from: signed by the operator for a
