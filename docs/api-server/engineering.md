@@ -450,6 +450,7 @@ transport.
 | `GET /v1/config/initialized` | **public** |
 | `GET /v1/ca/bootstrap` | **public**, only when exactly one bundle source is configured (cluster CA or host bundle); unconfigured it is not even claimed, so a host never collides with it |
 | `GET /v1/cluster/nodekey`, `POST /v1/cluster/keydelivery` | **public**, only when a cluster key receiver is wired |
+| `GET /v1/cluster/formation`, `POST /v1/cluster/introduction` | **public**, only on a cluster member with a cluster CA; the handler requires a node certificate |
 | `GET /metrics` | **authenticated**, no specific permission; served by default, absent only under `server.WithGatherer(nil)` |
 | gRPC / Unix `/grpc.health.v1.Health/*` | **public**: liveness only |
 | gRPC / Unix server reflection (`/grpc.reflection.*`) | **not public**. qrdb registers none. One a composer registers is authenticated and default-denied like any other unmapped method, unless the composer declares it public through `GRPCPublicMethodLister` |

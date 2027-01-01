@@ -232,6 +232,33 @@ in its data directory (`join-members`), written before the certificate, and
 adds them to its `MemberIdentities` at every start. A signing member that cannot
 read the committed membership admits nobody.
 
+### The node-to-node service
+
+A node that is no member yet speaks with the members through two requests, on
+the REST listener that serves the cluster's key delivery, over mutual TLS under
+the cluster's certificate authority:
+
+| Request | Answer | Writes |
+|---|---|---|
+| `GET /v1/cluster/formation` | whether the asked node is in a cluster | nothing |
+| `POST /v1/cluster/introduction` | whether the member took the introduction | the waiting node's advertisement |
+
+**A waiting node introduces itself.** `member add` needs the node's
+advertisement (its address, features and release), which a node that is no
+member cannot write itself. A node started with `raft.join` therefore sends it
+to the peers it was given until one decides. The member compares the identity
+of the certificate on that connection with the one the join ledger records for
+the address and number the node gives. If they agree, it publishes the
+advertisement; the node repeats the introduction before the advertisement
+lapses, so it stays addable for as long as it waits. If they do not, the
+member writes nothing, audits the refusal and answers 403. The refused node
+logs it and asks again.
+
+**Neither request admits anybody.** They change no membership and no join
+ledger record, and no answer names a member's identity: a node learns whom to
+accept from its join reply or its configuration. A node that cannot read the
+membership answers the formation question with 503, never with "no".
+
 ## Member-side CSR join (Key A, cluster CA)
 
 The cluster CA private key (Key A) is **never** distributed to a joiner, on

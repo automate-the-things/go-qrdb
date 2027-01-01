@@ -1,0 +1,157 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package nodeintro
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/release"
+)
+
+// requestTimeout bounds one request to one node. It exceeds membershipTimeout,
+// so a node that cannot decide says so before its caller gives up.
+const requestTimeout = 10 * time.Second
+
+// StatusError is a refusal by the node that was asked.
+type StatusError struct {
+	// Status is the HTTP status of the answer.
+	Status int
+	// Reason is the node's own words, empty when it gave none.
+	Reason string
+}
+
+// Error names the status and the reason.
+func (e *StatusError) Error() string {
+	msg := "nodeintro: refused with status " + strconv.Itoa(e.Status)
+	if e.Reason != "" {
+		msg += ": " + e.Reason
+	}
+	return msg
+}
+
+// WireVersionError reports a node that shares no wire version of the service
+// with this one.
+type WireVersionError struct {
+	// Local and Peer are the releases of this node and of the one asked.
+	Local, Peer string
+	// Protocols are the wire versions the node asked speaks.
+	Protocols []string
+}
+
+// Error names both releases and the versions the peer speaks.
+func (e *WireVersionError) Error() string {
+	return fmt.Sprintf("nodeintro: no wire version in common: this release %q speaks %s, release %q speaks %s",
+		e.Local, strings.Join(Protocols, ", "), e.Peer, strings.Join(e.Protocols, ", "))
+}
+
+// Client asks other nodes, presenting this node's certificate.
+type Client struct {
+	http *http.Client
+}
+
+// NewClient returns a client that presents identity and accepts only a server
+// whose certificate chains to roots, the cluster authority.
+func NewClient(identity tls.Certificate, roots *x509.CertPool) *Client {
+	transport := &http.Transport{
+		TLSClientConfig: &tls.Config{
+			MinVersion:   tls.VersionTLS13,
+			Certificates: []tls.Certificate{identity},
+			RootCAs:      roots,
+		},
+		// One request in minutes: a kept connection would only outlive a
+		// restart of the node behind it.
+		DisableKeepAlives: true,
+	}
+	return &Client{http: &http.Client{
+		Transport: transport,
+		Timeout:   requestTimeout,
+		// An answer is the asked node's own or none.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}}
+}
+
+// Formation asks the node at baseURL whether it is in a cluster. An error is
+// no answer: it must not be taken as a "no".
+func (c *Client) Formation(ctx context.Context, baseURL string) (FormationAnswer, error) {
+	var answer FormationAnswer
+	err := c.do(ctx, http.MethodGet, baseURL+FormationPath, nil, &answer)
+	return answer, err
+}
+
+// Introduce introduces this node to the member at baseURL. A *StatusError with
+// status 403 is the cluster's decision; any other error leaves it open.
+func (c *Client) Introduce(ctx context.Context, baseURL string, in Introduction) (IntroductionAnswer, error) {
+	var answer IntroductionAnswer
+	body, err := json.Marshal(in)
+	if err != nil {
+		return answer, fmt.Errorf("nodeintro: encode the introduction: %w", err)
+	}
+	err = c.do(ctx, http.MethodPost, baseURL+IntroductionPath, body, &answer)
+	return answer, err
+}
+
+// do sends one request and decodes its answer into out.
+func (c *Client) do(ctx context.Context, method, url string, body []byte, out any) error {
+	req, err := http.NewRequestWithContext(ctx, method, url, bytes.NewReader(body))
+	if err != nil {
+		return fmt.Errorf("nodeintro: build the request: %w", err)
+	}
+	req.Header.Set(HeaderWireVersions, headerValue())
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return fmt.Errorf("nodeintro: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes))
+	if err != nil {
+		return fmt.Errorf("nodeintro: read the answer: %w", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return refusalError(resp.StatusCode, data)
+	}
+	if err := json.Unmarshal(data, out); err != nil {
+		return fmt.Errorf("nodeintro: decode the answer: %w", err)
+	}
+	return nil
+}
+
+// refusalError is the typed error of a refusal: a release gap and a wire
+// version that is not shared name both releases.
+func refusalError(status int, data []byte) error {
+	var r refusal
+	// A body that is no refusal of this service leaves r empty, and the
+	// status then speaks alone.
+	_ = json.Unmarshal(data, &r)
+	switch {
+	case status == http.StatusConflict && r.ReleaseVersion != "":
+		return &release.GapError{Channel: channel, Local: release.Version(), Peer: r.ReleaseVersion}
+	case status == http.StatusUpgradeRequired:
+		return &WireVersionError{Local: release.Version(), Peer: r.ReleaseVersion, Protocols: r.Protocols}
+	default:
+		return &StatusError{Status: status, Reason: r.Error}
+	}
+}
