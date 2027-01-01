@@ -24,6 +24,7 @@ import (
 // job. CI's unit job runs the `rest` coverage leg on a full run (COVER_ROOT_PKGS) and `make test
 // GO_TEST_PKGS=<part>` on a scoped one (TEST_PKGS); a package in neither list runs in no job.
 func TestInternalPackagesRunInCI(t *testing.T) {
+	t.Parallel()
 	const module = "github.com/jeremyhahn/go-qrdb/"
 	list := exec.Command("go", "list", "-f", "{{if or .TestGoFiles .XTestGoFiles}}{{.ImportPath}}{{end}}", "./internal/...")
 	tested := strings.Fields(makeStdout(t, list))
@@ -57,6 +58,7 @@ func TestInternalPackagesRunInCI(t *testing.T) {
 // test GO_TEST_PKGS=<part>` alone, so the sdk/go packages of the part run there, in the SDK module,
 // beside the root ones; unset, `make test` leaves them to test-sdk.
 func TestMakefileTestRunsScopedSDKPackages(t *testing.T) {
+	t.Parallel()
 	const root, sdk = "", "sdk/go"
 
 	mixed := mustMake(t, exec.Command("make", "-n", "test"), "GO_TEST_PKGS=./sdk/go/transport ./pkg/engine")

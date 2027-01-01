@@ -52,7 +52,9 @@ func TestDefaultHNSWFactory(t *testing.T) {
 
 			idx, err := defaultHNSWFactory(config)
 			require.NoError(t, err)
-			require.NotNil(t, idx)
+			adapter, ok := idx.(*hnswIndexAdapter)
+			require.True(t, ok, "factory returned %T", idx)
+			assert.Equal(t, metric, adapter.idx.GetConfig().DistanceMetric)
 		}
 	})
 }
@@ -86,6 +88,7 @@ func TestHnswIndexAdapter(t *testing.T) {
 
 		err = idx.Delete(1)
 		require.NoError(t, err)
+		assert.Equal(t, 0, idx.Size())
 	})
 
 	t.Run("Search", func(t *testing.T) {
@@ -102,8 +105,9 @@ func TestHnswIndexAdapter(t *testing.T) {
 
 		results, err := idx.Search([]float32{0.1, 0.2, 0.3, 0.4}, 2, 100)
 		require.NoError(t, err)
-		assert.NotEmpty(t, results)
-		assert.LessOrEqual(t, len(results), 2)
+		require.Len(t, results, 2)
+		assert.Equal(t, uint64(1), results[0].ID)
+		assert.Equal(t, uint64(2), results[1].ID)
 	})
 
 	t.Run("SaveSnapshot and LoadSnapshot", func(t *testing.T) {
@@ -125,6 +129,11 @@ func TestHnswIndexAdapter(t *testing.T) {
 
 		err = idx2.LoadSnapshot(&buf)
 		require.NoError(t, err)
+		assert.Equal(t, 1, idx2.Size())
+		results, err := idx2.Search([]float32{0.1, 0.2, 0.3, 0.4}, 1, 100)
+		require.NoError(t, err)
+		require.Len(t, results, 1)
+		assert.Equal(t, uint64(1), results[0].ID)
 	})
 
 	t.Run("Reset", func(t *testing.T) {
