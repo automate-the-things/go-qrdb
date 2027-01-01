@@ -15,7 +15,10 @@
 // parties that each hold a certificate (SPEC row quic-link). One Endpoint
 // listens and dials on one UDP socket. Both ends present a certificate and
 // verify the other's, every connection makes a full handshake, and
-// Config.Authorize decides on each peer before anything is delivered.
+// Config.Authorize decides on each peer before anything is delivered. Either
+// end then opens named streams with Peer.OpenStream, each served by the handler
+// the other end registered for the name with Endpoint.Handle, and sends
+// datagrams beside them with Peer.SendDatagram.
 //
 // The TLS configuration comes from package tlsconfig; the link builds none and
 // changes none. The link relays nothing: no call reaches a third party through
@@ -32,6 +35,7 @@ import (
 	"log/slog"
 	"net"
 	"sync"
+	"sync/atomic"
 
 	quicgo "github.com/quic-go/quic-go"
 
@@ -60,7 +64,13 @@ type Config struct {
 	// the reason. ctx ends with the connection, with the endpoint and, on the
 	// end that dialled, with the context of Dial. It is called concurrently.
 	Authorize func(ctx context.Context, peer *Peer, chain []*x509.Certificate) error
-	// Logger receives the refusals of inbound peers. Nil means slog.Default.
+	// MaxIncomingStreams bounds the streams one peer holds open to this
+	// endpoint, and with them the handlers that run for it. A peer that wants
+	// one more waits until one ends. Zero means the MaxIncomingStreams of
+	// TLS.Transport, or 100 when that is zero too.
+	MaxIncomingStreams int
+	// Logger receives the refusals of inbound peers and, at debug level, the
+	// datagrams dropped for want of a handler. Nil means slog.Default.
 	Logger *slog.Logger
 }
 
@@ -70,6 +80,8 @@ type Endpoint struct {
 	quic     *quicgo.Config
 	tr       *quicgo.Transport
 	listener *quicgo.Listener // nil when the endpoint only dials
+	// datagrams is the handler of HandleDatagrams.
+	datagrams atomic.Pointer[DatagramHandler]
 
 	// ctx ends when Close begins.
 	ctx    context.Context
@@ -78,6 +90,8 @@ type Endpoint struct {
 	accepting sync.WaitGroup
 	closing   sync.Once
 	closeErr  error
+	// handlers serve the streams the peers open.
+	handlers streamHandlers
 
 	// peers holds the open connections, closed with the endpoint. It is nil
 	// once Close began.
@@ -106,6 +120,12 @@ func New(cfg Config) (*Endpoint, error) {
 	}
 	// The link has no unidirectional stream, so a peer may open none.
 	e.quic.MaxIncomingUniStreams = -1
+	e.quic.EnableDatagrams = true
+	if cfg.MaxIncomingStreams > 0 {
+		e.quic.MaxIncomingStreams = int64(cfg.MaxIncomingStreams)
+	} else if e.quic.MaxIncomingStreams == 0 {
+		e.quic.MaxIncomingStreams = defaultMaxIncomingStreams
+	}
 	e.ctx, e.cancel = context.WithCancel(context.Background())
 	if cfg.Accept {
 		ln, err := e.tr.Listen(cfg.TLS.Server, e.quic)
@@ -130,6 +150,8 @@ func (c *Config) check() error {
 		return refuse("PacketConn", "required")
 	case c.Authorize == nil:
 		return refuse("Authorize", "required: every peer is asked about")
+	case c.MaxIncomingStreams < 0:
+		return refuse("MaxIncomingStreams", "must not be negative")
 	case c.TLS == nil:
 		return refuse("TLS", "required")
 	case c.TLS.Transport != nil && c.TLS.Transport.Allow0RTT:
@@ -201,12 +223,15 @@ func (e *Endpoint) Dial(ctx context.Context, addr string) (*Peer, error) {
 	if err := peer.authorize(ctx, e.cfg.Authorize); err != nil {
 		return nil, err
 	}
+	go e.receiveDatagrams(peer)
+	go e.serveStreams(peer)
 	return peer, nil
 }
 
 // Close closes every connection and stops listening. Each peer's context ends
-// with an *EndpointClosedError. It does not wait for a Config.Authorize that
-// is running; the context of that call has ended.
+// with an *EndpointClosedError. It does not wait for a Config.Authorize, a
+// StreamHandler or a DatagramHandler that is running; the context of that call,
+// stream or peer has ended.
 func (e *Endpoint) Close() error {
 	e.closing.Do(func() {
 		e.cancel()
@@ -246,9 +271,14 @@ func (e *Endpoint) accept() {
 		}
 		go func() {
 			// Close ends the hook through the peer, which carries the cause.
-			if err := peer.authorize(context.Background(), e.cfg.Authorize); err != nil && e.ctx.Err() == nil {
-				e.cfg.Logger.Warn("quiclink: inbound peer not admitted", "peer", peer.addr(), "error", err)
+			if err := peer.authorize(context.Background(), e.cfg.Authorize); err != nil {
+				if e.ctx.Err() == nil {
+					e.cfg.Logger.Warn("quiclink: inbound peer not admitted", "peer", peer.addr(), "error", err)
+				}
+				return
 			}
+			go e.receiveDatagrams(peer)
+			e.serveStreams(peer)
 		}()
 	}
 }

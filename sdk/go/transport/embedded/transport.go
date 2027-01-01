@@ -34,6 +34,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/cert"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
+	"github.com/jeremyhahn/go-qrdb/pkg/enrollpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/group"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
@@ -113,11 +114,13 @@ type Transport struct {
 	// registration is the public Register verb and the node default
 	// registration mode; nil reports invite_only.
 	registration service.RegistrationServicer
-	onboarding   service.TenantOnboardingServicer
-	placement    placementpolicy.Servicer
-	dbSvc        service.DatabaseServicer
-	barrierSvc   service.BarrierServicer
-	pinBackend   pin.PINBackend
+	// enrollment holds the tenants' enrollment settings.
+	enrollment *enrollpolicy.Service
+	onboarding service.TenantOnboardingServicer
+	placement  placementpolicy.Servicer
+	dbSvc      service.DatabaseServicer
+	barrierSvc service.BarrierServicer
+	pinBackend pin.PINBackend
 
 	// holderActLimiter throttles a share holder's claim begin and complete
 	// made with no identity on the context; see WithHolderActLimiter.
@@ -390,6 +393,14 @@ func WithInvitations(svc service.InvitationServicer) Option {
 	}
 }
 
+// WithTenantEnrollment installs the tenants' enrollment settings, which
+// SetTenantEnrollment and GetTenantEnrollment serve.
+func WithTenantEnrollment(svc *enrollpolicy.Service) Option {
+	return func(t *Transport) {
+		t.enrollment = svc
+	}
+}
+
 // WithRegistration installs the account registration service: the public
 // Register verb and the node default GetTenantRegistrationMode reports.
 func WithRegistration(svc service.RegistrationServicer) Option {
@@ -467,7 +478,7 @@ func New(kvSvc service.KVServicer, adminSvc service.AdminServicer, opts ...Optio
 		// go-qrdb's own mtls verifier (#1803); fido2, piv and pkcs11 have
 		// none until the embedding host registers one via WithFactorVerifier.
 		factorVerifiers: map[transport.FactorType]FactorVerifier{
-			transport.FactorTypeMTLS: mtlsFactorVerifier{},
+			transport.FactorTypeMTLS: NewMTLSFactorVerifier(),
 		},
 	}
 	for _, opt := range opts {
@@ -704,6 +715,7 @@ var requestHandlers = map[string]requestHandler{
 	"IndexDrop":                          handleIndexDrop,
 	"IndexQuery":                         handleIndexQuery,
 	"IndexScan":                          handleIndexScan,
+	"IndexPage":                          handleIndexPage,
 	"IndexList":                          handleIndexList,
 }
 
