@@ -18,9 +18,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
+
+	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/backend"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
@@ -29,8 +32,10 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/joinadvertise"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
+	"github.com/jeremyhahn/go-qrdb/pkg/memberidentity"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/shard"
 	"github.com/jeremyhahn/go-qrdb/pkg/statemachine"
 )
 
@@ -75,6 +80,54 @@ func TestNew_NilWithoutBothServices(t *testing.T) {
 	}
 	if joinadvertise.New(leaseSvc, mvccSvc, mapKV{}) == nil {
 		t.Error("New(leaseSvc, mvccSvc, kv) should not be nil")
+	}
+}
+
+// fixedMembers answers a read of the system shard's membership with m or err,
+// and knows no other shard.
+type fixedMembers struct {
+	m   *quicraft.Membership
+	err error
+}
+
+func (f fixedMembers) SyncGetShardMembership(_ context.Context, shardID uint64) (*quicraft.Membership, error) {
+	if shardID != shard.ShardKV {
+		return nil, quicraft.ErrShardNotFound
+	}
+	return f.m, f.err
+}
+
+func TestAdvertiser_SystemMembers(t *testing.T) {
+	ctx := context.Background()
+	a := joinadvertise.New(nil, nil, mapKV{})
+	if m, err := a.SystemMembers(ctx); m != nil || err != nil {
+		t.Fatalf("SystemMembers without a reader = %v, %v; want none", m, err)
+	}
+	if m, err := a.WithMembers(fixedMembers{}).SystemMembers(ctx); m != nil || err != nil {
+		t.Fatalf("SystemMembers of a reader that knows none = %v, %v; want none", m, err)
+	}
+	unread := errors.New("no leader")
+	if m, err := a.WithMembers(fixedMembers{err: unread}).SystemMembers(ctx); m != nil || !errors.Is(err, unread) {
+		t.Fatalf("SystemMembers = %v, %v; want the reader's error", m, err)
+	}
+	committed := &quicraft.Membership{
+		Nodes:             map[uint64]string{1: "one:1"},
+		Observers:         map[uint64]string{2: "two:1"},
+		Witnesses:         map[uint64]string{3: "three:1"},
+		Identities:        map[uint64]string{1: "spki:one"},
+		Removed:           map[uint64]struct{}{4: {}},
+		RemovedIdentities: map[uint64]string{4: "spki:four"},
+	}
+	want := &memberidentity.Membership{
+		Nodes:             map[uint64]string{1: "one:1"},
+		Observers:         map[uint64]string{2: "two:1"},
+		Witnesses:         map[uint64]string{3: "three:1"},
+		Identities:        map[uint64]string{1: "spki:one"},
+		Removed:           map[uint64]struct{}{4: {}},
+		RemovedIdentities: map[uint64]string{4: "spki:four"},
+	}
+	if m, err := a.WithMembers(fixedMembers{m: committed}).SystemMembers(ctx); err != nil || !reflect.DeepEqual(m, want) {
+		t.Fatalf("SystemMembers = %+v, %v; want %+v", m, err, want)
 	}
 }
 

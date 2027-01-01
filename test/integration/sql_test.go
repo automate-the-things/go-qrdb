@@ -31,6 +31,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cert/certtest"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness"
 )
 
@@ -207,7 +208,8 @@ type sqlCluster struct {
 
 // startThreeNodeClusterWithSQL boots a 3-node cluster whose replicas each
 // serve the MySQL wire protocol, and blocks until every node is healthy, a
-// leader has been elected, and the ReadIndex pipeline is warm.
+// leader has been elected, the ReadIndex pipeline is warm, and every node can
+// create a raft database.
 //
 // The state machine is "mvcc", and that is load-bearing rather than
 // incidental: the whole relational stack is built on MVCC revisions -- the
@@ -234,7 +236,9 @@ func startThreeNodeClusterWithSQL(t *testing.T) *sqlCluster {
 	nodeTLS, memberIDs := ca.clusterNodeTLS(t, len(raftPorts))
 
 	c := &sqlCluster{ca: ca}
+	logs := make([]*nodeLog, 3)
 	for i := range 3 {
+		logs[i] = &nodeLog{}
 		dataDir := t.TempDir()
 		args := []string{
 			"start",
@@ -257,7 +261,7 @@ func startThreeNodeClusterWithSQL(t *testing.T) *sqlCluster {
 		}
 		args = append(args, nodeTLS[i]...)
 
-		cmd := startNode(t, bin, args, fmt.Sprintf("[sqlcluster-node%d] ", i+1))
+		cmd := startNode(t, bin, args, fmt.Sprintf("[sqlcluster-node%d] ", i+1), logs[i])
 		c.nodes = append(c.nodes, &sqlClusterNode{
 			replicaID: i + 1,
 			adminPort: adminPorts[i],
@@ -275,6 +279,11 @@ func startThreeNodeClusterWithSQL(t *testing.T) *sqlCluster {
 	}
 	leaderPort := waitForLeaderViaAdmin(t, ca, adminPorts, 60*time.Second)
 	warmupWrite(t, ca, leaderPort, 15*time.Second)
+	// A raft database claims a cluster-wide shard ID, which a node refuses
+	// (503) until its gate has cluster-shard-ids active. Every member has to
+	// commit the feature first, and each node learns of the activation on its
+	// own schedule, which can be after the warmup write.
+	waitForFeatureActive(t, logs, featuregate.ClusterShardIDs, 90*time.Second)
 
 	c.clientCert, c.clientKey = ca.boundAdminCert(t, t.TempDir())
 	return c
