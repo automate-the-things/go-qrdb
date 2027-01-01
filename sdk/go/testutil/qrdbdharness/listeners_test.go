@@ -15,8 +15,10 @@ package qrdbdharness
 
 import (
 	"errors"
+	"os/exec"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/internal/netport"
@@ -168,5 +170,33 @@ func TestHasFlag(t *testing.T) {
 		if got := hasFlag(tt.args, tt.name); got != tt.want {
 			t.Errorf("hasFlag(%q, %q) = %v, want %v", tt.args, tt.name, got, tt.want)
 		}
+	}
+}
+
+// TestStart_WithExactArgs: a `start` argv reaches the binary as the caller
+// wrote it, where Start alone appends a port for every default-on listener.
+func TestStart_WithExactArgs(t *testing.T) {
+	echo, err := exec.LookPath("echo")
+	if err != nil {
+		t.Fatalf("LookPath(echo): %v", err)
+	}
+	args := []string{"start", "--config", "/qrdbd.yaml"}
+	given := strings.Join(args, " ")
+	run := func(opts ...DaemonOption) string {
+		d, err := Start(echo, args, opts...)
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		if err := d.Wait(); err != nil {
+			t.Fatalf("Wait: %v", err)
+		}
+		return strings.TrimSpace(d.Tail())
+	}
+
+	if got := run(WithExactArgs()); got != given {
+		t.Errorf("args with WithExactArgs = %q, want %q", got, given)
+	}
+	if got := run(); !strings.HasPrefix(got, given+" --server-admin-port ") {
+		t.Errorf("args without it = %q, want the reserved ports after %q", got, given)
 	}
 }
