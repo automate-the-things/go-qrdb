@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -27,6 +28,9 @@ import (
 )
 
 const volumeKeyRecordTestRoot = "test/root-key"
+
+// errHolderOffline is the error the tests make a share distribution fail with.
+var errHolderOffline = errors.New("the holder is offline")
 
 // newVolumeKeyRecordBarrier returns a barrier over backend. Over the storage
 // of an earlier barrier it is that barrier after a restart, still sealed.
@@ -377,6 +381,199 @@ func TestVolumeKeyRecord_RolledBackInitialization(t *testing.T) {
 	}
 	if got := unlocks(); got != 2 {
 		t.Fatalf("the pool was unlocked %d times in all, want twice", got)
+	}
+}
+
+// stoppingBackend is a store whose process dies: once the root key has been
+// deleted it serves left more calls that list or change something, and after
+// them it fails every call. With left < 0 it never dies.
+type stoppingBackend struct {
+	StorageBackend
+	rootKey string
+	left    int
+	armed   bool
+	stopped bool
+}
+
+// step counts one call and reports the failure of a store that has stopped.
+func (s *stoppingBackend) step() error {
+	if s.armed && s.left == 0 {
+		s.stopped = true
+	}
+	if s.stopped {
+		return errStorageInject
+	}
+	if s.armed {
+		s.left--
+	}
+	return nil
+}
+
+func (s *stoppingBackend) Put(ctx context.Context, key string, data []byte) error {
+	if err := s.step(); err != nil {
+		return err
+	}
+	return s.StorageBackend.Put(ctx, key, data)
+}
+
+func (s *stoppingBackend) PutIfAbsent(ctx context.Context, key string, data []byte) (bool, error) {
+	if err := s.step(); err != nil {
+		return false, err
+	}
+	return s.StorageBackend.PutIfAbsent(ctx, key, data)
+}
+
+func (s *stoppingBackend) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	if err := s.step(); err != nil {
+		return false, err
+	}
+	return s.StorageBackend.CompareAndDelete(ctx, key, expected)
+}
+
+func (s *stoppingBackend) Delete(ctx context.Context, key string) error {
+	if err := s.step(); err != nil {
+		return err
+	}
+	if key == s.rootKey {
+		s.armed = true
+	}
+	return s.StorageBackend.Delete(ctx, key)
+}
+
+func (s *stoppingBackend) List(ctx context.Context, prefix string) ([]string, error) {
+	if err := s.step(); err != nil {
+		return nil, err
+	}
+	return s.StorageBackend.List(ctx, prefix)
+}
+
+// TestVolumeKeyRecord_RollbackStoppedAtAnyStep stops the rollback of a failed
+// initialization after each of its steps from the deletion of the root key on,
+// and the initialization after the restart after each of its first steps too.
+// The next start initializes the barrier and unlocks every pool.
+func TestVolumeKeyRecord_RollbackStoppedAtAnyStep(t *testing.T) {
+	ctx := context.Background()
+	pools := []string{"bulk", "fast"}
+	// start returns the node's barrier over backend after a start, and what its
+	// pools record.
+	start := func(t *testing.T, backend StorageBackend, cfg BarrierConfig, dist *captureDistributor) (*StorageBarrier, *recorder) {
+		t.Helper()
+		strategy, err := NewShamirStrategy(2, 3)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := NewStorageBarrier(testLogger(), backend, cfg, strategy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.SetCeremonyDistributor(dist)
+		b.SetHolderVerifier(newTestVerifier())
+		rec := &recorder{}
+		vl := NewVolumeLifecycle(b, "node-1", testLogger())
+		for _, pool := range pools {
+			if err := vl.Track(pool, &fakeLockable{name: pool, rec: rec}); err != nil {
+				t.Fatalf("Track(%q): %v", pool, err)
+			}
+		}
+		return b, rec
+	}
+	// rollBack runs the failed initialization over store and reports whether
+	// the rollback came to its end, and the records it left.
+	rollBack := func(t *testing.T, store StorageBackend, cfg BarrierConfig, dist *captureDistributor, left int) (ended bool, records int) {
+		t.Helper()
+		dying := &stoppingBackend{StorageBackend: store, rootKey: cfg.RootKeyPath, left: left}
+		b, rec := start(t, dying, cfg, dist)
+		dist.mu.Lock()
+		dist.failNext = errHolderOffline
+		dist.mu.Unlock()
+		if _, err := b.InitializeShamir(ctx, ""); !errors.Is(err, errHolderOffline) {
+			t.Fatalf("InitializeShamir with a failing distributor = %v, want %v", err, errHolderOffline)
+		}
+		if got := rec.all(); !slices.Contains(got, "unlock:bulk") || !slices.Contains(got, "unlock:fast") {
+			t.Fatalf("events of the failed initialization = %v, want both pools unlocked", got)
+		}
+		if !dying.armed {
+			t.Fatal("the rollback did not delete the root key")
+		}
+		paths, err := store.List(ctx, cfg.RootKeyPath+volumeKeyRecordSuffix)
+		if err != nil {
+			t.Fatalf("List: %v", err)
+		}
+		return !dying.stopped, len(paths)
+	}
+	// requireUsable starts the node over store once more: it initializes and
+	// unlocks both pools.
+	requireUsable := func(t *testing.T, store StorageBackend, cfg BarrierConfig, dist *captureDistributor) {
+		t.Helper()
+		b, rec := start(t, store, cfg, dist)
+		if _, err := b.InitializeShamir(ctx, ""); err != nil {
+			t.Fatalf("InitializeShamir after the restart: %v", err)
+		}
+		if got := rec.all(); !slices.Equal(got, []string{"unlock:bulk", "unlock:fast"}) {
+			t.Fatalf("events after the restart = %v, want both pools unlocked", got)
+		}
+	}
+
+	left, most := 0, 0
+	for ended := false; !ended; left++ {
+		t.Run("rollback stops after step "+strconv.Itoa(left), func(t *testing.T) {
+			b, store, dist := newUninitializedShamirBarrier(t, 2, 3)
+			var records int
+			ended, records = rollBack(t, store, b.config, dist, left)
+			most = max(most, records)
+			requireUsable(t, store, b.config, dist)
+		})
+		if t.Failed() {
+			return
+		}
+	}
+	if most != len(pools) {
+		t.Fatalf("no stop left every record behind: most = %d, want %d", most, len(pools))
+	}
+
+	// The list, and the deletion of one record after the other.
+	for left := range 1 + len(pools) {
+		t.Run("next initialization stops after step "+strconv.Itoa(left), func(t *testing.T) {
+			b, store, dist := newUninitializedShamirBarrier(t, 2, 3)
+			if _, records := rollBack(t, store, b.config, dist, 0); records != len(pools) {
+				t.Fatalf("records left behind: %d, want %d", records, len(pools))
+			}
+			dying := &stoppingBackend{StorageBackend: store, left: left, armed: true}
+			again, _ := start(t, dying, b.config, dist)
+			if _, err := again.InitializeShamir(ctx, ""); !errors.Is(err, errStorageInject) {
+				t.Fatalf("InitializeShamir over a store that stops = %v, want %v", err, errStorageInject)
+			}
+			requireUsable(t, store, b.config, dist)
+		})
+	}
+}
+
+// TestVolumeKeyRecord_LostInitializationRaceKeepsTheRecords: an initializer
+// that finds another one's root key only once it is about to clear leftover
+// records deletes none of them.
+func TestVolumeKeyRecord_LostInitializationRaceKeepsTheRecords(t *testing.T) {
+	parallelUnderFIPS(t)
+	ctx := context.Background()
+	backend := NewMemoryBackend()
+	winner := newVolumeKeyRecordBarrier(t, backend)
+	initBarrier(t, winner)
+	want := mustVolumeKey(t, winner, "node-1", "fast")
+	before := volumeKeyRecords(t, backend)
+
+	loser := newVolumeKeyRecordBarrier(t, backend)
+	// Past the look for a root key that Initialize starts with.
+	strategy, err := loser.bestStrategy()
+	if err != nil {
+		t.Fatalf("bestStrategy: %v", err)
+	}
+	if err := loser.initializeWithStrategy(ctx, strategy, Credentials{}); !errors.Is(err, ErrAlreadyInitialized) {
+		t.Fatalf("initializeWithStrategy = %v, want ErrAlreadyInitialized", err)
+	}
+	if after := volumeKeyRecords(t, backend); len(before) != 1 || !slices.Equal(after, before) {
+		t.Fatalf("records = %v, want %v", after, before)
+	}
+	if mustVolumeKey(t, winner, "node-1", "fast") != want {
+		t.Fatal("the volume key changed")
 	}
 }
 
