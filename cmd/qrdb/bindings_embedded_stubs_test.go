@@ -137,6 +137,26 @@ func TestEmbeddedServerBinding_Stub_Registry(t *testing.T) {
 // SealBinding stubs
 // ---------------------------------------------------------------------------
 
+// TestSealBinding_Stub_SetConfigBinding verifies that the stub does not touch
+// the config binding it is given, neither when it is set nor by the refused
+// Initialize, which marks the config binding in an embedded build.
+func TestSealBinding_Stub_SetConfigBinding(t *testing.T) {
+	log := testLogger(t)
+	conn := NewConnectionBinding(log)
+	esb := NewEmbeddedServerBinding(log, conn, nil)
+	cb := NewConfigBinding(log, esb, conn)
+	b := NewSealBinding(log, esb, conn)
+
+	b.SetConfigBinding(cb)
+	var fde *FeatureDisabledError
+	if err := b.Initialize("secret"); !errors.As(err, &fde) {
+		t.Fatalf("Initialize on the stub: err = %v, want FeatureDisabledError", err)
+	}
+	if cb.logger != log || cb.server != esb || cb.conn != conn || cb.sessionInitialized.Load() {
+		t.Fatal("expected the stub to leave the config binding unchanged")
+	}
+}
+
 func TestSealBinding_Stub_Initialize(t *testing.T) {
 	log := testLogger(t)
 	b := NewSealBinding(log, nil, nil)

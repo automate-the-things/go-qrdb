@@ -67,19 +67,6 @@ func TestEmbeddedServerBinding_Startup_Noop(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// SealBinding stub — SetConfigBinding is a no-op
-// ---------------------------------------------------------------------------
-
-func TestSealBinding_SetConfigBinding_Noop(t *testing.T) {
-	b := NewSealBinding(testLogger(t), nil, nil)
-	before := *b
-	b.SetConfigBinding(nil)
-	if *b != before {
-		t.Fatal("expected SetConfigBinding(nil) to leave the binding unchanged")
-	}
-}
-
-// ---------------------------------------------------------------------------
 // managedConnection.loadState — both branches (nil and stored)
 // ---------------------------------------------------------------------------
 

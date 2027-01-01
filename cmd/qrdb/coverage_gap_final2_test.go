@@ -28,6 +28,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -196,7 +197,7 @@ func TestDatabaseUpdateEtcdCmd_Success(t *testing.T) {
 		"--enabled",
 		"--listen-addr", "0.0.0.0:2379",
 	)
-	if found, _, _ := newRootCmd().Find([]string{"database", "update-etcd"}); found.Name() != "update-etcd" {
+	if !capabilities.Has("etcd") {
 		// A binary built without the etcd protocol has no such command.
 		if err == nil || !strings.Contains(err.Error(), `unknown command "update-etcd"`) {
 			t.Fatalf("update-etcd without etcd support: err = %v, want it refused", err)
