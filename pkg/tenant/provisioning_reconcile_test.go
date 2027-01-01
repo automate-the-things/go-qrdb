@@ -14,9 +14,11 @@
 package tenant
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -580,6 +582,39 @@ func TestReconcileProvisioning_FailedUndoesAreCollected(t *testing.T) {
 	assert.ErrorIs(t, err, errList)
 	assert.Empty(t, undone)
 	assert.Empty(t, asked)
+}
+
+// A create whose record changed or is gone when its undo runs is not
+// reported as undone, and the pass logs what it knows: the record may have
+// been changed by the create's end or removed by a delete.
+func TestReconcileProvisioning_LogsARecordThatChangedOrIsGone(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC()
+	listed := []TenantInfo{{ID: "acme", Status: StatusProvisioning, CreatedAt: now.Add(-2 * ProvisioningReconcileAge)}}
+	changed := func(string) error { return errTenantRecordChanged }
+	for name, r := range map[string]provisioningRecords{
+		"when the undo commits": &fakeProvisioningRecords{infos: listed, undo: changed},
+		"when the undo reads it": &goneProvisioningRecords{
+			fakeProvisioningRecords{infos: listed, undo: changed},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var logged bytes.Buffer
+			undone, err := reconcileProvisioning(ctx, slog.New(slog.NewTextHandler(&logged, nil)), r, now)
+			require.NoError(t, err)
+			assert.Empty(t, undone)
+			assert.Contains(t, logged.String(), "the record of an unfinished create changed or was removed before its undo")
+			assert.Contains(t, logged.String(), "tenant_id=acme")
+			assert.NotContains(t, logged.String(), "a create ended")
+		})
+	}
+}
+
+// goneProvisioningRecords lists records that are gone when they are read.
+type goneProvisioningRecords struct{ fakeProvisioningRecords }
+
+func (*goneProvisioningRecords) readTenantRecord(context.Context, string) ([]byte, *TenantInfo, error) {
+	return nil, nil, ErrTenantNotFound
 }
 
 // TestCreateTenant_SystemTenantMustBePrefix: on the internal bootstrap path,
