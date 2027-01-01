@@ -22,6 +22,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/rbac"
+	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -112,6 +113,34 @@ func TestTenantProvisioning_CreateTenantIsPlatformOperatorOnly(t *testing.T) {
 	}
 	if !reached {
 		t.Fatal("the platform operator's create never reached the tenant service")
+	}
+}
+
+// TestTenantProvisioning_APlanOnCreateNeedsSetPlan: a system-tenant operator
+// who may create tenants names a plan only with tenants:set_plan, and the plan
+// reaches the service as given.
+func TestTenantProvisioning_APlanOnCreateNeedsSetPlan(t *testing.T) {
+	var got *service.OnboardTenantRequest
+	onboarding := &mockOnboarding{onboardFn: func(_ context.Context, req *service.OnboardTenantRequest) (*service.OnboardTenantResult, error) {
+		got = req
+		return &service.OnboardTenantResult{Tenant: &tenant.TenantInfo{ID: req.ID}}, nil
+	}}
+	ctx := identityCtx(tenantid.System, "creator")
+	req := &transport.CreateTenantRequest{ID: "acme", Name: "Acme", Plan: "team"}
+
+	tr := newExtTransport(t, WithTenantOnboarding(onboarding), WithAuthMiddleware(newGrantingAuthMW(permission.TenantsCreate)))
+	_, err := tr.CreateTenant(ctx, req)
+	assertCrossScopeDenied(t, "a plan without tenants:set_plan", err)
+	if got != nil {
+		t.Fatal("a refused create reached the tenant service")
+	}
+
+	tr = newExtTransport(t, WithTenantOnboarding(onboarding), WithAuthMiddleware(newGrantingAuthMW(permission.TenantsCreate, permission.TenantsSetPlan)))
+	if _, err := tr.CreateTenant(ctx, req); err != nil {
+		t.Fatalf("a plan with tenants:set_plan: %v", err)
+	}
+	if got == nil || got.Plan != "team" {
+		t.Fatalf("the service received %+v, want the plan team", got)
 	}
 }
 
