@@ -6,8 +6,10 @@ Changed:
   records the node as one of the system tenant's own. Mint its join token with
   `--system-node`, or run `qrdb admin member system-node <replica-id>` once it is
   admitted. Any other node is added with `qrdb admin member add-observer`; it
-  serves requests and has no vote. The nodes that found a cluster are recorded at
-  their first start. Other shards are not concerned.
+  serves requests and has no vote. The nodes that found a cluster are recorded
+  by themselves once the cluster feature `system-node-record` is active. Until
+  every node runs this release, no other node can be recorded: add voters to
+  shard 1 before or after a rolling upgrade. Other shards are not concerned.
 - `--dynamic-membership` adds a node that is no system node to the system shard
   as an observer.
 - `qrdb admin member system-node <replica-id> --withdraw` is refused while the

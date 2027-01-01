@@ -187,7 +187,7 @@ func growPair(t *testing.T, opts growOptions) *grownPair {
 	if !opts.otherNode {
 		mintArgs = append(mintArgs, "--system-node")
 	}
-	out, err = runCLIProto(t, founder, rest, mintArgs...)
+	out, err = runCLIProtoOnceSystemNodeRecordActive(t, founder, rest, mintArgs...)
 	if err != nil {
 		t.Fatalf("admin join-token mint %s: %v\noutput: %s", joinerAddr, err, out)
 	}

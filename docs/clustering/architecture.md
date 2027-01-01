@@ -230,6 +230,11 @@ it.
 - **The founders are system nodes.** A node that founds the cluster records the
   voters of the membership it founds, each with the identity that membership
   commits. A founder that cannot write the record does not finish its start.
+  The system-node mark in it waits for the cluster feature
+  `system-node-record`, which a new cluster activates only once its members
+  run: the node writes the mark then, without holding up its start. The
+  founders vote in the shard from its first entry on and do not need the mark
+  to form the cluster.
 - **The record is not taken from a member.** Withdrawing it is refused with
   `SystemNodeMemberError` while the node holds a replica of the system shard.
   Remove the node, which bans its key in the shard; it comes back with a new

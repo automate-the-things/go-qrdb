@@ -406,7 +406,10 @@ qrdb admin member promote 4 --shard-id 1
 
 The second way is also the one for a node with a certificate issued out of
 band: `add-observer --identity` makes the record that `system-node` marks. The
-nodes that found the cluster are system nodes already. A node that
+nodes that found the cluster are recorded by themselves, moments after the
+cluster is up; in a rolling upgrade, once every node runs a release that knows
+the record. Until then no node can be recorded, so none can be added to shard 1
+with a vote. A node that
 `--dynamic-membership` adds becomes a voter if it is a system node and an
 observer if not.
 

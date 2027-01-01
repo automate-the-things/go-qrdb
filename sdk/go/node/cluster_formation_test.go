@@ -32,6 +32,7 @@ import (
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/spiffe"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
@@ -301,6 +302,24 @@ func TestNewClusteredNode_ThreeReplicasFormAndReplicate(t *testing.T) {
 		}
 		if string(got) != "formed" {
 			t.Fatalf("replica %d read %q, want %q", replicas[i].id, got, "formed")
+		}
+	}
+
+	// The cluster formed before any feature was active. Once every member is
+	// known to run system-node-record, each founder is recorded as the system
+	// tenant's.
+	awaitActivatedFeatures(t, ctx, nodes)
+	for i, n := range nodes {
+		key := "__sys:cluster_join_identities/" + spiffe.NodeURI(qrdbconfig.DefaultClusterTrustDomain, replicas[i].addr)
+		for {
+			record, err := n.Services().KV.Get(ctx, key)
+			if err == nil && strings.Contains(string(record), `"system_node":true`) {
+				break
+			}
+			if ctx.Err() != nil {
+				t.Fatalf("founder %d was never recorded as a system node (last: %q, %v)", replicas[i].id, record, err)
+			}
+			time.Sleep(50 * time.Millisecond)
 		}
 	}
 }
@@ -863,6 +882,9 @@ func TestRunningCluster_AddReplica_Identity(t *testing.T) {
 
 		if err := admin.PromoteMember(ctx, shard.ShardKV, fourth.id); !errors.As(err, &other) {
 			t.Fatalf("PromoteMember(4) = %v, want *transport.NotSystemNodeError", err)
+		}
+		if err := nodes[leader-1].featureGate.WaitActivated(ctx, featuregate.SystemNodeRecord); err != nil {
+			t.Fatalf("WaitActivated(%s): %v", featuregate.SystemNodeRecord, err)
 		}
 		if err := admin.(transport.SystemNodeSetter).SetSystemNode(ctx, fourth.id, true); err != nil {
 			t.Fatalf("SetSystemNode(4): %v", err)
