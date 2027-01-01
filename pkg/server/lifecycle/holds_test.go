@@ -283,6 +283,104 @@ func (w *slowWatcher) Close() error {
 	return w.Watcher.Close()
 }
 
+// heldWatches holds up one step of the start of the followers, until release
+// closes: the opening of the at-th watch on the hold records, from 0, or its
+// Close.
+type heldWatches struct {
+	*slowWatches
+	closing          bool
+	at, asked        int
+	reached, release chan struct{}
+}
+
+func (w *heldWatches) hold() {
+	close(w.reached)
+	<-w.release
+}
+
+func (w *heldWatches) WatchPrefix(ctx context.Context, prefix string, opts ...watch.WatchOption) (watch.Watcher, error) {
+	if prefix != holds.KeyPrefix {
+		return w.slowWatches.WatchPrefix(ctx, prefix, opts...)
+	}
+	here := w.asked == w.at
+	w.asked++
+	if here && !w.closing {
+		w.hold()
+	}
+	got, err := w.slowWatches.WatchPrefix(ctx, prefix, opts...)
+	if err != nil || !here || !w.closing {
+		return got, err
+	}
+	return &heldWatcher{Watcher: got, hold: w.hold}, nil
+}
+
+type heldWatcher struct {
+	watch.Watcher
+	hold func()
+}
+
+func (w *heldWatcher) CreatedRevision() (int64, bool) { return watch.CreatedRevision(w.Watcher) }
+
+func (w *heldWatcher) Close() error {
+	w.hold()
+	return w.Watcher.Close()
+}
+
+// Stop waits for followers that are still starting, whichever step they are
+// at, and leaves no watch open.
+func TestNodeStop_WaitsForHoldsFollowersThatStart(t *testing.T) {
+	for name, step := range map[string]struct {
+		at      int
+		closing bool
+	}{
+		"opening the watch of the answers": {at: 0},
+		"opening the watch of the events":  {at: 1},
+		"closing the watch of the history": {at: 2, closing: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			n := holdsNode(t, nil)
+			watches := &heldWatches{
+				slowWatches: &slowWatches{WatchServicer: n.Watch, slow: -1},
+				at:          step.at, closing: step.closing,
+				reached: make(chan struct{}), release: make(chan struct{}),
+			}
+			n.Watch = watches
+			started, stopped := make(chan error, 1), make(chan error, 1)
+			go func() { started <- StartNodeWatchers(context.Background(), n) }()
+			select {
+			case <-watches.reached:
+			case <-time.After(holdsWait):
+				t.Fatal("the followers did not get to the step")
+			}
+			go func() { stopped <- n.Stop(context.Background()) }()
+			select {
+			case err := <-stopped:
+				close(watches.release)
+				t.Fatalf("Stop = %v while the followers were starting", err)
+			case <-time.After(200 * time.Millisecond):
+			}
+			close(watches.release)
+			select {
+			case err := <-stopped:
+				if err != nil {
+					t.Fatalf("Stop: %v", err)
+				}
+			case <-time.After(holdsWait):
+				t.Fatal("Stop did not return once the followers had started")
+			}
+			if open := watches.open.Load(); open != 0 {
+				t.Fatalf("%d watches on the holds are still open", open)
+			}
+			// What a start that Stop cut short reports is not fixed.
+			select {
+			case <-started:
+			case <-time.After(holdsWait):
+				t.Fatal("StartNodeWatchers did not return")
+			}
+		})
+	}
+}
+
 // Stop returns once the follower of the answers and that of the events have
 // both ended, whichever takes longer, and the listeners with them. A node that
 // has stopped starts neither.
