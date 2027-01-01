@@ -128,3 +128,68 @@ func TestBuildPolicyService_ZeroQuotaTakesTheDefault(t *testing.T) {
 		}
 	}
 }
+
+// beforeBatchStore runs hook once, ahead of the first guarded batch.
+type beforeBatchStore struct {
+	*kvstoretest.GuardedMemoryStore
+	hook func()
+}
+
+func (s *beforeBatchStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	if hook := s.hook; hook != nil {
+		s.hook = nil
+		hook()
+	}
+	return s.GuardedMemoryStore.PutAllIfAllUnchanged(ctx, guards, writes)
+}
+
+// TestBuildPolicyService_QuotaLoweredBeforeTheCommit: a create counts three
+// policies under a quota of four, and the quota is set to three before the
+// create commits. The create is refused and a fourth policy is never stored.
+func TestBuildPolicyService_QuotaLoweredBeforeTheCommit(t *testing.T) {
+	tenants, err := tenant.NewKVTenantService(kvstore.NewMemoryKVStore(), slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("NewKVTenantService: %v", err)
+	}
+	store := &beforeBatchStore{GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore()}
+	resolver, err := tenant.NewStoreResolver(store, nil, tenants)
+	if err != nil {
+		t.Fatalf("NewStoreResolver: %v", err)
+	}
+	if err := wireIdentityTeardown(tenants, resolver, nil); err != nil {
+		t.Fatalf("wireIdentityTeardown: %v", err)
+	}
+	svc, err := buildPolicyService(resolver, tenants, nil)
+	if err != nil {
+		t.Fatalf("buildPolicyService: %v", err)
+	}
+	admin := tenant.WithInternalCall(t.Context())
+	if _, err := tenants.CreateTenant(admin, "acme", "Acme", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
+		t.Fatalf("CreateTenant: %v", err)
+	}
+	setLimit := func(limit int64) {
+		if _, err := tenants.UpdateQuotas(admin, "acme", &quota.Quotas{MaxABACPolicies: limit}); err != nil {
+			t.Errorf("UpdateQuotas(%d): %v", limit, err)
+		}
+	}
+	setLimit(4)
+	ctx := tenant.WithTenantID(t.Context(), "acme")
+	for _, name := range []string{"p1", "p2", "p3"} {
+		if _, err := svc.CreatePolicy(ctx, quotaTestPolicy(name)); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+
+	store.hook = func() { setLimit(3) }
+	var exceeded *quota.ExceededError
+	if _, err := svc.CreatePolicy(ctx, quotaTestPolicy("p4")); !errors.As(err, &exceeded) || exceeded.Limit != 3 {
+		t.Errorf("create across the update = %v, want *quota.ExceededError at 3", err)
+	}
+	page, err := svc.ListPolicies(ctx, "acme", "", 0)
+	if err != nil {
+		t.Fatalf("ListPolicies: %v", err)
+	}
+	if page.Total != 3 {
+		t.Errorf("stored policies = %d, want 3", page.Total)
+	}
+}

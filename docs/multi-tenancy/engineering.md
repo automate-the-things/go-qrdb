@@ -1198,7 +1198,11 @@ the tenant's own store are the count, so a delete frees a place by itself. The
 cap is hard. A create counts the policies and commits its record in one batch
 guarded on the tenant's create count, so concurrent creates never pass it
 together ([../identity-rbac/engineering.md](../identity-rbac/engineering.md)).
-The system tenant is not capped.
+`UpdateQuotas` moves that count after it stores a limit that can be lower, so a
+create under way is held to the new limit. The count is in the tenant's own
+store, so such an update is refused with `ErrTenantSealed`, before anything is
+written, when that store cannot be reached on the node. The system tenant is
+not capped.
 
 ### Entitlements — `quota.Entitlements`
 

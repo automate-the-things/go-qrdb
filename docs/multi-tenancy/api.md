@@ -354,9 +354,13 @@ Quotas — `-1` unlimited, `0` system default:
 
 `max_abac_policies` caps the ABAC policies the tenant stores: `-1` is
 unlimited, and `0` is the server's `tenant.default_quotas.max_abac_policies`.
-A policy create
-beyond it is refused with 429 / `RESOURCE_EXHAUSTED` and writes nothing;
-updates and deletes are never refused by it, and a delete frees a place. See
+A policy create beyond it is refused with 429 / `RESOURCE_EXHAUSTED` and writes
+nothing; updates and deletes are never refused by it, and a delete frees a
+place. Once an update that lowers it returns, every create is held to the new
+limit. Setting a finite limit, or going back to `0`, needs the tenant's store:
+for an isolated tenant whose barrier is sealed or not yet initialized on the
+node, the whole update is refused with 503 / `UNAVAILABLE` and writes nothing.
+An update that sends `-1`, or `0` where no limit was set, does not need it. See
 [../identity-rbac/api.md](../identity-rbac/api.md) for the policy surface.
 
 Entitlements:
@@ -581,6 +585,7 @@ leaks to a caller with no access to the tier.
 | Update with a `description` or `metadata` over its limit, a metadata key outside the key grammar, or invalid UTF-8 | 400 | `INVALID_ARGUMENT` — `*TenantFieldError` naming the field; nothing written |
 | List with a `status` filter that is not `active`, `suspended` or `disabled` | 400 | `INVALID_ARGUMENT` — `*InvalidStatusError` listing the allowed values |
 | List with a `status` filter against a server older than the filter, which dropped it and answered a tenant of another status | client-side, no wire status (the server answered 200 / `OK`) | `*transport.CapabilityUnsupportedError` (`server ignored the tenant list status filter ...; upgrade the server`) from the Go SDK's network transports and the CLI; no tenants returned |
+| Quota update with a finite `max_abac_policies` for an isolated tenant whose home is sealed, uninitialized or not reachable on the node | 503 | `UNAVAILABLE` — `ErrTenantSealed`; nothing written, retry once it is unsealed |
 | Quota update with a non-zero `max_abac_policies` against a server without that quota, which dropped it | client-side, no wire status (the server answered 200 / `OK`) | `*transport.CapabilityUnsupportedError` (`server ignored max_abac_policies ...; upgrade the server`) from the Go SDK's network transports; the rest of the update may have applied |
 | Update with a `status` that is not `active`, `suspended` or `disabled` | 400 | `INVALID_ARGUMENT` — `*InvalidStatusError` listing the allowed values; nothing written |
 | Update with a `status` the tenant cannot move to from its current one (`disabled` → `suspended`) | 409 | `FAILED_PRECONDITION` — `*StatusTransitionError`; nothing written |

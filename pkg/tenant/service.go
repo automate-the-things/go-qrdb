@@ -2101,6 +2101,13 @@ func (s *TenantService) UpdateQuotas(ctx context.Context, tenantID string, quota
 	if s.volumeAllocator != nil {
 		switch info.EffectiveIsolationType() {
 		case IsolationVolume, IsolationRaft:
+			// Refused before the reservation moves, like everything
+			// else that refuses this update.
+			if fencesPolicies(s, info.Quotas, quotas) {
+				if err := s.checkPolicyFence(ctx, tenantID); err != nil {
+					return nil, err
+				}
+			}
 			if _, err := s.volumeAllocator.AdjustReservation(ctx, tenantID, quotas.MaxStorageBytes); err != nil {
 				var notFound *volume.AssignmentNotFoundError
 				if !errors.As(err, &notFound) {
@@ -2110,7 +2117,7 @@ func (s *TenantService) UpdateQuotas(ctx context.Context, tenantID string, quota
 		}
 	}
 
-	info, err = s.swapRecord(ctx, tenantID, replaceQuotas(quotas))
+	info, err = updateTenantQuotas(ctx, s, tenantID, quotas)
 	if err != nil {
 		return nil, err
 	}

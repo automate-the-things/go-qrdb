@@ -19,10 +19,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/internal/policycreates"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/abac"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
@@ -42,7 +42,9 @@ const policyKeyPrefix = "__sys:abac_policy/"
 // the policy, so of two creates that counted the same policies only one
 // commits and the other counts again. A delete leaves it alone: fewer
 // policies than were counted never carries a create past the quota.
-const policyCreatesKey = "__sys:abac_policy_creates"
+// Lowering the quota moves it too (pkg/tenant updateTenantQuotas), so a
+// create that read the earlier limit loses its batch and reads it again.
+const policyCreatesKey = policycreates.Key
 
 // maxPolicyCreateAttempts bounds how many times a create counts again after
 // losing its guarded batch to another create. Each lost attempt means some
@@ -272,14 +274,11 @@ func (s *PolicyService) commitCounted(ctx context.Context, store kvstore.MultiGu
 // nextPolicyCreates returns the create count after current, the stored one
 // (nil before the tenant's first counted create).
 func nextPolicyCreates(tenantID string, current []byte) ([]byte, error) {
-	var n uint64
-	if current != nil {
-		var err error
-		if n, err = strconv.ParseUint(string(current), 10, 64); err != nil {
-			return nil, &PolicyCorruptError{Tenant: tenantID, Key: policyCreatesKey, Err: err}
-		}
+	next, err := policycreates.Next(current)
+	if err != nil {
+		return nil, &PolicyCorruptError{Tenant: tenantID, Key: policyCreatesKey, Err: err}
 	}
-	return strconv.AppendUint(nil, n+1, 10), nil
+	return next, nil
 }
 
 // GetPolicy implements PolicyServicer.

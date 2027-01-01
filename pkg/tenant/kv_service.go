@@ -426,7 +426,7 @@ func (s *kvTenantService) UpdateQuotas(ctx context.Context, tenantID string, quo
 		return nil, ErrNilQuotas
 	}
 
-	info, err := s.swapRecord(ctx, tenantID, replaceQuotas(quotas))
+	info, err := updateTenantQuotas(ctx, s, tenantID, quotas)
 	if err != nil {
 		return nil, err
 	}

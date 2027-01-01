@@ -576,8 +576,13 @@ Invariants:
   again, up to `maxPolicyCreateAttempts` times. A tenant that is not registered,
   which the resolver serves from its own prefix, is held to the operator's
   default. A limit that cannot be read, a deleted tenant's included, refuses
-  the create. A delete
-  leaves the create count alone: the records are what is counted.
+  the create. A delete leaves the create count alone: the records are what is
+  counted.
+- **A lowered quota holds creates already under way.** `UpdateQuotas` moves the
+  create count after it stores a limit that can be lower than the one in force
+  (`updateTenantQuotas`, `pkg/tenant/policy_quota_fence.go`), so a create that
+  read the earlier limit loses its batch and reads the stored one. Once the
+  update returns, no create commits under the earlier limit.
 - **The document is never normalised.** Reads return the stored JSON decoded
   as written, so `spec.enabled` keeps its presence (the gRPC message carries it
   as `optional bool`). The server sets `metadata.created` on create and
