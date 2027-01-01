@@ -10,7 +10,10 @@ Changed:
   does so during a rolling upgrade too, on nodes of either release. A group
   founded by an earlier release goes on from its log. The `RaftHost` interface
   of `pkg/service` no longer has `AddFollowerNode`, and `pkg/server` no longer
-  exports `ReplicaRecordReader`. A create returns once the group is founded and
+  exports `ReplicaRecordReader`. A `Promoter` passed to `WithPromoter` also needs
+  the methods `CommittedMembers` and `AddObserver` for the leader to add the
+  placed replicas; with only the two it had, the leader promotes and adds none.
+  A create returns once the group is founded and
   every replica it asked for, one or several, is a voter, or after 10 seconds
   without the ones that are not, as can happen on a slow disk. A rebalance move of the founder's replica waits until another
   replica has been promoted, and is refused unchanged if none is. The wait ends

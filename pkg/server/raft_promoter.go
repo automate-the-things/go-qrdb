@@ -148,16 +148,17 @@ func (p *raftPromoter) awaitCaughtUp(ctx context.Context, shardID, replicaID uin
 	}
 }
 
-// members reads shardID's committed voters and observers linearizably.
-func (p *raftPromoter) members(ctx context.Context, shardID uint64) (groupMembers, error) {
+// CommittedMembers reads shardID's committed voters and observers
+// linearizably, as Raft addresses by replica ID.
+func (p *raftPromoter) CommittedMembers(ctx context.Context, shardID uint64) (voters, observers map[uint64]string, err error) {
 	m, err := p.host.SyncGetShardMembership(ctx, shardID)
 	if err != nil || m == nil {
-		return groupMembers{}, err
+		return nil, nil, err
 	}
-	return groupMembers{voters: m.Nodes, observers: m.Observers}, nil
+	return m.Nodes, m.Observers, nil
 }
 
-// addObserver adds a placed replica to shardID as a non-voting observer, so
+// AddObserver adds a placed replica to shardID as a non-voting observer, so
 // the add never changes the group's voting quorum. The replica's host is an
 // existing cluster node, so the identity committed with it is the one the
 // cluster already committed for that host.
@@ -179,7 +180,7 @@ func (p *raftPromoter) members(ctx context.Context, shardID uint64) (groupMember
 // too, and the node acknowledges it only on a release that has the feature. An
 // activated feature, and one decided activated whose round still runs, refuse
 // the node here as everywhere else.
-func (p *raftPromoter) addObserver(ctx context.Context, shardID, replicaID uint64, raftAddr string) error {
+func (p *raftPromoter) AddObserver(ctx context.Context, shardID, replicaID uint64, raftAddr string) error {
 	if p.gate != nil {
 		err := p.gate.AdmitReplica(shardID, raftAddr)
 		var unused interface {
