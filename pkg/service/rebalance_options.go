@@ -29,6 +29,10 @@ import (
 // sealed-blob export, and recipient-authentication logic remain inside
 // clusterkeys without duplication in this package.
 type RebalanceKeyDeliverer interface {
+	// CheckTenantKeyDelivery is asked before the destination is placed: it
+	// returns an error when a replica in p cannot take the key
+	// DistributeTenantKey would ship it, and sends nothing.
+	CheckTenantKeyDelivery(ctx context.Context, p *placement.Placement, leaderBarrier *seal.StorageBarrier, selfNodeID string) error
 	// DistributeTenantKey ships the barrier key to each replica in p, skipping
 	// the replica whose NodeID equals selfNodeID. For a MOVE the caller passes a
 	// single-replica Placement containing only the destination replica so exactly

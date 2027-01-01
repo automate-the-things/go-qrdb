@@ -250,6 +250,53 @@ func TestHandler_RealTLS_PreviousWireVersionRefused(t *testing.T) {
 	}
 }
 
+// TestCheckTenantKeyDelivery_RealTLS pins what the check before a placement is
+// stored refuses: a replica whose node shares no key-delivery wire version
+// with this one, named in the error. It ships no key, and everything else the
+// delivery itself reports, or has nothing to ship for, is no refusal.
+func TestCheckTenantKeyDelivery_RealTLS(t *testing.T) {
+	ctx := context.Background()
+	f := newRealTLSFixture(t)
+	current := f.nodeClient(t, keydelivery.Protocols, false)
+	previous := f.nodeClient(t, []string{"qrdb-keydelivery/1"}, false)
+
+	err := f.sender(t, previous).CheckTenantKeyDelivery(ctx, f.dist, f.leaderBarrier, "leader-node-1")
+	var wv *clusterkeys.WireVersionError
+	if !errors.As(err, &wv) {
+		t.Fatalf("CheckTenantKeyDelivery = %v, want *clusterkeys.WireVersionError", err)
+	}
+	if wv.PeerNode != "follower-node-1" || !strings.Contains(err.Error(), "the peer node follower-node-1 (release") {
+		t.Fatalf("CheckTenantKeyDelivery = %v (PeerNode %q), want the refused node named", err, wv.PeerNode)
+	}
+
+	uninitialized := newTestSystemBarrier(t)
+	ownKey := newTestSystemBarrier(t)
+	if err := ownKey.Initialize(ctx, seal.Credentials{}); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+	unresolved := &placement.Placement{TenantID: "tenant-tls", Database: "db-main", ShardID: 1, RF: 1,
+		Replicas: []placement.Replica{{ReplicaID: 2, NodeID: "follower-node-1", RaftAddr: "elsewhere:9000"}}}
+	for name, tc := range map[string]struct {
+		client  *http.Client
+		p       *placement.Placement
+		barrier *seal.StorageBarrier
+	}{
+		"common wire version":           {current, f.dist, f.leaderBarrier},
+		"barrier without a key":         {previous, f.dist, uninitialized},
+		"own key on every node":         {previous, f.dist, ownKey},
+		"replica without an admin URL":  {previous, unresolved, f.leaderBarrier},
+		"only replica is the node's":    {previous, &placement.Placement{Replicas: f.dist.Replicas[:1]}, f.leaderBarrier},
+		"node not reachable over HTTPS": {&http.Client{}, f.dist, f.leaderBarrier},
+	} {
+		if err := f.sender(t, tc.client).CheckTenantKeyDelivery(ctx, tc.p, tc.barrier, "leader-node-1"); err != nil {
+			t.Errorf("%s: CheckTenantKeyDelivery = %v, want nil", name, err)
+		}
+	}
+	if _, err := f.followerReg.GetTenant("tenant-tls"); err == nil {
+		t.Fatal("the check delivered the tenant's key")
+	}
+}
+
 // TestHandler_RealTLS_ProtocolNotNegotiatedRefusedBeforeDecode pins the
 // receiver's own check: an authenticated peer whose connection negotiated
 // h2, http/1.1 or no ALPN protocol at all reaches the handler but speaks no

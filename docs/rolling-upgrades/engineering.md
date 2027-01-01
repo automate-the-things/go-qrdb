@@ -96,10 +96,15 @@ handshake (alert 120), whichever of the two sends: there is no window in which
 both wire versions are spoken, although the two releases may be adjacent and
 run in one cluster. While the upgrade is under way a replica therefore gets no
 tenant key from a node on the other side of it, and a delivery to it succeeds
-once both ends run this release. The end of the upgrade sends nothing by
-itself: a key is delivered when a tenant's home group or a dedicated-Raft
-database is placed and when a replica is added or moved, so a delivery refused
-in between is made good by the next one to that replica.
+once both ends run this release. A key is delivered when a tenant's home group
+or a dedicated-Raft database is placed and when a replica is added or moved,
+and the end of the upgrade sends nothing by itself. Each of these therefore
+asks every node it would deliver to for its node key before it stores the
+placement (`Sender.CheckTenantKeyDelivery`). A node that shares no wire version
+refuses the operation with the `*clusterkeys.WireVersionError`, which names the
+node (`PeerNode`; gRPC and QUIC `FAILED_PRECONDITION`): that replica is not
+placed, and the operation is repeated once the named node runs this release. A
+node that does not answer does not refuse the operation.
 
 **Feature gate (clause (4)).** Each node advertises its features.
 `Gate.Enabled` is true only once a feature is activated cluster-wide (every
