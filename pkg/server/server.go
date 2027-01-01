@@ -1814,7 +1814,7 @@ func (s *Server) wireTenantReplicaHosts() {
 // there is no entry check to add to, and the service is left as it is.
 // wireSQLiteDropRelease installs on the database service the drop hook that
 // gives back the sqlite_databases slots of a dropped database (row #926) and
-// the slots of its collections. It runs before the provisioning wrapper hides the service's setter, and is a
+// the slots of its collections, and removes the account of its size. It runs before the provisioning wrapper hides the service's setter, and is a
 // no-op without a database registry or a tenant service.
 func (s *Server) wireSQLiteDropRelease() {
 	if s.opts.dbRegistry == nil {
@@ -1833,6 +1833,9 @@ func (s *Server) wireSQLiteDropRelease() {
 	}
 	if reg.collectionMeter != nil {
 		hook = collectionDropRelease{meter: reg.collectionMeter, kv: reg.KVService, next: hook}
+	}
+	if reg.accountant != nil {
+		hook = databaseAccountRelease{acct: reg.accountant, incarnation: reg.databaseIncarnation, next: hook}
 	}
 	if hook != nil {
 		db.SetDropHook(hook)

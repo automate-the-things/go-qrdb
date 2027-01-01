@@ -166,7 +166,7 @@ func (r *Reconciler) runOnce(ctx context.Context) {
 	}
 
 	for _, t := range tenants {
-		r.measureDatabases(t)
+		r.measureDatabases(ctx, t)
 		if !t.Volume || t.DataRoot == "" {
 			// Shared/prefix tenants rely on the flushed accumulator value
 			// (documented approximation; no per-tenant on-disk scan).
@@ -196,8 +196,11 @@ func (r *Reconciler) runOnce(ctx context.Context) {
 }
 
 // measureDatabases sets the account of each of t's databases that has a
-// directory of its own to the size of that directory.
-func (r *Reconciler) measureDatabases(t StorageTenant) {
+// directory of its own to the size of that directory, and persists the sizes.
+func (r *Reconciler) measureDatabases(ctx context.Context, t StorageTenant) {
+	if len(t.Databases) == 0 {
+		return
+	}
 	for _, db := range t.Databases {
 		err := r.cfg.Accountant.MeasureDatabase(t.ID, db.Account, func() (int64, error) { return dirSize(db.DataRoot) })
 		if err != nil {
@@ -206,6 +209,10 @@ func (r *Reconciler) measureDatabases(t StorageTenant) {
 				slog.String("data_root", db.DataRoot),
 				slog.Any("error", err))
 		}
+	}
+	if err := r.cfg.Accountant.FlushDatabases(ctx, t.ID); err != nil {
+		r.logger.Warn("quota reconciler: database size update failed",
+			slog.String("tenant_id", t.ID), slog.Any("error", err))
 	}
 }
 

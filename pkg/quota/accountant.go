@@ -29,12 +29,40 @@ type StorageQuotaFunc func(ctx context.Context, tenantID string) (*Quotas, error
 // negative delta decreases it (clamped to zero by the implementation).
 type StorageFlushFunc func(ctx context.Context, tenantID string, delta int64) error
 
+// DatabaseSizesFunc reads the durable size of each of a tenant's databases, by
+// account (see DatabaseAccount). A database without an entry has none.
+type DatabaseSizesFunc func(ctx context.Context, tenantID string) (map[string]int64, error)
+
+// DatabaseSizeChange is one change to the durable size of a database.
+type DatabaseSizeChange struct {
+	// Bytes is added to the size, which floors at zero. With Replace it is
+	// the size.
+	Bytes int64
+	// Replace sets the size to Bytes. Zero removes it.
+	Replace bool
+}
+
+// DatabaseSizesFlushFunc applies changes, by account, to the durable sizes of a
+// tenant's databases in one write, and returns every size as committed.
+type DatabaseSizesFlushFunc func(ctx context.Context, tenantID string, changes map[string]DatabaseSizeChange) (map[string]int64, error)
+
+// DatabaseListFunc returns the accounts of the databases a tenant has.
+type DatabaseListFunc func(ctx context.Context, tenantID string) ([]string, error)
+
 // AccountantConfig configures a storage-byte Accountant.
 type AccountantConfig struct {
 	// Quotas resolves a tenant's limits and persisted usage. Required.
 	Quotas StorageQuotaFunc
 	// Flush persists accumulated per-tenant byte deltas. Required.
 	Flush StorageFlushFunc
+	// DatabaseSizes reads and FlushDatabases changes the durable sizes of a
+	// tenant's databases. Without both, a database's account is held in
+	// memory alone.
+	DatabaseSizes  DatabaseSizesFunc
+	FlushDatabases DatabaseSizesFlushFunc
+	// ListDatabases lists a tenant's databases, so that a flush removes the
+	// account of a dropped one. nil leaves that to DropDatabase.
+	ListDatabases DatabaseListFunc
 	// Logger is used for best-effort warnings. nil falls back to slog.Default().
 	Logger *slog.Logger
 }
@@ -83,15 +111,8 @@ type Accountant struct {
 	tenants sync.Map // tenantID -> *storageCounter
 
 	// databases holds the account of each database whose size is limited,
-	// beside its tenant's. Flush does not persist it: the tenant's record
-	// has no count per database.
-	databases sync.Map // databaseAccountKey -> *storageCounter
-}
-
-// databaseAccountKey names one database's account.
-type databaseAccountKey struct {
-	tenantID string
-	database string
+	// beside its tenant's.
+	databases databaseAccounts
 }
 
 // NewAccountant creates an Accountant from cfg. It returns ErrNilQuotaFunc or
@@ -111,6 +132,12 @@ func NewAccountant(cfg AccountantConfig) (*Accountant, error) {
 		quotas: cfg.Quotas,
 		flush:  cfg.Flush,
 		logger: logger,
+		databases: databaseAccounts{
+			sizes:  cfg.DatabaseSizes,
+			flush:  cfg.FlushDatabases,
+			list:   cfg.ListDatabases,
+			logger: logger,
+		},
 	}, nil
 }
 
@@ -205,76 +232,6 @@ func (a *Accountant) SetBase(tenantID string, bytes int64) {
 	c.mu.Unlock()
 }
 
-// DatabaseAccount is the name of a database's account: its name and its
-// incarnation, so a database created again under a dropped one's name starts
-// with an account of its own.
-func DatabaseAccount(name, incarnation string) string {
-	return name + "\x00" + incarnation
-}
-
-// databaseCounter returns the counter of one database, creating it on first use.
-func (a *Accountant) databaseCounter(tenantID, database string) *storageCounter {
-	key := databaseAccountKey{tenantID: tenantID, database: database}
-	actual, _ := a.databases.LoadOrStore(key, &storageCounter{})
-	return actual.(*storageCounter) //nolint:errcheck // type assertion on a value this container only ever holds
-}
-
-// ReserveDatabase admits n bytes against the account of one database, as
-// Reserve does against its tenant's. A limit of 0 refuses the first byte and -1
-// is unlimited. n <= 0 is a no-op. It returns *ExceededError for
-// ResourceDatabaseSizeBytes when the database would grow past limit, and then
-// reserves nothing. The tenant's account is not touched.
-func (a *Accountant) ReserveDatabase(tenantID, database string, limit, n int64) error {
-	if n <= 0 {
-		return nil
-	}
-	c := a.databaseCounter(tenantID, database)
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	cur := c.effectiveLocked()
-	if limit != unlimited && cur+n > limit {
-		return &ExceededError{
-			TenantID: tenantID,
-			Resource: ResourceDatabaseSizeBytes,
-			Current:  cur,
-			Limit:    limit,
-		}
-	}
-	c.pending += n
-	return nil
-}
-
-// ReleaseDatabase takes n bytes off the account of one database: a reservation
-// whose write failed, or bytes a delete freed. n <= 0 is a no-op.
-func (a *Accountant) ReleaseDatabase(tenantID, database string, n int64) {
-	if n <= 0 {
-		return
-	}
-	c := a.databaseCounter(tenantID, database)
-	c.mu.Lock()
-	c.pending -= n
-	c.mu.Unlock()
-}
-
-// MeasureDatabase sets the account of one database to the size measure
-// returns. Bytes admitted or freed while measure runs stay counted on top of
-// it. An error of measure is returned and leaves the account as it was.
-func (a *Accountant) MeasureDatabase(tenantID, database string, measure func() (int64, error)) error {
-	c := a.databaseCounter(tenantID, database)
-	c.mu.Lock()
-	before := c.pending
-	c.mu.Unlock()
-	size, err := measure()
-	if err != nil {
-		return err
-	}
-	c.mu.Lock()
-	c.base = size
-	c.pending -= before
-	c.mu.Unlock()
-	return nil
-}
-
 // Usage returns the effective current usage (base+pending) the Accountant is
 // tracking for a tenant. It reports zero for tenants it has never seen.
 func (a *Accountant) Usage(tenantID string) int64 {
@@ -303,6 +260,9 @@ func (a *Accountant) Usage(tenantID string) int64 {
 // of that authoritative figure would double-count, so in that case Flush drops
 // the now-stale base advance and lets SetBase's value stand. A flush error skips
 // both mutations, leaving the delta pending for the next cycle.
+//
+// The accounts of databases are flushed in the same call, see
+// databaseAccounts.flushTenant.
 func (a *Accountant) Flush(ctx context.Context) {
 	a.tenants.Range(func(k, v any) bool {
 		tenantID := k.(string)   //nolint:errcheck // type assertion on a value this container only ever holds
@@ -332,4 +292,5 @@ func (a *Accountant) Flush(ctx context.Context) {
 		c.mu.Unlock()
 		return true
 	})
+	a.databases.flushAll(ctx)
 }

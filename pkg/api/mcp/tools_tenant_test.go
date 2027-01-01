@@ -462,6 +462,22 @@ func TestHandleTenantGet_CarriesRefusal(t *testing.T) {
 	}
 }
 
+func TestHandleTenantGet_LeavesOutDatabaseSizes(t *testing.T) {
+	info := &tenant.TenantInfo{ID: "acme", DatabaseSizes: map[string]int64{"one": 1}}
+	svc := newMockTenantService()
+	svc.getFn = func(context.Context, string) (*tenant.TenantInfo, error) { return info, nil }
+	result, err := handleTenantGet(svc, nil)(context.Background(), buildCallToolRequest(t, "qrdb_tenant_get", map[string]any{"id": "acme"}))
+	if err != nil || result.IsError {
+		t.Fatalf("handler = %v, %v", result, err)
+	}
+	if text := resultText(t, result); strings.Contains(text, "database_sizes") {
+		t.Errorf("wire output carries the accountant's record: %s", text)
+	}
+	if len(info.DatabaseSizes) != 1 {
+		t.Error("the service's record was changed")
+	}
+}
+
 func TestHandleTenantGet_NotFound(t *testing.T) {
 	svc := newMockTenantService()
 	svc.getFn = func(_ context.Context, _ string) (*tenant.TenantInfo, error) {

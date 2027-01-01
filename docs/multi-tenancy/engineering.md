@@ -495,10 +495,16 @@ type TenantFieldError struct{ Field, Reason string } // errclass.InvalidArgument
   `tenant.quota_reconcile_interval` (default `5m`), to correct drift.
 - **`MaxDatabaseSizeBytes` is held per database, beside the tenant's storage.**
   The same wrappers admit a write against both accounts, and a write one of
-  them refuses leaves nothing reserved in the other. A database's account is
-  held in the memory of the process that serves it and counts the writes that
-  process admits. `quota.Reconciler` measures a database that has a directory
-  of its own (`quota.StorageTenant.Databases`) on the same interval.
+  them refuses leaves nothing reserved in the other. The size of
+  each incarnation of a database is kept on its tenant's record
+  (`TenantInfo.DatabaseSizes`) and goes away with the database. The flush that
+  writes the tenant's usage adds what a process admitted to it
+  (`TenantService.ChangeDatabaseSizes`) and reads back what the other members
+  added, so a restart and another member's writes are seen within
+  `tenant.quota_reconcile_interval`; a flush that fails keeps its bytes for the
+  next one. `quota.Reconciler` measures a database that has a directory of its
+  own (`quota.StorageTenant.Databases`) on the same interval, and the measured
+  size replaces the one on the record.
 - **Tenant identity is sourced only from the authenticated mTLS identity**,
   never from a header or metadata field.
 - **An absent tenant is FOLDED at the boundary, never inferred at the

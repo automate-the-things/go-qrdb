@@ -2921,7 +2921,7 @@ func runStart(f *startFlags) (err error) {
 			// drift. Requires the tenant service (the quota.QuotaProvider + the
 			// Increment/Decrement usage mutator). The wrapper installs only for tenants
 			// with a positive limit, so unlimited/system workloads are unaffected.
-			quotaAccountant := buildQuotaAccountant(tenantSvcInst)
+			quotaAccountant := buildQuotaAccountant(tenantSvcInst, dbManager)
 
 			// The peer admin registry resolves a peer's admin URL from its Raft
 			// address: REST's leader forwarding proxies writes on a non-leader
@@ -3642,8 +3642,11 @@ func runStart(f *startFlags) (err error) {
 // tenant service, which supplies both the quota lookup (quota.QuotaProvider)
 // and the durable usage mutator (Increment/Decrement). Returns nil when the
 // tenant service is absent or is not a quota.QuotaProvider, in which case no
-// storage-byte enforcement is wired (unlimited behaviour).
-func buildQuotaAccountant(tenantSvc tenant.TenantServicer) *quota.Accountant {
+// storage-byte enforcement is wired (unlimited behaviour). The sizes of a
+// tenant's databases are kept on its record when the service can change them
+// there; dbs tells a flush which databases the tenant still has, and with nil
+// only their drop removes a size.
+func buildQuotaAccountant(tenantSvc tenant.TenantServicer, dbs *database.Manager) *quota.Accountant {
 	if tenantSvc == nil {
 		return nil
 	}
@@ -3651,7 +3654,7 @@ func buildQuotaAccountant(tenantSvc tenant.TenantServicer) *quota.Accountant {
 	if !ok {
 		return nil
 	}
-	acct, err := quota.NewAccountant(quota.AccountantConfig{
+	cfg := quota.AccountantConfig{
 		Quotas: provider.Quotas,
 		Flush: func(ctx context.Context, tenantID string, delta int64) error {
 			switch {
@@ -3666,12 +3669,46 @@ func buildQuotaAccountant(tenantSvc tenant.TenantServicer) *quota.Accountant {
 			}
 		},
 		Logger: slog.Default(),
-	})
+	}
+	if sizes, ok := tenantSvc.(databaseSizeChanger); ok {
+		cfg.DatabaseSizes = func(ctx context.Context, tenantID string) (map[string]int64, error) {
+			info, err := tenantSvc.GetTenant(ctx, tenantID)
+			if errors.Is(err, tenant.ErrTenantNotFound) {
+				return map[string]int64{}, nil // a tenant that is gone keeps no size
+			}
+			if err != nil {
+				return nil, err
+			}
+			return info.DatabaseSizes, nil
+		}
+		cfg.FlushDatabases = sizes.ChangeDatabaseSizes
+	}
+	if dbs != nil {
+		cfg.ListDatabases = func(ctx context.Context, tenantID string) ([]string, error) {
+			records, err := dbs.TenantRecords(ctx, tenantID)
+			if err != nil {
+				return nil, err
+			}
+			accounts := make([]string, len(records))
+			for i, record := range records {
+				accounts[i] = quota.DatabaseAccount(record.Name, record.Incarnation)
+			}
+			return accounts, nil
+		}
+	}
+	acct, err := quota.NewAccountant(cfg)
 	if err != nil {
 		slog.Error("storage-quota accountant init failed", slog.Any("error", err))
 		return nil
 	}
 	return acct
+}
+
+// databaseSizeChanger is the subset of the tenant service that keeps the sizes
+// of a tenant's databases on its record. The concrete tenant service
+// implementations satisfy it.
+type databaseSizeChanger interface {
+	ChangeDatabaseSizes(ctx context.Context, tenantID string, changes map[string]quota.DatabaseSizeChange) (map[string]int64, error)
 }
 
 // quotaUsageSetter is the subset of the tenant service the reconciler needs to

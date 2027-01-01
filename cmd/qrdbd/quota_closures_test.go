@@ -15,9 +15,13 @@ package main
 
 import (
 	"context"
+	"log/slog"
+	"maps"
 	"testing"
 
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
+	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/database/databasetest"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
@@ -35,7 +39,7 @@ func TestBuildQuotaAccountant_FlushDriveIncrementAndDecrement(t *testing.T) {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 
-	acct := buildQuotaAccountant(svc)
+	acct := buildQuotaAccountant(svc, nil)
 	if acct == nil {
 		t.Fatal("expected non-nil accountant")
 	}
@@ -73,6 +77,56 @@ func TestBuildQuotaAccountant_FlushDriveIncrementAndDecrement(t *testing.T) {
 	}
 }
 
+// TestBuildQuotaAccountant_KeepsDatabaseSizesOnTheRecord: a flush writes the
+// size of each database to its tenant's record, and removes the size of one the
+// manager no longer has.
+func TestBuildQuotaAccountant_KeepsDatabaseSizesOnTheRecord(t *testing.T) {
+	svc, _ := newReattachFixture(t)
+	ctx := context.Background()
+	if _, err := svc.CreateTenant(ctx, "qsize", "Quota Size", tenant.IsolationVolume, tenanttest.FirstAdmin()); err != nil {
+		t.Fatalf("CreateTenant: %v", err)
+	}
+	dbs := databasetest.NewManager(slog.New(slog.DiscardHandler), t.TempDir())
+	t.Cleanup(func() { _ = dbs.Close() })
+	tctx := tenant.WithTenantID(ctx, "qsize")
+	db, err := dbs.CreateForTenant(tctx, database.DatabaseConfig{TenantID: "qsize", Name: "one", Backend: database.BackendMemory})
+	if err != nil {
+		t.Fatalf("CreateForTenant: %v", err)
+	}
+	one, gone := quota.DatabaseAccount("one", db.Incarnation()), quota.DatabaseAccount("gone", "1")
+	if _, err := svc.ChangeDatabaseSizes(ctx, "qsize", map[string]quota.DatabaseSizeChange{one: {Bytes: 30}, gone: {Bytes: 5}}); err != nil {
+		t.Fatalf("ChangeDatabaseSizes: %v", err)
+	}
+
+	acct := buildQuotaAccountant(svc, dbs)
+	if acct == nil {
+		t.Fatal("expected non-nil accountant")
+	}
+	for _, account := range []string{one, gone} {
+		if err := acct.ReserveDatabase(ctx, "qsize", account, 100, 20); err != nil {
+			t.Fatalf("ReserveDatabase: %v", err)
+		}
+	}
+	if err := acct.ReserveDatabase(ctx, "qsize", one, 100, 51); err == nil {
+		t.Fatal("a write past the limit was admitted over the size on the record")
+	}
+	acct.Flush(ctx)
+	info, err := svc.GetTenant(ctx, "qsize")
+	if err != nil {
+		t.Fatalf("GetTenant: %v", err)
+	}
+	if want := map[string]int64{one: 50}; !maps.Equal(info.DatabaseSizes, want) {
+		t.Fatalf("sizes on the record = %v, want %v", info.DatabaseSizes, want)
+	}
+	// The accounts of a tenant that is gone are let go without an error.
+	if err := acct.ReserveDatabase(ctx, "absent", gone, 100, 20); err != nil {
+		t.Fatalf("ReserveDatabase: %v", err)
+	}
+	if err := acct.FlushDatabases(ctx, "absent"); err != nil {
+		t.Fatalf("FlushDatabases of a tenant that is gone: %v", err)
+	}
+}
+
 // TestBuildQuotaReconciler_RunOnceDrivesClosures exercises the Tenants and
 // SetUsage closures wired by buildQuotaReconciler. RunOnce enumerates the live
 // tenants, walks each volume tenant's data root, and writes the recomputed
@@ -85,7 +139,7 @@ func TestBuildQuotaReconciler_RunOnceDrivesClosures(t *testing.T) {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 
-	acct := buildQuotaAccountant(svc)
+	acct := buildQuotaAccountant(svc, nil)
 	if acct == nil {
 		t.Fatal("expected non-nil accountant")
 	}
@@ -129,7 +183,7 @@ func TestBuildQuotaReconciler_RunOnceWalksVolumeDataRoot(t *testing.T) {
 		t.Fatalf("LocalTenantDataRoot: %v", err)
 	}
 
-	acct := buildQuotaAccountant(svc)
+	acct := buildQuotaAccountant(svc, nil)
 	if acct == nil {
 		t.Fatal("expected non-nil accountant")
 	}

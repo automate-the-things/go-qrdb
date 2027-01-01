@@ -326,6 +326,28 @@ func setUsage(resource quota.Resource, value int64) tenantRecordMutation {
 	}
 }
 
+// changeDatabaseSizes is ChangeDatabaseSizes' write. A size floors at zero, and
+// one of zero has no entry.
+func changeDatabaseSizes(changes map[string]quota.DatabaseSizeChange) tenantRecordMutation {
+	return func(info *TenantInfo) (func(error), error) {
+		if info.DatabaseSizes == nil {
+			info.DatabaseSizes = make(map[string]int64, len(changes))
+		}
+		for database, change := range changes {
+			size := change.Bytes
+			if !change.Replace {
+				size += info.DatabaseSizes[database]
+			}
+			if size <= 0 {
+				delete(info.DatabaseSizes, database)
+				continue
+			}
+			info.DatabaseSizes[database] = size
+		}
+		return nil, nil
+	}
+}
+
 // errUsageMoved ends a raiseUsage whose counter changed since it was read.
 var errUsageMoved = errors.New("tenant: quota usage changed since it was read")
 

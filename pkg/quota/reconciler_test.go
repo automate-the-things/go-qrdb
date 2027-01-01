@@ -120,7 +120,7 @@ func TestReconciler_CorrectsADatabasesSize(t *testing.T) {
 	a := newTestAccountant(t, fu)
 	measured, other := DatabaseAccount("one", "1"), DatabaseAccount("two", "1")
 	for _, db := range []string{measured, other} {
-		if err := a.ReserveDatabase("acme", db, -1, 900); err != nil {
+		if err := a.ReserveDatabase(context.Background(), "acme", db, -1, 900); err != nil {
 			t.Fatalf("ReserveDatabase: %v", err)
 		}
 	}
@@ -138,7 +138,7 @@ func TestReconciler_CorrectsADatabasesSize(t *testing.T) {
 
 	for db, want := range map[string]int64{measured: 300, other: 900} {
 		var exceeded *ExceededError
-		if err := a.ReserveDatabase("acme", db, want, 1); !errors.As(err, &exceeded) || exceeded.Current != want {
+		if err := a.ReserveDatabase(context.Background(), "acme", db, want, 1); !errors.As(err, &exceeded) || exceeded.Current != want {
 			t.Errorf("account %q = %v, want %d bytes in use", db, err, want)
 		}
 	}
@@ -148,13 +148,13 @@ func TestMeasureDatabase_KeepsWhatLandsMeanwhileAndOnError(t *testing.T) {
 	a := newTestAccountant(t, newFakeUsage())
 	reserve := func(n int64) {
 		t.Helper()
-		if err := a.ReserveDatabase("acme", "one", -1, n); err != nil {
+		if err := a.ReserveDatabase(context.Background(), "acme", "one", -1, n); err != nil {
 			t.Fatalf("ReserveDatabase: %v", err)
 		}
 	}
 	used := func() int64 {
 		var exceeded *ExceededError
-		if err := a.ReserveDatabase("acme", "one", 0, 1); !errors.As(err, &exceeded) {
+		if err := a.ReserveDatabase(context.Background(), "acme", "one", 0, 1); !errors.As(err, &exceeded) {
 			t.Fatalf("ReserveDatabase at limit 0 = %v, want a refusal", err)
 		}
 		return exceeded.Current

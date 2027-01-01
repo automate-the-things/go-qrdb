@@ -87,7 +87,7 @@ func TestBuildQuotaReconciler_SystemTenantSkipped(t *testing.T) {
 		t.Fatalf("CreateTenant(system): %v", err)
 	}
 
-	acct := buildQuotaAccountant(svc)
+	acct := buildQuotaAccountant(svc, nil)
 	require.NotNil(t, acct, "buildQuotaAccountant must return non-nil for a quota-capable service")
 
 	rec := buildQuotaReconciler(acct, svc, qrdbconfig.TenantConfig{}, nil, nil)
@@ -284,7 +284,7 @@ func TestBuildQuotaReconciler_TenantsClosureListTenantsError(t *testing.T) {
 		listErr:            errors.New("test: list tenants intentionally failed"),
 	}
 
-	acct := buildQuotaAccountant(svc)
+	acct := buildQuotaAccountant(svc, nil)
 	require.NotNil(t, acct, "buildQuotaAccountant must return non-nil for a QuotaProvider")
 
 	rec := buildQuotaReconciler(acct, svc, qrdbconfig.TenantConfig{}, nil, nil)

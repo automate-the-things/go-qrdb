@@ -22,7 +22,7 @@ import (
 // TestBuildQuotaAccountant_NilTenantService verifies the nil-guard: no tenant
 // service means no storage-byte enforcement.
 func TestBuildQuotaAccountant_NilTenantService(t *testing.T) {
-	if acct := buildQuotaAccountant(nil); acct != nil {
+	if acct := buildQuotaAccountant(nil, nil); acct != nil {
 		t.Errorf("expected nil accountant for nil tenant service, got %v", acct)
 	}
 }
@@ -31,7 +31,7 @@ func TestBuildQuotaAccountant_NilTenantService(t *testing.T) {
 // does not satisfy quota.QuotaProvider (no Quotas(ctx,id) method) yields a nil
 // accountant — there is no quota lookup to enforce against.
 func TestBuildQuotaAccountant_NotQuotaProvider(t *testing.T) {
-	if acct := buildQuotaAccountant(&mockTenantServicer{}); acct != nil {
+	if acct := buildQuotaAccountant(&mockTenantServicer{}, nil); acct != nil {
 		t.Errorf("expected nil accountant for non-QuotaProvider tenant service, got %v", acct)
 	}
 }
@@ -40,7 +40,7 @@ func TestBuildQuotaAccountant_NotQuotaProvider(t *testing.T) {
 // TenantService is a QuotaProvider and yields a non-nil accountant.
 func TestBuildQuotaAccountant_RealService(t *testing.T) {
 	svc, _ := newReattachFixture(t)
-	if acct := buildQuotaAccountant(svc); acct == nil {
+	if acct := buildQuotaAccountant(svc, nil); acct == nil {
 		t.Error("expected non-nil accountant for a QuotaProvider tenant service")
 	}
 }
@@ -49,7 +49,7 @@ func TestBuildQuotaAccountant_RealService(t *testing.T) {
 // SetQuotaUsage disables the reconciler (returns nil).
 func TestBuildQuotaReconciler_NotSetter(t *testing.T) {
 	svc, _ := newReattachFixture(t)
-	acct := buildQuotaAccountant(svc)
+	acct := buildQuotaAccountant(svc, nil)
 	if acct == nil {
 		t.Fatal("precondition: accountant must be non-nil")
 	}
@@ -62,7 +62,7 @@ func TestBuildQuotaReconciler_NotSetter(t *testing.T) {
 // TenantService supports SetQuotaUsage and yields a non-nil reconciler.
 func TestBuildQuotaReconciler_RealService(t *testing.T) {
 	svc, _ := newReattachFixture(t)
-	acct := buildQuotaAccountant(svc)
+	acct := buildQuotaAccountant(svc, nil)
 	if acct == nil {
 		t.Fatal("precondition: accountant must be non-nil")
 	}
@@ -90,7 +90,7 @@ func TestBuildQuotaReconciler_NilAccountant_Error(t *testing.T) {
 // default and still produces a non-nil reconciler.
 func TestBuildQuotaReconciler_InvalidInterval(t *testing.T) {
 	svc, _ := newReattachFixture(t)
-	acct := buildQuotaAccountant(svc)
+	acct := buildQuotaAccountant(svc, nil)
 	if acct == nil {
 		t.Fatal("precondition: accountant must be non-nil")
 	}
