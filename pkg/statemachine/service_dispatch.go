@@ -14,6 +14,8 @@
 package statemachine
 
 import (
+	"fmt"
+
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
@@ -75,6 +77,28 @@ func applyIndexDrop(im IndexManager, payload []byte, revision uint64) (sm.Result
 // its Scan would read every match (SPEC row index-paging).
 const indexPageUnsupportedReason = "this state machine has no bounded index read"
 
+// refuseIndexPage returns the refusal of a page of the named index:
+// *index.NotFoundError when the manager's catalog does not hold it,
+// *index.PageUnsupportedError when it does, and the catalog's own error when
+// it cannot be read. A dropped or misspelled index is never reported as one
+// that exists and cannot be paged.
+func refuseIndexPage(im IndexManager, name string) error {
+	listed, err := im.List()
+	if err != nil {
+		return err
+	}
+	for _, entry := range listed {
+		have, ok := entry.(string)
+		if !ok {
+			return &IncompleteDataError{Reason: fmt.Sprintf("index catalog entry is a %T, not an index name", entry)}
+		}
+		if have == name {
+			return &index.PageUnsupportedError{IndexName: name, Reason: indexPageUnsupportedReason}
+		}
+	}
+	return &index.NotFoundError{Name: name}
+}
+
 // queryIndex handles read-only index queries during Lookup. It returns
 // the query result and true if the query type was recognized, or
 // (nil, false) if the query is not an index query.
@@ -98,7 +122,7 @@ func queryIndex(im IndexManager, query interface{}) (interface{}, bool, error) {
 		if im == nil {
 			return nil, true, &ServiceNotConfiguredError{Service: "index"}
 		}
-		return nil, true, &index.PageUnsupportedError{IndexName: q.IndexName, Reason: indexPageUnsupportedReason}
+		return nil, true, refuseIndexPage(im, q.IndexName)
 
 	case index.IndexListRequest:
 		if im == nil {

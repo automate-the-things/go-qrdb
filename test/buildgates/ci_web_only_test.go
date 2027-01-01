@@ -54,6 +54,8 @@ var webOnlySkipJobs = []string{
 	"integration-image",
 	// #2694: the whole-tree vet and secure-analyzer sweeps.
 	"lint-sweeps",
+	// #2783: the two reproducible builds and their comparison.
+	"reproducible-a", "reproducible-b", "reproducible-compare",
 }
 
 // webOnlyRunJobs are the jobs whose `if:` must never read web_only: a
@@ -162,7 +164,7 @@ func webOnlyProblems(wf ciWorkflow) []string {
 		problems = append(problems, ciGateJob+" tags test-typescript "+strconv.Quote(c.tier)+", not web")
 	}
 	for _, tag := range strings.Fields(wf.Env["GO_BUILD_TAGS"]) {
-		if tag == "desktop" || tag == "qrdbd_webui" {
+		if tag == "desktop" || tag == webUITag {
 			problems = append(problems, "GO_BUILD_TAGS holds "+tag+": a CI Go job embeds a frontend build, so a web-only pull request may not skip it")
 		}
 	}

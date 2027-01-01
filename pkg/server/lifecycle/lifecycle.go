@@ -1443,8 +1443,11 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	// whether a record value older binaries cannot read may be written yet;
 	// the cluster's feature gates come from the host instead.
 	var vectorOpts []service.VectorServiceOption
-	if gates, ok := infra.Host.(service.FeatureGatedHost); ok {
-		vectorOpts = append(vectorOpts, service.WithFeatureGates(gates))
+	switch host := infra.Host.(type) {
+	case service.FeatureGatedHost:
+		vectorOpts = append(vectorOpts, service.WithFeatureGates(host))
+	case dataFeatureRecorder:
+		vectorOpts = append(vectorOpts, service.WithFeatureGates(ungatedRecorder{host}))
 	}
 	vectorSvc, err := service.NewVectorService(
 		vectorStorage,
