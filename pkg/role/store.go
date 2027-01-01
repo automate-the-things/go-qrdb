@@ -76,8 +76,8 @@ var _ RoleServicer = (*kvRoleStore)(nil)
 // one request alone gives a name up. With a guarded batch the entry changes
 // in one step with the record, or while the record is as it was read. With
 // single keys the entry is claimed before the record is written and removed
-// after it, and the record is read once more before an entry is removed. That
-// read and the removal are two steps. An entry that one request cannot prove
+// after it, and a rename reads the record once more before it removes an entry.
+// That read and the removal are two steps. An entry that one request cannot prove
 // to be its own stays and is reported; GetRoleByName finds nothing under it.
 //
 // One index does NOT live here: the system-plane identity index that maps a
@@ -1027,15 +1027,24 @@ func errRepairOvertaken() *StoreError {
 // recordCarries reports whether the record of the role id is stored and
 // carries the name that nameKey indexes, and whether it is marked Deleting.
 func (s *kvRoleStore) recordCarries(ctx context.Context, id, nameKey string) (carried, deleting bool, err error) {
-	data, err := s.store.Get(ctx, primaryKey(id))
-	if err != nil || data == nil {
-		return false, false, err
-	}
-	var stored Role
-	if err := json.Unmarshal(data, &stored); err != nil {
+	stored, err := s.storedRole(ctx, id)
+	if err != nil || stored == nil {
 		return false, false, err
 	}
 	return nameIndexKey(stored.TenantID, stored.Name) == nameKey, stored.Deleting, nil
+}
+
+// storedRole reads the record of the role id. It is nil when there is none.
+func (s *kvRoleStore) storedRole(ctx context.Context, id string) (*Role, error) {
+	data, err := s.store.Get(ctx, primaryKey(id))
+	if err != nil || data == nil {
+		return nil, err
+	}
+	stored := &Role{}
+	if err := json.Unmarshal(data, stored); err != nil {
+		return nil, err
+	}
+	return stored, nil
 }
 
 // requireNameIndexHeldBy returns nil when nameKey points to r.ID,
@@ -1252,11 +1261,18 @@ func (s *kvRoleStore) putClaimedRename(ctx context.Context, base []byte, r *Role
 
 // releaseOldName removes old, the index entry of the name r has just given
 // up, as it was read before the record was written. An entry that pointed to
-// r then is still that one while the rule of kvRoleStore holds, because no
-// request claims a name that has an entry and no other one may remove it. The
-// record is read again all the same: when it carries the old name, the id and
-// the name were used again, and the entry is that role's and stays. An entry that was absent then and points to r now is either a repair's or
-// the claim of a later rename back to the name: it stays and is reported.
+// r then is removed on the bytes read, and only after a fresh read of the
+// record shows that the role is stored under another name: see
+// requireNameGivenUp. An entry that was absent then and points to r now is
+// either a repair's or the claim of a later rename back to the name. Every
+// entry that points to r and is not proven to be r's old one stays and is
+// reported. An entry that points to another role is that role's and stays.
+//
+// It runs on a store without a guarded batch, where one short window is left:
+// the read of the record and the removal are two steps, and a request claims
+// its name before it writes its record. An entry claimed for the same id and
+// name whose record that read does not show yet has the same bytes as the old
+// one and is removed in its place.
 func (s *kvRoleStore) releaseOldName(ctx context.Context, r *Role, old kvstore.Guard) error {
 	idBytes := []byte(r.ID)
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
@@ -1264,13 +1280,9 @@ func (s *kvRoleStore) releaseOldName(ctx context.Context, r *Role, old kvstore.G
 	var failures []error
 	switch {
 	case bytes.Equal(old.Value, idBytes):
-		again, _, err := s.recordCarries(rctx, r.ID, old.Key)
-		switch {
-		case err != nil:
+		if err := s.requireNameGivenUp(rctx, r.ID, old.Key); err != nil {
 			failures = []error{err}
-		case again:
-			failures = []error{&StoreError{Op: "update", Detail: "the role record carries the old name again"}}
-		default:
+		} else {
 			failures = s.releaseClaims(ctx, []string{old.Key}, idBytes)
 		}
 	case old.Value == nil:
@@ -1289,6 +1301,24 @@ func (s *kvRoleStore) releaseOldName(ctx context.Context, r *Role, old kvstore.G
 		Detail: "the role was renamed, but its old name index entry was not removed",
 		Err:    textOf(errors.Join(failures...)),
 	}, failures...)
+}
+
+// requireNameGivenUp returns nil when the record of the role id is stored and
+// carries another name than the one nameKey indexes. An absent record proves
+// nothing: a create claims the name before it writes the record, and its
+// claim holds the same id.
+func (s *kvRoleStore) requireNameGivenUp(ctx context.Context, id, nameKey string) error {
+	stored, err := s.storedRole(ctx, id)
+	switch {
+	case err != nil:
+		return err
+	case stored == nil:
+		return &StoreError{Op: "update", Detail: "the role record is gone, and the old name index entry may be another request's"}
+	case nameIndexKey(stored.TenantID, stored.Name) == nameKey:
+		return &StoreError{Op: "update", Detail: "the role record carries the old name again"}
+	default:
+		return nil
+	}
 }
 
 // entriesLeft reports a rename of r that ended with cause and left a name

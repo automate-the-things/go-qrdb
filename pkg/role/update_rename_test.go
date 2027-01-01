@@ -380,8 +380,10 @@ func TestDeleteRole_RenamedAfterItsRead(t *testing.T) {
 }
 
 // A delete reads the role under the name a. A rename to b commits, the delete
-// goes on, and a create takes the id and the name a again, all before the
-// rename removes the old entry. The created role is found under its name.
+// goes on, and a create asks for the id and the name a again, all before the
+// rename removes the old entry. The entry still holds the name, so the create
+// is refused. With the record gone nothing shows whose the entry is: it stays
+// and is reported.
 func TestUpdateRole_IDAndOldNameUsedAgainBeforeTheCleanup(t *testing.T) {
 	ctx := context.Background()
 	f := newRenameFixture(t, true)
@@ -412,14 +414,56 @@ func TestUpdateRole_IDAndOldNameUsedAgainBeforeTheCleanup(t *testing.T) {
 		createErr = f.reuse()
 		return swapped, err
 	}
-	if err := f.rename(f.svc, "b"); err != nil {
-		t.Errorf("UpdateRole: %v", err)
+	requireEntryLeft(t, f.rename(f.svc, "b"))
+	var exists *RoleNameExistsError
+	if !errors.As(createErr, &exists) {
+		t.Errorf("CreateRole = %v, want *RoleNameExistsError", createErr)
 	}
-	if createErr != nil {
-		// The old entry still held the name: it is free after the cleanup.
-		if err := f.reuse(); err != nil {
-			t.Fatalf("CreateRole after the cleanup: %v", err)
+	f.requireEntries(t, map[string]bool{"a": true, "b": false})
+}
+
+// requireEntryLeft asserts that err reports an index entry the rename left.
+func requireEntryLeft(t *testing.T, err error) {
+	t.Helper()
+	var reported *IndexCompensationError
+	if !errors.As(err, &reported) {
+		t.Errorf("UpdateRole = %v, want *IndexCompensationError", err)
+	}
+}
+
+// The role is gone once its rename is written, and a create of the same id has
+// claimed the old name and not written its record. The cleanup keeps that
+// claim, and the created role is found under its name.
+func TestUpdateRole_OldNameClaimedByACreateKeepsItsEntry(t *testing.T) {
+	ctx := context.Background()
+	f := newRenameFixture(t, true)
+	creating := &renameStore{memKVStore: f.kv.memKVStore, noBatch: true}
+	claimed, cleaned, created := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	creating.claim = func(_ context.Context, op func() (bool, error)) (bool, error) {
+		stored, err := op()
+		close(claimed)
+		<-cleaned
+		return stored, err
+	}
+	creator := &renameFixture{other: mustRoleStore(t, creating), role: f.role}
+
+	f.kv.swap = func(_ context.Context, op func() (bool, error)) (bool, error) {
+		swapped, err := op()
+		for _, key := range []string{
+			tenantIndexKey("acme", f.role.ID), nameIndexKey("acme", "a"), nameIndexKey("acme", "b"), primaryKey(f.role.ID),
+		} {
+			if err := f.kv.memKVStore.Delete(ctx, key); err != nil {
+				t.Errorf("Delete(%q): %v", key, err)
+			}
 		}
+		go func() { created <- creator.reuse() }()
+		<-claimed
+		return swapped, err
+	}
+	requireEntryLeft(t, f.rename(f.svc, "b"))
+	close(cleaned)
+	if err := <-created; err != nil {
+		t.Fatalf("CreateRole: %v", err)
 	}
 	f.requireEntries(t, map[string]bool{"a": true, "b": false})
 	requireNames(t, f.svc, f.role.ID, "a", "b")
