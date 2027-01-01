@@ -88,6 +88,7 @@ func TestQUICDEK_AfterClose(t *testing.T) {
 	_, checks["TenantDEKListKeys"] = tr.TenantDEKListKeys(ctx, &transport.TenantDEKRequest{})
 	_, checks["TenantDEKDisableKey"] = tr.TenantDEKDisableKey(ctx, &transport.TenantDEKKeyRequest{})
 	_, checks["TenantDEKDestroyKey"] = tr.TenantDEKDestroyKey(ctx, &transport.TenantDEKKeyRequest{})
+	_, checks["TenantDEKRewrapKey"] = tr.TenantDEKRewrapKey(ctx, &transport.TenantDEKRewrapKeyRequest{})
 	for method, err := range checks {
 		var ce *transport.ClosedError
 		if !errors.As(err, &ce) {

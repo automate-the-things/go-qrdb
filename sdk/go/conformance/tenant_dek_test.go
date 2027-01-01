@@ -97,6 +97,7 @@ func seedDEKIdentity(t *testing.T, n *node.Node) (roleID string) {
 		permission.DEKEncrypt, permission.DEKDecrypt, permission.DEKRewrap,
 		permission.DEKRotate, permission.DEKRetire, permission.DEKStatus,
 		permission.DEKCreate, permission.DEKList, permission.DEKDisable, permission.DEKDestroy,
+		permission.DEKRewrapKey,
 	)
 }
 
@@ -328,16 +329,24 @@ type dekCell struct {
 // with the "matrix" identity seeded by seed.
 func bootDEKCell(t *testing.T, tk transportKind, seed func(*testing.T, *node.Node) string) *dekCell {
 	t.Helper()
-	cell := &dekCell{t: t, keys: &recordingDEKKeyWrapProvider{}}
+	keys := &recordingDEKKeyWrapProvider{}
+	return bootDEKCellOn(t, tk, keys, keys, seed)
+}
+
+// bootDEKCellOn is bootDEKCell with the node's one key-wrap provider and the
+// node options given. keys holds what that provider recorded.
+func bootDEKCellOn(t *testing.T, tk transportKind, provider keywrap.Provider, keys *recordingDEKKeyWrapProvider, seed func(*testing.T, *node.Node) string, nodeOpts ...node.NodeOption) *dekCell {
+	t.Helper()
+	cell := &dekCell{t: t, keys: keys}
 	registry := keywrap.NewRegistry()
-	if err := registry.Register(keywrap.SoftwareProviderID, func() (keywrap.Provider, error) { return cell.keys, nil }); err != nil {
+	if err := registry.Register(provider.ProviderID(), func() (keywrap.Provider, error) { return provider, nil }); err != nil {
 		t.Fatalf("register key-wrap provider: %v", err)
 	}
 	var roleID string
 	cell.c = bootCellAs(t, tk, tenantid.System, []server.ServerOption{server.WithKeyWrapRegistry(registry)}, func(n *node.Node) {
 		cell.node = n
 		roleID = seed(t, n)
-	}).DEK()
+	}, nodeOpts...).DEK()
 	cell.ctx = boundedCtx(t)
 	if tk == embeddedTransport {
 		cell.ctx = tenant.WithTenantID(auth.WithIdentity(cell.ctx, &auth.Identity{
@@ -385,6 +394,11 @@ func (d *dekCell) disable(name string) (*transport.TenantDEKStatusResponse, erro
 func (d *dekCell) destroy(name string) (*transport.TenantDEKStatusResponse, error) {
 	d.t.Helper()
 	return checked(d, "destroy", d.c.TenantDEKDestroyKey, &transport.TenantDEKKeyRequest{KeyName: name})
+}
+
+func (d *dekCell) rewrapKey(name string, version uint64) (*transport.TenantDEKStatusResponse, error) {
+	d.t.Helper()
+	return checked(d, "rewrap key", d.c.TenantDEKRewrapKey, &transport.TenantDEKRewrapKeyRequest{KeyName: name, Version: version})
 }
 
 func (d *dekCell) encrypt(name, plaintext string) (*transport.TenantDEKEncryptResponse, error) {
@@ -664,6 +678,175 @@ func TestTenantDEK_NamedKeyPermissionsAreEnforcedOnEveryRemoteTransport(t *testi
 					}
 				}
 			}
+		})
+	}
+}
+
+// steppingKEKProviderID names steppingKEK in the node's key-wrap registry. It
+// is not the built-in one, so a keyring that ignored node.WithDEKProviderID
+// could not wrap a key at all.
+const steppingKEKProviderID = "stepping-kek"
+
+// steppingKEK is a recording keywrap.Provider whose key-encryption key a test
+// moves on. A wrapped key opens only under the reference it was wrapped under,
+// and not at all once that reference is withdrawn.
+type steppingKEK struct {
+	recordingDEKKeyWrapProvider
+
+	kekMu     sync.Mutex
+	current   string
+	withdrawn map[string]bool
+}
+
+func newSteppingKEK(first string) *steppingKEK {
+	return &steppingKEK{current: first, withdrawn: map[string]bool{}}
+}
+
+func (*steppingKEK) ProviderID() string { return steppingKEKProviderID }
+
+// keyRef is the node.WithDEKKeyRef function: the reference in use now.
+func (p *steppingKEK) keyRef(tenantID string) string {
+	p.kekMu.Lock()
+	defer p.kekMu.Unlock()
+	return p.current + "/" + tenantID
+}
+
+// advance makes next the reference new wrappings use.
+func (p *steppingKEK) advance(next string) {
+	p.kekMu.Lock()
+	defer p.kekMu.Unlock()
+	p.current = next
+}
+
+// withdraw makes every key wrapped under keyRef unopenable.
+func (p *steppingKEK) withdraw(keyRef string) {
+	p.kekMu.Lock()
+	defer p.kekMu.Unlock()
+	p.withdrawn[keyRef] = true
+}
+
+func (p *steppingKEK) Wrap(ctx context.Context, keyRef string, raw []byte) ([]byte, error) {
+	wrapped, err := p.recordingDEKKeyWrapProvider.Wrap(ctx, keyRef, raw)
+	if err != nil {
+		return nil, err
+	}
+	return append([]byte(keyRef+"|"), wrapped...), nil
+}
+
+func (p *steppingKEK) Unwrap(ctx context.Context, keyRef string, wrapped []byte) ([]byte, error) {
+	p.kekMu.Lock()
+	gone := p.withdrawn[keyRef]
+	p.kekMu.Unlock()
+	if gone {
+		return nil, fmt.Errorf("stepping KEK: %q is withdrawn", keyRef)
+	}
+	body, ok := bytes.CutPrefix(wrapped, []byte(keyRef+"|"))
+	if !ok {
+		return nil, fmt.Errorf("stepping KEK: the key was not wrapped under %q", keyRef)
+	}
+	return p.recordingDEKKeyWrapProvider.Unwrap(ctx, keyRef, body)
+}
+
+// assertWrappedUnder fails unless version 1 of the key st describes names
+// steppingKEK and keyRef.
+func assertWrappedUnder(t *testing.T, tk transportKind, op string, st *transport.TenantDEKStatusResponse, err error, keyRef string) {
+	t.Helper()
+	if err != nil || len(st.Versions) == 0 || st.Versions[0].Version != 1 ||
+		st.Versions[0].ProviderID != steppingKEKProviderID || st.Versions[0].KeyRef != keyRef {
+		t.Fatalf("%s: %s = %+v, %v; want version 1 under %q", tk, op, st, err, keyRef)
+	}
+}
+
+// TestTenantDEK_RewrapKeyKeepsOldCiphertextsOnEveryTransport: replacing the
+// wrapping of version 1, of a named key and of the default keyring, moves that
+// version to the key reference in use now. Its old ciphertexts still decrypt
+// once the old reference is gone, so the replacement holds the same key.
+func TestTenantDEK_RewrapKeyKeepsOldCiphertextsOnEveryTransport(t *testing.T) {
+	const oldRef, newRef = "kek-1/" + tenantid.System, "kek-2/" + tenantid.System
+	for _, tk := range transportKinds {
+		t.Run(string(tk), func(t *testing.T) {
+			kek := newSteppingKEK("kek-1")
+			d := bootDEKCellOn(t, tk, kek, &kek.recordingDEKKeyWrapProvider, seedDEKIdentity,
+				node.WithDEKProviderID(steppingKEKProviderID), node.WithDEKKeyRef(kek.keyRef))
+			if _, err := d.create("billing"); err != nil {
+				t.Fatalf("%s: create: %v", tk, err)
+			}
+			names := []string{"billing", ""}
+			sealed := map[string][]byte{}
+			for _, name := range names {
+				sealed[name] = d.mustSeal(name, "under "+name)
+				st, err := d.status(name)
+				assertWrappedUnder(t, tk, "status before", st, err, oldRef)
+			}
+
+			kek.advance("kek-2")
+			for _, name := range names {
+				st, err := d.rewrapKey(name, 1)
+				assertWrappedUnder(t, tk, "rewrap key", st, err, newRef)
+				if st.TenantID != tenantid.System || st.KeyName != name || st.CurrentVersion != 1 || len(st.Versions) != 1 {
+					t.Errorf("%s: rewrap key of %q = %+v, want its one version", tk, name, st)
+				}
+				st, err = d.status(name)
+				assertWrappedUnder(t, tk, "status after", st, err, newRef)
+			}
+
+			kek.withdraw(oldRef)
+			for _, name := range names {
+				d.assertOpens(name, sealed[name], "under "+name)
+				d.assertOpens(name, d.mustSeal(name, "later"), "later")
+				if st, err := d.rewrapKey(name, 9); err == nil {
+					t.Errorf("%s: rewrap key of %q accepted a version that does not exist: %+v", tk, name, st)
+				}
+			}
+		})
+	}
+}
+
+// TestTenantDEK_RewrapKeyPermissionIsEnforcedOnEveryRemoteTransport:
+// replacing a wrapping needs dek:rewrap-key. Every other keyring permission
+// together does not grant it, and it grants none of them, dek:rewrap of a
+// ciphertext included.
+func TestTenantDEK_RewrapKeyPermissionIsEnforcedOnEveryRemoteTransport(t *testing.T) {
+	seedWith := func(grants ...permission.Permission) func(*testing.T, *node.Node) string {
+		return func(t *testing.T, n *node.Node) string {
+			t.Helper()
+			ctx := tenant.WithTenantID(boundedCtx(t), tenantid.System)
+			if _, err := n.Services().DEK.CreateKey(ctx, tenantid.System, "seeded"); err != nil {
+				t.Fatalf("seed key: %v", err)
+			}
+			return seedDEKIdentityWith(t, n, grants...)
+		}
+	}
+	assertRBACRefusal := func(t *testing.T, tk transportKind, verb string, err error) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), "cannot "+verb+" on dek") {
+			t.Errorf("%s: %s: err = %v, want the RBAC refusal", tk, verb, err)
+		}
+	}
+	for _, tk := range transportKinds {
+		if !tk.remote() {
+			continue
+		}
+		t.Run(string(tk), func(t *testing.T) {
+			without := bootDEKCell(t, tk, seedWith(
+				permission.DEKEncrypt, permission.DEKDecrypt, permission.DEKRewrap,
+				permission.DEKRotate, permission.DEKRetire, permission.DEKStatus,
+				permission.DEKCreate, permission.DEKList, permission.DEKDisable, permission.DEKDestroy,
+			))
+			if _, err := without.status("seeded"); err != nil {
+				t.Fatalf("%s: status with its permission: %v", tk, err)
+			}
+			_, err := without.rewrapKey("seeded", 1)
+			assertRBACRefusal(t, tk, "rewrap-key", err)
+
+			only := bootDEKCell(t, tk, seedWith(permission.DEKRewrapKey))
+			if st, err := only.rewrapKey("seeded", 1); err != nil || st.KeyName != "seeded" {
+				t.Errorf("%s: rewrap key with dek:rewrap-key = %+v, %v", tk, st, err)
+			}
+			_, err = checked(only, "rewrap", only.c.TenantDEKRewrap, &transport.TenantDEKRewrapRequest{Ciphertext: []byte("x")})
+			assertRBACRefusal(t, tk, "rewrap", err)
+			_, err = only.status("seeded")
+			assertRBACRefusal(t, tk, "status", err)
 		})
 	}
 }

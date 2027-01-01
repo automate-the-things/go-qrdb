@@ -150,6 +150,20 @@ func (t *Transport) TenantDEKDestroyKey(ctx context.Context, req *transport.Tena
 	return &resp, nil
 }
 
+// TenantDEKRewrapKey calls qrdb_dek_rewrap_key.
+func (t *Transport) TenantDEKRewrapKey(ctx context.Context, req *transport.TenantDEKRewrapKeyRequest) (*transport.TenantDEKStatusResponse, error) {
+	if req == nil {
+		return nil, &transport.RequestError{Method: "TenantDEKRewrapKey", Err: &transport.NilRequestError{}}
+	}
+	args := dekKeyArgs(req.TenantID, req.KeyName)
+	args["version"] = req.Version
+	var resp transport.TenantDEKStatusResponse
+	if err := t.jsonTool(ctx, "TenantDEKRewrapKey", "qrdb_dek_rewrap_key", args, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
 // jsonTool calls a tool answering with a JSON body (the keyring and ABAC
 // policy tools) and decodes that body into dest.
 func (t *Transport) jsonTool(ctx context.Context, method, tool string, args map[string]any, dest any) error {
