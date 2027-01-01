@@ -309,6 +309,71 @@ func TestTSWrite_FailedWriteKeepsNoMetric(t *testing.T) {
 	}
 }
 
+// unguardedUsage refuses every change of the usage record that carries a
+// write guard, as a shard does that does not hold the guard's key.
+type unguardedUsage struct {
+	QuotaUsageRecorder
+	quotaUsageCounter
+}
+
+var errGuardedUsage = errors.New("the usage record was written under the data write's guard")
+
+func (u unguardedUsage) IncrementQuotaUsage(ctx context.Context, tenantID string, resource quota.Resource, n int64) (*tenant.TenantInfo, error) {
+	if !WriteGuardFrom(ctx).IsZero() {
+		return nil, errGuardedUsage
+	}
+	return u.QuotaUsageRecorder.IncrementQuotaUsage(ctx, tenantID, resource, n)
+}
+
+func (u unguardedUsage) DecrementQuotaUsage(ctx context.Context, tenantID string, resource quota.Resource, n int64) (*tenant.TenantInfo, error) {
+	if !WriteGuardFrom(ctx).IsZero() {
+		return nil, errGuardedUsage
+	}
+	return u.QuotaUsageRecorder.DecrementQuotaUsage(ctx, tenantID, resource, n)
+}
+
+func (u unguardedUsage) CountQuotaUsage(ctx context.Context, tenantID string, resource quota.Resource, count func(context.Context) (int64, error)) error {
+	if !WriteGuardFrom(ctx).IsZero() {
+		return errGuardedUsage
+	}
+	return u.quotaUsageCounter.CountQuotaUsage(ctx, tenantID, resource, count)
+}
+
+// TestTSWrite_GuardStaysOnTheDataWrite: a write in a database that can be
+// dropped carries the drop guard to its own shard alone, and the tenant's
+// usage record is written without it.
+func TestTSWrite_GuardStaysOnTheDataWrite(t *testing.T) {
+	m := newMeteredMetrics(t, 2)
+	q := *m.quota.Load()
+	counter, ok := q.usage.(quotaUsageCounter)
+	if !ok {
+		t.Fatal("the tenant service counts no usage")
+	}
+	q.usage = unguardedUsage{q.usage, counter}
+	m.quota.Store(&q)
+	guard, err := DropFenceGuard("acme", "app", "")
+	if err != nil {
+		t.Fatalf("DropFenceGuard: %v", err)
+	}
+	ctx := WithWriteGuard(m.ctx, guard)
+	var answer error
+	m.host.syncProposeFn = func(_ context.Context, _ uint64, cmd []byte) (sm.Result, error) {
+		if c, err := protocol.DecodeCommand(cmd); err != nil || c.Op != protocol.OpGuarded {
+			t.Errorf("the data write was proposed without its guard: %v", err)
+		}
+		return sm.Result{}, answer
+	}
+	if err := m.Write(ctx, "cpu", 1, tsLimitNow, nil); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	m.wantUsage(t, 1)
+	answer = markNotStored(errors.New("refused"))
+	if err := m.Write(ctx, "mem", 1, tsLimitNow, nil); !errors.Is(err, answer) {
+		t.Fatalf("write = %v, want the shard's refusal", err)
+	}
+	m.wantUsage(t, 1)
+}
+
 // TestTSWrite_FirstWritesAtOnceTakeOneUnit: of many first writes of one
 // metric through one service, one takes the unit.
 func TestTSWrite_FirstWritesAtOnceTakeOneUnit(t *testing.T) {

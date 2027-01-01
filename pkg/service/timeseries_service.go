@@ -285,6 +285,7 @@ func (s *TimeSeriesService) metricListed(ctx context.Context, metric string) (bo
 // using them: two nodes that create one metric at the same moment leave such
 // a unit, and so does a write that was lost.
 func (s *TimeSeriesService) reserveMetrics(ctx context.Context, q *metricQuota, tenantID string, n int64) error {
+	ctx = usageContext(ctx)
 	held, counted, err := s.countMetrics(ctx, q, tenantID)
 	if err != nil {
 		return err
@@ -310,6 +311,13 @@ func (s *TimeSeriesService) reserveMetrics(ctx context.Context, q *metricQuota, 
 		return cerr
 	}
 	return takeMetrics(ctx, q, tenantID, n)
+}
+
+// usageContext returns ctx without the write guard of the data write. The
+// guard compares keys of the shard that write goes to, and the tenant's usage
+// record is in another one; the data write itself still carries it.
+func usageContext(ctx context.Context) context.Context {
+	return context.WithValue(ctx, writeGuardKey{}, WriteGuard{})
 }
 
 // takeMetrics records n more metrics against the tenant's limit.
@@ -347,7 +355,7 @@ func (s *TimeSeriesService) releaseMetrics(ctx context.Context, n int64) {
 	if q == nil || n == 0 {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), metricReleaseTimeout)
+	ctx, cancel := context.WithTimeout(usageContext(context.WithoutCancel(ctx)), metricReleaseTimeout)
 	defer cancel()
 	_, _ = q.usage.DecrementQuotaUsage(ctx, tenantID, quota.ResourceTSMetrics, n)
 }

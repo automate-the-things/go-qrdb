@@ -20,16 +20,36 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/placement"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
+// namedPlacements answers an empty database name from the placement table, as
+// a cluster's source does, and the table refuses that name.
+type namedPlacements struct{ raftDatabaseInfoSource }
+
+func (n namedPlacements) databaseInfo(tenantID, db string, ignoreFence bool) (shardID uint64, dataDir string, ok bool) {
+	if db == "" {
+		return 0, "", true
+	}
+	return n.raftDatabaseInfoSource.databaseInfo(tenantID, db, ignoreFence)
+}
+
+func (n namedPlacements) placementInfo(tenantID, db string) (*placement.Placement, bool, error) {
+	if db == "" {
+		return nil, false, placement.ErrEmptyDatabase
+	}
+	return n.raftDatabaseInfoSource.placementInfo(tenantID, db)
+}
+
 // TestMetricQuota_DedicatedRaftShard: a shard attached before any registry
 // exists holds its tenant's limit once the registry serves it.
 func TestMetricQuota_DedicatedRaftShard(t *testing.T) {
 	f, reg, src := newRaftFactory(t)
+	f.dbInfo = namedPlacements{src}
 	ctx := tenant.WithTenantID(context.Background(), "rq")
 	dataRoot, _ := registerVolumeTenant(t, reg, "rq")
 	src.add("rq", "app", 1000, dataRoot)
@@ -39,7 +59,7 @@ func TestMetricQuota_DedicatedRaftShard(t *testing.T) {
 	store := newFakeTenantStore()
 	store.add(&tenant.TenantInfo{ID: "rq", IsolationType: tenant.IsolationRaft, Quotas: &quota.Quotas{MaxTSMetrics: new(int64(1))}})
 	rr := newRESTRegistry(NewDatabaseServiceRegistry("system"), reg, tenantid.System,
-		WithTenantServicer(usageTenantStore{store}), withRaftBackendFactory(f))
+		WithTenantServicer(countingTenantStore{usageTenantStore{store}}), withRaftBackendFactory(f))
 	rr.catalog = raftCatalogStub{tenantID: "rq", db: "app"}
 
 	svc, err := rr.TimeSeriesService("rq", "app")
