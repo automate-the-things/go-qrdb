@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/dek"
+	"github.com/jeremyhahn/go-qrdb/pkg/dek/dektest"
 	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
@@ -44,40 +45,9 @@ func (d dekStores) Resolve(_ context.Context, tenantID string) (kvstore.KVStore,
 	return s, nil
 }
 
-// newDEKServer is a REST server over the production keyring service.
-// fakeDEKKeyWrapProvider is a same-shaped keywrap.Provider test double --
-// it "wraps" by copying bytes verbatim, the identical shape
-// pkg/keywrap's own fakeHardwareProvider test double uses.
-type fakeDEKKeyWrapProvider struct{}
-
-func (fakeDEKKeyWrapProvider) ProviderID() string { return keywrap.SoftwareProviderID }
-
-func (fakeDEKKeyWrapProvider) Wrap(_ context.Context, _ string, dek []byte) ([]byte, error) {
-	out := make([]byte, len(dek))
-	copy(out, dek)
-	return out, nil
-}
-
-func (fakeDEKKeyWrapProvider) Unwrap(_ context.Context, _ string, wrapped []byte) ([]byte, error) {
-	out := make([]byte, len(wrapped))
-	copy(out, wrapped)
-	return out, nil
-}
-
-// testDEKKeyWrapRegistry returns a Registry whose "software" entry is
-// fakeDEKKeyWrapProvider, so a test gets a fully working DEK keyring with
-// no filesystem key directory.
-func testDEKKeyWrapRegistry() keywrap.Registry {
-	r := keywrap.NewRegistry()
-	_ = r.Register(keywrap.SoftwareProviderID, func() (keywrap.Provider, error) {
-		return fakeDEKKeyWrapProvider{}, nil
-	})
-	return r
-}
-
 func newDEKServer(t *testing.T) *Server {
 	t.Helper()
-	keyring, err := dek.NewKeyring(dekStores{}, dek.WithKeyWrapRegistry(testDEKKeyWrapRegistry()))
+	keyring, err := dek.NewKeyring(dekStores{}, dek.WithKeyWrapRegistry(dektest.KeyWrapRegistry()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -294,7 +264,7 @@ func TestHandleDEKCreateKey_ErrorClasses(t *testing.T) {
 	var key transport.TenantDEKKey
 	dekDecode(t, dekDo(t, s, http.MethodPost, "/v1/dek/keys/create", transport.TenantDEKKeyRequest{KeyName: "payments"}), &key)
 
-	keyring, err := dek.NewKeyring(dekStores{}, dek.WithKeyWrapRegistry(testDEKKeyWrapRegistry()))
+	keyring, err := dek.NewKeyring(dekStores{}, dek.WithKeyWrapRegistry(dektest.KeyWrapRegistry()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -403,7 +373,7 @@ func TestHandleDEKDestroyKey_StatusShowsTheTombstone(t *testing.T) {
 func TestHandleDEKDisableKeyAndDestroyKey_ErrorClasses(t *testing.T) {
 	s := newDEKServer(t)
 	dekDecode(t, dekDo(t, s, http.MethodPost, "/v1/dek/keys/create", transport.TenantDEKKeyRequest{KeyName: "payments"}), &transport.TenantDEKKey{})
-	keyring, err := dek.NewKeyring(dekStores{}, dek.WithKeyWrapRegistry(testDEKKeyWrapRegistry()))
+	keyring, err := dek.NewKeyring(dekStores{}, dek.WithKeyWrapRegistry(dektest.KeyWrapRegistry()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -463,7 +433,7 @@ func TestHandleDEKDisableKeyAndDestroyKey_ErrorClasses(t *testing.T) {
 // racingKeyWrapProvider runs race once, inside the next Wrap: between the
 // keyring's read of the record and its write.
 type racingKeyWrapProvider struct {
-	fakeDEKKeyWrapProvider
+	dektest.KeyWrapProvider
 	race func()
 }
 
@@ -472,7 +442,7 @@ func (p *racingKeyWrapProvider) Wrap(ctx context.Context, keyRef string, key []b
 		p.race = nil
 		race()
 	}
-	return p.fakeDEKKeyWrapProvider.Wrap(ctx, keyRef, key)
+	return p.KeyWrapProvider.Wrap(ctx, keyRef, key)
 }
 
 // TestHandleDEKRewrapKey_LostGuardIs409 changes the record while a rewrap is
@@ -523,7 +493,7 @@ func TestHandleDEKRewrapKey_ErrorClasses(t *testing.T) {
 		dekDecode(t, dekDo(t, s, http.MethodPost, "/v1/dek/keys/create", transport.TenantDEKKeyRequest{KeyName: name}), &transport.TenantDEKKey{})
 	}
 	dekDecode(t, dekDo(t, s, http.MethodPost, "/v1/dek/keys/destroy", transport.TenantDEKKeyRequest{KeyName: "gone"}), &transport.TenantDEKStatusResponse{})
-	keyring, err := dek.NewKeyring(dekStores{}, dek.WithKeyWrapRegistry(testDEKKeyWrapRegistry()))
+	keyring, err := dek.NewKeyring(dekStores{}, dek.WithKeyWrapRegistry(dektest.KeyWrapRegistry()))
 	if err != nil {
 		t.Fatal(err)
 	}

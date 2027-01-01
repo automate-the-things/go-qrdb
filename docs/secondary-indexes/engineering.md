@@ -386,7 +386,14 @@ replays unchanged (#1649; `TestEmbeddedKVStore_GuardedBatchUniqueCompoundTuple`)
   records its definition in the index catalog (`Catalog`), and at once on a
   standalone or embedded store; `MVCCEngine` ignores `KeyOrder` on a create
   without `Catalog`, so the definition and the rebuilt entries commit
-  together in the apply batch. The MVCC catalog record is the definition the
+  together in the apply batch. Until both `index-catalog` and
+  `index-key-order` are enabled, the service proposes no create of a new name,
+  text or numeric: it refuses it with the retryable `*feature.NotActiveError`,
+  since a create without a catalog record builds an index a restarted or
+  recovered member does not have. A create naming an index the shard already
+  holds at that value type is answered as at any other time.
+  `kvStoreAdapter.RegisterEntityIndexes` waits up to 30 seconds for the
+  features and then returns the refusal, which is not a permanent one. The MVCC catalog record is the definition the
   create applied, so a restored index keeps the encoding it was written at and
   is never read in the new one before a create rebuilds it. The Pebble state
   machine records a key-order create's definition in the same catalog keys,
@@ -429,6 +436,16 @@ replays unchanged (#1649; `TestEmbeddedKVStore_GuardedBatchUniqueCompoundTuple`)
   single-field indexes are advertised to the planner with their `FieldType`;
   a compound index with a numeric member is not advertised, because
   `EntityIndex` has no per-member value type.
+- **No time value is looked up in a single-field index.** `pkg/dao.isTimeType` marks
+  `time.Time` and `*time.Time` fields, whose index holds JSON text that is not
+  in time order. `buildCatalog` does not advertise them, and `answersByScan`
+  sends an index verb given a time value to `scanKeys`, which filters the
+  records with the planner's evaluator. A store that refused the indexes still
+  answers the verb with `kvstore.ErrIndexUnsupported`.
+  `TestDAO_IndexedTimeAnswersAsFullScan` asks every operator of an
+  indexed time field and of an unindexed one holding the same value. The
+  compound verbs (`QueryByCompoundIndex`, `ScanByCompoundIndex`) do not scan:
+  they pass a time to the store as text.
 - **A consumed range predicate is answered exactly by the scan.** The planner
   does not post-filter the predicate a scan plan consumes, so
   `planner.Plan.RangeStartExclusive` (`>`) and `RangeEndExclusive` (`<`) are
@@ -641,6 +658,7 @@ copies and so proves the measurement can fail).
 | `IndexCreate` for a name that exists under the same owner | idempotent success, decided on apply; a create asking for a different value type (`numeric`) rebuilds the index, and one diverging only in field or uniqueness is a no-op (the original wins) | n/a |
 | `IndexCreate` or `IndexDrop` for a name another owner holds | `*index.OwnershipError` (409 / `FAILED_PRECONDITION`) | **yes** — refused on apply, never adopted |
 | `IndexCreate` for a new name when the shard already holds `index.max_indexes` indexes | `*service.IndexLimitError` (429 / `RESOURCE_EXHAUSTED`) | **yes** — refused at apply, nothing written |
+| `IndexCreate` for a new name before the group has enabled `index-catalog` and `index-key-order` | `*feature.NotActiveError` (503 / `UNAVAILABLE`), retryable; an entity registration waits up to 30 seconds first | **yes** — nothing is proposed |
 | Query or scan against an unknown index | not-found | **yes** — never silently falls back to a full scan |
 | Unique constraint violated on entity write | write refused | **yes** |
 | Unknown field in `Where` | parse error | **yes** |
@@ -768,4 +786,4 @@ is not enforced. A standalone node gates nothing and carries it at once.
 
 ## Integration testing
 
-`make integration-test-secondary-indexes` runs this feature's self-spawned integration tests: `index_cli_test.go`. The per-transport accounting, including every gap, is the `secondary-indexes` row of [test/integration/COVERAGE.md](../../test/integration/COVERAGE.md).
+`make integration-test-secondary-indexes` runs this feature's self-spawned integration tests: `index_cli_test.go`, `dao_cluster_test.go` and `index_restart_test.go` (a member of a three-node cluster restarts while the others take writes, and answers the same index queries and unique refusals as they do before any create is sent again). The per-transport accounting, including every gap, is the `secondary-indexes` row of [test/integration/COVERAGE.md](../../test/integration/COVERAGE.md).

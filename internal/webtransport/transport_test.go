@@ -222,6 +222,21 @@ func TestClientClosesConnectionForInvalidSessionID(t *testing.T) {
 	}
 }
 
+// doneObservedContext sends on observed each time Done is called, which is
+// when a goroutine starts to wait on the context.
+type doneObservedContext struct {
+	context.Context
+	observed chan struct{}
+}
+
+func (c *doneObservedContext) Done() <-chan struct{} {
+	select {
+	case c.observed <- struct{}{}:
+	case <-c.Context.Done():
+	}
+	return c.Context.Done()
+}
+
 func TestClientWaitForSettingsTimeout(t *testing.T) {
 	ln, err := quic.ListenAddr("localhost:0", tlsConf, &quic.Config{EnableDatagrams: true, EnableStreamResetPartialDelivery: true})
 	require.NoError(t, err)
@@ -236,10 +251,29 @@ func TestClientWaitForSettingsTimeout(t *testing.T) {
 		connChan <- conn
 	}()
 
-	ctx, cancel := context.WithCancelCause(context.Background())
-	errChan := make(chan error)
+	cancelCtx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	ctx := &doneObservedContext{Context: cancelCtx, observed: make(chan struct{}, 1)}
+	errChan := make(chan error, 1)
 	go func() {
-		d := webtransport.Transport{TLSClientConfig: &tls.Config{RootCAs: certPool}}
+		d := webtransport.Transport{
+			TLSClientConfig: &tls.Config{RootCAs: certPool},
+			// The dial goes on only once the handshake is complete, so its own
+			// wait for the handshake ends at once and the next wait on its
+			// context is the one for SETTINGS.
+			DialAddr: func(_ context.Context, addr string, tlsCfg *tls.Config, cfg *quic.Config) (*quic.Conn, error) {
+				conn, err := quic.DialAddrEarly(cancelCtx, addr, tlsCfg, cfg)
+				if err != nil {
+					return nil, err
+				}
+				select {
+				case <-conn.HandshakeComplete():
+					return conn, nil
+				case <-conn.Context().Done():
+					return nil, context.Cause(conn.Context())
+				}
+			},
+		}
 		rsp, _, err := d.Dial(ctx, fmt.Sprintf("https://localhost:%d", ln.Addr().(*net.UDPAddr).Port), nil)
 		if rsp != nil {
 			_ = rsp.Body.Close()
@@ -247,20 +281,36 @@ func TestClientWaitForSettingsTimeout(t *testing.T) {
 		errChan <- err
 	}()
 
+	// hang only ends a test that is stuck; no step below is timed by it.
+	hang, stop := context.WithTimeout(context.Background(), time.Minute)
+	defer stop()
+
 	var serverConn *quic.Conn
 	select {
 	case serverConn = <-connChan:
-	case <-time.After(time.Second):
+	case err := <-errChan:
+		t.Fatalf("dial ended before the server accepted it: %v", err)
+	case <-hang.Done():
 		t.Fatal("timeout waiting for connection")
 	}
 	// Since quic-go v0.66.0, Accept can return before the handshake is
 	// complete. The client's control stream arrives only after its
-	// handshake completed, so once it is here the dial is waiting for
-	// SETTINGS when its context is cancelled.
-	acceptCtx, acceptCancel := context.WithTimeout(context.Background(), time.Second)
-	defer acceptCancel()
-	_, err = serverConn.AcceptUniStream(acceptCtx)
+	// handshake completed, so once it is here the server can read the
+	// client's close.
+	_, err = serverConn.AcceptUniStream(hang)
 	require.NoError(t, err)
+
+	// The dial waits on its context twice: for the handshake, then for
+	// SETTINGS. Cancelled before the second wait, it could end in the first.
+	for range 2 {
+		select {
+		case <-ctx.observed:
+		case err := <-errChan:
+			t.Fatalf("dial ended before it waited for SETTINGS: %v", err)
+		case <-hang.Done():
+			t.Fatal("timeout waiting for the dial to wait for SETTINGS")
+		}
+	}
 
 	cancel(assert.AnError)
 
@@ -269,7 +319,7 @@ func TestClientWaitForSettingsTimeout(t *testing.T) {
 		require.Error(t, err)
 		require.ErrorContains(t, err, "error waiting for HTTP/3 settings")
 		require.ErrorIs(t, err, assert.AnError)
-	case <-time.After(time.Second):
+	case <-hang.Done():
 		t.Fatal("timeout waiting for dial to complete")
 	}
 
@@ -280,7 +330,7 @@ func TestClientWaitForSettingsTimeout(t *testing.T) {
 			context.Cause(serverConn.Context()),
 			&quic.ApplicationError{ErrorCode: quic.ApplicationErrorCode(http3.ErrCodeNoError), Remote: true},
 		)
-	case <-time.After(time.Second):
+	case <-hang.Done():
 		t.Fatal("timeout waiting for client to close connection")
 	}
 }

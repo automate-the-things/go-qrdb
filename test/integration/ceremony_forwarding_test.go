@@ -15,9 +15,9 @@
 
 package integration_test
 
-// Node-parity regression guard (owner ruling 2026-10-06): POST
+// Every node answers every endpoint alike: POST
 // /v1/ceremony/initialize's admin-credential step must run on the system
-// shard's leader (service.CeremonyServiceWithLeaderGate). A follower now
+// shard's leader (service.CeremonyServiceWithLeaderGate), so a follower
 // forwards the identical call to the leader through that transport's own
 // leader-forwarding path instead of answering its own refusal -- on every
 // network transport a node serves, not only REST.
