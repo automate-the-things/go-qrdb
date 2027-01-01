@@ -68,13 +68,55 @@ func (f *compactionFloors) with(prefix []byte, revision int64) *compactionFloors
 		next.byPrefix[p] = rev
 	}
 	next.byPrefix[string(prefix)] = revision
-	for p := range next.byPrefix {
-		if !slices.Contains(next.lengths, len(p)) {
-			next.lengths = append(next.lengths, len(p))
+	next.lengths = prefixLengths(next.byPrefix)
+	return next
+}
+
+// prefixLengths returns the distinct lengths of the prefixes in byPrefix,
+// ascending.
+func prefixLengths(byPrefix map[string]int64) []int {
+	var lengths []int
+	for p := range byPrefix {
+		if !slices.Contains(lengths, len(p)) {
+			lengths = append(lengths, len(p))
 		}
 	}
-	slices.Sort(next.lengths)
+	slices.Sort(lengths)
+	return lengths
+}
+
+// raisedTo returns a copy of f with each floor raised to the one loaded holds
+// for the same prefix, key or node keyspace, or f itself when none rises. Each
+// map is copied at most once, however many of its floors rise.
+func (f *compactionFloors) raisedTo(loaded *compactionFloors) *compactionFloors {
+	byPrefix, prefixRose := raiseFloors(f.byPrefix, loaded.byPrefix)
+	byKey, keyRose := raiseFloors(f.byKey, loaded.byKey)
+	if !prefixRose && !keyRose && loaded.node <= f.node {
+		return f
+	}
+	next := &compactionFloors{byPrefix: byPrefix, lengths: f.lengths, node: max(f.node, loaded.node), byKey: byKey}
+	if prefixRose {
+		next.lengths = prefixLengths(byPrefix)
+	}
 	return next
+}
+
+// raiseFloors returns held with each floor raised to the one in loaded, and
+// whether any rose. held is never changed: it is copied before the first
+// raise, and returned as it is when nothing rises.
+func raiseFloors(held, loaded map[string]int64) (map[string]int64, bool) {
+	next, rose := held, false
+	for k, rev := range loaded {
+		if rev <= next[k] {
+			continue
+		}
+		if !rose {
+			next, rose = make(map[string]int64, max(len(held), len(loaded))), true
+			maps.Copy(next, held)
+		}
+		next[k] = rev
+	}
+	return next, rose
 }
 
 // withNode returns a copy of f with the node keyspace's floor set to
@@ -100,18 +142,29 @@ func (f *compactionFloors) withKey(key []byte, revision int64) *compactionFloors
 // node keyspace's floor when key lies outside every database namespace. Zero
 // means nothing covering key has been compacted.
 func (f *compactionFloors) forKey(key []byte) int64 {
-	floor := f.byKey[string(key)]
-	for _, n := range f.lengths {
-		if n > len(key) {
-			break
-		}
-		if rev, ok := f.byPrefix[string(key[:n])]; ok && rev > floor {
-			floor = rev
-		}
-	}
+	floor := max(f.byKey[string(key)], f.forPrefix(key))
 	if f.node > floor {
 		if _, namespaced := tenantid.NamespaceOf(key); !namespaced {
 			floor = f.node
+		}
+	}
+	return floor
+}
+
+// forPrefix returns the highest floor among prefix and the prefixes of it,
+// including the empty prefix: the floors that cover every key beginning with
+// prefix. The floor of the single key spelled like prefix is not one of them,
+// since it does not cover longer keys, nor is the node keyspace's, since a
+// longer key may lie inside a database namespace. Zero means no compaction
+// has covered the whole of prefix.
+func (f *compactionFloors) forPrefix(prefix []byte) int64 {
+	var floor int64
+	for _, n := range f.lengths {
+		if n > len(prefix) {
+			break
+		}
+		if rev, ok := f.byPrefix[string(prefix[:n])]; ok && rev > floor {
+			floor = rev
 		}
 	}
 	return floor

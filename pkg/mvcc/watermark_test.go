@@ -14,12 +14,15 @@
 package mvcc
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"sync"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 )
@@ -389,6 +392,188 @@ func TestReloadFloors_TakesUpThePersistedFloors(t *testing.T) {
 	s.storage = watermarkFaultStorage{st}
 	wantReadFault(t, "store read", s.ReloadFloors())
 	check("after refused reloads")
+}
+
+// TestReloadFloors_TakesUpThePersistedKeyFloors: after an import into an open
+// store of a key whose history was erased, a read below the key's floor is
+// refused as compacted, by the open store and by the same store opened again.
+// Every floor that rises in one reload is taken up. A higher floor in memory
+// stays, and a second reload changes nothing.
+func TestReloadFloors_TakesUpThePersistedKeyFloors(t *testing.T) {
+	st := newWatermarkStorage(t)
+	s, err := New(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, second, held := []byte("t/db1/k"), []byte("t/db1/second"), []byte("t/db1/held")
+	s.publishFloors(func(cur *compactionFloors) *compactionFloors { return cur.withKey(held, 6) })
+
+	mustSet(t, st, EncodeDataKey(key, 9), EncodeValue([]byte("v")))
+	mustSet(t, st, EncodeMetaKey(key), EncodeMeta(&KeyMeta{CreateRevision: 2, ModRevision: 9, Version: 3}))
+	mustSet(t, st, keyFloorKey(key), EncodeRevision(8))
+	mustSet(t, st, keyFloorKey(second), EncodeRevision(7))
+	mustSet(t, st, keyFloorKey(held), EncodeRevision(5))
+	mustSet(t, st, RevisionKey(), EncodeRevision(9))
+	if err := errors.Join(s.ReloadRevision(), s.ReloadFloors()); err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	reopened, err := New(st)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	for name, got := range map[string]*Store{"open": s, "reopened": reopened} {
+		var compacted *RevisionCompactedError
+		if _, err := got.GetAtRevision(key, 4); !errors.As(err, &compacted) {
+			t.Errorf("%s store: read below the key's floor = %v, want *RevisionCompactedError", name, err)
+		}
+		if _, _, _, err := got.Range(key, []byte("t/db1/l"), service.WithRevision(4)); !errors.As(err, &compacted) {
+			t.Errorf("%s store: range over the key below its floor = %v, want *RevisionCompactedError", name, err)
+		}
+		if kv, err := got.GetAtRevision(key, 9); err != nil || string(kv.Value) != "v" {
+			t.Errorf("%s store: read above the key's floor = %v, %v", name, kv, err)
+		}
+		if a, b := got.CompactedRevisionForKey(key), got.CompactedRevisionForKey(second); a != 8 || b != 7 {
+			t.Errorf("%s store: floors of the two keys = %d, %d, want 8, 7", name, a, b)
+		}
+		if floor := got.CompactedRevisionForKey([]byte("t/db1/k2")); floor != 0 {
+			t.Errorf("%s store: floor of a longer key = %d, want 0", name, floor)
+		}
+	}
+	if floor := s.CompactedRevisionForKey(held); floor != 6 {
+		t.Errorf("floor held in memory = %d, want 6", floor)
+	}
+
+	before := s.floors.Load()
+	if err := s.ReloadFloors(); err != nil {
+		t.Fatal(err)
+	}
+	if s.floors.Load() != before {
+		t.Error("a second reload of the same floors published a new snapshot")
+	}
+	mustSet(t, st, keyFloorKey(key), EncodeRevision(3))
+	if err := s.ReloadFloors(); err != nil {
+		t.Fatal(err)
+	}
+	if floor := s.CompactedRevisionForKey(key); floor != 8 {
+		t.Errorf("floor after a lower persisted one = %d, want 8", floor)
+	}
+}
+
+// TestCompactPrefix_AfterAReloadedFloorOfTheKeySpelledLikeThePrefix: the floor
+// of one key neither refuses a compaction of the prefix spelled like it nor
+// spares what the compaction removes of a longer key, and it stays.
+func TestCompactPrefix_AfterAReloadedFloorOfTheKeySpelledLikeThePrefix(t *testing.T) {
+	key, longer := []byte("t/db1/k"), []byte("t/db1/k2")
+	for _, revision := range []int64{7, 9} {
+		t.Run(fmt.Sprintf("to %d", revision), func(t *testing.T) {
+			st := newWatermarkStorage(t)
+			s, err := New(st)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The longer key has the entries 1 to 8, the key its entry 9 alone.
+			putAll(t, s, string(longer), "1", "2", "3", "4", "5", "6", "7", "8")
+			putAll(t, s, string(key), "v")
+			mustSet(t, st, keyFloorKey(key), EncodeRevision(8))
+			if err := s.ReloadFloors(); err != nil {
+				t.Fatal(err)
+			}
+			if floor := s.CompactionFloor(key); floor != 0 {
+				t.Errorf("floor of the prefix before its compaction = %d, want 0", floor)
+			}
+			if err := s.CompactPrefix(key, revision); err != nil {
+				t.Fatalf("CompactPrefix(%q, %d) = %v", key, revision, err)
+			}
+
+			live := min(revision, 8) // the longer key's entry live at revision
+			for rev := int64(1); rev <= 8; rev++ {
+				data, err := st.Get(EncodeDataKey(longer, rev))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if kept := data != nil; kept != (rev >= live) {
+					t.Errorf("entry %d of the longer key kept = %v, want %v", rev, kept, rev >= live)
+				}
+				change, err := st.Get(EncodeRevIndexKey(rev, longer))
+				if err != nil {
+					t.Fatal(err)
+				}
+				// The live entry keeps its own, marked as no change to replay.
+				want := rev > revision || rev == live
+				if kept := change != nil; kept != want {
+					t.Errorf("change-log entry %d of the longer key kept = %v, want %v", rev, kept, want)
+				}
+				if change == nil {
+					continue
+				}
+				rec, err := DecodeChangeRecord(change)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if retained := rec.EventType == changeRetained; retained != (rev == live) {
+					t.Errorf("change-log entry %d of the longer key marked retained = %v, want %v", rev, retained, rev == live)
+				}
+			}
+			if floor := s.CompactedRevisionForKey(longer); floor != revision {
+				t.Errorf("floor of the longer key = %d, want %d", floor, revision)
+			}
+			if floor := s.floors.Load().byKey[string(key)]; floor != 8 {
+				t.Errorf("the key's own floor = %d, want 8", floor)
+			}
+			if floor := s.CompactedRevisionForKey(key); floor != max(revision, 8) {
+				t.Errorf("floor of a read of the key = %d, want %d", floor, max(revision, 8))
+			}
+			if held, err := st.Get(keyFloorKey(key)); err != nil || !bytes.Equal(held, EncodeRevision(8)) {
+				t.Errorf("the key's persisted floor = %x, %v, want 8", held, err)
+			}
+			if kv, err := s.Get(key); err != nil || string(kv.Value) != "v" {
+				t.Errorf("current value of the key = %v, %v", kv, err)
+			}
+		})
+	}
+}
+
+// TestCompactionFloors_ForPrefix: only the floors of prefixes cover a prefix.
+func TestCompactionFloors_ForPrefix(t *testing.T) {
+	f := emptyFloors.with([]byte("t/"), 3).withKey([]byte("t/k"), 8).withNode(9)
+	for prefix, want := range map[string]int64{"t/": 3, "t/k": 3, "t": 0, "": 0} {
+		if got := f.forPrefix([]byte(prefix)); got != want {
+			t.Errorf("forPrefix(%q) = %d, want %d", prefix, got, want)
+		}
+	}
+}
+
+// TestCompactionFloors_RaisedTo: every floor that is higher in the loaded
+// snapshot is raised, the others stay, and neither snapshot changes. With
+// nothing to raise the same snapshot is returned.
+func TestCompactionFloors_RaisedTo(t *testing.T) {
+	held := func() *compactionFloors {
+		return emptyFloors.with([]byte("t/a/"), 5).withKey([]byte("t/k"), 6).withNode(4)
+	}
+	loaded := func() *compactionFloors {
+		return emptyFloors.with([]byte("t/a/"), 3).with([]byte("t/bb/"), 8).with([]byte("u/"), 9).
+			withKey([]byte("t/k"), 2).withKey([]byte("t/l"), 7).withKey([]byte("t/m"), 10).withNode(1)
+	}
+	want := emptyFloors.with([]byte("t/a/"), 5).with([]byte("t/bb/"), 8).with([]byte("u/"), 9).
+		withKey([]byte("t/k"), 6).withKey([]byte("t/l"), 7).withKey([]byte("t/m"), 10).withNode(4)
+
+	f, l := held(), loaded()
+	got := f.raisedTo(l)
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("raised floors = %+v, want %+v", got, want)
+	}
+	if !reflect.DeepEqual(f, held()) || !reflect.DeepEqual(l, loaded()) {
+		t.Errorf("a snapshot changed: held %+v, loaded %+v", f, l)
+	}
+	if again := got.raisedTo(l); again != got {
+		t.Error("a new snapshot although nothing rises")
+	}
+	if node := f.raisedTo(emptyFloors.withNode(5)); node.node != 5 || node.forKey([]byte("t/a/x")) != 5 {
+		t.Errorf("raised node floor = %+v", node)
+	}
+	if len(emptyFloors.byPrefix) != 0 || emptyFloors.byKey != nil {
+		t.Error("emptyFloors was changed")
+	}
 }
 
 // TestReload_ConcurrentWithPublishedCounters: reloads that race revisions

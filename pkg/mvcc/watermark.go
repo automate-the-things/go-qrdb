@@ -217,10 +217,10 @@ func StageCompactionFloor(stg storage.Storage, batch storage.Batch, key, value [
 	return true, stageHighestRevision(stg, batch, op, key, rev)
 }
 
-// ReloadFloors raises the store's in-memory compaction floors to those
-// persisted in storage, after an import wrote floors beneath the running
-// store. A floor is never lowered: one the store published that storage does
-// not yet hold stays.
+// ReloadFloors raises the store's in-memory compaction floors -- of prefixes,
+// of the node keyspace and of single keys -- to those persisted in storage,
+// after an import wrote floors beneath the running store. A floor is never
+// lowered: one the store published that storage does not yet hold stays.
 func (s *Store) ReloadFloors() error {
 	persisted := &Store{storage: s.storage}
 	if err := persisted.loadFloors(); err != nil {
@@ -229,15 +229,7 @@ func (s *Store) ReloadFloors() error {
 	loaded := persisted.floors.Load()
 	for {
 		cur := s.floors.Load()
-		next := cur
-		for p, rev := range loaded.byPrefix {
-			if rev > cur.byPrefix[p] {
-				next = next.with([]byte(p), rev)
-			}
-		}
-		if loaded.node > cur.node {
-			next = next.withNode(loaded.node)
-		}
+		next := cur.raisedTo(loaded)
 		if next == cur || s.floors.CompareAndSwap(cur, next) {
 			return nil
 		}
