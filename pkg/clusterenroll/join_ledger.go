@@ -397,6 +397,22 @@ func (l *MemberLedger) AdmittedIdentity(ctx context.Context, shardID, replicaID 
 	return known, nil
 }
 
+// IsSystemNode reports whether the ledger records the node at addr, holding
+// the key of identity, as the system tenant's under system-shard replica
+// replicaID. A node with another key or another number is another node, and a
+// node without an identity is none the ledger can vouch for.
+func (l *MemberLedger) IsSystemNode(ctx context.Context, replicaID uint64, addr, identity string) (bool, error) {
+	_, data, ok, err := l.record(ctx, addr)
+	if err != nil || !ok {
+		return false, err
+	}
+	rec, ok := parseAdmitted(data)
+	if !ok || !rec.SystemNode || identity == "" || rec.Identity != identity {
+		return false, nil
+	}
+	return rec.ReplicaID == 0 || rec.ReplicaID == replicaID, nil
+}
+
 // SetSystemNode records whether the node of system-shard replica replicaID is
 // the system tenant's, and returns the node's URI. members is that shard's
 // committed membership. The caller has checked that its principal may say so.

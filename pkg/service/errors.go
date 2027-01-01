@@ -599,6 +599,36 @@ func (e *MemberNotObserverError) Error() string {
 		strconv.FormatUint(e.ShardID, 10) + " is not a committed observer"
 }
 
+// NotSystemNodeError refuses a vote in the system shard to a replica whose node
+// the join ledger does not record as the system tenant's. Such a node is a
+// member of that shard without a vote.
+type NotSystemNodeError struct {
+	ShardID   uint64
+	ReplicaID uint64
+}
+
+// Error returns a human-readable description of the refusal.
+func (e *NotSystemNodeError) Error() string {
+	return "service: replica " + strconv.FormatUint(e.ReplicaID, 10) + " gets no vote in system shard " +
+		strconv.FormatUint(e.ShardID, 10) + ": the join ledger does not record its node as a system node; " +
+		"member add-observer admits it without a vote"
+}
+
+// SystemNodeMemberError refuses to withdraw the system-node record of a node
+// that is a member of the system shard. The member is removed instead, and the
+// node comes back with a new key.
+type SystemNodeMemberError struct {
+	ShardID   uint64
+	ReplicaID uint64
+}
+
+// Error returns a human-readable description of the refusal.
+func (e *SystemNodeMemberError) Error() string {
+	return "service: replica " + strconv.FormatUint(e.ReplicaID, 10) + " is a member of system shard " +
+		strconv.FormatUint(e.ShardID, 10) + ", and its system-node record is not withdrawn from a member; " +
+		"remove it with member remove"
+}
+
 // Error returns a human-readable description of the membership failure.
 func (e *MembershipError) Error() string {
 	return "service: membership " + e.Op + " failed: " + e.Err.Error()
