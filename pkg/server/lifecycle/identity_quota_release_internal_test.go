@@ -85,6 +85,8 @@ type releaseFixture struct {
 	logs    *bytes.Buffer
 	// deleteLimit is the deadline of the caller of a delete.
 	deleteLimit time.Duration
+	// stopNode ends the context the releases run under.
+	stopNode context.CancelFunc
 	// create makes an object of the resource and returns its delete.
 	create map[quota.Resource]func(t *testing.T, name string) (remove func() error)
 }
@@ -105,7 +107,10 @@ func newReleaseFixture(t *testing.T, limit int64) *releaseFixture {
 	if _, err := f.tenants.UpdateQuotas(ctx, "acme", &quota.Quotas{MaxUsers: limit, MaxRoles: limit}); err != nil {
 		t.Fatalf("UpdateQuotas: %v", err)
 	}
-	userQuota, roleQuota, err := IdentityQuotaOptions(f.tenants, slog.New(slog.NewTextHandler(f.logs, nil)))
+	nodeCtx, stopNode := context.WithCancel(context.Background())
+	t.Cleanup(stopNode)
+	f.stopNode = stopNode
+	userQuota, roleQuota, err := IdentityQuotaOptions(nodeCtx, f.tenants, slog.New(slog.NewTextHandler(f.logs, nil)))
 	if err != nil {
 		t.Fatalf("IdentityQuotaOptions: %v", err)
 	}
@@ -250,6 +255,7 @@ func TestIdentityQuota_AFailedReleaseIsRepeated(t *testing.T) {
 				if err := remove(); err != nil {
 					t.Fatalf("delete: %v", err)
 				}
+				letReleasesEnd()
 				f.requireUsage(t, resource, 0)
 				f.requireLogged(t, resource, 0)
 				f.create[resource](t, "two")
@@ -291,6 +297,7 @@ func TestIdentityQuota_AReleaseOfUnknownOutcomeIsNotRepeated(t *testing.T) {
 				if err := remove(); err != nil {
 					t.Fatalf("delete: %v", err)
 				}
+				letReleasesEnd()
 				if swaps != 1 {
 					t.Fatalf("swaps = %d, want 1", swaps)
 				}
@@ -351,7 +358,7 @@ func TestIdentityQuota_AnOwedUnitOfUnknownOutcomeIsDropped(t *testing.T) {
 func TestIdentityQuota_AnOwedUnitOutlivesACancelledCreate(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newReleaseFixture(t, 2)
-		q := &identityQuota{}
+		q := &identityQuota{start: startUntilCleanup(t)}
 		if err := q.bind(f.tenants, discardLog()); err != nil {
 			t.Fatalf("bind: %v", err)
 		}
@@ -373,7 +380,8 @@ func TestIdentityQuota_AnOwedUnitOutlivesACancelledCreate(t *testing.T) {
 	})
 }
 
-// A release that keeps failing ends with its time limit and is logged once.
+// A release that keeps failing holds up nobody, ends with its time limit and
+// is logged once.
 func TestIdentityQuota_AReleaseThatKeepsFailingIsLoggedOnce(t *testing.T) {
 	forEachIdentityResource(t, func(t *testing.T, resource quota.Resource) {
 		f := newReleaseFixture(t, 1)
@@ -387,9 +395,10 @@ func TestIdentityQuota_AReleaseThatKeepsFailingIsLoggedOnce(t *testing.T) {
 		if err := remove(); err != nil {
 			t.Fatalf("delete: %v", err)
 		}
-		if took := time.Since(start); took != database.DropRollbackTimeout {
-			t.Fatalf("release took %s, want its limit of %s", took, database.DropRollbackTimeout)
+		if took := time.Since(start); took != 0 {
+			t.Fatalf("the delete waited %s for the retries, want no wait", took)
 		}
+		letReleasesEnd()
 		// The pause grows to a second, so the tries stay few.
 		if swaps < 30 || swaps > 40 {
 			t.Fatalf("swaps = %d, want 30 to 40 within the limit", swaps)
@@ -399,8 +408,7 @@ func TestIdentityQuota_AReleaseThatKeepsFailingIsLoggedOnce(t *testing.T) {
 	})
 }
 
-// A release that outlasts the caller's deadline does not fail the delete: the
-// steps that follow the removal of the record run before it.
+// A release that outlasts the caller's deadline does not fail the delete.
 func TestIdentityQuota_ASlowReleaseDoesNotFailTheDelete(t *testing.T) {
 	forEachIdentityResource(t, func(t *testing.T, resource quota.Resource) {
 		f := newReleaseFixture(t, 1)
@@ -412,21 +420,91 @@ func TestIdentityQuota_ASlowReleaseDoesNotFailTheDelete(t *testing.T) {
 		if err := remove(); err != nil {
 			t.Fatalf("delete: %v", err)
 		}
+		letReleasesEnd()
+		f.requireLogged(t, resource, 1)
+	})
+}
+
+// A record store that hangs does not hold up a delete: the caller has its
+// answer before its own deadline, and the slot is returned once.
+func TestIdentityQuota_ADeleteAnswersBeforeItsDeadline(t *testing.T) {
+	for _, limit := range []time.Duration{500 * time.Millisecond, 5 * time.Second} {
+		t.Run(limit.String(), func(t *testing.T) {
+			forEachIdentityResource(t, func(t *testing.T, resource quota.Resource) {
+				f := newReleaseFixture(t, 2)
+				f.deleteLimit = limit
+				f.create[resource](t, "one")
+				remove := f.create[resource](t, "two")
+				swaps := 0
+				f.kv.onSwap = func(swap func() (bool, error)) (bool, error) {
+					swaps++
+					time.Sleep(20 * time.Second)
+					return swap()
+				}
+				start := time.Now()
+				if err := remove(); err != nil {
+					t.Fatalf("delete: %v", err)
+				}
+				if took := time.Since(start); took >= limit {
+					t.Fatalf("the delete took %s, want less than its deadline of %s", took, limit)
+				}
+				letReleasesEnd()
+				if swaps != 1 {
+					t.Fatalf("swaps = %d, want 1", swaps)
+				}
+				f.requireUsage(t, resource, 1)
+				f.requireLogged(t, resource, 0)
+			})
+		})
+	}
+}
+
+// The retries end with the node. A delete after that returns its slot itself.
+func TestIdentityQuota_ReleasesEndWithTheNode(t *testing.T) {
+	forEachIdentityResource(t, func(t *testing.T, resource quota.Resource) {
+		f := newReleaseFixture(t, 2)
+		first, second := f.create[resource](t, "one"), f.create[resource](t, "two")
+		swaps := 0
+		f.kv.onSwap = func(swap func() (bool, error)) (bool, error) {
+			swaps++
+			return refuseSwap(swap)
+		}
+		if err := first(); err != nil {
+			t.Fatalf("delete: %v", err)
+		}
+		time.Sleep(time.Second)
+		f.stopNode()
+		synctest.Wait()
+		f.requireLogged(t, resource, 1)
+		before := swaps
+		letReleasesEnd()
+		if before < 2 || swaps != before {
+			t.Fatalf("swaps = %d when the node stopped and %d later, want at least 2 and no more later", before, swaps)
+		}
+
+		f.kv.onSwap = nil
+		if err := second(); err != nil {
+			t.Fatalf("delete after the stop: %v", err)
+		}
+		f.requireUsage(t, resource, 1)
 		f.requireLogged(t, resource, 1)
 	})
 }
 
 // A tenant without a record took no slot, so there is nothing to give back.
 func TestIdentityQuota_ReleaseWithoutATenantRecordIsSilent(t *testing.T) {
-	f := newReleaseFixture(t, 1)
-	q := &identityQuota{}
-	if err := q.bind(f.tenants, slog.New(slog.NewTextHandler(f.logs, nil))); err != nil {
-		t.Fatalf("bind: %v", err)
-	}
-	q.Release(context.Background(), "nobody", quota.ResourceUsers)
-	if f.logs.Len() != 0 {
-		t.Fatalf("logs = %q, want none", f.logs)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		f := newReleaseFixture(t, 1)
+		q := &identityQuota{start: startUntilCleanup(t)}
+		if err := q.bind(f.tenants, slog.New(slog.NewTextHandler(f.logs, nil))); err != nil {
+			t.Fatalf("bind: %v", err)
+		}
+		q.Release(context.Background(), "nobody", quota.ResourceUsers)
+		letReleasesEnd()
+		if f.logs.Len() != 0 {
+			t.Fatalf("logs = %q, want none", f.logs)
+		}
+	})
 }
 
 // errReturn proves that a decrement changed nothing.
@@ -470,7 +548,7 @@ func newFailingReturns(t *testing.T, maxUsers int64, beforeReturn func() error) 
 	}
 	tenants := &failingReturns{quotaTenants: svc.(quotaTenants), beforeReturn: beforeReturn}
 	var logs bytes.Buffer
-	q := &identityQuota{}
+	q := &identityQuota{start: startUntilCleanup(t)}
 	if err := q.bind(tenants, slog.New(slog.NewTextHandler(&logs, nil))); err != nil {
 		t.Fatalf("bind: %v", err)
 	}
@@ -553,11 +631,14 @@ func TestIdentityQuota_OwedUnitsSurviveAFailedRetry(t *testing.T) {
 
 // A tenant without a record has no counter, so nothing is owed or logged.
 func TestIdentityQuota_ReleaseWithoutATenantRecordOwesNothing(t *testing.T) {
-	q, _, logs := newFailingReturns(t, 1, func() error { return nil })
-	q.Release(context.Background(), "nobody", quota.ResourceUsers)
-	if logs.Len() != 0 || len(q.owed) != 0 {
-		t.Fatalf("release logged %q and owes %d entries, want neither", logs, len(q.owed))
-	}
+	synctest.Test(t, func(t *testing.T) {
+		q, _, logs := newFailingReturns(t, 1, func() error { return nil })
+		q.Release(context.Background(), "nobody", quota.ResourceUsers)
+		letReleasesEnd()
+		if logs.Len() != 0 || len(q.owed) != 0 {
+			t.Fatalf("release logged %q and owes %d entries, want neither", logs, len(q.owed))
+		}
+	})
 }
 
 // A create that arrives while an owed unit is being returned waits for it
@@ -609,48 +690,51 @@ func TestIdentityQuota_CreateWaitsForAnOwedUnitInReturn(t *testing.T) {
 // Creates and deletes run side by side while every other return fails: the
 // tenant never holds more than its limit, and afterwards can still fill it.
 func TestIdentityQuota_FailingReleasesNeverExceedTheLimit(t *testing.T) {
-	const (
-		limit   = 3
-		workers = 8
-		rounds  = 25
-	)
-	var calls atomic.Int64
-	q, _, _ := newFailingReturns(t, limit, func() error {
-		if calls.Add(1)%2 == 1 {
-			return errReturn
-		}
-		return nil
-	})
-	var held, created atomic.Int64
-	var wg sync.WaitGroup
-	for range workers {
-		wg.Go(func() {
-			for range rounds {
-				err := q.Reserve(context.Background(), "acme", quota.ResourceUsers, func(context.Context) (int64, error) {
-					return held.Load(), nil
-				})
-				var exceeded *quota.ExceededError
-				var contended *tenant.ConcurrentUpdateError
-				if errors.As(err, &exceeded) || errors.As(err, &contended) {
-					continue
-				}
-				if err != nil {
-					t.Errorf("Reserve: %v", err)
-					return
-				}
-				created.Add(1)
-				if now := held.Add(1); now > limit {
-					t.Errorf("the tenant holds %d users, want at most %d", now, limit)
-				}
-				held.Add(-1)
-				q.Release(context.Background(), "acme", quota.ResourceUsers)
+	synctest.Test(t, func(t *testing.T) {
+		const (
+			limit   = 3
+			workers = 8
+			rounds  = 25
+		)
+		var calls atomic.Int64
+		q, _, _ := newFailingReturns(t, limit, func() error {
+			if calls.Add(1)%2 == 1 {
+				return errReturn
 			}
+			return nil
 		})
-	}
-	wg.Wait()
-	if created.Load() <= limit {
-		t.Fatalf("%d creates succeeded, want more than the limit of %d", created.Load(), limit)
-	}
-	calls.Store(1) // the next return succeeds
-	fillToLimit(t, q, 0, limit)
+		var held, created atomic.Int64
+		var wg sync.WaitGroup
+		for range workers {
+			wg.Go(func() {
+				for range rounds {
+					err := q.Reserve(context.Background(), "acme", quota.ResourceUsers, func(context.Context) (int64, error) {
+						return held.Load(), nil
+					})
+					var exceeded *quota.ExceededError
+					var contended *tenant.ConcurrentUpdateError
+					if errors.As(err, &exceeded) || errors.As(err, &contended) {
+						continue
+					}
+					if err != nil {
+						t.Errorf("Reserve: %v", err)
+						return
+					}
+					created.Add(1)
+					if now := held.Add(1); now > limit {
+						t.Errorf("the tenant holds %d users, want at most %d", now, limit)
+					}
+					held.Add(-1)
+					q.Release(context.Background(), "acme", quota.ResourceUsers)
+				}
+			})
+		}
+		wg.Wait()
+		if created.Load() <= limit {
+			t.Fatalf("%d creates succeeded, want more than the limit of %d", created.Load(), limit)
+		}
+		letReleasesEnd()
+		calls.Store(1) // the next return succeeds
+		fillToLimit(t, q, 0, limit)
+	})
 }

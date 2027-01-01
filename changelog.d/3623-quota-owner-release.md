@@ -4,6 +4,8 @@ Fixed:
   the built-in roles and Owner can create as many custom roles as its limit
   names. Owner was counted as a custom role before.
 - **A user or role slot is given back when its first release fails (#3623).** A
-  release that changed nothing is repeated for up to 30 seconds, and once more
-  before the tenant's next create. One whose outcome is unknown is not
-  repeated. Both are logged with the tenant and the resource.
+  release that changed nothing is repeated in the background for up to 30
+  seconds, and once more before the tenant's next create. One whose outcome is
+  unknown is not repeated. Both are logged with the tenant and the resource.
+  The delete waits at most one second for the first try, and the retries end
+  with the node.

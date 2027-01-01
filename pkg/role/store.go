@@ -1282,8 +1282,8 @@ func (s *kvRoleStore) DeleteRole(ctx context.Context, id string) error {
 		var removed bool
 		removed, err = s.deleteMeteredPrimary(ctx, id)
 		if removed {
-			// Deferred: a release may retry past the caller's deadline, which
-			// the steps below still depend on.
+			// Deferred: a release may wait on part of what the caller's
+			// deadline leaves, which the steps below still depend on.
 			defer s.quota.Release(ctx, existing.TenantID, quota.ResourceRoles)
 		}
 	} else {
