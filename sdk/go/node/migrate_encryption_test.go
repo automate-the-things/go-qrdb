@@ -754,7 +754,9 @@ func (f *stagedFaultNode) reopenShamir(t *testing.T, custody *sealtest.Custody, 
 	require.True(t, progress.Complete)
 	require.NoError(t, rn.Unseal(ctx, seal.Credentials{}))
 	require.False(t, rn.IsSealed())
-	require.Equal(t, seal.StrategyShamir, rn.barrier.Load().Status().Strategy)
+	status, err := rn.barrier.Load().Status()
+	require.NoError(t, err)
+	require.Equal(t, seal.StrategyShamir, status.Strategy)
 	return rn
 }
 
@@ -980,7 +982,8 @@ func TestNode_EnableEncryption_SystemNoneToShamir(t *testing.T) {
 	// M/N — and SEALED (Shamir never auto-unseals from disk, migration or
 	// not).
 	require.True(t, n.IsSealed(), "post-migration shamir system barrier must be sealed pending Security Officer quorum")
-	status := n.barrier.Load().Status()
+	status, err := n.barrier.Load().Status()
+	require.NoError(t, err)
 	require.Equal(t, seal.StrategyShamir, status.Strategy, "must not be silently downgraded to passphrase")
 	require.Equal(t, 2, status.ShamirThreshold)
 	require.Equal(t, 3, status.ShamirTotal)

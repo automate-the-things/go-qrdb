@@ -18,7 +18,9 @@ and after it, with no store read and no secret, so a client tells a node that
 needs initialization (`initialized: false`) from an initialized sealed one
 (`initialized: true`). The flag is read once while the node starts and cached
 by the barrier (`seal.StorageBarrier.InitializedCached`), and initialization
-sets it. A node held or cut off by a cluster seal, whose own barrier is
+sets it. When that read failed, the next status request reads the store again,
+and answers an error if it fails too: a barrier whose state is not known is
+never answered as `initialized: false`. A node held or cut off by a cluster seal, whose own barrier is
 unsealed, refuses barrier status like every other call: operators read the
 seal record from a serving node.
 

@@ -1971,7 +1971,7 @@ initialized on a private in-memory backend that nothing else reads:
 
 | Verb | Answer |
 |------|--------|
-| `BarrierStatus` | strategy `none`, initialized, unsealed, not hardware-backed; `initialized_at` is zero, because no one initialized it, so `/v1/config/initialized` reads as before |
+| `BarrierStatus` | strategy `none`, initialized, unsealed, not hardware-backed; `initialized_at` is zero, because no one initialized it, and `/v1/config/initialized` answers `false` |
 | `BarrierInitialized` | true |
 | `BarrierHasRecoveryKeys` | false |
 | `BarrierOfficerList` | an empty list |

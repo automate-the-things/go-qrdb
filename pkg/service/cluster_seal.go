@@ -236,7 +236,9 @@ func (s *DatabaseService) clearPredecessorSeal(ctx context.Context, db *database
 func (s *DatabaseService) rollBackCreate(ctx context.Context, db *database.Database, cause error) {
 	name := db.Name()
 	if s.barrierMgr != nil {
-		if _, err := s.barrierMgr.BarrierStatus(name, db.TenantID()); err == nil {
+		// Whether the database has a barrier, not what its status is: a status
+		// that cannot be read leaves a key to wipe all the same.
+		if s.barrierMgr.GetBarrier(name, db.TenantID()) != nil {
 			if serr := s.sealDatabaseHere(db); serr != nil {
 				s.logger.Error("failed to seal database while rolling back its create",
 					"database", name, "cause", cause, "error", serr)

@@ -22,7 +22,9 @@ type configInitializedResponse struct {
 }
 
 // handleConfigInitialized handles GET /v1/config/initialized -- returns
-// whether the server has completed first-run setup (barrier initialized).
+// whether the server has completed first-run setup (barrier initialized). A
+// barrier status that cannot be read is answered as an error: the setup is
+// then unknown, not undone.
 func (s *Server) handleConfigInitialized(w http.ResponseWriter, r *http.Request) {
 	if s.barrierSvc == nil {
 		writeJSON(w, configInitializedResponse{Initialized: false})
@@ -31,11 +33,12 @@ func (s *Server) handleConfigInitialized(w http.ResponseWriter, r *http.Request)
 
 	info, err := s.barrierSvc.BarrierStatus(r.Context())
 	if err != nil {
-		writeJSON(w, configInitializedResponse{Initialized: false})
+		writeErrorJSON(w, mapHTTPError(err), err)
 		return
 	}
 
+	// A node with sealing disabled runs over a barrier nobody initialized.
 	writeJSON(w, configInitializedResponse{
-		Initialized: !info.InitializedAt.IsZero(),
+		Initialized: info.Initialized && !info.SealDisabled,
 	})
 }

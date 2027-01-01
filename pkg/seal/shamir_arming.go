@@ -339,7 +339,11 @@ func (r *BarrierRegistry) ArmTenantShamir(ctx context.Context, tenantID string, 
 			return err
 		}
 	}
-	if !tb.Barrier().Status().InitializedAt.IsZero() {
+	status, err := tb.Barrier().Status()
+	if err != nil {
+		return err
+	}
+	if status.Strategy != "" || !status.InitializedAt.IsZero() {
 		return nil
 	}
 	return tb.Barrier().ArmShamir(ctx, roster, check)

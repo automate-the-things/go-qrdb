@@ -75,8 +75,12 @@ func TestNodeStoreMigration_ForeignKeyedSiblingRefusedAndSurvives(t *testing.T) 
 	if _, serr := os.Stat(dirA + keyedSuffix); !os.IsNotExist(serr) {
 		t.Fatalf("the migration's own staging copy of %s must be rolled back, stat err = %v", dirA, serr)
 	}
-	if got := source.Status().Strategy; got != seal.StrategyNone {
-		t.Fatalf("source strategy = %q, want none", got)
+	st, stErr := source.Status()
+	if stErr != nil {
+		t.Fatalf("source status: %v", stErr)
+	}
+	if st.Strategy != seal.StrategyNone {
+		t.Fatalf("source strategy = %q, want none", st.Strategy)
 	}
 
 	// The failed journal Run left behind is rolled back at the next boot:

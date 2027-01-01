@@ -95,7 +95,7 @@ func TestMintKeyedShamirSibling_Success(t *testing.T) {
 	if sib.IsSealed() {
 		t.Fatal("minted shamir sibling must be unsealed (direct-mode Initialize unseals it)")
 	}
-	if got := sib.Status().Strategy; got != StrategyShamir {
+	if got := mustStatus(t, sib).Strategy; got != StrategyShamir {
 		t.Fatalf("sibling strategy = %q, want shamir", got)
 	}
 }
@@ -146,7 +146,7 @@ func TestAdoptMigratedRootKey_Shamir_AdoptsWrappedKeyAndScheme(t *testing.T) {
 		t.Fatalf("AdoptMigratedRootKey: %v", err)
 	}
 
-	status := src.Status()
+	status := mustStatus(t, src)
 	if status.Strategy != StrategyShamir {
 		t.Fatalf("adopted strategy = %q, want shamir", status.Strategy)
 	}
@@ -210,7 +210,7 @@ func TestReopenKeyed_Shamir_StaysSealedPendingQuorum(t *testing.T) {
 	if !keyed.IsSealed() {
 		t.Fatal("a reopened Shamir barrier must stay SEALED pending Security Officer quorum")
 	}
-	status := keyed.Status()
+	status := mustStatus(t, keyed)
 	if status.ShamirThreshold != 2 || status.ShamirTotal != 3 {
 		t.Fatalf("reopened sealed barrier scheme = %d/%d, want 2/3 (from config, since sealed)", status.ShamirThreshold, status.ShamirTotal)
 	}

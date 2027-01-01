@@ -554,8 +554,12 @@ func TestNodeStoreMigration_RecodeFailureRollsBack(t *testing.T) {
 		t.Fatalf("rollback must remove the keyed staging copy")
 	}
 	// The source canonical root key is still none (commit never reached).
-	if got := source.Status().Strategy; got != seal.StrategyNone {
-		t.Fatalf("source strategy = %q, want none after rollback", got)
+	st, stErr := source.Status()
+	if stErr != nil {
+		t.Fatalf("source status: %v", stErr)
+	}
+	if st.Strategy != seal.StrategyNone {
+		t.Fatalf("source strategy = %q, want none after rollback", st.Strategy)
 	}
 }
 
