@@ -24,10 +24,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/internal/entityindex"
 	entitypkg "github.com/jeremyhahn/go-qrdb/pkg/entity"
 	dberrors "github.com/jeremyhahn/go-qrdb/pkg/errors"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/planner"
 )
 
 // genericDAO implements GenericDAO using kvstore.KVStore.
@@ -824,12 +826,10 @@ func (d *genericDAO[E]) prefixKey() string {
 // indexName constructs the storage index name for a field. When a database
 // namespace is configured, the name is "{database}.{entityType}.{fieldName}"
 // for per-database isolation; otherwise it uses the legacy
-// "{entityType}.{fieldName}" format for backward compatibility.
+// "{entityType}.{fieldName}" format for backward compatibility. The SQL entity
+// tables look the index up by the same rule (entityindex.Name).
 func (d *genericDAO[E]) indexName(fieldName string) string {
-	if d.database != "" {
-		return d.database + "." + d.entityType + "." + fieldName
-	}
-	return d.entityType + "." + fieldName
+	return entityindex.Name(d.database, d.entityType, fieldName)
 }
 
 // scanBound renders one side of an index range for the store, preserving an
@@ -910,6 +910,10 @@ func (d *genericDAO[E]) queryByIndexValues(ctx context.Context, fieldName string
 // indexKeys returns the storage keys of the entities whose indexed field
 // equals any of values, each key once.
 func (d *genericDAO[E]) indexKeys(ctx context.Context, fieldName string, values []interface{}) ([][]byte, error) {
+	if d.answersByScan(fieldName, values...) {
+		return d.scanKeys(ctx, planner.Predicate{Field: fieldName, Op: planner.OpIn, Values: values})
+	}
+
 	indexName := d.indexName(fieldName)
 
 	var keys [][]byte
@@ -962,6 +966,17 @@ func (d *genericDAO[E]) ScanByIndex(ctx context.Context, fieldName string, start
 // scanIndexKeys returns the storage keys of the entities with indexed field
 // values in the range [start, end), each key once.
 func (d *genericDAO[E]) scanIndexKeys(ctx context.Context, fieldName string, start, end interface{}) ([][]byte, error) {
+	if d.answersByScan(fieldName, start, end) {
+		var bounds []planner.Predicate
+		if !isNilValue(start) {
+			bounds = append(bounds, planner.Predicate{Field: fieldName, Op: planner.OpGte, Value: start})
+		}
+		if !isNilValue(end) {
+			bounds = append(bounds, planner.Predicate{Field: fieldName, Op: planner.OpLt, Value: end})
+		}
+		return d.scanKeys(ctx, bounds...)
+	}
+
 	scanResult, err := d.store.ScanIndex(ctx, d.indexName(fieldName), scanBound(start), scanBound(end))
 	if err != nil {
 		return nil, err
@@ -996,10 +1011,7 @@ func (d *genericDAO[E]) PageByIndex(ctx context.Context, fieldName string, value
 		PageSize: query.PageSize,
 	}
 
-	indexName := d.indexName(fieldName)
-	fieldValueBytes := []byte(fmt.Sprint(value))
-
-	allKeys, err := d.store.QueryIndex(ctx, indexName, fieldValueBytes)
+	allKeys, err := d.indexKeys(ctx, fieldName, []interface{}{value})
 	if err != nil {
 		return result, err
 	}
@@ -1050,8 +1062,7 @@ func (d *genericDAO[E]) PageByIndex(ctx context.Context, fieldName string, value
 // CountByIndex returns the count of entities matching the given index value
 // without loading entities.
 func (d *genericDAO[E]) CountByIndex(ctx context.Context, fieldName string, value interface{}) (int, error) {
-	indexName := d.indexName(fieldName)
-	keys, err := d.store.QueryIndex(ctx, indexName, []byte(fmt.Sprint(value)))
+	keys, err := d.indexKeys(ctx, fieldName, []interface{}{value})
 	if err != nil {
 		return 0, err
 	}

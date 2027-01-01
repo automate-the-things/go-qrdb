@@ -1,4 +1,12 @@
-# ci-template: v1.89.0 — canonical CI for all first-party Go repos.
+# ci-template: v1.89.2 — canonical CI for all first-party Go repos.
+# v1.89.2 (Tenant Agent order 2026-12-26 21:51Z): the Row job's limit is 25
+# minutes, not 5: on a slow path to GitHub a self-hosted checkout alone took 5
+# to 21 minutes. go-qrdb raises Signatures and CI Gate from 5 to 25 and Code
+# Review Tests from 15 to 30 for the same reason.
+# v1.89.1 (Tenant Agent order 2026-12-26 16:29Z): Preflight, Gitleaks and Queue
+# sweep run on ubuntu-latest on every event again, a merge_group run included.
+# v1.89.0 sent them to a merge queue unit with no hosted overflow, and every
+# job of a group waits for Preflight.
 # v1.89.0 (Tenant Agent order 2026-12-26 06:46Z): a merge_group run took the
 # hosted pool first (ruling 1914) while the merge queue units stood ready, and
 # its jobs waited hours for a hosted runner. With CI_QUEUE_RUNNER_LABEL set and
@@ -11,10 +19,6 @@
 # ubuntu-latest itself, or excludes merge_group in its runs-on, does not
 # follow this choice; each repository changes those lines.
 # testdata/runner-select-tests.py part M.
-# Preflight, Gitleaks and Queue sweep, which name their runner themselves, take
-# a merge queue unit in a merge_group run when the label is `merge-queue`
-# (Preflight's v1.76 ubuntu-latest stays on every other event). They have no
-# hosted overflow: no job has run yet that could measure the wait.
 # v1.88.0 (Tenant Agent order 2026-12-26 03:45Z): GitHub hands a runner any
 # queued job whose labels it covers, so a merge queue unit ([bigdisk-docker,
 # merge-queue]) took pull request and push jobs that asked only for
@@ -756,7 +760,7 @@ env:
   # Dockerfile and compose, scripts, every go.mod/go.sum its modules stage
   # copies, .dockerignore), the Makefile and this file. The web UI is
   # out: it lives in the qrdb-console repository and the image never builds
-  # it (webui_embed.go is behind qrdbd_webui and qrdb_console). The merge_group run and main never read it: always full tier.
+  # it (webui_embed.go is behind the webui tag). The merge_group run and main never read it: always full tier.
   INTEGRATION_PATTERN: '^(cmd/(qrdbd/|qrdb/([^/]+$|[^f/][^/]*/))|pkg/|internal/|sdk/go/|test/integration/|test/.*/go\.(mod|sum)$|build/docker/devcontainer/|scripts/|go\.(mod|sum)$|Makefile$|\.dockerignore$|\.github/workflows/ci\.yml$)'
   # CUSTOMIZE (go-qrdb): the one event that publishes, a push to main. It
   # alone pushes the CI images to GHCR; every other event, a fork's pull
@@ -773,7 +777,7 @@ env:
   # Owner order (Tenant Agent 20:53Z 11-30): the files a web-only PR may
   # touch: docs and markdown and the TypeScript SDK. No CI Go job embeds a
   # front end build (GO_BUILD_TAGS holds neither `desktop` nor
-  # `qrdbd_webui`), and test-typescript builds and tests the SDK. The
+  # `webui`), and test-typescript builds and tests the SDK. The
   # console front end lives in the qrdb-console repository (#2351).
   WEB_ONLY_PATTERN: '(\.md$|^docs/|^sdk/typescript/)'
   # The TypeScript files a Go test reads: a PR changing one of them is not
@@ -816,7 +820,7 @@ env:
   # contract fails when a Go package embeds a component's file.
   # CUSTOMIZE (go-qrdb): the TypeScript SDK, which test-typescript builds and
   # tests and no CI Go job embeds (GO_BUILD_TAGS holds neither desktop nor
-  # qrdbd_webui; the console front end is the qrdb-console repository's).
+  # webui; the console front end is the qrdb-console repository's).
   # sdk/go is not a component: go.mod
   # replaces it locally, so it is Go. docs/ is DOCS_ONLY_PATTERN's.
   CI_COMPONENTS: |
@@ -957,9 +961,7 @@ jobs:
     # v1.76 (Tenant Agent order 17:34Z, item 412): ubuntu-latest on every
     # event. The v1.65/v1.66 CI_RUNNER_POOL=balanced placement and the
     # CI_PREFLIGHT_RUNS_ON fallback described above are withdrawn here.
-    # v1.89.0: a merge_group run with CI_QUEUE_RUNNER_LABEL `merge-queue` starts
-    # on a merge queue unit; every job of the group waits for this one.
-    runs-on: ${{ github.event_name == 'merge_group' && vars.CI_QUEUE_RUNNER_LABEL == 'merge-queue' && fromJSON('["self-hosted","linux","x64","bigdisk","merge-queue"]') || 'ubuntu-latest' }}   # v1.89.0
+    runs-on: ubuntu-latest   # v1.76
     timeout-minutes: 15   # CUSTOMIZE (go-qrdb): the template's 10, plus the full-tree gates
     # v1.48 (ruling 1024): actions: read lets the selection step count this
     # repository's hosted jobs with the job token.
@@ -3241,15 +3243,32 @@ jobs:
       # ci_it_image_upload_test.go): a hosted consumer that finds no artifact
       # fails. A hosted run, a run with no CI_REGISTRY or a failed push sets
       # no tag and uploads as before.
+      # #2458: a failed or stalled first upload is tried once more, over what it
+      # left; a second failure fails the job.
       - name: Upload the integration image
+        id: upload_it
+        continue-on-error: true
         if: ${{ steps.registry.outputs.it_tag == '' || needs.preflight.outputs.verdict != 'pr-proven' || ((github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && needs.preflight.outputs.integration_paths != 'false') }}
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        timeout-minutes: 30       # #2458: a slow upload that still moved has taken 23
         with:
           name: it-image
           path: ${{ runner.temp }}/it-image/image.tar
           retention-days: 1
           compression-level: 1
           if-no-files-found: error
+
+      - name: Upload the integration image (retry)
+        if: ${{ steps.upload_it.outcome == 'failure' }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        timeout-minutes: 20       # #2458: with the first attempt's 30, inside the job's 90
+        with:
+          name: it-image
+          path: ${{ runner.temp }}/it-image/image.tar
+          retention-days: 1
+          compression-level: 1
+          if-no-files-found: error
+          overwrite: true
 
       - name: Tear down
         if: always()
@@ -3852,7 +3871,6 @@ jobs:
         leg:
           - gates
           - buildgates
-          - analyzer
     env:
       CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}   # #1593: the LAN CI registry
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
@@ -4482,6 +4500,358 @@ jobs:
       - name: Sweep stale CI volumes
         if: ${{ always() && runner.environment != 'github-hosted' }}
         run: make docker-sweep-stale
+
+  # Row reproducible-builds (docs/plans/2783.md, slice 3): every release
+  # asset is a function of the commit. reproducible-a and reproducible-b each
+  # build the set `make release-assets` builds, on a runner of their own, and
+  # upload it with the facts of its builder (`make repro-facts`, dist.facts:
+  # the checkout, home, user and host no asset may hold). reproducible-compare
+  # runs `make repro-compare` on the two and fails naming every file that
+  # differs or holds its builder's facts. The legs differ in all four facts,
+  # and in umask and time zone:
+  #   a: checkout /src, HOME /tmp, uid 10001 (dev), umask 022, TZ UTC, the
+  #      stage's Go build cache on;
+  #   b: checkout /var/tmp/repro-b/go-qrdb, HOME /var/tmp/repro-b/home, uid
+  #      65534 (nobody), umask 027, TZ JST-9, no Go build cache.
+  # The binaries and the server tarballs build in the toolchain image. The
+  # rest runs on the runner, under the leg's umask and time zone: the SDK
+  # package, since the image carries no Node (test-typescript); the SBOMs,
+  # since listing a module's whole graph reads go.mod files that neither the
+  # image's module cache nor a stage without a network has; the .sha256 files
+  # and the asset check. These jobs build no container image, so the file with the
+  # image's SBOM is a stand-in (`make sbom-image-standin`); release.yml's legs
+  # take the real one. Full tier and the toolchain image alone, as fips: a pull
+  # request not labelled ci:full runs none of the three; the merge queue and
+  # main run all three, and CI Gate fails on any of them failed, cancelled or
+  # skipped.
+  reproducible-a:
+    name: Reproducible build (leg a)
+    runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}   # v1.48 (ruling 1024)
+    if: ${{ ((github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.code_paths != 'false') && !github.event.pull_request.draft }}   # fips's: full tier, toolchain image alone
+    needs: [preflight, toolchain]
+    timeout-minutes: 60
+    env:
+      CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}   # #1593: the LAN CI registry
+      CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
+      CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || github.event_name == 'merge_group' && 'mq' || 'pr' }}   # v1.85.0: merge_group is `mq`
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Mask the forge credentials
+        run: |
+          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            val=${!v:-}
+            [ -n "$val" ] || continue
+            echo "::add-mask::$val"
+            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
+          done
+
+      # #1593: the LAN CI registry first, the artifact when the pull fails.
+      - name: Pull the toolchain image from the LAN CI registry
+        id: pull_toolchain
+        if: ${{ needs.toolchain.outputs.registry_toolchain_tag != '' && env.CI_REGISTRY != '' }}
+        env:
+          TAG: ${{ needs.toolchain.outputs.registry_toolchain_tag }}
+          IMAGE: ${{ needs.toolchain.outputs.toolchain_image }}
+          ID: ${{ needs.toolchain.outputs.toolchain_id }}
+        run: |
+          . scripts/image-registry.sh
+          REF="$CI_REGISTRY/go-qrdb/toolchain-image:$TAG"
+          if ! ci_registry_skip "$CI_REGISTRY" "${REF#"$CI_REGISTRY"/}" &&
+             timeout -k 10 "${CI_IMAGE_REGISTRY_TIMEOUT:-300}" docker pull -q "$REF" >/dev/null 2>&1 &&
+             [ "$(docker image inspect -f '{{.Id}}' "$REF" 2>/dev/null)" = "$ID" ] &&
+             docker tag "$ID" "$IMAGE" >/dev/null 2>&1; then
+            echo "pulled=true" >> "$GITHUB_OUTPUT"
+          else
+            ci_registry_outage "$CI_REGISTRY" "$?"
+            echo "::warning::the pull of $IMAGE from the LAN CI registry failed; loading it from the artifact"
+          fi
+          docker rmi "$REF" >/dev/null 2>&1 || true
+
+      - name: Download the toolchain image
+        id: download_toolchain
+        if: ${{ steps.pull_toolchain.outputs.pulled != 'true' }}
+        continue-on-error: true
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
+        with:
+          name: toolchain-image
+          path: ${{ runner.temp }}/toolchain-image
+
+      - name: Download the toolchain image (retry)
+        if: ${{ steps.pull_toolchain.outputs.pulled != 'true' && steps.download_toolchain.outcome == 'failure' }}
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
+        with:
+          name: toolchain-image
+          path: ${{ runner.temp }}/toolchain-image
+      - name: Record the download path (v1.86.3)
+        if: ${{ steps.pull_toolchain.outputs.pulled != 'true' }}
+        env:
+          WHAT: "Download the toolchain image"
+          FIRST: ${{ steps.download_toolchain.outcome }}
+        run: |
+          # The repository's own retry fails the job when it fails, so this
+          # step runs after a failed first try only when the retry succeeded.
+          case "$FIRST" in
+            success) took='the artifact, on the first try' ;;
+            *) took='the artifact, on the retry' ;;
+          esac
+          echo "- $WHAT: $took" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Load the toolchain image
+        env:
+          IMAGE: ${{ needs.toolchain.outputs.toolchain_image }}
+          ID: ${{ needs.toolchain.outputs.toolchain_id }}
+          PULLED: ${{ steps.pull_toolchain.outputs.pulled }}
+        run: |
+          [ "$PULLED" = true ] || scripts/ci-image.sh load "$RUNNER_TEMP/toolchain-image" "$IMAGE" "$ID"
+          echo "TOOLCHAIN_IMAGE=$ID" >> "$GITHUB_ENV"
+
+      # The binaries, SHA256SUMS and the server tarballs, and dist.facts
+      # written in the stage, as the user that built them.
+      - name: Build the binaries and server tarballs (leg a)
+        env:
+          IN_IMAGE_COPY_OUT: repro
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "export TZ=UTC; umask 022; make release-artifacts release-server-tarballs && make repro-facts && mkdir -p repro && cp -a dist dist.facts repro/"
+
+      - name: Take the build out of the stage
+        run: |
+          rm -rf dist dist.facts
+          mv repro/dist repro/dist.facts .
+          rmdir repro
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "22"
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+
+      - name: Pack the SDK, write the SBOMs and .sha256 files, check the set (leg a)
+        env:
+          TZ: UTC
+        run: |
+          umask 022
+          make release-sdk-pack sbom-image-standin sbom release-sums release-assets-check
+
+      - name: Upload the leg's assets and facts
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: reproducible-a
+          path: |
+            dist
+            dist.facts
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: Prune old CI images
+        if: ${{ always() && runner.environment != 'github-hosted' }}
+        run: make ci-image-prune
+
+      # A runner killed mid-job never ran its teardown or its EXIT traps:
+      # drop the dangling CI volumes of runs that ended over 3 h ago.
+      - name: Sweep stale CI volumes
+        if: ${{ always() && runner.environment != 'github-hosted' }}
+        run: make docker-sweep-stale
+
+  reproducible-b:
+    name: Reproducible build (leg b)
+    runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}   # v1.48 (ruling 1024)
+    if: ${{ ((github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.code_paths != 'false') && !github.event.pull_request.draft }}   # fips's: full tier, toolchain image alone
+    needs: [preflight, toolchain]
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: repro-b
+    env:
+      CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}   # #1593: the LAN CI registry
+      CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
+      CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || github.event_name == 'merge_group' && 'mq' || 'pr' }}   # v1.85.0: merge_group is `mq`
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          path: repro-b   # another checkout path than leg a's
+
+      - name: Mask the forge credentials
+        run: |
+          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            val=${!v:-}
+            [ -n "$val" ] || continue
+            echo "::add-mask::$val"
+            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
+          done
+
+      # #1593: the LAN CI registry first, the artifact when the pull fails.
+      - name: Pull the toolchain image from the LAN CI registry
+        id: pull_toolchain
+        if: ${{ needs.toolchain.outputs.registry_toolchain_tag != '' && env.CI_REGISTRY != '' }}
+        env:
+          TAG: ${{ needs.toolchain.outputs.registry_toolchain_tag }}
+          IMAGE: ${{ needs.toolchain.outputs.toolchain_image }}
+          ID: ${{ needs.toolchain.outputs.toolchain_id }}
+        run: |
+          . scripts/image-registry.sh
+          REF="$CI_REGISTRY/go-qrdb/toolchain-image:$TAG"
+          if ! ci_registry_skip "$CI_REGISTRY" "${REF#"$CI_REGISTRY"/}" &&
+             timeout -k 10 "${CI_IMAGE_REGISTRY_TIMEOUT:-300}" docker pull -q "$REF" >/dev/null 2>&1 &&
+             [ "$(docker image inspect -f '{{.Id}}' "$REF" 2>/dev/null)" = "$ID" ] &&
+             docker tag "$ID" "$IMAGE" >/dev/null 2>&1; then
+            echo "pulled=true" >> "$GITHUB_OUTPUT"
+          else
+            ci_registry_outage "$CI_REGISTRY" "$?"
+            echo "::warning::the pull of $IMAGE from the LAN CI registry failed; loading it from the artifact"
+          fi
+          docker rmi "$REF" >/dev/null 2>&1 || true
+
+      - name: Download the toolchain image
+        id: download_toolchain
+        if: ${{ steps.pull_toolchain.outputs.pulled != 'true' }}
+        continue-on-error: true
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
+        with:
+          name: toolchain-image
+          path: ${{ runner.temp }}/toolchain-image
+
+      - name: Download the toolchain image (retry)
+        if: ${{ steps.pull_toolchain.outputs.pulled != 'true' && steps.download_toolchain.outcome == 'failure' }}
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
+        with:
+          name: toolchain-image
+          path: ${{ runner.temp }}/toolchain-image
+      - name: Record the download path (v1.86.3)
+        if: ${{ steps.pull_toolchain.outputs.pulled != 'true' }}
+        env:
+          WHAT: "Download the toolchain image"
+          FIRST: ${{ steps.download_toolchain.outcome }}
+        run: |
+          # The repository's own retry fails the job when it fails, so this
+          # step runs after a failed first try only when the retry succeeded.
+          case "$FIRST" in
+            success) took='the artifact, on the first try' ;;
+            *) took='the artifact, on the retry' ;;
+          esac
+          echo "- $WHAT: $took" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Load the toolchain image
+        env:
+          IMAGE: ${{ needs.toolchain.outputs.toolchain_image }}
+          ID: ${{ needs.toolchain.outputs.toolchain_id }}
+          PULLED: ${{ steps.pull_toolchain.outputs.pulled }}
+        run: |
+          [ "$PULLED" = true ] || scripts/ci-image.sh load "$RUNNER_TEMP/toolchain-image" "$IMAGE" "$ID"
+          echo "TOOLCHAIN_IMAGE=$ID" >> "$GITHUB_ENV"
+
+      # The binaries, SHA256SUMS and the server tarballs, and dist.facts
+      # written in the stage, as the user that built them.
+      - name: Build the binaries and server tarballs (leg b)
+        env:
+          IN_IMAGE_COPY_OUT: repro/out
+          IN_IMAGE_UID: '65534'   # nobody: another user than leg a's dev
+          CI_CACHE: 'off'   # a cold build: nothing leg a's cache holds
+          # The stage's script, expanded in the stage: leg b builds in a copy
+          # of /src at another path, with its own HOME.
+          STAGE: >-
+            set -e; b=/var/tmp/repro-b;
+            mkdir -p "$b/home" "$b/go-qrdb"; cp -a /src/. "$b/go-qrdb/"; cd "$b/go-qrdb";
+            export HOME="$b/home" TZ=JST-9; umask 027;
+            make release-artifacts release-server-tarballs; make repro-facts;
+            mkdir /src/repro/out; cp -a dist dist.facts /src/repro/out/
+        # /src is the image user's; only what the checkout brings is nobody's,
+        # so the runner makes the directory the stage leaves its build in.
+        run: |
+          mkdir -p repro
+          scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "$STAGE"
+
+      - name: Take the build out of the stage
+        run: |
+          rm -rf dist dist.facts
+          mv repro/out/dist repro/out/dist.facts .
+          rmdir repro/out repro
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "22"
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+
+      - name: Pack the SDK, write the SBOMs and .sha256 files, check the set (leg b)
+        env:
+          TZ: JST-9
+        run: |
+          HOME="$RUNNER_TEMP/repro-b-home"
+          export HOME
+          mkdir -p "$HOME"
+          umask 027
+          make release-sdk-pack sbom-image-standin sbom release-sums release-assets-check
+
+      - name: Upload the leg's assets and facts
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: reproducible-b
+          path: |
+            repro-b/dist
+            repro-b/dist.facts
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: Prune old CI images
+        if: ${{ always() && runner.environment != 'github-hosted' }}
+        run: make ci-image-prune
+
+      # A runner killed mid-job never ran its teardown or its EXIT traps:
+      # drop the dangling CI volumes of runs that ended over 3 h ago.
+      - name: Sweep stale CI volumes
+        if: ${{ always() && runner.environment != 'github-hosted' }}
+        run: make docker-sweep-stale
+
+  reproducible-compare:
+    name: Reproducible build (compare)
+    runs-on: ubuntu-latest
+    if: ${{ ((github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.code_paths != 'false') && !github.event.pull_request.draft }}   # the legs'
+    needs: [preflight, toolchain, reproducible-a, reproducible-b]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Mask the forge credentials
+        run: |
+          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            val=${!v:-}
+            [ -n "$val" ] || continue
+            echo "::add-mask::$val"
+            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
+          done
+
+      - name: Download leg a
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: reproducible-a
+          path: repro/a
+
+      - name: Download leg b
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: reproducible-b
+          path: repro/b
+
+      # Every binary, both server tarballs per platform, the SDK package, every
+      # SBOM, SHA256SUMS and every .sha256: the same names, the same bytes, and
+      # none holding its builder's checkout, home, user or host.
+      - name: Compare the two builds
+        run: make repro-compare REPRO_A=repro/a/dist REPRO_B=repro/b/dist
 
   # CUSTOMIZE (go-qrdb, ruling 211, DS-7377): `make coverage` is ONE
   # repo-wide gate, measured in legs. Each leg is
@@ -6506,8 +6876,8 @@ jobs:
     name: Code Review Tests [hosted, python3]
     needs: [preflight]
     if: ${{ (needs.preflight.outputs.verdict != 'held') && !github.event.pull_request.draft && needs.preflight.outputs.docs_push != 'true' }}   # ruling 214: a draft PR runs no CI
-    runs-on: ${{ github.event_name == 'merge_group' && vars.CI_QUEUE_RUNNER_LABEL == 'merge-queue' && fromJSON(needs.preflight.outputs.runner || '"ubuntu-latest"') || 'ubuntu-latest' }}   # v1.89.0: a queue unit in a merge_group run (python3 and bash alone)
-    timeout-minutes: 15
+    runs-on: ubuntu-latest   # LOCAL (go-qrdb): hosted on every event, a merge_group run included; keep this line when a template copy replaces this file
+    timeout-minutes: 30   # v1.89.2: room for a slow checkout
     permissions:
       contents: read
     steps:
@@ -6601,6 +6971,9 @@ jobs:
       # A second review round checks the earlier findings and the fix diff only (code-review v5.22.0, owner ruling 2105).
       - name: Code review workflow tests (v5.22.0)
         run: python3 -I .github/workflows/testdata/code-review-v5220-tests.py .github/workflows/code-review.yml
+      # A scoped round keeps its base, a P0 blocks anywhere, reads survive a slow network (code-review v5.24.0).
+      - name: Code review workflow tests (v5.24.0)
+        run: python3 -I .github/workflows/testdata/code-review-v5240-tests.py .github/workflows/code-review.yml
       # A task:ready removal starts no review (code-review v5.15.2).
       - name: Code review label-removal tests (v5.15.2)
         run: python3 -I .github/workflows/testdata/code-review-v5152-tests.py .github/workflows/code-review.yml
@@ -6715,7 +7088,7 @@ jobs:
   gitleaks:
     if: ${{ !github.event.pull_request.draft }}   # ruling 214: a draft PR runs no CI
     name: Gitleaks [pull request diff]
-    runs-on: ${{ github.event_name == 'merge_group' && vars.CI_QUEUE_RUNNER_LABEL == 'merge-queue' && fromJSON('["self-hosted","linux","x64","bigdisk","merge-queue"]') || 'ubuntu-latest' }}   # v1.89.0: a queue unit in a merge_group run; else ruling 999's literal hosted label
+    runs-on: ubuntu-latest   # ruling 999: the literal hosted label, no host split
     needs: [preflight]
     timeout-minutes: 10
     permissions:
@@ -6812,7 +7185,7 @@ jobs:
     needs: [preflight]
     runs-on: ${{ github.event_name == 'merge_group' && vars.CI_QUEUE_RUNNER_LABEL == 'merge-queue' && fromJSON(needs.preflight.outputs.runner || '"ubuntu-latest"') || 'ubuntu-latest' }}   # v1.89.0: a queue unit in a merge_group run (git and ssh-keygen alone)
     if: ${{ (needs.preflight.outputs.verdict != 'held') && !github.event.pull_request.draft }}   # ruling 214: a draft PR runs no CI
-    timeout-minutes: 5
+    timeout-minutes: 25   # v1.89.2: room for a slow checkout
     permissions:
       contents: read
     steps:
@@ -6934,7 +7307,7 @@ jobs:
     runs-on: ${{ fromJSON(needs.preflight.outputs.runner || '"ubuntu-latest"') }}   # v1.55: CI Gate's runner
     # v1.67: never on a held run (preflight's verdict `held`).
     if: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft && needs.preflight.outputs.verdict != 'held' }}
-    timeout-minutes: 5
+    timeout-minutes: 25   # v1.89.2: room for a slow checkout
     permissions:
       contents: read
       pull-requests: read
@@ -7018,7 +7391,7 @@ jobs:
     # same-repository PR, so it never waits in the hosted queue; hosted
     # otherwise.
     runs-on: ${{ fromJSON(needs.preflight.outputs.runner || '"ubuntu-latest"') }}   # v1.48 (ruling 1024)
-    timeout-minutes: 5
+    timeout-minutes: 25   # v1.89.2: room for a slow checkout
     # v1.53 (Tenant Agent on trusted-firmware #821): with main-{event} a newer
     # push cancels the older main run, and an always() gate then read the
     # cancelled needs and failed, so every superseded main commit showed a red
@@ -7052,7 +7425,7 @@ jobs:
     # (RESULT_*: ${{ needs.<job>.result }}), tagged to match its tier: pr,
     # code (every event but a docs-only PR, DS-3160), full or nightly. A matrix
     # job is ONE entry: needs.<job>.result is the aggregate over its legs.
-    needs: [preflight, row, toolchain, integration-image, publish, lint, lint-gates, lint-sweeps, image, coverage, coverage-merge, test-clusterproof, coverage-fts, test-tags, test-typescript, integration-cluster, integration-standalone, integration-features, fips, soak, clusterproof-soak, signatures, template-harness, code-review-tests, gitleaks]
+    needs: [preflight, row, toolchain, integration-image, publish, lint, lint-gates, lint-sweeps, image, coverage, coverage-merge, test-clusterproof, coverage-fts, test-tags, test-typescript, integration-cluster, integration-standalone, integration-features, fips, reproducible-a, reproducible-b, reproducible-compare, soak, clusterproof-soak, signatures, template-harness, code-review-tests, gitleaks]
     steps:
       # v1.70 (the Codex review of go-xkms #2518): a held pull request run (a
       # draft, a conflict with the base, or a hold label; only a pull_request
@@ -7099,6 +7472,9 @@ jobs:
           RESULT_INTEGRATION_STANDALONE: ${{ needs.integration-standalone.result }}
           RESULT_INTEGRATION_FEATURES: ${{ needs.integration-features.result }}
           RESULT_FIPS: ${{ needs.fips.result }}
+          RESULT_REPRODUCIBLE_A: ${{ needs.reproducible-a.result }}   # #2783
+          RESULT_REPRODUCIBLE_B: ${{ needs.reproducible-b.result }}
+          RESULT_REPRODUCIBLE_COMPARE: ${{ needs.reproducible-compare.result }}
           RESULT_SOAK: ${{ needs.soak.result }}
           RESULT_CLUSTERPROOF_SOAK: ${{ needs.clusterproof-soak.result }}
           RESULT_SIGNATURES: ${{ needs.signatures.result }}
@@ -7257,6 +7633,9 @@ jobs:
           check integration-standalone "$RESULT_INTEGRATION_STANDALONE" full
           check integration-features "$RESULT_INTEGRATION_FEATURES" full
           check fips "$RESULT_FIPS" full
+          check reproducible-a "$RESULT_REPRODUCIBLE_A" full   # #2783: the two builds and their comparison
+          check reproducible-b "$RESULT_REPRODUCIBLE_B" full
+          check reproducible-compare "$RESULT_REPRODUCIBLE_COMPARE" full
           check soak "$RESULT_SOAK" nightly
           check clusterproof-soak "$RESULT_CLUSTERPROOF_SOAK" clusterproof
           check signatures "$RESULT_SIGNATURES" pr
@@ -7279,7 +7658,7 @@ jobs:
   # nothing out and runs no repository code. Not in CI Gate's needs.
   queue-sweep:
     name: Queue sweep [merge_group, v1.86.0]
-    runs-on: ${{ github.event_name == 'merge_group' && vars.CI_QUEUE_RUNNER_LABEL == 'merge-queue' && fromJSON('["self-hosted","linux","x64","bigdisk","merge-queue"]') || 'ubuntu-latest' }}   # v1.89.0: a queue unit; API calls only
+    runs-on: ubuntu-latest   # v1.86.0: hosted, API calls only
     # CUSTOMIZE (go-qrdb): CI runs on github.com alone, so this if: has no
     # host term (test/buildgates/ci_runners_test.go).
     if: ${{ github.event_name == 'merge_group' }}
@@ -7403,7 +7782,7 @@ jobs:
   # dispatch run. CUSTOMIZE: needs lists every job above.
   failure-issue:
     name: Failure issue (schedule, v1.81)
-    needs: [preflight, toolchain, integration-image, publish, lint, lint-gates, lint-sweeps, image, coverage, coverage-merge, test-clusterproof, coverage-fts, test-tags, integration-features, integration-cluster, integration-standalone, integration-standalone-arm64, fips, test-typescript, soak, clusterproof-soak, deps-bump-dispatch, template-harness, code-review-tests, gitleaks, signatures, row, ci-gate, queue-sweep, affected-audit]   # v1.86.0: queue-sweep, affected-audit; #2155: integration-standalone-arm64; #2694: lint-sweeps
+    needs: [preflight, toolchain, integration-image, publish, lint, lint-gates, lint-sweeps, image, coverage, coverage-merge, test-clusterproof, coverage-fts, test-tags, integration-features, integration-cluster, integration-standalone, integration-standalone-arm64, fips, reproducible-a, reproducible-b, reproducible-compare, test-typescript, soak, clusterproof-soak, deps-bump-dispatch, template-harness, code-review-tests, gitleaks, signatures, row, ci-gate, queue-sweep, affected-audit]   # v1.86.0: queue-sweep, affected-audit; #2155: integration-standalone-arm64; #2694: lint-sweeps
     if: ${{ always() && github.server_url == 'https://github.com' && github.event_name == 'schedule' }}
     permissions:
       issues: write

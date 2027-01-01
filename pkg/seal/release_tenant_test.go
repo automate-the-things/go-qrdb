@@ -30,6 +30,7 @@ import (
 // find a directory whose removal failed. DropTenantRecords then removes the
 // records the boot path restores from.
 func TestReleaseTenant_ThenDropRecords_KeepsTheBytesUntilTheCallerDecides(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	reg, _ := newPooledTestRegistry(t)
 	allocator, _ := reg.volumeResources()
@@ -87,6 +88,7 @@ func TestReleaseTenant_ThenDropRecords_KeepsTheBytesUntilTheCallerDecides(t *tes
 // exactly the one directory RequireInsideLocalPool resolves; a tenant with
 // no Assignment reports no candidates (nil, nil) rather than an error.
 func TestTenantDataRootCandidates_NamesTheResolvedAssignment(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	reg, _ := newPooledTestRegistry(t)
 
@@ -138,6 +140,7 @@ func TestTenantDataRootCandidates_WithoutAPoolReturnsError(t *testing.T) {
 // of state the registry can hold for it -- the in-memory barrier and the
 // catalog Assignment -- and back to none.
 func TestHasTenantState_TracksEveryHoldingOfAnId(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	reg, _ := newPooledTestRegistry(t)
 
@@ -174,6 +177,7 @@ func TestHasTenantState_TracksEveryHoldingOfAnId(t *testing.T) {
 // store, so sealing the system barrier must not hide it -- the answer rests
 // on the catalog, which HasTenantState consults regardless of seal state.
 func TestHasTenantState_SealedSystemBarrierStillSeesTheAssignment(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	reg, _ := newPooledTestRegistry(t)
 	reserveTestVolumeTenant(t, reg, "acme")
