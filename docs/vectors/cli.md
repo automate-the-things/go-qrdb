@@ -35,7 +35,7 @@ qrdb --database docs-db vector namespace create --namespace docs --dimension 768
 | `--namespace` | string | — | namespace name |
 | `--dimension` | uint32 | — | vector dimensionality |
 | `--distance-metric` | string | `cosine` | `cosine \| euclidean \| dot-product \| manhattan` |
-| `--index-type` | string | `hnsw` | `hnsw \| flat \| ivf-flat` |
+| `--index-type` | string | `hnsw` | `hnsw \| flat \| ivf-flat \| ivf-pq` |
 | `--shard-id` | uint64 | — | target shard |
 
 ```bash
@@ -45,6 +45,11 @@ qrdb vector namespace create --namespace faces --dimension 512 \
 ```
 
 Geometry is fixed at creation. Changing it means a new namespace.
+
+`create` has no flag for index parameters, so an `ivf-pq` namespace starts with
+the defaults and its dimension must be a multiple of 8. Change them with
+`qrdb vector namespace update --index-param`, then run
+`qrdb vector rebuild-index`.
 
 ### `qrdb vector namespace update`
 

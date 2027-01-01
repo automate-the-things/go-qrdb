@@ -41,6 +41,18 @@ func TestMetricFeature_GatesManhattan(t *testing.T) {
 	}
 }
 
+func TestIndexTypeFeature(t *testing.T) {
+	f, gated := IndexTypeFeature(IndexIVFPQ)
+	if !gated || f != featuregate.VectorIVFPQ {
+		t.Errorf("IndexTypeFeature(IVF_PQ) = %q, %v; want %q, true", f, gated, featuregate.VectorIVFPQ)
+	}
+	for _, ty := range []IndexType{IndexHNSW, IndexFlat, IndexIVFFlat, 99} {
+		if f, gated := IndexTypeFeature(ty); gated {
+			t.Errorf("IndexTypeFeature(%d) = %q, true; want no gate", ty, f)
+		}
+	}
+}
+
 func TestMetricFeature_OriginalMetricsNeedNoGate(t *testing.T) {
 	for _, m := range []DistanceMetric{DistanceCosine, DistanceEuclidean, DistanceDotProduct, 99} {
 		if f, gated := MetricFeature(m); gated {
@@ -62,7 +74,7 @@ func TestMetricFeature_EveryGateIsAdvertised(t *testing.T) {
 }
 
 func TestValidIndexType(t *testing.T) {
-	for _, ty := range []IndexType{IndexHNSW, IndexFlat, IndexIVFFlat} {
+	for _, ty := range []IndexType{IndexHNSW, IndexFlat, IndexIVFFlat, IndexIVFPQ} {
 		if !ValidIndexType(ty) {
 			t.Errorf("ValidIndexType(%d) = false, want true", ty)
 		}
