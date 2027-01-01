@@ -64,7 +64,7 @@ func newFailingReturns(t *testing.T, maxUsers int64, beforeReturn func() error) 
 	if _, err := svc.CreateTenant(ctx, "acme", "Acme", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
-	if _, err := svc.UpdateQuotas(ctx, "acme", &quota.Quotas{MaxUsers: maxUsers}); err != nil {
+	if _, err := svc.UpdateQuotas(ctx, "acme", &quota.Quotas{MaxUsers: new(int64(maxUsers))}); err != nil {
 		t.Fatalf("UpdateQuotas: %v", err)
 	}
 	tenants := &failingReturns{quotaTenants: svc.(quotaTenants), beforeReturn: beforeReturn}

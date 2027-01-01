@@ -1075,7 +1075,7 @@ func TestDatabaseService_DropOfADedicatedTenantNeedsNoLogWork(t *testing.T) {
 		{ID: "rt", IsolationType: tenant.IsolationRaft},
 	} {
 		t.Run(string(info.IsolationType), func(t *testing.T) {
-			f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: 5, MaxTotalReplicas: 100}}
+			f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: new(int64(5)), MaxTotalReplicas: new(int64(100))}}
 			dbs, store := newPlacementDatabaseService(t, info, f, healthyNodes("n1"))
 			svc := dbs.(*DatabaseService)
 			shard, calls := untouchedSystemShard()

@@ -167,7 +167,7 @@ func TestKVCheckFeature(t *testing.T) {
 func TestWithDefaultQuotas(t *testing.T) {
 	store := seal.NewMemoryBackend()
 	reg := newTestBarrierRegistry(t)
-	defaults := &quota.Quotas{MaxDatabases: 7, MaxStorageBytes: 4096}
+	defaults := &quota.Quotas{MaxDatabases: new(int64(7)), MaxStorageBytes: new(int64(4096))}
 	svc, err := NewTenantService(store, reg, testLogger(), WithDefaultQuotas(defaults))
 	if err != nil {
 		t.Fatalf("NewTenantService: %v", err)
@@ -182,19 +182,19 @@ func TestWithDefaultQuotas(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Quotas: %v", err)
 	}
-	if q.MaxDatabases != 7 || q.MaxStorageBytes != 4096 {
+	if *q.MaxDatabases != 7 || *q.MaxStorageBytes != 4096 {
 		t.Fatalf("default quotas not applied: %+v", q)
 	}
 
 	// Setting the tenant's own quotas takes precedence over the default.
-	if _, err := svc.UpdateQuotas(ctx, "acme", &quota.Quotas{MaxDatabases: 99}); err != nil {
+	if _, err := svc.UpdateQuotas(ctx, "acme", &quota.Quotas{MaxDatabases: new(int64(99))}); err != nil {
 		t.Fatalf("UpdateQuotas: %v", err)
 	}
 	q2, err := svc.Quotas(ctx, "acme")
 	if err != nil {
 		t.Fatalf("Quotas: %v", err)
 	}
-	if q2.MaxDatabases != 99 {
+	if *q2.MaxDatabases != 99 {
 		t.Fatalf("own quotas not honored: %+v", q2)
 	}
 }
@@ -374,7 +374,7 @@ func TestKVPutFaultBranches(t *testing.T) {
 	if _, err := svc.CreateTenant(ctx, "acme", "Acme", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
-	if _, err := svc.UpdateQuotas(ctx, "acme", &quota.Quotas{MaxKeys: 5}); err != nil {
+	if _, err := svc.UpdateQuotas(ctx, "acme", &quota.Quotas{MaxKeys: new(int64(5))}); err != nil {
 		t.Fatalf("UpdateQuotas (seed): %v", err)
 	}
 
@@ -388,7 +388,7 @@ func TestKVPutFaultBranches(t *testing.T) {
 			t.Errorf("%s: error = %v, want *StoreError", name, err)
 		}
 	}
-	_, err = svc.UpdateQuotas(ctx, "acme", &quota.Quotas{MaxKeys: 9})
+	_, err = svc.UpdateQuotas(ctx, "acme", &quota.Quotas{MaxKeys: new(int64(9))})
 	assertStoreErr("UpdateQuotas", err)
 	_, err = svc.UpdateEntitlements(ctx, "acme", &quota.Entitlements{})
 	assertStoreErr("UpdateEntitlements", err)

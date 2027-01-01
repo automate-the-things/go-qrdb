@@ -125,7 +125,7 @@ func TestAccountant_LoadBaseNilQuotas(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewAccountant: %v", err)
 	}
-	if err := a.Reserve(context.Background(), "t1", 0, 10); err != nil {
+	if err := a.Reserve(context.Background(), "t1", -1, 10); err != nil {
 		t.Fatalf("Reserve: %v", err)
 	}
 	if got := a.Usage("t1"); got != 10 {

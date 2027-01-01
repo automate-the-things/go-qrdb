@@ -21,6 +21,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -749,8 +750,21 @@ func TestTenantUpdateQuotasCmd_MaxSQLiteDatabases(t *testing.T) {
 	if _, err := executeTenantCmd(t, svc, "update-quotas", "tenant-001", "--max-sqlite-databases", "4"); err != nil {
 		t.Fatalf("tenant update-quotas --max-sqlite-databases: %v", err)
 	}
-	if svc.quotas == nil || svc.quotas.MaxSQLiteDatabases != 4 {
+	if svc.quotas == nil || *svc.quotas.MaxSQLiteDatabases != 4 {
 		t.Fatalf("service saw quotas %+v, want MaxSQLiteDatabases 4", svc.quotas)
+	}
+}
+
+// TestTenantUpdateQuotasCmd_OnlyGivenFlagsCount: 0 and -1 are sent as given,
+// and a flag that is not given leaves its limit absent.
+func TestTenantUpdateQuotasCmd_OnlyGivenFlagsCount(t *testing.T) {
+	svc := &sqliteVFSCapturingTenantService{mockTenantService: &mockTenantService{}}
+	if _, err := executeTenantCmd(t, svc, "update-quotas", "tenant-001", "--max-databases", "0", "--max-keys", "-1"); err != nil {
+		t.Fatalf("tenant update-quotas: %v", err)
+	}
+	want := &quota.Quotas{MaxDatabases: new(int64(0)), MaxKeys: new(int64(-1))}
+	if !reflect.DeepEqual(svc.quotas, want) {
+		t.Fatalf("service saw quotas %+v, want only max_databases 0 and max_keys -1", svc.quotas)
 	}
 }
 
