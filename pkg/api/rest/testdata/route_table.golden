@@ -236,6 +236,7 @@ POST /v1/cluster/join-requests/approve
 POST /v1/cluster/join-requests/reject
 POST /v1/cluster/join-tokens
 POST /v1/cluster/keydelivery
+POST /v1/cluster/members/system-node
 POST /v1/collections
 POST /v1/collections/*
 POST /v1/collections/{database}/{name}/documents

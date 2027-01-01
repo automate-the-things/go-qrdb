@@ -94,13 +94,22 @@ func TestFrameTransport_JoinAdminCallsCarryEveryField(t *testing.T) {
 		t.Fatalf("AddObserverMember frame = %v", &observer)
 	}
 
-	if err := tr.ApproveJoinRequest(ctx, "jr-1", "node-6"); err != nil {
+	if err := tr.ApproveJoinRequest(ctx, "jr-1", "node-6", true); err != nil {
 		t.Fatalf("ApproveJoinRequest: %v", err)
 	}
 	var approve pb.ApproveJoinRequestRequest
 	mustUnmarshalPB(t, frames.sent["admin.ApproveJoinRequest"], &approve)
-	if approve.GetId() != "jr-1" || approve.GetNodeId() != "node-6" {
+	if approve.GetId() != "jr-1" || approve.GetNodeId() != "node-6" || !approve.GetSystemNode() {
 		t.Fatalf("ApproveJoinRequest frame = %v", &approve)
+	}
+
+	if err := tr.SetSystemNode(ctx, 6, true); err != nil {
+		t.Fatalf("SetSystemNode: %v", err)
+	}
+	var systemNode pb.SetSystemNodeRequest
+	mustUnmarshalPB(t, frames.sent["admin.SetSystemNode"], &systemNode)
+	if systemNode.GetReplicaId() != 6 || !systemNode.GetSystemNode() {
+		t.Fatalf("SetSystemNode frame = %v", &systemNode)
 	}
 
 	if err := tr.RejectJoinRequest(ctx, "jr-2", "unknown host"); err != nil {
@@ -230,7 +239,8 @@ func TestFrameTransport_JoinAdminCallsSurfaceTheSendersError(t *testing.T) {
 		"PromoteMember":      func() error { return tr.PromoteMember(ctx, 1, 2) },
 		"RetireJoinIdentity": func() error { return tr.RetireJoinIdentity(ctx, "n", "r") },
 		"AddObserverMember":  func() error { return tr.AddObserverMember(ctx, 1, 2, "a", "i") },
-		"ApproveJoinRequest": func() error { return tr.ApproveJoinRequest(ctx, "id", "n") },
+		"ApproveJoinRequest": func() error { return tr.ApproveJoinRequest(ctx, "id", "n", true) },
+		"SetSystemNode":      func() error { return tr.SetSystemNode(ctx, 6, true) },
 		"RejectJoinRequest":  func() error { return tr.RejectJoinRequest(ctx, "id", "r") },
 		"MintJoinToken": func() error {
 			_, err := tr.MintJoinToken(ctx, &transport.MintJoinTokenRequest{NodeID: "n"})
@@ -261,7 +271,8 @@ func TestFrameTransport_JoinAdminCallsRefuseOnceClosed(t *testing.T) {
 		"PromoteMember":      func() error { return tr.PromoteMember(ctx, 1, 2) },
 		"RetireJoinIdentity": func() error { return tr.RetireJoinIdentity(ctx, "n", "r") },
 		"AddObserverMember":  func() error { return tr.AddObserverMember(ctx, 1, 2, "a", "i") },
-		"ApproveJoinRequest": func() error { return tr.ApproveJoinRequest(ctx, "id", "n") },
+		"ApproveJoinRequest": func() error { return tr.ApproveJoinRequest(ctx, "id", "n", true) },
+		"SetSystemNode":      func() error { return tr.SetSystemNode(ctx, 6, true) },
 		"RejectJoinRequest":  func() error { return tr.RejectJoinRequest(ctx, "id", "r") },
 		"MintJoinToken": func() error {
 			_, err := tr.MintJoinToken(ctx, &transport.MintJoinTokenRequest{NodeID: "n"})

@@ -74,7 +74,7 @@ func newTestClusterCAProvider(t *testing.T) (*cakey.SoftwareProvider, kvstore.At
 // spiffe://clusterJoinTestTrustDomain/node/nodeID into store.
 func mintTestJoinToken(t *testing.T, store kvstore.AtomicKVStore, nodeID string) string {
 	t.Helper()
-	token, _, err := clusterenroll.MintJoinToken(context.Background(), store, clusterJoinTestTrustDomain, nodeID, time.Hour)
+	token, _, err := clusterenroll.MintJoinToken(context.Background(), store, clusterJoinTestTrustDomain, nodeID, time.Hour, false)
 	if err != nil {
 		t.Fatalf("MintJoinToken: %v", err)
 	}

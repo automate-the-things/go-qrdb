@@ -48,7 +48,7 @@ type mockAdminService struct {
 	addCalled       bool
 	removeCalled    bool
 	promoteCalled   bool
-	mintJoinTokenFn func(ctx context.Context, nodeID string, ttl time.Duration) (string, time.Time, error)
+	mintJoinTokenFn func(ctx context.Context, nodeID string, ttl time.Duration, systemNode bool) (string, time.Time, error)
 	// transferLeadershipFn answers TransferLeadership; nil succeeds.
 	transferLeadershipFn func(ctx context.Context, shardID, targetReplicaID uint64) error
 }
@@ -60,9 +60,9 @@ type mockAdminService struct {
 // unconditionally here means every existing test built against
 // mockAdminService now gets a working mint path once it sets
 // mintJoinTokenFn, without needing a second mock type.
-func (m *mockAdminService) MintJoinToken(ctx context.Context, nodeID string, ttl time.Duration) (string, time.Time, error) {
+func (m *mockAdminService) MintJoinToken(ctx context.Context, nodeID string, ttl time.Duration, systemNode bool) (string, time.Time, error) {
 	if m.mintJoinTokenFn != nil {
-		return m.mintJoinTokenFn(ctx, nodeID, ttl)
+		return m.mintJoinTokenFn(ctx, nodeID, ttl, systemNode)
 	}
 	return "", time.Time{}, &service.ClusterJoinTokenNotConfiguredError{}
 }
@@ -456,7 +456,10 @@ func TestMintJoinToken_NotConfigured(t *testing.T) {
 func TestMintJoinToken_Success(t *testing.T) {
 	wantExpiry := time.Now().Add(time.Hour)
 	adminSvc := &mockAdminService{
-		mintJoinTokenFn: func(_ context.Context, nodeID string, ttl time.Duration) (string, time.Time, error) {
+		mintJoinTokenFn: func(_ context.Context, nodeID string, ttl time.Duration, systemNode bool) (string, time.Time, error) {
+			if !systemNode {
+				t.Error("systemNode = false, want true")
+			}
 			if nodeID != "node-1" {
 				t.Errorf("nodeID = %q, want node-1", nodeID)
 			}
@@ -468,7 +471,7 @@ func TestMintJoinToken_Success(t *testing.T) {
 	}
 	tr, _ := New(newMockKVService(), adminSvc)
 
-	resp, err := tr.MintJoinToken(context.Background(), &transport.MintJoinTokenRequest{NodeID: "node-1", TTLSeconds: 3600})
+	resp, err := tr.MintJoinToken(context.Background(), &transport.MintJoinTokenRequest{NodeID: "node-1", TTLSeconds: 3600, SystemNode: true})
 	if err != nil {
 		t.Fatalf("MintJoinToken failed: %v", err)
 	}
@@ -497,7 +500,7 @@ func TestMintJoinToken_AfterClose(t *testing.T) {
 func TestMintJoinToken_NilRequest(t *testing.T) {
 	reached := false
 	adminSvc := &mockAdminService{
-		mintJoinTokenFn: func(context.Context, string, time.Duration) (string, time.Time, error) {
+		mintJoinTokenFn: func(context.Context, string, time.Duration, bool) (string, time.Time, error) {
 			reached = true
 			return "minted-token", time.Now(), nil
 		},

@@ -665,6 +665,13 @@ service QRDBService {
         option (qrdb.v1.permission) = "cluster:join_identity_retire";
     }
 
+    // SetSystemNode records on a member's admission whether its node is one of
+    // the system tenant's own. ScopeCross: only a principal of the system
+    // tenant can call it.
+    rpc SetSystemNode(SetSystemNodeRequest) returns (google.protobuf.Empty) {
+        option (qrdb.v1.permission) = "admin:system_node";
+    }
+
     // -----------------------------------------------------------------------
     // User management
     // -----------------------------------------------------------------------
@@ -2626,6 +2633,9 @@ message RequestSnapshotMessage {
 message MintJoinTokenRequest {
     string node_id    = 1;
     int64  ttl_seconds = 2;
+    // system_node records the node that joins with the token as a node of the
+    // system tenant. It needs admin:system_node besides cluster:join_token.
+    bool   system_node = 3;
 }
 
 // MintJoinTokenResponse is returned by MintJoinToken. token is returned
@@ -2669,6 +2679,9 @@ message ListPendingJoinRequestsResponse {
 message ApproveJoinRequestRequest {
     string id      = 1;
     string node_id = 2;
+    // system_node records the approved node as a node of the system tenant. It
+    // needs admin:system_node besides cluster:join_token.
+    bool   system_node = 3;
 }
 
 // RejectJoinRequestRequest is the request payload for RejectJoinRequest.
@@ -2682,6 +2695,13 @@ message RejectJoinRequestRequest {
 message RetireJoinIdentityRequest {
     string node_id = 1;
     string reason   = 2;
+}
+
+// SetSystemNodeRequest is the request payload for SetSystemNode. replica_id is
+// the replica number the node joined the cluster with.
+message SetSystemNodeRequest {
+    uint64 replica_id  = 1;
+    bool   system_node = 2;
 }
 
 // CapabilitiesRequest is the request payload for Capabilities.

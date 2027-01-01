@@ -643,7 +643,9 @@ func TestAll_TotalCount(t *testing.T) {
 	//   (ScopeSelf; row dek-named-lifecycle, #2560) = 440 total.
 	// + 1 dek:rewrap-key, the guarded replacement of a key's wrapping
 	//   (ScopeSelf; row dek-named-lifecycle, #2560) = 441 total.
-	const expectedTotal = 441
+	// + 1 admin:system_node, the record that a node is the system tenant's
+	//   own (ScopeCross; row raft-operator, #3770) = 442 total.
+	const expectedTotal = 442
 	all := All()
 	if len(all) != expectedTotal {
 		t.Fatalf("All() count: got %d, want %d", len(all), expectedTotal)

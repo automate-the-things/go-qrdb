@@ -229,6 +229,10 @@ const (
 	// PermissionAdminDrain ("admin:drain") drains the node for maintenance.
 	PermissionAdminDrain = permission.AdminDrain
 
+	// PermissionAdminSystemNode ("admin:system_node") records whether a node
+	// is one of the system tenant's own.
+	PermissionAdminSystemNode = permission.AdminSystemNode
+
 	// PermissionAdminSnapshot ("admin:snapshot") requests a shard snapshot.
 	PermissionAdminSnapshot = permission.AdminSnapshot
 

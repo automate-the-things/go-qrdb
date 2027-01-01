@@ -283,6 +283,24 @@ func spentRecord(rec admittedRecord, members *memberidentity.Membership) bool {
 	return false
 }
 
+// memberKeepsMark reports whether an admission that replaces the record value
+// replaced leaves the node a system node: the administrator marked it, the
+// key is the one that was marked, and it is a committed member. Renewing a
+// member's certificate thus takes no mark away. A node with another key is
+// another node and has only the mark its own admission says.
+func memberKeepsMark(replaced []byte, identity string, members *memberidentity.Membership) bool {
+	rec, ok := parseAdmitted(replaced)
+	if !ok || !rec.SystemNode || identity == "" || rec.Identity != identity {
+		return false
+	}
+	for _, committed := range committedMemberIdentities(members) {
+		if committed == identity {
+			return true
+		}
+	}
+	return false
+}
+
 // committedMemberIdentities returns the identities m committed for its current
 // voters, observers and witnesses, by replica number.
 func committedMemberIdentities(m *memberidentity.Membership) map[uint64]string {
@@ -377,6 +395,51 @@ func (l *MemberLedger) AdmittedIdentity(ctx context.Context, shardID, replicaID 
 		return "", &memberidentity.ConflictError{ShardID: shardID, ReplicaID: replicaID, Committed: known, Override: override}
 	}
 	return known, nil
+}
+
+// SetSystemNode records whether the node of system-shard replica replicaID is
+// the system tenant's, and returns the node's URI. members is that shard's
+// committed membership. The caller has checked that its principal may say so.
+//
+// recorded is false, and nothing is written, when the ledger holds no standing
+// admission for the replica: none was recorded, it was retired, its join is
+// still in flight, or its member was removed.
+func (l *MemberLedger) SetSystemNode(ctx context.Context, replicaID uint64, systemNode bool, members *memberidentity.Membership) (nodeURI string, recorded bool, err error) {
+	claimKey := replicaClaim(replicaID).key
+	for range ledgerAttempts {
+		value, err := l.store.Get(ctx, claimKey)
+		if err != nil {
+			return "", false, &JoinTokenStoreError{Op: "get", Detail: claimKey, Err: err}
+		}
+		if value == nil {
+			return "", false, nil
+		}
+		var claim ledgerClaim
+		if err := json.Unmarshal(value, &claim); err != nil {
+			return "", false, &JoinTokenStoreError{Op: "decode", Detail: claimKey, Err: err}
+		}
+		key := joinIdentityPrefix + claim.NodeURI
+		data, err := l.store.Get(ctx, key)
+		if err != nil {
+			return "", false, &JoinTokenStoreError{Op: "get", Detail: key, Err: err}
+		}
+		rec, ok := parseAdmitted(data)
+		if !ok || rec.ReplicaID != replicaID || spentRecord(rec, members) {
+			return "", false, nil
+		}
+		if rec.SystemNode == systemNode {
+			return claim.NodeURI, true, nil
+		}
+		rec.SystemNode = systemNode
+		written, err := l.replace(ctx, key, data, encodeAdmittedRecord(rec))
+		if err != nil {
+			return "", false, err
+		}
+		if written {
+			return claim.NodeURI, true, nil
+		}
+	}
+	return "", false, &JoinTokenStoreError{Op: "compareandswap", Detail: claimKey, Err: errLedgerContended}
 }
 
 // RecordAdded records the replica number and the identity of a node that

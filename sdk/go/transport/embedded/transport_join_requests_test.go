@@ -16,6 +16,7 @@ package embedded
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -25,7 +26,7 @@ import (
 )
 
 // mockJoinAdminService layers the member-side CSR join-request surface
-// (JoinRequestReviewer, ObserverMemberAdder, JoinIdentityRetirer) onto
+// (JoinRequestReviewer, ObserverMemberAdder, JoinIdentityRetirer, SystemNodeSetter) onto
 // mockAdminService, which implements none of them -- exactly as a real
 // AdminService built without member-side CSR join support does, which is
 // what every "*_NotSupported" test in this file exercises by using a plain
@@ -34,24 +35,30 @@ type mockJoinAdminService struct {
 	mockAdminService
 
 	listFn    func(ctx context.Context) ([]*service.PendingJoinRequest, error)
-	approveFn func(ctx context.Context, id, nodeID string) error
+	approveFn func(ctx context.Context, id, nodeID string, systemNode bool) error
 	rejectFn  func(ctx context.Context, id, reason string) error
 	addObsFn  func(ctx context.Context, shardID, replicaID uint64, raftAddr, identity string) error
 	retireFn  func(ctx context.Context, nodeID, reason string) error
+	setFn     func(ctx context.Context, replicaID uint64, systemNode bool) error
 }
 
 var (
 	_ service.JoinRequestReviewer = (*mockJoinAdminService)(nil)
 	_ service.ObserverMemberAdder = (*mockJoinAdminService)(nil)
 	_ service.JoinIdentityRetirer = (*mockJoinAdminService)(nil)
+	_ service.SystemNodeSetter    = (*mockJoinAdminService)(nil)
 )
 
 func (m *mockJoinAdminService) ListPendingJoinRequests(ctx context.Context) ([]*service.PendingJoinRequest, error) {
 	return m.listFn(ctx)
 }
 
-func (m *mockJoinAdminService) ApproveJoinRequest(ctx context.Context, id, nodeID string) error {
-	return m.approveFn(ctx, id, nodeID)
+func (m *mockJoinAdminService) ApproveJoinRequest(ctx context.Context, id, nodeID string, systemNode bool) error {
+	return m.approveFn(ctx, id, nodeID, systemNode)
+}
+
+func (m *mockJoinAdminService) SetSystemNode(ctx context.Context, replicaID uint64, systemNode bool) error {
+	return m.setFn(ctx, replicaID, systemNode)
 }
 
 func (m *mockJoinAdminService) RejectJoinRequest(ctx context.Context, id, reason string) error {
@@ -134,7 +141,7 @@ func TestListPendingJoinRequests_AfterClose(t *testing.T) {
 func TestApproveJoinRequest_NotSupported(t *testing.T) {
 	tr, _ := New(newMockKVService(), &mockAdminService{})
 
-	err := tr.ApproveJoinRequest(context.Background(), "req-1", "node-1")
+	err := tr.ApproveJoinRequest(context.Background(), "req-1", "node-1", false)
 	var unsupported *service.ClusterJoinRequestReviewUnsupportedError
 	if !errors.As(err, &unsupported) {
 		t.Fatalf("expected ClusterJoinRequestReviewUnsupportedError, got %T: %v", err, err)
@@ -143,26 +150,27 @@ func TestApproveJoinRequest_NotSupported(t *testing.T) {
 
 func TestApproveJoinRequest_Success(t *testing.T) {
 	var gotID, gotNodeID string
-	svc := &mockJoinAdminService{approveFn: func(_ context.Context, id, nodeID string) error {
-		gotID, gotNodeID = id, nodeID
+	var gotSystemNode bool
+	svc := &mockJoinAdminService{approveFn: func(_ context.Context, id, nodeID string, systemNode bool) error {
+		gotID, gotNodeID, gotSystemNode = id, nodeID, systemNode
 		return nil
 	}}
 	tr, _ := New(newMockKVService(), svc)
 
-	if err := tr.ApproveJoinRequest(context.Background(), "req-1", "node-9"); err != nil {
+	if err := tr.ApproveJoinRequest(context.Background(), "req-1", "node-9", true); err != nil {
 		t.Fatalf("ApproveJoinRequest: %v", err)
 	}
-	if gotID != "req-1" || gotNodeID != "node-9" {
-		t.Fatalf("service received (%q, %q), want (req-1, node-9)", gotID, gotNodeID)
+	if gotID != "req-1" || gotNodeID != "node-9" || !gotSystemNode {
+		t.Fatalf("service received (%q, %q, %t), want (req-1, node-9, true)", gotID, gotNodeID, gotSystemNode)
 	}
 }
 
 func TestApproveJoinRequest_ServiceError(t *testing.T) {
 	boom := errors.New("csr already bound")
-	svc := &mockJoinAdminService{approveFn: func(context.Context, string, string) error { return boom }}
+	svc := &mockJoinAdminService{approveFn: func(context.Context, string, string, bool) error { return boom }}
 	tr, _ := New(newMockKVService(), svc)
 
-	if err := tr.ApproveJoinRequest(context.Background(), "req-1", "node-1"); !errors.Is(err, boom) {
+	if err := tr.ApproveJoinRequest(context.Background(), "req-1", "node-1", false); !errors.Is(err, boom) {
 		t.Fatalf("expected the service error to survive translation, got %v", err)
 	}
 }
@@ -171,10 +179,53 @@ func TestApproveJoinRequest_AfterClose(t *testing.T) {
 	tr, _ := New(newMockKVService(), &mockJoinAdminService{})
 	_ = tr.Close()
 
-	err := tr.ApproveJoinRequest(context.Background(), "req-1", "node-1")
+	err := tr.ApproveJoinRequest(context.Background(), "req-1", "node-1", false)
 	var closedErr *transport.ClosedError
 	if !errors.As(err, &closedErr) {
 		t.Fatalf("expected ClosedError, got %T: %v", err, err)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// SetSystemNode
+// ---------------------------------------------------------------------------
+
+func TestSetSystemNode_ReachesTheService(t *testing.T) {
+	var got string
+	boom := errors.New("no such member")
+	svc := &mockJoinAdminService{setFn: func(_ context.Context, replicaID uint64, systemNode bool) error {
+		got = fmt.Sprintf("%d %t", replicaID, systemNode)
+		if replicaID == 9 {
+			return boom
+		}
+		return nil
+	}}
+	tr, _ := New(newMockKVService(), svc)
+
+	for _, systemNode := range []bool{true, false} {
+		if err := tr.SetSystemNode(context.Background(), 4, systemNode); err != nil {
+			t.Fatalf("SetSystemNode(4, %t): %v", systemNode, err)
+		}
+		if want := fmt.Sprintf("4 %t", systemNode); got != want {
+			t.Fatalf("service received %q, want %q", got, want)
+		}
+	}
+	if err := tr.SetSystemNode(context.Background(), 9, true); !errors.Is(err, boom) {
+		t.Fatalf("SetSystemNode(9) = %v, want the service's error", err)
+	}
+}
+
+func TestSetSystemNode_NotSupportedAndClosed(t *testing.T) {
+	tr, _ := New(newMockKVService(), &mockAdminService{})
+	var unsupported *service.ClusterJoinTokenNotConfiguredError
+	if err := tr.SetSystemNode(context.Background(), 4, true); !errors.As(err, &unsupported) {
+		t.Fatalf("without the capability = %T %v, want ClusterJoinTokenNotConfiguredError", err, err)
+	}
+
+	_ = tr.Close()
+	var closedErr *transport.ClosedError
+	if err := tr.SetSystemNode(context.Background(), 4, true); !errors.As(err, &closedErr) {
+		t.Fatalf("after Close = %T %v, want ClosedError", err, err)
 	}
 }
 

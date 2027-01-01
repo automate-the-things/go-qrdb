@@ -138,6 +138,7 @@ const (
 	QRDBService_ApproveJoinRequest_FullMethodName                 = "/qrdb.v1.QRDBService/ApproveJoinRequest"
 	QRDBService_RejectJoinRequest_FullMethodName                  = "/qrdb.v1.QRDBService/RejectJoinRequest"
 	QRDBService_RetireJoinIdentity_FullMethodName                 = "/qrdb.v1.QRDBService/RetireJoinIdentity"
+	QRDBService_SetSystemNode_FullMethodName                      = "/qrdb.v1.QRDBService/SetSystemNode"
 	QRDBService_CreateUser_FullMethodName                         = "/qrdb.v1.QRDBService/CreateUser"
 	QRDBService_GetUser_FullMethodName                            = "/qrdb.v1.QRDBService/GetUser"
 	QRDBService_GetUserByUsername_FullMethodName                  = "/qrdb.v1.QRDBService/GetUserByUsername"
@@ -613,6 +614,10 @@ type QRDBServiceClient interface {
 	// platform-only: no built-in role carries cluster:join_identity_retire
 	// by default.
 	RetireJoinIdentity(ctx context.Context, in *RetireJoinIdentityRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
+	// SetSystemNode records on a member's admission whether its node is one of
+	// the system tenant's own. ScopeCross: only a principal of the system
+	// tenant can call it.
+	SetSystemNode(ctx context.Context, in *SetSystemNodeRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
 	// CreateUser creates a new passwordless user.
 	CreateUser(ctx context.Context, in *CreateUserRequest, opts ...grpc.CallOption) (*UserResponse, error)
 	// GetUser retrieves a user by ID.
@@ -2221,6 +2226,16 @@ func (c *qRDBServiceClient) RetireJoinIdentity(ctx context.Context, in *RetireJo
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(emptypb.Empty)
 	err := c.cc.Invoke(ctx, QRDBService_RetireJoinIdentity_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *qRDBServiceClient) SetSystemNode(ctx context.Context, in *SetSystemNodeRequest, opts ...grpc.CallOption) (*emptypb.Empty, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(emptypb.Empty)
+	err := c.cc.Invoke(ctx, QRDBService_SetSystemNode_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -4410,6 +4425,10 @@ type QRDBServiceServer interface {
 	// platform-only: no built-in role carries cluster:join_identity_retire
 	// by default.
 	RetireJoinIdentity(context.Context, *RetireJoinIdentityRequest) (*emptypb.Empty, error)
+	// SetSystemNode records on a member's admission whether its node is one of
+	// the system tenant's own. ScopeCross: only a principal of the system
+	// tenant can call it.
+	SetSystemNode(context.Context, *SetSystemNodeRequest) (*emptypb.Empty, error)
 	// CreateUser creates a new passwordless user.
 	CreateUser(context.Context, *CreateUserRequest) (*UserResponse, error)
 	// GetUser retrieves a user by ID.
@@ -5279,6 +5298,9 @@ func (UnimplementedQRDBServiceServer) RejectJoinRequest(context.Context, *Reject
 }
 func (UnimplementedQRDBServiceServer) RetireJoinIdentity(context.Context, *RetireJoinIdentityRequest) (*emptypb.Empty, error) {
 	return nil, status.Error(codes.Unimplemented, "method RetireJoinIdentity not implemented")
+}
+func (UnimplementedQRDBServiceServer) SetSystemNode(context.Context, *SetSystemNodeRequest) (*emptypb.Empty, error) {
+	return nil, status.Error(codes.Unimplemented, "method SetSystemNode not implemented")
 }
 func (UnimplementedQRDBServiceServer) CreateUser(context.Context, *CreateUserRequest) (*UserResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method CreateUser not implemented")
@@ -7750,6 +7772,24 @@ func _QRDBService_RetireJoinIdentity_Handler(srv interface{}, ctx context.Contex
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(QRDBServiceServer).RetireJoinIdentity(ctx, req.(*RetireJoinIdentityRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _QRDBService_SetSystemNode_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SetSystemNodeRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QRDBServiceServer).SetSystemNode(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QRDBService_SetSystemNode_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QRDBServiceServer).SetSystemNode(ctx, req.(*SetSystemNodeRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -11596,6 +11636,10 @@ var QRDBService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "RetireJoinIdentity",
 			Handler:    _QRDBService_RetireJoinIdentity_Handler,
+		},
+		{
+			MethodName: "SetSystemNode",
+			Handler:    _QRDBService_SetSystemNode_Handler,
 		},
 		{
 			MethodName: "CreateUser",

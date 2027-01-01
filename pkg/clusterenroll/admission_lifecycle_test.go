@@ -116,7 +116,7 @@ func TestMintJoinToken_RenewsALapsedAdmission(t *testing.T) {
 	identity := "spiffe://test.cluster/node/node-1"
 	admitAt(t, store, identity, time.Now().Add(-time.Hour), "1")
 
-	token, _, err := MintJoinToken(context.Background(), store, "test.cluster", "node-1", time.Hour)
+	token, _, err := MintJoinToken(context.Background(), store, "test.cluster", "node-1", time.Hour, false)
 	if err != nil {
 		t.Fatalf("MintJoinToken for a lapsed admission = %v, want success (renewal under the ordinary rules)", err)
 	}
@@ -130,7 +130,7 @@ func TestMintJoinToken_RefusedByAnActiveAdmission(t *testing.T) {
 	identity := "spiffe://test.cluster/node/node-1"
 	admitAt(t, store, identity, time.Now().Add(time.Hour), "1")
 
-	_, _, err := MintJoinToken(context.Background(), store, "test.cluster", "node-1", time.Hour)
+	_, _, err := MintJoinToken(context.Background(), store, "test.cluster", "node-1", time.Hour, false)
 	var existing *ExistingMemberError
 	if !errors.As(err, &existing) {
 		t.Fatalf("MintJoinToken for an active admission = %v, want *ExistingMemberError", err)
@@ -142,7 +142,7 @@ func TestConsumeJoinToken_RenewsALapsedAdmission(t *testing.T) {
 	identity := "spiffe://test.cluster/node/node-1"
 	admitAt(t, store, identity, time.Now().Add(-time.Hour), "1")
 
-	token, _, err := MintJoinToken(context.Background(), store, "test.cluster", "node-1", time.Hour)
+	token, _, err := MintJoinToken(context.Background(), store, "test.cluster", "node-1", time.Hour, false)
 	if err != nil {
 		t.Fatalf("MintJoinToken: %v", err)
 	}
@@ -163,7 +163,7 @@ func TestConsumeJoinToken_RefusedByAnActiveAdmission(t *testing.T) {
 	// TestConsumeJoinToken_AlreadyAdmittedIdentityRefused: MintJoinToken
 	// itself refuses once an identity is active, so the only way a valid
 	// token can exist for one is for it to have been minted first.
-	token, _, err := MintJoinToken(context.Background(), store, "test.cluster", "node-1", time.Hour)
+	token, _, err := MintJoinToken(context.Background(), store, "test.cluster", "node-1", time.Hour, false)
 	if err != nil {
 		t.Fatalf("MintJoinToken: %v", err)
 	}
@@ -306,7 +306,7 @@ func TestRetireJoinIdentity_BlocksMintJoinTokenWithATypedError(t *testing.T) {
 		t.Fatalf("RetireJoinIdentity: %v", err)
 	}
 
-	_, _, err := MintJoinToken(context.Background(), store, "test.cluster", "node-1", time.Hour)
+	_, _, err := MintJoinToken(context.Background(), store, "test.cluster", "node-1", time.Hour, false)
 	var retired *RetiredJoinIdentityError
 	if !errors.As(err, &retired) {
 		t.Fatalf("MintJoinToken for a retired identity = %v, want *RetiredJoinIdentityError", err)
@@ -318,7 +318,7 @@ func TestRetireJoinIdentity_BlocksMintJoinTokenWithATypedError(t *testing.T) {
 
 func TestRetireJoinIdentity_BlocksConsumeJoinTokenGenerically(t *testing.T) {
 	store := kvstore.NewMemoryKVStore()
-	token, _, err := MintJoinToken(context.Background(), store, "test.cluster", "node-1", time.Hour)
+	token, _, err := MintJoinToken(context.Background(), store, "test.cluster", "node-1", time.Hour, false)
 	if err != nil {
 		t.Fatalf("MintJoinToken: %v", err)
 	}
@@ -344,7 +344,7 @@ func TestRetireJoinIdentity_OverridesALapsedAdmission(t *testing.T) {
 		t.Fatalf("RetireJoinIdentity: %v", err)
 	}
 
-	_, _, err := MintJoinToken(context.Background(), store, "test.cluster", "node-1", time.Hour)
+	_, _, err := MintJoinToken(context.Background(), store, "test.cluster", "node-1", time.Hour, false)
 	var retired *RetiredJoinIdentityError
 	if !errors.As(err, &retired) {
 		t.Fatalf("MintJoinToken for a retired-and-lapsed identity = %v, want *RetiredJoinIdentityError (never a renewal)", err)
@@ -397,7 +397,7 @@ func TestRetireJoinIdentity_IsUnconditional(t *testing.T) {
 		if err := RetireJoinIdentity(ctx, store, "test.cluster", "node-1", "second"); err != nil {
 			t.Fatalf("RetireJoinIdentity (second): %v", err)
 		}
-		_, _, err := MintJoinToken(ctx, store, "test.cluster", "node-1", time.Hour)
+		_, _, err := MintJoinToken(ctx, store, "test.cluster", "node-1", time.Hour, false)
 		var retired *RetiredJoinIdentityError
 		if !errors.As(err, &retired) {
 			t.Fatalf("MintJoinToken after a double retire = %v, want *RetiredJoinIdentityError", err)

@@ -2516,6 +2516,11 @@ func (s *Server) registerRoutes() {
 	// service exists at all.
 	s.routeIf(adminOn, http.MethodPost, "/v1/cluster/join-identities/retire", permission.ClusterJoinIdentityRetire, s.handleRetireJoinIdentity)
 
+	// Records on a member's admission whether its node is one of the system
+	// tenant's own (see service.SystemNodeSetter). permission.AdminSystemNode is
+	// ScopeCross.
+	s.routeIf(adminOn, http.MethodPost, "/v1/cluster/members/system-node", permission.AdminSystemNode, s.handleSetSystemNode)
+
 	// /metrics requires authentication but no specific permission: any
 	// authenticated peer may scrape.
 	s.authenticatedIf(s.gatherer != nil, http.MethodGet, "/metrics", s.handleMetrics)

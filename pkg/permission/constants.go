@@ -254,6 +254,9 @@ const (
 	AdminPeers Permission = "admin:peers"
 	// AdminAddMember grants access to add cluster members.
 	AdminAddMember Permission = "admin:add_member"
+	// AdminSystemNode grants recording a node as the system tenant's: with a
+	// join token or an approval, or of an admitted node later.
+	AdminSystemNode Permission = "admin:system_node"
 	// AdminRemoveMember grants access to remove cluster members.
 	AdminRemoveMember Permission = "admin:remove_member"
 	// AdminSnapshot grants access to trigger cluster snapshots.
@@ -1219,7 +1222,7 @@ var categories = []Category{
 		Group: "Admin Services",
 		Permissions: []Permission{
 			AdminHealth, AdminStatus, AdminPeers, AdminAddMember,
-			AdminRemoveMember, AdminSnapshot, AdminDrain, AdminCapabilities,
+			AdminSystemNode, AdminRemoveMember, AdminSnapshot, AdminDrain, AdminCapabilities,
 		},
 	},
 	{

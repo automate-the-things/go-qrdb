@@ -154,7 +154,7 @@ func TestJoinCSR_DeviceHeldKeyJoinsThroughTheSDK(t *testing.T) {
 			srv := startJoinServer(t, provider, store)
 
 			nodeURI := clusterenroll.NodeURI(trustDomain, "node-7")
-			token, _, err := clusterenroll.MintJoinToken(ctx, store, trustDomain, "node-7", time.Hour)
+			token, _, err := clusterenroll.MintJoinToken(ctx, store, trustDomain, "node-7", time.Hour, false)
 			if err != nil {
 				t.Fatalf("MintJoinToken: %v", err)
 			}
