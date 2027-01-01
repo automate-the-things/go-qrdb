@@ -345,6 +345,38 @@ func TestNewSalt(t *testing.T) {
 	}
 }
 
+// TestSeal_WrapKeepsItsOwnBytes uses the buffers of one wrap again for the
+// next.
+func TestSeal_WrapKeepsItsOwnBytes(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, 32)
+	secret, rootKey := randomKey(t, 32), protect(t, bytes.Clone(key))
+	salt := NewSalt()
+	algorithms := unhex(t, readVectors(t)[0].Algorithms)
+	entry := bytes.Repeat([]byte{1}, 32)
+	bind := func(entry []byte) Binding { return Binding{Barrier: "tenant/acme", Node: "node-1", Entry: entry} }
+
+	wrap, err := Seal(secret, rootKey, salt, algorithms, bind(entry))
+	if err != nil {
+		t.Fatalf("Seal: %v", err)
+	}
+	for name, field := range map[string]struct{ wrap, buffer []byte }{
+		"salt": {wrap.Salt, salt}, "algorithms": {wrap.Algorithms, algorithms}, "entry": {wrap.Entry, entry},
+	} {
+		before := bytes.Clone(field.buffer)
+		for i := range field.buffer {
+			field.buffer[i] ^= 0xff
+		}
+		if !bytes.Equal(field.wrap, before) {
+			t.Errorf("the wrap's %s changed with the caller's buffer", name)
+		}
+	}
+	got, err := Open(secret, wrap, bind(bytes.Repeat([]byte{1}, 32)))
+	if err != nil {
+		t.Fatalf("Open after the buffers were used again: %v", err)
+	}
+	wantKey(t, got, key)
+}
+
 // TestCeremony seals and opens a node's barrier with this package as the
 // owner's client, for two entries.
 func TestCeremony(t *testing.T) {
