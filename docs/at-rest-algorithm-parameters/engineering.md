@@ -9,11 +9,9 @@ plan is [plans/2723.md](../plans/2723.md).
 ## State
 
 The header and its registry exist (`pkg/crypto/algparams`). The constructions
-take the header one at a time, each in its own change. A construction that is
-not listed here keeps its stored format.
-
-Encrypted files and objects (`pkg/seal/encfs`) carry the header:
-[Encrypted files and objects](#encrypted-files-and-objects).
+take the header one at a time, each in its own change; those listed under
+[Constructions](#constructions) have it, and every other stored format is what
+it was.
 
 ## Exported surface
 
@@ -72,6 +70,12 @@ no alias.
 A header has one stored form: marshalling a parsed header gives back the bytes
 read. A change of this layout takes a new version byte.
 `TestHeader_GoldenBytes` holds the bytes.
+
+## Constructions
+
+| Construction | Where the header is | What authenticates it |
+|---|---|---|
+| Record-name key of an encrypted `file` store (`pkg/storage/file`) | in front of the key, in `.qrdb-file-names` | it is MACed before the record's key, and the file is read through the encrypting file system |
 
 ## Rules for a construction
 
@@ -138,3 +142,4 @@ registered algorithms are approved.
 | `TestFile_BindsAlgorithmHeader` (`pkg/seal/encfs`) | blocks, frames and commit slots bind the header |
 | `TestAlgorithmHeader_FitsReservedBytes` (`pkg/seal/encfs`) | a header that does not fit the reserved bytes is refused |
 | `TestEncfsHeaderGolden_Current`, `TestEncfsHeaderGolden_Fixtures` (`pkg/seal/encfs`) | the bytes of the file header |
+| `TestRecordNameKey_HeaderSelectsMAC`, `TestRecordNameKey_HeaderlessKeyFileRefused` (`pkg/storage/file`) | the record-name key's header names the MAC and is part of its input; a key file without one is refused |
