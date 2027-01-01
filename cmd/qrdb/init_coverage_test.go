@@ -13,11 +13,12 @@
 
 //go:build !integration
 
-// init_coverage_test.go covers the runInit success path branches via a mock
+// init_coverage_test.go checks what a successful runInit prints and sends, via a mock
 // ceremony service that returns a successful CeremonyInitializeResponse.
 package main
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -71,7 +72,7 @@ func newTestRootCmdInit() *cobra.Command {
 }
 
 // ---------------------------------------------------------------------------
-// runInit – success path coverage (json/yaml/table output)
+// runInit – success in each output format (json/yaml/table)
 // ---------------------------------------------------------------------------
 
 func TestRunInit_SuccessPath_Table(t *testing.T) {
@@ -92,7 +93,7 @@ func TestRunInit_SuccessPath_Table(t *testing.T) {
 
 func TestRunInit_SuccessPath_JSON(t *testing.T) {
 	root := newTestRootCmdInit()
-	_, err := executeCommand(root, "--output", "json", "init",
+	out, err := executeCommand(root, "--output", "json", "init",
 		"--so-pin-file", testPINFile(t, "sopin"),
 		"--user-pin-file", testPINFile(t, "userpin"),
 		"--barrier-strategy", "none",
@@ -101,11 +102,14 @@ func TestRunInit_SuccessPath_JSON(t *testing.T) {
 	if err != nil {
 		t.Fatalf("runInit json: %v", err)
 	}
+	if !strings.Contains(out, `"spki_pin": "abc123"`) {
+		t.Errorf("output = %q, want the SPKI pin as JSON", out)
+	}
 }
 
 func TestRunInit_SuccessPath_YAML(t *testing.T) {
 	root := newTestRootCmdInit()
-	_, err := executeCommand(root, "--output", "yaml", "init",
+	out, err := executeCommand(root, "--output", "yaml", "init",
 		"--so-pin-file", testPINFile(t, "sopin"),
 		"--user-pin-file", testPINFile(t, "userpin"),
 		"--barrier-strategy", "none",
@@ -114,10 +118,15 @@ func TestRunInit_SuccessPath_YAML(t *testing.T) {
 	if err != nil {
 		t.Fatalf("runInit yaml: %v", err)
 	}
+	if !strings.Contains(out, `spkipin: abc123`) {
+		t.Errorf("output = %q, want the SPKI pin as YAML", out)
+	}
 }
 
 func TestRunInit_WithSANs_Success(t *testing.T) {
-	root := newTestRootCmdInit()
+	svc := &capturingCeremonyService{}
+	root := newTestRootCmdWithOpts(newMockKVService(), newMockAdminService(),
+		embedded.WithCeremonyService(svc), embedded.WithCeremonyCA(&mockCeremonyCA{}))
 	_, err := executeCommand(root, "init",
 		"--so-pin-file", testPINFile(t, "sopin"),
 		"--user-pin-file", testPINFile(t, "userpin"),
@@ -127,5 +136,9 @@ func TestRunInit_WithSANs_Success(t *testing.T) {
 	)
 	if err != nil {
 		t.Fatalf("runInit with SANs: %v", err)
+	}
+	want := []string{"host1.example.com", "host2.example.com"}
+	if svc.gotOpts == nil || !slices.Equal(svc.gotOpts.SANs, want) {
+		t.Fatalf("ceremony options = %+v, want SANs %v", svc.gotOpts, want)
 	}
 }

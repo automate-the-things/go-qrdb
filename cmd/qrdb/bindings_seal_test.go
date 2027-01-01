@@ -74,6 +74,19 @@ func TestNewSealBinding_NilServer(t *testing.T) {
 	}
 }
 
+func TestSealBinding_SetConfigBinding_NilClears(t *testing.T) {
+	b := newSealTestBinding(t, &mockBarrierService{})
+	cb := NewConfigBinding(testLogger(t), nil, b.conn)
+	b.SetConfigBinding(cb)
+	if b.configBinding != cb {
+		t.Fatal("expected SetConfigBinding to keep the given config binding")
+	}
+	b.SetConfigBinding(nil)
+	if b.configBinding != nil {
+		t.Fatal("expected SetConfigBinding(nil) to clear the config binding")
+	}
+}
+
 // ---------------------------------------------------------------------------
 // SealBinding.Initialize
 // ---------------------------------------------------------------------------

@@ -141,7 +141,12 @@ func setupRAGClient(t *testing.T, ragSvc service.RAGServicer) {
 // ---------------------------------------------------------------------------
 
 func TestRAGIngestCmd_Success(t *testing.T) {
-	svc := &mockRAGSvc{}
+	svc := &mockRAGSvcWithIngest{
+		mockRAGSvc: &mockRAGSvc{},
+		ingestFn: func(_ context.Context, req *service.IngestDocumentRequest) (*service.IngestDocumentResponse, error) {
+			return &service.IngestDocumentResponse{DocumentID: req.DocumentID, Namespace: req.Namespace, ChunkCount: len(req.Text)}, nil
+		},
+	}
 	setupRAGClient(t, svc)
 
 	cmd := newRAGIngestCmd()
@@ -153,7 +158,10 @@ func TestRAGIngestCmd_Success(t *testing.T) {
 	if err != nil {
 		t.Fatalf("rag ingest: %v", err)
 	}
-	_ = out
+	// The mock reports one chunk per byte, so the count shows the text arrived.
+	if want := "ingested document doc1 into namespace ns1 as 11 chunk(s)\n"; out != want {
+		t.Errorf("output = %q, want %q", out, want)
+	}
 }
 
 func TestRAGIngestCmd_Error(t *testing.T) {
@@ -175,8 +183,8 @@ func TestRAGIngestCmd_Error(t *testing.T) {
 		"--text", "Hello world",
 		"--namespace", "ns1",
 	)
-	if err == nil && ingestCalled {
-		t.Fatal("expected error from rag ingest when service fails")
+	if !ingestCalled || err == nil || !strings.Contains(err.Error(), "ingest failed") {
+		t.Fatalf("ingest called = %t, err = %v, want the service's error", ingestCalled, err)
 	}
 }
 

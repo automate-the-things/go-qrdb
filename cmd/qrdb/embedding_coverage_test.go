@@ -20,6 +20,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -29,7 +31,7 @@ import (
 )
 
 // ---------------------------------------------------------------------------
-// printEmbedResponse – all output format branches
+// printEmbedResponse – one test per output format
 // ---------------------------------------------------------------------------
 
 func TestPrintEmbedResponse_Table(t *testing.T) {
@@ -51,10 +53,10 @@ func TestPrintEmbedResponse_Table(t *testing.T) {
 	if !strings.Contains(out, "text-embed-3") {
 		t.Errorf("expected model name in output, got: %q", out)
 	}
-	if !strings.Contains(out, "2") { // count
+	if !strings.Contains(out, "count:  2\n") {
 		t.Errorf("expected count=2 in output, got: %q", out)
 	}
-	if !strings.Contains(out, "3") { // dims
+	if !strings.Contains(out, "dims:   3\n") {
 		t.Errorf("expected dims=3 in output, got: %q", out)
 	}
 }
@@ -75,8 +77,8 @@ func TestPrintEmbedResponse_Table_Empty(t *testing.T) {
 		t.Fatalf("printEmbedResponse empty: %v", err)
 	}
 	out := buf.String()
-	if !strings.Contains(out, "model-x") {
-		t.Errorf("expected model name in output, got: %q", out)
+	if want := "model:  model-x\ncount:  0\ndims:   0\ncached: true\n"; out != want {
+		t.Errorf("output = %q, want %q", out, want)
 	}
 }
 
@@ -95,9 +97,16 @@ func TestPrintEmbedResponse_JSON(t *testing.T) {
 	if err := printEmbedResponse(embeddings, "embed-model", false); err != nil {
 		t.Fatalf("printEmbedResponse json: %v", err)
 	}
-	out := buf.String()
-	if !strings.Contains(out, `"model"`) {
-		t.Errorf("expected 'model' key in JSON, got: %q", out)
+	var got struct {
+		Embeddings [][]float32 `json:"embeddings"`
+		Model      string      `json:"model"`
+		Cached     bool        `json:"cached"`
+	}
+	if err := json.Unmarshal(buf.Bytes(), &got); err != nil {
+		t.Fatalf("output is not JSON: %v", err)
+	}
+	if got.Model != "embed-model" || got.Cached || !reflect.DeepEqual(got.Embeddings, embeddings) {
+		t.Errorf("printed response = %+v, want the given embeddings and model", got)
 	}
 }
 
@@ -118,7 +127,7 @@ func TestPrintEmbedResponse_YAML(t *testing.T) {
 		t.Fatalf("printEmbedResponse yaml: %v", err)
 	}
 	out := buf.String()
-	if !strings.Contains(out, "model") {
+	if !strings.Contains(out, "model: y-model\n") {
 		t.Errorf("expected 'model' in YAML output, got: %q", out)
 	}
 }
@@ -182,7 +191,13 @@ func TestEmbeddingEmbedCmd_Success(t *testing.T) {
 	})
 
 	cmd := newEmbeddingEmbedCmd()
-	_, _ = executeCommand(cmd, "hello world")
+	out, err := executeCommand(cmd, "hello world")
+	if err != nil {
+		t.Fatalf("embedding embed: %v", err)
+	}
+	if want := "model:  test-model\ncount:  1\ndims:   3\n"; !strings.Contains(out, want) {
+		t.Errorf("output = %q, want it to contain %q", out, want)
+	}
 }
 
 func TestEmbeddingBatchCmd_Success(t *testing.T) {
@@ -208,7 +223,13 @@ func TestEmbeddingBatchCmd_Success(t *testing.T) {
 	})
 
 	cmd := newEmbeddingBatchCmd()
-	_, _ = executeCommand(cmd, "file1.txt")
+	out, err := executeCommand(cmd, "file1.txt")
+	if err != nil {
+		t.Fatalf("embedding batch: %v", err)
+	}
+	if want := "model:  test-model\ncount:  1\ndims:   3\n"; !strings.Contains(out, want) {
+		t.Errorf("output = %q, want it to contain %q", out, want)
+	}
 }
 
 func TestEmbeddingModelsCmd_Table(t *testing.T) {

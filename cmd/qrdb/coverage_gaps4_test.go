@@ -25,7 +25,7 @@ import (
 )
 
 // ===========================================================================
-// AdminBinding — service error paths (81.8% -> target 100%)
+// AdminBinding — service error paths
 // ===========================================================================
 
 // TestAdminBinding_Health_ServiceError_ReturnsNilResponse verifies nil
@@ -160,25 +160,42 @@ func TestBarrierInitCmd_ServiceError(t *testing.T) {
 }
 
 // ===========================================================================
-// barrier.go — YAML output paths for newBarrierStatusCmd (83.3%)
+// barrier.go — YAML output of newBarrierStatusCmd
 // ===========================================================================
 
-// TestBarrierStatusCmd_YAMLOutput exercises the YAML branch of
-// newBarrierStatusCmd.
+// TestBarrierStatusCmd_YAMLOutput verifies that --output yaml prints the
+// status as YAML.
 func TestBarrierStatusCmd_YAMLOutput(t *testing.T) {
 	root := newBarrierTestRoot(t, &mockBarrierService{})
-	_, err := executeCommand(root, "--output", "yaml", "barrier", "status")
+	out, err := executeCommand(root, "--output", "yaml", "barrier", "status")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
+	}
+	if !strings.Contains(out, "strategy: passphrase\n") {
+		t.Fatalf("output = %q, want the status as YAML", out)
 	}
 }
 
 // ===========================================================================
-// cleanupPIDFile — error path when resolveConfigDir fails (57.1%)
+// cleanupPIDFile — error paths remove nothing
 // ===========================================================================
 
-// TestCleanupPIDFile_ConfigDirError exercises the error path in cleanupPIDFile
-// by making os.UserConfigDir() return an error (unset HOME and XDG_CONFIG_HOME).
+// requirePIDFileKept fails the test if cleaning up without a usable config
+// directory removes a PID file from the working directory.
+func requirePIDFileKept(t *testing.T, d *DaemonBinding) {
+	t.Helper()
+	t.Chdir(t.TempDir())
+	if err := os.WriteFile("qrdbd.pid", []byte("1"), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	d.cleanupPIDFile()
+	if _, err := os.Stat("qrdbd.pid"); err != nil {
+		t.Fatalf("PID file in the working directory: %v, want it kept", err)
+	}
+}
+
+// TestCleanupPIDFile_ConfigDirError verifies that nothing is removed when the
+// config directory cannot be resolved (HOME and XDG_CONFIG_HOME unset).
 func TestCleanupPIDFile_ConfigDirError(t *testing.T) {
 	t.Setenv("HOME", "")
 	t.Setenv("XDG_CONFIG_HOME", "")
@@ -187,11 +204,11 @@ func TestCleanupPIDFile_ConfigDirError(t *testing.T) {
 	d := NewDaemonBinding(log, "")
 	// configDir is empty — resolveConfigDir will call os.UserConfigDir() which
 	// fails when both HOME and XDG_CONFIG_HOME are unset on Linux.
-	d.cleanupPIDFile() // must not panic
+	requirePIDFileKept(t, d)
 }
 
-// TestCleanupPIDFile_MkdirAllError exercises the error path where configDir is
-// set but MkdirAll fails.
+// TestCleanupPIDFile_MkdirAllError verifies that nothing is removed when
+// the configured directory cannot be created.
 func TestCleanupPIDFile_MkdirAllError(t *testing.T) {
 	blockFile := filepath.Join(t.TempDir(), "block")
 	if err := os.WriteFile(blockFile, []byte("x"), 0o600); err != nil {
@@ -202,7 +219,7 @@ func TestCleanupPIDFile_MkdirAllError(t *testing.T) {
 	d := NewDaemonBinding(log, "")
 	d.configDir = blockFile + "/sub" // sub-path of a regular file fails MkdirAll
 
-	d.cleanupPIDFile() // must not panic
+	requirePIDFileKept(t, d)
 }
 
 // ===========================================================================
