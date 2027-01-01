@@ -368,6 +368,36 @@ func TestRegistry_CountsOfTwoOwnersAdd(t *testing.T) {
 	wantUse(t, r, "keys", math.MaxInt64-1, math.MaxInt64)
 }
 
+// An owner may declare its dimension first and add its count later: Lookup and
+// Use then answer as if the declaration had held the count.
+func TestRegistry_OwnersLaterCountIsTheDimensionsCount(t *testing.T) {
+	r := NewRegistry(false)
+	mustRegister(t, r, "quicbaas", Dimension{Name: "quicbaas.units", Unit: "units", Kind: DimensionQuota})
+	wantCount := func(when string, want bool) {
+		t.Helper()
+		d, ok := r.Lookup("quicbaas.units")
+		if !ok || (d.Count != nil) != want {
+			t.Fatalf("%s: Lookup = found %v, count %v, want count %v", when, ok, d.Count != nil, want)
+		}
+	}
+
+	if err := r.AddCount("platform", "quicbaas.units", countOf(4)); err != nil {
+		t.Fatalf("AddCount of another layer: %v", err)
+	}
+	wantCount("with the count of another layer", false)
+	wantUse(t, r, "quicbaas.units", 100, 100+4)
+
+	if err := r.AddCount("quicbaas", "quicbaas.units", countOf(3)); err != nil {
+		t.Fatalf("AddCount of the owner: %v", err)
+	}
+	wantCount("with the owner's count", true)
+	wantUse(t, r, "quicbaas.units", 100, 4+3)
+	d, _ := r.Lookup("quicbaas.units")
+	if n, err := d.Count(context.Background(), "acme"); err != nil || n != 3 {
+		t.Errorf("Count of Lookup = %d, %v, want the owner's, 3", n, err)
+	}
+}
+
 func TestRegistry_SecondCountOfOneOwnerRefused(t *testing.T) {
 	r := NewRegistry(false)
 	mustRegister(t, r, "quicbaas", Dimension{Name: "quicbaas.units", Kind: DimensionQuota, Count: countOf(3)})
