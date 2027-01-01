@@ -255,6 +255,7 @@ type daemonConfig struct {
 	output    io.Writer
 	dir       string
 	waitDelay time.Duration
+	exactArgs bool
 }
 
 // DaemonOption customizes a Start invocation.
@@ -269,6 +270,14 @@ func WithOutput(w io.Writer) DaemonOption {
 // WithWorkingDir sets the daemon subprocess's working directory.
 func WithWorkingDir(dir string) DaemonOption {
 	return func(c *daemonConfig) { c.dir = dir }
+}
+
+// WithExactArgs starts the binary with the caller's args alone, without the
+// port flags ReserveListenerPorts appends. Those carry the names this tree's
+// qrdbd gives them; a binary of another release may not know them, so its
+// ports belong in the config file the args name.
+func WithExactArgs() DaemonOption {
+	return func(c *daemonConfig) { c.exactArgs = true }
 }
 
 // Daemon is a running qrdbd subprocess.
@@ -291,8 +300,9 @@ type Daemon struct {
 
 // Start launches binary with args and returns immediately; use the WaitFor
 // helpers to block until the node is ready. The caller is responsible for
-// calling Stop or Kill. A `start` argv first passes through ReserveListenerPorts, so the
-// daemon binds no fixed default port the test left unset.
+// calling Stop or Kill. A `start` argv first passes through
+// ReserveListenerPorts, so the daemon binds no fixed default port the test
+// left unset, unless WithExactArgs is given.
 //
 // The daemon's output always goes to a bounded in-memory tail as well as to
 // any WithOutput writer, so a wait that times out can report what the daemon
@@ -304,9 +314,12 @@ func Start(binary string, args []string, opts ...DaemonOption) (*Daemon, error) 
 	for _, opt := range opts {
 		opt(&cfg)
 	}
-	full, err := ReserveListenerPorts(args)
-	if err != nil {
-		return nil, err
+	full := args
+	if !cfg.exactArgs {
+		var err error
+		if full, err = ReserveListenerPorts(args); err != nil {
+			return nil, err
+		}
 	}
 	// ReserveListenerPorts appends flag/value pairs after the caller's args.
 	var reserved []string

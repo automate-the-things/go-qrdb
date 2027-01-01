@@ -589,11 +589,17 @@ const nodeStopTimeout = 30 * time.Second
 // awaitNodeExit, which is bounded and reaps through the same Daemon.
 func startNode(t *testing.T, binary string, args []string, prefix string, tee ...io.Writer) *exec.Cmd {
 	t.Helper()
+	return startNodeWith(t, binary, args, prefix, nil, tee...)
+}
+
+// startNodeWith is startNode with options for the harness's Start.
+func startNodeWith(t *testing.T, binary string, args []string, prefix string, opts []qrdbdharness.DaemonOption, tee ...io.Writer) *exec.Cmd {
+	t.Helper()
 	// Start gives a listener the test left at its fixed default port a
 	// reserved one (qrdbdharness.ReserveListenerPorts), so it cannot collide
 	// with any other daemon on the host doing the same.
 	out := io.MultiWriter(append([]io.Writer{&logWriter{t: t, prefix: prefix}}, tee...)...)
-	cmd := spawnNode(t, binary, args, out)
+	cmd := spawnNode(t, binary, args, out, opts...)
 	t.Cleanup(func() {
 		if err := spawnedDaemon(t, cmd).Kill(); err != nil {
 			t.Errorf("%skill: %v", prefix, err)
@@ -613,9 +619,9 @@ var spawnedDaemons sync.Map
 // callers that stop, kill or restart the process themselves. Every daemon an
 // integration test starts goes through here, never through exec.Command, so
 // no two concurrent runs on one host bind the same production default port.
-func spawnNode(t *testing.T, binary string, args []string, out io.Writer) *exec.Cmd {
+func spawnNode(t *testing.T, binary string, args []string, out io.Writer, opts ...qrdbdharness.DaemonOption) *exec.Cmd {
 	t.Helper()
-	daemon, err := qrdbdharness.Start(binary, args, qrdbdharness.WithOutput(out))
+	daemon, err := qrdbdharness.Start(binary, args, append(opts, qrdbdharness.WithOutput(out))...)
 	if err != nil {
 		t.Fatalf("spawnNode: %v", err)
 	}
