@@ -166,18 +166,14 @@ func NewPolicyService(resolver tenant.StoreResolver, opts ...PolicyServiceOption
 }
 
 // countPolicies is the quota.CountFunc of quota.ResourceABACPolicies: the
-// policy records in the tenant's store.
+// policy records in the tenant's store, by key: no document is read.
 func (s *PolicyService) countPolicies(ctx context.Context, tenantID string) (int64, error) {
 	store, err := s.resolver.Resolve(ctx, tenantID)
 	if err != nil {
 		return 0, err
 	}
-	var n int64
-	err = store.Scan(ctx, policyKeyPrefix, func(string, []byte) error {
-		n++
-		return nil
-	})
-	return n, err
+	keys, err := store.List(ctx, policyKeyPrefix)
+	return int64(len(keys)), err
 }
 
 // CreatePolicy implements PolicyServicer.

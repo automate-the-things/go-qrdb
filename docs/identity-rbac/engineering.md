@@ -570,8 +570,8 @@ Invariants:
   `WithPolicyQuotas`, and in the system tenant, a create is a `PutIfAbsent` of
   the record alone and leaves the create count as it is.
 - **The quota holds under concurrent creates.** A create held to a quota reads the tenant's
-  create count, checks the name, counts the policy records against
-  `max_abac_policies`, and commits the record and the count plus one in one
+  create count, checks the name, counts the keys of the policy records
+  against `max_abac_policies`, and commits the record and the count plus one in one
   batch guarded on the count it read. A create that loses the batch counts
   again, up to `maxPolicyCreateAttempts` times. A limit that cannot be read,
   a tenant that is not registered included, refuses the create. A delete

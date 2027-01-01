@@ -380,24 +380,66 @@ func TestPolicyCreate_CorruptCreateCountRefused(t *testing.T) {
 // TestPolicyQuota_CountFailureRefuses pins that a count that cannot be taken
 // refuses the create.
 func TestPolicyQuota_CountFailureRefuses(t *testing.T) {
-	scanErr := errors.New("scan failed")
+	listErr := errors.New("list failed")
 	svc, err := NewPolicyService(
-		policyStores{policyTestTenant: scanFailStore{kvstoretest.NewGuardedMemoryStore(), scanErr}},
+		policyStores{policyTestTenant: listFailStore{kvstoretest.NewGuardedMemoryStore(), listErr}},
 		WithPolicyQuotas(policyLimits{max: map[string]int64{policyTestTenant: 5}}))
 	if err != nil {
 		t.Fatalf("NewPolicyService: %v", err)
 	}
-	if _, err := svc.CreatePolicy(policyCtx(policyTestTenant), testPolicy("p", nil)); !errors.Is(err, scanErr) {
-		t.Fatalf("CreatePolicy = %v, want the scan error", err)
+	if _, err := svc.CreatePolicy(policyCtx(policyTestTenant), testPolicy("p", nil)); !errors.Is(err, listErr) {
+		t.Fatalf("CreatePolicy = %v, want the list error", err)
 	}
 	if _, err := svc.countPolicies(context.Background(), "sealed"); !errors.Is(err, tenant.ErrTenantSealed) {
 		t.Fatalf("countPolicies(sealed) = %v, want ErrTenantSealed", err)
 	}
 }
 
-type scanFailStore struct {
+type listFailStore struct {
 	*kvstoretest.GuardedMemoryStore
 	err error
 }
 
-func (s scanFailStore) Scan(context.Context, string, func(string, []byte) error) error { return s.err }
+func (s listFailStore) List(context.Context, string) ([]string, error) { return nil, s.err }
+
+// valueReadStore counts the records handed out with their value.
+type valueReadStore struct {
+	*kvstoretest.GuardedMemoryStore
+	values int
+}
+
+func (s *valueReadStore) Get(ctx context.Context, key string) ([]byte, error) {
+	value, err := s.GuardedMemoryStore.Get(ctx, key)
+	if value != nil {
+		s.values++
+	}
+	return value, err
+}
+
+func (s *valueReadStore) Scan(ctx context.Context, prefix string, fn func(string, []byte) error) error {
+	return s.GuardedMemoryStore.Scan(ctx, prefix, func(key string, value []byte) error {
+		s.values++
+		return fn(key, value)
+	})
+}
+
+// TestPolicyQuota_CountsKeysNotDocuments creates beside policies the tenant
+// already holds: the count is taken from their keys, and the one value the
+// create reads is the create count.
+func TestPolicyQuota_CountsKeysNotDocuments(t *testing.T) {
+	store := &valueReadStore{GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore()}
+	svc, err := NewPolicyService(policyStores{policyTestTenant: store},
+		WithPolicyQuotas(policyLimits{max: map[string]int64{policyTestTenant: 4}}))
+	if err != nil {
+		t.Fatalf("NewPolicyService: %v", err)
+	}
+	ctx := policyCtx(policyTestTenant)
+	mustCreatePolicies(t, svc, ctx, "a", "b", "c")
+	store.values = 0
+	mustCreatePolicies(t, svc, ctx, "d")
+	if store.values != 1 {
+		t.Fatalf("the create read %d values, want the create count alone", store.values)
+	}
+	_, err = svc.CreatePolicy(ctx, testPolicy("e", nil))
+	requirePolicyQuotaExceeded(t, err, 4, 4)
+}
