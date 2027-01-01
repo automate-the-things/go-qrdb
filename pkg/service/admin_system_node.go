@@ -65,23 +65,34 @@ type SystemNodeSetter interface {
 
 var _ SystemNodeSetter = (*AdminService)(nil)
 
+// systemNodeAuthorizer decides who may say that a node is the system tenant's.
+type systemNodeAuthorizer interface {
+	ProvisioningAuthorizer
+
+	// AuthorizeTenant is the whole authorization a request for perm gets at
+	// its entry, and so the one for a permission its entry did not ask for:
+	// AuthorizeTenantTarget leaves out what the entry has checked already, the
+	// attestation of the calling peer among it.
+	AuthorizeTenant(ctx context.Context, tenantID string, perm permission.Permission) error
+}
+
 // systemNodeControls is who may say that a node is the system tenant's, and
 // where the act is recorded.
 type systemNodeControls struct {
-	authorizer ProvisioningAuthorizer
+	authorizer systemNodeAuthorizer
 	trail      audit.AuditLogger
 	policy     audit.FailurePolicy
 }
 
 // BindSystemNodeControls gives admin the authorizer that decides who may
 // record a node as the system tenant's, and the audit trail that records the
-// act under policy. A nil *middleware.AuthMiddleware admits every caller, as
-// it does everywhere on a node without authentication. A node that keeps no
+// act under policy. The authorizer of a node without authentication admits
+// every caller, as that node does for every other verb. A node that keeps no
 // audit trail, as an embedded one may, passes nil and has the act recorded in
 // its process log. Until it is called every such act is refused. An admin that
 // is no *AdminService is left as it is. It is a function and no method for the
 // reason BindMemberLedger is.
-func BindSystemNodeControls(admin AdminServicer, authorizer ProvisioningAuthorizer, trail audit.AuditLogger, policy audit.FailurePolicy) {
+func BindSystemNodeControls(admin AdminServicer, authorizer systemNodeAuthorizer, trail audit.AuditLogger, policy audit.FailurePolicy) {
 	if trail == nil {
 		trail = audit.NewSlogSink()
 	}
@@ -137,7 +148,13 @@ func (s *AdminService) sayingSystemNode(ctx context.Context, action string, syst
 	if controls == nil || controls.authorizer == nil {
 		return &systemNodeUnboundError{}
 	}
-	if err := controls.authorizer.AuthorizeTenantTarget(ctx, tenantid.System, permission.AdminSystemNode); err != nil {
+	// The verb's own entry has asked for admin:system_node already. A token and
+	// an approval have entered on cluster:join_token.
+	authorize := controls.authorizer.AuthorizeTenant
+	if action == actionSetSystemNode {
+		authorize = controls.authorizer.AuthorizeTenantTarget
+	}
+	if err := authorize(ctx, tenantid.System, permission.AdminSystemNode); err != nil {
 		return err
 	}
 	if gated, ok := s.host.(FeatureGatedHost); ok && systemNode && !gated.FeatureEnabled(shard.ShardKV, featuregate.SystemNodeRecord) {
