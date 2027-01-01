@@ -599,15 +599,21 @@ done
 # 7. No other command and no flag.
 # ---------------------------------------------------------------------------
 tree "$GOOD"
-for args in "" "unstage" "stage --force" "fetch 1.2.3" "bump"; do
-	# shellcheck disable=SC2086 # the words of args are the arguments
-	run $args
+# usage_refused ARG...: stage-console.sh prints its usage for these arguments
+# and calls nothing.
+usage_refused() {
+	run "$@"
 	if [ "$rc" -eq 2 ] && [ ! -s "$CALLS" ]; then
-		ok "'stage-console.sh $args' prints the usage"
+		ok "'stage-console.sh $*' prints the usage"
 	else
-		bad "'stage-console.sh $args': rc=$rc $(cat "$D/out")"
+		bad "'stage-console.sh $*': rc=$rc $(cat "$D/out")"
 	fi
-done
+}
+usage_refused
+usage_refused unstage
+usage_refused stage --force
+usage_refused fetch 1.2.3
+usage_refused bump
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
