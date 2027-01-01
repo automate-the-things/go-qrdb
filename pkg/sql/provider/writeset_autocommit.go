@@ -170,6 +170,9 @@ func (ws *WriteSet) commitWith(ctx context.Context, release []service.Op) (resp 
 		ops = append(ops, release...)
 	}
 	resp, err = ws.txnSvc.Execute(ctx, compares, ops, release)
+	if err == nil && resp.Succeeded {
+		ws.addCommittedRows()
+	}
 	return resp, len(release) > 0, err
 }
 

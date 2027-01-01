@@ -351,7 +351,7 @@ var (
 	webTierJobs          = []string{"test-typescript"}
 	codeTierJobs         = []string{"image", "lint-sweeps", "coverage", "coverage-merge", "test-clusterproof", "coverage-fts", "test-tags", featureClusterJob, templateHarnessJob}
 	fullTierJobs         = []string{"integration-standalone", featureJob, fipsJob}
-	nightlyTierJobs      = []string{"soak"}
+	nightlyTierJobs      = []string{"soak", "gorm-conformance"}
 	clusterproofTierJobs = []string{"clusterproof-soak"}
 )
 

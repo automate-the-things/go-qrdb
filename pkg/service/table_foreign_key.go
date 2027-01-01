@@ -19,6 +19,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/internal/oneread"
 )
 
 // ---------------------------------------------------------------------------
@@ -39,15 +41,20 @@ import (
 //     reason.
 //
 // Both are answered with a single KVServicer.Scan over the catalog prefix
-// (scanTableDefs), not one Get per table, so they cost one round trip
+// (scanForeignKeys), not one Get per table, so they cost one round trip
 // regardless of how many tables the database holds. That still makes them
 // O(catalog size) in bytes transferred and in CPU to decode, which is the
 // price of keeping the catalog normalized -- a denormalized parent->child
 // index would be O(1) but would add an invariant that every add, drop,
-// update, rename, and drop-table would have to maintain in lockstep. If
-// this ever shows up in a profile, the fix is a cache keyed off
-// tableCatalogEpochKey (which every mutation below already bumps), not a
-// second copy of the data.
+// update, rename, and drop-table would have to maintain in lockstep.
+//
+// The SQL engine asks the reverse question about every table a write can
+// reach through a constraint, so one UPDATE of a parent with five children
+// asks it six times. Two things keep that affordable: the scan decodes only
+// a record's name and constraints, and a caller that puts a oneread.Memo on
+// its context -- the SQL provider does, for the length of one statement --
+// has all its questions answered from one scan. No answer is kept beyond
+// that, so none can be older than the statement that asked.
 // ---------------------------------------------------------------------------
 
 // AddForeignKey appends a foreign key constraint to a table's catalog
@@ -202,17 +209,17 @@ func (s *TableService) ReferencingForeignKeys(ctx context.Context, database, par
 		return nil, err
 	}
 
-	defs, err := s.scanTableDefs(ctx, database)
+	declared, err := oneread.Do(ctx, "foreign-keys/"+database, func() ([]TableForeignKey, error) {
+		return s.scanForeignKeys(ctx, database)
+	})
 	if err != nil {
 		return nil, err
 	}
 
 	var refs []TableForeignKey
-	for i := range defs {
-		for _, fk := range defs[i].ForeignKeys {
-			if strings.EqualFold(fk.ParentTable, parent) {
-				refs = append(refs, TableForeignKey{Table: defs[i].Name, ForeignKey: fk})
-			}
+	for _, d := range declared {
+		if strings.EqualFold(d.ForeignKey.ParentTable, parent) {
+			refs = append(refs, d)
 		}
 	}
 	return refs, nil
@@ -270,35 +277,40 @@ func (s *TableService) requireForeignKeyNameAvailable(ctx context.Context, datab
 		return &TableInvalidNameError{Kind: "foreign key", Name: name, Reason: "must not be empty"}
 	}
 
-	defs, err := s.scanTableDefs(ctx, database)
+	declared, err := s.scanForeignKeys(ctx, database)
 	if err != nil {
 		return err
 	}
-	for i := range defs {
-		for _, fk := range defs[i].ForeignKeys {
-			if strings.EqualFold(fk.Name, name) {
-				return &TableForeignKeyAlreadyExistsError{Database: database, Table: defs[i].Name, Name: name}
-			}
+	for _, d := range declared {
+		if strings.EqualFold(d.ForeignKey.Name, name) {
+			return &TableForeignKeyAlreadyExistsError{Database: database, Table: d.Table, Name: name}
 		}
 	}
 	return nil
 }
 
-// scanTableDefs reads every table definition in database with a single
-// catalog scan, sorted by metadata key (and therefore by table name). The
-// catalog prefix also holds each database's epoch key and each table's DDL
-// journal key, which are filtered out the same way ListTables filters them.
+// declaredForeignKeys is the part of a stored TableDef that
+// scanForeignKeys needs. Decoding a record into it skips the columns,
+// indexes and checks, which are most of the record.
+type declaredForeignKeys struct {
+	Name        string          `json:"name"`
+	ForeignKeys []ForeignKeyDef `json:"foreign_keys"`
+}
+
+// scanForeignKeys reads every foreign key declared in database with a
+// single catalog scan, sorted by metadata key (and therefore by declaring
+// table name) and then by the table's own constraint order. The catalog
+// prefix also holds each database's epoch key and each table's DDL journal
+// key, which are filtered out the same way ListTables filters them. A
+// record that does not decode fails the whole scan: its constraints are
+// unknown, and leaving them out would let a write skip a referential check.
 //
 // A table with a rewrite in flight is included: the record under its
 // metadata key is still its live definition (the rewrite's target lives in
 // the journal, see AlterTable), so its declared constraints are current
 // even though the table itself must not be served until the rewrite
 // finishes.
-func (s *TableService) scanTableDefs(ctx context.Context, database string) ([]TableDef, error) {
-	if database == "" {
-		return nil, &TableEmptyDatabaseError{}
-	}
-
+func (s *TableService) scanForeignKeys(ctx context.Context, database string) ([]TableForeignKey, error) {
 	prefix := tableCatalogScanPrefix(database)
 	entries, err := s.kv.Scan(ctx, prefix)
 	if err != nil {
@@ -315,15 +327,17 @@ func (s *TableService) scanTableDefs(ctx context.Context, database string) ([]Ta
 	}
 	sort.Strings(keys)
 
-	defs := make([]TableDef, 0, len(keys))
+	var declared []TableForeignKey
 	for _, key := range keys {
-		var def TableDef
-		if err := json.Unmarshal(entries[key], &def); err != nil {
+		var table declaredForeignKeys
+		if err := json.Unmarshal(entries[key], &table); err != nil {
 			return nil, &TableMetadataError{Op: "unmarshal", Err: err}
 		}
-		defs = append(defs, def)
+		for _, fk := range table.ForeignKeys {
+			declared = append(declared, TableForeignKey{Table: table.Name, ForeignKey: fk})
+		}
 	}
-	return defs, nil
+	return declared, nil
 }
 
 // validateForeignKey validates a foreign key definition against the

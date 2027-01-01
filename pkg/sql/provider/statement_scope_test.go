@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/internal/oneread"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
@@ -275,7 +276,7 @@ func TestReferencingForeignKeys_MemoizedPerStatement(t *testing.T) {
 	ctx, _ := scopedContext("DELETE FROM parent")
 	var calls int
 	refs := []service.TableForeignKey{{Table: "child"}}
-	resolve := func() ([]service.TableForeignKey, error) { calls++; return refs, nil }
+	resolve := func(context.Context) ([]service.TableForeignKey, error) { calls++; return refs, nil }
 	for range 3 {
 		got, err := referencingForeignKeys(ctx, "acme", "shop", "parent", resolve)
 		require.NoError(t, err)
@@ -285,7 +286,7 @@ func TestReferencingForeignKeys_MemoizedPerStatement(t *testing.T) {
 
 	boom := errors.New("scan failed")
 	for range 2 {
-		_, err := referencingForeignKeys(ctx, "acme", "shop", "other", func() ([]service.TableForeignKey, error) {
+		_, err := referencingForeignKeys(ctx, "acme", "shop", "other", func(context.Context) ([]service.TableForeignKey, error) {
 			calls++
 			return nil, boom
 		})
@@ -388,6 +389,72 @@ func TestStatementScope_OneResolutionPerStatement(t *testing.T) {
 			assert.Equal(t, 1, n, "%s resolves %s once", stmt, kind)
 		}
 	}
+}
+
+// scanCountingKV counts the prefix scans made through it.
+type scanCountingKV struct {
+	service.KVServicer
+	scans atomic.Int32
+}
+
+func (c *scanCountingKV) Scan(ctx context.Context, prefix string) (map[string][]byte, error) {
+	c.scans.Add(1)
+	return c.KVServicer.Scan(ctx, prefix)
+}
+
+// TestStatementScope_ForeignKeysScannedOncePerWrite proves a write to a
+// parent reads the catalog's foreign keys once however many tables it can
+// reach, that its referential actions still run, and that the next statement
+// reads them again.
+func TestStatementScope_ForeignKeysScannedOncePerWrite(t *testing.T) {
+	h := newDDLHarness()
+	kv := &scanCountingKV{KVServicer: h.store}
+	tableSvc := service.NewTableService(kv, h.store, h.txnSvc, h.seqSvc,
+		service.WithReclaimIndex(h.txnSvc, service.StorePlacementShared, "harness"))
+	h.registry.(*fakeRelationalRegistry).tableSvcFn = func(string, string) (service.TableServicer, error) {
+		return tableSvc, nil
+	}
+	prov := h.newDDLProvider("shop")
+	a := commandConn{newTxConn(t, prov, "shop")}
+	b := commandConn{newTxConn(t, prov, "shop")}
+
+	a.run(t, "CREATE TABLE users (id BIGINT PRIMARY KEY, code BIGINT UNIQUE)")
+	for _, child := range []string{"accounts", "pets", "toys"} {
+		a.run(t, "CREATE TABLE "+child+" (id BIGINT PRIMARY KEY, code BIGINT UNIQUE, "+
+			"CONSTRAINT fk_"+child+" FOREIGN KEY (code) REFERENCES users (code) ON UPDATE CASCADE)")
+	}
+	a.run(t, "INSERT INTO users (id, code) VALUES (1, 10)")
+	a.run(t, "INSERT INTO pets (id, code) VALUES (1, 10)")
+
+	kv.scans.Store(0)
+	a.run(t, "UPDATE users SET code = 11 WHERE id = 1")
+	assert.Equal(t, int32(1), kv.scans.Load(), "one scan answers for users and its three children")
+	assert.Equal(t, []sqle.Row{{int64(11)}}, a.run(t, "SELECT code FROM pets"))
+
+	b.run(t, "CREATE TABLE cards (id BIGINT PRIMARY KEY, code BIGINT, "+
+		"CONSTRAINT fk_cards FOREIGN KEY (code) REFERENCES users (code))")
+	b.run(t, "INSERT INTO cards (id, code) VALUES (1, 11)")
+	require.Error(t, a.try("UPDATE users SET code = 12 WHERE id = 1"),
+		"a constraint another session declared binds the next statement")
+}
+
+func TestWithStatementReads_OnlyInAStatementThatCannotRunDDL(t *testing.T) {
+	read := func(ctx context.Context, calls *int) {
+		_, err := oneread.Do(ctx, "q", func() (int, error) { *calls++; return *calls, nil })
+		require.NoError(t, err)
+	}
+	scoped, _ := scopedContext("DELETE FROM parent")
+	var calls int
+	read(withStatementReads(scoped, "acme", "shop"), &calls)
+	read(withStatementReads(scoped, "acme", "shop"), &calls)
+	assert.Equal(t, 1, calls)
+	read(withStatementReads(scoped, "globex", "shop"), &calls)
+	assert.Equal(t, 2, calls, "another tenant's answer is its own read")
+
+	ddl, _ := scopedContext("ALTER TABLE parent ADD COLUMN c INT")
+	read(withStatementReads(ddl, "acme", "shop"), &calls)
+	read(withStatementReads(ddl, "acme", "shop"), &calls)
+	assert.Equal(t, 4, calls)
 }
 
 func TestStatementScope_DDLFromAnotherSessionIsSeenByTheNextStatement(t *testing.T) {

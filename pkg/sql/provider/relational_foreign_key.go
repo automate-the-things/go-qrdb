@@ -16,6 +16,7 @@
 package provider
 
 import (
+	"context"
 	"errors"
 	"io"
 	"strings"
@@ -289,7 +290,8 @@ func (t *RelationalTable) GetDeclaredForeignKeys(ctx *sqle.Context) ([]sqle.Fore
 // row in this table must cascade to, restrict on, or null out.
 //
 // See TableService.ReferencingForeignKeys for how the reverse lookup is
-// answered in a single catalog scan, and for the cost that remains.
+// answered in a single catalog scan, and referencingForeignKeys for how the
+// lookups of one statement share that scan.
 func (t *RelationalTable) GetReferencedForeignKeys(ctx *sqle.Context) ([]sqle.ForeignKeyConstraint, error) {
 	if t.tableSvc == nil {
 		return nil, &TableServiceUnavailableError{Table: t.def.Name}
@@ -300,8 +302,8 @@ func (t *RelationalTable) GetReferencedForeignKeys(ctx *sqle.Context) ([]sqle.Fo
 // referencingForeignKeyConstraints renders, in go-mysql-server's shape,
 // every constraint in database that names parent as its parent table.
 func referencingForeignKeyConstraints(ctx *sqle.Context, tableSvc service.TableServicer, database, parent string) ([]sqle.ForeignKeyConstraint, error) {
-	refs, err := referencingForeignKeys(ctx, sessionTenantIDOf(ctx), database, parent, func() ([]service.TableForeignKey, error) {
-		return tableSvc.ReferencingForeignKeys(ctx, database, parent)
+	refs, err := referencingForeignKeys(ctx, sessionTenantIDOf(ctx), database, parent, func(reads context.Context) ([]service.TableForeignKey, error) {
+		return tableSvc.ReferencingForeignKeys(reads, database, parent)
 	})
 	if err != nil {
 		return nil, err
