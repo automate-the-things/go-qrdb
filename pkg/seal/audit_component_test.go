@@ -13,7 +13,11 @@
 
 package seal
 
-import "testing"
+import (
+	"math"
+	"strconv"
+	"testing"
+)
 
 // TestStorageBarrier_AuditRecordsComponentEvents: a component built over the
 // barrier records its security events on the barrier's audit log, against the
@@ -38,4 +42,36 @@ func TestStorageBarrier_AuditRecordsComponentEvents(t *testing.T) {
 func TestStorageBarrier_AuditWithoutLoggerIsANoOp(t *testing.T) {
 	b := &StorageBarrier{config: BarrierConfig{RootKeyPath: "root-key"}}
 	b.Audit("holder-record-conflict", "deny", nil)
+}
+
+// TestStorageBarrier_QuorumCompleteEventCounts: the counts of a completed
+// round are recorded as plain decimal numbers, at zero, negatives and the
+// largest values.
+func TestStorageBarrier_QuorumCompleteEventCounts(t *testing.T) {
+	for _, tc := range []struct {
+		n    int
+		want string
+	}{
+		{0, "0"},
+		{42, "42"},
+		{-7, "-7"},
+		{math.MaxInt32, "2147483647"},
+		{math.MinInt32, "-2147483648"},
+		{math.MaxInt, strconv.FormatUint(math.MaxInt, 10)},
+	} {
+		t.Run(strconv.Quote(tc.want), func(t *testing.T) {
+			logger := &mockAuditLogger{}
+			b := &StorageBarrier{logger: testLogger(), config: BarrierConfig{RootKeyPath: "root-key", AuditLogger: logger}}
+			b.roundComplete(&quorumRound{domain: DomainUnseal, op: OpUnseal},
+				&QuorumOutcome{Submitted: tc.n, Required: tc.n})
+			events := logger.Events()
+			if len(events) != 1 {
+				t.Fatalf("events = %d, want 1", len(events))
+			}
+			d := events[0].Details
+			if d["submitted"] != tc.want || d["required"] != tc.want {
+				t.Fatalf("submitted = %q, required = %q, want %q", d["submitted"], d["required"], tc.want)
+			}
+		})
+	}
 }

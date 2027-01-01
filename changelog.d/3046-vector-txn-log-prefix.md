@@ -1,0 +1,5 @@
+Fixed:
+
+- **Finishing a vector index transaction keeps the log of the others (#3046).** In `pkg/vector/hnsw`, `Commit` and `Rollback` of `IndexTransactionLog` now delete only the stored entries of the transaction they name. Before, finishing `tx1` also deleted the entries of a pending `tx10`, or of any other ID that starts with `tx1`, so a restart could not recover that transaction.
+- **The state marker of a prepared vector index transaction has its own keys (#3046).** `IndexTransactionLog.Prepare` now stores the marker under `hnsw:txnstate:<namespace>:<id>` instead of `hnsw:txn:<namespace>:state:<id>`, a key that a log entry of another namespace could share. The keys of the log entries are unchanged, so a stored log is still recovered. Nothing reads the marker; one that an earlier release left behind stays in the store and has no effect.
+- **A vector index transaction does not end as a success while its log is still stored (#3046).** `Commit` and `Rollback` of `IndexTransactionLog` now return the error of an interrupted scan, before they delete anything, and the error of a failed deletion of the state marker. A key that is already gone is not an error.

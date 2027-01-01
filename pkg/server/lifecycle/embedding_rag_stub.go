@@ -30,7 +30,6 @@ func buildEmbeddingAndRAG(
 	_ qrdbconfig.EmbeddingConfig,
 	_ qrdbconfig.RAGConfig,
 	_ service.VectorServicer,
-	_ service.KVServicer,
 	_ *slog.Logger,
 ) (service.EmbeddingServicer, service.RAGServicer, error) {
 	return nil, nil, nil

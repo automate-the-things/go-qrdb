@@ -178,15 +178,15 @@ func TestIdentity_Refusals(t *testing.T) {
 	assert.True(t, validPrincipalName("a.b_c@d-e"))
 }
 
-// TestCSRAndSPKIParsing covers parseCSR and pemSPKI refusals.
+// TestCSRAndSPKIParsing covers parseAndVerifyCSR and pemSPKI refusals.
 func TestCSRAndSPKIParsing(t *testing.T) {
 	h := newHolder(t, "a", "")
 	block, _ := pem.Decode(h.csrPEM)
 	der := append([]byte(nil), block.Bytes...)
 	der[len(der)-3] ^= 0xff
-	_, err := parseCSR(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der}))
+	_, err := parseAndVerifyCSR(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der}))
 	assert.True(t, errorAs[*CSRParseError](err), err)
-	_, err = parseCSR([]byte("x"))
+	_, err = parseAndVerifyCSR([]byte("x"))
 	assert.True(t, errorAs[*CSRParseError](err), err)
 	_, err = pemSPKI("not pem")
 	assert.ErrorIs(t, err, ErrInvalidPubKeyPEM)
