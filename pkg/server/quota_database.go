@@ -15,9 +15,12 @@ package server
 
 import (
 	"context"
+	"log/slog"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
 // storageAccount is what the quota wrappers admit a write against.
@@ -54,7 +57,7 @@ func (d databaseAccount) Reserve(ctx context.Context, tenantID string, limit, n 
 			return err
 		}
 	}
-	if err := d.acct.ReserveDatabase(tenantID, d.database, d.limit, n); err != nil {
+	if err := d.acct.ReserveDatabase(ctx, tenantID, d.database, d.limit, n); err != nil {
 		if !d.tenantUnlimited {
 			d.acct.Release(tenantID, n)
 		}
@@ -110,6 +113,67 @@ func (r *restServiceRegistry) storageAccountFor(svcs *DatabaseServices, tenantID
 		limit:           dbLimit,
 		tenantUnlimited: tenantUnlimited,
 	}, limit
+}
+
+// databaseAccountRelease is the service.DatabaseDropHook that removes the
+// account of a dropped database. It runs beside next, the hook of what else
+// the database holds of the tenant's quotas.
+type databaseAccountRelease struct {
+	acct *quota.Accountant
+	// incarnation returns the incarnation of a database, being dropped or
+	// not, and "" for one without a record on this node.
+	incarnation func(tenantID, db string) string
+	next        service.DatabaseDropHook
+}
+
+var _ service.DatabaseDropHook = databaseAccountRelease{}
+
+// PrepareDrop names the accounts while the database still has its record. They
+// are removed once the drop has succeeded; the drop is never refused for them.
+func (d databaseAccountRelease) PrepareDrop(ctx context.Context, tenantID, name string) service.DropFencedStep {
+	var next service.DropFencedStep
+	if d.next != nil {
+		next = d.next.PrepareDrop(ctx, tenantID, name)
+	}
+	if tenantid.IsSystem(tenantID) {
+		return next
+	}
+	// A view resolved without the record counted under the name alone, see
+	// storageAccountFor.
+	accounts := []string{quota.DatabaseAccount(name, "")}
+	if incarnation := d.incarnation(tenantID, name); incarnation != "" {
+		accounts = append(accounts, quota.DatabaseAccount(name, incarnation))
+	}
+	return func(ctx context.Context) func(context.Context) {
+		var release func(context.Context)
+		if next != nil {
+			release = next(ctx)
+		}
+		return func(ctx context.Context) {
+			if release != nil {
+				release(ctx)
+			}
+			for _, account := range accounts {
+				if err := d.acct.DropDatabase(ctx, tenantID, account); err != nil {
+					slog.Warn("size of a dropped database not removed; the next flush removes it",
+						slog.String("tenant_id", tenantID), slog.String("database", name), slog.Any("error", err))
+				}
+			}
+		}
+	}
+}
+
+// databaseIncarnation is databaseAccountRelease.incarnation over the
+// registry's manager.
+func (r *restServiceRegistry) databaseIncarnation(tenantID, db string) string {
+	if r.dbManager == nil {
+		return ""
+	}
+	dbase, err := r.dbManager.GetOwnedIgnoringFence(db, tenantID)
+	if err != nil {
+		return ""
+	}
+	return dbase.Incarnation()
 }
 
 // tenantAccountant returns the accountant behind a, which every database of a

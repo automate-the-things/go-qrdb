@@ -20,6 +20,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/database/databasetest"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -143,7 +145,7 @@ func TestDatabaseSize_TenantRefusalReservesNothing(t *testing.T) {
 		t.Fatalf("write above the tenant's limit = %v, want a storage refusal", err)
 	}
 	acct := open("one").KV.(*quotaKVService).acct.(databaseAccount)
-	if err := acct.acct.ReserveDatabase(sizedTenant, acct.database, sizedLimit, sizedLimit); err != nil {
+	if err := acct.acct.ReserveDatabase(t.Context(), sizedTenant, acct.database, sizedLimit, sizedLimit); err != nil {
 		t.Fatalf("the refused write is counted on the database: %v", err)
 	}
 }
@@ -160,6 +162,161 @@ func TestDatabaseSize_AnotherDatabaseStillWrites(t *testing.T) {
 				t.Fatalf("write to another database: %v", err)
 			}
 		})
+	}
+}
+
+// sizeKeeper is the part of the tenant service that keeps the sizes of a
+// tenant's databases.
+type sizeKeeper interface {
+	tenant.TenantServicer
+	ChangeDatabaseSizes(ctx context.Context, tenantID string, changes map[string]quota.DatabaseSizeChange) (map[string]int64, error)
+}
+
+// sizedNode is one run of a node whose databases share a store: its own
+// accountant over a tenant service and a manager that outlive it.
+type sizedNode struct {
+	*Server
+	acct *quota.Accountant
+	svc  service.DatabaseServicer
+	reg  *restServiceRegistry
+	info *tenant.TenantInfo
+}
+
+func startSizedNode(t *testing.T, tenants sizeKeeper, mgr *database.Manager) *sizedNode {
+	t.Helper()
+	record := func(ctx context.Context, id string) (*tenant.TenantInfo, error) { return tenants.GetTenant(ctx, id) }
+	acct, err := quota.NewAccountant(quota.AccountantConfig{
+		Quotas: func(ctx context.Context, id string) (*quota.Quotas, error) {
+			info, err := record(ctx, id)
+			if err != nil {
+				return nil, err
+			}
+			return info.Quotas, nil
+		},
+		Flush: func(ctx context.Context, id string, delta int64) error { return nil },
+		DatabaseSizes: func(ctx context.Context, id string) (map[string]int64, error) {
+			info, err := record(ctx, id)
+			if err != nil {
+				return nil, err
+			}
+			return info.DatabaseSizes, nil
+		},
+		FlushDatabases: tenants.ChangeDatabaseSizes,
+	})
+	if err != nil {
+		t.Fatalf("NewAccountant: %v", err)
+	}
+	n := &sizedNode{acct: acct, svc: service.NewDatabaseService(mgr)}
+	n.Server = New(testConfig(t, false, false), newMockKVService(), &mockAdminService{},
+		WithDatabaseServiceRegistry(NewDatabaseServiceRegistry("default")),
+		WithDatabaseManager(mgr), WithDatabaseService(n.svc),
+		WithTenantService(tenants), WithQuotaAccountant(acct))
+	n.wireSQLiteDropRelease()
+	n.reg = newRESTRegistry(n.opts.dbRegistry, nil, tenantid.System, n.restRegistryOptions()...)
+	if n.info, err = tenants.GetTenant(t.Context(), lockTenantA); err != nil {
+		t.Fatalf("GetTenant: %v", err)
+	}
+	return n
+}
+
+// put writes 60 bytes and the key to db through the view a request gets.
+func (n *sizedNode) put(t *testing.T, db, key string) error {
+	t.Helper()
+	view := n.reg.applyQuota(&DatabaseServices{Name: db, KV: newMockKVService()}, lockTenantA, n.info)
+	return view.KV.Put(t.Context(), key, make([]byte, 60))
+}
+
+// sizedTenants returns a tenant service holding a tenant whose databases are
+// limited to sizedLimit bytes each, and a manager with its databases one and
+// two.
+func sizedTenants(t *testing.T) (sizeKeeper, *database.Manager) {
+	t.Helper()
+	tenants, ok := newNoSealTenantService(t, tenant.IsolationPrefix).(sizeKeeper)
+	if !ok {
+		t.Fatal("the tenant service keeps no database sizes")
+	}
+	if _, err := tenants.UpdateQuotas(tenant.WithInternalCall(t.Context()), lockTenantA, &quota.Quotas{
+		MaxStorageBytes:      new(int64(10 * sizedLimit)),
+		MaxDatabaseSizeBytes: new(int64(sizedLimit)),
+	}); err != nil {
+		t.Fatalf("UpdateQuotas: %v", err)
+	}
+	mgr := databasetest.NewManager(etcdPathLogger(), t.TempDir())
+	t.Cleanup(func() { _ = mgr.Close() })
+	for _, db := range []string{"one", "two"} {
+		createSized(t, mgr, db)
+	}
+	return tenants, mgr
+}
+
+func createSized(t *testing.T, mgr *database.Manager, db string) {
+	t.Helper()
+	ctx := tenant.WithTenantID(t.Context(), lockTenantA)
+	if _, err := mgr.CreateForTenant(ctx, database.DatabaseConfig{
+		TenantID: lockTenantA, Name: db, Backend: database.BackendMemory,
+	}); err != nil {
+		t.Fatalf("CreateForTenant(%s): %v", db, err)
+	}
+}
+
+func TestDatabaseSize_SharedStoreHeldAfterARestart(t *testing.T) {
+	tenants, mgr := sizedTenants(t)
+	before := startSizedNode(t, tenants, mgr)
+	if err := before.put(t, "one", "a"); err != nil {
+		t.Fatalf("write below the limit: %v", err)
+	}
+	before.acct.Flush(t.Context())
+
+	after := startSizedNode(t, tenants, mgr)
+	requireDatabaseFull(t, after.put(t, "one", "b"))
+	if err := after.put(t, "two", "b"); err != nil {
+		t.Fatalf("write to another database: %v", err)
+	}
+}
+
+func TestDatabaseSize_DroppedDatabaseLeavesNoCount(t *testing.T) {
+	tenants, mgr := sizedTenants(t)
+	n := startSizedNode(t, tenants, mgr)
+	for _, db := range []string{"one", "two"} {
+		if err := n.put(t, db, "a"); err != nil {
+			t.Fatalf("write to %s: %v", db, err)
+		}
+	}
+	n.acct.Flush(t.Context())
+
+	if err := n.svc.DropForTenant(tenant.WithTenantID(t.Context(), lockTenantA), "one"); err != nil {
+		t.Fatalf("DropForTenant: %v", err)
+	}
+	n.acct.Flush(t.Context())
+	info, err := tenants.GetTenant(t.Context(), lockTenantA)
+	if err != nil {
+		t.Fatalf("GetTenant: %v", err)
+	}
+	if len(info.DatabaseSizes) != 1 {
+		t.Fatalf("sizes on the record = %v, want the one of the database that is left", info.DatabaseSizes)
+	}
+	requireDatabaseFull(t, n.put(t, "two", "b"))
+
+	createSized(t, mgr, "one")
+	if err := n.put(t, "one", "b"); err != nil {
+		t.Fatalf("write to the database created again: %v", err)
+	}
+}
+
+func TestDatabaseAccountRelease_RunsBesideTheNextHook(t *testing.T) {
+	acct, _ := newTestAccountant(t, nil)
+	var released bool
+	hook := databaseAccountRelease{
+		acct:        acct,
+		incarnation: func(string, string) string { return "" },
+		next:        dropHookStub{&released},
+	}
+	if step := hook.PrepareDrop(t.Context(), tenantid.System, "one"); step == nil {
+		t.Fatal("a system database's drop lost the next hook")
+	}
+	hook.PrepareDrop(t.Context(), sizedTenant, "one")(t.Context())(t.Context())
+	if !released {
+		t.Fatal("the next hook's release did not run")
 	}
 }
 

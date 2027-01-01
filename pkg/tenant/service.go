@@ -144,6 +144,11 @@ type TenantInfo struct {
 	// existed decodes with it empty and inherits.
 	RegistrationMode RegistrationMode `json:"registration_mode,omitempty"`
 
+	// DatabaseSizes is the size in bytes each of the tenant's databases
+	// counts against its database_size_bytes limit, by account
+	// (quota.DatabaseAccount). A database without an entry counts none.
+	DatabaseSizes map[string]int64 `json:"database_sizes,omitempty"`
+
 	// Refusal is set, by ListTenants only, on a tenant this node will not
 	// serve: its volume pool or catalog Assignment does not resolve on this
 	// node (e.g. the pool failed to open, or the Assignment is missing or
@@ -2334,6 +2339,20 @@ func (s *TenantService) SetQuotaUsage(ctx context.Context, tenantID string, reso
 		slog.String("resource", resource.String()),
 		slog.Int64("value", value))
 	return info, nil
+}
+
+// ChangeDatabaseSizes applies changes, by account, to the sizes of a tenant's
+// databases in one write, and returns every size as committed. It does not
+// enforce the limit: the bytes were admitted when they were written.
+func (s *TenantService) ChangeDatabaseSizes(ctx context.Context, tenantID string, changes map[string]quota.DatabaseSizeChange) (map[string]int64, error) {
+	if tenantID == "" {
+		return nil, ErrEmptyTenantID
+	}
+	info, err := s.swapRecord(ctx, tenantID, changeDatabaseSizes(changes))
+	if err != nil {
+		return nil, err
+	}
+	return info.DatabaseSizes, nil
 }
 
 // CountQuotaUsage raises the current-usage counter for the given resource to

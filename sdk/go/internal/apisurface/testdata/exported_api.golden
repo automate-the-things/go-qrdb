@@ -5210,6 +5210,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.ServiceTenantBarrierStatus.TenantID	field s
 github.com/jeremyhahn/go-qrdb/sdk/go.ServiceTenantInfo	type = github.com/jeremyhahn/go-qrdb/pkg/tenant.TenantInfo
 github.com/jeremyhahn/go-qrdb/sdk/go.ServiceTenantInfo.BarrierAutoUnseal	field bool `json:"barrier_auto_unseal,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.ServiceTenantInfo.CreatedAt	field time.Time `json:"created_at"`
+github.com/jeremyhahn/go-qrdb/sdk/go.ServiceTenantInfo.DatabaseSizes	field map[string]int64 `json:"database_sizes,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.ServiceTenantInfo.Description	field string `json:"description,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.ServiceTenantInfo.EffectiveIsolationType	method (*T)() github.com/jeremyhahn/go-qrdb/pkg/tenant.IsolationType
 github.com/jeremyhahn/go-qrdb/sdk/go.ServiceTenantInfo.Entitlements	field *github.com/jeremyhahn/go-qrdb/pkg/quota.Entitlements `json:"entitlements,omitempty"`

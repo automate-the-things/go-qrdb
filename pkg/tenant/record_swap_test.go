@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
@@ -112,6 +113,55 @@ func TestIncrementQuotaUsage_LimitCheckedAgainstCommittedUsage(t *testing.T) {
 			}
 			if usage != 1 {
 				t.Fatalf("usage = %d, want 1: only the racing increment fits", usage)
+			}
+		})
+	}
+}
+
+// databaseSizeChanger is ChangeDatabaseSizes, which both services implement
+// outside TenantServicer.
+type databaseSizeChanger interface {
+	ChangeDatabaseSizes(ctx context.Context, tenantID string, changes map[string]quota.DatabaseSizeChange) (map[string]int64, error)
+}
+
+func TestChangeDatabaseSizes(t *testing.T) {
+	for name, c := range racedServices(t) {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			svc := c.svc.(databaseSizeChanger)
+			change := func(changes map[string]quota.DatabaseSizeChange, want map[string]int64) {
+				t.Helper()
+				got, err := svc.ChangeDatabaseSizes(ctx, "acme", changes)
+				if err != nil {
+					t.Fatalf("ChangeDatabaseSizes: %v", err)
+				}
+				info, err := c.svc.GetTenant(ctx, "acme")
+				if err != nil {
+					t.Fatalf("GetTenant: %v", err)
+				}
+				if !maps.Equal(got, want) || !maps.Equal(info.DatabaseSizes, want) {
+					t.Fatalf("returned %v and stored %v, want %v", got, info.DatabaseSizes, want)
+				}
+			}
+			// The write another member commits in between is added to, not lost.
+			c.race.write = func() {
+				if _, err := svc.ChangeDatabaseSizes(ctx, "acme", map[string]quota.DatabaseSizeChange{"one": {Bytes: 5}}); err != nil {
+					t.Errorf("racing ChangeDatabaseSizes: %v", err)
+				}
+			}
+			change(map[string]quota.DatabaseSizeChange{"one": {Bytes: 10}, "two": {Bytes: 7}}, map[string]int64{"one": 15, "two": 7})
+			change(map[string]quota.DatabaseSizeChange{"one": {Bytes: 3, Replace: true}, "two": {Bytes: -9}}, map[string]int64{"one": 3})
+			if _, err := c.svc.UpdateQuotas(ctx, "acme", &quota.Quotas{MaxKeys: new(int64(1))}); err != nil {
+				t.Fatalf("UpdateQuotas: %v", err)
+			}
+			change(map[string]quota.DatabaseSizeChange{"two": {Bytes: 1}}, map[string]int64{"one": 3, "two": 1})
+			change(map[string]quota.DatabaseSizeChange{"one": {Replace: true}, "two": {Replace: true}}, nil)
+
+			if _, err := svc.ChangeDatabaseSizes(ctx, "", nil); !errors.Is(err, ErrEmptyTenantID) {
+				t.Errorf("no tenant: %v, want ErrEmptyTenantID", err)
+			}
+			if _, err := svc.ChangeDatabaseSizes(ctx, "absent", nil); !errors.Is(err, ErrTenantNotFound) {
+				t.Errorf("absent tenant: %v, want ErrTenantNotFound", err)
 			}
 		})
 	}

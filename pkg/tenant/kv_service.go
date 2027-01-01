@@ -630,6 +630,20 @@ func (s *kvTenantService) SetQuotaUsage(ctx context.Context, tenantID string, re
 	return info, nil
 }
 
+// ChangeDatabaseSizes applies changes, by account, to the sizes of a tenant's
+// databases in one write, and returns every size as committed. It does not
+// enforce the limit: the bytes were admitted when they were written.
+func (s *kvTenantService) ChangeDatabaseSizes(ctx context.Context, tenantID string, changes map[string]quota.DatabaseSizeChange) (map[string]int64, error) {
+	if tenantID == "" {
+		return nil, ErrEmptyTenantID
+	}
+	info, err := s.swapRecord(ctx, tenantID, changeDatabaseSizes(changes))
+	if err != nil {
+		return nil, err
+	}
+	return info.DatabaseSizes, nil
+}
+
 // CountQuotaUsage raises the current-usage counter for the given resource to
 // the number of objects count finds, when the counter is below it. It never
 // lowers the counter, which may hold the reservation of a create in flight,

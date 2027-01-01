@@ -302,12 +302,15 @@ type tenantInfoJSON struct {
 
 // tenantInfoToJSON converts info to its MCP wire shape, carrying its
 // refusal (if any) as "refusal" rather than losing it to TenantInfo's own
-// json:"-" tag.
+// json:"-" tag. The sizes of its databases are the accountant's record and are
+// left out.
 func tenantInfoToJSON(info *tenant.TenantInfo) *tenantInfoJSON {
 	if info == nil {
 		return nil
 	}
-	out := &tenantInfoJSON{TenantInfo: info}
+	shown := *info
+	shown.DatabaseSizes = nil
+	out := &tenantInfoJSON{TenantInfo: &shown}
 	if r := tenant.RefusalOf(info.Refusal); r != nil {
 		out.Refusal = &tenantRefusalJSON{Code: r.Code, Message: r.Message}
 	}
