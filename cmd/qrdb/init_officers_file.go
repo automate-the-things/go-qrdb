@@ -47,8 +47,9 @@ type officersFileEntry struct {
 	CSRPEMPath string `json:"csr_pem"`
 
 	// EncryptionKEM names the HPKE suite of EncryptionKeyPath's key:
-	// dhkem-p256, dhkem-p384, dhkem-x25519 or mlkem768-x25519. Required
-	// when EncryptionKeyPath is set; omit both to have the certificate key
+	// one of the names keydelivery.SuiteNames lists, for example
+	// DHKEM-X25519+ML-KEM-768/HKDF-SHA-256/AES-256-GCM. Required when
+	// EncryptionKeyPath is set; omit both to have the certificate key
 	// receive the share envelope instead.
 	EncryptionKEM string `json:"encryption_kem,omitempty"`
 
