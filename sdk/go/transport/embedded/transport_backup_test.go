@@ -161,6 +161,10 @@ func (c *captureCounter) Capture(context.Context, []service.BackupUnit) (*servic
 	return nil, errors.New("captured")
 }
 
+func (*captureCounter) RestoreUnit(context.Context, service.BackupUnit, []byte) error { return nil }
+
+func (*captureCounter) CheckRestoreTargets(context.Context, []service.BackupUnit) error { return nil }
+
 // TestTransportBackup_CreateBackup_UnauthorizedCapturesNothing: a capture
 // checks no permission itself, so the caller must be refused before it. A
 // tenant's officer holding backup:create is refused, for a backup holds
