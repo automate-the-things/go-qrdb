@@ -15,11 +15,13 @@ package tenant
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"sync"
 
 	"github.com/jeremyhahn/go-qrdb/internal/homecoord"
 	"github.com/jeremyhahn/go-qrdb/internal/homegen"
+	"github.com/jeremyhahn/go-qrdb/internal/tenantseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 )
@@ -171,7 +173,9 @@ type homeHandle struct {
 // holds for it now, opening it when needed, and the release that ends the
 // caller's use of it (the opener keeps the home open until it runs). When
 // bound is set, the barrier must serve bound's incarnation of the tenant,
-// else it fails with homecoord.ErrHomeStoreStale.
+// else it fails with homecoord.ErrHomeStoreStale. A sealed barrier fails it
+// with seal.ErrSealed, marked for the tenant's own caller
+// (tenantseal.ForCaller).
 func (h *LocalHomes) home(ctx context.Context, tenantID string, bound *seal.TenantBarrier) (HomeKVStore, uint64, func(), error) {
 	tb, err := h.registry.GetTenant(tenantID)
 	if err != nil {
@@ -181,7 +185,7 @@ func (h *LocalHomes) home(ctx context.Context, tenantID string, bound *seal.Tena
 		return nil, 0, nil, homecoord.ErrHomeStoreStale
 	}
 	if tb.IsSealed() {
-		return nil, 0, nil, seal.ErrSealed
+		return nil, 0, nil, tenantseal.ForCaller(ctx, tenantID, seal.ErrSealed)
 	}
 	var (
 		store   HomeKVStore
@@ -194,6 +198,10 @@ func (h *LocalHomes) home(ctx context.Context, tenantID string, bound *seal.Tena
 		store, gen, release, err = g.OpenHomeGeneration(ctx, tb)
 	} else {
 		store, release, err = h.opener.OpenHome(ctx, tb)
+	}
+	if errors.Is(err, seal.ErrSealed) && tb.IsSealed() {
+		// The tenant sealed while its home was being opened.
+		return nil, 0, nil, tenantseal.ForCaller(ctx, tenantID, err)
 	}
 	if err != nil {
 		return nil, 0, nil, err

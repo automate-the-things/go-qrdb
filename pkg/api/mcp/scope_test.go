@@ -39,6 +39,7 @@ type scopeCall struct {
 // stub. Methods not exercised return nil.
 type recordingRegistry struct {
 	calls []scopeCall
+	err   error
 	kv    service.KVServicer
 	coll  service.CollectionServicer
 	lock  service.LockServicer
@@ -50,59 +51,59 @@ func (r *recordingRegistry) record(svc, t, d string) {
 
 func (r *recordingRegistry) KVService(t, d string) (service.KVServicer, error) {
 	r.record("kv", t, d)
-	return r.kv, nil
+	return r.kv, r.err
 }
 func (r *recordingRegistry) MVCCService(t, d string) (service.MVCCKVServicer, error) {
 	r.record("mvcc", t, d)
-	return nil, nil
+	return nil, r.err
 }
 func (r *recordingRegistry) WatchService(t, d string) (service.WatchServicer, error) {
 	r.record("watch", t, d)
-	return nil, nil
+	return nil, r.err
 }
 func (r *recordingRegistry) LeaseService(t, d string) (lease.LeaseServicer, error) {
 	r.record("lease", t, d)
-	return nil, nil
+	return nil, r.err
 }
 func (r *recordingRegistry) IndexService(t, d string) (index.IndexServicer, error) {
 	r.record("index", t, d)
-	return nil, nil
+	return nil, r.err
 }
 func (r *recordingRegistry) TimeSeriesService(t, d string) (timeseries.TimeSeriesServicer, error) {
 	r.record("timeseries", t, d)
-	return nil, nil
+	return nil, r.err
 }
 func (r *recordingRegistry) VectorService(t, d string) (service.VectorServicer, error) {
 	r.record("vector", t, d)
-	return nil, nil
+	return nil, r.err
 }
 func (r *recordingRegistry) TransactionService(t, d string) (service.TransactionServicer, error) {
 	r.record("transaction", t, d)
-	return nil, nil
+	return nil, r.err
 }
 func (r *recordingRegistry) BatchService(t, d string) (service.BatchServicer, error) {
 	r.record("batch", t, d)
-	return nil, nil
+	return nil, r.err
 }
 func (r *recordingRegistry) TableService(t, d string) (service.TableServicer, error) {
 	r.record("table", t, d)
-	return nil, nil
+	return nil, r.err
 }
 func (r *recordingRegistry) SequenceService(t, d string) (service.SequenceServicer, error) {
 	r.record("sequence", t, d)
-	return nil, nil
+	return nil, r.err
 }
 func (r *recordingRegistry) PrivilegeService(t, d string) (service.PrivilegeServicer, error) {
 	r.record("privilege", t, d)
-	return nil, nil
+	return nil, r.err
 }
 func (r *recordingRegistry) CollectionService(t, d string) (service.CollectionServicer, error) {
 	r.record("collection", t, d)
-	return r.coll, nil
+	return r.coll, r.err
 }
 func (r *recordingRegistry) LockService(t, d string) (service.LockServicer, error) {
 	r.record("lock", t, d)
-	return r.lock, nil
+	return r.lock, r.err
 }
 
 func TestMCPResolveKVUsesRegistryScope(t *testing.T) {

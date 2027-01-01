@@ -42,6 +42,10 @@ var refusalCodeByStatus = map[int]wire.Code{
 	// The pre-authentication client-address limiter (go-qrdb#1197)
 	// refuses before the JSON-RPC layer runs, so its 429 is an HTTP status.
 	http.StatusTooManyRequests: wire.CodeResourceExhausted,
+	// A node that could not finish checking the credential. Kept only when
+	// the body names a qrdb reason (refusalBody): any other 503 may come
+	// from a proxy and stays mcp-go's error.
+	http.StatusServiceUnavailable: wire.CodeUnavailable,
 }
 
 // refusalCapture keeps the auth chain's HTTP refusal of a request whose
@@ -58,8 +62,8 @@ type refusalCapture struct {
 }
 
 // RoundTrip sends r and, when r's context carries a refusalSlot, keeps the
-// first 401 or 403 reply in it as the typed refusal. The body is handed on
-// unchanged.
+// first reply of a status refusalCodeByStatus names in it as the typed
+// refusal. The body is handed on unchanged.
 func (c *refusalCapture) RoundTrip(r *http.Request) (*http.Response, error) {
 	resp, err := c.next.RoundTrip(r)
 	if err != nil {
@@ -77,6 +81,9 @@ func (c *refusalCapture) RoundTrip(r *http.Request) (*http.Response, error) {
 	_ = resp.Body.Close()
 	resp.Body = io.NopCloser(bytes.NewReader(body))
 	if readErr != nil {
+		return resp, nil
+	}
+	if code == wire.CodeUnavailable && refusalBody(body).Code == "" {
 		return resp, nil
 	}
 	slot.refusal.CompareAndSwap(nil, httpRefusal(slot.method, code, resp, body))
@@ -110,24 +117,31 @@ func (s *refusalSlot) Refusal() error {
 	return nil
 }
 
+// refusalBody decodes a refusal's JSON error body. Code and Metadata are set
+// only for a refusal of qrdb's own (ErrorResponse.IsRefusal): another
+// domain's code is not read.
+func refusalBody(body []byte) transport.ErrorResponse {
+	var errResp transport.ErrorResponse
+	if json.Unmarshal(body, &errResp) != nil {
+		// A body that fails to decode may still have filled some fields
+		// (a Code before a Domain of the wrong type): none of them is read.
+		return transport.ErrorResponse{}
+	}
+	if !errResp.IsRefusal() {
+		errResp.Code, errResp.Metadata = "", nil
+	}
+	return errResp
+}
+
 // httpRefusal builds the typed refusal of the call named method from the
 // server's JSON error body (transport.ErrorResponse, the body REST's auth
 // chain refuses with too) and its Retry-After header, through the mapping
 // every MCP tool refusal takes.
 func httpRefusal(method string, code wire.Code, resp *http.Response, body []byte) *capturedRefusal {
-	var errResp transport.ErrorResponse
+	errResp := refusalBody(body)
 	msg := strings.TrimSpace(string(body))
-	if json.Unmarshal(body, &errResp) != nil {
-		// A body that fails to decode may still have filled some fields
-		// (a Code before a Domain of the wrong type): none of them is read.
-		errResp = transport.ErrorResponse{}
-	}
 	if errResp.Error != "" {
 		msg = errResp.Error
-	}
-	// Another domain's code is not qrdb's refusal (ErrorResponse.IsRefusal).
-	if !errResp.IsRefusal() {
-		errResp.Code, errResp.Metadata = "", nil
 	}
 	if msg == "" {
 		msg = resp.Status

@@ -16,6 +16,7 @@ package quic
 import (
 	"context"
 
+	"github.com/jeremyhahn/go-qrdb/internal/tenantseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -44,7 +45,7 @@ func (s *Server) kvSvcFor(ctx context.Context) (service.KVServicer, error) {
 		}
 		return s.kvSvc, nil
 	}
-	return s.registry.KVService(tenant.FromContext(ctx), tenant.DatabaseFromContext(ctx))
+	return tenantseal.Resolve(ctx, s.registry.KVService, tenant.FromContext(ctx), tenant.DatabaseFromContext(ctx))
 }
 
 // mvccSvcFor resolves the MVCCKVServicer for the (tenant, db) scope in ctx.
@@ -55,7 +56,7 @@ func (s *Server) mvccSvcFor(ctx context.Context) (service.MVCCKVServicer, error)
 		}
 		return s.mvccSvc, nil
 	}
-	return s.registry.MVCCService(tenant.FromContext(ctx), tenant.DatabaseFromContext(ctx))
+	return tenantseal.Resolve(ctx, s.registry.MVCCService, tenant.FromContext(ctx), tenant.DatabaseFromContext(ctx))
 }
 
 // txSvcFor resolves the TransactionServicer for the (tenant, db) scope in ctx.
@@ -66,7 +67,7 @@ func (s *Server) txSvcFor(ctx context.Context) (service.TransactionServicer, err
 		}
 		return s.txSvc, nil
 	}
-	return s.registry.TransactionService(tenant.FromContext(ctx), tenant.DatabaseFromContext(ctx))
+	return tenantseal.Resolve(ctx, s.registry.TransactionService, tenant.FromContext(ctx), tenant.DatabaseFromContext(ctx))
 }
 
 // batchSvcFor resolves the BatchServicer for the (tenant, db) scope in ctx.
@@ -77,7 +78,7 @@ func (s *Server) batchSvcFor(ctx context.Context) (service.BatchServicer, error)
 		}
 		return s.batchSvc, nil
 	}
-	return s.registry.BatchService(tenant.FromContext(ctx), tenant.DatabaseFromContext(ctx))
+	return tenantseal.Resolve(ctx, s.registry.BatchService, tenant.FromContext(ctx), tenant.DatabaseFromContext(ctx))
 }
 
 // watchSvcFor resolves the WatchServicer for the (tenant, db) scope in ctx.
@@ -88,7 +89,7 @@ func (s *Server) watchSvcFor(ctx context.Context) (service.WatchServicer, error)
 		}
 		return s.watchSvc, nil
 	}
-	return s.registry.WatchService(tenant.FromContext(ctx), tenant.DatabaseFromContext(ctx))
+	return tenantseal.Resolve(ctx, s.registry.WatchService, tenant.FromContext(ctx), tenant.DatabaseFromContext(ctx))
 }
 
 // leaseSvcFor resolves the LeaseServicer for the (tenant, db) scope in ctx.
@@ -99,7 +100,7 @@ func (s *Server) leaseSvcFor(ctx context.Context) (lease.LeaseServicer, error) {
 		}
 		return s.leaseSvc, nil
 	}
-	return s.registry.LeaseService(tenant.FromContext(ctx), tenant.DatabaseFromContext(ctx))
+	return tenantseal.Resolve(ctx, s.registry.LeaseService, tenant.FromContext(ctx), tenant.DatabaseFromContext(ctx))
 }
 
 // indexSvcFor resolves the IndexServicer for the (tenant, db) scope in ctx.
@@ -110,7 +111,7 @@ func (s *Server) indexSvcFor(ctx context.Context) (index.IndexServicer, error) {
 		}
 		return s.indexSvc, nil
 	}
-	return s.registry.IndexService(tenant.FromContext(ctx), tenant.DatabaseFromContext(ctx))
+	return tenantseal.Resolve(ctx, s.registry.IndexService, tenant.FromContext(ctx), tenant.DatabaseFromContext(ctx))
 }
 
 // tsSvcFor resolves the TimeSeriesServicer for the (tenant, db) scope in ctx.
@@ -121,7 +122,7 @@ func (s *Server) tsSvcFor(ctx context.Context) (timeseries.TimeSeriesServicer, e
 		}
 		return s.tsSvc, nil
 	}
-	return s.registry.TimeSeriesService(tenant.FromContext(ctx), tenant.DatabaseFromContext(ctx))
+	return tenantseal.Resolve(ctx, s.registry.TimeSeriesService, tenant.FromContext(ctx), tenant.DatabaseFromContext(ctx))
 }
 
 // vectorSvcFor resolves the VectorServicer for the (tenant, db) scope in ctx.
@@ -132,7 +133,7 @@ func (s *Server) vectorSvcFor(ctx context.Context) (service.VectorServicer, erro
 		}
 		return s.vectorSvc, nil
 	}
-	return s.registry.VectorService(tenant.FromContext(ctx), tenant.DatabaseFromContext(ctx))
+	return tenantseal.Resolve(ctx, s.registry.VectorService, tenant.FromContext(ctx), tenant.DatabaseFromContext(ctx))
 }
 
 // lockSvcFor resolves the LockServicer for the (tenant, db) scope in ctx.
@@ -152,7 +153,7 @@ func (s *Server) lockSvcFor(ctx context.Context) (service.LockServicer, error) {
 		}
 		return s.lockSvc, nil
 	}
-	return s.registry.LockService(tenant.FromContext(ctx), tenant.DatabaseFromContext(ctx))
+	return tenantseal.Resolve(ctx, s.registry.LockService, tenant.FromContext(ctx), tenant.DatabaseFromContext(ctx))
 }
 
 // collectionSvcFor resolves the CollectionServicer for the (tenant, database)
@@ -173,5 +174,5 @@ func (s *Server) collectionSvcFor(ctx context.Context, database string) (service
 		}
 		return s.collectionSvc, nil
 	}
-	return s.registry.CollectionService(tenant.FromContext(ctx), database)
+	return tenantseal.Resolve(ctx, s.registry.CollectionService, tenant.FromContext(ctx), database)
 }
