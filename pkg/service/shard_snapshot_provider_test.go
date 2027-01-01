@@ -17,9 +17,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -31,6 +34,7 @@ import (
 	"github.com/jeremyhahn/go-quicraft/pkg/logdb"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/backend/raft"
+	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
@@ -1819,5 +1823,458 @@ func TestCaptureCut_ReadRefusesAShortTrail(t *testing.T) {
 	}
 	if err := c.close(); !errors.Is(err, os.ErrClosed) {
 		t.Errorf("a second close = %v; want the closed trail reported, as the first close closed it", err)
+	}
+}
+
+// mapSink is a BackupSink double shared by two services, so a backup taken
+// on one node can be read on another.
+type mapSink struct {
+	mu     sync.Mutex
+	infos  map[string]BackupInfo
+	shards map[string]map[uint64][]byte
+	envs   map[string]*BackupEnvelope
+}
+
+func newMapSink() *mapSink {
+	return &mapSink{infos: map[string]BackupInfo{}, shards: map[string]map[uint64][]byte{}, envs: map[string]*BackupEnvelope{}}
+}
+
+func (m *mapSink) Write(_ context.Context, info BackupInfo, shards map[uint64][]byte, env *BackupEnvelope) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.infos[info.ID], m.shards[info.ID], m.envs[info.ID] = info, shards, env
+	return nil
+}
+
+func (m *mapSink) ReadInfo(_ context.Context, id string) (*BackupInfo, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	info, ok := m.infos[id]
+	if !ok {
+		return nil, &BackupNotFoundError{ID: id}
+	}
+	return &info, nil
+}
+
+func (m *mapSink) ReadShards(_ context.Context, id string) (map[uint64][]byte, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.shards[id], nil
+}
+
+func (m *mapSink) ReadEnvelope(_ context.Context, id string) (*BackupEnvelope, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.envs[id], nil
+}
+
+func (m *mapSink) List(context.Context) ([]BackupInfo, error) { return nil, nil }
+func (m *mapSink) Delete(context.Context, string) error       { return nil }
+
+// failingSink stores nothing: every write fails.
+type failingSink struct{ *mapSink }
+
+func (failingSink) Write(context.Context, BackupInfo, map[uint64][]byte, *BackupEnvelope) error {
+	return errCaptureFault
+}
+
+// oneShardProvider is a raft ShardSnapshotProvider double with one shard.
+type oneShardProvider struct{ data []byte }
+
+func (p *oneShardProvider) AvailableShards(context.Context) ([]uint64, error) {
+	return []uint64{1}, nil
+}
+
+func (p *oneShardProvider) SnapshotShard(context.Context, uint64) ([]byte, error) {
+	return p.data, nil
+}
+
+func (p *oneShardProvider) RestoreShard(_ context.Context, _ uint64, data []byte) error {
+	p.data = data
+	return nil
+}
+
+// captureFunc is a StandaloneUnitProvider that only captures.
+type captureFunc func(ctx context.Context, units []BackupUnit) (*StandaloneCapture, error)
+
+func (captureFunc) Units(context.Context) ([]BackupUnit, error) { return nil, errCaptureFault }
+
+func (f captureFunc) Capture(ctx context.Context, units []BackupUnit) (*StandaloneCapture, error) {
+	return f(ctx, units)
+}
+
+// failingWrap is a keywrap provider that hands a key back as it is, and
+// fails from the wrap numbered failFrom on.
+type failingWrap struct{ calls, failFrom int }
+
+func (*failingWrap) ProviderID() string { return "failing" }
+
+func (w *failingWrap) Wrap(_ context.Context, _ string, dek []byte) ([]byte, error) {
+	if w.calls++; w.calls >= w.failFrom {
+		return nil, errCaptureFault
+	}
+	return bytes.Clone(dek), nil
+}
+
+func (*failingWrap) Unwrap(_ context.Context, _ string, wrapped []byte) ([]byte, error) {
+	return bytes.Clone(wrapped), nil
+}
+
+func standaloneOpts(t *testing.T) BackupOptions {
+	t.Helper()
+	return BackupOptions{Destination: "local", KeyRef: writeTestKeyFile(t, 41)}
+}
+
+func newStandaloneService(t *testing.T, units StandaloneUnitProvider, opts ...BackupServiceOption) *BackupService {
+	t.Helper()
+	return mustNewBackupService(t, nil, append([]BackupServiceOption{WithStandaloneUnits(units)}, opts...)...).(*BackupService)
+}
+
+// openStandaloneBackup authenticates backup id's manifest and decrypts every
+// unit it names, by unit name: a tenant's under the unit's own key, which
+// the backup's key must not stand in for, and the others under the backup's.
+func openStandaloneBackup(t *testing.T, svc *BackupService, id string) (*backupManifest, map[string][]byte) {
+	t.Helper()
+	ctx := context.Background()
+	entry, err := svc.loadEntry(ctx, id)
+	if err != nil {
+		t.Fatalf("loadEntry: %v", err)
+	}
+	backupGCM, manifest, err := svc.resolveManifest(ctx, entry, "")
+	if err != nil {
+		t.Fatalf("resolveManifest: %v", err)
+	}
+	if len(manifest.Units) != len(entry.shards) || len(manifest.Shards) != len(entry.shards) {
+		t.Fatalf("the manifest names %d units and %d artifacts, the backup holds %d", len(manifest.Units), len(manifest.Shards), len(entry.shards))
+	}
+	provider, err := keywrap.Lookup(svc.keyWrapRegistry(), manifest.ProviderID)
+	if err != nil {
+		t.Fatalf("keywrap.Lookup: %v", err)
+	}
+	out := map[string][]byte{}
+	for i, u := range manifest.Units {
+		name := BackupUnit{Kind: u.Kind, TenantID: u.TenantID}.Name()
+		stored := entry.shards[u.Artifact]
+		if digest := shardDigest(stored); u.Digest != digest || manifest.Shards[i] != (backupManifestShard{ShardID: u.Artifact, Digest: digest}) {
+			t.Errorf("unit %s: the manifest's digests do not match its artifact", name)
+		}
+		aad := buildShardAAD(id, entry.info.Destination, u.Artifact, entry.envelope.FormatVersion)
+		gcm := backupGCM
+		if isTenant := u.Kind == BackupUnitTenant; isTenant != (len(u.WrappedDEK) > 0) {
+			t.Fatalf("unit %s: wrapped key of %d bytes; want one for a tenant's unit only", name, len(u.WrappedDEK))
+		} else if isTenant {
+			if _, err := decryptShard(backupGCM, aad, stored); err == nil {
+				t.Errorf("unit %s opens under the backup's key", name)
+			}
+			dek, err := provider.Unwrap(ctx, manifest.KeyRef, u.WrappedDEK)
+			if err != nil {
+				t.Fatalf("unit %s: unwrap its key: %v", name, err)
+			}
+			if gcm, err = newShardGCM(dek); err != nil {
+				t.Fatal(err)
+			}
+		}
+		data, err := decryptShard(gcm, aad, stored)
+		if err != nil {
+			t.Fatalf("unit %s: decrypt it: %v", name, err)
+		}
+		if _, dup := out[name]; dup {
+			t.Errorf("unit %s is in the backup twice", name)
+		}
+		out[name] = data
+	}
+	return manifest, out
+}
+
+// unitRecords is the records of a unit's store part.
+func unitRecords(t *testing.T, unit []byte) map[string]string {
+	t.Helper()
+	storePart, _, _, _, err := decodeUnitParts(unit)
+	if err != nil {
+		t.Fatalf("decodeUnitParts: %v", err)
+	}
+	out := map[string]string{}
+	for r := bytes.NewReader(storePart); r.Len() > 0; {
+		key, err := readUvarintBytes(r)
+		if err != nil {
+			t.Fatalf("read a record's key: %v", err)
+		}
+		val, err := readUvarintBytes(r)
+		if err != nil {
+			t.Fatalf("read the value of %q: %v", key, err)
+		}
+		out[string(key)] = string(val)
+	}
+	return out
+}
+
+func TestStandaloneBackup_ConsistentPointUnderWriters(t *testing.T) {
+	src := newStandaloneNode(t, "acme", "globex")
+	svc := newStandaloneService(t, src.provider())
+	stores := []storage.Storage{src.system, src.tenants["acme"], src.tenants["globex"]}
+
+	stop := make(chan struct{})
+	started := make(chan struct{})
+	done := make(chan int)
+	go func() {
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				done <- i
+				return
+			default:
+			}
+			src.put(t, fmt.Sprintf("default/k%06d", i), fmt.Sprintf("v%d", i), stores...)
+			if i == 50 {
+				close(started)
+			}
+		}
+	}()
+	<-started
+	info, err := svc.CreateBackup(context.Background(), standaloneOpts(t))
+	close(stop)
+	written := <-done
+	if err != nil {
+		t.Fatalf("CreateBackup: %v", err)
+	}
+
+	_, units := openStandaloneBackup(t, svc, info.ID)
+	sys := unitRecords(t, units["system"])
+	if len(sys) < 51 || len(sys) > written {
+		t.Fatalf("the backup holds %d records, want the 51 written before it and at most the %d ever written", len(sys), written)
+	}
+	for i := range len(sys) {
+		if k := fmt.Sprintf("default/k%06d", i); sys[k] != fmt.Sprintf("v%d", i) {
+			t.Fatalf("the system unit is not a prefix of the acknowledged writes at %s", k)
+		}
+	}
+	for _, name := range []string{"tenant/acme", "tenant/globex"} {
+		if got := unitRecords(t, units[name]); !maps.Equal(got, sys) {
+			t.Errorf("%s holds %d records, system %d: not one consistent point", name, len(got), len(sys))
+		}
+	}
+	if len(units) != 3 {
+		t.Errorf("the backup holds %d units, want 3: the node has no audit trail", len(units))
+	}
+}
+
+// TestStandaloneBackup_FullBackupHoldsTheUnitsAtTheFence creates a tenant
+// after the backup lists the node's units but before its fence: the whole
+// node backup holds the units at the cut, the new tenant's and its databases
+// among them, and the audit trail up to the cut.
+func TestStandaloneBackup_FullBackupHoldsTheUnitsAtTheFence(t *testing.T) {
+	src := newStandaloneNode(t, "acme")
+	src.put(t, "default/s1", "sys", src.system)
+	src.put(t, "default/a1", "acme", src.tenants["acme"])
+	if err := os.WriteFile(src.audit, []byte("trail"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	created := false
+	fence := BackupFenceFunc(func(context.Context) (func(), error) {
+		if !created {
+			created = true
+			late := memory.NewStorage()
+			src.put(t, "default/l1", "late", late)
+			src.mu.Lock()
+			src.tenants["late"] = late
+			src.mu.Unlock()
+		}
+		src.fence.Lock()
+		return src.fence.Unlock, nil
+	})
+	sink := newMapSink()
+	svc := newStandaloneService(t, NewLocalUnitProvider(fence, src.sources, src.audit), WithBackupSink(sink))
+	info, err := svc.CreateBackup(context.Background(), standaloneOpts(t))
+	if err != nil {
+		t.Fatalf("CreateBackup: %v", err)
+	}
+
+	// Another service over the same sink reads it: the backup is whole in
+	// the repository, not only in the memory of the node that took it.
+	reader := newStandaloneService(t, newStandaloneNode(t).provider(), WithBackupSink(sink))
+	manifest, units := openStandaloneBackup(t, reader, info.ID)
+	if manifest.RunMode != BackupRunModeStandalone || !manifest.WholeNode || manifest.AuditOffset != 5 {
+		t.Errorf("manifest = mode %q, whole node %t, audit offset %d; want standalone, true, 5", manifest.RunMode, manifest.WholeNode, manifest.AuditOffset)
+	}
+	var names []string
+	for _, u := range manifest.Units {
+		names = append(names, BackupUnit{Kind: u.Kind, TenantID: u.TenantID}.Name()+" "+strings.Join(u.Databases, ","))
+	}
+	if want := []string{"system default,second", "tenant/acme default", "tenant/late default", "audit "}; !slices.Equal(names, want) {
+		t.Errorf("the manifest's units = %q, want %q", names, want)
+	}
+	for name, store := range map[string]storage.Storage{"system": src.system, "tenant/acme": src.tenants["acme"], "tenant/late": src.tenants["late"]} {
+		if got, want := unitRecords(t, units[name]), dumpStore(t, store); !maps.Equal(got, want) {
+			t.Errorf("%s = %v, want %v", name, got, want)
+		}
+	}
+	if got := string(units["audit"]); got != "trail" {
+		t.Errorf("the audit unit = %q, want the trail", got)
+	}
+	if bytes.Equal(manifest.Units[1].WrappedDEK, manifest.Units[2].WrappedDEK) {
+		t.Error("two tenants' units share one key")
+	}
+	if info.Status != BackupStatusComplete || info.Encryption != EncryptionAES256 || info.ShardCount != 4 {
+		t.Errorf("info = %+v; want a complete aes256 backup of 4 artifacts", info)
+	}
+	if vr, err := reader.VerifyBackup(context.Background(), info.ID); err != nil || !vr.Valid {
+		t.Errorf("VerifyBackup = %+v, %v; want valid", vr, err)
+	}
+}
+
+// TestStandaloneBackup_RunModeMismatchBothWays: neither run mode restores
+// the other's backup.
+func TestStandaloneBackup_RunModeMismatchBothWays(t *testing.T) {
+	ctx := context.Background()
+	sink := newMapSink()
+	node := newStandaloneNode(t)
+	node.put(t, "default/x", "1", node.system)
+	standalone := newStandaloneService(t, node.provider(), WithBackupSink(sink))
+	shards := &oneShardProvider{data: []byte("shard")}
+	raft := mustNewBackupService(t, shards, WithBackupSink(sink)).(*BackupService)
+
+	sInfo, err := standalone.CreateBackup(ctx, standaloneOpts(t))
+	if err != nil {
+		t.Fatalf("standalone CreateBackup: %v", err)
+	}
+	rInfo, err := raft.CreateBackup(ctx, standaloneOpts(t))
+	if err != nil {
+		t.Fatalf("raft CreateBackup: %v", err)
+	}
+
+	var mm *BackupRunModeMismatchError
+	if _, err := raft.RestoreBackup(ctx, RestoreOptions{BackupID: sInfo.ID}); !errors.As(err, &mm) || *mm != (BackupRunModeMismatchError{sInfo.ID, BackupRunModeStandalone, BackupRunModeRaft}) {
+		t.Fatalf("raft restore of a standalone backup = %v, want a run mode mismatch", err)
+	}
+	if want := "service: backup " + sInfo.ID + " was taken in mode standalone and cannot be restored on a node in mode raft"; mm.Error() != want {
+		t.Errorf("Error() = %q, want %q", mm.Error(), want)
+	}
+	if string(shards.data) != "shard" {
+		t.Fatalf("the refused restore imported %q", shards.data)
+	}
+	// The offline raft boot restore reads shards through DecryptBackupShard:
+	// a standalone backup is refused there too, whether or not it has an
+	// artifact of the shard's number.
+	for _, shardID := range []uint64{0, 1} {
+		mm = nil
+		if data, err := raft.DecryptBackupShard(ctx, sInfo.ID, shardID, "", false); data != nil || !errors.As(err, &mm) {
+			t.Fatalf("offline raft decrypt of a standalone backup's artifact %d = %d bytes, %v; want a run mode mismatch", shardID, len(data), err)
+		}
+	}
+	if data, err := raft.DecryptBackupShard(ctx, rInfo.ID, 1, "", false); err != nil || string(data) != "shard" {
+		t.Fatalf("offline raft decrypt of a raft backup = %q, %v; want the shard", data, err)
+	}
+	if _, err := raft.RestoreBackup(ctx, RestoreOptions{BackupID: rInfo.ID}); err != nil {
+		t.Fatalf("raft restore of a raft backup: %v", err)
+	}
+	var unsupported *BackupUnsupportedError
+	if _, err := standalone.RestoreBackup(ctx, RestoreOptions{BackupID: rInfo.ID}); !errors.As(err, &unsupported) {
+		t.Fatalf("standalone restore of a raft backup = %v, want it refused", err)
+	}
+}
+
+// TestStandaloneBackup_Refusals: a request a standalone node does not take
+// is refused before anything is captured or recorded.
+func TestStandaloneBackup_Refusals(t *testing.T) {
+	ctx := context.Background()
+	svc := newStandaloneService(t, captureFunc(func(context.Context, []BackupUnit) (*StandaloneCapture, error) {
+		t.Error("a refused backup captured the node")
+		return nil, errCaptureFault
+	}))
+	key := writeTestKeyFile(t, 41)
+	for name, tc := range map[string]struct {
+		opts BackupOptions
+		want error
+	}{
+		"shard ids":           {BackupOptions{Destination: "local", KeyRef: key, ShardIDs: []uint64{1}}, &BackupAddressingModeError{Field: "shard_ids", Mode: BackupRunModeStandalone}},
+		"plaintext":           {BackupOptions{Destination: "local", Encryption: EncryptionNone}, &BackupEncryptionRequiredError{Mode: BackupRunModeStandalone}},
+		"plaintext and a key": {BackupOptions{Destination: "local", Encryption: EncryptionNone, KeyRef: key}, &BackupEncryptionRequiredError{Mode: BackupRunModeStandalone}},
+		"no key":              {BackupOptions{Destination: "local"}, &BackupEncryptionRequiredError{Mode: BackupRunModeStandalone}},
+		"aes256 without key":  {BackupOptions{Destination: "local", Encryption: EncryptionAES256}, &BackupEncryptionKeyRequiredError{}},
+		"unknown encryption":  {BackupOptions{Destination: "local", Encryption: "rot13", KeyRef: key}, &BackupInvalidEncryptionError{Encryption: "rot13"}},
+	} {
+		if info, err := svc.CreateBackup(ctx, tc.opts); info != nil || !reflect.DeepEqual(err, tc.want) {
+			t.Errorf("%s: CreateBackup = %+v, %v; want %v", name, info, err, tc.want)
+		}
+	}
+	var failed *BackupDecryptionFailedError
+	if info, err := svc.CreateBackup(ctx, BackupOptions{Destination: "local", KeyRef: "missing.key"}); info != nil || !errors.As(err, &failed) {
+		t.Errorf("missing key: CreateBackup = %+v, %v; want *BackupDecryptionFailedError", info, err)
+	}
+	if list, err := svc.ListBackups(ctx); err != nil || len(list) != 0 {
+		t.Errorf("ListBackups = %v, %v; want no refused backup recorded", list, err)
+	}
+
+	if got, want := (&BackupAddressingModeError{Field: "shard_ids", Mode: BackupRunModeStandalone}).Error(), "service: shard_ids is not accepted in mode standalone"; got != want {
+		t.Errorf("Error() = %q, want %q", got, want)
+	}
+	if got, want := (&BackupEncryptionRequiredError{Mode: BackupRunModeStandalone}).Error(), "service: a standalone node's backups are always encrypted (aes256); supply a key reference"; got != want {
+		t.Errorf("Error() = %q, want %q", got, want)
+	}
+}
+
+// TestStandaloneBackup_CreateFaults: a whole-node backup that fails once it
+// has begun returns the fault, and leaves a failed backup on record.
+func TestStandaloneBackup_CreateFaults(t *testing.T) {
+	acme := newStandaloneNode(t, "acme").provider()
+	var cancel context.CancelFunc // ends the running case's request
+	wrapped := func(failFrom int) BackupServiceOption {
+		return WithKeyWrapProvider(&failingWrap{failFrom: failFrom})
+	}
+	for name, tc := range map[string]struct {
+		units StandaloneUnitProvider
+		opts  []BackupServiceOption
+		want  error
+		says  string
+	}{
+		"the units cannot be listed": {
+			units: NewLocalUnitProvider(BackupFenceFunc(func(context.Context) (func(), error) { return func() {}, nil }),
+				func(context.Context, []BackupUnit) ([]StandaloneUnitSource, error) { return nil, errCaptureFault }, ""),
+			want: errCaptureFault,
+		},
+		"the capture fails": {
+			units: captureFunc(func(context.Context, []BackupUnit) (*StandaloneCapture, error) {
+				return nil, &BackupCreateError{Err: errCaptureFault}
+			}),
+			want: errCaptureFault,
+		},
+		"the request ends after the capture": {
+			units: captureFunc(func(ctx context.Context, units []BackupUnit) (*StandaloneCapture, error) {
+				defer cancel()
+				return acme.Capture(ctx, units)
+			}),
+			want: context.Canceled,
+		},
+		// The first wrap is the backup's key, the second the tenant's.
+		"a tenant's key cannot be wrapped": {units: acme, opts: []BackupServiceOption{wrapped(2)}, want: errCaptureFault, says: "unit tenant/acme"},
+		"the sink fails":                   {units: acme, opts: []BackupServiceOption{WithBackupSink(failingSink{newMapSink()})}, want: errCaptureFault, says: "write the backup"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc := newStandaloneService(t, tc.units, tc.opts...)
+			opts := standaloneOpts(t)
+			if svc.keyWrapExtra != nil {
+				opts.KeyProviderID = svc.keyWrapExtra.ProviderID()
+			}
+			var ctx context.Context
+			ctx, cancel = context.WithCancel(context.Background())
+			defer cancel()
+			info, err := svc.CreateBackup(ctx, opts)
+			var ce *BackupCreateError
+			if !errors.As(err, &ce) || !errors.Is(err, tc.want) || !strings.Contains(err.Error(), tc.says) {
+				t.Fatalf("CreateBackup = %v, want a *BackupCreateError of %v saying %q", err, tc.want, tc.says)
+			}
+			if strings.Count(err.Error(), "backup creation failed") != 1 {
+				t.Errorf("the error repeats itself: %v", err)
+			}
+			if info == nil || info.Status != BackupStatusFailed || info.ErrorMessage == "" {
+				t.Fatalf("info = %+v, want a failed backup", info)
+			}
+			svc.mu.RLock()
+			entry := svc.backups[info.ID]
+			svc.mu.RUnlock()
+			if entry == nil || entry.info.Status != BackupStatusFailed || entry.shards != nil {
+				t.Errorf("the record = %+v, want a failed backup without data", entry)
+			}
+		})
 	}
 }

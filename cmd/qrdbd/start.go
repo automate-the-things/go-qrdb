@@ -57,6 +57,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
 	"github.com/jeremyhahn/go-qrdb/pkg/cert"
+	"github.com/jeremyhahn/go-qrdb/pkg/certreload"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterenroll"
@@ -683,7 +684,7 @@ func newStartCmdWithFlags() (*cobra.Command, *startFlags) {
 	cmd.Flags().StringVar(&f.smStorage, "sm-storage", "", "Storage backend for the storage-generic state machines (sm type disk/fast): pebble (default), file, memory. Keep this identical across every replica of a shard")
 	cmd.Flags().StringVar(&f.discoveryMethod, "discovery", "static", "Discovery method: static (default, single-node), multicast, dns, token")
 	cmd.Flags().StringSliceVar(&f.peers, "peers", nil, "Static peers, format id=address (e.g., 1=127.0.0.1:63001)")
-	cmd.Flags().StringSliceVar(&f.memberIdentities, "member-identities", nil, "Raft member identities of the other replicas, format id=spki:<hex> (print one with qrdbd node-identity); required for a multi-node cluster")
+	cmd.Flags().StringSliceVar(&f.memberIdentities, "member-identities", nil, "Raft member identities of the other replicas, format id=spki:<hex> (print one with qrdbd node-identity); required for a multi-node cluster, except on a node that joined with a token or an approval")
 	cmd.Flags().Uint64Var(&f.shardID, "shard-id", shard.ShardKV, "Shard ID (deprecated: system services always use the system shard)")
 	cmd.Flags().Uint64Var(&f.replicaID, "replica-id", 1, "Replica ID")
 	cmd.Flags().StringVar(&f.multicastSecret, "multicast-secret", "", "Shared secret (PSK) for multicast authentication; required when --discovery=multicast (no default — the protocol is authenticated-only)")
@@ -1626,7 +1627,7 @@ func runStart(f *startFlags) (err error) {
 	defer func() { memberAnchorAdv.Stop() }()
 
 	// Enable TLS certificate hot-reload when certs are file-backed.
-	// The CertReloader watches the data directory for cert changes and
+	// The reloader watches the data directory for cert changes and
 	// atomically swaps the certificate on every TLS handshake.
 	certPath := filepath.Join(f.dataDir, "node-cert.pem")
 	keyPath := filepath.Join(f.dataDir, "node-key.pem")
@@ -2041,7 +2042,7 @@ func runStart(f *startFlags) (err error) {
 					_ = stg.Close()
 					return lerr
 				}
-				local := backend.NewLocalBackend(eng)
+				local := newLocalHost(eng, f.dataDir)
 				svcHost = local
 				rnode = local
 				nodeCloser = localDataPlaneCloser{local: local, storage: stg}
@@ -2059,7 +2060,7 @@ func runStart(f *startFlags) (err error) {
 					return gerr
 				}
 				featureGate = gate
-				svcHost = newHostAdapter(host, raftbackend.WithFeatureGate(featureGate))
+				svcHost = newHostAdapter(host, raftbackend.WithFeatureGate(featureGate), raftbackend.WithLedgerDir(f.dataDir))
 				rnode = host
 				nodeCloser = host
 			}
@@ -4537,8 +4538,9 @@ func isSingleNode(f *startFlags) bool {
 // is the one every replica later admitted to the shard authorizes it by, and
 // a founder committed with no identity is refused as missing_identity by the
 // first member it adds. A multi-node member also takes every other replica's
-// identity from --member-identities; a single node has no other member to
-// name, so it seeds its own alone.
+// identity from --member-identities, and a node that joined takes those the
+// signing member sent with its certificate for the replicas that flag does not
+// name; a single node has no other member to name, so it seeds its own alone.
 func resolveMemberIdentities(f *startFlags, bundle *TLSBundle) (map[uint64]string, error) {
 	var selfCert []byte
 	if bundle != nil {
@@ -4550,7 +4552,14 @@ func resolveMemberIdentities(f *startFlags, bundle *TLSBundle) (map[uint64]strin
 		}
 		return cluster.ResolveMemberIdentities(nil, f.replicaID, selfCert)
 	}
-	return cluster.ResolveMemberIdentities(f.memberIdentities, f.replicaID, selfCert)
+	identities, err := cluster.ResolveMemberIdentities(f.memberIdentities, f.replicaID, selfCert)
+	if err != nil {
+		return nil, err
+	}
+	if err := clusterenroll.AddJoinedMemberIdentities(f.dataDir, identities); err != nil {
+		return nil, err
+	}
+	return identities, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -5881,7 +5890,7 @@ var sighupHandled func()
 // handleSIGHUP processes a SIGHUP signal by reloading TLS certificates.
 // When the reloader is nil (e.g., when certificates were loaded from
 // explicit paths without file watching), the signal is silently ignored.
-func handleSIGHUP(reloader *CertReloader, logger *slog.Logger) {
+func handleSIGHUP(reloader *certreload.Reloader, logger *slog.Logger) {
 	if reloader == nil {
 		return
 	}
