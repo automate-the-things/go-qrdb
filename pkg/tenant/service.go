@@ -2728,9 +2728,10 @@ func (s *TenantService) tenantBarrierInitShamir(
 			return nil, &BarrierError{TenantID: tenantID, Op: "initialize", Err: lookupErr}
 		}
 		// A barrier this node held no registry entry for may still keep a
-		// root key in its pooled store (a restart, or a release): it refuses
-		// the prepare, which then leaves it unregistered again.
-		if _, err := requireNoRootKey(ctx, tenantID, tb); err != nil {
+		// root key or an initialization time in its pooled store (a restart,
+		// or a release): it refuses the prepare, which then leaves it
+		// unregistered again.
+		if err := requireNoRootKey(ctx, tenantID, tb); err != nil {
 			s.releaseProbedBarrier(ctx, tenantID)
 			return nil, err
 		}
@@ -2749,12 +2750,8 @@ func (s *TenantService) tenantBarrierInitShamir(
 		// AGAINST completely unchanged.
 		// Its root key record refuses, and so does an initialization time
 		// left without one, or a record that cannot be read.
-		st, err := requireNoRootKey(ctx, tenantID, tb)
-		if err != nil {
+		if err := requireNoRootKey(ctx, tenantID, tb); err != nil {
 			return nil, err
-		}
-		if barrierInitialized(st) {
-			return nil, &BarrierError{TenantID: tenantID, Op: "initialize", Err: seal.ErrAlreadyInitialized}
 		}
 		// Honor this EXPLICIT --strategy shamir choice over whatever the
 		// shell carries, exactly like the passphrase/none path above does
@@ -3198,8 +3195,8 @@ func (s *TenantService) failedOwnerAnswer(ctx context.Context, tenantID string, 
 // registered barrier for it is initialized, with the
 // seal.ErrAlreadyInitialized the registry answers such an init. The
 // barrier's own root key record decides first, whatever its initialization
-// metadata says, and this check refuses before a marker or a statement names
-// the init's terms. A failure to read either record refuses the init: it is
+// metadata says; an initialization time left without a root key refuses too.
+// This check refuses before a marker or a statement names the init's terms. A failure to read either record refuses the init: it is
 // not evidence of an unkeyed barrier. A barrier not registered here
 // is not thereby unkeyed -- a restart, or a release, drops the registry
 // entry while the pooled store keeps the root key -- so it is registered
@@ -3218,11 +3215,7 @@ func (s *TenantService) requireUninitialized(ctx context.Context, tenantID strin
 	case err != nil:
 		return false, &BarrierError{TenantID: tenantID, Op: "initialize", Err: err}
 	}
-	st, err := requireNoRootKey(ctx, tenantID, tb)
-	if err == nil && !probed && barrierInitialized(st) {
-		err = &BarrierError{TenantID: tenantID, Op: "initialize", Err: seal.ErrAlreadyInitialized}
-	}
-	if err != nil {
+	if err := requireNoRootKey(ctx, tenantID, tb); err != nil {
 		if probed {
 			s.releaseProbedBarrier(ctx, tenantID)
 		}
@@ -3232,23 +3225,26 @@ func (s *TenantService) requireUninitialized(ctx context.Context, tenantID strin
 }
 
 // requireNoRootKey refuses with seal.ErrAlreadyInitialized when tb's store
-// holds a root key record. ExportSealedBlob reads the record, sealed or not:
-// ErrNotInitialized is its absence, any other error a read failure that
-// refuses as well. Without a root key it returns the barrier's status, whose
-// own failed read refuses too.
-func requireNoRootKey(ctx context.Context, tenantID string, tb *seal.TenantBarrier) (*seal.BarrierStatus, error) {
+// holds a root key record, or an initialization time that lost its root key.
+// ExportSealedBlob reads the record, sealed or not: ErrNotInitialized is its
+// absence, any other error a read failure that refuses as well. So does a
+// failed read of the initialization time.
+func requireNoRootKey(ctx context.Context, tenantID string, tb *seal.TenantBarrier) error {
 	_, err := tb.Barrier().ExportSealedBlob(ctx)
 	switch {
 	case err == nil:
-		return nil, &BarrierError{TenantID: tenantID, Op: "initialize", Err: seal.ErrAlreadyInitialized}
+		return &BarrierError{TenantID: tenantID, Op: "initialize", Err: seal.ErrAlreadyInitialized}
 	case !errors.Is(err, seal.ErrNotInitialized):
-		return nil, &BarrierError{TenantID: tenantID, Op: "initialize", Err: err}
+		return &BarrierError{TenantID: tenantID, Op: "initialize", Err: err}
 	}
-	st, err := tb.Status()
+	initialized, err := tb.Barrier().Initialized(ctx)
 	if err != nil {
-		return nil, &BarrierError{TenantID: tenantID, Op: "initialize", Err: err}
+		return &BarrierError{TenantID: tenantID, Op: "initialize", Err: err}
 	}
-	return st, nil
+	if initialized {
+		return &BarrierError{TenantID: tenantID, Op: "initialize", Err: seal.ErrAlreadyInitialized}
+	}
+	return nil
 }
 
 // releaseProbedBarrier releases tenantID's barrier, registered here only to

@@ -107,6 +107,7 @@ func TestStatus_NewBarrierOverInitializedStore(t *testing.T) {
 		"root key does not parse":        {put("", "not-json"), isErr(ErrCorruptRootKey)},
 		"root key names no strategy":     {put("", "{}"), isErr(ErrCorruptRootKey)},
 		"root key record holds no bytes": {put("", ""), isErr(ErrCorruptRootKey)},
+		"root key field of a wrong type": {put("", `{"strategy":"passphrase","epoch":"one"}`), isErr(ErrCorruptRootKey)},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

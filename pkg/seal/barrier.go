@@ -233,6 +233,14 @@ type StorageBarrier struct {
 	// process, so every later initialization answers ErrRestartRequired.
 	rolledBack atomic.Bool
 
+	// recordMu orders the withdrawal of a stored Shamir root key
+	// (undoShamirKey) with what initializationRecord remembers: withdrawing
+	// counts the withdrawals under way and withdrawals those ever begun, so a
+	// read that spans any part of one remembers nothing.
+	recordMu    sync.Mutex
+	withdrawing int
+	withdrawals uint64
+
 	// distributor seals both key domains' shares to their holders (init,
 	// recovery-key generation, rekey). Set via SetCeremonyDistributor.
 	distributor CeremonyDistributor
@@ -1112,6 +1120,7 @@ func (b *StorageBarrier) Status() (*BarrierStatus, error) {
 // it is remembered. What was read is, so later calls avoid the store; once the
 // barrier unseals, activeStrategy takes precedence over the remembered one.
 func (b *StorageBarrier) initializationRecord(ctx context.Context) (StrategyID, time.Time, error) {
+	withdrawals, settled := b.withdrawalState()
 	id, err := b.strategyOrPersisted(ctx)
 	if err != nil {
 		return "", time.Time{}, err
@@ -1119,6 +1128,13 @@ func (b *StorageBarrier) initializationRecord(ctx context.Context) (StrategyID, 
 	initializedAt, err := b.initializedAtOrPersisted(ctx)
 	if err != nil {
 		return "", time.Time{}, err
+	}
+	b.recordMu.Lock()
+	defer b.recordMu.Unlock()
+	if !settled || b.withdrawals != withdrawals {
+		// A root key was being withdrawn during the read, which may have
+		// found it: the answer is not remembered over the withdrawal.
+		return id, initializedAt, nil
 	}
 	if id != "" {
 		b.persistedStrategyCache.Store(id)
@@ -1136,6 +1152,32 @@ func (b *StorageBarrier) initializationRecord(ctx context.Context) (StrategyID, 
 		b.initializedAt.Store(time.Time{})
 	}
 	return id, initializedAt, nil
+}
+
+// withdrawalState returns how many withdrawals of a stored root key have begun
+// and whether none of them is still under way.
+func (b *StorageBarrier) withdrawalState() (uint64, bool) {
+	b.recordMu.Lock()
+	defer b.recordMu.Unlock()
+	return b.withdrawals, b.withdrawing == 0
+}
+
+// beginWithdrawal forgets the remembered strategy and time, and keeps every
+// status read from remembering what it finds until the returned func ends the
+// withdrawal.
+func (b *StorageBarrier) beginWithdrawal() (end func()) {
+	b.recordMu.Lock()
+	defer b.recordMu.Unlock()
+	b.withdrawals++
+	b.withdrawing++
+	b.activeStrategy.Store(StrategyID(""))
+	b.persistedStrategyCache.Store(StrategyID(""))
+	b.initializedAt.Store(time.Time{})
+	return func() {
+		b.recordMu.Lock()
+		defer b.recordMu.Unlock()
+		b.withdrawing--
+	}
 }
 
 // rememberedInitializedAt returns the in-memory initialization time, zero when
@@ -1184,9 +1226,7 @@ func (b *StorageBarrier) strategyOrPersisted(ctx context.Context) (StrategyID, e
 	if err != nil {
 		return "", err
 	}
-	var sealed struct {
-		Strategy StrategyID `json:"strategy"`
-	}
+	var sealed SealedRootKey
 	if json.Unmarshal(blob, &sealed) != nil || sealed.Strategy == "" {
 		return "", ErrCorruptRootKey
 	}

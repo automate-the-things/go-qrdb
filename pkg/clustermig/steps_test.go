@@ -299,7 +299,7 @@ type inFlightRecycler struct {
 	node     string
 }
 
-func (inFlightRecycler) AtTarget(*ClusterMigration) bool { return false }
+func (inFlightRecycler) AtTarget(*ClusterMigration) (bool, error) { return false, nil }
 
 func (r inFlightRecycler) Recycle(context.Context, *ClusterMigration, []byte) error {
 	r.mu.Lock()

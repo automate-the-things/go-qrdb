@@ -33,14 +33,22 @@ type recordingRecycler struct {
 	failErr   error
 	// atTarget is what AtTarget answers: the recycle already ran.
 	atTarget bool
+	// atTargetErrs are the errors AtTarget answers first, by scope, one per
+	// call.
+	atTargetErrs map[string][]error
 }
 
 var _ LocalRecycler = (*recordingRecycler)(nil)
 
-func (r *recordingRecycler) AtTarget(*ClusterMigration) bool {
+func (r *recordingRecycler) AtTarget(m *ClusterMigration) (bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.atTarget
+	scope := scopeLabel(m.TenantID, m.Database)
+	if errs := r.atTargetErrs[scope]; len(errs) > 0 {
+		r.atTargetErrs[scope] = errs[1:]
+		return false, errs[0]
+	}
+	return r.atTarget, nil
 }
 
 func (r *recordingRecycler) Recycle(_ context.Context, m *ClusterMigration, cred []byte) error {
@@ -538,7 +546,7 @@ func (f recycleFunc) Recycle(ctx context.Context, m *ClusterMigration, credentia
 	return f(ctx, m, credential)
 }
 
-func (recycleFunc) AtTarget(*ClusterMigration) bool { return false }
+func (recycleFunc) AtTarget(*ClusterMigration) (bool, error) { return false, nil }
 
 // TestReconciler_AcknowledgesAtTargetWithoutACredential pins the system
 // scope's reboot path: the node that accepted the request recycles with the
@@ -572,6 +580,54 @@ func TestReconciler_AcknowledgesAtTargetWithoutACredential(t *testing.T) {
 		t.Fatalf("released = %v, want [1]", src.released)
 	}
 	requireComplete(t, ctx, s, true, "the only owner acknowledged")
+}
+
+// TestReconciler_UnreadBarrierLeavesThePass proves an owner whose barrier
+// strategy cannot be read leaves the scope untouched: no recycle, no
+// credential taken, no status written and no attempt counted, through more
+// passes than the retry budget allows. Other scopes go on, and the first pass
+// that reads the strategy finishes the scope.
+func TestReconciler_UnreadBarrierLeavesThePass(t *testing.T) {
+	ctx := context.Background()
+	s := NewStore(newMemKV())
+	seedMigration(t, s, 1, []string{"n1"})
+	putMigration(t, s, &ClusterMigration{
+		TenantID: "other", Target: seal.StrategyPassphrase, Mechanism: seal.MechanismSwap,
+		Owners: []string{"n1"}, Generation: 1,
+	})
+	unread := scopeLabel(tid, db)
+	errs := make([]error, MaxRecycleAttempts+1)
+	for i := range errs {
+		errs[i] = errors.New("barrier read failed")
+	}
+	rec := &recordingRecycler{atTargetErrs: map[string][]error{unread: errs}}
+	src := &staticSource{cred: []byte("unlock-secret")}
+	r := NewReconciler(s, "n1", rec, src, nil, nil)
+
+	for i := range errs {
+		// The other scope recycles on the first pass and owes nothing after.
+		want := 0
+		if i == 0 {
+			want = 1
+		}
+		if n, err := r.ReconcileOnce(ctx); err != nil || n != want {
+			t.Fatalf("pass %d = %d, %v; want %d, nil", i, n, err, want)
+		}
+		if src.asked != 1 || rec.count() != 1 || rec.calls[0] == unread {
+			t.Fatalf("pass %d: asked for %d credentials, recycled %v; want the other scope alone", i, src.asked, rec.calls)
+		}
+		requireNodeStatusAbsent(t, ctx, s, "n1", "an unread barrier writes no status")
+	}
+
+	if n, err := r.ReconcileOnce(ctx); err != nil || n != 1 {
+		t.Fatalf("pass that reads the barrier = %d, %v; want 1, nil", n, err)
+	}
+	if rec.count() != 2 || rec.calls[1] != unread {
+		t.Fatalf("recycled %v, want %s last", rec.calls, unread)
+	}
+	if st, _ := s.GetNodeStatus(ctx, tid, db, "n1"); st == nil || st.Phase != seal.PhaseComplete {
+		t.Fatalf("status = %+v, want complete", st)
+	}
 }
 
 // TestReconciler_CopyingCheckpoint_CarriesPriorAttempts pins the L1 fix: the
@@ -648,6 +704,15 @@ func TestReconciler_RollingTwoNodes(t *testing.T) {
 func TestAwaitingCredentialError(t *testing.T) {
 	err := &awaitingCredentialError{Err: ErrCredentialAwaited}
 	if !errors.Is(err, ErrCredentialAwaited) || err.Error() == "" {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// TestBarrierUnreadError names the unread barrier and unwraps to its reason.
+func TestBarrierUnreadError(t *testing.T) {
+	reason := errors.New("barrier read failed")
+	err := &barrierUnreadError{Err: reason}
+	if !errors.Is(err, reason) || !strings.Contains(err.Error(), reason.Error()) {
 		t.Fatalf("err = %v", err)
 	}
 }
