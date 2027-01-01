@@ -120,6 +120,62 @@ func TestEtcdObserver_BlockedCallDoesNotHoldItsCaller(t *testing.T) {
 	}
 }
 
+// TestDrop_WaitsForTheEtcdListener: a drop made while the observer is busy
+// gives up its claims on the name and then waits until the observer has been
+// told that the database is gone, or until its context ends. The database is
+// dropped either way.
+func TestDrop_WaitsForTheEtcdListener(t *testing.T) {
+	start := func(t *testing.T) (o *blockingObserver, finish, cancel func(), dropped chan error) {
+		t.Helper()
+		a, b, _ := newSettingsOrderNodes(t)
+		o = newBlockingObserver()
+		finish = startBlockedFollow(t, a, b, o, settingsOrderEtcd())
+		t.Cleanup(finish)
+		ctx, cancel := context.WithCancel(tenantContext(settingsOrderTenant))
+		t.Cleanup(cancel)
+		dropped = make(chan error, 1)
+		go func() { dropped <- a.DropForTenant(ctx, settingsOrderDB) }()
+
+		key := keyFor(settingsOrderTenant, settingsOrderDB)
+		eventually(t, "the drop releases its claims on the name", func() bool {
+			if _, dropping := a.dropping.Load(key); dropping || !etcdTurnAsked(a) {
+				return false
+			}
+			unclaim, ok := a.tryClaim(key)
+			if ok {
+				unclaim()
+			}
+			return ok
+		})
+		select {
+		case err := <-dropped:
+			t.Fatalf("the drop returned %v before the observer was told", err)
+		case <-time.After(100 * time.Millisecond):
+		}
+		return o, finish, cancel, dropped
+	}
+
+	t.Run("told", func(t *testing.T) {
+		o, finish, _, dropped := start(t)
+		go finish()
+		if err := within(t, "DropForTenant", dropped); err != nil {
+			t.Fatalf("DropForTenant: %v", err)
+		}
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		if n := len(o.applied); n != 2 || o.applied[1] != nil {
+			t.Fatalf("observer applied %+v when the drop returned, want the setting and then nil", o.applied)
+		}
+	})
+	t.Run("context ends", func(t *testing.T) {
+		_, _, cancel, dropped := start(t)
+		cancel()
+		if err := within(t, "DropForTenant", dropped); err != nil {
+			t.Fatalf("DropForTenant = %v, want nil: the database is dropped", err)
+		}
+	})
+}
+
 // TestManagerClose_EndsTheEtcdTurns: Close returns once the running observer
 // call has ended. The turn behind it is not run, and its waiter is told so, as
 // is one that asks for a turn of the closed manager.

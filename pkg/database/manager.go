@@ -1618,6 +1618,17 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 	if _, inFlight := m.dropping.LoadOrStore(key, struct{}{}); inFlight {
 		return &DropInProgressError{Name: name}
 	}
+	// The listener's teardown is waited for with every claim on the name
+	// released: the observer may resolve the name, and a call of it that is
+	// already running comes first. Registered before the claims' releases,
+	// this runs after them. The database is dropped by then, whether the
+	// teardown ends within ctx or not.
+	var left *etcdTurn
+	defer func() {
+		if left != nil {
+			m.awaitEtcdTurn(ctx, key.tenant, name, left)
+		}
+	}()
 	defer m.dropping.Delete(key)
 
 	// A store root that equals or contains another registered database's
@@ -1904,7 +1915,7 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 			return errors.Join(superseded, &DropError{Name: name, Err: fmt.Errorf("remove the superseded drop's directory %q: %w", dbDir, err)})
 		}
 		if m.databases.CompareAndDelete(key, db) {
-			m.observeEtcd(ctx, db.TenantID(), name)
+			left, _ = m.takeEtcdTurn(db.TenantID(), name)
 		}
 		return superseded
 	}
@@ -1924,7 +1935,7 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 	//    adjacent to it, so the window in which the two disagree is as narrow
 	//    as it can be made without a persisted marker (go-qrdb#425).
 	if m.databases.CompareAndDelete(key, db) {
-		m.observeEtcd(ctx, db.TenantID(), name)
+		left, _ = m.takeEtcdTurn(db.TenantID(), name)
 	}
 
 	// 6. The provider namespace an object-storage database owned. Only now,

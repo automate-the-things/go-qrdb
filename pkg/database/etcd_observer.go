@@ -49,10 +49,12 @@ var errEtcdTurnsClosed = errors.New("database: manager closed: the etcd listener
 //   - Whoever changes the setting asks for a turn after the change and then
 //     waits for it, never longer than its context and etcdTurnTimeout. A wait
 //     that ends first leaves the turn to run.
-//   - An update waits for its turn wherever it is in line. Every other path
-//     (create, open, adopt, release, drop) waits only for a turn that starts
-//     at once, and not at all while one runs: it may be reached from inside
-//     that one.
+//   - An update and a drop wait for their turn wherever it is in line. A drop
+//     gives up its claims on the name first, so a turn that resolves the
+//     database is not held up by the drop that waits for it. Every other path
+//     (create, open, adopt, release) waits only for a turn that starts at
+//     once, and not at all while one runs: it may be reached from inside that
+//     one.
 //   - Close runs no further turn and returns once the running ones have
 //     ended.
 //
