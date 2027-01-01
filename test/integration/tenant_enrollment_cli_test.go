@@ -45,6 +45,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/enrollpolicy"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
@@ -167,7 +168,12 @@ func TestTenantEnrollment_CLI_StandaloneAndRaft(t *testing.T) {
 			}
 			return n
 		}},
-		{"raft", startMultiProtocolNode},
+		{"raft", func(t *testing.T) *multiProtoNode {
+			n := startMultiProtocolNode(t)
+			waitForReportedFeatures(t, mtlsHTTPClientFromFiles(t, n.ca, n.clientCert, n.clientKey, 15*time.Second),
+				[]int{n.restPort}, 90*time.Second, featuregate.EnrollmentEndorsement)
+			return n
+		}},
 	}
 	for _, mode := range modes {
 		t.Run(mode.name, func(t *testing.T) {
@@ -268,7 +274,9 @@ func TestTenantEnrollment_Cluster_StrictTenant(t *testing.T) {
 	for i, n := range nodes {
 		logs[i] = n.log
 	}
-	waitForFeatureActive(t, logs, featuregate.AuditAppend, 12*featuregate.DefaultRefreshInterval)
+	for _, f := range []feature.Feature{featuregate.AuditAppend, featuregate.EnrollmentEndorsement} {
+		waitForFeatureActive(t, logs, f, 12*featuregate.DefaultRefreshInterval)
+	}
 	setup := multiProtocols[0]
 	createVolumePoolCLI(t, nodes[0].cli, nodes[0].cliArgsFor(setup), "default")
 

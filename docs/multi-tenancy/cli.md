@@ -290,6 +290,11 @@ the settings as stored. A `set` with no flag is refused before anything is
 sent. Needs `tenants:set_enrollment`, and `tenants:set_enrollment:cross` for
 another tenant. Write a false value with `=`: `--ek-required=false`.
 
+A `set` with both flags first reads the server's capability report
+(`admin:capabilities`) and sends nothing unless it lists
+`enrollment-endorsement` as active. A caller who may not read the report sets
+one flag per command.
+
 ```
 $ qrdb tenant enrollment get acme
 Tenant:               acme

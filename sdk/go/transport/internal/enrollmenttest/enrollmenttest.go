@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/enrollpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/service/servicetest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
@@ -65,6 +66,48 @@ func Run(t *testing.T, start func(t *testing.T, tenants *authtest.Tenants, svc *
 			}
 		})
 	}
+}
+
+// RunRemote is Run for a transport that reaches its server over a wire, plus a
+// server whose cluster has not activated endorsement_enabled. The server start
+// builds lists active as its active cluster features; nil is the report of a
+// server that predates the list.
+func RunRemote(t *testing.T, start func(t *testing.T, tenants *authtest.Tenants, svc *enrollpolicy.Service, active []string) Client) {
+	t.Helper()
+	Run(t, func(t *testing.T, tenants *authtest.Tenants, svc *enrollpolicy.Service) Client {
+		t.Helper()
+		return start(t, tenants, svc, []string{string(featuregate.EnrollmentEndorsement)})
+	})
+	for _, c := range []struct {
+		name   string
+		active []string
+	}{
+		{"older server", nil},
+		{"not activated", []string{string(featuregate.PendingUserTTL)}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			tenants := authtest.NewTenants(t, tenantid.System, "acme")
+			client := start(t, tenants, servicetest.NewTenantEnrollment(t, tenants, nil), c.active)
+			if err := checkWithoutFeature(t.Context(), client); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+}
+
+// checkWithoutFeature reports a request of both settings that is sent to a
+// server without the feature, or a request of ek_required alone that is not.
+func checkWithoutFeature(ctx context.Context, c Client) error {
+	yes, no := true, false
+	got, err := set(ctx, c, &transport.SetTenantEnrollmentRequest{TenantID: "acme", EKRequired: &no, EndorsementEnabled: &yes})
+	var unsupported *transport.CapabilityUnsupportedError
+	if !errors.As(err, &unsupported) {
+		return fmt.Errorf("a set of both settings = %+v, %v, want a *transport.CapabilityUnsupportedError", got, outcome(err))
+	}
+	if err := checkUnset(ctx, c, "acme"); err != nil {
+		return fmt.Errorf("after a refused set of both settings: %w", err)
+	}
+	return checkRoundTrip(ctx, c)
 }
 
 // checkRefusedChanges reports a refused change that is accepted or stored.

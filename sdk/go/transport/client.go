@@ -1402,6 +1402,12 @@ type TenantClient interface {
 	// returns the settings as stored. It needs tenants:set_enrollment on the
 	// target. A change that keeps losing to other writers is refused as
 	// aborted, and nothing of it is stored.
+	//
+	// A remote transport sends a request that names both settings only to a
+	// server whose capability report lists the cluster feature
+	// enrollment-endorsement, which it reads first (admin:capabilities). To
+	// another server, or when that read is denied, it returns a
+	// *CapabilityUnsupportedError and sends nothing.
 	SetTenantEnrollment(ctx context.Context, req *SetTenantEnrollmentRequest) (*TenantEnrollment, error)
 
 	// GetTenantEnrollment reads a tenant's enrollment settings (tenants:read

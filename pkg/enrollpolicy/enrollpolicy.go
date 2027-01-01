@@ -35,7 +35,8 @@
 // Authorization is the transport's: reads need tenants:read on the target,
 // writes tenants:set_enrollment (self-scoped; tenants:set_enrollment:cross
 // for another tenant). This package checks that the tenant exists and
-// audits each change: a change its audit trail cannot record is refused.
+// audits each change: a change its audit trail cannot record is refused, and
+// so is a change of endorsement_enabled where no audit trail is configured.
 package enrollpolicy
 
 import (
@@ -90,6 +91,8 @@ var ErrInvalidTenantID = errors.New("enrollpolicy: tenant id is required")
 
 // ErrNoSetting refuses a change that names no setting.
 var ErrNoSetting = errors.New("enrollpolicy: name a setting to change: ek_required or endorsement_enabled")
+
+var errNoAuditLogger = errors.New("no audit logger is configured, and a change of endorsement_enabled is never stored unrecorded")
 
 var errNoStoredSetting = errors.New("record has neither ek_required nor endorsement_enabled")
 
@@ -192,13 +195,17 @@ type Service struct {
 	tenants  TenantLookup
 	audit    audit.AuditLogger
 	now      func() time.Time
+	// endorsementActive refuses while a member of the cluster may still drop
+	// endorsement_enabled from the record; nil is always active.
+	endorsementActive func() error
 }
 
 // Option configures a Service.
 type Option func(*Service)
 
-// WithAuditLogger records each change in the audit trail. A nil logger
-// records nothing.
+// WithAuditLogger records each change in the audit trail. Without one a change
+// that names endorsement_enabled is refused, and a change of ek_required alone
+// is stored with no record.
 func WithAuditLogger(l audit.AuditLogger) Option {
 	return func(s *Service) { s.audit = l }
 }
@@ -213,15 +220,18 @@ func WithClock(now func() time.Time) Option {
 }
 
 // NewService returns a Service over the tenant store resolver and tenant
-// lookup; neither may be nil.
-func NewService(resolver tenant.StoreResolver, tenants TenantLookup, opts ...Option) (*Service, error) {
+// lookup; neither may be nil. A change of endorsement_enabled is refused with
+// the error endorsementActive returns, since a cluster member of a release
+// that predates the setting drops it from the record it writes; nil is a node
+// that is its own whole cluster, which never refuses.
+func NewService(resolver tenant.StoreResolver, tenants TenantLookup, endorsementActive func() error, opts ...Option) (*Service, error) {
 	if resolver == nil {
 		return nil, errors.New("enrollpolicy: store resolver must not be nil")
 	}
 	if tenants == nil {
 		return nil, errors.New("enrollpolicy: tenant lookup must not be nil")
 	}
-	s := &Service{resolver: resolver, tenants: tenants, now: time.Now}
+	s := &Service{resolver: resolver, tenants: tenants, endorsementActive: endorsementActive, now: time.Now}
 	for _, o := range opts {
 		o(s)
 	}
@@ -281,7 +291,9 @@ func (s *Service) SetEKRequired(ctx context.Context, tenantID string, required b
 // read, and records the outcome. It refuses, writing nothing, when the
 // current record cannot be read, when a permitted record cannot be written
 // (*audit.GateError) and when the store has no conditional write
-// (kvstore.ErrAtomicWriteUnsupported). A change that loses to another writer
+// (kvstore.ErrAtomicWriteUnsupported). A change that names endorsement_enabled
+// is refused whole until every member of the cluster supports the setting, and
+// when no audit logger is configured (*audit.GateError). A change that loses to another writer
 // is retried on what that writer stored, so a success always names the value
 // it replaced and keeps the setting it does not name; one that loses every
 // attempt is refused with *EnrollmentContendedError.
@@ -295,6 +307,16 @@ func (s *Service) Set(ctx context.Context, tenantID string, change Change) (Sett
 	}
 	fail := func(err error) (Setting, error) {
 		return Setting{}, &Error{Op: "set", TenantID: tenantID, Err: err}
+	}
+	if change.EndorsementEnabled != nil {
+		if s.endorsementActive != nil {
+			if err := s.endorsementActive(); err != nil {
+				return fail(err)
+			}
+		}
+		if s.audit == nil {
+			return fail(&audit.GateError{Component: auditComponent, Err: errNoAuditLogger})
+		}
 	}
 	store, ok := kv.(kvstore.AtomicKVStore)
 	if !ok {

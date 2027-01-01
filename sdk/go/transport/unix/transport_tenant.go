@@ -25,6 +25,7 @@ import (
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/enrollconv"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/enrollmentsend"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/holderconv"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/peertls"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/placementsend"
@@ -300,6 +301,12 @@ func (t *Transport) SetTenantEnrollment(ctx context.Context, req *transport.SetT
 	if req == nil {
 		return nil, &transport.RequestError{Method: "SetTenantEnrollment", Err: &transport.NilRequestError{}}
 	}
+	// Both settings go only to a server that lists enrollment-endorsement as
+	// active: another would store ek_required alone.
+	if err := enrollmentsend.Require(ctx, req, t.Capabilities, int(codes.PermissionDenied)); err != nil {
+		return nil, err
+	}
+
 	resp, err := t.client.TenantSetEnrollment(ctx, &pb.TenantSetEnrollmentRequest{Id: req.TenantID, EkRequired: req.EKRequired, EndorsementEnabled: req.EndorsementEnabled})
 	if err != nil {
 		return nil, mapGRPCError("SetTenantEnrollment", err)

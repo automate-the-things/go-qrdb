@@ -24,6 +24,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
@@ -138,7 +139,7 @@ func newSvc(t *testing.T, stores map[string]kvstore.KVStore, rec *recorder) *Ser
 	for id := range stores {
 		known[id] = true
 	}
-	svc, err := NewService(&mapResolver{stores: stores}, known, WithAuditLogger(rec), WithClock(func() time.Time { return fixed }))
+	svc, err := NewService(&mapResolver{stores: stores}, known, nil, WithAuditLogger(rec), WithClock(func() time.Time { return fixed }))
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
@@ -287,6 +288,60 @@ func TestSet_NoSettingRefused(t *testing.T) {
 	}
 }
 
+// While a member of the cluster may still drop endorsement_enabled from the
+// record, a change that names it is refused whole: the record stays as it was
+// and nothing is audited. Reads and changes of ek_required go on, and the
+// setting is stored once every member supports it.
+func TestSet_EndorsementWaitsForEveryMember(t *testing.T) {
+	active := false
+	rec := &recorder{}
+	mem := kvstore.NewMemoryKVStore()
+	svc, err := NewService(&mapResolver{stores: map[string]kvstore.KVStore{"acme": mem}}, lookup{"acme": true},
+		func() error {
+			if active {
+				return nil
+			}
+			return &feature.NotActiveError{Feature: "endorsement"}
+		}, WithAuditLogger(rec), WithClock(func() time.Time { return fixed }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := adminCtx("acme")
+	yes, no := true, false
+	want, err := svc.Set(ctx, "acme", Change{EKRequired: &no})
+	if err != nil || want.EKRequired || !want.Set {
+		t.Fatalf("a change of ek_required alone = %+v, %v, want it stored", want, err)
+	}
+	stored, err := mem.Get(ctx, key("acme"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.events = nil
+	for name, change := range map[string]Change{
+		"on":   {EndorsementEnabled: &yes},
+		"off":  {EndorsementEnabled: &no},
+		"both": {EKRequired: &yes, EndorsementEnabled: &yes},
+	} {
+		var notActive *feature.NotActiveError
+		if _, err := svc.Set(ctx, "acme", change); !errors.As(err, &notActive) {
+			t.Fatalf("%s: Set err = %v, want a *feature.NotActiveError", name, err)
+		}
+		if raw, err := mem.Get(ctx, key("acme")); err != nil || !slices.Equal(raw, stored) {
+			t.Fatalf("%s: a refused set left %s, %v, want %s", name, raw, err, stored)
+		}
+		if got, err := svc.Get(ctx, "acme"); err != nil || got != want {
+			t.Fatalf("%s: read back %+v, %v, want %+v", name, got, err, want)
+		}
+	}
+	if len(rec.events) != 0 {
+		t.Fatalf("a refused set was audited: %+v", rec.events)
+	}
+	active = true
+	if got, err := svc.Set(ctx, "acme", Change{EndorsementEnabled: &yes}); err != nil || !got.EndorsementEnabled || !got.EndorsementEnabledSet {
+		t.Fatalf("Set once every member supports the setting = %+v, %v, want it stored", got, err)
+	}
+}
+
 func TestSetEKRequired_ReadBackAndAudited(t *testing.T) {
 	rec := &recorder{}
 	acme := kvstore.NewMemoryKVStore()
@@ -384,7 +439,7 @@ func TestRefusals(t *testing.T) {
 		}
 	})
 	t.Run("sealed tenant", func(t *testing.T) {
-		sealed, err := NewService(&mapResolver{err: tenant.ErrTenantSealed}, lookup{"acme": true})
+		sealed, err := NewService(&mapResolver{err: tenant.ErrTenantSealed}, lookup{"acme": true}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -464,7 +519,7 @@ func TestRefusals(t *testing.T) {
 		}
 	})
 	t.Run("resolver returns no store", func(t *testing.T) {
-		none, err := NewService(nilStore{}, lookup{"acme": true})
+		none, err := NewService(nilStore{}, lookup{"acme": true}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -477,7 +532,7 @@ func TestRefusals(t *testing.T) {
 		}
 	})
 	t.Run("lookup returns no tenant", func(t *testing.T) {
-		blank, err := NewService(&mapResolver{stores: map[string]kvstore.KVStore{"acme": acme}}, nilInfo{})
+		blank, err := NewService(&mapResolver{stores: map[string]kvstore.KVStore{"acme": acme}}, nilInfo{}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -508,6 +563,37 @@ func TestSetEKRequired_AuditFailureRefuses(t *testing.T) {
 	}
 }
 
+// Without an audit logger a change that names endorsement_enabled is refused
+// whole and the stored record stays as it was. ek_required alone is stored.
+func TestSet_EndorsementNeedsAnAuditLogger(t *testing.T) {
+	mem := kvstore.NewMemoryKVStore()
+	svc, err := NewService(&mapResolver{stores: map[string]kvstore.KVStore{"acme": mem}}, lookup{"acme": true}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := adminCtx("acme")
+	yes, no := true, false
+	if got, err := svc.Set(ctx, "acme", Change{EKRequired: &no}); err != nil || got.EKRequired || !got.Set {
+		t.Fatalf("a change of ek_required alone = %+v, %v, want it stored", got, err)
+	}
+	stored, err := mem.Get(ctx, key("acme"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, change := range map[string]Change{
+		"alone": {EndorsementEnabled: &yes},
+		"both":  {EKRequired: &yes, EndorsementEnabled: &yes},
+	} {
+		var gate *audit.GateError
+		if _, err := svc.Set(ctx, "acme", change); !errors.As(err, &gate) {
+			t.Errorf("%s: Set err = %v, want an *audit.GateError", name, err)
+		}
+		if raw, err := mem.Get(ctx, key("acme")); err != nil || !slices.Equal(raw, stored) {
+			t.Errorf("%s: a refused set left %s, %v, want %s", name, raw, err, stored)
+		}
+	}
+}
+
 // failAfter fails every Emit of a permitted change after the first n.
 type failAfter struct {
 	*recorder
@@ -531,7 +617,7 @@ func TestSet_SecondAuditFailureRefusesBoth(t *testing.T) {
 	down := errors.New("audit sink down")
 	mem := kvstore.NewMemoryKVStore()
 	rec := &recorder{}
-	svc, err := NewService(&mapResolver{stores: map[string]kvstore.KVStore{"acme": mem}}, lookup{"acme": true},
+	svc, err := NewService(&mapResolver{stores: map[string]kvstore.KVStore{"acme": mem}}, lookup{"acme": true}, nil,
 		WithAuditLogger(&failAfter{recorder: rec, n: 1, err: down}))
 	if err != nil {
 		t.Fatal(err)
@@ -750,7 +836,7 @@ func TestServingNodesReadOneValue(t *testing.T) {
 	nodeB := newSvc(t, map[string]kvstore.KVStore{"strict": home}, &recorder{})
 	outside, err := NewService(&mapResolver{err: &tenant.TenantHomeUnavailableError{
 		TenantID: "strict", Err: tenant.ErrTenantHomeNotAttached,
-	}}, lookup{"strict": true})
+	}}, lookup{"strict": true}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -774,10 +860,10 @@ func TestServingNodesReadOneValue(t *testing.T) {
 }
 
 func TestNewService_RequiresDependencies(t *testing.T) {
-	if _, err := NewService(nil, lookup{}); err == nil {
+	if _, err := NewService(nil, lookup{}, nil); err == nil {
 		t.Fatal("nil resolver accepted")
 	}
-	if _, err := NewService(&mapResolver{}, nil); err == nil {
+	if _, err := NewService(&mapResolver{}, nil, nil); err == nil {
 		t.Fatal("nil lookup accepted")
 	}
 }

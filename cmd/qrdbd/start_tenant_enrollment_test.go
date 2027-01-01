@@ -15,14 +15,19 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/enrollpolicy"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
@@ -39,10 +44,11 @@ func TestRunStart_ServesTenantEnrollment(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
-			var url string
+			var admin, url string
 			serving := servingHook(t)
 			done := startDaemon(t, func(p daemonPorts) daemonLaunch {
-				url = "https://" + net.JoinHostPort(testBindHost, strconv.Itoa(p.admin)) + "/v1/tenants/" + tenantid.System + "/enrollment"
+				admin = "https://" + net.JoinHostPort(testBindHost, strconv.Itoa(p.admin))
+				url = admin + "/v1/tenants/" + tenantid.System + "/enrollment"
 				return runStartLaunch(t, tt.flags(dir, p), hookFired(serving))
 			})
 			defer func() {
@@ -81,6 +87,9 @@ func TestRunStart_ServesTenantEnrollment(t *testing.T) {
 			if got := call(http.MethodPut, `{"ek_required":false}`); got.EKRequired || !got.Set {
 				t.Fatalf("set answered %+v, want ek_required false as stored", got)
 			}
+			// A raft node stores endorsement_enabled once its feature gate has
+			// activated the setting.
+			waitForActiveFeature(t, client, admin, featuregate.EnrollmentEndorsement)
 			if got := call(http.MethodPut, `{"endorsement_enabled":true}`); !got.EndorsementEnabled || !got.EndorsementEnabledSet {
 				t.Fatalf("set answered %+v, want endorsement_enabled true as stored", got)
 			}
@@ -88,5 +97,36 @@ func TestRunStart_ServesTenantEnrollment(t *testing.T) {
 				t.Fatalf("settings after the sets = %+v, want ek_required false and endorsement_enabled true, both stored", got)
 			}
 		})
+	}
+}
+
+// waitForActiveFeature waits until the capability report of the daemon at
+// admin lists f active.
+func waitForActiveFeature(t *testing.T, client *http.Client, admin string, f feature.Feature) {
+	t.Helper()
+	var report struct {
+		ActiveFeatures []string `json:"activeFeatures"`
+	}
+	read := func() error {
+		resp, err := client.Get(admin + "/capabilities")
+		if err != nil {
+			return err
+		}
+		defer func() { _ = resp.Body.Close() }()
+		if resp.StatusCode != http.StatusOK {
+			return fmt.Errorf("capabilities = %d", resp.StatusCode)
+		}
+		return json.NewDecoder(resp.Body).Decode(&report)
+	}
+	deadline := time.Now().Add(90 * time.Second)
+	for {
+		err := read()
+		if err == nil && slices.Contains(report.ActiveFeatures, string(f)) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the daemon did not report %s active: %v, %v", f, report.ActiveFeatures, err)
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 }

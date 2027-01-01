@@ -80,6 +80,8 @@ func TestTenantEnrollment_Refusals(t *testing.T) {
 		{"set with no setting", http.MethodPut, acmeEnrollment, `{}`, admin, http.StatusBadRequest},
 		{"set with a null setting", http.MethodPut, acmeEnrollment, `{"ek_required":null}`, admin, http.StatusBadRequest},
 		{"set with both settings null", http.MethodPut, acmeEnrollment, `{"ek_required":null,"endorsement_enabled":null}`, admin, http.StatusBadRequest},
+		{"set with ek_required null beside endorsement_enabled", http.MethodPut, acmeEnrollment, `{"ek_required":null,"endorsement_enabled":true}`, admin, http.StatusBadRequest},
+		{"set with endorsement_enabled null beside ek_required", http.MethodPut, acmeEnrollment, `{"ek_required":false,"endorsement_enabled":null}`, admin, http.StatusBadRequest},
 		{"opt-in by a string value", http.MethodPut, acmeEnrollment, `{"endorsement_enabled":"true"}`, admin, http.StatusBadRequest},
 		{"opt-in without tenants:set_enrollment", http.MethodPut, acmeEnrollment, endorse, nobody, http.StatusForbidden},
 		{"acme admin opts globex in", http.MethodPut, globexEnrollment, endorse, admin, http.StatusForbidden},
