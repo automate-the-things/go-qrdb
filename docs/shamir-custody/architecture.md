@@ -69,8 +69,9 @@ enrolment:
   routes, so registering a holder cannot mint a login for anyone (see
   [../certificate-authority/architecture.md](../certificate-authority/architecture.md)).
 - records the holder's **envelope recipient key**: the certificate key itself
-  (P-256 or P-384), or a separately enrolled HPKE key — `dhkem-p256`,
-  `dhkem-p384`, `dhkem-x25519` or the post-quantum hybrid `mlkem768-x25519`.
+  (P-256 or P-384), or a separately enrolled HPKE key of any registered suite:
+  an elliptic-curve key, an ML-KEM key, or a hybrid of the two (the names are in
+  [cli.md](cli.md#hpke-suites)).
 - enrols the holder's **authentication factors**. `mtls` — possession of the
   certificate key — is always enrolled. Additional factors (FIDO2, PIV,
   PKCS#11, …) are enrolled through whatever `authfactors.Factor`

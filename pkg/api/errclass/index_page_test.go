@@ -101,3 +101,30 @@ func TestRefusal_PageErrorUnderAnotherClassCarriesNone(t *testing.T) {
 		}
 	}
 }
+
+// comparedError counts the errors.Is comparisons made against it, which is
+// how a classification pass over it shows.
+type comparedError struct{ compared int }
+
+func (e *comparedError) Error() string { return "compared" }
+
+func (e *comparedError) Is(error) bool {
+	e.compared++
+	return false
+}
+
+// An error that holds no page error is not classified to find that out: every
+// refusal a server encodes passes through indexPageRefusal.
+func TestIndexPageRefusal_ClassifiesOnlyAPageError(t *testing.T) {
+	other := &comparedError{}
+	if reason, _, ok := indexPageRefusal(other); ok {
+		t.Fatalf("indexPageRefusal() = %q, want none", reason)
+	}
+	if other.compared != 0 {
+		t.Errorf("an error that is no page error was classified: %d comparisons", other.compared)
+	}
+	Classify(other)
+	if other.compared == 0 {
+		t.Error("Classify compared nothing, so this test cannot see a classification")
+	}
+}

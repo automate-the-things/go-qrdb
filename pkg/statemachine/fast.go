@@ -174,8 +174,9 @@ func NewFastStateMachine(shardID, replicaID uint64, store storage.Storage, opts 
 		// since they were added; these four maps did not, so every sm_type
 		// served by this package refused them with "unknown opcode: 66"
 		// (go-qrdb#175).
-		protocol.OpCompareAndDelete: f.handleCompareAndDelete,
-		protocol.OpCompareAndSwap:   f.handleCompareAndSwap,
+		protocol.OpCompareAndDelete:   f.handleCompareAndDelete,
+		protocol.OpCompareAndSwap:     f.handleCompareAndSwap,
+		protocol.OpSwapErasingHistory: f.handleSwapErasingHistory,
 
 		// A write wrapped with a guard evaluated at this entry's log
 		// position -- the drop fence rides on it. See guarded_write.go.
@@ -252,7 +253,7 @@ func (f *FastStateMachine) Update(ctx context.Context, entries []sm.Entry, resul
 //   - kv.ListQuery: returns sorted []string of keys matching the prefix
 //   - index.IndexQueryRequest: exact-match index query returning []uint64
 //   - index.IndexScanRequest: range index scan returning map[string][]uint64
-//   - index.IndexPageRequest: refused with *index.PageUnsupportedError, never answered by a scan
+//   - index.IndexPageRequest: refused with *index.PageUnsupportedError, or *index.NotFoundError for a missing index, never answered by a scan
 //   - index.IndexListRequest: list all indexes returning []interface{}
 //   - lease.LeaseTimeToLiveQuery: lease TTL lookup returning *lease.Lease
 //   - lease.LeasesQuery: list all leases returning []*lease.Lease
