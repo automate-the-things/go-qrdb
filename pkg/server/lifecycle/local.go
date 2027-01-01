@@ -183,6 +183,20 @@ func localStorePaths(backendType database.BackendType, dataDir string, storageCf
 	}
 }
 
+// nodeStoreDir returns the directory under dataDir that a file or Pebble store
+// is opened in. pkg/server's tenant epoch scan takes it from the same list, and
+// keeps every key epoch of a tenant whose store directory is missing.
+func nodeStoreDir(dataDir string, backendType database.BackendType) string {
+	dir := string(backendType)
+	for _, root := range nodestore.Roots {
+		if root.Backend == backendType {
+			dir = root.Dir
+			break
+		}
+	}
+	return filepath.Join(dataDir, dir)
+}
+
 // openLocalBackend opens backendType's node store under dataDir. Only
 // NewLocalStorage calls it, after its checks.
 func openLocalBackend(backendType database.BackendType, dataDir string, enc *atrest.Encryptor, storageCfg qrdbconfig.StorageConfig, opts ...pebbleStorage.Option) (storage.Storage, error) {
@@ -191,7 +205,7 @@ func openLocalBackend(backendType database.BackendType, dataDir string, enc *atr
 		return memory.NewStorage(), nil
 
 	case database.BackendFile:
-		stg, err := file.New(filepath.Join(dataDir, "file"), file.WithEncryptor(enc))
+		stg, err := file.New(nodeStoreDir(dataDir, backendType), file.WithEncryptor(enc))
 		if err != nil {
 			return nil, &LocalStorageError{Backend: backendType, Err: err}
 		}
@@ -205,7 +219,7 @@ func openLocalBackend(backendType database.BackendType, dataDir string, enc *atr
 		return stg, nil
 
 	case database.BackendPebble:
-		cfg := localPebbleConfig(filepath.Join(dataDir, "pebble"), enc, storageCfg)
+		cfg := localPebbleConfig(nodeStoreDir(dataDir, backendType), enc, storageCfg)
 		stg, err := pebbleStorage.New(cfg, opts...)
 		if err != nil {
 			return nil, &LocalStorageError{Backend: backendType, Err: err}

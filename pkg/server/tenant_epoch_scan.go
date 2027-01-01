@@ -31,6 +31,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicraft/pkg/logdb"
 
+	"github.com/jeremyhahn/go-qrdb/internal/nodestore"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/encfs"
@@ -203,7 +204,7 @@ func (r *TenantHostRegistry) newTenantEpochScan(ctx context.Context, tenantID st
 	if err := s.addHome(homes); err != nil {
 		return nil, err
 	}
-	s.required = cleanDirs(s.roots)
+	s.required = cleanDirs(slices.Concat(s.roots, s.required))
 	s.roots = outermostDirs(s.roots)
 	return s, nil
 }
@@ -232,12 +233,18 @@ func (s *tenantEpochScan) addDatabase(p tenantDatabasePlace) error {
 			return errEpochScanUnwired
 		}
 		s.roots = append(s.roots, p.dataDir, p.walDir)
+		_, err := s.requireStore(p.dataDir, p.backend)
+		return err
 	case database.BackendFile:
 		if p.dataDir == "" {
 			return errEpochScanUnwired
 		}
 		s.roots = append(s.roots, p.dataDir)
-		s.fileStores = append(s.fileStores, filepath.Join(p.dataDir, fileStoreDir))
+		dir, err := s.requireStore(p.dataDir, p.backend)
+		if err != nil {
+			return err
+		}
+		s.fileStores = append(s.fileStores, dir)
 	case database.BackendMemory:
 		// Its records are never encrypted under the tenant's key.
 	case database.BackendObjstore:
@@ -246,6 +253,20 @@ func (s *tenantEpochScan) addDatabase(p tenantDatabasePlace) error {
 		return fmt.Errorf("backend %q: %w", p.backend, errEpochScanUnknown)
 	}
 	return nil
+}
+
+// requireStore adds to the required directories the one under dataDir that a
+// store of backend is opened in, and returns it. An existing dataDir without it
+// has lost its store, so what the store held is not known.
+func (s *tenantEpochScan) requireStore(dataDir string, backend database.BackendType) (string, error) {
+	for _, root := range nodestore.Roots {
+		if root.Backend == backend {
+			dir := filepath.Join(dataDir, root.Dir)
+			s.required = append(s.required, dir)
+			return dir, nil
+		}
+	}
+	return "", fmt.Errorf("backend %q: %w", backend, errEpochScanUnknown)
 }
 
 // raftDatabaseRuns fails unless the raft group that holds database p runs on
@@ -288,10 +309,13 @@ func (s *tenantEpochScan) addHome(homes LocalHomeHolder) error {
 		return errEpochScanRemote
 	}
 	s.records = records
-	if dir != "" {
-		s.roots = append(s.roots, dir)
+	if dir == "" {
+		return nil
 	}
-	return nil
+	s.roots = append(s.roots, dir)
+	// A home that keeps files keeps them in a Pebble store.
+	_, err = s.requireStore(dir, database.BackendPebble)
+	return err
 }
 
 // held returns why the tenant's epochs must all be kept for now, or nil.
@@ -918,12 +942,10 @@ func scanFile(path string, file io.Reader, needed func(uint64)) error {
 	return nil
 }
 
-// fileStoreDir is the directory, under a file database's data root, of its
-// store. fileStoreMarker is the one file pkg/storage/file writes there in
-// plaintext, and fileStoreEncrypted what it holds in a store whose every other
-// file is encrypted. A format the scan does not know is refused.
+// fileStoreMarker is the one file pkg/storage/file writes in plaintext, in its
+// store's directory, and fileStoreEncrypted what it holds in a store whose every
+// other file is encrypted. A format the scan does not know is refused.
 const (
-	fileStoreDir       = "file"
 	fileStoreMarker    = ".qrdb-file-format"
 	fileStoreEncrypted = "4/encrypted"
 )
