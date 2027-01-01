@@ -226,7 +226,8 @@ type SealInvalidConfigError = seal.InvalidConfigError
 // SealTenantDEKNotFoundError is returned when a tenant DEK is not found.
 type SealTenantDEKNotFoundError = seal.TenantDEKNotFoundError
 
-// PoolsUnresolvedError refuses the change of a tenant to barrier isolation on
-// a node none of whose open volume pools resolves (every volume locked, say).
-// Pools names them. errors.Is with ErrPoolNotConfigured is true for it.
+// PoolsUnresolvedError refuses the creation of a barrier-isolated tenant, and
+// the change of a tenant to barrier isolation, on a node none of whose open
+// volume pools resolves (every volume locked, say). Pools names them.
+// errors.Is with ErrPoolNotConfigured is true for it.
 type PoolsUnresolvedError = seal.PoolsUnresolvedError

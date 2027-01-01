@@ -1467,7 +1467,7 @@ func (s *TenantService) registerDedicatedBarrier(ctx context.Context, id string,
 		if errors.Is(regErr, seal.ErrTenantAlreadyExists) {
 			return "", ErrTenantAlreadyExists
 		}
-		return "", &BarrierError{TenantID: id, Op: "register", Err: regErr}
+		return "", &BarrierError{TenantID: id, Op: "register", Err: s.unresolvedPools(ctx, id, regErr)}
 	}
 	pool, err := s.barrierPlacementPool(ctx, id)
 	if err != nil {
@@ -1483,6 +1483,24 @@ func (s *TenantService) registerDedicatedBarrier(ctx context.Context, id string,
 		return "", &BarrierError{TenantID: id, Op: "initialize", Err: initErr}
 	}
 	return pool, nil
+}
+
+// unresolvedPools answers a barrier registration that failed to reserve or
+// open its placement as an isolation change is answered (requireBarrierPool):
+// *seal.PoolsUnresolvedError, a seal.ErrPoolNotConfigured that keeps each
+// pool's own failure, when none of the node's pools resolves. Any other
+// failure, and that of one pool while another resolves, is regErr unchanged.
+func (s *TenantService) unresolvedPools(ctx context.Context, id string, regErr error) error {
+	if !errors.As(regErr, new(*volume.PoolUnavailableError)) &&
+		!errors.As(regErr, new(*volume.PoolNotFoundError)) &&
+		!errors.As(regErr, new(*volume.PoolCapacityExceededError)) {
+		return regErr
+	}
+	var unresolved *seal.PoolsUnresolvedError
+	if errors.As(seal.AdmitRegistration(ctx, s.registry, id), &unresolved) {
+		return unresolved
+	}
+	return regErr
 }
 
 // barrierPlacementPool returns the pool the catalog placed a just-registered
