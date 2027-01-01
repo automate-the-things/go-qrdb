@@ -202,6 +202,41 @@ func TestTenantQuotas_CLI_ZeroIsNone(t *testing.T) {
 	}
 }
 
+// TestTenantDatabaseSizeLimit_CLI fills one database of a tenant up to
+// --max-database-size-bytes on every protocol: its next write is refused, the
+// tenant's other database still takes one, and a delete frees room.
+func TestTenantDatabaseSizeLimit_CLI(t *testing.T) {
+	t.Parallel()
+	node := startMultiProtocolNode(t)
+	for _, proto := range multiProtocols {
+		t.Run(proto.name, func(t *testing.T) {
+			tenantID := fmt.Sprintf("dbsize-%s-%d", proto.name, time.Now().UnixNano())
+			conn := tenantAdminConn(t, node, proto, tenantID)
+			if out, err := runCLIProto(t, node, proto, "tenant", "update-quotas", tenantID, "--max-database-size-bytes", "1000"); err != nil {
+				t.Fatalf("tenant update-quotas: %v\noutput: %s", err, out)
+			}
+			value := strings.Repeat("x", 600)
+			must := func(args ...string) {
+				t.Helper()
+				if out, err := runQRDB(t, node.cli, conn, args...); err != nil {
+					t.Fatalf("%v: %v\noutput: %s", args, err, out)
+				}
+			}
+			for _, name := range []string{"one", "two"} {
+				must("database", "create", name, "--backend", "pebble")
+			}
+			must("--database", "one", "kv", "put", "a", value)
+			out, err := runQRDB(t, node.cli, conn, "--database", "one", "kv", "put", "b", value)
+			if err == nil || !strings.Contains(strings.ToLower(out+err.Error()), "quota") {
+				t.Fatalf("a write above the database's limit = %v, want a quota refusal\noutput: %s", err, out)
+			}
+			must("--database", "two", "kv", "put", "a", value)
+			must("--database", "one", "kv", "delete", "a")
+			must("--database", "one", "kv", "put", "b", value)
+		})
+	}
+}
+
 // TestTenant_CLI_UserAndRoleQuota_PerProtocol sets a tenant's user and role
 // limits with `tenant update-quotas` and goes past both as the tenant's own
 // admin, whose account takes the one user slot.
