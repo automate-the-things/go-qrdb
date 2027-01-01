@@ -24,6 +24,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
@@ -429,14 +431,18 @@ func TestTenantBarrierStatus_LateAnswerDoesNotReplaceNewer(t *testing.T) {
 		t.Fatalf("key provider after a late release = %+v, want the newer refusal", st)
 	}
 
-	// An attempt answered more than a second after it asked is timed from
-	// when it asked.
+	// An attempt answered in a later second than it asked is timed from when
+	// it asked.
 	inner.Allow()
 	entered, release = provider.hold()
 	slow := make(chan error, 1)
 	go func() { slow <- resolve() }()
 	<-entered
-	time.Sleep(1100 * time.Millisecond)
+	// Times are kept in whole seconds: hold the answer until the clock has
+	// passed into the second after the one the provider was asked in.
+	entry := time.Now().Truncate(time.Second)
+	require.Eventually(t, func() bool { return time.Now().Truncate(time.Second).After(entry) },
+		10*time.Second, 10*time.Millisecond, "the clock never reached the next second")
 	close(release)
 	if err := <-slow; err != nil {
 		t.Fatalf("slow attempt = %v, want a release", err)
