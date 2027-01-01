@@ -248,7 +248,7 @@ func toolAddMember() mcp.Tool {
 		),
 		mcp.WithString("identity",
 			mcp.Description("The member's Raft identity (spki:<sha256-hex>, from `qrdbd node-identity --cert`). "+
-				"Omit it to use the identity the cluster already committed for the node; required for a node no committed membership names."),
+				"Omit it to use the identity the cluster already committed or recorded when the node joined; required for a node that neither a committed membership nor a cluster join record names."),
 		),
 	)
 }
