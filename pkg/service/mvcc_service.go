@@ -275,6 +275,9 @@ func (s *MVCCKVService) KeepsRevisionHistory() bool {
 // Put stores a key-value pair through Raft consensus with MVCC revision
 // tracking. The value is stored with a zero lease ID.
 func (s *MVCCKVService) Put(ctx context.Context, key string, value []byte) error {
+	if err := sqlKeyWriteAllowed(s.host, s.shardID, key); err != nil {
+		return err
+	}
 	cmd, encErr := protocol.EncodeMVCCPut([]byte(key), value, 0)
 	if encErr != nil {
 		return &EncodeRequestError{Err: encErr}
@@ -304,6 +307,9 @@ func (s *MVCCKVService) Put(ctx context.Context, key string, value []byte) error
 // A declined write is a successful application reporting kv.ResultNotStored, so
 // losing the race never stalls consensus.
 func (s *MVCCKVService) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	if err := sqlKeyWriteAllowed(s.host, s.shardID, key); err != nil {
+		return false, err
+	}
 	cmd, encErr := protocol.EncodeMVCCPutIfAbsent([]byte(key), value, 0)
 	if encErr != nil {
 		return false, &EncodeRequestError{Err: encErr}
@@ -339,6 +345,9 @@ func (s *MVCCKVService) CompareAndDelete(ctx context.Context, key string, expect
 // still equals expected, evaluated inside the state machine. See
 // KVService.CompareAndSwap.
 func (s *MVCCKVService) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	if err := sqlKeyWriteAllowed(s.host, s.shardID, key); err != nil {
+		return false, err
+	}
 	cmd, err := protocol.EncodeCompareAndSwap([]byte(key), expected, next)
 	if err != nil {
 		return false, &EncodeRequestError{Err: err}
@@ -554,6 +563,9 @@ func (s *MVCCKVService) ScanStale(ctx context.Context, prefix string) (map[strin
 // through Raft consensus with MVCC revision tracking. The value is stored
 // with a zero lease ID.
 func (s *MVCCKVService) PutWithMode(ctx context.Context, key string, value []byte, mode writemode.Mode) error {
+	if err := sqlKeyWriteAllowed(s.host, s.shardID, key); err != nil {
+		return err
+	}
 	cmd, encErr := protocol.EncodeMVCCPut([]byte(key), value, 0)
 	if encErr != nil {
 		return &EncodeRequestError{Err: encErr}
@@ -686,6 +698,9 @@ func (s *MVCCKVService) ExistsWithConsistency(ctx context.Context, key string, o
 // on a state machine that keeps no revision history, the key, value and
 // lease it wrote (see leasedPutResult).
 func (s *MVCCKVService) PutWithLease(ctx context.Context, key string, value []byte, leaseID int64) (*KeyValue, error) {
+	if err := sqlKeyWriteAllowed(s.host, s.shardID, key); err != nil {
+		return nil, err
+	}
 	cmd, encErr := protocol.EncodeMVCCPut([]byte(key), value, leaseID)
 	if encErr != nil {
 		return nil, &EncodeRequestError{Err: encErr}
@@ -705,6 +720,9 @@ func (s *MVCCKVService) PutWithLease(ctx context.Context, key string, value []by
 // the specified write durability through Raft consensus. Returns what
 // PutWithLease returns.
 func (s *MVCCKVService) PutWithLeaseAndMode(ctx context.Context, key string, value []byte, leaseID int64, mode writemode.Mode) (*KeyValue, error) {
+	if err := sqlKeyWriteAllowed(s.host, s.shardID, key); err != nil {
+		return nil, err
+	}
 	cmd, encErr := protocol.EncodeMVCCPut([]byte(key), value, leaseID)
 	if encErr != nil {
 		return nil, &EncodeRequestError{Err: encErr}
@@ -994,6 +1012,13 @@ func (s *MVCCKVService) MovePrefix(ctx context.Context, req *MovePrefixRequest) 
 	if gated, ok := s.host.(FeatureGatedHost); ok && !gated.FeatureEnabled(s.shardID, featuregate.PrefixMove) {
 		// Nothing was proposed: the refusal is proven not stored.
 		return 0, markNotStored(&feature.NotActiveError{Feature: featuregate.PrefixMove, ShardID: s.shardID})
+	}
+	// Every moved key is stored under Dst, whatever its source key was.
+	if err := sqlKeyWriteAllowed(s.host, s.shardID, req.Dst); err != nil {
+		return 0, err
+	}
+	if err := sqlOpsWriteAllowed(s.host, s.shardID, req.Ops); err != nil {
+		return 0, err
 	}
 	ops := make([][]byte, len(req.Ops))
 	for i, op := range req.Ops {
