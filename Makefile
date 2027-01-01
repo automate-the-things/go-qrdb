@@ -410,7 +410,7 @@ check-release-artifacts:
 RELEASE_ASSETS_SH := ./scripts/release-assets.sh
 
 # Where sbom-image writes the image's SBOM, and sbom takes it from: the image is
-# built in a job of its own.
+# built before the assets.
 IMAGE_SBOM_DIR ?= bin
 
 .PHONY: release-assets release-server-tarballs release-sdk-pack release-sums release-assets-check sbom sbom-image sbom-image-standin
@@ -445,7 +445,7 @@ sbom-image:
 	GO='$(GO)' $(RELEASE_ASSETS_SH) image-sbom $(IMAGE_SBOM_DIR) $(BUILD_VERSION) '$(SOURCE_DATE_EPOCH)' qrdbd:$(BUILD_VERSION)
 
 # sbom-image-standin writes that file from the first platform's server tarball in RELEASE_DIR, for a job that compares
-# builds, publishes nothing and has no image (ci.yml's reproducible-a and reproducible-b).
+# builds, publishes nothing and has no image yet (ci.yml's reproducible-a and reproducible-b).
 sbom-image-standin:
 	@$(stage-gomodauth) \
 	eval "$${GOMODAUTH:-}"; \

@@ -224,18 +224,6 @@ jobs:
           name: reproducible-image-a
           path: dist-image
 
-      # Read from the image just built, before it is pushed; both reproducible
-      # builds put it among the release's assets (#2818).
-      - name: Write the image's SBOM
-        run: make sbom-image BUILD_VERSION="${GITHUB_REF_NAME#v}"
-
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
-        with:
-          name: image-sbom
-          path: bin/go-qrdb-image-*.cdx.json
-          retention-days: 1
-          if-no-files-found: error
-
       # The login lives in a config this step creates and deletes.
       - name: Push the image to ghcr.io
         env:
@@ -263,10 +251,12 @@ jobs:
   # as the user that built, and reproducible-compare runs `make repro-compare`
   # on the two, `make repro-compare-image` on their images. image pushes leg
   # a's image and publish attaches leg a's assets. No Go cache: neither leg
-  # reuses a compile. Each leg writes the SBOMs of what it built.
+  # reuses a compile. Each leg builds the image first and writes its SBOM,
+  # which `make release-assets` puts among the assets: the comparison covers
+  # it, and the SBOM published is the one of the image pushed.
   reproducible-a:
     name: Reproducible build (leg a)
-    needs: [validate, image]
+    needs: [validate]
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -283,11 +273,15 @@ jobs:
         with:
           node-version: "22"
 
-      # Into bin/, the Makefile's IMAGE_SBOM_DIR.
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
-        with:
-          name: image-sbom
-          path: bin
+      # One build writes dist-image/, which is pushed, and loads qrdbd:<version>
+      # into the daemon, which the SBOM is read from.
+      - name: Build the release image and write its SBOM
+        env:
+          TZ: UTC
+        run: |
+          umask 022
+          make docker-build-release BUILD_VERSION="${GITHUB_REF_NAME#v}"
+          make sbom-image BUILD_VERSION="${GITHUB_REF_NAME#v}"
 
       # The binaries and SHA256SUMS, the server tarballs, the SDK tarball, the
       # SBOM of each artifact and a .sha256 beside each, then the check that
@@ -299,7 +293,6 @@ jobs:
           umask 022
           make release-assets BUILD_VERSION="${GITHUB_REF_NAME#v}"
           make repro-facts
-          make docker-build-release BUILD_VERSION="${GITHUB_REF_NAME#v}"
 
       # #2061: no cache address in the image's history or config.
       - name: Check the release image's history and config
@@ -323,7 +316,7 @@ jobs:
 
   reproducible-b:
     name: Reproducible build (leg b)
-    needs: [validate, image]
+    needs: [validate]
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -341,12 +334,7 @@ jobs:
         with:
           node-version: "22"
 
-      # Into this checkout's bin/, before the copy the other user builds in.
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
-        with:
-          name: image-sbom
-          path: repro-b/go-qrdb/bin
-
+      # Leg a's steps in its order: the image and its SBOM, then the assets.
       # Another user, with its own HOME, builds in its own copy of the
       # checkout under /var/tmp (the runner's home is not open to it); the
       # build comes back to the workspace for the upload.
@@ -363,7 +351,7 @@ jobs:
           # HOME; sudo resets PATH, so it is passed again.
           sudo --preserve-env -u repro-b env PATH="$PATH" HOME="$b/home" \
             TZ=JST-9 REF="${GITHUB_REF_NAME#v}" \
-            bash -c 'cd /var/tmp/repro-b/go-qrdb && umask 027 && make release-assets BUILD_VERSION="$REF" && make repro-facts && make docker-build-release BUILD_VERSION="$REF"'
+            bash -c 'cd /var/tmp/repro-b/go-qrdb && umask 027 && make docker-build-release BUILD_VERSION="$REF" && make sbom-image BUILD_VERSION="$REF" && make release-assets BUILD_VERSION="$REF" && make repro-facts'
           sudo cp -a "$b/go-qrdb/dist" "$b/go-qrdb/dist.facts" "$b/go-qrdb/dist-image" repro-b/go-qrdb/
           sudo chown -R "$(id -u):$(id -g)" repro-b/go-qrdb/dist repro-b/go-qrdb/dist.facts repro-b/go-qrdb/dist-image
 
