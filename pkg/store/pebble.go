@@ -278,11 +278,12 @@ func (s *PebbleStateMachine) buildUpdateHandlers() map[byte]pebbleUpdateHandler 
 		protocol.OpDeleteRange:     pebbleHandleDeleteRange,
 
 		// Batch and transaction operations.
-		protocol.OpBatch:            pebbleHandleBatch,
-		protocol.OpTransaction:      pebbleHandleTransaction,
-		protocol.OpCompareAndDelete: pebbleHandleCompareAndDelete,
-		protocol.OpCompareAndSwap:   pebbleHandleCompareAndSwap,
-		protocol.OpGuarded:          pebbleHandleGuarded,
+		protocol.OpBatch:              pebbleHandleBatch,
+		protocol.OpTransaction:        pebbleHandleTransaction,
+		protocol.OpCompareAndDelete:   pebbleHandleCompareAndDelete,
+		protocol.OpCompareAndSwap:     pebbleHandleCompareAndSwap,
+		protocol.OpSwapErasingHistory: pebbleHandleSwapErasingHistory,
+		protocol.OpGuarded:            pebbleHandleGuarded,
 
 		// Chunked import session staging (go-qrdb#576): a reserved,
 		// lease-bound raw keyspace (pkg/importstage), never through the
@@ -2038,13 +2039,18 @@ func (s *PebbleStateMachine) Lookup(_ context.Context, query interface{}) (inter
 		return index.IndexDefinition{Owner: s.indexOwners[q.IndexName], ValueType: s.indexValueTypes[q.IndexName]}, nil
 
 	case index.IndexPageRequest:
-		if _, ok := s.indexes[q.IndexName]; !ok {
+		idx, ok := s.indexes[q.IndexName]
+		if !ok {
 			return nil, &index.NotFoundError{Name: q.IndexName}
 		}
-		return nil, &index.PageUnsupportedError{
-			IndexName: q.IndexName,
-			Reason:    "this state machine does not serve index pages",
+		reason := "this state machine does not serve index pages"
+		// A text index at another encoding than TextEncodingVersion is
+		// refused by that encoding (SPEC row index-paging). A numeric index
+		// has no text encoding.
+		if enc := index.TextEncodingOf(idx); s.indexValueTypes[q.IndexName] != index.IndexValueTypeNumeric && enc != index.TextEncodingVersion {
+			reason = fmt.Sprintf("its text entries are recorded at encoding version %d, which does not sort by value, and %s", enc, reason)
 		}
+		return nil, &index.PageUnsupportedError{IndexName: q.IndexName, Reason: reason}
 
 	case index.IndexListRequest:
 		if err := adm.Readable(); err != nil {
@@ -2941,6 +2947,20 @@ func pebbleHandleCompareAndSwap(s *PebbleStateMachine, batch *pebble.Batch, payl
 	}
 
 	return sm.Result{Value: protocol.ResultSwapped}, notifs, nil
+}
+
+// pebbleHandleSwapErasingHistory applies an OpSwapErasingHistory entry. This
+// state machine keeps no revisions, so once the key is accepted it is the
+// plain swap.
+func pebbleHandleSwapErasingHistory(s *PebbleStateMachine, batch *pebble.Batch, payload []byte) (sm.Result, []pebbleNotification, error) {
+	res, refused, err := statemachine.SwapErasingHistoryRefusal(payload)
+	if err != nil {
+		return sm.Result{}, nil, err
+	}
+	if refused {
+		return res, nil, nil
+	}
+	return pebbleHandleCompareAndSwap(s, batch, payload)
 }
 
 // pebbleHandleGet processes a base KV Get command (OpGet=2). Gets are

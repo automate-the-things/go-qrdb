@@ -36,7 +36,7 @@ func makeVoyageEmbeddingResponse(model string, dims, count int) []byte {
 		data[i] = voyageEmbedding{
 			Object:    "embedding",
 			Embedding: vec,
-			Index:     i,
+			Index:     new(i),
 		}
 	}
 	resp := voyageResponse{
@@ -350,7 +350,7 @@ func TestVoyageProvider_Embed_InvalidIndex(t *testing.T) {
 		data := []voyageEmbedding{{
 			Object:    "embedding",
 			Embedding: []float32{0.1},
-			Index:     99,
+			Index:     new(99),
 		}}
 		resp := voyageResponse{Object: "list", Data: data, Model: "voyage-code-2"}
 		b, _ := json.Marshal(resp)
@@ -371,7 +371,7 @@ func TestVoyageProvider_Embed_MissingEmbeddingAtIndex(t *testing.T) {
 		data := []voyageEmbedding{{
 			Object:    "embedding",
 			Embedding: []float32{0.1},
-			Index:     0, // only index 0; index 1 missing
+			Index:     new(0), // only index 0; index 1 missing
 		}}
 		resp := voyageResponse{Object: "list", Data: data, Model: "voyage-code-2"}
 		b, _ := json.Marshal(resp)

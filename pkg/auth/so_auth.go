@@ -16,17 +16,11 @@ package auth
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/hex"
 	"errors"
 	"io"
 	"log/slog"
-	"strings"
 	"time"
-
-	"golang.org/x/crypto/argon2"
-	"golang.org/x/crypto/pbkdf2"
 
 	quicraftseal "github.com/jeremyhahn/go-quicraft/pkg/seal"
 
@@ -40,36 +34,6 @@ const (
 	// soPINCommitPrefix is the KV key prefix for hash-committed SO PINs.
 	// Full key: __sys:so-pin-commit/{tenantID}.
 	soPINCommitPrefix = "__sys:so-pin-commit/"
-
-	// The costs below are those of the first record form, which does not
-	// record them ("A:" and "P:" records). They only verify records already
-	// stored, so they never change; a new record carries its own costs.
-
-	// argon2idTime is the Argon2id iteration count.
-	argon2idTime = 3
-
-	// argon2idMemory is the Argon2id memory in KiB (64 MiB).
-	argon2idMemory = 64 * 1024
-
-	// argon2idThreads is the Argon2id parallelism.
-	argon2idThreads = 4
-
-	// argon2idKeyLen is the derived key length in bytes.
-	argon2idKeyLen = 32
-
-	// pbkdf2Iterations is the PBKDF2-SHA256 iteration count per NIST SP 800-132.
-	pbkdf2Iterations = 600_000
-
-	// pbkdf2KeyLen is the PBKDF2 derived key length in bytes.
-	pbkdf2KeyLen = 32
-
-	// pinHashRecordLen is the total length of a first-form hash record:
-	// kdfTag (1 byte) + ':' + saltHex (64 bytes) + ':' + hashHex (64 bytes) = 131 bytes.
-	//
-	// kdfTags:
-	//   'A' = Argon2id
-	//   'P' = PBKDF2-SHA256
-	pinHashRecordLen = 1 + 1 + 64 + 1 + 64
 )
 
 var (
@@ -293,7 +257,7 @@ func (a *SOAuthenticator) CommitSOPINRecord(ctx context.Context, tenantID, recor
 	if tenantID == "" {
 		return ErrSOPINEmptyTenant
 	}
-	if !validPINRecord(record) {
+	if kdf.ValidateRecord(record) != nil {
 		return ErrSOPINInvalid
 	}
 	return a.putPINRecord(ctx, tenantID, soPINCommitPrefix+tenantID, record)
@@ -328,22 +292,6 @@ func (a *SOAuthenticator) SOPINRecordMatches(ctx context.Context, tenantID, reco
 		return false, nil
 	}
 	return subtle.ConstantTimeCompare(existing, []byte(record)) == 1, nil
-}
-
-// validPINRecord reports whether record is one verifyPINImpl can check: a
-// record hashPINImpl writes, with its KDF and costs inside, or one of the
-// first form, a known KDF tag, then a hex salt and a hex hash of 32 bytes each.
-func validPINRecord(record string) bool {
-	if kdf.ValidateRecord(record) == nil {
-		return true
-	}
-	if len(record) != pinHashRecordLen || (record[0] != 'A' && record[0] != 'P') ||
-		record[1] != ':' || record[66] != ':' {
-		return false
-	}
-	_, saltErr := hex.DecodeString(record[2:66])
-	_, hashErr := hex.DecodeString(record[67:])
-	return saltErr == nil && hashErr == nil
 }
 
 // putPINRecord stores tenantID's SO PIN record under key and audits it.
@@ -669,57 +617,9 @@ func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
 
 // verifyPIN checks presentedPIN against the stored hash record using
 // constant-time comparison. The KDF and its costs are read from the record; a
-// record of the first form names only its KDF and is derived at the costs that
-// form always used.
+// record that does not name both is refused.
 func verifyPINImpl(presentedPIN []byte, record string) error {
-	if strings.HasPrefix(record, "v") {
-		if err := kdf.Verify(presentedPIN, record); err != nil {
-			return ErrSOPINInvalid
-		}
-		return nil
-	}
-	if len(record) < 3 {
-		return ErrSOPINInvalid
-	}
-	kdfTag := record[0]
-	rest := record[2:] // skip "X:"
-
-	// Split "saltHex:hashHex".
-	colonIdx := -1
-	for i, c := range rest {
-		if c == ':' {
-			colonIdx = i
-			break
-		}
-	}
-	if colonIdx < 0 {
-		return ErrSOPINInvalid
-	}
-
-	saltHex := rest[:colonIdx]
-	hashHex := rest[colonIdx+1:]
-
-	salt, err := hex.DecodeString(saltHex)
-	if err != nil {
-		return ErrSOPINInvalid
-	}
-	storedHash, err := hex.DecodeString(hashHex)
-	if err != nil {
-		return ErrSOPINInvalid
-	}
-
-	var derived []byte
-	switch kdfTag {
-	case 'P':
-		derived = pbkdf2.Key(presentedPIN, salt, pbkdf2Iterations, pbkdf2KeyLen, sha256.New)
-	case 'A':
-		derived = argon2.IDKey(presentedPIN, salt, argon2idTime, argon2idMemory, argon2idThreads, argon2idKeyLen)
-	default:
-		return ErrSOPINInvalid
-	}
-
-	// Constant-time comparison.
-	if subtle.ConstantTimeCompare(derived, storedHash) != 1 {
+	if err := kdf.Verify(presentedPIN, record); err != nil {
 		return ErrSOPINInvalid
 	}
 	return nil

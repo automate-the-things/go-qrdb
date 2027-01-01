@@ -14,6 +14,7 @@
 package database
 
 import (
+	"context"
 	"errors"
 	"os"
 	"testing"
@@ -22,6 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
 const (
@@ -116,32 +118,93 @@ func TestManager_GetOwned_OwnerOpensItsOwnRecord(t *testing.T) {
 	assert.Equal(t, ownerNodeA, db.Info().OwnerNode)
 }
 
-func TestManager_Provision_RecordsNoOwnerAndOpensOnEveryNode(t *testing.T) {
+// Two nodes over one catalog provision the same local database from their
+// configuration (main's boot provisioning, kept by 2b): the record names no
+// owner, so the second node provisions and serves it too rather than being
+// refused, and a write through either node is not forwarded to the other.
+func TestManager_Provision_LocalDatabaseHasNoOwner(t *testing.T) {
 	a, b, cat, _ := ownedPair(t)
 	ctx := tenantContext("tenant-a")
 	cfg := fileConfig("defaults")
 	cfg.TenantID = "tenant-a"
-	_, err := a.Provision(ctx, cfg)
+	db, err := a.Provision(ctx, cfg)
 	require.NoError(t, err)
+	assert.Empty(t, db.Info().OwnerNode)
 
 	meta, err := cat.Get(ctx, "tenant-a", "defaults")
 	require.NoError(t, err)
 	assert.Empty(t, meta.OwnerNode)
-	db, err := b.Provision(ctx, cfg)
+
+	onB, err := b.Provision(ctx, cfg)
+	require.NoError(t, err, "a second node provisions a configured local database")
+	assert.Empty(t, onB.Info().OwnerNode)
+	_, err = b.GetOwned("defaults", "tenant-a")
+	require.NoError(t, err, "the second node serves it")
+
+	// A later boot provisions it again, idempotently.
+	again, err := a.Provision(ctx, cfg)
+	require.NoError(t, err)
+	assert.Same(t, db, again)
+}
+
+// The system database lives on the replicated store every node holds: with
+// a binding factory that is no RecordBindingResolver, the first node to
+// provision it records no owner, and every other node provisions it too
+// rather than being refused (a cluster's second node could not otherwise
+// start). Any other local database is still recorded as the creator's.
+func TestManager_Provision_SystemDatabaseHasNoOwner(t *testing.T) {
+	a, b, cat, _ := ownedPair(t)
+	ctx := context.Background()
+	cfg := fileConfig(tenantid.System)
+	cfg.TenantID = tenantid.System
+	db, err := a.Provision(ctx, cfg)
+	require.NoError(t, err)
+	assert.Empty(t, db.Info().OwnerNode)
+	meta, err := cat.Get(ctx, tenantid.System, tenantid.System)
+	require.NoError(t, err)
+	assert.Empty(t, meta.OwnerNode)
+
+	_, err = b.Provision(ctx, cfg)
+	require.NoError(t, err, "a second node provisions the system database")
+	assert.Equal(t, ownerNodeA, a.ownerFor(DatabaseConfig{TenantID: "tenant-a", Name: "orders", Backend: BackendPebble}, false))
+}
+
+// A standalone node has no identity and records no owner, provisioned or not.
+func TestManager_Provision_StandaloneRecordsNoOwner(t *testing.T) {
+	mgr := NewManager(nil, t.TempDir())
+	mgr.SetCatalog(newHookCatalog(t))
+	defer func() { _ = mgr.Close() }()
+	cfg := fileConfig("defaults")
+	db, err := mgr.Provision(context.Background(), cfg)
 	require.NoError(t, err)
 	assert.Empty(t, db.Info().OwnerNode)
 }
 
-func TestManager_OwnerFor_RaftAndProvisionedHaveNoOwner(t *testing.T) {
+func TestManager_OwnerFor_RaftPlacedHaveNoOwner(t *testing.T) {
 	mgr := NewManager(nil, t.TempDir())
 	mgr.SetLocalNode(ownerNodeA)
 	defer func() { _ = mgr.Close() }()
 
 	assert.Empty(t, mgr.ownerFor(DatabaseConfig{Backend: BackendRaft}, false))
-	assert.Empty(t, mgr.ownerFor(fileConfig("x"), true))
 	assert.Empty(t, mgr.ownerFor(DatabaseConfig{Backend: BackendPebble, Raft: validRaftConfig(0)}, false))
 	assert.Equal(t, ownerNodeA, mgr.ownerFor(fileConfig("x"), false))
+	assert.Empty(t, mgr.ownerFor(fileConfig("x"), true), "a provisioned local database is held by every node")
+	assert.Equal(t, ownerNodeA, mgr.ownerFor(DatabaseConfig{Backend: BackendObjstore}, true), "a provisioned objstore database has one writer")
 	assert.Equal(t, ownerNodeA, mgr.ownerFor(DatabaseConfig{Backend: BackendPebble}, false))
+}
+
+// A database the binding factory leaves to the replicated fallback store (the
+// system database on a raft-mode node) has no owner, so every replica serves
+// it; one the factory materializes locally is held by the creating node.
+func TestManager_OwnerFor_FallbackStoreHasNoOwner(t *testing.T) {
+	mgr := NewManager(nil, t.TempDir())
+	mgr.SetLocalNode(ownerNodeA)
+	defer func() { _ = mgr.Close() }()
+	f := &recordBindingFactory{bindings: map[string]*Binding{"local": {Kind: BindingLocal}}}
+	require.NoError(t, mgr.SetBackendFactory(f))
+
+	assert.Empty(t, mgr.ownerFor(DatabaseConfig{TenantID: "system", Name: "system", Backend: BackendPebble}, false))
+	assert.Equal(t, ownerNodeA, mgr.ownerFor(DatabaseConfig{TenantID: "acme", Name: "local", Backend: BackendPebble}, false))
 }
 
 func TestManager_OwnerRefusal_RecordWithoutOwnerOpensAnywhere(t *testing.T) {

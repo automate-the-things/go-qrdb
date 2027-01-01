@@ -25,6 +25,7 @@ import (
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/database/databasetest"
+	"github.com/jeremyhahn/go-qrdb/pkg/placement"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
@@ -507,6 +508,160 @@ func TestProvisionDatabases_RetriesTransientNotLeader(t *testing.T) {
 	assert.Equal(t, 3, flaky.calls)
 	_, err := mgr.Get("orders")
 	require.NoError(t, err)
+}
+
+// settlingLookup answers the --sql-database lookup with the catalog read
+// error a node's GetOwned returns while the system shard settles -- a
+// *service.NotLeaderError naming no leader -- for its first failLookups
+// calls, then delegates. TestRollingUpgrade_RollForward_CLI's nodes failed
+// boot this way: the lookup reads the catalog record through Raft.
+type settlingLookup struct {
+	databaseProvisioner
+	lookups     int
+	failLookups int
+}
+
+func (p *settlingLookup) GetOwned(name, tenantID string) (*database.Database, error) {
+	p.lookups++
+	if p.lookups <= p.failLookups {
+		return nil, &database.CatalogReadError{Key: database.CatalogKey(tenantID, name), Err: &service.NotLeaderError{ShardID: 1}}
+	}
+	return p.databaseProvisioner.GetOwned(name, tenantID)
+}
+
+// TestProvisionDatabases_RetriesTheSQLDatabaseLookupWhileSettling proves the
+// --sql-database lookup is retried through the settling window like the
+// writes are, so boot provisions the database instead of failing on the
+// first not-leader answer.
+func TestProvisionDatabases_RetriesTheSQLDatabaseLookupWhileSettling(t *testing.T) {
+	mgr := databasetest.NewManager(nil, t.TempDir(),
+		database.WithDefaults(database.Defaults{RunMode: database.RunModeStandalone, Backend: database.BackendMemory}))
+	t.Cleanup(func() { _ = mgr.Close() })
+	lookup := &settlingLookup{databaseProvisioner: mgr, failLookups: 2}
+
+	require.NoError(t, provisionDatabases(context.Background(), provisionFlags("shop"), lookup, electedLeader{}))
+	assert.Equal(t, 3, lookup.lookups)
+	db, err := mgr.Get("shop")
+	require.NoError(t, err)
+	assert.True(t, db.ProtocolConfig().MySQL)
+}
+
+// remoteOwned answers every configured database, and the --sql-database
+// lookup, with the refusal of a record another member owns
+// (*placement.NotAReplicaError), as Manager.Provision and GetOwned do for a
+// database held on another node.
+type remoteOwned struct {
+	databaseProvisioner
+	provisioned []string
+	updates     int
+}
+
+func (p *remoteOwned) refusal(name string) error {
+	return &placement.NotAReplicaError{TenantID: tenantid.System, Database: name, NodeID: "node-2",
+		Replicas: []placement.Replica{{NodeID: "node-1", RaftAddr: "node-1"}}}
+}
+
+func (p *remoteOwned) Provision(_ context.Context, cfg database.DatabaseConfig) (*database.Database, error) {
+	p.provisioned = append(p.provisioned, cfg.Name)
+	return nil, p.refusal(cfg.Name)
+}
+
+func (p *remoteOwned) GetOwned(name, _ string) (*database.Database, error) {
+	return nil, p.refusal(name)
+}
+
+func (p *remoteOwned) UpdateSQLForTenant(context.Context, string, *database.SQLConfig) error {
+	p.updates++
+	return nil
+}
+
+func (p *remoteOwned) UpdateProtocolForTenant(context.Context, string, database.ProtocolConfig) error {
+	p.updates++
+	return nil
+}
+
+// TestProvisionDatabases_RemotelyOwnedIsProvisioned proves a configured
+// database, and the --sql-database one, that another member owns does not
+// fail this node's boot: each is provisioned on its owner, every configured
+// database is still attempted, and nothing is updated here.
+func TestProvisionDatabases_RemotelyOwnedIsProvisioned(t *testing.T) {
+	f := provisionFlags("shop")
+	f.databases = append(f.databases, qrdbconfig.DatabaseConfig{Name: "ledger", Backend: "memory",
+		SQL: &qrdbconfig.DatabaseSQLConfig{}})
+	p := &remoteOwned{}
+
+	require.NoError(t, provisionDatabases(context.Background(), f, p, electedLeader{}))
+	assert.Equal(t, []string{"orders", "ledger"}, p.provisioned)
+	assert.Zero(t, p.updates, "a database another member owns is updated through its owner, not here")
+}
+
+// TestProvisionDatabases_OtherErrorsStillFailBoot proves the remote-owner
+// case is the only refusal boot passes over.
+// sqlRaceLost finds the --sql-database absent, then loses its provision to
+// another member: an objstore default makes that member its owner, so the
+// create here is refused as remotely owned (*placement.NotAReplicaError).
+type sqlRaceLost struct {
+	remoteOwned
+	sqlProvisioned int
+}
+
+func (p *sqlRaceLost) GetOwned(name, _ string) (*database.Database, error) {
+	return nil, &database.NotFoundError{Name: name}
+}
+
+func (p *sqlRaceLost) Provision(ctx context.Context, cfg database.DatabaseConfig) (*database.Database, error) {
+	if cfg.Name == "shop" {
+		p.sqlProvisioned++
+	}
+	return p.remoteOwned.Provision(ctx, cfg)
+}
+
+// TestProvisionDatabases_SQLDatabaseProvisionedElsewhereMeanwhile proves the
+// --sql-database another member provisions between this node's lookup and
+// its create does not fail boot: the create's remote-owner refusal is passed
+// over as the lookup's is.
+func TestProvisionDatabases_SQLDatabaseProvisionedElsewhereMeanwhile(t *testing.T) {
+	p := &sqlRaceLost{}
+	require.NoError(t, provisionDatabases(context.Background(), provisionFlags("shop"), p, electedLeader{}))
+	assert.Equal(t, 1, p.sqlProvisioned, "the SQL database is created once, and its refusal passed over")
+	assert.Zero(t, p.updates)
+}
+
+// TestProvisionDatabases_SQLDatabaseProvisionFailureStillFailsBoot proves
+// any other refusal of the --sql-database create still fails boot.
+func TestProvisionDatabases_SQLDatabaseProvisionFailureStillFailsBoot(t *testing.T) {
+	refused := errors.New("provision refused")
+	p := &sqlCreateRefused{err: refused}
+	err := provisionDatabases(context.Background(), provisionFlags("shop"), p, electedLeader{})
+	require.ErrorIs(t, err, refused)
+}
+
+type sqlCreateRefused struct {
+	sqlRaceLost
+	err error
+}
+
+func (p *sqlCreateRefused) Provision(_ context.Context, cfg database.DatabaseConfig) (*database.Database, error) {
+	if cfg.Name == "shop" {
+		return nil, p.err
+	}
+	return nil, p.refusal(cfg.Name)
+}
+
+func TestProvisionDatabases_OtherErrorsStillFailBoot(t *testing.T) {
+	refused := errors.New("provision refused")
+	p := &failingProvision{err: refused}
+	err := provisionDatabases(context.Background(), provisionFlags(""), p, electedLeader{})
+	require.ErrorIs(t, err, refused)
+}
+
+type failingProvision struct {
+	databaseProvisioner
+	err error
+}
+
+func (p *failingProvision) Provision(context.Context, database.DatabaseConfig) (*database.Database, error) {
+	return nil, p.err
 }
 
 // TestProvisionDatabases_NonLeaderErrorsDoNotRetry proves a non-transient
