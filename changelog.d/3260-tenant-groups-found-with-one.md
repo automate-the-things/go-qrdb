@@ -6,10 +6,9 @@ Changed:
   them had the tenant's barrier open. Now the first placed node whose barrier is
   open starts the group with itself as the only member. The leader adds the
   other nodes as observers and promotes each once it answers and holds what the
-  leader has applied, until the group has the number of replicas asked for. While
-  the group's nodes run two releases, as in a rolling upgrade, it adds and
-  promotes none, and goes on when they all run one. A group founded by an
-  earlier release goes on from its log. The `RaftHost` interface
+  leader has applied, until the group has the number of replicas asked for. It
+  does so during a rolling upgrade too, on nodes of either release. A group
+  founded by an earlier release goes on from its log. The `RaftHost` interface
   of `pkg/service` no longer has `AddFollowerNode`, and `pkg/server` no longer
   exports `ReplicaRecordReader`. A create returns once the group is founded and
   every replica it asked for, one or several, is a voter, or after 10 seconds
