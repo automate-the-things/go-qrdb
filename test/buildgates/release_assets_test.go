@@ -599,9 +599,38 @@ func TestTheReleaseImageBuildsOnThePinnedBuildKit(t *testing.T) {
 	}
 }
 
+// TestTheReleaseImageIsLoadedOnRequest: every build writes the archive, and
+// RELEASE_IMAGE_LOAD=0 leaves the daemon without the image.
+func TestTheReleaseImageIsLoadedOnRequest(t *testing.T) {
+	for name, tc := range map[string]struct {
+		args []string
+		load int
+	}{
+		"by default":       {nil, 1},
+		"the archive only": {[]string{"RELEASE_IMAGE_LOAD=0"}, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ran, out, err := releaseImageBuild(t, nil, nil, tc.args...)
+			if err != nil {
+				t.Fatalf("make docker-build-release: %v\n%s", err, out)
+			}
+			build := ran[len(ran)-1]
+			if n := strings.Count(build, "--output type=docker,rewrite-timestamp=true "); n != tc.load {
+				t.Errorf("the build loads the image %d times, want %d: %s", n, tc.load, build)
+			}
+			if n := strings.Count(build, "/images/qrdbd-image-1.2.3-alpha.oci.tar,rewrite-timestamp=true "); n != 1 {
+				t.Errorf("the build writes the archive %d times, want once: %s", n, build)
+			}
+			if n := strings.Count(build, "--output "); n != tc.load+1 {
+				t.Errorf("the build has %d outputs, want %d: %s", n, tc.load+1, build)
+			}
+		})
+	}
+}
+
 // imageLegDefects says where ci.yml's two builds of the release image do not
-// stand apart: each builds on a builder no other job or run names, and removes
-// it whatever became of the build.
+// stand apart: each builds on a builder no other job or run names, removes it
+// whatever became of the build, and leaves no image in the runner's daemon.
 func imageLegDefects(body []byte) []string {
 	type workflow struct {
 		Jobs map[string]struct {
@@ -623,6 +652,9 @@ func imageLegDefects(body []byte) []string {
 		for i, s := range job.Steps {
 			if strings.Contains(s.Run, "make docker-build-release") {
 				build = i
+				if !strings.Contains(s.Run, "make docker-build-release RELEASE_IMAGE_LOAD=0 ") {
+					defects = append(defects, "leg "+leg+" loads the image into the daemon")
+				}
 			}
 			if s.Run == "make release-builder-rm" && s.If == "${{ always() }}" {
 				remove = i
@@ -649,13 +681,14 @@ func TestCIsImageLegsStandApart(t *testing.T) {
 	const (
 		name   = "      RELEASE_BUILDER: qrdb-release-${{ github.run_id }}-${{ github.run_attempt }}-"
 		remove = "        if: ${{ always() }}\n        run: make release-builder-rm\n"
-		build  = "          make docker-build-release MODULE_ENV_FILE="
+		build  = "          make docker-build-release RELEASE_IMAGE_LOAD=0 MODULE_ENV_FILE="
 	)
 	for what, edit := range map[string][2]string{
 		"leg a on the shared builder":    {name + "a\n", ""},
 		"leg b on leg a's builder":       {name + "b\n", name + "a\n"},
 		"one builder for every run":      {name + "b\n", "      RELEASE_BUILDER: qrdb-release-b\n"},
-		"another builder for the build":  {build, "          make docker-build-release RELEASE_BUILDER=x MODULE_ENV_FILE="},
+		"another builder for the build":  {build, "          make docker-build-release RELEASE_IMAGE_LOAD=0 RELEASE_BUILDER=x MODULE_ENV_FILE="},
+		"the image in the daemon":        {build, "          make docker-build-release MODULE_ENV_FILE="},
 		"a builder kept after a failure": {remove, "        run: make release-builder-rm\n"},
 		"a builder never removed":        {remove, "        if: ${{ always() }}\n        run: 'true'\n"},
 	} {

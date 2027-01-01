@@ -128,7 +128,8 @@ file holding it fails. `make test-repro-compare` (a lint gate) pins this.
 
 `docker-build-release` loads the image into the daemon as `qrdbd:<version>`
 and writes the same build to `dist-image/qrdbd-image-<version>.oci.tar`
-(`RELEASE_IMAGE_DIR` replaces the directory). It builds on the buildx builder
+(`RELEASE_IMAGE_DIR` replaces the directory). `RELEASE_IMAGE_LOAD=0` writes
+the archive and loads nothing. It builds on the buildx builder
 `RELEASE_BUILDER` names, which it creates on a BuildKit pinned by digest and
 keeps for later builds; a builder of that name on another BuildKit is refused,
 since image digests are comparable between builds on one BuildKit version. It

@@ -2838,12 +2838,14 @@ test-deps-check:
 
 # docker-build-release builds the release image with the module-credential
 # prelude, loads it into the daemon as qrdbd:$(BUILD_VERSION) and writes the
-# same build to $(RELEASE_IMAGE_ARCHIVE), an OCI archive. Its stamps, created
-# time and layer times are the commit's (docs/plans/2783.md); no provenance,
-# which records the build's own time. It builds on RELEASE_BUILDER alone, never
-# on BUILDX_BUILDER: the BuildKit version decides the layers' compressed bytes.
+# same build to $(RELEASE_IMAGE_ARCHIVE), an OCI archive; RELEASE_IMAGE_LOAD=0
+# writes the archive alone. Its stamps, created time and layer times are the
+# commit's (docs/plans/2783.md); no provenance, which records the build's own
+# time. It builds on RELEASE_BUILDER alone, never on BUILDX_BUILDER: the
+# BuildKit version decides the layers' compressed bytes.
 RELEASE_IMAGE_DIR      ?= dist-image
 RELEASE_IMAGE_ARCHIVE   = $(RELEASE_IMAGE_DIR)/qrdbd-image-$(BUILD_VERSION).oci.tar
+RELEASE_IMAGE_LOAD     ?= 1
 RELEASE_BUILDKIT       := moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
 RELEASE_BUILDER        ?= qrdb-release-v0.35.2
 
@@ -2877,7 +2879,7 @@ docker-build-release: release-builder
 	mkdir -p '$(RELEASE_IMAGE_DIR)'; \
 	docker buildx build --builder '$(RELEASE_BUILDER)' \
 	  --provenance=false --sbom=false \
-	  --output type=docker,rewrite-timestamp=true \
+	  $(if $(filter-out 0,$(RELEASE_IMAGE_LOAD)),--output type=docker$(DEVCACHE_COMMA)rewrite-timestamp=true) \
 	  --output 'type=oci,dest=$(RELEASE_IMAGE_ARCHIVE),rewrite-timestamp=true' \
 	  --secret id=gomodauth,env=GOMODAUTH \
 	  --build-arg BUILD_VERSION=$(BUILD_VERSION) \
