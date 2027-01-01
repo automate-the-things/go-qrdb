@@ -195,7 +195,7 @@ def main():
     rest = re.sub(r"\n  supersede:\n.*?(?=\n  [a-z][a-z0-9-]*:\n)", "\n", src, flags=re.S).split("\njobs:\n", 1)[1]
     check(re.search(r"\n    needs:[^\n]*supersede", rest) is None and "needs.supersede" not in rest,
           "S7 nothing needs the job")
-    check(re.search(r"\n    needs: \[scope, review(, runner)?\]\n", job(src, "gate")) is not None, "S8 the gate needs exactly scope and review (v5.20.0: and the route)")
+    check(re.search(r"\n    needs: \[scope, review(, runner(, norunner)?)?\]\n", job(src, "gate")) is not None, "S8 the gate needs exactly scope and review (v5.20.0: and the route)")
     # v5.12.18: a workflow group came, but a `labeled` run stays out of
     # every shared group (v5.9.4); code-review-v51218-tests.py evaluates it.
     wg = re.search(r"^concurrency:\n  group: (.*)$", src, re.M)
