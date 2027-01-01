@@ -999,6 +999,11 @@ func (g *Gate) Supports(raftAddr string, feature feature.Feature) bool {
 // deliberately ignores (see its doc comment) specifically because a FUTURE
 // membership change could undo it, and admission on the join path is where
 // that undoing is refused, not discovered later at apply time.
+//
+// A refusal that rests on the per-group check alone, for a committed
+// system-shard member and a shard other than the system shard, also answers
+// FeatureUnused() true (see unusedFeatureError). It is a refusal all the same
+// to every caller that does not ask.
 func (g *Gate) AdmitReplica(shardID uint64, raftAddr string) error {
 	_, err := g.AdmitReplicaAt(shardID, raftAddr)
 	return err
@@ -1458,18 +1463,40 @@ func (g *Gate) AdmitReplicaAt(shardID uint64, raftAddr string) (ConfigBinding, e
 	if err != nil {
 		return ConfigBinding{}, err
 	}
+	var refused *UnsupportedReplicaError
 	for _, f := range g.features {
-		if !g.Activated(f) && !slices.Contains(decided, f) && !g.decide(shardID, f, false) {
+		bound := g.Activated(f) || slices.Contains(decided, f)
+		if !bound && !g.decide(shardID, f, false) || supports(raftAddr, f) {
 			continue
 		}
-		if !supports(raftAddr, f) {
-			return ConfigBinding{}, &UnsupportedReplicaError{ShardID: shardID, Address: raftAddr, Feature: f}
+		if refused == nil {
+			refused = &UnsupportedReplicaError{ShardID: shardID, Address: raftAddr, Feature: f}
 		}
+		if bound {
+			return ConfigBinding{}, refused
+		}
+	}
+	if refused != nil {
+		if shardID != g.systemShard && g.isSystemMember(raftAddr) {
+			return ConfigBinding{}, &unusedFeatureError{refused}
+		}
+		return ConfigBinding{}, refused
 	}
 	if shardID != g.systemShard {
 		return ConfigBinding{}, nil
 	}
 	return binding, nil
+}
+
+// isSystemMember reports whether the node at raftAddr is a committed replica
+// or witness of the system shard, a member every activation waits for. A
+// membership that cannot be read answers false.
+func (g *Gate) isSystemMember(raftAddr string) bool {
+	system, err := g.members.GroupMembership(g.systemShard)
+	if err != nil {
+		return false
+	}
+	return slices.ContainsFunc(committedMembers(system), func(m committedMember) bool { return m.addr == raftAddr })
 }
 
 // admitRelease refuses the node at raftAddr when its live advertisement

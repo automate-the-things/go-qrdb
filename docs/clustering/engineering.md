@@ -502,7 +502,13 @@ func HostMembership(h ShardMembershipReader) MembershipSource
   a group's leader before it adds a placed replica
   (`pkg/server/raft_promoter.go`); the placement scheduler drops refused candidates
   (`placement.WithReplicaFilter`, wired in `lifecycle.BuildServices`). A refusal
-  is REST 409 and gRPC/QUIC `FailedPrecondition`.
+  is REST 409 and gRPC/QUIC `FailedPrecondition`. The check covers every
+  activated feature, every feature decided activated, and every feature the
+  group's present members all support. The leader that adds a placed replica
+  sets the last of these aside when the node is a committed member of the
+  system shard: a group founded on one node of the newer release supports all
+  of that release's features, and uses none before its activation, which waits
+  for that node too.
 - **Release admission.** On the system shard, `AdmitReplicaAt` compares the
   candidate's announced releases with every committed member's live or
   recorded release (`__sys:cluster/features/releases/`), read afresh from the

@@ -16,7 +16,10 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,6 +29,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/raftharness"
@@ -130,10 +134,44 @@ func (noActivations) Get(context.Context, string) ([]byte, error) {
 	return nil, errors.New("key not found")
 }
 
+// decidedActivation is a system store in which feature is decided activated,
+// its activation is not recorded yet, and node told was told of it.
+type decidedActivation struct {
+	noActivations
+	feature feature.Feature
+	told    uint64
+}
+
+func (d decidedActivation) records() map[string]string {
+	return map[string]string{
+		featuregate.DecisionPrefix + string(d.feature):                                    fmt.Sprintf(`{"feature":%q,"state":%q,"decided_by":1}`, d.feature, featuregate.DecisionActivated),
+		featuregate.ToldPrefix + string(d.feature) + "/" + strconv.FormatUint(d.told, 10): "",
+	}
+}
+
+func (d decidedActivation) ListAll(_ context.Context, prefix string) ([]string, error) {
+	var keys []string
+	for key := range d.records() {
+		if strings.HasPrefix(key, prefix) {
+			keys = append(keys, key)
+		}
+	}
+	return keys, nil
+}
+
+func (d decidedActivation) Get(ctx context.Context, key string) ([]byte, error) {
+	if value, ok := d.records()[key]; ok {
+		return []byte(value), nil
+	}
+	return d.noActivations.Get(ctx, key)
+}
+
 // TestRaftPromoter_AddObserver pins what the leader of a founded group does
 // for a placed replica: it commits it as a non-voter under the identity its
 // host has in the cluster. A host the cluster does not know, and one that does
-// not advertise every feature the group uses, are refused and change nothing.
+// not advertise a feature decided activated, are refused and change nothing. A
+// host that lacks only features which are not activated is added: the cluster
+// runs two releases, and the group was founded on the newer one.
 func TestRaftPromoter_AddObserver(t *testing.T) {
 	c := raftharness.NewCluster(t, 2)
 	leader := c.Hosts[0]
@@ -159,27 +197,33 @@ func TestRaftPromoter_AddObserver(t *testing.T) {
 		return m
 	}
 
-	gate, err := featuregate.New(featuregate.Config{
-		Self:          featuregate.Self{ReplicaID: 1},
-		SystemShardID: shard.ShardKV,
-		Members: staticGroups{
-			shard.ShardKV: {ConfigChangeID: 1, Replicas: map[uint64]string{1: c.Addrs[0], 2: c.Addrs[1]}},
-			groupShard:    {ConfigChangeID: 1, Replicas: map[uint64]string{1: c.Addrs[0]}},
-		},
-	})
-	if err != nil {
-		t.Fatalf("featuregate.New: %v", err)
+	// startGate starts the founder's gate over kv; node 2 advertises nothing.
+	startGate := func(kv featuregate.ActivationKV) *featuregate.Gate {
+		t.Helper()
+		gate, err := featuregate.New(featuregate.Config{
+			Self:          featuregate.Self{ReplicaID: 1},
+			SystemShardID: shard.ShardKV,
+			Members: staticGroups{
+				shard.ShardKV: {ConfigChangeID: 1, Replicas: map[uint64]string{1: c.Addrs[0], 2: c.Addrs[1]}},
+				groupShard:    {ConfigChangeID: 1, Replicas: map[uint64]string{1: c.Addrs[0]}},
+			},
+		})
+		if err != nil {
+			t.Fatalf("featuregate.New: %v", err)
+		}
+		t.Cleanup(func() { _ = gate.Close() })
+		if err := gate.Start(ctx, kv, staticAdverts{
+			{NodeID: 1, Address: c.Addrs[0], Features: featuregate.SupportedNames()},
+			{NodeID: 2, Address: c.Addrs[1]},
+		}); err != nil {
+			t.Fatalf("gate.Start: %v", err)
+		}
+		return gate
 	}
-	t.Cleanup(func() { _ = gate.Close() })
-	if err := gate.Start(ctx, noActivations{}, staticAdverts{
-		{NodeID: 1, Address: c.Addrs[0], Features: featuregate.SupportedNames()},
-		{NodeID: 2, Address: c.Addrs[1]},
-	}); err != nil {
-		t.Fatalf("gate.Start: %v", err)
-	}
+	decided := startGate(decidedActivation{feature: featuregate.TenantUndo, told: 2})
 	var unsupported *featuregate.UnsupportedReplicaError
-	if err := newRaftPromoter(leader, gate).addObserver(ctx, groupShard, 2, c.Addrs[1]); !errors.As(err, &unsupported) {
-		t.Fatalf("addObserver of a node that advertises nothing = %v, want *featuregate.UnsupportedReplicaError", err)
+	if err := newRaftPromoter(leader, decided).addObserver(ctx, groupShard, 2, c.Addrs[1]); !errors.As(err, &unsupported) {
+		t.Fatalf("addObserver of a node without a feature decided activated = %v, want *featuregate.UnsupportedReplicaError", err)
 	}
 	var unknown *service.MemberIdentityError
 	if err := newRaftPromoter(leader, nil).addObserver(ctx, groupShard, 3, "127.0.0.1:9"); !errors.As(err, &unknown) {
@@ -187,8 +231,12 @@ func TestRaftPromoter_AddObserver(t *testing.T) {
 	}
 	requireMembers(1, 0)
 
-	if err := newRaftPromoter(leader, nil).addObserver(ctx, groupShard, 2, c.Addrs[1]); err != nil {
-		t.Fatalf("addObserver: %v", err)
+	twoReleases := startGate(noActivations{})
+	if err := twoReleases.AdmitReplica(groupShard, c.Addrs[1]); !errors.As(err, &unsupported) {
+		t.Fatalf("AdmitReplica = %v, want the refusal every other way to add a replica gets", err)
+	}
+	if err := newRaftPromoter(leader, twoReleases).addObserver(ctx, groupShard, 2, c.Addrs[1]); err != nil {
+		t.Fatalf("addObserver of a node that lacks only features not activated: %v", err)
 	}
 	if m := requireMembers(1, 1); m.observers[2] != c.Addrs[1] {
 		t.Fatalf("observers = %v, want replica 2 at %s", m.observers, c.Addrs[1])
