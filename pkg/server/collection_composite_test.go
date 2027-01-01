@@ -1196,7 +1196,9 @@ func TestSQLiteGateOf(t *testing.T) {
 func TestTenantRecordQuotas(t *testing.T) {
 	store := newCountingTenantStore(4)
 	store.add(&tenant.TenantInfo{ID: "bare"})
-	quotas := tenantRecordQuotas{svc: store}
+	// Only the TenantServicer methods stay visible, as on the seal-disabled
+	// tenant service, so the limits come from the tenant's record.
+	quotas := tenant.QuotasOf(struct{ tenant.TenantServicer }{store})
 	if got, err := quotas.Quotas(t.Context(), "acme"); err != nil || got.MaxCollections != 4 {
 		t.Fatalf("Quotas(acme) = %+v, %v; want the record's limits", got, err)
 	}
