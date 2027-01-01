@@ -27,11 +27,11 @@ import (
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire"
 )
 
-// runCosign creates a log two parties must cosign, hands in their lines one
+// RunCosign creates a log two parties must cosign, hands in their lines one
 // at a time, and requires every head to report what is stored: short of the
 // threshold after one, met after both, and still answered as the newest
 // cosigned checkpoint once a later one has no cosignature.
-func runCosign(ctx context.Context, t *testing.T, c transport.VlogClient) {
+func RunCosign(ctx context.Context, t *testing.T, c transport.VlogClient) {
 	t.Helper()
 	const log = "cosigned"
 	w1, w2 := servicetest.NewCosigner(t, "w1.example.com"), servicetest.NewCosigner(t, "w2.example.com")
