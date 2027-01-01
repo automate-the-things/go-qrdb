@@ -324,7 +324,7 @@ func (s *Service) admitCaller(w http.ResponseWriter, r *http.Request, method str
 		refuse(w, http.StatusForbidden, "node identity mismatch")
 		return nil, node, false
 	}
-	if err := auth.EnforceRevocation(r.Context(), s.cfg.Revocation, leaf); err != nil {
+	if err := s.checkRevocation(r.Context(), leaf); err != nil {
 		s.cfg.Logger.Warn("node request refused by the revocation policy",
 			slog.String("node", node.String()), slog.String("error", err.Error()))
 		if errors.Is(err, auth.ErrCertificateRevoked) {
@@ -344,6 +344,24 @@ func (s *Service) admitCaller(w http.ResponseWriter, r *http.Request, method str
 		return nil, node, false
 	}
 	return leaf, node, true
+}
+
+// checkRevocation returns nil only for a certificate the revocation state
+// answered for and does not list. auth.EnforceRevocation admits a caller while
+// that state is sealed, for listeners that serve nothing then; these requests
+// are answered in the sealed window.
+func (s *Service) checkRevocation(ctx context.Context, leaf *x509.Certificate) error {
+	if s.cfg.Revocation == nil {
+		return nil
+	}
+	revoked, err := s.cfg.Revocation.IsCertRevoked(ctx, leaf)
+	switch {
+	case err != nil:
+		return &auth.RevocationCheckError{Err: err}
+	case revoked:
+		return auth.ErrCertificateRevoked
+	}
+	return nil
 }
 
 // verifyChain checks that the caller's certificate chains to the cluster

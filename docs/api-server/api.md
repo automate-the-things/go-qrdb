@@ -234,7 +234,9 @@ node; see [../clustering/architecture.md](../clustering/architecture.md#the-node
 Both node-to-node routes are also answered while the member's barrier is
 sealed. `GET /v1/cluster/formation` then answers as on an open member: whether
 the node is in a cluster, or 503 when it cannot tell, so that a node that asks
-before it founds a cluster does not take a sealed member for none.
+before it founds a cluster does not take a sealed member for none. The
+revocations are behind the barrier, so a sealed member also answers 503 to a
+certificate whose revocation status it did not read shortly before.
 `POST /v1/cluster/introduction` writes nothing: an introduction an open member
 would take is answered with 503, and the waiting node asks the next member.
 

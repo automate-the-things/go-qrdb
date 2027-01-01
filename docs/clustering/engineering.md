@@ -119,7 +119,8 @@ through `lifecycle.NodeServiceOptions` and `lifecycle.IntroduceWaitingNode`.
 - The revocations come from the authentication middleware's checker. A node with
   authentication disabled reads them from its certificate store on every request.
   A node with neither, which is one with authentication and the seal both
-  disabled, does not register the routes and logs why.
+  disabled, does not register the routes and logs why. A status that cannot be
+  read is refused with 503, also while the barrier is sealed.
 - The waiting node checks the member the same way: the server certificate must
   chain to the cluster CA, match the host name and carry a node SPIFFE ID of the
   trust domain that the node's own certificate names. A member whose REST

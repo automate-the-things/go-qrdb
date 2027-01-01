@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/internal/nodeintro"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/spiffe"
 	"github.com/jeremyhahn/go-qrdb/pkg/cert"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
@@ -121,8 +122,16 @@ func memberWithCertStore(t *testing.T) *lifecycle.Node {
 // composition returns for it and with extra, and returns its admin URL.
 func serveNodeService(t *testing.T, n *lifecycle.Node, pki introductionPKI, extra ...server.ServerOption) string {
 	t.Helper()
+	return serveNodeServiceWith(t, n, pki, nil, extra...)
+}
+
+// serveNodeServiceWith is serveNodeService with a revocation checker, as a node
+// with an authentication middleware has one.
+func serveNodeServiceWith(t *testing.T, n *lifecycle.Node, pki introductionPKI, revocation auth.RevocationChecker, extra ...server.ServerOption) string {
+	t.Helper()
 	opts := lifecycle.NodeServiceOptions(lifecycle.NodeServiceConfig{
-		Services: n, ReplicaID: 1, TrustDomain: "qrdb.cluster", CACertPool: pki.pool, Logger: slog.New(slog.DiscardHandler),
+		Services: n, ReplicaID: 1, TrustDomain: "qrdb.cluster", CACertPool: pki.pool, Revocation: revocation,
+		Logger: slog.New(slog.DiscardHandler),
 	})
 	if len(opts) != 1 {
 		t.Fatalf("NodeServiceOptions = %d options, want the service's", len(opts))
@@ -271,9 +280,31 @@ func (p barrierProbe) IsSealed() bool {
 	return err != nil || status.Sealed
 }
 
-// A member whose barrier is sealed still says that it is in a cluster, and
-// takes no introduction: nothing is written for a node it would otherwise
-// advertise.
+// A member whose barrier is sealed cannot read the revocations, and answers no
+// node whose certificate it has not checked before.
+func TestNodeIntroduction_SealedRevocationsAnswerNobody(t *testing.T) {
+	n := memberWithCertStore(t)
+	pki := newIntroductionPKI(t)
+	url := serveNodeServiceWith(t, n, pki, cert.NewRevocationCache(n.CertProv, time.Hour), server.WithSealedWindowProbe(barrierProbe{n}))
+	ctx, cancel := context.WithTimeout(context.Background(), introTimeout)
+	defer cancel()
+	if err := n.Barrier.BarrierSeal(ctx); err != nil {
+		t.Fatalf("BarrierSeal: %v", err)
+	}
+	client := nodeintro.NewClient(pki.waiting, pki.pool)
+	_, formation := client.Formation(ctx, url)
+	_, introduction := client.Introduce(ctx, url, nodeintro.Introduction{ReplicaID: 2, Address: waitingRaftAddr, ReleaseVersion: release.Version()})
+	for route, err := range map[string]error{"formation": formation, "introduction": introduction} {
+		var refused *nodeintro.StatusError
+		if !errors.As(err, &refused) || refused.Status != http.StatusServiceUnavailable || refused.Reason != "certificate revocation status unavailable" {
+			t.Errorf("%s with the revocations sealed = %v, want status 503 for them", route, err)
+		}
+	}
+}
+
+// A member whose barrier is sealed still says that it is in a cluster to a node
+// whose certificate it has checked, and takes no introduction: nothing is
+// written for a node it would otherwise advertise.
 func TestNodeIntroduction_SealedWindowWritesNothing(t *testing.T) {
 	n := memberWithCertStore(t)
 	pki := newIntroductionPKI(t)
@@ -282,14 +313,17 @@ func TestNodeIntroduction_SealedWindowWritesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	admit(t, n, cluster.MemberIdentityFromCertificate(leaf))
-	url := serveNodeService(t, n, pki, server.WithSealedWindowProbe(barrierProbe{n}))
+	url := serveNodeServiceWith(t, n, pki, cert.NewRevocationCache(n.CertProv, time.Hour), server.WithSealedWindowProbe(barrierProbe{n}))
 	ctx, cancel := context.WithTimeout(context.Background(), introTimeout)
 	defer cancel()
+	client := nodeintro.NewClient(pki.waiting, pki.pool)
+	if _, err := client.Formation(ctx, url); err != nil {
+		t.Fatalf("Formation while the barrier is open: %v", err)
+	}
 	if err := n.Barrier.BarrierSeal(ctx); err != nil {
 		t.Fatalf("BarrierSeal: %v", err)
 	}
 
-	client := nodeintro.NewClient(pki.waiting, pki.pool)
 	if answer, err := client.Formation(ctx, url); err != nil || !answer.InCluster {
 		t.Errorf("Formation of a sealed member = %+v, %v; want that it is in a cluster", answer, err)
 	}
