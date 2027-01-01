@@ -495,10 +495,6 @@ func (s *BatchService) execute(ctx context.Context, ops []Op, proposeCmd func(cm
 		}
 	}
 
-	if err := sqlOpsWriteAllowed(s.host, s.shardID, ops); err != nil {
-		return nil, err
-	}
-
 	// Collect and execute write operations through Raft consensus.
 	var writeOps [][]byte
 	for _, op := range ops {
@@ -516,6 +512,9 @@ func (s *BatchService) execute(ctx context.Context, ops []Op, proposeCmd func(cm
 		cmd, encErr := protocol.EncodeBatchFlags(writeOps, uniqueCheckFlags(s.host, s.shardID))
 		if encErr != nil {
 			return nil, &EncodeRequestError{Err: encErr}
+		}
+		if err := sqlOpsWriteAllowed(s.host, s.shardID, ops); err != nil {
+			return nil, err
 		}
 		result, err := proposeCmd(cmd)
 		if err != nil {
@@ -656,13 +655,12 @@ func (s *BatchService) ExecuteEntity(ctx context.Context, req *BatchEntityReques
 	if req.ShardID != 0 {
 		shardID = req.ShardID
 	}
-	if err := sqlEntityOpsWriteAllowed(s.host, shardID, req.Ops); err != nil {
-		return nil, err
-	}
-
 	cmd, encErr := protocol.EncodeBatchFlags(encodedOps, uniqueCheckFlags(s.host, shardID))
 	if encErr != nil {
 		return nil, &EncodeRequestError{Err: encErr}
+	}
+	if err := sqlEntityOpsWriteAllowed(s.host, shardID, req.Ops); err != nil {
+		return nil, err
 	}
 
 	result, err := propose(ctx, s.host, shardID, cmd)

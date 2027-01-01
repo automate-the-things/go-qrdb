@@ -16,11 +16,15 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
+	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
+	quicraftproto "github.com/jeremyhahn/go-quicraft/pkg/proto"
 
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm/kv"
@@ -31,6 +35,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/statemachine"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
+	"github.com/jeremyhahn/go-qrdb/pkg/vector"
 	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
 )
 
@@ -172,6 +177,8 @@ type MVCCKVService struct {
 	// keyspace (WithDedicatedKeyspace); only then is the empty compaction
 	// prefix a database's.
 	dedicatedKeyspace bool
+
+	sqlData sqlDataRecord
 }
 
 // MVCCKVServiceOption configures an MVCCKVService.
@@ -275,15 +282,15 @@ func (s *MVCCKVService) KeepsRevisionHistory() bool {
 // Put stores a key-value pair through Raft consensus with MVCC revision
 // tracking. The value is stored with a zero lease ID.
 func (s *MVCCKVService) Put(ctx context.Context, key string, value []byte) error {
-	if err := sqlKeyWriteAllowed(s.host, s.shardID, key); err != nil {
-		return err
-	}
 	cmd, encErr := protocol.EncodeMVCCPut([]byte(key), value, 0)
 	if encErr != nil {
 		return &EncodeRequestError{Err: encErr}
 	}
 	if cmd, encErr = upgradeProbeCommand(s.host, s.shardID, key, value, cmd); encErr != nil {
 		return &EncodeRequestError{Err: encErr}
+	}
+	if err := sqlKeyWriteAllowed(s.host, s.shardID, key); err != nil {
+		return err
 	}
 	result, err := propose(ctx, s.host, s.shardID, cmd)
 	if err != nil {
@@ -307,12 +314,12 @@ func (s *MVCCKVService) Put(ctx context.Context, key string, value []byte) error
 // A declined write is a successful application reporting kv.ResultNotStored, so
 // losing the race never stalls consensus.
 func (s *MVCCKVService) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
-	if err := sqlKeyWriteAllowed(s.host, s.shardID, key); err != nil {
-		return false, err
-	}
 	cmd, encErr := protocol.EncodeMVCCPutIfAbsent([]byte(key), value, 0)
 	if encErr != nil {
 		return false, &EncodeRequestError{Err: encErr}
+	}
+	if err := sqlKeyWriteAllowed(s.host, s.shardID, key); err != nil {
+		return false, err
 	}
 	result, err := propose(ctx, s.host, s.shardID, cmd)
 	if err != nil {
@@ -345,21 +352,14 @@ func (s *MVCCKVService) CompareAndDelete(ctx context.Context, key string, expect
 // still equals expected, evaluated inside the state machine. See
 // KVService.CompareAndSwap.
 func (s *MVCCKVService) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
-	if err := sqlKeyWriteAllowed(s.host, s.shardID, key); err != nil {
-		return false, err
-	}
 	cmd, err := protocol.EncodeCompareAndSwap([]byte(key), expected, next)
 	if err != nil {
 		return false, &EncodeRequestError{Err: err}
 	}
-	result, err := propose(ctx, s.host, s.shardID, cmd)
-	if err != nil {
-		return false, translateProposeError(err)
+	if stores, err := s.sqlData.admitSwap(ctx, s.host, s.shardID, key, expected, s.Get); err != nil || !stores {
+		return false, err
 	}
-	if resultErr := checkResultError(result); resultErr != nil {
-		return false, resultErr
-	}
-	return result.Value == protocol.ResultSwapped, nil
+	return proposeSwap(ctx, s.host, s.shardID, cmd)
 }
 
 // Get retrieves the latest value for a key with a linearizable read.
@@ -563,12 +563,12 @@ func (s *MVCCKVService) ScanStale(ctx context.Context, prefix string) (map[strin
 // through Raft consensus with MVCC revision tracking. The value is stored
 // with a zero lease ID.
 func (s *MVCCKVService) PutWithMode(ctx context.Context, key string, value []byte, mode writemode.Mode) error {
-	if err := sqlKeyWriteAllowed(s.host, s.shardID, key); err != nil {
-		return err
-	}
 	cmd, encErr := protocol.EncodeMVCCPut([]byte(key), value, 0)
 	if encErr != nil {
 		return &EncodeRequestError{Err: encErr}
+	}
+	if err := sqlKeyWriteAllowed(s.host, s.shardID, key); err != nil {
+		return err
 	}
 	result, err := proposeWithMode(ctx, s.host, s.shardID, cmd, mode)
 	if err != nil {
@@ -698,12 +698,12 @@ func (s *MVCCKVService) ExistsWithConsistency(ctx context.Context, key string, o
 // on a state machine that keeps no revision history, the key, value and
 // lease it wrote (see leasedPutResult).
 func (s *MVCCKVService) PutWithLease(ctx context.Context, key string, value []byte, leaseID int64) (*KeyValue, error) {
-	if err := sqlKeyWriteAllowed(s.host, s.shardID, key); err != nil {
-		return nil, err
-	}
 	cmd, encErr := protocol.EncodeMVCCPut([]byte(key), value, leaseID)
 	if encErr != nil {
 		return nil, &EncodeRequestError{Err: encErr}
+	}
+	if err := sqlKeyWriteAllowed(s.host, s.shardID, key); err != nil {
+		return nil, err
 	}
 	result, err := propose(ctx, s.host, s.shardID, cmd)
 	if err != nil {
@@ -720,12 +720,12 @@ func (s *MVCCKVService) PutWithLease(ctx context.Context, key string, value []by
 // the specified write durability through Raft consensus. Returns what
 // PutWithLease returns.
 func (s *MVCCKVService) PutWithLeaseAndMode(ctx context.Context, key string, value []byte, leaseID int64, mode writemode.Mode) (*KeyValue, error) {
-	if err := sqlKeyWriteAllowed(s.host, s.shardID, key); err != nil {
-		return nil, err
-	}
 	cmd, encErr := protocol.EncodeMVCCPut([]byte(key), value, leaseID)
 	if encErr != nil {
 		return nil, &EncodeRequestError{Err: encErr}
+	}
+	if err := sqlKeyWriteAllowed(s.host, s.shardID, key); err != nil {
+		return nil, err
 	}
 	result, err := proposeWithMode(ctx, s.host, s.shardID, cmd, mode)
 	if err != nil {
@@ -1013,12 +1013,6 @@ func (s *MVCCKVService) MovePrefix(ctx context.Context, req *MovePrefixRequest) 
 		// Nothing was proposed: the refusal is proven not stored.
 		return 0, markNotStored(&feature.NotActiveError{Feature: featuregate.PrefixMove, ShardID: s.shardID})
 	}
-	if err := sqlMoveWriteAllowed(s.host, s.shardID, req.Dst); err != nil {
-		return 0, err
-	}
-	if err := sqlOpsWriteAllowed(s.host, s.shardID, req.Ops); err != nil {
-		return 0, err
-	}
 	ops := make([][]byte, len(req.Ops))
 	for i, op := range req.Ops {
 		encoded, err := encodeServiceOp(Op{Type: op.Type, Key: op.Key, Value: op.Value, LeaseID: op.LeaseID})
@@ -1035,10 +1029,39 @@ func (s *MVCCKVService) MovePrefix(ctx context.Context, req *MovePrefixRequest) 
 		}
 		compares[i] = encoded
 	}
-	cmd, encErr := protocol.EncodeMVCCMovePrefix([]byte(req.Src), []byte(req.Dst), req.ExpectedKeys, ops, compares)
-	if encErr != nil {
-		return 0, &EncodeRequestError{Err: encErr}
+	// command encodes the move of expected keys, pinned to the source keys
+	// named: each must still be live when the move applies.
+	command := func(expected int64, pinned []string) ([]byte, error) {
+		all := slices.Clip(compares)
+		for _, key := range pinned {
+			live, err := protocol.EncodeCompare([]byte(key), byte(CompareVersion), byte(CompareGreater), nil, 0, 0, 0)
+			if err != nil {
+				return nil, &EncodeRequestError{Err: err}
+			}
+			all = append(all, live)
+		}
+		cmd, err := protocol.EncodeMVCCMovePrefix([]byte(req.Src), []byte(req.Dst), expected, ops, all)
+		if err != nil {
+			return nil, &EncodeRequestError{Err: err}
+		}
+		return cmd, nil
 	}
+	cmd, err := command(req.ExpectedKeys, nil)
+	if err != nil {
+		return 0, err
+	}
+	if !sqlDataSupported || !canHoldSQLData(req.Dst) || writesSQLData(req.Ops) {
+		if err := sqlOpsWriteAllowed(s.host, s.shardID, req.Ops); err != nil {
+			return 0, err
+		}
+		return s.proposeMove(ctx, cmd)
+	}
+	return s.moveWithSQLCheck(ctx, req, cmd, command)
+}
+
+// proposeMove proposes cmd, an encoded prefix move, and returns the revision
+// it committed at.
+func (s *MVCCKVService) proposeMove(ctx context.Context, cmd []byte) (int64, error) {
 	result, err := propose(ctx, s.host, s.shardID, cmd)
 	if err != nil {
 		return 0, translateProposeError(err)
@@ -1047,6 +1070,118 @@ func (s *MVCCKVService) MovePrefix(ctx context.Context, req *MovePrefixRequest) 
 		return 0, resultErr
 	}
 	return int64(result.Value), nil //nolint:gosec // G115: the engine answers a revision, a non-negative int64
+}
+
+const (
+	// maxPinnedMoveKeys and maxPinnedMoveBytes bound the source keys a move
+	// lists and pins, and the command that carries them: half a Raft entry.
+	maxPinnedMoveKeys  = 4096
+	maxPinnedMoveBytes = int(quicraftproto.MaxEntrySize) / 2
+
+	// maxMoveChecks bounds how often a move lists its source again after a
+	// listed key went away.
+	maxMoveChecks = 3
+)
+
+// moveWithSQLCheck proposes cmd, the move req asks for, whose destination can
+// hold SQL data. It asks the host for SQL data only when a moved key becomes
+// a SQL key. cmd encoded for other counts and pinned keys is command's.
+//
+// Once the host admits SQL data there is nothing to find out. Before that the
+// service lists the source, and when no listed key becomes a SQL key it
+// proposes the move pinned to the listed keys. The state machine then moves
+// the keys only if each listed one is live and there are exactly as many live
+// keys as were listed, so it moves the listed keys and no other. It decides
+// that in the same apply that moves them, on a standalone node and on every
+// replica of a group alike: a key written to the source after the listing
+// refuses the move and is never moved unchecked.
+//
+// A source with more keys than a command can pin, or one that keeps losing
+// keys, counts as one that holds SQL data.
+func (s *MVCCKVService) moveWithSQLCheck(ctx context.Context, req *MovePrefixRequest, cmd []byte, command func(expected int64, pinned []string) ([]byte, error)) (int64, error) {
+	var refused error
+	if !s.sqlData.decidesFirst(s.host) {
+		if refused = s.sqlData.admit(s.host, s.shardID); refused == nil {
+			return s.proposeMove(ctx, cmd)
+		}
+	}
+	for range maxMoveChecks {
+		keys, whole, err := s.moveSourceKeys(ctx, req.Src)
+		if err != nil {
+			return 0, markNotStored(err)
+		}
+		if !whole {
+			break
+		}
+		if int64(len(keys)) != req.ExpectedKeys {
+			return 0, s.refuseMove(ctx, req, int64(len(keys)), command)
+		}
+		if slices.ContainsFunc(keys, func(key string) bool { return isSQLDataKey(req.Dst + key[len(req.Src):]) }) {
+			break
+		}
+		pinned, err := command(req.ExpectedKeys, keys)
+		if err != nil {
+			return 0, err
+		}
+		if len(pinned) > maxPinnedMoveBytes {
+			break
+		}
+		revision, err := s.proposeMove(ctx, pinned)
+		var guard *WriteGuardRefusedError
+		if !errors.As(err, &guard) || !slices.Contains(keys, guard.Key) ||
+			slices.ContainsFunc(req.Compares, func(c Compare) bool { return string(c.Key) == guard.Key }) {
+			return revision, err
+		}
+	}
+	if refused != nil {
+		return 0, refused
+	}
+	if err := s.sqlData.admit(s.host, s.shardID); err != nil {
+		return 0, err
+	}
+	return s.proposeMove(ctx, cmd)
+}
+
+// moveSourceKeys lists the live keys a move of src takes, as the state
+// machine counts them: the reserved and the vector namespace never move.
+// whole is false when there are more than maxPinnedMoveKeys.
+func (s *MVCCKVService) moveSourceKeys(ctx context.Context, src string) (keys []string, whole bool, err error) {
+	result, err := s.host.SyncRead(ctx, s.shardID, MVCCRangeQuery{
+		Start:    []byte(src),
+		End:      prefixEnd([]byte(src)),
+		Limit:    maxPinnedMoveKeys + 1,
+		KeysOnly: true,
+	})
+	if err != nil {
+		return nil, false, s.translateReadError(err)
+	}
+	listed, ok := result.(*MVCCRangeResult)
+	if !ok {
+		return nil, false, &ReadError{Err: &unexpectedResultTypeError{}}
+	}
+	if len(listed.KeyValues) > maxPinnedMoveKeys {
+		return nil, false, nil
+	}
+	return slices.DeleteFunc(rangeResultKeysUnfiltered(listed), func(key string) bool {
+		return statemachine.IsReservedKey([]byte(key)) || vector.IsForgedKey([]byte(key))
+	}), true, nil
+}
+
+// refuseMove answers a move whose source held live keys instead of the
+// expected count. It proposes the move for a count no source reaches, so the
+// state machine still answers the request's compares and write guard first,
+// and moves nothing whatever is written in between.
+func (s *MVCCKVService) refuseMove(ctx context.Context, req *MovePrefixRequest, live int64, command func(expected int64, pinned []string) ([]byte, error)) error {
+	never, err := command(math.MaxInt64, nil)
+	if err != nil {
+		return err
+	}
+	_, err = s.proposeMove(ctx, never)
+	var conflict *CommandConflictError
+	if err != nil && !errors.As(err, &conflict) {
+		return err
+	}
+	return &CommandConflictError{Message: fmt.Sprintf("move prefix: %d live keys under the source, expected %d", live, req.ExpectedKeys)}
 }
 
 // NodeKeyspaceCompactor compacts the node keyspace: every key outside all

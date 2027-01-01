@@ -49,7 +49,7 @@ func newBarrierServicesTestDatabase(t *testing.T, name string) *database.Databas
 // holds a handle obtained a moment earlier.
 func TestBuildDedicatedStoreServices_RefusesWriteOnHandleResolvedBeforeTheFence(t *testing.T) {
 	db := newBarrierServicesTestDatabase(t, "orders")
-	svcs := buildDedicatedStoreServices(db)
+	svcs := buildDedicatedStoreServices(db, nil)
 
 	if err := svcs.KV.Put(context.Background(), "k", []byte("v")); err != nil {
 		t.Fatalf("Put() before the fence = %v, want success", err)
@@ -69,7 +69,7 @@ func TestBuildDedicatedStoreServices_RefusesWriteOnHandleResolvedBeforeTheFence(
 // succeed.
 func TestBuildDedicatedStoreServices_AllowsWriteBeforeTheFence(t *testing.T) {
 	db := newBarrierServicesTestDatabase(t, "orders")
-	svcs := buildDedicatedStoreServices(db)
+	svcs := buildDedicatedStoreServices(db, nil)
 
 	if err := svcs.KV.Put(context.Background(), "k", []byte("v")); err != nil {
 		t.Fatalf("Put() error = %v, want success", err)

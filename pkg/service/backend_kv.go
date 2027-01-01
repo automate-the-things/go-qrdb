@@ -22,6 +22,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/internal/sqldatacheck"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
@@ -59,6 +61,13 @@ type BackendKVService struct {
 	// nothing to check (NewBackendKVService, used by the embedded SDK
 	// connector's single-database, no-manager composition).
 	dropCheck func() error
+
+	// sqlDataCheck, when non-nil, is run before a key that holds SQL data is
+	// stored, and its error refuses the write. The backend has no host to ask,
+	// and its data directory's format record is the node's, so the check is
+	// the node's own (sqlKeyWriteAllowed). nil for a BackendKVService outside
+	// a node, whose store no activation ledger describes.
+	sqlDataCheck func() error
 }
 
 // NewBackendKVService creates a new BackendKVService wrapping the given
@@ -75,16 +84,52 @@ func NewBackendKVService(backend database.Backend) *BackendKVService {
 // database.SealedError, letting transports map it to their standard
 // sealed-barrier status instead of a generic internal error.
 //
-// dropCheck is variadic, not a plain trailing parameter, purely so the
-// existing single-argument-pair call sites keep compiling; passing one
-// non-nil func is the only supported use. When present it is re-run by
-// every mutating method at call time -- see the dropCheck field.
-func NewNamedBackendKVService(name string, backend database.Backend, dropCheck ...func() error) *BackendKVService {
-	var check func() error
-	if len(dropCheck) > 0 {
-		check = dropCheck[0]
+// checks holds up to two functions, either of which may be nil or left out;
+// it is variadic so that a caller with neither passes none. The first is the
+// drop check, re-run by every mutating method at call time -- see the
+// dropCheck field. The second is the node's check for SQL data, run before a
+// SQL key is stored -- see the sqlDataCheck field.
+func NewNamedBackendKVService(name string, backend database.Backend, checks ...func() error) *BackendKVService {
+	s := &BackendKVService{backend: backend, name: name}
+	if len(checks) > 0 {
+		s.dropCheck = checks[0]
 	}
-	return &BackendKVService{backend: backend, name: name, dropCheck: check}
+	if len(checks) > 1 {
+		s.sqlDataCheck = checks[1]
+	}
+	return s
+}
+
+func init() {
+	// A database with a store of its own keeps its keys in the node's data
+	// directory, so it asks as a write to the node's own key-value service
+	// does.
+	sqldatacheck.Register(func(kv any) func() error {
+		s, ok := kv.(*KVService)
+		if !ok {
+			return nil
+		}
+		return func() error { return dataFeatureRequired(s.host, s.shardID, featuregate.SQLData) }
+	})
+}
+
+// sqlWriteAllowed is sqlKeyWriteAllowed for a write of key to the backend.
+func (s *BackendKVService) sqlWriteAllowed(key string) error {
+	if s.sqlDataCheck == nil || !sqlDataSupported || !isSQLDataKey(key) {
+		return nil
+	}
+	return markNotStored(s.sqlDataCheck())
+}
+
+// swapStoresNothing reports that the stored value of key differs from
+// expected, so a compare-and-swap of it writes nothing. An absent key and an
+// empty value read alike, so neither is reported for an empty expected.
+func (s *BackendKVService) swapStoresNothing(ctx context.Context, key string, expected []byte) (bool, error) {
+	stored, err := s.backend.Get(ctx, []byte(key))
+	if err != nil {
+		return false, s.translateSealed(err)
+	}
+	return !bytes.Equal(stored, expected), nil
 }
 
 // refuseIfDropping calls the configured dropCheck, if any.
@@ -183,6 +228,9 @@ func (s *BackendKVService) Put(ctx context.Context, key string, value []byte) er
 	if err := refuseReserved([]byte(key)); err != nil {
 		return err
 	}
+	if err := s.sqlWriteAllowed(key); err != nil {
+		return err
+	}
 	return s.translateSealed(s.backend.Put(ctx, []byte(key), value))
 }
 
@@ -210,6 +258,9 @@ func (s *BackendKVService) PutIfAbsent(ctx context.Context, key string, value []
 		// provably not stored. The wrapping keeps
 		// errors.Is(err, kvstore.ErrAtomicWriteUnsupported) true.
 		return false, markNotStored(kvstore.ErrAtomicWriteUnsupported)
+	}
+	if err := s.sqlWriteAllowed(key); err != nil {
+		return false, err
 	}
 	stored, err := atomicBackend.PutIfAbsent(ctx, []byte(key), value)
 	if err != nil {
@@ -260,6 +311,15 @@ func (s *BackendKVService) CompareAndSwap(ctx context.Context, key string, expec
 		// provably not stored. The wrapping keeps
 		// errors.Is(err, kvstore.ErrAtomicWriteUnsupported) true.
 		return false, markNotStored(kvstore.ErrAtomicWriteUnsupported)
+	}
+	if s.sqlDataCheck != nil && sqlDataSupported && isSQLDataKey(key) {
+		// A swap that finds another value holds no SQL data and asks nothing.
+		if nothing, err := s.swapStoresNothing(ctx, key, expected); err != nil || nothing {
+			return false, err
+		}
+	}
+	if err := s.sqlWriteAllowed(key); err != nil {
+		return false, err
 	}
 	swapped, err := atomicBackend.CompareAndSwap(ctx, []byte(key), expected, next)
 	if err != nil {

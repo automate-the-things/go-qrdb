@@ -18,6 +18,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -32,14 +33,16 @@ import (
 func TestIsSQLDataKey(t *testing.T) {
 	collection := collectionSequenceName(&CollectionInfo{Name: "notes"})
 	for key, want := range map[string]bool{
-		tableCatalogPrefix + "shop/orders":   true,
-		viewCatalogPrefix + "shop/recent":    true,
-		tableDataPrefix + "1:a/b/c":          true,
-		tableIndexPrefix + "1:2:x":           true,
-		tableGenerationPrefix + "1":          true,
-		tableSequencePrefix + "shop:orders":  true,
-		tableSequencePrefix + "shop:__usq:s": true,
-		databaseCollationKey:                 true,
+		tableCatalogPrefix + "shop/orders":                true,
+		viewCatalogPrefix + "shop/recent":                 true,
+		tableDataPrefix + "1:a/b/c":                       true,
+		tableIndexPrefix + "1:2:x":                        true,
+		tableGenerationPrefix + "1":                       true,
+		tableSequencePrefix + "shop:orders":               true,
+		tableSequencePrefix + "shop:__usq:s":              true,
+		databaseCollationKey:                              true,
+		privilegeLatchKey("shop"):                         true,
+		"acme/shop/" + privilegeGranteeKey("shop", "app"): true,
 		// A SQL sequence whose own name or database holds a collection's prefix.
 		tableSequenceKey("shop", UserSequenceName("x:__collection:y")):                true,
 		tableSequenceKey("a:__collection:b", UserSequenceName("s")):                   true,
@@ -48,7 +51,14 @@ func TestIsSQLDataKey(t *testing.T) {
 		"acme/shop/" + tableDataPrefix + "1:x":                                        true,
 		"acme/shop/" + tableSequencePrefix + "shop:":                                  true,
 
-		tableSequenceKey("shop", collectionSequenceName(&CollectionInfo{Name: "a:b", Incarnation: "3f"})): false,
+		tableSequenceKey("a:__collection:b", TableAutoIncrementSequenceName(7)): true,
+		tableSequenceKey("a:__collection:b", TableRowIDSequenceName(7)):         true,
+		tableSequenceKey("a:__collection:b", tableIDSequenceName):               true,
+
+		tableSequenceKey("shop", collectionSequenceName(&CollectionInfo{Name: "a:b", Incarnation: "3f"})):             false,
+		tableSequenceKey("shop", collectionSequenceName(&CollectionInfo{Name: "notes:__archive", Incarnation: "3f"})): false,
+		tableSequenceKey("shop", collectionSequenceName(&CollectionInfo{Name: "audit:__daily"})):                      false,
+		tableSequenceKey("a:b", collectionSequenceName(&CollectionInfo{Name: "audit:__rowid:x1"})):                    false,
 
 		"":                               false,
 		"plain":                          false,
@@ -56,7 +66,7 @@ func TestIsSQLDataKey(t *testing.T) {
 		"acme/" + tableDataPrefix + "1":  false,
 		"a/b/c/" + tableDataPrefix + "1": false,
 		"my" + tableDataPrefix + "1":     false,
-		"__sys:privs/root":               false,
+		"__sys:privs":                    false,
 		tableSequencePrefix + "shop:" + collection:                false,
 		"acme/shop/" + tableSequencePrefix + "shop:" + collection: false,
 	} {
@@ -87,12 +97,13 @@ func TestSQLWrites_FollowTheGroupGate(t *testing.T) {
 	nested := func(op Op) []Op {
 		return []Op{{Type: OpTxn, Txn: &TxnOp{Failure: []Op{op}}}}
 	}
-	exec := func(ops, otherwise []Op) func(Host) error {
+	exec := func(ops, otherwise []Op, compares ...Compare) func(Host) error {
 		return func(h Host) error {
-			_, err := NewTransactionService(h, 1).Execute(ctx, nil, ops, otherwise)
+			_, err := NewTransactionService(h, 1).Execute(ctx, compares, ops, otherwise)
 			return err
 		}
 	}
+	absent := Compare{Key: []byte("plain"), Target: CompareVersion, Result: CompareEqual}
 	batch := func(ops ...Op) func(Host) error {
 		return func(h Host) error {
 			_, err := NewBatchService(h, 1).Execute(ctx, ops)
@@ -112,7 +123,8 @@ func TestSQLWrites_FollowTheGroupGate(t *testing.T) {
 		entityType, id, _ := strings.Cut(key, "/")
 		return func(h Host) error {
 			_, err := NewTransactionService(h, 1).ExecuteEntity(ctx, &TransactionEntityRequest{
-				Failure: []TransactionEntityOp{{Type: opType, EntityType: EntityType(entityType), ID: id}},
+				Compares: []EntityCompare{{EntityType: "other", ID: "plain", Target: CompareVersion, Result: CompareEqual}},
+				Failure:  []TransactionEntityOp{{Type: opType, EntityType: EntityType(entityType), ID: id}},
 			})
 			return err
 		}
@@ -192,7 +204,7 @@ func TestSQLWrites_FollowTheGroupGate(t *testing.T) {
 
 	sqlWrites := kvPuts(row)
 	sqlWrites["txn success"] = exec([]Op{put("plain"), put(row)}, nil)
-	sqlWrites["txn failure"] = exec(nil, []Op{put(row)})
+	sqlWrites["txn failure"] = exec(nil, []Op{put(row)}, absent)
 	sqlWrites["txn nested"] = exec(nested(put(row)), nil)
 	sqlWrites["txn with mode"] = func(h Host) error {
 		_, err := NewTransactionService(h, 1).ExecuteWithMode(ctx, nil, []Op{put(row)}, nil, writemode.Sync)
@@ -203,6 +215,7 @@ func TestSQLWrites_FollowTheGroupGate(t *testing.T) {
 	for name, write := range sqlWrites {
 		t.Run(name, func(t *testing.T) {
 			inner, cmds := recordingHost(sm.Result{})
+			inner.syncReadFn = listsSource("staged/x")
 			// The answer is not decoded here, only whether the write was proposed.
 			var refused *feature.NotActiveError
 			if err := write(sqlGatedHost{&gatedHost{mockHost: inner}}); !errors.As(err, &refused) {
@@ -224,6 +237,8 @@ func TestSQLWrites_FollowTheGroupGate(t *testing.T) {
 
 	others := kvPuts("acme/shop/plain")
 	others["txn plain"] = exec([]Op{put("plain")}, nil)
+	// Without compares the failure branch never runs.
+	others["txn unconditional failure"] = exec(nil, []Op{put(row)})
 	others["txn read"] = exec([]Op{{Type: OpGet, Key: []byte(row)}}, nil)
 	others["kv delete"] = func(h Host) error { return NewKVService(h, 1).Delete(ctx, row) }
 	others["mvcc delete"] = func(h Host) error { return NewMVCCKVService(h, 1).Delete(ctx, row) }
@@ -247,46 +262,70 @@ func TestSQLWrites_FollowTheGroupGate(t *testing.T) {
 	}
 }
 
-// A moved key is the destination prefix and any rest, so a destination that
-// can still become a SQL key asks for sql-data although it is not one itself.
-// One that no rest can turn into a SQL key never asks.
-func TestMovePrefix_AsksWhenAMovedKeyCanBeSQLData(t *testing.T) {
-	for dst, want := range map[string]bool{
-		"acme":                          true,
-		"acme/":                         true,
-		"acme/sh":                       true,
-		"acme/shop/":                    true,
-		"acme/shop/__tb":                true,
-		"acme/shop/__sys:db/coll":       true,
-		"acme/shop/" + tableDataPrefix:  true,
-		"acme/shop/__seq:shop:__usq:":   true,
-		"__tb":                          true,
-		"__sys:ta":                      true,
-		tableCatalogPrefix + "shop/":    true,
-		databaseCollationKey:            true,
-		"acme/shop/moved/":              false,
-		"acme/shop/__tbx":               false,
-		"acme/shop/__sys:privs/":        false,
-		databaseCollationKey + "/x/y/z": false,
-		"sqlite/app/page/":              false,
-		"acme/shop/sqlite/app/page/":    false,
-		"/acme/shop/":                   false,
-		"acme//shop/":                   false,
+// listsSource answers a prefix move's listing of its source with keys.
+func listsSource(keys ...string) func(context.Context, uint64, any) (any, error) {
+	return func(context.Context, uint64, any) (any, error) {
+		listed := &MVCCRangeResult{}
+		for _, key := range keys {
+			listed.KeyValues = append(listed.KeyValues, &KeyValue{Key: []byte(key)})
+		}
+		return listed, nil
+	}
+}
+
+// A moved key is the destination prefix and the rest of its source key: a
+// move asks for sql-data when that is a SQL key, however little of it the
+// destination names, and does not when it is an ordinary one.
+func TestMovePrefix_AsksWhenAMovedKeyIsSQLData(t *testing.T) {
+	const none = "-"
+	for dst, rest := range map[string]struct{ sql, plain string }{
+		"acme":                          {"/shop/__tbl:1", "/shop/item"},
+		"acme/":                         {"shop/__tbl:1", "shop/item"},
+		"acme/sh":                       {"op/__tbl:1", "op/item"},
+		"acme/shop/":                    {"__tbl:1", "item"},
+		"acme/shop/__tb":                {"l:1", "x"},
+		"acme/shop/__sys:db/coll":       {"ation", "ations"},
+		"acme/shop/" + tableDataPrefix:  {"1", none},
+		"acme/shop/__seq:shop:__usq:":   {"s", none},
+		"acme/shop/__seq:shop:":         {"__usq:s", "__collection:c"},
+		"acme/shop/__sys:privs/":        {"app", none},
+		"__tb":                          {"l:1", "x"},
+		"__sys:ta":                      {strings.TrimPrefix(tableCatalogPrefix, "__sys:ta") + "x", "x"},
+		tableCatalogPrefix + "shop/":    {"orders", none},
+		databaseCollationKey:            {"", "x"},
+		"live/":                         {"shop/__tbl:1", "item"},
+		"acme/shop/moved/":              {none, "__tbl:1"},
+		"acme/shop/__tbx":               {none, "l:1"},
+		databaseCollationKey + "/x/y/z": {none, "x"},
+		"sqlite/app/page/":              {none, "__tbl:1"},
+		"acme/shop/sqlite/app/page/":    {none, "__tbl:1"},
+		"/acme/shop/":                   {none, "__tbl:1"},
+		"acme//shop/":                   {none, "__tbl:1"},
 	} {
-		t.Run(dst, func(t *testing.T) {
-			inner, cmds := recordingHost(sm.Result{})
-			move := func(host Host) error {
-				_, err := (&MVCCKVService{host: host, shardID: 1}).MovePrefix(context.Background(),
+		move := func(rest string) (host *mockHost, cmds *[][]byte, run func(Host) error) {
+			host, cmds = recordingHost(sm.Result{})
+			host.syncReadFn = listsSource("staged/" + rest)
+			return host, cmds, func(h Host) error {
+				_, err := (&MVCCKVService{host: h, shardID: 1}).MovePrefix(context.Background(),
 					&MovePrefixRequest{Src: "staged/", Dst: dst, ExpectedKeys: 1})
 				return err
 			}
-			err := move(sqlGatedHost{&gatedHost{mockHost: inner}})
-			if !want {
-				if err != nil || len(*cmds) != 1 {
-					t.Fatalf("inactive group: err %v after %d commands, want the move proposed", err, len(*cmds))
-				}
+		}
+		t.Run(dst+" ordinary", func(t *testing.T) {
+			if rest.plain == none {
 				return
 			}
+			inner, cmds, run := move(rest.plain)
+			if err := run(sqlGatedHost{&gatedHost{mockHost: inner}}); err != nil || len(*cmds) != 1 {
+				t.Fatalf("inactive group: err %v after %d commands, want the move proposed", err, len(*cmds))
+			}
+		})
+		t.Run(dst+" SQL", func(t *testing.T) {
+			if rest.sql == none {
+				return
+			}
+			inner, cmds, run := move(rest.sql)
+			err := run(sqlGatedHost{&gatedHost{mockHost: inner}})
 			var refused *feature.NotActiveError
 			if !errors.As(err, &refused) || refused.Feature != featuregate.SQLData || !errors.Is(err, ErrNotStored) {
 				t.Fatalf("inactive group: err %v, want a sql-data *feature.NotActiveError marked ErrNotStored", err)
@@ -294,8 +333,36 @@ func TestMovePrefix_AsksWhenAMovedKeyCanBeSQLData(t *testing.T) {
 			if len(*cmds) != 0 {
 				t.Fatalf("inactive group was proposed %d commands", len(*cmds))
 			}
-			if err := move(sqlGatedHost{&gatedHost{mockHost: inner, enabled: map[uint64]bool{1: true}}}); err != nil || len(*cmds) != 1 {
+			if err := run(sqlGatedHost{&gatedHost{mockHost: inner, enabled: map[uint64]bool{1: true}}}); err != nil || len(*cmds) != 1 {
 				t.Fatalf("active group: err %v after %d commands, want the move proposed", err, len(*cmds))
+			}
+		})
+	}
+}
+
+// A source with more keys than a move can pin, or whose pinned keys outgrow a
+// command, counts as one that holds SQL data.
+func TestMovePrefix_AsksForASourceItCannotPin(t *testing.T) {
+	long := strings.Repeat("k", protocol.MaxClientKeyLength-100)
+	for name, tc := range map[string]struct {
+		keys int
+		rest string
+	}{
+		"too many keys":  {maxPinnedMoveKeys + 1, ""},
+		"too many bytes": {maxPinnedMoveBytes/len(long) + 1, long},
+	} {
+		t.Run(name, func(t *testing.T) {
+			keys := make([]string, tc.keys)
+			for i := range keys {
+				keys[i] = fmt.Sprintf("staged/%d%s", i, tc.rest)
+			}
+			inner, cmds := recordingHost(sm.Result{})
+			inner.syncReadFn = listsSource(keys...)
+			var refused *feature.NotActiveError
+			_, err := (&MVCCKVService{host: sqlGatedHost{&gatedHost{mockHost: inner}}, shardID: 1}).MovePrefix(context.Background(),
+				&MovePrefixRequest{Src: "staged/", Dst: "live/", ExpectedKeys: int64(tc.keys)})
+			if !errors.As(err, &refused) || len(*cmds) != 0 {
+				t.Fatalf("err %v after %d commands, want *feature.NotActiveError after none", err, len(*cmds))
 			}
 		})
 	}

@@ -18,6 +18,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/internal/sqldatacheck"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/rest"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/compaction"
@@ -193,6 +194,11 @@ func newRESTRegistry(
 	r.collectionMeter = newCollectionMeter(r.tenantSvc, r.countTenantCollections)
 	r.collections.meter = r.collectionMeter
 	r.dedicatedStore.meter = r.collectionMeter
+	if dbReg != nil {
+		if sys := dbReg.Default(); sys != nil {
+			r.dedicatedStore.sqlDataCheck = sqldatacheck.Of(sys.KV)
+		}
+	}
 	if r.raftBackend != nil {
 		r.raftBackend.collectionMeter.bind(r.collectionMeter)
 	}

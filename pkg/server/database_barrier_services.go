@@ -67,7 +67,10 @@ import (
 // continues its IDs across a close and reopen instead of restarting a
 // process-local counter. A backend without the atomic writes refuses the
 // allocation (kvstore.ErrAtomicWriteUnsupported) rather than degrading.
-func buildDedicatedStoreServices(db *database.Database) *DatabaseServices {
+//
+// sqlDataCheck is the node's check for SQL data, which the KV handle makes
+// before it stores a SQL key; nil makes none.
+func buildDedicatedStoreServices(db *database.Database, sqlDataCheck func() error) *DatabaseServices {
 	// dropCheck is run by every mutating BackendKVService method before it
 	// delegates to db.Backend(), so a handle resolved before a
 	// Manager.Drop began answers database.DroppingError instead of reaching
@@ -80,7 +83,7 @@ func buildDedicatedStoreServices(db *database.Database) *DatabaseServices {
 		}
 		return nil
 	}
-	kv := service.NewNamedBackendKVService(db.Name(), db.Backend(), dropCheck)
+	kv := service.NewNamedBackendKVService(db.Name(), db.Backend(), dropCheck, sqlDataCheck)
 	return &DatabaseServices{
 		Name:       db.Name(),
 		KV:         kv,
@@ -98,6 +101,11 @@ type dedicatedStoreServiceCache struct {
 	// meter holds every collection service built here to its tenant's
 	// collection limit. Set once, before the first build; nil enforces none.
 	meter *collectionMeter
+
+	// sqlDataCheck is the node's check for SQL data, which every store built
+	// here makes before it stores a SQL key. Set once, before the first
+	// build; nil when the registry has no key-value service of the node.
+	sqlDataCheck func() error
 }
 
 // dedicatedStoreServiceEntry pairs a cached bundle with the *database.Database
@@ -132,7 +140,7 @@ func (c *dedicatedStoreServiceCache) getOrBuild(db *database.Database) *Database
 	if e, ok := c.entries[name]; ok && e.db == db {
 		return e.svcs
 	}
-	svcs := buildDedicatedStoreServices(db)
+	svcs := buildDedicatedStoreServices(db, c.sqlDataCheck)
 	c.meter.apply(svcs.Collection)
 	c.entries[name] = &dedicatedStoreServiceEntry{db: db, svcs: svcs}
 	return svcs
