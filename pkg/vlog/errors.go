@@ -333,6 +333,50 @@ func (e *CheckpointNotExtendingError) Error() string {
 	return "vlog: checkpoint of size " + strconv.FormatUint(e.Size, 10) + " does not extend the cosigned checkpoint of size " + strconv.FormatUint(e.LastSize, 10) + ": " + e.Reason
 }
 
+// CheckpointNotFoundError is returned when cosignatures are added for a tree
+// size the log holds no checkpoint of: only a checkpoint the log signed is
+// cosigned.
+type CheckpointNotFoundError struct {
+	Size uint64
+}
+
+func (e *CheckpointNotFoundError) Error() string {
+	return "vlog: no checkpoint of size " + strconv.FormatUint(e.Size, 10)
+}
+
+// CheckpointTextMismatchError is returned when cosignatures are added with
+// another note text than the log's checkpoint of that size carries: they sign
+// another tree, origin or extension.
+type CheckpointTextMismatchError struct {
+	Size uint64
+}
+
+func (e *CheckpointTextMismatchError) Error() string {
+	return "vlog: the note's text is not that of the log's checkpoint of size " + strconv.FormatUint(e.Size, 10)
+}
+
+// UnknownCosignerError is returned when cosignatures are added with a line of
+// a key the log's descriptor configures no cosigner for.
+type UnknownCosignerError struct {
+	// Cosigner is the key name of the line.
+	Cosigner string
+}
+
+func (e *UnknownCosignerError) Error() string {
+	return "vlog: " + strconv.Quote(e.Cosigner) + " with this key is not a cosigner of the log"
+}
+
+// InvalidCosignedNoteError is returned when the note cosignatures are added
+// with is not a checkpoint, carries no line of a cosigner, or carries another
+// signature of the log than the one stored.
+type InvalidCosignedNoteError struct {
+	Reason string
+}
+
+func (e *InvalidCosignedNoteError) Error() string {
+	return "vlog: invalid cosigned note: " + e.Reason
+}
+
 // NotCompiledError reports that head signing was not built into this binary:
 // the software HeadSigner a build without qrdb_vlog stubs out refuses with it.
 // Its Capability method makes it a protocol.CapabilityError, an absent

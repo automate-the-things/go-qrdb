@@ -305,7 +305,7 @@ func (c *fencedCreate) bindFirstAdmin(ctx context.Context, records tenantRecordR
 		return c.cleanupRefused()
 	}
 	activate := func(ctx context.Context, tenantID string) (*TenantInfo, error) {
-		return swapTenantRecord(ctx, records, fencedActivation{c}, tenantID, activateProvisioned)
+		return swapTenantRecord(ctx, records, fencedActivation{c}, tenantID, endProvisioning(StatusActive))
 	}
 	return bindFirstAdmin(ctx, c.logger, beating, info, refuse, activate)
 }

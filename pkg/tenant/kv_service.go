@@ -109,8 +109,8 @@ func NewKVTenantService(store kvstore.KVStore, logger *slog.Logger) (TenantServi
 // and cannot honor barrier isolation. Failing closed here prevents persisting
 // a barrier-isolated tenant whose barrier never exists.
 func (s *kvTenantService) CreateTenant(ctx context.Context, id, name string, isolationType IsolationType, opts ...CreateTenantOption) (*TenantInfo, error) {
-	// Only the first-admin binder and the provision fence apply here: the
-	// no-seal service has no barrier, volume pool or isolation policy to
+	// Only the first-admin binder, the provision fence and the held create apply
+	// here: the no-seal service has no barrier, volume pool or isolation policy to
 	// honour.
 	cfg := resolveCreateTenantOptions(opts)
 	if id == "" {
@@ -119,10 +119,10 @@ func (s *kvTenantService) CreateTenant(ctx context.Context, id, name string, iso
 	if name == "" {
 		return nil, ErrEmptyTenantName
 	}
-	if err := requireFirstAdmin(ctx, id, cfg.firstAdmin); err != nil {
+	if err := requireFirstAdmin(ctx, id, cfg.firstAdmin, cfg.createSuspended); err != nil {
 		return nil, err
 	}
-	if err := validateReservedTenantID(ctx, id); err != nil {
+	if err := validateNewTenantID(ctx, s.store, id); err != nil {
 		return nil, err
 	}
 	// The commit below must be atomic against the tombstone; see
@@ -195,7 +195,7 @@ func (s *kvTenantService) CreateTenant(ctx context.Context, id, name string, iso
 	if filling != nil {
 		err = filling.bindFirstAdmin(ctx, s, cfg.firstAdmin, info)
 	} else {
-		err = bindFirstAdmin(ctx, s.logger, cfg.firstAdmin, info, s.UndoCreateTenant, s.activate)
+		err = bindFirstAdmin(ctx, s.logger, cfg.firstAdmin, info, s.UndoCreateTenant, s.endCreate(createEndStatus(cfg.createSuspended)))
 	}
 	if err != nil {
 		return nil, err

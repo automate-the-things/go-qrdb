@@ -90,7 +90,7 @@ const HOLDER_STATUS = {
     share_index: 1,
     designated: 'mtls',
     factors: ['mtls', 'fido2'],
-    encryption_kem: 'dhkem-p256',
+    encryption_kem: 'DHKEM-P-256/HKDF-SHA-256/AES-256-GCM',
     enrolled_at: '2026-06-01T00:00:00Z',
     claimed_at: '0001-01-01T00:00:00Z',
     share_pending: true,
@@ -111,7 +111,7 @@ const ENROLMENT = {
     username: 'carol',
     role: 'custodian' as const,
     csrPem: '-----BEGIN CERTIFICATE REQUEST-----\n...',
-    encryptionKem: 'dhkem-x25519',
+    encryptionKem: 'DHKEM-X25519/HKDF-SHA-256/AES-256-GCM',
     encryptionKey: 'cHVibGljLWtleQ==',
     factors: [{ name: 'fido2', params: { credentialId: 'Y3JlZA==', rpId: 'db.example.com' } }],
     designated: 'fido2',
@@ -124,7 +124,7 @@ const ENROLMENT_WIRE = {
     username: 'carol',
     role: 'custodian',
     csr_pem: '-----BEGIN CERTIFICATE REQUEST-----\n...',
-    encryption_kem: 'dhkem-x25519',
+    encryption_kem: 'DHKEM-X25519/HKDF-SHA-256/AES-256-GCM',
     encryption_key: 'cHVibGljLWtleQ==',
     factors: [{ name: 'fido2', params: { credentialId: 'Y3JlZA==', rpId: 'db.example.com' } }],
     designated: 'fido2',
@@ -134,7 +134,7 @@ const REGISTERED = {
     cert_pem: '-----BEGIN CERTIFICATE-----\n...',
     role: 'custodian',
     designated: 'fido2',
-    encryption_kem: 'dhkem-x25519',
+    encryption_kem: 'DHKEM-X25519/HKDF-SHA-256/AES-256-GCM',
     factors: ['mtls', 'fido2'],
 };
 
@@ -165,7 +165,7 @@ describe('holders – enrolment', () => {
             certPem: '-----BEGIN CERTIFICATE-----\n...',
             role: 'custodian',
             designated: 'fido2',
-            encryptionKem: 'dhkem-x25519',
+            encryptionKem: 'DHKEM-X25519/HKDF-SHA-256/AES-256-GCM',
             factors: ['mtls', 'fido2'],
         });
         expectNoShareMaterial(result);
@@ -201,7 +201,7 @@ describe('holders – listing', () => {
             shareIndex: 1,
             designated: 'mtls',
             factors: ['mtls', 'fido2'],
-            encryptionKem: 'dhkem-p256',
+            encryptionKem: 'DHKEM-P-256/HKDF-SHA-256/AES-256-GCM',
             sharePending: true,
         });
         expectNoShareMaterial(list);
