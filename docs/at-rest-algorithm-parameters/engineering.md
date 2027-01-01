@@ -125,7 +125,7 @@ it in the pool's volume key record (`volume_key_record.go`):
 | Content | `header \|\| identity`, sealed by the system barrier |
 | Identity | `len(node id) \|\| node id \|\| len(pool) \|\| pool`, each length 8 bytes, big-endian |
 | Written | at the pool's first unlock, before the key is derived, only if absent |
-| Deleted | with the root key it is sealed under (`DeleteRootKey`, a rolled-back Shamir initialization) |
+| Deleted | with the root key it is sealed under (`DeleteRootKey`, a rolled-back Shamir initialization); only keys of exactly this form, so a root key whose own path starts with `<root key path>.volume-key.` is kept |
 
 The record is read at every unlock. One that does not open, has no valid
 header or carries another identity is refused: the pool stays locked, the
@@ -155,4 +155,5 @@ A volume locked under the `v1` derivation does not open: nothing is migrated.
 | `TestVolumeKeyRecord_ContentRefused` (`pkg/seal`) | a record of another node or pool, or without a fitting header |
 | `TestVolumeKeyRecord_RolledBackInitialization` (`pkg/seal`) | a rolled-back initialization leaves no record behind |
 | `TestVolumeKeyRecord_DeleteRootKeyOnDisk` (`pkg/seal`) | over a store on disk, `DeleteRootKey` removes its own records and keeps those of a neighbouring root key |
+| `TestVolumeKeyRecord_DeleteRootKeyKeepsARootKeyUnderThePrefix` (`pkg/seal`) | a neighbouring root key whose path starts like a record is kept with all it stored |
 | `TestVolumeLifecycle_UnlockFailureNamesANewVolumeKeyRecord` (`pkg/seal`) | the log of a failed unlock names a record that was written by the same call |

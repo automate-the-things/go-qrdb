@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -466,5 +467,64 @@ func TestVolumeKeyRecord_DeleteRootKeyOnDisk(t *testing.T) {
 	}
 	if mustVolumeKey(t, neighbour, "node-1", "fast") != kept {
 		t.Fatal("the neighbour's volume key changed")
+	}
+}
+
+// TestVolumeKeyRecord_DeleteRootKeyKeepsARootKeyUnderThePrefix: another barrier
+// of the same store may have its root key at a path that starts like a record
+// of this one. DeleteRootKey keeps all it stored: after a restart it unseals
+// and derives the same volume key.
+func TestVolumeKeyRecord_DeleteRootKeyKeepsARootKeyUnderThePrefix(t *testing.T) {
+	parallelUnderFIPS(t)
+	ctx := context.Background()
+	for name, tail := range map[string]string{
+		"a word":               "archive",
+		"a digest cut short":   strings.Repeat("0a", 31),
+		"more than a digest":   strings.Repeat("0a", 33),
+		"upper case hex":       strings.Repeat("0A", 32),
+		"a digest and a child": strings.Repeat("0a", 32) + "/root",
+	} {
+		t.Run(name, func(t *testing.T) {
+			backend := NewMemoryBackend()
+			b := newVolumeKeyRecordBarrier(t, backend)
+			initBarrier(t, b)
+			mustVolumeKey(t, b, "node-1", "fast")
+
+			cfg := BarrierConfig{RootKeyPath: volumeKeyRecordTestRoot + volumeKeyRecordSuffix + tail}
+			neighbour, err := NewStorageBarrier(testLogger(), backend, cfg, testSoftwareStrategy(t))
+			if err != nil {
+				t.Fatalf("NewStorageBarrier: %v", err)
+			}
+			creds := initBarrier(t, neighbour)
+			want := mustVolumeKey(t, neighbour, "node-1", "fast")
+			before, err := backend.List(ctx, cfg.RootKeyPath)
+			if err != nil {
+				t.Fatalf("List: %v", err)
+			}
+
+			if err := b.DeleteRootKey(ctx); err != nil {
+				t.Fatalf("DeleteRootKey: %v", err)
+			}
+			left, err := backend.List(ctx, volumeKeyRecordTestRoot+volumeKeyRecordSuffix)
+			if err != nil {
+				t.Fatalf("List: %v", err)
+			}
+			slices.Sort(before)
+			slices.Sort(left)
+			if !slices.Equal(left, before) {
+				t.Fatalf("keys after the deletion: %v, want those of the neighbour: %v", left, before)
+			}
+
+			restarted, err := NewStorageBarrier(testLogger(), backend, cfg, testSoftwareStrategy(t))
+			if err != nil {
+				t.Fatalf("NewStorageBarrier: %v", err)
+			}
+			if err := restarted.Unseal(ctx, creds); err != nil {
+				t.Fatalf("Unseal the neighbour: %v", err)
+			}
+			if mustVolumeKey(t, restarted, "node-1", "fast") != want {
+				t.Fatal("the neighbour's volume key changed")
+			}
+		})
 	}
 }
