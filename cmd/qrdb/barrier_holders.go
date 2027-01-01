@@ -28,6 +28,7 @@ import (
 	"syscall"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/sys/unix"
 
 	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/secure"
@@ -538,8 +539,8 @@ var errOutPartial = errors.New("the file left there may hold part of an envelope
 type outFile interface {
 	io.WriteCloser
 	Name() string
-	Stat() (os.FileInfo, error)
 	Truncate(size int64) error
+	SyscallConn() (syscall.RawConn, error)
 }
 
 // claimToFile runs claim and writes the envelope it returns to path, readable
@@ -566,12 +567,14 @@ func claimToFile(path string, claim func() (*transport.ShareClaimCompleteRespons
 }
 
 // abandonOut empties and closes file, the --out file of a command that failed.
-// It returns what is at the path now, or nil when nothing is. It never removes
-// by path: the path can come to name another file between any check and the
-// removal.
+// It returns what is at the path afterwards, or nil when nothing is, and
+// advises to remove the file there only when that is the command's own. It
+// never removes by path: the path can come to name another file between any
+// check and the removal.
 func abandonOut(file outFile) error {
-	named := checkOpenNamed(file)
-	err := errors.Join(file.Truncate(0), file.Close())
+	truncErr := file.Truncate(0)
+	closeErr, named := closeOut(file)
+	err := errors.Join(truncErr, closeErr)
 	switch {
 	case errors.Is(named, os.ErrNotExist):
 		return err
@@ -585,37 +588,52 @@ func abandonOut(file outFile) error {
 }
 
 // keepOut closes file, the --out file an envelope was written to, and returns
-// an error unless its path names it before and after. The first check runs
-// while file is open, when no new file can have its identity.
+// an error unless its path names it afterwards.
 func keepOut(file outFile) error {
+	closeErr, named := closeOut(file)
+	if closeErr != nil && named == nil {
+		named = errOutPartial
+	}
+	return errors.Join(closeErr, named)
+}
+
+// closeOut closes file and returns the error of that, and an error unless
+// file's path names it afterwards. A second descriptor keeps the file open
+// through the check, so no new file can have its identity.
+func closeOut(file outFile) (closeErr, named error) {
+	held, err := holdOut(file)
+	closeErr = file.Close()
+	if err != nil {
+		return closeErr, err
+	}
+	defer func() { _ = held.Close() }()
+	return closeErr, checkNamed(held)
+}
+
+// holdOut returns a second descriptor of the open file.
+func holdOut(file outFile) (*os.File, error) {
+	conn, err := file.SyscallConn()
+	if err != nil {
+		return nil, err
+	}
+	var fd int
+	var dupErr error
+	err = conn.Control(func(raw uintptr) {
+		fd, dupErr = unix.FcntlInt(raw, unix.F_DUPFD_CLOEXEC, 0)
+	})
+	if err := errors.Join(err, os.NewSyscallError("fcntl", dupErr)); err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(fd), file.Name()), nil
+}
+
+// checkNamed returns an error unless the path of the open file still names it.
+func checkNamed(file *os.File) error {
 	opened, err := file.Stat()
-	if err == nil {
-		err = checkNamed(file.Name(), opened)
-	}
-	if closeErr := file.Close(); closeErr != nil {
-		if err == nil {
-			err = errOutPartial
-		}
-		return errors.Join(closeErr, err)
-	}
 	if err != nil {
 		return err
 	}
-	return checkNamed(file.Name(), opened)
-}
-
-// checkOpenNamed returns an error unless file's path still names file.
-func checkOpenNamed(file outFile) error {
-	opened, err := file.Stat()
-	if err != nil {
-		return err
-	}
-	return checkNamed(file.Name(), opened)
-}
-
-// checkNamed returns an error unless path names the file opened describes.
-func checkNamed(path string, opened os.FileInfo) error {
-	named, err := os.Lstat(path)
+	named, err := os.Lstat(file.Name())
 	if err != nil {
 		return err
 	}

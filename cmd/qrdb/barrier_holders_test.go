@@ -862,26 +862,48 @@ func TestWriteEnvelope_FailedWriteKeepsAnotherFile(t *testing.T) {
 		}
 		wantOtherFile(t, path)
 	})
-	t.Run("during the cleanup", func(t *testing.T) {
-		file := &faultyFile{File: createTemp(t), failWrite: true, onClose: func(path string) { replaceFile(t, path) }}
-		path, _ := runWriteEnvelope(t, file, "table", io.Discard, createTemp(t))
-		wantOtherFile(t, path)
-	})
+	for name, replace := range outReplacements {
+		t.Run("during the cleanup, "+name, func(t *testing.T) {
+			file := &faultyFile{File: createTemp(t), failWrite: true, onClose: func(path string) { replace(t, path) }}
+			path, err := runWriteEnvelope(t, file, "table", io.Discard, createTemp(t))
+			if !errors.Is(err, errOutReplaced) || errors.Is(err, errOutEmpty) {
+				t.Errorf("err = %v, want %v and no advice to remove the file", err, errOutReplaced)
+			}
+			wantOtherFile(t, path)
+		})
+	}
 }
 
 // TestWriteEnvelope_ReplacedDuringClose: an envelope whose path names another
 // file once it is closed is printed, not reported as written there.
 func TestWriteEnvelope_ReplacedDuringClose(t *testing.T) {
-	var stdout bytes.Buffer
-	file := &faultyFile{File: createTemp(t), onClose: func(path string) { replaceFile(t, path) }}
-	path, err := runWriteEnvelope(t, file, "table", &stdout, createTemp(t))
-	if !errors.Is(err, errOutReplaced) {
-		t.Errorf("err = %v, want %v", err, errOutReplaced)
+	for name, replace := range outReplacements {
+		t.Run(name, func(t *testing.T) {
+			var stdout bytes.Buffer
+			file := &faultyFile{File: createTemp(t), onClose: func(path string) { replace(t, path) }}
+			path, err := runWriteEnvelope(t, file, "table", &stdout, createTemp(t))
+			if !errors.Is(err, errOutReplaced) {
+				t.Errorf("err = %v, want %v", err, errOutReplaced)
+			}
+			if got, err := holderFormats["table"](stdout.Bytes()); err != nil || !bytes.Equal(got, lostEnvelope.Envelope) {
+				t.Errorf("printed %q, which decodes to %q, %v; want the envelope", stdout.String(), got, err)
+			}
+			wantOtherFile(t, path)
+		})
 	}
-	if got, err := holderFormats["table"](stdout.Bytes()); err != nil || !bytes.Equal(got, lostEnvelope.Envelope) {
-		t.Errorf("printed %q, which decodes to %q, %v; want the envelope", stdout.String(), got, err)
+}
+
+// TestWriteEnvelope_FileNotChecked: when the command cannot tell whether the
+// path names its file, the error does not advise to remove what is there.
+func TestWriteEnvelope_FileNotChecked(t *testing.T) {
+	closed := createTemp(t)
+	if err := closed.Close(); err != nil {
+		t.Fatal(err)
 	}
-	wantOtherFile(t, path)
+	_, err := runWriteEnvelope(t, closed, "table", io.Discard, createTemp(t))
+	if !errors.Is(err, os.ErrClosed) || errors.Is(err, errOutEmpty) || errors.Is(err, errOutPartial) {
+		t.Errorf("err = %v, want %v and no advice to remove the file", err, os.ErrClosed)
+	}
 }
 
 // TestWriteEnvelope_FileNotEmptied: a file that can be neither written nor
@@ -990,6 +1012,35 @@ func replaceFile(t *testing.T, path string) {
 	if err := os.Rename(other, path); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// recreateFile unlinks the file at path and creates another one there. It tries
+// again until the new file has the inode number of the unlinked one, which the
+// file system can hand out once nothing holds the unlinked file open.
+func recreateFile(t *testing.T, path string) {
+	t.Helper()
+	unlinked, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 100 {
+		if err := errors.Join(os.Remove(path), os.WriteFile(path, []byte("other"), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+		created, err := os.Lstat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if os.SameFile(unlinked, created) {
+			return
+		}
+	}
+}
+
+// outReplacements are the ways another file takes the path of an --out file.
+var outReplacements = map[string]func(t *testing.T, path string){
+	"renamed over":           replaceFile,
+	"unlinked and recreated": recreateFile,
 }
 
 // wantEmptyFile checks that the file at path is there and empty.
