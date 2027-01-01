@@ -108,11 +108,12 @@ func TestIndexFactory_CreateIndex_AllMetrics(t *testing.T) {
 	tests := []struct {
 		name   string
 		metric string
+		want   DistanceMetric
 	}{
-		{"cosine", "cosine"},
-		{"l2", "l2"},
-		{"dot_product", "dot_product"},
-		{"default", ""},
+		{"cosine", "cosine", CosineDistance},
+		{"l2", "l2", L2Distance},
+		{"dot_product", "dot_product", DotProductDistance},
+		{"default", "", L2Distance},
 	}
 
 	for _, tt := range tests {
@@ -129,8 +130,12 @@ func TestIndexFactory_CreateIndex_AllMetrics(t *testing.T) {
 			if err != nil {
 				t.Fatalf("failed to create index: %v", err)
 			}
-			if idx == nil {
-				t.Fatal("expected non-nil index")
+			adapter, ok := idx.(*IndexAdapter)
+			if !ok {
+				t.Fatalf("expected *IndexAdapter, got %T", idx)
+			}
+			if got := adapter.index.GetConfig().DistanceMetric; got != tt.want {
+				t.Errorf("expected metric %v, got %v", tt.want, got)
 			}
 		})
 	}
