@@ -52,14 +52,21 @@ func (s *rootKeyFaultStore) Get(ctx context.Context, key string) ([]byte, error)
 // initialization time.
 func registerColdBarrier(t *testing.T, svc *TenantService, tenantID string, base seal.StorageBackend) {
 	t.Helper()
+	registerBarrierOver(t, svc, tenantID, base)
+	st, err := svc.registry.TenantStatus(tenantID)
+	require.NoError(t, err)
+	require.True(t, st.InitializedAt.IsZero(), "the cold barrier reports no initialization time")
+}
+
+// registerBarrierOver registers tenantID's barrier over base, whatever its
+// stored record says and whether or not it can be read.
+func registerBarrierOver(t *testing.T, svc *TenantService, tenantID string, base seal.StorageBackend) {
+	t.Helper()
 	device, err := sealtest.NewDeviceStrategy(keyStatusStrategy)
 	require.NoError(t, err)
 	_, err = svc.registry.RegisterTenant(context.Background(), tenantID, base,
 		seal.BarrierConfig{RootKeyPath: "tenant/" + tenantID + "/root-key"}, device)
 	require.NoError(t, err)
-	st, err := svc.registry.TenantStatus(tenantID)
-	require.NoError(t, err)
-	require.True(t, st.InitializedAt.IsZero(), "the cold barrier reports no initialization time")
 }
 
 // requireNoMarker fails when tenantID has a key-reference marker.
