@@ -38,10 +38,9 @@ type IndexHit struct {
 // native APIs (hnsw.HNSWIndex, ivf.Index, flat.Index) behind one shape keyed
 // by the uint64 vector ID the replicated store itself uses.
 type LiveIndex interface {
-	// Upsert inserts id, or replaces it if already present. Replacing is not
-	// every concrete index's native operation (HNSW and IVF refuse a
-	// duplicate ID), so Upsert is defined as delete-then-insert, making
-	// every implementation idempotent under replay.
+	// Upsert inserts id, or replaces its value if already present, so every
+	// implementation is idempotent under replay. A concurrent search finds
+	// the old value or the new one, never neither.
 	Upsert(id uint64, embedding []float32) error
 
 	// Delete removes id. Deleting an ID that is not present is a no-op
@@ -150,9 +149,11 @@ type hnswLiveIndex struct {
 }
 
 func (l *hnswLiveIndex) Upsert(id uint64, embedding []float32) error {
-	_ = l.idx.Delete(id) // idempotent: ignore "not found"
-	layer := DeterministicLayer(l.namespace, id, l.ml)
-	return l.idx.InsertAtLayer(id, embedding, layer)
+	err := hnsw.NewIndexAdapter(l.idx).Replace(id, embedding)
+	if !errors.Is(err, hnsw.ErrNotFound) {
+		return err
+	}
+	return l.idx.InsertAtLayer(id, embedding, DeterministicLayer(l.namespace, id, l.ml))
 }
 
 func (l *hnswLiveIndex) Delete(id uint64) error {
