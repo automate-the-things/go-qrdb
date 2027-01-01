@@ -76,8 +76,9 @@ func (s persistThenFailKV) Put(ctx context.Context, key string, value []byte) er
 // reopening the store.
 func TestTestBatch_UndoHoldsAcrossAReopen(t *testing.T) {
 	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "catalog.json")
-	base, err := openDropCrashKV(path)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "catalog.json")
+	base, err := openDropCrashKV(dir, path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +91,7 @@ func TestTestBatch_UndoHoldsAcrossAReopen(t *testing.T) {
 	if applied || !errors.Is(err, kvstore.ErrNotApplied) || !errors.Is(err, errPersistAfterWrite) {
 		t.Fatalf("batch = %v, %v; want not applied with kvstore.ErrNotApplied and the write's error", applied, err)
 	}
-	reopened, err := openDropCrashKV(path)
+	reopened, err := openDropCrashKV(dir, path)
 	if err != nil {
 		t.Fatal(err)
 	}

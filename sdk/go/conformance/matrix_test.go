@@ -361,38 +361,38 @@ func assertUnitOfWorkGuardsClaimUniqueName(t *testing.T, cl clients) {
 	close(start)
 	wg.Wait()
 
-	winner, loser := -1, -1
+	var winner, loser uint64 // the callers' account IDs, 0 for none
 	for i, err := range errs {
 		if err == nil {
-			if winner != -1 {
+			if winner != 0 {
 				t.Fatalf("both callers claimed the same name: %v", errs)
 			}
-			winner = i
+			winner = callers[i]
 			continue
 		}
 		var refused *sdk.DAOGuardRefusedError
 		if !errors.As(err, &refused) || !errors.Is(err, sdk.ErrKVNotApplied) {
 			t.Fatalf("caller %d Commit = %v (%T), want *sdk.DAOGuardRefusedError matching ErrKVNotApplied", callers[i], err, err)
 		}
-		loser = i
+		loser = callers[i]
 	}
-	if winner == -1 || loser == -1 {
+	if winner == 0 || loser == 0 {
 		t.Fatalf("want exactly one caller to claim the name, got %v", errs)
 	}
 	owner, err := names.Get(ctx, aliceName)
 	if err != nil {
 		t.Fatalf("Get(name): %v", err)
 	}
-	if owner.Email != fmt.Sprint(callers[winner]) {
-		t.Fatalf("name owner = %q, want the winner %d", owner.Email, callers[winner])
+	if owner.Email != fmt.Sprint(winner) {
+		t.Fatalf("name owner = %q, want the winner %d", owner.Email, winner)
 	}
 	var notFound sdk.DAONotFoundError
-	if _, err := accounts.Get(ctx, callers[loser]); !errors.As(err, &notFound) {
-		t.Fatalf("Get(loser's account %d) = %v, want DAONotFoundError (the refused caller leaves nothing)", callers[loser], err)
+	if _, err := accounts.Get(ctx, loser); !errors.As(err, &notFound) {
+		t.Fatalf("Get(loser's account %d) = %v, want DAONotFoundError (the refused caller leaves nothing)", loser, err)
 	}
 
 	// A rename moves the name in one step.
-	account, err := accounts.Get(ctx, callers[winner])
+	account, err := accounts.Get(ctx, winner)
 	if err != nil {
 		t.Fatalf("Get(winner's account): %v", err)
 	}

@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/testutil/testfs"
 	"github.com/jeremyhahn/go-qrdb/pkg/util/fsync"
 )
 
@@ -51,16 +52,54 @@ func failSyncOf(t *testing.T, target string, nth int, onFail func() error) {
 	}))
 }
 
-func mkdir(t *testing.T, path string) {
+// place is a path and base, the directory of the test it is below.
+type place struct{ base, path string }
+
+// nameIn is path as a name relative to base, the directory a test made for its
+// files: testfs refuses it if it leads out of base.
+func nameIn(t *testing.T, base, path string) string {
 	t.Helper()
-	if err := os.MkdirAll(path, 0o700); err != nil {
+	name, err := filepath.Rel(base, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return name
+}
+
+// removeIn removes the single entry path, which is below base.
+func removeIn(base, path string) error {
+	name, err := filepath.Rel(base, path)
+	if err != nil {
+		return err
+	}
+	return testfs.Remove(base, name)
+}
+
+// renameIn renames oldPath to newPath, both below base.
+func renameIn(base, oldPath, newPath string) error {
+	oldName, err := filepath.Rel(base, oldPath)
+	if err != nil {
+		return err
+	}
+	newName, err := filepath.Rel(base, newPath)
+	if err != nil {
+		return err
+	}
+	return testfs.Rename(base, oldName, newName)
+}
+
+// mkdir makes the directory path, which is below base.
+func mkdir(t *testing.T, base, path string) {
+	t.Helper()
+	if err := testfs.MkdirAll(base, nameIn(t, base, path), 0o700); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func writeFile(t *testing.T, path, content string) {
+// writeFile writes the file path, which is below base.
+func writeFile(t *testing.T, base, path, content string) {
 	t.Helper()
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+	if err := testfs.WriteFile(base, nameIn(t, base, path), []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -71,7 +110,8 @@ func exists(path string) bool {
 }
 
 func TestStoreIdentity_RefusesWhatItCannotShow(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "pebble")
+	base := t.TempDir()
+	dir := filepath.Join(base, "pebble")
 	j := &seal.MigrationJournal{}
 	if got := stagingDir(j, dir); got != dir+keyedSuffix {
 		t.Fatalf("stagingDir without an identity = %q, want the legacy sibling", got)
@@ -82,7 +122,7 @@ func TestStoreIdentity_RefusesWhatItCannotShow(t *testing.T) {
 	if err := requireStoreIdentity(j, dir); !errors.Is(err, ErrMigrationStagingUnverified) {
 		t.Fatalf("requireStoreIdentity with no record = %v, want ErrMigrationStagingUnverified", err)
 	}
-	mkdir(t, dir+keyedSuffix)
+	mkdir(t, base, dir+keyedSuffix)
 	if err := recordStoreIdentity(j, dir); err != nil {
 		t.Fatalf("recordStoreIdentity: %v", err)
 	}
@@ -95,11 +135,11 @@ func TestStoreIdentity_RefusesWhatItCannotShow(t *testing.T) {
 	if err := requireStoreIdentity(j, dir); !errors.Is(err, ErrMigrationStagingUnverified) {
 		t.Fatalf("requireStoreIdentity of a vanished copy = %v, want ErrMigrationStagingUnverified", err)
 	}
-	mkdir(t, dir+keyedSuffix)
+	mkdir(t, base, dir+keyedSuffix)
 	if err := requireStoreIdentity(j, dir); !errors.Is(err, ErrMigrationStagingUnverified) {
 		t.Fatalf("requireStoreIdentity of a replaced copy = %v, want ErrMigrationStagingUnverified", err)
 	}
-	writeFile(t, dir+".file", "x")
+	writeFile(t, base, dir+".file", "x")
 	if _, err := pathIdentity(dir + ".file"); err == nil {
 		t.Fatal("pathIdentity of a regular file succeeded")
 	}
@@ -143,7 +183,7 @@ func TestClaimStaging_FailuresAreReturned(t *testing.T) {
 func TestInspectStagingAt_UninspectableAndNonDirectoryRoots(t *testing.T) {
 	base := t.TempDir()
 	file := filepath.Join(base, "file")
-	writeFile(t, file, "x")
+	writeFile(t, base, file, "x")
 	if state, err := inspectStagingAt(filepath.Join(file, "root"), testStagingID); err == nil || state != stagingForeign {
 		t.Fatalf("inspectStagingAt under a file = %v, %v; want stagingForeign and an error", state, err)
 	}
@@ -180,7 +220,7 @@ func TestSwapStaged_RefusesWhatItCannotVerify(t *testing.T) {
 	})
 	t.Run("uninspectable staging", func(t *testing.T) {
 		base := t.TempDir()
-		writeFile(t, filepath.Join(base, "file"), "x")
+		writeFile(t, base, filepath.Join(base, "file"), "x")
 		dir := filepath.Join(base, "file", "pebble")
 		j := &seal.MigrationJournal{
 			Staging:       map[string]string{dir: testStagingID},
@@ -191,13 +231,14 @@ func TestSwapStaged_RefusesWhatItCannotVerify(t *testing.T) {
 		}
 	})
 	t.Run("copy is not a directory", func(t *testing.T) {
-		dir := filepath.Join(t.TempDir(), "pebble")
+		base := t.TempDir()
+		dir := filepath.Join(base, "pebble")
 		j := claimedJournal(t, dir, true)
 		store := stagingDir(j, dir)
 		if err := os.Remove(store); err != nil {
 			t.Fatal(err)
 		}
-		writeFile(t, store, "x")
+		writeFile(t, base, store, "x")
 		if err := swapStaged(j, dir, noPersist); !errors.Is(err, ErrMigrationStagingUnverified) {
 			t.Fatalf("swapStaged = %v, want ErrMigrationStagingUnverified", err)
 		}
@@ -239,10 +280,11 @@ func TestSwapStaged_RefusesWhatItCannotVerify(t *testing.T) {
 // A live directory with a backup already in place is an earlier attempt's
 // half-done swap: the live directory is replaced and the backup kept.
 func TestSwapInto_BackupAlreadyPresentReplacesLive(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "pebble")
+	base := t.TempDir()
+	dir := filepath.Join(base, "pebble")
 	for _, d := range []string{dir, dir + backupSuffix, dir + keyedSuffix} {
-		mkdir(t, d)
-		writeFile(t, filepath.Join(d, "marker"), filepath.Base(d))
+		mkdir(t, base, d)
+		writeFile(t, base, filepath.Join(d, "marker"), filepath.Base(d))
 	}
 	if _, err := swapInto(dir, dir+keyedSuffix); err != nil {
 		t.Fatalf("swapInto: %v", err)
@@ -275,11 +317,12 @@ func TestRemoveOwnedStaging_SyncFailuresAreReturned(t *testing.T) {
 
 func TestPurgeIsolated_ForeignAndReplacedDirectories(t *testing.T) {
 	t.Run("foreign isolated directory beside a live staging root", func(t *testing.T) {
-		dir := filepath.Join(t.TempDir(), "pebble")
+		dirBase := t.TempDir()
+		dir := filepath.Join(dirBase, "pebble")
 		root, isolated := stagingRoot(dir, testStagingID), stagingIsolated(dir, testStagingID)
-		mkdir(t, root)
-		mkdir(t, isolated)
-		writeFile(t, filepath.Join(isolated, "data"), "x")
+		mkdir(t, dirBase, root)
+		mkdir(t, dirBase, isolated)
+		writeFile(t, dirBase, filepath.Join(isolated, "data"), "x")
 		if err := purgeIsolated(isolated, root, testStagingID, false, nil); !errors.Is(err, ErrMigrationForeignStaging) {
 			t.Fatalf("purgeIsolated = %v, want ErrMigrationForeignStaging", err)
 		}
@@ -291,8 +334,8 @@ func TestPurgeIsolated_ForeignAndReplacedDirectories(t *testing.T) {
 		base := t.TempDir()
 		dir := filepath.Join(base, "pebble")
 		root, isolated := stagingRoot(dir, testStagingID), stagingIsolated(dir, testStagingID)
-		mkdir(t, isolated)
-		writeFile(t, filepath.Join(isolated, "data"), "x")
+		mkdir(t, base, isolated)
+		writeFile(t, base, filepath.Join(isolated, "data"), "x")
 		failSyncOf(t, base, 1, nil)
 		if err := purgeIsolated(isolated, root, testStagingID, false, nil); !errors.Is(err, errSyncFailed) || !errors.Is(err, ErrMigrationForeignStaging) {
 			t.Fatalf("purgeIsolated = %v, want ErrMigrationForeignStaging and %v", err, errSyncFailed)
@@ -302,10 +345,11 @@ func TestPurgeIsolated_ForeignAndReplacedDirectories(t *testing.T) {
 	// once the migration holds a claimed directory, an isolated directory
 	// holding a partial owner file is someone else's and is returned.
 	t.Run("interrupted claim after the claim completed", func(t *testing.T) {
-		dir := filepath.Join(t.TempDir(), "pebble")
+		dirBase := t.TempDir()
+		dir := filepath.Join(dirBase, "pebble")
 		root, isolated := stagingRoot(dir, testStagingID), stagingIsolated(dir, testStagingID)
-		mkdir(t, isolated)
-		writeFile(t, filepath.Join(isolated, stagingOwnerTemp), testStagingID[:8])
+		mkdir(t, dirBase, isolated)
+		writeFile(t, dirBase, filepath.Join(isolated, stagingOwnerTemp), testStagingID[:8])
 		if err := purgeIsolated(isolated, root, testStagingID, true, nil); !errors.Is(err, ErrMigrationForeignStaging) {
 			t.Fatalf("purgeIsolated = %v, want ErrMigrationForeignStaging", err)
 		}
@@ -314,14 +358,15 @@ func TestPurgeIsolated_ForeignAndReplacedDirectories(t *testing.T) {
 		}
 	})
 	t.Run("entry added during the purge", func(t *testing.T) {
-		dir := filepath.Join(t.TempDir(), "pebble")
+		base := t.TempDir()
+		dir := filepath.Join(base, "pebble")
 		claimedJournal(t, dir, false)
 		root, isolated := stagingRoot(dir, testStagingID), stagingIsolated(dir, testStagingID)
 		if err := os.Rename(root, isolated); err != nil {
 			t.Fatal(err)
 		}
 		prev := stagingPurgeHook
-		stagingPurgeHook = func(p string) { writeFile(t, filepath.Join(p, "intruder"), "x") }
+		stagingPurgeHook = func(p string) { writeFile(t, base, filepath.Join(p, "intruder"), "x") }
 		defer func() { stagingPurgeHook = prev }()
 		if err := purgeIsolated(isolated, root, testStagingID, true, nil); err == nil {
 			t.Fatal("purgeIsolated removed a directory holding an unknown entry")
@@ -332,12 +377,12 @@ func TestPurgeIsolated_ForeignAndReplacedDirectories(t *testing.T) {
 	})
 }
 
-// legacyJournal makes the <dir>.keyed copy of a legacy journal and returns
-// the journal recording it under testStagingID.
-func legacyJournal(t *testing.T, dir string) *seal.MigrationJournal {
+// legacyJournal makes the <dir>.keyed copy of a legacy journal, below base, and
+// returns the journal recording it under testStagingID.
+func legacyJournal(t *testing.T, base, dir string) *seal.MigrationJournal {
 	t.Helper()
-	mkdir(t, dir+keyedSuffix)
-	writeFile(t, filepath.Join(dir+keyedSuffix, "data"), "copy")
+	mkdir(t, base, dir+keyedSuffix)
+	writeFile(t, base, filepath.Join(dir+keyedSuffix, "data"), "copy")
 	return &seal.MigrationJournal{
 		Staging:       map[string]string{dir: testStagingID},
 		StoreIdentity: map[string]seal.DirIdentity{dir: identityOf(t, dir+keyedSuffix)},
@@ -346,38 +391,42 @@ func legacyJournal(t *testing.T, dir string) *seal.MigrationJournal {
 
 func TestMoveLegacyStaging_Refusals(t *testing.T) {
 	t.Run("no recorded identity", func(t *testing.T) {
-		dir := filepath.Join(t.TempDir(), "pebble")
-		j := legacyJournal(t, dir)
+		base := t.TempDir()
+		dir := filepath.Join(base, "pebble")
+		j := legacyJournal(t, base, dir)
 		delete(j.StoreIdentity, dir)
 		if err := moveLegacyStaging(j, dir); !errors.Is(err, ErrMigrationStagingUnverified) {
 			t.Fatalf("moveLegacyStaging = %v, want ErrMigrationStagingUnverified", err)
 		}
 	})
 	t.Run("copy is not a directory", func(t *testing.T) {
-		dir := filepath.Join(t.TempDir(), "pebble")
-		j := legacyJournal(t, dir)
+		base := t.TempDir()
+		dir := filepath.Join(base, "pebble")
+		j := legacyJournal(t, base, dir)
 		if err := os.RemoveAll(dir + keyedSuffix); err != nil {
 			t.Fatal(err)
 		}
-		writeFile(t, dir+keyedSuffix, "x")
+		writeFile(t, base, dir+keyedSuffix, "x")
 		if err := moveLegacyStaging(j, dir); err == nil || errors.Is(err, ErrMigrationForeignStaging) {
 			t.Fatalf("moveLegacyStaging = %v, want an inspection error", err)
 		}
 	})
 	t.Run("different directory at the sibling", func(t *testing.T) {
-		dir := filepath.Join(t.TempDir(), "pebble")
-		j := legacyJournal(t, dir)
+		base := t.TempDir()
+		dir := filepath.Join(base, "pebble")
+		j := legacyJournal(t, base, dir)
 		j.StoreIdentity[dir] = identityOf(t, filepath.Dir(dir))
 		if err := moveLegacyStaging(j, dir); !errors.Is(err, ErrMigrationForeignStaging) {
 			t.Fatalf("moveLegacyStaging = %v, want ErrMigrationForeignStaging", err)
 		}
 	})
 	t.Run("foreign staging directory", func(t *testing.T) {
-		dir := filepath.Join(t.TempDir(), "pebble")
-		j := legacyJournal(t, dir)
+		dirBase := t.TempDir()
+		dir := filepath.Join(dirBase, "pebble")
+		j := legacyJournal(t, dirBase, dir)
 		root := stagingRoot(dir, testStagingID)
-		mkdir(t, root)
-		writeFile(t, filepath.Join(root, "data"), "x")
+		mkdir(t, dirBase, root)
+		writeFile(t, dirBase, filepath.Join(root, "data"), "x")
 		if err := moveLegacyStaging(j, dir); !errors.Is(err, ErrMigrationForeignStaging) {
 			t.Fatalf("moveLegacyStaging = %v, want ErrMigrationForeignStaging", err)
 		}
@@ -386,8 +435,9 @@ func TestMoveLegacyStaging_Refusals(t *testing.T) {
 		}
 	})
 	t.Run("staging directory already holds a copy", func(t *testing.T) {
-		dir := filepath.Join(t.TempDir(), "pebble")
-		j := legacyJournal(t, dir)
+		base := t.TempDir()
+		dir := filepath.Join(base, "pebble")
+		j := legacyJournal(t, base, dir)
 		if _, err := claimStaging(dir, testStagingID); err != nil {
 			t.Fatal(err)
 		}
@@ -399,8 +449,9 @@ func TestMoveLegacyStaging_Refusals(t *testing.T) {
 
 func TestMoveLegacyStaging_AlreadyMovedSyncFailures(t *testing.T) {
 	t.Run("already moved", func(t *testing.T) {
-		dir := filepath.Join(t.TempDir(), "pebble")
-		j := legacyJournal(t, dir)
+		base := t.TempDir()
+		dir := filepath.Join(base, "pebble")
+		j := legacyJournal(t, base, dir)
 		if err := os.RemoveAll(dir + keyedSuffix); err != nil {
 			t.Fatal(err)
 		}
@@ -416,8 +467,9 @@ func TestMoveLegacyStaging_AlreadyMovedSyncFailures(t *testing.T) {
 		{"staging directory", func(dir string) string { return stagingRoot(dir, testStagingID) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := filepath.Join(t.TempDir(), "pebble")
-			j := legacyJournal(t, dir)
+			base := t.TempDir()
+			dir := filepath.Join(base, "pebble")
+			j := legacyJournal(t, base, dir)
 			if err := os.RemoveAll(dir + keyedSuffix); err != nil {
 				t.Fatal(err)
 			}
@@ -430,11 +482,12 @@ func TestMoveLegacyStaging_AlreadyMovedSyncFailures(t *testing.T) {
 }
 
 func TestMoveLegacyStaging_MovesAfterAnInterruptedClaim(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "pebble")
-	j := legacyJournal(t, dir)
+	base := t.TempDir()
+	dir := filepath.Join(base, "pebble")
+	j := legacyJournal(t, base, dir)
 	root := stagingRoot(dir, testStagingID)
-	mkdir(t, root)
-	writeFile(t, filepath.Join(root, stagingOwnerTemp), testStagingID[:8])
+	mkdir(t, base, root)
+	writeFile(t, base, filepath.Join(root, stagingOwnerTemp), testStagingID[:8])
 	if err := moveLegacyStaging(j, dir); err != nil {
 		t.Fatalf("moveLegacyStaging: %v", err)
 	}
@@ -452,8 +505,9 @@ func TestMoveLegacyStaging_MovesAfterAnInterruptedClaim(t *testing.T) {
 
 func TestMoveLegacyStaging_ClaimAndMoveFailures(t *testing.T) {
 	t.Run("claim", func(t *testing.T) {
-		dir := filepath.Join(t.TempDir(), "pebble")
-		j := legacyJournal(t, dir)
+		base := t.TempDir()
+		dir := filepath.Join(base, "pebble")
+		j := legacyJournal(t, base, dir)
 		failSyncOf(t, filepath.Dir(dir), 1, nil)
 		if err := moveLegacyStaging(j, dir); !errors.Is(err, errSyncFailed) {
 			t.Fatalf("moveLegacyStaging = %v, want %v", err, errSyncFailed)
@@ -463,8 +517,9 @@ func TestMoveLegacyStaging_ClaimAndMoveFailures(t *testing.T) {
 		}
 	})
 	t.Run("move", func(t *testing.T) {
-		dir := filepath.Join(t.TempDir(), "pebble")
-		j := legacyJournal(t, dir)
+		base := t.TempDir()
+		dir := filepath.Join(base, "pebble")
+		j := legacyJournal(t, base, dir)
 		// The claim syncs the staging directory once (its owner file); the
 		// move syncs it next.
 		failSyncOf(t, stagingRoot(dir, testStagingID), 2, nil)
@@ -486,7 +541,7 @@ func TestMoveLegacyStaging_ReplacedCopyIsReturned(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			base := t.TempDir()
 			dir := filepath.Join(base, "pebble")
-			j := legacyJournal(t, dir)
+			j := legacyJournal(t, base, dir)
 			store := filepath.Join(stagingRoot(dir, testStagingID), stagingStoreName)
 			failSyncOf(t, stagingRoot(dir, testStagingID), 2, func() error {
 				if err := os.Rename(store, filepath.Join(base, "aside")); err != nil {

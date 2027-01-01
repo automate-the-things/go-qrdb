@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -78,17 +79,57 @@ func (r *strictReviewStore) reopen() {
 	r.open()
 }
 
-// apply commits entries in one Update and fails the test on an Update error
-// or a refused command.
+// slotNotWritten is the payload each result slot holds before an Update. No
+// command answers with it.
+var slotNotWritten = []byte("this slot was not written")
+
+// updateEverySlot returns the results update writes for entries, and an error
+// if it leaves a slot as it was.
+func updateEverySlot(entries []sm.Entry, update func([]sm.Entry, []sm.Result) error) ([]sm.Result, error) {
+	results := make([]sm.Result, len(entries))
+	for i := range results {
+		results[i].Data = slotNotWritten
+	}
+	if err := update(entries, results); err != nil {
+		return nil, err
+	}
+	for i, res := range results {
+		if bytes.Equal(res.Data, slotNotWritten) {
+			return nil, fmt.Errorf("no result for entry %d of %d", i+1, len(entries))
+		}
+	}
+	return results, nil
+}
+
+// An Update that answers fewer commands than it was given is an error that
+// names the first command without a result.
+func TestUpdateEverySlot_MissingResult(t *testing.T) {
+	r := newStrictReviewStore(t)
+	entries := []sm.Entry{keyOrderPut(t, 1, 0, "a"), keyOrderPut(t, 2, 1, "b"), keyOrderPut(t, 3, 2, "c")}
+	_, err := updateEverySlot(entries, func(entries []sm.Entry, results []sm.Result) error {
+		return r.s.Update(context.Background(), entries[:2], results[:2])
+	})
+	if err == nil || err.Error() != "no result for entry 3 of 3" {
+		t.Fatalf("Update of two of three entries: err = %v, want the third without a result", err)
+	}
+}
+
+// apply commits entries in one Update and fails the test on an Update error,
+// a command without a result or a refused command.
 func (r *strictReviewStore) apply(entries ...sm.Entry) []sm.Result {
 	r.t.Helper()
-	results := applyExtEntries(r.t, r.s, entries)
+	results, err := updateEverySlot(entries, func(entries []sm.Entry, results []sm.Result) error {
+		return r.s.Update(context.Background(), entries, results)
+	})
+	if err != nil {
+		r.t.Fatalf("Update: %v", err)
+	}
 	for i, res := range results {
 		if msg, refused := protocol.DecodeAppError(res.Data); refused {
-			r.t.Fatalf("entry %d refused: %s", entries[i].Index, msg)
+			r.t.Fatalf("entry %d of %d refused: %s", i+1, len(entries), msg)
 		}
 		if bytes.Equal(res.Data, indexdef.UniqueConflict("by_n")) {
-			r.t.Fatalf("entry %d refused with the unique conflict", entries[i].Index)
+			r.t.Fatalf("entry %d of %d refused with the unique conflict", i+1, len(entries))
 		}
 	}
 	return results

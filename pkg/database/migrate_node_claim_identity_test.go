@@ -39,11 +39,11 @@ func TestNodeStoreMigration_ClaimRefusesReplacedCopyDirectory(t *testing.T) {
 			return
 		}
 		replaced = store
-		if err := os.Rename(store, store+".aside"); err != nil {
+		if err := renameIn(fm.base, store, store+".aside"); err != nil {
 			t.Fatal(err)
 		}
-		mkdir(t, store)
-		writeFile(t, filepath.Join(store, "precious"), "operator data")
+		mkdir(t, fm.base, store)
+		writeFile(t, fm.base, filepath.Join(store, "precious"), "operator data")
 	})
 	err := fm.run(t)
 	if !errors.Is(err, ErrMigrationForeignStaging) {
@@ -77,8 +77,9 @@ func TestClaimStaging_ReturnsCreatedCopyIdentity(t *testing.T) {
 		t.Fatalf("claimStaging identity = %+v, want the copy directory's %+v", ident, got)
 	}
 
-	other := filepath.Join(t.TempDir(), "pebble")
-	withClaimStoreHook(t, func(store string) { writeFile(t, filepath.Join(store, "entry"), "x") })
+	base := t.TempDir()
+	other := filepath.Join(base, "pebble")
+	withClaimStoreHook(t, func(store string) { writeFile(t, base, filepath.Join(store, "entry"), "x") })
 	if _, err := claimStaging(other, testStagingID); !errors.Is(err, ErrMigrationForeignStaging) {
 		t.Fatalf("claimStaging of a nonempty copy directory = %v, want ErrMigrationForeignStaging", err)
 	}

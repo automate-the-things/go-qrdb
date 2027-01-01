@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/testutil/testfs"
 )
 
 // Invariant D2 (docs/plans/923.md): the drop fence is durable before the first
@@ -28,6 +29,7 @@ import (
 
 const (
 	dropCrashChildEnv   = "QRDB_DROP_CRASH_CHILD"
+	dropCrashBaseEnv    = "QRDB_DROP_CRASH_BASE"
 	dropCrashNodeEnv    = "QRDB_DROP_CRASH_NODE"
 	dropCrashCatalogEnv = "QRDB_DROP_CRASH_CATALOG"
 	dropCrashKillAtEnv  = "QRDB_DROP_CRASH_KILL_AT"
@@ -49,9 +51,15 @@ type dropCrashKV struct {
 	path  string
 }
 
-func openDropCrashKV(path string) (*dropCrashKV, error) {
+// openDropCrashKV opens the store written to the file path, which is below
+// base.
+func openDropCrashKV(base, path string) (*dropCrashKV, error) {
 	s := &dropCrashKV{MemoryKVStore: kvstore.NewMemoryKVStore(), path: path}
-	data, err := os.ReadFile(path) //nolint:gosec // test-owned temp file
+	name, err := filepath.Rel(base, path)
+	if err != nil {
+		return nil, err
+	}
+	data, err := testfs.ReadFile(base, name)
 	if errors.Is(err, os.ErrNotExist) {
 		return s, nil
 	}
@@ -142,10 +150,11 @@ func (s *dropCrashKV) CompareAndSwap(ctx context.Context, key string, expected, 
 }
 
 // newDropCrashManager opens a Manager over node's data directory and the
-// durable catalog at catalogPath, as a node (re)starting would.
-func newDropCrashManager(t *testing.T, node, catalogPath string, raft bool) *Manager {
+// durable catalog at catalogPath, as a node (re)starting would. Both, and the
+// data directories of its databases, are below base.
+func newDropCrashManager(t *testing.T, base, node, catalogPath string, raft bool) *Manager {
 	t.Helper()
-	store, err := openDropCrashKV(catalogPath)
+	store, err := openDropCrashKV(base, catalogPath)
 	if err != nil {
 		t.Fatalf("open the catalog store: %v", err)
 	}
@@ -153,7 +162,7 @@ func newDropCrashManager(t *testing.T, node, catalogPath string, raft bool) *Man
 	if err != nil {
 		t.Fatalf("NewKVCatalog: %v", err)
 	}
-	f := &rootedFactory{node: node, roots: map[string]*string{}}
+	f := &rootedFactory{base: base, node: node, roots: map[string]*string{}}
 	m := NewManager(slog.Default(), node, WithBackendFactory(f))
 	m.SetCatalog(cat)
 	if raft {
@@ -246,14 +255,15 @@ func containsString(list []string, s string) bool {
 // the drop finished before reaching killAt.
 func killDropAt(t *testing.T, raft bool, killAt int) (string, bool) {
 	t.Helper()
-	node := t.TempDir()
-	catalogPath := filepath.Join(t.TempDir(), "catalog.json")
-	appDir := filepath.Join(t.TempDir(), "app-data")
+	base := t.TempDir()
+	node := filepath.Join(base, "node")
+	catalogPath := filepath.Join(base, "catalog.json")
+	appDir := filepath.Join(base, "app-data")
 	foreign := []string{"operator-notes.txt", filepath.Join("keep", "x")}
 	foreignTop := []string{"keep", "operator-notes.txt"}
 	writeForeign(t, appDir, foreign...)
 
-	m := newDropCrashManager(t, node, catalogPath, raft)
+	m := newDropCrashManager(t, base, node, catalogPath, raft)
 	if _, err := m.Create(dropCrashConfig(appDir, raft)); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -268,6 +278,7 @@ func killDropAt(t *testing.T, raft bool, killAt int) (string, bool) {
 	cmd := exec.Command(os.Args[0], "-test.run=^TestDrop_KillMidRemoval_RestartCompletesOrKeeps$")
 	cmd.Env = append(os.Environ(),
 		dropCrashChildEnv+"=1",
+		dropCrashBaseEnv+"="+base,
 		dropCrashNodeEnv+"="+node,
 		dropCrashCatalogEnv+"="+catalogPath,
 		dropCrashKillAtEnv+"="+strconv.Itoa(killAt),
@@ -311,7 +322,7 @@ func killDropAt(t *testing.T, raft bool, killAt int) (string, bool) {
 
 	// Restart. The database is fenced and whole in the catalog, or gone;
 	// the foreign files are intact either way.
-	restarted := newDropCrashManager(t, node, catalogPath, raft)
+	restarted := newDropCrashManager(t, base, node, catalogPath, raft)
 	if err := restarted.OpenAll(context.Background()); err != nil {
 		t.Fatalf("%s: OpenAll after the restart: %v", when, err)
 	}
@@ -368,7 +379,8 @@ func runDropCrashChild(t *testing.T) {
 	if err != nil {
 		t.Fatalf("kill point: %v", err)
 	}
-	m := newDropCrashManager(t, os.Getenv(dropCrashNodeEnv), os.Getenv(dropCrashCatalogEnv), os.Getenv(dropCrashRaftEnv) == "true")
+	m := newDropCrashManager(t, os.Getenv(dropCrashBaseEnv), os.Getenv(dropCrashNodeEnv),
+		os.Getenv(dropCrashCatalogEnv), os.Getenv(dropCrashRaftEnv) == "true")
 	if err := m.OpenAll(context.Background()); err != nil {
 		t.Fatalf("child OpenAll: %v", err)
 	}

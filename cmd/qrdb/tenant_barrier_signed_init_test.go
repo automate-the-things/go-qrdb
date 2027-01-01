@@ -36,6 +36,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/testutil/testfs"
 	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded"
@@ -177,11 +178,11 @@ func TestTenantBarrierInitBegin_RefusesAnUnusablePublicKey(t *testing.T) {
 
 func writeRaw(t *testing.T, content string) string {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "raw")
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+	dir := t.TempDir()
+	if err := testfs.WriteFile(dir, "raw", []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return path
+	return filepath.Join(dir, "raw")
 }
 
 func TestTenantBarrierInitComplete_SendsTheSignature(t *testing.T) {

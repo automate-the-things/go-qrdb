@@ -66,12 +66,13 @@ func TestCatalog_RecreateAfterDrop_NewGenerationBeforeStore(t *testing.T) {
 		}
 		t.Run(mode, func(t *testing.T) {
 			ctx := context.Background()
-			node := t.TempDir()
-			catalogPath := filepath.Join(t.TempDir(), "catalog.json")
-			appDir := filepath.Join(t.TempDir(), "app-data")
+			base := t.TempDir()
+			node := filepath.Join(base, "node")
+			catalogPath := filepath.Join(base, "catalog.json")
+			appDir := filepath.Join(base, "app-data")
 			cfg := dropCrashConfig(appDir, raft)
 
-			m := newDropCrashManager(t, node, catalogPath, raft)
+			m := newDropCrashManager(t, base, node, catalogPath, raft)
 			w := wrapGenerationCatalog(t, m, appDir)
 			db, err := m.Create(cfg)
 			if err != nil {
@@ -91,7 +92,7 @@ func TestCatalog_RecreateAfterDrop_NewGenerationBeforeStore(t *testing.T) {
 				t.Fatalf("Close: %v", err)
 			}
 
-			restarted := newDropCrashManager(t, node, catalogPath, raft)
+			restarted := newDropCrashManager(t, base, node, catalogPath, raft)
 			t.Cleanup(func() { _ = restarted.Close() })
 			if err := restarted.OpenAll(ctx); err != nil {
 				t.Fatalf("OpenAll: %v", err)

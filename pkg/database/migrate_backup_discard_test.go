@@ -27,15 +27,16 @@ import (
 )
 
 // failBackupRemoves makes every single-entry removal under dir's backup
-// fail with errInjected until the returned function is called.
-func failBackupRemoves(t *testing.T, dir string) (heal func()) {
+// fail with errInjected until the returned function is called; the other
+// removals are made below base.
+func failBackupRemoves(t *testing.T, base, dir string) (heal func()) {
 	t.Helper()
 	backup := dir + backupSuffix
 	restore := fsync.SetRemoveForTest(func(p string) error {
 		if p == backup || strings.HasPrefix(p, backup+string(filepath.Separator)) {
 			return errInjected
 		}
-		return os.Remove(p)
+		return removeIn(base, p)
 	})
 	t.Cleanup(restore)
 	return restore
@@ -50,10 +51,11 @@ func failBackupRemoves(t *testing.T, dir string) (heal func()) {
 // then the journal.
 func TestNodeStoreMigration_BackupDiscardFault_KeepsJournalUntilBackupGone(t *testing.T) {
 	ctx := context.Background()
-	dir := filepath.Join(t.TempDir(), "file")
+	base := t.TempDir()
+	dir := filepath.Join(base, "file")
 	pairs := fileStorePairs(8)
 	f := NewFileStoreMigrationForTest(t, dir, pairs)
-	heal := failBackupRemoves(t, dir)
+	heal := failBackupRemoves(t, base, dir)
 
 	err := f.Run()
 	if !errors.Is(err, ErrMigrationRetirePending) || !errors.Is(err, errInjected) {
@@ -100,10 +102,11 @@ func TestNodeStoreMigration_BackupDiscardFault_KeepsJournalUntilBackupGone(t *te
 // retired key that no later recovery removes.
 func TestRecoverInterruptedMigration_BackupDiscardFault_KeepsJournal(t *testing.T) {
 	ctx := context.Background()
-	dir := filepath.Join(t.TempDir(), "file")
+	base := t.TempDir()
+	dir := filepath.Join(base, "file")
 	pairs := fileStorePairs(8)
 	f := NewFileStoreMigrationForTest(t, dir, pairs)
-	heal := failBackupRemoves(t, dir)
+	heal := failBackupRemoves(t, base, dir)
 	if err := f.Run(); !errors.Is(err, ErrMigrationRetirePending) {
 		t.Fatalf("Run = %v, want ErrMigrationRetirePending", err)
 	}

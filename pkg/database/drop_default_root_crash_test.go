@@ -36,9 +36,10 @@ func dropCrashingAt(t *testing.T, m *Manager, name string, step dropStepName) {
 // restart: the open does not make the lost root again, and the retried
 // drop finishes (round 6 finding 4, D2 of docs/plans/923.md).
 func TestDrop_CrashAfterDBDirClearedWithADefaultRootCompletesAfterRestart(t *testing.T) {
-	node := t.TempDir()
-	catalogPath := filepath.Join(t.TempDir(), "catalog.json")
-	m := newDropCrashManager(t, node, catalogPath, false)
+	base := t.TempDir()
+	node := filepath.Join(base, "node")
+	catalogPath := filepath.Join(base, "catalog.json")
+	m := newDropCrashManager(t, base, node, catalogPath, false)
 	db, err := m.Create(DatabaseConfig{Name: dropCrashName, Backend: BackendPebble})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
@@ -60,7 +61,7 @@ func TestDrop_CrashAfterDBDirClearedWithADefaultRootCompletesAfterRestart(t *tes
 	}
 	_ = m.Close()
 
-	restarted := newDropCrashManager(t, node, catalogPath, false)
+	restarted := newDropCrashManager(t, base, node, catalogPath, false)
 	if err := restarted.OpenAll(context.Background()); err != nil {
 		t.Fatalf("OpenAll after the restart: %v", err)
 	}
@@ -88,8 +89,9 @@ func TestDrop_CrashAfterDBDirClearedWithADefaultRootCompletesAfterRestart(t *tes
 // it cleared, by identity, never by a recursive removal of the path
 // (review finding 1 of PR #2793, round 9).
 func TestDrop_KeepsACatalogDirectoryPutAtThePathAfterTheRecordGoes(t *testing.T) {
-	node := t.TempDir()
-	m := newDropCrashManager(t, node, filepath.Join(t.TempDir(), "catalog.json"), false)
+	base := t.TempDir()
+	node := filepath.Join(base, "node")
+	m := newDropCrashManager(t, base, node, filepath.Join(base, "catalog.json"), false)
 	t.Cleanup(func() { _ = m.Close() })
 	if _, err := m.Create(DatabaseConfig{Name: dropCrashName, Backend: BackendPebble}); err != nil {
 		t.Fatalf("Create: %v", err)
@@ -172,9 +174,10 @@ func (f *swappingFactory) Create(cfg DatabaseConfig, dataDir string) (Backend, e
 // opened it is refused and its backend closed: the identity prepareStoreRoot
 // proved is checked again after the open by path (round 9 finding 9, D4).
 func TestOpen_ARootSwappedDuringTheFactoryOpenIsRefused(t *testing.T) {
-	node := t.TempDir()
-	catalogPath := filepath.Join(t.TempDir(), "catalog.json")
-	m := newDropCrashManager(t, node, catalogPath, false)
+	base := t.TempDir()
+	node := filepath.Join(base, "node")
+	catalogPath := filepath.Join(base, "catalog.json")
+	m := newDropCrashManager(t, base, node, catalogPath, false)
 	db, err := m.Create(DatabaseConfig{Name: dropCrashName, Backend: BackendPebble})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
@@ -185,7 +188,7 @@ func TestOpen_ARootSwappedDuringTheFactoryOpenIsRefused(t *testing.T) {
 	}
 	_ = m.Close()
 
-	restarted := newDropCrashManager(t, node, catalogPath, false)
+	restarted := newDropCrashManager(t, base, node, catalogPath, false)
 	f := &swappingFactory{}
 	if err := restarted.SetBackendFactory(f); err != nil {
 		t.Fatalf("SetBackendFactory: %v", err)

@@ -46,13 +46,15 @@ func committingSwapJournal(dir string, want seal.DirIdentity, swapped bool) *sea
 func TestRecoverInterruptedMigration_SwapRecordRefusesOtherLive(t *testing.T) {
 	backend := seal.NewMemoryBackend()
 	_ = initNoneBarrierBackend(t, backend, "root-key")
-	dir := filepath.Join(t.TempDir(), "pebble")
+	base := t.TempDir()
+	dir := filepath.Join(base, "pebble")
 	if _, err := claimStaging(dir, identityTestID); err != nil {
 		t.Fatalf("claim: %v", err)
 	}
-	writeIdentityFile(t, filepath.Join(dir, "live"), "replacement")
-	other := filepath.Join(t.TempDir(), "verified")
-	writeIdentityFile(t, filepath.Join(other, "live"), "verified copy")
+	writeIdentityFile(t, base, filepath.Join(dir, "live"), "replacement")
+	otherBase := t.TempDir()
+	other := filepath.Join(otherBase, "verified")
+	writeIdentityFile(t, otherBase, filepath.Join(other, "live"), "verified copy")
 	putIdentityJournal(t, backend, committingSwapJournal(dir, identityOf(t, other), true))
 
 	err := RecoverInterruptedMigration(context.Background(), backend, "root-key", nil)
@@ -74,11 +76,12 @@ func TestRecoverInterruptedMigration_SwapRecordRefusesOtherLive(t *testing.T) {
 func TestRecoverInterruptedMigration_RecoveredSwapSyncedBeforeRecord(t *testing.T) {
 	backend := seal.NewMemoryBackend()
 	_ = initNoneBarrierBackend(t, backend, "root-key")
-	dir := filepath.Join(t.TempDir(), "pebble")
+	base := t.TempDir()
+	dir := filepath.Join(base, "pebble")
 	if err := claimStagingRoot(dir, identityTestID); err != nil {
 		t.Fatalf("claim: %v", err)
 	}
-	writeIdentityFile(t, filepath.Join(dir, "live"), "keyed data")
+	writeIdentityFile(t, base, filepath.Join(dir, "live"), "keyed data")
 	putIdentityJournal(t, backend, committingSwapJournal(dir, identityOf(t, dir), false))
 	failSyncOf(t, stagingRoot(dir, identityTestID), 1, nil)
 
@@ -101,14 +104,15 @@ func TestRecoverInterruptedMigration_RecoveredSwapSyncedBeforeRecord(t *testing.
 func TestRecoverInterruptedMigration_ReplacementAfterSwapCheckNotInstalled(t *testing.T) {
 	backend := seal.NewMemoryBackend()
 	_ = initNoneBarrierBackend(t, backend, "root-key")
-	dir := filepath.Join(t.TempDir(), "pebble")
+	base := t.TempDir()
+	dir := filepath.Join(base, "pebble")
 	if _, err := claimStaging(dir, identityTestID); err != nil {
 		t.Fatalf("claim: %v", err)
 	}
 	root := stagingRoot(dir, identityTestID)
 	store := filepath.Join(root, stagingStoreName)
-	writeIdentityFile(t, filepath.Join(store, "live"), "verified copy")
-	writeIdentityFile(t, filepath.Join(dir, "live"), "source")
+	writeIdentityFile(t, base, filepath.Join(store, "live"), "verified copy")
+	writeIdentityFile(t, base, filepath.Join(dir, "live"), "source")
 	putIdentityJournal(t, backend, committingSwapJournal(dir, identityOf(t, store), false))
 	aside := filepath.Join(t.TempDir(), "ours")
 	prev := swapCheckedHook
@@ -118,7 +122,7 @@ func TestRecoverInterruptedMigration_ReplacementAfterSwapCheckNotInstalled(t *te
 			t.Errorf("move the verified copy aside: %v", err)
 			return
 		}
-		writeIdentityFile(t, filepath.Join(store, "live"), "replacement")
+		writeIdentityFile(t, base, filepath.Join(store, "live"), "replacement")
 	}
 
 	err := RecoverInterruptedMigration(context.Background(), backend, "root-key", nil)
@@ -141,13 +145,14 @@ func TestRecoverInterruptedMigration_ReplacementAfterSwapCheckNotInstalled(t *te
 func TestRecoverInterruptedMigration_IsolatedCandidateInstalled(t *testing.T) {
 	backend := seal.NewMemoryBackend()
 	_ = initNoneBarrierBackend(t, backend, "root-key")
-	dir := filepath.Join(t.TempDir(), "pebble")
+	base := t.TempDir()
+	dir := filepath.Join(base, "pebble")
 	if err := claimStagingRoot(dir, identityTestID); err != nil {
 		t.Fatalf("claim: %v", err)
 	}
 	candidate := stagingRoot(dir, identityTestID) + swapCandidateSuffix
-	writeIdentityFile(t, filepath.Join(candidate, "live"), "verified copy")
-	writeIdentityFile(t, filepath.Join(dir, "live"), "source")
+	writeIdentityFile(t, base, filepath.Join(candidate, "live"), "verified copy")
+	writeIdentityFile(t, base, filepath.Join(dir, "live"), "source")
 	putIdentityJournal(t, backend, committingSwapJournal(dir, identityOf(t, candidate), false))
 
 	if err := RecoverInterruptedMigration(context.Background(), backend, "root-key", nil); err != nil {
@@ -167,22 +172,23 @@ func TestRecoverInterruptedMigration_IsolatedCandidateInstalled(t *testing.T) {
 func TestRecoverInterruptedMigration_VanishedCandidateLeavesSource(t *testing.T) {
 	backend := seal.NewMemoryBackend()
 	_ = initNoneBarrierBackend(t, backend, "root-key")
-	dir := filepath.Join(t.TempDir(), "pebble")
+	base := t.TempDir()
+	dir := filepath.Join(base, "pebble")
 	if _, err := claimStaging(dir, identityTestID); err != nil {
 		t.Fatalf("claim: %v", err)
 	}
 	root := stagingRoot(dir, identityTestID)
 	store := filepath.Join(root, stagingStoreName)
-	writeIdentityFile(t, filepath.Join(store, "live"), "verified copy")
-	writeIdentityFile(t, filepath.Join(dir, "live"), "source")
+	writeIdentityFile(t, base, filepath.Join(store, "live"), "verified copy")
+	writeIdentityFile(t, base, filepath.Join(dir, "live"), "source")
 	putIdentityJournal(t, backend, committingSwapJournal(dir, identityOf(t, store), false))
-	aside := filepath.Join(t.TempDir(), "gone")
+	aside := filepath.Join(base, "gone")
 	reached := false
 	prev := candidateCheckedHook
 	t.Cleanup(func() { candidateCheckedHook = prev })
 	candidateCheckedHook = func(candidate string) {
 		reached = true
-		if err := os.Rename(candidate, aside); err != nil {
+		if err := renameIn(base, candidate, aside); err != nil {
 			t.Errorf("remove the candidate: %v", err)
 		}
 	}
@@ -226,9 +232,9 @@ func TestRecoverInterruptedMigration_IncompleteStoreRecordRefused(t *testing.T) 
 				t.Fatalf("claim: %v", err)
 			}
 			store := filepath.Join(stagingRoot(dir, identityTestID), stagingStoreName)
-			writeIdentityFile(t, filepath.Join(store, "live"), "verified copy")
-			writeIdentityFile(t, filepath.Join(dir, "live"), "source")
-			writeIdentityFile(t, filepath.Join(other, "live"), "source")
+			writeIdentityFile(t, base, filepath.Join(store, "live"), "verified copy")
+			writeIdentityFile(t, base, filepath.Join(dir, "live"), "source")
+			writeIdentityFile(t, base, filepath.Join(other, "live"), "source")
 			j := committingSwapJournal(dir, identityOf(t, store), false)
 			j.StoreDirs = append(j.StoreDirs, other)
 			tc.record(j, other)

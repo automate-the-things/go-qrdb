@@ -14,14 +14,17 @@ import (
 )
 
 // dropPowerLossLayout is one run's tree: everything a restart reads lives
-// under root, which the recorder images.
+// under root, which the recorder images. base is the directory root is in.
 type dropPowerLossLayout struct {
+	base                            string
 	root, node, catalog, app, other string
 }
 
 func newDropPowerLossLayout(t *testing.T) dropPowerLossLayout {
-	root := filepath.Join(t.TempDir(), "root")
+	base := t.TempDir()
+	root := filepath.Join(base, "root")
 	return dropPowerLossLayout{
+		base:    base,
 		root:    root,
 		node:    filepath.Join(root, "node"),
 		catalog: filepath.Join(root, "catalog.json"),
@@ -35,7 +38,7 @@ func newDropPowerLossLayout(t *testing.T) dropPowerLossLayout {
 func (l dropPowerLossLayout) seed(t *testing.T) {
 	t.Helper()
 	ctx := context.Background()
-	m := database.NewDropCrashManagerForTest(t, l.node, l.catalog, false)
+	m := database.NewDropCrashManagerForTest(t, l.base, l.node, l.catalog, false)
 	for _, cfg := range []database.DatabaseConfig{l.appConfig(), l.otherConfig()} {
 		db, err := m.Create(cfg)
 		if err != nil {
@@ -67,7 +70,7 @@ func (l dropPowerLossLayout) otherConfig() database.DatabaseConfig {
 func (l dropPowerLossLayout) dropUnderRecorder(t *testing.T, imageDir string, cut int) (before, total int, atDrop []string) {
 	t.Helper()
 	rec := powerloss.New(t, l.root, imageDir)
-	m := database.NewDropCrashManagerForTest(t, l.node, l.catalog, false)
+	m := database.NewDropCrashManagerForTest(t, l.base, l.node, l.catalog, false)
 	if err := m.OpenAll(context.Background()); err != nil {
 		t.Fatalf("OpenAll: %v", err)
 	}
@@ -153,13 +156,13 @@ func TestDrop_PowerLoss_FenceDurableBeforeFirstRemove_FreshRoot(t *testing.T) {
 						lost = true
 					}
 				}
-				meta, found := database.CatalogRecordForTest(t, l.catalog, database.DropCrashNameForTest)
+				meta, found := database.CatalogRecordForTest(t, l.base, l.catalog, database.DropCrashNameForTest)
 				if lost && found && !meta.Dropping {
 					t.Fatalf("the image lost store entries (have %v of %v) but holds the record unfenced", left, owned)
 				}
 
 				ctx := context.Background()
-				m := database.NewDropCrashManagerForTest(t, l.node, l.catalog, false)
+				m := database.NewDropCrashManagerForTest(t, l.base, l.node, l.catalog, false)
 				t.Cleanup(func() { _ = m.Close() })
 				if err := m.OpenAll(ctx); err != nil {
 					t.Fatalf("OpenAll: %v", err)
