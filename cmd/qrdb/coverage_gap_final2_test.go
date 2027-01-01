@@ -426,7 +426,7 @@ func TestRunAuthLogin_FIDO2_ValidHex_NoClient(t *testing.T) {
 // ===========================================================================
 
 func TestBuildClient_EmbeddedTransport(t *testing.T) {
-	_, err := buildClient(context.Background(), transportEmbedded, "", "", "", "", defaultConnectTimeout)
+	_, err := buildClient(context.Background(), transportEmbedded, "", "", "", "", "", defaultConnectTimeout)
 	if err == nil {
 		t.Fatal("expected EmbeddedTransportUnavailableError")
 	}
@@ -440,7 +440,7 @@ func TestBuildClient_GRPCWithTLS(t *testing.T) {
 	// The CA file is read when the client connects, so a missing one fails
 	// the connect before anything is dialled.
 	_, err := buildClient(context.Background(), transportGRPC, "localhost:9999",
-		"/nonexistent/ca.pem", "", "", defaultConnectTimeout)
+		"/nonexistent/ca.pem", "", "", "", defaultConnectTimeout)
 	var ce *ConnectError
 	if !errors.As(err, &ce) {
 		t.Fatalf("expected ConnectError, got %T: %v", err, err)

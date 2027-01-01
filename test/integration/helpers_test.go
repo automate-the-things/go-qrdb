@@ -299,14 +299,14 @@ func bootAdminIdentityVia(t *testing.T, cli string, connArgs []string, soPin, us
 	// down once the barrier unseals and the full post-boot listener (same
 	// port) is not yet bound, so a connection refused or a 503 "sealed-
 	// window listener closed" is expected here, not a real failure, for up
-	// to a few seconds.
-	var out string
-	var err error
-	if !pollUntil(15*time.Second, 250*time.Millisecond, func() bool {
-		out, err = runQRDB(t, cli, connArgs, args...)
-		return err == nil
-	}) {
-		t.Fatalf("bootAdminIdentity: qrdb init: %v\noutput: %s", err, out)
+	// to a few seconds. Any other error ends the test at once: init takes
+	// effect once, so a repeat after a lost answer only hides the loss
+	// behind the refusal of the second init.
+	out, err := retryInit(15*time.Second, 250*time.Millisecond, func() (string, error) {
+		return runQRDB(t, cli, connArgs, args...)
+	})
+	if err != nil {
+		t.Fatalf("bootAdminIdentity: qrdb init: %v", err)
 	}
 	var resp struct {
 		AdminCertPEM string `json:"admin_cert_pem"`
