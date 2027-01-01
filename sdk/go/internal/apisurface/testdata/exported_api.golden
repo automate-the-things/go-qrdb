@@ -183,6 +183,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.AdvertiseConfig.KeepAliveInterval	field tim
 github.com/jeremyhahn/go-qrdb/sdk/go.AdvertiseConfig.LeaseTTL	field time.Duration
 github.com/jeremyhahn/go-qrdb/sdk/go.AdvertiseOption	type = github.com/jeremyhahn/go-qrdb/pkg/cluster.AdvertiseOption
 github.com/jeremyhahn/go-qrdb/sdk/go.AggregateHealthCheckStatus	var func(results []github.com/jeremyhahn/go-qrdb/pkg/health.CheckResult) github.com/jeremyhahn/go-qrdb/pkg/health.Status
+github.com/jeremyhahn/go-qrdb/sdk/go.AlgorithmClass	type = github.com/jeremyhahn/go-qrdb/pkg/keydelivery.AlgorithmClass
 github.com/jeremyhahn/go-qrdb/sdk/go.AllPermissions	var func() []github.com/jeremyhahn/go-qrdb/pkg/permission.Permission
 github.com/jeremyhahn/go-qrdb/sdk/go.AlreadyExists	var func(op string, resource string) error
 github.com/jeremyhahn/go-qrdb/sdk/go.As	var func(err error, target **github.com/jeremyhahn/go-qrdb/pkg/errors.QRDBError) bool
@@ -904,6 +905,10 @@ github.com/jeremyhahn/go-qrdb/sdk/go.ChallengeResponse.Nonce	field []byte
 github.com/jeremyhahn/go-qrdb/sdk/go.ChallengeResponse.Username	field string
 github.com/jeremyhahn/go-qrdb/sdk/go.CheckAuthMethod	var func(u *github.com/jeremyhahn/go-qrdb/pkg/user.User, method string) error
 github.com/jeremyhahn/go-qrdb/sdk/go.CircuitOpen	var func(op string, name string) error
+github.com/jeremyhahn/go-qrdb/sdk/go.ClassClassical	const github.com/jeremyhahn/go-qrdb/pkg/keydelivery.AlgorithmClass = "classical"
+github.com/jeremyhahn/go-qrdb/sdk/go.ClassHybrid	const github.com/jeremyhahn/go-qrdb/pkg/keydelivery.AlgorithmClass = "hybrid"
+github.com/jeremyhahn/go-qrdb/sdk/go.ClassNone	const github.com/jeremyhahn/go-qrdb/pkg/keydelivery.AlgorithmClass = "none"
+github.com/jeremyhahn/go-qrdb/sdk/go.ClassPostQuantum	const github.com/jeremyhahn/go-qrdb/pkg/keydelivery.AlgorithmClass = "post-quantum"
 github.com/jeremyhahn/go-qrdb/sdk/go.Client	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go.Client.ABACPolicies	method (*T)() github.com/jeremyhahn/go-qrdb/sdk/go/transport.ABACPolicyClient
 github.com/jeremyhahn/go-qrdb/sdk/go.Client.Admin	method (*T)() github.com/jeremyhahn/go-qrdb/sdk/go/transport.AdminClient

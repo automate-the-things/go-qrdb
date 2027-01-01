@@ -124,6 +124,25 @@ func TestStorageBarrier_CipherParameters(t *testing.T) {
 			require.NoError(t, store.Put(t.Context(), cipherRootKeyPath, []byte(damaged)))
 			statesNone(t, b)
 		}
+		// Well-formed records an import refuses, and no unseal could open.
+		for name, damage := range map[string]func(*seal.SealedRootKey){
+			"no epoch":          func(r *seal.SealedRootKey) { r.Epoch = 0 },
+			"no salt":           func(r *seal.SealedRootKey) { r.Salt = nil },
+			"a short salt":      func(r *seal.SealedRootKey) { r.Salt = r.Salt[:16] },
+			"no known epochs":   func(r *seal.SealedRootKey) { r.KnownEpochs = nil },
+			"the epoch unknown": func(r *seal.SealedRootKey) { r.KnownEpochs = []uint64{r.Epoch + 1} },
+		} {
+			t.Run(name, func(t *testing.T) {
+				damaged := record
+				damage(&damaged)
+				blob, err := json.Marshal(damaged)
+				require.NoError(t, err)
+				require.NoError(t, store.Put(t.Context(), cipherRootKeyPath, blob))
+				statesNone(t, b)
+				require.ErrorIs(t, open(t, seal.NewMemoryBackend(), 0, seal.NewDeferredSoftwareStrategy()).
+					ImportSealedBlob(t.Context(), blob), seal.ErrImportSealedBlobInvalid)
+			})
+		}
 		require.NoError(t, store.Delete(t.Context(), cipherRootKeyPath))
 		statesNone(t, b)
 	})

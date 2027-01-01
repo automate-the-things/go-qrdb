@@ -1238,8 +1238,8 @@ func (b *StorageBarrier) EpochBarrier() *quicraftseal.Barrier {
 // sealed barrier too, from the root-key record it reads under ctx. ok is false
 // when the barrier encrypts with no cipher of its own that it can name: it is
 // not initialized, its strategy is StrategyNone, the strategy brings its own
-// encryptor, or the barrier is sealed and its record cannot be read or names a
-// strategy that may bring one.
+// encryptor, or the barrier is sealed and its record cannot be read, has no
+// epoch keying an unseal would accept, or names a strategy that may bring one.
 func (b *StorageBarrier) CipherParameters(ctx context.Context) (algorithm SymmetricAlgorithm, messageLimit int64, ok bool) {
 	algorithm = b.barrier.Config().Algorithm
 	switch b.barrier.ContextBinding() {
@@ -1253,7 +1253,7 @@ func (b *StorageBarrier) CipherParameters(ctx context.Context) (algorithm Symmet
 			return 0, 0, false
 		}
 		var record SealedRootKey
-		if err := json.Unmarshal(blob, &record); err != nil || !record.Algorithm.Valid() {
+		if err := json.Unmarshal(blob, &record); err != nil || !record.Algorithm.Valid() || !hasEpochKeying(&record) {
 			return 0, 0, false
 		}
 		// Which encryptor the barrier uses is settled by its unseal. These

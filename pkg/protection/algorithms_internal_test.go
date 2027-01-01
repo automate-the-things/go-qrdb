@@ -24,8 +24,8 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 )
 
-// TestAlgorithms_EveryNamedAlgorithmHasClass: every cipher and every key
-// derivation a barrier can use has a class, and the lengths a report states
+// TestAlgorithms_EveryNamedAlgorithmHasClass: every cipher, key derivation and
+// share-envelope suite a barrier can use has a class, and the lengths a report states
 // for a cipher are the cipher's own. An algorithm go-qrdb does not know is
 // reported by name, without a class. GODEBUG=fips140=only refuses to build
 // exactly the ciphers that are not approved; they keep their class.
@@ -67,6 +67,16 @@ func TestAlgorithms_EveryNamedAlgorithmHasClass(t *testing.T) {
 	}
 	for _, name := range []string{hkdfSHA256, shamirSplit} {
 		require.Equal(t, keydelivery.ClassNone, named(name).Class, name)
+	}
+	suites := map[string]keydelivery.AlgorithmClass{
+		keydelivery.KEMP256: "classical", keydelivery.KEMP384: "classical", keydelivery.KEMX25519: "classical",
+		keydelivery.KEMMLKEM768X25519: "hybrid", keydelivery.KEMMLKEM768P256: "hybrid", keydelivery.KEMMLKEM1024P384: "hybrid",
+		keydelivery.KEMMLKEM768: "post-quantum", keydelivery.KEMMLKEM1024: "post-quantum",
+	}
+	require.Len(t, suites, len(keydelivery.SuiteNames()))
+	for _, name := range keydelivery.SuiteNames() {
+		require.NotEmpty(t, suites[name], name)
+		require.Equal(t, suites[name], named(name).Class, name)
 	}
 	require.Equal(t, Algorithm{Name: "KDF version 9"}, named(derivationName(9)))
 }

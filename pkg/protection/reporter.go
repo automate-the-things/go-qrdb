@@ -71,7 +71,8 @@ type Reporter struct {
 // barrier. A sealed barrier is reported like an open one. An init statement
 // that cannot be read or verified, or that does not confirm the key reference
 // the barrier was keyed under, is an error, never a report without the key
-// reference.
+// reference. So is a ctx that ends under the reads: a report leaves out what
+// this node does not know, never what it had no time to read.
 func (r *Reporter) TenantStore(ctx context.Context, tenantID string) (*Report, error) {
 	info, err := r.Tenants.GetTenant(ctx, tenantID)
 	if err != nil {
@@ -84,6 +85,9 @@ func (r *Reporter) TenantStore(ctx context.Context, tenantID string) (*Report, e
 		report.Barrier, err = r.tenantBarrier(ctx, tenantID)
 	}
 	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	return report, nil
