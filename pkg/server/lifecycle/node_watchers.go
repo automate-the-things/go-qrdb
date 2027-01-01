@@ -26,6 +26,8 @@ import (
 //     out by TTL alone;
 //   - undone-tenant acknowledgement (startUndoneWatch), so a create of an
 //     undone id is not held until this node's next deleted-tenant reconcile;
+//   - the sweep of abandoned reservations (startReservationSweep), so what a
+//     stopped create of a layer above go-qrdb reserved is settled.
 //
 // Database catalog following is not among them: it opens databases, so it
 // starts only once boot has opened its own (StartCatalogWatch).
@@ -38,6 +40,7 @@ import (
 // at the next reconcile-deleted-tenants pass, Key B still ages out, and an
 // access to a database still follows its catalog record.
 func StartNodeWatchers(ctx context.Context, n *Node) error {
+	startReservationSweep(ctx, n)
 	return errors.Join(
 		WatchCertProviderEvictions(ctx, n),
 		startUndoneWatch(ctx, n),
