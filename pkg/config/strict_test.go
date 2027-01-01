@@ -23,7 +23,7 @@ import (
 )
 
 // TestLoad_UnknownTopLevelKey_Refused is the RED/GREEN pair's red half for an
-// unrecognized top-level section: before validateKnownFields existed, this
+// unrecognized top-level section: before unknownFields existed, this
 // file loaded cleanly and "bogus_top_level_key" had no effect whatsoever.
 func TestLoad_UnknownTopLevelKey_Refused(t *testing.T) {
 	path := writeTemp(t, `
@@ -256,7 +256,7 @@ func TestUnknownFieldError_ErrorString_NoLine(t *testing.T) {
 }
 
 // TestLoad_EmptyFile_StillLoads guards the empty-document fast path in
-// validateKnownFields against a regression that would refuse the
+// unknownFields against a regression that would refuse the
 // documented "an otherwise empty file is enough to turn the environment
 // layer on" behaviour (docs/configuration/user.md).
 func TestLoad_EmptyFile_StillLoads(t *testing.T) {
@@ -280,7 +280,7 @@ func TestLoad_NullSections_StillLoad(t *testing.T) {
 // schema defines, exercised together across every section Load's own
 // tests already construct, continues to load. It complements the
 // per-feature parsing tests elsewhere in this package by proving they
-// still pass now that an unrecognized key is fatal: if validateKnownFields
+// still pass now that an unrecognized key is fatal: if unknownFields
 // ever drifted from the struct tags Viper actually decodes against, this
 // (and the rest of the suite) would start failing everywhere at once
 // rather than only on the single key that drifted.

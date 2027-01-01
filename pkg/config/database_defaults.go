@@ -74,27 +74,28 @@ var validDefaultStateStorages = map[string]struct{}{
 // negative replica count. Empty fields are valid: they leave the choice to
 // the run mode's default.
 func (d DatabaseDefaults) Validate() error {
+	var errs errorList
 	if d.Backend != "" {
 		if _, ok := validDatabaseBackends[d.Backend]; !ok {
-			return &DatabaseDefaultsError{Field: "database_defaults.backend", Value: d.Backend,
-				Message: "must be one of: memory, file, pebble, raft, objstore"}
+			errs.add(&DatabaseDefaultsError{Field: "database_defaults.backend", Value: d.Backend,
+				Message: "must be one of: memory, file, pebble, raft, objstore"})
 		}
 	}
 	if d.Replicas < 0 {
-		return &DatabaseDefaultsError{Field: "database_defaults.replicas", Value: fmt.Sprint(d.Replicas),
-			Message: "must be zero or more"}
+		errs.add(&DatabaseDefaultsError{Field: "database_defaults.replicas", Value: fmt.Sprint(d.Replicas),
+			Message: "must be zero or more"})
 	}
 	if d.Raft.ClusterMode != "" {
 		if _, ok := validDefaultClusterModes[d.Raft.ClusterMode]; !ok {
-			return &DatabaseDefaultsError{Field: "database_defaults.raft.cluster_mode", Value: d.Raft.ClusterMode,
-				Message: "must be one of: none, local, distributed"}
+			errs.add(&DatabaseDefaultsError{Field: "database_defaults.raft.cluster_mode", Value: d.Raft.ClusterMode,
+				Message: "must be one of: none, local, distributed"})
 		}
 	}
 	if d.Raft.StateStorage != "" {
 		if _, ok := validDefaultStateStorages[d.Raft.StateStorage]; !ok {
-			return &DatabaseDefaultsError{Field: "database_defaults.raft.state_storage", Value: d.Raft.StateStorage,
-				Message: "must be one of: pebble, file, memory"}
+			errs.add(&DatabaseDefaultsError{Field: "database_defaults.raft.state_storage", Value: d.Raft.StateStorage,
+				Message: "must be one of: pebble, file, memory"})
 		}
 	}
-	return nil
+	return errs.err()
 }
