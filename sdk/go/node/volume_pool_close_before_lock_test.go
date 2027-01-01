@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
+	"github.com/jeremyhahn/go-qrdb/pkg/crypto/algparams"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -83,7 +84,8 @@ type testLockableProvider struct {
 type fixedVolumeKeyProvider struct{}
 
 func (fixedVolumeKeyProvider) VolumeKey(_ context.Context, nodeID, pool, _ string) (volume.VolumeKey, error) {
-	return volume.DeriveVolumeKey([]byte("fixed-test-master-key-32-bytes!!"), nodeID, pool)
+	header := algparams.Header{KDF: algparams.HKDFSHA256, KDFOutputLength: uint32(len(volume.VolumeKey{}))}
+	return volume.DeriveVolumeKey([]byte("fixed-test-master-key-32-bytes!!"), header, nodeID, pool)
 }
 
 var _ volume.KeyProvider = fixedVolumeKeyProvider{}
