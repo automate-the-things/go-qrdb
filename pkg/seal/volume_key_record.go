@@ -16,6 +16,7 @@ package seal
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"strconv"
@@ -63,7 +64,8 @@ func defaultVolumeKeyHeader() algparams.Header {
 // header, and read back before any key is derived, so no volume is ever
 // encrypted under a key whose header is not stored.
 //
-// The record is the header followed by nodeID and pool, sealed by the barrier.
+// The record is the header followed by the identity of nodeID and pool
+// (volumeKeyRecordIdentity), sealed by the barrier.
 // The seal makes a changed record unreadable, and the names make a record
 // copied from another node or pool one that is refused. A record that cannot
 // be read is an error and is never replaced: another header derives another
@@ -79,7 +81,7 @@ func (b *StorageBarrier) volumeKeyHeader(ctx context.Context, nodeID, pool strin
 }
 
 func (b *StorageBarrier) readOrCreateVolumeKeyRecord(ctx context.Context, nodeID, pool string) (header algparams.Header, created bool, err error) {
-	identity := nodeID + "\x00" + pool
+	identity := volumeKeyRecordIdentity(nodeID, pool)
 	path := b.volumeKeyRecordPath(identity)
 	exists, err := b.base.Exists(ctx, path)
 	if err != nil {
@@ -109,6 +111,18 @@ func (b *StorageBarrier) readOrCreateVolumeKeyRecord(ctx context.Context, nodeID
 		return algparams.Header{}, created, errVolumeKeyRecordIdentity
 	}
 	return header, created, nil
+}
+
+// volumeKeyRecordIdentity returns nodeID and pool as one string, each with its
+// length (8 bytes, big-endian) before it. Either name may hold any byte, and no
+// two pairs give the same identity.
+func volumeKeyRecordIdentity(nodeID, pool string) string {
+	var out []byte
+	for _, name := range []string{nodeID, pool} {
+		out = binary.BigEndian.AppendUint64(out, uint64(len(name)))
+		out = append(out, name...)
+	}
+	return string(out)
 }
 
 // volumeKeyRecordPath returns where the record for identity is stored. A pool

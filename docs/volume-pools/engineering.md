@@ -64,7 +64,8 @@ func (k *VolumeKey) Wipe()
 
 // DeriveVolumeKey derives the key for the volume identified by nodeID and
 // pool from the system barrier's unwrapped root key, with the KDF header
-// names. The info string binds the header's bytes, nodeID and pool. A header
+// names. The info string binds the header's bytes, and nodeID and pool each
+// with its length before it. A header
 // that is anything but a KDF deriving 32 bytes is refused with
 // *VolumeKeyDerivationError. masterKey is never retained by this function.
 // The header comes from the pool's volume key record: see

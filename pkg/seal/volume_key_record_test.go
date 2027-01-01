@@ -118,7 +118,7 @@ func TestVolumeKeyRecord_ReadBackAfterReopen(t *testing.T) {
 	if want := (algparams.Header{KDF: algparams.HKDFSHA256, KDFOutputLength: 32}); header != want {
 		t.Fatalf("recorded header = %+v, want %+v", header, want)
 	}
-	if string(bound) != "node-1\x00"+pool {
+	if string(bound) != "\x00\x00\x00\x00\x00\x00\x00\x06node-1"+"\x00\x00\x00\x00\x00\x00\x00\x0c"+pool {
 		t.Fatalf("record is bound to %q", bound)
 	}
 
@@ -228,7 +228,7 @@ func TestVolumeKeyRecord_ContentRefused(t *testing.T) {
 	}
 	short := defaultVolumeKeyHeader()
 	short.KDFOutputLength--
-	const identity = "node-1\x00fast"
+	const identity = "\x00\x00\x00\x00\x00\x00\x00\x06node-1" + "\x00\x00\x00\x00\x00\x00\x00\x04fast"
 
 	b := newVolumeKeyRecordBarrier(t, NewMemoryBackend())
 	initBarrier(t, b)
@@ -247,9 +247,10 @@ func TestVolumeKeyRecord_ContentRefused(t *testing.T) {
 		}
 	})
 	for name, other := range map[string]string{
-		"another pool": "node-1\x00bulk",
-		"another node": "node-2\x00fast",
-		"no identity":  "",
+		"another pool":       "\x00\x00\x00\x00\x00\x00\x00\x06node-1" + "\x00\x00\x00\x00\x00\x00\x00\x04bulk",
+		"another node":       "\x00\x00\x00\x00\x00\x00\x00\x06node-2" + "\x00\x00\x00\x00\x00\x00\x00\x04fast",
+		"names with no size": "node-1\x00fast",
+		"no identity":        "",
 	} {
 		t.Run(name, func(t *testing.T) {
 			put(t, record(t, defaultVolumeKeyHeader(), other))
@@ -267,6 +268,36 @@ func TestVolumeKeyRecord_ContentRefused(t *testing.T) {
 			t.Fatalf("error = %v, want *volume.VolumeKeyDerivationError wrapping *algparams.MalformedHeaderError", err)
 		}
 	})
+}
+
+// TestVolumeKeyRecord_NamesWithSeparatorsStayApart: a node ID and a pool name
+// may hold a zero byte. Two pairs that read the same when a zero byte joins
+// them have records, identities and keys of their own.
+func TestVolumeKeyRecord_NamesWithSeparatorsStayApart(t *testing.T) {
+	parallelUnderFIPS(t)
+	backend := NewMemoryBackend()
+	b := newVolumeKeyRecordBarrier(t, backend)
+	initBarrier(t, b)
+	type pair struct{ nodeID, pool string }
+	first, second := pair{"node\x00a", "b"}, pair{"node", "a\x00b"}
+	if first.nodeID+"\x00"+first.pool != second.nodeID+"\x00"+second.pool {
+		t.Fatal("the pairs do not join to the same bytes")
+	}
+
+	firstID := volumeKeyRecordIdentity(first.nodeID, first.pool)
+	secondID := volumeKeyRecordIdentity(second.nodeID, second.pool)
+	if firstID == secondID {
+		t.Errorf("both pairs have the identity %q", firstID)
+	}
+	if path := b.volumeKeyRecordPath(firstID); path == b.volumeKeyRecordPath(secondID) {
+		t.Errorf("both pairs have their record at %q", path)
+	}
+	if mustVolumeKey(t, b, first.nodeID, first.pool) == mustVolumeKey(t, b, second.nodeID, second.pool) {
+		t.Error("both pairs have the same key")
+	}
+	if got := volumeKeyRecords(t, backend); len(got) != 2 {
+		t.Errorf("records = %v, want one for each pair", got)
+	}
 }
 
 // TestVolumeKeyRecord_StorageFault: a store that cannot say whether the record
