@@ -22,12 +22,13 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 )
 
-// errEachFault is the fault eachFaultBatch's iterators report.
-var errEachFault = errors.New("injected iterator fault")
+// errEachFault is the fault eachFaultBatch's reads report.
+var errEachFault = errors.New("injected read fault")
 
 // eachFaultBatch is a real batch whose reads fail on demand: the scan of the
-// metadata namespace when failMeta is set, the read of a key's data entries
-// when its prefix is failData, and the point read of the key failGet.
+// metadata namespace when failMeta is set, the read of a key's data entries, by
+// an iterator or by a Get of one entry, when its prefix is failData, and the
+// point read of the key failGet.
 type eachFaultBatch struct {
 	storage.Batch
 	failMeta bool
@@ -45,18 +46,21 @@ func (b *eachFaultBatch) NewIterator(opts *storage.IteratorOptions) storage.Iter
 	return b.Batch.NewIterator(opts)
 }
 
-// eachFaultIterator finds nothing and reports errEachFault.
-type eachFaultIterator struct{ storage.Iterator }
-
-func (eachFaultIterator) Seek([]byte) bool { return false }
-func (eachFaultIterator) Error() error     { return errEachFault }
-
 func (b *eachFaultBatch) Get(key []byte) ([]byte, error) {
+	if b.failData != nil && bytes.HasPrefix(key, b.failData) {
+		return nil, errEachFault
+	}
 	if b.failGet != nil && bytes.Equal(key, b.failGet) {
 		return nil, errEachFault
 	}
 	return b.Batch.Get(key)
 }
+
+// eachFaultIterator finds nothing and reports errEachFault.
+type eachFaultIterator struct{ storage.Iterator }
+
+func (eachFaultIterator) Seek([]byte) bool { return false }
+func (eachFaultIterator) Error() error     { return errEachFault }
 
 // eachKeys visits [a, z) through batch and returns the keys and values seen.
 func eachKeys(t *testing.T, s *Store, batch storage.Batch, withValue bool) ([]string, []string, error) {
