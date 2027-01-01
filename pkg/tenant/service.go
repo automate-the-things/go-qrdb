@@ -131,7 +131,8 @@ type TenantInfo struct {
 	// written before the field existed decodes with it nil.
 	Metadata map[string]string `json:"metadata,omitempty"`
 
-	// Status is the tenant's operational status, StatusActive at create.
+	// Status is the tenant's operational status, StatusActive once created,
+	// or StatusSuspended for a held create (WithCreateSuspended).
 	// Only StatusActive reads as active (Status.IsActive); a record written
 	// before the field existed decodes with it empty and fails closed.
 	Status Status `json:"status,omitempty"`
@@ -178,6 +179,10 @@ type createTenantConfig struct {
 	// record has committed (WithFirstAdmin). CreateTenant refuses a create
 	// with none unless FirstAdminExempt holds (requireFirstAdmin).
 	firstAdmin FirstAdminBinder
+
+	// createSuspended ends the create StatusSuspended instead of
+	// StatusActive (WithCreateSuspended). It needs a firstAdmin.
+	createSuspended bool
 }
 
 // WithIsolationPolicy opts the new tenant into TenantIsolationPolicyStrict
@@ -284,7 +289,9 @@ type TenantServicer interface {
 	// used (barrier isolation is opt-in). Registers barrier-isolated
 	// tenants in the barrier registry and persists metadata. Optional
 	// CreateTenantOptions select the barrier key-management mode (see
-	// WithBarrierAutoUnseal); the default is self-managed.
+	// WithBarrierAutoUnseal); the default is self-managed. They also name
+	// the first admin (WithFirstAdmin) and may hold the tenant, which then
+	// ends the create StatusSuspended (WithCreateSuspended).
 	CreateTenant(ctx context.Context, id, name string, isolationType IsolationType, opts ...CreateTenantOption) (*TenantInfo, error)
 
 	// GetTenant retrieves tenant metadata by ID.
@@ -394,7 +401,9 @@ type TenantServicer interface {
 
 	// TenantBarrierUnseal unseals the per-tenant barrier using the
 	// caller-supplied key material. There is no derived credential
-	// fallback: empty key material is rejected.
+	// fallback: empty key material is rejected with ErrEmptyPassphrase,
+	// except for a barrier initialized with seal.StrategyNone, which has no
+	// key and opens without one.
 	TenantBarrierUnseal(ctx context.Context, tenantID string, key []byte) error
 
 	// TenantBarrierSeal seals the per-tenant barrier, returning it to the
@@ -998,10 +1007,10 @@ func (s *TenantService) CreateTenant(ctx context.Context, id, name string, isola
 	if name == "" {
 		return nil, ErrEmptyTenantName
 	}
-	if err := requireFirstAdmin(ctx, id, cfg.firstAdmin); err != nil {
+	if err := requireFirstAdmin(ctx, id, cfg.firstAdmin, cfg.createSuspended); err != nil {
 		return nil, err
 	}
-	if err := validateReservedTenantID(ctx, id); err != nil {
+	if err := validateNewTenantID(ctx, s.store, id); err != nil {
 		return nil, err
 	}
 	// The metadata commit below must be atomic against the tombstone; a store
@@ -1232,7 +1241,7 @@ func (s *TenantService) CreateTenant(ctx context.Context, id, name string, isola
 		s.reconcileDeferred(ctx, id, unhold())
 		unhold = nil
 	}
-	if err := bindFirstAdmin(ctx, s.logger, cfg.firstAdmin, info, s.UndoCreateTenant, s.activate); err != nil {
+	if err := bindFirstAdmin(ctx, s.logger, cfg.firstAdmin, info, s.UndoCreateTenant, s.endCreate(createEndStatus(cfg.createSuspended))); err != nil {
 		return nil, err
 	}
 
@@ -3475,7 +3484,10 @@ func (a *barrierKeyAttempts) status(tenantID string) *BarrierKeyProviderStatus {
 // TenantBarrierUnseal unseals the per-tenant barrier using the
 // caller-supplied key material. The tenant must exist and its barrier must
 // have been previously initialized. There is no derived credential
-// fallback: empty key material is rejected.
+// fallback: empty key material is rejected with ErrEmptyPassphrase. The one
+// exception is a barrier whose recorded strategy is seal.StrategyNone: it has
+// no key, so it opens without one. A barrier whose strategy is unknown or
+// cannot be read is no exception.
 func (s *TenantService) TenantBarrierUnseal(ctx context.Context, tenantID string, key []byte) error {
 	if tenantID == "" {
 		return ErrEmptyTenantID
@@ -3484,15 +3496,16 @@ func (s *TenantService) TenantBarrierUnseal(ctx context.Context, tenantID string
 		return err
 	}
 
-	// Require caller-supplied key material. There is no derived fallback.
-	if len(key) == 0 {
-		return ErrEmptyPassphrase
-	}
-
 	// Verify the tenant exists in metadata.
 	info, err := s.GetTenant(ctx, tenantID)
 	if err != nil {
 		return err
+	}
+
+	// Require caller-supplied key material unless the barrier's own record
+	// says it has no key. There is no derived fallback.
+	if len(key) == 0 && !s.sealedWithNone(tenantID) {
+		return ErrEmptyPassphrase
 	}
 
 	// key is BORROWED: it is copied into protected memory and left for the
@@ -3515,6 +3528,14 @@ func (s *TenantService) TenantBarrierUnseal(ctx context.Context, tenantID string
 	s.notifyBarrierReady(ctx, tenantID)
 
 	return nil
+}
+
+// sealedWithNone reports whether tenantID's root key is recorded as sealed
+// with the none strategy. A barrier this node has not registered, one not yet
+// initialized and one whose record cannot be read all report false.
+func (s *TenantService) sealedWithNone(tenantID string) bool {
+	st, err := s.registry.TenantStatus(tenantID)
+	return err == nil && st.Strategy == seal.StrategyNone
 }
 
 // TenantBarrierSeal seals the per-tenant barrier, refusing further reads
