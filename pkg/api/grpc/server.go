@@ -162,7 +162,10 @@ type Server struct {
 	// calls from other goroutines than Start's and Stop's.
 	serving  atomic.Pointer[grpc.Server]
 	listener net.Listener
-	// served is closed when the Serve goroutine Start began has returned;
+	// links hands the sessions of link streams to server while it serves;
+	// ServeLinkSession is called from other goroutines too.
+	links atomic.Pointer[linkListener]
+	// served is closed when the Serve goroutines Start began have returned;
 	// Stop waits for it.
 	served chan struct{}
 	tls    *tls.Config
@@ -847,21 +850,30 @@ func (s *Server) Start() error {
 	// reported to observing modules through the credentials, never by wrapping
 	// the listener: grpc-go sets TCP_USER_TIMEOUT only on the *net.TCPConn it
 	// accepts.
-	creds := credentials.NewTLS(s.tls)
+	own := credentials.NewTLS(s.tls)
 	if s.l4Relay != nil {
 		// Beneath the observers, which then see every accepted connection. One
 		// that is relayed is reported closed when this server gives it up.
 		target := string(apimodule.TransportGRPC)
 		var ctx context.Context
 		ctx, s.endL4 = context.WithCancel(context.Background())
-		creds = s.l4Relay.Credentials(ctx, creds, target, s.tls)
+		own = s.l4Relay.Credentials(ctx, own, target, s.tls)
 		s.l4Relayed = s.l4Relay.Relayed(target)
 		if s.maxConnsPerPeer > 0 {
 			s.l4Relayed = connlimit.New(s.l4Relayed, s.maxConnsPerPeer)
 		}
 	}
+	// A session on a link stream takes the same path with the configuration
+	// linkTLSConfig derives, and is admitted by its authorizer last. It is
+	// never relayed: the choice is made above the relay.
+	links := newLinkListener(ln.Addr(), s.tls, s.chainVerifier(), s.maxConnsPerPeer)
+	var creds credentials.TransportCredentials = &linkTLSCredentials{
+		TransportCredentials: own,
+		link:                 credentials.NewTLS(links.tls),
+	}
 	creds = apimodule.ConnObserversOf(s.modules).Credentials(creds, apimodule.TransportGRPC)
-	serverOpts = append(serverOpts, grpc.Creds(s.peerStanding.Credentials(creds)))
+	creds = &linkAdmission{TransportCredentials: s.peerStanding.Credentials(creds), verifier: links.verifier}
+	serverOpts = append(serverOpts, grpc.Creds(creds))
 
 	s.server = grpc.NewServer(serverOpts...)
 
@@ -936,22 +948,25 @@ func (s *Server) Start() error {
 	slog.Info("gRPC server started", "addr", ln.Addr().String(), "proto", "gRPC+TLS")
 
 	s.serving.Store(s.server)
-	serve := func(ln net.Listener) {
-		if serveErr := s.server.Serve(ln); serveErr != nil {
-			slog.Error("gRPC server error", "error", serveErr)
-		}
-	}
 	served := make(chan struct{})
 	s.served = served
-	relayed := s.l4Relayed
+	s.links.Store(links)
+	srv := s.server
+	listeners := []net.Listener{ln, links}
+	if s.l4Relayed != nil {
+		listeners = append(listeners, s.l4Relayed)
+	}
 	go func() {
 		defer close(served)
-		var both sync.WaitGroup
-		if relayed != nil {
-			both.Go(func() { serve(relayed) })
+		var wg sync.WaitGroup
+		for _, l := range listeners {
+			wg.Go(func() {
+				if serveErr := srv.Serve(l); serveErr != nil {
+					slog.Error("gRPC server error", "error", serveErr)
+				}
+			})
 		}
-		serve(ln)
-		both.Wait()
+		wg.Wait()
 	}()
 
 	return nil
@@ -1113,7 +1128,12 @@ func (s *Server) Stop() {
 		return
 	}
 	s.serving.Store(nil)
+	links := s.links.Swap(nil)
 	s.server.GracefulStop()
+	// GracefulStop closes the listeners it knows; see below for the others.
+	if links != nil {
+		links.close()
+	}
 	// Start serves the listener on a goroutine, so a Stop that runs before
 	// that goroutine has registered it finds no listener for GracefulStop
 	// to close, and the port would still accept after Stop (#2830). Closing it
