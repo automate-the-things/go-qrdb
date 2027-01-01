@@ -241,9 +241,9 @@ type Server struct {
 	// listener on the stopped server (go-qrdb#2015).
 	etcdMu      sync.Mutex
 	etcdStopped bool
-	// etcdServed holds the opened database applyEtcdConfig started each
-	// running etcd listener for. Guarded by etcdMu.
-	etcdServed map[etcdServerKey]*database.Database
+	// etcdServed holds what applyEtcdConfig started each running etcd
+	// listener for. Guarded by etcdMu.
+	etcdServed map[etcdServerKey]etcdServing
 	wg         sync.WaitGroup
 	logger     *slog.Logger
 	opts       serverOptions
@@ -3986,7 +3986,9 @@ var errEtcdServerStopped = errors.New("server: etcd listeners stopped with the s
 // with its etcd setting after cfg was applied: a disabled (or absent)
 // setting stops a running listener; an enabled one replaces any running
 // listener with one on its ListenAddr, so an address change moves the
-// listener and never leaves two serving the one database.
+// listener and never leaves two serving the one database. A listener already
+// started for the same open database and setting goes on as it is; a setting
+// whose listener did not start is tried again.
 //
 // It is the manager's EtcdObserver, and the manager calls it on paths that
 // are themselves reached from here: resolving the database (GetOwned)
@@ -4028,6 +4030,11 @@ func (s *Server) applyEtcdConfig(tenantID, dbName string, cfg *database.EtcdConf
 		}
 		return errEtcdServerStopped
 	}
+	key := newEtcdServerKey(tenantID, dbName)
+	served := s.etcdServed[key]
+	if _, running := s.etcdServers.Load(key); running && err == nil && served.serves(db, cfg) {
+		return nil
+	}
 	var start func() (EtcdProtocolServer, error)
 	if err == nil && etcdEnabled(cfg) {
 		if prepareEtcdServerFn == nil {
@@ -4040,8 +4047,7 @@ func (s *Server) applyEtcdConfig(tenantID, dbName string, cfg *database.EtcdConf
 			db, cfg = heldEtcd(mgr, tenantID, dbName)
 		}
 	}
-	key := newEtcdServerKey(tenantID, dbName)
-	if err != nil && etcdEnabled(cfg) && keepsEtcdListener(s.etcdServed[key], db, err) {
+	if err != nil && etcdEnabled(cfg) && keepsEtcdListener(served.db, db, err) {
 		return err
 	}
 	// A running listener holds its address: it stops before the new one
@@ -4055,10 +4061,25 @@ func (s *Server) applyEtcdConfig(tenantID, dbName string, cfg *database.EtcdConf
 		return err
 	}
 	if s.etcdServed == nil {
-		s.etcdServed = make(map[etcdServerKey]*database.Database)
+		s.etcdServed = make(map[etcdServerKey]etcdServing)
 	}
-	s.etcdServed[key] = db
+	s.etcdServed[key] = etcdServing{db: db, listenAddr: cfg.ListenAddr, advertise: slices.Clone(cfg.AdvertiseClientURLs)}
 	return nil
+}
+
+// etcdServing is what applyEtcdConfig started an etcd listener for: the
+// database as it was open on this node, and the enabled setting it held.
+type etcdServing struct {
+	db         *database.Database
+	listenAddr string
+	advertise  []string
+}
+
+// serves reports whether the listener was started for db with the setting cfg.
+// A database opened again since is another db: its listener is started anew.
+func (e etcdServing) serves(db *database.Database, cfg *database.EtcdConfig) bool {
+	return e.db != nil && e.db == db && etcdEnabled(cfg) &&
+		e.listenAddr == cfg.ListenAddr && slices.Equal(e.advertise, cfg.AdvertiseClientURLs)
 }
 
 // etcdEnabled reports whether cfg enables the etcd listener.
