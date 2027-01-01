@@ -27,7 +27,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
 	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire"
 )
@@ -94,27 +93,27 @@ func parseVlogFields(value string) (map[string]string, bool) {
 // parseVlogCosigner reads a --cosigner value, name=NAME,party=PARTY,
 // type=TYPE,key=BASE64 in any order. The log service checks what the fields
 // hold; the CLI checks only that each is there once.
-func parseVlogCosigner(value string) (vlog.CosignerKey, error) {
+func parseVlogCosigner(value string) (sdk.VlogCosignerKey, error) {
 	refused := &InvalidFlagValueError{Flag: "cosigner", Value: value, Want: "name=NAME,party=PARTY,type=ed25519|ml-dsa-44,key=BASE64"}
 	fields, ok := parseVlogFields(value)
 	if !ok {
-		return vlog.CosignerKey{}, refused
+		return sdk.VlogCosignerKey{}, refused
 	}
 	for _, name := range []string{"name", "party", "type", "key"} {
 		if fields[name] == "" {
-			return vlog.CosignerKey{}, refused
+			return sdk.VlogCosignerKey{}, refused
 		}
 	}
 	key, err := base64.StdEncoding.DecodeString(fields["key"])
 	if err != nil || len(fields) != 4 {
-		return vlog.CosignerKey{}, refused
+		return sdk.VlogCosignerKey{}, refused
 	}
-	return vlog.CosignerKey{Name: fields["name"], Type: vlog.SignatureType(fields["type"]), Party: fields["party"], PublicKey: key}, nil
+	return sdk.VlogCosignerKey{Name: fields["name"], Type: sdk.HeadSignatureType(fields["type"]), Party: fields["party"], PublicKey: key}, nil
 }
 
 // parseVlogCosigners reads every --cosigner value, in order.
-func parseVlogCosigners(values []string) ([]vlog.CosignerKey, error) {
-	var keys []vlog.CosignerKey
+func parseVlogCosigners(values []string) ([]sdk.VlogCosignerKey, error) {
+	var keys []sdk.VlogCosignerKey
 	for _, value := range values {
 		key, err := parseVlogCosigner(value)
 		if err != nil {
