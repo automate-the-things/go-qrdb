@@ -1128,13 +1128,13 @@ it:
 | update | `AuthorizeTenantUpdate(ctx, id, patch)` — `tenants:update` for a descriptive field, `tenants:set_isolation` when `patch.IsolationType` is set, `tenants:set_status` when `patch.Status` is set |
 | get / set enrollment settings | `AuthorizeTenantTarget(ctx, id, tenants:read / tenants:set_enrollment)`, a get then `AuthorizeCrossTenantRead(ctx, id, tenants:read)`: a strict tenant's record is neither read nor set from outside it; `enrollpolicy.Service` stores the record in the tenant's home store (`__sys:enrollment/<tenant>`), one compare-and-swap per change |
 | quotas / entitlements | route permission `tenants:set_quotas` / `tenants:set_entitlements` (cross-scope), re-checked against `id` |
-| create | route permission `tenants:create` (cross-scope) |
+| create | route permission `tenants:create` (cross-scope); a request with a `plan` also `tenants:set_plan` (cross-scope), decided in the handler before the tenant service is called |
 | list | `FilterTenantList` — every tenant with `tenants:list:cross` against `system`, else the caller's own; any refusal other than an RBAC denial is returned, not narrowed |
 | list `status` filter | `tenant.FilterByStatus`, applied after `FilterTenantList` on REST, gRPC/Unix, QUIC, MCP and embedded; `TenantServicer.ListTenants` stays unfiltered for internal callers |
 
-The five plan permissions (`tenants:create`, `tenants:set_quotas`,
-`tenants:set_entitlements`, `tenants:set_isolation`, `tenants:set_status`) are
-`ScopeCross`
+The six plan permissions (`tenants:create`, `tenants:set_plan`,
+`tenants:set_quotas`, `tenants:set_entitlements`, `tenants:set_isolation`,
+`tenants:set_status`) are `ScopeCross`
 (`pkg/permission/tenant_provisioning_scope.go`). The built-in Admin role carries
 them in every tenant; the scope rule makes them inert outside `system`.
 

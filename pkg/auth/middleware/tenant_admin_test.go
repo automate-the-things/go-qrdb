@@ -148,7 +148,7 @@ func TestTenantProvisioning_OnlyThePlatformOperator(t *testing.T) {
 	tenantAdmin := as(authtest.AdminIdentity("acme", "acme-admin"))
 	operator := as(authtest.AdminIdentity(tenantid.System, "root"))
 	for _, perm := range []permission.Permission{
-		permission.TenantsCreate, permission.TenantsSetQuotas,
+		permission.TenantsCreate, permission.TenantsSetPlan, permission.TenantsSetQuotas,
 		permission.TenantsSetEntitlements, permission.TenantsSetIsolation,
 	} {
 		if err := m.AuthorizeTenant(tenantAdmin, "acme", perm); err == nil {

@@ -4545,6 +4545,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.PermissionTenantsReconcileDeleted	const git
 github.com/jeremyhahn/go-qrdb/sdk/go.PermissionTenantsSetEnrollmentCross	const github.com/jeremyhahn/go-qrdb/pkg/permission.Permission = "tenants:set_enrollment:cross"
 github.com/jeremyhahn/go-qrdb/sdk/go.PermissionTenantsSetEntitlements	const github.com/jeremyhahn/go-qrdb/pkg/permission.Permission = "tenants:set_entitlements"
 github.com/jeremyhahn/go-qrdb/sdk/go.PermissionTenantsSetIsolation	const github.com/jeremyhahn/go-qrdb/pkg/permission.Permission = "tenants:set_isolation"
+github.com/jeremyhahn/go-qrdb/sdk/go.PermissionTenantsSetPlan	const github.com/jeremyhahn/go-qrdb/pkg/permission.Permission = "tenants:set_plan"
 github.com/jeremyhahn/go-qrdb/sdk/go.PermissionTenantsSetQuotas	const github.com/jeremyhahn/go-qrdb/pkg/permission.Permission = "tenants:set_quotas"
 github.com/jeremyhahn/go-qrdb/sdk/go.PermissionTenantsSetRegistrationCross	const github.com/jeremyhahn/go-qrdb/pkg/permission.Permission = "tenants:set_registration:cross"
 github.com/jeremyhahn/go-qrdb/sdk/go.PermissionTenantsSetStatus	const github.com/jeremyhahn/go-qrdb/pkg/permission.Permission = "tenants:set_status"
@@ -7431,6 +7432,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.MTLSBindingPolicy	fie
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.NoClusterCAKey	field bool
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.NoRevisionHistory	field bool
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.PINBackend	field github.com/jeremyhahn/go-qrdb/pkg/pin.PINBackend
+github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.Plans	field github.com/jeremyhahn/go-qrdb/pkg/quota.Catalogue
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.Profile	field *github.com/jeremyhahn/go-qrdb/pkg/capabilities.Capabilities
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.RAGConfig	field github.com/jeremyhahn/go-qrdb/pkg/config.RAGConfig
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.RaftAddrToNodeID	field map[string]string
@@ -9641,6 +9643,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateTenantRequest.ID	field stri
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateTenantRequest.IsolationType	field github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantIsolationType `json:"isolation_type,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateTenantRequest.Name	field string `json:"name"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateTenantRequest.PlacementPolicy	field []byte `json:"placement_policy,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateTenantRequest.Plan	field string `json:"plan,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateTenantRequest.SOCSRPEM	field string `json:"so_csr_pem,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateTenantRequest.SOCertPEM	field string `json:"so_cert_pem,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateTenantRequest.SOChainPEM	field string `json:"so_chain_pem,omitempty"`

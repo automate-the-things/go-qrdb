@@ -41,7 +41,8 @@ import (
 // need no second check of their own: tenants:create, tenants:set_quotas,
 // tenants:set_entitlements and tenants:set_isolation are ScopeCross
 // (pkg/permission/tenant_provisioning_scope.go), so the entry check itself
-// admits only a system-tenant identity.
+// admits only a system-tenant identity. A create that names a plan is checked
+// for tenants:set_plan, ScopeCross too, by its handler.
 
 // AuthorizeTenantUpdate authorizes patch against the tenant it names.
 // tenants:update covers only what a tenant may edit on itself, its display
