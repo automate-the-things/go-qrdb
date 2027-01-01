@@ -527,16 +527,18 @@ type Infra struct {
 	// to tenant IDs, a different naming domain than backup's
 	// operator-chosen names. KeyWrapRegistry/KeyWrapProvider, when set,
 	// are shared with the DEK keyring too (one KEK seam, two consumers);
-	// only the key directory is DEK-specific. Empty leaves the keyring's
-	// default "software" provider unusable (dek.ErrKeyDirNotConfigured on
-	// first Encrypt/Rotate) without disabling the keyring service itself.
+	// only the key directory is DEK-specific. Setting it names the
+	// "software" provider. Empty, with DEKProviderID and DEKKeyRef unset
+	// too, each tenant's data keys are wrapped under the tenant's own key
+	// (dek.TenantProviderID).
 	DEKKeyDir string
 
 	// DEKProviderID is the keywrap.Provider ID the software tenant DEK
 	// keyring wraps every new version's key under (dek.WithProviderID). The
 	// provider must be reachable through KeyWrapRegistry or KeyWrapProvider,
-	// or be the built-in "software" one. Empty keeps the built-in
-	// "software" provider. Existing versions keep the provider they were
+	// or be the built-in "software" or "tenant" one. Empty means
+	// "software" when DEKKeyDir or DEKKeyRef is set or KeyWrapRegistry holds
+	// it, and the tenant's own key (dek.TenantProviderID) otherwise. Existing versions keep the provider they were
 	// wrapped under. Ignored when DEKProvider is set.
 	DEKProviderID string
 

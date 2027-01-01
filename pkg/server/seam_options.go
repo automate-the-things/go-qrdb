@@ -103,8 +103,10 @@ func WithDEKProvider(p dek.Provider) ServerOption {
 // WithDEKProviderID sets the keywrap.Provider ID the software tenant DEK
 // keyring wraps every new version's key under (dek.WithProviderID). The
 // provider must be registered through WithKeyWrapRegistry or
-// WithKeyWrapProvider, or be the built-in "software" one. Empty keeps the
-// built-in "software" provider; existing versions keep the provider they were
+// WithKeyWrapProvider, or be the built-in "software" or "tenant" one. Empty
+// means "software" when WithDEKKeyDir or WithDEKKeyRef is set or the supplied
+// registry holds it, and the tenant's own key (dek.TenantProviderID)
+// otherwise; existing versions keep the provider they were
 // wrapped under. A WithDEKProvider device holds its own keys and ignores it.
 func WithDEKProviderID(id string) ServerOption {
 	return func(o *serverOptions) { o.dekProviderID = id }

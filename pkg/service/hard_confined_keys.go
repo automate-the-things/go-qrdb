@@ -279,9 +279,14 @@ func isHardConfinedKey(key string) bool {
 // isHardConfinedWholeKey reports whether key lies under one of
 // hardConfinedWholePrefixes, whatever its suffix.
 func isHardConfinedWholeKey(key string) bool {
-	// A prefix tenant's store is its namespace of the shared store, so its
-	// wrapping key is stored there under the tenant's own prefix.
-	return hardConfinedWholePrefix(key) != "" || strings.HasSuffix(key, "/"+dek.WrappingKeyStoreKey)
+	return hardConfinedWholePrefix(key) != "" || isTenantWrappingKey(key)
+}
+
+// isTenantWrappingKey reports whether key holds a tenant's wrapping key: in
+// the tenant's own store, or under the tenant's prefix of the shared store,
+// which is a prefix tenant's store.
+func isTenantWrappingKey(key string) bool {
+	return key == dek.WrappingKeyStoreKey || strings.HasSuffix(key, "/"+dek.WrappingKeyStoreKey)
 }
 
 // hardConfinedWholePrefix returns the entry of hardConfinedWholePrefixes
@@ -399,8 +404,8 @@ func hardConfinedOverlapRanges(start, end []byte) [][2][]byte {
 
 // isHardConfinedKeyForScan reports whether key must be stripped from an
 // enumeration whose own query root was scanPrefix. Every "material"
-// record is always stripped (isHardConfinedKey, unconditionally -- a
-// scan never has a legitimate reason to see a CA's private key). A
+// record, and every tenant's wrapping key, is always stripped (a scan
+// never has a legitimate reason to see either key). A
 // "certificate" record, like every record under hardConfinedWholePrefixes,
 // is stripped TOO, but ONLY when scanPrefix is
 // broader than (an ancestor of) the confined CA root key belongs to --
@@ -416,7 +421,7 @@ func hardConfinedOverlapRanges(start, end []byte) [][2][]byte {
 // own narrow self-scan (ListDelegationPolicies), which the embedded
 // decorators never reach because they refuse such a scan root outright.
 func isHardConfinedKeyForScan(key, scanPrefix string) bool {
-	if isHardConfinedMaterialKey(key) {
+	if isHardConfinedMaterialKey(key) || isTenantWrappingKey(key) {
 		return true
 	}
 	for _, p := range hardConfinedAllPrefixes {

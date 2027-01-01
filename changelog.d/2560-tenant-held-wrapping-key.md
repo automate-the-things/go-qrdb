@@ -1,0 +1,3 @@
+Changed:
+
+- **A tenant's data keys are wrapped under the tenant's own key by default (#2560).** A node that names no key-wrap provider and no `--dek-key-dir` now makes one random wrapping key for each tenant at first use and keeps it in the tenant's own store, behind the tenant's seal; `dek status` shows it as the provider `tenant`. Before, `dek encrypt` and `dek rotate` were refused on such a node. A node that names a key directory, a key reference or a provider behaves as before, and nothing is migrated: `RewrapKey` moves a key between providers. `dek.TenantProviderID` names the new provider, and a registry that claims the ID `tenant` is refused when the keyring is built.
