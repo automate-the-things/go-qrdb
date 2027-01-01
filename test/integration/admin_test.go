@@ -214,8 +214,8 @@ func TestCLI_Start_InvalidSM(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected non-zero exit for invalid SM type")
 	}
-	if !strings.Contains(out, "bogus") {
-		t.Errorf("expected error mentioning 'bogus', got: %s", out)
+	if !strings.Contains(out, "raft.sm_type") {
+		t.Errorf("expected an error that names raft.sm_type, got: %s", out)
 	}
 }
 
@@ -281,8 +281,8 @@ func TestCLI_Start_InvalidDiscovery(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected non-zero exit for invalid discovery method")
 	}
-	if !strings.Contains(out, "bogus") {
-		t.Errorf("expected error mentioning 'bogus', got: %s", out)
+	if !strings.Contains(out, "discovery.method") {
+		t.Errorf("expected an error that names discovery.method, got: %s", out)
 	}
 }
 
