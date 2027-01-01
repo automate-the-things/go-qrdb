@@ -264,8 +264,8 @@ nothing survives a restart, and a consumer reconnecting must re-establish and
 
 ## Known limitations
 
-- **A replay truncated by the MCP collection window can under-report, never
-  over-report, its cursor.** `qrdb_watch` computes the `revision` it returns
+- **A replay truncated by the MCP collection window never reports the replay's
+  target as its cursor.** `qrdb_watch` computes the `revision` it returns
   only from responses that prove delivery — an event batch's own revision, or
   a post-replay progress watermark emitted once every matching event through
   the replay's boundary has actually reached the watcher's channel. It never
@@ -277,7 +277,13 @@ nothing survives a restart, and a consumer reconnecting must re-establish and
   self-correcting: the SDK's polling client re-requests the same
   `start_revision` on its next poll rather than skipping ahead, so a replay
   backlog that outlives one `timeout_seconds` window costs an extra round
-  trip, not a lost event.
+  trip.
+- **The MCP cursor names a revision, not an event.** One transaction can change
+  several keys at one revision, and a collection window can end between two of
+  them. The SDK's polling client continues at the returned `revision` plus one,
+  so it can miss the rest of that revision. A caller of `qrdb_watch` avoids this
+  by passing the returned `revision` itself and dropping the events it already
+  has.
 
 ## Watch responses (internal)
 
