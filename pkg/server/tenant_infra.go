@@ -124,6 +124,8 @@ type TenantInfraConfig struct {
 	LeaderEvents *LeaderEvents
 
 	// Manager is the database manager that records persisted shard metadata.
+	// Its data directory is the node's, where a node without a FeatureGate
+	// records each data feature before a tenant shard's first write of it.
 	// Required when Host is set: IsolationRaft needs a database.Manager to
 	// track per-tenant shard IDs and to walk existing shards on reattach.
 	// Passing a non-nil Host with a nil Manager returns TenantInfraConfigError.
@@ -280,6 +282,13 @@ func BuildTenantInfra(cfg TenantInfraConfig) (*TenantInfra, error) {
 		}
 	}
 
+	// Every tenant shard records the data features written to it on the node's
+	// own directory, which is the one checked when a binary starts.
+	dataFeatures := dataFeatureRecord{gate: cfg.FeatureGate}
+	if cfg.Manager != nil {
+		dataFeatures.ledgerDir = cfg.Manager.DataDir()
+	}
+
 	// IsolationVolume host registry. Each volume tenant runs a dedicated
 	// single-node Raft Host on its own DataRoot, encrypted under the tenant
 	// DEK. Boot re-attach eagerly rebuilds the Host of each volume tenant
@@ -291,7 +300,8 @@ func BuildTenantInfra(cfg TenantInfraConfig) (*TenantInfra, error) {
 			WithTenantHostIndexConfig(cfg.Index),
 			WithTenantHostTimeSeriesConfig(cfg.TimeSeries),
 			WithTenantHostWatchHubOptions(cfg.WatchHub...),
-			withTenantHostRaftConfig(cfg.Raft))
+			withTenantHostRaftConfig(cfg.Raft),
+			withTenantHostDataFeatures(dataFeatures))
 		if cfg.ClusterSealer != nil {
 			logger.Info("start: volume tenants attach on first access; their cluster seal records are not read yet")
 		} else if err := reattachVolumeTenants(cfg.Ctx, cfg.TenantSvc, cfg.BarrierReg, ti.Hosts, logger); err != nil {
@@ -336,6 +346,7 @@ func BuildTenantInfra(cfg TenantInfraConfig) (*TenantInfra, error) {
 			WithTimeSeriesConfig(cfg.TimeSeries),
 			WithWatchHubOptions(cfg.WatchHub...),
 			withRaftConfig(cfg.Raft),
+			withLedgerDir(dataFeatures.ledgerDir),
 			WithLeaseConfig(cfg.Lease))
 		ti.Raft = NewRaftBackendFactoryFromManager(
 			cfg.Host, cfg.ReplicaID, cfg.RaftAddr, cfg.BarrierReg, cfg.Manager, logger, raftOpts...)

@@ -952,6 +952,8 @@ func TestWithTenantService_ToolsRegistered(t *testing.T) {
 		"qrdb_tenant_update_quotas",
 		"qrdb_tenant_set_registration",
 		"qrdb_tenant_get_registration",
+		"qrdb_tenant_set_enrollment",
+		"qrdb_tenant_get_enrollment",
 		"qrdb_tenant_barrier_init_begin",
 		"qrdb_tenant_barrier_init_complete",
 		"qrdb_tenant_barrier_unseal",

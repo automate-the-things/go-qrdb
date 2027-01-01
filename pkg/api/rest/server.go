@@ -61,6 +61,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterenroll"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterkeys"
 	"github.com/jeremyhahn/go-qrdb/pkg/clustertls"
+	"github.com/jeremyhahn/go-qrdb/pkg/enrollpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/group"
 	"github.com/jeremyhahn/go-qrdb/pkg/keydelivery"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
@@ -163,6 +164,7 @@ type Server struct {
 	certEnrollment    service.CertEnrollmentServicer
 	invitations       service.InvitationServicer
 	registration      service.RegistrationServicer
+	enrollment        *enrollpolicy.Service
 	tenantOnboarding  service.TenantOnboardingServicer
 	placementPolicies placementpolicy.Servicer
 	authMW            *authmw.AuthMiddleware
@@ -396,6 +398,11 @@ type Server struct {
 	// else runs on its behalf (go-qrdb#1197); nil admits every request.
 	clientLimit *clientlimit.Limiter
 
+	// admission decides, before the TLS handshake starts, whether a remote
+	// address may open an HTTP/3 connection; nil admits every address. See
+	// WithPreHandshakeAdmission.
+	admission func(remote net.Addr) error
+
 	// http3Listener is the quic-go listener the HTTP/3 server serves via
 	// ServeListener, wrapped in a connlimit.QUICListener when
 	// maxConnsPerPeer is enabled. http3Transport owns the UDP socket
@@ -453,6 +460,16 @@ func WithMaxConnsPerPeer(n int) ServerOption {
 // applies no limit.
 func WithClientLimiter(l *clientlimit.Limiter) ServerOption {
 	return func(s *Server) { s.clientLimit = l }
+}
+
+// WithPreHandshakeAdmission makes the HTTP/3 listener ask check for every new
+// QUIC connection before the TLS handshake starts. An error refuses the
+// connection: no handshake runs and no certificate is sent. The listener
+// waits for check before it handles its next new connection, so check must
+// return quickly and never block, and it must be safe for concurrent use.
+// The TCP listener does not ask it. Nil, the default, admits every address.
+func WithPreHandshakeAdmission(check func(remote net.Addr) error) ServerOption {
+	return func(s *Server) { s.admission = check }
 }
 
 // resolveMaxBodyBytes returns n if positive, else DefaultMaxBodyBytes.
@@ -924,6 +941,12 @@ func WithCertEnrollment(svc service.CertEnrollmentServicer) ServerOption {
 // POST /users/invite and the PUBLIC POST /invitations/redeem.
 func WithInvitations(svc service.InvitationServicer) ServerOption {
 	return func(s *Server) { s.invitations = svc }
+}
+
+// WithTenantEnrollment configures the service behind the reads and changes of
+// a tenant's enrollment settings (enrollment.ek_required).
+func WithTenantEnrollment(svc *enrollpolicy.Service) ServerOption {
+	return func(s *Server) { s.enrollment = svc }
 }
 
 // WithRegistration configures the account registration service: the
@@ -1695,6 +1718,18 @@ func (s *Server) Start() error {
 		// shaped like a quic.Listener, which connlimit.QUICListener
 		// satisfies directly.
 		h3Transport := &quicgo.Transport{Conn: h3Conn}
+		if admit := s.admission; admit != nil {
+			// quic-go asks this for a connection's first packet, before it
+			// creates the connection or reads the ClientHello. The
+			// http3.Server.ConnContext below runs only for a connection
+			// already accepted, so it cannot carry the check.
+			h3Transport.ConnContext = func(ctx context.Context, info *quicgo.ClientInfo) (context.Context, error) {
+				if err := admit(info.RemoteAddr); err != nil {
+					return nil, err
+				}
+				return ctx, nil
+			}
+		}
 		h3ln, h3LnErr := h3Transport.Listen(http3.ConfigureTLSConfig(s.tlsConfig), http3QUICConfig(s.webTransportFunc != nil))
 		if h3LnErr != nil {
 			_ = h3Transport.Close()
@@ -2573,7 +2608,7 @@ func (s *Server) registerRoutes() {
 	s.route(http.MethodPost, "/index/create", permission.IndexCreate, s.handleIndexCreate)
 	s.route(http.MethodPost, "/index/drop", permission.IndexDrop, s.handleIndexDrop)
 	s.route(http.MethodGet, "/index/query", permission.IndexQuery, s.handleIndexQuery)
-	s.route(http.MethodGet, "/index/scan", permission.IndexScan, s.handleIndexScan)
+	s.route(http.MethodPost, "/index/scan", permission.IndexScan, s.handleIndexScan)
 	s.route(http.MethodGet, "/index/list", permission.IndexList, s.handleIndexList)
 
 	// TimeSeries routes.
@@ -2842,6 +2877,8 @@ func (s *Server) registerRoutes() {
 	// (tenants:set_registration is self-scoped); reads need tenants:read.
 	s.route(http.MethodGet, "/v1/tenants/{id}/registration", permission.TenantsRead, s.handleTenantByID)
 	s.route(http.MethodPut, "/v1/tenants/{id}/registration", permission.TenantsSetRegistration, s.handleTenantByID)
+	s.route(http.MethodGet, "/v1/tenants/{id}/enrollment", permission.TenantsRead, s.handleTenantByID)
+	s.route(http.MethodPut, "/v1/tenants/{id}/enrollment", permission.TenantsSetEnrollment, s.handleTenantByID)
 	// A tenant's signed placement policy: setting it needs tenants:update and
 	// the signature of the tenant's own signer; reads need tenants:read.
 	s.route(http.MethodGet, "/v1/tenants/{id}/placement-policy", permission.TenantsRead, s.handleTenantByID)
