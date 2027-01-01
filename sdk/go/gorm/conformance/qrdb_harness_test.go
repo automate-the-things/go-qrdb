@@ -51,15 +51,15 @@ const (
 	// sqlDatabase is the database both wire DSNs select. A database is owned
 	// by exactly one tenant, and the (tenant, database) pair is what the
 	// service registry resolves, so this one is created BY the gorm identity
-	// (see provision) rather than by qrdbd's --sql-database startup
+	// (see provision) rather than by qrdbd's --sql-default-database startup
 	// path, which would make it system-owned and therefore invisible to the
 	// gorm tenant.
 	sqlDatabase = "gorm"
 
-	// bootDatabase is the name passed to qrdbd's --sql-database. It is the
+	// bootDatabase is the name passed to qrdbd's --sql-default-database. It is the
 	// system-owned default the wire servers fall back to for a connection
 	// that names no database, deliberately NOT sqlDatabase: qrdbd creates
-	// --sql-database during startup under the system tenant, which would
+	// --sql-default-database during startup under the system tenant, which would
 	// take the name the gorm tenant needs to own.
 	bootDatabase = "qrdb"
 
@@ -205,7 +205,7 @@ type wireServer struct {
 	daemon *qrdbdharness.Daemon
 
 	// workDir holds the CA and every leaf certificate; dataDir is qrdbd's
-	// --data-dir. Both are removed by stop.
+	// --raft-data-dir. Both are removed by stop.
 	workDir string
 	dataDir string
 
@@ -254,7 +254,7 @@ func (s *wireServer) stop() {
 // the mysql DSN refers to.
 //
 // The daemon is built with qrdbdharness.DefaultBuildTags, which includes
-// qrdb_mysql and qrdb_pgsql: without those tags --enable-mysql/--enable-pgsql
+// qrdb_mysql and qrdb_pgsql: without those tags --protocols-mysql/--protocols-postgresql
 // parse fine and then silently start nothing, because pkg/server's
 // startMySQLFn/startPgSQLFn hooks are registered from files behind exactly
 // those tags.
@@ -325,7 +325,7 @@ func startWireServer(tgt target) (*wireServer, error) {
 	}
 	srv.dataDir = dataDir
 
-	// --sm mvcc is load-bearing, not incidental: qrdb's whole relational
+	// --raft-sm-type mvcc is load-bearing, not incidental: qrdb's whole relational
 	// stack is built on MVCC revisions (the table catalog is a revision-keyed
 	// compare-and-swap, an interactive transaction commits its buffered
 	// write-set as one revision-guarded CAS, AUTO_INCREMENT allocates from a
@@ -336,19 +336,19 @@ func startWireServer(tgt target) (*wireServer, error) {
 	// reason.
 	args := []string{
 		"start",
-		"--listen", net.JoinHostPort("0.0.0.0", strconv.Itoa(raftPort)),
-		"--raft-address", net.JoinHostPort("127.0.0.1", strconv.Itoa(raftPort)),
-		"--data-dir", dataDir,
-		"--sm", "mvcc",
-		"--discovery", "static",
-		"--peers", "1=" + net.JoinHostPort("127.0.0.1", strconv.Itoa(raftPort)),
-		"--shard-id", "1",
-		"--replica-id", "1",
-		"--admin-port", strconv.Itoa(srv.adminPort),
-		"--grpc-port", strconv.Itoa(grpcPort),
-		"--enable-mysql", "--mysql-port", strconv.Itoa(srv.mysqlPort),
-		"--enable-pgsql", "--pgsql-port", strconv.Itoa(srv.pgsqlPort),
-		"--sql-database", bootDatabase,
+		"--raft-listen-address", net.JoinHostPort("0.0.0.0", strconv.Itoa(raftPort)),
+		"--raft-raft-address", net.JoinHostPort("127.0.0.1", strconv.Itoa(raftPort)),
+		"--raft-data-dir", dataDir,
+		"--raft-sm-type", "mvcc",
+		"--discovery-method", "static",
+		"--raft-peers", "1=" + net.JoinHostPort("127.0.0.1", strconv.Itoa(raftPort)),
+		"--raft-shard-id", "1",
+		"--raft-replica-id", "1",
+		"--server-admin-port", strconv.Itoa(srv.adminPort),
+		"--server-grpc-port", strconv.Itoa(grpcPort),
+		"--protocols-mysql", "--server-mysql-port", strconv.Itoa(srv.mysqlPort),
+		"--protocols-postgresql", "--server-pgsql-port", strconv.Itoa(srv.pgsqlPort),
+		"--sql-default-database", bootDatabase,
 	}
 	args = append(args, ca.TLSFlags(node)...)
 
@@ -419,7 +419,7 @@ func (s *wireServer) adminURL(path string) string {
 //     "service: tenant not found: gorm".
 //   - A database is owned by exactly one tenant, and the service registry
 //     resolves the (tenant, database) pair, so a database created by qrdbd's
-//     own --sql-database startup path (system-owned) is invisible to the gorm
+//     own --sql-default-database startup path (system-owned) is invisible to the gorm
 //     tenant: "service: database not found: gorm (tenant: gorm)". The
 //     database is therefore created BY the gorm identity, which is what
 //     stamps its owner, and then has both wire protocols enabled on it so

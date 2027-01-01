@@ -462,7 +462,7 @@ func TestUpdateTenant_BarrierOverCapacityPoolRefused(t *testing.T) {
 
 // TestUpdateTenant_BarrierWithAssignmentNoLocalPool proves a tenant the
 // catalog already placed, on a node with its pool wiring and no pool open
-// (its pool skipped at boot under --allow-degraded-volume-boot), is refused
+// (its pool skipped at boot under --storage-allow-degraded-volume-boot), is refused
 // with its pool's *volume.PoolUnavailableError (503), as registration
 // answers it, not the 422 of a node configured with no pool (#2469 round 5
 // finding 2); a node whose every pool is locked answers

@@ -143,17 +143,17 @@ func (c *restartableCluster) start(t *testing.T, round int) int {
 		args := []string{
 			"start",
 			"--config", c.config,
-			"--listen", fmt.Sprintf("0.0.0.0:%d", c.raftPorts[i]),
-			"--raft-address", fmt.Sprintf("127.0.0.1:%d", c.raftPorts[i]),
-			"--data-dir", c.dataDirs[i],
-			"--sm", c.smType,
-			"--discovery", "static",
-			"--peers", peers,
-			"--member-identities", c.memberIDs,
-			"--shard-id", "1",
-			"--replica-id", fmt.Sprintf("%d", i+1),
-			"--admin-port", fmt.Sprintf("%d", c.adminPorts[i]),
-			"--grpc-port", fmt.Sprintf("%d", c.grpcPorts[i]),
+			"--raft-listen-address", fmt.Sprintf("0.0.0.0:%d", c.raftPorts[i]),
+			"--raft-raft-address", fmt.Sprintf("127.0.0.1:%d", c.raftPorts[i]),
+			"--raft-data-dir", c.dataDirs[i],
+			"--raft-sm-type", c.smType,
+			"--discovery-method", "static",
+			"--raft-peers", peers,
+			"--raft-member-identities", c.memberIDs,
+			"--raft-shard-id", "1",
+			"--raft-replica-id", fmt.Sprintf("%d", i+1),
+			"--server-admin-port", fmt.Sprintf("%d", c.adminPorts[i]),
+			"--server-grpc-port", fmt.Sprintf("%d", c.grpcPorts[i]),
 		}
 		args = append(args, c.nodeTLS[i]...)
 		c.cmds[i] = startNode(t, c.bin, args, fmt.Sprintf("[node%d-R%d] ", i+1, round))

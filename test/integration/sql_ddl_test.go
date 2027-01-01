@@ -578,13 +578,13 @@ func startStandaloneSQLNode(t *testing.T) *sql.DB {
 		"start",
 		"--config", cfgPath,
 		"--mode", "standalone",
-		"--data-dir", dataDir,
-		"--admin-port", fmt.Sprintf("%d", restPort),
-		"--grpc-port", fmt.Sprintf("%d", grpcPort),
+		"--raft-data-dir", dataDir,
+		"--server-admin-port", fmt.Sprintf("%d", restPort),
+		"--server-grpc-port", fmt.Sprintf("%d", grpcPort),
 		"--auth-enabled",
-		"--enable-rest",
-		"--enable-mysql", "--mysql-port", fmt.Sprintf("%d", mysqlPort),
-		"--sql-database", "qrdb",
+		"--protocols-rest",
+		"--protocols-mysql", "--server-mysql-port", fmt.Sprintf("%d", mysqlPort),
+		"--sql-default-database", "qrdb",
 	}
 	args = append(args, ca.tlsFlags(t)...)
 	startNode(t, bin, args, "[standalone-sql] ")

@@ -319,7 +319,7 @@ func testTenantBarrierOfficerShamirLifecycleOverProtocol(t *testing.T, node *mul
 // startTenantEntitlementNode (every transport, a passphrase-strategy system
 // barrier already initialized and unsealed, the same volume-pool +
 // permissive-entitlement config) but WITHOUT external --tls-* flags, so the
-// daemon self-generates (and persists under --data-dir) a CA that carries
+// daemon self-generates (and persists under --raft-data-dir) a CA that carries
 // its own private key -- exactly the "path 3" TLS resolution barrier_cli_test.go
 // documents at length. That is a hard requirement here, not a convenience:
 // cmd/qrdbd/seal_subsystem.go's ceremonyCAFromBundle only signs holder CSRs
@@ -362,22 +362,22 @@ func startTenantEntitlementSelfManagedCANode(t *testing.T) *multiProtoNode {
 	args := []string{
 		"start",
 		"--config", cfgPath,
-		"--listen", fmt.Sprintf("0.0.0.0:%d", raftPorts[0]),
-		"--raft-address", fmt.Sprintf("127.0.0.1:%d", raftPorts[0]),
-		"--data-dir", dataDir,
-		"--sm", "mvcc",
-		"--discovery", "static",
-		"--peers", fmt.Sprintf("1=127.0.0.1:%d", raftPorts[0]),
-		"--shard-id", "1",
-		"--replica-id", "1",
-		"--admin-port", fmt.Sprintf("%d", restPort),
-		"--grpc-port", fmt.Sprintf("%d", grpcPort),
+		"--raft-listen-address", fmt.Sprintf("0.0.0.0:%d", raftPorts[0]),
+		"--raft-raft-address", fmt.Sprintf("127.0.0.1:%d", raftPorts[0]),
+		"--raft-data-dir", dataDir,
+		"--raft-sm-type", "mvcc",
+		"--discovery-method", "static",
+		"--raft-peers", fmt.Sprintf("1=127.0.0.1:%d", raftPorts[0]),
+		"--raft-shard-id", "1",
+		"--raft-replica-id", "1",
+		"--server-admin-port", fmt.Sprintf("%d", restPort),
+		"--server-grpc-port", fmt.Sprintf("%d", grpcPort),
 		"--auth-enabled",
-		"--enable-rest",
-		"--enable-grpc",
-		"--enable-quic", "--quic-port", fmt.Sprintf("%d", quicPort),
-		"--enable-mcp", "--mcp-port", fmt.Sprintf("%d", mcpPort),
-		"--enable-unix", "--unix-socket-path", unixSocket,
+		"--protocols-rest",
+		"--protocols-grpc",
+		"--protocols-quic", "--server-quic-port", fmt.Sprintf("%d", quicPort),
+		"--protocols-mcp", "--mcp-port", fmt.Sprintf("%d", mcpPort),
+		"--protocols-unix", "--unix-socket-path", unixSocket,
 	}
 
 	startNode(t, bin, args, "[tenant-entitlement-sm] ")

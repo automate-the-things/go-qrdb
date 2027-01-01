@@ -35,7 +35,7 @@ import (
 
 // testBindHost is the bind host tests use when they build a startFlags by
 // hand and then start something that listens. A startFlags built directly is
-// not a resolved configuration -- in production cobra's --host default fills
+// not a resolved configuration -- in production cobra's --server-host default fills
 // this in before anything reads it -- so a hand-built one has to supply it,
 // and loopback keeps the suite from opening wildcard sockets on the build
 // host.
@@ -95,7 +95,7 @@ func serverHostOf(t *testing.T, f *startFlags) string {
 // *qrdbconfig.Config handed to server.New, because that struct field is what
 // every listener joins with its port.
 func TestBuildServerConfig_CarriesResolvedHost(t *testing.T) {
-	f := &startFlags{host: "10.1.2.3", adminPort: 63002, grpcPort: 63003}
+	f := &startFlags{Config: qrdbconfig.Config{Server: qrdbconfig.ServerConfig{Host: "10.1.2.3", AdminPort: 63002, GRPCPort: 63003}}}
 	assert.Equal(t, "10.1.2.3", serverHostOf(t, f))
 }
 
@@ -103,8 +103,8 @@ func TestBuildServerConfig_CarriesResolvedHost(t *testing.T) {
 // defaults-layer value and not a second, independent literal.
 func TestBindHost_DefaultsToDefaultsLayer(t *testing.T) {
 	f := resolveWithArgs(t)
-	assert.Equal(t, qrdbconfig.DefaultServerHost, f.host)
-	assert.Equal(t, qrdbconfig.DefaultConfig().Server.Host, f.host)
+	assert.Equal(t, qrdbconfig.DefaultServerHost, f.Server.Host)
+	assert.Equal(t, qrdbconfig.DefaultConfig().Server.Host, f.Server.Host)
 	assert.Equal(t, qrdbconfig.DefaultServerHost, serverHostOf(t, f))
 }
 
@@ -114,7 +114,7 @@ func TestBindHost_FromConfigFile(t *testing.T) {
 	cfgPath := writeBindHostConfig(t, `  host: "127.0.0.1"
   admin_port: 19443`)
 	f := resolveWithArgs(t, "--config", cfgPath)
-	assert.Equal(t, "127.0.0.1", f.host)
+	assert.Equal(t, "127.0.0.1", f.Server.Host)
 	assert.Equal(t, "127.0.0.1", serverHostOf(t, f))
 }
 
@@ -125,7 +125,7 @@ func TestBindHost_FromEnv(t *testing.T) {
   admin_port: 19443`)
 	t.Setenv("QRDB_SERVER_HOST", "10.9.9.9")
 	f := resolveWithArgs(t, "--config", cfgPath)
-	assert.Equal(t, "10.9.9.9", f.host)
+	assert.Equal(t, "10.9.9.9", f.Server.Host)
 	assert.Equal(t, "10.9.9.9", serverHostOf(t, f))
 }
 
@@ -135,8 +135,8 @@ func TestBindHost_FlagBeatsEnvAndFile(t *testing.T) {
 	cfgPath := writeBindHostConfig(t, `  host: "127.0.0.1"
   admin_port: 19443`)
 	t.Setenv("QRDB_SERVER_HOST", "10.9.9.9")
-	f := resolveWithArgs(t, "--config", cfgPath, "--host", "192.168.5.5")
-	assert.Equal(t, "192.168.5.5", f.host)
+	f := resolveWithArgs(t, "--config", cfgPath, "--server-host", "192.168.5.5")
+	assert.Equal(t, "192.168.5.5", f.Server.Host)
 	assert.Equal(t, "192.168.5.5", serverHostOf(t, f))
 }
 
@@ -151,7 +151,7 @@ func TestBindHost_FlagBeatsEnvAndFile(t *testing.T) {
 // qrdbconfig.DefaultServerHost at flag registration, before any parsing); this
 // guards direct constructions.
 func TestBuildServerConfig_FailsClosedWithoutHost(t *testing.T) {
-	cfg, err := buildServerConfig(&startFlags{adminPort: 63002})
+	cfg, err := buildServerConfig(&startFlags{Config: qrdbconfig.Config{Server: qrdbconfig.ServerConfig{AdminPort: 63002}}})
 	assert.Nil(t, cfg)
 	var missing *MissingBindHostError
 	require.True(t, errors.As(err, &missing), "error = %v (%T), want *MissingBindHostError", err, err)

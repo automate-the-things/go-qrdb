@@ -22,10 +22,12 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 )
 
 func memberRecordFlags() *startFlags {
-	return &startFlags{replicaID: 1, raftAddress: "127.0.0.1:63099", shardID: 1, host: testBindHost, adminPort: 63002}
+	return &startFlags{Config: qrdbconfig.Config{Raft: qrdbconfig.RaftConfig{ReplicaID: 1, RaftAddress: "127.0.0.1:63099", ShardID: 1}, Server: qrdbconfig.ServerConfig{Host: testBindHost, AdminPort: 63002}}}
 }
 
 // TestStartNodeAdvertiser_PublishesInTheBackground: the record is published

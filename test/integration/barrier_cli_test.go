@@ -36,7 +36,7 @@
 // No --tls-ca-file/--tls-cert-file/--tls-key-file flags are passed. That
 // keeps resolveTLS on its single-node "path 3" (cmd/qrdbd/bootstrap.go):
 // the daemon self-generates a CA WITH its private key and persists
-// ca.pem/ca-key.pem/node-cert.pem/node-key.pem under --data-dir
+// ca.pem/ca-key.pem/node-cert.pem/node-key.pem under --raft-data-dir
 // (pkg/clusterenroll.Resolve -> clustertls.PersistMaterial). That is a hard
 // requirement, not a convenience: cmd/qrdbd/seal_subsystem.go's
 // ceremonyCAFromBundle only signs Security Officer CSRs when the TLS bundle
@@ -242,17 +242,17 @@ func launchSealNode(t *testing.T, binary, dataDir, configPath string, raftPort, 
 	t.Helper()
 	args := []string{
 		"start",
-		"--listen", fmt.Sprintf("0.0.0.0:%d", raftPort),
-		"--raft-address", fmt.Sprintf("127.0.0.1:%d", raftPort),
-		"--data-dir", dataDir,
-		"--sm", "mvcc",
-		"--discovery", "static",
-		"--peers", fmt.Sprintf("1=127.0.0.1:%d", raftPort),
-		"--shard-id", "1",
-		"--replica-id", "1",
-		"--admin-port", fmt.Sprintf("%d", adminPort),
-		"--grpc-port", fmt.Sprintf("%d", grpcPort),
-		"--enable-rest",
+		"--raft-listen-address", fmt.Sprintf("0.0.0.0:%d", raftPort),
+		"--raft-raft-address", fmt.Sprintf("127.0.0.1:%d", raftPort),
+		"--raft-data-dir", dataDir,
+		"--raft-sm-type", "mvcc",
+		"--discovery-method", "static",
+		"--raft-peers", fmt.Sprintf("1=127.0.0.1:%d", raftPort),
+		"--raft-shard-id", "1",
+		"--raft-replica-id", "1",
+		"--server-admin-port", fmt.Sprintf("%d", adminPort),
+		"--server-grpc-port", fmt.Sprintf("%d", grpcPort),
+		"--protocols-rest",
 		"--config", configPath,
 	}
 	cmd := startNode(t, binary, args, "[barrier] ")
@@ -850,21 +850,21 @@ func startSealNodeAllTransports(t *testing.T, binary, dataDir, configPath string
 	t.Helper()
 	args := []string{
 		"start",
-		"--listen", fmt.Sprintf("0.0.0.0:%d", raftPort),
-		"--raft-address", fmt.Sprintf("127.0.0.1:%d", raftPort),
-		"--data-dir", dataDir,
-		"--sm", "mvcc",
-		"--discovery", "static",
-		"--peers", fmt.Sprintf("1=127.0.0.1:%d", raftPort),
-		"--shard-id", "1",
-		"--replica-id", "1",
-		"--admin-port", fmt.Sprintf("%d", adminPort),
-		"--grpc-port", fmt.Sprintf("%d", grpcPort),
-		"--enable-rest",
-		"--enable-grpc",
-		"--enable-quic", "--quic-port", fmt.Sprintf("%d", quicPort),
-		"--enable-mcp", "--mcp-port", fmt.Sprintf("%d", mcpPort),
-		"--enable-unix", "--unix-socket-path", unixSocket,
+		"--raft-listen-address", fmt.Sprintf("0.0.0.0:%d", raftPort),
+		"--raft-raft-address", fmt.Sprintf("127.0.0.1:%d", raftPort),
+		"--raft-data-dir", dataDir,
+		"--raft-sm-type", "mvcc",
+		"--discovery-method", "static",
+		"--raft-peers", fmt.Sprintf("1=127.0.0.1:%d", raftPort),
+		"--raft-shard-id", "1",
+		"--raft-replica-id", "1",
+		"--server-admin-port", fmt.Sprintf("%d", adminPort),
+		"--server-grpc-port", fmt.Sprintf("%d", grpcPort),
+		"--protocols-rest",
+		"--protocols-grpc",
+		"--protocols-quic", "--server-quic-port", fmt.Sprintf("%d", quicPort),
+		"--protocols-mcp", "--mcp-port", fmt.Sprintf("%d", mcpPort),
+		"--protocols-unix", "--unix-socket-path", unixSocket,
 		"--config", configPath,
 	}
 	cmd := startNode(t, binary, args, "[barrier-mt] ")

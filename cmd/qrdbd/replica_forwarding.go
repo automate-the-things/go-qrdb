@@ -51,10 +51,10 @@ func replicaForwardingOption(
 	leaseSvc service.LeaseServicer,
 	watchSvc service.WatchServicer,
 ) (server.ServerOption, error) {
-	if standalone || !f.replicaForwarding || placements == nil {
+	if standalone || !f.ReplicaForwarding.On() || placements == nil {
 		return nil, nil
 	}
-	timeout, err := qrdbconfig.ReplicaForwardingConfig{Timeout: f.replicaForwardingTimeout}.TimeoutDuration()
+	timeout, err := qrdbconfig.ReplicaForwardingConfig{Timeout: f.ReplicaForwarding.Timeout}.TimeoutDuration()
 	if err != nil {
 		return nil, err
 	}
@@ -64,7 +64,7 @@ func replicaForwardingOption(
 	}
 	// The watches run until the daemon's ctx ends at process shutdown; nothing
 	// the daemon closes after that is read through them.
-	locator, _ := replicaforward.Start(ctx, client.NewMembershipStore(), placements, f.raftAddress, slog.Default())
+	locator, _ := replicaforward.Start(ctx, client.NewMembershipStore(), placements, f.Raft.RaftAddress, slog.Default())
 	slog.Info("replica forwarding enabled", "timeout", timeout)
 	return server.WithReplicaForwarding(locator, timeout), nil
 }

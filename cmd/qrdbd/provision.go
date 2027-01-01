@@ -45,7 +45,7 @@ type databaseProvisioner interface {
 var _ databaseProvisioner = (*database.Manager)(nil)
 
 // provisionDatabases creates or opens every database the configuration
-// lists, then the --sql-database one when a SQL wire protocol is enabled.
+// lists, then the --sql-default-database one when a SQL wire protocol is enabled.
 //
 // It must run after lifecycle.BuildServices has attached the keyspace
 // reclaimer to the manager: a name an earlier boot dropped still carries a
@@ -101,35 +101,35 @@ func provisionDatabases(ctx context.Context, f *startFlags, dbs databaseProvisio
 			}
 		}
 	}
-	if f.sqlDatabase == "" || (!f.enableMySQL && !f.enablePgSQL) {
+	if f.SQL.DefaultDatabase == "" || (!f.Protocols.MySQL && !f.Protocols.PostgreSQL) {
 		return nil
 	}
 	// GetOwned reads the catalog record, a linearizable read of the system
 	// shard that the same settling window refuses as the writes above, so
 	// it retries the same way; NotFound and Dropping come back at once.
-	err := server.WhileSystemShardSettling(ctx, node, "look up SQL database "+f.sqlDatabase, func(context.Context) error {
-		_, err := dbs.GetOwned(f.sqlDatabase, tenantid.System)
+	err := server.WhileSystemShardSettling(ctx, node, "look up SQL database "+f.SQL.DefaultDatabase, func(context.Context) error {
+		_, err := dbs.GetOwned(f.SQL.DefaultDatabase, tenantid.System)
 		return err
 	})
 	if err == nil {
-		return server.WhileSystemShardSettling(ctx, node, "update protocol of SQL database "+f.sqlDatabase, func(context.Context) error {
-			return dbs.UpdateProtocolForTenant(ctx, f.sqlDatabase, sqlDatabaseConfig(f).Protocol)
+		return server.WhileSystemShardSettling(ctx, node, "update protocol of SQL database "+f.SQL.DefaultDatabase, func(context.Context) error {
+			return dbs.UpdateProtocolForTenant(ctx, f.SQL.DefaultDatabase, sqlDatabaseConfig(f).Protocol)
 		})
 	}
 	var nfe *database.NotFoundError
 	var dde *database.DroppingError
 	switch {
-	case heldElsewhere(f.sqlDatabase, err):
+	case heldElsewhere(f.SQL.DefaultDatabase, err):
 		return nil
 	case errors.As(err, &nfe):
 		// Another member can provision the database between the lookup
 		// and this create: an objstore default then makes it that
 		// member's, and its refusal here is no reason to fail boot.
-		err := server.WhileSystemShardSettling(ctx, node, "provision SQL database "+f.sqlDatabase, func(context.Context) error {
+		err := server.WhileSystemShardSettling(ctx, node, "provision SQL database "+f.SQL.DefaultDatabase, func(context.Context) error {
 			_, err := dbs.Provision(ctx, sqlDatabaseConfig(f))
 			return err
 		})
-		if err != nil && heldElsewhere(f.sqlDatabase, err) {
+		if err != nil && heldElsewhere(f.SQL.DefaultDatabase, err) {
 			return nil
 		}
 		return err
@@ -138,10 +138,10 @@ func provisionDatabases(ctx context.Context, f *startFlags, dbs databaseProvisio
 		// one a crash interrupted. Failing boot would leave the node
 		// unrecoverable without manual intervention; finishing the drop is a
 		// destructive decision boot has no basis to make. The node comes up
-		// without --sql-database until the drop is completed or retried
+		// without --sql-default-database until the drop is completed or retried
 		// through the API.
 		slog.Warn("configured SQL database is being dropped; startup is not auto-provisioning it this boot",
-			"database", f.sqlDatabase)
+			"database", f.SQL.DefaultDatabase)
 		return nil
 	default:
 		return err
@@ -169,8 +169,8 @@ func heldElsewhere(name string, err error) bool {
 // dropped at provisioning time regardless of build tags, the same class of
 // defect the etcd-specific case of it was named for (go-qrdb review).
 func configuredDatabases(f *startFlags) []database.DatabaseConfig {
-	cfgs := make([]database.DatabaseConfig, 0, len(f.databases))
-	for _, dbCfg := range f.databases {
+	cfgs := make([]database.DatabaseConfig, 0, len(f.Databases))
+	for _, dbCfg := range f.Databases {
 		cfg := database.DatabaseConfig{
 			Name:    dbCfg.Name,
 			Backend: database.BackendType(dbCfg.Backend),
@@ -239,17 +239,17 @@ func rejectInlineObjstoreCredentials(cfg *qrdbconfig.Config) error {
 	return nil
 }
 
-// sqlDatabaseConfig returns the configuration --sql-database is provisioned
+// sqlDatabaseConfig returns the configuration --sql-default-database is provisioned
 // with: a database on the node's database_defaults backend (else the run
 // mode's default), serving the enabled SQL wire protocols. It names no
-// backend, so --sm never picks one: Manager.Provision fills the defaults
+// backend, so --raft-sm-type never picks one: Manager.Provision fills the defaults
 // once and records them.
 func sqlDatabaseConfig(f *startFlags) database.DatabaseConfig {
 	return database.DatabaseConfig{
-		Name: f.sqlDatabase,
+		Name: f.SQL.DefaultDatabase,
 		Protocol: database.ProtocolConfig{
-			MySQL:      f.enableMySQL,
-			PostgreSQL: f.enablePgSQL,
+			MySQL:      f.Protocols.MySQL,
+			PostgreSQL: f.Protocols.PostgreSQL,
 		},
 	}
 }

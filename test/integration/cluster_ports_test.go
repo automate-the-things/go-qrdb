@@ -80,7 +80,7 @@ func (n *portsNode) want() map[pinnedSocket]struct{} {
 // socket the pinned set does not name or lacks one it does. The set is
 // checked twice: while every node is still sealed (a sealed node may bind
 // less, never more or elsewhere) and once the cluster serves (exactly the
-// set). Every API listener is expected on --host, so a listener that binds
+// set). Every API listener is expected on --server-host, so a listener that binds
 // another address -- loopback, or every interface -- fails the check too.
 //
 // The per-database etcd listener is not exercised: its listen_addr is part of
@@ -147,26 +147,26 @@ func TestClusterPorts_PinnedSetIsExactlyWhatQrdbdBinds(t *testing.T) {
 		args := []string{
 			"start",
 			"--config", cfgPath,
-			"--host", "127.0.0.1",
-			"--listen", raftAddr,
-			"--raft-address", raftAddr,
-			"--data-dir", node.dataDir,
-			"--sm", "pebble",
-			"--discovery", "static",
-			"--peers", strings.Join(peers, ","),
-			"--member-identities", memberIDs,
-			"--shard-id", "1",
-			"--replica-id", strconv.FormatUint(node.replicaID, 10),
+			"--server-host", "127.0.0.1",
+			"--raft-listen-address", raftAddr,
+			"--raft-raft-address", raftAddr,
+			"--raft-data-dir", node.dataDir,
+			"--raft-sm-type", "pebble",
+			"--discovery-method", "static",
+			"--raft-peers", strings.Join(peers, ","),
+			"--raft-member-identities", memberIDs,
+			"--raft-shard-id", "1",
+			"--raft-replica-id", strconv.FormatUint(node.replicaID, 10),
 			"--tls-ca-file", ca.CertPath,
 			"--tls-cert-file", certPaths[i],
 			"--tls-key-file", keyPaths[i],
-			"--admin-port", strconv.Itoa(node.admin),
-			"--grpc-port", strconv.Itoa(node.grpc),
-			"--enable-quic", "--quic-port", strconv.Itoa(node.quic),
-			"--enable-mcp", "--mcp-port", strconv.Itoa(node.mcp),
-			"--enable-mysql", "--mysql-port", strconv.Itoa(node.mysql),
-			"--enable-pgsql", "--pgsql-port", strconv.Itoa(node.pgsql),
-			"--enable-unix", "--unix-socket-path", filepath.Join(sockDir, fmt.Sprintf("n%d.sock", node.replicaID)),
+			"--server-admin-port", strconv.Itoa(node.admin),
+			"--server-grpc-port", strconv.Itoa(node.grpc),
+			"--protocols-quic", "--server-quic-port", strconv.Itoa(node.quic),
+			"--protocols-mcp", "--mcp-port", strconv.Itoa(node.mcp),
+			"--protocols-mysql", "--server-mysql-port", strconv.Itoa(node.mysql),
+			"--protocols-postgresql", "--server-pgsql-port", strconv.Itoa(node.pgsql),
+			"--protocols-unix", "--unix-socket-path", filepath.Join(sockDir, fmt.Sprintf("n%d.sock", node.replicaID)),
 			"--bootstrap-noise-port", strconv.Itoa(node.noise),
 			"--cluster-join-enabled", "--cluster-join-listen-port", strconv.Itoa(node.join),
 		}

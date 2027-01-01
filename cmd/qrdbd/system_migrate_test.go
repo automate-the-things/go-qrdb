@@ -386,17 +386,17 @@ func TestHandleSystemMigration_NilSealSubsystem_ReturnsTypedError(t *testing.T) 
 }
 
 // TestBuildSysMigrator_PinsSealConfigEnabled is the go-qrdb#550 wiring-pin
-// test: buildSysMigrator's sealEnabled must come from f.sealConfig.Enabled,
+// test: buildSysMigrator's sealEnabled must come from f.Seal.Enabled,
 // not a constant. A future edit to runStart that hardcodes true (or false)
 // when calling buildSysMigrator fails this test rather than surfacing only
 // as the go-qrdb#550 panic under gRPC/Unix load on a live seal-disabled
 // daemon.
 func TestBuildSysMigrator_PinsSealConfigEnabled(t *testing.T) {
 	for _, enabled := range []bool{true, false} {
-		f := &startFlags{sealConfig: qrdbconfig.SealConfig{Enabled: enabled}}
+		f := &startFlags{Config: qrdbconfig.Config{Seal: qrdbconfig.SealConfig{Enabled: enabled}}}
 		m := buildSysMigrator(f, make(chan *systemMigrationRequest, 1))
 		if m.sealEnabled != enabled {
-			t.Errorf("f.sealConfig.Enabled = %v: buildSysMigrator's sealEnabled = %v, want %v",
+			t.Errorf("f.Seal.Enabled = %v: buildSysMigrator's sealEnabled = %v, want %v",
 				enabled, m.sealEnabled, enabled)
 		}
 	}

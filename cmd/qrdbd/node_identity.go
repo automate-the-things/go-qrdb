@@ -24,7 +24,7 @@ import (
 
 // newNodeIdentityCmd returns the node-identity command: it prints the Raft
 // member identity of a node certificate file, the value the other replicas
-// list for that node in --member-identities / raft.member_identities.
+// list for that node in --raft-member-identities / raft.member_identities.
 //
 // It reads a certificate — public material — and needs no private key, so an
 // operator can collect every node's identity from the certificates the CA
@@ -35,7 +35,7 @@ func newNodeIdentityCmd() *cobra.Command {
 		Use:   "node-identity",
 		Short: "Print the Raft member identity of a node certificate",
 		Long: "Print the Raft member identity (spki:<sha256-hex> of the certificate's public key) " +
-			"of a node's transport certificate. Every other replica lists it in --member-identities " +
+			"of a node's transport certificate. Every other replica lists it in --raft-member-identities " +
 			"as <replica-id>=<identity>.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {

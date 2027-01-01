@@ -62,13 +62,13 @@ type bootstrapServers = clusterenroll.Advertiser
 func resolveTLS(f *startFlags, logger *slog.Logger) (*TLSBundle, *bootstrapServers, error) {
 	// Path 1: Explicit TLS files provided via flags (local: preserves
 	// *TLSLoadError / *TLSGenerateError on X.509 key-pair parse failure).
-	if f.tlsCAFile != "" && f.tlsCertFile != "" && f.tlsKeyFile != "" {
+	if f.TLS.CAFile != "" && f.TLS.CertFile != "" && f.TLS.KeyFile != "" {
 		logger.Info("loading TLS certificates from explicit paths",
-			"ca", f.tlsCAFile,
-			"cert", f.tlsCertFile,
-			"key", f.tlsKeyFile,
+			"ca", f.TLS.CAFile,
+			"cert", f.TLS.CertFile,
+			"key", f.TLS.KeyFile,
 		)
-		bundle, err := loadTLSFromFiles(f.tlsCAFile, f.tlsCertFile, f.tlsKeyFile)
+		bundle, err := loadTLSFromFiles(f.TLS.CAFile, f.TLS.CertFile, f.TLS.KeyFile)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -81,12 +81,12 @@ func resolveTLS(f *startFlags, logger *slog.Logger) (*TLSBundle, *bootstrapServe
 
 	// Path 2: Cached certificates in data-dir (local: preserves *TLSLoadError
 	// / *TLSGenerateError on X.509 key-pair parse failure).
-	bundle, err := loadTLSFromDir(f.dataDir)
+	bundle, err := loadTLSFromDir(f.Raft.DataDir)
 	if err != nil {
 		return nil, nil, err
 	}
 	if bundle != nil {
-		logger.Info("loaded existing TLS certificates", "dir", f.dataDir)
+		logger.Info("loaded existing TLS certificates", "dir", f.Raft.DataDir)
 		// Every restart of every node lands here, so this is where a first
 		// node's enrollment listener has to come back. This branch exists to
 		// keep the qrdbd-typed X.509 errors and returns BEFORE the delegation
@@ -136,35 +136,35 @@ func flagsToEnrollOptions(f *startFlags) (*clusterenroll.Options, error) {
 		return nil, err
 	}
 	return &clusterenroll.Options{
-		RaftAddress: f.raftAddress,
-		ReplicaID:   f.replicaID,
-		TrustDomain: f.clusterTrustDomain,
-		DataDir:     f.dataDir,
+		RaftAddress: f.Raft.RaftAddress,
+		ReplicaID:   f.Raft.ReplicaID,
+		TrustDomain: f.Auth.ClusterTrustDomain,
+		DataDir:     f.Raft.DataDir,
 		SingleNode:  isSingleNode(f),
 		Bootstrap: clusterenroll.BootstrapOptions{
-			NoiseKey:                 f.bootstrapNoiseKey,
-			P256Key:                  f.bootstrapP256Key,
-			NoiseAddr:                f.bootstrapNoiseAddr,
-			SPKIPin:                  f.bootstrapSPKIPin,
-			ServerAddr:               f.bootstrapAddr,
-			DANEDNS:                  f.bootstrapDANEDNS,
-			DANEDoT:                  f.bootstrapDANEDoT,
-			DirectURL:                f.bootstrapDirectURL,
-			DiscoveryMethod:          f.discoveryMethod,
-			Peers:                    f.peers,
-			DNSDomain:                f.dnsDomain,
-			AdminPort:                f.adminPort,
-			JoinAddr:                 f.bootstrapJoinAddr,
-			JoinKey:                  f.bootstrapJoinKey,
-			JoinP256Key:              f.bootstrapJoinP256Key,
-			JoinHTTPURL:              f.bootstrapJoinHTTPURL,
+			NoiseKey:                 f.Bootstrap.NoiseKey,
+			P256Key:                  f.Bootstrap.P256Key,
+			NoiseAddr:                f.Bootstrap.NoiseAddr,
+			SPKIPin:                  f.Bootstrap.SPKIPin,
+			ServerAddr:               f.Bootstrap.Addr,
+			DANEDNS:                  f.Bootstrap.DANEDNS,
+			DANEDoT:                  f.Bootstrap.DANEDoT,
+			DirectURL:                f.Bootstrap.DirectURL,
+			DiscoveryMethod:          f.Discovery.Method,
+			Peers:                    f.peers(),
+			DNSDomain:                f.Discovery.DNSDomain,
+			AdminPort:                f.Server.AdminPort,
+			JoinAddr:                 f.Bootstrap.JoinAddr,
+			JoinKey:                  f.Bootstrap.JoinKey,
+			JoinP256Key:              f.Bootstrap.JoinP256Key,
+			JoinHTTPURL:              f.Bootstrap.JoinHTTPURL,
 			JoinToken:                joinToken,
-			JoinApprovalPollInterval: f.bootstrapJoinApprovalPollInterval,
+			JoinApprovalPollInterval: f.Bootstrap.JoinApprovalPollInterval,
 		},
 		Advertise: clusterenroll.AdvertiseOptions{
-			NoisePort: f.bootstrapNoisePort,
+			NoisePort: f.Bootstrap.NoisePort,
 			NoiseHost: resolveNoiseHost(f),
-			AdminPort: f.adminPort,
+			AdminPort: f.Server.AdminPort,
 		},
 	}, nil
 }
@@ -177,22 +177,22 @@ func flagsToEnrollOptions(f *startFlags) (*clusterenroll.Options, error) {
 // (see clusterenroll.BootstrapOptions.JoinToken) -- so a node joining by
 // CSR never needs a token source unless it is actually using one.
 func joinerToken(f *startFlags) (string, error) {
-	if f.bootstrapJoinTokenFile == "" && f.bootstrapJoinTokenEnv == "" {
+	if f.Bootstrap.JoinTokenFile == "" && f.Bootstrap.JoinTokenEnv == "" {
 		return "", nil
 	}
-	return config.ResolveJoinToken(f.bootstrapJoinTokenFile, f.bootstrapJoinTokenEnv)
+	return config.ResolveJoinToken(f.Bootstrap.JoinTokenFile, f.Bootstrap.JoinTokenEnv)
 }
 
 // resolveNoiseHost returns the bind host for this node's Noise enrollment
 // listener: bootstrap.noise_host / --bootstrap-noise-host when set, else the
-// API bind host. Defaulting to --host is what keeps a node contained to one
+// API bind host. Defaulting to --server-host is what keeps a node contained to one
 // interface from exposing enrollment on all of them (go-qrdb#167); an
 // operator who wants the enrollment listener somewhere else says so.
 func resolveNoiseHost(f *startFlags) string {
-	if f.bootstrapNoiseHost != "" {
-		return f.bootstrapNoiseHost
+	if f.Bootstrap.NoiseHost != "" {
+		return f.Bootstrap.NoiseHost
 	}
-	return f.host
+	return f.Server.Host
 }
 
 // servesAnchor reports whether this node is a legitimate holder of qrdb's
@@ -233,8 +233,8 @@ func servesAnchor(bundle *TLSBundle) bool {
 // applies.
 func startMemberAnchorAdvertiser(f *startFlags, caCertPEM []byte, logger *slog.Logger) (*clusterenroll.Advertiser, error) {
 	return clusterenroll.StartAnchorAdvertiser(caCertPEM, clusterenroll.AdvertiseOptions{
-		NoisePort: f.bootstrapNoisePort,
+		NoisePort: f.Bootstrap.NoisePort,
 		NoiseHost: resolveNoiseHost(f),
-		AdminPort: f.adminPort,
-	}, f.dataDir, logger)
+		AdminPort: f.Server.AdminPort,
+	}, f.Raft.DataDir, logger)
 }

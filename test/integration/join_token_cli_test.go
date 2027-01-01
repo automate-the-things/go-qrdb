@@ -19,7 +19,7 @@
 // multi_protocol_helpers_test.go) -- and, on a BYO-TLS node, proves the
 // typed refusal every other harness in this package gets instead.
 //
-// Redemption (the CSR submission a real joining node's --bootstrap-join-url
+// Redemption (the CSR submission a real joining node's --bootstrap-join-http-url
 // + --bootstrap-join-token-file configuration performs) is driven directly
 // through pkg/clusterenroll.JoinCSRHTTP, the exact client-side function that
 // code path calls into -- see redeemJoinToken's doc comment for why that is
@@ -92,7 +92,7 @@ func generateJoinCSR(t *testing.T, nodeURI string) []byte {
 // bound identity -- to node's SPKI/Direct join route (/v1/enroll/join on
 // its admin HTTPS listener) presenting token, via clusterenroll.JoinCSRHTTP
 // -- the SAME client-side function a real joining node's
-// --bootstrap-join-url + --bootstrap-join-token-file configuration calls
+// --bootstrap-join-http-url + --bootstrap-join-token-file configuration calls
 // into (cmd/qrdbd/bootstrap.go's clusterenroll.Resolve path 4). Trust in
 // node's listener is established by pinning its own leaf certificate's
 // SPKI hash, exactly as --bootstrap-spki-pin would, so this never depends on
@@ -210,7 +210,7 @@ func TestAdminJoinTokenMint_CLI_PerProtocol(t *testing.T) {
 	}
 
 	// Redemption -- the CSR submission a real joining node's
-	// --bootstrap-join-url + --bootstrap-join-token-file configuration
+	// --bootstrap-join-http-url + --bootstrap-join-token-file configuration
 	// performs -- always goes over the ONE SPKI/Direct HTTPS route
 	// regardless of which transport minted the token, and
 	// pkg/clusterenroll's own join-attempt guard rate-limits it per SOURCE

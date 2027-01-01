@@ -715,7 +715,7 @@ type ServerConfig struct {
 	// the native QUIC transport, MCP, MySQL and PostgreSQL. It is a bind
 	// host, not an address peers dial — see AdvertiseHost for that.
 	//
-	// It is settable, in the documented precedence order, by --host, by
+	// It is settable, in the documented precedence order, by --server-host, by
 	// QRDB_SERVER_HOST and by server.host in the YAML file, and it reaches
 	// every listener through the *Config the daemon hands to server.New.
 	// The default is DefaultServerHost.
@@ -747,7 +747,7 @@ type ServerConfig struct {
 	// A positive value is used as given, and one that exceeds the host's
 	// discovered RLIMIT_MEMLOCK ceiling is refused at startup, naming the
 	// limit and how to raise it, rather than failing an allocation later under
-	// load. Sourced from --secure-memory-budget-mib,
+	// load. Sourced from --server-secure-memory-budget-mib,
 	// QRDB_SERVER_SECURE_MEMORY_BUDGET_MIB or server.secure_memory_budget_mib.
 	SecureMemoryBudgetMiB int64 `yaml:"secure_memory_budget_mib" scope:"node" apply:"restart"`
 
@@ -772,8 +772,8 @@ const DefaultSecureMemoryBudgetMiB int64 = 64
 // DefaultServerHost is the defaults-layer bind host for every API listener.
 // The wildcard preserves the historical out-of-the-box behaviour (a node
 // answers on every interface); a deployment that wants containment overrides
-// it through server.host, QRDB_SERVER_HOST or --host. This is the ONLY place
-// the literal is allowed to appear: DefaultConfig and the --host flag default
+// it through server.host, QRDB_SERVER_HOST or --server-host. This is the ONLY place
+// the literal is allowed to appear: DefaultConfig and the --server-host flag default
 // both read it, so there is a single value for the config path to override.
 const DefaultServerHost = "0.0.0.0"
 
@@ -792,7 +792,7 @@ type ProtocolsConfig struct {
 	// REST port and the Alt-Svc header that advertises it. It is on unless
 	// set to false; nil (a Config built without DefaultConfig) means on, so
 	// read it through HTTP3Enabled. WebTransport is served over HTTP/3 and
-	// needs it. Overridable via QRDB_PROTOCOLS_HTTP3 and --enable-http3.
+	// needs it. Overridable via QRDB_PROTOCOLS_HTTP3 and --protocols-http3.
 	HTTP3 *bool `yaml:"http3" default:"true" scope:"node" apply:"restart"`
 
 	// Unix enables the gRPC-over-Unix-socket service.
@@ -953,7 +953,7 @@ type StorageConfig struct {
 	// fails startup outright, naming every inaccessible volume and the
 	// reason, and the node exits non-zero rather than serve with some
 	// tenants' data unopened. Set true (or pass
-	// --allow-degraded-volume-boot) to start every volume and database
+	// --storage-allow-degraded-volume-boot) to start every volume and database
 	// this node CAN open and skip only the ones on a pool that failed;
 	// each skip is logged at ERROR, reported in this node's health
 	// report and exported as qrdb_volume_pool_ready, and a request for a
@@ -1958,8 +1958,8 @@ type ClusterJoinConfig struct {
 	// others unless the operator configures it to.
 	Enabled bool `yaml:"enabled" scope:"node" apply:"restart"`
 
-	// ListenHost is the bind host for the Noise_NK join listener. Required
-	// when Enabled, for the same containment reason Bootstrap.NoiseHost is.
+	// ListenHost is the bind host for the Noise_NK join listener. Empty
+	// means Server.Host, so that it binds no wider than the other listeners.
 	ListenHost string `yaml:"listen_host" scope:"node" apply:"restart"`
 
 	// ListenPort is the TCP port for the Noise_NK join listener. Zero
@@ -2151,6 +2151,11 @@ func DefaultConfig() *Config {
 			// no well-known default secret.
 			Method:          "static",
 			MulticastSecret: "",
+			DNSService:      "_raft",
+			DNSProto:        "_udp",
+		},
+		ClusterJoin: ClusterJoinConfig{
+			ListenPort: 63007,
 		},
 		Watch: WatchConfig{
 			BufferSize: 1024,

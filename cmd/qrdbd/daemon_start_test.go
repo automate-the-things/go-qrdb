@@ -73,23 +73,32 @@ func drawDaemonPorts() (daemonPorts, error) {
 // domain is the one resolveStartFlags yields when nothing configures it.
 func fullStartFlags(dir string, p daemonPorts) *startFlags {
 	raftAddr := net.JoinHostPort(raftAdvertiseHost, strconv.Itoa(p.raft))
-	return &startFlags{
-		dataDir:            dir,
-		smType:             "pebble",
-		discoveryMethod:    "static",
-		peers:              []string{"1=" + raftAddr},
-		listen:             net.JoinHostPort(raftListenHost, strconv.Itoa(p.raft)),
-		raftAddress:        raftAddr,
-		shardID:            1,
-		replicaID:          1,
-		deploymentID:       1,
-		adminPort:          p.admin,
-		grpcPort:           p.grpc,
-		enableREST:         true,
-		enableGRPC:         true,
-		host:               testBindHost,
-		clusterTrustDomain: qrdbconfig.DefaultClusterTrustDomain,
-	}
+	return &startFlags{Config: qrdbconfig.Config{
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:       dir,
+			SMType:        "pebble",
+			Peers:         "1=" + raftAddr,
+			ListenAddress: net.JoinHostPort(raftListenHost, strconv.Itoa(p.raft)),
+			RaftAddress:   raftAddr,
+			ShardID:       1,
+			ReplicaID:     1,
+			DeploymentID:  1,
+		},
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		Server: qrdbconfig.ServerConfig{
+			AdminPort: p.admin,
+			GRPCPort:  p.grpc,
+			Host:      testBindHost,
+		},
+		Protocols: qrdbconfig.ProtocolsConfig{
+			REST: true,
+			GRPC: true,
+		},
+		Auth: qrdbconfig.AuthConfig{
+			ClusterTrustDomain: qrdbconfig.DefaultClusterTrustDomain,
+			Enabled:            qrdbconfig.BoolPtr(false),
+		},
+	}}
 }
 
 // adminReady reports that the admin listener of p accepts. Any process holding

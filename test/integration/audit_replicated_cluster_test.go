@@ -24,7 +24,7 @@
 //     write.
 //   - The entry, and the chain's hash continuity, survive a full graceful
 //     restart of all 3 nodes.
-//   - A low --snapshot-entries threshold forces the state machine to take
+//   - A low --raft-snapshot-entries threshold forces the state machine to take
 //     snapshots during the test, so the restarted nodes reload the audit
 //     chain table from their own on-disk SNAPSHOT (Chain.Restore on
 //     snapshot recovery), not merely by replaying a log that was never
@@ -98,23 +98,23 @@ func TestAuditReplicated_ThreeNodeCluster(t *testing.T) {
 		args := []string{
 			"start",
 			"--config", cfgPath,
-			"--listen", fmt.Sprintf("0.0.0.0:%d", raftPorts[i]),
-			"--raft-address", fmt.Sprintf("127.0.0.1:%d", raftPorts[i]),
-			"--data-dir", dataDirs[i],
-			"--sm", "pebble",
-			"--discovery", "static",
-			"--peers", peersFlag,
-			"--member-identities", memberIDs,
-			"--shard-id", "1",
-			"--replica-id", fmt.Sprintf("%d", i+1),
-			"--admin-port", fmt.Sprintf("%d", adminPorts[i]),
-			"--grpc-port", fmt.Sprintf("%d", grpcPorts[i]),
+			"--raft-listen-address", fmt.Sprintf("0.0.0.0:%d", raftPorts[i]),
+			"--raft-raft-address", fmt.Sprintf("127.0.0.1:%d", raftPorts[i]),
+			"--raft-data-dir", dataDirs[i],
+			"--raft-sm-type", "pebble",
+			"--discovery-method", "static",
+			"--raft-peers", peersFlag,
+			"--raft-member-identities", memberIDs,
+			"--raft-shard-id", "1",
+			"--raft-replica-id", fmt.Sprintf("%d", i+1),
+			"--server-admin-port", fmt.Sprintf("%d", adminPorts[i]),
+			"--server-grpc-port", fmt.Sprintf("%d", grpcPorts[i]),
 			// Low thresholds force at least one real snapshot (and a
 			// compacted log past it) during this test, so the restart
 			// phase below exercises Chain.Restore from a snapshot, not
 			// pure log replay.
-			"--snapshot-entries", "10",
-			"--compaction-overhead", "5",
+			"--raft-snapshot-entries", "10",
+			"--raft-compaction-overhead", "5",
 		}
 		return append(args, nodeTLS[i]...)
 	}
@@ -287,8 +287,8 @@ func TestAuditReplicated_ThreeNodeCluster(t *testing.T) {
 	// follows through the replicated chain.
 	// ---------------------------------------------------------------------
 
-	// Pad the committed log past --snapshot-entries so a real snapshot is
-	// taken (and, with --compaction-overhead, the log segment it was taken
+	// Pad the committed log past --raft-snapshot-entries so a real snapshot is
+	// taken (and, with --raft-compaction-overhead, the log segment it was taken
 	// from is eligible for compaction) before the restart phase below.
 	for i := range 30 {
 		httpPut(t, ca, leaderPort, fmt.Sprintf("pad/%04d", i), []byte("x"))

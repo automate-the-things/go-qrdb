@@ -280,7 +280,7 @@ func TestHandleSystemMigration_Recycle(t *testing.T) {
 			}
 			source := newRecodeSourceBarrier(t)
 			req := &systemMigrationRequest{opts: validSystemMigrateOpts(), done: make(chan error, 1)}
-			f := &startFlags{dataDir: dataDir, smType: "pebble"}
+			f := &startFlags{Config: qrdbconfig.Config{Raft: qrdbconfig.RaftConfig{DataDir: dataDir, SMType: "pebble"}, Auth: qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)}}}
 			bootCtx, bootCancel := context.WithCancel(context.Background())
 			defer bootCancel()
 			member := &countingCloser{err: errors.New("member record close failed")}

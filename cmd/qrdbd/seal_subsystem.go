@@ -123,7 +123,7 @@ func (s *sealSubsystem) Close() error {
 // subsystem when the daemon is shutting down. On error the function
 // closes any partially-allocated resources before returning.
 func initSealSubsystem(f *startFlags, sigCtx context.Context, complianceAudit audit.AuditLogger) (*sealSubsystem, error) {
-	sealDataDir := filepath.Join(f.dataDir, "seal")
+	sealDataDir := filepath.Join(f.Raft.DataDir, "seal")
 	if err := os.MkdirAll(sealDataDir, 0o700); err != nil {
 		return nil, &SealStorageError{Err: err}
 	}
@@ -140,11 +140,11 @@ func initSealSubsystem(f *startFlags, sigCtx context.Context, complianceAudit au
 
 	sealBackend := seal.NewStorageAdapter(sealStore)
 	barrierCfg := seal.BarrierConfig{
-		RootKeyPath:  f.sealConfig.RootKeyPath,
-		DeploymentID: f.deploymentID,
+		RootKeyPath:  f.Seal.RootKeyPath,
+		DeploymentID: f.Raft.DeploymentID,
 		AuditLogger:  seal.NewComplianceAuditLogger(complianceAudit, tenantid.System, seal.SystemBarrierAuditName),
 	}
-	drainTimeout, drainErr := f.sealConfig.DrainTimeoutDuration()
+	drainTimeout, drainErr := f.Seal.DrainTimeoutDuration()
 	if drainErr != nil {
 		_ = sealStore.Close()
 		return nil, &SealBarrierError{Err: drainErr}
@@ -161,9 +161,9 @@ func initSealSubsystem(f *startFlags, sigCtx context.Context, complianceAudit au
 	// none-root-key mismatch. Running it before PersistedStrategyFrom (below) means
 	// a rolled-forward migration is then seen as keyed and unsealed correctly.
 	sysStoreDirs := []string{
-		filepath.Join(f.dataDir, "nodehost", "snapshots", fmt.Sprintf("shard-%d", shard.ShardKV)),
-		filepath.Join(f.dataDir, "vector"),
-		filepath.Join(f.dataDir, "wal"),
+		filepath.Join(f.Raft.DataDir, "nodehost", "snapshots", fmt.Sprintf("shard-%d", shard.ShardKV)),
+		filepath.Join(f.Raft.DataDir, "vector"),
+		filepath.Join(f.Raft.DataDir, "wal"),
 	}
 	// A committed journal that names the seal-store keyspace means the
 	// recovery rolls the re-encrypted seal-store records forward; the
@@ -188,11 +188,11 @@ func initSealSubsystem(f *startFlags, sigCtx context.Context, complianceAudit au
 	// enable-encryption the config still names the pre-migration strategy, and
 	// the barrier is self-describing from its persisted state, so the
 	// in-process re-init -- or a later restart -- can unseal it.
-	configured := seal.StrategyID(f.sealConfig.Strategy)
+	configured := seal.StrategyID(f.Seal.Strategy)
 	if configured == "" {
 		configured = seal.StrategyPassphrase
 	}
-	registry, strategyErr := seal.NewSystemStrategyRegistry(nil, f.sealConfig.ShamirThreshold, f.sealConfig.ShamirTotal)
+	registry, strategyErr := seal.NewSystemStrategyRegistry(nil, f.Seal.ShamirThreshold, f.Seal.ShamirTotal)
 	if strategyErr != nil {
 		_ = sealStore.Close()
 		return nil, &SealStrategyError{Strategy: string(configured), Err: strategyErr}
@@ -204,14 +204,14 @@ func initSealSubsystem(f *startFlags, sigCtx context.Context, complianceAudit au
 		return nil, &SealStrategyError{Strategy: string(configured), Err: resolveErr}
 	}
 	if configured == seal.StrategyShamir {
-		shareTTL, ttlErr := f.sealConfig.ShareTTLDuration()
+		shareTTL, ttlErr := f.Seal.ShareTTLDuration()
 		if ttlErr != nil {
 			_ = sealStore.Close()
 			return nil, &SealStrategyError{Strategy: string(configured), Err: ttlErr}
 		}
 		barrierCfg.Shamir = &seal.ShamirConfig{
-			Threshold:   f.sealConfig.ShamirThreshold,
-			TotalShares: f.sealConfig.ShamirTotal,
+			Threshold:   f.Seal.ShamirThreshold,
+			TotalShares: f.Seal.ShamirTotal,
 			QuorumTTL:   shareTTL,
 		}
 	}
@@ -253,7 +253,7 @@ func initSealSubsystem(f *startFlags, sigCtx context.Context, complianceAudit au
 		// this and nothing returned it (go-qrdb#243). It unwraps to the
 		// sentinel, so errors.Is(err, seal.ErrLegacyDataDir) still matches.
 		if errors.Is(sentinelErr, seal.ErrLegacyDataDir) {
-			return nil, &LegacyDataDirError{DataDir: f.dataDir, Err: sentinelErr}
+			return nil, &LegacyDataDirError{DataDir: f.Raft.DataDir, Err: sentinelErr}
 		}
 		return nil, &SealBarrierError{Err: sentinelErr}
 	}
@@ -262,7 +262,7 @@ func initSealSubsystem(f *startFlags, sigCtx context.Context, complianceAudit au
 	// lifecycle.BuildServices binds the system shard's replicated KV once it
 	// exists, so every node keeps the same records (docs/credentials/
 	// architecture.md, "Storage"), and until then it fails closed.
-	credStrategy := f.sealConfig.CredentialStrategy
+	credStrategy := f.Seal.CredentialStrategy
 	if credStrategy == "" {
 		credStrategy = "barrier"
 	}
@@ -285,7 +285,7 @@ func initSealSubsystem(f *startFlags, sigCtx context.Context, complianceAudit au
 	// makes "unlock before stores open" true by construction order alone
 	// once BarrierRegistry (which reopens tenant stores on unseal)
 	// registers its own observer immediately below.
-	nodeID := strconv.FormatUint(f.replicaID, 10)
+	nodeID := strconv.FormatUint(f.Raft.ReplicaID, 10)
 
 	// barrierRegistry is declared here, assigned below, so the
 	// WithCloseStoresFunc closure immediately after can capture the
@@ -335,7 +335,7 @@ func initSealSubsystem(f *startFlags, sigCtx context.Context, complianceAudit au
 	}
 
 	slog.Info("seal subsystem initialized",
-		slog.String("strategy", f.sealConfig.Strategy),
+		slog.String("strategy", f.Seal.Strategy),
 		slog.String("data_dir", sealDataDir))
 
 	return &sealSubsystem{
@@ -521,7 +521,7 @@ var (
 // its use of them without closing them, so the node's own server takes the
 // same ports over with no moment in which they are free.
 func awaitUnseal(sigCtx context.Context, f *startFlags, bundle *TLSBundle, sub *sealSubsystem, ceremonyCA ceremony.CeremonyCA, carried *ceremony.CeremonyService, complianceAudit audit.AuditLogger, sockets ...server.ServerOption) (*lifecycle.Node, error) {
-	auditPolicy, err := audit.ParseFailurePolicy(f.auditFailurePolicy)
+	auditPolicy, err := audit.ParseFailurePolicy(f.Auth.AuditFailurePolicy)
 	if err != nil {
 		return nil, err
 	}
@@ -529,23 +529,23 @@ func awaitUnseal(sigCtx context.Context, f *startFlags, bundle *TLSBundle, sub *
 		CeremonyCoreSvc:           carried,
 		AuditLogger:               complianceAudit,
 		AuditFailurePolicy:        auditPolicy,
-		DataDir:                   f.dataDir,
+		DataDir:                   f.Raft.DataDir,
 		SealBarrier:               sub.SealBarrier,
 		BarrierRegistry:           sub.BarrierRegistry,
 		CredentialCoreSvc:         sub.CredCoreSvc,
 		CeremonyDataDir:           sub.SealDataDir,
 		CeremonyCA:                ceremonyCA,
-		ClusterTrustDomain:        f.clusterTrustDomain, // the first-boot ceremony issues holder and admin certificates in this window
+		ClusterTrustDomain:        f.Auth.ClusterTrustDomain, // the first-boot ceremony issues holder and admin certificates in this window
 		PINBackend:                sub.PINBackend,
 		ServerCertPEM:             bundle.CertPEM,
 		ClientCACertPEM:           bundle.CACertPEM,
 		Logger:                    slog.Default(),
-		DefaultTenantQuotas:       f.tenantConfig.DefaultQuotas.ToQuotas(),
-		DefaultTenantEntitlements: f.tenantConfig.DefaultEntitlements.ToEntitlements(),
-		SignedInitTTL:             f.tenantConfig.SignedInitTTLDuration(),
+		DefaultTenantQuotas:       f.Tenant.DefaultQuotas.ToQuotas(),
+		DefaultTenantEntitlements: f.Tenant.DefaultEntitlements.ToEntitlements(),
+		SignedInitTTL:             f.Tenant.SignedInitTTLDuration(),
 		// The initial ceremony runs in this window: a strict node must
 		// refuse one that names no system SO here, before any write.
-		SeparationOfDuties: wiring.ResolveStrictSeparation(f.separationOfDuties),
+		SeparationOfDuties: wiring.ResolveStrictSeparation(f.Auth.SeparationOfDuties),
 	})
 	if err != nil {
 		return nil, &SealedListenerStartupError{Err: err}
@@ -573,7 +573,7 @@ func awaitUnseal(sigCtx context.Context, f *startFlags, bundle *TLSBundle, sub *
 		// The sealed-window server runs the rotation scheduler too (it
 		// skips every pass while sealed), on the same configured period
 		// as the started node's server.
-		period, perr := f.sealConfig.CredentialRotationCheckPeriodDuration()
+		period, perr := f.Seal.CredentialRotationCheckPeriodDuration()
 		if perr != nil {
 			return nil, perr
 		}
@@ -585,8 +585,8 @@ func awaitUnseal(sigCtx context.Context, f *startFlags, bundle *TLSBundle, sub *
 	serverOpts = append(serverOpts, sockets...)
 
 	slog.Info("starting sealed-window listener",
-		slog.String("admin_port", strconvI(f.adminPort)),
-		slog.String("grpc_port", strconvI(f.grpcPort)))
+		slog.String("admin_port", strconvI(f.Server.AdminPort)),
+		slog.String("grpc_port", strconvI(f.Server.GRPCPort)))
 
 	// server.ServeSealedWindow blocks until the operator drives the unseal
 	// API (returns nil) or sigCtx is canceled by SIGINT/SIGTERM (returns

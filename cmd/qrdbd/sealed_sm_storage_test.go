@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
+	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
 	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
@@ -24,9 +25,9 @@ import (
 )
 
 // TestBuildSMCreateFunc_EverySMStorageBuildsUnderTheBarrier pins that the
-// seal barrier refuses no --sm-storage at start: pebble and file storage are
+// seal barrier refuses no --raft-sm-storage at start: pebble and file storage are
 // opened on the barrier's encfs and memory storage persists nothing, so every
-// storage-generic --sm builds over each, as do the types that carry their own
+// storage-generic --raft-sm-type builds over each, as do the types that carry their own
 // storage.
 func TestBuildSMCreateFunc_EverySMStorageBuildsUnderTheBarrier(t *testing.T) {
 	sealed := atrest.New(sealtest.UnsealedBarrier(t))
@@ -43,20 +44,20 @@ func TestBuildSMCreateFunc_EverySMStorageBuildsUnderTheBarrier(t *testing.T) {
 		{"pebble", ""},
 		{"mvcc", ""},
 	} {
-		f := &startFlags{smType: tc.smType, smStorage: tc.storage, dataDir: t.TempDir()}
+		f := &startFlags{Config: qrdbconfig.Config{Raft: qrdbconfig.RaftConfig{SMType: tc.smType, SMStorage: tc.storage, DataDir: t.TempDir()}, Auth: qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)}}}
 		fn, err := buildSMCreateFunc(f, sealed, lr, hub)
 		if err != nil {
-			t.Fatalf("--sm %s --sm-storage %q under the barrier: %v", tc.smType, tc.storage, err)
+			t.Fatalf("--raft-sm-type %s --raft-sm-storage %q under the barrier: %v", tc.smType, tc.storage, err)
 		}
 		if fn == nil {
-			t.Errorf("--sm %s --sm-storage %q built no factory", tc.smType, tc.storage)
+			t.Errorf("--raft-sm-type %s --raft-sm-storage %q built no factory", tc.smType, tc.storage)
 		}
 	}
 
 	// The barrier off: storage-backed disk builds, as it always has.
-	f := &startFlags{smType: "disk", smStorage: "file", dataDir: t.TempDir()}
+	f := &startFlags{Config: qrdbconfig.Config{Raft: qrdbconfig.RaftConfig{SMType: "disk", SMStorage: "file", DataDir: t.TempDir()}, Auth: qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)}}}
 	if _, err := buildSMCreateFunc(f, atrest.New(nil), lr, hub); err != nil {
-		t.Fatalf("--sm disk --sm-storage file with the barrier off: %v", err)
+		t.Fatalf("--raft-sm-type disk --raft-sm-storage file with the barrier off: %v", err)
 	}
 }
 
@@ -82,7 +83,7 @@ func TestBuildSMCreateFunc_AttachesAuditChainUnconditionally(t *testing.T) {
 
 	for _, smType := range []string{"mvcc", "pebble"} {
 		t.Run(smType, func(t *testing.T) {
-			f := &startFlags{smType: smType, dataDir: t.TempDir()}
+			f := &startFlags{Config: qrdbconfig.Config{Raft: qrdbconfig.RaftConfig{SMType: smType, DataDir: t.TempDir()}, Auth: qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)}}}
 			fn, err := buildSMCreateFunc(f, enc, lr, hub)
 			if err != nil {
 				t.Fatalf("buildSMCreateFunc(%s): %v", smType, err)
@@ -90,10 +91,10 @@ func TestBuildSMCreateFunc_AttachesAuditChainUnconditionally(t *testing.T) {
 			sm := fn(1, 1)
 			holder, ok := sm.(logsHolder)
 			if !ok {
-				t.Fatalf("--sm %s state machine %T does not implement logsHolder", smType, sm)
+				t.Fatalf("--raft-sm-type %s state machine %T does not implement logsHolder", smType, sm)
 			}
 			if holder.Logs() == nil {
-				t.Errorf("--sm %s state machine built with a nil vlog.Chain attached", smType)
+				t.Errorf("--raft-sm-type %s state machine built with a nil vlog.Chain attached", smType)
 			}
 		})
 	}

@@ -275,14 +275,14 @@ func startSealtestStandaloneNode(t *testing.T) (*permNode, *sealtestHold) {
 		"start",
 		"--config", cfgPath,
 		"--mode", "standalone",
-		"--data-dir", dataDir,
-		"--admin-port", fmt.Sprintf("%d", restPort),
-		"--grpc-port", fmt.Sprintf("%d", grpcPort),
-		"--enable-rest",
-		"--enable-grpc",
-		"--enable-quic", "--quic-port", fmt.Sprintf("%d", quicPort),
-		"--enable-mcp", "--mcp-port", fmt.Sprintf("%d", mcpPort),
-		"--enable-unix", "--unix-socket-path", unixSocket,
+		"--raft-data-dir", dataDir,
+		"--server-admin-port", fmt.Sprintf("%d", restPort),
+		"--server-grpc-port", fmt.Sprintf("%d", grpcPort),
+		"--protocols-rest",
+		"--protocols-grpc",
+		"--protocols-quic", "--server-quic-port", fmt.Sprintf("%d", quicPort),
+		"--protocols-mcp", "--mcp-port", fmt.Sprintf("%d", mcpPort),
+		"--protocols-unix", "--unix-socket-path", unixSocket,
 		// No TLS flags: the daemon self-generates its CA with the key, as
 		// startFreshSealedNode relies on.
 	}

@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
+	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/store/storetest"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
@@ -31,7 +32,7 @@ func TestBuildSMCreateFunc_EveryStateMachineHasItsOwnAuditChain(t *testing.T) {
 		t.Run(smType, func(t *testing.T) {
 			hub := watch.NewHub()
 			t.Cleanup(hub.Close)
-			f := &startFlags{smType: smType, dataDir: t.TempDir()}
+			f := &startFlags{Config: qrdbconfig.Config{Raft: qrdbconfig.RaftConfig{SMType: smType, DataDir: t.TempDir()}, Auth: qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)}}}
 			createFn, err := buildSMCreateFunc(f, atrest.New(nil), lease.NewLessor(), hub)
 			if err != nil {
 				t.Fatalf("buildSMCreateFunc(%s): %v", smType, err)

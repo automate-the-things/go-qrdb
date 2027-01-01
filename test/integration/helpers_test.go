@@ -90,7 +90,7 @@ type testCA struct {
 	adminKeyPath  string
 	adminErr      error
 
-	// clusterTrustDomain is the --cluster-trust-domain of the cluster whose
+	// clusterTrustDomain is the --auth-cluster-trust-domain of the cluster whose
 	// node certificates this CA minted, recorded by useClusterTrustDomain
 	// during setup. issue names it in every tenant certificate's SPIFFE ID
 	// SAN, because the daemon's authenticator refuses a client certificate
@@ -740,7 +740,7 @@ func allocatePorts(t *testing.T, n int) []int {
 	return ports
 }
 
-// memberIdentitiesFlag builds the --member-identities value for a cluster whose
+// memberIdentitiesFlag builds the --raft-member-identities value for a cluster whose
 // replica i+1 presents the certificate at certPaths[i]: "1=spki:…,2=spki:…".
 // It names every replica, the local one included — a node accepts its own
 // entry when it matches its certificate — so every node can take the same
@@ -780,7 +780,7 @@ func (ca *testCA) newMemberIdentity(t *testing.T) string {
 
 // clusterNodeTLS issues n node certificates up front — a node needs every
 // peer's identity before it starts — and returns each node's TLS flags plus the
-// --member-identities value naming all of them.
+// --raft-member-identities value naming all of them.
 func (ca *testCA) clusterNodeTLS(t *testing.T, n int) ([][]string, string) {
 	t.Helper()
 	flags := make([][]string, n)
@@ -801,7 +801,7 @@ func (ca *testCA) clusterNodeTLS(t *testing.T, n int) ([][]string, string) {
 // spiffe://<trustDomain>/node/<raftAddr> URI SAN, which is what makes it a
 // node certificate. A node signs the on-behalf assertion of every forward
 // with that identity, and the receiving node admits the assertion only from
-// a node-scoped peer. The returned flags include --cluster-trust-domain.
+// a node-scoped peer. The returned flags include --auth-cluster-trust-domain.
 func (ca *testCA) clusterNodeSPIFFETLS(t *testing.T, raftAddrs []string, trustDomain string) ([][]string, string) {
 	t.Helper()
 	ca.useClusterTrustDomain(t, trustDomain)
@@ -813,13 +813,13 @@ func (ca *testCA) clusterNodeSPIFFETLS(t *testing.T, raftAddrs []string, trustDo
 			qrdbdharness.WithServerAuth(),
 			qrdbdharness.WithSPIFFEID(trustDomain, "node/"+raftAddr),
 		)
-		flags[i] = append(ca.TLSFlags(kp), "--cluster-trust-domain", trustDomain)
+		flags[i] = append(ca.TLSFlags(kp), "--auth-cluster-trust-domain", trustDomain)
 		certPaths[i] = kp.CertPath
 	}
 	return flags, memberIdentitiesFlag(t, certPaths)
 }
 
-// buildPeersFlag builds the --peers flag value from ports.
+// buildPeersFlag builds the --raft-peers flag value from ports.
 // Format: "1=127.0.0.1:port1,2=127.0.0.1:port2,..."
 func buildPeersFlag(ports []int) string {
 	parts := make([]string, len(ports))

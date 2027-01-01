@@ -95,7 +95,7 @@ func (b *lockedBuffer) String() string {
 func startPortHelper(t *testing.T, mode string, port int, out *lockedBuffer) *Daemon {
 	t.Helper()
 	t.Setenv(helperEnv, mode)
-	daemon, err := Start(os.Args[0], []string{"--admin-port=" + strconv.Itoa(port)}, WithOutput(out))
+	daemon, err := Start(os.Args[0], []string{"--server-admin-port=" + strconv.Itoa(port)}, WithOutput(out))
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -213,13 +213,13 @@ func TestNamesPort(t *testing.T) {
 		args []string
 		want bool
 	}{
-		{name: "flag value", args: []string{"--admin-port=24911"}, want: true},
-		{name: "separate value", args: []string{"--admin-port", "24911"}, want: true},
+		{name: "flag value", args: []string{"--server-admin-port=24911"}, want: true},
+		{name: "separate value", args: []string{"--server-admin-port", "24911"}, want: true},
 		{name: "address", args: []string{"--rest-listen=127.0.0.1:24911"}, want: true},
 		{name: "list element", args: []string{"--initial-members=1=127.0.0.1:24900,2=127.0.0.1:24911"}, want: true},
-		{name: "prefix only", args: []string{"--admin-port=249110"}, want: false},
-		{name: "suffix only", args: []string{"--admin-port=124911"}, want: false},
-		{name: "absent", args: []string{"start", "--replica-id=3"}, want: false},
+		{name: "prefix only", args: []string{"--server-admin-port=249110"}, want: false},
+		{name: "suffix only", args: []string{"--server-admin-port=124911"}, want: false},
+		{name: "absent", args: []string{"start", "--raft-replica-id=3"}, want: false},
 		{name: "no args", args: nil, want: false},
 	}
 	for _, tc := range tests {

@@ -506,7 +506,7 @@ func providerSessionTenantID(ctx *sqle.Context) string {
 // statement names only the database: its backend comes from the node's
 // database_defaults (else the run mode's default: raft in raft mode, pebble
 // standalone), applied once at create and recorded in the catalog, so a later
-// change of the defaults or of --sm changes no existing database. Returns MutableOperationNotSupportedError in legacy
+// change of the defaults or of --raft-sm-type changes no existing database. Returns MutableOperationNotSupportedError in legacy
 // single-database mode.
 //
 // The statement is the API's database create in SQL clothing, and is held to

@@ -37,7 +37,7 @@ func TestIsolationRaft_LinearizableReadAfterLeaderChange(t *testing.T) {
 	bin := buildBinary(t)
 	for _, leaseRead := range []bool{true, false} {
 		t.Run(fmt.Sprintf("lease_read=%v", leaseRead), func(t *testing.T) {
-			c := startIsolationRaftCluster(t, []string{bin, bin, bin}, fmt.Sprintf("--lease-read=%v", leaseRead))
+			c := startIsolationRaftCluster(t, []string{bin, bin, bin}, fmt.Sprintf("--raft-lease-read=%v", leaseRead))
 			d := createDedicatedDatabase(t, c)
 			client := d.newClient()
 

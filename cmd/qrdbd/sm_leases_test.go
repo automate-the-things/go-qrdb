@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
+	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/statemachine"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
@@ -34,7 +35,7 @@ func TestBuildSMCreateFunc_RegistryTypesKeepTheNodesLeases(t *testing.T) {
 	for _, smType := range []string{"memory", "standard", "concurrent", "highperf"} {
 		t.Run(smType, func(t *testing.T) {
 			lr := lease.NewLessor()
-			f := &startFlags{smType: smType, dataDir: t.TempDir()}
+			f := &startFlags{Config: qrdbconfig.Config{Raft: qrdbconfig.RaftConfig{SMType: smType, DataDir: t.TempDir()}, Auth: qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)}}}
 			createFn, err := buildSMCreateFunc(f, atrest.New(nil), lr, watch.NewHub())
 			if err != nil {
 				t.Fatalf("buildSMCreateFunc(%s): %v", smType, err)
@@ -56,14 +57,14 @@ func TestBuildSMCreateFunc_RegistryTypesKeepTheNodesLeases(t *testing.T) {
 		})
 	}
 
-	f := &startFlags{smType: "regular", dataDir: t.TempDir()}
+	f := &startFlags{Config: qrdbconfig.Config{Raft: qrdbconfig.RaftConfig{SMType: "regular", DataDir: t.TempDir()}, Auth: qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)}}}
 	_, err := buildSMCreateFunc(f, atrest.New(nil), lease.NewLessor(), watch.NewHub())
 	var unsupported *SMLeasesUnsupportedError
 	if !errors.As(err, &unsupported) || unsupported.SMType != "regular" {
 		t.Fatalf("buildSMCreateFunc(regular) = %v; want *SMLeasesUnsupportedError", err)
 	}
 	var notKV *statemachine.KVOptionsNotApplicableError
-	if !errors.As(err, &notKV) || !strings.Contains(err.Error(), "--sm standard") {
+	if !errors.As(err, &notKV) || !strings.Contains(err.Error(), "--raft-sm-type standard") {
 		t.Fatalf("the refusal %q does not carry the registry's cause and the remedy", err)
 	}
 }

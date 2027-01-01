@@ -136,6 +136,12 @@ func LoadWithFlags(path string, flags *pflag.FlagSet) (*Config, error) {
 		cfg.Databases = []DatabaseConfig{{Name: "system", Backend: backend}}
 	}
 
+	// The join listener binds where every other listener of the node does, unless
+	// it is given a host of its own.
+	if cfg.ClusterJoin.ListenHost == "" {
+		cfg.ClusterJoin.ListenHost = cfg.Server.Host
+	}
+
 	errs.add(cfg.Validate())
 	if err := errs.err(); err != nil {
 		return nil, err

@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterenroll"
+	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 )
 
 // TestResolveTLS_FirstNodeResumesEnrollmentOnRestart: a first node that boots,
@@ -41,12 +42,15 @@ import (
 // branch that used to return a nil advertiser for every boot after the first.
 func TestResolveTLS_FirstNodeResumesEnrollmentOnRestart(t *testing.T) {
 	dir := t.TempDir()
-	f := &startFlags{
-		dataDir:         dir,
-		discoveryMethod: "static",
-		peers:           []string{"1=127.0.0.1:63001", "2=127.0.0.2:63001"},
-		host:            testBindHost,
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Raft: qrdbconfig.RaftConfig{
+			DataDir: dir,
+			Peers:   "1=127.0.0.1:63001,2=127.0.0.2:63001",
+		},
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		Server:    qrdbconfig.ServerConfig{Host: testBindHost},
+		Auth:      qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 	// Both boots bind, and boot 2 binds the same number boot 1 released, so
 	// one reservation serves the pair. See reserveNoisePort for why a zero
 	// here is the fixed default rather than an ephemeral port.
@@ -117,15 +121,18 @@ func TestRunStart_ReleasesTheEnrollmentListenerOnAnEarlyError(t *testing.T) {
 		t.Fatalf("plant the failure: %v", err)
 	}
 
-	f := &startFlags{
-		dataDir:         dir,
-		discoveryMethod: "static",
-		peers:           []string{"1=127.0.0.1:63001", "2=127.0.0.2:63001"},
-		host:            testBindHost,
-		smType:          "memory",
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Raft: qrdbconfig.RaftConfig{
+			DataDir: dir,
+			Peers:   "1=127.0.0.1:63001,2=127.0.0.2:63001",
+			SMType:  "memory",
+		},
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		Server:    qrdbconfig.ServerConfig{Host: testBindHost},
+		Auth:      qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 	reserveNoisePort(t, f)
-	port := f.bootstrapNoisePort
+	port := f.Bootstrap.NoisePort
 
 	if err := runStart(f); err == nil {
 		t.Fatal("runStart must fail: the databases path is a regular file")
@@ -155,13 +162,16 @@ func TestRunStart_ReleasesTheEnrollmentListenerOnAnEarlyError(t *testing.T) {
 // the daemon carries on.
 func TestResolveTLS_RefusesADataDirectoryWithNoRecordedRole(t *testing.T) {
 	dir := t.TempDir()
-	f := &startFlags{
-		dataDir:         dir,
-		discoveryMethod: "static",
-		peers:           []string{"1=127.0.0.1:63001", "2=127.0.0.2:63001"},
-		host:            testBindHost,
-		smType:          "memory",
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Raft: qrdbconfig.RaftConfig{
+			DataDir: dir,
+			Peers:   "1=127.0.0.1:63001,2=127.0.0.2:63001",
+			SMType:  "memory",
+		},
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		Server:    qrdbconfig.ServerConfig{Host: testBindHost},
+		Auth:      qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 	// Boot 1 binds; see reserveNoisePort.
 	reserveNoisePort(t, f)
 

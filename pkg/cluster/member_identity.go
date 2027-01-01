@@ -69,7 +69,7 @@ func ValidateMemberIdentity(s string) error {
 }
 
 // ParseMemberIdentities parses "replicaID=identity" specifications — the
-// member_identities configuration and the --member-identities flag — into the
+// member_identities configuration and the --raft-member-identities flag — into the
 // map go-quicraft takes as Config.MemberIdentities. Blank specifications are
 // skipped so a trailing comma in a comma-separated value is harmless. Every
 // identity must pass ValidateMemberIdentity, replica ID 0 is refused, and no

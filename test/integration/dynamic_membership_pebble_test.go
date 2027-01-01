@@ -27,7 +27,7 @@ import (
 // had applied -- and with it the node's startup. Every node of a pebble
 // cluster must now register and stay up.
 func TestCluster_DynamicMembershipOnPebble(t *testing.T) {
-	adminPorts, _, ca, logs := startThreeNodeClusterLogged(t, "pebble", "--dynamic-membership")
+	adminPorts, _, ca, logs := startThreeNodeClusterLogged(t, "pebble", "--discovery-dynamic-membership")
 
 	deadline := time.Now().Add(30 * time.Second)
 	for i, l := range logs {

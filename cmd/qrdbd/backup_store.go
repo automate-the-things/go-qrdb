@@ -22,7 +22,7 @@ import (
 // checkBackupRepository refuses a boot that names two backup repositories:
 // the --backup-dir file repository and a backup.destination provider.
 func checkBackupRepository(f *startFlags) error {
-	if f.backupDir != "" && f.backupDestination != nil {
+	if f.backupDir != "" && f.Backup.Destination != nil {
 		return &BackupDestinationConflictError{}
 	}
 	return nil
@@ -39,8 +39,8 @@ func openBackupStore(f *startFlags) (storage.Storage, error) {
 		return nil, err
 	}
 	switch {
-	case f.backupDestination != nil:
-		engine, err := lifecycle.OpenBackupDestination(*f.backupDestination)
+	case f.Backup.Destination != nil:
+		engine, err := lifecycle.OpenBackupDestination(*f.Backup.Destination)
 		if err != nil {
 			return nil, err
 		}

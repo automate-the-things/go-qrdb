@@ -40,6 +40,7 @@ import (
 	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"github.com/jeremyhahn/go-qrdb/internal/homestorage"
 	"github.com/jeremyhahn/go-qrdb/internal/netport"
@@ -98,187 +99,22 @@ import (
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded"
 )
 
-// startFlags holds the parsed CLI flags for the start command.
+// startFlags holds what the start command resolved: the node's whole
+// configuration, and the settings of the command that no key has.
 type startFlags struct {
+	// Config is the configuration defaults, file, environment and flags give,
+	// with the values one key takes from another filled in (resolveStartFlags).
+	qrdbconfig.Config
+
 	// processHardening is what secure.HardenProcess did at the top of the
 	// start command. It is not a flag: RunE sets it, and runStart audits an
 	// honoured opt-out (ProcessInspectionAllowed).
 	processHardening secure.ProcessHardening
 
-	mode            string
-	configFile      string
-	listen          string
-	raftAddress     string
-	dataDir         string
-	deploymentID    uint64
-	smType          string
-	smBackend       string
-	smStorage       string
-	discoveryMethod string
-	peers           []string
-	// memberIdentities are the "replicaID=spki:<hex>" Raft member identities
-	// of the other replicas (go-qrdb#556). See config.RaftConfig.MemberIdentities.
-	memberIdentities []string
-	// shardID is deprecated. System services always use shard.ShardKV (1).
-	// Kept for backward compatibility with existing YAML configs and CLI scripts.
-	shardID              uint64
-	replicaID            uint64
-	multicastSecret      string
-	multicastGroup       string
-	dnsDomain            string
-	dnsService           string
-	dnsProto             string
-	discoveryEndpoint    string
-	discoveryToken       string
-	discoveryClusterSize int
-	discoveryInsecure    bool
-	clusterMinPeers      int
-	dynamicMembership    bool
-	advertiseHost        string
-	// replicaForwarding and replicaForwardingTimeout are
-	// replica_forwarding.enabled and replica_forwarding.timeout
-	// (docs/replica-forwarding).
-	replicaForwarding        bool
-	replicaForwardingTimeout string
-	// observability is the config file's observability section; no flag
-	// moves it. configureObservability applies it.
-	observability qrdbconfig.ObservabilityConfig
-	// grpcWeb is the config file's server.grpc_web section; no flag moves
-	// it. buildServerConfig carries it to the server, which serves gRPC-Web
-	// from the REST server when it is enabled.
-	grpcWeb qrdbconfig.GRPCWebConfig
-	// cors is the config file's cors section; no flag moves it.
-	// buildServerConfig carries it to the server, which hands the REST
-	// server a CORS policy when the section lists an allowed origin.
-	cors qrdbconfig.CORSConfig
-	// host is the bind host every API listener uses (REST/HTTP3, gRPC,
-	// QUIC, MCP, MySQL, PgSQL). It reaches them through buildServerConfig
-	// -> qrdbconfig.Config.Server.Host -> server.New. Sourced from --host,
-	// QRDB_SERVER_HOST or server.host under the documented precedence; its
-	// flag default is qrdbconfig.DefaultServerHost, the defaults layer.
-	host      string
-	adminPort int
-	grpcPort  int
-	// secureMemoryBudgetMiB bounds the process-wide locked-memory budget every
-	// secure.Buffer/Secret this node allocates admits against (installed in
-	// runStart via secure.NewAllocatorWithinRLimit + secure.SetAllocator,
-	// go-qrdb#114). Sourced from --secure-memory-budget-mib,
-	// QRDB_SERVER_SECURE_MEMORY_BUDGET_MIB or server.secure_memory_budget_mib;
-	// 0, the default, means "derive from the host" (resolveSecureMemoryBudget).
-	secureMemoryBudgetMiB int64
-	maxInMemLogSize       uint64
-	maxTotalInMemLogSize  uint64
-	snapshotEntries       uint64
-	compactionOverhead    uint64
-	join                  bool
-	logFormat             string
-	logLevel              string
-	debugRaft             bool
-	enableREST            bool
-	enableGRPC            bool
-	enableQUIC            bool
-	// disableHTTP3 is --enable-http3 inverted, so the zero value serves
-	// HTTP/3 like the flag's default and protocols.http3's: a startFlags
-	// built without the flag set keeps the REST port's UDP listener.
-	disableHTTP3       bool
-	quicPort           int
-	enableUnix         bool
-	unixSocketPath     string
-	enableMCP          bool
-	mcpPort            int
-	mcpEndpoint        string
-	enableMySQL        bool
-	mysqlPort          int
-	enablePgSQL        bool
-	pgsqlPort          int
-	authEnabled        bool
-	separationOfDuties bool
-
-	invitationTTL           string
-	pendingUserSweep        string
-	invitationRequireKeyPin bool
-	registrationMode        string
-	invitationRedeemLimit   qrdbconfig.InvitationRedeemLimitConfig
-	// revocationCacheTTL is the auth.revocation_cache_ttl duration string.
-	// Empty means the default. See qrdbconfig.AuthConfig.RevocationCacheTTL —
-	// it is the window during which a revoked certificate still authenticates.
-	revocationCacheTTL string
-	// auditFailurePolicy is the auth.audit_failure_policy string. Empty means
-	// the default, "fail-closed". See qrdbconfig.AuthConfig.AuditFailurePolicy
-	// — it decides whether a decision whose audit record could not be written
-	// is refused or permitted.
-	auditFailurePolicy string
-
-	// mtlsBindingPolicy is the auth.mtls_binding_policy string. Empty means
-	// the default, "enrolled". See qrdbconfig.AuthConfig.MTLSBindingPolicy.
-	mtlsBindingPolicy string
-
-	// unixPeerCredentials is unix.peer_credentials: the SO_PEERCRED uid/gid
-	// to store-account mappings of the Unix socket. Empty installs no
-	// peer-credential authenticator.
-	unixPeerCredentials []auth.PeerCredentialMapping
-	abacEnabled         bool
-	abacPolicyDir       string
-	// clusterTrustDomain is the cluster-wide SPIFFE trust domain used for
-	// node identity. It is encoded into auto-generated node certificates as
-	// a URI SAN (spiffe://<clusterTrustDomain>/node/<raftAddress>) and must
-	// be the same on every node. The default "qrdb.cluster" is suitable for
-	// most deployments; production clusters should use a dedicated domain.
-	clusterTrustDomain string
-	// peerAdminURLs is a static map from each peer's Raft address to its
-	// admin HTTPS base URL. It is populated from cfg.Auth.PeerAdminURLs and
-	// pre-seeds the peerAdminRegistry so the cluster key sender can reach
-	// follower nodes even when they share a host but use distinct admin ports.
-	peerAdminURLs      map[string]string
-	sqlDatabase        string
-	tlsCAFile          string
-	tlsCertFile        string
-	tlsKeyFile         string
-	tlsClientAuth      string
-	tlsClientAuthSet   bool
-	bootstrapNoiseKey  string
-	bootstrapP256Key   string
-	bootstrapNoiseAddr string
-	bootstrapNoisePort int
-	bootstrapNoiseHost string
-	bootstrapSPKIPin   string
-	bootstrapDANEDNS   string
-	bootstrapDANEDoT   bool
-	bootstrapDirectURL string
-	bootstrapAddr      string
-
-	// bootstrapJoin* configure this node's JOINER side of member-side CSR
-	// join: either the Noise_NK transport (Addr+Key) or the SPKI/Direct
-	// HTTPS transport (HTTPURL, reusing bootstrapSPKIPin), plus the shared
-	// admission token, resolved from exactly one of a file or an
-	// environment variable (never inline). See config.ResolveJoinToken.
-	bootstrapJoinAddr      string
-	bootstrapJoinKey       string
-	bootstrapJoinP256Key   string
-	bootstrapJoinHTTPURL   string
-	bootstrapJoinTokenFile string
-	bootstrapJoinTokenEnv  string
-
-	// bootstrapJoinApprovalPollInterval bounds how often Join re-presents a
-	// tokenless CSR (no bootstrapJoinTokenFile/-Env configured) while it
-	// sits in the signing member's replicated approval queue. Zero uses
-	// clusterenroll.DefaultJoinApprovalPollInterval.
-	bootstrapJoinApprovalPollInterval time.Duration
-
-	// clusterJoin* configure this node's MEMBER side of member-side CSR
-	// join: whether it signs CSRs for other nodes at all, and if so, the
-	// Noise_NK listener's bind address. The SPKI/Direct transport needs no
-	// separate listener -- it rides this node's existing admin HTTPS server
-	// once enabled. There is no admission-token flag here any more: a
-	// signing member validates against the single-use, identity-bound join
-	// tokens an admin mints into the replicated store (clusterenroll.
-	// MintJoinToken), not a static shared secret it was configured with.
-	clusterJoinEnabled    bool
-	clusterJoinListenHost string
-	clusterJoinListenPort int
-
-	leaseRead   bool
-	checkQuorum bool
+	// configFile is the path --config names; empty means no file.
+	configFile string
+	// debugRaft sets the log level to debug, whatever logging.level says.
+	debugRaft bool
 
 	// backupDir roots a durable, file-backed BackupSink used by the Backup
 	// service (create/list/get/verify/delete/restore) so backup artifacts
@@ -291,20 +127,14 @@ type startFlags struct {
 	// one-shot restore of the named backup into the primary system shard
 	// (shard.ShardKV) BEFORE the shard is started for normal service and
 	// before any API listener opens. It requires backupDir or
-	// backupDestination. See restore.go.
+	// backup.destination. See restore.go.
 	restoreBackupID string
-
-	// backupDestination, from the config file's backup.destination block,
-	// names the go-objstore provider the backup repository lives on. It and
-	// backupDir are exclusive (BackupDestinationConflictError). See
-	// backup_store.go.
-	backupDestination *qrdbconfig.ObjstoreConfig
 
 	// restoreDecryptionKeyRef overrides the key reference stored in the
 	// restored backup's own envelope -- useful when the key file named at
 	// create time is not at that path on this node. Left empty, the
 	// stored reference is used, which is the common case since the key
-	// file is typically kept OUTSIDE --data-dir and so survives whatever
+	// file is typically kept OUTSIDE --raft-data-dir and so survives whatever
 	// loss --restore-backup-id is recovering from. See restore.go. It is
 	// now a bare file NAME inside --backup-key-dir, never a path
 	// (keywrap.SoftwareProvider confines every key file to one configured
@@ -326,10 +156,10 @@ type startFlags struct {
 	// provider's key files must live inside, confined via *os.Root. Every
 	// --encryption-key-file / --decryption-key-file /
 	// --restore-decryption-key-file this daemon is given is a bare file
-	// name inside it, never a path. Kept OUTSIDE --data-dir and
+	// name inside it, never a path. Kept OUTSIDE --raft-data-dir and
 	// --backup-dir on purpose, same as the rest of this node's key
 	// material: a backup made with a key from this directory must still
-	// be restorable after --data-dir is lost entirely.
+	// be restorable after --raft-data-dir is lost entirely.
 	backupKeyDir string
 
 	// dekKeyDir is backupKeyDir's counterpart for the tenant DEK keyring's
@@ -340,87 +170,6 @@ type startFlags struct {
 	// operator-chosen backup key names) are unrelated; keyWrapInjection's
 	// registry/provider, when set, are shared with the DEK keyring too.
 	dekKeyDir string
-
-	// databases holds the database configurations loaded from the YAML
-	// config file. When no config file is provided, this defaults to a
-	// single "default" KV database with a pebble backend.
-	databases []qrdbconfig.DatabaseConfig
-
-	// codecConfig holds the dual-codec configuration loaded from YAML.
-	// When no config file is provided, defaults from DefaultConfig are used.
-	codecConfig qrdbconfig.CodecConfig
-
-	// sealConfig holds the seal barrier configuration loaded from YAML.
-	// When no config file is provided, defaults from DefaultConfig are used.
-	sealConfig qrdbconfig.SealConfig
-
-	// transport is the transport: section loaded from YAML, carried whole
-	// into the server config: the per-message and per-peer bounds and the
-	// pre-authentication client-address rate limit every listener shares
-	// (go-qrdb#1197). Its zero value resolves each bound to its default
-	// and applies no rate limit.
-	transport qrdbconfig.TransportConfig
-
-	// storageConfig holds the storage subsystem configuration loaded
-	// from YAML — including volume pools that barrier-mode tenants
-	// draw from when allocating a per-tenant Pebble. When no config
-	// file is provided, the empty default applies (no pools).
-	storageConfig qrdbconfig.StorageConfig
-	// databaseDefaults is the node's database_defaults block, filled into
-	// a database record at creation.
-	databaseDefaults qrdbconfig.DatabaseDefaults
-
-	// allowDegradedVolumeBoot mirrors storageConfig.AllowDegradedVolumeBoot
-	// but is bound to its own CLI flag (--allow-degraded-volume-boot) so a
-	// flag set on the command line overrides the config file's value;
-	// applyConfigToFlags folds it back into storageConfig once the config
-	// file (if any) has been loaded. The default is false: a volume pool
-	// that fails to open fails qrdbd start outright.
-	allowDegradedVolumeBoot bool
-
-	// embeddingConfig holds the embedding provider configuration loaded from
-	// YAML. When no config file is provided, the empty default applies (no
-	// providers, embedding disabled).
-	embeddingConfig qrdbconfig.EmbeddingConfig
-
-	// ragConfig holds the RAG pipeline configuration loaded from YAML.
-	// When no config file is provided, defaults from DefaultConfig are used.
-	ragConfig qrdbconfig.RAGConfig
-
-	// importSessionConfig bounds a chunked import session, loaded from YAML
-	// ("import_session:"). When no config file is provided, the zero value
-	// resolves to the package defaults WithImportSessionLimits documents.
-	importSessionConfig qrdbconfig.ImportSessionConfig
-
-	// indexConfig caps every shard's secondary indexes, loaded from YAML
-	// ("index:"). When no config file is provided, the zero value leaves
-	// them unlimited.
-	indexConfig qrdbconfig.IndexConfig
-
-	// timeSeriesConfig is the timeseries section of the YAML config
-	// ("timeseries:"): default_retention reaches the retention scheduler
-	// and max_metrics caps every shard's metric names. With no config file
-	// the zero value keeps every point and leaves metric names unlimited.
-	timeSeriesConfig qrdbconfig.TimeSeriesConfig
-
-	// watchConfig is the watch section of the YAML config ("watch:"):
-	// buffer_size and max_watchers reach every watch hub the node builds
-	// through server.WatchHubOptions. With no config file the zero value
-	// keeps the package default buffer and no watcher cap.
-	watchConfig qrdbconfig.WatchConfig
-
-	// leaseConfig sets the lease checkpoint interval and failover grace,
-	// loaded from YAML ("lease:"). The zero value resolves to the lease
-	// package defaults.
-	leaseConfig qrdbconfig.LeaseConfig
-
-	// mvccConfig is the mvcc section of the YAML config; only the capability
-	// report reads it (nodeCapabilities).
-	mvccConfig qrdbconfig.MVCCConfig
-
-	// tenantConfig holds the tenant defaults (default quotas + entitlements)
-	// loaded from YAML, applied to tenants whose own values are unset.
-	tenantConfig qrdbconfig.TenantConfig
 
 	// createFn is an optional pre-built state machine factory. When set,
 	// initializeNode uses it instead of resolving from the SM registry.
@@ -468,26 +217,46 @@ func init() {
 	store.RegisterStateMachines()
 }
 
+// splitEntries returns the entries of a comma-separated setting, none for an
+// empty setting. An empty entry is kept: the parser of the entry refuses it.
+func splitEntries(value string) []string {
+	if strings.TrimSpace(value) == "" {
+		return nil
+	}
+	entries := strings.Split(value, ",")
+	for i := range entries {
+		entries[i] = strings.TrimSpace(entries[i])
+	}
+	return entries
+}
+
+// peers returns the static peers, each "replicaID=address".
+func (f *startFlags) peers() []string { return splitEntries(f.Raft.Peers) }
+
+// memberIdentities returns the "replicaID=spki:<hex>" Raft member identities of
+// the other replicas (go-qrdb#556).
+func (f *startFlags) memberIdentities() []string { return splitEntries(f.Raft.MemberIdentities) }
+
 // clusterOptions translates the parsed start flags into the transport-neutral
 // cluster.Options consumed by the discovery engine and bootstrap
 // orchestration in pkg/cluster.
 func (f *startFlags) clusterOptions() cluster.Options {
 	return cluster.Options{
-		Method:                 f.discoveryMethod,
-		NodeID:                 f.replicaID,
-		RaftAddress:            f.raftAddress,
-		MinPeers:               f.clusterMinPeers,
-		Peers:                  f.peers,
-		MulticastSecret:        f.multicastSecret,
-		MulticastGroup:         f.multicastGroup,
-		DeploymentID:           f.deploymentID,
-		DNSDomain:              f.dnsDomain,
-		DNSService:             f.dnsService,
-		DNSProto:               f.dnsProto,
-		TokenEndpoint:          f.discoveryEndpoint,
-		Token:                  f.discoveryToken,
-		TokenClusterSize:       f.discoveryClusterSize,
-		AllowInsecureTokenHTTP: f.discoveryInsecure,
+		Method:                 f.Discovery.Method,
+		NodeID:                 f.Raft.ReplicaID,
+		RaftAddress:            f.Raft.RaftAddress,
+		MinPeers:               f.Discovery.MinPeers,
+		Peers:                  f.peers(),
+		MulticastSecret:        f.Discovery.MulticastSecret,
+		MulticastGroup:         f.Discovery.MulticastGroup,
+		DeploymentID:           f.Raft.DeploymentID,
+		DNSDomain:              f.Discovery.DNSDomain,
+		DNSService:             f.Discovery.DNSService,
+		DNSProto:               f.Discovery.DNSProto,
+		TokenEndpoint:          f.Discovery.TokenEndpoint,
+		Token:                  f.Discovery.Token,
+		TokenClusterSize:       f.Discovery.TokenClusterSize,
+		AllowInsecureTokenHTTP: f.Discovery.AllowInsecureTokenHTTP,
 	}
 }
 
@@ -498,92 +267,54 @@ func newStartCmd() *cobra.Command {
 	return cmd
 }
 
-// resolveStartFlags performs the configuration half of the start command:
-// the YAML file named by --config is loaded and merged BENEATH the flags, so
-// an explicitly set flag always wins.
+// resolveStartFlags performs the configuration half of the start command: it
+// loads the configuration defaults, file, environment and flags give, refuses
+// what this binary or the chosen mode cannot serve, and fills in the values one
+// key takes from another.
 //
 // Split out of RunE so a caller can resolve a configuration and read the
-// result without starting a node. The tests that prove --config is honoured
-// had no other way to see the merged values, so they ran the command to
-// failure and asserted on WHICH error emerged first -- true only while
-// nothing else in the process could fail earlier, which under three
-// concurrent copies of the package it could (go-qrdb#84).
+// result without starting a node (go-qrdb#84).
 func resolveStartFlags(cmd *cobra.Command, f *startFlags) error {
-	// Track whether the operator explicitly chose a TLS
-	// client-auth mode. Only an explicit selection (flag or
-	// YAML) overrides the auth-derived listener default; the
-	// flag's literal default is never force-applied because
-	// the listener must keep serving certificate-less public
-	// endpoints such as /health.
-	f.tlsClientAuthSet = cmd.Flags().Changed("tls-client-auth")
-
-	// Load YAML config if --config is provided, then let CLI
-	// flags override any YAML values that were explicitly set.
-	if f.configFile != "" {
-		cfg, err := qrdbconfig.Load(f.configFile)
-		if err != nil {
-			return err
-		}
-		if err := cfg.ValidateCapabilities(); err != nil {
-			return err
-		}
-		if err := rejectInlineObjstoreCredentials(cfg); err != nil {
-			return err
-		}
-		applyConfigToFlags(cmd, f, cfg)
-		if err := checkObjstoreSections(f); err != nil {
-			return err
-		}
-		if err := checkBackupRepository(f); err != nil {
-			return err
-		}
-	} else if f.authEnabled {
-		// No --config at all, and auth is enabled (its own flag default):
-		// there is no YAML to default the seal subsystem the way
-		// qrdbconfig.Load (DefaultConfig() overlaid by the file) already
-		// does, and qrdbd start has no --seal-* flag of its own. Default it
-		// here the identical way (go-qrdb#548): auth.enabled requires
-		// seal.enabled, and a bare `qrdbd start` must boot its own defaults
-		// rather than refuse them. "none" is identity passthrough, not
-		// encryption; an operator who wants real encryption still needs
-		// --config. Conditioned on f.authEnabled, not unconditional: an
-		// operator who explicitly passes --auth-enabled=false is choosing
-		// the simpler, seal-less boot the auth-requires-seal rule never
-		// applies to, and this must not force a sealed window on them.
-		f.sealConfig = qrdbconfig.DefaultConfig().Seal
-	}
-
-	// One validation path for both branches above (go-qrdb#548): overlay
-	// the handful of fields flags can actually move -- Auth.Enabled, Seal,
-	// Databases -- onto qrdbconfig.DefaultConfig(), the SAME starting point
-	// qrdbconfig.Load uses before its own overlay, and run the result
-	// through config.Validate. That catches a flag-only request's
-	// auth/seal mismatch here, with the SAME typed ValidationError the
-	// --config path already gets, instead of surfacing confusingly deep
-	// inside boot. The base is DefaultConfig(), not buildServerConfig's
-	// bare struct literal: buildServerConfig only ever fed
-	// ValidateCapabilities, a narrower check, and leaves fields Validate
-	// checks unconditionally (admin_username, among others) at their zero
-	// value, which is not a flag-only request's fault to fail on. Databases
-	// defaults the same way runStart's own fallback does (len(f.databases)
-	// == 0 below), applied here too so an unset Databases does not itself
-	// read as invalid.
-	if len(f.databases) == 0 {
-		f.databases = qrdbconfig.DefaultConfig().Databases
-	}
-	validateCfg := qrdbconfig.DefaultConfig()
-	validateCfg.Auth.Enabled = qrdbconfig.BoolPtr(f.authEnabled)
-	validateCfg.Auth.ClusterTrustDomain = f.clusterTrustDomain
-	validateCfg.Seal = f.sealConfig
-	validateCfg.Databases = f.databases
-	if err := validateCfg.Validate(); err != nil {
+	cfg, err := qrdbconfig.LoadWithFlags(f.configFile, cmd.Flags())
+	if err != nil {
 		return err
 	}
-	// Resolve the trust domain only once its inputs are final:
-	// --cluster-trust-domain overrides the YAML, and an empty value takes
-	// the default, so the CA and the authenticator never see an empty one.
-	f.clusterTrustDomain = validateCfg.Auth.EffectiveClusterTrustDomain()
-	return nil
+	// A start with auth off, no file and no seal setting runs without a seal
+	// barrier; every other start takes the seal section as it is configured.
+	if f.configFile == "" && !cfg.Auth.IsEnabled() && !qrdbconfig.KeySet(cmd.Flags(), "seal") {
+		cfg.Seal = qrdbconfig.SealConfig{}
+		if err := cfg.Validate(); err != nil {
+			return err
+		}
+	}
+	if err := cfg.ValidateCapabilities(); err != nil {
+		return err
+	}
+	if err := rejectInlineObjstoreCredentials(cfg); err != nil {
+		return err
+	}
+	if cfg.Mode == "" {
+		cfg.Mode = capabilities.ModeRaft
+	}
+	// A start with no file binds the Raft transport on every interface and lists
+	// no peers, unless a flag or a variable says otherwise.
+	if f.configFile == "" {
+		if !qrdbconfig.KeySet(cmd.Flags(), "raft.listen_address") {
+			cfg.Raft.ListenAddress = raftListenDefault
+		}
+		if !qrdbconfig.KeySet(cmd.Flags(), "raft.peers") {
+			cfg.Raft.Peers = ""
+		}
+	}
+	if cfg.Raft.ListenAddress == "" {
+		cfg.Raft.ListenAddress = cfg.Raft.RaftAddress
+	}
+	cfg.Auth.ClusterTrustDomain = cfg.Auth.EffectiveClusterTrustDomain()
+	f.Config = *cfg
+	if err := checkObjstoreSections(f); err != nil {
+		return err
+	}
+	return checkBackupRepository(f)
 }
 
 // configureObservability sets the process-wide signals start resolves
@@ -593,8 +324,8 @@ func resolveStartFlags(cmd *cobra.Command, f *startFlags) error {
 // observer applies, before any of them opens.
 func configureObservability(f *startFlags) error {
 	logCfg := quicraftconfig.LogConfig{
-		Format: quicraftconfig.LogFormat(f.logFormat),
-		Level:  quicraftconfig.LogLevel(f.logLevel),
+		Format: quicraftconfig.LogFormat(f.Logging.Format),
+		Level:  quicraftconfig.LogLevel(f.Logging.Level),
 	}
 	logCfg.SetDefaults()
 	if f.debugRaft {
@@ -604,20 +335,7 @@ func configureObservability(f *startFlags) error {
 		return err
 	}
 	quicraftconfig.SetDefaultLogger(logCfg)
-	return f.observability.ApplySlowSyncThreshold()
-}
-
-// compiledProtocolListeners lists the wire protocols --host actually binds
-// on this binary: the four tier-1 transports every build carries, plus
-// MySQL and/or PgSQL only when their build tag compiled a listener for
-// them. appendMySQLListener/appendPgSQLListener are no-ops on a binary
-// without the matching tag (start_{mysql,pgsql}_flags_stub.go), so the help
-// text never names a protocol this binary cannot bind --host to.
-func compiledProtocolListeners() []string {
-	protocols := []string{"REST/HTTP3", "gRPC", "QUIC", "MCP"}
-	protocols = appendMySQLListener(protocols)
-	protocols = appendPgSQLListener(protocols)
-	return protocols
+	return f.Observability.ApplySlowSyncThreshold()
 }
 
 // newStartCmdWithFlags builds the start command together with the startFlags
@@ -625,15 +343,22 @@ func compiledProtocolListeners() []string {
 // exists for callers that need to inspect the resolved configuration.
 func newStartCmdWithFlags() (*cobra.Command, *startFlags) {
 	f := &startFlags{}
+	var helpAll bool
 
 	cmd := &cobra.Command{
 		Use:   "start",
 		Short: "Start a QuicRaft DB node",
-		Long: "Start a QuicRaft DB node. Supports two configuration modes:\n" +
-			"  1. YAML config file via --config flag\n" +
-			"  2. CLI flags (backward compatible)\n" +
-			"CLI flags override YAML values when both are provided.",
+		Long: "Start a QuicRaft DB node.\n\n" +
+			"Every configuration key is a flag, a QRDB_ environment variable and a key\n" +
+			"of the YAML file --config names. A flag overrides the environment, which\n" +
+			"overrides the file, which overrides the default.\n\n" +
+			"--help shows the settings of this node. --help-all shows the cluster\n" +
+			"settings as well.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if helpAll {
+				cmd.Flags().VisitAll(func(flag *pflag.Flag) { flag.Hidden = false })
+				return cmd.Help()
+			}
 			// The flags parsed: an error from here on is a runtime error
 			// (a node failing its boot), not a usage error, so print the
 			// error without the usage text after it (#1904, #1914).
@@ -664,504 +389,63 @@ func newStartCmdWithFlags() (*cobra.Command, *startFlags) {
 			if err := resolveAutoConfig(cmd, f); err != nil {
 				return err
 			}
-			if err := validateClusterJoinFlags(f); err != nil {
-				return err
-			}
 			return runStart(f)
 		},
 	}
 
+	if err := qrdbconfig.RegisterFlags(cmd.Flags()); err != nil {
+		cmd.RunE = func(*cobra.Command, []string) error { return err }
+	}
 	cmd.Flags().StringVar(&f.configFile, "config", "", "Path to YAML configuration file")
-	cmd.Flags().StringVar(&f.mode, "mode", "raft", "Run mode: raft (default; single- or multi-node consensus) or standalone (no raft; the whole data plane on one node, without the cluster, backup, rebalance or etcd families)")
-	cmd.Flags().StringVar(&f.host, "host", qrdbconfig.DefaultServerHost, "Bind host for all API listeners ("+strings.Join(compiledProtocolListeners(), ", ")+"); maps to server.host / QRDB_SERVER_HOST")
-	cmd.Flags().StringVar(&f.listen, "listen", "0.0.0.0:63001", "Listen address (host:port)")
-	cmd.Flags().StringVar(&f.raftAddress, "raft-address", "127.0.0.1:63001", "Raft address visible to peers")
-	cmd.Flags().StringVar(&f.dataDir, "data-dir", "./data", "Data directory for WAL and metadata")
-	cmd.Flags().Uint64Var(&f.deploymentID, "deployment-id", 1, "Deployment ID for cluster isolation")
-	cmd.Flags().StringVar(&f.smType, "sm", "pebble", "State machine type: pebble (default), mvcc, memory, standard, concurrent, fast, disk, highperf or regular. Every type serves KV, batches, the guarded verbs and transactions; only mvcc keeps revisions")
-	cmd.Flags().StringVar(&f.smBackend, "sm-backend", "", "State machine backend: standard, concurrent, fast, disk")
-	cmd.Flags().StringVar(&f.smStorage, "sm-storage", "", "Storage backend for the storage-generic state machines (sm type disk/fast): pebble (default), file, memory. Keep this identical across every replica of a shard")
-	cmd.Flags().StringVar(&f.discoveryMethod, "discovery", "static", "Discovery method: static (default, single-node), multicast, dns, token")
-	cmd.Flags().StringSliceVar(&f.peers, "peers", nil, "Static peers, format id=address (e.g., 1=127.0.0.1:63001)")
-	cmd.Flags().StringSliceVar(&f.memberIdentities, "member-identities", nil, "Raft member identities of the other replicas, format id=spki:<hex> (print one with qrdbd node-identity); required for a multi-node cluster, except on a node that joined with a token or an approval")
-	cmd.Flags().Uint64Var(&f.shardID, "shard-id", shard.ShardKV, "Shard ID (deprecated: system services always use the system shard)")
-	cmd.Flags().Uint64Var(&f.replicaID, "replica-id", 1, "Replica ID")
-	cmd.Flags().StringVar(&f.multicastSecret, "multicast-secret", "", "Shared secret (PSK) for multicast authentication; required when --discovery=multicast (no default — the protocol is authenticated-only)")
-	cmd.Flags().StringVar(&f.multicastGroup, "multicast-group", "", "Multicast group address host:port (default 239.255.77.77:63777)")
-	cmd.Flags().StringVar(&f.dnsDomain, "dns-domain", "", "DNS SRV domain for DNS discovery")
-	cmd.Flags().StringVar(&f.dnsService, "dns-service", "_raft", "DNS SRV service label")
-	cmd.Flags().StringVar(&f.dnsProto, "dns-proto", "_udp", "DNS SRV protocol label")
-	cmd.Flags().StringVar(&f.discoveryEndpoint, "discovery-endpoint", "", "Token discovery service URL (token method)")
-	cmd.Flags().StringVar(&f.discoveryToken, "discovery-token", "", "Shared bootstrap token (token method)")
-	cmd.Flags().IntVar(&f.discoveryClusterSize, "discovery-cluster-size", 0, "Expected cluster size for token discovery (0 = min peers)")
-	cmd.Flags().BoolVar(&f.discoveryInsecure, "discovery-insecure-http", false, "Allow http:// token discovery endpoint (dev/testing only)")
-	cmd.Flags().IntVar(&f.clusterMinPeers, "cluster-min-peers", 0, "Minimum cluster size for bootstrap quorum + dynamic-membership removal guard (0 = default 3)")
-	cmd.Flags().BoolVar(&f.dynamicMembership, "dynamic-membership", false, "Enable opt-in lease/watch dynamic Raft membership (off by default)")
-	cmd.Flags().BoolVar(&f.replicaForwarding, "replica-forwarding", true, "Forward a request for a database this node holds no replica of to a node that does, as the caller (raft mode)")
-	cmd.Flags().StringVar(&f.replicaForwardingTimeout, "replica-forwarding-timeout", "", "Bound on one replica forward, connection included (Go duration; default 10s)")
-	cmd.Flags().StringVar(&f.advertiseHost, "advertise-host", "", "Host or IP peers/clients use to reach this node's APIs (default: host portion of --raft-address)")
-	cmd.Flags().IntVar(&f.adminPort, "admin-port", 63002, "Admin HTTP server port")
-	cmd.Flags().IntVar(&f.grpcPort, "grpc-port", 63003, "gRPC server port")
-	cmd.Flags().Int64Var(&f.secureMemoryBudgetMiB, "secure-memory-budget-mib", qrdbconfig.DefaultConfig().Server.SecureMemoryBudgetMiB,
-		"Process-wide locked-memory (mlock) budget in MiB for cluster DEKs, credentials and PINs "+
-			"(0 = derive from RLIMIT_MEMLOCK: the smaller of "+strconv.FormatInt(qrdbconfig.DefaultSecureMemoryBudgetMiB, 10)+
-			" MiB and the limit less "+strconv.FormatInt(secureMemoryHeadroomBytes>>20, 10)+" MiB headroom); "+
-			"an explicit value above the host's RLIMIT_MEMLOCK is refused at startup; maps to server.secure_memory_budget_mib / QRDB_SERVER_SECURE_MEMORY_BUDGET_MIB")
-	cmd.Flags().Uint64Var(&f.maxInMemLogSize, "max-in-mem-log-size", 0,
-		"Per-shard in-memory log size limit in bytes before rate limiting (0=disabled)")
-	cmd.Flags().Uint64Var(&f.maxTotalInMemLogSize, "max-total-in-mem-log-size", 0,
-		"Global in-memory log size limit across all shards in bytes (0=disabled)")
-	cmd.Flags().StringVar(&f.logFormat, "log-format", "text", "Log output format: text, json")
-	cmd.Flags().StringVar(&f.logLevel, "log-level", "info", "Minimum log level: debug, info, warn, error")
-	cmd.Flags().BoolVar(&f.debugRaft, "debug-raft", false, "Enable verbose Raft protocol logging (sets log level to debug)")
-	cmd.Flags().Uint64Var(&f.snapshotEntries, "snapshot-entries", 0,
-		"Number of applied entries between automatic snapshots (0 = default, 100000)")
-	cmd.Flags().Uint64Var(&f.compactionOverhead, "compaction-overhead", 0,
-		"Number of entries to keep after compaction (0=use default 5000)")
-	cmd.Flags().BoolVar(&f.join, "join", false,
-		"Join an existing cluster (for node replacement)")
-	cmd.Flags().BoolVar(&f.enableREST, "enable-rest", true, "Enable REST API server")
-	cmd.Flags().BoolVar(&f.enableGRPC, "enable-grpc", true, "Enable gRPC API server")
-	cmd.Flags().BoolVar(&f.enableQUIC, "enable-quic", false, "Enable native QUIC transport server")
-	cmd.Flags().IntVar(&f.quicPort, "quic-port", 63004, "Native QUIC transport server port")
-	cmd.Flags().VarPF(&negatedBoolFlag{p: &f.disableHTTP3}, "enable-http3", "", "Serve REST over HTTP/3 on the admin port (UDP) and advertise it with Alt-Svc; WebTransport needs it").NoOptDefVal = "true"
-	cmd.Flags().BoolVar(&f.enableUnix, "enable-unix", false, "Enable Unix socket server")
-	cmd.Flags().StringVar(&f.unixSocketPath, "unix-socket-path", "/var/run/qrdbd/qrdbd.sock", "Unix socket file path")
-	cmd.Flags().BoolVar(&f.enableMCP, "enable-mcp", false, "Enable MCP server")
-	cmd.Flags().IntVar(&f.mcpPort, "mcp-port", 63005, "MCP server port")
-	cmd.Flags().StringVar(&f.mcpEndpoint, "mcp-endpoint", "/mcp", "MCP server endpoint path")
-	cmd.Flags().BoolVar(&f.authEnabled, "auth-enabled", true, "Enable authentication and authorization")
-	cmd.Flags().StringVar(&f.tlsClientAuth, "tls-client-auth", "require_and_verify", "TLS client authentication mode (none, request, require_and_verify)")
-	registerMySQLFlags(cmd, f)
-	registerPgSQLFlags(cmd, f)
-	registerSQLFlags(cmd, f)
-	cmd.Flags().StringVar(&f.tlsCAFile, "tls-ca-file", "", "Path to CA certificate PEM file")
-	cmd.Flags().StringVar(&f.tlsCertFile, "tls-cert-file", "", "Path to TLS certificate PEM file")
-	cmd.Flags().StringVar(&f.tlsKeyFile, "tls-key-file", "", "Path to TLS private key PEM file")
-	cmd.Flags().StringVar(&f.bootstrapNoiseKey, "bootstrap-noise-key", "", "Hex Curve25519 public key for Noise bootstrap")
-	cmd.Flags().StringVar(&f.bootstrapP256Key, "bootstrap-p256-key", "", "Hex uncompressed P-256 public key of the bootstrap server, for the FIPS-approved suite (required under FIPS 140-3 only mode)")
-	cmd.Flags().StringVar(&f.bootstrapNoiseAddr, "bootstrap-noise-addr", "", "host:port of Noise bootstrap server")
-	cmd.Flags().IntVar(&f.bootstrapNoisePort, "bootstrap-noise-port", 63006, "TCP port for the Noise bootstrap (trust-anchor) server every admitted, unsealed member runs")
-	cmd.Flags().StringVar(&f.bootstrapNoiseHost, "bootstrap-noise-host", "", "Bind host for the Noise bootstrap server; maps to bootstrap.noise_host, defaults to --host")
-	cmd.Flags().StringVar(&f.bootstrapSPKIPin, "bootstrap-spki-pin", "", "Hex SHA-256 SPKI pin for bootstrap server")
-	cmd.Flags().StringVar(&f.bootstrapDANEDNS, "bootstrap-dane-dns", "", "DNS server for DANE TLSA lookup (e.g. 8.8.8.8:53)")
-	cmd.Flags().BoolVar(&f.bootstrapDANEDoT, "bootstrap-dane-dot", false, "Use DNS-over-TLS for DANE")
-	cmd.Flags().StringVar(&f.bootstrapDirectURL, "bootstrap-direct-url", "", "Full HTTPS URL for direct bootstrap")
-	cmd.Flags().StringVar(&f.bootstrapAddr, "bootstrap-addr", "", "host:port of first node's admin server (for SPKI/DANE)")
-	cmd.Flags().StringVar(&f.bootstrapJoinAddr, "bootstrap-join-addr", "", "host:port of an admitted member's Noise_NK join listener (member-side CSR join)")
-	cmd.Flags().StringVar(&f.bootstrapJoinKey, "bootstrap-join-key", "", "Hex Curve25519 public key of that join listener")
-	cmd.Flags().StringVar(&f.bootstrapJoinP256Key, "bootstrap-join-p256-key", "", "Hex uncompressed P-256 public key of that join listener, for the FIPS-approved suite (required under FIPS 140-3 only mode)")
-	cmd.Flags().StringVar(&f.bootstrapJoinHTTPURL, "bootstrap-join-url", "", "Base admin HTTPS URL of an admitted member, for the SPKI/Direct join transport (e.g. https://10.0.0.2:8443)")
-	cmd.Flags().StringVar(&f.bootstrapJoinTokenFile, "bootstrap-join-token-file", "", "Path to a file holding the member-side join admission secret")
-	cmd.Flags().StringVar(&f.bootstrapJoinTokenEnv, "bootstrap-join-token-env", "", "Name of an environment variable holding the member-side join admission secret")
-	cmd.Flags().DurationVar(&f.bootstrapJoinApprovalPollInterval, "bootstrap-join-approval-poll-interval", 0,
-		"How often to re-present a tokenless CSR while it awaits operator approval (default: clusterenroll.DefaultJoinApprovalPollInterval)")
-	cmd.Flags().BoolVar(&f.clusterJoinEnabled, "cluster-join-enabled", false, "Sign CSRs for joining nodes (Noise_NK listener + SPKI/Direct HTTPS route), as an admitted member")
-	cmd.Flags().StringVar(&f.clusterJoinListenHost, "cluster-join-listen-host", "", "Bind host for the Noise_NK join listener; defaults to --host")
-	cmd.Flags().IntVar(&f.clusterJoinListenPort, "cluster-join-listen-port", clusterenroll.DefaultJoinPort, "TCP port for the Noise_NK join listener")
-	cmd.Flags().BoolVar(&f.leaseRead, "lease-read", true,
-		"Enable lease-based linearizable reads (requires --check-quorum)")
-	cmd.Flags().BoolVar(&f.checkQuorum, "check-quorum", true,
-		"Enable leader step-down on quorum loss (required for --lease-read)")
-	cmd.Flags().StringVar(&f.clusterTrustDomain, "cluster-trust-domain", "qrdb.cluster",
-		"Cluster-wide SPIFFE trust domain for node identity (e.g. spiffe://<domain>/node/<raftAddr>); must be identical on all cluster members")
-	cmd.Flags().StringVar(&f.backupDir, "backup-dir", "",
-		"Directory for a durable, file-backed backup repository; exclusive with the config file's backup.destination (object storage). Neither = in-memory only, lost on restart")
 	cmd.Flags().StringVar(&f.restoreBackupID, "restore-backup-id", "",
 		"Perform a one-shot OFFLINE restore of this backup ID into the system shard before serving traffic (requires --backup-dir or backup.destination)")
 	cmd.Flags().StringVar(&f.restoreDecryptionKeyRef, "restore-decryption-key-file", "",
 		"Name of the key file, inside --backup-key-dir, that overrides the key reference stored in the restored backup's own envelope (only needed if the backup's own key reference is not usable on this node)")
 	cmd.Flags().BoolVar(&f.allowPlaintextRestore, "allow-plaintext-restore", false,
 		"Explicit opt-in required to restore --restore-backup-id's backup when its own stored state is plaintext; refused with a typed error otherwise")
-	cmd.Flags().BoolVar(&f.allowDegradedVolumeBoot, "allow-degraded-volume-boot", false,
-		"Explicit opt-in to start qrdbd when a configured volume pool (storage.volume_pools) fails to open; starts every volume and database this node can and refuses only the ones on the failed pool, instead of the default: fail startup outright, naming every inaccessible volume and the reason")
+	cmd.Flags().StringVar(&f.backupDir, "backup-dir", "",
+		"Directory for a durable, file-backed backup repository; exclusive with the config file's backup.destination (object storage). Neither = in-memory only, lost on restart")
 	cmd.Flags().StringVar(&f.backupKeyDir, "backup-key-dir", "",
 		"Directory the built-in \"software\" key-wrap provider's key files must live inside; every backup/restore key reference is a bare file name inside it, never a path (required to create or restore an encrypted backup with the built-in provider)")
 	cmd.Flags().StringVar(&f.dekKeyDir, "dek-key-dir", "",
 		"Directory the built-in \"software\" key-wrap provider's key files must live inside for the tenant DEK keyring; every tenant's key reference (its tenant ID, by default) is a bare file name inside it, never a path (required for dek encrypt/rotate with the built-in provider)")
+	cmd.Flags().BoolVar(&f.debugRaft, "debug-raft", false, "Enable verbose Raft protocol logging (sets log level to debug)")
+	cmd.Flags().BoolVar(&helpAll, "help-all", false, "Show the flags of every key, the cluster settings included")
 
 	return cmd, f
 }
 
-// negatedBoolFlag is a boolean flag stored inverted in *p: the flag true
-// leaves *p false. It lets an on-by-default flag (--enable-http3) live in a
-// startFlags field whose zero value means on.
-type negatedBoolFlag struct{ p *bool }
-
-func (v *negatedBoolFlag) String() string {
-	if v == nil || v.p == nil {
-		return "true"
-	}
-	return strconv.FormatBool(!*v.p)
-}
-
-func (v *negatedBoolFlag) Set(s string) error {
-	b, err := strconv.ParseBool(s)
-	if err != nil {
-		return err
-	}
-	*v.p = !b
-	return nil
-}
-
-func (v *negatedBoolFlag) Type() string { return "bool" }
-
-// applyConfigToFlags applies YAML configuration values to startFlags for
-// fields that were not explicitly set via CLI flags. CLI flags always take
-// precedence over YAML values.
-func applyConfigToFlags(cmd *cobra.Command, f *startFlags, cfg *qrdbconfig.Config) {
-	f.backupDestination = cfg.Backup.Destination
-	if !cmd.Flags().Changed("mode") && cfg.Mode != "" {
-		f.mode = cfg.Mode
-	}
-	if !cmd.Flags().Changed("listen") {
-		// f.listen is the Raft host bind address (HostConfig/RaftConfig
-		// ListenAddress), not the admin HTTP listener. Source it from the Raft
-		// config — the dedicated listen_address when set, else the advertised
-		// raft_address — rather than the admin port, which would bind the Raft
-		// transport to the wrong port.
-		if cfg.Raft.ListenAddress != "" {
-			f.listen = cfg.Raft.ListenAddress
-		} else {
-			f.listen = cfg.Raft.RaftAddress
-		}
-	}
-	if !cmd.Flags().Changed("raft-address") {
-		f.raftAddress = cfg.Raft.RaftAddress
-	}
-	if !cmd.Flags().Changed("data-dir") {
-		f.dataDir = cfg.Raft.DataDir
-	}
-	if !cmd.Flags().Changed("deployment-id") {
-		f.deploymentID = cfg.Raft.DeploymentID
-	}
-	if !cmd.Flags().Changed("sm") {
-		f.smType = cfg.Raft.SMType
-	}
-	if !cmd.Flags().Changed("sm-storage") && cfg.Raft.SMStorage != "" {
-		f.smStorage = cfg.Raft.SMStorage
-	}
-	if !cmd.Flags().Changed("sm-backend") {
-		f.smBackend = cfg.Raft.SMBackend
-	}
-	if !cmd.Flags().Changed("discovery") {
-		f.discoveryMethod = cfg.Discovery.Method
-	}
-	if !cmd.Flags().Changed("peers") && cfg.Raft.Peers != "" {
-		f.peers = strings.Split(cfg.Raft.Peers, ",")
-	}
-	if !cmd.Flags().Changed("member-identities") && cfg.Raft.MemberIdentities != "" {
-		f.memberIdentities = strings.Split(cfg.Raft.MemberIdentities, ",")
-	}
-	if !cmd.Flags().Changed("shard-id") {
-		f.shardID = cfg.Raft.ShardID
-	}
-	if !cmd.Flags().Changed("replica-id") {
-		f.replicaID = cfg.Raft.ReplicaID
-	}
-	if !cmd.Flags().Changed("multicast-secret") && cfg.Discovery.MulticastSecret != "" {
-		f.multicastSecret = cfg.Discovery.MulticastSecret
-	}
-	if !cmd.Flags().Changed("multicast-group") && cfg.Discovery.MulticastGroup != "" {
-		f.multicastGroup = cfg.Discovery.MulticastGroup
-	}
-	if !cmd.Flags().Changed("dns-domain") && cfg.Discovery.DNSDomain != "" {
-		f.dnsDomain = cfg.Discovery.DNSDomain
-	}
-	if !cmd.Flags().Changed("dns-service") && cfg.Discovery.DNSService != "" {
-		f.dnsService = cfg.Discovery.DNSService
-	}
-	if !cmd.Flags().Changed("dns-proto") && cfg.Discovery.DNSProto != "" {
-		f.dnsProto = cfg.Discovery.DNSProto
-	}
-	if !cmd.Flags().Changed("discovery-endpoint") && cfg.Discovery.TokenEndpoint != "" {
-		f.discoveryEndpoint = cfg.Discovery.TokenEndpoint
-	}
-	if !cmd.Flags().Changed("discovery-token") && cfg.Discovery.Token != "" {
-		f.discoveryToken = cfg.Discovery.Token
-	}
-	if !cmd.Flags().Changed("discovery-cluster-size") && cfg.Discovery.TokenClusterSize != 0 {
-		f.discoveryClusterSize = cfg.Discovery.TokenClusterSize
-	}
-	if !cmd.Flags().Changed("discovery-insecure-http") && cfg.Discovery.AllowInsecureTokenHTTP {
-		f.discoveryInsecure = cfg.Discovery.AllowInsecureTokenHTTP
-	}
-	if !cmd.Flags().Changed("cluster-min-peers") && cfg.Discovery.MinPeers != 0 {
-		f.clusterMinPeers = cfg.Discovery.MinPeers
-	}
-	if !cmd.Flags().Changed("dynamic-membership") && cfg.Discovery.DynamicMembership {
-		f.dynamicMembership = cfg.Discovery.DynamicMembership
-	}
-	if !cmd.Flags().Changed("replica-forwarding") {
-		f.replicaForwarding = cfg.ReplicaForwarding.On()
-	}
-	if !cmd.Flags().Changed("replica-forwarding-timeout") && cfg.ReplicaForwarding.Timeout != "" {
-		f.replicaForwardingTimeout = cfg.ReplicaForwarding.Timeout
-	}
-	f.observability = cfg.Observability
-	f.grpcWeb = cfg.Server.GRPCWeb
-	f.cors = cfg.CORS
-	if !cmd.Flags().Changed("advertise-host") && cfg.Server.AdvertiseHost != "" {
-		f.advertiseHost = cfg.Server.AdvertiseHost
-	}
-	if !cmd.Flags().Changed("host") && cfg.Server.Host != "" {
-		f.host = cfg.Server.Host
-	}
-	if !cmd.Flags().Changed("admin-port") {
-		f.adminPort = cfg.Server.AdminPort
-	}
-	if !cmd.Flags().Changed("grpc-port") {
-		f.grpcPort = cfg.Server.GRPCPort
-	}
-	if !cmd.Flags().Changed("secure-memory-budget-mib") {
-		f.secureMemoryBudgetMiB = cfg.Server.SecureMemoryBudgetMiB
-	}
-	if !cmd.Flags().Changed("max-in-mem-log-size") {
-		f.maxInMemLogSize = cfg.Raft.MaxInMemLogSize
-	}
-	if !cmd.Flags().Changed("max-total-in-mem-log-size") {
-		f.maxTotalInMemLogSize = cfg.Raft.MaxTotalInMemLogSize
-	}
-	if !cmd.Flags().Changed("snapshot-entries") {
-		f.snapshotEntries = cfg.Raft.SnapshotEntries
-	}
-	if !cmd.Flags().Changed("compaction-overhead") {
-		f.compactionOverhead = cfg.Raft.CompactionOverhead
-	}
-	if !cmd.Flags().Changed("join") {
-		f.join = cfg.Raft.Join
-	}
-	if !cmd.Flags().Changed("log-format") {
-		f.logFormat = cfg.Logging.Format
-	}
-	if !cmd.Flags().Changed("log-level") {
-		f.logLevel = cfg.Logging.Level
-	}
-	if !cmd.Flags().Changed("enable-rest") {
-		f.enableREST = cfg.Protocols.REST
-	}
-	if !cmd.Flags().Changed("enable-grpc") {
-		f.enableGRPC = cfg.Protocols.GRPC
-	}
-	if !cmd.Flags().Changed("enable-quic") {
-		f.enableQUIC = cfg.Protocols.QUIC
-	}
-	if !cmd.Flags().Changed("enable-http3") {
-		f.disableHTTP3 = !cfg.Protocols.HTTP3Enabled()
-	}
-	if !cmd.Flags().Changed("quic-port") {
-		f.quicPort = cfg.Server.QUICPort
-	}
-	if !cmd.Flags().Changed("enable-unix") {
-		f.enableUnix = cfg.Protocols.Unix
-	}
-	if !cmd.Flags().Changed("unix-socket-path") && cfg.Unix.SocketPath != "" {
-		f.unixSocketPath = cfg.Unix.SocketPath
-	}
-	if !cmd.Flags().Changed("enable-mcp") {
-		f.enableMCP = cfg.Protocols.MCP
-	}
-	if !cmd.Flags().Changed("mcp-port") && cfg.MCP.Port != 0 {
-		f.mcpPort = cfg.MCP.Port
-	}
-	if !cmd.Flags().Changed("mcp-endpoint") && cfg.MCP.Endpoint != "" {
-		f.mcpEndpoint = cfg.MCP.Endpoint
-	}
-	if !cmd.Flags().Changed("auth-enabled") {
-		f.authEnabled = cfg.Auth.IsEnabled()
-	}
-	// RBAC posture: config can only raise strictness; a FIPS 140-3 build
-	// (crypto/fips140.Enabled()) is always strict regardless of config.
-	f.separationOfDuties = cfg.Auth.SeparationOfDuties
-	f.invitationTTL = cfg.Auth.InvitationTTL
-	f.pendingUserSweep = cfg.Auth.PendingUserSweepInterval
-	f.invitationRequireKeyPin = cfg.Auth.InvitationRequireKeyPin
-	f.registrationMode = cfg.Auth.RegistrationMode
-	f.invitationRedeemLimit = cfg.Auth.InvitationRedeemLimit
-	f.revocationCacheTTL = cfg.Auth.RevocationCacheTTL
-	f.auditFailurePolicy = cfg.Auth.AuditFailurePolicy
-	f.mtlsBindingPolicy = cfg.Auth.MTLSBindingPolicy
-	f.unixPeerCredentials = cfg.Unix.PeerCredentialMappings()
-	// ABAC decorator: config-only (no CLI flag).
-	f.abacEnabled = cfg.Auth.ABAC.Enabled
-	f.abacPolicyDir = cfg.Auth.ABAC.PolicyDir
-	if !cmd.Flags().Changed("cluster-trust-domain") && cfg.Auth.ClusterTrustDomain != "" {
-		f.clusterTrustDomain = cfg.Auth.ClusterTrustDomain
-	}
-	if m := lifecycle.PeerAdminURLMap(cfg.Auth.PeerAdminURLs); m != nil {
-		f.peerAdminURLs = m
-	}
-	f.tenantConfig = cfg.Tenant
-	if !cmd.Flags().Changed("enable-mysql") {
-		f.enableMySQL = cfg.Protocols.MySQL
-	}
-	if !cmd.Flags().Changed("mysql-port") {
-		f.mysqlPort = cfg.Server.MySQLPort
-	}
-	if !cmd.Flags().Changed("enable-pgsql") {
-		f.enablePgSQL = cfg.Protocols.PostgreSQL
-	}
-	if !cmd.Flags().Changed("pgsql-port") {
-		f.pgsqlPort = cfg.Server.PgSQLPort
-	}
-	if !cmd.Flags().Changed("sql-database") && cfg.SQL.DefaultDatabase != "" {
-		f.sqlDatabase = cfg.SQL.DefaultDatabase
-	}
-	if !cmd.Flags().Changed("tls-ca-file") && cfg.TLS.CAFile != "" {
-		f.tlsCAFile = cfg.TLS.CAFile
-	}
-	if !cmd.Flags().Changed("tls-cert-file") && cfg.TLS.CertFile != "" {
-		f.tlsCertFile = cfg.TLS.CertFile
-	}
-	if !cmd.Flags().Changed("tls-key-file") && cfg.TLS.KeyFile != "" {
-		f.tlsKeyFile = cfg.TLS.KeyFile
-	}
-	if !cmd.Flags().Changed("tls-client-auth") && cfg.TLS.ClientAuth != "" {
-		f.tlsClientAuth = cfg.TLS.ClientAuth
-		f.tlsClientAuthSet = true
-	}
-	if !cmd.Flags().Changed("bootstrap-noise-key") && cfg.Bootstrap.NoiseKey != "" {
-		f.bootstrapNoiseKey = cfg.Bootstrap.NoiseKey
-	}
-	if !cmd.Flags().Changed("bootstrap-p256-key") && cfg.Bootstrap.P256Key != "" {
-		f.bootstrapP256Key = cfg.Bootstrap.P256Key
-	}
-	if !cmd.Flags().Changed("bootstrap-noise-addr") && cfg.Bootstrap.NoiseAddr != "" {
-		f.bootstrapNoiseAddr = cfg.Bootstrap.NoiseAddr
-	}
-	if !cmd.Flags().Changed("bootstrap-noise-port") {
-		f.bootstrapNoisePort = cfg.Bootstrap.NoisePort
-	}
-	if !cmd.Flags().Changed("bootstrap-noise-host") && cfg.Bootstrap.NoiseHost != "" {
-		f.bootstrapNoiseHost = cfg.Bootstrap.NoiseHost
-	}
-	if !cmd.Flags().Changed("bootstrap-spki-pin") && cfg.Bootstrap.SPKIPin != "" {
-		f.bootstrapSPKIPin = cfg.Bootstrap.SPKIPin
-	}
-	if !cmd.Flags().Changed("bootstrap-dane-dns") && cfg.Bootstrap.DANEDNS != "" {
-		f.bootstrapDANEDNS = cfg.Bootstrap.DANEDNS
-	}
-	if !cmd.Flags().Changed("bootstrap-dane-dot") {
-		f.bootstrapDANEDoT = cfg.Bootstrap.DANEDoT
-	}
-	if !cmd.Flags().Changed("bootstrap-direct-url") && cfg.Bootstrap.DirectURL != "" {
-		f.bootstrapDirectURL = cfg.Bootstrap.DirectURL
-	}
-	if !cmd.Flags().Changed("bootstrap-addr") && cfg.Bootstrap.Addr != "" {
-		f.bootstrapAddr = cfg.Bootstrap.Addr
-	}
-	if !cmd.Flags().Changed("bootstrap-join-addr") && cfg.Bootstrap.JoinAddr != "" {
-		f.bootstrapJoinAddr = cfg.Bootstrap.JoinAddr
-	}
-	if !cmd.Flags().Changed("bootstrap-join-key") && cfg.Bootstrap.JoinKey != "" {
-		f.bootstrapJoinKey = cfg.Bootstrap.JoinKey
-	}
-	if !cmd.Flags().Changed("bootstrap-join-p256-key") && cfg.Bootstrap.JoinP256Key != "" {
-		f.bootstrapJoinP256Key = cfg.Bootstrap.JoinP256Key
-	}
-	if !cmd.Flags().Changed("bootstrap-join-url") && cfg.Bootstrap.JoinHTTPURL != "" {
-		f.bootstrapJoinHTTPURL = cfg.Bootstrap.JoinHTTPURL
-	}
-	if !cmd.Flags().Changed("bootstrap-join-token-file") && cfg.Bootstrap.JoinTokenFile != "" {
-		f.bootstrapJoinTokenFile = cfg.Bootstrap.JoinTokenFile
-	}
-	if !cmd.Flags().Changed("bootstrap-join-approval-poll-interval") && cfg.Bootstrap.JoinApprovalPollInterval != 0 {
-		f.bootstrapJoinApprovalPollInterval = cfg.Bootstrap.JoinApprovalPollInterval
-	}
-	if !cmd.Flags().Changed("bootstrap-join-token-env") && cfg.Bootstrap.JoinTokenEnv != "" {
-		f.bootstrapJoinTokenEnv = cfg.Bootstrap.JoinTokenEnv
-	}
-	if !cmd.Flags().Changed("cluster-join-enabled") {
-		f.clusterJoinEnabled = cfg.ClusterJoin.Enabled
-	}
-	if !cmd.Flags().Changed("cluster-join-listen-host") && cfg.ClusterJoin.ListenHost != "" {
-		f.clusterJoinListenHost = cfg.ClusterJoin.ListenHost
-	}
-	if !cmd.Flags().Changed("cluster-join-listen-port") && cfg.ClusterJoin.ListenPort != 0 {
-		f.clusterJoinListenPort = cfg.ClusterJoin.ListenPort
-	}
-	// A bind host left unset defaults to --host, exactly as
-	// bootstrap-noise-host already does (go-qrdb#167): the join listener is
-	// another socket a node contained to one interface must not silently
-	// expose on every interface.
-	if f.clusterJoinListenHost == "" {
-		f.clusterJoinListenHost = f.host
-	}
-
-	if !cmd.Flags().Changed("lease-read") && cfg.Raft.LeaseRead != nil {
-		f.leaseRead = *cfg.Raft.LeaseRead
-	}
-	if !cmd.Flags().Changed("check-quorum") && cfg.Raft.CheckQuorum != nil {
-		f.checkQuorum = *cfg.Raft.CheckQuorum
-	}
-
-	// Database configs are always inherited from YAML (no CLI flag equivalent).
-	if len(cfg.Databases) > 0 {
-		f.databases = cfg.Databases
-	}
-
-	// Codec config is always inherited from YAML (no CLI flag equivalent).
-	f.codecConfig = cfg.Codec
-
-	// Seal config is always inherited from YAML (no CLI flag equivalent).
-	f.sealConfig = cfg.Seal
-
-	// The transport section is likewise YAML-only.
-	f.transport = cfg.Transport
-
-	// Storage config (including volume_pools) is always inherited from
-	// YAML — there is no CLI flag equivalent for the multi-path pool
-	// definitions that barrier-mode tenants depend on. The one exception
-	// is AllowDegradedVolumeBoot, which also has the
-	// --allow-degraded-volume-boot flag: an explicit flag wins over the
-	// config file's allow_degraded_volume_boot.
-	f.storageConfig = cfg.Storage
-	f.databaseDefaults = cfg.DatabaseDefaults
-	if cmd.Flags().Changed("allow-degraded-volume-boot") {
-		f.storageConfig.AllowDegradedVolumeBoot = f.allowDegradedVolumeBoot
-	}
-
-	// Embedding and RAG configs are always inherited from YAML — there are
-	// no CLI flag equivalents for the provider registry or chunking parameters.
-	f.embeddingConfig = cfg.Embedding
-	f.ragConfig = cfg.RAG
-
-	// Import session config is always inherited from YAML — there is no
-	// CLI flag equivalent for a chunked import session's quotas.
-	f.importSessionConfig = cfg.ImportSession
-	f.indexConfig = cfg.Index
-	f.timeSeriesConfig = cfg.TimeSeries
-	f.mvccConfig = cfg.MVCC
-	f.watchConfig = cfg.Watch
-	f.leaseConfig = cfg.Lease
-}
-
 // raftListenHost is the host the auto-selected Raft listener BINDS at, and
-// raftAdvertiseHost is the host peers DIAL. They differ deliberately, and they
-// match the --listen / --raft-address flag defaults; the bind host is the one
-// a port probe must use, because it is the wider of the two.
+// raftAdvertiseHost is the host peers DIAL. They differ deliberately; the bind
+// host is the one a port probe must use, because it is the wider of the two.
 const (
 	raftListenHost    = "0.0.0.0"
 	raftAdvertiseHost = "127.0.0.1"
+
+	// raftListenDefault is where a start with no configuration file binds.
+	raftListenDefault = raftListenHost + ":63001"
 )
 
 // resolveAutoConfig auto-generates replica-id, port, and data-dir for
 // non-static discovery methods when the user hasn't explicitly set them.
-// This allows users to run `qrdbd start --discovery multicast --multicast-secret <16+ byte psk>`
+// This allows users to run `qrdbd start --discovery-method multicast --discovery-multicast-secret <16+ byte psk>`
 // in multiple terminals without manually assigning unique values.
 func resolveAutoConfig(cmd *cobra.Command, f *startFlags) error {
-	if f.discoveryMethod == "static" {
+	if f.Discovery.Method == "static" {
 		return nil
+	}
+	chosen := func(key string) bool {
+		return f.configFile != "" || qrdbconfig.KeySet(cmd.Flags(), key)
 	}
 
 	// Auto-generate replica-id if not explicitly set.
-	if !cmd.Flags().Changed("replica-id") && f.configFile == "" {
+	if !chosen("raft.replica_id") {
 		id, err := generateReplicaID()
 		if err != nil {
 			return err
 		}
-		f.replicaID = id
-		slog.Info("auto-generated replica ID", "replica_id", f.replicaID)
+		f.Raft.ReplicaID = id
+		slog.Info("auto-generated replica ID", "replica_id", f.Raft.ReplicaID)
 	}
 
 	// Every auto-selected port below is probed AT THE HOST IT WILL BE BOUND
@@ -1172,63 +456,63 @@ func resolveAutoConfig(cmd *cobra.Command, f *startFlags) error {
 	// with. See netport.FreePortOn (go-qrdb#257, go-qrdb#253).
 
 	// Auto-select a free port if listen/raft-address use the default port.
-	if !cmd.Flags().Changed("listen") && !cmd.Flags().Changed("raft-address") && f.configFile == "" {
-		// The Raft transport is QUIC, so UDP alone. f.raftAddress is the
-		// loopback address peers DIAL, not a bind, so the wildcard f.listen
+	if !chosen("raft.listen_address") && !chosen("raft.raft_address") {
+		// The Raft transport is QUIC, so UDP alone. f.Raft.RaftAddress is the
+		// loopback address peers DIAL, not a bind, so the wildcard f.Raft.ListenAddress
 		// is the whole bind surface and the scope to probe at -- and a free
 		// wildcard bind implies the loopback one, never the reverse.
 		port, err := netport.FreePortOn(raftListenHost, netport.NetworkUDP)
 		if err != nil {
 			return err
 		}
-		f.listen = net.JoinHostPort(raftListenHost, strconv.Itoa(port))
-		f.raftAddress = net.JoinHostPort(raftAdvertiseHost, strconv.Itoa(port))
+		f.Raft.ListenAddress = net.JoinHostPort(raftListenHost, strconv.Itoa(port))
+		f.Raft.RaftAddress = net.JoinHostPort(raftAdvertiseHost, strconv.Itoa(port))
 		slog.Info("auto-selected port", "port", port)
 	}
 
 	// Auto-select admin port if not explicitly set.
-	if !cmd.Flags().Changed("admin-port") && f.configFile == "" {
+	if !chosen("server.admin_port") {
 		// BOTH protocols: the REST listener takes this number on TCP and its
 		// HTTP/3 sibling co-binds the same number on UDP whenever TLS is
 		// configured (pkg/api/rest/server.go). A TCP-only probe is what
 		// go-qrdb#257 reports -- the daemon refusing to start on a port the
 		// probe called free, because a UDP holder had it all along.
-		port, err := netport.FreePortOn(f.host, netport.NetworkTCP, netport.NetworkUDP)
+		port, err := netport.FreePortOn(f.Server.Host, netport.NetworkTCP, netport.NetworkUDP)
 		if err != nil {
 			return err
 		}
-		f.adminPort = port
+		f.Server.AdminPort = port
 		slog.Info("auto-selected admin port", "admin_port", port)
 	}
 
 	// Auto-select gRPC port if not explicitly set.
-	if !cmd.Flags().Changed("grpc-port") && f.configFile == "" {
+	if !chosen("server.grpc_port") {
 		// gRPC is TCP-only and has no same-numbered UDP sibling, so the
 		// protocol here is right already. The HOST is what was wrong: this
-		// probed loopback while the listener binds f.host.
-		port, err := netport.FreePortOn(f.host, netport.NetworkTCP)
+		// probed loopback while the listener binds f.Server.Host.
+		port, err := netport.FreePortOn(f.Server.Host, netport.NetworkTCP)
 		if err != nil {
 			return err
 		}
-		f.grpcPort = port
+		f.Server.GRPCPort = port
 		slog.Info("auto-selected gRPC port", "grpc_port", port)
 	}
 
 	// Auto-select QUIC port if not explicitly set and QUIC is enabled.
-	if f.enableQUIC && !cmd.Flags().Changed("quic-port") && f.configFile == "" {
-		// UDP-only, and likewise probed at f.host rather than at loopback.
-		port, err := netport.FreePortOn(f.host, netport.NetworkUDP)
+	if f.Protocols.QUIC && !chosen("server.quic_port") {
+		// UDP-only, and likewise probed at f.Server.Host rather than at loopback.
+		port, err := netport.FreePortOn(f.Server.Host, netport.NetworkUDP)
 		if err != nil {
 			return err
 		}
-		f.quicPort = port
+		f.Server.QUICPort = port
 		slog.Info("auto-selected QUIC port", "quic_port", port)
 	}
 
 	// Append replica-id to data-dir to avoid collisions when not explicitly set.
-	if !cmd.Flags().Changed("data-dir") && f.configFile == "" {
-		f.dataDir = fmt.Sprintf("./data/%d", f.replicaID)
-		slog.Info("auto-configured data directory", "data_dir", f.dataDir)
+	if !chosen("raft.data_dir") {
+		f.Raft.DataDir = fmt.Sprintf("./data/%d", f.Raft.ReplicaID)
+		slog.Info("auto-configured data directory", "data_dir", f.Raft.DataDir)
 	}
 
 	return nil
@@ -1261,7 +545,7 @@ func generateReplicaID() (uint64, error) {
 // verifying modes and the acceptable-CA hint in the CertificateRequest
 // for the non-verifying ones.
 func applyTLSClientAuth(f *startFlags, bundle *TLSBundle) {
-	cfg := qrdbconfig.TLSConfig{ClientAuth: f.tlsClientAuth}
+	cfg := qrdbconfig.TLSConfig{ClientAuth: f.TLS.ClientAuth}
 	mode := cfg.CryptoTLSClientAuth()
 	bundle.TLSConfig.ClientAuth = mode
 	if mode != tls.NoClientCert {
@@ -1368,17 +652,17 @@ func recordSecureMemoryWipe(err *error) {
 // checked in both modes whenever it is set.
 func checkObjstoreSections(f *startFlags) error {
 	storageInUse := false
-	if f.mode == capabilities.ModeStandalone {
+	if f.Mode == capabilities.ModeStandalone {
 		// standaloneNodeBackend's own refusal is reported where the node
 		// store is chosen; here it only means the section is not opened.
 		backend, err := standaloneNodeBackend(f)
 		storageInUse = err == nil && backend == database.BackendObjstore
 	}
 	if storageInUse {
-		if err := lifecycle.CheckObjstoreConfig(lifecycle.ObjstoreStorageField, f.storageConfig.Objstore, "local"); err != nil {
+		if err := lifecycle.CheckObjstoreConfig(lifecycle.ObjstoreStorageField, f.Storage.Objstore, "local"); err != nil {
 			return err
 		}
-	} else if err := objstore.RejectCredentialSettings(f.storageConfig.Objstore.Settings); err != nil {
+	} else if err := objstore.RejectCredentialSettings(f.Storage.Objstore.Settings); err != nil {
 		return &qrdbconfig.ValidationError{
 			Field:  "storage.objstore.settings",
 			Reason: "carries a credential inline; reference it by file under storage.objstore.credentials",
@@ -1388,7 +672,7 @@ func checkObjstoreSections(f *startFlags) error {
 	// A database's own objstore block is checked here too, so a credential
 	// reference its provider ignores is refused before any data dir or
 	// store is created, not when the store opens.
-	for i, db := range f.databases {
+	for i, db := range f.Databases {
 		if db.Objstore == nil {
 			continue
 		}
@@ -1397,7 +681,7 @@ func checkObjstoreSections(f *startFlags) error {
 			return err
 		}
 	}
-	if d := f.backupDestination; d != nil {
+	if d := f.Backup.Destination; d != nil {
 		return lifecycle.CheckObjstoreConfig(lifecycle.ObjstoreBackupDestinationField, *d, "")
 	}
 	return nil
@@ -1410,13 +694,13 @@ func checkObjstoreSections(f *startFlags) error {
 // naming raft are refused with a *StandaloneRaftBackendError.
 func standaloneNodeBackend(f *startFlags) (database.BackendType, error) {
 	backend := database.BackendPebble
-	if f.storageConfig.Backend != "" {
-		backend = database.BackendType(f.storageConfig.Backend)
+	if f.Storage.Backend != "" {
+		backend = database.BackendType(f.Storage.Backend)
 	}
 	if backend == database.BackendRaft {
 		return "", &StandaloneRaftBackendError{}
 	}
-	for _, db := range f.databases {
+	for _, db := range f.Databases {
 		if database.BackendType(db.Backend) == database.BackendRaft {
 			return "", &StandaloneRaftBackendError{Database: db.Name}
 		}
@@ -1449,7 +733,7 @@ func standaloneNodeBackend(f *startFlags) (database.BackendType, error) {
 // refusing to start over that would make qrdbd unable to run a second time in
 // a process that already has one for an unrelated, entirely benign reason.
 // But it is only benign when the ALREADY-installed allocator's own limit
-// equals what --secure-memory-budget-mib configured; otherwise the operator's
+// equals what --server-secure-memory-budget-mib configured; otherwise the operator's
 // configured figure was silently discarded in favor of whatever installed it
 // first (typically the RLIMIT-sized lazy default), which is exactly the
 // silent-budget-loss go-qrdb#114's review flagged (round 3) — so a mismatch
@@ -1459,8 +743,8 @@ func runStart(f *startFlags) (err error) {
 	// side effect -- the secure memory budget, TLS/bootstrap servers, and
 	// (since a flag-only `qrdbd start` now defaults to seal enabled,
 	// 2123f06c) the sealed-window listener, which blocks waiting for an
-	// operator to unseal. Before this, an invalid --discovery value or a
-	// malformed --peers entry reached that wait before ever being checked
+	// operator to unseal. Before this, an invalid --discovery-method value or a
+	// malformed --raft-peers entry reached that wait before ever being checked
 	// -- initializeNode's own parsePeers call, and the discovery-method
 	// dispatch, ran only after the sealed window opened, so bad flags HUNG
 	// instead of exiting with a typed error. cluster.ValidateOptions
@@ -1470,31 +754,15 @@ func runStart(f *startFlags) (err error) {
 	// standalone start that names no discovery method and no peer skips the
 	// check; one that supplies either is validated like any other, before
 	// the enrollment resolver can read it and persist a role.
-	if f.mode != capabilities.ModeStandalone || f.discoveryMethod != "" || len(f.peers) > 0 {
+	if f.Mode != capabilities.ModeStandalone || f.Discovery.Method != "" || len(f.peers()) > 0 {
 		if err := cluster.ValidateOptions(f.clusterOptions()); err != nil {
 			return err
 		}
 	}
 
-	// Refuse a protocol the config enables but this binary was not built
-	// with, before any resource is allocated -- the secure-memory budget,
-	// the TLS bootstrap material, a bound listener. resolveStartFlags
-	// already calls this when --config names a YAML file; flags given
-	// directly on the command line never went through that path, so
-	// --enable-mysql (or --enable-pgsql) on a binary built without the
-	// matching tag would otherwise fall through to startMySQLFn / startPgSQLFn
-	// staying nil and the flag being silently dropped, which is exactly the
-	// "silently ignored" outcome config.ValidateCapabilities exists to
-	// prevent (pkg/config/mode.go). Calling it unconditionally here, ahead of
-	// the per-protocol flag/YAML precedence resolved in resolveStartFlags,
-	// makes the refusal reach every invocation shape rather than only the
-	// --config one.
-	//
-	// buildServerConfig failing here is itself reported, not swallowed: its
-	// one failure mode (MissingBindHostError) is a real misconfiguration
-	// that deserves to surface at the earliest point it is detected, not be
-	// silently skipped past so the capability gate quietly lets the request
-	// through unexamined and some later step fails on it indirectly.
+	// Refuse a protocol the configuration enables but this binary was not
+	// built with, and an absent bind host, before any resource is allocated --
+	// the secure-memory budget, the TLS bootstrap material, a bound listener.
 	capCheckCfg, cerr := buildServerConfig(f)
 	if cerr != nil {
 		return cerr
@@ -1512,12 +780,12 @@ func runStart(f *startFlags) (err error) {
 	// range is refused before the data plane (Raft host or standalone
 	// storage) is opened, so the refusal leaves no listener or data-directory
 	// lock behind (go-qrdb#2628).
-	userIDGen, err := newNodeUserIDGenerator(f.replicaID)
+	userIDGen, err := newNodeUserIDGenerator(f.Raft.ReplicaID)
 	if err != nil {
 		return err
 	}
 
-	budgetMiB := f.secureMemoryBudgetMiB
+	budgetMiB := f.Server.SecureMemoryBudgetMiB
 	resolved, rerr := resolveSecureMemoryBudget(budgetMiB)
 	if rerr != nil {
 		return rerr
@@ -1556,12 +824,12 @@ func runStart(f *startFlags) (err error) {
 	// store roots and writes nothing (lifecycle.CheckNodeStoreBackend), so a refused
 	// daemon neither leaves files behind nor waits for an operator.
 	// NewLocalStorage checks again, under the data-directory lock, at the open.
-	if f.mode == capabilities.ModeStandalone {
+	if f.Mode == capabilities.ModeStandalone {
 		backend, perr := standaloneNodeBackend(f)
 		if perr != nil {
 			return perr
 		}
-		if perr := lifecycle.CheckNodeStoreBackend(f.dataDir, backend); perr != nil {
+		if perr := lifecycle.CheckNodeStoreBackend(f.Raft.DataDir, backend); perr != nil {
 			return perr
 		}
 	}
@@ -1571,12 +839,12 @@ func runStart(f *startFlags) (err error) {
 	// ledger that cannot be read refuses too, and is never read as empty
 	// (featuregate.CheckLedger). The raft path checks again, and records,
 	// before its shards start (checkFeatureLedger).
-	if err := featuregate.CheckLedger(f.dataDir); err != nil {
+	if err := featuregate.CheckLedger(f.Raft.DataDir); err != nil {
 		return err
 	}
 
 	// The data directory must belong to this run mode before anything opens or writes into it.
-	if err := lifecycle.ClaimRunMode(f.dataDir, f.mode); err != nil {
+	if err := lifecycle.ClaimRunMode(f.Raft.DataDir, f.Mode); err != nil {
 		return err
 	}
 
@@ -1628,13 +896,13 @@ func runStart(f *startFlags) (err error) {
 	// Enable TLS certificate hot-reload when certs are file-backed.
 	// The CertReloader watches the data directory for cert changes and
 	// atomically swaps the certificate on every TLS handshake.
-	certPath := filepath.Join(f.dataDir, "node-cert.pem")
-	keyPath := filepath.Join(f.dataDir, "node-key.pem")
+	certPath := filepath.Join(f.Raft.DataDir, "node-cert.pem")
+	keyPath := filepath.Join(f.Raft.DataDir, "node-key.pem")
 	if fileExists(certPath) && fileExists(keyPath) {
 		if reloadErr := wireCertReloader(bundle, certPath, keyPath, slog.Default()); reloadErr != nil {
 			slog.Warn("TLS cert hot-reload not available", "error", reloadErr)
 		} else {
-			slog.Info("TLS cert hot-reload enabled", "watch_dir", f.dataDir)
+			slog.Info("TLS cert hot-reload enabled", "watch_dir", f.Raft.DataDir)
 		}
 	}
 	// The reloader's lifetime is THIS function's, so it is released here
@@ -1663,7 +931,7 @@ func runStart(f *startFlags) (err error) {
 	// verify the officer's cert thumbprint. When the operator does not
 	// set a mode the auth-derived default is applied later (see the
 	// ClientAuth block ahead of server construction).
-	if f.tlsClientAuthSet {
+	if f.TLS.ClientAuth != "" {
 		applyTLSClientAuth(f, bundle)
 	}
 
@@ -1712,16 +980,16 @@ func runStart(f *startFlags) (err error) {
 	lr := lease.NewLessor()
 	// One set of options for the node's hub and every tenant hub: the
 	// watcher limit in it is the node's single watch.max_watchers cap.
-	watchHubOpts := server.WatchHubOptions(f.watchConfig)
+	watchHubOpts := server.WatchHubOptions(f.Watch)
 	watchHub := watch.NewHub(watchHubOpts...)
 
 	// Initialize the database manager. A raft database's shard ID is claimed
 	// from the replicated store, and its record is kept in the replicated
 	// catalog (lifecycle.BuildServices wires both and opens every recorded
 	// database), never in anything on this node's disk.
-	dbDefaults := database.DefaultsFromConfig(f.databaseDefaults)
+	dbDefaults := database.DefaultsFromConfig(f.DatabaseDefaults)
 	dbDefaults.RunMode = database.RunModeRaft
-	if f.mode == capabilities.ModeStandalone {
+	if f.Mode == capabilities.ModeStandalone {
 		dbDefaults.RunMode = database.RunModeStandalone
 	}
 	// The node's "objstore" databases are served from its storage.objstore
@@ -1736,22 +1004,22 @@ func runStart(f *startFlags) (err error) {
 	// resolver reads them at each open and fails closed until both exist.
 	var dbObjstoreNode atomic.Pointer[lifecycle.Node]
 	var dbObjstoreBarriers atomic.Pointer[seal.BarrierRegistry]
-	dbManager := database.NewManager(slog.Default(), f.dataDir, database.WithDefaults(dbDefaults),
-		database.WithSealedNode(f.sealConfig.Enabled), database.WithBackendFactory(objstoredb.NewBackendFactory()),
-		database.WithObjstoreOpener(lifecycle.NewDatabaseObjstoreOpener(f.dataDir, f.storageConfig, dbObjstoreEnc.Load,
-			lifecycle.WithObjstoreTenantEncryptor(lifecycle.NewNodeObjstoreTenantEncryptor(f.dataDir,
+	dbManager := database.NewManager(slog.Default(), f.Raft.DataDir, database.WithDefaults(dbDefaults),
+		database.WithSealedNode(f.Seal.Enabled), database.WithBackendFactory(objstoredb.NewBackendFactory()),
+		database.WithObjstoreOpener(lifecycle.NewDatabaseObjstoreOpener(f.Raft.DataDir, f.Storage, dbObjstoreEnc.Load,
+			lifecycle.WithObjstoreTenantEncryptor(lifecycle.NewNodeObjstoreTenantEncryptor(f.Raft.DataDir,
 				dbObjstoreNode.Load, dbObjstoreBarriers.Load)))))
 	defer func() { _ = dbManager.Close() }()
 
 	// Use default database configs when no YAML config was provided.
-	if len(f.databases) == 0 {
-		f.databases = qrdbconfig.DefaultConfig().Databases
+	if len(f.Databases) == 0 {
+		f.Databases = qrdbconfig.DefaultConfig().Databases
 	}
 	if err := validateConfiguredDatabases(f); err != nil {
 		return err
 	}
 
-	// The configured databases -- and --sql-database -- are provisioned
+	// The configured databases -- and --sql-default-database -- are provisioned
 	// AFTER lifecycle.BuildServices below attaches the keyspace reclaimer
 	// to dbManager (provisionDatabases): a database created without one
 	// cannot clear a tombstone an earlier drop of its name left in the
@@ -1781,21 +1049,21 @@ func runStart(f *startFlags) (err error) {
 	// The audit failure posture is resolved before the trail is opened: the
 	// holder operations of the sealed window follow it, and an unrecognised
 	// value fails the boot here rather than after the window.
-	auditPolicy, err := audit.ParseFailurePolicy(f.auditFailurePolicy)
+	auditPolicy, err := audit.ParseFailurePolicy(f.Auth.AuditFailurePolicy)
 	if err != nil {
 		return err
 	}
-	// Before this point nothing has created --data-dir: that used to be a
+	// Before this point nothing has created --raft-data-dir: that used to be a
 	// side effect of initSealSubsystem's own os.MkdirAll on its "seal"
 	// subdirectory, which ran before the audit trail did. Now that the
 	// trail opens first, a data directory an operator (or an offline
 	// restore test) wiped entirely and expects this process to recreate
 	// has nothing to create it, and openTrailDir's os.OpenRoot fails
 	// closed on a directory that does not exist yet.
-	if err := os.MkdirAll(f.dataDir, 0o700); err != nil {
-		return &DataDirError{Path: f.dataDir, Err: err}
+	if err := os.MkdirAll(f.Raft.DataDir, 0o700); err != nil {
+		return &DataDirError{Path: f.Raft.DataDir, Err: err}
 	}
-	complianceAudit, err := openComplianceAudit(sigCtx, f.dataDir, f.processHardening)
+	complianceAudit, err := openComplianceAudit(sigCtx, f.Raft.DataDir, f.processHardening)
 	if err != nil {
 		return err
 	}
@@ -1838,7 +1106,7 @@ func runStart(f *startFlags) (err error) {
 			// run a pre-host sealed-window listener that holds the boot until
 			// the operator drives unseal via the public API.
 			var sealSub *sealSubsystem
-			if f.sealConfig.Enabled {
+			if f.Seal.Enabled {
 				var subErr error
 				sealSub, subErr = initSealSubsystem(f, sigCtx, complianceAudit)
 				if subErr != nil {
@@ -1858,17 +1126,17 @@ func runStart(f *startFlags) (err error) {
 			// yet -- it needs the replicated KV service, which does not exist until
 			// after the data-plane host comes up -- so that attach happens later,
 			// at kvSvc/txSvc's definition below.
-			nodeID := strconv.FormatUint(f.replicaID, 10)
+			nodeID := strconv.FormatUint(f.Raft.ReplicaID, 10)
 			volumeRegistry, volRegErr := lifecycle.NewVolumeRegistry()
 			if volRegErr != nil {
 				return volRegErr
 			}
-			openVolumes, volumePoolRows := lifecycle.OpenConfiguredVolumes(sigCtx, nodeID, f.storageConfig.VolumePools, volumeRegistry, slog.Default())
+			openVolumes, volumePoolRows := lifecycle.OpenConfiguredVolumes(sigCtx, nodeID, f.Storage.VolumePools, volumeRegistry, slog.Default())
 			defer lifecycle.CloseOpenedVolumes(context.Background(), volumePoolRows, slog.Default())
 			// Owner ruling 2026-10-06: a volume pool that fails to open at
 			// boot fails qrdbd start outright by default, naming every
 			// inaccessible volume and the reason — it does not serve with
-			// missing data. --allow-degraded-volume-boot (or its config-file
+			// missing data. --storage-allow-degraded-volume-boot (or its config-file
 			// equivalent storage.allow_degraded_volume_boot) is the explicit,
 			// operator-chosen opt-in to start every volume and database this
 			// node CAN open and skip the rest; OpenConfiguredVolumes has
@@ -1876,7 +1144,7 @@ func runStart(f *startFlags) (err error) {
 			// qrdb_volume_pool_ready, and BuildNodeReport (below) keeps
 			// reporting the skip in this node's health for as long as it
 			// lasts.
-			if failed := lifecycle.FailedOpens(volumePoolRows); len(failed) > 0 && !f.storageConfig.AllowDegradedVolumeBoot {
+			if failed := lifecycle.FailedOpens(volumePoolRows); len(failed) > 0 && !f.Storage.AllowDegradedVolumeBoot {
 				return &volume.OpenAtBootError{Failures: failed}
 			}
 			if sealSub != nil && sealSub.VolumeLifecycle != nil {
@@ -1898,7 +1166,7 @@ func runStart(f *startFlags) (err error) {
 			if sealSub != nil && sealSub.BarrierRegistry != nil {
 				sealSub.BarrierRegistry.Attach(
 					seal.WithVolumeResolver(openVolumes),
-					seal.WithConfiguredVolumePools(len(f.storageConfig.VolumePools)),
+					seal.WithConfiguredVolumePools(len(f.Storage.VolumePools)),
 					seal.WithPerTenantRegistry(perTenantReg),
 				)
 				// The resolver/per-tenant-registry half of the wiring is
@@ -1909,7 +1177,7 @@ func runStart(f *startFlags) (err error) {
 				// operator unseal never reaches that later attach at all, so
 				// a test naming BOTH seal and a volume pool configured
 				// together observes the wiring here.
-				if len(f.storageConfig.VolumePools) > 0 && volumePoolAttached != nil {
+				if len(f.Storage.VolumePools) > 0 && volumePoolAttached != nil {
 					volumePoolAttached()
 				}
 			}
@@ -1943,7 +1211,7 @@ func runStart(f *startFlags) (err error) {
 
 			// Build the state machine factory with this node's subsystems and
 			// its at-rest encryptor; see buildSMCreateFunc.
-			if f.mode != capabilities.ModeStandalone {
+			if f.Mode != capabilities.ModeStandalone {
 				createFn, err := buildSMCreateFunc(f, enc, lr, watchHub)
 				if err != nil {
 					return err
@@ -2005,7 +1273,7 @@ func runStart(f *startFlags) (err error) {
 			// (lifecycle.NewLocalStorage/NewLocalEngine -> backend.LocalBackend)
 			// shared with sdk/go/node.NewStandaloneNode. host stays nil in
 			// standalone and every raft-only stage below is guarded on it.
-			standalone := f.mode == capabilities.ModeStandalone
+			standalone := f.Mode == capabilities.ModeStandalone
 			var host *quicraft.Host
 			var svcHost service.AdminHost
 			var rnode raftNode
@@ -2017,7 +1285,7 @@ func runStart(f *startFlags) (err error) {
 			// localBackend is this node's primary engine backend type,
 			// threaded into lifecycle.Infra.Backend below so BuildServices
 			// decides vector storage's placement by the engine's declared
-			// type (go-qrdb#578), not by f.dataDir's emptiness. Raft mode
+			// type (go-qrdb#578), not by f.Raft.DataDir's emptiness. Raft mode
 			// (the else branch) never reassigns it: a replicated node
 			// always persists, so the declared default -- Pebble -- is
 			// already correct there.
@@ -2032,7 +1300,7 @@ func runStart(f *startFlags) (err error) {
 				// backend's node store (*StoreBackendMismatchError) before
 				// it creates anything; runStart returns it, so the process
 				// exits non-zero.
-				stg, lerr := lifecycle.NewLocalStorage(localBackend, f.dataDir, enc, f.storageConfig)
+				stg, lerr := lifecycle.NewLocalStorage(localBackend, f.Raft.DataDir, enc, f.Storage)
 				if lerr != nil {
 					return lerr
 				}
@@ -2041,7 +1309,7 @@ func runStart(f *startFlags) (err error) {
 					_ = stg.Close()
 					return lerr
 				}
-				local := newLocalHost(eng, f.dataDir)
+				local := newLocalHost(eng, f.Raft.DataDir)
 				svcHost = local
 				rnode = local
 				nodeCloser = localDataPlaneCloser{local: local, storage: stg}
@@ -2053,13 +1321,13 @@ func runStart(f *startFlags) (err error) {
 					return err
 				}
 				host = h
-				gate, gerr := raftbackend.NewFeatureGate(host, f.replicaID, shard.ShardKV, f.dataDir, nil)
+				gate, gerr := raftbackend.NewFeatureGate(host, f.Raft.ReplicaID, shard.ShardKV, f.Raft.DataDir, nil)
 				if gerr != nil {
 					_ = shutdownNode(host)
 					return gerr
 				}
 				featureGate = gate
-				svcHost = newHostAdapter(host, raftbackend.WithFeatureGate(featureGate), raftbackend.WithLedgerDir(f.dataDir))
+				svcHost = newHostAdapter(host, raftbackend.WithFeatureGate(featureGate), raftbackend.WithLedgerDir(f.Raft.DataDir))
 				rnode = host
 				nodeCloser = host
 			}
@@ -2229,33 +1497,33 @@ func runStart(f *startFlags) (err error) {
 			adminSMFactory, adminShardCfg := adminShardDefaults(f)
 			svcNode, err := buildNodeServices(sigCtx, lifecycle.Infra{
 				// The replica id seeds BuildServices' user stores' id
-				// generator: useridgen.For(f.replicaID), the one userIDGen
+				// generator: useridgen.For(f.Raft.ReplicaID), the one userIDGen
 				// above is. Left zero, it resolved to replica 1, so on any
 				// other replica the two stores' ids could collide (#2628).
-				ReplicaID:            f.replicaID,
+				ReplicaID:            f.Raft.ReplicaID,
 				ClusterSealer:        clusterSeal,
 				ShardPauser:          sealPauser,
 				AuthMethodVocabulary: authMethods.IsAuthMethod,
 				Host:                 svcHost,
 				StateMachineFactory:  adminSMFactory,
 				DefaultShardConfig:   adminShardCfg,
-				// The raft system shard runs --sm; a type without MVCC revision
+				// The raft system shard runs --raft-sm-type; a type without MVCC revision
 				// history (the default pebble) is declared so, rather than
 				// discovered from a failed read.
-				NoRevisionHistory:         host != nil && !lifecycle.StateMachineKeepsRevisionHistory(f.smType),
+				NoRevisionHistory:         host != nil && !lifecycle.StateMachineKeepsRevisionHistory(f.Raft.SMType),
 				Profile:                   &profile,
 				WatchHub:                  watchHub,
 				BackupSink:                backupSink,
-				DataDir:                   f.dataDir,
+				DataDir:                   f.Raft.DataDir,
 				Backend:                   localBackend,
 				DatabaseManager:           dbManager,
 				KVOptions:                 nil,
 				SealBarrier:               sealBarrier,
-				SealEnabled:               f.sealConfig.Enabled,
+				SealEnabled:               f.Seal.Enabled,
 				BarrierRegistry:           barrierRegistry,
-				RaftAddrToNodeID:          raftAddrToNodeIDMap(f.peers),
+				RaftAddrToNodeID:          raftAddrToNodeIDMap(f.peers()),
 				CredentialCoreSvc:         credCoreSvc,
-				CeremonyDataDir:           filepath.Join(f.dataDir, "seal"),
+				CeremonyDataDir:           filepath.Join(f.Raft.DataDir, "seal"),
 				CeremonyCA:                ceremonyCA,
 				ServerCertPEM:             bundle.CertPEM,
 				ClientCACertPEM:           bundle.CACertPEM,
@@ -2266,23 +1534,23 @@ func runStart(f *startFlags) (err error) {
 				DEKKeyDir:                 f.dekKeyDir,
 				KeyWrapRegistry:           keyWrapInjection.registry,
 				KeyWrapProvider:           keyWrapInjection.provider,
-				ClusterTrustDomain:        f.clusterTrustDomain,
-				InvitationTTL:             f.invitationTTL,
-				InvitationRequireKeyPin:   f.invitationRequireKeyPin,
-				RegistrationMode:          f.registrationMode,
-				InvitationRedeemLimit:     f.invitationRedeemLimit,
-				MTLSBindingPolicy:         f.mtlsBindingPolicy,
-				SeparationOfDuties:        wiring.ResolveStrictSeparation(f.separationOfDuties),
+				ClusterTrustDomain:        f.Auth.ClusterTrustDomain,
+				InvitationTTL:             f.Auth.InvitationTTL,
+				InvitationRequireKeyPin:   f.Auth.InvitationRequireKeyPin,
+				RegistrationMode:          f.Auth.RegistrationMode,
+				InvitationRedeemLimit:     f.Auth.InvitationRedeemLimit,
+				MTLSBindingPolicy:         f.Auth.MTLSBindingPolicy,
+				SeparationOfDuties:        wiring.ResolveStrictSeparation(f.Auth.SeparationOfDuties),
 				PINBackend:                pinBackend,
 				Logger:                    slog.Default(),
-				EmbeddingConfig:           f.embeddingConfig,
-				RAGConfig:                 f.ragConfig,
-				ImportSession:             f.importSessionConfig,
-				Index:                     f.indexConfig,
-				TimeSeries:                f.timeSeriesConfig,
-				DefaultTenantQuotas:       f.tenantConfig.DefaultQuotas.ToQuotas(),
-				DefaultTenantEntitlements: f.tenantConfig.DefaultEntitlements.ToEntitlements(),
-				SignedInitTTL:             f.tenantConfig.SignedInitTTLDuration(),
+				EmbeddingConfig:           f.Embedding,
+				RAGConfig:                 f.RAG,
+				ImportSession:             f.ImportSession,
+				Index:                     f.Index,
+				TimeSeries:                f.TimeSeries,
+				DefaultTenantQuotas:       f.Tenant.DefaultQuotas.ToQuotas(),
+				DefaultTenantEntitlements: f.Tenant.DefaultEntitlements.ToEntitlements(),
+				SignedInitTTL:             f.Tenant.SignedInitTTLDuration(),
 				Encryptor:                 enc,
 				// Key A: in-memory bootstrap material (populated only when
 				// ca-key.pem still exists on disk this boot) for the built-in
@@ -2329,7 +1597,7 @@ func runStart(f *startFlags) (err error) {
 					_ = shutdownNode(nodeCloser)
 					return err
 				}
-				if err := confirmClusterCAPersisted(sigCtx, svcNode.ClusterCAProv, f.dataDir, len(bundle.CAKeyPEM) > 0); err != nil {
+				if err := confirmClusterCAPersisted(sigCtx, svcNode.ClusterCAProv, f.Raft.DataDir, len(bundle.CAKeyPEM) > 0); err != nil {
 					_ = svcNode.Stop(context.Background())
 					_ = shutdownNode(nodeCloser)
 					return err
@@ -2341,12 +1609,12 @@ func runStart(f *startFlags) (err error) {
 			// --cluster-join-enabled, the join listener and the join-token
 			// verb bound to one store. A BYO-TLS node starts no listener.
 			clusterJoin, err = lifecycle.StartClusterJoin(sigCtx, svcNode, lifecycle.ClusterJoinConfig{
-				Enabled:     f.clusterJoinEnabled,
-				ListenHost:  f.clusterJoinListenHost,
-				ListenPort:  f.clusterJoinListenPort,
-				AdminPort:   f.adminPort,
-				TrustDomain: f.clusterTrustDomain,
-				DataDir:     f.dataDir,
+				Enabled:     f.ClusterJoin.Enabled,
+				ListenHost:  f.ClusterJoin.ListenHost,
+				ListenPort:  f.ClusterJoin.ListenPort,
+				AdminPort:   f.Server.AdminPort,
+				TrustDomain: f.Auth.ClusterTrustDomain,
+				DataDir:     f.Raft.DataDir,
 				NodeCertPEM: bundle.CertPEM,
 				Logger:      slog.Default(),
 			})
@@ -2437,7 +1705,7 @@ func runStart(f *startFlags) (err error) {
 				advertising:     advertising,
 				tenant:          svcNode.Tenant,
 				fips:            fipsEnabled(),
-				configuredFloor: f.tenantConfig.IsolationPolicy,
+				configuredFloor: f.Tenant.IsolationPolicy,
 				wait:            preBootWait,
 			}).run(bootCtx); err != nil {
 				_ = shutdownNode(nodeCloser)
@@ -2493,9 +1761,9 @@ func runStart(f *startFlags) (err error) {
 			// CeremonyInitialize call (after the first already succeeded) into the
 			// admin-credential retry path rather than ceremony.ErrAlreadyInitialized.
 			if _, ok := service.CeremonyServiceCore(ceremonySvc); ok {
-				members, perr := parsePeers(f.peers)
+				members, perr := parsePeers(f.peers())
 				if perr != nil {
-					// f.peers is only ever "id=address" pairs under static
+					// f.peers() is only ever "id=address" pairs under static
 					// discovery (resolveStartFlags/buildHost's own earlier
 					// validation already refused an unparseable one THERE);
 					// any other discovery method (multicast, DNS, token) never
@@ -2503,13 +1771,13 @@ func runStart(f *startFlags) (err error) {
 					// expected and this leader check degrades to an empty
 					// membership map rather than aborting an otherwise-valid
 					// boot over a field this path does not own.
-					if f.discoveryMethod == "static" {
+					if f.Discovery.Method == "static" {
 						return perr
 					}
-					slog.Debug("ceremony leader-gate: --peers not in id=address form under non-static discovery; membership map empty", slog.String("error", perr.Error()))
+					slog.Debug("ceremony leader-gate: --raft-peers not in id=address form under non-static discovery; membership map empty", slog.String("error", perr.Error()))
 				}
 				leader := service.HostLeaderChecker{
-					Host: svcHost, ShardID: shard.ShardKV, ReplicaID: f.replicaID, Members: members,
+					Host: svcHost, ShardID: shard.ShardKV, ReplicaID: f.Raft.ReplicaID, Members: members,
 				}
 				ceremonySvc = service.ComposeCeremonyServiceWithAdminCredentialWiring(
 					ceremonySvc, svcNode.User, firstboot.UserCertBinder{Users: svcNode.User}, leader, awaitingAdminCredentialProbe)
@@ -2537,11 +1805,11 @@ func runStart(f *startFlags) (err error) {
 			// separation of duties; otherwise the config flag selects it. The
 			// value flows into both the first-boot role provisioning and the RBAC
 			// authorizer so seeding and enforcement agree.
-			strictSoD := wiring.ResolveStrictSeparation(f.separationOfDuties)
+			strictSoD := wiring.ResolveStrictSeparation(f.Auth.SeparationOfDuties)
 			slog.Info("RBAC posture resolved",
 				slog.Bool("separation_of_duties", strictSoD),
 				slog.Bool("fips140", fips140.Enabled()),
-				slog.Bool("config_separation_of_duties", f.separationOfDuties),
+				slog.Bool("config_separation_of_duties", f.Auth.SeparationOfDuties),
 			)
 			// When seal is enabled the system barrier has already been
 			// initialized+unsealed out-of-band (admin barrier API for passphrase, the
@@ -2557,7 +1825,7 @@ func runStart(f *startFlags) (err error) {
 			bootStrategy := bootstrap.StrategyPassphrase
 			if sealSub != nil {
 				bootBarriers = sealSub.BarrierRegistry
-				if f.sealConfig.Strategy == "shamir" {
+				if f.Seal.Strategy == "shamir" {
 					bootStrategy = bootstrap.StrategyShamir
 				}
 			}
@@ -2585,14 +1853,14 @@ func runStart(f *startFlags) (err error) {
 			// binding either way. "enrolled" -- the posture's own no-op value --
 			// is the correct, explicit choice for the auth-disabled case.
 			mtlsBindingPolicy := auth.MTLSBindingEnrolled
-			if f.authEnabled {
-				policy, perr := auth.ParseMTLSBindingPolicy(f.mtlsBindingPolicy)
+			if f.Auth.IsEnabled() {
+				policy, perr := auth.ParseMTLSBindingPolicy(f.Auth.MTLSBindingPolicy)
 				if perr != nil {
 					_ = shutdownNode(nodeCloser)
 					return &AuthBootstrapError{Step: "auth.mtls_binding_policy", Err: perr}
 				}
 				mtlsBindingPolicy = policy
-				opts, perr := lifecycle.UserStoreOptions(f.mtlsBindingPolicy, slog.Default())
+				opts, perr := lifecycle.UserStoreOptions(f.Auth.MTLSBindingPolicy, slog.Default())
 				if perr != nil {
 					_ = shutdownNode(nodeCloser)
 					return &AuthBootstrapError{Step: "auth.mtls_binding_policy", Err: perr}
@@ -2621,7 +1889,7 @@ func runStart(f *startFlags) (err error) {
 			// Record the resolved separation-of-duties posture in the
 			// replicated system record; a first recording or a change from
 			// the recorded posture leaves one compliance audit event (#1128).
-			if err := recordSeparationPostureAtStart(sigCtx, authKVSvc, complianceAudit, f.separationOfDuties); err != nil {
+			if err := recordSeparationPostureAtStart(sigCtx, authKVSvc, complianceAudit, f.Auth.SeparationOfDuties); err != nil {
 				_ = shutdownNode(nodeCloser)
 				if sigCtx.Err() != nil {
 					return nil
@@ -2641,8 +1909,8 @@ func runStart(f *startFlags) (err error) {
 			// Only enabled when --auth-enabled=true. The user and role stores are
 			// already initialized above and reused here.
 			var authResult *authBootstrapResult
-			if f.authEnabled {
-				authResult, err = bootstrapAuthEnforcement(sigCtx, mgmtResult, f.dataDir, rnode, complianceAudit, strictSoD, f.clusterTrustDomain, qrdbconfig.AuthABACConfig{Enabled: f.abacEnabled, PolicyDir: f.abacPolicyDir}, svcNode.CertProv, bundle.TrustPool(), svcNode.PendingAdmins, pendingAdminCompleter(svcNode), firstAdminPins(svcNode.BarrierInit), svcNode.CertTargets, f.revocationCacheTTL, f.auditFailurePolicy, f.mtlsBindingPolicy, awaitingAdminCredentialProbe, svcNode.Watch, f.unixPeerCredentials)
+			if f.Auth.IsEnabled() {
+				authResult, err = bootstrapAuthEnforcement(sigCtx, mgmtResult, f.Raft.DataDir, rnode, complianceAudit, strictSoD, f.Auth.ClusterTrustDomain, qrdbconfig.AuthABACConfig{Enabled: f.Auth.ABAC.Enabled, PolicyDir: f.Auth.ABAC.PolicyDir}, svcNode.CertProv, bundle.TrustPool(), svcNode.PendingAdmins, pendingAdminCompleter(svcNode), firstAdminPins(svcNode.BarrierInit), svcNode.CertTargets, f.Auth.RevocationCacheTTL, f.Auth.AuditFailurePolicy, f.Auth.MTLSBindingPolicy, awaitingAdminCredentialProbe, svcNode.Watch, f.Unix.PeerCredentialMappings())
 				if err != nil {
 					_ = shutdownNode(nodeCloser)
 					// Context cancellation from signal is a clean shutdown, not an error.
@@ -2747,20 +2015,20 @@ func runStart(f *startFlags) (err error) {
 				Logger:               slog.Default(),
 				Host:                 host,
 				Manager:              dbManager,
-				ReplicaID:            f.replicaID,
-				RaftAddr:             f.raftAddress,
+				ReplicaID:            f.Raft.ReplicaID,
+				RaftAddr:             f.Raft.RaftAddress,
 				SystemTenant:         tenantid.System,
 				PlacementStore:       svcNode.PlacementStore,
 				MultiplexLogDB:       f.walMux,
 				LeaderEvents:         f.leaderEvents,
 				FeatureGate:          featureGate,
 				ClusterSealer:        tenantSealer,
-				ImportSession:        f.importSessionConfig,
-				Index:                f.indexConfig,
-				TimeSeries:           f.timeSeriesConfig,
+				ImportSession:        f.ImportSession,
+				Index:                f.Index,
+				TimeSeries:           f.TimeSeries,
 				WatchHub:             watchHubOpts,
-				Raft:                 raftShardSettings(f),
-				Lease:                f.leaseConfig,
+				Raft:                 f.Raft,
+				Lease:                f.Lease,
 				VolumeNodeID:         nodeID,
 			})
 			if err != nil {
@@ -2778,7 +2046,7 @@ func runStart(f *startFlags) (err error) {
 			homesAttached := false
 			switch {
 			case standalone && barrierRegistry != nil:
-				homestorage.Set(svcNode, f.storageConfig)
+				homestorage.Set(svcNode, f.Storage)
 				homesAttached = lifecycle.AttachLocalTenantHomes(svcNode, barrierRegistry, tenantHostReg, mgmtResult.storeResolver)
 			case raftBackendReg != nil:
 				homesAttached = lifecycle.AttachTenantHomes(svcNode, raftBackendReg, mgmtResult.storeResolver)
@@ -2802,7 +2070,7 @@ func runStart(f *startFlags) (err error) {
 			// cluster sealing (featuregate.ClusterSeal); a raft node with no
 			// transport has no gate and seals node-locally.
 			if installsSealMonitor {
-				timing, terr := f.sealConfig.ClusterSealTiming()
+				timing, terr := f.Seal.ClusterSealTiming()
 				if terr != nil {
 					_ = shutdownNode(nodeCloser)
 					return terr
@@ -2817,8 +2085,8 @@ func runStart(f *startFlags) (err error) {
 					Databases:   svcNode.Database,
 					Membership:  host,
 					SystemShard: shard.ShardKV,
-					ReplicaID:   f.replicaID,
-					RaftAddress: f.raftAddress,
+					ReplicaID:   f.Raft.ReplicaID,
+					RaftAddress: f.Raft.RaftAddress,
 					Timing:      timing,
 					Streams:     clusterSeal.Streams(),
 					Logger:      slog.Default(),
@@ -2858,7 +2126,7 @@ func runStart(f *startFlags) (err error) {
 					Infra:       ti,
 					NodeID:      nodeID,
 					Membership:  membership,
-					ReplicaID:   f.replicaID,
+					ReplicaID:   f.Raft.ReplicaID,
 					Placements:  svcNode.PlacementStore,
 					StartAudit:  service.NewVolumeMoveAudit(complianceAudit, auditPolicy),
 					Transitions: service.NewVolumeMoveTransitionAudit(complianceAudit),
@@ -2902,10 +2170,10 @@ func runStart(f *startFlags) (err error) {
 			// delivers tenant keys through it. Configured peer admin URLs
 			// cover nodes sharing a host on distinct admin ports.
 			registry := lifecycle.NewPeerAdminRegistry(lifecycle.PeerAdminConfig{
-				RaftAddr:      f.raftAddress,
-				AdvertiseHost: f.advertiseHost,
-				AdminPort:     f.adminPort,
-				Peers:         f.peerAdminURLs,
+				RaftAddr:      f.Raft.RaftAddress,
+				AdvertiseHost: f.Server.AdvertiseHost,
+				AdminPort:     f.Server.AdminPort,
+				Peers:         lifecycle.PeerAdminURLMap(f.Auth.PeerAdminURLs),
 				Logger:        slog.Default(),
 			})
 
@@ -2939,9 +2207,9 @@ func runStart(f *startFlags) (err error) {
 				FeatureGate:   featureGate,
 				Barriers:      barrierRegistry,
 				DedicatedRaft: raftBackendReg != nil,
-				RaftAddr:      f.raftAddress,
+				RaftAddr:      f.Raft.RaftAddress,
 				PeerAdmin:     registry,
-				TrustDomain:   f.clusterTrustDomain,
+				TrustDomain:   f.Auth.ClusterTrustDomain,
 				CACertPool:    bundle.CACertPool,
 				Identity:      nodeIdentity,
 				Revocation:    ckRevocation,
@@ -2962,8 +2230,8 @@ func runStart(f *startFlags) (err error) {
 					sysMigrator, tenantHostReg, raftBackendReg, barrierRegistry, tenantSvcInst)
 				topology := service.NewHostTopologyProvider(raftbackend.New(host), svcNode.Rebalance)
 				ownerResolver := server.NewClusterOwnerResolver(
-					svcNode.PlacementStore, topology, shard.ShardKV, f.raftAddress)
-				localReplicaID := f.replicaID
+					svcNode.PlacementStore, topology, shard.ShardKV, f.Raft.RaftAddress)
+				localReplicaID := f.Raft.ReplicaID
 				isLeader := func() bool {
 					id, ok, lerr := host.LeaderID(shard.ShardKV)
 					return lerr == nil && ok && id == localReplicaID
@@ -2977,27 +2245,27 @@ func runStart(f *startFlags) (err error) {
 				if featureGate != nil {
 					coordOpts = append(coordOpts, clustermig.WithRollingSteps(func() bool {
 						return featureGate.Activated(featuregate.RollingMigration)
-					}, f.raftAddress))
+					}, f.Raft.RaftAddress))
 				}
 				coord := clustermig.NewCoordinator(svcNode.ClusterMigStore, ownerResolver,
 					isLeader, func() int64 { return time.Now().Unix() }, coordOpts...)
-				migCredentials := clustermig.NewLocalCredentials(f.sealConfig.MigrationCredentialsDir)
+				migCredentials := clustermig.NewLocalCredentials(f.Seal.MigrationCredentialsDir)
 				clusterMig = &clusterCoordinatorMigrator{
 					coord:       coord,
 					credentials: migCredentials,
-					self:        f.raftAddress,
+					self:        f.Raft.RaftAddress,
 					barrierReg:  barrierRegistry,
 					modeCheck:   tenantSvcInst,
 					leader:      host,
 					leaderShard: shard.ShardKV,
 				}
-				reconciler := clustermig.NewReconciler(svcNode.ClusterMigStore, f.raftAddress,
+				reconciler := clustermig.NewReconciler(svcNode.ClusterMigStore, f.Raft.RaftAddress,
 					&daemonLocalRecycler{migrator: localMig, barrierReg: barrierRegistry},
 					migCredentials,
 					func() int64 { return time.Now().Unix() }, slog.Default())
 				go runClusterMigReconciler(bootCtx, reconciler, coord, svcNode.ClusterMigStore)
 				slog.Info("cluster enable-encryption coordination enabled",
-					slog.String("node", f.raftAddress))
+					slog.String("node", f.Raft.RaftAddress))
 			}
 
 			// Build server configuration using the QRDB config type required by
@@ -3020,8 +2288,8 @@ func runStart(f *startFlags) (err error) {
 			// actually finished reading those fields), so an unsynchronized
 			// write here would race an unsynchronized read there
 			// (go-qrdb#591's review, item 3).
-			if !f.tlsClientAuthSet {
-				bundle.SetClientAuthMode(defaultListenerClientAuth(f.authEnabled, bundle))
+			if f.TLS.ClientAuth == "" {
+				bundle.SetClientAuthMode(defaultListenerClientAuth(f.Auth.IsEnabled(), bundle))
 			}
 
 			// Create and start the multi-protocol server.
@@ -3029,7 +2297,7 @@ func runStart(f *startFlags) (err error) {
 				server.WithLeaderForwarding(registry),
 				server.WithBatch(batchSvc),
 				server.WithTimeSeries(tsSvc),
-				server.WithDefaultRetention(f.timeSeriesConfig.DefaultRetentionDuration()),
+				server.WithDefaultRetention(f.TimeSeries.DefaultRetentionDuration()),
 				server.WithIndex(indexSvc),
 				server.WithVector(vectorSvc),
 				server.WithCollectionService(collectionSvc),
@@ -3083,7 +2351,7 @@ func runStart(f *startFlags) (err error) {
 				// leader only, so a cluster sweeps each database once per pass
 				// rather than once per replica.
 				if host != nil {
-					sweepReplicaID := f.replicaID
+					sweepReplicaID := f.Raft.ReplicaID
 					serverOpts = append(serverOpts, server.WithCollectionSweepLeader(func() bool {
 						id, ok, lerr := host.LeaderID(shard.ShardKV)
 						return lerr == nil && ok && id == sweepReplicaID
@@ -3146,10 +2414,10 @@ func runStart(f *startFlags) (err error) {
 			// (the KV leader may hold it sealed while another node serves
 			// it), every other tenant by the KV shard's Raft leader; this
 			// node sweeps everything when standalone.
-			if sweep, err := qrdbconfig.ParsePendingUserSweepInterval(f.pendingUserSweep); err == nil {
+			if sweep, err := qrdbconfig.ParsePendingUserSweepInterval(f.Auth.PendingUserSweepInterval); err == nil {
 				var pendingLeader func(context.Context, string) bool
 				if host != nil {
-					localReplicaID := f.replicaID
+					localReplicaID := f.Raft.ReplicaID
 					leadsSystem := func() bool {
 						id, ok, lerr := host.LeaderID(shard.ShardKV)
 						return lerr == nil && ok && id == localReplicaID
@@ -3264,7 +2532,7 @@ func runStart(f *startFlags) (err error) {
 			}
 			if svcNode.Credential != nil {
 				serverOpts = append(serverOpts, server.WithCredentialService(svcNode.Credential))
-				period, perr := f.sealConfig.CredentialRotationCheckPeriodDuration()
+				period, perr := f.Seal.CredentialRotationCheckPeriodDuration()
 				if perr != nil {
 					return perr
 				}
@@ -3412,7 +2680,7 @@ func runStart(f *startFlags) (err error) {
 				stopLeaseExpiry = lifecycle.StartLocalLeaseExpiry(bootCtx, lr, leaseSvc, slog.Default())
 				defer stopLeaseExpiry()
 			} else if leaseSvc != nil && host != nil {
-				expiryOpts, err := service.LeaseExpiryOptions(svcHost, shard.ShardKV, f.leaseConfig)
+				expiryOpts, err := service.LeaseExpiryOptions(svcHost, shard.ShardKV, f.Lease)
 				if err != nil {
 					stopMoveWorker()
 					_ = shutdownNode(nodeCloser)
@@ -3421,7 +2689,7 @@ func runStart(f *startFlags) (err error) {
 				go lr.RunExpiry(bootCtx, lease.DefaultExpiryInterval,
 					func() bool {
 						leaderID, ok, lerr := host.LeaderID(shard.ShardKV)
-						return lerr == nil && ok && leaderID == f.replicaID
+						return lerr == nil && ok && leaderID == f.Raft.ReplicaID
 					},
 					leaseSvc.Revoke,
 					slog.Default(),
@@ -3435,7 +2703,7 @@ func runStart(f *startFlags) (err error) {
 			// startReclaimSweeper.
 			var isSystemLeader func() bool
 			if host != nil {
-				isSystemLeader = systemShardLeader(host, f.replicaID)
+				isSystemLeader = systemShardLeader(host, f.Raft.ReplicaID)
 			}
 			startReclaimSweeper(bootCtx, svcNode.ReclaimSweeper, service.DefaultReclaimInterval, isSystemLeader, slog.Default())
 
@@ -3447,7 +2715,7 @@ func runStart(f *startFlags) (err error) {
 			// accumulator value (documented approximation). Skipped when the accountant
 			// or tenant service is absent.
 			if quotaAccountant != nil && tenantSvcInst != nil {
-				if rec := buildQuotaReconciler(quotaAccountant, tenantSvcInst, f.tenantConfig, barrierRegistry); rec != nil {
+				if rec := buildQuotaReconciler(quotaAccountant, tenantSvcInst, f.Tenant, barrierRegistry); rec != nil {
 					go rec.Run(bootCtx)
 					slog.Info("storage-quota reconciler started")
 				}
@@ -3460,11 +2728,11 @@ func runStart(f *startFlags) (err error) {
 			// that AND, on the leader, reconciles the Raft group as nodes join and
 			// leave; without it, the advertiser publishes the record alone.
 			var memberRecord memberRecordCloser
-			if f.dynamicMembership && standalone {
+			if f.Discovery.DynamicMembership && standalone {
 				slog.Warn("dynamic membership ignored: requires mode: raft")
 			}
 			switch {
-			case f.dynamicMembership && !standalone:
+			case f.Discovery.DynamicMembership && !standalone:
 				membershipMgr, mErr := startDynamicMembership(bootCtx, f, kvSvc, adminSvc, mvccSvc, leaseSvc, watchSvc, rnode, nodeSeal)
 				if mErr != nil {
 					srv.Stop()
@@ -3474,7 +2742,7 @@ func runStart(f *startFlags) (err error) {
 				}
 				memberRecord = membershipMgr
 				slog.Info("dynamic membership manager started",
-					"shard_id", f.shardID, "node_id", f.replicaID)
+					"shard_id", f.Raft.ShardID, "node_id", f.Raft.ReplicaID)
 				if dynamicMembershipStarted != nil {
 					dynamicMembershipStarted()
 				}
@@ -3721,126 +2989,37 @@ func buildQuotaReconciler(acct *quota.Accountant, tenantSvc tenant.TenantService
 	return rec
 }
 
-// buildServerConfig constructs a *qrdbconfig.Config from the parsed start
-// flags for use by the multi-protocol server orchestrator.
+// buildServerConfig returns the configuration the multi-protocol server serves
+// from. The daemon always serves TLS, with the certificates the tls section
+// names or those the node generated.
 func buildServerConfig(f *startFlags) (*qrdbconfig.Config, error) {
 	// Fail closed on an absent bind host rather than let net.Listen read ""
 	// as "every interface". See MissingBindHostError for why silence is the
 	// wrong answer here.
-	if f.host == "" {
+	if f.Server.Host == "" {
 		return nil, &MissingBindHostError{}
 	}
-	return &qrdbconfig.Config{
-		Mode: f.mode,
-		Server: qrdbconfig.ServerConfig{
-			AdminPort: f.adminPort,
-			GRPCPort:  f.grpcPort,
-			QUICPort:  f.quicPort,
-			MySQLPort: f.mysqlPort,
-			PgSQLPort: f.pgsqlPort,
-			// The resolved bind host, not a literal. Every listener the
-			// orchestrator opens joins it with its port, so server.host,
-			// QRDB_SERVER_HOST and --host reach all of them (go-qrdb#167:
-			// this line used to discard all three).
-			Host:    f.host,
-			GRPCWeb: f.grpcWeb,
-		},
-		CORS:      f.cors,
-		Transport: f.transport,
-		Protocols: qrdbconfig.ProtocolsConfig{
-			REST:       f.enableREST,
-			GRPC:       f.enableGRPC,
-			QUIC:       f.enableQUIC,
-			HTTP3:      qrdbconfig.BoolPtr(!f.disableHTTP3),
-			Unix:       f.enableUnix,
-			MCP:        f.enableMCP,
-			MySQL:      f.enableMySQL,
-			PostgreSQL: f.enablePgSQL,
-		},
-		Unix: qrdbconfig.UnixConfig{
-			SocketPath: f.unixSocketPath,
-		},
-		MCP: qrdbconfig.MCPConfig{
-			Port:     f.mcpPort,
-			Endpoint: f.mcpEndpoint,
-		},
-		Auth: qrdbconfig.AuthConfig{
-			Enabled: qrdbconfig.BoolPtr(f.authEnabled),
-		},
-		SQL: qrdbconfig.SQLConfig{
-			DefaultDatabase: f.sqlDatabase,
-		},
-		Raft: qrdbconfig.RaftConfig{
-			DataDir:              f.dataDir,
-			DeploymentID:         f.deploymentID,
-			ShardID:              f.shardID,
-			ReplicaID:            f.replicaID,
-			RaftAddress:          f.raftAddress,
-			ListenAddress:        f.listen,
-			SMType:               f.smType,
-			MaxInMemLogSize:      f.maxInMemLogSize,
-			MaxTotalInMemLogSize: f.maxTotalInMemLogSize,
-			SnapshotEntries:      f.snapshotEntries,
-			CompactionOverhead:   f.compactionOverhead,
-			Join:                 f.join,
-		},
-		TLS: qrdbconfig.TLSConfig{
-			Enabled:    true,
-			CAFile:     f.tlsCAFile,
-			CertFile:   f.tlsCertFile,
-			KeyFile:    f.tlsKeyFile,
-			ClientAuth: f.tlsClientAuth,
-		},
-		Logging: qrdbconfig.LoggingConfig{
-			Level:  f.logLevel,
-			Format: f.logFormat,
-		},
-		Discovery: qrdbconfig.DiscoveryConfig{
-			Method:                 f.discoveryMethod,
-			MulticastSecret:        f.multicastSecret,
-			MulticastGroup:         f.multicastGroup,
-			DNSDomain:              f.dnsDomain,
-			DNSService:             f.dnsService,
-			DNSProto:               f.dnsProto,
-			TokenEndpoint:          f.discoveryEndpoint,
-			Token:                  f.discoveryToken,
-			TokenClusterSize:       f.discoveryClusterSize,
-			AllowInsecureTokenHTTP: f.discoveryInsecure,
-			MinPeers:               f.clusterMinPeers,
-			DynamicMembership:      f.dynamicMembership,
-		},
-	}, nil
+	served := f.Config
+	served.TLS.Enabled = true
+	return &served, nil
 }
 
 // nodeCapabilities computes the capability profile this node reports, from the
-// same start flags the node is built from. The server config carries none of
-// the sections set below, so each one EffectiveCapabilities reads is added
-// here: without it the report describes a node other than this one.
+// same configuration the node is built from.
 func nodeCapabilities(f *startFlags) (capabilities.Capabilities, error) {
 	cfg, err := buildServerConfig(f)
 	if err != nil {
 		return capabilities.Capabilities{}, err
 	}
-	// The at-rest report reads the seal posture and the standalone backend
-	// (databases[0]).
-	cfg.Seal = f.sealConfig
-	cfg.Databases = f.databases
-	// RAG is reported from the providers buildEmbeddingAndRAG builds it from,
-	// mvcc, lease and watch (and lock, which needs the last two) from their
-	// enabled keys.
-	cfg.Embedding = f.embeddingConfig
-	cfg.MVCC = f.mvccConfig
-	cfg.Watch = f.watchConfig
-	cfg.Lease = f.leaseConfig
 	profile := cfg.EffectiveCapabilities()
 	if cfg.IsStandalone() {
 		return profile, nil
 	}
 	// A raft node serves what its state machine serves: the report names the
-	// real --sm, not every feature the binary could serve on some other one.
-	profile, err = statemachine.NarrowCapabilities(profile, f.smType, f.smBackend)
+	// real --raft-sm-type, not every feature the binary could serve on some other one.
+	profile, err = statemachine.NarrowCapabilities(profile, f.Raft.SMType, f.Raft.SMBackend)
 	if err != nil {
-		return capabilities.Capabilities{}, &UnknownSMError{Name: f.smType}
+		return capabilities.Capabilities{}, &UnknownSMError{Name: f.Raft.SMType}
 	}
 	return profile, nil
 }
@@ -3851,14 +3030,14 @@ func nodeCapabilities(f *startFlags) (capabilities.Capabilities, error) {
 // multi-node clusters (nil for single-node which uses WithoutTransport).
 func initializeNode(ctx context.Context, f *startFlags, bundle *TLSBundle, complianceAudit audit.AuditLogger, auditPolicy audit.FailurePolicy) (*quicraft.Host, error) {
 	slog.Info("starting qrdbd node",
-		"listen", f.listen,
-		"raft_address", f.raftAddress,
-		"data_dir", f.dataDir,
-		"shard_id", f.shardID,
-		"replica_id", f.replicaID,
-		"sm", f.smType,
-		"sm_backend", f.smBackend,
-		"discovery", f.discoveryMethod,
+		"listen", f.Raft.ListenAddress,
+		"raft_address", f.Raft.RaftAddress,
+		"data_dir", f.Raft.DataDir,
+		"shard_id", f.Raft.ShardID,
+		"replica_id", f.Raft.ReplicaID,
+		"sm", f.Raft.SMType,
+		"sm_backend", f.Raft.SMBackend,
+		"discovery", f.Discovery.Method,
 	)
 
 	// A binary that lacks a feature this node has seen activated refuses
@@ -3867,7 +3046,7 @@ func initializeNode(ctx context.Context, f *startFlags, bundle *TLSBundle, compl
 	// and the replica would diverge (featuregate.LedgerFile). A standalone
 	// node then records every feature it supports as activated, so an older
 	// binary refuses its data directory the same way (checkFeatureLedger).
-	if err := checkFeatureLedger(f.dataDir, isSingleNode(f)); err != nil {
+	if err := checkFeatureLedger(f.Raft.DataDir, isSingleNode(f)); err != nil {
 		return nil, err
 	}
 
@@ -3880,8 +3059,8 @@ func initializeNode(ctx context.Context, f *startFlags, bundle *TLSBundle, compl
 	createFn := f.createFn
 	if createFn == nil {
 		var err error
-		createFn, err = resolveCreateFunc(f.smType, f.smBackend,
-			statemachine.StorageConfig{Root: f.dataDir, Kind: f.smStorage})
+		createFn, err = resolveCreateFunc(f.Raft.SMType, f.Raft.SMBackend,
+			statemachine.StorageConfig{Root: f.Raft.DataDir, Kind: f.Raft.SMStorage})
 		if err != nil {
 			return nil, err
 		}
@@ -3890,18 +3069,18 @@ func initializeNode(ctx context.Context, f *startFlags, bundle *TLSBundle, compl
 	// Validate peers early for static multi-node clusters so that
 	// PeerParseError surfaces before transport initialization which
 	// requires mTLS and would produce a less helpful error.
-	if f.discoveryMethod == "static" && !isSingleNode(f) {
-		if _, err := parsePeers(f.peers); err != nil {
+	if f.Discovery.Method == "static" && !isSingleNode(f) {
+		if _, err := parsePeers(f.peers()); err != nil {
 			return nil, err
 		}
 	}
 	// A multi-node Raft transport cannot use a kernel-assigned port: it is
 	// advertised to peers as configured (go-qrdb#374).
 	if !isSingleNode(f) {
-		if err := cluster.CheckRaftTransportPort("--raft-address", f.raftAddress); err != nil {
+		if err := cluster.CheckRaftTransportPort("raft.raft_address", f.Raft.RaftAddress); err != nil {
 			return nil, err
 		}
-		if err := cluster.CheckRaftTransportPort("--listen", f.listen); err != nil {
+		if err := cluster.CheckRaftTransportPort("raft.listen_address", f.Raft.ListenAddress); err != nil {
 			return nil, err
 		}
 	}
@@ -3977,8 +3156,8 @@ func initializeNode(ctx context.Context, f *startFlags, bundle *TLSBundle, compl
 	}
 	if identity := host.NodeIdentity(); identity != "" {
 		// Safe to log: a hash of a public key. It is the value every other
-		// replica needs in its --member-identities for this one.
-		slog.Info("raft member identity", "replica_id", f.replicaID, "identity", identity)
+		// replica needs in its --raft-member-identities for this one.
+		slog.Info("raft member identity", "replica_id", f.Raft.ReplicaID, "identity", identity)
 	}
 
 	// Build shard configuration.
@@ -4013,23 +3192,7 @@ func initializeNode(ctx context.Context, f *startFlags, bundle *TLSBundle, compl
 // with no explicit advertise host publishes nothing rather than an address no
 // peer can dial.
 func advertisedAPIEndpoints(f *startFlags) (map[cluster.APIProtocol]string, error) {
-	cfg := &qrdbconfig.Config{
-		Server: qrdbconfig.ServerConfig{
-			AdvertiseHost: f.advertiseHost,
-			AdminPort:     f.adminPort,
-			GRPCPort:      f.grpcPort,
-			QUICPort:      f.quicPort,
-		},
-		Protocols: qrdbconfig.ProtocolsConfig{
-			REST: f.enableREST,
-			GRPC: f.enableGRPC,
-			QUIC: f.enableQUIC,
-			MCP:  f.enableMCP,
-		},
-		MCP:  qrdbconfig.MCPConfig{Port: f.mcpPort},
-		Raft: qrdbconfig.RaftConfig{RaftAddress: f.raftAddress},
-	}
-	return cluster.AdvertisedAPIEndpoints(cfg)
+	return cluster.AdvertisedAPIEndpoints(&f.Config)
 }
 
 // startDynamicMembership builds an in-process (embedded) qrdb SDK client over
@@ -4053,7 +3216,7 @@ func startDynamicMembership(
 		return nil, err
 	}
 
-	minPeers := f.clusterMinPeers
+	minPeers := f.Discovery.MinPeers
 	if minPeers <= 0 {
 		minPeers = 3
 	}
@@ -4066,8 +3229,8 @@ func startDynamicMembership(
 		// Features: a node that registers here before it is a member is admitted
 		// only if it advertises what the cluster's groups use (see
 		// featuregate.Gate.AdmitReplica).
-		cluster.Member{NodeID: f.replicaID, Address: f.raftAddress, APIEndpoints: endpoints, Features: featuregate.SupportedNames(), ReleaseVersion: release.Version()},
-		f.shardID,
+		cluster.Member{NodeID: f.Raft.ReplicaID, Address: f.Raft.RaftAddress, APIEndpoints: endpoints, Features: featuregate.SupportedNames(), ReleaseVersion: release.Version()},
+		f.Raft.ShardID,
 		cluster.MembershipConfig{MinQuorum: cluster.QuorumSize(minPeers)},
 		cluster.WithMembershipSealProbe(nodeSeal),
 	)
@@ -4142,7 +3305,7 @@ func startNodeAdvertiser(
 	if err != nil {
 		return nil, err
 	}
-	self := cluster.Member{NodeID: f.replicaID, Address: f.raftAddress, APIEndpoints: endpoints, Features: featuregate.SupportedNames(), ReleaseVersion: release.Version()}
+	self := cluster.Member{NodeID: f.Raft.ReplicaID, Address: f.Raft.RaftAddress, APIEndpoints: endpoints, Features: featuregate.SupportedNames(), ReleaseVersion: release.Version()}
 	pctx, cancel := context.WithCancel(ctx)
 	p := &memberRecordPublisher{cancel: cancel, done: make(chan struct{})}
 	go func() {
@@ -4164,13 +3327,13 @@ func startNodeAdvertiser(
 			}
 			if serr == nil {
 				p.adv.Store(adv)
-				slog.Info("member record published", "node_id", f.replicaID)
+				slog.Info("member record published", "node_id", f.Raft.ReplicaID)
 				return
 			}
 			_ = adv.Close()
 			if now := time.Now(); now.Sub(lastReport) >= server.StartupWaitReportInterval {
 				lastReport = now
-				slog.Warn("member record still waiting to publish", "node_id", f.replicaID,
+				slog.Warn("member record still waiting to publish", "node_id", f.Raft.ReplicaID,
 					"attempts", attempts, "elapsed", now.Sub(start), slog.Any("error", serr))
 			}
 			select {
@@ -4241,13 +3404,13 @@ func shutdownNode(node io.Closer) error {
 	return nil
 }
 
-// buildSMCreateFunc builds the raft state machine factory for --sm with the
+// buildSMCreateFunc builds the raft state machine factory for --raft-sm-type with the
 // node's subsystems and at-rest encryptor. "mvcc" and "pebble" are composed
 // here with the lessor, the replicated audit chain, watch hub and
 // time-series storage, and with store.WithEncryptor, which wraps every
 // Pebble file the state machine creates (sstables, WAL, manifest, snapshots)
 // in the barrier-driven encfs. Every other type resolves from the registry
-// over the data dir and --sm-storage, carrying the same encryptor: pebble and
+// over the data dir and --raft-sm-storage, carrying the same encryptor: pebble and
 // file storage are opened on that encfs too, and memory storage persists
 // nothing.
 //
@@ -4268,7 +3431,7 @@ func shutdownNode(node io.Closer) error {
 // and the feature gate are lease-backed, so it could not form a cluster.
 func buildSMCreateFunc(f *startFlags, enc *atrest.Encryptor, lr *lease.Lessor, hub *watch.Hub) (sm.CreateFunc, error) {
 	pebbleOpts := []store.Option{store.WithEncryptor(enc)}
-	switch f.smType {
+	switch f.Raft.SMType {
 	case "mvcc":
 		return store.NewMVCCCreateFuncWith(pebbleOpts,
 			store.WithLessor(lr),
@@ -4286,8 +3449,8 @@ func buildSMCreateFunc(f *startFlags, enc *atrest.Encryptor, lr *lease.Lessor, h
 			},
 		), nil
 	default:
-		return resolveCreateFunc(f.smType, f.smBackend,
-			statemachine.StorageConfig{Root: f.dataDir, Kind: f.smStorage, Encryptor: enc},
+		return resolveCreateFunc(f.Raft.SMType, f.Raft.SMBackend,
+			statemachine.StorageConfig{Root: f.Raft.DataDir, Kind: f.Raft.SMStorage, Encryptor: enc},
 			statemachine.WithKVLessor(lr))
 	}
 }
@@ -4309,7 +3472,7 @@ func buildSMCreateFunc(f *startFlags, enc *atrest.Encryptor, lr *lease.Lessor, h
 // restarted system shard writing to a hub the running WatchService no
 // longer reads and granting leases the expiry loop never sweeps.
 //
-// The build is probed once here so a refusal (an unknown --sm, a type that
+// The build is probed once here so a refusal (an unknown --raft-sm-type, a type that
 // cannot carry leases) surfaces at startup; the per-shard build then cannot
 // fail for the same flags.
 func buildAdminShardCreateFunc(f *startFlags, enc *atrest.Encryptor, hubOpts []watch.HubOption, systemShardID uint64, systemCreateFn sm.CreateFunc) (sm.CreateFunc, error) {
@@ -4338,10 +3501,10 @@ func buildAdminShardCreateFunc(f *startFlags, enc *atrest.Encryptor, hubOpts []w
 
 // resolveCreateFunc looks up the state machine factory by type and optional
 // backend in the centralized statemachine.Registry, building a
-// storage-generic state machine over sc (the data dir and --sm-storage), and
+// storage-generic state machine over sc (the data dir and --raft-sm-storage), and
 // translates the registry's refusals into this command's errors: an
-// unregistered combination is UnknownSMError, an unknown --sm-storage is
-// UnknownSMStorageError, and a non-pebble --sm-storage for a state machine
+// unregistered combination is UnknownSMError, an unknown --raft-sm-storage is
+// UnknownSMStorageError, and a non-pebble --raft-sm-storage for a state machine
 // that carries its own storage is SMStorageTypeMismatchError. Which types are
 // storage-generic is the registry's answer (Descriptor.StorageGeneric), not a
 // list kept here.
@@ -4373,22 +3536,22 @@ func resolveCreateFunc(smType, smBackend string, sc statemachine.StorageConfig, 
 // When mtls is non-nil it is attached to the TransportConfig for QUIC
 // transport mTLS.
 func buildHostConfig(f *startFlags, mtls *quicraftconfig.MTLSConfig) quicraftconfig.HostConfig {
-	walDir := filepath.Join(f.dataDir, "wal")
-	nodeHostDir := filepath.Join(f.dataDir, "nodehost")
+	walDir := filepath.Join(f.Raft.DataDir, "wal")
+	nodeHostDir := filepath.Join(f.Raft.DataDir, "nodehost")
 
 	hc := quicraftconfig.HostConfig{
 		WALDir:               walDir,
 		NodeHostDir:          nodeHostDir,
-		RaftAddress:          f.raftAddress,
-		ListenAddress:        f.listen,
-		DeploymentID:         f.deploymentID,
-		MaxTotalInMemLogSize: f.maxTotalInMemLogSize,
+		RaftAddress:          f.Raft.RaftAddress,
+		ListenAddress:        f.Raft.ListenAddress,
+		DeploymentID:         f.Raft.DeploymentID,
+		MaxTotalInMemLogSize: f.Raft.MaxTotalInMemLogSize,
 		TransportConfig: quicraftconfig.TransportConfig{
 			MTLSConfig: mtls,
 		},
 		LogConfig: quicraftconfig.LogConfig{
-			Format: quicraftconfig.LogFormat(f.logFormat),
-			Level:  quicraftconfig.LogLevel(f.logLevel),
+			Format: quicraftconfig.LogFormat(f.Logging.Format),
+			Level:  quicraftconfig.LogLevel(f.Logging.Level),
 		},
 	}
 
@@ -4402,36 +3565,23 @@ func buildHostConfig(f *startFlags, mtls *quicraftconfig.MTLSConfig) quicraftcon
 	return hc
 }
 
-// raftShardSettings returns the per-shard settings of the "raft" section as
-// the start flags resolved them. Every shard the daemon starts takes them
-// through shardconfig.FromRaft: the system shard and each tenant's.
-func raftShardSettings(f *startFlags) qrdbconfig.RaftConfig {
-	return qrdbconfig.RaftConfig{
-		SnapshotEntries:    f.snapshotEntries,
-		CompactionOverhead: f.compactionOverhead,
-		MaxInMemLogSize:    f.maxInMemLogSize,
-		LeaseRead:          qrdbconfig.BoolPtr(f.leaseRead),
-		CheckQuorum:        qrdbconfig.BoolPtr(f.checkQuorum),
-	}
-}
-
 // buildShardConfig constructs a shard Config from the parsed start flags.
 func buildShardConfig(f *startFlags) quicraftconfig.Config {
-	cfg := shardconfig.FromRaft(raftShardSettings(f))
-	cfg.ShardID = f.shardID
-	cfg.ReplicaID = f.replicaID
+	cfg := shardconfig.FromRaft(f.Raft)
+	cfg.ShardID = f.Raft.ShardID
+	cfg.ReplicaID = f.Raft.ReplicaID
 
 	// No peer can reach a transport-less host, so a single-node daemon's
 	// system shard can never grow its voting membership and its quorum is
 	// permanently itself. See cluster.SingleNodeElectionRTT.
 	//
-	// --join is excluded even though it cannot succeed without a transport:
+	// --raft-join is excluded even though it cannot succeed without a transport:
 	// the shorter election timeout is sound only for a shard that is
 	// single-node by intent, and a misconfiguration must not be what grants
 	// it. Dedicated per-database shards started later on this same host by
 	// RaftBackendFactory keep the go-quicraft default — that factory's host
 	// may be clustered, and the exemption is not sound there.
-	if isSingleNode(f) && !f.join {
+	if isSingleNode(f) && !f.Raft.Join {
 		cluster.ApplyTransportlessShardTuning(&cfg)
 	}
 	return cfg
@@ -4445,12 +3595,12 @@ func buildShardConfig(f *startFlags) quicraftconfig.Config {
 // additional shard the factory opens gets its own lessor and watch hub,
 // because Lessor.Restore replaces the whole lease table, so a shared lessor
 // would let a new shard's open wipe the system shard's leases; a restart of
-// the system shard itself (f.shardID) goes to the system shard's f.createFn,
+// the system shard itself (f.Raft.ShardID) goes to the system shard's f.createFn,
 // so it keeps the node's shared lessor and watch hub (see
 // buildAdminShardCreateFunc). A standalone node
 // gets neither: its LocalBackend refuses StartShard itself.
 func adminShardDefaults(f *startFlags) (sm.CreateFunc, quicraftconfig.Config) {
-	if f.mode == capabilities.ModeStandalone || f.adminCreateFn == nil {
+	if f.Mode == capabilities.ModeStandalone || f.adminCreateFn == nil {
 		return nil, quicraftconfig.Config{}
 	}
 	return f.adminCreateFn, buildShardConfig(f)
@@ -4458,16 +3608,16 @@ func adminShardDefaults(f *startFlags) (sm.CreateFunc, quicraftconfig.Config) {
 
 // startShard starts the Raft shard using the configured discovery method.
 func startShard(ctx context.Context, f *startFlags, node raftNode, createFn sm.CreateFunc, shardCfg quicraftconfig.Config) error {
-	if f.discoveryMethod == "static" {
+	if f.Discovery.Method == "static" {
 		return startShardStatic(f, node, createFn, shardCfg)
 	}
 	return startShardWithBootstrap(ctx, f, node, createFn, shardCfg)
 }
 
 // startShardStatic starts a shard with static discovery by parsing the
-// --peers flag directly into a member map.
+// --raft-peers flag directly into a member map.
 func startShardStatic(f *startFlags, node raftNode, createFn sm.CreateFunc, shardCfg quicraftconfig.Config) error {
-	members, err := parsePeers(f.peers)
+	members, err := parsePeers(f.peers())
 	if err != nil {
 		return err
 	}
@@ -4477,11 +3627,11 @@ func startShardStatic(f *startFlags, node raftNode, createFn sm.CreateFunc, shar
 	}
 
 	slog.Info("starting shard with static peers",
-		"shard_id", f.shardID,
+		"shard_id", f.Raft.ShardID,
 		"members", len(members),
 	)
 
-	return node.StartShard(members, f.join, createFn, shardCfg)
+	return node.StartShard(members, f.Raft.Join, createFn, shardCfg)
 }
 
 // startShardWithBootstrap starts a shard using the cluster bootstrap
@@ -4490,11 +3640,11 @@ func startShardStatic(f *startFlags, node raftNode, createFn sm.CreateFunc, shar
 // daemon only supplies its flags as cluster.Options.
 func startShardWithBootstrap(ctx context.Context, f *startFlags, node raftNode, createFn sm.CreateFunc, shardCfg quicraftconfig.Config) error {
 	slog.Info("bootstrapping shard",
-		"shard_id", f.shardID,
-		"discovery", f.discoveryMethod,
+		"shard_id", f.Raft.ShardID,
+		"discovery", f.Discovery.Method,
 	)
 
-	return cluster.BootstrapShard(ctx, node, f.clusterOptions(), f.shardID, createFn, shardCfg)
+	return cluster.BootstrapShard(ctx, node, f.clusterOptions(), f.Raft.ShardID, createFn, shardCfg)
 }
 
 // parsePeers parses a slice of "id=address" strings into a member map. It
@@ -4510,7 +3660,7 @@ func parsePeers(peers []string) (map[uint64]string, error) {
 // yields an empty map rather than propagating the error: the volume-pool-
 // health ReplicaFilter is optional (see BuildServices' own guard,
 // len(infra.RaftAddrToNodeID) > 0), not a boot-blocking dependency, and
-// --peers is validated elsewhere in the boot sequence regardless.
+// --raft-peers is validated elsewhere in the boot sequence regardless.
 func raftAddrToNodeIDMap(peers []string) map[string]string {
 	members, err := parsePeers(peers)
 	if err != nil {
@@ -4537,7 +3687,7 @@ func isSingleNode(f *startFlags) bool {
 // is the one every replica later admitted to the shard authorizes it by, and
 // a founder committed with no identity is refused as missing_identity by the
 // first member it adds. A multi-node member also takes every other replica's
-// identity from --member-identities, and a node that joined takes those the
+// identity from --raft-member-identities, and a node that joined takes those the
 // signing member sent with its certificate for the replicas that flag does not
 // name; a single node has no other member to name, so it seeds its own alone.
 func resolveMemberIdentities(f *startFlags, bundle *TLSBundle) (map[uint64]string, error) {
@@ -4549,13 +3699,13 @@ func resolveMemberIdentities(f *startFlags, bundle *TLSBundle) (map[uint64]strin
 		if len(selfCert) == 0 {
 			return nil, nil
 		}
-		return cluster.ResolveMemberIdentities(nil, f.replicaID, selfCert)
+		return cluster.ResolveMemberIdentities(nil, f.Raft.ReplicaID, selfCert)
 	}
-	identities, err := cluster.ResolveMemberIdentities(f.memberIdentities, f.replicaID, selfCert)
+	identities, err := cluster.ResolveMemberIdentities(f.memberIdentities(), f.Raft.ReplicaID, selfCert)
 	if err != nil {
 		return nil, err
 	}
-	if err := clusterenroll.AddJoinedMemberIdentities(f.dataDir, identities); err != nil {
+	if err := clusterenroll.AddJoinedMemberIdentities(f.Raft.DataDir, identities); err != nil {
 		return nil, err
 	}
 	return identities, nil
@@ -5710,7 +4860,7 @@ func isNotLeader(err error) bool {
 // requireGuardedBatch refuses to start a node whose state machine cannot
 // evaluate a guarded batch, asking it with kvstore.ProbeGuardedBatch.
 //
-// Three answers end the start: "unsupported" (the --sm type has no
+// Three answers end the start: "unsupported" (the --raft-sm-type type has no
 // MVCC/transaction subsystem), and any inconclusive failure other than
 // NotLeader — the caller has already waited for a leader, so a missing one
 // is not the explanation.
@@ -5730,7 +4880,7 @@ func requireGuardedBatch(ctx context.Context, guarded kvstore.MultiGuardedBatchK
 	case err != nil:
 		return &AuthBootstrapError{Step: "guarded batch capability probe", Err: err}
 	case !capable:
-		return &AuthBootstrapError{Step: "atomic role/user creation requires an --sm state machine with transaction support", Err: kvstore.ErrAtomicWriteUnsupported}
+		return &AuthBootstrapError{Step: "atomic role/user creation requires an --raft-sm-type state machine with transaction support", Err: kvstore.ErrAtomicWriteUnsupported}
 	}
 	return nil
 }

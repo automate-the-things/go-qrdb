@@ -30,14 +30,14 @@ const argvHelperMode = "argv"
 // is left unset (cmd/qrdbd/start.go, clusterenroll.DefaultJoinPort and the
 // mysql/pgsql flag files). A harnessed daemon must never be handed one.
 var productionPortDefaults = map[string]int{
-	"--admin-port":               63002,
-	"--grpc-port":                63003,
-	"--quic-port":                63004,
+	"--server-admin-port":        63002,
+	"--server-grpc-port":         63003,
+	"--server-quic-port":         63004,
 	"--mcp-port":                 63005,
 	"--bootstrap-noise-port":     63006,
 	"--cluster-join-listen-port": 63007,
-	"--mysql-port":               3306,
-	"--pgsql-port":               5432,
+	"--server-mysql-port":        3306,
+	"--server-pgsql-port":        5432,
 }
 
 // flagValues returns every value args gives flag, in either form.
@@ -92,7 +92,7 @@ func TestReserveListenerPortsCoversEveryProductionDefault(t *testing.T) {
 // fixed default cannot slip back into a harnessed run.
 func TestStartLaunchesDaemonWithReservedPorts(t *testing.T) {
 	t.Setenv(helperEnv, argvHelperMode)
-	args := []string{"start", "--data-dir", t.TempDir()}
+	args := []string{"start", "--raft-data-dir", t.TempDir()}
 	for _, l := range defaultPortListeners {
 		if l.enabledBy != "" {
 			args = append(args, l.enabledBy)

@@ -46,14 +46,17 @@ import (
 func TestInitSealSubsystem_InvalidCredentialStrategy_Error(t *testing.T) {
 	dir := t.TempDir()
 
-	f := &startFlags{
-		dataDir:      dir,
-		deploymentID: 1,
-		sealConfig: qrdbconfig.SealConfig{
+	f := &startFlags{Config: qrdbconfig.Config{
+		Seal: qrdbconfig.SealConfig{
 			Strategy:           "",
 			CredentialStrategy: "no-such-strategy", // will fail NewCredentialService
 		},
-	}
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:      dir,
+			DeploymentID: 1,
+		},
+		Auth: qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	_, err := initSealSubsystem(f, context.Background(), nil)
 	require.Error(t, err)
@@ -75,11 +78,14 @@ func TestInitSealSubsystem_CanceledContextOnList(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	f := &startFlags{
-		dataDir:      dir,
-		deploymentID: 1,
-		sealConfig:   qrdbconfig.SealConfig{Strategy: ""},
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Seal: qrdbconfig.SealConfig{Strategy: ""},
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:      dir,
+			DeploymentID: 1,
+		},
+		Auth: qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	sub, err := initSealSubsystem(f, ctx, nil)
 	require.NoError(t, err)
@@ -99,14 +105,17 @@ func TestInitSealSubsystem_CanceledContextOnList(t *testing.T) {
 func TestInitSealSubsystem_ManualCredentialStrategy(t *testing.T) {
 	dir := t.TempDir()
 
-	f := &startFlags{
-		dataDir:      dir,
-		deploymentID: 1,
-		sealConfig: qrdbconfig.SealConfig{
+	f := &startFlags{Config: qrdbconfig.Config{
+		Seal: qrdbconfig.SealConfig{
 			Strategy:           "",
 			CredentialStrategy: "manual",
 		},
-	}
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:      dir,
+			DeploymentID: 1,
+		},
+		Auth: qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	sub, err := initSealSubsystem(f, context.Background(), nil)
 	require.NoError(t, err)
@@ -126,11 +135,14 @@ func TestRunFirstBoot_WithBarriers_AdminAlreadyExists(t *testing.T) {
 	dir := t.TempDir()
 
 	// Build a real seal subsystem to get a valid BarrierRegistry.
-	f := &startFlags{
-		dataDir:      dir,
-		deploymentID: 1,
-		sealConfig:   qrdbconfig.SealConfig{Strategy: ""},
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Seal: qrdbconfig.SealConfig{Strategy: ""},
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:      dir,
+			DeploymentID: 1,
+		},
+		Auth: qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 	sub, err := initSealSubsystem(f, context.Background(), nil)
 	require.NoError(t, err)
 	defer func() { _ = sub.Close() }()
@@ -168,11 +180,14 @@ func TestRunFirstBoot_WithBarriers_AdminAlreadyExists(t *testing.T) {
 func TestRunFirstBoot_WithBarriers_FreshBoot_ThenFirstBootError(t *testing.T) {
 	dir := t.TempDir()
 
-	f := &startFlags{
-		dataDir:      dir,
-		deploymentID: 1,
-		sealConfig:   qrdbconfig.SealConfig{Strategy: ""},
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Seal: qrdbconfig.SealConfig{Strategy: ""},
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:      dir,
+			DeploymentID: 1,
+		},
+		Auth: qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 	sub, err := initSealSubsystem(f, context.Background(), nil)
 	require.NoError(t, err)
 	defer func() { _ = sub.Close() }()
@@ -368,7 +383,7 @@ func TestInit_MVCCFactoryClosure_InvokedWhenResolved(t *testing.T) {
 func TestSQLDatabaseConfig_KeepsNameAndProtocols(t *testing.T) {
 	for _, sm := range []string{"memory", "concurrent", "mvcc"} {
 		t.Run(sm, func(t *testing.T) {
-			cfg := sqlDatabaseConfig(&startFlags{smType: sm, sqlDatabase: "memsqldb", enableMySQL: true, enablePgSQL: true})
+			cfg := sqlDatabaseConfig(&startFlags{Config: qrdbconfig.Config{Raft: qrdbconfig.RaftConfig{SMType: sm}, SQL: qrdbconfig.SQLConfig{DefaultDatabase: "memsqldb"}, Protocols: qrdbconfig.ProtocolsConfig{MySQL: true, PostgreSQL: true}}})
 			assert.Empty(t, cfg.Backend, "the node's database_defaults fill the backend at provision")
 			assert.Equal(t, "memsqldb", cfg.Name)
 			assert.True(t, cfg.Protocol.MySQL)
@@ -392,22 +407,25 @@ func TestRunStart_SQLDatabase_GetReturnsOtherError(t *testing.T) {
 	dir := t.TempDir()
 
 	// First run creates the SQL database.
-	f1 := &startFlags{
-		dataDir:         dir,
-		smType:          "nonexistent-sql-other",
-		discoveryMethod: "static",
-		listen:          "0.0.0.0:0",
-		raftAddress:     "127.0.0.1:0",
-		shardID:         1,
-		replicaID:       1,
-		sqlDatabase:     "existing-sql-db",
-		enableMySQL:     true,
-		host:            testBindHost,
-	}
+	f1 := &startFlags{Config: qrdbconfig.Config{
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:       dir,
+			SMType:        "nonexistent-sql-other",
+			ListenAddress: "0.0.0.0:0",
+			RaftAddress:   "127.0.0.1:0",
+			ShardID:       1,
+			ReplicaID:     1,
+		},
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		SQL:       qrdbconfig.SQLConfig{DefaultDatabase: "existing-sql-db"},
+		Protocols: qrdbconfig.ProtocolsConfig{MySQL: true},
+		Server:    qrdbconfig.ServerConfig{Host: testBindHost},
+		Auth:      qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 	err := runStart(f1)
 	require.Error(t, err)
 	// On a binary without qrdb_mysql, the capability gate refuses
-	// --enable-mysql before the SQL database creation path this test
+	// --protocols-mysql before the SQL database creation path this test
 	// targets is ever reached.
 	if !capabilities.Has("mysql") {
 		var verr1 *qrdbconfig.ValidationError
@@ -418,22 +436,30 @@ func TestRunStart_SQLDatabase_GetReturnsOtherError(t *testing.T) {
 	require.True(t, errors.As(err, &smErr1))
 
 	// Second run: database exists → dbManager.Get succeeds → UpdateProtocol path.
-	f2 := &startFlags{
-		dataDir:         dir,
-		smType:          "nonexistent-sql-other",
-		discoveryMethod: "static",
-		listen:          "0.0.0.0:0",
-		raftAddress:     "127.0.0.1:0",
-		shardID:         1,
-		replicaID:       1,
-		sqlDatabase:     "existing-sql-db",
-		enableMySQL:     true,
-		enablePgSQL:     true, // different flags → UpdateProtocol
-		host:            testBindHost,
-	}
+	f2 := &startFlags{Config: qrdbconfig.Config{
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:       dir,
+			SMType:        "nonexistent-sql-other",
+			ListenAddress: "0.0.0.0:0",
+			RaftAddress:   "127.0.0.1:0",
+			ShardID:       1,
+			ReplicaID:     1,
+		},
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		SQL:       qrdbconfig.SQLConfig{DefaultDatabase: "existing-sql-db"},
+		Protocols: qrdbconfig.ProtocolsConfig{
+			MySQL:      true,
+			PostgreSQL: true,
+		},
+		Server: qrdbconfig.ServerConfig{
+			// different flags → UpdateProtocol
+			Host: testBindHost,
+		},
+		Auth: qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 	err = runStart(f2)
 	require.Error(t, err)
-	// f2 adds --enable-pgsql; on a binary without qrdb_pgsql the capability
+	// f2 adds --protocols-postgresql; on a binary without qrdb_pgsql the capability
 	// gate refuses that flag the same way, before the UpdateProtocol path
 	// this run targets is reached.
 	if !capabilities.Has("pgsql") {
@@ -452,16 +478,19 @@ func TestRunStart_MVCCSMType_AssignsCreateFn(t *testing.T) {
 	walPath := filepath.Join(dir, "wal")
 	require.NoError(t, os.WriteFile(walPath, []byte("x"), 0o600))
 
-	f := &startFlags{
-		dataDir:         dir,
-		smType:          "mvcc",
-		discoveryMethod: "static",
-		listen:          "127.0.0.1:0",
-		raftAddress:     "127.0.0.1:0",
-		shardID:         1,
-		replicaID:       1,
-		host:            testBindHost,
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:       dir,
+			SMType:        "mvcc",
+			ListenAddress: "127.0.0.1:0",
+			RaftAddress:   "127.0.0.1:0",
+			ShardID:       1,
+			ReplicaID:     1,
+		},
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		Server:    qrdbconfig.ServerConfig{Host: testBindHost},
+		Auth:      qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	err := runStart(f)
 	require.Error(t, err, "runStart must fail when WAL dir is blocked")
@@ -476,16 +505,19 @@ func TestRunStart_PebbleSMType_AssignsCreateFn(t *testing.T) {
 	walPath := filepath.Join(dir, "wal")
 	require.NoError(t, os.WriteFile(walPath, []byte("x"), 0o600))
 
-	f := &startFlags{
-		dataDir:         dir,
-		smType:          "pebble",
-		discoveryMethod: "static",
-		listen:          "127.0.0.1:0",
-		raftAddress:     "127.0.0.1:0",
-		shardID:         1,
-		replicaID:       1,
-		host:            testBindHost,
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:       dir,
+			SMType:        "pebble",
+			ListenAddress: "127.0.0.1:0",
+			RaftAddress:   "127.0.0.1:0",
+			ShardID:       1,
+			ReplicaID:     1,
+		},
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		Server:    qrdbconfig.ServerConfig{Host: testBindHost},
+		Auth:      qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	err := runStart(f)
 	require.Error(t, err, "runStart must fail when WAL dir is blocked")
@@ -502,20 +534,23 @@ func TestRunStart_DuplicateDatabaseName_AlreadyExistsPath(t *testing.T) {
 
 	// Configure two databases with the same name so the second Create call
 	// returns AlreadyExistsError and the code falls through to Open.
-	f := &startFlags{
-		dataDir:         dir,
-		smType:          "nonexistent-sm-dup",
-		discoveryMethod: "static",
-		listen:          "0.0.0.0:0",
-		raftAddress:     "127.0.0.1:0",
-		shardID:         1,
-		replicaID:       1,
-		databases: []qrdbconfig.DatabaseConfig{
+	f := &startFlags{Config: qrdbconfig.Config{
+		Databases: []qrdbconfig.DatabaseConfig{
 			{Name: "testdb", Backend: "pebble"},
 			{Name: "testdb", Backend: "pebble"}, // duplicate
 		},
-		host: testBindHost,
-	}
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:       dir,
+			SMType:        "nonexistent-sm-dup",
+			ListenAddress: "0.0.0.0:0",
+			RaftAddress:   "127.0.0.1:0",
+			ShardID:       1,
+			ReplicaID:     1,
+		},
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		Server:    qrdbconfig.ServerConfig{Host: testBindHost},
+		Auth:      qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	err := runStart(f)
 	require.Error(t, err)
@@ -532,94 +567,6 @@ func TestRunStart_DuplicateDatabaseName_AlreadyExistsPath(t *testing.T) {
 // ---------------------------------------------------------------------------
 // start.go: applyConfigToFlags — SIGHUP / reload fields
 // ---------------------------------------------------------------------------
-
-func TestApplyConfigToFlags_SealFields(t *testing.T) {
-	cmd := newStartCmd()
-	f := &startFlags{host: testBindHost}
-
-	cfg := &qrdbconfig.Config{
-		Seal: qrdbconfig.SealConfig{
-			Enabled:         true,
-			Strategy:        "shamir",
-			ShamirThreshold: 3,
-			ShamirTotal:     5,
-		},
-	}
-	applyConfigToFlags(cmd, f, cfg)
-
-	assert.True(t, f.sealConfig.Enabled)
-	assert.Equal(t, "shamir", f.sealConfig.Strategy)
-	assert.Equal(t, 3, f.sealConfig.ShamirThreshold)
-	assert.Equal(t, 5, f.sealConfig.ShamirTotal)
-}
-
-func TestApplyConfigToFlags_DiscoveryFields(t *testing.T) {
-	cmd := newStartCmd()
-	f := &startFlags{host: testBindHost}
-
-	cfg := &qrdbconfig.Config{
-		Discovery: qrdbconfig.DiscoveryConfig{
-			MulticastGroup:         "224.0.0.251:5353",
-			DNSDomain:              "example.com",
-			DNSService:             "_qrdb._tcp",
-			DNSProto:               "tcp",
-			TokenEndpoint:          "https://discovery.example.com",
-			Token:                  "token-abc",
-			TokenClusterSize:       3,
-			AllowInsecureTokenHTTP: true,
-			MinPeers:               5,
-			DynamicMembership:      true,
-		},
-	}
-	applyConfigToFlags(cmd, f, cfg)
-
-	assert.Equal(t, "224.0.0.251:5353", f.multicastGroup)
-	assert.Equal(t, "example.com", f.dnsDomain)
-	assert.Equal(t, "_qrdb._tcp", f.dnsService)
-	assert.Equal(t, "tcp", f.dnsProto)
-	assert.Equal(t, "https://discovery.example.com", f.discoveryEndpoint)
-	assert.Equal(t, "token-abc", f.discoveryToken)
-	assert.Equal(t, 3, f.discoveryClusterSize)
-	assert.True(t, f.discoveryInsecure)
-	assert.Equal(t, 5, f.clusterMinPeers)
-	assert.True(t, f.dynamicMembership)
-}
-
-func TestApplyConfigToFlags_LeaseReadAndCheckQuorum(t *testing.T) {
-	cmd := newStartCmd()
-	f := &startFlags{host: testBindHost}
-
-	leaseRead := true
-	checkQuorum := true
-	cfg := &qrdbconfig.Config{
-		Raft: qrdbconfig.RaftConfig{
-			LeaseRead:   &leaseRead,
-			CheckQuorum: &checkQuorum,
-		},
-	}
-	applyConfigToFlags(cmd, f, cfg)
-
-	assert.True(t, f.leaseRead)
-	assert.True(t, f.checkQuorum)
-}
-
-func TestApplyConfigToFlags_StorageConfig(t *testing.T) {
-	cmd := newStartCmd()
-	f := &startFlags{}
-
-	dir := t.TempDir()
-	cfg := &qrdbconfig.Config{
-		Storage: qrdbconfig.StorageConfig{
-			VolumePools: []qrdbconfig.VolumePoolConfig{
-				{Name: "fast", Path: filepath.Join(dir, "fast")},
-			},
-		},
-	}
-	applyConfigToFlags(cmd, f, cfg)
-
-	require.Len(t, f.storageConfig.VolumePools, 1)
-	assert.Equal(t, "fast", f.storageConfig.VolumePools[0].Name)
-}
 
 // ---------------------------------------------------------------------------
 // cert_reload.go: NewCertReloader — key dir != cert dir branch (line 82-87)
@@ -682,11 +629,14 @@ func TestWaitForLeaderElection_EndsOnlyWithItsContext(t *testing.T) {
 func TestAwaitUnseal_BuildSealServicesOnlyError(t *testing.T) {
 	dir := t.TempDir()
 
-	f := &startFlags{
-		dataDir:      dir,
-		deploymentID: 1,
-		sealConfig:   qrdbconfig.SealConfig{Strategy: ""},
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Seal: qrdbconfig.SealConfig{Strategy: ""},
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:      dir,
+			DeploymentID: 1,
+		},
+		Auth: qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	sub, err := initSealSubsystem(f, context.Background(), nil)
 	require.NoError(t, err)

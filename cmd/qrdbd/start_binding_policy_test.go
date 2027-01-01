@@ -25,7 +25,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -325,12 +324,4 @@ func TestBootstrapAuthEnforcement_RequiredWaitsOutAnUnreadableStore(t *testing.T
 	assert.False(t, result.awaitingAdminCredentialProbe.AwaitingAdminCredential(),
 		"a store that never answers is a failed lookup, not a binding verdict: it must not report awaiting")
 	_ = result.auditLogger.Close()
-}
-
-func TestApplyConfigToFlags_MTLSBindingPolicy(t *testing.T) {
-	f := &startFlags{}
-	cfg := qrdbconfig.DefaultConfig()
-	cfg.Auth.MTLSBindingPolicy = "required"
-	applyConfigToFlags(&cobra.Command{}, f, cfg)
-	assert.Equal(t, "required", f.mtlsBindingPolicy)
 }

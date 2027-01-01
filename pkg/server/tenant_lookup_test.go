@@ -119,7 +119,7 @@ func TestLookupDataRootSource_PropagatesRegistryError(t *testing.T) {
 // TestTenantHostRegistry_Services_SkippedPoolTenantGetsPoolUnavailable
 // proves the owner's 2026-10-06 ruling's second half: a tenant assigned to
 // a pool this node never opened (the degraded-boot skip,
-// --allow-degraded-volume-boot) was never registered in the barrier
+// --storage-allow-degraded-volume-boot) was never registered in the barrier
 // registry at all (reattachVolumeTenants/reattachRaftTenants skip it, as
 // reattach_refused_test.go's TestBoot_ALegacyTenantDoesNotBrickTheNode
 // shows for the barrierReg side). Before this fix, Services() stopped at

@@ -240,7 +240,7 @@ func createDatabaseRetryingUnavailable(t *testing.T, client *http.Client, port i
 // barrier's encfs like them; a migration that left it under the old key would
 // make every replica start fail with a decryption error.
 func TestEnableEncryption_SystemScope_DiskOverFileStorage(t *testing.T) {
-	assertSystemEnableEncryptionKeepsData(t, "--sm", "disk", "--sm-storage", "file")
+	assertSystemEnableEncryptionKeepsData(t, "--raft-sm-type", "disk", "--raft-sm-storage", "file")
 }
 
 // assertSystemEnableEncryptionKeepsData starts a single raft node with a
@@ -262,18 +262,18 @@ func assertSystemEnableEncryptionKeepsData(t *testing.T, smArgs ...string) {
 	args := []string{
 		"start",
 		"--config", cfgPath,
-		"--listen", fmt.Sprintf("0.0.0.0:%d", raftPort),
-		"--raft-address", fmt.Sprintf("127.0.0.1:%d", raftPort),
-		"--data-dir", dataDir,
+		"--raft-listen-address", fmt.Sprintf("0.0.0.0:%d", raftPort),
+		"--raft-raft-address", fmt.Sprintf("127.0.0.1:%d", raftPort),
+		"--raft-data-dir", dataDir,
 	}
 	args = append(args, smArgs...)
 	args = append(args,
-		"--discovery", "static",
-		"--peers", fmt.Sprintf("1=127.0.0.1:%d", raftPort),
-		"--shard-id", "1",
-		"--replica-id", "1",
-		"--admin-port", fmt.Sprintf("%d", adminPort),
-		"--grpc-port", fmt.Sprintf("%d", grpcPort),
+		"--discovery-method", "static",
+		"--raft-peers", fmt.Sprintf("1=127.0.0.1:%d", raftPort),
+		"--raft-shard-id", "1",
+		"--raft-replica-id", "1",
+		"--server-admin-port", fmt.Sprintf("%d", adminPort),
+		"--server-grpc-port", fmt.Sprintf("%d", grpcPort),
 		"--tls-ca-file", ca.CertPath,
 		"--tls-cert-file", nodeCert,
 		"--tls-key-file", nodeKey,
@@ -382,16 +382,16 @@ func TestEnableEncryption_TenantScope_OnlineRecycleNoServerRestart(t *testing.T)
 	args := []string{
 		"start",
 		"--config", cfgPath,
-		"--listen", fmt.Sprintf("0.0.0.0:%d", raftPort),
-		"--raft-address", fmt.Sprintf("127.0.0.1:%d", raftPort),
-		"--data-dir", dataDir,
-		"--sm", "pebble",
-		"--discovery", "static",
-		"--peers", fmt.Sprintf("1=127.0.0.1:%d", raftPort),
-		"--shard-id", "1",
-		"--replica-id", "1",
-		"--admin-port", fmt.Sprintf("%d", adminPort),
-		"--grpc-port", fmt.Sprintf("%d", grpcPort),
+		"--raft-listen-address", fmt.Sprintf("0.0.0.0:%d", raftPort),
+		"--raft-raft-address", fmt.Sprintf("127.0.0.1:%d", raftPort),
+		"--raft-data-dir", dataDir,
+		"--raft-sm-type", "pebble",
+		"--discovery-method", "static",
+		"--raft-peers", fmt.Sprintf("1=127.0.0.1:%d", raftPort),
+		"--raft-shard-id", "1",
+		"--raft-replica-id", "1",
+		"--server-admin-port", fmt.Sprintf("%d", adminPort),
+		"--server-grpc-port", fmt.Sprintf("%d", grpcPort),
 		"--tls-ca-file", ca.CertPath,
 		"--tls-cert-file", nodeCert,
 		"--tls-key-file", nodeKey,

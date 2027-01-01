@@ -133,17 +133,17 @@ func (c *floorCluster) launch(t *testing.T, i int, run string) {
 	args := []string{
 		"start",
 		"--config", c.cfgPath,
-		"--listen", fmt.Sprintf("0.0.0.0:%d", c.raftPorts[i]),
-		"--raft-address", fmt.Sprintf("127.0.0.1:%d", c.raftPorts[i]),
-		"--data-dir", c.dataDirs[i],
-		"--sm", "pebble",
-		"--discovery", "static",
-		"--peers", buildPeersFlag(c.raftPorts),
-		"--member-identities", c.memberIDs,
-		"--shard-id", "1",
-		"--replica-id", fmt.Sprintf("%d", i+1),
-		"--admin-port", fmt.Sprintf("%d", c.adminPorts[i]),
-		"--grpc-port", fmt.Sprintf("%d", c.grpcPorts[i]),
+		"--raft-listen-address", fmt.Sprintf("0.0.0.0:%d", c.raftPorts[i]),
+		"--raft-raft-address", fmt.Sprintf("127.0.0.1:%d", c.raftPorts[i]),
+		"--raft-data-dir", c.dataDirs[i],
+		"--raft-sm-type", "pebble",
+		"--discovery-method", "static",
+		"--raft-peers", buildPeersFlag(c.raftPorts),
+		"--raft-member-identities", c.memberIDs,
+		"--raft-shard-id", "1",
+		"--raft-replica-id", fmt.Sprintf("%d", i+1),
+		"--server-admin-port", fmt.Sprintf("%d", c.adminPorts[i]),
+		"--server-grpc-port", fmt.Sprintf("%d", c.grpcPorts[i]),
 	}
 	args = append(args, c.nodeTLS[i]...)
 	log := &nodeLog{}
@@ -332,11 +332,11 @@ func startFloorStandalone(t *testing.T, fips bool, extraYAML string) (int, *http
 		"start",
 		"--config", cfgPath,
 		"--mode", "standalone",
-		"--data-dir", dataDir,
-		"--admin-port", fmt.Sprintf("%d", ports[0]),
-		"--grpc-port", fmt.Sprintf("%d", ports[1]),
+		"--raft-data-dir", dataDir,
+		"--server-admin-port", fmt.Sprintf("%d", ports[0]),
+		"--server-grpc-port", fmt.Sprintf("%d", ports[1]),
 		"--auth-enabled",
-		"--enable-rest",
+		"--protocols-rest",
 	}
 	args = append(args, ca.tlsFlags(t)...)
 	log := &nodeLog{}

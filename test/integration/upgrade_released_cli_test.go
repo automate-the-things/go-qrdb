@@ -21,7 +21,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -52,11 +51,6 @@ func TestUpgrade_PendingUserTTLActivatedRefusesV0585_CLI(t *testing.T) {
 	released := buildReleasedBinary(t)
 	current := buildBinary(t)
 
-	cfg := filepath.Join(t.TempDir(), "qrdbd.yaml")
-	// auth.enabled requires seal.enabled, so the two go off together.
-	if err := os.WriteFile(cfg, []byte("seal:\n  enabled: false\nauth:\n  enabled: false\n"), 0o600); err != nil {
-		t.Fatalf("write config: %v", err)
-	}
 	const nodes = 3
 	ca := generateTestCA(t)
 	ports := allocatePorts(t, nodes)
@@ -71,18 +65,32 @@ func TestUpgrade_PendingUserTTLActivatedRefusesV0585_CLI(t *testing.T) {
 	logs := make([]*nodeLog, nodes)
 	for i, port := range ports {
 		addr := fmt.Sprintf("127.0.0.1:%d", port)
+		// The two releases name the flags of these keys differently; the keys
+		// are the same in both. auth.enabled requires seal.enabled, so the
+		// two go off together.
+		cfg := filepath.Join(t.TempDir(), "qrdbd.yaml")
+		text := fmt.Sprintf(`seal:
+  enabled: false
+auth:
+  enabled: false
+discovery:
+  method: static
+raft:
+  data_dir: %q
+  sm_type: pebble
+  listen_address: %q
+  raft_address: %q
+  peers: %q
+  member_identities: %q
+  shard_id: 1
+  replica_id: %d
+`, t.TempDir(), addr, addr, buildPeersFlag(ports), members, i+1)
+		if err := os.WriteFile(cfg, []byte(text), 0o600); err != nil {
+			t.Fatalf("write config: %v", err)
+		}
 		args[i] = []string{
 			"start",
 			"--config", cfg,
-			"--data-dir", t.TempDir(),
-			"--sm", "pebble",
-			"--discovery", "static",
-			"--listen", addr,
-			"--raft-address", addr,
-			"--peers", buildPeersFlag(ports),
-			"--member-identities", members,
-			"--shard-id", "1",
-			"--replica-id", strconv.Itoa(i + 1),
 			"--tls-ca-file", ca.CertPath,
 			"--tls-cert-file", certs[i],
 			"--tls-key-file", keys[i],

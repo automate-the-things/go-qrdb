@@ -48,8 +48,8 @@ func TestCheckRaftTransportPort(t *testing.T) {
 }
 
 func TestRaftPortZeroError_Error(t *testing.T) {
-	got := (&RaftPortZeroError{Field: "--listen", Address: "0.0.0.0:0"}).Error()
-	want := `cluster: --listen "0.0.0.0:0": port 0 is not supported for a multi-node Raft transport: ` +
+	got := (&RaftPortZeroError{Field: "--raft-listen-address", Address: "0.0.0.0:0"}).Error()
+	want := `cluster: --raft-listen-address "0.0.0.0:0": port 0 is not supported for a multi-node Raft transport: ` +
 		"go-quicraft binds the socket itself and peers dial the advertised port; reserve a fixed port"
 	if got != want {
 		t.Fatalf("Error() = %q, want %q", got, want)

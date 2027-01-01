@@ -706,7 +706,7 @@ func TestAdmitRegistration_AllocatorBehindItsInterface(t *testing.T) {
 // create, whose first attempt reserved the tenant's Assignment, keeps the
 // two refusals of a node without its pool apart, for registration and its
 // admission alike: a node with pool wiring and no pool open (one skipped at
-// boot under --allow-degraded-volume-boot) answers the 503
+// boot under --storage-allow-degraded-volume-boot) answers the 503
 // *volume.PoolUnavailableError of the Assignment's pool, not the 422 of a
 // node configured with no pool, which a registry with no resolver still
 // answers (ErrPoolNotConfigured) (#2469 round 5 finding 2).

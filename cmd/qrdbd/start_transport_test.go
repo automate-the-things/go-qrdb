@@ -54,11 +54,7 @@ func TestBuildServerConfig_CarriesEveryTransportField(t *testing.T) {
 
 	path := filepath.Join(t.TempDir(), "qrdbd.yaml")
 	require.NoError(t, os.WriteFile(path, []byte(transportConfigYAML), 0o600))
-	loaded, err := qrdbconfig.Load(path)
-	require.NoError(t, err)
-
-	f := &startFlags{mode: capabilities.ModeStandalone, adminPort: 63002, host: testBindHost}
-	applyConfigToFlags(newStartCmd(), f, loaded)
+	f := resolveWithArgs(t, "--config", path, "--mode", capabilities.ModeStandalone)
 	cfg, err := buildServerConfig(f)
 	require.NoError(t, err)
 	got := cfg.Transport
@@ -96,16 +92,15 @@ func TestBuildServerConfig_CarriesEveryTransportField(t *testing.T) {
 	}
 }
 
-// TestBuildServerConfig_TransportAbsentStaysDefault pins that a config file
-// without a transport: section leaves every field at its zero value, which
-// resolves each bound to its default and applies no rate limit.
+// TestBuildServerConfig_TransportAbsentStaysDefault pins that a start that sets
+// no transport key serves with the default bounds and applies no rate limit.
 func TestBuildServerConfig_TransportAbsentStaysDefault(t *testing.T) {
 	t.Parallel()
 
-	f := &startFlags{mode: capabilities.ModeStandalone, adminPort: 63002, host: testBindHost}
-	applyConfigToFlags(newStartCmd(), f, &qrdbconfig.Config{})
+	f := resolveWithArgs(t, "--mode", capabilities.ModeStandalone)
 	cfg, err := buildServerConfig(f)
 	require.NoError(t, err)
 
-	assert.Equal(t, qrdbconfig.TransportConfig{}, cfg.Transport)
+	assert.Equal(t, qrdbconfig.DefaultConfig().Transport, cfg.Transport)
+	assert.Zero(t, cfg.Transport.ClientRateLimit)
 }

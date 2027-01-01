@@ -89,7 +89,7 @@ type secureMemoryBudget struct {
 	limit secure.LockedMemoryLimit
 }
 
-// resolveSecureMemoryBudget turns --secure-memory-budget-mib into the budget
+// resolveSecureMemoryBudget turns --server-secure-memory-budget-mib into the budget
 // runStart installs.
 //
 // A positive value is the operator's explicit choice and is used as given;

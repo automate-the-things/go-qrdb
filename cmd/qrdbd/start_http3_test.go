@@ -26,46 +26,42 @@ import (
 )
 
 // TestStartFlags_ZeroValueServesHTTP3 pins that a startFlags built without
-// the HTTP/3 field set serves HTTP/3, as the --enable-http3 default and
+// the HTTP/3 field set serves HTTP/3, as the --protocols-http3 default and
 // protocols.http3 do, and that turning it off reaches the server config.
 func TestStartFlags_ZeroValueServesHTTP3(t *testing.T) {
 	t.Parallel()
 
-	on, err := buildServerConfig(&startFlags{mode: capabilities.ModeStandalone, adminPort: 63002, host: testBindHost})
+	on, err := buildServerConfig(&startFlags{Config: qrdbconfig.Config{Mode: capabilities.ModeStandalone, Server: qrdbconfig.ServerConfig{AdminPort: 63002, Host: testBindHost}}})
 	require.NoError(t, err)
 	assert.True(t, on.Protocols.HTTP3Enabled(), "zero-value startFlags must serve HTTP/3")
 
-	off, err := buildServerConfig(&startFlags{mode: capabilities.ModeStandalone, adminPort: 63002, host: testBindHost, disableHTTP3: true})
+	off, err := buildServerConfig(&startFlags{Config: qrdbconfig.Config{Mode: capabilities.ModeStandalone, Server: qrdbconfig.ServerConfig{AdminPort: 63002, Host: testBindHost}, Protocols: qrdbconfig.ProtocolsConfig{HTTP3: qrdbconfig.BoolPtr(false)}}})
 	require.NoError(t, err)
-	assert.False(t, off.Protocols.HTTP3Enabled(), "--enable-http3=false must turn HTTP/3 off")
+	assert.False(t, off.Protocols.HTTP3Enabled(), "--protocols-http3=false must turn HTTP/3 off")
 }
 
-// TestStartFlags_EnableHTTP3Flag pins the --enable-http3 flag: on by default,
-// "--enable-http3=false" turns it off, and a bare "--enable-http3" turns it on.
+// TestStartFlags_EnableHTTP3Flag pins the --protocols-http3 flag: on by default,
+// "--protocols-http3=false" turns it off, and a bare "--protocols-http3" turns it on.
 func TestStartFlags_EnableHTTP3Flag(t *testing.T) {
 	t.Parallel()
 
-	cmd, f := newStartCmdWithFlags()
-	flag := cmd.Flags().Lookup("enable-http3")
+	cmd, _ := newStartCmdWithFlags()
+	flag := cmd.Flags().Lookup("protocols-http3")
 	require.NotNil(t, flag)
 	assert.Equal(t, "true", flag.DefValue)
 	assert.Equal(t, "bool", flag.Value.Type())
-	assert.False(t, f.disableHTTP3)
 
-	require.NoError(t, cmd.ParseFlags([]string{"--enable-http3=false"}))
-	assert.True(t, f.disableHTTP3)
-	assert.Equal(t, "false", flag.Value.String())
+	assert.True(t, resolveWithArgs(t).Protocols.HTTP3Enabled())
+	assert.False(t, resolveWithArgs(t, "--protocols-http3=false").Protocols.HTTP3Enabled())
+	assert.True(t, resolveWithArgs(t, "--protocols-http3").Protocols.HTTP3Enabled())
 
-	require.NoError(t, cmd.ParseFlags([]string{"--enable-http3"}))
-	assert.False(t, f.disableHTTP3)
-
-	require.Error(t, cmd.ParseFlags([]string{"--enable-http3=maybe"}))
+	require.Error(t, cmd.ParseFlags([]string{"--protocols-http3=maybe"}))
 }
 
-// TestApplyConfigToFlags_HTTP3Precedence pins that --enable-http3 beats
+// TestStartFlags_HTTP3Precedence pins that --protocols-http3 beats
 // protocols.http3 in the config file, and that the file's value applies when
-// the flag is not given, as for --enable-quic and protocols.quic.
-func TestApplyConfigToFlags_HTTP3Precedence(t *testing.T) {
+// the flag is not given, as for --protocols-quic and protocols.quic.
+func TestStartFlags_HTTP3Precedence(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []struct {
@@ -74,8 +70,8 @@ func TestApplyConfigToFlags_HTTP3Precedence(t *testing.T) {
 		args []string
 		want bool
 	}{
-		{name: "flag off beats file on", yaml: "protocols:\n  http3: true\n", args: []string{"--enable-http3=false"}, want: false},
-		{name: "flag on beats file off", yaml: "protocols:\n  http3: false\n", args: []string{"--enable-http3=true"}, want: true},
+		{name: "flag off beats file on", yaml: "protocols:\n  http3: true\n", args: []string{"--protocols-http3=false"}, want: false},
+		{name: "flag on beats file off", yaml: "protocols:\n  http3: false\n", args: []string{"--protocols-http3=true"}, want: true},
 		{name: "file off without flag", yaml: "protocols:\n  http3: false\n", want: false},
 		{name: "file on without flag", yaml: "protocols:\n  http3: true\n", want: true},
 		{name: "no key no flag", yaml: "protocols:\n  rest: true\n", want: true},
@@ -85,13 +81,7 @@ func TestApplyConfigToFlags_HTTP3Precedence(t *testing.T) {
 
 			path := filepath.Join(t.TempDir(), "qrdbd.yaml")
 			require.NoError(t, os.WriteFile(path, []byte(tc.yaml), 0o600))
-			loaded, err := qrdbconfig.Load(path)
-			require.NoError(t, err)
-
-			cmd, f := newStartCmdWithFlags()
-			require.NoError(t, cmd.ParseFlags(tc.args))
-			f.mode, f.adminPort, f.host = capabilities.ModeStandalone, 63002, testBindHost
-			applyConfigToFlags(cmd, f, loaded)
+			f := resolveWithArgs(t, append([]string{"--config", path, "--mode", capabilities.ModeStandalone}, tc.args...)...)
 			cfg, err := buildServerConfig(f)
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, cfg.Protocols.HTTP3Enabled())

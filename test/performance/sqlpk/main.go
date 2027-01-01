@@ -208,13 +208,13 @@ func start(dir string) (*node, error) {
 	}
 	raftAddr := net.JoinHostPort("127.0.0.1", strconv.Itoa(raftPort))
 	args := []string{"start",
-		"--listen", raftAddr, "--raft-address", raftAddr,
-		"--data-dir", dataDir, "--sm", "mvcc", "--discovery", "static",
-		"--peers", "1=" + raftAddr, "--shard-id", "1", "--replica-id", "1",
-		"--admin-port", strconv.Itoa(ports[0]), "--grpc-port", strconv.Itoa(ports[1]),
-		"--enable-mysql", "--mysql-port", strconv.Itoa(ports[2]),
-		"--enable-pgsql", "--pgsql-port", strconv.Itoa(ports[3]),
-		"--sql-database", "qrdb",
+		"--raft-listen-address", raftAddr, "--raft-raft-address", raftAddr,
+		"--raft-data-dir", dataDir, "--raft-sm-type", "mvcc", "--discovery-method", "static",
+		"--raft-peers", "1=" + raftAddr, "--raft-shard-id", "1", "--raft-replica-id", "1",
+		"--server-admin-port", strconv.Itoa(ports[0]), "--server-grpc-port", strconv.Itoa(ports[1]),
+		"--protocols-mysql", "--server-mysql-port", strconv.Itoa(ports[2]),
+		"--protocols-postgresql", "--server-pgsql-port", strconv.Itoa(ports[3]),
+		"--sql-default-database", "qrdb",
 	}
 	args = append(args, ca.TLSFlags(nodeCert)...)
 	logFile, err := os.Create(filepath.Join(dir, "qrdbd.log"))

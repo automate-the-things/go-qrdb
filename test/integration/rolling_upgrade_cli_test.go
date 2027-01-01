@@ -512,16 +512,16 @@ func TestRollingUpgrade_StandaloneBack(t *testing.T) {
 	args := []string{
 		"start",
 		"--config", cfgPath,
-		"--listen", fmt.Sprintf("0.0.0.0:%d", ports[0]),
-		"--raft-address", fmt.Sprintf("127.0.0.1:%d", ports[0]),
-		"--data-dir", dataDir,
-		"--sm", "pebble",
-		"--discovery", "static",
-		"--peers", fmt.Sprintf("1=127.0.0.1:%d", ports[0]),
-		"--shard-id", "1",
-		"--replica-id", "1",
-		"--admin-port", fmt.Sprintf("%d", adminPorts[0]),
-		"--grpc-port", fmt.Sprintf("%d", grpcPorts[0]),
+		"--raft-listen-address", fmt.Sprintf("0.0.0.0:%d", ports[0]),
+		"--raft-raft-address", fmt.Sprintf("127.0.0.1:%d", ports[0]),
+		"--raft-data-dir", dataDir,
+		"--raft-sm-type", "pebble",
+		"--discovery-method", "static",
+		"--raft-peers", fmt.Sprintf("1=127.0.0.1:%d", ports[0]),
+		"--raft-shard-id", "1",
+		"--raft-replica-id", "1",
+		"--server-admin-port", fmt.Sprintf("%d", adminPorts[0]),
+		"--server-grpc-port", fmt.Sprintf("%d", grpcPorts[0]),
 	}
 	args = append(args, ca.tlsFlags(t)...)
 
