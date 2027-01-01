@@ -15,8 +15,8 @@
 // functions are those of os, except that the caller names the directory they
 // work in: each takes a root and names relative to it, and goes through an
 // os.Root on that directory. A name that leads out of the root, by ".." or by a
-// symlink anywhere in it, is refused. The root must exist, and is the one path
-// that is followed as given: tests pass their t.TempDir() or a directory they
+// symlink anywhere in it, is refused. The root must exist, an empty one names no
+// directory and is an error, and it is the one path that is followed as given: tests pass their t.TempDir() or a directory they
 // made in it.
 package testfs
 
@@ -30,7 +30,7 @@ import (
 
 // in calls do with an os.Root on root.
 func in(root string, do func(dir *os.Root) error) error {
-	dir, err := os.OpenRoot(filepath.Clean(root))
+	dir, err := os.OpenRoot(root)
 	if err != nil {
 		return err
 	}
@@ -95,8 +95,8 @@ func Rename(root, oldName, newName string) error {
 }
 
 // HoldMode sets the permission bits of the directory name in root to mode until
-// release is called or the test ends, then puts back the bits it had. The name
-// "." is root itself. It holds the directory, not its name, so the directory
+// release is called or the test ends, then puts back the mode it had, with its
+// setuid, setgid and sticky bits. The name "." is root itself. It holds the directory, not its name, so the directory
 // may be moved or removed meanwhile.
 func HoldMode(t testing.TB, root, name string, mode os.FileMode) (release func()) {
 	t.Helper()
@@ -124,7 +124,7 @@ func HoldMode(t testing.TB, root, name string, mode os.FileMode) (release func()
 			return
 		}
 		released = true
-		if err := errors.Join(held.Chmod(before.Mode().Perm()), held.Close()); err != nil {
+		if err := errors.Join(held.Chmod(before.Mode()), held.Close()); err != nil {
 			t.Errorf("put back the mode of %s: %v", path, err)
 		}
 	}

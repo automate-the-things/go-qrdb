@@ -17,7 +17,6 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
-	"github.com/jeremyhahn/go-qrdb/pkg/testutil/testfs"
 )
 
 // Invariant D2 (docs/plans/923.md): the drop fence is durable before the first
@@ -52,14 +51,19 @@ type dropCrashKV struct {
 }
 
 // openDropCrashKV opens the store written to the file path, which is below
-// base.
+// base. A file that does not exist is a new store; base must exist.
 func openDropCrashKV(base, path string) (*dropCrashKV, error) {
 	s := &dropCrashKV{MemoryKVStore: kvstore.NewMemoryKVStore(), path: path}
 	name, err := filepath.Rel(base, path)
 	if err != nil {
 		return nil, err
 	}
-	data, err := testfs.ReadFile(base, name)
+	dir, err := os.OpenRoot(base)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = dir.Close() }()
+	data, err := dir.ReadFile(name)
 	if errors.Is(err, os.ErrNotExist) {
 		return s, nil
 	}
@@ -76,6 +80,35 @@ func openDropCrashKV(base, path string) (*dropCrashKV, error) {
 		}
 	}
 	return s, nil
+}
+
+// A base that does not exist is an error, and the catalog stays as it was. In
+// a base that exists, an absent catalog is a new store.
+func TestOpenDropCrashKV_AbsentBaseIsAnError(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "catalog.json")
+	kept := []byte(`{"k":"dg=="}`)
+	if err := os.WriteFile(path, kept, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if store, err := openDropCrashKV(filepath.Join(dir, "absent"), path); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("open with an absent base = %v, want os.ErrNotExist", err)
+		if store != nil {
+			if err := store.Put(context.Background(), "new", []byte("v")); err != nil {
+				t.Errorf("put: %v", err)
+			}
+		}
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(kept) {
+		t.Errorf("the catalog holds %s, want %s", got, kept)
+	}
+	if _, err := openDropCrashKV(dir, filepath.Join(dir, "new.json")); err != nil {
+		t.Errorf("open an absent catalog in a base that exists: %v", err)
+	}
 }
 
 func (s *dropCrashKV) persist() error {

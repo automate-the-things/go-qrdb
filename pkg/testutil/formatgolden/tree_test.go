@@ -98,6 +98,40 @@ func TestPackDir_RoundTrip(t *testing.T) {
 	}
 }
 
+// TestPackDir_RefusesLinkOut proves a symlink to a file outside the directory
+// ends the pack with an error and no archive.
+func TestPackDir_RefusesLinkOut(t *testing.T) {
+	for _, target := range []string{"absolute", "relative"} {
+		t.Run(target, func(t *testing.T) {
+			parent := t.TempDir()
+			src, outside := filepath.Join(parent, "src"), filepath.Join(parent, "outside")
+			if err := os.Mkdir(src, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(src, "a"), []byte("inside"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(outside, []byte("outside"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			link := outside
+			if target == "relative" {
+				link = filepath.Join("..", "outside")
+			}
+			if err := os.Symlink(link, filepath.Join(src, "link")); err != nil {
+				t.Fatal(err)
+			}
+			packed, err := PackDir(src, nil)
+			if err == nil || !strings.Contains(err.Error(), "link") {
+				t.Errorf("PackDir error = %v, want one that names the link", err)
+			}
+			if packed != nil {
+				t.Errorf("PackDir returned an archive of %d bytes, want none", len(packed))
+			}
+		})
+	}
+}
+
 // TestUnpackDir_RefusesEscape proves an entry naming a path outside the
 // target directory is refused, not written.
 func TestUnpackDir_RefusesEscape(t *testing.T) {

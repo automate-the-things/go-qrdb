@@ -103,6 +103,33 @@ func TestNamesStayBelowTheRoot(t *testing.T) {
 	require.Equal(t, "x", string(data))
 }
 
+// The root is opened as given: an empty one, and one that leads through a
+// file, name no directory, and the working directory stays as it was.
+func TestRootIsOpenedAsGiven(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "f"), []byte("kept"), 0o600))
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "d"), 0o700))
+	before := tree(t, dir)
+	for _, root := range []string{"", "f/.."} {
+		_, readErr := ReadFile(root, "f")
+		_, lstatErr := Lstat(root, "f")
+		for name, err := range map[string]error{
+			"read":      readErr,
+			"lstat":     lstatErr,
+			"write":     WriteFile(root, "f", []byte("changed"), 0o600),
+			"mkdir":     Mkdir(root, "new", 0o700),
+			"mkdir all": MkdirAll(root, "new/below", 0o700),
+			"rename":    Rename(root, "f", "moved"),
+			"remove":    Remove(root, "d"),
+			"hold mode": holdModeError(t, root, "d", 0o500),
+		} {
+			require.Error(t, err, "%s with the root %q", name, root)
+		}
+		require.Equal(t, before, tree(t, dir), "the root %q", root)
+	}
+}
+
 // fatalTB records what Fatalf is told and ends the call with a panic, as
 // testing.T ends the test.
 type fatalTB struct {
@@ -138,6 +165,29 @@ func TestHoldMode(t *testing.T) {
 		HoldMode(t, root, "moved", 0o500)
 		require.NoError(t, os.Remove(moved))
 	})
+}
+
+// The mode put back is the whole mode, with a bit beyond the permissions.
+func TestHoldMode_PutsBackASpecialBit(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "dir")
+	require.NoError(t, os.Mkdir(dir, 0o700))
+	require.NoError(t, os.Chmod(dir, 0o700|os.ModeSticky))
+	mode := func() os.FileMode {
+		info, err := os.Lstat(dir)
+		require.NoError(t, err)
+		return info.Mode()
+	}
+	want := os.ModeDir | os.ModeSticky | 0o700
+	require.Equal(t, want, mode())
+
+	release := HoldMode(t, root, "dir", 0o500)
+	require.Equal(t, os.FileMode(0o500), mode().Perm())
+	release()
+	require.Equal(t, want, mode(), "after release")
+
+	t.Run("to the end of the test", func(t *testing.T) { HoldMode(t, root, "dir", 0o500) })
+	require.Equal(t, want, mode(), "after the end of the test")
 }
 
 // A link in the middle of a name that leads out of the root is refused, and
