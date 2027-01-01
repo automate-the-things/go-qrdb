@@ -79,7 +79,7 @@ func (r *Reporter) TenantStore(ctx context.Context, tenantID string) (*Report, e
 	}
 	report := &Report{Subject: Subject{Tenant: tenantID}, NodeID: r.NodeID}
 	if !tenant.IAMBehindTenantBarrier(info.IsolationType) {
-		report.Barrier, err = r.nodeBarrier()
+		report.Barrier, err = r.nodeBarrier(ctx)
 	} else {
 		report.Barrier, err = r.tenantBarrier(ctx, tenantID)
 	}
@@ -92,14 +92,14 @@ func (r *Reporter) TenantStore(ctx context.Context, tenantID string) (*Report, e
 // nodeBarrier reports the node barrier. Nothing records a key reference for
 // it: it opens before the store that holds the init statements, under a
 // strategy chosen by name.
-func (r *Reporter) nodeBarrier() (BarrierProtection, error) {
+func (r *Reporter) nodeBarrier(ctx context.Context) (BarrierProtection, error) {
 	strategy := r.NodeBarrier.Status().Strategy
 	custody, err := namedStrategyCustody(strategy)
 	if err != nil {
 		return BarrierProtection{}, err
 	}
 	out := BarrierProtection{Scope: clusterseal.NodeBarrier(), Strategy: strategy, Custody: custody}
-	if err := r.addAlgorithms(&out, ""); err != nil {
+	if err := r.addAlgorithms(ctx, &out, ""); err != nil {
 		return BarrierProtection{}, err
 	}
 	return out, nil
@@ -138,7 +138,7 @@ func (r *Reporter) tenantBarrier(ctx context.Context, tenantID string) (BarrierP
 	if err != nil {
 		return BarrierProtection{}, err
 	}
-	if err := r.addAlgorithms(&out, tenantID); err != nil {
+	if err := r.addAlgorithms(ctx, &out, tenantID); err != nil {
 		return BarrierProtection{}, err
 	}
 	return out, nil
