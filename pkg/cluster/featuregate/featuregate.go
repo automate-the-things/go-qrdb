@@ -287,6 +287,17 @@ const VerifiableLogDrop feature.Feature = "verifiable-log-drop"
 // docs/databases/architecture.md.
 const VerifiableLogSealed feature.Feature = "verifiable-log-sealed"
 
+// VerifiableLogCosignatures is the AddCosignatures sub-type of
+// protocol.OpVerifiableLog, which stores cosignature lines with a log's
+// checkpoint, and a log descriptor that configures cosigners. A replica that
+// implements only VerifiableLog has no handler for the sub-type and halts its
+// apply, and one that predates the cosigners decodes the descriptor without
+// them and would persist it so; the log service therefore creates a log with
+// cosigners, and adds cosignatures, only once every replica of the group can
+// apply them. Its apply carries no build tag, so every binary that carries it
+// advertises it. See docs/databases/architecture.md.
+const VerifiableLogCosignatures feature.Feature = "verifiable-log-cosignatures"
+
 // PendingUserTTL is the pending-user expiry: User.PendingExpiresAt and the
 // reaper's ExpiryClaim on the user record, and the "__reap/" markers the
 // pending-user reaper writes. A binary without it decodes a user record
@@ -452,7 +463,7 @@ const ServingSetPlacement feature.Feature = "serving-set-placement"
 // supported lists the features this binary implements. A new feature is
 // added here, and to nothing else in this package; the feature of a build
 // tag is appended by a file under that tag (data_features.go).
-var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, EtcdTxn, CredentialSealedValues, IndexKeyOrder, IndexKeyOrderRecord, IndexKeyOrderUnique, IndexNameRanges, EtcdTxnReadOptions, IndexUniqueStrict, IndexNameRangesRebuild, SQLDateMicroseconds}
+var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, EtcdTxn, CredentialSealedValues, IndexKeyOrder, IndexKeyOrderRecord, IndexKeyOrderUnique, IndexNameRanges, EtcdTxnReadOptions, IndexUniqueStrict, IndexNameRangesRebuild, SQLDateMicroseconds, VerifiableLogCosignatures}
 
 // Supported returns the features this binary implements.
 func Supported() []feature.Feature {
