@@ -25,6 +25,7 @@ import (
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/rbac"
 	"github.com/jeremyhahn/go-qrdb/pkg/authfactors"
+	"github.com/jeremyhahn/go-qrdb/pkg/backend"
 	"github.com/jeremyhahn/go-qrdb/pkg/barrierinit"
 	"github.com/jeremyhahn/go-qrdb/pkg/bootstrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
@@ -925,6 +926,9 @@ var backupRules = []rule{
 	// A strict tenant's groups are not the platform's to back up or restore.
 	as(&service.BackupStrictTenantError{}, PermissionDenied),
 	as(&service.BackupShardOwnerUnresolvedError{}, PermissionDenied),
+	// A raft backup and a standalone one do not convert into each other.
+	as(&service.BackupRunModeMismatchError{}, FailedPrecondition),
+	as(&service.BackupAddressingModeError{}, InvalidArgument),
 	as(&service.BackupEmptyDestinationError{}, InvalidArgument),
 	as(&service.BackupEmptyIDError{}, InvalidArgument),
 	as(&service.BackupEncryptionKeyRequiredError{}, InvalidArgument),
@@ -987,6 +991,9 @@ var clusterJoinTokenRules = []rule{
 	as(&service.ReplicaStateHashesUnsupportedError{}, Unimplemented),
 	as(&service.FeatureWithdrawUnsupportedError{}, Unimplemented),
 	as(&service.ReplicaStateUnsupportedError{}, Unimplemented),
+	// A cluster verb on a standalone node. Claimed here, ahead of the
+	// membership and snapshot wrappers that carry it: they say Internal.
+	as(&backend.ClusterOperationError{}, Unimplemented),
 	as(&service.ReplicaStateReadUnsupportedError{}, Unimplemented),
 	as(&service.StateMachineHashUnsupportedError{}, Unimplemented),
 	as(&service.ReplicaNotHostedError{}, NotFound),
