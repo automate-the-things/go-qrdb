@@ -342,10 +342,9 @@ func (e *StoreError) Unwrap() error {
 // definitive answer -- corrupt stored data, or a cryptographic refusal from a
 // sealed-barrier-backed store -- that no retry changes. See newStoreError.
 //
-// Named ReadTransient rather than the shorter Transient to avoid a
-// structural collision with *service.FactorMigrationRefusedError's own
-// Transient() bool, an unrelated capability ("does a later migration run
-// still have work to do").
+// Named ReadTransient rather than the shorter Transient so that an unrelated
+// type with a Transient() bool of another meaning does not satisfy the
+// single-method interface a classifier type-switches on.
 func (e *StoreError) ReadTransient() bool { return e.transient }
 
 // newStoreError builds a *StoreError and decides transience from cause

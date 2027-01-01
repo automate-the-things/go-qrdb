@@ -49,10 +49,8 @@ func (m *memKVStore) Put(_ context.Context, key string, value []byte) error {
 	return nil
 }
 
-// PutIfAbsent stores only when the key is absent. The identity index REFUSES
-// a store without it (ErrIdentityStoreNotAtomic), because a claim that reads
-// and then writes is not a claim — so a fake lacking it would model a store
-// this code deliberately rejects rather than the ones it runs against.
+// PutIfAbsent stores only when the key is absent, as every store the
+// tenant services run against does.
 func (m *memKVStore) PutIfAbsent(_ context.Context, key string, value []byte) (bool, error) {
 	if m.err != nil {
 		return false, m.err
@@ -95,10 +93,7 @@ func (m *memKVStore) PutAllIfUnchanged(ctx context.Context, guardKey string, gua
 
 // PutAllIfAllUnchanged applies every write only while every guard holds: a
 // nil guard Value means the key is absent, a non-nil one that it holds
-// exactly that value. The identity index REFUSES a store without it
-// (ErrIdentityStoreNotAtomic): a claim and its per-tenant entry are one
-// batch (go-qrdb#1787), so the fake carries it for the same reason it carries
-// PutIfAbsent.
+// exactly that value.
 func (m *memKVStore) PutAllIfAllUnchanged(_ context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
 	if m.err != nil {
 		return false, m.err

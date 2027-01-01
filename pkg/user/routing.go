@@ -121,9 +121,13 @@ func (r *routingUserService) storeFor(ctx context.Context, tenantID string) (Use
 
 // createStoreFor is storeFor for the CREATE path: the one operation whose
 // store may carry WithAtomicIdentity, and therefore the only one that probes.
+// It refuses a tenant that has a deletion record (checkTenantLive).
 func (r *routingUserService) createStoreFor(ctx context.Context, tenantID string) (UserServicer, error) {
 	kv, err := r.resolver.Resolve(ctx, tenantID)
 	if err != nil {
+		return nil, err
+	}
+	if err := r.checkTenantLive(ctx, tenantID); err != nil {
 		return nil, err
 	}
 	// Only the SYSTEM tenant's create store is ever offered
@@ -156,6 +160,26 @@ func (r *routingUserService) createStoreFor(ctx context.Context, tenantID string
 		return r.storeForKV(kv, &r.stores, r.opts)
 	}
 	return r.storeForKV(kv, &r.atomicStores, append(slices.Clone(r.opts), WithAtomicIdentity()))
+}
+
+// checkTenantLive returns a *tenant.TenantDeletedError when tenantID has a
+// deletion record: the delete of a tenant writes that record before it removes
+// the tenant, and no user is created in the tenant from then on. A resolver
+// that is no tenant.TombstoneChecker reports nothing. A failed read is
+// returned, so the create fails.
+func (r *routingUserService) checkTenantLive(ctx context.Context, tenantID string) error {
+	checker, ok := r.resolver.(tenant.TombstoneChecker)
+	if !ok {
+		return nil
+	}
+	deleted, err := checker.TenantTombstoned(ctx, tenantID)
+	if err != nil {
+		return err
+	}
+	if deleted {
+		return &tenant.TenantDeletedError{TenantID: tenantID}
+	}
+	return nil
 }
 
 // storeForKV builds (or returns the one cached in cache) a user store for a

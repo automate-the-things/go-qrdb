@@ -31,9 +31,8 @@ import (
 // A caller naming another tenant's user or role by id, or another tenant's
 // name directly, is never authorized against that OTHER tenant here. The
 // routed services (pkg/user, pkg/role) are the ones that actually confine
-// the request: tenant.OwningTenant resolves an id lookup to the caller's own
-// tenant when the record belongs to another (so the store then answers
-// not-found), and tenant.EffectiveTenant refuses a request that names
+// the request: an id is looked up in the caller's own tenant only (so the id
+// of another tenant's record answers not-found), and tenant.EffectiveTenant refuses a request that names
 // another tenant outright for a non-system caller
 // (*tenant.CrossTenantDeniedError) while trusting a system-tenant caller's
 // named tenant -- the pre-existing, intentional reach documented as a known
@@ -48,7 +47,7 @@ import (
 
 // authorizeUserTarget authorizes perm against the caller's own tenant for an
 // operation naming userID. userID plays no role in the decision; the routed
-// user service confines the lookup itself (see tenant.OwningTenant).
+// user service looks the id up in the caller's own tenant only.
 func (t *Transport) authorizeUserTarget(ctx context.Context, userID uint64, perm permission.Permission) error {
 	if t.authMW == nil {
 		return nil
@@ -58,7 +57,7 @@ func (t *Transport) authorizeUserTarget(ctx context.Context, userID uint64, perm
 
 // authorizeRoleTarget authorizes perm against the caller's own tenant for an
 // operation naming roleID. roleID plays no role in the decision; the routed
-// role service confines the lookup itself (see tenant.OwningTenant).
+// role service looks the id up in the caller's own tenant only.
 func (t *Transport) authorizeRoleTarget(ctx context.Context, roleID string, perm permission.Permission) error {
 	if t.authMW == nil {
 		return nil

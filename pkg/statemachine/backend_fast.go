@@ -253,8 +253,8 @@ func keyFingerprint(key []byte) string {
 //
 // It is the guarded half of this backend's two write contracts (see the note
 // above the interface assertion). kv.ResultStored is the answer to "did I win
-// the claim?" — the identity index uses it to decide that a role id, tenant id
-// or single-use token belongs to this caller and to nobody else — so a claim
+// the claim?" — a store uses it to decide that a role id, tenant id or
+// single-use token belongs to this caller and to nobody else — so a claim
 // acknowledged before it is durable is two holders after a restart, the exact
 // outcome the guard exists to prevent.
 //

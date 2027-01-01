@@ -36,11 +36,9 @@ func kvPutIfAbsentEntry(idx uint64, key, value string) sm.Entry {
 	return sm.Entry{Index: idx, Cmd: cmd}
 }
 
-// KVEngine gained this opcode with #41: tenant.IdentityIndex claims an id
-// before writing an identity record, and without a conditional write the
-// claim is a read-then-write two proposers can both win — which is what lets
-// one tenant capture another tenant's caller-supplied role id and redirect
-// every by-id operation performed on it. The opcode already existed in the
+// KVEngine gained this opcode with #41: a store writes a role
+// record only when its id is unused, and without a conditional write that is a
+// read-then-write two proposers can both win. The opcode already existed in the
 // command format; only this engine's handler was missing, so a conditional
 // write failed the whole proposal with UnsupportedOperationError.
 //
@@ -186,10 +184,9 @@ func TestKVEngine_PutIfAbsent_NotifiesOnlyWhenStored(t *testing.T) {
 
 // THE CLAIM-ATOMICITY RACE. Of N conditional puts to the same key, exactly
 // one may store — whatever grouping the apply loop happens to pack them in.
-// This is the property tenant.IdentityIndex's claim rests on: two proposers
-// racing to claim the same identity id must not both win, or both would go on
-// to write a record and the loser's would silently capture where that id
-// routes.
+// This is the property a create with a caller-supplied id rests on: two
+// proposers racing for the same id must not both win, or the second would
+// overwrite the record of the first.
 //
 // PebbleStateMachine and MVCCStateMachine are held to this same requirement
 // (TestPebbleStateMachine_PutIfAbsentHasExactlyOneStore,

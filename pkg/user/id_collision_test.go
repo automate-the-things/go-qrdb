@@ -19,13 +19,14 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
 // TestCreateUser_Sequential_TakenIDRefused reproduces go-qrdb#2608: two
 // creates handed the same generated id, with different usernames, in a
-// store that takes no identity claim — the shape of an isolated tenant,
-// whose records live in its home store and are never entered in the system
-// identity index. The second create must be refused with UserIDExistsError
+// store without atomic identity — the shape of every tenant but the system
+// tenant. The second create must be refused with UserIDExistsError
 // and leave the first user's record, and its indexes, exactly as they were;
 // before the fix it overwrote the primary record and reported success, so
 // GetUser on the second user's id returned the second record and the first
@@ -181,18 +182,14 @@ func TestCreateUser_Sequential_TakenIDKeepsAdoptedEmail(t *testing.T) {
 // index (go-qrdb#2628).
 func TestCreateUser_Atomic_OccupiedPrimaryRefused(t *testing.T) {
 	kv := newMemKVStore()
-	idx, err := newLiveIdentityIndex(kv)
-	if err != nil {
-		t.Fatalf("tenant.NewIdentityIndex: %v", err)
-	}
-	svc, err := NewStore(kv, &fixedIDGen{id: 42}, WithIdentityIndex(idx), WithAtomicIdentity(),
+	svc, err := NewStore(kv, &fixedIDGen{id: 42}, WithAtomicIdentity(),
 		WithReconcilePolling(time.Millisecond, 50*time.Millisecond))
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
 	ctx := context.Background()
-	const tenantID = "acme"
-	seeded := []byte(`{"id":42,"username":"tenant-so","tenant_id":"acme"}`)
+	const tenantID = tenantid.System
+	seeded := []byte(`{"id":42,"username":"tenant-so","tenant_id":"system"}`)
 	if err := kv.Put(ctx, primaryKey(42), seeded); err != nil {
 		t.Fatalf("seed primary: %v", err)
 	}

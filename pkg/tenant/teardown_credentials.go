@@ -22,8 +22,7 @@ import (
 // tenant is deleted: what the auth chain caches about the tenant (its
 // admission status, its RBAC decisions) and any credential store outside
 // the tenant's own keyspace. DeleteTenant calls it past the fence, before
-// the keyspace is reclaimed and the identities are released, on every run
-// of the teardown, so it must be idempotent.
+// the keyspace is reclaimed, on every run of the teardown, so it must be idempotent.
 type CredentialRevoker interface {
 	RevokeTenantCredentials(ctx context.Context, tenantID string) error
 }
@@ -57,7 +56,7 @@ func (e *CredentialRevocationError) Unwrap() error { return e.Err }
 func (t *teardownSeams) SetCredentialRevoker(r CredentialRevoker) { t.credentials = r }
 
 // revokeCredentials runs the revoker, failing closed: an error stops the
-// teardown before anything is destroyed or released.
+// teardown before anything is destroyed.
 func (t *teardownSeams) revokeCredentials(ctx context.Context, tenantID string) error {
 	if t.credentials == nil {
 		return nil

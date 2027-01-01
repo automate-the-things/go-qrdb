@@ -331,9 +331,8 @@ func TestRoutingUserService_SealedTenantRefusesLifecycleOps(t *testing.T) {
 }
 
 // TestRoutingUserService_UnknownIDRefusesLifecycleOps drives every routed
-// lifecycle op with an id the identity index has never seen: the owning
-// tenant lookup fails, and each op returns that error before it reaches a
-// store.
+// lifecycle op with an id the caller's tenant does not hold: each op answers
+// not-found.
 func TestRoutingUserService_UnknownIDRefusesLifecycleOps(t *testing.T) {
 	resolver := &fakeResolver{
 		shared:  newFakeKVStore(),
@@ -396,7 +395,7 @@ func TestRoutingUserService_UnknownIDRefusesLifecycleOps(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			if err := tc.call(); err == nil {
-				t.Fatalf("%s on an unknown id succeeded, want the owning-tenant lookup error", tc.name)
+				t.Fatalf("%s on an unknown id succeeded, want an error", tc.name)
 			}
 		})
 	}

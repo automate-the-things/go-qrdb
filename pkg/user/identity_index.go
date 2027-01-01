@@ -16,19 +16,7 @@ package user
 import (
 	"context"
 	"time"
-
-	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
-
-// WithIdentityIndex gives a store built WithAtomicIdentity the index whose
-// teardown fence guards a deletable tenant's create: a teardown that ran since
-// the fence was read refuses the batch (tenant.ClaimFenceGuards). The store
-// records no id in the index and reads none from it, because an id is looked
-// up in its own tenant's store. The system tenant is never torn down and needs
-// no index.
-func WithIdentityIndex(index tenant.IdentityIndex) Option {
-	return func(s *kvUserStore) { s.identity = index }
-}
 
 // WithAtomicIdentity switches CreateUser to commit the primary record and
 // every secondary index (tenant, username, and email when present) as one
@@ -46,10 +34,9 @@ func WithIdentityIndex(index tenant.IdentityIndex) Option {
 // SAME typed error the sequential path reports (UsernameExistsError,
 // EmailExistsError, UserIDExistsError).
 //
-// The store must implement kvstore.MultiGuardedBatchKVStore (see NewStore). A
-// store that creates users of a deletable tenant also needs WithIdentityIndex,
-// over the same physical store, for the teardown fence; without it such a
-// create is refused with tenant.ErrIdentityFenceUnavailable.
+// The store must implement kvstore.MultiGuardedBatchKVStore (see NewStore). It
+// creates users of the system tenant only: a create that names another tenant
+// is refused with *ValidationError.
 func WithAtomicIdentity() Option {
 	return func(s *kvUserStore) { s.atomicIdentity = true }
 }

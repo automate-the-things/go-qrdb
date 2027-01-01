@@ -453,8 +453,6 @@ func TestRoutedFactorEnrolmentStaysInTheCallersTenant(t *testing.T) {
 	if !ok {
 		t.Fatal("routed service is not an AttestationRecorder")
 	}
-	// An index entry naming acme for the id does not move or refuse the call.
-	claimUser(t, ownersFor(t, h), 66, "acme")
 	plain, attested := []byte("a-credential-globex-chose"), []byte("another-cred")
 	if err := h.svc.Add(ctxFor("globex"), 66, mtlsFactor("plain", 66, plain)); err != nil {
 		t.Fatalf("Add: %v", err)

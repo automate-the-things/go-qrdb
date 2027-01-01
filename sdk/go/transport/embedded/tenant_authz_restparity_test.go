@@ -152,8 +152,7 @@ func admitted(status int) bool {
 // against the CALLER'S OWN tenant on both transports (owner ruling: a
 // RoleBinding names only its holder's own tenant, so there is no longer a
 // per-request target to resolve), with the routed user service itself
-// confining a by-id lookup to the record's owning tenant
-// (tenant.OwningTenant) -- the same shape every userID-addressed route on
+// looking an id up in the caller's own tenant only -- the same shape every userID-addressed route on
 // every client group shares -- see item 10 of the go-qrdb#585 security
 // review.
 func TestEmbeddedVsREST_TenantAuthorizationParity(t *testing.T) {

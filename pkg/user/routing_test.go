@@ -38,8 +38,8 @@ type fakeKVStore struct {
 }
 
 // PutAllIfAllUnchanged applies writes only while every guard holds (a nil
-// Value meaning absent), all under the store's lock: the guarded batch the
-// identity index takes a claim and its per-tenant entry with (go-qrdb#1787).
+// Value meaning absent), all under the store's lock: the guarded batch an
+// atomic create writes with.
 func (s *fakeKVStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
@@ -95,9 +95,9 @@ func (s *fakeKVStore) Put(ctx context.Context, k string, v []byte) error {
 
 // PutIfAbsent stores only when the key is absent, serialising the
 // check-then-write under the same lock a real store resolves it under. The
-// identity index REFUSES a store without it (tenant.ErrIdentityStoreNotAtomic),
-// because a claim that reads and then writes is not a claim — so a fake that
-// omitted it would model a store this code deliberately rejects.
+// user store REFUSES a store without it, because a claim of a login key that
+// reads and then writes is not a claim — so a fake that omitted it would model
+// a store this code deliberately rejects.
 func (s *fakeKVStore) PutIfAbsent(ctx context.Context, k string, v []byte) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err

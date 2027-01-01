@@ -15,7 +15,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"log/slog"
 	"testing"
 
@@ -133,8 +132,8 @@ func newDaemonStoreResolver(t *testing.T, tenantIDs ...string) (tenant.StoreReso
 // accepts it, it starts cleanly with no protocols enabled, and a factor
 // enrolled under one tenant does not resolve under another.
 func TestBuildUserAuthFactorServiceOption_Routed(t *testing.T) {
-	resolver, store := newDaemonStoreResolver(t, "acme", "globex")
-	opt, err := buildUserAuthFactorServiceOption(context.Background(), resolver, store, nil, slog.New(slog.DiscardHandler))
+	resolver, _ := newDaemonStoreResolver(t, "acme", "globex")
+	opt, err := buildUserAuthFactorServiceOption(resolver, nil)
 	require.NoError(t, err)
 	require.NotNil(t, opt)
 
@@ -156,64 +155,13 @@ func TestBuildUserAuthFactorServiceOption_Routed(t *testing.T) {
 	assert.Error(t, err, "the daemon-wired service resolved across tenants")
 }
 
-// TestBuildUserAuthFactorServiceOption_MigratesLegacyRecords verifies the
-// daemon wiring performs the go-qrdb#393 migration before it serves: a
-// credential enrolled under the old flat keyspace still resolves afterwards,
-// in its owning tenant only.
-func TestBuildUserAuthFactorServiceOption_MigratesLegacyRecords(t *testing.T) {
-	resolver, store := newDaemonStoreResolver(t, "acme")
-	owners, err := tenant.NewResolvedIdentityIndex(resolver)
-	require.NoError(t, err)
-	_, err = owners.Record(context.Background(), tenant.IdentityUser, tenant.IdentityID(31), "acme")
-	require.NoError(t, err)
-
-	legacy := &auth.AuthFactor{ID: "legacy", UserID: 31, Type: auth.AuthFactorMTLS, Credential: []byte("legacy-cred")}
-	data, err := json.Marshal(legacy)
-	require.NoError(t, err)
-	require.NoError(t, store.Put(context.Background(), "__sys:auth/factors/legacy", data))
-
-	opt, err := buildUserAuthFactorServiceOption(context.Background(), resolver, store, nil, slog.New(slog.DiscardHandler))
-	require.NoError(t, err)
-	require.NotNil(t, opt)
-
-	// The migration is one-shot INSIDE the service and runs before it answers
-	// anything, so the first call is what triggers it. Building the service a
-	// second time over the same resolver and legacy store is exactly what the
-	// option holds.
-	svc, err := service.NewRoutingUserAuthFactorService(service.RoutingUserAuthFactorServiceConfig{
-		Resolver: resolver, LegacyStore: store, Logger: slog.New(slog.DiscardHandler),
-	})
-	require.NoError(t, err)
-	found, err := svc.LookupByCredentialKey(
-		tenant.WithTenantID(context.Background(), "acme"), auth.AuthFactorMTLS, []byte("legacy-cred"))
-	require.NoError(t, err, "a credential enrolled before routing no longer resolves")
-	assert.Equal(t, "legacy", found.ID)
-
-	moved, err := store.Get(context.Background(), tenant.IdentityNamespace("acme")+"__sys:auth/factors/legacy")
-	require.NoError(t, err)
-	assert.NotEmpty(t, moved, "the legacy record was not migrated into its owning tenant")
-	remaining, err := store.List(context.Background(), "__sys:auth/factors/")
-	require.NoError(t, err)
-	assert.Empty(t, remaining, "the legacy record was left at the untenanted root")
-}
-
 // TestBuildUserAuthFactorServiceOption_NoResolver verifies the fail-closed
 // refusal: with no resolver there is no tenant boundary to serve behind, so
 // the wiring returns ErrNoTenantStoreResolver rather than an unrouted service.
 func TestBuildUserAuthFactorServiceOption_NoResolver(t *testing.T) {
-	opt, err := buildUserAuthFactorServiceOption(context.Background(), nil, nil, nil, nil)
+	opt, err := buildUserAuthFactorServiceOption(nil, nil)
 	assert.ErrorIs(t, err, ErrNoTenantStoreResolver)
 	assert.Nil(t, opt)
-}
-
-// TestBuildUserAuthFactorServiceOption_NilLoggerDefaults: a caller that
-// passes no logger still gets the routed service, logging through the
-// process default rather than refused.
-func TestBuildUserAuthFactorServiceOption_NilLoggerDefaults(t *testing.T) {
-	resolver, store := newDaemonStoreResolver(t, "acme")
-	opt, err := buildUserAuthFactorServiceOption(context.Background(), resolver, store, nil, nil)
-	require.NoError(t, err)
-	assert.NotNil(t, opt)
 }
 
 // ListAll mirrors List on this double: it applies no internal-key guard, so

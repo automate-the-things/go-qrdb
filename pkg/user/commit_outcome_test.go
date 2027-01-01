@@ -28,8 +28,7 @@ import (
 // that have one: DeleteUser's deletion mark (markDeleting) and the
 // LastAuth-only merge (mergeLastAuth). Each read-back has four answers: the
 // read itself failed, the write landed, nothing moved, or someone else
-// committed. They also cover the claim release a failed create performs
-// (releaseClaimAfterFailedCreate) when the identity index refuses it.
+// committed.
 
 // renameUnder commits a display-name change to the user record at key,
 // directly on kv: the interfering writer whose commit a conditional write

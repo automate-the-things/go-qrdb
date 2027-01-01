@@ -26,9 +26,8 @@ import (
 // each single-key verb genuine atomicity; PutAllIfUnchanged additionally
 // takes memKVStore.mu, because checking one key and writing several is not
 // something per-key atomicity alone can make atomic. That is exactly the
-// capability go-qrdb#555's atomic CreateRole path needs, and go-qrdb#555's
-// tenant.IdentityIndex needs AtomicKVStore, so any test wiring either up
-// needs a double that has both.
+// capability go-qrdb#555's atomic CreateRole path needs; the other creates need
+// AtomicKVStore.
 var (
 	_ kvstore.AtomicKVStore            = (*memKVStore)(nil)
 	_ kvstore.MultiGuardedBatchKVStore = (*memKVStore)(nil)
@@ -90,8 +89,7 @@ func (m *memKVStore) PutAllIfUnchanged(ctx context.Context, guardKey string, gua
 // would confuse an absent key with an empty stored value in both directions
 // — the empty-vs-absent hole go-qrdb#555's review found in the adapters. A
 // double that got this wrong would make that regression invisible here.
-// HasGuardedBatch reports the guarded batch below, as the identity index
-// requires of a store before it claims an id in one.
+// HasGuardedBatch reports the guarded batch below.
 func (m *memKVStore) HasGuardedBatch() bool { return true }
 
 func (m *memKVStore) PutAllIfAllUnchanged(_ context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {

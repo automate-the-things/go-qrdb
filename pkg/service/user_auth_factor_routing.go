@@ -15,10 +15,7 @@ package service
 
 import (
 	"context"
-	"errors"
-	"log/slog"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
@@ -41,17 +38,6 @@ type RoutingUserAuthFactorServiceConfig struct {
 	// AuditLogger is threaded into every per-tenant service; see
 	// UserAuthFactorServiceConfig. May be nil.
 	AuditLogger audit.AuditLogger
-
-	// LegacyStore is the UNCONFINED root store holding records written
-	// before factor storage was tenant-routed. When set, the service
-	// migrates them into their owning tenants before it serves anything.
-	// Nil skips the migration, which is correct only where no such records
-	// can exist.
-	LegacyStore kvstore.KVStore
-
-	// Logger receives the migration's outcome, including the ERROR line
-	// naming each refused record. Defaults to slog.Default().
-	Logger *slog.Logger
 }
 
 // routingUserAuthFactorService is a UserAuthFactorServicer decorator that
@@ -94,15 +80,6 @@ type routingUserAuthFactorService struct {
 	users    UserStateUpdater
 	audit    audit.AuditLogger
 	services sync.Map // map[kvstore.KVStore]*userAuthFactorService
-
-	// legacy, owners, logger, migrated and migrateMu carry the one-shot
-	// migration of pre-routing records; see ensureMigrated. owners is nil
-	// without a legacy store: nothing else reads it.
-	legacy    kvstore.KVStore
-	owners    factorOwnerLookup
-	logger    *slog.Logger
-	migrated  atomic.Bool
-	migrateMu sync.Mutex
 }
 
 // Compile-time assertions. The router must satisfy every interface the
@@ -119,125 +96,20 @@ var (
 
 // NewRoutingUserAuthFactorService constructs the tenant-routed M14 user
 // auth-factor service. Resolver must be non-nil.
-//
-// When cfg.LegacyStore is set, the service migrates pre-routing records into
-// their owning tenants before it serves anything — see ensureMigrated for why
-// that happens at first use rather than here.
 func NewRoutingUserAuthFactorService(cfg RoutingUserAuthFactorServiceConfig) (UserAuthFactorServicer, error) {
 	if cfg.Resolver == nil {
 		return nil, &auth.InvalidFactorError{Reason: "store resolver is required"}
-	}
-	var owners factorOwnerLookup
-	if cfg.LegacyStore != nil {
-		index, err := tenant.NewResolvedIdentityIndex(cfg.Resolver)
-		if err != nil {
-			return nil, &auth.InvalidFactorError{Reason: "identity index: " + err.Error()}
-		}
-		owners = index
-	}
-	logger := cfg.Logger
-	if logger == nil {
-		logger = slog.Default()
 	}
 	return &routingUserAuthFactorService{
 		resolver: cfg.Resolver,
 		users:    cfg.UserStateUpdater,
 		audit:    cfg.AuditLogger,
-		legacy:   cfg.LegacyStore,
-		owners:   owners,
-		logger:   logger,
 	}, nil
-}
-
-// ensureMigrated runs the legacy-record migration exactly once, before this
-// service answers anything.
-//
-// It is LAZY, and that is a property of where the store lives rather than a
-// preference. The records are read through Raft, and a composition root builds
-// its services while the shard is still electing: a linearizable read at
-// construction time fails with "not leader, leader unknown" on a node that is
-// otherwise perfectly healthy. Running at first use puts the read at a moment
-// the store can serve it.
-//
-// Doing it here, rather than in a second call a composition root makes, is what
-// makes the ORDER unrepresentable. Migrating after the surface is already
-// serving would strand every already-enrolled credential for as long as the gap
-// lasted, and the resulting failure looks like a bad credential rather than a
-// migration that has not run yet. No operation on this service can outrun it.
-//
-// Three outcomes, and only one of them is done:
-//
-//   - A STORE failure does not consume the attempt and IS returned. The flag
-//     stays clear, so a caller that hit an unavailable shard is told so and the
-//     next call tries again.
-//   - A TERMINAL refusal — unindexed owner, absent owner, unreadable record —
-//     consumes the attempt and is NOT returned. Every placeable record was
-//     placed, the rest are named at ERROR, and re-running would only re-refuse
-//     them.
-//   - A TRANSIENT refusal — the owning tenant's store is not reachable from
-//     here yet — does NOT consume the attempt and is NOT returned either. The
-//     service serves normally, because every other tenant's records were
-//     placed and none of this is their business, and the next call re-runs over
-//     whatever is left in the legacy keyspace. That keyspace shrinks to the
-//     refused records alone, so the repeat is a prefix scan over a handful of
-//     keys rather than the original migration. It is not free: the repeat runs
-//     under migrateMu, so factor calls serialise behind it for as long as a
-//     tenant stays unreachable. That is the price of the resumability promised
-//     above, and it is bounded by the residue rather than by the original
-//     record count.
-//
-// The last case is the one that matters most and it is not hypothetical: a
-// self-managed barrier tenant is registered SEALED at creation and a node that
-// does not host a tenant's barrier has none until key delivery arrives. Marking
-// the migration done through either would strand those records for the life of
-// the process, and the docs above promise a resumable migration.
-func (r *routingUserAuthFactorService) ensureMigrated(ctx context.Context) error {
-	if r.legacy == nil || r.migrated.Load() {
-		return nil
-	}
-	r.migrateMu.Lock()
-	defer r.migrateMu.Unlock()
-	if r.migrated.Load() {
-		return nil
-	}
-	report, err := MigrateFactorsToTenants(ctx, r.legacy, r.resolver, r.owners, r.logger)
-	if err != nil {
-		var refused *FactorMigrationRefusedError
-		if !errors.As(err, &refused) {
-			return err
-		}
-		if report != nil && (report.Migrated > 0 || report.Pruned > 0) {
-			r.logReport(report)
-		}
-		if refused.Transient() {
-			r.logger.Warn("auth-factor migration could not reach every owning tenant; the records it could not place stay where they are and it will run again",
-				slog.Int("refused", len(refused.Refusals)))
-			return nil
-		}
-		r.logger.Error("auth-factor migration left records behind; they resolve for nobody until an operator places or removes them",
-			slog.Int("refused", len(refused.Refusals)))
-		r.migrated.Store(true)
-		return nil
-	}
-	if report != nil && (report.Migrated > 0 || report.Pruned > 0) {
-		r.logReport(report)
-	}
-	r.migrated.Store(true)
-	return nil
-}
-
-// logReport records what one run placed.
-func (r *routingUserAuthFactorService) logReport(report *FactorMigrationReport) {
-	r.logger.Info("auth-factor records migrated into their owning tenants",
-		slog.Int("migrated", report.Migrated), slog.Int("pruned", report.Pruned))
 }
 
 // serviceFor resolves the caller's tenant store and returns the per-tenant
 // service bound to it.
 func (r *routingUserAuthFactorService) serviceFor(ctx context.Context) (*userAuthFactorService, error) {
-	if err := r.ensureMigrated(ctx); err != nil {
-		return nil, err
-	}
 	kv, err := r.resolver.Resolve(ctx, tenant.FromContext(ctx))
 	if err != nil {
 		return nil, err

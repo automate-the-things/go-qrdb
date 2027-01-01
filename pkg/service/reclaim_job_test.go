@@ -33,7 +33,8 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
-// discardLogger is defined in user_auth_factor_migration_test.go.
+// discardLogger returns a logger that keeps nothing.
+func discardLogger() *slog.Logger { return slog.New(slog.DiscardHandler) }
 
 // ---------------------------------------------------------------------------
 // Fixtures

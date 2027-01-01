@@ -81,9 +81,7 @@ func (r *memoryResolver) Resolve(_ context.Context, tenantID string) (kvstore.KV
 	return s, nil
 }
 
-// InHome makes memoryResolver a tenant.HomeLocator that keeps every
-// identity claim in the shared store, so a claim and its per-tenant entry
-// are written in one guarded batch there.
+// InHome implements tenant.HomeLocator: no tenant has a home store.
 func (r *memoryResolver) InHome(context.Context, string) (bool, error) { return false, nil }
 
 // registrationTenants answers GetTenant for the stack's tenants; any other

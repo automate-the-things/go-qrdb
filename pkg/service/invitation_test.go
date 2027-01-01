@@ -61,9 +61,7 @@ func (r *invitationResolver) Resolve(_ context.Context, tenantID string) (kvstor
 	return s, nil
 }
 
-// InHome makes invitationResolver a tenant.HomeLocator that keeps every
-// identity claim in the shared store, so a claim and its per-tenant entry
-// are written in one guarded batch there.
+// InHome implements tenant.HomeLocator: no tenant has a home store.
 func (r *invitationResolver) InHome(context.Context, string) (bool, error) { return false, nil }
 
 var _ tenant.StoreResolver = (*invitationResolver)(nil)

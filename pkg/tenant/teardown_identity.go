@@ -25,7 +25,6 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
@@ -41,23 +40,6 @@ type IdentityRelease struct {
 	Users  int
 	Roles  int
 	Groups int
-}
-
-// IdentityReleaser removes every identity-index claim a tenant holds.
-//
-// The identity index lives in the SYSTEM tenant's namespace
-// ("system/__sys:identity_idx/tenant/{kind}/{id}"), so the keyspace reclaim
-// of the deleted tenant's own prefix never reaches it. Left in place, a
-// claim keeps routing a by-id read of the deleted tenant's user or role to
-// a tenant that no longer exists. DeleteTenant releases them itself, so a
-// caller never pre-cleans a tenant's users or roles (go-qrdb#1783).
-type IdentityReleaser interface {
-	// RemoveTenantClaims removes the claims tenantID holds by its own
-	// per-tenant index entries, never by a scan of every identity in the
-	// deployment (go-qrdb#1787). It is idempotent and resumable: a re-issued
-	// delete finishes what a failed pass left, and a pass over a tenant with
-	// no entries left does nothing.
-	RemoveTenantClaims(ctx context.Context, tenantID string) error
 }
 
 // TeardownAuditor records a completed tenant teardown. It is called after
@@ -121,10 +103,14 @@ type resolvedIdentityCounter struct {
 	resolver StoreResolver
 }
 
+// errNilCounterResolver refuses an identity counter with no store resolver: it
+// could count nothing.
+var errNilCounterResolver = errors.New("tenant: nil identity counter store resolver")
+
 // NewIdentityCounter returns the IdentityCounter over resolver.
 func NewIdentityCounter(resolver StoreResolver) (IdentityCounter, error) {
 	if resolver == nil {
-		return nil, ErrNilIdentityIndexResolver
+		return nil, errNilCounterResolver
 	}
 	return &resolvedIdentityCounter{resolver: resolver}, nil
 }
@@ -134,7 +120,7 @@ func (c *resolvedIdentityCounter) CountTenantIdentities(ctx context.Context, ten
 	var n IdentityRelease
 	store, err := c.resolver.Resolve(ctx, tenantID)
 	if err != nil {
-		return n, &IdentityIndexError{Op: "count", Err: err}
+		return n, &StoreError{Op: "identity-count", Err: err}
 	}
 	for _, p := range []struct {
 		prefix string
@@ -144,38 +130,33 @@ func (c *resolvedIdentityCounter) CountTenantIdentities(ctx context.Context, ten
 			*p.count++
 			return nil
 		}); err != nil {
-			return IdentityRelease{}, &IdentityIndexError{Op: "count", Err: err}
+			return IdentityRelease{}, &StoreError{Op: "identity-count", Err: err}
 		}
 	}
 	return n, nil
 }
 
 // IdentityTeardownWiring is implemented by both tenant services: the
-// composition root hands DeleteTenant its identity releaser and auditor
-// once the identity index and audit sink exist.
+// composition root hands DeleteTenant its identity counter and auditor once
+// the store resolver and audit sink exist.
 type IdentityTeardownWiring interface {
-	SetIdentityReleaser(IdentityReleaser)
 	SetTeardownAuditor(TeardownAuditor)
 	SetIdentityCounter(IdentityCounter)
 }
 
-// IdentityReleaseError is a failed identity-claim release. It is always
-// wrapped in a *TeardownError: the tenant id stays retired, and re-issuing
-// the delete completes the release.
+// IdentityReleaseError is a deletion record DeleteTenant could not build: the
+// tenant's users and roles were not counted, or no deletion id was minted. It
+// is returned before anything is written or destroyed.
 type IdentityReleaseError struct {
 	TenantID string
 	Err      error
 }
 
 func (e *IdentityReleaseError) Error() string {
-	return "tenant " + e.TenantID + ": release identities: " + e.Err.Error()
+	return "tenant " + e.TenantID + ": deletion record: " + e.Err.Error()
 }
 
 func (e *IdentityReleaseError) Unwrap() error { return e.Err }
-
-// SetIdentityReleaser wires the identity releaser DeleteTenant runs after
-// the keyspace reclaim.
-func (t *teardownSeams) SetIdentityReleaser(r IdentityReleaser) { t.identities = r }
 
 // SetTeardownAuditor wires the auditor of a completed DeleteTenant.
 func (t *teardownSeams) SetTeardownAuditor(a TeardownAuditor) { t.deleteAuditor = a }
@@ -226,16 +207,6 @@ func newDeletionID() (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(b[:]), nil
-}
-
-func (t *teardownSeams) releaseIdentities(ctx context.Context, tenantID string) error {
-	if t.identities == nil {
-		return nil
-	}
-	if err := t.identities.RemoveTenantClaims(ctx, tenantID); err != nil {
-		return &IdentityReleaseError{TenantID: tenantID, Err: err}
-	}
-	return nil
 }
 
 func (t *teardownSeams) auditDeleted(ctx context.Context, store undoStore, tenantID string) error {
@@ -374,204 +345,6 @@ func (e *TenantDeletedAuditPendingError) Error() string {
 // Is reports ErrTenantDeletedAuditPending.
 func (e *TenantDeletedAuditPendingError) Is(target error) bool {
 	return target == ErrTenantDeletedAuditPending
-}
-
-// RemoveTenantClaims deletes every claim the tenant holds, of every kind, by
-// the tenant's own per-tenant entries: it lists
-// "__sys:identity_idx/by-tenant/{tenant}/" and reads only the claims those
-// entries name, so its cost is the tenant's own identities, not every
-// identity in the deployment. Record writes a claim and its entry in one
-// guarded batch, and a refused create takes both back in one, so no claim
-// written on this layout exists without its entry. Claims written before the
-// entry existed have none and are not found (there is no backfill).
-//
-// For each entry, the claim it names is deleted guarded on the token read
-// from it, and only while that token is the tenant's: a claim another tenant
-// took on the id since is left alone. The entry is deleted after its claim,
-// so a pass that stops between the two leaves the entry, and a re-issued
-// delete finds it again. Claims and entries already gone are not an error.
-//
-// The entries are enumerated with List, which returns every key under the
-// prefix, not with Scan, which the state machine backends cap (10,000 by
-// default): a capped pass would report success with claims left. Each
-// entry's token is then read with Get, which returns a read fault, where a
-// prefix scan may skip a key it could not read; any read fault fails the
-// release, so a delete never reports a tenant's claims gone while one
-// survives. A tenant id that is not a valid id (a slash-bearing id names a
-// prefix inside another tenant's entries) is refused before any key is built.
-func (i *kvIdentityIndex) RemoveTenantClaims(ctx context.Context, tenantID string) error {
-	if tenantID == "" || !takesTenantEntry(tenantID) {
-		return nil
-	}
-	if err := i.checkEntryTenant(tenantID, false); err != nil {
-		return &IdentityIndexError{Op: "release", Err: err}
-	}
-	store, err := i.store(ctx)
-	if err != nil {
-		return &IdentityIndexError{Op: "release", Err: err}
-	}
-	atomicStore, ok := store.(kvstore.AtomicKVStore)
-	if !ok {
-		return &IdentityIndexError{Op: "release", Err: ErrIdentityStoreNotAtomic}
-	}
-	// Move the tenant's fence BEFORE listing its entries (go-qrdb#1786). A
-	// create that read the fence earlier holds a guard this write breaks, so
-	// its batch is refused rather than committing a claim and an entry after
-	// the listing below; a create that reads it later finds the tombstone,
-	// written before this teardown began. The fence is never deleted, and a
-	// resumed teardown writing another nonce is harmless. An isolated tenant
-	// takes no claim and gets no fence (fencesTeardown).
-	fence, err := i.fencesTeardown(ctx, tenantID)
-	if err != nil {
-		return &IdentityIndexError{Op: "release", Err: err}
-	}
-	if fence {
-		if err := writeFence(ctx, store, tenantID); err != nil {
-			return &IdentityIndexError{Op: "release", Err: err}
-		}
-	}
-	prefix := identityTenantEntriesPrefix(tenantID)
-	keys, err := store.List(ctx, prefix)
-	if err != nil {
-		return &IdentityIndexError{Op: "release", Err: err}
-	}
-	for _, entry := range keys {
-		if !strings.HasPrefix(entry, prefix) {
-			// Fail closed: a key outside the prefix names no claim this
-			// pass can find, and skipping it could report success with the
-			// tenant's claims left.
-			return &IdentityIndexError{Op: "release", Err: &unexpectedEntryKeyError{Key: entry, Prefix: prefix}}
-		}
-		stored, err := store.Get(ctx, entry)
-		if err != nil {
-			return &IdentityIndexError{Op: "release", ID: strings.TrimPrefix(entry, prefix), Err: err}
-		}
-		if len(stored) == 0 {
-			// Gone since the listing: a concurrent release took it.
-			continue
-		}
-		token := string(stored)
-		// The entry key's tail is the claim's "{kind}/{id}".
-		kindID := strings.TrimPrefix(entry, prefix)
-		claim := identityIndexKeyPrefix + kindID
-		value, held, err := i.holder(ctx, store, claim)
-		if err != nil {
-			return &IdentityIndexError{Op: "release", ID: kindID, Err: err}
-		}
-		if held && tenantFromClaimToken(value) == tenantID {
-			if _, err := atomicStore.CompareAndDelete(ctx, claim, []byte(value)); err != nil {
-				return &IdentityIndexError{Op: "release", ID: kindID, Err: err}
-			}
-		}
-		if _, err := atomicStore.CompareAndDelete(ctx, entry, []byte(token)); err != nil {
-			return &IdentityIndexError{Op: "release", ID: kindID, Err: err}
-		}
-	}
-	return nil
-}
-
-// fencesTeardown reports whether tenantID's teardown writes its identity
-// fence. A tenant whose tombstone records an isolated type (barrier, volume,
-// raft) takes no claim: Record resolves it to its home store and writes
-// nothing to the index, so no create holds a guard on its fence, and a fence
-// written for it would be a permanent key naming it in the system shard,
-// which isolation keeps it out of (docs/plans/1783.md, Codex round 2 on
-// #2075). The tombstone outlives the metadata record, so a resumed delete
-// reads the same answer. A tenant whose isolation is unknown here (no
-// tombstone reader, no tombstone, or one predating the field, which reads as
-// prefix) is fenced: fencing is the safe direction.
-func (i *kvIdentityIndex) fencesTeardown(ctx context.Context, tenantID string) (bool, error) {
-	src, ok := i.live.(tombstoneIsolation)
-	if !ok {
-		return true, nil
-	}
-	isolation, present, err := src.tombstonedIsolation(ctx, tenantID)
-	if err != nil {
-		return false, err
-	}
-	return !present || !IAMBehindTenantBarrier(isolation), nil
-}
-
-// tombstoneIsolation reads the isolation type a tenant's tombstone records.
-// Both tenant services implement it beside tombstoneLookup.
-type tombstoneIsolation interface {
-	tombstonedIsolation(ctx context.Context, tenantID string) (IsolationType, bool, error)
-}
-
-// placementFencer moves a tenant's identity fence when an update takes the
-// tenant off a placement that claims identities. The identity index
-// implements it beside IdentityReleaser.
-type placementFencer interface {
-	fencePlacementChange(ctx context.Context, tenantID string) error
-}
-
-var _ placementFencer = (*kvIdentityIndex)(nil)
-
-// fencePlacementChange moves tenantID's identity fence through the wired
-// releaser, when it can fence; an unwired releaser has no claims to fence.
-func (t *teardownSeams) fencePlacementChange(ctx context.Context, tenantID string) error {
-	f, ok := t.identities.(placementFencer)
-	if !ok {
-		return nil
-	}
-	return f.fencePlacementChange(ctx, tenantID)
-}
-
-// fencePlacementChange writes a fresh nonce in tenantID's teardown fence
-// after an update committed a move from a placement that takes identity
-// claims (prefix) to one that takes none (an isolated type). Record checks
-// the placement before and after it reads the fence, so a create that still
-// saw the old placement read the fence before this write, and its batch,
-// guarded on the old value, is refused. Without it a later teardown, which
-// reads the isolated tombstone and writes no fence (fencesTeardown), would
-// leave that batch able to commit a claim and an entry after its listing
-// (Codex round 5 on #2075). The tenant held entries in the system shard
-// while it was on prefix, so the fence key adds no new trace of it there.
-func (i *kvIdentityIndex) fencePlacementChange(ctx context.Context, tenantID string) error {
-	if tenantID == "" || !takesTenantEntry(tenantID) {
-		return nil
-	}
-	if err := i.checkEntryTenant(tenantID, false); err != nil {
-		return &IdentityIndexError{Op: "placement_fence", Err: err}
-	}
-	store, err := i.store(ctx)
-	if err != nil {
-		return &IdentityIndexError{Op: "placement_fence", Err: err}
-	}
-	if err := writeFence(ctx, store, tenantID); err != nil {
-		return &IdentityIndexError{Op: "placement_fence", Err: err}
-	}
-	return nil
-}
-
-var (
-	_ tombstoneIsolation = (*TenantService)(nil)
-	_ tombstoneIsolation = (*kvTenantService)(nil)
-)
-
-// tombstonedIsolation returns the isolation type tenantID's tombstone
-// records, and whether one exists.
-func (s *TenantService) tombstonedIsolation(ctx context.Context, tenantID string) (IsolationType, bool, error) {
-	ts, present, err := readTombstone(ctx, s.store.Get, tenantID)
-	return ts.IsolationType, present, err
-}
-
-// tombstonedIsolation returns the isolation type tenantID's tombstone
-// records, and whether one exists.
-func (s *kvTenantService) tombstonedIsolation(ctx context.Context, tenantID string) (IsolationType, bool, error) {
-	ts, present, err := readTombstone(ctx, s.store.Get, tenantID)
-	return ts.IsolationType, present, err
-}
-
-// unexpectedEntryKeyError reports a listed per-tenant entry key outside the
-// prefix it was listed under.
-type unexpectedEntryKeyError struct {
-	Key    string
-	Prefix string
-}
-
-func (e *unexpectedEntryKeyError) Error() string {
-	return "tenant: listed identity entry " + e.Key + " is outside " + e.Prefix
 }
 
 // auditTeardown is the TeardownAuditor over an audit sink. It delivers to

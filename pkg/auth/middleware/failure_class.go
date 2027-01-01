@@ -158,12 +158,9 @@ func (c AuthFailureClass) Retryable() bool {
 // classification it used to carry, because there is no longer a second copy
 // of the label to desync from.
 //
-// The method is named ReadTransient, not the shorter Transient, because
-// *service.FactorMigrationRefusedError already has its own Transient() bool
-// answering an unrelated question ("does a later migration run still have
-// work to do"); errors.As below matches on the METHOD SET, so that type
-// would otherwise satisfy this interface by accident and have its retry
-// signal misread as "safe to retry now".
+// The method is named ReadTransient, not the shorter Transient: errors.As below
+// matches on the METHOD SET, and a type with a Transient() bool of another
+// meaning would satisfy a shorter name by accident.
 type transientMarker interface {
 	ReadTransient() bool
 }

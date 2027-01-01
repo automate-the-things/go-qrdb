@@ -127,11 +127,10 @@ var _ UserServicer = (*kvUserStore)(nil)
 type kvUserStore struct {
 	store          kvstore.KVStore
 	idgen          dao.IDGenerator
-	quotaChecker   quota.Checker        // optional; nil skips quota enforcement
-	quota          quotaReserver        // set by WithQuota; nil meters no account
-	audit          audit.AuditLogger    // optional; nil disables audit emission
-	identity       tenant.IdentityIndex // optional; its teardown fence guards createUserAtomic
-	atomicIdentity bool                 // set by WithAtomicIdentity; see that option's doc
+	quotaChecker   quota.Checker     // optional; nil skips quota enforcement
+	quota          quotaReserver     // set by WithQuota; nil meters no account
+	audit          audit.AuditLogger // optional; nil disables audit emission
+	atomicIdentity bool              // set by WithAtomicIdentity; see that option's doc
 
 	// requireAdminBinding is set by WithBootstrapAdminBindingRequired: no
 	// change may leave the bootstrap admin unable to log in by certificate.
@@ -603,11 +602,11 @@ func (s *kvUserStore) createUserAtomic(ctx context.Context, req *CreateUserReque
 		// that check is ever bypassed.
 		return nil, &StoreError{Op: "create", Detail: "atomic identity requires a kvstore.MultiGuardedBatchKVStore"}
 	}
-	// A deletable tenant's create is fenced against the tenant's teardown: a
-	// teardown that ran since this read refuses the batch (go-qrdb#1786).
-	fence, err := tenant.ClaimFenceGuards(ctx, s.identity, tenantID)
-	if err != nil {
-		return nil, &StoreError{Op: "create", Detail: "fence claim", Err: err}
+	// The batch carries no tenant record, so it cannot tell a tenant that is
+	// being deleted from a live one: only the system tenant, which is never
+	// deleted, is served.
+	if !tenantid.IsSystem(tenantID) {
+		return nil, &ValidationError{Field: "tenantID", Reason: "an atomic store creates users of the system tenant only, got: " + tenantID}
 	}
 
 	now := time.Now().UTC()
@@ -657,7 +656,6 @@ func (s *kvUserStore) createUserAtomic(ctx context.Context, req *CreateUserReque
 		guards = append(guards, kvstore.Guard{Key: keySystemSentinel})
 		writes = append(writes, kvstore.KV{Key: keySystemSentinel, Value: idBytes})
 	}
-	guards = append(guards, fence...)
 
 	applied, err := guarded.PutAllIfAllUnchanged(ctx, guards, writes)
 	if err != nil {
@@ -670,15 +668,6 @@ func (s *kvUserStore) createUserAtomic(ctx context.Context, req *CreateUserReque
 		return s.reconcileAmbiguousCreate(ctx, u, writes, err)
 	}
 	if !applied {
-		// A fence that cannot be read is the error, not a uniqueness
-		// conflict: the refusal may be the teardown's (Codex round 3 on #2075).
-		moved, merr := tenant.ClaimFenceMoved(ctx, s.store, fence)
-		if merr != nil {
-			return nil, &StoreError{Op: "create", Detail: "fence claim", Err: merr}
-		}
-		if moved {
-			return nil, &StoreError{Op: "create", Detail: "fence claim", Err: tenant.ErrIdentityTenantRetiring}
-		}
 		return nil, s.diagnoseAtomicGuardFailure(ctx, req, tenantID, userID, pk, usernameKey, emailKey, email)
 	}
 
