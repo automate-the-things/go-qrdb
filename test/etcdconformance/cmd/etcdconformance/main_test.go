@@ -19,6 +19,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -35,6 +36,45 @@ import (
 )
 
 const versionsFile = "../../versions.json"
+
+// testedCommit and testedDigest are what the runs in these tests test.
+var (
+	testedCommit = strings.Repeat("a", 40)
+	testedDigest = "sha256:" + strings.Repeat("b", 64)
+)
+
+// passingReport is the report a passing leg writes, as decoded JSON, so that a
+// test can write what the result package's own types cannot express.
+func passingReport(t *testing.T, minor, suite string) map[string]any {
+	t.Helper()
+	f, err := versions.Load(versionsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.Index(f.Names(), minor)
+	if i < 0 {
+		t.Fatalf("minor %s is not pinned", minor)
+	}
+	return map[string]any{
+		"minor": minor, "suite": suite, "verdict": "passed",
+		"commit": testedCommit, "image_digest": testedDigest, "kubernetes": f.Minors[i].Kubernetes,
+		"tests": map[string]any{"passed": 1, "failed": 0, "skipped": 0},
+	}
+}
+
+// writeReport writes report to the legs directory and returns its path.
+func writeReport(t *testing.T, legs string, report map[string]any) string {
+	t.Helper()
+	data, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(legs, fmt.Sprintf("%v-%v.json", report["minor"], report["suite"]))
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
 
 func TestVersionsCheck(t *testing.T) {
 	f, err := versions.Load(versionsFile)
@@ -103,20 +143,13 @@ func TestMatrixAndResult(t *testing.T) {
 	var last string
 	for _, minor := range m.Minor {
 		for _, suite := range m.Suite {
-			data, err := json.Marshal(result.Leg{Minor: minor, Suite: suite, Verdict: result.Passed, Tests: result.Tests{Passed: 1}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			last = filepath.Join(legs, minor+"-"+suite+".json")
-			if err := os.WriteFile(last, data, 0o600); err != nil {
-				t.Fatal(err)
-			}
+			last = writeReport(t, legs, passingReport(t, minor, suite))
 		}
 	}
 
 	out := filepath.Join(dir, "result.json")
 	args := []string{"result", "-versions", versionsFile, "-suites", suites, "-legs", legs, "-out", out,
-		"-commit", strings.Repeat("a", 40), "-image-digest", "sha256:" + strings.Repeat("b", 64)}
+		"-commit", testedCommit, "-image-digest", testedDigest}
 	check := func(wantExit int) {
 		t.Helper()
 		stderr.Reset()
@@ -262,6 +295,67 @@ func TestResult_BadInput(t *testing.T) {
 
 // A file that is no .json report is not read as a leg: the run is judged on
 // the legs alone, here none, so it did not pass.
+// A run whose legs all report a pass does not pass, and writes no result, when
+// one report is of another build, or does not say what it tested or counted.
+func TestResult_RefusesReport(t *testing.T) {
+	const suite = "cluster"
+	f, err := versions.Load(versionsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	minor := f.Names()[0]
+	set := func(key string, value any) func(map[string]any) {
+		return func(report map[string]any) { report[key] = value }
+	}
+	drop := func(key string) func(map[string]any) {
+		return func(report map[string]any) { delete(report, key) }
+	}
+	// inTests applies edit to the report's counts.
+	inTests := func(edit func(map[string]any)) func(map[string]any) {
+		return func(report map[string]any) { edit(report["tests"].(map[string]any)) }
+	}
+	type refusal struct {
+		edit func(map[string]any)
+		want string
+	}
+	cases := map[string]refusal{
+		"no tests":            {drop("tests"), "tests.passed is missing"},
+		"null tests":          {set("tests", nil), "tests.passed is missing"},
+		"a renamed count":     {inTests(func(c map[string]any) { delete(c, "failed"); c["failures"] = 2 }), `unknown field "failures"`},
+		"an extra count":      {inTests(set("errors", 2)), `unknown field "errors"`},
+		"another minor's tag": {set("kubernetes", f.Minors[1].Kubernetes), "kubernetes"},
+		"another commit":      {set("commit", strings.Repeat("c", 40)), "commit"},
+		"another image":       {set("image_digest", "sha256:"+strings.Repeat("d", 64)), "image_digest"},
+	}
+	for _, key := range []string{"commit", "image_digest", "kubernetes"} {
+		cases["no "+key] = refusal{drop(key), key}
+		cases["null "+key] = refusal{set(key, nil), key}
+		cases["empty "+key] = refusal{set(key, ""), key}
+	}
+	for _, key := range []string{"passed", "failed", "skipped"} {
+		cases["no count "+key] = refusal{inTests(drop(key)), "tests." + key + " is missing"}
+		cases["null count "+key] = refusal{inTests(set(key, nil)), "tests." + key + " is missing"}
+		cases["negative count "+key] = refusal{inTests(set(key, -1)), "tests." + key + " is -1"}
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			legs, out := t.TempDir(), filepath.Join(t.TempDir(), "result.json")
+			for _, m := range f.Names() {
+				report := passingReport(t, m, suite)
+				if m == minor {
+					tc.edit(report)
+				}
+				writeReport(t, legs, report)
+			}
+			wantError(t, io.Discard, tc.want, "result", "-versions", versionsFile, "-suites", suite, "-legs", legs,
+				"-commit", testedCommit, "-image-digest", testedDigest, "-out", out)
+			if _, err := os.Stat(out); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("a result was written: Stat = %v", err)
+			}
+		})
+	}
+}
+
 func TestResult_IgnoresOtherFiles(t *testing.T) {
 	legs := t.TempDir()
 	if err := os.WriteFile(filepath.Join(legs, "junit.xml"), []byte("<no json>"), 0o600); err != nil {

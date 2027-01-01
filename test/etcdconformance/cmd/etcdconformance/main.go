@@ -208,12 +208,12 @@ func buildResult(args []string, stdout, stderr io.Writer) error {
 
 // readLegs reads every report in dir. A run whose legs all died leaves an
 // empty directory, which is a result with every leg missing, not an error.
-func readLegs(dir string) ([]result.Leg, error) {
+func readLegs(dir string) ([]result.Report, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, fmt.Errorf("the legs' reports: %w", err)
 	}
-	var legs []result.Leg
+	var legs []result.Report
 	for _, e := range entries {
 		if filepath.Ext(e.Name()) != ".json" {
 			continue
@@ -223,8 +223,8 @@ func readLegs(dir string) ([]result.Leg, error) {
 		if err != nil {
 			return nil, err
 		}
-		var leg result.Leg
-		if err := json.Unmarshal(data, &leg); err != nil {
+		leg, err := result.ParseReport(data)
+		if err != nil {
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}
 		legs = append(legs, leg)
