@@ -51,6 +51,12 @@ const (
 	// Its barrier is not sealed; the refusal is retryable. It has no
 	// metadata.
 	ReasonSealStateUnconfirmed = "SEAL_STATE_UNCONFIRMED"
+
+	// ReasonTenantSealed marks the refusal of a tenant whose barrier is
+	// sealed. It is sent only to a caller whose certificate names that
+	// tenant; any other caller gets the same status without a reason. It has
+	// no metadata.
+	ReasonTenantSealed = "TENANT_SEALED"
 )
 
 // Metadata keys a forward carries besides the on-behalf assertion.
