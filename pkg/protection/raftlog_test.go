@@ -455,7 +455,21 @@ func TestReporter_RaftLog_TenantHost(t *testing.T) {
 		n.startHost(t)
 		n.reporter.RaftLog = nil
 		require.Nil(t, n.raftLog(ctx, t), "a shard runs on a shared host whose log is not known")
-		n.reporter.RaftLog, n.shards.host = n.wal, nil
-		require.Nil(t, n.raftLog(ctx, t), "the tenant's host does not run here")
+		n.reporter.RaftLog, n.shards.host, n.shards.shards = n.wal, nil, nil
+		require.Nil(t, n.raftLog(ctx, t), "neither host runs a shard of the tenant here")
+	})
+	t.Run("home group only, log with a key", func(t *testing.T) {
+		n := newKeyedRaftNode(t, homeShard)
+		ctx := withoutKey(t, n)
+		n.reporter.Tenants = isolated{n.tenants, tenant.IsolationVolume}
+		require.Equal(t, encrypted, n.raftLog(ctx, t))
+		require.False(t, n.readable(t, homeShard))
+	})
+	t.Run("home group only, log without a key", func(t *testing.T) {
+		n := newRaftNode(t, unkeyedBarrier(t), homeShard)
+		ctx := withKey(t, n)
+		n.reporter.Tenants = isolated{n.tenants, tenant.IsolationVolume}
+		require.Equal(t, plaintext, n.raftLog(ctx, t))
+		require.True(t, n.readable(t, homeShard))
 	})
 }

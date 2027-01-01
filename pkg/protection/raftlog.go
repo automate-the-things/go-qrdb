@@ -57,11 +57,12 @@ type raftShardSource interface {
 // It is nil, not stated, while the log is not known: on a node without a Raft
 // log, unless the store is on the tenant's own host alone; and for a tenant
 // with a store of its own (tenant.IAMBehindTenantBarrier) that runs nowhere
-// here, whose own host does not run here though it has a volume, or whose
-// shards kept stopping while their routes were read.
+// here, or whose shards kept stopping while their routes were read. A volume
+// tenant's own host starts apart from its home group, on first use: while only
+// one of the two runs here, the report states the log of that one.
 //
-// The answer describes the moment of the call: a shard can start, stop or take
-// a dedicated log afterwards.
+// The answer describes the moment of the call: a shard or the tenant's own
+// host can start, stop or take a dedicated log afterwards.
 func (r *Reporter) raftLog(tenantID string, isolation tenant.IsolationType) *RaftLogProtection {
 	if !tenant.IAMBehindTenantBarrier(isolation) {
 		if r.RaftLog == nil {
@@ -82,11 +83,9 @@ func (r *Reporter) raftLog(tenantID string, isolation tenant.IsolationType) *Raf
 		return nil
 	}
 	if isolation == tenant.IsolationVolume {
-		host := r.RaftShards.TenantHostBarrier(tenantID)
-		if host == nil {
-			return nil
+		if host := r.RaftShards.TenantHostBarrier(tenantID); host != nil {
+			routes = append(routes, barrierStrategy(host))
 		}
-		routes = append(routes, barrierStrategy(host))
 	}
 	if len(routes) == 0 {
 		return nil
