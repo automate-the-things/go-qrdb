@@ -167,9 +167,12 @@ func (c *Config) EffectiveCapabilities() capabilities.Capabilities {
 		// statemachine.Descriptor.Narrow derives it the same way.
 		Lock: transaction && lease && watch,
 
+		// Backup is served in both modes: a raft node backs up its shards,
+		// a standalone node its own stores (go-qrdb#1777).
+		Backup: true,
+
 		// Cluster-shaped features stay raft-only.
 		Cluster:   raft,
-		Backup:    raft,
 		Rebalance: raft,
 		Etcd:      raft && capabilities.Has("etcd"),
 
