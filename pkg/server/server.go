@@ -66,6 +66,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/joinadvertise"
 	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
 	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
@@ -1935,7 +1936,19 @@ func (s *Server) auditFailurePolicy() audit.FailurePolicy {
 // every transport, the embedded one included, reaches the same check. Without
 // authentication there is no identity to check, as for every other verb.
 func (s *Server) wireSystemNodeControls() {
-	service.BindSystemNodeControls(s.adminSvc, s.opts.authMW, s.opts.auditLogger, s.auditFailurePolicy())
+	service.BindSystemNodeControls(s.adminSvc, systemNodeAuthorizer{s.opts.authMW}, s.opts.auditLogger, s.auditFailurePolicy())
+}
+
+// systemNodeAuthorizer is the node's authorizer, which is nil, and then admits
+// every caller, on a node without authentication.
+type systemNodeAuthorizer struct{ *authmw.AuthMiddleware }
+
+// AuthorizeTenant implements what service.BindSystemNodeControls asks for.
+func (a systemNodeAuthorizer) AuthorizeTenant(ctx context.Context, tenantID string, perm permission.Permission) error {
+	if a.AuthMiddleware == nil {
+		return nil
+	}
+	return a.AuthMiddleware.AuthorizeTenant(ctx, tenantID, perm)
 }
 
 // wireCompactionPolicies gives the database service the port it sets and

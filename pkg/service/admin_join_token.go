@@ -182,8 +182,8 @@ func (s *AdminService) SetClusterJoinTokenStore(store kvstore.AtomicKVStore, tru
 // alone, so it would admit the node around the gate.
 func (s *AdminService) MintJoinToken(ctx context.Context, nodeID string, ttl time.Duration, systemNode bool) (token string, expiresAt time.Time, err error) {
 	if systemNode {
-		err = s.sayingSystemNode(ctx, actionMintSystemNodeToken, map[string]any{
-			"node": nodeID, "system_node": true,
+		err = s.sayingSystemNode(ctx, actionMintSystemNodeToken, true, map[string]any{
+			"node": nodeID,
 		}, func(map[string]any) (err error) {
 			token, expiresAt, err = s.mintJoinToken(ctx, nodeID, ttl, true)
 			return err

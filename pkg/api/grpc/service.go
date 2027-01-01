@@ -928,7 +928,8 @@ func (s *qrdbServiceServer) RetireJoinIdentity(ctx context.Context, req *pb.Reti
 
 // SetSystemNode records on a member's admission whether its node is one of the
 // system tenant's own. s.adminSvc not implementing service.SystemNodeSetter
-// reports the same typed error MintJoinToken does.
+// reports the same typed error MintJoinToken does. A request that does not say
+// the value is refused and changes nothing.
 func (s *qrdbServiceServer) SetSystemNode(ctx context.Context, req *pb.SetSystemNodeRequest) (*emptypb.Empty, error) {
 	if s.adminSvc == nil {
 		return nil, mapServiceError(&ServiceNotConfiguredError{Service: "admin"})
@@ -936,6 +937,9 @@ func (s *qrdbServiceServer) SetSystemNode(ctx context.Context, req *pb.SetSystem
 	setter, ok := s.adminSvc.(service.SystemNodeSetter)
 	if !ok {
 		return nil, mapServiceError(&service.ClusterJoinTokenNotConfiguredError{})
+	}
+	if req.SystemNode == nil {
+		return nil, status.Error(codes.InvalidArgument, "system_node is required")
 	}
 	if err := setter.SetSystemNode(ctx, req.GetReplicaId(), req.GetSystemNode()); err != nil {
 		return nil, mapServiceError(err)

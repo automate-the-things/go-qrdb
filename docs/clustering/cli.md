@@ -248,7 +248,10 @@ Refused for a replica number that no standing admission has. `--withdraw` is
 refused while the node holds a replica of the system shard: remove the node
 first. A node can also
 be recorded when it is admitted, with `--system-node` on
-`qrdb admin join-token mint` or `qrdb admin join-request approve`.
+`qrdb admin join-token mint` or `qrdb admin join-request approve`; those two
+also need `admin:capabilities`, since the CLI first asks the server whether it
+records the mark. Until every member runs a release with the cluster feature
+`system-node-record`, a node cannot be recorded as the system tenant's.
 
 Permission `admin:system_node` (`ScopeCross`, platform-only: held by `Owner`
 and by the cluster `Admin` role). Works over every transport (see
