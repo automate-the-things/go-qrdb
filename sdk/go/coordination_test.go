@@ -1042,7 +1042,9 @@ func blockedRenewal(t *testing.T, keepAliveErr error) (Lease, *fakeLease, func()
 	})
 
 	// Fake-clock advance to the halfway mark: the bubble's clock moves only
-	// once every goroutine in it is blocked, so this costs no real time.
+	// once every goroutine in it is blocked, so this costs no real time. It
+	// stays a sleep because the instant the renewal is sent is what the callers
+	// measure from; there is no condition to wait for.
 	time.Sleep(2 * time.Second)
 	outcome := make(chan error, 1)
 	go func() { outcome <- l.Renew(context.Background()) }()
