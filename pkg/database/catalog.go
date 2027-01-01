@@ -117,13 +117,13 @@ func requireCounterPresent(ctx context.Context, store kvstore.KVStore, key strin
 // docs/plans/923.md): there is no window between numbering and publishing
 // for a later create to publish, be dropped and be seen in. A counter that
 // moved is read again; a record already there is reported as not stored.
+// A guard that is not nil (WithCatalogGuard) is compared in the same batch:
+// when it does not hold, the cause is *tenant.ProvisionSupersededError,
+// whether or not the name is taken too, and nothing was written.
 // It returns the record's bytes it wrote, or last tried to write. Every error is a
 // *CatalogWriteError naming the record, the write the create makes; a
 // corrupt counter's cause names the counter.
-//
-// The batch compares guards too. When one of them no longer holds, nothing
-// is written and the cause is *tenant.ProvisionSupersededError.
-func publishNumbered(ctx context.Context, store kvstore.MultiGuardedBatchKVStore, key string, meta DatabaseMeta, guards ...kvstore.Guard) ([]byte, bool, error) {
+func publishNumbered(ctx context.Context, store kvstore.MultiGuardedBatchKVStore, key string, meta DatabaseMeta, guard *kvstore.Guard) ([]byte, bool, error) {
 	genKey := catalogGenerationKey(meta.TenantID, meta.Name)
 	revKey := catalogRevisionKey(meta.TenantID, meta.Name)
 	for {
@@ -148,10 +148,17 @@ func publishNumbered(ctx context.Context, store kvstore.MultiGuardedBatchKVStore
 		if err != nil {
 			return nil, false, &CatalogWriteError{Key: key, Err: err}
 		}
-		applied, err := store.PutAllIfAllUnchanged(ctx,
-			append([]kvstore.Guard{{Key: genKey, Value: current}, {Key: key}, {Key: revKey, Value: rev}}, guards...),
+		guards := []kvstore.Guard{{Key: genKey, Value: current}, {Key: key}, {Key: revKey, Value: rev}}
+		if guard != nil {
+			guards = append(guards, *guard)
+		}
+		applied, err := store.PutAllIfAllUnchanged(ctx, guards,
 			[]kvstore.KV{{Key: genKey, Value: next}, {Key: key, Value: data}, {Key: catalogExtensionKey(key), Value: extension}, {Key: revKey, Value: nextRev}})
 		if err != nil {
+			var unsupported *kvstore.GuardedBatchUnsupportedError
+			if guard != nil && errors.As(err, &unsupported) {
+				return data, false, &CatalogWriteError{Key: key, Err: &tenant.ProvisionFenceUnavailableError{TenantID: meta.TenantID}}
+			}
 			// An unmarked batch error is an unknown outcome (kvstore
 			// MultiGuardedBatchKVStore): the batch may have committed, so the
 			// create settles it by reading back (createOutcomeUnknown). Only
@@ -164,10 +171,11 @@ func publishNumbered(ctx context.Context, store kvstore.MultiGuardedBatchKVStore
 		if applied {
 			return data, true, nil
 		}
-		// Nothing was written. A caller whose guard is gone must stop whether
-		// or not the name is taken too, so the guards are looked at first.
-		if err := requireGuardsHold(ctx, store, meta.TenantID, guards); err != nil {
-			return nil, false, &CatalogWriteError{Key: key, Err: err}
+		if guard != nil {
+			// A caller whose guard is gone must stop, not retry.
+			if err := requireGuardHolds(ctx, store, meta.TenantID, *guard); err != nil {
+				return nil, false, &CatalogWriteError{Key: key, Err: err}
+			}
 		}
 		existing, err := store.Get(ctx, key)
 		if err != nil {
@@ -1009,23 +1017,22 @@ func (c *KVCatalog) Create(ctx context.Context, meta DatabaseMeta) error {
 	if err != nil {
 		return err
 	}
-	// Under WithCatalogGuard the caller's guard is compared in that same
-	// write.
-	var guards []kvstore.Guard
-	if guard, ok := ctx.Value(catalogGuardKey{}).(kvstore.Guard); ok {
-		guards = append(guards, guard)
-	}
 	// The record is numbered and published in one write on a store with a
 	// multi-key guarded batch (publishNumbered), so no reader ever sees it
 	// with a generation that is not final (invariant D3,
 	// docs/plans/923.md). A store without one could only number and
 	// publish in two writes, which exposes, and after a crash leaves, an
 	// unsettled generation: it is refused before anything is written.
-	batch, numberedAtomically := catalogBatch(store)
-	if !numberedAtomically {
-		if len(guards) > 0 {
-			return &tenant.ProvisionFenceUnavailableError{TenantID: meta.TenantID}
+	// Under WithCatalogGuard the same batch compares the caller's guard.
+	var guard *kvstore.Guard
+	if g, ok := ctx.Value(catalogGuardKey{}).(kvstore.Guard); ok {
+		if _, err := catalogBatch(store, meta.TenantID); err != nil {
+			return err
 		}
+		guard = &g
+	}
+	batch, numberedAtomically := store.(kvstore.MultiGuardedBatchKVStore)
+	if !numberedAtomically || !kvstore.HasGuardedBatch(store) {
 		return &kvstore.GuardedBatchUnsupportedError{
 			Err: fmt.Errorf("database: the catalog store of tenant %q cannot number and publish a record in one write", meta.TenantID),
 		}
@@ -1063,20 +1070,23 @@ func (c *KVCatalog) Create(ctx context.Context, meta DatabaseMeta) error {
 		}
 		claimValue = pending
 	}
-	data, stored, err := publishNumbered(ctx, batch, key, meta, guards...)
+	data, stored, err := publishNumbered(ctx, batch, key, meta, guard)
 	if err != nil {
-		err = createFailure(key, meta.TenantID, len(guards) > 0, err)
+		var writeErr *CatalogWriteError
+		if !errors.As(err, &writeErr) {
+			writeErr = &CatalogWriteError{Key: key, Err: err}
+		}
 		// A write that may have committed keeps its claim: the record
 		// it may have left must stay visible to a sealed-tenant root
 		// listing. The manager releases the claim once settlement finds
 		// the record definitively absent (ReleaseCreateClaim); a crash
 		// before that leaves a claim the reaper frees.
-		if claimKey != "" && !createOutcomeUnknown(err) {
+		if claimKey != "" && !createOutcomeUnknown(writeErr) {
 			if releaseErr := c.releaseClaim(ctx, claimKey); releaseErr != nil {
-				return errors.Join(err, releaseErr)
+				return errors.Join(writeErr, releaseErr)
 			}
 		}
-		return err
+		return writeErr
 	}
 	if !stored {
 		if claimKey != "" {
@@ -1158,46 +1168,27 @@ func WithCatalogGuard(ctx context.Context, guard kvstore.Guard) context.Context 
 	return context.WithValue(ctx, catalogGuardKey{}, guard)
 }
 
-// catalogBatch returns store's multi-key guarded batch, and false when it has
-// none. A read followed by a write is no substitute: the write could land
-// after a guard changed.
-func catalogBatch(store kvstore.AtomicKVStore) (kvstore.MultiGuardedBatchKVStore, bool) {
+// catalogBatch returns store's guarded batch, or
+// *tenant.ProvisionFenceUnavailableError when it has none. A read followed by
+// a write is no substitute: the write could land after the guard changed.
+func catalogBatch(store kvstore.AtomicKVStore, tenantID string) (kvstore.MultiGuardedBatchKVStore, error) {
 	batch, ok := store.(kvstore.MultiGuardedBatchKVStore)
-	return batch, ok && kvstore.HasGuardedBatch(store)
+	if !ok || !kvstore.HasGuardedBatch(store) {
+		return nil, &tenant.ProvisionFenceUnavailableError{TenantID: tenantID}
+	}
+	return batch, nil
 }
 
-// createFailure is the error of a create whose publishNumbered failed with
-// err: a guarded create's superseded stamp and its store's missing guarded
-// batch keep their own types, and anything else is a *CatalogWriteError.
-func createFailure(key, tenantID string, guarded bool, err error) error {
-	if guarded {
-		var superseded *tenant.ProvisionSupersededError
-		if errors.As(err, &superseded) {
-			return superseded
-		}
-		var unsupported *kvstore.GuardedBatchUnsupportedError
-		if errors.As(err, &unsupported) {
-			return &tenant.ProvisionFenceUnavailableError{TenantID: tenantID}
-		}
+// requireGuardHolds returns *tenant.ProvisionSupersededError when store no
+// longer holds guard. It explains a refused batch; it does not replace the
+// compare in the batch.
+func requireGuardHolds(ctx context.Context, store kvstore.KVStore, tenantID string, guard kvstore.Guard) error {
+	current, err := store.Get(ctx, guard.Key)
+	if err != nil {
+		return &CatalogReadError{Key: guard.Key, Err: err}
 	}
-	var writeErr *CatalogWriteError
-	if !errors.As(err, &writeErr) {
-		writeErr = &CatalogWriteError{Key: key, Err: err}
-	}
-	return writeErr
-}
-
-// requireGuardsHold returns *tenant.ProvisionSupersededError when one of the
-// guards a create of tenantID was refused under no longer holds in store.
-func requireGuardsHold(ctx context.Context, store kvstore.KVStore, tenantID string, guards []kvstore.Guard) error {
-	for _, guard := range guards {
-		current, err := store.Get(ctx, guard.Key)
-		if err != nil {
-			return &CatalogReadError{Key: guard.Key, Err: err}
-		}
-		if (current == nil) != (guard.Value == nil) || !bytes.Equal(current, guard.Value) {
-			return &tenant.ProvisionSupersededError{TenantID: tenantID}
-		}
+	if (current == nil) != (guard.Value == nil) || !bytes.Equal(current, guard.Value) {
+		return &tenant.ProvisionSupersededError{TenantID: tenantID}
 	}
 	return nil
 }
@@ -1221,8 +1212,8 @@ func (c *KVCatalog) StampProvision(ctx context.Context, tenantID string, stamp k
 	if err != nil {
 		return err
 	}
-	if _, ok := catalogBatch(store); !ok {
-		return &tenant.ProvisionFenceUnavailableError{TenantID: tenantID}
+	if _, err := catalogBatch(store, tenantID); err != nil {
+		return err
 	}
 	current, err := store.Get(ctx, stamp.Key)
 	if err != nil {

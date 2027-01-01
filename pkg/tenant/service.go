@@ -184,6 +184,7 @@ type createTenantConfig struct {
 	// provisionFence commits a provision fence with the record
 	// (WithProvisionFence).
 	provisionFence bool
+
 	// createSuspended ends the create StatusSuspended instead of
 	// StatusActive (WithCreateSuspended). It needs a firstAdmin.
 	createSuspended bool
@@ -1264,7 +1265,7 @@ func (s *TenantService) CreateTenant(ctx context.Context, id, name string, isola
 		unhold = nil
 	}
 	if filling != nil {
-		err = filling.bindFirstAdmin(ctx, s, cfg.firstAdmin, info)
+		err = filling.bindFirstAdmin(ctx, s, cfg.firstAdmin, info, createEndStatus(cfg.createSuspended))
 	} else {
 		err = bindFirstAdmin(ctx, s.logger, cfg.firstAdmin, info, s.UndoCreateTenant, s.endCreate(createEndStatus(cfg.createSuspended)))
 	}

@@ -322,7 +322,8 @@ var _ kvstore.AtomicKVStore = (*kvStoreAdapter)(nil)
 //
 // The seal-disabled tenant service is built over it, so creating a tenant
 // commits its metadata only while the tenant's tombstone is also absent,
-// exactly as the seal-enabled service does through kvSealBackend.
+// exactly as the seal-enabled service does through kvSealBackend, and
+// a create with a provision fence commits through its guarded batch.
 type fencedKVStoreAdapter struct {
 	*kvStoreAdapter
 	tx service.TransactionServicer
@@ -713,8 +714,8 @@ func NewGuardedKVStoreAdapter(svc service.KVServicer, idx service.IndexServicer,
 
 // newCatalogStore is the database catalog's system store: the guarded
 // adapter (NewGuardedKVStoreAdapter), whose PutAllIfAllUnchanged lets a
-// create number and publish its record in one transaction, comparing the guard
-// of database.WithCatalogGuard in it, and which is atomic (kvstore.AtomicKVStore) as the catalog requires. A missing
+// create number and publish its record in one transaction, and which is
+// atomic (kvstore.AtomicKVStore) as the catalog requires. A missing
 // transaction service is refused (ErrTransactionServiceRequired).
 func newCatalogStore(svc service.KVServicer, idx service.IndexServicer, tx service.TransactionServicer) (kvstore.AtomicKVStore, error) {
 	if tx == nil {
