@@ -107,7 +107,7 @@ INTTEST_deployment          :=
 INTTEST_desktop_gui         :=
 INTTEST_distributed_locks   := lock_cli_test.go
 INTTEST_embeddings          := embedding_cli_test.go
-INTTEST_etcd_compatibility  := etcd_test.go etcd_compaction_cycle_test.go replica_etcd_source_test.go
+INTTEST_etcd_compatibility  := etcd_test.go etcd_txn_test.go etcd_compaction_cycle_test.go replica_etcd_source_test.go
 INTTEST_etcd_range_delete   := etcd_range_delete_test.go
 INTTEST_firstboot           := init_cli_test.go init_retry_test.go
 # full-text-search: no CLI surface; its assertions are pkg/fts unit tests (see the note above).
@@ -125,7 +125,7 @@ INTTEST_release             :=
 INTTEST_replica_forwarding  := replica_forwarding_grpc_test.go replica_forwarding_mcp_test.go replica_forwarding_mixed_test.go replica_forwarding_quic_test.go replica_forwarding_rest_test.go replica_forwarding_test.go
 INTTEST_row_locking         := sql_row_lock_test.go
 INTTEST_run_modes           := run_modes_standalone_cli_test.go run_modes_guard_cli_test.go qrdbd_cli_test.go completion_cli_test.go
-INTTEST_secondary_indexes   := index_cli_test.go dao_cluster_test.go
+INTTEST_secondary_indexes   := index_cli_test.go dao_cluster_test.go index_restart_test.go
 INTTEST_shamir_custody      := barrier_cli_test.go tenant_barrier_officer_cli_test.go tenant_barrier_shamir_cluster_cli_test.go operator_tls_holder_cli_test.go
 INTTEST_sql                 := sql_alter_rewrite_test.go sql_autoincrement_test.go sql_catalog_enumeration_test.go sql_date_range_test.go sql_ddl_test.go sql_engine_tables_cli_test.go sql_pgsql_literals_test.go sql_query_cli_test.go sql_query_tenant_scope_test.go sql_readonly_ddl_test.go sql_test.go entity_bridge_test.go
 INTTEST_sqlite_vfs          := sqlite_vfs_cli_test.go cli_step_timeout_test.go
