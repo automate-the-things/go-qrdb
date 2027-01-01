@@ -56,8 +56,8 @@ import (
 // roster's SHA-256 digest is part of the AEAD associated data, so the roster is
 // readable while sealed and any edit to it fails the unwrap. There is no
 // blob-less "legacy direct mode" any more: a Shamir barrier's key is always
-// held under unseal-key indirection, and a barrier whose blob predates the
-// roster answers ErrHolderRosterMissing.
+// held under unseal-key indirection, and a blob that predates the roster has no
+// algorithm header either and is refused for that.
 //
 // # Algorithm header
 //
@@ -409,10 +409,11 @@ func openWrapped(aead cipher.AEAD, nonce, ciphertext, aad []byte) (*secure.Buffe
 }
 
 // loadWrapped reads domain's wrapped blob and its roster. It needs no key
-// and works while the barrier is sealed. A missing blob, or one without a
-// roster, is ErrHolderRosterMissing. A blob whose version or algorithm header
-// this build does not read is refused as algorithm reports it, before a share
-// is asked for.
+// and works while the barrier is sealed. ErrHolderRosterMissing means that
+// there is no blob, and nothing else: an armed node takes it as leave to use
+// the armed roster. A blob whose version or algorithm header this build does
+// not read is refused as algorithm reports it, and one without a roster is
+// ErrWrappedRootKeyCorrupt, both before a share is asked for.
 func (b *StorageBarrier) loadWrapped(ctx context.Context, domain QuorumDomain) (*wrappedRootKey, *HolderRoster, []byte, error) {
 	if domain == DomainRecovery {
 		// Recovery keys a committed migration replaced open nothing: they
@@ -440,11 +441,11 @@ func (b *StorageBarrier) loadWrapped(ctx context.Context, domain QuorumDomain) (
 	if err := json.Unmarshal(blob, &wrapped); err != nil {
 		return nil, nil, nil, ErrWrappedRootKeyCorrupt
 	}
-	if len(wrapped.Roster) == 0 {
-		return nil, nil, nil, ErrHolderRosterMissing
-	}
 	if _, err := wrapped.algorithm(); err != nil {
 		return nil, nil, nil, err
+	}
+	if len(wrapped.Roster) == 0 {
+		return nil, nil, nil, ErrWrappedRootKeyCorrupt
 	}
 	roster, digest, err := decodeRoster(wrapped.Roster)
 	if err != nil {
