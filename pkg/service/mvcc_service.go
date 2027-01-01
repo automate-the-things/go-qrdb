@@ -245,7 +245,9 @@ func (s *MVCCKVService) ReservesZeroNamespace() bool {
 
 // ReservesZeroNamespace reports whether the store behind svc keeps the 0x00
 // key namespace for its own records. A service that cannot say is taken to
-// keep it, as the state machine a raw service reaches does.
+// keep it, as the state machine a raw service reaches does: a decorator that
+// does not forward ZeroNamespaceReporter then never opens the store's own
+// records to a client's range.
 func ReservesZeroNamespace(svc any) bool {
 	r, ok := svc.(ZeroNamespaceReporter)
 	return !ok || r.ReservesZeroNamespace()

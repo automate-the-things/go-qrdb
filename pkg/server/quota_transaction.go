@@ -206,6 +206,7 @@ func readsTooLarge(err error) bool {
 // execute reserves the larger branch's put bytes, runs the transaction with
 // a get ahead of each credited single-key delete, settles the reservation to
 // the branch that ran, and credits the bytes that branch's deletes removed.
+// Both follow the nested transactions' answers to the branches that ran.
 func (s *quotaTransactionService) execute(ctx context.Context, successOps, failureOps []service.Op, run func(successOps, failureOps []service.Op) (*service.TransactionResponse, error)) (*service.TransactionResponse, error) {
 	n := branchPutBytes(successOps, failureOps)
 	if err := s.reserve(ctx, n); err != nil {
@@ -327,8 +328,9 @@ func entityOpPutBytes(ops []service.TransactionEntityOp) int {
 // appliedPutBytes returns the put bytes of the branches the transaction ran:
 // the success branch when its compares held, the failure branch otherwise,
 // and within it each nested transaction's branch as its response names it.
-// A nested transaction answered without its response keeps its larger
-// branch charged.
+// A put that kept its key's value stored the bytes its answer reports. A
+// nested transaction answered without its response keeps its larger branch
+// charged, an over-count rather than bytes stored past the quota uncharged.
 func appliedPutBytes(resp *service.TransactionResponse, successOps, failureOps []service.Op) int {
 	ops := failureOps
 	if resp.Succeeded {
@@ -339,6 +341,9 @@ func appliedPutBytes(resp *service.TransactionResponse, successOps, failureOps [
 		switch {
 		case op.Type == service.OpPut:
 			n += len(op.Value)
+			if op.KeepValue && i < len(resp.Responses) {
+				n += int(resp.Responses[i].KeptBytes)
+			}
 		case op.Type == service.OpTxn && op.Txn != nil:
 			if i < len(resp.Responses) && resp.Responses[i].Txn != nil {
 				n += appliedPutBytes(resp.Responses[i].Txn, op.Txn.Success, op.Txn.Failure)
@@ -355,10 +360,20 @@ func appliedPutBytes(resp *service.TransactionResponse, successOps, failureOps [
 // names the branch that ran, only its put bytes stay charged, so a
 // transaction whose compares failed with an empty failure branch (an
 // optimistic-conflict refusal) keeps nothing.
+//
+// A put that keeps its key's value (service.Op.KeepValue) stores bytes the
+// reservation could not see, since only the applied entry knows them: what the
+// branch stored past the reservation is charged now, so the tenant's next
+// write is admitted against it. One transaction can therefore take a tenant
+// past its quota by the values it kept, at most service.MaxTxnStoredBytes: the
+// apply refuses a branch that stores more. Transactions in flight together
+// can each do so once, since each was admitted before the others settled.
 func (s *quotaTransactionService) settle(reserved, applied int) {
 	if extra := reserved - applied; extra > 0 {
 		s.acct.Release(s.tenantID, int64(extra))
+		return
 	}
+	s.acct.Add(s.tenantID, int64(applied-reserved))
 }
 
 // Execute admits the larger branch's put bytes against the quota, forwards,

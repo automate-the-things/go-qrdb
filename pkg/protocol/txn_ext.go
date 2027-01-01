@@ -42,7 +42,9 @@ import (
 // options (limit, keys-only, count-only) of an OpMVCCRange and the open
 // upper bound of an OpMVCCRange or a ranged OpMVCCDelete. A replica built
 // before the flag refuses the op as unknown, so the proposer sets it only
-// once that gate is active.
+// once that gate is active. The sort and the revision bounds among those
+// options (ReadOptions.Ordered) came later still, under etcd-txn-read-sort,
+// and are refused the same way by a replica built before them.
 //
 // The whole entry, nested branches included, takes one revision. A replica
 // built before the format would read the trailers as noise, so the proposer
@@ -63,12 +65,30 @@ const OpFlagPrevKV byte = 0x01
 // ReadOptions (EncodeReadOptions).
 const OpFlagReadOptions byte = 0x02
 
+// OpFlagKeepValue makes an OpMVCCPut keep the value its key holds when the
+// put runs, and OpFlagKeepLease the lease: the value at the entry, or the one
+// an earlier op of the entry gave the key. The op itself carries no value, or
+// no lease. Only a put in the branch that runs is resolved, and one whose key
+// is absent then refuses the whole transaction (EncodeTxnKeepRefusal). The
+// answer's KeptBytes of a put keeping its value is the bytes it kept. A replica
+// built before the flags refuses the op as unknown, so the proposer sets
+// them only under the etcd-txn-keep gate.
+const (
+	OpFlagKeepValue byte = 0x04
+	OpFlagKeepLease byte = 0x08
+)
+
 // opFlagsKnown is every op flag this build applies.
-const opFlagsKnown = OpFlagPrevKV | OpFlagReadOptions
+const opFlagsKnown = OpFlagPrevKV | OpFlagReadOptions | OpFlagKeepValue | OpFlagKeepLease
 
 // ReadOptions are an op's OpFlagReadOptions value. Limit, KeysOnly and
 // CountOnly shape an OpMVCCRange's answer: Limit keeps the first Limit keys
-// in byte order, while the answer's count still counts every match. OpenEnd
+// in the read's order, while the answer's count still counts every match.
+// SortTarget (a ReadSort constant) and Descend are that order, ascending
+// byte order of the keys by default, and keys equal on the target follow in
+// ascending order of length and then bytes, either way. The four revision
+// bounds, each unset at 0, drop the keys outside them before the limit.
+// OpenEnd
 // makes a range, or a ranged delete, run from the op's key through the end
 // of the keyspace, whatever its range end says. ExcludeSQLite makes a
 // ranged delete leave every key a SQLite database owns in place.
@@ -83,6 +103,39 @@ type ReadOptions struct {
 	OpenEnd         bool
 	ExcludeSQLite   bool
 	SQLiteNamespace string
+
+	SortTarget        byte
+	Descend           bool
+	MinModRevision    int64
+	MaxModRevision    int64
+	MinCreateRevision int64
+	MaxCreateRevision int64
+}
+
+// The targets a read sorts its keys by (ReadOptions.SortTarget).
+const (
+	ReadSortKey byte = iota
+	ReadSortVersion
+	ReadSortCreateRevision
+	ReadSortModRevision
+	ReadSortValue
+)
+
+// Ordered reports whether o carries a sort other than ascending key order,
+// or a revision bound: what the etcd-txn-read-sort gate covers.
+func (o ReadOptions) Ordered() bool {
+	return o.SortTarget != ReadSortKey || o.Descend ||
+		o.MinModRevision != 0 || o.MaxModRevision != 0 ||
+		o.MinCreateRevision != 0 || o.MaxCreateRevision != 0
+}
+
+// Holds reports whether a key with these mod and create revisions lies
+// within o's revision bounds.
+func (o ReadOptions) Holds(modRevision, createRevision int64) bool {
+	return (o.MinModRevision == 0 || modRevision >= o.MinModRevision) &&
+		(o.MaxModRevision == 0 || modRevision <= o.MaxModRevision) &&
+		(o.MinCreateRevision == 0 || createRevision >= o.MinCreateRevision) &&
+		(o.MaxCreateRevision == 0 || createRevision <= o.MaxCreateRevision)
 }
 
 // The bits of a ReadOptions payload's first byte.
@@ -91,15 +144,23 @@ const (
 	readOptCountOnly     byte = 0x02
 	readOptOpenEnd       byte = 0x04
 	readOptExcludeSQLite byte = 0x08
-	readOptsKnown             = readOptKeysOnly | readOptCountOnly | readOptOpenEnd | readOptExcludeSQLite
+	readOptOrdered       byte = 0x10
+	readOptsKnown             = readOptKeysOnly | readOptCountOnly | readOptOpenEnd | readOptExcludeSQLite | readOptOrdered
 )
 
 // readOptionsLen is a ReadOptions payload's fixed length: the bits and the
 // limit. The SQLite namespace, when there is one, follows them.
 const readOptionsLen = 1 + 8
 
+// readOrderLen is the length of the sort and bounds that follow the fixed
+// part of an ordered read (readOptOrdered): the target, 1 for descending,
+// and the four bounds.
+const readOrderLen = 1 + 1 + 4*8
+
 // EncodeReadOptions encodes o as an op value: one byte of bits, the limit
-// as a little-endian int64, then the SQLite namespace's bytes.
+// as a little-endian int64, then an ordered read's target, direction and
+// revision bounds (mod min and max, create min and max, as the limit is), or
+// the SQLite namespace's bytes.
 func EncodeReadOptions(o ReadOptions) []byte {
 	var bits byte
 	if o.KeysOnly {
@@ -114,7 +175,20 @@ func EncodeReadOptions(o ReadOptions) []byte {
 	if o.ExcludeSQLite {
 		bits |= readOptExcludeSQLite
 	}
+	if o.Ordered() {
+		bits |= readOptOrdered
+	}
 	out := binary.LittleEndian.AppendUint64([]byte{bits}, uint64(o.Limit))
+	if o.Ordered() {
+		var descend byte
+		if o.Descend {
+			descend = 1
+		}
+		out = append(out, o.SortTarget, descend)
+		for _, bound := range []int64{o.MinModRevision, o.MaxModRevision, o.MinCreateRevision, o.MaxCreateRevision} {
+			out = binary.LittleEndian.AppendUint64(out, uint64(bound))
+		}
+	}
 	return append(out, o.SQLiteNamespace...)
 }
 
@@ -123,11 +197,14 @@ func DecodeReadOptions(v []byte) (ReadOptions, error) {
 	if len(v) < readOptionsLen {
 		return ReadOptions{}, &InvalidCommandError{Reason: "txn: read options length"}
 	}
-	if len(v) > readOptionsLen && v[0]&readOptExcludeSQLite == 0 {
-		return ReadOptions{}, &InvalidCommandError{Reason: "txn: SQLite namespace without ExcludeSQLite"}
-	}
 	if v[0]&^readOptsKnown != 0 {
 		return ReadOptions{}, &InvalidCommandError{Reason: "txn: unknown read options"}
+	}
+	if v[0]&readOptOrdered != 0 {
+		return decodeOrderedReadOptions(v)
+	}
+	if len(v) > readOptionsLen && v[0]&readOptExcludeSQLite == 0 {
+		return ReadOptions{}, &InvalidCommandError{Reason: "txn: SQLite namespace without ExcludeSQLite"}
 	}
 	limit := int64(binary.LittleEndian.Uint64(v[1:]))
 	if limit < 0 {
@@ -141,6 +218,32 @@ func DecodeReadOptions(v []byte) (ReadOptions, error) {
 		ExcludeSQLite:   v[0]&readOptExcludeSQLite != 0,
 		SQLiteNamespace: string(v[readOptionsLen:]),
 	}, nil
+}
+
+// decodeOrderedReadOptions decodes the payload of a read that sorts or
+// bounds its keys (readOptOrdered), which is never a delete's and so never
+// carries the SQLite exclusion.
+func decodeOrderedReadOptions(v []byte) (ReadOptions, error) {
+	if v[0]&readOptExcludeSQLite != 0 {
+		return ReadOptions{}, &InvalidCommandError{Reason: "txn: sorted read options with ExcludeSQLite"}
+	}
+	if len(v) != readOptionsLen+readOrderLen {
+		return ReadOptions{}, &InvalidCommandError{Reason: "txn: sorted read options length"}
+	}
+	order := v[readOptionsLen:]
+	if order[0] > ReadSortValue || order[1] > 1 {
+		return ReadOptions{}, &InvalidCommandError{Reason: "txn: unknown read sort"}
+	}
+	bits := v[0] &^ readOptOrdered
+	ro, err := DecodeReadOptions(append([]byte{bits}, v[1:readOptionsLen]...))
+	if err != nil {
+		return ReadOptions{}, err
+	}
+	ro.SortTarget, ro.Descend = order[0], order[1] == 1
+	for i, bound := range []*int64{&ro.MinModRevision, &ro.MaxModRevision, &ro.MinCreateRevision, &ro.MaxCreateRevision} {
+		*bound = int64(binary.LittleEndian.Uint64(order[2+8*i:]))
+	}
+	return ro, nil
 }
 
 // CompareTargetLease is the compare target naming a key's lease ID, the
@@ -258,6 +361,9 @@ func applyTxnExt(dt *DecodedTransaction, compareRests, successRests, failureRest
 				return err
 			}
 			op.Flags = flags
+			if err := checkKeepFlags(op); err != nil {
+				return err
+			}
 			if flags&OpFlagReadOptions != 0 {
 				if err := applyReadOptions(op); err != nil {
 					return err
@@ -279,9 +385,26 @@ func applyTxnExt(dt *DecodedTransaction, compareRests, successRests, failureRest
 	return nil
 }
 
+// checkKeepFlags refuses a keep flag on an op that is not a put, and one
+// beside the value or lease it replaces.
+func checkKeepFlags(op *DecodedOp) error {
+	switch {
+	case op.Flags&(OpFlagKeepValue|OpFlagKeepLease) == 0:
+		return nil
+	case op.Type != OpMVCCPut:
+		return &InvalidCommandError{Reason: "txn: keep flag on an op that is not a put"}
+	case op.Flags&OpFlagKeepValue != 0 && len(op.Value) != 0:
+		return &InvalidCommandError{Reason: "txn: a value on a put that keeps its value"}
+	case op.Flags&OpFlagKeepLease != 0 && op.LeaseID != 0:
+		return &InvalidCommandError{Reason: "txn: a lease on a put that keeps its lease"}
+	}
+	return nil
+}
+
 // applyReadOptions decodes the ReadOptions value of an op flagged
 // OpFlagReadOptions into op.Read. Only a range, or a delete of a range end,
-// carries them, and only a range reads a limit, keys-only or count-only.
+// carries them, and only a range reads a limit, keys-only, count-only, a sort
+// or revision bounds.
 func applyReadOptions(op *DecodedOp) error {
 	switch op.Type {
 	case OpMVCCRange, OpMVCCDelete:
@@ -292,7 +415,7 @@ func applyReadOptions(op *DecodedOp) error {
 	if err != nil {
 		return err
 	}
-	if op.Type == OpMVCCDelete && (ro.Limit != 0 || ro.KeysOnly || ro.CountOnly) {
+	if op.Type == OpMVCCDelete && (ro.Limit != 0 || ro.KeysOnly || ro.CountOnly || ro.Ordered()) {
 		return &InvalidCommandError{Reason: "txn: read options on a delete"}
 	}
 	op.Read = ro
@@ -313,6 +436,11 @@ type TxnOpResult struct {
 	// removed.
 	Kvs   []*kv.KeyValue
 	Count int64
+	// KeptBytes is the value bytes a put kept (OpFlagKeepValue).
+	KeptBytes int64
+	// Matched is the number of keys within the bounds of a read that sorts
+	// or bounds its keys (ReadOptions.Ordered), before its limit.
+	Matched int64
 	// Deleted is the number of keys a delete removed.
 	Deleted int64
 	// PrevKvs are the key-values a put or delete flagged OpFlagPrevKV
@@ -321,6 +449,18 @@ type TxnOpResult struct {
 	// Txn answers a nested transaction.
 	Txn *TxnResult
 }
+
+// The bits of the byte an op's answer begins with: whether a nested
+// transaction's answer follows it, and whether its kept bytes and its matched
+// count, each left out when 0, do. Only an op under the etcd-txn-keep or
+// etcd-txn-read-sort gate has either count, so every replica that answers or
+// reads one knows the bits.
+const (
+	txnAnswerNested  byte = 0x01
+	txnAnswerKept    byte = 0x02
+	txnAnswerMatched byte = 0x04
+	txnAnswerKnown        = txnAnswerNested | txnAnswerKept | txnAnswerMatched
+)
 
 // IsTxnResult reports whether an apply result is EncodeTxnResult's rather
 // than EncodeTransactionResult's.
@@ -346,12 +486,24 @@ func appendTxnResult(buf []byte, r *TxnResult) ([]byte, error) {
 	var err error
 	for i := range r.Ops {
 		op := &r.Ops[i]
-		var nested byte
+		var has byte
 		if op.Txn != nil {
-			nested = 1
+			has |= txnAnswerNested
 		}
-		buf = append(buf, nested)
+		if op.KeptBytes != 0 {
+			has |= txnAnswerKept
+		}
+		if op.Matched != 0 {
+			has |= txnAnswerMatched
+		}
+		buf = append(buf, has)
 		buf = binary.LittleEndian.AppendUint64(buf, uint64(op.Count))
+		if op.KeptBytes != 0 {
+			buf = binary.LittleEndian.AppendUint64(buf, uint64(op.KeptBytes))
+		}
+		if op.Matched != 0 {
+			buf = binary.LittleEndian.AppendUint64(buf, uint64(op.Matched))
+		}
 		if buf, err = appendTxnKVs(buf, op.Kvs); err != nil {
 			return nil, err
 		}
@@ -423,10 +575,26 @@ func decodeTxnResult(data []byte, depth int) (*TxnResult, int, error) {
 		if off+1+8 > len(data) {
 			return nil, 0, &InvalidCommandError{Reason: "txn result: truncated op"}
 		}
-		nested := data[off]
+		has := data[off]
+		if has&^txnAnswerKnown != 0 {
+			return nil, 0, &InvalidCommandError{Reason: "txn result: bad nested marker"}
+		}
 		off++
 		op := TxnOpResult{Count: int64(binary.LittleEndian.Uint64(data[off:]))}
 		off += 8
+		for _, extra := range []struct {
+			bit   byte
+			count *int64
+		}{{txnAnswerKept, &op.KeptBytes}, {txnAnswerMatched, &op.Matched}} {
+			if has&extra.bit == 0 {
+				continue
+			}
+			if off+8 > len(data) {
+				return nil, 0, &InvalidCommandError{Reason: "txn result: truncated op"}
+			}
+			*extra.count = int64(binary.LittleEndian.Uint64(data[off:]))
+			off += 8
+		}
 		var n int
 		if op.Kvs, n, err = decodeTxnKVs(data[off:]); err != nil {
 			return nil, 0, err
@@ -441,13 +609,11 @@ func decodeTxnResult(data []byte, depth int) (*TxnResult, int, error) {
 			return nil, 0, err
 		}
 		off += n
-		if nested == 1 {
+		if has&txnAnswerNested != 0 {
 			if op.Txn, n, err = decodeTxnResult(data[off:], depth+1); err != nil {
 				return nil, 0, err
 			}
 			off += n
-		} else if nested != 0 {
-			return nil, 0, &InvalidCommandError{Reason: "txn result: bad nested marker"}
 		}
 		r.Ops = append(r.Ops, op)
 	}

@@ -461,7 +461,7 @@ func TestRange_AllKeysRange(t *testing.T) {
 
 	// Verify all-keys range expands start/end correctly: a service that
 	// cannot say whether its store keeps the 0x00 namespace is taken to keep
-	// it, so the range starts at the first key a client can write there.
+	// it, so the range starts above that namespace.
 	if !bytes.Equal(capturedStart, clientKeysStart) {
 		t.Errorf("start = %v, want %v", capturedStart, clientKeysStart)
 	}

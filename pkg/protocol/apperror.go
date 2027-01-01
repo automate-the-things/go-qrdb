@@ -259,6 +259,95 @@ func DecodeTxnReadRefusal(data []byte) (limit, read int64, ok bool) {
 	return limit, read, true
 }
 
+// txnKeepRefusalMarker distinguishes the refusal of a transaction in which a
+// put keeps the value or lease of an absent key. It has no body: the key
+// would name the store's key, not the one a namespaced caller sent.
+var txnKeepRefusalMarker = []byte("\x00txnkeep\x00")
+
+// EncodeTxnKeepRefusal encodes the refusal of a transaction in which a put
+// keeps the value or lease of an absent key.
+func EncodeTxnKeepRefusal() []byte {
+	return append(bytes.Clone(appErrorPrefix), txnKeepRefusalMarker...)
+}
+
+// IsTxnKeepRefusal reports whether data is EncodeTxnKeepRefusal's.
+func IsTxnKeepRefusal(data []byte) bool {
+	return bytes.Equal(data, EncodeTxnKeepRefusal())
+}
+
+// TxnLimit names a fixed bound of the apply path that a transaction is
+// refused for crossing. The bounds keep one log entry from costing every
+// replica memory or time its own size does not show.
+type TxnLimit uint8
+
+const (
+	// TxnLimitStoredBytes bounds the key and value bytes the puts of the
+	// branch that runs store once one of them keeps its value.
+	TxnLimitStoredBytes TxnLimit = iota + 1
+	// TxnLimitVisitedKeys bounds the keys the entry's sorted and bounded
+	// reads and its keeping puts visit.
+	TxnLimitVisitedKeys
+	// TxnLimitReadBytes bounds the value bytes those visits read.
+	TxnLimitReadBytes
+)
+
+// txnLimitNouns says what a transaction did past each bound.
+var txnLimitNouns = map[TxnLimit]string{
+	TxnLimitStoredBytes: "stores bytes, kept values included",
+	TxnLimitVisitedKeys: "visits keys to sort, bound or keep",
+	TxnLimitReadBytes:   "reads value bytes to sort or keep",
+}
+
+// String describes the bound.
+func (l TxnLimit) String() string {
+	if noun, ok := txnLimitNouns[l]; ok {
+		return noun
+	}
+	return "crosses bound " + strconv.Itoa(int(l))
+}
+
+// txnLimitRefusalMarker distinguishes the refusal of a transaction that
+// crossed a TxnLimit. Its body is [which:1][limit:8 LE][need:8 LE].
+var txnLimitRefusalMarker = []byte("\x00txnlimit\x00")
+
+// EncodeTxnLimitRefusal encodes the refusal of a transaction that needed at
+// least need of what which bounds at limit.
+func EncodeTxnLimitRefusal(which TxnLimit, limit, need int64) []byte {
+	out := append(bytes.Clone(appErrorPrefix), txnLimitRefusalMarker...)
+	out = append(out, byte(which))
+	figures := len(out)
+	out = append(out, make([]byte, 8+8)...)
+	// Encode fails only on a buffer too short or a type without a fixed size,
+	// neither of which this is; the bytes would still decode as a refusal.
+	_, _ = binary.Encode(out[figures:], binary.LittleEndian, [2]int64{limit, need})
+	return out
+}
+
+// DecodeTxnLimitRefusal reports whether data is EncodeTxnLimitRefusal's and,
+// if so, the bound crossed, its limit and what the transaction needed.
+func DecodeTxnLimitRefusal(data []byte) (which TxnLimit, limit, need int64, ok bool) {
+	body, found := bytes.CutPrefix(data, appErrorPrefix)
+	if !found {
+		return 0, 0, 0, false
+	}
+	body, found = bytes.CutPrefix(body, txnLimitRefusalMarker)
+	if !found || len(body) != 1+8+8 {
+		return 0, 0, 0, false
+	}
+	var figures [2]int64
+	if _, err := binary.Decode(body[1:], binary.LittleEndian, &figures); err != nil {
+		return 0, 0, 0, false
+	}
+	return TxnLimit(body[0]), figures[0], figures[1], true
+}
+
+// txnLimitRefusalMessage renders a limit refusal as the message a generic
+// DecodeAppError caller reads.
+func txnLimitRefusalMessage(which TxnLimit, limit, need int64) string {
+	return "transaction " + which.String() + ": at least " + strconv.FormatInt(need, 10) +
+		", past the limit of " + strconv.FormatInt(limit, 10)
+}
+
 // txnReadRefusalMessage renders a transaction-read refusal as the message a
 // generic DecodeAppError caller reads.
 func txnReadRefusalMessage(limit, read int64) string {
@@ -561,6 +650,13 @@ func DecodeAppErrorKind(data []byte) (msg string, kind AppErrorKind, ok bool) {
 	// the request asked for more than one reply may carry.
 	if limit, read, refused := DecodeTxnReadRefusal(data); refused {
 		return txnReadRefusalMessage(limit, read), AppErrorInvalid, true
+	}
+	if which, limit, need, refused := DecodeTxnLimitRefusal(data); refused {
+		return txnLimitRefusalMessage(which, limit, need), AppErrorInvalid, true
+	}
+	// A keep refusal is a marker alone (see EncodeTxnKeepRefusal).
+	if IsTxnKeepRefusal(data) {
+		return "transaction put keeps the value or lease of an absent key", AppErrorInvalid, true
 	}
 	// A verifiable-log refusal carries its own marker and payload (see
 	// EncodeLogRefusal). The log service decodes it into its typed vlog

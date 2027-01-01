@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"math"
 
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
@@ -84,6 +85,9 @@ func (s *TransactionService) Execute(ctx context.Context, compares []Compare, su
 	if err := s.refuseInactiveReads(successOps, failureOps); err != nil {
 		return nil, err
 	}
+	if TransactionExceedsEntry(compares, successOps, failureOps) {
+		return nil, &TransactionTooLargeError{Max: MaxTransactionCommandBytes}
+	}
 	cmd, err := s.encodeTransactionCommand(compares, successOps, failureOps)
 	if err != nil {
 		return nil, &EncodeRequestError{Err: err}
@@ -118,6 +122,9 @@ func (s *TransactionService) ExecuteWithMode(ctx context.Context, compares []Com
 	}
 	if err := s.refuseInactiveReads(successOps, failureOps); err != nil {
 		return nil, err
+	}
+	if TransactionExceedsEntry(compares, successOps, failureOps) {
+		return nil, &TransactionTooLargeError{Max: MaxTransactionCommandBytes}
 	}
 	cmd, err := s.encodeTransactionCommand(compares, successOps, failureOps)
 	if err != nil {
@@ -268,6 +275,8 @@ func txnResponse(r *protocol.TxnResult, successOps, failureOps []Op, revision in
 			Kvs:       answer.Kvs,
 			Count:     answer.Count,
 			Deleted:   answer.Deleted,
+			Matched:   answer.Matched,
+			KeptBytes: answer.KeptBytes,
 			PrevKvs:   answer.PrevKvs,
 		}
 		if op.Type == OpDelete {
@@ -517,9 +526,18 @@ func encodeTxnOp(op Op, ext bool) ([]byte, error) {
 	if op.PrevKV {
 		flags |= protocol.OpFlagPrevKV
 	}
+	if op.KeepValue {
+		flags |= protocol.OpFlagKeepValue
+	}
+	if op.KeepLease {
+		flags |= protocol.OpFlagKeepLease
+	}
 	if ro, ok := readOptionsOf(op); ok {
 		// The options ride in the op's value, which a read and a delete
 		// otherwise leave empty.
+		if ro.SortTarget > protocol.ReadSortValue {
+			return nil, &protocol.InvalidCommandError{Reason: "txn: unknown read sort"}
+		}
 		flags |= protocol.OpFlagReadOptions
 		switch op.Type {
 		case OpGet, OpRange:
@@ -536,7 +554,8 @@ func encodeTxnOp(op Op, ext bool) ([]byte, error) {
 
 // readOptionsOf returns the protocol.ReadOptions a transaction op carries
 // (protocol.OpFlagReadOptions): a get or range's limit, keys-only,
-// count-only and open end, or a ranged delete's open end. ok is false when
+// count-only, open end, sort and revision bounds, or a ranged delete's open
+// end. ok is false when
 // it carries none, so the op is encoded as before the options existed.
 func readOptionsOf(op Op) (protocol.ReadOptions, bool) {
 	var ro protocol.ReadOptions
@@ -548,6 +567,10 @@ func readOptionsOf(op Op) (protocol.ReadOptions, bool) {
 		ro.KeysOnly = op.KeysOnly
 		ro.CountOnly = op.CountOnly
 		ro.OpenEnd = op.OpenEnd
+		ro.SortTarget = readSortTarget(op.SortTarget)
+		ro.Descend = op.SortOrder == SortDescend
+		ro.MinModRevision, ro.MaxModRevision = op.MinModRevision, op.MaxModRevision
+		ro.MinCreateRevision, ro.MaxCreateRevision = op.MinCreateRevision, op.MaxCreateRevision
 	case OpDelete:
 		ro.OpenEnd = op.OpenEnd
 		ro.ExcludeSQLite = op.ExcludeSQLite && len(op.RangeEnd) > 0
@@ -556,6 +579,24 @@ func readOptionsOf(op Op) (protocol.ReadOptions, bool) {
 		}
 	}
 	return ro, ro != protocol.ReadOptions{}
+}
+
+// readSortTarget is the protocol's code for a read's sort target. One the
+// service does not define takes a code past them, which encodeTxnOp refuses.
+func readSortTarget(t SortTarget) byte {
+	switch t {
+	case SortByKey:
+		return protocol.ReadSortKey
+	case SortByVersion:
+		return protocol.ReadSortVersion
+	case SortByCreateRevision:
+		return protocol.ReadSortCreateRevision
+	case SortByModRevision:
+		return protocol.ReadSortModRevision
+	case SortByValue:
+		return protocol.ReadSortValue
+	}
+	return math.MaxUint8
 }
 
 // encodeTxnParts encodes a transaction's compares and branches, in the
@@ -612,6 +653,12 @@ func (s *TransactionService) refuseInactiveExt(compares []Compare, successOps, f
 		// peers apply.
 		return markNotStored(&feature.NotActiveError{Feature: featuregate.EtcdTxnReadOptions, ShardID: s.shardID})
 	}
+	if shape.keep && !s.featureActive(featuregate.EtcdTxnKeep) {
+		return markNotStored(&feature.NotActiveError{Feature: featuregate.EtcdTxnKeep, ShardID: s.shardID})
+	}
+	if shape.readSort && !s.featureActive(featuregate.EtcdTxnReadSort) {
+		return markNotStored(&feature.NotActiveError{Feature: featuregate.EtcdTxnReadSort, ShardID: s.shardID})
+	}
 	return nil
 }
 
@@ -660,6 +707,12 @@ type txnShape struct {
 	// readOpts: an op carrying protocol.ReadOptions (readOptionsOf), which
 	// only the extended format carries, under featuregate.EtcdTxnReadOptions.
 	readOpts bool
+	// readSort: a read whose options sort or bound its keys
+	// (protocol.ReadOptions.Ordered), under featuregate.EtcdTxnReadSort too.
+	readSort bool
+	// keep: a put keeping its key's value or lease, which only the extended
+	// format carries, under featuregate.EtcdTxnKeep.
+	keep bool
 }
 
 func shapeOf(compares []Compare, opSets ...[]Op) txnShape {
@@ -674,9 +727,14 @@ func shapeOf(compares []Compare, opSets ...[]Op) txnShape {
 			if op.PrevKV || (op.Counted && op.Type == OpDelete) {
 				shape.ext = true
 			}
-			if _, ok := readOptionsOf(op); ok {
+			if op.KeepValue || op.KeepLease {
+				shape.ext = true
+				shape.keep = true
+			}
+			if ro, ok := readOptionsOf(op); ok {
 				shape.ext = true
 				shape.readOpts = true
+				shape.readSort = shape.readSort || ro.Ordered()
 			}
 			switch op.Type {
 			case OpDelete:
@@ -690,6 +748,8 @@ func shapeOf(compares []Compare, opSets ...[]Op) txnShape {
 					nested := shapeOf(op.Txn.Compares, op.Txn.Success, op.Txn.Failure)
 					shape.del = shape.del || nested.del
 					shape.readOpts = shape.readOpts || nested.readOpts
+					shape.readSort = shape.readSort || nested.readSort
+					shape.keep = shape.keep || nested.keep
 				}
 			}
 		}

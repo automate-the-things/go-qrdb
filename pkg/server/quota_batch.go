@@ -83,7 +83,15 @@ func opPutBytes(ops []service.Op) int {
 		switch {
 		case op.Type == service.OpPut:
 			n += len(op.Value)
+			if op.KeepValue {
+				// What it stores is known only once it applied, and is
+				// charged then (settle); a byte ahead of it refuses a
+				// tenant that is at its limit already.
+				n++
+			}
 		case op.Type == service.OpTxn && op.Txn != nil:
+			// A nested transaction stores the puts of one of its two
+			// branches: the larger is what it may store.
 			n += branchPutBytes(op.Txn.Success, op.Txn.Failure)
 		}
 	}
