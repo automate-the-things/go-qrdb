@@ -82,7 +82,7 @@ func (f *fakeHomeProvisioner) ProvisionTenantHome(_ context.Context, tenantID st
 	if f.err != nil {
 		return nil, f.err
 	}
-	p := &placement.Placement{TenantID: tenantID, Database: database.TenantHomeName, WantedVoters: f.wanted}
+	p := &placement.Placement{TenantID: tenantID, Database: database.TenantHomeName, RF: f.wanted}
 	for i := range f.wanted {
 		state := placement.ReplicaStateObserver
 		if i < f.voters[min(len(f.placed), len(f.voters))-1] {

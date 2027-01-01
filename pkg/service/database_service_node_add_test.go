@@ -220,7 +220,7 @@ func requireUnfounded(t *testing.T, store *placement.Store, info *database.Datab
 	if err != nil {
 		t.Fatalf("placement Get: %v", err)
 	}
-	if p.ShardID != info.ShardID || p.Founded || p.WantedVoters != want || p.RF != want || len(p.Replicas) != want {
+	if p.ShardID != info.ShardID || p.Founded() || p.RF != want || len(p.Replicas) != want {
 		t.Fatalf("placement = %+v, want %d replicas of shard %d that nobody founded, all wanted as voters", p, want, info.ShardID)
 	}
 	seen := make(map[uint64]bool, want)
@@ -316,7 +316,7 @@ func TestCreateForTenant_WaitsForTheVoters(t *testing.T) {
 				if voters <= replicas {
 					p.Replicas[voters-1].State = placement.ReplicaStateActive
 				} else {
-					p.Founded = true
+					p.LeaderReplicaID = p.Replicas[0].ReplicaID
 				}
 				if err := store.Put(context.Background(), p); err != nil {
 					t.Fatalf("placement Put: %v", err)

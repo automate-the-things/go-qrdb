@@ -956,7 +956,7 @@ func (f *RaftBackendFactory) planStart(ctx context.Context, tenantID, db string,
 		if perr != nil {
 			return nil, &RaftBackendError{TenantID: tenantID, Database: db, Op: "placement-lookup", Err: perr}
 		}
-		if resolved && !groupFounded(pInfo) {
+		if resolved && !pInfo.Founded() {
 			var err error
 			if pInfo, err = src.founderOf(ctx, pInfo, honorFence); err != nil {
 				return nil, &RaftBackendError{TenantID: tenantID, Database: db, Op: "claim-founding", Err: err}

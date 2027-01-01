@@ -1896,9 +1896,12 @@ func TestTenantShardReconciler_JoinAttestationGateMembershipReadError(t *testing
 // none, whether or not the shard already runs here.
 func TestTenantShardReconciler_JoinAttestationGateAddsNoPlacedReplica(t *testing.T) {
 	placed := func(founded bool) *placement.Placement {
+		var leader uint64
+		if founded {
+			leader = 1
+		}
 		return &placement.Placement{
-			TenantID: "acme", Database: "orders", ShardID: 1001, RF: 3, LeaderReplicaID: 1,
-			WantedVoters: 3, Founded: founded,
+			TenantID: "acme", Database: "orders", ShardID: 1001, RF: 3, LeaderReplicaID: leader,
 			Replicas: []placement.Replica{
 				{ReplicaID: 1, NodeID: "local:1", RaftAddr: "local:1"},
 				{ReplicaID: 2, NodeID: "remote:1", RaftAddr: "remote:1", State: placement.ReplicaStateObserver},

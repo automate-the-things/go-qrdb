@@ -20,26 +20,11 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
 )
 
-// groupFounded reports whether p's group exists. An entry that carries no
-// wanted number of voters lists the members its group was founded from.
-func groupFounded(p *placement.Placement) bool {
-	return p.Founded || p.WantedVoters == 0
-}
-
-// wantedVoters is the number of voters p's group is to have: every listed
-// replica where the entry carries no number.
-func wantedVoters(p *placement.Placement) int {
-	if p.WantedVoters == 0 {
-		return len(p.Replicas)
-	}
-	return p.WantedVoters
-}
-
 // foundingReplica returns the replica that took the founding of p's group,
 // which is not founded yet, and false while none has: until then every replica
 // of the entry is an observer.
 func foundingReplica(p *placement.Placement) (uint64, bool) {
-	if groupFounded(p) {
+	if p.Founded() {
 		return 0, false
 	}
 	for _, r := range p.Replicas {
@@ -63,7 +48,7 @@ func (s *placementRaftInfoSource) founderOf(ctx context.Context, p *placement.Pl
 				return nil, err
 			}
 		}
-		if _, taken := foundingReplica(p); taken || groupFounded(p) {
+		if _, taken := foundingReplica(p); taken || p.Founded() {
 			return p, nil
 		}
 		claimed, err := s.claimFounding(ctx, p)
@@ -97,7 +82,6 @@ func (s *placementRaftInfoSource) claimFounding(ctx context.Context, p *placemen
 	for i := range claimed.Replicas {
 		if claimed.Replicas[i].NodeID == s.localNodeID {
 			claimed.Replicas[i].State = placement.ReplicaStateActive
-			claimed.LeaderReplicaID = claimed.Replicas[i].ReplicaID
 		}
 	}
 	swapped, err := s.store.CompareAndSwapPlacement(ctx, p, &claimed)
@@ -108,7 +92,8 @@ func (s *placementRaftInfoSource) claimFounding(ctx context.Context, p *placemen
 }
 
 // markFounded records that the group replicaID founded for (tenantID, db)
-// serves. From then on no node starts it anew, and its leader adds the placed
+// serves, by naming the founder as the entry's first leader. From then on no
+// node starts it anew, and its leader adds the placed
 // observers. An entry of another shard, or one another replica is founding, is
 // a conflict: the shard started here is not the entry's group.
 func (s *placementRaftInfoSource) markFounded(ctx context.Context, tenantID, db string, shardID, replicaID uint64) error {
@@ -121,13 +106,13 @@ func (s *placementRaftInfoSource) markFounded(ctx context.Context, tenantID, db 
 		}
 		founder, founding := foundingReplica(p)
 		switch {
-		case p.ShardID == shardID && groupFounded(p):
+		case p.ShardID == shardID && p.Founded():
 			return nil
 		case p.ShardID != shardID || !founding || founder != replicaID:
 			return &placement.StoreError{TenantID: tenantID, Database: db, Op: "mark-founded", Err: &placement.ConflictError{}}
 		}
 		founded := *p
-		founded.Founded = true
+		founded.LeaderReplicaID = replicaID
 		swapped, err := s.store.CompareAndSwapPlacement(ctx, p, &founded)
 		if err != nil {
 			return err

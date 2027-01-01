@@ -56,7 +56,7 @@ func TestSettling(t *testing.T) {
 		ready    = placement.ReplicaStateObserverReady
 	)
 	entry := func(wanted int, states ...placement.ReplicaState) *placement.Placement {
-		p := &placement.Placement{TenantID: "rt", Database: "app", ShardID: foundingShard, WantedVoters: wanted, Founded: true}
+		p := &placement.Placement{TenantID: "rt", Database: "app", ShardID: foundingShard, RF: wanted, LeaderReplicaID: 1}
 		for i, st := range states {
 			p.Replicas = append(p.Replicas, placement.Replica{ReplicaID: uint64(i + 1), NodeID: string(rune('a' + i)), State: st})
 		}
@@ -76,7 +76,7 @@ func TestSettling(t *testing.T) {
 		{"a replica to promote", entry(3, active, active, ready), "b", false, true},
 		{"a spare that caught up", entry(2, active, active, ready), "c", false, false},
 		{"a spare that has not", entry(2, active, active, observer), "a", false, true},
-		{"an entry without a number", entry(0, active, ready), "a", false, true},
+		{"two voters wanted, one to promote", entry(2, active, ready), "a", false, true},
 		{"promoted, running as an observer", entry(3, active, active, active), "a", true, true},
 		{"no replica here", entry(3, active, observer, observer), "z", false, false},
 		{"being dropped", dropping, "a", false, false},

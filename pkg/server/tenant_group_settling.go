@@ -43,7 +43,7 @@ func (r *TenantShardReconciler) settling(p *placement.Placement) bool {
 	if local.State == placement.ReplicaStateActive && r.factory.StartedAsObserver(p.TenantID, p.Database) {
 		return true
 	}
-	return votersPlaced(p) < wantedVoters(p) || slices.ContainsFunc(p.Replicas, func(rep placement.Replica) bool {
+	return votersPlaced(p) < p.RF || slices.ContainsFunc(p.Replicas, func(rep placement.Replica) bool {
 		return rep.State == placement.ReplicaStateObserver
 	})
 }

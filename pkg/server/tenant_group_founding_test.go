@@ -80,7 +80,7 @@ func (c *foundingCluster) place(t *testing.T, wanted int) {
 func (c *foundingCluster) put(t *testing.T, wanted int, edit func(id uint64, p *placement.Placement, r *placement.Replica)) {
 	t.Helper()
 	p := &placement.Placement{
-		TenantID: "rt", Database: "app", ShardID: foundingShard, RF: len(c.nodes), WantedVoters: wanted,
+		TenantID: "rt", Database: "app", ShardID: foundingShard, RF: wanted,
 	}
 	for _, node := range c.nodes {
 		r := placement.Replica{ReplicaID: node.id, NodeID: node.addr, RaftAddr: node.addr, State: placement.ReplicaStateObserver}
@@ -148,7 +148,7 @@ func inState(p *placement.Placement, state placement.ReplicaState) int {
 // as its only voter and its leader.
 func requireFoundedBy(t *testing.T, p *placement.Placement, id uint64) {
 	t.Helper()
-	if !p.Founded || p.LeaderReplicaID != id || inState(p, placement.ReplicaStateActive) != 1 {
+	if !p.Founded() || p.LeaderReplicaID != id || inState(p, placement.ReplicaStateActive) != 1 {
 		t.Fatalf("entry = %+v, want it founded by replica %d alone", p, id)
 	}
 	for _, r := range p.Replicas {
@@ -217,7 +217,7 @@ func TestReconcile_FirstOpenNodeFounds(t *testing.T) {
 	}
 
 	c.nodes[0].r.ReconcileOnce(ctx)
-	if p := c.entry(t); p.Founded || inState(p, placement.ReplicaStateActive) != 0 {
+	if p := c.entry(t); p.Founded() || inState(p, placement.ReplicaStateActive) != 0 {
 		t.Fatalf("a node whose barrier is sealed took the founding: %+v", p)
 	}
 	open := c.nodes[1]
@@ -367,7 +367,7 @@ func TestReconcile_FoundedGroupIsNotFoundedAgain(t *testing.T) {
 		if !wiped.f.IsShardJoining(foundingShard) {
 			t.Fatal("a node without a record of the founded group did not join it")
 		}
-		if p := c.entry(t); !p.Founded || p.LeaderReplicaID != founder.id {
+		if p := c.entry(t); !p.Founded() || p.LeaderReplicaID != founder.id {
 			t.Fatalf("entry = %+v, want it founded by replica %d still", p, founder.id)
 		}
 		c.requireOnlyVoter(t, founder, founder.id)
@@ -375,7 +375,7 @@ func TestReconcile_FoundedGroupIsNotFoundedAgain(t *testing.T) {
 	t.Run("the only replica, its record gone", func(t *testing.T) {
 		c := newFoundingCluster(t, 1)
 		c.put(t, 1, func(id uint64, p *placement.Placement, r *placement.Replica) {
-			p.Founded, p.LeaderReplicaID, r.State = true, id, placement.ReplicaStateActive
+			p.LeaderReplicaID, r.State = id, placement.ReplicaStateActive
 		})
 		node := c.nodes[0]
 		node.r.ReconcileOnce(context.Background())
@@ -434,7 +434,7 @@ func TestReconcile_FoundingInterruptedGoesOn(t *testing.T) {
 			}
 
 			founder.r.ReconcileOnce(ctx)
-			if p := c.entry(t); !p.Founded || p.LeaderReplicaID != founder.id {
+			if p := c.entry(t); !p.Founded() || p.LeaderReplicaID != founder.id {
 				t.Fatalf("entry = %+v, want it founded by replica %d", p, founder.id)
 			}
 			c.reconcileUntil(t, "both voters", func(p *placement.Placement) bool {
@@ -444,12 +444,11 @@ func TestReconcile_FoundingInterruptedGoesOn(t *testing.T) {
 	}
 }
 
-// A group that was founded from a list of members, whose entry says neither
-// that it was founded nor how many voters it wants, goes on from its log on
+// A group that was founded from a list of members goes on from its log on
 // every node: same voters, same data, and no change of the entry.
 func TestReconcile_EntryFoundedFromAListGoesOn(t *testing.T) {
 	c := newFoundingCluster(t, 3)
-	c.put(t, 0, func(_ uint64, p *placement.Placement, r *placement.Replica) {
+	c.put(t, 3, func(_ uint64, p *placement.Placement, r *placement.Replica) {
 		p.LeaderReplicaID, r.State = 1, placement.ReplicaStateActive
 	})
 	ctx := context.Background()
@@ -513,13 +512,13 @@ func TestFounderOf_DroppingEntryIsFoundedForTheDropAlone(t *testing.T) {
 	if _, err := node.f.Services(context.Background(), "rt", "app"); err == nil {
 		t.Fatal("a dropping database was resolved")
 	}
-	if p := c.entry(t); p.Founded || inState(p, placement.ReplicaStateActive) != 0 {
+	if p := c.entry(t); p.Founded() || inState(p, placement.ReplicaStateActive) != 0 {
 		t.Fatalf("a refused resolution took the founding: %+v", p)
 	}
 	if _, err := node.f.FenceServices(context.Background(), "rt", "app", ""); err != nil {
 		t.Fatalf("FenceServices = %v, want the group founded for the drop", err)
 	}
-	if p := c.entry(t); !p.Founded || !p.Dropping {
+	if p := c.entry(t); !p.Founded() || !p.Dropping {
 		t.Fatalf("entry = %+v, want it founded and still dropping", p)
 	}
 }
@@ -530,7 +529,7 @@ func TestFounderOf_DroppingEntryIsFoundedForTheDropAlone(t *testing.T) {
 func TestFounderOf_LostSwapReadsTheEntryAgain(t *testing.T) {
 	ctx := context.Background()
 	entry := func(shardID uint64, taken string) *placement.Placement {
-		p := &placement.Placement{TenantID: "rt", Database: "app", ShardID: shardID, RF: 2, WantedVoters: 2}
+		p := &placement.Placement{TenantID: "rt", Database: "app", ShardID: shardID, RF: 2}
 		for i, addr := range []string{"a:1", "b:1"} {
 			r := placement.Replica{ReplicaID: uint64(i + 1), NodeID: addr, RaftAddr: addr, State: placement.ReplicaStateObserver}
 			if addr == taken {
@@ -585,10 +584,10 @@ func TestMarkFounded_RefusesAnotherGroup(t *testing.T) {
 		entry    placement.Placement
 		conflict bool
 	}{
-		{"claimed here", placement.Placement{ShardID: 1, WantedVoters: 1, Replicas: []placement.Replica{{ReplicaID: 1}}}, false},
-		{"recorded already", placement.Placement{ShardID: 1, WantedVoters: 1, Founded: true, Replicas: []placement.Replica{{ReplicaID: 1}}}, false},
-		{"another founder", placement.Placement{ShardID: 1, WantedVoters: 1, Replicas: []placement.Replica{{ReplicaID: 2}}}, true},
-		{"another shard", placement.Placement{ShardID: 2, WantedVoters: 1, Replicas: []placement.Replica{{ReplicaID: 1}}}, true},
+		{"claimed here", placement.Placement{ShardID: 1, RF: 1, Replicas: []placement.Replica{{ReplicaID: 1}}}, false},
+		{"recorded already", placement.Placement{ShardID: 1, RF: 1, LeaderReplicaID: 1, Replicas: []placement.Replica{{ReplicaID: 1}}}, false},
+		{"another founder", placement.Placement{ShardID: 1, RF: 1, Replicas: []placement.Replica{{ReplicaID: 2}}}, true},
+		{"another shard", placement.Placement{ShardID: 2, RF: 1, Replicas: []placement.Replica{{ReplicaID: 1}}}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store := newPlacementStore(t)
@@ -606,8 +605,8 @@ func TestMarkFounded_RefusesAnotherGroup(t *testing.T) {
 			if gerr != nil {
 				t.Fatalf("Get: %v", gerr)
 			}
-			if got.Founded == tc.conflict {
-				t.Fatalf("founded = %v after markFounded = %v", got.Founded, err)
+			if got.Founded() == tc.conflict {
+				t.Fatalf("founded = %v after markFounded = %v", got.Founded(), err)
 			}
 		})
 	}

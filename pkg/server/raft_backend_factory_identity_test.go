@@ -140,7 +140,7 @@ func TestRaftBackendFactory_FoundsThreeReplicaDedicatedShard(t *testing.T) {
 func TestRaftBackendFactory_FounderWithUnknownPeerRefused(t *testing.T) {
 	trio := raftharness.NewCluster(t, 3)
 	const shardID = uint64(1001)
-	p := &placement.Placement{TenantID: "rt", Database: "app", ShardID: shardID, Replicas: []placement.Replica{
+	p := &placement.Placement{TenantID: "rt", Database: "app", ShardID: shardID, RF: 2, LeaderReplicaID: 1, Replicas: []placement.Replica{
 		{ReplicaID: 1, NodeID: trio.Addrs[0], RaftAddr: trio.Addrs[0]},
 		{ReplicaID: 2, NodeID: "127.0.0.1:9", RaftAddr: "127.0.0.1:9"},
 	}}

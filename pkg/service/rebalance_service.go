@@ -1471,8 +1471,7 @@ func placementMaxReplicaID(p *placement.Placement) uint64 {
 }
 
 // clonePlacementWithReplica returns a copy of p with r appended to Replicas.
-// RF, and the wanted number of voters of an entry that carries one, count the
-// new replica.
+// RF counts the new replica.
 func clonePlacementWithReplica(p *placement.Placement, r placement.Replica) *placement.Placement {
 	replicas := make([]placement.Replica, len(p.Replicas)+1)
 	copy(replicas, p.Replicas)
@@ -1480,9 +1479,6 @@ func clonePlacementWithReplica(p *placement.Placement, r placement.Replica) *pla
 	clone := *p
 	clone.Replicas = replicas
 	clone.RF = len(replicas)
-	if clone.WantedVoters > 0 {
-		clone.WantedVoters++
-	}
 	return &clone
 }
 
