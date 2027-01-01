@@ -26,7 +26,11 @@ import (
 )
 
 func recordAdmission(store kvstore.AtomicKVStore, replicaID uint64, addr, identity string, notAfter time.Time, members *memberidentity.Membership) error {
-	return NewMemberLedger(store, testTrustDomain).RecordAdmission(context.Background(), replicaID, addr, identity, notAfter, members)
+	return recordMarkedAdmission(store, replicaID, addr, identity, notAfter, false, members)
+}
+
+func recordMarkedAdmission(store kvstore.AtomicKVStore, replicaID uint64, addr, identity string, notAfter time.Time, systemNode bool, members *memberidentity.Membership) error {
+	return NewMemberLedger(store, testTrustDomain).RecordAdmission(context.Background(), replicaID, addr, identity, notAfter, systemNode, members)
 }
 
 // putLedgerRecord writes the record of the node at ledgerAddrTwo, with the
@@ -206,6 +210,89 @@ func TestMemberLedger_RecordAdmissionRefused(t *testing.T) {
 
 // overtakingStore admits another node with the same number after the ledger
 // was checked and before the admission under test claims the number.
+// An admission records a node as a system node only where it says so, and its
+// repeat has to say the same. Only the renewal of a committed member may leave
+// the mark out and keep it.
+func TestMemberLedger_RecordAdmissionSystemNode(t *testing.T) {
+	identity, other := ledgerIdentity(t), ledgerIdentity(t)
+	soon := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	earlier, past := soon.Add(-time.Minute), time.Now().Add(-time.Hour)
+	member := &memberidentity.Membership{
+		Observers:  map[uint64]string{2: ledgerAddrTwo},
+		Identities: map[uint64]string{2: identity},
+	}
+	admitted := func(notAfter time.Time, marked bool) *admittedRecord {
+		return &admittedRecord{NotAfter: notAfter, ReplicaID: 2, Identity: identity, SystemNode: marked}
+	}
+	added := func(marked bool) *admittedRecord {
+		return &admittedRecord{ReplicaID: 2, Identity: identity, Added: true, SystemNode: marked}
+	}
+
+	for name, tc := range map[string]struct {
+		before  *admittedRecord
+		members *memberidentity.Membership
+		says    bool
+		want    bool
+		refused bool
+	}{
+		"unknown node that is none":              {},
+		"unknown node that is one":               {says: true, want: true},
+		"repeat that is none":                    {before: admitted(soon, false)},
+		"repeat that is one":                     {before: admitted(soon, true), says: true, want: true},
+		"repeat with a later end that is one":    {before: admitted(earlier, true), says: true, want: true},
+		"repeat that no longer says it":          {before: admitted(soon, true), want: true, refused: true},
+		"repeat of a member that does not":       {before: admitted(soon, true), members: member, want: true, refused: true},
+		"later end, no member, does not say it":  {before: admitted(earlier, true), want: true, refused: true},
+		"renewal of a member":                    {before: admitted(earlier, true), members: member, want: true},
+		"repeat that says it for the first time": {before: admitted(soon, false), says: true, refused: true},
+		"renewal that says it for the first time": {
+			before: admitted(earlier, false), members: member, says: true, refused: true,
+		},
+		"lapsed, and none now":               {before: admitted(past, true)},
+		"lapsed, and one now":                {before: admitted(past, false), says: true, want: true},
+		"lapsed admission of a member":       {before: admitted(past, true), members: member, want: true},
+		"lapsed, and another key":            {before: &admittedRecord{NotAfter: past, ReplicaID: 2, Identity: other, SystemNode: true}},
+		"added by hand, and one now":         {before: added(false), says: true, want: true},
+		"added by hand, and none now":        {before: added(false)},
+		"marked member that was added":       {before: added(true), members: member, want: true},
+		"own record, and one now":            {before: &admittedRecord{NotAfter: soon}, says: true, want: true},
+		"removed member that was one before": {before: &admittedRecord{NotAfter: soon, ReplicaID: 3, Identity: other, SystemNode: true}, members: &memberidentity.Membership{Removed: map[uint64]struct{}{3: {}}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			key := joinIdentityPrefix + spiffe.NodeURI(testTrustDomain, ledgerAddrTwo)
+			store := kvstore.NewMemoryKVStore()
+			if tc.before != nil {
+				putLedgerRecord(t, store, encodeAdmittedRecord(*tc.before))
+			}
+			before, err := store.Get(ctx, key)
+			if err != nil {
+				t.Fatalf("Get: %v", err)
+			}
+			err = recordMarkedAdmission(store, 2, ledgerAddrTwo, identity, soon, tc.says, tc.members)
+			if rec := readLedger(t, store, ledgerAddrTwo); rec.SystemNode != tc.want {
+				t.Fatalf("recorded as a system node: %t, want %t (RecordAdmission = %v)", rec.SystemNode, tc.want, err)
+			}
+			if !tc.refused {
+				if err != nil {
+					t.Fatalf("RecordAdmission: %v", err)
+				}
+				if rec := readLedger(t, store, ledgerAddrTwo); !rec.NotAfter.Equal(soon) {
+					t.Fatalf("record until %s, want %s", rec.NotAfter, soon)
+				}
+				return
+			}
+			var conflict *memberidentity.ConflictError
+			if !errors.As(err, &conflict) || conflict.ReplicaID != 2 || !strings.Contains(err.Error(), "recorded as a system node") {
+				t.Fatalf("RecordAdmission = %v (%T), want *ConflictError that names the mark", err, err)
+			}
+			if after, gerr := store.Get(ctx, key); gerr != nil || string(after) != string(before) {
+				t.Fatalf("a refused admission left %q (err %v), want %q", after, gerr, before)
+			}
+		})
+	}
+}
+
 type overtakingStore struct {
 	kvstore.AtomicKVStore
 	overtake func()
@@ -313,8 +400,9 @@ func TestMemberLedger_RecordAdmissionStoreFailures(t *testing.T) {
 	}
 
 	var storeErr *JoinTokenStoreError
-	if err := recordAdmission(deleteFailStore{kvstore.NewMemoryKVStore()}, 2, ledgerAddrTwo, identity, soon, nil); !errors.As(err, &storeErr) || !strings.Contains(err.Error(), "compareanddelete") {
-		t.Errorf("a record that cannot be taken back = %v, want both failures named", err)
+	if err := recordAdmission(deleteFailStore{kvstore.NewMemoryKVStore()}, 2, ledgerAddrTwo, identity, soon, nil); !errors.As(err, &storeErr) || storeErr.Op != opRestore ||
+		!strings.Contains(err.Error(), "compareanddelete") || !strings.Contains(err.Error(), "putifabsent") {
+		t.Errorf("a record that cannot be taken back = %v, want both failures named and the restore first", err)
 	}
 	contended := &racingStore{AtomicKVStore: kvstore.NewMemoryKVStore(), prefix: joinIdentityPrefix}
 	if err := recordAdmission(contended, 2, ledgerAddrTwo, identity, soon, nil); !errors.Is(err, errLedgerContended) {

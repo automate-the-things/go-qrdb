@@ -41,6 +41,10 @@ type NodeAdmissionRecord struct {
 	// NotAfter is the end of the certificate. The record vouches for the node
 	// until then, or for as long as the node is a member.
 	NotAfter time.Time
+	// SystemNode says that the node is one of the system tenant's own. The
+	// layer sets it from the administrator's own list, never from what the
+	// joining node says of itself. Without it the node is recorded as none.
+	SystemNode bool
 }
 
 // RecordNodeAdmission records a node in the cluster's join ledger, on any
@@ -57,6 +61,21 @@ type NodeAdmissionRecord struct {
 // or quicraft.ErrRemovedMemberIdentity, each in a *service.MemberIdentityError.
 // The same record again is accepted, and takes over a later certificate end.
 //
+// rec.SystemNode true needs what every way to say it needs: on a node with
+// authentication, ctx carries a principal of the system tenant that holds
+// admin:system_node (auth.WithIdentity), and every member runs a release that
+// knows the mark. Until then the refusal wraps *feature.NotActiveError, and
+// nothing is recorded. The act is audited. A record without it asks for
+// neither.
+//
+// A second record of the node with another SystemNode is no repeat: it is
+// refused with *cluster.MemberIdentityConflictError, and the first stands. The
+// administrator changes what is recorded with AdminService.SetSystemNode
+// (qrdb admin member system-node). Only a record that renews a member, with a
+// later NotAfter and the member's own identity, may leave SystemNode out: the
+// member keeps what is recorded. A node that so far was only added by hand
+// takes SystemNode from its first record here.
+//
 // A sealed node refuses with a *ClusterJoinError that wraps seal.ErrSealed, a
 // node whose services are not up with a *ClusterJoinError, and a quarantined
 // node with its Refusal. A standalone node keeps no join ledger and refuses.
@@ -71,5 +90,5 @@ func (n *Node) RecordNodeAdmission(ctx context.Context, rec NodeAdmissionRecord)
 		}
 		return &ClusterJoinError{Err: errServicesNotStarted}
 	}
-	return service.RecordNodeAdmission(ctx, svc.Admin, rec.ReplicaID, rec.RaftAddress, rec.MemberIdentity, rec.NotAfter)
+	return service.RecordNodeAdmission(ctx, svc.Admin, rec.ReplicaID, rec.RaftAddress, rec.MemberIdentity, rec.NotAfter, rec.SystemNode)
 }

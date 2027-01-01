@@ -32,12 +32,14 @@ import (
 )
 
 const (
-	// actionSetSystemNode, actionMintSystemNodeToken and
-	// actionApproveSystemNode are the acts that record a node as the system
-	// tenant's: said of an admitted node, on a join token, on an approval.
+	// actionSetSystemNode, actionMintSystemNodeToken, actionApproveSystemNode
+	// and actionAdmitSystemNode are the acts that record a node as the system
+	// tenant's: said of an admitted node, on a join token, on an approval, and
+	// by a layer above the database that admits the node itself.
 	actionSetSystemNode       = "cluster.system_node.set"
 	actionMintSystemNodeToken = "cluster.system_node.join_token"
 	actionApproveSystemNode   = "cluster.system_node.join_approval"
+	actionAdmitSystemNode     = "cluster.system_node.admission"
 
 	// systemNodeAuditComponent labels a record of these acts that could not be
 	// written, on qrdb_audit_write_failures_total{component=...}.
@@ -149,7 +151,8 @@ func (s *AdminService) sayingSystemNode(ctx context.Context, action string, syst
 		return &systemNodeUnboundError{}
 	}
 	// The verb's own entry has asked for admin:system_node already. A token and
-	// an approval have entered on cluster:join_token.
+	// an approval have entered on cluster:join_token, and an admission by a
+	// layer above on nothing.
 	authorize := controls.authorizer.AuthorizeTenant
 	if action == actionSetSystemNode {
 		authorize = controls.authorizer.AuthorizeTenantTarget
@@ -187,7 +190,8 @@ func (s *AdminService) sayingSystemNode(ctx context.Context, action string, syst
 // systemNodeOutcome is what the trail says of an act that returned err: the
 // node was recorded, it was not, or nobody knows. Only a failed write of the
 // record leaves it unknown, and only when its error does not prove that
-// nothing was written.
+// nothing was written. A refused admission whose record could not be taken
+// back leaves it unknown whatever its errors prove: the record was written.
 func systemNodeOutcome(err error) string {
 	if err == nil {
 		return audit.OutcomeSuccess
@@ -198,13 +202,15 @@ func systemNodeOutcome(err error) string {
 		approval *clusterenroll.PendingJoinStoreError
 	)
 	switch {
+	case errors.As(err, &ledger) && ledger.Op == "restore":
+		op = ledger.Op
 	case errors.Is(err, kvstore.ErrNotApplied):
 	case errors.As(err, &ledger):
 		op = ledger.Op
 	case errors.As(err, &approval):
 		op = approval.Op
 	}
-	if op == "putifabsent" || op == "compareandswap" {
+	if op == "putifabsent" || op == "compareandswap" || op == "restore" {
 		return audit.OutcomeFailure + ":outcome-unknown"
 	}
 	return audit.OutcomeFailure + ":not-recorded"

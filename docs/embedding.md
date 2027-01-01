@@ -390,7 +390,13 @@ after a hardware attestation, say -- records the node with
 number, its Raft address, the member identity of its key and the end of its
 certificate. Member add then takes the identity from that record, with no join
 token and no person. It works on any unsealed member, with or without a cluster
-CA key. See
+CA key.
+
+`SystemNode: true` in the record says that the node is one of the system
+tenant's own. The embedder sets it from the administrator's own list, never
+from what the joining node says of itself; a record without it makes no system
+node. On a node with authentication, the call's context then carries a
+principal of the system tenant that holds `admin:system_node`. See
 [clustering/api.md](clustering/api.md#recording-an-admission-from-an-embedding-layer).
 
 #### Tenant defaults

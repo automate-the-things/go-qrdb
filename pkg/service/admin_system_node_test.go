@@ -19,6 +19,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -152,12 +153,19 @@ func (f *systemNodeFixture) acts(t *testing.T) map[string]func(context.Context) 
 			_, _, err := f.admin.MintJoinToken(ctx, "five.example:1", time.Hour, true)
 			return err
 		},
-		"approval": func(ctx context.Context) error { return f.admin.ApproveJoinRequest(ctx, id, "six.example:1", true) },
+		"approval":  func(ctx context.Context) error { return f.admin.ApproveJoinRequest(ctx, id, "six.example:1", true) },
+		"admission": func(ctx context.Context) error { return f.admits(ctx, 8, "eight.example:1", true) },
 	}
 }
 
+// admits records the admission of a node by a layer above the database.
+func (f *systemNodeFixture) admits(ctx context.Context, replicaID uint64, addr string, systemNode bool) error {
+	identity := "spki:" + strings.Repeat(strconv.FormatUint(replicaID, 10), 64)
+	return service.RecordNodeAdmission(ctx, f.admin, replicaID, addr, identity, time.Now().Add(time.Hour), systemNode)
+}
+
 func TestSetSystemNode_NeedsItsPermission(t *testing.T) {
-	for _, name := range []string{"verb", "token", "approval"} {
+	for _, name := range []string{"verb", "token", "approval", "admission"} {
 		t.Run(name, func(t *testing.T) {
 			f := newSystemNodeFixture(t)
 			act := f.acts(t)[name]
@@ -194,6 +202,9 @@ func TestSetSystemNode_NeedsItsPermission(t *testing.T) {
 		if err := f.admin.ApproveJoinRequest(ctx, f.pending(t), "six.example:1", false); err != nil {
 			t.Fatalf("ApproveJoinRequest: %v", err)
 		}
+		if err := f.admits(context.Background(), 7, "seven.example:1", false); err != nil {
+			t.Fatalf("RecordNodeAdmission: %v", err)
+		}
 		if f.marks(t) || len(f.trail.events) != 0 {
 			t.Fatalf("mark %v, audit %+v; want neither", f.marks(t), f.trail.events)
 		}
@@ -215,16 +226,16 @@ func (systemNodePeers) VerifyPeer(_ context.Context, p auth.AttestedPeer) (*auth
 	return &auth.PeerAttestation{PeerThumbprint: p.Thumbprint, CollectedAt: time.Now(), Passed: true}, nil
 }
 
-// A token and an approval that set the mark take the attested peer that
-// admin:system_node asks for, although cluster:join_token asks for none.
-func TestSystemNode_TokenAndApprovalTakeAnAttestedPeer(t *testing.T) {
+// A token, an approval and an admission that set the mark take the attested
+// peer that admin:system_node asks for, although their own entry asks for none.
+func TestSystemNode_EveryAdmissionTakesAnAttestedPeer(t *testing.T) {
 	gate, err := authmw.NewPeerAttestationGate(systemNodePeers{}, authmw.PeerAttestationPolicy{
 		Permissions: []permission.Permission{permission.AdminSystemNode}, MaxEvidenceAge: time.Minute,
 	})
 	if err != nil {
 		t.Fatalf("NewPeerAttestationGate: %v", err)
 	}
-	for _, name := range []string{"token", "approval"} {
+	for _, name := range []string{"token", "approval", "admission"} {
 		t.Run(name, func(t *testing.T) {
 			f := newSystemNodeFixture(t)
 			service.BindSystemNodeControls(f.admin, authmw.New(rbac.New(f.roles),
@@ -278,6 +289,7 @@ func TestSetSystemNode_IsAudited(t *testing.T) {
 		{"verb", "cluster.system_node.set", systemNodeURI},
 		{"token", "cluster.system_node.join_token", "five.example:1"},
 		{"approval", "cluster.system_node.join_approval", "six.example:1"},
+		{"admission", "cluster.system_node.admission", "eight.example:1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newSystemNodeFixture(t)
@@ -342,7 +354,7 @@ func (h *systemNodeGatedHost) FeatureEnabled(_ uint64, f feature.Feature) bool {
 // Nothing is marked while a member may not know the mark: every act that sets
 // it is refused and records nothing, and an admission without it is not.
 func TestSetSystemNode_RefusedUntilEveryMemberKnowsTheMark(t *testing.T) {
-	for _, name := range []string{"verb", "token", "approval"} {
+	for _, name := range []string{"verb", "token", "approval", "admission"} {
 		t.Run(name, func(t *testing.T) {
 			f := newSystemNodeFixture(t)
 			host := &systemNodeGatedHost{systemNodeHost: f.host, active: []feature.Feature{featuregate.GuardedWrites}}
@@ -362,6 +374,9 @@ func TestSetSystemNode_RefusedUntilEveryMemberKnowsTheMark(t *testing.T) {
 			}
 			if _, _, err := f.admin.MintJoinToken(ctx, "seven.example:1", time.Hour, false); err != nil {
 				t.Fatalf("MintJoinToken without the mark before the activation = %v", err)
+			}
+			if err := f.admits(ctx, 9, "nine.example:1", false); err != nil || f.marks(t) {
+				t.Fatalf("RecordNodeAdmission without the mark before the activation = %v, marked %v", err, f.marks(t))
 			}
 
 			host.active = append(host.active, featuregate.SystemNodeRecord)
@@ -447,6 +462,56 @@ func TestSetSystemNode_AuditSaysWhatIsKnownOfALostWrite(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// unclaimedStore fails the claims of an admission. It fails to take the record
+// back too, when stuck is set.
+type unclaimedStore struct {
+	kvstore.AtomicKVStore
+	claim error
+	stuck bool
+}
+
+func (s *unclaimedStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	if s.claim != nil && !strings.HasPrefix(key, "__sys:cluster_join_identities/") {
+		return false, s.claim
+	}
+	return s.AtomicKVStore.PutIfAbsent(ctx, key, value)
+}
+
+func (s *unclaimedStore) CompareAndDelete(ctx context.Context, key string, old []byte) (bool, error) {
+	if s.stuck {
+		return false, &kvstore.NotAppliedError{Err: s.claim}
+	}
+	return s.AtomicKVStore.CompareAndDelete(ctx, key, old)
+}
+
+// The trail says that an admission was not recorded only where that is so: a
+// record that was written and could not be taken back may stand, although each
+// failure proves that its own write did nothing.
+func TestRecordNodeAdmission_AuditSaysWhatIsKnownOfARefusedAdmission(t *testing.T) {
+	lost := errors.New("no leader")
+	for name, tc := range map[string]struct {
+		stuck   bool
+		outcome string
+	}{
+		"taken back":     {false, audit.OutcomeFailure + ":not-recorded"},
+		"not taken back": {true, audit.OutcomeFailure + ":outcome-unknown"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newSystemNodeFixture(t)
+			store := &unclaimedStore{AtomicKVStore: f.store, stuck: tc.stuck}
+			f.store = store
+			f.bind(t, f.host)
+			store.claim = &kvstore.NotAppliedError{Err: lost}
+			if err := f.admits(f.as(t, tenantid.System, permission.AdminSystemNode), 8, "eight.example:1", true); !errors.Is(err, lost) {
+				t.Fatalf("RecordNodeAdmission = %v, want the store's error", err)
+			}
+			if got := f.trail.events[len(f.trail.events)-1].Outcome; got != tc.outcome || f.marks(t) != tc.stuck {
+				t.Fatalf("outcome %q, marked %v; want %q and %v", got, f.marks(t), tc.outcome, tc.stuck)
+			}
+		})
 	}
 }
 

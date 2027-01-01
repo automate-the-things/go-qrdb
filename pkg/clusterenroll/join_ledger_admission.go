@@ -47,22 +47,59 @@ func (e *recordedNumberError) Error() string {
 // Unwrap returns the conflict.
 func (e *recordedNumberError) Unwrap() error { return e.conflict }
 
+// recordedMarkError refuses an admission that says of a recorded node that it
+// is a system node when the record says it is not, or the other way round. It
+// unwraps to a *memberidentity.ConflictError for the reason
+// recordedNumberError does.
+type recordedMarkError struct {
+	address  string
+	recorded bool
+	conflict *memberidentity.ConflictError
+}
+
+// Error returns a human-readable description.
+func (e *recordedMarkError) Error() string {
+	if e.recorded {
+		return "clusterenroll: node " + e.address + " is recorded as a system node, and the admission does not say that it is one"
+	}
+	return "clusterenroll: node " + e.address + " is not recorded as a system node, and the admission says that it is one"
+}
+
+// Unwrap returns the conflict.
+func (e *recordedMarkError) Unwrap() error { return e.conflict }
+
+// opRestore is the operation of a *JoinTokenStoreError for a refused admission
+// whose record could not be taken back: the record may stand.
+const opRestore = "restore"
+
 // RecordAdmission records a node whose certificate a layer above this package
-// issued: the replica number and the member identity it was admitted with, and
-// the end of that certificate. members is the system shard's committed
-// membership.
+// issued: the replica number and the member identity it was admitted with, the
+// end of that certificate, and with systemNode whether the node is one of the
+// system tenant's own. The caller has checked that its principal may say so.
+// members is the system shard's committed membership.
 //
 // The first record of a number, an address or an identity stands. One that
 // contradicts it, in the ledger or in members, is refused with
 // *memberidentity.ConflictError or *memberidentity.AddressMismatchError,
 // unless the recorded admission has lapsed or its member was removed. The same
 // admission again changes nothing, except that a later certificate end is
-// taken over. A number or an identity the shard has removed is refused with
+// taken over.
+//
+// systemNode is part of what is repeated: an admission that says another value
+// than the record is refused with *memberidentity.ConflictError, and
+// SetSystemNode changes the value. Two admissions are no such repeat. One that
+// does not say that the node is a system node, and brings a later certificate
+// end for a committed member with the recorded identity, renews the member,
+// which stays what it is recorded as. And a record that no admission made,
+// which member add or the node itself wrote, takes the value from the first
+// admission that says the node is a system node.
+//
+// A number or an identity the shard has removed is refused with
 // memberidentity.ErrReplicaRemoved or memberidentity.ErrIdentityRemoved, a
 // retired node with *RetiredJoinIdentityError, and one whose join is still in
 // flight with *ExistingMemberError. A refused admission leaves the ledger as it
 // was.
-func (l *MemberLedger) RecordAdmission(ctx context.Context, replicaID uint64, addr, identity string, notAfter time.Time, members *memberidentity.Membership) error {
+func (l *MemberLedger) RecordAdmission(ctx context.Context, replicaID uint64, addr, identity string, notAfter time.Time, systemNode bool, members *memberidentity.Membership) error {
 	if err := l.validateAdmission(replicaID, addr, identity, notAfter); err != nil {
 		return err
 	}
@@ -74,7 +111,7 @@ func (l *MemberLedger) RecordAdmission(ctx context.Context, replicaID uint64, ad
 		if err != nil {
 			return err
 		}
-		next, err := nextAdmission(nodeURI, data, replicaID, identity, notAfter, members)
+		next, err := nextAdmission(nodeURI, data, replicaID, identity, notAfter, systemNode, members)
 		if err != nil {
 			return err
 		}
@@ -96,7 +133,10 @@ func (l *MemberLedger) RecordAdmission(ctx context.Context, replicaID uint64, ad
 			continue
 		}
 		if err := claimLedgerMember(ctx, l.store, nodeURI, replicaID, identity); err != nil {
-			return errors.Join(err, l.restore(ctx, key, next, data))
+			if restoreErr := l.restore(ctx, key, next, data); restoreErr != nil {
+				return errors.Join(&JoinTokenStoreError{Op: opRestore, Detail: key, Err: restoreErr}, err)
+			}
+			return err
 		}
 		return nil
 	}
@@ -159,8 +199,11 @@ func numberConflict(addr string, recorded, replicaID uint64, committed, identity
 
 // nextAdmission is the record that replaces current when the node is admitted,
 // or nil when current says the same already.
-func nextAdmission(nodeURI string, current []byte, replicaID uint64, identity string, notAfter time.Time, members *memberidentity.Membership) ([]byte, error) {
-	fresh := admittedRecord{AdmittedAt: time.Now().UTC(), NotAfter: notAfter.UTC(), ReplicaID: replicaID, Identity: identity}
+func nextAdmission(nodeURI string, current []byte, replicaID uint64, identity string, notAfter time.Time, systemNode bool, members *memberidentity.Membership) ([]byte, error) {
+	fresh := admittedRecord{
+		AdmittedAt: time.Now().UTC(), NotAfter: notAfter.UTC(), ReplicaID: replicaID, Identity: identity,
+		SystemNode: systemNode || memberKeepsMark(current, identity, members),
+	}
 	switch classifyIdentityValue(current) {
 	case identityAbsent:
 		return encodeAdmittedRecord(fresh), nil
@@ -184,6 +227,18 @@ func nextAdmission(nodeURI string, current []byte, replicaID uint64, identity st
 		return nil, numberConflict(nodeAddress(nodeURI), rec.ReplicaID, replicaID, rec.Identity, identity)
 	}
 	later := fresh.NotAfter.After(rec.NotAfter)
+	// fresh has the mark that a renewal keeps; only a later certificate renews.
+	renewal := later && fresh.SystemNode && !systemNode
+	unadmitted := rec.addedOnly() || rec.Identity == ""
+	switch {
+	case rec.SystemNode == systemNode, renewal:
+	case systemNode && unadmitted:
+		rec.SystemNode = true
+	default:
+		return nil, &recordedMarkError{address: nodeAddress(nodeURI), recorded: rec.SystemNode, conflict: &memberidentity.ConflictError{
+			ShardID: shard.ShardKV, ReplicaID: replicaID, Committed: rec.Identity, Override: identity,
+		}}
+	}
 	if rec.Identity == identity && rec.ReplicaID == replicaID && !later {
 		return nil, nil
 	}

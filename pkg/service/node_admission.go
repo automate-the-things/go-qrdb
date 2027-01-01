@@ -30,19 +30,28 @@ var errNoMemberLedger = errors.New("this node keeps no join ledger; only a clust
 
 // RecordNodeAdmission records in admin's join ledger (BindMemberLedger) a node
 // whose certificate a layer above the database issued: its replica number, its
-// Raft address, the member identity of its key and the end of its certificate.
-// The record is held against the committed membership of the system shard, as
-// clusterenroll.MemberLedger.RecordAdmission describes. Every refusal is a
-// *MemberIdentityError. It is a function and no method because the SDK exports
+// Raft address, the member identity of its key, the end of its certificate, and
+// whether it is one of the system tenant's own nodes. The record is held
+// against the committed membership of the system shard, as
+// clusterenroll.MemberLedger.RecordAdmission describes, which also says what a
+// second record with another systemNode does.
+//
+// systemNode true takes what the other ways to say it take
+// (SystemNodeSetter): ctx carries a principal of the system tenant that holds
+// admin:system_node, every member knows the mark, or the refusal wraps
+// *feature.NotActiveError, and the act is audited. With systemNode false none
+// of this is asked.
+//
+// Every refusal is a *MemberIdentityError. It is a function and no method because the SDK exports
 // AdminService's methods, and no transport carries this call.
-func RecordNodeAdmission(ctx context.Context, admin AdminServicer, replicaID uint64, raftAddr, identity string, notAfter time.Time) error {
-	if err := recordNodeAdmission(ctx, admin, replicaID, raftAddr, identity, notAfter); err != nil {
+func RecordNodeAdmission(ctx context.Context, admin AdminServicer, replicaID uint64, raftAddr, identity string, notAfter time.Time, systemNode bool) error {
+	if err := recordNodeAdmission(ctx, admin, replicaID, raftAddr, identity, notAfter, systemNode); err != nil {
 		return &MemberIdentityError{ShardID: shard.ShardKV, ReplicaID: replicaID, Err: err}
 	}
 	return nil
 }
 
-func recordNodeAdmission(ctx context.Context, admin AdminServicer, replicaID uint64, raftAddr, identity string, notAfter time.Time) error {
+func recordNodeAdmission(ctx context.Context, admin AdminServicer, replicaID uint64, raftAddr, identity string, notAfter time.Time, systemNode bool) error {
 	s, ok := admin.(*AdminService)
 	if !ok || s == nil || s.host == nil {
 		return errNoMemberLedger
@@ -51,11 +60,20 @@ func recordNodeAdmission(ctx context.Context, admin AdminServicer, replicaID uin
 	if ledger == nil {
 		return errNoMemberLedger
 	}
-	members, err := s.host.SyncGetShardMembership(ctx, shard.ShardKV)
-	if err != nil {
-		return &cluster.MembershipReadError{ShardID: shard.ShardKV, Err: err}
+	record := func(map[string]any) error {
+		members, err := s.host.SyncGetShardMembership(ctx, shard.ShardKV)
+		if err != nil {
+			return &cluster.MembershipReadError{ShardID: shard.ShardKV, Err: err}
+		}
+		return withEngineRefusal(ledger.RecordAdmission(ctx, replicaID, raftAddr, identity, notAfter, systemNode, cluster.MembersOf(members)))
 	}
-	return withEngineRefusal(ledger.RecordAdmission(ctx, replicaID, raftAddr, identity, notAfter, cluster.MembersOf(members)))
+	if !systemNode {
+		return record(nil)
+	}
+	return s.sayingSystemNode(ctx, actionAdmitSystemNode, true, map[string]any{
+		"replica_id": replicaID,
+		"node":       raftAddr,
+	}, record)
 }
 
 // engineRefusals are the Raft engine's errors for what the join ledger, which
