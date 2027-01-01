@@ -1,21 +1,21 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package quic
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"google.golang.org/protobuf/proto"
@@ -680,6 +680,38 @@ func TestReadOptsFromWire_Eventual_SetsAllowStale(t *testing.T) {
 	}
 	if !opts.AllowStale {
 		t.Error("AllowStale should be true for Eventual")
+	}
+}
+
+func TestReadOptsFromString(t *testing.T) {
+	for _, tc := range []struct {
+		level     string
+		want      consistency.ReadOptions
+		wantLevel bool
+	}{
+		{"", consistency.ReadOptions{}, false},
+		{"strong", consistency.ReadOptions{Consistency: consistency.Strong}, true},
+		{"linearizable", consistency.ReadOptions{Consistency: consistency.Linearizable}, true},
+		{"eventual", consistency.ReadOptions{Consistency: consistency.Eventual, AllowStale: true}, true},
+	} {
+		got, ok, err := readOptsFromString(tc.level)
+		if err != nil {
+			t.Errorf("readOptsFromString(%q): %v", tc.level, err)
+		}
+		if got != tc.want || ok != tc.wantLevel {
+			t.Errorf("readOptsFromString(%q) = (%+v, %t), want (%+v, %t)", tc.level, got, ok, tc.want, tc.wantLevel)
+		}
+	}
+}
+
+func TestReadOptsFromString_UnknownLevelIsRefused(t *testing.T) {
+	_, ok, err := readOptsFromString("sometimes")
+	var unknown *consistency.UnknownLevelError
+	if !errors.As(err, &unknown) {
+		t.Fatalf("error = %v, want *consistency.UnknownLevelError", err)
+	}
+	if ok {
+		t.Error("expected false for an unknown level")
 	}
 }
 

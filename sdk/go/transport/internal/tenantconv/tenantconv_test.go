@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package tenantconv
 
@@ -22,6 +21,21 @@ import (
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
+
+func TestToTenantEnrollment(t *testing.T) {
+	if got := ToTenantEnrollment(nil); got != nil {
+		t.Errorf("nil response = %+v, want nil", got)
+	}
+	at := time.Date(2026, 6, 27, 9, 0, 0, 0, time.UTC)
+	want := transport.TenantEnrollment{TenantID: "acme", EKRequired: true, EKRequiredSet: true, UpdatedAt: at, UpdatedBy: "ada"}
+	got := ToTenantEnrollment(&pb.TenantEnrollmentResponse{TenantId: "acme", EkRequired: true, EkRequiredSet: true, UpdatedAt: "2026-06-27T09:00:00Z", UpdatedBy: "ada"})
+	if *got != want {
+		t.Errorf("full response = %+v, want %+v", got, want)
+	}
+	if got := ToTenantEnrollment(&pb.TenantEnrollmentResponse{TenantId: "acme", UpdatedAt: "yesterday"}); *got != (transport.TenantEnrollment{TenantID: "acme"}) {
+		t.Errorf("malformed time = %+v, want it zero", got)
+	}
+}
 
 // TestToTenantInfo_Nil proves a nil response yields the zero value (no panic).
 func TestToTenantInfo_Nil(t *testing.T) {

@@ -459,6 +459,11 @@ transport.
 
 Everything else carries a permission.
 
+On gRPC, Unix and REST a module's own public method is throttled by caller
+address too: under the rate-limit rule that names the method, and under any
+rule on the permission its proto option declares. gRPC and Unix take the public
+methods from `GRPCPublicMethodLister`. Every unnamed Unix socket client reports the same address, so they share one bucket.
+
 **The SDK connects without a credential.** Every Go SDK network transport's
 `Connect` confirms the connection with a Health call. Health is public, so a
 client with no certificate and no token connects, and the server's refusal
@@ -700,6 +705,8 @@ Invariants:
 with `canonicalPathMiddleware`, which clears `r.URL.RawPath` so chi routes on
 the same decoded `r.URL.Path` that authorization, the sealed-window allowlist,
 the SO gate and the handlers read; the HTTP/3 server serves the same handler.
+The escaped path the client sent stays in the request context only for the
+[DPoP target URI](../auth/custom-authorizers.md#dpop-rfc-9449-request-metadata).
 The MCP HTTP listener routes only the exact paths `/mcp` and the
 protected-resource metadata document and authorizes by tool name from the
 request body, never by path, so it has no route/authorization split to close.

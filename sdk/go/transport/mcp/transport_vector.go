@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package mcp
 
@@ -19,6 +18,7 @@ import (
 	"encoding/json"
 	"strconv"
 
+	"github.com/jeremyhahn/go-qrdb/sdk/go/internal/searchopts"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
@@ -824,11 +824,25 @@ func (t *Transport) UpdateMetadata(ctx context.Context, req *transport.UpdateVec
 	}, nil
 }
 
+// addSearchOptions adds the options every vector search tool takes. A bound
+// that is not set is left out: 0 is a bound.
+func addSearchOptions(args map[string]any, efSearch int, minScore *float32) {
+	if efSearch != 0 {
+		args["ef_search"] = efSearch
+	}
+	if minScore != nil {
+		args["min_score"] = *minScore
+	}
+}
+
 // SearchSimilar performs a k-nearest-neighbor search using a query
 // vector. Calls the qrdb_vector_search_similar MCP tool.
 func (t *Transport) SearchSimilar(ctx context.Context, req *transport.SearchSimilarRequest) (*transport.SearchSimilarResponse, error) {
 	if t.closed.Load() {
 		return nil, &transport.ClosedError{}
+	}
+	if err := searchopts.CheckSimilar(req); err != nil {
+		return nil, err
 	}
 
 	vectorJSON, err := json.Marshal(req.QueryVector)
@@ -841,12 +855,7 @@ func (t *Transport) SearchSimilar(ctx context.Context, req *transport.SearchSimi
 		"vector":    string(vectorJSON),
 		"k":         req.K,
 	}
-	if req.EfSearch > 0 {
-		args["ef_search"] = req.EfSearch
-	}
-	if req.MinScore > 0 {
-		args["min_score"] = req.MinScore
-	}
+	addSearchOptions(args, req.EfSearch, req.MinScore)
 	if req.ShardID != 0 {
 		args["shard_id"] = req.ShardID
 	}
@@ -928,6 +937,9 @@ func (t *Transport) HybridSearch(ctx context.Context, req *transport.HybridSearc
 	if t.closed.Load() {
 		return nil, &transport.ClosedError{}
 	}
+	if err := searchopts.CheckHybrid(req); err != nil {
+		return nil, err
+	}
 
 	vectorJSON, err := json.Marshal(req.QueryVector)
 	if err != nil {
@@ -945,17 +957,9 @@ func (t *Transport) HybridSearch(ctx context.Context, req *transport.HybridSearc
 		"metadata_filter": string(filterJSON),
 		"k":               req.K,
 	}
-	if req.EfSearch > 0 {
-		args["ef_search"] = req.EfSearch
-	}
-	if req.MinScore > 0 {
-		args["min_score"] = req.MinScore
-	}
+	addSearchOptions(args, req.EfSearch, req.MinScore)
 	if req.FilterOperator != "" {
 		args["filter_operator"] = req.FilterOperator
-	}
-	if req.RerankingAlgorithm != "" {
-		args["reranking_algorithm"] = req.RerankingAlgorithm
 	}
 	if req.ShardID != 0 {
 		args["shard_id"] = req.ShardID
@@ -991,12 +995,16 @@ func (t *Transport) SearchByID(ctx context.Context, req *transport.SearchByIDReq
 	if t.closed.Load() {
 		return nil, &transport.ClosedError{}
 	}
+	if err := searchopts.CheckByID(req); err != nil {
+		return nil, err
+	}
 
 	args := map[string]any{
 		"namespace": req.Namespace,
 		"id":        req.ID,
 		"k":         req.K,
 	}
+	addSearchOptions(args, req.EfSearch, req.MinScore)
 	if req.ShardID != 0 {
 		args["shard_id"] = req.ShardID
 	}

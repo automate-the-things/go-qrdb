@@ -1,18 +1,17 @@
 //go:build integration
 
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package integration_test
 
@@ -103,9 +102,8 @@ func connFlag(t *testing.T, conn []string, flag string) string {
 // tenant's create of an objstore database is refused with
 // BACKEND_ISOLATION_CONFLICT on every transport, the refusal names why
 // (key names visible, data outside the tenant's root), and no database is
-// left behind. Owner ruling 1897 makes every tenant isolated; on main the
-// refusal applies to every isolation but prefix, so an isolated tenant
-// cannot create an objstore database at all (plan 1862 Q4 is the owner's).
+// left behind. The refusal applies to every isolation but prefix, so a
+// tenant with any other isolation cannot create an objstore database at all.
 func TestObjstoreVolumeIsolation_CreateRefused_PerProtocol(t *testing.T) {
 	node := startMultiProtocolNodeWithConfig(t, "pebble", objstoreIsolationTenantYAML(t))
 	tenant, _ := volumeTenantNode(t, node)

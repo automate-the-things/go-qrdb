@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package auth
 
@@ -20,6 +19,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"net/url"
+	"strconv"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/delegation"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/spiffe"
@@ -74,10 +74,10 @@ type MTLSAuthenticator struct {
 	// TLS layer without this check also being enforceable here.
 	issuerVerifier IssuerVerifier
 
-	// delegatedPrincipal is the service principal this node accepts
-	// tenant-issued delegations for (WithDelegatedPrincipal). Empty refuses
-	// every delegation.
-	delegatedPrincipal string
+	// delegatedPrincipals says which service principals this node accepts
+	// tenant-issued delegations for (WithDelegatedPrincipals). It is asked at
+	// every verification. Nil refuses every delegation.
+	delegatedPrincipals DelegatedPrincipals
 
 	// tenants, when non-nil, is consulted on EVERY authentication naming a
 	// tenant other than the system tenant: the tenant must exist
@@ -522,6 +522,64 @@ func (a *MTLSAuthenticator) Authenticate(ctx context.Context) (*Identity, error)
 	}
 
 	return id, nil
+}
+
+// ErrNoExpectedTenant is returned by VerifyClientCertificate when the caller
+// names no tenant to hold the certificate to.
+var ErrNoExpectedTenant = &AuthError{Code: "no_expected_tenant", Message: "no tenant given to check the client certificate against"}
+
+// OtherTenantError is the cause carried by a *CertificateTenantError when a
+// client certificate is one the node admits, for a tenant other than the one
+// VerifyClientCertificate was asked about.
+type OtherTenantError struct {
+	// TenantID is the tenant the certificate belongs to.
+	TenantID string
+	// Expected is the tenant the caller asked about.
+	Expected string
+}
+
+// Error names both tenants.
+func (e *OtherTenantError) Error() string {
+	return "certificate belongs to tenant " + strconv.Quote(e.TenantID) + ", not " + strconv.Quote(e.Expected)
+}
+
+// VerifyClientCertificate runs Authenticate on a certificate held in process
+// instead of one a connection presented, and holds the tenant it resolves to
+// tenantID. nil means Authenticate admits chain[0] as a certificate of that
+// tenant; its refusals are returned unchanged, a delegation's included.
+//
+// chain is leaf first, as a client presents it. Only the DER of each
+// certificate counts: they are parsed again and handed to Authenticate as
+// presented certificates, never as a verified chain, so nothing the caller
+// built or concluded about them is trusted. An empty chain is
+// ErrNoPeerCertificate, a nil or unparseable certificate anywhere in it
+// ErrInvalidCertificate, and an empty tenantID ErrNoExpectedTenant.
+func (a *MTLSAuthenticator) VerifyClientCertificate(ctx context.Context, tenantID string, chain []*x509.Certificate) error {
+	if len(chain) == 0 {
+		return ErrNoPeerCertificate
+	}
+	if tenantID == "" {
+		return ErrNoExpectedTenant
+	}
+	presented := make([]*x509.Certificate, 0, len(chain))
+	for _, c := range chain {
+		if c == nil {
+			return ErrInvalidCertificate
+		}
+		parsed, err := x509.ParseCertificate(c.Raw)
+		if err != nil {
+			return ErrInvalidCertificate
+		}
+		presented = append(presented, parsed)
+	}
+	id, err := a.Authenticate(WithTLSState(ctx, &tls.ConnectionState{PeerCertificates: presented}))
+	if err != nil {
+		return err
+	}
+	if id.TenantID != tenantID {
+		return &CertificateTenantError{Err: &OtherTenantError{TenantID: id.TenantID, Expected: tenantID}}
+	}
+	return nil
 }
 
 // verifyIssuer checks every verified chain against a.issuerVerifier, handing

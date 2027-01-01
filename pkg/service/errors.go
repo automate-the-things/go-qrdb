@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package service
 
@@ -26,6 +25,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
 	dberrors "github.com/jeremyhahn/go-qrdb/pkg/errors"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
 )
@@ -270,10 +270,10 @@ func (e *WriteGuardRefusedError) Error() string {
 	return "service: write guard refused on key " + strconv.Quote(e.Key)
 }
 
-// Is reports the ErrNotStored marker: the entry committed and applied
-// nothing.
+// Is reports the ErrNotStored marker and kvstore.ErrNotApplied: the entry
+// committed, its condition did not hold, and it applied nothing.
 func (e *WriteGuardRefusedError) Is(target error) bool {
-	return target == ErrNotStored
+	return target == ErrNotStored || target == kvstore.ErrNotApplied
 }
 
 // CapabilityUnsupportedError reports that the state machine serving this
@@ -410,7 +410,9 @@ func (e *ProposeError) Is(target error) bool {
 
 // translateProposeError converts a QuicRaft proposal error into the service
 // layer's typed vocabulary: a not-leader refusal keeps its routing detail as
-// NotLeaderError, and every other failure is a ProposeError.
+// NotLeaderError, a write refused before it was proposed keeps its own error,
+// and every other failure is a ProposeError. A ProposeError says the outcome is
+// unknown, which a refusal marked ErrNotStored disproves.
 //
 // It is the one translation every proposing service uses. Seven services each
 // used to carry an identical method of their own, and the vector service,
@@ -419,6 +421,9 @@ func (e *ProposeError) Is(target error) bool {
 func translateProposeError(err error) error {
 	if nle, ok := notLeaderRefusal(err); ok {
 		return nle
+	}
+	if errors.Is(err, ErrNotStored) && !quicraft.MaybeApplied(err) {
+		return err
 	}
 	return &ProposeError{Err: err}
 }

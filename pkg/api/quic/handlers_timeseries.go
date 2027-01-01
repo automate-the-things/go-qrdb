@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package quic
 
@@ -22,7 +21,6 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
-	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
 	"github.com/jeremyhahn/go-qrdb/pkg/timeseries"
 )
 
@@ -357,19 +355,13 @@ func (s *Server) handleTSRichQuery(ctx context.Context, payload []byte) ([]byte,
 		Percentile:  req.Percentile,
 	}
 
-	var (
-		result *timeseries.QueryResult
-		err    error
-	)
-	if req.Consistency != "" {
-		level, parseErr := consistency.ParseLevel(req.Consistency)
-		if parseErr != nil {
-			return nil, &UnmarshalError{Err: parseErr}
-		}
-		ropts := consistency.ReadOptions{
-			Consistency: level,
-			AllowStale:  level == consistency.Eventual,
-		}
+	ropts, hasLevel, err := readOptsFromString(req.Consistency)
+	if err != nil {
+		return nil, &UnmarshalError{Err: err}
+	}
+
+	var result *timeseries.QueryResult
+	if hasLevel {
 		result, err = tsSvc.QueryRichWithConsistency(ctx, qr, ropts)
 	} else {
 		result, err = tsSvc.QueryRich(ctx, qr)
@@ -505,19 +497,13 @@ func (s *Server) handleTSListMetrics(ctx context.Context, payload []byte) ([]byt
 		return nil, &UnmarshalError{Err: err}
 	}
 
-	var (
-		metrics []string
-		err     error
-	)
-	if req.Consistency != "" {
-		level, parseErr := consistency.ParseLevel(req.Consistency)
-		if parseErr != nil {
-			return nil, &UnmarshalError{Err: parseErr}
-		}
-		ropts := consistency.ReadOptions{
-			Consistency: level,
-			AllowStale:  level == consistency.Eventual,
-		}
+	ropts, hasLevel, err := readOptsFromString(req.Consistency)
+	if err != nil {
+		return nil, &UnmarshalError{Err: err}
+	}
+
+	var metrics []string
+	if hasLevel {
 		metrics, err = tsSvc.ListMetricsWithConsistency(ctx, req.Prefix, req.Limit, ropts)
 	} else {
 		metrics, err = tsSvc.ListMetrics(req.Prefix, req.Limit)

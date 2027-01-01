@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package transport
 
@@ -113,6 +112,61 @@ func TestBuildTLSConfig_CustomReturnedAsCopy(t *testing.T) {
 	}
 	if got.ServerName != "example" {
 		t.Errorf("ServerName = %q, want %q", got.ServerName, "example")
+	}
+}
+
+// TestBuildTLSConfig_ServerName: ServerName is set on the file-based config
+// and on a copy of the caller's own one, never on the caller's config, and an
+// empty name leaves the caller's name alone.
+func TestBuildTLSConfig_ServerName(t *testing.T) {
+	const name = "acme.qrdb.test"
+	mat := newTLSTestMaterial(t)
+	custom := &tls.Config{ServerName: "custom.qrdb.test"}
+	tests := []struct {
+		label string
+		opts  TLSBuildOptions
+		want  string
+	}{
+		{label: "file-based", opts: TLSBuildOptions{Enabled: true, CAFile: mat.caFile, ServerName: name}, want: name},
+		{label: "file-based without a name", opts: TLSBuildOptions{Enabled: true, CAFile: mat.caFile}, want: ""},
+		{label: "custom", opts: TLSBuildOptions{Custom: custom, ServerName: name}, want: name},
+		{label: "custom without a name", opts: TLSBuildOptions{Custom: custom}, want: "custom.qrdb.test"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.label, func(t *testing.T) {
+			got, err := BuildTLSConfig(tt.opts)
+			if err != nil {
+				t.Fatalf("BuildTLSConfig: %v", err)
+			}
+			if got.ServerName != tt.want {
+				t.Errorf("ServerName = %q, want %q", got.ServerName, tt.want)
+			}
+			if got.InsecureSkipVerify {
+				t.Error("InsecureSkipVerify = true; a server name must not turn verification off")
+			}
+			if custom.ServerName != "custom.qrdb.test" {
+				t.Errorf("caller ServerName = %q, want it unchanged", custom.ServerName)
+			}
+		})
+	}
+}
+
+// TestWithTLSServerName: a name asks for TLS, so a config that has nothing to
+// verify the server with is refused instead of dialled in plaintext. An empty
+// name changes nothing.
+func TestWithTLSServerName(t *testing.T) {
+	named := ApplyOptions(WithAddress("127.0.0.1:1"), WithTLSServerName("acme.qrdb.test"))
+	if named.TLSServerName != "acme.qrdb.test" || !named.TLSEnabled {
+		t.Errorf("config = %q, TLS %t; want the name with TLS on", named.TLSServerName, named.TLSEnabled)
+	}
+	var cfgErr *ConfigError
+	if err := named.Validate(); !errors.As(err, &cfgErr) || cfgErr.Field != "TLSCAFile" {
+		t.Errorf("Validate without a CA = %v, want a ConfigError on TLSCAFile", err)
+	}
+
+	unnamed := ApplyOptions(WithTLSServerName(""))
+	if unnamed.TLSServerName != "" || unnamed.TLSEnabled {
+		t.Errorf("config = %q, TLS %t; want an empty name to change nothing", unnamed.TLSServerName, unnamed.TLSEnabled)
 	}
 }
 

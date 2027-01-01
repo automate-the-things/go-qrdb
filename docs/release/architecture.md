@@ -4,19 +4,18 @@
 > Conflicts with this document are defects. Fix them here first.
 
 <!--
-Copyright 2026 Jeremy Hahn
+Copyright (c) 2026 Jeremy Hahn
+Copyright (c) 2026 Automate The Things, LLC
 
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
+This file is part of go-qrdb.
 
-http://www.apache.org/licenses/LICENSE-2.0
+go-qrdb is dual-licensed:
 
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
+1. GNU Affero General Public License v3.0 (AGPL-3.0)
+   See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+
+2. Commercial License
+   Contact licensing@automatethethings.com for commercial licensing options.
 -->
 
 The composition seams a release exposes to upstream composers (go-xkms,
@@ -214,10 +213,13 @@ qrdbd and the headless qrdb CLI twice:
   every server tarball entry's mtime are `SOURCE_DATE_EPOCH`, by default the
   commit's time, `gitCommit` is the full hash (a short one's length depends
   on the clone), and `-buildvcs=false` keeps the checkout's state out of the
-  binary. Two builds of one commit with one toolchain therefore give the same
-  `SHA256SUMS`, and `make repro-compare` names every file in which two builds
-  differ or which holds its builder's path, home, user or host name
-  ([cli.md](cli.md)). The `qrdbd` image has the same stamps, both bases
+  binary. An SBOM's timestamp is that time too, and it lists what was built or
+  resolved, never where. Two builds of one commit with one toolchain therefore
+  give the same assets, SBOMs included, and `make repro-compare` names every
+  file in which two builds differ or which holds its builder's path, home,
+  user or host name ([cli.md](cli.md)). `release.yml` builds the assets twice,
+  on two runners, and publishes the first build only when that comparison
+  passes. The `qrdbd` image has the same stamps, both bases
   pinned by digest, the CA bundle of the builder base instead of an
   `apt-get install`, and its created and layer times set to the commit's;
   the release pushes the archive `make repro-compare-image` found the same in
@@ -458,7 +460,7 @@ An empty pattern, a failed diff, an empty list, a run off a pull request and
 `docker-build` builds the toolchain image alone and outputs an empty
 `it_image`, `lint` skips its gosec step, and the code and full jobs skip. No
 CI Go job embeds a front end build (`GO_BUILD_TAGS` holds neither `desktop`
-nor `qrdbd_webui`; the console front end lives in the qrdb-console
+nor `webui`; the console front end lives in the qrdb-console
 repository).
 
 The `ci:full` label selects no tier (ci-template v1.41): every non-draft pull

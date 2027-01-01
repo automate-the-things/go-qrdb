@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package rest
 
@@ -77,12 +76,12 @@ func TestDatabaseRoutes_SystemTenantGetsNotFoundForAnotherTenantsDatabase(t *tes
 			if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), `"vault"`) || !strings.Contains(rec.Body.String(), `"sysdb"`) {
 				t.Errorf("GET /v1/databases/list = %d %s; want the caller's sysdb and not acme's vault", rec.Code, rec.Body.String())
 			}
-			// A create carries no tenant field at all (the caller's tenant comes
-			// from the authenticated context, never the body), so naming one
+			// The tenant a create names is discarded (the caller's tenant comes
+			// from the authenticated context, never the body), so naming acme
 			// here never makes the database acme's.
 			rec = httptest.NewRecorder()
 			srv.server.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/databases",
-				strings.NewReader(`{"name":"smuggled","backend":"memory"}`)))
+				strings.NewReader(`{"tenantId":"acme","name":"smuggled","backend":"memory"}`)))
 			if info, err := fx.Service.Get("smuggled"); err == nil && !database.OwnedBy(info.TenantID, tenantid.System) {
 				t.Errorf("create naming tenant acme made %+v, want a database the system tenant owns", info)
 			}

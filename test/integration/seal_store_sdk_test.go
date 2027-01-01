@@ -1,18 +1,17 @@
 //go:build integration
 
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package integration_test
 
@@ -157,7 +156,7 @@ func assertSealStoreSDKRefused(t *testing.T, ctx context.Context, client *sdk.Cl
 }
 
 // TestSealStore_SDK_EmbeddedOnly_PerProtocol: over every network transport
-// each Client.SealStore() verb is refused as embedded-only (ruling 1234),
+// each Client.SealStore() verb is refused as embedded-only,
 // while Client.Barrier().BarrierSeal and BarrierUnseal keep working on the
 // same transport; the verbs stay refused after the seal/unseal cycle.
 func TestSealStore_SDK_EmbeddedOnly_PerProtocol(t *testing.T) {
@@ -209,7 +208,7 @@ func TestSealStore_SDK_EmbeddedOnly_PerProtocol(t *testing.T) {
 const embeddedSealStorePassphrase = "embedded-seal-store-passphrase-1647"
 
 // TestSealStore_SDK_Embedded_Lifecycle proves the one surface that serves
-// seal-store data (ruling 1234): an in-process passphrase-sealed node's
+// seal-store data: an in-process passphrase-sealed node's
 // embedded client puts, gets, lists, reports, reseals and deletes a sealed
 // secret through Client.SealStore(); with the barrier sealed every verb is
 // refused by the node's sealed gate (seal.ErrSealed), and
@@ -332,9 +331,9 @@ func TestSealStore_SDK_Embedded_Lifecycle(t *testing.T) {
 	}
 }
 
-// removedSealStoreMethods are the qrdb.v1 seal-store procedures the row
-// removed from every remote transport (ruling 1234). Their generated method
-// constants are gone with them, so the names are spelled here.
+// removedSealStoreMethods are the qrdb.v1 seal-store procedures that no
+// remote transport serves, because the seal store is embedded-only. They have
+// no generated method constants, so the names are spelled here.
 var removedSealStoreMethods = []string{
 	"/qrdb.v1.QRDBService/SealStorePut",
 	"/qrdb.v1.QRDBService/SealStoreGet",

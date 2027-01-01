@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package service
 
@@ -161,6 +160,8 @@ func waitForDeadlineFrom(t *testing.T, replicas []*leaseReplica, id int64, bound
 // Without that a follower's deadline would stay at the one the grant set, and
 // the checkpoint would claim less time than the lease has.
 func TestLeaseKeepAlive_CheckpointedLeaseRenewsOnEveryReplica(t *testing.T) {
+	t.Parallel()
+
 	const shardID = uint64(9101)
 	const ttl = int64(6)
 
@@ -196,6 +197,8 @@ func TestLeaseKeepAlive_CheckpointedLeaseRenewsOnEveryReplica(t *testing.T) {
 // outlives its own TTL -- and revokes it, on every replica, only once the
 // failover grace has run out.
 func TestLeaseFailover_NewLeaderFloorsTheDeadlineAtTTLPlusGrace(t *testing.T) {
+	t.Parallel()
+
 	const shardID = uint64(9102)
 	const ttl = int64(1)
 	const grace = 3 * time.Second
@@ -266,6 +269,8 @@ func TestLeaseFailover_NewLeaderFloorsTheDeadlineAtTTLPlusGrace(t *testing.T) {
 // counting each lease from what it had left, not from a full TTL. No periodic
 // checkpoint runs, so the only one is the one asked for.
 func TestLeaseFailover_NewLeaderCountsFromTheOnDemandCheckpoint(t *testing.T) {
+	t.Parallel()
+
 	const shardID = uint64(9103)
 	const ttl = int64(10)
 

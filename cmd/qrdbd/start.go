@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package main
 
@@ -29,6 +28,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -43,6 +43,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/internal/homestorage"
 	"github.com/jeremyhahn/go-qrdb/internal/netport"
+	"github.com/jeremyhahn/go-qrdb/internal/shardconfig"
 	"github.com/jeremyhahn/go-qrdb/internal/useridgen"
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
@@ -413,6 +414,10 @@ type startFlags struct {
 	// package defaults.
 	leaseConfig qrdbconfig.LeaseConfig
 
+	// mvccConfig is the mvcc section of the YAML config; only the capability
+	// report reads it (nodeCapabilities).
+	mvccConfig qrdbconfig.MVCCConfig
+
 	// tenantConfig holds the tenant defaults (default quotas + entitlements)
 	// loaded from YAML, applied to tenants whose own values are unset.
 	tenantConfig qrdbconfig.TenantConfig
@@ -678,7 +683,7 @@ func newStartCmdWithFlags() (*cobra.Command, *startFlags) {
 	cmd.Flags().StringVar(&f.smStorage, "sm-storage", "", "Storage backend for the storage-generic state machines (sm type disk/fast): pebble (default), file, memory. Keep this identical across every replica of a shard")
 	cmd.Flags().StringVar(&f.discoveryMethod, "discovery", "static", "Discovery method: static (default, single-node), multicast, dns, token")
 	cmd.Flags().StringSliceVar(&f.peers, "peers", nil, "Static peers, format id=address (e.g., 1=127.0.0.1:63001)")
-	cmd.Flags().StringSliceVar(&f.memberIdentities, "member-identities", nil, "Raft member identities of the other replicas, format id=spki:<hex> (print one with qrdbd node-identity); required for a multi-node cluster")
+	cmd.Flags().StringSliceVar(&f.memberIdentities, "member-identities", nil, "Raft member identities of the other replicas, format id=spki:<hex> (print one with qrdbd node-identity); required for a multi-node cluster, except on a node that joined with a token or an approval")
 	cmd.Flags().Uint64Var(&f.shardID, "shard-id", shard.ShardKV, "Shard ID (deprecated: system services always use the system shard)")
 	cmd.Flags().Uint64Var(&f.replicaID, "replica-id", 1, "Replica ID")
 	cmd.Flags().StringVar(&f.multicastSecret, "multicast-secret", "", "Shared secret (PSK) for multicast authentication; required when --discovery=multicast (no default — the protocol is authenticated-only)")
@@ -1126,6 +1131,7 @@ func applyConfigToFlags(cmd *cobra.Command, f *startFlags, cfg *qrdbconfig.Confi
 	f.importSessionConfig = cfg.ImportSession
 	f.indexConfig = cfg.Index
 	f.timeSeriesConfig = cfg.TimeSeries
+	f.mvccConfig = cfg.MVCC
 	f.watchConfig = cfg.Watch
 	f.leaseConfig = cfg.Lease
 }
@@ -1558,6 +1564,15 @@ func runStart(f *startFlags) (err error) {
 		if perr := lifecycle.CheckNodeStoreBackend(f.dataDir, backend); perr != nil {
 			return perr
 		}
+	}
+
+	// A binary that lacks a feature the directory's ledger records refuses
+	// the directory before the run-mode claim, the first write under it: a
+	// ledger that cannot be read refuses too, and is never read as empty
+	// (featuregate.CheckLedger). The raft path checks again, and records,
+	// before its shards start (checkFeatureLedger).
+	if err := featuregate.CheckLedger(f.dataDir); err != nil {
+		return err
 	}
 
 	// The data directory must belong to this run mode before anything opens or writes into it.
@@ -2026,7 +2041,7 @@ func runStart(f *startFlags) (err error) {
 					_ = stg.Close()
 					return lerr
 				}
-				local := backend.NewLocalBackend(eng)
+				local := newLocalHost(eng, f.dataDir)
 				svcHost = local
 				rnode = local
 				nodeCloser = localDataPlaneCloser{local: local, storage: stg}
@@ -2044,7 +2059,7 @@ func runStart(f *startFlags) (err error) {
 					return gerr
 				}
 				featureGate = gate
-				svcHost = newHostAdapter(host, raftbackend.WithFeatureGate(featureGate))
+				svcHost = newHostAdapter(host, raftbackend.WithFeatureGate(featureGate), raftbackend.WithLedgerDir(f.dataDir))
 				rnode = host
 				nodeCloser = host
 			}
@@ -2183,23 +2198,9 @@ func runStart(f *startFlags) (err error) {
 			// config) once per boot, before the service graph and any
 			// transport exists; the same profile is pinned per-instance on
 			// the AdminService below.
-			capCfg, err := buildServerConfig(f)
+			profile, err := nodeCapabilities(f)
 			if err != nil {
 				return err
-			}
-			// The at-rest report reads the seal posture and the standalone
-			// backend (databases[0]), which the server config does not carry.
-			capCfg.Seal = f.sealConfig
-			capCfg.Databases = f.databases
-			profile := capCfg.EffectiveCapabilities()
-			if !standalone {
-				// A raft node serves what its state machine serves: the
-				// report names the real --sm, not every feature the binary
-				// could serve on some other one.
-				profile, err = statemachine.NarrowCapabilities(profile, f.smType, f.smBackend)
-				if err != nil {
-					return &UnknownSMError{Name: f.smType}
-				}
 			}
 			profile.WarnUnencryptedAtRest(slog.Default())
 			capabilities.Seal(profile)
@@ -2758,8 +2759,7 @@ func runStart(f *startFlags) (err error) {
 				Index:                f.indexConfig,
 				TimeSeries:           f.timeSeriesConfig,
 				WatchHub:             watchHubOpts,
-				SnapshotEntries:      f.snapshotEntries,
-				CompactionOverhead:   f.compactionOverhead,
+				Raft:                 raftShardSettings(f),
 				Lease:                f.leaseConfig,
 				VolumeNodeID:         nodeID,
 			})
@@ -2884,6 +2884,7 @@ func runStart(f *startFlags) (err error) {
 			// itself depends on svcNode.PlacementStore from BuildServices.
 			if raftBackendReg != nil && svcNode.Backup != nil {
 				service.SetShardRestarter(svcNode.Backup, raftBackendReg)
+				service.SetPlatformBackupGuard(svcNode.Backup, raftBackendReg, svcNode.Tenant)
 			}
 
 			// Storage-byte quota accountant (Phase 3). Enforces each non-system
@@ -3257,6 +3258,9 @@ func runStart(f *startFlags) (err error) {
 			}
 			if svcNode.Registration != nil {
 				serverOpts = append(serverOpts, server.WithRegistration(svcNode.Registration))
+			}
+			if svcNode.TenantEnrollment != nil {
+				serverOpts = append(serverOpts, server.WithTenantEnrollment(svcNode.TenantEnrollment))
 			}
 			if svcNode.Credential != nil {
 				serverOpts = append(serverOpts, server.WithCredentialService(svcNode.Credential))
@@ -3786,7 +3790,6 @@ func buildServerConfig(f *startFlags) (*qrdbconfig.Config, error) {
 			CertFile:   f.tlsCertFile,
 			KeyFile:    f.tlsKeyFile,
 			ClientAuth: f.tlsClientAuth,
-			MinVersion: "TLS1.3",
 		},
 		Logging: qrdbconfig.LoggingConfig{
 			Level:  f.logLevel,
@@ -3807,6 +3810,39 @@ func buildServerConfig(f *startFlags) (*qrdbconfig.Config, error) {
 			DynamicMembership:      f.dynamicMembership,
 		},
 	}, nil
+}
+
+// nodeCapabilities computes the capability profile this node reports, from the
+// same start flags the node is built from. The server config carries none of
+// the sections set below, so each one EffectiveCapabilities reads is added
+// here: without it the report describes a node other than this one.
+func nodeCapabilities(f *startFlags) (capabilities.Capabilities, error) {
+	cfg, err := buildServerConfig(f)
+	if err != nil {
+		return capabilities.Capabilities{}, err
+	}
+	// The at-rest report reads the seal posture and the standalone backend
+	// (databases[0]).
+	cfg.Seal = f.sealConfig
+	cfg.Databases = f.databases
+	// RAG is reported from the providers buildEmbeddingAndRAG builds it from,
+	// mvcc, lease and watch (and lock, which needs the last two) from their
+	// enabled keys.
+	cfg.Embedding = f.embeddingConfig
+	cfg.MVCC = f.mvccConfig
+	cfg.Watch = f.watchConfig
+	cfg.Lease = f.leaseConfig
+	profile := cfg.EffectiveCapabilities()
+	if cfg.IsStandalone() {
+		return profile, nil
+	}
+	// A raft node serves what its state machine serves: the report names the
+	// real --sm, not every feature the binary could serve on some other one.
+	profile, err = statemachine.NarrowCapabilities(profile, f.smType, f.smBackend)
+	if err != nil {
+		return capabilities.Capabilities{}, &UnknownSMError{Name: f.smType}
+	}
+	return profile, nil
 }
 
 // initializeNode performs all initialization: validates flags, creates the
@@ -4366,19 +4402,24 @@ func buildHostConfig(f *startFlags, mtls *quicraftconfig.MTLSConfig) quicraftcon
 	return hc
 }
 
-// buildShardConfig constructs a shard Config from the parsed start flags.
-func buildShardConfig(f *startFlags) quicraftconfig.Config {
-	cfg := quicraftconfig.Config{
-		ShardID:            f.shardID,
-		ReplicaID:          f.replicaID,
-		MaxInMemLogSize:    f.maxInMemLogSize,
+// raftShardSettings returns the per-shard settings of the "raft" section as
+// the start flags resolved them. Every shard the daemon starts takes them
+// through shardconfig.FromRaft: the system shard and each tenant's.
+func raftShardSettings(f *startFlags) qrdbconfig.RaftConfig {
+	return qrdbconfig.RaftConfig{
 		SnapshotEntries:    f.snapshotEntries,
 		CompactionOverhead: f.compactionOverhead,
-		LeaseRead:          f.leaseRead,
+		MaxInMemLogSize:    f.maxInMemLogSize,
+		LeaseRead:          qrdbconfig.BoolPtr(f.leaseRead),
+		CheckQuorum:        qrdbconfig.BoolPtr(f.checkQuorum),
 	}
-	if !f.checkQuorum {
-		cfg.CheckQuorum = quicraftconfig.BoolPtr(false)
-	}
+}
+
+// buildShardConfig constructs a shard Config from the parsed start flags.
+func buildShardConfig(f *startFlags) quicraftconfig.Config {
+	cfg := shardconfig.FromRaft(raftShardSettings(f))
+	cfg.ShardID = f.shardID
+	cfg.ReplicaID = f.replicaID
 
 	// No peer can reach a transport-less host, so a single-node daemon's
 	// system shard can never grow its voting membership and its quorum is
@@ -4496,8 +4537,9 @@ func isSingleNode(f *startFlags) bool {
 // is the one every replica later admitted to the shard authorizes it by, and
 // a founder committed with no identity is refused as missing_identity by the
 // first member it adds. A multi-node member also takes every other replica's
-// identity from --member-identities; a single node has no other member to
-// name, so it seeds its own alone.
+// identity from --member-identities, and a node that joined takes those the
+// signing member sent with its certificate for the replicas that flag does not
+// name; a single node has no other member to name, so it seeds its own alone.
 func resolveMemberIdentities(f *startFlags, bundle *TLSBundle) (map[uint64]string, error) {
 	var selfCert []byte
 	if bundle != nil {
@@ -4509,7 +4551,14 @@ func resolveMemberIdentities(f *startFlags, bundle *TLSBundle) (map[uint64]strin
 		}
 		return cluster.ResolveMemberIdentities(nil, f.replicaID, selfCert)
 	}
-	return cluster.ResolveMemberIdentities(f.memberIdentities, f.replicaID, selfCert)
+	identities, err := cluster.ResolveMemberIdentities(f.memberIdentities, f.replicaID, selfCert)
+	if err != nil {
+		return nil, err
+	}
+	if err := clusterenroll.AddJoinedMemberIdentities(f.dataDir, identities); err != nil {
+		return nil, err
+	}
+	return identities, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -4894,6 +4943,12 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 	if err != nil {
 		return nil, &AuthBootstrapError{Step: "system placement index", Err: err}
 	}
+	// The boot stores above stay unmetered: first boot is never refused.
+	userQuota, roleQuota, err := lifecycle.IdentityQuotaOptions(tenantSvc, slog.Default())
+	if err != nil {
+		return nil, &AuthBootstrapError{Step: "user and role quotas", Err: err}
+	}
+	userOpts = append(slices.Clone(userOpts), userQuota)
 	userSvc, err := user.NewStore(systemStore, userIDGen, append([]user.Option{
 		user.WithAuditLogger(auditLogger), user.WithIdentityIndex(systemIdentityIndex), user.WithAtomicIdentity()}, userOpts...)...)
 	if err != nil {
@@ -4908,7 +4963,7 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 		return nil, &AuthBootstrapError{Step: "group role holder revoker", Err: err}
 	}
 	roleSvc, err := role.NewStore(systemStore,
-		role.WithAuditLogger(auditLogger), role.WithIdentityIndex(systemIdentityIndex), role.WithAtomicIdentity(),
+		role.WithAuditLogger(auditLogger), role.WithIdentityIndex(systemIdentityIndex), role.WithAtomicIdentity(), roleQuota,
 		role.WithHolderRevoker(role.HolderRevokers(holders, groupHolders)))
 	if err != nil {
 		return nil, &AuthBootstrapError{Step: "role store", Err: err}
@@ -4956,7 +5011,7 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 		if rgErr != nil {
 			return nil, &AuthBootstrapError{Step: "routed group role holder revoker", Err: rgErr}
 		}
-		routedRoles, rrErr := role.NewRoutingService(resolver, role.WithAuditLogger(auditLogger),
+		routedRoles, rrErr := role.NewRoutingService(resolver, role.WithAuditLogger(auditLogger), roleQuota,
 			role.WithHolderRevoker(role.HolderRevokers(routedHolders, routedGroupHolders)))
 		if rrErr != nil {
 			return nil, &AuthBootstrapError{Step: "routed role store", Err: rrErr}

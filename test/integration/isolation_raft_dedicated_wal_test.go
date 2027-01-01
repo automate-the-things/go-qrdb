@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 //go:build integration
 
@@ -44,6 +43,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -90,6 +90,7 @@ func TestIsolationRaftDedicatedWAL_EndToEnd(t *testing.T) {
 		configPaths[i] = writeIsolationRaftConfig(t, volumePoolDirs[i], peerAdminURLs)
 	}
 
+	logs := make([]*nodeLog, 3)
 	startCluster := func(tag string) []*exec.Cmd {
 		cmds := make([]*exec.Cmd, 3)
 		for i := range 3 {
@@ -112,7 +113,8 @@ func TestIsolationRaftDedicatedWAL_EndToEnd(t *testing.T) {
 				"--tls-cert-file", nodeCertPaths[i],
 				"--tls-key-file", nodeKeyPaths[i],
 			}
-			cmd := spawnNode(t, bin, args, &logWriter{t: t, prefix: fmt.Sprintf("[node%d-%s] ", i+1, tag)})
+			logs[i] = &nodeLog{}
+			cmd := spawnNode(t, bin, args, io.MultiWriter(&logWriter{t: t, prefix: fmt.Sprintf("[node%d-%s] ", i+1, tag)}, logs[i]))
 			cmds[i] = cmd
 			t.Cleanup(func() {
 				killNode(t, cmd)
@@ -161,6 +163,7 @@ func TestIsolationRaftDedicatedWAL_EndToEnd(t *testing.T) {
 
 	createVolumePoolREST(t, sysClient, leaderPort, "default")
 	waitForVolumePoolReady(t, sysClient, leaderPort, "default", len(dataDirs), 60*time.Second)
+	waitForRaftTenantFeatures(t, logs)
 
 	// ---------------------------------------------------------------------------
 	// Phase 2: tenant + role + user.

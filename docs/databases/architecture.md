@@ -312,7 +312,7 @@ Node configuration keeps only what is genuinely a property of the node:
 |---|---|
 | run mode (`raft` / `standalone`) | whether the node hosts Raft groups at all |
 | control-plane store — `raft.sm_type` / `raft.sm_storage` (raft mode), `storage.backend` (standalone) | the store that holds the system tenant's catalog, users, tenants, placement and the system database; **never** another database's data |
-| `database_defaults` — `backend`, `replicas`, `raft.clusterMode`, `raft.state_storage` ([configuration](../12-configuration.md#database_defaults); `database.DefaultsFromConfig` converts them to `database.Defaults`) | filled into a database record at creation when the caller left the field empty; never consulted again for that database. The record stores the resolved values: the backend (from `backend`, else the node's run mode: raft, or pebble standalone) and, for a raft database, a `raft` block with the cluster mode, `state_storage` and issued shard ID, added when the request carried none |
+| `database_defaults` — `backend`, `replicas`, `raft.cluster_mode`, `raft.state_storage` ([configuration](../12-configuration.md#database_defaults); `database.DefaultsFromConfig` converts them to `database.Defaults`) | filled into a database record at creation when the caller left the field empty; never consulted again for that database. The record stores the resolved values: the backend (from `backend`, else the node's run mode: raft, or pebble standalone) and, for a raft database, a `raft` block with the cluster mode, `state_storage` and issued shard ID, added when the request carried none |
 | `storage.objstore` provider profiles and credentials | how the node reaches an object store; a database chooses `objstore`, the node supplies the credentials |
 | `storage.volume_pools` | where volume and raft tenants' data roots are allocated |
 | Raft tuning, data directory root, listeners | unchanged |
@@ -596,9 +596,10 @@ log. So a guarded write is only ever proposed once the `guarded-writes`
 feature has been activated cluster-wide: every node in the cluster, not just
 the group's current members, has advertised support (see
 [../clustering/architecture.md](../clustering/architecture.md), "Cluster
-feature gate"). Until then every group's writes are proposed unguarded and
-the drop fence is the check made when the database is resolved, before the
-write, with its check-then-write window. Activation is permanent once it happens, and
+feature gate"). Until then a write that carries only the drop fence is
+proposed unguarded, and the fence is the check made when the database is
+resolved, before the write, with its check-then-write window; a write with
+any other guard is refused. Activation is permanent once it happens, and
 from then on a node whose binary lacks an activated feature refuses to
 start. A standalone node, and a single-node or transportless group, has one
 binary and uses guarded writes from the start.
@@ -1039,8 +1040,8 @@ The engine half of the log and the replicated audit chain share one mechanism
 | The gates | `pkg/cluster/featuregate/featuregate.go` | `featuregate.AuditAppend` (`"audit-append"`), `featuregate.VerifiableLog` (`"verifiable-log"`) and `featuregate.VerifiableLogKeys` (`"verifiable-log-keys"`, the head-signing-key wire: the keyed `Create` body and `RotateKey`) and `featuregate.VerifiableLogAudit` (`"verifiable-log-audit"`, the audit trail's switch to its log instance, §7). |
 | Dispatch | `pkg/engine/mvcc_engine.go` (`handleAuditAppend`, `handleVerifiableLog`), `pkg/store/pebble.go` (`pebbleHandleAuditAppend`, `pebbleHandleVerifiableLog`), `pkg/statemachine/vlog_apply.go` (`ApplyVerifiableLog`) | Both families apply both opcodes, answer `audit.QueryRequest`, `audit.VerifyRequest` and `vlog.Request` (`HeadRequest`, `GetRequest`, `InclusionRequest`, `ConsistencyRequest`) in their read path, restore the registry on open and snapshot recovery, and resync it after a failed apply. |
 | Attachment | `pkg/store/factory.go` (`WithLogs`), `pkg/store/mvcc.go` and `pkg/store/pebble.go` (`SetLogs`), `pkg/engine/mvcc_engine.go` (`WithMVCCLogs`), `cmd/qrdbd/start.go` (`buildSMCreateFunc`), `pkg/server/tenant_host.go` (`newDataPlaneCreateFunc`), `pkg/server/lifecycle/local.go` (`NewLocalEngine`) | Every create function builds a fresh `vlog.Chain` for each state machine it creates, unconditionally: the system shard, every tenant and database group, and every local engine. No two state machines share heads. |
-| Proposer and reader | `pkg/service/audit_replicated_logger.go` (`ReplicatedLogger`), `audit_optin_logger.go`, `audit_shard_resolver.go`, `audit_errors.go` | Routes every audit append to the system shard (`SystemShardAuditResolver`; a dedicated-isolation tenant is refused with `DedicatedTenantAuditNotSupportedError`), checks the gate, sets the timestamp, proposes — `OpVerifiableLog`/`AuditAppend` to the tenant's audit instance (`vlog.AuditLogID`) once `featuregate.VerifiableLog` and `featuregate.VerifiableLogAudit` are enabled for the group, `OpAuditAppend` before (§7); reads back through `SyncRead`. |
-| Log service | `pkg/service/vlog_service.go` (`LogService`, its requests and responses), `vlog_log_service.go` (`qrdb_vlog`), `vlog_log_service_stub.go`, `vlog_errors.go` | Confines each request to the caller's tenant, routes it through `NewSystemShardAuditResolver` (`pkg/server/lifecycle/lifecycle.go`), which sends a barrier tenant's own logs, those of its `system` database too, to its home group (on a standalone node, to the `__vlog/` keyspace of the tenant barrier's own store, `vlog_barrier_store.go`, whose every operation passes the home-store gate, `LogStoreAdmission`, so an encryption migration fences, drains and re-encrypts it); only a barrier tenant's audit instance (`system`/`vlog.AuditLogID`) is written and read on the system shard, under the system barrier, as on main: the log service reads it through the replicated audit logger's own resolver (`ResolveAuditShard`, `pkg/service/audit_shard_resolver.go`; `logRoute.auditGroup` in `vlog_log_service.go`), so the audit reader and writer always use one group; a sealed barrier refuses with its own error, and a node without the group with `BarrierStoreUnavailableError` (§3); looks the database a call names up in the `LogDatabaseLookup` (the node's `database.Manager`) a composer must pass and serves a barrier-enabled database's logs from that same group, each body and software key sealed under the database's key before the propose (`barrierDatabaseTarget`, `vlog_database_store.go`; sub-types 8, 9 and 10, gated by `featuregate.VerifiableLogSealed`), refusing with `BarrierSealedError` while it is sealed and with `database.BarrierOffDataPathError` for a legacy raft barrier record; refuses a write with `LogFeatureNotActiveError` until `featuregate.VerifiableLog` is active on the group, and a create or key rotation until `featuregate.VerifiableLogKeys` is too, before any key is minted; proposes `OpVerifiableLog` and answers reads as `vlog.Request` values. A drop of a tenant's database reclaims its logs inside `database.Manager`'s fenced teardown (an untenanted database's under the `system` tenant, see "What a drop reclaims"), before the name is released, with the incarnation-guarded subtype 7 that `featuregate.VerifiableLogDrop` gates. `SignHead` admits first, reads the descriptor and head through the admitted group under its incarnation, signs through the `vlog.HeadSignerProvider` the log's `KeyRef` names, and proposes the checkpoint through that same group, so a signer paused across a drop and re-create of its database is refused with `database.DroppingError`; `RotateKey` re-reads the descriptor under the admitted incarnation. Without `qrdb_vlog`, `NewLogService` refuses with `vlog.NotCompiledError`. Composed by `server.WithLogService` (wired by `qrdbd` and `sdk/go/node`) and by `embedded.WithLogService`. |
+| Proposer and reader | `pkg/service/audit_replicated_logger.go` (`ReplicatedLogger`), `audit_optin_logger.go`, `audit_shard_resolver.go`, `audit_errors.go` | Routes an isolated tenant's audit append to its home group and every other tenant's to the system shard (`homeAuditResolver`, `pkg/server/lifecycle/audit_home.go`; a standalone node uses `SystemShardAuditResolver`, which refuses a volume or raft tenant with `DedicatedTenantAuditNotSupportedError`), checks the gate, sets the timestamp, proposes — `OpVerifiableLog`/`AuditAppend` to the tenant's audit instance (`vlog.AuditLogID`) once `featuregate.VerifiableLog` and `featuregate.VerifiableLogAudit` are enabled for the group, `OpAuditAppend` before (§7); reads back through `SyncRead`. |
+| Log service | `pkg/service/vlog_service.go` (`LogService`, its requests and responses), `vlog_log_service.go` (`qrdb_vlog`), `vlog_log_service_stub.go`, `vlog_errors.go` | Confines each request to the caller's tenant, routes it through `NewSystemShardAuditResolver` (`pkg/server/lifecycle/lifecycle.go`), which sends a barrier tenant's own logs, those of its `system` database too, to its home group (on a standalone node, to the `__vlog/` keyspace of the tenant barrier's own store, `vlog_barrier_store.go`, whose every operation passes the home-store gate, `LogStoreAdmission`, so an encryption migration fences, drains and re-encrypts it); an isolated tenant's audit instance (`system`/`vlog.AuditLogID`) is written and read in its home group in a cluster, and on a standalone node a barrier tenant's is on the system shard, under the system barrier: the log service reads it through the replicated audit logger's own resolver (`ResolveAuditShard`, `pkg/service/audit_shard_resolver.go`; `logRoute.auditGroup` in `vlog_log_service.go`), so the audit reader and writer always use one group; a sealed barrier refuses with its own error, and a node without the group with `BarrierStoreUnavailableError` (§3); looks the database a call names up in the `LogDatabaseLookup` (the node's `database.Manager`) a composer must pass and serves a barrier-enabled database's logs from that same group, each body and software key sealed under the database's key before the propose (`barrierDatabaseTarget`, `vlog_database_store.go`; sub-types 8, 9 and 10, gated by `featuregate.VerifiableLogSealed`), refusing with `BarrierSealedError` while it is sealed and with `database.BarrierOffDataPathError` for a legacy raft barrier record; refuses a write with `LogFeatureNotActiveError` until `featuregate.VerifiableLog` is active on the group, and a create or key rotation until `featuregate.VerifiableLogKeys` is too, before any key is minted; proposes `OpVerifiableLog` and answers reads as `vlog.Request` values. A drop of a tenant's database reclaims its logs inside `database.Manager`'s fenced teardown (an untenanted database's under the `system` tenant, see "What a drop reclaims"), before the name is released, with the incarnation-guarded subtype 7 that `featuregate.VerifiableLogDrop` gates. `SignHead` admits first, reads the descriptor and head through the admitted group under its incarnation, signs through the `vlog.HeadSignerProvider` the log's `KeyRef` names, and proposes the checkpoint through that same group, so a signer paused across a drop and re-create of its database is refused with `database.DroppingError`; `RotateKey` re-reads the descriptor under the admitted incarnation. Without `qrdb_vlog`, `NewLogService` refuses with `vlog.NotCompiledError`. Composed by `server.WithLogService` (wired by `qrdbd` and `sdk/go/node`) and by `embedded.WithLogService`. |
 | Node-local trail | `pkg/audit/chain_file_logger.go`, `chain_verify.go`, `trail.go`, `trail_dir.go`, `verify.go` | The hash-chained NDJSON file a node writes, its rotation-set verifier and the trail composition. A separate mechanism from the replicated chain. |
 
 ### Design
@@ -1136,11 +1137,13 @@ advertises it.
 to; every group's state machine carries one, and its snapshot and restore carry
 the registry with the rest of the group. The log service routes a tenant's logs through
 `service.NewSystemShardLogResolver`, and the reserved `system` database (the
-audit instance) through `service.NewSystemShardAuditResolver`, the resolver
+audit instance) through `homeAuditResolver`, the resolver
 the replicated audit logger writes with (`LogServiceConfig.AuditResolver`,
 `pkg/server/lifecycle/lifecycle.go`), so a tenant's audit trail is written and
-read in the same group. A barrier tenant's audit trail stays on the system
-shard, as before; moving it off needs a coordinated migration. A prefix tenant's logs, and the system
+read in the same group: in a cluster, an isolated tenant's home group. A
+standalone node keeps a barrier tenant's trail on the system shard, and the
+events an earlier binary appended there for a cluster's barrier tenant are not
+moved. A prefix tenant's logs, and the system
 tenant's, are in the system shard, under the system barrier. A barrier-isolated
 tenant's logs, entries and sealed head-signing keys are in the tenant's home
 group (`database.TenantHomeName`), whose WAL and snapshots are under the
@@ -1535,16 +1538,45 @@ Each choice is kept with the alternatives not taken and the reason each lost.
    it). A non-Ed25519 owner key signs ECDSA P-256 with SHA-256, the other
    RFC 9162 type and signed-note type `0x02`
    ([Open questions](#open-questions), ruled (b)).
-   Cosignatures (#2231) follow C2SP `tlog-cosignature`, Ed25519 type `0x04`:
-   a log's descriptor names its cosigners (`Descriptor.Cosigners`) and a
-   threshold (`CosignThreshold`, 1 to 15, since the log's own signature takes
-   one of the note's 16 lines). `Descriptor.Cosigned` reports a checkpoint
-   co-signed when that many configured cosigners signed it, and a bad line from
-   a configured cosigner fails the note. A `vlog.Cosigner` signs only a
+   Cosignatures (#2231) follow C2SP `tlog-cosignature`: Ed25519, type `0x04`,
+   signs the note text, and ML-DSA-44, type `0x06`, signs the
+   `CosignedSubtree` structure, which holds no extension line. A log's
+   descriptor lists its cosigner keys (`Descriptor.Cosigners`), each with its
+   name, its type (`ed25519` or `ml-dsa-44`) and the party that holds it; a
+   key with no type or no party is refused. The threshold (`CosignThreshold`)
+   counts parties: a party with two keys, each under its own name, counts
+   once, when both signed. The parties that reach it must fit in 15 lines,
+   since the log's own signature takes one of the note's 16.
+   `Descriptor.Cosigned` reports a checkpoint co-signed when that many
+   parties signed it, and a bad line from a configured cosigner fails the
+   note. A `vlog.Cosigner` signs only a
    checkpoint the log signed that extends the last one it signed, checked with
    a consistency proof, and refuses any other with
-   `CheckpointNotExtendingError`. These are library types: no transport or
-   command serves them yet.
+   `CheckpointNotExtendingError`.
+
+   The log stores the cosignatures in its checkpoint record
+   (`c/<size>`), so a reader gets one note with every line.
+   `LogService.AddCosignatures` takes a checkpoint note with cosignature
+   lines. It verifies each line against the descriptor's cosigners before the
+   propose, and sub-type 12 (`AddCosignatures`) carries the note. The apply
+   verifies no signature, as for the log's own; it compares the text with the
+   stored checkpoint, refuses a line of a key the descriptor does not list,
+   and keeps each cosigner's line with the highest timestamp, so an older note
+   handed in again changes nothing. One refused line refuses the note:
+
+   | Refusal | When |
+   |---|---|
+   | `CheckpointNotFoundError` | the log holds no checkpoint of that size |
+   | `CheckpointTextMismatchError` | the text is not the stored checkpoint's |
+   | `UnknownCosignerError` | a line is by a key that is no cosigner of the log |
+   | `CosignatureError` | a line does not verify, or the note's 16 lines are full |
+   | `InvalidCosignedNoteError` | not a checkpoint, no cosigner's line, or the log's own line altered |
+
+   Adding cosignatures, and creating or rotating the key of a log that has
+   cosigners, needs the `verifiable-log-cosignatures` feature on every replica
+   (`LogFeatureNotActiveError` until then). A tenant's audit instance has no
+   cosigners, so every line is refused there. No transport or command serves
+   this yet.
 3. **Hashing at apply** (§4): the tree is always current and atomic with the
    entry, with one proposal per append and about two SHA-256 and two record
    writes per entry. Not taken: an integrator proposing tree hashes after commit

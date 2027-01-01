@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package rest
 
@@ -22,6 +21,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -337,6 +337,10 @@ func (m *mockIndexService) Scan(ctx context.Context, indexName string, start, en
 		return m.scanFn(ctx, indexName, start, end)
 	}
 	return nil, nil
+}
+
+func (m *mockIndexService) Page(_ context.Context, req index.IndexPageRequest) (*index.Page, error) {
+	return nil, &index.PageUnsupportedError{IndexName: req.IndexName}
 }
 
 func (m *mockIndexService) ListIndexes(ctx context.Context) ([]string, error) {
@@ -2145,7 +2149,7 @@ func TestHandleIndexScan_Success(t *testing.T) {
 	}
 	srv := NewServer(newDefaultKVSvc(), newDefaultAdminSvc(), "127.0.0.1:0", WithIndex(indexSvc))
 
-	req := httptest.NewRequest(http.MethodGet, "/index/scan?index_name=idx1&start=a&end=z", nil)
+	req := httptest.NewRequest(http.MethodPost, "/index/scan", strings.NewReader(`{"index_name":"idx1","start":"a","end":"z"}`))
 	rec := httptest.NewRecorder()
 	srv.dispatch(rec, req)
 
@@ -2160,87 +2164,105 @@ func TestHandleIndexScan_Success(t *testing.T) {
 func TestHandleIndexScan_NilService(t *testing.T) {
 	srv := NewServer(newDefaultKVSvc(), newDefaultAdminSvc(), "127.0.0.1:0")
 
-	req := httptest.NewRequest(http.MethodGet, "/index/scan?index_name=idx1&start=a&end=z", nil)
+	req := httptest.NewRequest(http.MethodPost, "/index/scan", strings.NewReader(`{"index_name":"idx1","start":"a","end":"z"}`))
 	rec := httptest.NewRecorder()
 	srv.dispatch(rec, req)
 
 	assertStatus(t, rec, http.StatusNotImplemented)
 }
 
-func TestHandleIndexScan_MissingIndexName(t *testing.T) {
-	indexSvc := &mockIndexService{}
-	srv := NewServer(newDefaultKVSvc(), newDefaultAdminSvc(), "127.0.0.1:0", WithIndex(indexSvc))
+// TestHandleIndexScan_Bounds pins what the service gets for each form of the
+// body: an absent bound is nil (open), a present one, even empty, is not
+// (go-qrdb#36).
+func TestHandleIndexScan_Bounds(t *testing.T) {
+	tests := []struct {
+		name       string
+		body       string
+		start, end []byte
+	}{
+		{"both", `{"index_name":"idx1","start":"a","end":"z"}`, []byte("a"), []byte("z")},
+		{"only start", `{"index_name":"idx1","start":"beta"}`, []byte("beta"), nil},
+		{"only end", `{"index_name":"idx1","end":"z"}`, nil, []byte("z")},
+		{"none", `{"index_name":"idx1"}`, nil, nil},
+		{"empty start", `{"index_name":"idx1","start":""}`, []byte{}, nil},
+		{"empty end", `{"index_name":"idx1","end":""}`, nil, []byte{}},
+		{"exclusive numeric start", `{"index_name":"idx1","start":"2\u0000"}`, []byte("2\x00"), nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var gotName string
+			var gotStart, gotEnd []byte
+			indexSvc := &mockIndexService{
+				scanFn: func(_ context.Context, name string, start, end []byte) (map[string][][]byte, error) {
+					gotName, gotStart, gotEnd = name, start, end
+					return map[string][][]byte{"beta": {[]byte("1")}}, nil
+				},
+			}
+			srv := NewServer(newDefaultKVSvc(), newDefaultAdminSvc(), "127.0.0.1:0", WithIndex(indexSvc))
 
-	req := httptest.NewRequest(http.MethodGet, "/index/scan?start=a&end=z", nil)
-	rec := httptest.NewRecorder()
-	srv.dispatch(rec, req)
+			req := httptest.NewRequest(http.MethodPost, "/index/scan", strings.NewReader(tt.body))
+			rec := httptest.NewRecorder()
+			srv.dispatch(rec, req)
 
-	assertStatus(t, rec, http.StatusBadRequest)
+			assertStatus(t, rec, http.StatusOK)
+			if gotName != "idx1" {
+				t.Errorf("index name = %q, want idx1", gotName)
+			}
+			// DeepEqual tells a nil slice from an empty one.
+			if !reflect.DeepEqual(gotStart, tt.start) {
+				t.Errorf("start = %#v, want %#v", gotStart, tt.start)
+			}
+			if !reflect.DeepEqual(gotEnd, tt.end) {
+				t.Errorf("end = %#v, want %#v", gotEnd, tt.end)
+			}
+			var resp indexScanResponse
+			decodeJSON(t, rec, &resp)
+			if len(resp.Entries) != 1 {
+				t.Errorf("entries count = %d, want 1", len(resp.Entries))
+			}
+		})
+	}
 }
 
-func TestHandleIndexScan_OpenLowerBound(t *testing.T) {
-	// An absent start query parameter is now an OPEN lower bound (go-qrdb#36):
-	// the handler must scan (not 400) and thread nil through to the service.
-	var gotStart, gotEnd []byte
-	var seen bool
-	indexSvc := &mockIndexService{
-		scanFn: func(_ context.Context, _ string, start, end []byte) (map[string][][]byte, error) {
-			gotStart, gotEnd, seen = start, end, true
-			return map[string][][]byte{"beta": {[]byte("1")}}, nil
-		},
+func TestHandleIndexScan_BadRequest(t *testing.T) {
+	tests := []struct {
+		name, target, body string
+	}{
+		{"missing index name", "/index/scan", `{"start":"a","end":"z"}`},
+		{"index name in the query only", "/index/scan?index_name=idx1", `{}`},
+		{"malformed body", "/index/scan", `{"index_name":`},
+		{"empty body", "/index/scan", ``},
+		{"bound of another type", "/index/scan", `{"index_name":"idx1","start":1}`},
 	}
-	srv := NewServer(newDefaultKVSvc(), newDefaultAdminSvc(), "127.0.0.1:0", WithIndex(indexSvc))
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			indexSvc := &mockIndexService{
+				scanFn: func(context.Context, string, []byte, []byte) (map[string][][]byte, error) {
+					t.Error("the service was reached")
+					return nil, nil
+				},
+			}
+			srv := NewServer(newDefaultKVSvc(), newDefaultAdminSvc(), "127.0.0.1:0", WithIndex(indexSvc))
 
-	req := httptest.NewRequest(http.MethodGet, "/index/scan?index_name=idx1&end=z", nil)
-	rec := httptest.NewRecorder()
-	srv.dispatch(rec, req)
+			req := httptest.NewRequest(http.MethodPost, tt.target, strings.NewReader(tt.body))
+			rec := httptest.NewRecorder()
+			srv.dispatch(rec, req)
 
-	assertStatus(t, rec, http.StatusOK)
-	if !seen {
-		t.Fatal("service Scan was not reached")
-	}
-	if gotStart != nil {
-		t.Errorf("start = %q; an absent start must be a nil (open) bound", gotStart)
-	}
-	if string(gotEnd) != "z" {
-		t.Errorf("end = %q; want %q", gotEnd, "z")
-	}
-	var resp indexScanResponse
-	decodeJSON(t, rec, &resp)
-	if len(resp.Entries) == 0 {
-		t.Fatal("a one-sided range over an index with matches must not be empty")
+			assertStatus(t, rec, http.StatusBadRequest)
+		})
 	}
 }
 
-func TestHandleIndexScan_OpenUpperBound(t *testing.T) {
-	var gotStart, gotEnd []byte
-	var seen bool
-	indexSvc := &mockIndexService{
-		scanFn: func(_ context.Context, _ string, start, end []byte) (map[string][][]byte, error) {
-			gotStart, gotEnd, seen = start, end, true
-			return map[string][][]byte{"beta": {[]byte("1")}}, nil
-		},
-	}
-	srv := NewServer(newDefaultKVSvc(), newDefaultAdminSvc(), "127.0.0.1:0", WithIndex(indexSvc))
+func TestHandleIndexScan_GetIsNotARoute(t *testing.T) {
+	srv := NewServer(newDefaultKVSvc(), newDefaultAdminSvc(), "127.0.0.1:0", WithIndex(&mockIndexService{}))
 
-	req := httptest.NewRequest(http.MethodGet, "/index/scan?index_name=idx1&start=beta", nil)
+	req := httptest.NewRequest(http.MethodGet, "/index/scan?index_name=idx1&start=a&end=z", nil)
 	rec := httptest.NewRecorder()
 	srv.dispatch(rec, req)
 
-	assertStatus(t, rec, http.StatusOK)
-	if !seen {
-		t.Fatal("service Scan was not reached")
-	}
-	if string(gotStart) != "beta" {
-		t.Errorf("start = %q; want %q", gotStart, "beta")
-	}
-	if gotEnd != nil {
-		t.Errorf("end = %q; an absent end must be a nil (open) bound", gotEnd)
-	}
-	var resp indexScanResponse
-	decodeJSON(t, rec, &resp)
-	if len(resp.Entries) == 0 {
-		t.Fatal("a one-sided range over an index with matches must not be empty")
+	assertStatus(t, rec, http.StatusMethodNotAllowed)
+	if allow := rec.Header().Get("Allow"); allow != http.MethodPost {
+		t.Errorf("Allow = %q, want POST", allow)
 	}
 }
 
@@ -2252,7 +2274,7 @@ func TestHandleIndexScan_ServiceError(t *testing.T) {
 	}
 	srv := NewServer(newDefaultKVSvc(), newDefaultAdminSvc(), "127.0.0.1:0", WithIndex(indexSvc))
 
-	req := httptest.NewRequest(http.MethodGet, "/index/scan?index_name=idx1&start=a&end=z", nil)
+	req := httptest.NewRequest(http.MethodPost, "/index/scan", strings.NewReader(`{"index_name":"idx1","start":"a","end":"z"}`))
 	rec := httptest.NewRecorder()
 	srv.dispatch(rec, req)
 

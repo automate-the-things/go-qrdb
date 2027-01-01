@@ -1,3 +1,16 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 //go:build !integration
 
 package node
@@ -49,13 +62,11 @@ func TestBootPendingRecordStore_NoSOIssuedNeedsNoQuorum(t *testing.T) {
 
 	// The linearizable store cannot answer without a quorum: this is the
 	// read startup used to block on.
-	short, cancelShort := context.WithTimeout(context.Background(), 2*time.Second)
-	_, linErr := PendingAdminCertStore(svcNode.KV).Get(short, firstboot.PendingSystemSOKey)
-	cancelShort()
 	var notFound interface{ KeyNotFound() string }
-	if linErr == nil || errors.As(linErr, &notFound) {
-		t.Fatalf("linearizable read answered without a quorum (err=%v); the survivor still has one", linErr)
-	}
+	awaitQuorumLoss(t, func(ctx context.Context) bool {
+		_, err := PendingAdminCertStore(svcNode.KV).Get(ctx, firstboot.PendingSystemSOKey)
+		return err == nil || errors.As(err, &notFound)
+	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

@@ -1,18 +1,17 @@
 //go:build qrdb_sql
 
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // An explicit _id reaching a collection over SQL (go-qrdb#467), the surface
 // go-qrdb#447 could not reach.
@@ -158,6 +157,22 @@ func TestCollectionSQL_ExplicitIDIsHonoured(t *testing.T) {
 	assert.Equal(t, uint64(42), got.ID)
 	assert.Equal(t, "deploy", got.Document["kind"])
 	assert.Equal(t, []uint64{1, 42}, h.documentIDs(t, "events"))
+}
+
+// TestCollectionSQL_ScanReturnsEveryDocument proves a statement over a
+// collection of more than 10,000 documents sees all of them. A scan used to
+// stop at 10,000 without an error (go-qrdb#3355).
+func TestCollectionSQL_ScanReturnsEveryDocument(t *testing.T) {
+	const total = 10_001
+	h := newCollectionHarness(t, "shop", "events", service.IDStrategyIncrement)
+	for i := 1; i < total; i++ { // the harness seeded the first
+		h.insertViaService(t, "events", map[string]interface{}{"kind": "bulk"})
+	}
+
+	_, rows, err := execQuery(h.prov, h.db, "SELECT COUNT(*) FROM events")
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.EqualValues(t, total, rows[0][0])
 }
 
 // TestCollectionSQL_ExplicitIDReservesTheCounter pins the second half of

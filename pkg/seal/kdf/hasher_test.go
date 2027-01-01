@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package kdf_test
 
@@ -303,7 +302,7 @@ func TestVerify_MissingSegments(t *testing.T) {
 func TestVerify_UnknownVersion(t *testing.T) {
 	t.Parallel()
 	// Valid structure but unknown version.
-	err := kdf.Verify([]byte("password"), "v9:unknownalgo:abc:def")
+	err := kdf.Verify([]byte("password"), "v9:unknownalgo:a=1:abc:def")
 	if !errors.Is(err, kdf.ErrUnknownVersion) {
 		t.Fatalf("expected ErrUnknownVersion, got %v", err)
 	}
@@ -311,7 +310,7 @@ func TestVerify_UnknownVersion(t *testing.T) {
 
 func TestVerify_InvalidBase64Salt(t *testing.T) {
 	t.Parallel()
-	err := kdf.Verify([]byte("password"), "v1:argon2id:!!!:def")
+	err := kdf.Verify([]byte("password"), "v1:argon2id:t=1,m=64,p=1,k=32:!!!:def")
 	if !errors.Is(err, kdf.ErrInvalidHashFormat) {
 		t.Fatalf("expected ErrInvalidHashFormat for invalid base64 salt, got %v", err)
 	}
@@ -321,7 +320,7 @@ func TestVerify_InvalidBase64Derived(t *testing.T) {
 	t.Parallel()
 	// Valid base64 salt but invalid derived.
 	import64 := "YWJjZGVmZ2hpamtsbW5vcA==" // "abcdefghijklmnop" base64
-	err := kdf.Verify([]byte("password"), "v1:argon2id:"+import64+":!!!")
+	err := kdf.Verify([]byte("password"), "v1:argon2id:t=1,m=64,p=1,k=32:"+import64+":!!!")
 	if !errors.Is(err, kdf.ErrInvalidHashFormat) {
 		t.Fatalf("expected ErrInvalidHashFormat for invalid base64 derived, got %v", err)
 	}

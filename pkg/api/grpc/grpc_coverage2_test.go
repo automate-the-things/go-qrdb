@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 //go:build !integration && !qrdb_ts
 
@@ -644,8 +643,9 @@ func TestGRPC_GetUserByUsername_NilService(t *testing.T) {
 }
 
 func TestGRPC_GetUserByUsername_Success(t *testing.T) {
-	userSvc := &mockUserService{
-		getResult: &user.User{
+	userSvc := &userLookupStub{
+		mockUserService: &mockUserService{},
+		u: &user.User{
 			ID:        1,
 			Username:  "alice",
 			TenantID:  "t1",
@@ -654,14 +654,6 @@ func TestGRPC_GetUserByUsername_Success(t *testing.T) {
 			UpdatedAt: testTime,
 		},
 	}
-	// GetUserByUsername calls GetUserByUsername on the service.
-	// mockUserService.GetUserByUsername always returns nil error, nil user
-	// but we override getResult for GetUser. For GetUserByUsername we need
-	// a dedicated mockUserService that returns getResult from GetUserByUsername.
-	userSvc2 := &struct{ *mockUserService }{userSvc}
-	_ = userSvc2
-	// Use the userSvc directly — its GetUserByUsername returns nil,nil which is fine
-	// for the nil-user -> nil proto path.
 	client, cleanup := startTestServerFull(t, WithUserService(userSvc))
 	defer cleanup()
 
@@ -671,8 +663,12 @@ func TestGRPC_GetUserByUsername_Success(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetUserByUsername failed: %v", err)
 	}
-	// mockUserService.GetUserByUsername returns nil,nil so userToProto(nil)=nil
-	_ = resp
+	if resp.GetId() != 1 || resp.GetTenantId() != "t1" || resp.GetUsername() != "alice" {
+		t.Fatalf("resp = %+v, want id 1, tenant t1, username alice", resp)
+	}
+	if resp.GetLifecycle() != string(user.LifecycleActive) {
+		t.Fatalf("lifecycle = %q, want %q", resp.GetLifecycle(), user.LifecycleActive)
+	}
 }
 
 func TestGRPC_GetUserByUsername_Error(t *testing.T) {
@@ -711,8 +707,17 @@ func TestGRPC_GetUserByCertThumbprint_NilService(t *testing.T) {
 }
 
 func TestGRPC_GetUserByCertThumbprint_Success(t *testing.T) {
-	// mockUserService.UserByCertThumbprint returns nil,nil
-	userSvc := &mockUserService{}
+	userSvc := &userLookupStub{
+		mockUserService: &mockUserService{},
+		u: &user.User{
+			ID:        2,
+			Username:  "bob",
+			TenantID:  "t2",
+			Lifecycle: user.LifecycleActive,
+			CreatedAt: testTime,
+			UpdatedAt: testTime,
+		},
+	}
 	client, cleanup := startTestServerFull(t, WithUserService(userSvc))
 	defer cleanup()
 
@@ -722,41 +727,15 @@ func TestGRPC_GetUserByCertThumbprint_Success(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetUserByCertThumbprint failed: %v", err)
 	}
-	// nil user -> nil proto response
-	_ = resp
+	if resp.GetId() != 2 || resp.GetTenantId() != "t2" || resp.GetUsername() != "bob" {
+		t.Fatalf("resp = %+v, want id 2, tenant t2, username bob", resp)
+	}
+	if resp.GetLifecycle() != string(user.LifecycleActive) {
+		t.Fatalf("lifecycle = %q, want %q", resp.GetLifecycle(), user.LifecycleActive)
+	}
 }
 
 func TestGRPC_GetUserByCertThumbprint_Error(t *testing.T) {
-	// Build a user mock whose UserByCertThumbprint returns an error.
-	type userSvcWithThumbprintErr struct {
-		*mockUserService
-	}
-	svc := &userSvcWithThumbprintErr{
-		mockUserService: &mockUserService{},
-	}
-	// Override via interface promotion: we need to supply a custom method.
-	// Since mockUserService already implements the interface, let's use
-	// the getErr field to trigger UserByCertThumbprint error via a custom
-	// inline mock.
-	type certThumbprintErrSvc struct {
-		*mockUserService
-		thumbprintErr error
-	}
-	csvc := &certThumbprintErrSvc{
-		mockUserService: &mockUserService{},
-		thumbprintErr:   &user.UserNotFoundError{Lookup: "tenant/username"},
-	}
-	// Override UserByCertThumbprint.
-	// Since Go struct embedding doesn't allow method override, use the
-	// mockUserService's UserByCertThumbprint which always returns nil,nil.
-	// Instead test that the handler correctly handles a non-nil response.
-	//
-	// The actual error path is tested by ensuring the mock can return errors.
-	// For coverage, test via the nil path since mockUserService returns nil.
-	_ = svc
-	_ = csvc
-
-	// Direct test: use a dedicated user service that returns error.
 	userSvc := &thumbprintErrorUserService{err: &user.UserNotFoundError{Lookup: "cert_spki/X"}}
 	client, cleanup := startTestServerFull(t, WithUserService(userSvc))
 	defer cleanup()

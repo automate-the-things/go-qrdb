@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package service
 
@@ -27,7 +26,9 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"math"
 	"sort"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -38,6 +39,9 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
+	"github.com/jeremyhahn/go-qrdb/pkg/shard"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
 // ---------------------------------------------------------------------------
@@ -209,6 +213,32 @@ type backupManifest struct {
 	BackupID      string                `json:"backup_id"`
 	Destination   string                `json:"destination"`
 	Shards        []backupManifestShard `json:"shards"` // sorted by ShardID
+
+	// RunMode is the run mode the backup was taken in. An empty one is a
+	// raft backup (see openManifest).
+	RunMode BackupRunMode `json:"run_mode,omitempty"`
+	// Units describes a standalone backup's artifacts, in artifact order.
+	Units []backupManifestUnit `json:"units,omitempty"`
+	// AuditOffset is the length of the audit trail at the capture's cut;
+	// zero when the node had no trail.
+	AuditOffset int64 `json:"audit_offset,omitempty"`
+	// WholeNode records that Units is every unit the node held at the cut.
+	WholeNode bool `json:"whole_node,omitempty"`
+}
+
+// backupManifestUnit names one unit of a standalone backup and the artifact
+// that holds it.
+type backupManifestUnit struct {
+	Kind     BackupUnitKind `json:"kind"`
+	TenantID string         `json:"tenant_id,omitempty"`
+	// Databases are the unit's databases at the capture's cut.
+	Databases []string `json:"databases,omitempty"`
+	Artifact  uint64   `json:"artifact"`
+	Digest    string   `json:"digest"` // hex-encoded SHA-256 of the stored (ciphertext) bytes
+	// WrappedDEK is the wrapped data key a tenant's unit is sealed under.
+	// It is empty for the system and audit units, which are sealed under
+	// the backup's own key.
+	WrappedDEK []byte `json:"wrapped_dek,omitempty"`
 }
 
 // manifestAlgorithm is the sole algorithm backupManifest.Algorithm ever
@@ -372,10 +402,13 @@ type backupEntry struct {
 // for shard data access and an in-memory backup registry.
 type BackupService struct {
 	provider ShardSnapshotProvider
-	sink     BackupSink
-	mu       sync.RWMutex
-	backups  map[string]*backupEntry
-	idGen    func() string
+	// units is set on a standalone node, which backs up named units and has
+	// no shards; provider is then unused.
+	units   StandaloneUnitProvider
+	sink    BackupSink
+	mu      sync.RWMutex
+	backups map[string]*backupEntry
+	idGen   func() string
 
 	// keyWrap resolves the keywrap.Provider a backup's KeyProviderID names.
 	// Defaults to keywrap.NewDefaultRegistry() (pre-populated with
@@ -435,6 +468,16 @@ type BackupService struct {
 	softwareProviderMu  sync.Mutex
 	softwareProvider    *keywrap.SoftwareProvider
 	softwareProviderErr error
+
+	// platformGuard refuses a strict tenant's groups; mu guards it (see
+	// SetPlatformBackupGuard).
+	platformGuard *platformBackupGuard
+
+	// bundleSigner signs a tenant export and bundleTrust holds the public
+	// keys a tenant import accepts (WithTenantBundleSigning). Neither
+	// changes after construction.
+	bundleSigner *TenantBundleSigner
+	bundleTrust  [][]byte
 }
 
 // Compile-time interface assertion.
@@ -455,6 +498,14 @@ func WithIDGenerator(gen func() string) BackupServiceOption {
 func WithBackupSink(sink BackupSink) BackupServiceOption {
 	return func(s *BackupService) {
 		s.sink = sink
+	}
+}
+
+// WithStandaloneUnits makes the service back up a standalone node's units
+// in place of a raft node's shards.
+func WithStandaloneUnits(units StandaloneUnitProvider) BackupServiceOption {
+	return func(s *BackupService) {
+		s.units = units
 	}
 }
 
@@ -831,6 +882,31 @@ func writeLenPrefixed(buf *bytes.Buffer, data []byte) {
 	buf.Write(data)
 }
 
+// maxLenPrefixedField is the longest field writeLenPrefixed's 4-byte prefix
+// can frame. A variable, so a test can lower it.
+var maxLenPrefixedField uint64 = math.MaxUint32
+
+// LenPrefixedFieldTooLargeError refuses to frame a field whose length its
+// 4-byte prefix cannot hold.
+type LenPrefixedFieldTooLargeError struct {
+	Field string
+	Size  uint64
+}
+
+func (e *LenPrefixedFieldTooLargeError) Error() string {
+	return "service: " + e.Field + " is " + strconv.FormatUint(e.Size, 10) + " bytes, over the " +
+		strconv.FormatUint(maxLenPrefixedField, 10) + "-byte field limit"
+}
+
+// lenPrefixedFits refuses a field writeLenPrefixed would frame with a
+// truncated length.
+func lenPrefixedFits(field string, data []byte) error {
+	if size := uint64(len(data)); size > maxLenPrefixedField {
+		return &LenPrefixedFieldTooLargeError{Field: field, Size: size}
+	}
+	return nil
+}
+
 // newShardGCM constructs an AES-256-GCM cipher.AEAD over dek.
 func newShardGCM(dek []byte) (cipher.AEAD, error) {
 	block, err := aes.NewCipher(dek)
@@ -920,7 +996,20 @@ func openManifest(gcm cipher.AEAD, sealed, aad []byte, backupID string) (*backup
 	if err := json.Unmarshal(plain, &manifest); err != nil {
 		return nil, &BackupManifestInvalidError{BackupID: backupID}
 	}
+	if manifest.RunMode == "" {
+		// Only a raft node wrote manifests without a run mode.
+		manifest.RunMode = BackupRunModeRaft
+	}
 	return &manifest, nil
+}
+
+// requireRaftManifest refuses a manifest whose backup was not taken in raft
+// mode: its artifacts are units, not shard snapshots.
+func requireRaftManifest(manifest *backupManifest) error {
+	if manifest.RunMode != BackupRunModeRaft {
+		return &BackupRunModeMismatchError{BackupID: manifest.BackupID, BackupMode: manifest.RunMode, NodeMode: BackupRunModeRaft}
+	}
+	return nil
 }
 
 // buildManifestShards returns the sorted shard-digest list a backup's
@@ -1018,6 +1107,10 @@ func (s *BackupService) CreateBackup(ctx context.Context, opts BackupOptions) (r
 		return nil, &BackupInvalidCompressionError{Compression: string(compression)}
 	}
 
+	if s.units != nil {
+		return s.createStandaloneBackup(ctx, opts, compression)
+	}
+
 	// A caller that names neither an encryption choice nor a key gets
 	// refused, not a silently-minted key and not silent plaintext: the
 	// default below is EncryptionAES256, so the very next check (missing
@@ -1039,6 +1132,10 @@ func (s *BackupService) CreateBackup(ctx context.Context, opts BackupOptions) (r
 			return nil, &BackupEncryptionRequiredError{}
 		}
 		return nil, &BackupEncryptionKeyRequiredError{}
+	}
+
+	if err := s.checkPlatformShards(ctx, opts.ShardIDs); err != nil {
+		return nil, err
 	}
 
 	start := time.Now()
@@ -1091,6 +1188,9 @@ func (s *BackupService) CreateBackup(ctx context.Context, opts BackupOptions) (r
 	shardIDs := opts.ShardIDs
 	if len(shardIDs) == 0 {
 		available, err := s.provider.AvailableShards(ctx)
+		if err == nil {
+			available, err = s.platformShards(ctx, available)
+		}
 		if err != nil {
 			info.Status = BackupStatusFailed
 			info.ErrorMessage = err.Error()
@@ -1167,6 +1267,7 @@ func (s *BackupService) CreateBackup(ctx context.Context, opts BackupOptions) (r
 			BackupID:      id,
 			Destination:   opts.Destination,
 			Shards:        buildManifestShards(shardIDs, shardData),
+			RunMode:       BackupRunModeRaft,
 		}
 		manifestAAD := buildManifestAAD(id, opts.Destination, envelopeFormatVersion)
 		sealedManifest, sealErr := sealManifest(envSetup.gcm, manifest, manifestAAD)
@@ -1487,6 +1588,10 @@ func (s *BackupService) RestoreBackup(ctx context.Context, opts RestoreOptions) 
 	if opts.BackupID == "" {
 		return nil, &BackupEmptyIDError{}
 	}
+	if s.units != nil {
+		// What follows imports shards, which a standalone node has none of.
+		return nil, &BackupUnsupportedError{Op: "restore"}
+	}
 
 	entry, err := s.loadEntry(ctx, opts.BackupID)
 	if err != nil {
@@ -1569,6 +1674,9 @@ func (s *BackupService) RestoreBackup(ctx context.Context, opts RestoreOptions) 
 		if err != nil {
 			return nil, err
 		}
+		if err := requireRaftManifest(manifest); err != nil {
+			return nil, err
+		}
 		digests = manifestDigests(manifest)
 	}
 
@@ -1589,6 +1697,10 @@ func (s *BackupService) RestoreBackup(ctx context.Context, opts RestoreOptions) 
 				targetShards = append(targetShards, shardID)
 			}
 		}
+	}
+
+	if err := s.checkPlatformShards(ctx, targetShards); err != nil {
+		return nil, err
 	}
 
 	// PASS 1: authenticate and decrypt (or, for plaintext, confirm the
@@ -1762,6 +1874,9 @@ func (s *BackupService) DecryptBackupShard(ctx context.Context, id string, shard
 	if err != nil {
 		return nil, err
 	}
+	if err := requireRaftManifest(manifest); err != nil {
+		return nil, err
+	}
 	plaintext, err := s.verifyAndDecryptShard(entry, manifestDigests(manifest), gcm, shardID)
 	if err != nil {
 		return nil, err
@@ -1829,3 +1944,158 @@ func (s *BackupService) storeBackup(id string, entry *backupEntry) {
 	s.backups[id] = entry
 	s.mu.Unlock()
 }
+
+// errBackupOwnerUnknown is the cause of a BackupShardOwnerUnresolvedError
+// for a shard no tenant is recorded as owning on this node.
+var errBackupOwnerUnknown = errors.New("no owning tenant is recorded for it on this node")
+
+// errBackupPolicyReaderUnwired is the cause of a
+// BackupShardOwnerUnresolvedError on a node whose tenant service cannot
+// answer the isolation policy.
+var errBackupPolicyReaderUnwired = errors.New("the tenant isolation policy cannot be read on this node")
+
+// ShardTenantResolver names the tenant that owns a dedicated shard running on
+// this node. server.RaftBackendFactory satisfies it.
+type ShardTenantResolver interface {
+	// ShardTenant returns the tenant owning shardID, or ok=false when this
+	// node knows no owner.
+	ShardTenant(shardID uint64) (tenantID string, ok bool)
+}
+
+// BackupIsolationReader reads what decides whether a tenant is strict: its
+// record and the cluster isolation floor. The tenant service satisfies it.
+type BackupIsolationReader interface {
+	tenant.ClusterIsolationPolicyReader
+	GetTenant(ctx context.Context, tenantID string) (*tenant.TenantInfo, error)
+}
+
+// platformBackupGuard keeps a strict tenant's groups out of platform backup.
+// A shard snapshot carries its group's records decrypted, so a platform
+// backup of one would hold the tenant's data under an operator's key.
+type platformBackupGuard struct {
+	owners ShardTenantResolver
+	policy BackupIsolationReader
+}
+
+// SetPlatformBackupGuard makes svc refuse to back up or restore the groups of
+// a strict tenant. Every BackupServicer verb is a platform verb: the backup:*
+// permissions admit only the system tenant. Like SetShardRestarter it is
+// called once the dedicated-shard factory exists, before traffic is served;
+// before that no tenant's shard runs on the node. tenants is the node's
+// tenant service; one that cannot answer the isolation policy refuses every
+// tenant's shard. It is a no-op when svc is not a *BackupService or owners is
+// nil.
+func SetPlatformBackupGuard(svc BackupServicer, owners ShardTenantResolver, tenants any) {
+	bs, ok := svc.(*BackupService)
+	if !ok || owners == nil {
+		return
+	}
+	policy, _ := tenants.(BackupIsolationReader)
+	bs.mu.Lock()
+	bs.platformGuard = &platformBackupGuard{owners: owners, policy: policy}
+	bs.mu.Unlock()
+}
+
+// check returns nil when the platform may back up or restore shardID, a
+// *BackupStrictTenantError when a strict tenant owns it, and a
+// *BackupShardOwnerUnresolvedError when that cannot be determined.
+func (g *platformBackupGuard) check(ctx context.Context, shardID uint64) error {
+	if shardID == shard.ShardKV {
+		return nil
+	}
+	tenantID, ok := g.owners.ShardTenant(shardID)
+	if !ok || tenantID == "" {
+		return &BackupShardOwnerUnresolvedError{ShardID: shardID, Err: errBackupOwnerUnknown}
+	}
+	if tenantid.IsSystem(tenantID) {
+		return nil
+	}
+	if g.policy == nil {
+		return &BackupShardOwnerUnresolvedError{ShardID: shardID, Err: errBackupPolicyReaderUnwired}
+	}
+	info, err := g.policy.GetTenant(tenant.WithTenantID(ctx, tenantid.System), tenantID)
+	if err != nil {
+		return &BackupShardOwnerUnresolvedError{ShardID: shardID, Err: err}
+	}
+	if info == nil {
+		return &BackupShardOwnerUnresolvedError{ShardID: shardID, Err: tenant.ErrTenantNotFound}
+	}
+	// The isolation policy governs isolated tenants only: a shared tenant's
+	// records are the platform store's.
+	if info.EffectiveIsolationType() == tenant.IsolationPrefix {
+		return nil
+	}
+	floor, err := g.policy.ClusterIsolationPolicy(ctx)
+	if err != nil {
+		return &BackupShardOwnerUnresolvedError{ShardID: shardID, Err: err}
+	}
+	if tenant.EffectiveIsolationPolicy(floor, info.IsolationPolicy) != tenant.ClusterIsolationPolicyOperatorAccess {
+		return &BackupStrictTenantError{ShardID: shardID}
+	}
+	return nil
+}
+
+// checkPlatformShards refuses the first of shardIDs the platform may not back
+// up or restore.
+func (s *BackupService) checkPlatformShards(ctx context.Context, shardIDs []uint64) error {
+	s.mu.RLock()
+	guard := s.platformGuard
+	s.mu.RUnlock()
+	if guard == nil {
+		return nil
+	}
+	for _, shardID := range shardIDs {
+		if err := guard.check(ctx, shardID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// platformShards returns the shards of available a backup that names none
+// covers: every one except a strict tenant's. A shard whose owner cannot be
+// determined fails the backup, so it is never silently left out.
+func (s *BackupService) platformShards(ctx context.Context, available []uint64) ([]uint64, error) {
+	covered := make([]uint64, 0, len(available))
+	for _, shardID := range available {
+		err := s.checkPlatformShards(ctx, []uint64{shardID})
+		var strict *BackupStrictTenantError
+		if errors.As(err, &strict) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		covered = append(covered, shardID)
+	}
+	return covered, nil
+}
+
+// BackupStrictTenantError is returned when a platform backup or restore names
+// a shard of a tenant under strict isolation. The message names the shard and
+// not the tenant.
+type BackupStrictTenantError struct {
+	ShardID uint64
+}
+
+func (e *BackupStrictTenantError) Error() string {
+	return "service: shard " + strconv.FormatUint(e.ShardID, 10) +
+		" belongs to a tenant under strict isolation; a platform backup or restore of it is refused"
+}
+
+// BackupShardOwnerUnresolvedError is returned when a platform backup or
+// restore covers a shard whose owning tenant, or that tenant's isolation
+// policy, cannot be determined. It fails closed: the shard may be a strict
+// tenant's.
+type BackupShardOwnerUnresolvedError struct {
+	ShardID uint64
+	Err     error
+}
+
+func (e *BackupShardOwnerUnresolvedError) Error() string {
+	return "service: backup or restore of shard " + strconv.FormatUint(e.ShardID, 10) +
+		" refused: whether a strict tenant owns it cannot be determined: " + e.Err.Error()
+}
+
+// Unwrap returns the cause.
+func (e *BackupShardOwnerUnresolvedError) Unwrap() error { return e.Err }

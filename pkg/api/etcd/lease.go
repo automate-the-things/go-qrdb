@@ -1,18 +1,17 @@
 //go:build qrdb_etcd
 
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package etcd
 
@@ -21,8 +20,6 @@ import (
 	"errors"
 
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -41,7 +38,7 @@ type leaseServer struct {
 func (s *leaseServer) LeaseGrant(ctx context.Context, req *pb.LeaseGrantRequest) (*pb.LeaseGrantResponse, error) {
 	l, err := s.leaseSvc.Grant(ctx, req.TTL)
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "lease grant: %v", err)
+		return nil, revisionStatus(ctx, "lease grant", err)
 	}
 	return &pb.LeaseGrantResponse{
 		Header: responseHeader(s.clusterID, s.memberID, 0, 0),
@@ -50,10 +47,11 @@ func (s *leaseServer) LeaseGrant(ctx context.Context, req *pb.LeaseGrantRequest)
 	}, nil
 }
 
-// LeaseRevoke handles etcd LeaseRevoke requests.
+// LeaseRevoke handles etcd LeaseRevoke requests. A lease that is already gone
+// is revoked: the call succeeds, where etcd answers lease-not-found.
 func (s *leaseServer) LeaseRevoke(ctx context.Context, req *pb.LeaseRevokeRequest) (*pb.LeaseRevokeResponse, error) {
-	if err := s.leaseSvc.Revoke(ctx, req.ID); err != nil {
-		return nil, status.Errorf(codes.Internal, "lease revoke: %v", err)
+	if err := s.leaseSvc.Revoke(ctx, req.ID); err != nil && !isLeaseNotFound(err) {
+		return nil, revisionStatus(ctx, "lease revoke", err)
 	}
 	return &pb.LeaseRevokeResponse{
 		Header: responseHeader(s.clusterID, s.memberID, 0, 0),
@@ -83,7 +81,7 @@ func (s *leaseServer) LeaseKeepAlive(stream pb.Lease_LeaseKeepAliveServer) error
 		case isLeaseNotFound(err):
 			// TTL stays 0.
 		case err != nil:
-			return status.Errorf(codes.Internal, "lease keepalive: %v", err)
+			return revisionStatus(stream.Context(), "lease keepalive", err)
 		default:
 			resp.TTL = l.TTL
 		}
@@ -103,12 +101,8 @@ func (s *leaseServer) LeaseKeepAlive(stream pb.Lease_LeaseKeepAliveServer) error
 func (s *leaseServer) LeaseTimeToLive(ctx context.Context, req *pb.LeaseTimeToLiveRequest) (*pb.LeaseTimeToLiveResponse, error) {
 	l, err := s.leaseSvc.TimeToLive(ctx, req.ID)
 	if err != nil {
-		var notLeader *service.NotLeaderError
-		if errors.As(err, &notLeader) {
-			return nil, status.Errorf(codes.Unavailable, "lease time-to-live: %v", err)
-		}
 		if !isLeaseNotFound(err) {
-			return nil, status.Errorf(codes.Internal, "lease time-to-live: %v", err)
+			return nil, revisionStatus(ctx, "lease time-to-live", err)
 		}
 		// etcd answers a lease that does not exist (never granted, expired or
 		// revoked) with TTL -1, not an error.
@@ -143,7 +137,7 @@ func isLeaseNotFound(err error) bool {
 func (s *leaseServer) LeaseLeases(ctx context.Context, _ *pb.LeaseLeasesRequest) (*pb.LeaseLeasesResponse, error) {
 	leases, err := s.leaseSvc.Leases(ctx)
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "lease list: %v", err)
+		return nil, revisionStatus(ctx, "lease list", err)
 	}
 	statuses := make([]*pb.LeaseStatus, len(leases))
 	for i, l := range leases {

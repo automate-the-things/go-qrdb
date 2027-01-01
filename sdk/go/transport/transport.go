@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package transport defines the transport abstraction layer for the QRDB
 // SDK. Transports implement the communication mechanism between the SDK
@@ -71,6 +70,11 @@ type Config struct {
 	// TLSConfig is a custom tls.Config that overrides the file-based
 	// TLS configuration when set.
 	TLSConfig *tls.Config
+
+	// TLSServerName is the full host name the client sends as the TLS
+	// server name (SNI) and checks the server's certificate against. When
+	// empty, the host of Address is used, or TLSConfig's own ServerName.
+	TLSServerName string
 
 	// Timeout is the default timeout for individual requests. When
 	// zero, a default of 30 seconds is used.
@@ -140,6 +144,24 @@ func WithTLSConfig(cfg *tls.Config) Option {
 	return func(c *Config) {
 		c.TLSEnabled = true
 		c.TLSConfig = cfg
+	}
+}
+
+// WithTLSServerName enables TLS and sets the server name: the full host name
+// the client sends as SNI, and the one it checks the server's certificate
+// against. Use it when the address dialed is not the name to be served under,
+// for example a tenant's own name reached through a node's IP address. It
+// takes precedence over the ServerName of a config set by WithTLSConfig; an
+// empty name leaves the default, the host of the address.
+//
+// The name selects no trust: a CA file (WithTLS, WithMTLS) or a custom config
+// (WithTLSConfig) is still required.
+func WithTLSServerName(name string) Option {
+	return func(c *Config) {
+		c.TLSServerName = name
+		if name != "" {
+			c.TLSEnabled = true
+		}
 	}
 }
 

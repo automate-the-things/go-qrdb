@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package bootstrap is qrdb's canonical bootstrap orchestrator. It composes
 // the existing qrdb primitives — pkg/seal (StorageBarrier + BarrierRegistry),
@@ -44,6 +43,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/barrierinit"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/firstboot"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
@@ -794,10 +794,25 @@ func ProvisionTenant(ctx context.Context, cfg TenantProvisionConfig, deps Depend
 	// undoes the credentials and then the record. On an existing tenant
 	// they run directly and converge.
 	steps := func(ctx context.Context, createdInfo *tenant.TenantInfo) (*TenantProvisionResult, error) {
+		// The admin a new tenant is created with is pinned before anything is
+		// placed for it: what the admin signs at epoch 1 -- the tenant's
+		// barrier init statement, its placement policy -- verifies against the
+		// pin. An admin a re-run adds to an existing tenant is not its first.
+		if createdInfo != nil && mode == AdminEnrollCert {
+			if err := pinCreatedAdmin(ctx, deps, cfg.TenantID, plan.thumbprint, behindBarrier, &undo); err != nil {
+				return fail(err)
+			}
+		}
+
 		// Step 1a: an isolated tenant's home store, before the first record that
 		// lives in it. EnsureHome is idempotent, so a re-run against an existing
 		// tenant converges rather than failing.
 		if deps.Homes != nil {
+			if u, ok := deps.Homes.(homeUndoer); ok {
+				undo.push("undo tenant home", func(ctx context.Context) error {
+					return u.UndoHome(ctx, cfg.TenantID)
+				})
+			}
 			if err := deps.Homes.EnsureHome(ctx, cfg.TenantID); err != nil {
 				return fail(&TenantHomeProvisionError{Cause: err})
 			}
@@ -1054,8 +1069,8 @@ func provisionPendingAdmin(ctx context.Context, cfg TenantProvisionConfig, deps 
 	if err != nil {
 		return fail(err)
 	}
-	// The pin has no undo: it is written once, and an undone provisioning
-	// deletes the tenant, whose id is then retired and never reused.
+	// A create pinned this admin before its first step (pinCreatedAdmin), and
+	// pinning it again succeeds; a re-run has not.
 	if err := pinFirstAdmin(ctx, deps, cfg.TenantID, c.thumbprint); err != nil {
 		return fail(err)
 	}
@@ -1082,6 +1097,40 @@ func pinFirstAdmin(ctx context.Context, deps Dependencies, tenantID, thumbprint 
 		return &PendingTenantAdminError{Op: "pin barrier anchor", Cause: err}
 	}
 	return nil
+}
+
+// firstAdminUnpinner is the optional capability of a FirstAdminPinner to
+// release a pin: a no-op when thumbprint is not what b is pinned to.
+type firstAdminUnpinner interface {
+	UnpinFirstAdmin(ctx context.Context, b clusterseal.Barrier, thumbprint string) error
+}
+
+// homeUndoer is the optional capability of a HomeEnsurer to take back what
+// EnsureHome recorded for a tenant whose create is undone. The home itself
+// goes with the tenant.
+type homeUndoer interface {
+	UndoHome(ctx context.Context, tenantID string) error
+}
+
+// pinCreatedAdmin is pinFirstAdmin with its undo, run before the tenant's
+// record is undone: an undone id can be created again, with another admin.
+// A tenant with no barrier of its own needs the pin only for its placement
+// policy, which itself waits on guarded writes, so on a cluster that has not
+// enabled them it is created unpinned.
+func pinCreatedAdmin(ctx context.Context, deps Dependencies, tenantID, thumbprint string, behindBarrier bool, undo *undoStack) error {
+	if u, ok := deps.BarrierAnchors.(firstAdminUnpinner); ok {
+		undo.push("unpin first admin", func(ctx context.Context) error {
+			return u.UnpinFirstAdmin(ctx, clusterseal.TenantBarrier(tenantID), thumbprint)
+		})
+	}
+	err := pinFirstAdmin(ctx, deps, tenantID, thumbprint)
+	var unguarded *barrierinit.GuardedWritesUnavailableError
+	if !behindBarrier && errors.As(err, &unguarded) {
+		deps.Logger.Warn("bootstrap: first admin not pinned: guarded writes are not active on this cluster",
+			slog.String("tenant", tenantID))
+		return nil
+	}
+	return err
 }
 
 // maxAdminUsernameLen bounds an admin username signed into a certificate's

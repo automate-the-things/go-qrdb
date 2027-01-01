@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package service
 
@@ -2602,6 +2601,24 @@ func TestAdminService_Capabilities_ActiveFeaturesFollowTheHost(t *testing.T) {
 				t.Fatalf("ungated host ActiveFeatures = %v, want %v", caps.ActiveFeatures, want)
 			}
 		})
+	}
+}
+
+// TestAdminService_Capabilities_ReportsAFeatureOnceActive (go-qrdb#3307):
+// one admin service asks its host at every report, so a feature the cluster
+// activates while the node runs appears in the next one, and not before.
+func TestAdminService_Capabilities_ReportsAFeatureOnceActive(t *testing.T) {
+	on := map[feature.Feature]bool{}
+	svc := NewAdminService(&gatedMockHost{mockHost: &mockHost{}, on: on})
+	for _, active := range []bool{false, true} {
+		on[featuregate.PendingUserTTL] = active
+		caps, err := svc.Capabilities(context.Background())
+		if err != nil {
+			t.Fatalf("Capabilities: %v", err)
+		}
+		if got := slices.Contains(caps.ActiveFeatures, string(featuregate.PendingUserTTL)); got != active {
+			t.Fatalf("active %v: reported %v in %v", active, got, caps.ActiveFeatures)
+		}
 	}
 }
 

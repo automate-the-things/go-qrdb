@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 /**
  * Share-holder administration REST contract tests.
@@ -91,7 +90,7 @@ const HOLDER_STATUS = {
     share_index: 1,
     designated: 'mtls',
     factors: ['mtls', 'fido2'],
-    encryption_kem: 'dhkem-p256',
+    encryption_kem: 'DHKEM-P-256/HKDF-SHA-256/AES-256-GCM',
     enrolled_at: '2026-06-01T00:00:00Z',
     claimed_at: '0001-01-01T00:00:00Z',
     share_pending: true,
@@ -112,7 +111,7 @@ const ENROLMENT = {
     username: 'carol',
     role: 'custodian' as const,
     csrPem: '-----BEGIN CERTIFICATE REQUEST-----\n...',
-    encryptionKem: 'dhkem-x25519',
+    encryptionKem: 'DHKEM-X25519/HKDF-SHA-256/AES-256-GCM',
     encryptionKey: 'cHVibGljLWtleQ==',
     factors: [{ name: 'fido2', params: { credentialId: 'Y3JlZA==', rpId: 'db.example.com' } }],
     designated: 'fido2',
@@ -125,7 +124,7 @@ const ENROLMENT_WIRE = {
     username: 'carol',
     role: 'custodian',
     csr_pem: '-----BEGIN CERTIFICATE REQUEST-----\n...',
-    encryption_kem: 'dhkem-x25519',
+    encryption_kem: 'DHKEM-X25519/HKDF-SHA-256/AES-256-GCM',
     encryption_key: 'cHVibGljLWtleQ==',
     factors: [{ name: 'fido2', params: { credentialId: 'Y3JlZA==', rpId: 'db.example.com' } }],
     designated: 'fido2',
@@ -135,7 +134,7 @@ const REGISTERED = {
     cert_pem: '-----BEGIN CERTIFICATE-----\n...',
     role: 'custodian',
     designated: 'fido2',
-    encryption_kem: 'dhkem-x25519',
+    encryption_kem: 'DHKEM-X25519/HKDF-SHA-256/AES-256-GCM',
     factors: ['mtls', 'fido2'],
 };
 
@@ -166,7 +165,7 @@ describe('holders – enrolment', () => {
             certPem: '-----BEGIN CERTIFICATE-----\n...',
             role: 'custodian',
             designated: 'fido2',
-            encryptionKem: 'dhkem-x25519',
+            encryptionKem: 'DHKEM-X25519/HKDF-SHA-256/AES-256-GCM',
             factors: ['mtls', 'fido2'],
         });
         expectNoShareMaterial(result);
@@ -202,7 +201,7 @@ describe('holders – listing', () => {
             shareIndex: 1,
             designated: 'mtls',
             factors: ['mtls', 'fido2'],
-            encryptionKem: 'dhkem-p256',
+            encryptionKem: 'DHKEM-P-256/HKDF-SHA-256/AES-256-GCM',
             sharePending: true,
         });
         expectNoShareMaterial(list);

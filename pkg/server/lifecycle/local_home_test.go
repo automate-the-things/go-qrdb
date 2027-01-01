@@ -1,16 +1,15 @@
 // Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package lifecycle
 
@@ -124,6 +123,26 @@ func openHome(t *testing.T, homes *LocalTenantHomes, tb *seal.TenantBarrier) *Lo
 		t.Fatalf("Open(%s): %v", tb.TenantID(), err)
 	}
 	return h
+}
+
+// openHomeErr returns the error of an OpenHome the test expects to be
+// refused. A lease it is given after all is returned at once, so the test
+// fails instead of hanging in the fixture's Close.
+func openHomeErr(ctx context.Context, homes *LocalTenantHomes, tb *seal.TenantBarrier) error {
+	_, release, err := homes.OpenHome(ctx, tb)
+	if err == nil {
+		release()
+	}
+	return err
+}
+
+// leaseErr is openHomeErr for a lease taken on h itself.
+func leaseErr(h *LocalTenantHome) error {
+	release, err := h.lease()
+	if err == nil {
+		release()
+	}
+	return err
 }
 
 // teamIndex is a member entity's index on its team field.

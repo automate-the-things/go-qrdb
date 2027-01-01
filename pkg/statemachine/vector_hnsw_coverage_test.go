@@ -1,18 +1,17 @@
 //go:build raft && qrdb_vector
 
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package statemachine
 
@@ -53,7 +52,9 @@ func TestDefaultHNSWFactory(t *testing.T) {
 
 			idx, err := defaultHNSWFactory(config)
 			require.NoError(t, err)
-			require.NotNil(t, idx)
+			adapter, ok := idx.(*hnswIndexAdapter)
+			require.True(t, ok, "factory returned %T", idx)
+			assert.Equal(t, metric, adapter.idx.GetConfig().DistanceMetric)
 		}
 	})
 }
@@ -87,6 +88,7 @@ func TestHnswIndexAdapter(t *testing.T) {
 
 		err = idx.Delete(1)
 		require.NoError(t, err)
+		assert.Equal(t, 0, idx.Size())
 	})
 
 	t.Run("Search", func(t *testing.T) {
@@ -103,8 +105,9 @@ func TestHnswIndexAdapter(t *testing.T) {
 
 		results, err := idx.Search([]float32{0.1, 0.2, 0.3, 0.4}, 2, 100)
 		require.NoError(t, err)
-		assert.NotEmpty(t, results)
-		assert.LessOrEqual(t, len(results), 2)
+		require.Len(t, results, 2)
+		assert.Equal(t, uint64(1), results[0].ID)
+		assert.Equal(t, uint64(2), results[1].ID)
 	})
 
 	t.Run("SaveSnapshot and LoadSnapshot", func(t *testing.T) {
@@ -126,6 +129,11 @@ func TestHnswIndexAdapter(t *testing.T) {
 
 		err = idx2.LoadSnapshot(&buf)
 		require.NoError(t, err)
+		assert.Equal(t, 1, idx2.Size())
+		results, err := idx2.Search([]float32{0.1, 0.2, 0.3, 0.4}, 1, 100)
+		require.NoError(t, err)
+		require.Len(t, results, 1)
+		assert.Equal(t, uint64(1), results[0].ID)
 	})
 
 	t.Run("Reset", func(t *testing.T) {

@@ -1,10 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package seal
 
@@ -83,6 +88,7 @@ func TestTenantBarrier_NewTenantBarrier_NoStrategy(t *testing.T) {
 // ---------- TenantBarrier lifecycle tests ----------
 
 func TestTenantBarrier_Lifecycle_InitUnsealSeal(t *testing.T) {
+	parallelUnderFIPS(t)
 	base := NewMemoryBackend()
 	config := BarrierConfig{}
 	strategy := testSoftwareStrategy(t)
@@ -125,6 +131,7 @@ func TestTenantBarrier_Lifecycle_InitUnsealSeal(t *testing.T) {
 }
 
 func TestTenantBarrier_Status(t *testing.T) {
+	parallelUnderFIPS(t)
 	base := NewMemoryBackend()
 	strategy := testSoftwareStrategy(t)
 
@@ -154,6 +161,7 @@ func TestTenantBarrier_Status(t *testing.T) {
 // ---------- TenantBarrier data operations ----------
 
 func TestTenantBarrier_DataRoundTrip(t *testing.T) {
+	parallelUnderFIPS(t)
 	base := NewMemoryBackend()
 	strategy := testSoftwareStrategy(t)
 	ctx := context.Background()
@@ -245,6 +253,7 @@ func TestTenantBarrier_DataOperations_WhenSealed(t *testing.T) {
 }
 
 func TestTenantBarrier_Close(t *testing.T) {
+	parallelUnderFIPS(t)
 	base := NewMemoryBackend()
 	strategy := testSoftwareStrategy(t)
 	ctx := context.Background()
@@ -270,6 +279,7 @@ func TestTenantBarrier_Close(t *testing.T) {
 // ---------- Cross-tenant isolation tests ----------
 
 func TestTenantBarrier_CrossTenantIsolation(t *testing.T) {
+	parallelUnderFIPS(t)
 	base := NewMemoryBackend()
 	strategy := testSoftwareStrategy(t)
 	ctx := context.Background()
@@ -599,6 +609,7 @@ func TestTenantBarrier_PutIfAbsent_Sealed(t *testing.T) {
 }
 
 func TestTenantBarrier_PutIfAbsent_Success(t *testing.T) {
+	parallelUnderFIPS(t)
 	backend := NewMemoryBackend()
 	tb, err := NewTenantBarrier("t2", testLogger(), backend, BarrierConfig{}, testSoftwareStrategy(t))
 	if err != nil {
@@ -667,6 +678,7 @@ func TestNamespacedBackend_PutAllIfAllUnchanged_RefusesABaseWithoutIt(t *testing
 }
 
 func TestTenantBarrier_PutAllIfAllUnchanged_EncryptsUnderTheTenantNamespace(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	base := NewMemoryBackend()
 	tb, err := NewTenantBarrier("tenant-1", testLogger(), base, BarrierConfig{}, testSoftwareStrategy(t))

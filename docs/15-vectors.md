@@ -4,8 +4,18 @@
 > Companion reference; the feature folders under `docs/` are the contract and win on any disagreement.
 
 <!--
-Copyright 2026 Jeremy Hahn
-Licensed under the Apache License, Version 2.0
+Copyright (c) 2026 Jeremy Hahn
+Copyright (c) 2026 Automate The Things, LLC
+
+This file is part of go-qrdb.
+
+go-qrdb is dual-licensed:
+
+1. GNU Affero General Public License v3.0 (AGPL-3.0)
+   See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+
+2. Commercial License
+   Contact licensing@automatethethings.com for commercial licensing options.
 -->
 
 QRDB includes a namespace-scoped vector database subsystem for similarity
@@ -144,16 +154,16 @@ type VectorData struct {
 Four search modes are supported:
 
 **Similarity search** (`SearchSimilar`): k-nearest neighbor search using a
-query vector. Supports `EfSearch` tuning for HNSW, minimum score threshold,
-and optional metadata pre-filtering.
+query vector. Supports `EfSearch` tuning for HNSW, a lower bound on the score,
+and an optional metadata filter.
 
 ```go
 type SearchSimilarRequest struct {
     Namespace      string
     QueryVector    []float32
     K              int
-    EfSearch       int               // HNSW: higher = more accurate, slower
-    MinScore       float32
+    EfSearch       int               // HNSW, this request only: higher = more accurate, slower
+    MinScore       *float32          // lower bound on Score; nil = no bound
     IncludeVectors bool
     IncludeMetadata bool
     MetadataFilter map[string]interface{}
@@ -167,7 +177,10 @@ key-value pairs with configurable AND/OR operators. Returns `VectorData`
 without similarity scores.
 
 **Hybrid search** (`HybridSearch`): Combines vector similarity with
-metadata filtering. Supports reranking algorithms for result fusion.
+metadata filtering. Waits for the owner: whether hybrid search ranks by
+weights and a reranking method (`vector_weight`, `metadata_weight`,
+`reranking_algorithm`), or the three options are removed. Until then a request
+that sets one is refused.
 
 **Search by ID** (`SearchByID`): Uses an existing vector's embedding as
 the query, finding its nearest neighbors. Optionally excludes the source

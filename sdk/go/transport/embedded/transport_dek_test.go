@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package embedded
 
@@ -20,42 +19,12 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/dek"
-	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
+	"github.com/jeremyhahn/go-qrdb/pkg/dek/dektest"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
-
-// fakeDEKKeyWrapProvider is a same-shaped keywrap.Provider test double --
-// it "wraps" by copying bytes verbatim, the identical shape
-// pkg/keywrap's own fakeHardwareProvider test double uses.
-type fakeDEKKeyWrapProvider struct{}
-
-func (fakeDEKKeyWrapProvider) ProviderID() string { return keywrap.SoftwareProviderID }
-
-func (fakeDEKKeyWrapProvider) Wrap(_ context.Context, _ string, dek []byte) ([]byte, error) {
-	out := make([]byte, len(dek))
-	copy(out, dek)
-	return out, nil
-}
-
-func (fakeDEKKeyWrapProvider) Unwrap(_ context.Context, _ string, wrapped []byte) ([]byte, error) {
-	out := make([]byte, len(wrapped))
-	copy(out, wrapped)
-	return out, nil
-}
-
-// testDEKKeyWrapRegistry returns a Registry whose "software" entry is
-// fakeDEKKeyWrapProvider, so a test gets a fully working DEK keyring with
-// no filesystem key directory.
-func testDEKKeyWrapRegistry() keywrap.Registry {
-	r := keywrap.NewRegistry()
-	_ = r.Register(keywrap.SoftwareProviderID, func() (keywrap.Provider, error) {
-		return fakeDEKKeyWrapProvider{}, nil
-	})
-	return r
-}
 
 // dekStores resolves one in-memory store per tenant.
 type dekStores map[string]*kvstore.MemoryKVStore
@@ -73,7 +42,7 @@ func (d dekStores) Resolve(_ context.Context, tenantID string) (kvstore.KVStore,
 // service.
 func newDEKTransport(t *testing.T) *Transport {
 	t.Helper()
-	keyring, err := dek.NewKeyring(dekStores{}, dek.WithKeyWrapRegistry(testDEKKeyWrapRegistry()))
+	keyring, err := dek.NewKeyring(dekStores{}, dek.WithKeyWrapRegistry(dektest.KeyWrapRegistry()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,6 +140,36 @@ func TestEmbeddedDEK_DisableKeyAndDestroyKey(t *testing.T) {
 	}
 	if v := destroyed.Versions[0]; v.ProviderID != "" || v.KeyRef != "" {
 		t.Errorf("destroyed version names provider %q, key ref %q", v.ProviderID, v.KeyRef)
+	}
+}
+
+// TestEmbeddedDEK_RewrapKey replaces a key version's wrapping in process,
+// directly and through the generic Request path.
+func TestEmbeddedDEK_RewrapKey(t *testing.T) {
+	tr := newDEKTransport(t)
+	ctx := tenant.WithTenantID(context.Background(), "acme")
+	enc, err := tr.TenantDEKEncrypt(ctx, &transport.TenantDEKEncryptRequest{Plaintext: []byte("card")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var nre *transport.NilRequestError
+	if err := second(tr.TenantDEKRewrapKey(ctx, nil)); !errors.As(err, &nre) {
+		t.Errorf("rewrap key(nil): %v, want NilRequestError", err)
+	}
+	if err := second(tr.TenantDEKRewrapKey(ctx, &transport.TenantDEKRewrapKeyRequest{TenantID: "globex", Version: 1})); !errors.Is(err, dek.ErrCrossTenant) {
+		t.Errorf("cross-tenant rewrap key: %v, want dek.ErrCrossTenant", err)
+	}
+	req := &transport.TenantDEKRewrapKeyRequest{Version: 1}
+	if st, err := tr.TenantDEKRewrapKey(ctx, req); err != nil || st.TenantID != "acme" || st.CurrentVersion != 1 {
+		t.Fatalf("TenantDEKRewrapKey = %+v, %v; want acme's keyring at version 1", st, err)
+	}
+	var st *transport.TenantDEKStatusResponse
+	if err := tr.Request(ctx, "TenantDEKRewrapKey", req, &st); err != nil || st == nil || st.CurrentVersion != 1 {
+		t.Fatalf("Request(TenantDEKRewrapKey) = %+v, %v; want version 1", st, err)
+	}
+	dec, err := tr.TenantDEKDecrypt(ctx, &transport.TenantDEKDecryptRequest{Ciphertext: enc.Ciphertext})
+	if err != nil || string(dec.Plaintext) != "card" {
+		t.Fatalf("decrypt after the rewrap = %+v, %v; want the sealed value", dec, err)
 	}
 }
 

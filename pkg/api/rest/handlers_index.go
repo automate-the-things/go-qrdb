@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package rest
 
@@ -53,7 +52,16 @@ type indexQueryResponse struct {
 	Keys []string `json:"keys"`
 }
 
-// indexScanResponse is the JSON payload returned by GET /index/scan.
+// indexScanRequest is the JSON payload for POST /index/scan. Start and End are
+// pointers because an absent bound is open, while a present one, even empty, is
+// an explicit bound (go-qrdb#36).
+type indexScanRequest struct {
+	IndexName string  `json:"index_name"`
+	Start     *string `json:"start"`
+	End       *string `json:"end"`
+}
+
+// indexScanResponse is the JSON payload returned by POST /index/scan.
 type indexScanResponse struct {
 	Entries map[string][]string `json:"entries"`
 }
@@ -174,9 +182,9 @@ func (s *Server) handleIndexQuery(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, indexQueryResponse{Keys: stringKeys})
 }
 
-// handleIndexScan handles GET /index/scan -- returns entries in the specified
-// index within the value range [start, end).
-// Query parameters: index_name (required), start (required), end (required).
+// handleIndexScan handles POST /index/scan -- returns entries in the specified
+// index within the value range [start, end). The body carries index_name
+// (required) and the optional bounds start and end.
 func (s *Server) handleIndexScan(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	indexSvc := s.indexSvcFor(w, ctx)
@@ -187,33 +195,29 @@ func (s *Server) handleIndexScan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	q := r.URL.Query()
-
-	indexName := q.Get("index_name")
-	if indexName == "" {
+	var req indexScanRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, &ReadBodyError{Err: err})
+		return
+	}
+	if req.IndexName == "" {
 		writeErrorJSON(w, http.StatusBadRequest, &MissingParameterError{Param: "index_name"})
 		return
 	}
 
-	// An absent start/end query parameter is an OPEN bound (nil); a present one
-	// — even empty — is an explicit bound (go-qrdb#36). Distinguishing the two
-	// is what lets a one-sided range return its matches instead of an empty
-	// result.
+	// An absent bound stays nil, which the service reads as open; a present
+	// one, even empty, is a non-nil slice and so an explicit bound
+	// (go-qrdb#36). That is what lets a one-sided range return its matches
+	// instead of an empty result.
 	var start, end []byte
-	if q.Has("start") {
-		start = []byte(q.Get("start"))
-		if start == nil {
-			start = []byte{}
-		}
+	if req.Start != nil {
+		start = append([]byte{}, *req.Start...)
 	}
-	if q.Has("end") {
-		end = []byte(q.Get("end"))
-		if end == nil {
-			end = []byte{}
-		}
+	if req.End != nil {
+		end = append([]byte{}, *req.End...)
 	}
 
-	entries, err := indexSvc.Scan(ctx, indexName, start, end)
+	entries, err := indexSvc.Scan(ctx, req.IndexName, start, end)
 	if err != nil {
 		writeErrorJSON(w, mapHTTPError(err), err)
 		return

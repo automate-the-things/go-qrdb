@@ -1,23 +1,24 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package database
 
 import (
+	"fmt"
 	"strconv"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
 // SetLocalNode records the identity this node is known by in the cluster:
@@ -47,10 +48,38 @@ func (m *Manager) LocalNode() string {
 // held by: this one, for a database that is not raft-placed. A raft-placed
 // database -- backend raft, or any backend with a Raft config, whose shard
 // stores in it -- has none, since its placement names its replicas; neither
-// has a provisioned one, which every node creates and holds for itself.
+// has a provisioned one (provisioned), which every node creates and holds for
+// itself from its own configuration, so each node serves it.
+//
+// A provisioned object-storage database is the exception: its backend has a
+// single writer, so the first node to provision it records itself as the
+// owner and every other node provisioning the same name finds that record
+// held elsewhere (*placement.NotAReplicaError) rather than writing the same
+// provider namespace.
 func (m *Manager) ownerFor(cfg DatabaseConfig, provisioned bool) string {
-	if provisioned || cfg.Backend == BackendRaft || cfg.Raft != nil {
+	if cfg.Backend == BackendRaft || cfg.Raft != nil {
 		return ""
+	}
+	if provisioned && cfg.Backend != BackendObjstore {
+		return ""
+	}
+	// The system database lives on the replicated fallback store every node
+	// holds, whatever binding factory the node runs (one that is not a
+	// RecordBindingResolver says nothing about it): pinning it to the node
+	// that provisioned it first refuses it on every other node, which then
+	// cannot start.
+	if tenantid.IsSystem(cfg.TenantID) && cfg.Name == tenantid.System {
+		return ""
+	}
+	// A database the node's binding factory does not materialize in a store
+	// of its own (the system database, a tenant home, a database of a
+	// tenant the factory leaves to the fallback store) is served from the
+	// replicated fallback store, which every node holds: pinning it to the
+	// creating node would refuse it on every other replica.
+	if resolver, ok := m.factory.(RecordBindingResolver); ok {
+		if b, err := resolver.RecordBinding(cfg); err == nil && b == nil {
+			return ""
+		}
 	}
 	return m.LocalNode()
 }
@@ -82,6 +111,24 @@ func (m *Manager) ownerRefusal(key dbKey, meta DatabaseMeta) (*placement.NotARep
 		NodeID:   local,
 		Replicas: []placement.Replica{{NodeID: meta.OwnerNode, RaftAddr: meta.OwnerNode}},
 	}, true
+}
+
+// holdsInMemoryStore reports whether the node's binding factory materializes
+// cfg in a memory store of its own: the database's contents live only in
+// that open store, so it must not be closed to be reopened later.
+func (m *Manager) holdsInMemoryStore(cfg DatabaseConfig) (bool, error) {
+	resolver, ok := m.factory.(RecordBindingResolver)
+	if !ok {
+		// A factory with no bindings (EmbeddedBackendFactory) opens a
+		// memory database in an independent store of its own: an embedded
+		// one has no copy anywhere else either.
+		return cfg.Backend == BackendMemory && (cfg.Mode == "" || cfg.Mode == ModeEmbedded) && cfg.Raft == nil, nil
+	}
+	b, err := resolver.RecordBinding(cfg)
+	if err != nil {
+		return false, fmt.Errorf("database %q: resolve its binding: %w", cfg.Name, err)
+	}
+	return b != nil && b.Backend == BackendMemory, nil
 }
 
 // remoteInfo describes a database another node holds, from its catalog

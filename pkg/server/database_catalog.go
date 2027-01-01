@@ -1,20 +1,23 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package server
 
-import "github.com/jeremyhahn/go-qrdb/pkg/database"
+import (
+	"errors"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/database"
+)
 
 // managerCatalog adapts a database.Manager to the DatabaseCatalog interface so
 // the REST service registry can resolve any persisted database to a namespaced
@@ -34,8 +37,14 @@ func newManagerCatalog(manager *database.Manager) *managerCatalog {
 }
 
 // DatabaseExists reports whether a database with the given name exists and is
-// accessible to the given tenant.
-func (c *managerCatalog) DatabaseExists(tenantID, name string) bool {
+// accessible to the given tenant. Only *database.NotFoundError means it does
+// not; any other failure, such as a catalog read refused while the leader
+// changes, is returned as it is.
+func (c *managerCatalog) DatabaseExists(tenantID, name string) (bool, error) {
 	_, err := c.manager.GetOwned(name, tenantID)
-	return err == nil
+	var notFound *database.NotFoundError
+	if errors.As(err, &notFound) {
+		return false, nil
+	}
+	return err == nil, err
 }
