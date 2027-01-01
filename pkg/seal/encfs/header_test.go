@@ -18,8 +18,12 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/filesys"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 )
 
@@ -80,6 +84,46 @@ func TestHeader_RejectsUnsupportedVersion(t *testing.T) {
 	raw[offVersion] = 0xFF
 	if _, err := readHeader(bytes.NewReader(raw), b); !errors.Is(err, ErrUnsupportedVersion) {
 		t.Errorf("error = %v, want ErrUnsupportedVersion", err)
+	}
+}
+
+// TestHeader_PendingVersion1Refused cuts the header of a WAL and of a MANIFEST
+// whose Create never finished, and whose version byte is not the current one,
+// at every length that holds that byte. Every open refuses the file as it
+// refuses a finished one of that version, and leaves its bytes alone.
+func TestHeader_PendingVersion1Refused(t *testing.T) {
+	b := newFakeBarrier(t)
+	fsys := New(filesys.Default, b)
+	opens := map[string]func(string) (filesys.File, error){
+		"Open":          fsys.Open,
+		"OpenReadWrite": fsys.OpenReadWrite,
+	}
+	for _, name := range []string{"000007.log", "MANIFEST-000003"} {
+		for _, version := range []byte{1, headerVersion + 1} {
+			hdr := pendingHeaderBytes(t, b, name)
+			hdr[offVersion] = version
+			for cut := offVersion + 1; cut <= len(hdr); cut++ {
+				dir := t.TempDir()
+				path := filepath.Join(dir, name)
+				writeInRoot(t, dir, name, hdr[:cut])
+				for what, open := range opens {
+					f, err := open(path)
+					if err == nil {
+						_ = f.Close()
+					}
+					if !errors.Is(err, ErrUnsupportedVersion) {
+						t.Errorf("%s of %s, version %d, %d bytes: %v, want ErrUnsupportedVersion", what, name, version, cut, err)
+					}
+				}
+				got, err := fs.ReadFile(os.DirFS(dir), name)
+				if err != nil {
+					t.Fatalf("read the file back: %v", err)
+				}
+				if !bytes.Equal(got, hdr[:cut]) {
+					t.Errorf("%s, version %d, %d bytes: a refused open changed the file", name, version, cut)
+				}
+			}
+		}
 	}
 }
 
