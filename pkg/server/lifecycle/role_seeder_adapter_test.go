@@ -150,11 +150,11 @@ func TestRoleSeederAdapter_ProvisioningAfterACustomRoleAskedForItsBuiltInID(t *t
 	}
 }
 
-// TestCreateTenant_SeededRolesAreRemovedByDeleteTenant runs the seeder the
+// TestCreateTenant_SeedAndDeleteLeaveNoIdentityIndexKey runs the seeder the
 // way the node wires it, through CreateTenant: the roles are in the tenant's
 // own namespace and no id is claimed. DeleteTenant with the node's identity
-// teardown wiring removes them.
-func TestCreateTenant_SeededRolesAreRemovedByDeleteTenant(t *testing.T) {
+// teardown wiring retires the tenant and writes no identity index key either.
+func TestCreateTenant_SeedAndDeleteLeaveNoIdentityIndexKey(t *testing.T) {
 	ctx := context.Background()
 	shared := newGuardedMemKVStore()
 	strategy, err := seal.NewSoftwareStrategy(ctx, []byte("seeder-system-passphrase"))
@@ -194,7 +194,10 @@ func TestCreateTenant_SeededRolesAreRemovedByDeleteTenant(t *testing.T) {
 	if err := svc.DeleteTenant(ctx, "acme"); err != nil {
 		t.Fatalf("DeleteTenant: %v", err)
 	}
-	assertSeededNothing(t, shared, "acme")
+	if gone, err := svc.TenantTombstoned(ctx, "acme"); err != nil || !gone {
+		t.Fatalf("TenantTombstoned(acme) after the delete = %v, %v; want true", gone, err)
+	}
+	assertNoIdentityIndexKeys(t, shared)
 }
 
 // ---------------------------------------------------------------------------
