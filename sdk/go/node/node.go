@@ -6426,12 +6426,13 @@ func buildClusteredRaftConfigs(
 		cluster.ApplyTransportlessShardTuning(&shardCfg)
 	}
 
-	if transport {
+	if transport || cfg.ClusterJoin.Enabled {
 		// The Raft transport is the one socket an embedder cannot pre-bind:
 		// go-quicraft binds it itself, and every peer dials the advertised
 		// address, so a kernel-assigned port would be advertised as ":0".
 		// Refuse it rather than start a replica no peer can reach
-		// (go-qrdb#374).
+		// (go-qrdb#374). A node that signs joins has asked to be grown, so its
+		// ports are checked before it has a certificate.
 		for _, a := range [...]struct{ field, addr string }{
 			{"raft.raft_address", raftAddress},
 			{"raft.listen_address", listenAddress},

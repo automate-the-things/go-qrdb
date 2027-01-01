@@ -215,9 +215,9 @@ func TestInitializeNode_FounderTransport(t *testing.T) {
 }
 
 // TestInitializeNode_FounderSigningJoinsNeedsAFixedPort: a daemon alone in its
-// peer list that signs joins is refused on port 0 as a multi-node one is, and
-// before any host directory is created. One that signs none has no transport
-// there, so its port is never bound.
+// peer list that signs joins is refused on port 0 as a multi-node one is, with
+// or without a Raft certificate, and before any host directory is created. One
+// that signs none has no transport there, so its port is never bound.
 func TestInitializeNode_FounderSigningJoinsNeedsAFixedPort(t *testing.T) {
 	bundle, err := generateCATLS()
 	require.NoError(t, err)
@@ -233,10 +233,12 @@ func TestInitializeNode_FounderSigningJoinsNeedsAFixedPort(t *testing.T) {
 			f := singleNodeIdentityFlags(t, nil)
 			f.clusterJoinEnabled = true
 			tc.mutate(f)
-			_, err := initializeNode(context.Background(), f, bundle, nil, audit.FailClosed)
-			var zero *cluster.RaftPortZeroError
-			require.ErrorAs(t, err, &zero)
-			require.Equal(t, tc.field, zero.Field)
+			for _, material := range []*TLSBundle{bundle, nil} {
+				_, err := initializeNode(context.Background(), f, material, nil, audit.FailClosed)
+				var zero *cluster.RaftPortZeroError
+				require.ErrorAs(t, err, &zero)
+				require.Equal(t, tc.field, zero.Field)
+			}
 			_, statErr := os.Stat(filepath.Join(f.dataDir, "wal"))
 			require.ErrorIs(t, statErr, os.ErrNotExist)
 

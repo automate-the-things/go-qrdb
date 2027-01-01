@@ -112,8 +112,9 @@ func TestBuildClusteredRaftConfigs_FounderTransport(t *testing.T) {
 }
 
 // TestBuildClusteredRaftConfigs_FounderSigningJoinsNeedsAFixedPort: a founder
-// that signs joins is refused on port 0 as a multi-member node is. One that
-// signs none has no transport there, so its port is never bound.
+// that signs joins is refused on port 0 as a multi-member node is, also when it
+// holds no Raft certificate and so has no transport yet. One that signs none has
+// no transport there, so its port is never bound.
 func TestBuildClusteredRaftConfigs_FounderSigningJoinsNeedsAFixedPort(t *testing.T) {
 	der, _ := selfSignedIdentity(t)
 	mtls := &RaftMTLSConfig{Cert: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})}
@@ -127,10 +128,12 @@ func TestBuildClusteredRaftConfigs_FounderSigningJoinsNeedsAFixedPort(t *testing
 		requireTransport(t, cfg, mtls, false)
 
 		cfg.ClusterJoin.Enabled = true
-		_, _, _, err := buildClusteredRaftConfigs(cfg, singleMember(), mtls, nil)
-		var cfgErr *ConfigError
-		require.ErrorAs(t, err, &cfgErr)
-		require.Equal(t, tc.field, cfgErr.Field)
+		for _, material := range []*RaftMTLSConfig{mtls, nil} {
+			_, _, _, err := buildClusteredRaftConfigs(cfg, singleMember(), material, nil)
+			var cfgErr *ConfigError
+			require.ErrorAs(t, err, &cfgErr)
+			require.Equal(t, tc.field, cfgErr.Field)
+		}
 	}
 }
 
