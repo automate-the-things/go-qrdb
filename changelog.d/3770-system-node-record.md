@@ -9,7 +9,10 @@ Added:
   an approval it is needed besides `cluster:join_token`. An admission that does
   not say so records none, and a node cannot say it of itself. A node is recorded
   only once the cluster feature `system-node-record` is active, and an SDK sends
-  the mark only to a server that reports it. Each change is audited. The verb is on every transport: `POST /v1/cluster/members/system-node`,
+  the mark only to a server that reports it. Each change is audited with
+  its outcome, which is unknown when a write may or may not have been stored; a
+  node without an audit trail writes the events to its process log. The verb is
+  on every transport: `POST /v1/cluster/members/system-node`,
   `SetSystemNode` in gRPC, `admin.SetSystemNode` in QUIC, the
   `qrdb_set_system_node` tool, and `transport.SystemNodeSetter` in the Go SDK.
 - **Go API:** `transport.JoinRequestReviewer.ApproveJoinRequest` and

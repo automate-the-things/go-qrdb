@@ -445,7 +445,10 @@ func MintJoinToken(ctx context.Context, store kvstore.AtomicKVStore, trustDomain
 	key := joinTokenPrefix + digest
 	stored, err := store.PutIfAbsent(ctx, key, data)
 	if err != nil {
-		return "", time.Time{}, &JoinTokenStoreError{Op: "putifabsent", Detail: key, Err: err}
+		if !lostWriteStands(ctx, store, key, data, err) {
+			return "", time.Time{}, &JoinTokenStoreError{Op: "putifabsent", Detail: key, Err: err}
+		}
+		stored = true
 	}
 	if !stored {
 		return "", time.Time{}, &JoinTokenCollisionError{}

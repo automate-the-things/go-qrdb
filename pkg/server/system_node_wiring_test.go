@@ -14,8 +14,11 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
@@ -40,5 +43,25 @@ func TestNew_WiresTheSystemNodeControls(t *testing.T) {
 				t.Fatalf("mint with a down sink = %v; refused %t, want %t", err, got, refused)
 			}
 		})
+	}
+}
+
+// A node that is given no audit logger, as an embedded one may be, records the
+// act in its process log.
+func TestNew_SystemNodeIsRecordedWithoutAnAuditLogger(t *testing.T) {
+	var log bytes.Buffer
+	before := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&log, nil)))
+	admin := service.NewAdminService(nil, service.WithClusterJoinTokenStore(kvstore.NewMemoryKVStore(), "example.org"))
+	New(testConfig(t, false, false), newMockKVService(), admin)
+	_, _, err := admin.(service.ClusterJoinTokenMinter).MintJoinToken(context.Background(), "node-2", 0, true)
+	slog.SetDefault(before)
+	if err != nil {
+		t.Fatalf("MintJoinToken: %v", err)
+	}
+	for _, outcome := range []string{audit.OutcomePermitted, audit.OutcomeSuccess} {
+		if want := `"action":"cluster.system_node.join_token","outcome":"` + outcome + `"`; !strings.Contains(log.String(), want) {
+			t.Fatalf("the process log has no %s:\n%s", want, log.String())
+		}
 	}
 }

@@ -637,7 +637,16 @@ Each of the three is audited as an event of the system tenant with the
 principal, the node and the value: `cluster.system_node.join_token`,
 `cluster.system_node.join_approval` and `cluster.system_node.set`. The first
 event is written before the change, under `auth.audit_failure_policy`; the
-second tells its outcome.
+second tells its outcome:
+
+| `outcome` | The node, token or approval |
+|---|---|
+| `success` | is recorded with the value. A write whose reply was lost is read back, and counts when the record is there |
+| `failure:not-recorded` | is not: the request was refused, or the store proved that it wrote nothing |
+| `failure:outcome-unknown` | may be: the write failed without that proof, and the record was not there, or could not be read, afterwards. Say it again with the verb, or look the request up |
+
+A node without an audit trail, as an embedded one that is given no audit
+logger, writes the same events to its process log.
 
 | Transport | Binding |
 |---|---|
