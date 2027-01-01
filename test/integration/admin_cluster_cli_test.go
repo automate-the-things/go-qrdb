@@ -719,11 +719,12 @@ func testAdminSnapshotOverProtocol(t *testing.T, node *multiProtoNode, proto mul
 // node over proto -- in practice a follower of shard 1, so every change
 // is one the node forwards to the leader on the caller's behalf -- each
 // confirmed via `admin peers`: first
-// observerReplicaID, added as an OBSERVER (`admin member add-observer`) and
-// promoted to a voter (`admin member promote`) -- the success path, which
-// had no way to be exercised by CLI before add-observer existed -- then
-// newReplicaID, added as an ordinary voter and confirmed REFUSED promotion
-// ("not a committed observer").
+// observerReplicaID, added as an OBSERVER (`admin member add-observer`),
+// refused a vote until `admin member system-node` records its node, then
+// promoted to a voter (`admin member promote`); then newReplicaID, which
+// `admin member add` refuses until its node is recorded too, makes a voter
+// after that, and which is then confirmed REFUSED promotion ("not a committed
+// observer").
 //
 // Both cycles happen immediately after spare's removal, with no other Raft
 // traffic against shard 1 in between: go-quicraft stops a removed replica
@@ -759,7 +760,7 @@ func testAdminMemberLifecycleOverProtocol(t *testing.T, node *multiProtoNode, pr
 	// an observer has no voting member of its own until this cycle exists,
 	// so promote's success path had no way to be exercised by CLI before
 	// it (only the "not a committed observer" refusal below, against a
-	// replica a plain `member add` always votes). Reuses spare's
+	// replica `member add` made a voter). Reuses spare's
 	// freshly-freed address, in the same brief post-removal window the
 	// voter cycle below also depends on (see adminClusterSpareReplica).
 	observerSum := sha256.Sum256([]byte(fmt.Sprintf("throwaway-observer-%d", observerReplicaID)))
@@ -773,6 +774,13 @@ func testAdminMemberLifecycleOverProtocol(t *testing.T, node *multiProtoNode, pr
 	if !strings.Contains(addObserverOut, "OK") {
 		t.Fatalf("[%s] admin member add-observer: expected OK, got: %s", proto.name, addObserverOut)
 	}
+
+	// The node behind observerIdentity is not recorded as a system node, so
+	// promote refuses it a vote in shard 1 until the record says otherwise.
+	earlyPromoteOut, err := runCLIProtoRetryingAuthRefusal(t, node, proto, "admin", "member", "promote",
+		fmt.Sprintf("%d", observerReplicaID), "--shard-id", "1")
+	requireNoSystemVote(t, proto, "promote", earlyPromoteOut, err)
+	recordSystemNodeOverProtocol(t, node, proto, observerReplicaID)
 
 	promoteObserverOut, err := runCLIProtoRetryingAuthRefusal(t, node, proto, "admin", "member", "promote",
 		fmt.Sprintf("%d", observerReplicaID), "--shard-id", "1")
@@ -806,8 +814,21 @@ func testAdminMemberLifecycleOverProtocol(t *testing.T, node *multiProtoNode, pr
 	sum := sha256.Sum256([]byte(fmt.Sprintf("throwaway-replica-%d", newReplicaID)))
 	identity := "spki:" + hex.EncodeToString(sum[:])
 
-	out, err := runCLIProtoRetryingAuthRefusal(t, node, proto, "admin", "member", "add", spare.raftAddr,
-		"--shard-id", "1", "--replica-id", fmt.Sprintf("%d", newReplicaID), "--identity", identity)
+	memberVerb := func(verb string) (string, error) {
+		return runCLIProtoRetryingAuthRefusal(t, node, proto, "admin", "member", verb, spare.raftAddr,
+			"--shard-id", "1", "--replica-id", fmt.Sprintf("%d", newReplicaID), "--identity", identity)
+	}
+
+	// The system-node record names a key, not an address: the one made above
+	// for the same address gives this new key no vote.
+	out, err := memberVerb("add")
+	requireNoSystemVote(t, proto, "add", out, err)
+	if out, err = memberVerb("add-observer"); err != nil {
+		t.Fatalf("[%s] admin member add-observer (replica %d): %v\noutput: %s", proto.name, newReplicaID, err, out)
+	}
+	recordSystemNodeOverProtocol(t, node, proto, newReplicaID)
+
+	out, err = memberVerb("add")
 	if err != nil {
 		t.Fatalf("[%s] admin member add (replica %d): %v\noutput: %s", proto.name, newReplicaID, err, out)
 	}
@@ -820,8 +841,8 @@ func testAdminMemberLifecycleOverProtocol(t *testing.T, node *multiProtoNode, pr
 	}
 
 	// admin member promote refuses a replica that is a committed VOTER, not
-	// an observer: newReplicaID was just added by admin member add, which
-	// always votes (there is no observer-mode add yet). This proves the
+	// an observer: newReplicaID was just made a voter by admin member add.
+	// This proves the
 	// verb dispatches end-to-end on every protocol and that the typed
 	// refusal (service.MemberNotObserverError) reaches the CLI.
 	promoteOut, err := runCLIProtoRetryingAuthRefusal(t, node, proto, "admin", "member", "promote",
@@ -851,6 +872,16 @@ func testAdminMemberLifecycleOverProtocol(t *testing.T, node *multiProtoNode, pr
 	out, err = runCLIProto(t, node, proto, "admin", "member", "remove", "not-a-number", "--shard-id", "1")
 	if err == nil {
 		t.Fatalf("[%s] admin member remove (non-numeric replica ID) unexpectedly succeeded, output: %s", proto.name, out)
+	}
+}
+
+// recordSystemNodeOverProtocol records the node behind replicaID as a system
+// node through node over proto.
+func recordSystemNodeOverProtocol(t *testing.T, node *multiProtoNode, proto multiProtocol, replicaID uint64) {
+	t.Helper()
+	out, err := runCLIProtoRetryingAuthRefusal(t, node, proto, "admin", "member", "system-node", fmt.Sprintf("%d", replicaID))
+	if err != nil {
+		t.Fatalf("[%s] admin member system-node %d: %v\noutput: %s", proto.name, replicaID, err, out)
 	}
 }
 

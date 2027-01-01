@@ -17,6 +17,7 @@ package integration_test
 
 import (
 	"fmt"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -57,11 +58,34 @@ type growOptions struct {
 	joinerNamesFounder bool
 	// addNamesIdentity adds the joiner with --identity.
 	addNamesIdentity bool
+	// otherNode admits the joiner without recording it as a system node, so
+	// it is added as an observer.
+	otherNode bool
+}
+
+// grownPair is a founder and the node that joined it. The joiner is replica 2
+// of the system shard.
+type grownPair struct {
+	founder, joiner         *multiProtoNode
+	founderProc, joinerProc *exec.Cmd
+	// joinerAddr is the joiner's Raft address, joinerIdentity its member
+	// identity.
+	joinerAddr, joinerIdentity string
+	// restartJoiner starts the joiner again from its data directory.
+	restartJoiner func()
 }
 
 // growOneNodeFounder founds a cluster with one node, joins a second one to it
 // and requires that both serve each other's writes.
-func growOneNodeFounder(t *testing.T, opts growOptions) {
+func growOneNodeFounder(t *testing.T, opts growOptions) *grownPair {
+	t.Helper()
+	pair := growPair(t, opts)
+	pair.requireServesBothWays(t)
+	return pair
+}
+
+// growPair founds a cluster with one node and joins a second one to it.
+func growPair(t *testing.T, opts growOptions) *grownPair {
 	t.Helper()
 	bin := buildBinary(t)
 	cli := buildCLIBinary(t)
@@ -142,7 +166,7 @@ func growOneNodeFounder(t *testing.T, opts growOptions) {
 	// Its none barrier unseals itself at boot (docs/barrier-seal/cli.md), so
 	// the founder is awaited through the admin identity bound at init, not
 	// unsealed: the full server answers a certificate it never bound with 401.
-	startNode(t, bin, nodeArgs(0, grownPeers), "[fgrow-node1] ")
+	founderProc = startNode(t, bin, nodeArgs(0, grownPeers), "[fgrow-node1] ")
 	waitForHealthy(t, dataDirs[0], 60*time.Second)
 	waitForCLIProtoReady(t, founder, rest, 60*time.Second)
 	out, err := runCLIProto(t, founder, rest, "--output", "json", "barrier", "status")
@@ -159,8 +183,11 @@ func growOneNodeFounder(t *testing.T, opts growOptions) {
 
 	// --- Join the second node through the CLI -------------------------------
 	joinerAddr := listeners[1].raftAddr()
-	out, err = runCLIProto(t, founder, rest, "--output", "json",
-		"admin", "join-token", "mint", joinerAddr, "--ttl", "1h")
+	mintArgs := []string{"--output", "json", "admin", "join-token", "mint", joinerAddr, "--ttl", "1h"}
+	if !opts.otherNode {
+		mintArgs = append(mintArgs, "--system-node")
+	}
+	out, err = runCLIProto(t, founder, rest, mintArgs...)
 	if err != nil {
 		t.Fatalf("admin join-token mint %s: %v\noutput: %s", joinerAddr, err, out)
 	}
@@ -176,7 +203,7 @@ func growOneNodeFounder(t *testing.T, opts growOptions) {
 	if opts.joinerNamesFounder {
 		joinerArgs = append(joinerArgs, "--member-identities", fmt.Sprintf("1=%s", founderIdentity))
 	}
-	startNode(t, bin, joinerArgs, "[fgrow-node2] ")
+	joinerProc := startNode(t, bin, joinerArgs, "[fgrow-node2] ")
 	joinerLeaf := filepath.Join(dataDirs[1], "node-cert.pem")
 	waitForFile(t, joinerLeaf, 30*time.Second)
 	joinerIdentity, _ := nodeIdentityAndPin(t, joinerLeaf)
@@ -187,21 +214,45 @@ func growOneNodeFounder(t *testing.T, opts growOptions) {
 	if opts.addNamesIdentity {
 		addArgs = append(addArgs, "--identity", joinerIdentity)
 	}
-	out, err = runMemberAddWhenAdvertised(t, founder, rest, addArgs...)
+	addVerb := "add"
+	if opts.otherNode {
+		addVerb = "add-observer"
+		for _, proto := range multiProtocols {
+			out, err = runMemberAddWhenAdvertised(t, founder, proto, addArgs...)
+			requireNoSystemVote(t, proto, "add", out, err)
+		}
+	}
+	out, err = runMemberVerbWhenAdvertised(t, founder, rest, addVerb, addArgs...)
 	if err != nil {
-		t.Fatalf("admin member add %s: %v\noutput: %s", joinerAddr, err, out)
+		t.Fatalf("admin member %s %s: %v\noutput: %s", addVerb, joinerAddr, err, out)
 	}
 	pollUntilSealedListenerUp(t, cli, sealedArgs(1), 30*time.Second)
 	bootAdminIdentityVia(t, cli, sealedArgs(1), soPin, userPin, filepath.Join(t.TempDir(), "admin-cert.pem"), "", "",
 		append([]string{"--admin-cert", adminCertPath, "--barrier-strategy", "none"}, systemSOCertArgs(t, founderInit)...)...)
 	waitForHealthy(t, dataDirs[1], 60*time.Second)
 
-	// --- Both members elect one leader and serve each other's writes -------
-	// A write commits only through an elected leader with a quorum of both
-	// members, so a put that succeeds is the leader assertion.
 	joiner := nodeFor(1)
 	waitForCLIProtoReady(t, joiner, rest, 60*time.Second)
+	pair := &grownPair{
+		founder: founder, joiner: joiner,
+		founderProc: founderProc, joinerProc: joinerProc,
+		joinerAddr: joinerAddr, joinerIdentity: joinerIdentity,
+	}
+	pair.restartJoiner = func() {
+		t.Helper()
+		pair.joinerProc = startNode(t, bin, nodeArgs(1, grownPeers), "[fgrow-node2] ")
+		waitForHealthy(t, dataDirs[1], 60*time.Second)
+		waitForCLIProtoReady(t, joiner, rest, 60*time.Second)
+	}
+	return pair
+}
 
+// requireServesBothWays requires that each node reads back what the other one
+// wrote. With two voters a write commits only through an elected leader with a
+// quorum of both, so a put that succeeds is the leader assertion.
+func (p *grownPair) requireServesBothWays(t *testing.T) {
+	t.Helper()
+	founder, joiner, rest := p.founder, p.joiner, multiProtocols[0]
 	readsBack := func(node *multiProtoNode, key, want string) bool {
 		return pollUntil(30*time.Second, 200*time.Millisecond, func() bool {
 			out, err := runCLIProto(t, node, rest, "kv", "get", key)
@@ -221,5 +272,98 @@ func growOneNodeFounder(t *testing.T, opts growOptions) {
 	}
 	if !readsBack(founder, "fgrow/after", "grown") {
 		t.Fatal("the joined node's write never read back on the founder")
+	}
+}
+
+// systemVoteRefusal is the text of the refusal a node that is not recorded as
+// a system node gets when a change would give it a vote in the system shard.
+const systemVoteRefusal = "not recorded as a system node"
+
+// requireNoSystemVote requires that a change asked for over proto was refused
+// for want of the system-node record, and that the refusal names the verb that
+// admits the node without a vote.
+func requireNoSystemVote(t *testing.T, proto multiProtocol, verb, out string, err error) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("[%s] admin member %s gave a node that is no system node a vote, output: %s", proto.name, verb, out)
+	}
+	for _, want := range []string{systemVoteRefusal, "member add-observer"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("[%s] admin member %s: %v, output %q; want it to contain %q", proto.name, verb, err, out, want)
+		}
+	}
+}
+
+// TestCluster_OtherNodeNeverVotes: a node that joined without the system-node
+// record gets no vote in the system shard from `member add` or `member
+// promote`, over any transport. It follows as an observer that no majority
+// needs: the founder commits with it stopped. Recorded as a system node, it is
+// promoted.
+func TestCluster_OtherNodeNeverVotes(t *testing.T) {
+	pair := growPair(t, growOptions{joinerNamesFounder: true, addNamesIdentity: true, otherNode: true})
+	pair.requireServesBothWays(t)
+	rest := multiProtocols[0]
+
+	// promote answers a voter "not a committed observer", so this refusal also
+	// shows that replica 2 is an observer still.
+	for _, proto := range multiProtocols {
+		for _, node := range []*multiProtoNode{pair.founder, pair.joiner} {
+			out, err := runCLIProtoRetryingAuthRefusal(t, node, proto, "admin", "member", "promote", "2", "--shard-id", "1")
+			requireNoSystemVote(t, proto, "promote", out, err)
+			out, err = runMemberAddWhenAdvertised(t, node, proto, pair.joinerAddr,
+				"--shard-id", "1", "--replica-id", "2", "--identity", pair.joinerIdentity)
+			requireNoSystemVote(t, proto, "add", out, err)
+		}
+	}
+	// Dynamic membership removes a departed node only if the peers list it, so
+	// the list holds an observer too.
+	if !adminPeersContainsReplica(t, pair.founder, rest, 2) {
+		t.Fatal("admin peers does not list the observer, replica 2")
+	}
+
+	stopNode(t, pair.joinerProc, 15*time.Second)
+	if out, err := runCLIProto(t, pair.founder, rest, "kv", "put", "fgrow/alone", "founder-only"); err != nil {
+		t.Fatalf("kv put on the founder with the observer stopped: %v\noutput: %s", err, out)
+	}
+	pair.restartJoiner()
+
+	if out, err := runCLIProtoRetryingAuthRefusal(t, pair.founder, rest, "admin", "member", "system-node", "2"); err != nil {
+		t.Fatalf("admin member system-node 2: %v\noutput: %s", err, out)
+	}
+	if out, err := runCLIProtoRetryingAuthRefusal(t, pair.founder, rest, "admin", "member", "promote", "2", "--shard-id", "1"); err != nil {
+		t.Fatalf("admin member promote of the recorded system node: %v\noutput: %s", err, out)
+	}
+	out, err := runCLIProtoRetryingAuthRefusal(t, pair.founder, rest, "admin", "member", "promote", "2", "--shard-id", "1")
+	if err == nil || !strings.Contains(out, "not a committed observer") {
+		t.Fatalf("a second promote of replica 2: %v, output %q; want the refusal of a voter", err, out)
+	}
+}
+
+// TestCluster_ObserverServesRoutingFromItsCopy: a node that is no system node
+// holds a copy of the system shard without a vote, and routes by it: a request
+// for a database another node holds reaches that node, over every transport.
+func TestCluster_ObserverServesRoutingFromItsCopy(t *testing.T) {
+	pair := growPair(t, growOptions{joinerNamesFounder: true, addNamesIdentity: true, otherNode: true})
+	rest := multiProtocols[0]
+	const db = "held-by-the-founder"
+	if out, err := runCLIProto(t, pair.founder, rest, "database", "create", db, "--backend", "pebble"); err != nil {
+		t.Fatalf("database create %s on the founder: %v\noutput: %s", db, err, out)
+	}
+	for _, proto := range multiProtocols {
+		key, value := "routed-"+proto.name, "through-the-observer-"+proto.name
+		var out string
+		var err error
+		if !pollUntil(30*time.Second, 200*time.Millisecond, func() bool {
+			out, err = runCLIProto(t, pair.joiner, proto, "--database", db, "kv", "put", key, value)
+			return err == nil
+		}) {
+			t.Fatalf("[%s] kv put to %s through the observer: %v\noutput: %s", proto.name, db, err, out)
+		}
+		for _, node := range []*multiProtoNode{pair.joiner, pair.founder} {
+			out, err = runCLIProto(t, node, proto, "--database", db, "kv", "get", key)
+			if err != nil || !strings.Contains(out, value) {
+				t.Fatalf("[%s] kv get %s from %s = %v, output %q; want %q", proto.name, key, db, err, out, value)
+			}
+		}
 	}
 }

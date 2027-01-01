@@ -980,14 +980,15 @@ func startSelfIssuedCAFoundersOn(t *testing.T, bins [3]string, sm string) *sicac
 // the CLI: a join token minted for its Raft address (never a label -- see
 // TestCluster_JoinThroughSurvivingMemberAfterCAGeneratorRemoved), then a
 // qrdbd started with --join that fetches the anchor and enrolls over the
-// founder's SPKI-pinned admin URL. Its output also goes to tee.
+// founder's SPKI-pinned admin URL. The token records the node as a system
+// node, since admitJoiner adds it as a voter. Its output also goes to tee.
 func (c *sicacCluster) startJoiner(tee ...io.Writer) {
 	t := c.t
 	t.Helper()
 	const joiner = 2
 	joinerAddr := c.listeners[joiner].raftAddr()
 	out, err := runCLIProto(t, c.nodes[0], multiProtocols[0], "--output", "json",
-		"admin", "join-token", "mint", joinerAddr, "--ttl", "1h")
+		"admin", "join-token", "mint", joinerAddr, "--ttl", "1h", "--system-node")
 	if err != nil {
 		t.Fatalf("startJoiner: admin join-token mint %s: %v\noutput: %s", joinerAddr, err, out)
 	}
@@ -1054,7 +1055,14 @@ const memberAddUnannouncedCandidateRefusal = "announces its release"
 // outcome at once.
 func runMemberAddWhenAdvertised(t *testing.T, node *multiProtoNode, proto multiProtocol, args ...string) (string, error) {
 	t.Helper()
-	cmd := append([]string{"admin", "member", "add"}, args...)
+	return runMemberVerbWhenAdvertised(t, node, proto, "add", args...)
+}
+
+// runMemberVerbWhenAdvertised is runMemberAddWhenAdvertised for either verb
+// that adds a replica: "add" or "add-observer".
+func runMemberVerbWhenAdvertised(t *testing.T, node *multiProtoNode, proto multiProtocol, verb string, args ...string) (string, error) {
+	t.Helper()
+	cmd := append([]string{"admin", "member", verb}, args...)
 	var out string
 	var err error
 	pollUntil(12*featuregate.DefaultRefreshInterval, featuregate.DefaultRefreshInterval/5, func() bool {
