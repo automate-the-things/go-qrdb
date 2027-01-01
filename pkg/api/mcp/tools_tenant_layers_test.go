@@ -124,3 +124,26 @@ func TestTenantInfoToJSON_PlanAndWhatIsNotEnforced(t *testing.T) {
 		t.Errorf("plan request = %+v", r)
 	}
 }
+
+// TestTenantInfoToJSON_NoReservations: what the layers above hold for resources
+// they are creating is bookkeeping of the record, and no tool returns it.
+func TestTenantInfoToJSON_NoReservations(t *testing.T) {
+	var info tenant.TenantInfo
+	if err := json.Unmarshal([]byte(`{"id":"acme","reservations":[{"kind":"quicbaas.unit","id":"u-1","state":"open","amounts":{"quicbaas.units":1}}]}`), &info); err != nil {
+		t.Fatal(err)
+	}
+	if len(info.Reservations) != 1 {
+		t.Fatalf("the record has %d reservations, want 1", len(info.Reservations))
+	}
+	raw, err := json.Marshal(tenantInfoToJSON(&info))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if reservations, returned := got["reservations"]; returned {
+		t.Errorf("reservations = %v, want none returned", reservations)
+	}
+}
