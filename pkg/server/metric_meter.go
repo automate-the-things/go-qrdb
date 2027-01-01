@@ -140,7 +140,16 @@ func (r *restServiceRegistry) countTenantMetrics(ctx context.Context, tenantID s
 			}
 		}
 	}
+	isolation, _, err := r.resolveTenant(tenantID)
+	if err != nil {
+		return 0, err
+	}
 	for _, db := range append([]string{"", r.sqlDefaultDB}, r.dbReg.List()...) {
+		if db == "" && isolation == tenant.IsolationRaft {
+			// Each database of a raft tenant is a shard placed by its name;
+			// the empty name, the default database elsewhere, is none of them.
+			continue
+		}
 		if err := count(db, false); err != nil {
 			return 0, err
 		}
