@@ -498,8 +498,20 @@ func TestCompactPrefix_AfterAReloadedFloorOfTheKeySpelledLikeThePrefix(t *testin
 				if err != nil {
 					t.Fatal(err)
 				}
-				if kept := change != nil; kept != (rev > revision) {
-					t.Errorf("change-log entry %d of the longer key kept = %v, want %v", rev, kept, rev > revision)
+				// The live entry keeps its own, marked as no change to replay.
+				want := rev > revision || rev == live
+				if kept := change != nil; kept != want {
+					t.Errorf("change-log entry %d of the longer key kept = %v, want %v", rev, kept, want)
+				}
+				if change == nil {
+					continue
+				}
+				rec, err := DecodeChangeRecord(change)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if retained := rec.EventType == changeRetained; retained != (rev == live) {
+					t.Errorf("change-log entry %d of the longer key marked retained = %v, want %v", rev, retained, rev == live)
 				}
 			}
 			if floor := s.CompactedRevisionForKey(longer); floor != revision {
