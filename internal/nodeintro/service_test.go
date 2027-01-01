@@ -448,6 +448,25 @@ func TestIntroduction_OtherIdentityRefusedAndAudited(t *testing.T) {
 	})
 }
 
+// TestIntroduction_RefusalWithoutAnAuditLog: a node without an audit log does
+// not pass off an unrecorded refusal as a recorded one.
+func TestIntroduction_RefusalWithoutAnAuditLog(t *testing.T) {
+	for policy, want := range map[audit.FailurePolicy]int{
+		audit.FailClosed: http.StatusServiceUnavailable,
+		audit.FailOpen:   http.StatusForbidden,
+	} {
+		t.Run(policy.String(), func(t *testing.T) {
+			f := newFixture(t)
+			f.cfg.Audit, f.cfg.AuditPolicy = nil, policy
+			stranger := f.ca.issueNode(t, addrThree)
+			wantStatus(t, introduce(t, f.service(t), &stranger, intro(3, addrThree)), want)
+			if n := f.adverts.len(); n != 0 {
+				t.Fatalf("%d advertisements written", n)
+			}
+		})
+	}
+}
+
 // TestIntroduction_MemberIsNotAdvertised: a member publishes its own
 // advertisement, which an introduction must not replace.
 func TestIntroduction_MemberIsNotAdvertised(t *testing.T) {

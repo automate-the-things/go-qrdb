@@ -76,7 +76,9 @@ type Config struct {
 	Ledger cluster.IdentityLedger
 	// Advertiser publishes the advertisement of a node that agrees with it.
 	Advertiser Advertiser
-	// Audit records every refused introduction under AuditPolicy.
+	// Audit records every refused introduction under AuditPolicy. A node
+	// without an audit log cannot record one: it answers as AuditPolicy says
+	// for a record that was not written.
 	Audit       audit.AuditLogger
 	AuditPolicy audit.FailurePolicy
 	// Logger receives the service's logs; nil is slog.Default.
@@ -252,6 +254,12 @@ func (s *Service) refuseIdentity(w http.ResponseWriter, r *http.Request, node sp
 		slog.Uint64("replica_id", in.ReplicaID),
 		slog.String("address", in.Address),
 		slog.String("reason", reason))
+	if s.cfg.Audit == nil && s.cfg.AuditPolicy != audit.FailOpen {
+		s.cfg.Logger.Error("the refusal is not recorded: this node has no audit log",
+			slog.String("node", node.String()), slog.String("policy", s.cfg.AuditPolicy.String()))
+		refuse(w, http.StatusServiceUnavailable, "the refusal could not be recorded")
+		return
+	}
 	err = audit.EmitGated(r.Context(), s.cfg.Audit, auditComponent, s.cfg.AuditPolicy, audit.AuditEvent{
 		Actor:    node.String(),
 		Resource: "cluster:member:" + strconv.FormatUint(in.ReplicaID, 10),
