@@ -16,6 +16,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
@@ -113,11 +114,12 @@ func (g *keyOrderGroup) wantMembersAt(want int, when string) {
 }
 
 // TestPebbleStateMachine_IndexKeyOrder_MixedVersionGroup: while one member of
-// the group runs a binary from before index-key-order, a create through the
-// index service is proposed without KeyOrder, so no member writes the new
-// encoding; once every member supports the feature the next create carries
-// KeyOrder and every member rebuilds the index in the new encoding. The
-// members' state hashes agree before and after.
+// the group runs a binary from before index-key-order, a create of a new
+// name through the index service is refused with *feature.NotActiveError and
+// proposes nothing, so no member writes the new encoding; an index an earlier
+// release created stays in the encoding it has. Once every member supports the
+// feature the next create carries KeyOrder and every member rebuilds that
+// index in the new encoding. The members' state hashes agree before and after.
 func TestPebbleStateMachine_IndexKeyOrder_MixedVersionGroup(t *testing.T) {
 	g := &keyOrderGroup{t: t, upgraded: []bool{true, true, false}}
 	for range g.upgraded {
@@ -131,23 +133,28 @@ func TestPebbleStateMachine_IndexKeyOrder_MixedVersionGroup(t *testing.T) {
 		g.apply(sm.Entry{Cmd: mustEncode(kv.EncodePut([]byte(fmt.Sprintf("doc/%d", i)), body))})
 	}
 	svc := service.NewIndexService(g, 1)
-	create := func() {
-		t.Helper()
-		if err := svc.CreateIndex(context.Background(), "by_n", "n", service.IndexConfig{CaseSensitive: true}); err != nil {
-			t.Fatalf("CreateIndex: %v", err)
-		}
+	create := func() error {
+		return svc.CreateIndex(context.Background(), "by_n", "n", service.IndexConfig{CaseSensitive: true})
 	}
 
-	create()
-	if last := g.proposed[len(g.proposed)-1]; last.KeyOrder {
-		t.Fatal("a create was proposed with KeyOrder before every member supports index-key-order")
+	var inactive *feature.NotActiveError
+	if err := create(); !errors.As(err, &inactive) {
+		t.Fatalf("CreateIndex before every member supports index-key-order = %v, want *feature.NotActiveError", err)
 	}
+	if len(g.proposed) != 0 {
+		t.Fatalf("the refused create proposed %d commands, want none", len(g.proposed))
+	}
+
+	// The create an earlier release's leader proposes: no KeyOrder.
+	g.apply(sm.Entry{Cmd: createCmd("by_n", "n", protocol.IndexCreateOptions{})})
 	g.wantMembersAt(0, "before the feature is active")
 
 	g.upgraded[2] = true
-	create()
-	if last := g.proposed[len(g.proposed)-1]; !last.KeyOrder {
-		t.Fatal("a create was proposed without KeyOrder after every member supports index-key-order")
+	if err := create(); err != nil {
+		t.Fatalf("CreateIndex once every member supports index-key-order: %v", err)
+	}
+	if len(g.proposed) != 1 || !g.proposed[0].KeyOrder {
+		t.Fatalf("proposed creates = %+v, want one with KeyOrder", g.proposed)
 	}
 	g.wantMembersAt(index.TextEncodingVersion, "after the feature is active")
 }
