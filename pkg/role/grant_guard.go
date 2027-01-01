@@ -107,9 +107,15 @@ func (g *grantGuard) UpdateRole(ctx context.Context, req *UpdateRoleRequest) (*R
 // (auth.ErrUnauthorized) is returned as it is, so a transient fault is not
 // reported as a denial and nothing is granted either way.
 //
-// A nil authz (no RBAC) or a context with no principal (system work, see
-// NewGrantGuard) grants without a check.
+// A permission reserved for a service principal is refused first, with
+// *ReservedPermissionError, whoever the caller is and whatever it holds.
+//
+// Beyond that, a nil authz (no RBAC) or a context with no principal (system
+// work, see NewGrantGuard) grants without a check.
 func ValidateGrantable(ctx context.Context, authz auth.Authorizer, tenantID string, perms []permission.Permission) error {
+	if err := refuseReserved(perms); err != nil {
+		return err
+	}
 	identity := auth.IdentityFromContext(ctx)
 	if authz == nil || identity == nil || len(perms) == 0 {
 		return nil
