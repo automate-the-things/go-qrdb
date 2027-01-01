@@ -90,7 +90,7 @@ func (g fixedGates) FeatureEnabled(_ uint64, f feature.Feature) bool { return g[
 
 func TestVectorIVFPQ_RefusedUntilActive(t *testing.T) {
 	ctx := context.Background()
-	gates := fixedGates{}
+	gates := fixedGates{featuregate.VectorData: true}
 	svc, err := NewVectorService(vector.NewMemoryVectorStorage(), newVecTestLogger(), WithFeatureGates(gates))
 	require.NoError(t, err)
 	create := func(name, metric string) error {
