@@ -15,12 +15,15 @@ package node
 
 import (
 	"context"
+	"crypto/tls"
 	"crypto/x509"
 	"log/slog"
+	"slices"
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
 
+	"github.com/jeremyhahn/go-qrdb/internal/nodeintro"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
@@ -51,6 +54,63 @@ func (n *Node) nodeServiceOptions(svcNode *lifecycle.Node, cfg *qrdbconfig.Confi
 		c.Revocation = authMW.RevocationChecker()
 	}
 	return lifecycle.NodeServiceOptions(c)
+}
+
+// nodeWireTrust is the client trust of the listeners the server provisions
+// from a ceremony CA. Their certificate names a host and no node, which a
+// waiting node does not accept as a member's. So on a handshake that offers the
+// node-to-node service and nothing else, the listener presents the certificate
+// this node has in the cluster; every other handshake is the pool's alone.
+type nodeWireTrust struct {
+	server.TLSClientTrust
+	identity tls.Certificate
+}
+
+// Wire implements server.TLSClientTrust.
+func (t nodeWireTrust) Wire(cfg *tls.Config) {
+	t.TLSClientTrust.Wire(cfg)
+	trusted := cfg.GetConfigForClient
+	cfg.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+		base := cfg
+		if trusted != nil {
+			got, err := trusted(hello)
+			if err != nil {
+				return nil, err
+			}
+			if got != nil {
+				base = got
+			}
+		}
+		if !offersOnlyNodeWire(hello.SupportedProtos) {
+			return base, nil
+		}
+		own := base.Clone()
+		own.Certificates = []tls.Certificate{t.identity}
+		own.GetCertificate = nil
+		return own, nil
+	}
+}
+
+// offersOnlyNodeWire reports whether protos, what a handshake offers, are wire
+// versions of the node-to-node service.
+func offersOnlyNodeWire(protos []string) bool {
+	return len(protos) != 0 && !slices.ContainsFunc(protos, func(p string) bool {
+		return !slices.Contains(nodeintro.Protocols, p)
+	})
+}
+
+// autoTLSTrust is the client trust of the listeners the server provisions
+// itself: pool and, on a node with a usable cluster identity, that identity for
+// the node-to-node service.
+func (n *Node) autoTLSTrust(pool server.TLSClientTrust) server.TLSClientTrust {
+	identity, err := lifecycle.NodeIdentity(n.clusterIdentity)
+	if err != nil {
+		n.logger.Warn("no waiting node can introduce itself here: no usable node identity", slog.Any("error", err))
+	}
+	if err != nil || identity == nil {
+		return pool
+	}
+	return nodeWireTrust{TLSClientTrust: pool, identity: *identity}
 }
 
 // introduceWaitingNode introduces a node built with raft.join to the members

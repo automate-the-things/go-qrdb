@@ -123,8 +123,11 @@ through `lifecycle.NodeServiceOptions` and `lifecycle.IntroduceWaitingNode`.
   read is refused with 503, also while the barrier is sealed.
 - The waiting node checks the member the same way: the server certificate must
   chain to the cluster CA, match the host name and carry a node SPIFFE ID of the
-  trust domain that the node's own certificate names. A member whose REST
-  listener serves another certificate gets no introduction.
+  trust domain that the node's own certificate names. An embedded node that
+  provisions its listeners from a ceremony CA presents its cluster certificate
+  on a handshake that offers the service's wire versions only, and its listener
+  certificate on every other. A member whose operator gave the REST listener a
+  certificate without a node SPIFFE ID gets no introduction.
 - The identity compared with the join ledger is always the certificate's. The
   request body is what the node says of itself, and proves nothing.
 - The advertisement goes through `joinadvertise.Advertiser.AdvertiseJoiner`, as

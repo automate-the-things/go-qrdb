@@ -5438,13 +5438,15 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 	// instead) hands the pool to the server, which wires it onto every
 	// configuration it auto-provisions (server.WithAutoTLSClientTrust), so
 	// that listener requests and verifies a node's client certificate the
-	// same way -- a key delivery from the leader needs it.
+	// same way -- a key delivery from the leader needs it. To a waiting node
+	// those listeners present this node's certificate in the cluster
+	// (nodeWireTrust).
 	tlsCfg := server.ResolveTLSConfig(allOpts...)
 	switch {
 	case tlsCfg != nil:
 		pool.Wire(tlsCfg)
 	case server.ResolveCryptoOptions(allOpts...).CeremonyCA != nil:
-		allOpts = append(allOpts, server.WithAutoTLSClientTrust(pool))
+		allOpts = append(allOpts, server.WithAutoTLSClientTrust(n.autoTLSTrust(pool)))
 	}
 	if tlsCfg != nil || server.ResolveCryptoOptions(allOpts...).CeremonyCA != nil {
 		// The pool the configuration now verifies through is the one every

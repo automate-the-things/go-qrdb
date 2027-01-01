@@ -106,9 +106,14 @@ func NewClient(identity tls.Certificate, roots *x509.CertPool) *Client {
 	transport := &http.Transport{
 		TLSClientConfig: &tls.Config{
 			MinVersion:   tls.VersionTLS13,
-			Certificates: []tls.Certificate{identity},
-			RootCAs:      roots,
-			NextProtos:   slices.Clone(Protocols),
+			// Presented whatever issuers the member names: a listener
+			// names only its static client CAs, and verifies a node's
+			// certificate against the cluster CA all the same.
+			GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+				return &identity, nil
+			},
+			RootCAs:    roots,
+			NextProtos: slices.Clone(Protocols),
 			VerifyConnection: func(cs tls.ConnectionState) error {
 				if identityErr != nil {
 					return fmt.Errorf("nodeintro: this node's certificate: %w", identityErr)

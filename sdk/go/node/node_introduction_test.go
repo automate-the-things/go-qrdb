@@ -18,10 +18,12 @@ package node
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -29,12 +31,14 @@ import (
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 
+	"github.com/jeremyhahn/go-qrdb/internal/nodeintro"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/spiffe"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/joinadvertise"
+	"github.com/jeremyhahn/go-qrdb/pkg/release"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
@@ -165,6 +169,74 @@ func TestClusteredNode_WaitingNodeStaysAddable(t *testing.T) {
 		}
 		return err
 	})
+}
+
+// TestClusteredNode_AutoProvisionedListener_AnswersAWaitingNode: a member whose
+// listeners are provisioned from a ceremony CA, whose certificates name no node,
+// answers a waiting node under the certificate it has in the cluster, and its
+// other clients under the provisioned one.
+func TestClusteredNode_AutoProvisionedListener_AnswersAWaitingNode(t *testing.T) {
+	ca, replicas := newFormationReplicas(t, 2)
+	issued := make([]tls.Certificate, len(replicas))
+	pki := t.TempDir()
+	for i, r := range replicas {
+		name := fmt.Sprintf("auto-%d", r.id)
+		kp, err := ca.Issue(filepath.Join(pki, name), qrdbdharness.WithSubject(name, "raft"), qrdbdharness.WithServerAuth(),
+			qrdbdharness.WithURISAN(spiffe.NodeURI(qrdbconfig.DefaultClusterTrustDomain, r.addr)))
+		if err != nil {
+			t.Fatalf("Issue(%s): %v", name, err)
+		}
+		replicas[i].cert = kp
+		if issued[i], err = kp.TLSCertificate(); err != nil {
+			t.Fatalf("TLSCertificate: %v", err)
+		}
+	}
+	member, waiting := replicas[0], replicas[1]
+	cfg := formationConfig(t, member, "")
+	cfg.Seal.Enabled = true
+	cfg.Seal.Strategy = "none"
+	cfg.Protocols.REST = true
+	cfg.Server.Host = "127.0.0.1"
+	cfg.Server.AdminPort = freeTCPPort(t)
+	// The node has no audit log, and its refusal is what the test reads.
+	cfg.Auth.AuditFailurePolicy = audit.FailOpen.String()
+	ctx, cancel := context.WithTimeout(context.Background(), clusterFormationBudget)
+	defer cancel()
+	ceremonyCA := testCeremonyCA(t)
+	n, err := NewClusteredNode(ctx, cfg, map[uint64]string{member.id: member.addr},
+		[]server.ServerOption{server.WithCeremonyCA(ceremonyCA)},
+		WithRaftMTLS(&RaftMTLSConfig{CACert: mustReadCAPEM(t, ca), Cert: member.cert.CertPEM, Key: member.cert.KeyPEM}))
+	if err != nil {
+		t.Fatalf("NewClusteredNode: %v", err)
+	}
+	t.Cleanup(func() { _ = n.Close() })
+
+	addr := fmt.Sprintf("127.0.0.1:%d", cfg.Server.AdminPort)
+	client := nodeintro.NewClient(issued[1], ca.Pool)
+	if answer, err := client.Formation(ctx, "https://"+addr); err != nil || !answer.InCluster {
+		t.Errorf("Formation = %+v, %v; want that the member is in a cluster", answer, err)
+	}
+	// The cluster has not admitted the node, so the answer is a decision.
+	var refused *nodeintro.StatusError
+	_, err = client.Introduce(ctx, "https://"+addr, nodeintro.Introduction{ReplicaID: waiting.id, Address: waiting.addr, ReleaseVersion: release.Version()})
+	if !errors.As(err, &refused) || refused.Status != http.StatusForbidden {
+		t.Errorf("Introduce of a node nobody admitted = %v, want status 403", err)
+	}
+
+	root, err := ceremonyCA.CACertificate(ctx)
+	if err != nil {
+		t.Fatalf("CACertificate: %v", err)
+	}
+	pool := x509.NewCertPool()
+	pool.AddCert(root)
+	for _, protos := range [][]string{nil, {"h2", "http/1.1"}, {"http/1.1", nodeintro.ProtocolV1}} {
+		conn, err := tls.Dial("tcp", addr, &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: pool, NextProtos: protos})
+		if err != nil {
+			t.Errorf("a client offering %q = %v, want the provisioned certificate", protos, err)
+			continue
+		}
+		_ = conn.Close()
+	}
 }
 
 // bootServingFounders boots the founders of a cluster, each serving REST under
