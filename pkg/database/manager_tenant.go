@@ -188,7 +188,8 @@ func (m *Manager) followTenant(ctx context.Context, cat Catalog, tenantID string
 // settings clock loaded before meta was read: a record that a settings update
 // on this node, or another reader, overtook is read again rather than put back
 // over the newer settings (settleRecord). A record that cannot be read again
-// is the error returned, with db as it was.
+// is the error returned, with db's settings as they were; the drop fence of
+// the record that was read last is set all the same.
 // It reports whether db was handed to release, so a caller resolving the name
 // goes back through Open. A release that had to keep the obsolete entry is
 // returned as a StaleDatabaseError: the entry is marked obsolete, and Open
@@ -199,12 +200,15 @@ func (m *Manager) reconcile(ctx context.Context, cat Catalog, key dbKey, db *Dat
 	var err error
 	if current && !db.hasSettings(meta.Protocol, meta.SQL) {
 		readAt = m.settingsClock.Load()
+		last := meta
 		if meta, current, err = readCurrent(ctx, cat, key, db); err != nil {
+			fenceAsRead(db, last)
 			return false, err
 		}
 	}
 	if current {
 		if meta, current, etcdChanged, err = m.settleRecord(ctx, cat, key, db, meta, readAt); err != nil {
+			fenceAsRead(db, meta)
 			return false, err
 		}
 	}
@@ -227,6 +231,15 @@ func (m *Manager) reconcile(ctx context.Context, cat Catalog, key dbKey, db *Dat
 	return false, nil
 }
 
+// fenceAsRead sets db's drop fence when last, the last record of its
+// incarnation that could be read, is dropping. It never clears one: that takes
+// a record known to be current (clearDropFence).
+func fenceAsRead(db *Database, last DatabaseMeta) {
+	if last.Dropping {
+		db.SetDropping(true)
+	}
+}
+
 // settleWarnEvery is how many times settleRecord reads a record again between
 // two warnings that it is still being overtaken.
 const settleWarnEvery = 16
@@ -243,7 +256,8 @@ const settleWarnEvery = 16
 //
 // It returns the record db was settled with and whether db's etcd setting
 // changed. current is false, and db is left as it was, when a second read
-// finds the record gone or of another incarnation.
+// finds the record gone or of another incarnation. With an error, settled is
+// the last record that was read, and db is left as it was.
 func (m *Manager) settleRecord(ctx context.Context, cat Catalog, key dbKey, db *Database, meta DatabaseMeta, readAt uint64) (settled DatabaseMeta, current, etcdChanged bool, err error) {
 	for reads := 1; ; reads++ {
 		changed, stale := db.settleSettings(&m.settingsClock, readAt, meta.Protocol, meta.SQL)
@@ -251,7 +265,7 @@ func (m *Manager) settleRecord(ctx context.Context, cat Catalog, key dbKey, db *
 			return meta, true, changed, nil
 		}
 		if err := ctx.Err(); err != nil {
-			return DatabaseMeta{}, false, false, &CatalogReadError{Key: CatalogKey(key.tenant, key.name), Err: err}
+			return meta, false, false, &CatalogReadError{Key: CatalogKey(key.tenant, key.name), Err: err}
 		}
 		if reads%settleWarnEvery == 0 {
 			m.logger.Warn("database settings keep changing while their catalog record is read; reading it again",
@@ -259,14 +273,18 @@ func (m *Manager) settleRecord(ctx context.Context, cat Catalog, key dbKey, db *
 				slog.Int("reads", reads))
 		}
 		readAt = m.settingsClock.Load()
-		if meta, current, err = readCurrent(ctx, cat, key, db); err != nil || !current {
-			return DatabaseMeta{}, false, false, err
+		next, current, err := readCurrent(ctx, cat, key, db)
+		if err != nil || !current {
+			return meta, false, false, err
 		}
+		meta = next
 	}
 }
 
 // readCurrent reads db's catalog record. current is false when there is none
-// any more, or it is of another incarnation.
+// any more, or it is of another incarnation. A record that names another
+// tenant or database says nothing about db, neither its settings nor that it
+// is gone: *InvalidCatalogRecordError.
 func readCurrent(ctx context.Context, cat Catalog, key dbKey, db *Database) (meta DatabaseMeta, current bool, err error) {
 	meta, err = cat.Get(ctx, key.tenant, key.name)
 	var notFound *NotFoundError
@@ -274,6 +292,9 @@ func readCurrent(ctx context.Context, cat Catalog, key dbKey, db *Database) (met
 		return DatabaseMeta{}, false, nil
 	}
 	if err != nil {
+		return DatabaseMeta{}, false, err
+	}
+	if err := validateRecordMeta(key, meta); err != nil {
 		return DatabaseMeta{}, false, err
 	}
 	return meta, meta.Incarnation == db.Incarnation(), nil
@@ -301,13 +322,12 @@ func (m *Manager) release(ctx context.Context, cat Catalog, key dbKey, db *Datab
 		return &StaleDatabaseError{Name: key.name, TenantID: key.tenant}
 	}
 	defer unclaim()
-	meta, err := cat.Get(ctx, key.tenant, key.name)
-	var notFound *NotFoundError
+	_, current, err := readCurrent(ctx, cat, key, db)
 	switch {
-	case err == nil && meta.Incarnation == db.Incarnation():
+	case current:
 		db.obsolete.Store(false)
 		return nil
-	case err != nil && !errors.As(err, &notFound):
+	case err != nil:
 		m.logger.Warn("database not released: its catalog record could not be read",
 			slog.String("tenant", key.tenant), slog.String("name", key.name),
 			slog.String("error", err.Error()))
@@ -367,8 +387,8 @@ func (m *Manager) clearDropFence(ctx context.Context, cat Catalog, key dbKey, db
 		return
 	}
 	defer m.dropping.Delete(key)
-	meta, err := cat.Get(ctx, key.tenant, key.name)
-	if err != nil || meta.Incarnation != db.Incarnation() || meta.Dropping {
+	meta, current, err := readCurrent(ctx, cat, key, db)
+	if err != nil || !current || meta.Dropping {
 		return
 	}
 	db.SetDropping(false)

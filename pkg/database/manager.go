@@ -2456,13 +2456,15 @@ func metaFromConfig(cfg DatabaseConfig, dropping bool, incarnation string) Datab
 // first: a write that fails leaves db on the settings it had, and a reader of
 // the older record cannot put them back afterwards (settleRecord). The record
 // is read back for it, so a setting another node wrote since is taken too, and
-// one that cannot be read back is settled as it was written. The record may
+// one that cannot be read back is settled as it was written. A record that is
+// gone, replaced or not db's own when it is read back settles nothing. It may
 // carry an etcd setting another node wrote; db takes that as well, and
 // etcdChanged reports it for the caller to tell the observer.
 //
 // *SettingsNotAppliedError means the setting is recorded but db could not be
 // settled with it: applying it again, the next lookup or the catalog watch
-// does so. It wraps *NotFoundError when the record is gone by then.
+// does so. It wraps *NotFoundError when the record is gone or replaced by
+// then.
 func (m *Manager) updateSettings(db *Database, set func(*DatabaseMeta)) (etcdChanged bool, err error) {
 	cat, err := m.catalog("update database")
 	if err != nil {
@@ -2481,12 +2483,17 @@ func (m *Manager) updateSettings(db *Database, set func(*DatabaseMeta)) (etcdCha
 	key := keyFor(db.TenantID(), db.Name())
 	backAt := m.settingsClock.Load()
 	back, current, err := readCurrent(ctx, cat, key, db)
+	var invalid *InvalidCatalogRecordError
 	switch {
+	case errors.As(err, &invalid):
+		return false, notApplied(db, err)
 	case err != nil:
 		m.logger.Warn("database settings not read back after an update; the record as written is applied",
 			slog.String("tenant", db.TenantID()), slog.String("name", db.Name()),
 			slog.String("error", err.Error()))
-	case current:
+	case !current:
+		return false, notApplied(db, &NotFoundError{Name: db.Name()})
+	default:
 		written, readAt = back, backAt
 	}
 	_, current, etcdChanged, err = m.settleRecord(ctx, cat, key, db, written, readAt)
@@ -2494,9 +2501,15 @@ func (m *Manager) updateSettings(db *Database, set func(*DatabaseMeta)) (etcdCha
 		err = &NotFoundError{Name: db.Name()}
 	}
 	if err != nil {
-		return false, &SettingsNotAppliedError{Name: db.Name(), TenantID: db.TenantID(), Err: err}
+		return false, notApplied(db, err)
 	}
 	return etcdChanged, nil
+}
+
+// notApplied is a settings update of db that is recorded but, for err, not
+// applied on this node.
+func notApplied(db *Database, err error) *SettingsNotAppliedError {
+	return &SettingsNotAppliedError{Name: db.Name(), TenantID: db.TenantID(), Err: err}
 }
 
 // rewriteMeta writes a configuration change to db's catalog record: set
