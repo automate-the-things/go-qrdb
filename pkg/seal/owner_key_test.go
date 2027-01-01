@@ -272,6 +272,24 @@ func TestOwnerKey_EachEntryOpens(t *testing.T) {
 	}
 }
 
+// TestOwnerKey_SealBeginsWhileShamirIsConfigured begins owner-key seals while
+// another goroutine sets the barrier's Shamir configuration. The race detector
+// judges it: a begin reads only the settings that never change.
+func TestOwnerKey_SealBeginsWhileShamirIsConfigured(t *testing.T) {
+	parallelUnderFIPS(t)
+	b, _ := newOwnerKeyTestBarrier(t, NewMemoryBackend())
+	var configured sync.WaitGroup
+	configured.Go(func() {
+		for range 50 {
+			b.SetShamirConfig(&ShamirConfig{})
+		}
+	})
+	for range 5 {
+		beginOwnerKeyTestSeal(t, b).Discard()
+	}
+	configured.Wait()
+}
+
 // TestOwnerKey_WrongKeyOpensNothing tries every way to a sealed barrier
 // without an entry's key. None opens it, writes anything or delays the owner.
 func TestOwnerKey_WrongKeyOpensNothing(t *testing.T) {

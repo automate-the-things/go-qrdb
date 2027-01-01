@@ -178,7 +178,7 @@ func (b *StorageBarrier) BeginOwnerKeySeal(ctx context.Context, barrier, node st
 	if exists {
 		return nil, ErrAlreadyInitialized
 	}
-	rootKey, sealed, err := newOwnerKeyRoot(ctx, b.config)
+	rootKey, sealed, err := newOwnerKeyRoot(ctx, b.config.DeploymentID, b.config.AEADProvider)
 	if err != nil {
 		return nil, fmt.Errorf("begin owner-key seal: make the root key: %w", err)
 	}
@@ -193,10 +193,10 @@ func (b *StorageBarrier) BeginOwnerKeySeal(ctx context.Context, barrier, node st
 
 // newOwnerKeyRoot has an EpochBarrier of its own, which it then seals, make a
 // root key and the sealed record that authenticates it.
-func newOwnerKeyRoot(ctx context.Context, config BarrierConfig) (*secure.Buffer, *SealedRootKey, error) {
-	epochConfig := quicraftseal.DefaultBarrierConfig(config.DeploymentID)
-	if config.AEADProvider != nil {
-		epochConfig.AEADProvider = config.AEADProvider
+func newOwnerKeyRoot(ctx context.Context, deploymentID uint64, aead AEADProvider) (*secure.Buffer, *SealedRootKey, error) {
+	epochConfig := quicraftseal.DefaultBarrierConfig(deploymentID)
+	if aead != nil {
+		epochConfig.AEADProvider = aead
 	}
 	maker, err := quicraftseal.NewBarrier(epochConfig)
 	if err != nil {
