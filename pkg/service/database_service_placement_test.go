@@ -196,8 +196,9 @@ func TestCreateForTenant_PersistsPlacement(t *testing.T) {
 	if p.RF != 3 || len(p.Replicas) != 3 {
 		t.Errorf("placement RF = %d replicas = %d, want 3/3", p.RF, len(p.Replicas))
 	}
-	if p.LeaderReplicaID == 0 {
-		t.Errorf("placement leader replica ID unset")
+	// No node runs the group here, so nobody has founded it.
+	if p.Founded() {
+		t.Errorf("placement names replica %d as the founder of a group nobody founded", p.LeaderReplicaID)
 	}
 	// No replica names a path: each node resolves its own directory from the
 	// tenant's volume pool.
