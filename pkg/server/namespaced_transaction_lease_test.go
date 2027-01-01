@@ -99,7 +99,7 @@ func TestNamespacedTransaction_RevokedLeaseIsNotFound(t *testing.T) {
 	ctx := context.Background()
 	shared := newSharedLessor()
 	lessor := readingLessor{shared}
-	leases := newNamespacedLeaseService(lessor, shared, "acme/app/")
+	leases := newNamespacedLeaseService(lessor, historyMVCC{shared}, "acme/app/")
 	granted, err := leases.Grant(ctx, 30)
 	if err != nil {
 		t.Fatalf("Grant: %v", err)
@@ -122,6 +122,12 @@ func TestNamespacedTransaction_RevokedLeaseIsNotFound(t *testing.T) {
 		t.Fatalf("requireOwned = %v, want *service.LeaseNotFoundError", err)
 	}
 }
+
+// historyMVCC is the MVCC view of a state machine that keeps revision history
+// and says so.
+type historyMVCC struct{ *sharedLessor }
+
+func (historyMVCC) KeepsRevisionHistory() bool { return true }
 
 // historylessMVCC is the MVCC view of a KV state machine that keeps no
 // revision history, which applies no nested transaction.
@@ -148,17 +154,38 @@ func (r *leaseRecordingTxn) ExecuteWithMode(ctx context.Context, cmps []service.
 
 // TestNamespacedTransaction_HistorylessStateMachineDecidesLeasesFirst proves
 // that over a state machine without revision history, which cannot apply
-// the nested lease guard, a transaction is forwarded unguarded: a put naming
+// the nested lease guard, and over a view that does not say whether its state
+// machine keeps one (no service.RevisionHistoryReporter), a transaction is
+// forwarded unguarded: a put naming
 // the namespace's own lease goes as written, and one naming another
 // namespace's lease, or a revoked one, in either branch or nested, is
 // refused before anything is forwarded, proven not stored.
 func TestNamespacedTransaction_HistorylessStateMachineDecidesLeasesFirst(t *testing.T) {
-	ctx := context.Background()
-	shared := newSharedLessor()
-	acme := newNamespacedLeaseService(shared, historylessMVCC{shared}, "acme/app/")
-	globex := newNamespacedLeaseService(shared, historylessMVCC{shared}, "globex/app/")
+	historyless, silent := newSharedLessor(), newSharedLessor()
+	if _, ok := any(silent).(service.RevisionHistoryReporter); ok {
+		t.Fatal("sharedLessor reports its revision history, want a view that does not")
+	}
+	for name, view := range map[string]struct {
+		lessor *sharedLessor
+		mvcc   service.MVCCKVServicer
+	}{
+		"no history":  {historyless, historylessMVCC{historyless}},
+		"no reporter": {silent, silent},
+	} {
+		t.Run(name, func(t *testing.T) { testLeasesDecidedFirst(t, view.lessor, view.mvcc) })
+	}
+}
+
+// testLeasesDecidedFirst runs
+// TestNamespacedTransaction_HistorylessStateMachineDecidesLeasesFirst's checks
+// over mvcc, a view of the store behind shared.
+func testLeasesDecidedFirst(t *testing.T, shared *sharedLessor, mvcc service.MVCCKVServicer) {
+	t.Helper()
+	ctx := t.Context()
+	acme := newNamespacedLeaseService(shared, mvcc, "acme/app/")
+	globex := newNamespacedLeaseService(shared, mvcc, "globex/app/")
 	if acme.guardsInEntry() {
-		t.Fatal("guardsInEntry over a historyless state machine = true, want false")
+		t.Fatal("guardsInEntry = true, want false")
 	}
 	own, err := acme.Grant(ctx, 30)
 	if err != nil {
