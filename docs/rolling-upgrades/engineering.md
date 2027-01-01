@@ -89,10 +89,11 @@ predate the catalog").
 | SDK request fields | `activeFeatures` in the capability report (ruling 1888, Q5 (b)): `pending-user-ttl` and `serving-set-placement` are each listed once that feature is active | every Go SDK transport (REST, gRPC, QUIC, Unix, MCP), before a TTL-bearing `CreateUser` (`pendingttl.Require`): it reads the server's capability report and does not send the TTL unless the report lists `pending-user-ttl`; any failed read refuses it, a read refused on permissions included (review finding #2465), and `users:create` also grants the capability report (`internal/impliedgrant`) so a provisioner without `admin:capabilities` still sends its TTL. REST, QUIC and MCP omit a zero TTL from the wire (`pendingttl.Wire`). Before a `CreateTenant` that carries a placement policy, every one of those transports reads the same report and does not send the create unless it lists `serving-set-placement` (`placementsend.Require`): a server without the feature drops the field and would create the tenant unrestricted; any failed read refuses it too. After the TTL-bearing create, `transport.EnforcePendingTTL` still checks the answer: one without `PendingExpiresAt` means the server dropped the TTL, so the account is deleted again; after a `status`-filtered tenant list (`transport.EnforceStatusFilter`, #1651): a returned tenant outside the filter means the server dropped it, so no tenants are returned | `*transport.CapabilityUnsupportedError`, before the send or after the account is deleted again, never success; a failed report read is returned wrapped, the create unsent | `sdk/go/transport/internal/pendingttl`, each transport's `CreateUser`; `sdk/go/transport/internal/placementsend`, each transport's `CreateTenant`; the post-response checks in `sdk/go/transport` (on main from #1587 and #1651) |
 
 **Key delivery with a node of an earlier release.** This release speaks
-`qrdb-keydelivery/2` only; the releases before it that negotiate the channel's
-wire version, v0.59.0-alpha and v0.59.1-alpha, speak `qrdb-keydelivery/1` only.
-A node of one of them and a node of this release refuse each other's key deliveries at the TLS
-handshake (alert 120), whichever of the two sends: there is no window in which
+`qrdb-keydelivery/2` only. Every earlier release that negotiates the channel's
+wire version, from v0.59.0-alpha on, speaks `qrdb-keydelivery/1` only: what
+counts is the wire version a node offers, not its release number. A node that
+speaks version 1 and a node of this release refuse each other's key deliveries
+at the TLS handshake (alert 120), whichever of the two sends: there is no window in which
 both wire versions are spoken, although the two releases may be adjacent and
 run in one cluster. While the upgrade is under way a replica therefore gets no
 tenant key from a node on the other side of it, and a delivery to it succeeds
