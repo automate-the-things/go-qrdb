@@ -76,7 +76,9 @@ Response — `BackupInfo`:
 failed backup.
 
 `status`: `pending` · `running` · `complete` · `failed` (with `error_message`).
-A failed create is **recorded**, not discarded, so it appears in `list`.
+A failed create is **recorded**, not discarded, so it appears in `list`. The
+node that made the attempt keeps the record in memory, not in the repository:
+another node, or this one after a restart, does not list it.
 `key_provider_id` is empty for a `"none"` backup.
 
 `GET /v1/backups/list` returns `{ "backups": [BackupInfo, …], "total": n }`,

@@ -1395,10 +1395,11 @@ func (s *BackupService) loadEntry(ctx context.Context, id string) (*backupEntry,
 }
 
 // ListBackups returns metadata for all available backups sorted by
-// timestamp descending (newest first).
+// timestamp descending (newest first). A failed attempt is listed too: by the
+// service that made it, since a failed attempt is not written to the sink.
 func (s *BackupService) ListBackups(ctx context.Context) ([]BackupInfo, error) {
 	if s.sink != nil {
-		return s.sink.List(ctx)
+		return s.listWithFailed(ctx)
 	}
 	s.mu.RLock()
 	result := make([]BackupInfo, 0, len(s.backups))
@@ -1410,6 +1411,36 @@ func (s *BackupService) ListBackups(ctx context.Context) ([]BackupInfo, error) {
 	sort.Slice(result, func(i, j int) bool {
 		return result[i].Timestamp.After(result[j].Timestamp)
 	})
+	return result, nil
+}
+
+// listWithFailed lists the sink's backups and the failed attempts this
+// service records, newest first. A failed attempt stands in for whatever its
+// unfinished write left in the sink, as it does in GetBackup.
+func (s *BackupService) listWithFailed(ctx context.Context) ([]BackupInfo, error) {
+	stored, err := s.sink.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var failed []BackupInfo
+	s.mu.RLock()
+	for _, entry := range s.backups {
+		if entry.info.Status == BackupStatusFailed {
+			failed = append(failed, entry.info)
+		}
+	}
+	s.mu.RUnlock()
+	if len(failed) == 0 {
+		return stored, nil
+	}
+
+	result := slices.Clone(failed)
+	for _, info := range stored {
+		if !slices.ContainsFunc(failed, func(f BackupInfo) bool { return f.ID == info.ID }) {
+			result = append(result, info)
+		}
+	}
+	slices.SortStableFunc(result, func(a, b BackupInfo) int { return b.Timestamp.Compare(a.Timestamp) })
 	return result, nil
 }
 
@@ -1431,16 +1462,27 @@ func (s *BackupService) GetBackup(ctx context.Context, id string) (*BackupInfo, 
 	return nil, &BackupNotFoundError{ID: id}
 }
 
-// DeleteBackup removes a backup by ID.
+// DeleteBackup removes a backup by ID, a failed attempt included. An attempt
+// the sink holds nothing of is removed from this service's record alone.
 func (s *BackupService) DeleteBackup(ctx context.Context, id string) error {
 	if id == "" {
 		return &BackupEmptyIDError{}
 	}
 	if s.sink != nil {
 		s.mu.Lock()
+		entry, held := s.backups[id]
 		delete(s.backups, id)
 		s.mu.Unlock()
-		return s.sink.Delete(ctx, id)
+		err := s.sink.Delete(ctx, id)
+		if err == nil || !held || entry.info.Status != BackupStatusFailed {
+			return err
+		}
+		if errors.As(err, new(*BackupNotFoundError)) {
+			return nil
+		}
+		// What the attempt left in the sink is still there, so it stays listed.
+		s.storeBackup(id, entry)
+		return err
 	}
 	s.mu.Lock()
 	_, ok := s.backups[id]

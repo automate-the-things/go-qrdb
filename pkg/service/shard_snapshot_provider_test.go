@@ -1868,8 +1868,25 @@ func (m *mapSink) ReadEnvelope(_ context.Context, id string) (*BackupEnvelope, e
 	return m.envs[id], nil
 }
 
-func (m *mapSink) List(context.Context) ([]BackupInfo, error) { return nil, nil }
-func (m *mapSink) Delete(context.Context, string) error       { return nil }
+func (m *mapSink) List(context.Context) ([]BackupInfo, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.SortedFunc(maps.Values(m.infos), func(a, b BackupInfo) int {
+		return b.Timestamp.Compare(a.Timestamp)
+	}), nil
+}
+
+func (m *mapSink) Delete(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.infos[id]; !ok {
+		return &BackupNotFoundError{ID: id}
+	}
+	delete(m.infos, id)
+	delete(m.shards, id)
+	delete(m.envs, id)
+	return nil
+}
 
 // failingSink stores nothing: every write fails.
 type failingSink struct{ *mapSink }
@@ -2305,6 +2322,75 @@ func TestStandaloneBackup_CreateFaults(t *testing.T) {
 		})
 	}
 }
+
+// A failed attempt is listed beside the repository's backups, newest first
+// and once, and deleting it takes it off the list.
+func TestStandaloneBackup_FailedAttemptIsListedWithARepository(t *testing.T) {
+	ctx := context.Background()
+	node := newStandaloneNode(t, "acme")
+	sink := newMapSink()
+	failing := false
+	svc := newStandaloneService(t, captureFunc(func(ctx context.Context, units []BackupUnit) (*StandaloneCapture, error) {
+		if failing {
+			return nil, &BackupCreateError{Err: errCaptureFault}
+		}
+		return node.provider().Capture(ctx, units)
+	}), WithBackupSink(sink))
+	var ids []string
+	for _, failing = range []bool{false, true, false} {
+		info, err := svc.CreateBackup(ctx, standaloneOpts(t))
+		if (err != nil) != failing || info == nil {
+			t.Fatalf("CreateBackup = %+v, %v; want a failure: %t", info, err, failing)
+		}
+		ids = append([]string{info.ID}, ids...)
+	}
+	listed := func(want ...string) []BackupInfo {
+		t.Helper()
+		infos, err := svc.ListBackups(ctx)
+		if err != nil {
+			t.Fatalf("ListBackups: %v", err)
+		}
+		var got []string
+		for _, info := range infos {
+			got = append(got, info.ID)
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("ListBackups = %v, want %v", got, want)
+		}
+		return infos
+	}
+
+	failed := ids[1]
+	if got := listed(ids...)[1]; got.Status != BackupStatusFailed || got.ErrorMessage == "" {
+		t.Errorf("the failed attempt is listed as %+v", got)
+	}
+	// An unfinished write that left its record in the repository.
+	sink.infos[failed] = BackupInfo{ID: failed, Status: BackupStatusComplete}
+	if got := listed(ids...)[1]; got.Status != BackupStatusFailed {
+		t.Errorf("the failed attempt is listed as %q once the repository holds its record", got.Status)
+	}
+
+	svc.sink = undeletable{sink}
+	if err := svc.DeleteBackup(ctx, failed); !errors.Is(err, errCaptureFault) {
+		t.Errorf("DeleteBackup = %v, want the repository's fault", err)
+	}
+	svc.sink = sink
+	listed(ids...)
+
+	delete(sink.infos, failed)
+	if err := svc.DeleteBackup(ctx, failed); err != nil {
+		t.Errorf("DeleteBackup of the failed attempt: %v", err)
+	}
+	listed(ids[0], ids[2])
+	if err := svc.DeleteBackup(ctx, failed); !hasError[*BackupNotFoundError](err) {
+		t.Errorf("DeleteBackup again = %v, want it not found", err)
+	}
+}
+
+// undeletable is a repository that deletes nothing: every delete fails.
+type undeletable struct{ *mapSink }
+
+func (undeletable) Delete(context.Context, string) error { return errCaptureFault }
 
 // batchStore is a store whose batches fail as set and are counted while
 // open.
