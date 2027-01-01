@@ -1013,8 +1013,7 @@ func (s *MVCCKVService) MovePrefix(ctx context.Context, req *MovePrefixRequest) 
 		// Nothing was proposed: the refusal is proven not stored.
 		return 0, markNotStored(&feature.NotActiveError{Feature: featuregate.PrefixMove, ShardID: s.shardID})
 	}
-	// Every moved key is stored under Dst, whatever its source key was.
-	if err := sqlKeyWriteAllowed(s.host, s.shardID, req.Dst); err != nil {
+	if err := sqlMoveWriteAllowed(s.host, s.shardID, req.Dst); err != nil {
 		return 0, err
 	}
 	if err := sqlOpsWriteAllowed(s.host, s.shardID, req.Ops); err != nil {

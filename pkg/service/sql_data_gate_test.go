@@ -25,22 +25,30 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
+	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
 )
 
 func TestIsSQLDataKey(t *testing.T) {
 	collection := collectionSequenceName(&CollectionInfo{Name: "notes"})
 	for key, want := range map[string]bool{
-		tableCatalogPrefix + "shop/orders":           true,
-		viewCatalogPrefix + "shop/recent":            true,
-		tableDataPrefix + "1:a/b/c":                  true,
-		tableIndexPrefix + "1:2:x":                   true,
-		tableGenerationPrefix + "1":                  true,
-		tableSequencePrefix + "shop:orders":          true,
-		tableSequencePrefix + "shop:__usq:s":         true,
-		databaseCollationKey:                         true,
-		"acme/shop/" + tableDataPrefix + "1:x":       true,
-		"acme/shop/" + tableSequencePrefix + "shop:": true,
+		tableCatalogPrefix + "shop/orders":   true,
+		viewCatalogPrefix + "shop/recent":    true,
+		tableDataPrefix + "1:a/b/c":          true,
+		tableIndexPrefix + "1:2:x":           true,
+		tableGenerationPrefix + "1":          true,
+		tableSequencePrefix + "shop:orders":  true,
+		tableSequencePrefix + "shop:__usq:s": true,
+		databaseCollationKey:                 true,
+		// A SQL sequence whose own name or database holds a collection's prefix.
+		tableSequenceKey("shop", UserSequenceName("x:__collection:y")):                true,
+		tableSequenceKey("a:__collection:b", UserSequenceName("s")):                   true,
+		tableSequenceKey("a:__collection", TableRowIDSequenceName(1)):                 true,
+		"acme/shop/" + tableSequenceKey("shop", UserSequenceName("x:__collection:y")): true,
+		"acme/shop/" + tableDataPrefix + "1:x":                                        true,
+		"acme/shop/" + tableSequencePrefix + "shop:":                                  true,
+
+		tableSequenceKey("shop", collectionSequenceName(&CollectionInfo{Name: "a:b", Incarnation: "3f"})): false,
 
 		"":                               false,
 		"plain":                          false,
@@ -135,6 +143,11 @@ func TestSQLWrites_FollowTheGroupGate(t *testing.T) {
 				_, err := NewKVService(h, 1).PutEntity(ctx, &PutEntityRequest{EntityType: EntityType(entityType), ID: id, Data: []byte("v")})
 				return err
 			},
+			"mvcc put entity": func(h Host) error {
+				entityType, id, _ := strings.Cut(key, "/")
+				_, err := NewMVCCKVService(h, 1).PutEntity(ctx, &PutEntityRequest{EntityType: EntityType(entityType), ID: id, Data: []byte("v")})
+				return err
+			},
 			"mvcc compare and swap": func(h Host) error {
 				_, err := NewMVCCKVService(h, 1).CompareAndSwap(ctx, key, nil, nil)
 				return err
@@ -148,7 +161,7 @@ func TestSQLWrites_FollowTheGroupGate(t *testing.T) {
 				return err
 			},
 			"mvcc move prefix":           move(key),
-			"mvcc move prefix op":        move("moved/", put(key)),
+			"mvcc move prefix op":        move("acme/shop/moved/", put(key)),
 			"batch":                      batch(put("plain"), put(key)),
 			"batch entity":               entityBatch("put", key),
 			"txn entity":                 entityTxn("put", key),
@@ -234,6 +247,60 @@ func TestSQLWrites_FollowTheGroupGate(t *testing.T) {
 	}
 }
 
+// A moved key is the destination prefix and any rest, so a destination that
+// can still become a SQL key asks for sql-data although it is not one itself.
+// One that no rest can turn into a SQL key never asks.
+func TestMovePrefix_AsksWhenAMovedKeyCanBeSQLData(t *testing.T) {
+	for dst, want := range map[string]bool{
+		"acme":                          true,
+		"acme/":                         true,
+		"acme/sh":                       true,
+		"acme/shop/":                    true,
+		"acme/shop/__tb":                true,
+		"acme/shop/__sys:db/coll":       true,
+		"acme/shop/" + tableDataPrefix:  true,
+		"acme/shop/__seq:shop:__usq:":   true,
+		"__tb":                          true,
+		"__sys:ta":                      true,
+		tableCatalogPrefix + "shop/":    true,
+		databaseCollationKey:            true,
+		"acme/shop/moved/":              false,
+		"acme/shop/__tbx":               false,
+		"acme/shop/__sys:privs/":        false,
+		databaseCollationKey + "/x/y/z": false,
+		"sqlite/app/page/":              false,
+		"acme/shop/sqlite/app/page/":    false,
+		"/acme/shop/":                   false,
+		"acme//shop/":                   false,
+	} {
+		t.Run(dst, func(t *testing.T) {
+			inner, cmds := recordingHost(sm.Result{})
+			move := func(host Host) error {
+				_, err := (&MVCCKVService{host: host, shardID: 1}).MovePrefix(context.Background(),
+					&MovePrefixRequest{Src: "staged/", Dst: dst, ExpectedKeys: 1})
+				return err
+			}
+			err := move(sqlGatedHost{&gatedHost{mockHost: inner}})
+			if !want {
+				if err != nil || len(*cmds) != 1 {
+					t.Fatalf("inactive group: err %v after %d commands, want the move proposed", err, len(*cmds))
+				}
+				return
+			}
+			var refused *feature.NotActiveError
+			if !errors.As(err, &refused) || refused.Feature != featuregate.SQLData || !errors.Is(err, ErrNotStored) {
+				t.Fatalf("inactive group: err %v, want a sql-data *feature.NotActiveError marked ErrNotStored", err)
+			}
+			if len(*cmds) != 0 {
+				t.Fatalf("inactive group was proposed %d commands", len(*cmds))
+			}
+			if err := move(sqlGatedHost{&gatedHost{mockHost: inner, enabled: map[uint64]bool{1: true}}}); err != nil || len(*cmds) != 1 {
+				t.Fatalf("active group: err %v after %d commands, want the move proposed", err, len(*cmds))
+			}
+		})
+	}
+}
+
 // An entity request may name another shard than its service's. The gate is
 // asked for the group the command goes to, whatever the service's own group
 // has activated.
@@ -272,5 +339,35 @@ func TestSQLEntityWrites_FollowTheRequestedShardsGate(t *testing.T) {
 				t.Fatalf("active shard 2 was proposed %d commands, want 1", len(*cmds))
 			}
 		})
+	}
+}
+
+// An entity operation type that stores a value by another command than put
+// asks for sql-data as well; a delete and a read do not.
+func TestSQLDataEntityOps_EveryStoringTypeAsks(t *testing.T) {
+	added := map[string]byte{"put-if-absent": protocol.OpMVCCPutIfAbsent, "get": protocol.OpMVCCRange}
+	for opType, code := range added {
+		if _, taken := entityOpTypeHandlers[opType]; taken {
+			t.Fatalf("entity operation type %q exists", opType)
+		}
+		entityOpTypeHandlers[opType] = code
+	}
+	t.Cleanup(func() {
+		for opType := range added {
+			delete(entityOpTypeHandlers, opType)
+		}
+	})
+
+	for opType, want := range map[string]bool{"put": true, "put-if-absent": true, "delete": false, "get": false} {
+		host := sqlGatedHost{&gatedHost{mockHost: &mockHost{}}}
+		for form, err := range map[string]error{
+			"batch": sqlEntityOpsWriteAllowed(host, 1, []BatchEntityOp{{Type: opType, EntityType: "acme", ID: "shop/__tbl:1:1"}}),
+			"txn":   sqlEntityOpsWriteAllowed(host, 1, nil, []TransactionEntityOp{{Type: opType, EntityType: "acme", ID: "shop/__tbl:1:1"}}),
+		} {
+			var refused *feature.NotActiveError
+			if got := errors.As(err, &refused); got != want {
+				t.Errorf("%s %s: err %v, want refused %v", form, opType, err, want)
+			}
+		}
 	}
 }
