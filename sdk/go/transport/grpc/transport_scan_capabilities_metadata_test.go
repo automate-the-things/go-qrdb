@@ -20,6 +20,8 @@ import (
 	"google.golang.org/grpc/metadata"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
+	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
+	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
@@ -82,33 +84,59 @@ func TestGRPCCapabilities_RAG(t *testing.T) {
 // applyWriteMetadata)
 // ===========================================================================
 
+// metadataKVService keeps the request metadata that reached the server with
+// each Get and Put, and answers from the shared in-memory store.
+type metadataKVService struct {
+	*mockKVService
+	gets, puts []metadata.MD
+}
+
+func (s *metadataKVService) Get(ctx context.Context, key string) ([]byte, error) {
+	md, _ := metadata.FromIncomingContext(ctx)
+	s.gets = append(s.gets, md)
+	return s.mockKVService.Get(ctx, key)
+}
+
+func (s *metadataKVService) GetWithConsistency(ctx context.Context, key string, _ consistency.ReadOptions) ([]byte, error) {
+	return s.Get(ctx, key)
+}
+
+func (s *metadataKVService) Put(ctx context.Context, key string, value []byte) error {
+	md, _ := metadata.FromIncomingContext(ctx)
+	s.puts = append(s.puts, md)
+	return s.mockKVService.Put(ctx, key, value)
+}
+
+func (s *metadataKVService) PutWithMode(ctx context.Context, key string, value []byte, _ writemode.Mode) error {
+	return s.Put(ctx, key, value)
+}
+
 func TestGRPCMetadata_AllOptions(t *testing.T) {
-	kvSvc := newMockKVService()
-	_ = kvSvc.Put(context.Background(), "k", []byte("v"))
+	kvSvc := &metadataKVService{mockKVService: newMockKVService()}
+	kvSvc.Store["k"] = []byte("v")
 	tr, cleanup := connectTransport(t, kvSvc, newMockAdminService())
 	defer cleanup()
 
-	wantMetadata := func(ctx context.Context, want map[string]string) {
+	// wantMetadata requires that one call reached the server, with the wanted
+	// headers.
+	wantMetadata := func(calls []metadata.MD, want map[string]string) {
 		t.Helper()
-		md, _ := metadata.FromOutgoingContext(ctx)
+		if len(calls) != 1 {
+			t.Fatalf("server received %d calls, want exactly one", len(calls))
+		}
 		for key, value := range want {
-			if got := md.Get(key); len(got) != 1 || got[0] != value {
-				t.Errorf("metadata %s = %q, want exactly %q", key, got, value)
+			if got := calls[0].Get(key); len(got) != 1 || got[0] != value {
+				t.Errorf("server received metadata %s = %q, want exactly %q", key, got, value)
 			}
 		}
 	}
 
-	// Every read option sets its own header, and the server accepts them.
+	// Every read option arrives at the server in its own header.
 	readOpts := []transport.ReadOption{
 		transport.WithConsistency(transport.ConsistencyLinearizable),
 		transport.WithReadTimeout(100),
 		transport.WithAllowStale(),
 	}
-	wantMetadata(applyReadMetadata(context.Background(), readOpts...), map[string]string{
-		"x-qrdb-consistency":  transport.ConsistencyLinearizable.String(),
-		"x-qrdb-read-timeout": "100",
-		"x-qrdb-allow-stale":  "true",
-	})
 	got, err := tr.Get(context.Background(), "k", readOpts...)
 	if err != nil {
 		t.Fatalf("Get: %v", err)
@@ -116,15 +144,20 @@ func TestGRPCMetadata_AllOptions(t *testing.T) {
 	if string(got) != "v" {
 		t.Fatalf("Get = %q, want v", got)
 	}
-
-	// The write mode sets its header, and the write reaches the store.
-	mode := transport.WithWriteMode(transport.WriteModeBatched)
-	wantMetadata(applyWriteMetadata(context.Background(), mode), map[string]string{
-		"x-qrdb-write-mode": transport.WriteModeBatched.String(),
+	wantMetadata(kvSvc.gets, map[string]string{
+		"x-qrdb-consistency":  transport.ConsistencyLinearizable.String(),
+		"x-qrdb-read-timeout": "100",
+		"x-qrdb-allow-stale":  "true",
 	})
+
+	// The write mode arrives in its header, and the write reaches the store.
+	mode := transport.WithWriteMode(transport.WriteModeBatched)
 	if err := tr.Put(context.Background(), "k", []byte("v2"), mode); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
+	wantMetadata(kvSvc.puts, map[string]string{
+		"x-qrdb-write-mode": transport.WriteModeBatched.String(),
+	})
 	if string(kvSvc.Store["k"]) != "v2" {
 		t.Fatalf("stored value = %q, want v2", kvSvc.Store["k"])
 	}
