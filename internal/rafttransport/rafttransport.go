@@ -75,7 +75,15 @@ func Needed(in Inputs) bool {
 // member can dial: one that is set and not chosen by the kernel.
 func splitFixedPort(addr string) (host string, ok bool) {
 	host, port, err := net.SplitHostPort(addr)
-	return host, err == nil && port != "" && port != "0"
+	return host, err == nil && !KernelPort(port)
+}
+
+// KernelPort reports whether port, as an address spells it, is one the kernel
+// chooses when a socket is opened on it: 0 in any spelling, or left empty. A
+// port no socket can be opened on is not, and is left to the transport.
+func KernelPort(port string) bool {
+	n, err := net.LookupPort("udp", port)
+	return err == nil && n == 0
 }
 
 // dialableHost reports whether another machine can dial host: it is neither
