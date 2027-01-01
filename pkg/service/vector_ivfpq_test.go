@@ -300,6 +300,26 @@ func TestVectorIVFPQ_SearchRefusedRightAfterCreate(t *testing.T) {
 	assert.Equal(t, "pq", requireErrorAs[*VectorIndexUntrainedError](t, err).Namespace)
 }
 
+// Codebooks and centroids stay when the last vector goes.
+func TestVectorIVFPQ_StatsReportBytesWithoutVectors(t *testing.T) {
+	ctx := context.Background()
+	vectors := clusteredVectors(5, 40, 8, 2, 0.4)
+	svc := openVectorService(t, vector.NewMemoryVectorStorage())
+	fillNamespace(t, svc, CreateNamespaceRequest{Namespace: "pq", IndexType: "ivf_pq",
+		IndexConfig: map[string]string{"num_centroids": "4", "num_bits": "4"}}, vectors)
+	searchTop(t, svc, "pq", vectors[0], 1)
+	for id := range vectors {
+		_, err := svc.DeleteVector(ctx, &DeleteVectorRequest{Namespace: "pq", ID: uint64(id + 1)})
+		require.NoError(t, err)
+	}
+
+	stats, err := svc.GetIndexStats(ctx, &GetIndexStatsRequest{Namespace: "pq"})
+	require.NoError(t, err)
+	// 4 centroids of 8 floats, and 16 codes of 8 floats.
+	assert.Equal(t, uint64(4*8*4+16*8*4), stats.IndexSizeBytes)
+	assert.GreaterOrEqual(t, stats.MemoryUsageBytes, stats.IndexSizeBytes)
+}
+
 func TestVectorIVFPQ_UntrainedSearchRefused(t *testing.T) {
 	ctx := context.Background()
 	vectors := clusteredVectors(4, 40, 8, 2, 0.4)

@@ -2623,15 +2623,15 @@ func (v *vectorService) GetIndexStats(ctx context.Context, req *GetIndexStatsReq
 			perNodeSize := uint64(baseNodeOverhead) + vectorDataSize + connectionDataSize
 
 			indexSizeBytes = uint64(stats.NodeCount) * perNodeSize // #nosec G115 -- NodeCount is int64 from HNSW stats, always non-negative
-
-			if coded, ok := index.(interface{ indexBytes() (uint64, bool) }); ok {
-				if size, ok := coded.indexBytes(); ok {
-					indexSizeBytes = size
-				}
-			}
-
-			memoryUsageBytes = indexSizeBytes + (indexSizeBytes / 5)
 		}
+
+		// An index of codes keeps its codebooks when it holds no vector.
+		if coded, ok := index.(interface{ indexBytes() (uint64, bool) }); ok {
+			if size, ok := coded.indexBytes(); ok {
+				indexSizeBytes = size
+			}
+		}
+		memoryUsageBytes = indexSizeBytes + (indexSizeBytes / 5)
 	}
 
 	var vectorCount uint64
