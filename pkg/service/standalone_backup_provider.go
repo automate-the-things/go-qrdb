@@ -158,7 +158,10 @@ type StandaloneUnitProvider interface {
 	Capture(ctx context.Context, units []BackupUnit) (*StandaloneCapture, error)
 	// RestoreUnit imports data, one unit as Capture encoded it, into the
 	// node's unit of the same name, all of it or nothing. A target that
-	// holds a record is refused with *RestoreTargetNotEmptyError. It checks
+	// holds a record is refused with *RestoreTargetNotEmptyError. A nil
+	// error means the records are in the unit. Any other error means none
+	// of them is, so the restore can be run again, except one that says the
+	// outcome is unknown: the records may be there, or land later. It checks
 	// no permission: the caller must authorise access to the unit, and must
 	// have authenticated data.
 	RestoreUnit(ctx context.Context, unit BackupUnit, data []byte) error
@@ -174,7 +177,9 @@ type StandaloneUnitProvider interface {
 type LocalUnitProvider struct {
 	fence BackupFence
 	// sources lists the node's units; with create set it also creates
-	// (under the target's own barrier) a tenant unit that does not exist.
+	// (under the target's own barrier) a tenant unit that does not exist. It
+	// is never called with create set while fence is held. A tenant it
+	// created is empty.
 	sources   func(ctx context.Context, create []BackupUnit) ([]StandaloneUnitSource, error)
 	auditPath string
 	// serial keeps a capture and a restore of the node's units apart, so a
@@ -456,20 +461,26 @@ func (c *captureCut) close() error {
 
 // RestoreUnit imports data into the target unit under the write fence, all
 // of it or nothing, and refuses a target that holds any record. A tenant the
-// node does not hold is created by its sources. It checks no permission: the
-// caller must authorise access to the unit, and must have authenticated data.
+// node does not hold is created by its sources, before the fence is taken,
+// since the fence holds that write too. It stays, empty, when the restore
+// fails after that, and a later restore takes it as its target. A commit the
+// store reports as failed is resolved before RestoreUnit returns (see
+// failedCommit); one that cannot be says its outcome is unknown, and a later
+// restore settles it and refuses the unit if it holds the records. It checks
+// no permission: the caller must authorise access to the unit, and must have
+// authenticated data.
 func (p *LocalUnitProvider) RestoreUnit(ctx context.Context, unit BackupUnit, data []byte) error {
-	// What can be refused by the request alone is refused before the sources
-	// create a tenant for it.
+	// What can be refused by the request alone, a record that cannot be read
+	// included, is refused before the sources create a tenant for it.
 	if err := checkRestoreUnit(unit); err != nil {
 		return err
 	}
-	storePart, shardPart, catalogPart, vectorPart, err := decodeUnitParts(data)
+	storePart, err := decodeStoreUnit(data)
 	if err != nil {
 		return restoreFault(unit, err)
 	}
-	if len(shardPart)+len(catalogPart)+len(vectorPart) > 0 {
-		return restoreFault(unit, errors.New("the backup holds a part the target unit does not have"))
+	if err := eachRecord(ctx, storePart, func(_, _ []byte) error { return nil }); err != nil {
+		return restoreFault(unit, err)
 	}
 	p.serial.Lock()
 	defer p.serial.Unlock()
@@ -583,8 +594,15 @@ func requireEmpty(ctx context.Context, src StandaloneUnitSource) error {
 }
 
 // scopeEmpty reports whether src's store holds no record of the unit, in any
-// database. Records another unit carries (Exclude) do not count.
+// database. Records another unit carries (Exclude) do not count. A commit the
+// store left pending counts: it is settled first, since the next write would
+// apply it, and a store that cannot settle it is not known to be empty.
 func scopeEmpty(ctx context.Context, src StandaloneUnitSource) (empty bool, err error) {
+	if settler, ok := src.Store.(storage.PendingSettler); ok {
+		if err := settler.SettlePending(); err != nil {
+			return false, fmt.Errorf("settle its pending commit: %w", err)
+		}
+	}
 	it := src.Store.NewIterator(&storage.IteratorOptions{OnlyKeys: true})
 	defer func() { err = errors.Join(err, it.Close()) }()
 	for ok := it.SeekToFirst(); ok && it.Valid(); ok = it.Next() {
@@ -625,7 +643,8 @@ func (p *LocalUnitProvider) loadUnit(ctx context.Context, unit BackupUnit, store
 	}
 	batch := src.Store.Batch()
 	defer func() {
-		if cerr := batch.Close(); cerr != nil {
+		// Committed records stand, whatever the close of their batch reports.
+		if cerr := batch.Close(); cerr != nil && err != nil {
 			err = errors.Join(err, restoreFault(unit, fmt.Errorf("close its batch: %w", cerr)))
 		}
 	}()
@@ -633,7 +652,28 @@ func (p *LocalUnitProvider) loadUnit(ctx context.Context, unit BackupUnit, store
 		return restoreFault(unit, errors.Join(err, batch.Rollback()))
 	}
 	if err := batch.Commit(); err != nil {
-		return restoreFault(unit, fmt.Errorf("commit its records: %w", err))
+		return failedCommit(ctx, src, err)
+	}
+	return nil
+}
+
+// failedCommit resolves a restore whose batch commit returned commitErr from
+// what src's unit, empty before it, holds once nothing is pending. Records
+// mean the store kept the batch: the restore is complete. None mean it was
+// refused. The outcome is unknown when the store cannot tell, and when
+// records are left by a store that settles nothing, which may hold only part
+// of the batch. The caller's cancellation does not stop the check, and the
+// caller still holds the write fence, so every record found is the batch's.
+func failedCommit(ctx context.Context, src StandaloneUnitSource, commitErr error) error {
+	empty, err := scopeEmpty(context.WithoutCancel(ctx), src)
+	if err != nil {
+		return restoreFault(src.Unit, &restoreOutcomeUnknownError{err: errors.Join(commitErr, err)})
+	}
+	if empty {
+		return restoreFault(src.Unit, fmt.Errorf("commit its records: %w", commitErr))
+	}
+	if _, ok := src.Store.(storage.PendingSettler); !ok {
+		return restoreFault(src.Unit, &restoreOutcomeUnknownError{err: commitErr})
 	}
 	return nil
 }
@@ -642,6 +682,20 @@ func (p *LocalUnitProvider) loadUnit(ctx context.Context, unit BackupUnit, store
 // batch. A record under a prefix another unit carries (Exclude) is refused:
 // it would land in that unit, and leaving it out would lose it unnoticed.
 func stageStorePart(ctx context.Context, src StandaloneUnitSource, batch storage.Batch, part []byte) error {
+	return eachRecord(ctx, part, func(key, val []byte) error {
+		if hasAnyKeyPrefix(key, src.Exclude) {
+			return errors.New("the backup holds a record that belongs to another unit of the node")
+		}
+		if err := batch.Set(key, val); err != nil {
+			return fmt.Errorf("stage a record: %w", err)
+		}
+		return nil
+	})
+}
+
+// eachRecord calls visit with every record of a store part, in the part's
+// order, until visit fails or the part cannot be read.
+func eachRecord(ctx context.Context, part []byte, visit func(key, val []byte) error) error {
 	for r := bytes.NewReader(part); r.Len() > 0; {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -654,11 +708,8 @@ func stageStorePart(ctx context.Context, src StandaloneUnitSource, batch storage
 		if err != nil {
 			return fmt.Errorf("read a record's value: %w", err)
 		}
-		if hasAnyKeyPrefix(key, src.Exclude) {
-			return errors.New("the backup holds a record that belongs to another unit of the node")
-		}
-		if err := batch.Set(key, val); err != nil {
-			return fmt.Errorf("stage a record: %w", err)
+		if err := visit(key, val); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -770,6 +821,20 @@ func decodeUnitParts(data []byte) (storePart, shardPart, catalogPart, vectorPart
 		return nil, nil, nil, nil, errors.New("trailing bytes after the unit's parts")
 	}
 	return storePart, shardPart, catalogPart, vectorPart, nil
+}
+
+// decodeStoreUnit returns the store part of a unit, the only part a unit of
+// this node has: one that holds another is refused, since that part would be
+// left out without a word.
+func decodeStoreUnit(data []byte) ([]byte, error) {
+	storePart, shardPart, catalogPart, vectorPart, err := decodeUnitParts(data)
+	if err != nil {
+		return nil, err
+	}
+	if len(shardPart)+len(catalogPart)+len(vectorPart) > 0 {
+		return nil, errors.New("the backup holds a part the target unit does not have")
+	}
+	return storePart, nil
 }
 
 // hasAnyKeyPrefix reports whether key is under one of prefixes.
