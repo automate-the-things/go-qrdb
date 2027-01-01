@@ -2264,6 +2264,7 @@ func runStart(f *startFlags) (err error) {
 				ShardPauser:          sealPauser,
 				AuthMethodVocabulary: authMethods.IsAuthMethod,
 				Host:                 svcHost,
+				Dimensions:           quota.NewRegistry(true),
 				StateMachineFactory:  adminSMFactory,
 				DefaultShardConfig:   adminShardCfg,
 				// The raft system shard runs --sm; a type without MVCC revision
