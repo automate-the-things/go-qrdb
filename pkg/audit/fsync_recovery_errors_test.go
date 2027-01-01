@@ -24,6 +24,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/testutil/testfs"
 )
 
 // poisonedHarness returns a harness whose first record after the healthy one
@@ -226,7 +228,8 @@ func TestEmitOnce_ArchiveListingFails(t *testing.T) {
 // the unlocked archive scan runs makes EmitOnce scan the archives again under
 // the lock, so an event the rotation moved into an archive is still found.
 func TestEmitOnce_RotationDuringTheScanRescans(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "audit.ndjson")
+	dir := t.TempDir()
+	path := filepath.Join(dir, "audit.ndjson")
 	l, err := NewFileLogger(path)
 	if err != nil {
 		t.Fatalf("new: %v", err)
@@ -237,7 +240,8 @@ func TestEmitOnce_RotationDuringTheScanRescans(t *testing.T) {
 		t.Fatalf("first EmitOnce = %v, %v; want true, nil", got, err)
 	}
 
-	archive := filepath.Join(filepath.Dir(path), "audit-20260101T000000Z.ndjson")
+	const archiveName = "audit-20260101T000000Z.ndjson"
+	archive := filepath.Join(dir, archiveName)
 	scans := 0
 	if err := os.WriteFile(archive, nil, 0o600); err != nil {
 		t.Fatalf("archive: %v", err)
@@ -252,7 +256,7 @@ func TestEmitOnce_RotationDuringTheScanRescans(t *testing.T) {
 		if p == archive {
 			scans++
 			if scans == 1 {
-				if err := os.WriteFile(archive, data, 0o600); err != nil {
+				if err := testfs.WriteFile(dir, archiveName, data, 0o600); err != nil {
 					t.Errorf("write archive: %v", err)
 				}
 				l.rotations.Add(2)

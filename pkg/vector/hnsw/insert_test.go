@@ -16,12 +16,13 @@
 package hnsw
 
 import (
-	"math/rand"
 	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/testutil/seeded"
 )
 
 // TestHNSWIndex_InsertedVectorsStayReachable fills the gaps of a sorted line
@@ -30,14 +31,14 @@ import (
 // their connection limit together and prune while the gap is being filled.
 func TestHNSWIndex_InsertedVectorsStayReachable(t *testing.T) {
 	const last = 1202
-	for seed := int64(1); seed <= 8; seed++ {
+	for seed := uint64(1); seed <= 8; seed++ {
 		idx, err := NewHNSWIndex(&Config{M: 16, MMax: 32, EfConstruction: 200, EfSearch: 50, DistanceMetric: L2Distance})
 		require.NoError(t, err)
 		at := func(id uint64) []float32 { return []float32{float32(id), 1} }
 		for id := uint64(2); id <= last; id += 2 {
 			require.NoError(t, idx.Insert(id, at(id)))
 		}
-		for _, i := range rand.New(rand.NewSource(seed)).Perm(200) { //nolint:gosec // G404: a fixed insert order
+		for _, i := range seeded.New(seed).Order(200) {
 			id := uint64(2*i + 1) //nolint:gosec // G115: i is below 200
 			require.NoError(t, idx.Insert(id, at(id)))
 

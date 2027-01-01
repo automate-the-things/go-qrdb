@@ -98,14 +98,15 @@ func TestRemoveStoreRoot_WithoutProofRemovesOnlyAnEmptyRoot(t *testing.T) {
 		requireForeign(t, "left for clearDBDir", root, files, []string{"keep", "operator.txt"})
 	})
 	t.Run("empty", func(t *testing.T) {
-		empty := filepath.Join(t.TempDir(), "empty")
+		base := t.TempDir()
+		empty := filepath.Join(base, "empty")
 		if err := os.MkdirAll(empty, 0o750); err != nil {
 			t.Fatal(err)
 		}
 		if err := removeStoreRoot(filepath.Join(t.TempDir(), "db"), empty); err != nil {
 			t.Fatalf("removeStoreRoot of an unrecorded empty root: %v", err)
 		}
-		requireNoEntry(t, empty)
+		requireNoEntry(t, base, "empty")
 	})
 }
 
@@ -116,7 +117,8 @@ func TestRemoveStoreRoot_WithoutProofRemovesOnlyAnEmptyRoot(t *testing.T) {
 func TestRemoveStoreRoot_MadeUnmarkedRootNeedsItsIdentity(t *testing.T) {
 	m := &Manager{dataDir: t.TempDir()}
 	dbDir := t.TempDir()
-	root := filepath.Join(t.TempDir(), "store")
+	base := t.TempDir()
+	root := filepath.Join(base, "store")
 	if err := m.makeStoreRoot(&createUndo{m: m}, dbDir, root); err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +142,7 @@ func TestRemoveStoreRoot_MadeUnmarkedRootNeedsItsIdentity(t *testing.T) {
 	if err := removeStoreRoot(dbDir, root); err != nil {
 		t.Fatalf("removeStoreRoot of the made root: %v", err)
 	}
-	requireNoEntry(t, root)
+	requireNoEntry(t, base, "store")
 }
 
 // mustRootRecord returns root's record in dbDir's adoptedRootsFile.
@@ -217,7 +219,8 @@ func TestStoreRoot_ForeignMarkerIsRefused(t *testing.T) {
 func TestStoreRoot_TheMarkedDirectoryWithoutItsMarkerIsStillTheStores(t *testing.T) {
 	m := &Manager{dataDir: t.TempDir()}
 	dbDir := filepath.Join(t.TempDir(), "db")
-	root := filepath.Join(t.TempDir(), "store")
+	base := t.TempDir()
+	root := filepath.Join(base, "store")
 	rec := markedRoot(t, root, "tok")
 	writeRootRecords(t, dbDir, map[string]storeRootRecord{root: rec})
 	writeForeign(t, root, "store.sst")
@@ -245,7 +248,7 @@ func TestStoreRoot_TheMarkedDirectoryWithoutItsMarkerIsStillTheStores(t *testing
 	if err := removeStoreRoot(dbDir, root); err != nil {
 		t.Fatalf("removeStoreRoot of the unmarked made root: %v", err)
 	}
-	requireNoEntry(t, root)
+	requireNoEntry(t, base, "store")
 }
 
 // TestPrepareStoreRoot_AbsentRoot pins the round 4 P1 (earlier 5) and the
@@ -257,7 +260,8 @@ func TestStoreRoot_TheMarkedDirectoryWithoutItsMarkerIsStillTheStores(t *testing
 func TestPrepareStoreRoot_AbsentRoot(t *testing.T) {
 	m := &Manager{dataDir: t.TempDir()}
 	dbDir := filepath.Join(t.TempDir(), "db")
-	root := filepath.Join(t.TempDir(), "store")
+	base := t.TempDir()
+	root := filepath.Join(base, "store")
 	rec := markedRoot(t, root, "tok")
 	writeRootRecords(t, dbDir, map[string]storeRootRecord{root: rec})
 	if err := os.Rename(root, root+".moved"); err != nil {
@@ -269,7 +273,7 @@ func TestPrepareStoreRoot_AbsentRoot(t *testing.T) {
 		if err := m.prepareStoreRoot(dbDir, root, 0); !errors.As(err, &missing) || missing.Root != root {
 			t.Fatalf("prepareStoreRoot of a lost root = %v, want *StoreRootMissingError", err)
 		}
-		requireNoEntry(t, root)
+		requireNoEntry(t, base, "store")
 	}
 	if got := mustRootRecord(t, dbDir, root); got != rec {
 		t.Fatalf("record after the refused opens = %+v, want it unchanged %+v", got, rec)
@@ -280,7 +284,7 @@ func TestPrepareStoreRoot_AbsentRoot(t *testing.T) {
 	if err := removeStoreRoot(dbDir, root); err != nil {
 		t.Fatalf("removeStoreRoot of a lost root: %v", err)
 	}
-	requireNoEntry(t, root)
+	requireNoEntry(t, base, "store")
 }
 
 // TestNoteStoreRoot_RefusesADirectoryTheCreateDidNotMake pins that a store
@@ -297,7 +301,7 @@ func TestNoteStoreRoot_RefusesADirectoryTheCreateDidNotMake(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireReplaced(t, m.noteStoreRoot(dbDir, root))
-	requireNoEntry(t, filepath.Join(root, storeRootMarker))
+	requireNoEntry(t, root, storeRootMarker)
 	if got := mustRootRecord(t, dbDir, root); got.Token != "" {
 		t.Fatalf("record after the refusal = %+v, want no token", got)
 	}
@@ -336,7 +340,7 @@ func TestMarkOwnStoreRoot_SwapAfterTheProofGetsNoMarker(t *testing.T) {
 			// (round 9 finding 9).
 			requireReplaced(t, m.prepareStoreRoot(dbDir, root, 0))
 			storeRootMarkHook = nil
-			requireNoEntry(t, filepath.Join(root, storeRootMarker))
+			requireNoEntry(t, root, storeRootMarker)
 			got := mustRootRecord(t, dbDir, root)
 			data, err := os.ReadFile(filepath.Join(proved, storeRootMarker))
 			if err != nil || got.Token == "" || string(data) != got.Token {
