@@ -91,6 +91,7 @@ func (c ClientRateLimitConfig) Enabled() bool {
 // matched case-insensitively.
 func (c ClientRateLimitConfig) ClientLimitProxies() ([]TrustedProxy, error) {
 	const field = "transport.client_rate_limit.trusted_proxies"
+	var errs errorList
 	out := make([]TrustedProxy, 0, len(c.TrustedProxies))
 	for _, tp := range c.TrustedProxies {
 		s := strings.TrimSpace(tp.Address)
@@ -98,21 +99,27 @@ func (c ClientRateLimitConfig) ClientLimitProxies() ([]TrustedProxy, error) {
 		if strings.Contains(s, "/") {
 			p, err := netip.ParsePrefix(s)
 			if err != nil {
-				return nil, &ValidationError{Field: field, Reason: "invalid CIDR prefix " + strconv.Quote(s)}
+				errs.add(&ValidationError{Field: field, Reason: "invalid CIDR prefix " + strconv.Quote(s)})
+				continue
 			}
 			prefix = p.Masked()
 		} else {
 			ip, err := netip.ParseAddr(s)
 			if err != nil {
-				return nil, &ValidationError{Field: field, Reason: "invalid address " + strconv.Quote(s)}
+				errs.add(&ValidationError{Field: field, Reason: "invalid address " + strconv.Quote(s)})
+				continue
 			}
 			prefix = netip.PrefixFrom(ip.WithZone(""), ip.BitLen())
 		}
 		header, ok := trustedProxyHeaders[strings.ToLower(strings.TrimSpace(tp.Header))]
 		if !ok {
-			return nil, &ValidationError{Field: field, Reason: "proxy " + strconv.Quote(s) + " has header " + strconv.Quote(tp.Header) + "; want \"forwarded\" or \"x-forwarded-for\""}
+			errs.add(&ValidationError{Field: field, Reason: "proxy " + strconv.Quote(s) + " has header " + strconv.Quote(tp.Header) + "; want \"forwarded\" or \"x-forwarded-for\""})
+			continue
 		}
 		out = append(out, TrustedProxy{Prefix: prefix, Header: header})
+	}
+	if err := errs.err(); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -127,12 +134,14 @@ func (c ClientRateLimitConfig) validate() error {
 		}
 		return nil
 	}
+	var errs errorList
 	if !(c.RatePerSecond > 0) || math.IsInf(c.RatePerSecond, 0) {
-		return &ValidationError{Field: "transport.client_rate_limit.rate_per_second", Reason: "must be a positive, finite number when the limit is set"}
+		errs.add(&ValidationError{Field: "transport.client_rate_limit.rate_per_second", Reason: "must be a positive, finite number when the limit is set"})
 	}
 	if c.Burst <= 0 {
-		return &ValidationError{Field: "transport.client_rate_limit.burst", Reason: "must be positive when the limit is set"}
+		errs.add(&ValidationError{Field: "transport.client_rate_limit.burst", Reason: "must be positive when the limit is set"})
 	}
 	_, err := c.ClientLimitProxies()
-	return err
+	errs.add(err)
+	return errs.err()
 }

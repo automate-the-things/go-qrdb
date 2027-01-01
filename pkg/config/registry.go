@@ -90,7 +90,7 @@ func (e *registryError) Unwrap() error { return e.err }
 // buildRegistry returns every key struct type t declares, in declaration
 // order, or an error joining a registryError for each wrong declaration.
 //
-// It walks the same fields under the same names as validateKnownFields. A
+// It walks the same fields under the same names as unknownFields. A
 // struct field is a section: its own fields are the keys and it carries no
 // scope or apply tag itself. Its default tag, a map of its own keys' values,
 // takes the place of those keys' default tags: a struct type used by two

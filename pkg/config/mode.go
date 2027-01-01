@@ -35,19 +35,20 @@ func (c *Config) IsStandalone() bool {
 // impossible without raft. MVCC, watch and lease are served in both modes
 // (go-qrdb#582), so their enabled toggles are valid under either.
 func (c *Config) validateMode() error {
+	var errs errorList
 	switch c.Mode {
 	case "", capabilities.ModeRaft:
 	case capabilities.ModeStandalone:
 		if c.Raft.Join {
-			return &ValidationError{Field: "raft.join", Reason: standaloneReason}
+			errs.add(&ValidationError{Field: "raft.join", Reason: standaloneReason})
 		}
 		if peerCount(c.Raft.Peers) > 1 {
-			return &ValidationError{Field: "raft.peers", Reason: standaloneReason}
+			errs.add(&ValidationError{Field: "raft.peers", Reason: standaloneReason})
 		}
 	default:
-		return &ValidationError{Field: "mode", Reason: `must be "standalone" or "raft"`}
+		errs.add(&ValidationError{Field: "mode", Reason: `must be "standalone" or "raft"`})
 	}
-	return nil
+	return errs.err()
 }
 
 // ValidateCapabilities checks the configuration against the build-tag
