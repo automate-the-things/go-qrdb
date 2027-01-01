@@ -486,6 +486,48 @@ func TestEmbeddedBatch_ExecuteWithMode(t *testing.T) {
 	}
 }
 
+// TestEmbeddedBatch_ServiceError requires that an error of the service reaches
+// the caller, from Execute and from ExecuteWithMode. Each method fails with its
+// own error, so the error also names the method that was called.
+func TestEmbeddedBatch_ServiceError(t *testing.T) {
+	svc := &failingBatchSvc{executeErr: errors.New("execute refused"), modeErr: errors.New("execute with mode refused")}
+	tr := newExtTransport(t, WithBatchService(svc))
+	ops := []transport.Op{{Key: []byte("k"), Value: []byte("v")}}
+
+	for _, tc := range []struct {
+		name string
+		opts []transport.WriteOption
+		want error
+	}{
+		{"Execute", nil, svc.executeErr},
+		{"ExecuteWithMode", []transport.WriteOption{transport.WithWriteMode(transport.WriteModeSync)}, svc.modeErr},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp, err := tr.ExecuteBatch(context.Background(), ops, tc.opts...)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("ExecuteBatch error = %v, want the service's %q", err, tc.want)
+			}
+			if resp != nil {
+				t.Fatalf("response = %+v, want none beside the error", resp)
+			}
+		})
+	}
+}
+
+// failingBatchSvc refuses Execute and ExecuteWithMode, each with its own error.
+type failingBatchSvc struct {
+	fullBatchExecSvc
+	executeErr, modeErr error
+}
+
+func (s *failingBatchSvc) Execute(_ context.Context, _ []service.Op) (*service.BatchResponse, error) {
+	return nil, s.executeErr
+}
+
+func (s *failingBatchSvc) ExecuteWithMode(_ context.Context, _ []service.Op, _ writemode.Mode) (*service.BatchResponse, error) {
+	return nil, s.modeErr
+}
+
 // fullBatchExecSvc satisfies BatchServicer with Execute methods that echo
 // each operation, and records the operations and write modes it received.
 type fullBatchExecSvc struct {

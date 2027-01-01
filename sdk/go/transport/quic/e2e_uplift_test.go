@@ -74,6 +74,20 @@ func assertQuicRPCError(t *testing.T, err error, method, message string) {
 	}
 }
 
+// decodeOnlyRequest requires that the server received exactly one request next
+// to the health check of Connect, that it went to method, and decodes its
+// payload into req.
+func decodeOnlyRequest(t *testing.T, srv *e2eServer, method string, req proto.Message) {
+	t.Helper()
+	got := guardedRequests(srv)
+	if len(got) != 1 || got[0].Method != method {
+		t.Fatalf("server received %+v, want exactly one request to %s", got, method)
+	}
+	if err := proto.Unmarshal(got[0].Payload, req); err != nil {
+		t.Fatalf("decode the request the server received: %v", err)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Backup — success, closed, rpc-error, unmarshal-error
 // ---------------------------------------------------------------------------
@@ -178,19 +192,15 @@ func TestE2E_Backup_GetBackup_RPCError(t *testing.T) {
 }
 
 func TestE2E_Backup_DeleteBackup_Success(t *testing.T) {
-	got := make(chan []byte, 1)
 	srv, tr := startE2EServer(t)
-	srv.SetResponder("backup.Delete", func(payload []byte) (uint16, []byte) {
-		got <- payload
+	srv.SetResponder("backup.Delete", func(_ []byte) (uint16, []byte) {
 		return wire.StatusOK, nil
 	})
 	if err := tr.DeleteBackup(context.Background(), "bk-1"); err != nil {
 		t.Fatalf("DeleteBackup: %v", err)
 	}
 	var req pb.BackupDeleteRequest
-	if err := proto.Unmarshal(<-got, &req); err != nil {
-		t.Fatalf("decode the request the server received: %v", err)
-	}
+	decodeOnlyRequest(t, srv, "backup.Delete", &req)
 	if req.GetId() != "bk-1" {
 		t.Fatalf("server received %v, want backup bk-1", &req)
 	}
@@ -285,19 +295,15 @@ func TestE2E_Backup_QuicProtoToBackupInfo_Nil(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestE2E_DatabaseBarrier_SealDatabase_Success(t *testing.T) {
-	got := make(chan []byte, 1)
 	srv, tr := startE2EServer(t)
-	srv.SetResponder("db.Seal", func(payload []byte) (uint16, []byte) {
-		got <- payload
+	srv.SetResponder("db.Seal", func(_ []byte) (uint16, []byte) {
 		return wire.StatusOK, nil
 	})
 	if err := tr.SealDatabase(context.Background(), "mydb"); err != nil {
 		t.Fatalf("SealDatabase: %v", err)
 	}
 	var req pb.DatabaseSealRequest
-	if err := proto.Unmarshal(<-got, &req); err != nil {
-		t.Fatalf("decode the request the server received: %v", err)
-	}
+	decodeOnlyRequest(t, srv, "db.Seal", &req)
 	if req.GetName() != "mydb" {
 		t.Fatalf("server received %v, want database mydb", &req)
 	}
@@ -313,19 +319,15 @@ func TestE2E_DatabaseBarrier_SealDatabase_RPCError(t *testing.T) {
 }
 
 func TestE2E_DatabaseBarrier_UnsealDatabase_Success(t *testing.T) {
-	got := make(chan []byte, 1)
 	srv, tr := startE2EServer(t)
-	srv.SetResponder("db.Unseal", func(payload []byte) (uint16, []byte) {
-		got <- payload
+	srv.SetResponder("db.Unseal", func(_ []byte) (uint16, []byte) {
 		return wire.StatusOK, nil
 	})
 	if err := tr.UnsealDatabase(context.Background(), "mydb", "secret"); err != nil {
 		t.Fatalf("UnsealDatabase: %v", err)
 	}
 	var req pb.DatabaseUnsealRequest
-	if err := proto.Unmarshal(<-got, &req); err != nil {
-		t.Fatalf("decode the request the server received: %v", err)
-	}
+	decodeOnlyRequest(t, srv, "db.Unseal", &req)
 	if req.GetName() != "mydb" || req.GetSecret() != "secret" {
 		t.Fatalf("server received %v, want mydb with the caller's secret", &req)
 	}
