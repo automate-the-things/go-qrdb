@@ -15,6 +15,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"time"
 
@@ -22,7 +23,9 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/clusterenroll"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
@@ -73,11 +76,15 @@ type systemNodeControls struct {
 // BindSystemNodeControls gives admin the authorizer that decides who may
 // record a node as the system tenant's, and the audit trail that records the
 // act under policy. A nil *middleware.AuthMiddleware admits every caller, as
-// it does everywhere on a node without authentication; a nil trail records
-// nothing. Until it is called every such act is refused. An admin that is no
-// *AdminService is left as it is. It is a function and no method for the
+// it does everywhere on a node without authentication. A node that keeps no
+// audit trail, as an embedded one may, passes nil and has the act recorded in
+// its process log. Until it is called every such act is refused. An admin that
+// is no *AdminService is left as it is. It is a function and no method for the
 // reason BindMemberLedger is.
 func BindSystemNodeControls(admin AdminServicer, authorizer ProvisioningAuthorizer, trail audit.AuditLogger, policy audit.FailurePolicy) {
+	if trail == nil {
+		trail = audit.NewSlogSink()
+	}
 	if s, ok := admin.(*AdminService); ok && s != nil {
 		s.systemNode.Store(&systemNodeControls{authorizer: authorizer, trail: trail, policy: policy})
 	}
@@ -137,9 +144,6 @@ func (s *AdminService) sayingSystemNode(ctx context.Context, action string, syst
 		return &feature.NotActiveError{Feature: featuregate.SystemNodeRecord, ShardID: shard.ShardKV}
 	}
 	attrs["system_node"] = systemNode
-	if controls.trail == nil {
-		return act(attrs)
-	}
 	event := func(outcome string) audit.AuditEvent {
 		ev := audit.AuditEvent{
 			TenantID:   tenantid.System,
@@ -157,12 +161,34 @@ func (s *AdminService) sayingSystemNode(ctx context.Context, action string, syst
 		return err
 	}
 	err := act(attrs)
-	outcome := audit.OutcomeSuccess
-	if err != nil {
-		outcome = audit.OutcomeFailure + ":not-recorded"
-	}
 	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), systemNodeAuditSettleTimeout)
 	defer cancel()
-	audit.EmitBestEffort(actx, controls.trail, systemNodeAuditComponent, event(outcome))
+	audit.EmitBestEffort(actx, controls.trail, systemNodeAuditComponent, event(systemNodeOutcome(err)))
 	return err
+}
+
+// systemNodeOutcome is what the trail says of an act that returned err: the
+// node was recorded, it was not, or nobody knows. Only a failed write of the
+// record leaves it unknown, and only when its error does not prove that
+// nothing was written.
+func systemNodeOutcome(err error) string {
+	if err == nil {
+		return audit.OutcomeSuccess
+	}
+	var (
+		op       string
+		ledger   *clusterenroll.JoinTokenStoreError
+		approval *clusterenroll.PendingJoinStoreError
+	)
+	switch {
+	case errors.Is(err, kvstore.ErrNotApplied):
+	case errors.As(err, &ledger):
+		op = ledger.Op
+	case errors.As(err, &approval):
+		op = approval.Op
+	}
+	if op == "putifabsent" || op == "compareandswap" {
+		return audit.OutcomeFailure + ":outcome-unknown"
+	}
+	return audit.OutcomeFailure + ":not-recorded"
 }

@@ -329,6 +329,84 @@ func TestSetSystemNode_RefusedUntilEveryMemberKnowsTheMark(t *testing.T) {
 	}
 }
 
+// lostReplyStore fails the conditional writes made while fail is set. A failed
+// write is stored first when commits is set, and its request is over then.
+type lostReplyStore struct {
+	kvstore.AtomicKVStore
+	fail    error
+	commits bool
+	unread  bool
+	over    context.CancelFunc
+}
+
+func (s *lostReplyStore) lose(write func() (bool, error)) (bool, error) {
+	if s.fail == nil {
+		return write()
+	}
+	if s.commits {
+		if stored, err := write(); err != nil || !stored {
+			return stored, err
+		}
+	}
+	s.over()
+	return false, s.fail
+}
+
+func (s *lostReplyStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	return s.lose(func() (bool, error) { return s.AtomicKVStore.PutIfAbsent(ctx, key, value) })
+}
+
+func (s *lostReplyStore) CompareAndSwap(ctx context.Context, key string, old, next []byte) (bool, error) {
+	return s.lose(func() (bool, error) { return s.AtomicKVStore.CompareAndSwap(ctx, key, old, next) })
+}
+
+func (s *lostReplyStore) Get(ctx context.Context, key string) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if _, bounded := ctx.Deadline(); bounded && s.unread {
+		return nil, errors.New("no leader")
+	}
+	return s.AtomicKVStore.Get(ctx, key)
+}
+
+// The trail says of a write that failed what is known of it: that the node was
+// recorded when the record is there, that it was not when the error proves it,
+// and otherwise that nobody knows.
+func TestSetSystemNode_AuditSaysWhatIsKnownOfALostWrite(t *testing.T) {
+	lost := errors.New("proposal timed out")
+	for name, tc := range map[string]struct {
+		store   lostReplyStore
+		outcome string
+	}{
+		"stored, reply lost": {lostReplyStore{fail: lost, commits: true}, audit.OutcomeSuccess},
+		"stored, unreadable": {lostReplyStore{fail: lost, commits: true, unread: true}, audit.OutcomeFailure + ":outcome-unknown"},
+		"not there yet":      {lostReplyStore{fail: lost}, audit.OutcomeFailure + ":outcome-unknown"},
+		"proven not written": {lostReplyStore{fail: &kvstore.NotAppliedError{Err: lost}}, audit.OutcomeFailure + ":not-recorded"},
+	} {
+		for _, act := range []string{"verb", "token", "approval"} {
+			t.Run(name+"/"+act, func(t *testing.T) {
+				f := newSystemNodeFixture(t)
+				store := &lostReplyStore{AtomicKVStore: f.store, unread: tc.store.unread}
+				f.store = store
+				f.bind(t, f.host)
+				do := f.acts(t)[act]
+				ctx, cancel := context.WithCancel(f.as(t, tenantid.System, permission.AdminSystemNode))
+				defer cancel()
+				store.fail, store.commits, store.over = tc.store.fail, tc.store.commits, cancel
+
+				err := do(ctx)
+				if success := tc.outcome == audit.OutcomeSuccess; success != (err == nil) || !success && !errors.Is(err, lost) {
+					t.Fatalf("err = %v with the outcome %q", err, tc.outcome)
+				}
+				if got := f.trail.events[len(f.trail.events)-1].Outcome; got != tc.outcome {
+					t.Fatalf("outcome = %q, want %q", got, tc.outcome)
+				}
+			})
+		}
+	}
+}
+
 // A verb that records nothing says why, and its audit record says it failed.
 func TestSetSystemNode_FailureIsReported(t *testing.T) {
 	unread := errors.New("no leader")

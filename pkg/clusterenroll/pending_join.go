@@ -368,7 +368,10 @@ func ApproveJoinRequest(ctx context.Context, store kvstore.AtomicKVStore, trustD
 	}
 	swapped, err := store.CompareAndSwap(ctx, key, data, updatedData)
 	if err != nil {
-		return nil, &PendingJoinStoreError{Op: "compareandswap", Detail: key, Err: err}
+		if !lostWriteStands(ctx, store, key, updatedData, err) {
+			return nil, &PendingJoinStoreError{Op: "compareandswap", Detail: key, Err: err}
+		}
+		swapped = true
 	}
 	if !swapped {
 		return nil, &PendingJoinRequestNotFoundError{ID: id}
