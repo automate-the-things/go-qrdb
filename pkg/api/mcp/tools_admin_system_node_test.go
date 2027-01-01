@@ -122,7 +122,7 @@ func TestSetSystemNodeTool_Refusals(t *testing.T) {
 		}
 	}
 	args := map[string]any{"replica_id": "4", "system_node": true}
-	_, err := handleSetSystemNode(&systemNodeAdmin{err: errJoinReview})(context.Background(), buildCallToolRequest(t, tool, args))
+	_, err := handleSetSystemNode(&systemNodeAdmin{err: errJoinBackend})(context.Background(), buildCallToolRequest(t, tool, args))
 	assertToolErr(t, err, tool)
 	_, err = handleSetSystemNode(&mockAdminService{})(context.Background(), buildCallToolRequest(t, tool, args))
 	assertToolErr(t, err, tool)
