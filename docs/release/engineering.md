@@ -735,7 +735,9 @@ test on arm64 or runs a shipped binary. Three steps close that gap:
   reproducible builds of the Release workflow run the two before `make
   release-assets`. CI's two builds make the assets before the image, so there
   `make sbom-image-standin` writes a file of that name from a server tarball,
-  never for a release. `make release-assets-check` fails when an artifact has
+  never for a release. Before its upload, `make release-image-version` runs
+  `qrdbd version` from the image that will be pushed and fails unless it prints
+  the tag's version, the full commit hash and the commit's time in UTC. `make release-assets-check` fails when an artifact has
   no SBOM, when an SBOM is not CycloneDX, or when it names another build's
   SHA-256.
   `test/buildgates/release_assets_test.go` pins those refusals, and that a new

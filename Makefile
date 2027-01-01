@@ -444,6 +444,11 @@ sbom-image:
 	eval "$${GOMODAUTH:-}"; \
 	GO='$(GO)' $(RELEASE_ASSETS_SH) image-sbom $(IMAGE_SBOM_DIR) $(BUILD_VERSION) '$(SOURCE_DATE_EPOCH)' qrdbd:$(BUILD_VERSION)
 
+# release-image-version fails unless that image's `qrdbd version` prints BUILD_VERSION, the commit and its time in UTC.
+.PHONY: release-image-version
+release-image-version:
+	$(RELEASE_ASSETS_SH) image-version $(BUILD_VERSION) qrdbd:$(BUILD_VERSION)
+
 # sbom-image-standin writes that file from the first platform's server tarball in RELEASE_DIR, for a job that compares
 # builds, publishes nothing and has no image yet (ci.yml's reproducible-a and reproducible-b).
 sbom-image-standin:

@@ -473,6 +473,7 @@ func TestTheReleaseRecipesPassEveryArgument(t *testing.T) {
 		"release-server-tarballs": {"server", "out", version, epoch, "linux/amd64", "linux/arm64"},
 		"sbom":                    {"sbom", "out", version, epoch, "images", "linux/amd64", "linux/arm64"},
 		"sbom-image":              {"image-sbom", "images", version, epoch, "qrdbd:" + version},
+		"release-image-version":   {"image-version", version, "qrdbd:" + version},
 	} {
 		t.Run(target, func(t *testing.T) {
 			cmd := exec.Command("make", "-s", "--no-print-directory", target,
@@ -492,6 +493,50 @@ func TestTheReleaseRecipesPassEveryArgument(t *testing.T) {
 			}
 			if !slices.Equal(got, want) {
 				t.Fatalf("make %s runs release-assets.sh with %q, want %q", target, got, want)
+			}
+		})
+	}
+}
+
+// TestTheReleaseImagePrintsItsStamps: the image published has to name the
+// release's version, the full commit and the commit's time in UTC, as
+// `qrdbd version` prints them.
+func TestTheReleaseImagePrintsItsStamps(t *testing.T) {
+	const (
+		commit = "0123456789abcdef0123456789abcdef01234567"
+		good   = "QuicRaft DB v1.2.3-alpha\n  commit: " + commit + "\n  built:  2023-11-14T22:13:20Z"
+	)
+	dir := t.TempDir()
+	for name, body := range map[string]string{
+		"docker": "#!/bin/sh\n[ \"$*\" = 'run --rm --network none qrdbd:1.2.3-alpha version' ] || exit 2\n" +
+			"[ -n \"$IMAGE_PRINTS\" ] || exit 1\nprintf '%s\\n' \"$IMAGE_PRINTS\"\n",
+		"git": "#!/bin/sh\ncase \"$TZ $*\" in\n*' rev-parse HEAD') echo \"$CHECKOUT_COMMIT\" ;;\n" +
+			"UTC0' log -1 '*\" $CHECKOUT_COMMIT\") echo 2023-11-14T22:13:20Z ;;\n*) exit 2 ;;\nesac\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for name, tc := range map[string]struct {
+		prints, commit string
+		ok             bool
+	}{
+		"its own stamps":         {good, commit, true},
+		"another version":        {strings.Replace(good, "1.2.3-alpha", "1.2.4-alpha", 1), commit, false},
+		"a short commit":         {strings.Replace(good, commit, commit[:12], 1), commit, false},
+		"no commit":              {strings.Replace(good, commit, "unknown", 1), commit, false},
+		"another time":           {strings.Replace(good, "22:13:20Z", "22:13:21Z", 1), commit, false},
+		"no time":                {strings.Replace(good, "2023-11-14T22:13:20Z", "unknown", 1), commit, false},
+		"a local time":           {strings.Replace(good, "22:13:20Z", "23:13:20+01:00", 1), commit, false},
+		"no output":              {"", commit, false},
+		"the checkout is no git": {strings.Replace(good, commit, "unknown", 1), "unknown", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("IMAGE_PRINTS", tc.prints)
+			t.Setenv("CHECKOUT_COMMIT", tc.commit)
+			if _, errOut, ok := releaseAssets(t, "image-version", "1.2.3-alpha", "qrdbd:1.2.3-alpha"); ok != tc.ok {
+				t.Errorf("image-version passes: %v, want %v\n%s", ok, tc.ok, errOut)
 			}
 		})
 	}
