@@ -24,7 +24,8 @@ The MCP tools `qrdb_backup_create` (`shard_ids`) and `qrdb_backup_restore`
 (`target_shards`) take the shard list as an array of whole numbers from 0 to
 2^53. A value that is not an array, or an array with any other element, is
 refused with an error naming the argument, and nothing is backed up or
-restored. An absent, null or empty list selects all shards.
+restored. An absent, null or empty list selects the same shards as an empty
+`shard_ids` or `target_shards` in the requests below.
 
 A REST backup request is cancelled after 60 seconds, and over HTTP/1.1 and
 HTTP/2 the server's 30-second write timeout means one that runs longer than 30
@@ -68,8 +69,10 @@ A standalone server has no backup service:
   key-wrap provider resolves, never key bytes: for the built-in `software`
   provider, the bare name of a file in the server's key directory. See
   [../key-wrapping/api.md](../key-wrapping/api.md).
-- `shard_ids` empty means every shard loaded on the serving node. On a
-  multi-node cluster that is not every shard of the cluster.
+- `shard_ids` empty means every shard loaded on the serving node except those of
+  tenants under strict isolation
+  ([engineering.md](engineering.md#strict-tenants)). On a multi-node cluster
+  that is not every shard of the cluster.
 
 Create is synchronous: it answers when the backup is complete or has failed.
 
