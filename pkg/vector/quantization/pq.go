@@ -16,6 +16,7 @@
 package quantization
 
 import (
+	"encoding/json"
 	"math"
 	"math/rand/v2"
 	"sync"
@@ -46,21 +47,25 @@ type PQQuantizer struct {
 	mu         sync.RWMutex // protects codebook writes during training
 }
 
-// NewPQQuantizer creates a new Product Quantizer. The dimensions must be evenly
-// divisible by m. Nbits determines the number of centroids per sub-space (2^nbits).
 // newTrainRNG returns the source Train draws its k-means++ seeding from.
 //
-// It is seeded from the clock: nothing in production needs a codebook to be
-// reproducible. It is a package-level variable only so that a same-package
+// It is seeded from the clock: a caller that needs the same codebook twice
+// calls TrainSeeded. It is a package-level variable only so that a same-package
 // test which measures codebook QUALITY can train on fixed seeds; a recall
 // bound judged against a clock-seeded codebook judges the clock (main red,
 // run 56527). Nothing outside tests reassigns it.
 var newTrainRNG = func() *rand.Rand {
-	now := uint64(time.Now().UnixNano())
-	// #nosec G404 -- k-means++ seeding; statistical sampling, not security.
-	return rand.New(rand.NewPCG(now, now^0x9E3779B97F4A7C15))
+	return seededRNG(uint64(time.Now().UnixNano()))
 }
 
+// seededRNG returns a source whose draws are fixed by seed.
+func seededRNG(seed uint64) *rand.Rand {
+	// #nosec G404 -- k-means++ seeding; statistical sampling, not security.
+	return rand.New(rand.NewPCG(seed, seed^0x9E3779B97F4A7C15))
+}
+
+// NewPQQuantizer creates a new Product Quantizer. The dimensions must be evenly
+// divisible by m. Nbits determines the number of centroids per sub-space (2^nbits).
 func NewPQQuantizer(dimensions, m, nbits int) (*PQQuantizer, error) {
 	if m <= 0 {
 		return nil, &InvalidConfigError{Message: "m must be positive"}
@@ -96,6 +101,19 @@ func NewPQQuantizer(dimensions, m, nbits int) (*PQQuantizer, error) {
 // Train builds codebooks using k-means clustering on the provided training vectors.
 // Each sub-space is trained independently using the corresponding sub-vector slices.
 func (pq *PQQuantizer) Train(vectors [][]float32) error {
+	return pq.train(vectors, newTrainRNG())
+}
+
+// TrainSeeded is Train with its randomness fixed by seed: the same vectors in
+// the same order and the same seed give the same codebooks, so an index built
+// again from the same data encodes every vector as it did before.
+func (pq *PQQuantizer) TrainSeeded(vectors [][]float32, seed uint64) error {
+	return pq.train(vectors, seededRNG(seed))
+}
+
+// train builds the codebooks. rng is one source shared across every
+// sub-quantizer's k-means++ run.
+func (pq *PQQuantizer) train(vectors [][]float32, rng *rand.Rand) error {
 	if len(vectors) == 0 {
 		return &EmptyVectorSetError{Op: "PQQuantizer.Train"}
 	}
@@ -117,11 +135,6 @@ func (pq *PQQuantizer) Train(vectors [][]float32) error {
 	// Train each sub-quantizer independently.
 	pq.mu.Lock()
 	defer pq.mu.Unlock()
-
-	// One rng, shared across every sub-quantizer's k-means++ run, mirroring
-	// how the single package-level source this replaced was shared across
-	// all of them.
-	rng := newTrainRNG()
 
 	for sub := 0; sub < pq.m; sub++ {
 		// Extract sub-vectors for this sub-space.
@@ -146,6 +159,62 @@ func (pq *PQQuantizer) Train(vectors [][]float32) error {
 		}
 	}
 
+	pq.trained.Store(true)
+	return nil
+}
+
+// persistedPQ is the serialized form of a trained quantizer.
+type persistedPQ struct {
+	Dimensions int
+	M          int
+	NBits      int
+	Codebooks  [][]float32
+}
+
+// MarshalJSON serializes a trained quantizer, codebooks included, so codes it
+// produced can be read again after the process that trained it is gone.
+func (pq *PQQuantizer) MarshalJSON() ([]byte, error) {
+	if !pq.trained.Load() {
+		return nil, &QuantizationError{
+			Op:      "PQQuantizer.MarshalJSON",
+			Message: "codebooks not trained",
+			Err:     ErrNotTrained,
+		}
+	}
+	pq.mu.RLock()
+	defer pq.mu.RUnlock()
+	return json.Marshal(persistedPQ{Dimensions: pq.dimensions, M: pq.m, NBits: pq.nbits, Codebooks: pq.codebooks})
+}
+
+// UnmarshalJSON restores a quantizer MarshalJSON serialized. Codebooks whose
+// shape does not match the stored parameters are refused and leave the
+// quantizer as it was. Do not call it while the quantizer is in use.
+func (pq *PQQuantizer) UnmarshalJSON(data []byte) error {
+	var stored persistedPQ
+	if err := json.Unmarshal(data, &stored); err != nil {
+		return &QuantizationError{Op: "PQQuantizer.UnmarshalJSON", Message: "decode codebooks", Err: err}
+	}
+	restored, err := NewPQQuantizer(stored.Dimensions, stored.M, stored.NBits)
+	if err != nil {
+		return err
+	}
+	if len(stored.Codebooks) != restored.m {
+		return &InvalidConfigError{Message: "stored codebook count does not match m"}
+	}
+	for _, codebook := range stored.Codebooks {
+		if len(codebook) != restored.nCentroids*restored.subDim {
+			return &InvalidConfigError{Message: "stored codebook size does not match its parameters"}
+		}
+	}
+
+	pq.mu.Lock()
+	defer pq.mu.Unlock()
+	pq.dimensions = restored.dimensions
+	pq.m = restored.m
+	pq.nbits = restored.nbits
+	pq.subDim = restored.subDim
+	pq.nCentroids = restored.nCentroids
+	pq.codebooks = stored.Codebooks
 	pq.trained.Store(true)
 	return nil
 }

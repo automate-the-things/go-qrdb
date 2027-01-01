@@ -30,6 +30,8 @@ func TestParseVectorIndexType_ServerNames(t *testing.T) {
 		"hnsw":     IndexHNSW,
 		"flat":     IndexFlat,
 		"ivf_flat": IndexIVFFlat,
+		"IVF_PQ":   IndexIVFPQ,
+		"ivf_pq":   IndexIVFPQ,
 	} {
 		if got := ParseVectorIndexType(name); got != want {
 			t.Errorf("ParseVectorIndexType(%q) = %q, want %q", name, got, want)

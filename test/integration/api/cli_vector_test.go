@@ -236,6 +236,7 @@ func TestCLIMultiProtocolVectorNamespaceCreateFlags(t *testing.T) {
 		{"dot-product", []string{"--distance-metric", "dot-product"}},
 		{"flat", []string{"--index-type", "flat"}},
 		{"ivf-flat", []string{"--index-type", "ivf-flat"}},
+		{"ivf-pq", []string{"--index-type", "ivf-pq"}},
 	}
 
 	for _, proto := range AllProtocols() {
@@ -257,7 +258,7 @@ func TestCLIMultiProtocolVectorNamespaceCreateFlags(t *testing.T) {
 					args := []string{
 						"vector", "namespace", "create",
 						"--namespace", namespace,
-						"--dimension", "4",
+						"--dimension", "8", // the default eight ivf-pq subvectors divide it
 					}
 					args = append(args, fc.flags...)
 

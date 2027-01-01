@@ -1022,8 +1022,9 @@ export type DistanceMetric = 0 | 1 | 2;
  * - `0` = HNSW (hierarchical navigable small world)
  * - `1` = Flat (brute-force exact search)
  * - `2` = IVFFlat (inverted file index with flat quantization)
+ * - `3` = IVFPQ (inverted file index with product-quantized vectors)
  */
-export type VectorIndexType = 0 | 1 | 2;
+export type VectorIndexType = 0 | 1 | 2 | 3;
 
 /** Parameters for creating a vector namespace. */
 export interface CreateNamespaceRequest {

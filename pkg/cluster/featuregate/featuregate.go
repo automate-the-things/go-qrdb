@@ -316,6 +316,14 @@ const IndexCatalog feature.Feature = "index-catalog"
 // advertises it (docs/vectors/architecture.md).
 const VectorManhattan feature.Feature = "vector-manhattan"
 
+// VectorIVFPQ is the IVF_PQ index type of a vector namespace: record index
+// type value 3 (pkg/vector IndexIVFPQ), which a binary from before it refuses
+// as an unknown index type while its up-to-date peers accept it. A create that
+// asks for the type is refused with a typed failed-precondition error until
+// every replica of the group advertises it; an update or a rebuild never
+// changes a namespace's type (docs/vectors/architecture.md).
+const VectorIVFPQ feature.Feature = "vector-ivf-pq"
+
 // CommandCaps is the admission cap a capped command carries: the
 // timeseries.max_metrics trailer on OpTSWrite, OpTSWritePoint and
 // OpTSWriteBatch, and the index.max_indexes field of OpIndexCreate. Every
@@ -460,7 +468,7 @@ const ServingSetPlacement feature.Feature = "serving-set-placement"
 // supported lists the features this binary implements. A new feature is
 // added here, and to nothing else in this package; the feature of a build
 // tag is appended by a file under that tag (data_features.go).
-var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, EtcdTxn, CredentialSealedValues, IndexKeyOrder, IndexKeyOrderRecord, IndexKeyOrderUnique, IndexNameRanges, EtcdTxnReadOptions, IndexUniqueStrict, IndexNameRangesRebuild, SQLDateMicroseconds, KeyHistoryErase}
+var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, EtcdTxn, CredentialSealedValues, IndexKeyOrder, IndexKeyOrderRecord, IndexKeyOrderUnique, IndexNameRanges, EtcdTxnReadOptions, IndexUniqueStrict, IndexNameRangesRebuild, SQLDateMicroseconds, KeyHistoryErase, VectorIVFPQ}
 
 // Supported returns the features this binary implements.
 func Supported() []feature.Feature {

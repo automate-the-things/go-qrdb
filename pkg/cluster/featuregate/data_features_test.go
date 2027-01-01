@@ -72,7 +72,7 @@ func TestSupported_DataFeaturesFollowBuildTags(t *testing.T) {
 // is a data feature.
 func TestSupported_ExistingNamesInEveryBuild(t *testing.T) {
 	for _, f := range []feature.Feature{
-		VectorEngine, VectorManhattan, TimeSeriesRetention, VerifiableLog, VerifiableLogKeys,
+		VectorEngine, VectorManhattan, VectorIVFPQ, TimeSeriesRetention, VerifiableLog, VerifiableLogKeys,
 		VerifiableLogAudit, VerifiableLogAuditOnce, VerifiableLogDrop, VerifiableLogSealed,
 	} {
 		if !slices.Contains(Supported(), f) {

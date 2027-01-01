@@ -2230,6 +2230,7 @@ func TestProtoIndexTypeToString_AllValues(t *testing.T) {
 		pb.VectorIndexType_INDEX_HNSW:     "HNSW",
 		pb.VectorIndexType_INDEX_FLAT:     "FLAT",
 		pb.VectorIndexType_INDEX_IVF_FLAT: "IVF",
+		pb.VectorIndexType_INDEX_IVF_PQ:   "IVF_PQ",
 	}
 	for k, v := range expected {
 		got := protoIndexTypeToString[k]
@@ -2241,9 +2242,10 @@ func TestProtoIndexTypeToString_AllValues(t *testing.T) {
 
 func TestStringToProtoIndexType_AllValues(t *testing.T) {
 	expected := map[string]pb.VectorIndexType{
-		"HNSW": pb.VectorIndexType_INDEX_HNSW,
-		"FLAT": pb.VectorIndexType_INDEX_FLAT,
-		"IVF":  pb.VectorIndexType_INDEX_IVF_FLAT,
+		"HNSW":   pb.VectorIndexType_INDEX_HNSW,
+		"FLAT":   pb.VectorIndexType_INDEX_FLAT,
+		"IVF":    pb.VectorIndexType_INDEX_IVF_FLAT,
+		"IVF_PQ": pb.VectorIndexType_INDEX_IVF_PQ,
 	}
 	for k, v := range expected {
 		got := stringToProtoIndexType[k]

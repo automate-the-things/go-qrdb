@@ -40,6 +40,12 @@ type efSearcher interface {
 	SearchWithEf(query []float32, k, ef int) ([]*interfaces.HNSWSearchResult, error)
 }
 
+// exactSearcher is the optional side of a namespace index that ranks by
+// vectors it reads from the store, because it holds codes of its own.
+type exactSearcher interface {
+	SearchExact(query []float32, k int, read func(id uint64) ([]float32, error)) ([]*interfaces.HNSWSearchResult, error)
+}
+
 // vectorSearchOutcome is what one similarity search found.
 type vectorSearchOutcome struct {
 	results []*VectorSearchResult
@@ -208,7 +214,7 @@ func (s *candidateSearch) run(ctx context.Context) (*vectorSearchOutcome, error)
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		hits, err := s.ask(width)
+		hits, err := s.ask(ctx, width)
 		if err != nil {
 			return nil, err
 		}
@@ -251,14 +257,23 @@ func (s *candidateSearch) clampWidth(width, factor int, count int64) int {
 }
 
 // ask gets up to width nearest candidates, nearest first.
-func (s *candidateSearch) ask(width int) ([]*interfaces.HNSWSearchResult, error) {
+func (s *candidateSearch) ask(ctx context.Context, width int) ([]*interfaces.HNSWSearchResult, error) {
 	var (
 		hits []*interfaces.HNSWSearchResult
 		err  error
 	)
-	if searcher, ok := s.index.(efSearcher); ok {
+	switch searcher := s.index.(type) {
+	case efSearcher:
 		hits, err = searcher.SearchWithEf(s.req.QueryVector, width, s.req.EfSearch)
-	} else {
+	case exactSearcher:
+		hits, err = searcher.SearchExact(s.req.QueryVector, width, func(id uint64) ([]float32, error) {
+			stored, err := s.load(ctx, id)
+			if err != nil || stored == nil {
+				return nil, err
+			}
+			return stored.Embedding, nil
+		})
+	default:
 		hits, err = s.index.Search(s.req.QueryVector, width)
 	}
 	if err == nil || errors.Is(err, hnsw.ErrEmptyIndex) {

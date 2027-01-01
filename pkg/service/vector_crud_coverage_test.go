@@ -1592,13 +1592,13 @@ func TestNewNamespaceIndex_ManhattanOnLiveTypes(t *testing.T) {
 
 	// From the origin, (5,0) is nearer by L1 (5 < 6) and (3,3) by L2
 	// (4.24 < 5): the first hit says which metric ranked them.
-	for _, indexType := range []string{"FLAT", "IVF_FLAT"} {
+	for _, indexType := range []string{"FLAT", "IVF_FLAT", "IVF_PQ"} {
 		info := &vector.NamespaceInfo{
 			Name:           "ns",
 			Dimension:      2,
 			DistanceMetric: "MANHATTAN",
 			IndexType:      indexType,
-			IndexConfig:    map[string]string{"num_centroids": "1"},
+			IndexConfig:    map[string]string{"num_centroids": "1", "num_subvectors": "2", "num_bits": "1"},
 		}
 		idx, err := vs.newNamespaceIndex(info, nil)
 		require.NoError(t, err, indexType)
@@ -1650,11 +1650,11 @@ func TestPerformIndexRebuild_PagesEveryVectorOnce(t *testing.T) {
 }
 
 func TestVecSearchSimilar_FlatAndIVFNamespaces(t *testing.T) {
-	for _, indexType := range []string{"flat", "ivf_flat"} {
+	for _, indexType := range []string{"flat", "ivf_flat", "ivf_pq"} {
 		t.Run(indexType, func(t *testing.T) {
 			svc, err := NewVectorService(vector.NewMemoryVectorStorage(), newVecTestLogger())
 			require.NoError(t, err)
-			createIndexedNamespace(t, svc, "ns", indexType, map[string]string{"num_centroids": "2"},
+			createIndexedNamespace(t, svc, "ns", indexType, map[string]string{"num_centroids": "2", "num_subvectors": "1", "num_bits": "1"},
 				[]float32{0, 0}, []float32{10, 10}, []float32{9, 9})
 
 			resp, err := svc.SearchSimilar(context.Background(), &SearchSimilarRequest{
