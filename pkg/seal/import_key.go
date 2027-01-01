@@ -51,7 +51,9 @@ func (b *StorageBarrier) ExportSealedBlob(ctx context.Context) ([]byte, error) {
 // Returns ErrAlreadyInitialized (idempotent) if a root key blob already
 // exists at RootKeyPath, and ErrImportSealedBlobShamir, persisting nothing,
 // for a Shamir blob: that key is bound to its node's own wrapped-key and
-// holder-roster records, so a replica keys itself through ArmShamir.
+// holder-roster records, so a replica keys itself through ArmShamir. An
+// owner-key blob is refused the same way with *OwnerKeyCeremonyRequiredError:
+// it carries none of the owner's wraps, so nothing would open the replica.
 func (b *StorageBarrier) ImportSealedBlob(ctx context.Context, blob []byte) error {
 	if blob == nil {
 		return ErrImportSealedBlobNil
@@ -79,6 +81,9 @@ func (b *StorageBarrier) ImportSealedBlob(ctx context.Context, blob []byte) erro
 	}
 	if sealed.Strategy == StrategyShamir {
 		return ErrImportSealedBlobShamir
+	}
+	if sealed.Strategy == StrategyOwnerKey {
+		return &OwnerKeyCeremonyRequiredError{}
 	}
 
 	exists, err := b.base.Exists(ctx, b.config.RootKeyPath)
