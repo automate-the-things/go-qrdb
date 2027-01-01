@@ -76,6 +76,23 @@ type BarrierProtection struct {
 	// is not initialized, or its owner named a key reference and no provider
 	// has released that key to this node since it started.
 	Custody string `json:"custody,omitempty"`
+
+	// Cipher is what the barrier encrypts new values with. Nil under the
+	// strategy "none", which encrypts nothing; under any other strategy nil
+	// means the report does not state it, never that values are plaintext.
+	Cipher *Algorithm `json:"cipher,omitempty"`
+
+	// KeyDerivation derives the cipher's key from the barrier's root key. Nil
+	// when Cipher is.
+	KeyDerivation *Algorithm `json:"key_derivation,omitempty"`
+
+	// SealAlgorithms are what the sealing strategy seals the barrier's root
+	// key with, in the order they are applied when the barrier opens. Under
+	// the strategy "system-barrier" they are the node barrier's. Empty under
+	// any strategy but "none" means the report does not state them: this node
+	// has not opened the barrier since it started, or a device or key service
+	// seals the key.
+	SealAlgorithms []Algorithm `json:"seal_algorithms,omitempty"`
 }
 
 // RaftLogProtection is how a Raft log is protected on disk.
