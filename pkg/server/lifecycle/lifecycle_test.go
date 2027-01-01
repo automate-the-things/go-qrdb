@@ -825,6 +825,60 @@ func TestStart_ClosesTheDimensionRegistry(t *testing.T) {
 	}
 }
 
+// TestStart_TheTenantServiceReadsTheDimensionRegistry: each tenant service the
+// node composes judges a layer's name by the node's registry, in the operator's
+// defaults and in a tenant's own limits.
+func TestStart_TheTenantServiceReadsTheDimensionRegistry(t *testing.T) {
+	ctx := context.Background()
+	limits := func() *quota.Quotas { return &quota.Quotas{Layers: map[string]int64{"quicbaas.units": 3}} }
+
+	for name, tc := range map[string]struct {
+		dimensions *quota.Registry
+		refused    bool
+	}{
+		"keeps unknown names": {quota.NewRegistry(true), false},
+		"no registry":         {nil, true},
+	} {
+		t.Run("a tenant's own limit/"+name, func(t *testing.T) {
+			host := newLocalHost()
+			defer func() { _ = host.Close() }()
+			n, err := lifecycle.BuildServices(ctx, lifecycle.Infra{
+				Host: host, WatchHub: watch.NewHub(), DataDir: t.TempDir(), Dimensions: tc.dimensions,
+			})
+			if err != nil {
+				t.Fatalf("BuildServices: %v", err)
+			}
+			defer func() { _ = n.Stop(ctx) }()
+			if _, err := n.Tenant.CreateTenant(ctx, "acme", "Acme", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
+				t.Fatalf("CreateTenant: %v", err)
+			}
+			_, err = n.Tenant.UpdateQuotas(ctx, "acme", limits())
+			requireDimensionRefusal(t, err, tc.refused)
+		})
+		t.Run("the sealed window's defaults/"+name, func(t *testing.T) {
+			barrier, registry, credSvc := newTestBarrier(t)
+			n, err := lifecycle.BuildSealServicesOnly(ctx, lifecycle.Infra{
+				DataDir: t.TempDir(), SealBarrier: barrier, BarrierRegistry: registry, CredentialCoreSvc: credSvc,
+				Dimensions: tc.dimensions, DefaultTenantQuotas: limits(),
+			})
+			if n != nil {
+				defer func() { _ = n.Stop(ctx) }()
+			}
+			requireDimensionRefusal(t, err, tc.refused)
+		})
+	}
+}
+
+// requireDimensionRefusal checks that err is the registry's refusal of a name
+// no layer declared, or nil where the registry keeps one.
+func requireDimensionRefusal(t *testing.T, err error, refused bool) {
+	t.Helper()
+	var unknown *quota.UnknownDimensionError
+	if refused != errors.As(err, &unknown) || !refused && err != nil {
+		t.Fatalf("err = %v, want a refusal of the unknown name: %v", err, refused)
+	}
+}
+
 // softwareIDKeyWrapProvider is a keywrap.Provider claiming the built-in
 // "software" provider ID. Wrap/Unwrap are never reached by these tests.
 type softwareIDKeyWrapProvider struct{}
