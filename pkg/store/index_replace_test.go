@@ -444,9 +444,14 @@ func TestIndexReplace_CrashAtEachStep(t *testing.T) {
 			setUpReplaceStore(t, s, &had)
 			before := rawIndexEntries(t, s, "by_n")
 
-			// A crash leaves what was written to storage up to it.
+			// A crash leaves what was written to storage up to it. The chunks
+			// commit without a sync, so the log is synced first: the copy
+			// then holds every write made ahead of the Update.
 			stopped := map[string]vfs.FS{}
 			crash := func(step string) {
+				if err := s.db.LogData(nil, pebble.Sync); err != nil {
+					t.Errorf("sync the log at the %s: %v", step, err)
+				}
 				stopped[step] = fs.CrashClone(vfs.CrashCloneCfg{UnsyncedDataPercent: 100, RNG: rand.New(rand.NewPCG(1, 2))})
 			}
 			chunks := 0
