@@ -832,8 +832,16 @@ func TestServeLinkSession_HookLeavesTheConfiguration(t *testing.T) {
 	}
 }
 
+// TestServeLinkSession_NoServerCertificate gives the server the link listener
+// of a configuration without a certificate. A started server has none such:
+// tlsconfig.Server refuses the options its configuration is built from.
 func TestServeLinkSession_NoServerCertificate(t *testing.T) {
-	n := startLinkNode(t, func(opts *tlsconfig.ServerOptions) { opts.Certificates = nil })
+	n := newLinkNode(t, nil)
+	cfg := n.srv.tls.Clone()
+	cfg.Certificates = nil
+	ln := newLinkListener(&net.TCPAddr{}, cfg, n.srv.chainVerifier(), n.srv.maxConnsPerPeer)
+	t.Cleanup(func() { _ = ln.Close() })
+	n.srv.links.Store(ln)
 	if _, err := n.handshake(t, n.partyTLS(t, n.party(t, "party"))); err == nil {
 		t.Error("a session with no server certificate was served")
 	}
