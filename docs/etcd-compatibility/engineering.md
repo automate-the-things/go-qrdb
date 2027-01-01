@@ -152,9 +152,9 @@ make coverage-etcd        # etcd coverage; fails below COVER_MIN (91%)
   through the service registry returns only its database's keys from a store
   shared with other tenants and databases, refuses another tenant's caller and
   an unauthenticated one, and refuses the next RPC once the database is sealed.
-- **Integration**: `clientv3` flows in `test/integration/etcd_test.go` against
-  a self-spawned `qrdbd` (`make integration-test-etcd-compatibility`). The
-  per-transport accounting is the `etcd-compatibility` row of
+- **Integration**: `clientv3` flows in `test/integration/etcd_test.go` and
+  `test/integration/etcd_txn_test.go` against a self-spawned `qrdbd`
+  (`make integration-test-etcd-compatibility`). The per-transport accounting is the `etcd-compatibility` row of
   [test/integration/COVERAGE.md](../../test/integration/COVERAGE.md).
 
 ## Observability
