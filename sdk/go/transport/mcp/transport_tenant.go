@@ -368,8 +368,8 @@ func (t *Transport) UpdateTenantQuotas(ctx context.Context, req *transport.Updat
 		return nil, &transport.ClosedError{}
 	}
 
-	args := map[string]any{
-		"id":                       req.TenantID,
+	args := map[string]any{"id": req.TenantID}
+	for key, limit := range map[string]*int64{
 		"max_databases":            req.Quotas.MaxDatabases,
 		"max_raft_groups":          req.Quotas.MaxRaftGroups,
 		"max_replicas_per_group":   req.Quotas.MaxReplicasPerGroup,
@@ -387,6 +387,10 @@ func (t *Transport) UpdateTenantQuotas(ctx context.Context, req *transport.Updat
 		"system_barrier_quota":     req.Quotas.SystemBarrierQuota,
 		"max_dedicated_wal_groups": req.Quotas.MaxDedicatedWALGroups,
 		"max_sqlite_databases":     req.Quotas.MaxSQLiteDatabases,
+	} {
+		if limit != nil {
+			args[key] = *limit
+		}
 	}
 
 	text, err := t.callTool(ctx, "qrdb_tenant_update_quotas", args)

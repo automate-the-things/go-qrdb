@@ -1369,6 +1369,21 @@ describe('tenants.updateQuotas round-trips every TenantQuotas field, max_sqlite_
         expect(resp.tenant.quotas).toEqual(quotas);
         expect(resp.tenant.quotas?.maxSqliteDatabases).toBe(7);
     });
+
+    it('sends 0 and -1 as given and leaves an absent quota out', async () => {
+        const client = await connectedClient();
+        const wire = { max_databases: 0, max_keys: -1 };
+        const calls = installMockFetch({ id: 'q1', name: 'Q One', status: 'active', quotas: wire });
+
+        const resp = await client.tenants.updateQuotas({
+            tenantId: 'q1',
+            quotas: { maxDatabases: 0, maxKeys: -1 },
+        });
+
+        expect(calls[0].body).toEqual(wire);
+        expect(resp.tenant.quotas).toEqual({ maxDatabases: 0, maxKeys: -1 });
+        expect(resp.tenant.quotas?.maxUsers).toBeUndefined();
+    });
 });
 
 describe('Outbound transform — tenants.updateEntitlements PATCHes snake_case fields', () => {

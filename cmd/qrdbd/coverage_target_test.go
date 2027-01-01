@@ -56,7 +56,7 @@ func (m *quotaErrTenantSvc) ListTenants(_ context.Context) ([]tenant.TenantInfo,
 
 // Quotas satisfies quota.QuotaProvider so buildQuotaAccountant returns non-nil.
 func (m *quotaErrTenantSvc) Quotas(_ context.Context, _ string) (*quota.Quotas, error) {
-	return &quota.Quotas{MaxStorageBytes: 1 << 30}, nil
+	return &quota.Quotas{MaxStorageBytes: new(int64(1 << 30))}, nil
 }
 
 // SetQuotaUsage satisfies the package-private quotaUsageSetter interface so

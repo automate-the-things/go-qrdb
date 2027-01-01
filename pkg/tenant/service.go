@@ -935,9 +935,9 @@ func WithVolumeAllocator(allocator volume.Allocator) TenantServiceOption {
 	return func(s *TenantService) { s.volumeAllocator = allocator }
 }
 
-// WithDefaultQuotas injects the operator-configured default quotas applied to
-// tenants whose own Quotas are nil. When unset, a nil-quota tenant uses the
-// zero-value Quotas (all limits at system default).
+// WithDefaultQuotas injects the operator-configured default quotas: the limit
+// a tenant is held to for each quota its own record leaves absent. A limit
+// absent here too is the default its dimension was registered with.
 func WithDefaultQuotas(q *quota.Quotas) TenantServiceOption {
 	return func(s *TenantService) { s.defaultQuotas = q }
 }
@@ -1291,9 +1291,9 @@ func (s *TenantService) reserveAndRegisterVolumeTenant(ctx context.Context, id s
 		return "", &quota.EntitlementError{TenantID: id, Feature: "volume_pool:" + poolName}
 	}
 
-	var reserveBytes int64
-	if s.defaultQuotas != nil {
-		reserveBytes = s.defaultQuotas.MaxStorageBytes
+	reserveBytes, err := poolReservation(s.ResolveQuotas(nil))
+	if err != nil {
+		return "", err
 	}
 	if _, err := s.volumeAllocator.Reserve(ctx, id, poolName, volumePlacementPath(id), reserveBytes); err != nil {
 		return "", &VolumePoolReserveError{TenantID: id, Pool: poolName, Err: err}
@@ -2089,7 +2089,7 @@ func (s *TenantService) UpdateQuotas(ctx context.Context, tenantID string, quota
 	}
 
 	// Security review finding 6: a volume/raft tenant's catalog
-	// reservation must equal its OWN MaxStorageBytes quota, not drift
+	// reservation must equal the storage limit it is held to, not drift
 	// from it the moment an operator changes the quota after creation.
 	// Adjusted BEFORE the metadata write below, so a capacity refusal
 	// (the new quota would not fit the pool) refuses the whole update
@@ -2099,7 +2099,11 @@ func (s *TenantService) UpdateQuotas(ctx context.Context, tenantID string, quota
 	if s.volumeAllocator != nil {
 		switch info.EffectiveIsolationType() {
 		case IsolationVolume, IsolationRaft:
-			if _, err := s.volumeAllocator.AdjustReservation(ctx, tenantID, quotas.MaxStorageBytes); err != nil {
+			reserveBytes, err := poolReservation(s.ResolveQuotas(&TenantInfo{Quotas: quotas}))
+			if err != nil {
+				return nil, err
+			}
+			if _, err := s.volumeAllocator.AdjustReservation(ctx, tenantID, reserveBytes); err != nil {
 				var notFound *volume.AssignmentNotFoundError
 				if !errors.As(err, &notFound) {
 					return nil, &VolumePoolReserveError{TenantID: tenantID, Pool: info.VolumePool, Err: err}
@@ -2139,22 +2143,15 @@ func (s *TenantService) UpdateEntitlements(ctx context.Context, tenantID string,
 	return info, nil
 }
 
-// Quotas returns the resource limits configured for the given tenant.
-// When the tenant has no quotas configured, the operator-configured default
-// quotas are returned, or a zero-value Quotas (all limits at system default)
-// when no defaults are configured. Implements quota.QuotaProvider.
+// Quotas returns the limits the given tenant is held to, each read by itself:
+// the tenant's own, else the operator-configured default, else the default the
+// quota is registered with (ResolveQuotas). Implements quota.QuotaProvider.
 func (s *TenantService) Quotas(ctx context.Context, tenantID string) (*quota.Quotas, error) {
 	info, err := s.GetTenant(ctx, tenantID)
 	if err != nil {
 		return nil, err
 	}
-	if info.Quotas != nil {
-		return info.Quotas, nil
-	}
-	if s.defaultQuotas != nil {
-		return s.defaultQuotas, nil
-	}
-	return &quota.Quotas{}, nil
+	return s.ResolveQuotas(info), nil
 }
 
 // effectiveEntitlements returns the entitlements in force for the tenant: its
@@ -2282,7 +2279,7 @@ func (s *TenantService) IncrementQuotaUsage(ctx context.Context, tenantID string
 	if delta <= 0 {
 		return nil, &StoreError{Op: "increment-quota", Err: errors.New("delta must be positive")}
 	}
-	info, err := s.swapRecord(ctx, tenantID, incrementUsage(tenantID, resource, delta))
+	info, err := s.swapRecord(ctx, tenantID, incrementUsage(s.ResolveQuotas, tenantID, resource, delta))
 	if err != nil {
 		return nil, err
 	}

@@ -170,7 +170,7 @@ func newNodeAddDatabaseService(
 		t.Fatalf("placement.NewScheduler: %v", err)
 	}
 
-	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: 5, MaxTotalReplicas: 100}}
+	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: new(int64(5)), MaxTotalReplicas: new(int64(100))}}
 	opts := []DatabaseServiceOption{
 		WithEntitlementChecker(&mockEntitlementChecker{}),
 		WithTenantInfoLookup(&fakeTenantInfoLookup{info: nodeAddRaftTenant(t)}),

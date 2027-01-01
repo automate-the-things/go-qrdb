@@ -225,7 +225,7 @@ func TestTenantIsolation_PlatformOperatorSetsAPlanAndCreates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetTenant: %v", err)
 	}
-	if got.Quotas == nil || got.Quotas.MaxDatabases != 1000 || got.Entitlements == nil || !got.Entitlements.AllowDedicatedWAL {
+	if got.Quotas == nil || *got.Quotas.MaxDatabases != 1000 || got.Entitlements == nil || !got.Entitlements.AllowDedicatedWAL {
 		t.Fatalf("the operator's plan did not reach acme: %+v", got)
 	}
 }
