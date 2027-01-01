@@ -22,24 +22,21 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 )
 
-// A dimension's default is the one tenant.default_quotas has. A 0 there is no
-// limit, and is -1 here, but for system_barrier_quota, where 0 is none.
+// A dimension's default is the one tenant.default_quotas has.
 func TestRegistry_DefaultsAreThoseOfTheConfiguration(t *testing.T) {
 	r := quota.NewRegistry(false)
 	limits := reflect.ValueOf(*config.DefaultConfig().Tenant.DefaultQuotas.ToQuotas())
 	checked := 0
 	for _, field := range reflect.VisibleFields(limits.Type()) {
 		tag, _, _ := strings.Cut(field.Tag.Get("json"), ",")
-		want := limits.FieldByIndex(field.Index).Int()
 		name, ok := strings.CutPrefix(tag, "max_")
 		switch {
 		case tag == "system_barrier_quota":
 			name = "system_barrier_bytes"
 		case !ok:
 			continue
-		case want == 0:
-			want = -1
 		}
+		want := limits.FieldByIndex(field.Index).Elem().Int()
 		checked++
 		if d, _ := r.Lookup(name); d.Default != want {
 			t.Errorf("default of %q = %d, want %d", name, d.Default, want)

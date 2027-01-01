@@ -38,7 +38,7 @@ func (f *fakeUsage) quotas(_ context.Context, tenantID string) (*Quotas, error) 
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return &Quotas{
-		MaxStorageBytes:     f.limit[tenantID],
+		MaxStorageBytes:     new(f.limit[tenantID]),
 		CurrentStorageBytes: f.current[tenantID],
 	}, nil
 }
@@ -143,18 +143,14 @@ func TestAccountant_UnlimitedPassthrough(t *testing.T) {
 	a := newTestAccountant(t, fu)
 	ctx := context.Background()
 
-	// limit <= 0 means unlimited: reserve must always succeed and still account.
+	// A limit of -1 is unlimited: reserve must always succeed and still account.
 	for i := 0; i < 5; i++ {
-		if err := a.Reserve(ctx, "t1", 0, 1_000_000); err != nil {
+		if err := a.Reserve(ctx, "t1", -1, 1_000_000); err != nil {
 			t.Fatalf("unlimited reserve: %v", err)
 		}
 	}
 	if got := a.Usage("t1"); got != 5_000_000 {
 		t.Fatalf("usage = %d, want 5000000", got)
-	}
-	// A negative limit is also treated as unlimited.
-	if err := a.Reserve(ctx, "t1", -1, 9_999); err != nil {
-		t.Fatalf("negative-limit reserve: %v", err)
 	}
 }
 
@@ -253,7 +249,7 @@ func TestAccountant_SetBaseCorrectsAndKeepsPending(t *testing.T) {
 	fu := newFakeUsage()
 	a := newTestAccountant(t, fu)
 	ctx := context.Background()
-	if err := a.Reserve(ctx, "t1", 0, 10); err != nil {
+	if err := a.Reserve(ctx, "t1", -1, 10); err != nil {
 		t.Fatalf("reserve: %v", err)
 	}
 	// Reconciler corrects the base to the true on-disk size; pending stays.
@@ -303,7 +299,7 @@ func TestAccountant_FlushSetBaseRace_NoDoubleCount(t *testing.T) {
 	ctx := context.Background()
 
 	// pending = 100, base = 0.
-	if err := a.Reserve(ctx, "t1", 0, 100); err != nil {
+	if err := a.Reserve(ctx, "t1", -1, 100); err != nil {
 		t.Fatalf("reserve: %v", err)
 	}
 
@@ -339,7 +335,7 @@ func TestAccountant_FlushReserveRace_NoLostUpdate(t *testing.T) {
 	}
 	ctx := context.Background()
 
-	if err := a.Reserve(ctx, "t1", 0, 100); err != nil { // pending=100
+	if err := a.Reserve(ctx, "t1", -1, 100); err != nil { // pending=100
 		t.Fatalf("reserve: %v", err)
 	}
 
@@ -349,8 +345,8 @@ func TestAccountant_FlushReserveRace_NoLostUpdate(t *testing.T) {
 		close(done)
 	}()
 
-	<-bf.enter                                          // delta=100 snapshotted.
-	if err := a.Reserve(ctx, "t1", 0, 30); err != nil { // lands during I/O: pending=130
+	<-bf.enter                                           // delta=100 snapshotted.
+	if err := a.Reserve(ctx, "t1", -1, 30); err != nil { // lands during I/O: pending=130
 		t.Fatalf("concurrent reserve: %v", err)
 	}
 	close(bf.release)
@@ -369,7 +365,7 @@ func TestAccountant_UsageFlooredAtZero(t *testing.T) {
 	fu := newFakeUsage()
 	a := newTestAccountant(t, fu)
 	ctx := context.Background()
-	if err := a.Reserve(ctx, "t1", 0, 20); err != nil {
+	if err := a.Reserve(ctx, "t1", -1, 20); err != nil {
 		t.Fatalf("reserve: %v", err)
 	}
 	a.Sub("t1", 100) // frees more than is accounted: base+pending = -80
