@@ -614,11 +614,11 @@ func (r revocation) IsCertRevoked(context.Context, *x509.Certificate) (bool, err
 
 var _ auth.RevocationChecker = revocation{}
 
-// sealedRevocations is the error of a revocation store behind a sealed barrier.
-type sealedRevocations struct{}
+// sealedRevocationsError is the error of a revocation store behind a sealed barrier.
+type sealedRevocationsError struct{}
 
-func (sealedRevocations) Error() string                    { return "the revocation store is sealed" }
-func (sealedRevocations) RevocationStateUnavailable() bool { return true }
+func (sealedRevocationsError) Error() string                    { return "the revocation store is sealed" }
+func (sealedRevocationsError) RevocationStateUnavailable() bool { return true }
 
 // TestNodeRequests_OnlyClusterNodes: both requests refuse, before their body
 // is read, every caller that is not a node of the cluster's authority or
@@ -644,7 +644,7 @@ func TestNodeRequests_OnlyClusterNodes(t *testing.T) {
 		{name: "another trust domain", cert: &otherDomain, wire: nodeintro.ProtocolV1, want: http.StatusForbidden},
 		{name: "revoked", cert: &node, wire: nodeintro.ProtocolV1, config: func(c *nodeintro.Config) { c.Revocation = revocation{revoked: true} }, want: http.StatusUnauthorized},
 		{name: "revocation unknown", cert: &node, wire: nodeintro.ProtocolV1, config: func(c *nodeintro.Config) { c.Revocation = revocation{err: errBroken} }, want: http.StatusServiceUnavailable},
-		{name: "revocations sealed", cert: &node, wire: nodeintro.ProtocolV1, config: func(c *nodeintro.Config) { c.Revocation = revocation{err: sealedRevocations{}} }, want: http.StatusServiceUnavailable},
+		{name: "revocations sealed", cert: &node, wire: nodeintro.ProtocolV1, config: func(c *nodeintro.Config) { c.Revocation = revocation{err: sealedRevocationsError{}} }, want: http.StatusServiceUnavailable},
 		{name: "no wire version", cert: &node, want: http.StatusUpgradeRequired},
 		{name: "another wire version", cert: &node, wire: "http/1.1", want: http.StatusUpgradeRequired},
 	} {
