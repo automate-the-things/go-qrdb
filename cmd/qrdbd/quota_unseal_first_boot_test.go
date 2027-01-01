@@ -16,8 +16,7 @@ package main
 import (
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
+	"net"
 	"testing"
 	"time"
 
@@ -31,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
@@ -92,8 +92,16 @@ func TestBuildQuotaReconciler_SystemTenantSkipped(t *testing.T) {
 // ticker, so it returns on the first tick after Initialize.
 func TestAwaitUnseal_SuccessPath(t *testing.T) {
 	dir := t.TempDir()
-	adminPort, err := netport.FreePortOn(testBindHost, netport.NetworkTCP, netport.NetworkUDP)
+	// The sealed window serves on sockets this test holds from the draw on, so
+	// no other process can take the port before the server has it.
+	ln, pc, err := netport.ListenPair(net.JoinHostPort(testBindHost, "0"))
 	require.NoError(t, err)
+	t.Cleanup(func() {
+		_ = ln.Close()
+		_ = pc.Close()
+	})
+	addr, ok := ln.Addr().(*net.TCPAddr)
+	require.True(t, ok, "the held listener reports %T, want *net.TCPAddr", ln.Addr())
 
 	f := &startFlags{
 		dataDir:      dir,
@@ -103,7 +111,7 @@ func TestAwaitUnseal_SuccessPath(t *testing.T) {
 			RootKeyPath: "__sys:seal/root_key",
 		},
 		host:       testBindHost,
-		adminPort:  adminPort,
+		adminPort:  addr.Port,
 		enableREST: true,
 	}
 
@@ -123,7 +131,8 @@ func TestAwaitUnseal_SuccessPath(t *testing.T) {
 	}
 	ch := make(chan callResult, 1)
 	go func() {
-		n, e := awaitUnseal(sigCtx, f, bundle, sub, nil, nil, nil)
+		n, e := awaitUnseal(sigCtx, f, bundle, sub, nil, nil, nil,
+			server.WithRESTListener(ln), server.WithRESTPacketConn(pc))
 		if n != nil {
 			_ = n.Stop(context.Background())
 		}
@@ -131,11 +140,17 @@ func TestAwaitUnseal_SuccessPath(t *testing.T) {
 	}()
 
 	// The barrier is initialized only once the sealed window is serving, so
-	// awaitUnseal is waiting on a sealed barrier when it opens. A window that
-	// returned early ends the wait too; the select below reports its error.
-	serving := sealedWindowServing(caPool(t, bundle), adminPort)
+	// awaitUnseal is waiting on a sealed barrier when it opens. A result that
+	// is there before that -- an error or a success -- is a window that did
+	// not wait: it ends the poll early and fails the test here.
+	serving := sealedWindowServing(caPool(t, bundle), addr.Port)
 	require.Eventually(t, func() bool { return len(ch) > 0 || serving() },
 		readinessTimeout, 10*time.Millisecond, "the sealed window never served")
+	select {
+	case res := <-ch:
+		t.Fatalf("awaitUnseal returned while the barrier was sealed: node returned %v, error %v", res.nodeNonNil, res.err)
+	default:
+	}
 
 	// Initialize the barrier with a non-empty passphrase so
 	// DeferredSoftwareStrategy accepts the credentials.
@@ -219,24 +234,6 @@ func TestRunFirstBoot_WithBarriers_UnsealedBarrier_FirstBootError(t *testing.T) 
 		"expected the *bootstrap.FirstBootError to survive, got %T: %v", err, err)
 	assert.Contains(t, err.Error(), "role create intentionally failed",
 		"the cause an operator needs was replaced by a generic wrapper")
-}
-
-// TestNewCertReloader_InvalidCertKeyFiles verifies that NewCertReloader
-// returns *CertReloadError when the certificate and key files contain
-// invalid PEM content that tls.LoadX509KeyPair cannot parse.
-func TestNewCertReloader_InvalidCertKeyFiles(t *testing.T) {
-	dir := t.TempDir()
-	certPath := filepath.Join(dir, "bad-cert.pem")
-	keyPath := filepath.Join(dir, "bad-key.pem")
-
-	require.NoError(t, os.WriteFile(certPath, []byte("not-valid-pem"), 0o600))
-	require.NoError(t, os.WriteFile(keyPath, []byte("not-valid-pem"), 0o600))
-
-	_, err := NewCertReloader(certPath, keyPath, reattachTestLogger())
-	require.Error(t, err)
-	var certErr *CertReloadError
-	require.True(t, errors.As(err, &certErr),
-		"expected *CertReloadError from invalid PEM files, got %T: %v", err, err)
 }
 
 // TestBuildQuotaReconciler_TenantsClosureListTenantsError verifies that the

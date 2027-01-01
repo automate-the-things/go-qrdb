@@ -18,6 +18,7 @@ package main
 import (
 	"context"
 	"errors"
+	"net"
 	"strconv"
 	"sync/atomic"
 	"testing"
@@ -27,6 +28,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
+	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
 	"github.com/jeremyhahn/go-qrdb/internal/netport"
@@ -334,34 +336,36 @@ func TestInitializeNode_MultiNodeMTLSConfig(t *testing.T) {
 	bundle, err := generateCATLS()
 	require.NoError(t, err)
 
-	// Use a free port so the host can bind successfully.
-	port, err := netport.FreePortOn(testBindHost, netport.NetworkUDP)
-	require.NoError(t, err)
-
-	dataDir := t.TempDir()
-	f := &startFlags{
-		smType:          "memory",
-		discoveryMethod: "dns",
-		dnsDomain:       "nonexistent.local",
-		dataDir:         dataDir,
-		listen:          "127.0.0.1:" + strconv.Itoa(port),
-		raftAddress:     "127.0.0.1:" + strconv.Itoa(port),
-		shardID:         1,
-		replicaID:       1,
-		deploymentID:    1,
-		logFormat:       "text",
-		logLevel:        "error",
-		host:            testBindHost,
-	}
-
-	_, err = initializeNode(context.Background(), f, bundle, nil, audit.FailClosed)
-	// Expected to fail at bootstrap (DNS discovery finds no peers)
-	// but the mTLS config branch is exercised.
-	require.Error(t, err)
+	// The host binds the raft port, and a port lost to another process is
+	// drawn again: that start ended before discovery.
+	err = retryLostPorts(lostPortAttempts, drawDaemonPorts, func(p daemonPorts) error {
+		raftAddr := net.JoinHostPort(testBindHost, strconv.Itoa(p.raft))
+		f := &startFlags{
+			smType:          "memory",
+			discoveryMethod: "dns",
+			dnsDomain:       "nonexistent.local",
+			dataDir:         t.TempDir(),
+			listen:          raftAddr,
+			raftAddress:     raftAddr,
+			shardID:         1,
+			replicaID:       1,
+			deploymentID:    1,
+			logFormat:       "text",
+			logLevel:        "error",
+			host:            testBindHost,
+		}
+		_, initErr := initializeNode(context.Background(), f, bundle, nil, audit.FailClosed)
+		return initErr
+	})
+	// Discovery comes after the host is up on the mTLS config, so its error
+	// shows that the config was accepted.
+	var dnsErr *net.DNSError
+	require.ErrorAs(t, err, &dnsErr, "the start must fail at DNS discovery")
 }
 
 // TestInitializeNode_MultiNodeNilBundle uses static discovery with several
-// peers and a nil bundle, so the transport gets no mTLS config.
+// peers and a nil bundle, so the transport gets no mTLS config and the host
+// is refused.
 func TestInitializeNode_MultiNodeNilBundle(t *testing.T) {
 	port, err := netport.FreePortOn(testBindHost, netport.NetworkUDP)
 	require.NoError(t, err)
@@ -382,12 +386,11 @@ func TestInitializeNode_MultiNodeNilBundle(t *testing.T) {
 		host:            testBindHost,
 	}
 
-	// nil bundle means no mTLS config, but multi-node. Host creation
-	// may succeed but shard start could fail.
+	// A multi-node host has a transport, and a transport without an mTLS
+	// config is refused before anything is bound.
 	_, err = initializeNode(context.Background(), f, nil, nil, audit.FailClosed)
-	// We don't assert the specific error type since it depends on
-	// transport availability, just that it completes without panic.
-	_ = err
+	var mtlsErr *quicraftconfig.MTLSConfigRequiredError
+	require.ErrorAs(t, err, &mtlsErr)
 }
 
 func TestWaitForAdminReplication_BackoffCapped(t *testing.T) {

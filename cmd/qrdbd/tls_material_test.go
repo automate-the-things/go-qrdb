@@ -38,37 +38,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/certreload"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterenroll"
 	"github.com/jeremyhahn/go-qrdb/pkg/clustertls"
 )
-
-// TestCertReloader_DifferentDirs gives the reloader a key directory that
-// differs from the certificate directory.
-func TestCertReloader_DifferentDirs(t *testing.T) {
-	certDir := t.TempDir()
-	keyDir := t.TempDir()
-
-	certPath := filepath.Join(certDir, "server.crt")
-	keyPath := filepath.Join(keyDir, "server.key")
-
-	certPEM, keyPEM := makeSelfSignedCert(t)
-	if err := os.WriteFile(certPath, certPEM, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(keyPath, keyPEM, 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	r, err := NewCertReloader(certPath, keyPath, slog.Default())
-	if err != nil {
-		t.Fatalf("NewCertReloader with separate dirs: %v", err)
-	}
-	defer func() { _ = r.Stop() }()
-
-	if r.cert.Load() == nil {
-		t.Error("expected loaded certificate")
-	}
-}
 
 // makeSelfSignedCert generates a self-signed ECDSA P-256 cert + key PEM
 // pair.
@@ -160,7 +133,7 @@ func TestWireCertReloader_InvalidCertReturnsError(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	err = wireCertReloader(bundle, certPath, keyPath, logger)
 	require.Error(t, err)
-	var cre *CertReloadError
+	var cre *certreload.Error
 	require.True(t, errors.As(err, &cre))
 }
 

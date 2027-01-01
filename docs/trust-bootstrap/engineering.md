@@ -83,7 +83,7 @@ modes have no configuration here because they have no implementation here.
 
 - **Unit**: each of the five mode subcommands returns
   `PendingBootstrapBackendError` with the right `Mode`
-  (`cmd/qrdb/coverage_gap_final_test.go`).
+  (`cmd/qrdb/bootstrap_ceremony_cmd_test.go`).
 - **Integration**: `test/integration/bootstrap_cli_test.go` runs each mode on
   every transport, which is what keeps the shape from drifting away from the
   other binaries.
