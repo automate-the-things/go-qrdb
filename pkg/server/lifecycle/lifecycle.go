@@ -51,6 +51,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/cert"
 	"github.com/jeremyhahn/go-qrdb/pkg/clienttrust"
 	"github.com/jeremyhahn/go-qrdb/pkg/clock"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterca"
 	"github.com/jeremyhahn/go-qrdb/pkg/clustermig"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
@@ -1731,9 +1732,12 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	}
 
 	// The tenants' enrollment settings ride the same StoreResolver: each
-	// tenant's record is in the store that holds its other records.
+	// tenant's record is in the store that holds its other records. A member
+	// that predates enrollment.endorsement_enabled drops it when it writes the
+	// record, so the setting waits for featuregate.EnrollmentEndorsement.
 	if n.StoreResolver != nil {
-		enrollment, err := enrollpolicy.NewService(n.StoreResolver, n.Tenant, enrollpolicy.WithAuditLogger(infra.AuditLogger))
+		enrollment, err := enrollpolicy.NewService(n.StoreResolver, n.Tenant,
+			clusterFeatureRequired(infra.Host, featuregate.EnrollmentEndorsement), enrollpolicy.WithAuditLogger(infra.AuditLogger))
 		if err != nil {
 			return nil, &UserServiceError{Err: err}
 		}
