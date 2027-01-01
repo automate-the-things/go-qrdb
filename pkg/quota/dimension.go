@@ -59,7 +59,7 @@ type Dimension struct {
 	// a dot: "quicbaas.units".
 	Name string
 	// Unit is text for a person ("databases", "bytes"). Nothing computes
-	// with it.
+	// with it, and a DimensionQuota has one.
 	Unit string
 	Kind DimensionKind
 	// Default is what a DimensionQuota allows where nobody set a value: 0 is
@@ -92,6 +92,9 @@ func (d *Dimension) check(owner string) error {
 	}
 	switch d.Kind {
 	case DimensionQuota:
+		if strings.TrimSpace(d.Unit) == "" {
+			return refuse("a quota has a unit")
+		}
 		if d.Default < unlimited {
 			return refuse("the default is below -1")
 		}
