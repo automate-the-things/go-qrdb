@@ -197,6 +197,10 @@ type createTenantConfig struct {
 	// createSuspended ends the create StatusSuspended instead of
 	// StatusActive (WithCreateSuspended). It needs a firstAdmin.
 	createSuspended bool
+
+	// limits is what the new tenant's plan grants (WithLimits). Nil leaves
+	// the tenant on no plan, with the deployment's defaults.
+	limits *quota.Grant
 }
 
 // WithIsolationPolicy opts the new tenant into TenantIsolationPolicyStrict
@@ -228,6 +232,15 @@ func WithBarrierAutoUnseal(autoUnseal bool) CreateTenantOption {
 // and TenantInfo.VolumePool records where.
 func WithVolumePool(name string) CreateTenantOption {
 	return func(c *createTenantConfig) { c.volumePool = name }
+}
+
+// WithLimits creates the tenant on the plan of grant: the create is checked
+// against the plan's entitlements and limits, and the record holds the plan's
+// id and both from its first write. A create the plan does not allow writes
+// nothing. Use already recorded in grant.Quotas is ignored: a new tenant has
+// none.
+func WithLimits(grant quota.Grant) CreateTenantOption {
+	return func(c *createTenantConfig) { c.limits = &grant }
 }
 
 // resolveCreateTenantOptions folds the variadic options into a config.
@@ -1049,6 +1062,9 @@ func (s *TenantService) CreateTenant(ctx context.Context, id, name string, isola
 	if isolationType == "" {
 		isolationType = IsolationPrefix
 	}
+	if err := s.admitGrant(id, isolationType, cfg.limits); err != nil {
+		return nil, err
+	}
 	// The isolation policy governs isolated tenants only: a shared (prefix)
 	// tenant is never refused by the cluster floor or by its own opt-in, and
 	// an isolated tenant of any type may be strict, since every one has a
@@ -1122,7 +1138,7 @@ func (s *TenantService) CreateTenant(ctx context.Context, id, name string, isola
 	// must permit it explicitly. The secure default (self-managed) is always
 	// allowed for any dedicated-isolation tenant.
 	if cfg.barrierAutoUnseal && (isolationType == IsolationBarrier || isolationType == IsolationVolume || isolationType == IsolationRaft) {
-		if err := s.CheckFeature(ctx, id, quota.FeatureSystemManagedBarrier); err != nil {
+		if err := s.checkCreateFeature(ctx, id, cfg.limits, quota.FeatureSystemManagedBarrier); err != nil {
 			return nil, err
 		}
 	}
@@ -1139,10 +1155,10 @@ func (s *TenantService) CreateTenant(ctx context.Context, id, name string, isola
 		// Entitlement plane: the tenant's plan (or the operator defaults, since
 		// the metadata record does not exist yet) must permit volume isolation
 		// and dedicated volume storage.
-		if err := s.CheckIsolation(ctx, id, quota.IsolationModeVolume); err != nil {
+		if err := s.checkCreateIsolation(ctx, id, cfg.limits, quota.IsolationModeVolume); err != nil {
 			return nil, err
 		}
-		if err := s.CheckFeature(ctx, id, quota.FeatureVolumeStorage); err != nil {
+		if err := s.checkCreateFeature(ctx, id, cfg.limits, quota.FeatureVolumeStorage); err != nil {
 			return nil, err
 		}
 		pool, regErr := s.reserveAndRegisterVolumeTenant(ctx, id, cfg)
@@ -1154,10 +1170,10 @@ func (s *TenantService) CreateTenant(ctx context.Context, id, name string, isola
 		// Entitlement plane: the tenant's plan (or operator defaults, since the
 		// metadata record does not exist yet) must permit raft isolation and the
 		// dedicated-raft feature.
-		if err := s.CheckIsolation(ctx, id, quota.IsolationModeRaft); err != nil {
+		if err := s.checkCreateIsolation(ctx, id, cfg.limits, quota.IsolationModeRaft); err != nil {
 			return nil, err
 		}
-		if err := s.CheckFeature(ctx, id, quota.FeatureDedicatedRaft); err != nil {
+		if err := s.checkCreateFeature(ctx, id, cfg.limits, quota.FeatureDedicatedRaft); err != nil {
 			return nil, err
 		}
 		// Allocation and registration are identical to IsolationVolume: each
@@ -1192,6 +1208,8 @@ func (s *TenantService) CreateTenant(ctx context.Context, id, name string, isola
 	if isolationType == IsolationVolume {
 		info.Quotas = &quota.Quotas{CurrentRaftGroups: 1}
 	}
+	info.applyGrant(cfg.limits)
+	s.markNotEnforced(info)
 
 	data, err := json.Marshal(info)
 	if err != nil {
@@ -1295,7 +1313,7 @@ func (s *TenantService) reserveAndRegisterVolumeTenant(ctx context.Context, id s
 	if s.volumeAllocator == nil {
 		return "", seal.ErrPoolNotConfigured
 	}
-	ents, err := s.effectiveEntitlements(ctx, id)
+	ents, err := s.createEntitlements(ctx, id, cfg.limits)
 	if err != nil {
 		return "", err
 	}
@@ -1311,7 +1329,7 @@ func (s *TenantService) reserveAndRegisterVolumeTenant(ctx context.Context, id s
 		return "", &quota.EntitlementError{TenantID: id, Feature: "volume_pool:" + poolName}
 	}
 
-	reserveBytes, err := poolReservation(s.ResolveQuotas(nil))
+	reserveBytes, err := poolReservation(s.ResolveQuotas(grantedRecord(cfg.limits)))
 	if err != nil {
 		return "", err
 	}

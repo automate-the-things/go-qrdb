@@ -14,6 +14,7 @@
 package tenant
 
 import (
+	"context"
 	"errors"
 	"maps"
 	"slices"
@@ -134,6 +135,89 @@ func (p *planRecord) checkDefaultLayers(quotas *quota.Quotas, entitlements *quot
 			p.checkLayerNames(slices.Sorted(maps.Keys(entitlements.Layers)), quota.DimensionSwitch, quota.DimensionSet))
 	}
 	return refused
+}
+
+// admitGrant refuses a create of the tenant id under grant, before anything is
+// written: while a member could drop the plan from the record, when a value of
+// the grant has a name none can be given for, and when the plan does not allow
+// isolation. A nil grant is a create under no plan.
+func (p *planRecord) admitGrant(id string, isolation IsolationType, grant *quota.Grant) error {
+	if grant == nil {
+		return nil
+	}
+	if p.planRecordRequired != nil {
+		if err := p.planRecordRequired(); err != nil {
+			return err
+		}
+	}
+	if err := p.checkDefaultLayers(grant.Quotas, grant.Entitlements); err != nil {
+		return err
+	}
+	if grant.Entitlements == nil || grant.Entitlements.AllowsIsolation(string(isolation)) {
+		return nil
+	}
+	return &quota.EntitlementError{TenantID: id, Mode: string(isolation)}
+}
+
+// grantedRecord is the record of a tenant that has the limits of grant and
+// nothing else; nil for a nil grant.
+func grantedRecord(grant *quota.Grant) *TenantInfo {
+	if grant == nil {
+		return nil
+	}
+	return &TenantInfo{Quotas: grant.Quotas}
+}
+
+// applyGrant writes grant on the record of a tenant being created. The use the
+// record already counts stays.
+func (i *TenantInfo) applyGrant(grant *quota.Grant) {
+	if grant == nil {
+		return
+	}
+	i.Plan, i.Entitlements = grant.Plan, grant.Entitlements
+	if grant.Quotas == nil {
+		return
+	}
+	used := i.Quotas
+	if used == nil {
+		used = &quota.Quotas{}
+	}
+	limits := keepUsage(grant.Quotas, used)
+	limits.CurrentLayers = nil
+	i.Quotas = limits
+}
+
+// createEntitlements returns what the tenant id being created is granted: by
+// grant, or by the deployment's defaults where that gives none.
+func (s *TenantService) createEntitlements(ctx context.Context, id string, grant *quota.Grant) (*quota.Entitlements, error) {
+	if grant != nil && grant.Entitlements != nil {
+		return grant.Entitlements, nil
+	}
+	return s.effectiveEntitlements(ctx, id)
+}
+
+// checkCreateIsolation and checkCreateFeature are CheckIsolation and
+// CheckFeature for a tenant that has no record yet.
+func (s *TenantService) checkCreateIsolation(ctx context.Context, id string, grant *quota.Grant, mode string) error {
+	ents, err := s.createEntitlements(ctx, id, grant)
+	if err != nil {
+		return err
+	}
+	if !ents.AllowsIsolation(mode) {
+		return &quota.EntitlementError{TenantID: id, Mode: mode}
+	}
+	return nil
+}
+
+func (s *TenantService) checkCreateFeature(ctx context.Context, id string, grant *quota.Grant, feature string) error {
+	ents, err := s.createEntitlements(ctx, id, grant)
+	if err != nil {
+		return err
+	}
+	if !ents.AllowsFeature(feature) {
+		return &quota.EntitlementError{TenantID: id, Feature: feature}
+	}
+	return nil
 }
 
 // markNotEnforced sets info.NotEnforced: the names of the layers' values on
