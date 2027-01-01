@@ -24,7 +24,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -1453,28 +1452,6 @@ func signingFounder(t *testing.T) (*qrdbconfig.Config, func(context.Context) (*N
 	}
 }
 
-// admissionCancelContext is cancelled when awaitFounderAdmission starts to
-// wait on it, and not before: the steps of the boot ahead of it see a live
-// context, and the release check cannot end first, as it needs a Raft commit.
-type admissionCancelContext struct {
-	context.Context
-	cancel context.CancelFunc
-}
-
-// Deadline is the first call context.WithTimeout makes on its parent.
-func (c admissionCancelContext) Deadline() (time.Time, bool) {
-	pcs := make([]uintptr, 16)
-	frames := runtime.CallersFrames(pcs[:runtime.Callers(1, pcs)])
-	for more := true; more; {
-		var f runtime.Frame
-		f, more = frames.Next()
-		if strings.HasSuffix(f.Function, ".awaitFounderAdmission") {
-			c.cancel()
-		}
-	}
-	return c.Context.Deadline()
-}
-
 // TestFormation_FounderNotAdmittedIsNotHandedOut boots founders whose release
 // check refuses them, as their store has activated a feature this binary does
 // not know, or whose caller gives up before the check ends. NewClusteredNode
@@ -1486,11 +1463,20 @@ func TestFormation_FounderNotAdmittedIsNotHandedOut(t *testing.T) {
 	creds := func() seal.Credentials {
 		return seal.MustCredentials(context.Background(), []byte("founder-admission-test"))
 	}
-	cancelled := func(t *testing.T) context.Context {
+	// cancelled runs boot with a context that is cancelled once its release
+	// check has started. The check then makes no attempt before the boot has
+	// seen the cancellation and stopped the node's background work.
+	cancelled := func(t *testing.T, boot func(context.Context) error) error {
 		t.Helper()
-		inner, cancel := context.WithCancel(ctx)
-		t.Cleanup(cancel)
-		return admissionCancelContext{Context: inner, cancel: cancel}
+		bootCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		prevHook := releaseCheckHook
+		defer func() { releaseCheckHook = prevHook }()
+		releaseCheckHook = func(background context.Context) {
+			cancel()
+			<-background.Done()
+		}
+		return boot(bootCtx)
 	}
 	// refuseNextStart leaves an activation of an unknown feature in the
 	// store of n and closes it.
@@ -1522,7 +1508,11 @@ func TestFormation_FounderNotAdmittedIsNotHandedOut(t *testing.T) {
 
 	t.Run("constructor", func(t *testing.T) {
 		_, start := signingFounder(t)
-		n, err := start(cancelled(t))
+		var n *Node
+		err := cancelled(t, func(ctx context.Context) (err error) {
+			n, err = start(ctx)
+			return err
+		})
 		if n != nil {
 			_ = n.Close()
 			t.Error("a founder whose caller gave up was handed out")
@@ -1552,7 +1542,8 @@ func TestFormation_FounderNotAdmittedIsNotHandedOut(t *testing.T) {
 			t.Fatalf("start: %v", err)
 		}
 		t.Cleanup(func() { _ = n.Close() })
-		if err := n.Unseal(cancelled(t), creds()); !errors.Is(err, context.Canceled) {
+		err = cancelled(t, func(ctx context.Context) error { return n.Unseal(ctx, creds()) })
+		if !errors.Is(err, context.Canceled) {
 			t.Errorf("cancelled Unseal = %v, want context.Canceled", err)
 		}
 		requireSealedAgain(t, n)
