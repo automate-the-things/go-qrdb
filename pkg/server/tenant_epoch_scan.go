@@ -35,6 +35,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/encfs"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
+	"github.com/jeremyhahn/go-qrdb/pkg/util/fsync"
 	"github.com/jeremyhahn/go-qrdb/pkg/volume"
 )
 
@@ -692,6 +693,17 @@ func (w *epochWalk) enter(ctx context.Context, place scanPlace, name, path strin
 }
 
 // list records the directory root holds and returns its entries in name order.
+//
+// It syncs the directory after it has read the entries. A store removes or
+// replaces a file first and syncs the directory after that, so a file can be
+// missing here, or another be in its place, while a power loss would still
+// bring the old one back. The sync makes every such change the listing shows
+// durable. That is early enough, because the shortened list of keys is stored
+// only after every source has returned: a power loss before then brings back
+// the old files and the old list. It is late enough too: a change made after
+// the listing gives the directory another time, and the pass that counts is
+// one that no directory changed in.
+//
 // It reports false when root is not the directory info describes: another was
 // put in its place before it was opened.
 func (w *epochWalk) list(root *os.Root, path string, info fs.FileInfo) (entries []fs.DirEntry, same bool, err error) {
@@ -714,6 +726,9 @@ func (w *epochWalk) list(root *os.Root, path string, info fs.FileInfo) (entries 
 		w.scan.beforeList(path)
 	}
 	if entries, err = d.ReadDir(-1); err != nil {
+		return nil, false, err
+	}
+	if err := fsync.SyncRoot(root, path); err != nil {
 		return nil, false, err
 	}
 	slices.SortFunc(entries, func(a, b fs.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })

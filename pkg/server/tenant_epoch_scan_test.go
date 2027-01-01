@@ -25,6 +25,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -38,6 +39,8 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/encfs"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/file"
+	"github.com/jeremyhahn/go-qrdb/pkg/util/fsync"
+	"github.com/jeremyhahn/go-qrdb/pkg/util/fsync/powerloss"
 	"github.com/jeremyhahn/go-qrdb/pkg/volume"
 )
 
@@ -546,6 +549,107 @@ func TestTenantEpochScan_DirectorySwappedDuringListing(t *testing.T) {
 			wantEpochs(t, "swapped directory", got, epoch)
 		})
 	}
+}
+
+// TestTenantEpochScan_ChangeNotYetDurable retires while a file store has
+// removed or replaced a record and has not synced the directory, and then loses
+// power. What comes back must not need the key that was retired.
+func TestTenantEpochScan_ChangeNotYetDurable(t *testing.T) {
+	key := []byte("k")
+	for _, tc := range []struct {
+		name   string
+		change func(store *file.Engine) error
+		want   []byte
+	}{
+		{"removed", func(store *file.Engine) error { return store.Delete(key) }, nil},
+		{"replaced", func(store *file.Engine) error { return store.Set(key, []byte("new")) }, []byte("new")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			root, image := t.TempDir(), t.TempDir()
+			powerloss.New(t, root, image)
+			backend := seal.NewMemoryBackend()
+			open := func(b *seal.StorageBarrier, root string) *file.Engine {
+				store, err := file.New(filepath.Join(root, fileStoreDir), file.WithEncryptor(atrest.New(b)))
+				if err != nil {
+					t.Fatalf("file.New: %v", err)
+				}
+				t.Cleanup(func() { _ = store.Close() })
+				return store
+			}
+
+			// The store's own files stay under the first epoch. The record is
+			// written again under the second, which only it uses.
+			for _, restart := range []bool{false, true} {
+				b := openScanBarrier(t, backend, restart)
+				store := open(b, root)
+				if err := errors.Join(store.Set(key, []byte("old")), store.Close(), b.Seal()); err != nil {
+					t.Fatalf("write the record: %v", err)
+				}
+			}
+			b := openScanBarrier(t, backend, true)
+			store := open(b, root)
+			path, record := onlyRecord(t, root)
+
+			// The first directory sync after the change waits.
+			paused, resume, changed := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+			var first atomic.Bool
+			restoreSync := fsync.SetForTest(func(string) error {
+				if now, err := os.Lstat(path); err != nil || !os.SameFile(now, record) {
+					if first.CompareAndSwap(false, true) {
+						close(paused)
+						<-resume
+					}
+				}
+				return nil
+			})
+			go func() { changed <- tc.change(store) }()
+			defer func() {
+				close(resume)
+				if err := <-changed; err != nil {
+					t.Errorf("change: %v", err)
+				}
+				restoreSync()
+			}()
+			select {
+			case <-paused:
+			case <-time.After(30 * time.Second):
+				t.Fatal("the store never synced the directory of the record")
+			}
+
+			s := &tenantEpochScan{roots: []string{root}, fileStores: []string{filepath.Join(root, fileStoreDir)}}
+			if n, err := b.RetireUnreferencedEpochs(ctx, s.files); n != 1 || err != nil {
+				t.Fatalf("retire = (%d, %v); want (1, nil)", n, err)
+			}
+			after := t.TempDir()
+			powerloss.Restore(t, after, image)
+			got, err := open(b, after).Get(key)
+			if err != nil || !bytes.Equal(got, tc.want) {
+				t.Fatalf("record after a power loss = (%q, %v); want %q", got, err, tc.want)
+			}
+		})
+	}
+}
+
+// onlyRecord returns the one file under root that is not one of a file store's
+// own files.
+func onlyRecord(t *testing.T, root string) (path string, info os.FileInfo) {
+	t.Helper()
+	err := filepath.WalkDir(root, func(p string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() || strings.HasPrefix(entry.Name(), ".qrdb-file-") {
+			return err
+		}
+		if path != "" {
+			return fmt.Errorf("both %s and %s", path, p)
+		}
+		path = p
+		info, err = entry.Info()
+		return err
+	})
+	if err != nil || path == "" {
+		t.Fatalf("find the record: %q, %v", path, err)
+	}
+	return path, info
 }
 
 func TestTenantEpochScan_Home(t *testing.T) {
