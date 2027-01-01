@@ -108,24 +108,24 @@ had not caught up, the run exits `2` rather than passing.
 ## Pinned port set
 
 This is the one authoritative list of what `qrdbd start` listens on. Every
-listener binds `server.host` (`--host`, default `0.0.0.0`) unless the table
+listener binds `server.host` (`--server-host`, default `0.0.0.0`) unless the table
 names its own address setting. In the table, a flag set on the command line
 wins over its YAML key.
 
 | Port (default) | Protocol | Purpose | Flag / YAML key | Build tag | On by default | Who must reach it |
 |---|---|---|---|---|---|---|
-| 63001 | UDP (QUIC) | Raft transport | `--listen` / `raft.listen_address`, else `raft.raft_address`; advertised as `--raft-address` | — | yes, in raft mode | other voters |
-| 63002 | TCP (HTTPS) **and** UDP (HTTP/3) | REST API, unseal and ceremony, cluster key delivery, `/metrics`, `/health` | `--admin-port` / `server.admin_port` | — | yes (`--enable-rest` / `protocols.rest`) | clients, other voters, joiners using SPKI/Direct, monitoring |
-| 63003 | TCP (gRPC over TLS) | gRPC API | `--grpc-port` / `server.grpc_port` | — | yes (`--enable-grpc` / `protocols.grpc`) | clients, other voters |
-| 63004 | UDP (native QUIC) | native QUIC API | `--quic-port` / `server.quic_port` | — | no (`--enable-quic` / `protocols.quic`) | clients, other voters when enabled |
-| 63005 | TCP (MCP over HTTPS) | MCP server | `--mcp-port` / `mcp.port` | — | no (`--enable-mcp` / `protocols.mcp`) | MCP clients |
+| 63001 | UDP (QUIC) | Raft transport | `--raft-listen-address` / `raft.listen_address`, else `raft.raft_address`; advertised as `--raft-address` | — | yes, in raft mode | other voters |
+| 63002 | TCP (HTTPS) **and** UDP (HTTP/3) | REST API, unseal and ceremony, cluster key delivery, `/metrics`, `/health` | `--server-admin-port` / `server.admin_port` | — | yes (`--protocols-rest` / `protocols.rest`) | clients, other voters, joiners using SPKI/Direct, monitoring |
+| 63003 | TCP (gRPC over TLS) | gRPC API | `--server-grpc-port` / `server.grpc_port` | — | yes (`--protocols-grpc` / `protocols.grpc`) | clients, other voters |
+| 63004 | UDP (native QUIC) | native QUIC API | `--server-quic-port` / `server.quic_port` | — | no (`--protocols-quic` / `protocols.quic`) | clients, other voters when enabled |
+| 63005 | TCP (MCP over HTTPS) | MCP server | `--mcp-port` / `mcp.port` | — | no (`--protocols-mcp` / `protocols.mcp`) | MCP clients |
 | 63006 | TCP (Noise NK) | trust anchor: hands joiners the cluster CA | `--bootstrap-noise-port` / `bootstrap.noise_port`; host `--bootstrap-noise-host` / `bootstrap.noise_host` | — | yes, on every admitted, unsealed member **when qrdbd manages TLS**; never with `--tls-*-file`, never in FIPS 140-3 mode | joiners fetching the cluster CA |
 | 63007 | TCP (Noise_NK) | CSR join: signs a joiner's certificate | `--cluster-join-listen-port` / `cluster_join.listen_port`; host `--cluster-join-listen-host` / `cluster_join.listen_host` | — | no (`--cluster-join-enabled` / `cluster_join.enabled`); needs a cluster-managed CA, so never with `--tls-*-file` | joiners submitting a CSR |
-| 3306 | TCP (MySQL wire) | SQL | `--mysql-port` / `server.mysql_port` | `qrdb_mysql` | no (`--enable-mysql` / `protocols.mysql`) | SQL clients |
-| 5432 | TCP (PostgreSQL wire) | SQL | `--pgsql-port` / `server.pgsql_port` | `qrdb_pgsql` | no (`--enable-pgsql` / `protocols.postgresql`) | SQL clients |
+| 3306 | TCP (MySQL wire) | SQL | `--server-mysql-port` / `server.mysql_port` | `qrdb_mysql` | no (`--protocols-mysql` / `protocols.mysql`) | SQL clients |
+| 5432 | TCP (PostgreSQL wire) | SQL | `--server-pgsql-port` / `server.pgsql_port` | `qrdb_pgsql` | no (`--protocols-postgresql` / `protocols.postgresql`) | SQL clients |
 | none; `qrdb database create --etcd` uses `localhost:2379` | TCP (etcd gRPC) | etcd API of one database | `databases[].etcd.listen_addr` (host and port), required when enabled | `qrdb_etcd` | no | etcd clients |
-| 63777 | UDP (multicast) | peer discovery; binds the group address, not `server.host` | `--multicast-group` / `discovery.multicast_group` (default `239.255.77.77:63777`) | — | no (`--discovery multicast`) | other voters on the same segment |
-| a file, not a port | Unix stream socket | local API | `--unix-socket-path` / `unix.socket_path` (default `/var/run/qrdbd/qrdbd.sock`) | — | no (`--enable-unix` / `protocols.unix`) | local processes with file access |
+| 63777 | UDP (multicast) | peer discovery; binds the group address, not `server.host` | `--discovery-multicast-group` / `discovery.multicast_group` (default `239.255.77.77:63777`) | — | no (`--discovery-method multicast`) | other voters on the same segment |
+| a file, not a port | Unix stream socket | local API | `--unix-socket-path` / `unix.socket_path` (default `/var/run/qrdbd/qrdbd.sock`) | — | no (`--protocols-unix` / `protocols.unix`) | local processes with file access |
 
 The `qrdb_mysql`, `qrdb_pgsql` and `qrdb_etcd` tags are all in the default
 build. A binary built without one has no code for that listener; without
@@ -153,7 +153,7 @@ What the table implies for a firewall:
   covering only 63001 leaves a cluster that elects a leader but cannot deliver
   keys or forward requests.
 - **A sealed node binds no port outside this set.** While sealed, `qrdbd`
-  serves the unseal and ceremony surface on the same public `--host` and the
+  serves the unseal and ceremony surface on the same public `--server-host` and the
   same REST and gRPC ports; there is no separate loopback-only sealed listener.
 - **Outbound sockets are not listeners.** A node also holds UDP sockets on
   ports from the kernel's ephemeral range for the connections it opens. They

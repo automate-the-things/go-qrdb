@@ -19,7 +19,7 @@ go-qrdb is dual-licensed:
 -->
 
 No verbs of its own. The one flag involved is `qrdbd start
---secure-memory-budget-mib` (int64 MiB, default `0` = derive from the host),
+--server-secure-memory-budget-mib` (int64 MiB, default `0` = derive from the host),
 documented with its environment and YAML forms in
 [../configuration/cli.md](../configuration/cli.md#secure-memory-budget).
 

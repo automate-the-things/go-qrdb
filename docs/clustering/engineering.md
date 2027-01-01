@@ -1257,10 +1257,10 @@ Discovery lives under the `discovery` block — see
 
 | Setting | Flag | Meaning |
 |---|---|---|
-| `discovery.dynamic_membership` | `--dynamic-membership` | enable the membership manager |
-| `discovery.min_peers` | `--cluster-min-peers` | auto-removal quorum floor (`MinQuorum`) |
+| `discovery.dynamic_membership` | `--discovery-dynamic-membership` | enable the membership manager |
+| `discovery.min_peers` | `--discovery-min-peers` | auto-removal quorum floor (`MinQuorum`) |
 | `raft.peers` | — | `id=address` specs for the `static` method |
-| `raft.member_identities` | `--member-identities` | `id=spki:<hex>` identities of the other replicas; required for a multi-node cluster, except on a node that joined with a token or an approval |
+| `raft.member_identities` | `--raft-member-identities` | `id=spki:<hex>` identities of the other replicas; required for a multi-node cluster, except on a node that joined with a token or an approval |
 | DNS SRV target | — | `{service}.{proto}.{domain}`, default `_raft._udp` |
 | `bootstrap.noise_port` | `--bootstrap-noise-port` | TCP port of the Noise trust-anchor listener, which every admitted, unsealed member runs when qrdbd manages the cluster CA — never on operator-supplied `--tls-*-file` certificates (the CA-generating node from first boot, every other member once it has joined or restarted from a cached data directory); **zero means the fixed default 63006, not an ephemeral port** |
 | `bootstrap.noise_host` | `--bootstrap-noise-host` | bind host for that listener; falls back to `server.host` so a node confined to one interface does not expose enrollment on all of them |

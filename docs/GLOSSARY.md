@@ -102,7 +102,7 @@ The physical key-value persistence a state machine writes through.
 | `pebble` | CockroachDB's Pebble LSM. **The production backend.** Encrypted at rest via the seal barrier's encfs when the barrier is enabled. |
 | `objstore` | go-objstore providers (`local` and `memory` always; cloud providers such as `s3` when built with go-objstore's build tag) for object-storage-backed data. |
 
-### State machine type — `raft.sm_type` / `--sm` (per node)
+### State machine type — `raft.sm_type` / `--raft-sm-type` (per node)
 
 The Raft **state machine** implementation every replica runs to apply
 committed entries. Deterministic across replicas by contract.

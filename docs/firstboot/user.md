@@ -277,9 +277,9 @@ wait for the writes to replicate. Nothing to do.
 this node's own failure and it is reported as itself — read the error. It is
 not a replication delay and waiting will not clear it.
 
-**"atomic role/user creation requires an --sm state machine with transaction
+**"atomic role/user creation requires an --raft-sm-type state machine with transaction
 support".** The shard's state machine did not answer a guarded batch. Every
-registered `--sm` type answers one, so this means the daemon was built with a
+registered `--raft-sm-type` type answers one, so this means the daemon was built with a
 state machine registered without a transaction plane. See
 [cli.md](cli.md#state-machine-check).
 

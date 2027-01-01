@@ -69,10 +69,10 @@ registry ([architecture.md](architecture.md#what-the-spec-row-stored-configurati
 - **No infrastructure literal on a configuration path.** Bind hosts, ports and
   advertised addresses come from the load order above. The one permitted
   literal is the defaults-layer value that path overrides — `DefaultServerHost`,
-  read by both `DefaultConfig()` and the `--host` flag default, so there is one
+  read by both `DefaultConfig()` and the `--server-host` flag default, so there is one
   value and one place to change it.
 - **`server.secure_memory_budget_mib` defaults to `0`, meaning "derive".**
-  `DefaultConfig()` and the `--secure-memory-budget-mib` flag default both
+  `DefaultConfig()` and the `--server-secure-memory-budget-mib` flag default both
   leave it at zero so a configured value is always distinguishable from the
   default; `qrdbd start` derives the budget from `RLIMIT_MEMLOCK`, capped at
   `DefaultSecureMemoryBudgetMiB`. `Validate()` refuses a negative value or one

@@ -22,7 +22,7 @@ transports that admit requests to it:
         service.KVServicer            request semantics,
               |                       consistency selection, scope resolution
               v
-        state machine                 any registered type  (raft.sm_type, --sm)
+        state machine                 any registered type  (raft.sm_type, --raft-sm-type)
               |                       replicated through Raft when clustered
               v
         storage backend               pebble | file | memory | objstore  (storage.backend)

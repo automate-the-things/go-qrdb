@@ -232,7 +232,7 @@ unreachable. The error is typed (`*volume.OpenAtBootError`), names every
 inaccessible pool and the reason, and the process exits non-zero before any
 database or tenant store opens.
 
-The operator opts into degraded boot with `--allow-degraded-volume-boot`
+The operator opts into degraded boot with `--storage-allow-degraded-volume-boot`
 (or its config-file equivalent, `storage.allow_degraded_volume_boot`): with
 it set, a pool that fails to open is reported as unhealthy, the node still
 boots, and every tenant assigned to that pool is **refused on this node**

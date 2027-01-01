@@ -38,8 +38,8 @@ gRPC).
 
 | Protocol | Default port | Config key | Flag | Build tag |
 |---|---|---|---|---|
-| MySQL | 3306 | `server.mysql_port`, `protocols.mysql` | `--enable-mysql`, `--mysql-port` | `qrdb_mysql` |
-| PostgreSQL | 5432 | `server.pgsql_port`, `protocols.postgresql` | `--enable-pgsql`, `--pgsql-port` | `qrdb_pgsql` |
+| MySQL | 3306 | `server.mysql_port`, `protocols.mysql` | `--protocols-mysql`, `--server-mysql-port` | `qrdb_mysql` |
+| PostgreSQL | 5432 | `server.pgsql_port`, `protocols.postgresql` | `--protocols-postgresql`, `--server-pgsql-port` | `qrdb_pgsql` |
 
 Both are **mTLS-only**. Certificate CN maps to the username; OU maps to the
 tenant ID. There is no password authentication, and TLS plus auth must both be

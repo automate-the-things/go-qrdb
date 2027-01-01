@@ -19,7 +19,7 @@ itself further splits its two flags: `--mysql` exists only with
 `WITH_QRDB_MYSQL=1`, `--postgresql` only with `WITH_QRDB_PGSQL=1` (both
 imply `WITH_QRDB_SQL=1`), so a build with the SQL engine but only one wire
 protocol compiled in has `update-protocol` with just that one flag.
-`qrdbd start`'s `--sql-database` flag follows the same rule as `qrdb sql`:
+`qrdbd start`'s `--sql-default-database` flag follows the same rule as `qrdb sql`:
 present only under `WITH_QRDB_SQL=1`.
 
 ## `qrdb sql query [sql]`
@@ -71,37 +71,37 @@ error rather than replacing it. See
 
 ```bash
 qrdbd start \
-  --enable-mysql --mysql-port 3306 \
-  --enable-pgsql --pgsql-port 5432 \
-  --sql-database qrdb \
+  --protocols-mysql --server-mysql-port 3306 \
+  --protocols-postgresql --server-pgsql-port 5432 \
+  --sql-default-database qrdb \
   --tls-ca-file ca.pem --tls-cert-file server.pem --tls-key-file server-key.pem
 ```
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--enable-mysql` | `false` | Enable MySQL wire protocol server |
-| `--mysql-port` | `3306` | MySQL wire protocol server port |
-| `--enable-pgsql` | `false` | Enable PostgreSQL wire protocol server |
-| `--pgsql-port` | `5432` | PostgreSQL wire protocol server port |
-| `--sql-database` | `qrdb` | Default SQL database name |
+| `--protocols-mysql` | `false` | Enable MySQL wire protocol server |
+| `--server-mysql-port` | `3306` | MySQL wire protocol server port |
+| `--protocols-postgresql` | `false` | Enable PostgreSQL wire protocol server |
+| `--server-pgsql-port` | `5432` | PostgreSQL wire protocol server port |
+| `--sql-default-database` | `qrdb` | Default SQL database name |
 
-The `--sql-database` database, when the daemon provisions it, and every
+The `--sql-default-database` database, when the daemon provisions it, and every
 database SQL `CREATE DATABASE` makes are created through the node's
 [`database_defaults`](../12-configuration.md#database_defaults): each records
 its backend, else the run mode's default (`raft` in raft mode, `pebble` in
-standalone mode). `--sm` picks no database's backend.
+standalone mode). `--raft-sm-type` picks no database's backend.
 
 
 TLS and auth must both be enabled when either protocol is active; the daemon
 refuses to start otherwise.
 
-**`--enable-mysql` / `--mysql-port` and `--enable-pgsql` / `--pgsql-port` each
+**`--protocols-mysql` / `--server-mysql-port` and `--protocols-postgresql` / `--server-pgsql-port` each
 exist only on a `qrdbd` built with the matching tag** (`WITH_QRDB_MYSQL=1` /
 `WITH_QRDB_PGSQL=1`, both the default). A build with `WITH_QRDB_MYSQL=0` has
-no `--enable-mysql` or `--mysql-port` flag at all — `qrdbd start --help`
+no `--protocols-mysql` or `--server-mysql-port` flag at all — `qrdbd start --help`
 does not list them, and passing either is cobra's `unknown flag`, not a
-silently accepted no-op; the same applies to `--enable-pgsql` /
-`--pgsql-port` and `WITH_QRDB_PGSQL=0`. The config-file path is refused
+silently accepted no-op; the same applies to `--protocols-postgresql` /
+`--server-pgsql-port` and `WITH_QRDB_PGSQL=0`. The config-file path is refused
 instead of rejected at parse time, since YAML has no notion of "unknown
 flag": starting the daemon with `protocols.mysql: true` on a binary built with
 `WITH_QRDB_MYSQL=0`
