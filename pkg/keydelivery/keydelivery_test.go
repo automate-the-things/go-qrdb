@@ -439,6 +439,33 @@ func TestSeal_ChoosesTheFirstAdmittedSuite(t *testing.T) {
 	}
 }
 
+// TestSeal_RefusesARepeatedSuiteName: an offer that names one suite twice is
+// refused before anything is sealed, whether the repeated suite is the one
+// that would be chosen or one this build does not know.
+func TestSeal_RefusesARepeatedSuiteName(t *testing.T) {
+	secret := []byte("secret-key-material-bytes-32byte")
+	unknown := OfferedKey{Suite: "of-a-later-build", PublicKey: []byte{1}}
+	p256 := offerOf(t, &mustP256(t).PublicKey)[0]
+	p256Other := offerOf(t, &mustP256(t).PublicKey)[0]
+	p384 := offerOf(t, &mustP384(t).PublicKey)[0]
+	for _, tc := range []struct {
+		name  string
+		offer []OfferedKey
+	}{
+		{"the chosen suite, one key", []OfferedKey{p256, p256}},
+		{"the chosen suite, two keys", []OfferedKey{p256, p384, p256Other}},
+		{"a suite that is not chosen", []OfferedKey{p384, p256, p256Other}},
+		{"an unknown suite", []OfferedKey{unknown, p256, unknown}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env, err := Seal(tc.offer, goodMeta(), secret)
+			if env != nil || !errors.Is(err, ErrUnsupportedKey) {
+				t.Fatalf("Seal = (%v, %v), want ErrUnsupportedKey and no envelope", env, err)
+			}
+		})
+	}
+}
+
 // suiteRecipient is a node that offers one suite.
 type suiteRecipient struct {
 	suite string

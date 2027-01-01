@@ -31,8 +31,8 @@ import (
 const infoDomain = "qrdb/keydelivery/v2"
 
 // ErrUnsupportedKey indicates that no key can be used for a delivery: Seal was
-// offered no key of a suite this node admits, or NewReceiver was given a key of
-// no such suite, or two keys of one.
+// offered no key of a suite this node admits, or an offer that names one suite
+// twice, or NewReceiver was given a key of no such suite, or two keys of one.
 var ErrUnsupportedKey = errors.New("keydelivery: no key of an admitted suite")
 
 // ErrSuiteNotOffered indicates an envelope sealed under a suite the receiving
@@ -95,9 +95,11 @@ func appendU64(dst []byte, v uint64) []byte {
 // Seal HPKE-seals plaintext to a recipient node, returning a fresh Envelope
 // bound to meta. offer is the recipient's offered keys in its order; the first
 // one of a suite this node admits is used, and with none Seal refuses with
-// ErrUnsupportedKey. The envelope names the chosen suite and the whole offer.
-// The caller owns plaintext and should wipe it after Seal returns; Seal does
-// not retain it.
+// ErrUnsupportedKey. An offer that names one suite twice is refused the same
+// way, whatever its first name is: no Receiver makes such an offer, so none
+// could open the envelope. The envelope names the chosen suite and the whole
+// offer. The caller owns plaintext and should wipe it after Seal returns; Seal
+// does not retain it.
 func Seal(offer []OfferedKey, meta Meta, plaintext []byte) (*Envelope, error) {
 	if len(offer) == 0 {
 		return nil, ErrNilRecipientKey
@@ -108,13 +110,16 @@ func Seal(offer []OfferedKey, meta Meta, plaintext []byte) (*Envelope, error) {
 	if err := meta.validate(); err != nil {
 		return nil, err
 	}
+	names := make([]string, 0, len(offer))
+	for _, o := range offer {
+		if slices.Contains(names, o.Suite) {
+			return nil, ErrUnsupportedKey
+		}
+		names = append(names, o.Suite)
+	}
 	suite, publicKey, err := chooseSuite(offer)
 	if err != nil {
 		return nil, err
-	}
-	names := make([]string, len(offer))
-	for i, o := range offer {
-		names[i] = o.Suite
 	}
 
 	nonce := make([]byte, nonceLen)
