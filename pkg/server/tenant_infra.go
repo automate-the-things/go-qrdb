@@ -15,8 +15,10 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
+	"sync"
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 
@@ -260,7 +262,9 @@ func BuildTenantInfra(cfg TenantInfraConfig) (*TenantInfra, error) {
 	// cluster comes up together, and a read made before the shard has a
 	// leader would otherwise leave the tenant unrestored on this node until
 	// the next restart. Failures that outlast the wait are logged rather than
-	// aborting.
+	// aborting, except a recovery keyring a restored backup carried that was
+	// not installed (*seal.CarriedKeyringInstallError): it is held in memory
+	// only, so the start ends here and the restore that carries it runs again.
 	//
 	// Retired tenants are reclaimed FIRST: RestoreVolumeTenants restores a
 	// barrier from any tenant-root record it finds, and a node that missed a
@@ -277,6 +281,10 @@ func BuildTenantInfra(cfg TenantInfraConfig) (*TenantInfra, error) {
 	}
 	if cfg.BarrierReg != nil && cfg.VolumePoolConfigured {
 		if err := cfg.BarrierReg.RestoreVolumeTenants(cfg.Ctx); err != nil {
+			var notInstalled *seal.CarriedKeyringInstallError
+			if errors.As(err, &notInstalled) {
+				return nil, err
+			}
 			logger.Warn("start: RestoreVolumeTenants failed; some tenant barriers may be deferred",
 				slog.Any("error", err))
 		}
@@ -421,7 +429,9 @@ func (ti *TenantInfra) ServerOptions() []ServerOption {
 // attaches lazily on first access. A self-managed tenant whose barrier is
 // registered-but-sealed is left sealed for the tenant admin to unseal. For
 // an auto-unseal tenant whose barrier is ready, the per-tenant Host is
-// eagerly re-attached; a re-attach failure aborts boot.
+// eagerly re-attached; a re-attach failure aborts boot. An auto-unseal tenant
+// whose record waits for its recovery quorum (awaitsRecovery) stays sealed,
+// and its Host attaches once the quorum opens the barrier.
 func reattachVolumeTenants(
 	ctx context.Context,
 	tenantSvc tenant.TenantServicer,
@@ -466,6 +476,22 @@ func reattachVolumeTenants(
 		// Auto-unseal tenants are unsealed by RestoreVolumeTenants. Tolerate a
 		// still-sealed barrier here as a best-effort fallback before attaching.
 		if tb.IsSealed() {
+			if awaitsRecovery(ctx, tb) {
+				logger.Warn("volume tenant left sealed until its recovery quorum opens it",
+					slog.String("tenant", t.ID))
+				// Services, unlike Attach, keeps to a move hold or a fence
+				// set since the start.
+				hostReg.recovering.await(ctx, tb, func(ctx context.Context) {
+					if _, aerr := hostReg.Services(ctx, t.ID); aerr != nil {
+						logger.Warn("volume tenant recovered; its Host attaches on first access",
+							slog.String("tenant", t.ID), slog.Any("error", aerr))
+						return
+					}
+					logger.Info("re-attached volume tenant after its recovery",
+						slog.String("tenant", t.ID))
+				})
+				continue
+			}
 			if uerr := barrierReg.UnsealTenant(ctx, t.ID, seal.Credentials{}); uerr != nil && !errors.Is(uerr, seal.ErrAlreadyUnsealed) {
 				return &VolumeReattachError{TenantID: t.ID, Err: uerr}
 			}
@@ -500,7 +526,9 @@ func reattachVolumeTenants(
 // For an auto-unseal tenant whose barrier is ready, every dedicated database
 // shard known to the local manager is eagerly re-attached on the shared host
 // before serving so its data is reachable immediately. A shard whose
-// re-attach fails aborts boot.
+// re-attach fails aborts boot. An auto-unseal tenant whose record waits for
+// its recovery quorum (awaitsRecovery) stays sealed, and its shards attach
+// once the quorum opens the barrier.
 func reattachRaftTenants(
 	ctx context.Context,
 	tenantSvc tenant.TenantServicer,
@@ -550,6 +578,22 @@ func reattachRaftTenants(
 		// Auto-unseal tenants are unsealed by RestoreVolumeTenants. Tolerate a
 		// still-sealed barrier here as a best-effort fallback before attaching.
 		if tb.IsSealed() {
+			if awaitsRecovery(ctx, tb) {
+				logger.Warn("raft tenant left sealed until its recovery quorum opens it",
+					slog.String("tenant", t.ID))
+				raftReg.recovering.await(ctx, tb, func(ctx context.Context) {
+					// The tenant's databases may have changed since the start.
+					var databases []database.DatabaseInfo
+					if manager != nil {
+						databases = manager.List()
+					}
+					if aerr := attachRaftDatabases(ctx, t.ID, databases, raftReg, logger); aerr != nil {
+						logger.Warn("raft tenant recovered; its remaining shards attach on first access",
+							slog.String("tenant", t.ID), slog.Any("error", aerr))
+					}
+				})
+				continue
+			}
 			if uerr := barrierReg.UnsealTenant(ctx, t.ID, seal.Credentials{}); uerr != nil && !errors.Is(uerr, seal.ErrAlreadyUnsealed) {
 				return &RaftReattachError{TenantID: t.ID, Err: uerr}
 			}
@@ -560,18 +604,110 @@ func reattachRaftTenants(
 		// catalog record carrying the persisted shard ID); here we re-bind the live shard on
 		// the shared host. Databases not present locally are attached by the
 		// reconciler instead.
-		for _, info := range allDatabases {
-			if info.TenantID != t.ID || info.Backend != database.BackendRaft {
-				continue
-			}
-			if aerr := raftReg.Attach(ctx, t.ID, info.Name); aerr != nil {
-				return &RaftReattachError{TenantID: t.ID, Database: info.Name, Err: aerr}
-			}
-			logger.Info("re-attached raft database shard",
-				slog.String("tenant", t.ID),
-				slog.String("database", info.Name),
-				slog.Uint64("shard_id", info.ShardID))
+		if aerr := attachRaftDatabases(ctx, t.ID, allDatabases, raftReg, logger); aerr != nil {
+			return aerr
 		}
 	}
 	return nil
+}
+
+// attachRaftDatabases attaches the dedicated raft shard of each of databases
+// that tenantID owns. It stops at the first that fails, with a
+// *RaftReattachError.
+func attachRaftDatabases(
+	ctx context.Context,
+	tenantID string,
+	databases []database.DatabaseInfo,
+	raftReg *RaftBackendFactory,
+	logger *slog.Logger,
+) error {
+	for _, info := range databases {
+		if info.TenantID != tenantID || info.Backend != database.BackendRaft {
+			continue
+		}
+		if err := raftReg.Attach(ctx, tenantID, info.Name); err != nil {
+			return &RaftReattachError{TenantID: tenantID, Database: info.Name, Err: err}
+		}
+		logger.Info("re-attached raft database shard",
+			slog.String("tenant", tenantID),
+			slog.String("database", info.Name),
+			slog.Uint64("shard_id", info.ShardID))
+	}
+	return nil
+}
+
+// awaitsRecovery reports whether tb's root-key record is an installed recovery
+// keyring: a record of an auto-unseal strategy that holds no wrap of the root
+// key for it, which only the recovery holders' quorum opens. A record that
+// cannot be read or decoded is not one; its unseal reports what is wrong.
+func awaitsRecovery(ctx context.Context, tb *seal.TenantBarrier) bool {
+	raw, err := tb.Barrier().ExportSealedBlob(ctx)
+	if err != nil {
+		return false
+	}
+	var record seal.SealedRootKey
+	if err := json.Unmarshal(raw, &record); err != nil {
+		return false
+	}
+	switch record.Strategy {
+	case "", seal.StrategyNone, seal.StrategyShamir:
+		return false
+	}
+	return len(record.Ciphertext) == 0 && len(record.Nonce) == 0 &&
+		len(record.HardwarePayload) == 0 && len(record.Metadata) == 0
+}
+
+// recoveryAttach runs the attaches that wait for a tenant's recovery quorum
+// for the registry that owns it. The zero value is ready.
+type recoveryAttach struct {
+	mu      sync.Mutex
+	stopped bool
+	cancels []context.CancelFunc
+	running sync.WaitGroup
+}
+
+// await runs attach once, on its own goroutine, when tb is next unsealed, or
+// now when it already is. attach's context has ctx's values but outlives ctx;
+// stop ends it.
+func (a *recoveryAttach) await(ctx context.Context, tb *seal.TenantBarrier, attach func(context.Context)) {
+	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	a.mu.Lock()
+	if a.stopped {
+		a.mu.Unlock()
+		cancel()
+		return
+	}
+	a.cancels = append(a.cancels, cancel)
+	a.mu.Unlock()
+
+	start := sync.OnceFunc(func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.stopped {
+			return
+		}
+		a.running.Go(func() {
+			defer cancel()
+			attach(ctx)
+		})
+	})
+	tb.Barrier().OnUnsealed(func(context.Context) { start() })
+	// The quorum may have opened the barrier before the observer was set.
+	if !tb.IsSealed() {
+		start()
+	}
+}
+
+// stop ends the wait: no attach starts after it, and one that is running is
+// cancelled and has returned when stop does.
+func (a *recoveryAttach) stop() {
+	a.mu.Lock()
+	a.stopped = true
+	cancels := a.cancels
+	a.cancels = nil
+	a.mu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
+	a.running.Wait()
 }

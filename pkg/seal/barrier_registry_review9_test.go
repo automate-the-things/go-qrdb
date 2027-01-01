@@ -116,14 +116,14 @@ func TestWithPersistedStrategy_ReadAndDecodeFailuresRefused(t *testing.T) {
 	mem := NewMemoryBackend()
 	putSealedStrategy(t, mem, "root-key", StrategyPassphrase)
 	faulty := &getFaultBackend{StorageBackend: mem, failKey: "root-key", err: readErr}
-	if got, err := withPersistedStrategy(ctx, faulty, "root-key", nil); !errors.Is(err, readErr) || got != nil {
+	if got, err := withPersistedStrategy(ctx, faulty, "root-key", nil); !errors.Is(err, readErr) || errors.Is(err, ErrCorruptRootKey) || got != nil {
 		t.Fatalf("read failure = %v, %v; want the read error and no strategies", strategyIDs(got), err)
 	}
 	if err := mem.Put(ctx, "root-key", []byte("{not json")); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
-	if got, err := withPersistedStrategy(ctx, mem, "root-key", nil); err == nil || got != nil {
-		t.Fatalf("undecodable root key = %v, %v; want an error", strategyIDs(got), err)
+	if got, err := withPersistedStrategy(ctx, mem, "root-key", nil); !errors.Is(err, ErrCorruptRootKey) || got != nil {
+		t.Fatalf("undecodable root key = %v, %v; want ErrCorruptRootKey", strategyIDs(got), err)
 	}
 }
 
@@ -158,6 +158,34 @@ func TestCloseVolumeTenant_WaitsForRunningRegistration(t *testing.T) {
 	var held *TenantMoveHeldError
 	if _, err := reg.RegisterTenantDefault("vol-close"); !errors.As(err, &held) {
 		t.Fatalf("RegisterTenantDefault after the close = %v; want *TenantMoveHeldError", err)
+	}
+}
+
+// The move's reopen takes a tenant whose posture record does not decode for a
+// self-managed one: it is registered again, sealed.
+func TestReopenVolumeTenant_InvalidPostureStaysSealed(t *testing.T) {
+	parallelUnderFIPS(t)
+	reg, _, _ := newPooledRegistryUnsealed(t)
+	ctx := context.Background()
+	const tenantID = "vol-reopen-posture"
+	reserveVolumeTenant(t, reg, tenantID)
+	if _, _, err := reg.RegisterVolumeTenant(ctx, tenantID, true); err != nil {
+		t.Fatalf("RegisterVolumeTenant: %v", err)
+	}
+	if err := reg.InitializeTenant(ctx, tenantID, Credentials{}); err != nil {
+		t.Fatalf("InitializeTenant: %v", err)
+	}
+	if err := reg.CloseVolumeTenant(ctx, tenantID); err != nil {
+		t.Fatalf("CloseVolumeTenant: %v", err)
+	}
+	if err := reg.SystemBarrier().Put(ctx, tenantBarrierPostureStorePrefix+tenantID, []byte("}{")); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	if err := reg.ReopenVolumeTenant(ctx, tenantID); err != nil {
+		t.Fatalf("ReopenVolumeTenant: %v", err)
+	}
+	if tb, err := reg.GetTenant(tenantID); err != nil || !tb.IsSealed() {
+		t.Fatalf("GetTenant = %v; want the tenant registered and sealed", err)
 	}
 }
 

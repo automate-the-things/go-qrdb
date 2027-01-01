@@ -509,7 +509,7 @@ func TestInstallCarriedKeyring_Refusals(t *testing.T) {
 	ctx := context.Background()
 	reg, _, _ := newPooledRegistryUnsealed(t)
 
-	if installed, err := reg.installCarriedKeyring(ctx, "none"); installed || err != nil {
+	if installed, err := reg.installCarriedKeyring(ctx, "none", failedUnseal{}); installed || err != nil {
 		t.Fatalf("nothing carried: installed=%v err=%v", installed, err)
 	}
 
@@ -522,7 +522,7 @@ func TestInstallCarriedKeyring_Refusals(t *testing.T) {
 	if v, _ := reg.carriedKeyrings.Load("unregistered"); !reflect.DeepEqual(v, []byte("keyring")) {
 		t.Fatalf("carried keyring = %q; it shares the caller's memory", v)
 	}
-	installed, err := reg.installCarriedKeyring(ctx, "unregistered")
+	installed, err := reg.installCarriedKeyring(ctx, "unregistered", failedUnseal{})
 	var ie *CarriedKeyringInstallError
 	if installed || !errors.As(err, &ie) || ie.TenantID != "unregistered" || !errors.Is(err, ErrTenantNotFound) {
 		t.Fatalf("unregistered tenant: installed=%v err=%v", installed, err)
@@ -532,7 +532,7 @@ func TestInstallCarriedKeyring_Refusals(t *testing.T) {
 	}
 
 	reg.carriedKeyrings.Store("odd", "not bytes")
-	installed, err = reg.installCarriedKeyring(ctx, "odd")
+	installed, err = reg.installCarriedKeyring(ctx, "odd", failedUnseal{})
 	if installed || !errors.As(err, &ie) || ie.TenantID != "odd" || !errors.Is(err, errCarriedKeyringType) {
 		t.Fatalf("non-keyring value: installed=%v err=%v", installed, err)
 	}

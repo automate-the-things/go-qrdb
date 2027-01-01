@@ -214,6 +214,9 @@ func TestRecoveryKeyring_ImportRefusesEachMalformedPart(t *testing.T) {
 		{"wrap-algorithm", wrapEdit(func(w *wrappedRootKey) { w.Algorithm++ }), ErrRecoveryKeyringInvalid},
 		{"wrap-short-nonce", wrapEdit(func(w *wrappedRootKey) { w.Nonce = w.Nonce[1:] }), ErrRecoveryKeyringInvalid},
 		{"wrap-no-ciphertext", wrapEdit(func(w *wrappedRootKey) { w.Ciphertext = nil }), ErrRecoveryKeyringInvalid},
+		{"wrap-one-byte", wrapEdit(func(w *wrappedRootKey) { w.Ciphertext = w.Ciphertext[:1] }), ErrRecoveryKeyringInvalid},
+		{"wrap-truncated", wrapEdit(func(w *wrappedRootKey) { w.Ciphertext = w.Ciphertext[:len(w.Ciphertext)-1] }), ErrRecoveryKeyringInvalid},
+		{"wrap-too-long", wrapEdit(func(w *wrappedRootKey) { w.Ciphertext = append(w.Ciphertext, 0) }), ErrRecoveryKeyringInvalid},
 		{"other-domain-roster", wrapEdit(func(w *wrappedRootKey) { w.Roster = unsealRoster }), ErrRecoveryKeyringInvalid},
 	}
 	for _, c := range cases {
@@ -393,6 +396,9 @@ func assertKeyRecords(t *testing.T, name string, b *StorageBarrier, want map[str
 func TestRecoveryKeyring_ReplaceRefusals(t *testing.T) {
 	blob := exportedRecoveryKeyring(t)
 	shamir := mutateKeyring(t, blob, func(s *SealedRootKey, _ *wrappedRootKey) { s.Strategy = StrategyShamir })
+	wrapOf := func(size int) []byte {
+		return mutateKeyring(t, blob, func(_ *SealedRootKey, w *wrappedRootKey) { w.Ciphertext = w.Ciphertext[:size] })
+	}
 	canceled, cancel := context.WithCancel(context.Background())
 	cancel()
 	fault := func(k keyringFaultBackend) func(*StorageBarrier) {
@@ -416,6 +422,8 @@ func TestRecoveryKeyring_ReplaceRefusals(t *testing.T) {
 		{name: "batch fails", want: errKeyringBatch, edit: fault(keyringFaultBackend{batchErr: errKeyringBatch})},
 		{name: "guards changed", want: ErrRecoveryKeyringReplaceConflict, edit: fault(keyringFaultBackend{notSwapped: true})},
 		{name: "shamir keyring", want: ErrImportSealedBlobShamir, blob: shamir},
+		{name: "one-byte wrap", want: ErrRecoveryKeyringInvalid, blob: wrapOf(1)},
+		{name: "truncated wrap", want: ErrRecoveryKeyringInvalid, blob: wrapOf(recoveryWrapSize - 1)},
 		{name: "adopted root key", want: ErrRootKeyAdopted, edit: func(b *StorageBarrier) { b.rootKeyAdopted.Store(true) }},
 		{name: "recovery domain busy", want: context.Canceled, ctx: canceled, edit: func(b *StorageBarrier) {
 			release, err := b.lockRedistribution(context.Background(), DomainRecovery)

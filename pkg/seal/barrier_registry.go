@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	pebblestore "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
 	"github.com/jeremyhahn/go-qrdb/pkg/volume"
@@ -1348,6 +1349,12 @@ func (r *BarrierRegistry) persistTenantBarrierPosture(ctx context.Context, tenan
 	if r.system == nil || r.system.IsSealed() {
 		return nil
 	}
+	return r.writeTenantBarrierPosture(ctx, tenantID, autoUnseal)
+}
+
+// writeTenantBarrierPosture writes tenantID's posture record. Unlike
+// persistTenantBarrierPosture it fails while the system barrier is sealed.
+func (r *BarrierRegistry) writeTenantBarrierPosture(ctx context.Context, tenantID string, autoUnseal bool) error {
 	blob, err := json.Marshal(tenantBarrierPosture{AutoUnseal: autoUnseal})
 	if err != nil {
 		return err
@@ -1355,10 +1362,14 @@ func (r *BarrierRegistry) persistTenantBarrierPosture(ctx context.Context, tenan
 	return r.system.Put(ctx, tenantBarrierPostureStorePrefix+tenantID, blob)
 }
 
+// errTenantPostureInvalid is a stored posture record that does not decode.
+var errTenantPostureInvalid = errors.New("qrdb/seal: tenant barrier posture record is not valid")
+
 // loadTenantBarrierPosture reads the persisted posture record for
 // tenantID. Returns (false, false, nil) when the key is absent or the
 // system barrier is sealed: the caller's fail-closed default (self-managed)
-// applies either way.
+// applies either way. A record that does not decode is
+// errTenantPostureInvalid with the decode error.
 func (r *BarrierRegistry) loadTenantBarrierPosture(ctx context.Context, tenantID string) (autoUnseal, found bool, err error) {
 	if r.system == nil || r.system.IsSealed() {
 		return false, false, nil
@@ -1372,9 +1383,7 @@ func (r *BarrierRegistry) loadTenantBarrierPosture(ctx context.Context, tenantID
 	}
 	var rec tenantBarrierPosture
 	if uerr := json.Unmarshal(data, &rec); uerr != nil {
-		// Corrupt entry: treat as absent so a fresh registration can overwrite,
-		// and the fail-closed (self-managed) default applies in the meantime.
-		return false, false, nil
+		return false, false, fmt.Errorf("%w: %w", errTenantPostureInvalid, uerr)
 	}
 	return rec.AutoUnseal, true, nil
 }
@@ -1393,8 +1402,8 @@ func (r *BarrierRegistry) loadTenantBarrierPosture(ctx context.Context, tenantID
 // on-disk under the pool; this method re-opens it.
 //
 // The method is idempotent: tenants already present in the registry are
-// skipped, and an Assignment for a pool this node does not map is skipped
-// quietly -- some other node serves it. Individual re-registration
+// skipped, and an Assignment for a pool this node does not have open and
+// ready is skipped quietly -- some other node serves it. Individual re-registration
 // failures are logged and skipped rather than aborting.
 //
 // Nothing re-runs the restore later in the process, so each of its
@@ -1408,8 +1417,9 @@ func (r *BarrierRegistry) loadTenantBarrierPosture(ctx context.Context, tenantID
 //
 // A tenant with a carried recovery keyring (SetCarriedRecoveryKeyrings) is
 // not skipped that way: every carried keyring this node should have
-// installed and did not is returned as a *CarriedKeyringInstallError, joined
-// with the others, after all tenants were tried.
+// installed and did not, one whose pool is open here and not ready among
+// them, is returned as a *CarriedKeyringInstallError, joined with the
+// others, after all tenants were tried.
 func (r *BarrierRegistry) RestoreVolumeTenants(ctx context.Context) error {
 	if r.system == nil || r.system.IsSealed() {
 		return nil
@@ -1439,8 +1449,14 @@ func (r *BarrierRegistry) RestoreVolumeTenants(ctx context.Context) error {
 			installErrs = append(installErrs, r.settleCarriedKeyring(tb))
 			continue
 		}
+		carried := r.hasCarriedKeyring(tenantID)
 		if _, rerr := resolver.Root(ctx, a.Pool); rerr != nil {
-			continue // this node does not map (or cannot open) a.Pool; another node serves it
+			// A pool this node has open and cannot use yet is its own to
+			// report. One it has not open is another node's to serve.
+			if carried && slices.Contains(resolver.Pools(), a.Pool) {
+				installErrs = append(installErrs, &CarriedKeyringInstallError{TenantID: tenantID, Err: rerr})
+			}
+			continue
 		}
 
 		var autoUnseal, postureFound bool
@@ -1449,7 +1465,6 @@ func (r *BarrierRegistry) RestoreVolumeTenants(ctx context.Context) error {
 			autoUnseal, postureFound, lerr = r.loadTenantBarrierPosture(actx, tenantID)
 			return lerr
 		})
-		carried := r.hasCarriedKeyring(tenantID)
 		if perr != nil && carried {
 			// Registering the tenant now would persist it as self-managed,
 			// and no later boot would install its keyring.
@@ -1466,6 +1481,15 @@ func (r *BarrierRegistry) RestoreVolumeTenants(ctx context.Context) error {
 		// the missing record.
 		if !postureFound && carried {
 			autoUnseal = true
+			// The record is written before the keyring is used: a restart
+			// that found none would take the tenant for self-managed.
+			werr := r.startupRead(ctx, "volume tenant restore: barrier posture write", func(actx context.Context) error {
+				return r.writeTenantBarrierPosture(actx, tenantID, true)
+			})
+			if werr != nil {
+				installErrs = append(installErrs, &CarriedKeyringInstallError{TenantID: tenantID, Err: werr})
+				continue
+			}
 		}
 
 		// The re-attach opens the tenant's store and persists its posture, so
@@ -1503,14 +1527,21 @@ func (r *BarrierRegistry) RestoreVolumeTenants(ctx context.Context) error {
 		if !autoUnseal {
 			// Self-managed: leave sealed; the tenant admin drives unseal. A
 			// carried keyring is not installed over a record this node
-			// knows to be the tenant's own.
+			// knows to be the tenant's own, and that is reported.
+			if carried {
+				installErrs = append(installErrs, &CarriedKeyringInstallError{TenantID: tenantID, Err: errCarriedKeyringSelfManaged})
+			}
 			r.logger.Info("registry: restore: self-managed tenant registered, waiting for tenant unseal",
 				slog.String("tenant", tenantID))
 			continue
 		}
-		if uerr := r.UnsealTenant(ctx, tenantID, Credentials{}); uerr != nil {
+		var failed failedUnseal
+		if uerr := r.unsealTenant(tenantID, func(tb *TenantBarrier) error {
+			failed.barrier = tb
+			return tb.Barrier().unseal(ctx, nil, Credentials{}, &failed.record)
+		}); uerr != nil {
 			if carried {
-				installErrs = append(installErrs, r.installOverStaleRecord(ctx, tenantID, uerr))
+				installErrs = append(installErrs, r.installOverStaleRecord(ctx, tenantID, uerr, failed))
 				continue
 			}
 			r.logger.Warn("registry: restore: auto-unseal failed for restored tenant",
@@ -1551,7 +1582,21 @@ var (
 	// errCarriedKeyringRegistered is a carried keyring whose tenant was
 	// registered, and sealed, before the restore reached it.
 	errCarriedKeyringRegistered = errors.New("qrdb/seal: tenant is already registered and sealed")
+	// errCarriedKeyringSelfManaged is a carried keyring of a tenant this
+	// node records as self-managed.
+	errCarriedKeyringSelfManaged = errors.New("qrdb/seal: tenant is recorded as self-managed")
+	// errCarriedKeyringBarrier is a carried keyring whose tenant was
+	// registered anew between its failed unseal and the install.
+	errCarriedKeyringBarrier = errors.New("qrdb/seal: tenant was registered anew after its unseal failed")
 )
+
+// failedUnseal is what a failed auto-unseal worked on: the tenant's barrier,
+// and the guard that holds while its root-key record is as the unseal left
+// it. A carried keyring is installed over that record only.
+type failedUnseal struct {
+	barrier *TenantBarrier
+	record  kvstore.Guard
+}
 
 // SetCarriedRecoveryKeyrings hands RestoreVolumeTenants the recovery
 // keyrings (ExportRecoveryKeyring) a raft boot restore's backup carried, by
@@ -1603,19 +1648,20 @@ func isStaleRecordError(err error) bool {
 // its auto-unseal failed with unsealErr. Only a record that is stale is
 // replaced: the record of a tenant that failed to open for another reason
 // may be newer than the backup's keyring.
-func (r *BarrierRegistry) installOverStaleRecord(ctx context.Context, tenantID string, unsealErr error) error {
+func (r *BarrierRegistry) installOverStaleRecord(ctx context.Context, tenantID string, unsealErr error, failed failedUnseal) error {
 	if !isStaleRecordError(unsealErr) {
 		return &CarriedKeyringInstallError{TenantID: tenantID, Err: unsealErr}
 	}
-	_, err := r.installCarriedKeyring(ctx, tenantID)
+	_, err := r.installCarriedKeyring(ctx, tenantID, failed)
 	return err
 }
 
-// installCarriedKeyring installs tenantID's carried recovery keyring over its
-// sealed barrier's record and reports whether it did. The keyring stays
+// installCarriedKeyring installs tenantID's carried recovery keyring over the
+// record its failed unseal saw and reports whether it did. A record stored
+// since then, such as one a key delivery wrote, stays. The keyring stays
 // carried until the install succeeds; a failed install is a
 // *CarriedKeyringInstallError.
-func (r *BarrierRegistry) installCarriedKeyring(ctx context.Context, tenantID string) (bool, error) {
+func (r *BarrierRegistry) installCarriedKeyring(ctx context.Context, tenantID string, failed failedUnseal) (bool, error) {
 	v, ok := r.carriedKeyrings.Load(tenantID)
 	if !ok {
 		return false, nil
@@ -1625,8 +1671,12 @@ func (r *BarrierRegistry) installCarriedKeyring(ctx context.Context, tenantID st
 		return false, &CarriedKeyringInstallError{TenantID: tenantID, Err: errCarriedKeyringType}
 	}
 	tb, err := r.GetTenant(tenantID)
-	if err == nil {
-		err = tb.Barrier().ReplaceRecoveryKeyring(ctx, keyring)
+	switch {
+	case err != nil:
+	case tb != failed.barrier:
+		err = errCarriedKeyringBarrier
+	default:
+		err = tb.Barrier().replaceRecoveryKeyringOver(ctx, keyring, &failed.record)
 	}
 	if err != nil {
 		return false, &CarriedKeyringInstallError{TenantID: tenantID, Err: err}
@@ -1808,8 +1858,15 @@ func (r *BarrierRegistry) openVolumeTenant(ctx context.Context, perTenantReg peb
 	if autoUnseal {
 		strategies = []SealingStrategy{r.systemBarrierStrategy()}
 	}
-	strategies, err = withPersistedStrategy(ctx, NewNamespacedBackend(tenantID+"/", backend), cfg.RootKeyPath, strategies)
-	if err != nil {
+	persisted, err := withPersistedStrategy(ctx, NewNamespacedBackend(tenantID+"/", backend), cfg.RootKeyPath, strategies)
+	switch {
+	case err == nil:
+		strategies = persisted
+	case errors.Is(err, ErrCorruptRootKey) && autoUnseal && r.hasCarriedKeyring(tenantID):
+		// A record that does not decode names no strategy. The tenant's
+		// unseal reports it, and the restore installs the carried keyring
+		// over it.
+	default:
 		return nil, fmt.Errorf("seal: register volume tenant %s: %w", tenantID, err)
 	}
 	tb, err := r.registerTenant(ctx, tenantID, backend, cfg, inherited, strategies...)
@@ -1844,7 +1901,8 @@ func (r *BarrierRegistry) openVolumeTenant(ctx context.Context, perTenantReg peb
 // recovery, run just before -- re-sealed under a strategy the
 // registration's defaults do not name is then unsealed by the tenant's
 // ordinary unseal. A root key that cannot be read or decoded is an error,
-// so the barrier is not published without its strategy; an absent one (an
+// so the barrier is not published without its strategy, and only one that
+// was read and does not decode is ErrCorruptRootKey; an absent one (an
 // uninitialized tenant) adds nothing.
 func withPersistedStrategy(ctx context.Context, backend StorageBackend, rootKeyPath string, strategies []SealingStrategy) ([]SealingStrategy, error) {
 	blob, err := backend.Get(ctx, rootKeyPath)
@@ -1859,7 +1917,7 @@ func withPersistedStrategy(ctx context.Context, backend StorageBackend, rootKeyP
 		Strategy StrategyID `json:"strategy"`
 	}
 	if uerr := json.Unmarshal(blob, &sealed); uerr != nil {
-		return nil, fmt.Errorf("seal: decode root key %q for its persisted strategy: %w", rootKeyPath, uerr)
+		return nil, fmt.Errorf("seal: decode root key %q for its persisted strategy: %w: %w", rootKeyPath, ErrCorruptRootKey, uerr)
 	}
 	for _, st := range strategies {
 		if st != nil && st.ID() == sealed.Strategy {
