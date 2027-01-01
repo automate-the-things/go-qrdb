@@ -241,6 +241,11 @@ $ qrdb tenant update acme --description "" --clear-metadata
 the `DESCRIPTION` and `METADATA` columns, metadata as sorted `key=value`
 pairs.
 
+`tenant get` also prints, when set, the plan (`Plan:`), a change of plan that
+waits for an answer (`Requested:`) and one line for each limit (`Limit:`) and
+entitlement (`Entitled:`) of the layers above go-qrdb. `(not enforced)` marks a
+name that no layer of the answering node registered.
+
 `--status` moves the tenant between `active`, `suspended` and `disabled`; a
 disabled tenant cannot move straight to suspended (`409`, reactivate it first),
 and any other value is refused (`400`). While a tenant is not active, every
@@ -357,6 +362,16 @@ means none. A flag that is left out gives the tenant the deployment's default
 ```bash
 qrdb tenant update-quotas acme --max-databases 20 \
      --max-storage-bytes 107374182400 --max-total-replicas 9
+```
+
+`--limit <name>=<value>` sets the limit of a layer above go-qrdb by its dotted
+name. It can be given several times, with the same number rule. A layer's name
+that is left out keeps its value. The other flags of the command keep their own
+rule, so give them again in the same call:
+
+```bash
+qrdb tenant update-quotas acme --max-databases 20 \
+     --limit media.max_streams=12 --limit media.max_rooms=-1
 ```
 
 ## Per-tenant barrier
