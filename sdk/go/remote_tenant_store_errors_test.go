@@ -27,6 +27,16 @@ import (
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
+// storeOver returns the store of tenant acme over a connection that answers with
+// kv and index, and the mark of that connection.
+func storeOver(kv transport.KVClient, index transport.IndexClient) (*remoteTenantStore, *atomic.Bool) {
+	r := &RemoteTenantStoreResolver{ctx: context.Background(), tenants: make(map[string]*remoteTenant)}
+	conn := &remoteTenantConn{adapter: &kvStoreAdapter{kv: kv, index: index}}
+	conn.store = &remoteTenantStore{tenantID: "acme", resolver: r}
+	r.tenants["acme"] = &remoteTenant{id: "acme", conn: conn}
+	return conn.store, &conn.suspect
+}
+
 // TestRemoteTenantStore_EveryCallAnswersAsAResolversStore refuses each call of
 // the store with each kind of failure.
 func TestRemoteTenantStore_EveryCallAnswersAsAResolversStore(t *testing.T) {
@@ -51,11 +61,7 @@ func TestRemoteTenantStore_EveryCallAnswersAsAResolversStore(t *testing.T) {
 		{"caller gave up", requestFailed(context.Canceled), false, false, false},
 		{"caller gave up before the call", &transport.ConnectionError{Err: context.Canceled}, false, false, false},
 	} {
-		var suspect atomic.Bool
-		store := &remoteTenantStore{
-			tenantID: "acme", suspect: &suspect,
-			inner: &kvStoreAdapter{kv: newRefusingKV(tc.err), index: newRefusingIndex(tc.err)},
-		}
+		store, suspect := storeOver(newRefusingKV(tc.err), newRefusingIndex(tc.err))
 		for call, do := range storeCalls(store) {
 			t.Run(tc.name+"/"+call, func(t *testing.T) {
 				suspect.Store(false)
@@ -84,8 +90,7 @@ func TestRemoteTenantStore_ScanReturnsTheCallbacksError(t *testing.T) {
 	kv := &mockTransportKV{scanFn: func(context.Context, string, ...transport.ReadOption) (map[string][]byte, error) {
 		return map[string][]byte{"k": nil}, nil
 	}}
-	var suspect atomic.Bool
-	store := &remoteTenantStore{tenantID: "acme", suspect: &suspect, inner: &kvStoreAdapter{kv: kv, index: newRefusingIndex(nil)}}
+	store, suspect := storeOver(kv, newRefusingIndex(nil))
 	stop := &net.OpError{Op: "dial", Err: errors.New("the callback's own")}
 	err := store.Scan(t.Context(), "", func(string, []byte) error { return stop })
 	if !errors.Is(err, stop) || errors.Is(err, ErrTenantStoreSealed) || suspect.Load() {
@@ -95,8 +100,7 @@ func TestRemoteTenantStore_ScanReturnsTheCallbacksError(t *testing.T) {
 
 // No transport has compound indexes, which says nothing about the connection.
 func TestRemoteTenantStore_MissingCapabilityKeepsTheConnection(t *testing.T) {
-	var suspect atomic.Bool
-	store := &remoteTenantStore{tenantID: "acme", suspect: &suspect, inner: &kvStoreAdapter{kv: newRefusingKV(nil), index: newRefusingIndex(nil)}}
+	store, suspect := storeOver(newRefusingKV(nil), newRefusingIndex(nil))
 	_, queryErr := store.QueryCompoundIndex(t.Context(), "email", [][]byte{[]byte("a"), []byte("b")})
 	_, scanErr := store.ScanCompoundIndex(t.Context(), "email", [][]byte{[]byte("a")}, nil, nil)
 	for _, err := range []error{queryErr, scanErr} {

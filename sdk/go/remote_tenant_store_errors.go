@@ -104,6 +104,22 @@ func (e *tenantStoreOpenError) Error() string {
 // Unwrap returns the refusal.
 func (e *tenantStoreOpenError) Unwrap() error { return e.err }
 
+// tenantStoreClosedError is the end of an operation that was in progress when
+// its resolver was closed. Whether a write was applied is not known. It does not
+// match context.Canceled: the caller canceled nothing.
+type tenantStoreClosedError struct {
+	tenantID string
+	err      error
+}
+
+// Error returns a human-readable description.
+func (e *tenantStoreClosedError) Error() string {
+	return "sdk: the resolver was closed during a call to the store of tenant " + e.tenantID + ": " + e.err.Error()
+}
+
+// Unwrap returns *ClientClosedError.
+func (e *tenantStoreClosedError) Unwrap() error { return &ClientClosedError{} }
+
 // emptyCertificateError is the refusal of a credential that holds no
 // certificate.
 type emptyCertificateError struct{}

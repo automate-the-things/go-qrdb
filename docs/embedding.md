@@ -293,7 +293,9 @@ Every field is required; a missing one is refused with
 - **Each tenant has a connection of its own.** `Dial` returns a transport that is
   not connected yet and uses the TLS configuration it was given, which belongs to
   that one call. It may set the `ServerName` the tenant is reached by. The
-  resolver connects the transport and closes it.
+  resolver connects the transport; a connection is closed by that transport's
+  `Close`. `Dial` is called for several tenants at once and must not resolve the
+  tenant it dials.
 - **The program's principal needs `databases:read`**, with which `Resolve` looks
   the database up when it opens the connection, and the permissions of the calls
   it makes on the store.
@@ -307,11 +309,33 @@ same transport, so a DAO runs over it as over that one. Its errors, and those of
 | The tenant is sealed | matches `sdk.ErrTenantStoreSealed`; nothing was written |
 | No connection could be made, the request was never sent, or the node is sealed as a whole | `*sdk.TenantStoreUnreachableError`, which matches `sdk.ErrTenantStoreSealed` and keeps the cause; nothing was written |
 | The request was sent and its answer was lost | the transport's error, which does not match `sdk.ErrTenantStoreSealed`: the write may have been applied |
+| The resolver was closed during the call | holds `*sdk.ClientClosedError` and does not match `sdk.ErrTenantStoreSealed`: the write may have been applied |
 
 Resolve a tenant for each use and do not keep the store. An open connection is
 returned without a request to the server. After an operation has failed in a way
 an ended connection could explain, the next `Resolve` asks the connection once
 and opens a new one when it has ended.
+
+`Credentials` is asked on every `Resolve`, and its answer decides what happens to
+the tenant's connection, so the source should answer from memory:
+
+| Answer | Connection |
+|---|---|
+| The certificate in use | stays |
+| Another certificate of the tenant | a new one is opened with it, and the old one closes when the calls on it have ended; when the new one cannot be opened, `Resolve` returns the error and the old one stays |
+| No certificate, or one that is not the tenant's own | closes when the calls on it have ended; the tenant is refused |
+| Another error | stays; `Resolve` returns the error |
+
+To withdraw a credential, have the source stop returning it and resolve the
+tenant once: until then its connection stays open. A store that was resolved
+before uses the connection its tenant has at the time of each call. When there is
+none, the call is refused with `*sdk.TenantStoreUnreachableError` and nothing is
+sent.
+
+Calls that resolve one tenant at the same time share one dial, and the dial of
+one tenant holds no other. A connection that has not been used for five minutes
+is closed, and the next `Resolve` opens another. `Close` closes every connection
+and ends the calls in progress.
 
 ### Injecting hardware crypto options
 

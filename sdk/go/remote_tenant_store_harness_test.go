@@ -111,19 +111,52 @@ type credentialMap struct {
 	mu    sync.Mutex
 	certs map[string]*tls.Certificate
 	asked []string
+	err   error
+	// answering runs between the choice of an answer and its return.
+	answering func()
 }
 
 func (c *credentialMap) TenantCredential(_ context.Context, tenantID string) (*tls.Certificate, error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	c.asked = append(c.asked, tenantID)
-	return c.certs[tenantID], nil
+	cert, err, answering := c.certs[tenantID], c.err, c.answering
+	c.mu.Unlock()
+	if answering != nil {
+		answering()
+	}
+	if err != nil {
+		return nil, err
+	}
+	return cert, nil
 }
 
-// dials records how often each tenant was dialed.
+// fail has every answer be err, until it is called with nil.
+func (c *credentialMap) fail(err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.err = err
+}
+
+// onAnswer sets what runs before an answer is returned.
+func (c *credentialMap) onAnswer(fn func()) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.answering = fn
+}
+
+// set changes the certificate of a tenant. With nil it has none any more.
+func (c *credentialMap) set(tenantID string, cert *tls.Certificate) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.certs[tenantID] = cert
+}
+
+// dials records how often each tenant was dialed, and how often a transport of
+// each was closed.
 type dials struct {
-	mu    sync.Mutex
-	count map[string]int
+	mu     sync.Mutex
+	count  map[string]int
+	closed map[string]int
 }
 
 func (d *dials) add(tenantID string) {
@@ -139,6 +172,41 @@ func (d *dials) counts() map[string]int {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return maps.Clone(d.count)
+}
+
+// closes returns how many transports of a tenant were closed.
+func (d *dials) closes(tenantID string) int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.closed[tenantID]
+}
+
+// record returns tr, whose Close is counted for the tenant. One that cannot be
+// confined is returned as it is.
+func (d *dials) record(tenantID string, tr transport.Transport) transport.Transport {
+	if scoper, ok := tr.(transport.DatabaseScoper); ok {
+		return &recordedTransport{Transport: tr, DatabaseScoper: scoper, tenantID: tenantID, dials: d}
+	}
+	return tr
+}
+
+// recordedTransport is a dialed transport whose Close is counted.
+type recordedTransport struct {
+	transport.Transport
+	transport.DatabaseScoper
+	tenantID string
+	dials    *dials
+}
+
+func (r *recordedTransport) Close() error {
+	err := r.Transport.Close()
+	r.dials.mu.Lock()
+	defer r.dials.mu.Unlock()
+	if r.dials.closed == nil {
+		r.dials.closed = make(map[string]int)
+	}
+	r.dials.closed[r.tenantID]++
+	return err
 }
 
 // remoteCluster is one node that serves every remote transport and hosts the
@@ -349,6 +417,12 @@ func createRecordsDB(t *testing.T, cl *sdk.Client) {
 func (c *remoteCluster) newPrincipal(t *testing.T, tn *remoteTenant, name string, perms ...permission.Permission) *tls.Certificate {
 	t.Helper()
 	c.newUser(tenant.WithTenantID(remoteContext(t), tn.id), t, tn.id, name, perms)
+	return tn.issue(t, name)
+}
+
+// issue returns a certificate the tenant's Admin issued for one of its users.
+func (tn *remoteTenant) issue(t *testing.T, name string) *tls.Certificate {
+	t.Helper()
 	keyPEM, csrPEM, err := certtest.NewCSR(name)
 	if err != nil {
 		t.Fatalf("%s CSR: %v", name, err)
@@ -394,7 +468,11 @@ func newRemoteResolver(t *testing.T, k remoteKind, addr string, roots *x509.Cert
 		Dial: func(_ context.Context, tenantID string, tlsConfig *tls.Config) (transport.Transport, error) {
 			r.dials.add(tenantID)
 			tlsConfig.ServerName = "127.0.0.1"
-			return k.dial(addr, tlsConfig)
+			tr, err := k.dial(addr, tlsConfig)
+			if err != nil {
+				return nil, err
+			}
+			return r.dials.record(tenantID, tr), nil
 		},
 		Database:    recordsDB,
 		TrustDomain: qrdbconfig.DefaultClusterTrustDomain,
@@ -430,9 +508,10 @@ func (r *remoteResolver) mustResolve(t *testing.T, tenantID string) kvstore.KVSt
 // everything until hold, after which the node's answers are discarded.
 type path struct {
 	addr string
-	// accepted counts the connections of a stream network.
-	accepted atomic.Int64
-	held     atomic.Bool
+	// accepted counts the connections of a stream network, and open those the
+	// client has not ended.
+	accepted, open atomic.Int64
+	held           atomic.Bool
 
 	mu    sync.Mutex
 	conns []io.Closer
@@ -471,7 +550,11 @@ func newPath(t *testing.T, network, target string) *path {
 				continue
 			}
 			p.track(down, up)
-			go p.copyStream(up, down, nil)
+			p.open.Add(1)
+			go func() {
+				defer p.open.Add(-1)
+				p.copyStream(up, down, nil)
+			}()
 			go p.copyStream(down, up, &p.held)
 		}
 	}()
@@ -552,6 +635,23 @@ func (p *path) track(conns ...io.Closer) {
 		return
 	}
 	p.conns = append(p.conns, conns...)
+}
+
+// assertOpen waits until the client has want connections over p. gRPC and the
+// Unix socket are checked, where a transport is one connection.
+func (p *path) assertOpen(t *testing.T, k remoteKind, want int64) {
+	t.Helper()
+	if k.name != "grpc" && k.name != "unix" {
+		return
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for p.open.Load() != want {
+		if time.Now().After(deadline) {
+			t.Errorf("%d connections are open, want %d", p.open.Load(), want)
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 }
 
 // hold discards everything the node answers from now on.

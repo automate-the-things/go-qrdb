@@ -18,8 +18,12 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -43,7 +47,9 @@ type script struct {
 	scopeErr, connectErr, databaseErr, getErr, closeErr error
 	info                                                *transport.DatabaseInfo
 	unhealthy                                           bool
-	healthChecks                                        int
+	// onConnect, onGet and onClose run in the call they name.
+	onConnect, onGet, onClose func()
+	healthChecks              int
 	// connected holds the database each connected transport was confined to.
 	connected []string
 	confined  *scriptedTransport
@@ -66,10 +72,21 @@ func (s *scriptedTransport) WithDatabase(name string) (transport.Transport, erro
 
 func (s *scriptedTransport) Connect(context.Context) error {
 	s.script.connected = append(s.script.connected, s.database)
+	runHook(s.script.onConnect)
 	return s.script.connectErr
 }
 
-func (s *scriptedTransport) Close() error { s.closed++; return s.script.closeErr }
+func (s *scriptedTransport) Close() error {
+	s.closed++
+	runHook(s.script.onClose)
+	return s.script.closeErr
+}
+
+func runHook(hook func()) {
+	if hook != nil {
+		hook()
+	}
+}
 
 func (s *scriptedTransport) Healthy(context.Context) bool {
 	s.script.healthChecks++
@@ -83,6 +100,7 @@ func (s *scriptedTransport) GetDatabase(context.Context, string) (*transport.Dat
 }
 
 func (s *scriptedTransport) Get(context.Context, string, ...transport.ReadOption) ([]byte, error) {
+	runHook(s.script.onGet)
 	return []byte("v"), s.script.getErr
 }
 
@@ -340,8 +358,8 @@ func TestRemoteTenantStore_ResolveAfterCloseRefused(t *testing.T) {
 	}
 }
 
-// A connection that is opened while the resolver closes, or while another
-// Resolve opens one, is closed.
+// A connection that is opened while the resolver closes, or while the tenant's
+// credential is withdrawn, is closed and serves no one.
 func TestRemoteTenantStore_LateConnectionClosed(t *testing.T) {
 	t.Run("resolver closed", func(t *testing.T) {
 		var r *remoteResolver
@@ -354,16 +372,309 @@ func TestRemoteTenantStore_LateConnectionClosed(t *testing.T) {
 		}
 		assertClosed(t, late, 1)
 	})
-	t.Run("another was opened", func(t *testing.T) {
+	t.Run("credential withdrawn", func(t *testing.T) {
 		var r *remoteResolver
-		late, kept := newScripted(&script{}), newScripted(&script{})
-		var other any
-		r = scriptedResolver(t, &dialHook{scriptedTransport: late, onScope: func() { other = r.mustResolve(t, "acme") }}, kept)
-		if got := r.mustResolve(t, "acme"); any(got) != other {
-			t.Error("Resolve returned a store other than the one in use")
-		}
+		late := newScripted(&script{})
+		r = scriptedResolver(t, &dialHook{scriptedTransport: late, onScope: func() {
+			r.creds.set("acme", nil)
+			store, err := r.Resolve(t.Context(), "acme")
+			assertNoCredential(t, store, err)
+		}})
+		store, err := r.Resolve(t.Context(), "acme")
+		assertNoCredential(t, store, err)
 		assertClosed(t, late, 1)
+	})
+}
+
+// perTenant returns a resolver whose dials for a tenant answer with the
+// transports next has for it in turn, and the authority of its certificates.
+func perTenant(t *testing.T, next map[string][]*scriptedTransport) (*remoteResolver, *qrdbdharness.CA) {
+	t.Helper()
+	ca, err := qrdbdharness.NewCA(t.TempDir())
+	if err != nil {
+		t.Fatalf("CA: %v", err)
+	}
+	certs := make(map[string]*tls.Certificate)
+	for id, transports := range next {
+		certs[id] = issue(t, ca, "program", id)
+		for _, tr := range transports {
+			tr.script.info = &transport.DatabaseInfo{TenantID: id, Name: recordsDB}
+		}
+	}
+	var r *remoteResolver
+	var mu sync.Mutex
+	r = newRemoteResolver(t, remoteKind{}, "", ca.Pool, certs, func(cfg *sdk.RemoteTenantStoreConfig) {
+		cfg.Dial = func(_ context.Context, id string, _ *tls.Config) (transport.Transport, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			r.dials.add(id)
+			if len(next[id]) == 0 {
+				return nil, errors.New("one dial too many")
+			}
+			tr := next[id][0]
+			next[id] = next[id][1:]
+			return r.dials.record(id, tr), nil
+		}
+	})
+	return r, ca
+}
+
+// resolved is what a Resolve returned.
+type resolved struct {
+	store kvstore.KVStore
+	err   error
+}
+
+// resolveAll starts n calls of Resolve for acme and returns where their
+// outcomes arrive.
+func (r *remoteResolver) resolveAll(ctx context.Context, n int) <-chan resolved {
+	out := make(chan resolved, n)
+	for range n {
+		go func() {
+			store, err := r.Resolve(ctx, "acme")
+			out <- resolved{store, err}
+		}()
+	}
+	return out
+}
+
+// Calls that resolve one tenant at the same time share one dial and its
+// outcome: for the first connection, for a renewed certificate and for a dial
+// that fails.
+func TestRemoteTenantStore_ConcurrentResolveDialsOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const callers = 32
+		release := make(chan struct{})
+		wait := func() { <-release }
+		refused := errors.New("refused")
+		first, second := newScripted(&script{onConnect: wait}), newScripted(&script{onConnect: wait})
+		third := newScripted(&script{onConnect: wait, connectErr: refused})
+		r, ca := perTenant(t, map[string][]*scriptedTransport{"acme": {first, second, third}})
+		for i, want := range []error{nil, nil, refused} {
+			r.creds.set("acme", issue(t, ca, "program", "acme"))
+			out := r.resolveAll(t.Context(), callers)
+			// Every caller is now blocked: one in the dial and the others on it.
+			synctest.Wait()
+			r.assertConnections(t, "during the dial", i+1, max(0, i-1))
+			if len(out) != 0 {
+				t.Errorf("dial %d: %d calls returned before it ended", i+1, len(out))
+			}
+			release <- struct{}{}
+			var store kvstore.KVStore
+			for range callers {
+				got := <-out
+				if !errors.Is(got.err, want) || (got.store == nil) != (want != nil) {
+					t.Fatalf("dial %d: Resolve = %v, %v, want the error %v", i+1, got.store, got.err, want)
+				}
+				if store != nil && got.store != store {
+					t.Errorf("dial %d: two callers have different stores", i+1)
+				}
+				store = got.store
+			}
+		}
+		r.assertConnections(t, "after three certificates", 3, 2)
+		assertClosed(t, first, 1)
+		assertClosed(t, second, 0)
+		assertClosed(t, third, 1)
+	})
+}
+
+// A caller that gives up during its dial takes no one with it: another one that
+// waits dials.
+func TestRemoteTenantStore_CallerThatGivesUpIsReplaced(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		leading, giveUp := context.WithCancel(t.Context())
+		given := newScripted(&script{connectErr: &transport.ConnectionError{Err: context.Canceled}, onConnect: func() { <-leading.Done() }})
+		kept := newScripted(&script{})
+		r, _ := perTenant(t, map[string][]*scriptedTransport{"acme": {given, kept}})
+		leader := r.resolveAll(leading, 1)
+		synctest.Wait()
+		impatient, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		late := r.resolveAll(impatient, 1)
+		others := r.resolveAll(t.Context(), 8)
+		got := <-late
+		assertUnreachable(t, "a caller whose deadline passed", got.err, "acme")
+		if got.store != nil || !errors.Is(got.err, context.DeadlineExceeded) {
+			t.Errorf("a caller whose deadline passed: %v, %v, want no store and its deadline", got.store, got.err)
+		}
+
+		giveUp()
+		got = <-leader
+		assertRefused(t, got.store, got.err)
+		if !errors.Is(got.err, context.Canceled) {
+			t.Errorf("the caller that gave up: err = %v, want context.Canceled", got.err)
+		}
+		for range 8 {
+			if got := <-others; got.err != nil {
+				t.Errorf("a caller that waited: %v", got.err)
+			}
+		}
+		r.assertConnections(t, "one caller gave up", 2, 1)
 		assertClosed(t, kept, 0)
+	})
+}
+
+// While the connection of one tenant is being opened, checked or closed, every
+// other tenant is resolved and served, and so are the calls on a connection the
+// tenant still has.
+func TestRemoteTenantStore_OneTenantsDialDoesNotHoldAnother(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		wait := func() { <-release }
+		first := newScripted(&script{onClose: wait})
+		second := newScripted(&script{onConnect: wait})
+		vault, other := newScripted(&script{}), newScripted(&script{})
+		r, ca := perTenant(t, map[string][]*scriptedTransport{"acme": {first, second}, "vault": {vault}, "other": {other}})
+		acme := r.mustResolve(t, "acme")
+		r.mustResolve(t, "vault")
+		r.creds.set("acme", issue(t, ca, "program", "acme"))
+		out := r.resolveAll(t.Context(), 1)
+		synctest.Wait()
+
+		served := func(when string, store kvstore.KVStore) {
+			t.Helper()
+			if got, err := store.Get(t.Context(), "k"); err != nil || string(got) != "v" {
+				t.Errorf("%s: Get = %q, %v, want v", when, got, err)
+			}
+		}
+		// A call that is held would end this test as a deadlock.
+		served("a renewal under way, the tenant itself", acme)
+		served("a renewal under way, a tenant with a connection", r.mustResolve(t, "vault"))
+		served("a renewal under way, a tenant without one", r.mustResolve(t, "other"))
+		if len(out) != 0 {
+			t.Error("Resolve returned before its dial ended")
+		}
+
+		release <- struct{}{}
+		synctest.Wait()
+		// The first connection's Close is now the one that waits.
+		if first.script.confined.closed != 1 {
+			t.Error("the replaced connection is not being closed")
+		}
+		served("a close under way, the tenant itself", acme)
+		served("a close under way, another tenant", r.mustResolve(t, "vault"))
+		close(release)
+		if got := <-out; got.err != nil {
+			t.Errorf("Resolve with the renewed certificate: %v", got.err)
+		}
+		assertClosed(t, first, 1)
+	})
+}
+
+// A connection closes when it was not used for five minutes. Resolving the
+// tenant and the end of a call are uses, and a call in progress keeps the
+// connection open for as long as it takes.
+func TestRemoteTenantStore_IdleConnectionClosed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const idle = 5 * time.Minute
+		pass := func(d time.Duration) {
+			time.Sleep(d)
+			synctest.Wait()
+		}
+		first, second := newScripted(&script{}), newScripted(&script{})
+		r, _ := perTenant(t, map[string][]*scriptedTransport{"acme": {first, second}})
+		store := r.mustResolve(t, "acme")
+		get := func() {
+			t.Helper()
+			if _, err := store.Get(t.Context(), "k"); err != nil {
+				t.Fatalf("Get: %v", err)
+			}
+		}
+		pass(idle - time.Second)
+		r.mustResolve(t, "acme")
+		pass(idle - time.Second)
+		get()
+		pass(idle - time.Second)
+		r.assertConnections(t, "used before each five minutes were over", 1, 0)
+
+		first.script.onGet = func() { pass(3 * idle) }
+		get()
+		first.script.onGet = nil
+		r.assertConnections(t, "a call of fifteen minutes", 1, 0)
+		pass(idle - time.Second)
+		r.assertConnections(t, "just under five minutes after it", 1, 0)
+		pass(time.Second)
+		r.assertConnections(t, "five minutes after it", 1, 1)
+		assertClosed(t, first, 1)
+
+		_, err := store.Get(t.Context(), "k")
+		assertUnreachable(t, "Get after the close", err, "acme")
+		r.assertConnections(t, "a call without a connection", 1, 1)
+		r.mustResolve(t, "acme")
+		get()
+		r.assertConnections(t, "resolved again", 2, 1)
+	})
+}
+
+// A certificate that is not the tenant's own takes the connection away as a
+// missing one does. A source that fails does not: it has not said that the
+// credential is gone.
+func TestRemoteTenantStore_RefusedCredentialAndTheOpenConnection(t *testing.T) {
+	first := newScripted(&script{})
+	r, ca := perTenant(t, map[string][]*scriptedTransport{"acme": {first}})
+	store := r.mustResolve(t, "acme")
+	r.creds.fail(errors.New("the key store is away"))
+	got, err := r.Resolve(t.Context(), "acme")
+	assertRefused(t, got, err)
+	if _, err := store.Get(t.Context(), "k"); err != nil {
+		t.Errorf("Get after the source failed: %v", err)
+	}
+	r.assertConnections(t, "the source failed", 1, 0)
+
+	r.creds.fail(nil)
+	r.creds.set("acme", issue(t, ca, "program", "vault"))
+	got, err = r.Resolve(t.Context(), "acme")
+	assertRefused(t, got, err)
+	assertMismatch(t, err, "acme", "vault")
+	r.assertConnections(t, "the certificate of another tenant", 1, 1)
+	_, err = store.Get(t.Context(), "k")
+	assertUnreachable(t, "Get", err, "acme")
+}
+
+// An answer of the source that arrives after a later one was acted on is not
+// acted on: the source is asked again.
+func TestRemoteTenantStore_LateAnswerOfTheSourceAskedAgain(t *testing.T) {
+	// late resolves acme, holds the answer it gets until between has run, and
+	// returns the outcome.
+	late := func(t *testing.T, r *remoteResolver, between func()) resolved {
+		t.Helper()
+		release := make(chan struct{})
+		r.creds.onAnswer(func() { <-release })
+		out := r.resolveAll(t.Context(), 1)
+		synctest.Wait()
+		r.creds.onAnswer(nil)
+		between()
+		close(release)
+		return <-out
+	}
+	t.Run("a certificate that was withdrawn", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			r, _ := perTenant(t, map[string][]*scriptedTransport{"acme": {newScripted(&script{})}})
+			r.mustResolve(t, "acme")
+			got := late(t, r, func() {
+				r.creds.set("acme", nil)
+				store, err := r.Resolve(t.Context(), "acme")
+				assertNoCredential(t, store, err)
+			})
+			assertNoCredential(t, got.store, got.err)
+			r.assertConnections(t, "withdrawn", 1, 1)
+		})
+	})
+	t.Run("none before there was one", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			r, ca := perTenant(t, map[string][]*scriptedTransport{"acme": {newScripted(&script{})}})
+			r.creds.set("acme", nil)
+			var store kvstore.KVStore
+			got := late(t, r, func() {
+				r.creds.set("acme", issue(t, ca, "program", "acme"))
+				store = r.mustResolve(t, "acme")
+			})
+			if got.err != nil || got.store != store {
+				t.Errorf("Resolve = %v, %v, want the store in use", got.store, got.err)
+			}
+			r.assertConnections(t, "in use", 1, 0)
+		})
 	})
 }
 
