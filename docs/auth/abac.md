@@ -194,7 +194,11 @@ equivalents (the identity-rbac feature's [api.md](../identity-rbac/api.md)
 and [cli.md](../identity-rbac/cli.md)). It stores the document as a record
 of the caller's own tenant and returns it unchanged, `enabled` included: the
 gRPC message's `spec.enabled` is an `optional bool`, so an unset field stays
-unset. An update whose document carries `metadata.updated` replaces only
+unset. `list` returns one page sorted by name, with a token for the next page
+and the total. The tenant quota `max_abac_policies` (the multi-tenancy
+feature's [api.md](../multi-tenancy/api.md)) caps how many a tenant stores: a
+create beyond it is refused with the typed quota error and writes nothing. An
+update whose document carries `metadata.updated` replaces only
 that stored version: if the policy was written since (every write moves
 `updated` forward), the update fails as a conflict and the stored document
 is unchanged, so a client resending a copy it read earlier cannot undo

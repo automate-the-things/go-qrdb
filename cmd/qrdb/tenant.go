@@ -413,6 +413,7 @@ func newTenantUpdateQuotasCmd() *cobra.Command {
 		maxTSMetrics         int64
 		systemBarrierQuota   int64
 		maxSQLiteDatabases   int64
+		maxABACPolicies      int64
 	)
 
 	cmd := &cobra.Command{
@@ -439,6 +440,7 @@ func newTenantUpdateQuotasCmd() *cobra.Command {
 					MaxTSMetrics:         maxTSMetrics,
 					SystemBarrierQuota:   systemBarrierQuota,
 					MaxSQLiteDatabases:   maxSQLiteDatabases,
+					MaxABACPolicies:      maxABACPolicies,
 				},
 			}
 
@@ -467,6 +469,7 @@ func newTenantUpdateQuotasCmd() *cobra.Command {
 	cmd.Flags().Int64Var(&maxTSMetrics, "max-ts-metrics", 0, "Maximum number of time-series metrics")
 	cmd.Flags().Int64Var(&systemBarrierQuota, "system-barrier-quota", 0, "Bytes an isolated tenant may consume via the shared system barrier (0 = option unavailable, -1 = unlimited)")
 	cmd.Flags().Int64Var(&maxSQLiteDatabases, "max-sqlite-databases", 0, "Maximum number of SQLite databases in the sqlite-vfs page store (0 or -1 = unlimited)")
+	cmd.Flags().Int64Var(&maxABACPolicies, "max-abac-policies", 0, "Maximum number of stored ABAC policies (-1 = unlimited, 0 = system default)")
 
 	return cmd
 }

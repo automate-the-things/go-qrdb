@@ -33,10 +33,11 @@ type tenantEntitlementsJSON struct {
 	AllowedBarrierModes       []string `json:"allowed_barrier_modes"`
 }
 
-// tenantQuotasJSON is the subset of the CLI's JSON tenant quotas the
-// sqlite-vfs e2e reads.
+// tenantQuotasJSON is the subset of the CLI's JSON tenant quotas the quota
+// e2e tests read.
 type tenantQuotasJSON struct {
 	MaxSQLiteDatabases int64 `json:"max_sqlite_databases"`
+	MaxABACPolicies    int64 `json:"max_abac_policies"`
 }
 
 // tenantInfoJSON mirrors the JSON shape of transport.TenantInfo as produced
@@ -245,6 +246,55 @@ func TestCLIMultiProtocolTenantUpdateQuotasSQLiteDatabases(t *testing.T) {
 			}
 
 			t.Logf("[%s] tenant update-quotas --max-sqlite-databases passed for: %s", proto, tenantID)
+		})
+	}
+}
+
+// TestCLIMultiProtocolTenantUpdateQuotasABACPolicies sets the ABAC policy cap
+// through `tenant update-quotas --max-abac-policies` on every transport and
+// reads it back with `tenant get`: a cap, unlimited, and the system default.
+func TestCLIMultiProtocolTenantUpdateQuotasABACPolicies(t *testing.T) {
+	cfg := LoadTestConfig()
+	requireCLI(t, cfg)
+
+	for _, proto := range AllProtocols() {
+		t.Run(string(proto), func(t *testing.T) {
+			if !cfg.IsProtocolAvailable(t, proto) {
+				t.Fatalf("server not available for protocol %s", proto)
+			}
+
+			ts := testTimestamp()
+			tenantID := fmt.Sprintf("abacq-tenant-%s-%d", proto, ts)
+			adminArgs := adminCSRArgsForTenant(t, cfg, proto, tenantID+"-admin")
+			stdout, stderr, err := execCLIWithProtocol(t, cfg, proto, append([]string{
+				"tenant", "create", "--id", tenantID,
+				"--name", fmt.Sprintf("ABAC Quota Tenant %s %d", proto, ts)}, adminArgs...)...)
+			if err != nil {
+				t.Fatalf("[%s] tenant create failed: %v\nstdout: %s\nstderr: %s", proto, err, stdout, stderr)
+			}
+			t.Cleanup(func() {
+				if _, stderr, err := execCLIWithProtocol(t, cfg, proto, "tenant", "delete", tenantID); err != nil {
+					t.Logf("[%s] tenant delete %s: %v\nstderr: %s", proto, tenantID, err, stderr)
+				}
+			})
+
+			for _, want := range []int64{3, -1, 0} {
+				stdout, stderr, err = execCLIWithProtocol(t, cfg, proto,
+					"tenant", "update-quotas", tenantID,
+					"--max-abac-policies", fmt.Sprintf("%d", want),
+				)
+				if err != nil {
+					t.Fatalf("[%s] tenant update-quotas --max-abac-policies %d failed: %v\nstdout: %s\nstderr: %s",
+						proto, want, err, stdout, stderr)
+				}
+				info := getTenantJSON(t, cfg, proto, tenantID)
+				if info.Quotas == nil {
+					t.Fatalf("[%s] tenant get after update-quotas: quotas is nil", proto)
+				}
+				if info.Quotas.MaxABACPolicies != want {
+					t.Fatalf("[%s] MaxABACPolicies = %d, want %d", proto, info.Quotas.MaxABACPolicies, want)
+				}
+			}
 		})
 	}
 }
