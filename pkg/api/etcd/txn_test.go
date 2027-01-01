@@ -896,9 +896,8 @@ func TestTxn_MalformedRequestsAreRefusedBeforeExecuting(t *testing.T) {
 		{"compare without key", &pb.TxnRequest{
 			Compare: []*pb.Compare{versionCmp("", pb.Compare_EQUAL, 0)},
 			Success: []*pb.RequestOp{written}}, codes.InvalidArgument},
-		{"compare on lease target", &pb.TxnRequest{
-			Compare: []*pb.Compare{{Key: []byte("k"), Result: pb.Compare_EQUAL, Target: pb.Compare_LEASE,
-				TargetUnion: &pb.Compare_Lease{Lease: 1}}},
+		{"compare on unknown target", &pb.TxnRequest{
+			Compare: []*pb.Compare{{Key: []byte("k"), Result: pb.Compare_EQUAL, Target: pb.Compare_CompareTarget(99)}},
 			Success: []*pb.RequestOp{written}}, codes.Unimplemented},
 		{"compare with unknown result", &pb.TxnRequest{
 			Compare: []*pb.Compare{versionCmp("k", pb.Compare_CompareResult(99), 0)},

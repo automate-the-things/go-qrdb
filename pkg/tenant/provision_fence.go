@@ -295,7 +295,7 @@ func (c *fencedCreate) commit(ctx context.Context, record []byte, release undoRe
 // the binder does, the activation compares the fence, and a failure undoes
 // nothing. The undo is refused without asking the store: an activation whose
 // outcome is unknown may have landed, and its fence is then gone with it.
-func (c *fencedCreate) bindFirstAdmin(ctx context.Context, records tenantRecordReader, binder FirstAdminBinder, info *TenantInfo) error {
+func (c *fencedCreate) bindFirstAdmin(ctx context.Context, records tenantRecordReader, binder FirstAdminBinder, info *TenantInfo, end Status) error {
 	beating := FirstAdminBinderFunc(func(ctx context.Context, info *TenantInfo) error {
 		stop := c.startBeat(ctx)
 		defer stop()
@@ -305,7 +305,7 @@ func (c *fencedCreate) bindFirstAdmin(ctx context.Context, records tenantRecordR
 		return c.cleanupRefused()
 	}
 	activate := func(ctx context.Context, tenantID string) (*TenantInfo, error) {
-		return swapTenantRecord(ctx, records, fencedActivation{c}, tenantID, activateProvisioned)
+		return swapTenantRecord(ctx, records, fencedActivation{c}, tenantID, endProvisioning(end))
 	}
 	return bindFirstAdmin(ctx, c.logger, beating, info, refuse, activate)
 }
