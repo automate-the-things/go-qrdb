@@ -210,8 +210,18 @@ func (n *linkNode) party(t *testing.T, name string) tls.Certificate {
 	return n.ca.issue(t, time.Now().UnixNano(), pkix.Name{CommonName: name, OrganizationalUnit: []string{authtest.BindingTenant}}, x509.ExtKeyUsageClientAuth)
 }
 
-func (n *linkNode) partyTLS(certs ...tls.Certificate) *tls.Config {
-	return &tls.Config{RootCAs: n.ca.pool, ServerName: "localhost", Certificates: certs, NextProtos: []string{"h2"}, MinVersion: tls.VersionTLS12}
+// partyTLS is what a party dials with: no certificate, or the one of certs.
+func (n *linkNode) partyTLS(t *testing.T, certs ...tls.Certificate) *tls.Config {
+	t.Helper()
+	opts := tlsconfig.ClientOptions{RootCAs: n.ca.pool, ServerName: "localhost", NextProtos: []string{"h2"}}
+	if len(certs) > 0 {
+		opts.Certificate = &certs[0]
+	}
+	cfg, err := tlsconfig.Client(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg
 }
 
 // dial returns the party's end of a connection the carrier copies onto a link
@@ -358,7 +368,7 @@ func TestServeLinkSession_CallerIsWhoEndsTheInnerTLS(t *testing.T) {
 		t.Fatal(err)
 	}
 	users.thumbprints[name] = user.ComputeSPKIThumbprint(leaf)
-	mustLinkPut(t, n.client(t, n.partyTLS(party)), "v")
+	mustLinkPut(t, n.client(t, n.partyTLS(t, party)), "v")
 
 	n.kv.mu.Lock()
 	caller := n.kv.callers[0]
@@ -400,10 +410,10 @@ func TestServeLinkSession_NoClientCertificateRefused(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = raw.Close() }()
-			if _, err := firstByte(t, raw, n.partyTLS()); err != nil {
+			if _, err := firstByte(t, raw, n.partyTLS(t)); err != nil {
 				t.Fatalf("the listener refused the same party: %v", err)
 			}
-			if _, err := n.handshake(t, n.partyTLS()); err == nil {
+			if _, err := n.handshake(t, n.partyTLS(t)); err == nil {
 				t.Error("a party with no certificate was served")
 			}
 			if err := n.result(t); err == nil {
@@ -424,7 +434,7 @@ func TestServeLinkSession_UnverifiedCertificateRefused(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			n := startLinkNode(t, listen)
-			if _, err := n.handshake(t, n.partyTLS(stranger)); err == nil {
+			if _, err := n.handshake(t, n.partyTLS(t, stranger)); err == nil {
 				t.Error("the stranger was served")
 			}
 			if err := n.result(t); err == nil {
@@ -437,8 +447,8 @@ func TestServeLinkSession_UnverifiedCertificateRefused(t *testing.T) {
 
 func TestServeLinkSession_ClientBelow13Refused(t *testing.T) {
 	n := startLinkNode(t, noClientCertificate)
-	cfg := n.partyTLS(n.party(t, "party"))
-	cfg.MaxVersion = tls.VersionTLS12
+	cfg := n.partyTLS(t, n.party(t, "party"))
+	cfg.MinVersion, cfg.MaxVersion = tls.VersionTLS12, tls.VersionTLS12
 	if _, err := n.handshake(t, cfg); err == nil {
 		t.Error("a TLS 1.2 client was served")
 	}
@@ -464,7 +474,7 @@ func (c *ticketCache) Put(key string, cs *tls.ClientSessionState) {
 func TestServeLinkSession_SessionTicketGetsAFullHandshake(t *testing.T) {
 	n := startLinkNode(t, noClientCertificate)
 	cache := &ticketCache{ClientSessionCache: tls.NewLRUClientSessionCache(4)}
-	cfg := n.partyTLS(n.party(t, "party"))
+	cfg := n.partyTLS(t, n.party(t, "party"))
 	cfg.ClientSessionCache = cache
 
 	// The listener gives tickets and takes them.
@@ -503,7 +513,7 @@ func TestServeLinkSession_AlteredByteEndsTheSession(t *testing.T) {
 	t.Run("in the handshake", func(t *testing.T) {
 		n := startLinkNode(t, nil)
 		n.alter.Store(true)
-		if err := linkPut(t, n.client(t, n.partyTLS(n.party(t, "party"))), "v"); err == nil {
+		if err := linkPut(t, n.client(t, n.partyTLS(t, n.party(t, "party"))), "v"); err == nil {
 			t.Error("a call over an altered session was answered")
 		}
 		if err := n.result(t); err == nil {
@@ -513,7 +523,7 @@ func TestServeLinkSession_AlteredByteEndsTheSession(t *testing.T) {
 	})
 	t.Run("in the first call", func(t *testing.T) {
 		n := startLinkNode(t, nil)
-		conn := n.client(t, n.partyTLS(n.party(t, "party")))
+		conn := n.client(t, n.partyTLS(t, n.party(t, "party")))
 		linkReady(t, conn)
 		n.alter.Store(true)
 		if err := linkPut(t, conn, "v"); err == nil {
@@ -531,7 +541,7 @@ func TestServeLinkSession_AlteredByteEndsTheSession(t *testing.T) {
 func TestServeLinkSession_PeerHoldsNoRequestInTheClear(t *testing.T) {
 	const secret = "a value only the party and the node may read"
 	n := startLinkNode(t, nil)
-	mustLinkPut(t, n.client(t, n.partyTLS(n.party(t, "party"))), secret)
+	mustLinkPut(t, n.client(t, n.partyTLS(t, n.party(t, "party"))), secret)
 
 	n.kv.mu.Lock()
 	got := string(n.kv.values[0])
@@ -585,7 +595,7 @@ func (countingModule) RegisterGRPC(reg grpc.ServiceRegistrar) {
 func TestServeLinkSession_ModuleServerStream(t *testing.T) {
 	const messages = 50
 	n := startLinkNode(t, nil, WithServiceModules([]apimodule.ServiceModule{countingModule{}}))
-	stream, err := n.client(t, n.partyTLS(n.party(t, "party"))).
+	stream, err := n.client(t, n.partyTLS(t, n.party(t, "party"))).
 		NewStream(linkContext(t), &grpc.StreamDesc{ServerStreams: true}, countMethod)
 	if err != nil {
 		t.Fatal(err)
@@ -618,7 +628,7 @@ func TestServeLinkSession_EndsWithTheLinkAndWithStop(t *testing.T) {
 	}
 	t.Run("link", func(t *testing.T) {
 		n := startLinkNode(t, nil)
-		mustLinkPut(t, n.client(t, n.partyTLS(n.party(t, "party"))), "v")
+		mustLinkPut(t, n.client(t, n.partyTLS(t, n.party(t, "party"))), "v")
 		if err := n.carrier.Close(); err != nil {
 			t.Fatal(err)
 		}
@@ -635,7 +645,7 @@ func TestServeLinkSession_EndsWithTheLinkAndWithStop(t *testing.T) {
 			return nil
 		}
 		n.start(t)
-		if _, err := n.handshake(t, n.partyTLS(n.party(t, "party"))); err == nil {
+		if _, err := n.handshake(t, n.partyTLS(t, n.party(t, "party"))); err == nil {
 			t.Error("the party was served")
 		}
 		if err := n.result(t); err == nil {
@@ -644,7 +654,7 @@ func TestServeLinkSession_EndsWithTheLinkAndWithStop(t *testing.T) {
 	})
 	t.Run("stop", func(t *testing.T) {
 		n := startLinkNode(t, nil)
-		conn := n.client(t, n.partyTLS(n.party(t, "party")))
+		conn := n.client(t, n.partyTLS(t, n.party(t, "party")))
 		mustLinkPut(t, conn, "v")
 		waitLink(t, stopped(n), "Stop")
 		if err := n.result(t); err != nil {
@@ -661,7 +671,7 @@ func TestServeLinkSession_EndsWithTheLinkAndWithStop(t *testing.T) {
 		n := newLinkNode(t, nil)
 		n.decide = func(a linkAsked) error { <-a.ctx.Done(); return nil }
 		n.start(t)
-		n.client(t, n.partyTLS(n.party(t, "party"))).Connect()
+		n.client(t, n.partyTLS(t, n.party(t, "party"))).Connect()
 		waitLink(t, n.asked, "the authorizer")
 		waitLink(t, stopped(n), "Stop")
 		if err := n.result(t); !errors.Is(err, errLinkNotServing) {
@@ -670,7 +680,7 @@ func TestServeLinkSession_EndsWithTheLinkAndWithStop(t *testing.T) {
 	})
 	t.Run("before start", func(t *testing.T) {
 		n := newLinkNode(t, nil)
-		if _, err := n.handshake(t, n.partyTLS(n.party(t, "party"))); err == nil {
+		if _, err := n.handshake(t, n.partyTLS(t, n.party(t, "party"))); err == nil {
 			t.Error("a party was served before Start")
 		}
 		if err := n.result(t); !errors.Is(err, errLinkNotServing) {
@@ -694,8 +704,8 @@ func TestServeLinkSession_LostStandingCutsTheParty(t *testing.T) {
 		reg := peerstanding.NewRegistry()
 		n := startLinkNode(t, nil, WithPeerStanding(reg))
 		party := n.party(t, "party")
-		mustLinkPut(t, n.client(t, n.partyTLS(party)), "v")
-		other := n.client(t, n.partyTLS(n.party(t, "other")))
+		mustLinkPut(t, n.client(t, n.partyTLS(t, party)), "v")
+		other := n.client(t, n.partyTLS(t, n.party(t, "other")))
 		mustLinkPut(t, other, "v")
 
 		lose(t, reg, party)
@@ -720,7 +730,7 @@ func TestServeLinkSession_LostStandingCutsTheParty(t *testing.T) {
 			return nil
 		}
 		n.start(t)
-		if _, err := n.handshake(t, n.partyTLS(party)); err == nil {
+		if _, err := n.handshake(t, n.partyTLS(t, party)); err == nil {
 			t.Error("the party was served")
 		}
 		if err := n.result(t); err == nil {
@@ -734,7 +744,7 @@ func TestServeLinkSession_RefusedPartyIsNotServed(t *testing.T) {
 	n := newLinkNode(t, nil)
 	n.decide = func(linkAsked) error { return refusal }
 	n.start(t)
-	if _, err := n.handshake(t, n.partyTLS(n.party(t, "party"))); err == nil {
+	if _, err := n.handshake(t, n.partyTLS(t, n.party(t, "party"))); err == nil {
 		t.Error("the refused party was served")
 	}
 	if err := n.result(t); !errors.Is(err, refusal) {
@@ -751,9 +761,9 @@ func TestServeLinkSession_NoAuthorizerRefused(t *testing.T) {
 
 func TestServeLinkSession_CountsAgainstTheConnectionsOfOnePeer(t *testing.T) {
 	n := startLinkNode(t, nil, WithMaxConnsPerPeer(1))
-	first := n.client(t, n.partyTLS(n.party(t, "first")))
+	first := n.client(t, n.partyTLS(t, n.party(t, "first")))
 	mustLinkPut(t, first, "v")
-	second := n.partyTLS(n.party(t, "second"))
+	second := n.partyTLS(t, n.party(t, "second"))
 	if _, err := n.handshake(t, second); err == nil {
 		t.Error("a second session was served")
 	}
@@ -793,13 +803,13 @@ func TestServeLinkSession_ListenersTrustPool(t *testing.T) {
 	requestOnly := func(opts *tlsconfig.ServerOptions) { opts.ClientAuth = tls.RequestClientCert }
 
 	n := startLinkNode(t, requestOnly, WithPeerChainVerifier(poolVerifier{pool: tenant.pool}))
-	mustLinkPut(t, n.client(t, n.partyTLS(party)), "v")
+	mustLinkPut(t, n.client(t, n.partyTLS(t, party)), "v")
 	if chain := waitLink(t, n.asked, "the authorizer").party; len(chain) != 2 || !chain[1].Equal(tenant.cert) {
 		t.Errorf("the authorizer got a chain of %d, want the tenant's", len(chain))
 	}
 
 	n = startLinkNode(t, requestOnly, WithPeerChainVerifier(poolVerifier{pool: tenant.pool}))
-	if _, err := n.handshake(t, n.partyTLS(n.party(t, "stranger"))); err == nil {
+	if _, err := n.handshake(t, n.partyTLS(t, n.party(t, "stranger"))); err == nil {
 		t.Error("a party the verifier refuses was served")
 	}
 	if err := n.result(t); err == nil {
@@ -815,7 +825,7 @@ func TestServeLinkSession_HookLeavesTheConfiguration(t *testing.T) {
 		n := startLinkNode(t, func(opts *tlsconfig.ServerOptions) {
 			opts.GetConfigForClient = func(*tls.ClientHelloInfo) (*tls.Config, error) { return nil, fail }
 		})
-		err := linkPut(t, n.client(t, n.partyTLS(n.party(t, "party"))), "v")
+		err := linkPut(t, n.client(t, n.partyTLS(t, n.party(t, "party"))), "v")
 		if (err != nil) != (fail != nil) {
 			t.Errorf("hook error %v: Put: %v", fail, err)
 		}
@@ -824,7 +834,7 @@ func TestServeLinkSession_HookLeavesTheConfiguration(t *testing.T) {
 
 func TestServeLinkSession_NoServerCertificate(t *testing.T) {
 	n := startLinkNode(t, func(opts *tlsconfig.ServerOptions) { opts.Certificates = nil })
-	if _, err := n.handshake(t, n.partyTLS(n.party(t, "party"))); err == nil {
+	if _, err := n.handshake(t, n.partyTLS(t, n.party(t, "party"))); err == nil {
 		t.Error("a session with no server certificate was served")
 	}
 	var option *tlsconfig.OptionError
@@ -836,7 +846,11 @@ func TestServeLinkSession_NoServerCertificate(t *testing.T) {
 // TestLinkCredentials_CloneKeepsTheWrappers: grpc-go may clone what it is
 // given, and a clone that lost a wrapper would skip the authorizer.
 func TestLinkCredentials_CloneKeepsTheWrappers(t *testing.T) {
-	plain := credentials.NewTLS(&tls.Config{MinVersion: tls.VersionTLS13})
+	cfg, err := tlsconfig.Client(tlsconfig.ClientOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain := credentials.NewTLS(cfg)
 	admission := &linkAdmission{TransportCredentials: &linkTLSCredentials{TransportCredentials: plain, link: plain}}
 	clone, ok := admission.Clone().(*linkAdmission)
 	if !ok {
