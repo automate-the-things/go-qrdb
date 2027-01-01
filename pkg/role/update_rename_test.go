@@ -37,10 +37,12 @@ func (h writeHook) run(ctx context.Context, op func() (bool, error)) (bool, erro
 }
 
 // renameStore is a memKVStore with a hook for each kind of write a rename
-// makes. noBatch hides the guarded batch.
+// makes, and one that runs after a key is read. noBatch hides the guarded
+// batch.
 type renameStore struct {
 	*memKVStore
 	noBatch bool
+	read    func(key string)
 	claim   writeHook
 	swap    writeHook
 	remove  writeHook
@@ -48,6 +50,14 @@ type renameStore struct {
 }
 
 func (s *renameStore) HasGuardedBatch() bool { return !s.noBatch }
+
+func (s *renameStore) Get(ctx context.Context, key string) ([]byte, error) {
+	value, err := s.memKVStore.Get(ctx, key)
+	if s.read != nil {
+		s.read(key)
+	}
+	return value, err
+}
 
 func (s *renameStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
 	return s.claim.run(ctx, func() (bool, error) { return s.memKVStore.PutIfAbsent(ctx, key, value) })
@@ -120,13 +130,13 @@ func (f *renameFixture) requireEntries(t *testing.T, want map[string]bool) {
 	}
 }
 
-// requireReported asserts that err reports an entry the update left, around
-// the injected fault.
+// requireReported asserts that err reports an entry the update left, and that
+// the injected fault is among its failures.
 func requireReported(t *testing.T, err error) {
 	t.Helper()
 	var reported *IndexCompensationError
-	if !errors.As(err, &reported) || !errors.Is(err, errInjectedWrite) {
-		t.Errorf("UpdateRole = %v, want *IndexCompensationError around the injected fault", err)
+	if !errors.As(err, &reported) || !errors.Is(errors.Join(reported.Failures...), errInjectedWrite) {
+		t.Errorf("UpdateRole = %v, want *IndexCompensationError with the injected fault", err)
 	}
 }
 
@@ -259,6 +269,62 @@ func TestUpdateRole_OldNameRepairedMeanwhile(t *testing.T) {
 	})
 }
 
+// A repair reads the role under the name a and is held there while the role is
+// renamed to b. It leaves no entry of a, whose next owner can take the name.
+func TestRepairIndexes_RenamedAfterItsRead(t *testing.T) {
+	ctx := context.Background()
+	unsupported := func(context.Context, func() (bool, error)) (bool, error) {
+		return false, &kvstore.GuardedBatchUnsupportedError{Err: errInjectedWrite}
+	}
+	for name, tc := range map[string]struct {
+		noBatch bool
+		batch   writeHook
+	}{
+		"guarded batch":                       {},
+		"single-key writes":                   {noBatch: true},
+		"a batch that the engine has not got": {batch: unsupported},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newRenameFixture(t, tc.noBatch)
+			f.kv.batch = tc.batch
+			f.kv.read = func(key string) {
+				if key != primaryKey(f.role.ID) {
+					return
+				}
+				f.kv.read = nil
+				if err := f.rename(f.other, "b"); err != nil {
+					t.Errorf("rename during the repair: %v", err)
+				}
+			}
+			var changed *StoreError
+			if err := asKV(t, f.svc).RepairIndexes(ctx, f.role); !errors.As(err, &changed) {
+				t.Errorf("RepairIndexes = %v, want a *StoreError: the record changed", err)
+			}
+			f.requireEntries(t, map[string]bool{"a": false, "b": true})
+			requireNames(t, f.svc, f.role.ID, "b", "a")
+			next := createTestRole(t, f.svc, "a", "acme")
+			if got, err := f.svc.GetRoleByName(ctx, "acme", "a"); err != nil || got.ID != next.ID {
+				t.Errorf("GetRoleByName(a) = %v, %v, want the role created under it", got, err)
+			}
+		})
+	}
+}
+
+// A repair in one batch completes a tenant index whose name index is there.
+func TestRepairIndexes_OnlyTheTenantIndexIsMissing(t *testing.T) {
+	ctx := context.Background()
+	for _, noBatch := range []bool{false, true} {
+		f := newRenameFixture(t, noBatch)
+		if err := f.kv.Delete(ctx, tenantIndexKey("acme", f.role.ID)); err != nil {
+			t.Fatalf("Delete: %v", err)
+		}
+		if err := asKV(t, f.svc).RepairIndexes(ctx, f.role); err != nil {
+			t.Errorf("noBatch=%t: RepairIndexes: %v", noBatch, err)
+		}
+		assertIndexed(t, ctx, f.svc, f.kv, f.role)
+	}
+}
+
 // A missing entry of the old name that stays missing is no failure.
 func TestUpdateRole_OldNameEntryMissing(t *testing.T) {
 	for _, noBatch := range []bool{false, true} {
@@ -270,6 +336,135 @@ func TestUpdateRole_OldNameEntryMissing(t *testing.T) {
 			t.Errorf("noBatch=%t: UpdateRole: %v", noBatch, err)
 		}
 		f.requireEntries(t, map[string]bool{"a": false, "b": true})
+	}
+}
+
+// reuse creates a role with the id of the fixture's and the name a.
+func (f *renameFixture) reuse() error {
+	_, err := f.other.CreateRole(context.Background(), &CreateRoleRequest{
+		ID: f.role.ID, Name: "a", TenantID: "acme", Permissions: []permission.Permission{permission.KVGet},
+	})
+	return err
+}
+
+// A delete reads the role under the name a, and a rename to b comes first. The
+// delete then removes the renamed role, and both names are free.
+func TestDeleteRole_RenamedAfterItsRead(t *testing.T) {
+	for _, noBatch := range []bool{false, true} {
+		f := newRenameFixture(t, noBatch, WithHolderRevoker(noHolders{}))
+		f.kv.read = func(key string) {
+			if key != primaryKey(f.role.ID) {
+				return
+			}
+			f.kv.read = nil
+			if err := f.rename(f.other, "b"); err != nil {
+				t.Errorf("noBatch=%t: rename during the delete: %v", noBatch, err)
+			}
+		}
+		if err := f.svc.DeleteRole(context.Background(), f.role.ID); err != nil {
+			t.Errorf("noBatch=%t: DeleteRole: %v", noBatch, err)
+		}
+		f.requireEntries(t, map[string]bool{"a": false, "b": false})
+	}
+}
+
+// A delete reads the role under the name a. A rename to b commits, the delete
+// goes on, and a create takes the id and the name a again, all before the
+// rename removes the old entry. The created role is found under its name.
+func TestUpdateRole_IDAndOldNameUsedAgainBeforeTheCleanup(t *testing.T) {
+	ctx := context.Background()
+	f := newRenameFixture(t, true)
+	deleting := &renameStore{memKVStore: f.kv.memKVStore, noBatch: true}
+	deleter, err := NewStore(deleting, WithHolderRevoker(noHolders{}))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	hasRead, renamed, deleted := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	first := true
+	deleting.read = func(key string) {
+		if first && key == primaryKey(f.role.ID) {
+			first = false
+			close(hasRead)
+			<-renamed
+		}
+	}
+	go func() { deleted <- deleter.DeleteRole(ctx, f.role.ID) }()
+	<-hasRead
+
+	var createErr error
+	f.kv.swap = func(_ context.Context, op func() (bool, error)) (bool, error) {
+		swapped, err := op()
+		close(renamed)
+		if err := <-deleted; err != nil {
+			t.Errorf("DeleteRole: %v", err)
+		}
+		createErr = f.reuse()
+		return swapped, err
+	}
+	if err := f.rename(f.svc, "b"); err != nil {
+		t.Errorf("UpdateRole: %v", err)
+	}
+	if createErr != nil {
+		// The old entry still held the name: it is free after the cleanup.
+		if err := f.reuse(); err != nil {
+			t.Fatalf("CreateRole after the cleanup: %v", err)
+		}
+	}
+	f.requireEntries(t, map[string]bool{"a": true, "b": false})
+	requireNames(t, f.svc, f.role.ID, "a", "b")
+}
+
+// The record carries the old name again when the rename comes to remove the
+// old entry: the entry is that record's, and it stays and is reported.
+func TestUpdateRole_OldNameCarriedAgainKeepsItsEntry(t *testing.T) {
+	ctx := context.Background()
+	f := newRenameFixture(t, true)
+	f.kv.swap = func(_ context.Context, op func() (bool, error)) (bool, error) {
+		swapped, err := op()
+		for _, key := range []string{
+			nameIndexKey("acme", "a"), nameIndexKey("acme", "b"), tenantIndexKey("acme", f.role.ID), primaryKey(f.role.ID),
+		} {
+			if err := f.kv.Delete(ctx, key); err != nil {
+				t.Errorf("Delete %s: %v", key, err)
+			}
+		}
+		if err := f.reuse(); err != nil {
+			t.Errorf("CreateRole: %v", err)
+		}
+		return swapped, err
+	}
+	err := f.rename(f.svc, "b")
+	var reported *IndexCompensationError
+	if !errors.As(err, &reported) {
+		t.Errorf("UpdateRole = %v, want *IndexCompensationError", err)
+	}
+	f.requireEntries(t, map[string]bool{"a": true, "b": false})
+	requireNames(t, f.svc, f.role.ID, "a", "b")
+}
+
+// revokerFunc is a HolderRevoker that runs a function.
+type revokerFunc func() error
+
+func (r revokerFunc) RevokeRole(context.Context, string, string) (int, error) { return 0, r() }
+
+// While a delete strips the role from its holders, another delete finishes and
+// a create takes the id and the name again. The first delete leaves that role.
+func TestDeleteRole_IDUsedAgainDuringTheStrip(t *testing.T) {
+	ctx := context.Background()
+	for _, noBatch := range []bool{false, true} {
+		var f *renameFixture
+		f = newRenameFixture(t, noBatch, WithHolderRevoker(revokerFunc(func() error {
+			other, err := NewStore(&renameStore{memKVStore: f.kv.memKVStore, noBatch: noBatch}, WithHolderRevoker(noHolders{}))
+			if err != nil {
+				return err
+			}
+			return errors.Join(other.DeleteRole(ctx, f.role.ID), f.reuse())
+		})))
+		if err := f.svc.DeleteRole(ctx, f.role.ID); !errors.Is(err, tenant.ErrConcurrentUpdate) {
+			t.Errorf("noBatch=%t: DeleteRole = %v, want tenant.ErrConcurrentUpdate", noBatch, err)
+		}
+		f.requireEntries(t, map[string]bool{"a": true, "b": false})
+		requireNames(t, f.svc, f.role.ID, "a", "b")
 	}
 }
 
@@ -428,7 +623,7 @@ func TestUpdateRole_LostAnswerDoesNotUndoALaterEdit(t *testing.T) {
 }
 
 // A rename to b commits and loses its answer. The role is then renamed to c
-// and back to b while the update decides what to remove: b's entry is live.
+// and back to b before the update reads the record back: b's entry is live.
 func TestUpdateRole_NameTakenAgainKeepsItsEntry(t *testing.T) {
 	f := newRenameFixture(t, true)
 	f.kv.swap = func(_ context.Context, op func() (bool, error)) (bool, error) {
@@ -436,21 +631,14 @@ func TestUpdateRole_NameTakenAgainKeepsItsEntry(t *testing.T) {
 		if swapped, err := op(); err != nil || !swapped {
 			t.Errorf("swap = %t, %v, want it to commit", swapped, err)
 		}
-		if err := f.rename(f.other, "c"); err != nil {
-			t.Errorf("rename to c: %v", err)
+		for _, name := range []string{"c", "b"} {
+			if err := f.rename(f.other, name); err != nil {
+				t.Errorf("rename to %s: %v", name, err)
+			}
 		}
 		return false, errInjectedWrite
 	}
-	f.kv.remove = func(_ context.Context, op func() (bool, error)) (bool, error) {
-		f.kv.remove = nil
-		if err := f.rename(f.other, "b"); err != nil {
-			t.Errorf("rename back to b: %v", err)
-		}
-		return op()
-	}
 	requireReported(t, f.rename(f.svc, "b"))
-	stored := mustGet(t, f.svc, f.role.ID)
-	if got, err := f.svc.GetRoleByName(context.Background(), "acme", stored.Name); err != nil || got.ID != f.role.ID {
-		t.Errorf("GetRoleByName(%q) = %v, %v, want the role", stored.Name, got, err)
-	}
+	f.requireEntries(t, map[string]bool{"b": true})
+	requireNames(t, f.svc, f.role.ID, "b", "c")
 }
