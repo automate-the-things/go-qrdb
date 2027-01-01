@@ -3259,6 +3259,9 @@ func runStart(f *startFlags) (err error) {
 			if svcNode.Registration != nil {
 				serverOpts = append(serverOpts, server.WithRegistration(svcNode.Registration))
 			}
+			if svcNode.TenantEnrollment != nil {
+				serverOpts = append(serverOpts, server.WithTenantEnrollment(svcNode.TenantEnrollment))
+			}
 			if svcNode.Credential != nil {
 				serverOpts = append(serverOpts, server.WithCredentialService(svcNode.Credential))
 				period, perr := f.sealConfig.CredentialRotationCheckPeriodDuration()

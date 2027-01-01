@@ -400,6 +400,8 @@ func TestRouteMappingGuard_RoutePermissions(t *testing.T) {
 		{"PATCH", "/v1/tenants/t-1/entitlements", permission.TenantsSetEntitlements},
 		{"PUT", "/v1/tenants/t-1/registration", permission.TenantsSetRegistration},
 		{"GET", "/v1/tenants/t-1/registration", permission.TenantsRead},
+		{"PUT", "/v1/tenants/t-1/enrollment", permission.TenantsSetEnrollment},
+		{"GET", "/v1/tenants/t-1/enrollment", permission.TenantsRead},
 		// status/init/unseal are IdentityGated at the route: a self-managed
 		// tenant's IAM is encrypted behind the very barrier these operate
 		// on, so the RBAC check runs inside the handlers with a

@@ -21,7 +21,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
@@ -144,6 +147,12 @@ type StandaloneCapture struct {
 type StandaloneUnitProvider interface {
 	// Units lists every unit the node holds, system first, tenants sorted.
 	Units(ctx context.Context) ([]BackupUnit, error)
+	// Capture takes one consistent point across the named units, or across
+	// every unit the node holds when units is nil. The capture holds the
+	// units' records as plaintext and checks no permission: the caller must
+	// authorise access to every unit it names, and to all of the node's
+	// units when it names none.
+	Capture(ctx context.Context, units []BackupUnit) (*StandaloneCapture, error)
 }
 
 // LocalUnitProvider is the StandaloneUnitProvider of a standalone node.
@@ -189,6 +198,245 @@ func (p *LocalUnitProvider) Units(ctx context.Context) ([]BackupUnit, error) {
 	}
 	sortUnits(units)
 	return units, nil
+}
+
+// captureMembershipAttempts bounds how often a whole-node capture is taken
+// again because the node's units changed before its fence.
+const captureMembershipAttempts = 3
+
+// errUnitsChanged reports a whole-node capture whose units changed between
+// their listing and the fence.
+var errUnitsChanged = errors.New("the node's units kept changing during the capture")
+
+// Capture opens one snapshot per unit inside one fence, records the audit
+// trail offset there, releases the fence and reads every unit outside it.
+// It checks no permission: the caller must authorise access to every unit
+// it names, and to all of the node's units when units is nil.
+func (p *LocalUnitProvider) Capture(ctx context.Context, units []BackupUnit) (*StandaloneCapture, error) {
+	// A whole-node capture's membership is the node's units at the cut: a
+	// tenant or database created (or removed) between the listing and the
+	// fence changes it, and the capture is taken again.
+	for range captureMembershipAttempts {
+		out, err := p.capture(ctx, units)
+		if !errors.Is(err, errUnitsChanged) {
+			return out, err
+		}
+	}
+	return nil, &BackupCreateError{Err: errUnitsChanged}
+}
+
+// membership is the names and listed databases of srcs, whatever order the
+// node lists either in.
+func membership(srcs []StandaloneUnitSource) []string {
+	out := make([]string, 0, len(srcs))
+	for _, src := range srcs {
+		dbs := slices.Sorted(slices.Values(src.Unit.Databases))
+		out = append(out, src.Unit.Name()+"\x00"+strings.Join(dbs, "\x00"))
+	}
+	slices.Sort(out)
+	return out
+}
+
+// capture is one attempt of Capture. It returns errUnitsChanged, and
+// captures nothing, when units is nil and the node's units changed before
+// the fence. The caller must authorise access to the units.
+func (p *LocalUnitProvider) capture(ctx context.Context, units []BackupUnit) (*StandaloneCapture, error) {
+	cut, err := p.cut(ctx, units)
+	if err != nil {
+		return nil, err
+	}
+	out, err := cut.read(ctx)
+	if err := errors.Join(err, cut.close()); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// captureCut is the consistent point of a capture: what was opened under
+// the fence and is read once the fence is released.
+type captureCut struct {
+	units []cutUnit
+	// trail is the audit trail file, nil when the node has none, and offset
+	// its size at the cut.
+	trail  *os.File
+	offset int64
+}
+
+// cutUnit is one unit at the cut. src.Unit.Databases is the selection, and
+// listed every database the unit holds.
+type cutUnit struct {
+	src    StandaloneUnitSource
+	listed []string
+	snap   storage.Snapshot
+}
+
+// cut opens a snapshot of every captured unit and the audit trail while it
+// holds the fence, and releases the fence on every return.
+func (p *LocalUnitProvider) cut(ctx context.Context, units []BackupUnit) (_ *captureCut, err error) {
+	// serial is taken before the units are listed: a restore holds it until
+	// its unit is complete, so a capture never lists a unit half restored.
+	p.serial.Lock()
+	defer p.serial.Unlock()
+	before, err := p.sources(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("list the node's backup units: %w", err)
+	}
+	// A request the node cannot serve is refused before it pauses writes.
+	if _, err := cutUnits(before, units); err != nil {
+		return nil, err
+	}
+
+	release, err := p.fence.Acquire(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("acquire the backup's write fence: %w", err)
+	}
+	defer release()
+	// The fence holds every write that creates or removes a tenant or a
+	// database, so the sources listed now are the ones at the cut. Those of
+	// the first listing may be stale: a store replaced since, or a tenant
+	// created since whose records the system unit would not yet exclude.
+	atCut, err := p.sources(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("list the node's backup units at the cut: %w", err)
+	}
+	if units == nil && !slices.Equal(membership(atCut), membership(before)) {
+		return nil, errUnitsChanged
+	}
+	c := &captureCut{}
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, c.close())
+		}
+	}()
+	if c.units, err = cutUnits(atCut, units); err != nil {
+		return nil, err
+	}
+	for i := range c.units {
+		u := &c.units[i]
+		snap, err := u.src.Store.Snapshot()
+		if err != nil {
+			return nil, fmt.Errorf("unit %s: open its snapshot: %w", u.src.Unit.Name(), err)
+		}
+		u.snap = snap
+	}
+	if c.trail, c.offset, err = openTrail(p.auditPath); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+// cutUnits picks the requested units out of srcs, in the request's order:
+// every unit whole, in sortUnits order, when units is nil. It refuses a
+// request it cannot meet in full, since the backup would lack that data
+// without a word.
+func cutUnits(srcs []StandaloneUnitSource, units []BackupUnit) ([]cutUnit, error) {
+	byName := make(map[string]StandaloneUnitSource, len(srcs))
+	for _, src := range srcs {
+		name := src.Unit.Name()
+		if _, dup := byName[name]; dup {
+			return nil, &BackupCreateError{Err: fmt.Errorf("the node lists unit %s twice", name)}
+		}
+		if src.Store == nil {
+			return nil, &BackupCreateError{Err: fmt.Errorf("unit %s has no store", name)}
+		}
+		byName[name] = src
+	}
+	if units == nil {
+		for _, src := range srcs {
+			whole := src.Unit
+			whole.Databases = nil
+			units = append(units, whole)
+		}
+		sortUnits(units)
+	}
+	if len(units) == 0 {
+		return nil, &BackupCreateError{Err: errors.New("no unit to capture")}
+	}
+	out := make([]cutUnit, 0, len(units))
+	taken := make(map[string]bool, len(units))
+	for _, u := range units {
+		name := u.Name()
+		src, ok := byName[name]
+		if !ok {
+			return nil, &BackupCreateError{Err: fmt.Errorf("the node holds no unit %s", name)}
+		}
+		if taken[name] {
+			return nil, &BackupCreateError{Err: fmt.Errorf("unit %s is requested twice", name)}
+		}
+		taken[name] = true
+		listed := src.Unit.Databases
+		for _, db := range u.Databases {
+			if !slices.Contains(listed, db) {
+				return nil, &BackupCreateError{Err: fmt.Errorf("unit %s holds no database %q", name, db)}
+			}
+		}
+		src.Unit.Databases = u.Databases
+		out = append(out, cutUnit{src: src, listed: listed})
+	}
+	return out, nil
+}
+
+// openTrail opens the audit trail file at path and returns its size, or no
+// file when path is empty or nothing was written there yet. The capture
+// reads the file opened here, so a trail replaced after the cut does not
+// reach the backup.
+func openTrail(path string) (*os.File, int64, error) {
+	if path == "" {
+		return nil, 0, nil
+	}
+	f, err := os.OpenInRoot(filepath.Dir(path), filepath.Base(path))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, 0, nil
+	}
+	if err != nil {
+		return nil, 0, fmt.Errorf("open the audit trail: %w", err)
+	}
+	fi, err := f.Stat()
+	if err == nil && !fi.Mode().IsRegular() {
+		err = fmt.Errorf("%s is not a regular file", path)
+	}
+	if err != nil {
+		return nil, 0, fmt.Errorf("open the audit trail: %w", errors.Join(err, f.Close()))
+	}
+	return f, fi.Size(), nil
+}
+
+// read dumps every unit of the cut and the audit trail up to its offset.
+func (c *captureCut) read(ctx context.Context) (*StandaloneCapture, error) {
+	out := &StandaloneCapture{AuditOffset: c.offset, Units: make([]StandaloneUnitCapture, 0, len(c.units))}
+	for _, u := range c.units {
+		storePart, err := dumpUnit(ctx, u.snap, u.src)
+		if err != nil {
+			return nil, err
+		}
+		out.Units = append(out.Units, StandaloneUnitCapture{Unit: u.src.Unit, Listed: u.listed, Data: encodeUnitParts(storePart, nil, nil, nil)})
+	}
+	if c.offset > 0 {
+		out.Audit = make([]byte, c.offset)
+		if _, err := io.ReadFull(c.trail, out.Audit); err != nil {
+			return nil, fmt.Errorf("read the audit trail up to offset %d: %w", c.offset, err)
+		}
+	}
+	return out, nil
+}
+
+// close releases the snapshots and the trail file the cut opened.
+func (c *captureCut) close() error {
+	var errs []error
+	for _, u := range c.units {
+		if u.snap == nil {
+			continue
+		}
+		if err := u.snap.Close(); err != nil {
+			errs = append(errs, fmt.Errorf("unit %s: close its snapshot: %w", u.src.Unit.Name(), err))
+		}
+	}
+	if c.trail != nil {
+		if err := c.trail.Close(); err != nil {
+			errs = append(errs, fmt.Errorf("close the audit trail: %w", err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // unitPrefixes returns the key prefixes a unit's scope covers, in key order
