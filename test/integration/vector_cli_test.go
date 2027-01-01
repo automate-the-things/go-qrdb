@@ -691,6 +691,12 @@ func testVectorIVFPQNamespaceOverProtocol(t *testing.T, node *multiProtoNode, pr
 	if !strings.Contains(out, "num_subvectors") {
 		t.Fatalf("[%s] refusal of dimension 6 = %q, want it to name num_subvectors", proto.name, out)
 	}
+	out, err = runCLIProto(t, node, proto, "vector", "namespace", "create",
+		"--namespace", ns+"-odd", "--dimension", "6", "--distance-metric", "euclidean", "--index-type", "ivf-pq",
+		"--index-param", "num_subvectors=3")
+	if err != nil {
+		t.Fatalf("[%s] IVF_PQ namespace of dimension 6 with num_subvectors=3: %v\noutput: %s", proto.name, err, out)
+	}
 
 	out, err = runCLIProto(t, node, proto, "vector", "namespace", "create",
 		"--namespace", ns, "--dimension", "8", "--distance-metric", "euclidean", "--index-type", "ivf-pq")

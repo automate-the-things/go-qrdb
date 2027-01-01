@@ -291,6 +291,7 @@ func newVectorNamespaceCreateCmd() *cobra.Command {
 		dimension      uint32
 		distanceMetric string
 		indexType      string
+		indexParams    map[string]string
 		shardID        uint64
 	)
 
@@ -314,6 +315,9 @@ func newVectorNamespaceCreateCmd() *cobra.Command {
 				DistanceMetric: dm,
 				IndexType:      it,
 				ShardID:        shardID,
+			}
+			if len(indexParams) > 0 {
+				req.IndexConfig = indexParams
 			}
 
 			resp, err := client.Vector().CreateNamespace(cmd.Context(), req)
@@ -339,11 +343,17 @@ func newVectorNamespaceCreateCmd() *cobra.Command {
 	cmd.Flags().Uint32Var(&dimension, "dimension", 0, "Vector dimensionality")
 	cmd.Flags().StringVar(&distanceMetric, "distance-metric", "cosine", "Distance metric: cosine, euclidean, dot-product, manhattan")
 	cmd.Flags().StringVar(&indexType, "index-type", "hnsw", "Index type: hnsw, flat, ivf-flat, ivf-pq")
+	addIndexParamFlag(cmd, &indexParams)
 	cmd.Flags().Uint64Var(&shardID, "shard-id", 0, "Target shard ID")
 	_ = cmd.MarkFlagRequired("namespace")
 	_ = cmd.MarkFlagRequired("dimension")
 
 	return cmd
+}
+
+// addIndexParamFlag adds the repeatable --index-param flag, which fills params.
+func addIndexParamFlag(cmd *cobra.Command, params *map[string]string) {
+	cmd.Flags().StringToStringVar(params, "index-param", nil, "Index parameter key=value (repeatable)")
 }
 
 func newVectorNamespaceUpdateCmd() *cobra.Command {
@@ -399,7 +409,7 @@ func newVectorNamespaceUpdateCmd() *cobra.Command {
 
 	cmd.Flags().StringVar(&namespace, "namespace", "", "Namespace name")
 	cmd.Flags().Uint32Var(&dimension, "dimension", 0, "Expected vector dimensionality (must equal the namespace's)")
-	cmd.Flags().StringToStringVar(&indexParams, "index-param", nil, "Index parameter key=value (repeatable)")
+	addIndexParamFlag(cmd, &indexParams)
 	cmd.Flags().StringVar(&metadataStr, "metadata", "", "JSON metadata object merged over the namespace's metadata")
 	_ = cmd.MarkFlagRequired("namespace")
 
