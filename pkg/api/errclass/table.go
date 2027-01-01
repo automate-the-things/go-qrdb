@@ -733,6 +733,12 @@ var databaseRules = []rule{
 var placementRules = []rule{
 	as(&quota.ExceededError{}, ResourceExhausted),
 	as(&quota.EntitlementError{}, PermissionDenied),
+	// A limit or an entitlement named for a dimension that takes none: the
+	// name cannot be declared, nobody declared it on a node that refuses such
+	// names, or its use is recorded and never limited.
+	as(&quota.DimensionNameError{}, InvalidArgument),
+	as(&quota.UnknownDimensionError{}, InvalidArgument),
+	as(&quota.UnlimitedDimensionError{}, InvalidArgument),
 	// A tenant-wide replica reservation lost a race: the quota family.
 	as(&tenant.QuotaExceededError{}, ResourceExhausted),
 	// Within quota, but the cluster has no free node: retryable once capacity
