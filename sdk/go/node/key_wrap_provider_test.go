@@ -19,6 +19,7 @@ import (
 	"crypto/cipher"
 	"crypto/rand"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 
@@ -249,9 +250,11 @@ func TestKeyWrapProvider_FailuresKeepTheirNames(t *testing.T) {
 		var failed *sdk.KeyWrapUnwrapFailedError
 		require.ErrorAs(t, err, &failed)
 
-		_, err = n.Client().Backup().RestoreBackup(ctx, &transport.RestoreRequest{BackupID: backup.ID})
-		failed = nil
-		require.ErrorAs(t, err, &failed)
+		// Verify reports the failure as a reason, not as an error.
+		verified, err := n.Client().Backup().VerifyBackup(ctx, backup.ID)
+		require.NoError(t, err)
+		require.False(t, verified.Valid)
+		require.Contains(t, strings.Join(verified.Errors, "\n"), (&sdk.KeyWrapUnwrapFailedError{}).Error())
 	})
 
 	t.Run("provider closed", func(t *testing.T) {
