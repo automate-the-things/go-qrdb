@@ -76,7 +76,7 @@ func TestMemoizable(t *testing.T) {
 // scopedContext returns a context on a session with a command open, running
 // query.
 func scopedContext(query string) (*sqle.Context, *QRDBSession) {
-	sess := NewSession(sqle.NewBaseSession(), nil)
+	sess := NewSession(sqle.NewBaseSessionWithVariables(engineVariables()), nil)
 	_ = sess.CommandBegin()
 	return sqle.NewContext(context.Background(), sqle.WithSession(sess), sqle.WithQuery(query)), sess
 }
@@ -94,7 +94,7 @@ func TestActiveScope(t *testing.T) {
 		assert.NotNil(t, activeScope(ctx.WithQuery("SELECT 1")), "an empty-text lookup does not bind the scope")
 	})
 	t.Run("no command open", func(t *testing.T) {
-		sess := NewSession(sqle.NewBaseSession(), nil)
+		sess := NewSession(sqle.NewBaseSessionWithVariables(engineVariables()), nil)
 		ctx := sqle.NewContext(context.Background(), sqle.WithSession(sess), sqle.WithQuery("SELECT 1"))
 		assert.Nil(t, activeScope(ctx))
 	})
