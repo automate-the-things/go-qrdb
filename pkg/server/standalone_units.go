@@ -208,6 +208,32 @@ func (u *StandaloneUnits) Sources(ctx context.Context, create []service.BackupUn
 // Provider is the backup service's view of the units. auditPath is the audit
 // trail file, empty when the node has none. Like Sources, it checks no
 // permission.
-func (u *StandaloneUnits) Provider(auditPath string) *service.LocalUnitProvider {
-	return service.NewLocalUnitProvider(service.BackupFenceFunc(u.Fence), u.Sources, auditPath).WithSerial(&u.serial)
+func (u *StandaloneUnits) Provider(auditPath string) service.StandaloneUnitProvider {
+	return &standaloneProvider{
+		LocalUnitProvider: service.NewLocalUnitProvider(service.BackupFenceFunc(u.Fence), u.Sources, auditPath).WithSerial(&u.serial),
+		sources:           u.Sources,
+	}
+}
+
+// standaloneProvider is the provider over a StandaloneUnits.
+type standaloneProvider struct {
+	*service.LocalUnitProvider
+	sources func(ctx context.Context, create []service.BackupUnit) ([]service.StandaloneUnitSource, error)
+}
+
+// CheckRestoreTargets also refuses a unit the node does not hold and would
+// not create, which the embedded check takes for an empty target. It asks
+// Sources, which writes nothing; an audit trail alone (no units) is restored
+// before the node can list its units, so then it is not asked.
+func (p *standaloneProvider) CheckRestoreTargets(ctx context.Context, units []service.BackupUnit, audit bool) error {
+	if err := p.LocalUnitProvider.CheckRestoreTargets(ctx, units, audit); err != nil {
+		return err
+	}
+	if len(units) == 0 {
+		return nil
+	}
+	if _, err := p.sources(ctx, units); err != nil {
+		return fmt.Errorf("list the node's restore targets: %w", err)
+	}
+	return nil
 }
