@@ -1026,9 +1026,9 @@ func toolSetSystemNode() mcp.Tool {
 	return mcp.NewTool("qrdb_set_system_node",
 		mcp.WithDescription("Record on a member's admission whether its node is one of the system tenant's own. "+
 			"Requires permission admin:system_node (ScopeCross, platform-only)."),
-		mcp.WithNumber("replica_id",
+		mcp.WithString("replica_id",
 			mcp.Required(),
-			mcp.Description("The replica number the node joined the cluster with."),
+			mcp.Description("The replica number the node joined the cluster with, as a decimal string."),
 		),
 		mcp.WithBoolean("system_node",
 			mcp.Required(),
@@ -1046,9 +1046,9 @@ func handleSetSystemNode(adminSvc service.AdminServicer) mcpserver.ToolHandlerFu
 			return nil, &ToolError{Tool: "qrdb_set_system_node", Err: &service.ClusterJoinTokenNotConfiguredError{}}
 		}
 
-		replicaID := mcp.ParseUInt64(req, "replica_id", 0)
-		if replicaID == 0 {
-			return mcp.NewToolResultError("replica_id is required"), nil
+		replicaID, refusal := parseDecimalID(req, "replica_id")
+		if refusal != nil {
+			return refusal, nil
 		}
 		if req.GetArguments()["system_node"] == nil {
 			return mcp.NewToolResultError("system_node is required"), nil
