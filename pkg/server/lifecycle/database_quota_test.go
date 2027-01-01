@@ -95,7 +95,7 @@ func setUsage(t *testing.T, node *lifecycle.Node, resource quota.Resource, value
 }
 
 func TestDatabaseQuota_CreatePastTheLimitIsRefusedUntilADrop(t *testing.T) {
-	node, ctx := newQuotaTenant(t, &quota.Quotas{MaxDatabases: 2})
+	node, ctx := newQuotaTenant(t, &quota.Quotas{MaxDatabases: new(int64(2))})
 	mustCreateDB(t, ctx, node, "one")
 	mustCreateDB(t, ctx, node, "two")
 	wantExceeded(t, createDB(ctx, node, "three"), quota.ResourceDatabases)
@@ -117,7 +117,7 @@ func TestDatabaseQuota_CreatePastTheLimitIsRefusedUntilADrop(t *testing.T) {
 }
 
 func TestDatabaseQuota_ConcurrentCreatesTakeTheLastSlotOnce(t *testing.T) {
-	node, ctx := newQuotaTenant(t, &quota.Quotas{MaxDatabases: 2})
+	node, ctx := newQuotaTenant(t, &quota.Quotas{MaxDatabases: new(int64(2))})
 	mustCreateDB(t, ctx, node, "held")
 
 	errs := make([]error, 2)
@@ -140,7 +140,7 @@ func TestDatabaseQuota_ConcurrentCreatesTakeTheLastSlotOnce(t *testing.T) {
 }
 
 func TestDatabaseQuota_FailedCreateLeavesUsageUnchanged(t *testing.T) {
-	node, ctx := newQuotaTenant(t, &quota.Quotas{MaxDatabases: 3})
+	node, ctx := newQuotaTenant(t, &quota.Quotas{MaxDatabases: new(int64(3))})
 	mustCreateDB(t, ctx, node, "one")
 	err := createDB(ctx, node, "one")
 	if exceeded := (*quota.ExceededError)(nil); err == nil || errors.As(err, &exceeded) {
@@ -153,7 +153,7 @@ func TestDatabaseQuota_FailedCreateLeavesUsageUnchanged(t *testing.T) {
 // release that never counted them hold their slots.
 func TestDatabaseQuota_DatabasesFromBeforeTheCounterCount(t *testing.T) {
 	t.Run("create", func(t *testing.T) {
-		node, ctx := newQuotaTenant(t, &quota.Quotas{MaxDatabases: 2})
+		node, ctx := newQuotaTenant(t, &quota.Quotas{MaxDatabases: new(int64(2))})
 		mustCreateDB(t, ctx, node, "one")
 		mustCreateDB(t, ctx, node, "two")
 		setUsage(t, node, quota.ResourceDatabases, 0)
@@ -161,7 +161,7 @@ func TestDatabaseQuota_DatabasesFromBeforeTheCounterCount(t *testing.T) {
 		wantUsage(t, node, quota.ResourceDatabases, 2)
 	})
 	t.Run("drop", func(t *testing.T) {
-		node, ctx := newQuotaTenant(t, &quota.Quotas{MaxDatabases: 2})
+		node, ctx := newQuotaTenant(t, &quota.Quotas{MaxDatabases: new(int64(2))})
 		mustCreateDB(t, ctx, node, "one")
 		mustCreateDB(t, ctx, node, "two")
 		setUsage(t, node, quota.ResourceDatabases, 0)
@@ -172,16 +172,18 @@ func TestDatabaseQuota_DatabasesFromBeforeTheCounterCount(t *testing.T) {
 	})
 }
 
-// TestDatabaseQuota_UnlimitedValues: -1 is unlimited and 0 the system
-// default, which is unlimited when the node sets none.
-func TestDatabaseQuota_UnlimitedValues(t *testing.T) {
-	for _, limit := range []int64{-1, 0} {
+// TestDatabaseQuota_AbsentZeroUnlimited: -1 is unlimited, 0 is none, and an
+// absent limit is the default, which is unlimited on a node without a seal.
+func TestDatabaseQuota_AbsentZeroUnlimited(t *testing.T) {
+	for _, limit := range []*int64{new(int64(-1)), nil} {
 		node, ctx := newQuotaTenant(t, &quota.Quotas{MaxDatabases: limit})
-		for i := range 3 {
+		for i := range 6 {
 			mustCreateDB(t, ctx, node, fmt.Sprintf("db%d", i))
 		}
-		wantUsage(t, node, quota.ResourceDatabases, 3)
+		wantUsage(t, node, quota.ResourceDatabases, 6)
 	}
+	node, ctx := newQuotaTenant(t, &quota.Quotas{MaxDatabases: new(int64(0))})
+	wantExceeded(t, createDB(ctx, node, "db0"), quota.ResourceDatabases)
 }
 
 // placedHost is a local host that reports itself as the cluster's one node, so
@@ -210,7 +212,7 @@ func TestDedicatedWALQuota_LimitHoldsAndADropFreesTheSlot(t *testing.T) {
 		t.Fatalf("BuildServices: %v", err)
 	}
 	t.Cleanup(func() { _ = built.Stop(context.Background()) })
-	node, ctx := newQuotaTenantOn(t, built, &quota.Quotas{MaxDatabases: -1, MaxDedicatedWALGroups: 1})
+	node, ctx := newQuotaTenantOn(t, built, &quota.Quotas{MaxDatabases: new(int64(-1)), MaxDedicatedWALGroups: new(int64(1))})
 	if _, err := node.Tenant.UpdateEntitlements(context.Background(), "acme", &quota.Entitlements{
 		AllowedIsolationModes: []string{quota.IsolationModeRaft},
 		AllowDedicatedRaft:    true,
