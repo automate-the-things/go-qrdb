@@ -19,6 +19,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -146,21 +147,67 @@ func (b *StorageBarrier) isVolumeKeyRecordPath(path string) bool {
 	return err == nil && len(digest) == sha256.Size && hex.EncodeToString(digest) == name
 }
 
+// ownVolumeKeyRecords lists the volume key records stored beside the root key.
+// Any other key under the same prefix is left out: a root key path is free
+// text, so another barrier of the same store may have its root key there.
+func (b *StorageBarrier) ownVolumeKeyRecords(ctx context.Context) ([]string, error) {
+	paths, err := b.base.List(ctx, b.config.RootKeyPath+volumeKeyRecordSuffix)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(paths, func(path string) bool { return !b.isVolumeKeyRecordPath(path) }), nil
+}
+
 // deleteVolumeKeyRecords removes every volume key record beside the root key.
 // They are sealed under that key, so without it nobody can read them, and one
 // left behind would be refused at the first unlock under the next root key.
-// Any other key under the same prefix is kept: a root key path is free text, so
-// another barrier of the same store may have its root key there.
 func (b *StorageBarrier) deleteVolumeKeyRecords(ctx context.Context) error {
-	paths, err := b.base.List(ctx, b.config.RootKeyPath+volumeKeyRecordSuffix)
+	paths, err := b.ownVolumeKeyRecords(ctx)
 	if err != nil {
 		return err
 	}
 	for _, path := range paths {
-		if !b.isVolumeKeyRecordPath(path) {
-			continue
-		}
 		if err := b.base.Delete(ctx, path); err != nil && !isSecretNotFound(err) {
+			return err
+		}
+	}
+	return nil
+}
+
+// clearLeftoverVolumeKeyRecords removes, before a root key is created, the
+// volume key records an earlier root key at the same path left behind: a
+// deletion of that root key stopped before it reached them. It must run to the
+// end before the new root key is stored, so no root key is ever in force beside
+// a record it cannot read, wherever either of the two stops.
+//
+// Another initializer may store its root key, and records under it, at any
+// point. So the records are read before the root key is looked for, and each is
+// deleted only while it still holds what was read: a record that was there
+// while no root key was is nobody's.
+func (b *StorageBarrier) clearLeftoverVolumeKeyRecords(ctx context.Context) error {
+	paths, err := b.ownVolumeKeyRecords(ctx)
+	if err != nil || len(paths) == 0 {
+		return err
+	}
+	leftover := make(map[string][]byte, len(paths))
+	for _, path := range paths {
+		stored, err := b.base.Get(ctx, path)
+		if err != nil && !isSecretNotFound(err) {
+			return err
+		}
+		if err == nil && stored != nil {
+			leftover[path] = stored
+		}
+	}
+	initialized, err := b.base.Exists(ctx, b.config.RootKeyPath)
+	if err != nil {
+		return err
+	}
+	if initialized {
+		return ErrAlreadyInitialized
+	}
+	for path, stored := range leftover {
+		if _, err := b.base.CompareAndDelete(ctx, path, stored); err != nil && !isSecretNotFound(err) {
 			return err
 		}
 	}

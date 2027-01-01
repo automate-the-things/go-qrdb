@@ -490,7 +490,9 @@ func (b *StorageBarrier) FinishMigration(ctx context.Context) error {
 // staging blob must succeed regardless of seal state. A missing blob (either
 // one) is not an error. The volume key records sealed under the root key (see
 // volume_key_record.go) go with it; any other key whose path starts like
-// theirs is kept.
+// theirs is kept. The root key is deleted first: should the call stop at any
+// later point, the barrier is uninitialized, and its next initialization clears
+// the records that are left (clearLeftoverVolumeKeyRecords).
 //
 // No caller deletes a root key that is in use. Each one works on the staging
 // copy of a migration (MintKeyedSibling, MintKeyedShamirSibling and the
