@@ -63,6 +63,10 @@ type Transport struct {
 	// send, when set, carries every unary request frame in place of a QUIC
 	// connection of this transport's own; see NewFrameTransport.
 	send FrameSender
+
+	// dialQUIC opens the QUIC connection dial negotiates on. Nil selects
+	// quicgo.DialAddr; a test sets it to dial over an in-memory network.
+	dialQUIC func(ctx context.Context, addr string, tlsCfg *tls.Config, cfg *quicgo.Config) (*quicgo.Conn, error)
 }
 
 // FrameSender sends one request frame -- its method, database scope and
@@ -321,7 +325,11 @@ func (t *Transport) dial(ctx context.Context) error {
 
 	// ctx bounds the handshake; Connect retries a failed one within the
 	// caller's bound.
-	conn, err := quicgo.DialAddr(ctx, addr, tlsCfg, quicCfg)
+	dialQUIC := t.dialQUIC
+	if dialQUIC == nil {
+		dialQUIC = quicgo.DialAddr
+	}
+	conn, err := dialQUIC(ctx, addr, tlsCfg, quicCfg)
 	if err != nil {
 		if noApplicationProtocol(err) {
 			// The server speaks none of the protocols offered: a release

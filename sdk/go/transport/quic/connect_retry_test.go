@@ -18,11 +18,14 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"net"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	quicgo "github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/testutils/simnet"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/quic/wire"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -31,6 +34,84 @@ import (
 // refusedCode is the application error code refusingServer closes a refused
 // connection with.
 const refusedCode quicgo.ApplicationErrorCode = 0x51
+
+// listenFunc opens the QUIC listener of a test server, closed when the test
+// ends.
+type listenFunc func(t *testing.T, serverCfg *tls.Config) *quicgo.Listener
+
+// serverQUICConfig is the QUIC configuration of every test server in this file.
+func serverQUICConfig() *quicgo.Config {
+	return &quicgo.Config{MaxIdleTimeout: 5 * time.Second}
+}
+
+// listenUDP is the listenFunc of a random local UDP port.
+func listenUDP(t *testing.T, serverCfg *tls.Config) *quicgo.Listener {
+	t.Helper()
+	ln, err := quicgo.ListenAddr("127.0.0.1:0", serverCfg, serverQUICConfig())
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	return ln
+}
+
+// memNet is an in-memory network for a test whose subject is the time Connect
+// takes. Such a test runs in a synctest bubble, whose clock stands still while
+// any goroutine can run and moves only when all of them wait. A wait on a UDP
+// socket would hold that clock for good; a wait on a memNet endpoint does not.
+// Client and server are the real ones, and however slow the host is, their
+// handshake spends none of the caller's bound.
+type memNet struct {
+	t      *testing.T
+	router simnet.PerfectRouter
+	// port is the last port given to an endpoint.
+	port atomic.Int32
+}
+
+// newMemNet returns an empty network for the bubble t belongs to.
+func newMemNet(t *testing.T) *memNet {
+	return &memNet{t: t}
+}
+
+// endpoint adds an endpoint to the network and returns a QUIC transport on it,
+// closed with every connection it carries when the test ends.
+func (n *memNet) endpoint() *quicgo.Transport {
+	addr := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: int(n.port.Add(1))}
+	conn := simnet.NewSimConn(addr, &n.router)
+	tr := &quicgo.Transport{Conn: conn}
+	n.t.Cleanup(func() {
+		_ = tr.Close()
+		_ = conn.Close()
+	})
+	return tr
+}
+
+// listen is the listenFunc of a new endpoint.
+func (n *memNet) listen(t *testing.T, serverCfg *tls.Config) *quicgo.Listener {
+	t.Helper()
+	ln, err := n.endpoint().Listen(serverCfg, serverQUICConfig())
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	return ln
+}
+
+// dial takes the place of quicgo.DialAddr on a Transport under test: like it,
+// it dials each connection from an endpoint of its own.
+func (n *memNet) dial(ctx context.Context, addr string, tlsCfg *tls.Config, cfg *quicgo.Config) (*quicgo.Conn, error) {
+	server, err := net.ResolveUDPAddr("udp", addr)
+	if err != nil {
+		return nil, err
+	}
+	return n.endpoint().Dial(ctx, server, tlsCfg, cfg)
+}
+
+// newTransport is newConnectTransport for a server on this network.
+func (n *memNet) newTransport(addr string, clientCfg *tls.Config, timeout time.Duration) *Transport {
+	n.t.Helper()
+	tr := newConnectTransport(n.t, addr, clientCfg, timeout)
+	tr.dialQUIC = n.dial
+	return tr
+}
 
 // refusingServer is a QUIC listener that closes the first refuse connections
 // it accepts before reading anything from them -- the shape of a server that
@@ -46,17 +127,13 @@ type refusingServer struct {
 	refused chan struct{}
 }
 
-// startRefusingServer starts a refusingServer on a random local port and
+// startRefusingServer starts a refusingServer on a listener of listen and
 // returns it with the client TLS config that trusts it.
-func startRefusingServer(t *testing.T, refuse int64) (*refusingServer, *tls.Config) {
+func startRefusingServer(t *testing.T, listen listenFunc, refuse int64) (*refusingServer, *tls.Config) {
 	t.Helper()
 
 	serverCfg, clientCfg := e2eTLS(t)
-	ln, err := quicgo.ListenAddr("127.0.0.1:0", serverCfg, &quicgo.Config{MaxIdleTimeout: 5 * time.Second})
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-
+	ln := listen(t, serverCfg)
 	s := &refusingServer{ln: ln, refuse: refuse, refused: make(chan struct{}, 64)}
 	done := make(chan struct{})
 	go func() {
@@ -117,17 +194,13 @@ type stallingServer struct {
 	stalled chan struct{}
 }
 
-// startStallingServer starts a stallingServer on a random local port and
+// startStallingServer starts a stallingServer on a listener of listen and
 // returns it with the client TLS config that trusts it.
-func startStallingServer(t *testing.T, stall int64) (*stallingServer, *tls.Config) {
+func startStallingServer(t *testing.T, listen listenFunc, stall int64) (*stallingServer, *tls.Config) {
 	t.Helper()
 
 	serverCfg, clientCfg := e2eTLS(t)
-	ln, err := quicgo.ListenAddr("127.0.0.1:0", serverCfg, &quicgo.Config{MaxIdleTimeout: 5 * time.Second})
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-
+	ln := listen(t, serverCfg)
 	s := &stallingServer{ln: ln, stall: stall, stalled: make(chan struct{}, 64)}
 	done := make(chan struct{})
 	go func() {
@@ -177,24 +250,27 @@ func (s *stallingServer) stallConn(conn *quicgo.Conn) {
 // the caller's whole bound: the probe is bounded per attempt and Connect
 // retries on a fresh connection, well inside the bound.
 func TestTransport_Connect_RetriesStalledHealthProbeWithinCallerBound(t *testing.T) {
-	const bound = 3 * time.Second
-	srv, clientCfg := startStallingServer(t, 1)
-	tr := newConnectTransport(t, srv.ln.Addr().String(), clientCfg, bound)
+	synctest.Test(t, func(t *testing.T) {
+		const bound = 3 * time.Second
+		mem := newMemNet(t)
+		srv, clientCfg := startStallingServer(t, mem.listen, 1)
+		tr := mem.newTransport(srv.ln.Addr().String(), clientCfg, bound)
 
-	start := time.Now()
-	if err := tr.Connect(context.Background()); err != nil {
-		t.Fatalf("Connect: %v; want success on the attempt after the stalled probe", err)
-	}
-	elapsed := time.Since(start)
-	if got := srv.accepted.Load(); got != 2 {
-		t.Errorf("server accepted %d connections, want 2 (one stalled, one healthy)", got)
-	}
-	if got := len(srv.stalled); got != 1 {
-		t.Errorf("server stalled %d probes, want 1", got)
-	}
-	if elapsed >= bound {
-		t.Errorf("Connect took %v, want well inside the %v bound", elapsed, bound)
-	}
+		start := time.Now()
+		if err := tr.Connect(context.Background()); err != nil {
+			t.Fatalf("Connect: %v; want success on the attempt after the stalled probe", err)
+		}
+		elapsed := time.Since(start)
+		if got := srv.accepted.Load(); got != 2 {
+			t.Errorf("server accepted %d connections, want 2 (one stalled, one healthy)", got)
+		}
+		if got := len(srv.stalled); got != 1 {
+			t.Errorf("server stalled %d probes, want 1", got)
+		}
+		if elapsed >= bound {
+			t.Errorf("Connect took %v, want well inside the %v bound", elapsed, bound)
+		}
+	})
 }
 
 // TestTransport_Connect_StalledProbesSpendBoundAcrossAttempts pins that a
@@ -202,28 +278,31 @@ func TestTransport_Connect_RetriesStalledHealthProbeWithinCallerBound(t *testing
 // before the caller's bound ends, and that the bound error names the
 // health-check failure of the last attempt.
 func TestTransport_Connect_StalledProbesSpendBoundAcrossAttempts(t *testing.T) {
-	srv, clientCfg := startStallingServer(t, 1<<30)
-	tr := newConnectTransport(t, srv.ln.Addr().String(), clientCfg, 1500*time.Millisecond)
+	synctest.Test(t, func(t *testing.T) {
+		mem := newMemNet(t)
+		srv, clientCfg := startStallingServer(t, mem.listen, 1<<30)
+		tr := mem.newTransport(srv.ln.Addr().String(), clientCfg, 1500*time.Millisecond)
 
-	err := tr.Connect(context.Background())
-	var connErr *transport.ConnectionError
-	if !errors.As(err, &connErr) {
-		t.Fatalf("Connect: %v (%T); want *transport.ConnectionError", err, err)
-	}
-	var bound *connectBoundError
-	if !errors.As(err, &bound) {
-		t.Fatalf("Connect: %v; want a *connectBoundError", err)
-	}
-	if bound.Attempts < 2 {
-		t.Errorf("Attempts = %d, want >= 2", bound.Attempts)
-	}
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("errors.Is(err, context.DeadlineExceeded) = false for %v", err)
-	}
-	var health *healthCheckError
-	if !errors.As(bound.Last, &health) {
-		t.Errorf("Last = %v; want the health-check failure", bound.Last)
-	}
+		err := tr.Connect(context.Background())
+		var connErr *transport.ConnectionError
+		if !errors.As(err, &connErr) {
+			t.Fatalf("Connect: %v (%T); want *transport.ConnectionError", err, err)
+		}
+		var bound *connectBoundError
+		if !errors.As(connErr, &bound) {
+			t.Fatalf("Connect: %v; want a *transport.ConnectionError wrapping a *connectBoundError", err)
+		}
+		if bound.Attempts < 2 {
+			t.Errorf("Attempts = %d, want >= 2", bound.Attempts)
+		}
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("errors.Is(err, context.DeadlineExceeded) = false for %v", err)
+		}
+		var health *healthCheckError
+		if !errors.As(bound.Last, &health) {
+			t.Errorf("Last = %v; want the health-check failure", bound.Last)
+		}
+	})
 }
 
 // TestProbeBound pins the per-attempt probe bound: connectProbeTimeout or a
@@ -234,21 +313,21 @@ func TestProbeBound(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		left time.Duration
-		min  time.Duration
-		max  time.Duration
+		want time.Duration
 	}{
-		{"30 s left", 30 * time.Second, connectProbeTimeout, connectProbeTimeout},
-		{"3 s left", 3 * time.Second, 900 * time.Millisecond, time.Second},
-		{"none left", 0, -time.Hour, 0},
-		{"past the deadline", -time.Second, -time.Hour, 0},
+		{"30 s left", 30 * time.Second, connectProbeTimeout},
+		{"3 s left", 3 * time.Second, time.Second},
+		{"none left", 0, 0},
+		{"past the deadline", -3 * time.Second, -time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(tc.left))
-			defer cancel()
-			got := probeBound(ctx)
-			if got < tc.min || got > tc.max {
-				t.Errorf("probeBound = %v, want in [%v, %v]", got, tc.min, tc.max)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(context.Background(), tc.left)
+				defer cancel()
+				if got := probeBound(ctx); got != tc.want {
+					t.Errorf("probeBound = %v, want %v", got, tc.want)
+				}
+			})
 		})
 	}
 }
@@ -274,7 +353,7 @@ func newConnectTransport(t *testing.T, addr string, clientCfg *tls.Config, timeo
 // attempt, inside the caller's bound, reaches the server and passes the
 // health check.
 func TestTransport_Connect_RetriesRefusedAttemptWithinCallerBound(t *testing.T) {
-	srv, clientCfg := startRefusingServer(t, 1)
+	srv, clientCfg := startRefusingServer(t, listenUDP, 1)
 	tr := newConnectTransport(t, srv.ln.Addr().String(), clientCfg, time.Minute)
 
 	if err := tr.Connect(context.Background()); err != nil {
@@ -291,7 +370,7 @@ func TestTransport_Connect_RetriesRefusedAttemptWithinCallerBound(t *testing.T) 
 // TestTransport_Connect_RetriesUntilRefusalsStop pins that Connect keeps
 // retrying, with backoff, for as long as the caller's bound allows.
 func TestTransport_Connect_RetriesUntilRefusalsStop(t *testing.T) {
-	srv, clientCfg := startRefusingServer(t, 3)
+	srv, clientCfg := startRefusingServer(t, listenUDP, 3)
 	tr := newConnectTransport(t, srv.ln.Addr().String(), clientCfg, time.Minute)
 
 	if err := tr.Connect(context.Background()); err != nil {
@@ -307,54 +386,68 @@ func TestTransport_Connect_RetriesUntilRefusalsStop(t *testing.T) {
 // Connect fails with a typed connection error carrying the deadline once that
 // timeout is spent, having retried meanwhile.
 func TestTransport_Connect_GivesUpWhenCallerBoundIsSpent(t *testing.T) {
-	const bound = 500 * time.Millisecond
-	srv, clientCfg := startRefusingServer(t, 1<<30)
-	tr := newConnectTransport(t, srv.ln.Addr().String(), clientCfg, bound)
+	synctest.Test(t, func(t *testing.T) {
+		const bound = 500 * time.Millisecond
+		mem := newMemNet(t)
+		srv, clientCfg := startRefusingServer(t, mem.listen, 1<<30)
+		tr := mem.newTransport(srv.ln.Addr().String(), clientCfg, bound)
 
-	start := time.Now()
-	err := tr.Connect(context.Background())
-	elapsed := time.Since(start)
+		start := time.Now()
+		err := tr.Connect(context.Background())
+		elapsed := time.Since(start)
 
-	var connErr *transport.ConnectionError
-	if !errors.As(err, &connErr) {
-		t.Fatalf("Connect error = %T (%v), want *transport.ConnectionError", err, err)
-	}
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("Connect error = %v, want it to wrap context.DeadlineExceeded", err)
-	}
-	var appErr *quicgo.ApplicationError
-	if !errors.As(err, &appErr) || appErr.ErrorCode != refusedCode {
-		t.Errorf("Connect error = %v, want it to carry the last attempt's refusal", err)
-	}
-	if elapsed < bound {
-		t.Errorf("Connect returned after %v, before the caller's %v bound", elapsed, bound)
-	}
-	if got := srv.accepted.Load(); got < 2 {
-		t.Errorf("server accepted %d connections, want at least 2 (Connect retries)", got)
-	}
+		var connErr *transport.ConnectionError
+		if !errors.As(err, &connErr) {
+			t.Fatalf("Connect error = %T (%v), want *transport.ConnectionError", err, err)
+		}
+		// connErr and not err: the last attempt's failure, which err carries
+		// too, is a ConnectionError of its own, without the deadline.
+		if !errors.Is(connErr, context.DeadlineExceeded) {
+			t.Errorf("Connect error = %v, want it to wrap context.DeadlineExceeded", err)
+		}
+		var appErr *quicgo.ApplicationError
+		if !errors.As(err, &appErr) || appErr.ErrorCode != refusedCode {
+			t.Errorf("Connect error = %v, want it to carry the last attempt's refusal", err)
+		}
+		if elapsed != bound {
+			t.Errorf("Connect returned after %v, want the caller's %v bound", elapsed, bound)
+		}
+		if got := srv.accepted.Load(); got < 2 {
+			t.Errorf("server accepted %d connections, want at least 2 (Connect retries)", got)
+		}
+	})
 }
 
 // TestTransport_Connect_HonoursCallerContextDeadline pins that an SDK caller's
 // context deadline bounds Connect when it is shorter than the configured
 // timeout.
 func TestTransport_Connect_HonoursCallerContextDeadline(t *testing.T) {
-	srv, clientCfg := startRefusingServer(t, 1<<30)
-	tr := newConnectTransport(t, srv.ln.Addr().String(), clientCfg, time.Hour)
+	synctest.Test(t, func(t *testing.T) {
+		const bound = 300 * time.Millisecond
+		mem := newMemNet(t)
+		srv, clientCfg := startRefusingServer(t, mem.listen, 1<<30)
+		tr := mem.newTransport(srv.ln.Addr().String(), clientCfg, time.Hour)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-	defer cancel()
-	err := tr.Connect(ctx)
+		start := time.Now()
+		ctx, cancel := context.WithTimeout(context.Background(), bound)
+		defer cancel()
+		err := tr.Connect(ctx)
+		elapsed := time.Since(start)
 
-	var connErr *transport.ConnectionError
-	if !errors.As(err, &connErr) || !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("Connect error = %v, want a *transport.ConnectionError wrapping context.DeadlineExceeded", err)
-	}
+		var connErr *transport.ConnectionError
+		if !errors.As(err, &connErr) || !errors.Is(connErr, context.DeadlineExceeded) {
+			t.Fatalf("Connect error = %v, want a *transport.ConnectionError wrapping context.DeadlineExceeded", err)
+		}
+		if elapsed != bound {
+			t.Errorf("Connect returned after %v, want the caller's %v deadline", elapsed, bound)
+		}
+	})
 }
 
 // TestTransport_Connect_StopsOnCancellation pins that cancelling the caller's
 // context ends the retry loop with the cancellation, not the deadline.
 func TestTransport_Connect_StopsOnCancellation(t *testing.T) {
-	srv, clientCfg := startRefusingServer(t, 1<<30)
+	srv, clientCfg := startRefusingServer(t, listenUDP, 1<<30)
 	tr := newConnectTransport(t, srv.ln.Addr().String(), clientCfg, time.Hour)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -375,7 +468,7 @@ func TestTransport_Connect_StopsOnCancellation(t *testing.T) {
 // loops unbounded: with no configured timeout and no caller deadline there
 // is no bound to retry within, so one failed attempt is the answer.
 func TestTransport_Connect_SingleAttemptWithoutBound(t *testing.T) {
-	srv, clientCfg := startRefusingServer(t, 1<<30)
+	srv, clientCfg := startRefusingServer(t, listenUDP, 1<<30)
 	tr := newConnectTransport(t, srv.ln.Addr().String(), clientCfg, 0)
 
 	err := tr.Connect(context.Background())
@@ -392,7 +485,7 @@ func TestTransport_Connect_SingleAttemptWithoutBound(t *testing.T) {
 // retry can cure -- the server's certificate does not verify -- ends Connect
 // at once instead of spending the caller's bound.
 func TestTransport_Connect_UntrustedServerIsNotRetried(t *testing.T) {
-	srv, clientCfg := startRefusingServer(t, 0)
+	srv, clientCfg := startRefusingServer(t, listenUDP, 0)
 	untrusting := clientCfg.Clone()
 	untrusting.RootCAs = x509.NewCertPool()
 	tr := newConnectTransport(t, srv.ln.Addr().String(), untrusting, time.Hour)
