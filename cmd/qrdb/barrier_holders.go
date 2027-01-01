@@ -16,11 +16,16 @@ package main
 import (
 	"context"
 	"crypto"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 
 	"github.com/spf13/cobra"
 
@@ -517,15 +522,173 @@ func newHolderListCmd(kind holderKind) *cobra.Command {
 	return cmd
 }
 
-// writeEnvelope writes a claimed envelope to path, readable by the owner only.
-func writeEnvelope(path string, resp *transport.ShareClaimCompleteResponse) error {
-	if err := os.WriteFile(path, resp.Envelope, 0o600); err != nil {
+// errOutReplaced is returned when --out no longer names the file the command
+// created there.
+var errOutReplaced = errors.New("the path names another file now, which is left alone")
+
+// errOutEmpty is returned when a failed command leaves the empty file it
+// created at --out.
+var errOutEmpty = errors.New("an empty file is left there: remove it, or name another path, before the next claim")
+
+// errOutPartial is returned when a failed command leaves a file at --out that
+// it could not empty or close.
+var errOutPartial = errors.New("the file left there may hold part of an envelope: remove it, or name another path, before the next claim")
+
+// outFile is the open --out file of a claim; an *os.File outside tests.
+type outFile interface {
+	io.WriteCloser
+	Name() string
+	Stat() (os.FileInfo, error)
+	Truncate(size int64) error
+}
+
+// claimToFile runs claim and writes the envelope it returns to path, readable
+// by the owner only. The server hands an envelope over once and keeps no copy,
+// so the file is created before claim runs: a path that cannot be written, or
+// that already exists, is refused while the envelope is still claimable. A
+// refused claim leaves the empty file behind, and the error says so.
+func claimToFile(path string, claim func() (*transport.ShareClaimCompleteResponse, error)) error {
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if errors.Is(err, os.ErrExist) {
+		err = fmt.Errorf("%w: name another path, or remove the file if it is the empty one a failed claim left", err)
+	}
+	if err != nil {
 		return &HolderFileError{Path: path, Err: err}
+	}
+	resp, err := claim()
+	if err != nil {
+		if left := abandonOut(file); left != nil {
+			err = errors.Join(err, &HolderFileError{Path: path, Err: left})
+		}
+		return err
+	}
+	return writeEnvelope(file, resp)
+}
+
+// abandonOut empties and closes file, the --out file of a command that failed.
+// It returns what is at the path now, or nil when nothing is. It never removes
+// by path: the path can come to name another file between any check and the
+// removal.
+func abandonOut(file outFile) error {
+	named := checkOpenNamed(file)
+	err := errors.Join(file.Truncate(0), file.Close())
+	switch {
+	case errors.Is(named, os.ErrNotExist):
+		return err
+	case named != nil:
+		return errors.Join(err, named)
+	case err != nil:
+		return errors.Join(err, errOutPartial)
+	default:
+		return errOutEmpty
+	}
+}
+
+// keepOut closes file, the --out file an envelope was written to, and returns
+// an error unless its path names it before and after. The first check runs
+// while file is open, when no new file can have its identity.
+func keepOut(file outFile) error {
+	opened, err := file.Stat()
+	if err == nil {
+		err = checkNamed(file.Name(), opened)
+	}
+	if closeErr := file.Close(); closeErr != nil {
+		if err == nil {
+			err = errOutPartial
+		}
+		return errors.Join(closeErr, err)
+	}
+	if err != nil {
+		return err
+	}
+	return checkNamed(file.Name(), opened)
+}
+
+// checkOpenNamed returns an error unless file's path still names file.
+func checkOpenNamed(file outFile) error {
+	opened, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	return checkNamed(file.Name(), opened)
+}
+
+// checkNamed returns an error unless path names the file opened describes.
+func checkNamed(path string, opened os.FileInfo) error {
+	named, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(opened, named) {
+		return errOutReplaced
+	}
+	return nil
+}
+
+// writeEnvelope writes a claimed envelope to file and closes it. If that fails,
+// or file's path no longer names it, it prints the envelope instead, since
+// nothing else holds it any more; it is sealed to the holder's key. The error
+// is returned either way.
+func writeEnvelope(file outFile, resp *transport.ShareClaimCompleteResponse) error {
+	path := file.Name()
+	_, err := file.Write(resp.Envelope)
+	if err != nil {
+		err = errors.Join(err, abandonOut(file))
+	} else {
+		err = keepOut(file)
+	}
+	if err != nil {
+		return errors.Join(&HolderFileError{Path: path, Err: err}, printEnvelope(resp))
 	}
 	return renderHolder(resp, func() {
 		_, _ = fmt.Fprintf(outputWriter, "ShareIndex: %d\n", resp.ShareIndex)
 		_, _ = fmt.Fprintf(outputWriter, "Envelope:   %s\n", path)
 	})
+}
+
+// printedEnvelope is an envelope printed because it could not be written to a
+// file: base64 in every output format.
+type printedEnvelope struct {
+	ShareIndex int    `json:"share_index" yaml:"share_index"`
+	Envelope   string `json:"envelope" yaml:"envelope"`
+}
+
+// encode returns the envelope as the requested output format prints it.
+func (p printedEnvelope) encode() ([]byte, error) {
+	switch outputFormat {
+	case "json":
+		return encodeJSON(p)
+	case "yaml":
+		return encodeYAML(p)
+	default:
+		return fmt.Appendf(nil, "ShareIndex:     %d\nEnvelopeBase64: %s\n", p.ShareIndex, p.Envelope), nil
+	}
+}
+
+// printEnvelope prints an envelope no file holds, to standard error when the
+// command's output refuses it. The error says where the envelope went, or that
+// it was lost.
+func printEnvelope(resp *transport.ShareClaimCompleteResponse) error {
+	printed, err := printedEnvelope{
+		ShareIndex: resp.ShareIndex,
+		Envelope:   base64.StdEncoding.EncodeToString(resp.Envelope),
+	}.encode()
+	if err != nil {
+		return fmt.Errorf("the envelope was not delivered: %w", err)
+	}
+	// Unless SIGPIPE is notified, a write to a standard output or standard error
+	// whose reader has gone ends the process instead of returning EPIPE.
+	sigpipe := make(chan os.Signal, 1)
+	signal.Notify(sigpipe, syscall.SIGPIPE)
+	defer signal.Stop(sigpipe)
+	_, outErr := outputWriter.Write(printed)
+	if outErr == nil {
+		return nil
+	}
+	if _, err := os.Stderr.Write(printed); err != nil {
+		return fmt.Errorf("the envelope was not delivered: %w", errors.Join(outErr, err))
+	}
+	return fmt.Errorf("the envelope is on standard error, standard output refused it: %w", outErr)
 }
 
 // newHolderClaimCmd returns `claim`: the whole handshake, signed with the
@@ -538,7 +701,10 @@ func newHolderClaimCmd(kind holderKind) *cobra.Command {
 		Short: "Claim a holder's sealed share envelope (once)",
 		Long: `Run the claim handshake with the holder's certificate key and write the
 sealed share envelope to --out. The connection must present the holder's
-certificate. The node keeps no copy of the envelope.`,
+certificate. The node keeps no copy of the envelope, so --out is created before
+the claim and must not exist yet. If writing it fails, the envelope is printed.
+A failed claim leaves an empty file at --out: remove it, or name another path,
+before the next claim.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			target, err := scope.target()
@@ -549,25 +715,23 @@ certificate. The node keeps no copy of the envelope.`,
 			if err != nil {
 				return err
 			}
-			begin, err := target.claimBegin(cmd.Context(), username)
-			if err != nil {
-				return err
-			}
-			sig, err := signClaim(signer, target, username, begin.NonceHex)
-			if err != nil {
-				return err
-			}
-			resp, err := target.claimComplete(cmd.Context(), username, begin.NonceHex, sig)
-			if err != nil {
-				return err
-			}
-			return writeEnvelope(out, resp)
+			return claimToFile(out, func() (*transport.ShareClaimCompleteResponse, error) {
+				begin, err := target.claimBegin(cmd.Context(), username)
+				if err != nil {
+					return nil, err
+				}
+				sig, err := signClaim(signer, target, username, begin.NonceHex)
+				if err != nil {
+					return nil, err
+				}
+				return target.claimComplete(cmd.Context(), username, begin.NonceHex, sig)
+			})
 		},
 	}
 	scope.bind(cmd)
 	cmd.Flags().StringVar(&username, "username", "", "Holder username")
 	cmd.Flags().StringVar(&keyFile, "key", "", "PEM private key of the holder's certificate")
-	cmd.Flags().StringVar(&out, "out", "", "File to write the sealed envelope to")
+	cmd.Flags().StringVar(&out, "out", "", "New file to write the sealed envelope to; an existing one is refused")
 	for _, name := range []string{"username", "key", "out"} {
 		_ = cmd.MarkFlagRequired(name)
 	}
@@ -645,18 +809,16 @@ func newHolderClaimCompleteCmd(kind holderKind) *cobra.Command {
 			if err != nil {
 				return &HolderFileError{Path: sigFile, Err: err}
 			}
-			resp, err := target.claimComplete(cmd.Context(), username, nonceHex, sig)
-			if err != nil {
-				return err
-			}
-			return writeEnvelope(out, resp)
+			return claimToFile(out, func() (*transport.ShareClaimCompleteResponse, error) {
+				return target.claimComplete(cmd.Context(), username, nonceHex, sig)
+			})
 		},
 	}
 	scope.bind(cmd)
 	cmd.Flags().StringVar(&username, "username", "", "Holder username")
 	cmd.Flags().StringVar(&nonceHex, "nonce-hex", "", "Nonce from claim-begin")
 	cmd.Flags().StringVar(&sigFile, "sig-file", "", "Raw signature over the nonce bytes")
-	cmd.Flags().StringVar(&out, "out", "", "File to write the sealed envelope to")
+	cmd.Flags().StringVar(&out, "out", "", "New file to write the sealed envelope to; an existing one is refused")
 	for _, name := range []string{"username", "nonce-hex", "sig-file", "out"} {
 		_ = cmd.MarkFlagRequired(name)
 	}

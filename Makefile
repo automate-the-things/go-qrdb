@@ -2461,8 +2461,9 @@ TEST_TAGS_PKGS := ./cmd/qrdbd/... ./cmd/qrdb/... ./pkg/service
 # TEST_TAGS_FULL_LEGS already run with -race and no -run or -skip filter
 # (coverage-leg's TAG_FLAG is BUILD_TAGS, LINT_TAGS joined by commas), so
 # test-tags runs it only over TEST_TAGS_FULL_PKGS: the TEST_TAGS_PKGS packages
-# those legs do not run. ./cmd/qrdbd is one, coverage-merge-subprocess.sh
-# --list takes it out of the auth leg. test/buildgates' TestTestTagsFullRung
+# those legs do not run. ./cmd/qrdbd and ./cmd/qrdb have a test that starts the
+# test binary again, so coverage-merge-subprocess.sh --list takes them out of
+# the auth leg. test/buildgates' TestTestTagsFullRung
 # fails if a package left out of TEST_TAGS_FULL_PKGS is not in those legs.
 #
 # The narrowing is off unless TEST_TAGS_NARROW=1, which ci.yml may set only on
@@ -2474,7 +2475,7 @@ TEST_TAGS_PKGS := ./cmd/qrdbd/... ./cmd/qrdb/... ./pkg/service
 # a reduced rung equal to it (etcd off under WITH_QRDB_ETCD=0) runs every
 # TEST_TAGS_PKGS package.
 TEST_TAGS_FULL_SET  := $(LINT_TAGS)
-TEST_TAGS_FULL_PKGS := ./cmd/qrdbd/...
+TEST_TAGS_FULL_PKGS := ./cmd/qrdbd/... ./cmd/qrdb
 TEST_TAGS_FULL_LEGS := auth service
 TEST_TAGS_FULL_LEG  := 1
 TEST_TAGS_FULL_AT   := 1
