@@ -119,7 +119,7 @@ func checkTxnBranchIsOneRevision(t *testing.T, cli *clientv3.Client) {
 	// The store's own record of the change: every write of the branch, the
 	// nested one and the deletes included, is an event at the header's revision.
 	rev := resp.Header.Revision
-	pending := map[string]clientv3.Event{
+	pending := map[string]*clientv3.Event{
 		"/br/a":      {Type: clientv3.EventTypePut},
 		"/br/leased": {Type: clientv3.EventTypePut},
 		"/br/nested": {Type: clientv3.EventTypePut},
