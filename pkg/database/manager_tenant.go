@@ -16,9 +16,10 @@ package database
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"log/slog"
 	"os"
-	"path/filepath"
+	"path"
 	"sort"
 	"strings"
 
@@ -305,9 +306,14 @@ func (m *Manager) release(ctx context.Context, cat Catalog, key dbKey, db *Datab
 	// The database's directory names its prefix in the node's bucket, so it
 	// is read before the directory goes.
 	prefix, prefixErr := nodeBucketPrefix(db)
-	if err := os.RemoveAll(m.dbDir(key.tenant, key.name)); err != nil {
+	kept, err := removeDirKeepingBuckets(m.dbDir(key.tenant, key.name))
+	if err != nil {
 		m.logger.Warn("released database directory was not removed",
 			slog.String("name", key.name), slog.String("error", err.Error()))
+	}
+	if kept {
+		m.logger.Warn("released database directory kept in part: an object-storage bucket is inside it",
+			slog.String("tenant", key.tenant), slog.String("name", key.name))
 	}
 	m.logger.Info("database released: its catalog record is gone",
 		slog.String("tenant", key.tenant), slog.String("name", key.name))
@@ -372,6 +378,103 @@ const (
 // not hold one instance id. The content is not repeated.
 var errNodeBucketInstanceMalformed = errors.New("the " + nodeBucketInstanceFile + " file does not hold an instance id")
 
+// errNodeBucketInstanceMissing is returned for a data directory without an
+// instance file.
+var errNodeBucketInstanceMissing = errors.New("the " + nodeBucketInstanceFile + " file is missing")
+
+// bucketFormatMarker is the object at the root of every bucket an
+// object-storage engine of this node opened (pkg/storage/objstore, which this
+// package does not import). The local provider keeps an object as a file of
+// its name, so a directory holding it is a bucket root.
+const bucketFormatMarker = "qrdb-objstore-format"
+
+// removeDirKeepingBuckets removes dir and everything below it except the
+// bucket roots of the local provider, each with its commit-journal sibling
+// and the directories leading to it, and reports whether it kept one. The
+// Manager does not know where the node's bucket is, so a bucket is
+// recognized by its format marker. A dir that is itself a bucket root loses
+// the database's store and barrier metadata directories only. A symbolic link
+// is removed, never followed.
+func removeDirKeepingBuckets(dir string) (bool, error) {
+	fi, err := os.Lstat(dir)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return false, nil
+	case err != nil:
+		return false, err
+	case !fi.IsDir():
+		return false, os.Remove(dir)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = root.Close() }()
+	kept, isBucket, err := removeTreeKeepingBuckets(root, ".")
+	if isBucket {
+		// No object of a bucket is below these two names.
+		for _, sub := range []string{dataSubDir, barrierMetaSubDir} {
+			subKept, _, serr := removeTreeKeepingBuckets(root, sub)
+			if serr == nil && !subKept {
+				serr = root.Remove(sub)
+			}
+			if !errors.Is(serr, fs.ErrNotExist) {
+				err = errors.Join(err, serr)
+			}
+		}
+	}
+	if kept || err != nil {
+		return kept, err
+	}
+	return false, os.Remove(dir)
+}
+
+// removeTreeKeepingBuckets empties the directory name of root as
+// removeDirKeepingBuckets describes. It reports whether anything was kept,
+// and whether name is itself a bucket root, which loses only a database's
+// instance file, never an object, so that no later store there opens the old
+// prefix. A directory that cannot be read may hold a bucket: it stays, with
+// the error.
+func removeTreeKeepingBuckets(root *os.Root, name string) (kept, isBucket bool, err error) {
+	entries, err := fs.ReadDir(root.FS(), name)
+	if err != nil {
+		return false, false, err
+	}
+	journals := map[string]bool{}
+	for _, e := range entries {
+		if e.Name() == bucketFormatMarker && e.Type().IsRegular() {
+			err := root.Remove(path.Join(name, nodeBucketInstanceFile))
+			if errors.Is(err, fs.ErrNotExist) {
+				err = nil
+			}
+			return true, true, err
+		}
+	}
+	var failed error
+	// The entries are sorted: a bucket root comes before its journal.
+	for _, e := range entries {
+		child := path.Join(name, e.Name())
+		if journals[e.Name()] {
+			continue
+		}
+		if e.IsDir() {
+			childKept, bucket, err := removeTreeKeepingBuckets(root, child)
+			if bucket {
+				journals[e.Name()+objstoreJournalSuffix] = true
+			}
+			kept = kept || childKept
+			failed = errors.Join(failed, err)
+			if childKept || err != nil {
+				continue
+			}
+		}
+		if err := root.Remove(child); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			failed = errors.Join(failed, err)
+		}
+	}
+	return kept, false, failed
+}
+
 // nodeBucketPrefix returns the prefix db's objects sit under in the node's
 // bucket, and "" for a database that keeps none there.
 func nodeBucketPrefix(db *Database) (string, error) {
@@ -379,9 +482,19 @@ func nodeBucketPrefix(db *Database) (string, error) {
 	if cfg.Backend != BackendObjstore || cfg.Objstore != nil {
 		return "", nil
 	}
-	raw, err := os.ReadFile(filepath.Join(db.DataDir(), nodeBucketInstanceFile))
+	dir, err := os.OpenRoot(db.DataDir())
 	if err != nil {
 		return "", err
+	}
+	defer func() { _ = dir.Close() }()
+	// The release holds the claim on the name: a special file must not block
+	// the read, nor a large one be read whole.
+	raw, kind, err := readOwnerEntry(dir, db.DataDir(), nodeBucketInstanceFile, nodeBucketInstanceLen)
+	switch {
+	case err != nil:
+		return "", err
+	case kind == ownerEntryMissing:
+		return "", errNodeBucketInstanceMissing
 	}
 	instance := string(raw)
 	if len(instance) != nodeBucketInstanceLen || strings.Trim(instance, "0123456789abcdef") != "" {

@@ -275,7 +275,8 @@ directory, `<dataDir>/objstore`, when no provider is set):
   `provider=node`, the tenant, database and incarnation, and `prefix`, the
   bucket prefix the objects stay under. Delete that prefix yourself once you
   are sure the data is not wanted. If the prefix cannot be read, the warning
-  says so instead.
+  says so instead. If a `local` bucket is inside that data directory, the
+  bucket stays and the node logs that it kept the directory in part.
 - `glacier` and `azurearchive` remain backup and archive destinations reached
   through `qrdb backup create`, never a live `objstore` provider: their
   retrieval delays are measured in hours.
