@@ -18,6 +18,7 @@ import (
 	"log/slog"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,57 +27,106 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
+	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/rbac"
 	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
 // reservedCredentialSvc is a real credential service whose hosting program
-// keeps the names under "app-". It holds app-key and db.
+// keeps the names under "app-". It holds app-key and db, each with a copy from
+// an earlier layout that waits for a migration decision.
 func reservedCredentialSvc(t *testing.T) service.CredentialServicer {
 	t.Helper()
-	core, err := credentials.NewCredentialService(nil, nil, slog.New(slog.DiscardHandler), credentials.WithReservedPrefixes("app-"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{"app-key", "db"} {
-		if err := core.StoreCredential(context.Background(), name, []byte("v")); err != nil {
+	ctx := context.Background()
+	store := seal.NewMemoryBackend()
+	var core *credentials.CredentialService
+	// The second node finds the first one's records and keeps its own copies.
+	for _, value := range []string{"replicated", "kept"} {
+		legacy := seal.NewMemoryBackend()
+		for _, name := range []string{"app-key", "db"} {
+			if err := legacy.Put(ctx, "credentials/"+name, []byte(value)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var err error
+		core, err = credentials.NewCredentialService(&credentials.Config{Strategy: credentials.StrategyBarrier}, nil,
+			slog.New(slog.DiscardHandler), credentials.WithLegacyStore(legacy), credentials.WithReservedPrefixes("app-"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := core.BindStore(ctx, store); err != nil {
 			t.Fatal(err)
 		}
 	}
 	return service.NewCredentialService(core)
 }
 
-// reservedCredentialRequests is every credential method that takes a name,
-// with a request valid in all but its reserved name.
-func reservedCredentialRequests(name string) map[string]proto.Message {
-	return map[string]proto.Message{
-		"Store":                    &pb.CredentialStoreRequest{Name: name, Value: []byte("v")},
-		"Retrieve":                 &pb.CredentialRetrieveRequest{Name: name},
-		"Submit":                   &pb.CredentialSubmitRequest{Name: name, Value: []byte("v")},
-		"Delete":                   &pb.CredentialDeleteRequest{Name: name},
-		"Rotate":                   &pb.CredentialRotateRequest{Name: name, NewValue: []byte("v2")},
-		"RetrieveVersion":          &pb.CredentialRetrieveVersionRequest{Name: name, Version: 1},
-		"ListVersions":             &pb.CredentialListVersionsRequest{Name: name},
-		"GCExpired":                &pb.CredentialGCRequest{Name: name},
-		"SetRotationPolicy":        &pb.CredentialSetRotationPolicyRequest{Name: name, Enabled: true, Interval: "1h", RetainVersions: 1},
-		"RotationPolicy":           &pb.CredentialRotationPolicyRequest{Name: name},
-		"ResolveMigrationConflict": &pb.CredentialResolveMigrationConflictRequest{Name: name, Resolution: "discard"},
-		"SoftDelete":               &pb.CredentialSoftDeleteRequest{Name: name},
-		"Undelete":                 &pb.CredentialUndeleteRequest{Name: name},
-		"DestroyVersions":          &pb.CredentialDestroyVersionsRequest{Name: name},
-		"SetMetadata":              &pb.CredentialSetMetadataRequest{Name: name, Metadata: map[string]string{"k": "v"}},
-		"Describe":                 &pb.CredentialDescribeRequest{Name: name},
+// reservedNameAuth is an auth chain over the built-in roles that authenticates
+// every call as the returned caller, at first the system tenant's
+// administrator, who holds every credential permission.
+func reservedNameAuth(t *testing.T) (*authmw.AuthMiddleware, *authtest.FixedAuthenticator) {
+	t.Helper()
+	roles := authtest.BuiltInRoles(t, tenantid.System)
+	caller := authtest.NewFixedAuthenticator(authtest.AdminIdentity(tenantid.System, "root"))
+	return authmw.New(rbac.New(roles), authmw.WithRoleResolver(roles),
+		authmw.WithAuthenticator(caller), authmw.WithUserService(caller.Users())), caller
+}
+
+// reservedNameCall is one credential method that takes a name.
+type reservedNameCall struct {
+	method string
+	req    proto.Message
+}
+
+// reservedNameCalls is every credential method that takes a name, in an order
+// that succeeds as a whole on a credential with a migration conflict.
+func reservedNameCalls(name string) []reservedNameCall {
+	return []reservedNameCall{
+		{"ResolveMigrationConflict", &pb.CredentialResolveMigrationConflictRequest{Name: name, Resolution: "discard"}},
+		{"RetrieveVersion", &pb.CredentialRetrieveVersionRequest{Name: name, Version: 1}},
+		{"Submit", &pb.CredentialSubmitRequest{Name: name, Value: []byte("v")}},
+		{"Store", &pb.CredentialStoreRequest{Name: name, Value: []byte("v")}},
+		{"Rotate", &pb.CredentialRotateRequest{Name: name, NewValue: []byte("v2")}},
+		{"SetRotationPolicy", &pb.CredentialSetRotationPolicyRequest{Name: name, Enabled: true, Interval: "1h", RetainVersions: 1}},
+		{"RotationPolicy", &pb.CredentialRotationPolicyRequest{Name: name}},
+		{"GCExpired", &pb.CredentialGCRequest{Name: name}},
+		{"ListVersions", &pb.CredentialListVersionsRequest{Name: name}},
+		{"Retrieve", &pb.CredentialRetrieveRequest{Name: name}},
+		{"SetMetadata", &pb.CredentialSetMetadataRequest{Name: name, Metadata: map[string]string{"k": "v"}}},
+		{"Describe", &pb.CredentialDescribeRequest{Name: name}},
+		{"SoftDelete", &pb.CredentialSoftDeleteRequest{Name: name}},
+		{"Undelete", &pb.CredentialUndeleteRequest{Name: name}},
+		{"DestroyVersions", &pb.CredentialDestroyVersionsRequest{Name: name}},
+		{"Delete", &pb.CredentialDeleteRequest{Name: name}},
 	}
 }
 
-// TestReservedCredentialNames_Unix: over the Unix socket, every credential verb refuses
-// a name the hosting program keeps as a permission denial, whether or not the
-// name exists, and the list leaves it out. The server checks no permission,
-// so the refusal is the name's.
+// TestReservedCredentialNames_Unix: over the Unix socket, with authorization on, every
+// credential verb refuses a name the hosting program keeps to a caller who
+// holds every credential permission, as a permission denial that names the
+// reservation, whether or not the name exists. The same verbs serve that caller
+// on an ordinary name and refuse it to a caller without a role. The list leaves
+// the reserved name out.
 func TestReservedCredentialNames_Unix(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	client := credentialClientOverSocket(t, reservedCredentialSvc(t))
+	mw, caller := reservedNameAuth(t)
+	tlsCfg := selfSignedTLSConfig(t)
+	socket := tempSocketPath(t)
+	srv := NewServer(newMockKVService(), &mockAdminService{}, socket,
+		WithTLS(tlsCfg), WithCredentialService(reservedCredentialSvc(t)), WithAuthMiddleware(mw))
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(srv.Stop)
+	conn := dialUnixTLS(t, socket, tlsCfg)
+	t.Cleanup(func() { _ = conn.Close() })
+	client := pb.NewQRDBServiceClient(conn)
 	call := func(method string, req proto.Message) (proto.Message, error) {
 		out := reflect.ValueOf(client).MethodByName("Credential" + method).Call([]reflect.Value{
 			reflect.ValueOf(ctx), reflect.ValueOf(req),
@@ -85,10 +135,12 @@ func TestReservedCredentialNames_Unix(t *testing.T) {
 		reply, _ := out[0].Interface().(proto.Message)
 		return reply, err
 	}
+	const reserved = "is reserved for the hosting program"
 	for _, name := range []string{"app-key", "app-unknown"} {
-		for method, req := range reservedCredentialRequests(name) {
-			if _, err := call(method, req); status.Code(err) != codes.PermissionDenied {
-				t.Errorf("Credential%s(%q) = %v, want PermissionDenied", method, name, err)
+		for _, c := range reservedNameCalls(name) {
+			_, err := call(c.method, c.req)
+			if text := status.Convert(err).Message(); status.Code(err) != codes.PermissionDenied || !strings.Contains(text, name) || !strings.Contains(text, reserved) {
+				t.Errorf("Credential%s(%q) = %v, want PermissionDenied naming the reservation", c.method, name, err)
 			}
 		}
 	}
@@ -98,5 +150,18 @@ func TestReservedCredentialNames_Unix(t *testing.T) {
 	}
 	if names := reply.(*pb.CredentialListResponse).GetNames(); !slices.Equal(names, []string{"db"}) {
 		t.Errorf("list = %v, want only db", names)
+	}
+
+	caller.Set(&auth.Identity{Subject: "nobody", TenantID: tenantid.System})
+	for _, c := range reservedNameCalls("db") {
+		if _, err := call(c.method, c.req); status.Code(err) != codes.PermissionDenied || strings.Contains(err.Error(), reserved) {
+			t.Errorf("Credential%s without a role = %v, want PermissionDenied for the missing permission", c.method, err)
+		}
+	}
+	caller.Set(authtest.AdminIdentity(tenantid.System, "root"))
+	for _, c := range reservedNameCalls("db") {
+		if _, err := call(c.method, c.req); err != nil {
+			t.Errorf("Credential%s on an ordinary name = %v, want success", c.method, err)
+		}
 	}
 }
