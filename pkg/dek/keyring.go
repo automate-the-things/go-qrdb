@@ -45,7 +45,10 @@
 // configured key directory) by default; WithKeyWrapRegistry/
 // WithKeyWrapProvider install a go-xkms-registered hardware or cloud-KMS
 // provider instead, the identical composition shape backup's own
-// WithKeyWrapRegistry/WithKeyWrapProvider use. Each tenant's KEK key
+// WithKeyWrapRegistry/WithKeyWrapProvider use. WithProviderID("tenant")
+// selects the built-in provider that wraps under a random key of the tenant,
+// kept in the tenant's own store (tenant_wrap.go); a node chooses it when its
+// builder names no provider. Each tenant's KEK key
 // reference (keyRef) is tenant-scoped and configurable (WithKeyRef); it
 // defaults to the tenant ID itself. The record never stores a version's
 // plaintext key -- only its wrapped bytes, the provider ID that wrapped it
@@ -362,6 +365,9 @@ func NewKeyring(resolver StoreResolver, opts ...KeyringOption) (*Keyring, error)
 			return k.resolveSoftwareProvider()
 		})
 	}
+	if err := k.refuseTenantProvider(); err != nil {
+		return nil, err
+	}
 	if k.keyWrapExtra != nil {
 		if err := k.keyWrap.Register(k.keyWrapExtra.ProviderID(), func() (keywrap.Provider, error) {
 			return k.keyWrapExtra, nil
@@ -451,9 +457,9 @@ func (k *Keyring) wrapKey(ctx context.Context, tenantID string) (wrapped []byte,
 	}
 
 	providerID = k.providerID
-	keyRef = k.keyRefFunc(tenantID)
+	keyRef = k.keyRef(tenantID)
 
-	provider, err := keywrap.Lookup(k.keyWrap, providerID)
+	provider, err := k.provider(tenantID, providerID)
 	if err != nil {
 		return nil, "", "", wrapKeyWrapLookupError(err, tenantID, 0)
 	}
@@ -469,7 +475,7 @@ func (k *Keyring) wrapKey(ctx context.Context, tenantID string) (wrapped []byte,
 		return nil, "", "", &CryptoError{Op: "read key", Err: err}
 	}
 	if err := wrapErr; err != nil {
-		return nil, "", "", &KeyWrapFailedError{TenantID: tenantID, Err: err}
+		return nil, "", "", wrapCallError(err, tenantID, providerID, 0)
 	}
 	return wrapped, providerID, keyRef, nil
 }
@@ -480,13 +486,13 @@ func (k *Keyring) wrapKey(ctx context.Context, tenantID string) (wrapped []byte,
 // weaker cipher, the same guard service.BackupService.resolveDEK holds over
 // provider.Unwrap. The caller wipes the returned key once done.
 func (k *Keyring) unwrapKey(ctx context.Context, tenantID string, v *versionRecord) ([]byte, error) {
-	provider, err := keywrap.Lookup(k.keyWrap, v.ProviderID)
+	provider, err := k.provider(tenantID, v.ProviderID)
 	if err != nil {
 		return nil, wrapKeyWrapLookupError(err, tenantID, v.Version)
 	}
 	key, err := provider.Unwrap(ctx, v.KeyRef, v.WrappedKey)
 	if err != nil {
-		return nil, &KeyWrapFailedError{TenantID: tenantID, Version: v.Version, Err: err}
+		return nil, wrapCallError(err, tenantID, v.ProviderID, v.Version)
 	}
 	if len(key) != KeySize {
 		secure.Wipe(key)

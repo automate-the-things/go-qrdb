@@ -17,6 +17,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 
@@ -376,5 +378,63 @@ func TestBuildDEKService_AbsentKeepsTheTenantIDKeyRef(t *testing.T) {
 	}
 	if refs := kek.wrapRefs(); len(refs) != 0 {
 		t.Fatalf("a provider no option named wrapped keys: %q", refs)
+	}
+}
+
+func TestBuildDEKService_NoProviderNamedUsesTheTenantsKey(t *testing.T) {
+	other := &recordingKeyWrapProvider{id: "test-kek"}
+	for name, infra := range map[string]lifecycle.Infra{
+		"nothing supplied":                {},
+		"a provider supplied, none named": {KeyWrapProvider: other},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := dekNodeWith(t, infra).Versions[0]
+			if got.ProviderID != dek.TenantProviderID || got.KeyRef != "acme" {
+				t.Fatalf("version 1 wrapped under %q/%q, want %s/acme", got.ProviderID, got.KeyRef, dek.TenantProviderID)
+			}
+		})
+	}
+	if refs := other.wrapRefs(); len(refs) != 0 {
+		t.Fatalf("a provider no option named wrapped keys: %q", refs)
+	}
+}
+
+func TestBuildDEKService_KeyDirNamesTheSoftwareProvider(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "acme"), bytes.Repeat([]byte{7}, 32), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	got := dekNodeWith(t, lifecycle.Infra{DEKKeyDir: dir}).Versions[0]
+	if got.ProviderID != keywrap.SoftwareProviderID || got.KeyRef != "acme" {
+		t.Fatalf("version 1 wrapped under %q/%q, want %s/acme", got.ProviderID, got.KeyRef, keywrap.SoftwareProviderID)
+	}
+}
+
+// TestBuildDEKService_NamingSoftwareWithoutADirectoryIsRefused covers the two
+// ways a node asks for the software provider and gives it no key files.
+func TestBuildDEKService_NamingSoftwareWithoutADirectoryIsRefused(t *testing.T) {
+	for name, infra := range map[string]lifecycle.Infra{
+		"provider ID":   {DEKProviderID: keywrap.SoftwareProviderID},
+		"key reference": {DEKKeyRef: func(id string) string { return id }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			host := newLocalHost()
+			defer func() { _ = host.Close() }()
+			hub := watch.NewHub()
+			defer hub.Close()
+			infra.Host, infra.WatchHub, infra.DataDir = host, hub, t.TempDir()
+			node, err := lifecycle.BuildServices(context.Background(), infra)
+			if err != nil {
+				t.Fatalf("BuildServices: %v", err)
+			}
+			defer func() { _ = node.Stop(context.Background()) }()
+			ctx := context.Background()
+			if _, err := node.Tenant.CreateTenant(ctx, "acme", "acme", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
+				t.Fatalf("CreateTenant: %v", err)
+			}
+			if _, err := node.DEK.Encrypt(tenant.WithTenantID(ctx, "acme"), "", "", []byte("x"), nil); !errors.Is(err, dek.ErrKeyDirNotConfigured) {
+				t.Fatalf("Encrypt = %v, want ErrKeyDirNotConfigured", err)
+			}
+		})
 	}
 }

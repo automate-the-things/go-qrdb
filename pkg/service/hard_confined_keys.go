@@ -19,6 +19,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/internal/holds"
 	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/dek"
 )
 
 // hardConfinedPrefixes are "__sys:cluster_ca/" and "__sys:cert_ca/", the
@@ -169,6 +170,11 @@ var hardConfinedMaterialPrefixes = []string{
 // KV would lift another source's hold, and one forged would take a target out
 // of service, so the whole prefix is refused. holds.Store reaches it through
 // the node's own store, never through the embedded decorators.
+//
+// dek.WrappingKeyStoreKey holds the key that wraps a tenant's data keys where
+// the node names no provider: reading it would hand out key material, and
+// replacing or deleting it would leave every key it wraps unusable. The
+// keyring reaches it through the tenant's resolved store.
 var hardConfinedWholePrefixes = []string{
 	InternalKeyPrefixSystem + "credentials/",
 	credentials.MigrationClaimPrefix,
@@ -189,6 +195,7 @@ var hardConfinedWholePrefixes = []string{
 	database.RootClaimKeyPrefix,
 	database.RootClaimIndexedPrefix,
 	holds.KeyPrefix,
+	dek.WrappingKeyStoreKey,
 }
 
 // These duplicate pkg/database's unexported catalogExtensionPrefix,
@@ -272,7 +279,9 @@ func isHardConfinedKey(key string) bool {
 // isHardConfinedWholeKey reports whether key lies under one of
 // hardConfinedWholePrefixes, whatever its suffix.
 func isHardConfinedWholeKey(key string) bool {
-	return hardConfinedWholePrefix(key) != ""
+	// A prefix tenant's store is its namespace of the shared store, so its
+	// wrapping key is stored there under the tenant's own prefix.
+	return hardConfinedWholePrefix(key) != "" || strings.HasSuffix(key, "/"+dek.WrappingKeyStoreKey)
 }
 
 // hardConfinedWholePrefix returns the entry of hardConfinedWholePrefixes

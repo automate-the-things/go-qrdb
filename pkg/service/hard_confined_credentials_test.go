@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
+	"github.com/jeremyhahn/go-qrdb/pkg/dek"
 	"github.com/jeremyhahn/go-qrdb/pkg/kv"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 )
@@ -307,6 +308,38 @@ func TestHardConfinedKeys_TheCredentialKeyringIsConfinedWhole(t *testing.T) {
 	}
 	requireConfinedWhole(t, root, root+"data")
 	requireConfinedWhole(t, root, root+"software-kek")
+}
+
+func TestHardConfinedKeys_TheTenantWrappingKeyIsConfined(t *testing.T) {
+	root := InternalKeyPrefixSystem + "dek/wrapping-key"
+	if dek.WrappingKeyStoreKey != root {
+		t.Fatalf("WrappingKeyStoreKey = %q, want %q", dek.WrappingKeyStoreKey, root)
+	}
+	requireConfinedWhole(t, root, root)
+
+	// A prefix tenant's record sits under the tenant's namespace.
+	ctx := context.Background()
+	key := "acme/" + root
+	fake := newFakeKV()
+	fake.store[key] = []byte("key")
+	confined := NewHardConfinedKV(fake)
+	if _, err := confined.Get(ctx, key); err == nil {
+		t.Fatalf("Get(%q) succeeded, want a refusal", key)
+	} else {
+		assertHardConfinedError(t, err)
+	}
+	if err := confined.Put(ctx, key, []byte("replaced")); err == nil {
+		t.Fatalf("Put(%q) succeeded, want a refusal", key)
+	} else {
+		assertHardConfinedError(t, err)
+	}
+	pairs, err := confined.Scan(ctx, "acme/")
+	if err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+	if _, ok := pairs[key]; ok {
+		t.Fatalf("Scan returned %q", key)
+	}
 }
 
 // requireConfinedWhole asserts key, a record under root, is refused to the

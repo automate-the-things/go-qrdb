@@ -20,7 +20,6 @@ import (
 	"encoding/json"
 	"unicode/utf8"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 )
 
@@ -115,7 +114,7 @@ func rewrapTarget(tenantID, keyName string, version uint64, rec *keyringRecord) 
 // provider is called: JSON replaces bytes that are not UTF-8, so the stored
 // reference would no longer be the one the key was wrapped under.
 func (k *Keyring) replaceWrapping(ctx context.Context, tenantID string, v *versionRecord) error {
-	keyRef := k.keyRefFunc(tenantID)
+	keyRef := k.keyRef(tenantID)
 	var reason string
 	switch {
 	case keyRef == "":
@@ -133,13 +132,13 @@ func (k *Keyring) replaceWrapping(ctx context.Context, tenantID string, v *versi
 		return err
 	}
 	defer secure.Wipe(key)
-	provider, err := keywrap.Lookup(k.keyWrap, k.providerID)
+	provider, err := k.provider(tenantID, k.providerID)
 	if err != nil {
 		return wrapKeyWrapLookupError(err, tenantID, v.Version)
 	}
 	wrapped, err := provider.Wrap(ctx, keyRef, key)
 	if err != nil {
-		return &KeyWrapFailedError{TenantID: tenantID, Version: v.Version, Err: err}
+		return wrapCallError(err, tenantID, k.providerID, v.Version)
 	}
 	// This overwrites the only copy of the key, so a provider that returns
 	// nothing must not be recorded.
