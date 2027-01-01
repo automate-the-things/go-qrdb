@@ -206,7 +206,7 @@ func TestReporter_Cipher_NamedWithParametersAndClass(t *testing.T) {
 		require.NoError(t, b.Initialize(t.Context(), seal.Credentials{}))
 		got := barrierOf(t, r)
 		requireCipher(t, b, got, true)
-		id, limit, ok := node.CipherParameters()
+		id, limit, ok := node.CipherParameters(t.Context())
 		require.True(t, ok)
 		require.Equal(t, []protection.Algorithm{dataKeyDerivation, aead(id, limit)}, got.SealAlgorithms)
 	})
@@ -236,7 +236,7 @@ func TestReporter_Cipher_NamedWithParametersAndClass(t *testing.T) {
 		f := newFixture(t)
 		f.reporter.Barriers = f.registry
 		got := f.report(f.create(t, tenant.IsolationPrefix), t)
-		id, limit, ok := f.node.CipherParameters()
+		id, limit, ok := f.node.CipherParameters(t.Context())
 		require.True(t, ok)
 		want := aead(id, limit)
 		require.Equal(t, &want, got.Cipher)
@@ -260,5 +260,12 @@ func TestReporter_Cipher_NamedWithParametersAndClass(t *testing.T) {
 		r.Barriers = failingBarriers{registry, failed}
 		_, err := r.TenantStore(t.Context(), acme)
 		require.ErrorIs(t, err, failed)
+
+		live.strategy = ""
+		r.Tenants, r.Barriers = live, registry
+		ended, cancel := context.WithCancel(t.Context())
+		cancel()
+		_, err = r.TenantStore(ended, acme)
+		require.ErrorIs(t, err, context.Canceled, "what was not read is not reported as unknown")
 	})
 }

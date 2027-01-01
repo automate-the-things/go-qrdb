@@ -14,6 +14,7 @@
 package protection
 
 import (
+	"context"
 	"errors"
 	"strconv"
 
@@ -106,8 +107,10 @@ type barrierLookup interface {
 // addAlgorithms states in out the algorithms of the barrier out describes:
 // tenantID's own, or the node barrier for an empty tenantID. It states none
 // for a barrier this node does not have, and none when the barrier's strategy
-// is no longer the one out names: a change of strategy landed in between.
-func (r *Reporter) addAlgorithms(out *BarrierProtection, tenantID string) error {
+// is no longer the one out names: a change of strategy landed in between. A
+// ctx that ends under the reads is an error, not a report that leaves out what
+// was not read.
+func (r *Reporter) addAlgorithms(ctx context.Context, out *BarrierProtection, tenantID string) error {
 	if r.Barriers == nil {
 		return nil
 	}
@@ -126,18 +129,18 @@ func (r *Reporter) addAlgorithms(out *BarrierProtection, tenantID string) error 
 	if barrier.Status().Strategy != out.Strategy {
 		return nil
 	}
-	if data := dataAlgorithms(barrier); data != nil {
+	if data := dataAlgorithms(ctx, barrier); data != nil {
 		out.Cipher, out.KeyDerivation = &data[0], &data[1]
 	}
-	out.SealAlgorithms = sealAlgorithms(barrier, node, out.Strategy)
-	return nil
+	out.SealAlgorithms = sealAlgorithms(ctx, barrier, node, out.Strategy)
+	return ctx.Err()
 }
 
 // dataAlgorithms is the cipher barrier encrypts new values with, then the
 // function that derives the cipher's key from the barrier's root key; nil
 // when the barrier names no cipher of its own.
-func dataAlgorithms(barrier *seal.StorageBarrier) []Algorithm {
-	id, messageLimit, ok := barrier.CipherParameters()
+func dataAlgorithms(ctx context.Context, barrier *seal.StorageBarrier) []Algorithm {
+	id, messageLimit, ok := barrier.CipherParameters(ctx)
 	if !ok {
 		return nil
 	}
@@ -155,7 +158,7 @@ func dataAlgorithms(barrier *seal.StorageBarrier) []Algorithm {
 // they are applied when it opens. It is nil for a strategy go-qrdb does not
 // implement, whose algorithms it does not know, and until this process has
 // loaded the sealed root key: what is configured may not be what sealed it.
-func sealAlgorithms(barrier, node *seal.StorageBarrier, strategy seal.StrategyID) []Algorithm {
+func sealAlgorithms(ctx context.Context, barrier, node *seal.StorageBarrier, strategy seal.StrategyID) []Algorithm {
 	sealed := barrier.EpochBarrier().SealedRootKeyData()
 	if sealed == nil {
 		return nil
@@ -174,7 +177,7 @@ func sealAlgorithms(barrier, node *seal.StorageBarrier, strategy seal.StrategyID
 		return []Algorithm{split, cipherAlgorithm(seal.AlgAES256GCM)}
 	case seal.StrategySystemBarrier:
 		// The node barrier encrypts the root key as it does any value.
-		data := dataAlgorithms(node)
+		data := dataAlgorithms(ctx, node)
 		if data == nil {
 			return nil
 		}

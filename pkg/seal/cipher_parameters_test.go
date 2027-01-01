@@ -41,6 +41,17 @@ type passThrough struct{}
 func (passThrough) Encrypt(p []byte) ([]byte, error) { return p, nil }
 func (passThrough) Decrypt(c []byte) ([]byte, error) { return c, nil }
 
+// heedfulBackend refuses a read whose context has ended, as a backend that
+// reads from a device or the network does.
+type heedfulBackend struct{ seal.StorageBackend }
+
+func (h heedfulBackend) Get(ctx context.Context, path string) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return h.StorageBackend.Get(ctx, path)
+}
+
 // TestStorageBarrier_CipherParameters: the barrier states the cipher it
 // encrypts with, the one its persisted root-key record names, and its message
 // limit, and states none when it encrypts with no cipher it can name.
@@ -69,7 +80,7 @@ func TestStorageBarrier_CipherParameters(t *testing.T) {
 		require.NoError(t, err)
 		var record seal.SealedRootKey
 		require.NoError(t, json.Unmarshal(blob, &record))
-		algorithm, messages, ok := b.CipherParameters()
+		algorithm, messages, ok := b.CipherParameters(t.Context())
 		require.True(t, ok)
 		require.True(t, algorithm.Valid())
 		require.EqualValues(t, record.Algorithm, algorithm)
@@ -77,7 +88,7 @@ func TestStorageBarrier_CipherParameters(t *testing.T) {
 	}
 	statesNone := func(t *testing.T, b *seal.StorageBarrier) {
 		t.Helper()
-		algorithm, messages, ok := b.CipherParameters()
+		algorithm, messages, ok := b.CipherParameters(t.Context())
 		require.False(t, ok)
 		require.Zero(t, algorithm)
 		require.Zero(t, messages)
@@ -115,6 +126,17 @@ func TestStorageBarrier_CipherParameters(t *testing.T) {
 		}
 		require.NoError(t, store.Delete(t.Context(), cipherRootKeyPath))
 		statesNone(t, b)
+	})
+	t.Run("sealed, read under the caller's context", func(t *testing.T) {
+		store := heedfulBackend{seal.NewMemoryBackend()}
+		b := open(t, store, 0, seal.NewDeferredSoftwareStrategy())
+		require.NoError(t, b.Initialize(t.Context(), creds(t)))
+		require.NoError(t, b.Seal())
+		states(t, b, store, 1<<32)
+		ended, cancel := context.WithCancel(t.Context())
+		cancel()
+		_, _, ok := b.CipherParameters(ended)
+		require.False(t, ok)
 	})
 	t.Run("a configured message limit", func(t *testing.T) {
 		store := seal.NewMemoryBackend()
