@@ -94,7 +94,7 @@ func boundQuota(t *testing.T, tenants tenant.TenantServicer) *identityQuota {
 	return q
 }
 
-func holds(n int64) func(context.Context) (int64, error) {
+func holding(n int64) func(context.Context) (int64, error) {
 	return func(context.Context) (int64, error) { return n, nil }
 }
 
@@ -123,14 +123,14 @@ func TestIdentityQuota_UnmeteredWithoutAQuotaProvider(t *testing.T) {
 func TestIdentityQuota_ReserveCountsWhatTheTenantHolds(t *testing.T) {
 	tenants := newMeteredTenants(quota.Quotas{MaxUsers: 3})
 	q := boundQuota(t, tenants)
-	if err := q.Reserve(context.Background(), "acme", quota.ResourceUsers, holds(2)); err != nil {
+	if err := q.Reserve(context.Background(), "acme", quota.ResourceUsers, holding(2)); err != nil {
 		t.Fatalf("Reserve below the limit: %v", err)
 	}
 	if got := tenants.usage[quota.ResourceUsers]; got != 3 {
 		t.Fatalf("usage = %d, want 3", got)
 	}
 	var exceeded *quota.ExceededError
-	err := q.Reserve(context.Background(), "acme", quota.ResourceUsers, holds(3))
+	err := q.Reserve(context.Background(), "acme", quota.ResourceUsers, holding(3))
 	if !errors.As(err, &exceeded) || exceeded.Current != 3 || exceeded.Limit != 3 {
 		t.Fatalf("Reserve at the limit = %v, want a *quota.ExceededError for 3 of 3", err)
 	}
@@ -144,7 +144,7 @@ func TestIdentityQuota_ReserveCountsWhatTheTenantHolds(t *testing.T) {
 func TestIdentityQuota_LosingTheSwapIsTheQuotaRefusal(t *testing.T) {
 	tenants := newMeteredTenants(quota.Quotas{MaxRoles: 5})
 	tenants.incrementErr = &tenant.QuotaExceededError{TenantID: "acme", Resource: "roles", Current: 5, Delta: 1, Limit: 5}
-	err := boundQuota(t, tenants).Reserve(context.Background(), "acme", quota.ResourceRoles, holds(4))
+	err := boundQuota(t, tenants).Reserve(context.Background(), "acme", quota.ResourceRoles, holding(4))
 	var exceeded *quota.ExceededError
 	if !errors.As(err, &exceeded) {
 		t.Fatalf("Reserve = %v, want a *quota.ExceededError", err)
@@ -171,11 +171,11 @@ func TestIdentityQuota_StoreFailures(t *testing.T) {
 			tenants := newMeteredTenants(quota.Quotas{MaxUsers: 5})
 			q := boundQuota(t, tenants)
 			tc.fail(tenants, errStore)
-			if err := q.Reserve(context.Background(), "acme", quota.ResourceUsers, holds(0)); !errors.Is(err, errStore) {
+			if err := q.Reserve(context.Background(), "acme", quota.ResourceUsers, holding(0)); !errors.Is(err, errStore) {
 				t.Fatalf("Reserve = %v, want the store failure", err)
 			}
 			tc.fail(tenants, tenant.ErrTenantNotFound)
-			if err := q.Reserve(context.Background(), "acme", quota.ResourceUsers, holds(0)); err != nil {
+			if err := q.Reserve(context.Background(), "acme", quota.ResourceUsers, holding(0)); err != nil {
 				t.Fatalf("Reserve without a tenant record = %v, want nil", err)
 			}
 			if got := tenants.usage[quota.ResourceUsers]; got != 0 {
@@ -189,7 +189,7 @@ func TestIdentityQuota_ReleaseOutlivesACancelledCaller(t *testing.T) {
 	tenants := newMeteredTenants(quota.Quotas{MaxUsers: 1})
 	q := boundQuota(t, tenants)
 	ctx, cancel := context.WithCancel(context.Background())
-	if err := q.Reserve(ctx, "acme", quota.ResourceUsers, holds(0)); err != nil {
+	if err := q.Reserve(ctx, "acme", quota.ResourceUsers, holding(0)); err != nil {
 		t.Fatalf("Reserve: %v", err)
 	}
 	cancel()
