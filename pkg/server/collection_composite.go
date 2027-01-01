@@ -200,10 +200,7 @@ func newCollectionMeter(tenantSvc tenant.TenantServicer, held func(ctx context.C
 	if !ok {
 		return nil
 	}
-	provider, ok := tenantSvc.(quota.QuotaProvider)
-	if !ok {
-		provider = tenantRecordQuotas{svc: tenantSvc}
-	}
+	provider := tenant.QuotasOf(tenantSvc)
 	checker, err := quota.NewService(provider, nil)
 	if err != nil {
 		return nil
