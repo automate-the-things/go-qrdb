@@ -34,11 +34,16 @@ type backendHolder struct {
 type Database struct {
 	config atomic.Pointer[DatabaseConfig]
 
-	// settingsUpdates counts the protocol and SQL settings updates in
-	// progress on this node: each has set config and may not have written the
-	// catalog record yet, so the record may still hold the setting it
-	// replaces and is not adopted meanwhile (Manager.adoptRecord).
-	settingsUpdates atomic.Int32
+	// settingsMu makes settleSettings one step: its check of settledAt, the
+	// adoption and the new settledAt. It is held for that alone, never over
+	// a catalog call or an EtcdObserver.
+	settingsMu sync.Mutex
+
+	// settledAt is the manager's settings clock when the protocol and SQL
+	// settings were last taken from, or found equal to, a catalog record. A
+	// record whose read began before it may be older than that one. Guarded
+	// by settingsMu once the database is published.
+	settledAt uint64
 
 	// activeBackend is the Backend actually used for data operations. It
 	// starts identical to rawBackend and is later replaced (never mutated
@@ -407,16 +412,28 @@ func (d *Database) SQLConfig() *SQLConfig {
 	return d.config.Load().SQL
 }
 
-// updateSQL atomically replaces the SQL settings.
-func (d *Database) updateSQL(sqlCfg *SQLConfig) {
-	for {
-		old := d.config.Load()
-		updated := *old
-		updated.SQL = sqlCfg
-		if d.config.CompareAndSwap(old, &updated) {
-			return
+// settleSettings makes the database's protocol and SQL settings those of a
+// catalog record whose read (or write) began when clock stood at readAt, and
+// reports whether the etcd setting changed. When they differ and another
+// record was settled since readAt, nothing orders the two: that one may be the
+// newer, so nothing is changed and stale is true, for the caller to read the
+// record again. The settings settle in the order of the record's versions this
+// way, whichever of a follow, a lookup, a list or an update carries them.
+func (d *Database) settleSettings(clock *atomic.Uint64, readAt uint64, protocol ProtocolConfig, sqlCfg *SQLConfig) (etcdChanged, stale bool) {
+	d.settingsMu.Lock()
+	defer d.settingsMu.Unlock()
+	if readAt < d.settledAt {
+		if cur := d.config.Load(); !sameProtocol(cur.Protocol, protocol) || !sameSQL(cur.SQL, sqlCfg) {
+			return false, true
 		}
 	}
+	for adopted := false; !adopted; {
+		// Not adopted: a change of another kind replaced the configuration
+		// just now, and the settings are put into that one.
+		adopted, etcdChanged = d.adoptSettings(d.config.Load(), protocol, sqlCfg)
+	}
+	d.settledAt = clock.Add(1)
+	return etcdChanged, false
 }
 
 // hasSettings reports whether the database already applies the given protocol
@@ -428,11 +445,11 @@ func (d *Database) hasSettings(protocol ProtocolConfig, sqlCfg *SQLConfig) bool 
 
 // adoptSettings makes the database's protocol and SQL settings those of its
 // catalog record, which a settings update through another node rewrites
-// without touching this node's entry. old is the configuration the entry held
-// before the record was read: if it has been replaced since, the record may
-// be older than what replaced it, and nothing is adopted (adopted false). An
-// entry already holding the settings is left as it is. etcdChanged reports
-// whether the etcd setting changed, for the listener to follow it.
+// without touching this node's entry. old is the configuration they are put
+// into: if it has been replaced meanwhile, nothing is adopted (adopted false).
+// An entry already holding the settings is left as it is. etcdChanged reports
+// whether the etcd setting changed, for the listener to follow it. Only
+// settleSettings calls it on a published database, which orders the records.
 func (d *Database) adoptSettings(old *DatabaseConfig, protocol ProtocolConfig, sqlCfg *SQLConfig) (adopted, etcdChanged bool) {
 	if sameProtocol(old.Protocol, protocol) && sameSQL(old.SQL, sqlCfg) {
 		return d.config.Load() == old, false
