@@ -155,7 +155,23 @@ the index with every record in it, or is refused, leaving the index as it was,
 if duplicates remain.
 
 **A write was rejected with a uniqueness error.** That is the unique index doing
-its job. It refuses the write rather than overwriting the other record.
+its job. It refuses the write rather than overwriting the other record. This
+holds for every put and swap, through the key-value and the MVCC API, with a
+lease or without. On a standalone node it holds at once; in a cluster, once the
+cluster feature `indexed-writes` is active, which happens when every member runs
+a release that has it.
+
+**An index created before `indexed-writes` was active misses records or returns
+old ones.** From then on each write of a key moves that key's own entries, and a
+value that is not a JSON object removes them. No write rebuilds an index: the
+entries it already had stay as they are. To bring an index in line with its
+records:
+
+- A unique index: issue the same create again. If the index may have left a
+  record out, it is rebuilt from the stored records, or refused if duplicates
+  remain.
+- Any other index, or a unique one that still answers wrongly: drop it and
+  create it again. It is built from the stored records.
 
 **A query against an index name returns "not found".** The name is wrong — most
 often the database or entity prefix is missing. It is a hard error rather than a

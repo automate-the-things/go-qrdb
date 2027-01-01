@@ -147,6 +147,7 @@ The cluster engine and database system for every project in the stack: embedded,
 - **firstboot-seed** — first boot applies a signed seed exactly once, all or nothing, verified through an injected seam — [#2204](../../issues/2204), [docs/firstboot-seed/](docs/firstboot-seed/) — done
 - **feature-withdraw** — an operator withdraws a prepared, not yet activated cluster feature — [#2123](../../issues/2123), [#2124](../../issues/2124) — done
 - **secret-resolution-status** — `ConfigProcessor.Process` reports a per-reference outcome (path, resolved, error) and never a value; consumer go-quicbaas — [#2559](../../issues/2559), [docs/credentials/](docs/credentials/) — done
+- **indexed-writes** — a put or delete of one key moves its index entries in the same commit, through the KV and the MVCC service, with or without a lease — [#3421](../../issues/3421), [docs/secondary-indexes/](docs/secondary-indexes/) — done
 
 ## Now
 
@@ -223,7 +224,6 @@ The cluster engine and database system for every project in the stack: embedded,
 - **sdk-rag-stored-keys** — sdk/go exports the keys and vector IDs a RAG document is stored under; consumer go-quicbaas — [#2802](../../issues/2802), [docs/rag/](docs/rag/) — open
 - **tenant-object-storage** — the tenant object API over go-objstore: objects, buckets, multipart, tags and rules, create-only writes, versions and a retention floor, one catalog and one policy set per tenant in the tenant's own store, bytes sealed under the tenant's data keys unless the tenant turns encryption off — [#2745](../../issues/2745) — open
 - **dao-guarded-unit-of-work** — a DAO unit of work carries guarded create, swap and delete — [#2568](../../issues/2568), [docs/transactions/](docs/transactions/) — open
-- **indexed-writes** — a put or delete of one key moves its index entries in the same commit, through the KV and the MVCC service, with or without a lease — [#3421](../../issues/3421), [docs/plans/3421.md](docs/plans/3421.md) — open
 - **index-key-order** — text index entries are stored in value order — [#2569](../../issues/2569), [docs/secondary-indexes/](docs/secondary-indexes/) — open
 - **barrier-unseal-backend-pin** — the unseal request carries a backend PIN for the program that embeds the node, handed over once the barrier is open; consumer go-xkms — [#3296](../../issues/3296), [docs/barrier-seal/](docs/barrier-seal/) — open
 - **iam-endorsement-enabled** — a per-tenant IAM setting `enrollment.endorsement_enabled`, false by default, beside `enrollment.ek_required`; consumer go-xkms — [#3295](../../issues/3295), [docs/identity-rbac/](docs/identity-rbac/) — open

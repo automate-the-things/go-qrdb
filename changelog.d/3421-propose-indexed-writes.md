@@ -1,0 +1,4 @@
+Changed:
+
+- **A put, swap or delete of one key moves its secondary-index entries in the same commit (#3421).** This holds through the KV and the MVCC service, with or without a lease, on `pebble` and `mvcc`. A put or swap that takes a value a unique index holds for another key is refused as a conflict and writes nothing: no record, no index entry, no lease binding. A value that is not a JSON object, or lacks the indexed field, releases the entries of the value it replaces. In a cluster this holds once the new cluster feature `indexed-writes` is active, and at once on a standalone or embedded node.
+- **An activated `indexed-writes` feature refuses an older binary (#3421).** Once it is active, a member whose release does not have the feature can no longer join or start in the cluster. An index from before then keeps the entries it has; `docs/secondary-indexes/user.md` says how to rebuild one.

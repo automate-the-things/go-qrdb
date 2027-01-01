@@ -169,9 +169,9 @@ Three constructors give you one:
 | `server.NewServiceKVStore(kv, index, txn)` (package `sdk/go/server`) | you run a node and want the DAO over its services, `n.Services().KV`, `.Index` and `.Transaction` | single-field and unique indexes. Compound definitions are refused with `sdk.ErrKVIndexUnsupported`: the query builder (`Find().Where(...)`) answers compound-field lookups by scanning, and a named compound-index query (`QueryByCompoundIndex`) returns that error | yes: `PutAllIfAllUnchanged` applies a batch all-or-nothing, so `NewDAOTransactional` and `sdk.NewDAOUnitOfWork` work over it |
 | `client.KVStore()`, or `sdk.NewKVStoreAdapter(client.KV(), client.Index())` (which returns `(sdk.KVStore, error)`) | your code talks to a node through a client (`n.Client()` or a remote transport), with authorization on every call | the node's single-field and unique indexes, through the client; a named compound-index query returns `sdk.ErrKVIndexUnsupported`, as on the service store | yes: `PutAllIfAllUnchanged` sends the batch to the node as one guarded transaction, all-or-nothing (`kvstore_adapter_guarded_batch_test.go`), so `NewDAOTransactional` and `sdk.NewDAOUnitOfWork` work over it |
 
-On the service and client stores a plain non-JSON overwrite keeps the record's
-old index entries until the owner rules on a versioned plain-put op, so store
-JSON objects through a DAO.
+On the service and client stores a non-JSON or field-less overwrite removes the
+record's old index entries too. A standalone node does so at once; a clustered
+node once the cluster feature `indexed-writes` is active on its group.
 
 The embedded store refuses to index a nested entity type (an entity type
 containing `/`) with `sdk.ErrKVIndexUnsupported`, so a DAO over it scans for
