@@ -316,6 +316,42 @@ func (e *ConcurrentUpdateError) Error() string {
 // Is matches ErrConcurrentUpdate.
 func (e *ConcurrentUpdateError) Is(target error) bool { return target == ErrConcurrentUpdate }
 
+// InvalidReservationError is returned for a call that names no resource or no
+// amount to reserve for it. Field is the part that is wrong, and its value is
+// not repeated.
+type InvalidReservationError struct {
+	Field  string
+	Reason string
+}
+
+func (e *InvalidReservationError) Error() string {
+	return "tenant: invalid reservation: " + e.Field + ": " + e.Reason
+}
+
+// TooManyReservationsError is returned by Reserve for a tenant that has as
+// many open reservations as it may. One fewer is open as soon as a create of
+// the tenant commits or releases its own.
+type TooManyReservationsError struct {
+	TenantID string
+	Limit    int
+}
+
+func (e *TooManyReservationsError) Error() string {
+	return "tenant: " + strconv.Quote(e.TenantID) + " has " + strconv.Itoa(e.Limit) + " open reservations, the most there may be"
+}
+
+// ReservationLapsedError is returned by Commit for a reservation that was
+// given back: it was past its time, and the resource did not exist then.
+type ReservationLapsedError struct {
+	TenantID string
+	Holder   ReservationHolder
+}
+
+func (e *ReservationLapsedError) Error() string {
+	return "tenant: the reservation of " + e.Holder.Kind + " " + strconv.Quote(e.Holder.ID) +
+		" in " + strconv.Quote(e.TenantID) + " has lapsed"
+}
+
 // StoreError is returned when a storage operation fails within the
 // tenant service.
 //
