@@ -1241,6 +1241,17 @@ share the last slot, and a drop frees its slot. A node without a seal enforces
 the limits set on the tenant; it reads no `default_quotas`, and a limit the
 tenant does not set is unlimited there.
 
+`MaxCertificates` bounds the certificates in force. `IssueClientCert` counts
+the tenant's own certificate records that are neither revoked nor expired at
+each issue and adds what the layers above count under `certificates`, so a
+certificate that expires frees its place without a write. At the limit the
+issue is refused with `*quota.ExceededError` before the CA is touched, and
+nothing is written. The certificate record is written together with
+`__sys:cert_ca/<tenant>/issued`, the serial recorded last, and only while that
+is unchanged since the count: of two concurrent issues one counts the other.
+The first certificate of a tenant that is still being created is its first
+administrator's; it counts and is never refused.
+
 The record also holds the values of the layers above go-qrdb by dimension name:
 `Quotas.Layers` and `Entitlements.Layers` (`TenantQuotas` field 18,
 `TenantEntitlements` field 9), and the use of each in `Quotas.CurrentLayers`,
