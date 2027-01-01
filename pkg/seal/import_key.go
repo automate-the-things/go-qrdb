@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"slices"
 	"time"
 )
 
@@ -37,6 +38,12 @@ func (b *StorageBarrier) ExportSealedBlob(ctx context.Context) ([]byte, error) {
 		return nil, err
 	}
 	return blob, nil
+}
+
+// hasEpochKeying reports whether record has what an unseal derives the epoch
+// keys from: an epoch, its 32-byte salt, and the epoch among the known ones.
+func hasEpochKeying(record *SealedRootKey) bool {
+	return record.Epoch != 0 && len(record.Salt) == 32 && slices.Contains(record.KnownEpochs, record.Epoch)
 }
 
 // ImportSealedBlob initializes this replica barrier with a portable sealed
@@ -64,17 +71,7 @@ func (b *StorageBarrier) ImportSealedBlob(ctx context.Context, blob []byte) erro
 	if err := json.Unmarshal(blob, &sealed); err != nil {
 		return ErrImportSealedBlobInvalid
 	}
-	if sealed.Epoch == 0 || len(sealed.Salt) != 32 {
-		return ErrImportSealedBlobInvalid
-	}
-	epochFound := false
-	for _, ep := range sealed.KnownEpochs {
-		if ep == sealed.Epoch {
-			epochFound = true
-			break
-		}
-	}
-	if !epochFound {
+	if !hasEpochKeying(&sealed) {
 		return ErrImportSealedBlobInvalid
 	}
 	if sealed.Strategy == StrategyShamir {
