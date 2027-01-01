@@ -167,6 +167,29 @@ func TestHoldMode(t *testing.T) {
 	})
 }
 
+// The mode put back is the whole mode, with a bit beyond the permissions.
+func TestHoldMode_PutsBackASpecialBit(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "dir")
+	require.NoError(t, os.Mkdir(dir, 0o700))
+	require.NoError(t, os.Chmod(dir, 0o700|os.ModeSticky))
+	mode := func() os.FileMode {
+		info, err := os.Lstat(dir)
+		require.NoError(t, err)
+		return info.Mode()
+	}
+	want := os.ModeDir | os.ModeSticky | 0o700
+	require.Equal(t, want, mode())
+
+	release := HoldMode(t, root, "dir", 0o500)
+	require.Equal(t, os.FileMode(0o500), mode().Perm())
+	release()
+	require.Equal(t, want, mode(), "after release")
+
+	t.Run("to the end of the test", func(t *testing.T) { HoldMode(t, root, "dir", 0o500) })
+	require.Equal(t, want, mode(), "after the end of the test")
+}
+
 // A link in the middle of a name that leads out of the root is refused, and
 // what it leads to stays as it was.
 func TestLinkOutOfTheRootIsRefused(t *testing.T) {

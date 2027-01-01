@@ -95,8 +95,8 @@ func Rename(root, oldName, newName string) error {
 }
 
 // HoldMode sets the permission bits of the directory name in root to mode until
-// release is called or the test ends, then puts back the bits it had. The name
-// "." is root itself. It holds the directory, not its name, so the directory
+// release is called or the test ends, then puts back the mode it had, with its
+// setuid, setgid and sticky bits. The name "." is root itself. It holds the directory, not its name, so the directory
 // may be moved or removed meanwhile.
 func HoldMode(t testing.TB, root, name string, mode os.FileMode) (release func()) {
 	t.Helper()
@@ -124,7 +124,7 @@ func HoldMode(t testing.TB, root, name string, mode os.FileMode) (release func()
 			return
 		}
 		released = true
-		if err := errors.Join(held.Chmod(before.Mode().Perm()), held.Close()); err != nil {
+		if err := errors.Join(held.Chmod(before.Mode()), held.Close()); err != nil {
 			t.Errorf("put back the mode of %s: %v", path, err)
 		}
 	}
