@@ -2471,6 +2471,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.Entitlements.AllowsFeature	method (*T)(feat
 github.com/jeremyhahn/go-qrdb/sdk/go.Entitlements.AllowsIsolation	method (*T)(mode string) bool
 github.com/jeremyhahn/go-qrdb/sdk/go.Entitlements.AllowsVolumePool	method (*T)(name string) bool
 github.com/jeremyhahn/go-qrdb/sdk/go.Entitlements.DefaultVolumePool	method (*T)() (string, bool)
+github.com/jeremyhahn/go-qrdb/sdk/go.Entitlements.Layers	field map[string]github.com/jeremyhahn/go-qrdb/pkg/quota.EntitlementValue `json:"layers,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.Entity	type = github.com/jeremyhahn/go-qrdb/pkg/dao.Entity
 github.com/jeremyhahn/go-qrdb/sdk/go.Entity.EntityID	method() uint64
 github.com/jeremyhahn/go-qrdb/sdk/go.Entity.SetEntityID	method(id uint64)
@@ -4751,6 +4752,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.CurrentDatabaseSizeBytes	field int64
 github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.CurrentDatabases	field int64 `json:"current_databases,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.CurrentDedicatedWALGroups	field int64 `json:"current_dedicated_wal_groups,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.CurrentKeys	field int64 `json:"current_keys,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.CurrentLayers	field map[string]int64 `json:"current_layers,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.CurrentRaftGroups	field int64 `json:"current_raft_groups,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.CurrentRoles	field int64 `json:"current_roles,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.CurrentSQLiteDatabases	field int64 `json:"current_sqlite_databases,omitempty"`
@@ -4761,6 +4763,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.CurrentTotalReplicas	field int64 `js
 github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.CurrentUsage	method (*T)(r github.com/jeremyhahn/go-qrdb/pkg/quota.Resource) (int64, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.CurrentUsers	field int64 `json:"current_users,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.CurrentVectorDims	field int64 `json:"current_vector_dims,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.Layers	field map[string]int64 `json:"layers,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.Limit	method (*T)(r github.com/jeremyhahn/go-qrdb/pkg/quota.Resource) (int64, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.MaxBackups	field *int64 `json:"max_backups,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.MaxCertificates	field *int64 `json:"max_certificates,omitempty"`
@@ -5218,6 +5221,9 @@ github.com/jeremyhahn/go-qrdb/sdk/go.ServiceTenantInfo.IsolationPolicy	field git
 github.com/jeremyhahn/go-qrdb/sdk/go.ServiceTenantInfo.IsolationType	field github.com/jeremyhahn/go-qrdb/pkg/tenant.IsolationType `json:"isolation_type,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.ServiceTenantInfo.Metadata	field map[string]string `json:"metadata,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.ServiceTenantInfo.Name	field string `json:"name"`
+github.com/jeremyhahn/go-qrdb/sdk/go.ServiceTenantInfo.NotEnforced	field []string `json:"-"`
+github.com/jeremyhahn/go-qrdb/sdk/go.ServiceTenantInfo.Plan	field string `json:"plan,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go.ServiceTenantInfo.PlanRequest	field *github.com/jeremyhahn/go-qrdb/pkg/tenant.PlanRequest `json:"plan_request,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.ServiceTenantInfo.Quotas	field *github.com/jeremyhahn/go-qrdb/pkg/quota.Quotas `json:"quotas,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.ServiceTenantInfo.Refusal	field error `json:"-"`
 github.com/jeremyhahn/go-qrdb/sdk/go.ServiceTenantInfo.RegistrationMode	field github.com/jeremyhahn/go-qrdb/pkg/tenant.RegistrationMode `json:"registration_mode,omitempty"`
@@ -11768,6 +11774,9 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantEnrollment.EKRequiredSet	fi
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantEnrollment.TenantID	field string `json:"tenant_id"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantEnrollment.UpdatedAt	field time.Time `json:"updated_at,omitzero"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantEnrollment.UpdatedBy	field string `json:"updated_by,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantEntitlementValue	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantEntitlementValue.Granted	field bool `json:"granted,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantEntitlementValue.Names	field []string `json:"names,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantEntitlements	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantEntitlements.AllowDedicatedRaft	field bool `json:"allow_dedicated_raft,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantEntitlements.AllowDedicatedWAL	field bool `json:"allow_dedicated_wal,omitempty"`
@@ -11777,6 +11786,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantEntitlements.AllowVolumeSto
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantEntitlements.AllowedBarrierModes	field []string `json:"allowed_barrier_modes,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantEntitlements.AllowedIsolationModes	field []string `json:"allowed_isolation_modes,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantEntitlements.AllowedVolumePools	field []string `json:"allowed_volume_pools,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantEntitlements.Layers	field map[string]github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantEntitlementValue `json:"layers,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantInfo	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantInfo.CreatedAt	field time.Time `json:"created_at"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantInfo.Description	field string `json:"description,omitempty"`
@@ -11785,6 +11795,9 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantInfo.ID	field string `json:
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantInfo.IsolationType	field github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantIsolationType `json:"isolation_type,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantInfo.Metadata	field map[string]string `json:"metadata,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantInfo.Name	field string `json:"name"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantInfo.NotEnforced	field []string `json:"not_enforced,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantInfo.Plan	field string `json:"plan,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantInfo.PlanRequest	field *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantPlanRequest `json:"plan_request,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantInfo.Quotas	field *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuotas `json:"quotas,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantInfo.Refusal	field *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantRefusal `json:"refusal,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantInfo.Status	field github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantStatus `json:"status,omitempty"`
@@ -11818,6 +11831,11 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantPlacementPolicy	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantPlacementPolicy.Found	field bool `json:"found"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantPlacementPolicy.Policy	field []byte `json:"policy,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantPlacementPolicy.TenantID	field string `json:"tenant_id"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantPlanRequest	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantPlanRequest.Entitlements	field *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantEntitlements `json:"entitlements,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantPlanRequest.Plan	field string `json:"plan"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantPlanRequest.Quotas	field *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuotas `json:"quotas,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantPlanRequest.RequestedAt	field time.Time `json:"requested_at"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuorumBeginRequest	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuorumBeginRequest.Factor	field string `json:"factor,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuorumBeginRequest.Op	field string `json:"op"`
@@ -11833,6 +11851,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuorumSubmitRequest.Share	f
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuorumSubmitRequest.TenantID	field string `json:"tenant_id"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuorumSubmitRequest.Username	field string `json:"username"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuotas	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuotas.Layers	field map[string]int64 `json:"layers,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuotas.MaxBackups	field *int64 `json:"max_backups,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuotas.MaxCertificates	field *int64 `json:"max_certificates,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuotas.MaxCollections	field *int64 `json:"max_collections,omitempty"`

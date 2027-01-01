@@ -335,10 +335,14 @@ func distinctTenantQuotas(t *testing.T) transport.TenantQuotas {
 	var q transport.TenantQuotas
 	v := reflect.ValueOf(&q).Elem()
 	for i := range v.NumField() {
-		if _, ok := v.Field(i).Interface().(*int64); !ok {
-			t.Fatalf("TenantQuotas.%s is no *int64: give it a value here", v.Type().Field(i).Name)
+		switch v.Field(i).Interface().(type) {
+		case *int64:
+			v.Field(i).Set(reflect.ValueOf(new(int64(i) + 1)))
+		case map[string]int64:
+			v.Field(i).Set(reflect.ValueOf(map[string]int64{"media.max_streams": int64(i) + 1}))
+		default:
+			t.Fatalf("TenantQuotas.%s is a %s: give it a value here", v.Type().Field(i).Name, v.Field(i).Type())
 		}
-		v.Field(i).Set(reflect.ValueOf(new(int64(i) + 1)))
 	}
 	return q
 }
@@ -385,8 +389,8 @@ func TestUpdateTenantQuotas_EveryLimitRoundTrips(t *testing.T) {
 // The arguments sent are compared with the JSON form of the quota type, so a
 // field added to the type later fails here until the transport sends it.
 func TestUpdateTenantQuotas_SendsEveryQuotaField(t *testing.T) {
-	rec := &lifecycleToolRecorder{reply: `{"id":"acme"}`}
-	tr := connectToolRecorder(t, rec, "qrdb_tenant_update_quotas")
+	rec := &lifecycleToolRecorder{reply: `{"id":"acme","activeFeatures":["tenant-plan-record"]}`}
+	tr := connectToolRecorder(t, rec, "qrdb_capabilities", "qrdb_tenant_update_quotas")
 
 	quotas := distinctTenantQuotas(t)
 	if _, err := tr.UpdateTenantQuotas(context.Background(), &transport.UpdateTenantQuotasRequest{
@@ -403,7 +407,7 @@ func TestUpdateTenantQuotas_SendsEveryQuotaField(t *testing.T) {
 	delete(got, "id")
 	want := jsonObject(t, quotas)
 	for name, value := range want {
-		if got[name] != value {
+		if !reflect.DeepEqual(got[name], value) {
 			t.Errorf("argument %s: got %v, want %v", name, got[name], value)
 		}
 	}

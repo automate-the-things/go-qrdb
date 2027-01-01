@@ -12,8 +12,8 @@
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package tenantconv converts protobuf tenant messages into the
-// transport-neutral tenant types. It is shared by the gRPC and Unix
-// (gRPC-over-UDS) transports, which exchange the SAME protobuf types, so the
+// transport-neutral tenant types and back. It is shared by the gRPC, Unix
+// (gRPC-over-UDS) and QUIC transports, which exchange the SAME protobuf types, so the
 // conversion lives in exactly one place instead of being duplicated per
 // transport. It is internal: only the transport implementations may import it.
 package tenantconv
@@ -45,6 +45,115 @@ func UpdateRequest(req *transport.UpdateTenantRequest) *pb.TenantUpdateRequest {
 	return out
 }
 
+// Quotas converts SDK quotas to their protobuf form.
+func Quotas(q *transport.TenantQuotas) *pb.TenantQuotas {
+	return &pb.TenantQuotas{
+		MaxDatabases:          q.MaxDatabases,
+		MaxRaftGroups:         q.MaxRaftGroups,
+		MaxReplicasPerGroup:   q.MaxReplicasPerGroup,
+		MaxTotalReplicas:      q.MaxTotalReplicas,
+		MaxCollections:        q.MaxCollections,
+		MaxKeys:               q.MaxKeys,
+		MaxStorageBytes:       q.MaxStorageBytes,
+		MaxDatabaseSizeBytes:  q.MaxDatabaseSizeBytes,
+		MaxUsers:              q.MaxUsers,
+		MaxRoles:              q.MaxRoles,
+		MaxCertificates:       q.MaxCertificates,
+		MaxBackups:            q.MaxBackups,
+		MaxVectorDims:         q.MaxVectorDims,
+		MaxTsMetrics:          q.MaxTSMetrics,
+		SystemBarrierQuota:    q.SystemBarrierQuota,
+		MaxDedicatedWalGroups: q.MaxDedicatedWALGroups,
+		MaxSqliteDatabases:    q.MaxSQLiteDatabases,
+		Layers:                q.Layers,
+	}
+}
+
+// Entitlements converts SDK entitlements to their protobuf form.
+func Entitlements(e *transport.TenantEntitlements) *pb.TenantEntitlements {
+	out := &pb.TenantEntitlements{
+		AllowedIsolationModes:     e.AllowedIsolationModes,
+		AllowDedicatedRaft:        e.AllowDedicatedRaft,
+		AllowVolumeStorage:        e.AllowVolumeStorage,
+		AllowSystemManagedBarrier: e.AllowSystemManagedBarrier,
+		AllowedBarrierModes:       e.AllowedBarrierModes,
+		AllowDedicatedWal:         e.AllowDedicatedWAL,
+		AllowSqliteVfs:            e.AllowSQLiteVFS,
+		AllowedVolumePools:        e.AllowedVolumePools,
+	}
+	if len(e.Layers) > 0 {
+		out.Layers = make(map[string]*pb.TenantEntitlementValue, len(e.Layers))
+		for name, v := range e.Layers {
+			out.Layers[name] = &pb.TenantEntitlementValue{Granted: v.Granted, Names: v.Names}
+		}
+	}
+	return out
+}
+
+func toQuotas(q *pb.TenantQuotas) *transport.TenantQuotas {
+	if q == nil {
+		return nil
+	}
+	return &transport.TenantQuotas{
+		MaxDatabases:          q.MaxDatabases,
+		MaxRaftGroups:         q.MaxRaftGroups,
+		MaxReplicasPerGroup:   q.MaxReplicasPerGroup,
+		MaxTotalReplicas:      q.MaxTotalReplicas,
+		MaxCollections:        q.MaxCollections,
+		MaxKeys:               q.MaxKeys,
+		MaxStorageBytes:       q.MaxStorageBytes,
+		MaxDatabaseSizeBytes:  q.MaxDatabaseSizeBytes,
+		MaxUsers:              q.MaxUsers,
+		MaxRoles:              q.MaxRoles,
+		MaxCertificates:       q.MaxCertificates,
+		MaxBackups:            q.MaxBackups,
+		MaxVectorDims:         q.MaxVectorDims,
+		MaxTSMetrics:          q.MaxTsMetrics,
+		SystemBarrierQuota:    q.SystemBarrierQuota,
+		MaxDedicatedWALGroups: q.MaxDedicatedWalGroups,
+		MaxSQLiteDatabases:    q.MaxSqliteDatabases,
+		Layers:                q.GetLayers(),
+	}
+}
+
+func toEntitlements(e *pb.TenantEntitlements) *transport.TenantEntitlements {
+	if e == nil {
+		return nil
+	}
+	out := &transport.TenantEntitlements{
+		AllowedIsolationModes:     e.GetAllowedIsolationModes(),
+		AllowDedicatedRaft:        e.GetAllowDedicatedRaft(),
+		AllowVolumeStorage:        e.GetAllowVolumeStorage(),
+		AllowSystemManagedBarrier: e.GetAllowSystemManagedBarrier(),
+		AllowedBarrierModes:       e.GetAllowedBarrierModes(),
+		AllowDedicatedWAL:         e.GetAllowDedicatedWal(),
+		AllowSQLiteVFS:            e.GetAllowSqliteVfs(),
+		AllowedVolumePools:        e.GetAllowedVolumePools(),
+	}
+	if len(e.GetLayers()) > 0 {
+		out.Layers = make(map[string]transport.TenantEntitlementValue, len(e.GetLayers()))
+		for name, v := range e.GetLayers() {
+			out.Layers[name] = transport.TenantEntitlementValue{Granted: v.GetGranted(), Names: v.GetNames()}
+		}
+	}
+	return out
+}
+
+func toPlanRequest(r *pb.TenantPlanRequest) *transport.TenantPlanRequest {
+	if r == nil {
+		return nil
+	}
+	out := &transport.TenantPlanRequest{
+		Plan:         r.GetPlan(),
+		Quotas:       toQuotas(r.GetQuotas()),
+		Entitlements: toEntitlements(r.GetEntitlements()),
+	}
+	if parsed, err := time.Parse(time.RFC3339, r.GetRequestedAt()); err == nil {
+		out.RequestedAt = parsed
+	}
+	return out
+}
+
 // ToTenantInfo converts a protobuf TenantResponse into a transport.TenantInfo.
 // A nil response yields the zero value. Quotas and Entitlements are populated
 // only when present on the wire; timestamps are parsed best-effort (a malformed
@@ -67,40 +176,11 @@ func ToTenantInfo(resp *pb.TenantResponse) transport.TenantInfo {
 		info.Refusal = &transport.TenantRefusal{Code: r.GetCode(), Message: r.GetMessage()}
 	}
 
-	if pbQ := resp.GetQuotas(); pbQ != nil {
-		info.Quotas = &transport.TenantQuotas{
-			MaxDatabases:          pbQ.MaxDatabases,
-			MaxRaftGroups:         pbQ.MaxRaftGroups,
-			MaxReplicasPerGroup:   pbQ.MaxReplicasPerGroup,
-			MaxTotalReplicas:      pbQ.MaxTotalReplicas,
-			MaxCollections:        pbQ.MaxCollections,
-			MaxKeys:               pbQ.MaxKeys,
-			MaxStorageBytes:       pbQ.MaxStorageBytes,
-			MaxDatabaseSizeBytes:  pbQ.MaxDatabaseSizeBytes,
-			MaxUsers:              pbQ.MaxUsers,
-			MaxRoles:              pbQ.MaxRoles,
-			MaxCertificates:       pbQ.MaxCertificates,
-			MaxBackups:            pbQ.MaxBackups,
-			MaxVectorDims:         pbQ.MaxVectorDims,
-			MaxTSMetrics:          pbQ.MaxTsMetrics,
-			SystemBarrierQuota:    pbQ.SystemBarrierQuota,
-			MaxDedicatedWALGroups: pbQ.MaxDedicatedWalGroups,
-			MaxSQLiteDatabases:    pbQ.MaxSqliteDatabases,
-		}
-	}
-
-	if pbE := resp.GetEntitlements(); pbE != nil {
-		info.Entitlements = &transport.TenantEntitlements{
-			AllowedIsolationModes:     pbE.GetAllowedIsolationModes(),
-			AllowDedicatedRaft:        pbE.GetAllowDedicatedRaft(),
-			AllowVolumeStorage:        pbE.GetAllowVolumeStorage(),
-			AllowSystemManagedBarrier: pbE.GetAllowSystemManagedBarrier(),
-			AllowedBarrierModes:       pbE.GetAllowedBarrierModes(),
-			AllowDedicatedWAL:         pbE.GetAllowDedicatedWal(),
-			AllowSQLiteVFS:            pbE.GetAllowSqliteVfs(),
-			AllowedVolumePools:        pbE.GetAllowedVolumePools(),
-		}
-	}
+	info.Quotas = toQuotas(resp.GetQuotas())
+	info.Entitlements = toEntitlements(resp.GetEntitlements())
+	info.Plan = resp.GetPlan()
+	info.PlanRequest = toPlanRequest(resp.GetPlanRequest())
+	info.NotEnforced = resp.GetNotEnforced()
 
 	if ts := resp.GetCreatedAt(); ts != "" {
 		if parsed, err := time.Parse(time.RFC3339, ts); err == nil {
