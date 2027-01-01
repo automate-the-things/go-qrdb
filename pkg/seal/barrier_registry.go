@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	pebblestore "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
 	"github.com/jeremyhahn/go-qrdb/pkg/volume"
@@ -1508,9 +1509,13 @@ func (r *BarrierRegistry) RestoreVolumeTenants(ctx context.Context) error {
 				slog.String("tenant", tenantID))
 			continue
 		}
-		if uerr := r.UnsealTenant(ctx, tenantID, Credentials{}); uerr != nil {
+		var failed failedUnseal
+		if uerr := r.unsealTenant(tenantID, func(tb *TenantBarrier) error {
+			failed.barrier = tb
+			return tb.Barrier().unseal(ctx, nil, Credentials{}, &failed.record)
+		}); uerr != nil {
 			if carried {
-				installErrs = append(installErrs, r.installOverStaleRecord(ctx, tenantID, uerr))
+				installErrs = append(installErrs, r.installOverStaleRecord(ctx, tenantID, uerr, failed))
 				continue
 			}
 			r.logger.Warn("registry: restore: auto-unseal failed for restored tenant",
@@ -1551,7 +1556,18 @@ var (
 	// errCarriedKeyringRegistered is a carried keyring whose tenant was
 	// registered, and sealed, before the restore reached it.
 	errCarriedKeyringRegistered = errors.New("qrdb/seal: tenant is already registered and sealed")
+	// errCarriedKeyringBarrier is a carried keyring whose tenant was
+	// registered anew between its failed unseal and the install.
+	errCarriedKeyringBarrier = errors.New("qrdb/seal: tenant was registered anew after its unseal failed")
 )
+
+// failedUnseal is what a failed auto-unseal worked on: the tenant's barrier,
+// and the guard that holds while its root-key record is as the unseal left
+// it. A carried keyring is installed over that record only.
+type failedUnseal struct {
+	barrier *TenantBarrier
+	record  kvstore.Guard
+}
 
 // SetCarriedRecoveryKeyrings hands RestoreVolumeTenants the recovery
 // keyrings (ExportRecoveryKeyring) a raft boot restore's backup carried, by
@@ -1603,19 +1619,20 @@ func isStaleRecordError(err error) bool {
 // its auto-unseal failed with unsealErr. Only a record that is stale is
 // replaced: the record of a tenant that failed to open for another reason
 // may be newer than the backup's keyring.
-func (r *BarrierRegistry) installOverStaleRecord(ctx context.Context, tenantID string, unsealErr error) error {
+func (r *BarrierRegistry) installOverStaleRecord(ctx context.Context, tenantID string, unsealErr error, failed failedUnseal) error {
 	if !isStaleRecordError(unsealErr) {
 		return &CarriedKeyringInstallError{TenantID: tenantID, Err: unsealErr}
 	}
-	_, err := r.installCarriedKeyring(ctx, tenantID)
+	_, err := r.installCarriedKeyring(ctx, tenantID, failed)
 	return err
 }
 
-// installCarriedKeyring installs tenantID's carried recovery keyring over its
-// sealed barrier's record and reports whether it did. The keyring stays
+// installCarriedKeyring installs tenantID's carried recovery keyring over the
+// record its failed unseal saw and reports whether it did. A record stored
+// since then, such as one a key delivery wrote, stays. The keyring stays
 // carried until the install succeeds; a failed install is a
 // *CarriedKeyringInstallError.
-func (r *BarrierRegistry) installCarriedKeyring(ctx context.Context, tenantID string) (bool, error) {
+func (r *BarrierRegistry) installCarriedKeyring(ctx context.Context, tenantID string, failed failedUnseal) (bool, error) {
 	v, ok := r.carriedKeyrings.Load(tenantID)
 	if !ok {
 		return false, nil
@@ -1625,8 +1642,12 @@ func (r *BarrierRegistry) installCarriedKeyring(ctx context.Context, tenantID st
 		return false, &CarriedKeyringInstallError{TenantID: tenantID, Err: errCarriedKeyringType}
 	}
 	tb, err := r.GetTenant(tenantID)
-	if err == nil {
-		err = tb.Barrier().ReplaceRecoveryKeyring(ctx, keyring)
+	switch {
+	case err != nil:
+	case tb != failed.barrier:
+		err = errCarriedKeyringBarrier
+	default:
+		err = tb.Barrier().replaceRecoveryKeyringOver(ctx, keyring, &failed.record)
 	}
 	if err != nil {
 		return false, &CarriedKeyringInstallError{TenantID: tenantID, Err: err}

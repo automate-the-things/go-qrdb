@@ -300,7 +300,15 @@ func (b *StorageBarrier) importRecoveryKeyring(ctx context.Context, blob []byte)
 // that is behind the one or ahead of the other. Open a new barrier over the
 // storage in that case.
 func (b *StorageBarrier) ReplaceRecoveryKeyring(ctx context.Context, blob []byte) error {
-	sealed, err := b.replaceRecoveryKeyring(ctx, blob)
+	return b.replaceRecoveryKeyringOver(ctx, blob, nil)
+}
+
+// replaceRecoveryKeyringOver is ReplaceRecoveryKeyring bound to the root-key
+// record a failed unseal of this barrier saw (unseal): a record stored since
+// then, where there was none included, is ErrRecoveryKeyringReplaceConflict
+// and stays. A nil seen binds it to the record stored now.
+func (b *StorageBarrier) replaceRecoveryKeyringOver(ctx context.Context, blob []byte, seen *kvstore.Guard) error {
+	sealed, err := b.replaceRecoveryKeyring(ctx, blob, seen)
 	if err != nil {
 		b.Audit("replace-recovery-keyring", "deny", map[string]string{"error": err.Error()})
 		return err
@@ -312,7 +320,7 @@ func (b *StorageBarrier) ReplaceRecoveryKeyring(ctx context.Context, blob []byte
 	return nil
 }
 
-func (b *StorageBarrier) replaceRecoveryKeyring(ctx context.Context, blob []byte) (SealedRootKey, error) {
+func (b *StorageBarrier) replaceRecoveryKeyring(ctx context.Context, blob []byte, seen *kvstore.Guard) (SealedRootKey, error) {
 	record, recovery, sealed, err := parseRecoveryKeyring(blob)
 	if err != nil {
 		return sealed, err
@@ -348,6 +356,9 @@ func (b *StorageBarrier) replaceRecoveryKeyring(ctx context.Context, blob []byte
 			return sealed, fmt.Errorf("replace recovery keyring: read the key record %q: %w", key, err)
 		}
 		guards = append(guards, guard)
+	}
+	if seen != nil {
+		guards[0] = *seen
 	}
 	initAt := time.Now().UTC()
 	meta, err := json.Marshal(barrierMetadata{InitializedAt: initAt})

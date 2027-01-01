@@ -341,6 +341,126 @@ func TestRestoreVolumeTenants_CarriedKeyringOutlivesFailedReads(t *testing.T) {
 	}
 }
 
+// afterReadBackend runs after once a Get of path was answered.
+type afterReadBackend struct {
+	StorageBackend
+	path  string
+	after func()
+}
+
+func (a afterReadBackend) Get(ctx context.Context, key string) ([]byte, error) {
+	value, err := a.StorageBackend.Get(ctx, key)
+	if key == a.path {
+		a.after()
+	}
+	return value, err
+}
+
+// afterDenyLogger runs after once a refused unseal was audited.
+type afterDenyLogger struct{ after func() }
+
+func (a afterDenyLogger) Log(_ context.Context, event *AuditEvent) error {
+	if event.Action == "unseal" && event.Outcome == "deny" {
+		a.after()
+	}
+	return nil
+}
+
+func (afterDenyLogger) Close() error { return nil }
+
+// A key delivery that lands between the failed unseal and the install keeps
+// its record, whether the unseal found a stale record or none: the carried
+// keyring goes over the record the unseal saw and over no other.
+func TestRestoreVolumeTenants_KeyDeliveryAfterFailedUnsealStays(t *testing.T) {
+	ctx := context.Background()
+	const tenantID = "vol-delivery"
+
+	for _, absent := range []bool{true, false} {
+		t.Run(fmt.Sprintf("absent=%v", absent), func(t *testing.T) {
+			reg, carried := wipedNodeRegistry(t, tenantID)
+			old := carried.holders.b
+			delivered := persistedRootKeyBlob(t, old)
+			if absent {
+				if err := old.base.Delete(ctx, old.config.RootKeyPath); err != nil {
+					t.Fatal(err)
+				}
+			}
+			reg.SetCarriedRecoveryKeyrings(map[string][]byte{tenantID: carried.keyring})
+
+			var deliveries int
+			reg.Attach(WithStartupReadRetry(func(rctx context.Context, op string, read func(context.Context) error) error {
+				err := read(rctx)
+				if op != "volume tenant restore: re-attach" || err != nil {
+					return err
+				}
+				tb, err := reg.GetTenant(tenantID)
+				if err != nil {
+					return err
+				}
+				b := tb.Barrier()
+				real := b.base
+				if absent {
+					b.base = afterReadBackend{StorageBackend: real, path: b.config.RootKeyPath, after: func() {
+						deliveries++
+						b.base = real
+						if ierr := b.ImportSealedBlob(ctx, delivered); ierr != nil {
+							t.Errorf("ImportSealedBlob: %v", ierr)
+						}
+					}}
+					return nil
+				}
+				b.config.AuditLogger = afterDenyLogger{after: func() {
+					deliveries++
+					if perr := real.Put(ctx, b.config.RootKeyPath, delivered); perr != nil {
+						t.Errorf("deliver the record: %v", perr)
+					}
+				}}
+				return nil
+			}))
+
+			err := reg.RestoreVolumeTenants(ctx)
+			if deliveries != 1 {
+				t.Fatalf("test precondition: %d deliveries, want 1", deliveries)
+			}
+			var installErr *CarriedKeyringInstallError
+			if !errors.As(err, &installErr) || !errors.Is(err, ErrRecoveryKeyringReplaceConflict) {
+				t.Fatalf("RestoreVolumeTenants = %v; want a CarriedKeyringInstallError for the changed record", err)
+			}
+			tb, err := reg.GetTenant(tenantID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := persistedRootKeyBlob(t, tb.Barrier()); !bytes.Equal(got, delivered) {
+				t.Fatalf("stored record = %s, want the delivered one %s", got, delivered)
+			}
+			if !reg.hasCarriedKeyring(tenantID) {
+				t.Fatal("the keyring was consumed without an install")
+			}
+		})
+	}
+}
+
+// A carried keyring is installed on the barrier whose unseal failed, not on
+// one registered for the tenant since.
+func TestInstallCarriedKeyring_RefusesAnotherBarrier(t *testing.T) {
+	ctx := context.Background()
+	const tenantID = "vol-reregistered"
+
+	reg, carried := wipedNodeRegistry(t, tenantID)
+	if err := reg.RestoreVolumeTenants(ctx); err != nil {
+		t.Fatalf("RestoreVolumeTenants: %v", err)
+	}
+	before := tenantWrap(t, reg, tenantID)
+	reg.SetCarriedRecoveryKeyrings(map[string][]byte{tenantID: carried.keyring})
+	installed, err := reg.installCarriedKeyring(ctx, tenantID, failedUnseal{barrier: &TenantBarrier{}})
+	if installed || !errors.Is(err, errCarriedKeyringBarrier) {
+		t.Fatalf("installCarriedKeyring = %v, %v; want errCarriedKeyringBarrier", installed, err)
+	}
+	if !bytes.Equal(before, tenantWrap(t, reg, tenantID)) || !reg.hasCarriedKeyring(tenantID) {
+		t.Fatal("the refused install changed the record or dropped the keyring")
+	}
+}
+
 func TestIsStaleRecordError(t *testing.T) {
 	for _, err := range []error{ErrDecryptionFailed, ErrNotInitialized, ErrCorruptRootKey} {
 		if !isStaleRecordError(fmt.Errorf("unseal: %w", err)) {
