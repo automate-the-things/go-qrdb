@@ -461,6 +461,80 @@ func TestRegistry_AddedCountThatFailsRefuses(t *testing.T) {
 }
 
 // The race detector checks the lock of every method against the others.
+// Each method is the first use of a registry that no constructor made.
+func TestRegistry_ZeroValueIsARegistry(t *testing.T) {
+	units := Dimension{Name: "quicbaas.units", Unit: "units", Kind: DimensionQuota, Default: 7}
+	for what, use := range map[string]func(t *testing.T, r *Registry){
+		"Register": func(t *testing.T, r *Registry) {
+			mustRegister(t, r, "quicbaas", units)
+			if d, ok := r.Lookup(units.Name); !ok || d.Default != 7 {
+				t.Errorf("Lookup(%q) = %+v, %v, want the declaration", units.Name, d, ok)
+			}
+		},
+		"AddCount": func(t *testing.T, r *Registry) {
+			if err := r.AddCount("platform", "keys", countOf(2)); err != nil {
+				t.Errorf("AddCount: %v", err)
+			}
+			wantUse(t, r, "keys", 1, 3)
+		},
+		"Lookup": func(t *testing.T, r *Registry) {
+			wantBuiltin(t, r, "keys", DimensionQuota)
+		},
+		"Limitable": func(t *testing.T, r *Registry) {
+			if d, registered, err := r.Limitable("databases"); err != nil || !registered || d.Default != 5 {
+				t.Errorf("Limitable(databases) = %+v, %v, %v, want go-qrdb's own", d, registered, err)
+			}
+			_, _, err := r.Limitable(units.Name)
+			wantRefusal[*UnknownDimensionError](t, "Limitable", err, units.Name)
+		},
+		"Use": func(t *testing.T, r *Registry) {
+			wantUse(t, r, "keys", 4, 4)
+		},
+		"Close": func(*testing.T, *Registry) {},
+	} {
+		t.Run(what, func(t *testing.T) {
+			var r Registry
+			use(t, &r)
+			if err := r.Close(); err != nil {
+				t.Errorf("Close: %v", err)
+			}
+			for _, d := range builtinDimensions() {
+				wantBuiltin(t, &r, d.Name, d.Kind)
+			}
+			wantRefusal[*RegistryClosedError](t, "Register after Close", r.Register("platform", Dimension{Name: "platform.vcpus", Unit: "vCPUs", Kind: DimensionQuota}), "platform")
+		})
+	}
+}
+
+// The race detector checks the first use of a zero value by many callers.
+func TestRegistry_ZeroValueConcurrentFirstUse(t *testing.T) {
+	var r Registry
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for _, owner := range []string{"a", "b", "c", "d"} {
+		wg.Go(func() {
+			<-start
+			if err := r.Register(owner, Dimension{Name: owner + ".x", Unit: "x", Kind: DimensionQuota}); err != nil {
+				t.Errorf("Register(%q): %v", owner, err)
+			}
+		})
+		wg.Go(func() {
+			<-start
+			if _, ok := r.Lookup("databases"); !ok {
+				t.Error("databases is not registered")
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
+	for _, name := range []string{"a.x", "b.x", "c.x", "d.x", "databases"} {
+		wantBuiltin(t, &r, name, DimensionQuota)
+	}
+	if err := r.Close(); err != nil {
+		t.Errorf("Close: %v", err)
+	}
+}
+
 func TestRegistry_ConcurrentUse(t *testing.T) {
 	r := NewRegistry(true)
 	var wg sync.WaitGroup
