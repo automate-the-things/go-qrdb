@@ -17,6 +17,8 @@ import (
 	"context"
 	"errors"
 	"testing"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 )
 
 // deleter is another service over the fixture's records that may delete a
@@ -82,6 +84,33 @@ func TestRepairIndexes_RefusesARoleBeingDeleted(t *testing.T) {
 		t.Errorf("RepairIndexes = %v, want *RoleDeletingError", repaired)
 	}
 	f.requireGone(t)
+}
+
+// The JSON of a record replaces invalid UTF-8 in the role's id. Its keys hold
+// the id as it was given, and the role is updated, renamed and deleted by it.
+func TestRole_IDThatIsNotUTF8(t *testing.T) {
+	ctx := context.Background()
+	const id = "ops-\xff"
+	for _, noBatch := range []bool{false, true} {
+		f := newRenameFixture(t, noBatch, WithHolderRevoker(noHolders{}))
+		if err := f.svc.DeleteRole(ctx, f.role.ID); err != nil {
+			t.Fatalf("noBatch=%t: DeleteRole of the fixture's role: %v", noBatch, err)
+		}
+		f.role = &Role{ID: id}
+		if err := f.reuse(); err != nil {
+			t.Fatalf("noBatch=%t: CreateRole: %v", noBatch, err)
+		}
+		f.permit(t, permission.KVPut)
+		if err := f.rename(f.svc, "b"); err != nil {
+			t.Errorf("noBatch=%t: rename: %v", noBatch, err)
+		}
+		f.requireEntries(t, map[string]bool{"a": false, "b": true})
+		if err := f.svc.DeleteRole(ctx, id); err != nil {
+			t.Errorf("noBatch=%t: DeleteRole: %v", noBatch, err)
+		}
+		f.requireEntries(t, map[string]bool{"a": false, "b": false})
+		f.requireGone(t)
+	}
 }
 
 // A record that is marked for deletion gets no entry on either kind of store.
