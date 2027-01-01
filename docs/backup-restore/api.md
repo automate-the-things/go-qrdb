@@ -140,10 +140,11 @@ status**, so a caller must read `errors`. A shard is refused when it is:
 - shard 1, the system shard, which only `qrdbd start --restore-backup-id`
   restores;
 - a shard with more than one voting replica;
-- not a database's own raft shard managed by this node.
+- not a database's own raft shard managed by this node;
+- a shard that already holds a snapshot as new as the backup's or newer: a
+  restore does not undo later writes. The shard runs on with the data it had.
 
-A snapshot no newer than the one the shard already holds is skipped and counted
-in `shards_restored`; a restore does not undo later writes.
+A refused shard is not counted in `shards_restored`.
 
 ## Verify
 

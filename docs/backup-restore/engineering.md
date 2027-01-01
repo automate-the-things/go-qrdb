@@ -132,8 +132,11 @@ is refused.
   `RestoreBackup` returns a nil error. `ShardsRestored` counts the rest.
 - **A live restore refuses shard 1, a shard with more than one voting replica,
   and a shard this node's database shard manager does not run.**
-- **Restore never moves a shard back.** An artifact not newer than the shard's
-  recorded snapshot is treated as already applied and counted as restored.
+- **Restore never moves a shard back.** A live restore of an artifact not newer
+  than the shard's recorded snapshot is refused with `StaleSnapshotImportError`,
+  and the shard is restarted unchanged and not counted in `ShardsRestored`. Only
+  the boot-time restore skips such an artifact: it logs a warning and the node
+  starts from its own state.
 - **Backups are full, never incremental.**
 - **Raft mode only.** A standalone server has no backup service; see
   [api.md](api.md#raft-mode-only).
@@ -211,6 +214,7 @@ These reach a caller only as text in `RestoreResult.Errors`:
 | `OnlineRestoreSystemShardError` | shard 1 |
 | `OnlineRestoreReplicatedShardError` | more than one voting replica |
 | `OnlineRestoreUnsupportedError` | the server cannot stop and restart shards |
+| `StaleSnapshotImportError` | the shard's recorded snapshot is as new as the backup's, or newer |
 | `OnlineRestoreRollbackError` | the import failed and the shard did not restart; **the shard may be down** |
 
 The boot-time restore returns, from `cmd/qrdbd`:
