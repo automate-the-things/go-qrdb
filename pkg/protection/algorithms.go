@@ -159,12 +159,17 @@ func dataAlgorithms(ctx context.Context, barrier *seal.StorageBarrier) []Algorit
 }
 
 // sealedRootKey is barrier's sealed root key: the one this process loaded, or
-// before it loaded any the stored one, which a sealed barrier can read. Nil
-// when there is none to read.
+// before it loaded any the stored one. Nil when there is none to read.
 func sealedRootKey(ctx context.Context, barrier *seal.StorageBarrier) *seal.SealedRootKey {
 	if sealed := barrier.EpochBarrier().SealedRootKeyData(); sealed != nil {
 		return sealed
 	}
+	return storedRootKey(ctx, barrier)
+}
+
+// storedRootKey is barrier's sealed root key as its storage has it, which a
+// sealed barrier can read too.
+func storedRootKey(ctx context.Context, barrier *seal.StorageBarrier) *seal.SealedRootKey {
 	blob, err := barrier.ExportSealedBlob(ctx)
 	if err != nil {
 		return nil
@@ -176,16 +181,29 @@ func sealedRootKey(ctx context.Context, barrier *seal.StorageBarrier) *seal.Seal
 	return &sealed
 }
 
-// sealAlgorithms is what strategy seals barrier's root key with, in the order
-// they are applied when it opens. It is nil for a strategy go-qrdb does not
-// implement, whose algorithms it does not know, and without a sealed root key
-// to read: what is configured may not be what sealed it.
+// strategyRecovery is the active strategy of a barrier its recovery quorum
+// opened. It seals no root key.
+const strategyRecovery seal.StrategyID = "recovery"
+
+// sealAlgorithms is what seals barrier's root key, in the order they are
+// applied when it opens. strategy is the one the report names: the strategy
+// the sealed root key records, or that of a recovery, which leaves the root
+// key sealed as it was. It is nil for a strategy go-qrdb does not implement,
+// whose algorithms it does not know, and without a sealed root key of that
+// strategy to read: what is configured may not be what sealed it.
 func sealAlgorithms(ctx context.Context, barrier, node *seal.StorageBarrier, strategy seal.StrategyID) []Algorithm {
-	sealed := sealedRootKey(ctx, barrier)
-	if sealed == nil {
-		return nil
+	of := func(sealed *seal.SealedRootKey) bool {
+		return sealed != nil && (sealed.Strategy == strategy || strategy == strategyRecovery)
 	}
-	switch strategy {
+	sealed := sealedRootKey(ctx, barrier)
+	if !of(sealed) {
+		// A migration stores the new sealed root key and leaves the loaded
+		// one as it was.
+		if sealed = storedRootKey(ctx, barrier); !of(sealed) {
+			return nil
+		}
+	}
+	switch sealed.Strategy {
 	case seal.StrategyPassphrase:
 		if len(sealed.Metadata) == 0 {
 			return nil // it names no derivation function
@@ -220,13 +238,14 @@ func shamirAlgorithm(ctx context.Context, barrier *seal.StorageBarrier) Algorith
 // barrier's root key from its passphrase; version is the function the sealed
 // root key records. It does not record the costs, which only the strategy has.
 // They are those the key was wrapped with when the strategy is set up for the
-// recorded function and has sealed or opened the key, so a sealed barrier
-// leaves them out. The salt length is left out always: the one the strategy is
+// recorded function and has sealed or opened the key, so a barrier that is
+// sealed, or that a recovery opened, leaves them out. The salt length is left out always: the one the strategy is
 // set up with is not the one it wraps with.
 func passphraseDerivation(barrier *seal.StorageBarrier, version seal.KDFVersion) Algorithm {
 	derivation := named(derivationName(version))
-	// Read before the strategy: an unseal installs its strategy first.
-	open := !barrier.IsSealed()
+	// IsSealed is read first: an unseal installs its strategy before it opens
+	// the barrier.
+	open := !barrier.IsSealed() && barrier.ActiveStrategy() == seal.StrategyPassphrase
 	strategy, ok := barrier.Strategies()[seal.StrategyPassphrase].(seal.KDFDescriber)
 	if !open || !ok || version != strategy.KDFVersion() {
 		return derivation

@@ -291,6 +291,59 @@ func TestReporter_Cipher_NamedWithParametersAndClass(t *testing.T) {
 		require.Equal(t, []protection.Algorithm{{Name: "Shamir", Class: "none"}, keyWrap},
 			barrierOf(t, r).SealAlgorithms, "no roster says how the key was split")
 	})
+	// A recovery quorum opens the barrier without what seals its root key.
+	recovered := func(t *testing.T, strategy func() seal.SealingStrategy, initialize func(*seal.StorageBarrier) error) protection.BarrierProtection {
+		t.Helper()
+		node, store := sealtest.UnsealedBarrier(t), seal.NewMemoryBackend()
+		custody := sealtest.NewCustody("alice", "bob", "carol")
+		custody.Distributor.SetHolders(seal.DomainRecovery, "dave", "erin", "frank")
+		b, _ := openTenant(t, node, store, strategy())
+		custody.Install(b)
+		require.NoError(t, initialize(b))
+		_, err := b.GenerateRecoveryKeys(t.Context(), 2, "")
+		require.NoError(t, err)
+		require.NoError(t, b.Seal())
+
+		b, r := openTenant(t, node, store, strategy())
+		custody.Install(b)
+		_, err = custody.Quorum(t.Context(), b, seal.DomainRecovery, seal.OpRecover, "dave", "erin")
+		require.NoError(t, err)
+		require.False(t, b.IsSealed())
+		got := barrierOf(t, r)
+		require.Equal(t, seal.StrategyID("recovery"), got.Strategy)
+		requireCipher(t, b, got)
+		return got
+	}
+	t.Run("passphrase, opened by a recovery quorum", func(t *testing.T) {
+		got := recovered(t, func() seal.SealingStrategy { return software(t, version, params) },
+			func(b *seal.StorageBarrier) error { return b.Initialize(t.Context(), creds(t)) })
+		require.Equal(t, uncosted, got.SealAlgorithms, "a recovery does not prove the costs")
+	})
+	t.Run("Shamir, opened by a recovery quorum", func(t *testing.T) {
+		got := recovered(t, func() seal.SealingStrategy {
+			strategy, err := seal.NewShamirStrategy(2, 3)
+			require.NoError(t, err)
+			return strategy
+		}, func(b *seal.StorageBarrier) error {
+			_, err := b.InitializeShamir(t.Context(), "")
+			return err
+		})
+		require.Equal(t, []protection.Algorithm{
+			{Name: "Shamir", Class: "none", Threshold: 2, Shares: 3}, keyWrap,
+		}, got.SealAlgorithms)
+	})
+	t.Run("passphrase, migrated from the system barrier", func(t *testing.T) {
+		node := sealtest.UnsealedBarrier(t)
+		b, r := openTenant(t, node, seal.NewMemoryBackend(), seal.NewSystemBarrierStrategy(node))
+		require.NoError(t, b.Initialize(t.Context(), seal.Credentials{}))
+		target, err := b.MintKeyedSibling(t.Context(), ".migrating", software(t, version, params), creds(t))
+		require.NoError(t, err)
+		defer func() { _ = target.Close() }()
+		require.NoError(t, b.AdoptMigratedRootKey(t.Context(), target))
+		got := barrierOf(t, r)
+		require.Equal(t, seal.StrategyPassphrase, got.Strategy)
+		require.Equal(t, uncosted, got.SealAlgorithms, "the stored record, not the one the barrier loaded")
+	})
 	t.Run("system barrier", func(t *testing.T) {
 		node := sealtest.UnsealedBarrier(t)
 		b, r := openTenant(t, node, seal.NewMemoryBackend(), seal.NewSystemBarrierStrategy(node))

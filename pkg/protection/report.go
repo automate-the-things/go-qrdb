@@ -92,7 +92,8 @@ type BarrierProtection struct {
 	// any strategy but "none" means the report does not state them: the
 	// barrier has no key yet, this node cannot read its sealed key, or a device
 	// or key service seals it. The costs of a passphrase derivation are stated
-	// only while the barrier is open: only an unseal proves them.
+	// only while the barrier is open under its passphrase, which proves them.
+	// A recovery does not, and leaves the root key sealed as it was.
 	SealAlgorithms []Algorithm `json:"seal_algorithms,omitempty"`
 }
 
