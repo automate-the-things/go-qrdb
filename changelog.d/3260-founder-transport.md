@@ -9,7 +9,10 @@ Changed:
   port 0 it does not start. A node on a loopback Raft address that signs no
   joins still has no transport, unless its Raft log names another member: a
   founder that has grown keeps its transport, whatever it is started with. A
-  node started with `--join` always has one, so it needs a fixed Raft port. Like
+  node started with `--join` always has one, so it needs a fixed Raft port. It
+  never makes a cluster CA of its own, also when its peer list names one entry:
+  it enrolls with its `--bootstrap-*` flags, loads the certificate it has, or is
+  refused. An embedded node with `raft.join` needs `node.WithRaftMTLS`. Like
   every node with a transport, a `qrdbd` founder answers with a retryable
   `SEAL_STATE_UNCONFIRMED` for a moment after its start, until it has read which
   features its cluster has activated. An embedded founder is handed out by
