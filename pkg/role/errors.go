@@ -413,11 +413,11 @@ func (e *HolderRevocationError) Error() string {
 // Unwrap exposes the revoker's own error.
 func (e *HolderRevocationError) Unwrap() error { return e.Err }
 
-// errorText is an error reduced to its text.
-type errorText string
+// textError is an error reduced to its text.
+type textError string
 
 // Error returns the text.
-func (e errorText) Error() string { return string(e) }
+func (e textError) Error() string { return string(e) }
 
 // textOf returns err's text as an error, or nil. An update that has written,
 // or may have, puts the error of a later step into its answer through this.
@@ -428,7 +428,7 @@ func textOf(err error) error {
 	if err == nil {
 		return nil
 	}
-	return errorText(err.Error())
+	return textError(err.Error())
 }
 
 // IndexCompensationError reports that a create failed AND its rollback could
