@@ -289,13 +289,40 @@ func TestProvisionFence_CreateCommitsRecordAndFenceTogether(t *testing.T) {
 	})
 }
 
-// A held create ends suspended under a fence as it does without one, and the
-// swap that ends it deletes the fence.
+// A held create ends suspended under a fence as it does without one: its
+// record goes from provisioning to suspended in one batch, which deletes the
+// fence, and no write publishes it active.
 func TestProvisionFence_HeldCreateEndsSuspended(t *testing.T) {
+	key := MetadataKey("acme")
 	eachFenceHarness(t, func(t *testing.T, h *fenceHarness) {
+		var statuses []Status
+		last := ""
+		h.hooks.before = func(writes []kvstore.KV) error {
+			if writesKey(writes, key) {
+				assert.Equal(t, last, h.get(t, key), "the record was written outside the batches")
+			}
+			return nil
+		}
+		h.hooks.after = func(writes []kvstore.KV) error {
+			for _, w := range writes {
+				if w.Key != key {
+					continue
+				}
+				var info TenantInfo
+				require.NoError(t, json.Unmarshal(w.Value, &info))
+				statuses = append(statuses, info.Status)
+				last = string(w.Value)
+			}
+			if len(statuses) == 2 {
+				assert.Empty(t, h.get(t, provisionFenceKey("acme")), "the batch that ended the create left the fence")
+			}
+			return nil
+		}
 		info, err := h.svc.CreateTenant(context.Background(), "acme", "Acme", h.isolation,
 			WithProvisionFence(), WithCreateSuspended(), WithFirstAdmin(FirstAdminBinderFunc(bindNothing)))
 		require.NoError(t, err)
+		assert.Equal(t, []Status{StatusProvisioning, StatusSuspended}, statuses, "the statuses the create wrote")
+		assert.Equal(t, last, h.get(t, key), "the record was written outside the batches")
 		assert.Equal(t, StatusSuspended, info.Status)
 		assert.Equal(t, StatusSuspended, h.status(t))
 		assert.Empty(t, h.get(t, provisionFenceKey("acme")), "the end of the held create left the fence")
