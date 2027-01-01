@@ -70,7 +70,7 @@ func toolRebalancePlan() mcp.Tool {
 			mcp.Description("Generate the plan without executing it."),
 		),
 		mcp.WithNumber("target_balance",
-			mcp.Description("Target balance percentage (0-100)."),
+			mcp.Description("How far a node's load may be from the mean, in percent (0-100). 0 means as balanced as possible."),
 		),
 	)
 }

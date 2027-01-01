@@ -121,7 +121,8 @@ func WithMVCC(svc service.MVCCKVServicer) ServerOption {
 	return func(o *serverOptions) { o.mvccSvc = svc }
 }
 
-// WithTransaction configures the transaction service.
+// WithTransaction configures the transaction service. A server with an MVCC
+// service requires it (see Start).
 func WithTransaction(svc service.TransactionServicer) ServerOption {
 	return func(o *serverOptions) { o.txSvc = svc }
 }
@@ -168,13 +169,21 @@ func NewServer(dbName, addr string, opts ...ServerOption) *Server {
 // RequestAuthorizer is set: the etcd Auth service is a stub, so either gap
 // would serve the database to anyone who can reach the port. It also
 // refuses, with *RevisionHistoryRequiredError, when the MVCC service reports
-// that its state machine keeps no revision history.
+// that its state machine keeps no revision history, and with
+// *service.CapabilityUnsupportedError when there is an MVCC service but no
+// transaction service: every etcd put and delete takes its answer from one
+// transaction entry.
 func (s *Server) Start() error {
 	if s.opts.tlsConfig == nil || s.opts.authorizer == nil {
 		return &AuthRequiredError{Database: s.dbName}
 	}
 	if !keepsRevisionHistory(s.opts.mvccSvc) {
 		return &StartError{Addr: s.addr, Err: &RevisionHistoryRequiredError{}}
+	}
+	if s.opts.mvccSvc != nil && s.opts.txSvc == nil {
+		return &StartError{Addr: s.addr, Err: &service.CapabilityUnsupportedError{
+			Message: "etcd: the etcd API requires the database's transaction service",
+		}}
 	}
 	lis, err := net.Listen("tcp", s.addr)
 	if err != nil {

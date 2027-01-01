@@ -28,10 +28,12 @@ import (
 
 	gomysql "github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness"
 )
 
 // bridgeDatabase is the SQL database name the entity bridge tests connect to
-// (matches the --sql-database "qrdb" flag passed by startSingleNodeWithSQL,
+// (matches the --sql-database "qrdb" flag passed by startSingleNodeSQL,
 // and the "qrdb" dbname used in the MySQL/PgSQL DSNs built by waitForMySQL /
 // waitForPgSQL). REST KV requests must target the same database via the
 // X-QRDB-Database header so both paths key into the identical composite
@@ -45,7 +47,21 @@ const bridgeDatabase = "qrdb"
 // Test entity helpers
 // ---------------------------------------------------------------------------
 
-// bridgeUser mirrors the bridgeTestUser struct registered in cmd/qrdbd/test_entities.go.
+// startBridgeNode is startSingleNodeWithSQL on a qrdbd built with the
+// qrdb_bridgetest tag, which registers the bridge_users entity. The default
+// build, like a release, does not.
+func startBridgeNode(t *testing.T) (adminPort, mysqlPort, pgsqlPort int, ca *testCA) {
+	t.Helper()
+	bin, err := qrdbdharness.BuildBinary(qrdbdharness.DaemonPackage,
+		qrdbdharness.WithBuildTags(qrdbdharness.DefaultBuildTags+" qrdb_bridgetest"),
+		qrdbdharness.WithBinaryName("qrdbd-bridgetest"))
+	if err != nil {
+		t.Fatalf("build qrdbd with the bridge test entity: %v", err)
+	}
+	return startSingleNodeSQL(t, bin, "mvcc")
+}
+
+// bridgeUser mirrors bridgetest.User, registered in cmd/qrdbd/test_entities.go.
 // It is used by integration tests to marshal entities and assert field values.
 type bridgeUser struct {
 	ID    uint64  `json:"id"`
@@ -123,7 +139,7 @@ func getBridgeUserStatus(t *testing.T, ca *testCA, adminPort int, id uint64) int
 // (simulating a DAO write) and reads it back through the MySQL wire protocol,
 // verifying the entity-to-SQL bridge surfaces all fields correctly.
 func TestEntityBridge_MySQL_DAOWriteSQLRead(t *testing.T) {
-	adminPort, mysqlPort, _, ca := startSingleNodeWithSQL(t)
+	adminPort, mysqlPort, _, ca := startBridgeNode(t)
 
 	want := bridgeUser{ID: 100, Name: "Alice", Email: "alice@example.com", Age: 30, Score: 9.5}
 	putBridgeUser(t, ca, adminPort, want)
@@ -166,7 +182,7 @@ func TestEntityBridge_MySQL_DAOWriteSQLRead(t *testing.T) {
 // protocol and reads it back through the REST KV API, verifying that SQL
 // writes are durably stored and retrievable by the DAO layer.
 func TestEntityBridge_MySQL_SQLWriteDAORead(t *testing.T) {
-	adminPort, mysqlPort, _, ca := startSingleNodeWithSQL(t)
+	adminPort, mysqlPort, _, ca := startBridgeNode(t)
 
 	certPath, keyPath := ca.boundAdminCert(t, t.TempDir())
 	db := waitForMySQL(t, ca, certPath, keyPath, mysqlPort, "admin")
@@ -202,7 +218,7 @@ func TestEntityBridge_MySQL_SQLWriteDAORead(t *testing.T) {
 // TestEntityBridge_MySQL_SelectAll stores three entities via the REST KV API
 // and verifies that SELECT * FROM bridge_users returns all three rows.
 func TestEntityBridge_MySQL_SelectAll(t *testing.T) {
-	adminPort, mysqlPort, _, ca := startSingleNodeWithSQL(t)
+	adminPort, mysqlPort, _, ca := startBridgeNode(t)
 
 	users := []bridgeUser{
 		{ID: 301, Name: "Charlie", Email: "charlie@example.com", Age: 22, Score: 5.0},
@@ -264,7 +280,7 @@ func TestEntityBridge_MySQL_SelectAll(t *testing.T) {
 // updates the name field via MySQL, then reads back both via MySQL and the REST
 // API to confirm the update propagated through both paths.
 func TestEntityBridge_MySQL_UpdateAndVerify(t *testing.T) {
-	adminPort, mysqlPort, _, ca := startSingleNodeWithSQL(t)
+	adminPort, mysqlPort, _, ca := startBridgeNode(t)
 
 	original := bridgeUser{ID: 400, Name: "Frank", Email: "frank@example.com", Age: 40, Score: 3.0}
 	putBridgeUser(t, ca, adminPort, original)
@@ -298,7 +314,7 @@ func TestEntityBridge_MySQL_UpdateAndVerify(t *testing.T) {
 // deletes it via MySQL DELETE, then verifies it is absent from both the MySQL
 // SELECT result and the REST API.
 func TestEntityBridge_MySQL_DeleteAndVerify(t *testing.T) {
-	adminPort, mysqlPort, _, ca := startSingleNodeWithSQL(t)
+	adminPort, mysqlPort, _, ca := startBridgeNode(t)
 
 	u := bridgeUser{ID: 500, Name: "Grace", Email: "grace@example.com", Age: 27, Score: 4.8}
 	putBridgeUser(t, ca, adminPort, u)
@@ -335,7 +351,7 @@ func TestEntityBridge_MySQL_DeleteAndVerify(t *testing.T) {
 // TestEntityBridge_MySQL_EmptyTable verifies that SELECT * FROM bridge_users
 // returns zero rows without error when no entities have been written.
 func TestEntityBridge_MySQL_EmptyTable(t *testing.T) {
-	_, mysqlPort, _, ca := startSingleNodeWithSQL(t)
+	_, mysqlPort, _, ca := startBridgeNode(t)
 
 	certPath, keyPath := ca.boundAdminCert(t, t.TempDir())
 	db := waitForMySQL(t, ca, certPath, keyPath, mysqlPort, "admin")
@@ -361,7 +377,7 @@ func TestEntityBridge_MySQL_EmptyTable(t *testing.T) {
 // TestEntityBridge_MySQL_FilterByAge stores entities with different age values
 // and verifies that a WHERE age > N predicate filters rows correctly.
 func TestEntityBridge_MySQL_FilterByAge(t *testing.T) {
-	adminPort, mysqlPort, _, ca := startSingleNodeWithSQL(t)
+	adminPort, mysqlPort, _, ca := startBridgeNode(t)
 
 	users := []bridgeUser{
 		{ID: 601, Name: "Young", Email: "young@example.com", Age: 20, Score: 1.0},
@@ -407,7 +423,7 @@ func TestEntityBridge_MySQL_FilterByAge(t *testing.T) {
 // then uses REPLACE INTO to update it via MySQL. The updated fields are read
 // back via the REST API to confirm the replacement was applied.
 func TestEntityBridge_MySQL_ReplaceInto(t *testing.T) {
-	adminPort, mysqlPort, _, ca := startSingleNodeWithSQL(t)
+	adminPort, mysqlPort, _, ca := startBridgeNode(t)
 
 	original := bridgeUser{ID: 700, Name: "Heidi", Email: "heidi@example.com", Age: 33, Score: 6.0}
 	putBridgeUser(t, ca, adminPort, original)
@@ -451,7 +467,7 @@ func TestEntityBridge_MySQL_ReplaceInto(t *testing.T) {
 // and reads it back through the PostgreSQL wire protocol, verifying the
 // entity-to-SQL bridge surfaces all fields correctly over pgx.
 func TestEntityBridge_PgSQL_DAOWriteSQLRead(t *testing.T) {
-	adminPort, _, pgsqlPort, ca := startSingleNodeWithSQL(t)
+	adminPort, _, pgsqlPort, ca := startBridgeNode(t)
 
 	want := bridgeUser{ID: 800, Name: "Ivan", Email: "ivan@example.com", Age: 45, Score: 8.8}
 	putBridgeUser(t, ca, adminPort, want)
@@ -495,7 +511,7 @@ func TestEntityBridge_PgSQL_DAOWriteSQLRead(t *testing.T) {
 // wire protocol and reads it back through the REST KV API, verifying that pgx
 // writes are durably stored and retrievable by the DAO layer.
 func TestEntityBridge_PgSQL_SQLWriteDAORead(t *testing.T) {
-	adminPort, _, pgsqlPort, ca := startSingleNodeWithSQL(t)
+	adminPort, _, pgsqlPort, ca := startBridgeNode(t)
 
 	certPath, keyPath := ca.boundAdminCert(t, t.TempDir())
 	conn := waitForPgSQL(t, ca, certPath, keyPath, pgsqlPort, "admin")
@@ -533,7 +549,7 @@ func TestEntityBridge_PgSQL_SQLWriteDAORead(t *testing.T) {
 // TestEntityBridge_PgSQL_SelectAll stores three entities via the REST KV API
 // and verifies that SELECT * FROM bridge_users returns all three rows via pgx.
 func TestEntityBridge_PgSQL_SelectAll(t *testing.T) {
-	adminPort, _, pgsqlPort, ca := startSingleNodeWithSQL(t)
+	adminPort, _, pgsqlPort, ca := startBridgeNode(t)
 
 	users := []bridgeUser{
 		{ID: 1001, Name: "Kate", Email: "kate@example.com", Age: 24, Score: 7.1},

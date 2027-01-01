@@ -26,6 +26,7 @@
 package integration_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -188,6 +189,42 @@ func testBatchExecuteOverProtocol(t *testing.T, node *multiProtoNode, proto mult
 	out, err = runCLIProto(t, node, proto, "kv", "get", keyE)
 	if err != nil || strings.TrimSpace(out) != "stdin" {
 		t.Fatalf("[%s] kv get %s after stdin batch = %q, err=%v, want %q", proto.name, keyE, out, err, "stdin")
+	}
+
+	// --- binary value: carried byte for byte, or refused whole. --------
+	// REST /batch carries values as JSON strings, so the client refuses a
+	// value that is not valid UTF-8 and writes none of the batch (#2787).
+	keyF, keyG := prefix+"foxtrot", prefix+"golf"
+	binary := []byte{0x00, 0xff, 0xfe, 0x80, 'a'}
+	_, out, err = batchExecuteFile(t, node, proto, transport.BatchRequest{
+		Ops: []transport.Op{
+			{Type: transport.OpPut, Key: []byte(keyF), Value: []byte("text")},
+			{Type: transport.OpPut, Key: []byte(keyG), Value: binary},
+		},
+	})
+	if proto.name == "rest" {
+		if err == nil || !strings.Contains(out, "op 1 value is not valid UTF-8") {
+			t.Fatalf("[%s] batch execute (binary value) err=%v, want the non-UTF-8 refusal\noutput: %s", proto.name, err, out)
+		}
+		for _, key := range []string{keyF, keyG} {
+			out, err = runCLIProto(t, node, proto, "kv", "exists", key)
+			if err != nil || strings.TrimSpace(out) != "false" {
+				t.Fatalf("[%s] kv exists %s after refused batch = %q, err=%v, want %q", proto.name, key, out, err, "false")
+			}
+		}
+	} else {
+		if err != nil {
+			t.Fatalf("[%s] batch execute (binary value): %v\noutput: %s", proto.name, err, out)
+		}
+		resp, out, err = batchExecuteFile(t, node, proto, transport.BatchRequest{
+			Ops: []transport.Op{{Type: transport.OpGet, Key: []byte(keyG)}},
+		})
+		if err != nil {
+			t.Fatalf("[%s] batch execute (binary get): %v\noutput: %s", proto.name, err, out)
+		}
+		if len(resp.Responses) != 1 || len(resp.Responses[0].Kvs) != 1 || !bytes.Equal(resp.Responses[0].Kvs[0].Value, binary) {
+			t.Fatalf("[%s] batch execute (binary get) = %s, want value %x", proto.name, out, binary)
+		}
 	}
 
 	// --- CLI-side validation: --file is required. -----------------------

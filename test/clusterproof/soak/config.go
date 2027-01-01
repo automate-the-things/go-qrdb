@@ -104,8 +104,8 @@ type targetsFile struct {
 	DiskExec []string `json:"disk_exec"`
 	Signal   []string `json:"signal"`
 	Restart  []string `json:"restart"`
-	// Unseal is the nemesis.RemoteConfig unseal template; kill and
-	// disk-full under a seal type that restarts sealed require it.
+	// Unseal is the nemesis.RemoteConfig unseal template; kill, kill-leader
+	// and disk-full under a seal type that restarts sealed require it.
 	Unseal  []string              `json:"unseal"`
 	Nodes   map[string]targetNode `json:"nodes"`
 	Inspect struct {
@@ -164,15 +164,17 @@ type faultSpec struct {
 // faults are the PROOF_NEMESIS names.
 var faults = map[string]faultSpec{
 	"kill": {nemesis.SelectMinority, 1, func(o *Options, tf *targetsFile) (nemesis.Nemesis, error) {
-		if !sealTypes[o.Seal] {
-			return nemesis.Kill(), nil
+		return killFor(o, tf, "kill")
+	}},
+	// The schedule offers every node and the cluster is asked at inject time,
+	// so the kill hits whichever node leads then. Three nodes is the fewest
+	// that elect a new leader while the old one is down.
+	"kill-leader": {nemesis.SelectAll, 3, func(o *Options, tf *targetsFile) (nemesis.Nemesis, error) {
+		kill, err := killFor(o, tf, "kill-leader")
+		if err != nil {
+			return nil, err
 		}
-		// A killed node comes back sealed and serves nothing until its own
-		// credential unseals it, so the heal must carry that credential.
-		if len(tf.Unseal) == 0 {
-			return nil, &ConfigError{Field: EnvTargets + " unseal", Reason: "is required for kill under " + EnvSeal + "=" + o.Seal}
-		}
-		return nemesis.KillSealed(), nil
+		return nemesis.KillLeader(kill, func(ctx context.Context) (string, error) { return o.Cluster.Leader(ctx) }), nil
 	}},
 	"pause":                       {nemesis.SelectMinority, 1, func(*Options, *targetsFile) (nemesis.Nemesis, error) { return nemesis.Pause(), nil }},
 	"partition-majority-minority": {nemesis.SelectAll, 3, partition(func(*Options) nemesis.Grudge { return nemesis.MajorityMinority })},
@@ -213,6 +215,24 @@ var faults = map[string]faultSpec{
 			Device: d.Device, Cgroup: d.Cgroup, BytesPerSecond: d.BytesPerSecond, Throttle: d.Throttle, Unthrottle: d.Unthrottle,
 		})
 	}},
+}
+
+// namedOnly are the faults a run gets only by naming them in PROOF_NEMESIS:
+// an unset PROOF_NEMESIS leaves them out.
+var namedOnly = map[string]bool{"kill-leader": true}
+
+// killFor builds the kill whose heal matches the run's seal type, for the
+// fault named name.
+func killFor(o *Options, tf *targetsFile, name string) (nemesis.Nemesis, error) {
+	if !sealTypes[o.Seal] {
+		return nemesis.Kill(), nil
+	}
+	// A killed node comes back sealed and serves nothing until its own
+	// credential unseals it, so the heal must carry that credential.
+	if len(tf.Unseal) == 0 {
+		return nil, &ConfigError{Field: EnvTargets + " unseal", Reason: "is required for " + name + " under " + EnvSeal + "=" + o.Seal}
+	}
+	return nemesis.KillSealed(), nil
 }
 
 // partition builds a partition fault on the grudge g picks.
@@ -366,14 +386,14 @@ func parseNodes(v string) ([]Node, error) {
 	return nodes, nil
 }
 
-// parseNemesis reads the fault names: unset is every fault, "none" is no
-// fault. The result is sorted, so the schedule a seed draws does not depend
+// parseNemesis reads the fault names: unset is every fault but the namedOnly
+// ones, "none" is no fault. The result is sorted, so the schedule a seed draws does not depend
 // on the order the names were given in.
 func parseNemesis(v string) ([]string, error) {
 	v = strings.TrimSpace(v)
 	switch v {
 	case "":
-		return slices.Sorted(maps.Keys(faults)), nil
+		return slices.DeleteFunc(slices.Sorted(maps.Keys(faults)), func(name string) bool { return namedOnly[name] }), nil
 	case nemesisNone:
 		return nil, nil
 	}

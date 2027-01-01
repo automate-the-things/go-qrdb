@@ -80,3 +80,38 @@ func (t *Transport) TenantDEKRewrap(ctx context.Context, req *transport.TenantDE
 	}
 	return t.dek().Rewrap(ctx, req)
 }
+
+// TenantDEKCreateKey creates a named key at version 1. The result names the key; it
+// carries no key material.
+func (t *Transport) TenantDEKCreateKey(ctx context.Context, req *transport.TenantDEKKeyRequest) (*transport.TenantDEKKey, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	return t.dek().CreateKey(ctx, req)
+}
+
+// TenantDEKListKeys lists the caller's named keys, sorted by name.
+func (t *Transport) TenantDEKListKeys(ctx context.Context, req *transport.TenantDEKRequest) (*transport.TenantDEKListKeysResponse, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	return t.dek().ListKeys(ctx, req)
+}
+
+// TenantDEKDisableKey disables a named key: encrypt, decrypt and rotate under
+// its name are refused from then on.
+func (t *Transport) TenantDEKDisableKey(ctx context.Context, req *transport.TenantDEKKeyRequest) (*transport.TenantDEKStatusResponse, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	return t.dek().DisableKey(ctx, req)
+}
+
+// TenantDEKDestroyKey destroys the key of every version of a named key. The
+// name stays taken and the result is the tombstone's status.
+func (t *Transport) TenantDEKDestroyKey(ctx context.Context, req *transport.TenantDEKKeyRequest) (*transport.TenantDEKStatusResponse, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	return t.dek().DestroyKey(ctx, req)
+}

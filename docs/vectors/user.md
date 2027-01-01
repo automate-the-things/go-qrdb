@@ -152,6 +152,11 @@ JOB=$(qrdb vector rebuild-index --namespace docs --output json | jq -r .job_id)
 qrdb vector rebuild-progress --namespace docs --job-id "$JOB"
 ```
 
+You can keep writing during a rebuild. Searches use the old index until the
+rebuild completes, and the new index then holds the vectors you wrote and not
+the ones you deleted meanwhile. If the rebuild fails, `rebuild-progress` shows
+the error and the old index stays in use.
+
 **Check index health.**
 
 ```bash
@@ -191,6 +196,11 @@ refuses a different `--dimension`.
 **"namespace not found" on `namespace update`.** The update changes an existing
 namespace and never creates one. Check the name with `vector namespace list`,
 or create the namespace first.
+
+**"namespace not found" on a search.** The namespace does not exist in your
+tenant, so the search is refused instead of returning no results. Check the
+name with `vector namespace list`. An existing namespace without vectors
+answers with an empty result.
 
 **Search results look poor.** In order of likelihood: the metric does not match
 your embeddings (normalized text embeddings want `cosine`); `--ef-search` is too

@@ -435,13 +435,61 @@ qrdb rebalance plan --dry-run --max-moves 10 --output json > plan.json
 qrdb rebalance execute < plan.json
 ```
 
-`--target-balance 0` asks for perfectly balanced; a few percent is usually a
-better goal than churning the cluster for the last point. `--max-moves` bounds
-the disruption.
+`--target-balance` is how far, in percent of the mean load, a node may be from
+the mean. The plan stops once every node is within it, and is empty when they
+all are already. `0`, the default, asks for as balanced as possible; a few
+percent is usually a better goal than churning the cluster for the last point.
+A value outside 0-100 is refused. `--max-moves` bounds the disruption.
+
+A plan names only moves that can run. It leaves out the system shard, which
+every node hosts, a shard with a single voter, and any target that already
+holds a replica of the shard (voter, observer or witness) or was removed from
+it.
 
 The result reports moves completed, moves failed, and the imbalance you actually
 ended up with. Each failed move is listed with the phase it failed in and why,
 so a non-zero `moves_failed` can be acted on without reading node logs.
+
+### What a move does
+
+A move of a shared shard keeps the number of voters as it was:
+
+1. The target is added as an observer. It has no vote yet, so a slow start does
+   not touch the quorum.
+2. The observer catches up with the leader.
+3. It is promoted to a voter and has to be caught up as one.
+4. Only then is the source removed.
+
+**Start the replica on the target.** Nothing starts a shared shard there by
+itself. The node running the move logs `rebalance: adding replica` with the
+shard and the new replica ID; start that replica on the target with the admin
+start-shard call and `join` set. The move gives up after 30 seconds in which
+the new replica makes no progress, or after 10 minutes in all. A move sent over
+REST also ends with its request, after 60 seconds.
+
+The move runs on the shard's leader, and REST forwards the request there. When
+the source is the leader it hands leadership over first.
+
+**A move is one way.** A node removed from a shard can never hold that shard
+again. A later plan does not name it as a target.
+
+**A shard with one voter is not moved.** Add a second replica first.
+
+### When a move fails
+
+The source is still a voter and the shard keeps its quorum. The new replica is
+left where the move got to, because removing it would shut the target out of
+the shard for good. Running the same move again is refused, since the target
+now holds a replica. Finish it by hand once the replica has caught up:
+
+```bash
+qrdb admin member promote 4 --shard-id 7   # the new replica, if still an observer
+qrdb admin member remove 1 --shard-id 7    # the source
+```
+
+Running a plan again after its shared-shard moves completed changes nothing.
+When the shards of one plan are led by different nodes, a later move can fail at
+`leader-routing` with nothing changed: run the plan again for it.
 
 ## From the SDK
 
@@ -725,8 +773,10 @@ it a poll interval.
 works over unary-only transports. It is not a streaming feed.
 
 **Rebalance execute failed some moves.** The result counts them and reports the
-final imbalance. Re-plan and re-run — the plan is computed from current state,
-so a second pass picks up where the first stopped.
+final imbalance, and names the phase each one failed in. A move that failed
+before it added anything can be planned and run again. A shared
+shard's move that failed at `catch-up`, `promote` or `remove-node` left a new
+replica on the target: finish it by hand, see [When a move fails](#when-a-move-fails).
 
 **A joining node refuses to start with "joining an existing cluster is
 unavailable in this release".** An anchor-fetch method is configured

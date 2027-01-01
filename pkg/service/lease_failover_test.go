@@ -161,6 +161,8 @@ func waitForDeadlineFrom(t *testing.T, replicas []*leaseReplica, id int64, bound
 // Without that a follower's deadline would stay at the one the grant set, and
 // the checkpoint would claim less time than the lease has.
 func TestLeaseKeepAlive_CheckpointedLeaseRenewsOnEveryReplica(t *testing.T) {
+	t.Parallel()
+
 	const shardID = uint64(9101)
 	const ttl = int64(6)
 
@@ -196,6 +198,8 @@ func TestLeaseKeepAlive_CheckpointedLeaseRenewsOnEveryReplica(t *testing.T) {
 // outlives its own TTL -- and revokes it, on every replica, only once the
 // failover grace has run out.
 func TestLeaseFailover_NewLeaderFloorsTheDeadlineAtTTLPlusGrace(t *testing.T) {
+	t.Parallel()
+
 	const shardID = uint64(9102)
 	const ttl = int64(1)
 	const grace = 3 * time.Second
@@ -266,6 +270,8 @@ func TestLeaseFailover_NewLeaderFloorsTheDeadlineAtTTLPlusGrace(t *testing.T) {
 // counting each lease from what it had left, not from a full TTL. No periodic
 // checkpoint runs, so the only one is the one asked for.
 func TestLeaseFailover_NewLeaderCountsFromTheOnDemandCheckpoint(t *testing.T) {
+	t.Parallel()
+
 	const shardID = uint64(9103)
 	const ttl = int64(10)
 

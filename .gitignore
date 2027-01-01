@@ -51,6 +51,7 @@ go.work.sum
 /bin/
 # `make release-artifacts` / `make release-cross` output: release binaries.
 /dist/
+/dist.facts
 # `make cluster-proof` writes evidence bundles here by default: run output,
 # carrying cluster addresses, never source.
 /clusterproof-out/

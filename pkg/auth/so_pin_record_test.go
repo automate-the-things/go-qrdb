@@ -16,23 +16,100 @@ package auth_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io"
 	"log/slog"
 	"strings"
 	"testing"
 
+	"golang.org/x/crypto/argon2"
+	"golang.org/x/crypto/pbkdf2"
+
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal/kdf"
 )
 
 func newRecordSOAuth(t *testing.T) *auth.SOAuthenticator {
 	t.Helper()
-	a, err := auth.NewSOAuthenticator(kvstore.NewMemoryKVStore(), &soNoopAudit{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	return recordSOAuthOver(t, kvstore.NewMemoryKVStore())
+}
+
+func recordSOAuthOver(t *testing.T, store kvstore.KVStore) *auth.SOAuthenticator {
+	t.Helper()
+	a, err := auth.NewSOAuthenticator(store, &soNoopAudit{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	return a
+}
+
+// recordWithParams returns record with its cost parameters replaced, by argon
+// or pbkdf2 as its KDF needs.
+func recordWithParams(record, argon, pbkdf2Params string) string {
+	parts := strings.Split(record, ":")
+	parts[2] = argon
+	if parts[0]+":"+parts[1] == kdf.VersionPBKDF2SHA256 {
+		parts[2] = pbkdf2Params
+	}
+	return strings.Join(parts, ":")
+}
+
+// A record derived with another KDF and other costs than this node's defaults
+// verifies after a restart: both are read from the record.
+func TestVerifySOPIN_NonDefaultKDFReadsBackAfterRestart(t *testing.T) {
+	ctx := context.Background()
+	const pin = "so-pin-1357" // VerifySOPIN wipes the slice it is given
+	for name, h := range map[string]kdf.Hasher{
+		"argon2id": kdf.NewArgon2idHasherWithParams(4, 96*1024, 5, 48),
+		"pbkdf2":   kdf.NewPBKDF2SHA256HasherWithParams(600_001, 48),
+	} {
+		t.Run(name, func(t *testing.T) {
+			record, err := h.Hash([]byte(pin))
+			if err != nil {
+				t.Fatalf("Hash: %v", err)
+			}
+			store := kvstore.NewMemoryKVStore()
+			if err := recordSOAuthOver(t, store).CommitSOPINRecord(ctx, "t1", record); err != nil {
+				t.Fatalf("CommitSOPINRecord: %v", err)
+			}
+			restarted := recordSOAuthOver(t, store)
+			if err := restarted.VerifySOPIN(ctx, "t1", []byte(pin)); err != nil {
+				t.Fatalf("VerifySOPIN after restart: %v", err)
+			}
+			if err := restarted.VerifySOPIN(ctx, "t1", []byte("wrong")); !errors.Is(err, auth.ErrSOPINInvalid) {
+				t.Fatalf("VerifySOPIN(wrong PIN) = %v, want ErrSOPINInvalid", err)
+			}
+		})
+	}
+}
+
+// A record of the first form, which names its KDF and not its costs, still
+// commits and verifies.
+func TestVerifySOPIN_FirstFormRecord(t *testing.T) {
+	ctx := context.Background()
+	const pin = "so-pin-1357" // VerifySOPIN wipes the slice it is given
+	salt := []byte("0123456789abcdef0123456789abcdef")
+	for tag, hash := range map[string][]byte{
+		"A": argon2.IDKey([]byte(pin), salt, 3, 64*1024, 4, 32),
+		"P": pbkdf2.Key([]byte(pin), salt, 600_000, 32, sha256.New),
+	} {
+		t.Run(tag, func(t *testing.T) {
+			a := newRecordSOAuth(t)
+			record := tag + ":" + hex.EncodeToString(salt) + ":" + hex.EncodeToString(hash)
+			if err := a.CommitSOPINRecord(ctx, "t1", record); err != nil {
+				t.Fatalf("CommitSOPINRecord: %v", err)
+			}
+			if err := a.VerifySOPIN(ctx, "t1", []byte(pin)); err != nil {
+				t.Fatalf("VerifySOPIN: %v", err)
+			}
+			if err := a.VerifySOPIN(ctx, "t1", []byte("wrong")); !errors.Is(err, auth.ErrSOPINInvalid) {
+				t.Fatalf("VerifySOPIN(wrong PIN) = %v, want ErrSOPINInvalid", err)
+			}
+		})
+	}
 }
 
 // A PIN hashed on one node and committed as a record on another verifies
@@ -70,12 +147,17 @@ func TestCommitSOPINRecord_RefusesMalformedRecords(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, record := range map[string]string{
-		"empty":       "",
-		"plain PIN":   "so-pin-1357",
-		"unknown KDF": "Z" + good[1:],
-		"bad hex":     good[:70] + "zz" + good[72:],
-		"truncated":   good[:len(good)-1],
-		"no colon":    good[:66] + "0" + good[67:],
+		"empty":             "",
+		"plain PIN":         "so-pin-1357",
+		"unknown KDF":       strings.Replace(good, "v", "w", 1),
+		"bad base64":        good[:len(good)-4] + "!!!!",
+		"truncated":         good[:len(good)-1],
+		"no colon":          strings.Replace(good, "k=32:", "k=32", 1),
+		"zero cost":         recordWithParams(good, "t=0,m=65536,p=4,k=32", "i=0,k=32"),
+		"weak cost":         recordWithParams(good, "t=1,m=8,p=1,k=32", "i=1,k=32"),
+		"no cost":           recordWithParams(good, "", ""),
+		"huge cost":         recordWithParams(good, "t=3,m=4294967295,p=4,k=32", "i=2000000000,k=32"),
+		"first form, short": "A:00",
 	} {
 		t.Run(name, func(t *testing.T) {
 			if err := newRecordSOAuth(t).CommitSOPINRecord(context.Background(), "system", record); !errors.Is(err, auth.ErrSOPINInvalid) {

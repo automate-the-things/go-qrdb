@@ -78,7 +78,7 @@ func startEtcdPathServerWith(t *testing.T, cfg *config.Config, mgr *database.Man
 	t.Helper()
 	shared := newSharedMVCC()
 	reg := NewDatabaseServiceRegistry("default")
-	reg.Register("default", &DatabaseServices{Name: "default", KV: shared, MVCC: shared})
+	reg.Register("default", &DatabaseServices{Name: "default", KV: shared, MVCC: shared, Transaction: &sharedTxn{m: shared}})
 	serverTLS, clientTLS := selfSignedMTLS(t)
 	opts := []ServerOption{
 		WithTLS(serverTLS),
@@ -168,17 +168,23 @@ func TestEtcdListener_FollowsServiceUpdatesAndDrop(t *testing.T) {
 	}
 	first := assertEtcdServing(t, srv)
 
-	// Moved by a protocol update.
+	// Moved by another etcd update.
 	moved := freeTCPAddr(t)
-	if _, err := svc.UpdateProtocolForTenant(ctx, "app", database.ProtocolConfig{
-		Etcd: &database.EtcdConfig{Enabled: true, ListenAddr: moved},
-	}); err != nil {
-		t.Fatalf("UpdateProtocolForTenant(moved): %v", err)
+	if _, err := svc.UpdateEtcdForTenant(ctx, "app", &database.EtcdConfig{Enabled: true, ListenAddr: moved}); err != nil {
+		t.Fatalf("UpdateEtcdForTenant(moved): %v", err)
 	}
 	if got := assertEtcdServing(t, srv); got != moved {
 		t.Fatalf("EtcdAddr after the move = %q, want %q", got, moved)
 	}
 	assertEtcdAddrRefused(t, srv.clientTLS, first)
+
+	// Left alone by a MySQL or PostgreSQL update.
+	if _, err := svc.UpdateProtocolForTenant(ctx, "app", database.ProtocolConfig{MySQL: true}); err != nil {
+		t.Fatalf("UpdateProtocolForTenant(mysql): %v", err)
+	}
+	if got := assertEtcdServing(t, srv); got != moved {
+		t.Fatalf("EtcdAddr after a protocol update = %q, want %q", got, moved)
+	}
 
 	// Disabled.
 	if _, err := svc.UpdateEtcdForTenant(ctx, "app", &database.EtcdConfig{Enabled: false}); err != nil {

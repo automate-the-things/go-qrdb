@@ -69,8 +69,9 @@ type DatabaseServicer interface {
 	// half is a replicated operation (go-qrdb#412).
 	Drop(ctx context.Context, name string) error
 
-	// UpdateProtocol updates the wire protocol configuration for a database
-	// and returns the updated runtime information.
+	// UpdateProtocol updates the MySQL and PostgreSQL settings of a database
+	// and returns the updated runtime information. protocol.Etcd is ignored:
+	// UpdateEtcd changes the etcd setting.
 	UpdateProtocol(name string, protocol database.ProtocolConfig) (*database.DatabaseInfo, error)
 
 	// UpdateEtcd updates the etcd wire protocol configuration for a database

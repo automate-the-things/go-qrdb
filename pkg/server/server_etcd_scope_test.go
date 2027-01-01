@@ -149,7 +149,7 @@ func newEtcdScopeFixture(t *testing.T, withAuth bool, extra ...ServerOption) *et
 	}
 
 	reg := NewDatabaseServiceRegistry("default")
-	reg.Register("default", &DatabaseServices{Name: "default", KV: shared, MVCC: shared})
+	reg.Register("default", &DatabaseServices{Name: "default", KV: shared, MVCC: shared, Transaction: &sharedTxn{m: shared}})
 
 	serverTLS, clientTLS := selfSignedMTLS(t)
 	opts := []ServerOption{

@@ -22,7 +22,9 @@ unchanged.
 The listener refuses to start without TLS and the node's authentication
 (`etcd.AuthRequiredError`), without a database catalog and service registry to
 confine it (`etcd.ScopeUnavailableError`), on a standalone node
-(`service.CapabilityUnsupportedError`), or when the shard's state machine keeps
+(`service.CapabilityUnsupportedError`), on a database with no transaction
+service (`service.CapabilityUnsupportedError`: every put and delete takes its
+answer from one transaction entry), or when the shard's state machine keeps
 no MVCC revision history (`etcd.RevisionHistoryRequiredError`; set
 `raft.sm_type: mvcc`). Any database `backend` serves it.
 
@@ -32,9 +34,9 @@ no MVCC revision history (`etcd.RevisionHistoryRequiredError`; set
 |---|---|---|---|
 | `KV` | `Range` | one `MVCCKVService.Range` read (`RangeWithConsistency` at eventual consistency, the local replica, when `serializable`); `count`, `more`, sort, limit and the revision bounds are answered from that read, as etcd does | `kv:range` |
 | `KV` | `RangeStream` | — | `kv:range`; answers `UNIMPLEMENTED`, so a client pages with `Range` |
-| `KV` | `Put` | a one-put `TransactionService.Execute`, whose entry answers `prev_kv` and applies `ignore_value` and `ignore_lease`; without a `TransactionService`, `MVCCKVService.GetRevision` then `PutWithLease` as two operations, refusing both ignore flags | `kv:put` |
-| `KV` | `DeleteRange` | a one-delete `TransactionService.Execute`: every key of the range in one entry at one revision, with `deleted` and `prev_kvs` from that entry; a range never removes a SQLite key (it deletes the parts of the range outside the SQLite key space, and refuses a range wholly inside it); without a `TransactionService`, a single key only, through `MVCCKVService.GetRevision` then `Delete`, and a range answers `Unimplemented` | `kv:delete` |
-| `KV` | `Txn` | one `TransactionService.Execute`: the state machine evaluates every compare and applies the chosen branch at one revision. A compare on an absent key reads its version, create and mod revision as 0, and a value compare on it fails, as etcd's does. A compare with a range end or on a lease, a range op at a past revision and a nested txn answer `Unimplemented`; so does the whole `Txn` when the database has no `TransactionService` | `transaction:execute` |
+| `KV` | `Put` | a one-put `TransactionService.Execute`, whose entry answers `prev_kv` and applies `ignore_value` and `ignore_lease` | `kv:put` |
+| `KV` | `DeleteRange` | a one-delete `TransactionService.Execute`: every key of the range in one entry at one revision, with `deleted` and `prev_kvs` from that entry; a range never removes a SQLite key (it deletes the parts of the range outside the SQLite key space, and refuses a range wholly inside it) | `kv:delete` |
+| `KV` | `Txn` | one `TransactionService.Execute`: the state machine evaluates every compare and applies the chosen branch at one revision. A compare on an absent key reads its version, create and mod revision as 0, and a value compare on it fails, as etcd's does. A compare with a range end or on a lease, a range op at a past revision and a nested txn answer `Unimplemented` | `transaction:execute` |
 | `KV` | `Compact` | `MVCCKVService.Compact` (this database only) | `mvcc:compact` |
 | `Watch` | `Watch` | `WatchService.Watch` / `WatchPrefix` | `watch:watch_prefix` |
 | `Lease` | `LeaseGrant` | `LeaseService.Grant` | `lease:grant` |
@@ -85,10 +87,18 @@ on the shared shard.
 `kube-apiserver` as a client of this listener is the goal of the SPEC rows
 etcd-txn, etcd-range-delete, etcd-watch, etcd-status and
 etcd-kubernetes-conformance ([SPEC.md](../SPEC.md)). It is supported once
-etcd-kubernetes-conformance passes. What is tested now: the RPC mapping above,
-by unit tests, and the compacted-revision errors of `Watch`, by tests that
-drive the listener with the upstream etcd client (`clientv3`). No test runs
-`kube-apiserver` against the listener.
+etcd-kubernetes-conformance passes; until then `kube-apiserver` is not a
+supported client, and no test runs it against the listener.
+
+What is tested now is the RPC mapping above: by unit tests, and by integration
+tests that drive the listener with the upstream etcd client (`clientv3`). Most
+of those run on one node. On a three-node cluster, through one node's listener,
+they cover:
+
+- the API server's compaction cycle: several clients race a compare-and-swap on
+  the version of one key, exactly one wins and calls `Compact`, and the
+  compacted-revision and future-revision errors follow;
+- the leader `Maintenance.Status` reports after a leadership transfer.
 
 **Requirements for any etcd client:**
 
@@ -114,7 +124,7 @@ connection time.
 | A revision already compacted, or above the current one | `OUT_OF_RANGE` (etcd's `ErrGRPCCompacted` / `ErrGRPCFutureRev`) |
 | Database sealed, or a feature the database has not activated | `UNAVAILABLE` |
 | Database dropped | `NOT_FOUND` |
-| `Txn` on a database with no transaction service, or `RangeStream` | `UNIMPLEMENTED` |
+| `RangeStream` | `UNIMPLEMENTED` |
 | Any other service error | `INTERNAL`, with the operation named |
 
 The qrdb transports carry no etcd RPC, so this API has no row in the

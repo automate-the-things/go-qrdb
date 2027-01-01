@@ -131,6 +131,19 @@ func (c *Config) EffectiveCapabilities() capabilities.Capabilities {
 		mode = capabilities.ModeStandalone
 	}
 
+	// Transactions / compare-and-swap are served in EVERY mode (owner
+	// ruling 2026-08-23, go-qrdb#62): consensus is what makes a
+	// compare-and-swap linearizable across REPLICAS, and a standalone
+	// node is engine-direct and single-process with none. Reporting
+	// false here while both the SDK's in-process transport and the
+	// daemon's gated registry serve it would make the capability report
+	// the lie instead of the gate.
+	//
+	// Every local backend composes the MVCC engine (lifecycle.NewLocalEngine).
+	const transaction = true
+	watch := enabled(c.Watch.Enabled)
+	lease := enabled(c.Lease.Enabled)
+
 	return capabilities.Capabilities{
 		Mode: mode,
 
@@ -139,16 +152,7 @@ func (c *Config) EffectiveCapabilities() capabilities.Capabilities {
 		Batch: true,
 		Index: true,
 
-		// Transactions / compare-and-swap are served in EVERY mode (owner
-		// ruling 2026-08-23, go-qrdb#62): consensus is what makes a
-		// compare-and-swap linearizable across REPLICAS, and a standalone
-		// node is engine-direct and single-process with none. Reporting
-		// false here while both the SDK's in-process transport and the
-		// daemon's gated registry serve it would make the capability report
-		// the lie instead of the gate.
-		//
-		// Every local backend composes the MVCC engine (lifecycle.NewLocalEngine).
-		Transaction: true,
+		Transaction: transaction,
 
 		// The coordination families are served in EVERY mode too
 		// (go-qrdb#582): a standalone node composes them over the same
@@ -156,9 +160,13 @@ func (c *Config) EffectiveCapabilities() capabilities.Capabilities {
 		// applying commands in process instead of through the log. Config
 		// toggles narrow them in either mode.
 		MVCC:  enabled(c.MVCC.Enabled),
-		Watch: enabled(c.Watch.Enabled),
-		Lease: enabled(c.Lease.Enabled),
-		Lock:  true,
+		Watch: watch,
+		Lease: lease,
+
+		// A lock is a leased key taken by a transaction and waited on
+		// through a watch, so it is available exactly when all three are;
+		// statemachine.Descriptor.Narrow derives it the same way.
+		Lock: transaction && lease && watch,
 
 		// Cluster-shaped features stay raft-only.
 		Cluster:   raft,

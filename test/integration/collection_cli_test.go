@@ -106,6 +106,43 @@ func testCollectionLifecycleOverProtocol(t *testing.T, node *multiProtoNode, pro
 		t.Fatalf("[%s] collection create --id-strategy field_hash with no --field-hash succeeded, want error (output: %s)", proto.name, out)
 	}
 
+	// the document identity cannot be the hash field.
+	out, err = runCLIProto(t, node, proto, "collection", "create", "col-id-fieldhash-"+proto.name,
+		"--id-strategy", "field_hash", "--field-hash", "_id")
+	if err == nil {
+		t.Fatalf("[%s] collection create --field-hash _id succeeded, want error (output: %s)", proto.name, out)
+	}
+	if want := invalidArgumentByProto[proto.name]; !strings.Contains(out, want) {
+		t.Fatalf("[%s] collection create --field-hash _id error = %q, want it to contain %q", proto.name, out, want)
+	}
+
+	// a document without the hash field is the caller's invalid argument, and
+	// the refusal names the field. `collection info` below reads the count and
+	// `doc list` the documents: neither insert may have stored anything.
+	for _, doc := range []string{`{"name":"alice"}`, `{"name":"bob"}`} {
+		out, err = runCLIProto(t, node, proto, "collection", "doc", "insert", colFieldHash, "--data", doc)
+		if err == nil {
+			t.Fatalf("[%s] collection doc insert %s without the hash field succeeded, want error (output: %s)", proto.name, colFieldHash, out)
+		}
+		for _, want := range []string{invalidArgumentByProto[proto.name], "email"} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("[%s] collection doc insert %s without the hash field: error = %q, want it to contain %q",
+					proto.name, colFieldHash, out, want)
+			}
+		}
+	}
+	out, err = runCLIProto(t, node, proto, "--output", "json", "collection", "doc", "list", colFieldHash)
+	if err != nil {
+		t.Fatalf("[%s] collection doc list %s: %v\noutput: %s", proto.name, colFieldHash, err, out)
+	}
+	var refusedDocs transport.ListDocumentsResponse
+	if jerr := json.Unmarshal([]byte(out), &refusedDocs); jerr != nil {
+		t.Fatalf("[%s] decode `collection doc list` JSON: %v\noutput: %s", proto.name, jerr, out)
+	}
+	if len(refusedDocs.Documents) != 0 {
+		t.Fatalf("[%s] collection doc list %s = %+v, want no document after refused inserts", proto.name, colFieldHash, refusedDocs.Documents)
+	}
+
 	// an unrecognized ID strategy must fail closed.
 	out, err = runCLIProto(t, node, proto, "collection", "create", "col-bad-strategy-"+proto.name, "--id-strategy", "not-a-strategy")
 	if err == nil {

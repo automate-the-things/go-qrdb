@@ -23,11 +23,22 @@ package integration_test
 // embedder configured.
 
 import (
+	"context"
 	"crypto/tls"
+	"errors"
+	"net/http"
+	"slices"
 	"strconv"
 	"testing"
+	"time"
 
+	"google.golang.org/grpc/codes"
+
+	mcpwire "github.com/jeremyhahn/go-qrdb/pkg/api/mcp/wire"
+	quicwire "github.com/jeremyhahn/go-qrdb/pkg/api/quic/wire"
+	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
 // mixedEmbedded is the embedded node of the mixed cluster: the last of three.
@@ -49,7 +60,7 @@ func TestMixedCluster_EmbeddedNodeServesAndForwardsARaftTenant(t *testing.T) {
 			callerCert = certPath
 			return []qrdbnode.NodeOption{qrdbnode.WithEmbeddedCaller(caller)}
 		},
-	})
+	}, false)
 	// auth.mtls_binding_policy defaults to "required": the configured
 	// caller authenticates, and so forwards, only once enrolled as the
 	// writer's binding. The writer lives in the tenant, which the system
@@ -96,6 +107,140 @@ func TestMixedCluster_EmbeddedNodeServesAndForwardsARaftTenant(t *testing.T) {
 		}
 		if a := rest.get(t, c, replica, fwdAsWriter, db, "mixed/k2"); !a.ok || a.servedBy != "" || a.value != "from-embedded" {
 			t.Fatalf("qrdbd replica %d answered %s; want the embedded node's write, served locally", replica+1, a.detail)
+		}
+	})
+}
+
+// lostAnswerCodes is what each transport answers when the leader's answer to a
+// forwarded call was lost: unavailable, or deadline exceeded when nothing came
+// back in time. REST, a gateway here, answers 502.
+var lostAnswerCodes = map[string][]int{
+	"rest":     {http.StatusBadGateway},
+	"grpc":     {int(codes.Unavailable), int(codes.DeadlineExceeded)},
+	"unix":     {int(codes.Unavailable), int(codes.DeadlineExceeded)},
+	"quic":     {int(quicwire.StatusUnavailable), int(quicwire.StatusDeadlineExceeded)},
+	"embedded": {int(quicwire.StatusUnavailable), int(quicwire.StatusDeadlineExceeded)},
+	"mcp":      {int(mcpwire.CodeUnavailable), int(mcpwire.CodeDeadlineExceeded)},
+}
+
+// assertLostAnswer fails unless err is proto's answer for a forwarded call
+// whose answer was lost. A NOT_LEADER refusal, or a leader to go to, would
+// tell the caller nothing was applied and to send the call again.
+func assertLostAnswer(t *testing.T, proto string, err error) {
+	t.Helper()
+	var refused *transport.NotLeaderError
+	if errors.As(err, &refused) {
+		t.Fatalf("[%s] the lost answer was reported as a not-leader refusal: %v", proto, err)
+	}
+	var reqErr *transport.RequestError
+	if !errors.As(err, &reqErr) {
+		t.Fatalf("[%s] err = %v (%T), want *transport.RequestError", proto, err, err)
+	}
+	if !slices.Contains(lostAnswerCodes[proto], reqErr.StatusCode) {
+		t.Fatalf("[%s] status = %d (%v), want one of %v", proto, reqErr.StatusCode, err, lostAnswerCodes[proto])
+	}
+	if reqErr.Reason == replicaforward.ReasonNotLeader || replicaforward.LeaderRaftAddr(reqErr.Metadata) != "" {
+		t.Fatalf("[%s] reason %q, metadata %v; want no not-leader reason and no leader", proto, reqErr.Reason, reqErr.Metadata)
+	}
+}
+
+// TestMixedCluster_LostLeaderAnswerIsNotNotLeader: a follower forwards a call
+// to the leader, which applies it, and the answer is lost on the way back. The
+// caller must learn that the call may have been applied, on every transport.
+func TestMixedCluster_LostLeaderAnswerIsNotNotLeader(t *testing.T) {
+	var callerCert string
+	c := startFwdClusterWith(t, 3, map[int]fwdEmbedded{
+		mixedEmbedded: func(ca *testCA) []qrdbnode.NodeOption {
+			certPath, keyPath := ca.generateClientCertForTenant(t, fwdTenantID)
+			caller, err := tls.LoadX509KeyPair(certPath, keyPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			callerCert = certPath
+			return []qrdbnode.NodeOption{qrdbnode.WithEmbeddedCaller(caller)}
+		},
+	}, true)
+	bindUserCert(t, c.admin, c.nodes[c.creator].admin, c.writerID, callerCert)
+
+	status := mtlsHTTPClient(t, c.ca, 5*time.Second)
+	var nodes [3]*multiProtoNode
+	var replicaIDs [3]uint64
+	for i, n := range c.nodes {
+		nodes[i] = &multiProtoNode{ca: c.ca, clientCert: c.sysCert, clientKey: c.sysKey,
+			restPort: n.admin, grpcPort: n.grpc, quicPort: n.quic, mcpPort: n.mcp, unixSocket: n.unix}
+		replicaIDs[i] = uint64(i + 1)
+	}
+
+	for _, proto := range multiProtocols {
+		t.Run(proto.name, func(t *testing.T) {
+			// Only the two qrdbd nodes serve every transport, so one of them
+			// leads and the other forwards.
+			leader := agreedShard1Leader(t, status, nodes, replicaIDs, []int{0, 1, 2}, 60*time.Second)
+			if leader == mixedEmbedded {
+				if err := transferShard1Leadership(t, nodes[0], multiProtocols[0], "sdk", replicaIDs[0]); err != nil {
+					t.Fatalf("move shard 1 to a qrdbd node: %v", err)
+				}
+				leader = agreedShard1Leader(t, status, nodes, replicaIDs, []int{0, 1, 2}, 60*time.Second)
+			}
+			via := 1 - leader
+
+			// The write is the hand-over of shard 1 to the follower the call
+			// goes through, which is applied once that follower leads.
+			applied := func() bool {
+				_, _, leads := shard1View(t, status, nodes[via].restPort)
+				return leads
+			}
+			c.nodes[leader].loseAnswers(applied)
+			defer c.nodes[leader].keepAnswers()
+			err := transferShard1Leadership(t, nodes[via], proto, "sdk", replicaIDs[via])
+			if !applied() {
+				t.Fatalf("[%s] node %d does not lead shard 1: the leader did not apply the call (%v)", proto.name, via+1, err)
+			}
+			assertLostAnswer(t, proto.name, err)
+		})
+	}
+
+	// The embedded client forwards a lease's remaining TTL, which only the
+	// leader of the database's group knows.
+	t.Run("embedded", func(t *testing.T) {
+		shardID := c.createDatabase(t, "lost-answer", 3)
+		p := c.placementOf(t, shardID, 3)
+		if p.leader == mixedEmbedded {
+			client := sdkClientForProtocolAs(t, nodes[0], multiProtocols[0], c.sysCert, c.sysKey)
+			defer func() { _ = client.Close() }()
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			if err := client.Connect(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := client.Cluster().TransferLeadership(ctx, shardID, p.replicas[0]); err != nil {
+				t.Fatalf("move shard %d to a qrdbd node: %v", shardID, err)
+			}
+			p = c.placementOf(t, shardID, 3)
+		}
+		scoped, err := c.nodes[mixedEmbedded].embedded.Client().DatabaseScoped("lost-answer")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx := c.writerContext()
+		var lease *transport.LeaseInfo
+		if err := retry(func() (err error) { lease, err = scoped.Lease().LeaseGrant(ctx, 600); return err }); err != nil {
+			t.Fatalf("LeaseGrant: %v", err)
+		}
+		// The first forward opens the connection to the leader, so the next
+		// call is sent and only its answer can be lost.
+		ttl := func() error { _, err := scoped.Lease().LeaseTimeToLive(ctx, lease.ID); return err }
+		if err := retry(ttl); err != nil {
+			t.Fatalf("LeaseTimeToLive forwarded to the leader: %v", err)
+		}
+		leader := c.nodes[p.leader]
+		leader.loseAnswers(func() bool { return true })
+		defer leader.keepAnswers()
+		assertLostAnswer(t, "embedded", ttl())
+
+		leader.keepAnswers()
+		if err := retry(ttl); err != nil {
+			t.Fatalf("LeaseTimeToLive once answers arrive again: %v", err)
 		}
 	})
 }

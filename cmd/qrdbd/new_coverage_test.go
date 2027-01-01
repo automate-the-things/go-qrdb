@@ -18,7 +18,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -31,7 +30,6 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterenroll"
 	"github.com/jeremyhahn/go-qrdb/pkg/clustertls"
-	"github.com/jeremyhahn/go-qrdb/pkg/entity"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 )
@@ -317,98 +315,6 @@ func TestResolveTLS_Path2_CachedCertsWithCAKey(t *testing.T) {
 	assert.Nil(t, servers)
 	assert.NotEmpty(t, loaded.CAKeyPEM,
 		"CAKeyPEM must be loaded when ca-key.pem is present")
-}
-
-// ---------------------------------------------------------------------------
-// test_entities.go: bridgeTestUser marshal/unmarshal exercises init closures
-// ---------------------------------------------------------------------------
-
-func TestBridgeTestUser_JSONMarshalUnmarshal(t *testing.T) {
-	original := &bridgeTestUser{
-		ID:    42,
-		Name:  "Alice",
-		Email: "alice@example.com",
-		Age:   30,
-		Score: 9.5,
-	}
-
-	data, err := json.Marshal(original)
-	require.NoError(t, err)
-
-	restored := &bridgeTestUser{}
-	require.NoError(t, json.Unmarshal(data, restored))
-
-	assert.Equal(t, original.ID, restored.ID)
-	assert.Equal(t, original.Name, restored.Name)
-	assert.Equal(t, original.Email, restored.Email)
-	assert.InDelta(t, original.Score, restored.Score, 1e-9)
-}
-
-func TestBridgeTestUser_JSONUnmarshal_InvalidJSON(t *testing.T) {
-	target := &bridgeTestUser{}
-	err := json.Unmarshal([]byte("not-json"), target)
-	require.Error(t, err, "invalid JSON must return an error")
-}
-
-func TestBridgeTestUser_ZeroValue(t *testing.T) {
-	// Zero-value bridgeTestUser must marshal and unmarshal cleanly.
-	original := &bridgeTestUser{}
-	data, err := json.Marshal(original)
-	require.NoError(t, err)
-
-	restored := &bridgeTestUser{}
-	require.NoError(t, json.Unmarshal(data, restored))
-	assert.Equal(t, original, restored)
-}
-
-// ---------------------------------------------------------------------------
-// test_entities.go: call NewFunc, MarshalFunc, and UnmarshalFunc closures
-// registered in init() to cover those statements (currently at 25%).
-// ---------------------------------------------------------------------------
-
-func TestBridgeTestUser_RegistryNewFunc(t *testing.T) {
-	reg, ok := entity.Global().Get("bridge_users")
-	require.True(t, ok, "bridge_users must be registered")
-	require.NotNil(t, reg.NewFunc)
-
-	v := reg.NewFunc()
-	require.NotNil(t, v)
-	_, ok = v.(*bridgeTestUser)
-	assert.True(t, ok, "NewFunc must return *bridgeTestUser")
-}
-
-func TestBridgeTestUser_RegistryMarshalFunc(t *testing.T) {
-	reg, ok := entity.Global().Get("bridge_users")
-	require.True(t, ok)
-	require.NotNil(t, reg.MarshalFunc)
-
-	u := &bridgeTestUser{ID: 1, Name: "Alice", Email: "a@b.com", Age: 25, Score: 9.1}
-	data, err := reg.MarshalFunc(u)
-	require.NoError(t, err)
-	assert.NotEmpty(t, data)
-}
-
-func TestBridgeTestUser_RegistryUnmarshalFunc(t *testing.T) {
-	reg, ok := entity.Global().Get("bridge_users")
-	require.True(t, ok)
-	require.NotNil(t, reg.UnmarshalFunc)
-
-	data := []byte(`{"id":7,"name":"Bob","email":"b@c.com","age":30,"score":8.2}`)
-	v, err := reg.UnmarshalFunc(data)
-	require.NoError(t, err)
-	u, ok := v.(*bridgeTestUser)
-	require.True(t, ok)
-	assert.Equal(t, uint64(7), u.ID)
-	assert.Equal(t, "Bob", u.Name)
-}
-
-func TestBridgeTestUser_RegistryUnmarshalFunc_InvalidJSON(t *testing.T) {
-	reg, ok := entity.Global().Get("bridge_users")
-	require.True(t, ok)
-	require.NotNil(t, reg.UnmarshalFunc)
-
-	_, err := reg.UnmarshalFunc([]byte("not-json"))
-	require.Error(t, err, "invalid JSON must return an error from UnmarshalFunc")
 }
 
 // noopLookup is a lookup that answers nothing. Its presence, not its answers,

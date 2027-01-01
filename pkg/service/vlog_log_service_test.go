@@ -872,7 +872,7 @@ func newBarrierDatabaseManager(t *testing.T, dir string, opts ...database.Manage
 	if err := system.Initialize(ctx, seal.MustCredentials(ctx, []byte("system-pass"))); err != nil {
 		t.Fatalf("Initialize: %v", err)
 	}
-	bm, err := database.NewDatabaseBarrierManager(testLogger(), system)
+	bm, err := database.NewDatabaseBarrierManager(testLogger(), system, database.WithBarrierStrategyRegistry(cheapPassphraseRegistry(t)))
 	if err != nil {
 		t.Fatalf("NewDatabaseBarrierManager: %v", err)
 	}

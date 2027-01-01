@@ -37,9 +37,12 @@ type ReplicaForwarder interface {
 	// leader-only error (service.AdminCredentialNotLeaderError and its
 	// siblings) to the leader at leaderAddr, as caller, and returns the
 	// status and payload of the frame the leader answered. forwarded is
-	// false when the leader could not be resolved or reached; the call is
-	// then answered the refusal. Unlike Forward it is a single hop by
-	// address, not a placement-based retry across a replica set.
+	// false only when the frame was not sent: the leader could not be
+	// resolved or reached. The call is then answered the refusal. A frame
+	// that was sent and got no answer may have been applied, so forwarded is
+	// true and the status is that failure's: unavailable, or deadline
+	// exceeded. Unlike Forward it is a single hop by address, not a
+	// placement-based retry across a replica set.
 	ForwardToLeader(ctx context.Context, caller *auth.Identity, method, database string, payload []byte, leaderAddr string) (status uint16, body []byte, forwarded bool)
 }
 

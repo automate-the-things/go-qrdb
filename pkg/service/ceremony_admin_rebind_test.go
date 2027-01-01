@@ -437,8 +437,7 @@ func (b *restoreFailBackend) Get(ctx context.Context, key string) ([]byte, error
 func TestCeremonyServiceWithAdminRebind_RefusesWhenRestoreFailed(t *testing.T) {
 	const rootKeyPath = "root-key"
 	backend := &restoreFailBackend{StorageBackend: seal.NewMemoryBackend(), rootKeyPath: rootKeyPath}
-	sw, err := seal.NewSoftwareStrategy(context.Background(), []byte("test-master-key-32bytes!abcdefgh"))
-	require.NoError(t, err)
+	sw := cheapSoftwareStrategy(t, "test-master-key-32bytes!abcdefgh")
 	barrier, err := seal.NewStorageBarrier(testLogger(), backend, seal.BarrierConfig{
 		RootKeyPath:     rootKeyPath,
 		PreferenceOrder: []seal.StrategyID{seal.StrategyPassphrase},

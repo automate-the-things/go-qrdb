@@ -15,7 +15,14 @@
 // Package kdf provides password hashing with a versioned format that supports
 // cross-version verification across FIPS and non-FIPS environments.
 //
-// Hash format: {version}:{base64-salt}:{base64-derived}
+// Hash format: {version}:{params}:{base64-salt}:{base64-derived}
+//
+// params records the cost parameters the hash was derived with ("t=3,m=65536,
+// p=4,k=32" or "i=600000,k=32"), and Verify derives with those, never with the
+// defaults of the running binary. The earlier form without params is still
+// verified, at the hasher's own costs. Costs outside the supported range are
+// refused before any derivation, so a damaged record cannot panic the KDF or
+// make it allocate without bound.
 //
 // Registered versions:
 //
@@ -76,6 +83,13 @@ const (
 
 	// defaultPBKDF2KeyLen is the PBKDF2 derived key length in bytes.
 	defaultPBKDF2KeyLen = 32
+
+	// The largest costs, and the range of key lengths, a hash may record.
+	maxArgon2idTime     uint32 = 100
+	maxArgon2idMemory   uint32 = 1024 * 1024 // KiB: 1 GiB
+	maxPBKDF2Iterations        = 10_000_000
+	minKeyLen                  = 16
+	maxKeyLen                  = 64
 )
 
 // Sentinel errors returned by the kdf package.
@@ -90,6 +104,14 @@ var (
 	// ErrUnknownVersion is returned when the version prefix in the stored hash
 	// is not registered.
 	ErrUnknownVersion = errors.New("kdf: unknown hash version")
+
+	// ErrParamsOutOfRange is returned when a hash records, or a hasher is
+	// configured with, cost parameters outside the supported range.
+	ErrParamsOutOfRange = errors.New("kdf: cost parameters out of range")
+
+	// ErrWeakParams is returned by ValidateRecord for a hash derived at a
+	// lower cost than the production defaults.
+	ErrWeakParams = errors.New("kdf: cost parameters below the production defaults")
 
 	// ErrVerificationFailed is returned when the derived key does not match
 	// the stored hash (wrong password or corrupted hash).
@@ -154,6 +176,67 @@ func Verify(password []byte, hash string) error {
 		return ErrUnknownVersion
 	}
 	return h.Verify(password, hash)
+}
+
+// ValidateRecord reports whether hash is a complete record this package can
+// verify, without deriving anything: a registered version, cost parameters
+// recorded inline, within range and no weaker than the production defaults,
+// and a salt and derived key of the full length. It is the check for a hash
+// that was derived elsewhere and is about to be stored.
+func ValidateRecord(hash string) error {
+	version, params, salt, derived, err := parseHashWithParams(hash)
+	if err != nil {
+		return err
+	}
+	if params == "" || len(salt) < saltLen {
+		return ErrInvalidHashFormat
+	}
+	var keyLen int
+	switch version {
+	case VersionArgon2id:
+		// A zero fallback: a cost the record leaves out is out of range.
+		t, m, p, k, perr := parseArgon2idParams(params, &Argon2idHasher{})
+		if perr != nil {
+			return perr
+		}
+		if t < defaultArgon2idTime || m < defaultArgon2idMemory || p < defaultArgon2idThreads || k < defaultArgon2idKeyLen {
+			return ErrWeakParams
+		}
+		keyLen = int(k)
+	case VersionPBKDF2SHA256:
+		i, k, perr := parsePBKDF2Params(params, &PBKDF2SHA256Hasher{})
+		if perr != nil {
+			return perr
+		}
+		if i < defaultPBKDF2Iterations || k < defaultPBKDF2KeyLen {
+			return ErrWeakParams
+		}
+		keyLen = k
+	default:
+		return ErrUnknownVersion
+	}
+	if len(derived) != keyLen {
+		return ErrInvalidHashFormat
+	}
+	return nil
+}
+
+// checkArgon2idParams refuses costs argon2.IDKey would panic on or that would
+// exhaust the node.
+func checkArgon2idParams(time, memory uint32, threads uint8, keyLen uint32) error {
+	if time == 0 || time > maxArgon2idTime || memory == 0 || memory > maxArgon2idMemory ||
+		threads == 0 || keyLen < minKeyLen || keyLen > maxKeyLen {
+		return ErrParamsOutOfRange
+	}
+	return nil
+}
+
+// checkPBKDF2Params is checkArgon2idParams for PBKDF2.
+func checkPBKDF2Params(iterations, keyLen int) error {
+	if iterations <= 0 || iterations > maxPBKDF2Iterations || keyLen < minKeyLen || keyLen > maxKeyLen {
+		return ErrParamsOutOfRange
+	}
+	return nil
 }
 
 // extractVersion parses the version prefix from a stored hash string.
@@ -231,7 +314,7 @@ func parseArgon2idParams(params string, fallback *Argon2idHasher) (time, memory 
 	threads = fallback.threads
 	keyLen = fallback.keyLen
 	if params == "" {
-		return
+		return time, memory, threads, keyLen, checkArgon2idParams(time, memory, threads, keyLen)
 	}
 	for _, kv := range strings.Split(params, ",") {
 		k, v, ok := strings.Cut(kv, "=")
@@ -254,9 +337,11 @@ func parseArgon2idParams(params string, fallback *Argon2idHasher) (time, memory 
 			threads = uint8(n)
 		case "k":
 			keyLen = uint32(n)
+		default:
+			return 0, 0, 0, 0, ErrInvalidHashFormat
 		}
 	}
-	return
+	return time, memory, threads, keyLen, checkArgon2idParams(time, memory, threads, keyLen)
 }
 
 // parsePBKDF2Params extracts PBKDF2 parameters from "i=N,k=N".
@@ -264,7 +349,7 @@ func parsePBKDF2Params(params string, fallback *PBKDF2SHA256Hasher) (iterations,
 	iterations = fallback.iterations
 	keyLen = fallback.keyLen
 	if params == "" {
-		return
+		return iterations, keyLen, checkPBKDF2Params(iterations, keyLen)
 	}
 	for _, kv := range strings.Split(params, ",") {
 		k, v, ok := strings.Cut(kv, "=")
@@ -280,9 +365,11 @@ func parsePBKDF2Params(params string, fallback *PBKDF2SHA256Hasher) (iterations,
 			iterations = n
 		case "k":
 			keyLen = n
+		default:
+			return 0, 0, ErrInvalidHashFormat
 		}
 	}
-	return
+	return iterations, keyLen, checkPBKDF2Params(iterations, keyLen)
 }
 
 // generateSalt reads saltLen cryptographically random bytes.
@@ -350,6 +437,9 @@ func (h *Argon2idHasher) Version() string { return VersionArgon2id }
 func (h *Argon2idHasher) Hash(password []byte) (string, error) {
 	if len(password) == 0 {
 		return "", ErrEmptyPassword
+	}
+	if err := checkArgon2idParams(h.time, h.memory, h.threads, h.keyLen); err != nil {
+		return "", err
 	}
 	salt, err := generateSalt(h.rand)
 	if err != nil {
@@ -432,6 +522,9 @@ func (h *PBKDF2SHA256Hasher) Version() string { return VersionPBKDF2SHA256 }
 func (h *PBKDF2SHA256Hasher) Hash(password []byte) (string, error) {
 	if len(password) == 0 {
 		return "", ErrEmptyPassword
+	}
+	if err := checkPBKDF2Params(h.iterations, h.keyLen); err != nil {
+		return "", err
 	}
 	salt, err := generateSalt(h.rand)
 	if err != nil {

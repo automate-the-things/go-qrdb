@@ -18,6 +18,7 @@ package integration_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -31,6 +32,8 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
+	"github.com/jeremyhahn/go-qrdb/pkg/shard"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
 func TestCluster_HealthEndpoint(t *testing.T) {
@@ -347,38 +350,41 @@ func (c *allTransportsCluster) restart(t *testing.T, i int) {
 	waitForAdmin(t, c.ca.Pool, c.adminPorts[i], 90*time.Second)
 }
 
-// spareClusterReplica is a 4th genesis member of a startThreeNodeClusterWithSpareSPIFFE
-// cluster, removed from shard 1 immediately after boot (see that function's
-// doc comment) so its real Raft address and member identity are a valid --
-// but currently unused -- joiner for an add/remove-forwarding test.
+// spareTestShardID is the data shard a startThreeNodeClusterWithSpareSPIFFE
+// cluster runs on its 3 control nodes: the last infrastructure shard ID,
+// which nothing in qrdbd starts by itself.
+const spareTestShardID = shard.InfraMax
+
+// spareClusterReplica is the 4th node of a startThreeNodeClusterWithSpareSPIFFE
+// cluster: a running member of the system shard that holds no replica of
+// shardID, so its replica ID, Raft address and member identity are a valid --
+// but currently unused -- joiner of that shard for an add/remove-forwarding
+// test.
 type spareClusterReplica struct {
 	shardID   uint64
 	replicaID uint64
 	raftAddr  string
 	identity  string
-	adminPort int
 }
 
 // startThreeNodeClusterWithSpareSPIFFE boots a 4-node SPIFFE cluster exactly
-// like startThreeNodeClusterSPIFFE, except a 4th node is also started as a
-// genesis member of shard 1 and then immediately removed again -- an
-// uncontested setup step, direct to the leader, done before returning to the
-// caller. POST /membership/remove carries no feature-gate admission check
-// (service.AdminService.RemoveMember proposes the Raft config change
-// directly), so removing a genesis member this way is always safe.
+// like startThreeNodeClusterSPIFFE and starts a data shard, spareTestShardID,
+// whose voters are the first 3 nodes only (the control nodes, whose admin
+// ports it returns). The 4th node is the spare: tests add it to, and remove
+// it from, that shard.
 //
-// The 4th node's PROCESS keeps running after the removal. Its own feature
-// gate published a live, lease-backed advertisement for its real Raft
-// address when it booted as a genesis member (gate.AdvertisedSelf succeeds
-// for a genesis voter; a node that is not already a member of the system
-// shard cannot call it at all, so an invented address can never satisfy
-// admission once a feature has activated cluster-wide -- see
-// docs/clustering/engineering.md, "Joining a new node after activation",
-// and pkg/cluster/featuregate's AdmitReplica/Supports). That advertisement's
-// lease keeps refreshing on the node's own keepalive loop independently of
-// shard 1's Raft membership, so the spare's address and identity remain a
-// VALID joiner the gate will admit -- exactly as a real joining node's would
-// be -- for as long as the test leaves the spare process running.
+// An add is admitted only while the node at the added address has a live
+// feature advertisement (docs/clustering/engineering.md, "Joining a new node
+// after activation"), so an invented address can never satisfy it. A node
+// renews its own advertisement's lease by writing to the system shard. The
+// spare therefore STAYS a member of the system shard: a node removed from
+// that shard has every renewal refused, its advertisement lapses about one
+// cluster.DefaultLeaseTTL later although its process still runs, and an add
+// at its address is then refused with 409 (#2992).
+//
+// It returns once every control node admits the spare's address
+// (waitForSpareAdvertised), so a caller's add never races the advertisement
+// and a 409 it gets is a wrong refusal.
 func startThreeNodeClusterWithSpareSPIFFE(t *testing.T, smType string) (adminPorts []int, ca *testCA, spare spareClusterReplica) {
 	t.Helper()
 	bin := buildBinary(t)
@@ -453,50 +459,135 @@ func startThreeNodeClusterWithSpareSPIFFE(t *testing.T, smType string) (adminPor
 		t.Fatalf("startThreeNodeClusterWithSpareSPIFFE: spare member identity: %v", err)
 	}
 	spare = spareClusterReplica{
-		shardID:   1,
+		shardID:   spareTestShardID,
 		replicaID: n,
 		raftAddr:  fmt.Sprintf("127.0.0.1:%d", ports[n-1]),
 		identity:  spareIdentity,
-		adminPort: allAdminPorts[n-1],
 	}
-
-	removeSpareReplica(t, ca, allAdminPorts, leaderPort, spare, 60*time.Second)
 
 	// The 3 control nodes' admin ports, in the same order startThreeNodeClusterSPIFFE
 	// would have returned them for a plain 3-node cluster.
-	return allAdminPorts[:n-1], ca, spare
+	controlPorts := allAdminPorts[:n-1]
+	members := make(map[uint64]string, len(controlPorts))
+	for i := range controlPorts {
+		members[uint64(i+1)] = fmt.Sprintf("127.0.0.1:%d", ports[i])
+	}
+	for i, port := range controlPorts {
+		startDataShard(t, ca, port, &transport.StartShardRequest{
+			ShardID: spare.shardID, ReplicaID: uint64(i + 1), Members: members,
+		}, 60*time.Second)
+	}
+	waitForShardLeader(t, ca, controlPorts, spare.shardID, 60*time.Second)
+	waitForSpareAdvertised(t, ca, controlPorts, spare, 60*time.Second)
+	return controlPorts, ca, spare
 }
 
-// removeSpareReplica removes spare from its shard through leaderPort. A 503
-// is the server's typed retry: the remove met an election after it was
-// submitted, so it may still commit (main run 70834: "not leader for shard 1,
-// leader unknown (already submitted to raft; it may still commit)"). The step
-// then waits for the next leader among ports, reads that leader's membership,
-// and re-issues the remove only while spare is still a member. window is the
-// setup's leader-election bound and covers the whole step: resolving an
-// ambiguous remove is one more election, not a new kind of wait.
-func removeSpareReplica(t *testing.T, ca *testCA, ports []int, leaderPort int, spare spareClusterReplica, window time.Duration) {
+// startDataShard starts req's replica on the node behind port. Starting a
+// founder reads its peers' member identities from the system shard, which an
+// election there can refuse for a moment, so a failure is retried until
+// window expires.
+func startDataShard(t *testing.T, ca *testCA, port int, req *transport.StartShardRequest, window time.Duration) {
+	t.Helper()
+	admin := daoSDKClient(t, ca, port).Admin()
+	var lastErr error
+	if !pollUntil(window, 250*time.Millisecond, func() bool {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		lastErr = admin.StartShard(ctx, req)
+		return lastErr == nil
+	}) {
+		t.Fatalf("start replica %d of shard %d on port %d: still failing after %v: %v",
+			req.ReplicaID, req.ShardID, port, window, lastErr)
+	}
+}
+
+// waitForSpareAdvertised waits until every node behind ports has seen spare's
+// live feature advertisement, each through its own watch-fed feature gate. It
+// asks with an add whose member identity is malformed: admission runs first
+// and answers 409 while the advertisement is unseen, and once admission
+// passes the identity is refused with 400, so nothing is ever proposed.
+func waitForSpareAdvertised(t *testing.T, ca *testCA, ports []int, spare spareClusterReplica, window time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(window)
-	port := leaderPort
-	for {
-		code, body := httpMembershipRemove(t, ca, port, spare.shardID, spare.replicaID)
-		if code == http.StatusOK {
-			return
+	for _, port := range ports {
+		var code int
+		var body string
+		if !pollUntil(time.Until(deadline), 200*time.Millisecond, func() bool {
+			code, body = httpMembershipAdd(t, ca, port, spare.shardID, spare.replicaID, spare.raftAddr, "not-a-member-identity")
+			switch code {
+			case http.StatusBadRequest:
+				return true
+			case http.StatusConflict, http.StatusServiceUnavailable:
+				return false
+			}
+			t.Fatalf("startThreeNodeClusterWithSpareSPIFFE: admission check of the spare node (%s) on port %d: status %d, body %s, want 400",
+				spare.raftAddr, port, code, body)
+			return false
+		}) {
+			t.Fatalf("startThreeNodeClusterWithSpareSPIFFE: the node on port %d has not seen the spare node's (%s) live feature advertisement after %v: last status %d, body %s",
+				port, spare.raftAddr, window, code, body)
 		}
-		if code != http.StatusServiceUnavailable {
-			t.Fatalf("startThreeNodeClusterWithSpareSPIFFE: setup removal of spare replica %d via port %d: status %d, body %s",
-				spare.replicaID, port, code, body)
+	}
+}
+
+// shardStatus returns shardID's entry in a decoded /status response, or nil
+// when the node does not report that shard.
+func shardStatus(status map[string]interface{}, shardID uint64) map[string]interface{} {
+	shards, _ := status["shards"].([]interface{})
+	for _, s := range shards {
+		entry, _ := s.(map[string]interface{})
+		if id, _ := entry["shard_id"].(float64); uint64(id) == shardID {
+			return entry
 		}
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			t.Fatalf("startThreeNodeClusterWithSpareSPIFFE: setup removal of spare replica %d still unresolved after %v: last status %d, body %s",
-				spare.replicaID, window, code, body)
+	}
+	return nil
+}
+
+// waitForShardLeader is waitForLeaderViaAdmin for one shard of nodes that run
+// several: it returns the admin port of the node leading shardID.
+func waitForShardLeader(t *testing.T, ca *testCA, ports []int, shardID uint64, timeout time.Duration) int {
+	t.Helper()
+	client := mtlsHTTPClient(t, ca, 5*time.Second)
+	var lastDiag string
+	leader := 0
+	if !pollUntil(timeout, 100*time.Millisecond, func() bool {
+		for _, port := range ports {
+			status, diag := httpStatusRaw(t, client, port)
+			if diag != "" {
+				lastDiag = fmt.Sprintf("port %d: %s", port, diag)
+			}
+			if isLeader, _ := shardStatus(status, shardID)["is_leader"].(bool); isLeader {
+				leader = port
+				return true
+			}
 		}
-		port = waitForLeaderViaAdmin(t, ca, ports, remaining)
-		if !membershipPeersContainsReplica(httpPeers(t, ca, port), spare.shardID, spare.replicaID) {
-			return
+		return false
+	}) {
+		t.Fatalf("timed out after %v waiting for a leader of shard %d (last: %s)", timeout, shardID, lastDiag)
+	}
+	return leader
+}
+
+// waitForSettledShardFollower is waitForSettledFollowerView for one shard of
+// a node that runs several.
+func waitForSettledShardFollower(t *testing.T, ca *testCA, port int, shardID uint64, timeout time.Duration) {
+	t.Helper()
+	client := mtlsHTTPClient(t, ca, 5*time.Second)
+	var lastDiag string
+	var last map[string]interface{}
+	if !pollUntil(timeout, 100*time.Millisecond, func() bool {
+		status, diag := httpStatusRaw(t, client, port)
+		if diag != "" {
+			lastDiag = diag
 		}
+		last = shardStatus(status, shardID)
+		isLeader, _ := last["is_leader"].(bool)
+		replicaID, _ := last["replica_id"].(float64)
+		leaderID, _ := last["leader_id"].(float64)
+		return !isLeader && leaderID != 0 && leaderID != replicaID
+	}) {
+		t.Fatalf("timed out after %v waiting for port %d to settle on a non-self leader of shard %d (last entry %v, last error %s)",
+			timeout, port, shardID, last, lastDiag)
 	}
 }
 
@@ -550,24 +641,13 @@ func waitForSettledFollowerView(t *testing.T, ca *testCA, port int, timeout time
 func TestCluster_MembershipAdd_ForwardsToLeader(t *testing.T) {
 	adminPorts, ca, spare := startThreeNodeClusterWithSpareSPIFFE(t, "pebble")
 
-	// The replica being added uses spare's real ADDRESS: a real 4th node,
-	// still running, whose address is a valid joiner of the cluster's
-	// feature gate -- see startThreeNodeClusterWithSpareSPIFFE's doc
-	// comment. A throwaway address invented out of thin air is no longer
-	// admissible once a feature (guarded-writes among them) has activated
-	// cluster-wide (*featuregate.UnsupportedReplicaError).
-	//
-	// The replica ID and the member identity must both be FRESH, reusing
-	// neither of spare's own: go-quicraft permanently refuses to re-admit
-	// either a replica ID ("raft: node was previously removed") or a member
-	// identity ("node identity belongs to a replica this shard has
-	// removed") it has ever removed, and startThreeNodeClusterWithSpareSPIFFE's
-	// setup removed spare's. Its ADDRESS alone is reusable, since the
-	// feature gate's admission check -- and go-quicraft's duplicate-address
-	// refusal -- are about the address a replica is CURRENTLY using, not
-	// its history.
-	shardID, newReplicaID := spare.shardID, spare.replicaID+1
-	identity := ca.newMemberIdentity(t)
+	// The replica being added is spare: a real, running 4th node whose
+	// address is a valid joiner of the cluster's feature gate -- see
+	// startThreeNodeClusterWithSpareSPIFFE's doc comment. A throwaway address
+	// invented out of thin air is not admissible once a feature
+	// (guarded-writes among them) has activated cluster-wide
+	// (*featuregate.UnsupportedReplicaError).
+	shardID, newReplicaID := spare.shardID, spare.replicaID
 
 	// Issue the add against a FOLLOWER. A 500 (or any status other than
 	// 200 and 503) means the leader-forward fix regressed; a 200 means the
@@ -575,7 +655,7 @@ func TestCluster_MembershipAdd_ForwardsToLeader(t *testing.T) {
 	// membership change. A 503 is the endpoint's documented "leadership is
 	// still settling" answer (membershipChangeStatus): addViaFollower
 	// re-resolves the leader and a follower and tries again (#2436).
-	leaderPort := addViaFollower(t, ca, adminPorts, shardID, newReplicaID, spare.raftAddr, identity, 90*time.Second)
+	leaderPort := addViaFollower(t, ca, adminPorts, shardID, newReplicaID, spare.raftAddr, spare.identity, 90*time.Second)
 
 	// Confirm the leader actually applied the membership change. The port
 	// addViaFollower resolved as leader before its last attempt may have
@@ -611,7 +691,7 @@ func addViaFollower(t *testing.T, ca *testCA, ports []int, shardID, replicaID ui
 		if remaining <= 0 {
 			t.Fatalf("POST /membership/add via a follower: still 503 after %v (%d attempts)", window, attempt-1)
 		}
-		leaderPort := waitForLeaderViaAdmin(t, ca, ports, remaining)
+		leaderPort := waitForShardLeader(t, ca, ports, shardID, remaining)
 		if attempt > 1 && membershipPeersContainsReplica(httpPeers(t, ca, leaderPort), shardID, replicaID) {
 			// The previous attempt's change committed despite its 503.
 			return leaderPort
@@ -634,7 +714,7 @@ func addViaFollower(t *testing.T, ca *testCA, ports []int, shardID, replicaID ui
 		// before issuing the forwarded request, so the test exercises
 		// "follower forwards to a genuinely different leader" rather than
 		// racing the election.
-		waitForSettledFollowerView(t, ca, followerPort, 30*time.Second)
+		waitForSettledShardFollower(t, ca, followerPort, shardID, 30*time.Second)
 
 		code, body := httpMembershipAdd(t, ca, followerPort, shardID, replicaID, address, identity)
 		switch code {
@@ -653,7 +733,7 @@ func addViaFollower(t *testing.T, ca *testCA, ports []int, shardID, replicaID ui
 
 // TestCluster_MembershipRemove_ForwardsToLeader mirrors
 // TestCluster_MembershipAdd_ForwardsToLeader for the removal path: it first
-// (re-)adds spare, a real 4th node, directly against the LEADER (an
+// adds spare, a real 4th node, directly against the LEADER (an
 // uncontested setup step, not itself under test -- see
 // startThreeNodeClusterWithSpareSPIFFE's doc comment for why spare's address
 // and identity are a valid joiner of the cluster's feature gate), then
@@ -669,7 +749,8 @@ func addViaFollower(t *testing.T, ca *testCA, ports []int, shardID, replicaID ui
 // replica disappears from the leader's /peers.
 func TestCluster_MembershipRemove_ForwardsToLeader(t *testing.T) {
 	adminPorts, ca, spare := startThreeNodeClusterWithSpareSPIFFE(t, "pebble")
-	leaderPort := waitForLeaderViaAdmin(t, ca, adminPorts, 60*time.Second)
+	shardID, extraReplicaID := spare.shardID, spare.replicaID
+	leaderPort := waitForShardLeader(t, ca, adminPorts, shardID, 60*time.Second)
 
 	var followerPort int
 	for _, p := range adminPorts {
@@ -682,24 +763,17 @@ func TestCluster_MembershipRemove_ForwardsToLeader(t *testing.T) {
 		t.Fatal("no follower admin port found in a 3-node cluster")
 	}
 
-	// See waitForSettledFollowerView's doc comment on
-	// TestCluster_MembershipAdd_ForwardsToLeader: wait for the follower's own
-	// view of leadership to settle before routing a forwarded request
-	// through it.
-	waitForSettledFollowerView(t, ca, followerPort, 30*time.Second)
+	// See waitForSettledFollowerView's doc comment: wait for the follower's own
+	// view of the shard's leadership to settle before routing a forwarded
+	// request through it.
+	waitForSettledShardFollower(t, ca, followerPort, shardID, 30*time.Second)
 
-	// A fresh replica ID and member identity, one past spare's own, reusing
-	// only spare's real ADDRESS -- see TestCluster_MembershipAdd_ForwardsToLeader's
-	// identical reasoning on why the ID and identity must be fresh while the
-	// address need not be.
-	shardID, extraReplicaID := spare.shardID, spare.replicaID+1
-
-	// Setup: add a replica at spare's address directly against the LEADER.
+	// Setup: add spare directly against the LEADER.
 	// This is not the behavior under test (that is
 	// TestCluster_MembershipAdd_ForwardsToLeader's job) -- it only exists so
 	// there is a real, currently-committed replica to remove without
 	// touching any of the 3 real cluster members' quorum eligibility.
-	addCode, addBody := httpMembershipAdd(t, ca, leaderPort, shardID, extraReplicaID, spare.raftAddr, ca.newMemberIdentity(t))
+	addCode, addBody := httpMembershipAdd(t, ca, leaderPort, shardID, extraReplicaID, spare.raftAddr, spare.identity)
 	if addCode != http.StatusOK {
 		t.Fatalf("setup: POST /membership/add to leader (port %d): status %d, body %s, want 200",
 			leaderPort, addCode, addBody)

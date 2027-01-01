@@ -883,13 +883,6 @@ func TestTxn_NestedTxnLimits(t *testing.T) {
 	}
 }
 
-func TestTxn_NoTransactionServiceIsUnimplemented(t *testing.T) {
-	srv := &kvServer{}
-	if _, err := srv.Txn(context.Background(), &pb.TxnRequest{}); status.Code(err) != codes.Unimplemented {
-		t.Fatalf("err = %v, want Unimplemented", err)
-	}
-}
-
 // TestTxn_MalformedRequestsAreRefusedBeforeExecuting: a compare or op the
 // etcd API cannot translate is refused with etcd's code, in either branch,
 // and nothing is written.

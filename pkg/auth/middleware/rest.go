@@ -343,8 +343,8 @@ func setRetryAfterHeader(w http.ResponseWriter, err error) {
 
 // LimitPublicHTTP draws perm's pre-authentication bucket for a no-login
 // REST route (publicverbs.Names.RateLimit) before its handler runs, the REST
-// counterpart of QUIC's limitPublic and gRPC's
-// PublicRateLimitUnaryInterceptor. A public route runs no authentication,
+// counterpart of QUIC's limitPublic and of the public call the gRPC
+// interceptors hand to Admit. A public route runs no authentication,
 // so the caller's source host is the only identity there is; the port is
 // dropped so a caller cannot reset its bucket by reconnecting. On refusal it
 // writes the 429 (with Retry-After) and returns false; a nil receiver, an

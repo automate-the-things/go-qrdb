@@ -174,7 +174,7 @@ system-shard move is refused with `*service.RebalanceSystemShardMoveError`, a
 move to a host that already hosts the shard with
 `*service.RebalanceTargetHostsReplicaError`, and a destination without a
 committed identity with `*service.MemberIdentityError`; each is logged and
-counted as a failed move. A brand-new node's identity has to come
+counted as a failed move. `CreateRebalancePlan` does not plan the first two. A brand-new node's identity has to come
 from outside the cluster for the reason above: the new node's own connection is
 exactly what cannot be trusted to say which replica it is. So adding a
 brand-new node to a running cluster is two steps — print its identity with

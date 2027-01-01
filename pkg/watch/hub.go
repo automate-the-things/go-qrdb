@@ -292,11 +292,14 @@ func (h *Hub) Watch(ctx context.Context, key string, opts ...WatchOption) (Watch
 	keyStr := key
 	w.createdRevision = h.notified.Load()
 	sh.exactWatches[keyStr] = append(sh.exactWatches[keyStr], w)
+	// Counted under pubMu, so a Publish that finds no watcher registered
+	// cannot skip this one: it registered after that revision whole. And
+	// counted before the replay boundary is read, so a NotifyPut or
+	// NotifyDelete that finds no watcher is for a change the boundary covers:
+	// see captureReplayBoundary.
+	h.watchCount.Add(1)
 	boundary := h.captureReplayBoundary(replay)
 	h.setProgressFloor(w)
-	// Counted under pubMu, so a Publish that finds no watcher registered
-	// cannot skip this one: it registered after that revision whole.
-	h.watchCount.Add(1)
 	sh.mu.Unlock()
 	h.pubMu.RUnlock()
 
@@ -351,11 +354,14 @@ func (h *Hub) WatchPrefix(ctx context.Context, prefix string, opts ...WatchOptio
 	sh.mu.Lock()
 	w.createdRevision = h.notified.Load()
 	sh.prefixWatches = append(sh.prefixWatches, w)
+	// Counted under pubMu, so a Publish that finds no watcher registered
+	// cannot skip this one: it registered after that revision whole. And
+	// counted before the replay boundary is read, so a NotifyPut or
+	// NotifyDelete that finds no watcher is for a change the boundary covers:
+	// see captureReplayBoundary.
+	h.watchCount.Add(1)
 	boundary := h.captureReplayBoundary(replay)
 	h.setProgressFloor(w)
-	// Counted under pubMu, so a Publish that finds no watcher registered
-	// cannot skip this one: it registered after that revision whole.
-	h.watchCount.Add(1)
 	sh.mu.Unlock()
 	h.pubMu.RUnlock()
 
@@ -423,6 +429,13 @@ func (h *Hub) prepareReplay(startRev int64, key, rangeEnd []byte) (*historyBindi
 // live event this watcher can ever see is therefore either already reflected
 // in the returned boundary or is still strictly ahead of it, with nothing in
 // between the two ever having reached (or bypassed) this watcher unseen.
+//
+// The caller MUST have raised watchCount first. NotifyPut and NotifyDelete
+// skip the shard lock while the count is 0, so on a hub's first watch a write
+// committed after this read but notified before the count was raised would be
+// above the boundary (not replayed) and never staged: lost (go-qrdb#2974).
+// Raised first, a notification that still finds 0 was committed before this
+// read, so the boundary covers it.
 func (h *Hub) captureReplayBoundary(b *historyBinding) int64 {
 	if b == nil {
 		return 0

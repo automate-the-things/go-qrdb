@@ -252,6 +252,8 @@ func mustJoinGate(t *testing.T, cfg cluster.JoinAttestationConfig) *cluster.Join
 // whose evidence does not cover the issued nonce, and none of them changes
 // the group's membership; a fresh attestation is admitted.
 func TestJoinAttestation_ClusterRefusesUnattestedAndStaleJoins(t *testing.T) {
+	t.Parallel()
+
 	f := newJoinFixture(t)
 	leader, admin, _ := f.leader(t)
 	ctx := context.Background()
@@ -289,6 +291,8 @@ func TestJoinAttestation_ClusterRefusesUnattestedAndStaleJoins(t *testing.T) {
 // new replica ID with a fresh attestation, discarding its disk, and ends with
 // the group's latest state, not the copy's.
 func TestRejoin_RolledBackDataDirTakesTheGroupsState(t *testing.T) {
+	t.Parallel()
+
 	f := newJoinFixture(t)
 	leader, admin, kv := f.leader(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)

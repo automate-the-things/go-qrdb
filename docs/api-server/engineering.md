@@ -459,6 +459,11 @@ transport.
 
 Everything else carries a permission.
 
+On gRPC and Unix a module's own public method (`GRPCPublicMethodLister`) is
+throttled by caller address too: under the rate-limit rule that names the
+method, and under any rule on the permission its proto option declares. Every
+unnamed Unix socket client reports the same address, so they share one bucket.
+
 **The SDK connects without a credential.** Every Go SDK network transport's
 `Connect` confirms the connection with a Health call. Health is public, so a
 client with no certificate and no token connects, and the server's refusal
