@@ -211,6 +211,8 @@ holding the `Node` directly reaches the identical capability through
 | `GET /v1/ca/bootstrap` | only when exactly one bundle source is configured: the cluster CA (`WithCABootstrap`) or a host bundle (`WithBootstrapCABundle`); both is a startup error |
 | `GET /v1/cluster/nodekey` | only when a cluster key receiver is wired |
 | `POST /v1/cluster/keydelivery` | only when a cluster key receiver is wired |
+| `GET /v1/cluster/formation` | only on a cluster member with a cluster CA |
+| `POST /v1/cluster/introduction` | only on a cluster member with a cluster CA |
 
 `GET /metrics` requires an authenticated caller but no specific permission. It
 is registered by default and absent only when the embedder passed
@@ -224,7 +226,10 @@ The two cluster key routes authorize the calling NODE: its certificate must
 chain to the cluster CA, carry a cluster-node SPIFFE SAN, and not be revoked,
 and the placement table must assign the requested replica to this node. A
 revoked node certificate is refused with 401, and a node that cannot read
-revocation state answers 503 rather than admitting the delivery.
+revocation state answers 503 rather than admitting the delivery. The formation
+question and the introduction require the same certificate, and an introduction
+is taken only when the join ledger records that certificate's identity for the
+node; see [../clustering/architecture.md](../clustering/architecture.md#the-node-to-node-service).
 
 ## Scoping
 

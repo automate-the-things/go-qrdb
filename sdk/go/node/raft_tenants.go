@@ -15,7 +15,6 @@ package node
 
 import (
 	"context"
-	"crypto/x509"
 	"encoding/pem"
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
@@ -46,17 +45,11 @@ func (n *Node) raftTenantClusterOptions(svcNode *lifecycle.Node, cfg *qrdbconfig
 		Barriers:      n.barrierRegistry.Load(),
 		DedicatedRaft: n.raftBackend != nil,
 		RaftAddr:      cfg.Raft.RaftAddress,
-		PeerAdmin: lifecycle.NewPeerAdminRegistry(lifecycle.PeerAdminConfig{
-			RaftAddr:      cfg.Raft.RaftAddress,
-			AdvertiseHost: cfg.Server.AdvertiseHost,
-			AdminPort:     cfg.Server.AdminPort,
-			Peers:         lifecycle.PeerAdminURLMap(cfg.Auth.PeerAdminURLs),
-			Logger:        n.logger,
-		}),
-		TrustDomain: cfg.Auth.EffectiveClusterTrustDomain(),
-		Decrypter:   n.keyDecrypter,
-		Logger:      n.logger,
-		Clock:       n.clock,
+		PeerAdmin:     peerAdminRegistry(cfg, n.logger),
+		TrustDomain:   cfg.Auth.EffectiveClusterTrustDomain(),
+		Decrypter:     n.keyDecrypter,
+		Logger:        n.logger,
+		Clock:         n.clock,
 	}
 	if id := n.clusterIdentity; id != nil {
 		identity, err := lifecycle.NodeIdentity(id)
@@ -64,9 +57,7 @@ func (n *Node) raftTenantClusterOptions(svcNode *lifecycle.Node, cfg *qrdbconfig
 			n.logger.Warn("clusterkeys: no usable node identity", "error", err)
 		}
 		c.Identity = identity
-		if pool := x509.NewCertPool(); pool.AppendCertsFromPEM(id.CACert) {
-			c.CACertPool = pool
-		}
+		c.CACertPool = clusterCAPool(id)
 	}
 	if authMW != nil {
 		c.Revocation = authMW.RevocationChecker()

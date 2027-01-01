@@ -16,7 +16,7 @@ package publicpath
 import "testing"
 
 func TestIs_BuiltInAllowlist(t *testing.T) {
-	for _, path := range []string{"/v1/ca/bootstrap", "/v1/config/initialized", "/v1/cluster/keydelivery", "/v1/cluster/nodekey"} {
+	for _, path := range []string{"/v1/ca/bootstrap", "/v1/config/initialized", "/v1/cluster/formation", "/v1/cluster/introduction", "/v1/cluster/keydelivery", "/v1/cluster/nodekey"} {
 		if !Is(path) {
 			t.Errorf("Is(%q) = false, want true", path)
 		}
@@ -32,7 +32,7 @@ func TestIs_ExactMatchOnly(t *testing.T) {
 }
 
 func TestPaths_SortedAllowlist(t *testing.T) {
-	want := []string{"/v1/ca/bootstrap", "/v1/cluster/keydelivery", "/v1/cluster/nodekey", "/v1/config/initialized"}
+	want := []string{"/v1/ca/bootstrap", "/v1/cluster/formation", "/v1/cluster/introduction", "/v1/cluster/keydelivery", "/v1/cluster/nodekey", "/v1/config/initialized"}
 	got := Paths()
 	if len(got) != len(want) {
 		t.Fatalf("Paths() = %q, want %q", got, want)
