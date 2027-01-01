@@ -971,15 +971,6 @@ func (vsm *VectorStateMachine) handleBatchUpsert(ctx context.Context, cmd *Vecto
 		return sm.Result{}, api.NewServiceUnavailableError("vector storage")
 	}
 
-	// Get or create namespace-specific HNSW index (SECURITY FIX: per-namespace isolation)
-	hnswIdx, err := vsm.getOrCreateIndex(cmd.Namespace)
-	if err != nil {
-		vsm.logger.WithFields(map[string]interface{}{
-			"namespace": cmd.Namespace,
-			"error":     err,
-		}).Warn("failed to get/create HNSW index for batch upsert")
-	}
-
 	// Build batch of vectors
 	vecs := make([]*vector.VectorValue, len(cmd.IDs))
 	for i := range cmd.IDs {
@@ -1003,22 +994,31 @@ func (vsm *VectorStateMachine) handleBatchUpsert(ctx context.Context, cmd *Vecto
 				vecs[i].Metadata[k] = fmt.Sprintf("%v", v)
 			}
 		}
-
-		// Add to namespace-specific HNSW index
-		if hnswIdx != nil {
-			if err := hnswIdx.Add(cmd.IDs[i], cmd.Vectors[i]); err != nil {
-				vsm.logger.WithFields(map[string]interface{}{
-					"namespace": cmd.Namespace,
-					"id":        cmd.IDs[i],
-					"error":     err,
-				}).Warn("failed to add to HNSW")
-			}
-		}
 	}
 
 	// Execute batch using vector storage API
 	if err := vectorStorage.VectorStorage().BatchUpsertVectors(ctx, cmd.Namespace, vecs); err != nil {
 		return sm.Result{}, api.NewOperationFailedError("batch upsert", err)
+	}
+
+	// Update the namespace-specific HNSW index (SECURITY FIX: per-namespace
+	// isolation) once the batch is stored, so a refused batch leaves it alone
+	hnswIdx, err := vsm.getOrCreateIndex(cmd.Namespace)
+	if err != nil {
+		vsm.logger.WithFields(map[string]interface{}{
+			"namespace": cmd.Namespace,
+			"error":     err,
+		}).Warn("failed to get/create HNSW index for batch upsert")
+	} else if hnswIdx != nil {
+		for i, id := range cmd.IDs {
+			if err := hnswIdx.Add(id, cmd.Vectors[i]); err != nil {
+				vsm.logger.WithFields(map[string]interface{}{
+					"namespace": cmd.Namespace,
+					"id":        id,
+					"error":     err,
+				}).Warn("failed to add to HNSW")
+			}
+		}
 	}
 
 	// Update namespace stats and storage bytes
