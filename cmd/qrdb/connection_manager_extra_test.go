@@ -99,9 +99,9 @@ func TestConnectionManager_GetState_AfterConnect(t *testing.T) {
 	m.ctx = context.Background()
 
 	p := ConnectionProfile{
-		ID:   "ext-getstate",
-		Name: "External GetState",
-		Type: connectionTypeExternal,
+		ID:       "ext-getstate",
+		Name:     "External GetState",
+		Type:     connectionTypeExternal,
 		External: missingCAConfig(t),
 	}
 	if err := m.SaveProfile(p); err != nil {
@@ -203,9 +203,9 @@ func TestConnectionManager_Startup_WithProfile(t *testing.T) {
 	m := newTestConnectionManager(t)
 
 	p := ConnectionProfile{
-		ID:   "auto-connect-profile",
-		Name: "AutoConnect",
-		Type: connectionTypeExternal,
+		ID:       "auto-connect-profile",
+		Name:     "AutoConnect",
+		Type:     connectionTypeExternal,
 		External: missingCAConfig(t),
 	}
 	if err := m.SaveProfile(p); err != nil {
