@@ -992,7 +992,7 @@ the WAL directory (see `storage-latency-observability` in
 - **Membership entries live under `__sys:cluster/members/{nodeID}`**, inside the
   internal namespace, so they are hidden from user KV scans.
 - **Every admin verb carries its own permission** — `admin:health`,
-  `admin:status`, `admin:peers`, `admin:add_member`, `admin:remove_member`,
+  `admin:status`, `admin:peers`, `admin:add_member`, `admin:system_node`, `admin:remove_member`,
   `admin:snapshot`, `admin:drain`, `admin:capabilities`, `admin:start_shard`,
   `admin:shard_state`. Adding and removing replicas are separately gated from
   reading peers. Promoting an observer to a voter (`service.MemberPromoter`,
