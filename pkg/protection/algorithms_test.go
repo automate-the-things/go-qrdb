@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strings"
 	"testing"
 
 	quicraftseal "github.com/jeremyhahn/go-quicraft/pkg/seal"
@@ -71,10 +72,17 @@ func (f failingBarriers) GetTenant(string) (*seal.TenantBarrier, error) { return
 // process start does, and returns it with a reporter over that registry.
 func openTenant(t *testing.T, node *seal.StorageBarrier, store seal.StorageBackend, strategy seal.SealingStrategy) (*seal.StorageBarrier, *protection.Reporter) {
 	t.Helper()
+	return openTenantSplit(t, node, store, strategy, 2, 3)
+}
+
+// openTenantSplit is openTenant on a node configured to split a key into
+// total shares, threshold of which open it.
+func openTenantSplit(t *testing.T, node *seal.StorageBarrier, store seal.StorageBackend, strategy seal.SealingStrategy, threshold, total int) (*seal.StorageBarrier, *protection.Reporter) {
+	t.Helper()
 	registry, err := seal.NewBarrierRegistry(slog.New(slog.DiscardHandler), node)
 	require.NoError(t, err)
 	own, err := registry.RegisterTenant(t.Context(), acme, store, seal.BarrierConfig{
-		RootKeyPath: tenantRootKeyPath, DeploymentID: 1, Shamir: &seal.ShamirConfig{Threshold: 2, TotalShares: 3},
+		RootKeyPath: tenantRootKeyPath, DeploymentID: 1, Shamir: &seal.ShamirConfig{Threshold: threshold, TotalShares: total},
 	}, strategy)
 	require.NoError(t, err)
 	return own.Barrier(), &protection.Reporter{
@@ -199,6 +207,44 @@ func TestReporter_Cipher_NamedWithParametersAndClass(t *testing.T) {
 		require.Equal(t, []protection.Algorithm{
 			{Name: "Shamir", Class: "none", Threshold: 2, Shares: 3}, keyWrap,
 		}, got.SealAlgorithms)
+	})
+	t.Run("Shamir, split 2 of 3, on a node set up for 3 of 5", func(t *testing.T) {
+		shamir := func(threshold, total int) seal.SealingStrategy {
+			strategy, err := seal.NewShamirStrategy(threshold, total)
+			require.NoError(t, err)
+			return strategy
+		}
+		node, store := sealtest.UnsealedBarrier(t), seal.NewMemoryBackend()
+		custody := sealtest.NewCustody("alice", "bob", "carol")
+		b, _ := openTenant(t, node, store, shamir(2, 3))
+		custody.Install(b)
+		_, err := b.InitializeShamir(t.Context(), "")
+		require.NoError(t, err)
+		require.NoError(t, b.Seal())
+
+		b, r := openTenantSplit(t, node, store, shamir(3, 5), 3, 5)
+		custody.Install(b)
+		require.Empty(t, barrierOf(t, r).SealAlgorithms, "nothing is loaded that says what sealed the key")
+		_, err = custody.Quorum(t.Context(), b, seal.DomainUnseal, seal.OpUnseal, "alice", "bob")
+		require.NoError(t, err)
+		require.False(t, b.IsSealed())
+		want := []protection.Algorithm{{Name: "Shamir", Class: "none", Threshold: 2, Shares: 3}, keyWrap}
+		require.Equal(t, want, barrierOf(t, r).SealAlgorithms)
+		require.NoError(t, b.Seal())
+		require.Equal(t, want, barrierOf(t, r).SealAlgorithms, "sealed")
+
+		paths, err := store.List(t.Context(), "")
+		require.NoError(t, err)
+		rosters := 0
+		for _, path := range paths {
+			if strings.HasSuffix(path, seal.WrappedRootKeyPath(tenantRootKeyPath)) {
+				rosters++
+				require.NoError(t, store.Delete(t.Context(), path))
+			}
+		}
+		require.Equal(t, 1, rosters)
+		require.Equal(t, []protection.Algorithm{{Name: "Shamir", Class: "none"}, keyWrap},
+			barrierOf(t, r).SealAlgorithms, "no roster says how the key was split")
 	})
 	t.Run("system barrier", func(t *testing.T) {
 		node := sealtest.UnsealedBarrier(t)

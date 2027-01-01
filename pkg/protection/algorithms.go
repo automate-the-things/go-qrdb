@@ -171,10 +171,7 @@ func sealAlgorithms(ctx context.Context, barrier, node *seal.StorageBarrier, str
 		}
 		return []Algorithm{derivation, cipherAlgorithm(seal.AlgAES256GCM)}
 	case seal.StrategyShamir:
-		split := named(shamirSplit)
-		status := barrier.Status()
-		split.Threshold, split.Shares = status.ShamirThreshold, status.ShamirTotal
-		return []Algorithm{split, cipherAlgorithm(seal.AlgAES256GCM)}
+		return []Algorithm{shamirAlgorithm(ctx, barrier), cipherAlgorithm(seal.AlgAES256GCM)}
 	case seal.StrategySystemBarrier:
 		// The node barrier encrypts the root key as it does any value.
 		data := dataAlgorithms(ctx, node)
@@ -184,6 +181,18 @@ func sealAlgorithms(ctx context.Context, barrier, node *seal.StorageBarrier, str
 		return []Algorithm{data[1], data[0]}
 	}
 	return nil
+}
+
+// shamirAlgorithm is the split of the key that wraps barrier's root key, with
+// its numbers as the holder roster stored beside the wrapped key has them. The
+// numbers this node is configured with may not be those the split was made
+// with, so a roster that cannot be read leaves them out.
+func shamirAlgorithm(ctx context.Context, barrier *seal.StorageBarrier) Algorithm {
+	split := named(shamirSplit)
+	if roster, _, err := barrier.HolderRoster(ctx, seal.DomainUnseal); err == nil {
+		split.Threshold, split.Shares = roster.Threshold, roster.Total
+	}
+	return split
 }
 
 // passphraseDerivation is the function that derives the key wrapping
