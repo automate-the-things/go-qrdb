@@ -237,6 +237,136 @@ func TestJoinLedger_RenewalKeepsAMembersMark(t *testing.T) {
 	}
 }
 
+// A renewal that stops at any step leaves the committed mark as it was, and
+// the same key then renews with an ordinary token and keeps it.
+func TestJoinLedger_FailedRenewalLeavesTheMark(t *testing.T) {
+	t.Cleanup(func(b time.Duration) func() { return func() { joinAdvertiseBackoff = b } }(joinAdvertiseBackoff))
+	joinAdvertiseBackoff = time.Millisecond
+
+	ctx := context.Background()
+	provider := newTestClusterCAProvider(t)
+	caCert, err := provider.Certificate(ctx)
+	if err != nil {
+		t.Fatalf("Certificate: %v", err)
+	}
+	nodeURI := spiffe.NodeURI(testTrustDomain, ledgerAddrTwo)
+	csr, identity := ledgerCSR(t, ledgerAddrTwo)
+	key := joinIdentityPrefix + nodeURI
+	members := map[uint64]string{2: identity}
+	failure := errors.New("no quorum")
+
+	for name, tc := range map[string]struct {
+		provider   cakey.Provider
+		store      func(kvstore.AtomicKVStore) kvstore.AtomicKVStore
+		advertiser FeatureAdvertiser
+	}{
+		"signing": {provider: &issuanceFailureProvider{cert: caCert}},
+		"write": {store: func(backing kvstore.AtomicKVStore) kvstore.AtomicKVStore {
+			return &admissionWriteStore{AtomicKVStore: backing, key: key, err: failure}
+		}},
+		"advertisement": {advertiser: &fakeMemberSource{
+			fakeFeatureAdvertiser: fakeFeatureAdvertiser{err: failure}, members: members,
+		}},
+		"activation record": {advertiser: &renewalActivationSource{
+			fakeMemberSource: fakeMemberSource{members: members}, tellErr: failure,
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			backing := kvstore.NewMemoryKVStore()
+			lapsed := encodeAdmittedRecord(admittedRecord{
+				NotAfter: time.Now().Add(-time.Hour), Serial: "1", ReplicaID: 2, Identity: identity, SystemNode: true,
+			})
+			if err := backing.Put(ctx, key, lapsed); err != nil {
+				t.Fatalf("Put: %v", err)
+			}
+			signer, store, advertiser := tc.provider, kvstore.AtomicKVStore(backing), tc.advertiser
+			if signer == nil {
+				signer = provider
+			}
+			if tc.store != nil {
+				store = tc.store(backing)
+			}
+			if advertiser == nil {
+				advertiser = &fakeMemberSource{members: members}
+			}
+			resp := issueAndAdmit(ctx, signer, store, nodeURI, csr, 2, nil, joinerRelease(), false, advertiser)
+			if resp.Error == "" || len(resp.CertPEM) != 0 {
+				t.Fatalf("renewal = %+v, want it refused without a leaf", resp)
+			}
+			if got, err := backing.Get(ctx, key); err != nil || string(got) != string(lapsed) {
+				t.Fatalf("record after the failed renewal = %q (err %v), want it unchanged: %q", got, err, lapsed)
+			}
+
+			token, _, err := MintJoinToken(ctx, backing, testTrustDomain, ledgerAddrTwo, 0, false)
+			if err != nil {
+				t.Fatalf("MintJoinToken: %v", err)
+			}
+			retried := HandleJoinRequest(ctx, provider, backing, testTrustDomain, &JoinRequest{
+				Token: token, CSRDER: csr.Raw, NodeURI: nodeURI, ReplicaID: 2, ReleaseVersion: joinerRelease(),
+			}, &fakeMemberSource{members: members})
+			if retried.Error != "" {
+				t.Fatalf("retry refused: %s", retried.Error)
+			}
+			if rec := readLedger(t, backing, ledgerAddrTwo); !rec.SystemNode || rec.Serial == "1" {
+				t.Fatalf("record after the retry = %+v, want the new certificate's, marked", rec)
+			}
+		})
+	}
+}
+
+// What the administrator says while a renewal is under way stands when the
+// renewal is taken back.
+func TestRollbackJoinIdentityAdmission_KeepsALaterMark(t *testing.T) {
+	ctx := context.Background()
+	store := kvstore.NewMemoryKVStore()
+	nodeURI := spiffe.NodeURI(testTrustDomain, ledgerAddrTwo)
+	identity := ledgerIdentity(t)
+	previous := admittedRecord{NotAfter: time.Now().Add(-time.Hour).UTC(), Serial: "1", ReplicaID: 2, Identity: identity, SystemNode: true}
+	promoted := admittedRecord{NotAfter: time.Now().Add(time.Hour).UTC(), Serial: "2", ReplicaID: 2, Identity: identity, SystemNode: true}
+	withdrawn := promoted
+	withdrawn.SystemNode = false
+	if err := store.Put(ctx, joinIdentityPrefix+nodeURI, encodeAdmittedRecord(withdrawn)); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	undone, err := rollbackJoinIdentityAdmission(ctx, store, nodeURI, promoted, encodeAdmittedRecord(previous))
+	if err != nil || !undone {
+		t.Fatalf("rollback = %v, %v; want it taken back", undone, err)
+	}
+	if rec := readLedger(t, store, ledgerAddrTwo); rec.SystemNode || rec.Serial != "1" {
+		t.Fatalf("record = %+v, want the previous certificate's, unmarked", rec)
+	}
+}
+
+// Two renewals of one lapsed admission at once: one is admitted.
+func TestReserveJoinIdentity_RenewedInPlaceAdmitsOnce(t *testing.T) {
+	ctx := context.Background()
+	store := kvstore.NewMemoryKVStore()
+	nodeURI := spiffe.NodeURI(testTrustDomain, ledgerAddrTwo)
+	lapsed := encodeAdmittedRecord(admittedRecord{NotAfter: time.Now().Add(-time.Hour), Serial: "1", ReplicaID: 2})
+	if err := store.Put(ctx, joinIdentityPrefix+nodeURI, lapsed); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	held := make([][]byte, 2)
+	for i := range held {
+		reserved, pending, _, err := reserveJoinIdentity(ctx, store, nodeURI, 0, true)
+		if err != nil || !reserved {
+			t.Fatalf("reserveJoinIdentity = %v, %v; want it held", reserved, err)
+		}
+		held[i] = pending
+	}
+	notAfter := time.Now().Add(time.Hour)
+	if err := promoteJoinRecord(ctx, store, nodeURI, held[0], admittedRecord{NotAfter: notAfter, Serial: "2"}); err != nil {
+		t.Fatalf("first promotion: %v", err)
+	}
+	var lost *JoinIdentityReservationLostError
+	if err := promoteJoinRecord(ctx, store, nodeURI, held[1], admittedRecord{NotAfter: notAfter, Serial: "3"}); !errors.As(err, &lost) {
+		t.Fatalf("second promotion = %v, want *JoinIdentityReservationLostError", err)
+	}
+	if rec := readLedger(t, store, ledgerAddrTwo); rec.Serial != "2" {
+		t.Fatalf("record = %+v, want the first renewal's", rec)
+	}
+}
+
 func TestSetSystemNode_NoStandingAdmission(t *testing.T) {
 	ctx := context.Background()
 	provider := newTestClusterCAProvider(t)
@@ -302,6 +432,36 @@ func TestSetSystemNode_StoreFailureIsReported(t *testing.T) {
 	if readLedger(t, backing, ledgerAddrTwo).SystemNode {
 		t.Fatal("a failed write recorded the mark")
 	}
+}
+
+// renewalActivationSource is a member source that cannot record what a joiner
+// was told.
+type renewalActivationSource struct {
+	fakeMemberSource
+	tellErr error
+}
+
+func (r *renewalActivationSource) ActivatedFeatures(context.Context) ([]string, error) {
+	return nil, nil
+}
+
+func (r *renewalActivationSource) RecordTold(context.Context, uint64, []string) error {
+	return r.tellErr
+}
+
+// admissionWriteStore fails every write to the identity record at key that
+// would put an admission there.
+type admissionWriteStore struct {
+	kvstore.AtomicKVStore
+	key string
+	err error
+}
+
+func (s *admissionWriteStore) CompareAndSwap(ctx context.Context, key string, expected, value []byte) (bool, error) {
+	if _, admission := parseAdmitted(value); admission && key == s.key {
+		return false, s.err
+	}
+	return s.AtomicKVStore.CompareAndSwap(ctx, key, expected, value)
 }
 
 // systemNodeStore fails or loses the calls a ledger write makes.

@@ -618,13 +618,20 @@ func MarkJoinIdentityAdmitted(ctx context.Context, store kvstore.AtomicKVStore, 
 // overwrite, so a concurrent reclaimer (or a Promote that lands between
 // the read and the swap) is not clobbered.
 func ReserveJoinIdentity(ctx context.Context, store kvstore.AtomicKVStore, nodeURI string, ttl time.Duration) (reserved bool, pending []byte, err error) {
-	reserved, pending, _, err = reserveJoinIdentity(ctx, store, nodeURI, ttl)
+	reserved, pending, _, err = reserveJoinIdentity(ctx, store, nodeURI, ttl, false)
 	return reserved, pending, err
 }
 
 // reserveJoinIdentity is ReserveJoinIdentity with the value the reservation
 // replaced, nil when the key was absent.
-func reserveJoinIdentity(ctx context.Context, store kvstore.AtomicKVStore, nodeURI string, ttl time.Duration) (reserved bool, pending, replaced []byte, err error) {
+//
+// With renewInPlace, a lapsed admission is not replaced by a reservation: it
+// stays in the ledger and is returned as both pending and replaced. What it
+// says about the node, its system-node mark above all, then outlives a renewal
+// that fails or a member that stops halfway, and promoteJoinRecord's
+// CompareAndSwap from exactly that value still lets one of two concurrent
+// renewals succeed.
+func reserveJoinIdentity(ctx context.Context, store kvstore.AtomicKVStore, nodeURI string, ttl time.Duration, renewInPlace bool) (reserved bool, pending, replaced []byte, err error) {
 	if ttl <= 0 {
 		ttl = DefaultJoinIdentityReservationTTL
 	}
@@ -660,7 +667,11 @@ func reserveJoinIdentity(ctx context.Context, store kvstore.AtomicKVStore, nodeU
 	// a blind overwrite, so a concurrent reclaimer (or a Promote/Retire
 	// that lands between the read and the swap) is not clobbered.
 	switch classifyIdentityValue(existing) {
-	case identityAbsent, identityLapsed:
+	case identityAbsent:
+	case identityLapsed:
+		if renewInPlace {
+			return true, existing, existing, nil
+		}
 	default:
 		return false, nil, nil, nil
 	}
