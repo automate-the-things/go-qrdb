@@ -41,7 +41,7 @@ func TestComposeStandaloneSystem_BootRestoreRebuildsTheEngine(t *testing.T) {
 	t.Cleanup(func() { _ = srcStore.Close() })
 	srcUnits := server.NewStandaloneUnits([]string{"default"})
 	srcUnits.AttachCatalog(bootCatalog{})
-	srcLocal, err := composeStandaloneSystem(database.BackendMemory, srcStore, watch.NewHub(), lease.NewLessor(), srcUnits, nil)
+	srcLocal, err := composeStandaloneSystem(database.BackendMemory, srcStore, "", watch.NewHub(), lease.NewLessor(), srcUnits, nil)
 	if err != nil {
 		t.Fatalf("compose source: %v", err)
 	}
@@ -74,7 +74,7 @@ func TestComposeStandaloneSystem_BootRestoreRebuildsTheEngine(t *testing.T) {
 	dstStore := memory.NewStorage()
 	t.Cleanup(func() { _ = dstStore.Close() })
 	f := &startFlags{dataDir: t.TempDir(), backupDir: backupDir, backupKeyDir: keyDir, restoreBackupID: "sys"}
-	local, err := composeStandaloneSystem(database.BackendMemory, dstStore, watch.NewHub(), lease.NewLessor(),
+	local, err := composeStandaloneSystem(database.BackendMemory, dstStore, "", watch.NewHub(), lease.NewLessor(),
 		server.NewStandaloneUnits([]string{"default"}), func() error {
 			return bootRestoreSystem(ctx, f, dstStore, nil, audit.FailClosed)
 		})
