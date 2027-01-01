@@ -289,6 +289,17 @@ func TestLiveIndexAdapter_SearchExactOnWholeVectors(t *testing.T) {
 	assert.False(t, measured)
 }
 
+// A namespace that holds no vector is refused as one that holds too few is.
+func TestVectorIVFPQ_SearchRefusedRightAfterCreate(t *testing.T) {
+	ctx := context.Background()
+	svc := openVectorService(t, vector.NewMemoryVectorStorage())
+	_, err := svc.CreateNamespace(ctx, &CreateNamespaceRequest{Namespace: "pq", Dimension: 8, IndexType: "ivf_pq"})
+	require.NoError(t, err)
+
+	_, err = svc.SearchSimilar(ctx, &SearchSimilarRequest{Namespace: "pq", QueryVector: make([]float32, 8), K: 1})
+	assert.Equal(t, "pq", requireErrorAs[*VectorIndexUntrainedError](t, err).Namespace)
+}
+
 func TestVectorIVFPQ_UntrainedSearchRefused(t *testing.T) {
 	ctx := context.Background()
 	vectors := clusteredVectors(4, 40, 8, 2, 0.4)
