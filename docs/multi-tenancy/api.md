@@ -19,6 +19,8 @@ wire over a UDS.
 | Delete | `DELETE /v1/tenants/{id}` | `TenantDelete` | `tenant.Delete` | `qrdb_tenant_delete` | `DeleteTenant` | `tenants:delete` |
 | Update quotas | `POST /v1/tenants/{id}/quotas` | `TenantUpdateQuotas` | `tenant.UpdateQuotas` | `qrdb_tenant_update_quotas` | `UpdateTenantQuotas` | `tenants:set_quotas` (platform operator) |
 | Update entitlements | `PATCH /v1/tenants/{id}/entitlements` | `TenantUpdateEntitlements` | `tenant.UpdateEntitlements` | `qrdb_tenant_update_entitlements` | `UpdateTenantEntitlements` | `tenants:set_entitlements` (platform operator) |
+| Get enrollment settings | `GET /v1/tenants/{id}/enrollment` | `TenantGetEnrollment` | `tenant.GetEnrollment` | `qrdb_tenant_get_enrollment` | `GetTenantEnrollment` | `tenants:read`; another tenant needs `tenants:read:cross`, see [Enrollment settings](#enrollment-settings) |
+| Set enrollment settings | `PUT /v1/tenants/{id}/enrollment` | `TenantSetEnrollment` | `tenant.SetEnrollment` | `qrdb_tenant_set_enrollment` | `SetTenantEnrollment` | `tenants:set_enrollment`; another tenant needs `tenants:set_enrollment:cross` |
 | List deleted (retired ids) | `GET /v1/tenants/deleted/list` | `TenantListDeleted` | `tenant.ListDeleted` | `qrdb_tenant_list_deleted` | `ListDeletedTenants` | `tenants:list_deleted` |
 | Reconcile deleted (this node) | `POST /v1/tenants/deleted/reconcile` | `TenantReconcileDeleted` | `tenant.ReconcileDeleted` | `qrdb_tenant_reconcile_deleted` | `ReconcileDeletedTenants` | `tenants:reconcile_deleted` |
 
@@ -83,6 +85,42 @@ tenant, and these rules are what keep a tenant's Admin inside its own tenant.
 The embedded transport (`Client.Tenants()`) applies the same decisions through
 the same middleware. A node run with authentication disabled applies none of
 them, on any transport.
+
+## Enrollment settings
+
+A tenant's enrollment settings hold one setting, `ek_required`: whether device
+enrollment needs a TPM endorsement key (EK). It is `true` until the tenant sets
+it. qrdb stores the setting, audits each change and answers it; the layer that
+enrolls devices reads it and enforces it.
+
+```
+PUT /v1/tenants/acme/enrollment
+{"ek_required": false}
+
+200
+{"tenant_id": "acme", "ek_required": false, "ek_required_set": true,
+ "updated_at": "2026-12-28T09:30:00Z", "updated_by": "admin"}
+```
+
+- **A set names only the settings it changes.** It answers the settings as
+  stored, as a get does. A set that names none is refused
+  (`enrollpolicy.ErrNoSetting`, 400 / `INVALID_ARGUMENT`).
+- **`ek_required_set` tells a stored value from the default.** `updated_at` and
+  `updated_by` are absent while nothing is stored.
+- **Another tenant's settings are reached as its users and roles are.** Beside
+  the permission, the target's effective isolation policy must be
+  `operator-access`; the settings of a strict tenant are neither read nor set
+  from outside it (`*middleware.CrossTenantIsolationError`, 403 /
+  `PERMISSION_DENIED`). A read of another tenant's settings is audited.
+- **Setters running at once do not overwrite each other unseen.** Each change
+  commits only over the record it was decided on and is decided again when that
+  record moved. A set that keeps losing is refused, and changes nothing, with
+  `*enrollpolicy.EnrollmentContendedError`: 409 on REST, `ABORTED` on every
+  other transport. Send it again.
+- **Each change is audited** as `tenant.enrollment.set`, with the value it
+  replaced. A change the audit trail cannot record is refused.
+- **The record lives in the tenant's home store**, beside its users and roles.
+  Of a tenant with its own home group, no other store holds a copy.
 
 ## Capability matrix — per-tenant barrier
 
