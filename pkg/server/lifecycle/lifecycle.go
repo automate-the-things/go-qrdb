@@ -1033,6 +1033,7 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 		log = slog.Default()
 	}
 
+	infra.Dimensions = dimensions
 	n := &Node{sqlDateMicroseconds: sqlDateGate(infra.Host), Dimensions: dimensions}
 
 	// Wire the cluster-wide replicated audit sink (phase 2,
@@ -1624,6 +1625,9 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 		}
 		if w, ok := kvTenantSvc.(tenant.IsolationFloorWiring); ok {
 			w.SetIsolationFloorGate(isolationFloorRequired(infra.Host))
+		}
+		if w, ok := kvTenantSvc.(tenant.PlanRecordWiring); ok {
+			w.SetPlanRecord(infra.Dimensions, planRecordRequired(infra.Host))
 		}
 		n.Tenant = kvTenantSvc
 
@@ -3042,6 +3046,7 @@ func buildTenantServiceOpts(infra Infra) []tenant.TenantServiceOption {
 	// An undone create's acknowledgements are written under nodeIdentity and
 	// counted against a roster of the same identities.
 	opts := []tenant.TenantServiceOption{
+		tenant.WithPlanRecord(infra.Dimensions, planRecordRequired(infra.Host)),
 		tenant.WithNodeID(nodeIdentity(infra.Host)),
 		tenant.WithTenantUndoGate(tenantUndoRequired(infra.Host)),
 		tenant.WithIsolationFloorGate(isolationFloorRequired(infra.Host)),
