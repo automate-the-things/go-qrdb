@@ -234,7 +234,6 @@ func TestAuthenticateHandler_StoreUnavailable503(t *testing.T) {
 	}
 }
 
-
 // certStubAuthenticator authenticates every request as a user of acme who
 // presented a certificate.
 type certStubAuthenticator struct{}

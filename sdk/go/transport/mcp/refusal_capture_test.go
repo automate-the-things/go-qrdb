@@ -153,7 +153,6 @@ func TestConnect_RefusalCarriesRetryAfter(t *testing.T) {
 	}
 }
 
-
 // TestConnect_503TenantSealedIsTheTypedRefusal: a 503 during authentication
 // whose body names TENANT_SEALED is the sealed tenant's refusal. A 503 that
 // names no qrdb reason keeps the connection error.

@@ -452,7 +452,6 @@ func authzToolError(err error) *mcpgo.CallToolResult {
 	return toolErrorResult("", code, "authorization denied: "+err.Error())
 }
 
-
 // authRefusalReason returns the reason an authentication or authorization
 // refusal carries: TENANT_SEALED for the sealed tenant of the caller's own
 // certificate, and "" for every other refusal, as on REST and gRPC. Any other

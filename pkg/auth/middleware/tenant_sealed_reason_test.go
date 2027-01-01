@@ -109,7 +109,6 @@ func TestSealedTenantReason_OnlyForTheTenantsOwnCertificate(t *testing.T) {
 	}
 }
 
-
 // A tenant that seals between the resolution of its store and the read of the
 // user is refused at authentication, with the reason for its own certificate
 // only.

@@ -253,7 +253,6 @@ func TestStoreResolver_SealedTenantIsNamedToItsOwnCertificateOnly(t *testing.T) 
 	}
 }
 
-
 // A node that holds no barrier for an isolated tenant refuses it with the same
 // error, and does not know whether the tenant is sealed: its own certificate
 // is not told that it is.
@@ -480,7 +479,6 @@ func TestLocalHomes_RecordsLiveInTheTenantHome(t *testing.T) {
 		t.Fatalf("Get on a sealed barrier = %v, want seal.ErrSealed", err)
 	}
 }
-
 
 // sealingOpener is a HomeOpener whose tenant seals while its home is opened.
 type sealingOpener struct{ reg *seal.BarrierRegistry }

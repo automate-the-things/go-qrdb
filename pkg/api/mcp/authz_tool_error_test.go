@@ -139,7 +139,6 @@ func TestToolError_TenantSealedReason(t *testing.T) {
 	}
 }
 
-
 // An authorization refusal carries no reason but the sealed tenant's: the node
 // that leads the role store is not the caller's to know.
 func TestAuthzToolError_CarriesNoOtherReason(t *testing.T) {
