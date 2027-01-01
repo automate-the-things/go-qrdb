@@ -26,7 +26,8 @@ const (
 	stepNone stepKind = ""
 
 	// stepReplace gives a lost replica a new number on its own node. Whoever
-	// takes the step chooses the number.
+	// takes the step chooses the number. The new replica votes only if the
+	// lost one did.
 	stepReplace stepKind = "replace"
 
 	// stepRemove removes a voter.
@@ -86,6 +87,11 @@ const (
 
 	waitCatchUp   wait = "observer-catching-up"
 	waitSpareNode wait = "spare-node"
+
+	// waitSystemNode: the system shard needs a system node for a vote, and
+	// none is free.
+	waitSystemNode wait = "system-node"
+
 	waitAdmission wait = "admission"
 	waitQuota     wait = "tenant-replica-quota"
 
@@ -294,7 +300,8 @@ func (p *pass) next(g *group) (step, wait) {
 }
 
 // replaceLost gives a lost replica a new number on its node. One whose node
-// has been silent for the wait is left to the rules for silent nodes.
+// has been silent for the wait is left to the rules for silent nodes. A lost
+// voter of the system shard is replaced on a system node only.
 func (p *pass) replaceLost(g *group) (step, wait) {
 	first := waitNothing
 	for _, r := range byID(g.replicas) {
@@ -303,6 +310,9 @@ func (p *pass) replaceLost(g *group) (step, wait) {
 			continue
 		}
 		w := p.refusal(g, r.nodeID)
+		if r.voter && !n.mayVote(g.kind) {
+			w = waitSystemNode
+		}
 		if w == waitNothing {
 			return step{kind: stepReplace, replicaID: r.id, nodeID: r.nodeID, cause: causeLostReplica}, waitNothing
 		}
@@ -364,22 +374,33 @@ func (p *pass) promote(g *group) (step, wait) {
 }
 
 // addObserver adds an observer on a node that belongs in the group and has no
-// replica of it, one at a time.
+// replica of it, one at a time. While the system shard needs a voter, a system
+// node comes first, and an observer that gets no vote does not hold it up.
 func (p *pass) addObserver(g *group) (step, wait) {
 	voters, _, _ := g.tally()
 	count, w := p.observers(g)
+	short := voters < g.size()
+	needed := short && count == 0
+
+	missing := waitNothing
+	if needed && g.kind == kindSystem {
+		s, refused := p.addition(g, causeBelowSize, true)
+		if s.kind != stepNone {
+			return s, waitNothing
+		}
+		missing, needed = refused, false
+	}
 	for _, r := range g.replicas {
 		if p.receives(g, r) {
-			return step{}, waitCatchUp
+			return step{}, cmp.Or(missing, waitCatchUp)
 		}
 	}
 
-	short := voters < g.size()
 	switch {
 	case g.kind == kindDatabase && voters+count >= g.size():
 		return step{}, w
 	case g.kind == kindHome && g.maxReplicas > 0 && len(g.replicas) >= g.maxReplicas:
-		if short && count == 0 {
+		if needed {
 			return step{}, waitQuota
 		}
 		return step{}, w
@@ -389,11 +410,11 @@ func (p *pass) addObserver(g *group) (step, wait) {
 	if short {
 		why = causeBelowSize
 	}
-	s, refused := p.addition(g, why, short && count == 0)
-	if s.kind == stepNone && refused == waitNothing {
-		refused = w
+	s, refused := p.addition(g, why, needed)
+	if s.kind != stepNone {
+		return s, waitNothing
 	}
-	return s, refused
+	return step{}, cmp.Or(missing, refused, w)
 }
 
 // silentVoters returns the voters whose nodes have been silent for the wait.
@@ -424,7 +445,7 @@ func (p *pass) silentVoters(g *group) []replica {
 func (p *pass) observers(g *group) (count int, w wait) {
 	for _, r := range g.replicas {
 		n := p.nodes[r.nodeID]
-		if r.voter || r.lost || (!n.present(g.kind) && n.silentPast(p.settings.silentNodeWait)) {
+		if r.voter || r.lost || !n.mayVote(g.kind) || (!n.present(g.kind) && n.silentPast(p.settings.silentNodeWait)) {
 			continue
 		}
 		count++
@@ -434,7 +455,7 @@ func (p *pass) observers(g *group) (count int, w wait) {
 		case w == waitCatchUp:
 		case r.waitsForTenant:
 			w = waitTenant
-		case w == waitNothing && !p.promotable(r):
+		case w == waitNothing && !p.promotable(g, r):
 			w = waitNode
 		}
 	}
@@ -448,15 +469,16 @@ func (p *pass) receives(g *group, r replica) bool {
 	return !r.voter && !r.lost && !r.caughtUp && !r.waitsForTenant && p.nodes[r.nodeID].present(g.kind)
 }
 
-// promotable says whether the replica can become a voter now.
-func (p *pass) promotable(r replica) bool {
-	return !r.voter && r.caughtUp && r.healthy() && p.nodes[r.nodeID].live
+// promotable says whether the replica can become a voter of the group now.
+func (p *pass) promotable(g *group, r replica) bool {
+	n := p.nodes[r.nodeID]
+	return !r.voter && r.caughtUp && r.healthy() && n.live && n.mayVote(g.kind)
 }
 
 // promotion returns the step that promotes the first observer that can vote.
 func (p *pass) promotion(g *group, why cause) (step, bool) {
 	for _, r := range byID(g.replicas) {
-		if p.promotable(r) {
+		if p.promotable(g, r) {
 			return step{kind: stepPromote, replicaID: r.id, nodeID: r.nodeID, cause: why}, true
 		}
 	}
@@ -466,7 +488,8 @@ func (p *pass) promotion(g *group, why cause) (step, bool) {
 // addition returns the step that adds an observer on the node with the fewest
 // replicas among those that can take one. When there is none, it names what
 // the closest node waits for. Where no node is close, the group waits for a
-// spare node if it needs one, and for nothing otherwise.
+// spare node if it needs one, and for nothing otherwise. A needed observer is
+// one that shall vote, so it goes only on a node that may.
 func (p *pass) addition(g *group, why cause, needed bool) (step, wait) {
 	var (
 		chosen string
@@ -474,7 +497,7 @@ func (p *pass) addition(g *group, why cause, needed bool) (step, wait) {
 		waits  = make(map[wait]bool)
 	)
 	for _, id := range p.order {
-		if g.holds(id) || slices.Contains(g.bannedNodes, id) {
+		if g.holds(id) || slices.Contains(g.bannedNodes, id) || (needed && !p.nodes[id].mayVote(g.kind)) {
 			continue
 		}
 		if w := p.refusal(g, id); w != waitNothing {
@@ -486,6 +509,9 @@ func (p *pass) addition(g *group, why cause, needed bool) (step, wait) {
 		}
 	}
 	if found {
+		if !p.nodes[chosen].mayVote(g.kind) {
+			why = causeNodeBelongs
+		}
 		return step{kind: stepAddObserver, nodeID: chosen, cause: why}, waitNothing
 	}
 	for _, w := range []wait{waitReceiving, waitRelease, waitAdmission} {
@@ -493,7 +519,10 @@ func (p *pass) addition(g *group, why cause, needed bool) (step, wait) {
 			return step{}, w
 		}
 	}
-	if needed {
+	switch {
+	case needed && g.kind == kindSystem:
+		return step{}, waitSystemNode
+	case needed:
 		return step{}, waitSpareNode
 	}
 	return step{}, waitNothing

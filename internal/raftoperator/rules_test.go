@@ -45,7 +45,8 @@ func observerOn(id uint64, nodeID string) replica {
 }
 
 // testState has the nodes n1 to n<nodes> and one group that has nothing to do:
-// three voters on n1, n2 and n3, desired size three.
+// three voters on n1, n2 and n3, desired size three. The nodes of the system
+// shard are system nodes.
 func testState(kind groupKind, nodes int) state {
 	s := state{settings: settings{on: true, silentNodeWait: testWait}}
 	g := group{
@@ -56,6 +57,7 @@ func testState(kind groupKind, nodes int) state {
 	for i := 1; i <= nodes; i++ {
 		id := fmt.Sprintf("n%d", i)
 		s.nodes = append(s.nodes, testNode(id))
+		s.nodes[i-1].systemNode = kind == kindSystem
 		if kind != kindSystem {
 			g.sites = append(g.sites, site{nodeID: id, inServingSet: true, poolHealthy: true})
 		}
@@ -355,7 +357,7 @@ func TestRules_NoSpareNodeNoChange(t *testing.T) {
 	t.Run("a growing group waits too", func(t *testing.T) {
 		s := testState(kindSystem, 1)
 		s.groups[0].replicas = s.groups[0].replicas[:1]
-		wantWait(t, s, waitSpareNode)
+		wantWait(t, s, waitSystemNode)
 	})
 }
 
@@ -463,6 +465,195 @@ func TestRules_LostReplica(t *testing.T) {
 		s.node("n3").advertised = true
 		wantStep(t, s, stepReplace, 3, "n3", causeLostReplica)
 	})
+}
+
+// systemShard is the system shard of testState in which only the nodes named
+// are system nodes.
+func systemShard(nodes int, systemNodes ...string) state {
+	s := testState(kindSystem, nodes)
+	for i := range s.nodes {
+		s.nodes[i].systemNode = slices.Contains(systemNodes, s.nodes[i].id)
+	}
+	return s
+}
+
+func TestRules_SystemShardPromotesOnlySystemNodes(t *testing.T) {
+	t.Run("below the desired size", func(t *testing.T) {
+		s := systemShard(4, "n1", "n2", "n4")
+		g := &s.groups[0]
+		g.replicas = append(g.replicas[:2], observerOn(3, "n3"), observerOn(4, "n4"))
+		wantStep(t, s, stepPromote, 4, "n4", causeBelowSize)
+
+		// Without the mark the same observer stays one.
+		s.node("n4").systemNode = false
+		wantWait(t, s, waitSystemNode)
+
+		// The mark alone is not enough.
+		s.node("n4").systemNode = true
+		g.replicas[3].caughtUp = false
+		wantWait(t, s, waitCatchUp)
+	})
+	t.Run("for a silent voter", func(t *testing.T) {
+		s := systemShard(5, "n1", "n2", "n3", "n5")
+		g := &s.groups[0]
+		g.replicas = append(g.replicas, observerOn(4, "n4"), observerOn(5, "n5"))
+		s.silence("n3", testWait)
+		wantStep(t, s, stepPromote, 5, "n5", causeSilentVoter)
+
+		s.node("n5").systemNode = false
+		wantWait(t, s, waitSystemNode)
+	})
+	t.Run("at the desired size nobody", func(t *testing.T) {
+		s := systemShard(5, "n1", "n2", "n3")
+		g := &s.groups[0]
+		g.replicas = append(g.replicas, observerOn(4, "n4"), observerOn(5, "n5"))
+		wantWait(t, s, waitNothing)
+	})
+}
+
+func TestRules_SystemShardSpareNodeIsASystemNode(t *testing.T) {
+	t.Run("for a silent voter", func(t *testing.T) {
+		s := systemShard(5, "n1", "n2", "n3", "n5")
+		s.silence("n3", testWait)
+		wantStep(t, s, stepAddObserver, 0, "n5", causeSilentVoter)
+	})
+	t.Run("for a shard below its desired size", func(t *testing.T) {
+		s := systemShard(5, "n1", "n2", "n5")
+		g := &s.groups[0]
+		g.replicas = g.replicas[:2]
+		wantStep(t, s, stepAddObserver, 0, "n5", causeBelowSize)
+
+		// An observer on another node that is catching up holds it up in
+		// neither case.
+		g.replicas = append(g.replicas, replica{id: 3, nodeID: "n3", answers: true})
+		wantStep(t, s, stepAddObserver, 0, "n5", causeBelowSize)
+		g.replicas = append(g.replicas, voterOn(4, "n4"))
+		s.silence("n4", testWait)
+		wantStep(t, s, stepAddObserver, 0, "n5", causeSilentVoter)
+	})
+	t.Run("for a lost voter", func(t *testing.T) {
+		s := systemShard(3, "n1", "n2")
+		r := &s.groups[0].replicas[2]
+		r.lost, r.answers = true, false
+		wantWait(t, s, waitSystemNode)
+
+		// A lost observer has no vote to hand on.
+		s.groups[0].desiredSize = 2
+		r.voter = false
+		wantStep(t, s, stepReplace, 3, "n3", causeLostReplica)
+
+		r.voter = true
+		s.node("n3").systemNode = true
+		wantStep(t, s, stepReplace, 3, "n3", causeLostReplica)
+	})
+}
+
+func TestRules_SystemShardWaitsForASystemNode(t *testing.T) {
+	for name, change := range map[string]func(*state){
+		"silent voter": func(s *state) { s.silence("n3", testWait) },
+		"below the desired size": func(s *state) {
+			s.groups[0].replicas = slices.Delete(s.groups[0].replicas, 2, 3)
+			s.groups[0].bannedNodes = []string{"n3"}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := systemShard(4, "n1", "n2", "n3")
+			change(&s)
+
+			// The other node belongs in the shard, and not for a vote.
+			wantStep(t, s, stepAddObserver, 0, "n4", causeNodeBelongs)
+			g := &s.groups[0]
+			g.replicas = append(g.replicas, replica{id: 4, nodeID: "n4", answers: true})
+			wantWait(t, s, waitSystemNode)
+			g.replicas[len(g.replicas)-1].caughtUp = true
+			wantWait(t, s, waitSystemNode)
+
+			// A system node that is not admitted yet is named by what it
+			// lacks, and one that is ends the wait.
+			n := testNode("n5")
+			n.systemNode, n.admitted = true, false
+			s.nodes = append(s.nodes, n)
+			wantWait(t, s, waitAdmission)
+			s.node("n5").admitted = true
+			if d := decideOne(t, s); !d.due() || d.step.kind != stepAddObserver || d.step.nodeID != "n5" {
+				t.Fatalf("decision = %+v, want an observer on n5", d)
+			}
+		})
+	}
+}
+
+func TestRules_LostSystemMajorityPromotesNobody(t *testing.T) {
+	away := func() state {
+		s := systemShard(5, "n1", "n2", "n3")
+		g := &s.groups[0]
+		g.replicas = append(g.replicas, observerOn(4, "n4"), observerOn(5, "n5"))
+		s.silence("n2", testWait)
+		s.silence("n3", testWait)
+		return s
+	}
+
+	s := away()
+	wantWait(t, s, waitMajority)
+	s.groups[0].hasLeader = false
+	wantWait(t, s, waitLeader)
+
+	lost := away()
+	lost.groups[0].replicas[1].lost, lost.groups[0].replicas[2].lost = true, true
+	wantWait(t, lost, waitPerson)
+
+	// One of the two returns. The shard has its majority again, and the two
+	// observers still get no vote for the node that stays away.
+	s = away()
+	s.node("n2").live = true
+	s.groups[0].replicas[1].answers = true
+	wantWait(t, s, waitSystemNode)
+}
+
+func TestRules_TenantGroupsIgnoreTheMark(t *testing.T) {
+	// Every step that gives a vote or leads to one, with the mark on no node
+	// and on every node.
+	for name, tc := range map[string]struct {
+		change func(*state)
+		kind   stepKind
+		id     uint64
+		nodeID string
+		cause  cause
+	}{
+		"promote": {func(s *state) {
+			s.groups[0].replicas[2] = observerOn(3, "n3")
+		}, stepPromote, 3, "n3", causeBelowSize},
+		"promote for a silent voter": {func(s *state) {
+			s.groups[0].replicas = append(s.groups[0].replicas, observerOn(4, "n4"))
+			s.silence("n3", testWait)
+		}, stepPromote, 4, "n4", causeSilentVoter},
+		"add": {func(s *state) {
+			s.groups[0].replicas = s.groups[0].replicas[:2]
+			s.groups[0].bannedNodes = []string{"n3"}
+		}, stepAddObserver, 0, "n4", causeBelowSize},
+		"add for a silent voter": {func(s *state) {
+			s.silence("n3", testWait)
+		}, stepAddObserver, 0, "n4", causeSilentVoter},
+		"replace": {func(s *state) {
+			s.groups[0].replicas[2].lost = true
+		}, stepReplace, 3, "n3", causeLostReplica},
+	} {
+		for _, kind := range []groupKind{kindDatabase, kindHome} {
+			for _, marked := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s, kind %d, marked %v", name, kind, marked), func(t *testing.T) {
+					s := testState(kind, 4)
+					for i := range s.nodes {
+						s.nodes[i].systemNode = marked
+					}
+					tc.change(&s)
+					wantStep(t, s, tc.kind, tc.id, tc.nodeID, tc.cause)
+				})
+			}
+		}
+	}
+
+	s := testState(kindDatabase, 3)
+	s.silence("n3", testWait)
+	wantWait(t, s, waitSpareNode)
 }
 
 func TestRules_OneNewReplicaPerNode(t *testing.T) {
@@ -621,6 +812,7 @@ func (d *dice) node(id string) node {
 	n.silentFor = time.Duration(d.n(3)) * testWait / 2
 	n.advertised = d.rarely()
 	n.admitted = !d.rarely()
+	n.systemNode = d.n(3) != 0
 	if d.rarely() && d.rarely() {
 		n.release = "1.5.0"
 	}
@@ -712,11 +904,10 @@ func apply(t *testing.T, s *state, g *group, st step, newID uint64) {
 	}
 }
 
-// FuzzRules_NeverLosesAMajority runs passes over random states and takes the
-// steps they decide. Between two passes observers catch up and nodes change.
-// Whatever the states are, a majority of the configuration that a step leaves
-// answers.
-func FuzzRules_NeverLosesAMajority(f *testing.F) {
+// fuzzPasses runs passes over random states and takes the steps they decide.
+// Between two passes observers catch up and nodes change. It calls check after
+// each step, with the group as it was before the step and as it is now.
+func fuzzPasses(f *testing.F, check func(t *testing.T, s *state, before, after group, st step)) {
 	rng := rand.New(rand.NewPCG(3260, 5))
 	for range 512 {
 		seed := make([]byte, 256)
@@ -743,10 +934,10 @@ func FuzzRules_NeverLosesAMajority(f *testing.F) {
 					receiving[dec.step.nodeID] = true
 				}
 				newID++
+				before := *g
+				before.replicas = slices.Clone(g.replicas)
 				apply(t, &s, g, dec.step, newID)
-				if all, answering := voters(*g); 2*answering <= all {
-					t.Fatalf("after %+v %d of %d voters answer", dec.step, answering, all)
-				}
+				check(t, &s, before, *g, dec.step)
 			}
 			for i := range s.groups {
 				for j := range s.groups[i].replicas {
@@ -759,6 +950,36 @@ func FuzzRules_NeverLosesAMajority(f *testing.F) {
 				id := s.nodes[d.n(len(s.nodes))].id
 				*s.node(id) = d.node(id)
 			}
+		}
+	})
+}
+
+// FuzzRules_NeverLosesAMajority: whatever the states are, a majority of the
+// configuration that a step leaves answers.
+func FuzzRules_NeverLosesAMajority(f *testing.F) {
+	fuzzPasses(f, func(t *testing.T, _ *state, _, after group, st step) {
+		if all, answering := voters(after); 2*answering <= all {
+			t.Fatalf("after %+v %d of %d voters answer", st, answering, all)
+		}
+	})
+}
+
+// FuzzRules_SystemVotersAreSystemNodes: whatever the states are, a replica
+// that votes in the system shard after a step and did not before is on a
+// system node, and so is an observer that is added for a vote.
+func FuzzRules_SystemVotersAreSystemNodes(f *testing.F) {
+	fuzzPasses(f, func(t *testing.T, s *state, before, after group, st step) {
+		if after.kind != kindSystem {
+			return
+		}
+		for _, r := range after.replicas {
+			voted := slices.ContainsFunc(before.replicas, func(b replica) bool { return b.id == r.id && b.voter })
+			if r.voter && !voted && !s.node(r.nodeID).systemNode {
+				t.Fatalf("step %+v gives %+v a vote on a node that is no system node", st, r)
+			}
+		}
+		if st.kind == stepAddObserver && st.cause != causeNodeBelongs && !s.node(st.nodeID).systemNode {
+			t.Fatalf("step %+v adds an observer for a vote on a node that is no system node", st)
 		}
 	})
 }
