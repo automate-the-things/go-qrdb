@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/layersend"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/placementsend"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/tenantinit"
 )
@@ -45,6 +46,9 @@ type restTenant struct {
 	Description   string                        `json:"description,omitempty"`
 	Metadata      map[string]string             `json:"metadata,omitempty"`
 	Status        transport.TenantStatus        `json:"status,omitempty"`
+	Plan          string                        `json:"plan,omitempty"`
+	PlanRequest   *transport.TenantPlanRequest  `json:"plan_request,omitempty"`
+	NotEnforced   []string                      `json:"not_enforced,omitempty"`
 	// Refusal is set when the answering node will not serve this
 	// tenant's data (docs/volume-pools/api.md's TenantRefusal); absent
 	// otherwise. Another node may still serve it.
@@ -141,6 +145,9 @@ func (r *restTenant) toTenantInfo() transport.TenantInfo {
 		Metadata:      r.Metadata,
 		Status:        r.Status,
 		Refusal:       r.Refusal,
+		Plan:          r.Plan,
+		PlanRequest:   r.PlanRequest,
+		NotEnforced:   r.NotEnforced,
 	}
 	if ts := pickFirstNonEmpty(r.CreatedAtStr, r.CreatedAtAlt); ts != "" {
 		if parsed, err := time.Parse(time.RFC3339Nano, ts); err == nil {
@@ -403,6 +410,9 @@ func (t *Transport) UpdateTenantQuotas(ctx context.Context, req *transport.Updat
 	if t.closed.Load() {
 		return nil, &transport.ClosedError{}
 	}
+	if err := layersend.Require(ctx, "UpdateTenantQuotas", len(req.Quotas.Layers), t.Capabilities, http.StatusForbidden); err != nil {
+		return nil, err
+	}
 	var wire restTenant
 	if err := t.postJSONDecode(ctx, "UpdateTenantQuotas", "/v1/tenants/"+url.PathEscape(req.TenantID)+"/quotas", &req.Quotas, &wire); err != nil {
 		return nil, err
@@ -418,6 +428,9 @@ func (t *Transport) UpdateTenantEntitlements(ctx context.Context, req *transport
 	}
 	if req == nil {
 		return nil, &transport.RequestError{Method: "UpdateTenantEntitlements", Err: &transport.NilRequestError{}}
+	}
+	if err := layersend.Require(ctx, "UpdateTenantEntitlements", len(req.Entitlements.Layers), t.Capabilities, http.StatusForbidden); err != nil {
+		return nil, err
 	}
 	data, err := json.Marshal(&req.Entitlements)
 	if err != nil {
