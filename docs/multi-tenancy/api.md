@@ -351,7 +351,8 @@ it leaves out is the default again:
 { "max_databases": 20, "max_raft_groups": 5,
   "max_replicas_per_group": 3, "max_total_replicas": 9,
   "max_storage_bytes": 107374182400, "max_database_size_bytes": 10737418240,
-  "system_barrier_quota": 0 }
+  "system_barrier_quota": 0,
+  "layers": { "media.max_streams": 12 } }
 ```
 
 Entitlements:
@@ -360,11 +361,48 @@ Entitlements:
 { "allowed_isolation_modes": ["prefix","volume","raft"],
   "allow_dedicated_raft": true, "allow_volume_storage": true,
   "allow_system_managed_barrier": false,
-  "allowed_barrier_modes": ["passphrase","shamir"] }
+  "allowed_barrier_modes": ["passphrase","shamir"],
+  "layers": { "media.recording": { "granted": true },
+              "media.codecs": { "names": ["av1", "opus"] } } }
 ```
 
 `allowed_barrier_modes` empty means built-in software defaults with **hardware
 fail-closed**.
+
+#### Limits and entitlements of the layers above
+
+`layers`, in both bodies, holds the values of the layers above go-qrdb on the
+tenant's one record, by the dotted name the layer registered
+(`<owner>.<name>`). A limit follows the same number rule. An entitlement is
+`granted`, or a list of `names`.
+
+- An update changes the names it carries; **a name it leaves out keeps its
+  value**. The fields of go-qrdb itself follow the rule above: one that is left
+  out is the default again. So an update that carries only `layers` also puts
+  the tenant's own go-qrdb limits back to the default. An update cannot take a
+  layer's name off the record.
+- A name without a dot is refused.
+- A name no layer of the node registered is kept and returned as written by
+  `qrdbd`. A program that embeds go-qrdb refuses it, unless it builds its
+  registry to keep unknown names.
+- In a cluster the update is refused until every member can hold the values
+  (feature `tenant-plan-record`, see
+  [architecture.md](architecture.md#feature-gates-and-upgrade)).
+  The Go clients and the TypeScript REST client read the capability report
+  before they send a layer's value, so the caller also needs
+  `admin:capabilities`, and refuse the update when the report does not list the
+  feature.
+
+Every tenant read and update also returns, each only when it is set:
+
+| Field | Meaning |
+|---|---|
+| `plan` | the name of the plan the tenant is on |
+| `plan_request` | a change of plan that waits for an answer: `plan`, the `quotas` and `entitlements` asked for, `requested_at` |
+| `not_enforced` | the names in the tenant's own `layers` that no layer of the answering node registered, sorted |
+
+`plan` and `plan_request` are read-only here: the update request has no field
+for them.
 
 Tenant barrier init takes `strategy` (`none`/`passphrase`/`shamir`/a registered
 hardware id; empty means `passphrase`), `passphrase`, and `threshold`/`shares`
