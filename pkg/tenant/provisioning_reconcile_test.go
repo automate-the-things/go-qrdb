@@ -79,8 +79,9 @@ type provisioningReconciler interface {
 // crashBeforeBind runs a create whose node stops after the record committed
 // and before the bind finished: the binder panics, so neither the
 // activation nor the bind-failure undo runs, exactly as when the process
-// dies there. It returns what the binder saw stored for the tenant.
-func crashBeforeBind(t *testing.T, svc TenantServicer, id string, isolation IsolationType) (seen *TenantInfo) {
+// dies there. It returns what the binder saw stored for the tenant. opts are
+// the create's other options.
+func crashBeforeBind(t *testing.T, svc TenantServicer, id string, isolation IsolationType, opts ...CreateTenantOption) (seen *TenantInfo) {
 	t.Helper()
 	binder := FirstAdminBinderFunc(func(ctx context.Context, info *TenantInfo) error {
 		stored, err := svc.GetTenant(ctx, info.ID)
@@ -93,7 +94,7 @@ func crashBeforeBind(t *testing.T, svc TenantServicer, id string, isolation Isol
 			r := recover()
 			require.Equal(t, errCrashBeforeBind, r, "the create did not reach its bind")
 		}()
-		_, _ = svc.CreateTenant(context.Background(), id, "Crashed "+id, isolation, WithFirstAdmin(binder))
+		_, _ = svc.CreateTenant(context.Background(), id, "Crashed "+id, isolation, append(opts, WithFirstAdmin(binder))...)
 	}()
 	return seen
 }
@@ -151,6 +152,32 @@ func TestCreateTenant_CrashBeforeBind_ReconcileUndoes(t *testing.T) {
 			assert.True(t, errors.As(err, &pending), "re-create of the undone id before every ack = %v", err)
 		})
 	}
+}
+
+// The pass reports a tenant that carries a provision fence and goes on to
+// undo the others.
+func TestReconcileProvisioning_RefusesFencedTenantAndReportsIt(t *testing.T) {
+	eachFenceHarness(t, func(t *testing.T, h *fenceHarness) {
+		ctx := context.Background()
+		crashBeforeBind(t, h.svc, "acme", h.isolation, WithProvisionFence())
+		before := h.snapshot(t)
+		crashBeforeBind(t, h.svc, "plain", h.isolation)
+
+		r := h.svc.(provisioningReconciler)
+		later := time.Now().Add(ProvisioningReconcileAge + time.Minute)
+		undone, err := reconcileProvisioning(ctx, testLogger(), r.ListTenants, r.UndoCreateTenant, later)
+		assert.Equal(t, []string{"plain"}, undone)
+		var failed *ProvisioningReconcileError
+		require.ErrorAs(t, err, &failed)
+		require.Len(t, failed.Failed, 1)
+		requireCleanupRefused(t, failed.Failed["acme"])
+
+		after := h.snapshot(t)
+		for key, value := range before {
+			assert.Equal(t, value, after[key], "the pass changed %q", key)
+		}
+		assert.Empty(t, h.get(t, tombstoneKey("acme")))
+	})
 }
 
 func TestCreateTenant_ReconcileLeavesYoungProvisioning(t *testing.T) {
