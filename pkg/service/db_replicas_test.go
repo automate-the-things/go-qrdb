@@ -162,7 +162,7 @@ func TestDatabaseQuotaResources_NamesEveryResourceACreateChecks(t *testing.T) {
 // TestCreateForTenant_Replicas_UnderPerGroupCap accepts a replica count within
 // the per-group cap and meters it against the aggregate budget.
 func TestCreateForTenant_Replicas_UnderPerGroupCap(t *testing.T) {
-	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: 3, MaxTotalReplicas: 10}}
+	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: new(int64(3)), MaxTotalReplicas: new(int64(10))}}
 	svc := newReplicaDatabaseService(t, raftTenant(t), f)
 	ctx := tenant.WithTenantID(context.Background(), "rt")
 
@@ -186,7 +186,7 @@ func TestCreateForTenant_Replicas_UnderPerGroupCap(t *testing.T) {
 // TestCreateForTenant_Replicas_OverPerGroupCap rejects a replica count above the
 // per-group cap with a quota.ExceededError and reserves nothing.
 func TestCreateForTenant_Replicas_OverPerGroupCap(t *testing.T) {
-	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: 3, MaxTotalReplicas: 100}}
+	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: new(int64(3)), MaxTotalReplicas: new(int64(100))}}
 	svc := newReplicaDatabaseService(t, raftTenant(t), f)
 	ctx := tenant.WithTenantID(context.Background(), "rt")
 
@@ -208,8 +208,8 @@ func TestCreateForTenant_Replicas_OverPerGroupCap(t *testing.T) {
 // TestCreateForTenant_Replicas_TotalBudgetExceeded rejects a create when the
 // existing total plus the requested replicas exceeds the aggregate budget.
 func TestCreateForTenant_Replicas_TotalBudgetExceeded(t *testing.T) {
-	// Per-group unlimited (0); aggregate budget 3 with 2 already used.
-	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: 0, MaxTotalReplicas: 3, CurrentTotalReplicas: 2}}
+	// Per-group unlimited (-1); aggregate budget 3 with 2 already used.
+	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: new(int64(-1)), MaxTotalReplicas: new(int64(3)), CurrentTotalReplicas: 2}}
 	svc := newReplicaDatabaseService(t, raftTenant(t), f)
 	ctx := tenant.WithTenantID(context.Background(), "rt")
 
@@ -229,7 +229,7 @@ func TestCreateForTenant_Replicas_TotalBudgetExceeded(t *testing.T) {
 // counter is incremented by the replica count on create and released by the
 // same amount on drop.
 func TestCreateForTenant_Replicas_CounterRoundTrip(t *testing.T) {
-	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: 5, MaxTotalReplicas: 100}}
+	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: new(int64(5)), MaxTotalReplicas: new(int64(100))}}
 	svc := newReplicaDatabaseService(t, raftTenant(t), f)
 	ctx := tenant.WithTenantID(context.Background(), "rt")
 
@@ -253,9 +253,9 @@ func TestCreateForTenant_Replicas_CounterRoundTrip(t *testing.T) {
 }
 
 // TestCreateForTenant_Replicas_UnlimitedPassthrough accepts any replica count
-// when both caps are unlimited (<= 0).
+// when both caps are unlimited (-1).
 func TestCreateForTenant_Replicas_UnlimitedPassthrough(t *testing.T) {
-	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: 0, MaxTotalReplicas: -1}}
+	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: new(int64(-1)), MaxTotalReplicas: new(int64(-1))}}
 	svc := newReplicaDatabaseService(t, raftTenant(t), f)
 	ctx := tenant.WithTenantID(context.Background(), "rt")
 
@@ -276,7 +276,7 @@ func TestCreateForTenant_Replicas_UnlimitedPassthrough(t *testing.T) {
 // TestCreateForTenant_Replicas_DefaultsToOne defaults an unset replica count to
 // a single replica for a raft database.
 func TestCreateForTenant_Replicas_DefaultsToOne(t *testing.T) {
-	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: 3, MaxTotalReplicas: 10}}
+	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: new(int64(3)), MaxTotalReplicas: new(int64(10))}}
 	svc := newReplicaDatabaseService(t, raftTenant(t), f)
 	ctx := tenant.WithTenantID(context.Background(), "rt")
 
@@ -296,7 +296,7 @@ func TestCreateForTenant_Replicas_DefaultsToOne(t *testing.T) {
 // TestCreateForTenant_Replicas_SystemTenantExempt verifies the system tenant
 // bypasses replica quota enforcement and metering entirely.
 func TestCreateForTenant_Replicas_SystemTenantExempt(t *testing.T) {
-	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: 1, MaxTotalReplicas: 1}}
+	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: new(int64(1)), MaxTotalReplicas: new(int64(1))}}
 	svc := newReplicaDatabaseService(t, raftTenant(t), f)
 	ctx := tenant.WithTenantID(context.Background(), tenantid.System)
 
@@ -316,7 +316,7 @@ func TestCreateForTenant_Replicas_NonRaftIgnored(t *testing.T) {
 	// A prefix tenant: the isolation switch does not force the raft backend, so
 	// the database stays on its (memory) backend.
 	info := &tenant.TenantInfo{ID: "pf", IsolationType: tenant.IsolationPrefix}
-	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: 1, MaxTotalReplicas: 1}}
+	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: new(int64(1)), MaxTotalReplicas: new(int64(1))}}
 	svc := newReplicaDatabaseService(t, info, f)
 	ctx := tenant.WithTenantID(context.Background(), "pf")
 
@@ -379,7 +379,7 @@ func TestScaleForTenant_ScaleUp_SharedNameUpdatesOnlyTheTenantsRecord(t *testing
 	t.Parallel()
 
 	svc, _, _ := newScaleDatabaseService(t, healthyNodes("n1", "n2", "n3"),
-		&quota.Quotas{MaxReplicasPerGroup: 10, MaxTotalReplicas: 100}, nil)
+		&quota.Quotas{MaxReplicasPerGroup: new(int64(10)), MaxTotalReplicas: new(int64(100))}, nil)
 	createScaleDB(t, svc, "db1", 2)
 	createSameNameForOtherTenant(t, svc, "db1", 2)
 
@@ -399,7 +399,7 @@ func TestScaleForTenant_ScaleDown_SharedNameUpdatesOnlyTheTenantsRecord(t *testi
 	t.Parallel()
 
 	svc, _, _ := newScaleDatabaseService(t, healthyNodes("n1", "n2", "n3"),
-		&quota.Quotas{MaxReplicasPerGroup: 10, MaxTotalReplicas: 100}, nil)
+		&quota.Quotas{MaxReplicasPerGroup: new(int64(10)), MaxTotalReplicas: new(int64(100))}, nil)
 	createScaleDB(t, svc, "db1", 3)
 	createSameNameForOtherTenant(t, svc, "db1", 3)
 

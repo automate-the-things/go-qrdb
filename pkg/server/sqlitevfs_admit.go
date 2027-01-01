@@ -51,9 +51,8 @@ func newSQLiteAdmission(tenantSvc tenant.TenantServicer) *sqliteAdmission {
 	}
 	provider, ok := tenantSvc.(quota.QuotaProvider)
 	if !ok {
-		// The seal-disabled tenant service keeps limits only on the tenant
-		// record; without this the gate was never built and creation, the
-		// entitlement and the key guard all went unchecked.
+		// Without a provider the gate is not built, and creation, the
+		// entitlement and the key guard all go unchecked.
 		provider = tenantRecordQuotas{svc: tenantSvc}
 	}
 	usage, ok := tenantSvc.(service.QuotaUsageRecorder)
@@ -70,8 +69,23 @@ func newSQLiteAdmission(tenantSvc tenant.TenantServicer) *sqliteAdmission {
 	return &sqliteAdmission{ents: ents, lim: lim, usage: usage}
 }
 
-// tenantRecordQuotas is the quota.QuotaProvider of a tenant service that has
-// none (the seal-disabled one): the limits on the tenant's record, or none.
+// heldQuotas returns the limits the tenant of info is held to: by svc's own
+// resolution, or, for a service that has none, the limits of the record and
+// the registered default of each one it leaves out.
+func heldQuotas(svc tenant.TenantServicer, info *tenant.TenantInfo) *quota.Quotas {
+	if r, ok := svc.(interface {
+		ResolveQuotas(info *tenant.TenantInfo) *quota.Quotas
+	}); ok {
+		return r.ResolveQuotas(info)
+	}
+	if info == nil {
+		return quota.ResolveQuotas(nil, nil)
+	}
+	return quota.ResolveQuotas(info.Quotas, nil)
+}
+
+// tenantRecordQuotas is the quota.QuotaProvider of a tenant service that is
+// not one itself.
 type tenantRecordQuotas struct {
 	svc tenant.TenantServicer
 }
@@ -82,10 +96,7 @@ func (p tenantRecordQuotas) Quotas(ctx context.Context, tenantID string) (*quota
 	if err != nil {
 		return nil, err
 	}
-	if info != nil && info.Quotas != nil {
-		return info.Quotas, nil
-	}
-	return &quota.Quotas{}, nil
+	return heldQuotas(p.svc, info), nil
 }
 
 // sqliteAdmitGate is the creation gate of one tenant's scope. The page store
