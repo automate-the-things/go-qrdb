@@ -272,6 +272,45 @@ func TestOwnerKey_EachEntryOpens(t *testing.T) {
 	}
 }
 
+// TestOwnerKey_OpenSeedsInvocationCounter opens a barrier after a restart with
+// a fresh invocation counter, which then counts the stored records.
+func TestOwnerKey_OpenSeedsInvocationCounter(t *testing.T) {
+	parallelUnderFIPS(t)
+	ctx := context.Background()
+	base := NewMemoryBackend()
+	owner := newOwnerKeyTestKey("owner")
+	b, _ := newOwnerKeyTestBarrier(t, base)
+	s := beginOwnerKeyTestSeal(t, b)
+	if err := s.Finish(ctx, wrapsOf(t, s, owner)); err != nil {
+		t.Fatalf("Finish: %v", err)
+	}
+	const records = 10
+	for i := range records {
+		if err := b.Put(ctx, fmt.Sprintf("counter-%d", i), []byte("v")); err != nil {
+			t.Fatalf("Put %d: %v", i, err)
+		}
+	}
+	if err := b.Seal(); err != nil {
+		t.Fatalf("Seal: %v", err)
+	}
+
+	counter := NewInvocationCounter(true, 10000, 95.0)
+	restarted, err := NewStorageBarrier(testLogger(), base,
+		BarrierConfig{RootKeyPath: ownerKeyTestRoot, InvocationCounter: counter}, NewDeferredSoftwareStrategy())
+	if err != nil {
+		t.Fatalf("NewStorageBarrier: %v", err)
+	}
+	if got := counter.Count(); got != 0 {
+		t.Fatalf("a fresh counter holds %d, want 0", got)
+	}
+	if err := owner.openBarrier(t, restarted); err != nil {
+		t.Fatalf("open after the restart: %v", err)
+	}
+	if got := counter.Count(); got < records {
+		t.Fatalf("the counter holds %d after the open, want at least %d", got, records)
+	}
+}
+
 // TestOwnerKey_SealBeginsWhileShamirIsConfigured begins owner-key seals while
 // another goroutine sets the barrier's Shamir configuration. The race detector
 // judges it: a begin reads only the settings that never change.

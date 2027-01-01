@@ -220,6 +220,7 @@ func (b *StorageBarrier) unsealFromRootKey(ctx context.Context, rootKey *secure.
 	b.destroyUnrunnableRounds()
 	b.notifyUnsealed(ctx)
 	b.restoreInitializedAt(ctx)
+	b.seedInvocationCounter(ctx)
 	emitAudit(b.config.AuditLogger, "unseal", "barrier", b.config.RootKeyPath,
 		"allow", map[string]string{"strategy": string(active)})
 	return nil
