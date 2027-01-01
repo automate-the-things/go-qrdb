@@ -13,7 +13,12 @@ Fixed:
   stays taken, and `UpdateRole` returns an `IndexCompensationError`. It returns
   the same error, and keeps both entries, when it cannot tell whether its
   write was made. An update whose outcome is unknown is no longer applied a
-  second time, which could undo a later change.
+  second time, which could undo a later change, and an MCP node forwards an
+  update to the leader only when the update's own write was refused.
+- **A rename and an index repair leave each other's entries alone (#3132).**
+  `RepairIndexes` writes index entries only for the record it read, and
+  returns an error when a rename comes first. A rename leaves and reports an
+  old entry that the stored record names.
 - **A role name that is not valid UTF-8 is refused on create and on rename
   (#3132).** The name index and the record kept different spellings of it, so
   the role was found under neither.
