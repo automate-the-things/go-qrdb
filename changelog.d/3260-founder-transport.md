@@ -4,7 +4,9 @@ Changed:
   alone in its peer list runs its Raft transport from its first start when it
   holds a Raft certificate and either signs joins (`--cluster-join-enabled`) or
   has a Raft address that another host can dial. It then uses the ordinary
-  election timing, and a second node is added while it keeps running. A node
+  election timing. A founder that signs joins adds a second node while it keeps
+  running; one that does not is restarted with `--cluster-join-enabled` first,
+  because a new member enrolls with a member that signs joins. A node
   that signs joins needs a fixed port in its Raft and its listen address: on
   port 0 it does not start. A node on a loopback Raft address that signs no
   joins still has no transport, unless its Raft log names another member: a
