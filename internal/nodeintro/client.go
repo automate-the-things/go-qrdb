@@ -76,6 +76,10 @@ type Client struct {
 // was verified.
 var errNoServerCertificate = errors.New("nodeintro: the server presented no certificate")
 
+// errNoDecision refuses an answer that does not say what was asked: a missing
+// decision is not a "no".
+var errNoDecision = errors.New("nodeintro: the answer carries no decision")
+
 // NewClient returns a client that presents identity and accepts only a node of
 // the same cluster: a server whose certificate chains to roots, the cluster
 // authority, and names a node of the trust domain identity names. With an
@@ -131,21 +135,36 @@ func trustDomainOf(identity tls.Certificate) (string, error) {
 // Formation asks the node at baseURL whether it is in a cluster. An error is
 // no answer: it must not be taken as a "no".
 func (c *Client) Formation(ctx context.Context, baseURL string) (FormationAnswer, error) {
-	var answer FormationAnswer
-	err := c.do(ctx, http.MethodGet, baseURL+FormationPath, nil, &answer)
-	return answer, err
+	var answer struct {
+		InCluster      *bool  `json:"in_cluster"`
+		ReleaseVersion string `json:"release_version"`
+	}
+	if err := c.do(ctx, http.MethodGet, baseURL+FormationPath, nil, &answer); err != nil {
+		return FormationAnswer{}, err
+	}
+	if answer.InCluster == nil {
+		return FormationAnswer{}, errNoDecision
+	}
+	return FormationAnswer{InCluster: *answer.InCluster, ReleaseVersion: answer.ReleaseVersion}, nil
 }
 
 // Introduce introduces this node to the member at baseURL. A *StatusError with
 // status 403 is the cluster's decision; any other error leaves it open.
 func (c *Client) Introduce(ctx context.Context, baseURL string, in Introduction) (IntroductionAnswer, error) {
-	var answer IntroductionAnswer
 	body, err := json.Marshal(in)
 	if err != nil {
-		return answer, fmt.Errorf("nodeintro: encode the introduction: %w", err)
+		return IntroductionAnswer{}, fmt.Errorf("nodeintro: encode the introduction: %w", err)
 	}
-	err = c.do(ctx, http.MethodPost, baseURL+IntroductionPath, body, &answer)
-	return answer, err
+	var answer struct {
+		Member *bool `json:"member"`
+	}
+	if err := c.do(ctx, http.MethodPost, baseURL+IntroductionPath, body, &answer); err != nil {
+		return IntroductionAnswer{}, err
+	}
+	if answer.Member == nil {
+		return IntroductionAnswer{}, errNoDecision
+	}
+	return IntroductionAnswer{Member: *answer.Member}, nil
 }
 
 // do sends one request and decodes its answer into out.

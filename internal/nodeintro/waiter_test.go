@@ -297,7 +297,7 @@ func TestClient_AsksOnlyNodesOfItsCluster(t *testing.T) {
 			f.self = tc.server
 			base := serveTLS(t, f, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				served.Add(1)
-				_, _ = io.WriteString(w, "{}")
+				_, _ = io.WriteString(w, `{"in_cluster":true,"member":false}`)
 			}))
 			c := f.client(tc.asker)
 			_, formation := c.Formation(ctx, base)
@@ -307,6 +307,31 @@ func TestClient_AsksOnlyNodesOfItsCluster(t *testing.T) {
 			}
 			if n := served.Load(); n != tc.requestsServed {
 				t.Errorf("the server saw %d requests, want %d", n, tc.requestsServed)
+			}
+		})
+	}
+}
+
+// TestClient_AnswerWithoutADecision: an answer that leaves out what was asked,
+// or says it in another type, is an error and no "no".
+func TestClient_AnswerWithoutADecision(t *testing.T) {
+	f := newFixture(t)
+	ctx, cancel := context.WithTimeout(context.Background(), testBudget)
+	defer cancel()
+	for _, body := range []string{
+		"{}", "null", `{"release_version":"0.60.0"}`,
+		`{"in_cluster":null,"member":null}`, `{"in_cluster":"true","member":1}`,
+	} {
+		t.Run(body, func(t *testing.T) {
+			base := serveTLS(t, f, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, body)
+			}))
+			c := f.client(f.self)
+			if answer, err := c.Formation(ctx, base); err == nil {
+				t.Errorf("Formation = %+v, want an error", answer)
+			}
+			if answer, err := c.Introduce(ctx, base, intro(2, addrTwo)); err == nil {
+				t.Errorf("Introduce = %+v, want an error", answer)
 			}
 		})
 	}
