@@ -178,10 +178,18 @@ func updateTenantRecord(ctx context.Context, u tenantRecordUpdater, swapper tena
 }
 
 // replaceQuotas and replaceEntitlements are UpdateQuotas' and
-// UpdateEntitlements' writes.
+// UpdateEntitlements' writes. They replace go-qrdb's own values and set the
+// layers' by name (mergeLayers).
 func replaceQuotas(quotas *quota.Quotas) tenantRecordMutation {
 	return func(info *TenantInfo) (func(error), error) {
-		info.Quotas = keepUsage(quotas, info.Quotas)
+		next := *keepUsage(quotas, info.Quotas)
+		var stored quota.Quotas
+		if info.Quotas != nil {
+			stored = *info.Quotas
+		}
+		next.Layers = mergeLayers(stored.Layers, quotas.Layers)
+		next.CurrentLayers = stored.CurrentLayers
+		info.Quotas = &next
 		return nil, nil
 	}
 }
@@ -257,7 +265,13 @@ func poolReservation(limits *quota.Quotas) (int64, error) {
 
 func replaceEntitlements(entitlements *quota.Entitlements) tenantRecordMutation {
 	return func(info *TenantInfo) (func(error), error) {
-		info.Entitlements = entitlements
+		next := *entitlements
+		var stored map[string]quota.EntitlementValue
+		if info.Entitlements != nil {
+			stored = info.Entitlements.Layers
+		}
+		next.Layers = mergeLayers(stored, entitlements.Layers)
+		info.Entitlements = &next
 		return nil, nil
 	}
 }
