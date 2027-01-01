@@ -40,7 +40,7 @@ func TestPGWire_SetQrdbIsolation_TakesEffect(t *testing.T) {
 	t.Cleanup(func() { _ = eng.Close() })
 	h := NewParseHandler(eng, engine.NewTranslator(), "qrdb")
 
-	ctx, err := newConnectionSessionHandler()(context.Background())
+	ctx, err := newConnectionSessionHandler(eng.Variables())(context.Background())
 	require.NoError(t, err)
 	run := func(q string) error {
 		_, err := h.HandleParse(ctx, wire.Query{Query: q, SimpleQuery: true})

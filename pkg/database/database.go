@@ -34,6 +34,12 @@ type backendHolder struct {
 type Database struct {
 	config atomic.Pointer[DatabaseConfig]
 
+	// settingsUpdates counts the protocol and SQL settings updates in
+	// progress on this node: each has set config and may not have written the
+	// catalog record yet, so the record may still hold the setting it
+	// replaces and is not adopted meanwhile (Manager.adoptRecord).
+	settingsUpdates atomic.Int32
+
 	// activeBackend is the Backend actually used for data operations. It
 	// starts identical to rawBackend and is later replaced (never mutated
 	// in place) by Manager with a *BarrierBackend wrapping rawBackend once
@@ -413,24 +419,31 @@ func (d *Database) updateSQL(sqlCfg *SQLConfig) {
 	}
 }
 
+// hasSettings reports whether the database already applies the given protocol
+// and SQL settings.
+func (d *Database) hasSettings(protocol ProtocolConfig, sqlCfg *SQLConfig) bool {
+	cfg := d.config.Load()
+	return sameProtocol(cfg.Protocol, protocol) && sameSQL(cfg.SQL, sqlCfg)
+}
+
 // adoptSettings makes the database's protocol and SQL settings those of its
 // catalog record, which a settings update through another node rewrites
-// without touching this node's entry. An entry already holding them is left
-// as it is, so a lookup that finds nothing changed allocates nothing. It
-// reports whether the etcd setting changed, for the listener to follow it.
-func (d *Database) adoptSettings(protocol ProtocolConfig, sqlCfg *SQLConfig) (etcdChanged bool) {
-	for {
-		old := d.config.Load()
-		if sameProtocol(old.Protocol, protocol) && sameSQL(old.SQL, sqlCfg) {
-			return false
-		}
-		updated := *old
-		updated.Protocol = protocol
-		updated.SQL = sqlCfg
-		if d.config.CompareAndSwap(old, &updated) {
-			return !sameEtcd(old.Protocol.Etcd, protocol.Etcd)
-		}
+// without touching this node's entry. old is the configuration the entry held
+// before the record was read: if it has been replaced since, the record may
+// be older than what replaced it, and nothing is adopted (adopted false). An
+// entry already holding the settings is left as it is. etcdChanged reports
+// whether the etcd setting changed, for the listener to follow it.
+func (d *Database) adoptSettings(old *DatabaseConfig, protocol ProtocolConfig, sqlCfg *SQLConfig) (adopted, etcdChanged bool) {
+	if sameProtocol(old.Protocol, protocol) && sameSQL(old.SQL, sqlCfg) {
+		return d.config.Load() == old, false
 	}
+	updated := *old
+	updated.Protocol = protocol
+	updated.SQL = sqlCfg
+	if !d.config.CompareAndSwap(old, &updated) {
+		return false, false
+	}
+	return true, !sameEtcd(old.Protocol.Etcd, protocol.Etcd)
 }
 
 // sameProtocol reports whether a and b are the same protocol settings.
