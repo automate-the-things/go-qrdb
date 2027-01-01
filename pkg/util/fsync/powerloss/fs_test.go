@@ -437,7 +437,7 @@ func TestSyncReplacesTheWholeDurableContent(t *testing.T) {
 	_, tb, root, image := newRec(t)
 	put(t, root, "a", strings.Repeat("old", 5000))
 	mustDirSync(t, root)
-	f, err := os.OpenFile(filepath.Join(root, "a"), os.O_RDWR, 0) // #nosec G304 -- test path
+	f, err := openIn(root, "a", os.O_RDWR)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -513,7 +513,7 @@ func TestCopySparseReportsFailures(t *testing.T) {
 	if err := copySparse(src, closed); !errors.Is(err, fs.ErrClosed) {
 		t.Errorf("copy of a closed file = %v, want a closed-file error", err)
 	}
-	d, err := os.Open(dir) // #nosec G304 -- test path
+	d, err := openIn(dir, ".", os.O_RDONLY)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -525,7 +525,7 @@ func TestCopySparseReportsFailures(t *testing.T) {
 
 func mustCreate(t *testing.T, path string) *os.File {
 	t.Helper()
-	f, err := os.Create(path) // #nosec G304 -- test path
+	f, err := openIn(filepath.Dir(path), filepath.Base(path), os.O_RDWR|os.O_CREATE|os.O_TRUNC)
 	if err != nil {
 		t.Fatal(err)
 	}
