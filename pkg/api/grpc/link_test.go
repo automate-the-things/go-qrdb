@@ -33,6 +33,7 @@ import (
 	"google.golang.org/grpc/credentials"
 
 	"github.com/jeremyhahn/go-qrdb/internal/peerstanding"
+	"github.com/jeremyhahn/go-qrdb/internal/tlstest"
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/pkg/apimodule"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
@@ -133,8 +134,8 @@ func linkEndpoint(t *testing.T, opts tlsconfig.QUICOptions) *quiclink.Endpoint {
 }
 
 // newLinkNode builds the server, not started yet, whose listener has the
-// client-certificate policy of listen, and links a carrier to it.
-func newLinkNode(t *testing.T, listen func(*tls.Config), opts ...ServerOption) *linkNode {
+// options listen leaves, and links a carrier to it.
+func newLinkNode(t *testing.T, listen func(*tlsconfig.ServerOptions), opts ...ServerOption) *linkNode {
 	t.Helper()
 	n := &linkNode{
 		ca:      newParityCA(t),
@@ -143,16 +144,15 @@ func newLinkNode(t *testing.T, listen func(*tls.Config), opts ...ServerOption) *
 		results: make(chan error, 64),
 	}
 	serverCert := n.ca.issue(t, 2, pkix.Name{CommonName: "localhost"}, x509.ExtKeyUsageServerAuth)
-	listenerTLS := &tls.Config{
+	listener := tlsconfig.ServerOptions{
 		Certificates: []tls.Certificate{serverCert},
 		ClientCAs:    n.ca.pool,
 		ClientAuth:   tls.VerifyClientCertIfGiven,
-		MinVersion:   tls.VersionTLS13,
 	}
 	if listen != nil {
-		listen(listenerTLS)
+		listen(&listener)
 	}
-	n.srv = NewServer(n.kv, newMockAdminService(), "127.0.0.1:0", append([]ServerOption{WithTLS(listenerTLS)}, opts...)...)
+	n.srv = NewServer(n.kv, newMockAdminService(), "127.0.0.1:0", append([]ServerOption{WithTLS(tlstest.Listener(t, nil, listener))}, opts...)...)
 
 	node := linkEndpoint(t, tlsconfig.QUICOptions{Server: &tlsconfig.ServerOptions{
 		Certificates: []tls.Certificate{serverCert},
@@ -180,7 +180,7 @@ func newLinkNode(t *testing.T, listen func(*tls.Config), opts ...ServerOption) *
 }
 
 // startLinkNode is newLinkNode with the server started.
-func startLinkNode(t *testing.T, listen func(*tls.Config), opts ...ServerOption) *linkNode {
+func startLinkNode(t *testing.T, listen func(*tlsconfig.ServerOptions), opts ...ServerOption) *linkNode {
 	t.Helper()
 	n := newLinkNode(t, listen, opts...)
 	n.start(t)
@@ -379,16 +379,18 @@ func TestServeLinkSession_CallerIsWhoEndsTheInnerTLS(t *testing.T) {
 }
 
 // noClientCertificate is a listener that asks for no client certificate.
-func noClientCertificate(cfg *tls.Config) { cfg.ClientAuth = tls.NoClientCert }
+func noClientCertificate(opts *tlsconfig.ServerOptions) { opts.ClientAuth = tls.NoClientCert }
 
 func TestServeLinkSession_NoClientCertificateRefused(t *testing.T) {
-	for name, listen := range map[string]func(*tls.Config){
+	for name, listen := range map[string]func(*tlsconfig.ServerOptions){
 		"with a pool":    noClientCertificate,
-		"without a pool": func(cfg *tls.Config) { noClientCertificate(cfg); cfg.ClientCAs = nil },
-		"from a hook": func(cfg *tls.Config) {
-			noClientCertificate(cfg)
-			own := cfg.Clone()
-			cfg.GetConfigForClient = func(*tls.ClientHelloInfo) (*tls.Config, error) { return own, nil }
+		"without a pool": func(opts *tlsconfig.ServerOptions) { noClientCertificate(opts); opts.ClientCAs = nil },
+		"from a hook": func(opts *tlsconfig.ServerOptions) {
+			noClientCertificate(opts)
+			chosen := *opts
+			// One configuration for every handshake, as a hook may return.
+			own := sync.OnceValues(func() (*tls.Config, error) { return tlsconfig.Server(chosen) })
+			opts.GetConfigForClient = func(*tls.ClientHelloInfo) (*tls.Config, error) { return own() }
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -416,9 +418,9 @@ func TestServeLinkSession_NoClientCertificateRefused(t *testing.T) {
 // vouches for is no party, whatever the listener would have accepted.
 func TestServeLinkSession_UnverifiedCertificateRefused(t *testing.T) {
 	stranger := newParityCA(t).issue(t, 3, pkix.Name{CommonName: "stranger"}, x509.ExtKeyUsageClientAuth)
-	for name, listen := range map[string]func(*tls.Config){
+	for name, listen := range map[string]func(*tlsconfig.ServerOptions){
 		"with a pool":    noClientCertificate,
-		"without a pool": func(cfg *tls.Config) { cfg.ClientAuth, cfg.ClientCAs = tls.RequireAnyClientCert, nil },
+		"without a pool": func(opts *tlsconfig.ServerOptions) { opts.ClientAuth, opts.ClientCAs = tls.RequireAnyClientCert, nil },
 	} {
 		t.Run(name, func(t *testing.T) {
 			n := startLinkNode(t, listen)
@@ -788,7 +790,7 @@ func (v poolVerifier) VerifyPeerChain(_ context.Context, leaf *x509.Certificate,
 func TestServeLinkSession_ListenersTrustPool(t *testing.T) {
 	tenant := newParityCA(t)
 	party := tenant.issue(t, 3, pkix.Name{CommonName: "party"}, x509.ExtKeyUsageClientAuth)
-	requestOnly := func(cfg *tls.Config) { cfg.ClientAuth = tls.RequestClientCert }
+	requestOnly := func(opts *tlsconfig.ServerOptions) { opts.ClientAuth = tls.RequestClientCert }
 
 	n := startLinkNode(t, requestOnly, WithPeerChainVerifier(poolVerifier{pool: tenant.pool}))
 	mustLinkPut(t, n.client(t, n.partyTLS(party)), "v")
@@ -810,8 +812,8 @@ func TestServeLinkSession_ListenersTrustPool(t *testing.T) {
 // keeps the link's configuration, and one that fails ends the handshake.
 func TestServeLinkSession_HookLeavesTheConfiguration(t *testing.T) {
 	for _, fail := range []error{nil, errors.New("no configuration")} {
-		n := startLinkNode(t, func(cfg *tls.Config) {
-			cfg.GetConfigForClient = func(*tls.ClientHelloInfo) (*tls.Config, error) { return nil, fail }
+		n := startLinkNode(t, func(opts *tlsconfig.ServerOptions) {
+			opts.GetConfigForClient = func(*tls.ClientHelloInfo) (*tls.Config, error) { return nil, fail }
 		})
 		err := linkPut(t, n.client(t, n.partyTLS(n.party(t, "party"))), "v")
 		if (err != nil) != (fail != nil) {
@@ -821,7 +823,7 @@ func TestServeLinkSession_HookLeavesTheConfiguration(t *testing.T) {
 }
 
 func TestServeLinkSession_NoServerCertificate(t *testing.T) {
-	n := startLinkNode(t, func(cfg *tls.Config) { cfg.Certificates = nil })
+	n := startLinkNode(t, func(opts *tlsconfig.ServerOptions) { opts.Certificates = nil })
 	if _, err := n.handshake(t, n.partyTLS(n.party(t, "party"))); err == nil {
 		t.Error("a session with no server certificate was served")
 	}
