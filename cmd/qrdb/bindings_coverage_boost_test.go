@@ -20,6 +20,8 @@ package main
 import (
 	"strings"
 	"testing"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
 )
 
 // ---------------------------------------------------------------------------
@@ -28,10 +30,11 @@ import (
 
 func TestRAGIngestCmd_MissingRequiredFlags(t *testing.T) {
 	root := newTestRootCmd(newMockKVService(), newMockAdminService())
-	want := `required flag(s) "id", "namespace", "text" not set`
-	if _, _, err := root.Find([]string{"rag", "ingest"}); err != nil {
-		// A binary built without vector support has no rag command.
-		want = `unknown command "rag"`
+	// A binary built without vector support has no rag command. The build
+	// decides which answer is right, not the command tree under test.
+	want := `unknown command "rag"`
+	if capabilities.Has("vector") {
+		want = `required flag(s) "id", "namespace", "text" not set`
 	}
 	_, err := executeCommand(root, "rag", "ingest")
 	if err == nil || !strings.Contains(err.Error(), want) {
