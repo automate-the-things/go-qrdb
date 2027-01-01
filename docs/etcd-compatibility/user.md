@@ -42,6 +42,20 @@ etcdctl --endpoints=https://db.example.com:2379 \
 
 ## Common tasks
 
+**Set the TLS server name.** `etcdctl` sends the host of `--endpoints` as the
+TLS server name (SNI) and checks the server certificate against it. It has no
+flag for another name, so use the name in the endpoint and have it resolve to
+the address you want. A `clientv3` program can dial an address and set the name
+itself:
+
+```go
+tlsConfig.ServerName = "db.example.com"
+cli, err := clientv3.New(clientv3.Config{
+    Endpoints: []string{"https://192.0.2.10:2379"},
+    TLS:       tlsConfig,
+})
+```
+
 **Turn etcd on or off for an existing database.**
 
 ```bash

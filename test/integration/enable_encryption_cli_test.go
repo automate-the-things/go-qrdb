@@ -341,7 +341,7 @@ func TestCLI_BarrierEnableEncryption_SystemScope_Lifecycle(t *testing.T) {
 	}
 	// Give the async goroutine time to reach and reject the source-strategy
 	// guard before asserting nothing changed: wait for the handler's log of
-	// the rejection, for no longer than the fixed 3 s this used to sleep.
+	// the rejection, for no longer than 3 s.
 	// The line is not required, so the assertions below are unchanged.
 	failedBefore := strings.Count(node.log.String(), migrationFailedLog)
 	pollUntil(3*time.Second, 100*time.Millisecond, func() bool {
@@ -524,22 +524,21 @@ func waitForCLIBarrierSealed(t *testing.T, cli string, connArgs []string, timeou
 }
 
 // TestCLI_BarrierEnableEncryption_SystemScope_ShamirTarget_Completes proves
-// the fix for the confirmed product bug the (now-removed)
-// ...ShamirTargetNeverCompletes test pinned: pkg/clustermig's replicated
-// migration-intent record now carries ShamirThreshold/ShamirTotal end to end
+// that a migration to a shamir target completes: pkg/clustermig's replicated
+// migration-intent record carries ShamirThreshold/ShamirTotal end to end
 // (pkg/clustermig/store.go ClusterMigration fields, threaded through
 // Coordinator.Request and the daemon's LocalRecycler), so
-// seal.MigrationOptions.Validate() no longer rejects the reconciler-driven
-// recycle on every retry. With enough Security Officers pre-registered (the
-// same operational precondition a fresh `barrier init-shamir` already has —
-// see pkg/seal.MintKeyedShamirSibling), the migration now runs to completion:
+// seal.MigrationOptions.Validate() accepts the reconciler-driven recycle.
+// With enough Security Officers pre-registered (the same operational
+// precondition a fresh `barrier init-shamir` already has — see
+// pkg/seal.MintKeyedShamirSibling), the migration runs to completion:
 // the CLI call is accepted, the node recycles its data plane in process (the
 // same in-process reboot a passphrase target already goes through), and the
 // node comes back up SEALED with the barrier CORRECTLY self-describing as a
 // genuine threshold-of-total Shamir barrier (not silently downgraded to
-// passphrase — pkg/seal.AdoptMigratedRootKey now adopts the Shamir wrapped-
-// root-key blob and registers the M-of-N scheme, not just the passphrase-
-// shaped envelope the migration mechanism originally only supported).
+// passphrase — pkg/seal.AdoptMigratedRootKey adopts the Shamir wrapped-
+// root-key blob and registers the M-of-N scheme, as well as the
+// passphrase-shaped envelope).
 //
 // The holders then claim the envelopes the migration distributed, from the
 // SEALED post-migration node, and two of them unseal it through the quorum:
@@ -596,12 +595,11 @@ func TestCLI_BarrierEnableEncryption_SystemScope_ShamirTarget_Completes(t *testi
 		t.Fatalf("barrier enable-encryption --strategy shamir: unexpected output: %s", out)
 	}
 
-	// The migration now genuinely runs to completion: it recycles the data
+	// The migration runs to completion: it recycles the data
 	// plane in process (same reboot mechanics as a passphrase target) and the
-	// node comes back up SEALED as a keyed barrier. Before the field-drop fix
-	// this deadline was NEVER reached — the reconciler retried
-	// ErrShamirThresholdInvalid forever without ever tearing down the data
-	// plane.
+	// node comes back up SEALED as a keyed barrier. A migration intent that
+	// lost the shamir threshold would instead be retried forever on
+	// ErrShamirThresholdInvalid, without ever tearing down the data plane.
 	waitForCLIBarrierSealed(t, cli, node.restArgsNoAuth(), 120*time.Second)
 	pollUntilSealedListenerUp(t, cli, node.restArgsNoAuth(), 90*time.Second)
 
@@ -789,12 +787,11 @@ func TestCLI_BarrierEnableEncryption_TenantScope(t *testing.T) {
 
 	// Role + user so the tenant cert can create a database and do KV I/O.
 	// Created AFTER the barrier init so the records land in the tenant's
-	// own encrypted IAM store. The system tenant can no longer provision
-	// records inside another tenant's IAM at all (owner ruling,
-	// 2026-10-01), so this authenticates as the tenant's own onboarded
-	// admin; its built-in Admin role lets it seat a second account with
+	// own encrypted IAM store. The system tenant cannot provision
+	// records inside another tenant's IAM at all, so this
+	// authenticates as the tenant's own onboarded admin; its built-in Admin role lets it seat a second account with
 	// Admin and Operator (seatTenantProvisioner), which creates the role
-	// from what it holds (the grant rule, go-qrdb#1278).
+	// from what it holds (the grant rule).
 	onboardedAdminClient = seatTenantProvisioner(t, ca, adminPort, tenantID, onboardedAdminClient, false)
 	roleBody, roleStatus := iraftAPIPost(t, onboardedAdminClient,
 		fmt.Sprintf("https://127.0.0.1:%d/roles", adminPort),
@@ -848,7 +845,7 @@ func TestCLI_BarrierEnableEncryption_TenantScope(t *testing.T) {
 
 	// The operation under test: `qrdb barrier enable-encryption --tenant`,
 	// driven as a CLI subprocess. A tenant's barrier is migrated under
-	// tenant_barrier:enable_encryption for THAT tenant (go-qrdb#791): the
+	// tenant_barrier:enable_encryption for THAT tenant: the
 	// SYSTEM admin identity, outside the tenant, is refused 403, and the
 	// tenant's own identity holding the permission migrates.
 	adminCertPath, adminKeyPath := ca.boundAdminCert(t, dataDir)
