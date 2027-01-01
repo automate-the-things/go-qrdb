@@ -19,7 +19,6 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -31,6 +30,14 @@ import (
 // every sibling of the root key it starts with a "." and not with a "/": in a
 // file backend the root key is a file and has no children.
 const volumeKeyRecordSuffix = ".volume-key."
+
+// volumeKeyRecordMarkerSuffix names, beside the root key, the marker that a
+// pool's volume key record has been written. Its path ends like the record's.
+const volumeKeyRecordMarkerSuffix = ".volume-key-recorded."
+
+// errVolumeKeyRecordMissing is the cause of a volumeKeyRecordError for a pool
+// that had a record and has none now.
+var errVolumeKeyRecordMissing = errors.New("the pool had a record and it is missing: restore it from a backup")
 
 // errVolumeKeyRecordIdentity is the cause of a volumeKeyRecordError for a
 // record that opens but was written for another node or pool.
@@ -66,6 +73,13 @@ func defaultVolumeKeyHeader() algparams.Header {
 // header, and read back before any key is derived, so no volume is ever
 // encrypted under a key whose header is not stored.
 //
+// A marker that the record has been written is stored after it and before any
+// key is derived. A pool with a marker and no record has lost the record: that
+// is an error, and no new one is written, since nobody knows which header the
+// lost one named. A pool without either is at its first unlock as far as the
+// store tells; a pool of an earlier release, or one that lost both, looks the
+// same.
+//
 // The record is the header followed by the identity of nodeID and pool
 // (volumeKeyRecordIdentity), sealed by the barrier.
 // The seal makes a changed record unreadable, and the names make a record
@@ -84,24 +98,26 @@ func (b *StorageBarrier) volumeKeyHeader(ctx context.Context, nodeID, pool strin
 
 func (b *StorageBarrier) readOrCreateVolumeKeyRecord(ctx context.Context, nodeID, pool string) (header algparams.Header, created bool, err error) {
 	identity := volumeKeyRecordIdentity(nodeID, pool)
-	path := b.volumeKeyRecordPath(identity)
-	exists, err := b.base.Exists(ctx, path)
+	path, marker := b.volumeKeyRecordPath(identity), b.volumeKeyRecordMarkerPath(identity)
+	// The marker is looked for first: it is stored after the record, so a
+	// concurrent first unlock that has stored it has stored the record too.
+	marked, err := b.base.Exists(ctx, marker)
 	if err != nil {
 		return algparams.Header{}, false, err
 	}
-	if !exists {
-		record, err := defaultVolumeKeyHeader().MarshalBinary()
+	if !marked {
+		created, err = b.createVolumeKeyRecord(ctx, path, identity)
 		if err != nil {
-			return algparams.Header{}, false, err
+			return algparams.Header{}, created, err
 		}
-		// Whether this call or a concurrent one stored the record does not
-		// matter for the key: the stored one is read below.
-		created, err = b.PutIfAbsent(ctx, path, append(record, identity...))
-		if err != nil {
-			return algparams.Header{}, false, err
+		if _, err := b.PutIfAbsent(ctx, marker, []byte(identity)); err != nil {
+			return algparams.Header{}, created, err
 		}
 	}
 	record, err := b.Get(ctx, path)
+	if isSecretNotFound(err) {
+		return algparams.Header{}, created, errVolumeKeyRecordMissing
+	}
 	if err != nil {
 		return algparams.Header{}, created, err
 	}
@@ -113,6 +129,21 @@ func (b *StorageBarrier) readOrCreateVolumeKeyRecord(ctx context.Context, nodeID
 		return algparams.Header{}, created, errVolumeKeyRecordIdentity
 	}
 	return header, created, nil
+}
+
+// createVolumeKeyRecord stores the record for identity at path, with the
+// default header, unless there is one. Whether this call or a concurrent one
+// stored it does not matter for the key: the caller reads the stored one.
+func (b *StorageBarrier) createVolumeKeyRecord(ctx context.Context, path, identity string) (created bool, err error) {
+	exists, err := b.base.Exists(ctx, path)
+	if err != nil || exists {
+		return false, err
+	}
+	record, err := defaultVolumeKeyHeader().MarshalBinary()
+	if err != nil {
+		return false, err
+	}
+	return b.PutIfAbsent(ctx, path, append(record, identity...))
 }
 
 // volumeKeyRecordIdentity returns nodeID and pool as one string, each with its
@@ -131,35 +162,52 @@ func volumeKeyRecordIdentity(nodeID, pool string) string {
 // name may hold any character and have any length, so the path carries a
 // digest of the names; the record itself carries them in full.
 func (b *StorageBarrier) volumeKeyRecordPath(identity string) string {
-	digest := sha256.Sum256([]byte(identity))
-	return b.config.RootKeyPath + volumeKeyRecordSuffix + hex.EncodeToString(digest[:])
+	return b.config.RootKeyPath + volumeKeyRecordSuffix + volumeKeyRecordDigest(identity)
 }
 
-// isVolumeKeyRecordPath reports whether path is one volumeKeyRecordPath gives
-// for this barrier: the root key path, the suffix and a whole digest in lower
-// case hex, with nothing after it.
-func (b *StorageBarrier) isVolumeKeyRecordPath(path string) bool {
-	name, ok := strings.CutPrefix(path, b.config.RootKeyPath+volumeKeyRecordSuffix)
-	if !ok {
-		return false
-	}
+// volumeKeyRecordMarkerPath returns where the marker that the record for
+// identity has been written is stored.
+func (b *StorageBarrier) volumeKeyRecordMarkerPath(identity string) string {
+	return b.config.RootKeyPath + volumeKeyRecordMarkerSuffix + volumeKeyRecordDigest(identity)
+}
+
+// volumeKeyRecordDigest returns the digest that stands for identity in a path.
+func volumeKeyRecordDigest(identity string) string {
+	digest := sha256.Sum256([]byte(identity))
+	return hex.EncodeToString(digest[:])
+}
+
+// isVolumeKeyRecordName reports whether name, the end of a path after one of
+// the two suffixes, is what volumeKeyRecordDigest gives: a whole digest in
+// lower case hex, with nothing after it.
+func isVolumeKeyRecordName(name string) bool {
 	digest, err := hex.DecodeString(name)
 	return err == nil && len(digest) == sha256.Size && hex.EncodeToString(digest) == name
 }
 
-// ownVolumeKeyRecords lists the volume key records stored beside the root key.
-// Any other key under the same prefix is left out: a root key path is free
+// ownVolumeKeyRecords lists the volume key records stored beside the root key,
+// and the markers that they have been written.
+// Any other key under the same prefixes is left out: a root key path is free
 // text, so another barrier of the same store may have its root key there.
 func (b *StorageBarrier) ownVolumeKeyRecords(ctx context.Context) ([]string, error) {
-	paths, err := b.base.List(ctx, b.config.RootKeyPath+volumeKeyRecordSuffix)
-	if err != nil {
-		return nil, err
+	var own []string
+	for _, suffix := range []string{volumeKeyRecordSuffix, volumeKeyRecordMarkerSuffix} {
+		prefix := b.config.RootKeyPath + suffix
+		paths, err := b.base.List(ctx, prefix)
+		if err != nil {
+			return nil, err
+		}
+		for _, path := range paths {
+			if name, ok := strings.CutPrefix(path, prefix); ok && isVolumeKeyRecordName(name) {
+				own = append(own, path)
+			}
+		}
 	}
-	return slices.DeleteFunc(paths, func(path string) bool { return !b.isVolumeKeyRecordPath(path) }), nil
+	return own, nil
 }
 
-// deleteVolumeKeyRecords removes every volume key record beside the root key.
-// They are sealed under that key, so without it nobody can read them, and one
+// deleteVolumeKeyRecords removes every volume key record beside the root key,
+// and its marker. The records are sealed under that key, so without it nobody can read them, and one
 // left behind would be refused at the first unlock under the next root key.
 func (b *StorageBarrier) deleteVolumeKeyRecords(ctx context.Context) error {
 	paths, err := b.ownVolumeKeyRecords(ctx)
@@ -175,7 +223,7 @@ func (b *StorageBarrier) deleteVolumeKeyRecords(ctx context.Context) error {
 }
 
 // clearLeftoverVolumeKeyRecords removes, before a root key is created, the
-// volume key records an earlier root key at the same path left behind: a
+// volume key records and markers an earlier root key at the same path left behind: a
 // deletion of that root key stopped before it reached them. It must run to the
 // end before the new root key is stored, so no root key is ever in force beside
 // a record it cannot read, wherever either of the two stops.
