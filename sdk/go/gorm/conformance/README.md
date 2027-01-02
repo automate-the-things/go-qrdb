@@ -80,6 +80,8 @@ sdk/go/gorm/conformance/
   qrdb_tests_test.go      # substitute for upstream tests_test.go
   qrdb_harness_test.go    # qrdbd subprocess lifecycle for mysql/pgsql targets
   qrdb_allowlist_test.go  # typed, compiled ratchet table
+  qrdb_clock_test.go      # the clock of tests that compare times to the second
+  qrdb_runner_test.go     # tests runner.go, built without the suite's tag
   README.md               # this file
   *_test.go               # materialized by `make gorm-suite-sync`, gitignored
 ```
@@ -248,7 +250,10 @@ unexpected-fail=1 skipped=18`. A second whole run failed the same one test,
 `TestSelectWithUpdate`: it creates a user, saves it, reads it back and updates
 it, and requires the first and the last `updated_at` to be equal to the second.
 The server returns exactly the times it was sent; late in the suite those
-statements take about 2 s.
+statements take about 2 s. The harness has stamped that test's statements from
+a clock that stays within one second since 2027-01-02 (`qrdb_clock_test.go`),
+so their duration no longer decides the result. The whole mysql suite has not
+been measured with it.
 
 A run before it had 379 / 3 / 18. `TestUpdateBelongsTo` and
 `TestUpdateMany2ManyAssociations` have passed since a write reads the
@@ -299,6 +304,9 @@ The pgsql target's ten untriaged `pgsql-wire-gap` entries and its
 TestSelectWithUpdate entry passed in every run and are deleted. The mysql
 TestSelectWithUpdate entry also reached its Retire date. It is deleted rather
 than re-dated, so the mysql target fails whenever that test does.
+
+Of these tests, `TestSelectWithUpdate` reads the harness's one-second clock
+(`oneSecondTests` in `qrdb_clock_test.go`); the others read the wall clock.
 
 The sections below are the historical 2026-08-13 measurements, kept for the
 reasoning they record. Where they describe the node target's own dialector,

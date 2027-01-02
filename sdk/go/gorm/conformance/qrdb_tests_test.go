@@ -300,7 +300,14 @@ func OpenTestConnection(cfg *gorm.Config) (*gorm.DB, error) {
 	}
 	// No-op unless GORM_QRDB_SQL_LOG is set; see qrdb_sqllog_test.go.
 	installSQLRecorder(cfg)
-	return opener(cfg)
+	db, err := opener(cfg)
+	if err != nil {
+		return db, err
+	}
+	// Wrapped after opening, so that the clock underneath is the one the
+	// caller or else the dialector chose, with its rounding.
+	db.NowFunc = oneSecondClock(db.NowFunc)
+	return db, nil
 }
 
 // TestMain builds DB against the target named by GORM_QRDB_TARGET, spawns
