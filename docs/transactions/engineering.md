@@ -176,6 +176,25 @@ trailer is never proposed before every replica implements it; a host that gates
 nothing (standalone, embedded) proposes it at once. A trailer longer than one
 byte is refused as an invalid command.
 
+The Pebble state machine checks the unique indexes of a batch, and of the
+branch a transaction selects, with the same function
+(`engine.CheckUniqueViolationsBatch`), for a command that carries
+`protocol.CmdFlagPebbleOrderedUnique`. It is a flag of its own, proposed once
+the cluster feature `ordered-unique-pebble`
+(`featuregate.OrderedUniquePebble`) is enabled for the group, because
+binaries that advertise `ordered-unique-check` ignore `CmdFlagOrderedUnique` on
+Pebble. The check reads through the storage batch of the update, so it sees the
+writes of the commands applied before it there. On both state machines it
+covers the whole set before its first op is staged: a violation is answered
+with `protocol.AppErrorConflict`, the set writes nothing, and the next command
+applies. An error that is not a violation, such as a failed read, stays an
+apply fault. An overwrite with a value that is not a JSON object removes the
+record's index entries, so its unique value is free for later ops and later
+commands. A command without the Pebble flag, whatever other flag it carries,
+keeps the apply it was committed under on Pebble: each put is checked as it is
+applied, a violation is an apply fault, and such an overwrite keeps the
+entries.
+
 The result travels in `sm.Result.Data` as
 `protocol.EncodeTransactionResult(succeeded, reads)`: the one-byte succeeded
 flag alone when the executed branch read nothing — the shape every transaction
