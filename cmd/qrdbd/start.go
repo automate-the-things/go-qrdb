@@ -38,13 +38,12 @@ import (
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
-	"github.com/jeremyhahn/go-quicraft/pkg/logdb"
-	"github.com/jeremyhahn/go-quicraft/pkg/proto"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 	"github.com/spf13/cobra"
 
 	"github.com/jeremyhahn/go-qrdb/internal/homestorage"
 	"github.com/jeremyhahn/go-qrdb/internal/netport"
+	"github.com/jeremyhahn/go-qrdb/internal/raftlog"
 	"github.com/jeremyhahn/go-qrdb/internal/rafttransport"
 	"github.com/jeremyhahn/go-qrdb/internal/shardconfig"
 	"github.com/jeremyhahn/go-qrdb/internal/useridgen"
@@ -3878,7 +3877,7 @@ func initializeNode(ctx context.Context, f *startFlags, bundle *TLSBundle, compl
 	f.raftCertificate = bundle != nil && len(bundle.CertPEM) != 0
 	f.raftGrown = false
 	if !hasRaftTransport(f) {
-		grown, err := logNamesOtherMembers(raftWALConfig(f), f.shardID, f.replicaID)
+		grown, err := raftlog.NamesOtherMembers(raftWALConfig(f), f.shardID, f.replicaID)
 		if err != nil {
 			return nil, err
 		}
@@ -4574,99 +4573,6 @@ func raftWALConfig(f *startFlags) database.RaftWALConfig {
 		SystemBarrier:  f.walSystemBarrier,
 		UnmarkedFormat: format,
 	}
-}
-
-// raftLogReadBatch bounds the payload bytes logNamesOtherMembers holds at once.
-const raftLogReadBatch = 4 << 20
-
-// logNamesOtherMembers reports whether the Raft log a node left in cfg.Dir
-// gives the shard a member besides replicaID: a voter, a witness or a
-// non-voting member. It reads the membership the replica was started with, the
-// one its latest snapshot carries, and every change its log holds after that
-// snapshot. A change the log holds and the shard had not yet committed counts
-// as well, since the member it adds may hold it too. A node that never ran has
-// no log and so no other member.
-//
-// It opens the log as the host does, so a log written in the other at-rest
-// format is refused here as the host would refuse it, and closes it again
-// before the host opens it.
-func logNamesOtherMembers(cfg database.RaftWALConfig, shardID, replicaID uint64) (_ bool, err error) {
-	if _, err := os.Stat(cfg.Dir); errors.Is(err, os.ErrNotExist) {
-		return false, nil
-	}
-	wal, err := database.NewRaftWAL(cfg)
-	if err != nil {
-		return false, err
-	}
-	var log logdb.LogDB = wal.Multiplex
-	if wal.Multiplex == nil {
-		if log, err = database.OpenWAL(cfg.Dir); err != nil {
-			return false, err
-		}
-	}
-	defer func() {
-		if closeErr := log.Close(); err == nil {
-			err = closeErr
-		}
-	}()
-
-	boot, _, err := log.GetBootstrap(shardID, replicaID)
-	if err != nil {
-		return false, err
-	}
-	members := map[uint64]bool{}
-	setMembers := func(roles ...map[uint64]string) {
-		clear(members)
-		for _, role := range roles {
-			for id := range role {
-				members[id] = true
-			}
-		}
-	}
-	setMembers(boot.Addresses)
-
-	snapshot, err := log.GetSnapshot(shardID, replicaID)
-	switch {
-	case err == nil:
-		setMembers(snapshot.Membership.Addresses, snapshot.Membership.Observers, snapshot.Membership.Witnesses)
-	case !errors.Is(err, logdb.ErrNoSnapshot):
-		return false, err
-	}
-
-	first, length, err := log.EntryRange(shardID, replicaID)
-	if err != nil {
-		return false, err
-	}
-	var entries []logdb.Entry
-	for next, end := max(first, snapshot.Index+1), first+length; next < end; next += uint64(len(entries)) {
-		entries, _, err = log.IterateEntries(entries[:0], 0, shardID, replicaID, next, end, raftLogReadBatch)
-		if err != nil {
-			return false, err
-		}
-		for _, entry := range entries {
-			switch entry.Type & proto.EntryTypeMask {
-			case proto.EntryInitialMembership:
-				var initial proto.Membership
-				if _, err := initial.UnmarshalFrom(entry.Cmd); err != nil {
-					return false, err
-				}
-				setMembers(initial.Addresses, initial.Observers, initial.Witnesses)
-			case proto.EntryConfigChange:
-				var change proto.ConfigChange
-				if _, err := change.UnmarshalFrom(entry.Cmd); err != nil {
-					return false, err
-				}
-				switch change.Type {
-				case proto.AddNode, proto.AddNonVoting, proto.AddWitness:
-					members[change.ReplicaID] = true
-				case proto.RemoveNode:
-					delete(members, change.ReplicaID)
-				}
-			}
-		}
-	}
-	delete(members, replicaID)
-	return len(members) != 0, nil
 }
 
 // resolveMemberIdentities returns the node identities this node seeds into the
