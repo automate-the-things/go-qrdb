@@ -374,8 +374,12 @@ func (b *StorageBarrier) BeginOwnerKeyOpen(ctx context.Context, entry []byte, cl
 //
 // The key is checked first, so a wrong one is refused with
 // *OwnerKeyMismatchError, changes nothing and delays no later attempt. The
-// wrap is replaced in one write before the barrier opens, so the barrier is
-// never open while the wrap that opened it is still stored.
+// wrap is replaced in one write before the barrier opens.
+//
+// The check, the replacement and the opening are one step against
+// DropOwnerKeyWrap: after a drop of the entry the open is refused with
+// *OwnerKeyNotListedError, and a drop that comes later waits until the barrier
+// is open or the open has failed.
 func (b *StorageBarrier) FinishOwnerKeyOpen(ctx context.Context, rootKey *secure.Buffer, opened, next OwnerKeyWrap) error {
 	defer rootKey.Destroy()
 	if !b.IsSealed() {
@@ -390,6 +394,11 @@ func (b *StorageBarrier) FinishOwnerKeyOpen(ctx context.Context, rootKey *secure
 }
 
 func (b *StorageBarrier) finishOwnerKeyOpen(ctx context.Context, rootKey *secure.Buffer, opened, next OwnerKeyWrap) error {
+	release := b.lockRootKey()
+	defer release()
+	if !b.IsSealed() {
+		return ErrAlreadyUnsealed
+	}
 	sealed, err := b.ownerKeySealedRoot(ctx)
 	if err != nil {
 		return err
@@ -403,7 +412,7 @@ func (b *StorageBarrier) finishOwnerKeyOpen(ctx context.Context, rootKey *secure
 		return err
 	}
 	b.setStrategy(StrategyOwnerKey, ownerKeyStrategy{})
-	return b.unsealFromRootKey(ctx, rootKey, StrategyOwnerKey)
+	return b.unsealFromRootKeyLocked(ctx, rootKey, StrategyOwnerKey, release)
 }
 
 // checkOwnerRootKey reports whether key is the root key sealed was made with,
@@ -459,7 +468,12 @@ func (b *StorageBarrier) ReplaceOwnerKeyWrap(ctx context.Context, replaced, next
 // the entry opens this barrier no longer. It refuses an entry that has no wrap
 // with *OwnerKeyNotListedError and the last wrap with *LastOwnerKeyError. The
 // root key stays the same.
+//
+// It waits for an open that is finishing: once it returns, no open with the
+// dropped wrap finishes on this barrier. A barrier that is open stays open.
 func (b *StorageBarrier) DropOwnerKeyWrap(ctx context.Context, entry []byte) error {
+	release := b.lockRootKey()
+	defer release()
 	err := b.updateOwnerKeys(ctx, func(record *ownerKeyRecord) error {
 		i := record.index(entry)
 		if i < 0 {

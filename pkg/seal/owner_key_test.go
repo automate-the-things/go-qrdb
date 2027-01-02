@@ -1381,6 +1381,89 @@ func TestOwnerKey_Drop(t *testing.T) {
 	}
 }
 
+// TestOwnerKey_DropAndOpenAreOrdered drops an entry while an open with it
+// finishes, in both orders. The drop that starts first refuses the open; the
+// one that starts while the open writes its new wrap waits until the barrier is
+// open.
+func TestOwnerKey_DropAndOpenAreOrdered(t *testing.T) {
+	parallelUnderFIPS(t)
+	ctx := context.Background()
+	first, second := newOwnerKeyTestKey("first"), newOwnerKeyTestKey("second")
+	// during runs inner while outer writes the wraps, until inner has returned
+	// or waits for the lock outer holds.
+	during := func(t *testing.T, b *StorageBarrier, store *ownerKeyTestStore, outer, inner func() error) (outerErr, innerErr error, waited bool) {
+		t.Helper()
+		waiting, returned := make(chan struct{}), make(chan struct{})
+		b.rootKeyUnsealWaiting = func() { close(waiting) }
+		store.reset(nil, func() {
+			go func() {
+				defer close(returned)
+				innerErr = inner()
+			}()
+			select {
+			case <-waiting:
+				waited = true
+			case <-returned:
+			}
+		})
+		outerErr = outer()
+		<-returned
+		return outerErr, innerErr, waited
+	}
+
+	t.Run("the open first", func(t *testing.T) {
+		store := &ownerKeyTestStore{MemoryBackend: NewMemoryBackend()}
+		b, _ := sealedForKeys(t, store, first, second)
+		rootKey, opened, next, err := second.recover(t, b)
+		if err != nil {
+			t.Fatalf("recover: %v", err)
+		}
+		openAtDrop := false
+		openErr, dropErr, waited := during(t, b, store,
+			func() error { return b.FinishOwnerKeyOpen(ctx, rootKey, opened, next) },
+			func() error {
+				err := b.DropOwnerKeyWrap(ctx, second.entry)
+				openAtDrop = !b.IsSealed()
+				return err
+			})
+		if openErr != nil || dropErr != nil {
+			t.Fatalf("open = %v, drop = %v, want both done", openErr, dropErr)
+		}
+		if !waited || !openAtDrop {
+			t.Fatalf("the drop waited for the open: %t, returned with the barrier open: %t, want both", waited, openAtDrop)
+		}
+		wantOpenWithRecord(t, b)
+		if err := b.Seal(); err != nil {
+			t.Fatal(err)
+		}
+		wantErrorType[*OwnerKeyNotListedError](t, "open with the dropped entry", second.openBarrier(t, b))
+	})
+
+	t.Run("the drop first", func(t *testing.T) {
+		store := &ownerKeyTestStore{MemoryBackend: NewMemoryBackend()}
+		b, _ := sealedForKeys(t, store, first, second)
+		rootKey, opened, next, err := second.recover(t, b)
+		if err != nil {
+			t.Fatalf("recover: %v", err)
+		}
+		dropErr, openErr, waited := during(t, b, store,
+			func() error { return b.DropOwnerKeyWrap(ctx, second.entry) },
+			func() error { return b.FinishOwnerKeyOpen(ctx, rootKey, opened, next) })
+		if dropErr != nil {
+			t.Fatalf("DropOwnerKeyWrap: %v", dropErr)
+		}
+		if !waited {
+			t.Fatal("the open did not wait for the drop")
+		}
+		wantErrorType[*OwnerKeyNotListedError](t, "finish with a dropped entry", openErr)
+		wantSealed(t, b)
+		if err := first.openBarrier(t, b); err != nil {
+			t.Fatalf("open with the entry that is left: %v", err)
+		}
+		wantOpenWithRecord(t, b)
+	})
+}
+
 // TestOwnerKey_RefusesOtherRecords runs the owner-key operations on barriers
 // that are open, have no root key, are of another strategy or whose records
 // cannot be read.

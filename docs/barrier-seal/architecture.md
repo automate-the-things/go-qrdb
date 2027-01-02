@@ -94,6 +94,9 @@ big-endian. A wrap therefore opens for one barrier, one node and one entry.
 
 - A wrong root key is refused before anything is written, and delays no later
   attempt.
+- `FinishOwnerKeyOpen` is one step against `DropOwnerKeyWrap`: an open either
+  finishes before the drop changes anything, or is refused because its entry has
+  no wrap.
 - `ReplaceOwnerKeyWrap` and `DropOwnerKeyWrap` change one wrap. A replacement
   names the wrap it replaces and is refused when another one is stored. The
   last wrap cannot be dropped. Neither changes the root key, so a copy of the disk made

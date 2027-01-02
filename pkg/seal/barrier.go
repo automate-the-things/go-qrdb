@@ -262,7 +262,9 @@ type StorageBarrier struct {
 	// initialization holds it from the generation of its root key until the
 	// key and its metadata are stored or the key is discarded: a
 	// ReplaceRecoveryKeyring between them would overwrite the only record of
-	// a key the barrier is open with. Lock order is
+	// a key the barrier is open with. FinishOwnerKeyOpen holds it from its
+	// check of the key until the barrier is open, and DropOwnerKeyWrap takes
+	// it, so a drop runs wholly before an open or wholly after it. Lock order is
 	// rootKeyRewrap, then the EpochBarrier's lock, for every holder; the
 	// persister, the one path entered with the EpochBarrier's lock held,
 	// never waits for rootKeyRewrap. Shared by pointer with the persister
@@ -318,9 +320,9 @@ type StorageBarrier struct {
 	// pointer with the persister closure.
 	rootKeyUnsealing *atomic.Bool
 
-	// rootKeyUnsealWaiting, when set, runs when an unseal or an
-	// initialization finds rootKeyRewrap held, before it waits for it. A test
-	// seam only: nil in production.
+	// rootKeyUnsealWaiting, when set, runs when a caller of lockRootKey finds
+	// rootKeyRewrap held, before it waits for it. A test seam only: nil in
+	// production.
 	rootKeyUnsealWaiting func()
 
 	// guardPlaintextDropped, when set, is handed each decrypted copy a
@@ -796,8 +798,9 @@ func (b *StorageBarrier) seedInvocationCounter(ctx context.Context) {
 	}
 }
 
-// lockRootKey takes rootKeyRewrap for an unseal or an initialization, waiting
-// for a rewrite in flight to finish, and returns its idempotent release. The
+// lockRootKey takes rootKeyRewrap for an unseal, an initialization or the drop
+// of an owner's wrap, waiting for a rewrite in flight to finish, and returns
+// its idempotent release. The
 // caller holds no EpochBarrier lock when it takes it, so waiting is safe; it
 // then reads or creates the blob only after the rewrite has written and
 // adopted its own.

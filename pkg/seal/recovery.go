@@ -183,6 +183,14 @@ func (b *StorageBarrier) unsealFromRootKey(ctx context.Context, rootKey *secure.
 	// One operation against every root-key rewrite, as in unseal.
 	release := b.lockRootKey()
 	defer release()
+	return b.unsealFromRootKeyLocked(ctx, rootKey, active, release)
+}
+
+// unsealFromRootKeyLocked is unsealFromRootKey for a caller that holds
+// rootKeyRewrap. It calls release, the caller's idempotent release of it, once
+// the barrier is open and before the observers run; on an error the caller
+// still holds the lock.
+func (b *StorageBarrier) unsealFromRootKeyLocked(ctx context.Context, rootKey *secure.Buffer, active StrategyID, release func()) error {
 	if b.state.Load() == stateUnsealed {
 		return ErrAlreadyUnsealed
 	}
