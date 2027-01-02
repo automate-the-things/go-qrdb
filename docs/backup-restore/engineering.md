@@ -102,7 +102,9 @@ type VerifyResult struct {
   There is no separate "everything" flag.
 - **Verification recomputes SHA-256 and compares it to the stored checksum.**
   `VerifyResult` reports both values, so a mismatch is diagnosable rather than a
-  bare boolean.
+  bare boolean. For an encrypted backup it then opens the sealed manifest and
+  checks every stored artifact against the digest recorded there; each fault is
+  one entry in `Errors`.
 - **`aes256` is the default, not `none`.** `Encryption` left empty defaults to
   `EncryptionAES256`; it is never silently treated as plaintext. Plaintext is
   reachable only by setting `Encryption` to `EncryptionNone` explicitly, and

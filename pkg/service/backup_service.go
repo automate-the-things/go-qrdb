@@ -1352,8 +1352,8 @@ func (s *BackupService) loadEntry(ctx context.Context, id string) (*backupEntry,
 	// already returns a nil envelope and a nil error for a backup that
 	// genuinely carries none (see its own doc comment); refusing here when
 	// one claims "none" but an envelope exists anyway catches the
-	// downgrade even for a caller (VerifyBackup) that never calls
-	// checkEncryptionConsistency itself.
+	// downgrade for every caller, before any of them reaches
+	// checkEncryptionConsistency.
 	envelope, err := s.sink.ReadEnvelope(ctx, id)
 	if err != nil {
 		return nil, err
