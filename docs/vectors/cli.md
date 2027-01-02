@@ -206,6 +206,9 @@ qrdb vector search-metadata --namespace docs \
      --filters '{"source":"manual.pdf"}' --limit 50 --offset 0
 ```
 
+A `--limit` of 0 or less returns 100; the largest page is 1000. `Total:` counts
+the results printed, not all matches.
+
 ### `qrdb vector search-hybrid` — similarity plus metadata
 
 Flags: `--namespace` (required), `--vector` (required), `--k` (required),

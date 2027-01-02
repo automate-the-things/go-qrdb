@@ -328,8 +328,10 @@ An SDK transport whose request message has no field for an option returns
 | Progress polled for an unknown job/operation ID | not-found | yes |
 | Missing `vector:*` permission | permission denied | **yes** |
 | Barrier sealed | refused | **yes** |
+| Upsert, batch upsert or metadata update over the tenant's storage quota | `quota.ExceededError`, resource-exhausted (REST 429, gRPC `RESOURCE_EXHAUSTED`) | **yes** |
+| Write to a named database that is being dropped | `database.DroppingError`, aborted (REST 409, gRPC `ABORTED`) | **yes** |
 | Target: namespace index still loading after open | `service.VectorIndexWarmingError`, retryable | **yes** — never a partial answer |
-| Target: write after the database's drop fence | the guard refusal | **yes** |
+| Target: write proposed before the database's drop fence and applied after it | the guard refusal | **yes** |
 
 Dimension mismatch fails rather than coercing: a silently padded vector produces
 plausible-looking neighbours that are wrong, which is far worse than an error.
@@ -734,8 +736,13 @@ storage schema package is kept only if the engine's record codec reuses it.
 
 - Namespace create/delete, rebuild and compaction are audited through
   [../audit/](../audit/).
-- `GetIndexStats` is the primary operational signal: index size, vector count
-  and structure health per namespace.
+- `GetIndexStats` is the primary operational signal: index size, memory use
+  and vector count per namespace.
+- Prometheus metrics under `qrdb_vector_`: `namespaces_created_total`,
+  `namespaces_deleted_total`, `vectors_upserted_total`, `vectors_deleted_total`,
+  `searches_total`, `operation_duration_seconds` (label `operation`),
+  `operation_errors_total` (labels `operation`, `error_type`) and `vector_count`
+  (label `tenant`).
 - Rebuild and compaction progress are the only way to observe a long-running
   maintenance operation; there is no log-only path.
 
