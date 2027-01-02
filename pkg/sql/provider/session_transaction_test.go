@@ -31,7 +31,7 @@ import (
 // GetIgnoreAutoCommit optionally set to simulate being inside an explicit
 // BEGIN.
 func newTxContext(ignoreAutoCommit bool) (*sqle.Context, *QRDBSession) {
-	sess := NewSession(sqle.NewBaseSession(), nil)
+	sess := NewSession(sqle.NewBaseSessionWithVariables(engineVariables()), nil)
 	ctx := sqle.NewContext(context.Background(), sqle.WithSession(sess))
 	ctx.SetIgnoreAutoCommit(ignoreAutoCommit)
 	return ctx, sess
