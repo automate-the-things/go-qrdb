@@ -154,7 +154,7 @@ The full exported surface of the SDK is pinned in
 `pkg/backend/raft.HostAdapter` wraps a `*quicraft.Host` as a
 `service.AdminHost`: the data host (`service.Host`) and the Raft-admin host
 (`raftadmin.Host`) in one. Use it when you build the host yourself, for a custom
-shard topology:
+shard topology, and hand it to `lifecycle.BuildServices` as `Infra.Host`:
 
 ```go
 import raftbackend "github.com/jeremyhahn/go-qrdb/pkg/backend/raft"
@@ -186,7 +186,9 @@ GetQuotaUsage(ctx, tenantID, quota.ResourceKeys) (int64, error)
   A limit of `-1` is unlimited. A limit of `0` means the system default, which
   this call does not enforce.
 - `DecrementQuotaUsage` stops at zero and does not fail on underflow.
-- The counters are the `Current*` fields of `TenantInfo.Quotas`.
+- The counters are the `Current*` fields of `TenantInfo.Quotas`. An increment or
+  a decrement persists the changed counter in the tenant's record. `UpdateQuotas`
+  sets the limits and keeps the counters.
 
 ## Conformance
 

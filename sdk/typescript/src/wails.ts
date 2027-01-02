@@ -720,8 +720,9 @@ export class WailsClient implements Client {
                 // AdminBinding.MintJoinToken forwards to the active
                 // connection only when it is an authenticated external
                 // (remote) one; the Go binding refuses the embedded server,
-                // whose transport carries no authorization of its own
-                // (docs/embedding.md, "Trust model").
+                // whose transport authenticates no caller of its own
+                // (docs/run-modes/architecture.md, "Trust model of an
+                // embedded node").
                 return fromSnake<MintJoinTokenResponse>(await b.MintJoinToken(nodeId, ttlSeconds ?? 0));
             },
             joinTokenMintable: async (): Promise<boolean> => {

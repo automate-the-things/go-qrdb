@@ -16,8 +16,9 @@
  * admin.joinTokenMintable. The desktop binding forwards a mint to the
  * active connection only when that connection is an authenticated external
  * (remote) one; the Go AdminBinding refuses the embedded server, whose
- * transport carries no authorization of its own (docs/embedding.md,
- * "Trust model"). joinTokenMintable reports which case applies so the GUI
+ * transport authenticates no caller of its own
+ * (docs/run-modes/architecture.md, "Trust model of an embedded node").
+ * joinTokenMintable reports which case applies so the GUI
  * offers the form exactly when the mint can succeed.
  */
 

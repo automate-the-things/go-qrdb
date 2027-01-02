@@ -182,8 +182,10 @@ carry in `VerifiedChains`. See
 ## Composition of an embedded node
 
 `cmd/qrdbd` and `sdk/go/node` are sibling composition roots over the shared
-`pkg/server` core. Both wire the per-tenant infrastructure (tenant host registry,
-Raft backend factory, shard reconciler) through `server.BuildTenantInfra`.
+`pkg/server` core. Both wire the per-tenant infrastructure through
+`server.BuildTenantInfra`. With tenant isolation on, a clustered embedded node
+gets the tenant host registry, the Raft backend factory and the shard reconciler.
+A standalone one gets the tenant host registry only.
 
 - **Standalone.** Writes apply to an MVCC engine under a `LocalBackend`. No
   quicraft host is created, no shard is started, and no Raft log is written.

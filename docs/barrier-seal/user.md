@@ -176,6 +176,8 @@ err = n.EnableEncryption(ctx,
   `passphrase` or `shamir` is not a valid source.
 - A tenant on the shared system barrier is refused with
   `ErrSharedBarrierImmutable`.
+- The node restarts the tenant's dedicated host in process. The tenant's data
+  written before the migration is still readable after it.
 - A standalone node also accepts the system scope. A clustered embedded node
   refuses it with `*node.MigrationNotSupportedError`; the `qrdbd` daemon
   supports it.
