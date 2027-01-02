@@ -832,6 +832,91 @@ func TestTunnel_SilentPeerTimesOut(t *testing.T) {
 	})
 }
 
+// relayOverPipe opens a tunnel over an in-memory connection, for a test under
+// synctest's clock: it returns the relaying node's end, whose header is out
+// when sent is closed, and the serving node's.
+func relayOverPipe(t *testing.T, ca *testCA) (relaying, serving *tls.Conn, sent <-chan struct{}) {
+	t.Helper()
+	near, far := net.Pipe()
+	t.Cleanup(func() { _ = near.Close() })
+	clientCfg := ca.dialConfig(ca.node(t))
+	clientCfg.NextProtos = Protocols
+	clientCfg.ServerName = "localhost"
+	serverCfg := ca.serverConfig(t, Protocols...)
+	// A session ticket would wait on the pipe for a client that only writes.
+	serverCfg.SessionTicketsDisabled = true
+	head, err := testHeader().encode()
+	require.NoError(t, err)
+	relaying = tls.Client(near, clientCfg)
+	written := make(chan struct{})
+	go func() {
+		defer close(written)
+		_, _ = relaying.Write(head)
+	}()
+	return relaying, tls.Server(far, serverCfg), written
+}
+
+// TestTunnel_StalledRevocationCheckTimesOut pins that a revocation check that
+// does not answer holds a connection no longer than a silent peer does.
+func TestTunnel_StalledRevocationCheckTimesOut(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ca := newTestCA(t)
+		_, serving, _ := relayOverPipe(t, ca)
+		started := time.Now()
+		srv := &Server{
+			ClusterCAs: ca.pool(), TrustDomain: testTrustDomain,
+			CheckRevocation: func(ctx context.Context, _ *x509.Certificate) error {
+				<-ctx.Done()
+				assert.Equal(t, headerTimeout, time.Since(started))
+				return ctx.Err()
+			},
+			Handle: func(context.Context, Header, net.Conn) { t.Error("Handle ran for a peer that was not checked") },
+		}
+		err := srv.ServeConn(t.Context(), serving)
+		var refused *peerError
+		require.ErrorAs(t, err, &refused)
+		assert.ErrorIs(t, err, context.DeadlineExceeded)
+	})
+}
+
+// TestTunnel_AcceptedTunnelOutlivesItsAdmission pins that the bound on the
+// header ends with the header: after it the tunnel still carries bytes both
+// ways, and the context Handle was given is the server's.
+func TestTunnel_AcceptedTunnelOutlivesItsAdmission(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ca := newTestCA(t)
+		relaying, serving, sent := relayOverPipe(t, ca)
+		srv := &Server{
+			ClusterCAs: ca.pool(), TrustDomain: testTrustDomain,
+			CheckRevocation: func(context.Context, *x509.Certificate) error { return nil },
+			Handle: func(ctx context.Context, _ Header, conn net.Conn) {
+				_, bounded := ctx.Deadline()
+				assert.False(t, bounded, "Handle's context has a deadline")
+				<-time.After(2 * headerTimeout)
+				assert.NoError(t, ctx.Err())
+				got := make([]byte, 4)
+				if _, err := io.ReadFull(conn, got); assert.NoError(t, err) {
+					_, err = conn.Write(got)
+					assert.NoError(t, err)
+				}
+			},
+		}
+		served := make(chan error, 1)
+		go func() { served <- srv.ServeConn(t.Context(), serving) }()
+		<-sent
+		_, err := relaying.Write([]byte("ping"))
+		require.NoError(t, err)
+		got := make([]byte, 4)
+		_, err = io.ReadFull(relaying, got)
+		require.NoError(t, err)
+		assert.Equal(t, "ping", string(got))
+		// The serving node's close notice has to be read off the pipe.
+		_, err = relaying.Read(got)
+		assert.ErrorIs(t, err, io.EOF)
+		require.NoError(t, <-served)
+	})
+}
+
 // FuzzHeader pins that a header from the wire never panics the serving node,
 // is never read past its own length, and survives being sent on.
 func FuzzHeader(f *testing.F) {

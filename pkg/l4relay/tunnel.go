@@ -31,6 +31,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"os"
 	"slices"
 	"sync"
 	"time"
@@ -290,7 +291,8 @@ type Server struct {
 	// does in the cluster's configuration.
 	TrustDomain string
 	// CheckRevocation refuses a revoked peer certificate by returning an
-	// error. Nil means revocation is not enforced.
+	// error. Its ctx ends when the time to admit the tunnel does. Nil means
+	// revocation is not enforced.
 	CheckRevocation func(ctx context.Context, cert *x509.Certificate) error
 	// Handle takes an accepted tunnel, positioned after its header, and
 	// returns when it is done with it. ctx ends with the tunnel's server.
@@ -301,7 +303,9 @@ type Server struct {
 // ServeConn serves one connection that negotiated one of Protocols: it proves
 // the peer is a node of the cluster, reads the header and hands the connection
 // to Handle. It closes conn when Handle returns or ctx ends, and in every case
-// before it returns. The error says why a connection was refused.
+// before it returns. The handshake, the peer's checks and the header share one
+// bound of headerTimeout, which does not apply to Handle. The error says why a
+// connection was refused.
 func (s *Server) ServeConn(ctx context.Context, conn *tls.Conn) error {
 	defer func() { _ = conn.Close() }()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
@@ -310,17 +314,25 @@ func (s *Server) ServeConn(ctx context.Context, conn *tls.Conn) error {
 	if s.Handle == nil {
 		return errNoHandler
 	}
-	if err := conn.SetDeadline(time.Now().Add(headerTimeout)); err != nil {
+	admission, admitted := context.WithTimeout(ctx, headerTimeout)
+	defer admitted()
+	deadline, _ := admission.Deadline()
+	if err := conn.SetDeadline(deadline); err != nil {
 		return fmt.Errorf("l4relay: bound tunnel header: %w", err)
 	}
-	if err := conn.HandshakeContext(ctx); err != nil {
+	if err := conn.HandshakeContext(admission); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			// The same bound as the connection's: report it as the same error,
+			// whichever of the two is noticed first.
+			err = os.ErrDeadlineExceeded
+		}
 		return fmt.Errorf("l4relay: tunnel handshake: %w", err)
 	}
 	cs := conn.ConnectionState()
 	if err := checkNegotiated(cs); err != nil {
 		return err
 	}
-	if err := s.checkPeer(ctx, cs); err != nil {
+	if err := s.checkPeer(admission, cs); err != nil {
 		return &peerError{err: err}
 	}
 	h, err := readHeader(conn)
@@ -330,6 +342,7 @@ func (s *Server) ServeConn(ctx context.Context, conn *tls.Conn) error {
 	if err := conn.SetDeadline(time.Time{}); err != nil {
 		return fmt.Errorf("l4relay: clear tunnel header bound: %w", err)
 	}
+	admitted()
 	s.Handle(ctx, h, conn)
 	return nil
 }
