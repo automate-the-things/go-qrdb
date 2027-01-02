@@ -43,7 +43,7 @@ func TestPGWire_AutocommitStatementIsAtomic(t *testing.T) {
 	t.Cleanup(func() { _ = eng.Close() })
 	h := NewParseHandler(eng, engine.NewTranslator(), "qrdb")
 
-	ctx, err := newConnectionSessionHandler()(context.Background())
+	ctx, err := newConnectionSessionHandler(eng.Variables())(context.Background())
 	require.NoError(t, err)
 	run := func(q string) error {
 		_, err := h.HandleParse(ctx, wire.Query{Query: q, SimpleQuery: true})
@@ -101,7 +101,7 @@ func TestPGWire_CommitFailureIsReported(t *testing.T) {
 	eng := engine.New(engine.Config{Provider: prov, Dialect: engine.DialectPostgreSQL})
 	t.Cleanup(func() { _ = eng.Close() })
 	h := NewParseHandler(eng, engine.NewTranslator(), "qrdb")
-	ctx, err := newConnectionSessionHandler()(context.Background())
+	ctx, err := newConnectionSessionHandler(eng.Variables())(context.Background())
 	require.NoError(t, err)
 
 	_, err = h.HandleParse(ctx, wire.Query{Query: "INSERT INTO notes (id) VALUES (7)", SimpleQuery: true})
