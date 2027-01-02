@@ -27,6 +27,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/internal/nodeintro"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/spiffe"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
+	"github.com/jeremyhahn/go-qrdb/pkg/keydelivery"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness"
 )
 
@@ -80,8 +81,11 @@ func TestIntroduceWaitingNode_OnlyAJoiningNodeAsks(t *testing.T) {
 		asked <- h
 		_ = json.NewEncoder(w).Encode(nodeintro.IntroductionAnswer{})
 	}))
+	// A member's listener selects the wire version of the node-to-node calls in
+	// the handshake, and a waiting node asks no server that does not.
+	keydelivery.ServeHTTP1Protocols(member.Config, nodeintro.Protocols...)
 	member.TLS = &tls.Config{Certificates: []tls.Certificate{memberCert}, ClientAuth: tls.RequireAndVerifyClientCert,
-		ClientCAs: ca.Pool, MinVersion: tls.VersionTLS13}
+		ClientCAs: ca.Pool, NextProtos: nodeintro.Protocols, MinVersion: tls.VersionTLS13}
 	member.StartTLS()
 	t.Cleanup(member.Close)
 
