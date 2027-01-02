@@ -1,6 +1,6 @@
 # Trust Bootstrap — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Implementation status
@@ -90,7 +90,7 @@ are specified in [api.md](api.md).
 | `WithCABootstrap` given bytes that include key material | reduced to `CERTIFICATE` blocks | **yes** |
 | `WithCABootstrap` given bytes with no certificate | configures nothing | **yes** |
 | Host bundle function returns an error or no certificate | 503 | **yes** |
-| Server sealed | 503 with `Retry-After: 5` | **yes** |
+| Server sealed, or awaiting its admin credential | 503 with `Retry-After: 5` | **yes** |
 
 ## Configuration
 
