@@ -101,6 +101,10 @@ big-endian. A wrap therefore opens for one barrier, one node and one entry.
   names the wrap it replaces and is refused when another one is stored. The
   last wrap cannot be dropped. Neither changes the root key, so a copy of the disk made
   before still opens with the old wrap.
+- A wrap that was replaced, by an open too, or dropped is no longer handed out,
+  but its bytes stay in the store's files until the caller has retired them.
+  Until then, whoever reads those files and has the secret of that wrap can open
+  it.
 - `Initialize`, `Unseal` and their variants refuse an owner-key barrier with
   `*OwnerKeyCeremonyRequiredError`: no credential opens it at the node.
   `ImportSealedBlob` refuses its sealed blob the same way, because the blob

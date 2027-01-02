@@ -386,7 +386,8 @@ func (b *StorageBarrier) BeginOwnerKeyOpen(ctx context.Context, entry []byte, cl
 //
 // The key is checked first, so a wrong one is refused with
 // *OwnerKeyMismatchError, changes nothing and delays no later attempt. The
-// wrap is replaced in one write before the barrier opens.
+// wrap is replaced in one write before the barrier opens. The earlier wrap
+// stays in the store's files, as after ReplaceOwnerKeyWrap.
 //
 // The check, the replacement and the opening are one step against
 // DropOwnerKeyWrap: after a drop of the entry the open is refused with
@@ -454,6 +455,10 @@ func (b *StorageBarrier) checkOwnerRootKey(key []byte, sealed *SealedRootKey) er
 // entry, or next has the salt of the stored one, it is refused with
 // *OwnerKeyWrapInvalidError and changes nothing. The node cannot check that
 // next holds the root key.
+//
+// The barrier hands out next from then on. The bytes of replaced stay in the
+// store's files until the caller has retired them, and hold the same root key:
+// whoever reads those files and has the secret of replaced can open it.
 func (b *StorageBarrier) ReplaceOwnerKeyWrap(ctx context.Context, replaced, next OwnerKeyWrap) error {
 	if err := next.validate(); err != nil {
 		return err
@@ -476,10 +481,14 @@ func (b *StorageBarrier) ReplaceOwnerKeyWrap(ctx context.Context, replaced, next
 	return err
 }
 
-// DropOwnerKeyWrap deletes the wrap of entry, on a sealed barrier too, so that
-// the entry opens this barrier no longer. It refuses an entry that has no wrap
-// with *OwnerKeyNotListedError and the last wrap with *LastOwnerKeyError. The
-// root key stays the same.
+// DropOwnerKeyWrap deletes the wrap of entry from the barrier's record, on a
+// sealed barrier too, so that BeginOwnerKeyOpen hands it out no longer. It
+// refuses an entry that has no wrap with *OwnerKeyNotListedError and the last
+// wrap with *LastOwnerKeyError.
+//
+// The root key stays the same, and the bytes of the dropped wrap stay in the
+// store's files until the caller has retired them: whoever reads those files
+// and has the entry's secret can still open the wrap.
 //
 // It waits for an open that is finishing: once it returns, no open with the
 // dropped wrap finishes on this barrier. A barrier that is open stays open.
@@ -503,7 +512,8 @@ func (b *StorageBarrier) DropOwnerKeyWrap(ctx context.Context, entry []byte) err
 
 // updateOwnerKeys applies change to the stored wraps in one write. When
 // another writer changed the record in between, change runs again on what that
-// writer stored.
+// writer stored. The write replaces the record's value; the store's files keep
+// the earlier one until the caller has retired it.
 func (b *StorageBarrier) updateOwnerKeys(ctx context.Context, change func(*ownerKeyRecord) error) error {
 	batch, err := b.ownerKeyBatch()
 	if err != nil {
