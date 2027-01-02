@@ -2427,6 +2427,8 @@ type TenantBarrierShamirRoster struct {
 // seal.StrategyPassphrase. The strategy that seals this node's key is resolved
 // through the BarrierKeyProvider (WithBarrierKeyProvider), which is told the
 // tenant's barrier, this node and the owner's KeyRef (WithBarrierKeyRef).
+// seal.StrategyOwnerKey is refused with *InvalidStrategyError before the
+// provider is asked: the owner's client seals such a barrier.
 //
 // The passphrase is required when the provider declares
 // seal.CredentialPassphrase; for every other credential kind it is ignored. It is BORROWED for the
@@ -2474,6 +2476,12 @@ func (s *TenantService) TenantBarrierInitWithStrategy(
 	// AllowedBarrierModes; the shared system-barrier option by SystemBarrierQuota.
 	if err := s.CheckBarrierMode(ctx, tenantID, strategyID); err != nil {
 		return nil, err
+	}
+
+	// An owner-key barrier is sealed by its owner's client, never here, so a
+	// strategy of that name is not asked for even where a provider has one.
+	if strategyID == seal.StrategyOwnerKey {
+		return nil, &InvalidStrategyError{Strategy: string(strategyID)}
 	}
 
 	// Shamir takes a dedicated path: it cannot be resolved through the

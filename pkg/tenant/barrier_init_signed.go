@@ -306,6 +306,11 @@ func (s *TenantService) TenantBarrierInitBegin(ctx context.Context, req *TenantB
 	if err := s.CheckBarrierMode(ctx, req.TenantID, strategy); err != nil {
 		return nil, err
 	}
+	// No statement is prepared for an init that is refused (see
+	// TenantBarrierInitWithStrategy).
+	if strategy == seal.StrategyOwnerKey {
+		return nil, &InvalidStrategyError{Strategy: string(strategy)}
+	}
 	if _, err := s.GetTenant(ctx, req.TenantID); err != nil {
 		return nil, err
 	}

@@ -19,6 +19,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
@@ -162,6 +163,55 @@ func TestTenantBarrierInit_KeyRefWithBuiltinStrategyRefused(t *testing.T) {
 			require.Empty(t, svc.keyProvider.(*recordingKeyProvider).requests, "the provider was asked")
 			require.Empty(t, book.claimed(), "a statement was claimed")
 			require.Zero(t, hook.count())
+			_, err = svc.registry.GetTenant("acme")
+			require.ErrorIs(t, err, seal.ErrTenantNotFound, "the barrier was registered")
+		})
+	}
+}
+
+// TestTenantBarrierInit_OwnerKeyRefused refuses seal.StrategyOwnerKey at each
+// start of a tenant barrier init, for a tenant entitled to it and with a
+// provider that answers the name: the provider is not asked, no statement is
+// prepared or claimed and the barrier stays unregistered.
+func TestTenantBarrierInit_OwnerKeyRefused(t *testing.T) {
+	starts := map[string]func(context.Context, *TenantService) error{
+		"init": func(ctx context.Context, svc *TenantService) error {
+			_, err := svc.TenantBarrierInitWithStrategy(ctx, "acme", nil, 0, 0, seal.StrategyOwnerKey, nil,
+				WithInitStatement([]byte("signed")))
+			return err
+		},
+		"signed init": func(ctx context.Context, svc *TenantService) error {
+			_, err := svc.TenantBarrierInitBegin(ctx, &TenantBarrierInitBeginRequest{
+				TenantID: "acme", Strategy: seal.StrategyOwnerKey, SignerPublicKey: signerSPKI,
+			})
+			return err
+		},
+		"self init": func(ctx context.Context, svc *TenantService) error {
+			return svc.TenantBarrierSelfInit(ctx, "acme", seal.StrategyOwnerKey, "", 1)
+		},
+	}
+	for name, start := range starts {
+		t.Run(name, func(t *testing.T) {
+			book := &bookDouble{recorded: map[string]BarrierInitTerms{
+				"acme": {StrategyID: seal.StrategyOwnerKey, Epoch: 1},
+			}}
+			svc, hook := newClaimService(t, book, "acme")
+			_, err := svc.UpdateEntitlements(context.Background(), "acme", &quota.Entitlements{
+				AllowedBarrierModes: []string{string(seal.StrategyOwnerKey)},
+			})
+			require.NoError(t, err)
+			registered, err := sealtest.NewDeviceStrategy(seal.StrategyOwnerKey)
+			require.NoError(t, err)
+			provider := svc.keyProvider.(*recordingKeyProvider)
+			provider.result = &seal.BarrierKeyStrategy{Strategy: registered, Credential: seal.CredentialNone}
+
+			err = start(WithTenantID(context.Background(), "acme"), svc)
+			assert.Empty(t, provider.requests, "the provider was asked")
+			assert.Empty(t, book.claimed(), "a statement was claimed")
+			assert.Zero(t, hook.count())
+			var refused *InvalidStrategyError
+			require.ErrorAs(t, err, &refused)
+			require.Equal(t, string(seal.StrategyOwnerKey), refused.Strategy)
 			_, err = svc.registry.GetTenant("acme")
 			require.ErrorIs(t, err, seal.ErrTenantNotFound, "the barrier was registered")
 		})

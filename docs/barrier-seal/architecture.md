@@ -105,6 +105,9 @@ big-endian. A wrap therefore opens for one barrier, one node and one entry.
   `*OwnerKeyCeremonyRequiredError`: no credential opens it at the node.
   `ImportSealedBlob` refuses its sealed blob the same way, because the blob
   carries none of the wraps.
+- Tenant barrier init refuses `owner-key` with `*tenant.InvalidStrategyError`
+  before it asks the key provider or claims an init statement, also where the
+  provider resolves a strategy of that name.
 - It has no recovery domain. `GenerateRecoveryKeys`, `ExportRecoveryKeyring`,
   `ImportRecoveryKeyring` and a holder's share for a recovery are refused the
   same way, and so is `ReplaceRecoveryKeyring` over an owner-key barrier, whose

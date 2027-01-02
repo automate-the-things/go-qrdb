@@ -552,7 +552,9 @@ func (s *TenantService) platformSelfInit(ctx context.Context, info *TenantInfo, 
 // statement the platform signed -- this node's system barrier
 // (platformSelfInit). A passphrase key needs the owner's passphrase on every node, which the owner's
 // client supplies to each one, and a Shamir barrier is initialized by its
-// holders' ceremony; both are left alone and reported done. A barrier this
+// holders' ceremony; both are left alone and reported done. A statement naming
+// seal.StrategyOwnerKey is refused with *InvalidStrategyError before the
+// provider is asked. A barrier this
 // node has already initialized is done too, so a redelivered or later-epoch
 // statement changes nothing.
 //
@@ -573,6 +575,10 @@ func (s *TenantService) TenantBarrierSelfInit(ctx context.Context, tenantID stri
 	}
 	if strategyID == seal.StrategyShamir {
 		return nil
+	}
+	// An owner-key barrier is sealed by its owner's client, never here.
+	if strategyID == seal.StrategyOwnerKey {
+		return &InvalidStrategyError{Strategy: string(strategyID)}
 	}
 	// A key reference is keyed only from a statement this node can read
 	// again: without one the next unseal could never resolve the barrier,

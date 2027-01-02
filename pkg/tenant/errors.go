@@ -416,8 +416,9 @@ func (e *VolumePoolReserveError) Error() string {
 func (e *VolumePoolReserveError) Unwrap() error { return e.Err }
 
 // InvalidStrategyError is returned when the caller requests a seal strategy
-// the BarrierKeyProvider does not know (*seal.StrategyNotRegisteredError).
-// Available names the strategies it does know.
+// the BarrierKeyProvider does not know (*seal.StrategyNotRegisteredError), and
+// then Available names the strategies it does know; or seal.StrategyOwnerKey,
+// which tenant barrier init does not take, whatever the provider knows.
 type InvalidStrategyError struct {
 	Strategy  string
 	Available []string
