@@ -275,8 +275,15 @@ What happens to the tenant's replicas then depends on the tenant's barrier:
 - **System-managed** (`--barrier-auto-unseal`): the barrier opens with the
   node's own, and the replica starts by itself.
 
+The node serves without waiting for its tenants' replicas to start.
+
 While one node is down or sealed the group keeps serving as long as a majority
-of its voters runs. A restart moves no replica to another node.
+of its voters runs. If the node led the group, the others elect a new leader and
+the node rejoins as a follower. A restart moves no replica to another node.
+
+When every node restarts, unseal each node's own barrier. A barrier with
+strategy `none` is opened by its node. A node then waits for the leader of the
+system shard before it serves, so a majority of the nodes has to be unsealed.
 
 ### Change the replica count
 
@@ -291,7 +298,17 @@ replica is stopped and its data directory on that node is deleted.
 New nodes get replicas of databases created after they joined. Existing
 databases stay where they are until you scale or rebalance them; see
 [../clustering/user.md](../clustering/user.md#moving-a-dedicated-databases-replica).
-Before you take a node away for good, move its replicas off it first.
+
+### Take a node away for good
+
+1. Move its replicas to other nodes with `qrdb rebalance plan` and
+   `qrdb rebalance execute`; see
+   [../clustering/user.md](../clustering/user.md#rebalancing).
+   `qrdb database scale` does not choose the node a replica leaves.
+2. Put the node into drain mode with `qrdb admin drain`.
+3. Remove it from the membership through another member; see
+   [../clustering/user.md](../clustering/user.md#changing-membership).
+4. Stop `qrdbd` with SIGTERM.
 
 ### See what runs where
 
@@ -349,6 +366,11 @@ To compare replicas, see
   start failed` with the error; the node tries again every 5 seconds.
 - **`placement: insufficient healthy nodes`** — fewer nodes are healthy than the
   replicas you asked for. Bring a node back, or ask for fewer.
+- **Two nodes name different nodes for the same database** — the placement record
+  is replicated, so this should not happen. Take the shard ID from
+  `qrdb database info payments` and compare `qrdb admin topology` on the nodes
+  that run the shard. Then compare `qrdb admin replica-states` on each node, and
+  keep the logs of all nodes for a report.
 - **`qrdb/seal: tenant barrier is sealed`** — the node you called has not opened
   this tenant's barrier. Unseal it on that node.
 - **`clusterkeys: delivery failed`** — only with a hardware seal strategy: a

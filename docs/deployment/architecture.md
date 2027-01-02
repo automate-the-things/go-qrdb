@@ -276,9 +276,9 @@ so the same database may live under different paths on different nodes.
 node initializes the tenant's barrier with its own key, and no key travels
 between nodes; see
 [../barrier-seal/architecture.md](../barrier-seal/architecture.md#per-node-barrier-keys).
-Only with a hardware strategy does the creating node send something: the
-tenant's key blob, still sealed by the owner. `pkg/clusterkeys` sends it to
-each replica node:
+Only with a hardware strategy does a node send something: the tenant's key blob,
+still sealed by the owner. `pkg/clusterkeys` sends it to each replica node when
+the database is created, and to a node that gains a replica later:
 
 1. The sender reads the recipient's node key from
    `GET /v1/cluster/nodekey` over mTLS. It checks that the certificate comes
