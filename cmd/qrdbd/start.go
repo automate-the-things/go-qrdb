@@ -4736,12 +4736,11 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 	//
 	// GUARDED: the boot store is where firstboot creates the built-in roles
 	// and the platform admin, and go-qrdb#555 found that a Raft leadership
-	// change between the identity claim and the record's own first write —
-	// or between any two of the record's own several writes — left a
+	// change between any two of a record's own several writes left a
 	// permanently unrecoverable partial state, because completing OR rolling
 	// back the remainder needs the very leadership that was just lost. The
 	// guarded adapter is what lets role.WithAtomicIdentity /
-	// user.WithAtomicIdentity below commit the claim and every write as ONE
+	// user.WithAtomicIdentity below commit the record and its indexes as ONE
 	// proposal instead. txSvc is threaded in for exactly this; every raft
 	// node this daemon builds constructs one unconditionally
 	// (pkg/server/lifecycle.BuildServices), so this does not newly require
@@ -4787,25 +4786,22 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 	if !ok {
 		return nil, &AuthBootstrapError{Step: "boot store atomic", Err: ErrTransactionServiceRequired}
 	}
-	// The placement index lives in the system tenant's identity namespace,
-	// which is exactly what bootStore is confined to — so the bootstrap path
-	// writes its entries to the same physical keys the resolver-backed
-	// readers look them up under. Wiring it here means EVERY user and role
-	// this daemon writes is placed, including the ones firstboot seeds before
-	// a StoreResolver exists. A write path that skipped it would be the same
-	// divergence, one layer down.
+	// The index gives WithAtomicIdentity the teardown fence of a tenant that
+	// can be deleted. It lives in the system tenant's identity namespace,
+	// which is exactly what bootStore is confined to. No user or role id is
+	// recorded in it: an id is looked up in its own tenant's store.
 	//
-	// tenantSvc reads the tombstones: the index refuses a deletable tenant's
-	// claim once the tenant is torn down, and every deletable tenant's claim
-	// when there is no tenant service to ask.
+	// tenantSvc reads the tombstones: the index refuses the fence of a
+	// deletable tenant once the tenant is torn down, and of every deletable
+	// tenant when there is no tenant service to ask.
 	bootIdentityIndex, err := tenant.NewIdentityIndex(bootStore, tenantSvc)
 	if err != nil {
 		return nil, &AuthBootstrapError{Step: "boot placement index", Err: err}
 	}
 	// WithAtomicIdentity is safe here — and ONLY here, never on a routed
 	// store — because bootIdentityIndex is built with tenant.NewIdentityIndex
-	// over bootStore itself: the claim and every record write this store
-	// makes land in the SAME physical store, by construction, not by
+	// over bootStore itself: the fence and every record write this store
+	// makes are in the SAME physical store, by construction, not by
 	// assumption. See role.WithAtomicIdentity / user.WithAtomicIdentity.
 	bootUserSvc, err := user.NewStore(bootStore, userIDGen, append([]user.Option{
 		user.WithAuditLogger(auditLogger), user.WithIdentityIndex(bootIdentityIndex), user.WithAtomicIdentity()}, userOpts...)...)
@@ -4937,9 +4933,8 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 		return nil, &AuthBootstrapError{Step: "system store namespace", Err: err}
 	}
 
-	// Same placement index, reached through the system tenant's confined
-	// runtime view: the plain services address the identical keys the boot
-	// services and the routed services do.
+	// The same index, reached through the system tenant's confined runtime
+	// view: the fence it gives is the one the boot services read.
 	systemIdentityIndex, err := tenant.NewIdentityIndex(systemStore, tenantSvc)
 	if err != nil {
 		return nil, &AuthBootstrapError{Step: "system placement index", Err: err}
@@ -4982,8 +4977,8 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 	// ROUTING DOES NOT DEPEND ON THE BARRIER REGISTRY. It used to: with
 	// sealing disabled the caller passes a nil registry, this branch was
 	// skipped, and servedUserSvc/servedRoleSvc stayed the plain stores
-	// confined only to "system/" — which select no tenant namespace and do
-	// not route by-id through OwningTenant. A tenant caller holding another
+	// confined only to "system/" — which select no tenant namespace for a
+	// by-id call. A tenant caller holding another
 	// tenant's user or role id reached the shared primary record instead of
 	// its own namespace. That is the same fail-open pkg/server/lifecycle had,
 	// in the daemon, and keyspace isolation is not a property of encryption.

@@ -143,7 +143,7 @@ certificates and shares through the ceremony verbs before the system becomes
 ## State machine check
 
 **Every `qrdbd start --sm` state machine type can run first boot.** Role and user
-creation commits each identity claim and its records as one guarded batch, and
+creation commits each record and its indexes as one guarded batch, and
 every type — `pebble` (the default), `mvcc`, `memory`, `standard`,
 `concurrent`, `fast`, `disk`, `highperf`, `regular` — serves guarded batches.
 `qrdbd start` still confirms it on **every start**, right after leader election

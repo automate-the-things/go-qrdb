@@ -24,7 +24,7 @@ import (
 func TestCreateRole_NameIndexPutFails(t *testing.T) {
 	fkv := &faultKVStore{
 		inner:     newMemKVStore(),
-		putFailAt: 1, // name claim(1), primary(2), tenant index(3) — fail the claim
+		putFailAt: 2, // primary(1), name claim(2), tenant index(3) — fail the claim
 		putErr:    errors.New("disk full"),
 	}
 	svc, err := NewStore(fkv)

@@ -69,8 +69,8 @@ func notApplied(err *HostRoleSeederError) error {
 
 // livenessReadStore is the store the seeders' identity index reads the
 // tenant's tombstone through: the shared store, with a failed read marked
-// not applied. The index reads the tombstone before it proposes the claim's
-// batch, so a read that fails leaves nothing written, and the role store
+// not applied. The index reads the tombstone before the role store proposes
+// its batch, so a read that fails leaves nothing written, and the role store
 // returns it at once instead of polling for an unknown outcome.
 type livenessReadStore struct {
 	kvstore.KVStore
@@ -364,19 +364,17 @@ func (s *BuiltInRoleSeeder) ReconcileBuiltInRoles(ctx context.Context, tenantID 
 // reconcile converges tenantID's built-ins through fenced, the shared store
 // with every write guarded on the tenant's tombstone.
 //
-// The role records live in the tenant's namespace and the identity claims and
-// per-tenant entries in the system tenant's, through the same
-// identityRoutedStore the CreateTenant seeder uses (Codex round 3 on #2075):
-// an index over the tenant's namespace would put the claims where neither
-// the resolved index nor DeleteTenant's RemoveTenantClaims reads them, so a
-// tenant the host seeded first would keep claims its deletion never frees.
+// The role records live in the tenant's namespace and the tenant's teardown
+// fence in the system tenant's, through the same identityRoutedStore the
+// CreateTenant seeder uses: an index over the tenant's namespace would read
+// the fence where DeleteTenant's RemoveTenantClaims never moves it.
 func (s *BuiltInRoleSeeder) reconcile(ctx context.Context, fenced kvstore.KVStore, tenantID string) (*role.ReconcileReport, error) {
 	ns, err := newIdentityRoutedStore(fenced, tenantID)
 	if err != nil {
 		return nil, err
 	}
 	// The tombstones live in the shared store, as the fence reads them: the
-	// index refuses the tenant's claim once it is tombstoned.
+	// index refuses the tenant's fence once it is tombstoned.
 	live, err := tenant.NewKVTenantService(livenessReadStore{KVStore: s.shared}, nil)
 	if err != nil {
 		return nil, err

@@ -29,8 +29,7 @@ import (
 
 // newLiveIdentityIndex builds an identity index over store that reads the
 // tenants' tombstones from it, as the daemon's index reads them from its
-// tenant service: an index without a reader refuses a deletable tenant's
-// claim (Codex round 3 on #2075, finding 3).
+// tenant service. A create reads the teardown fence through it.
 func newLiveIdentityIndex(store kvstore.KVStore) (tenant.IdentityIndex, error) {
 	live, err := tenant.NewKVTenantService(store, nil)
 	if err != nil {
@@ -39,8 +38,8 @@ func newLiveIdentityIndex(store kvstore.KVStore) (tenant.IdentityIndex, error) {
 	return tenant.NewIdentityIndex(store, live)
 }
 
-// go-qrdb#555: CreateRole's identity claim and its three writes (primary
-// record, tenant index, name index) used to be four separate proposals. A
+// go-qrdb#555: CreateRole's three writes (primary record, tenant index, name
+// index) used to be separate proposals. A
 // Raft leadership change between any two of them left whichever had already
 // committed in place and abandoned the rest, and nothing could repair that
 // afterward — completing or rolling back the remainder needs the very
@@ -50,7 +49,7 @@ func newLiveIdentityIndex(store kvstore.KVStore) (tenant.IdentityIndex, error) {
 //
 // The fix (owner ruling) is not a repair path: it is closing the window so
 // the interrupted state can never be produced at all. WithAtomicIdentity
-// commits the claim and all three writes as ONE guarded batch — see
+// commits all three writes as ONE guarded batch — see
 // createRoleAtomic in store.go — so a failure anywhere in the sequence
 // leaves either everything or nothing.
 //
@@ -128,7 +127,7 @@ func newFenceFaultRoleStore(t *testing.T, kv *fenceReadFaultStore, tenantID stri
 
 // A teardown that moves the tenant's fence between the create's prepare and
 // its batch refuses the batch on the fence guard the store evaluates: the
-// create reports the tenant retiring and leaves no record, claim or entry.
+// create reports the tenant retiring and leaves no record and no index entry.
 func TestCreateRole_Atomic_FenceMovedBetweenPrepareAndCommitRefuses(t *testing.T) {
 	kv := &fenceReadFaultStore{memKVStore: newMemKVStore()}
 	svc := newFenceFaultRoleStore(t, kv, "acme")
@@ -200,11 +199,8 @@ func assertRoleFullyIndexed(t *testing.T, svc RoleServicer, r *Role) {
 }
 
 // assertNothingWritten checks that none of a built-in role's three
-// store-local keys (primary, tenant index, name index) exist — the "commits
-// entirely or leaves nothing" half of the atomic guarantee. The identity
-// claim itself is checked separately by the caller via idx.Lookup, since it
-// lives behind the IdentityIndex abstraction rather than a key this test
-// composes by hand.
+// keys (primary, tenant index, name index) exist — the "commits entirely or
+// leaves nothing" half of the atomic guarantee.
 func assertNothingWritten(t *testing.T, kv *memKVStore, want *Role) {
 	t.Helper()
 	ctx := context.Background()
@@ -219,8 +215,8 @@ func assertNothingWritten(t *testing.T, kv *memKVStore, want *Role) {
 	}
 }
 
-// TestCreateRole_Atomic_Success exercises the ordinary atomic path: claim
-// and all three writes land together, and the role is fully reachable by
+// TestCreateRole_Atomic_Success exercises the ordinary atomic path: all
+// three writes land together, and the role is fully reachable by
 // every lookup path afterward.
 func TestCreateRole_Atomic_Success(t *testing.T) {
 	kv := newMemKVStore()
@@ -308,11 +304,11 @@ func TestCreateRole_Atomic_ConcurrentCreatesConverge(t *testing.T) {
 }
 
 // TestCreateRole_Atomic_DifferentIDsSameNameRefused reproduces the finding
-// go-qrdb#555's round-3 review raised: guarding on the identity claim key
+// go-qrdb#555's round-3 review raised: guarding on the record's id
 // ALONE lets two concurrent creates with DIFFERENT ids but the SAME
-// tenant/name each satisfy their own distinct claim guard and both commit,
+// tenant/name each satisfy their own distinct id guard and both commit,
 // so the last one silently overwrites the name index while both primary
-// records, tenant indexes, and claims remain — orphaned, unreachable by
+// records and tenant indexes remain — orphaned, unreachable by
 // name, but still occupying storage forever. The batch must guard the name
 // key too, so exactly one of these concurrent creates wins and every other
 // one is refused, cleanly, with RoleNameExistsError.
@@ -490,14 +486,11 @@ func (f *faultyGuardedStore) PutAllIfAllUnchanged(ctx context.Context, guards []
 	return f.memKVStore.PutAllIfAllUnchanged(ctx, guards, writes)
 }
 
-// TestCreateRole_Atomic_FaultLeavesNeitherClaimNorRecord is the "fault
-// injected between claim and record is impossible, or leaves neither" case
-// Codex's review asked for. Because the claim and every write are a SINGLE
-// PutAllIfUnchanged call, a fault in that call has nothing to interrupt
-// BETWEEN claim and record — it can only fail the whole proposal, which
-// this double models directly. Nothing this call would have written exists
-// afterward: not the claim, not the primary, not either index.
-func TestCreateRole_Atomic_FaultLeavesNeitherClaimNorRecord(t *testing.T) {
+// Every write of a create is in a SINGLE PutAllIfAllUnchanged call, so a fault
+// in that call can only fail the whole proposal, which this double models
+// directly. Nothing the call would have written exists afterward: not the
+// primary record, not either index.
+func TestCreateRole_Atomic_FaultLeavesNothing(t *testing.T) {
 	kv := newMemKVStore()
 	fkv := &faultyGuardedStore{memKVStore: kv, failNext: true, err: errors.New("injected: leadership lost mid-proposal")}
 	idx, err := newLiveIdentityIndex(fkv)
@@ -526,13 +519,6 @@ func TestCreateRole_Atomic_FaultLeavesNeitherClaimNorRecord(t *testing.T) {
 	}
 
 	assertNothingWritten(t, kv, want)
-	claim, held, lerr := idx.Lookup(ctx, tenant.IdentityRole, want.ID)
-	if lerr != nil {
-		t.Fatalf("Lookup: %v", lerr)
-	}
-	if held {
-		t.Errorf("identity claim held after a failed atomic create: %+v", claim)
-	}
 
 	// The id is not burned: a retry after the fault succeeds cleanly,
 	// because nothing was left behind to conflict with it.
@@ -712,26 +698,27 @@ func TestCreateRoleAtomic_UnguardedStoreIsDefensive(t *testing.T) {
 	}
 }
 
-// TestNewStore_AtomicIdentityRequiresIdentityIndex covers NewStore's fail-
-// closed construction check: WithAtomicIdentity without WithIdentityIndex
-// has no claim to make atomic.
-func TestNewStore_AtomicIdentityRequiresIdentityIndex(t *testing.T) {
-	_, err := NewStore(newMemKVStore(), WithAtomicIdentity())
-	var target *StoreError
-	if !errors.As(err, &target) {
-		t.Fatalf("expected *StoreError, got %T: %v", err, err)
+// A store built WithAtomicIdentity but without an index has no teardown fence
+// to read, so it refuses a create in a tenant that can be deleted and writes
+// nothing.
+func TestCreateRole_Atomic_WithoutIndexRefusesADeletableTenant(t *testing.T) {
+	kv := newMemKVStore()
+	svc, err := NewStore(kv, WithAtomicIdentity())
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
 	}
-	if target.Op != "new" {
-		t.Errorf("Op: got %q, want %q", target.Op, "new")
+	_, err = svc.CreateRole(context.Background(), &CreateRoleRequest{ID: "r-1", Name: "manager", TenantID: "acme"})
+	if !errors.Is(err, tenant.ErrIdentityFenceUnavailable) {
+		t.Fatalf("CreateRole err = %v, want ErrIdentityFenceUnavailable", err)
 	}
+	assertNothingWritten(t, kv, &Role{ID: "r-1", Name: "manager", TenantID: "acme"})
 }
 
 // guardlessKVStore hides a KVStore's own GuardedBatchKVStore capability (if
 // any) behind the plain kvstore.KVStore interface, so wrapping memKVStore —
 // which implements PutAllIfUnchanged — in one yields a store the
 // GuardedBatchKVStore type assertion answers "no" for, exactly what
-// NewStore's other atomic-identity check needs to be exercised in isolation
-// from the identity-index check above. Embedding the INTERFACE value rather
+// NewStore's atomic-identity check needs to be exercised. Embedding the INTERFACE value rather
 // than the concrete *memKVStore is what suppresses the promotion: only the
 // methods kvstore.KVStore itself declares are promoted.
 type guardlessKVStore struct {
@@ -739,9 +726,9 @@ type guardlessKVStore struct {
 }
 
 // TestNewStore_AtomicIdentityRequiresGuardedBatchStore covers NewStore's
-// other fail-closed check: WithAtomicIdentity over a store that does not
-// implement kvstore.MultiGuardedBatchKVStore has nothing to commit the claim
-// atomically WITH.
+// fail-closed check: WithAtomicIdentity over a store that does not
+// implement kvstore.MultiGuardedBatchKVStore has nothing to commit the
+// create atomically WITH.
 func TestNewStore_AtomicIdentityRequiresGuardedBatchStore(t *testing.T) {
 	kv := newMemKVStore()
 	plain := guardlessKVStore{KVStore: kv}
@@ -813,9 +800,8 @@ func (s *lostLeaderHomeStore) CompareAndDelete(context.Context, string, []byte) 
 	return false, errLostLeader
 }
 
-// A tenant whose records live in its home store takes no identity claim, so
-// CreateRole has no claim to fold its writes into. On a home store with a
-// guarded batch it still commits the name index, the primary record and the
+// A store built without WithAtomicIdentity still commits a create as one batch
+// where it has guarded batches: it writes the name index, the primary record and the
 // tenant index as one batch: a leadership change between sequential writes
 // left a name claim and a primary with no tenant index that the failed
 // compensation could not remove, refusing the name forever (Codex round 5
@@ -824,12 +810,7 @@ func TestCreateRole_HomeTenantCommitsItsWritesAsOneBatch(t *testing.T) {
 	ctx := context.Background()
 	want := &Role{ID: "r-iso", Name: "iso-ops", TenantID: "iso"}
 	home := &lostLeaderHomeStore{memKVStore: newMemKVStore(), failKey: tenantIndexKey(want.TenantID, want.ID)}
-	resolver := &fakeResolver{shared: newMemKVStore(), tenants: map[string]kvstore.KVStore{"iso": home}}
-	index, err := tenant.NewResolvedIdentityIndex(resolver)
-	if err != nil {
-		t.Fatalf("NewResolvedIdentityIndex: %v", err)
-	}
-	svc, err := NewStore(home, WithIdentityIndex(index))
+	svc, err := NewStore(home)
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}

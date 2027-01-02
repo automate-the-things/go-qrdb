@@ -94,8 +94,7 @@ a second, unrelated credential bound instead.
   replication.
 - **A role's or user's boot-time create is ONE guarded batch, not several
   proposals.** `role.WithAtomicIdentity` / `user.WithAtomicIdentity` commit
-  the identity claim together with the primary record and its indexes in a
-  single proposal. A leadership change leaves either everything or
+  the primary record together with its indexes in a single proposal. A leadership change leaves either everything or
   nothing — there is
   no partial state left for a later attempt to find, repair, or refuse
   against. `NewStore` refuses construction when `WithAtomicIdentity` is set
@@ -103,23 +102,23 @@ a second, unrelated credential bound instead.
   discovered missing at the first create. Both stores use the SAME
   multi-guard verb, `kvstore.MultiGuardedBatchKVStore.PutAllIfAllUnchanged`,
   because neither can fence its uniqueness handles with a single guard key:
-  - **Role** guards the identity claim key AND the name index key together in
+  - **Role** guards the primary record's key AND the name index key together in
     one proposal. An id-only guard is exact for the deterministic built-in
     roles this store seeds (their id IS derived from their name, so the
-    claim and the name denote the same collision), but not for an ordinary
+    id and the name denote the same collision), but not for an ordinary
     caller-supplied id: two concurrent creates with DIFFERENT ids and the
-    SAME tenant/name would each satisfy their own distinct claim guard and
+    SAME tenant/name would each satisfy their own distinct id guard and
     both commit, with the second silently overwriting the name index while
-    both primary records, tenant indexes, and claims remained. Guarding the
+    both primary records and tenant indexes remained. Guarding the
     name key too closes that window for every caller, not only the
     built-in-role case.
-  - **User** guards the identity claim key, the username index key, AND —
+  - **User** guards the primary record's key, the username index key, AND —
     when the request has one — the email index key, all evaluated together
     in the SAME proposal. A single guard cannot fence three independent
     handles (a generated id, a chosen username, and an optional email) at
     once: a username-only guard would leave a reused-id create able to
-    silently overwrite an existing record and claim under a different,
-    unused username. `WithAtomicIdentity` applies to EVERY create this store
+    silently overwrite an existing record under a different, unused
+    username. `WithAtomicIdentity` applies to EVERY create this store
     makes, email-bearing or not — there is no
     sequential fallback path.
 - **A concurrent, identical built-in role's create is verified in

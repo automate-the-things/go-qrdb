@@ -138,8 +138,8 @@ func (a *guardedKVServiceAdapter) PutAllIfAllUnchanged(ctx context.Context, guar
 // adapter holds a transaction service, as lifecycle's guardedKVStoreAdapter
 // does. A store wrapping this adapter (a tenant's namespaced view) asks it
 // through kvstore.HasGuardedBatch, which refuses a store that does not
-// report, so without this every identity claim of a non-system tenant on
-// the daemon was refused as non-atomic.
+// report, so without this a role create in a non-system tenant on the daemon
+// writes its record and its indexes in sequence.
 func (a *guardedKVServiceAdapter) HasGuardedBatch() bool {
 	return a.txSvc != nil
 }

@@ -27,7 +27,7 @@ import (
 
 var errProposalTimeout = errors.New("raft: proposal timed out (the write may still commit)")
 
-// ambiguousPutStore is a memory store whose first Put of a role primary
+// ambiguousPutStore is a memory store whose first PutIfAbsent of a role primary
 // record APPLIES and then reports a timeout, as a raft proposal that timed
 // out at the caller but committed does. failRollback also refuses the
 // rollback's delete of that record, so the primary is left behind without
@@ -39,23 +39,23 @@ type ambiguousPutStore struct {
 	primaryKey   string
 }
 
-func (s *ambiguousPutStore) Put(ctx context.Context, key string, value []byte) error {
+func (s *ambiguousPutStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
 	if !s.fired && strings.HasPrefix(key, "__sys:roles/id/") {
 		s.fired = true
 		s.primaryKey = key
-		if err := s.MemoryKVStore.Put(ctx, key, value); err != nil {
-			return err
+		if _, err := s.MemoryKVStore.PutIfAbsent(ctx, key, value); err != nil {
+			return false, err
 		}
-		return errProposalTimeout
+		return false, errProposalTimeout
 	}
-	return s.MemoryKVStore.Put(ctx, key, value)
+	return s.MemoryKVStore.PutIfAbsent(ctx, key, value)
 }
 
-func (s *ambiguousPutStore) Delete(ctx context.Context, key string) error {
+func (s *ambiguousPutStore) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
 	if s.failRollback && key == s.primaryKey {
-		return errProposalTimeout
+		return false, errProposalTimeout
 	}
-	return s.MemoryKVStore.Delete(ctx, key)
+	return s.MemoryKVStore.CompareAndDelete(ctx, key, expected)
 }
 
 // shrinkSeedRetry bounds the already-seeded lookup's wait, so a regression

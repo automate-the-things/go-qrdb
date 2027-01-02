@@ -420,14 +420,13 @@ check, an SO handed over as a PIN record needs an SOPINs implementing
   of any other kind is returned with its cause rather than being retried as
   though a leader elsewhere were about to fix it.
 - **A boot-time role or user create is ONE atomic proposal, not several.**
-  As separate Raft proposals, the identity claim, the primary record and
-  each secondary index could be split by a leadership change, leaving a
-  claim with no record behind it, or a record missing an index, that every
-  later create of the same role or user would refuse identically.
-  `role.WithAtomicIdentity` / `user.WithAtomicIdentity` commit the claim and
-  every write as ONE guarded batch, using the multi-guard
+  As separate Raft proposals, the primary record and each secondary index
+  could be split by a leadership change, leaving a record missing an index
+  that every later create of the same role or user would refuse identically.
+  `role.WithAtomicIdentity` / `user.WithAtomicIdentity` commit the record and
+  its indexes as ONE guarded batch, using the multi-guard
   `kvstore.MultiGuardedBatchKVStore.PutAllIfAllUnchanged` for BOTH: a role
-  fences its generated id claim and its name together (an id-only guard
+  fences its record's id and its name together (an id-only guard
   cannot see two concurrent creates that use different ids but the same
   name), and a user fences its generated id, its username, and an optional
   email together (a single guard cannot express all three at once). A
@@ -453,21 +452,16 @@ check, an SO handed over as a PIN record needs an SOPINs implementing
   to the leader's probe — every replica of a shard runs the same state
   machine.
 - **The routed role/user services `pkg/server/lifecycle`/`sdk/go/node`
-  expose are ALSO atomic for the one tenant where it is safe: the system
-  tenant.** `role.NewRoutingService` / `user.NewRoutingService` resolve a
-  fresh, per-tenant store on every call and build one `kvRoleStore`/
-  `kvUserStore` per distinct store they see — WithAtomicIdentity's
-  same-physical-store precondition holds for exactly one of those resolved
-  stores, because `tenant.NewResolvedIdentityIndex` always backs the
-  identity claim with `resolver.Resolve(ctx, tenantid.System)`, so
-  only a role or user create ROUTED to the system tenant shares a physical
-  store with the claim it makes. The router offers the option there, and
-  ONLY there, and only when that resolved store is ALSO
-  `kvstore.MultiGuardedBatchKVStore`-capable. Every other tenant — a
-  barrier-isolated tenant's own store, or a prefix tenant sharing the
-  non-system portion of the shared store — keeps the unconditional
-  sequential path, because its own store is a DIFFERENT physical object
-  than the one the claim would be checked against.
+  expose offer `WithAtomicIdentity` to one tenant: the system tenant.**
+  `role.NewRoutingService` / `user.NewRoutingService` resolve a per-tenant
+  store on every call and build one `kvRoleStore`/`kvUserStore` per distinct
+  store they see. The option also guards a create with the teardown fence of
+  its tenant, which must be read from the same physical store; the system
+  tenant is never torn down and needs no fence. The router offers the option
+  there, and ONLY there, and only when that resolved store is ALSO
+  `kvstore.MultiGuardedBatchKVStore`-capable. In every other tenant a role
+  create still commits its record and indexes as one batch where the store
+  has guarded batches, and a user create writes them in sequence.
   This is a deliberate, narrower exception to "fail closed, no silent
   fallback" than `cmd/qrdbd`'s single fixed state machine gets: the router
   serves potentially many heterogeneous per-tenant backends from one
@@ -493,13 +487,13 @@ check, an SO handed over as a PIN record needs an SOPINs implementing
   is never read as "incapable": caching that reading would put the system
   tenant on the sequential path for the life of the process and reopen the
   multi-node first-boot race this whole section exists to close.
-- **Known limit: prefix tenants take the sequential create path.** A prefix
-  tenant's own store is a confined view of the shared store, not the system
-  tenant's store the identity claim lives in, so its role and user creates
-  keep the claim-then-write sequence. A leadership change between those
-  proposals can still leave a claim without its record for a prefix-tenant
-  create; the atomic guarantee above holds for the system tenant, which is
-  where first boot creates everything.
+- **Known limit: a user create outside the system tenant is a sequence.**
+  It claims the username and email entries, stores the record only where its
+  id is free, and writes the tenant index, each as its own proposal. A
+  failure in between is compensated, but a leadership change that also stops
+  the compensation can leave an entry without its record; the atomic
+  guarantee above holds for the system tenant, which is where first boot
+  creates everything.
 - **A losing create's error is typed even when this node reads stale.** A
   refused guard means the winner's keys were committed, but a node reading
   its own applied state (`cmd/qrdbd`'s boot-time `StaleRead`) may not have

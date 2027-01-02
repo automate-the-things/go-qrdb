@@ -15,7 +15,6 @@ package role
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -44,14 +43,10 @@ var _ RoleServicer = (*routingRoleService)(nil)
 // the resolver and the routed call fails closed — never falling back to the
 // shared store.
 //
-// Operations that name a role by its globally unique ID resolve the tenant
-// that holds it through a tenant.IdentityIndex before routing (see
-// targetTenant). The router both READS that index and, by passing
-// WithIdentityIndex down to every per-tenant store it builds, ensures the
-// store that writes a role is the one that writes its index entry.
+// Operations that name a role by its ID go to the store of the caller's own
+// tenant. An id of another tenant's role is not found there.
 type routingRoleService struct {
 	resolver tenant.StoreResolver
-	identity tenant.IdentityIndex
 	opts     []Option // applied to every per-tenant kvRoleStore (e.g. audit logger)
 	stores   sync.Map // map[kvstore.KVStore]RoleServicer: the store every operation uses
 
@@ -76,25 +71,7 @@ func NewRoutingService(resolver tenant.StoreResolver, opts ...Option) (RoleServi
 	if resolver == nil {
 		return nil, &StoreError{Op: "new_routing", Detail: "store resolver must not be nil"}
 	}
-	index, err := tenant.NewResolvedIdentityIndex(resolver)
-	if err != nil {
-		return nil, &StoreError{Op: "new_routing", Detail: "identity index", Err: err}
-	}
-	return &routingRoleService{
-		resolver: resolver,
-		identity: index,
-		// Appended LAST so a routed deployment cannot be configured without
-		// it: every per-tenant store this router builds maintains the index
-		// the router reads.
-		opts: append(append([]Option(nil), opts...), WithIdentityIndex(index)),
-	}, nil
-}
-
-// targetTenant returns the tenant whose store holds the role with this id.
-// See tenant.OwningTenant for the rule; an owning tenant whose barrier is
-// sealed makes storeFor fail closed with tenant.ErrTenantSealed.
-func (r *routingRoleService) targetTenant(ctx context.Context, id, op string) (string, error) {
-	return tenant.OwningTenant(ctx, r.identity, tenant.IdentityRole, id, op)
+	return &routingRoleService{resolver: resolver, opts: slices.Clone(opts)}, nil
 }
 
 // storeFor resolves the backing KVStore for tenantID and returns the
@@ -117,21 +94,12 @@ func (r *routingRoleService) createStoreFor(ctx context.Context, tenantID string
 	if err != nil {
 		return nil, err
 	}
-	// WithAtomicIdentity's same-physical-store precondition holds for
-	// EXACTLY one tenant here: tenant.NewResolvedIdentityIndex always
-	// resolves its own backing store via resolver.Resolve(ctx,
-	// tenantid.System) (go-qrdb#555 review, round 3 — "the services
-	// exposed afterward are routed stores... this misses the embedded
-	// transport/composer"). For any OTHER tenant, the identity index's
-	// store and this tenant's own resolved store are DIFFERENT physical
-	// objects (a prefix tenant's own namespace vs. the system tenant's),
-	// and folding a claim key derived from one into a guarded batch
-	// addressed to the other would route it through the WRONG store's
-	// namespace confinement — silently writing the claim somewhere
-	// Lookup/Forget never look, which is worse than the sequential path
-	// this replaces. Only the system tenant's resolved store is ever
-	// offered the option; every other tenant keeps the sequential path
-	// unconditionally, exactly as before this fix.
+	// Only the system tenant's store is built WithAtomicIdentity: that option
+	// guards a create with the teardown fence of its tenant, read from the
+	// same physical store, and the system tenant is never torn down. Every
+	// other tenant's store commits its create as one batch where the store
+	// has guarded batches (createRoleBatch), and writes in sequence where it
+	// has none.
 	//
 	// Capability is still checked, not assumed: an embedder whose system
 	// tenant store does not implement kvstore.MultiGuardedBatchKVStore
@@ -260,14 +228,9 @@ func (r *routingRoleService) CreateRole(ctx context.Context, req *CreateRoleRequ
 	return svc.CreateRole(ctx, req)
 }
 
-// GetRole routes on the tenant that HOLDS the id. Role IDs are globally
-// unique but the record physically lives in one tenant's store.
+// GetRole looks the id up in the caller's own tenant.
 func (r *routingRoleService) GetRole(ctx context.Context, id string) (*Role, error) {
-	target, err := r.targetTenant(ctx, id, "read role")
-	if err != nil {
-		return nil, err
-	}
-	svc, err := r.storeFor(ctx, target)
+	svc, err := r.storeFor(ctx, tenant.FromContext(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -314,61 +277,25 @@ func (r *routingRoleService) RepairIndexes(ctx context.Context, role *Role) erro
 	return kv.RepairIndexes(ctx, &normalized)
 }
 
-// UpdateRole routes on the tenant that holds the request's role id.
+// UpdateRole looks the request's role id up in the caller's own tenant.
 // UpdateRoleRequest has no tenant field, so an update cannot move a role
-// between tenants and the index entry stays correct across it.
+// between tenants.
 func (r *routingRoleService) UpdateRole(ctx context.Context, req *UpdateRoleRequest) (*Role, error) {
-	id := ""
-	if req != nil {
-		id = req.ID
-	}
-	target, err := r.targetTenant(ctx, id, "update role")
-	if err != nil {
-		return nil, err
-	}
-	svc, err := r.storeFor(ctx, target)
+	svc, err := r.storeFor(ctx, tenant.FromContext(ctx))
 	if err != nil {
 		return nil, err
 	}
 	return svc.UpdateRole(ctx, req)
 }
 
-// DeleteRole routes on the tenant that holds the id.
-//
-// A not-found from the store is not necessarily a delete of something that
-// never existed: it is also what a RETRY sees after an earlier attempt
-// removed the record but failed to release the claim. The store removes the
-// record last, so at that point the claim is the only thing left, and
-// finishing the release here completes the delete instead of leaving a
-// routing entry no operation can ever remove — GetRole short-circuiting on
-// the missing record is precisely what made that state permanent.
-//
-// The reconciliation is scoped to the tenant this call was ROUTED to, and
-// tenant.ReconcileDeletedIdentity releases only a claim that tenant holds, so
-// a retry can neither act on another tenant's role nor free another tenant's
-// id. When nothing was claimed the not-found answer stands.
+// DeleteRole looks the id up in the caller's own tenant. The store removes the
+// primary record last, so a not-found answer means the role is gone.
 func (r *routingRoleService) DeleteRole(ctx context.Context, id string) error {
-	target, err := r.targetTenant(ctx, id, "delete role")
+	svc, err := r.storeFor(ctx, tenant.FromContext(ctx))
 	if err != nil {
 		return err
 	}
-	svc, err := r.storeFor(ctx, target)
-	if err != nil {
-		return err
-	}
-	derr := svc.DeleteRole(ctx, id)
-	var notFound *RoleNotFoundError
-	if !errors.As(derr, &notFound) {
-		return derr
-	}
-	released, rerr := tenant.ReconcileDeletedIdentity(ctx, r.identity, tenant.IdentityRole, id, target)
-	if rerr != nil {
-		return rerr
-	}
-	if released {
-		return nil
-	}
-	return derr
+	return svc.DeleteRole(ctx, id)
 }
 
 // ListRoles routes on the EFFECTIVE tenant reconciled from the caller's
@@ -397,15 +324,14 @@ func (r *routingRoleService) ListRoles(ctx context.Context, req *ListRolesReques
 	return svc.ListRoles(ctx, req)
 }
 
-// ResolvePermissions routes on the context tenant, deliberately, and is the
-// one by-id method that does NOT consult the identity index.
+// ResolvePermissions routes on the context tenant, deliberately, and never
+// on a tenant a request names.
 //
 // It resolves the CALLER's own role bindings during authorization. Those
 // bindings were read from the caller's own user record in the caller's own
 // tenant, so the roles they name belong to that tenant; resolving them
 // anywhere else would let a binding that named another tenant's role import
-// that role's permissions. The index is a routing aid for a caller who holds
-// only an id — it must not become a way to widen a grant.
+// that role's permissions.
 func (r *routingRoleService) ResolvePermissions(ctx context.Context, roleIDs []string) ([]permission.Permission, error) {
 	svc, err := r.storeFor(ctx, tenant.FromContext(ctx))
 	if err != nil {
