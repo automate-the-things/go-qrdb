@@ -178,11 +178,18 @@ it as a number. REST and MCP take names and gRPC has its own enum
   nil, or an absent field, on every transport; any number is a bound, 0 (1970)
   and the times before it included. A marked delete command names both bounds.
   A command without the marker cannot carry an end of 0, and the keys it works
-  on sort the times before 1970 after the later ones. So until the feature is
-  active the service runs a delete whose range lies whole on one side of 1970:
-  no start or one of at least 0 with no end or one above 0, or a start below 0
-  with an end below -1. It refuses any other range, and a retention run with a
-  cutoff of 0 or below, with `*feature.NotActiveError`.
+  on sort the times before 1970 after the later ones. It cannot carry a start
+  of 0 as a bound either, and a delete without an end would end at the clock
+  of each replica. So until the feature is active the service runs a delete
+  that has an end and lies whole on one side of 1970: no start or one above 0
+  with an end above 0, or a start below 0 with an end below -1. It refuses any
+  other range, and a retention run with a cutoff of 0 or below, with
+  `*feature.NotActiveError`.
+- **A retention cutoff past 2^63-1 ns is refused** with
+  `*service.RetentionCutoffError`: a command cannot carry it.
+- **A marked command needs `timeseries-data` too.** It may store the layout
+  record, so a delete or a retention run is refused, like a write, until that
+  feature is active.
 - **A range outside the timestamps holds no point.** A range that ends before
   the smallest timestamp or starts after the largest one reads and deletes
   nothing; the service proposes no command for such a delete.
@@ -195,7 +202,8 @@ it as a number. REST and MCP take names and gRPC has its own enum
   in the bucket that starts at or before it, never in the one of a later time
   on the other side.
 - **A client does not know the wire version of its server.** A server of
-  version 3 reads an end of 0 or less, and a start below 0, as no bound. The
+  version 3 reads a bound of 0 or less as no bound, and its MCP tool rounds a
+  bound that a float64 cannot hold. The
   SDK transports send such a range in a form that server refuses before its
   service is called (`sdk/go/transport/internal/tsrange`); the forms are in
   [api.md](api.md#capability-matrix).
@@ -211,8 +219,9 @@ it as a number. REST and MCP take names and gRPC has its own enum
   default end taken from the applying replica's clock. So an old and a new
   member treat one command alike.
 - **A store never goes back to the previous layout.** The first marked write,
-  delete or retention command stores a layout record under `ts:` (the key
-  prefix of an empty metric name, which no point can have). Once it is there,
+  delete or retention command stores a layout record in the reserved 0x00
+  namespace (`timeseries.KeyLayoutRecord`), which no client key-value command
+  can read or change; snapshots carry it. Once it is there,
   a command without the marker uses the new layout too, so a command proposed
   before the switch and ordered after it adds no point that no read returns.
 - **A read takes its layout from the same record**, never from what the serving
