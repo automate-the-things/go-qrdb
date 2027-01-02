@@ -1,6 +1,6 @@
 # Tenant & Database Scoping
 
-> **Status: REFERENCE** · Scope: go-qrdb · Last verified: 2026-10-23
+> **Status: REFERENCE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Companion reference; the feature folders under `docs/` are the contract and win on any disagreement.
 
 <!--
@@ -44,7 +44,7 @@ There is no `X-QRDB-Tenant` header: a client-supplied tenant is never read.
 
 ## X-QRDB-Database
 
-Specifies the database name within the tenant's shard. If omitted, defaults to the
+Specifies the database name within the tenant's keyspace. If omitted, defaults to the
 implicit bootstrap database `system` (`tenant.DefaultDatabase`). Selecting `system`
 explicitly is equivalent to supplying no database scope.
 
@@ -119,9 +119,17 @@ internal `\x1f` namespace-scoping separator), preventing key-injection attacks.
 > [multi-tenancy/architecture.md](multi-tenancy/architecture.md).
 
 Under either floor an un-tenanted identity (an mTLS certificate with no
-`TenantID`) resolves to the `system` tenant. The floor decides one
-thing: whether the vector service creates a namespace for a caller acting as
-the `system` tenant.
+`TenantID`) resolves to the `system` tenant. The floor decides whether the
+vector service creates a namespace for a caller acting as the `system` tenant.
+
+Other checks read a tenant's effective policy, which is `strict` when the floor or
+the tenant's own policy is `strict`. They refuse access to a `strict` tenant:
+
+- A cross-tenant read of the tenant's users, roles or enrollment setting by an
+  identity that holds the matching cross-tenant permission
+  (`AuthMiddleware.AuthorizeCrossTenantRead`, `AuthorizeTenantTarget`).
+- A platform backup or restore that names the shard of a tenant with dedicated
+  isolation. A backup that names no shard leaves a `strict` tenant's shard out.
 
 ### `operator-access` (the default; an unset floor reads as this)
 
