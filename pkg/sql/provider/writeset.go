@@ -212,10 +212,14 @@ type wsEntry struct {
 // false when the mutation created the key's first entry in the
 // write-set -- rolling that back removes the entry entirely rather than
 // restoring prev, which is meaningless in that case.
+//
+// A record with rows set stands for a noted row change instead of a key
+// mutation (see noteRows), and none of its other fields mean anything.
 type undoRecord struct {
 	key     string
 	existed bool
 	prev    wsEntry
+	rows    *notedRows
 }
 
 // WriteSet buffers one interactive transaction's writes. See the package
@@ -857,7 +861,7 @@ func (ws *WriteSet) RollbackTo(name string) error {
 // undoTo undoes every buffered mutation recorded at or after position mark
 // of the undo log, in reverse order, restoring each affected key to its
 // state before the mark (or removing it entirely if the mark predates its
-// first touch). A mark beyond the end of the log -- one taken before the
+// first touch), and takes back the row changes noted since. A mark beyond the end of the log -- one taken before the
 // write-set was emptied by abortWith -- has nothing left to undo.
 func (ws *WriteSet) undoTo(mark int) {
 	if mark >= len(ws.undoLog) {
@@ -865,6 +869,10 @@ func (ws *WriteSet) undoTo(mark int) {
 	}
 	for i := len(ws.undoLog) - 1; i >= mark; i-- {
 		rec := ws.undoLog[i]
+		if rec.rows != nil {
+			ws.unnoteRows(rec.rows)
+			continue
+		}
 		if !rec.existed {
 			if e, ok := ws.entries[rec.key]; ok {
 				ws.totalBytes -= e.size

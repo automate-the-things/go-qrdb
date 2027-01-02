@@ -122,6 +122,7 @@ func (ws *WriteSet) abortWith(ctx context.Context, cause error) {
 	ws.entries = make(map[string]*wsEntry)
 	ws.order = nil
 	ws.undoLog = nil
+	ws.rowChanges = nil
 	ws.reads = nil
 	ws.readOrder = nil
 	ws.totalBytes = 0

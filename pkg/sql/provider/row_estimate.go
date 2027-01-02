@@ -74,13 +74,33 @@ type rowEstimateKey struct {
 	generation uint64
 }
 
-// rowEstimate is one table generation's cached row count.
+// rowEstimate is one table generation's cached row count. Its entry is in
+// the cache from the moment its first count starts, so that the rows
+// committed while that count runs have a place to go.
 type rowEstimate struct {
 	count      atomic.Uint64
 	grown      atomic.Int64 // rows this node's commits added since the count
-	countedAt  atomic.Int64 // unix nanoseconds of the count being served
+	countedAt  atomic.Int64 // unix nanoseconds of the count being served, 0 before the first
 	usedAt     atomic.Int64 // unix nanoseconds of the last request
 	refreshing atomic.Bool
+
+	// first lets one of several concurrent first counts settle the estimate.
+	first sync.Mutex
+}
+
+// settle makes n the estimate's first count, taken when grown rows had been
+// committed since the entry was made. Rows committed later stay in grown,
+// as they do for a recount (see refresh). An estimate another request has
+// settled already keeps its count, and the rows committed since with it.
+func (est *rowEstimate) settle(n uint64, grown, now int64) {
+	est.first.Lock()
+	defer est.first.Unlock()
+	if est.countedAt.Load() != 0 {
+		return
+	}
+	est.count.Store(n)
+	est.grown.Add(-grown)
+	est.countedAt.Store(now)
 }
 
 // rows returns the estimate to serve: the counted rows, and with them the
@@ -125,20 +145,21 @@ func newRowEstimates() *rowEstimates {
 // recount leaves the previous estimate in place and is retried a TTL later.
 func (e *rowEstimates) estimate(ctx context.Context, key rowEstimateKey, count rowCounter) (uint64, error) {
 	now := e.now().UnixNano()
-	if est, ok := e.load(key); ok {
-		est.usedAt.Store(now)
-		if now-est.countedAt.Load() >= int64(e.ttl) && est.refreshing.CompareAndSwap(false, true) {
+	est := e.entry(key, now)
+	if countedAt := est.countedAt.Load(); countedAt != 0 {
+		if now-countedAt >= int64(e.ttl) && est.refreshing.CompareAndSwap(false, true) {
 			e.refresh(ctx, est, count)
 		}
 		return est.rows(), nil
 	}
 
+	grown := est.grown.Load()
 	n, err := count(ctx)
 	if err != nil {
 		return 0, err
 	}
-	e.store(key, n)
-	return n, nil
+	est.settle(n, grown, e.now().UnixNano())
+	return est.rows(), nil
 }
 
 // refresh recounts est in the background. The recount is detached from the
@@ -167,7 +188,8 @@ func (e *rowEstimates) refresh(ctx context.Context, est *rowEstimate, count rowC
 }
 
 // addRows adds the net number of rows a commit inserted to key's estimate.
-// An estimate that is not cached needs none: its first request counts them.
+// An estimate that is not cached needs none: its first count, yet to start,
+// counts them.
 func (e *rowEstimates) addRows(key rowEstimateKey, n int64) {
 	if est, ok := e.load(key); ok {
 		est.grown.Add(n)
@@ -180,9 +202,16 @@ type rowChange struct {
 	rows      int64
 }
 
+// notedRows is one call of noteRows, as the undo log keeps it.
+type notedRows struct {
+	table rowEstimateKey
+	n     int64
+}
+
 // noteRows records that ws inserts n rows into key's table generation, or
-// deletes them when n is negative. A statement undone later leaves its rows
-// noted: they shift an estimate, which the next recount corrects.
+// deletes them when n is negative. The change has its own place in the undo
+// log, so undoing the statement or rolling back to a savepoint before it
+// takes it back.
 func (ws *WriteSet) noteRows(estimates *rowEstimates, key rowEstimateKey, n int64) {
 	if ws.rowChanges == nil {
 		ws.rowChanges = make(map[rowEstimateKey]rowChange)
@@ -191,6 +220,15 @@ func (ws *WriteSet) noteRows(estimates *rowEstimates, key rowEstimateKey, n int6
 	change.estimates = estimates
 	change.rows += n
 	ws.rowChanges[key] = change
+	ws.undoLog = append(ws.undoLog, undoRecord{rows: &notedRows{table: key, n: n}})
+}
+
+// unnoteRows takes back one noted row change.
+func (ws *WriteSet) unnoteRows(noted *notedRows) {
+	if change, ok := ws.rowChanges[noted.table]; ok {
+		change.rows -= noted.n
+		ws.rowChanges[noted.table] = change
+	}
 }
 
 // addCommittedRows adds the rows ws committed to the planner's estimates.
@@ -201,19 +239,32 @@ func (ws *WriteSet) addCommittedRows() {
 	ws.rowChanges = nil
 }
 
-// store records n as key's freshly counted estimate.
+// store records n as the number of rows key's table generation started
+// with. An estimate that has been counted already stays as it is.
 func (e *rowEstimates) store(key rowEstimateKey, n uint64) {
 	now := e.now().UnixNano()
+	e.entry(key, now).settle(n, 0, now)
+}
+
+// entry returns key's estimate, requested at now, and makes one that is yet
+// to be counted when there is none.
+func (e *rowEstimates) entry(key rowEstimateKey, now int64) *rowEstimate {
+	if est, ok := e.load(key); ok {
+		est.usedAt.Store(now)
+		return est
+	}
 	est := &rowEstimate{}
-	est.count.Store(n)
-	est.countedAt.Store(now)
 	est.usedAt.Store(now)
-	if _, loaded := e.entries.Swap(key, est); loaded {
-		return
+	if v, loaded := e.entries.LoadOrStore(key, est); loaded {
+		if cached, ok := v.(*rowEstimate); ok {
+			cached.usedAt.Store(now)
+			return cached
+		}
 	}
 	if e.size.Add(1) > rowEstimateMaxEntries {
 		e.evictInBackground()
 	}
+	return est
 }
 
 // evictInBackground starts an eviction unless one is already running. A

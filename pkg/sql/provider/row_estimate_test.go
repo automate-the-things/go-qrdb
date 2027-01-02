@@ -204,14 +204,64 @@ func TestRowEstimates_ForgetAndForgetStore(t *testing.T) {
 	assert.True(t, ok, "another database's estimates survive")
 }
 
-func TestRowEstimates_StoreReplacesWithoutGrowing(t *testing.T) {
+func TestRowEstimates_StoreKeepsACountedEstimate(t *testing.T) {
 	e := newTestEstimates(newFakeClock())
 	e.store(testEstimateKey, 1)
-	e.store(testEstimateKey, 2)
+	e.addRows(testEstimateKey, 5)
+	e.store(testEstimateKey, 0)
 	assert.Equal(t, int64(1), e.size.Load())
-	v, ok := e.entries.Load(testEstimateKey)
+	est, ok := e.load(testEstimateKey)
 	require.True(t, ok)
-	assert.Equal(t, uint64(2), v.(*rowEstimate).count.Load())
+	assert.Equal(t, uint64(6), est.rows())
+}
+
+// TestRowEstimates_AFirstCountKeepsTheRowsCommittedDuringIt runs a commit
+// while a table is counted for the first time, with and without a second
+// request that counts and settles the estimate in the meantime.
+func TestRowEstimates_AFirstCountKeepsTheRowsCommittedDuringIt(t *testing.T) {
+	var calls atomic.Int32
+	cases := map[string]func(t *testing.T, e *rowEstimates){
+		"one request": func(*testing.T, *rowEstimates) {},
+		"a later request finishes first": func(t *testing.T, e *rowEstimates) {
+			n, err := e.estimate(context.Background(), testEstimateKey, constCounter(0, &calls))
+			require.NoError(t, err)
+			require.Zero(t, n)
+		},
+	}
+	for name, meanwhile := range cases {
+		t.Run(name, func(t *testing.T) {
+			e := newTestEstimates(newFakeClock())
+			n, err := e.estimate(context.Background(), testEstimateKey, func(context.Context) (uint64, error) {
+				meanwhile(t, e)
+				e.addRows(testEstimateKey, 100)
+				return 0, nil // counted before the commit
+			})
+			require.NoError(t, err)
+			assert.Equal(t, uint64(100), n)
+
+			n, err = e.estimate(context.Background(), testEstimateKey, constCounter(0, &calls))
+			require.NoError(t, err)
+			assert.Equal(t, uint64(100), n, "the committed rows are in the estimate served next")
+			assert.Equal(t, int64(1), e.size.Load())
+		})
+	}
+}
+
+// TestRowEstimates_ARetriedFirstCountTakesOverTheCommittedRows holds that
+// rows committed between a failed first count and the next are not counted
+// twice.
+func TestRowEstimates_ARetriedFirstCountTakesOverTheCommittedRows(t *testing.T) {
+	e := newTestEstimates(newFakeClock())
+	_, err := e.estimate(context.Background(), testEstimateKey, func(context.Context) (uint64, error) {
+		return 0, errors.New("leader lost")
+	})
+	require.Error(t, err)
+	e.addRows(testEstimateKey, 6)
+
+	var calls atomic.Int32
+	n, err := e.estimate(context.Background(), testEstimateKey, constCounter(6, &calls))
+	require.NoError(t, err)
+	assert.Equal(t, uint64(6), n)
 }
 
 func TestRowEstimates_BoundEvictsIdleEntriesFirst(t *testing.T) {
@@ -409,6 +459,38 @@ func TestRowEstimate_AFilledTableIsNotPlannedAsEmpty(t *testing.T) {
 	c.mustExec(t, "DELETE FROM t WHERE id = 1")
 	rows, _ = tableRows(t, c, "t")
 	assert.Equal(t, uint64(7), rows)
+	prov.estimates.background.Wait()
+}
+
+// TestRowEstimate_UndoneRowsAreNotCounted commits a transaction part of
+// which was undone: the estimate takes the rows that stayed, and only them.
+func TestRowEstimate_UndoneRowsAreNotCounted(t *testing.T) {
+	c, prov, _ := estimateConn(t)
+	c.mustExec(t, "CREATE TABLE t (id BIGINT PRIMARY KEY, v VARCHAR(16))")
+	rows, _ := tableRows(t, c, "t")
+	require.Zero(t, rows)
+
+	c.mustExec(t, "START TRANSACTION")
+	insertRows(t, c, 1, 4)
+	c.mustExec(t, "SAVEPOINT sp")
+	insertRows(t, c, 10, 30)
+	c.mustExec(t, "ROLLBACK TO SAVEPOINT sp")
+	c.mustExec(t, "COMMIT")
+	rows, _ = tableRows(t, c, "t")
+	assert.Equal(t, uint64(3), rows, "rows inserted after the savepoint are gone")
+
+	c.mustExec(t, "START TRANSACTION")
+	c.mustExec(t, "SAVEPOINT sp")
+	c.mustExec(t, "DELETE FROM t WHERE id > 0")
+	c.mustExec(t, "ROLLBACK TO SAVEPOINT sp")
+	c.mustExec(t, "COMMIT")
+	rows, _ = tableRows(t, c, "t")
+	assert.Equal(t, uint64(3), rows, "rows whose deletion was undone are still there")
+
+	_, _, err := c.exec("INSERT INTO t (id, v) VALUES (40, 'x'), (41, 'x'), (1, 'x')")
+	require.Error(t, err)
+	rows, _ = tableRows(t, c, "t")
+	assert.Equal(t, uint64(3), rows, "a statement that failed leaves no rows")
 	prov.estimates.background.Wait()
 }
 
