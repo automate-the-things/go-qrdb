@@ -120,17 +120,21 @@ func (c *Client) Embed(ctx context.Context, texts []string, model string) (*Embe
 	// Place each vector by its index, which gives the input order. The reply
 	// must hold exactly one non-empty vector for each text.
 	embeddings := make([][]float32, len(texts))
-	for _, d := range embResp.Data {
-		if d.Index < 0 || d.Index >= len(texts) {
-			return nil, &incompleteReplyError{reason: fmt.Sprintf("index %d for %d texts", d.Index, len(texts))}
+	for i, d := range embResp.Data {
+		if d.Index == nil {
+			return nil, &incompleteReplyError{reason: fmt.Sprintf("entry %d has no index", i)}
 		}
-		if embeddings[d.Index] != nil {
-			return nil, &incompleteReplyError{reason: fmt.Sprintf("index %d repeated", d.Index)}
+		index := *d.Index
+		if index < 0 || index >= len(texts) {
+			return nil, &incompleteReplyError{reason: fmt.Sprintf("index %d for %d texts", index, len(texts))}
+		}
+		if embeddings[index] != nil {
+			return nil, &incompleteReplyError{reason: fmt.Sprintf("index %d repeated", index)}
 		}
 		if len(d.Embedding) == 0 {
-			return nil, &incompleteReplyError{reason: fmt.Sprintf("no vector for text %d", d.Index)}
+			return nil, &incompleteReplyError{reason: fmt.Sprintf("no vector for text %d", index)}
 		}
-		embeddings[d.Index] = d.Embedding
+		embeddings[index] = d.Embedding
 	}
 	result := &EmbeddingResult{
 		Embeddings: embeddings,

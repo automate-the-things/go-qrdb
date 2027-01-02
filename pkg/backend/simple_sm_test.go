@@ -17,7 +17,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"reflect"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm/kv"
@@ -221,6 +223,72 @@ func TestSimpleStateMachine_Update_GuardedWriteIsRefused(t *testing.T) {
 	}
 	if msg == "" {
 		t.Fatal("the refusal must say why")
+	}
+}
+
+// SimpleStateMachine keeps no index, so the indexed write form is its inner
+// command: a put applies and notifies, and a command it refuses alone, or a
+// form that does not decode, is refused with nothing written.
+func TestSimpleStateMachine_IndexedWriteAppliesTheInnerCommand(t *testing.T) {
+	encoded := func(cmd []byte, err error) []byte {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("encode: %v", err)
+		}
+		return cmd
+	}
+	ctx := context.Background()
+	put := encoded(kv.EncodePut([]byte("k"), []byte("value")))
+
+	ssm, hub := newTestSSMWithHub()
+	defer hub.Close()
+	defer func() { _ = ssm.Close(ctx) }()
+	w, err := hub.Watch(ctx, "k")
+	if err != nil {
+		t.Fatalf("Watch: %v", err)
+	}
+	defer func() { _ = w.Close() }()
+	results := make([]sm.Result, 1)
+	if err := ssm.Update(ctx, []sm.Entry{{Index: 1, Cmd: encoded(protocol.EncodeIndexedWrite(put))}}, results); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	if results[0].Value != uint64(len("value")) || len(results[0].Data) != 0 {
+		t.Fatalf("result = %+v, want the put's own", results[0])
+	}
+	if got, err := ssm.store.Get([]byte("k")); err != nil || string(got) != "value" {
+		t.Fatalf("k = %q, %v; want %q", got, err, "value")
+	}
+	select {
+	case resp := <-w.Events():
+		if len(resp.Events) != 1 || resp.Events[0].Kv == nil || string(resp.Events[0].Kv.Value) != "value" {
+			t.Fatalf("watch response = %+v, want the put", resp)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no watch event for the put")
+	}
+
+	for name, inner := range map[string][]byte{
+		"swap":          encoded(protocol.EncodeCompareAndSwap([]byte("k"), []byte("value"), []byte("w"))),
+		"put":           encoded(protocol.EncodeMVCCPut([]byte("k"), []byte("w"), 0)),
+		"put if absent": encoded(protocol.EncodeMVCCPutIfAbsent([]byte("n"), []byte("w"), 0)),
+		"delete":        encoded(protocol.EncodeMVCCDelete([]byte("k"))),
+	} {
+		results := make([]sm.Result, 2)
+		if err := ssm.Update(ctx, []sm.Entry{{Index: 2, Cmd: inner}, {Index: 3, Cmd: encoded(protocol.EncodeIndexedWrite(inner))}}, results); err != nil {
+			t.Fatalf("%s: Update: %v", name, err)
+		}
+		if _, refused := protocol.DecodeAppError(results[1].Data); !refused || !reflect.DeepEqual(results[1], results[0]) {
+			t.Fatalf("%s: result = %+v, want the refusal of the command alone %+v", name, results[1], results[0])
+		}
+	}
+	if err := ssm.Update(ctx, []sm.Entry{{Index: 4, Cmd: []byte{protocol.OpIndexedWrite}}}, results); err != nil {
+		t.Fatalf("Update of an empty form: %v", err)
+	}
+	if _, kind, refused := protocol.DecodeAppErrorKind(results[0].Data); !refused || kind != protocol.AppErrorCorrupt {
+		t.Fatalf("empty form: result = %+v, want a corrupt-command refusal", results[0])
+	}
+	if got, err := ssm.store.Get([]byte("k")); err != nil || string(got) != "value" {
+		t.Fatalf("after the refusals k = %q, %v; want %q", got, err, "value")
 	}
 }
 

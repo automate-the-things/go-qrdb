@@ -114,7 +114,7 @@ cursor, and of `DisableConnectionWatcher` (always on; see below), because the
 deadline is armed on the listener's own blocking read for the next command,
 not on a background goroutine Peeking the socket. `SELECT @@wait_timeout`
 reports the configured value when it is at least one second (`(*Server).Start`
-calls `sql.SystemVariables.AssignValues` once at startup); a sub-second value
+assigns it to the engine's own variable registry once at startup); a sub-second value
 still bounds the connection but is not reflected in the session variable,
 since MySQL's own `wait_timeout` type has the same one-second floor.
 
@@ -197,7 +197,7 @@ field, which is why the projection guards it rather than assuming.
 
 | SQL | Service call |
 |-----|--------------|
-| `SELECT * FROM <collection>` | `collectionSvc.ListDocuments` |
+| `SELECT * FROM <collection>` | `collectionSvc.ListDocuments`, following the page token until the last page |
 | `INSERT INTO <collection> (_id, …) VALUES (N, …)` | `collectionSvc.InsertDocument` with `_id = N` — a **claim** |
 | `INSERT INTO <collection> (…) VALUES (…)` | `collectionSvc.InsertDocument` with no `_id` — an **allocation** |
 | `UPDATE <collection> SET … WHERE _id = N` | `GetDocument(N)` compared with the row read, then `UpsertDocument` guarded by its revision |
@@ -664,10 +664,9 @@ wire port, and `gorm.io/driver/mysql`'s translator, which asserts the error
 *is* a `*mysql.MySQLError`, recognises them.
 
 A failure the engine does **not** classify -- its `ER_UNKNOWN_ERROR` (1105)
-fallback, which is what a context cancellation, a syntax error, or one of
-QRDB's own typed errors (`*provider.RelationalCatalogUnavailableError`,
-`WriteSetLimitError`, `CrossDatabaseTransactionError`, ...) becomes -- is not
-given a number it does not have. It stays typed inside `*driver.QueryExecError`
+fallback, which is what a context cancellation or one of QRDB's own typed
+errors (`*provider.RelationalCatalogUnavailableError`, `WriteSetLimitError`,
+`CrossDatabaseTransactionError`, ...) becomes -- is not given a number it does not have. It stays typed inside `*driver.QueryExecError`
 (or `*driver.PrepareError`), so `errors.Is(err, context.Canceled)` and
 `errors.As` against QRDB's error types keep working. Over the wire those same
 failures can only arrive as a 1105 message.
