@@ -110,7 +110,8 @@ type embeddingResponse struct {
 type embeddingData struct {
 	Object    string    `json:"object"`
 	Embedding []float32 `json:"embedding"`
-	Index     int       `json:"index"`
+	// Index is nil when the entry has no index or a null one.
+	Index *int `json:"index"`
 }
 
 // usageResponse is the token-usage section of an embeddingResponse.
