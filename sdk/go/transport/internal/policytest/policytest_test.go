@@ -17,12 +17,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/abac"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
 // recorder keeps the message of a failed check instead of failing its test.
@@ -87,5 +89,49 @@ func TestRequireTypedRefusal(t *testing.T) {
 				t.Fatalf("failure = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// valid is a policy the service stores.
+func valid(name string) *abac.Policy {
+	p := named(name)
+	p.APIVersion = "abac.qrdb.io/v1"
+	p.Kind = abac.PolicyKind
+	p.Spec = abac.PolicySpec{
+		Subjects: abac.SubjectSelector{Roles: []string{"auditor"}},
+		Rules: []abac.Rule{{
+			Name:      "deny-secrets",
+			Effect:    abac.EffectDeny,
+			Actions:   []string{"read"},
+			Resources: []string{"/secrets/**"},
+		}},
+	}
+	return p
+}
+
+func TestCappedStoresACreateWithinTheLimitAsTenant(t *testing.T) {
+	svc := Capped(t)
+	created, err := svc.CreatePolicy(tenant.WithTenantID(t.Context(), "globex"), valid("p1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := svc.GetPolicy(tenant.WithTenantID(t.Context(), Tenant), Tenant, "p1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created.Metadata.Tenant != Tenant || !reflect.DeepEqual(stored, created) {
+		t.Fatalf("created = %+v, stored = %+v, want one policy of %s", created, stored, Tenant)
+	}
+}
+
+func TestCappedRefusesACreateOverTheLimit(t *testing.T) {
+	svc := Capped(t)
+	RequireTypedRefusal(t, svc.CreatePolicy, valid)
+	page, err := svc.ListPolicies(tenant.WithTenantID(t.Context(), Tenant), Tenant, "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Policies) != Limit {
+		t.Fatalf("stored policies = %d, want %d", len(page.Policies), Limit)
 	}
 }
