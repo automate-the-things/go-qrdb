@@ -435,7 +435,11 @@ has to reclaim the keyspace. `DROP DATABASE` therefore reclaims, in this order:
    deletes, committed at one revision rather than one each — see
    [engineering.md](engineering.md), "Range delete command"). On a shard that has not activated the
    `range-delete` cluster feature, the rest of the prefix is deleted one key
-   per proposal instead.
+   per proposal instead. The database's **leases** go before its keys
+   (`revokeDatabaseLeases`): each is revoked with the keys attached to it,
+   under the guard of the drop's fence, until a list of the store's leases
+   shows none of the database's. The drop fails, and keeps the catalog entry,
+   while one is left.
 2. **Its verifiable logs** — reclaimed inside the same fenced teardown,
    before the catalog entry goes, by `OpVerifiableLog` subtype 7
    (`DropDatabase`), which `featuregate.VerifiableLogDrop` gates. The
