@@ -133,7 +133,7 @@ func BenchmarkMVCCApply_AuditAppend_ManyTenants(b *testing.B) {
 // COMMENT both say Fsync deliberately: PebbleStateMachine has no no-sync
 // construction knob anywhere in this package (newBenchPebbleStateMachine
 // does not set one, and neither does any other Pebble benchmark here --
-// pebbleAuditWriter.Set, like every other Pebble write path, hardcodes
+// pebbleBatchWriter.Set, like every other Pebble write path, hardcodes
 // pebble.Sync), so this number is NOT comparable to
 // BenchmarkMVCCApply_AuditAppend's (noSync) at face value. Giving
 // PebbleStateMachine a real no-sync knob would mean threading a durability

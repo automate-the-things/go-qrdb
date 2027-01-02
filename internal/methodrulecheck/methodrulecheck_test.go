@@ -38,9 +38,9 @@ func TestMarkChecked(t *testing.T) {
 
 	var got any
 	want := ratelimit.NewRegistry()
-	SetMarkChecked(func(mw any) *ratelimit.Registry { got = mw; return want })
-	if limits := MarkChecked("mw"); limits != want {
-		t.Fatalf("MarkChecked returned %p, want the marking function's registry %p", limits, want)
+	SetMarkChecked(func(mw any) (*ratelimit.Registry, bool) { got = mw; return want, true })
+	if limits, limited := MarkChecked("mw"); limits != want || !limited {
+		t.Fatalf("MarkChecked returned %p, %v, want the marking function's answer %p, true", limits, limited, want)
 	}
 	if got != "mw" {
 		t.Fatalf("the marking function was handed %v, want mw", got)

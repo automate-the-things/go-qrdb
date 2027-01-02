@@ -1,0 +1,3 @@
+Added:
+
+- **Replicas are placed only on nodes the tenant's placement policy admits (#2210).** Database create, scale, the tenant home group, both rebalance paths and the start of a replica on a node now ask the tenant's signed placement policy, and answer `NodeRefusedError` for a node outside it. A policy that changes while a replica is being added is asked again before the placement is written. The home group of a tenant with a policy spans at most its replicas-per-group quota of admitted nodes. A replica that already runs is not stopped when its node loses admission. The join-attestation gate still refuses as before unless a `NodeAdmission` is set, which then answers for tenant groups. A tenant without a policy is placed as before.

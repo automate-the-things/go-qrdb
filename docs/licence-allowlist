@@ -18,6 +18,11 @@
 #       imports. <approval> is `owner ruling <number>`: only the owner approves
 #       an exception. Every field is required.
 
+# Our own products. go-objstore is under AGPL-3.0 with a commercial licence beside
+# it, as go-qrdb is, and both have one owner, who licenses them together. This
+# exception covers this module only and adds no licence to the list below.
+exception github.com/jeremyhahn/go-objstore | AGPL-3.0 | shipped | pkg/storage/objstore and sdk/go/transport/embedded (object storage) | a product of the same owner under the same two licences, so go-qrdb's own licences cover it | owner ruling 2441
+
 licence MIT
 licence BSD-2-Clause
 licence BSD-3-Clause
