@@ -62,16 +62,30 @@ the network transports (`embedded.WithCredentialService`).
 
 Each credential value is stored sealed under the store's data key
 (`pkg/credentials/keywrap.go`), but only once every member of the cluster reads
-that format. `CredentialService.SetSealedFormatGate(check)` takes the check;
-the lifecycle passes `CredentialSealedFormatRequired(host)`, which waits for the
-`credential-sealed-values` feature gate (`featuregate.CredentialSealedValues`) on a
-clustered node and is nil, so sealed from the first write, on a standalone one.
-Until the check reports true, values are written in plaintext, the format an
-older binary reads, and no data key is created. Reads accept both formats at
+that format. `CredentialService.SetSealedFormatGate(active, writable...)` takes
+the checks. On a clustered node `gateCredentialFormats`
+(`pkg/server/lifecycle/credential_sealed_format.go`) passes two: the
+`credential-sealed-values` feature gate (`featuregate.CredentialSealedValues`),
+and `CredentialSealedFormatRequired(host)`, which waits for that gate and for
+`credential-algorithm-header` (`featuregate.CredentialAlgorithmHeader`). On a
+standalone node it passes nil, so values are sealed from the first write.
+Until the first check reports true, values are written in plaintext, the format an
+older binary reads, and no data key is created. Once it does and until the
+second does too, a write of a credential value returns
+`*LifecycleInactiveError` and stores nothing; the caller repeats it once
+`credential-algorithm-header` is active. Reads accept both formats at
 all times, so a version an earlier rotation kept in plaintext stays readable
 after activation. A service `ForTenant` derives shares its parent's gate.
 
-The same gate activates the credential lifecycle (`pkg/credentials/softdelete.go`):
+A sealed value and the data key's record name the algorithm they are sealed with
+in an [algorithm header](../at-rest-algorithm-parameters/engineering.md#credential-store).
+A sealed value without one (magic `QCK1`), a data key record without one and a
+wrapped key without one are refused with `*algparams.MissingHeaderError`; no
+older sealed form is opened. A `KeyWrapper` is handed the header and the data
+key as one opaque string, longer than an AES key and of no fixed length.
+
+The `credential-sealed-values` check alone activates the credential lifecycle
+(`pkg/credentials/softdelete.go`):
 until it reports true, `SoftDeleteCredential`, `UndeleteCredential`,
 `DestroyCredentialVersions` and `SetCredentialMetadata` return
 `*LifecycleInactiveError` (matched by `ErrLifecycleInactive`, which every
