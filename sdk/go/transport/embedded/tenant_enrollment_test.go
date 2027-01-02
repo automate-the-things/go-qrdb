@@ -88,6 +88,10 @@ func TestTenantEnrollment_Authorization(t *testing.T) {
 			t.Errorf("%s = %v, want auth.ErrUnauthorized", tc.name, tc.err)
 		}
 	}
+	enabled := true
+	if _, err := tr.SetTenantEnrollment(ctxFor(nobody), &transport.SetTenantEnrollmentRequest{TenantID: "acme", EndorsementEnabled: &enabled}); !errors.Is(err, auth.ErrUnauthorized) {
+		t.Errorf("an account without a role opts acme in = %v, want auth.ErrUnauthorized", err)
+	}
 	for name, err := range map[string]error{"sets": set(operator, "strict"), "reads": get(operator, "strict")} {
 		var isolated *authmw.CrossTenantIsolationError
 		if !errors.As(err, &isolated) {
@@ -95,7 +99,7 @@ func TestTenantEnrollment_Authorization(t *testing.T) {
 		}
 	}
 	for id, reader := range map[string]*auth.Identity{"acme": operator, "globex": operator, "strict": authtest.AdminIdentity("strict", "strict-admin")} {
-		if got, err := tr.GetTenantEnrollment(ctxFor(reader), id); err != nil || got.EKRequiredSet {
+		if got, err := tr.GetTenantEnrollment(ctxFor(reader), id); err != nil || got.EKRequiredSet || got.EndorsementEnabledSet {
 			t.Fatalf("after the refusals %s = %+v, %v; want nothing stored", id, got, err)
 		}
 	}

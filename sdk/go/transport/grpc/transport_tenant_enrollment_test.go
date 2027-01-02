@@ -26,10 +26,10 @@ import (
 )
 
 func TestTenantEnrollment(t *testing.T) {
-	enrollmenttest.Run(t, func(t *testing.T, tenants *authtest.Tenants, svc *enrollpolicy.Service) enrollmenttest.Client {
+	enrollmenttest.RunRemote(t, func(t *testing.T, tenants *authtest.Tenants, svc *enrollpolicy.Service, active []string) enrollmenttest.Client {
 		t.Helper()
 		srv := googlegrpc.NewServer()
-		grpcpkg.RegisterService(srv, nil, nil, grpcpkg.WithRegisterTenantService(tenants), grpcpkg.WithRegisterTenantEnrollment(svc))
+		grpcpkg.RegisterService(srv, nil, capabilityReport{active: active}, grpcpkg.WithRegisterTenantService(tenants), grpcpkg.WithRegisterTenantEnrollment(svc))
 		lis, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
 			t.Fatalf("listen: %v", err)

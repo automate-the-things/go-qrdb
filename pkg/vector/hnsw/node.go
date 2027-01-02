@@ -16,6 +16,8 @@
 package hnsw
 
 import (
+	"maps"
+	"slices"
 	"sync"
 )
 
@@ -102,6 +104,29 @@ func (n *HNSWNode) ConnectionCount(layer int) int {
 	defer n.mu.RUnlock()
 
 	return len(n.Connections[layer])
+}
+
+// linkedLayers returns the layers on which the node has connections. A node
+// that was the entry point can have some above its own layer.
+func (n *HNSWNode) linkedLayers() []int {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+
+	return slices.Sorted(maps.Keys(n.Connections))
+}
+
+// layersLinkedTo returns the layers on which the node links to targetID.
+func (n *HNSWNode) layersLinkedTo(targetID uint64) []int {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+
+	var layers []int
+	for layer, connections := range n.Connections {
+		if slices.Contains(connections, targetID) {
+			layers = append(layers, layer)
+		}
+	}
+	return layers
 }
 
 // Copy creates a deep copy of the node.

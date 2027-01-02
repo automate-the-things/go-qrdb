@@ -16,6 +16,7 @@ package transport
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -575,6 +576,99 @@ func TestTenantDatabaseClient_ListDatabases_InnerError(t *testing.T) {
 	var reqErr *RequestError
 	if !errors.As(err, &reqErr) {
 		t.Errorf("expected RequestError, got %T", err)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Ownership rule tests
+// ---------------------------------------------------------------------------
+
+// TestTenantDatabaseClient_EmptyOwnerIsSystemTenant: a database reported with
+// no owner is the system tenant's, for every operation that checks the owner,
+// and no other tenant's.
+func TestTenantDatabaseClient_EmptyOwnerIsSystemTenant(t *testing.T) {
+	for _, tc := range []struct {
+		tenant, owner string
+		owned         bool
+	}{
+		{"system", "", true},
+		{"system", "system", true},
+		{"system", "acme", false},
+		{"acme", "", false},
+		{"acme", "system", false},
+	} {
+		t.Run(tc.tenant+" and owner "+strconv.Quote(tc.owner), func(t *testing.T) {
+			mock := newMockDatabaseClient()
+			mock.databases["mydb"] = &DatabaseInfo{TenantID: tc.owner, Name: "mydb", Status: "open"}
+			client, err := WithTenantDatabase(mock, tc.tenant)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dbs, err := client.ListDatabases(t.Context())
+			if err != nil {
+				t.Fatalf("ListDatabases: %v", err)
+			}
+			if listed := len(dbs) == 1; listed != tc.owned {
+				t.Errorf("listed = %v, want %v", listed, tc.owned)
+			}
+			_, getErr := client.GetDatabase(t.Context(), "mydb")
+			dropErr := client.DropDatabase(t.Context(), "mydb")
+			for op, err := range map[string]error{"GetDatabase": getErr, "DropDatabase": dropErr} {
+				var denied *TenantDatabaseAccessDeniedError
+				if tc.owned && err != nil {
+					t.Errorf("%s: %v", op, err)
+				} else if !tc.owned && !errors.As(err, &denied) {
+					t.Errorf("%s = %v, want *TenantDatabaseAccessDeniedError", op, err)
+				}
+			}
+			if _, kept := mock.databases["mydb"]; kept == tc.owned {
+				t.Errorf("the database is kept = %v after the drop, want %v", kept, !tc.owned)
+			}
+		})
+	}
+}
+
+// answeringDatabaseClient answers every GetDatabase with info, whatever name
+// is asked for.
+type answeringDatabaseClient struct {
+	*mockDatabaseClient
+	info DatabaseInfo
+}
+
+func (c *answeringDatabaseClient) GetDatabase(context.Context, string) (*DatabaseInfo, error) {
+	info := c.info
+	return &info, nil
+}
+
+// TestTenantDatabaseClient_AnswerWithoutTheNameIsNotFound: an answer that does
+// not carry the requested name is no database of that name, for the read and
+// for every operation that checks the owner first, whoever its owner is.
+func TestTenantDatabaseClient_AnswerWithoutTheNameIsNotFound(t *testing.T) {
+	for name, info := range map[string]DatabaseInfo{
+		"empty":                    {},
+		"another name":             {Name: "orders"},
+		"another name and tenant":  {Name: "orders", TenantID: "acme"},
+		"no name, the same tenant": {TenantID: "system"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			mock := newMockDatabaseClient()
+			mock.databases["list"] = &DatabaseInfo{Name: "list"}
+			client, err := WithTenantDatabase(&answeringDatabaseClient{mock, info}, "system")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, getErr := client.GetDatabase(t.Context(), "list")
+			dropErr := client.DropDatabase(t.Context(), "list")
+			for op, err := range map[string]error{"GetDatabase": getErr, "DropDatabase": dropErr} {
+				var notFound *DatabaseNotFoundError
+				if !errors.As(err, &notFound) || notFound.Name != "list" {
+					t.Errorf("%s = %v, want *DatabaseNotFoundError naming list", op, err)
+				}
+			}
+			if _, kept := mock.databases["list"]; !kept {
+				t.Error("the drop was sent")
+			}
+		})
 	}
 }
 

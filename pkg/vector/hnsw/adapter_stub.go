@@ -38,6 +38,11 @@ func (a *IndexAdapter) Insert(id uint64, vector []float32) error {
 	return ErrNotCompiled
 }
 
+// Replace gives the vector stored under id a new value.
+func (a *IndexAdapter) Replace(id uint64, vector []float32) error {
+	return ErrNotCompiled
+}
+
 // Delete removes a vector from the index by ID.
 func (a *IndexAdapter) Delete(id uint64) error {
 	return ErrNotCompiled

@@ -17,11 +17,14 @@ package statemachine
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/storage/vector"
 	"github.com/jeremyhahn/go-qrdb/pkg/vector/hnsw"
 )
 
@@ -56,6 +59,65 @@ func TestDefaultHNSWFactory(t *testing.T) {
 			require.True(t, ok, "factory returned %T", idx)
 			assert.Equal(t, metric, adapter.idx.GetConfig().DistanceMetric)
 		}
+	})
+}
+
+// refusingBatchAdapter is a storage adapter whose vector storage refuses every
+// batch of vectors.
+type refusingBatchAdapter struct {
+	*MockStorageAdapter
+}
+
+func (a refusingBatchAdapter) VectorStorage() vector.Storage {
+	return refusingBatchStorage{a.MockStorageAdapter.VectorStorage()}
+}
+
+var errBatchRefused = errors.New("batch refused")
+
+type refusingBatchStorage struct {
+	vector.Storage
+}
+
+func (refusingBatchStorage) BatchUpsertVectors(context.Context, string, []*vector.VectorValue) error {
+	return errBatchRefused
+}
+
+// TestVectorStateMachine_RefusedBatchLeavesTheHNSWIndex checks that a batch
+// that is not stored changes nothing in the search index: a vector it was to
+// overwrite keeps its value there, and a new one is not added.
+func TestVectorStateMachine_RefusedBatchLeavesTheHNSWIndex(t *testing.T) {
+	ctx := context.Background()
+	adapter := NewMockStorageAdapter()
+	vsm, err := NewVectorStateMachine(1, 1, "node1", adapter, nil, nil, nil, newTestLogger())
+	require.NoError(t, err)
+	vsm.namespaces["ns"] = &NamespaceState{Name: "ns", Dimension: 2}
+	require.NoError(t, createTestNamespaceInStorage(adapter, "ns", 2))
+
+	_, err = vsm.handleUpsert(ctx, &VectorCommand{Namespace: "ns", ID: 1, Vector: []float32{1, 0}})
+	require.NoError(t, err)
+
+	requireOnlyOldValue := func(t *testing.T) {
+		t.Helper()
+		results, err := vsm.getIndex("ns").Search([]float32{1, 0}, 10, 0)
+		require.NoError(t, err)
+		require.Equal(t, []HNSWSearchResult{{ID: 1, Distance: 0}}, results)
+	}
+
+	t.Run("refused by storage", func(t *testing.T) {
+		vsm.adapter = refusingBatchAdapter{adapter}
+		defer func() { vsm.adapter = adapter }()
+		_, err := vsm.handleBatchUpsert(ctx, &VectorCommand{
+			Namespace: "ns", IDs: []uint64{1, 2}, Vectors: [][]float32{{0, 5}, {0, 6}},
+		})
+		require.ErrorIs(t, err, errBatchRefused)
+		requireOnlyOldValue(t)
+	})
+	t.Run("refused for a later vector's dimension", func(t *testing.T) {
+		_, err := vsm.handleBatchUpsert(ctx, &VectorCommand{
+			Namespace: "ns", IDs: []uint64{1, 2}, Vectors: [][]float32{{0, 5}, {0, 6, 7}},
+		})
+		require.Error(t, err)
+		requireOnlyOldValue(t)
 	})
 }
 
@@ -108,6 +170,20 @@ func TestHnswIndexAdapter(t *testing.T) {
 		require.Len(t, results, 2)
 		assert.Equal(t, uint64(1), results[0].ID)
 		assert.Equal(t, uint64(2), results[1].ID)
+	})
+
+	t.Run("Add replaces the value of a stored vector", func(t *testing.T) {
+		idx, err := defaultHNSWFactory(hnsw.DefaultConfig())
+		require.NoError(t, err)
+
+		require.NoError(t, idx.Add(1, []float32{0, 0}))
+		require.NoError(t, idx.Add(2, []float32{5, 5}))
+		require.NoError(t, idx.Add(1, []float32{10, 10}))
+		assert.Equal(t, 2, idx.Size())
+
+		results, err := idx.Search([]float32{10, 10}, 1, 100)
+		require.NoError(t, err)
+		assert.Equal(t, []HNSWSearchResult{{ID: 1}}, results)
 	})
 
 	t.Run("SaveSnapshot and LoadSnapshot", func(t *testing.T) {

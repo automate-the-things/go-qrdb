@@ -127,7 +127,7 @@ Release workflow's `publish` job uses the run's own token, scoped by its
 | `test/buildgates/ci_tiers_test.go` | ci.yml's tiers (see architecture.md, "CI tiers"): every job is in `ci-gate`'s `needs` and has a `check` line tagged `pr`, `web`, `code`, `full` or `nightly`; a `web` job carries exactly the web-tier `if:`, needs `preflight` and `docker-build`, and `ci-gate`'s WEB_ONLY is `${{ needs.preflight.outputs.web_only }}`; a `code` job carries exactly `if: needs.preflight.outputs.docs_only != 'true'`, needs `preflight`, and `ci-gate`'s DOCS_ONLY is `${{ needs.preflight.outputs.docs_only }}`; a `full` job carries exactly the full-tier `if:`, ci.yml's `CI_FULL_TIER` is the same expression and `ci-gate`'s FULL_TIER is `${{ env.CI_FULL_TIER }}`; a `nightly` job carries exactly the schedule-or-dispatch `if:` and NIGHTLY is the same expression; a PR-tier job carries no `if:` and needs no code, full-tier or nightly job, and a code job needs no full-tier or nightly job; every `integration*` job (and a job named `trivy`) is `full`; the pull_request trigger lists `opened`, `synchronize` and `reopened` and not `labeled` (a label change starts no run). Every tier's jobs are pinned by name (`prTierJobs`: `preflight`, `lint`, `lint-gates`; `webTierJobs`: `test-typescript`; `codeTierJobs`: `image`, `coverage`, `coverage-merge`, `test-clusterproof`, `coverage-fts`, `test-tags`; `fullTierJobs`: `integration-standalone`, `integration-features`, `fips`; `nightlyTierJobs`: `soak`, `clusterproof-soak`), each must be in ci.yml with its tag, and the tag counts carry discovery floors, so an empty parse cannot pass. It runs `ci-gate`'s real script under bash: a skip passes only for a `full` job outside a full-tier run, a `nightly` job outside a schedule or dispatch run a `code` job when DOCS_ONLY or WEB_ONLY is `true` or a `web` job when DOCS_ONLY is `true`, and `cancelled`, `failure`, an unreadable result, an unreadable FULL_TIER, NIGHTLY, DOCS_ONLY or WEB_ONLY fail, including the `integration-features` matrix's aggregate result when one leg fails or is cancelled. It also scans every workflow: `ci.yml`'s group on `main` carries the event and the commit, a scheduled run's group is `schedule-<repository>`, with a literal `cancel-in-progress: true` (no `main` run cancels another; an expression, a `main` group that carries the event only, or a ref-keyed group reddens it); every other workflow on pull_request has the ref-keyed group with `cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}` (a push to `main` never cancels a `main` run; a literal `true` reddens it), and none but `ci.yml` has a `schedule:`; `ci.yml`'s is exactly one entry, cron `0 4 * * *`, 04:00 UTC every night, and a weekly cron, another hour or a second entry reddens it. Each rule has a fixture mutation that must redden it |
 | `test/buildgates/no_deprecated_test.go` (`TestNoLegacyOrDeprecatedAliasLanguage` alone is `make check-no-alias-language`; `make lint-gates` runs it with the rest of `test/buildgates` in `check-action-pins`) | no Go source, proto, CLI command or `docs/*.md` file carries a deprecated declaration, a redirect stub or legacy-alias language. The `docs/` scan is in `make lint-gates` as well as `make test` because a docs-only pull request runs lint and skips the unit suite |
 | `test/buildgates/ci_logs_test.go` | no CI log carries a forge credential: every ci.yml job is in `credentialJobs` or in `unmaskedJobs` (`ci-gate`, which prints only job results); in every job of `credentialJobs` (`docker-build`, `lint`, `lint-gates`, `image`, `coverage`, `coverage-merge`, `test-clusterproof`, `coverage-fts`, `test-tags`, `test-typescript`, `preflight`, `integration-standalone`, `integration-features`, `fips`, `soak`, `clusterproof-soak`) the first step after the checkout is "Mask the forge credentials", and it masks `GIT_CONFIG_KEY_0`, `GIT_CONFIG_VALUE_0` and the token inside a `*://*:*@*` URL with `::add-mask::`; no step in ci.yml runs `env`, `printenv`, `set -x` or `set -o xtrace`, or prints a `.env`, a `gomodauth` file or `MODULE_ENV_FILE`; ci.yml's `GO_BUILD_TAGS` is exactly, in order, the set `make -s print-build-tags` composes. Each rule has a fixture mutation that must redden it |
-| `test/buildgates/fips_legs_test.go` | the `fips` job's parallel shards run the whole unit suite, sharded and never narrowed (Tenant 12:55Z review of #1902): the union of `make -s print-fips-leg-packages FIPS_LEG=<shard>` over `make -s print-fips-legs` is exactly the packages of `make test` (`go list` of `make -s print-test-pkgs`) and `make test-sdk` (`go list ./...` in `sdk/go`), each listed in its own module's directory, and holds every package a unit leg runs (`make -s print-unit-leg-packages`); no shard is empty, no package is in two shards, the shards' counts differ by at most one, and ci.yml's `fips` matrix is one literal `include:` list naming every shard once, each with its own `minutes` limit over 5 and at most 350, with `timeout-minutes: ${{ matrix.minutes }}`, `fail-fast: false` and one step without `-race`, running `make test-fips-leg FIPS_LEG='$FIPS_LEG'` from `${{ matrix.leg }}` with `GOTEST_TIMEOUT=$((FIPS_LEG_MINUTES - 5))m` from `${{ matrix.minutes }}`; discovery floors on the shard and package counts, and a fixture mutation for each rule |
+| `test/buildgates/fips_legs_test.go` | the `fips` job's parallel shards run the whole unit suite, sharded and never narrowed (Tenant 12:55Z review of #1902): the union of `make -s print-fips-leg-packages FIPS_LEG=<shard>` over `make -s print-fips-legs` is exactly the packages of `make test` (`go list` of `make -s print-test-pkgs`) and `make test-sdk` (`go list ./...` in `sdk/go`), each listed in its own module's directory, and holds every package a unit leg runs (`make -s print-unit-leg-packages`); no shard is empty, no package is in two shards, the shards' counts differ by at most one, and ci.yml's `fips` matrix is one literal `include:` list naming every shard once on each of the modules `v1.26.0` (which `RELEASE_FIPS_MODULE` must be) and `latest`, with `FIPS_ENV` built from `${{ matrix.module }}`, each with its own `minutes` limit over 5 and at most 350, with `timeout-minutes: ${{ matrix.minutes }}`, `fail-fast: false` and one step without `-race`, running `make test-fips-leg FIPS_LEG='$FIPS_LEG'` from `${{ matrix.leg }}` with `GOTEST_TIMEOUT=$((FIPS_LEG_MINUTES - 5))m` from `${{ matrix.minutes }}`; discovery floors on the shard and package counts, and a fixture mutation for each rule |
 | `test/buildgates/fips_split_test.go` | a package the unit (coverage) legs split by test name (#1234) runs each of its top-level tests in exactly one of its legs: every `Test`, `Fuzz` and `Example` function `go list` and `go/parser` find in the package's test files under `make -s print-build-tags` is selected by the `-run` and `-skip` patterns `make -s print-unit-leg-filter UNIT_LEG=<leg>` prints for exactly one leg, each split leg names one package, and every pattern compiles and holds no `/`, quote, comma or space; discovery floors on the split-package and test counts, and a case for each rule |
 | `test/buildgates/coverage_legs_test.go` | the sharded unit suites: ci.yml's and release.yml's `coverage` matrices are exactly `make -s print-coverage-legs`, each leg named once, no other axis, `fail-fast: false`, a literal `timeout-minutes` of at most 350 with go test's `GOTEST_TIMEOUT` that limit less 5 minutes, one step running the matrix's leg, and for a coverage leg the profile copied out of the stage (`IN_IMAGE_COPY_OUT`) and uploaded as `coverage-leg-<leg>`; each workflow's `coverage-merge` needs `coverage`, downloads every `coverage-leg-*` profile into `coverage/` and runs `make coverage-merge`. Discovery floors on the leg counts, and a fixture mutation for each rule |
 | `test/buildgates/make_legs_test.go` | the splits of `make test-tags` and `make lint-gates` into CI legs: ci.yml's `test-tags` and `lint-gates` matrices are exactly `make -s print-test-tags-legs` and `make -s print-lint-gates-legs`, `fail-fast: false`, each with one step running `make -k test-tags TEST_TAGS_LEG=<leg>` or `make lint-gates LINT_GATES_LEG=<leg>`, and the legs' parts (`make -s print-test-tags-sets TEST_TAGS_LEG=<leg>`, `make -s print-lint-gates LINT_GATES_LEG=<leg>`) together are what the target runs unsplit, each part in one leg; a fixture mutation for each matrix rule. Also that `make test-tags` runs no full-tag rung over a package the coverage legs already run (#2314): `make -s print-test-tags-full` names the full rung's set, which must be `make -s print-build-tags`, the packages test-tags still runs it over (`TEST_TAGS_FULL_PKGS`, never none) and the coverage legs (`TEST_TAGS_FULL_LEGS`) whose `print-unit-leg-filter` is empty; every other package of `TEST_TAGS_PKGS` under that set is in one of those legs' `print-coverage-leg-packages` (`TestTestTagsFullRung`) |
@@ -359,44 +359,43 @@ the runner's disk": the preinstalled .NET, Android, GHC and CodeQL trees it
 never uses, and any preloaded image), which leaves room for the image tars
 and the stage's build.
 Each job then runs each stage in a toolchain container through
-`scripts/in-toolchain-image.sh`. That container
-holds the job's CPU bound: the job container's cgroup
-`cpu.max`, rounded up (`nproc` with no quota; `IN_IMAGE_CPUS` overrides),
-becomes `--cpus N`, `GOMAXPROCS=N` and `GOFLAGS=-p=N`, never a hardcoded
-number (4 on a hosted runner; `test/buildgates/ci_runners_test.go` fails on a
-count written into a workflow), and its memory bound: the job container's
-cgroup `memory.max`, or with no limit, as on a hosted runner VM, the host's
-memory less 2 GiB for the runner and the daemon (about 13g; 8g when
-`/proc/meminfo` cannot say; `IN_IMAGE_MEMORY` overrides), becomes `--memory`
-and `--memory-swap`, so the stage cannot swap the runner. `CI_CGROUP_PARENT`
-(default empty) places it under a shared host's slice; a hosted runner sets
-none. `IN_IMAGE_COPY_OUT`, a path inside the checkout, is copied out of the
-stage's container once it exits, which is how a coverage leg hands its
-profile to the upload. The copy of the checkout into the container has
-`IN_IMAGE_COPY_WAIT` seconds (default 240): a shared daemon can accept it and
-never finish it, so past the bound it is tried once more in a new container,
-and a second time out fails the stage by name. A stage run as another user
-(`IN_IMAGE_UID`) owns the checkout's files but not `/src` itself, so its
-product goes below a directory the step makes in the checkout first. The jobs
-also need the `preflight` job: on a docs-only pull
-request, one whose every changed file matches `DOCS_ONLY_PATTERN` (markdown,
-or under `docs/`), `lint` runs lint and deps-check and `lint-gates` the lint gates, both succeed, and
-`image` is skipped with the unit-suite jobs and `test-typescript`, the code
-tier. On such a run, a
-pull request, `docker-build` builds and uploads the toolchain image alone
-and pushes nothing (architecture.md, "CI tiers").
-`preflight` is never docs-only off a pull request or under
-`ci:full`. The script copies the checkout into the container rather than
-bind-mounting it, so the stage's writes stay off the runner's tree. Its files sit where a host's do:
+`scripts/in-toolchain-image.sh`. That container holds the job's CPU bound: the
+job container's cgroup `cpu.max`, rounded up (`nproc` with no quota;
+`IN_IMAGE_CPUS` overrides) and never above `IN_IMAGE_CPUS_MAX` (default 8),
+becomes `--cpus N`, `GOMAXPROCS=N` and `GOFLAGS=-p=N`, never a hardcoded number
+(4 on a hosted runner; `test/buildgates/ci_runners_test.go` fails on a count
+written into a workflow), and its memory bound: the job container's cgroup
+`memory.max`, or with no limit, as on a hosted runner VM, the host's memory
+less 2 GiB for the runner and the daemon (about 13g; 8g when `/proc/meminfo`
+cannot say; `IN_IMAGE_MEMORY` overrides), becomes `--memory` and
+`--memory-swap`, so the stage cannot swap the runner. `CI_CGROUP_PARENT`
+(default `ci.slice`) is its cgroup parent, so a shared host's CI slice bounds
+all stages together; set empty, the stage has none. `IN_IMAGE_COPY_OUT`, a path
+inside the checkout, is copied out of the stage's container once it exits,
+which is how a coverage leg hands its profile to the upload. The copy of the
+checkout into the container has `IN_IMAGE_COPY_WAIT` seconds (default 240): a
+shared daemon can accept it and never finish it, so past the bound it is tried
+once more in a new container, and a second time out fails the stage by name.
+A stage run as another user (`IN_IMAGE_UID`) owns the checkout's files but not
+`/src` itself, so its product goes below a directory the step makes in the
+checkout first. The jobs also need the `preflight` job: on a docs-only pull
+request, one whose every changed file matches `DOCS_ONLY_PATTERN` (markdown, or under `docs/`),
+`lint` runs lint and deps-check and `lint-gates` the lint gates, both succeed,
+and `image` is skipped with the unit-suite jobs and `test-typescript`, the code
+tier. On such a run, a pull request, `docker-build` builds and uploads the
+toolchain image alone and pushes nothing (architecture.md, "CI tiers").
+`preflight` is never docs-only off a pull request or under `ci:full`. The
+script copies the checkout into the container rather than bind-mounting it, so
+the stage's writes stay off the runner's tree. Its files sit where a host's do:
 `/tmp`, which holds `HOME`, go's `$WORK` and every `t.TempDir`, is on the
 container's own layer, not a size-capped tmpfs that a full `make test` fills,
 and `/dev/shm` is 2 GiB, not Docker's 64 MiB. Build and test run with no
 network: the container's own namespace has only loopback, which a one-shot
-`--rm` container joining it once the stage has started (granted `NET_ADMIN`
-and nothing else) marks multicast-capable and routes `224.0.0.0/4` over before
-it exits. The configurator signals its own progress on a marker volume the
-stage mounts read-only: it writes `started` when it runs and `ready` once the
-route is in place, and the stage's command waits for `ready` and the route,
+`--rm` container joining it once the stage has started (granted `NET_ADMIN` and
+nothing else) marks multicast-capable and routes `224.0.0.0/4` over before it
+exits. The configurator signals its own progress on a marker volume the stage
+mounts read-only: it writes `started` when it runs and `ready` once the route
+is in place, and the stage's command waits for `ready` and the route,
 `MULTICAST_WAIT` seconds at most (default 60) counted from `started`, not from
 the stage's own start. A loaded daemon can take minutes to start the
 configurator, and a clock counting that wait ran out before the route existed
@@ -404,17 +403,18 @@ configurator, and a clock counting that wait ran out before the route existed
 configurator once (`ip route replace` makes the retry safe) and on a second
 failure exits, removing the stage and the marker volume, and on a clock of its
 own, `MULTICAST_START_WAIT` seconds (default 240: two configurator runs, each
-allowed 120 s to start on a loaded daemon) from the stage's start, past which it exits 1, so
-a stage whose script died before the configurator ran does not wait forever. So the multicast discovery tests join their group as
-they do on a host, nothing leaves the namespace, and no container holds the
-namespace but the stage: the holder it replaced slept until the script's EXIT
-trap removed it, and every job killed first left one running. The script
-traps `INT`, `TERM` and `HUP` as well as `EXIT`, and labels both containers
+allowed 120 s to start on a loaded daemon) from the stage's start, past which
+it exits 1, so a stage whose script died before the configurator ran does not
+wait forever. So the multicast discovery tests join their group as they do on a
+host, nothing leaves the namespace, and no container holds the namespace but
+the stage: the holder it replaced slept until the script's EXIT trap removed
+it, and every job killed first left one running. The script traps `INT`, `TERM`
+and `HUP` as well as `EXIT`, and labels both containers
 `qrdb.ci.job=<GITHUB_RUN_ID>-<GITHUB_JOB>`, so a sweep tells a job's leftover
 from a live one without guessing by age; `make test-in-toolchain-image` proves
-each signal path on a stub `docker`. `make security`, full tier only, and `make deps-check`, every run, run on the bridge network, because
-govulncheck reads the vulnerability database and deps-check asks the module
-proxy.
+each signal path on a stub `docker`. `make security`, full tier only, and `make
+deps-check`, every run, run on the bridge network, because govulncheck reads
+the vulnerability database and deps-check asks the module proxy.
 
 **The Docker integration stack has one network namespace and, by default, no
 network** (`test/integration/api/docker-compose.yml`, run by
@@ -673,7 +673,8 @@ profile.
 
 The `fips` job's legs are `make -s print-fips-legs`, the Makefile's
 `FIPS_LEGS` (run it for the current list; the shard `make -s print-fips-build-leg` prints (`shard-1`) also builds every package against the FIPS module (`go build ./...`) before its tests), which together run every
-test of `make test` and `make test-sdk` once, without `-race` (the
+test of `make test` and `make test-sdk` once on each of two modules, the
+release's pinned `v1.26.0` and `latest` (#3118), without `-race` (the
 `coverage` legs run every package under race). Sharded, never narrowed
 (Tenant 12:55Z review of #1902): `pkg/server` and `sdk/go/node` run split by
 test name with their unit legs' filters on shards of their own

@@ -77,8 +77,11 @@ indexed value stands in the URL:
 { "index_name": "qrdb.Order.Status", "start": "a", "end": "t" }
 ```
 
-A REST bound is JSON text: the Go REST client refuses one that is not valid
-UTF-8 with `transport.CapabilityUnsupportedError` and sends nothing. The
+A REST bound is JSON text. The server answers a create, drop or scan body
+that holds invalid UTF-8 or an unpaired surrogate escape, or anything but white
+space after its JSON value, with 400 and does not touch the index; U+FFFD itself is an ordinary character. The Go REST client
+refuses a bound that is not valid UTF-8 with
+`transport.CapabilityUnsupportedError` and sends nothing. The
 TypeScript client's `index.scan` takes an empty string as an omitted bound. REST
 response, a map from index value to keys:
 
