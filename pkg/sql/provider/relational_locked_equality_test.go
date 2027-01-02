@@ -290,6 +290,62 @@ func TestIndexEquality_LockingReadAtWrittenReads(t *testing.T) {
 	})
 }
 
+// TestLockingScan_RefusedAtWrittenReads shows that a locking scan without an
+// index is a range read like a plain one: inside a transaction at the level
+// that compares every key read it is refused, and takes no lock. A read by key,
+// a statement outside a transaction and the default level are served.
+func TestLockingScan_RefusedAtWrittenReads(t *testing.T) {
+	setup := func(t *testing.T, statements ...string) (c, other *lockConn) {
+		h := newLockHarness(t)
+		c, other = h.conn(t), h.conn(t)
+		c.must("CREATE TABLE u (id BIGINT PRIMARY KEY, b BIGINT NULL)")
+		c.must("INSERT INTO u VALUES (1,0), (2,0)")
+		for _, statement := range statements {
+			c.must(statement)
+		}
+		return c, other
+	}
+	const (
+		level       = "SET qrdb_isolation = 'written+reads'"
+		pessimistic = "SET qrdb_concurrency = 'pessimistic'"
+	)
+
+	for _, tc := range []struct{ name, mode, statement string }{
+		{"plain", "SET qrdb_concurrency = 'optimistic'", "SELECT id FROM u WHERE b = 0"},
+		{"FOR UPDATE", "SET qrdb_concurrency = 'optimistic'", "SELECT id FROM u WHERE b = 0 FOR UPDATE"},
+		{"FOR SHARE", "SET qrdb_concurrency = 'optimistic'", "SELECT id FROM u WHERE b = 0 FOR SHARE"},
+		{"pessimistic UPDATE", pessimistic, "UPDATE u SET b = 1 WHERE b = 0"},
+		{"pessimistic DELETE", pessimistic, "DELETE FROM u WHERE b = 0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, other := setup(t, level, tc.mode, "BEGIN")
+			_, err := c.exec(tc.statement)
+			requireRangeReadRefused(t, err)
+
+			other.must("BEGIN")
+			for _, id := range []string{"1", "2"} {
+				other.must("SELECT id FROM u WHERE id = " + id + " FOR UPDATE NOWAIT")
+			}
+			other.must("ROLLBACK")
+
+			require.Equal(t, ids(1), rowValues(c.must("SELECT id FROM u WHERE id = 1 FOR UPDATE")))
+			c.must("COMMIT")
+		})
+	}
+	for _, clause := range lockClauses {
+		statement := "SELECT id FROM u WHERE b = 0 " + clause
+		t.Run("outside a transaction/"+clause, func(t *testing.T) {
+			c, _ := setup(t, level)
+			assert.ElementsMatch(t, ids(1, 2), rowValues(c.must(statement)))
+		})
+		t.Run("default level/"+clause, func(t *testing.T) {
+			c, _ := setup(t, "BEGIN")
+			assert.ElementsMatch(t, ids(1, 2), rowValues(c.must(statement)))
+			c.must("COMMIT")
+		})
+	}
+}
+
 // requireRangeReadRefused asserts err is the refusal of a range read.
 func requireRangeReadRefused(t *testing.T, err error) {
 	t.Helper()

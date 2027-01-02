@@ -72,6 +72,10 @@ locked range after the read is a phantom the lock does not prevent. A
 transaction that must exclude phantoms uses `SET qrdb_isolation =
 'written+reads'`, which refuses range reads rather than pretending to cover
 them (see [../sql/engineering.md](../sql/engineering.md#tuning-conflict-detection)).
+A locking read is no exception: inside a transaction at that level a full scan,
+or an index lookup that can match more than one entry, fails with
+`IsolationRangeReadError` before it locks a row, with or without a lock clause.
+So does an `UPDATE` or `DELETE` that has to scan, in either mode.
 
 Locking applies to **relational tables** — the tables `CREATE TABLE` produces.
 The `kv`, entity and collection tables are autocommit-only and have no
@@ -92,7 +96,7 @@ rows matching the pushed-down range for an index lookup, and **every row** for
 a full scan (the engine filters above the table). That is InnoDB's behaviour
 for an unindexed predicate too: lock what you examine.
 
-An index lookup — an equality or a range — finds its rows in the **current**
+A locking index lookup — an equality or a range — finds its rows in the **current**
 data, not in the transaction's snapshot: the latest committed index entries
 and rows, the rows the transaction already holds locked as it locked them, and
 its own writes. The condition is applied again to each row as read under its

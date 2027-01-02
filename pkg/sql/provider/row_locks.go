@@ -274,12 +274,33 @@ func (t *RelationalTable) lockAndRead(ctx *sqle.Context, keys []string, req lock
 	return out, nil
 }
 
+// rangeReadWriteSet returns the write set a locking range read under prefix
+// runs in, or nil when there is none. It refuses the read at
+// IsolationWrittenReads: the keys it reads are not compared at commit, and a
+// row added under prefix would go unnoticed.
+func (t *RelationalTable) rangeReadWriteSet(ctx *sqle.Context, prefix string) (*WriteSet, error) {
+	active, err := t.activeWriteSet(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if active != nil && active.level == IsolationWrittenReads && !active.implicit {
+		return nil, &IsolationRangeReadError{Level: active.level.String(), Prefix: prefix}
+	}
+	return active, nil
+}
+
 // lockingScan is a locking read of every row under prefix: the rows are
 // discovered at the latest committed version (plus the transaction's own
 // buffered and locked keys), locked, and then read again once granted. A
 // row inserted under prefix after the discovery is not locked -- gap locks
 // are out of scope (see docs/row-locking/).
+//
+// Like a plain scan, it is refused at IsolationWrittenReads, before it locks
+// anything (see rangeReadWriteSet).
 func (t *RelationalTable) lockingScan(ctx *sqle.Context, prefix string, req lockRequest) (map[string][]byte, error) {
+	if _, err := t.rangeReadWriteSet(ctx, prefix); err != nil {
+		return nil, err
+	}
 	latest, err := t.kvSvc.Scan(ctx, prefix)
 	if err != nil {
 		return nil, err

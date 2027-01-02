@@ -1213,16 +1213,12 @@ func (t *RelationalTable) currentGet(ctx *sqle.Context, key string) ([]byte, err
 // locked as it read them then, and its own buffered writes on top. It takes
 // no lock, so a row may still change before the caller locks it.
 //
-// Like a plain range read, it is refused at IsolationWrittenReads: the keys
-// it reads are not compared at commit, and a row added under prefix would go
-// unnoticed.
+// Like a plain range read, it is refused at IsolationWrittenReads (see
+// rangeReadWriteSet).
 func (t *RelationalTable) currentScan(ctx *sqle.Context, prefix string) (map[string][]byte, error) {
-	active, err := t.activeWriteSet(ctx)
+	active, err := t.rangeReadWriteSet(ctx, prefix)
 	if err != nil {
 		return nil, err
-	}
-	if active != nil && active.level == IsolationWrittenReads && !active.implicit {
-		return nil, &IsolationRangeReadError{Level: active.level.String(), Prefix: prefix}
 	}
 	latest, err := t.kvSvc.Scan(ctx, prefix)
 	if err != nil {
