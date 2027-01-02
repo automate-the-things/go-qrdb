@@ -302,7 +302,7 @@ func TestVerify_MissingSegments(t *testing.T) {
 func TestVerify_UnknownVersion(t *testing.T) {
 	t.Parallel()
 	// Valid structure but unknown version.
-	err := kdf.Verify([]byte("password"), "v9:unknownalgo:abc:def")
+	err := kdf.Verify([]byte("password"), "v9:unknownalgo:a=1:abc:def")
 	if !errors.Is(err, kdf.ErrUnknownVersion) {
 		t.Fatalf("expected ErrUnknownVersion, got %v", err)
 	}
@@ -310,7 +310,7 @@ func TestVerify_UnknownVersion(t *testing.T) {
 
 func TestVerify_InvalidBase64Salt(t *testing.T) {
 	t.Parallel()
-	err := kdf.Verify([]byte("password"), "v1:argon2id:!!!:def")
+	err := kdf.Verify([]byte("password"), "v1:argon2id:t=1,m=64,p=1,k=32:!!!:def")
 	if !errors.Is(err, kdf.ErrInvalidHashFormat) {
 		t.Fatalf("expected ErrInvalidHashFormat for invalid base64 salt, got %v", err)
 	}
@@ -320,7 +320,7 @@ func TestVerify_InvalidBase64Derived(t *testing.T) {
 	t.Parallel()
 	// Valid base64 salt but invalid derived.
 	import64 := "YWJjZGVmZ2hpamtsbW5vcA==" // "abcdefghijklmnop" base64
-	err := kdf.Verify([]byte("password"), "v1:argon2id:"+import64+":!!!")
+	err := kdf.Verify([]byte("password"), "v1:argon2id:t=1,m=64,p=1,k=32:"+import64+":!!!")
 	if !errors.Is(err, kdf.ErrInvalidHashFormat) {
 		t.Fatalf("expected ErrInvalidHashFormat for invalid base64 derived, got %v", err)
 	}

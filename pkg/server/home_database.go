@@ -25,8 +25,8 @@ import (
 // homeServices returns the engines of tenantID's home, which hold its
 // databases, or nil when they are in the shared store (homeOf). A home that
 // cannot be opened is an error: nothing falls back to the shared store.
-func (r *restServiceRegistry) homeServices(tenantID string, info *tenant.TenantInfo) (*DatabaseServices, error) {
-	open := r.homeOf(tenantID, info)
+func (r *restServiceRegistry) homeServices(tenantID string, isolation tenant.IsolationType) (*DatabaseServices, error) {
+	open := r.homeOf(tenantID, isolation)
 	if open == nil {
 		return nil, nil
 	}
@@ -54,8 +54,8 @@ type clusterPolicySetter interface {
 
 // databaseView returns (tenant, db)'s composite view of the tenant's home,
 // its vectors included, or of shared when the tenant has none.
-func (r *restServiceRegistry) databaseView(shared *DatabaseServices, tenantID, db string, info *tenant.TenantInfo, fence databaseFence) (*DatabaseServices, error) {
-	home, err := r.homeServices(tenantID, info)
+func (r *restServiceRegistry) databaseView(shared *DatabaseServices, tenantID, db string, isolation tenant.IsolationType, fence databaseFence) (*DatabaseServices, error) {
+	home, err := r.homeServices(tenantID, isolation)
 	if err != nil {
 		return nil, err
 	}
@@ -68,7 +68,7 @@ func (r *restServiceRegistry) databaseView(shared *DatabaseServices, tenantID, d
 		}
 	}
 	view := r.applyComposite(home, tenantID, db, fence)
-	return r.homeCollections(view, tenantID, db, info, fence), nil
+	return r.homeCollections(view, tenantID, db, isolation, fence), nil
 }
 
 // homeGroupResolver reports the Raft home group that holds a tenant's
@@ -84,8 +84,8 @@ var _ homeGroupResolver = (*restServiceRegistry)(nil)
 
 // inHomeGroup implements homeGroupResolver.
 func (r *restServiceRegistry) inHomeGroup(tenantID string) bool {
-	_, info, err := r.resolveTenant(tenantID)
-	return err == nil && homeSourceOf(r.barrierReg) == nil && r.homeOf(tenantID, info) != nil
+	isolation, _, err := r.resolveTenant(tenantID)
+	return err == nil && homeSourceOf(r.barrierReg) == nil && r.homeOf(tenantID, isolation) != nil
 }
 
 // homeGroup implements homeGroupResolver.

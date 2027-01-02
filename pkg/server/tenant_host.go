@@ -30,8 +30,10 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	raftbackend "github.com/jeremyhahn/go-qrdb/pkg/backend/raft"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -123,6 +125,48 @@ type ownerSealedBarrier struct {
 // Seal leaves the shared barrier unsealed; its owner seals it.
 func (*ownerSealedBarrier) Seal() error { return nil }
 
+// dataFeatureRecord says how a node's tenant shards record the data features
+// written to them (featuregate.IsDataFeature, SPEC row feature-data-manifest).
+// Only the node's own data directory is checked when a binary starts, so a
+// feature is recorded there and not under the tenant's data root. The zero
+// value records nothing.
+type dataFeatureRecord struct {
+	// gate is the node's feature gate, which writes the node's ledger itself;
+	// nil on a node whose groups hold only this process.
+	gate *featuregate.Gate
+	// ledgerDir is the node's data directory, whose activation ledger a node
+	// without a gate records to. Empty, on an ephemeral node, records nothing.
+	ledgerDir string
+}
+
+// adapter is the service host over the tenant Raft Host host.
+func (r dataFeatureRecord) adapter(host *quicraft.Host) *volumeHostAdapter {
+	var opts []raftbackend.Option
+	if r.gate == nil && r.ledgerDir != "" {
+		opts = append(opts, raftbackend.WithLedgerDir(r.ledgerDir))
+	}
+	return &volumeHostAdapter{HostAdapter: raftbackend.New(host, opts...), gate: r.gate}
+}
+
+// volumeHostAdapter is a tenant Host's service host. Its one group is this
+// process, so it gates no command; a data feature is the exception, since its
+// data makes the node's directory unreadable to a binary without the feature.
+type volumeHostAdapter struct {
+	*raftbackend.HostAdapter
+	gate *featuregate.Gate
+}
+
+// RecordDataFeature is the check a service makes before a write of the data
+// feature f's data. On a gated node it refuses with *feature.NotActiveError
+// until the cluster has activated f, which the gate records in the node's
+// ledger first; on any other it is raftbackend.HostAdapter.RecordDataFeature.
+func (a *volumeHostAdapter) RecordDataFeature(shardID uint64, f feature.Feature) error {
+	if a.gate != nil && !a.gate.Activated(f) {
+		return &feature.NotActiveError{Feature: f, ShardID: shardID}
+	}
+	return a.HostAdapter.RecordDataFeature(shardID, f)
+}
+
 // newTenantHost builds and starts a per-tenant Raft Host rooted at the tenant's
 // DataRoot, encrypting all on-disk state under the tenant barrier's DEK, and
 // returns the host wrapper with its bound data-plane services.
@@ -131,7 +175,7 @@ func (*ownerSealedBarrier) Seal() error { return nil }
 // opens the encrypted Pebble immediately and a sealed barrier would fail every
 // file open with seal.ErrSealed. The caller (TenantHostRegistry) drives the
 // barrier through Initialize (create) or Unseal (boot re-attach) first.
-func newTenantHost(ctx context.Context, tenantID, dataRoot string, tb *seal.TenantBarrier, importSessionCfg qrdbconfig.ImportSessionConfig, indexCfg qrdbconfig.IndexConfig, tsCfg qrdbconfig.TimeSeriesConfig, raftCfg qrdbconfig.RaftConfig, watchHubOpts []watch.HubOption, logger *slog.Logger) (*tenantHost, error) {
+func newTenantHost(ctx context.Context, tenantID, dataRoot string, tb *seal.TenantBarrier, importSessionCfg qrdbconfig.ImportSessionConfig, indexCfg qrdbconfig.IndexConfig, tsCfg qrdbconfig.TimeSeriesConfig, raftCfg qrdbconfig.RaftConfig, watchHubOpts []watch.HubOption, logger *slog.Logger, records ...dataFeatureRecord) (*tenantHost, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -198,7 +242,11 @@ func newTenantHost(ctx context.Context, tenantID, dataRoot string, tb *seal.Tena
 		return nil, &TenantHostError{TenantID: tenantID, Op: "await-leader", Err: err}
 	}
 
-	adapter := raftbackend.New(host)
+	var record dataFeatureRecord
+	for _, r := range records {
+		record = r
+	}
+	adapter := record.adapter(host)
 	hostCtx, cancel := context.WithCancel(context.Background())
 
 	th := &tenantHost{
