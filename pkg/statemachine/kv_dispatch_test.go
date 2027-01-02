@@ -342,7 +342,7 @@ func TestKVDispatch_TSDeleteSeries(t *testing.T) {
 	ts := &kvMockTimeSeriesStore{}
 	k := newTestKVSM(WithKVTimeSeriesStore(ts))
 
-	cmd := mustEncode(protocol.EncodeTSDeleteSeries("cpu.usage", 0, 1000, nil))
+	cmd := mustEncode(protocol.EncodeTSDeleteSeries("cpu.usage", 0, 1000, nil, false))
 	entries := []sm.Entry{{Cmd: cmd}}
 	results := make([]sm.Result, 1)
 

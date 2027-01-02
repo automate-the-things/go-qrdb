@@ -501,7 +501,7 @@ func TestFSM_TSDeleteSeries_Success(t *testing.T) {
 	fsm, _ := newTestFSMWithTS(ts)
 
 	tags := map[string]string{"env": "prod"}
-	cmd := mustEncode(protocol.EncodeTSDeleteSeries("cpu.usage", 1000, 9000, tags))
+	cmd := mustEncode(protocol.EncodeTSDeleteSeries("cpu.usage", 1000, 9000, tags, false))
 	entries := []sm.Entry{{Index: 1, Cmd: cmd}}
 	results := make([]sm.Result, 1)
 
@@ -535,7 +535,7 @@ func TestFSM_TSDeleteSeries_Success(t *testing.T) {
 func TestFSM_TSDeleteSeries_NotConfigured(t *testing.T) {
 	fsm, _ := newTestFSM() // no TimeSeriesStore
 
-	cmd := mustEncode(protocol.EncodeTSDeleteSeries("cpu.usage", 1000, 9000, nil))
+	cmd := mustEncode(protocol.EncodeTSDeleteSeries("cpu.usage", 1000, 9000, nil, false))
 	entries := []sm.Entry{{Index: 1, Cmd: cmd}}
 	results := make([]sm.Result, 1)
 
@@ -556,7 +556,7 @@ func TestFSM_TSDeleteSeries_StoreError(t *testing.T) {
 	ts := &mockTimeSeriesStore{deleteSeriesErr: delErr}
 	fsm, _ := newTestFSMWithTS(ts)
 
-	cmd := mustEncode(protocol.EncodeTSDeleteSeries("cpu.usage", 1000, 9000, nil))
+	cmd := mustEncode(protocol.EncodeTSDeleteSeries("cpu.usage", 1000, 9000, nil, false))
 	entries := []sm.Entry{{Index: 1, Cmd: cmd}}
 	results := make([]sm.Result, 1)
 

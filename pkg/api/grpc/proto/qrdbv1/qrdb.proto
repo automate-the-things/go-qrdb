@@ -323,6 +323,14 @@ service QRDBService {
         option (qrdb.v1.permission) = "timeseries:delete_series";
     }
 
+    // TSDeleteRange is TSDeleteSeries for a range with a bound in 1970 or
+    // before: an end of 0 or less, or a start below 0. A server of wire version
+    // 3 reads such a bound as no bound and would delete points outside the
+    // range. It does not have this call, so it refuses it.
+    rpc TSDeleteRange(TSDeleteSeriesRequest) returns (google.protobuf.Empty) {
+        option (qrdb.v1.permission) = "timeseries:delete_series";
+    }
+
     // TSGetRetention retrieves the retention policy for a metric.
     rpc TSGetRetention(TSGetRetentionRequest) returns (TSRetentionPolicyResponse) {
         option (qrdb.v1.permission) = "timeseries:get_retention";

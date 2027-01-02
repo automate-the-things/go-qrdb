@@ -108,7 +108,7 @@ func newCappedTSEngine(t *testing.T) *MVCCEngine {
 }
 
 func tsCappedEntry(index uint64, cmd []byte, maxMetrics uint32) sm.Entry {
-	return sm.Entry{Index: index, Cmd: protocol.AppendTSMetricCap(cmd, maxMetrics)}
+	return sm.Entry{Index: index, Cmd: protocol.AppendTSMetricCap(cmd, maxMetrics, false)}
 }
 
 // Writes creating metrics through different nodes land in one apply batch;

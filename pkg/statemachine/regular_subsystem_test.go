@@ -786,7 +786,7 @@ func TestRegularStateMachine_TSDeleteSeries_Success(t *testing.T) {
 	ts := &mockTimeSeriesStore{}
 	rsm := newRegularWithTS(ts)
 
-	cmd := mustEncode(protocol.EncodeTSDeleteSeries("cpu", 0, 9999, nil))
+	cmd := mustEncode(protocol.EncodeTSDeleteSeries("cpu", 0, 9999, nil, false))
 	result, err := regularApplyCmd(t, rsm, cmd)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -800,7 +800,7 @@ func TestRegularStateMachine_TSDeleteSeries_StoreError(t *testing.T) {
 	ts := &mockTimeSeriesStore{deleteSeriesErr: errors.New("delete fail")}
 	rsm := newRegularWithTS(ts)
 
-	cmd := mustEncode(protocol.EncodeTSDeleteSeries("cpu", 0, 9999, nil))
+	cmd := mustEncode(protocol.EncodeTSDeleteSeries("cpu", 0, 9999, nil, false))
 	_, err := regularApplyCmd(t, rsm, cmd)
 	if err == nil {
 		t.Fatal("expected error from ts store")

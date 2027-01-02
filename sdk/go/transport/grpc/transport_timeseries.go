@@ -18,6 +18,7 @@ import (
 
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/tsrange"
 )
 
 // Compile-time interface assertion.
@@ -180,7 +181,11 @@ func (t *Transport) TSDeleteSeries(ctx context.Context, req *transport.TSDeleteR
 		return nil, &transport.ClosedError{}
 	}
 
-	_, err := t.client.TSDeleteSeries(ctx, &pb.TSDeleteSeriesRequest{
+	call := t.client.TSDeleteSeries
+	if tsrange.NeedsExactBounds(req.StartNs, req.EndNs) {
+		call = t.client.TSDeleteRange
+	}
+	_, err := call(ctx, &pb.TSDeleteSeriesRequest{
 		Metric:  req.Metric,
 		Tags:    sdkTagsToProto(req.Tags),
 		StartNs: req.StartNs,

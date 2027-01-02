@@ -58,7 +58,7 @@ func TestPebbleStateMachine_IndexCreate_CapAdmitsTheLastSlotOnce(t *testing.T) {
 func TestPebbleStateMachine_TSWrite_MetricCapAdmitsTheLastSlotOnce(t *testing.T) {
 	s := openStoreWithTS(t)
 	now := time.Now().UnixNano()
-	capped := func(cmd []byte) []byte { return protocol.AppendTSMetricCap(cmd, 1) }
+	capped := func(cmd []byte) []byte { return protocol.AppendTSMetricCap(cmd, 1, false) }
 	results := applyExtEntries(t, s, []sm.Entry{
 		{Index: 1, Cmd: capped(mustEncode(protocol.EncodeTSWrite("cpu", now, 1, nil)))},
 		{Index: 2, Cmd: capped(mustEncode(protocol.EncodeTSWrite("mem", now, 1, nil)))},

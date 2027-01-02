@@ -35,7 +35,12 @@ package timeseries
 // key:value alone and is therefore shared by every metric in every database.
 const (
 	// KeyPrefixPoints is the namespace prefix for all time-series data point
-	// keys: KeyPrefixPoints + metric + ":" + timestamp + ":" + tag hash.
+	// keys. After it come the members of the compound encoder
+	// (index.EncodeCompoundValue): the metric as a string, the timestamp as
+	// a fixed-width value, then each tag in key order as two strings. The
+	// metric is escaped only where it holds a zero byte, so
+	// KeyPrefixPoints + "<tenant>/<db>/" still starts every point key of a
+	// database.
 	KeyPrefixPoints = "ts:"
 
 	// KeyPrefixMetricIndex is the namespace prefix for the metric name index:
@@ -43,11 +48,21 @@ const (
 	KeyPrefixMetricIndex = "idx:metric:"
 
 	// KeyPrefixTagIndex is the namespace prefix for tag key:value indexes:
-	// KeyPrefixTagIndex + tagKey + ":" + tagValue. It carries no metric, so
-	// no database owns it.
+	// KeyPrefixTagIndex, then the tag key and the tag value as two strings of
+	// the compound encoder. It carries no metric, so no database owns it.
 	KeyPrefixTagIndex = "idx:tag:"
 
 	// KeyPrefixRetention is the namespace prefix for retention policy
 	// storage: KeyPrefixRetention + metric.
 	KeyPrefixRetention = "retention:"
 )
+
+// keyLayoutRecord is the key whose presence says that the store has left the
+// previous release's keys. It is stored with the first command that uses the
+// compound keys. It lies in the 0x00 namespace the state machines reserve for
+// their own records, so no client can write, read or delete it, and it is
+// replicated: a snapshot carries it and the replica hash covers it.
+const keyLayoutRecord = "\x00qrdb.timeseries/layout"
+
+// IsLayoutRecord reports whether k is keyLayoutRecord.
+func IsLayoutRecord(k []byte) bool { return string(k) == keyLayoutRecord }

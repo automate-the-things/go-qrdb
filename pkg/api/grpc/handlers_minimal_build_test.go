@@ -264,8 +264,8 @@ func TestGRPC_TSDeleteSeries_Mini_Success(t *testing.T) {
 
 	_, err := client.TSDeleteSeries(context.Background(), &pb.TSDeleteSeriesRequest{
 		Metric:  "cpu",
-		StartNs: 1000,
-		EndNs:   2000,
+		StartNs: new(int64(1000)),
+		EndNs:   new(int64(2000)),
 	})
 	if err != nil {
 		t.Fatalf("TSDeleteSeries failed: %v", err)
@@ -1125,8 +1125,8 @@ func TestGRPC_TSDeleteSeries_Mini_Error(t *testing.T) {
 
 	_, err := client.TSDeleteSeries(context.Background(), &pb.TSDeleteSeriesRequest{
 		Metric:  "cpu",
-		StartNs: time.Now().Add(-time.Hour).UnixNano(),
-		EndNs:   time.Now().UnixNano(),
+		StartNs: new(time.Now().Add(-time.Hour).UnixNano()),
+		EndNs:   new(time.Now().UnixNano()),
 	})
 	requireCode(t, err, codes.Internal)
 }

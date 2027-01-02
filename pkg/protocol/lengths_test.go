@@ -104,7 +104,7 @@ func TestEncoders_RefuseAnUnencodableName(t *testing.T) {
 		{"EncodeIndexDrop", "index name", func() ([]byte, error) { return EncodeIndexDrop(long) }},
 		{"EncodeTSWrite", "metric", func() ([]byte, error) { return EncodeTSWrite(long, 0, 0, nil) }},
 		{"EncodeTSWritePoint", "metric", func() ([]byte, error) { return EncodeTSWritePoint(long, 0, 0, nil) }},
-		{"EncodeTSDeleteSeries", "metric", func() ([]byte, error) { return EncodeTSDeleteSeries(long, 0, 0, nil) }},
+		{"EncodeTSDeleteSeries", "metric", func() ([]byte, error) { return EncodeTSDeleteSeries(long, 0, 0, nil, false) }},
 		{"EncodeTSSetRetention", "metric", func() ([]byte, error) { return EncodeTSSetRetention(long, 0, 0, 0) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -417,10 +417,10 @@ func TestBatchEncoders_RefuseNestedUnencodableFields(t *testing.T) {
 			return EncodeTSWriteBatch([]TSWriteParams{{Metric: "m", Tags: map[string]string{"k": long}}})
 		}},
 		{"TSDeleteSeries/tag key", "tag key", func() ([]byte, error) {
-			return EncodeTSDeleteSeries("m", 0, 1, map[string]string{long: "v"})
+			return EncodeTSDeleteSeries("m", 0, 1, map[string]string{long: "v"}, false)
 		}},
 		{"TSDeleteSeries/tag value", "tag value", func() ([]byte, error) {
-			return EncodeTSDeleteSeries("m", 0, 1, map[string]string{"k": long})
+			return EncodeTSDeleteSeries("m", 0, 1, map[string]string{"k": long}, false)
 		}},
 		{"VectorBatchUpsert/param key", "param key", func() ([]byte, error) {
 			return EncodeVectorBatchUpsert(VectorBatchUpsertParams{
@@ -1124,7 +1124,7 @@ func TestTSEncoders_RefuseATagBlockThatOverflowsWithTheFixedFields(t *testing.T)
 			return EncodeTSWrite(metric, 1, 2, tags)
 		}},
 		{"EncodeTSDeleteSeries", func() ([]byte, error) {
-			return EncodeTSDeleteSeries(metric, 1, 2, tags)
+			return EncodeTSDeleteSeries(metric, 1, 2, tags, false)
 		}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

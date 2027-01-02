@@ -44,6 +44,7 @@ func TestRefusalKind_NamesEverySubsystemRefusal(t *testing.T) {
 		{&timeseries.InvalidAggFuncError{}, protocol.AppErrorInvalid},
 		{&timeseries.InvalidBatchPointError{}, protocol.AppErrorInvalid},
 		{&timeseries.ClosedError{}, protocol.AppErrorUnavailable},
+		{&protocol.KeyTooLongError{Length: 70000}, protocol.AppErrorInvalid},
 		{&vlog.InvalidLogNameError{}, protocol.AppErrorInvalid},
 		{&vlog.InvalidDescriptorError{}, protocol.AppErrorInvalid},
 		{&vlog.LogNotFoundError{}, protocol.AppErrorInvalid},

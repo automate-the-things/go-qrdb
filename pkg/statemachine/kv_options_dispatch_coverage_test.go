@@ -293,7 +293,7 @@ func TestKVDispatch_TSWritePoint_NotConfigured(t *testing.T) {
 
 func TestKVDispatch_TSDeleteSeries_NotConfigured(t *testing.T) {
 	k := newTestKVSM()
-	cmd := mustEncode(protocol.EncodeTSDeleteSeries("cpu", 0, 1000, nil))
+	cmd := mustEncode(protocol.EncodeTSDeleteSeries("cpu", 0, 1000, nil, false))
 	entries := []sm.Entry{{Cmd: cmd}}
 	results := make([]sm.Result, 1)
 

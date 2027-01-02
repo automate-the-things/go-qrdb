@@ -1060,7 +1060,7 @@ func TestPebbleStateMachine_TSDeleteSeries(t *testing.T) {
 	applyExtEntries(t, s, []sm.Entry{{Index: 1, Cmd: writeCmd}})
 
 	// Delete the series.
-	delCmd := mustEncode(protocol.EncodeTSDeleteSeries("del.metric", now-1000, now+1000, nil))
+	delCmd := mustEncode(protocol.EncodeTSDeleteSeries("del.metric", now-1000, now+1000, nil, false))
 	results := applyExtEntries(t, s, []sm.Entry{{Index: 2, Cmd: delCmd}})
 	if results[0].Value != 1 {
 		t.Fatalf("expected 1, got %d", results[0].Value)
@@ -1070,7 +1070,7 @@ func TestPebbleStateMachine_TSDeleteSeries(t *testing.T) {
 func TestPebbleStateMachine_TSDeleteSeries_NoStorage(t *testing.T) {
 	s := openExtendedStore(t)
 
-	cmd := mustEncode(protocol.EncodeTSDeleteSeries("m", 0, 0, nil))
+	cmd := mustEncode(protocol.EncodeTSDeleteSeries("m", 0, 0, nil, false))
 	entries := []sm.Entry{{Index: 1, Cmd: cmd}}
 	results := make([]sm.Result, 1)
 	if err := s.Update(context.Background(), entries, results); err != nil {
@@ -1114,7 +1114,7 @@ func TestPebbleStateMachine_Lookup_TSQuery(t *testing.T) {
 
 	// Write a data point.
 	now := time.Now()
-	writeCmd := mustEncode(protocol.EncodeTSWrite("qry.metric", now.UnixNano(), 42.5, nil))
+	writeCmd := mustEncodeTS(protocol.EncodeTSWrite("qry.metric", now.UnixNano(), 42.5, nil))
 	applyExtEntries(t, s, []sm.Entry{{Index: 1, Cmd: writeCmd}})
 
 	// Query the data.

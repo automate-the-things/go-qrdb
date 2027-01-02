@@ -357,10 +357,10 @@ func TestTSWrite_CarriesTheMetricCap(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode: %v", err)
 	}
-	if got := AppendTSMetricCap(cmd, 0); len(got) != len(cmd) {
+	if got := AppendTSMetricCap(cmd, 0, false); len(got) != len(cmd) {
 		t.Fatal("a zero cap extended the command")
 	}
-	p, err := DecodeTSWrite(AppendTSMetricCap(cmd, 12)[1:])
+	p, err := DecodeTSWrite(AppendTSMetricCap(cmd, 12, false)[1:])
 	if err != nil || p.MaxMetrics != 12 || p.Metric != "cpu" || p.Tags["h"] != "a" {
 		t.Fatalf("decode = (%+v, %v), want MaxMetrics 12", p, err)
 	}
@@ -386,7 +386,7 @@ func TestTSWriteBatch_CarriesTheMetricCap(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode: %v", err)
 	}
-	points, maxMetrics, err := DecodeTSWriteBatch(AppendTSMetricCap(cmd, 3)[1:])
+	points, maxMetrics, err := DecodeTSWriteBatch(AppendTSMetricCap(cmd, 3, false)[1:])
 	if err != nil || maxMetrics != 3 || len(points) != 2 || points[1].Metric != "b" {
 		t.Fatalf("decode = (%v, %d, %v), want two points capped at 3", points, maxMetrics, err)
 	}
