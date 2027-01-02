@@ -1,20 +1,20 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package server
 
 import (
+	"context"
 	"sync"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -66,6 +66,33 @@ type DatabaseServices struct {
 	// publishes (service.WithReclaimIndex) so the sweeper routes the job to
 	// the one node that can reach it (go-qrdb#547).
 	Placement service.StorePlacement
+
+	// SQLDateMicroseconds decides whether SQL tables are created in the
+	// current table layout (service.WithTableLayoutGate); the zero value
+	// means they always are. The registry reads it from the default bundle only: the
+	// layout is the cluster's, not one database's.
+	SQLDateMicroseconds service.TableLayoutGate
+
+	// homeRecords lists the collection records of a database whose
+	// collections are in the tenant's home store; nil when KV holds them.
+	homeRecords collectionRecords
+}
+
+// collectionRecords lists the keys of a database's collection records.
+type collectionRecords interface {
+	ListAll(ctx context.Context, prefix string) ([]string, error)
+}
+
+// collectionRecords returns the store that holds the metadata of the
+// database's collections, or nil when it has none.
+func (s *DatabaseServices) collectionRecords() collectionRecords {
+	if s.homeRecords != nil {
+		return s.homeRecords
+	}
+	if s.KV == nil {
+		return nil
+	}
+	return s.KV
 }
 
 // DatabaseServiceRegistry manages per-database service instances.

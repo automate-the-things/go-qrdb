@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 //go:build qrdb_pgsql
 
@@ -277,7 +276,7 @@ func TestSchemaToColumns(t *testing.T) {
 		kvSvc := &mockKVService{}
 		dbProvider := provider.NewProvider("qrdb", kvSvc)
 		sqlEngine := engine.New(engine.Config{Provider: dbProvider})
-		sqlCtx := sql.NewContext(context.Background())
+		sqlCtx := sqlEngine.NewContext(context.Background())
 		sqlCtx.SetCurrentDatabase("qrdb")
 
 		schema, _, _, err := sqlEngine.Query(sqlCtx, "SELECT * FROM kv LIMIT 0")
@@ -1365,7 +1364,7 @@ func TestLookupTable(t *testing.T) {
 	kvSvc := &mockKVService{}
 	dbProvider := provider.NewProvider("qrdb", kvSvc)
 	sqlEngine := engine.New(engine.Config{Provider: dbProvider})
-	sqlCtx := sql.NewContext(context.Background())
+	sqlCtx := sqlEngine.NewContext(context.Background())
 	sqlCtx.SetCurrentDatabase("qrdb")
 
 	t.Run("existing table", func(t *testing.T) {
@@ -1394,7 +1393,7 @@ func TestInferParamOIDs_Insert(t *testing.T) {
 	kvSvc := &mockKVService{}
 	dbProvider := provider.NewProvider("qrdb", kvSvc)
 	sqlEngine := engine.New(engine.Config{Provider: dbProvider})
-	sqlCtx := sql.NewContext(context.Background())
+	sqlCtx := sqlEngine.NewContext(context.Background())
 	sqlCtx.SetCurrentDatabase("qrdb")
 
 	stmt, err := sqlparser.Parse("INSERT INTO kv (`key`, `value`) VALUES (:v1, :v2)")
@@ -1412,7 +1411,7 @@ func TestInferParamOIDs_InsertMultiRow(t *testing.T) {
 	kvSvc := &mockKVService{}
 	dbProvider := provider.NewProvider("qrdb", kvSvc)
 	sqlEngine := engine.New(engine.Config{Provider: dbProvider})
-	sqlCtx := sql.NewContext(context.Background())
+	sqlCtx := sqlEngine.NewContext(context.Background())
 	sqlCtx.SetCurrentDatabase("qrdb")
 
 	stmt, err := sqlparser.Parse("INSERT INTO kv (`key`, `value`) VALUES (:v1, :v2), (:v3, :v4)")
@@ -1433,7 +1432,7 @@ func TestInferParamOIDs_InsertRowAlias(t *testing.T) {
 	kvSvc := &mockKVService{}
 	dbProvider := provider.NewProvider("qrdb", kvSvc)
 	sqlEngine := engine.New(engine.Config{Provider: dbProvider})
-	sqlCtx := sql.NewContext(context.Background())
+	sqlCtx := sqlEngine.NewContext(context.Background())
 	sqlCtx.SetCurrentDatabase("qrdb")
 
 	stmt, err := sqlparser.Parse("INSERT INTO kv (`key`, `value`) VALUES (:v1, :v2) AS new_values")
@@ -1450,7 +1449,7 @@ func TestInferParamOIDs_Update(t *testing.T) {
 	kvSvc := &mockKVService{}
 	dbProvider := provider.NewProvider("qrdb", kvSvc)
 	sqlEngine := engine.New(engine.Config{Provider: dbProvider})
-	sqlCtx := sql.NewContext(context.Background())
+	sqlCtx := sqlEngine.NewContext(context.Background())
 	sqlCtx.SetCurrentDatabase("qrdb")
 
 	stmt, err := sqlparser.Parse("UPDATE kv SET `value` = :v1 WHERE `key` = :v2")
@@ -1469,7 +1468,7 @@ func TestInferParamOIDs_UnresolvedCases(t *testing.T) {
 	kvSvc := &mockKVService{}
 	dbProvider := provider.NewProvider("qrdb", kvSvc)
 	sqlEngine := engine.New(engine.Config{Provider: dbProvider})
-	sqlCtx := sql.NewContext(context.Background())
+	sqlCtx := sqlEngine.NewContext(context.Background())
 	sqlCtx.SetCurrentDatabase("qrdb")
 
 	t.Run("select WHERE comparison resolves", func(t *testing.T) {
@@ -1728,7 +1727,7 @@ func TestHandleParse_TruncateRestartIdentity_ClausedStrippedBeforeTranslation(t 
 
 	connCtx := context.WithValue(context.Background(), identityContextKey{},
 		&auth.Identity{Subject: "test", TenantID: "acme"})
-	connCtx, err := newConnectionSessionHandler()(connCtx)
+	connCtx, err := newConnectionSessionHandler(h.sqlEngine.Variables())(connCtx)
 	require.NoError(t, err)
 
 	sess := connectionSessionFromContext(connCtx)
@@ -1756,7 +1755,7 @@ func TestHandleParse_TruncateRestartIdentity_ClausedStrippedBeforeTranslation(t 
 // no-op (the pre-Phase-8 behavior) or rejected as invalid MySQL syntax.
 func TestHandleParse_EndCommitsRealTransaction(t *testing.T) {
 	h := newTestParseHandler(t)
-	connCtx, err := newConnectionSessionHandler()(context.Background())
+	connCtx, err := newConnectionSessionHandler(h.sqlEngine.Variables())(context.Background())
 	require.NoError(t, err)
 
 	_, err = h.HandleParse(connCtx, wire.Query{Query: "BEGIN", SimpleQuery: true})
@@ -1779,7 +1778,7 @@ func TestInferParamOIDs_UpsertAssignments(t *testing.T) {
 	kvSvc := &mockKVService{}
 	dbProvider := provider.NewProvider("qrdb", kvSvc)
 	sqlEngine := engine.New(engine.Config{Provider: dbProvider})
-	sqlCtx := sql.NewContext(context.Background())
+	sqlCtx := sqlEngine.NewContext(context.Background())
 	sqlCtx.SetCurrentDatabase("qrdb")
 
 	stmt, err := sqlparser.Parse(
@@ -1803,7 +1802,7 @@ func TestInferParamOIDs_UpsertAssignmentOfAnUnknownColumn(t *testing.T) {
 	kvSvc := &mockKVService{}
 	dbProvider := provider.NewProvider("qrdb", kvSvc)
 	sqlEngine := engine.New(engine.Config{Provider: dbProvider})
-	sqlCtx := sql.NewContext(context.Background())
+	sqlCtx := sqlEngine.NewContext(context.Background())
 	sqlCtx.SetCurrentDatabase("qrdb")
 
 	stmt, err := sqlparser.Parse(

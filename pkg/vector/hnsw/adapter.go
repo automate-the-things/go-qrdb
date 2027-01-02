@@ -46,7 +46,13 @@ func (a *IndexAdapter) Delete(id uint64) error {
 
 // Search performs k-nearest neighbor search for the given query vector.
 func (a *IndexAdapter) Search(query []float32, k int) ([]*interfaces.HNSWSearchResult, error) {
-	results, err := a.index.Search(query, k)
+	return a.SearchWithEf(query, k, 0)
+}
+
+// SearchWithEf performs k-nearest neighbor search with the search width ef for
+// this call only. An ef of 0 or less keeps the index's configured width.
+func (a *IndexAdapter) SearchWithEf(query []float32, k, ef int) ([]*interfaces.HNSWSearchResult, error) {
+	results, err := a.index.searchWithEf(query, k, ef)
 	if err != nil {
 		return nil, err
 	}

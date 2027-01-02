@@ -1,22 +1,27 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package rest
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
+	"time"
+
+	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/holderwire"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -38,6 +43,17 @@ type signCSRRequest struct {
 // ---------------------------------------------------------------------------
 // Ceremony handlers
 // ---------------------------------------------------------------------------
+
+// ceremonyInitBound bounds a ceremony initialize's work, counted from the
+// request's arrival. It is longer than serverWriteTimeout: sealing the system
+// barrier runs a memory-hard KDF, which a loaded or slow host can take most
+// of a minute over.
+const ceremonyInitBound = 75 * time.Second
+
+// ceremonyInitWriteBound is how long past its arrival a ceremony initialize
+// may take to answer: its bound, and 10 s to reach the next point at which
+// the work sees the bound has ended (the KDF does not) and write the answer.
+const ceremonyInitWriteBound = ceremonyInitBound + 10*time.Second
 
 // handleCeremonyInitialize handles POST /v1/ceremony/initialize -- performs
 // the initialization ceremony using the server's pre-configured CeremonyCA:
@@ -105,11 +121,19 @@ func (s *Server) handleCeremonyInitialize(w http.ResponseWriter, r *http.Request
 	}
 	defer opts.Secret.Destroy()
 
-	result, err := s.ceremonySvc.CeremonyInitialize(r.Context(), s.ceremonyCA, opts)
+	// The initialize outlasts the server's WriteTimeout on a slow host, and
+	// HTTP/2 resets a stream that does, cancelling the work part-way: the
+	// write deadline is moved past the initialize's own bound, so it is
+	// answered either way.
+	extendWriteDeadline(w, r, ceremonyInitWriteBound)
+	ctx, cancel := requestBoundContext(r, ceremonyInitBound)
+	defer cancel()
+	result, err := s.ceremonySvc.CeremonyInitialize(ctx, s.ceremonyCA, opts)
 	if err != nil {
 		if s.tryForwardWrite(w, r, body, err) {
 			return
 		}
+		err = ceremonyInitBoundError(r, ctx, err)
 		writeErrorJSON(w, mapHTTPError(err), err)
 		return
 	}
@@ -123,6 +147,20 @@ func (s *Server) handleCeremonyInitialize(w http.ResponseWriter, r *http.Request
 	// is a safe no-op when result carries none.
 	defer result.WipeAdminKeyPEM()
 	writeJSON(w, holderwire.CeremonyInitTo(result))
+}
+
+// ceremonyInitBoundError answers err, a ceremony initialize's failure under
+// ctx (the request's ceremonyInitBound context), as the caller should see it,
+// as barrierInitBoundError does for a tenant barrier init: the server's own
+// bound running out while the caller's context is live is the typed Unavailable
+// (quicraft.ErrTimeout, a 503), and every other failure keeps its error. The
+// cause is kept in the message only: left in the chain, its DeadlineExceeded
+// would classify first.
+func ceremonyInitBoundError(r *http.Request, ctx context.Context, err error) error {
+	if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() == nil || r.Context().Err() != nil {
+		return err
+	}
+	return fmt.Errorf("ceremony initialize: the server's %v bound ran out (%s): %w", ceremonyInitBound, err.Error(), quicraft.ErrTimeout)
 }
 
 // handleCeremonyStatus handles GET /v1/ceremony/status -- returns the

@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package mvcc
 
@@ -23,12 +22,13 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 )
 
-// errEachFault is the fault eachFaultBatch's iterators report.
-var errEachFault = errors.New("injected iterator fault")
+// errEachFault is the fault eachFaultBatch's reads report.
+var errEachFault = errors.New("injected read fault")
 
-// eachFaultBatch is a real batch whose iterators fail on demand: the scan of
-// the metadata namespace when failMeta is set, and the read of a key's data
-// entries when its prefix is failData.
+// eachFaultBatch is a real batch whose reads fail on demand: the scan of the
+// metadata namespace when failMeta is set, and the read of a key's data
+// entries, by an iterator or by a Get of one entry, when its prefix is
+// failData.
 type eachFaultBatch struct {
 	storage.Batch
 	failMeta bool
@@ -43,6 +43,13 @@ func (b *eachFaultBatch) NewIterator(opts *storage.IteratorOptions) storage.Iter
 		return eachFaultIterator{Iterator: b.Batch.NewIterator(opts)}
 	}
 	return b.Batch.NewIterator(opts)
+}
+
+func (b *eachFaultBatch) Get(key []byte) ([]byte, error) {
+	if b.failData != nil && bytes.HasPrefix(key, b.failData) {
+		return nil, errEachFault
+	}
+	return b.Batch.Get(key)
 }
 
 // eachFaultIterator finds nothing and reports errEachFault.

@@ -1,22 +1,22 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package service
 
 import (
 	"strings"
 
+	"github.com/jeremyhahn/go-qrdb/internal/holds"
 	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 )
@@ -158,6 +158,17 @@ var hardConfinedMaterialPrefixes = []string{
 // no databases:* authorization, so the whole prefix is refused.
 // database.KVCatalog writes it through the node's own store, never through
 // the embedded decorators, and its own scans are rooted at this prefix.
+//
+// The records the catalog keeps beside a database's record follow the same
+// rule: its extension, its revision, its name's generation counter, the
+// claim on its root directory, and the mark that a tenant's claims are
+// indexed. KVCatalog writes them in the batch that writes the record.
+//
+// holds.KeyPrefix holds the hold records: a target is out of service while
+// one stands, and only its source lifts it. One deleted through the embedded
+// KV would lift another source's hold, and one forged would take a target out
+// of service, so the whole prefix is refused. holds.Store reaches it through
+// the node's own store, never through the embedded decorators.
 var hardConfinedWholePrefixes = []string{
 	InternalKeyPrefixSystem + "credentials/",
 	credentials.MigrationClaimPrefix,
@@ -172,7 +183,22 @@ var hardConfinedWholePrefixes = []string{
 	pendingSystemSOConfinedKey,
 	pendingAdminCertConfinedKey,
 	database.CatalogKeyPrefix,
+	catalogExtensionConfinedPrefix,
+	catalogGenerationConfinedPrefix,
+	catalogRevisionConfinedPrefix,
+	database.RootClaimKeyPrefix,
+	database.RootClaimIndexedPrefix,
+	holds.KeyPrefix,
 }
+
+// These duplicate pkg/database's unexported catalogExtensionPrefix,
+// catalogGenerationPrefix and catalogRevisionPrefix;
+// TestHardConfined_CoversEveryRecordTheCatalogWrites fails if they drift.
+const (
+	catalogExtensionConfinedPrefix  = "__sys:dbrecord/"
+	catalogGenerationConfinedPrefix = "__sys:dbgeneration/"
+	catalogRevisionConfinedPrefix   = "__sys:dbrevision/"
+)
 
 // pendingSystemSOConfinedKey is the raw key of the ceremony -> first-boot
 // system SO handoff: tenant.IdentityNamespace(tenantid.System) +

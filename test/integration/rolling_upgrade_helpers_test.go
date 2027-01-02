@@ -1,3 +1,16 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 //go:build integration
 
 package integration_test
@@ -224,8 +237,7 @@ func (c *upgradeCluster) stopNode(t *testing.T, i int) {
 // answers on it.
 func (c *upgradeCluster) restartNode(t *testing.T, i int, bin string) {
 	t.Helper()
-	c.bins[i] = bin
-	c.cmds[i] = startNode(t, bin, c.args[i], fmt.Sprintf("[node%d] ", i+1), c.logs[i])
+	c.spawn(t, i, bin)
 	waitForNodesSelfUnsealed(t, c.ca, c.adminPorts[i])
 	waitForHealthy(t, c.dataDirs[i], 60*time.Second)
 	waitForAdmin(t, c.ca.Pool, c.adminPorts[i], 90*time.Second)
@@ -233,6 +245,30 @@ func (c *upgradeCluster) restartNode(t *testing.T, i int, bin string) {
 	for _, proto := range multiProtocols {
 		waitForCLIProtoReady(t, c.nodes[i], proto, 60*time.Second)
 	}
+}
+
+// restartStopped starts every node of a wholly stopped cluster on bin, all of
+// them before it waits for any, since no node serves without a quorum, and
+// returns once each is unsealed, healthy and serving every transport.
+func (c *upgradeCluster) restartStopped(t *testing.T, bin string) {
+	t.Helper()
+	for i := range c.nodes {
+		c.spawn(t, i, bin)
+	}
+	waitForNodesSelfUnsealed(t, c.ca, c.adminPorts...)
+	for i, dir := range c.dataDirs {
+		waitForHealthy(t, dir, 60*time.Second)
+		waitForAdmin(t, c.ca.Pool, c.adminPorts[i], 90*time.Second)
+	}
+	waitForLeaderViaAdmin(t, c.ca, c.adminPorts, 60*time.Second)
+	c.awaitServing(t, -1)
+}
+
+// spawn starts node i's process on bin with its unchanged start arguments.
+func (c *upgradeCluster) spawn(t *testing.T, i int, bin string) {
+	t.Helper()
+	c.bins[i] = bin
+	c.cmds[i] = startNode(t, bin, c.args[i], fmt.Sprintf("[node%d] ", i+1), c.logs[i])
 }
 
 // awaitActivated waits until every node has logged the cluster-wide

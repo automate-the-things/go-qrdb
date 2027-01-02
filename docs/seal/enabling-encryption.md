@@ -4,8 +4,18 @@
 > Companion reference; the feature folders under `docs/` are the contract and win on any disagreement.
 
 <!--
-Copyright 2026 Jeremy Hahn
-Licensed under the Apache License, Version 2.0
+Copyright (c) 2026 Jeremy Hahn
+Copyright (c) 2026 Automate The Things, LLC
+
+This file is part of go-qrdb.
+
+go-qrdb is dual-licensed:
+
+1. GNU Affero General Public License v3.0 (AGPL-3.0)
+   See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+
+2. Commercial License
+   Contact licensing@automatethethings.com for commercial licensing options.
 -->
 
 This document explains the encryption-at-rest lifecycle for a qrdb deployment:
@@ -370,7 +380,14 @@ Making encryption easy to turn off is an anti-pattern:
   and the genuine lifecycle needs — rotate the credential, recover the key,
   restore a backup — are covered by rekey and the Shamir recovery officers.
 
-If a true downgrade is ever required (e.g. migrating off qrdb), the compliant
+A tenant may turn the encryption of its own store off, with data in it: SPEC row
+`tenant-encryption-choice` (planned). It is a deliberate, signed and audited act
+of the tenant's own administrator, never the platform operator's and never a
+Seal Manager toggle, and it is refused for a tenant that may not use the strategy
+`none`: its effective `allowed_barrier_modes`, its own or else the deployment's
+default, is not empty and leaves `none` out.
+
+If a true downgrade of the node barrier is ever required (e.g. migrating off qrdb), the compliant
 shape is a deliberate, audited, **empty-barrier-only** disable (refused if any
 data exists) plus an explicit background re-encrypt for the data case — never a
 Seal Manager toggle. This is not implemented.

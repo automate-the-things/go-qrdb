@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package seal
 
@@ -60,6 +59,7 @@ func tenantSealed(t *testing.T, reg *BarrierRegistry, id string) bool {
 // with it, and a self-managed tenant stays sealed until its own admin
 // unseals it.
 func TestSystemUnseal_BringsBackSystemManagedTenantsOnly(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	reg := registryWithBothTenantKinds(t)
 	if err := reg.SealAll(); err != nil {
@@ -82,6 +82,7 @@ func TestSystemUnseal_BringsBackSystemManagedTenantsOnly(t *testing.T) {
 // TestOnUnsealed_RunsOnEveryUnseal: an observer runs on each transition to
 // unsealed, with the unsealing operation's context, and not on a seal.
 func TestOnUnsealed_RunsOnEveryUnseal(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.WithValue(context.Background(), onUnsealedKey{}, "op")
 	b := newSystemBarrier(t)
 	var calls []any
@@ -109,6 +110,7 @@ type onUnsealedKey struct{}
 // its own admin sealed before the node seal was not moved by the node seal,
 // so the node unseal does not unseal it.
 func TestSystemUnseal_LeavesALocallySealedTenantSealed(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	reg := registryWithBothTenantKinds(t)
 	if err := reg.SealTenant("auto"); err != nil {
@@ -130,6 +132,7 @@ func TestSystemUnseal_LeavesALocallySealedTenantSealed(t *testing.T) {
 // admin, or its cluster record applied while the node was sealed -- is no
 // longer the node seal's to undo.
 func TestSystemUnseal_LeavesATenantSealedSinceTheNodeSealSealed(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	reg := registryWithBothTenantKinds(t)
 	if err := reg.SealAll(); err != nil {
@@ -150,6 +153,7 @@ func TestSystemUnseal_LeavesATenantSealedSinceTheNodeSealSealed(t *testing.T) {
 // its cluster record is sealed, or cannot be read -- stays sealed, and is no
 // longer pending.
 func TestSystemUnseal_HonoursTheTenantUnsealGate(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	reg := registryWithBothTenantKinds(t)
 	reg.Attach(WithTenantUnsealGate(func(id string) bool { return id == "auto" }))

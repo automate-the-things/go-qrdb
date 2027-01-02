@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package quic
 
@@ -36,7 +35,7 @@ func (t *Transport) TenantDEKStatus(ctx context.Context, req *transport.TenantDE
 		return nil, dekNilRequest("TenantDEKStatus")
 	}
 	var resp pb.TenantDEKStatusResponse
-	if err := t.protoCall(ctx, "dek.Status", &pb.TenantDEKRequest{TenantId: req.TenantID}, &resp); err != nil {
+	if err := t.protoCall(ctx, "dek.Status", &pb.TenantDEKRequest{TenantId: req.TenantID, KeyName: req.KeyName}, &resp); err != nil {
 		return nil, err
 	}
 	return dekconv.Status(&resp), nil
@@ -48,7 +47,7 @@ func (t *Transport) TenantDEKRotate(ctx context.Context, req *transport.TenantDE
 		return nil, dekNilRequest("TenantDEKRotate")
 	}
 	var resp pb.TenantDEKStatusResponse
-	if err := t.protoCall(ctx, "dek.Rotate", &pb.TenantDEKRequest{TenantId: req.TenantID}, &resp); err != nil {
+	if err := t.protoCall(ctx, "dek.Rotate", &pb.TenantDEKRequest{TenantId: req.TenantID, KeyName: req.KeyName}, &resp); err != nil {
 		return nil, err
 	}
 	return dekconv.Status(&resp), nil
@@ -72,7 +71,7 @@ func (t *Transport) TenantDEKEncrypt(ctx context.Context, req *transport.TenantD
 		return nil, dekNilRequest("TenantDEKEncrypt")
 	}
 	var resp pb.TenantDEKEncryptResponse
-	in := &pb.TenantDEKEncryptRequest{TenantId: req.TenantID, Plaintext: req.Plaintext, Aad: req.AAD}
+	in := &pb.TenantDEKEncryptRequest{TenantId: req.TenantID, KeyName: req.KeyName, Plaintext: req.Plaintext, Aad: req.AAD}
 	if err := t.protoCall(ctx, "dek.Encrypt", in, &resp); err != nil {
 		return nil, err
 	}
@@ -85,7 +84,7 @@ func (t *Transport) TenantDEKDecrypt(ctx context.Context, req *transport.TenantD
 		return nil, dekNilRequest("TenantDEKDecrypt")
 	}
 	var resp pb.TenantDEKDecryptResponse
-	in := &pb.TenantDEKDecryptRequest{TenantId: req.TenantID, Ciphertext: req.Ciphertext, Aad: req.AAD}
+	in := &pb.TenantDEKDecryptRequest{TenantId: req.TenantID, KeyName: req.KeyName, Ciphertext: req.Ciphertext, Aad: req.AAD}
 	if err := t.protoCall(ctx, "dek.Decrypt", in, &resp); err != nil {
 		return nil, err
 	}
@@ -103,6 +102,57 @@ func (t *Transport) TenantDEKRewrap(ctx context.Context, req *transport.TenantDE
 		return nil, err
 	}
 	return dekconv.Rewrap(&resp), nil
+}
+
+// TenantDEKCreateKey creates a named key at version 1. The result names the key; it
+// carries no key material.
+func (t *Transport) TenantDEKCreateKey(ctx context.Context, req *transport.TenantDEKKeyRequest) (*transport.TenantDEKKey, error) {
+	if req == nil {
+		return nil, dekNilRequest("TenantDEKCreateKey")
+	}
+	var resp pb.TenantDEKKey
+	if err := t.protoCall(ctx, "dek.CreateKey", &pb.TenantDEKKeyRequest{TenantId: req.TenantID, KeyName: req.KeyName}, &resp); err != nil {
+		return nil, err
+	}
+	return dekconv.Key(&resp), nil
+}
+
+// TenantDEKListKeys lists the caller's named keys, sorted by name.
+func (t *Transport) TenantDEKListKeys(ctx context.Context, req *transport.TenantDEKRequest) (*transport.TenantDEKListKeysResponse, error) {
+	if req == nil {
+		return nil, dekNilRequest("TenantDEKListKeys")
+	}
+	var resp pb.TenantDEKListKeysResponse
+	if err := t.protoCall(ctx, "dek.ListKeys", &pb.TenantDEKRequest{TenantId: req.TenantID}, &resp); err != nil {
+		return nil, err
+	}
+	return dekconv.ListKeys(&resp), nil
+}
+
+// TenantDEKDisableKey disables a named key: encrypt, decrypt and rotate under
+// its name are refused from then on.
+func (t *Transport) TenantDEKDisableKey(ctx context.Context, req *transport.TenantDEKKeyRequest) (*transport.TenantDEKStatusResponse, error) {
+	if req == nil {
+		return nil, dekNilRequest("TenantDEKDisableKey")
+	}
+	var resp pb.TenantDEKStatusResponse
+	if err := t.protoCall(ctx, "dek.DisableKey", &pb.TenantDEKKeyRequest{TenantId: req.TenantID, KeyName: req.KeyName}, &resp); err != nil {
+		return nil, err
+	}
+	return dekconv.Status(&resp), nil
+}
+
+// TenantDEKDestroyKey destroys the key of every version of a named key. The
+// name stays taken and the result is the tombstone's status.
+func (t *Transport) TenantDEKDestroyKey(ctx context.Context, req *transport.TenantDEKKeyRequest) (*transport.TenantDEKStatusResponse, error) {
+	if req == nil {
+		return nil, dekNilRequest("TenantDEKDestroyKey")
+	}
+	var resp pb.TenantDEKStatusResponse
+	if err := t.protoCall(ctx, "dek.DestroyKey", &pb.TenantDEKKeyRequest{TenantId: req.TenantID, KeyName: req.KeyName}, &resp); err != nil {
+		return nil, err
+	}
+	return dekconv.Status(&resp), nil
 }
 
 // protoCall frames in, invokes method and decodes the reply into out.

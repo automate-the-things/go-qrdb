@@ -1,3 +1,16 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 package server
 
 import (
@@ -114,13 +127,13 @@ func TestWithDeleteReads_RESTSingleKeyDeleteIsPriced(t *testing.T) {
 	ops, reads := withDeleteReads([]service.Op{
 		{Type: service.OpDelete, Key: []byte("k"), RangeEnd: []byte("")},
 	})
-	if len(reads) != 1 || !hasGet(ops) {
-		t.Fatalf("REST single-key delete: reads=%v ops=%v, want one pricing get", reads, ops)
+	if len(reads.gets) != 1 || !hasGet(ops) || ops[0].RangeEnd != nil {
+		t.Fatalf("REST single-key delete: reads=%v ops=%v, want one single-key pricing get", reads, ops)
 	}
 	ops, reads = withDeleteReads([]service.Op{
 		{Type: service.OpDelete, Key: []byte("a"), RangeEnd: []byte("b")},
 	})
-	if len(reads) != 0 || hasGet(ops) {
+	if len(reads.gets) != 0 || hasGet(ops) {
 		t.Fatalf("range delete: reads=%v ops=%v, want no pricing get", reads, ops)
 	}
 }

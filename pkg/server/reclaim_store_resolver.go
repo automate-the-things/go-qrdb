@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package server
 
@@ -153,11 +152,11 @@ func (r *reclaimStoreResolver) ReclaimStore(_ context.Context, entry service.Rec
 // not another writer racing it. A guarded view here would refuse the
 // sweeper's own deletes.
 func (r *restServiceRegistry) resolveSharedStore(tenantID, db string) (*DatabaseServices, error) {
-	_, info, err := r.resolveTenant(tenantID)
+	isolation, info, err := r.resolveTenant(tenantID)
 	if err != nil {
 		return nil, err
 	}
-	return r.resolveShared(tenantID, db, info, managedRecord{})
+	return r.resolveShared(tenantID, db, isolation, info, managedRecord{})
 }
 
 // isNilShardLeader reports whether s is nil or a typed-nil pointer.

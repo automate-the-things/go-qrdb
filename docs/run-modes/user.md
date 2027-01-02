@@ -81,7 +81,9 @@ make build WITH_QRDB_FTS=1
 
 **Turn something off that is compiled in.** Config can narrow, never widen:
 `mvcc.enabled`, `watch.enabled` and `lease.enabled` can be set false in either
-mode.
+mode. A call to a service that is off is refused with a typed error that names
+the key; the server keeps using the engine itself. Locks need `lease` and
+`watch`, and are off when either is.
 
 ## What survives a restart
 
@@ -94,9 +96,9 @@ from the last revision it saw.
 
 ## Troubleshooting
 
-**"requires mode: raft" or "cluster operation not supported".** The feature
-needs a cluster: the etcd listener, membership or a snapshot. Rebalance and
-shard backup need one too. Move to raft mode — a single-node raft server is enough — or do without
+**"requires mode: raft".** The feature needs a cluster: the etcd listener, a
+cluster verb (membership, a snapshot, the topology) or rebalance. Shard backup
+needs one too. Move to raft mode — a single-node raft server is enough — or do without
 it.
 
 **A capability reports `false` and you do not know why.** Three possibilities:

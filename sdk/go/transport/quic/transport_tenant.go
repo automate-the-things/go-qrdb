@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package quic
 
@@ -26,6 +25,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/enrollconv"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/holderconv"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/placementsend"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/tenantconv"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/tenantinit"
 )
@@ -43,6 +43,12 @@ func (t *Transport) CreateTenant(ctx context.Context, req *transport.CreateTenan
 	}
 	if t.closed.Load() {
 		return nil, &transport.ClosedError{}
+	}
+
+	// A placement policy goes only to a server that lists
+	// serving-set-placement as active: another would drop it.
+	if err := placementsend.Require(ctx, req, t.Capabilities, permissionDeniedStatus); err != nil {
+		return nil, err
 	}
 
 	payload, err := proto.Marshal(enrollconv.TenantCreateRequest(req))
@@ -78,7 +84,7 @@ func (t *Transport) trustAnchorCall(ctx context.Context, method, op string, req 
 	}
 	respBytes, err := t.call(ctx, op, payload)
 	if err != nil {
-		return nil, &transport.RequestError{Method: method, Err: err}
+		return nil, err
 	}
 	if !decode {
 		return nil, nil
@@ -134,7 +140,7 @@ func (t *Transport) GetTenant(ctx context.Context, tenantID string) (*transport.
 
 	respBytes, err := t.call(ctx, "tenant.Get", payload)
 	if err != nil {
-		return nil, &transport.RequestError{Method: "GetTenant", Err: err}
+		return nil, err
 	}
 
 	var resp pb.TenantResponse
@@ -157,7 +163,7 @@ func (t *Transport) ListTenants(ctx context.Context, req *transport.ListTenantsR
 	}
 	respBytes, err := t.call(ctx, "tenant.List", payload)
 	if err != nil {
-		return nil, &transport.RequestError{Method: "ListTenants", Err: err}
+		return nil, err
 	}
 
 	var resp pb.TenantListResponse
@@ -188,7 +194,7 @@ func (t *Transport) ListDeletedTenants(ctx context.Context, req *transport.ListD
 	}
 	respBytes, err := t.call(ctx, "tenant.ListDeleted", payload)
 	if err != nil {
-		return nil, &transport.RequestError{Method: "ListDeletedTenants", Err: err}
+		return nil, err
 	}
 	var resp pb.TenantListDeletedResponse
 	if err := proto.Unmarshal(respBytes, &resp); err != nil {
@@ -205,7 +211,7 @@ func (t *Transport) ReconcileDeletedTenants(ctx context.Context) (*transport.Rec
 	}
 	respBytes, err := t.call(ctx, "tenant.ReconcileDeleted", nil)
 	if err != nil {
-		return nil, &transport.RequestError{Method: "ReconcileDeletedTenants", Err: err}
+		return nil, err
 	}
 	var resp pb.TenantReconcileDeletedResponse
 	if err := proto.Unmarshal(respBytes, &resp); err != nil {
@@ -228,7 +234,7 @@ func (t *Transport) DeleteTenant(ctx context.Context, tenantID string) error {
 
 	_, err = t.call(ctx, "tenant.Delete", payload)
 	if err != nil {
-		return &transport.RequestError{Method: "DeleteTenant", Err: err}
+		return err
 	}
 
 	return nil
@@ -247,7 +253,7 @@ func (t *Transport) UpdateTenant(ctx context.Context, req *transport.UpdateTenan
 
 	respBytes, err := t.call(ctx, "tenant.Update", payload)
 	if err != nil {
-		return nil, &transport.RequestError{Method: "UpdateTenant", Err: err}
+		return nil, err
 	}
 
 	var resp pb.TenantResponse
@@ -292,7 +298,7 @@ func (t *Transport) UpdateTenantQuotas(ctx context.Context, req *transport.Updat
 
 	respBytes, err := t.call(ctx, "tenant.UpdateQuotas", payload)
 	if err != nil {
-		return nil, &transport.RequestError{Method: "UpdateTenantQuotas", Err: err}
+		return nil, err
 	}
 
 	var resp pb.TenantResponse
@@ -332,7 +338,7 @@ func (t *Transport) UpdateTenantEntitlements(ctx context.Context, req *transport
 
 	respBytes, err := t.call(ctx, "tenant.UpdateEntitlements", payload)
 	if err != nil {
-		return nil, &transport.RequestError{Method: "UpdateTenantEntitlements", Err: err}
+		return nil, err
 	}
 
 	var resp pb.TenantResponse
@@ -373,13 +379,52 @@ func (t *Transport) GetTenantRegistration(ctx context.Context, tenantID string) 
 func (t *Transport) callRegistration(ctx context.Context, method, wireMethod string, payload []byte) (*transport.TenantRegistration, error) {
 	respBytes, err := t.call(ctx, wireMethod, payload)
 	if err != nil {
-		return nil, &transport.RequestError{Method: method, Err: err}
+		return nil, err
 	}
 	var resp pb.TenantRegistrationResponse
 	if err := proto.Unmarshal(respBytes, &resp); err != nil {
 		return nil, &transport.RequestError{Method: method, Err: err}
 	}
 	return &transport.TenantRegistration{TenantID: resp.GetTenantId(), Mode: resp.GetMode(), Effective: resp.GetEffective()}, nil
+}
+
+// SetTenantEnrollment sets the enrollment settings req names.
+func (t *Transport) SetTenantEnrollment(ctx context.Context, req *transport.SetTenantEnrollmentRequest) (*transport.TenantEnrollment, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	if req == nil {
+		return nil, &transport.RequestError{Method: "SetTenantEnrollment", Err: &transport.NilRequestError{}}
+	}
+	payload, err := proto.Marshal(&pb.TenantSetEnrollmentRequest{Id: req.TenantID, EkRequired: req.EKRequired})
+	if err != nil {
+		return nil, &transport.RequestError{Method: "SetTenantEnrollment", Err: err}
+	}
+	return t.callEnrollment(ctx, "SetTenantEnrollment", "tenant.SetEnrollment", payload)
+}
+
+// GetTenantEnrollment reads a tenant's enrollment settings.
+func (t *Transport) GetTenantEnrollment(ctx context.Context, tenantID string) (*transport.TenantEnrollment, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	payload, err := proto.Marshal(&pb.TenantGetEnrollmentRequest{Id: tenantID})
+	if err != nil {
+		return nil, &transport.RequestError{Method: "GetTenantEnrollment", Err: err}
+	}
+	return t.callEnrollment(ctx, "GetTenantEnrollment", "tenant.GetEnrollment", payload)
+}
+
+func (t *Transport) callEnrollment(ctx context.Context, method, wireMethod string, payload []byte) (*transport.TenantEnrollment, error) {
+	respBytes, err := t.call(ctx, wireMethod, payload)
+	if err != nil {
+		return nil, err
+	}
+	var resp pb.TenantEnrollmentResponse
+	if err := proto.Unmarshal(respBytes, &resp); err != nil {
+		return nil, &transport.RequestError{Method: method, Err: err}
+	}
+	return tenantconv.ToTenantEnrollment(&resp), nil
 }
 
 // ---------------------------------------------------------------------------
@@ -532,7 +577,7 @@ func (t *Transport) tenantBarrierInitRound(ctx context.Context, req *transport.T
 	}
 	beginBytes, err := t.call(ctx, "tenant.BarrierInitBegin", beginPayload)
 	if err != nil {
-		return nil, &transport.RequestError{Method: "TenantBarrierInit", Err: err}
+		return nil, err
 	}
 	var begin quicTenantBarrierInitBeginResponse
 	if err := json.Unmarshal(beginBytes, &begin); err != nil {
@@ -568,7 +613,7 @@ func (t *Transport) tenantBarrierInitRound(ctx context.Context, req *transport.T
 
 	respBytes, err := t.call(ctx, "tenant.BarrierInitComplete", payload)
 	if err != nil {
-		return nil, &transport.RequestError{Method: "TenantBarrierInit", Err: err}
+		return nil, err
 	}
 
 	// Empty body means none/passphrase strategy — return a minimal response
@@ -645,7 +690,7 @@ func (t *Transport) tenantBarrierSignedInitCall(ctx context.Context, method, msg
 	}
 	respBytes, err := t.call(ctx, msgType, payload)
 	if err != nil {
-		return &transport.RequestError{Method: method, Err: err}
+		return err
 	}
 	if err := json.Unmarshal(respBytes, out); err != nil {
 		return &transport.RequestError{Method: method, Err: err}
@@ -675,7 +720,7 @@ func (t *Transport) TenantBarrierUnseal(ctx context.Context, req *transport.Tena
 	}
 
 	if _, err := t.call(ctx, "tenant.BarrierUnseal", payload); err != nil {
-		return &transport.RequestError{Method: "TenantBarrierUnseal", Err: err}
+		return err
 	}
 	return nil
 }
@@ -696,7 +741,7 @@ func (t *Transport) TenantBarrierSeal(ctx context.Context, req *transport.Tenant
 	}
 
 	if _, err := t.call(ctx, "tenant.BarrierSeal", payload); err != nil {
-		return &transport.RequestError{Method: "TenantBarrierSeal", Err: err}
+		return err
 	}
 	return nil
 }
@@ -719,7 +764,7 @@ func (t *Transport) TenantBarrierStatus(ctx context.Context, req *transport.Tena
 
 	respBytes, err := t.call(ctx, "tenant.BarrierStatus", payload)
 	if err != nil {
-		return nil, &transport.RequestError{Method: "TenantBarrierStatus", Err: err}
+		return nil, err
 	}
 
 	var wire quicTenantBarrierStatusResponse

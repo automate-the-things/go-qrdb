@@ -1,30 +1,32 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package middleware
 
 import (
 	"context"
 
+	"github.com/jeremyhahn/go-qrdb/internal/mcptool"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 )
 
-// AuthorizeMCP checks whether the authenticated caller in ctx may invoke the
-// named MCP tool. Per-tool permissions come from the MCPToolRegistry the MCP
-// server populates at tool-registration time — the single source of truth
-// that replaced the old static mcpPermissions table. MCP is DEFAULT-DENY:
+// AuthorizeMCP admits the call of the named MCP tool by the caller in ctx. It
+// only translates the tool into a Call; Admit decides it.
+//
+// Per-tool permissions come from the MCPToolRegistry the MCP server populates
+// at tool-registration time — the single source of truth that replaced the
+// old static mcpPermissions table. MCP is DEFAULT-DENY:
 // the MCP surface is a privileged agent interface exposing the full
 // administrative API, so a tool with no registered permission (or a nil
 // registry) is denied rather than left open. A new tool becomes callable
@@ -41,27 +43,29 @@ import (
 // arguments name re-checks there itself (AuthorizeTenantTarget).
 //
 // A tool declared public (MCPToolRegistry.RegisterPublic) is admitted with no
-// identity and no authorization, as REST admits a public route. A tool
-// carrying identity:public that was not declared public admits any
-// authenticated identity (authenticatedOnly).
+// identity and no authorization, as REST admits a public route, throttled by
+// the caller's source address. A tool carrying identity:public that was not
+// declared public admits any authenticated identity (authenticatedOnly).
+//
+// The call's method is the full gRPC method name of a tool derived from a
+// module method, so a method rate-limit rule throttles it. Any other tool has
+// no such name: its audit record names the tool, which no method rule can.
 func (m *AuthMiddleware) AuthorizeMCP(ctx context.Context, tools *MCPToolRegistry, toolName string) error {
+	tool := mcptool.FromContext(ctx)
+	call := Call{Method: tool.Method, Transport: TransportMCP}
+	if call.Method == "" {
+		call.Method = toolName
+	}
 	if tools.IsPublic(toolName) {
-		return nil
+		call.Public = true
+		call.Permission = tool.PublicPolicy
+		call.Source, _ = auth.RemoteAddrFromContext(ctx)
+	} else if perm, ok := tools.Lookup(toolName); ok {
+		// A tool with no registration keeps an empty permission, which
+		// Admit refuses.
+		call.Permission = authenticatedOnly(perm)
 	}
-	identity := auth.IdentityFromContext(ctx)
-	if identity == nil {
-		return &auth.AuthError{Code: "unauthenticated", Message: "mcp: no authenticated identity"}
-	}
-
-	perm, ok := tools.Lookup(toolName)
-	if !ok {
-		return &auth.AuthError{
-			Code:    "unauthorized",
-			Message: "mcp: tool not permitted (no permission registration): " + toolName,
-		}
-	}
-
-	return m.authorize(ctx, identity, authenticatedOnly(perm))
+	return m.Admit(ctx, call)
 }
 
 // MCPToolVisible reports whether the caller in ctx may call the named tool,

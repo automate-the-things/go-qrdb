@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package main
 
@@ -225,4 +224,32 @@ func TestResolveMemberIdentities_MultiNodeSelfMismatchRefused(t *testing.T) {
 	var mismatch *cluster.MemberIdentityMismatchError
 	require.ErrorAs(t, err, &mismatch)
 	require.Equal(t, uint64(1), mismatch.ReplicaID)
+}
+
+// A node that joined starts with the members the signing member named with its
+// certificate; what --member-identities names stands beside them.
+func TestResolveMemberIdentities_JoinedNodeNeedsNoList(t *testing.T) {
+	bundle, err := generateCATLS()
+	require.NoError(t, err)
+	self, err := cluster.MemberIdentityFromPEM(bundle.CertPEM)
+	require.NoError(t, err)
+	peerThree := "spki:" + strings.Repeat("3c", 32)
+	f := multiNodeIdentityFlags(t, nil)
+	members := filepath.Join(f.dataDir, "join-members")
+	require.NoError(t, os.WriteFile(members, []byte("2="+peerTwoIdentity+"\n3="+peerThree+"\n"), 0o600))
+
+	ids, err := resolveMemberIdentities(f, bundle)
+	require.NoError(t, err)
+	require.Equal(t, map[uint64]string{1: self, 2: peerTwoIdentity, 3: peerThree}, ids)
+
+	named := "spki:" + strings.Repeat("4d", 32)
+	f.memberIdentities = []string{"2=" + named}
+	ids, err = resolveMemberIdentities(f, bundle)
+	require.NoError(t, err)
+	require.Equal(t, map[uint64]string{1: self, 2: named, 3: peerThree}, ids)
+
+	require.NoError(t, os.WriteFile(members, []byte("2=not-an-identity\n"), 0o600))
+	_, err = resolveMemberIdentities(f, bundle)
+	var formatErr *cluster.MemberIdentityFormatError
+	require.ErrorAs(t, err, &formatErr)
 }

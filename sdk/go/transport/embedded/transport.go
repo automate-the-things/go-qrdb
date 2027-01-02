@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package embedded implements the in-process transport for the QRDB SDK.
 // It wraps the service layer interfaces directly, bypassing network
@@ -35,6 +34,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/cert"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
+	"github.com/jeremyhahn/go-qrdb/pkg/enrollpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/group"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
@@ -114,11 +114,13 @@ type Transport struct {
 	// registration is the public Register verb and the node default
 	// registration mode; nil reports invite_only.
 	registration service.RegistrationServicer
-	onboarding   service.TenantOnboardingServicer
-	placement    placementpolicy.Servicer
-	dbSvc        service.DatabaseServicer
-	barrierSvc   service.BarrierServicer
-	pinBackend   pin.PINBackend
+	// enrollment holds the tenants' enrollment settings.
+	enrollment *enrollpolicy.Service
+	onboarding service.TenantOnboardingServicer
+	placement  placementpolicy.Servicer
+	dbSvc      service.DatabaseServicer
+	barrierSvc service.BarrierServicer
+	pinBackend pin.PINBackend
 
 	// holderActLimiter throttles a share holder's claim begin and complete
 	// made with no identity on the context; see WithHolderActLimiter.
@@ -391,6 +393,14 @@ func WithInvitations(svc service.InvitationServicer) Option {
 	}
 }
 
+// WithTenantEnrollment installs the tenants' enrollment settings, which
+// SetTenantEnrollment and GetTenantEnrollment serve.
+func WithTenantEnrollment(svc *enrollpolicy.Service) Option {
+	return func(t *Transport) {
+		t.enrollment = svc
+	}
+}
+
 // WithRegistration installs the account registration service: the public
 // Register verb and the node default GetTenantRegistrationMode reports.
 func WithRegistration(svc service.RegistrationServicer) Option {
@@ -468,7 +478,7 @@ func New(kvSvc service.KVServicer, adminSvc service.AdminServicer, opts ...Optio
 		// go-qrdb's own mtls verifier (#1803); fido2, piv and pkcs11 have
 		// none until the embedding host registers one via WithFactorVerifier.
 		factorVerifiers: map[transport.FactorType]FactorVerifier{
-			transport.FactorTypeMTLS: mtlsFactorVerifier{},
+			transport.FactorTypeMTLS: NewMTLSFactorVerifier(),
 		},
 	}
 	for _, opt := range opts {
@@ -672,6 +682,7 @@ var requestHandlers = map[string]requestHandler{
 	"TenantDEKListKeys":                  dekRequestHandler("TenantDEKListKeys", (*Transport).TenantDEKListKeys),
 	"TenantDEKDisableKey":                dekRequestHandler("TenantDEKDisableKey", (*Transport).TenantDEKDisableKey),
 	"TenantDEKDestroyKey":                dekRequestHandler("TenantDEKDestroyKey", (*Transport).TenantDEKDestroyKey),
+	"TenantDEKRewrapKey":                 dekRequestHandler("TenantDEKRewrapKey", (*Transport).TenantDEKRewrapKey),
 	"BarrierInitialize":                  handleBarrierInitialize,
 	"BarrierUnseal":                      handleBarrierUnseal,
 	"BarrierSeal":                        handleBarrierSeal,
@@ -704,6 +715,7 @@ var requestHandlers = map[string]requestHandler{
 	"IndexDrop":                          handleIndexDrop,
 	"IndexQuery":                         handleIndexQuery,
 	"IndexScan":                          handleIndexScan,
+	"IndexPage":                          handleIndexPage,
 	"IndexList":                          handleIndexList,
 }
 
@@ -1352,6 +1364,9 @@ func (t *Transport) StartShard(ctx context.Context, req *transport.StartShardReq
 		Join:      req.Join,
 	}
 	if err := t.adminSvc.StartShard(ctx, svcReq); err != nil {
+		if refusal := standaloneRefusal(err); refusal != nil {
+			return refusal
+		}
 		return &transport.ShardStartError{ShardID: req.ShardID, Err: err}
 	}
 	return nil
@@ -1368,6 +1383,9 @@ func (t *Transport) StopShard(ctx context.Context, shardID uint64) error {
 		return err
 	}
 	if err := t.adminSvc.StopShard(ctx, shardID); err != nil {
+		if refusal := standaloneRefusal(err); refusal != nil {
+			return refusal
+		}
 		return &transport.ShardStopError{ShardID: shardID, Err: err}
 	}
 	return nil
@@ -1385,6 +1403,9 @@ func (t *Transport) GetShardState(ctx context.Context, shardID uint64) (*transpo
 	}
 	resp, err := t.adminSvc.GetShardState(ctx, shardID)
 	if err != nil {
+		if refusal := standaloneRefusal(err); refusal != nil {
+			return nil, refusal
+		}
 		return nil, &transport.ShardStateError{ShardID: shardID, Err: err}
 	}
 	return &transport.ShardStateResponse{
@@ -1408,6 +1429,9 @@ func (t *Transport) GetTopology(ctx context.Context) (*transport.TopologyRespons
 	}
 	resp, err := t.adminSvc.GetTopology(ctx)
 	if err != nil {
+		if refusal := standaloneRefusal(err); refusal != nil {
+			return nil, refusal
+		}
 		return nil, &transport.TopologyError{Err: err}
 	}
 	shards := make([]transport.ShardInfo, len(resp.Shards))

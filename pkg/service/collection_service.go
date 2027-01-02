@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package service
 
@@ -32,6 +31,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
 )
 
@@ -110,13 +110,15 @@ type CollectionDropMeter interface {
 // document ID generation.
 type CollectionService struct {
 	kvSvc         kvService
-	indexSvc      indexService                 // optional; nil when indexes are not available
-	idGens        sync.Map                     // map[string]dao.IDGenerator keyed by collectionIDGenKey
-	dbCodecLookup func(database string) string // optional; returns per-database default codec name
-	quotaChecker  quota.Checker                // optional; nil skips quota enforcement
-	seqSvc        SequenceServicer             // optional; see WithSequenceService
-	journal       CollectionWorkJournal        // optional; see WithWorkJournal
-	now           func() time.Time             // lifecycle-state clock; time.Now outside tests
+	indexSvc      indexService                                 // optional; nil when indexes are not available
+	idGens        sync.Map                                     // map[string]dao.IDGenerator keyed by collectionIDGenKey
+	dbCodecLookup func(database string) string                 // optional; returns per-database default codec name
+	quotaChecker  quota.Checker                                // optional; nil skips quota enforcement
+	quotaUsage    QuotaUsageRecorder                           // optional; see WithCollectionQuotaUsage
+	countHeld     func(context.Context, string) (int64, error) // optional; see WithCollectionQuotaUsage
+	seqSvc        SequenceServicer                             // optional; see WithSequenceService
+	journal       CollectionWorkJournal                        // optional; see WithWorkJournal
+	now           func() time.Time                             // lifecycle-state clock; time.Now outside tests
 }
 
 // kvService is the minimal KV interface needed by CollectionService.
@@ -207,6 +209,9 @@ const metadataCASMaxAttempts = 8
 // CollectionDocumentConflictError instead of an unbounded spin.
 const upsertMaxAttempts = 8
 
+// collectionReleaseTimeout bounds giving a collection's quota slot back.
+const collectionReleaseTimeout = 5 * time.Second
+
 // NewCollectionService creates a new CollectionService backed by the
 // given KV service for storage.
 func NewCollectionService(kvSvc kvService) *CollectionService {
@@ -240,6 +245,56 @@ func (s *CollectionService) WithDatabaseCodecLookup(fn func(database string) str
 func (s *CollectionService) WithCollectionQuotaChecker(checker quota.Checker) *CollectionService {
 	s.quotaChecker = checker
 	return s
+}
+
+// WithCollectionQuotaUsage meters collections against the tenant's limit: a
+// create reserves its slot in the swap of the tenant record, and the removal
+// of the metadata -- by a drop, an unwound create or the sweeper -- gives it
+// back. count, when non-nil, returns how many collections a tenant holds
+// across all its databases, so one created before it was metered holds its
+// slot. A nil rec disables metering.
+func (s *CollectionService) WithCollectionQuotaUsage(rec QuotaUsageRecorder, count func(ctx context.Context, tenantID string) (int64, error)) *CollectionService {
+	s.quotaUsage = rec
+	s.countHeld = count
+	return s
+}
+
+// countCollections raises tenantID's usage to the collections it holds.
+func (s *CollectionService) countCollections(ctx context.Context, tenantID string) error {
+	counter, ok := s.quotaUsage.(quotaUsageCounter)
+	if !ok || s.countHeld == nil {
+		return nil
+	}
+	return counter.CountQuotaUsage(ctx, tenantID, quota.ResourceCollections, func(ctx context.Context) (int64, error) {
+		return s.countHeld(ctx, tenantID)
+	})
+}
+
+// reserveCollection takes one collection from the caller's quota, or refuses
+// with *quota.ExceededError. The system tenant has no usage record.
+func (s *CollectionService) reserveCollection(ctx context.Context) error {
+	tenantID := tenant.FromContext(ctx)
+	if s.quotaUsage == nil || tenantid.IsSystem(tenantID) {
+		return nil
+	}
+	_, err := s.quotaUsage.IncrementQuotaUsage(ctx, tenantID, quota.ResourceCollections, 1)
+	if exceeded, ok := errors.AsType[*tenant.QuotaExceededError](err); ok {
+		return &quota.ExceededError{TenantID: tenantID, Resource: quota.ResourceCollections, Current: exceeded.Current, Limit: exceeded.Limit}
+	}
+	return err
+}
+
+// releaseCollection gives one collection back. It outlives the caller's
+// cancellation; a recorder error leaves an over-count, as a database drop's
+// release does.
+func (s *CollectionService) releaseCollection(ctx context.Context) {
+	tenantID := tenant.FromContext(ctx)
+	if s.quotaUsage == nil || tenantid.IsSystem(tenantID) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), collectionReleaseTimeout)
+	defer cancel()
+	_, _ = s.quotaUsage.DecrementQuotaUsage(ctx, tenantID, quota.ResourceCollections, 1)
 }
 
 // WithSequenceService routes IDStrategyIncrement document ID generation
@@ -361,8 +416,12 @@ func (s *CollectionService) CreateCollection(ctx context.Context, req *CreateCol
 		return nil, err
 	}
 
-	if s.quotaChecker != nil {
-		tenantID := tenant.FromContext(ctx)
+	// The system tenant has no tenant record, so no limit to look up. Any other
+	// tenant whose limit cannot be read is refused.
+	if tenantID := tenant.FromContext(ctx); s.quotaChecker != nil && !tenantid.IsSystem(tenantID) {
+		if err := s.countCollections(ctx, tenantID); err != nil {
+			return nil, err
+		}
 		if err := s.quotaChecker.Check(ctx, tenantID, quota.ResourceCollections); err != nil {
 			return nil, err
 		}
@@ -415,15 +474,23 @@ func (s *CollectionService) CreateCollection(ctx context.Context, req *CreateCol
 		return nil, &CollectionMetadataError{Op: "marshal", Err: err}
 	}
 
+	if err := s.reserveCollection(ctx); err != nil {
+		return nil, err
+	}
 	if err := s.recordWork(ctx, req.Database, req.Name); err != nil {
+		s.releaseCollection(ctx)
 		return nil, err
 	}
 	metaKey := collectionMetadataKey(req.Database, req.Name)
 	stored, err := s.kvSvc.PutIfAbsent(ctx, metaKey, data)
 	if err != nil {
+		// A write that landed although it reported an error is counted by
+		// the next create.
+		s.releaseCollection(ctx)
 		return nil, &CollectionMetadataError{Op: "save", Err: err}
 	}
 	if !stored {
+		s.releaseCollection(ctx)
 		return nil, &CollectionAlreadyExistsError{
 			Database:   req.Database,
 			Collection: req.Name,
@@ -741,6 +808,12 @@ func (s *CollectionService) teardownCollection(ctx context.Context, info *Collec
 		}
 	}
 
+	// Counted while the record is still there, so the release below moves a
+	// counter that never saw this collection. The teardown does not depend on
+	// it: a count missed here is taken by the next create.
+	if tenantID := tenant.FromContext(ctx); !tenantid.IsSystem(tenantID) {
+		_ = s.countCollections(ctx, tenantID)
+	}
 	metaKey := collectionMetadataKey(info.Database, info.Name)
 	deleted, err := s.kvSvc.CompareAndDelete(ctx, metaKey, raw)
 	if err != nil {
@@ -750,6 +823,8 @@ func (s *CollectionService) teardownCollection(ctx context.Context, info *Collec
 		return freed, &CollectionStateConflictError{Database: info.Database, Collection: info.Name, Op: "teardown"}
 	}
 
+	// Whoever deleted the record releases its slot, so it is released once.
+	s.releaseCollection(ctx)
 	s.idGens.Delete(collectionIDGenKey(info))
 	return freed, nil
 }
@@ -1277,7 +1352,9 @@ func (s *CollectionService) InsertDocument(ctx context.Context, req *InsertDocum
 	return resp, nil
 }
 
-// GetDocument retrieves a document by ID from an ACTIVE collection.
+// GetDocument retrieves a document by ID from an ACTIVE collection. An absent
+// document is CollectionDocumentNotFoundError; a read that failed is returned
+// as that failure (see documentReadError).
 func (s *CollectionService) GetDocument(ctx context.Context, req *GetDocumentRequest) (*GetDocumentResponse, error) {
 	if err := validateCollectionRequest(req.Database, req.Collection); err != nil {
 		return nil, err
@@ -1300,12 +1377,8 @@ func (s *CollectionService) GetDocument(ctx context.Context, req *GetDocumentReq
 	} else {
 		data, err = s.kvSvc.Get(ctx, docKey)
 	}
-	if err != nil || data == nil {
-		return nil, &CollectionDocumentNotFoundError{
-			Database:   req.Database,
-			Collection: req.Collection,
-			ID:         req.ID,
-		}
+	if err := documentReadError(req.Database, req.Collection, req.ID, data, err); err != nil {
+		return nil, err
 	}
 
 	var entity dao.DynamicEntity
@@ -1344,12 +1417,8 @@ func (s *CollectionService) UpdateDocument(ctx context.Context, req *UpdateDocum
 	// Verify document exists.
 	docKey := collectionDocumentKey(info, req.ID)
 	existing, err := s.kvSvc.Get(ctx, docKey)
-	if err != nil || existing == nil {
-		return nil, &CollectionDocumentNotFoundError{
-			Database:   req.Database,
-			Collection: req.Collection,
-			ID:         req.ID,
-		}
+	if err := documentReadError(req.Database, req.Collection, req.ID, existing, err); err != nil {
+		return nil, err
 	}
 
 	// The document's identity comes from the request, never from the body:
@@ -1540,12 +1609,8 @@ func (s *CollectionService) DeleteDocument(ctx context.Context, req *DeleteDocum
 	}
 	docKey := collectionDocumentKey(info, req.ID)
 	existing, err := s.kvSvc.Get(ctx, docKey)
-	if err != nil || existing == nil {
-		return nil, &CollectionDocumentNotFoundError{
-			Database:   req.Database,
-			Collection: req.Collection,
-			ID:         req.ID,
-		}
+	if err := documentReadError(req.Database, req.Collection, req.ID, existing, err); err != nil {
+		return nil, err
 	}
 
 	if req.IfRevision != "" {
@@ -2172,9 +2237,7 @@ func (s *CollectionService) reserveExplicitDocumentID(ctx context.Context, info 
 // only charge every re-insert again.
 //
 // A write that FAILS is never read as an absent document: the error is
-// returned and the insert fails. This is deliberately stricter than
-// GetDocument, which treats any read failure as not-found because on a read
-// path there is nothing to destroy.
+// returned and the insert fails.
 func (s *CollectionService) storeNewDocument(ctx context.Context, info *CollectionInfo, req *InsertDocumentRequest, docKey string, docData []byte, id uint64, explicit bool, c dao.Codec[map[string]any]) (*InsertDocumentResponse, error) {
 	if !mayOverwrite(info.IDStrategy, explicit) {
 		stored, err := s.kvSvc.PutIfAbsent(ctx, docKey, docData)
@@ -2227,7 +2290,13 @@ func collectionIDGenKey(info *CollectionInfo) string {
 // SequenceServicer is configured, IDStrategyIncrement falls back to the
 // legacy process-local generator from getOrCreateIDGen -- see that
 // function's doc comment for why that fallback can produce duplicate IDs.
-func (s *CollectionService) nextDocumentID(ctx context.Context, info *CollectionInfo, entity dao.Entity) (uint64, error) {
+//
+// IDStrategyFieldHash needs the hash field: a document without it has no
+// natural key and is refused, because the generator answers 0 for it and every
+// such document would overwrite the last. A null value is present and hashes
+// like any other. Zero is never a document ID, so a hash that comes out as 0
+// is refused as well.
+func (s *CollectionService) nextDocumentID(ctx context.Context, info *CollectionInfo, entity *dao.DynamicEntity) (uint64, error) {
 	if info.IDStrategy == IDStrategyIncrement && s.seqSvc != nil {
 		id, _, err := s.seqSvc.Allocate(ctx, info.Database, collectionSequenceName(info), 1)
 		if err != nil {
@@ -2235,7 +2304,18 @@ func (s *CollectionService) nextDocumentID(ctx context.Context, info *Collection
 		}
 		return id, nil
 	}
-	return s.getOrCreateIDGen(info).NextID(entity), nil
+	if info.IDStrategy == IDStrategyFieldHash {
+		if _, ok := entity.Fields[info.FieldHash]; !ok {
+			return 0, &CollectionMissingFieldHashError{
+				reason: "the document has no " + strconv.Quote(info.FieldHash) + " field to derive its ID from",
+			}
+		}
+	}
+	id := s.getOrCreateIDGen(info).NextID(entity)
+	if id == 0 {
+		return 0, &CollectionInvalidDocumentIDError{}
+	}
+	return id, nil
 }
 
 // getOrCreateIDGen returns the cached ID generator for a collection,
@@ -2333,6 +2413,22 @@ func inferSQLType(v interface{}) string {
 	}
 }
 
+// documentReadError judges the outcome of reading one document's key: nil when
+// the document was read, CollectionDocumentNotFoundError when the store
+// answered that the key is absent, and otherwise the failure with its cause. A
+// read that failed says nothing about whether the document exists, so it is
+// never reported as not-found: a caller that acts on "absent" would write or
+// give up on the strength of an outage.
+func documentReadError(database, collection string, id uint64, data []byte, err error) error {
+	if err != nil && !isKeyNotFound(err) {
+		return &CollectionMetadataError{Op: "read-document", Err: err}
+	}
+	if err != nil || data == nil {
+		return &CollectionDocumentNotFoundError{Database: database, Collection: collection, ID: id}
+	}
+	return nil
+}
+
 // validateCollectionRequest validates that database and collection names
 // are non-empty.
 func validateCollectionRequest(database, name string) error {
@@ -2353,6 +2449,13 @@ func validateIDStrategy(strategy, fieldHash string) error {
 	case IDStrategyFieldHash:
 		if fieldHash == "" {
 			return &CollectionMissingFieldHashError{}
+		}
+		if fieldHash == DocumentIDField {
+			// The identity is never part of the hashed fields (see
+			// documentFields), so no document could be given an ID.
+			return &CollectionMissingFieldHashError{
+				reason: strconv.Quote(fieldHash) + " is the document's identity and cannot be the hash field",
+			}
 		}
 		return nil
 	default:

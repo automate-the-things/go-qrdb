@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package seal
 
@@ -125,6 +124,7 @@ func reserveTestVolumeTenant(t *testing.T, reg *BarrierRegistry, tenantID string
 // TestDestroyTenant_RemovesTheRecordsThatWouldRestoreIt is the test that
 // separates DestroyTenant from UnregisterTenant.
 func TestDestroyTenant_RemovesTheRecordsThatWouldRestoreIt(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	reg, _ := newPooledTestRegistry(t)
 	allocator, _ := reg.volumeResources()
@@ -169,6 +169,7 @@ func TestDestroyTenant_RemovesTheRecordsThatWouldRestoreIt(t *testing.T) {
 // interrupted one must finish rather than fail, which is what makes
 // DeleteTenant re-issuable.
 func TestDestroyTenant_IsIdempotent(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	reg, _ := newPooledTestRegistry(t)
 
@@ -188,6 +189,7 @@ func TestDestroyTenant_IsIdempotent(t *testing.T) {
 
 // TestDestroyTenant_EmptyIDIsRefused guards against a destroy with no scope.
 func TestDestroyTenant_EmptyIDIsRefused(t *testing.T) {
+	parallelUnderFIPS(t)
 	reg, _ := newPooledTestRegistry(t)
 	if err := reg.DestroyTenant(context.Background(), ""); !errors.Is(err, ErrEmptyTenantID) {
 		t.Errorf("DestroyTenant(\"\") = %v, want ErrEmptyTenantID", err)
@@ -198,6 +200,7 @@ func TestDestroyTenant_EmptyIDIsRefused(t *testing.T) {
 // tenant registered with an explicit in-memory backend has no dedicated
 // directory, so the filesystem step is skipped rather than guessed at.
 func TestDestroyTenant_KeyspaceModeTenantHasNoDataRoot(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	reg, _ := newPooledTestRegistry(t)
 	allocator, _ := reg.volumeResources()
@@ -227,6 +230,7 @@ func TestDestroyTenant_KeyspaceModeTenantHasNoDataRoot(t *testing.T) {
 // deleting such a tenant, the opposite of D9's own ruling ("the tenant is
 // deleted and re-created").
 func TestDestroyTenant_InterimShapedRecordIsCleanedUpNotRefused(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	poolRoot := t.TempDir()
 
@@ -295,6 +299,7 @@ func TestDestroyTenant_InterimShapedRecordIsCleanedUpNotRefused(t *testing.T) {
 
 // TestDestroyTenant_LeavesOtherTenantsAlone: the destroy is scoped.
 func TestDestroyTenant_LeavesOtherTenantsAlone(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	reg, _ := newPooledTestRegistry(t)
 	allocator, _ := reg.volumeResources()
@@ -375,6 +380,7 @@ func TestDestroyTenantErrors_NameWhatFailed(t *testing.T) {
 // destroy issued on a follower would remove the records and leave the
 // directory.
 func TestDestroyTenant_RecoversTheDataRootFromThePersistedRecord(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	reg, _ := newPooledTestRegistry(t)
 

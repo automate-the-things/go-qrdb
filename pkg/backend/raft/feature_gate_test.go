@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 //go:build !integration
 
@@ -109,6 +108,27 @@ func TestHostAdapter_FeatureEnabledAsksTheGate(t *testing.T) {
 func TestHostAdapter_FeatureEnabledWithoutAGateOrHost(t *testing.T) {
 	a := NewWithInner(nil, &mockQuicraftHost{})
 	assert.True(t, a.FeatureEnabled(1, featuregate.GuardedWrites))
+}
+
+// AwaitFeature waits on the gate; an adapter without one answers at once.
+func TestHostAdapter_AwaitFeature(t *testing.T) {
+	gate := gateOver(t, groups{1: {ConfigChangeID: 1, Replicas: map[uint64]string{1: "n1", 2: "n2"}}})
+	gated := NewWithInner(nil, &mockQuicraftHost{})
+	WithFeatureGate(gate)(gated)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	active, err := gated.AwaitFeature(ctx, featuregate.GuardedWrites)
+	require.ErrorIs(t, err, context.Canceled, "nothing is known of node 2: the activation is pending")
+	assert.False(t, active)
+
+	require.NoError(t, gate.CheckActivated(context.Background(), guardedWritesActivatedKV{}))
+	active, err = gated.AwaitFeature(ctx, featuregate.GuardedWrites)
+	require.NoError(t, err)
+	assert.True(t, active)
+
+	active, err = NewWithInner(nil, &mockQuicraftHost{}).AwaitFeature(ctx, featuregate.GuardedWrites)
+	require.NoError(t, err)
+	assert.True(t, active)
 }
 
 // A host with no transport needs no gate: NewFeatureGate returns none and
@@ -265,7 +285,7 @@ func TestHostAdapter_AdmitReplica(t *testing.T) {
 
 func TestHostAdapter_AdmitReplicaAt(t *testing.T) {
 	ungated := NewWithInner(nil, &mockQuicraftHost{})
-	id, err := ungated.AdmitReplicaAt(7, "old:1")
+	id, err := ungated.AdmitReplicaAt(context.Background(), 7, "old:1")
 	require.NoError(t, err)
 	assert.Zero(t, id)
 
@@ -277,21 +297,27 @@ func TestHostAdapter_AdmitReplicaAt(t *testing.T) {
 	WithFeatureGate(gate)(a)
 
 	for _, shard := range []uint64{1, 7} {
-		wantID, wantErr := gate.AdmitReplicaAt(shard, "n1")
+		wantID, wantErr := gate.AdmitReplicaAt(context.Background(), shard, "n1")
 		require.NoError(t, wantErr)
-		id, err = a.AdmitReplicaAt(shard, "n1")
+		id, err = a.AdmitReplicaAt(context.Background(), shard, "n1")
 		require.NoError(t, err)
 		assert.Equal(t, wantID, id, "shard %d", shard)
 	}
 
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	id, err = a.AdmitReplicaAt(ended, 7, "n1")
+	require.ErrorIs(t, err, context.Canceled, "the adapter passes its caller's context")
+	assert.Zero(t, id)
+
 	var unannounced *featuregate.UnannouncedCandidateError
-	id, err = a.AdmitReplicaAt(7, "old:1")
+	id, err = a.AdmitReplicaAt(context.Background(), 7, "old:1")
 	require.ErrorAs(t, err, &unannounced)
 	assert.Equal(t, "old:1", unannounced.Address)
 	assert.Zero(t, id)
 
 	var refused *featuregate.UnsupportedReplicaError
-	id, err = a.AdmitReplicaAt(7, "old:2")
+	id, err = a.AdmitReplicaAt(context.Background(), 7, "old:2")
 	require.ErrorAs(t, err, &refused)
 	assert.Equal(t, "old:2", refused.Address)
 	assert.Zero(t, id)

@@ -1,10 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package volume implements the VolumeProvider seam for named volume pools:
 // the Provider/Volume/Registry contract a node's configuration composes
@@ -56,6 +61,18 @@ type Provider interface {
 	// already-open volume returns the existing Volume rather than erroring
 	// or opening a second one.
 	Open(ctx context.Context, spec Spec) (Volume, error)
+}
+
+// CipherReporter is an optional Provider interface: a provider whose volumes
+// are encrypted names the cipher that encrypts a pool's volume on this node.
+// A Lockable provider that does not implement it is reported as encrypted with
+// an unknown cipher, never with an assumed one.
+type CipherReporter interface {
+	// VolumeCipher returns the name of the cipher that encrypts pool's volume
+	// on this node, with its key length and mode, e.g. "AES-256-XTS". It reads
+	// the volume as it is now, locked or not. Empty means the provider cannot
+	// tell. It never returns key material.
+	VolumeCipher(ctx context.Context, pool string) (string, error)
 }
 
 // Volume is an opened pool volume on this node.

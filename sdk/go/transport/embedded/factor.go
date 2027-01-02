@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package embedded
 
@@ -104,6 +103,19 @@ func verifyFactor(ctx context.Context, tenantID string, v FactorVerifier, factor
 // different one is refused, so an mtls login never rests on an
 // out-of-band assumption.
 type mtlsFactorVerifier struct{}
+
+// NewMTLSFactorVerifier returns go-qrdb's built-in verifier for mtls factors,
+// the one the embedded transport registers when the host registers none. A
+// host that adds its own rule to an mtls login wraps it and registers the
+// wrapper with node.WithLoginFactorVerifier (WithFactorVerifier on a bare
+// transport), which replaces the built-in one: a wrapper that does not call
+// Verify on it drops the proof of possession.
+//
+// Verify succeeds when the connection's verified peer certificate is the
+// enrolled one, or a renewal with the same key pair. It refuses with a
+// *MTLSProofError, or a *auth.FactorRevokedError for a revoked factor. It
+// implements neither FactorChallenger nor TenantFactorVerifier.
+func NewMTLSFactorVerifier() FactorVerifier { return mtlsFactorVerifier{} }
 
 // Type returns transport.FactorTypeMTLS.
 func (mtlsFactorVerifier) Type() transport.FactorType { return transport.FactorTypeMTLS }

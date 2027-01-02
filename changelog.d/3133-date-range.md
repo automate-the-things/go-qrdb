@@ -1,0 +1,4 @@
+Changed:
+
+- **SQL dates of the years 1000 to 9999 are read back as they were written (#3133).** `DATE`, `DATETIME` and `TIMESTAMP` values are stored as microseconds since the Unix epoch. Until now they were stored as nanoseconds, so a date before 1677 or after 2262 came back as another date. A table written by an earlier release is not migrated: it is refused, and has to be dropped and created again.
+- **`CREATE TABLE` waits while a new cluster activates the date format (#3133).** It waits for at most 30 seconds. If the activation takes longer, the statement stores nothing and fails with an error to retry (MySQL 1213, SQLSTATE 40001, REST 503, gRPC `UNAVAILABLE`). In a cluster with a member of the previous release there is no wait, and tables keep the previous format until every member is updated.

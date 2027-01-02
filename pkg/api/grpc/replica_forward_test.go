@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package grpc
 
@@ -31,6 +30,7 @@ import (
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/peer"
+	"google.golang.org/grpc/stats"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/emptypb"
@@ -58,6 +58,7 @@ type seenCall struct {
 // marks its answers served unless told it is something on the way.
 type fakeTarget struct {
 	pb.UnimplementedQRDBServiceServer
+	srv      *grpc.Server
 	addr     string
 	raftAddr string
 	calls    atomic.Int32
@@ -181,6 +182,13 @@ func grpcOnBehalfFromMD(md metadata.MD) (string, string, bool) {
 // the address.
 func serveGRPC(t *testing.T, tlsCfg *tls.Config, svc pb.QRDBServiceServer, chain ...grpc.UnaryServerInterceptor) string {
 	t.Helper()
+	_, addr := startGRPC(t, tlsCfg, svc, chain...)
+	return addr
+}
+
+// startGRPC is serveGRPC, returning the server too.
+func startGRPC(t *testing.T, tlsCfg *tls.Config, svc pb.QRDBServiceServer, chain ...grpc.UnaryServerInterceptor) (*grpc.Server, string) {
+	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -189,7 +197,7 @@ func serveGRPC(t *testing.T, tlsCfg *tls.Config, svc pb.QRDBServiceServer, chain
 	pb.RegisterQRDBServiceServer(srv, svc)
 	go func() { _ = srv.Serve(ln) }()
 	t.Cleanup(srv.Stop)
-	return ln.Addr().String()
+	return srv, ln.Addr().String()
 }
 
 func startTarget(t *testing.T, ca *replicaforwardtest.CA, nodeID, raftAddr string) *fakeTarget {
@@ -202,7 +210,7 @@ func startTargetTLS(t *testing.T, tlsCfg *tls.Config, nodeID, raftAddr string) *
 	t.Helper()
 	ft := &fakeTarget{raftAddr: raftAddr}
 	served := servedByUnary(nodeID)
-	ft.addr = serveGRPC(t, tlsCfg, ft, ft.record,
+	ft.srv, ft.addr = startGRPC(t, tlsCfg, ft, ft.record,
 		func(ctx context.Context, req any, info *grpc.UnaryServerInfo, h grpc.UnaryHandler) (any, error) {
 			if ft.unmarked {
 				return h(ctx, req)
@@ -474,6 +482,214 @@ func TestReplicaForwardGRPC_AReconnectingReplicaIsWaitedOn(t *testing.T) {
 	}
 }
 
+// TestReplicaForwardGRPC_ASlowHandshakeIsNotCutOff: a replica on a loaded
+// host takes longer over its handshake than the first reconnect delay. The
+// forwarder gives the attempt its whole connection budget. An attempt bounded
+// by the reconnect delay instead is closed by the forwarder itself, and one
+// that completes just as that bound passes is reported ready on a connection
+// that is closed: the forward then fails with "use of closed network
+// connection" and is not retried, because the request may have
+// been served.
+func TestReplicaForwardGRPC_ASlowHandshakeIsNotCutOff(t *testing.T) {
+	ca := replicaforwardtest.NewCA(t)
+	var offered atomic.Int32
+	slow := ca.TLS(t, "node-1").Clone()
+	slow.GetConfigForClient = func(*tls.ClientHelloInfo) (*tls.Config, error) {
+		offered.Add(1)
+		// The delay is the slow handshake under test: it has to outlast the
+		// first reconnect delay.
+		time.Sleep(4 * replicaforward.ReconnectBaseDelay)
+		return nil, nil
+	}
+	b := startTargetTLS(t, slow, "node-1", "raft-b")
+	c := newFwdCluster(t, ca, 30*time.Second, b)
+
+	if _, err := c.client.Put(callerCtx(), &pb.PutRequest{Key: "k", Value: []byte("v")}); err != nil {
+		t.Fatalf("Put = %v; want the slow replica to serve it", err)
+	}
+	if n := offered.Load(); n != 1 {
+		t.Fatalf("handshakes offered = %d; want the first one waited out", n)
+	}
+	if n := b.calls.Load(); n != 1 {
+		t.Fatalf("replica calls = %d; want 1", n)
+	}
+}
+
+// heldCreds holds the target's first bytes, its HTTP/2 preface, back from the
+// reader until hold has passed or the connection was closed, and then
+// delivers them. On a connection closed by then it holds the next read, which
+// is where gRPC learns of the close, until a request is on the connection.
+// That is the order that loses a request: the attempt completes, gRPC has
+// closed its connection, and the request goes out on it. It is also the
+// client's stats handler, which sees the request go out.
+type heldCreds struct {
+	credentials.TransportCredentials
+	*heldOrder
+}
+
+type heldOrder struct {
+	hold     time.Duration
+	attempts atomic.Int32 // handshakes completed
+	closed   atomic.Bool  // the first attempt was closed while it was held
+	readOn   atomic.Bool  // gRPC took that attempt as complete and read on
+	sent     chan struct{}
+	sentOnce sync.Once
+}
+
+func newHeldOrder(t *testing.T, hold time.Duration) *heldOrder {
+	t.Helper()
+	h := &heldOrder{hold: hold, sent: make(chan struct{})}
+	t.Cleanup(h.release)
+	return h
+}
+
+func (h *heldOrder) release() { h.sentOnce.Do(func() { close(h.sent) }) }
+
+func (h *heldOrder) TagRPC(ctx context.Context, _ *stats.RPCTagInfo) context.Context   { return ctx }
+func (h *heldOrder) TagConn(ctx context.Context, _ *stats.ConnTagInfo) context.Context { return ctx }
+func (h *heldOrder) HandleConn(context.Context, stats.ConnStats)                       {}
+func (h *heldOrder) HandleRPC(_ context.Context, s stats.RPCStats) {
+	if _, ok := s.(*stats.OutHeader); ok {
+		h.release()
+	}
+}
+
+func (c heldCreds) Clone() credentials.TransportCredentials {
+	return heldCreds{c.TransportCredentials.Clone(), c.heldOrder}
+}
+
+func (c heldCreds) ClientHandshake(ctx context.Context, authority string, raw net.Conn) (net.Conn, credentials.AuthInfo, error) {
+	conn, info, err := c.TransportCredentials.ClientHandshake(ctx, authority, raw)
+	if err != nil || c.attempts.Add(1) > 1 {
+		return conn, info, err
+	}
+	// connectWith dials every connection as a closeNotifyConn.
+	return &heldConn{Conn: conn, closed: raw.(*closeNotifyConn).closed, order: c.heldOrder}, info, nil
+}
+
+type heldConn struct {
+	net.Conn
+	closed <-chan struct{} // closed with the connection under Conn
+	order  *heldOrder
+	reads  int // the reader's alone
+}
+
+func (c *heldConn) Read(p []byte) (int, error) {
+	c.reads++
+	if c.reads == 2 && c.order.closed.Load() {
+		c.order.readOn.Store(true)
+		<-c.order.sent
+	}
+	n, err := c.Conn.Read(p)
+	if c.reads > 1 || err != nil {
+		return n, err
+	}
+	hold := time.NewTimer(c.order.hold)
+	defer hold.Stop()
+	select {
+	case <-c.closed:
+		c.order.closed.Store(true)
+	case <-hold.C:
+	}
+	return n, nil
+}
+
+// closeNotifyConn closes closed when the connection is closed.
+type closeNotifyConn struct {
+	net.Conn
+	closed chan struct{}
+	once   sync.Once
+}
+
+func (c *closeNotifyConn) Close() error {
+	err := c.Conn.Close()
+	c.once.Do(func() { close(c.closed) })
+	return err
+}
+
+func dialCloseNotify(ctx context.Context, addr string) (net.Conn, error) {
+	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	return &closeNotifyConn{Conn: conn, closed: make(chan struct{})}, nil
+}
+
+// connectWith gives the forwarder a connection to target with opts in place
+// of the one it would open. The connection tells its holder when it is closed.
+func (c *fwdCluster) connectWith(t *testing.T, target *fakeTarget, opts ...grpc.DialOption) {
+	t.Helper()
+	cc, err := grpc.NewClient(target.addr, append(opts, grpc.WithContextDialer(dialCloseNotify))...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.forwarder.mu.Lock()
+	defer c.forwarder.mu.Unlock()
+	c.forwarder.conns[target.addr] = cc
+}
+
+// TestReplicaForwardGRPC_AReadyConnectionIsNotClosedUnderTheRequest forces
+// the order that lost a request: gRPC closes the attempt's connection at its
+// bound (the monitor goroutine of NewHTTP2Client, internal/transport's
+// http2_client.go), still reports it ready, and the request goes out on it. The target's preface
+// arrives later than the first reconnect delay, which bounds the attempt when
+// MinConnectTimeout is not set.
+func TestReplicaForwardGRPC_AReadyConnectionIsNotClosedUnderTheRequest(t *testing.T) {
+	ca := replicaforwardtest.NewCA(t)
+	b := startTarget(t, ca, "node-1", "raft-b")
+	c := newFwdCluster(t, ca, 30*time.Second, b)
+	order := newHeldOrder(t, 4*replicaforward.ReconnectBaseDelay)
+	tlsCreds := credentials.NewTLS(c.forwarder.clientTLS)
+	c.connectWith(t, b, append(c.forwarder.dialOptions(tlsCreds),
+		grpc.WithTransportCredentials(heldCreds{attemptCreds{tlsCreds}, order}), grpc.WithStatsHandler(order))...)
+
+	if _, err := c.client.Put(callerCtx(), &pb.PutRequest{Key: "k", Value: []byte("v")}); err != nil {
+		t.Fatalf("Put = %v; want the replica to serve it", err)
+	}
+	if order.closed.Load() {
+		t.Fatal("the attempt was closed while its preface was on the way")
+	}
+	if n := b.calls.Load(); n != 1 {
+		t.Fatalf("replica calls = %d; want 1", n)
+	}
+}
+
+// TestReplicaForwardGRPC_ASecondForwardOutlivesTheFirstsAttempt: the first
+// forward starts an attempt and gives up; the second waits on the same
+// attempt when its bound passes, and the attempt completes just then. The
+// attempt fails instead of being reported ready, and the second forward is
+// served on the next one.
+func TestReplicaForwardGRPC_ASecondForwardOutlivesTheFirstsAttempt(t *testing.T) {
+	ca := replicaforwardtest.NewCA(t)
+	b := startTarget(t, ca, "node-1", "raft-b")
+	c := newFwdCluster(t, ca, 10*time.Second, b)
+	order := newHeldOrder(t, time.Minute)
+	c.connectWith(t, b, append(c.forwarder.dialOptions(heldCreds{credentials.NewTLS(c.forwarder.clientTLS), order}),
+		grpc.WithStatsHandler(order))...)
+
+	// Half the connection budget: the second forward's wait then ends well
+	// after the attempt does.
+	first, cancel := context.WithTimeout(callerCtx(), c.forwarder.cfg.ConnectTimeout()/2)
+	defer cancel()
+	if _, err := c.client.Put(first, &pb.PutRequest{Key: "k1", Value: []byte("v")}); err == nil {
+		t.Fatal("the first forward was served on an attempt that had not completed")
+	}
+	if _, err := c.client.Put(callerCtx(), &pb.PutRequest{Key: "k2", Value: []byte("v")}); err != nil {
+		t.Fatalf("second Put = %v; want the replica to serve it on a new connection", err)
+	}
+	if !order.closed.Load() {
+		t.Fatal("the first attempt was not ended at its bound")
+	}
+	// A request is not lost every time: gRPC may notice the close before the
+	// request goes out, and then sends it on a new connection.
+	if order.readOn.Load() {
+		t.Fatal("gRPC took an attempt as complete whose connection was closed")
+	}
+	if n := b.calls.Load(); n != 1 {
+		t.Fatalf("replica calls = %d; want the second forward's alone", n)
+	}
+}
+
 func TestReplicaForwardGRPC_RefusesWhatItCannotForward(t *testing.T) {
 	for name, tc := range map[string]struct {
 		ctx    context.Context
@@ -540,8 +756,8 @@ func TestForwardedMetadata_DropsCredentialsAndTransportKeys(t *testing.T) {
 	}
 }
 
-// TestForwardAdminWrite_ForwardsToLeaderAndRelaysTheAnswer is the node-parity
-// regression guard (owner ruling 2026-10-06): a handler refused with a
+// TestForwardAdminWrite_ForwardsToLeaderAndRelaysTheAnswer proves a
+// client gets the same answer whichever node it asks: a handler refused with a
 // leader-only error (service.AdminCredentialNotLeaderError) resolves the
 // named leader through the SAME member records the per-database
 // NotAReplicaError path (forward) reads, signs the identical on-behalf
@@ -647,8 +863,8 @@ func TestForwardAdminWrite_StalledLeaderLookupDoesNotForward(t *testing.T) {
 	}
 }
 
-// TestForwardAdminWrite_RelaysTheLeadersOwnError is the regression guard for
-// the bug this gate caught: a leader that actually answered -- with its own
+// TestForwardAdminWrite_RelaysTheLeadersOwnError proves a leader's
+// refusal reaches the caller: a leader that actually answered -- with its own
 // application error, here the SO-PIN refusal CeremonyInitialize's admin-
 // credential step gives -- must have that answer relayed to the original
 // caller, not be treated as "not forwarded" and fall back to the follower's

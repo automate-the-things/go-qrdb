@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package rest
 
@@ -160,6 +159,9 @@ func (t *Transport) BarrierInitializeShamir(ctx context.Context, req *transport.
 	if t.closed.Load() {
 		return nil, &transport.ClosedError{}
 	}
+	if req == nil {
+		return nil, &transport.RequestError{Method: "BarrierInitializeShamir", Err: &transport.NilRequestError{}}
+	}
 	if err := transport.RefuseConsumedPINs("BarrierInitializeShamir", req); err != nil {
 		return nil, err
 	}
@@ -211,6 +213,9 @@ func (t *Transport) BarrierGenerateRecoveryKeys(ctx context.Context, req *transp
 	defer req.WipePINs()
 	if t.closed.Load() {
 		return nil, &transport.ClosedError{}
+	}
+	if req == nil {
+		return nil, &transport.RequestError{Method: "BarrierGenerateRecoveryKeys", Err: &transport.NilRequestError{}}
 	}
 	if err := transport.RefuseConsumedPINs("BarrierGenerateRecoveryKeys", req); err != nil {
 		return nil, err
@@ -428,6 +433,9 @@ func (t *Transport) BarrierQuorumSubmit(ctx context.Context, req *transport.Quor
 // BarrierRekeyStart opens a rekey round. Maps to POST /v1/barrier/rekey/start.
 func (t *Transport) BarrierRekeyStart(ctx context.Context, req *transport.RekeyStartRequest) (*transport.QuorumRound, error) {
 	defer req.WipePINs()
+	if req == nil {
+		return nil, &transport.RequestError{Method: "BarrierRekeyStart", Err: &transport.NilRequestError{}}
+	}
 	if err := transport.RefuseConsumedPINs("BarrierRekeyStart", req); err != nil {
 		return nil, err
 	}
@@ -455,6 +463,9 @@ func (t *Transport) BarrierRekeyStart(ctx context.Context, req *transport.RekeyS
 // Maps to POST /v1/barrier/officers/revoke.
 func (t *Transport) BarrierOfficerRevoke(ctx context.Context, req *transport.OfficerRevokeRequest) (*transport.QuorumRound, error) {
 	defer req.WipePINs()
+	if req == nil {
+		return nil, &transport.RequestError{Method: "BarrierOfficerRevoke", Err: &transport.NilRequestError{}}
+	}
 	if err := transport.RefuseConsumedPINs("BarrierOfficerRevoke", req); err != nil {
 		return nil, err
 	}

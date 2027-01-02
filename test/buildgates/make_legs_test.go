@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package buildgates
 
@@ -85,6 +84,7 @@ func makeLegsProblems(body []byte, spec makeLegsJob, legs []string) []string {
 // together run everything the target runs unsplit, each part in exactly one
 // leg, so the split drops and repeats nothing.
 func TestMakeLegs_MatchTheMakefile(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	body := workflowFiles(t)["ci.yml"]
 	for _, spec := range makeLegsJobs {
@@ -263,6 +263,7 @@ func parseTestTagsFull(out string) map[string][]string {
 // TestTestTagsFullRung checks the Makefile: every TEST_TAGS_PKGS package the
 // full rung no longer runs in test-tags is run under that set by a coverage leg.
 func TestTestTagsFullRung(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	keys := parseTestTagsFull(makeOutput(t, root, "print-test-tags-full"))
 	r := fullRung{
@@ -287,6 +288,29 @@ func TestTestTagsFullRung(t *testing.T) {
 	}
 	for _, p := range fullRungProblems(r) {
 		t.Error(p)
+	}
+}
+
+// TestTestTags_UsesTheMakefileTimeout checks that every go test command of
+// test-tags names a -timeout: without one a slow runner fails at go's 10m default.
+func TestTestTags_UsesTheMakefileTimeout(t *testing.T) {
+	const timeout = "17m"
+	// A calling make hands its command-line variables on in MAKEFLAGS: the
+	// FIPS job's GOTEST would replace the one the upgrade probe runs with.
+	t.Setenv("MAKEFLAGS", "")
+	out := makeOutput(t, repoRoot(t), "-n", "test-tags", "GOTEST_TIMEOUT="+timeout)
+	commands := 0
+	for _, line := range strings.Split(out, "\n") {
+		if !strings.HasPrefix(line, "GOTEST=") && !strings.HasPrefix(line, "go test ") {
+			continue
+		}
+		commands++
+		if !strings.Contains(line, " -timeout="+timeout) {
+			t.Errorf("a test-tags command does not use GOTEST_TIMEOUT: %s", line)
+		}
+	}
+	if commands != 3 {
+		t.Errorf("test-tags runs %d go test commands, want 3: the tag sets, codec_cbor and the upgrade probe\n%s", commands, out)
 	}
 }
 

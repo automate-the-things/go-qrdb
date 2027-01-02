@@ -51,6 +51,7 @@ go.work.sum
 /bin/
 # `make release-artifacts` / `make release-cross` output: release binaries.
 /dist/
+/dist.facts
 # `make cluster-proof` writes evidence bundles here by default: run output,
 # carrying cluster addresses, never source.
 /clusterproof-out/
@@ -94,8 +95,7 @@ trivy-results.sarif
 # unanchored `qrdbd` pattern above.
 cmd/qrdbd/data/
 
-# Web UI bundle, produced by `make build` and consumed by the qrdbd_webui
-# build tag.
+# Web UI bundle, staged for a build with the webui tag.
 cmd/qrdbd/webui_dist/
 
 # A literal `~` directory, created when a tool expanded a home-relative path

@@ -1,18 +1,17 @@
 //go:build qrdb_etcd && !integration
 
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package etcd
 
@@ -109,45 +108,6 @@ func TestPut_TransactionFailureIsInternal(t *testing.T) {
 	wantInternal(t, "put txn failure", err, "txn: no quorum")
 }
 
-// Without a transaction service, prev_kv of an absent key is empty and the
-// put still writes.
-func TestPut_WithoutTransactionServicePrevKvOfAbsentKey(t *testing.T) {
-	s := newTxnStack(t)
-	s.kv.txSvc = nil
-	resp, err := s.kv.Put(context.Background(), &pb.PutRequest{
-		Key: []byte("new"), Value: []byte("v"), PrevKv: true})
-	if err != nil {
-		t.Fatalf("Put: %v", err)
-	}
-	if resp.PrevKv != nil {
-		t.Fatalf("prev_kv = %+v, want none for an absent key", resp.PrevKv)
-	}
-	if got := s.get(t, "new"); len(got.Kvs) != 1 || got.Kvs[0].ModRevision != resp.Header.Revision {
-		t.Fatalf("new = %+v, want written at %d", got.Kvs, resp.Header.Revision)
-	}
-}
-
-func TestPut_WithoutTransactionServiceStoreFailures(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-
-	readFails := newTestKVServer(&mockMVCCKVServicer{
-		getRevisionFn: func(context.Context, string) (*kv.KeyValue, error) {
-			return nil, errors.New("disk gone")
-		},
-	}, nil)
-	_, err := readFails.Put(ctx, &pb.PutRequest{Key: []byte("k"), Value: []byte("v"), PrevKv: true})
-	wantInternal(t, "prev_kv read failure", err, "put: disk gone")
-
-	writeFails := newTestKVServer(&mockMVCCKVServicer{
-		putWithLeaseFn: func(context.Context, string, []byte, int64) (*kv.KeyValue, error) {
-			return nil, errors.New("read only")
-		},
-	}, nil)
-	_, err = writeFails.Put(ctx, &pb.PutRequest{Key: []byte("k"), Value: []byte("v")})
-	wantInternal(t, "write failure", err, "put: read only")
-}
-
 func TestDeleteRange_TransactionFailureIsInternal(t *testing.T) {
 	t.Parallel()
 	tx := &mockTransactionServicer{
@@ -177,28 +137,5 @@ func TestDeleteRange_PlainFormatCountIsTheDeletedCount(t *testing.T) {
 	}
 	if resp.Deleted != 2 || resp.Header.Revision != 9 {
 		t.Fatalf("DeleteRange = %+v, want 2 deleted at 9", resp)
-	}
-}
-
-func TestDeleteRange_WithoutTransactionServiceStoreFailures(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	present := func(context.Context, string) (*kv.KeyValue, error) {
-		return &kv.KeyValue{Key: []byte("k"), Value: []byte("v"), ModRevision: 3}, nil
-	}
-
-	for name, mvcc := range map[string]*mockMVCCKVServicer{
-		"read": {getRevisionFn: func(context.Context, string) (*kv.KeyValue, error) {
-			return nil, errors.New("disk gone")
-		}},
-		"delete": {getRevisionFn: present, deleteFn: func(context.Context, string) error {
-			return errors.New("disk gone")
-		}},
-		"revision": {getRevisionFn: present, currentRevisionFn: func(context.Context) (int64, error) {
-			return 0, errors.New("disk gone")
-		}},
-	} {
-		_, err := newTestKVServer(mvcc, nil).DeleteRange(ctx, &pb.DeleteRangeRequest{Key: []byte("k")})
-		wantInternal(t, name+" failure", err, "delete: disk gone")
 	}
 }

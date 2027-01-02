@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package mcp
 
@@ -282,7 +281,7 @@ func TestHandleVolumePoolListTenants_WireShape(t *testing.T) {
 }
 
 // TestHandleVolumePoolMoves drives the three move tools: the journal
-// reaches the tool text, Q9's refusal and a tenant with no move come back
+// reaches the tool text, the refusal of a move that would drop encryption and a tenant with no move come back
 // as the service's typed errors for the shared mapper, and missing
 // arguments are refused.
 func TestHandleVolumePoolMoves(t *testing.T) {
@@ -326,12 +325,12 @@ func TestHandleVolumePoolMoves(t *testing.T) {
 	}
 
 	_, err = invokeTool(t, moveH, "qrdb_volume_pool_move_tenant", map[string]any{"tenant": "t1", "to_pool": "plain"})
-	var q9 *volume.MoveToUnencryptedPoolError
-	if !errors.As(err, &q9) {
-		t.Fatalf("Q9: err = %v, want MoveToUnencryptedPoolError", err)
+	var refused *volume.MoveToUnencryptedPoolError
+	if !errors.As(err, &refused) {
+		t.Fatalf("move to an unencrypted pool: err = %v, want MoveToUnencryptedPoolError", err)
 	}
-	// Ruling 1234: the optional boolean reaches the service and the drop
-	// is answered.
+	// The optional boolean is the operator's consent to drop encryption: it
+	// reaches the service, and the answer says that encryption was dropped.
 	res, err = invokeTool(t, moveH, "qrdb_volume_pool_move_tenant", map[string]any{"tenant": "t1", "to_pool": "plain", "allow_unencrypted_destination": true})
 	if err != nil {
 		t.Fatalf("flagged move: %v", err)

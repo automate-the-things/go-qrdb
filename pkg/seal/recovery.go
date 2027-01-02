@@ -1,10 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package seal
 
@@ -169,7 +174,7 @@ func (b *StorageBarrier) unsealFromRootKey(ctx context.Context, rootKey *secure.
 		return ErrAlreadyUnsealed
 	}
 	// One operation against every root-key rewrite, as in unseal.
-	release := b.lockRootKeyForUnseal()
+	release := b.lockRootKey()
 	defer release()
 	if b.state.Load() == stateUnsealed {
 		return ErrAlreadyUnsealed
@@ -293,7 +298,17 @@ func (r *recoveryStrategy) BarrierEncryptor(ctx context.Context, rootKey []byte)
 // already distributed become useless: their key wraps nothing any more, and
 // any round open on them is destroyed with its shares. The barrier must be
 // unsealed.
+//
+// It holds the recovery domain's slot from the seal check through the delete,
+// so it never removes recovery keys that a ReplaceRecoveryKeyring installed
+// after the check. A ctx that ends while it waits for the slot returns its
+// error, and nothing is deleted.
 func (b *StorageBarrier) DeleteRecoveryKeys(ctx context.Context) error {
+	release, err := b.lockRedistribution(ctx, DomainRecovery)
+	if err != nil {
+		return err
+	}
+	defer release()
 	if b.IsSealed() {
 		return ErrSealed
 	}

@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package node_test
 
@@ -169,7 +168,7 @@ func TestTenantServiceCeremony_Operations(t *testing.T) {
 	}
 
 	// A privileged pending target (a pending tenant Admin): read, activate
-	// and record a login, as ruling 362 allows, and nothing further.
+	// and record a login, as for any other pending user, and nothing further.
 	admin, err := n.Services().User.CreateUser(tenant.WithTenantID(context.Background(), delegatingTenant), &user.CreateUserRequest{
 		Username: "ceremony-admin", Email: "ceremony-admin@" + delegatingTenant + ".test", Name: "Name ceremony-admin",
 		TenantID: delegatingTenant, Lifecycle: user.LifecyclePending, AuthMethods: []string{"webauthn"}, RoleIDs: []string{"admin"},
@@ -444,7 +443,7 @@ func makeTenantStrict(t *testing.T, n *node.Node, tenantID string) {
 	}
 }
 
-// TestTenantServiceContext_StrictTenantRefused pins owner ruling 1807 item 1:
+// TestTenantServiceContext_StrictTenantRefused proves strict isolation wins:
 // the ceremony context is refused in a strict-isolation tenant at mint and
 // on every call made with a context minted before the tenant became strict,
 // while a tenant that is not strict keeps the ceremony set.

@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package lifecycle
 
@@ -141,6 +140,7 @@ func TestLocalHome_CloseIsBoundedByDeadline(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenHome: %v", err)
 	}
+	defer release()
 	h := f.homes.homes["acme"]
 	f.homes.mu.Lock()
 	delete(f.homes.homes, "acme")
@@ -160,7 +160,7 @@ func TestLocalHome_CloseIsBoundedByDeadline(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("close waited past its deadline")
 	}
-	if _, err := h.lease(); !errors.Is(err, ErrLocalHomeClosing) {
+	if err := leaseErr(h); !errors.Is(err, ErrLocalHomeClosing) {
 		t.Fatalf("lease after the timed-out close = %v; want ErrLocalHomeClosing", err)
 	}
 	release()
@@ -189,6 +189,7 @@ func TestLocalHome_SealDoesNotHoldOtherTenants(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenHome: %v", err)
 	}
+	defer release()
 	h := f.homes.homes["acme"]
 	sealed := make(chan error, 1)
 	go func() { sealed <- f.reg.SealTenant("acme") }()
@@ -221,7 +222,7 @@ func TestLocalHome_SealDoesNotHoldOtherTenants(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("another tenant's open waited for the seal")
 	}
-	if _, _, err := f.homes.OpenHome(ctx, tb); err == nil {
+	if err := openHomeErr(ctx, f.homes, tb); err == nil {
 		t.Fatal("the sealing tenant's home reopened during its seal")
 	}
 	release()
@@ -378,7 +379,7 @@ func TestLocalHome_RetireFencesALaterOpen(t *testing.T) {
 	if _, err := f.homes.openUnleased(tb); !errors.Is(err, errLocalHomeRetired) {
 		t.Fatalf("background open after the retire = %v; want errLocalHomeRetired", err)
 	}
-	if _, _, err := f.homes.OpenHome(ctx, tb); !errors.Is(err, errLocalHomeRetired) {
+	if err := openHomeErr(ctx, f.homes, tb); !errors.Is(err, errLocalHomeRetired) {
 		t.Fatalf("OpenHome after the retire = %v; want errLocalHomeRetired", err)
 	}
 	f.homes.openInBackground(ctx, "acme")

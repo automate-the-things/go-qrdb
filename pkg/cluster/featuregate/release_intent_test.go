@@ -1,3 +1,16 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 package featuregate
 
 import (
@@ -74,9 +87,9 @@ func twoLeaders(t *testing.T, kv ActivationKV) (a, b *Gate, bindA, bindB ConfigB
 	t.Cleanup(func() { _ = b.Close() })
 	require.NoError(t, a.Start(context.Background(), kv, store))
 	require.NoError(t, b.Start(context.Background(), kv, store))
-	bindA, err = a.AdmitReplicaAt(systemShard, "n4:7000")
+	bindA, err = a.AdmitReplicaAt(context.Background(), systemShard, "n4:7000")
 	require.NoError(t, err, "0.58 is adjacent to every 0.59 member")
-	bindB, err = b.AdmitReplicaAt(systemShard, "n5:7000")
+	bindB, err = b.AdmitReplicaAt(context.Background(), systemShard, "n5:7000")
 	require.NoError(t, err, "0.60 is adjacent to every 0.59 member")
 	require.Equal(t, []string{"0.58.0-alpha"}, bindA.CandidateReleases)
 	return a, b, bindA, bindB
@@ -434,7 +447,7 @@ func TestProposeBound_RefusesAnAddAcrossARecordedRestart(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = leader.Close() })
 	require.NoError(t, leader.Start(context.Background(), kv, store))
-	binding, err := leader.AdmitReplicaAt(systemShard, "n5:7000")
+	binding, err := leader.AdmitReplicaAt(context.Background(), systemShard, "n5:7000")
 	require.NoError(t, err)
 
 	restore := releasetest.Set("0.58.0-alpha")
@@ -578,7 +591,7 @@ func TestRetireIntents_PermanentlyRemovedClaimantsIntentIsRetired(t *testing.T) 
 	claimant, err := New(Config{Self: Self{ReplicaID: 3}, SystemShardID: systemShard, Members: members, RefreshInterval: time.Hour})
 	require.NoError(t, err)
 	require.NoError(t, claimant.Start(context.Background(), kv, store))
-	bind4, err := claimant.AdmitReplicaAt(systemShard, "n4:7000")
+	bind4, err := claimant.AdmitReplicaAt(context.Background(), systemShard, "n4:7000")
 	require.NoError(t, err)
 	_, created, _, err := claimant.claimRelease(bind4)
 	require.NoError(t, err)
@@ -591,7 +604,7 @@ func TestRetireIntents_PermanentlyRemovedClaimantsIntentIsRetired(t *testing.T) 
 	require.NoError(t, leader.Start(context.Background(), kv, store))
 	require.NoError(t, leader.recordRelease(context.Background(), kv))
 	assert.Equal(t, stranded, intentsOf(t, kv, "n4:7000"), "another node retired a live claimant's intent")
-	bind5, err := leader.AdmitReplicaAt(systemShard, "n5:7000")
+	bind5, err := leader.AdmitReplicaAt(context.Background(), systemShard, "n5:7000")
 	require.NoError(t, err)
 	var gap *release.GapError
 	require.ErrorAs(t, leader.ProposeBound(context.Background(), systemShard, bind5, func(<-chan struct{}) (<-chan struct{}, error) {
@@ -605,7 +618,7 @@ func TestRetireIntents_PermanentlyRemovedClaimantsIntentIsRetired(t *testing.T) 
 	require.NoError(t, leader.recordRelease(context.Background(), kv))
 	assert.Empty(t, intentsOf(t, kv, "n4:7000"), "a removed claimant's intent stranded later admissions")
 
-	bind5, err = leader.AdmitReplicaAt(systemShard, "n5:7000")
+	bind5, err = leader.AdmitReplicaAt(context.Background(), systemShard, "n5:7000")
 	require.NoError(t, err)
 	proposed := false
 	require.NoError(t, leader.ProposeBound(context.Background(), systemShard, bind5, func(<-chan struct{}) (<-chan struct{}, error) {
@@ -635,7 +648,7 @@ func TestStartAdmission_RetiresAClaimantRemovedAfterStart(t *testing.T) {
 	claimant, err := New(Config{Self: Self{ReplicaID: 3}, SystemShardID: systemShard, Members: members, RefreshInterval: time.Hour})
 	require.NoError(t, err)
 	require.NoError(t, claimant.Start(context.Background(), kv, store))
-	bind4, err := claimant.AdmitReplicaAt(systemShard, "n4:7000")
+	bind4, err := claimant.AdmitReplicaAt(context.Background(), systemShard, "n4:7000")
 	require.NoError(t, err)
 	_, created, _, err := claimant.claimRelease(bind4)
 	require.NoError(t, err)
@@ -644,7 +657,7 @@ func TestStartAdmission_RetiresAClaimantRemovedAfterStart(t *testing.T) {
 	// The claimant crashes before proposing: nothing withdraws the intent.
 	require.NoError(t, claimant.Close())
 
-	bind5, err := survivor.AdmitReplicaAt(systemShard, "n5:7000")
+	bind5, err := survivor.AdmitReplicaAt(context.Background(), systemShard, "n5:7000")
 	require.NoError(t, err)
 	var gap *release.GapError
 	require.ErrorAs(t, survivor.ProposeBound(context.Background(), systemShard, bind5, func(<-chan struct{}) (<-chan struct{}, error) {
@@ -656,7 +669,7 @@ func TestStartAdmission_RetiresAClaimantRemovedAfterStart(t *testing.T) {
 	// The claimant is permanently removed and replaced by replica 6, after
 	// the admission-only gate started.
 	members.set(systemShard, 5, map[uint64]string{1: "n1:7000", 2: "n2:7000", 6: "n6:7000"})
-	bind5, err = survivor.AdmitReplicaAt(systemShard, "n5:7000")
+	bind5, err = survivor.AdmitReplicaAt(context.Background(), systemShard, "n5:7000")
 	require.NoError(t, err)
 	proposed := false
 	require.NoError(t, survivor.ProposeBound(context.Background(), systemShard, bind5, func(<-chan struct{}) (<-chan struct{}, error) {

@@ -1,22 +1,22 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package service
 
 import (
 	"bytes"
 	"context"
+	"fmt"
 
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
@@ -72,6 +72,9 @@ func NewTransactionService(host Host, shardID uint64) TransactionServicer {
 // operation set through Raft consensus. When all compares succeed, successOps
 // are applied; otherwise failureOps are applied.
 func (s *TransactionService) Execute(ctx context.Context, compares []Compare, successOps, failureOps []Op) (*TransactionResponse, error) {
+	if depth := txnDepth(successOps, failureOps); depth > protocol.MaxTxnDepth {
+		return nil, &EncodeRequestError{Err: &transactionDepthError{Depth: depth, Max: protocol.MaxTxnDepth}}
+	}
 	if err := refuseInvertedRanges(compares, successOps, failureOps); err != nil {
 		return nil, err
 	}
@@ -104,6 +107,9 @@ func (s *TransactionService) Execute(ctx context.Context, compares []Compare, su
 // Raft consensus. When all compares succeed, successOps are applied;
 // otherwise failureOps are applied.
 func (s *TransactionService) ExecuteWithMode(ctx context.Context, compares []Compare, successOps, failureOps []Op, mode writemode.Mode) (*TransactionResponse, error) {
+	if depth := txnDepth(successOps, failureOps); depth > protocol.MaxTxnDepth {
+		return nil, &EncodeRequestError{Err: &transactionDepthError{Depth: depth, Max: protocol.MaxTxnDepth}}
+	}
 	if err := refuseInvertedRanges(compares, successOps, failureOps); err != nil {
 		return nil, err
 	}
@@ -143,6 +149,42 @@ func (s *TransactionService) encodeTransactionCommand(compares []Compare, succes
 		flags |= protocol.CmdFlagTxnExtended
 	}
 	return protocol.EncodeTransactionFlags(encodedCompares, encodedSuccess, encodedFailure, flags)
+}
+
+// transactionDepthError reports a transaction that nests deeper than one
+// entry may carry (protocol.MaxTxnDepth). It is refused before proposal: the
+// decoder refuses such an entry at apply time, which would stop the group.
+type transactionDepthError struct {
+	// Depth is how deep the request nests; Max is the bound.
+	Depth, Max int
+}
+
+func (e *transactionDepthError) Error() string {
+	return fmt.Sprintf("transaction nests %d levels deep, at most %d", e.Depth, e.Max)
+}
+
+// txnDepth is how many levels of nested transactions the branches hold: 0
+// for none. It looks no deeper than protocol.MaxTxnDepth+1 levels, so a
+// hostile request costs a bounded stack.
+func txnDepth(opSets ...[]Op) int {
+	return txnDepthUpTo(protocol.MaxTxnDepth+1, opSets...)
+}
+
+func txnDepthUpTo(limit int, opSets ...[]Op) int {
+	deepest := 0
+	for _, ops := range opSets {
+		for _, op := range ops {
+			if op.Type != OpTxn || op.Txn == nil {
+				continue
+			}
+			d := 1
+			if limit > 1 {
+				d += txnDepthUpTo(limit-1, op.Txn.Success, op.Txn.Failure)
+			}
+			deepest = max(deepest, d)
+		}
+	}
+	return deepest
 }
 
 // uniqueCheckFlags returns the flag trailer an OpTransaction or OpBatch
@@ -577,6 +619,16 @@ func (s *TransactionService) refuseInactiveExt(compares []Compare, successOps, f
 // transaction format. A host that does not gate features runs one binary.
 func (s *TransactionService) etcdTxnActive() bool {
 	return s.featureActive(featuregate.EtcdTxn)
+}
+
+// EtcdTxnActive reports whether the cluster activated the extended
+// transaction format (featuregate.EtcdTxn) on the shard txSvc writes to, so a
+// decorator may add a nested transaction to what its caller sent. It follows
+// txSvc's TransactionUnwrapper chain; a service with no TransactionService
+// under it gates nothing.
+func EtcdTxnActive(txSvc TransactionServicer) bool {
+	tx, ok := baseTransactionService(txSvc)
+	return !ok || tx.etcdTxnActive()
 }
 
 // featureActive reports whether the cluster activated f. A host that does

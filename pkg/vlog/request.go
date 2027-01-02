@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package vlog
 
@@ -20,7 +19,8 @@ import "github.com/jeremyhahn/go-qrdb/pkg/storage"
 // beside audit.QueryRequest and audit.VerifyRequest. Every request is
 // answered from committed storage alone, so every replica answers it alike.
 // The set is closed: HeadRequest, GetRequest, InclusionRequest,
-// ConsistencyRequest, DescriptorRequest and KeyRequest.
+// ConsistencyRequest, CheckpointRequest, DescriptorRequest, ListRequest,
+// KeyRequest and IncarnationRequest.
 type Request interface {
 	read(r storage.Reader) (any, error)
 }
@@ -102,6 +102,18 @@ func (q InclusionRequest) read(r storage.Reader) (any, error) {
 
 func (q ConsistencyRequest) read(r storage.Reader) (any, error) {
 	return Consistency(r, q.ID, q.Size1, q.Size2)
+}
+
+// CheckpointRequest reads the signed checkpoint a log holds for its tree of
+// Size entries, with the cosignature lines stored with it; Read answers a
+// []byte, nil when there is none.
+type CheckpointRequest struct {
+	ID   LogID
+	Size uint64
+}
+
+func (q CheckpointRequest) read(r storage.Reader) (any, error) {
+	return ReadCheckpoint(r, q.ID, q.Size)
 }
 
 // DescriptorRequest reads a log's descriptor; Read answers a *Descriptor.

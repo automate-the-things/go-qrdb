@@ -24,7 +24,7 @@ Creates a tenant **together with its first admin**, or not at all.
 | `--name` | string | — | required; human-readable name |
 | `--isolation-type` | string | `prefix` | `prefix \| barrier \| volume \| raft` |
 | `--pool` | string | the tenant's default pool | for a `volume`/`raft` tenant, place it on this named volume pool instead of its default; the tenant must be entitled to the pool |
-| `--barrier-auto-unseal` | bool | false | for a dedicated-isolation tenant, use **system-managed** auto-unseal instead of the secure self-managed default — **entitlement-gated** |
+| `--barrier-auto-unseal` | bool | false | for a dedicated-isolation tenant, use **system-managed** auto-unseal instead of the secure self-managed default — **entitlement-gated**; under SPEC row `system-barrier-tenant-keys` (planned) it also needs `tenant.allow_system_barrier_keys` in the node's configuration |
 | `--admin-username` | string | — | required; the tenant's first admin |
 | `--admin-csr` | string | — | the first admin's PEM certificate signing request: a `prefix` tenant's own CA signs it; for a `barrier`, `volume` or `raft` tenant the cluster CA signs it. A node with no cluster CA (bring-your-own TLS) signs a `--barrier-auto-unseal` tenant's with the tenant's CA and refuses a self-managed one's before creating anything; use `--admin-cert` with `--trust-anchors` there |
 | `--admin-cert` | string | — | the first admin's own PEM certificate, leaf first; must chain to `--trust-anchors` |
@@ -273,6 +273,37 @@ change is refused once the tenant holds data (`ErrTenantHasData`). Changing
 `system`-tenant identity can exercise; a tenant's Admin can change `--name`,
 `--description` and `--metadata` on its own tenant only.
 
+### `qrdb tenant enrollment get <id>`
+
+Shows the tenant's enrollment settings, and whether each is stored or the
+default. Needs `tenants:read`, and `tenants:read:cross` for another tenant.
+
+### `qrdb tenant enrollment set <id>`
+
+| Flag | Type | Meaning |
+|---|---|---|
+| `--ek-required` | bool | whether device enrollment needs a TPM endorsement key (EK); `true` until the tenant sets it |
+
+Sets the settings the flags name, leaves every other one as it is, and prints
+the settings as stored. A `set` with no flag is refused before anything is
+sent. Needs `tenants:set_enrollment`, and `tenants:set_enrollment:cross` for
+another tenant. Write a false value with `=`: `--ek-required=false`.
+
+```
+$ qrdb tenant enrollment get acme
+Tenant:       acme
+EK required:  true (default)
+$ qrdb tenant enrollment set acme --ek-required=false
+Tenant:       acme
+EK required:  false (stored)
+Updated:      2026-12-28T09:30:00Z
+Updated by:   admin
+```
+
+Both work over every `--protocol`. Several administrators may set at once: a
+`set` that keeps losing to the others is refused and changes nothing; run it
+again. See [api.md](api.md#enrollment-settings).
+
 ## Governance
 
 Everything in this section is the tenant's **plan**, and only the platform
@@ -304,7 +335,9 @@ qrdb tenant set-entitlement acme \
 ```
 
 The built-in defaults deny everything above `prefix`. Nothing is granted
-implicitly.
+implicitly. Under SPEC row `system-barrier-tenant-keys` (planned),
+`--allow-system-managed-barrier` is refused unless the node's configuration sets
+`tenant.allow_system_barrier_keys`.
 
 ### `qrdb tenant update-quotas <id>`
 

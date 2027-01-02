@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package mcp
 
@@ -258,7 +257,7 @@ func TestLeaseExpiredMessage(t *testing.T) {
 // same retryable family gRPC reports as codes.Unavailable and REST as 503.
 func TestE2E_ClosedStoreIsUnavailable(t *testing.T) {
 	kvSvc := newMockKVService()
-	kvSvc.putErr = &service.ProposeError{Err: storage.ErrStorageClosed}
+	kvSvc.PutErr = &service.ProposeError{Err: storage.ErrStorageClosed}
 	tr, cleanup := connectInProcess(t, kvSvc, newMockAdminService())
 	defer cleanup()
 
@@ -283,7 +282,7 @@ func TestE2E_ClosedStoreIsUnavailable(t *testing.T) {
 // reconstitutes KeyNotFoundError around the key THE CALLER asked for.
 func TestE2E_MissingKeyIsTypedByCode(t *testing.T) {
 	kvSvc := newMockKVService()
-	kvSvc.getErr = &service.KeyNotFoundError{Key: "whatever-the-server-called-it"}
+	kvSvc.GetErr = &service.KeyNotFoundError{Key: "whatever-the-server-called-it"}
 	tr, cleanup := connectInProcess(t, kvSvc, newMockAdminService())
 	defer cleanup()
 
@@ -311,7 +310,7 @@ func TestE2E_MissingKeyIsTypedByCode(t *testing.T) {
 // The deleted isNotFoundError answered the opposite.
 func TestE2E_UntypedServiceErrorIsNotAbsence(t *testing.T) {
 	kvSvc := newMockKVService()
-	kvSvc.getErr = errors.New("upstream shard not found in routing table")
+	kvSvc.GetErr = errors.New("upstream shard not found in routing table")
 	tr, cleanup := connectInProcess(t, kvSvc, newMockAdminService())
 	defer cleanup()
 

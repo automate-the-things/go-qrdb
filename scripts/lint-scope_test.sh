@@ -1,18 +1,17 @@
 #!/bin/sh
 #
-# Copyright 2026 Jeremy Hahn
+# Copyright (c) 2026 Jeremy Hahn
+# Copyright (c) 2026 Automate The Things, LLC
 #
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
+# This file is part of go-qrdb.
 #
-# http://www.apache.org/licenses/LICENSE-2.0
+# go-qrdb is dual-licensed:
 #
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
+# 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+#    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+#
+# 2. Commercial License
+#    Contact licensing@automatethethings.com for commercial licensing options.
 #
 # lint-scope_test.sh — the suite behind `make test-lint-scope` (#2540). Each
 # scope case feeds paths to `scripts/lint-scope.sh --files` on stdin, against
@@ -27,9 +26,12 @@
 #                   importer ./cmd/qrdb
 #   nested, no      sdk/go/credentials/credentials.go prints ./sdk/go/... and
 #   root importer   no root package
+#   nested package  sdk/go/nosuchpkg/x.go, a .go path with no .go file left
+#   deleted         beside it, prints ALL; a deleted non-Go or testdata file does not
 #   go fails        a go whose every command fails prints ALL
 #   lint none       --lint HEAD HEAD runs no golangci-lint
 #   lint ALL        --lint with a tip that is not HEAD runs the full lint (./...)
+#                   of the root module and of sdk/go
 #   vet none        --vet HEAD HEAD runs no vet
 #   vet ALL         --vet with a tip that is not HEAD runs the full sweep
 #   bad args        no arguments, or --lint without a tip, exit 2
@@ -38,6 +40,8 @@ set -u
 
 here=$(cd "$(dirname "$0")" && pwd)
 script="$here/lint-scope.sh"
+root=$(cd "$here/.." && pwd)
+physroot=$(cd "$root" && pwd -P)
 fails=0
 
 pass() { echo "PASS: $1"; }
@@ -91,6 +95,22 @@ else
 	fail "nested change, no root importer: rc=$rc got [$got]"
 fi
 
+# No .go file is left at the path: the package was deleted, and a root package
+# may still import it.
+got=$(scope sdk/go/nosuchpkg/x.go)
+rc=$?
+if [ "$rc" -eq 0 ] && [ "$got" = ALL ]; then pass "nested package deleted"; else fail "nested package deleted: rc=$rc got [$got]"; fi
+
+# A deleted file that is no Go file, or that is a testdata fixture of a package
+# still there, deletes no package.
+got=$(scope sdk/go/nosuchpkg/x.txt sdk/go/credentials/testdata/gone.go)
+rc=$?
+if [ "$rc" -eq 0 ] && [ "$got" = ./sdk/go/... ]; then
+	pass "nested deletion of no package"
+else
+	fail "nested deletion of no package: rc=$rc got [$got]"
+fi
+
 mkdir -p "$tmp/bin"
 printf '#!/bin/sh\nexit 1\n' >"$tmp/bin/badgo"
 chmod +x "$tmp/bin/badgo"
@@ -98,9 +118,9 @@ got=$(printf 'pkg/ratelimit/token_bucket.go\n' | GO="$tmp/bin/badgo" SCOPE_TAG_S
 rc=$?
 if [ "$rc" -eq 0 ] && [ "$got" = ALL ]; then pass "go fails"; else fail "go fails: rc=$rc got [$got]"; fi
 
-# A fake golangci-lint and vet record their arguments.
+# A fake golangci-lint and vet record their directory and arguments.
 log="$tmp/log"
-printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"%s"\n' "$log" >"$tmp/bin/fake"
+printf '#!/bin/sh\nprintf "%%s: %%s\\n" "$(pwd -P)" "$*" >>"%s"\n' "$log" >"$tmp/bin/fake"
 chmod +x "$tmp/bin/fake"
 # The empty tree is no commit, so it is never HEAD.
 notip=4b825dc642cb6eb9a060e54bf8d69288fbee4904
@@ -113,7 +133,8 @@ if [ "$rc" -eq 0 ] && [ ! -s "$log" ]; then pass "lint none"; else fail "lint no
 : >"$log"
 out=$(GOLINT="$tmp/bin/fake" LINT_TAGS="$lint_tags" "$script" --lint HEAD "$notip" 2>&1)
 rc=$?
-if [ "$rc" -eq 0 ] && has "$(cat "$log")" "run --build-tags $lint_tags ./..."; then
+if [ "$rc" -eq 0 ] && has "$(cat "$log")" "$physroot: run --build-tags $lint_tags ./..." &&
+	has "$(cat "$log")" "$physroot/sdk/go: run --config $root/.golangci.yml --build-tags $lint_tags ./..."; then
 	pass "lint ALL"
 else
 	fail "lint ALL: rc=$rc out [$out] log [$(cat "$log")]"
@@ -129,7 +150,7 @@ if [ "$rc" -eq 0 ] && [ ! -s "$log" ]; then pass "vet none"; else fail "vet none
 : >"$log"
 out=$(GOVET="$tmp/bin/fake vet" GOLIST="echo example.com/p" TAG_SETS="$lint_tags x,clusterproof" GORM_TAGS=gt "$script" --vet HEAD "$notip" 2>&1)
 rc=$?
-if [ "$rc" -eq 0 ] && has "$(cat "$log")" "vet -tags $lint_tags ./..." && has "$(cat "$log")" "vet -tags gt ./..."; then
+if [ "$rc" -eq 0 ] && has "$(cat "$log")" "$physroot: vet -tags $lint_tags ./..." && has "$(cat "$log")" "$physroot/sdk/go/gorm/conformance: vet -tags gt ./..."; then
 	pass "vet ALL"
 else
 	fail "vet ALL: rc=$rc out [$out] log [$(cat "$log")]"

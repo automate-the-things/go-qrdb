@@ -1,3 +1,16 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 package featuregate
 
 import (
@@ -141,11 +154,11 @@ func TestRecordedFeatures_ListsEachRecordedFeatureOnceSorted(t *testing.T) {
 	assert.ErrorIs(t, err, errPrefixFault)
 }
 
-// TestHasLedgerRecord_RecordedToldAndUnreadable: a candidate counts as told
+// TestLedgerRecords_RecordedToldAndUnreadable: a candidate counts as told
 // of an activation when any of its replica IDs has a ledger record or a told
 // record; an unreadable ledger or told prefix is a *StoreError naming the
 // list that failed, never a silent "not told".
-func TestHasLedgerRecord_RecordedToldAndUnreadable(t *testing.T) {
+func TestLedgerRecords_RecordedToldAndUnreadable(t *testing.T) {
 	ctx := context.Background()
 	kv := newPrefixFaultKV()
 	_, err := kv.PutIfAbsent(ctx, recordedKey(TenantUndo, 4), []byte(`{}`))
@@ -162,18 +175,18 @@ func TestHasLedgerRecord_RecordedToldAndUnreadable(t *testing.T) {
 		{ids: []uint64{6, 7}, want: false},
 		{ids: nil, want: false},
 	} {
-		ok, err := hasLedgerRecord(ctx, kv, TenantUndo, tc.ids)
+		records, err := ledgerRecords(ctx, kv)
 		require.NoError(t, err)
-		assert.Equal(t, tc.want, ok, "ids %v", tc.ids)
+		assert.Equal(t, tc.want, hasLedgerRecord(records, TenantUndo, tc.ids), "ids %v", tc.ids)
 	}
 
 	for prefix, op := range map[string]string{
-		RecordedPrefix + string(TenantUndo) + "/": "list recorded activations",
-		ToldPrefix + string(TenantUndo) + "/":     "list told activations",
+		RecordedPrefix: "list recorded activations",
+		ToldPrefix:     "list told activations",
 	} {
 		kv.set(prefix, "", "")
-		ok, err := hasLedgerRecord(ctx, kv, TenantUndo, []uint64{4, 5})
-		assert.False(t, ok)
+		records, err := ledgerRecords(ctx, kv)
+		assert.Nil(t, records)
 		var storeErr *StoreError
 		require.ErrorAs(t, err, &storeErr)
 		assert.Equal(t, op, storeErr.Op)
@@ -370,7 +383,7 @@ func TestReleaseAdmitReplicaAt_UnleasedChecksCandidateFeatures(t *testing.T) {
 	store.advertiseRelease(t, 5, "n5:7000", "0.59.0-alpha")
 	markTold(t, kv, 5, TenantUndo)
 	markTold(t, kv, 6, TenantUndo)
-	_, err = g.AdmitReplicaAt(systemShard, "n5:7000")
+	_, err = g.AdmitReplicaAt(context.Background(), systemShard, "n5:7000")
 	require.NoError(t, err)
 
 	a, err := cluster.NewAdvertiser(store, cluster.Member{
@@ -378,7 +391,7 @@ func TestReleaseAdmitReplicaAt_UnleasedChecksCandidateFeatures(t *testing.T) {
 	}, cluster.AdvertiseConfig{})
 	require.NoError(t, err)
 	require.NoError(t, a.Register(ctx))
-	_, err = g.AdmitReplicaAt(systemShard, "n6:7000")
+	_, err = g.AdmitReplicaAt(context.Background(), systemShard, "n6:7000")
 	var unsupported *UnsupportedReplicaError
 	require.ErrorAs(t, err, &unsupported)
 	assert.Equal(t, "n6:7000", unsupported.Address)

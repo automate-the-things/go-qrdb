@@ -17,6 +17,7 @@ Every verb below accepts the root persistent flags:
 | `--transport` | string | `unix` | `rest \| grpc \| quic \| mcp \| unix \| embedded` |
 | `--database` | string | server default | Database to scope data-plane commands to |
 | `--ca-file` / `--cert-file` / `--key-file` | string | — | Client mTLS material |
+| `--tls-server-name` | string | host of `--server` | Name sent as the TLS server name (SNI) and checked against the server certificate. Needs `--ca-file`. |
 | `--output` | string | `table` | `table \| json \| yaml` |
 | `--timeout` | duration | `10s` | Request timeout |
 | `--log-level` | string | `info` | `trace \| debug \| info \| warn \| error` |
@@ -51,7 +52,7 @@ Retrieve a value by key.
 
 | Flag | Type | Default | Required |
 |---|---|---|---|
-| `--consistency` | string | server default | no — `strong`, `linearizable`, `eventual`, `follower` |
+| `--consistency` | string | server default | no — `strong`, `linearizable`, `eventual` (alias `stale`), `follower_read` |
 | `--revision` | bool | false | no — include MVCC revision metadata |
 | `--at-revision` | int | none | no — read at a historical revision |
 
@@ -98,7 +99,7 @@ omitted, returns all keys `>= start`.
 
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
-| `--consistency` | string | server default | read consistency |
+| `--consistency` | string | server default | read consistency, as for `get` |
 | `--limit` | int | unlimited | maximum keys returned |
 | `--revision` | int | current | query at a specific MVCC revision |
 | `--keys-only` | bool | false | omit values |

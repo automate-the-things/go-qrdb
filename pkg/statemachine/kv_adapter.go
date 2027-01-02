@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package statemachine
 
@@ -99,18 +98,18 @@ func (a *ConcurrentAdapter) Lookup(_ context.Context, query interface{}) (interf
 	return a.KVStateMachine.Lookup(query)
 }
 
-// PrepareSnapshot captures a consistent point-in-time snapshot via the
-// backend. The returned context is passed to SaveSnapshot.
+// PrepareSnapshot captures the state as it stands, for the SaveSnapshot that
+// gets the returned context. Update waits for one pass over the maps and runs
+// again before the save; the capture shares the stored values rather than
+// copying them (recordCapture).
 func (a *ConcurrentAdapter) PrepareSnapshot() (interface{}, error) {
-	// For the concurrent adapter, we delegate to the backend's
-	// snapshot mechanism. We return a sentinel that SaveSnapshot uses
-	// to know it should call through to the backend directly.
-	return "concurrent-snapshot", nil
+	return a.prepareSnapshot()
 }
 
-// SaveSnapshot implements sm.ConcurrentStateMachine.SaveSnapshot.
-func (a *ConcurrentAdapter) SaveSnapshot(_ context.Context, _ interface{}, w io.Writer, stopper <-chan struct{}) error {
-	return a.KVStateMachine.SaveSnapshot(w, stopper)
+// SaveSnapshot implements sm.ConcurrentStateMachine.SaveSnapshot: it writes the
+// state PrepareSnapshot captured and releases it, whether or not it succeeds.
+func (a *ConcurrentAdapter) SaveSnapshot(_ context.Context, snapshotCtx interface{}, w io.Writer, stopper <-chan struct{}) error {
+	return a.savePrepared(snapshotCtx, w, stopper)
 }
 
 // RecoverFromSnapshot implements sm.ConcurrentStateMachine.RecoverFromSnapshot.
@@ -276,14 +275,18 @@ func (a *DiskAdapter) Sync() error {
 	return nil
 }
 
-// PrepareSnapshot implements sm.DiskStateMachine.PrepareSnapshot.
+// PrepareSnapshot implements sm.DiskStateMachine.PrepareSnapshot. It takes a
+// snapshot of the storage, the applied-index marker included, for the
+// SaveSnapshot that gets the returned context. Close releases one that is
+// never saved. See diskCapture for what each storage makes it cost.
 func (a *DiskAdapter) PrepareSnapshot() (interface{}, error) {
-	return "disk-snapshot", nil
+	return a.prepareSnapshot()
 }
 
-// SaveSnapshot implements sm.DiskStateMachine.SaveSnapshot.
-func (a *DiskAdapter) SaveSnapshot(_ context.Context, _ interface{}, w io.Writer, stopper <-chan struct{}) error {
-	return a.KVStateMachine.SaveSnapshot(w, stopper)
+// SaveSnapshot implements sm.DiskStateMachine.SaveSnapshot: it writes the
+// state PrepareSnapshot captured and releases it, whether or not it succeeds.
+func (a *DiskAdapter) SaveSnapshot(_ context.Context, snapshotCtx interface{}, w io.Writer, stopper <-chan struct{}) error {
+	return a.savePrepared(snapshotCtx, w, stopper)
 }
 
 // RecoverFromSnapshot implements sm.DiskStateMachine.RecoverFromSnapshot.

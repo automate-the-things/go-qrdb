@@ -251,8 +251,13 @@ directory, `<dataDir>/objstore`, when no provider is set):
   seal barrier; a database barrier encrypts values above that, as for
   `pebble`.
 - Dropping the database deletes its objects, then its local files. If the
-  provider is unreachable the drop fails and can be retried; nothing is
-  orphaned.
+  provider is unreachable or refuses a delete, the drop fails and the
+  database stays fenced, also after a restart, until you retry the drop.
+- In a bucket that keeps versions, a drop deletes the current objects and the
+  provider keeps the earlier versions. qrdb never removes an earlier version.
+  Set a lifecycle rule on the bucket that expires noncurrent versions after
+  the time you want to keep them. The same holds for a database with its own
+  `objstore` block.
 - Any isolated tenant, the system tenant included, may create one: a
   barrier-isolated tenant's database keeps its objects in the same node
   bucket, under a prefix of its own. A node has one object-storage provider,
@@ -263,6 +268,14 @@ directory, `<dataDir>/objstore`, when no provider is set):
 - If the database's data directory is lost, the database opens empty under a
   new prefix; the old objects stay in the bucket, unreadable without the lost
   manifest, until you delete them.
+- If a node finds that a database's catalog record is gone, for example after
+  the catalog was restored to an earlier state, it closes the database and
+  removes its data directory, but deletes no object. It logs the warning
+  "released database's provider objects kept: release deletes no object" with
+  `provider=node`, the tenant, database and incarnation, and `prefix`, the
+  bucket prefix the objects stay under. Delete that prefix yourself once you
+  are sure the data is not wanted. If the prefix cannot be read, the warning
+  says so instead.
 - `glacier` and `azurearchive` remain backup and archive destinations reached
   through `qrdb backup create`, never a live `objstore` provider: their
   retrieval delays are measured in hours.

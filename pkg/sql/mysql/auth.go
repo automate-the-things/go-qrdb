@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 //go:build qrdb_mysql
 
@@ -34,6 +33,9 @@ import (
 // extracting the TLS connection state and running it through the auth
 // middleware chain.
 type sessionBuilder struct {
+	// vars are the variables of the engine that runs the sessions'
+	// statements; the engine refuses a session built from any other.
+	vars   *sql.EngineVariables
 	authMW *authmw.AuthMiddleware
 	// sealedProbe gates session creation while the storage barrier is
 	// sealed. Nil disables the gate.
@@ -46,10 +48,10 @@ type sessionBuilder struct {
 	clientLimit *clientlimit.Limiter
 }
 
-// newSessionBuilder creates a session builder with auth middleware and
-// an optional sealed-window probe.
-func newSessionBuilder(authMW *authmw.AuthMiddleware, probe sealedWindowProbe) *sessionBuilder {
-	return &sessionBuilder{authMW: authMW, sealedProbe: probe}
+// newSessionBuilder creates a session builder for the engine owning vars, with
+// auth middleware and an optional sealed-window probe.
+func newSessionBuilder(vars *sql.EngineVariables, authMW *authmw.AuthMiddleware, probe sealedWindowProbe) *sessionBuilder {
+	return &sessionBuilder{vars: vars, authMW: authMW, sealedProbe: probe}
 }
 
 // Build creates a QRDBSession for a MySQL connection. It extracts the TLS
@@ -70,10 +72,10 @@ func (b *sessionBuilder) Build(ctx context.Context, conn *mysql.Conn, addr strin
 		return nil, err
 	}
 
-	base := sql.NewBaseSessionWithClientServer(addr, sql.Client{
+	base := sql.NewBaseSessionWithClientServerWithVariables(addr, sql.Client{
 		Address: addr,
 		User:    conn.User,
-	}, conn.ConnectionID)
+	}, conn.ConnectionID, b.vars)
 
 	// No auth middleware: return a default tenant session.
 	if b.authMW == nil {

@@ -1,26 +1,27 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package role
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"sort"
 	"strconv"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
@@ -266,14 +267,31 @@ func reconcilableRoles(tenantID string) []*Role {
 }
 
 // reconcileRole converges ONE built-in role and returns the result, or nil
-// when the stored role already agreed with the build.
+// when the stored role already agreed with the build. A role another writer
+// changed in between is read and compared again, as UpdateRole does.
 func (s *kvRoleStore) reconcileRole(ctx context.Context, tenantID string, canonical *Role) (*RoleReconcileResult, error) {
-	stored, err := s.GetRoleByName(ctx, tenantID, canonical.Name)
-	if err != nil {
-		if !isRoleNotFound(err) {
+	for attempt := 1; ; attempt++ {
+		result, again, err := s.reconcileRoleOnce(ctx, tenantID, canonical)
+		if !again || attempt == roleWriteAttempts {
+			return result, err
+		}
+		if err := s.waitToRetry(ctx, "reconcile"); err != nil {
 			return nil, err
 		}
-		return s.seedMissingRole(ctx, tenantID, canonical)
+	}
+}
+
+// reconcileRoleOnce is one attempt of reconcileRole. again reports that the
+// attempt lost its write to another writer, and err is then the answer to
+// give when no attempt is left.
+func (s *kvRoleStore) reconcileRoleOnce(ctx context.Context, tenantID string, canonical *Role) (result *RoleReconcileResult, again bool, err error) {
+	stored, base, err := s.loadRoleByName(ctx, tenantID, canonical.Name)
+	if err != nil {
+		if !isRoleNotFound(err) {
+			return nil, false, err
+		}
+		result, err = s.seedMissingRole(ctx, tenantID, canonical)
+		return result, false, err
 	}
 
 	// The name is the built-in's, the record may not be. A role created
@@ -281,7 +299,7 @@ func (s *kvRoleStore) reconcileRole(ctx context.Context, tenantID string, canoni
 	// would rewrite its grants to the built-in's and widen whoever holds it.
 	// Refuse it, writing nothing.
 	if stored.ID != canonical.ID {
-		return nil, &BuiltInRoleIDConflictError{
+		return nil, false, &BuiltInRoleIDConflictError{
 			TenantID:    tenantID,
 			Name:        canonical.Name,
 			StoredID:    stored.ID,
@@ -294,15 +312,20 @@ func (s *kvRoleStore) reconcileRole(ctx context.Context, tenantID string, canoni
 		// IDEMPOTENCY. The write is skipped entirely rather than performed
 		// with an equal value: a no-op Put would still bump UpdatedAt, emit an
 		// audit record, and replicate a Raft entry on every boot of every node.
-		return nil, nil
+		return nil, false, nil
 	}
 
 	stored.Permissions = append([]permission.Permission(nil), canonical.Permissions...)
 	sortPermissions(stored.Permissions)
 	stored.UpdatedAt = time.Now().UTC()
 
-	if err := s.putRole(ctx, stored, "reconcile"); err != nil {
-		return nil, err
+	outcome, err := s.putRole(ctx, base, stored, "reconcile")
+	switch outcome {
+	case putCommitted:
+	case putLost, putOvertaken:
+		return nil, true, lostRoleWrite(tenantID, "reconcile")
+	default:
+		return nil, false, err
 	}
 
 	s.emitAudit(ctx, "reconcile", "role:"+stored.ID, map[string]any{
@@ -318,7 +341,7 @@ func (s *kvRoleStore) reconcileRole(ctx context.Context, tenantID string, canoni
 		Name:    stored.Name,
 		Added:   added,
 		Removed: removed,
-	}, nil
+	}, false, nil
 }
 
 // seedMissingRole creates a built-in that the tenant does not hold, through
@@ -404,19 +427,91 @@ func (s *kvRoleStore) awaitMatchingRole(ctx context.Context, tenantID string, wa
 	}
 }
 
-// putRole writes a role's primary record. It is the reconcile path's write:
-// UpdateRole cannot serve, because its system-role guard is precisely what
-// this operation is sanctioned to bypass, and reconciliation never touches a
-// role's name, so no index maintenance is required.
-func (s *kvRoleStore) putRole(ctx context.Context, r *Role, op string) error {
+// roleWriteAttempts bounds how often a role write that lost to another writer
+// is computed again. Every round has a winner, so this many writers of one
+// role at once all succeed.
+const roleWriteAttempts = 10
+
+// putOutcome says what became of a role record write.
+type putOutcome int
+
+const (
+	// putFailed: the write failed and the record is as it was.
+	putFailed putOutcome = iota
+	// putCommitted: the record is the one written.
+	putCommitted
+	// putLost: another writer changed the record first; nothing was written.
+	putLost
+	// putOvertaken: the write's answer was lost and the record is now neither
+	// what it was nor what was written.
+	putOvertaken
+	// putUnknown: the write's answer was lost and the record cannot be read.
+	putUnknown
+)
+
+// putRole replaces a role's primary record with r, only while the stored
+// bytes are still base, the ones r was computed from. It writes for
+// UpdateRole and for the reconcile, which UpdateRole cannot serve because its
+// system-role guard is precisely what that operation is sanctioned to bypass.
+// The name index is the caller's. err is set for putFailed and putUnknown.
+//
+// A store that cannot compare and swap is refused with ErrStoreNotAtomic, as
+// CreateRole refuses it: a plain write would undo another writer's change.
+func (s *kvRoleStore) putRole(ctx context.Context, base []byte, r *Role, op string) (putOutcome, error) {
+	atomicStore, ok := s.store.(kvstore.AtomicKVStore)
+	if !ok {
+		return putFailed, &StoreError{Op: op, Detail: "put primary", Err: ErrStoreNotAtomic}
+	}
 	data, err := marshalRole(r)
 	if err != nil {
-		return &StoreError{Op: op, Detail: "marshal", Err: err}
+		return putFailed, &StoreError{Op: op, Detail: "marshal", Err: err}
 	}
-	if err := s.store.Put(ctx, primaryKey(r.ID), data); err != nil {
-		return &StoreError{Op: op, Detail: "put primary", Err: err}
+	pk := primaryKey(r.ID)
+	swapped, err := atomicStore.CompareAndSwap(ctx, pk, base, data)
+	if err == nil {
+		if swapped {
+			return putCommitted, nil
+		}
+		return putLost, nil
 	}
-	return nil
+
+	// An error leaves the outcome open: the swap may have committed and only
+	// its answer been lost. The record says which. The read outlives ctx,
+	// whose end is the likeliest cause of the error.
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
+	defer cancel()
+	stored, rerr := s.store.Get(rctx, pk)
+	switch {
+	case rerr != nil:
+		return putUnknown, &StoreError{Op: op, Detail: "put primary, outcome unknown", Err: errors.Join(err, rerr)}
+	case bytes.Equal(stored, data):
+		return putCommitted, nil
+	case bytes.Equal(stored, base):
+		return putFailed, &StoreError{Op: op, Detail: "put primary", Err: err}
+	default:
+		return putOvertaken, nil
+	}
+}
+
+// lostRoleWrite is the error of a role write that lost to other writers on
+// every attempt: a conflict the caller may retry.
+func lostRoleWrite(tenantID, op string) error {
+	return &StoreError{
+		Op:     op,
+		Detail: "the role record kept changing",
+		Err:    &tenant.ConcurrentUpdateError{TenantID: tenantID, Attempts: roleWriteAttempts},
+	}
+}
+
+// waitToRetry pauses before a lost role write is computed again, so that the
+// writer it lost to can finish.
+func (s *kvRoleStore) waitToRetry(ctx context.Context, op string) error {
+	select {
+	case <-ctx.Done():
+		return &StoreError{Op: op, Detail: "waiting to read the role again", Err: ctx.Err()}
+	case <-time.After(s.reconcilePollInterval):
+		return nil
+	}
 }
 
 // ReconcileBuiltInRoles routes to the tenant's own store. The tenant is the

@@ -1,28 +1,33 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package main
 
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -39,6 +44,7 @@ import (
 	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/certreload"
 	"github.com/jeremyhahn/go-qrdb/pkg/clustertls"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/release"
@@ -458,9 +464,6 @@ func TestBuildServerConfig(t *testing.T) {
 	}
 	if cfg.TLS.ClientAuth != "require_and_verify" {
 		t.Fatalf("TLS.ClientAuth = %q, want %q", cfg.TLS.ClientAuth, "require_and_verify")
-	}
-	if cfg.TLS.MinVersion != "TLS1.3" {
-		t.Fatalf("TLS.MinVersion = %q, want %q", cfg.TLS.MinVersion, "TLS1.3")
 	}
 	if cfg.Logging.Level != "warn" {
 		t.Fatalf("Logging.Level = %q, want %q", cfg.Logging.Level, "warn")
@@ -2261,7 +2264,6 @@ raft:
 tls:
   enabled: false
   client_auth: "require_and_verify"
-  min_version: "TLS1.3"
 logging:
   level: "info"
   format: "text"
@@ -2553,26 +2555,6 @@ func TestBootstrapKeyError_ErrorsIs(t *testing.T) {
 	}
 }
 
-func TestCertReloadError_ErrorAndUnwrap(t *testing.T) {
-	inner := errors.New("file not found")
-	err := &CertReloadError{Path: "/etc/certs/node.pem", Err: inner}
-	want := `cli: TLS certificate reload failed for "/etc/certs/node.pem": file not found`
-	if err.Error() != want {
-		t.Fatalf("CertReloadError.Error() = %q, want %q", err.Error(), want)
-	}
-	if err.Unwrap() != inner {
-		t.Fatal("CertReloadError.Unwrap() did not return inner error")
-	}
-}
-
-func TestCertReloadError_ErrorsIs(t *testing.T) {
-	inner := errors.New("bad certificate")
-	err := &CertReloadError{Path: "/data/tls.pem", Err: inner}
-	if !errors.Is(err, inner) {
-		t.Fatal("errors.Is() should find inner error through Unwrap")
-	}
-}
-
 // ---------------------------------------------------------------------------
 // generateCA tests
 // ---------------------------------------------------------------------------
@@ -2730,7 +2712,7 @@ func TestHandleSIGHUP_ReloadSuccess(t *testing.T) {
 	certPEM, keyPEM := testCertPair(t)
 	certPath, keyPath := writeCertFiles(t, dir, certPEM, keyPEM)
 
-	reloader, err := NewCertReloader(certPath, keyPath, testLogger())
+	reloader, err := certreload.New(certPath, keyPath, testLogger())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = reloader.Stop() })
 
@@ -2750,7 +2732,7 @@ func TestHandleSIGHUP_ReloadError(t *testing.T) {
 	certPEM, keyPEM := testCertPair(t)
 	certPath, keyPath := writeCertFiles(t, dir, certPEM, keyPEM)
 
-	reloader, err := NewCertReloader(certPath, keyPath, testLogger())
+	reloader, err := certreload.New(certPath, keyPath, testLogger())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = reloader.Stop() })
 
@@ -2781,9 +2763,9 @@ func TestWireCertReloader_InvalidCertPath(t *testing.T) {
 	err := wireCertReloader(bundle, certPath, keyPath, testLogger())
 	require.Error(t, err)
 
-	var reloadErr *CertReloadError
+	var reloadErr *certreload.Error
 	assert.True(t, errors.As(err, &reloadErr),
-		"wireCertReloader with nonexistent paths must return *CertReloadError, got %T", err)
+		"wireCertReloader with nonexistent paths must return *certreload.Error, got %T", err)
 }
 
 func TestLoadTLSFromFiles_MismatchedKeyPair(t *testing.T) {
@@ -2839,3 +2821,64 @@ func TestLoadTLSFromFiles_InvalidCAPEM(t *testing.T) {
 // ---------------------------------------------------------------------------
 // startBootstrapServers: advertiser failure propagates to the caller
 // ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// Helpers: certificate files
+// ---------------------------------------------------------------------------
+
+// testCertPair generates an ECDSA P-256 self-signed certificate and
+// returns the PEM-encoded certificate and private key bytes.
+func testCertPair(t *testing.T) (certPEM, keyPEM []byte) {
+	t.Helper()
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+
+	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+	require.NoError(t, err)
+
+	template := &x509.Certificate{
+		SerialNumber: serial,
+		Subject: pkix.Name{
+			Organization: []string{"cert-reload-test"},
+			CommonName:   "localhost",
+		},
+		DNSNames:              []string{"localhost"},
+		NotBefore:             time.Now().Add(-1 * time.Minute),
+		NotAfter:              time.Now().Add(1 * time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+	}
+
+	certDER, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	require.NoError(t, err)
+
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	require.NoError(t, err)
+
+	certPEM = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certDER})
+	keyPEM = pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
+
+	return certPEM, keyPEM
+}
+
+// writeCertFiles writes the PEM-encoded cert and key to files inside
+// dir and returns the file paths.
+func writeCertFiles(t *testing.T, dir string, certPEM, keyPEM []byte) (certPath, keyPath string) {
+	t.Helper()
+
+	certPath = filepath.Join(dir, "server.crt")
+	keyPath = filepath.Join(dir, "server.key")
+
+	require.NoError(t, os.WriteFile(certPath, certPEM, 0o600))
+	require.NoError(t, os.WriteFile(keyPath, keyPEM, 0o600))
+
+	return certPath, keyPath
+}
+
+// testLogger returns a slog.Logger that discards output. Tests that
+// need to verify log messages can replace this with a custom handler.
+func testLogger() *slog.Logger {
+	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug}))
+}

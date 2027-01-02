@@ -1,22 +1,22 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package database
 
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -391,6 +391,76 @@ func TestManager_UpdateEtcdForTenant(t *testing.T) {
 	etcd := &EtcdConfig{Enabled: true, ListenAddr: "127.0.0.1:2379"}
 	if err := mgr.UpdateEtcdForTenant(ctx, "etcd-tenant-db", etcd); err != nil {
 		t.Fatalf("UpdateEtcdForTenant() error = %v", err)
+	}
+}
+
+// TestManager_ProtocolAndEtcdUpdatesAreSeparate: an update of the MySQL or
+// PostgreSQL setting leaves the etcd setting as it was, in memory and in the
+// catalog record, and never reaches the etcd observer; an etcd update sets
+// and clears etcd alone.
+func TestManager_ProtocolAndEtcdUpdatesAreSeparate(t *testing.T) {
+	const name = "separate-db"
+	ctx := tenantContext("tenant-a")
+	etcd := &EtcdConfig{Enabled: true, ListenAddr: "127.0.0.1:2379", AdvertiseClientURLs: []string{"https://db.example:2379"}}
+
+	updates := map[string]func(*Manager, ProtocolConfig) error{
+		"UpdateProtocol": func(m *Manager, p ProtocolConfig) error { return m.UpdateProtocol(name, p) },
+		"UpdateProtocolForTenant": func(m *Manager, p ProtocolConfig) error {
+			return m.UpdateProtocolForTenant(ctx, name, p)
+		},
+	}
+	for verb, update := range updates {
+		t.Run(verb, func(t *testing.T) {
+			mgr := newTestManager(t)
+			defer func() { _ = mgr.Close() }()
+			cfg := validMemoryConfig(name)
+			cfg.Backend = BackendRaft
+			if _, err := mgr.CreateForTenant(ctx, cfg); err != nil {
+				t.Fatalf("CreateForTenant() error = %v", err)
+			}
+			notified := 0
+			mgr.SetEtcdObserver(func(_, _ string, _ *EtcdConfig) error {
+				notified++
+				return nil
+			})
+			assertProtocol := func(step string, want ProtocolConfig, wantNotified int) {
+				t.Helper()
+				db, err := mgr.Get(name)
+				if err != nil {
+					t.Fatalf("%s: Get() error = %v", step, err)
+				}
+				if got := db.ProtocolConfig(); !sameProtocol(got, want) {
+					t.Fatalf("%s: ProtocolConfig() = %+v (etcd %+v), want %+v (etcd %+v)", step, got, got.Etcd, want, want.Etcd)
+				}
+				if got := catalogRecord(t, mgr, "tenant-a", name).Protocol; !sameProtocol(got, want) {
+					t.Fatalf("%s: catalog protocol = %+v (etcd %+v), want %+v (etcd %+v)", step, got, got.Etcd, want, want.Etcd)
+				}
+				if notified != wantNotified {
+					t.Fatalf("%s: etcd observer called %d times, want %d", step, notified, wantNotified)
+				}
+			}
+
+			if err := mgr.UpdateEtcdForTenant(ctx, name, etcd); err != nil {
+				t.Fatalf("UpdateEtcdForTenant() error = %v", err)
+			}
+			assertProtocol("etcd set", ProtocolConfig{Etcd: etcd}, 1)
+
+			if err := update(mgr, ProtocolConfig{MySQL: true, PostgreSQL: true}); err != nil {
+				t.Fatalf("%s(on) error = %v", verb, err)
+			}
+			assertProtocol("protocols on", ProtocolConfig{MySQL: true, PostgreSQL: true, Etcd: etcd}, 1)
+
+			// An etcd setting handed to this verb is not applied either.
+			if err := update(mgr, ProtocolConfig{PostgreSQL: true, Etcd: &EtcdConfig{}}); err != nil {
+				t.Fatalf("%s(mysql off) error = %v", verb, err)
+			}
+			assertProtocol("mysql off", ProtocolConfig{PostgreSQL: true, Etcd: etcd}, 1)
+
+			if err := mgr.UpdateEtcdForTenant(ctx, name, nil); err != nil {
+				t.Fatalf("UpdateEtcdForTenant(nil) error = %v", err)
+			}
+			assertProtocol("etcd cleared", ProtocolConfig{PostgreSQL: true}, 2)
+		})
 	}
 }
 
@@ -828,6 +898,123 @@ func TestTenantDatabases_ReflectsADrop(t *testing.T) {
 	}
 	if len(got) != 0 {
 		t.Errorf("TenantDatabases after the drop = %v, want none", got)
+	}
+}
+
+// TestManager_CloseTenant_ClosesOnlyThatTenantsDatabases covers a tenant
+// home's close through the default factory: the tenant's open on-disk
+// databases close and leave the manager, its memory database, whose only
+// copy is its open store, stays open with every record written to it, and
+// another tenant's database stays open.
+func TestManager_CloseTenant_ClosesOnlyThatTenantsDatabases(t *testing.T) {
+	ctx := context.Background()
+	m := newCatalogManager(nil, t.TempDir())
+	t.Cleanup(func() { _ = m.Close() })
+
+	acme, err := m.Create(DatabaseConfig{Name: "ledger", TenantID: "acme", Backend: BackendPebble})
+	if err != nil {
+		t.Fatalf("Create acme: %v", err)
+	}
+	cache, err := m.Create(DatabaseConfig{Name: "cache", TenantID: "acme", Backend: BackendMemory})
+	if err != nil {
+		t.Fatalf("Create acme cache: %v", err)
+	}
+	if err := cache.Backend().Put(ctx, []byte("k"), []byte("v")); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	globex, err := m.Create(DatabaseConfig{Name: "orders", TenantID: "globex", Backend: BackendMemory})
+	if err != nil {
+		t.Fatalf("Create globex: %v", err)
+	}
+
+	if err := m.CloseTenant("acme"); err != nil {
+		t.Fatalf("CloseTenant: %v", err)
+	}
+	if acme.Status() == StatusOpen {
+		t.Errorf("acme database status = %v after CloseTenant, want closed", acme.Status())
+	}
+	if globex.Status() != StatusOpen {
+		t.Errorf("globex database status = %v after closing acme, want open", globex.Status())
+	}
+	if _, ok := m.databases.Load(dbKey{tenant: "acme", name: "ledger"}); ok {
+		t.Error("acme database still held by the manager after CloseTenant")
+	}
+	if _, ok := m.databases.Load(dbKey{tenant: "globex", name: "orders"}); !ok {
+		t.Error("globex database dropped from the manager by closing acme")
+	}
+	// The memory database is kept, with what was written to it.
+	if got, ok := m.databases.Load(dbKey{tenant: "acme", name: "cache"}); !ok || got != cache {
+		t.Fatalf("acme memory database evicted by CloseTenant (held %v)", ok)
+	}
+	if v, err := cache.Backend().Get(ctx, []byte("k")); err != nil || string(v) != "v" {
+		t.Fatalf("memory database record after CloseTenant = %q, %v; want \"v\"", v, err)
+	}
+	// A second close of a tenant with nothing on disk open is a no-op.
+	if err := m.CloseTenant("acme"); err != nil {
+		t.Fatalf("second CloseTenant: %v", err)
+	}
+}
+
+// TestManager_CloseTenant_KeepsMemoryStoreDatabases pins go-qrdb#1771
+// round 6 P0 3: a database the binding factory holds in a memory store of
+// its own has no copy anywhere else, so a tenant migration's CloseTenant
+// keeps it open instead of evicting (and losing) it; a database in an
+// on-disk store of its own is still closed.
+func TestManager_CloseTenant_KeepsMemoryStoreDatabases(t *testing.T) {
+	root := t.TempDir()
+	bindings := map[string]*Binding{
+		"cache":  {TenantID: "acme", Database: "cache", Backend: BackendMemory, Encryptor: EncryptorTenant},
+		"ledger": {TenantID: "acme", Database: "ledger", Backend: BackendPebble, DataRoot: filepath.Join(root, "ledger"), Encryptor: EncryptorTenant},
+	}
+	f := &migrationFactory{bindings: bindings, described: bindings}
+	m := newMigrationManager(t, f, nil, nil)
+	t.Cleanup(func() { _ = m.Close() })
+	cache, err := m.Create(DatabaseConfig{Name: "cache", TenantID: "acme", Backend: BackendMemory})
+	if err != nil {
+		t.Fatalf("Create cache: %v", err)
+	}
+	ledger, err := m.Create(DatabaseConfig{Name: "ledger", TenantID: "acme", Backend: BackendMemory})
+	if err != nil {
+		t.Fatalf("Create ledger: %v", err)
+	}
+	if err := m.CloseTenant("acme"); err != nil {
+		t.Fatalf("CloseTenant: %v", err)
+	}
+	if cache.Status() != StatusOpen {
+		t.Fatalf("memory-store database status = %v after CloseTenant, want open", cache.Status())
+	}
+	if got, ok := m.databases.Load(dbKey{tenant: "acme", name: "cache"}); !ok || got != cache {
+		t.Fatal("memory-store database evicted by CloseTenant: its contents are lost")
+	}
+	if ledger.Status() == StatusOpen {
+		t.Fatalf("on-disk database status = %v after CloseTenant, want closed", ledger.Status())
+	}
+}
+
+// A binding lookup that fails during CloseTenant cannot tell a memory store
+// from an on-disk one: the database stays open and the error is returned, so
+// a transient lookup failure never discards the only copy of its contents.
+func TestManager_CloseTenant_BindingLookupErrorKeepsDatabaseOpen(t *testing.T) {
+	bindings := map[string]*Binding{
+		"cache": {TenantID: "acme", Database: "cache", Backend: BackendMemory, Encryptor: EncryptorTenant},
+	}
+	f := &migrationFactory{bindings: bindings, described: bindings}
+	m := newMigrationManager(t, f, nil, nil)
+	t.Cleanup(func() { _ = m.Close() })
+	cache, err := m.Create(DatabaseConfig{Name: "cache", TenantID: "acme", Backend: BackendMemory})
+	if err != nil {
+		t.Fatalf("Create cache: %v", err)
+	}
+	lookup := errors.New("tenant lookup unavailable")
+	f.errs = map[string]error{"cache": lookup}
+	if err := m.CloseTenant("acme"); !errors.Is(err, lookup) {
+		t.Fatalf("CloseTenant = %v, want the binding lookup error", err)
+	}
+	if cache.Status() != StatusOpen {
+		t.Fatalf("database status = %v after a failed lookup, want open", cache.Status())
+	}
+	if got, ok := m.databases.Load(dbKey{tenant: "acme", name: "cache"}); !ok || got != cache {
+		t.Fatal("database evicted after a failed binding lookup: its contents are lost")
 	}
 }
 

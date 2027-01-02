@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package middleware
 
@@ -21,6 +20,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/jeremyhahn/go-qrdb/internal/restroutemethod"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 )
@@ -77,6 +77,46 @@ type restRouteEntry struct {
 	// the entry is filed under is canonical (see RESTRouteKey), so a
 	// collision is reported with both spellings.
 	pattern string
+
+	// rpcMethod is the full gRPC method name of the module method the route
+	// serves, or empty for a route that serves none. publicPolicy is the
+	// permission whose rate-limit rule a call of that method draws on when
+	// the route itself declares no permission; it authorizes nothing.
+	rpcMethod    string
+	publicPolicy permission.Permission
+}
+
+// callMethod names the operation the route serves in its admission Call: the
+// module method, or for a hand-written route its HTTP method and pattern,
+// which names no gRPC method and so matches no method rule.
+func (e restRouteEntry) callMethod(httpMethod string) string {
+	if e.rpcMethod != "" {
+		return e.rpcMethod
+	}
+	return httpMethod + " " + e.pattern
+}
+
+func init() {
+	restroutemethod.Install(func(routes any, httpMethod, pattern, fullMethod string, policy permission.Permission) bool {
+		rr, ok := routes.(*RESTRouteRegistry)
+		if !ok || rr == nil {
+			return false
+		}
+		return rr.setRPCMethod(httpMethod, pattern, fullMethod, policy)
+	})
+}
+
+// setRPCMethod records the module method the registered route serves, and
+// reports whether the route is registered.
+func (rr *RESTRouteRegistry) setRPCMethod(httpMethod, pattern, fullMethod string, policy permission.Permission) bool {
+	key := RESTRouteKey(httpMethod, pattern)
+	e, ok := rr.entries[key]
+	if !ok {
+		return false
+	}
+	e.rpcMethod, e.publicPolicy = fullMethod, policy
+	rr.entries[key] = e
+	return true
 }
 
 // RESTRouteKey is the identity of a REST route: its method and its pattern
@@ -249,19 +289,22 @@ func (rr *RESTRouteRegistry) RegisterOptional(method, pattern string) {
 // returns the registered entry for the matched pattern. ok is false when no
 // registered route matches the method+path.
 func (rr *RESTRouteRegistry) Lookup(method, path string) (permission.Permission, RESTRouteKind, bool) {
+	e, ok := rr.lookupEntry(method, path)
+	return e.perm, e.kind, ok
+}
+
+// lookupEntry is Lookup returning the whole registered entry.
+func (rr *RESTRouteRegistry) lookupEntry(method, path string) (restRouteEntry, bool) {
 	if rr == nil {
-		return "", 0, false
+		return restRouteEntry{}, false
 	}
 	rctx := chi.NewRouteContext()
 	pattern := rr.matcher.Find(rctx, method, path)
 	if pattern == "" {
-		return "", 0, false
+		return restRouteEntry{}, false
 	}
 	e, ok := rr.entries[RESTRouteKey(method, pattern)]
-	if !ok {
-		return "", 0, false
-	}
-	return e.perm, e.kind, true
+	return e, ok
 }
 
 // restMethodProbeOrder is the canonical order in which methods are probed

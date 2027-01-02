@@ -1,18 +1,17 @@
 #!/usr/bin/env bash
 #
-# Copyright 2026 Jeremy Hahn
+# Copyright (c) 2026 Jeremy Hahn
+# Copyright (c) 2026 Automate The Things, LLC
 #
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
+# This file is part of go-qrdb.
 #
-# http://www.apache.org/licenses/LICENSE-2.0
+# go-qrdb is dual-licensed:
 #
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
+# 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+#    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+#
+# 2. Commercial License
+#    Contact licensing@automatethethings.com for commercial licensing options.
 #
 # lint-scope.sh: the packages a lint or vet of a lane's change covers (#2540).
 #
@@ -26,8 +25,9 @@
 #
 #   nothing   no Go package changed (a docs-only change): nothing is linted or vetted.
 #   ALL       go.mod, go.sum, go.work, a .golangci config, the Makefile or one
-#             of the scoping scripts changed, or the package list could not be
-#             computed: the full gate runs, exactly as without a base.
+#             of the scoping scripts changed, a whole package was deleted, or
+#             the package list could not be computed: the full gate runs,
+#             exactly as without a base. --lint then lints sdk/go whole too.
 #   lines     ./<dir> for each root-module package scripts/touched-packages.sh
 #             selects (the changed packages plus their direct importers, under
 #             the default tags and each optional test tag), plus the root
@@ -139,7 +139,16 @@ scope() {
 		*/testdata/*) d=${p%%/testdata/*} ;;
 		*) d=${p%/*} ;;
 		esac
-		compgen -G "$d/*.go" >/dev/null || continue
+		if ! compgen -G "$d/*.go" >/dev/null; then
+			# A .go file whose directory holds no .go file now: the
+			# package was deleted, and which root packages imported it is
+			# not looked up (touched-packages.sh does the same for the root).
+			if [ "$d" = "${p%/*}" ] && [ "${p%.go}" != "$p" ]; then
+				echo ALL
+				return 0
+			fi
+			continue
+		fi
 		if ! mod=$(cd "$n" && "$GO" list -m); then
 			echo "lint-scope.sh: go list -m in $n failed; scope is ALL" >&2
 			echo ALL
@@ -290,6 +299,11 @@ building() {
 		done
 }
 
+# lint_sdk lints the nested module sdk/go whole.
+lint_sdk() {
+	(cd sdk/go && "${GOLINT:-golangci-lint}" run --config "$root/.golangci.yml" --build-tags "$LINT_TAGS" ./...)
+}
+
 lint() {
 	: "${LINT_TAGS:?lint-scope.sh: LINT_TAGS is empty; make must pass it}"
 	local golint=${GOLINT:-golangci-lint} s dirs
@@ -297,8 +311,10 @@ lint() {
 	local flags=(${LINT_FLAGS:-})
 	s=$(SCOPE_TAG_SETS="$LINT_TAGS" SCOPE_NESTED=sdk/go scope_of "$1" "$2")
 	if [ "$s" = ALL ]; then
-		echo "lint: scope $1..$2 is ALL: the full lint"
+		# ./... does not cross a module boundary, so sdk/go is linted on its own.
+		echo "lint: scope $1..$2 is ALL: the full lint of the root and of sdk/go"
 		"$golint" run "${flags[@]}" --build-tags "$LINT_TAGS" ./...
+		lint_sdk
 		return
 	fi
 	if [ -z "$s" ]; then
@@ -320,7 +336,7 @@ lint() {
 	fi
 	if [ "${#nested_dirs[@]}" -gt 0 ]; then
 		echo "lint: sdk/go is in scope: linting it whole"
-		(cd sdk/go && "$golint" run --config "$root/.golangci.yml" --build-tags "$LINT_TAGS" ./...)
+		lint_sdk
 	fi
 }
 

@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package protocol
 
@@ -253,6 +252,33 @@ func TestEncodeVerifiableLogCheckpoint_RoundTrips(t *testing.T) {
 	}
 	if id != testLogID || size != 7 || !bytes.Equal(gotRoot, root) || !bytes.Equal(gotSigned, signed) {
 		t.Fatalf("got (%v, %d, %x, %q)", id, size, gotRoot, gotSigned)
+	}
+}
+
+func TestEncodeVerifiableLogAddCosignatures_RoundTrips(t *testing.T) {
+	note := []byte("db.example.com/ledger\n7\nq83vEjRWeJA=\n\n— w sig\n")
+	cmd, err := EncodeVerifiableLogAddCosignatures(testLogID, note)
+	if err != nil {
+		t.Fatalf("EncodeVerifiableLogAddCosignatures: %v", err)
+	}
+	if len(cmd) != cap(cmd) {
+		t.Fatalf("len = %d, cap = %d: size precomputed wrongly", len(cmd), cap(cmd))
+	}
+	tenantID, body := splitVerifiableLog(t, cmd, VerifiableLogSubtypeAddCosignatures)
+	id, got, err := DecodeVerifiableLogAddCosignatures(tenantID, body)
+	if err != nil || id != testLogID || !bytes.Equal(got, note) {
+		t.Fatalf("got (%v, %q), %v", id, got, err)
+	}
+
+	var ice *InvalidCommandError
+	if _, err := EncodeVerifiableLogAddCosignatures(testLogID, nil); !errors.As(err, &ice) {
+		t.Fatalf("encode of an empty note = %v, want *InvalidCommandError", err)
+	}
+	if _, _, err := DecodeVerifiableLogAddCosignatures(tenantID, body[:len(body)-len(note)]); !errors.As(err, &ice) {
+		t.Fatalf("decode of an empty note = %v, want *InvalidCommandError", err)
+	}
+	if _, _, err := DecodeVerifiableLogAddCosignatures(tenantID, body[:1]); !errors.As(err, &ice) {
+		t.Fatalf("decode of a truncated name = %v, want *InvalidCommandError", err)
 	}
 }
 

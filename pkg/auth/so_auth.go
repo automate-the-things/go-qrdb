@@ -1,38 +1,32 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package auth
 
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/hex"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"time"
-
-	"golang.org/x/crypto/argon2"
-	"golang.org/x/crypto/pbkdf2"
 
 	quicraftseal "github.com/jeremyhahn/go-quicraft/pkg/seal"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal/kdf"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 )
 
@@ -40,32 +34,6 @@ const (
 	// soPINCommitPrefix is the KV key prefix for hash-committed SO PINs.
 	// Full key: __sys:so-pin-commit/{tenantID}.
 	soPINCommitPrefix = "__sys:so-pin-commit/"
-
-	// argon2idTime is the Argon2id iteration count.
-	argon2idTime = 3
-
-	// argon2idMemory is the Argon2id memory in KiB (64 MiB).
-	argon2idMemory = 64 * 1024
-
-	// argon2idThreads is the Argon2id parallelism.
-	argon2idThreads = 4
-
-	// argon2idKeyLen is the derived key length in bytes.
-	argon2idKeyLen = 32
-
-	// pbkdf2Iterations is the PBKDF2-SHA256 iteration count per NIST SP 800-132.
-	pbkdf2Iterations = 600_000
-
-	// pbkdf2KeyLen is the PBKDF2 derived key length in bytes.
-	pbkdf2KeyLen = 32
-
-	// pinHashRecordLen is the total length of the stored hash record:
-	// kdfTag (1 byte) + ':' + saltHex (64 bytes) + ':' + hashHex (64 bytes) = 131 bytes.
-	//
-	// kdfTags:
-	//   'A' = Argon2id
-	//   'P' = PBKDF2-SHA256
-	pinHashRecordLen = 1 + 1 + 64 + 1 + 64
 )
 
 var (
@@ -289,7 +257,7 @@ func (a *SOAuthenticator) CommitSOPINRecord(ctx context.Context, tenantID, recor
 	if tenantID == "" {
 		return ErrSOPINEmptyTenant
 	}
-	if !validPINRecord(record) {
+	if kdf.ValidateRecord(record) != nil {
 		return ErrSOPINInvalid
 	}
 	return a.putPINRecord(ctx, tenantID, soPINCommitPrefix+tenantID, record)
@@ -324,18 +292,6 @@ func (a *SOAuthenticator) SOPINRecordMatches(ctx context.Context, tenantID, reco
 		return false, nil
 	}
 	return subtle.ConstantTimeCompare(existing, []byte(record)) == 1, nil
-}
-
-// validPINRecord reports whether record has the shape hashPINImpl writes:
-// a known KDF tag, then a hex salt and a hex hash of 32 bytes each.
-func validPINRecord(record string) bool {
-	if len(record) != pinHashRecordLen || (record[0] != 'A' && record[0] != 'P') ||
-		record[1] != ':' || record[66] != ':' {
-		return false
-	}
-	_, saltErr := hex.DecodeString(record[2:66])
-	_, hashErr := hex.DecodeString(record[67:])
-	return saltErr == nil && hashErr == nil
 }
 
 // putPINRecord stores tenantID's SO PIN record under key and audits it.
@@ -595,12 +551,13 @@ func fipsEnabled() bool {
 	return quicraftseal.FIPSEnabled()
 }
 
-// hashPIN derives a hash record from the PIN bytes. The record format is:
+// hashPIN derives a hash record from the PIN bytes. The record is pkg/seal/kdf's:
 //
-//	kdfTag:saltHex:hashHex
+//	version:params:salt:hash
 //
-// where kdfTag is 'A' (Argon2id) or 'P' (PBKDF2-SHA256).
-// A 32-byte random salt is generated for each call.
+// which names the KDF (Argon2id, or PBKDF2-SHA256 in FIPS mode) and the costs
+// the hash was derived with. A 32-byte random salt is generated for each call.
+//
 // hashPIN and verifyPIN are variables for the same reason cryptoRandRead above
 // is: they are the only points inside the PIN borrow a test can observe. The
 // property under test is a LOCK LIFETIME — that the borrow is held across the
@@ -631,78 +588,38 @@ var hashPIN = hashPINImpl
 var verifyPIN = verifyPINImpl
 
 func hashPINImpl(pin []byte) (string, error) {
-	salt := make([]byte, 32)
-	if _, err := cryptoRandRead(salt); err != nil {
-		return "", &OperationError{Op: "generate salt", Cause: err}
-	}
-
-	var (
-		hash   []byte
-		kdfTag byte
-	)
-
+	salt := readerFunc(cryptoRandRead)
+	var hasher kdf.Hasher
 	if fipsEnabled() {
 		// PBKDF2-SHA256 per NIST SP 800-132.
-		hash = pbkdf2.Key(pin, salt, pbkdf2Iterations, pbkdf2KeyLen, sha256.New)
-		kdfTag = 'P'
+		h := kdf.NewPBKDF2SHA256Hasher()
+		h.SetRand(salt)
+		hasher = h
 	} else {
-		// Argon2id: 3 iterations, 64 MiB, 4 threads.
-		hash = argon2.IDKey(pin, salt, argon2idTime, argon2idMemory, argon2idThreads, argon2idKeyLen)
-		kdfTag = 'A'
+		h := kdf.NewArgon2idHasher()
+		h.SetRand(salt)
+		hasher = h
 	}
-
-	return fmt.Sprintf("%c:%s:%s",
-		kdfTag,
-		hex.EncodeToString(salt),
-		hex.EncodeToString(hash),
-	), nil
+	record, err := hasher.Hash(pin)
+	if err != nil {
+		// The caller refused an empty PIN and the costs are the production
+		// defaults, so what is left to fail is the salt.
+		return "", &OperationError{Op: "generate salt", Cause: err}
+	}
+	return record, nil
 }
 
+// readerFunc is an io.Reader over cryptoRandRead's signature.
+type readerFunc func([]byte) (int, error)
+
+// Read implements io.Reader.
+func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
+
 // verifyPIN checks presentedPIN against the stored hash record using
-// constant-time comparison.
+// constant-time comparison. The KDF and its costs are read from the record; a
+// record that does not name both is refused.
 func verifyPINImpl(presentedPIN []byte, record string) error {
-	if len(record) < 3 {
-		return ErrSOPINInvalid
-	}
-	kdfTag := record[0]
-	rest := record[2:] // skip "X:"
-
-	// Split "saltHex:hashHex".
-	colonIdx := -1
-	for i, c := range rest {
-		if c == ':' {
-			colonIdx = i
-			break
-		}
-	}
-	if colonIdx < 0 {
-		return ErrSOPINInvalid
-	}
-
-	saltHex := rest[:colonIdx]
-	hashHex := rest[colonIdx+1:]
-
-	salt, err := hex.DecodeString(saltHex)
-	if err != nil {
-		return ErrSOPINInvalid
-	}
-	storedHash, err := hex.DecodeString(hashHex)
-	if err != nil {
-		return ErrSOPINInvalid
-	}
-
-	var derived []byte
-	switch kdfTag {
-	case 'P':
-		derived = pbkdf2.Key(presentedPIN, salt, pbkdf2Iterations, pbkdf2KeyLen, sha256.New)
-	case 'A':
-		derived = argon2.IDKey(presentedPIN, salt, argon2idTime, argon2idMemory, argon2idThreads, argon2idKeyLen)
-	default:
-		return ErrSOPINInvalid
-	}
-
-	// Constant-time comparison.
-	if subtle.ConstantTimeCompare(derived, storedHash) != 1 {
+	if err := kdf.Verify(presentedPIN, record); err != nil {
 		return ErrSOPINInvalid
 	}
 	return nil

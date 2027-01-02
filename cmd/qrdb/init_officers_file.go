@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package main
 
@@ -48,8 +47,9 @@ type officersFileEntry struct {
 	CSRPEMPath string `json:"csr_pem"`
 
 	// EncryptionKEM names the HPKE suite of EncryptionKeyPath's key:
-	// dhkem-p256, dhkem-p384, dhkem-x25519 or mlkem768-x25519. Required
-	// when EncryptionKeyPath is set; omit both to have the certificate key
+	// one of the names keydelivery.SuiteNames lists, for example
+	// DHKEM-X25519+ML-KEM-768/HKDF-SHA-256/AES-256-GCM. Required when
+	// EncryptionKeyPath is set; omit both to have the certificate key
 	// receive the share envelope instead.
 	EncryptionKEM string `json:"encryption_kem,omitempty"`
 

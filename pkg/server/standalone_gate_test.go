@@ -1,20 +1,20 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package server
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -40,6 +40,33 @@ func coordinationServices(t *testing.T) *DatabaseServices {
 		Lease:       service.NewLeaseService(nil, 1),
 		Watch:       service.NewWatchService(hub),
 		Transaction: service.NewTransactionService(nil, 1),
+	}
+}
+
+// TestStandaloneMode_RefusesRebalance: a standalone server's transports get a
+// rebalance service that refuses with the remedy, whether or not the composer
+// passed one; a raft server keeps the composer's, and has none without it.
+func TestStandaloneMode_RefusesRebalance(t *testing.T) {
+	composed := service.NewRebalanceService(nil)
+	for name, opts := range map[string][]ServerOption{
+		"no service passed": {WithStandaloneMode()},
+		"service passed":    {WithStandaloneMode(), WithRebalanceService(composed)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := New(testConfig(t, false, false), nil, nil, opts...)
+			_, err := srv.opts.rebalanceSvc.GetImbalanceReport(t.Context())
+			var refusal *service.CapabilityUnsupportedError
+			if !errors.As(err, &refusal) || !strings.Contains(err.Error(), StandaloneModeHint) {
+				t.Fatalf("err = %T %v, want *service.CapabilityUnsupportedError naming %q", err, err, StandaloneModeHint)
+			}
+		})
+	}
+
+	if got := New(testConfig(t, false, false), nil, nil).opts.rebalanceSvc; got != nil {
+		t.Errorf("raft mode without a rebalance service holds %T, want none", got)
+	}
+	if got := New(testConfig(t, false, false), nil, nil, WithRebalanceService(composed)).opts.rebalanceSvc; got != composed {
+		t.Errorf("raft mode holds %T, want the composer's service", got)
 	}
 }
 

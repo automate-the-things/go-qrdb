@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 //go:build qrdb_mysql
 
@@ -30,6 +29,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dolthub/go-mysql-server/sql/variables"
 	vitessmysql "github.com/dolthub/vitess/go/mysql"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -149,7 +149,7 @@ func newPlainConn() *vitessmysql.Conn {
 // ---------------------------------------------------------------------------
 
 func TestSessionBuilder_NilAuth_ReturnsSystemSession(t *testing.T) {
-	sb := newSessionBuilder(nil, nil)
+	sb := newSessionBuilder(variables.NewEngineVariables(), nil, nil)
 
 	conn := newPlainConn()
 	defer func() { _ = conn.Conn.Close() }()
@@ -177,7 +177,7 @@ func TestSessionBuilder_AuthSuccess(t *testing.T) {
 	authz := &mockAuthorizer{}
 	mw := authmw.New(authz, authmw.WithRoleResolver(authtest.BuiltInRoles(t)), authmw.WithAuthenticator(authn))
 
-	sb := newSessionBuilder(mw, nil)
+	sb := newSessionBuilder(variables.NewEngineVariables(), mw, nil)
 
 	// Need a TLS conn for the auth path.
 	conn := newTLSConn(t)
@@ -200,7 +200,7 @@ func TestSessionBuilder_AuthFailure_ReturnsError(t *testing.T) {
 	authz := &mockAuthorizer{}
 	mw := authmw.New(authz, authmw.WithRoleResolver(authtest.BuiltInRoles(t)), authmw.WithAuthenticator(authn))
 
-	sb := newSessionBuilder(mw, nil)
+	sb := newSessionBuilder(variables.NewEngineVariables(), mw, nil)
 
 	conn := newTLSConn(t)
 	defer func() { _ = conn.Conn.Close() }()
@@ -219,7 +219,7 @@ func TestSessionBuilder_NoTLS_WithAuth_ReturnsAuthenticationError(t *testing.T) 
 	authz := &mockAuthorizer{}
 	mw := authmw.New(authz, authmw.WithRoleResolver(authtest.BuiltInRoles(t)), authmw.WithAuthenticator(authn))
 
-	sb := newSessionBuilder(mw, nil)
+	sb := newSessionBuilder(variables.NewEngineVariables(), mw, nil)
 
 	// Plain (non-TLS) connection with auth middleware configured.
 	conn := newPlainConn()
@@ -241,7 +241,7 @@ func TestSessionBuilder_MTLSAuth_WithVerifiedChains(t *testing.T) {
 	authz := &mockAuthorizer{}
 	mw := authmw.New(authz, authmw.WithRoleResolver(authtest.BuiltInRoles(t)), authmw.WithAuthenticator(authn))
 
-	sb := newSessionBuilder(mw, nil)
+	sb := newSessionBuilder(variables.NewEngineVariables(), mw, nil)
 
 	// Create a TLS conn. The mTLS authenticator requires verified chains
 	// in the TLS state, which we cannot easily inject into a real
@@ -260,7 +260,7 @@ func TestSessionBuilder_MTLSAuth_WithVerifiedChains(t *testing.T) {
 }
 
 func TestSessionBuilder_SetsConnectionIDAndUser(t *testing.T) {
-	sb := newSessionBuilder(nil, nil)
+	sb := newSessionBuilder(variables.NewEngineVariables(), nil, nil)
 
 	conn := newPlainConn()
 	conn.ConnectionID = 99

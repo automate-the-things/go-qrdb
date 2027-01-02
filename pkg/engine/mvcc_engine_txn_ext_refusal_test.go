@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package engine
 
@@ -116,6 +115,37 @@ func TestMVCC_TxnExtendedRefusals(t *testing.T) {
 	// A refusal leaves the engine usable: the same put alone applies.
 	if _, r := applyExtTxn(t, eng, next(), nil, [][]byte{put}, nil); !r.Succeeded {
 		t.Fatalf("put after the refusals = %+v", r)
+	}
+}
+
+// TestMVCC_TxnExtendedZeroRangeEndIsLiteral: a range end of one 0x00 byte
+// in an extended entry is applied as the literal bound it is, never widened
+// to every key from the op's key on. Entries already in the log apply
+// exactly as an older replica applies them; the etcd adapter, not the
+// engine, turns etcd's open range end into an explicit bound before the
+// entry is proposed.
+func TestMVCC_TxnExtendedZeroRangeEndIsLiteral(t *testing.T) {
+	eng, stg := newMVCCEngine(t)
+	defer func() { _ = stg.Close() }()
+	defer func() { _ = eng.Close(context.Background()) }()
+
+	applyMVCCEntries(t, eng, []sm.Entry{
+		mvccPutEntry(1, []byte("b"), []byte("vb"), 0),
+		mvccPutEntry(2, []byte("c"), []byte("vc"), 0),
+	})
+
+	// A version compare over [b, "\x00") matches no key, so its version is 0.
+	_, r := applyExtTxn(t, eng, 3,
+		[][]byte{extCompare(t, "b", "\x00", extTargetVersion, extResultEqual, "", 0, 0)},
+		[][]byte{extOp(t, protocol.OpMVCCDelete, "b", "", "\x00", protocol.OpFlagPrevKV)},
+		nil)
+	if !r.Succeeded {
+		t.Fatalf("compare over the literal range [b, 0x00) failed: %+v", r)
+	}
+	for _, k := range []string{"b", "c"} {
+		if _, err := eng.Lookup(context.Background(), service.MVCCGetQuery{Key: []byte(k)}); err != nil {
+			t.Fatalf("key %q gone after a delete over the literal range [b, 0x00): %v", k, err)
+		}
 	}
 }
 

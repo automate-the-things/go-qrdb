@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package tenantconv
 
@@ -29,7 +28,7 @@ func TestToListDeletedTenantsResponse(t *testing.T) {
 	got := ToListDeletedTenantsResponse(&pb.TenantListDeletedResponse{
 		NextPageToken: "tok",
 		Tenants: []*pb.DeletedTenant{
-			{Id: "acme", Name: "Acme", IsolationType: "volume", DeletedAt: deleted.Format(time.RFC3339)},
+			{Id: "acme", Name: "Acme", IsolationType: "volume", VolumePool: "fast", DeletedAt: deleted.Format(time.RFC3339)},
 			{Id: "undated", DeletedAt: "not a time"},
 		},
 	})
@@ -37,12 +36,12 @@ func TestToListDeletedTenantsResponse(t *testing.T) {
 		t.Fatalf("page = %+v", got)
 	}
 	a := got.Tenants[0]
-	// VolumePool is left unset: the protobuf has no VolumePool field yet
-	// (TODO(volume-pools transport lane) in tenantconv.go), and its retired
-	// DataRoot field is no longer read.
-	if a.ID != "acme" || a.Name != "Acme" || a.IsolationType != "volume" || a.VolumePool != "" ||
+	if a.ID != "acme" || a.Name != "Acme" || a.IsolationType != "volume" || a.VolumePool != "fast" ||
 		!a.DeletedAt.Equal(deleted) || !a.CreatedAt.IsZero() {
 		t.Fatalf("record = %+v", a)
+	}
+	if pool := got.Tenants[1].VolumePool; pool != "" {
+		t.Fatalf("a record without a volume pool reads %q", pool)
 	}
 	if !got.Tenants[1].DeletedAt.IsZero() {
 		t.Fatal("a malformed timestamp must leave the field zero")

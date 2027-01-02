@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package service
 
@@ -287,7 +286,7 @@ func CredentialWireValue(buf *secure.Buffer) ([]byte, error) {
 // CredentialStore persists a credential under the given name in the caller's
 // store.
 func (s *CredentialService) CredentialStore(ctx context.Context, name string, value []byte) error {
-	c, err := s.store(ctx)
+	c, err := s.storeFor(ctx, name)
 	if err != nil {
 		return err
 	}
@@ -297,7 +296,7 @@ func (s *CredentialService) CredentialStore(ctx context.Context, name string, va
 // CredentialRetrieveBuffer returns the credential value for the given name
 // from the caller's store, in protected memory.
 func (s *CredentialService) CredentialRetrieveBuffer(ctx context.Context, name string) (*secure.Buffer, error) {
-	c, err := s.store(ctx)
+	c, err := s.storeFor(ctx, name)
 	if err != nil {
 		return nil, err
 	}
@@ -306,7 +305,7 @@ func (s *CredentialService) CredentialRetrieveBuffer(ctx context.Context, name s
 
 // CredentialSubmit submits a credential to the caller's store.
 func (s *CredentialService) CredentialSubmit(ctx context.Context, name string, value []byte) error {
-	c, err := s.store(ctx)
+	c, err := s.storeFor(ctx, name)
 	if err != nil {
 		return err
 	}
@@ -316,7 +315,7 @@ func (s *CredentialService) CredentialSubmit(ctx context.Context, name string, v
 // CredentialDelete removes a credential, and its historical versions, from
 // the caller's store.
 func (s *CredentialService) CredentialDelete(ctx context.Context, name string) error {
-	c, err := s.store(ctx)
+	c, err := s.storeFor(ctx, name)
 	if err != nil {
 		return err
 	}
@@ -340,14 +339,20 @@ func (s *CredentialService) CredentialList(ctx context.Context) ([]string, error
 	if err != nil {
 		return nil, err
 	}
-	return c.ListCredentials(ctx)
+	names, err := c.ListCredentials(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(names, func(name string) bool {
+		return c.CheckNameReserved(name) != nil
+	}), nil
 }
 
 // CredentialRotate atomically replaces the current value of name in the
 // caller's store with opts.NewValue, returning version metadata + grace
 // expiry.
 func (s *CredentialService) CredentialRotate(ctx context.Context, name string, opts credentials.RotateOptions) (*credentials.RotateResult, error) {
-	c, err := s.store(ctx)
+	c, err := s.storeFor(ctx, name)
 	if err != nil {
 		return nil, err
 	}
@@ -358,7 +363,7 @@ func (s *CredentialService) CredentialRotate(ctx context.Context, name string, o
 // specific version (or the current version when version == 0) from the
 // caller's store, in protected memory.
 func (s *CredentialService) CredentialRetrieveVersionBuffer(ctx context.Context, name string, version uint64) (*secure.Buffer, error) {
-	c, err := s.store(ctx)
+	c, err := s.storeFor(ctx, name)
 	if err != nil {
 		return nil, err
 	}
@@ -368,7 +373,7 @@ func (s *CredentialService) CredentialRetrieveVersionBuffer(ctx context.Context,
 // CredentialListVersions returns the version history (current + grace) for
 // name in the caller's store. Each entry's Value field is nil.
 func (s *CredentialService) CredentialListVersions(ctx context.Context, name string) ([]credentials.CredentialVersion, error) {
-	c, err := s.store(ctx)
+	c, err := s.storeFor(ctx, name)
 	if err != nil {
 		return nil, err
 	}
@@ -378,7 +383,7 @@ func (s *CredentialService) CredentialListVersions(ctx context.Context, name str
 // CredentialGCExpired reaps historical versions of name in the caller's store
 // whose grace period has elapsed. Returns the count reaped.
 func (s *CredentialService) CredentialGCExpired(ctx context.Context, name string) (int, error) {
-	c, err := s.store(ctx)
+	c, err := s.storeFor(ctx, name)
 	if err != nil {
 		return 0, err
 	}
@@ -387,7 +392,7 @@ func (s *CredentialService) CredentialGCExpired(ctx context.Context, name string
 
 // CredentialSetRotationPolicy stores name's scheduled-rotation policy.
 func (s *CredentialService) CredentialSetRotationPolicy(ctx context.Context, name string, policy credentials.RotationPolicy) error {
-	c, err := s.store(ctx)
+	c, err := s.storeFor(ctx, name)
 	if err != nil {
 		return err
 	}
@@ -396,7 +401,7 @@ func (s *CredentialService) CredentialSetRotationPolicy(ctx context.Context, nam
 
 // CredentialRotationPolicy returns name's rotation policy and its schedule.
 func (s *CredentialService) CredentialRotationPolicy(ctx context.Context, name string) (*CredentialRotationPolicyStatus, error) {
-	c, err := s.store(ctx)
+	c, err := s.storeFor(ctx, name)
 	if err != nil {
 		return nil, err
 	}
@@ -415,12 +420,18 @@ func (s *CredentialService) CredentialMigrationConflicts(ctx context.Context) ([
 	if err != nil {
 		return nil, err
 	}
-	return c.ListMigrationConflicts(ctx)
+	conflicts, err := c.ListMigrationConflicts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(conflicts, func(conflict credentials.CredentialMigrationConflictError) bool {
+		return c.CheckNameReserved(conflict.Name) != nil
+	}), nil
 }
 
 // CredentialResolveMigrationConflict implements CredentialServicer.
 func (s *CredentialService) CredentialResolveMigrationConflict(ctx context.Context, name string, how credentials.MigrationResolution) error {
-	c, err := s.store(ctx)
+	c, err := s.storeFor(ctx, name)
 	if err != nil {
 		return err
 	}

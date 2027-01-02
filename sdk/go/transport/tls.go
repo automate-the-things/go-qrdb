@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package transport
 
@@ -68,9 +67,10 @@ func (e *CertificateLoadError) Unwrap() error {
 type TLSBuildOptions struct {
 	// Custom is a pre-built tls.Config that takes precedence over all
 	// file-based fields. BuildTLSConfig returns a clone of it, never
-	// the caller's own pointer, with the ALPN protocols appended and/or
-	// GetClientCertificate applied over a lone static certificate -- see
-	// BuildTLSConfig's own doc comment for why the latter matters.
+	// the caller's own pointer, with ServerName set, the ALPN protocols
+	// appended and/or GetClientCertificate applied over a lone static
+	// certificate -- see BuildTLSConfig's own doc comment for why the
+	// latter matters.
 	Custom *tls.Config
 
 	// Enabled controls whether a file-based configuration is built when
@@ -90,6 +90,12 @@ type TLSBuildOptions struct {
 	// KeyFile is the path to the PEM-encoded private key for CertFile.
 	// It is only loaded when CertFile is also set.
 	KeyFile string
+
+	// ServerName is the name sent as SNI and checked against the server's
+	// certificate. It overrides the ServerName of a Custom config. When
+	// empty, a Custom config keeps its own and otherwise the transport
+	// uses the host it dials.
+	ServerName string
 
 	// NextProtos lists ALPN protocols the connection must advertise
 	// (e.g. "qrdb-quic/3" for the QUIC transport). Protocols already
@@ -130,6 +136,9 @@ func BuildTLSConfig(opts TLSBuildOptions) (*tls.Config, error) {
 		cfg.NextProtos = slices.Clone(cfg.NextProtos)
 		needsALPN := len(opts.NextProtos) != 0
 		needsClientCertFix := len(cfg.Certificates) == 1 && cfg.GetClientCertificate == nil
+		if opts.ServerName != "" {
+			cfg.ServerName = opts.ServerName
+		}
 		if needsALPN {
 			cfg.NextProtos = mergeALPN(cfg.NextProtos, opts.NextProtos)
 		}
@@ -148,6 +157,7 @@ func BuildTLSConfig(opts TLSBuildOptions) (*tls.Config, error) {
 
 	tlsCfg := &tls.Config{
 		MinVersion: tls.VersionTLS13,
+		ServerName: opts.ServerName,
 		NextProtos: opts.NextProtos,
 	}
 

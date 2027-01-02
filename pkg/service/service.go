@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package service provides the QRDB service layer that encapsulates business
 // logic and provides a clean separation between public API interfaces and the
@@ -33,9 +32,11 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/clusterenroll"
 	"github.com/jeremyhahn/go-qrdb/pkg/compaction"
 	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/raftadmin"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
@@ -155,13 +156,13 @@ type KVServicer interface {
 	ScanStale(ctx context.Context, prefix string) (map[string][]byte, error)
 
 	// PutWithMode stores a key-value pair with the specified write
-	// durability. Allows trading consistency for performance: Sync
-	// (quorum), WALDurable (local WAL), or Batched (aggregated writes).
+	// durability: Sync (quorum), WALDurable (served exactly like Sync), or
+	// Batched (aggregated writes).
 	PutWithMode(ctx context.Context, key string, value []byte, mode writemode.Mode) error
 
-	// DeleteWithMode removes a key with the specified write durability.
-	// Allows trading consistency for performance: Sync (quorum),
-	// WALDurable (local WAL), or Batched (aggregated writes).
+	// DeleteWithMode removes a key with the specified write durability: Sync
+	// (quorum), WALDurable (served exactly like Sync), or Batched (aggregated
+	// writes).
 	DeleteWithMode(ctx context.Context, key string, mode writemode.Mode) error
 
 	// GetWithConsistency retrieves a value by key with the specified
@@ -352,9 +353,10 @@ type Host interface {
 	// SyncRead performs a linearizable read against the state machine.
 	SyncRead(ctx context.Context, shardID uint64, query interface{}) (interface{}, error)
 
-	// ProposeWithMode proposes a write with specified durability guarantee.
-	// Allows trading consistency for performance: Sync (quorum), WALDurable
-	// (local WAL), or Batched (aggregated writes).
+	// ProposeWithMode proposes a write with the specified durability mode. In
+	// every mode it returns the state machine's result, once the entry is
+	// applied: a write whose WriteGuard was refused is known only from that
+	// result. WALDurable is served exactly like Sync (see writemode).
 	ProposeWithMode(ctx context.Context, shardID uint64, cmd []byte, mode writemode.Mode) (sm.Result, error)
 
 	// StaleRead reads from the local state machine without Raft coordination.
@@ -500,6 +502,34 @@ func (s *KVService) CompareAndDelete(ctx context.Context, key string, expected [
 // kvstore.AtomicKVStore.CompareAndSwap for why an absent key is not created.
 func (s *KVService) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
 	cmd, err := protocol.EncodeCompareAndSwap([]byte(key), expected, next)
+	if err != nil {
+		return false, &EncodeRequestError{Err: err}
+	}
+	result, err := propose(ctx, s.host, s.shardID, cmd)
+	if err != nil {
+		return false, translateProposeError(err)
+	}
+	if resultErr := checkResultError(result); resultErr != nil {
+		return false, resultErr
+	}
+	return result.Value == protocol.ResultSwapped, nil
+}
+
+// SwapErasingHistory replaces the record of a named data key and removes its
+// earlier revisions in one command; the state machine refuses any other key.
+// It is neither part of KVServicer nor a method of KVService, so no transport
+// or SDK client reaches it. Until every member of the shard can apply the
+// command it refuses with *feature.NotActiveError and proposes nothing. A svc
+// other than a *KVService is refused with kvstore.ErrHistoryEraseUnsupported.
+func SwapErasingHistory(ctx context.Context, svc KVServicer, key string, expected, next []byte) (bool, error) {
+	s, ok := svc.(*KVService)
+	if !ok {
+		return false, kvstore.ErrHistoryEraseUnsupported
+	}
+	if gated, ok := s.host.(FeatureGatedHost); ok && !gated.FeatureEnabled(s.shardID, featuregate.KeyHistoryErase) {
+		return false, &feature.NotActiveError{Feature: featuregate.KeyHistoryErase, ShardID: s.shardID}
+	}
+	cmd, err := protocol.EncodeSwapErasingHistory([]byte(key), expected, next)
 	if err != nil {
 		return false, &EncodeRequestError{Err: err}
 	}
@@ -1117,6 +1147,10 @@ type AdminService struct {
 	// with that bind.
 	joinToken clusterJoinTokenState
 
+	// memberLedger is the join ledger member add reads and completes
+	// (BindMemberLedger); nil until the node has bound one.
+	memberLedger atomic.Pointer[clusterenroll.MemberLedger]
+
 	// leaderTransferTimeout bounds TransferLeadership's wait for the named
 	// replica to take over; zero means defaultLeaderTransferWaitTimeout.
 	leaderTransferTimeout time.Duration
@@ -1212,6 +1246,9 @@ func (s *AdminService) Status(_ context.Context) (*StatusInfo, error) {
 // membership includes all known replicas, their addresses, and which
 // replica is the current leader.
 func (s *AdminService) Peers(_ context.Context) (*PeersInfo, error) {
+	if err := refuseStandalone(s.host, "Peers"); err != nil {
+		return nil, err
+	}
 	info := s.host.NodeHostInfo(quicraft.NodeHostInfoOption{SkipLogInfo: true})
 
 	shards := make([]ShardPeers, 0, len(info.ShardInfoList))
@@ -1239,8 +1276,9 @@ func (s *AdminService) Peers(_ context.Context) (*PeersInfo, error) {
 // committed.
 //
 // The identity committed with the replica is identity when given, otherwise
-// the one go-quicraft already committed for the replica or its host (see
-// ResolveMemberIdentity). The replica is admitted only on a node that
+// the one go-quicraft already committed for the replica or its host, otherwise
+// the one the join ledger records for the node (see ResolveMemberIdentity and
+// BindMemberLedger). The replica is admitted only on a node that
 // advertises every feature this group uses (admitReplica) -- it is caught up
 // by replaying the group's log, so a node whose binary cannot apply
 // something already active in the log must never be added to it.
@@ -1269,27 +1307,28 @@ func (s *AdminService) addMember(ctx context.Context, shardID, replicaID uint64,
 	// It is not Required for any other shard: release admission is about
 	// system-shard membership, and another shard's configuration change
 	// index is a different counter.
-	binding, err := admitReplica(s.host, shardID, raftAddr)
+	if err := s.awaitAddLeader(ctx, "add", shardID); err != nil {
+		return err
+	}
+	binding, err := admitReplica(ctx, s.host, shardID, raftAddr)
 	if err != nil {
 		return err
 	}
-	if err := s.awaitShardLeader(ctx, "add", shardID); err != nil {
-		return err
-	}
-	resolved, err := ResolveMemberIdentity(ctx, s.host, shardID, replicaID, raftAddr, identity)
+	resolved, err := resolveMemberIdentity(ctx, s.host, s.memberLedger.Load(), shardID, replicaID, raftAddr, identity)
 	if err != nil {
 		return err
 	}
 	err = s.requestAddBound(ctx, shardID, replicaID, raftAddr, resolved, binding, s.requestAdd)
 	if !binding.Required || !staleConfiguration(err) {
-		return err
+		return s.recordAdded(ctx, shardID, replicaID, raftAddr, resolved, err)
 	}
 	// The membership changed after admission: admit once more against the
 	// new configuration (a refusal now is the release gap) and retry once.
-	if binding, err = admitReplica(s.host, shardID, raftAddr); err != nil {
+	if binding, err = admitReplica(ctx, s.host, shardID, raftAddr); err != nil {
 		return err
 	}
-	return s.requestAddBound(ctx, shardID, replicaID, raftAddr, resolved, binding, s.requestAdd)
+	err = s.requestAddBound(ctx, shardID, replicaID, raftAddr, resolved, binding, s.requestAdd)
+	return s.recordAdded(ctx, shardID, replicaID, raftAddr, resolved, err)
 }
 
 // requestAddBound proposes an add through request bound to binding. A
@@ -1537,27 +1576,28 @@ func (s *AdminService) AddObserverMember(ctx context.Context, shardID, replicaID
 	if s.joinAttestation != nil {
 		return s.joinAttestation.Admit(ctx, shardID, replicaID, raftAddr, identity, nil)
 	}
-	binding, err := admitReplica(s.host, shardID, raftAddr)
+	if err := s.awaitAddLeader(ctx, "add-observer", shardID); err != nil {
+		return err
+	}
+	binding, err := admitReplica(ctx, s.host, shardID, raftAddr)
 	if err != nil {
 		return err
 	}
-	if err := s.awaitShardLeader(ctx, "add-observer", shardID); err != nil {
-		return err
-	}
-	resolved, err := ResolveMemberIdentity(ctx, s.host, shardID, replicaID, raftAddr, identity)
+	resolved, err := resolveMemberIdentity(ctx, s.host, s.memberLedger.Load(), shardID, replicaID, raftAddr, identity)
 	if err != nil {
 		return err
 	}
 	err = s.requestAddBound(ctx, shardID, replicaID, raftAddr, resolved, binding, s.requestAddObserver)
 	if !binding.Required || !staleConfiguration(err) {
-		return err
+		return s.recordAdded(ctx, shardID, replicaID, raftAddr, resolved, err)
 	}
 	// The membership changed after admission: admit once more against the
 	// new configuration (a refusal now is the release gap) and retry once.
-	if binding, err = admitReplica(s.host, shardID, raftAddr); err != nil {
+	if binding, err = admitReplica(ctx, s.host, shardID, raftAddr); err != nil {
 		return err
 	}
-	return s.requestAddBound(ctx, shardID, replicaID, raftAddr, resolved, binding, s.requestAddObserver)
+	err = s.requestAddBound(ctx, shardID, replicaID, raftAddr, resolved, binding, s.requestAddObserver)
+	return s.recordAdded(ctx, shardID, replicaID, raftAddr, resolved, err)
 }
 
 // requestAddObserver proposes the observer addition bound to configChangeID
@@ -1700,6 +1740,43 @@ func (s *AdminService) awaitShardLeader(ctx context.Context, op string, shardID 
 	return waitForShardLeaderKnown(ctx, resolver, shardID, s.leaderWaitTimeout, s.leaderWaitInterval)
 }
 
+// awaitAddLeader is awaitShardLeader for a change that adds a replica, and
+// refuses it with a *NotLeaderError naming the leader when that is another
+// node's replica of shardID. An add is admitted, resolves an identity and
+// claims its release in the store before go-quicraft sees it, on timers that
+// are not the request's. go-quicraft answers a request whose context has
+// ended with a timeout and does not name its leader, so an add a follower was
+// slow to prepare was never forwarded. The leader admits the add it is
+// forwarded, so nothing is left unchecked here.
+//
+// A leader this node has no address for could not be forwarded to: the add
+// goes on, and go-quicraft refuses it.
+func (s *AdminService) awaitAddLeader(ctx context.Context, op string, shardID uint64) error {
+	if err := s.awaitShardLeader(ctx, op, shardID); err != nil {
+		return err
+	}
+	leaderID, known, err := s.host.LeaderID(shardID)
+	if err != nil {
+		return s.translateMembershipError(op, err)
+	}
+	if !known {
+		return nil
+	}
+	info := s.host.NodeHostInfo(quicraft.NodeHostInfoOption{SkipLogInfo: true})
+	if info == nil {
+		return nil
+	}
+	for _, si := range info.ShardInfoList {
+		if si.ShardID != shardID || si.ReplicaID == leaderID {
+			continue
+		}
+		if addr := si.Nodes[leaderID]; addr != "" {
+			return &NotLeaderError{ShardID: shardID, LeaderID: leaderID, LeaderAddress: addr}
+		}
+	}
+	return nil
+}
+
 // hostLeaderResolver adapts a Host to shardLeaderResolver, so AdminService
 // waits out an election through the same waitForShardLeaderKnown the
 // scale and rebalance paths use.
@@ -1731,6 +1808,9 @@ func (s *AdminService) RequestSnapshot(ctx context.Context, shardID uint64) erro
 // are rejected while in-flight operations complete. This is used for
 // graceful shutdown.
 func (s *AdminService) Drain(_ context.Context) error {
+	if err := refuseStandalone(s.host, "Drain"); err != nil {
+		return err
+	}
 	if err := s.host.Drain(); err != nil {
 		return &DrainError{Err: err}
 	}
@@ -1787,6 +1867,9 @@ func (s *AdminService) StartShard(ctx context.Context, req *StartShardRequest) e
 	if s.joinAttestation != nil && !req.Join && len(req.Members) > 1 {
 		return s.joinAttestation.Admit(ctx, req.ShardID, req.ReplicaID, req.Members[req.ReplicaID], "", nil)
 	}
+	if err := refuseStandalone(s.host, "StartShard"); err != nil {
+		return err
+	}
 	if s.smFactory == nil {
 		return &NoStateMachineFactoryError{}
 	}
@@ -1807,6 +1890,9 @@ func (s *AdminService) StartShard(ctx context.Context, req *StartShardRequest) e
 
 // StopShard stops the Raft group for the given shard.
 func (s *AdminService) StopShard(_ context.Context, shardID uint64) error {
+	if err := refuseStandalone(s.host, "StopShard"); err != nil {
+		return err
+	}
 	if err := s.host.StopShard(shardID); err != nil {
 		return &ShardStopError{ShardID: shardID, Err: err}
 	}
@@ -1816,6 +1902,9 @@ func (s *AdminService) StopShard(_ context.Context, shardID uint64) error {
 // GetShardState returns the Raft state for a shard including the
 // configuration change index, term, and current leader.
 func (s *AdminService) GetShardState(_ context.Context, shardID uint64) (*ShardStateResponse, error) {
+	if err := refuseStandalone(s.host, "GetShardState"); err != nil {
+		return nil, err
+	}
 	configChangeIndex, term, err := s.host.GetShardRaftState(shardID)
 	if err != nil {
 		return nil, &ShardStateError{ShardID: shardID, Err: err}
@@ -1836,6 +1925,9 @@ func (s *AdminService) GetShardState(_ context.Context, shardID uint64) (*ShardS
 // GetTopology returns the full cluster topology as seen from this node,
 // including all loaded shards and their membership.
 func (s *AdminService) GetTopology(_ context.Context) (*TopologyResponse, error) {
+	if err := refuseStandalone(s.host, "GetTopology"); err != nil {
+		return nil, err
+	}
 	info := s.host.NodeHostInfo(quicraft.NodeHostInfoOption{SkipLogInfo: true})
 	shards := make([]TopologyShardInfo, 0, len(info.ShardInfoList))
 	for _, si := range info.ShardInfoList {

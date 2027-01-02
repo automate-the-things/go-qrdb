@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package auth
 
@@ -188,14 +187,28 @@ func (e *InvalidFactorError) Unwrap() error { return ErrInvalidFactor }
 // do not exist yet.
 const ReservedMetadataPrefix = "attest_"
 
+// PasskeyMetadataPrefix names the second server-owned AuthFactor.Metadata
+// namespace: the public key, authenticator flags and signature counter a
+// passkey sign-in is verified against. A caller who could set one would be
+// choosing the key their own assertion is checked with, so Add and Rotate
+// refuse every key under it, by the same prefix rule as
+// ReservedMetadataPrefix. service.AttestationRecorder records the keys, on a
+// fido2 factor only.
+const PasskeyMetadataPrefix = "passkey_"
+
+// serverOwnedMetadataPrefixes lists every namespace ValidateMetadata refuses.
+var serverOwnedMetadataPrefixes = [...]string{ReservedMetadataPrefix, PasskeyMetadataPrefix}
+
 // ReservedMetadataKeyError is returned when caller-supplied factor metadata
-// carries a key inside the server-owned namespace. It names both the key and
-// the prefix, so an operator who hits it can tell a forged attestation claim
-// from an ordinary naming collision.
+// carries a key inside a server-owned namespace, or when the recording path is
+// handed one it does not accept. It names both the key and the prefix, so an
+// operator who hits it can tell a forged claim from an ordinary naming
+// collision.
 type ReservedMetadataKeyError struct {
 	// Key is the offending metadata key exactly as the caller supplied it.
 	Key string
-	// Prefix is the reserved namespace the key falls inside.
+	// Prefix is the reserved namespace the key falls inside:
+	// ReservedMetadataPrefix or PasskeyMetadataPrefix.
 	Prefix string
 }
 
@@ -209,7 +222,7 @@ func (e *ReservedMetadataKeyError) Error() string {
 func (e *ReservedMetadataKeyError) Unwrap() error { return ErrReservedMetadata }
 
 // ValidateMetadata returns a *ReservedMetadataKeyError when md carries any key
-// inside ReservedMetadataPrefix. It is the single definition of the rule; the
+// inside ReservedMetadataPrefix or PasskeyMetadataPrefix. It is the single definition of the rule; the
 // service layer calls it on Add and Rotate so every transport inherits it
 // rather than each handler re-implementing it.
 //
@@ -218,9 +231,10 @@ func (e *ReservedMetadataKeyError) Unwrap() error { return ErrReservedMetadata }
 // under a different spelling on any consumer that lower-cases before reading.
 func ValidateMetadata(md map[string]string) error {
 	for k := range md {
-		if len(k) >= len(ReservedMetadataPrefix) &&
-			strings.EqualFold(k[:len(ReservedMetadataPrefix)], ReservedMetadataPrefix) {
-			return &ReservedMetadataKeyError{Key: k, Prefix: ReservedMetadataPrefix}
+		for _, prefix := range serverOwnedMetadataPrefixes {
+			if len(k) >= len(prefix) && strings.EqualFold(k[:len(prefix)], prefix) {
+				return &ReservedMetadataKeyError{Key: k, Prefix: prefix}
+			}
 		}
 	}
 	return nil
