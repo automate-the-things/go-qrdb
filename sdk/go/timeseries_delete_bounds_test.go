@@ -225,6 +225,7 @@ func TestTimeSeriesDelete_BoundsAround1970(t *testing.T) {
 				{name: "end at 0", end: new(int64(0)), written: []int64{-1, 0, 1}, left: []int64{1}},
 				{name: "both at 0", start: new(int64(0)), end: new(int64(0)), written: []int64{-1, 0, 1}, left: []int64{-1, 1}},
 				{name: "after", start: new(int64(1)), end: new(int64(2)), written: []int64{-1, 1, 2, 3}, left: []int64{-1, 3}},
+				{name: "start at 0, end after", start: new(int64(0)), end: new(int64(1)), written: []int64{-1, 0, 1, 2}, left: []int64{-1, 2}},
 				{name: "none", written: []int64{-1, 0, 1}},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
@@ -351,8 +352,9 @@ func olderServers() map[string]func(t *testing.T, deleted *atomic.Int64) (tsClie
 }
 
 // TestTimeSeriesDelete_OlderServer: a server that reads a bound in 1970 or
-// before as no bound refuses such a delete and deletes nothing. Every other
-// delete still works there.
+// before as no bound refuses such a delete and deletes nothing. The MCP tool
+// of such a server reads its bounds through a float64, so it refuses a bound
+// that one rounds too. Every other delete still works there.
 func TestTimeSeriesDelete_OlderServer(t *testing.T) {
 	for name, open := range olderServers() {
 		t.Run(name, func(t *testing.T) {
@@ -374,8 +376,11 @@ func TestTimeSeriesDelete_OlderServer(t *testing.T) {
 				{name: "end before", end: new(int64(-2)), refused: true},
 				{name: "start before", start: new(int64(-2)), refused: true},
 				{name: "both at 0", start: new(int64(0)), end: new(int64(0)), refused: true},
-				{name: "start at 0", start: new(int64(0))},
+				{name: "start at 0", start: new(int64(0)), refused: true},
+				{name: "start at 0, end after", start: new(int64(0)), end: new(int64(5)), refused: true},
 				{name: "after", start: new(int64(1)), end: new(int64(2))},
+				{name: "start a float64 rounds", start: new(int64(9007199254740993)), refused: name == "mcp"},
+				{name: "end a float64 rounds", start: new(int64(1)), end: new(int64(9007199254740993)), refused: name == "mcp"},
 				{name: "none"},
 			} {
 				t.Run(tc.name, func(t *testing.T) {

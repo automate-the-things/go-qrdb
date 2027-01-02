@@ -139,7 +139,7 @@ describe('time-series tag keys (REST)', () => {
             return [params.get('start_ns'), params.get('end_ns')];
         });
         expect(bounds).toEqual([
-            ['-2ns', '0ns'], ['0', null], [null, null], ['0ns', '0ns'], ['-1ns', null], ['1', '2'],
+            ['-2ns', '0ns'], ['0ns', null], [null, null], ['0ns', '0ns'], ['-1ns', null], ['1', '2'],
         ]);
     });
 

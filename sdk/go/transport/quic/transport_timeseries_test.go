@@ -273,7 +273,8 @@ func TestNewTSDeleteSeriesRequest(t *testing.T) {
 		refused    bool
 	}{
 		{name: "none", want: `{"metric":"m"}`},
-		{name: "start at 0", start: new(int64(0)), want: `{"metric":"m","start_ns":0}`},
+		{name: "start at 0", start: new(int64(0)), want: `{"metric":"m","start_ns":"0"}`, refused: true},
+		{name: "start at 0, end after", start: new(int64(0)), end: new(int64(5)), want: `{"metric":"m","start_ns":"0","end_ns":"5"}`, refused: true},
 		{name: "after", start: new(int64(1)), end: new(int64(math.MaxInt64)), want: `{"metric":"m","start_ns":1,"end_ns":9223372036854775807}`},
 		{name: "end at 0", end: new(int64(0)), want: `{"metric":"m","end_ns":"0"}`, refused: true},
 		{name: "both before", start: new(int64(-2)), end: new(int64(-1)), want: `{"metric":"m","start_ns":"-2","end_ns":"-1"}`, refused: true},
