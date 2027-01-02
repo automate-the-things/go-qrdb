@@ -18,10 +18,17 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/compaction"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/database/databasetest"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
 // errProposeTimeout stands in for a propose whose outcome is unknown: the
@@ -350,4 +357,309 @@ func TestDatabaseCreate_TimedOutMarkLiveLeavesNoHalfState(t *testing.T) {
 		t.Fatalf("Get after the retried create: %v", err)
 	}
 	assertMarkerAt(t, kv.memoryKVSvc, key, []byte(db.Incarnation()))
+}
+
+// memoryCompactionTable is an in-memory CompactionStateStore.
+type memoryCompactionTable struct {
+	mu        sync.Mutex
+	states    map[string]*compaction.State
+	noHistory bool
+	readErr   error
+	cleared   []string
+}
+
+var (
+	_ CompactionStateStore    = (*memoryCompactionTable)(nil)
+	_ RevisionHistoryReporter = (*memoryCompactionTable)(nil)
+)
+
+func newMemoryCompactionTable() *memoryCompactionTable {
+	return &memoryCompactionTable{states: make(map[string]*compaction.State)}
+}
+
+func (m *memoryCompactionTable) KeepsRevisionHistory() bool { return !m.noHistory }
+
+func (m *memoryCompactionTable) SetCompactionPolicy(_ context.Context, scope string, b compaction.Binding) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	// As the state machine does: an off policy removes the record.
+	if !b.Policy.Enabled() {
+		delete(m.states, scope)
+		return nil
+	}
+	st := m.states[scope]
+	if st == nil {
+		st = &compaction.State{}
+	}
+	st.Bind(b)
+	m.states[scope] = st
+	return nil
+}
+
+func (m *memoryCompactionTable) ClearCompactionState(_ context.Context, scope string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.states, scope)
+	m.cleared = append(m.cleared, scope)
+	return nil
+}
+
+func (m *memoryCompactionTable) RecordCompactionSample(_ context.Context, scope string, at time.Time, revision int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if st := m.states[scope]; st != nil {
+		st.Record(at.UnixNano(), revision)
+	}
+	return nil
+}
+
+func (m *memoryCompactionTable) CompactionState(_ context.Context, scope string) (*compaction.State, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.readErr != nil {
+		return nil, m.readErr
+	}
+	return m.states[scope], nil
+}
+
+func (m *memoryCompactionTable) CompactionStates(context.Context) (map[string]*compaction.State, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.readErr != nil {
+		return nil, m.readErr
+	}
+	out := make(map[string]*compaction.State, len(m.states))
+	for k, v := range m.states {
+		out[k] = v
+	}
+	return out, nil
+}
+
+// TestKeyspaceReclaim_DropClearsTheDatabasesCompactionRecord: dropping a
+// database removes its compaction record from its store, and no other
+// database's -- so a database created again under the name starts with no
+// policy and no samples.
+func TestKeyspaceReclaim_DropClearsTheDatabasesCompactionRecord(t *testing.T) {
+	ctx := context.Background()
+	table := newMemoryCompactionTable()
+	reports := tenant.ComposeNamespace("acme", "reports")
+	other := tenant.ComposeNamespace("acme", "other")
+	policy := &compaction.Policy{Mode: compaction.Revision, RetainRevisions: 5}
+	_ = table.SetCompactionPolicy(ctx, reports, compaction.Binding{Policy: policy, Tenant: "acme", Database: "reports"})
+	_ = table.SetCompactionPolicy(ctx, other, compaction.Binding{Policy: policy, Tenant: "acme", Database: "other"})
+
+	svc := NewKeyspaceReclaimService(ReclaimTarget{KV: populatedStore(), Compaction: table})
+	if err := fenceThenReclaim(ctx, svc, "acme", "reports", ""); err != nil {
+		t.Fatalf("ReclaimDatabaseKeyspace: %v", err)
+	}
+	if st, _ := table.CompactionState(ctx, reports); st != nil {
+		t.Fatalf("the dropped database's compaction record survived: %+v", st)
+	}
+	if st, _ := table.CompactionState(ctx, other); st == nil {
+		t.Fatal("another database's compaction record was cleared")
+	}
+	// Idempotent: a re-issued drop finds nothing and proposes nothing.
+	before := len(table.cleared)
+	if err := fenceThenReclaim(ctx, svc, "acme", "reports", ""); err != nil || len(table.cleared) != before {
+		t.Fatalf("a re-issued drop = %v, cleared %v", err, table.cleared)
+	}
+}
+
+// TestKeyspaceReclaim_DropClearsOnlyItsOwnIncarnationsRecord: the record a
+// drop clears is the one the dropped incarnation set. A record under the
+// same name bound to another incarnation -- one a database created again
+// under the name wrote, which a re-issued drop of the old incarnation must
+// not take from it -- survives.
+func TestKeyspaceReclaim_DropClearsOnlyItsOwnIncarnationsRecord(t *testing.T) {
+	ctx := context.Background()
+	table := newMemoryCompactionTable()
+	reports := tenant.ComposeNamespace("acme", "reports")
+	policy := &compaction.Policy{Mode: compaction.Revision, RetainRevisions: 5}
+	_ = table.SetCompactionPolicy(ctx, reports, compaction.Binding{Policy: policy, Tenant: "acme", Database: "reports", Incarnation: "new"})
+
+	svc := NewKeyspaceReclaimService(ReclaimTarget{KV: populatedStore(), Compaction: table})
+	// The name is fenced, so the store admits both reclamations; the
+	// record's own incarnation is what keeps the old one off the new record.
+	if err := svc.FenceDatabaseKeyspace(ctx, "acme", "reports", "", ""); err != nil {
+		t.Fatalf("FenceDatabaseKeyspace: %v", err)
+	}
+	if err := svc.ReclaimDatabaseKeyspace(ctx, "acme", "reports", "old", ""); err != nil {
+		t.Fatalf("ReclaimDatabaseKeyspace(old): %v", err)
+	}
+	if st, _ := table.CompactionState(ctx, reports); st == nil || st.Incarnation != "new" {
+		t.Fatalf("a drop of the old incarnation cleared the new incarnation's record: %+v", st)
+	}
+
+	if err := svc.ReclaimDatabaseKeyspace(ctx, "acme", "reports", "new", ""); err != nil {
+		t.Fatalf("ReclaimDatabaseKeyspace(new): %v", err)
+	}
+	if st, _ := table.CompactionState(ctx, reports); st != nil {
+		t.Fatalf("a drop of the record's own incarnation left it: %+v", st)
+	}
+}
+
+// TestKeyspaceReclaim_TenantTeardownClearsItsCompactionRecords: removing a
+// tenant clears every compaction record its databases own, and no other
+// tenant's.
+func TestKeyspaceReclaim_TenantTeardownClearsItsCompactionRecords(t *testing.T) {
+	ctx := context.Background()
+	table := newMemoryCompactionTable()
+	policy := &compaction.Policy{Mode: compaction.Revision, RetainRevisions: 5}
+	for _, db := range []string{"a", "b"} {
+		_ = table.SetCompactionPolicy(ctx, tenant.ComposeNamespace("acme", db), compaction.Binding{Policy: policy, Tenant: "acme", Database: db})
+	}
+	_ = table.SetCompactionPolicy(ctx, tenant.ComposeNamespace("beta", "a"), compaction.Binding{Policy: policy, Tenant: "beta", Database: "a"})
+	_ = table.SetCompactionPolicy(ctx, compaction.NodeScope, compaction.Binding{Policy: policy})
+
+	svc := NewKeyspaceReclaimService(ReclaimTarget{KV: populatedStore(), Compaction: table})
+	if err := svc.ReclaimTenantKeyspace(ctx, "acme"); err != nil {
+		t.Fatalf("ReclaimTenantKeyspace: %v", err)
+	}
+	states, _ := table.CompactionStates(ctx)
+	if len(states) != 2 || states[tenant.ComposeNamespace("beta", "a")] == nil || states[compaction.NodeScope] == nil {
+		t.Fatalf("records after removing acme = %v, want beta's and the node keyspace's", states)
+	}
+}
+
+// TestKeyspaceReclaim_CompactionRecordSkipsAStoreWithoutHistory: a store that
+// keeps no MVCC history holds no compaction table, so the drop does not read
+// or write one; a store that cannot be read fails the drop, typed.
+func TestKeyspaceReclaim_CompactionRecordSkipsAStoreWithoutHistory(t *testing.T) {
+	ctx := context.Background()
+	table := newMemoryCompactionTable()
+	table.noHistory = true
+	table.readErr = errors.New("would fail if read")
+	svc := NewKeyspaceReclaimService(ReclaimTarget{KV: populatedStore(), Compaction: table})
+	if err := fenceThenReclaim(ctx, svc, "acme", "reports", ""); err != nil {
+		t.Fatalf("a store without history = %v", err)
+	}
+
+	broken := newMemoryCompactionTable()
+	broken.readErr = errors.New("unavailable")
+	svc = NewKeyspaceReclaimService(ReclaimTarget{KV: populatedStore(), Compaction: broken})
+	var rce *ReclaimCompactionError
+	if err := fenceThenReclaim(ctx, svc, "acme", "reports", ""); !errors.As(err, &rce) || rce.Error() == "" || rce.Unwrap() == nil {
+		t.Fatalf("an unreadable store = %v, want *ReclaimCompactionError", err)
+	}
+	if err := svc.ReclaimTenantKeyspace(ctx, "acme"); !errors.As(err, &rce) {
+		t.Fatalf("tenant teardown over an unreadable store = %v", err)
+	}
+}
+
+// Drops of one database overlapping across nodes: drop A fenced and failed,
+// drop B took its claim over and re-fenced, and A's rollback reaches the
+// store only then. The rollback must be refused by the store, where the two
+// drops' writes are ordered, and leave B's fence -- and B's reclamation --
+// intact (go-qrdb#893).
+func TestKeyspaceReclaim_RollbackAfterTakeoverKeepsTheTakeoversFence(t *testing.T) {
+	ctx := context.Background()
+	ns := tenant.ComposeNamespace("acme", "reports")
+	kv := newMemoryKVSvc()
+	svc := NewKeyspaceReclaimService(ReclaimTarget{KV: kv})
+	key := DropFenceKey("acme", "reports")
+
+	require.NoError(t, svc.UnfenceDatabaseKeyspace(ctx, "acme", "reports", "inc-a", ""), "the create")
+	require.NoError(t, kv.Put(ctx, ns+"k", []byte("v")))
+	require.NoError(t, svc.FenceDatabaseKeyspace(ctx, "acme", "reports", "inc-a", "claim-a"), "drop A fences")
+	require.NoError(t, svc.FenceDatabaseKeyspace(ctx, "acme", "reports", "inc-a", "claim-b"), "drop B takes it over")
+
+	var superseded *database.DropSupersededError
+	require.ErrorAs(t, svc.UnfenceDatabaseKeyspace(ctx, "acme", "reports", "inc-a", "claim-a"), &superseded,
+		"drop A's rollback must not clear the fence drop B is reclaiming under")
+	marker, err := kv.Get(ctx, key)
+	require.NoError(t, err)
+	assert.Equal(t, dropFenceTombstoneFor("claim-b"), marker)
+
+	require.ErrorAs(t, svc.ReclaimDatabaseKeyspace(ctx, "acme", "reports", "inc-a", "claim-a"), &superseded,
+		"a drop taken over deletes nothing")
+	_, err = kv.Get(ctx, ns+"k")
+	require.NoError(t, err)
+	require.NoError(t, svc.ReclaimDatabaseKeyspace(ctx, "acme", "reports", "inc-a", "claim-b"), "drop B finishes")
+	_, err = kv.Get(ctx, ns+"k")
+	var notFound *KeyNotFoundError
+	assert.ErrorAs(t, err, &notFound)
+}
+
+// The other order: drop A's rollback lands first, then drop B fences. B's
+// fence is a takeover of a live marker and lands; A's rollback is idempotent
+// for A's own claim and no longer clears anything once B has fenced.
+func TestKeyspaceReclaim_TakeoverAfterRollbackFencesAgain(t *testing.T) {
+	ctx := context.Background()
+	kv := newMemoryKVSvc()
+	svc := NewKeyspaceReclaimService(ReclaimTarget{KV: kv})
+	key := DropFenceKey("acme", "reports")
+
+	require.NoError(t, svc.UnfenceDatabaseKeyspace(ctx, "acme", "reports", "inc-a", ""))
+	require.NoError(t, svc.FenceDatabaseKeyspace(ctx, "acme", "reports", "inc-a", "claim-a"))
+	require.NoError(t, svc.UnfenceDatabaseKeyspace(ctx, "acme", "reports", "inc-a", "claim-a"), "drop A rolls back")
+	require.NoError(t, svc.UnfenceDatabaseKeyspace(ctx, "acme", "reports", "inc-a", "claim-a"), "a retried rollback is idempotent")
+	require.NoError(t, svc.FenceDatabaseKeyspace(ctx, "acme", "reports", "inc-a", "claim-b"), "drop B fences")
+
+	var superseded *database.DropSupersededError
+	require.ErrorAs(t, svc.UnfenceDatabaseKeyspace(ctx, "acme", "reports", "inc-a", "claim-a"), &superseded)
+	marker, err := kv.Get(ctx, key)
+	require.NoError(t, err)
+	assert.Equal(t, dropFenceTombstoneFor("claim-b"), marker)
+	require.NoError(t, svc.FenceDatabaseKeyspace(ctx, "acme", "reports", "inc-a", "claim-b"), "a retried fence is idempotent")
+}
+
+// A dedicated-raft database's rollback clears two markers, the one in its own
+// shard and the one in the store its keyspace is reclaimed from. A takeover
+// re-stamps both, and the rollback clears neither.
+func TestKeyspaceReclaim_DedicatedRollbackAfterTakeoverKeepsBothFences(t *testing.T) {
+	ctx := context.Background()
+	system := newMemoryKVSvc()
+	shard := newMemoryKVSvc()
+	svc := NewKeyspaceReclaimService(ReclaimTarget{KV: system})
+	svc.SetStoreResolver(&dedicatedRaftResolver{shard: shard})
+	key := DropFenceKey("acme", "reports")
+
+	require.NoError(t, svc.UnfenceDatabaseKeyspace(ctx, "acme", "reports", "inc-a", ""))
+	require.NoError(t, svc.FenceDatabaseKeyspace(ctx, "acme", "reports", "inc-a", "claim-a"))
+	require.NoError(t, svc.FenceDatabaseKeyspace(ctx, "acme", "reports", "inc-a", "claim-b"))
+
+	var superseded *database.DropSupersededError
+	require.ErrorAs(t, svc.UnfenceDatabaseKeyspace(ctx, "acme", "reports", "inc-a", "claim-a"), &superseded)
+	for name, kv := range map[string]*memoryKVSvc{"system": system, "shard": shard} {
+		marker, err := kv.Get(ctx, key)
+		require.NoError(t, err, name)
+		assert.Equal(t, dropFenceTombstoneFor("claim-b"), marker, name)
+	}
+
+	require.NoError(t, svc.UnfenceDatabaseKeyspace(ctx, "acme", "reports", "inc-a", "claim-b"), "drop B may roll back")
+	_, err := shard.Get(ctx, key)
+	var notFound *KeyNotFoundError
+	assert.ErrorAs(t, err, &notFound, "the shard is live while its marker is absent")
+	marker, err := system.Get(ctx, key)
+	require.NoError(t, err)
+	assert.Equal(t, "inc-a", string(marker))
+}
+
+// A create claims the marker out of any drop's tombstone: the catalog, not
+// the store, refuses a create while a drop is in flight.
+func TestKeyspaceReclaim_CreateClaimsAnyDropsTombstone(t *testing.T) {
+	ctx := context.Background()
+	kv := newMemoryKVSvc()
+	svc := NewKeyspaceReclaimService(ReclaimTarget{KV: kv})
+
+	require.NoError(t, svc.UnfenceDatabaseKeyspace(ctx, "acme", "reports", "inc-a", ""))
+	require.NoError(t, svc.FenceDatabaseKeyspace(ctx, "acme", "reports", "inc-a", "claim-a"))
+	require.NoError(t, svc.ReclaimDatabaseKeyspace(ctx, "acme", "reports", "inc-a", "claim-a"))
+	require.NoError(t, svc.UnfenceDatabaseKeyspace(ctx, "acme", "reports", "inc-b", ""), "the successor's create")
+	marker, err := kv.Get(ctx, DropFenceKey("acme", "reports"))
+	require.NoError(t, err)
+	assert.Equal(t, "inc-b", string(marker))
+
+	var superseded *database.DropSupersededError
+	require.ErrorAs(t, svc.FenceDatabaseKeyspace(ctx, "acme", "reports", "inc-a", "claim-c"), &superseded,
+		"a fence of the dropped incarnation must not tombstone the successor")
+}
+
+func TestDropFenceTombstoneFor(t *testing.T) {
+	assert.Equal(t, dropFenceTombstone, dropFenceTombstoneFor(""))
+	stamped := dropFenceTombstoneFor("claim-a")
+	assert.True(t, isDropFenceTombstone(stamped))
+	assert.NotEqual(t, stamped, dropFenceTombstoneFor("claim-b"))
+	assert.False(t, isDropFenceTombstone([]byte("inc-a")))
+	assert.False(t, isDropFenceTombstone(nil))
 }

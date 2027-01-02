@@ -41,7 +41,7 @@ func TestPGWire_StatementResolvesEachTableOnce(t *testing.T) {
 	t.Cleanup(func() { _ = eng.Close() })
 	h := NewParseHandler(eng, engine.NewTranslator(), "qrdb")
 
-	ctx, err := newConnectionSessionHandler()(context.Background())
+	ctx, err := newConnectionSessionHandler(eng.Variables())(context.Background())
 	require.NoError(t, err)
 	run := func(q string) {
 		t.Helper()
@@ -69,7 +69,7 @@ func TestPGWire_PrepareResolvesEachTableOnce(t *testing.T) {
 	eng := engine.New(engine.Config{Provider: prov, Dialect: engine.DialectPostgreSQL})
 	t.Cleanup(func() { _ = eng.Close() })
 	h := NewParseHandler(eng, engine.NewTranslator(), "qrdb")
-	ctx, err := newConnectionSessionHandler()(context.Background())
+	ctx, err := newConnectionSessionHandler(eng.Variables())(context.Background())
 	require.NoError(t, err)
 
 	_, err = h.HandleParse(ctx, wire.Query{Query: "CREATE TABLE notes (id BIGINT PRIMARY KEY, body VARCHAR(64))", SimpleQuery: true})
@@ -112,7 +112,7 @@ func newScopeHandler(t *testing.T) (*ParseHandler, context.Context, *provider.QR
 	eng := engine.New(engine.Config{Provider: prov, Dialect: engine.DialectPostgreSQL})
 	t.Cleanup(func() { _ = eng.Close() })
 	h := NewParseHandler(eng, engine.NewTranslator(), "qrdb")
-	ctx, err := newConnectionSessionHandler()(context.Background())
+	ctx, err := newConnectionSessionHandler(eng.Variables())(context.Background())
 	require.NoError(t, err)
 	sess := connectionSessionFromContext(ctx)
 	require.NotNil(t, sess)

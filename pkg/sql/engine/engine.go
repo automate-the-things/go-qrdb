@@ -164,5 +164,5 @@ func New(cfg Config) *sqle.Engine {
 	// dialect: the broken shapes are the MySQL-dialect statements the
 	// PostgreSQL translator emits, and the MySQL wire serves them too.
 	a.ExecBuilder.PriorityBuilder = &dmlReturningBuilder{base: a.ExecBuilder}
-	return sqle.New(a, nil)
+	return sqle.New(a, &sqle.Config{EngineVariables: newEngineVariables()})
 }

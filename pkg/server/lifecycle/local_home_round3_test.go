@@ -140,6 +140,7 @@ func TestLocalHome_CloseIsBoundedByDeadline(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenHome: %v", err)
 	}
+	defer release()
 	h := f.homes.homes["acme"]
 	f.homes.mu.Lock()
 	delete(f.homes.homes, "acme")
@@ -159,7 +160,7 @@ func TestLocalHome_CloseIsBoundedByDeadline(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("close waited past its deadline")
 	}
-	if _, err := h.lease(); !errors.Is(err, ErrLocalHomeClosing) {
+	if err := leaseErr(h); !errors.Is(err, ErrLocalHomeClosing) {
 		t.Fatalf("lease after the timed-out close = %v; want ErrLocalHomeClosing", err)
 	}
 	release()
@@ -188,6 +189,7 @@ func TestLocalHome_SealDoesNotHoldOtherTenants(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenHome: %v", err)
 	}
+	defer release()
 	h := f.homes.homes["acme"]
 	sealed := make(chan error, 1)
 	go func() { sealed <- f.reg.SealTenant("acme") }()
@@ -220,7 +222,7 @@ func TestLocalHome_SealDoesNotHoldOtherTenants(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("another tenant's open waited for the seal")
 	}
-	if _, _, err := f.homes.OpenHome(ctx, tb); err == nil {
+	if err := openHomeErr(ctx, f.homes, tb); err == nil {
 		t.Fatal("the sealing tenant's home reopened during its seal")
 	}
 	release()
@@ -377,7 +379,7 @@ func TestLocalHome_RetireFencesALaterOpen(t *testing.T) {
 	if _, err := f.homes.openUnleased(tb); !errors.Is(err, errLocalHomeRetired) {
 		t.Fatalf("background open after the retire = %v; want errLocalHomeRetired", err)
 	}
-	if _, _, err := f.homes.OpenHome(ctx, tb); !errors.Is(err, errLocalHomeRetired) {
+	if err := openHomeErr(ctx, f.homes, tb); !errors.Is(err, errLocalHomeRetired) {
 		t.Fatalf("OpenHome after the retire = %v; want errLocalHomeRetired", err)
 	}
 	f.homes.openInBackground(ctx, "acme")
