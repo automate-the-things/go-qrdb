@@ -41,6 +41,13 @@ type CertEnrollmentServicer interface {
 	// certs:delegate is tenant-only: the system tenant and a delegated
 	// caller are refused with *DelegationDeniedError.
 	IssueDelegation(ctx context.Context, req *IssueDelegationRequest) (*IssuedDelegation, error)
+	// The standing delegation policies of the caller's own tenant.
+	PutDelegationPolicy(ctx context.Context, req *DelegationPolicyRequest) (*delegation.Policy, error)
+	ListDelegationPolicies(ctx context.Context, tenantID string) ([]delegation.Policy, error)
+	DeleteDelegationPolicy(ctx context.Context, tenantID, principal string) error
+	// MintDelegation certifies the calling service principal under the
+	// tenant's standing policy, which bounds the scope and lifetime.
+	MintDelegation(ctx context.Context, req *MintDelegationRequest) (*IssuedDelegation, error)
 	AddTrustAnchors(ctx context.Context, tenantID string, bundlePEM []byte) ([]trustanchor.Anchor, error)
 	ListTrustAnchors(ctx context.Context, tenantID string) ([]trustanchor.Anchor, error)
 	RemoveTrustAnchor(ctx context.Context, tenantID, fingerprint string) error
@@ -172,6 +179,7 @@ type CertRecord struct {
 
 func NewDefaultProvider(kv kvstore.MultiGuardedBatchKVStore, barrier seal.EncryptionBarrier, opts ...ProviderOption) *DefaultCertProvider
 func WithDefaultTTL(d time.Duration) ProviderOption
+func WithMaxTTL(d time.Duration) ProviderOption // caps every issued lifetime; zero = no cap
 
 // FormatSerial is the SINGLE definition of the serial format the CA stores
 // and compares by (lowercase base-16, unpadded). Issuance, the revocation
@@ -262,11 +270,12 @@ func (m *AuthMiddleware) RevocationChecker() auth.RevocationChecker
 func NewReceiver(kd *keydelivery.Receiver, registry *seal.BarrierRegistry,
 	placements PlacementGetter, pinnedTrustDomain, selfNodeID string,
 	caPool *x509.CertPool, revocation auth.RevocationChecker,
-	deliveryCertPEM []byte, logger *slog.Logger) (*Receiver, error)
+	admission replicaAdmission, deliveryCertPEM []byte, logger *slog.Logger) (*Receiver, error)
 
 func NewSender(resolver AdminURLResolver, client *http.Client,
 	caPool *x509.CertPool, pinnedTrustDomain string,
-	revocation auth.RevocationChecker, logger *slog.Logger) (*Sender, error)
+	revocation auth.RevocationChecker, admission replicaAdmission,
+	logger *slog.Logger) (*Sender, error)
 
 // The leader's two refusals are distinct sentinels because they mean
 // different things to an operator: withdraw the node, versus retry.
