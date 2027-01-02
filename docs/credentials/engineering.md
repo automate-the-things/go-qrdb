@@ -69,8 +69,11 @@ the checks. On a clustered node `gateCredentialFormats`
 and `CredentialSealedFormatRequired(host)`, which waits for that gate and for
 `credential-algorithm-header` (`featuregate.CredentialAlgorithmHeader`). On a
 standalone node it passes nil, so values are sealed from the first write.
-Until both checks report true, values are written in plaintext, the format an
-older binary reads, and no data key is created. Reads accept both formats at
+Until the first check reports true, values are written in plaintext, the format an
+older binary reads, and no data key is created. Once it does and until the
+second does too, a write of a credential value returns
+`*LifecycleInactiveError` and stores nothing; the caller repeats it once
+`credential-algorithm-header` is active. Reads accept both formats at
 all times, so a version an earlier rotation kept in plaintext stays readable
 after activation. A service `ForTenant` derives shares its parent's gate.
 

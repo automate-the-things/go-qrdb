@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -160,6 +161,50 @@ func TestGateCredentialFormats_LifecycleOperations(t *testing.T) {
 				}
 			}
 			requireNoSealedRecord(t, storedRecords(t, mem))
+		})
+	}
+}
+
+// A write is stored in plaintext until credential-sealed-values is active. From
+// then on it is stored sealed, or refused with nothing stored while
+// credential-algorithm-header is not active.
+func TestGateCredentialFormats_StoredBytesOfAWrite(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range credentialFormatHosts() {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, mem := credentialServiceOn(t, tc.host)
+			before := storedRecords(t, mem)
+			err := svc.StoreCredential(ctx, "new", []byte("value"))
+			after := storedRecords(t, mem)
+
+			if tc.sealing && !tc.writable {
+				var inactive *credentials.LifecycleInactiveError
+				if !errors.As(err, &inactive) {
+					t.Fatalf("store: %v, want *LifecycleInactiveError", err)
+				}
+				if !maps.Equal(before, after) {
+					t.Fatal("a refused write changed the store")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("store: %v", err)
+			}
+			if !tc.sealing {
+				requireNoSealedRecord(t, after)
+			}
+			var stored string
+			for key, value := range after {
+				if _, old := before[key]; !old && strings.HasSuffix(key, "/new") && !strings.HasPrefix(key, credentials.MetaKeyPrefix) {
+					stored = value
+				}
+			}
+			if tc.sealing && !strings.HasPrefix(stored, "QCK2") {
+				t.Fatal("the stored value is not in the sealed form with an algorithm header")
+			}
+			if !tc.sealing && stored != "value" {
+				t.Fatalf("stored value = %q, want the plaintext form", stored)
+			}
 		})
 	}
 }
