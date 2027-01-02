@@ -63,7 +63,7 @@ const metaKeyLastApplied = "\x00__quicraft_last_applied__"
 //     diverge. An index created before the feature was active has no
 //     record and is not restored on a fresh engine until it is created
 //     again;
-//   - the time-series layout record (timeseries.KeyLayoutRecord): a snapshot
+//   - the time-series layout record (timeseries.IsLayoutRecord): a snapshot
 //     that dropped it would hand the recovering replica points in the compound
 //     keys and no record of them, so it would read, and apply commands
 //     without the marker, in the previous release's keys.

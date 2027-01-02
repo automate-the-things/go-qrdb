@@ -244,7 +244,7 @@ func TestKVDispatch_TSDeleteSeries_StorageError(t *testing.T) {
 	ts := &gapErrTSStore{deleteErr: deleteErr}
 	k := NewKVStateMachine(NewStandardBackend(), WithKVTimeSeriesStore(ts))
 
-	cmd := mustEncode(protocol.EncodeTSDeleteSeries("metric", 0, 1000, nil))
+	cmd := mustEncode(protocol.EncodeTSDeleteSeries("metric", 0, 1000, nil, false))
 	entries := []sm.Entry{{Cmd: cmd}}
 	results := make([]sm.Result, 1)
 

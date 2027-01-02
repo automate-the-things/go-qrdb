@@ -350,7 +350,7 @@ func TestMVCCEngine_TSRefusedCommand_NextApplies(t *testing.T) {
 	for name, cmd := range map[string][]byte{
 		"marked delete, end of zero": mustEncode(protocol.EncodeTSDeleteSeries("m", 5, 0, nil, true)),
 		"marked delete, reversed":    mustEncode(protocol.EncodeTSDeleteSeries("m", 5, 4, nil, true)),
-		"unmarked delete, reversed":  mustEncode(protocol.EncodeTSDeleteSeries("m", 5, 4, nil)),
+		"unmarked delete, reversed":  mustEncode(protocol.EncodeTSDeleteSeries("m", 5, 4, nil, false)),
 		"delete without a metric":    mustEncode(protocol.EncodeTSDeleteSeries("", 1, 2, nil, true)),
 		"retention without a metric": mustEncode(protocol.EncodeTSApplyRetention("", 5, true)),
 		"write without a metric":     protocol.AppendTSMetricCap(mustEncode(protocol.EncodeTSWrite("", 5, 1, nil)), 0, true),

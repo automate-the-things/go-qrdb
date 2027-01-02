@@ -53,7 +53,7 @@ func (s *Storage) usesPreviousKeys(r storage.Reader) (bool, error) {
 	if !s.previousKeys {
 		return false, nil
 	}
-	record, err := r.Get([]byte(KeyLayoutRecord))
+	record, err := r.Get([]byte(keyLayoutRecord))
 	if err != nil {
 		return false, &ReadError{Err: err}
 	}
@@ -62,7 +62,7 @@ func (s *Storage) usesPreviousKeys(r storage.Reader) (bool, error) {
 
 // recordKeyLayout stages the record that the store uses the compound keys.
 func recordKeyLayout(batch storage.Batch) error {
-	if err := batch.Set([]byte(KeyLayoutRecord), []byte{1}); err != nil {
+	if err := batch.Set([]byte(keyLayoutRecord), []byte{1}); err != nil {
 		return &WriteError{Err: err}
 	}
 	return nil

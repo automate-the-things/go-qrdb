@@ -527,10 +527,10 @@ func TestKeyLayoutRecord_IsReserved(t *testing.T) {
 	if err := write(t, s, "m", 1, time.Unix(0, 1), nil); err != nil {
 		t.Fatalf("write: %v", err)
 	}
-	if KeyLayoutRecord[0] != 0 || !IsLayoutRecord([]byte(KeyLayoutRecord)) || IsLayoutRecord([]byte("ts:")) {
-		t.Fatalf("KeyLayoutRecord = %q, want one reserved key", KeyLayoutRecord)
+	if keyLayoutRecord[0] != 0 || !IsLayoutRecord([]byte(keyLayoutRecord)) || IsLayoutRecord([]byte("ts:")) {
+		t.Fatalf("keyLayoutRecord = %q, want one reserved key", keyLayoutRecord)
 	}
-	if got := storedKeys(t, s, KeyLayoutRecord); len(got) != 1 {
+	if got := storedKeys(t, s, keyLayoutRecord); len(got) != 1 {
 		t.Errorf("records after the first write = %q, want one", got)
 	}
 	if got := storedKeys(t, s, KeyPrefixPoints); len(got) != 1 {

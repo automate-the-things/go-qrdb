@@ -25,13 +25,13 @@ func TestTSCompoundKeys_MarkerRoundTrip(t *testing.T) {
 	tags := map[string]string{"host": "a"}
 	for _, tc := range []struct {
 		name   string
-		encode func(marker ...bool) []byte
+		encode func(marker bool) []byte
 		decode func(payload []byte) (string, bool, error)
 	}{
 		{
 			name: "delete without tags",
-			encode: func(m ...bool) []byte {
-				return mustEncode(EncodeTSDeleteSeries("disk", 1, 2, nil, m...))
+			encode: func(m bool) []byte {
+				return mustEncode(EncodeTSDeleteSeries("disk", 1, 2, nil, m))
 			},
 			decode: func(p []byte) (string, bool, error) {
 				d, m, err := DecodeTSDeleteSeries(p)
@@ -40,8 +40,8 @@ func TestTSCompoundKeys_MarkerRoundTrip(t *testing.T) {
 		},
 		{
 			name: "delete with a tag",
-			encode: func(m ...bool) []byte {
-				return mustEncode(EncodeTSDeleteSeries("disk", 1, 2, tags, m...))
+			encode: func(m bool) []byte {
+				return mustEncode(EncodeTSDeleteSeries("disk", 1, 2, tags, m))
 			},
 			decode: func(p []byte) (string, bool, error) {
 				d, m, err := DecodeTSDeleteSeries(p)
@@ -53,8 +53,8 @@ func TestTSCompoundKeys_MarkerRoundTrip(t *testing.T) {
 		},
 		{
 			name: "apply retention",
-			encode: func(m ...bool) []byte {
-				return mustEncode(EncodeTSApplyRetention("disk", 7, m...))
+			encode: func(m bool) []byte {
+				return mustEncode(EncodeTSApplyRetention("disk", 7, m))
 			},
 			decode: func(p []byte) (string, bool, error) {
 				d, m, err := DecodeTSApplyRetention(p)
@@ -66,10 +66,7 @@ func TestTSCompoundKeys_MarkerRoundTrip(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			plain, off, on := tc.encode(), tc.encode(false), tc.encode(true)
-			if !bytes.Equal(plain, off) {
-				t.Fatalf("false = %x, want the bytes without the argument, %x", off, plain)
-			}
+			plain, on := tc.encode(false), tc.encode(true)
 			if want := append(bytes.Clone(plain), 1); !bytes.Equal(on, want) {
 				t.Fatalf("true = %x, want %x", on, want)
 			}
@@ -143,7 +140,7 @@ func TestTSWrite_CompoundKeysMarkerRoundTrip(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, limit := range []uint32{0, 1, 1 << 24} {
-				plain := AppendTSMetricCap(bytes.Clone(tc.cmd), limit)
+				plain := AppendTSMetricCap(bytes.Clone(tc.cmd), limit, false)
 				if off := AppendTSMetricCap(bytes.Clone(tc.cmd), limit, false); !bytes.Equal(plain, off) {
 					t.Fatalf("cap %d: false = %x, want the bytes without the argument, %x", limit, off, plain)
 				}

@@ -2838,7 +2838,7 @@ func TestEncodeTSWritePoint_NoTags(t *testing.T) {
 
 func TestEncodeTSDeleteSeries_RoundTrip(t *testing.T) {
 	tags := map[string]string{"region": "us-east", "env": "prod"}
-	encoded := mustEncode(EncodeTSDeleteSeries("cpu.usage", 1000, 2000, tags))
+	encoded := mustEncode(EncodeTSDeleteSeries("cpu.usage", 1000, 2000, tags, false))
 
 	if encoded[0] != OpTSDeleteSeries {
 		t.Fatalf("opcode = 0x%02x, want 0x%02x", encoded[0], OpTSDeleteSeries)
@@ -2869,7 +2869,7 @@ func TestEncodeTSDeleteSeries_RoundTrip(t *testing.T) {
 }
 
 func TestEncodeTSDeleteSeries_NoTags(t *testing.T) {
-	encoded := mustEncode(EncodeTSDeleteSeries("mem.free", 0, 9999, nil))
+	encoded := mustEncode(EncodeTSDeleteSeries("mem.free", 0, 9999, nil, false))
 	decoded, _, err := DecodeTSDeleteSeries(encoded[1:])
 	if err != nil {
 		t.Fatalf("DecodeTSDeleteSeries: %v", err)
@@ -2918,7 +2918,7 @@ func TestDecodeTSDeleteSeries_MissingTimestamps(t *testing.T) {
 
 func TestDecodeTSDeleteSeries_TruncatedTagKey(t *testing.T) {
 	// Build a valid payload up to tags, then claim 1 tag but truncate
-	encoded := mustEncode(EncodeTSDeleteSeries("m", 0, 0, map[string]string{"k": "v"}))
+	encoded := mustEncode(EncodeTSDeleteSeries("m", 0, 0, map[string]string{"k": "v"}, false))
 	// Truncate payload to cut into tag section
 	truncated := encoded[1 : len(encoded)-3]
 	_, _, err := DecodeTSDeleteSeries(truncated)
@@ -2990,7 +2990,7 @@ func TestDecodeTSSetRetention_MissingFields(t *testing.T) {
 }
 
 func TestEncodeTSApplyRetention_RoundTrip(t *testing.T) {
-	encoded := mustEncode(EncodeTSApplyRetention("cpu.usage", 1700000000000000000))
+	encoded := mustEncode(EncodeTSApplyRetention("cpu.usage", 1700000000000000000, false))
 
 	if encoded[0] != OpTSApplyRetention {
 		t.Fatalf("opcode = 0x%02x, want 0x%02x", encoded[0], OpTSApplyRetention)
@@ -3009,7 +3009,7 @@ func TestEncodeTSApplyRetention_RoundTrip(t *testing.T) {
 }
 
 func TestEncodeTSApplyRetention_EmptyMetric(t *testing.T) {
-	encoded := mustEncode(EncodeTSApplyRetention("", 1000))
+	encoded := mustEncode(EncodeTSApplyRetention("", 1000, false))
 	decoded, _, err := DecodeTSApplyRetention(encoded[1:])
 	if err != nil {
 		t.Fatalf("DecodeTSApplyRetention: %v", err)
@@ -3022,7 +3022,7 @@ func TestEncodeTSApplyRetention_EmptyMetric(t *testing.T) {
 func TestEncodeTSApplyRetention_NegativeCutoff(t *testing.T) {
 	// A cutoff before the Unix epoch is representable: nothing in this
 	// codec treats CutoffNs as unsigned.
-	encoded := mustEncode(EncodeTSApplyRetention("cpu", -1000))
+	encoded := mustEncode(EncodeTSApplyRetention("cpu", -1000, false))
 	decoded, _, err := DecodeTSApplyRetention(encoded[1:])
 	if err != nil {
 		t.Fatalf("DecodeTSApplyRetention: %v", err)
@@ -3067,7 +3067,7 @@ func TestDecodeTSApplyRetention_MissingCutoff(t *testing.T) {
 
 func TestEncodeTSApplyRetention_MetricTooLong(t *testing.T) {
 	longMetric := string(make([]byte, 70000))
-	_, err := EncodeTSApplyRetention(longMetric, 1000)
+	_, err := EncodeTSApplyRetention(longMetric, 1000, false)
 	if err == nil {
 		t.Fatal("expected error for metric exceeding uint16 length")
 	}
@@ -3106,7 +3106,7 @@ func TestEncodeTSSetRetention_EmptyMetric(t *testing.T) {
 }
 
 func TestEncodeTSDeleteSeries_LargeTimestamps(t *testing.T) {
-	encoded := mustEncode(EncodeTSDeleteSeries("metric", math.MinInt64, math.MaxInt64, nil))
+	encoded := mustEncode(EncodeTSDeleteSeries("metric", math.MinInt64, math.MaxInt64, nil, false))
 	decoded, _, err := DecodeTSDeleteSeries(encoded[1:])
 	if err != nil {
 		t.Fatalf("DecodeTSDeleteSeries: %v", err)

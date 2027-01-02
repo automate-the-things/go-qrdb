@@ -2283,7 +2283,7 @@ func TestMVCCEngine_Update_TSDeleteSeriesNoTS(t *testing.T) {
 	defer func() { _ = stg.Close() }()
 	defer func() { _ = eng.Close(context.Background()) }()
 
-	tsCmd := mustEncode(protocol.EncodeTSDeleteSeries("cpu", 0, 0, nil))
+	tsCmd := mustEncode(protocol.EncodeTSDeleteSeries("cpu", 0, 0, nil, false))
 	entries := []sm.Entry{{Index: 1, Cmd: tsCmd}}
 	results := make([]sm.Result, 1)
 	if err := eng.Update(context.Background(), entries, results); err != nil {
@@ -3114,7 +3114,7 @@ func TestMVCCEngine_TSDeleteSeries(t *testing.T) {
 	}
 
 	// Delete series.
-	delCmd := mustEncode(protocol.EncodeTSDeleteSeries("cpu.usage", now-1000, now+1000, nil))
+	delCmd := mustEncode(protocol.EncodeTSDeleteSeries("cpu.usage", now-1000, now+1000, nil, false))
 	entries := []sm.Entry{{Index: 2, Cmd: delCmd}}
 	results := make([]sm.Result, 1)
 	if err := eng.Update(context.Background(), entries, results); err != nil {
@@ -3367,7 +3367,7 @@ func TestMVCCEngine_TSDeleteSeries_ZeroTimestamps(t *testing.T) {
 	defer func() { _ = eng.Close(context.Background()) }()
 
 	// Delete with zero timestamps (deletes all).
-	delCmd := mustEncode(protocol.EncodeTSDeleteSeries("cpu.usage", 0, 0, nil))
+	delCmd := mustEncode(protocol.EncodeTSDeleteSeries("cpu.usage", 0, 0, nil, false))
 	entries := []sm.Entry{{Index: 1, Cmd: delCmd}}
 	results := make([]sm.Result, 1)
 	if err := eng.Update(context.Background(), entries, results); err != nil {
@@ -3800,7 +3800,7 @@ func TestMVCCEngine_TSApplyRetention_DeletesExpiredPoints(t *testing.T) {
 	// cutoff falls strictly between the two points: the old one is
 	// expired, the new one is not.
 	cutoff := now.Add(-time.Hour)
-	applyCmd := mustEncode(protocol.EncodeTSApplyRetention("cpu.usage", cutoff.UnixNano()))
+	applyCmd := mustEncode(protocol.EncodeTSApplyRetention("cpu.usage", cutoff.UnixNano(), false))
 	aEntries := []sm.Entry{{Index: 3, Cmd: applyCmd}}
 	aResults := make([]sm.Result, 1)
 	if err := eng.Update(context.Background(), aEntries, aResults); err != nil {
@@ -3835,7 +3835,7 @@ func TestMVCCEngine_TSApplyRetention_NilTimeSeries(t *testing.T) {
 	defer func() { _ = stg.Close() }()
 	defer func() { _ = eng.Close(context.Background()) }()
 
-	cmd := mustEncode(protocol.EncodeTSApplyRetention("cpu.usage", time.Now().UnixNano()))
+	cmd := mustEncode(protocol.EncodeTSApplyRetention("cpu.usage", time.Now().UnixNano(), false))
 	entries := []sm.Entry{{Index: 1, Cmd: cmd}}
 	results := make([]sm.Result, 1)
 	if err := eng.Update(context.Background(), entries, results); err != nil {

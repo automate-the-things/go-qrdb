@@ -219,7 +219,7 @@ it as a number. REST and MCP take names and gRPC has its own enum
   member treat one command alike.
 - **A store never goes back to the previous layout.** The first marked write,
   delete or retention command stores a layout record in the reserved 0x00
-  namespace (`timeseries.KeyLayoutRecord`), which no client key-value command
+  namespace (`timeseries.IsLayoutRecord` tells it), which no client key-value command
   can read or change; snapshots carry it. Once it is there,
   a command without the marker uses the new layout too, so a command proposed
   before the switch and ordered after it adds no point that no read returns.

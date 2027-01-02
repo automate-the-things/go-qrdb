@@ -1408,7 +1408,7 @@ func DecodeTSWriteBatch(payload []byte) (points []TSWriteParams, maxMetrics uint
 // replica then stores the points under the compound keys. A binary from before
 // the marker refuses the command as malformed, so a proposer sets it only once
 // every replica of the group supports the timeseries-compound-keys feature.
-func AppendTSMetricCap(cmd []byte, maxMetrics uint32, compoundKeys ...bool) []byte {
+func AppendTSMetricCap(cmd []byte, maxMetrics uint32, compoundKeys bool) []byte {
 	if maxMetrics != 0 {
 		cmd = binary.LittleEndian.AppendUint32(cmd, maxMetrics)
 	}
@@ -2631,7 +2631,7 @@ type TSDeleteParams struct {
 // startNs or an endNs of 0 is a missing bound. A binary from before the marker
 // ignores it and applies the old rules, so a proposer sets it only once every
 // replica of the group supports the timeseries-compound-keys feature.
-func EncodeTSDeleteSeries(metric string, startNs, endNs int64, tags map[string]string, compoundKeys ...bool) ([]byte, error) {
+func EncodeTSDeleteSeries(metric string, startNs, endNs int64, tags map[string]string, compoundKeys bool) ([]byte, error) {
 	metricBytes := []byte(metric)
 
 	// Measure and validate together, before anything is allocated.
@@ -2696,9 +2696,9 @@ func EncodeTSDeleteSeries(metric string, startNs, endNs int64, tags map[string]s
 const tsCompoundKeysMarker = 1
 
 // appendTSCompoundKeys appends the compound-keys marker to cmd when the
-// encoder's optional argument asks for it.
-func appendTSCompoundKeys(cmd []byte, compoundKeys []bool) []byte {
-	if len(compoundKeys) > 0 && compoundKeys[0] {
+// encoder's compoundKeys argument asks for it.
+func appendTSCompoundKeys(cmd []byte, compoundKeys bool) []byte {
+	if compoundKeys {
 		return append(cmd, tsCompoundKeysMarker)
 	}
 	return cmd
@@ -2879,7 +2879,7 @@ type TSApplyRetentionParams struct {
 // compoundKeys, when true, appends the compound-keys marker as
 // EncodeTSDeleteSeries does: a replica then works on the compound keys and
 // deletes, and counts towards the per-command bound, points of metric only.
-func EncodeTSApplyRetention(metric string, cutoffNs int64, compoundKeys ...bool) ([]byte, error) {
+func EncodeTSApplyRetention(metric string, cutoffNs int64, compoundKeys bool) ([]byte, error) {
 	metricBytes := []byte(metric)
 	if err := checkUint16Len(len(metricBytes), "metric"); err != nil {
 		return nil, err

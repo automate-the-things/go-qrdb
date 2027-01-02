@@ -317,7 +317,7 @@ func TestPebbleStateMachine_TSRefusedCommand_NextApplies(t *testing.T) {
 	for name, cmd := range map[string][]byte{
 		"marked delete, end of zero": mustEncode(protocol.EncodeTSDeleteSeries("m", 5, 0, nil, true)),
 		"marked delete, reversed":    mustEncode(protocol.EncodeTSDeleteSeries("m", 5, 4, nil, true)),
-		"unmarked delete, reversed":  mustEncode(protocol.EncodeTSDeleteSeries("m", 5, 4, nil)),
+		"unmarked delete, reversed":  mustEncode(protocol.EncodeTSDeleteSeries("m", 5, 4, nil, false)),
 		"delete without a metric":    mustEncode(protocol.EncodeTSDeleteSeries("", 1, 2, nil, true)),
 		"write without a metric":     protocol.AppendTSMetricCap(mustEncode(protocol.EncodeTSWrite("", 5, 1, nil)), 0, true),
 		"point without a metric":     protocol.AppendTSMetricCap(mustEncode(protocol.EncodeTSWritePoint("", 5, 1, nil)), 0, true),
@@ -348,7 +348,7 @@ func TestPebbleStateMachine_TSRefusedCommand_NextApplies(t *testing.T) {
 func TestPebbleStateMachine_TSLayoutRecord_OutOfClientReach(t *testing.T) {
 	ctx := context.Background()
 	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	record := []byte(timeseries.KeyLayoutRecord)
+	record := []byte("\x00qrdb.timeseries/layout")
 	attack := func(s *PebbleStateMachine, index uint64) {
 		t.Helper()
 		for i, cmd := range [][]byte{
@@ -359,7 +359,7 @@ func TestPebbleStateMachine_TSLayoutRecord_OutOfClientReach(t *testing.T) {
 			// A refusal may be an answer or an error; the state is what counts.
 			_ = s.Update(ctx, []sm.Entry{{Index: index + uint64(i), Cmd: cmd}}, make([]sm.Result, 1))
 		}
-		if got := lookupExtKey(t, s, timeseries.KeyLayoutRecord); got != nil {
+		if got := lookupExtKey(t, s, string(record)); got != nil {
 			t.Errorf("a client read of the record = %q, want not found", got)
 		}
 	}

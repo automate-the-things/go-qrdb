@@ -177,7 +177,7 @@ func TestTSDelete_UnmarkedZeroIsNoBound(t *testing.T) {
 		{name: "both", start: -2, end: 1, left: []int64{-3, 2}},
 		{name: "both, reversed", start: 1, end: -2, left: []int64{-3, -2, -1, 0, 1, 2}, refused: true},
 	} {
-		cmd := mustEncode(protocol.EncodeTSDeleteSeries("cpu", tc.start, tc.end, nil))
+		cmd := mustEncode(protocol.EncodeTSDeleteSeries("cpu", tc.start, tc.end, nil, false))
 		for name, apply := range tsDeleteMachines(t, held) {
 			held.held = []int64{-3, -2, -1, 0, 1, 2}
 			res, err := apply(cmd)
@@ -211,7 +211,7 @@ func TestTSDelete_RefusalDoesNotStopApplies(t *testing.T) {
 		calls := func() int { return len(store.deleteSeriesCalls) + len(store.exact) }
 		store.exact, store.deleteSeriesCalls = nil, nil
 		refused("reversed, marked", mustEncode(protocol.EncodeTSDeleteSeries("cpu", 9, 5, nil, true)))
-		refused("reversed, unmarked", mustEncode(protocol.EncodeTSDeleteSeries("cpu", 9, 5, nil)))
+		refused("reversed, unmarked", mustEncode(protocol.EncodeTSDeleteSeries("cpu", 9, 5, nil, false)))
 		if n := calls(); n != 0 {
 			t.Errorf("%s: a reversed range reached the store %d times", name, n)
 		}

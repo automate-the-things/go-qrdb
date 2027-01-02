@@ -644,7 +644,7 @@ func TestPebbleHandleTSDeleteSeries_NoTimeBounds(t *testing.T) {
 	applyExtEntries(t, s, []sm.Entry{{Index: 1, Cmd: writeCmd}})
 
 	// Delete with zero start/end (no time bounds).
-	delCmd := mustEncode(protocol.EncodeTSDeleteSeries("ts-del-no-bounds", 0, 0, nil))
+	delCmd := mustEncode(protocol.EncodeTSDeleteSeries("ts-del-no-bounds", 0, 0, nil, false))
 	results := applyExtEntries(t, s, []sm.Entry{{Index: 2, Cmd: delCmd}})
 	if results[0].Value != 1 {
 		t.Fatalf("expected 1, got %d", results[0].Value)

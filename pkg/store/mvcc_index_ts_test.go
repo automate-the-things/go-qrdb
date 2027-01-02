@@ -923,7 +923,7 @@ func tsWritePointEntry(index uint64, metric string, ts int64, value float64, tag
 func tsDeleteSeriesEntry(index uint64, metric string, startNs, endNs int64, tags map[string]string) sm.Entry {
 	return sm.Entry{
 		Index: index,
-		Cmd:   mustEncode(protocol.EncodeTSDeleteSeries(metric, startNs, endNs, tags)),
+		Cmd:   mustEncode(protocol.EncodeTSDeleteSeries(metric, startNs, endNs, tags, false)),
 	}
 }
 
