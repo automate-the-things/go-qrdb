@@ -421,7 +421,7 @@ type AuthMiddlewareConfig struct {
 
 | Key | Value | Purpose |
 |---|---|---|
-| `__sys:cert_ca/{tenantID}/material` | SEC1 DER-encoded EC private key, raw | the CA private key, written together with `certificate` below in one atomic `PutAllIfAllUnchanged` batch — no per-record encryption of its own; see "Trust boundaries" |
+| `__sys:cert_ca/{tenantID}/material` | DER-encoded private key, raw: SEC1 for ECDSA, PKCS #8 for Ed25519 and ML-DSA | the CA private key, written together with `certificate` below in one atomic `PutAllIfAllUnchanged` batch — no per-record encryption of its own; see "Trust boundaries" |
 | `__sys:cert_ca/{tenantID}/certificate` | DER-encoded X.509 certificate, raw | the CA's own self-signed certificate; public data, read without ever touching `material` |
 | `__sys:cert_ca_pub/{tenantID}/certificate` | the CA certificate, DER | the published copy of an isolated tenant's CA certificate (below) |
 | `__sys:certs/{tenantID}/{serial}` | `CertRecord` JSON | issued certificate records |
