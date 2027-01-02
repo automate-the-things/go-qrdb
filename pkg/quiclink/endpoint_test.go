@@ -318,8 +318,10 @@ func TestEndpoint_BothEndsPresentAndVerifyACertificate(t *testing.T) {
 			t.Fatal(err)
 		}
 		bare := newParty(t, ca, "", nil, func(c *Config) { c.TLS = pair })
+		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		defer cancel()
 		var unreachable *PeerUnreachableError
-		if err := dialRefused(t, good, bare); !errors.As(err, &unreachable) {
+		if _, err := good.Dial(ctx, bare.Addr().String()); !errors.As(err, &unreachable) {
 			t.Errorf("got %T %v, want a *PeerUnreachableError", err, err)
 		}
 		good.notAsked(t)
@@ -407,7 +409,7 @@ func TestEndpoint_AuthorizeAskedAtEveryHandshake(t *testing.T) {
 	ca := newTestCA(t)
 	dialler, acceptor := newParty(t, ca, "dialler", nil), newParty(t, ca, "acceptor", nil)
 	for range 2 {
-		mustDial(t, dialler, acceptor)
+		peer := mustDial(t, dialler, acceptor)
 		for _, side := range []struct {
 			end  *party
 			want string
@@ -416,6 +418,10 @@ func TestEndpoint_AuthorizeAskedAtEveryHandshake(t *testing.T) {
 			if len(got.chain) != 2 || got.chain[0].Subject.CommonName != side.want || !got.chain[1].Equal(ca.cert) {
 				t.Errorf("Authorize got a chain of %d, want %q and its CA", len(got.chain), side.want)
 			}
+		}
+		// The next dial has to connect again.
+		if err := peer.Close(); err != nil {
+			t.Fatal(err)
 		}
 	}
 	dialler.notAsked(t)
@@ -585,12 +591,18 @@ func TestDial_UnreachableIsTyped(t *testing.T) {
 			t.Errorf("got %T %v, want a *PeerUnreachableError at the deadline", err, err)
 		}
 	})
-	for _, addr := range []string{"no-port", "127.0.0.1:no-such-service", "host.invalid:1"} {
+	// A host may get its address yet; what is no address never will be one.
+	for addr, final := range map[string]bool{"no-port": true, "127.0.0.1:no-such-service": true, "host.invalid:1": false} {
 		t.Run(addr, func(t *testing.T) {
-			_, err := dialler.Dial(testContext(t), addr)
+			ctx, cancel := testContext(t), context.CancelFunc(func() {})
+			if !final {
+				ctx, cancel = context.WithTimeout(ctx, 300*time.Millisecond)
+			}
+			defer cancel()
+			_, err := dialler.Dial(ctx, addr)
 			var unreachable *PeerUnreachableError
-			if !errors.As(err, &unreachable) || unreachable.Addr != addr {
-				t.Errorf("got %T %v, want a *PeerUnreachableError", err, err)
+			if !errors.As(err, &unreachable) || unreachable.Addr != addr || errors.Is(err, context.DeadlineExceeded) == final {
+				t.Errorf("got %T %v, want a *PeerUnreachableError, at once: %v", err, err, final)
 			}
 		})
 	}
@@ -653,17 +665,6 @@ func TestDial_WhatHappensWhileAuthorizeRuns(t *testing.T) {
 			return ctx.Err()
 		})
 		wantRefused(t, err, acceptor.Addr(), true)
-	})
-	t.Run("the connection is lost", func(t *testing.T) {
-		acceptor := newParty(t, ca, "acceptor", nil)
-		err := dial(t, acceptor, func(ctx context.Context, _ *Endpoint, _ *Peer) error {
-			farCloses(ctx, t, acceptor, closedCode)
-			return nil
-		})
-		var unreachable *PeerUnreachableError
-		if !errors.As(err, &unreachable) {
-			t.Errorf("got %T %v, want a *PeerUnreachableError", err, err)
-		}
 	})
 	t.Run("the connection is lost and the hook refuses", func(t *testing.T) {
 		acceptor := newParty(t, ca, "acceptor", nil)

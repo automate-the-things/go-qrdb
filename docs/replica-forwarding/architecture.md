@@ -151,15 +151,19 @@ not a replica either, or a follower naming its leader -- is told apart from
 every other answer by its structured reason (see [api.md](api.md)), so the
 forwarding node acts on it without parsing a message.
 
-All of a node's QUIC forwards to one target share one connection. When several
-first forwards dial at once, the first connection kept is the one they all
-use, and the others are closed before a request runs on them. A caller that
-gives up while its stream is opening leaves the connection to the others.
+A node's QUIC forwards leave from one UDP socket, whatever their target: the
+forwarder sends each frame on a stream of its own over one `pkg/quiclink`
+endpoint, made at the first forward. The endpoint keeps one connection per
+target and the forwarder keeps none. Forwards that find no connection wait for
+one shared handshake. A caller that gives up while it waits, or while its
+stream is opening, leaves the connection to the others.
 
-A QUIC forward runs over a UDP socket **connected** to the target. A target
-whose process died then fails the connection's next keep-alive (the kernel's
-port-unreachable), the connection closes, and the next forward finds the
-target unreachable rather than writing into a connection nobody answers.
+The endpoint sends a keep-alive every second and ends the connection to a
+target that has been silent for five seconds. So for up to five seconds after
+a target's process died, a forward may still be written to it: that forward is
+answered unavailable, or deadline exceeded when its own deadline passes first,
+and is never sent again, because the target may have applied it. After that
+the next forward finds the target unreachable and goes to the next replica.
 
 **Streams are not forwarded.** Watch, the change feed and every other
 server-streaming or bidirectional call refuses with `NotAReplicaError`, which

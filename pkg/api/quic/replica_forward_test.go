@@ -37,6 +37,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
+	"github.com/jeremyhahn/go-qrdb/pkg/quiclink"
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward/replicaforwardtest"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -47,6 +48,8 @@ type quicSeen struct {
 	method, database, subject string
 	payload                   []byte
 	verifyErr                 error
+	// from is the address the request came from.
+	from string
 }
 
 // quicTarget is a replica's QUIC listener. It reads the forwarded envelope
@@ -146,7 +149,7 @@ func (qt *quicTarget) handle(ctx context.Context, conn *quicgo.Conn, stream *qui
 	if err != nil {
 		return
 	}
-	seen := quicSeen{method: method, database: database}
+	seen := quicSeen{method: method, database: database, from: conn.RemoteAddr().String()}
 	env, derr := wire.DecodeOnBehalf(payload)
 	seen.verifyErr = derr
 	if derr == nil {
@@ -241,13 +244,22 @@ func (c *quicFwdCluster) awaitConnected(t *testing.T, target *quicTarget) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	cc, err := c.srv.forwarder.dialOnce(ctx, target.addr)
+	keptPeer(ctx, t, c.srv.forwarder, target.addr)
+}
+
+// keptPeer returns the connection f's endpoint keeps for addr, made when there
+// is none.
+func keptPeer(ctx context.Context, t *testing.T, f *FrameForwarder, addr string) *quiclink.Peer {
+	t.Helper()
+	link, err := f.endpoint()
 	if err != nil {
-		t.Fatalf("the forwarder opened no connection to %s: %v", target.addr, err)
+		t.Fatal(err)
 	}
-	if _, ok := c.srv.forwarder.keep(target.addr, cc); !ok {
-		t.Fatalf("the forwarder kept no connection to %s", target.addr)
+	peer, err := link.Dial(ctx, addr)
+	if err != nil {
+		t.Fatalf("the forwarder has no connection to %s: %v", addr, err)
 	}
+	return peer
 }
 
 // put sends a kv.Put for key=value on database orders through the ingress
@@ -469,9 +481,9 @@ func TestReplicaForwardQUIC_UnreachableRetriesTheNextReplica(t *testing.T) {
 }
 
 // TestReplicaForwardQUIC_ADeadTargetsConnectionIsNotReused: once the target
-// a cached connection leads to is gone, the connection closes on its own
-// within a keep-alive, and the next forward finds the target unreachable --
-// the request never left this node -- and goes to the next replica.
+// a kept connection leads to is gone, the connection ends on its own at the
+// idle bound, and the next forward finds the target unreachable -- the request
+// never left this node -- and goes to the next replica.
 func TestReplicaForwardQUIC_ADeadTargetsConnectionIsNotReused(t *testing.T) {
 	ca := replicaforwardtest.NewCA(t)
 	b := startQUICTarget(t, ca, "node-1", "raft-b")
@@ -480,15 +492,14 @@ func TestReplicaForwardQUIC_ADeadTargetsConnectionIsNotReused(t *testing.T) {
 	if st, _ := c.put(t, "kv.Put", putPayload(t)); st != wire.StatusOK {
 		t.Fatalf("first forward = %s", wire.StatusName(st))
 	}
-	if _, ok := c.srv.forwarder.cached(b.addr); !ok {
-		t.Fatal("the connection to the target that served was not kept")
-	}
+	peer := keptPeer(context.Background(), t, c.srv.forwarder, b.addr)
 
 	b.stop()
-	require.Eventuallyf(t, func() bool {
-		_, ok := c.srv.forwarder.cached(b.addr)
-		return !ok
-	}, 10*time.Second, 50*time.Millisecond, "the connection to a dead target stayed open")
+	select {
+	case <-peer.Context().Done():
+	case <-time.After(3 * forwardIdleTimeout):
+		t.Fatal("the connection to a dead target stayed open")
+	}
 	if st, body := c.put(t, "kv.Put", putPayload(t)); st != wire.StatusOK || string(body) != "served by raft-c" {
 		t.Fatalf("forward after the target died = %s %q; want the next replica's", wire.StatusName(st), body)
 	}
@@ -797,33 +808,22 @@ func newLeaderForwarder(t *testing.T, ca *replicaforwardtest.CA, leader *quicTar
 }
 
 // TestForwardToLeader_ConcurrentFirstForwardsShareAConnection: two forwards to
-// an endpoint with no connection yet both dial -- the leader answers neither
-// handshake before both have begun -- and hold their requests open together.
-// Neither closes the connection the other is using.
+// an endpoint with no connection yet hold their requests open together, over
+// the one connection of one handshake.
 func TestForwardToLeader_ConcurrentFirstForwardsShareAConnection(t *testing.T) {
 	ca := replicaforwardtest.NewCA(t)
-	// both returns a wait that ends once it has been entered twice.
-	both := func() func(context.Context) {
-		var n atomic.Int32
-		met := make(chan struct{})
-		return func(ctx context.Context) {
-			if n.Add(1) == 2 {
-				close(met)
-			}
-			select {
-			case <-met:
-			case <-ctx.Done():
-			}
-		}
-	}
-	handshakes, requests := both(), both()
-	cfg := ca.TLS(t, "node-1")
-	cfg.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
-		handshakes(hello.Context())
-		return nil, nil
-	}
+	cfg, handshakes := replicaforwardtest.RefuseHandshakes(ca.TLS(t, "node-1"), 0)
+	// The leader answers neither request before it holds both.
+	var requests atomic.Int32
+	both := make(chan struct{})
 	leader := startQUICTargetTLS(t, cfg, "raft-leader", withQUICAnswer(func(ctx context.Context) (uint16, []byte, bool) {
-		requests(ctx)
+		if requests.Add(1) == 2 {
+			close(both)
+		}
+		select {
+		case <-both:
+		case <-ctx.Done():
+		}
 		return wire.StatusOK, []byte("applied"), false
 	}))
 	forwardPut := newLeaderForwarder(t, ca, leader)
@@ -833,6 +833,9 @@ func TestForwardToLeader_ConcurrentFirstForwardsShareAConnection(t *testing.T) {
 		if got := <-answer; !got.ok || got.status != wire.StatusOK || string(got.body) != "applied" {
 			t.Errorf("forward %d = %s %q, forwarded %v; want the leader's answer", i+1, wire.StatusName(got.status), got.body, got.ok)
 		}
+	}
+	if n := handshakes.Load(); n != 1 {
+		t.Errorf("the leader was offered %d handshakes; want one", n)
 	}
 }
 
