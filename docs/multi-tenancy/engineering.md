@@ -2068,8 +2068,8 @@ Each cut point is a usable release.
 
 ### The residue test
 
-The residue test is planned, as `test/integration/tenant_residue_test.go`.
-It makes the residue list enforceable rather than descriptive.
+The residue test is `test/integration/tenant_residue_test.go`. It makes the
+residue list enforceable rather than descriptive.
 
 1. Boot a three-node cluster under `strict`, and create one tenant of each
    isolation tier.
@@ -2088,6 +2088,11 @@ The allowlist is a Go table beside the test, and each entry carries the reason
 from architecture.md. Discovery floors assert that the scan saw at least N keys
 and at least one key from each allowed prefix, because an empty scan reports
 success.
+
+Until the row is done a second table, `residueStillToMove`, lists the records
+that are in a system store and leave it, each with the change that moves it. The
+test also fails when an entry of that table matches nothing, so the change that
+moves a record takes its entry out.
 
 ### Test plan
 
