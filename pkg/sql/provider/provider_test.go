@@ -788,6 +788,158 @@ func TestWithCollectionService_DatabaseResolvesCollections(t *testing.T) {
 	assert.Equal(t, "mycollection", tbl.Name())
 }
 
+// collectionsNamed is a collection service holding one collection per name,
+// listed in the given order. listed counts the listings it served.
+func collectionsNamed(listed *int, names ...string) *mockCollectionService {
+	return &mockCollectionService{
+		listColFn: func(context.Context, *service.ListCollectionsRequest) (*service.ListCollectionsResponse, error) {
+			*listed++
+			resp := &service.ListCollectionsResponse{}
+			for _, name := range names {
+				resp.Collections = append(resp.Collections, service.CollectionInfo{Name: name, Database: "shop"})
+			}
+			return resp, nil
+		},
+		getInfoFn: func(_ context.Context, db, name string) (*service.CollectionInfo, error) {
+			for _, held := range names {
+				if held == name {
+					return &service.CollectionInfo{Name: name, Database: db}, nil
+				}
+			}
+			return nil, &service.CollectionNotFoundError{Database: db, Collection: name}
+		},
+	}
+}
+
+// TestDatabase_GetTableInsensitive_CollectionNameCase pins the rule for a
+// collection name: the exact spelling, then the all-lower-case one, then the
+// first in byte order of those that differ only in case, whatever order the
+// collections are listed in. Only the last step costs a listing.
+func TestDatabase_GetTableInsensitive_CollectionNameCase(t *testing.T) {
+	cases := []struct {
+		title    string
+		held     []string
+		name     string
+		want     string // empty: not found
+		listings int
+	}{
+		{"exact", []string{"Orders"}, "Orders", "Orders", 0},
+		{"lower-case spelling of a capital", []string{"Orders"}, "orders", "Orders", 1},
+		{"upper-case spelling of a capital", []string{"Orders"}, "ORDERS", "Orders", 1},
+		{"capital spelling of a lower-case name", []string{"orders"}, "Orders", "orders", 0},
+		{"exact wins over lower case", []string{"orders", "Orders"}, "Orders", "Orders", 0},
+		{"exact wins over a capital", []string{"Orders", "orders"}, "orders", "orders", 0},
+		{"lower case wins without an exact match", []string{"ORDERS", "orders"}, "Orders", "orders", 0},
+		{"byte order decides the rest", []string{"Orders", "ORDERS", "oRDERS"}, "orders", "ORDERS", 1},
+		{"byte order decides the rest, listed otherwise", []string{"ORDERS", "oRDERS", "Orders"}, "orders", "ORDERS", 1},
+		{"another name", []string{"Orders"}, "order", "", 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.title, func(t *testing.T) {
+			listed := 0
+			db := &Database{name: "shop", kvSvc: &mockKVService{}, collectionSvc: collectionsNamed(&listed, tc.held...)}
+
+			tbl, found, err := db.GetTableInsensitive(newTestContext(), tc.name)
+			require.NoError(t, err)
+			assert.Equal(t, tc.listings, listed, "listings")
+			require.Equal(t, tc.want != "", found)
+			if found {
+				assert.Equal(t, tc.want, tbl.Name())
+			}
+		})
+	}
+}
+
+// TestDatabase_EveryListedCollectionOpens pins that a name GetTableNames
+// returns opens the collection of exactly that name.
+func TestDatabase_EveryListedCollectionOpens(t *testing.T) {
+	held := []string{"Orders", "orders", "ORDERS", "Invoices", "événements", "Événements"}
+	listed := 0
+	db := &Database{name: "shop", kvSvc: &mockKVService{}, collectionSvc: collectionsNamed(&listed, held...)}
+	ctx := newTestContext()
+
+	names, err := db.GetTableNames(ctx)
+	require.NoError(t, err)
+	assert.Subset(t, names, held)
+	for _, name := range held {
+		tbl, found, err := db.GetTableInsensitive(ctx, name)
+		require.NoError(t, err, name)
+		require.True(t, found, name)
+		assert.Equal(t, name, tbl.Name())
+	}
+}
+
+// TestDatabase_GetTableInsensitive_CollectionLookupFailure pins that a read
+// which fails is reported: it opens no other table, and it is not answered as
+// a name that does not exist.
+func TestDatabase_GetTableInsensitive_CollectionLookupFailure(t *testing.T) {
+	refused := &service.CollectionMetadataError{Op: "load-metadata", Err: assert.AnError}
+
+	t.Run("the exact name cannot be read", func(t *testing.T) {
+		listed := 0
+		svc := collectionsNamed(&listed, "orders")
+		held := svc.getInfoFn
+		svc.getInfoFn = func(ctx context.Context, db, name string) (*service.CollectionInfo, error) {
+			if name == "Orders" {
+				return nil, refused
+			}
+			return held(ctx, db, name)
+		}
+		db := &Database{name: "shop", kvSvc: &mockKVService{}, collectionSvc: svc}
+
+		tbl, found, err := db.GetTableInsensitive(newTestContext(), "Orders")
+		require.ErrorIs(t, err, error(refused))
+		assert.False(t, found)
+		assert.Nil(t, tbl)
+		assert.Zero(t, listed)
+	})
+
+	t.Run("the listing fails", func(t *testing.T) {
+		svc := &mockCollectionService{
+			listColFn: func(context.Context, *service.ListCollectionsRequest) (*service.ListCollectionsResponse, error) {
+				return nil, refused
+			},
+		}
+		db := &Database{name: "shop", kvSvc: &mockKVService{}, collectionSvc: svc}
+
+		tbl, found, err := db.GetTableInsensitive(newTestContext(), "orders")
+		require.ErrorIs(t, err, error(refused))
+		assert.False(t, found)
+		assert.Nil(t, tbl)
+	})
+}
+
+// TestDatabase_GetTableInsensitive_CollectionNameCaseStaysInTheTenant pins
+// that the search by case reads the session tenant's own collections and
+// never the process-wide ones.
+func TestDatabase_GetTableInsensitive_CollectionNameCaseStaysInTheTenant(t *testing.T) {
+	listed, processWide := 0, 0
+	reg := &fakeRelationalRegistry{
+		collectionSvc: collectionsNamed(&listed, "Invoices"),
+		tableSvcFn:    func(string, string) (service.TableServicer, error) { return &fakeTableService{}, nil },
+		kvSvc:         &mockKVService{},
+	}
+	db := &Database{
+		name: "shop", kvSvc: &mockKVService{}, registry: reg,
+		collectionSvc: collectionsNamed(&processWide, "Orders"),
+	}
+
+	_, found, err := db.GetTableInsensitive(sessionContext("acme"), "orders")
+	require.NoError(t, err)
+	assert.False(t, found, "another scope's collection was opened")
+
+	tbl, found, err := db.GetTableInsensitive(sessionContext("acme"), "invoices")
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.Equal(t, "Invoices", tbl.Name())
+	assert.Equal(t, 2, listed)
+	assert.Zero(t, processWide)
+	for _, call := range reg.calls {
+		assert.Equal(t, "acme", call.tenant)
+		assert.Equal(t, "shop", call.db)
+	}
+}
+
 func TestNewManagerProvider_NoOptions(t *testing.T) {
 	mgr := newTestManager(t)
 	svc := &mockKVService{}

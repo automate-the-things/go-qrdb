@@ -210,6 +210,22 @@ A claim on an ID another document already holds is refused as a duplicate key
 `INSERT … ON DUPLICATE KEY UPDATE` do the replacing. `UPDATE … SET _id = N`
 moves a document, and is refused with nothing destroyed if `N` is taken.
 
+A collection keeps the spelling it was created with, and SQL finds it under any
+spelling: a collection `Orders` opens as `Orders`, `orders` or `ORDERS`, quoted
+or not, over both protocols. When several collections have names that differ
+only in case, one is chosen in this order, for reads and writes alike:
+
+1. the collection spelled exactly as in the statement;
+2. the collection whose name is all lower case;
+3. the first of the others in byte order, where capitals sort before small
+   letters: `ORDERS` before `Orders`.
+
+To reach one particular collection, write its name exactly as `SHOW TABLES`
+lists it. PostgreSQL's folding of unquoted names to lower case does not apply:
+`Orders` and `"Orders"` mean the same. A relational table is found before any
+collection when its name is the one in the statement, as written or in lower
+case.
+
 ## Known limitations
 
 **MySQL server-side cursors** (only in builds with the `qrdb_mysql` tag,
