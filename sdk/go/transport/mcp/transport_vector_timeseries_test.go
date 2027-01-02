@@ -17,10 +17,33 @@ package mcp
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"github.com/mark3labs/mcp-go/mcp"
 )
+
+// requireToolNotRegistered fails the test unless err is the refusal a server
+// gives for a tool it does not serve: a *transport.RequestError around the
+// *toolCallError of that tool.
+func requireToolNotRegistered(t *testing.T, err error, tool string) {
+	t.Helper()
+	var re *transport.RequestError
+	if !errors.As(err, &re) {
+		t.Fatalf("%s: err = %T %v, want *transport.RequestError", tool, err, err)
+	}
+	var ce *toolCallError
+	if !errors.As(err, &ce) {
+		t.Fatalf("%s: err = %T %v, want a *toolCallError inside", tool, err, err)
+	}
+	if ce.Tool != tool {
+		t.Fatalf("toolCallError.Tool = %q, want %q", ce.Tool, tool)
+	}
+	if !errors.Is(err, mcp.ErrInvalidParams) {
+		t.Fatalf("%s: err = %v, want mcp.ErrInvalidParams inside", tool, err)
+	}
+}
 
 func TestMCP_TS_RichQuery_NoTimeSeriesService(t *testing.T) {
 	tr, cleanup := connectInProcess(t, newMockKVService(), newMockAdminService())
@@ -31,7 +54,7 @@ func TestMCP_TS_RichQuery_NoTimeSeriesService(t *testing.T) {
 		StartNs: 0,
 		EndNs:   1_700_000_000_000_000,
 	})
-	_ = err
+	requireToolNotRegistered(t, err, "qrdb_ts_rich_query")
 }
 
 func TestMCP_TS_TagsMapToJSON_Nil(t *testing.T) {
