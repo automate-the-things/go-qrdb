@@ -79,7 +79,7 @@ const (
 // explicitly denied to the SO role regardless of any permission grants (FIPS
 // 140-3 AS10.03). It names the operations whose action verb alone does not
 // identify them as cryptographic use: "verify" is ambiguous across families
-// (backup:verify and objstore:verify are integrity checks over stored bytes)
+// (backup:verify and objstore:verify are integrity checks over stored data)
 // and "use" says nothing on its own, so both are pinned to their resource here.
 //
 // Defense-in-depth: even if an SO role is erroneously granted these

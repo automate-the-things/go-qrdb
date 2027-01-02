@@ -1775,6 +1775,11 @@ type Node struct {
 	// that do not opt in to tenant isolation.
 	tenantHosts *server.TenantHostRegistry
 
+	// standaloneUnits is what a standalone node's backup captures: the system
+	// store, its databases and the tenant catalog of the current data plane.
+	// nil on a clustered node.
+	standaloneUnits *server.StandaloneUnits
+
 	// raftBackend is the IsolationRaft factory. Non-nil on a clustered node
 	// that has WithTenantIsolation() set and a configured barrier registry.
 	// It is shared with wireClientAndServer (which adds
@@ -2189,6 +2194,7 @@ func (n *Node) completeStandaloneBoot(ctx context.Context, pending *pendingStand
 	}
 
 	localHost := newLocalHost(smAdapter, pending.dataDir)
+	n.standaloneUnits = newStandaloneUnits(stg, localHost)
 
 	dbManager := n.newStandaloneDatabaseManager(pending.dataDir, pending.cfg)
 
@@ -2216,8 +2222,11 @@ func (n *Node) completeStandaloneBoot(ctx context.Context, pending *pendingStand
 	svcNode, err := n.buildServices(ctx, lifecycle.Infra{
 		Host:     localHost,
 		WatchHub: watchHub,
-		DataDir:  pending.dataDir,
-		Backend:  pending.backendType,
+		// The trail file is the one qrdbd keeps; a node whose composer keeps
+		// its trail elsewhere has no such file, and its backup carries none.
+		StandaloneUnits: n.standaloneUnits.Provider(standaloneAuditPath(pending.dataDir)),
+		DataDir:         pending.dataDir,
+		Backend:         pending.backendType,
 		// An opaque factory store proves no durability: credentials stay
 		// under the seal barrier rather than move onto it.
 		StoreBackendUnproven: !backendProven,
@@ -2277,6 +2286,7 @@ func (n *Node) completeStandaloneBoot(ctx context.Context, pending *pendingStand
 		n.closeDatabaseManager()
 		return &ServicesCreateError{Err: err}
 	}
+	wireStandaloneBackup(svcNode, n.standaloneUnits)
 	n.svcNode.Store(svcNode)
 	// An isolated tenant's records live in its home store, on a standalone
 	// node its own barrier's backend at its data root; until it is attached
@@ -3917,6 +3927,7 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 	}
 
 	localHost := newLocalHost(smAdapter, dataDir)
+	n.standaloneUnits = newStandaloneUnits(stg, localHost)
 
 	dbManager := n.newStandaloneDatabaseManager(dataDir, cfg)
 
@@ -3930,8 +3941,10 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 	infra, err := withCryptoInfra(lifecycle.Infra{
 		Host:     localHost,
 		WatchHub: watchHub,
-		DataDir:  dataDir,
-		Backend:  backendType,
+		// The trail file is the one qrdbd keeps (see completeStandaloneBoot).
+		StandaloneUnits: n.standaloneUnits.Provider(standaloneAuditPath(dataDir)),
+		DataDir:         dataDir,
+		Backend:         backendType,
 		// An opaque factory store proves no durability (see
 		// completeStandaloneBoot).
 		StoreBackendUnproven: !backendProven,
@@ -3976,6 +3989,7 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 		n.closeDatabaseManager()
 		return nil, &ServicesCreateError{Err: err}
 	}
+	wireStandaloneBackup(svcNode, n.standaloneUnits)
 	n.svcNode.Store(svcNode)
 
 	if err := n.wireClientAndServer(ctx, svcNode, cfg, serverOpts, true); err != nil {

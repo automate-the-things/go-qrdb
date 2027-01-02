@@ -18,7 +18,7 @@ inspected, verified and restored — whole or shard by shard.
 
 ```
 create   →  capture shard snapshots  →  encrypt  →  backup sink
-verify   →  recompute SHA-256        →  compare with the stored checksum
+verify   →  recompute SHA-256        →  open the sealed manifest  →  check every artifact against it
 restore  →  (optionally verify)      →  decrypt  →  apply to shards
 ```
 
@@ -87,14 +87,13 @@ and die with the process.
 
 ## Run-mode dependency
 
-**Shard backup and restore are raft-mode capabilities.** They operate on shard
-snapshots, which exist only where there is a replicated log. In standalone mode
-they refuse with `requires mode: raft` — see
-[../run-modes/](../run-modes/architecture.md).
+**Shard snapshots are a raft-mode capability.** They exist only where there is a
+replicated log — see [../run-modes/](../run-modes/architecture.md).
 
-`pkg/service` also holds the capture of a standalone node
-(`StandaloneUnitProvider`), which no backup verb calls yet. It takes the node's
-units and its audit trail at one point, inside one write fence. The trail part
+**A standalone node is backed up as units.** The same verbs use the capture of
+a standalone node (`StandaloneUnitProvider`). It takes the node's
+units and its audit trail at one point, inside one write fence. A full restore
+runs only [at boot](engineering.md#standalone-restore-at-boot). The trail part
 is **every rotated file the node still keeps, whole, then the active file up to
 its size at that point**, each framed with its name:
 
