@@ -18,6 +18,7 @@ import (
 	"errors"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
+	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/volume"
@@ -62,11 +63,11 @@ type Reporter struct {
 	// NodeBarrier is the node barrier.
 	NodeBarrier barrierSource
 
-	// Credentials is the node's credential service, from which every tenant's
-	// is derived. Unset, a report does not state the credential store. A tenant
-	// without a barrier of its own has no credential store, so its report
-	// states none either; the system tenant's is the node's.
-	Credentials credentialSource
+	// Credentials returns a tenant's own credential service, with the errors of
+	// credentials.TenantStore; the system tenant's is the node's. Unset, a
+	// report does not state the credential store. A tenant without a barrier
+	// of its own has no credential store, so its report states none either.
+	Credentials func(ctx context.Context, tenantID string) (*credentials.CredentialService, error)
 
 	// VolumePools is the catalog of volume pools.
 	VolumePools poolSource
@@ -82,10 +83,11 @@ type Reporter struct {
 
 // TenantStore reports how tenantID's store is protected: by the tenant's own
 // barrier when it has one (tenant.IAMBehindTenantBarrier), else by the node
-// barrier. A sealed barrier is reported like an open one. An init statement
-// that cannot be read or verified, or that does not confirm the key reference
-// the barrier was keyed under, is an error, never a report without the key
-// reference.
+// barrier. A sealed barrier is reported like an open one; the tenant's
+// credential store is then reported as sealed. An init statement that cannot
+// be read or verified, or that does not confirm the key reference the barrier
+// was keyed under, is an error, never a report without the key reference, and
+// so is a credential store that cannot be resolved.
 func (r *Reporter) TenantStore(ctx context.Context, tenantID string) (*Report, error) {
 	info, err := r.Tenants.GetTenant(ctx, tenantID)
 	if err != nil {
@@ -100,7 +102,10 @@ func (r *Reporter) TenantStore(ctx context.Context, tenantID string) (*Report, e
 	if err != nil {
 		return nil, err
 	}
-	report.Credentials = r.credentialStore(tenantID, info.IsolationType)
+	report.Credentials, err = r.credentialStore(ctx, tenantID, info.IsolationType)
+	if err != nil {
+		return nil, err
+	}
 	return report, nil
 }
 

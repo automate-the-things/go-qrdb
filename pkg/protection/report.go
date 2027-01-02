@@ -106,12 +106,16 @@ type RaftLogProtection struct {
 // CredentialProtection is where a credential store keeps its values and who
 // can read them.
 type CredentialProtection struct {
-	// Backend is the name the credential backend is registered under.
+	// Backend is the name the credential backend is registered under, or
+	// "sealed" in its place while the tenant's barrier is sealed: which
+	// backend the tenant has is then not known.
 	Backend string `json:"backend"`
 
-	// Provider is the product behind the backend.
-	Provider string `json:"provider"`
+	// Provider is the product behind the backend. Empty when Backend names
+	// no backend.
+	Provider string `json:"provider,omitempty"`
 
-	// Custody is the backend's custody class.
-	Custody credentials.CustodyClass `json:"custody"`
+	// Custody is the backend's custody class. Empty when Backend names no
+	// backend: the report then states no custody.
+	Custody credentials.CustodyClass `json:"custody,omitempty"`
 }
