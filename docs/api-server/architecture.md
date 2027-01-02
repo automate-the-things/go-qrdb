@@ -1,6 +1,6 @@
 # Unified API Server — Architecture
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-27
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 One server hosting six transports, with one authorization decision behind all of
@@ -313,11 +313,13 @@ reaches it through go-quicraft's public `pkg` packages (the host, `config`,
 
 ### Where the transports bind
 
-Every listener the server opens — REST, the HTTP/3 (QUIC) listener that shares
-the REST port, gRPC, the native QUIC transport, MCP, MySQL, PostgreSQL — joins
-`config.Server.Host` with its own port. One bind host, one containment
-decision, no per-transport literal; see
+Every node-wide TCP and UDP listener the server opens — REST, the HTTP/3 (QUIC)
+listener that shares the REST port, gRPC, the native QUIC transport, MCP, MySQL,
+PostgreSQL — joins `config.Server.Host` with its own port. One bind host, one
+containment decision, no per-transport literal; see
 [../configuration/architecture.md](../configuration/architecture.md#infrastructure-values-are-never-literals).
+An etcd v3 listener belongs to one database and binds the `etcd.listen_addr` of
+that database instead.
 
 The MySQL and PostgreSQL listeners are SQL wire-protocol front ends. They are
 not counted among the six transports, and a `ServiceModule` registers nothing
@@ -619,17 +621,19 @@ for example [../key-value/architecture.md](../key-value/architecture.md#data-flo
   authentication configured, every request to the MCP endpoint is
   authenticated at the HTTP layer, so `initialize`, `ping` and `tools/list`
   are not answered anonymously, and every request body is bounded. The one
-  exception is the public tools: the built-in `qrdb_health` (a
-  `publicverbs.Table` verb, whenever the admin service is on) and the
+  exception is the public tools: the built-in `publicverbs.Table` verbs
+  `qrdb_register` and, whenever the admin service is on, `qrdb_health`, and the
   embedder's declared first-contact surface — a module that implements
   `MCPPublicToolLister` names tools such as liveness, readiness and login
   begin/finish. They are served without credentials, and while any exist an
-  anonymous caller may also `initialize` and `tools/list`, which lists the
-  public set only. `ping` and every other tool still answer `401`.
-- **The SDK connects without a credential.** `Connect` on every Go SDK
-  network transport probes Health, which is public, so a client with no
-  credential connects and is refused with the typed `Unauthenticated` error
-  at its first authenticated call; over MCP one refusal
+  anonymous caller may also complete the `initialize` handshake and call
+  `tools/list`, which lists the public set only. `ping` and every other tool
+  still answer `401`.
+- **The SDK connects without a credential.** `Connect` on the Go SDK's REST,
+  gRPC, Unix and QUIC transports probes Health, which is public, and on MCP it
+  runs `initialize`, which the public tools open to an anonymous caller. So a
+  client with no credential connects and is refused with the typed
+  `Unauthenticated` error at its first authenticated call; over MCP one refusal
   capture types the refusal of `initialize` and of every `tools/call` alike.
 - **A public MCP tool cannot reach data.** A declared tool that carries any
   permission but `identity:public` — a KV, SQL, document, vector, admin, IAM or
