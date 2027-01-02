@@ -288,15 +288,63 @@ database: <n> database record(s) predate the catalog and are not read by this ve
 ```
 
 where `<n>` is how many `meta.json` files were found and `<path>` is the first
-of them, in sorted order. The error value (`Records`) lists every path.
+of them, in sorted order. The message names that first path only: when `<n>`
+is more than 1, the other directories are not in what `qrdbd` prints. The
+error value (`database.UnmigratedDatabasesError.Records`) lists every path,
+for a program that opens the databases itself; an operator lists them from
+the shell. The node looks in two places under its data directory: the system
+tenant's databases at `databases/<name>/meta.json` and every other tenant's at
+`databases/tenants.d/<tenant>/<name>/meta.json`. List both:
+
+```bash
+ls -d <data-dir>/databases/*/meta.json <data-dir>/databases/tenants.d/*/*/meta.json
+```
+
+Every path listed blocks the start, not only the one the message names.
 
 No data is migrated before v1, and there is no migration between alpha
 builds: the catalog adopts nothing from an old data directory. A node given a
 data directory written before the catalog refuses to start, and the refusal
-names the directory by each `meta.json` path it found. The data stays
-untouched: the node changes nothing in that directory. To go on, export the
-data with the build that wrote it, or start the new build on an empty data
+names the first `meta.json` path it found and how many there are. The data
+stays untouched: the node changes nothing in that directory. To go on, export
+the data with the build that wrote it, or start the new build on an empty data
 directory.
+
+To keep the same data directory, recreate the databases in it once the old
+directories are out of the way. Do not delete them: until the data is back and
+checked, the old directories are the only copy you can return to. Move each
+listed database directory (the directory that holds the `meta.json`) out of
+the data directory instead, to a place the node does not scan, and delete it
+only once the recreated databases hold the data and you have checked it.
+
+This guide gives no export procedure for these builds. Whatever export you
+use, check it against the source before you move or delete the old
+directories, and stop if it does not pass:
+
+- **Every tenant.** A database listing shows the databases of the tenant that
+  asks, the system tenant included. List and export each tenant's databases as
+  that tenant, keep each tenant's exports apart (two tenants may each have a
+  database of one name), and match every `meta.json` path listed above to an
+  export.
+- **Every value, byte for byte.** A text export can rewrite a value that is not
+  valid UTF-8. Compare each key's value in the source and the restored copy as
+  bytes, not as printed text.
+- **Every document and row.** A document list returns one page at a time; read
+  every page, and check that each restored document keeps its ID. A SQL
+  query's text output does not tell NULL from an empty string or keep binary
+  cells; check those columns in the restored rows.
+- **Every shard.** A Raft backup taken on one node covers the shards loaded on
+  that node. Check that the backups together hold the shard of every database
+  listed, and that each verify reports `Valid: true`.
+- **Every import.** An import can refuse a batch over its size limit; check
+  that each import reports no failed rows.
+- **Stores outside the data directory.** A database created with its own
+  `--data-dir` elsewhere keeps its store there, and moving its `meta.json`
+  directory does not move that store. Move it aside as well, and recreate the
+  database with a new, empty `--data-dir`, never the old path.
+- **Private files.** An export holds the data in plain text, decrypted when the
+  database has a barrier. Write it into a directory only its owner can read
+  (`mkdir -m 700`), and keep scratch restores there too.
 
 ## Upgrading a standalone node: `storage.backend` picks its store
 
@@ -343,8 +391,13 @@ standalone node" above). Nothing was created or changed.
 **The node refuses to start with `UnmigratedDatabasesError`.** Its data
 directory holds databases written before the catalog (v0.51 through
 v0.58.1), which this release does not read or migrate, and the node changed
-nothing in it. Export the data with the build that wrote it, or start this
-build on an empty data directory (see "Upgrading a node whose databases predate the catalog" above).
+nothing in it. The message names the first such directory only; list them all
+from the shell (see "Upgrading a node whose databases predate the catalog"
+above). Export the data with the build that wrote it, or start this build on
+an empty data directory. To keep the same data directory, move every listed
+directory out of it rather than deleting it, and recreate the databases;
+delete the moved directories only once the recreated databases hold the data
+and you have checked it.
 
 **`--barrier-enabled` was rejected.** The database would be served from a store
 the barrier does not wrap, and the error names it: the shared default store,
