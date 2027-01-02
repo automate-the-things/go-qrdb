@@ -477,6 +477,113 @@ func TestHomeStorage_SnapshotIsPinnedAndDecryptsOnFirstRead(t *testing.T) {
 	}
 }
 
+// TestHomeStorage_ViewOverInitializedTenantBarrier drives the view through a
+// real, initialized TenantBarrier: its raw root-key and metadata records
+// under tenant/<id>/ must be skipped before any value is decrypted.
+func TestHomeStorage_ViewOverInitializedTenantBarrier(t *testing.T) {
+	ctx := context.Background()
+	base := seal.NewMemoryBackend()
+	strategy, err := seal.NewSoftwareStrategy(ctx, []byte("home-view-pass"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tb, err := seal.NewTenantBarrier("acme", slog.New(slog.NewTextHandler(io.Discard, nil)), base, seal.BarrierConfig{}, strategy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tb.Initialize(ctx, seal.Credentials{}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := tb.List(ctx, "tenant/acme/")
+	if err != nil || len(raw) == 0 {
+		t.Fatalf("base records under tenant/acme/ = %v, %v; want the barrier's own records", raw, err)
+	}
+	if err := tb.Put(ctx, "users/a", []byte("1")); err != nil {
+		t.Fatal(err)
+	}
+	h := newHomeStorage("acme", tb)
+	if err := h.Set([]byte("users/b"), []byte("2")); err != nil {
+		t.Fatal(err)
+	}
+	got, err := h.List([]byte(""))
+	if err != nil {
+		t.Fatalf("List over an initialized barrier: %v", err)
+	}
+	if len(got) != 2 || string(got[0]) != "users/a" || string(got[1]) != "users/b" {
+		t.Fatalf("List = %q; want users/a and users/b only", got)
+	}
+	snap, err := h.Snapshot()
+	if err != nil {
+		t.Fatalf("Snapshot over an initialized barrier: %v", err)
+	}
+	defer func() { _ = snap.Close() }()
+	if v, err := snap.Get([]byte("users/b")); err != nil || string(v) != "2" {
+		t.Fatalf("snapshot users/b = %q, %v; want the decrypted value", v, err)
+	}
+}
+
+func TestHomeStorage_FailingBarrierSurfacesItsError(t *testing.T) {
+	boom := errors.New("barrier down")
+	base := func() mapHomeKV { return mapHomeKV{m: map[string][]byte{"users/a": []byte("1")}} }
+
+	listFails := newHomeStorage("acme", &failingHomeKV{mapHomeKV: base(), listErr: boom})
+	it := listFails.NewIterator(nil)
+	if it.SeekToFirst() || it.SeekToLast() || it.Seek([]byte("a")) || it.Next() || it.Prev() || it.Valid() ||
+		it.Key() != nil || it.Value() != nil || !errors.Is(it.Error(), boom) || it.Close() != nil {
+		t.Fatal("the failed view's iterator was not an empty iterator holding the error")
+	}
+	if _, err := listFails.Snapshot(); !errors.Is(err, boom) {
+		t.Fatalf("Snapshot = %v; want %v", err, boom)
+	}
+	if err := listFails.DeleteRange([]byte("a"), []byte("z")); !errors.Is(err, boom) {
+		t.Fatalf("DeleteRange = %v; want %v", err, boom)
+	}
+	if err := listFails.Batch().DeleteRange([]byte("a"), []byte("z")); !errors.Is(err, boom) {
+		t.Fatalf("batch DeleteRange = %v; want %v", err, boom)
+	}
+
+	getFails := newHomeStorage("acme", &failingHomeKV{mapHomeKV: base(), getErr: boom})
+	if _, err := getFails.view(); !errors.Is(err, boom) {
+		t.Fatalf("view = %v; want %v", err, boom)
+	}
+
+	delFails := newHomeStorage("acme", &failingHomeKV{mapHomeKV: base(), delErr: boom})
+	if err := delFails.DeleteRange([]byte("a"), []byte("z")); !errors.Is(err, boom) {
+		t.Fatalf("DeleteRange = %v; want %v", err, boom)
+	}
+
+	// A batch's deletes go in its one barrier write, so a delete-only
+	// batch fails with that write.
+	putFails := newHomeStorage("acme", &failingHomeKV{mapHomeKV: base(), putAllErr: boom})
+	b := putFails.Batch()
+	_ = b.Delete([]byte("users/a"))
+	if err := b.Commit(); !errors.Is(err, boom) {
+		t.Fatalf("delete-only Commit = %v; want %v", err, boom)
+	}
+	pb := putFails.Batch()
+	_ = pb.Set([]byte("k"), []byte("v"))
+	if err := pb.Commit(); !errors.Is(err, boom) {
+		t.Fatalf("Commit = %v; want %v", err, boom)
+	}
+
+	// The pinned snapshot decrypts on its first read, and a failed
+	// decryption surfaces there.
+	decFails := newHomeStorage("acme", &failingHomeKV{mapHomeKV: base(), decErr: boom})
+	snap, err := decFails.Snapshot()
+	if err != nil {
+		t.Fatalf("Snapshot pins without decrypting: %v", err)
+	}
+	if _, err := snap.Get([]byte("users/a")); !errors.Is(err, boom) {
+		t.Fatalf("snapshot Get = %v; want %v", err, boom)
+	}
+	if it := snap.NewIterator(nil); !errors.Is(it.Error(), boom) {
+		t.Fatalf("snapshot iterator error = %v; want %v", it.Error(), boom)
+	}
+	if err := snap.Close(); err != nil {
+		t.Fatalf("snapshot Close: %v", err)
+	}
+}
+
 // TestHomeStorage_RoundTripsThroughARealBarrier runs the batch and both reads
 // over a TenantBarrier: a committed value, an empty one included, reads back
 // decrypted, and the pinned copy holds ciphertext.

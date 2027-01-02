@@ -15,6 +15,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -23,8 +24,10 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
 // homeKV is the logical key-value surface of an isolated tenant's home
@@ -453,3 +456,146 @@ func (e *errIterator) Key() []byte       { return nil }
 func (e *errIterator) Value() []byte     { return nil }
 func (e *errIterator) Error() error      { return e.err }
 func (e *errIterator) Close() error      { return nil }
+
+// StandaloneTenantHooks returns the TenantUnitHooks of a standalone node that
+// reach a tenant's barrier and tenant host. The caller sets the hooks that
+// read the tenant catalog (Databases, Records and BootImported).
+//
+// Home is the tenant's home store, read and written through its barrier.
+// Create registers a tenant the node does not hold yet: its volume pool
+// assignment, so that its tenant host has a data root, and its barrier,
+// initialized under a fresh key that the node's system barrier wraps. Discard
+// removes all of that again. A nil hosts is a node that runs no tenant hosts.
+//
+// The hooks check no permission: the caller authorizes the access to the
+// tenant, and its creation or removal, first.
+func StandaloneTenantHooks(barriers *seal.BarrierRegistry, hosts *TenantHostRegistry) TenantUnitHooks {
+	discard := func(ctx context.Context, tenantID string) error {
+		if hosts != nil {
+			// Fenced, so that nothing starts the host again while the
+			// tenant goes. A host that does not stop keeps its data: no
+			// file is removed under an open handle.
+			if err := hosts.CloseFenced(tenantID); err != nil {
+				return fmt.Errorf("server: close tenant host: %w", err)
+			}
+		}
+		// DestroyTenant drops the records that name the tenant's data only
+		// once the data is gone, so a discard that fails can run again.
+		if err := barriers.DestroyTenant(ctx, tenantID); err != nil && !errors.Is(err, seal.ErrTenantNotFound) {
+			return fmt.Errorf("server: destroy tenant barrier: %w", err)
+		}
+		return nil
+	}
+	return TenantUnitHooks{
+		Home: func(_ context.Context, tenantID string) (storage.Storage, error) {
+			tb, err := barriers.GetTenant(tenantID)
+			if err != nil {
+				return nil, err
+			}
+			return newHomeStorage(tenantID, tb), nil
+		},
+		Create: func(ctx context.Context, u service.BackupUnit) error {
+			if err := requireSystemManaged(u); err != nil {
+				return err
+			}
+			if err := registerFresh(ctx, barriers, u); err != nil {
+				return err
+			}
+			// The import needs an open barrier, and a fresh one is neither
+			// initialized nor unsealed.
+			if err := barriers.InitializeTenant(ctx, u.TenantID, seal.Credentials{}); err != nil {
+				return errors.Join(
+					fmt.Errorf("server: initialize tenant barrier: %w", err),
+					discardTenant(ctx, u.TenantID, discard))
+			}
+			return nil
+		},
+		Discard: discard,
+	}
+}
+
+// requireSystemManaged refuses the tenant of u with
+// *TenantPostureUnknownError unless its backed-up catalog record names it as
+// a tenant with a barrier of its own that the system barrier unseals. Only
+// such a barrier can be created here: a self-managed one is initialized under
+// its administrator's credentials, which a restore does not hold, and
+// creating it any other way would change who can open the tenant's data. A
+// unit that carries a barrier keyring is refused as well.
+func requireSystemManaged(u service.BackupUnit) error {
+	refuse := func(cause error) error {
+		return &TenantPostureUnknownError{TenantID: u.TenantID, Err: cause}
+	}
+	if len(u.Record) == 0 {
+		return refuse(nil)
+	}
+	var info tenant.TenantInfo
+	if err := json.Unmarshal(u.Record, &info); err != nil {
+		return refuse(fmt.Errorf("decode the record: %w", err))
+	}
+	if info.ID != u.TenantID {
+		return refuse(fmt.Errorf("the record names tenant %q", info.ID))
+	}
+	switch iso := info.EffectiveIsolationType(); iso {
+	case tenant.IsolationBarrier, tenant.IsolationVolume, tenant.IsolationRaft:
+	default:
+		return refuse(fmt.Errorf("isolation type %q has no barrier", iso))
+	}
+	if !info.BarrierAutoUnseal {
+		return &TenantPostureUnknownError{TenantID: u.TenantID, SelfManaged: true}
+	}
+	if len(u.Keyring) > 0 {
+		// Created without it, the tenant would lose the recovery its keyring
+		// gives its holders, and nothing would say so.
+		return fmt.Errorf("restore: tenant %s: %w", u.TenantID, errTenantKeyringNotImported)
+	}
+	return nil
+}
+
+// registerFresh registers the system-managed barrier of the tenant of u. A
+// pool location that already holds data, such as a tenant volume that
+// outlived the node's data directory, refuses the unit as an occupied target
+// before anything is registered, so no discard reaches that data.
+func registerFresh(ctx context.Context, barriers *seal.BarrierRegistry, u service.BackupUnit) error {
+	_, err := barriers.RegisterFreshBarrierTenant(ctx, u.TenantID, true)
+	if err == nil {
+		return nil
+	}
+	err = fmt.Errorf("server: register tenant barrier: %w", err)
+	var occupied *seal.TenantLocationOccupiedError
+	if errors.As(err, &occupied) {
+		return errors.Join(&service.RestoreTargetNotEmptyError{Unit: u.Name()}, err)
+	}
+	return err
+}
+
+// errTenantKeyringNotImported refuses a unit that carries a barrier keyring.
+var errTenantKeyringNotImported = errors.New("the backup carries a barrier keyring, which this restore does not import")
+
+// TenantPostureUnknownError refuses to create a restored tenant whose barrier
+// posture, that is who may unseal it, the restore cannot reproduce. Its
+// backed-up catalog record is missing, does not decode, names another tenant
+// or names no barrier, or it names a self-managed barrier (SelfManaged), whose
+// administrator's credentials a restore does not hold.
+type TenantPostureUnknownError struct {
+	TenantID    string
+	SelfManaged bool
+	// Err is what is wrong with the record; nil when there is no record and
+	// when the barrier is self-managed.
+	Err error
+}
+
+func (e *TenantPostureUnknownError) Error() string {
+	msg := "restore: tenant " + e.TenantID + ": "
+	if e.SelfManaged {
+		msg += "its barrier is self-managed; a restore cannot initialize it without its administrator's credentials"
+	} else {
+		msg += "no catalog record names its barrier posture"
+	}
+	if e.Err != nil {
+		msg += ": " + e.Err.Error()
+	}
+	return msg
+}
+
+// Unwrap returns the cause.
+func (e *TenantPostureUnknownError) Unwrap() error { return e.Err }

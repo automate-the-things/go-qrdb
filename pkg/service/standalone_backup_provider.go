@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/cipher"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -85,7 +86,13 @@ type BackupUnit struct {
 	// restore onto a node holding no barrier for the tenant registers the
 	// barrier and imports it, sealed.
 	Keyring []byte
+	// holds is what the unit's data has for the target, set by a restore that
+	// has read it, so that a target it does not fit is refused.
+	holds *unitHoldings
 }
+
+// unitHoldings tells which parts a unit's data has.
+type unitHoldings struct{ store, shard, record bool }
 
 // Name is the unit's stable name: "system" or "tenant/<id>".
 func (u BackupUnit) Name() string {
@@ -115,17 +122,137 @@ type StandaloneUnitSource struct {
 	Unit BackupUnit
 	// Store is the unit's key-value part: the system store for the system
 	// unit, an isolated tenant's home store (its barrier backend) for a
-	// tenant unit.
+	// tenant unit. It is nil only for a unit that is all in Shard.
 	Store storage.Storage
 	// DatabasePrefix returns every key prefix a database's keys sit under
-	// inside Store. It is required only for a request that names Databases,
-	// and gives at least one prefix, none of them empty, for each of them.
+	// inside Store and Shard. It is required only for a request that names
+	// Databases, and for a Shard whose databases are to be captured by key
+	// (StandaloneShardDatabases). It gives at least one prefix, none of them
+	// empty, for each database of the unit.
 	DatabasePrefix func(database string) [][]byte
 	// Exclude lists the key prefixes inside Store that another unit
 	// carries: the databases of barrier-isolated tenants share the system
 	// store under their namespace prefixes, and their tenant's unit holds
 	// them. The unit captures no record under one. No prefix is empty.
 	Exclude [][]byte
+	// Shard, when set, is the unit's second part: an isolated tenant's
+	// databases live on that tenant's own in-process Raft host, and are
+	// captured through its snapshot export. A unit with a shard part is
+	// captured whole.
+	Shard StandaloneShardUnit
+	// Catalog, when set, is where a tenant unit's catalog record is kept.
+	Catalog StandaloneUnitCatalog
+	// Created marks a tenant this sources call created for the restore that
+	// asked for it. Only such a tenant is removed when that restore fails.
+	Created bool
+	// Discard, set with Created, removes the created tenant with all it
+	// holds, beside its catalog record. A failed restore calls it once the
+	// write fence is released, with a context the request's cancellation does
+	// not reach. It checks no permission: the caller must have authorised the
+	// restore it takes back.
+	Discard func(ctx context.Context) error
+}
+
+// StandaloneUnitCatalog holds a tenant unit's catalog record, which is what
+// makes it a tenant of the node. It checks no permission: the caller must
+// authorise access to the unit.
+type StandaloneUnitCatalog interface {
+	// ReadRecord returns the tenant's record, nil when the catalog holds none.
+	// A capture calls it inside its write fence.
+	ReadRecord(ctx context.Context) ([]byte, error)
+	// RestoreRecord writes the record of a tenant the node held before the
+	// restore. It keeps a record the catalog already holds.
+	RestoreRecord(ctx context.Context, record []byte) error
+}
+
+// StandaloneUnitCatalogCreator is a catalog that can take the record of a
+// tenant the restore created. CreateRecord returns ErrUnitRecordHeld, and
+// changes nothing, when the catalog already holds another record under the
+// tenant's ID: another create won the ID, and the restored data is not that
+// tenant's. It checks no permission: the caller must authorise access to the
+// unit.
+type StandaloneUnitCatalogCreator interface {
+	CreateRecord(ctx context.Context, record []byte) error
+}
+
+// ErrUnitRecordHeld reports that the catalog holds another record for the
+// unit.
+var ErrUnitRecordHeld = errors.New("the catalog holds another record for the unit")
+
+// StandaloneUnitCatalogRemover is a catalog that can take back the record a
+// restore wrote. A restore that fails calls RemoveRecord when the catalog held
+// no record before and holds the restored one after: CreateRecord or
+// RestoreRecord failed and wrote it all the same, or the unit's data failed
+// after RestoreRecord. It checks no permission: the caller must have authorised
+// the restore it takes back.
+type StandaloneUnitCatalogRemover interface {
+	RemoveRecord(ctx context.Context) error
+}
+
+// StandaloneShardUnit is a unit part held on a tenant host's shard. The
+// export is taken inside the capture's write fence, or pinned there and
+// streamed after it (StandaloneShardPinner). The import writes through the
+// target tenant's state machine, so the data lands under the target's own
+// barrier. Neither checks a permission: the caller must authorise access to
+// the unit.
+type StandaloneShardUnit interface {
+	// ExportSnapshot returns the shard's snapshot stream, never an empty one.
+	ExportSnapshot(ctx context.Context) ([]byte, error)
+	// ImportSnapshot loads a snapshot stream into the shard, all of it or
+	// nothing. A shard that can be left with a part of a failed import
+	// implements StandaloneShardRevert.
+	ImportSnapshot(ctx context.Context, data []byte) error
+}
+
+// StandaloneShardRevert is a shard part that can take an import back.
+// RevertImport deletes the records the last ImportSnapshot wrote, one that
+// failed included, and no other: a key another write has replaced since stays.
+// A restore calls it when it fails, with a
+// context the request's cancellation does not reach. It checks no permission:
+// the caller must have authorised the restore it takes back.
+type StandaloneShardRevert interface {
+	RevertImport(ctx context.Context) error
+}
+
+// StandaloneShardEmpty is a shard part that can tell whether it holds a record
+// of the tenant's, apart from those the shard keeps for itself. A restore onto
+// a shard that cannot tell is refused as one that is not empty. It checks no
+// permission: the caller must authorise access to the unit, since the answer
+// tells whether it holds data.
+type StandaloneShardEmpty interface {
+	ScopeEmpty(ctx context.Context) (bool, error)
+}
+
+// StandaloneShardPinner is a shard part whose capture can be pinned.
+// PinExport, called inside the capture's write fence, fixes the shard's
+// state at that point: its records pinned and, when snapshot is set, its
+// snapshot prepared. The pin it returns reads only that state, and gives
+// databases by key (StandaloneShardDatabases) when the shard does. The
+// capture releases the fence once every unit is pinned and streams the
+// export after, so writes proceed meanwhile and none of them joins the
+// backup.
+type StandaloneShardPinner interface {
+	PinExport(ctx context.Context, snapshot bool) (StandaloneShardPin, error)
+}
+
+// StandaloneShardPin is a shard part pinned at a capture's point. Close
+// releases what the pin holds.
+type StandaloneShardPin interface {
+	StandaloneShardUnit
+	Close() error
+}
+
+// StandaloneShardDatabases is a shard part whose databases can be read by
+// key, beside its snapshot, which cannot be taken apart.
+type StandaloneShardDatabases interface {
+	// ReadPrefixes returns every key under any of prefixes, with its value.
+	ReadPrefixes(ctx context.Context, prefixes [][]byte) ([]ShardKeyValue, error)
+}
+
+// ShardKeyValue is one key of a shard's keyspace and its value.
+type ShardKeyValue struct {
+	Key   []byte
+	Value []byte
 }
 
 // StandaloneUnitCapture is one unit's logical dump.
@@ -159,13 +286,33 @@ type StandaloneUnitProvider interface {
 	// authorise access to every unit it names, and to all of the node's
 	// units when it names none.
 	Capture(ctx context.Context, units []BackupUnit) (*StandaloneCapture, error)
+	// RestoreUnit imports data, one unit as Capture encoded it, into the
+	// node's unit of the same name, all of it or nothing. A target that
+	// holds a record is refused with *RestoreTargetNotEmptyError. It checks
+	// no permission: the caller must authorise access to the unit, and must
+	// have authenticated data.
+	RestoreUnit(ctx context.Context, unit BackupUnit, data []byte) error
+	// RestoreAudit writes data, the audit trail as Capture read it, as the
+	// node's trail. A trail that holds a byte is refused with
+	// *RestoreTargetNotEmptyError, also when data is empty. It checks no
+	// permission: the caller must authorise a restore of the node's trail,
+	// and must have authenticated data.
+	RestoreAudit(ctx context.Context, data []byte) error
+	// CheckRestoreTargets refuses units, and with audit set the audit trail,
+	// whose restore the node would refuse for what it holds now, so a restore
+	// of several units learns it before the first import. RestoreUnit and
+	// RestoreAudit check their target again. It checks no permission: the
+	// caller must authorise access to every unit, since the answer tells
+	// whether a unit holds data.
+	CheckRestoreTargets(ctx context.Context, units []BackupUnit, audit bool) error
 }
 
 // LocalUnitProvider is the StandaloneUnitProvider of a standalone node.
 type LocalUnitProvider struct {
 	fence BackupFence
 	// sources lists the node's units; with create set it also creates
-	// (under the target's own barrier) a tenant unit that does not exist.
+	// (under the target's own barrier) a tenant unit that does not exist,
+	// and marks it Created. A call that fails leaves no tenant it created.
 	sources   func(ctx context.Context, create []BackupUnit) ([]StandaloneUnitSource, error)
 	auditPath string
 	// serial keeps a capture and a restore of the node's units apart, so a
@@ -215,7 +362,9 @@ const captureMembershipAttempts = 3
 var errUnitsChanged = errors.New("the node's units kept changing during the capture")
 
 // Capture opens one snapshot per unit and every file of the audit trail
-// inside one fence, releases the fence and reads them outside it.
+// inside one fence and pins each unit's shard part there, releases the fence
+// and reads them outside it. A shard that cannot be pinned is exported inside
+// it.
 // It checks no permission: the caller must authorise access to every unit
 // it names, and to all of the node's units when units is nil.
 func (p *LocalUnitProvider) Capture(ctx context.Context, units []BackupUnit) (*StandaloneCapture, error) {
@@ -274,11 +423,19 @@ type captureCut struct {
 type cutUnit struct {
 	src    StandaloneUnitSource
 	listed []string
-	snap   storage.Snapshot
+	// snap is the unit's store, nil when it has none.
+	snap storage.Snapshot
+	// pin is the unit's shard, read once the fence is released, and
+	// shardPart the shard part of a unit whose shard cannot be pinned.
+	pin       StandaloneShardPin
+	shardPart []byte
+	// record is the unit's catalog record, nil when it has none.
+	record []byte
 }
 
-// cut opens a snapshot of every captured unit and the audit trail while it
-// holds the fence, and releases the fence on every return.
+// cut opens a snapshot of every captured unit, pins its shard and opens the
+// audit trail while it holds the fence, and releases the fence on every
+// return.
 func (p *LocalUnitProvider) cut(ctx context.Context, units []BackupUnit) (_ *captureCut, err error) {
 	// serial is taken before the units are listed: a restore holds it until
 	// its unit is complete, so a capture never lists a unit half restored.
@@ -320,6 +477,15 @@ func (p *LocalUnitProvider) cut(ctx context.Context, units []BackupUnit) (_ *cap
 	}
 	for i := range c.units {
 		u := &c.units[i]
+		if err := u.cutRecord(ctx); err != nil {
+			return nil, fmt.Errorf("unit %s: %w", u.src.Unit.Name(), err)
+		}
+		if err := u.cutShard(ctx); err != nil {
+			return nil, fmt.Errorf("unit %s: %w", u.src.Unit.Name(), err)
+		}
+		if u.src.Store == nil {
+			continue
+		}
 		snap, err := u.src.Store.Snapshot()
 		if err != nil {
 			return nil, fmt.Errorf("unit %s: open its snapshot: %w", u.src.Unit.Name(), err)
@@ -335,6 +501,51 @@ func (p *LocalUnitProvider) cut(ctx context.Context, units []BackupUnit) (_ *cap
 	return c, nil
 }
 
+// cutRecord reads the unit's catalog record inside the fence, which holds every
+// write that changes it, so the record is the one its data was written under.
+func (u *cutUnit) cutRecord(ctx context.Context) error {
+	if u.src.Catalog == nil {
+		return nil
+	}
+	if u.src.Unit.Kind != BackupUnitTenant {
+		return errors.New("only a tenant has a catalog record")
+	}
+	record, err := u.src.Catalog.ReadRecord(ctx)
+	if err != nil {
+		return fmt.Errorf("read its catalog record: %w", err)
+	}
+	u.record = record
+	return nil
+}
+
+// cutShard fixes the unit's shard part, when it has one, inside the fence:
+// it pins the shard, or exports it there when it cannot be pinned.
+func (u *cutUnit) cutShard(ctx context.Context) error {
+	if u.src.Shard == nil {
+		return nil
+	}
+	pinner, ok := u.src.Shard.(StandaloneShardPinner)
+	if !ok {
+		part, err := exportShard(ctx, u.src, u.listed)
+		u.shardPart = part
+		return err
+	}
+	pin, err := pinner.PinExport(ctx, true)
+	if err != nil {
+		return fmt.Errorf("pin its shard: %w", err)
+	}
+	if pin == nil {
+		return errors.New("its shard gave no pin")
+	}
+	u.pin = pin
+	// The backup would lack the databases' keys without a word.
+	_, byKey := u.src.Shard.(StandaloneShardDatabases)
+	if _, pinned := pin.(StandaloneShardDatabases); byKey && !pinned {
+		return errors.New("its pinned shard cannot read its databases by key")
+	}
+	return nil
+}
+
 // cutUnits picks the requested units out of srcs, in the request's order:
 // every unit whole, in sortUnits order, when units is nil. It refuses a
 // request it cannot meet in full, since the backup would lack that data
@@ -346,7 +557,7 @@ func cutUnits(srcs []StandaloneUnitSource, units []BackupUnit) ([]cutUnit, error
 		if _, dup := byName[name]; dup {
 			return nil, &BackupCreateError{Err: fmt.Errorf("the node lists unit %s twice", name)}
 		}
-		if src.Store == nil {
+		if src.Store == nil && src.Shard == nil {
 			return nil, &BackupCreateError{Err: fmt.Errorf("unit %s has no store", name)}
 		}
 		byName[name] = src
@@ -374,6 +585,9 @@ func cutUnits(srcs []StandaloneUnitSource, units []BackupUnit) ([]cutUnit, error
 			return nil, &BackupCreateError{Err: fmt.Errorf("unit %s is requested twice", name)}
 		}
 		taken[name] = true
+		if len(u.Databases) > 0 && src.Shard != nil {
+			return nil, &BackupCreateError{Err: fmt.Errorf("unit %s is on a tenant shard, which is captured whole, not by database", name)}
+		}
 		listed := src.Unit.Databases
 		for _, db := range u.Databases {
 			if !slices.Contains(listed, db) {
@@ -691,11 +905,23 @@ func restoreTrail(path string, data []byte) (err error) {
 func (c *captureCut) read(ctx context.Context) (*StandaloneCapture, error) {
 	out := &StandaloneCapture{AuditOffset: c.offset, Units: make([]StandaloneUnitCapture, 0, len(c.units))}
 	for _, u := range c.units {
-		storePart, err := dumpUnit(ctx, u.snap, u.src)
-		if err != nil {
-			return nil, err
+		var storePart []byte
+		if u.snap != nil {
+			var err error
+			if storePart, err = dumpUnit(ctx, u.snap, u.src); err != nil {
+				return nil, err
+			}
 		}
-		out.Units = append(out.Units, StandaloneUnitCapture{Unit: u.src.Unit, Listed: u.listed, Data: encodeUnitParts(storePart, nil, nil, nil)})
+		shardPart := u.shardPart
+		if u.pin != nil {
+			pinned := u.src
+			pinned.Shard = u.pin
+			var err error
+			if shardPart, err = exportShard(ctx, pinned, u.listed); err != nil {
+				return nil, fmt.Errorf("unit %s: %w", u.src.Unit.Name(), err)
+			}
+		}
+		out.Units = append(out.Units, StandaloneUnitCapture{Unit: u.src.Unit, Listed: u.listed, Data: encodeUnitParts(storePart, shardPart, u.record, nil)})
 	}
 	var err error
 	if out.Audit, err = encodeTrail(ctx, c.trail); err != nil {
@@ -704,10 +930,71 @@ func (c *captureCut) read(ctx context.Context) (*StandaloneCapture, error) {
 	return out, nil
 }
 
-// close releases the snapshots and the trail files the cut opened.
+// shardWholeMarker opens every whole shard part: the marker, the snapshot
+// behind its length, then the databases' keys and values as readShardRecords
+// encodes them, none when the shard does not give them.
+const shardWholeMarker = "qrdb-shard-whole/1\x00"
+
+// exportShard captures src's whole shard: its snapshot, and beside it the
+// keys of the databases in listed when the shard gives them. The snapshot
+// cannot be taken apart, so a restore of one database reads its keys.
+func exportShard(ctx context.Context, src StandaloneUnitSource, listed []string) ([]byte, error) {
+	snapshot, err := src.Shard.ExportSnapshot(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("export its shard: %w", err)
+	}
+	if len(snapshot) == 0 {
+		// An empty part reads as a unit that has no shard.
+		return nil, errors.New("export its shard: the snapshot is empty")
+	}
+	// The snapshot's bytes are the shard's own, so it is framed even when it
+	// is alone: bare, one that starts as the marker does would not be read.
+	var buf bytes.Buffer
+	buf.WriteString(shardWholeMarker)
+	writeUvarintBytes(&buf, snapshot)
+	dbs, byKey := src.Shard.(StandaloneShardDatabases)
+	if !byKey || src.DatabasePrefix == nil || len(listed) == 0 {
+		return buf.Bytes(), nil
+	}
+	src.Unit.Databases = listed
+	prefixes, err := unitPrefixes(src)
+	if err != nil {
+		return nil, err
+	}
+	records, err := readShardRecords(ctx, dbs, prefixes)
+	if err != nil {
+		return nil, fmt.Errorf("read its shard's databases: %w", err)
+	}
+	buf.Write(records)
+	return buf.Bytes(), nil
+}
+
+// readShardRecords reads every key under prefixes from the shard and encodes
+// them as dumpUnit does a store's, in key order.
+func readShardRecords(ctx context.Context, dbs StandaloneShardDatabases, prefixes [][]byte) ([]byte, error) {
+	kvs, err := dbs.ReadPrefixes(ctx, prefixes)
+	if err != nil {
+		return nil, err
+	}
+	kvs = slices.SortedFunc(slices.Values(kvs), func(a, b ShardKeyValue) int { return bytes.Compare(a.Key, b.Key) })
+	var buf bytes.Buffer
+	for _, kv := range kvs {
+		writeUvarintBytes(&buf, kv.Key)
+		writeUvarintBytes(&buf, kv.Value)
+	}
+	return buf.Bytes(), nil
+}
+
+// close releases the snapshots, the shard pins and the trail files the cut
+// opened.
 func (c *captureCut) close() error {
 	var errs []error
 	for _, u := range c.units {
+		if u.pin != nil {
+			if err := u.pin.Close(); err != nil {
+				errs = append(errs, fmt.Errorf("unit %s: release its shard's pin: %w", u.src.Unit.Name(), err))
+			}
+		}
 		if u.snap == nil {
 			continue
 		}
@@ -716,6 +1003,761 @@ func (c *captureCut) close() error {
 		}
 	}
 	return errors.Join(append(errs, closeTrail(c.trail))...)
+}
+
+// RestoreUnit imports data into the target unit under the write fence, all
+// of it or nothing, and refuses a target that holds any record. A tenant the
+// node does not hold is created by its sources, and removed again when the
+// restore fails. It checks no permission: the caller must authorise access to
+// the unit, and must have authenticated data.
+func (p *LocalUnitProvider) RestoreUnit(ctx context.Context, unit BackupUnit, data []byte) (err error) {
+	// What can be refused by the request alone is refused before the sources
+	// create a tenant for it.
+	if err := checkRestoreUnit(unit); err != nil {
+		return err
+	}
+	parts, err := restoreParts(unit, data)
+	if err != nil {
+		return err
+	}
+	unit.holds, unit.Record = parts.holds(), parts.record
+	p.serial.Lock()
+	defer p.serial.Unlock()
+	srcs, err := p.sources(ctx, []BackupUnit{unit})
+	if err != nil {
+		return restoreFault(unit, fmt.Errorf("list the node's backup units: %w", err))
+	}
+	created := slices.IndexFunc(srcs, func(src StandaloneUnitSource) bool {
+		return src.Created && unit.Kind == BackupUnitTenant && src.Unit.Name() == unit.Name()
+	})
+	if created >= 0 {
+		// loadUnit has released the fence when this runs: the removal goes
+		// through the node's fenced services.
+		defer func() {
+			if err != nil {
+				err = discardCreated(ctx, srcs[created], err)
+			}
+		}()
+	}
+	src, err := restoreSource(srcs, unit)
+	if err != nil {
+		return err
+	}
+	if src.Created {
+		if len(parts.record) == 0 {
+			return restoreFault(unit, errNoRecord)
+		}
+		if _, creates := src.Catalog.(StandaloneUnitCatalogCreator); !creates {
+			return restoreFault(unit, errNoRecordCreator)
+		}
+	}
+	return p.loadUnit(ctx, src, unit, parts)
+}
+
+// errNoRecord refuses to create a tenant whose record the backup does not hold:
+// its data would be on the node, and no tenant to reach it through.
+var errNoRecord = errors.New("the backup holds no catalog record for the tenant to create")
+
+// errNoRecordCreator refuses a created tenant whose record could only be
+// written without learning whether another create won its ID.
+var errNoRecordCreator = errors.New("the catalog cannot take the record of a created tenant")
+
+// discardCreatedTimeout bounds the removal of a tenant a failed restore
+// created.
+const discardCreatedTimeout = time.Minute
+
+// discardCreated removes the tenant src, which the restore that failed with
+// cause created, also when ctx is cancelled. It returns cause, with the reason
+// beside it when the tenant stays behind.
+func discardCreated(ctx context.Context, src StandaloneUnitSource, cause error) error {
+	if src.Discard == nil {
+		return errors.Join(cause, restoreFault(src.Unit, errors.New("the created tenant stays behind: the node cannot remove it")))
+	}
+	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), discardCreatedTimeout)
+	defer cancel()
+	if err := src.Discard(dctx); err != nil {
+		return errors.Join(cause, restoreFault(src.Unit, fmt.Errorf("remove the created tenant: %w", err)))
+	}
+	return cause
+}
+
+// unitParts is what a restore writes of a unit: its store's records, its
+// shard's snapshot, empty for a unit without a shard, and its catalog record,
+// empty for one without a record.
+type unitParts struct{ store, snapshot, record []byte }
+
+func (u unitParts) holds() *unitHoldings {
+	return &unitHoldings{store: len(u.store) > 0, shard: len(u.snapshot) > 0, record: len(u.record) > 0}
+}
+
+// restoreParts splits data, one unit as Capture encoded it, and refuses data
+// that holds a part no restore writes: the unit would lack it without a word.
+func restoreParts(unit BackupUnit, data []byte) (unitParts, error) {
+	storePart, shardPart, catalogPart, vectorPart, err := decodeUnitParts(data)
+	if err != nil {
+		return unitParts{}, restoreFault(unit, err)
+	}
+	if len(vectorPart) > 0 || (len(catalogPart) > 0 && unit.Kind != BackupUnitTenant) {
+		return unitParts{}, restoreFault(unit, errors.New("the backup holds a part the target unit does not have"))
+	}
+	snapshot, err := shardSnapshot(shardPart)
+	if err != nil {
+		return unitParts{}, restoreFault(unit, fmt.Errorf("read its shard part: %w", err))
+	}
+	return unitParts{store: storePart, snapshot: snapshot, record: catalogPart}, nil
+}
+
+// shardSnapshot returns the snapshot of a shard part as exportShard encoded
+// it, nil for an empty part. The databases' keys beside the snapshot are only
+// checked: the snapshot holds them too.
+func shardSnapshot(part []byte) ([]byte, error) {
+	if len(part) == 0 {
+		return nil, nil
+	}
+	rest, whole := bytes.CutPrefix(part, []byte(shardWholeMarker))
+	if !whole {
+		return nil, errors.New("it does not start as a whole shard part")
+	}
+	r := bytes.NewReader(rest)
+	snapshot, err := readUvarintBytes(r)
+	if err != nil {
+		return nil, fmt.Errorf("read its snapshot: %w", err)
+	}
+	if len(snapshot) == 0 {
+		return nil, errors.New("its snapshot is empty")
+	}
+	for r.Len() > 0 {
+		for _, field := range []string{"key", "value"} {
+			if _, err := readUvarintBytes(r); err != nil {
+				return nil, fmt.Errorf("read a record's %s: %w", field, err)
+			}
+		}
+	}
+	return snapshot, nil
+}
+
+// RestoreAudit writes data, framed as Capture framed it, as the node's audit
+// trail with its rotated files, and refuses a target that holds a rotated
+// file or a byte, also when data is empty: a backup of a node without a trail
+// must not be taken as the history of one that has records. It holds the
+// write fence from that check to the last byte, as loadUnit does. It replaces
+// an empty active file, so it runs before the node opens its trail. A write
+// that fails leaves no file of the trail. It checks no permission: the caller
+// must authorise a restore of the node's trail, and must have authenticated
+// data.
+func (p *LocalUnitProvider) RestoreAudit(ctx context.Context, data []byte) error {
+	p.serial.Lock()
+	defer p.serial.Unlock()
+	if len(data) == 0 {
+		return refuseNonemptyAudit(p.auditPath)
+	}
+	if p.auditPath == "" {
+		return auditFault(errors.New("the node has no audit trail"))
+	}
+	release, err := p.fence.Acquire(ctx)
+	if err != nil {
+		return auditFault(fmt.Errorf("acquire the restore's write fence: %w", err))
+	}
+	defer release()
+	if err := refuseNonemptyAudit(p.auditPath); err != nil {
+		return err
+	}
+	if err := restoreTrail(p.auditPath, data); err != nil {
+		return auditFault(err)
+	}
+	return nil
+}
+
+// auditFault is the refusal or failure of the audit trail's restore.
+func auditFault(err error) error {
+	return restoreFault(BackupUnit{Kind: backupUnitAudit}, err)
+}
+
+// refuseNonemptyAudit refuses an audit trail at path that has a rotated file
+// or holds a byte, or whose active file is not a regular one, a link
+// included. A node without a trail, and a trail nothing was written to, pass.
+func refuseNonemptyAudit(path string) (err error) {
+	if path == "" {
+		return nil
+	}
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return auditFault(fmt.Errorf("open its directory: %w", err))
+	}
+	defer func() {
+		if cerr := root.Close(); cerr != nil {
+			err = errors.Join(err, auditFault(fmt.Errorf("close its directory: %w", cerr)))
+		}
+	}()
+	names, err := trailNames(root, path)
+	if err != nil {
+		return auditFault(fmt.Errorf("list its files: %w", err))
+	}
+	if slices.ContainsFunc(names, func(name string) bool { return name != filepath.Base(path) }) {
+		return &RestoreTargetNotEmptyError{Unit: BackupUnit{Kind: backupUnitAudit}.Name()}
+	}
+	// The file is not opened to be looked at: a pipe would block.
+	fi, err := root.Lstat(filepath.Base(path))
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return nil
+	case err != nil:
+		return auditFault(fmt.Errorf("check that it is empty: %w", err))
+	case !fi.Mode().IsRegular():
+		return auditFault(fmt.Errorf("%s is not a regular file", path))
+	case fi.Size() > 0:
+		return &RestoreTargetNotEmptyError{Unit: BackupUnit{Kind: backupUnitAudit}.Name()}
+	}
+	return nil
+}
+
+// CheckRestoreTargets refuses a unit that holds a record, or that the node
+// could not restore, and with audit set an audit trail that holds a byte. It
+// creates nothing: a tenant the node does not hold yet is empty, and whether
+// the one its sources create fits the backup is checked then. It takes no
+// write fence, so its answer is what the node holds now; RestoreUnit and
+// RestoreAudit check again under the fence. It checks no permission: the
+// caller must authorise access to every unit it names.
+func (p *LocalUnitProvider) CheckRestoreTargets(ctx context.Context, units []BackupUnit, audit bool) error {
+	named := make(map[string]bool, len(units))
+	for _, u := range units {
+		if err := checkRestoreUnit(u); err != nil {
+			return err
+		}
+		if named[u.Name()] {
+			return restoreFault(u, errors.New("it is requested twice"))
+		}
+		named[u.Name()] = true
+	}
+	p.serial.Lock()
+	defer p.serial.Unlock()
+	if audit {
+		if err := refuseNonemptyAudit(p.auditPath); err != nil {
+			return err
+		}
+	}
+	if len(units) == 0 {
+		// The trail is restored before the node can list its units.
+		return nil
+	}
+	srcs, err := p.sources(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("list the node's backup units: %w", err)
+	}
+	for _, u := range units {
+		held := slices.ContainsFunc(srcs, func(src StandaloneUnitSource) bool { return src.Unit.Name() == u.Name() })
+		if !held && u.Kind == BackupUnitTenant {
+			continue
+		}
+		src, err := restoreSource(srcs, u)
+		if err != nil {
+			return err
+		}
+		if err := requireEmpty(ctx, src); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// restoreFault is the refusal or failure of unit's restore.
+func restoreFault(unit BackupUnit, err error) error {
+	return &BackupRestoreError{Err: fmt.Errorf("unit %s: %w", unit.Name(), err)}
+}
+
+// checkRestoreUnit refuses a unit no restore can address: the audit trail or
+// an unknown kind, a tenant without an ID, and a selection of databases,
+// since a unit is restored whole.
+func checkRestoreUnit(unit BackupUnit) error {
+	switch {
+	case unit.Kind != BackupUnitSystem && unit.Kind != BackupUnitTenant:
+		return restoreFault(unit, fmt.Errorf("a unit of kind %q cannot be restored", unit.Kind))
+	case unit.Kind == BackupUnitTenant && unit.TenantID == "":
+		return restoreFault(unit, errors.New("it names no tenant"))
+	case len(unit.Databases) > 0:
+		return restoreFault(unit, errors.New("a unit is restored whole, not by database"))
+	}
+	return nil
+}
+
+// restoreSource picks the target of unit's restore out of the node's srcs. A
+// target whose store or scope is not known is refused, and one that does not
+// have the parts the unit's data holds, when unit says which.
+func restoreSource(srcs []StandaloneUnitSource, unit BackupUnit) (StandaloneUnitSource, error) {
+	var found []StandaloneUnitSource
+	for _, src := range srcs {
+		if src.Unit.Name() == unit.Name() {
+			found = append(found, src)
+		}
+	}
+	refuse := func(why string) (StandaloneUnitSource, error) {
+		return StandaloneUnitSource{}, restoreFault(unit, errors.New(why))
+	}
+	switch {
+	case len(found) == 0:
+		return refuse("the node holds no such unit")
+	case len(found) > 1:
+		return refuse("the node lists it twice")
+	case found[0].Store == nil && found[0].Shard == nil:
+		return refuse("it has no store")
+	case hasAnyKeyPrefix(nil, found[0].Exclude):
+		return refuse("an empty excluded key prefix leaves out every record")
+	case found[0].Unit.SharedStore != unit.SharedStore:
+		// A tenant already on the target keeps its own isolation: a unit
+		// captured from a tenant whose databases sat elsewhere does not fit.
+		return StandaloneUnitSource{}, &RestoreTargetNotEmptyError{Unit: unit.Name()}
+	}
+	if holds := unit.holds; holds != nil {
+		switch {
+		case holds.store && found[0].Store == nil, holds.shard && found[0].Shard == nil, holds.record && found[0].Catalog == nil:
+			return refuse("the backup holds a part the target unit does not have")
+		case !holds.shard && found[0].Shard != nil:
+			return refuse("the backup holds no part for the target unit's tenant shard")
+		}
+	}
+	return found[0], nil
+}
+
+// requireEmpty refuses a target that holds a record of its own.
+func requireEmpty(ctx context.Context, src StandaloneUnitSource) error {
+	empty, err := unitEmpty(ctx, src)
+	if err != nil {
+		return restoreFault(src.Unit, fmt.Errorf("check that it is empty: %w", err))
+	}
+	if !empty {
+		return &RestoreTargetNotEmptyError{Unit: src.Unit.Name()}
+	}
+	return nil
+}
+
+// unitEmpty reports whether src holds no record of the unit, in its shard or
+// in its store. A shard that cannot tell counts as one that holds records,
+// unless this restore created the tenant: it then holds what a new shard keeps
+// for itself.
+func unitEmpty(ctx context.Context, src StandaloneUnitSource) (bool, error) {
+	if src.Shard != nil {
+		empty := src.Created
+		if shard, tells := src.Shard.(StandaloneShardEmpty); tells {
+			var err error
+			if empty, err = shard.ScopeEmpty(ctx); err != nil {
+				return false, fmt.Errorf("its shard: %w", err)
+			}
+		}
+		if !empty {
+			return false, nil
+		}
+	}
+	if src.Store == nil {
+		return true, nil
+	}
+	return scopeEmpty(ctx, src)
+}
+
+// scopeEmpty reports whether src's store holds no record of the unit, in any
+// database. Records another unit carries (Exclude) do not count.
+func scopeEmpty(ctx context.Context, src StandaloneUnitSource) (empty bool, err error) {
+	it := src.Store.NewIterator(&storage.IteratorOptions{OnlyKeys: true})
+	defer func() { err = errors.Join(err, it.Close()) }()
+	for ok := it.SeekToFirst(); ok && it.Valid(); ok = it.Next() {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		if !hasAnyKeyPrefix(it.Key(), src.Exclude) {
+			return false, nil
+		}
+	}
+	return true, it.Error()
+}
+
+// loadUnit writes every part of a unit or none. src is the target as this
+// restore's first listing gave it. The catalog record passes the write fence
+// like any other write, so the fence cannot be held across it. The record of a
+// tenant the node held before therefore goes first: the unit's data is then
+// written last, and taken back, if at all, inside the one hold of the fence
+// that wrote it, where no other write can have joined it. A created tenant's
+// record goes last, since it is what makes it a tenant callers can reach. The
+// caller holds p.serial.
+func (p *LocalUnitProvider) loadUnit(ctx context.Context, src StandaloneUnitSource, unit BackupUnit, parts unitParts) error {
+	if src.Created {
+		return p.loadCreated(ctx, unit, parts)
+	}
+	if len(parts.record) == 0 {
+		_, _, err := p.importParts(ctx, unit, parts, false)
+		return err
+	}
+	// importParts checks it again under the fence. A target refused here gets
+	// no record.
+	if err := requireEmpty(ctx, src); err != nil {
+		return err
+	}
+	held, err := src.Catalog.ReadRecord(ctx)
+	if err != nil {
+		return restoreFault(unit, fmt.Errorf("read its catalog record: %w", err))
+	}
+	if err = src.Catalog.RestoreRecord(ctx, parts.record); err != nil {
+		err = restoreFault(unit, fmt.Errorf("restore its catalog record: %w", err))
+	} else {
+		_, _, err = p.importParts(ctx, unit, parts, false)
+	}
+	if err == nil || held != nil {
+		return err
+	}
+	if _, terr := takeRecordBack(ctx, src, parts.record); terr != nil {
+		err = errors.Join(err, restoreFault(unit, terr))
+	}
+	return err
+}
+
+// loadCreated writes the data of a tenant this restore created, then its
+// catalog record. When the record fails, the data is taken back only if the
+// catalog held no record for the tenant: under one, callers may have written to
+// it, and a write of the restored bytes looks like the restore's own. The data
+// then goes only with the tenant, which the caller discards. The caller holds
+// p.serial.
+func (p *LocalUnitProvider) loadCreated(ctx context.Context, unit BackupUnit, parts unitParts) error {
+	src, undo, err := p.importParts(ctx, unit, parts, true)
+	if err != nil {
+		return err
+	}
+	reached, err := createRecord(ctx, src, parts.record)
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, ErrUnitRecordHeld) {
+		err = errors.Join(&RestoreTargetNotEmptyError{Unit: unit.Name()}, err)
+	} else {
+		err = restoreFault(unit, err)
+	}
+	if reached {
+		return errors.Join(err, errDataReached)
+	}
+	if terr := p.takeBack(ctx, src, undo); terr != nil {
+		err = errors.Join(err, restoreFault(unit, fmt.Errorf("take its restored data back: %w", terr)))
+	}
+	return err
+}
+
+// errDataReached reports that the restored data of a created tenant was not
+// taken back record by record.
+var errDataReached = errors.New("its restored data goes only with the created tenant: the catalog held a record for it, so another write may be among the data")
+
+// createRecord writes a created tenant's catalog record. One that was written
+// although the write failed is removed again; a record another create wrote
+// stays. reached tells, beside an error, that the catalog held a record for the
+// tenant, or may have.
+func createRecord(ctx context.Context, src StandaloneUnitSource, record []byte) (reached bool, err error) {
+	creator, ok := src.Catalog.(StandaloneUnitCatalogCreator)
+	if !ok {
+		return false, errNoRecordCreator
+	}
+	if err = creator.CreateRecord(ctx, record); err == nil {
+		return true, nil
+	}
+	err = fmt.Errorf("create its catalog record: %w", err)
+	if errors.Is(err, ErrUnitRecordHeld) {
+		return true, err
+	}
+	reached, terr := takeRecordBack(ctx, src, record)
+	return reached, errors.Join(err, terr)
+}
+
+// takeRecordBack removes the catalog record this restore wrote, also when ctx
+// is cancelled. Another record stays, and so does that of a tenant the node
+// held before once the unit holds data: the data would be out of reach. held
+// tells whether the catalog held a record, or may have.
+func takeRecordBack(ctx context.Context, src StandaloneUnitSource, record []byte) (held bool, err error) {
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), discardCreatedTimeout)
+	defer cancel()
+	defer func() {
+		if err != nil {
+			err = fmt.Errorf("take its catalog record back: %w", err)
+		}
+	}()
+	current, err := src.Catalog.ReadRecord(rctx)
+	if err != nil {
+		return true, err
+	}
+	if !bytes.Equal(current, record) {
+		return current != nil, nil
+	}
+	if !src.Created {
+		empty, err := unitEmpty(rctx, src)
+		if err != nil {
+			return true, fmt.Errorf("check that the unit is empty: %w", err)
+		}
+		if !empty {
+			return true, errors.New("the unit holds data")
+		}
+	}
+	remover, ok := src.Catalog.(StandaloneUnitCatalogRemover)
+	if !ok {
+		return true, errors.New("the catalog cannot remove a record")
+	}
+	return true, remover.RemoveRecord(rctx)
+}
+
+// takeBack removes the data importParts wrote into a created tenant once the
+// fence was released, also when ctx is cancelled. It takes the fence again. The
+// caller knows that no request could reach the tenant meanwhile.
+func (p *LocalUnitProvider) takeBack(ctx context.Context, src StandaloneUnitSource, undo *undoBatch) error {
+	tctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shardRevertTimeout)
+	defer cancel()
+	release, err := p.fence.Acquire(tctx)
+	if err != nil {
+		return fmt.Errorf("acquire the write fence: %w", err)
+	}
+	defer release()
+	var errs []error
+	// A shard that cannot take its import back is removed with the tenant.
+	if reverter, ok := src.Shard.(StandaloneShardRevert); ok {
+		if err := reverter.RevertImport(tctx); err != nil {
+			errs = append(errs, fmt.Errorf("its shard's import: %w", err))
+		}
+	}
+	if undo != nil {
+		if err := undo.revert(src.Store); err != nil {
+			errs = append(errs, fmt.Errorf("its records: %w", err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// importParts writes the store's records in one batch, then the shard's
+// snapshot, both or neither. It returns the target it wrote to, and what takes
+// the store's records back. A failure after the batch was committed
+// takes its records back, also when ctx is cancelled. It holds the
+// write fence from the emptiness check to the last write or its undoing, so
+// no other write lands between them to be overwritten: one that starts
+// meanwhile waits, and lands after the restored records. Both parts go in
+// beneath the fenced writers. The caller holds p.serial.
+func (p *LocalUnitProvider) importParts(ctx context.Context, unit BackupUnit, parts unitParts, created bool) (src StandaloneUnitSource, undo *undoBatch, err error) {
+	release, err := p.fence.Acquire(ctx)
+	if err != nil {
+		return src, nil, restoreFault(unit, fmt.Errorf("acquire the restore's write fence: %w", err))
+	}
+	defer release()
+	// A listing made before the fence may be stale: the tenant removed, or
+	// its store replaced, and the restored records lost with it; or a tenant
+	// created whose records the system unit does not exclude yet.
+	srcs, err := p.sources(ctx, nil)
+	if err != nil {
+		return src, nil, restoreFault(unit, fmt.Errorf("list the node's backup units under the fence: %w", err))
+	}
+	if src, err = restoreSource(srcs, unit); err != nil {
+		return src, nil, err
+	}
+	// This listing created nothing, so it cannot tell.
+	src.Created = created
+	if err := requireEmpty(ctx, src); err != nil {
+		return src, nil, err
+	}
+	if src.Store != nil {
+		var werr error
+		if undo, werr = writeStorePart(ctx, src, parts.store); undo != nil {
+			defer func() {
+				if err == nil {
+					return
+				}
+				if uerr := undo.revert(src.Store); uerr != nil {
+					err = errors.Join(err, restoreFault(unit, fmt.Errorf("take its restored records back: %w", uerr)))
+				}
+			}()
+		}
+		if werr != nil {
+			return src, undo, restoreFault(unit, werr)
+		}
+	}
+	if src.Shard != nil {
+		if err := importShard(ctx, src.Shard, parts.snapshot); err != nil {
+			return src, undo, restoreFault(unit, err)
+		}
+	}
+	return src, undo, nil
+}
+
+// writeStorePart writes a store part into src's store in one batch. Once the
+// commit was tried it returns what undoes it, beside an error too: a commit
+// that fails may still have been applied.
+func writeStorePart(ctx context.Context, src StandaloneUnitSource, part []byte) (undo *undoBatch, err error) {
+	batch := newUndoBatch(src.Store.Batch())
+	defer func() {
+		if cerr := batch.Close(); cerr != nil {
+			err = errors.Join(err, fmt.Errorf("close its batch: %w", cerr))
+		}
+	}()
+	if err := stageStorePart(ctx, src, batch, part); err != nil {
+		return nil, errors.Join(err, batch.Rollback())
+	}
+	if err := batch.Commit(); err != nil {
+		return batch, fmt.Errorf("commit its records: %w", err)
+	}
+	return batch, nil
+}
+
+// shardRevertTimeout bounds how long a failed restore, which holds the write
+// fence, waits for a shard to take its import back.
+const shardRevertTimeout = time.Minute
+
+// importShard loads snapshot into shard. A shard that can be left with a part
+// of an import that failed takes it back, also when ctx is cancelled.
+func importShard(ctx context.Context, shard StandaloneShardUnit, snapshot []byte) error {
+	err := shard.ImportSnapshot(ctx, snapshot)
+	if err == nil {
+		return nil
+	}
+	err = fmt.Errorf("import its shard: %w", err)
+	reverter, ok := shard.(StandaloneShardRevert)
+	if !ok {
+		return err
+	}
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shardRevertTimeout)
+	defer cancel()
+	if rerr := reverter.RevertImport(rctx); rerr != nil {
+		return errors.Join(err, fmt.Errorf("take its shard's import back: %w", rerr))
+	}
+	return err
+}
+
+// undoValue is what a key held at one point of a restore: held tells whether
+// it existed, val is its value when it did.
+type undoValue struct {
+	val  []byte
+	held bool
+}
+
+// undoBatch is the batch a restore stages a store's records in. It remembers
+// for every key it writes the value from before the restore and the one the
+// restore leaves, so the records can be taken back once they are committed.
+type undoBatch struct {
+	storage.Batch
+	prior, left map[string]undoValue
+}
+
+func newUndoBatch(b storage.Batch) *undoBatch {
+	return &undoBatch{Batch: b, prior: map[string]undoValue{}, left: map[string]undoValue{}}
+}
+
+// note remembers key's value before the restore first writes it.
+func (u *undoBatch) note(key []byte) error {
+	if _, noted := u.prior[string(key)]; noted {
+		return nil
+	}
+	val, err := u.Get(key)
+	if err != nil {
+		return fmt.Errorf("read the value to put back: %w", err)
+	}
+	u.prior[string(key)] = undoValue{val: val, held: val != nil}
+	return nil
+}
+
+// Set stores a value in the batch.
+func (u *undoBatch) Set(key, value []byte) error {
+	if err := u.note(key); err != nil {
+		return err
+	}
+	if err := u.Batch.Set(key, value); err != nil {
+		return err
+	}
+	u.left[string(key)] = undoValue{val: bytes.Clone(value), held: true}
+	return nil
+}
+
+// Delete removes a key in the batch.
+func (u *undoBatch) Delete(key []byte) error {
+	if err := u.note(key); err != nil {
+		return err
+	}
+	if err := u.Batch.Delete(key); err != nil {
+		return err
+	}
+	u.left[string(key)] = undoValue{}
+	return nil
+}
+
+// DeleteRange removes the keys in [start, end) in the batch, each on its own,
+// so that each can be put back.
+func (u *undoBatch) DeleteRange(start, end []byte) error {
+	keys, err := u.keysIn(start, end)
+	if err != nil {
+		return fmt.Errorf("list the keys to put back: %w", err)
+	}
+	for _, key := range keys {
+		if err := u.Delete(key); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (u *undoBatch) keysIn(start, end []byte) (keys [][]byte, err error) {
+	it := u.NewIterator(&storage.IteratorOptions{LowerBound: start, UpperBound: end, OnlyKeys: true})
+	defer func() { err = errors.Join(err, it.Close()) }()
+	for ok := it.SeekToFirst(); ok && it.Valid(); ok = it.Next() {
+		keys = append(keys, bytes.Clone(it.Key()))
+	}
+	return keys, it.Error()
+}
+
+// revert puts back in st, in one batch, what every key held before the
+// restore. A key that does not hold what the restore left, since its commit
+// was not applied or another write followed, is not touched. The caller holds
+// the write fence, so no write comes between the check and the batch.
+func (u *undoBatch) revert(st storage.Storage) (err error) {
+	b := st.Batch()
+	defer func() { err = errors.Join(err, b.Close()) }()
+	changed := false
+	for key, left := range u.left {
+		k := []byte(key)
+		cur, err := st.Get(k)
+		if err != nil {
+			return errors.Join(err, b.Rollback())
+		}
+		if (cur != nil) != left.held || !bytes.Equal(cur, left.val) {
+			continue
+		}
+		if prior := u.prior[key]; prior.held {
+			err = b.Set(k, prior.val)
+		} else {
+			err = b.Delete(k)
+		}
+		if err != nil {
+			return errors.Join(err, b.Rollback())
+		}
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	return b.Commit()
+}
+
+// stageStorePart writes every record of a whole unit's store part into
+// batch. A record under a prefix another unit carries (Exclude) is refused:
+// it would land in that unit, and leaving it out would lose it unnoticed.
+func stageStorePart(ctx context.Context, src StandaloneUnitSource, batch storage.Batch, part []byte) error {
+	for r := bytes.NewReader(part); r.Len() > 0; {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		key, err := readUvarintBytes(r)
+		if err != nil {
+			return fmt.Errorf("read a record's key: %w", err)
+		}
+		val, err := readUvarintBytes(r)
+		if err != nil {
+			return fmt.Errorf("read a record's value: %w", err)
+		}
+		if hasAnyKeyPrefix(key, src.Exclude) {
+			return errors.New("the backup holds a record that belongs to another unit of the node")
+		}
+		if err := batch.Set(key, val); err != nil {
+			return fmt.Errorf("stage a record: %w", err)
+		}
+	}
+	return nil
 }
 
 // unitPrefixes returns the key prefixes a unit's scope covers, in key order
@@ -966,6 +2008,202 @@ func (s *BackupService) createStandaloneBackup(ctx context.Context, opts BackupO
 	return &info, nil
 }
 
+// restoreStandaloneBackup is RestoreBackup on a standalone node: it imports
+// opts.Part of a whole-node backup, the audit trail first, then the system
+// unit, then the tenants. It authenticates and decrypts every unit of the
+// backup, those outside the part too, and checks that every target of the
+// part is empty, before it writes anything. An import that fails stops the
+// restore: the result counts the units imported until then. It checks no
+// permission: the caller must have authorised a restore of the whole node.
+func (s *BackupService) restoreStandaloneBackup(ctx context.Context, opts RestoreOptions) (*RestoreResult, error) {
+	if len(opts.TargetShards) > 0 {
+		return nil, &BackupAddressingModeError{Field: "target_shards", Mode: BackupRunModeStandalone}
+	}
+	if opts.Part < RestorePartAll || opts.Part > RestorePartTenants {
+		return nil, &BackupRestoreError{BackupID: opts.BackupID, Err: fmt.Errorf("unknown restore part %d", opts.Part)}
+	}
+	start := time.Now()
+	entry, err := s.loadEntry(ctx, opts.BackupID)
+	if err != nil {
+		return nil, err
+	}
+	if opts.ValidateFirst {
+		verified, err := s.verifyEntry(entry)
+		if err != nil {
+			return nil, &BackupRestoreError{BackupID: opts.BackupID, Err: err}
+		}
+		if !verified.Valid {
+			return nil, &BackupChecksumMismatchError{Expected: verified.ExpectedChecksum, Actual: verified.ActualChecksum}
+		}
+	}
+	units, trail, err := s.openStandaloneUnits(ctx, entry, opts)
+	if err != nil {
+		return nil, err
+	}
+
+	targets := make([]BackupUnit, 0, len(units))
+	for _, u := range units {
+		targets = append(targets, u.Unit)
+	}
+	withAudit := opts.Part == RestorePartAll || opts.Part == RestorePartAudit
+	if err := s.units.CheckRestoreTargets(ctx, targets, withAudit); err != nil {
+		return nil, err
+	}
+	result := &RestoreResult{BackupID: opts.BackupID}
+	if withAudit {
+		if err := s.units.RestoreAudit(ctx, trail); err != nil {
+			return nil, err
+		}
+	}
+	for _, u := range units {
+		if err := s.units.RestoreUnit(ctx, u.Unit, u.Data); err != nil {
+			result.Duration = time.Since(start)
+			return result, err
+		}
+		result.ShardsRestored++
+	}
+	result.Duration = time.Since(start)
+	return result, nil
+}
+
+// openStandaloneUnits authenticates and decrypts every unit of the
+// whole-node backup entry. It returns the units of opts.Part in the order
+// they are imported, and the audit trail, nil when the backup has none. A
+// unit of the part whose data a restore could not write whole is refused.
+func (s *BackupService) openStandaloneUnits(ctx context.Context, entry *backupEntry, opts RestoreOptions) ([]StandaloneUnitCapture, []byte, error) {
+	id := entry.info.ID
+	if err := checkEncryptionConsistency(entry); err != nil {
+		return nil, nil, err
+	}
+	if entry.envelope == nil {
+		// Only a raft node writes a backup without encryption.
+		return nil, nil, &BackupRunModeMismatchError{BackupID: id, BackupMode: BackupRunModeRaft, NodeMode: BackupRunModeStandalone}
+	}
+	gcm, manifest, err := s.resolveManifest(ctx, entry, opts.DecryptionKeyRef)
+	if err != nil {
+		return nil, nil, err
+	}
+	if manifest.RunMode != BackupRunModeStandalone {
+		return nil, nil, &BackupRunModeMismatchError{BackupID: id, BackupMode: manifest.RunMode, NodeMode: BackupRunModeStandalone}
+	}
+	if !manifest.WholeNode {
+		return nil, nil, &BackupNotWholeNodeError{BackupID: id}
+	}
+	if err := checkWholeNodeUnits(manifest); err != nil {
+		return nil, nil, err
+	}
+
+	var trail []byte
+	data := make(map[string][]byte, len(manifest.Units))
+	units := make([]BackupUnit, 0, len(manifest.Units))
+	for _, mu := range manifest.Units {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, &BackupRestoreError{BackupID: id, Err: err}
+		}
+		plain, err := s.openStandaloneUnit(ctx, entry, gcm, mu, opts.DecryptionKeyRef)
+		if err != nil {
+			return nil, nil, err
+		}
+		if mu.Kind == backupUnitAudit {
+			trail = plain
+			continue
+		}
+		unit := BackupUnit{Kind: mu.Kind, TenantID: mu.TenantID, SharedStore: mu.SharedStore}
+		units = append(units, unit)
+		data[unit.Name()] = plain
+	}
+	trailFiles, err := decodeTrail(trail)
+	if err != nil {
+		return nil, nil, &BackupRestoreError{BackupID: id, Err: err}
+	}
+	var active int64
+	if n := len(trailFiles); n > 0 {
+		active = int64(len(trailFiles[n-1].data))
+	}
+	if active != manifest.AuditOffset {
+		return nil, nil, &BackupManifestInvalidError{BackupID: id}
+	}
+	units = unitsOfPart(units, opts.Part)
+	sortUnits(units)
+	out := make([]StandaloneUnitCapture, 0, len(units))
+	for _, u := range units {
+		// Refused here, before the units ahead of this one are imported.
+		parts, err := restoreParts(u, data[u.Name()])
+		if err != nil {
+			return nil, nil, err
+		}
+		// The check of the targets then refuses one these do not fit.
+		u.holds, u.Record = parts.holds(), parts.record
+		out = append(out, StandaloneUnitCapture{Unit: u, Data: data[u.Name()]})
+	}
+	return out, trail, nil
+}
+
+// openStandaloneUnit checks the stored bytes of the unit mu against their
+// digest, then decrypts them: a tenant's unit under its own data key, any
+// other under gcm, the backup's.
+func (s *BackupService) openStandaloneUnit(ctx context.Context, entry *backupEntry, gcm cipher.AEAD, mu backupManifestUnit, keyRef string) ([]byte, error) {
+	id := entry.info.ID
+	fail := func(err error) ([]byte, error) {
+		return nil, &BackupVerificationFailedError{BackupID: id, ShardID: mu.Artifact, Err: err}
+	}
+	stored, ok := entry.shards[mu.Artifact]
+	if !ok {
+		return fail(&BackupShardNotFoundError{BackupID: id, ShardID: mu.Artifact})
+	}
+	if actual := shardDigest(stored); actual != mu.Digest {
+		return fail(&BackupChecksumMismatchError{Expected: mu.Digest, Actual: actual})
+	}
+	if mu.Kind == BackupUnitTenant {
+		envelope := *entry.envelope
+		envelope.WrappedDEK = mu.WrappedDEK
+		var err error
+		if gcm, err = s.resolveDEK(ctx, &backupEntry{info: entry.info, envelope: &envelope}, keyRef); err != nil {
+			return nil, err
+		}
+	}
+	plain, err := decryptShard(gcm, buildShardAAD(id, entry.info.Destination, mu.Artifact, entry.envelope.FormatVersion), stored)
+	if err != nil {
+		return fail(err)
+	}
+	return plain, nil
+}
+
+// checkWholeNodeUnits refuses a manifest whose units are not those of a
+// whole node: the system unit, and at most one of each tenant and of the
+// audit trail.
+func checkWholeNodeUnits(manifest *backupManifest) error {
+	named := make(map[string]bool, len(manifest.Units))
+	for _, mu := range manifest.Units {
+		unit := BackupUnit{Kind: mu.Kind, TenantID: mu.TenantID}
+		if named[unit.Name()] || (mu.Kind != backupUnitAudit && checkRestoreUnit(unit) != nil) || (mu.SharedStore && mu.Kind != BackupUnitTenant) {
+			return &BackupManifestInvalidError{BackupID: manifest.BackupID}
+		}
+		named[unit.Name()] = true
+	}
+	if !named[BackupUnit{Kind: BackupUnitSystem}.Name()] {
+		return &BackupManifestInvalidError{BackupID: manifest.BackupID}
+	}
+	return nil
+}
+
+// unitsOfPart keeps the units a restore of part imports. The audit trail is
+// not among them.
+func unitsOfPart(units []BackupUnit, part RestorePart) []BackupUnit {
+	return slices.DeleteFunc(slices.Clone(units), func(u BackupUnit) bool {
+		switch part {
+		case RestorePartAll:
+			return false
+		case RestorePartSystem:
+			return u.Kind != BackupUnitSystem
+		case RestorePartTenants:
+			return u.Kind != BackupUnitTenant
+		default:
+			return true
+		}
+	})
+}
+
 // checkStandaloneEncryption refuses a standalone backup that would not be
 // encrypted under a key the caller names.
 func checkStandaloneEncryption(opts BackupOptions) error {
@@ -991,7 +2229,8 @@ func checkStandaloneEncryption(opts BackupOptions) error {
 // own envelope. The units it returns are in artifact order.
 func (s *BackupService) sealUnits(ctx context.Context, id string, opts BackupOptions, env *envelopeSetup, capture *StandaloneCapture) ([]backupManifestUnit, map[uint64][]byte, error) {
 	captured := slices.Clone(capture.Units)
-	if capture.AuditOffset > 0 {
+	// The active file is empty when the trail rotated just before the cut.
+	if len(capture.Audit) > 0 {
 		captured = append(captured, StandaloneUnitCapture{Unit: BackupUnit{Kind: backupUnitAudit}, Data: capture.Audit})
 	}
 	units := make([]backupManifestUnit, 0, len(captured))
@@ -1000,7 +2239,7 @@ func (s *BackupService) sealUnits(ctx context.Context, id string, opts BackupOpt
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
-		unit := backupManifestUnit{Kind: uc.Unit.Kind, TenantID: uc.Unit.TenantID, Databases: uc.Listed, Artifact: uint64(i)}
+		unit := backupManifestUnit{Kind: uc.Unit.Kind, TenantID: uc.Unit.TenantID, Databases: uc.Listed, SharedStore: uc.Unit.SharedStore, Artifact: uint64(i)}
 		key := env
 		if uc.Unit.Kind == BackupUnitTenant {
 			var err error
