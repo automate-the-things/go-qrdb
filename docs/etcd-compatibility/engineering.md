@@ -116,7 +116,7 @@ records to etcd `mvccpb.KeyValue` and builds the etcd response header.
 | Any RPC without a permission mapping, including `Auth.*` | `PERMISSION_DENIED` | **yes** — no fallback to password auth |
 | Database sealed or dropped after the listener started | `UNAVAILABLE` / `NOT_FOUND` on the next RPC, and open streams end with it | **yes** |
 | Missing permission for the mapped operation | permission denied on the RPC | **yes** |
-| Compacted revision requested | a read below the floor: etcd's compacted-revision error (a read at the floor is answered, as etcd answers it); a `Watch` is created then cancelled with `CompactRevision` set to the floor | **yes** |
+| Compacted revision requested | a read below the floor: etcd's compacted-revision error (a read at the floor is answered, as etcd answers it, unless it covers a key whose state there is not held, as after a v0.10.0-alpha compaction); a `Watch` is created then cancelled with `CompactRevision` set to the floor | **yes** |
 | `Compact` to a revision already compacted, or above the current one | `ErrGRPCCompacted` / `ErrGRPCFutureRev`; nothing changes | **yes** |
 | Barrier sealed | requests refused | **yes** |
 | The state machine keeps no MVCC revision history (the default `pebble`) | the server refuses to start (`etcd.RevisionHistoryRequiredError`); a `Put` that reaches one is `FailedPrecondition`, never revision 0 | **yes** |

@@ -222,7 +222,8 @@ sweep becoming an enumeration of the internal keyspace.
   floor per compacted prefix (`[0x04][prefix]`). A point read at revision `r`
   is refused when `r` is below the floor of any prefix of its key, a range read
   when it is below a floor whose keyspace the range overlaps. A read at the
-  floor itself is answered, as etcd answers it. A watch replay and a change-log
+  floor itself is answered, as etcd answers it, unless it covers a key whose
+  state at the floor is not held (below). A watch replay and a change-log
   scan are refused when they start at or below such a floor: compaction keeps
   each key's state at the floor but deletes the change log there, so the
   changes made at that revision can no longer be listed.
@@ -235,7 +236,12 @@ sweep becoming an enumeration of the internal keyspace.
   lists it, which a client listing at the compaction point or just above it
   (`kube-apiserver`) relies on. A kept entry that is a tombstone goes too
   when the key has a newer entry, since it records only that the key did not
-  exist.
+  exist. A v0.10.0-alpha compaction kept only each key's newest entry, and its
+  floor is recorded the same way, so a read at a floor looks at a key with no
+  entry there: one created after the floor is absent, and one whose oldest entry
+  is a rewrite or a delete has the read refused as compacted. A delete of a key
+  that did not exist leaves the same records as the latter, so until the next
+  compaction it is refused too; a read above the floor is not.
 - **An erased key is readable from the kept revision on.** Destroying a named
   key removes the key's earlier revisions and keeps nothing of them, so a read
   older than the revision that was kept is refused as compacted, also exactly

@@ -305,9 +305,11 @@ func (s *Store) GetFrom(r storage.Reader, key []byte) (*service.KeyValue, error)
 // GetAtRevision retrieves the value of a key at a specific revision.
 // Returns RevisionCompactedError if the revision is below the
 // compaction floor covering key (a read at the floor itself is answered, as
-// etcd answers it: compaction keeps every key's state at the floor) or older
-// than the entry EraseKeyHistoryInBatch kept of key, or RevisionNotFoundError
-// if no version exists at or before the requested revision.
+// etcd answers it: compaction keeps every key's state at the floor, and a key
+// whose state there an earlier release's compaction did not keep is refused,
+// absenceAtFloor) or older than the entry EraseKeyHistoryInBatch kept of key,
+// or RevisionNotFoundError if no version exists at or before the requested
+// revision.
 func (s *Store) GetAtRevision(key []byte, revision int64) (*service.KeyValue, error) {
 	return s.GetAtRevisionFrom(s.storage, key, revision)
 }
@@ -331,7 +333,7 @@ func (s *Store) GetAtRevisionFrom(r storage.Reader, key []byte, revision int64) 
 		return nil, refused
 	}
 	if err != nil {
-		return nil, err
+		return nil, s.absenceAtFloor(r, key, revision, compacted, err)
 	}
 
 	return kv, nil
@@ -488,12 +490,14 @@ func (s *Store) RangeFrom(r storage.Reader, currentRev int64, start, end []byte,
 	ro := service.ApplyRangeOptions(opts)
 
 	targetRev := currentRev
+	// floor is the compaction floor a pinned read found when it began.
+	var floor int64
 	if ro.Revision > 0 {
-		compacted := s.rangeFloor(start, end)
-		if ro.Revision < compacted {
+		floor = s.rangeFloor(start, end)
+		if ro.Revision < floor {
 			return nil, 0, 0, &RevisionCompactedError{
 				Requested: ro.Revision,
-				Compacted: compacted,
+				Compacted: floor,
 			}
 		}
 		targetRev = ro.Revision
@@ -506,6 +510,7 @@ func (s *Store) RangeFrom(r storage.Reader, currentRev int64, start, end []byte,
 			return nil, 0, 0, refused
 		}
 		if err != nil {
+			err = s.absenceAtFloor(r, start, ro.Revision, floor, err)
 			// Key not found is not an error for range; a failed read is.
 			if absentAtRevision(err) {
 				return nil, 0, currentRev, nil
@@ -527,7 +532,7 @@ func (s *Store) RangeFrom(r storage.Reader, currentRev int64, start, end []byte,
 	}
 
 	if ro.Page != nil && !ro.CountOnly {
-		return s.rangePageFrom(r, currentRev, targetRev, start, end, ro)
+		return s.rangePageFrom(r, currentRev, targetRev, floor, start, end, ro)
 	}
 
 	// A non-default sort request requires the full match set before Limit is
@@ -579,6 +584,7 @@ func (s *Store) RangeFrom(r storage.Reader, currentRev int64, start, end []byte,
 		// count that omits the key.
 		kv, err := s.findEntryAtRevisionFrom(r, userKey, targetRev, !ro.KeysOnly && ro.Page == nil)
 		if err != nil {
+			err = s.absenceAtFloor(r, userKey, ro.Revision, floor, err)
 			if absentAtRevision(err) {
 				return true // The key does not exist at this revision.
 			}
@@ -644,8 +650,9 @@ func (s *Store) RangeFrom(r storage.Reader, currentRev int64, start, end []byte,
 // targetRev, so a past revision's page selects as that revision stood. A
 // sort by value reads the values of the range to order it and keeps those
 // of the page. ro.MaxResultBytes bounds what the read holds while it
-// selects and every key it returns, the key past the page included.
-func (s *Store) rangePageFrom(r storage.Reader, currentRev, targetRev int64, start, end []byte, ro service.RangeOptions) ([]*service.KeyValue, int64, int64, error) {
+// selects and every key it returns, the key past the page included. floor is
+// RangeFrom's.
+func (s *Store) rangePageFrom(r storage.Reader, currentRev, targetRev, floor int64, start, end []byte, ro service.RangeOptions) ([]*service.KeyValue, int64, int64, error) {
 	page := ro.Page
 	byValue := ro.SortTarget == service.SortByValue && !ro.KeysOnly
 	// Ascending key order is the order the keys are read in only when
@@ -702,6 +709,7 @@ func (s *Store) rangePageFrom(r storage.Reader, currentRev, targetRev int64, sta
 		}
 		kv, err := s.pageEntryFrom(r, userKey, targetRev, historical, byValue)
 		if err != nil {
+			err = s.absenceAtFloor(r, userKey, ro.Revision, floor, err)
 			if absentAtRevision(err) {
 				return true // The key does not exist at this revision.
 			}
@@ -1277,6 +1285,55 @@ func (s *Store) rangeGetSingle(r storage.Reader, key []byte, targetRev int64, ro
 		}
 	}
 	return kv, true, nil
+}
+
+// absenceAtFloor judges err, the error a read of key at revision ended with,
+// when revision is floor, the compaction floor that read found. An err that
+// says key has no entry at or before revision is returned as it is when the
+// key did not exist there, and is a *RevisionCompactedError when the store
+// does not hold the key's state at its floor. Any other err, and any err of a
+// read above the floor or of the current state, is returned as it is.
+//
+// Every compaction keeps the entry of each key live at its floor
+// (supersededEntryDeleter), except v0.10.0-alpha's: it kept only the key's
+// newest entry, so a key written again after the floor has no entry at it. The
+// floor's record is the same for both, so the key's oldest entry decides, which
+// then lies above the floor:
+//
+//   - no entry, or one that created the key: the key did not exist;
+//   - one that rewrote the key: the key existed and its state is not held;
+//   - a tombstone: it deleted either a state that is not held, or nothing, as
+//     a delete of an absent key does. The two leave the same records, so the
+//     state counts as not held.
+func (s *Store) absenceAtFloor(r storage.Reader, key []byte, revision, floor int64, err error) error {
+	var none *RevisionNotFoundError
+	if revision <= 0 || revision != floor || !errors.As(err, &none) || s.floors.Load().forKey(key) == 0 {
+		return err
+	}
+
+	iter := r.NewIterator(&storage.IteratorOptions{
+		LowerBound: DataKeyPrefix(key),
+		UpperBound: DataKeyUpperBound(key),
+	})
+	defer func() { _ = iter.Close() }()
+	if !iter.SeekToLast() {
+		if iterErr := iter.Error(); iterErr != nil {
+			return &StoreError{Op: "find oldest entry", Err: iterErr}
+		}
+		return err
+	}
+	_, oldest, decodeErr := DecodeDataKey(iter.Key())
+	if decodeErr != nil {
+		return decodeErr
+	}
+	rec, found, recErr := s.changeRecordFrom(r, key, oldest)
+	if recErr != nil {
+		return recErr
+	}
+	if found && rec.EventType != changeDelete && rec.CreateRevision == oldest {
+		return err
+	}
+	return &RevisionCompactedError{Requested: revision, Compacted: floor}
 }
 
 // absentAtRevision reports whether err, from findAtRevisionFrom, says the
