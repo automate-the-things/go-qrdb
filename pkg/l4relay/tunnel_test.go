@@ -691,8 +691,9 @@ func TestTunnel_SpliceEndsBothDirections(t *testing.T) {
 		defer close(spliced)
 		splice(accepted, inner)
 	}()
-	require.NoError(t, client.CloseWrite())
+	// Before the half-close: a pipe whose other end is closed takes no deadline.
 	require.NoError(t, outer.SetReadDeadline(time.Now().Add(testWait)))
+	require.NoError(t, client.CloseWrite())
 	_, err := outer.Read(make([]byte, 1))
 	require.ErrorIs(t, err, io.EOF)
 	select {
