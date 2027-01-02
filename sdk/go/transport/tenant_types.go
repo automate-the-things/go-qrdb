@@ -669,8 +669,11 @@ type TenantEnrollment struct {
 }
 
 // TenantBarrierUnsealRequest unseals a tenant barrier with its credential
-// (the passphrase or key it was initialized with). A Shamir tenant barrier
-// refuses it: M share holders unseal it through TenantBarrierQuorumSubmit.
+// (the passphrase or key it was initialized with). A barrier whose owner named
+// a key reference takes no Key and refuses one: its key provider releases the
+// key. A barrier with the strategy none has no key and needs no Key. A Shamir
+// tenant barrier refuses the request: M share holders unseal it through
+// TenantBarrierQuorumSubmit.
 type TenantBarrierUnsealRequest struct {
 	TenantID string `json:"tenant_id"`
 	Key      []byte `json:"key,omitempty"`

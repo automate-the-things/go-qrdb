@@ -2524,6 +2524,8 @@ func (n *Node) buildSealServices(ctx context.Context, infra Infra, log *slog.Log
 
 	// The node unseal brings back only the system-managed tenants the node
 	// seal sealed, and never one whose own cluster seal record refuses it.
+	// The tenant service, once built, puts its own gate in this one's place,
+	// which also refuses a barrier its owner sealed on this node alone.
 	if infra.BarrierRegistry != nil && infra.ClusterSealer != nil {
 		sealer := infra.ClusterSealer
 		infra.BarrierRegistry.Attach(seal.WithTenantUnsealGate(func(tenantID string) bool {
@@ -2710,6 +2712,7 @@ func (n *Node) buildSealServices(ctx context.Context, infra Infra, log *slog.Log
 		// The host seeder refuses a tenant with no stored record (#2292).
 		n.hostRoleSeeder.tenants = tenantSvcInst
 		barrierInit.selfInit = tenantSvcInst
+		barrierInit.barriers = infra.BarrierRegistry
 		barrierInit.tenants = tenantSvcInst
 		barrierInit.members = infra.Host
 		n.BarrierInit = barrierInit

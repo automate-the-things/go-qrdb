@@ -779,11 +779,18 @@ func newTenantBarrierUnsealCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "barrier-unseal",
 		Short: "Unseal the per-tenant cryptographic barrier",
-		Args:  cobra.NoArgs,
+		Long: `Unseal the per-tenant cryptographic barrier.
+
+A barrier whose owner names a key reference takes no --key: the node asks its
+key provider, and refuses a key sent with the unseal. The node unseals such a
+barrier by itself after a restart, unless its owner sealed it; this command is
+how the owner opens it again. A shamir barrier is unsealed by its holders with
+'tenant barrier-quorum submit'. A barrier with the strategy none has no key and
+needs no --key. Every other barrier needs one.`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if keyFlag == "" {
-				return &TenantUnsealInputError{}
-			}
+			// No key is what a barrier with a key reference, or with the
+			// strategy none, takes; the node answers for every other one.
 			decoded, err := base64.StdEncoding.DecodeString(keyFlag)
 			if err != nil {
 				return &Base64DecodeError{Field: "key", Err: err}
@@ -802,7 +809,7 @@ func newTenantBarrierUnsealCmd() *cobra.Command {
 
 	cmd.Flags().StringVar(&tenantID, "id", "", "Tenant ID")
 	_ = cmd.MarkFlagRequired("id")
-	cmd.Flags().StringVar(&keyFlag, "key", "", "Base64-encoded barrier credential")
+	cmd.Flags().StringVar(&keyFlag, "key", "", "Base64-encoded barrier credential; leave it out for a barrier with a key reference or with the strategy none")
 
 	return cmd
 }

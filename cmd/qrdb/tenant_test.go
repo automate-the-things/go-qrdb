@@ -886,15 +886,25 @@ func TestTenantBarrierUnsealCmd_SuccessWithKey(t *testing.T) {
 	}
 }
 
+// Without --key the unseal is sent with none, as a barrier with a key
+// reference takes it, and the node's answer for any other barrier is shown.
 func TestTenantBarrierUnsealCmd_NoKey(t *testing.T) {
-	svc := &mockTenantService{}
-	_, err := executeTenantCmd(t, svc, "barrier-unseal", "--id", "tenant-001")
-	if err == nil {
-		t.Fatal("expected error when --key is not provided")
+	var sent [][]byte
+	var answer error
+	svc := &mockTenantService{barrierUnsealFn: func(_ context.Context, _ string, key []byte) error {
+		sent = append(sent, key)
+		return answer
+	}}
+	out, err := executeTenantCmd(t, svc, "barrier-unseal", "--id", "tenant-001")
+	if err != nil || !strings.Contains(out, "OK") {
+		t.Fatalf("barrier-unseal without --key = %q, %v; want OK", out, err)
 	}
-	var unsealErr *TenantUnsealInputError
-	if !errors.As(err, &unsealErr) {
-		t.Fatalf("expected TenantUnsealInputError, got %T: %v", err, err)
+	answer = tenant.ErrEmptyPassphrase
+	if _, err := executeTenantCmd(t, svc, "barrier-unseal", "--id", "tenant-001"); err == nil {
+		t.Fatal("the node's refusal of an unseal without a key was not returned")
+	}
+	if len(sent) != 2 || len(sent[0]) != 0 || len(sent[1]) != 0 {
+		t.Fatalf("keys sent = %q, want two empty ones", sent)
 	}
 }
 

@@ -182,7 +182,7 @@ func TestTenantBarrierUnseal_StatementLostWhileStrategyRegistered(t *testing.T) 
 	book.mu.Unlock()
 	requests := providerRequests(provider)
 
-	err := svc.TenantBarrierUnseal(WithTenantID(context.Background(), "acme"), "acme", []byte("unused"))
+	err := svc.TenantBarrierUnseal(WithTenantID(context.Background(), "acme"), "acme", nil)
 	var missing *InitStatementMissingError
 	require.ErrorAs(t, err, &missing)
 	tb, err := svc.registry.GetTenant("acme")

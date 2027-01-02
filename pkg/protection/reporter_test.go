@@ -355,7 +355,7 @@ func TestReporter_TenantStore_SealedBarrierStillReports(t *testing.T) {
 			require.NoError(t, err)
 			f.start(t)
 			tc.withhold(f.provider)
-			require.ErrorIs(t, f.tenants.TenantBarrierUnseal(ctx, acme, []byte("unused")), tc.want)
+			require.ErrorIs(t, f.tenants.TenantBarrierUnseal(ctx, acme, nil), tc.want)
 			st, err := f.tenants.TenantBarrierStatus(ctx, acme)
 			require.NoError(t, err)
 			require.NotNil(t, st.KeyProvider, "the provider was asked")

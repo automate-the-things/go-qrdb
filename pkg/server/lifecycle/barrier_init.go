@@ -23,6 +23,7 @@ import (
 	"log/slog"
 	"slices"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -56,6 +57,9 @@ type BarrierInit struct {
 	// tenants reads a tenant's custody choice: whether the platform signs for
 	// its barrier.
 	tenants tenantCustody
+	// barriers holds this node's tenant barriers, whose state says which ones
+	// wait to be unsealed; nil tells nothing of them.
+	barriers *seal.BarrierRegistry
 	// platform is the CA this cluster's node certificates chain to, which a
 	// platform-custody tenant's statement is signed under; nil until the
 	// node's TLS identity is composed (SetPlatformAnchor).
@@ -554,34 +558,207 @@ func servesEveryTenant(_ context.Context, b clusterseal.Barrier) (bool, error) {
 	return b.Kind() == clusterseal.KindTenant, nil
 }
 
+// awaitsUnseal reports whether this node holds b's key and the barrier is
+// sealed while the node barrier, which its records lie under, is open. It
+// reads memory alone for an open barrier.
+func (b *BarrierInit) awaitsUnseal(barrier clusterseal.Barrier) bool {
+	if b.barriers == nil {
+		return false
+	}
+	if system := b.barriers.SystemBarrier(); system == nil || system.IsSealed() {
+		return false
+	}
+	st, err := b.barriers.TenantStatus(barrier.Tenant())
+	return err == nil && st.Sealed && !st.InitializedAt.IsZero()
+}
+
+// keyedInitWait bounds how long the watcher waits for one barrier's key
+// provider before it goes on to the next barrier.
+const keyedInitWait = 2 * time.Second
+
+// keyedInits handles the statements that name a key reference. The watcher
+// hands each epoch over once, but the barrier it keys is sealed again by every
+// restart and by the node's seal, so the statement is kept and handled again
+// on each poll while the barrier waits to be unsealed. Each barrier is handled
+// on its own goroutine: a provider that refuses one, or does not answer, holds
+// up no other.
+type keyedInits struct {
+	ctx    context.Context
+	awaits func(clusterseal.Barrier) bool
+	serves func(context.Context, clusterseal.Barrier) (bool, error)
+	inner  func(context.Context, barrierinit.InitStatement) error
+	logger *slog.Logger
+	// patience is keyedInitWait, and interval the time between two polls.
+	patience, interval time.Duration
+
+	running sync.WaitGroup
+	mu      sync.Mutex
+	kept    map[clusterseal.Barrier]*keyedInit
+	// closed says wait was called: no further call starts.
+	closed bool
+}
+
+// keyedInit is one barrier's latest statement. The fields after it are guarded
+// by keyedInits.mu.
+type keyedInit struct {
+	statement barrierinit.InitStatement
+	// busy says a call for the statement has not returned.
+	busy bool
+	// handled says one returned nil: only a barrier waiting to be unsealed is
+	// handled again.
+	handled bool
+}
+
+func newKeyedInits(ctx context.Context, awaits func(clusterseal.Barrier) bool, serves func(context.Context, clusterseal.Barrier) (bool, error), inner func(context.Context, barrierinit.InitStatement) error, logger *slog.Logger) *keyedInits {
+	return &keyedInits{ctx: ctx, awaits: awaits, serves: serves, inner: inner, logger: logger,
+		patience: keyedInitWait, interval: barrierinit.DefaultPollInterval,
+		kept: make(map[clusterseal.Barrier]*keyedInit)}
+}
+
+// handle is the watcher's Handle. A statement whose call fails is the
+// watcher's to deliver again; one whose call has not returned in time is kept
+// here, and the watcher goes on.
+func (k *keyedInits) handle(ctx context.Context, s barrierinit.InitStatement) error {
+	if s.Barrier.Kind() != clusterseal.KindTenant || s.KeyRef == "" {
+		k.forget(s.Barrier)
+		return k.inner(ctx, s)
+	}
+	e := &keyedInit{statement: s, busy: true}
+	answer := make(chan error, 1)
+	k.mu.Lock()
+	if k.closed {
+		k.mu.Unlock()
+		return context.Canceled
+	}
+	k.kept[s.Barrier] = e
+	k.running.Go(func() { answer <- k.call(e) })
+	k.mu.Unlock()
+
+	wait := time.NewTimer(k.patience)
+	defer wait.Stop()
+	select {
+	case err := <-answer:
+		if err != nil {
+			k.forget(s.Barrier)
+		}
+		return err
+	case <-wait.C:
+		k.logger.Warn("barrier init: key provider has not answered; going on with other barriers",
+			slog.String("barrier", string(s.Barrier)))
+		return nil
+	case <-ctx.Done():
+		// The caller left: the statement is delivered again.
+		k.forget(s.Barrier)
+		return ctx.Err()
+	}
+}
+
+// forget drops b's kept statement.
+func (k *keyedInits) forget(b clusterseal.Barrier) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	delete(k.kept, b)
+}
+
+// call handles e's statement and records how it went.
+func (k *keyedInits) call(e *keyedInit) error {
+	err := k.inner(k.ctx, e.statement)
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	e.busy = false
+	e.handled = e.handled || err == nil
+	return err
+}
+
+// start polls the kept statements until the context ends.
+func (k *keyedInits) start() {
+	k.running.Go(func() {
+		ticker := time.NewTicker(k.interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-k.ctx.Done():
+				return
+			case <-ticker.C:
+				k.poll()
+			}
+		}
+	})
+}
+
+// poll starts a call for every kept statement that needs one and has none.
+func (k *keyedInits) poll() {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	for b, e := range k.kept {
+		if e.busy || (e.handled && !k.awaits(b)) {
+			continue
+		}
+		e.busy = true
+		k.running.Go(func() { k.again(e) })
+	}
+}
+
+// again handles e's statement once more, if this node still serves its
+// barrier. A failure is logged, and the next poll tries again.
+func (k *keyedInits) again(e *keyedInit) {
+	serves, err := k.serves(k.ctx, e.statement.Barrier)
+	if err == nil && serves {
+		err = k.call(e)
+	} else {
+		k.mu.Lock()
+		e.busy = false
+		k.mu.Unlock()
+	}
+	if err != nil && k.ctx.Err() == nil && !raftHostClosed(err) {
+		k.logger.Warn("barrier init: tenant barrier stays sealed; retrying",
+			slog.String("barrier", string(e.statement.Barrier)), slog.Any("error", err))
+	}
+}
+
+// wait returns once every call has: the context has ended by then.
+func (k *keyedInits) wait() {
+	k.mu.Lock()
+	k.closed = true
+	k.mu.Unlock()
+	k.running.Wait()
+}
+
 // runBarrierInitWatcher runs a barrierinit.Watcher over n's init records,
-// serving the barriers serves reports, until n is closed.
+// serving the barriers serves reports, until n is closed. A tenant barrier
+// whose statement names a key reference is handled again on every later poll
+// (keyedInits), which is what unseals it once the node restarted, the node
+// barrier was unsealed or its key provider answers again.
 func runBarrierInitWatcher(n *Node, serves func(context.Context, clusterseal.Barrier) (bool, error), handle func(context.Context, barrierinit.InitStatement) error, logger *slog.Logger) error {
+	// The watcher stops with the node's work (StopWork), which shutdown
+	// ends before it closes the hosts the watcher reads through.
+	ctx, cancel := context.WithCancel(n.work.context())
+	keyed := newKeyedInits(ctx, n.BarrierInit.awaitsUnseal, serves, handle, logger)
 	w, err := barrierinit.NewWatcher(barrierinit.WatcherConfig{
 		KV:         n.BarrierInit.KV,
 		Anchors:    n.BarrierInit.anchors,
 		Serves:     serves,
-		Handle:     handle,
+		Handle:     keyed.handle,
 		HostClosed: raftHostClosed,
 		Logger:     logger,
 	})
 	if err != nil {
+		cancel()
 		return err
 	}
 	if wiring, ok := n.Tenant.(tenant.BarrierInitDeliveryWiring); ok {
 		wiring.SetBarrierInitDelivery(watcherDelivery{watcher: w})
 	}
-	// The watcher stops with the node's work (StopWork), which shutdown
-	// ends before it closes the hosts the watcher reads through.
-	ctx, cancel := context.WithCancel(n.work.context())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		_ = w.Run(ctx) //nolint:errcheck // Run returns nil; it logs each incomplete poll itself
 	}()
+	keyed.start()
 	n.addCloser(func() error {
 		cancel()
 		<-done
+		keyed.wait()
 		return nil
 	})
 	return nil

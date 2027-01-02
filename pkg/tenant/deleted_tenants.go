@@ -453,6 +453,12 @@ func (s *TenantService) reconcileRetired(ctx context.Context, id string, g *resi
 		return fail("key-ref-marker", "", err), nil
 	}
 	unlockInit()
+	// So does its owner-seal record: a new tenant with the id was sealed by
+	// nobody. Its lock is taken before the init lock elsewhere, so not here
+	// under it.
+	if err := s.forgetOwnerSeal(ctx, id); err != nil {
+		return fail("owner-seal-record", "", err), nil
+	}
 
 	candidates, err := s.dataRootCandidates(ctx, id)
 	if err != nil {
