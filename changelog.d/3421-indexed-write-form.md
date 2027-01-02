@@ -1,0 +1,3 @@
+Added:
+
+- **A write form that keeps secondary-index entries in step with the value (#3421).** The new replicated command `protocol.OpIndexedWrite` wraps one put, put-if-absent, delete or compare-and-swap. The engines that keep indexes apply it as one step: a value a unique index already holds for another key is refused as a conflict and nothing is written, and a new value that is not a JSON object releases the entries of the value it replaces. The in-memory engines and the state machines without indexes apply the form now; the Pebble state machine follows in a later change, and no service sends the form yet, so existing writes behave as before.

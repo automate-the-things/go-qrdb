@@ -24,6 +24,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"weak"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/rest"
 	"github.com/jeremyhahn/go-qrdb/pkg/compaction"
@@ -193,7 +194,7 @@ func TestCompositeCollectionCacheCachesTheAbsentCase(t *testing.T) {
 	if !ok {
 		t.Fatal("the absent case was not cached")
 	}
-	if entry.src != src || entry.svc != nil {
+	if entry.src != weak.Make(src) || entry.svc != nil {
 		t.Fatalf("unexpected cache entry %#v", entry)
 	}
 }
@@ -687,9 +688,9 @@ func TestCollectionDropRelease(t *testing.T) {
 			store.add(&tenant.TenantInfo{ID: tenantid.System, Quotas: &quota.Quotas{MaxCollections: 9}})
 			var released bool
 			hook := collectionDropRelease{
-				meter: newCollectionMeter(store, holding(5)),
-				kv:    func(string, string) (service.KVServicer, error) { return tc.kv, tc.kvErr },
-				next:  dropHookStub{&released},
+				meter:   newCollectionMeter(store, holding(5)),
+				records: func(string, string) (collectionRecords, error) { return tc.kv, tc.kvErr },
+				next:    dropHookStub{&released},
 			}
 			if tc.noMeter {
 				hook.meter = nil
@@ -713,8 +714,8 @@ func TestCollectionDropRelease(t *testing.T) {
 		ctx := context.Background()
 		store := newCountingTenantStore(9)
 		hook := collectionDropRelease{
-			meter: newCollectionMeter(store, holding(5)),
-			kv:    func(string, string) (service.KVServicer, error) { return two, nil },
+			meter:   newCollectionMeter(store, holding(5)),
+			records: func(string, string) (collectionRecords, error) { return two, nil },
 		}
 		hook.PrepareDrop(ctx, "acme", "app")(ctx)(ctx)
 		wantCollectionUsage(t, store, 3)
