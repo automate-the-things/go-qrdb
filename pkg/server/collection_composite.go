@@ -17,8 +17,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"sync"
 	"sync/atomic"
+	"weak"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/rest"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
@@ -101,10 +103,14 @@ func collectionJournalFor(src *DatabaseServices, tenantID string) service.Collec
 // handed ID 1 and overwrite the previous document. Caching gives the composite
 // service exactly the lifetime the bundle's own collection service has today.
 //
-// The source bundle pointer is kept alongside the entry so that a bundle
+// The source bundle is recorded alongside the entry so that a bundle
 // re-registered under the same name -- a database dropped and recreated -- does
 // not keep serving a collection service over the previous, closed engines. It
 // is the same guard, for the same reason, as dedicatedStoreServiceCache.
+//
+// The record is a weak pointer, and an entry leaves the cache once its bundle
+// is unreachable: a tenant's home that closed is opened again as another
+// bundle, and until then nothing here holds the closed one's engines.
 //
 // It is safe for concurrent use.
 type compositeCollectionCache struct {
@@ -126,8 +132,12 @@ func (c *compositeCollectionCache) build(src, namespaced *DatabaseServices, tena
 // compositeCollectionEntry pairs a cached collection service with the bundle
 // it was built from.
 type compositeCollectionEntry struct {
-	src *DatabaseServices
+	src weak.Pointer[DatabaseServices]
 	svc service.CollectionServicer
+
+	// eviction removes the entry once src is unreachable; an entry that is
+	// replaced stops it.
+	eviction runtime.Cleanup
 
 	// guard is the write guard of the database incarnation svc was built
 	// for. A database dropped and created again under the same name has a
@@ -161,8 +171,9 @@ func (c *compositeCollectionCache) getOrBuild(src, namespaced *DatabaseServices,
 	if c == nil {
 		return buildCompositeCollectionService(namespaced, collectionJournalFor(src, tenantID))
 	}
+	from := weak.Make(src)
 	c.mu.RLock()
-	if e, ok := c.entries[prefix]; ok && e.src == src && e.guard.Equal(guard) {
+	if e, ok := c.entries[prefix]; ok && e.src == from && e.guard.Equal(guard) {
 		c.mu.RUnlock()
 		return e.svc
 	}
@@ -170,12 +181,43 @@ func (c *compositeCollectionCache) getOrBuild(src, namespaced *DatabaseServices,
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if e, ok := c.entries[prefix]; ok && e.src == src && e.guard.Equal(guard) {
-		return e.svc
+	old, ok := c.entries[prefix]
+	if ok && old.src == from && old.guard.Equal(guard) {
+		return old.svc
 	}
-	svc := c.build(src, namespaced, tenantID)
-	c.entries[prefix] = &compositeCollectionEntry{src: src, svc: svc, guard: guard}
-	return svc
+	if ok {
+		old.eviction.Stop()
+	}
+	e := &compositeCollectionEntry{src: from, svc: c.build(src, namespaced, tenantID), guard: guard}
+	if src != nil {
+		// Neither the function nor its argument may reach src or the cache:
+		// src would never become unreachable, and the cache would live as long
+		// as src does.
+		e.eviction = runtime.AddCleanup(src, evictCompositeCollection, compositeCollectionKey{cache: weak.Make(c), prefix: prefix, src: from})
+	}
+	c.entries[prefix] = e
+	return e.svc
+}
+
+// compositeCollectionKey names the entry of one source bundle in a cache.
+type compositeCollectionKey struct {
+	cache  weak.Pointer[compositeCollectionCache]
+	prefix string
+	src    weak.Pointer[DatabaseServices]
+}
+
+// evictCompositeCollection removes the entry k names, unless another bundle's
+// entry has replaced it.
+func evictCompositeCollection(k compositeCollectionKey) {
+	c := k.cache.Value()
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if e, ok := c.entries[k.prefix]; ok && e.src == k.src {
+		delete(c.entries, k.prefix)
+	}
 }
 
 // collectionMeter holds collection services to their tenant's collection
@@ -417,16 +459,26 @@ func (r *restServiceRegistry) countDatabaseCollections(ctx context.Context, tena
 		}
 		return 0, nil
 	}
-	return countCollectionRecords(ctx, svcs.KV)
+	return countCollectionRecords(ctx, svcs.collectionRecords())
 }
 
-// countCollectionRecords counts the collection metadata records of the
-// database kv serves; a database without a key-value engine holds none.
-func countCollectionRecords(ctx context.Context, kv service.KVServicer) (int64, error) {
-	if kv == nil {
+// collectionRecordsOf returns the store that holds the metadata of the
+// collections in (tenantID, db).
+func (r *restServiceRegistry) collectionRecordsOf(tenantID, db string) (collectionRecords, error) {
+	svcs, err := r.resolve(tenantID, db)
+	if err != nil {
+		return nil, err
+	}
+	return svcs.collectionRecords(), nil
+}
+
+// countCollectionRecords counts the collection metadata records in records; a
+// database without a key-value engine holds none.
+func countCollectionRecords(ctx context.Context, records collectionRecords) (int64, error) {
+	if records == nil {
 		return 0, nil
 	}
-	keys, err := kv.ListAll(ctx, collectionMetadataRoot)
+	keys, err := records.ListAll(ctx, collectionMetadataRoot)
 	return int64(len(keys)), err
 }
 
@@ -434,9 +486,9 @@ func countCollectionRecords(ctx context.Context, kv service.KVServicer) (int64, 
 // slots of a dropped database's collections, which no collection drop
 // releases. It runs beside next, the hook of the database's SQLite slots.
 type collectionDropRelease struct {
-	meter *collectionMeter
-	kv    func(tenantID, db string) (service.KVServicer, error)
-	next  service.DatabaseDropHook
+	meter   *collectionMeter
+	records func(tenantID, db string) (collectionRecords, error)
+	next    service.DatabaseDropHook
 }
 
 var _ service.DatabaseDropHook = collectionDropRelease{}
@@ -453,7 +505,7 @@ func (d collectionDropRelease) PrepareDrop(ctx context.Context, tenantID, name s
 	if d.meter == nil || tenantid.IsSystem(tenantID) {
 		return next
 	}
-	kv, err := d.kv(tenantID, name)
+	records, err := d.records(tenantID, name)
 	if err != nil {
 		return next
 	}
@@ -465,7 +517,7 @@ func (d collectionDropRelease) PrepareDrop(ctx context.Context, tenantID, name s
 		if next != nil {
 			release = next(ctx)
 		}
-		n, err := countCollectionRecords(ctx, kv)
+		n, err := countCollectionRecords(ctx, records)
 		if err != nil || n == 0 {
 			return release
 		}
