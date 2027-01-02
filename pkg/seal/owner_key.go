@@ -248,6 +248,10 @@ func (s *OwnerKeySeal) take() *secure.Buffer {
 // The seal is over whatever Finish returns, and its root key is wiped. When
 // the records were not stored the barrier is not initialized. When they were
 // and only the opening failed, it is, and the wraps open it.
+//
+// It returns ErrAlreadyInitialized when another initialization stored a root
+// key since the seal began, and ErrRestartRequired when one failed since and
+// was rolled back.
 func (s *OwnerKeySeal) Finish(ctx context.Context, wraps []OwnerKeyWrap) error {
 	b := s.barrier
 	rootKey := s.take()
@@ -255,6 +259,10 @@ func (s *OwnerKeySeal) Finish(ctx context.Context, wraps []OwnerKeyWrap) error {
 		return &OwnerKeySealUsedError{}
 	}
 	defer rootKey.Destroy()
+	// One step against the rollback of another initialization, which takes the
+	// same lock before it deletes the records.
+	release := b.lockRootKey()
+	defer release()
 	if err := s.store(ctx, wraps); err != nil {
 		b.auditOwnerKey("initialize", nil, err)
 		return err
@@ -263,7 +271,7 @@ func (s *OwnerKeySeal) Finish(ctx context.Context, wraps []OwnerKeyWrap) error {
 	b.logger.Info("barrier initialized",
 		slog.String("strategy", string(StrategyOwnerKey)), slog.Int("wraps", len(wraps)))
 	b.setStrategy(StrategyOwnerKey, ownerKeyStrategy{})
-	if err := b.unsealFromRootKey(ctx, rootKey, StrategyOwnerKey); err != nil {
+	if err := b.unsealFromRootKeyLocked(ctx, rootKey, StrategyOwnerKey, release); err != nil {
 		b.auditOwnerKey("unseal", nil, err)
 		return fmt.Errorf("finish owner-key seal: open the barrier: %w", err)
 	}
@@ -271,9 +279,13 @@ func (s *OwnerKeySeal) Finish(ctx context.Context, wraps []OwnerKeyWrap) error {
 }
 
 // store writes the sealed root key, the wraps and the metadata in one batch,
-// provided that the barrier has no root key and no wraps.
+// provided that the barrier has no root key and no wraps and no initialization
+// of it was rolled back. The caller holds rootKeyRewrap.
 func (s *OwnerKeySeal) store(ctx context.Context, wraps []OwnerKeyWrap) error {
 	b := s.barrier
+	if b.rolledBack.Load() {
+		return ErrRestartRequired
+	}
 	if len(wraps) == 0 || len(wraps) > maxOwnerKeyWraps {
 		return &OwnerKeyWrapInvalidError{
 			Reason: fmt.Sprintf("a barrier has 1 to %d wraps, not %d", maxOwnerKeyWraps, len(wraps)),

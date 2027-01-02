@@ -1490,6 +1490,96 @@ func TestOwnerKey_RecoveryKeyringDoesNotReplaceIt(t *testing.T) {
 	wantOpenWithRecord(t, b)
 }
 
+// heldDistributor fails a distribution once the test lets it.
+type heldDistributor struct {
+	*captureDistributor
+	reached, proceed chan struct{}
+	err              error
+}
+
+func (d *heldDistributor) Distribute(context.Context, *secure.Buffer, *HolderRoster, []byte) (int, error) {
+	close(d.reached)
+	<-d.proceed
+	return 0, d.err
+}
+
+// TestOwnerKey_SealAndARollback finishes an owner-key seal that began before a
+// Shamir initialization of the same barrier, which fails and is rolled back:
+// after the rollback, and while the rollback starts. Neither seal stores a
+// record.
+func TestOwnerKey_SealAndARollback(t *testing.T) {
+	parallelUnderFIPS(t)
+	ctx := context.Background()
+	failed := errors.New("distribution failed")
+	setup := func(t *testing.T) (*StorageBarrier, *ownerKeyTestStore, *heldDistributor, *OwnerKeySeal, []OwnerKeyWrap) {
+		t.Helper()
+		b, base, holders := newUninitializedShamirBarrier(t, 2, 3)
+		mem, ok := base.(*MemoryBackend)
+		if !ok {
+			t.Fatal("test precondition: the fixture uses the memory backend")
+		}
+		store := &ownerKeyTestStore{MemoryBackend: mem}
+		b.base = store
+		dist := &heldDistributor{captureDistributor: holders, reached: make(chan struct{}), proceed: make(chan struct{}), err: failed}
+		b.SetCeremonyDistributor(dist)
+		s := beginOwnerKeyTestSeal(t, b)
+		return b, store, dist, s, wrapsOf(t, s, newOwnerKeyTestKey("first"))
+	}
+	wantNoRecords := func(t *testing.T, b *StorageBarrier, store *ownerKeyTestStore) {
+		t.Helper()
+		wantSealed(t, b)
+		stored, err := store.Exists(ctx, b.ownerKeyPath())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stored {
+			t.Error("the seal's wraps are stored after the rollback")
+		}
+		assertUninitialized(t, b, store)
+	}
+
+	t.Run("after the rollback", func(t *testing.T) {
+		b, store, dist, s, wraps := setup(t)
+		close(dist.proceed)
+		if _, err := b.InitializeShamir(ctx, ""); !errors.Is(err, failed) {
+			t.Fatalf("InitializeShamir = %v, want %v", err, failed)
+		}
+		if err := s.Finish(ctx, wraps); !errors.Is(err, ErrRestartRequired) {
+			t.Fatalf("Finish after a rollback = %v, want %v", err, ErrRestartRequired)
+		}
+		wantNoRecords(t, b, store)
+	})
+
+	t.Run("while the rollback starts", func(t *testing.T) {
+		b, store, dist, s, wraps := setup(t)
+		waiting, returned := make(chan struct{}), make(chan struct{})
+		b.rootKeyUnsealWaiting = func() { close(waiting) }
+		var initErr error
+		go func() {
+			defer close(returned)
+			_, initErr = b.InitializeShamir(ctx, "")
+		}()
+		<-dist.reached
+		// The seal has checked the barrier and is about to write: the rollback
+		// runs now, as far as it can.
+		store.reset(nil, func() {
+			close(dist.proceed)
+			select {
+			case <-waiting:
+			case <-returned:
+			}
+		})
+		if err := s.Finish(ctx, wraps); !errors.Is(err, ErrAlreadyInitialized) {
+			t.Errorf("Finish while a rollback starts = %v, want %v", err, ErrAlreadyInitialized)
+		}
+		<-returned
+		if !errors.Is(initErr, failed) {
+			t.Fatalf("InitializeShamir = %v, want %v", initErr, failed)
+		}
+		wantNoRecords(t, b, store)
+	})
+}
+
 // TestOwnerKey_RefusesOtherRecords runs the owner-key operations on barriers
 // that are open, have no root key, are of another strategy or whose records
 // cannot be read.

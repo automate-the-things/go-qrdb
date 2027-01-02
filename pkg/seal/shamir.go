@@ -187,8 +187,16 @@ func (b *StorageBarrier) rollBackAfter(ctx context.Context, cause error) error {
 // forgets the strategy and initialization time, and deletes the persisted
 // root key, wrapped unseal key and metadata. It marks the barrier as needing a
 // restart before it is initialized again (see ErrRestartRequired).
+//
+// The mark is set under rootKeyRewrap, which every initialization holds from
+// its check of the mark until its records are stored: one that stores while the
+// root key is still there is refused for it, and a later one for the mark, so
+// none stores records among the ones deleted here. The caller does not hold
+// the lock; the seal and its observers run without it.
 func (b *StorageBarrier) rollbackInitialization(ctx context.Context) error {
+	release := b.lockRootKey()
 	b.rolledBack.Store(true)
+	release()
 	_ = b.Seal()
 	b.activeStrategy.Store(StrategyID(""))
 	b.persistedStrategyCache.Store(StrategyID(""))

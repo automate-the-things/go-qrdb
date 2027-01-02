@@ -230,7 +230,9 @@ type StorageBarrier struct {
 
 	// rolledBack is set once an initialization has failed and been rolled
 	// back. The epoch barrier cannot return to uninitialized within the
-	// process, so every later initialization answers ErrRestartRequired.
+	// process, so every later initialization answers ErrRestartRequired. It
+	// is set, and checked by an initialization that stores, under
+	// rootKeyRewrap.
 	rolledBack atomic.Bool
 
 	// distributor seals both key domains' shares to their holders (init,
@@ -262,7 +264,8 @@ type StorageBarrier struct {
 	// initialization holds it from the generation of its root key until the
 	// key and its metadata are stored or the key is discarded: a
 	// ReplaceRecoveryKeyring between them would overwrite the only record of
-	// a key the barrier is open with. FinishOwnerKeyOpen holds it from its
+	// a key the barrier is open with. OwnerKeySeal.Finish holds it likewise,
+	// until the barrier is open. FinishOwnerKeyOpen holds it from its
 	// check of the key until the barrier is open, and DropOwnerKeyWrap takes
 	// it, so a drop runs wholly before an open or wholly after it. Lock order is
 	// rootKeyRewrap, then the EpochBarrier's lock, for every holder; the
@@ -798,9 +801,9 @@ func (b *StorageBarrier) seedInvocationCounter(ctx context.Context) {
 	}
 }
 
-// lockRootKey takes rootKeyRewrap for an unseal, an initialization or the drop
-// of an owner's wrap, waiting for a rewrite in flight to finish, and returns
-// its idempotent release. The
+// lockRootKey takes rootKeyRewrap for an unseal, an initialization or its
+// rollback, or the drop of an owner's wrap, waiting for a rewrite in flight to
+// finish, and returns its idempotent release. The
 // caller holds no EpochBarrier lock when it takes it, so waiting is safe; it
 // then reads or creates the blob only after the rewrite has written and
 // adopted its own.

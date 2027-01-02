@@ -109,6 +109,9 @@ big-endian. A wrap therefore opens for one barrier, one node and one entry.
   `ImportRecoveryKeyring` and a holder's share for a recovery are refused the
   same way, and so is `ReplaceRecoveryKeyring` over an owner-key barrier, whose
   records stay as they are. The owner's recovery key is an entry of the list.
+- `OwnerKeySeal.Finish` stores nothing when another initialization of the
+  barrier was rolled back since `BeginOwnerKeySeal`: it answers
+  `ErrRestartRequired`, as every initialization then does.
 - The caller decides who may begin and finish a seal or an open.
 - The storage backend must support guarded batches.
 
