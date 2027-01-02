@@ -376,6 +376,46 @@ func TestFeed_CompactedGapRaisesTheDifference(t *testing.T) {
 }
 
 // A key under the prefix that names no hold raises nothing and stops nothing.
+// noHistory is the hub of a store without a revision history, and keeps the
+// last live watch opened on it.
+type noHistory struct {
+	holds.PrefixWatcher
+	opened chan watch.Watcher
+}
+
+func (w *noHistory) WatchPrefix(ctx context.Context, prefix string, opts ...watch.WatchOption) (watch.Watcher, error) {
+	if watch.ApplyWatchOptions(opts).StartRevision > 0 {
+		return nil, watch.ErrStartRevisionUnsupported
+	}
+	got, err := w.PrefixWatcher.WatchPrefix(ctx, prefix, opts...)
+	if err == nil {
+		w.opened <- got
+	}
+	return got, err
+}
+
+// On a store without a revision history a feed whose watch closed goes on with
+// a live one, and the same listener gets the changes made since and after.
+func TestFeed_ClosedWatchOnAStoreWithoutHistory(t *testing.T) {
+	m := newMember(t)
+	s := storeOver(t, m.eng)
+	kept, gone := hold("initech", "billing"), hold("umbrella", "billing")
+	place(t, s, kept, true)
+	place(t, s, gone, true)
+	watches := &noHistory{PrefixWatcher: m.hub, opened: make(chan watch.Watcher, 8)}
+	l := openFeed(t, watches, s).Listen()
+
+	for _, id := range []holds.ID{hold("acme", "billing"), hold("globex", "billing")} {
+		if err := (<-watches.opened).Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+		place(t, s, id, true)
+		requireEvents(t, l, placed(id))
+	}
+	lift(t, s, gone, true)
+	requireEvents(t, l, lifted(gone))
+}
+
 func TestFeed_IgnoresAKeyThatNamesNoHold(t *testing.T) {
 	m := newMember(t)
 	host := backend.NewLocalBackend(m.eng)

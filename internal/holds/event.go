@@ -80,7 +80,8 @@ type PrefixWatcher interface {
 // from the revision after the last one it was handed, and the store's history
 // supplies what lies between. Where that history was compacted, the feed
 // raises the difference between the holds it last knew and those that stand:
-// a hold both placed and lifted inside the gap is then not reported.
+// a hold both placed and lifted inside the gap is then not reported. It does
+// the same over a store that keeps no history.
 type Feed struct {
 	watches PrefixWatcher
 	// keys lists the keys of the standing holds under a prefix.
@@ -96,6 +97,11 @@ type Feed struct {
 	// touch them.
 	last     int64
 	standing map[ID]struct{}
+	// replays is false when the store keeps no history to open a watch from, as
+	// the last read of the standing holds found. Where it keeps one, a watch
+	// refused for want of it is asked for again: the history is only detached
+	// while a snapshot replaces the store.
+	replays bool
 
 	mu        sync.Mutex
 	ended     bool
@@ -267,20 +273,32 @@ func (f *Feed) apply(change *watch.Event) {
 }
 
 // reopen opens the watch again from the revision after the last one raised,
-// or by resync when the store no longer has the changes since, or when no
+// or by resync when the store does not have the changes since, or when no
 // watch has stood yet.
 func (f *Feed) reopen(ctx context.Context) (watch.Watcher, error) {
 	if f.standing == nil {
 		return f.resync(ctx)
 	}
 	w, err := f.watches.WatchPrefix(ctx, KeyPrefix, f.stream, watch.WithStartRevision(f.last+1))
-	if errors.Is(err, watch.ErrCompacted) {
+	if errors.Is(err, watch.ErrCompacted) || (!f.replays && errors.Is(err, watch.ErrStartRevisionUnsupported)) {
 		return f.resync(ctx)
 	}
 	if err != nil {
 		return nil, &FeedError{Op: "watch", Err: err}
 	}
 	return w, nil
+}
+
+// keepsHistory reports whether a watch can start at a revision, by opening one
+// that starts after created. Only the store's own answer that it has no
+// history counts as no.
+func (f *Feed) keepsHistory(ctx context.Context, created int64) bool {
+	w, err := f.watches.WatchPrefix(ctx, KeyPrefix, f.stream, watch.WithStartRevision(created+1))
+	if err != nil {
+		return !errors.Is(err, watch.ErrStartRevisionUnsupported)
+	}
+	_ = w.Close()
+	return true
 }
 
 // resync opens a watch of the changes from now on, reads the holds that stand
@@ -314,6 +332,7 @@ func (f *Feed) resync(ctx context.Context) (watch.Watcher, error) {
 		f.raise(Event{Change: ChangePlaced, ID: id})
 	}
 	f.last = created
+	f.replays = f.keepsHistory(ctx, created)
 	return w, nil
 }
 
