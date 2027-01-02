@@ -77,7 +77,8 @@ type Config struct {
 	// KeepAlive is how long a connection may be silent before this end sends
 	// something to hold it, and an address translator's mapping, open. It is
 	// at most half of the idle timeout. Zero means what TLS.Transport sets
-	// and, without that, a third of the idle timeout and at most 10 seconds.
+	// and, without that, a third of the idle timeout and at most 10 seconds. It
+	// cannot be turned off.
 	KeepAlive time.Duration
 	// IdleTimeout is how long a peer may leave this end without an answer
 	// before the connection is dropped. The lower value of the two ends
@@ -217,14 +218,24 @@ func (e *Endpoint) Addr() net.Addr { return e.cfg.PacketConn.LocalAddr() }
 // wait until a peer answers or ctx ends. Calls that wait for the same addr share
 // one dial, which goes on until the last of them has left.
 //
+// Dial has no bound of its own: with a ctx that never ends it waits for a peer
+// that is down for as long as the endpoint is open. Give ctx a deadline.
+//
+// The callers of one addr get the same *Peer, and Peer.Close ends it for all of
+// them. addr is not resolved again while its connection lives: a changed DNS
+// record counts from the next connection on, and a host name and its IP address
+// are two addrs with a connection each.
+//
 // Every call asks Config.Authorize about the peer with the values of its own
 // ctx, also when the connection was there before. A refusal is returned to the
 // call it was decided for and to no other.
 //
 // It returns a *PeerRefusedError when either end refused the other, which is
 // final, a *PeerUnreachableError when no connection was made, and an
-// *EndpointClosedError once the endpoint is closed. An address that is none, or
-// a peer with no protocol in common, is unreachable at once.
+// *EndpointClosedError once the endpoint is closed. A certificate that fails the
+// check of either end is a refusal. An address that is none, a peer with no
+// protocol in common, or one whose certificate this end cannot use at all, is
+// unreachable at once.
 //
 // The far end decides on this one after its own side of the handshake, so its
 // refusal may come after Dial returned: it then ends Peer.Context, and the next

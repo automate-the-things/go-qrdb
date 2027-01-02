@@ -81,6 +81,10 @@ func (p *Peer) Context() context.Context { return p.ctx }
 // Close cuts the peer off. Both ends get a *PeerRefusedError. Closing a peer
 // whose connection already ended does nothing. Right after Dial it may wait a
 // round trip, so that the far end has the peer it is told about.
+//
+// Endpoint.Dial returns one peer to every caller of an address, and Close ends
+// it for all of them, with its streams. The next Dial makes a new connection. A
+// caller that is only done with its own work closes its streams instead.
 func (p *Peer) Close() error {
 	p.close(refusedCode, &PeerRefusedError{Addr: p.addr()})
 	return nil
