@@ -75,8 +75,8 @@ type Credentials = quicraftseal.Credentials
 // (enclave.ErrLockedMemoryUnavailable), and on a GOEXPERIMENT=boringcrypto
 // build it ALWAYS fails with enclave.ErrSealFailed: go-enclave seals through
 // cipher.NewGCMWithRandomNonce, which requires the standard library's AES
-// block, and boringcrypto's is a different type. FIPS-certified crypto is
-// GOFIPS140=latest, which is unaffected.
+// block, and boringcrypto's is a different type. A FIPS build sets
+// GOFIPS140 instead and is unaffected.
 var NewCredentials = quicraftseal.NewCredentials
 
 // DestroyCredentials releases creds' secret and logs any problem the release

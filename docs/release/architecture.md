@@ -188,8 +188,8 @@ qrdbd and the headless qrdb CLI twice:
  GOOS/GOARCH from the platform, CGO_ENABLED=0, -trimpath, -buildvcs=false,
  the default feature tags + gms_pure_go, the version stamp (-X main.version/gitCommit/buildDate)
         │
-        ├── GOFIPS140=off     ──▶  dist/<binary>-<VERSION>-<goos>-<goarch>
-        └── GOFIPS140=latest  ──▶  dist/<binary>-<VERSION>-<goos>-<goarch>-fips
+        ├── GOFIPS140=off      ──▶  dist/<binary>-<VERSION>-<goos>-<goarch>
+        └── GOFIPS140=v1.26.0  ──▶  dist/<binary>-<VERSION>-<goos>-<goarch>-fips
 ```
 
 - **No cgo, so no cross toolchain.** Under the release tags nothing under
@@ -204,8 +204,10 @@ qrdbd and the headless qrdb CLI twice:
   `REGEXP_*` functions take RE2 patterns, so backreferences and lookaround
   are refused. The Wails desktop client also needs cgo and is not a release
   artifact.
-- **FIPS is a build-time choice.** `GOFIPS140` links Go's native FIPS 140-3
-  module, at the same `latest` the full-tier `fips` job tests. The plain build
+- **FIPS is a build-time choice.** `GOFIPS140` selects the module, and
+  `RELEASE_FIPS_MODULE` pins it for the `-fips` artifact:
+  Built on the Go Cryptographic Module v1.26.0, NIST certificate 5581, run in its approved mode.
+  The full-tier `fips` job tests that module and `latest`. The plain build
   sets `GOFIPS140=off` explicitly, so the caller's environment cannot turn it
   into a second FIPS binary. The enforcement level stays the operator's
   `GODEBUG` ([seal/fips140-mode.md](../seal/fips140-mode.md)).
@@ -232,7 +234,8 @@ qrdbd and the headless qrdb CLI twice:
   `release-cross`: each binary x platform x variant exists, its recorded
   `GOOS`/`GOARCH` (`go version -m`) and ELF machine match its name, it was
   built with `CGO_ENABLED=0`, `-trimpath` and every release tag and records no VCS state, the `-fips`
-  variant records `GOFIPS140=latest` and the plain one none, and (for
+  variant records `GOFIPS140=v1.26.0-cd900eea`, the pin the script holds as
+  its own literal, and the plain one none, and (for
   `release-artifacts`) `SHA256SUMS` lists exactly the artifacts and verifies.
   It reports every finding and refuses a goarch it has no ELF machine for, so
   CI's full tier and `release.yml` fail on a mislabelled binary.
@@ -267,7 +270,26 @@ which publishes, has no such group.
 "CI green" above means `ci-gate` on the commit's **push to `main`**, which
 always runs the full tier. CI runs in five tiers; a docs-only pull request
 skips the web and code tiers, a web-only pull request skips the code tier,
-and the nightly tier carries the soak:
+and the nightly tier carries the soak. A pull request under the merge queue
+also leaves most of these jobs to the queue's own run (#3044):
+
+| Event | Suite | Jobs that run |
+|---|---|---|
+| `pull_request`, merge queue on, no `ci:full` | short | `preflight`, `toolchain`, `lint` (with `make fmt-check`), `coverage` (the unit tests of the touched packages and their importers), `image` (the build), `gitleaks`, `signatures`, `row`, `code-review-tests`; `test-typescript` when the SDK changed and `clusterproof-soak` when the cluster proof's own files changed |
+| `pull_request` with `ci:full` | full | every job but `soak`, `clusterproof-soak` (unless the cluster proof's own files changed) and `publish`; the integration jobs only when a changed file matches `INTEGRATION_PATTERN` |
+| `pull_request`, merge queue off, no `ci:full` | PR, web and code tiers | every job but the full, nightly and publish ones |
+| `merge_group` | full | every job but `row`, `soak`, `clusterproof-soak` and `publish`, on every package |
+| push to `main` | full | as `merge_group`, plus `publish`; the test jobs skip when a green `merge_group` run proved the same commit |
+| schedule, `workflow_dispatch` on `main` | nightly | the full tier, `soak` and `clusterproof-soak` |
+
+The jobs a short run leaves to the queue are `lint-gates`, `lint-sweeps`,
+`integration-image`, `coverage-merge`, `test-clusterproof`, `coverage-fts`,
+`test-tags`, `integration-cluster` and `template-harness`. `ci-gate` names
+them in `queue_runs` and accepts their skip on a short run alone;
+`test/buildgates/ci_pr_gate_test.go` holds that list and the jobs' `if:`
+equal. A short run is never the proof that lets a `merge_group` run skip its
+fast jobs; a `ci:full` run of the same tree may be. The tiers below say which
+jobs a run selects before that rule:
 
 | Tier | When | Jobs |
 |---|---|---|
@@ -299,7 +321,8 @@ skipped because the run did not select the full tier, a job tagged
 `nightly` that was skipped because the run was not a dispatch, and a job
 tagged `code` that was skipped because the `preflight` job said the pull request
 is docs-only or web-only (its DOCS_ONLY or WEB_ONLY is `true`), and a job
-tagged `web` that was skipped on a docs-only pull request. In a run that
+tagged `web` that was skipped on a docs-only pull request. A short pull request
+run (#3044) adds the jobs `queue_runs` names. In a run that
 selected the tier a skipped job fails it, and an unreadable DOCS_ONLY or
 WEB_ONLY fails the gate. The pull-request trigger has no
 `labeled` type, because a label-triggered run would cancel the PR's run in
@@ -380,7 +403,8 @@ each to the load and every registry step to a push to `main`
 (engineering.md, "The CI image").
 
 `fips` needs `docker-build` alone and runs in the toolchain image: it builds
-every package with `GOFIPS140=latest` and runs the tests of every package of
+every package with `GOFIPS140=v1.26.0`, the release's pin, and with
+`latest`, and on each runs the tests of every package of
 both modules under `GODEBUG=fips140=only`, so a primitive outside the FIPS
 140-3 boundary reached by any test fails it, and `ci-gate` fails with it
 ([seal/fips140-mode.md](../seal/fips140-mode.md)). The scope is the whole
@@ -388,7 +412,8 @@ unit suite, without `-race` (ci-template v1.80: the coverage legs already run
 every package under race); it is sharded, never narrowed (Tenant 12:55Z
 review of #1902). It is a full-tier job.
 
-`fips` is a matrix of five parallel shards, each under a 120-minute limit.
+`fips` is a matrix of five parallel shards on each of the two modules, ten
+legs, each under a 120-minute limit.
 Each shard runs `make test-fips-leg FIPS_LEG=<shard>`; the Makefile's
 `FIPS_LEGS` (`make -s print-fips-legs`; the shard `make -s print-fips-build-leg` prints (`shard-1`) also builds every package against the FIPS module (`go build ./...`) before its tests) is the one list of them, and
 `make -s print-fips-leg-packages` deals every package of `make test` and
@@ -396,7 +421,7 @@ Each shard runs `make test-fips-leg FIPS_LEG=<shard>`; the Makefile's
 "Scope").
 `test/buildgates/fips_legs_test.go` fails when the shards' union is not both
 suites or misses a unit leg's package, a package or split leg is in two
-shards, a split package lacks one of its split legs, a shard is empty, the matrix is not `FIPS_LEGS`, the step runs `-race`, or a shard lacks
+shards, a split package lacks one of its split legs, a shard is empty, the matrix is not `FIPS_LEGS` on both modules, the step runs `-race`, or a shard lacks
 its own limit, exceeds 350 minutes, or has a per-package budget other than its
 limit less 5 minutes. `ci-gate` needs
 `fips`, whose result is every leg's: one failed leg fails it.
@@ -440,8 +465,9 @@ needs `preflight` and `docker-build`, and is skipped; the web tier's
 `if: needs.preflight.outputs.docs_only != 'true' && needs.docker-build.outputs.toolchain_image != ''`
 and is skipped too. The gates that read `docs/` --
 `check-publication-bound`, `check-integration-feature-coverage` and
-`check-no-alias-language` -- run in `make lint-gates` (the last two through `check-action-pins`, which runs all of `test/buildgates`), so a docs-only pull
-request runs every one of them in the `lint-gates` job. `preflight` decides nothing off a pull request
+`check-no-alias-language` -- run in `make lint-gates` (the last two through `check-action-pins`, which runs all of `test/buildgates`), so the
+`lint-gates` job runs every one of them for a docs-only pull request, in the
+`merge_group` run when the pull request's own run is short (#3044). `preflight` decides nothing off a pull request
 or under `ci:full`: those runs are never docs-only.
 
 A pull request that is not docs-only and whose every changed file is
@@ -521,7 +547,7 @@ carrying its literal feature: each leg runs
 `make integration-test IT_FEATURE=<feature>` in that `integration` image,
 prints a PASS/FAIL line with its seconds and fails the leg if it failed. The
 legs together with `integration-cluster`'s two legs (the code-tier legs that
-run the multi-node suites on every pull request, #1749) name every feature of
+run the multi-node suites, #1749; in the merge queue's run when the pull request's is short) name every feature of
 `make -s print-integration-features` once; each leg has its own 120-minute
 limit, far above the longest feature, `barrier-seal`, at about 580 s, and the
 legs run in parallel, so the job takes as long as its slowest feature

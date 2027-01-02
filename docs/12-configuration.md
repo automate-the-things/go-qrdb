@@ -1002,7 +1002,7 @@ such a tenant ID before the tenant exists. The value itself must be a bare host 
 - `separation_of_duties` selects the RBAC posture:
   - **`false` (default, standard):** the bootstrap `admin` is also granted the `owner` role (full operational authority — `permission.All()`), so a single identity runs the entire database. This is the convenient posture for commercial deployments with no regulatory separation-of-duties requirement.
   - **`true` (strict):** the canonical six-role FIPS 140-3 / PCI-DSS least-privilege model is enforced — `admin` is control-plane only, the data plane requires the `operator` role, governance requires the `SO` role, and the SO→crypto deny-list applies. The `owner` role is neither seeded nor assigned.
-  - This setting only **raises** strictness. A binary built in FIPS 140-3 mode (`GOFIPS140=latest`, i.e. `crypto/fips140.Enabled()` is true) — or run with `GODEBUG=fips140=on` — is **always** strict regardless of this flag, so a FIPS deployment cannot be relaxed into the standard posture. The `owner` role is additionally voided by the RBAC authorizer under strict mode as defense-in-depth.
+  - This setting only **raises** strictness. A binary built in FIPS 140-3 mode (with a `GOFIPS140` module, i.e. `crypto/fips140.Enabled()` is true) — or run with `GODEBUG=fips140=on` — is **always** strict regardless of this flag, so a FIPS deployment cannot be relaxed into the standard posture. The `owner` role is additionally voided by the RBAC authorizer under strict mode as defense-in-depth.
 
 ---
 
@@ -1340,6 +1340,12 @@ unlimited, as is `-1`; the most sqlite-vfs databases the tenant may hold).
 `allowed_barrier_modes`, `allowed_volume_pools`, `allow_replicated_audit`,
 `allow_sqlite_vfs` (the tenant may create sqlite-vfs databases)
 (the booleans default `false`, the lists empty).
+
+Planned (SPEC row `system-barrier-tenant-keys`): the node key
+`tenant.allow_system_barrier_keys`, default `false`, read from the file or from
+`QRDB_TENANT_ALLOW_SYSTEM_BARRIER_KEYS`, with or without a file. While it is `false`,
+`allow_system_managed_barrier` and a `system_barrier_quota` other than `0` are
+refused here and in every grant.
 
 **Vector namespace creation and the cluster isolation-policy floor**
 ([docs/multi-tenancy/architecture.md#the-isolation-policy](multi-tenancy/architecture.md#the-isolation-policy)):
