@@ -52,11 +52,31 @@ func unservedCalls(tr *Transport) map[string]func() (bool, error) {
 			return r != nil, err
 		},
 		"VlogHead": func() (bool, error) {
-			r, err := tr.VlogHead(ctx, &vlogwire.LogRequest{})
+			r, err := tr.VlogHead(ctx, &vlogwire.HeadRequest{})
 			return r != nil, err
 		},
 		"VlogSignHead": func() (bool, error) {
 			r, err := tr.VlogSignHead(ctx, &vlogwire.LogRequest{})
+			return r != nil, err
+		},
+		"VlogWatchCreate": func() (bool, error) {
+			r, err := tr.VlogWatchCreate(ctx, &vlogwire.WatchCreateRequest{})
+			return r != nil, err
+		},
+		"VlogWatchList": func() (bool, error) {
+			r, err := tr.VlogWatchList(ctx, &vlogwire.WatchListRequest{})
+			return r != nil, err
+		},
+		"VlogWatchDelete": func() (bool, error) {
+			r, err := tr.VlogWatchDelete(ctx, &vlogwire.WatchDeleteRequest{})
+			return r != nil, err
+		},
+		"VlogCosign": func() (bool, error) {
+			r, err := tr.VlogCosign(ctx, &vlogwire.CosignRequest{})
+			return r != nil, err
+		},
+		"VlogAddCosignatures": func() (bool, error) {
+			r, err := tr.VlogAddCosignatures(ctx, &vlogwire.AddCosignaturesRequest{})
 			return r != nil, err
 		},
 		"VlogRotateKey": func() (bool, error) {

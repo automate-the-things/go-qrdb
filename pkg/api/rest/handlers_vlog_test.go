@@ -14,6 +14,7 @@
 package rest
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -22,6 +23,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -161,10 +163,38 @@ func (s *recordingLogService) ExpireBodies(ctx context.Context, req *service.Exp
 	return &service.ExpireBodiesResponse{Expired: req.Cutoff}, nil
 }
 
+func (s *recordingLogService) CreateWatch(ctx context.Context, req *service.CreateWatchRequest) (*vlog.Watch, error) {
+	if err := s.record(ctx, "CreateWatch", service.LogRef{TenantID: req.TenantID}, req); err != nil {
+		return nil, err
+	}
+	return &req.Watch, nil
+}
+
+func (s *recordingLogService) ListWatches(ctx context.Context, req *service.ListWatchesRequest) ([]vlog.Watch, error) {
+	if err := s.record(ctx, "ListWatches", service.LogRef{TenantID: req.TenantID}, req); err != nil {
+		return nil, err
+	}
+	return []vlog.Watch{{Origin: "log.example.com", Signed: true, Size: 7, Root: []byte("root")}}, nil
+}
+
+func (s *recordingLogService) DeleteWatch(ctx context.Context, req *service.DeleteWatchRequest) error {
+	return s.record(ctx, "DeleteWatch", service.LogRef{TenantID: req.TenantID}, req)
+}
+
+func (s *recordingLogService) Cosign(ctx context.Context, req *service.CosignRequest) (*service.CosignResponse, error) {
+	if err := s.record(ctx, "Cosign", service.LogRef{TenantID: req.TenantID}, req); err != nil {
+		return nil, err
+	}
+	return &service.CosignResponse{Signatures: append([]byte("signed "), req.Checkpoint...)}, nil
+}
+
 // vlogRoute is one verifiable-log route with a well-formed request.
 type vlogRoute struct {
 	name, method, target, body, service string
 }
+
+// vlogProofLine is the base64 of 32 zero bytes, a hash of a consistency proof.
+const vlogProofLine = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
 
 var vlogRoutes = []vlogRoute{
 	{"create", http.MethodPost, "/vlog/log", `{"log":"audit","origin":"db.example.com/audit","signing_key_type":"ed25519"}`, "CreateLog"},
@@ -175,8 +205,14 @@ var vlogRoutes = []vlogRoute{
 	{"consistency", http.MethodGet, "/vlog/proof/consistency?log=audit&size1=1&size2=3", "", "ProveConsistency"},
 	{"head", http.MethodGet, "/vlog/head?log=audit", "", "Head"},
 	{"sign-head", http.MethodPost, "/vlog/head/sign", `{"log":"audit"}`, "SignHead"},
+	{"add-cosignatures", http.MethodPost, "/vlog/cosignatures", `{"log":"audit","checkpoint":"bm90ZQ=="}`, "AddCosignatures"},
 	{"rotate-key", http.MethodPost, "/vlog/key/rotate", `{"log":"audit","signing_key_type":"ed25519"}`, "RotateKey"},
 	{"expire", http.MethodPost, "/vlog/expire", `{"log":"audit","cutoff":2}`, "ExpireBodies"},
+	{"watch-create", http.MethodPost, "/vlog/watch", `{"origin":"log.example.com","log_key_name":"log.example.com/key","log_keys":["cGs="],"cosigners":[{"name":"node.example.com"}]}`, "CreateWatch"},
+	{"watch-list", http.MethodGet, "/vlog/watches", "", "ListWatches"},
+	{"watch-delete", http.MethodPost, "/vlog/watch/delete", `{"origin":"log.example.com"}`, "DeleteWatch"},
+	{"cosign", http.MethodPost, "/vlog/cosign", `{"checkpoint":"bm90ZQ==","old_size":3,"consistency":["aA=="]}`, "Cosign"},
+	{"add-checkpoint", http.MethodPost, "/vlog/add-checkpoint", "old 3\n" + vlogProofLine + "\n\nnote", "Cosign"},
 }
 
 // vlogRESTGrants is each built-in role's vlog grants: Admin is refused
@@ -185,11 +221,13 @@ var vlogRESTGrants = map[string]map[string]bool{
 	role.RoleNameAdmin: {
 		"create": true, "list": true, "append": true, "get": true,
 		"inclusion": true, "consistency": true, "head": true, "expire": true,
+		"add-cosignatures": true, "cosign": true, "add-checkpoint": true,
+		"watch-create": true, "watch-list": true, "watch-delete": true,
 	},
 	role.RoleNameOperator: {
 		"list": true, "append": true, "get": true,
 		"inclusion": true, "consistency": true, "head": true, "sign-head": true,
-		"rotate-key": true,
+		"rotate-key": true, "add-cosignatures": true, "cosign": true, "add-checkpoint": true,
 	},
 	role.RoleNameUser: {
 		"list": true, "append": true, "get": true,
@@ -207,10 +245,16 @@ const vlogRESTTenant = "acme"
 // caller holding roleName in the test tenant, with the database header set.
 func serveVlog(t *testing.T, roles role.RoleServicer, roleName string, rt vlogRoute, svc service.LogService) *httptest.ResponseRecorder {
 	t.Helper()
+	return serveVlogIn(t, roles, vlogRESTTenant, roleName, rt, svc)
+}
+
+// serveVlogIn is serveVlog for a caller of tenantID.
+func serveVlogIn(t *testing.T, roles role.RoleServicer, tenantID, roleName string, rt vlogRoute, svc service.LogService) *httptest.ResponseRecorder {
+	t.Helper()
 	caller := &auth.Identity{
 		Subject:  roleName + "-caller",
-		TenantID: vlogRESTTenant,
-		Roles:    []string{role.SystemRoleID(vlogRESTTenant, roleName)},
+		TenantID: tenantID,
+		Roles:    []string{role.SystemRoleID(tenantID, roleName)},
 	}
 	fa := authtest.NewFixedAuthenticator(caller)
 	srv := NewServer(nil, nil, "127.0.0.1:0",
@@ -254,13 +298,42 @@ func TestVlogRoutes_AuthorizeEveryBuiltInRole(t *testing.T) {
 				if call.tenant != vlogRESTTenant {
 					t.Fatalf("context tenant = %q, want %q", call.tenant, vlogRESTTenant)
 				}
-				if call.ref.TenantID != "" || call.ref.Database != "ledger" {
-					t.Fatalf("ref = %+v, want the caller's tenant (empty) in database ledger", call.ref)
+				want := service.LogRef{Database: "ledger", Log: "audit"}
+				switch {
+				case rt.name == "list":
+					want.Log = ""
+				case rt.name == "cosign", rt.name == "add-checkpoint", strings.HasPrefix(rt.name, "watch-"):
+					// A watch belongs to the tenant, not to a log or a database of it.
+					want = service.LogRef{}
 				}
-				if rt.name != "list" && call.ref.Log != "audit" {
-					t.Fatalf("log = %q, want audit", call.ref.Log)
+				if call.ref != want {
+					t.Fatalf("ref = %+v, want %+v: the caller's tenant is the empty one", call.ref, want)
 				}
 			})
+		}
+	}
+}
+
+// TestVlogAddCosignatures_NeedsPermission: vlog:cosign bounds who may hand in
+// cosignatures. A caller without it is refused before the service, and one
+// with it hands over the checkpoint as sent.
+func TestVlogAddCosignatures_NeedsPermission(t *testing.T) {
+	roles := authtest.BuiltInRoles(t, vlogRESTTenant)
+	rt := vlogRouteNamed(t, "add-cosignatures")
+	for _, roleName := range []string{role.RoleNameUser, role.RoleNameAuditor} {
+		svc := &recordingLogService{}
+		if rec := serveVlog(t, roles, roleName, rt, svc); rec.Code != http.StatusForbidden || svc.callCount() != 0 {
+			t.Errorf("%s: status = %d, %d service call(s); want 403 and none", roleName, rec.Code, svc.callCount())
+		}
+	}
+	for _, roleName := range []string{role.RoleNameAdmin, role.RoleNameOperator} {
+		svc := &recordingLogService{}
+		if rec := serveVlog(t, roles, roleName, rt, svc); rec.Code != http.StatusOK {
+			t.Errorf("%s: status = %d body=%q, want 200", roleName, rec.Code, rec.Body.String())
+			continue
+		}
+		if req := svc.lastCall(t).req.(*service.AddCosignaturesRequest); string(req.Checkpoint) != "note" {
+			t.Errorf("%s: checkpoint = %q, want note", roleName, req.Checkpoint)
 		}
 	}
 }
@@ -338,6 +411,44 @@ func TestVlogRoutes_TranslateRequests(t *testing.T) {
 				t.Fatalf("body = %s", body)
 			}
 		}},
+		{"watch-create", func(t *testing.T, req any, body string) {
+			want := vlog.Watch{
+				Origin: "log.example.com", LogKeyName: "log.example.com/key", LogKeys: [][]byte{[]byte("pk")},
+				Cosigners: []vlog.WatchCosigner{{Name: "node.example.com"}},
+			}
+			var got vlog.Watch
+			if err := json.Unmarshal([]byte(body), &got); err != nil || !reflect.DeepEqual(got, want) || !reflect.DeepEqual(req.(*service.CreateWatchRequest).Watch, want) {
+				t.Fatalf("watch = %+v (%v) from request %+v, want %+v", got, err, req, want)
+			}
+		}},
+		{"watch-list", func(t *testing.T, _ any, body string) {
+			var res vlogwire.WatchListResult
+			if err := json.Unmarshal([]byte(body), &res); err != nil || len(res.Watches) != 1 || res.Watches[0].Size != 7 || !res.Watches[0].Signed {
+				t.Fatalf("watches = %+v (%v)", res, err)
+			}
+		}},
+		{"watch-delete", func(t *testing.T, req any, _ string) {
+			if r := req.(*service.DeleteWatchRequest); r.Origin != "log.example.com" {
+				t.Fatalf("request = %+v", r)
+			}
+		}},
+		{"cosign", func(t *testing.T, req any, body string) {
+			if r := req.(*service.CosignRequest); string(r.Checkpoint) != "note" || r.OldSize != 3 || len(r.Consistency) != 1 || string(r.Consistency[0]) != "h" {
+				t.Fatalf("request = %+v", r)
+			}
+			var res vlogwire.CosignResult
+			if err := json.Unmarshal([]byte(body), &res); err != nil || string(res.Signatures) != "signed note" {
+				t.Fatalf("cosign result = %+v (%v)", res, err)
+			}
+		}},
+		{"add-checkpoint", func(t *testing.T, req any, body string) {
+			if r := req.(*service.CosignRequest); string(r.Checkpoint) != "note" || r.OldSize != 3 || len(r.Consistency) != 1 || !bytes.Equal(r.Consistency[0], make([]byte, 32)) {
+				t.Fatalf("request = %+v", r)
+			}
+			if body != "signed note" {
+				t.Fatalf("add-checkpoint answered %q, want the signature lines alone", body)
+			}
+		}},
 	}
 	roles := authtest.BuiltInRoles(t, vlogRESTTenant)
 	for _, c := range cases {
@@ -378,6 +489,13 @@ func TestVlogRoutes_RefuseBadInput(t *testing.T) {
 		{"create body", http.MethodPost, "/vlog/log", `{"log":`, &ReadBodyError{}},
 		{"append body", http.MethodPost, "/vlog/append", `[]`, &ReadBodyError{}},
 		{"sign-head body", http.MethodPost, "/vlog/head/sign", `x`, &ReadBodyError{}},
+		{"cosignatures body", http.MethodPost, "/vlog/cosignatures", `x`, &ReadBodyError{}},
+		{"cosignatures checkpoint", http.MethodPost, "/vlog/cosignatures", `{"log":"audit","checkpoint":"!!"}`, &ReadBodyError{}},
+		{"watch body", http.MethodPost, "/vlog/watch", `x`, &ReadBodyError{}},
+		{"watch delete body", http.MethodPost, "/vlog/watch/delete", `[]`, &ReadBodyError{}},
+		{"cosign body", http.MethodPost, "/vlog/cosign", `{"checkpoint":"!!"}`, &ReadBodyError{}},
+		{"cosign old size", http.MethodPost, "/vlog/cosign", `{"old_size":-1}`, &ReadBodyError{}},
+		{"head bad cosigned", http.MethodGet, "/vlog/head?log=audit&cosigned=maybe", "", &InvalidParameterError{Param: "cosigned"}},
 		{"rotate-key body", http.MethodPost, "/vlog/key/rotate", `x`, &ReadBodyError{}},
 		{"expire cutoff", http.MethodPost, "/vlog/expire", `{"log":"audit","cutoff":-1}`, &ReadBodyError{}},
 		{"get no log", http.MethodGet, "/vlog/entries", "", &MissingParameterError{Param: "log"}},

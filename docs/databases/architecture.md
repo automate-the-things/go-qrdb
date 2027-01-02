@@ -1575,8 +1575,13 @@ Each choice is kept with the alternatives not taken and the reason each lost.
    Adding cosignatures, and creating or rotating the key of a log that has
    cosigners, needs the `verifiable-log-cosignatures` feature on every replica
    (`LogFeatureNotActiveError` until then). A tenant's audit instance has no
-   cosigners, so every line is refused there. No transport or command serves
-   this yet.
+   cosigners, so every line is refused there.
+
+   `VlogHead` returns the stored note with its lines and the `CosignReport`
+   on it. Asked for the newest cosigned checkpoint, it reads the checkpoint
+   records from the newest down and stops at the first that meets the
+   threshold, or after `vlog.MaxCosignedHeadScan` (1000) of them, so a log
+   whose cosigners are away cannot make one read walk its whole history.
 3. **Hashing at apply** (§4): the tree is always current and atomic with the
    entry, with one proposal per append and about two SHA-256 and two record
    writes per entry. Not taken: an integrator proposing tree hashes after commit
@@ -1672,6 +1677,7 @@ The six client transports, in one capability matrix in the feature folder's
 | Consistency proof | `GET /vlog/proof/consistency` | `VlogProveConsistency` | `vlog.ProveConsistency` | `qrdb_vlog_prove_consistency` | `ProveConsistency` | `vlog:proof` |
 | Head | `GET /vlog/head` | `VlogHead` | `vlog.Head` | `qrdb_vlog_head` | `Head` | `vlog:head` |
 | Sign head | `POST /vlog/head/sign` | `VlogSignHead` | `vlog.SignHead` | `qrdb_vlog_sign_head` | `SignHead` | `vlog:sign_head` |
+| Add cosignatures | `POST /vlog/cosignatures` | `VlogAddCosignatures` | `vlog.AddCosignatures` | `qrdb_vlog_add_cosignatures` | `AddCosignatures` | `vlog:cosign` |
 | Expire bodies | `POST /vlog/expire` | `VlogExpireBodies` | `vlog.ExpireBodies` | `qrdb_vlog_expire_bodies` | `ExpireBodies` | `vlog:expire` |
 
 REST is `pkg/api/rest`, gRPC adds the methods to
@@ -1684,7 +1690,7 @@ vector namespace.
 
 #### SDK
 
-`sdk/go/transport` defines `VlogClient`, the ten log methods over the
+`sdk/go/transport` defines `VlogClient`, the log methods over the
 `sdk/go/transport/vlogwire` request and result shapes, and every transport implements
 it: embedded (over the log service `embedded.WithLogService` supplies), gRPC,
 the Unix socket, REST, QUIC and MCP. `sdk/go`'s `Client.Vlog()` returns it
@@ -1696,7 +1702,7 @@ and C2SP signed-note verifier, as the integration suite does with
 
 #### CLI
 
-`qrdb vlog create|list|append|get|prove-inclusion|prove-consistency|head|sign-head|rotate-key|expire`,
+`qrdb vlog create|list|append|get|prove-inclusion|prove-consistency|head|sign-head|add-cosignatures|rotate-key|expire`,
 over every protocol the CLI speaks, in the database the root `--database` flag
 names, printing text, or the `vlogwire` shapes with `--output json|yaml`. The
 CLI does not verify proofs itself.
@@ -1704,8 +1710,8 @@ CLI does not verify proofs itself.
 #### Authorization
 
 New permissions in `pkg/permission/constants.go`: `vlog:create`, `vlog:list`,
-`vlog:append`, `vlog:get`, `vlog:proof`, `vlog:head`, `vlog:expire` and
-`vlog:sign_head`. Each is tenant-scoped, like the vector permissions, and is
+`vlog:append`, `vlog:get`, `vlog:proof`, `vlog:head`, `vlog:expire`,
+`vlog:cosign` and `vlog:sign_head`. Each is tenant-scoped, like the vector permissions, and is
 listed in `pkg/permission/self_scope.go` as `keys:sign` is. The built-in roles
 are the ones `pkg/permission/role_grant.go` names (`RoleAdmin`, `RoleOperator`,
 `RoleUser`, `RoleAuditor`), and the grants go in
@@ -1713,8 +1719,8 @@ are the ones `pkg/permission/role_grant.go` names (`RoleAdmin`, `RoleOperator`,
 
 | Role | Granted |
 |---|---|
-| Admin (`registerAdminGrants`) | `vlog:create`, `vlog:expire`, `vlog:list`, `vlog:append`, `vlog:get`, `vlog:proof`, `vlog:head` — Admin creates logs and expires entry bodies on the logs that allow it. **Never `vlog:sign_head`.** |
-| Operator (`registerOperatorGrants`) | `vlog:sign_head`, beside `keys:sign` in the same grant list, and `vlog:list`, `vlog:append`, `vlog:get`, `vlog:proof`, `vlog:head` |
+| Admin (`registerAdminGrants`) | `vlog:create`, `vlog:expire`, `vlog:cosign`, `vlog:list`, `vlog:append`, `vlog:get`, `vlog:proof`, `vlog:head` — Admin creates logs and expires entry bodies on the logs that allow it. **Never `vlog:sign_head`.** |
+| Operator (`registerOperatorGrants`) | `vlog:sign_head`, beside `keys:sign` in the same grant list, `vlog:cosign`, and `vlog:list`, `vlog:append`, `vlog:get`, `vlog:proof`, `vlog:head` |
 | User (`registerUserGrants`) | `vlog:list`, `vlog:append`, `vlog:get`, `vlog:proof`, `vlog:head` |
 | Auditor (`registerAuditorGrants`) | `vlog:list`, `vlog:get`, `vlog:proof`, `vlog:head` — read-only, as the role is |
 
@@ -1723,7 +1729,9 @@ Operator permission, never an Admin one.
 `vlog:sign_head` is declared in `DutyCryptoUse` by
 `registerCryptoUseDuties` in `pkg/permission/builtin_duties.go`, beside
 `keys:sign`, so the separation-of-duties guard keeps it off the Security
-Officer as well. Creating a log and expiring its bodies are configuration of
+Officer as well. Adding cosignatures uses no key of the owner: the lines are
+other parties' and each must verify, so `vlog:cosign` goes to Admin and
+Operator and is in no duty. Creating a log and expiring its bodies are configuration of
 the tenant's data, which is Admin's. A cross-tenant request is refused by
 `tenant.Confine` before the store is reached, as for audit.
 

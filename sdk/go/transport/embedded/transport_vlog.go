@@ -17,6 +17,7 @@ import (
 	"context"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire"
 )
@@ -71,6 +72,8 @@ func (t *Transport) VlogCreate(ctx context.Context, req *vlogwire.CreateRequest)
 		VerifierKeys:      req.VerifierKeys,
 		AllowExpireBodies: req.AllowExpireBodies,
 		SigningKeyType:    req.SigningKeyType,
+		Cosigners:         req.Cosigners,
+		CosignThreshold:   req.CosignThreshold,
 	})
 	if err != nil {
 		return nil, translateError(err)
@@ -144,17 +147,18 @@ func (t *Transport) VlogProveConsistency(ctx context.Context, req *vlogwire.Cons
 	return &vlogwire.ConsistencyProof{Size1: resp.Size1, Size2: resp.Size2, Hashes: resp.Hashes}, nil
 }
 
-// VlogHead returns a log's current head and latest checkpoint.
-func (t *Transport) VlogHead(ctx context.Context, req *vlogwire.LogRequest) (*vlogwire.Head, error) {
+// VlogHead returns a log's current head, the checkpoint asked for and the
+// report on its cosignatures.
+func (t *Transport) VlogHead(ctx context.Context, req *vlogwire.HeadRequest) (*vlogwire.Head, error) {
 	ctx, svc, err := t.vlogAdmit(ctx, "VlogHead", nilIfNil(req))
 	if err != nil {
 		return nil, err
 	}
-	resp, err := svc.Head(ctx, &service.HeadRequest{LogRef: t.vlogRef(req.Log)})
+	resp, err := svc.Head(ctx, &service.HeadRequest{LogRef: t.vlogRef(req.Log), Cosigned: req.Cosigned})
 	if err != nil {
 		return nil, translateError(err)
 	}
-	return vlogwire.HeadOf(resp.Head), nil
+	return vlogwire.HeadOf(resp.Head, resp.Report), nil
 }
 
 // VlogSignHead signs a log's current head.
@@ -168,6 +172,70 @@ func (t *Transport) VlogSignHead(ctx context.Context, req *vlogwire.LogRequest) 
 		return nil, translateError(err)
 	}
 	return &vlogwire.SignHeadResult{Head: resp.Head, Checkpoint: resp.Checkpoint}, nil
+}
+
+// VlogAddCosignatures stores cosignatures with the checkpoint they cover.
+func (t *Transport) VlogAddCosignatures(ctx context.Context, req *vlogwire.AddCosignaturesRequest) (*vlogwire.AddCosignaturesResult, error) {
+	ctx, svc, err := t.vlogAdmit(ctx, "VlogAddCosignatures", nilIfNil(req))
+	if err != nil {
+		return nil, err
+	}
+	resp, err := svc.AddCosignatures(ctx, &service.AddCosignaturesRequest{LogRef: t.vlogRef(req.Log), Checkpoint: req.Checkpoint})
+	if err != nil {
+		return nil, translateError(err)
+	}
+	return &vlogwire.AddCosignaturesResult{Checkpoint: resp.Checkpoint, Report: vlogwire.Report(resp.Report)}, nil
+}
+
+// VlogWatchCreate starts the node's watch of another log.
+func (t *Transport) VlogWatchCreate(ctx context.Context, req *vlogwire.WatchCreateRequest) (*vlog.Watch, error) {
+	ctx, svc, err := t.vlogAdmit(ctx, "VlogWatchCreate", nilIfNil(req))
+	if err != nil {
+		return nil, err
+	}
+	w, err := svc.CreateWatch(ctx, &service.CreateWatchRequest{Watch: req.Watch()})
+	if err != nil {
+		return nil, translateError(err)
+	}
+	return w, nil
+}
+
+// VlogWatchList lists the caller's tenant's watches.
+func (t *Transport) VlogWatchList(ctx context.Context, req *vlogwire.WatchListRequest) (*vlogwire.WatchListResult, error) {
+	ctx, svc, err := t.vlogAdmit(ctx, "VlogWatchList", nilIfNil(req))
+	if err != nil {
+		return nil, err
+	}
+	watches, err := svc.ListWatches(ctx, &service.ListWatchesRequest{})
+	if err != nil {
+		return nil, translateError(err)
+	}
+	return vlogwire.WatchList(watches), nil
+}
+
+// VlogWatchDelete ends a watch.
+func (t *Transport) VlogWatchDelete(ctx context.Context, req *vlogwire.WatchDeleteRequest) (*vlogwire.WatchDeleteResult, error) {
+	ctx, svc, err := t.vlogAdmit(ctx, "VlogWatchDelete", nilIfNil(req))
+	if err != nil {
+		return nil, err
+	}
+	if err := svc.DeleteWatch(ctx, &service.DeleteWatchRequest{Origin: req.Origin}); err != nil {
+		return nil, translateError(err)
+	}
+	return &vlogwire.WatchDeleteResult{}, nil
+}
+
+// VlogCosign cosigns a checkpoint of a watched log.
+func (t *Transport) VlogCosign(ctx context.Context, req *vlogwire.CosignRequest) (*vlogwire.CosignResult, error) {
+	ctx, svc, err := t.vlogAdmit(ctx, "VlogCosign", nilIfNil(req))
+	if err != nil {
+		return nil, err
+	}
+	resp, err := svc.Cosign(ctx, &service.CosignRequest{Checkpoint: req.Checkpoint, OldSize: req.OldSize, Consistency: req.Consistency})
+	if err != nil {
+		return nil, translateError(err)
+	}
+	return &vlogwire.CosignResult{Signatures: resp.Signatures}, nil
 }
 
 // VlogRotateKey rotates a log's head-signing key.

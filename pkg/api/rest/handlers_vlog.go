@@ -16,15 +16,21 @@ package rest
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire"
 )
 
 // The vlog handlers decode and encode the vlogwire shapes, which QUIC, MCP
 // and the SDK carry too.
+
+// tlogSizeContentType is the type of the answer to an add-checkpoint request
+// from another size than the last cosigned one (c2sp.org/tlog-witness).
+const tlogSizeContentType = "text/x.tlog.size"
 
 // logService returns the configured LogService, or writes 501 and returns
 // nil when the node serves no verifiable logs.
@@ -95,6 +101,21 @@ func vlogQueryUint(w http.ResponseWriter, r *http.Request, param string, require
 	return v, true
 }
 
+// vlogQueryBool parses the optional named query parameter, writing 400 when it
+// is malformed. An absent one is false.
+func vlogQueryBool(w http.ResponseWriter, r *http.Request, param string) (value, ok bool) {
+	raw := r.URL.Query().Get(param)
+	if raw == "" {
+		return false, true
+	}
+	v, err := strconv.ParseBool(raw)
+	if err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, &InvalidParameterError{Param: param, Err: err})
+		return false, false
+	}
+	return v, true
+}
+
 // handleVlogCreate creates a verifiable log.
 func (s *Server) handleVlogCreate(w http.ResponseWriter, r *http.Request) {
 	logSvc := s.logService(w)
@@ -113,6 +134,8 @@ func (s *Server) handleVlogCreate(w http.ResponseWriter, r *http.Request) {
 		VerifierKeys:      req.VerifierKeys,
 		AllowExpireBodies: req.AllowExpireBodies,
 		SigningKeyType:    req.SigningKeyType,
+		Cosigners:         req.Cosigners,
+		CosignThreshold:   req.CosignThreshold,
 	})
 	if err != nil {
 		s.writeVlogError(w, r, body, err)
@@ -249,13 +272,17 @@ func (s *Server) handleVlogHead(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	cosigned, ok := vlogQueryBool(w, r, "cosigned")
+	if !ok {
+		return
+	}
 	ctx := r.Context()
-	resp, err := logSvc.Head(ctx, &service.HeadRequest{LogRef: vlogRef(ctx, log)})
+	resp, err := logSvc.Head(ctx, &service.HeadRequest{LogRef: vlogRef(ctx, log), Cosigned: cosigned})
 	if err != nil {
 		s.writeVlogError(w, r, nil, err)
 		return
 	}
-	writeJSON(w, vlogwire.HeadOf(resp.Head))
+	writeJSON(w, vlogwire.HeadOf(resp.Head, resp.Report))
 }
 
 // handleVlogSignHead signs a verifiable log's current head.
@@ -276,6 +303,152 @@ func (s *Server) handleVlogSignHead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, &vlogwire.SignHeadResult{Head: resp.Head, Checkpoint: resp.Checkpoint})
+}
+
+// handleVlogAddCosignatures stores the signature lines of a log's configured
+// cosigners with the checkpoint they cover.
+func (s *Server) handleVlogAddCosignatures(w http.ResponseWriter, r *http.Request) {
+	logSvc := s.logService(w)
+	if logSvc == nil {
+		return
+	}
+	var req vlogwire.AddCosignaturesRequest
+	body, ok := s.decodeVlogBody(w, r, &req)
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	resp, err := logSvc.AddCosignatures(ctx, &service.AddCosignaturesRequest{LogRef: vlogRef(ctx, req.Log), Checkpoint: req.Checkpoint})
+	if err != nil {
+		s.writeVlogError(w, r, body, err)
+		return
+	}
+	writeJSON(w, &vlogwire.AddCosignaturesResult{Checkpoint: resp.Checkpoint, Report: vlogwire.Report(resp.Report)})
+}
+
+// handleVlogWatchCreate starts a watch of another log and makes its cosigner
+// keys.
+func (s *Server) handleVlogWatchCreate(w http.ResponseWriter, r *http.Request) {
+	logSvc := s.logService(w)
+	if logSvc == nil {
+		return
+	}
+	var req vlogwire.WatchCreateRequest
+	body, ok := s.decodeVlogBody(w, r, &req)
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	watch, err := logSvc.CreateWatch(ctx, &service.CreateWatchRequest{Watch: req.Watch()})
+	if err != nil {
+		s.writeVlogError(w, r, body, err)
+		return
+	}
+	writeJSON(w, watch)
+}
+
+// handleVlogWatchList lists the caller's tenant's watches.
+func (s *Server) handleVlogWatchList(w http.ResponseWriter, r *http.Request) {
+	logSvc := s.logService(w)
+	if logSvc == nil {
+		return
+	}
+	ctx := r.Context()
+	watches, err := logSvc.ListWatches(ctx, &service.ListWatchesRequest{})
+	if err != nil {
+		s.writeVlogError(w, r, nil, err)
+		return
+	}
+	writeJSON(w, vlogwire.WatchList(watches))
+}
+
+// handleVlogWatchDelete ends a watch.
+func (s *Server) handleVlogWatchDelete(w http.ResponseWriter, r *http.Request) {
+	logSvc := s.logService(w)
+	if logSvc == nil {
+		return
+	}
+	var req vlogwire.WatchDeleteRequest
+	body, ok := s.decodeVlogBody(w, r, &req)
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	err := logSvc.DeleteWatch(ctx, &service.DeleteWatchRequest{Origin: req.Origin})
+	if err != nil {
+		s.writeVlogError(w, r, body, err)
+		return
+	}
+	writeJSON(w, &vlogwire.WatchDeleteResult{})
+}
+
+// handleVlogCosign cosigns a checkpoint of a watched log.
+func (s *Server) handleVlogCosign(w http.ResponseWriter, r *http.Request) {
+	logSvc := s.logService(w)
+	if logSvc == nil {
+		return
+	}
+	var req vlogwire.CosignRequest
+	body, ok := s.decodeVlogBody(w, r, &req)
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	resp, err := logSvc.Cosign(ctx, &service.CosignRequest{Checkpoint: req.Checkpoint, OldSize: req.OldSize, Consistency: req.Consistency})
+	if err != nil {
+		s.writeVlogError(w, r, body, err)
+		return
+	}
+	writeJSON(w, &vlogwire.CosignResult{Signatures: resp.Signatures})
+}
+
+// handleVlogAddCheckpoint is add-checkpoint of c2sp.org/tlog-witness, over the
+// co-signer handleVlogCosign asks: it parses the body and gives each refusal the
+// status and the body that text names.
+func (s *Server) handleVlogAddCheckpoint(w http.ResponseWriter, r *http.Request) {
+	logSvc := s.logService(w)
+	if logSvc == nil {
+		return
+	}
+	body, ok := readBoundedBody(w, r, resolveMaxBodyBytes(s.maxBodyBytes))
+	if !ok {
+		return
+	}
+	oldSize, consistency, checkpoint, err := vlog.ParseAddCheckpoint(body)
+	if err != nil {
+		writeErrorJSON(w, mapHTTPError(err), err)
+		return
+	}
+	resp, err := logSvc.Cosign(r.Context(), &service.CosignRequest{Checkpoint: checkpoint, OldSize: oldSize, Consistency: consistency})
+	if err != nil {
+		s.writeAddCheckpointError(w, r, body, err)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	_, _ = w.Write(resp.Signatures)
+}
+
+// writeAddCheckpointError is writeVlogError with the two answers the witness
+// protocol gives a form of their own: the known size alone, and 422 for a
+// checkpoint that does not extend the last one.
+func (s *Server) writeAddCheckpointError(w http.ResponseWriter, r *http.Request, body []byte, err error) {
+	if stale, ok := errors.AsType[*vlog.StaleCheckpointError](err); ok {
+		w.Header().Set("Content-Type", tlogSizeContentType)
+		w.WriteHeader(http.StatusConflict)
+		_, _ = w.Write(append(strconv.AppendUint(nil, stale.Size, 10), '\n'))
+		return
+	}
+	if refused, ok := errors.AsType[*vlog.CheckpointNotExtendingError](err); ok {
+		writeCheckpointNotExtending(w, refused)
+		return
+	}
+	s.writeVlogError(w, r, body, err)
+}
+
+// writeCheckpointNotExtending answers the status add-checkpoint gives a
+// checkpoint that does not extend the last one the node cosigned.
+func writeCheckpointNotExtending(w http.ResponseWriter, refused *vlog.CheckpointNotExtendingError) {
+	writeErrorJSON(w, http.StatusUnprocessableEntity, refused)
 }
 
 // handleVlogRotateKey appends a new head key of the named type to a log's

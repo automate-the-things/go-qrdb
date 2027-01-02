@@ -262,6 +262,63 @@ qrdb --database billing sql query "SELECT * FROM kv"
 
 Absent, the server's default database (`system`) is used.
 
+## `qrdb vlog watch create` / `list` / `delete`
+
+The logs kept elsewhere that this node cosigns ([user.md](user.md), "Keep a
+verifiable log"). The verbs need `vlog:watch_manage`, which Admin holds. A watch
+belongs to the caller's tenant, so `--database` does not matter to them.
+
+| Flag | Verb | Meaning |
+|---|---|---|
+| `--origin` | `create`, `delete` | origin line of the log's checkpoints (required) |
+| `--log-key-name` | `create` | key name of the log's own signature line (required) |
+| `--log-key` | `create` | public key of the log, PKIX DER in base64 (repeatable, required) |
+| `--cosigner` | `create` | key the node cosigns with, `name=NAME[,type=ed25519\|ml-dsa-44]`, `ml-dsa-44` by default (repeatable, required) |
+
+`create` and `list` print the origin, the log's key name, the last size
+cosigned, and each cosigner as `name=NAME,type=TYPE,key=BASE64`. `delete`
+removes the watch and its keys; it is refused when the log is not watched.
+
+A watch record the node cannot read is printed as `Unreadable: RECORD`. `list`
+prints the other watches too, and then fails with the reason. `delete --origin`
+removes such a record by the log's origin or by that `RECORD`.
+
+## `qrdb vlog cosign`
+
+Sends the latest signed checkpoint of a log to its co-signers and stores the
+signature lines they return with it. The command signs no checkpoint itself:
+run `qrdb vlog sign-head` first. It needs `vlog:head`, `vlog:cosign` and
+`vlog:proof` on the log. A co-signer that is a node asks its caller for
+`vlog:cosign`.
+
+| Flag | Meaning |
+|---|---|
+| `--log` | log name (required) |
+| `--cosigner` | co-signer to ask, `url=URL[,token-file=FILE][,ca-file=FILE]` (repeatable, required) |
+
+A co-signer is a server of the C2SP `tlog-witness` protocol. `url` is its
+submission prefix, without `/add-checkpoint`; a node's is
+`https://HOST:PORT/vlog`. `ca-file` is the PEM bundle its certificate is checked
+with, in place of the system's roots. `token-file` holds a token that is sent as
+`Authorization: Bearer`, over `https` or to a loopback IP address only. The file
+must belong to the caller and be readable by no other user. The root flags
+`--ca-file`, `--cert-file` and `--key-file` are for the connection to the log's
+own server and are not used for a co-signer. A co-signer that asks for a client
+certificate therefore refuses the command; a node takes a token only when its
+embedder registers an authenticator for it.
+
+The co-signers are asked at once, each for at most 30 seconds. For each one the
+command prints the keys whose lines the log stored, or why there is none, and
+then the log's report. A co-signer that is down or refuses stops no other. The
+command fails when the checkpoint does not meet the log's threshold afterwards.
+
+```bash
+qrdb vlog sign-head --log ledger
+qrdb vlog cosign --log ledger \
+     --cosigner url=https://witness.example.com/ledger \
+     --cosigner url=https://node.example.org:8443/vlog,token-file=node.token,ca-file=node-ca.pem
+```
+
 ## Share-holder verbs (Shamir database barrier)
 
 The same verbs and flags as the tenant forms in

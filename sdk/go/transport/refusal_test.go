@@ -176,6 +176,7 @@ func TestRefusalError_vlog(t *testing.T) {
 		vlog.ReasonLogExists:        exists,
 		vlog.ReasonCheckpointExists: checkpoint,
 		vlog.ReasonExpireNotAllowed: expire,
+		vlog.ReasonStaleCheckpoint:  &vlog.StaleCheckpointError{Size: 12},
 	} {
 		if got := RefusalError(reason, want.Metadata()); !reflect.DeepEqual(got, want) {
 			t.Fatalf("RefusalError(%q) = %#v, want %#v", reason, got, want)

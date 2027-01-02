@@ -40,6 +40,7 @@ import (
 type logService struct {
 	route   *logRoute
 	signers vlog.HeadSignerProvider
+	watches *vlog.Watches
 }
 
 var _ LogService = (*logService)(nil)
@@ -59,7 +60,7 @@ func NewLogService(cfg LogServiceConfig) (LogService, error) {
 	if signers == nil {
 		signers = vlog.NewSoftwareHeadSignerProvider(&logKeyReader{route: route})
 	}
-	return &logService{route: route, signers: signers}, nil
+	return &logService{route: route, signers: signers, watches: newWatches(cfg)}, nil
 }
 
 // logKeyReader is the vlog.SigningKeyReader the software provider reads a
@@ -889,11 +890,11 @@ func (s *logService) Head(ctx context.Context, req *HeadRequest) (*HeadResponse,
 	if err != nil {
 		return nil, err
 	}
-	head, err := logRead[*vlog.Head](ctx, s.route, id, vlog.HeadRequest{ID: id})
+	head, err := logRead[*vlog.CosignedHead](ctx, s.route, id, vlog.CosignedHeadRequest{ID: id, Cosigned: req.Cosigned})
 	if err != nil {
 		return nil, err
 	}
-	return &HeadResponse{Head: *head}, nil
+	return &HeadResponse{Head: head.Head, Report: head.Report}, nil
 }
 
 // SignHead signs the log's current head with the provider's signer for the

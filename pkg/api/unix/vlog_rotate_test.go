@@ -43,11 +43,17 @@ const vlogRotateTenant = "acme"
 // RBAC, and returns a client for it and a context naming database ledger.
 func vlogClientAs(t *testing.T, svc service.LogService, roleName string) (pb.QRDBServiceClient, context.Context) {
 	t.Helper()
-	roles := authtest.BuiltInRoles(t, vlogRotateTenant)
+	return vlogClientIn(t, svc, vlogRotateTenant, roleName)
+}
+
+// vlogClientIn is vlogClientAs for a caller of tenantID.
+func vlogClientIn(t *testing.T, svc service.LogService, tenantID, roleName string) (pb.QRDBServiceClient, context.Context) {
+	t.Helper()
+	roles := authtest.BuiltInRoles(t, tenantID)
 	caller := &auth.Identity{
 		Subject:  roleName + "-caller",
-		TenantID: vlogRotateTenant,
-		Roles:    []string{role.SystemRoleID(vlogRotateTenant, roleName)},
+		TenantID: tenantID,
+		Roles:    []string{role.SystemRoleID(tenantID, roleName)},
 	}
 	fa := authtest.NewFixedAuthenticator(caller)
 	mw := authmw.New(rbac.New(roles), authmw.WithRoleResolver(roles),

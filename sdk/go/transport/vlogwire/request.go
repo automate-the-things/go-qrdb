@@ -20,19 +20,23 @@ import "github.com/jeremyhahn/go-qrdb/pkg/vlog"
 // SDK's VlogClient. Each names a log within the request's database, in the
 // caller's own tenant: no request names a tenant.
 
-// LogRequest names a log: the head and sign-head request.
+// LogRequest names a log: the sign-head request.
 type LogRequest struct {
 	Log string `json:"log"`
 }
 
 // CreateRequest creates a log. SigningKeyType is empty for a log with no
-// head-signing key.
+// head-signing key. Cosigners are the keys whose cosignatures the log accepts
+// and CosignThreshold the number of their parties that make a checkpoint
+// cosigned; a log without cosigners names neither.
 type CreateRequest struct {
 	Log               string             `json:"log"`
 	Origin            string             `json:"origin,omitempty"`
 	VerifierKeys      []string           `json:"verifier_keys,omitempty"`
 	AllowExpireBodies bool               `json:"allow_expire_bodies,omitempty"`
 	SigningKeyType    vlog.SignatureType `json:"signing_key_type,omitempty"`
+	Cosigners         []vlog.CosignerKey `json:"cosigners,omitempty"`
+	CosignThreshold   int                `json:"cosign_threshold,omitempty"`
 }
 
 // ListRequest lists the logs of the request's database.
@@ -66,6 +70,53 @@ type ConsistencyRequest struct {
 	Log   string `json:"log"`
 	Size1 uint64 `json:"size1"`
 	Size2 uint64 `json:"size2"`
+}
+
+// HeadRequest reads a log's head. Cosigned asks for the newest checkpoint that
+// meets the log's cosigner threshold in place of the latest one.
+type HeadRequest struct {
+	Log      string `json:"log"`
+	Cosigned bool   `json:"cosigned,omitempty"`
+}
+
+// AddCosignaturesRequest hands a log cosignatures of one checkpoint:
+// Checkpoint is the checkpoint's signed note with the cosigners' lines.
+type AddCosignaturesRequest struct {
+	Log        string `json:"log"`
+	Checkpoint []byte `json:"checkpoint"`
+}
+
+// WatchCreateRequest starts the node's watch of another log, named by its
+// Origin. LogKeyName and LogKeys, PKIX DER, are what the log signs its
+// checkpoints with. The node makes a key for each of Cosigners, so only their
+// Name and Type are read, ml-dsa-44 for no type.
+type WatchCreateRequest struct {
+	Origin     string               `json:"origin"`
+	LogKeyName string               `json:"log_key_name"`
+	LogKeys    [][]byte             `json:"log_keys"`
+	Cosigners  []vlog.WatchCosigner `json:"cosigners"`
+}
+
+// Watch converts the request to the watch it asks for.
+func (r WatchCreateRequest) Watch() vlog.Watch {
+	return vlog.Watch{Origin: r.Origin, LogKeyName: r.LogKeyName, LogKeys: r.LogKeys, Cosigners: r.Cosigners}
+}
+
+// WatchListRequest lists the caller's tenant's watches.
+type WatchListRequest struct{}
+
+// WatchDeleteRequest ends the watch of the log of Origin.
+type WatchDeleteRequest struct {
+	Origin string `json:"origin"`
+}
+
+// CosignRequest asks the node to cosign Checkpoint, a signed checkpoint of a
+// log it watches. OldSize is the size the caller believes the node cosigned
+// last, 0 for none, and Consistency the proof from that size.
+type CosignRequest struct {
+	Checkpoint  []byte   `json:"checkpoint"`
+	OldSize     uint64   `json:"old_size,omitempty"`
+	Consistency [][]byte `json:"consistency,omitempty"`
 }
 
 // RotateKeyRequest rotates a log's head-signing key to a new key of

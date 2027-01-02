@@ -16,8 +16,15 @@
 package main
 
 import (
+	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"io"
+	"os"
+	"strconv"
+	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -70,6 +77,84 @@ func printVlogKey(key *vlogwire.HeadKey) {
 	_, _ = fmt.Fprintf(outputWriter, "Public key:  %s\n", hex.EncodeToString(key.PublicKey))
 }
 
+// parseVlogFields reads value, NAME=VALUE pairs separated by commas, and
+// refuses a pair without "=" and a name given twice.
+func parseVlogFields(value string) (map[string]string, bool) {
+	fields := map[string]string{}
+	for part := range strings.SplitSeq(value, ",") {
+		name, v, ok := strings.Cut(part, "=")
+		if _, twice := fields[name]; !ok || twice {
+			return nil, false
+		}
+		fields[name] = v
+	}
+	return fields, true
+}
+
+// parseVlogCosigner reads a --cosigner value, name=NAME,party=PARTY,
+// type=TYPE,key=BASE64 in any order. The log service checks what the fields
+// hold; the CLI checks only that each is there once.
+func parseVlogCosigner(value string) (sdk.VlogCosignerKey, error) {
+	refused := &InvalidFlagValueError{Flag: "cosigner", Value: value, Want: "name=NAME,party=PARTY,type=ed25519|ml-dsa-44,key=BASE64"}
+	fields, ok := parseVlogFields(value)
+	if !ok {
+		return sdk.VlogCosignerKey{}, refused
+	}
+	for _, name := range []string{"name", "party", "type", "key"} {
+		if fields[name] == "" {
+			return sdk.VlogCosignerKey{}, refused
+		}
+	}
+	key, err := base64.StdEncoding.DecodeString(fields["key"])
+	if err != nil || len(fields) != 4 {
+		return sdk.VlogCosignerKey{}, refused
+	}
+	return sdk.VlogCosignerKey{Name: fields["name"], Type: sdk.HeadSignatureType(fields["type"]), Party: fields["party"], PublicKey: key}, nil
+}
+
+// parseVlogCosigners reads every --cosigner value, in order.
+func parseVlogCosigners(values []string) ([]sdk.VlogCosignerKey, error) {
+	var keys []sdk.VlogCosignerKey
+	for _, value := range values {
+		key, err := parseVlogCosigner(value)
+		if err != nil {
+			return nil, err
+		}
+		keys = append(keys, key)
+	}
+	return keys, nil
+}
+
+// printVlogReport writes which co-signers cosigned a checkpoint, and whether
+// the log's threshold is met.
+func printVlogReport(report *vlogwire.CosignReport) {
+	if report == nil {
+		return
+	}
+	_, _ = fmt.Fprintf(outputWriter, "Cosigned:        %t (threshold %d)\n", report.Cosigned, report.Threshold)
+	for _, c := range report.Cosignatures {
+		_, _ = fmt.Fprintf(outputWriter, "Cosigner:        %s at %s\n", c.Cosigner, time.Unix(int64(c.Timestamp), 0).UTC().Format(time.RFC3339))
+	}
+}
+
+// readVlogCheckpoint reads a checkpoint note from path, byte for byte. The
+// path "-" reads from stdin.
+func readVlogCheckpoint(cmd *cobra.Command, path string) ([]byte, error) {
+	var (
+		note []byte
+		err  error
+	)
+	if path == "-" {
+		note, err = io.ReadAll(cmd.InOrStdin())
+	} else {
+		note, err = os.ReadFile(path)
+	}
+	if err != nil {
+		return nil, &FileReadError{Path: path, Err: err}
+	}
+	return note, nil
+}
+
 // printVlogHashes writes a proof's hashes, one per line, in hex.
 func printVlogHashes(hashes [][]byte) {
 	for _, h := range hashes {
@@ -92,8 +177,11 @@ func newVlogCmd() *cobra.Command {
 		newVlogProveConsistencyCmd(),
 		newVlogHeadCmd(),
 		newVlogSignHeadCmd(),
+		newVlogAddCosignaturesCmd(),
+		newVlogCosignCmd(),
 		newVlogRotateKeyCmd(),
 		newVlogExpireCmd(),
+		newVlogWatchCmd(),
 	)
 	return cmd
 }
@@ -105,6 +193,8 @@ func newVlogCreateCmd() *cobra.Command {
 		verifierKeys      []string
 		allowExpireBodies bool
 		signingKeyType    string
+		cosigners         []string
+		cosignThreshold   int
 	)
 
 	cmd := &cobra.Command{
@@ -116,12 +206,18 @@ func newVlogCreateCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			cosignerKeys, err := parseVlogCosigners(cosigners)
+			if err != nil {
+				return err
+			}
 			resp, err := client.Vlog().VlogCreate(cmd.Context(), &vlogwire.CreateRequest{
 				Log:               log,
 				Origin:            origin,
 				VerifierKeys:      verifierKeys,
 				AllowExpireBodies: allowExpireBodies,
 				SigningKeyType:    keyType,
+				Cosigners:         cosignerKeys,
+				CosignThreshold:   cosignThreshold,
 			})
 			if err != nil {
 				return err
@@ -139,6 +235,8 @@ func newVlogCreateCmd() *cobra.Command {
 	cmd.Flags().StringArrayVar(&verifierKeys, "verifier-key", nil, "C2SP note verifier key a checkpoint must also verify under (repeatable)")
 	cmd.Flags().BoolVar(&allowExpireBodies, "allow-expire-bodies", false, "Allow the bodies of old entries to be expired")
 	cmd.Flags().StringVar(&signingKeyType, "signing-key-type", "", "Head-signing key type: ed25519 or ecdsa-p256-sha256 (none when empty)")
+	cmd.Flags().StringArrayVar(&cosigners, "cosigner", nil, "Co-signer key, name=NAME,party=PARTY,type=ed25519|ml-dsa-44,key=BASE64 (repeatable)")
+	cmd.Flags().IntVar(&cosignThreshold, "cosign-threshold", 0, "Parties that must cosign a checkpoint, each with every key it has")
 	_ = cmd.MarkFlagRequired("log")
 
 	return cmd
@@ -301,14 +399,17 @@ func newVlogProveConsistencyCmd() *cobra.Command {
 }
 
 func newVlogHeadCmd() *cobra.Command {
-	var log string
+	var (
+		log      string
+		cosigned bool
+	)
 
 	cmd := &cobra.Command{
 		Use:   "head",
 		Short: "Show a verifiable log's tree head and latest checkpoint",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			resp, err := client.Vlog().VlogHead(cmd.Context(), &vlogwire.LogRequest{Log: log})
+			resp, err := client.Vlog().VlogHead(cmd.Context(), &vlogwire.HeadRequest{Log: log, Cosigned: cosigned})
 			if err != nil {
 				return err
 			}
@@ -317,6 +418,7 @@ func newVlogHeadCmd() *cobra.Command {
 				_, _ = fmt.Fprintf(outputWriter, "Root:            %s\n", hex.EncodeToString(resp.Root))
 				_, _ = fmt.Fprintf(outputWriter, "Bodies from:     %d\n", resp.BodiesFrom)
 				_, _ = fmt.Fprintf(outputWriter, "Checkpoint size: %d\n", resp.CheckpointSize)
+				printVlogReport(resp.Report)
 				if len(resp.Checkpoint) > 0 {
 					_, _ = fmt.Fprintf(outputWriter, "%s", resp.Checkpoint)
 				}
@@ -325,6 +427,7 @@ func newVlogHeadCmd() *cobra.Command {
 	}
 
 	cmd.Flags().StringVar(&log, "log", "", "Log name (required)")
+	cmd.Flags().BoolVar(&cosigned, "cosigned", false, "Show the newest checkpoint that meets the cosign threshold")
 	_ = cmd.MarkFlagRequired("log")
 
 	return cmd
@@ -351,6 +454,41 @@ func newVlogSignHeadCmd() *cobra.Command {
 
 	cmd.Flags().StringVar(&log, "log", "", "Log name (required)")
 	_ = cmd.MarkFlagRequired("log")
+
+	return cmd
+}
+
+func newVlogAddCosignaturesCmd() *cobra.Command {
+	var (
+		log        string
+		checkpoint string
+	)
+
+	cmd := &cobra.Command{
+		Use:   "add-cosignatures",
+		Short: "Add co-signers' lines to a verifiable log's checkpoint",
+		Long:  "Hand in a checkpoint of the log with the cosignature lines its co-signers added, a C2SP signed note. Each line that verifies under a co-signer key of the log is stored with the checkpoint.",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			note, err := readVlogCheckpoint(cmd, checkpoint)
+			if err != nil {
+				return err
+			}
+			resp, err := client.Vlog().VlogAddCosignatures(cmd.Context(), &vlogwire.AddCosignaturesRequest{Log: log, Checkpoint: note})
+			if err != nil {
+				return err
+			}
+			return printVlogResult(resp, func() {
+				printVlogReport(&resp.Report)
+				_, _ = fmt.Fprintf(outputWriter, "%s", resp.Checkpoint)
+			})
+		},
+	}
+
+	cmd.Flags().StringVar(&log, "log", "", "Log name (required)")
+	cmd.Flags().StringVar(&checkpoint, "checkpoint", "", "File with the cosigned checkpoint, or - for stdin (required)")
+	_ = cmd.MarkFlagRequired("log")
+	_ = cmd.MarkFlagRequired("checkpoint")
 
 	return cmd
 }
@@ -410,6 +548,150 @@ func newVlogExpireCmd() *cobra.Command {
 	cmd.Flags().Uint64Var(&cutoff, "cutoff", 0, "Entries before this index lose their bodies (required)")
 	_ = cmd.MarkFlagRequired("log")
 	_ = cmd.MarkFlagRequired("cutoff")
+
+	return cmd
+}
+
+// newVlogWatchCmd groups the verbs of the logs the node cosigns for others.
+func newVlogWatchCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "watch",
+		Short: "Manage the other logs this node cosigns",
+		Long:  "Watch logs kept elsewhere, so that the node cosigns their checkpoints. The node signs a checkpoint of a watched log only when it is signed by a key of the log and extends the last one the node signed.",
+	}
+	cmd.AddCommand(
+		newVlogWatchCreateCmd(),
+		newVlogWatchListCmd(),
+		newVlogWatchDeleteCmd(),
+	)
+	return cmd
+}
+
+// parseVlogWatchCosigner reads a --cosigner value of a watch, name=NAME and
+// optionally type=TYPE: the node makes the key.
+func parseVlogWatchCosigner(value string) (sdk.VlogWatchCosigner, error) {
+	fields, ok := parseVlogFields(value)
+	c := sdk.VlogWatchCosigner{Name: fields["name"], Type: sdk.HeadSignatureType(fields["type"])}
+	delete(fields, "name")
+	delete(fields, "type")
+	if !ok || c.Name == "" || len(fields) != 0 {
+		return sdk.VlogWatchCosigner{}, &InvalidFlagValueError{Flag: "cosigner", Value: value, Want: "name=NAME[,type=ed25519|ml-dsa-44]"}
+	}
+	return c, nil
+}
+
+// printVlogWatch writes a watch. A cosigner's line has its name, type and key
+// in the form vlog create --cosigner reads.
+func printVlogWatch(w *sdk.VlogWatch) {
+	if w.Unreadable != nil {
+		_, _ = fmt.Fprintf(outputWriter, "Unreadable:   %s\n", w.Unreadable.Record)
+		return
+	}
+	last := "none"
+	if w.Signed {
+		last = strconv.FormatUint(w.Size, 10)
+	}
+	_, _ = fmt.Fprintf(outputWriter, "Origin:       %s\n", w.Origin)
+	_, _ = fmt.Fprintf(outputWriter, "Log key name: %s\n", w.LogKeyName)
+	_, _ = fmt.Fprintf(outputWriter, "Last size:    %s\n", last)
+	for _, c := range w.Cosigners {
+		_, _ = fmt.Fprintf(outputWriter, "Cosigner:     name=%s,type=%s,key=%s\n", c.Name, c.Type, base64.StdEncoding.EncodeToString(c.PublicKey))
+	}
+}
+
+func newVlogWatchCreateCmd() *cobra.Command {
+	var (
+		origin     string
+		logKeyName string
+		logKeys    []string
+		cosigners  []string
+	)
+
+	cmd := &cobra.Command{
+		Use:   "create",
+		Short: "Watch a log, and make the keys the node cosigns it with",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			req := &vlogwire.WatchCreateRequest{Origin: origin, LogKeyName: logKeyName}
+			for _, value := range logKeys {
+				key, err := base64.StdEncoding.DecodeString(value)
+				if err != nil || len(key) == 0 {
+					return &InvalidFlagValueError{Flag: "log-key", Value: value, Want: "a PKIX DER public key in base64"}
+				}
+				req.LogKeys = append(req.LogKeys, key)
+			}
+			for _, value := range cosigners {
+				c, err := parseVlogWatchCosigner(value)
+				if err != nil {
+					return err
+				}
+				req.Cosigners = append(req.Cosigners, c)
+			}
+			resp, err := client.Vlog().VlogWatchCreate(cmd.Context(), req)
+			if err != nil {
+				return err
+			}
+			return printVlogResult(resp, func() { printVlogWatch(resp) })
+		},
+	}
+
+	cmd.Flags().StringVar(&origin, "origin", "", "Origin line of the log's checkpoints (required)")
+	cmd.Flags().StringVar(&logKeyName, "log-key-name", "", "Key name of the log's own signature line (required)")
+	cmd.Flags().StringArrayVar(&logKeys, "log-key", nil, "Public key of the log, PKIX DER in base64 (repeatable, required)")
+	cmd.Flags().StringArrayVar(&cosigners, "cosigner", nil, "Key the node cosigns with, name=NAME[,type=ed25519|ml-dsa-44], ml-dsa-44 by default (repeatable, required)")
+	for _, name := range []string{"origin", "log-key-name", "log-key", "cosigner"} {
+		_ = cmd.MarkFlagRequired(name)
+	}
+
+	return cmd
+}
+
+func newVlogWatchListCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "list",
+		Short: "List the watched logs, the last size cosigned for each, and the node's keys",
+		Long:  "List the watched logs, the last size cosigned for each, and the node's keys. A watch record the node cannot read is named after the others are listed, and the command then fails; \"watch delete\" removes it.",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			resp, err := client.Vlog().VlogWatchList(cmd.Context(), &vlogwire.WatchListRequest{})
+			if err != nil {
+				return err
+			}
+			err = printVlogResult(resp, func() {
+				for i := range resp.Watches {
+					printVlogWatch(&resp.Watches[i])
+				}
+			})
+			for i := range resp.Watches {
+				if u := resp.Watches[i].Unreadable; u != nil {
+					err = errors.Join(err, u)
+				}
+			}
+			return err
+		},
+	}
+}
+
+func newVlogWatchDeleteCmd() *cobra.Command {
+	var origin string
+
+	cmd := &cobra.Command{
+		Use:   "delete",
+		Short: "Stop cosigning a log, and remove the keys made for it",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			resp, err := client.Vlog().VlogWatchDelete(cmd.Context(), &vlogwire.WatchDeleteRequest{Origin: origin})
+			if err != nil {
+				return err
+			}
+			return printVlogResult(resp, func() {
+				_, _ = fmt.Fprintf(outputWriter, "Deleted: %s\n", origin)
+			})
+		},
+	}
+
+	cmd.Flags().StringVar(&origin, "origin", "", "Origin line of the log's checkpoints, or the record \"watch list\" names as unreadable (required)")
+	_ = cmd.MarkFlagRequired("origin")
 
 	return cmd
 }

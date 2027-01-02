@@ -31,6 +31,7 @@ package embedded
 import (
 	"context"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire"
 )
@@ -669,10 +670,26 @@ func (s *forwardingScope) UpdateDocument(ctx context.Context, a1 transport.Updat
 	return err
 }
 
+func (s *forwardingScope) VlogAddCosignatures(ctx context.Context, a1 *vlogwire.AddCosignaturesRequest) (*vlogwire.AddCosignaturesResult, error) {
+	r0, err := s.Transport.VlogAddCosignatures(ctx, a1)
+	if remote, ok := s.forwardTo(ctx, err); ok {
+		return remote.VlogAddCosignatures(ctx, a1)
+	}
+	return r0, err
+}
+
 func (s *forwardingScope) VlogAppend(ctx context.Context, a1 *vlogwire.AppendRequest) (*vlogwire.AppendResult, error) {
 	r0, err := s.Transport.VlogAppend(ctx, a1)
 	if remote, ok := s.forwardTo(ctx, err); ok {
 		return remote.VlogAppend(ctx, a1)
+	}
+	return r0, err
+}
+
+func (s *forwardingScope) VlogCosign(ctx context.Context, a1 *vlogwire.CosignRequest) (*vlogwire.CosignResult, error) {
+	r0, err := s.Transport.VlogCosign(ctx, a1)
+	if remote, ok := s.forwardTo(ctx, err); ok {
+		return remote.VlogCosign(ctx, a1)
 	}
 	return r0, err
 }
@@ -701,7 +718,7 @@ func (s *forwardingScope) VlogGet(ctx context.Context, a1 *vlogwire.GetRequest) 
 	return r0, err
 }
 
-func (s *forwardingScope) VlogHead(ctx context.Context, a1 *vlogwire.LogRequest) (*vlogwire.Head, error) {
+func (s *forwardingScope) VlogHead(ctx context.Context, a1 *vlogwire.HeadRequest) (*vlogwire.Head, error) {
 	r0, err := s.Transport.VlogHead(ctx, a1)
 	if remote, ok := s.forwardTo(ctx, err); ok {
 		return remote.VlogHead(ctx, a1)
@@ -745,6 +762,30 @@ func (s *forwardingScope) VlogSignHead(ctx context.Context, a1 *vlogwire.LogRequ
 	r0, err := s.Transport.VlogSignHead(ctx, a1)
 	if remote, ok := s.forwardTo(ctx, err); ok {
 		return remote.VlogSignHead(ctx, a1)
+	}
+	return r0, err
+}
+
+func (s *forwardingScope) VlogWatchCreate(ctx context.Context, a1 *vlogwire.WatchCreateRequest) (*vlog.Watch, error) {
+	r0, err := s.Transport.VlogWatchCreate(ctx, a1)
+	if remote, ok := s.forwardTo(ctx, err); ok {
+		return remote.VlogWatchCreate(ctx, a1)
+	}
+	return r0, err
+}
+
+func (s *forwardingScope) VlogWatchDelete(ctx context.Context, a1 *vlogwire.WatchDeleteRequest) (*vlogwire.WatchDeleteResult, error) {
+	r0, err := s.Transport.VlogWatchDelete(ctx, a1)
+	if remote, ok := s.forwardTo(ctx, err); ok {
+		return remote.VlogWatchDelete(ctx, a1)
+	}
+	return r0, err
+}
+
+func (s *forwardingScope) VlogWatchList(ctx context.Context, a1 *vlogwire.WatchListRequest) (*vlogwire.WatchListResult, error) {
+	r0, err := s.Transport.VlogWatchList(ctx, a1)
+	if remote, ok := s.forwardTo(ctx, err); ok {
+		return remote.VlogWatchList(ctx, a1)
 	}
 	return r0, err
 }

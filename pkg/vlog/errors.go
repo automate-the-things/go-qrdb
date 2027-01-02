@@ -333,6 +333,97 @@ func (e *CheckpointNotExtendingError) Error() string {
 	return "vlog: checkpoint of size " + strconv.FormatUint(e.Size, 10) + " does not extend the cosigned checkpoint of size " + strconv.FormatUint(e.LastSize, 10) + ": " + e.Reason
 }
 
+// StaleCheckpointError refuses a cosign call whose old size is not the size of
+// the last checkpoint the node cosigned for the log, which Size is: 0 when it
+// has cosigned none.
+type StaleCheckpointError struct {
+	Size uint64
+}
+
+func (e *StaleCheckpointError) Error() string {
+	return "vlog: the last cosigned checkpoint has size " + strconv.FormatUint(e.Size, 10)
+}
+
+// UntrustedCheckpointError refuses to cosign a checkpoint of Origin that no
+// trusted key of the log signed.
+type UntrustedCheckpointError struct {
+	Origin string
+	Reason string
+}
+
+func (e *UntrustedCheckpointError) Error() string {
+	return "vlog: untrusted checkpoint of the log " + strconv.Quote(e.Origin) + ": " + e.Reason
+}
+
+// InvalidCosignRequestError refuses a cosign call that is malformed.
+type InvalidCosignRequestError struct {
+	Reason string
+}
+
+func (e *InvalidCosignRequestError) Error() string {
+	return "vlog: invalid cosign request: " + e.Reason
+}
+
+// InvalidWatchError refuses a watch that could cosign nothing.
+type InvalidWatchError struct {
+	Reason string
+}
+
+func (e *InvalidWatchError) Error() string { return "vlog: invalid watch: " + e.Reason }
+
+// WatchExistsError refuses a second watch of the log with Origin.
+type WatchExistsError struct {
+	Origin string
+}
+
+func (e *WatchExistsError) Error() string {
+	return "vlog: the log " + strconv.Quote(e.Origin) + " is already watched"
+}
+
+// WatchNotFoundError refuses a request for a log that is not watched.
+type WatchNotFoundError struct {
+	Origin string
+}
+
+func (e *WatchNotFoundError) Error() string {
+	return "vlog: the log " + strconv.Quote(e.Origin) + " is not watched"
+}
+
+// WatchRecordError names a watch record the node holds and cannot read. The
+// node cosigns nothing for it; it is deleted by its origin or by Record.
+type WatchRecordError struct {
+	// Origin is the watched log's origin, empty where the record does not
+	// give it.
+	Origin string `json:"origin,omitempty"`
+
+	// Record names the record: the hex SHA-256 of the origin.
+	Record string `json:"record"`
+
+	// Reason says what is wrong with it.
+	Reason string `json:"reason"`
+}
+
+func (e *WatchRecordError) Error() string {
+	name := "record " + e.Record
+	if e.Origin != "" {
+		name = strconv.Quote(e.Origin) + ", " + name
+	}
+	return "vlog: the watch of " + name + ", cannot be read: " + e.Reason
+}
+
+// WatchKeyError is returned when a node cannot cosign a watched log because it
+// has lost a key of the watch, or holds another one in its place. The
+// checkpoint is not at fault, and nothing is recorded for it.
+type WatchKeyError struct {
+	Origin   string
+	Cosigner string
+	Reason   string
+}
+
+func (e *WatchKeyError) Error() string {
+	return "vlog: the key of the cosigner " + strconv.Quote(e.Cosigner) + " of the watched log " + strconv.Quote(e.Origin) + " cannot sign: " + e.Reason
+}
+
 // CheckpointNotFoundError is returned when cosignatures are added for a tree
 // size the log holds no checkpoint of: only a checkpoint the log signed is
 // cosigned.

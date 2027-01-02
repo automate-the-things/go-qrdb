@@ -35,11 +35,15 @@ func TestForwardingScope_NamespaceAndVlogVerbsRunLocallyFirst(t *testing.T) {
 	}
 
 	calls := map[string]func() error{
+		"VlogAddCosignatures": func() error {
+			_, err := fs.VlogAddCosignatures(ctx, &vlogwire.AddCosignaturesRequest{})
+			return err
+		},
 		"VlogAppend":       func() error { _, err := fs.VlogAppend(ctx, &vlogwire.AppendRequest{}); return err },
 		"VlogCreate":       func() error { _, err := fs.VlogCreate(ctx, &vlogwire.CreateRequest{}); return err },
 		"VlogExpireBodies": func() error { _, err := fs.VlogExpireBodies(ctx, &vlogwire.ExpireRequest{}); return err },
 		"VlogGet":          func() error { _, err := fs.VlogGet(ctx, &vlogwire.GetRequest{}); return err },
-		"VlogHead":         func() error { _, err := fs.VlogHead(ctx, &vlogwire.LogRequest{}); return err },
+		"VlogHead":         func() error { _, err := fs.VlogHead(ctx, &vlogwire.HeadRequest{}); return err },
 		"VlogList":         func() error { _, err := fs.VlogList(ctx, &vlogwire.ListRequest{}); return err },
 		"VlogProveConsistency": func() error {
 			_, err := fs.VlogProveConsistency(ctx, &vlogwire.ConsistencyRequest{})
@@ -47,6 +51,10 @@ func TestForwardingScope_NamespaceAndVlogVerbsRunLocallyFirst(t *testing.T) {
 		},
 		"VlogProveInclusion": func() error { _, err := fs.VlogProveInclusion(ctx, &vlogwire.InclusionRequest{}); return err },
 		"VlogRotateKey":      func() error { _, err := fs.VlogRotateKey(ctx, &vlogwire.RotateKeyRequest{}); return err },
+		"VlogWatchCreate":    func() error { _, err := fs.VlogWatchCreate(ctx, &vlogwire.WatchCreateRequest{}); return err },
+		"VlogWatchList":      func() error { _, err := fs.VlogWatchList(ctx, &vlogwire.WatchListRequest{}); return err },
+		"VlogWatchDelete":    func() error { _, err := fs.VlogWatchDelete(ctx, &vlogwire.WatchDeleteRequest{}); return err },
+		"VlogCosign":         func() error { _, err := fs.VlogCosign(ctx, &vlogwire.CosignRequest{}); return err },
 		"VlogSignHead":       func() error { _, err := fs.VlogSignHead(ctx, &vlogwire.LogRequest{}); return err },
 	}
 	for name, call := range calls {

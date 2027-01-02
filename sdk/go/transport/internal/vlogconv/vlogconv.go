@@ -65,6 +65,8 @@ func (c Caller) Create(ctx context.Context, req *vlogwire.CreateRequest) (*vlogw
 		VerifierKeys:      req.VerifierKeys,
 		AllowExpireBodies: req.AllowExpireBodies,
 		SigningKeyType:    keyType,
+		Cosigners:         cosignersToProto(req.Cosigners),
+		CosignThreshold:   int64(req.CosignThreshold),
 	})
 	if err != nil {
 		return nil, c.MapError("VlogCreate", err)
@@ -144,21 +146,26 @@ func (c Caller) ProveConsistency(ctx context.Context, req *vlogwire.ConsistencyR
 }
 
 // Head issues VlogHead.
-func (c Caller) Head(ctx context.Context, req *vlogwire.LogRequest) (*vlogwire.Head, error) {
+func (c Caller) Head(ctx context.Context, req *vlogwire.HeadRequest) (*vlogwire.Head, error) {
 	if req == nil {
 		return nil, nilRequest("VlogHead")
 	}
-	resp, err := c.Client.VlogHead(ctx, &pb.VlogHeadRequest{Log: req.Log})
+	resp, err := c.Client.VlogHead(ctx, &pb.VlogHeadRequest{Log: req.Log, Cosigned: req.Cosigned})
 	if err != nil {
 		return nil, c.MapError("VlogHead", err)
 	}
-	return &vlogwire.Head{
+	out := &vlogwire.Head{
 		Size:           resp.GetSize(),
 		Root:           resp.GetRoot(),
 		BodiesFrom:     resp.GetBodiesFrom(),
 		Checkpoint:     resp.GetCheckpoint(),
 		CheckpointSize: resp.GetCheckpointSize(),
-	}, nil
+	}
+	if r := resp.GetReport(); r != nil {
+		report := cosignReport(r)
+		out.Report = &report
+	}
+	return out, nil
 }
 
 // SignHead issues VlogSignHead.
@@ -185,6 +192,92 @@ func (c Caller) SignHead(ctx context.Context, req *vlogwire.LogRequest) (*vlogwi
 		},
 		Checkpoint: resp.GetCheckpoint(),
 	}, nil
+}
+
+// AddCosignatures issues VlogAddCosignatures.
+func (c Caller) AddCosignatures(ctx context.Context, req *vlogwire.AddCosignaturesRequest) (*vlogwire.AddCosignaturesResult, error) {
+	if req == nil {
+		return nil, nilRequest("VlogAddCosignatures")
+	}
+	resp, err := c.Client.VlogAddCosignatures(ctx, &pb.VlogAddCosignaturesRequest{Log: req.Log, Checkpoint: req.Checkpoint})
+	if err != nil {
+		return nil, c.MapError("VlogAddCosignatures", err)
+	}
+	return &vlogwire.AddCosignaturesResult{Checkpoint: resp.GetCheckpoint(), Report: cosignReport(resp.GetReport())}, nil
+}
+
+// WatchCreate issues VlogWatchCreate.
+func (c Caller) WatchCreate(ctx context.Context, req *vlogwire.WatchCreateRequest) (*vlog.Watch, error) {
+	if req == nil {
+		return nil, nilRequest("VlogWatchCreate")
+	}
+	resp, err := c.Client.VlogWatchCreate(ctx, watchCreate(req))
+	if err != nil {
+		return nil, c.MapError("VlogWatchCreate", err)
+	}
+	w := watch(resp.GetWatch())
+	return &w, nil
+}
+
+// WatchList issues VlogWatchList.
+func (c Caller) WatchList(ctx context.Context, req *vlogwire.WatchListRequest) (*vlogwire.WatchListResult, error) {
+	if req == nil {
+		return nil, nilRequest("VlogWatchList")
+	}
+	resp, err := c.Client.VlogWatchList(ctx, &pb.VlogWatchListRequest{})
+	if err != nil {
+		return nil, c.MapError("VlogWatchList", err)
+	}
+	out := make([]vlog.Watch, len(resp.GetWatches()))
+	for i, w := range resp.GetWatches() {
+		out[i] = watch(w)
+	}
+	return vlogwire.WatchList(out), nil
+}
+
+// WatchDelete issues VlogWatchDelete.
+func (c Caller) WatchDelete(ctx context.Context, req *vlogwire.WatchDeleteRequest) (*vlogwire.WatchDeleteResult, error) {
+	if req == nil {
+		return nil, nilRequest("VlogWatchDelete")
+	}
+	_, err := c.Client.VlogWatchDelete(ctx, &pb.VlogWatchDeleteRequest{Origin: req.Origin})
+	if err != nil {
+		return nil, c.MapError("VlogWatchDelete", err)
+	}
+	return &vlogwire.WatchDeleteResult{}, nil
+}
+
+// Cosign issues VlogCosign.
+func (c Caller) Cosign(ctx context.Context, req *vlogwire.CosignRequest) (*vlogwire.CosignResult, error) {
+	if req == nil {
+		return nil, nilRequest("VlogCosign")
+	}
+	resp, err := c.Client.VlogCosign(ctx, &pb.VlogCosignRequest{Checkpoint: req.Checkpoint, OldSize: req.OldSize, Consistency: req.Consistency})
+	if err != nil {
+		return nil, c.MapError("VlogCosign", err)
+	}
+	return &vlogwire.CosignResult{Signatures: resp.GetSignatures()}, nil
+}
+
+// watchCreate converts a create request; the node makes the public keys.
+func watchCreate(req *vlogwire.WatchCreateRequest) *pb.VlogWatchCreateRequest {
+	out := &pb.VlogWatchCreateRequest{Origin: req.Origin, LogKeyName: req.LogKeyName, LogKeys: req.LogKeys}
+	for _, c := range req.Cosigners {
+		out.Cosigners = append(out.Cosigners, &pb.VlogWatchCosigner{Name: c.Name, Type: string(c.Type)})
+	}
+	return out
+}
+
+// watch converts a watch from its wire form.
+func watch(w *pb.VlogWatch) vlog.Watch {
+	out := vlog.Watch{Origin: w.GetOrigin(), LogKeyName: w.GetLogKeyName(), LogKeys: w.GetLogKeys(), Signed: w.GetSigned(), Size: w.GetSize(), Root: w.GetRoot()}
+	for _, c := range w.GetCosigners() {
+		out.Cosigners = append(out.Cosigners, vlog.WatchCosigner{Name: c.GetName(), Type: vlog.SignatureType(c.GetType()), PublicKey: c.GetPublicKey()})
+	}
+	if u := w.GetUnreadable(); u != nil {
+		out.Unreadable = &vlog.WatchRecordError{Origin: u.GetOrigin(), Record: u.GetRecord(), Reason: u.GetReason()}
+	}
+	return out
 }
 
 // RotateKey issues VlogRotateKey.
@@ -219,6 +312,31 @@ func (c Caller) ExpireBodies(ctx context.Context, req *vlogwire.ExpireRequest) (
 // server-side, as on every other transport.
 func headKey(k *pb.VlogHeadKey) vlogwire.HeadKey {
 	return vlogwire.HeadKey{Version: k.GetVersion(), PublicKey: k.GetPublicKey()}
+}
+
+// cosignersToProto converts a create request's cosigner keys.
+func cosignersToProto(keys []vlog.CosignerKey) []*pb.VlogCosignerKey {
+	var out []*pb.VlogCosignerKey
+	for _, k := range keys {
+		out = append(out, &pb.VlogCosignerKey{Name: k.Name, Type: string(k.Type), Party: k.Party, PublicKey: k.PublicKey})
+	}
+	return out
+}
+
+// cosignReport converts a protobuf cosignature report. Cosignatures is never
+// nil, as on every other transport.
+func cosignReport(r *pb.VlogCosignReport) vlogwire.CosignReport {
+	out := vlogwire.CosignReport{
+		Size:         r.GetSize(),
+		Root:         r.GetRoot(),
+		Cosignatures: make([]vlogwire.Cosignature, 0, len(r.GetCosignatures())),
+		Threshold:    int(r.GetThreshold()),
+		Cosigned:     r.GetCosigned(),
+	}
+	for _, c := range r.GetCosignatures() {
+		out.Cosignatures = append(out.Cosignatures, vlogwire.Cosignature{Cosigner: c.GetCosigner(), Timestamp: c.GetTimestamp()})
+	}
+	return out
 }
 
 // toProto maps a requested key type onto its enum, refusing one the protocol

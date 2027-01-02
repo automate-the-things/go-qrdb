@@ -485,6 +485,17 @@ var vlogRules = []rule{
 	// Another rotation applied first: the caller retries against the new key.
 	as(&vlog.KeyVersionConflictError{}, Aborted),
 	as(&vlog.HeadSignatureError{}, Internal),
+	// What a co-signing node answers about a log it is asked to cosign.
+	as(&vlog.InvalidCosignRequestError{}, InvalidArgument),
+	as(&vlog.InvalidWatchError{}, InvalidArgument),
+	as(&vlog.WatchExistsError{}, AlreadyExists),
+	as(&vlog.WatchNotFoundError{}, NotFound),
+	as(&vlog.UntrustedCheckpointError{}, PermissionDenied),
+	// The caller asks again with a proof from the size the answer names.
+	as(&vlog.StaleCheckpointError{}, Aborted),
+	as(&vlog.CheckpointNotExtendingError{}, FailedPrecondition),
+	// The node lost a key of the watch: no answer about the log or the note.
+	as(&vlog.WatchKeyError{}, Internal),
 	as(&vlog.CorruptTableError{}, DataLoss),
 	as(&vlog.NotCompiledError{}, Unimplemented),
 	as(&service.LogFeatureNotActiveError{}, Unavailable),

@@ -60,8 +60,13 @@ func calls(ctx context.Context, c transport.VlogClient, nilReq bool) map[string]
 		_, out["VlogProveConsistency"] = c.VlogProveConsistency(ctx, nil)
 		_, out["VlogHead"] = c.VlogHead(ctx, nil)
 		_, out["VlogSignHead"] = c.VlogSignHead(ctx, nil)
+		_, out["VlogAddCosignatures"] = c.VlogAddCosignatures(ctx, nil)
 		_, out["VlogRotateKey"] = c.VlogRotateKey(ctx, nil)
 		_, out["VlogExpireBodies"] = c.VlogExpireBodies(ctx, nil)
+		_, out["VlogWatchCreate"] = c.VlogWatchCreate(ctx, nil)
+		_, out["VlogWatchList"] = c.VlogWatchList(ctx, nil)
+		_, out["VlogWatchDelete"] = c.VlogWatchDelete(ctx, nil)
+		_, out["VlogCosign"] = c.VlogCosign(ctx, nil)
 		return out
 	}
 	_, out["VlogCreate"] = c.VlogCreate(ctx, &vlogwire.CreateRequest{Log: "l"})
@@ -70,9 +75,14 @@ func calls(ctx context.Context, c transport.VlogClient, nilReq bool) map[string]
 	_, out["VlogGet"] = c.VlogGet(ctx, &vlogwire.GetRequest{Log: "l"})
 	_, out["VlogProveInclusion"] = c.VlogProveInclusion(ctx, &vlogwire.InclusionRequest{Log: "l"})
 	_, out["VlogProveConsistency"] = c.VlogProveConsistency(ctx, &vlogwire.ConsistencyRequest{Log: "l"})
-	_, out["VlogHead"] = c.VlogHead(ctx, &vlogwire.LogRequest{Log: "l"})
+	_, out["VlogHead"] = c.VlogHead(ctx, &vlogwire.HeadRequest{Log: "l"})
 	_, out["VlogSignHead"] = c.VlogSignHead(ctx, &vlogwire.LogRequest{Log: "l"})
+	_, out["VlogAddCosignatures"] = c.VlogAddCosignatures(ctx, &vlogwire.AddCosignaturesRequest{Log: "l"})
 	_, out["VlogRotateKey"] = c.VlogRotateKey(ctx, &vlogwire.RotateKeyRequest{Log: "l"})
 	_, out["VlogExpireBodies"] = c.VlogExpireBodies(ctx, &vlogwire.ExpireRequest{Log: "l"})
+	_, out["VlogWatchCreate"] = c.VlogWatchCreate(ctx, &vlogwire.WatchCreateRequest{Origin: "o"})
+	_, out["VlogWatchList"] = c.VlogWatchList(ctx, &vlogwire.WatchListRequest{})
+	_, out["VlogWatchDelete"] = c.VlogWatchDelete(ctx, &vlogwire.WatchDeleteRequest{Origin: "o"})
+	_, out["VlogCosign"] = c.VlogCosign(ctx, &vlogwire.CosignRequest{Checkpoint: []byte("note")})
 	return out
 }

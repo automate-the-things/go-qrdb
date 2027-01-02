@@ -425,6 +425,7 @@ func selfScopedPermissions() []Permission {
 
 		// vlog
 		VlogAppend,
+		VlogCosign,
 		VlogCreate,
 		VlogExpire,
 		VlogGet,
@@ -432,6 +433,7 @@ func selfScopedPermissions() []Permission {
 		VlogList,
 		VlogProof,
 		VlogSignHead,
+		VlogWatchManage,
 
 		// watch
 		WatchWatch,

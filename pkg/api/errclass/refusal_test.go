@@ -165,6 +165,7 @@ func TestRefusal_vlog(t *testing.T) {
 		{&vlog.LogExistsError{ID: id}, vlog.ReasonLogExists, AlreadyExists},
 		{&vlog.CheckpointExistsError{Size: 5}, vlog.ReasonCheckpointExists, AlreadyExists},
 		{&vlog.ExpireNotAllowedError{ID: id}, vlog.ReasonExpireNotAllowed, FailedPrecondition},
+		{&vlog.StaleCheckpointError{Size: 5}, vlog.ReasonStaleCheckpoint, Aborted},
 	}
 	for _, c := range cases {
 		reason, md, ok := Refusal(&wrappedError{c.err})

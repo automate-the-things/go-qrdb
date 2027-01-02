@@ -51,6 +51,18 @@ type HeadSignerRequest = vlog.HeadSignerRequest
 // records it. (Aliases pkg/vlog.HeadKey.)
 type HeadKey = vlog.HeadKey
 
+// VlogCosignerKey is one cosigner key a log is created with, in
+// vlogwire.CreateRequest.Cosigners: its name, its type, the party that holds
+// it and the public key. (Aliases pkg/vlog.CosignerKey.)
+type VlogCosignerKey = vlog.CosignerKey
+
+// VlogWatch is one watched log as a node reports it. (Aliases pkg/vlog.Watch.)
+type VlogWatch = vlog.Watch
+
+// VlogWatchCosigner is one cosigner key a node holds for a watched log, in
+// vlogwire.WatchCreateRequest.Cosigners. (Aliases pkg/vlog.WatchCosigner.)
+type VlogWatchCosigner = vlog.WatchCosigner
+
 // VlogInvalidDescriptorError reports a log descriptor the service refuses. (Aliases pkg/vlog.InvalidDescriptorError.)
 type VlogInvalidDescriptorError = vlog.InvalidDescriptorError
 

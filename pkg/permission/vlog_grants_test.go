@@ -25,33 +25,35 @@ import "testing"
 // hold it either.
 // ---------------------------------------------------------------------------
 
-// allVlogPermissions lists the eight verifiable-log permissions.
+// allVlogPermissions lists the ten verifiable-log permissions.
 func allVlogPermissions() []Permission {
 	return []Permission{
 		VlogCreate, VlogList, VlogAppend, VlogGet,
-		VlogProof, VlogHead, VlogExpire, VlogSignHead,
+		VlogProof, VlogHead, VlogExpire, VlogSignHead, VlogCosign, VlogWatchManage,
 	}
 }
 
 // vlogGrants is the design's Authorization table: role to the vlog:*
 // permissions it holds. A role absent from the table holds none.
 var vlogGrants = map[string][]Permission{
-	RoleAdmin:    {VlogCreate, VlogExpire, VlogList, VlogAppend, VlogGet, VlogProof, VlogHead},
-	RoleOperator: {VlogSignHead, VlogList, VlogAppend, VlogGet, VlogProof, VlogHead},
+	RoleAdmin:    {VlogCreate, VlogExpire, VlogCosign, VlogWatchManage, VlogList, VlogAppend, VlogGet, VlogProof, VlogHead},
+	RoleOperator: {VlogSignHead, VlogCosign, VlogList, VlogAppend, VlogGet, VlogProof, VlogHead},
 	RoleUser:     {VlogList, VlogAppend, VlogGet, VlogProof, VlogHead},
 	RoleAuditor:  {VlogList, VlogGet, VlogProof, VlogHead},
 }
 
 func TestVlogPermissions_Strings(t *testing.T) {
 	want := map[Permission]string{
-		VlogCreate:   "vlog:create",
-		VlogList:     "vlog:list",
-		VlogAppend:   "vlog:append",
-		VlogGet:      "vlog:get",
-		VlogProof:    "vlog:proof",
-		VlogHead:     "vlog:head",
-		VlogExpire:   "vlog:expire",
-		VlogSignHead: "vlog:sign_head",
+		VlogCreate:      "vlog:create",
+		VlogList:        "vlog:list",
+		VlogAppend:      "vlog:append",
+		VlogGet:         "vlog:get",
+		VlogProof:       "vlog:proof",
+		VlogHead:        "vlog:head",
+		VlogExpire:      "vlog:expire",
+		VlogSignHead:    "vlog:sign_head",
+		VlogCosign:      "vlog:cosign",
+		VlogWatchManage: "vlog:watch_manage",
 	}
 	for p, s := range want {
 		if string(p) != s {
