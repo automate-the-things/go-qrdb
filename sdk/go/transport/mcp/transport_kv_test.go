@@ -96,7 +96,7 @@ func TestScan_EmptyResult(t *testing.T) {
 
 func TestScan_ServiceError(t *testing.T) {
 	kvSvc := newMockKVService()
-	kvSvc.scanErr = errors.New("scan failed")
+	kvSvc.ScanErr = errors.New("scan failed")
 	tr, cleanup := connectInProcess(t, kvSvc, newMockAdminService())
 	defer cleanup()
 

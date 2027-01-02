@@ -189,7 +189,7 @@ func newAdminMemberAddCmd() *cobra.Command {
 
 	cmd.Flags().Uint64Var(&shardID, "shard-id", 0, "Shard ID")
 	cmd.Flags().Uint64Var(&replicaID, "replica-id", 0, "Replica ID")
-	cmd.Flags().StringVar(&identity, "identity", "", "Raft member identity (spki:<hex>, from qrdbd node-identity --cert); required for a node no committed membership names")
+	cmd.Flags().StringVar(&identity, "identity", "", "Raft member identity (spki:<hex>, from qrdbd node-identity --cert); required for a node that neither a committed membership nor a cluster join record names")
 	_ = cmd.MarkFlagRequired("shard-id")
 	_ = cmd.MarkFlagRequired("replica-id")
 
@@ -236,7 +236,7 @@ func newAdminMemberAddObserverCmd() *cobra.Command {
 
 	cmd.Flags().Uint64Var(&shardID, "shard-id", 0, "Shard ID")
 	cmd.Flags().Uint64Var(&replicaID, "replica-id", 0, "Replica ID")
-	cmd.Flags().StringVar(&identity, "identity", "", "Raft member identity (spki:<hex>, from qrdbd node-identity --cert); required for a node no committed membership names")
+	cmd.Flags().StringVar(&identity, "identity", "", "Raft member identity (spki:<hex>, from qrdbd node-identity --cert); required for a node that neither a committed membership nor a cluster join record names")
 	_ = cmd.MarkFlagRequired("shard-id")
 	_ = cmd.MarkFlagRequired("replica-id")
 
