@@ -230,8 +230,11 @@ func sameDatabase(a, b *Database) bool {
 // update stands in the catalog whatever comes of it here, so every failure is a
 // *SettingsNotAppliedError. It wraps ctx's error when the turn has not ended
 // when ctx does -- it still comes -- a *NotFoundError when the turn found db
-// gone from this node, or another database under its name, and otherwise what
-// the observer returned. What it returned for another database is not db's.
+// gone from this node, or another database under its name, or when the catalog
+// has no record of db's incarnation by then, and otherwise what the observer
+// returned. What it returned for another database is not db's. The catalog is
+// read because this node may not have followed another node's drop yet, and a
+// record that cannot be read is a failure too.
 func (m *Manager) applyEtcd(ctx context.Context, db *Database) error {
 	turn, _ := m.takeEtcdTurn(db.TenantID(), db.Name())
 	if !turn.wait(ctx) {
@@ -242,10 +245,30 @@ func (m *Manager) applyEtcd(ctx context.Context, db *Database) error {
 		return notApplied(db, turn.err)
 	case !sameDatabase(turn.db, db):
 		return notApplied(db, &NotFoundError{Name: db.Name()})
+	}
+	current, err := m.recorded(ctx, db)
+	switch {
+	case err == nil && !current:
+		return notApplied(db, &NotFoundError{Name: db.Name()})
 	case turn.err != nil:
 		return notApplied(db, turn.err)
+	case err != nil:
+		return notApplied(db, err)
 	}
 	return nil
+}
+
+// recorded reports whether the catalog holds a record of db's incarnation. The
+// read ends with ctx, and after catalogTimeout at the latest.
+func (m *Manager) recorded(ctx context.Context, db *Database) (bool, error) {
+	cat, err := m.catalog("update database")
+	if err != nil {
+		return false, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, catalogTimeout)
+	defer cancel()
+	_, current, err := readCurrent(ctx, cat, keyFor(db.TenantID(), db.Name()), db)
+	return current, err
 }
 
 // notifyEtcd calls the registered EtcdObserver, if any, with cfg and returns

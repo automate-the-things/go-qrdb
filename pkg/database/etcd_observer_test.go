@@ -241,6 +241,82 @@ func TestUpdateEtcd_DatabaseGoneBeforeItsTurn(t *testing.T) {
 	}
 }
 
+// TestUpdateEtcd_RecordChangedBeforeItsTurn: another node drops the database,
+// or drops it and creates it anew, after a queued update was read back, and
+// this node has not followed the catalog when the turn runs. The update is not
+// acknowledged, whether it turns etcd off or moves it, and neither is one whose
+// record cannot be read by then.
+func TestUpdateEtcd_RecordChangedBeforeItsTurn(t *testing.T) {
+	drop := func(t *testing.T, b *Manager) {
+		t.Helper()
+		if err := b.DropForTenant(tenantContext(settingsOrderTenant), settingsOrderDB); err != nil {
+			t.Fatalf("DropForTenant on node b: %v", err)
+		}
+	}
+	notFound := func(err error) bool {
+		var gone *NotFoundError
+		return errors.As(err, &gone) && gone.Name == settingsOrderDB
+	}
+	changes := map[string]struct {
+		change func(t *testing.T, b *Manager, cat *updateHookCatalog)
+		want   func(error) bool
+	}{
+		"dropped": {
+			change: func(t *testing.T, b *Manager, _ *updateHookCatalog) { drop(t, b) },
+			want:   notFound,
+		},
+		"created anew": {
+			change: func(t *testing.T, b *Manager, _ *updateHookCatalog) {
+				drop(t, b)
+				// As on every node that serves, so the successor has an
+				// incarnation of its own.
+				b.SetKeyspaceReclaimer(&spyReclaimer{})
+				b.SetShardIDClaimer(testShardClaimer(t))
+				cfg := validMemoryConfig(settingsOrderDB)
+				cfg.Backend = BackendRaft
+				cfg.Protocol = ProtocolConfig{Etcd: settingsOrderEtcd()}
+				if _, err := b.CreateForTenant(tenantContext(settingsOrderTenant), cfg); err != nil {
+					t.Fatalf("CreateForTenant on node b: %v", err)
+				}
+			},
+			want: notFound,
+		},
+		"not readable": {
+			change: func(_ *testing.T, _ *Manager, cat *updateHookCatalog) { cat.getErr = catalogGetFailedError{} },
+			want:   func(err error) bool { return errors.Is(err, catalogGetFailedError{}) },
+		},
+	}
+	settings := map[string]*EtcdConfig{
+		"disabled": {},
+		"moved":    {Enabled: true, ListenAddr: "127.0.0.1:2380"},
+	}
+	for name, tc := range changes {
+		for setting, etcd := range settings {
+			t.Run(name+"/"+setting, func(t *testing.T) {
+				a, b, cat := newSettingsOrderNodes(t)
+				finish := startBlockedFollow(t, a, b, newBlockingObserver(), settingsOrderEtcd())
+				defer finish()
+				held, _ := a.Local(settingsOrderDB, settingsOrderTenant)
+
+				updated := make(chan error, 1)
+				go func() { updated <- a.UpdateEtcd(settingsOrderDB, etcd) }()
+				eventually(t, "the update asks for a turn", func() bool { return etcdTurnAsked(a) })
+				tc.change(t, b, cat)
+				finish()
+
+				err := within(t, "UpdateEtcd", updated)
+				var notApplied *SettingsNotAppliedError
+				if !errors.As(err, &notApplied) || !tc.want(err) {
+					t.Errorf("UpdateEtcd = %v, want *SettingsNotAppliedError for the record", err)
+				}
+				if db, ok := a.Local(settingsOrderDB, settingsOrderTenant); !ok || db != held {
+					t.Error("node a followed the catalog, want the update to find the change itself")
+				}
+			})
+		}
+	}
+}
+
 // TestSameDatabase: a database opened again is the one it was, by its
 // incarnation; two without one are told apart by their entries.
 func TestSameDatabase(t *testing.T) {
