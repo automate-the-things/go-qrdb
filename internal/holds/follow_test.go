@@ -230,3 +230,45 @@ func TestFollow_StandingHoldsNotListedAtFirst(t *testing.T) {
 	requireClosed(t, done)
 	requireEnded(t, l)
 }
+
+// lateAnswers opens watches of which the first, the answers', delivers nothing.
+type lateAnswers struct {
+	holds.PrefixWatcher
+	opened atomic.Int64
+}
+
+func (w *lateAnswers) WatchPrefix(ctx context.Context, prefix string, opts ...watch.WatchOption) (watch.Watcher, error) {
+	got, err := w.PrefixWatcher.WatchPrefix(ctx, prefix, opts...)
+	if err == nil && w.opened.Add(1) == 1 {
+		return silentWatcher{got}, nil
+	}
+	return got, err
+}
+
+type silentWatcher struct{ watch.Watcher }
+
+func (silentWatcher) Events() <-chan watch.WatchResponse { return nil }
+
+// A listener that has the event of a change gets the answer that holds it, also
+// when the cache has not read its own watch yet.
+func TestFollow_AnswerChangesBeforeTheEvent(t *testing.T) {
+	m := newMember(t)
+	s := serviceOver(t, m)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	done, err := holds.Follow(ctx, s, &lateAnswers{PrefixWatcher: m.hub}, noRecovery)
+	if err != nil {
+		t.Fatalf("Follow: %v", err)
+	}
+	l := s.Listen()
+	acme := hold("acme", "billing")
+	requireHeldBy(t, s, "acme")
+	change(t, s, holds.ChangePlaced, acme, "unpaid")
+	requireEvents(t, l, placed(acme))
+	requireHeldBy(t, s, "acme", "billing")
+	change(t, s, holds.ChangeLifted, acme, "")
+	requireEvents(t, l, lifted(acme))
+	requireHeldBy(t, s, "acme")
+	cancel()
+	requireClosed(t, done)
+}

@@ -282,6 +282,11 @@ func (v *View) invalidate(ev *watch.Event) {
 		v.invalidateAll()
 		return
 	}
+	v.drop(id)
+}
+
+// drop drops the answer for the target of id.
+func (v *View) drop(id ID) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	v.generation++
