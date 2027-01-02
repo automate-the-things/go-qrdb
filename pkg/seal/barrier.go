@@ -565,6 +565,11 @@ func (b *StorageBarrier) initializeWithStrategy(ctx context.Context, strategy Se
 	if b.rolledBack.Load() {
 		return ErrRestartRequired
 	}
+	if err := b.clearLeftoverVolumeKeyRecords(ctx); err != nil {
+		emitAudit(b.config.AuditLogger, "initialize", "barrier", b.config.RootKeyPath,
+			"deny", map[string]string{"error": err.Error(), "strategy": string(strategy.ID())})
+		return err
+	}
 	// Delegate initialization to the EpochBarrier. It generates the root
 	// key, derives the initial DEK, and seals the root key via the strategy.
 	if err := b.barrier.Initialize(ctx, strategy, creds); err != nil {
