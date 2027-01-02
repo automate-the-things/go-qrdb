@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package lifecycle
 
@@ -28,7 +27,9 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/clock/clocktest"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/engine"
+	"github.com/jeremyhahn/go-qrdb/pkg/placement"
 	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
+	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
@@ -130,6 +131,47 @@ func TestNewReplicaAdmission_DecidesByTheStoredPolicy(t *testing.T) {
 
 // requireAdmissionReason fails unless err refuses for want, or is nil when
 // want is empty.
+// TestPlacementStore_ReleasedPolicyRecordPlacesARecreatedTenant: deleting a
+// tenant leaves its policy record empty, and a tenant created again under the
+// same id has no policy: its replicas are placed, and its home is not sized by
+// one, on every state machine a node can run.
+func TestPlacementStore_ReleasedPolicyRecordPlacesARecreatedTenant(t *testing.T) {
+	ctx := context.Background()
+	for _, c := range smCells(t) {
+		t.Run(c.name, func(t *testing.T) {
+			p := planesOver(t, c.open(t, 1))
+			n := &Node{KV: p.kv, BarrierInit: newBarrierInit(p.kv, clocktest.NewAt(platformNow))}
+			admission := newReplicaAdmission(n, Infra{Host: identityHost{}})
+			key := admission.RecordKey("acme")
+			if err := p.kv.Put(ctx, key, []byte("signed")); err != nil {
+				t.Fatalf("Put: %v", err)
+			}
+			records := server.NewBarrierInitKV(p.kv)
+			if err := (tenantRecordReclaimer{kv: records}).release(ctx, key); err != nil {
+				t.Fatalf("release: %v", err)
+			}
+			if raw, found, err := records.Get(ctx, key); err != nil || !found || len(raw) != 0 {
+				t.Fatalf("released record = (%q, %v, %v), want it present and empty", raw, found, err)
+			}
+			store, err := placement.NewStore(p.guarded, placement.WithReplicaAdmission(admission))
+			if err != nil {
+				t.Fatalf("NewStore: %v", err)
+			}
+
+			if has, err := store.HasAdmissionRecord(ctx, "acme"); err != nil || has {
+				t.Errorf("HasAdmissionRecord = (%v, %v), want (false, nil)", has, err)
+			}
+			claimed, _, err := store.ClaimPlacement(ctx, &placement.Placement{
+				TenantID: "acme", Database: "orders", ShardID: 1001,
+				Replicas: []placement.Replica{{ReplicaID: 1, RaftAddr: "self:1", State: placement.ReplicaStateActive}},
+			})
+			if err != nil || !claimed {
+				t.Fatalf("ClaimPlacement = (%v, %v), want the re-created tenant placed", claimed, err)
+			}
+		})
+	}
+}
+
 func requireAdmissionReason(t *testing.T, err error, want placementpolicy.RefusalReason) {
 	t.Helper()
 	if want == "" {

@@ -1210,6 +1210,11 @@ func withCryptoInfra(infra lifecycle.Infra, cfg *qrdbconfig.Config, serverOpts [
 	// here rather than to server.New, which would be too late.
 	infra.CertKeyProviderFactory = crypto.CertKeyProviderFactory
 	infra.CertProvider = crypto.CertProvider
+	// The seams a tenant's placement policy is evaluated with. Every service
+	// graph gets them here: one built without them would place a tenant on a
+	// node the composer's appraisal refuses.
+	infra.NodeAttributeSource = crypto.NodeAttributeSource
+	infra.NodeAdmission = crypto.NodeAdmission
 	// The holder events (and the backup plaintext-override audit) recorded
 	// before they take effect follow the node's one audit failure posture.
 	// The sealed window's graph is built before the authorization
