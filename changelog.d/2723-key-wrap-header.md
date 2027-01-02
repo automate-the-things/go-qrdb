@@ -1,0 +1,3 @@
+Changed:
+
+- **A key wrapped by the built-in `software` provider names its cipher (#2723).** The wrapped key starts with an authenticated algorithm header, and unwrapping builds the cipher from that header. Nothing is migrated: a tenant data encryption key, an encrypted backup or a tenant export bundle whose key an earlier build wrapped with this provider is refused with a typed error. On a clustered node the provider wraps only once every member has the cluster feature `key-wrap-algorithm-header`; until then an operation that wraps a key, such as creating a tenant key, an encrypted backup or a tenant export, is refused as unavailable. A standalone node has no such wait. A clustered node that could not open its key directory tries again at the next call, with no restart.

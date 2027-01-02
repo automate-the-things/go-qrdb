@@ -100,11 +100,32 @@ and unwraps with an operator-supplied 32-byte key read from a key FILE (never
 from a flag value or an environment variable — see
 [Key hygiene](#key-hygiene-the-key-never-rides-in-a-flag-value) below), using
 AES-256-GCM from the Go standard library (`crypto/aes` + `crypto/cipher`,
-both FIPS-capable): a fresh random 96-bit nonce per `Wrap` call, prepended to
-the ciphertext, with no additional authenticated data of its own — callers
-that need AAD (backup does) supply it at the DEK-encrypts-the-payload layer,
-one level up, not here. No hand-rolled cryptography anywhere in this
-package.
+both FIPS-capable): a fresh random 96-bit nonce per `Wrap` call. The wrapped
+key starts with the [algorithm header](../at-rest-algorithm-parameters/engineering.md#stored-form)
+that names the cipher: `header || nonce || ciphertext || tag`. The header's
+bytes are the additional authenticated data, and `Unwrap` builds the cipher
+from the header it reads. Callers that need AAD of their own (backup does)
+supply it at the DEK-encrypts-the-payload layer, one level up, not here. No
+hand-rolled cryptography anywhere in this package.
+
+A member of an older release cannot read this form, so on a clustered node
+`pkg/server/lifecycle` refuses `SoftwareProvider.Wrap` with
+`*feature.NotActiveError` until the cluster feature
+`key-wrap-algorithm-header` is active on every member. `Unwrap` is never held
+back. The check goes by the provider ID: it covers whatever a registry a
+composer supplies resolves `software` to, a provider around `SoftwareProvider`
+included, and a provider that reports that ID under another one. Every other
+provider is not affected.
+
+Two cases are outside the check:
+
+- A provider of a composer's own that wraps through a `SoftwareProvider` inside
+  it, and is registered under an ID of its own and reports that ID, is not
+  recognised and wraps at any time. The composer holds it back until every
+  member can read the header.
+- A standalone node gates nothing: it wraps with the header from the start.
+  Once such a node joins a cluster, only members of a release that reads the
+  header can unwrap the keys it wrapped before.
 
 ```go
 package keywrap
