@@ -1777,11 +1777,11 @@ export class RestClient implements Client {
                 const tags = req.tags && req.tags.length > 0
                     ? req.tags.map((t) => `${t.key}=${t.value}`).join(',')
                     : undefined;
-                // A server of wire version 3 reads an end of 0 or less, and a
-                // start below 0, as no bound: it would delete points outside
-                // the range. It takes digits only, so it refuses a bound that
-                // is sent with its unit.
-                const exact = (req.startNs !== undefined && req.startNs < 0)
+                // A server of wire version 3 reads a bound of 0 or less as no
+                // bound: it would delete points outside the range. It takes
+                // digits only, so it refuses a bound that is sent with its
+                // unit.
+                const exact = (req.startNs !== undefined && req.startNs <= 0)
                     || (req.endNs !== undefined && req.endNs <= 0);
                 const bound = (ns?: number): string | number | undefined =>
                     exact && ns !== undefined ? `${ns}ns` : ns;

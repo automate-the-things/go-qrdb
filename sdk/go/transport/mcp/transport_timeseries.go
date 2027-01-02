@@ -437,10 +437,11 @@ func (t *Transport) TSDeleteSeries(ctx context.Context, req *transport.TSDeleteR
 		return nil, &transport.ClosedError{}
 	}
 
-	// A server that reads a bound in 1970 or before as no bound does not know
-	// "series", and refuses a delete without "metric".
+	// A server that reads a bound in 1970 or before as no bound, and every bound
+	// through a float64, does not know "series", and refuses a delete without
+	// "metric".
 	name := "metric"
-	if tsrange.NeedsExactBounds(req.StartNs, req.EndNs) {
+	if tsrange.NeedsExactNumbers(req.StartNs, req.EndNs) {
 		name = "series"
 	}
 	args := map[string]any{
