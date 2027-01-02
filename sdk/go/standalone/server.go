@@ -551,8 +551,15 @@ func NewServer(ctx context.Context, config *ServerConfig) (*Server, error) {
 		return nil, err
 	}
 
-	// Create local backend (implements service.Host).
-	srv.localBackend = backend.NewLocalBackend(sm)
+	// Create local backend (implements service.Host). Over a data directory it
+	// commits each data feature to the directory's activation ledger before
+	// the feature's first write, whatever the backend, since the start above
+	// checks the ledger of any directory it is given.
+	if config.DataDir == "" {
+		srv.localBackend = backend.NewLocalBackend(sm)
+	} else {
+		srv.localBackend = backend.NewLocalBackendWithLedger(sm, featuregate.NewDataLedger(config.DataDir))
+	}
 
 	// Create core services. These are UN-namespaced: no composite (tenant,
 	// db) prefix sits in front of them the way pkg/server's registry
@@ -601,6 +608,8 @@ func NewServer(ctx context.Context, config *ServerConfig) (*Server, error) {
 		embedded.WithLockService(lockSvc),
 		embedded.WithIndexService(indexSvc),
 		embedded.WithTimeSeriesService(tsSvc),
+		// Refuses every verb on this single-node host, naming the remedy.
+		embedded.WithRebalanceService(service.NewRebalanceService(host)),
 		// The client's watches are an application's: each holds a
 		// watch.max_watchers slot. The lock service's own watches, opened
 		// on watchSvc directly, do not.
