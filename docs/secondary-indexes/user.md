@@ -235,6 +235,10 @@ With it, `ConversationID = ? AND Timestamp > ?` uses one index instead of
 one index plus a post-filter, when `Timestamp` is a string. The planner does not
 use a compound index with a numeric member.
 
+Only the in-process store `sdk.NewEmbeddedKVStore` builds compound indexes. On
+every other store the same query gives the same answer through a single-field
+index or a full scan, so tag the leading field as well.
+
 ## Query your entities with SQL
 
 A DAO built in the same process as the SQL provider, such as on an embedded
@@ -318,9 +322,6 @@ as well if you filter on it alone.
 **`A = ? AND C = ?` is still slow with an index on `(A, B, C)`.** There is a gap
 at `B`, so the compound index is not used at all. Add an index on `(A, C)`, or
 tag `A` or `C`.
-
-**An `IN` filter on an indexed field returns nothing.** The planner sends `IN`
-to the index without its list of values. Run one `=` query per value instead.
 
 **A query on an indexed time field is still slow.** A `time.Time` field is not
 served from its index: the index holds the time as text, which is not in time
