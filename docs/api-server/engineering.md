@@ -459,10 +459,12 @@ transport.
 
 Everything else carries a permission.
 
-On gRPC, Unix and REST a module's own public method is throttled by caller
-address too: under the rate-limit rule that names the method, and under any
-rule on the permission its proto option declares. gRPC and Unix take the public
-methods from `GRPCPublicMethodLister`. Every unnamed Unix socket client reports the same address, so they share one bucket.
+A module's own public method is throttled by caller address too, on every
+transport, under the rate-limit rule that names the method
+([Request admission](#request-admission)). On gRPC, Unix and REST it is also
+throttled under any rule on the permission its proto option declares. gRPC and
+Unix take the public methods from `GRPCPublicMethodLister`. Every unnamed Unix
+socket client reports the same address, so they share one bucket.
 
 **The SDK connects without a credential.** Every Go SDK network transport's
 `Connect` confirms the connection with a Health call. Health is public, so a
@@ -547,6 +549,56 @@ admin credential, the tools that gate admits are listed as well.
 | gRPC | HTTP/2 |
 | QUIC | method/frame dispatch — module unary RPCs are reached via the projection of `RegisterGRPC` (and `RegisterQUIC`) |
 | MCP | Model Context Protocol tools |
+
+### Request admission
+
+Every listener hands a call to one decision, `AuthMiddleware.Admit`
+(`pkg/auth/middleware`), which holds the order of refusals: no identity, no
+declared permission, throttled, denied. An adapter only translates its request
+into a `Call`:
+
+| Transport | Adapter |
+|---|---|
+| gRPC, Unix | `UnaryInterceptorOn`, `StreamInterceptorOn` |
+| REST | `RESTMiddleware`; `Admit` for a built-in public route |
+| QUIC | `AuthorizeQUIC`; `Admit` for a public method |
+| MCP | `AuthorizeMCP` |
+
+A module's method has one name on all of them, its full gRPC method name. A
+rate-limit rule on that name (`ratelimit.Registry.RegisterMethod`, given to the
+middleware with `WithRateLimitPolicies`) therefore throttles the method the
+same way on every transport:
+
+- Each caller has one bucket per ruled method. A call over REST and a call over
+  gRPC draw on the same one. The caller is its tenant and subject, or its
+  source address for a public method.
+- The rule adds to a rule on the method's permission: a call must pass both.
+- A stream is one call, admitted when it opens.
+- A throttled call never reaches the module's handler. It leaves one denied
+  audit record, whose metadata names the `method` and the `transport`.
+
+Each transport answers a throttled call in its own terms:
+
+| Transport | Answer |
+|---|---|
+| gRPC, Unix | `RESOURCE_EXHAUSTED` |
+| REST | `429` with `Retry-After` |
+| QUIC | `StatusResourceExhausted` |
+| MCP | a tool error with code `RESOURCE_EXHAUSTED` and `retry_after_seconds` |
+
+A rule that no call would be charged to stops the node before any listener
+opens:
+
+| Rule | Refusal |
+|---|---|
+| names a method no module serves | `ratelimit.UnknownMethodError` |
+| names a built-in operation, which has other names on REST, QUIC and MCP | `ratelimit.BuiltinMethodRuleError`, naming the permission to rule on instead |
+| any, with authentication disabled or no rate limiter on the middleware | `ratelimit.UnenforcedMethodRuleError`, naming no transport |
+
+`TestTransports_CallOnlyAdmit` (`pkg/api`) fails when a transport package uses
+the rate limiter or the authorizer itself, and
+`TestModuleRequestPolicy_OneRuleSameOnEveryTransport` (`pkg/server`) runs one
+rule over all five listeners of a node.
 
 ### gRPC-Web
 
