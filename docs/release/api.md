@@ -47,6 +47,13 @@ section, the commits since the previous release tag), then attaches the
 everything before them is read-only re-verification of the tags already
 published.
 
+One Go function belongs to this feature: `release.BuildTags() []string`, in
+`github.com/jeremyhahn/go-qrdb/pkg/release`, returns the build tags of the
+running binary, sorted and each once. It reads the binary's own build
+information and is empty when the binary was built without tags or carries no
+build information. `qrdbd version` prints it. The SDK (`sdk/go`) does not
+re-export it.
+
 What a consumer sees is the published result: three Go module versions at one
 commit, plus a release object carrying that version's notes, its binaries
 and its image, as described in [architecture.md](architecture.md).

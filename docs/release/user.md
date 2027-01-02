@@ -214,6 +214,19 @@ go version -m qrdbd-<v>-linux-arm64 # build settings: GOARCH=arm64, CGO_ENABLED=
 ./qrdbd-<v>-linux-arm64 version     # version and commit match the release tag
 ```
 
+`qrdbd version` also prints the build tags of the binary, sorted, on its last
+line. The list comes from the record Go keeps in the binary, the one
+`go version -m` shows as `-tags`:
+
+```
+QuicRaft DB v<v>
+  commit: <commit>
+  built:  <build date>
+  tags:   codec_json raft ...
+```
+
+A binary built without tags prints `  tags:   none`.
+
 In a checkout, `make release-smoke PLATFORM=<host platform>` runs the same
 `version` check over every artifact of that platform in `dist/`, the FIPS
 ones under `GODEBUG=fips140=only`.

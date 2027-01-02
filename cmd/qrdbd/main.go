@@ -18,6 +18,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -80,6 +81,9 @@ func newRootCmd() *cobra.Command {
 	return rootCmd
 }
 
+// buildTags is release.BuildTags, replaced by tests.
+var buildTags = release.BuildTags
+
 func newVersionCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "version",
@@ -88,6 +92,11 @@ func newVersionCmd() *cobra.Command {
 			fmt.Printf("QuicRaft DB v%s\n", release.Version())
 			fmt.Printf("  commit: %s\n", gitCommit)
 			fmt.Printf("  built:  %s\n", buildDate)
+			tags := strings.Join(buildTags(), " ")
+			if tags == "" {
+				tags = "none"
+			}
+			fmt.Printf("  tags:   %s\n", tags)
 		},
 	}
 }
