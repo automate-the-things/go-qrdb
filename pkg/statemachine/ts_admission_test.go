@@ -157,6 +157,43 @@ func TestTSDelete_ExactlyTheEpoch(t *testing.T) {
 	}
 }
 
+// TestTSDelete_UnmarkedZeroIsNoBound replays commands committed before the
+// marker. A 0 in one of them is a bound the command does not name, so it is
+// not compared with the other one: every such command reaches the store, and
+// only a range with two bounds can be reversed.
+func TestTSDelete_UnmarkedZeroIsNoBound(t *testing.T) {
+	held := &heldTSStore{mockTimeSeriesStore: &mockTimeSeriesStore{}}
+	for _, tc := range []struct {
+		name       string
+		start, end int64
+		left       []int64
+		refused    bool
+	}{
+		{name: "no start, end before 1970", end: -2, left: []int64{-1, 0, 1, 2}},
+		{name: "no start", end: 1, left: []int64{2}},
+		{name: "no end", start: 1, left: []int64{-3, -2, -1, 0}},
+		{name: "no end, start before 1970", start: -1, left: []int64{-3, -2}},
+		{name: "no bounds"},
+		{name: "both", start: -2, end: 1, left: []int64{-3, 2}},
+		{name: "both, reversed", start: 1, end: -2, left: []int64{-3, -2, -1, 0, 1, 2}, refused: true},
+	} {
+		cmd := mustEncode(protocol.EncodeTSDeleteSeries("cpu", tc.start, tc.end, nil))
+		for name, apply := range tsDeleteMachines(t, held) {
+			held.held = []int64{-3, -2, -1, 0, 1, 2}
+			res, err := apply(cmd)
+			if err != nil {
+				t.Fatalf("%s: %s: Update error %v, want an answer", name, tc.name, err)
+			}
+			if _, _, ok := protocol.DecodeAppErrorKind(res.Data); ok != tc.refused {
+				t.Errorf("%s: %s: result %q, want a refusal = %v", name, tc.name, res.Data, tc.refused)
+			}
+			if !slices.Equal(held.held, tc.left) {
+				t.Errorf("%s: %s: points left at %v ns, want %v", name, tc.name, held.held, tc.left)
+			}
+		}
+	}
+}
+
 // A delete that cannot be served is answered, and the next command applies.
 func TestTSDelete_RefusalDoesNotStopApplies(t *testing.T) {
 	store := &exactTSStore{mockTimeSeriesStore: &mockTimeSeriesStore{}}
