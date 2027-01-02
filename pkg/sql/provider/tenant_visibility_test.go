@@ -217,7 +217,7 @@ func TestSharedDefaultDatabaseFallsBackToTheSystemTenant(t *testing.T) {
 // tenantContext builds a *sqle.Context whose session is a QRDBSession
 // authenticated to the named tenant.
 func tenantContext(tenantID string) *sqle.Context {
-	session := NewSession(sqle.NewBaseSession(), &auth.Identity{TenantID: tenantID})
+	session := NewSession(sqle.NewBaseSessionWithVariables(engineVariables()), &auth.Identity{TenantID: tenantID})
 	return sqle.NewContext(context.Background(), sqle.WithSession(session))
 }
 

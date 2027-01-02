@@ -466,7 +466,7 @@ func (s *Server) Start() error {
 	if s.authMW != nil {
 		sessionOpts = append(sessionOpts, provider.WithSessionAdmitter(s.authMW))
 	}
-	wireOpts = append(wireOpts, wire.SessionMiddleware(newConnectionSessionHandler(sessionOpts...)))
+	wireOpts = append(wireOpts, wire.SessionMiddleware(newConnectionSessionHandler(sqlEngine.Variables(), sessionOpts...)))
 
 	// A later Execute of a suspended portal resumes it inside psql-wire,
 	// past every admission above; the portal cache re-admits the session

@@ -174,7 +174,7 @@ func (b *StorageBarrier) unsealFromRootKey(ctx context.Context, rootKey *secure.
 		return ErrAlreadyUnsealed
 	}
 	// One operation against every root-key rewrite, as in unseal.
-	release := b.lockRootKeyForUnseal()
+	release := b.lockRootKey()
 	defer release()
 	if b.state.Load() == stateUnsealed {
 		return ErrAlreadyUnsealed
@@ -298,7 +298,17 @@ func (r *recoveryStrategy) BarrierEncryptor(ctx context.Context, rootKey []byte)
 // already distributed become useless: their key wraps nothing any more, and
 // any round open on them is destroyed with its shares. The barrier must be
 // unsealed.
+//
+// It holds the recovery domain's slot from the seal check through the delete,
+// so it never removes recovery keys that a ReplaceRecoveryKeyring installed
+// after the check. A ctx that ends while it waits for the slot returns its
+// error, and nothing is deleted.
 func (b *StorageBarrier) DeleteRecoveryKeys(ctx context.Context) error {
+	release, err := b.lockRedistribution(ctx, DomainRecovery)
+	if err != nil {
+		return err
+	}
+	defer release()
 	if b.IsSealed() {
 		return ErrSealed
 	}

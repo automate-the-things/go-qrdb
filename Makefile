@@ -2522,8 +2522,8 @@ vet-tags:
 .PHONY: test-tags
 test-tags:
 	@$(if $(TEST_TAGS_LEG),$(if $(filter-out $(TEST_TAGS_LEGS),$(TEST_TAGS_LEG))$(word 2,$(TEST_TAGS_LEG)),echo "test-tags: TEST_TAGS_LEG='$(TEST_TAGS_LEG)' is not one of the legs: $(TEST_TAGS_LEGS)" >&2; exit 2,:),:)
-	$(if $(TEST_TAGS_LEG_SETS),GOTEST="$(GO) test" GOLIST="$(GO) list" ./scripts/test-tags.sh "$(TEST_TAGS_LEG_SETS)" "$(TEST_TAGS_PKGS)" $(TEST_TAGS_NARROW_ARGS),@echo "test-tags: leg $(TEST_TAGS_LEG) runs no tag set: its sets are in the other legs")
-	$(if $(filter-out $(TEST_TAGS_CBOR_LEG),$(TEST_TAGS_LEG)),@echo "test-tags: leg $(TEST_TAGS_LEG): the codec_cbor run is in leg $(TEST_TAGS_CBOR_LEG)",$(GO) test -count=1 -tags=$(CODEC_CBOR_TAGS) $(CODEC_CBOR_TEST_PKGS))
+	$(if $(TEST_TAGS_LEG_SETS),GOTEST="$(GO) test -timeout=$(GOTEST_TIMEOUT)" GOLIST="$(GO) list" ./scripts/test-tags.sh "$(TEST_TAGS_LEG_SETS)" "$(TEST_TAGS_PKGS)" $(TEST_TAGS_NARROW_ARGS),@echo "test-tags: leg $(TEST_TAGS_LEG) runs no tag set: its sets are in the other legs")
+	$(if $(filter-out $(TEST_TAGS_CBOR_LEG),$(TEST_TAGS_LEG)),@echo "test-tags: leg $(TEST_TAGS_LEG): the codec_cbor run is in leg $(TEST_TAGS_CBOR_LEG)",$(GO) test -count=1 -timeout=$(GOTEST_TIMEOUT) -tags=$(CODEC_CBOR_TAGS) $(CODEC_CBOR_TEST_PKGS))
 	$(if $(filter-out $(TEST_TAGS_PROBE_LEG),$(TEST_TAGS_LEG)),@echo "test-tags: leg $(TEST_TAGS_LEG): the upgrade-probe run is in leg $(TEST_TAGS_PROBE_LEG)",$(MAKE) --no-print-directory test-upgrade-probe)
 
 # print-test-tags-legs prints the legs of test-tags, the names ci.yml's test-tags matrix runs.
@@ -2878,7 +2878,7 @@ DEVCONTAINER_COMPOSE := $(DEVCONTAINER_DIR)/compose.yaml
 DEVCONTAINER_MODULES := . sdk/go sdk/go/gorm/conformance test/clusterproof \
 	test/performance/cmd/kvcompare test/performance/etcd-benchmark \
 	test/performance/qrdb test/performance/tikv test/vanguardprobe \
-	test/integration/testdata/released
+	test/integration/testdata/released test/integration/testdata/released-lean
 TOOLCHAIN_TAG   = $(shell cat $(DEVCONTAINER_DIR)/Dockerfile $(TOOL_PINS) $(foreach m,$(DEVCONTAINER_MODULES),$(m)/go.mod $(m)/go.sum) | sha256sum | cut -c1-16)
 TOOLCHAIN_IMAGE = qrdb-toolchain:$(TOOLCHAIN_TAG)
 
