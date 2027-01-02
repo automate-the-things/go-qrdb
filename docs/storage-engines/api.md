@@ -174,7 +174,8 @@ its configuration (`CheckObjStoreProvider`); open it
 back from the engine (`Provider()`). `sdk/go/storage` imports no go-objstore
 package, so these names are go-qrdb types only.
 
-Two optional in-process seams sit beside `Storage`: `storage.Syncer` (flush on
+Two more optional in-process seams (the full list is in
+[engineering.md](engineering.md#exported-surface)): `storage.Syncer` (flush on
 demand, implemented by `file` and `pebble`) and `storage.Exclusive` (`Exclusive(fn func(storage.ReadWriter) error)
 error`), implemented by the `file` engine. `Exclusive` runs `fn` holding the
 engine's cross-process write lock, so a read-check-write cannot be interleaved

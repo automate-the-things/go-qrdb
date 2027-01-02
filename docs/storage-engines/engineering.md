@@ -367,6 +367,7 @@ storage:
   cache_size: 0          # block cache bytes; 0 = 512 MiB
   wal_dir: ""            # separate WAL directory; empty = data dir
   max_open_files: 0      # 0 = 2000
+  max_open_homes: 0      # standalone tenant homes open at once; 0 = 128
   objstore:              # used when a backend is objstore
     provider: local      # local (default) | memory | s3 | gcs | azure
     settings: {}         # passed verbatim to the go-objstore factory; never a credential
@@ -377,7 +378,9 @@ storage:
 
 `cache_size`, `wal_dir` and `max_open_files` tune the standalone data plane's
 Pebble engine, under `backend: pebble` and `backend: objstore` alike. A raft replica's state machines
-open their own Pebble stores and do not read them.
+open their own Pebble stores and do not read them. `max_open_homes` limits how
+many tenants' homes (`lifecycle.LocalTenantHomes`) a standalone node keeps open;
+it does not apply to the `memory` backend, and a negative value is refused.
 
 The provider credential is a **file reference**, never a value. A credential
 setting in `settings` (go-objstore's `common.RejectCredentialSettings` list,
