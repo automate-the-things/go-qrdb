@@ -293,7 +293,9 @@ func (b *StorageBarrier) importRecoveryKeyring(ctx context.Context, blob []byte)
 // After a storage error the stored set is the old one or the new one, never a
 // mix, and repeating the call is safe.
 //
-// It returns ErrRecoveryKeyringReplaceUnsealed when the barrier is unsealed,
+// It returns ErrStrategyNotFound when the keyring names a strategy that is not
+// registered on the barrier, which the recovery quorum could not unseal with,
+// ErrRecoveryKeyringReplaceUnsealed when the barrier is unsealed,
 // ErrRootKeyAdopted when the record belongs to the barrier of a committed
 // encryption migration, ErrRecoveryKeyringReplaceConflict when another writer
 // changed the records, and kvstore.GuardedBatchUnsupportedError when the
@@ -328,6 +330,11 @@ func (b *StorageBarrier) replaceRecoveryKeyring(ctx context.Context, blob []byte
 	record, recovery, sealed, err := parseRecoveryKeyring(blob)
 	if err != nil {
 		return sealed, err
+	}
+	// The recovery unseal builds the barrier's encryptor with the strategy the
+	// record names.
+	if _, ok := b.strategyByID(sealed.Strategy); !ok {
+		return sealed, fmt.Errorf("replace recovery keyring: strategy %q: %w", sealed.Strategy, ErrStrategyNotFound)
 	}
 	batch, ok := b.base.(guardedBatchBackend)
 	if !ok || !b.HasGuardedBatch() {

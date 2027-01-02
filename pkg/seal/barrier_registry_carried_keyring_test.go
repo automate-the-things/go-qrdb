@@ -888,6 +888,41 @@ func TestCreateTenantBarrierPosture_RecordGoneAgain(t *testing.T) {
 	}
 }
 
+// A carried keyring of a strategy the tenant's barrier does not have is not
+// installed: its recovery quorum could not open the tenant.
+func TestRestoreVolumeTenants_CarriedKeyringOfUnregisteredStrategy(t *testing.T) {
+	ctx := context.Background()
+	const tenantID = "vol-other-strategy"
+	reg, carried := wipedNodeRegistry(t, tenantID)
+	var keyring recoveryKeyring
+	if err := json.Unmarshal(carried.keyring, &keyring); err != nil {
+		t.Fatal(err)
+	}
+	var sealed SealedRootKey
+	if err := json.Unmarshal(keyring.Sealed, &sealed); err != nil {
+		t.Fatal(err)
+	}
+	sealed.Strategy = StrategyPassphrase
+	var err error
+	if keyring.Sealed, err = json.Marshal(&sealed); err != nil {
+		t.Fatal(err)
+	}
+	blob, err := json.Marshal(keyring)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	reg.SetCarriedRecoveryKeyrings(map[string][]byte{tenantID: blob})
+	failed := joinedInstallErrors(t, reg.RestoreVolumeTenants(ctx))
+	if failed[tenantID] == nil || !errors.Is(failed[tenantID], ErrStrategyNotFound) {
+		t.Fatalf("install errors = %v, want ErrStrategyNotFound for %s", failed, tenantID)
+	}
+	tenantWrap(t, reg, tenantID) // the record still holds its own wrap
+	if !reg.hasCarriedKeyring(tenantID) {
+		t.Fatal("the keyring was consumed without an install")
+	}
+}
+
 func TestIsStaleRecordError(t *testing.T) {
 	for _, err := range []error{ErrDecryptionFailed, ErrNotInitialized, ErrCorruptRootKey} {
 		if !isStaleRecordError(fmt.Errorf("unseal: %w", err)) {
