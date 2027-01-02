@@ -2622,8 +2622,9 @@ func (m *Manager) updateSQL(db *Database, sqlCfg *SQLConfig) error {
 }
 
 // updateSettings makes a protocol or SQL settings change on this node: apply
-// sets it on db, and set writes it to db's catalog record. Until the record
-// is written no reconcile adopts it (Database.settingsUpdates). Once it is,
+// sets it on db, and set writes it to db's catalog record, after the update
+// in progress on db, if any; each is bounded by its own catalog write. Until
+// the record is written no reconcile adopts it (Database.settingsUpdates). Once it is,
 // the record is read back and adopted, for what a reconcile meanwhile had to
 // leave: a setting another node wrote, whose change was already delivered
 // here and is not delivered again. The error is that of the write alone: a
@@ -2631,6 +2632,8 @@ func (m *Manager) updateSQL(db *Database, sqlCfg *SQLConfig) error {
 // the next access reconciles it.
 func (m *Manager) updateSettings(db *Database, apply func(), set func(*DatabaseMeta)) error {
 	err := func() error {
+		db.settingsMu.Lock()
+		defer db.settingsMu.Unlock()
 		db.settingsUpdates.Add(1)
 		defer db.settingsUpdates.Add(-1)
 		apply()
@@ -2643,10 +2646,15 @@ func (m *Manager) updateSettings(db *Database, apply func(), set func(*DatabaseM
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), catalogTimeout)
 	defer cancel()
-	if _, _, rerr := m.adoptRecord(ctx, cat, keyFor(db.TenantID(), db.Name()), db, DatabaseMeta{}); rerr != nil {
+	key := keyFor(db.TenantID(), db.Name())
+	read, _, etcdChanged, rerr := m.adoptRecord(ctx, cat, key, db, DatabaseMeta{})
+	if rerr != nil {
 		m.logger.Warn("database settings not read back after an update; the next access reads them",
 			slog.String("tenant", db.TenantID()), slog.String("name", db.Name()),
 			slog.String("error", rerr.Error()))
+	}
+	if etcdChanged && !read.Dropping {
+		m.observeEtcd(key.tenant, key.name, read.Protocol.Etcd)
 	}
 	return err
 }
