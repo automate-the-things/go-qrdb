@@ -839,9 +839,14 @@ test-fips-touched:
 	if [ -n "$$sdk" ]; then echo "cd $(SDK_DIR) && $(GOTEST) $(TAG_FLAG) $$sdk"; (cd $(SDK_DIR) && $(GOTEST) $(TAG_FLAG) $$sdk) || rc=$$?; fi; \
 	exit $$rc
 
+# Unit tests of the kvcompare report writer, a separate module; test-clusterproof's job runs them.
+.PHONY: test-kvcompare
+test-kvcompare:
+	cd test/performance/cmd/kvcompare && $(GOTEST) ./...
+
 # Unit tests of the cluster proof harness, a separate module under the clusterproof tag.
 .PHONY: test-clusterproof
-test-clusterproof:
+test-clusterproof: test-kvcompare
 	cd test/clusterproof && $(GOTEST) -tags "$(MIN_TAGS),clusterproof" ./...
 
 # Unit tests of the synthetic N+1 release behind the test-only qrdb_upgrade_probe tag (docs/rolling-upgrades/engineering.md).
