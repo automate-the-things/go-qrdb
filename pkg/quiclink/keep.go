@@ -80,6 +80,9 @@ type kept struct {
 	done chan struct{}
 	peer *Peer
 	err  error
+	// declined says that err is Config.Authorize's refusal. It was asked for
+	// the call that began the dial, so it decides for no other.
+	declined bool
 	// giveUp ends the dial.
 	giveUp context.CancelFunc
 
@@ -99,38 +102,70 @@ func (k *kept) ended() bool {
 	}
 }
 
-// dialKept returns the connection kept for addr. When there is none it waits,
-// until ctx ends, for the one dial that all calls for addr share.
-func (e *Endpoint) dialKept(ctx context.Context, addr string) (*Peer, error) {
-	k := e.join(addr)
+// forAnother reports whether the dial ended with a refusal that concerns only
+// the call that began it.
+func (k *kept) forAnother() bool {
 	select {
 	case <-k.done:
-	case <-ctx.Done():
-	case <-e.ctx.Done():
-		// The dial ends too, but a Config.Authorize it runs may take its time.
-		return nil, &EndpointClosedError{}
+		return k.declined
+	default:
+		return false
 	}
-	return e.leave(ctx, addr, k)
 }
 
-// join returns what is kept for addr, and starts a dial when there is no
-// connection and no dial under way.
-func (e *Endpoint) join(addr string) *kept {
+// dialKept returns the connection kept for addr. When there is none it waits,
+// until ctx ends, for the one dial that all calls for addr share. Every call
+// has its own decision of Config.Authorize: the one that began the dial has it
+// from the dial, each other one asks with its ctx.
+func (e *Endpoint) dialKept(ctx context.Context, addr string) (*Peer, error) {
+	for {
+		k, began := e.join(ctx, addr)
+		select {
+		case <-k.done:
+		case <-ctx.Done():
+		case <-e.ctx.Done():
+			// The dial ends too, but a Config.Authorize it runs may take its time.
+			return nil, &EndpointClosedError{}
+		}
+		peer, err := e.leave(ctx, addr, k)
+		switch {
+		case began:
+			return peer, err
+		case err == nil:
+			err = peer.askFor(ctx, addr, e.cfg.Authorize)
+			if err == nil {
+				return peer, nil
+			}
+			// A connection lost meanwhile is made again.
+			if ctx.Err() != nil || !again(err) {
+				return nil, err
+			}
+		case !k.forAnother():
+			return nil, err
+		}
+	}
+}
+
+// join returns what is kept for addr. When there is no connection and no dial
+// under way it starts one, and reports that this call began it.
+func (e *Endpoint) join(ctx context.Context, addr string) (k *kept, began bool) {
 	e.keep.mu.Lock()
 	defer e.keep.mu.Unlock()
 	if k := e.keep.byAddr[addr]; k != nil && !k.ended() {
 		k.waiting++
-		return k
+		return k, false
 	}
-	// The dial serves every caller, so it has the context of none.
-	ctx, cancel := context.WithCancel(e.ctx)
-	k := &kept{done: make(chan struct{}), giveUp: cancel, waiting: 1}
+	// Config.Authorize sees the values of the call it decides for. The dial
+	// serves every caller, so it does not end with that call.
+	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	stop := context.AfterFunc(e.ctx, cancel)
+	k = &kept{done: make(chan struct{}), giveUp: func() { stop(); cancel() }, waiting: 1}
 	if e.keep.byAddr == nil {
 		e.keep.byAddr = map[string]*kept{}
 	}
 	e.keep.byAddr[addr] = k
 	go e.redial(ctx, addr, k)
-	return k
+	return k, true
 }
 
 // leave returns the result of the dial or, when ctx ended first, the typed
@@ -177,10 +212,15 @@ func (e *Endpoint) redial(ctx context.Context, addr string, k *kept) {
 		}
 		peer, err = e.dialOnce(ctx, addr)
 	}
+	var refused *PeerRefusedError
+	declined := peer != nil && errors.As(err, &refused) && !refused.Remote
+	if err != nil {
+		peer = nil
+	}
 
 	e.keep.mu.Lock()
 	wanted := e.keep.byAddr[addr] == k
-	k.peer, k.err = peer, err
+	k.peer, k.err, k.declined = peer, err, declined
 	close(k.done)
 	if err != nil {
 		e.forget(addr, k)
@@ -211,11 +251,14 @@ const noProtocol = cryptoErrorBase + 120
 // address that is none, a socket that is gone, no protocol in common.
 func again(err error) bool {
 	var (
+		refused     *PeerRefusedError
 		unreachable *PeerUnreachableError
 		badAddr     *net.AddrError
 		alert       *quicgo.TransportError
 	)
 	switch {
+	case errors.As(err, &refused): // whatever the refusal wraps
+		return false
 	case !errors.As(err, &unreachable), errors.As(err, &badAddr), errors.Is(err, quicgo.ErrTransportClosed):
 		return false
 	case errors.As(err, &alert):
@@ -266,6 +309,37 @@ func (p *Peer) decide(ctx context.Context, hook func(context.Context, *Peer, []*
 		return refused
 	}
 	return <-decided
+}
+
+// askFor asks hook about a kept peer for one more call of Dial, whose context
+// and address are ctx and addr. The answer concerns that call alone: the
+// connection stays open for the others.
+func (p *Peer) askFor(ctx context.Context, addr string, hook func(context.Context, *Peer, []*x509.Certificate) error) error {
+	type answer struct {
+		undecided bool
+		err       error
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		undecided, err := p.ask(ctx, hook)
+		answered <- answer{undecided, err}
+	}()
+	got := answer{undecided: true}
+	select {
+	case got = <-answered:
+	case <-ctx.Done():
+	case <-p.ctx.Done():
+	}
+	switch {
+	case got.err != nil && !got.undecided:
+		return &PeerRefusedError{Addr: p.addr(), Err: got.err}
+	case ctx.Err() != nil && got.undecided:
+		return &PeerUnreachableError{Addr: addr, Err: context.Cause(ctx)}
+	case p.ctx.Err() != nil:
+		return p.endedAs()
+	default:
+		return nil
+	}
 }
 
 // endedAs returns the typed error of a connection that ended.

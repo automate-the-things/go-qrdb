@@ -112,6 +112,8 @@ func TestDial_ReusesTheKeptConnection(t *testing.T) {
 	}
 	far := acceptor.next(t).peer
 	acceptor.notAsked(t)
+	// This end decides for each call.
+	dialler.next(t)
 	dialler.next(t)
 	dialler.notAsked(t)
 
@@ -171,7 +173,160 @@ func TestDial_CallersShareOneHandshake(t *testing.T) {
 	}
 	acceptor.next(t)
 	acceptor.notAsked(t)
+	dialler.next(t)
+	dialler.next(t)
 	dialler.notAsked(t)
+}
+
+// standing is the context key of what a caller of Dial may do.
+type standing struct{}
+
+var errNoStanding = errors.New("no standing")
+
+// withStanding returns a context whose caller Authorize accepts.
+func withStanding(t *testing.T) context.Context {
+	t.Helper()
+	return context.WithValue(testContext(t), standing{}, true)
+}
+
+// needsStanding makes Authorize refuse a call whose context has no standing.
+func needsStanding(c *Config) {
+	ask := c.Authorize
+	c.Authorize = func(ctx context.Context, peer *Peer, chain []*x509.Certificate) error {
+		if err := ask(ctx, peer, chain); err != nil {
+			return err
+		}
+		if ctx.Value(standing{}) == nil {
+			// It says what another connection met: that is no reason to dial again.
+			return &PeerUnreachableError{Addr: "directory", Err: errNoStanding}
+		}
+		return nil
+	}
+}
+
+func TestDial_EachCallerHasItsOwnDecision(t *testing.T) {
+	ca := newTestCA(t)
+	wantNoStanding := func(t *testing.T, got dialled, far *party) {
+		t.Helper()
+		if got.peer != nil {
+			t.Error("a refused caller got the peer")
+		}
+		if refused := wantRefused(t, got.err, far.Addr(), false); !errors.Is(refused, errNoStanding) {
+			t.Errorf("the reason is lost: %v", refused)
+		}
+	}
+	wantOpen := func(t *testing.T, peers ...*Peer) {
+		t.Helper()
+		for _, peer := range peers {
+			if err := context.Cause(peer.Context()); err != nil {
+				t.Errorf("the connection ended: %v", err)
+			}
+		}
+	}
+
+	t.Run("on a kept connection", func(t *testing.T) {
+		dialler, acceptor := newParty(t, ca, "dialler", nil, needsStanding), newParty(t, ca, "acceptor", nil)
+		addr := acceptor.Addr().String()
+		first := result(t, goDial(withStanding(t), dialler, addr))
+		if first.err != nil {
+			t.Fatal(first.err)
+		}
+		far := acceptor.next(t).peer
+		wantNoStanding(t, result(t, goDial(testContext(t), dialler, addr)), acceptor)
+		wantOpen(t, first.peer, far)
+		if again := result(t, goDial(withStanding(t), dialler, addr)); again != first {
+			t.Errorf("got %+v, want the kept connection", again)
+		}
+		for range 3 {
+			if got := dialler.next(t); got.peer != first.peer || len(got.chain) != 2 {
+				t.Errorf("Authorize got another peer or a chain of %d", len(got.chain))
+			}
+		}
+		dialler.notAsked(t)
+		acceptor.notAsked(t)
+	})
+	for name, beganHasStanding := range map[string]bool{
+		"on a shared dial, the later one refused": true,
+		"on a shared dial, the first one refused": false,
+	} {
+		t.Run(name, func(t *testing.T) {
+			gate, edit := gated()
+			dialler, acceptor := newParty(t, ca, "dialler", nil, needsStanding, edit), newParty(t, ca, "acceptor", nil)
+			addr := acceptor.Addr().String()
+			one, other := withStanding(t), testContext(t)
+			if !beganHasStanding {
+				one, other = other, one
+			}
+			began := goDial(one, dialler, addr)
+			dialler.next(t)
+			later := goDial(other, dialler, addr)
+			eventually(t, "two calls wait", func() bool { calls, _ := dialler.waiting(addr); return calls == 2 })
+			close(gate)
+
+			accepted, refused := result(t, began), result(t, later)
+			if !beganHasStanding {
+				accepted, refused = refused, accepted
+			}
+			wantNoStanding(t, refused, acceptor)
+			if accepted.err != nil {
+				t.Fatalf("the other caller's refusal counted: %v", accepted.err)
+			}
+			wantOpen(t, accepted.peer)
+		})
+	}
+	t.Run("a caller leaves while it is decided", func(t *testing.T) {
+		var calls atomic.Int32
+		asked := make(chan struct{})
+		dialler := newParty(t, ca, "dialler", nil, func(c *Config) {
+			c.Authorize = func(ctx context.Context, _ *Peer, _ []*x509.Certificate) error {
+				if calls.Add(1) == 1 {
+					return nil
+				}
+				close(asked)
+				<-ctx.Done()
+				return ctx.Err()
+			}
+		})
+		acceptor := newParty(t, ca, "acceptor", nil)
+		first := mustDial(t, dialler, acceptor)
+		ctx, giveUp := context.WithCancel(testContext(t))
+		got := goDial(ctx, dialler, acceptor.Addr().String())
+		receive(t, asked, "call of Authorize")
+		giveUp()
+		left := result(t, got)
+		wantUnreachable(t, left.err, acceptor.Addr().String())
+		if left.peer != nil || !errors.Is(left.err, context.Canceled) {
+			t.Errorf("the caller that left got %+v", left)
+		}
+		wantOpen(t, first, acceptor.next(t).peer)
+	})
+	// far ends the connection while the second caller is decided.
+	for name, code := range map[string]quicgo.ApplicationErrorCode{"is lost": closedCode, "is refused": refusedCode} {
+		t.Run("the kept connection "+name+" while a caller is decided", func(t *testing.T) {
+			acceptor := newParty(t, ca, "acceptor", nil)
+			var calls atomic.Int32
+			dialler := newParty(t, ca, "dialler", nil, func(c *Config) {
+				c.Authorize = func(ctx context.Context, _ *Peer, _ []*x509.Certificate) error {
+					if calls.Add(1) == 2 {
+						far := <-acceptor.asked
+						_ = far.peer.conn.CloseWithError(code, "")
+						<-ctx.Done()
+					}
+					return nil
+				}
+			})
+			first := mustDial(t, dialler, acceptor)
+			got := result(t, goDial(testContext(t), dialler, acceptor.Addr().String()))
+			if code == refusedCode {
+				wantRefused(t, got.err, acceptor.Addr(), true)
+				return
+			}
+			if got.err != nil || got.peer == first {
+				t.Fatalf("got %+v, want another connection", got)
+			}
+			wantOpen(t, got.peer)
+		})
+	}
 }
 
 // A dial nobody waits for any more leaves no connection behind, and the next

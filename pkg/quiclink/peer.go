@@ -149,15 +149,7 @@ func (p *Peer) addr() string { return p.conn.RemoteAddr().String() }
 // refused. ctx bounds the hook, which also ends with the connection. The
 // error is typed.
 func (p *Peer) authorize(ctx context.Context, hook func(context.Context, *Peer, []*x509.Certificate) error) error {
-	ctx, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
-	defer context.AfterFunc(p.ctx, func() { cancel(context.Cause(p.ctx)) })()
-
-	chain, err := verifiedChain(p.conn.ConnectionState())
-	if err == nil {
-		err = hook(ctx, p, chain)
-	}
-	undecided := p.undecided(ctx, err)
+	undecided, err := p.ask(ctx, hook)
 	switch {
 	case undecided:
 		p.close(closedCode, p.givenUp())
@@ -181,6 +173,20 @@ func (p *Peer) authorize(ctx context.Context, hook func(context.Context, *Peer, 
 	default:
 		return &PeerUnreachableError{Addr: p.addr(), Err: cause}
 	}
+}
+
+// ask returns what hook answers about the peer, and whether that is no decision.
+// ctx bounds the hook, which also ends with the connection.
+func (p *Peer) ask(ctx context.Context, hook func(context.Context, *Peer, []*x509.Certificate) error) (undecided bool, err error) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	defer context.AfterFunc(p.ctx, func() { cancel(context.Cause(p.ctx)) })()
+
+	chain, err := verifiedChain(p.conn.ConnectionState())
+	if err == nil {
+		err = hook(ctx, p, chain)
+	}
+	return p.undecided(ctx, err), err
 }
 
 // undecided reports whether err, which a hook returned, says no more than that

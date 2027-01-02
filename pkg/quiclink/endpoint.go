@@ -58,14 +58,21 @@ type Config struct {
 	// Accept makes the endpoint answer inbound handshakes. Without it the
 	// endpoint only dials.
 	Accept bool
-	// Authorize is asked once for every handshake, on the end that dialled and
-	// on the end that accepted, with the peer and its verified chain, leaf
-	// first. It is required. An error refuses the peer: the connection is
-	// closed and both ends get a *PeerRefusedError; the other end is not told
-	// the reason. An error that wraps the one of an ended ctx is no refusal.
-	// ctx ends with the connection, with the endpoint and, on the end that
-	// dialled, when no call of Dial waits for the connection any more; it
-	// carries no value of theirs. It is called concurrently.
+	// Authorize is asked about the peer and its verified chain, leaf first:
+	// once for every handshake on the end that accepted, and on the end that
+	// dialled once for every call of Dial that a connection is there for. It is
+	// required and is called concurrently.
+	//
+	// An error refuses the peer: the connection is closed and both ends get a
+	// *PeerRefusedError; the other end is not told the reason. Asked about a
+	// connection the endpoint already keeps, an error refuses it to that call
+	// of Dial alone, and the connection stays open. An error that wraps the one
+	// of an ended ctx is no refusal.
+	//
+	// ctx ends with the connection and with the endpoint. On the end that
+	// dialled it carries the values of the context given to Dial. For a kept
+	// connection it also ends with that context; for a new one, which other
+	// calls may wait for too, when the last of them has left.
 	Authorize func(ctx context.Context, peer *Peer, chain []*x509.Certificate) error
 	// KeepAlive is how long a connection may be silent before this end sends
 	// something to hold it, and an address translator's mapping, open. It is
@@ -206,10 +213,13 @@ func (e *Endpoint) Addr() net.Addr { return e.cfg.PacketConn.LocalAddr() }
 
 // Dial returns the connection to the endpoint at addr, a host and port. The
 // endpoint keeps one for each addr, as it is written: while it lives, Dial
-// returns it. When there is none Dial makes one, asks Config.Authorize about
-// the peer, and tries again after a growing wait until a peer answers or ctx
-// ends. Calls that wait for the same addr share one dial, which goes on until
-// the last of them has left.
+// returns it. When there is none Dial makes one, and tries again after a growing
+// wait until a peer answers or ctx ends. Calls that wait for the same addr share
+// one dial, which goes on until the last of them has left.
+//
+// Every call asks Config.Authorize about the peer with the values of its own
+// ctx, also when the connection was there before. A refusal is returned to the
+// call it was decided for and to no other.
 //
 // It returns a *PeerRefusedError when either end refused the other, which is
 // final, a *PeerUnreachableError when no connection was made, and an
@@ -229,7 +239,8 @@ func (e *Endpoint) Dial(ctx context.Context, addr string) (*Peer, error) {
 	return e.dialKept(ctx, addr)
 }
 
-// dialOnce makes one attempt to connect to addr.
+// dialOnce makes one attempt to connect to addr. A peer beside an error is one
+// that Config.Authorize was asked about; its connection is closed.
 func (e *Endpoint) dialOnce(ctx context.Context, addr string) (*Peer, error) {
 	raddr, err := resolve(ctx, addr)
 	if err != nil {
@@ -252,7 +263,7 @@ func (e *Endpoint) dialOnce(ctx context.Context, addr string) (*Peer, error) {
 		return nil, &EndpointClosedError{}
 	}
 	if err := peer.decide(ctx, e.cfg.Authorize); err != nil {
-		return nil, err
+		return peer, err
 	}
 	go e.receiveDatagrams(peer)
 	go e.serveStreams(peer)
