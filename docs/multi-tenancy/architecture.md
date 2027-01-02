@@ -1841,6 +1841,9 @@ Standing rules that also apply:
   decision 231 (a)).
 - **Changes ship behind the cluster feature gate** (`pkg/cluster/featuregate`).
 
+The routing input of the layer-4 passthrough is the SNI (SPEC row
+`tenant-l4-passthrough`, company ruling 2083).
+
 ## Component boundaries
 
 | Piece | Package | Owner |
@@ -1885,7 +1888,8 @@ Standing rules that also apply:
   the catalogue: the operator defines plans, assigns them
   (`tenants:set_plan`, cross-scope) and publishes the bounds of a custom plan.
   A tenant's Admin asks for a plan (`tenants:request_plan`) and gets one
-  above the bounds only by an administrator's approval.
+  above the bounds only by the platform operator's approval, under
+  `tenants:set_plan`; a payment lifts the hold of a paid plan and no other.
 - **The tenant a request names is authorized, not only the caller's.** Every
   network transport's entry check authorizes the route's permission against
   the caller's own tenant; the handler then re-decides against the tenant the
