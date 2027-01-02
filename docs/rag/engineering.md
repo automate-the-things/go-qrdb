@@ -195,7 +195,8 @@ Source: `pkg/service/rag_errors.go`.
   itself is refused at ingest. The layouts are declared once, in `internal/ragkey`.
   The pipeline builds its keys through `pkg/rag/keys.go`, which takes the
   layout from the context of the call, and the Go SDK exports those functions
-  ([api.md](api.md#stored-names-in-the-go-sdk)).
+  ([api.md](api.md#stored-names-in-the-go-sdk)). Only the RAG service sets a
+  layout, so a program that uses the SDK always gets this release's form.
   Members build keys in this layout only once every member advertises its
   cluster feature, `rag-key-members` (`featuregate.RAGKeyMembers`) (row `rolling-upgrades`, clause (4)); until then every
   member builds the layout of the previous release, so a document ingested

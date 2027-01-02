@@ -85,8 +85,8 @@ Response: `{"document_id": ..., "chunks_removed": 37}`.
 
 A Go program that reads or removes the parts of a document itself takes their
 names from `sdk/go`, built with the `qrdb_vector` tag, and builds none of its
-own. No transport serves them. The pipeline uses the same functions
-(`pkg/rag/keys.go`).
+own. No transport serves them. They call the functions the pipeline builds its
+own names with (`pkg/rag/keys.go`).
 
 | Function | Answer |
 |---|---|
@@ -97,9 +97,13 @@ own. No transport serves them. The pipeline uses the same functions
 | `RAGChunkVectorID(namespace, documentID, chunk)` | the ID of the chunk's vector in the vector namespace |
 
 The keys are those of the KV store of the database the document was ingested
-into. Pass the context of the call: a key function answers the form the
-ingestor writes under it. Build the keys for each call and do not store them,
-since the form can change when a cluster is upgraded.
+into. In a program that uses the SDK the key functions always answer this
+release's form, whatever context they are given. While a cluster is being
+upgraded, until every member runs this release, the pipeline still stores
+documents under the previous release's form; the functions do not build it, so
+a scan with them does not find those documents. Use the RAG calls until then:
+they read the form in use. Build the keys for each call and do not store them,
+since the form can change with a release.
 
 To find a document's chunks, scan `RAGChunkKeyPrefix` and keep the keys
 `RAGChunkNumber` accepts; the scan can also return the document's record and
