@@ -22,14 +22,6 @@ import (
 
 	sqle "github.com/dolthub/go-mysql-server/sql"
 	"github.com/dolthub/go-mysql-server/sql/plan"
-	"github.com/dolthub/go-mysql-server/sql/types"
-
-	// Imported for its initialization side effect: sql.SystemVariables, the
-	// registry this file's init registers qrdb_isolation with, is populated
-	// by this package's own init. Go guarantees an imported package is
-	// initialized first, so the blank import is what makes that ordering a
-	// fact rather than a hope about who else happens to import it.
-	_ "github.com/dolthub/go-mysql-server/sql/variables"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/rowlock"
@@ -202,47 +194,14 @@ func (s *QRDBSession) Admit(ctx context.Context) error {
 // existed, which for the default is also the behavior it gets now.
 const IsolationVariable = "qrdb_isolation"
 
-// init registers qrdb_isolation with go-mysql-server's global system
-// variable registry, which is what gives every session created afterwards a
-// copy of it (sql.BaseSession takes SystemVariables.NewSessionMap() at
-// construction) and what makes SET/SELECT @@qrdb_isolation resolve at all.
-//
-// Registration is global; the VALUE is per session. AddSystemVariables also
-// records the definition in the registry's own backing collection, so a
-// later variables.InitSystemVariables() -- which rebuilds the registry from
-// that collection -- keeps qrdb_isolation rather than dropping it.
-func init() {
-	sqle.SystemVariables.AddSystemVariables([]sqle.SystemVariable{isolationSystemVariable()})
-}
-
-// isolationSystemVariable is the definition init registers: a session-scoped,
-// dynamic ENUM over every level in isolationLevelOrder, defaulting to
-// IsolationWritten. The enum type is what rejects a misspelled level at the
-// SET statement itself, rather than accepting it and quietly running at some
-// other level.
-func isolationSystemVariable() sqle.SystemVariable {
-	values := make([]string, 0, len(isolationLevelOrder))
-	for _, level := range isolationLevelOrder {
-		values = append(values, level.String())
-	}
-	return &sqle.MysqlSystemVariable{
-		Name:              IsolationVariable,
-		Scope:             sqle.GetMysqlScope(sqle.SystemVariableScope_Session),
-		Dynamic:           true,
-		SetVarHintApplies: false,
-		Type:              types.NewSystemEnumType(IsolationVariable, values...),
-		Default:           IsolationWritten.String(),
-	}
-}
-
 // isolationLevel returns the conflict-detection scope this session has
 // selected, which StartTransaction samples once per transaction.
 //
 // It answers IsolationWritten -- the default, and the registered default of
 // the variable itself -- for a session whose variable map does not carry
 // qrdb_isolation at all. That is not a silent downgrade of a selected
-// level: a session can only lack the variable if it was built against a
-// system variable registry this package's init never reached, in which case
+// level: a session can only lack the variable if it was not built from the
+// variables of an engine pkg/sql/engine made, in which case
 // no level was ever selected and the answer is the default by definition.
 func (s *QRDBSession) isolationLevel(ctx *sqle.Context) IsolationLevel {
 	value, err := s.GetSessionVariable(ctx, IsolationVariable)
