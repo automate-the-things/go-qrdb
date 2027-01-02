@@ -27,10 +27,12 @@ import (
 	"github.com/cockroachdb/pebble/v2/vfs"
 
 	"github.com/jeremyhahn/go-qrdb/internal/holds"
+	"github.com/jeremyhahn/go-qrdb/internal/smwatch"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/backend"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/statemachine"
 	"github.com/jeremyhahn/go-qrdb/pkg/store"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 )
@@ -199,23 +201,38 @@ type durable interface {
 	backend.SMAdapter
 	Open(ctx context.Context, dir string, stopper <-chan struct{}) (uint64, error)
 	Close(ctx context.Context) error
-	SetWatchHub(hub *watch.Hub)
 	PrepareSnapshot() (any, error)
 	SaveSnapshot(ctx context.Context, snapshot any, w io.Writer, stopper <-chan struct{}) error
 	RecoverFromSnapshot(ctx context.Context, r io.Reader, stopper <-chan struct{}) error
 }
 
-// durableMember opens sm and returns its hold service and its hub.
-func durableMember(t *testing.T, sm durable) (*followed, *watch.Hub) {
+// registered returns the state machine the registry composes for smType over
+// storage of its own, as a node's system shard is composed.
+func registered(t *testing.T, smType string, hub *watch.Hub) backend.SMAdapter {
+	t.Helper()
+	create, err := statemachine.ResolveTypedWithStorage(smType, "", statemachine.StorageConfig{Root: t.TempDir()}, smwatch.Into(hub))
+	if err != nil {
+		t.Fatalf("resolve %s: %v", smType, err)
+	}
+	sm, ok := create(1, 1).(backend.SMAdapter)
+	if !ok {
+		t.Fatalf("the state machine %s is not a backend.SMAdapter", smType)
+	}
+	return sm
+}
+
+// durableMember opens sm over a hub of its own and returns the state machine,
+// its hold service and the hub.
+func durableMember(t *testing.T, open func(hub *watch.Hub) durable) (durable, *followed, *watch.Hub) {
 	t.Helper()
 	hub := watch.NewHub()
 	t.Cleanup(hub.Close)
-	sm.SetWatchHub(hub)
+	sm := open(hub)
 	if _, err := sm.Open(context.Background(), "sm", nil); err != nil {
 		t.Fatalf("Open: %v", err)
 	}
 	t.Cleanup(func() { _ = sm.Close(context.Background()) })
-	return serviceOn(t, sm, storeOn(t, sm), asItIs), hub
+	return sm, serviceOn(t, sm, storeOn(t, sm), asItIs), hub
 }
 
 // install replaces the store of to by a snapshot of from.
@@ -238,14 +255,28 @@ func install(t *testing.T, from, to durable) {
 // answers are those of the new store, a listener gets what differs, and the
 // changes applied after it follow.
 func TestFollow_SnapshotRecovery(t *testing.T) {
-	for name, open := range map[string]func() durable{
-		"mvcc":   func() durable { return store.NewMVCCStateMachine(&pebble.Options{FS: vfs.NewMem()}) },
-		"pebble": func() durable { return store.NewPebbleStateMachine(&pebble.Options{FS: vfs.NewMem()}) },
+	for name, open := range map[string]func(hub *watch.Hub) durable{
+		"mvcc": func(hub *watch.Hub) durable {
+			sm := store.NewMVCCStateMachine(&pebble.Options{FS: vfs.NewMem()})
+			sm.SetWatchHub(hub)
+			return sm
+		},
+		"pebble": func(hub *watch.Hub) durable {
+			sm := store.NewPebbleStateMachine(&pebble.Options{FS: vfs.NewMem()})
+			sm.SetWatchHub(hub)
+			return sm
+		},
+		"disk": func(hub *watch.Hub) durable {
+			sm, ok := registered(t, "disk", hub).(durable)
+			if !ok {
+				t.Fatal("the state machine disk is not a durable one")
+			}
+			return sm
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			ahead, behind := open(), open()
-			leader, _ := durableMember(t, ahead)
-			s, hub := durableMember(t, behind)
+			ahead, leader, _ := durableMember(t, open)
+			behind, s, hub := durableMember(t, open)
 			ctx, cancel := context.WithCancel(context.Background())
 			t.Cleanup(cancel)
 			done, err := s.follow(ctx, hub, store.OnSnapshotRecovered)
@@ -269,6 +300,42 @@ func TestFollow_SnapshotRecovery(t *testing.T) {
 
 			change(t, s, holds.ChangePlaced, later, "unpaid")
 			requireEvents(t, l, placed(later))
+			cancel()
+			requireClosed(t, done)
+		})
+	}
+}
+
+// A member whose system shard runs a state machine of the registry answers
+// and raises what that state machine applies.
+func TestFollow_RegistryStateMachines(t *testing.T) {
+	for _, smType := range []string{"memory", "standard", "concurrent", "highperf", "fast", "disk"} {
+		t.Run(smType, func(t *testing.T) {
+			hub := watch.NewHub()
+			t.Cleanup(hub.Close)
+			sm := registered(t, smType, hub)
+			if onDisk, ok := sm.(durable); ok {
+				if _, err := onDisk.Open(context.Background(), "sm", nil); err != nil {
+					t.Fatalf("Open: %v", err)
+				}
+			}
+			t.Cleanup(func() { _ = sm.Close(context.Background()) })
+			s := serviceOn(t, sm, storeOn(t, sm), asItIs)
+			ctx, cancel := context.WithCancel(context.Background())
+			t.Cleanup(cancel)
+			done, err := s.follow(ctx, hub, store.OnSnapshotRecovered)
+			if err != nil {
+				t.Fatalf("Follow: %v", err)
+			}
+			l := s.Listen()
+			acme := hold("acme", "billing")
+			requireHeldBy(t, s, "acme")
+			change(t, s, holds.ChangePlaced, acme, "unpaid")
+			requireEvents(t, l, placed(acme))
+			requireHeldBy(t, s, "acme", "billing")
+			change(t, s, holds.ChangeLifted, acme, "")
+			requireEvents(t, l, lifted(acme))
+			requireHeldBy(t, s, "acme")
 			cancel()
 			requireClosed(t, done)
 		})

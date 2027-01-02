@@ -109,6 +109,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/internal/homestorage"
 	"github.com/jeremyhahn/go-qrdb/internal/nodestore"
 	"github.com/jeremyhahn/go-qrdb/internal/shardconfig"
+	"github.com/jeremyhahn/go-qrdb/internal/smwatch"
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
@@ -2447,7 +2448,9 @@ func (n *Node) closeDatabaseManager() {
 // cfg.Raft.SMType (e.g. "memory", "concurrent", "fast", "disk") selects that
 // factory from the statemachine registry: KV, batches, the guarded verbs,
 // transactions (go-qrdb#136) and durable leases kept in lr -- the lessor the
-// node's expiry sweeper watches -- without watch or time-series. A
+// node's expiry sweeper watches -- without time-series; kvOpts are added to
+// it, and the boot paths pass the node's watch hub there (smwatch.Into), so
+// the node's own watchers follow what it applies. A
 // storage-generic one ("disk", "fast") composes the storage raft.sm_storage
 // selects under raft.data_dir, exactly as the daemon does, carrying the
 // node's at-rest encryptor: with the seal barrier enabled, pebble and file
@@ -2473,7 +2476,7 @@ func clusteredDatabaseDefaults(cfg *qrdbconfig.Config) database.Defaults {
 	return d
 }
 
-func clusteredCreateFunc(cfg *qrdbconfig.Config, pebbleOpts []store.Option, mvccOpts []store.MVCCOption, encryptor *atrest.Encryptor, lr *lease.Lessor, replicaStorage ReplicaStorageFactory) (sm.CreateFunc, error) {
+func clusteredCreateFunc(cfg *qrdbconfig.Config, pebbleOpts []store.Option, mvccOpts []store.MVCCOption, encryptor *atrest.Encryptor, lr *lease.Lessor, replicaStorage ReplicaStorageFactory, kvOpts ...statemachine.KVOption) (sm.CreateFunc, error) {
 	if usesClusteredMVCCStore(cfg) {
 		// The MVCC store opens its own Pebble database; a composer's replica
 		// storage cannot reach it, so the option is refused, never ignored.
@@ -2495,7 +2498,7 @@ func clusteredCreateFunc(cfg *qrdbconfig.Config, pebbleOpts []store.Option, mvcc
 	}
 	fn, err := statemachine.ResolveTypedWithStorage(cfg.Raft.SMType, cfg.Raft.SMBackend,
 		statemachine.StorageConfig{Root: cfg.Raft.DataDir, Kind: cfg.Raft.SMStorage, Encryptor: encryptor, Replica: bindReplicaStorage(replicaStorage, encryptor)},
-		statemachine.WithKVLessor(lr))
+		append([]statemachine.KVOption{statemachine.WithKVLessor(lr)}, kvOpts...)...)
 	if err != nil {
 		var notApplicable *statemachine.ReplicaStorageNotApplicableError
 		if errors.As(err, &notApplicable) {
@@ -2866,7 +2869,7 @@ func (n *Node) completeClusteredBoot(ctx context.Context, pending *pendingCluste
 	if pending.noSyncWrites {
 		mvccOpts = append(mvccOpts, store.WithNoSync())
 	}
-	createFn, err := clusteredCreateFunc(pending.cfg, pebbleOpts, mvccOpts, encryptor, lr, pending.replicaStorage)
+	createFn, err := clusteredCreateFunc(pending.cfg, pebbleOpts, mvccOpts, encryptor, lr, pending.replicaStorage, smwatch.Into(watchHub))
 	if err != nil {
 		return err
 	}
@@ -4184,7 +4187,7 @@ func NewClusteredNode(ctx context.Context, cfg *qrdbconfig.Config, members map[u
 	if nOpts.noSyncWrites {
 		mvccOptsNoSeal = append(mvccOptsNoSeal, store.WithNoSync())
 	}
-	createFn, err := clusteredCreateFunc(cfg, pebbleOpts, mvccOptsNoSeal, nil, lr, nOpts.replicaStorageFactory)
+	createFn, err := clusteredCreateFunc(cfg, pebbleOpts, mvccOptsNoSeal, nil, lr, nOpts.replicaStorageFactory, smwatch.Into(watchHub))
 	if err != nil {
 		return nil, err
 	}

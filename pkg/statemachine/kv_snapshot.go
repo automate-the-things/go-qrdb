@@ -19,6 +19,8 @@ import (
 	"errors"
 	"io"
 	"sync/atomic"
+
+	"github.com/jeremyhahn/go-qrdb/internal/snapshotinstall"
 )
 
 // snapshotCapture is a backend's state as it stood at one moment, held until
@@ -205,8 +207,18 @@ func (k *KVStateMachine) SaveSnapshot(w io.Writer, stopper <-chan struct{}) erro
 // reasoning as a hash mid-Update.
 //
 // The snapshot carries the lease table, so the Lessor is rebuilt from it
-// before any entry applies over the recovered state.
+// before any entry applies over the recovered state. No watch event tells of
+// the records the snapshot changed, so a recovery that succeeded is announced
+// once batch is released (snapshotinstall.Done).
 func (k *KVStateMachine) RecoverSnapshot(r io.Reader, stopper <-chan struct{}) error {
+	if err := k.recoverSnapshot(r, stopper); err != nil {
+		return err
+	}
+	snapshotinstall.Done()
+	return nil
+}
+
+func (k *KVStateMachine) recoverSnapshot(r io.Reader, stopper <-chan struct{}) error {
 	k.batch.Lock()
 	defer k.batch.Unlock()
 	if err := k.backend.RecoverSnapshot(r, stopper); err != nil {

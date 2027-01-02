@@ -37,6 +37,7 @@ import (
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm/kv"
 
+	"github.com/jeremyhahn/go-qrdb/internal/snapshotinstall"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/engine"
 	"github.com/jeremyhahn/go-qrdb/pkg/importstage"
@@ -2476,7 +2477,7 @@ func (s *PebbleStateMachine) RecoverFromSnapshot(_ context.Context, r io.Reader,
 	recovered := false
 	defer func() {
 		if recovered {
-			notifySnapshotRecovered()
+			snapshotinstall.Done()
 		}
 	}()
 	s.mu.Lock()
