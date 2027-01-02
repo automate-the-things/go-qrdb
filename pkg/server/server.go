@@ -4080,23 +4080,27 @@ func (s *Server) applyHeldEtcdConfig(tenantID, dbName string, cfg *database.Etcd
 	if startEtcdServerFn == nil {
 		return notImplemented("etcd", "requires build tag qrdb_etcd")
 	}
-	srv, err := startEtcdServerFn(s, tenantID, dbName, db, cfg)
+	// The setting is the caller's object, which the caller may change and
+	// submit again: the listener is started with, and compared by, a copy.
+	own := *cfg
+	own.AdvertiseClientURLs = slices.Clone(cfg.AdvertiseClientURLs)
+	srv, err := startEtcdServerFn(s, tenantID, dbName, db, &own)
 	if err != nil {
 		return err
 	}
 	if s.etcdApplied == nil {
 		s.etcdApplied = make(map[etcdServerKey]etcdApplied)
 	}
-	s.etcdApplied[key] = etcdApplied{srv: srv, db: db, cfg: cfg}
+	s.etcdApplied[key] = etcdApplied{srv: srv, db: db, cfg: own}
 	return nil
 }
 
 // etcdApplied is a listener applyEtcdConfig started, with the database and
-// the etcd setting it serves.
+// the server's own copy of the etcd setting it serves.
 type etcdApplied struct {
 	srv EtcdProtocolServer
 	db  *database.Database
-	cfg *database.EtcdConfig
+	cfg database.EtcdConfig
 }
 
 // servesEtcd reports whether the listener running under key already serves
