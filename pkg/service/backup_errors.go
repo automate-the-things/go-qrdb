@@ -260,7 +260,8 @@ func (e *BackupManifestInvalidError) Error() string {
 // backup is encrypted -- an envelope is present while the metadata claims
 // "none", metadata claims encryption but no envelope was stored, or the
 // authenticated manifest's own backup ID, destination, or provider does
-// not match the metadata it was read alongside. Each of these is a sign
+// not match the metadata it was read alongside, or the metadata names
+// another backup than the one asked for. Each of these is a sign
 // the backup's metadata was tampered with independently of its
 // cryptographic artifact (go-qrdb security review, backup-encrypt-default
 // #B2): restore refuses rather than trusting whichever side the caller's
@@ -367,4 +368,27 @@ type BackupPlaintextRestoreNotAllowedError struct {
 // Error returns a human-readable description.
 func (e *BackupPlaintextRestoreNotAllowedError) Error() string {
 	return "service: backup " + e.BackupID + " is stored as plaintext; restoring it requires an explicit opt-in (AllowPlaintext)"
+}
+
+// BackupNotWholeNodeError is returned when a restore of a standalone node
+// names a backup that does not hold every unit of the node it was taken on.
+type BackupNotWholeNodeError struct {
+	BackupID string
+}
+
+// Error returns a human-readable description.
+func (e *BackupNotWholeNodeError) Error() string {
+	return "service: backup " + e.BackupID + " does not hold every unit of its node; a full restore needs a whole-node backup"
+}
+
+// RestoreTargetNotEmptyError is returned when a standalone restore's target
+// unit already holds a record, or is a tenant whose databases sit in the
+// other kind of store: a restore targets a fresh unit only.
+type RestoreTargetNotEmptyError struct {
+	Unit string
+}
+
+// Error returns a human-readable description naming the unit.
+func (e *RestoreTargetNotEmptyError) Error() string {
+	return "service: restore target " + e.Unit + " is not empty"
 }
