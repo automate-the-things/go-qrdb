@@ -15,6 +15,10 @@ package rest
 
 import (
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
+	"errors"
+	"io"
 	"net/http"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
@@ -75,6 +79,25 @@ type indexListResponse struct {
 // Index handlers
 // ---------------------------------------------------------------------------
 
+// decodeIndexRequest decodes the JSON body of an index request into v. It
+// decodes as json.Decoder does, except that a string holding invalid UTF-8 or
+// an unpaired surrogate escape is an error: json.Decoder puts U+FFFD in its
+// place, and the request would then name another index, key scope or range than
+// the one the caller sent. A U+FFFD the caller sent is text like any other.
+// Input after the one JSON value, other than white space, is an error too.
+func decodeIndexRequest(r *http.Request, v any) error {
+	dec := jsontext.NewDecoder(r.Body, json.DefaultOptionsV1(), jsontext.AllowInvalidUTF8(false))
+	if err := jsonv2.UnmarshalDecode(dec, v); err != nil {
+		return err
+	}
+	if _, err := dec.ReadToken(); err == nil {
+		return &TrailingDataError{}
+	} else if !errors.Is(err, io.EOF) {
+		return err
+	}
+	return nil
+}
+
 // handleIndexCreate handles POST /index/create -- creates a new secondary
 // index with the specified configuration.
 func (s *Server) handleIndexCreate(w http.ResponseWriter, r *http.Request) {
@@ -88,7 +111,7 @@ func (s *Server) handleIndexCreate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req indexCreateRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeIndexRequest(r, &req); err != nil {
 		writeErrorJSON(w, http.StatusBadRequest, &ReadBodyError{Err: err})
 		return
 	}
@@ -128,7 +151,7 @@ func (s *Server) handleIndexDrop(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req indexDropRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeIndexRequest(r, &req); err != nil {
 		writeErrorJSON(w, http.StatusBadRequest, &ReadBodyError{Err: err})
 		return
 	}
@@ -196,7 +219,7 @@ func (s *Server) handleIndexScan(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req indexScanRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeIndexRequest(r, &req); err != nil {
 		writeErrorJSON(w, http.StatusBadRequest, &ReadBodyError{Err: err})
 		return
 	}

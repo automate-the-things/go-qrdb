@@ -202,9 +202,9 @@ func TestStartFeatureGate_LeaselessNodeAdmitsAnAnnouncedMember(t *testing.T) {
 	closer, _, err := startFeatureGate(context.Background(), g, svc, nil, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = closer.Close() })
-	_, err = g.AdmitReplicaAt(shard.ShardKV, "127.0.0.1:63101")
+	_, err = g.AdmitReplicaAt(context.Background(), shard.ShardKV, "127.0.0.1:63101")
 	require.NoError(t, err)
-	_, err = g.AdmitReplicaAt(shard.ShardKV, "127.0.0.1:63102")
+	_, err = g.AdmitReplicaAt(context.Background(), shard.ShardKV, "127.0.0.1:63102")
 	var unannounced *featuregate.UnannouncedCandidateError
 	require.ErrorAs(t, err, &unannounced)
 }
