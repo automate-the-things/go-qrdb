@@ -376,6 +376,10 @@ func (s *KeyspaceReclaimService) ReclaimDatabaseKeyspace(ctx context.Context, te
 		if err := ownLogTombstone(unguarded, logKV, tenantID, db, claim); err != nil {
 			return err
 		}
+		home := &heldDropFence{kv: logKV, tenantID: tenantID, db: db, tombstone: dropFenceTombstoneFor(claim)}
+		if err := s.reclaimHomeCollections(ctx, tenantID, ns, home); err != nil {
+			return supersededDrop(err, tenantID, db)
+		}
 	}
 	// A drop under its caller's claim has its logs reclaimed here, where the
 	// guard of the drop's tombstone rides on every proposal.
@@ -526,6 +530,68 @@ func holdsNoLeases(err error) bool {
 	return ok && e.LessorNotConfigured()
 }
 
+// homeReclaimer is the optional StoreResolver capability of a node that keeps
+// a barrier tenant's collections in the tenant's home store.
+type homeReclaimer interface {
+	// HomeReclaimTarget returns the home's engines, held open until release
+	// is called; ok=false means the tenant has no home on this node, whose
+	// collections are then in the store ReclaimTarget answers.
+	HomeReclaimTarget(ctx context.Context, tenantID string) (target ReclaimTarget, release func(), ok bool, err error)
+}
+
+// enforcesDropFence reports whether the engine behind kv compares the drop's
+// fence marker inside every write the drop makes there.
+func enforcesDropFence(kv ReclaimKV) bool {
+	engine, ok := kv.(fencedEngine)
+	return ok && engine.comparesInWrite()
+}
+
+// homeEnforcesDropFence is enforcesDropFence for the store of tenantID's log
+// marker. In a home that the node opens for each operation, the engine that
+// answers is the opened home's, which marker only forwards to.
+func (s *KeyspaceReclaimService) homeEnforcesDropFence(ctx context.Context, tenantID string, marker ReclaimKV) (bool, error) {
+	homes, ok := s.resolver.(homeReclaimer)
+	if !ok {
+		return enforcesDropFence(marker), nil
+	}
+	home, release, ok, err := homes.HomeReclaimTarget(ctx, tenantID)
+	if err != nil {
+		return false, &ReclaimStoreUnavailableError{TenantID: tenantID, Err: err}
+	}
+	if !ok {
+		return enforcesDropFence(marker), nil
+	}
+	defer release()
+	return enforcesDropFence(home.KV), nil
+}
+
+// reclaimHomeCollections deletes the collections of the database whose
+// namespace is ns from the tenant's home: documents, metadata, ID sequences,
+// indexes and their ledger, and the entries of the collection work journal,
+// which the home keeps beside the namespaces. ctx carries the drop's guard,
+// which the home evaluates against its own marker; held is that marker, for a
+// home on a local engine. Only the collection ranges are deleted, not all of
+// ns: the home also holds the tenant's identity records, directly under
+// "<tenant>/", where a database's name can equal one of their segments.
+func (s *KeyspaceReclaimService) reclaimHomeCollections(ctx context.Context, tenantID, ns string, held *heldDropFence) error {
+	homes, ok := s.resolver.(homeReclaimer)
+	if !ok {
+		return nil
+	}
+	target, release, ok, err := homes.HomeReclaimTarget(ctx, tenantID)
+	if err != nil {
+		return &ReclaimStoreUnavailableError{TenantID: tenantID, Err: err}
+	}
+	if !ok {
+		return nil
+	}
+	defer release()
+	return s.reclaim(ctx, target, []string{
+		ns + collectionDataPrefix, ns + collectionMetadataPrefix, ns + tableSequencePrefix,
+		ns + collectionIndexLedgerPrefix, CollectionWorkPrefix + ns,
+	}, DatabaseIndexNamePrefixes(ns), "", held)
+}
+
 // ownLogTombstone reports whether the (tenantID, db) log-only marker in kv
 // is still the tombstone of the drop claim, without removing it: an absent
 // marker or this drop's tombstone is nil, a live marker (a successor) or
@@ -585,14 +651,14 @@ func (s *KeyspaceReclaimService) FenceDatabaseKeyspace(ctx context.Context, tena
 		if err != nil {
 			return err
 		}
-		stores := []ReclaimKV{store.KV, target.KV}
-		if logKV != nil {
-			stores = append(stores, logKV)
-		}
-		for _, kv := range stores {
-			if engine, ok := kv.(fencedEngine); !ok || !engine.comparesInWrite() {
-				return &tenant.ProvisionFenceUnavailableError{TenantID: tenantID}
+		compares := enforcesDropFence(store.KV) && enforcesDropFence(target.KV)
+		if compares && logKV != nil {
+			if compares, err = s.homeEnforcesDropFence(ctx, tenantID, logKV); err != nil {
+				return err
 			}
+		}
+		if !compares {
+			return &tenant.ProvisionFenceUnavailableError{TenantID: tenantID}
 		}
 		if err := held(ctx); err != nil {
 			return err
