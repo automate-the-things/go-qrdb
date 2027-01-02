@@ -178,9 +178,10 @@ func (s *CredentialService) lifecycleOnly(ctx context.Context, name, op string, 
 //
 // Every lifecycle mutation goes through it, and it refuses with
 // *LifecycleInactiveError, writing nothing, until the cluster gate says
-// every member reads lifecycle metadata: the gate of the sealed value format
-// (SetSealedFormatGate), which the same release brought, so a member that
-// reads one reads the other.
+// every member reads lifecycle metadata: the first check of the sealed value
+// format (SetSealedFormatGate), which the same release brought, so a member
+// that reads one reads the other. The checks of the form with an algorithm
+// header are not asked: a lifecycle mutation stores no sealed value.
 func (s *CredentialService) mutateMeta(ctx context.Context, name, op string, fn func(meta *credentialMeta, hasValue bool) ([]kvstore.KV, error)) error {
 	if !s.sealedFormatActive() {
 		return &LifecycleInactiveError{Op: op}

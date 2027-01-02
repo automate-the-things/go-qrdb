@@ -263,6 +263,9 @@ type sealedStore struct {
 	// active reports whether the sealed format may be written; nil means
 	// always. Until it reports true, values are written in plaintext.
 	active func() bool
+	// writable reports, once active does, whether the form with the
+	// algorithm header may be written; nil means always.
+	writable func() bool
 
 	mu sync.Mutex
 	// key is the unwrapped data key; nil until loaded.
@@ -280,38 +283,61 @@ func (s *CredentialService) sealStore(st Store) Store {
 	if _, ok := st.(*sealedStore); ok {
 		return st
 	}
-	return &sealedStore{inner: st, wrapper: s.keyWrapper, active: s.sealedFormatActive}
+	return &sealedStore{inner: st, wrapper: s.keyWrapper, active: s.sealedFormatActive, writable: s.sealedFormatWritable}
 }
 
 // sealedFormatGate holds the check that says whether the sealed value format
 // may be written. A service and every service ForTenant derives from it
 // share one holder, so a gate set on the system service reaches them all.
 type sealedFormatGate struct {
-	active atomic.Pointer[func() bool]
+	checks atomic.Pointer[sealedFormatChecks]
+}
+
+// sealedFormatChecks are the checks one SetSealedFormatGate call set.
+type sealedFormatChecks struct {
+	active   func() bool
+	writable []func() bool
 }
 
 // SetSealedFormatGate sets the check that says whether every member of the
-// cluster reads the sealed value format. Until it reports true, credential
-// values are written in the plaintext format an older binary reads; reads
+// cluster reads sealed values and the credential lifecycle. Until it reports
+// true, credential values are written in the plaintext format an older binary
+// reads, and a lifecycle mutation returns *LifecycleInactiveError; reads
 // accept both formats at all times. A nil check, the default, writes the
-// sealed format at once, which suits a standalone node. The server sets it
-// on a clustered node to the activation of featuregate.CredentialSealedValues
-// and featuregate.CredentialAlgorithmHeader together.
-func (s *CredentialService) SetSealedFormatGate(active func() bool) {
+// sealed format at once, which suits a standalone node.
+//
+// writable are further checks, asked once active reports true, that say
+// whether every member reads the sealed form this package writes, the one with
+// an algorithm header. They hold for stored values alone, never for the
+// lifecycle. The server sets active to the activation of
+// featuregate.CredentialSealedValues on a clustered node and writable to that
+// of featuregate.CredentialAlgorithmHeader.
+func (s *CredentialService) SetSealedFormatGate(active func() bool, writable ...func() bool) {
 	if active == nil {
-		s.sealGate.active.Store(nil)
+		s.sealGate.checks.Store(nil)
 		return
 	}
-	s.sealGate.active.Store(&active)
+	s.sealGate.checks.Store(&sealedFormatChecks{active: active, writable: slices.Clone(writable)})
 }
 
-// sealedFormatActive reports whether the sealed value format may be written.
+// sealedFormatActive reports whether every member reads sealed values and the
+// credential lifecycle.
 func (s *CredentialService) sealedFormatActive() bool {
 	if s.sealGate == nil {
 		return true
 	}
-	fn := s.sealGate.active.Load()
-	return fn == nil || (*fn)()
+	c := s.sealGate.checks.Load()
+	return c == nil || c.active()
+}
+
+// sealedFormatWritable reports whether every member reads the sealed form with
+// an algorithm header. It is asked only once sealedFormatActive reports true.
+func (s *CredentialService) sealedFormatWritable() bool {
+	if s.sealGate == nil {
+		return true
+	}
+	c := s.sealGate.checks.Load()
+	return c == nil || !slices.ContainsFunc(c.writable, func(ok func() bool) bool { return !ok() })
 }
 
 // unsealedStore returns the store under the sealing decorator.
@@ -488,7 +514,8 @@ func sameBacking(a, b []byte) bool {
 // seal returns value sealed for key, or value itself when key holds no
 // credential value.
 func (ss *sealedStore) seal(ctx context.Context, key string, value []byte) ([]byte, error) {
-	if !sealedKey(key) || value == nil || (ss.active != nil && !ss.active()) {
+	if !sealedKey(key) || value == nil || (ss.active != nil && !ss.active()) ||
+		(ss.writable != nil && !ss.writable()) {
 		return value, nil
 	}
 	dk, err := ss.dataKey(ctx, true)
