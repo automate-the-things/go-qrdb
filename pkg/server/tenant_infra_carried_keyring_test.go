@@ -19,6 +19,9 @@ import (
 	"fmt"
 	"path/filepath"
 	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
@@ -269,7 +272,10 @@ func TestBuildTenantInfra_CarriedKeyringTenantAttachesAfterRecovery(t *testing.T
 					t.Fatalf("after the start: sealed=%v, attached=%v; want sealed and not attached", tb.IsSealed(), attached(ti))
 				}
 				n.recoverTenant(t)
-				waitFor(t, func() bool { return attached(ti) })
+				// A dedicated raft shard is attached once it elected its leader,
+				// which takes seconds on a loaded host.
+				require.Eventually(t, func() bool { return attached(ti) }, time.Minute, 10*time.Millisecond,
+					"the tenant is not attached after its recovery")
 			})
 		}
 	}
