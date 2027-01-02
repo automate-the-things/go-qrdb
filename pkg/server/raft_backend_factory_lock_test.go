@@ -230,11 +230,13 @@ func TestRaftBackendFactory_ShardStoppedDuringReadPlansAgain(t *testing.T) {
 // placeNoQuorum places shardID on this node and on two replicas that do not
 // exist, and leaves this host with the record of a group founded from those
 // three: the shard's next start goes on from its log but never elects a
-// leader, a start whose quorum never forms.
+// leader, a start whose quorum never forms. The entry names the group's first
+// leader, so it is founded: this node would found a group that is not as its
+// only member, and lead it alone.
 func placeNoQuorum(t *testing.T, f *RaftBackendFactory, src *fakeRaftInfoSource, tenantID, db string, shardID uint64) {
 	t.Helper()
 	src.placements = map[raftShardKey]*placement.Placement{{tenantID: tenantID, database: db}: {
-		TenantID: tenantID, Database: db, ShardID: shardID, Replicas: []placement.Replica{
+		TenantID: tenantID, Database: db, ShardID: shardID, LeaderReplicaID: 1, Replicas: []placement.Replica{
 			{ReplicaID: 1, NodeID: sharedHostRaftAddr, RaftAddr: sharedHostRaftAddr},
 			{ReplicaID: 2, NodeID: "127.0.0.1:9", RaftAddr: "127.0.0.1:9"},
 			{ReplicaID: 3, NodeID: "127.0.0.1:11", RaftAddr: "127.0.0.1:11"},
