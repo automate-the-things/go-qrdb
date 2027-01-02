@@ -129,6 +129,115 @@ func TestReporter_SelfHealsAfterLeaseLost(t *testing.T) {
 	}
 }
 
+// TestReporter_RetriesWhenTheLeaseEndsBeforeTheWrite ends the lease between the
+// KeepAlive that renewed it and the write that names it: the same Report call
+// publishes on a new lease.
+func TestReporter_RetriesWhenTheLeaseEndsBeforeTheWrite(t *testing.T) {
+	r, mvcc, leases := newTestReporter(t, "node-1")
+	ctx := context.Background()
+	require.NoError(t, r.Report(ctx, readyReport("node-1", "fast", StateReady)))
+	lost := r.leaseID
+	mvcc.beforeLeasedPut = func(id int64) {
+		if id == lost {
+			leases.expire(id)
+		}
+	}
+
+	require.NoError(t, r.Report(ctx, readyReport("node-1", "fast", StateLocked)))
+
+	require.NotEqual(t, lost, r.leaseID, "the report must be on a new lease")
+	require.Equal(t, []string{NodeReportKey("node-1")}, leases.keys[r.leaseID])
+	require.Equal(t, int64(3), mvcc.writes.Load(), "first report, refused write, one retry")
+	var got NodeReport
+	require.NoError(t, json.Unmarshal(mustGet(t, mvcc.fakeKV, NodeReportKey("node-1")), &got))
+	require.Equal(t, StateLocked, got.Pools["fast"].Health.State)
+}
+
+// TestReporter_ReturnsASecondLostLease ends every lease before its write: the
+// second refusal is returned, after exactly one retry.
+func TestReporter_ReturnsASecondLostLease(t *testing.T) {
+	r, mvcc, leases := newTestReporter(t, "node-1")
+	mvcc.beforeLeasedPut = leases.expire
+
+	err := r.Report(context.Background(), readyReport("node-1", "fast", StateReady))
+
+	var gone *fakeLeaseNotFoundError
+	require.ErrorAs(t, err, &gone)
+	require.Equal(t, int64(2), gone.leaseID, "the error of the retry is returned")
+	require.Equal(t, int64(2), mvcc.writes.Load(), "writes: the refused one and one retry")
+	require.Equal(t, int64(2), leases.nextID, "leases granted")
+}
+
+// TestReporter_DoesNotRetryOtherWriteFailures: a write that fails while its
+// lease is held, or while the leases cannot be read, is returned as it is and
+// the lease is kept.
+func TestReporter_DoesNotRetryOtherWriteFailures(t *testing.T) {
+	for name, failLeases := range map[string]error{
+		"lease still held":  nil,
+		"leases unreadable": errors.New("no quorum"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, mvcc, leases := newTestReporter(t, "node-1")
+			ctx := context.Background()
+			require.NoError(t, r.Report(ctx, readyReport("node-1", "fast", StateReady)))
+			held := r.leaseID
+			wantErr := errors.New("not leader for shard 1, leader unknown")
+			mvcc.setFailPut(wantErr)
+			leases.failLeases = failLeases
+
+			require.ErrorIs(t, r.Report(ctx, readyReport("node-1", "fast", StateReady)), wantErr)
+
+			require.Equal(t, int64(2), mvcc.writes.Load(), "the first report and one failed write")
+			require.Equal(t, int64(1), leases.nextID, "leases granted")
+			require.True(t, r.granted)
+			require.Equal(t, held, r.leaseID)
+		})
+	}
+}
+
+// TestReporter_KeepsALeaseAnotherCallReplaced: when another Report call has
+// already moved on to a new lease, the call whose write lost the old one uses
+// that lease rather than dropping it and granting a third.
+func TestReporter_KeepsALeaseAnotherCallReplaced(t *testing.T) {
+	r, mvcc, leases := newTestReporter(t, "node-1")
+	ctx := context.Background()
+	require.NoError(t, r.Report(ctx, readyReport("node-1", "fast", StateReady)))
+	lost := r.leaseID
+	var replaced int64
+	mvcc.beforeLeasedPut = func(id int64) {
+		if id != lost || replaced != 0 {
+			return
+		}
+		leases.expire(lost)
+		var err error
+		replaced, err = r.leaseIDFor(ctx)
+		require.NoError(t, err)
+	}
+
+	require.NoError(t, r.Report(ctx, readyReport("node-1", "fast", StateReady)))
+
+	require.NotEqual(t, lost, replaced)
+	require.Equal(t, replaced, r.leaseID)
+	require.Equal(t, int64(2), leases.nextID, "leases granted")
+	require.Equal(t, []string{NodeReportKey("node-1")}, leases.keys[replaced])
+}
+
+// TestReporter_DoesNotRetryOnceSealed: a barrier that seals during the refused
+// write stops the retry, which would propose into a sealed node.
+func TestReporter_DoesNotRetryOnceSealed(t *testing.T) {
+	probe := &fakeSealProbe{}
+	r, mvcc, leases := newTestReporter(t, "node-1", WithReporterSealProbe(probe))
+	mvcc.beforeLeasedPut = func(id int64) {
+		leases.expire(id)
+		probe.sealed.Store(true)
+	}
+
+	var sealedErr *NodeSealedError
+	require.ErrorAs(t, r.Report(context.Background(), readyReport("node-1", "fast", StateReady)), &sealedErr)
+	require.Equal(t, int64(1), mvcc.writes.Load())
+	require.Equal(t, int64(1), leases.nextID, "leases granted")
+}
+
 func TestReporter_ReportPropagatesGrantFailure(t *testing.T) {
 	r, _, leases := newTestReporter(t, "node-1")
 	wantErr := errors.New("grant unavailable")

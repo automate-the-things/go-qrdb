@@ -134,7 +134,7 @@ expires bodies below the cutoff and keeps the tree.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `from` / `to` | RFC3339 | time range (gRPC: `from_rfc3339` / `to_rfc3339`) |
+| `from` / `to` | RFC3339 | time range (gRPC: `from_rfc3339` / `to_rfc3339`); a value with an RFC 9557 suffix, such as `2026-01-01T00:00:00Z[Europe/Paris]`, is refused as invalid input |
 | `actor` | string | actor identity |
 | `action` | string | action |
 | `resource` | string | resource |

@@ -47,9 +47,9 @@ listener's refusal names the remedy:
 etcd: not implemented on this server: requires mode: raft
 ```
 
-The `admin member` and `admin snapshot` verbs fail with the standalone
-backend's error, which names the operation:
-`backend: cluster operation not supported: <op>`.
+The `admin` cluster verbs fail with the standalone backend's error, which
+names the operation and the same remedy:
+`backend: cluster operation not supported: <op>: requires mode: raft`.
 
 The families that work in standalone, exactly as in raft mode, on every
 backend: `kv` (put/get/del/list/exists/range, `revision`, `get --at-revision`,
