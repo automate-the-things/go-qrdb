@@ -34,6 +34,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/mcp/wire"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/systemnodesend"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp/mcphttp"
 )
 
@@ -702,6 +703,23 @@ func (t *Transport) RetireJoinIdentity(ctx context.Context, nodeID, reason strin
 	return err
 }
 
+// SetSystemNode records whether an admitted node is one of the system
+// tenant's own. Calls the qrdb_set_system_node MCP tool, which takes the
+// replica ID as a decimal string. Implements transport.SystemNodeSetter.
+func (t *Transport) SetSystemNode(ctx context.Context, replicaID uint64, systemNode bool) error {
+	if t.closed.Load() {
+		return &transport.ClosedError{}
+	}
+
+	_, err := t.callTool(ctx, "qrdb_set_system_node", map[string]any{
+		"replica_id":  strconv.FormatUint(replicaID, 10),
+		"system_node": systemNode,
+	})
+	return err
+}
+
+var _ transport.SystemNodeSetter = (*Transport)(nil)
+
 // RequestSnapshot triggers an asynchronous snapshot for the specified
 // shard. Calls the qrdb_snapshot MCP tool.
 func (t *Transport) RequestSnapshot(ctx context.Context, shardID uint64) error {
@@ -914,10 +932,18 @@ func (t *Transport) MintJoinToken(ctx context.Context, req *transport.MintJoinTo
 	if req == nil {
 		return nil, &transport.RequestError{Method: "MintJoinToken", Err: &transport.NilRequestError{}}
 	}
+	// The mark goes only to a server that lists system-node-record as active:
+	// another would drop it.
+	if err := systemnodesend.Require(ctx, "MintJoinToken", req.SystemNode, t.Capabilities, permissionDeniedStatus); err != nil {
+		return nil, err
+	}
 
 	args := map[string]any{"node_id": req.NodeID}
 	if req.TTLSeconds > 0 {
 		args["ttl_seconds"] = req.TTLSeconds
+	}
+	if req.SystemNode {
+		args["system_node"] = true
 	}
 	text, err := t.callTool(ctx, "qrdb_mint_join_token", args)
 	if err != nil {
@@ -1009,15 +1035,19 @@ func (t *Transport) ListPendingJoinRequests(ctx context.Context) ([]*transport.P
 // ApproveJoinRequest binds id's queued CSR to an operator-chosen node
 // identity. Calls the qrdb_approve_join_request MCP tool. Implements
 // transport.JoinRequestReviewer.
-func (t *Transport) ApproveJoinRequest(ctx context.Context, id, nodeID string) error {
+func (t *Transport) ApproveJoinRequest(ctx context.Context, id, nodeID string, systemNode bool) error {
 	if t.closed.Load() {
 		return &transport.ClosedError{}
 	}
+	if err := systemnodesend.Require(ctx, "ApproveJoinRequest", systemNode, t.Capabilities, permissionDeniedStatus); err != nil {
+		return err
+	}
 
-	_, err := t.callTool(ctx, "qrdb_approve_join_request", map[string]any{
-		"id":      id,
-		"node_id": nodeID,
-	})
+	args := map[string]any{"id": id, "node_id": nodeID}
+	if systemNode {
+		args["system_node"] = true
+	}
+	_, err := t.callTool(ctx, "qrdb_approve_join_request", args)
 	return err
 }
 

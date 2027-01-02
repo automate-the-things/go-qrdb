@@ -207,7 +207,7 @@ func TestBuildHandlers_RegistersAllMethods_NoExtras(t *testing.T) {
 		"admin.MintJoinToken":     true,
 		"admin.AddObserverMember": true, "admin.ListPendingJoinRequests": true,
 		"admin.ApproveJoinRequest": true, "admin.RejectJoinRequest": true,
-		"admin.RetireJoinIdentity": true,
+		"admin.RetireJoinIdentity": true, "admin.SetSystemNode": true,
 		// MVCC
 		"mvcc.PutWithLease": true, "mvcc.GetRevision": true,
 		"mvcc.GetAtRevision": true, "mvcc.Range": true,

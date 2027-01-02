@@ -591,6 +591,14 @@ func bootConfiguredCell(t *testing.T, tk transportKind, callerTenant string, ext
 
 	seed(n)
 
+	return clientOfCell(t, tk, n, callerTenant, ca, clientKP)
+}
+
+// clientOfCell returns an SDK client that reaches n over tk: the node's own
+// in-process client for the embedded cell, else one that presents clientKP,
+// which it binds to the user "matrix" of callerTenant.
+func clientOfCell(t *testing.T, tk transportKind, n *node.Node, callerTenant string, ca *qrdbdharness.CA, clientKP *qrdbdharness.KeyPair) *sdk.Client {
+	t.Helper()
 	if !tk.remote() {
 		return n.Client()
 	}

@@ -31,7 +31,7 @@ type mintJoinTokenAdmin struct {
 	err     error
 }
 
-func (a *mintJoinTokenAdmin) MintJoinToken(_ context.Context, _ string, ttl time.Duration) (string, time.Time, error) {
+func (a *mintJoinTokenAdmin) MintJoinToken(_ context.Context, _ string, ttl time.Duration, _ bool) (string, time.Time, error) {
 	a.called = true
 	a.gotTTL = ttl
 	return a.token, a.expires, a.err

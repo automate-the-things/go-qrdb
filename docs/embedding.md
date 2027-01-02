@@ -67,7 +67,9 @@ the SAME service methods the service handles expose directly, with nothing
 in between. A service method like `AdminService.AddMember` or
 `AdminService.MintJoinToken` performs no permission check of its own;
 authorization is a property of the HANDLER a transport interposes, and a
-service handle has none.
+service handle has none. One permission is checked by the service itself, on a
+service handle too: `admin:system_node`, which recording a node as one of the
+system tenant's own needs.
 
 An embedding Go process calling `n.Services()` is its own admission
 control, the same way a library call does not re-authenticate its caller.

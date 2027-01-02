@@ -74,7 +74,7 @@ var goldenSOPermissions = []permission.Permission{
 	permission.PasswordsOverrideOwnership,
 	permission.AuditRead, permission.AuditQuery, permission.AuditDelete, permission.AuditVerify, permission.AuditVerifyReplicated,
 	permission.AdminHealth, permission.AdminStatus, permission.AdminPeers,
-	permission.AdminAddMember, permission.AdminRemoveMember,
+	permission.AdminAddMember, permission.AdminSystemNode, permission.AdminRemoveMember,
 	permission.AdminSnapshot, permission.AdminDrain, permission.AdminCapabilities,
 	permission.AuthFactorEnroll, permission.AuthFactorList, permission.AuthFactorRevoke,
 	permission.CACreate, permission.CARead, permission.CAList, permission.CAUpdate,
@@ -127,7 +127,7 @@ var goldenAdminPermissions = []permission.Permission{
 	permission.VlogList, permission.VlogAppend, permission.VlogGet,
 	permission.VlogProof, permission.VlogHead,
 	permission.AdminHealth, permission.AdminStatus, permission.AdminPeers,
-	permission.AdminAddMember, permission.AdminRemoveMember,
+	permission.AdminAddMember, permission.AdminSystemNode, permission.AdminRemoveMember,
 	permission.AdminSnapshot, permission.AdminDrain, permission.AdminCapabilities,
 	// The node keyspace's compaction policy, ScopeCross: effective only for
 	// system-tenant Admin.

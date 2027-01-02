@@ -495,13 +495,13 @@ func TestJoinAttestation_GateCoversEveryJoinPath(t *testing.T) {
 		}
 	}
 	t.Run("MintJoinToken", func(t *testing.T) {
-		tok, _, err := gated().MintJoinToken(ctx, "node-2", time.Minute)
+		tok, _, err := gated().MintJoinToken(ctx, "node-2", time.Minute, false)
 		requireRequired(t, err, "mint-join-token")
 		if tok != "" {
 			t.Fatalf("a refused mint returned token %q", tok)
 		}
 	})
 	t.Run("ApproveJoinRequest", func(t *testing.T) {
-		requireRequired(t, gated().ApproveJoinRequest(ctx, "req-1", "node-2"), "approve-join-request")
+		requireRequired(t, gated().ApproveJoinRequest(ctx, "req-1", "node-2", false), "approve-join-request")
 	})
 }

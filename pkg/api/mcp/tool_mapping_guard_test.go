@@ -157,6 +157,7 @@ var expectedToolPerms = map[string]permission.Permission{
 	"qrdb_approve_join_request":               permission.ClusterJoinToken,
 	"qrdb_reject_join_request":                permission.ClusterJoinToken,
 	"qrdb_retire_join_identity":               permission.ClusterJoinIdentityRetire,
+	"qrdb_set_system_node":                    permission.AdminSystemNode,
 	"qrdb_user_create":                        permission.UsersCreate,
 	"qrdb_user_get":                           permission.UsersRead,
 	"qrdb_user_get_by_username":               permission.UsersRead,

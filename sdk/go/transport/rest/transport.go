@@ -32,6 +32,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/sealedwindow"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/systemnodesend"
 )
 
 // Compile-time interface assertions.
@@ -667,6 +668,20 @@ func (t *Transport) RetireJoinIdentity(ctx context.Context, nodeID, reason strin
 	return t.postJSON(ctx, "RetireJoinIdentity", "/v1/cluster/join-identities/retire", payload)
 }
 
+// SetSystemNode records whether an admitted node is one of the system
+// tenant's own. Maps to POST /v1/cluster/members/system-node. Implements
+// transport.SystemNodeSetter.
+func (t *Transport) SetSystemNode(ctx context.Context, replicaID uint64, systemNode bool) error {
+	if t.closed.Load() {
+		return &transport.ClosedError{}
+	}
+
+	payload := transport.SetSystemNodeRequest{ReplicaID: replicaID, SystemNode: systemNode}
+	return t.postJSON(ctx, "SetSystemNode", "/v1/cluster/members/system-node", payload)
+}
+
+var _ transport.SystemNodeSetter = (*Transport)(nil)
+
 // RequestSnapshot triggers an asynchronous snapshot for the specified
 // shard. Maps to POST /snapshot.
 func (t *Transport) RequestSnapshot(ctx context.Context, shardID uint64) error {
@@ -691,6 +706,11 @@ func (t *Transport) MintJoinToken(ctx context.Context, req *transport.MintJoinTo
 	}
 	if req == nil {
 		return nil, &transport.RequestError{Method: "MintJoinToken", Err: &transport.NilRequestError{}}
+	}
+	// The mark goes only to a server that lists system-node-record as active:
+	// another would drop it.
+	if err := systemnodesend.Require(ctx, "MintJoinToken", req.SystemNode, t.Capabilities, http.StatusForbidden); err != nil {
+		return nil, err
 	}
 
 	var resp transport.MintJoinTokenResponse
@@ -785,12 +805,15 @@ func (t *Transport) ListPendingJoinRequests(ctx context.Context) ([]*transport.P
 // ApproveJoinRequest binds id's queued CSR to an operator-chosen node
 // identity. Maps to POST /v1/cluster/join-requests/approve. Implements
 // transport.JoinRequestReviewer.
-func (t *Transport) ApproveJoinRequest(ctx context.Context, id, nodeID string) error {
+func (t *Transport) ApproveJoinRequest(ctx context.Context, id, nodeID string, systemNode bool) error {
 	if t.closed.Load() {
 		return &transport.ClosedError{}
 	}
+	if err := systemnodesend.Require(ctx, "ApproveJoinRequest", systemNode, t.Capabilities, http.StatusForbidden); err != nil {
+		return err
+	}
 
-	payload := transport.ApproveJoinRequestRequest{ID: id, NodeID: nodeID}
+	payload := transport.ApproveJoinRequestRequest{ID: id, NodeID: nodeID, SystemNode: systemNode}
 	return t.postJSON(ctx, "ApproveJoinRequest", "/v1/cluster/join-requests/approve", payload)
 }
 

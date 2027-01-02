@@ -27,6 +27,7 @@ and refuses in standalone with `requires mode: raft`.
 | List pending join requests | `GET /v1/cluster/join-requests` | `ListPendingJoinRequests` | `admin.ListPendingJoinRequests` | `qrdb_list_pending_join_requests` | `ListPendingJoinRequests` | `cluster:join_token` |
 | Approve join request | `POST /v1/cluster/join-requests/approve` | `ApproveJoinRequest` | `admin.ApproveJoinRequest` | `qrdb_approve_join_request` | `ApproveJoinRequest` | `cluster:join_token` |
 | Reject join request | `POST /v1/cluster/join-requests/reject` | `RejectJoinRequest` | `admin.RejectJoinRequest` | `qrdb_reject_join_request` | `RejectJoinRequest` | `cluster:join_token` |
+| Record a system node | `POST /v1/cluster/members/system-node` | `SetSystemNode` | `admin.SetSystemNode` | `qrdb_set_system_node` | `SetSystemNode` (`transport.SystemNodeSetter`) | `admin:system_node` |
 | Start shard | `POST /admin/shards` | `StartShard` | `admin.StartShard` | `qrdb_start_shard` | `StartShard` | `admin:start_shard` |
 | Stop shard | `DELETE /admin/shards/{id}` | `StopShard` | `admin.StopShard` | `qrdb_stop_shard` | `StopShard` | `admin:stop_shard` |
 | Shard state | `GET /admin/shards/{id}/state` | `GetShardState` | `admin.GetShardState` | `qrdb_shard_state` | `GetShardState` | `admin:shard_state` |
@@ -519,7 +520,8 @@ itself is not configured on this node (no join-token store bound).
 
 | Request | Response |
 |---|---|
-| `{"node_id", "ttl_seconds"}` → `201` | `{"token", "expires_at"}` — the token is returned exactly once; there is no "list minted tokens" read path |
+| `{"node_id", "ttl_seconds", "system_node"}` → `201` | `{"token", "expires_at"}` — the token is returned exactly once; there is no "list minted tokens" read path |
+| `"system_node": true` without `admin:system_node` | `403`, and no token is minted — see [System nodes](#system-nodes-post-v1clustermemberssystem-node) |
 | missing or malformed `node_id` | `400` — `*clusterenroll.InvalidJoinIdentityError` |
 | `ttl_seconds` outside `[MinJoinTokenTTL, MaxJoinTokenTTL]` | `400` — `*clusterenroll.JoinTokenTTLError` |
 | member-side CSR join not configured on this node | `501` — `*service.ClusterJoinTokenNotConfiguredError` |
@@ -546,8 +548,10 @@ never one per transport.
 **Embedded authorizes through the same `AuthMiddleware` as the network
 transports** when one is installed; with none installed it admits every
 call, as a network transport run with `--auth-enabled=false` does.
-`AdminService.MintJoinToken` carries no permission check of its own: like
-every other `AdminServicer` verb, enforcement lives in the transport.
+`AdminService.MintJoinToken` carries no check of `cluster:join_token` of its
+own: like every other `AdminServicer` verb, enforcement lives in the
+transport. `admin:system_node` is the exception: the service checks it itself,
+because it depends on what the request says.
 The rule this implies is about what a response CARRIES, not which verb it
 names: a secret-bearing output -- `MintJoinToken`'s minted token, in
 particular -- must never be returned through a less-trusted local surface
@@ -571,7 +575,8 @@ verb above does.
 | Request | Response |
 |---|---|
 | `GET /v1/cluster/join-requests` | `200` → `{"requests": [{"id", "node_uri", "replica_id", "features", "submitted_at", "expires_at"}, ...]}` — only entries still awaiting a decision; a decided (approved, rejected, delivered) entry is never listed |
-| `POST .../approve` `{"id", "node_id"}` | `200` → `{"status":"ok"}` — binds the CSR to `spiffe://<trust domain>/node/<node_id>`, never signs it |
+| `POST .../approve` `{"id", "node_id", "system_node"}` | `200` → `{"status":"ok"}` — binds the CSR to `spiffe://<trust domain>/node/<node_id>`, never signs it |
+| approve with `"system_node": true` without `admin:system_node` | `403`, and the entry stays undecided — see [System nodes](#system-nodes-post-v1clustermemberssystem-node) |
 | `POST .../reject` `{"id", "reason"}` | `200` → `{"status":"ok"}` — a terminal refusal |
 | `node_id` already admitted or reserved | `409` — `*clusterenroll.ExistingMemberError`, the identical refusal `join-token mint` reports for the same condition |
 | `id` absent, expired, or already decided | `404` — `*clusterenroll.PendingJoinRequestNotFoundError` |
@@ -592,6 +597,71 @@ consumed by the `qrdb admin join-request` CLI — see [cli.md](cli.md)):
 Unlike `MintJoinToken`'s response, nothing these three verbs return is a
 secret, so none of the embedding.md local-surface exposure rules apply to
 them.
+
+### System nodes: `POST /v1/cluster/members/system-node`
+
+The join ledger records with a node's admission whether the node is one of the
+system tenant's own (`system_node`). An administrator says so in one of three
+ways: `"system_node": true` on a join token, the same on an approval, or this
+verb for a node that is already admitted. An admission that does not say it
+records none, and so does a record written before the field existed. A node
+never says it of itself: no announcement and no signing request carries it. A
+member that renews its admission with the key it was admitted on keeps what
+was recorded.
+
+All three need permission `admin:system_node` (`ScopeCross`, platform-only,
+held by `Owner` and by the cluster `Admin` role), on a token and an approval
+**besides** `cluster:join_token`. The admin service checks it itself, so the
+check is the same one on every transport. A token and an approval get the whole
+authorization for it, as the verb does at its entry: where the
+attested-caller gate covers `admin:system_node`, they need an attested peer
+too. The service refuses every such request until the server has given it an
+authorizer. On a server without authentication the three are as open as
+`AddMember` is.
+
+The mark is a record every member must know, so no token, approval or admission
+gets it before the cluster feature `system-node-record` is active: until every
+member runs a release that has it, the request is refused and nothing is
+written. Saying `false` with the verb needs no feature. A release without the
+feature would drop `system_node` from a token or an approval and answer
+success, so the SDKs read the capability report first (permission
+`admin:capabilities`) and send neither unless its `activeFeatures` lists the
+feature.
+
+| Request | Response |
+|---|---|
+| `{"replica_id", "system_node"}` | `200` → `{"status":"ok"}` — the node admitted as that replica of the system shard is, or with `false` is not, one of the system tenant's |
+| `system_node` missing | `400`, `INVALID_ARGUMENT` in gRPC and on Unix, the same refusal in QUIC and MCP — the verb never guesses the value, and nothing changes |
+| `system-node-record` not active in the cluster yet | `503` — `*feature.NotActiveError`, and nothing changes |
+| no standing admission has that replica number | `404` — `*service.UnknownReplicaError` |
+| the caller is of another tenant, or lacks `admin:system_node` | `403` |
+| member-side CSR join not configured on this node | `501` — `*service.ClusterJoinTokenNotConfiguredError` |
+
+Each of the three is audited as an event of the system tenant with the
+principal, the node and the value: `cluster.system_node.join_token`,
+`cluster.system_node.join_approval` and `cluster.system_node.set`. The first
+event is written before the change, under `auth.audit_failure_policy`; the
+second tells its outcome:
+
+| `outcome` | The node, token or approval |
+|---|---|
+| `success` | is recorded with the value. A write whose reply was lost is read back, and counts when the record is there |
+| `failure:not-recorded` | is not: the request was refused, or the store proved that it wrote nothing |
+| `failure:outcome-unknown` | may be: the write failed without that proof, and the record was not there, or could not be read, afterwards. Say it again with the verb, or look the request up |
+
+A node without an audit trail, as an embedded one that is given no audit
+logger, writes the same events to its process log.
+
+| Transport | Binding |
+|---|---|
+| REST | `POST /v1/cluster/members/system-node`, above |
+| gRPC, Unix | `QRDBService.SetSystemNode` |
+| QUIC | `admin.SetSystemNode` |
+| MCP | the `qrdb_set_system_node` tool; `replica_id` is a decimal string, and a JSON number is refused |
+| Embedded | direct in-process call, no serialization |
+
+In Go a caller type-asserts `client.Admin().(transport.SystemNodeSetter)`; the
+CLI is `qrdb admin member system-node` ([cli.md](cli.md)).
 
 ### `POST /v1/cluster/join-identities/retire`
 

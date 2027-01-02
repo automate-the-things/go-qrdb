@@ -115,6 +115,10 @@ type pendingJoinRecord struct {
 	DecidedAt    time.Time `json:"decided_at,omitempty"`
 	Reason       string    `json:"reason,omitempty"`
 
+	// SystemNode is the approver's word that the node is the system
+	// tenant's, set by ApproveJoinRequest alone. A request never carries it.
+	SystemNode bool `json:"system_node,omitempty"`
+
 	// CertPEM is the leaf issued for an approved request, cached on first
 	// delivery (Status transitions to pendingStatusDelivered) so a retry
 	// after a lost response is answered idempotently instead of re-signing.
@@ -324,7 +328,10 @@ func loadDecidable(data []byte) (*pendingJoinRecord, bool) {
 // MintJoinToken runs before minting -- and with
 // *PendingJoinRequestNotFoundError when id names no live, undecided queue
 // entry (absent, expired, or already decided).
-func ApproveJoinRequest(ctx context.Context, store kvstore.AtomicKVStore, trustDomain, id, nodeID, approver string) (*pendingJoinRecord, error) {
+//
+// systemNode records the node as the system tenant's when the approval
+// admits it. The caller has checked that its principal may say so.
+func ApproveJoinRequest(ctx context.Context, store kvstore.AtomicKVStore, trustDomain, id, nodeID, approver string, systemNode bool) (*pendingJoinRecord, error) {
 	identity := spiffe.NodeIdentity{TrustDomain: trustDomain, NodeID: nodeID}
 	if err := identity.Validate(); err != nil {
 		return nil, &InvalidJoinIdentityError{Err: err}
@@ -352,6 +359,7 @@ func ApproveJoinRequest(ctx context.Context, store kvstore.AtomicKVStore, trustD
 	updated := *record
 	updated.Status = pendingStatusApproved
 	updated.BoundNodeURI = boundNodeURI
+	updated.SystemNode = systemNode
 	updated.DecidedBy = approver
 	updated.DecidedAt = time.Now().UTC()
 	updatedData, err := marshalPendingJoin(&updated)
@@ -360,7 +368,10 @@ func ApproveJoinRequest(ctx context.Context, store kvstore.AtomicKVStore, trustD
 	}
 	swapped, err := store.CompareAndSwap(ctx, key, data, updatedData)
 	if err != nil {
-		return nil, &PendingJoinStoreError{Op: "compareandswap", Detail: key, Err: err}
+		if !lostWriteStands(ctx, store, key, updatedData, err) {
+			return nil, &PendingJoinStoreError{Op: "compareandswap", Detail: key, Err: err}
+		}
+		swapped = true
 	}
 	if !swapped {
 		return nil, &PendingJoinRequestNotFoundError{ID: id}
@@ -454,7 +465,7 @@ func handleTokenlessJoin(ctx context.Context, provider cakey.Provider, store kvs
 // record, and a sibling poll that already delivered it is reported as a
 // cached success instead.
 func deliverApprovedJoin(ctx context.Context, provider cakey.Provider, store kvstore.AtomicKVStore, record *pendingJoinRecord, csr *x509.CertificateRequest, advertiser FeatureAdvertiser) *JoinResponse {
-	resp := issueAndAdmit(ctx, provider, store, record.BoundNodeURI, csr, record.ReplicaID, record.Features, record.ReleaseVersion, advertiser)
+	resp := issueAndAdmit(ctx, provider, store, record.BoundNodeURI, csr, record.ReplicaID, record.Features, record.ReleaseVersion, record.SystemNode, advertiser)
 	key := pendingJoinKey(record.ID)
 	if resp.Error != "" {
 		if data, gerr := store.Get(ctx, key); gerr == nil {

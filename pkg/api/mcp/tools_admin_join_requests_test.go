@@ -47,7 +47,7 @@ func (a *joinRequestAdmin) ListPendingJoinRequests(context.Context) ([]*service.
 	return a.pending, a.err
 }
 
-func (a *joinRequestAdmin) ApproveJoinRequest(_ context.Context, id, nodeID string) error {
+func (a *joinRequestAdmin) ApproveJoinRequest(_ context.Context, id, nodeID string, _ bool) error {
 	a.gotID, a.gotNode = id, nodeID
 	return a.err
 }

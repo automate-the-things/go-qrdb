@@ -47,9 +47,12 @@ type listPendingJoinRequestsResponse struct {
 
 // approveJoinRequestRequest is the JSON payload for POST
 // /v1/cluster/join-requests/approve.
+// SystemNode records the node as one of the system tenant's own; it needs
+// permission.AdminSystemNode as well.
 type approveJoinRequestRequest struct {
-	ID     string `json:"id"`
-	NodeID string `json:"node_id"`
+	ID         string `json:"id"`
+	NodeID     string `json:"node_id"`
+	SystemNode bool   `json:"system_node,omitempty"`
 }
 
 // rejectJoinRequestRequest is the JSON payload for POST
@@ -112,7 +115,7 @@ func (s *Server) handleApproveJoinRequest(w http.ResponseWriter, r *http.Request
 
 	ctx, cancel := context.WithTimeout(r.Context(), joinRequestTimeout)
 	defer cancel()
-	if err := reviewer.ApproveJoinRequest(ctx, req.ID, req.NodeID); err != nil {
+	if err := reviewer.ApproveJoinRequest(ctx, req.ID, req.NodeID, req.SystemNode); err != nil {
 		writeErrorJSON(w, mapHTTPError(err), err)
 		return
 	}

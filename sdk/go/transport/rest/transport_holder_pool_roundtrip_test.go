@@ -494,9 +494,11 @@ func TestRESTClusterJoin_EveryCallHitsItsRoute(t *testing.T) {
 	for _, path := range []string{
 		"/membership/promote", "/membership/add-observer", "/v1/cluster/join-identities/retire",
 		"/v1/cluster/join-requests/approve", "/v1/cluster/join-requests/reject",
+		"/v1/cluster/members/system-node",
 	} {
 		wr.reply(http.MethodPost, path, map[string]any{})
 	}
+	wr.reply(http.MethodGet, "/capabilities", &transport.CapabilitiesResponse{ActiveFeatures: []string{"system-node-record"}})
 	wr.reply(http.MethodGet, "/v1/cluster/join-requests", map[string]any{"requests": []map[string]any{
 		{"id": "jr-1", "node_uri": "spiffe://example/node/2", "replica_id": 2, "features": []string{"voter"}},
 	}})
@@ -522,14 +524,64 @@ func TestRESTClusterJoin_EveryCallHitsItsRoute(t *testing.T) {
 	if err != nil || len(pending) != 1 || pending[0].ID != "jr-1" || pending[0].ReplicaID != 2 || len(pending[0].Features) != 1 {
 		t.Fatalf("ListPendingJoinRequests = %+v, %v", pending, err)
 	}
-	if err := rt.ApproveJoinRequest(ctx, "jr-1", "node-2"); err != nil {
+	if err := rt.ApproveJoinRequest(ctx, "jr-1", "node-2", true); err != nil {
 		t.Fatalf("ApproveJoinRequest: %v", err)
 	}
 	assertCall(t, wr.last(t), http.MethodPost, "/v1/cluster/join-requests/approve")
+	if b := wr.last(t).Body; b["system_node"] != true {
+		t.Errorf("ApproveJoinRequest body = %v", b)
+	}
+	if err := rt.SetSystemNode(ctx, 2, false); err != nil {
+		t.Fatalf("SetSystemNode: %v", err)
+	}
+	assertCall(t, wr.last(t), http.MethodPost, "/v1/cluster/members/system-node")
+	if b := wr.last(t).Body; b["replica_id"] != float64(2) || b["system_node"] != false {
+		t.Errorf("SetSystemNode body = %v", b)
+	}
 	if err := rt.RejectJoinRequest(ctx, "jr-1", "unknown"); err != nil {
 		t.Fatalf("RejectJoinRequest: %v", err)
 	}
 	assertCall(t, wr.last(t), http.MethodPost, "/v1/cluster/join-requests/reject")
+}
+
+// TestRESTClusterJoin_SystemNodeNeedsTheFeature: on a server whose capability report
+// does not list system-node-record a token or an approval that says the node is
+// the system tenant's is refused before it is sent, as an older server drops the
+// mark and reports success; without the mark both are sent.
+func TestRESTClusterJoin_SystemNodeNeedsTheFeature(t *testing.T) {
+	for name, active := range map[string][]string{"older server": nil, "not activated": {"guarded-writes"}, "active": {"system-node-record"}} {
+		t.Run(name, func(t *testing.T) {
+			rt, wr := newWireRecorder(t)
+			wr.reply(http.MethodGet, "/capabilities", &transport.CapabilitiesResponse{ActiveFeatures: active})
+			wr.reply(http.MethodPost, "/v1/cluster/join-tokens", &transport.MintJoinTokenResponse{Token: "tok"})
+			wr.reply(http.MethodPost, "/v1/cluster/join-requests/approve", map[string]any{})
+			ctx := context.Background()
+
+			for call, send := range map[string]func(systemNode bool) error{
+				"MintJoinToken": func(systemNode bool) error {
+					_, err := rt.MintJoinToken(ctx, &transport.MintJoinTokenRequest{NodeID: "n4", SystemNode: systemNode})
+					return err
+				},
+				"ApproveJoinRequest": func(systemNode bool) error { return rt.ApproveJoinRequest(ctx, "jr-1", "n4", systemNode) },
+			} {
+				if err := send(false); err != nil {
+					t.Fatalf("%s without the mark: %v", call, err)
+				}
+				err := send(true)
+				if name == "active" {
+					if b := wr.last(t).Body; err != nil || b["system_node"] != true {
+						t.Fatalf("%s with the mark sent %v, %v", call, b, err)
+					}
+					continue
+				}
+				var unsupported *transport.CapabilityUnsupportedError
+				if !errors.As(err, &unsupported) {
+					t.Fatalf("%s with the mark = %v, want CapabilityUnsupportedError", call, err)
+				}
+				assertCall(t, wr.last(t), http.MethodGet, "/capabilities")
+			}
+		})
+	}
 }
 
 func TestRESTClusterJoin_RefusalsAndClosed(t *testing.T) {
@@ -540,7 +592,8 @@ func TestRESTClusterJoin_RefusalsAndClosed(t *testing.T) {
 		"AddObserverMember":       func() error { return rt.AddObserverMember(ctx, 1, 2, "a", "i") },
 		"RetireJoinIdentity":      func() error { return rt.RetireJoinIdentity(ctx, "n", "r") },
 		"ListPendingJoinRequests": func() error { _, err := rt.ListPendingJoinRequests(ctx); return err },
-		"ApproveJoinRequest":      func() error { return rt.ApproveJoinRequest(ctx, "id", "n") },
+		"ApproveJoinRequest":      func() error { return rt.ApproveJoinRequest(ctx, "id", "n", false) },
+		"SetSystemNode":           func() error { return rt.SetSystemNode(ctx, 2, true) },
 		"RejectJoinRequest":       func() error { return rt.RejectJoinRequest(ctx, "id", "r") },
 	}
 	for name, call := range calls {

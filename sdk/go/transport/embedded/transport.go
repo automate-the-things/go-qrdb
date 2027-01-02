@@ -1162,7 +1162,7 @@ func (t *Transport) MintJoinToken(ctx context.Context, req *transport.MintJoinTo
 	if req == nil {
 		return nil, &transport.RequestError{Method: "MintJoinToken", Err: &transport.NilRequestError{}}
 	}
-	token, expiresAt, err := minter.MintJoinToken(ctx, req.NodeID, time.Duration(req.TTLSeconds)*time.Second)
+	token, expiresAt, err := minter.MintJoinToken(ctx, req.NodeID, time.Duration(req.TTLSeconds)*time.Second, req.SystemNode)
 	if err != nil {
 		return nil, translateError(err)
 	}
@@ -1227,7 +1227,7 @@ func (t *Transport) ListPendingJoinRequests(ctx context.Context) ([]*transport.P
 // ApproveJoinRequest binds id's queued CSR to an operator-chosen node
 // identity, through the embedded admin service. Implements
 // transport.JoinRequestReviewer.
-func (t *Transport) ApproveJoinRequest(ctx context.Context, id, nodeID string) error {
+func (t *Transport) ApproveJoinRequest(ctx context.Context, id, nodeID string, systemNode bool) error {
 	ctx, err := t.admit(ctx, "ApproveJoinRequest")
 	if err != nil {
 		return err
@@ -1239,7 +1239,7 @@ func (t *Transport) ApproveJoinRequest(ctx context.Context, id, nodeID string) e
 	if !ok {
 		return translateError(&service.ClusterJoinRequestReviewUnsupportedError{})
 	}
-	return translateError(reviewer.ApproveJoinRequest(ctx, id, nodeID))
+	return translateError(reviewer.ApproveJoinRequest(ctx, id, nodeID, systemNode))
 }
 
 // RejectJoinRequest records a terminal refusal of id's queued CSR, through
@@ -1279,6 +1279,26 @@ func (t *Transport) RetireJoinIdentity(ctx context.Context, nodeID, reason strin
 	}
 	return translateError(retirer.RetireJoinIdentity(ctx, nodeID, reason))
 }
+
+// SetSystemNode records whether an admitted node is one of the system
+// tenant's own, through the embedded admin service. Implements
+// transport.SystemNodeSetter.
+func (t *Transport) SetSystemNode(ctx context.Context, replicaID uint64, systemNode bool) error {
+	ctx, err := t.admit(ctx, "SetSystemNode")
+	if err != nil {
+		return err
+	}
+	if err := t.authorize(ctx, "SetSystemNode"); err != nil {
+		return err
+	}
+	setter, ok := t.adminSvc.(service.SystemNodeSetter)
+	if !ok {
+		return translateError(&service.ClusterJoinTokenNotConfiguredError{})
+	}
+	return translateError(setter.SetSystemNode(ctx, replicaID, systemNode))
+}
+
+var _ transport.SystemNodeSetter = (*Transport)(nil)
 
 // RequestSnapshot triggers a snapshot through the embedded admin service.
 func (t *Transport) RequestSnapshot(ctx context.Context, shardID uint64) error {

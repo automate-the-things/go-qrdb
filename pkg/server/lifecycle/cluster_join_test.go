@@ -111,7 +111,7 @@ func TestStartClusterJoin_NoClusterCAKeyStartsNothing(t *testing.T) {
 		j.Stop()
 	}
 	var unconfigured *service.ClusterJoinTokenNotConfiguredError
-	if _, _, err := n.Admin.(service.ClusterJoinTokenMinter).MintJoinToken(context.Background(), "n2", time.Minute); !errors.As(err, &unconfigured) {
+	if _, _, err := n.Admin.(service.ClusterJoinTokenMinter).MintJoinToken(context.Background(), "n2", time.Minute, false); !errors.As(err, &unconfigured) {
 		t.Fatalf("MintJoinToken = %v; want *service.ClusterJoinTokenNotConfiguredError", err)
 	}
 }
@@ -145,7 +145,7 @@ func TestStartClusterJoin_EnabledRunsAndBindsTheVerb(t *testing.T) {
 	if got := len(j.PublicKey()) != 0; got != clusterenroll.NoiseAvailable() {
 		t.Fatalf("Noise public key present = %v, want %v", got, clusterenroll.NoiseAvailable())
 	}
-	token, _, err := n.Admin.(service.ClusterJoinTokenMinter).MintJoinToken(context.Background(), "n2", time.Minute)
+	token, _, err := n.Admin.(service.ClusterJoinTokenMinter).MintJoinToken(context.Background(), "n2", time.Minute, false)
 	if err != nil || token == "" {
 		t.Fatalf("MintJoinToken = %q, %v; want a token", token, err)
 	}
@@ -207,7 +207,7 @@ func TestStartClusterJoin_MemberAddReadsTheSignedKey(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		token, _, err := n.Admin.(service.ClusterJoinTokenMinter).MintJoinToken(ctx, addr, time.Minute)
+		token, _, err := n.Admin.(service.ClusterJoinTokenMinter).MintJoinToken(ctx, addr, time.Minute, false)
 		if err != nil {
 			t.Fatalf("MintJoinToken: %v", err)
 		}

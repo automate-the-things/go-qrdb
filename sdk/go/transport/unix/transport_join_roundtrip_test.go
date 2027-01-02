@@ -37,6 +37,7 @@ type joinAdminSvc struct {
 	raftAddr, identity string
 	nodeID, reason, id string
 	ttl                time.Duration
+	systemNode         bool
 }
 
 var (
@@ -45,6 +46,7 @@ var (
 	_ service.ObserverMemberAdder    = (*joinAdminSvc)(nil)
 	_ service.JoinIdentityRetirer    = (*joinAdminSvc)(nil)
 	_ service.JoinRequestReviewer    = (*joinAdminSvc)(nil)
+	_ service.SystemNodeSetter       = (*joinAdminSvc)(nil)
 )
 
 func (m *joinAdminSvc) PromoteMember(_ context.Context, shardID, replicaID uint64) error {
@@ -52,8 +54,8 @@ func (m *joinAdminSvc) PromoteMember(_ context.Context, shardID, replicaID uint6
 	return m.err
 }
 
-func (m *joinAdminSvc) MintJoinToken(_ context.Context, nodeID string, ttl time.Duration) (string, time.Time, error) {
-	m.nodeID, m.ttl = nodeID, ttl
+func (m *joinAdminSvc) MintJoinToken(_ context.Context, nodeID string, ttl time.Duration, systemNode bool) (string, time.Time, error) {
+	m.nodeID, m.ttl, m.systemNode = nodeID, ttl, systemNode
 	if m.err != nil {
 		return "", time.Time{}, m.err
 	}
@@ -80,8 +82,13 @@ func (m *joinAdminSvc) ListPendingJoinRequests(context.Context) ([]*service.Pend
 	}}, nil
 }
 
-func (m *joinAdminSvc) ApproveJoinRequest(_ context.Context, id, nodeID string) error {
-	m.id, m.nodeID = id, nodeID
+func (m *joinAdminSvc) ApproveJoinRequest(_ context.Context, id, nodeID string, systemNode bool) error {
+	m.id, m.nodeID, m.systemNode = id, nodeID, systemNode
+	return m.err
+}
+
+func (m *joinAdminSvc) SetSystemNode(_ context.Context, replicaID uint64, systemNode bool) error {
+	m.replicaID, m.systemNode = replicaID, systemNode
 	return m.err
 }
 
@@ -168,17 +175,74 @@ func TestUnixRT_Join_MintListApproveReject(t *testing.T) {
 		t.Fatalf("pending = %+v, want %+v", pending, want)
 	}
 
-	if err := tr.ApproveJoinRequest(ctx, "req-1", "n4"); err != nil {
+	if err := tr.ApproveJoinRequest(ctx, "req-1", "n4", false); err != nil {
 		t.Fatalf("ApproveJoinRequest: %v", err)
 	}
-	if admin.id != "req-1" || admin.nodeID != "n4" {
-		t.Fatalf("ApproveJoinRequest reached the service as id %q node %q", admin.id, admin.nodeID)
+	if admin.id != "req-1" || admin.nodeID != "n4" || admin.systemNode {
+		t.Fatalf("ApproveJoinRequest reached the service as id %q node %q system node %t", admin.id, admin.nodeID, admin.systemNode)
 	}
 	if err := tr.RejectJoinRequest(ctx, "req-2", "unknown host"); err != nil {
 		t.Fatalf("RejectJoinRequest: %v", err)
 	}
 	if admin.id != "req-2" || admin.reason != "unknown host" {
 		t.Fatalf("RejectJoinRequest reached the service as id %q reason %q", admin.id, admin.reason)
+	}
+}
+
+// TestUnixRT_Join_SystemNode: a token, an approval and the verb each carry to
+// the service that the node is the system tenant's.
+func TestUnixRT_Join_SystemNode(t *testing.T) {
+	admin := &joinAdminSvc{mockAdminService: newMockAdminService()}
+	admin.activeFeatures = []string{"system-node-record"}
+	tr, cleanup := startJoinServer(t, admin)
+	defer cleanup()
+	ctx := context.Background()
+
+	if _, err := tr.MintJoinToken(ctx, &transport.MintJoinTokenRequest{NodeID: "n4", SystemNode: true}); err != nil || !admin.systemNode {
+		t.Fatalf("MintJoinToken reached the service with system node %t, %v", admin.systemNode, err)
+	}
+	admin.systemNode = false
+	if err := tr.ApproveJoinRequest(ctx, "req-1", "n4", true); err != nil || !admin.systemNode {
+		t.Fatalf("ApproveJoinRequest reached the service with system node %t, %v", admin.systemNode, err)
+	}
+	for _, systemNode := range []bool{false, true} {
+		admin.replicaID = 0
+		if err := tr.SetSystemNode(ctx, 4, systemNode); err != nil || admin.replicaID != 4 || admin.systemNode != systemNode {
+			t.Fatalf("SetSystemNode(4, %t) reached the service as %d %t, %v", systemNode, admin.replicaID, admin.systemNode, err)
+		}
+	}
+}
+
+// TestUnixRT_Join_SystemNodeNeedsTheFeature: on a server whose capability report
+// does not list system-node-record a token or an approval that says the node is
+// the system tenant's is refused before it is sent, as an older server drops the
+// mark and reports success; without the mark both are sent.
+func TestUnixRT_Join_SystemNodeNeedsTheFeature(t *testing.T) {
+	for name, active := range map[string][]string{"older server": nil, "not activated": {"guarded-writes"}} {
+		t.Run(name, func(t *testing.T) {
+			admin := &joinAdminSvc{mockAdminService: newMockAdminService()}
+			admin.activeFeatures = active
+			tr, cleanup := startJoinServer(t, admin)
+			defer cleanup()
+			ctx := context.Background()
+
+			var unsupported *transport.CapabilityUnsupportedError
+			if _, err := tr.MintJoinToken(ctx, &transport.MintJoinTokenRequest{NodeID: "n4", SystemNode: true}); !errors.As(err, &unsupported) {
+				t.Fatalf("MintJoinToken with the mark = %v, want CapabilityUnsupportedError", err)
+			}
+			if err := tr.ApproveJoinRequest(ctx, "req-1", "n4", true); !errors.As(err, &unsupported) {
+				t.Fatalf("ApproveJoinRequest with the mark = %v, want CapabilityUnsupportedError", err)
+			}
+			if admin.nodeID != "" {
+				t.Fatalf("a refused call reached the service for node %q", admin.nodeID)
+			}
+			if _, err := tr.MintJoinToken(ctx, &transport.MintJoinTokenRequest{NodeID: "n4"}); err != nil || admin.nodeID != "n4" {
+				t.Fatalf("MintJoinToken without the mark reached the service for node %q, %v", admin.nodeID, err)
+			}
+			if err := tr.ApproveJoinRequest(ctx, "req-1", "n5", false); err != nil || admin.nodeID != "n5" {
+				t.Fatalf("ApproveJoinRequest without the mark reached the service for node %q, %v", admin.nodeID, err)
+			}
+		})
 	}
 }
 
@@ -199,7 +263,8 @@ func TestUnixRT_Join_ServiceErrors(t *testing.T) {
 			return err
 		},
 		"ListPendingJoinRequests": func() error { _, err := tr.ListPendingJoinRequests(ctx); return err },
-		"ApproveJoinRequest":      func() error { return tr.ApproveJoinRequest(ctx, "r", "n") },
+		"ApproveJoinRequest":      func() error { return tr.ApproveJoinRequest(ctx, "r", "n", false) },
+		"SetSystemNode":           func() error { return tr.SetSystemNode(ctx, 4, true) },
 		"RejectJoinRequest":       func() error { return tr.RejectJoinRequest(ctx, "r", "x") },
 	}
 	for method, call := range calls {
@@ -224,6 +289,9 @@ func TestUnixRT_Join_UnsupportedByTheAdminService(t *testing.T) {
 	if _, err := tr.ListPendingJoinRequests(ctx); err == nil {
 		t.Fatal("ListPendingJoinRequests against an admin service that cannot review returned nil")
 	}
+	if err := tr.SetSystemNode(ctx, 4, true); err == nil {
+		t.Fatal("SetSystemNode against an admin service that cannot record it returned nil")
+	}
 }
 
 func TestUnixRT_Join_Closed(t *testing.T) {
@@ -238,7 +306,8 @@ func TestUnixRT_Join_Closed(t *testing.T) {
 	assertClosed(t, err)
 	_, err = tr.ListPendingJoinRequests(ctx)
 	assertClosed(t, err)
-	assertClosed(t, tr.ApproveJoinRequest(ctx, "r", "n"))
+	assertClosed(t, tr.ApproveJoinRequest(ctx, "r", "n", true))
+	assertClosed(t, tr.SetSystemNode(ctx, 4, true))
 	assertClosed(t, tr.RejectJoinRequest(ctx, "r", "x"))
 }
 

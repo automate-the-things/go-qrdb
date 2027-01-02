@@ -96,8 +96,9 @@ func (e *JoinTokenTTLOverflowError) Error() string {
 type ClusterJoinTokenMinter interface {
 	// MintJoinToken mints a token bound to spiffe://<trust domain>/node/
 	// <nodeID> with the given time-to-live. See clusterenroll.MintJoinToken
-	// for the single-use, CAS-consumed semantics.
-	MintJoinToken(ctx context.Context, nodeID string, ttl time.Duration) (token string, expiresAt time.Time, err error)
+	// for the single-use, CAS-consumed semantics. systemNode records the node
+	// it admits as the system tenant's, which needs admin:system_node besides.
+	MintJoinToken(ctx context.Context, nodeID string, ttl time.Duration, systemNode bool) (token string, expiresAt time.Time, err error)
 }
 
 // MemberPromoter promotes a committed observer of a shard to a voter. It is
@@ -179,7 +180,20 @@ func (s *AdminService) SetClusterJoinTokenStore(store kvstore.AtomicKVStore, tru
 // gate set (WithJoinAttestation) it is refused with
 // *JoinAttestationRequiredError: a join token enrols a node on the token
 // alone, so it would admit the node around the gate.
-func (s *AdminService) MintJoinToken(ctx context.Context, nodeID string, ttl time.Duration) (string, time.Time, error) {
+func (s *AdminService) MintJoinToken(ctx context.Context, nodeID string, ttl time.Duration, systemNode bool) (token string, expiresAt time.Time, err error) {
+	if systemNode {
+		err = s.sayingSystemNode(ctx, actionMintSystemNodeToken, true, map[string]any{
+			"node": nodeID,
+		}, func(map[string]any) (err error) {
+			token, expiresAt, err = s.mintJoinToken(ctx, nodeID, ttl, true)
+			return err
+		})
+		return token, expiresAt, err
+	}
+	return s.mintJoinToken(ctx, nodeID, ttl, false)
+}
+
+func (s *AdminService) mintJoinToken(ctx context.Context, nodeID string, ttl time.Duration, systemNode bool) (string, time.Time, error) {
 	if s.joinAttestation != nil {
 		return "", time.Time{}, &JoinAttestationRequiredError{Op: "mint-join-token"}
 	}
@@ -190,7 +204,7 @@ func (s *AdminService) MintJoinToken(ctx context.Context, nodeID string, ttl tim
 	if store == nil || trustDomain == "" {
 		return "", time.Time{}, &ClusterJoinTokenNotConfiguredError{}
 	}
-	return clusterenroll.MintJoinToken(ctx, store, trustDomain, nodeID, ttl)
+	return clusterenroll.MintJoinToken(ctx, store, trustDomain, nodeID, ttl, systemNode)
 }
 
 // clusterJoinStoreAndDomain reads AdminService's member-side CSR join

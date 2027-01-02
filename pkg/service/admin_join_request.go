@@ -51,8 +51,9 @@ type JoinRequestReviewer interface {
 	// ApproveJoinRequest binds id's queued CSR to
 	// spiffe://<trust domain>/node/<nodeID> -- the identity the eventual
 	// leaf carries, an operator choice, never the joiner's self-reported
-	// one. See clusterenroll.ApproveJoinRequest.
-	ApproveJoinRequest(ctx context.Context, id, nodeID string) error
+	// one. systemNode records the node as the system tenant's, which needs
+	// admin:system_node besides. See clusterenroll.ApproveJoinRequest.
+	ApproveJoinRequest(ctx context.Context, id, nodeID string, systemNode bool) error
 
 	// RejectJoinRequest records a terminal refusal of id's queued CSR.
 	RejectJoinRequest(ctx context.Context, id, reason string) error
@@ -100,7 +101,16 @@ func (s *AdminService) ListPendingJoinRequests(ctx context.Context) ([]*PendingJ
 // gate set (WithJoinAttestation) it is refused with
 // *JoinAttestationRequiredError: an approval enrols the node on the
 // operator's word alone, so it would admit the node around the gate.
-func (s *AdminService) ApproveJoinRequest(ctx context.Context, id, nodeID string) error {
+func (s *AdminService) ApproveJoinRequest(ctx context.Context, id, nodeID string, systemNode bool) error {
+	if systemNode {
+		return s.sayingSystemNode(ctx, actionApproveSystemNode, true, map[string]any{
+			"node": nodeID, "request_id": id,
+		}, func(map[string]any) error { return s.approveJoinRequest(ctx, id, nodeID, true) })
+	}
+	return s.approveJoinRequest(ctx, id, nodeID, false)
+}
+
+func (s *AdminService) approveJoinRequest(ctx context.Context, id, nodeID string, systemNode bool) error {
 	if s.joinAttestation != nil {
 		return &JoinAttestationRequiredError{Op: "approve-join-request"}
 	}
@@ -111,7 +121,7 @@ func (s *AdminService) ApproveJoinRequest(ctx context.Context, id, nodeID string
 	if store == nil || trustDomain == "" {
 		return &ClusterJoinTokenNotConfiguredError{}
 	}
-	_, err := clusterenroll.ApproveJoinRequest(ctx, store, trustDomain, id, nodeID, approverIdentity(ctx))
+	_, err := clusterenroll.ApproveJoinRequest(ctx, store, trustDomain, id, nodeID, approverIdentity(ctx), systemNode)
 	return err
 }
 

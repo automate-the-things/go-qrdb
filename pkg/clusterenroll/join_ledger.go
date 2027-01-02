@@ -14,6 +14,7 @@
 package clusterenroll
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/x509"
@@ -52,6 +53,24 @@ const joinLedgerPrefix = "__sys:cluster_join_members/"
 const ledgerAttempts = 5
 
 var errLedgerContended = errors.New("the key kept changing")
+
+// lostWriteTimeout bounds the read that settles a write whose reply was lost.
+const lostWriteTimeout = 5 * time.Second
+
+// lostWriteStands reports whether key holds written although its conditional
+// write failed with err: a write can commit and only its reply be lost. Any
+// other value proves nothing, for the write may still commit; err then leaves
+// the outcome unknown, unless it matches kvstore.ErrNotApplied. The request
+// may be over by now, so the read has a time of its own.
+func lostWriteStands(ctx context.Context, store kvstore.AtomicKVStore, key string, written []byte, err error) bool {
+	if errors.Is(err, kvstore.ErrNotApplied) {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), lostWriteTimeout)
+	defer cancel()
+	stored, err := store.Get(ctx, key)
+	return err == nil && bytes.Equal(stored, written)
+}
 
 // ledgerClaim is the value under a joinLedgerPrefix key.
 type ledgerClaim struct {
@@ -283,6 +302,24 @@ func spentRecord(rec admittedRecord, members *memberidentity.Membership) bool {
 	return false
 }
 
+// memberKeepsMark reports whether an admission that replaces the record value
+// replaced leaves the node a system node: the administrator marked it, the
+// key is the one that was marked, and it is a committed member. Renewing a
+// member's certificate thus takes no mark away. A node with another key is
+// another node and has only the mark its own admission says.
+func memberKeepsMark(replaced []byte, identity string, members *memberidentity.Membership) bool {
+	rec, ok := parseAdmitted(replaced)
+	if !ok || !rec.SystemNode || identity == "" || rec.Identity != identity {
+		return false
+	}
+	for _, committed := range committedMemberIdentities(members) {
+		if committed == identity {
+			return true
+		}
+	}
+	return false
+}
+
 // committedMemberIdentities returns the identities m committed for its current
 // voters, observers and witnesses, by replica number.
 func committedMemberIdentities(m *memberidentity.Membership) map[uint64]string {
@@ -377,6 +414,57 @@ func (l *MemberLedger) AdmittedIdentity(ctx context.Context, shardID, replicaID 
 		return "", &memberidentity.ConflictError{ShardID: shardID, ReplicaID: replicaID, Committed: known, Override: override}
 	}
 	return known, nil
+}
+
+// SetSystemNode records whether the node of system-shard replica replicaID is
+// the system tenant's, and returns the node's URI. members is that shard's
+// committed membership. The caller has checked that its principal may say so.
+//
+// recorded is false, and nothing is written, when the ledger holds no standing
+// admission for the replica: none was recorded, it was retired, its join is
+// still in flight, or its member was removed.
+//
+// A *JoinTokenStoreError of a write ("compareandswap") leaves it unknown
+// whether the value was recorded, unless it matches kvstore.ErrNotApplied.
+func (l *MemberLedger) SetSystemNode(ctx context.Context, replicaID uint64, systemNode bool, members *memberidentity.Membership) (nodeURI string, recorded bool, err error) {
+	claimKey := replicaClaim(replicaID).key
+	for range ledgerAttempts {
+		value, err := l.store.Get(ctx, claimKey)
+		if err != nil {
+			return "", false, &JoinTokenStoreError{Op: "get", Detail: claimKey, Err: err}
+		}
+		if value == nil {
+			return "", false, nil
+		}
+		var claim ledgerClaim
+		if err := json.Unmarshal(value, &claim); err != nil {
+			return "", false, &JoinTokenStoreError{Op: "decode", Detail: claimKey, Err: err}
+		}
+		key := joinIdentityPrefix + claim.NodeURI
+		data, err := l.store.Get(ctx, key)
+		if err != nil {
+			return "", false, &JoinTokenStoreError{Op: "get", Detail: key, Err: err}
+		}
+		rec, ok := parseAdmitted(data)
+		if !ok || rec.ReplicaID != replicaID || spentRecord(rec, members) {
+			return "", false, nil
+		}
+		if rec.SystemNode == systemNode {
+			return claim.NodeURI, true, nil
+		}
+		rec.SystemNode = systemNode
+		next := encodeAdmittedRecord(rec)
+		written, err := l.replace(ctx, key, data, next)
+		if err != nil && !lostWriteStands(ctx, l.store, key, next, err) {
+			return "", false, err
+		}
+		if written || err != nil {
+			return claim.NodeURI, true, nil
+		}
+	}
+	return "", false, &JoinTokenStoreError{
+		Op: "compareandswap", Detail: claimKey, Err: &kvstore.NotAppliedError{Err: errLedgerContended},
+	}
 }
 
 // RecordAdded records the replica number and the identity of a node that

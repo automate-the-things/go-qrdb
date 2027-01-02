@@ -97,6 +97,7 @@ var quicToEmbeddedMethod = map[string]string{
 	"admin.GetTopology":                   "GetTopology",
 	"admin.GetReplicaStates":              "ReplicaStates",
 	"admin.MintJoinToken":                 "MintJoinToken",
+	"admin.SetSystemNode":                 "SetSystemNode",
 	"admin.Peers":                         "Peers",
 	"admin.RemoveMember":                  "RemoveMember",
 	"admin.PromoteMember":                 "PromoteMember",

@@ -143,7 +143,7 @@ func resetJoinAttemptGuardForTest(t *testing.T) {
 // caller needs a usable token to continue.
 func mintTestJoinToken(t *testing.T, store kvstore.AtomicKVStore, nodeID string) string {
 	t.Helper()
-	token, _, err := MintJoinToken(context.Background(), store, testTrustDomain, nodeID, time.Hour)
+	token, _, err := MintJoinToken(context.Background(), store, testTrustDomain, nodeID, time.Hour, false)
 	if err != nil {
 		t.Fatalf("MintJoinToken: %v", err)
 	}
@@ -533,11 +533,11 @@ func TestRollbackJoinIdentityAdmission_LeavesAnotherLeafsAdmission(t *testing.T)
 		t.Fatalf("PromoteJoinIdentityAdmitted: %v", err)
 	}
 
-	deleted, err := rollbackJoinIdentityAdmission(ctx, store, nodeURI, notAfter, "serial-b")
+	deleted, err := rollbackJoinIdentityAdmission(ctx, store, nodeURI, admittedRecord{NotAfter: notAfter, Serial: "serial-b"}, nil)
 	if err != nil || deleted {
 		t.Fatalf("rollback of another leaf = %v, %v; want false, nil", deleted, err)
 	}
-	deleted, err = rollbackJoinIdentityAdmission(ctx, store, nodeURI, notAfter, "serial-a")
+	deleted, err = rollbackJoinIdentityAdmission(ctx, store, nodeURI, admittedRecord{NotAfter: notAfter, Serial: "serial-a"}, nil)
 	if err != nil || !deleted {
 		t.Fatalf("rollback of its own leaf = %v, %v; want true, nil", deleted, err)
 	}
@@ -1440,7 +1440,7 @@ func TestIssueAndAdmit_ReservationStoreFailureRefusesWithoutSigning(t *testing.T
 	nodeURI := spiffe.NodeURI(testTrustDomain, "reserve-failure-node")
 	advertiser := &fakeFeatureAdvertiser{}
 
-	resp := issueAndAdmit(context.Background(), provider, store, nodeURI, parseTestJoinCSR(t, nodeURI), 7, nil, "", advertiser)
+	resp := issueAndAdmit(context.Background(), provider, store, nodeURI, parseTestJoinCSR(t, nodeURI), 7, nil, "", false, advertiser)
 	if resp.Error != "join request could not be processed" {
 		t.Fatalf("response = %q, want the generic infrastructure-failure message", resp.Error)
 	}
@@ -1465,7 +1465,7 @@ func TestIssueAndAdmit_SignFailureWithUnreleasableReservationKeepsItHeld(t *test
 	store := &faultyJoinStore{AtomicKVStore: kvstore.NewMemoryKVStore(), failCompareAndDeleteOnPrefix: joinIdentityPrefix}
 	nodeURI := spiffe.NodeURI(testTrustDomain, "release-failure-node")
 
-	resp := issueAndAdmit(context.Background(), failingProvider, store, nodeURI, parseTestJoinCSR(t, nodeURI), 0, nil, "", nil)
+	resp := issueAndAdmit(context.Background(), failingProvider, store, nodeURI, parseTestJoinCSR(t, nodeURI), 0, nil, "", false, nil)
 	if resp.Error != "signing failed" {
 		t.Fatalf("response = %q, want the signing-failed message", resp.Error)
 	}

@@ -882,7 +882,7 @@ func (s *qrdbServiceServer) MintJoinToken(ctx context.Context, req *pb.MintJoinT
 	if err != nil {
 		return nil, mapServiceError(err)
 	}
-	token, expiresAt, err := minter.MintJoinToken(ctx, req.GetNodeId(), ttl)
+	token, expiresAt, err := minter.MintJoinToken(ctx, req.GetNodeId(), ttl, req.GetSystemNode())
 	if err != nil {
 		return nil, mapServiceError(err)
 	}
@@ -926,6 +926,27 @@ func (s *qrdbServiceServer) RetireJoinIdentity(ctx context.Context, req *pb.Reti
 	return &emptypb.Empty{}, nil
 }
 
+// SetSystemNode records on a member's admission whether its node is one of the
+// system tenant's own. s.adminSvc not implementing service.SystemNodeSetter
+// reports the same typed error MintJoinToken does. A request that does not say
+// the value is refused and changes nothing.
+func (s *qrdbServiceServer) SetSystemNode(ctx context.Context, req *pb.SetSystemNodeRequest) (*emptypb.Empty, error) {
+	if s.adminSvc == nil {
+		return nil, mapServiceError(&ServiceNotConfiguredError{Service: "admin"})
+	}
+	setter, ok := s.adminSvc.(service.SystemNodeSetter)
+	if !ok {
+		return nil, mapServiceError(&service.ClusterJoinTokenNotConfiguredError{})
+	}
+	if req.SystemNode == nil {
+		return nil, status.Error(codes.InvalidArgument, "system_node is required")
+	}
+	if err := setter.SetSystemNode(ctx, req.GetReplicaId(), req.GetSystemNode()); err != nil {
+		return nil, mapServiceError(err)
+	}
+	return &emptypb.Empty{}, nil
+}
+
 // ListPendingJoinRequests lists tokenless member-side CSR join requests
 // awaiting an operator's decision.
 func (s *qrdbServiceServer) ListPendingJoinRequests(ctx context.Context, _ *emptypb.Empty) (*pb.ListPendingJoinRequestsResponse, error) {
@@ -952,7 +973,7 @@ func (s *qrdbServiceServer) ApproveJoinRequest(ctx context.Context, req *pb.Appr
 	if !ok {
 		return nil, mapServiceError(&service.ClusterJoinRequestReviewUnsupportedError{})
 	}
-	if err := reviewer.ApproveJoinRequest(ctx, req.GetId(), req.GetNodeId()); err != nil {
+	if err := reviewer.ApproveJoinRequest(ctx, req.GetId(), req.GetNodeId(), req.GetSystemNode()); err != nil {
 		return nil, mapServiceError(err)
 	}
 	return &emptypb.Empty{}, nil

@@ -66,6 +66,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/joinadvertise"
 	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
 	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
@@ -1795,6 +1796,7 @@ func New(cfg *config.Config, kvSvc service.KVServicer, adminSvc service.AdminSer
 	s.wireCompactionPolicies()
 	s.wireSQLiteDropRelease()
 	s.wireProvisioningAuthorization()
+	s.wireSystemNodeControls()
 	s.wireRoleGrantGuard()
 	s.wireTenantReplicaHosts()
 
@@ -1922,13 +1924,39 @@ func (s *Server) wireTenantStatusAudit() {
 	if !ok || s.opts.auditLogger == nil {
 		return
 	}
-	policy := audit.FailClosed
+	w.SetStatusChangeAuditor(service.NewTenantStatusAudit(s.opts.auditLogger, s.auditFailurePolicy()))
+}
+
+// auditFailurePolicy is the configured policy for an audit record that cannot
+// be written, fail-closed when there is none or it is not recognised.
+func (s *Server) auditFailurePolicy() audit.FailurePolicy {
 	if s.config != nil {
 		if p, err := audit.ParseFailurePolicy(s.config.Auth.AuditFailurePolicy); err == nil {
-			policy = p
+			return p
 		}
 	}
-	w.SetStatusChangeAuditor(service.NewTenantStatusAudit(s.opts.auditLogger, policy))
+	return audit.FailClosed
+}
+
+// wireSystemNodeControls gives the admin service what decides who may record a
+// node as the system tenant's, the authorizer the transports authorize
+// against, and the audit trail that records it. It is wired here, once, so
+// every transport, the embedded one included, reaches the same check. Without
+// authentication there is no identity to check, as for every other verb.
+func (s *Server) wireSystemNodeControls() {
+	service.BindSystemNodeControls(s.adminSvc, systemNodeAuthorizer{s.opts.authMW}, s.opts.auditLogger, s.auditFailurePolicy())
+}
+
+// systemNodeAuthorizer is the node's authorizer, which is nil, and then admits
+// every caller, on a node without authentication.
+type systemNodeAuthorizer struct{ *authmw.AuthMiddleware }
+
+// AuthorizeTenant implements what service.BindSystemNodeControls asks for.
+func (a systemNodeAuthorizer) AuthorizeTenant(ctx context.Context, tenantID string, perm permission.Permission) error {
+	if a.AuthMiddleware == nil {
+		return nil
+	}
+	return a.AuthMiddleware.AuthorizeTenant(ctx, tenantID, perm)
 }
 
 // wireCompactionPolicies gives the database service the port it sets and

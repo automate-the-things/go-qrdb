@@ -45,7 +45,7 @@ func TestNodeBarrier_TenantRoleHoldersAreDenied(t *testing.T) {
 		permission.SealOfficerRegister, permission.SealOfficerList, permission.SealOfficerRevoke,
 		permission.CeremonyInitialize, permission.CeremonySignCSR,
 		// The cluster: Raft membership and shards, shared by every tenant.
-		permission.AdminAddMember, permission.AdminRemoveMember,
+		permission.AdminAddMember, permission.AdminSystemNode, permission.AdminRemoveMember,
 		permission.AdminDrain, permission.AdminSnapshot,
 		permission.AdminStartShard, permission.AdminStopShard,
 		permission.AdminShardState, permission.AdminTopology,

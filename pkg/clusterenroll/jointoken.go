@@ -137,6 +137,12 @@ type admittedRecord struct {
 	// Added marks a record that member add created: no certificate was
 	// issued through this package for the node.
 	Added bool `json:"added,omitempty"`
+
+	// SystemNode marks a node of the system tenant. Only an administrator
+	// says so: with the token or the approval that admitted the node, or
+	// afterwards (MemberLedger.SetSystemNode). A record without the field,
+	// one an earlier release wrote included, is no system node.
+	SystemNode bool `json:"system_node,omitempty"`
 }
 
 // addedOnly reports whether member add is all the record stands for. Such a
@@ -358,6 +364,10 @@ type joinTokenRecord struct {
 	NodeURI   string    `json:"node_uri"`
 	ExpiresAt time.Time `json:"expires_at"`
 	CreatedAt time.Time `json:"created_at"`
+
+	// SystemNode is the minting administrator's word that the node is the
+	// system tenant's. The admission the token buys records it.
+	SystemNode bool `json:"system_node,omitempty"`
 }
 
 // MintJoinToken generates a single-use join-admission token bound to the
@@ -380,7 +390,10 @@ type joinTokenRecord struct {
 //
 // ttl <= 0 uses DefaultJoinTokenTTL; a ttl outside
 // [MinJoinTokenTTL, MaxJoinTokenTTL] is refused with *JoinTokenTTLError.
-func MintJoinToken(ctx context.Context, store kvstore.AtomicKVStore, trustDomain, nodeID string, ttl time.Duration) (token string, expiresAt time.Time, err error) {
+//
+// systemNode records the node as the system tenant's when the token admits
+// it. The caller has checked that its principal may say so.
+func MintJoinToken(ctx context.Context, store kvstore.AtomicKVStore, trustDomain, nodeID string, ttl time.Duration, systemNode bool) (token string, expiresAt time.Time, err error) {
 	identity := spiffe.NodeIdentity{TrustDomain: trustDomain, NodeID: nodeID}
 	if err := identity.Validate(); err != nil {
 		return "", time.Time{}, &InvalidJoinIdentityError{Err: err}
@@ -423,7 +436,7 @@ func MintJoinToken(ctx context.Context, store kvstore.AtomicKVStore, trustDomain
 
 	now := time.Now().UTC()
 	expiresAt = now.Add(ttl)
-	record := joinTokenRecord{NodeURI: identity.String(), ExpiresAt: expiresAt, CreatedAt: now}
+	record := joinTokenRecord{NodeURI: identity.String(), ExpiresAt: expiresAt, CreatedAt: now, SystemNode: systemNode}
 	data, err := json.Marshal(record)
 	if err != nil {
 		return "", time.Time{}, &JoinTokenGenerateError{Err: err}
@@ -432,7 +445,10 @@ func MintJoinToken(ctx context.Context, store kvstore.AtomicKVStore, trustDomain
 	key := joinTokenPrefix + digest
 	stored, err := store.PutIfAbsent(ctx, key, data)
 	if err != nil {
-		return "", time.Time{}, &JoinTokenStoreError{Op: "putifabsent", Detail: key, Err: err}
+		if !lostWriteStands(ctx, store, key, data, err) {
+			return "", time.Time{}, &JoinTokenStoreError{Op: "putifabsent", Detail: key, Err: err}
+		}
+		stored = true
 	}
 	if !stored {
 		return "", time.Time{}, &JoinTokenCollisionError{}
@@ -462,18 +478,24 @@ func MintJoinToken(ctx context.Context, store kvstore.AtomicKVStore, trustDomain
 // HandleJoinRequest's doc comment for the full reserve-then-promote-or-
 // release sequence that runs after this returns.
 func ConsumeJoinToken(ctx context.Context, store kvstore.AtomicKVStore, trustDomain, token string) (boundNodeURI string, err error) {
+	boundNodeURI, _, err = consumeJoinToken(ctx, store, trustDomain, token)
+	return boundNodeURI, err
+}
+
+// consumeJoinToken is ConsumeJoinToken with the token's system-node mark.
+func consumeJoinToken(ctx context.Context, store kvstore.AtomicKVStore, trustDomain, token string) (boundNodeURI string, systemNode bool, err error) {
 	if token == "" {
-		return "", errJoinTokenRejected
+		return "", false, errJoinTokenRejected
 	}
 	digest := invite.TokenDigest(token)
 	key := joinTokenPrefix + digest
 
 	data, err := store.Get(ctx, key)
 	if err != nil {
-		return "", &JoinTokenStoreError{Op: "get", Detail: key, Err: err}
+		return "", false, &JoinTokenStoreError{Op: "get", Detail: key, Err: err}
 	}
 	if data == nil {
-		return "", errJoinTokenRejected
+		return "", false, errJoinTokenRejected
 	}
 
 	var record joinTokenRecord
@@ -482,47 +504,47 @@ func ConsumeJoinToken(ctx context.Context, store kvstore.AtomicKVStore, trustDom
 		// still attempt the delete so a corrupt record is not left behind
 		// forever, but report the same refusal either way.
 		_, _ = store.CompareAndDelete(ctx, key, data)
-		return "", errJoinTokenRejected
+		return "", false, errJoinTokenRejected
 	}
 
 	deleted, err := store.CompareAndDelete(ctx, key, data)
 	if err != nil {
-		return "", &JoinTokenStoreError{Op: "compareanddelete", Detail: key, Err: err}
+		return "", false, &JoinTokenStoreError{Op: "compareanddelete", Detail: key, Err: err}
 	}
 	if !deleted {
 		// Lost a concurrent race to consume the SAME token.
-		return "", errJoinTokenRejected
+		return "", false, errJoinTokenRejected
 	}
 
 	if time.Now().After(record.ExpiresAt) {
-		return "", errJoinTokenRejected
+		return "", false, errJoinTokenRejected
 	}
 
 	u, err := url.Parse(record.NodeURI)
 	if err != nil {
-		return "", errJoinTokenRejected
+		return "", false, errJoinTokenRejected
 	}
 	identity, ok, err := spiffe.ParseNodeID(u)
 	if err != nil || !ok {
 		// Either a malformed node path, or (ok==false) some other SPIFFE
 		// path shape entirely -- a tenant path, most notably. A join token
 		// binds a NODE identity and nothing else.
-		return "", errJoinTokenRejected
+		return "", false, errJoinTokenRejected
 	}
 	if identity.TrustDomain != trustDomain {
-		return "", errJoinTokenRejected
+		return "", false, errJoinTokenRejected
 	}
 
 	identityKey := joinIdentityPrefix + identity.String()
 	state, err := classifyIdentity(ctx, store, identityKey)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	if identityBlocksAdmission(state) {
-		return "", errJoinTokenRejected
+		return "", false, errJoinTokenRejected
 	}
 
-	return identity.String(), nil
+	return identity.String(), record.SystemNode, nil
 }
 
 // MarkJoinIdentityAdmitted records that nodeURI has been admitted WITHOUT
@@ -599,6 +621,20 @@ func MarkJoinIdentityAdmitted(ctx context.Context, store kvstore.AtomicKVStore, 
 // overwrite, so a concurrent reclaimer (or a Promote that lands between
 // the read and the swap) is not clobbered.
 func ReserveJoinIdentity(ctx context.Context, store kvstore.AtomicKVStore, nodeURI string, ttl time.Duration) (reserved bool, pending []byte, err error) {
+	reserved, pending, _, err = reserveJoinIdentity(ctx, store, nodeURI, ttl, false)
+	return reserved, pending, err
+}
+
+// reserveJoinIdentity is ReserveJoinIdentity with the value the reservation
+// replaced, nil when the key was absent.
+//
+// With renewInPlace, a lapsed admission is not replaced by a reservation: it
+// stays in the ledger and is returned as both pending and replaced. What it
+// says about the node, its system-node mark above all, then outlives a renewal
+// that fails or a member that stops halfway, and promoteJoinRecord's
+// CompareAndSwap from exactly that value still lets one of two concurrent
+// renewals succeed.
+func reserveJoinIdentity(ctx context.Context, store kvstore.AtomicKVStore, nodeURI string, ttl time.Duration, renewInPlace bool) (reserved bool, pending, replaced []byte, err error) {
 	if ttl <= 0 {
 		ttl = DefaultJoinIdentityReservationTTL
 	}
@@ -607,15 +643,15 @@ func ReserveJoinIdentity(ctx context.Context, store kvstore.AtomicKVStore, nodeU
 
 	stored, err := store.PutIfAbsent(ctx, identityKey, fresh)
 	if err != nil {
-		return false, nil, &JoinTokenStoreError{Op: "putifabsent", Detail: identityKey, Err: err}
+		return false, nil, nil, &JoinTokenStoreError{Op: "putifabsent", Detail: identityKey, Err: err}
 	}
 	if stored {
-		return true, fresh, nil
+		return true, fresh, nil, nil
 	}
 
 	existing, err := store.Get(ctx, identityKey)
 	if err != nil {
-		return false, nil, &JoinTokenStoreError{Op: "get", Detail: identityKey, Err: err}
+		return false, nil, nil, &JoinTokenStoreError{Op: "get", Detail: identityKey, Err: err}
 	}
 	// A nil existing read means the key vanished between the failed
 	// PutIfAbsent above and this Get (an extremely rare race): not ours to
@@ -623,7 +659,7 @@ func ReserveJoinIdentity(ctx context.Context, store kvstore.AtomicKVStore, nodeU
 	// expect -- the caller simply loses this attempt, exactly as before
 	// this function learned about lapsed admissions.
 	if existing == nil {
-		return false, nil, nil
+		return false, nil, nil, nil
 	}
 	// Reclaimable here: a PENDING reservation past its TTL (classifies
 	// identityAbsent, since classifyIdentityValue cannot tell "no key" from
@@ -634,21 +670,25 @@ func ReserveJoinIdentity(ctx context.Context, store kvstore.AtomicKVStore, nodeU
 	// a blind overwrite, so a concurrent reclaimer (or a Promote/Retire
 	// that lands between the read and the swap) is not clobbered.
 	switch classifyIdentityValue(existing) {
-	case identityAbsent, identityLapsed:
+	case identityAbsent:
+	case identityLapsed:
+		if renewInPlace {
+			return true, existing, existing, nil
+		}
 	default:
-		return false, nil, nil
+		return false, nil, nil, nil
 	}
 	swapped, err := store.CompareAndSwap(ctx, identityKey, existing, fresh)
 	if err != nil {
-		return false, nil, &JoinTokenStoreError{Op: "compareandswap", Detail: identityKey, Err: err}
+		return false, nil, nil, &JoinTokenStoreError{Op: "compareandswap", Detail: identityKey, Err: err}
 	}
 	if !swapped {
 		// Lost the reclaim race to a concurrent reserver (or a
 		// Promote/Retire that landed in between); the identity is spoken
 		// for either way.
-		return false, nil, nil
+		return false, nil, nil, nil
 	}
-	return true, fresh, nil
+	return true, fresh, existing, nil
 }
 
 // PromoteJoinIdentityAdmitted swaps nodeURI's PENDING reservation

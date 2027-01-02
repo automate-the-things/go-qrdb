@@ -207,7 +207,7 @@ func (m *mockAdminService) PromoteMember(ctx context.Context, shardID, replicaID
 // join-token store configured (*service.ClusterJoinTokenNotConfiguredError),
 // so existing tests built against newDefaultAdminSvc see no behavior change
 // from this mock additionally satisfying the interface.
-func (m *mockAdminService) MintJoinToken(ctx context.Context, nodeID string, ttl time.Duration) (string, time.Time, error) {
+func (m *mockAdminService) MintJoinToken(ctx context.Context, nodeID string, ttl time.Duration, _ bool) (string, time.Time, error) {
 	if m.mintJoinTokenFn != nil {
 		return m.mintJoinTokenFn(ctx, nodeID, ttl)
 	}

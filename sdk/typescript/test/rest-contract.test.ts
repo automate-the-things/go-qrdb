@@ -977,6 +977,46 @@ describe('admin join-request review', () => {
             ['POST', '/v1/cluster/join-identities/retire', { node_id: 'node-5', reason: 'decommissioned' }],
         ]);
     });
+
+    it('says of a node that it is the system tenant\'s on a token, an approval and a member', async () => {
+        const client = await connectedClient();
+        const calls = installMockFetch({ status: 'ok', activeFeatures: ['system-node-record'] });
+
+        await client.admin.mintJoinToken('node-4', 60, true);
+        await client.admin.approveJoinRequest('jr-1', 'node-4', true);
+        await client.admin.setSystemNode(4, true);
+        await client.admin.setSystemNode(4, false);
+
+        expect(calls.map((c) => [c.method, new URL(c.url).pathname, c.body])).toEqual([
+            ['GET', '/capabilities', undefined],
+            ['POST', '/v1/cluster/join-tokens', { node_id: 'node-4', ttl_seconds: 60, system_node: true }],
+            ['GET', '/capabilities', undefined],
+            ['POST', '/v1/cluster/join-requests/approve', { id: 'jr-1', node_id: 'node-4', system_node: true }],
+            ['POST', '/v1/cluster/members/system-node', { replica_id: 4, system_node: true }],
+            ['POST', '/v1/cluster/members/system-node', { replica_id: 4, system_node: false }],
+        ]);
+    });
+
+    it('sends no token or approval with the mark to a server that does not report the feature', async () => {
+        const client = await connectedClient();
+        for (const report of [{ status: 'ok' }, { status: 'ok', activeFeatures: ['pending-user-ttl'] }]) {
+            const calls = installMockFetch(report);
+
+            await expect(client.admin.mintJoinToken('node-4', 60, true)).rejects.toBeInstanceOf(UnsupportedOptionError);
+            await expect(client.admin.approveJoinRequest('jr-1', 'node-4', true)).rejects.toBeInstanceOf(UnsupportedOptionError);
+            expect(calls.map((c) => c.method)).toEqual(['GET', 'GET']);
+        }
+    });
+
+    it('sends no system-node request for a replica number that is not exact', async () => {
+        const client = await connectedClient();
+        const calls = installMockFetch({ status: 'ok' });
+
+        for (const replicaId of [2 ** 53, 9007199254740993, 4.5, 0, -1, Number.NaN]) {
+            await expect(client.admin.setSystemNode(replicaId, true)).rejects.toBeInstanceOf(UnsupportedOptionError);
+        }
+        expect(calls).toEqual([]);
+    });
 });
 
 describe('admin membership and shard controls', () => {

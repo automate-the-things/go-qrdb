@@ -28,7 +28,7 @@ import (
 
 func TestAdminService_MintJoinToken_NotConfigured(t *testing.T) {
 	svc := NewAdminService(&mockHost{})
-	_, _, err := svc.(*AdminService).MintJoinToken(context.Background(), "node-1", time.Hour)
+	_, _, err := svc.(*AdminService).MintJoinToken(context.Background(), "node-1", time.Hour, false)
 	var notConfigured *ClusterJoinTokenNotConfiguredError
 	if !errors.As(err, &notConfigured) {
 		t.Fatalf("MintJoinToken with no store configured = %v, want *ClusterJoinTokenNotConfiguredError", err)
@@ -40,7 +40,7 @@ func TestAdminService_MintJoinToken_WithStateOption(t *testing.T) {
 	svc := NewAdminService(&mockHost{}, WithClusterJoinTokenStore(store, "test.cluster"))
 	admin := svc.(*AdminService)
 
-	token, expiresAt, err := admin.MintJoinToken(context.Background(), "node-1", time.Hour)
+	token, expiresAt, err := admin.MintJoinToken(context.Background(), "node-1", time.Hour, false)
 	if err != nil {
 		t.Fatalf("MintJoinToken: %v", err)
 	}
@@ -70,13 +70,13 @@ func TestAdminService_MintJoinToken_SetAfterConstruction(t *testing.T) {
 	// binds the store once it does.
 	svc := NewAdminService(&mockHost{})
 	admin := svc.(*AdminService)
-	if _, _, err := admin.MintJoinToken(context.Background(), "node-1", time.Hour); err == nil {
+	if _, _, err := admin.MintJoinToken(context.Background(), "node-1", time.Hour, false); err == nil {
 		t.Fatal("MintJoinToken before SetClusterJoinTokenStore succeeded, want *ClusterJoinTokenNotConfiguredError")
 	}
 
 	store := kvstore.NewMemoryKVStore()
 	admin.SetClusterJoinTokenStore(store, "test.cluster")
-	if _, _, err := admin.MintJoinToken(context.Background(), "node-1", time.Hour); err != nil {
+	if _, _, err := admin.MintJoinToken(context.Background(), "node-1", time.Hour, false); err != nil {
 		t.Fatalf("MintJoinToken after SetClusterJoinTokenStore: %v", err)
 	}
 }
@@ -86,7 +86,7 @@ func TestAdminService_MintJoinToken_InvalidTTLSurfacesTypedError(t *testing.T) {
 	svc := NewAdminService(&mockHost{}, WithClusterJoinTokenStore(store, "test.cluster"))
 	admin := svc.(*AdminService)
 
-	_, _, err := admin.MintJoinToken(context.Background(), "node-1", time.Millisecond)
+	_, _, err := admin.MintJoinToken(context.Background(), "node-1", time.Millisecond, false)
 	var ttlErr *clusterenroll.JoinTokenTTLError
 	if !errors.As(err, &ttlErr) {
 		t.Fatalf("MintJoinToken with a too-short TTL = %v, want *clusterenroll.JoinTokenTTLError", err)
@@ -155,7 +155,7 @@ func TestAdminService_MintJoinToken_NegativeTTLSecondsRefusedEndToEnd(t *testing
 		t.Fatalf("ParseJoinTokenTTLSeconds(-5) = %v, want -5s", ttl)
 	}
 
-	_, _, err = admin.MintJoinToken(context.Background(), "node-1", ttl)
+	_, _, err = admin.MintJoinToken(context.Background(), "node-1", ttl, false)
 	var ttlErr *clusterenroll.JoinTokenTTLError
 	if !errors.As(err, &ttlErr) {
 		t.Fatalf("MintJoinToken with a negative ttl_seconds = %v, want *clusterenroll.JoinTokenTTLError", err)
@@ -197,7 +197,7 @@ func TestAdminService_RetireJoinIdentity_WithStateOption(t *testing.T) {
 	}
 
 	// The SAME join-identity ledger MintJoinToken consults now refuses it.
-	_, _, err := admin.MintJoinToken(context.Background(), "node-1", time.Hour)
+	_, _, err := admin.MintJoinToken(context.Background(), "node-1", time.Hour, false)
 	var retired *clusterenroll.RetiredJoinIdentityError
 	if !errors.As(err, &retired) {
 		t.Fatalf("MintJoinToken for a retired identity = %v, want *clusterenroll.RetiredJoinIdentityError", err)
@@ -247,7 +247,7 @@ func TestAdminService_ListPendingJoinRequests_NotConfiguredIsEmpty(t *testing.T)
 		t.Fatalf("ListPendingJoinRequests with no store configured = %#v, want an empty non-nil list", pending)
 	}
 	// Approve still needs a store: the typed not-configured error stays.
-	err = reviewer.ApproveJoinRequest(context.Background(), "some-id", "node-1")
+	err = reviewer.ApproveJoinRequest(context.Background(), "some-id", "node-1", false)
 	var notConfigured *ClusterJoinTokenNotConfiguredError
 	if !errors.As(err, &notConfigured) {
 		t.Fatalf("ApproveJoinRequest with no store configured = %v, want *ClusterJoinTokenNotConfiguredError", err)
@@ -272,7 +272,7 @@ func TestAdminService_JoinRequestReviewer_ApproveThenList(t *testing.T) {
 		t.Fatalf("ListPendingJoinRequests = %+v, want exactly one entry with ID %q", pending, rec.ID)
 	}
 
-	if err := reviewer.ApproveJoinRequest(context.Background(), rec.ID, "node-7"); err != nil {
+	if err := reviewer.ApproveJoinRequest(context.Background(), rec.ID, "node-7", false); err != nil {
 		t.Fatalf("ApproveJoinRequest: %v", err)
 	}
 
@@ -312,7 +312,7 @@ func TestAdminService_JoinRequestReviewer_Reject(t *testing.T) {
 func TestAdminService_ApproveJoinRequest_NotConfigured(t *testing.T) {
 	svc := NewAdminService(&mockHost{})
 	reviewer := svc.(JoinRequestReviewer)
-	err := reviewer.ApproveJoinRequest(context.Background(), "some-id", "node-1")
+	err := reviewer.ApproveJoinRequest(context.Background(), "some-id", "node-1", false)
 	var notConfigured *ClusterJoinTokenNotConfiguredError
 	if !errors.As(err, &notConfigured) {
 		t.Fatalf("ApproveJoinRequest with no store configured = %v, want *ClusterJoinTokenNotConfiguredError", err)

@@ -64,6 +64,7 @@ func mustUnmarshalPB(t *testing.T, b []byte, m proto.Message) {
 func TestFrameTransport_JoinAdminCallsCarryEveryField(t *testing.T) {
 	ctx := context.Background()
 	frames := newRecordingFrames()
+	frames.answers["admin.Capabilities"] = mustMarshalPB(t, &pb.CapabilitiesResponse{ActiveFeatures: []string{"system-node-record"}})
 	tr := NewFrameTransport("", frames.send)
 
 	if err := tr.PromoteMember(ctx, 7, 9); err != nil {
@@ -94,13 +95,30 @@ func TestFrameTransport_JoinAdminCallsCarryEveryField(t *testing.T) {
 		t.Fatalf("AddObserverMember frame = %v", &observer)
 	}
 
-	if err := tr.ApproveJoinRequest(ctx, "jr-1", "node-6"); err != nil {
+	if err := tr.ApproveJoinRequest(ctx, "jr-1", "node-6", true); err != nil {
 		t.Fatalf("ApproveJoinRequest: %v", err)
 	}
 	var approve pb.ApproveJoinRequestRequest
 	mustUnmarshalPB(t, frames.sent["admin.ApproveJoinRequest"], &approve)
-	if approve.GetId() != "jr-1" || approve.GetNodeId() != "node-6" {
+	if approve.GetId() != "jr-1" || approve.GetNodeId() != "node-6" || !approve.GetSystemNode() {
 		t.Fatalf("ApproveJoinRequest frame = %v", &approve)
+	}
+
+	if err := tr.SetSystemNode(ctx, 6, true); err != nil {
+		t.Fatalf("SetSystemNode: %v", err)
+	}
+	var systemNode pb.SetSystemNodeRequest
+	mustUnmarshalPB(t, frames.sent["admin.SetSystemNode"], &systemNode)
+	if systemNode.GetReplicaId() != 6 || !systemNode.GetSystemNode() {
+		t.Fatalf("SetSystemNode frame = %v", &systemNode)
+	}
+	if err := tr.SetSystemNode(ctx, 6, false); err != nil {
+		t.Fatalf("SetSystemNode withdrawal: %v", err)
+	}
+	var withdrawal pb.SetSystemNodeRequest
+	mustUnmarshalPB(t, frames.sent["admin.SetSystemNode"], &withdrawal)
+	if withdrawal.SystemNode == nil || withdrawal.GetSystemNode() {
+		t.Fatalf("SetSystemNode withdrawal frame = %v; want an explicit false", &withdrawal)
 	}
 
 	if err := tr.RejectJoinRequest(ctx, "jr-2", "unknown host"); err != nil {
@@ -110,6 +128,41 @@ func TestFrameTransport_JoinAdminCallsCarryEveryField(t *testing.T) {
 	mustUnmarshalPB(t, frames.sent["admin.RejectJoinRequest"], &reject)
 	if reject.GetId() != "jr-2" || reject.GetReason() != "unknown host" {
 		t.Fatalf("RejectJoinRequest frame = %v", &reject)
+	}
+}
+
+// TestFrameTransport_SystemNodeNeedsTheFeature: on a server whose capability report
+// does not list system-node-record a token or an approval that says the node is
+// the system tenant's is refused before it is sent, as an older server drops the
+// mark and reports success; without the mark both are sent.
+func TestFrameTransport_SystemNodeNeedsTheFeature(t *testing.T) {
+	for name, active := range map[string][]string{"older server": nil, "not activated": {"guarded-writes"}} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			frames := newRecordingFrames()
+			frames.answers["admin.Capabilities"] = mustMarshalPB(t, &pb.CapabilitiesResponse{ActiveFeatures: active})
+			frames.answers["admin.MintJoinToken"] = mustMarshalPB(t, &pb.MintJoinTokenResponse{Token: "tok", ExpiresAt: "2027-01-01T00:00:00Z"})
+			tr := NewFrameTransport("", frames.send)
+
+			var unsupported *transport.CapabilityUnsupportedError
+			if _, err := tr.MintJoinToken(ctx, &transport.MintJoinTokenRequest{NodeID: "n4", SystemNode: true}); !errors.As(err, &unsupported) {
+				t.Fatalf("MintJoinToken with the mark = %v, want CapabilityUnsupportedError", err)
+			}
+			if err := tr.ApproveJoinRequest(ctx, "jr-1", "n4", true); !errors.As(err, &unsupported) {
+				t.Fatalf("ApproveJoinRequest with the mark = %v, want CapabilityUnsupportedError", err)
+			}
+			for _, method := range []string{"admin.MintJoinToken", "admin.ApproveJoinRequest"} {
+				if _, sent := frames.sent[method]; sent {
+					t.Fatalf("%s was sent", method)
+				}
+			}
+			if _, err := tr.MintJoinToken(ctx, &transport.MintJoinTokenRequest{NodeID: "n4"}); err != nil {
+				t.Fatalf("MintJoinToken without the mark: %v", err)
+			}
+			if err := tr.ApproveJoinRequest(ctx, "jr-1", "n4", false); err != nil {
+				t.Fatalf("ApproveJoinRequest without the mark: %v", err)
+			}
+		})
 	}
 }
 
@@ -230,7 +283,8 @@ func TestFrameTransport_JoinAdminCallsSurfaceTheSendersError(t *testing.T) {
 		"PromoteMember":      func() error { return tr.PromoteMember(ctx, 1, 2) },
 		"RetireJoinIdentity": func() error { return tr.RetireJoinIdentity(ctx, "n", "r") },
 		"AddObserverMember":  func() error { return tr.AddObserverMember(ctx, 1, 2, "a", "i") },
-		"ApproveJoinRequest": func() error { return tr.ApproveJoinRequest(ctx, "id", "n") },
+		"ApproveJoinRequest": func() error { return tr.ApproveJoinRequest(ctx, "id", "n", true) },
+		"SetSystemNode":      func() error { return tr.SetSystemNode(ctx, 6, true) },
 		"RejectJoinRequest":  func() error { return tr.RejectJoinRequest(ctx, "id", "r") },
 		"MintJoinToken": func() error {
 			_, err := tr.MintJoinToken(ctx, &transport.MintJoinTokenRequest{NodeID: "n"})
@@ -261,7 +315,8 @@ func TestFrameTransport_JoinAdminCallsRefuseOnceClosed(t *testing.T) {
 		"PromoteMember":      func() error { return tr.PromoteMember(ctx, 1, 2) },
 		"RetireJoinIdentity": func() error { return tr.RetireJoinIdentity(ctx, "n", "r") },
 		"AddObserverMember":  func() error { return tr.AddObserverMember(ctx, 1, 2, "a", "i") },
-		"ApproveJoinRequest": func() error { return tr.ApproveJoinRequest(ctx, "id", "n") },
+		"ApproveJoinRequest": func() error { return tr.ApproveJoinRequest(ctx, "id", "n", true) },
+		"SetSystemNode":      func() error { return tr.SetSystemNode(ctx, 6, true) },
 		"RejectJoinRequest":  func() error { return tr.RejectJoinRequest(ctx, "id", "r") },
 		"MintJoinToken": func() error {
 			_, err := tr.MintJoinToken(ctx, &transport.MintJoinTokenRequest{NodeID: "n"})

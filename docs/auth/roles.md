@@ -403,7 +403,7 @@ is anonymous and runs no RBAC at all, so it is unaffected.
 
 `admin:add_member`, `admin:remove_member`, `admin:drain` and `admin:snapshot`
 -- and `admin:start_shard`, `admin:stop_shard`, `admin:shard_state`,
-`admin:topology`, `admin:replica_state`, `admin:state_hash`, `admin:node_compaction` and `admin:feature_withdraw` -- are **cross-scope** (`ScopeCross`, declared in
+`admin:topology`, `admin:replica_state`, `admin:state_hash`, `admin:node_compaction`, `admin:system_node` and `admin:feature_withdraw` -- are **cross-scope** (`ScopeCross`, declared in
 `pkg/permission/cluster_admin_scope.go`). They act on the cluster's Raft
 membership and shards, addressed by shard id: the system shard every
 prefix-isolated tenant's data lives on, and every raft-isolated tenant's own
@@ -416,7 +416,10 @@ every tenant, or drain the node. The built-in Admin role also carries
 shards; it carries no other shard lifecycle or topology permission. It also
 carries `admin:feature_withdraw`, the rollback of a cluster feature activation
 that has not committed (`qrdb cluster features withdraw`): a withdrawal decides
-for every tenant that the feature never turns on. Only the `system` tenant's Admin or SO
+for every tenant that the feature never turns on. The Admin role carries
+`admin:system_node` too, beside `admin:add_member`: whoever holds it says which
+nodes are the system tenant's own, on a join token, on an approval or of an
+admitted node, and `cluster:join_token` alone does not. Only the `system` tenant's Admin or SO
 exercises them; a tenant's is refused on every transport. `rebalance:*` is
 cross-scope for the same reason: `rebalance:execute` physically moves shards
 between nodes, and the plan, report and stats reads describe every shard. No
@@ -433,6 +436,17 @@ console treats a refused topology probe as a standalone server.
 `ScopeSelf`: the etcd listener's `Cluster.MemberList` is a tenant-facing call
 backed by `admin:peers` and authorized against the database's owning tenant,
 and status, health and capabilities are what a tenant's tools poll.
+
+A cluster upgraded from a release without `admin:system_node` denies it to the
+`system` tenant's Admin and SO until that tenant's built-in roles are
+reconciled: a role is stored with its permissions, and an upgrade does not
+change the stored ones. Run `qrdb roles reconcile --tenant system` once, when
+every node runs the new release. It needs `roles:create` in the `system`
+tenant, which both roles hold already. Under strict separation of duties only
+the `system` tenant's SO can run it, with an account that does not hold the
+Admin role as well; the Admin is refused. No other tenant has to be reconciled
+for it, because only the `system` tenant's roles can use the permission. See
+[the reconcile](../identity-rbac/api.md).
 
 `cluster:join_token` (`pkg/permission/cluster_join_token_scope.go`) is the
 same shape, for the same reason: minting a member-side CSR join token admits

@@ -155,6 +155,11 @@ func adminTools(adminSvc service.AdminServicer) []serverTool {
 			Perm:    permission.ClusterJoinIdentityRetire,
 			Handler: handleRetireJoinIdentity(adminSvc),
 		},
+		{
+			Tool:    toolSetSystemNode(),
+			Perm:    permission.AdminSystemNode,
+			Handler: handleSetSystemNode(adminSvc),
+		},
 	}
 }
 
@@ -669,6 +674,9 @@ func toolMintJoinToken() mcp.Tool {
 		mcp.WithNumber("ttl_seconds",
 			mcp.Description("Token time-to-live in seconds. Zero or omitted uses the server's default TTL."),
 		),
+		mcp.WithBoolean("system_node",
+			mcp.Description("Record the node that joins as one of the system tenant's own. Needs admin:system_node too."),
+		),
 	)
 }
 
@@ -722,6 +730,20 @@ func parseTTLSecondsArg(req mcp.CallToolRequest, key string) (int64, error) {
 	return int64(f), nil
 }
 
+// parseSystemNodeArg reads the optional system_node argument. An absent one is
+// false; one that is no boolean is refused rather than read as false.
+func parseSystemNodeArg(req mcp.CallToolRequest) (bool, error) {
+	raw, ok := req.GetArguments()["system_node"]
+	if !ok || raw == nil {
+		return false, nil
+	}
+	systemNode, ok := raw.(bool)
+	if !ok {
+		return false, &ToolArgumentError{Argument: "system_node", Reason: "must be a boolean"}
+	}
+	return systemNode, nil
+}
+
 // handleMintJoinToken returns a tool handler that delegates to
 // adminSvc.MintJoinToken when adminSvc implements
 // service.ClusterJoinTokenMinter, and reports
@@ -736,6 +758,10 @@ func handleMintJoinToken(adminSvc service.AdminServicer) mcpserver.ToolHandlerFu
 		}
 
 		nodeID := mcp.ParseString(req, "node_id", "")
+		systemNode, err := parseSystemNodeArg(req)
+		if err != nil {
+			return nil, &ToolError{Tool: "qrdb_mint_join_token", Err: err}
+		}
 		ttlSeconds, err := parseTTLSecondsArg(req, "ttl_seconds")
 		if err != nil {
 			return nil, &ToolError{Tool: "qrdb_mint_join_token", Err: err}
@@ -746,7 +772,7 @@ func handleMintJoinToken(adminSvc service.AdminServicer) mcpserver.ToolHandlerFu
 			return nil, &ToolError{Tool: "qrdb_mint_join_token", Err: err}
 		}
 
-		token, expiresAt, err := minter.MintJoinToken(ctx, nodeID, ttl)
+		token, expiresAt, err := minter.MintJoinToken(ctx, nodeID, ttl, systemNode)
 		if err != nil {
 			return nil, &ToolError{Tool: "qrdb_mint_join_token", Err: err}
 		}
@@ -885,6 +911,9 @@ func toolApproveJoinRequest() mcp.Tool {
 			mcp.Required(),
 			mcp.Description("The node identity to bind the eventual leaf to (spiffe://<trust domain>/node/<node_id>)."),
 		),
+		mcp.WithBoolean("system_node",
+			mcp.Description("Record the approved node as one of the system tenant's own. Needs admin:system_node too."),
+		),
 	)
 }
 
@@ -905,8 +934,12 @@ func handleApproveJoinRequest(adminSvc service.AdminServicer) mcpserver.ToolHand
 		if nodeID == "" {
 			return mcp.NewToolResultError("node_id is required"), nil
 		}
+		systemNode, err := parseSystemNodeArg(req)
+		if err != nil {
+			return nil, &ToolError{Tool: "qrdb_approve_join_request", Err: err}
+		}
 
-		if err := reviewer.ApproveJoinRequest(ctx, id, nodeID); err != nil {
+		if err := reviewer.ApproveJoinRequest(ctx, id, nodeID, systemNode); err != nil {
 			return nil, &ToolError{Tool: "qrdb_approve_join_request", Err: err}
 		}
 
@@ -982,6 +1015,51 @@ func handleRetireJoinIdentity(adminSvc service.AdminServicer) mcpserver.ToolHand
 
 		if err := retirer.RetireJoinIdentity(ctx, nodeID, reason); err != nil {
 			return nil, &ToolError{Tool: "qrdb_retire_join_identity", Err: err}
+		}
+
+		return mcp.NewToolResultText("ok"), nil
+	}
+}
+
+// toolSetSystemNode defines the qrdb_set_system_node tool schema.
+func toolSetSystemNode() mcp.Tool {
+	return mcp.NewTool("qrdb_set_system_node",
+		mcp.WithDescription("Record on a member's admission whether its node is one of the system tenant's own. "+
+			"Requires permission admin:system_node (ScopeCross, platform-only)."),
+		mcp.WithString("replica_id",
+			mcp.Required(),
+			mcp.Description("The replica number the node joined the cluster with, as a decimal string."),
+		),
+		mcp.WithBoolean("system_node",
+			mcp.Required(),
+			mcp.Description("True records the node as the system tenant's, false withdraws that."),
+		),
+	)
+}
+
+// handleSetSystemNode returns a tool handler that delegates to adminSvc's
+// SystemNodeSetter capability (see service.SystemNodeSetter).
+func handleSetSystemNode(adminSvc service.AdminServicer) mcpserver.ToolHandlerFunc {
+	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		setter, ok := adminSvc.(service.SystemNodeSetter)
+		if !ok {
+			return nil, &ToolError{Tool: "qrdb_set_system_node", Err: &service.ClusterJoinTokenNotConfiguredError{}}
+		}
+
+		replicaID, refusal := parseDecimalID(req, "replica_id")
+		if refusal != nil {
+			return refusal, nil
+		}
+		if req.GetArguments()["system_node"] == nil {
+			return mcp.NewToolResultError("system_node is required"), nil
+		}
+		systemNode, err := parseSystemNodeArg(req)
+		if err != nil {
+			return nil, &ToolError{Tool: "qrdb_set_system_node", Err: err}
+		}
+
+		if err := setter.SetSystemNode(ctx, replicaID, systemNode); err != nil {
+			return nil, &ToolError{Tool: "qrdb_set_system_node", Err: err}
 		}
 
 		return mcp.NewToolResultText("ok"), nil
