@@ -137,7 +137,7 @@ func newTestEngine(t *testing.T) (*sqle.Engine, *sql.Context) {
 	engine := sqle.NewDefault(provider)
 
 	ctx := sql.NewContext(t.Context(),
-		sql.WithSession(memory.NewSession(sql.NewBaseSession(), provider)))
+		sql.WithSession(memory.NewSession(sql.NewBaseSessionWithVariables(engine.Variables()), provider)))
 	ctx.SetCurrentDatabase(dbName)
 
 	for _, statement := range []string{
