@@ -63,7 +63,7 @@ func (k *killSpy) Kill() error {
 }
 
 // TestDaemonStartWarmAndRecovery drives a real qrdbd in each run mode
-// (ruling 1350: standalone and one-replica raft) through what the
+// (standalone and one-replica raft) through what the
 // benchmark measures: the first boot on an empty directory with its
 // first-boot ceremony and SQL tenant provisioning, every KV, SQL and
 // vector workload at one and two clients, a clean stop and warm restart, and a SIGKILL after
@@ -183,7 +183,7 @@ func TestDaemonStartWarmAndRecovery(t *testing.T) {
 
 // TestDaemonStartStrictSeparation boots the harness under strict separation
 // of duties, the RBAC posture every FIPS 140-only node forces, so the default
-// build proves what the FIPS legs alone used to (#2265): the startup probe and
+// build proves it too, not the FIPS builds alone: the startup probe and
 // the workloads run as the bench tenant's operator, never as the bootstrap
 // admin, whose Owner grant the strict authorizer ignores.
 func TestDaemonStartStrictSeparation(t *testing.T) {

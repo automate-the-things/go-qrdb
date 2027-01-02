@@ -20,7 +20,8 @@
 # git repositories under mktemp -- nothing outside them is touched.
 #
 # NO REAL FLEET VALUE APPEARS HERE. The gate loads its rules from an untracked
-# pattern file (owner ruling 2026-10-01), so these cases run it against a
+# pattern file, because rules kept in the repository would publish the names
+# they protect, so these cases run it against a
 # FIXTURE pattern file describing an invented fleet: the 10.123.45.0/24
 # network, machines named labhost-NN and zeta-node, and an owner called
 # fixtureowner. Every sample below is one of those invented values.

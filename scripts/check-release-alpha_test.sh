@@ -21,9 +21,9 @@
 # build to fix in the morning: it is a release consumers have already resolved
 # and that cannot be retracted. Running the recipe once by hand proves it works
 # today and nothing at all about tomorrow. These cases are the durable half, and
-# they exist because every defect they pin was really in the v1 recipe -- an
-# unsigned owner-identity commit, lightweight tags, `|| true` swallowing a
-# failed commit and tagging anyway, and a push that published every local tag.
+# they pin the defects such a recipe invites: an unsigned commit under the
+# caller's own identity, lightweight tags, `|| true` swallowing a failed commit
+# and tagging anyway, and a push that publishes every local tag.
 #
 # HERMETIC BY CONSTRUCTION. Each case builds a throwaway repository and a LOCAL
 # BARE repository standing in for the `dev` remote, and points AGENT_GIT at a
@@ -56,7 +56,7 @@ MAKEFILE="${REPO_ROOT}/Makefile"
 # FAIL CLOSED on a missing tool, and never degrade. ssh-keygen is what makes the
 # signature assertions real; a signing test that "passes" on a host with no
 # signer is worse than one that refuses to run, because it reports green for a
-# property it never checked. A reviewer's container without ssh-keygen must see
+# property it never checked. A container without ssh-keygen must see
 # this message, not a pass.
 for TOOL in git make ssh-keygen go; do
 	if ! command -v "${TOOL}" >/dev/null 2>&1; then
@@ -149,8 +149,8 @@ push)
 skewtag)
 	# Create the sdk/go leg at the WRONG commit. The tag is annotated, signed
 	# and well formed, so every per-tag assertion passes; only the post-tag
-	# lockstep audit sees it. That audit used to sit OUTSIDE the cleanup path,
-	# which is the escape this mode exists to keep closed.
+	# lockstep audit sees it. This mode proves that audit runs INSIDE the
+	# cleanup path.
 	if [ "${1:-}" = tag ]; then
 		for ARG in "$@"; do
 			case "${ARG}" in
@@ -244,7 +244,7 @@ fixture() {
 	cp "${MAKEFILE}" "${DIR}/Makefile"
 	mkdir -p "${DIR}/test/integration"
 	cp "$(dirname "${MAKEFILE}")/test/integration/features.mk" "${DIR}/test/integration/"
-	# The Makefile includes the tool pin file too (#738); without it make stops
+	# The Makefile includes the tool pin file too; without it make stops
 	# before reading a single target.
 	cp "${SCRIPT_DIR}/tool-pins.sh" "${DIR}/scripts/"
 	cp "${SCRIPT_DIR}/check-tag-lockstep.sh" "${DIR}/scripts/"
@@ -432,9 +432,8 @@ assert_clean() {
 
 # assert_retry NAME DIR -- and the recovery must be nothing at all: with the
 # cause removed, running the target again works, with no manual reset and no
-# tag deletion. An earlier revision left the debris and printed instructions
-# instead; the instructions were wrong, which is how this pair of assertions
-# came to exist.
+# tag deletion. Debris with printed cleanup instructions is not enough: the
+# instructions can be wrong.
 assert_retry() {
 	NAME="$1"
 	DIR="$2"
@@ -485,11 +484,11 @@ refuse "a RELEASE_REMOTE that does not exist is refused" "${WORK}/no-remote" \
 	VERSION=v0.2.0-alpha RELEASE_REMOTE=nosuch
 
 # dev is the GitHub forge, so a remote that points at github.com is a release
-# remote like any other (#2691). Each case configures its remote at a
+# remote like any other. Each case configures its remote at a
 # github.com URL and lets url.<base>.insteadOf send that URL to the fixture's
 # own bare repository: the recipe runs to the end and publishes for real, and
-# nothing reaches the network. The configured URL is what the removed guard
-# matched on, so these cases fail if any github.com refusal comes back.
+# nothing reaches the network. A guard would match on the
+# configured URL, so these cases fail if the recipe refuses github.com.
 #
 # accept_github NAME DIR [make variables...] -- the release must succeed and
 # publish exactly the root and sdk/go tags to the fixture's bare remote.
@@ -541,8 +540,7 @@ refuse "a remote whose PUSHURL alone is github.com is refused as a split remote"
 # cannot be confirmed the recipe asks the remote what it holds, and that query reads
 # the FETCH url. On a split remote it would interrogate one server about what
 # it wrote to another and could report "nothing was published" about a live
-# release. Found by pairing each guard with the operation it guards, not by a
-# reviewer.
+# release.
 fixture split-remote
 git init -q --bare "${WORK}/split-elsewhere.git"
 git -C "${WORK}/split-remote" remote set-url --push dev "${WORK}/split-elsewhere.git"
@@ -784,13 +782,13 @@ fi
 # A tag name is untrusted input
 #
 # release-lockstep.yml passes github.ref_name into
-# `make check-version-reconciled RELEASE_TAG=...`, and this branch widened that
-# workflow's trigger to sdk/**/v*, routing arbitrary deeper tag names there. Git
+# `make check-version-reconciled RELEASE_TAG=...`, and that
+# workflow triggers on sdk/**/v*, routing arbitrary deeper tag names there. Git
 # accepts far more in a tag name than a shell treats as inert.
 #
-# These assert on the SIDE EFFECT's absence, not on the exit code. The reported
-# reproduction exited 0 *while* running the injection, so exit status is exactly
-# the signal that fails here.
+# These assert on the SIDE EFFECT's absence, not on the exit code: a run can exit 0
+# *while* running the injection, so exit status is exactly the signal that
+# fails here.
 # ---------------------------------------------------------------------------
 
 # reconcile DIR TAG -- run the reconciliation target in a fixture
@@ -839,8 +837,8 @@ else
 	esac
 fi
 
-# And a legitimate deeper tag still reconciles, which is what the widened
-# trigger exists to support.
+# And a legitimate deeper tag still reconciles, which is what the
+# sdk/**/v* trigger exists to support.
 NAME="a legitimate deeper tag still reconciles"
 fixture tag-deeper-ok
 printf '0.2.0-alpha\n' > "${WORK}/tag-deeper-ok/VERSION"
@@ -856,11 +854,10 @@ fi
 # The lockstep namespace is not a per-invocation choice
 #
 # SUBMODULE_TAGS is declared with `override`, so neither the command line nor
-# the environment can shorten or redirect it. The trigger below was a real
-# BLOCKING finding on PR #212: with SUBMODULE_TAGS= the recipe passed its
-# preflight lockstep check, committed VERSION, created the signed ROOT tag, and
-# only then failed the post-tag audit -- leaving a signed stray tag and a
-# release commit behind, and blocking the retry on its own debris.
+# the environment can shorten or redirect it. If SUBMODULE_TAGS= could empty
+# the set, the recipe would pass its preflight lockstep check, create the signed
+# ROOT tag, and only then fail the post-tag audit -- leaving a signed stray tag
+# behind, and blocking the retry on its own debris.
 # ---------------------------------------------------------------------------
 
 NAME="an empty SUBMODULE_TAGS cannot drop the sdk/go lockstep leg"
@@ -892,8 +889,8 @@ else
 fi
 
 # The set is DISCOVERED from the module tree, so a module added to sdk/ joins
-# the lockstep without anyone editing a list. That is the whole point: the
-# declared list had already drifted past sdk/go/gorm/conformance (go-qrdb#50).
+# the lockstep without anyone editing a list. That is the whole point: a
+# hand-kept list drifts from the tree.
 # Discovery picks a new module up with no edit to the Makefile -- but it is not
 # released until somebody DECLARES it, which is the whole point of the baseline:
 # adding a directory must not silently start publishing an irrevocable tag.
@@ -904,7 +901,7 @@ mkdir -p "${DIR}/sdk/go/gorm/conformance"
 printf 'module github.com/jeremyhahn/go-qrdb/sdk/go/gorm/conformance\n\ngo 1.26\n' \
 	> "${DIR}/sdk/go/gorm/conformance/go.mod"
 land "${DIR}" "a second nested module, undeclared"
-# The lockstep prerequisite speaks first here, because the audit now fails on an
+# The lockstep prerequisite speaks first here, because the audit fails on an
 # undeclared module too -- both halves refuse, and the audit is upstream.
 refuse "${NAME}" "${DIR}" "UNDECLARED  sdk/go/gorm/conformance" VERSION=v0.2.0-alpha
 
@@ -932,7 +929,7 @@ fi
 # THE FOURTH STATE. A baseline naming a version that does not exist and is NOT
 # the one being cut leaves the audit reporting that module `pending` forever, so
 # every later release could omit its counterpart without failing anything. The
-# refusal must land BEFORE any commit or tag: on this branch, a refusal after an
+# refusal must land BEFORE any commit or tag: a refusal after an
 # irreversible step is not a refusal.
 NAME="a baseline naming a version that never existed is refused"
 fixture baseline-never-existed
@@ -994,8 +991,7 @@ fi
 # A lockstep tag is permanent and consumers resolve it, so a module whose
 # go.mod does not match its own sources must not get one -- the exact skew the
 # lockstep tag exists to prevent, created by the mechanism meant to prevent it.
-# Owner ruling 2026-09-02, prompted by sdk/go/gorm/conformance, which is untidy
-# on main today and therefore blocks releases until go-qrdb#50 lands.
+# An untidy module therefore blocks the release until it is tidied.
 NAME="a module that does not resolve standalone blocks the release"
 fixture unresolvable-module
 DIR="${WORK}/unresolvable-module"
@@ -1003,7 +999,7 @@ mkdir -p "${DIR}/sdk/go/broken"
 printf 'module github.com/jeremyhahn/go-qrdb/sdk/go/broken\n\ngo 1.26\n' \
 	> "${DIR}/sdk/go/broken/go.mod"
 # An import that go.mod does not require: `go mod tidy -diff` reports changes
-# are needed, exactly as it does for the conformance module.
+# are needed, so the module does not match its sources.
 printf 'package broken\n\nimport _ "example.com/absent"\n' \
 	> "${DIR}/sdk/go/broken/x.go"
 # Declared, so the standalone-resolution check is the one that speaks rather
@@ -1046,7 +1042,7 @@ fixture no-modules
 rm -f "${WORK}/no-modules/sdk/go/go.mod"
 printf 'placeholder\n' > "${WORK}/no-modules/sdk/keep"
 land "${WORK}/no-modules" "sdk/ with no modules in it"
-# Now that the audit reads the SAME derivation, the discovery's own refusal is
+# The audit reads the SAME derivation, so the discovery's own refusal is
 # the first to speak -- the lockstep prerequisite fails before the recipe body
 # runs. Both are correct refusals; this asserts the one that actually fires.
 # The recipe's own non-empty assertion is kept as defence in depth for a caller
@@ -1063,8 +1059,8 @@ refuse "a discovery whose walk fails is refused, not read as an empty set" \
 	"${WORK}/no-sdk-tree" "walking sdk/ for go.mod failed" VERSION=v0.2.0-alpha
 
 # Discovery happens when make PARSES the file; the tags are cut much later.
-# Reading a value at entry and acting on it later is the gap behind two of this
-# branch's review findings, so the recipe re-checks the discovered set against
+# Reading a value at entry and acting on it later leaves a gap in
+# which the tree can change, so the recipe re-checks the discovered set against
 # the tree instead of trusting it -- and a re-check that cannot fail is not a
 # check.
 #
@@ -1104,7 +1100,7 @@ fi
 #
 # The skewed-tag case fails NOTHING on its own: the wrapper succeeds, the
 # objects are well formed, and only the recipe's own assertions notice. That is
-# the path that used to escape the cleanup handler.
+# the path that most easily escapes the cleanup handler.
 # ---------------------------------------------------------------------------
 
 # A pair half-created. The root tag exists and is valid when the sdk leg fails.
@@ -1119,13 +1115,12 @@ fi
 assert_clean "a failure partway through the tag pair leaves nothing behind" "${WORK}/partial-tags"
 assert_retry "a retry after a partial tag pair needs no manual steps" "${WORK}/partial-tags"
 
-# THE PR #212 ESCAPE. Both tags are created, annotated and signed, so the type
+# A WELL-FORMED TAG AT THE WRONG COMMIT. Both tags are created, annotated and signed, so the type
 # and signature assertions pass -- the sdk leg simply points at the wrong
-# commit. It is now caught by the per-tag "points at the release commit" check,
+# commit. It is caught by the per-tag "points at the release commit" check,
 # which covers every DISCOVERED module rather than only the ones the shared
-# audit script knows about; before that check existed the post-tag lockstep
-# audit caught it, and that audit sat OUTSIDE the cleanup path, which is what
-# used to leave both signed tags and the release commit behind.
+# audit script knows about, and it runs INSIDE the cleanup path, so neither
+# signed tag is left behind.
 fixture post-tag-skew
 FAIL_MODE=skewtag
 run "${WORK}/post-tag-skew" VERSION=v0.2.0-alpha
@@ -1309,7 +1304,7 @@ fi
 
 # A lightweight tag is a bare ref with no object of its own, so it cannot carry
 # a signature whatever tag.gpgsign says. `cat-file -t` returning `commit` rather
-# than `tag` IS the v1 defect, which is why the type is asserted and not just
+# than `tag` is exactly that defect, which is why the type is asserted and not just
 # the presence of a signature.
 for TAG in v0.2.0-alpha sdk/go/v0.2.0-alpha; do
 	NAME="${TAG} is an annotated tag object"
@@ -1335,7 +1330,7 @@ for TAG in v0.2.0-alpha sdk/go/v0.2.0-alpha; do
 	fi
 done
 
-# Exactly main plus the two intended tags. v1's `push --tags` published every
+# Exactly main plus the two intended tags. `push --tags` would publish every
 # local tag, so the assertion is on the FULL published ref set, not on the
 # presence of the two that were wanted.
 NAME="exactly main and the two release tags are published"
@@ -1381,14 +1376,14 @@ fi
 fi
 
 # ---------------------------------------------------------------------------
-# VERSION is authoritative (#13, owner ruling 2026-09-30). The recipe tags the
+# VERSION is authoritative. The recipe tags the
 # merged VERSION/CHANGELOG commit and never writes VERSION itself, so each way
 # HEAD can fail to BE that commit is refused before anything is fetched or
 # written.
 # ---------------------------------------------------------------------------
 
 # The bump has not been merged: VERSION on HEAD still names the last release.
-# The recipe used to write VERSION itself and publish; it must refuse instead.
+# The recipe must refuse, not write VERSION itself and publish.
 fixture not-bumped unbumped
 refuse "a VERSION argument that VERSION on HEAD does not name is refused" \
 	"${WORK}/not-bumped" \

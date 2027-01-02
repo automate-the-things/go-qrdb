@@ -37,7 +37,8 @@ import (
 // opDelay is the fake store's per-op latency. Every test that reaches it runs
 // Run or Main inside a synctest bubble (bubbleRun, TestMainRunsAndReports),
 // so it is fake time: no real time passes, yet it still paces the workload
-// so a run's history stays small.
+// so a run's history stays small. The sleeps that use it stay sleeps: they are
+// the simulated latency itself and wait for no condition.
 const opDelay = 200 * time.Microsecond
 
 // fakeKV is one linearizable register map every node serves. While lossy it

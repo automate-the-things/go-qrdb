@@ -33,7 +33,7 @@
 #   docs only           docs/ and *.md paths print nothing
 #   Makefile            prints ALL (it holds the dispatch)
 #   package             a Go package path prints ALL (the table maps no
-#                       package, and ruling 1171 forbids a second list)
+#                       package, and a second list would drift from it)
 #   features.mk         the table itself prints ALL
 #   workflow            .github prints ALL
 #   empty               no paths print nothing

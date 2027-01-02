@@ -23,7 +23,7 @@ import (
 )
 
 // depsCheckModulesVar is the Makefile variable naming every module
-// `make deps-check` and `make deps-bump` walk (ruling 640).
+// `make deps-check` and `make deps-bump` walk.
 const depsCheckModulesVar = "DEPS_CHECK_MODULES ?="
 
 // makefileDepsCheckModules returns the DEPS_CHECK_MODULES list from the
@@ -102,7 +102,7 @@ func moduleSetDiff(want, got []string) (missing, extra []string) {
 
 // TestDepsCheckModulesListsEveryModule fails when a go.mod is added or
 // removed without the Makefile's DEPS_CHECK_MODULES following it: a module
-// missing from the list is never checked or bumped (Codex round 1 P2, #1589).
+// missing from the list is never checked or bumped.
 func TestDepsCheckModulesListsEveryModule(t *testing.T) {
 	root := repoRoot(t)
 	b, err := os.ReadFile(filepath.Join(root, "Makefile"))

@@ -375,7 +375,7 @@ func readWebTransportWatchInputs(t *testing.T) (readme, notice string, goMods ma
 }
 
 // TestWebTransportCopy_WatchTracksGoMod holds the copy's upstream watch
-// (ruling 1957) to the repository: the README's watch lines, once each and
+// to the repository: the README's watch lines, once each and
 // well-formed; the quic-go they name equal to the root go.mod's; NOTICE at
 // that version; every patch's Upstream: text against the watched release; and
 // no module requiring upstream webtransport-go beside the copy. It reads only

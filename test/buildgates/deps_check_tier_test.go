@@ -23,7 +23,7 @@ import (
 )
 
 // lintJob is the job that runs `make lint` on every run, a docs-only pull
-// request included (#1046 splits it out of the template's image job).
+// request included.
 const lintJob = "lint"
 
 // scansWorkflowName is the workflow that runs the advisory checks on main.
@@ -31,8 +31,8 @@ const scansWorkflowName = "scans.yml"
 
 // scanRuns are the security scans. Their answer changes with no change to
 // the tree (deps-check, govulncheck, trivy read the module proxy or an
-// advisory database; ci-template v1.42, owner ruling 742 (1)), or they cost
-// the PR pipeline time (gosec, gosec-sdk; ci-template v1.80). The CI Gate
+// advisory database), or they cost the pull request pipeline time (gosec,
+// gosec-sdk). The CI Gate
 // runs none of them: scans.yml runs every one, nightly on main.
 // `make security` is the Makefile's aggregate of gosec, vuln, trivy and
 // mod-verify; gosec-sdk covers sdk/go, which the root module's ./... does
@@ -43,7 +43,7 @@ var scanRuns = []string{"deps-check", "gosec", "gosec-sdk", "vuln", "mod-verify"
 // aggregate, and the prefixes that would start one of them).
 var ciScanRuns = []string{"make deps-check", "make security", "make trivy", "make gosec", "make vuln", "make mod-verify"}
 
-// nightlyWorkflowName schedules scans.yml (v1.80: no new cron).
+// nightlyWorkflowName schedules scans.yml, which has no cron of its own.
 const nightlyWorkflowName = "nightly.yml"
 
 // scansCall is the `uses:` of the nightly job that runs scans.yml.
@@ -70,8 +70,7 @@ func scansRun(run, target string) bool {
 	return false
 }
 
-// hermeticGateProblems checks the hermetic gate of ci-template v1.42
-// (ruling 742 (1)) as v1.80 moved the scans to nightly: no ci.yml job runs
+// hermeticGateProblems checks that the CI Gate is hermetic: no ci.yml job runs
 // a scan, so the CI Gate's outcome depends only on the tree under test; the
 // lint job does not skip a docs-only pull request; scans.yml runs every
 // scan, on no pull_request or push trigger, can be called, and its jobs
@@ -82,7 +81,7 @@ func hermeticGateProblems(ci, scans, nightly ciWorkflow) []string {
 		for _, s := range job.Steps {
 			for _, cmd := range ciScanRuns {
 				if strings.Contains(s.Run, cmd) {
-					problems = append(problems, fmt.Sprintf("ci.yml job %s runs %s; ci-template v1.80 runs every scan in %s, nightly", name, cmd, scansWorkflowName))
+					problems = append(problems, fmt.Sprintf("ci.yml job %s runs %s; every scan runs in %s, nightly", name, cmd, scansWorkflowName))
 				}
 			}
 		}
@@ -145,7 +144,7 @@ func readNamedWorkflow(t *testing.T, name string) ciWorkflow {
 func TestCIGateIsHermetic(t *testing.T) {
 	p := hermeticGateProblems(readCIWorkflow(t), readNamedWorkflow(t, scansWorkflowName), readNamedWorkflow(t, nightlyWorkflowName))
 	if len(p) != 0 {
-		t.Fatalf("ci.yml, scans.yml and nightly.yml depart from ci-template v1.80's hermetic gate:\n  %s", strings.Join(p, "\n  "))
+		t.Fatalf("ci.yml, scans.yml and nightly.yml depart from the hermetic gate:\n  %s", strings.Join(p, "\n  "))
 	}
 }
 
@@ -205,14 +204,14 @@ func TestHermeticGateProblems_CanFail(t *testing.T) {
 	gosecStep := "      - name: make gosec gosec-sdk\n        run: scripts/in-toolchain-image.sh \"$TOOLCHAIN_IMAGE\" \"make gosec gosec-sdk GO_BUILD_TAGS='$GO_BUILD_TAGS'\"\n"
 	scansLoop := "for t in gosec gosec-sdk vuln mod-verify trivy; do"
 	cases := map[string]struct{ ci, scans, nightly, want string }{
-		// v1.28.0's placement, which failed pull requests on a new advisory.
+		// In ci.yml this check would fail a pull request on a new advisory.
 		"deps-check in lint": {edit(hermeticCIFixture, "  image:\n", depsStep+"  image:\n"), hermeticScansFixture, hermeticNightlyFixture,
 			"ci.yml job lint runs make deps-check"},
 		"security in image, full tier": {hermeticCIFixture + securityStep, hermeticScansFixture, hermeticNightlyFixture,
 			"ci.yml job image runs make security"},
 		"trivy-image in image": {hermeticCIFixture + "      - name: trivy image\n        run: make trivy-image TRIVY_IMAGE_INPUT=it-image.tar\n", hermeticScansFixture, hermeticNightlyFixture,
 			"ci.yml job image runs make trivy"},
-		// v1.79's placement, which v1.80 moved to nightly for pipeline time.
+		// In ci.yml this scan would cost every pull request its time.
 		"gosec back in lint": {edit(hermeticCIFixture, "  image:\n", gosecStep+"  image:\n"), hermeticScansFixture, hermeticNightlyFixture,
 			"ci.yml job lint runs make gosec"},
 		"no lint job": {edit(hermeticCIFixture, "  lint:\n", "  lint-x:\n"), hermeticScansFixture, hermeticNightlyFixture, "has no lint job"},
@@ -224,7 +223,7 @@ func TestHermeticGateProblems_CanFail(t *testing.T) {
 			"scans.yml runs on push"},
 		"scans not callable": {hermeticCIFixture, edit(hermeticScansFixture, "  workflow_call:\n", ""), hermeticNightlyFixture,
 			"no workflow_call trigger"},
-		// v1.0.0's dispatch-only job: called by the nightly, it would skip.
+		// A dispatch-only job would skip when the nightly calls it.
 		"scans skip the schedule": {hermeticCIFixture, edit(hermeticScansFixture, "github.event_name == 'schedule' || ", ""), hermeticNightlyFixture,
 			"skips the nightly schedule"},
 		"scans without deps-check": {hermeticCIFixture, edit(hermeticScansFixture, "make deps-check ", "make build "), hermeticNightlyFixture,
