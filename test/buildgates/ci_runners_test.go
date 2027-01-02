@@ -133,12 +133,14 @@ const (
 	// review's scope and gate run on the bigdisk pool for a push to main and a
 	// same-repository head, and on ubuntu-latest for a fork's head.
 	gateRunsOn = `${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","linux","x64","bigdisk"]') || 'ubuntu-latest' }}`
-	// ruling862RunsOn (DS-10476, ruling 862): the legs that load no toolchain
-	// image on the pool (ruling862Jobs: native make there, the artifact
-	// download hosted-only) take preflight's balanced selection for a push to
+	// ruling862RunsOn (DS-10476, ruling 862): the legs of
+	// ruling862Jobs, which need a container engine on the pool, take preflight's balanced selection for a push to
 	// main, a same-repository head and a merge group (ci-template v1.89.0),
 	// and ubuntu-latest otherwise.
 	ruling862RunsOn = `${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group') && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}`
+	// ruling862PlainRunsOn is the same route to the bigdisk pool, for the legs
+	// that run natively there and need no container engine (ruling862PlainJobs).
+	ruling862PlainRunsOn = `${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group') && fromJSON(needs.preflight.outputs.runner) || 'ubuntu-latest' }}`
 	// queueRunsOn is ci-template v1.89.0's own literal for preflight,
 	// gitleaks and queue-sweep, withdrawn by v1.89.1: it has no hosted
 	// overflow, so no job may carry it.
@@ -188,15 +190,19 @@ var waiverCategories = []string{"hardware", "oversize"}
 var reviewRunnerLabels = map[string]string{"codex": reviewJob, "qwen": "review-opencode"}
 
 // ruling862Jobs are the only ci.yml jobs ruling862RunsOn may route: the
-// ruling 862 legs that load no toolchain image on the pool (DS-10476), and
-// the coverage, test-tags and fips legs, which gate sudo and the
+// coverage, test-tags and fips legs, which gate sudo and the
 // cache to github-hosted runners and clean up on self-hosted ones (Infra
 // r2027, Tenant Agent 20:27Z 11-30: the hosted slots go to the reviews).
 // localWorkflowPrefix is the uses: of a job calling a reusable workflow of
 // this repository (ci-template v1.80: nightly.yml calls scans.yml).
 const localWorkflowPrefix = "./.github/workflows/"
 
-var ruling862Jobs = []string{"coverage-merge", "test-clusterproof", "coverage-fts", "coverage", "test-tags", "fips"}
+var ruling862Jobs = []string{"coverage", "test-tags", "fips"}
+
+// ruling862PlainJobs are the only ci.yml jobs ruling862PlainRunsOn may route:
+// the legs that load no toolchain image on the pool (DS-10476) and run their
+// make target natively there.
+var ruling862PlainJobs = []string{"coverage-merge", "test-clusterproof", "coverage-fts"}
 
 // The only ci.yml jobs each ci-template v1.89.0 route may stand on.
 var (
@@ -414,8 +420,9 @@ func runnerProblems(file string, body []byte) (problems []string, jobs int) {
 		case file == ciFile && (name == "preflight" && runsOn == preflightRunsOn || name == "ci-gate" && runsOn == gateQueueRunsOn || runsOn == runnerDockerRunsOn || runsOn == runnerRunsOn):
 			// ci-template v1.95.0 and v1.97.0: preflight's and ci-gate's own
 			// expressions, each on its job alone, and the runner selection (ruling 1024; balanced, ruling 1137).
-		case file == ciFile && slices.Contains(ruling862Jobs, name) && runsOn == ruling862RunsOn:
-			// DS-10476 (ruling 862): the no-image legs on the pool for main
+		case file == ciFile && slices.Contains(ruling862Jobs, name) && runsOn == ruling862RunsOn,
+			file == ciFile && slices.Contains(ruling862PlainJobs, name) && runsOn == ruling862PlainRunsOn:
+			// DS-10476 (ruling 862): the two routes to the pools for main
 			// and same-repository heads, hosted otherwise.
 		case file == ciFile && slices.Contains(integrationQueueJobs, name) && runsOn == queueDockerRunsOn,
 			file == ciFile && slices.Contains(queuePlainJobs, name) && runsOn == queuePlainRunsOn:
@@ -758,7 +765,7 @@ func TestCIRunners(t *testing.T) {
 		// The literal hosted runner, or preflight's balanced selection
 		// (ruling 1137), hosted whenever it cannot count.
 		switch job.RunsOn.Value {
-		case hostedRunner, gateQueueRunsOn, runnerDockerRunsOn, runnerRunsOn, ruling862RunsOn, queueDockerRunsOn, queuePlainRunsOn:
+		case hostedRunner, gateQueueRunsOn, runnerDockerRunsOn, runnerRunsOn, ruling862RunsOn, ruling862PlainRunsOn, queueDockerRunsOn, queuePlainRunsOn:
 			hosted++
 		}
 	}
@@ -1088,7 +1095,7 @@ func jobAtLine(t *testing.T, body string, line int) string {
 		}
 	}
 	switch runsOn {
-	case preflightRunsOn, gateQueueRunsOn, runnerDockerRunsOn, runnerRunsOn, ruling862RunsOn, queueDockerRunsOn, queuePlainRunsOn:
+	case preflightRunsOn, gateQueueRunsOn, runnerDockerRunsOn, runnerRunsOn, ruling862RunsOn, ruling862PlainRunsOn, queueDockerRunsOn, queuePlainRunsOn:
 	default:
 		t.Fatalf("line %d of %s is in job %q, which runs on %q, not a runner-selection expression", line, ciFile, name, runsOn)
 	}
@@ -1129,8 +1136,11 @@ func TestRunnerProblems_Exemptions(t *testing.T) {
 		// and so is the gate's route on any other job.
 		{ciFile, "ci-gate", "${{ (github.event_name != 'pull_request' && github.event_name != 'pull_request_target' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('[\"self-hosted\",\"linux\",\"x64\",\"bigdisk\"]') || 'ubuntu-latest' }}"},
 		{ciFile, "build", gateRunsOn},
-		// DS-10476: the ruling 862 route holds only on ruling862Jobs.
+		// DS-10476: each ruling 862 route holds only on its own jobs.
 		{ciFile, "build", ruling862RunsOn},
+		{ciFile, "build", ruling862PlainRunsOn},
+		{ciFile, "coverage-merge", ruling862RunsOn},
+		{ciFile, "coverage", ruling862PlainRunsOn},
 		// ci-template v1.95.0: preflight's expression holds on preflight alone.
 		{ciFile, "build", preflightRunsOn},
 		// ci-template v1.97.0: ci-gate's expression holds on ci-gate alone.
@@ -1161,6 +1171,11 @@ func TestRunnerProblems_Exemptions(t *testing.T) {
 	for _, job := range ruling862Jobs {
 		if p, _ := runnerProblems(ciFile, []byte(label(job, ruling862RunsOn))); len(p) != 0 {
 			t.Errorf("ci.yml's %s keeps its DS-10476 route, got %v", job, p)
+		}
+	}
+	for _, job := range ruling862PlainJobs {
+		if p, _ := runnerProblems(ciFile, []byte(label(job, ruling862PlainRunsOn))); len(p) != 0 {
+			t.Errorf("ci.yml's %s keeps its native route, got %v", job, p)
 		}
 	}
 	for _, route := range []struct {
