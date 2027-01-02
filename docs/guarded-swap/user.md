@@ -1,6 +1,6 @@
 # Guarded Swap — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Use `GuardedSwap` whenever a record must move from one state to another and more
@@ -10,24 +10,21 @@ decision is a Go function; to submit one guarded transaction from a shell, use
 
 ## Prerequisites
 
-- A server that keeps revisions: a standalone node, or a cluster configured
-  with `raft.sm_type: mvcc`. The default, `pebble`, does not, and every
-  `GuardedSwap` against it fails. There, use the single-key guarded verbs
-  ([../key-value/user.md](../key-value/user.md)).
+- A server that keeps revisions: a standalone node, or a `qrdbd` cluster with
+  `raft.sm_type: mvcc`. Set it in the config file or with the `--sm` flag:
+
+  ```
+  qrdbd start --sm mvcc
+  ```
+
+  With the default, `pebble`, every `GuardedSwap` fails. There, use the
+  single-key guarded verbs ([../key-value/user.md](../key-value/user.md)).
 - A Go program using the SDK, holding a connected `transport.Client` on any
   transport: the client is the `SwapPlane` the helper takes.
 - A token whose `scp` grants, on the key, `transaction:execute` and the read
   permission of the transport: `kv:get` over REST, `mvcc:get_revision` over
   gRPC, Unix, QUIC, MCP and embedded ([api.md](api.md), "Transports and
   permissions"). A token that grants all three works on every transport.
-- On a clustered store, an MVCC state machine (`raft.sm_type: mvcc`): the read
-  `GuardedSwap` makes is an MVCC read, and any other state machine refuses it
-  with `service: this operation requires an MVCC-backed shard`. Start the
-  server on it with the `--sm` flag (or set `raft.sm_type` in the config file):
-
-  ```
-  qrdbd start --sm mvcc
-  ```
 
 ## First run
 

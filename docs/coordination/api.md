@@ -1,6 +1,6 @@
 # Coordination — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 <!--
@@ -86,6 +86,9 @@ verbs.** `POST /kv/compare-and-swap` (`kv.CompareAndSwap`) is a different
 capability with different semantics; this surface does not use it. See
 [../key-value/api.md](../key-value/api.md).
 
+**The lock is a separate client.** `Client.Lock()` returns it; see
+[../distributed-locks/api.md](../distributed-locks/api.md).
+
 ### Permissions a coordination consumer needs
 
 The surface adds no permission of its own and cannot widen the caller's
@@ -157,6 +160,7 @@ Transport-level statuses are the underlying capability's, unchanged:
 | Barrier sealed | 503 | `UNAVAILABLE` |
 | Not leader, no resolver | 503 | `UNAVAILABLE` |
 | Lease or watch not served by the node | 501 | `UNIMPLEMENTED` |
+| Transaction of a `CompareAndSwap` or a bind on a node that keeps no revisions | 501 | `UNIMPLEMENTED` |
 
 What the coordination layer does with them:
 
@@ -172,6 +176,7 @@ What the coordination layer does with them:
 | Keep-alive accepted after the ownership deadline | `*LeaseLostError{Key}` — **not** `nil` |
 | No watcher slot free | `*transport.WatcherLimitError`, from `Watch` or from `WatchStream.Err()` |
 | Watch not served by the node | `*transport.CapabilityUnsupportedError`, from `Watch` on embedded and REST, from `WatchStream.Err()` on gRPC, Unix, QUIC and MCP |
+| Revision compare not served by the node, from `CompareAndSwap` or the acquire bind | `*transport.CapabilityUnsupportedError`; after a refused bind the grant is revoked |
 | Any other transport error | returned unchanged |
 
 Full semantics, including which paths fail closed, are in
@@ -196,11 +201,19 @@ A standalone node serves every verb on every storage backend: it composes the
 MVCC engine over memory, file, pebble and objstore storage alike. A raft node
 serves by its state machine:
 
-| `raft.sm_type` | `Get`, `Put`, `CompareAndSwap` | `AcquireLease` | `Watch` |
+| `raft.sm_type` of `qrdbd` | `Get`, `Put` | `CompareAndSwap`, `AcquireLease` | `Watch` |
 |---|---|---|---|
-| `pebble` (default), `mvcc` | yes | yes | yes |
-| `regular` | yes | no | no |
-| any other | yes | yes | no |
+| `mvcc` | yes | yes | yes |
+| `pebble` (default) | yes | no | yes |
+| any other | yes | no | no |
+
+`CompareAndSwap` and the bind of `AcquireLease` compare the key's create
+revision, and only the MVCC state machine keeps revisions. Every other type
+refuses the transaction with `*transport.CapabilityUnsupportedError` and writes
+nothing. `qrdbd` does not start on `regular`.
+
+A raft node embedded with `sdk/go/node` runs the MVCC state machine for
+`pebble` as well as for `mvcc`, so it serves every verb by default.
 
 Discover it before you depend on it, on any transport:
 
@@ -220,6 +233,9 @@ booleans. `kv` is always true. `lease`, `watch` and `mvcc` are false where the
 state machine does not serve them, or where the operator sets `lease.enabled`,
 `watch.enabled` or `mvcc.enabled` to false. Those settings change the report
 only; the node still answers the calls.
+
+**`CompareAndSwap` and `AcquireLease` need `mvcc` true.** `lease` alone is not
+enough: a `qrdbd` node on `pebble` reports `lease` true and refuses the bind.
 
 A node that does not serve leases refuses each lease call with
 `*transport.CapabilityUnsupportedError` on every transport, the embedded one

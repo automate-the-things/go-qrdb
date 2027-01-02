@@ -1,6 +1,6 @@
 # Coordination — Architecture
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 <!--
@@ -130,7 +130,7 @@ call site:
 | The four sub-client interfaces it composes | `sdk/go/transport` | go-qrdb |
 | Terminal watch-error classification | `sdk/go/transport` (`WatchResponse.Err`, `ClassifyWatchError`) | go-qrdb |
 | Lease objects, TTL accounting, the expiry sweep | `pkg/lease` — see [../leases/](../leases/) | go-qrdb |
-| Transaction precondition evaluation | the state machine's apply: `pkg/store` (`pebbleEvaluateCompare`) and `pkg/engine` (`evaluateTxnCompare` in the MVCC engine, which every standalone node runs, and `KVEngine.evaluateTxnCompare`) — see [../transactions/](../transactions/) | go-qrdb |
+| Transaction precondition evaluation | the MVCC engine's apply (`evaluateTxnCompare` in `pkg/engine/mvcc_engine.go`), which every standalone node and `raft.sm_type: mvcc` run; other state machines refuse a revision compare — see [../transactions/](../transactions/) | go-qrdb |
 | Change fan-out and watcher eviction | `pkg/watch` — see [../watch/](../watch/) | go-qrdb |
 | Commit order that makes revisions monotonic | `pkg/mvcc` over the consensus log | go-qrdb / go-quicraft |
 | Consensus, leader election | — | **go-quicraft** |
@@ -182,7 +182,7 @@ looks finished but has no reason yet.
 ## Standalone and raft — the same surface
 
 **Every verb behaves the same on a standalone node and on a raft node with the
-default state machine.** A
+MVCC state machine.** A
 standalone node composes the lease, watch and lock families over the same
 engine, lessor and watch hub as raft mode's MVCC state machine, applying
 commands in process instead of through the log, and runs the lease-expiry
@@ -198,13 +198,17 @@ across *replicas*.
 MVCC engine over memory, file, pebble and objstore storage alike
 (`lifecycle.NewLocalEngine`), so every verb is served on every backend.
 
-**On a raft node the state machine is the boundary.** `raft.sm_type: pebble`
-(the default) and `mvcc` serve all five verbs. The other types serve no watch,
-and the legacy `regular` type serves no leases either.
+**On a raft node the state machine is the boundary.** `qrdbd` serves
+all five verbs with `raft.sm_type: mvcc` only. The default `pebble` serves
+`Get`, `Put` and `Watch`; the other types serve `Get` and `Put`. They keep no
+revisions, so they refuse the create-revision precondition of `CompareAndSwap`
+and `AcquireLease`. A raft node embedded with `sdk/go/node` runs the MVCC state
+machine for `pebble` too.
 
 **A consumer discovers what it has by asking, not by probing.**
 `Client.Admin().Capabilities(ctx)` returns `Mode` alongside per-family booleans
-including `Lease` and `Watch`, the same on every transport. Constructing the `Coordinator` tells you nothing about it —
+including `MVCC`, `Lease` and `Watch`, the same on every transport.
+`CompareAndSwap` and `AcquireLease` need `MVCC`. Constructing the `Coordinator` tells you nothing about it —
 every transport implements all four sub-client interfaces — and a family the
 node does not serve is refused by the individual call, or, for a watch over
 gRPC, Unix, QUIC and MCP, as the stream's terminal reason.
