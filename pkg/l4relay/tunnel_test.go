@@ -31,6 +31,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -587,6 +588,33 @@ func TestTunnel_UnknownWireVersionRefused(t *testing.T) {
 		require.ErrorAs(t, waitServed(t, served), &version)
 		assert.Contains(t, version.Error(), "not a tunnel protocol")
 	})
+}
+
+// splice copies each connection into the other until both directions have
+// ended, then closes both. The end of one direction is passed on as a
+// half-close, so an answer still being sent arrives whole; a direction that
+// fails ends both. It is the relay that slice 3 of docs/plans/2728.md moves
+// into the package with the listener that calls it.
+func splice(a, b net.Conn) {
+	var wg sync.WaitGroup
+	wg.Go(func() { forward(a, b) })
+	wg.Go(func() { forward(b, a) })
+	wg.Wait()
+	_ = a.Close()
+	_ = b.Close()
+}
+
+// forward copies src to dst and half-closes dst at src's end. Where the copy
+// fails or dst cannot be half-closed it closes both, which ends the other
+// direction too.
+func forward(dst, src net.Conn) {
+	if _, err := io.Copy(dst, src); err == nil {
+		if half, ok := dst.(interface{ CloseWrite() error }); ok && half.CloseWrite() == nil {
+			return
+		}
+	}
+	_ = dst.Close()
+	_ = src.Close()
 }
 
 // tcpPair returns the two ends of one TCP connection.

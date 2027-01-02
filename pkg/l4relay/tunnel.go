@@ -33,7 +33,6 @@ import (
 	"net/netip"
 	"os"
 	"slices"
-	"sync"
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/spiffe"
@@ -392,30 +391,4 @@ func verifyNode(cs tls.ConnectionState, roots *x509.CertPool, trustDomain string
 		return nil, err
 	}
 	return leaf, nil
-}
-
-// splice copies each connection into the other until both directions have
-// ended, then closes both. The end of one direction is passed on as a
-// half-close, so an answer still being sent arrives whole; a direction that
-// fails ends both.
-func splice(a, b net.Conn) {
-	var wg sync.WaitGroup
-	wg.Go(func() { forward(a, b) })
-	wg.Go(func() { forward(b, a) })
-	wg.Wait()
-	_ = a.Close()
-	_ = b.Close()
-}
-
-// forward copies src to dst and half-closes dst at src's end. Where the copy
-// fails or dst cannot be half-closed it closes both, which ends the other
-// direction too.
-func forward(dst, src net.Conn) {
-	if _, err := io.Copy(dst, src); err == nil {
-		if half, ok := dst.(interface{ CloseWrite() error }); ok && half.CloseWrite() == nil {
-			return
-		}
-	}
-	_ = dst.Close()
-	_ = src.Close()
 }
