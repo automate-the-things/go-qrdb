@@ -390,12 +390,13 @@ Entitlements:
   "allowed_barrier_modes": ["passphrase","shamir"] }
 ```
 
-`allowed_barrier_modes` empty means built-in software defaults with **hardware
-fail-closed**.
+`allowed_barrier_modes` empty means the built-in software defaults (`none`,
+`passphrase`, `shamir`, `owner-key`) with **hardware fail-closed**.
 
 Tenant barrier init takes `strategy` (`none`/`passphrase`/`shamir`/a registered
 hardware id; empty means `passphrase`), `passphrase`, and `threshold`/`shares`
 for shamir. **Share material is never returned** — officers claim individually.
+It does not take `owner-key`, which no credential in a request can seal or open.
 
 `passphrase` is a **byte string** — base64 in REST JSON, `bytes` in protobuf,
 `[]byte` in the Go SDK — matching the `key` field the unseal endpoint already

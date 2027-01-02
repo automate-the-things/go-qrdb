@@ -62,9 +62,16 @@ var ErrRecoveryKeysExist = errors.New("qrdb/seal: recovery keys already exist; r
 // redistribution slot, so neither sees the other half done, and a generation
 // on a barrier whose root key was adopted is refused with ErrRootKeyAdopted:
 // this barrier still holds the pre-migration key.
+//
+// An owner-key barrier has no recovery domain: its owner's list names every
+// key that opens it, a recovery key among them. It is refused with
+// *OwnerKeyCeremonyRequiredError.
 func (b *StorageBarrier) GenerateRecoveryKeys(ctx context.Context, threshold int, policy FactorPolicy) (*RecoveryKeyResult, error) {
 	if b.IsSealed() {
 		return nil, ErrSealed
+	}
+	if b.ActiveStrategy() == StrategyOwnerKey {
+		return nil, &OwnerKeyCeremonyRequiredError{}
 	}
 	if threshold < 2 {
 		return nil, ErrShamirThresholdInvalid
@@ -211,15 +218,17 @@ func (b *StorageBarrier) unsealFromRootKey(ctx context.Context, rootKey *secure.
 	if err := b.unsealEpochBarrier(ctx, recStrat, Credentials{}); err != nil {
 		return err
 	}
-	release()
-
+	// The state changes before the next unseal reads the record, so that one
+	// answers ErrAlreadyUnsealed.
 	b.activeStrategy.Store(active)
 	b.markUnsealed()
+	release()
 	// The other rounds this unseal ends (a recovery round racing an unseal
 	// quorum, or the reverse) can never complete: their shares go now.
 	b.destroyUnrunnableRounds()
 	b.notifyUnsealed(ctx)
 	b.restoreInitializedAt(ctx)
+	b.seedInvocationCounter(ctx)
 	emitAudit(b.config.AuditLogger, "unseal", "barrier", b.config.RootKeyPath,
 		"allow", map[string]string{"strategy": string(active)})
 	return nil

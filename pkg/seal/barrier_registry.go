@@ -1721,12 +1721,15 @@ func withPersistedStrategy(ctx context.Context, backend StorageBackend, rootKeyP
 			return strategies, nil
 		}
 	}
-	// Only a keyed strategy that needs nothing but the caller's credentials
+	// Only a keyed strategy that needs nothing but what the caller brings
 	// is added. None is never added: a registration that does not configure
 	// it must not unseal the tenant without credentials or store its writes
 	// in plaintext, and no migration targets it.
-	if sealed.Strategy == StrategyPassphrase {
+	switch sealed.Strategy {
+	case StrategyPassphrase:
 		return append(strategies, NewDeferredSoftwareStrategy()), nil
+	case StrategyOwnerKey:
+		return append(strategies, ownerKeyStrategy{}), nil
 	}
 	return strategies, nil
 }
