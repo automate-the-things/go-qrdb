@@ -43,6 +43,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
+	"github.com/jeremyhahn/go-qrdb/pkg/tlsconfig"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness"
@@ -206,15 +207,11 @@ func (f *clientCertNode) revoke(t *testing.T, tenantID string, leaf *x509.Certif
 func (f *clientCertNode) listenerRefusal(t *testing.T, client tls.Certificate) error {
 	t.Helper()
 	f.peer.take()
-	httpClient := &http.Client{Transport: &http.Transport{
-		DisableKeepAlives: true,
-		TLSClientConfig: &tls.Config{
-			RootCAs: f.ca.Pool, MinVersion: tls.VersionTLS13,
-			// Present the certificate whatever issuers the listener names, so
-			// the listener is what refuses it.
-			GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return &client, nil },
-		},
-	}}
+	// The certificate is presented whatever issuers the listener names, so the
+	// listener is what refuses it.
+	clientTLS, err := tlsconfig.Client(tlsconfig.ClientOptions{RootCAs: f.ca.Pool, Certificate: &client})
+	require.NoError(t, err)
+	httpClient := &http.Client{Transport: &http.Transport{DisableKeepAlives: true, TLSClientConfig: clientTLS}}
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+f.Server().RESTAddr()+"/status", http.NoBody)
 	require.NoError(t, err)
 	resp, httpErr := httpClient.Do(req)

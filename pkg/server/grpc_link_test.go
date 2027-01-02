@@ -127,13 +127,16 @@ func startGRPCLink(t *testing.T, authorize LinkSessionAuthorizer) *grpcLink {
 		t.Fatal(err)
 	}
 	l.party = issued.Certificate
+	partyTLS, err := tlsconfig.Client(tlsconfig.ClientOptions{
+		RootCAs:     testServerCAPool(t),
+		ServerName:  "localhost",
+		Certificate: &tls.Certificate{Certificate: [][]byte{issued.Certificate.Raw}, PrivateKey: key},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	conn, err := grpc.NewClient("passthrough:///localhost",
-		grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{
-			Certificates: []tls.Certificate{{Certificate: [][]byte{issued.Certificate.Raw}, PrivateKey: key}},
-			RootCAs:      testServerCAPool(t),
-			ServerName:   "localhost",
-			MinVersion:   tls.VersionTLS13,
-		})),
+		grpc.WithTransportCredentials(credentials.NewTLS(partyTLS)),
 		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
 			stream, err := peer.OpenStream(ctx, grpcapi.LinkProtocol)
 			if err != nil {

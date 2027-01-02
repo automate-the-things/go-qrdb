@@ -30,8 +30,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/internal/tlstest"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
+	"github.com/jeremyhahn/go-qrdb/pkg/tlsconfig"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/node"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	grpctransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc"
@@ -106,14 +108,13 @@ func bootNamedNode(t *testing.T, tk transportKind, cert tls.Certificate, sni *sn
 	t.Helper()
 	c := cell{backend: database.BackendMemory, mode: standalone, transport: tk, want: fullPassage}
 	n, err := node.NewStandaloneNode(context.Background(), c.config(t), []server.ServerOption{
-		server.WithTLS(&tls.Config{
+		server.WithTLS(tlstest.Listener(t, nil, tlsconfig.ServerOptions{
 			Certificates: []tls.Certificate{cert},
 			GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
 				sni.record(hello.ServerName)
 				return nil, nil
 			},
-			MinVersion: tls.VersionTLS13,
-		}),
+		})),
 	})
 	if err != nil {
 		t.Fatalf("boot %s: %v", tk, err)
@@ -194,6 +195,10 @@ func TestConformance_TLSServerNameOnEveryTLSTransport(t *testing.T) {
 				t.Fatalf("parse certificate: %v", err)
 			}
 			pool.AddCert(leaf)
+			custom, err := tlsconfig.Client(tlsconfig.ClientOptions{RootCAs: pool, ServerName: otherTLSName})
+			if err != nil {
+				t.Fatalf("build the client's TLS configuration: %v", err)
+			}
 
 			tests := []struct {
 				name string
@@ -211,7 +216,7 @@ func TestConformance_TLSServerNameOnEveryTLSTransport(t *testing.T) {
 				{
 					name: "the name replaces the one of a custom config",
 					opts: []transport.Option{
-						transport.WithTLSConfig(&tls.Config{RootCAs: pool, ServerName: otherTLSName, MinVersion: tls.VersionTLS13}),
+						transport.WithTLSConfig(custom),
 						transport.WithTLSServerName(servedTLSName),
 					},
 					sni: servedTLSName,
