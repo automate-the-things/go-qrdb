@@ -96,10 +96,10 @@ bad() {
 	fail=$((fail + 1))
 }
 
-# run <platform> runs release-smoke.sh on $dist; sets rc, output in $work/out.
+# run <platform> [RS_BUILT] runs release-smoke.sh on $dist; sets rc, output in $work/out.
 run() {
 	rc=0
-	GODEBUG=inherited=1 RS_DIR="$dist" RS_VERSION="$ver" RS_BUILT=stub RS_PLATFORM="$1" \
+	GODEBUG=inherited=1 RS_DIR="$dist" RS_VERSION="$ver" RS_BUILT="${2-stub}" RS_PLATFORM="$1" \
 		RS_BINARIES='qrdbd qrdb' GO="$work/go" "$SMOKE" >"$work/out" 2>&1 || rc=$?
 }
 
@@ -203,6 +203,17 @@ expect "a build date other than the commit's, or none, is a finding" 1 \
 	"release-smoke: $a: version printed '  built:  2026-12-23T00:00:00Z', want '  built:  stub'" \
 	"release-smoke: $c-fips: version printed 'no built line', want '  built:  stub'" \
 	"release-smoke: FAILED linux/amd64: 2 findings"
+
+setup
+for f in "$dist"/*; do echo "  built:  unknown" >"$f.built"; done
+run linux/amd64 unknown
+label="an unknown build date is refused, though every artifact prints it"
+if [ -s "$LOG" ]; then
+	bad "$label" "an artifact ran"
+else
+	expect "$label" 2 \
+		"release-smoke: RS_BUILT is 'unknown': the commit's time could not be read, so no build date can be checked"
+fi
 
 setup
 rm "$dist/$a"

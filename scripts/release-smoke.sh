@@ -41,7 +41,8 @@
 # Environment (the Makefile's release-smoke passes all of them):
 #   RS_DIR       artifact directory (RELEASE_DIR)
 #   RS_VERSION   BUILD_VERSION in the artifact names
-#   RS_BUILT     BUILD_DATE, the build date the artifacts must print
+#   RS_BUILT     BUILD_DATE, the build date the artifacts must print; "unknown"
+#                is refused (exit 2)
 #   RS_PLATFORM  goos/goarch of the artifacts, the host's
 #   RS_BINARIES  space-separated binary names (SERVER_BINARY CLIENT_BINARY)
 #   GO           go toolchain (default go), asked for the host platform
@@ -55,6 +56,10 @@ me=release-smoke
 dir=${RS_DIR:?RS_DIR is not set}
 ver=${RS_VERSION:?RS_VERSION is not set}
 built=${RS_BUILT:?RS_BUILT is not set}
+if [ "$built" = unknown ]; then
+	echo "$me: RS_BUILT is 'unknown': the commit's time could not be read, so no build date can be checked" >&2
+	exit 2
+fi
 platform=${RS_PLATFORM-}
 binaries=${RS_BINARIES:?RS_BINARIES is not set}
 GO=${GO:-go}
