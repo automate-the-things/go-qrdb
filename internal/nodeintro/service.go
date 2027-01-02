@@ -30,7 +30,6 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/spiffe"
-	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterenroll"
 	"github.com/jeremyhahn/go-qrdb/pkg/memberidentity"
 	"github.com/jeremyhahn/go-qrdb/pkg/release"
@@ -60,6 +59,15 @@ type Advertiser interface {
 	AdvertiseJoiner(ctx context.Context, replicaID uint64, raftAddress string, features []string, releaseVersion string) error
 }
 
+// identityLedger is what the service asks the join ledger
+// (*clusterenroll.MemberLedger): the identity recorded for the node at addr,
+// or "" when there is none. A replica number recorded for another address is
+// refused with *memberidentity.AddressMismatchError. system is the system
+// shard's committed membership.
+type identityLedger interface {
+	AdmittedIdentity(ctx context.Context, shardID, replicaID uint64, addr, override string, system *memberidentity.Membership) (string, error)
+}
+
 // Config is what a node's side of the service is built from.
 type Config struct {
 	// ReplicaID is this node's replica number in the system shard.
@@ -75,7 +83,7 @@ type Config struct {
 	// Members reads the system shard's committed membership.
 	Members clusterenroll.MemberSource
 	// Ledger is the join ledger: the identities the cluster admitted.
-	Ledger cluster.IdentityLedger
+	Ledger identityLedger
 	// Advertiser publishes the advertisement of a node that agrees with it.
 	Advertiser Advertiser
 	// Audit records every refused introduction under AuditPolicy. A node
@@ -158,7 +166,7 @@ func (s *Service) IntroductionHandler() http.HandlerFunc {
 			refuse(w, http.StatusBadRequest, "an introduction names a replica number and an address")
 			return
 		}
-		s.introduce(w, r, cluster.MemberIdentityFromCertificate(leaf), node, in)
+		s.introduce(w, r, memberidentity.FromPublicKeyInfo(leaf.RawSubjectPublicKeyInfo), node, in)
 	}
 }
 
@@ -183,7 +191,7 @@ func (s *Service) introduce(w http.ResponseWriter, r *http.Request, identity str
 		return
 	}
 	recorded, err := s.cfg.Ledger.AdmittedIdentity(ctx, shard.ShardKV, in.ReplicaID, in.Address, "", members)
-	var mismatch *cluster.MemberAddressMismatchError
+	var mismatch *memberidentity.AddressMismatchError
 	switch {
 	case errors.As(err, &mismatch):
 		s.refuseIdentity(w, r, node, in, "the replica number is recorded for another node")
@@ -228,7 +236,7 @@ func (s *Service) numberRecordedFor(ctx context.Context, in Introduction, member
 		return false, errNotAMember
 	}
 	_, err := s.cfg.Ledger.AdmittedIdentity(ctx, shard.ShardKV, in.ReplicaID, own, "", members)
-	var held *cluster.MemberAddressMismatchError
+	var held *memberidentity.AddressMismatchError
 	if errors.As(err, &held) {
 		return held.Committed == in.Address, nil
 	}

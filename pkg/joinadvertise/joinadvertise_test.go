@@ -50,6 +50,22 @@ func newTestServices(t *testing.T) (service.LeaseServicer, service.MVCCKVService
 	return service.NewLeaseService(host, 1), service.NewMVCCKVService(host, 1)
 }
 
+// newAdvertiser is joinadvertise.New with the feature gate's part, as the
+// composers in pkg/server and pkg/server/lifecycle hand it over.
+func newAdvertiser(leaseSvc service.LeaseServicer, mvcc service.MVCCKVServicer, kv joinadvertise.KVWriter, txn ...service.TransactionServicer) *joinadvertise.Advertiser {
+	return joinadvertise.New(leaseSvc, mvcc, kv,
+		featuregate.SupportedNames(), featuregate.AdvertisementPrefix,
+		featuregate.ActivatedFeatures, featuregate.RecordedFeatures, featuregate.RecordTold, txn...)
+}
+
+// systemMembers reads the system shard's members from r, as the composers do.
+func systemMembers(r cluster.MembershipReader) func(context.Context) (*memberidentity.Membership, error) {
+	return func(ctx context.Context) (*memberidentity.Membership, error) {
+		m, err := r.SyncGetShardMembership(ctx, shard.ShardKV)
+		return cluster.MembersOf(m), err
+	}
+}
+
 // newTestHost is the in-memory local engine the services run on.
 func newTestHost(t *testing.T) service.Host {
 	t.Helper()
@@ -69,22 +85,22 @@ func newTestHost(t *testing.T) service.Host {
 func TestNew_NilWithoutBothServices(t *testing.T) {
 	leaseSvc, mvccSvc := newTestServices(t)
 
-	if joinadvertise.New(nil, mvccSvc, nil) != nil {
+	if newAdvertiser(nil, mvccSvc, nil) != nil {
 		t.Error("New(nil, mvccSvc) should be nil")
 	}
-	if joinadvertise.New(leaseSvc, nil, nil) != nil {
+	if newAdvertiser(leaseSvc, nil, nil) != nil {
 		t.Error("New(leaseSvc, nil) should be nil")
 	}
-	if joinadvertise.New(nil, nil, nil) != nil {
+	if newAdvertiser(nil, nil, nil) != nil {
 		t.Error("New(nil, nil, nil) should be nil")
 	}
-	if joinadvertise.New(nil, mvccSvc, mapKV{}) == nil {
+	if newAdvertiser(nil, mvccSvc, mapKV{}) == nil {
 		t.Error("New(nil, mvccSvc, kv) should not be nil")
 	}
-	if joinadvertise.New(leaseSvc, mvccSvc, nil) == nil {
+	if newAdvertiser(leaseSvc, mvccSvc, nil) == nil {
 		t.Error("New(leaseSvc, mvccSvc) should not be nil")
 	}
-	if joinadvertise.New(leaseSvc, mvccSvc, mapKV{}) == nil {
+	if newAdvertiser(leaseSvc, mvccSvc, mapKV{}) == nil {
 		t.Error("New(leaseSvc, mvccSvc, kv) should not be nil")
 	}
 }
@@ -105,15 +121,15 @@ func (f fixedMembers) SyncGetShardMembership(_ context.Context, shardID uint64) 
 
 func TestAdvertiser_SystemMembers(t *testing.T) {
 	ctx := context.Background()
-	a := joinadvertise.New(nil, nil, mapKV{})
+	a := newAdvertiser(nil, nil, mapKV{})
 	if m, err := a.SystemMembers(ctx); m != nil || err != nil {
 		t.Fatalf("SystemMembers without a reader = %v, %v; want none", m, err)
 	}
-	if m, err := a.WithMembers(fixedMembers{}).SystemMembers(ctx); m != nil || err != nil {
+	if m, err := a.WithMembers(systemMembers(fixedMembers{})).SystemMembers(ctx); m != nil || err != nil {
 		t.Fatalf("SystemMembers of a reader that knows none = %v, %v; want none", m, err)
 	}
 	unread := errors.New("no leader")
-	if m, err := a.WithMembers(fixedMembers{err: unread}).SystemMembers(ctx); m != nil || !errors.Is(err, unread) {
+	if m, err := a.WithMembers(systemMembers(fixedMembers{err: unread})).SystemMembers(ctx); m != nil || !errors.Is(err, unread) {
 		t.Fatalf("SystemMembers = %v, %v; want the reader's error", m, err)
 	}
 	committed := &quicraft.Membership{
@@ -132,14 +148,14 @@ func TestAdvertiser_SystemMembers(t *testing.T) {
 		Removed:           map[uint64]struct{}{4: {}},
 		RemovedIdentities: map[uint64]string{4: "spki:four"},
 	}
-	if m, err := a.WithMembers(fixedMembers{m: committed}).SystemMembers(ctx); err != nil || !reflect.DeepEqual(m, want) {
+	if m, err := a.WithMembers(systemMembers(fixedMembers{m: committed})).SystemMembers(ctx); err != nil || !reflect.DeepEqual(m, want) {
 		t.Fatalf("SystemMembers = %+v, %v; want %+v", m, err, want)
 	}
 }
 
 func TestAdvertiseJoiner_WritesALeaseBackedRecordSupportsReads(t *testing.T) {
 	leaseSvc, mvccSvc := newTestServices(t)
-	a := joinadvertise.New(leaseSvc, mvccSvc, nil)
+	a := newAdvertiser(leaseSvc, mvccSvc, nil)
 
 	ctx := context.Background()
 	err := a.AdvertiseJoiner(ctx, 4, "10.0.0.4:63001", featuregate.SupportedNames(), "0.59.0-alpha")
@@ -182,7 +198,7 @@ func TestAdvertiseJoiner_WritesALeaseBackedRecordSupportsReads(t *testing.T) {
 // outlives the lease of its first advertisement.
 func TestAdvertiseJoiner_ASecondCallRenews(t *testing.T) {
 	leaseSvc, mvccSvc := newTestServices(t)
-	a := joinadvertise.New(leaseSvc, mvccSvc, nil)
+	a := newAdvertiser(leaseSvc, mvccSvc, nil)
 	ctx := context.Background()
 	advertise := func() int64 {
 		t.Helper()
@@ -209,7 +225,7 @@ func TestAdvertiseJoiner_ASecondCallRenews(t *testing.T) {
 
 func TestAdvertiseJoiner_DropsUnknownFeatureNames(t *testing.T) {
 	leaseSvc, mvccSvc := newTestServices(t)
-	a := joinadvertise.New(leaseSvc, mvccSvc, nil)
+	a := newAdvertiser(leaseSvc, mvccSvc, nil)
 
 	ctx := context.Background()
 	claimed := append([]string{"a-feature-this-binary-has-never-heard-of"}, featuregate.SupportedNames()...)
@@ -234,7 +250,7 @@ func TestAdvertiseJoiner_DropsUnknownFeatureNames(t *testing.T) {
 
 func TestAdvertiseJoiner_ZeroFeaturesWritesAnEmptyAdvertisement(t *testing.T) {
 	leaseSvc, mvccSvc := newTestServices(t)
-	a := joinadvertise.New(leaseSvc, mvccSvc, nil)
+	a := newAdvertiser(leaseSvc, mvccSvc, nil)
 
 	ctx := context.Background()
 	if err := a.AdvertiseJoiner(ctx, 9, "10.0.0.9:63001", nil, ""); err != nil {
@@ -265,7 +281,7 @@ func (m mapKV) Put(_ context.Context, key string, value []byte) error {
 func TestAdvertiseJoiner_WritesAnUnleasedRecordWithoutLease(t *testing.T) {
 	_, mvccSvc := newTestServices(t)
 	kv := mapKV{}
-	a := joinadvertise.New(nil, mvccSvc, kv)
+	a := newAdvertiser(nil, mvccSvc, kv)
 	if a == nil {
 		t.Fatal("New(nil, mvccSvc, kv) = nil, want an unleased Advertiser")
 	}
@@ -295,7 +311,7 @@ func (f failKV) Put(context.Context, string, []byte) error { return f.err }
 
 func TestAdvertiseJoiner_UnleasedWriteFailure(t *testing.T) {
 	sentinel := errors.New("store unavailable")
-	a := joinadvertise.New(nil, nil, failKV{err: sentinel})
+	a := newAdvertiser(nil, nil, failKV{err: sentinel})
 	if a == nil {
 		t.Fatal("New(nil, nil, kv) = nil, want an unleased Advertiser")
 	}
@@ -315,7 +331,7 @@ func TestAdvertiseJoiner_UnleasedWriteFailure(t *testing.T) {
 // nothing activated writes nothing; a failed write is reported.
 func TestRecordTold_WritesAToldKeyPerActivation(t *testing.T) {
 	kv := mapKV{}
-	a := joinadvertise.New(nil, nil, kv)
+	a := newAdvertiser(nil, nil, kv)
 	if err := a.RecordTold(context.Background(), 4, nil); err != nil || len(kv) != 0 {
 		t.Fatalf("RecordTold(nothing activated) = %v with %d keys; want nil and none", err, len(kv))
 	}
@@ -327,7 +343,7 @@ func TestRecordTold_WritesAToldKeyPerActivation(t *testing.T) {
 	}
 
 	sentinel := errors.New("store unavailable")
-	err := joinadvertise.New(nil, nil, failKV{err: sentinel}).RecordTold(context.Background(), 4, []string{"tenant-undo"})
+	err := newAdvertiser(nil, nil, failKV{err: sentinel}).RecordTold(context.Background(), 4, []string{"tenant-undo"})
 	if !errors.Is(err, sentinel) {
 		t.Fatalf("RecordTold on a failing store = %v; want it to wrap the store's error", err)
 	}
@@ -346,7 +362,7 @@ func (f *fakeLeaseServicer) Grant(context.Context, int64) (*lease.Lease, error) 
 
 func TestAdvertiseJoiner_LeaseGrantFailure(t *testing.T) {
 	_, mvccSvc := newTestServices(t)
-	a := joinadvertise.New(&fakeLeaseServicer{}, mvccSvc, nil)
+	a := newAdvertiser(&fakeLeaseServicer{}, mvccSvc, nil)
 
 	err := a.AdvertiseJoiner(context.Background(), 4, "10.0.0.4:63001", nil, "")
 	var leaseErr *joinadvertise.LeaseError
@@ -368,7 +384,7 @@ func (f *fakeMVCCServicer) PutWithLease(context.Context, string, []byte, int64) 
 
 func TestAdvertiseJoiner_WriteFailureRevokesTheLease(t *testing.T) {
 	leaseSvc, mvccSvc := newTestServices(t)
-	a := joinadvertise.New(leaseSvc, &fakeMVCCServicer{MVCCKVServicer: mvccSvc}, nil)
+	a := newAdvertiser(leaseSvc, &fakeMVCCServicer{MVCCKVServicer: mvccSvc}, nil)
 
 	err := a.AdvertiseJoiner(context.Background(), 4, "10.0.0.4:63001", nil, "")
 	var writeErr *joinadvertise.WriteError
@@ -431,7 +447,7 @@ func TestAdvertiseJoiner_GrantCapabilityRefusalFallsBackToKV(t *testing.T) {
 	_, mvccSvc := newTestServices(t)
 	kv := mapKV{}
 	refusal := &service.CapabilityUnsupportedError{Message: "lease: not supported by this state machine"}
-	a := joinadvertise.New(&refusingLeaseServicer{err: refusal}, mvccSvc, kv)
+	a := newAdvertiser(&refusingLeaseServicer{err: refusal}, mvccSvc, kv)
 
 	if err := a.AdvertiseJoiner(context.Background(), 4, "10.0.0.4:63001", nil, "0.59.0-alpha"); err != nil {
 		t.Fatalf("AdvertiseJoiner: %v, want the unleased fallback to succeed", err)
@@ -446,7 +462,7 @@ func TestAdvertiseJoiner_PutWithLeaseCapabilityRefusalFallsBackToKV(t *testing.T
 	leaseSvc, mvccSvc := newTestServices(t)
 	kv := mapKV{}
 	refusal := &service.CapabilityUnsupportedError{Message: "mvcc: not supported by this state machine"}
-	a := joinadvertise.New(leaseSvc, &refusingMVCCServicer{MVCCKVServicer: mvccSvc, err: refusal}, kv)
+	a := newAdvertiser(leaseSvc, &refusingMVCCServicer{MVCCKVServicer: mvccSvc, err: refusal}, kv)
 
 	if err := a.AdvertiseJoiner(context.Background(), 4, "10.0.0.4:63001", nil, "0.59.0-alpha"); err != nil {
 		t.Fatalf("AdvertiseJoiner: %v, want the unleased fallback to succeed", err)
@@ -507,7 +523,7 @@ func TestActivatedFeatures_ReadsTheGatesKVWithoutMVCC(t *testing.T) {
 	ctx := context.Background()
 	leaseSvc, _ := newTestServices(t)
 	kv := listingKV{featuregate.ActivationPrefix + "tenant-undo": nil}
-	a := joinadvertise.New(leaseSvc, mvccNotConfigured{}, kv)
+	a := newAdvertiser(leaseSvc, mvccNotConfigured{}, kv)
 
 	got, err := a.ActivatedFeatures(ctx)
 	if err != nil {
@@ -531,14 +547,14 @@ func TestActivatedFeatures_ReadsTheGatesKVWithoutMVCC(t *testing.T) {
 func TestActivatedFeatures_MVCCOnlyWithoutAListingKV(t *testing.T) {
 	leaseSvc, _ := newTestServices(t)
 	sentinel := errors.New("store unavailable")
-	a := joinadvertise.New(leaseSvc, failingMVCC{err: sentinel}, mapKV{})
+	a := newAdvertiser(leaseSvc, failingMVCC{err: sentinel}, mapKV{})
 	if _, err := a.ActivatedFeatures(context.Background()); !errors.Is(err, sentinel) {
 		t.Fatalf("ActivatedFeatures = %v; want the MVCC read when the KV cannot list", err)
 	}
 	if _, err := a.RecordedFeatures(context.Background()); !errors.Is(err, sentinel) {
 		t.Fatalf("RecordedFeatures = %v; want the MVCC read when the KV cannot list", err)
 	}
-	b := joinadvertise.New(leaseSvc, failingMVCC{err: sentinel}, nil)
+	b := newAdvertiser(leaseSvc, failingMVCC{err: sentinel}, nil)
 	if err := b.RecordTold(context.Background(), 4, []string{"tenant-undo"}); !errors.Is(err, sentinel) {
 		t.Fatalf("RecordTold = %v; want the MVCC write when no KV is wired", err)
 	}
@@ -555,7 +571,7 @@ func TestRecordedFeatures_ListsEachRecordedFeatureOnce(t *testing.T) {
 		featuregate.RecordedPrefix + "command-caps/1":   nil,
 		featuregate.ActivationPrefix + "guarded-writes": nil,
 	}
-	a := joinadvertise.New(leaseSvc, mvccNotConfigured{}, kv)
+	a := newAdvertiser(leaseSvc, mvccNotConfigured{}, kv)
 	got, err := a.RecordedFeatures(context.Background())
 	if err != nil {
 		t.Fatalf("RecordedFeatures: %v", err)
@@ -579,7 +595,7 @@ func (m failingMVCC) Put(context.Context, string, []byte) error { return m.err }
 func TestAdvertiseJoiner_OtherGrantErrorDoesNotFallBack(t *testing.T) {
 	_, mvccSvc := newTestServices(t)
 	kv := mapKV{}
-	a := joinadvertise.New(&refusingLeaseServicer{err: errors.New("lease grant unavailable")}, mvccSvc, kv)
+	a := newAdvertiser(&refusingLeaseServicer{err: errors.New("lease grant unavailable")}, mvccSvc, kv)
 
 	err := a.AdvertiseJoiner(context.Background(), 4, "10.0.0.4:63001", nil, "0.59.0-alpha")
 	var leaseErr *joinadvertise.LeaseError
@@ -597,7 +613,7 @@ func TestAdvertiseJoiner_OtherGrantErrorDoesNotFallBack(t *testing.T) {
 // write the told ledger; each answers ErrNoActivationReader instead of
 // guessing an empty ledger.
 func TestAdvertiser_NoLedgerReaderRefusesWithErrNoActivationReader(t *testing.T) {
-	a := joinadvertise.New(nil, nil, mapKV{})
+	a := newAdvertiser(nil, nil, mapKV{})
 	if _, err := a.ActivatedFeatures(context.Background()); !errors.Is(err, joinadvertise.ErrNoActivationReader) {
 		t.Fatalf("ActivatedFeatures = %v, want ErrNoActivationReader without a listing KV or MVCC", err)
 	}

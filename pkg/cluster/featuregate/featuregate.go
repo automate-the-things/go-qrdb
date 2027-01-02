@@ -650,8 +650,10 @@ type ActivationKV interface {
 }
 
 // ActivationLister is the read side ActivatedFeatures needs: a member that
-// enrols a joiner lists the activations with it (clusterenroll).
-type ActivationLister interface {
+// enrols a joiner lists the activations with it (clusterenroll). It is an
+// alias, so a package that does not import this one can take the functions over
+// it by their type (joinadvertise.New).
+type ActivationLister = interface {
 	ListAll(ctx context.Context, prefix string) ([]string, error)
 }
 
@@ -2411,8 +2413,8 @@ func toldKey(f feature.Feature, id uint64) string {
 	return ToldPrefix + string(f) + "/" + strconv.FormatUint(id, 10)
 }
 
-// TellKV is the write side RecordTold needs.
-type TellKV interface {
+// TellKV is the write side RecordTold needs, an alias as ActivationLister is.
+type TellKV = interface {
 	Put(ctx context.Context, key string, value []byte) error
 }
 

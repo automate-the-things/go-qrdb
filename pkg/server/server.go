@@ -63,7 +63,6 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/dek"
 	"github.com/jeremyhahn/go-qrdb/pkg/enrollpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/group"
-	"github.com/jeremyhahn/go-qrdb/pkg/joinadvertise"
 	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
@@ -2869,10 +2868,7 @@ func (s *Server) startREST() error {
 	}
 	if s.opts.clusterJoinProvider != nil {
 		restOpts = append(restOpts, rest.WithClusterJoin(s.opts.clusterJoinProvider, s.opts.clusterJoinStore, s.opts.clusterJoinTrustDomain))
-		if a := joinadvertise.New(s.opts.leaseSvc, s.opts.mvccSvc, s.kvSvc, s.opts.txSvc); a != nil {
-			if members := service.CommittedMembers(s.adminSvc); members != nil {
-				a.WithMembers(members)
-			}
+		if a := s.joinAdvertiser(); a != nil {
 			restOpts = append(restOpts, rest.WithClusterJoinAdvertiser(a))
 		}
 	}

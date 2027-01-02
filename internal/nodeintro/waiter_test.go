@@ -127,7 +127,9 @@ func TestIntroduction_RenewsWhileTheNodeWaits(t *testing.T) {
 	}
 	host := backend.NewLocalBackend(eng)
 	leases, mvcc := service.NewLeaseService(host, 1), service.NewMVCCKVService(host, 1)
-	f.cfg.Advertiser = joinadvertise.New(leases, mvcc, nil)
+	f.cfg.Advertiser = joinadvertise.New(leases, mvcc, nil,
+		featuregate.SupportedNames(), featuregate.AdvertisementPrefix,
+		featuregate.ActivatedFeatures, featuregate.RecordedFeatures, featuregate.RecordTold)
 
 	clk := clocktest.New()
 	var added atomic.Bool

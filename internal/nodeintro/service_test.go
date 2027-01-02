@@ -263,8 +263,10 @@ func newFixture(t *testing.T) *fixture {
 		CACertPool:  f.ca.pool,
 		Members:     f.members,
 		Ledger:      clusterenroll.NewMemberLedger(f.ledger, trustDomain),
-		Advertiser:  joinadvertise.New(nil, nil, f.adverts),
-		Audit:       f.audit,
+		Advertiser: joinadvertise.New(nil, nil, f.adverts,
+			featuregate.SupportedNames(), featuregate.AdvertisementPrefix,
+			featuregate.ActivatedFeatures, featuregate.RecordedFeatures, featuregate.RecordTold),
+		Audit: f.audit,
 	}
 	return f
 }

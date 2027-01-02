@@ -922,7 +922,9 @@ func advertiseJoiner(ctx context.Context, t *testing.T, leader *Node, replicaID 
 func publishJoinerAdvertisement(ctx context.Context, t *testing.T, leader *Node, replicaID uint64, addr string) *joinadvertise.Advertiser {
 	t.Helper()
 	svc := leader.svcNode.Load()
-	advertiser := joinadvertise.New(svc.Lease, svc.MVCC, nil)
+	advertiser := joinadvertise.New(svc.Lease, svc.MVCC, nil,
+		featuregate.SupportedNames(), featuregate.AdvertisementPrefix,
+		featuregate.ActivatedFeatures, featuregate.RecordedFeatures, featuregate.RecordTold)
 	if advertiser == nil {
 		t.Fatal("the leader has no lease or MVCC service to advertise through")
 	}

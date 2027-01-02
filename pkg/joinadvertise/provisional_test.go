@@ -50,6 +50,28 @@ func advertiseNode4(a *joinadvertise.Advertiser) error {
 	return a.AdvertiseJoiner(context.Background(), 4, joinerAddr, featuregate.SupportedNames(), "0.59.0-alpha")
 }
 
+// TestAdvertiseJoiner_WritesAMembersRecordWithTheMark: the record is, byte for
+// byte, a cluster.Member with the provisional mark after it, so every reader
+// of advertisements decodes it and a stored one is recognized.
+func TestAdvertiseJoiner_WritesAMembersRecordWithTheMark(t *testing.T) {
+	for name, features := range map[string][]string{"features": featuregate.SupportedNames(), "no features": nil} {
+		want, err := json.Marshal(struct {
+			cluster.Member
+			Provisional bool `json:"provisional"`
+		}{cluster.Member{NodeID: 4, Address: joinerAddr, Features: features, ReleaseVersion: "0.59.0-alpha"}, true})
+		if err != nil {
+			t.Fatalf("marshal the record: %v", err)
+		}
+		kv := mapKV{}
+		if err := newAdvertiser(nil, nil, kv).AdvertiseJoiner(context.Background(), 4, joinerAddr, features, "0.59.0-alpha"); err != nil {
+			t.Fatalf("%s: AdvertiseJoiner: %v", name, err)
+		}
+		if got := kv[joinerKey]; !bytes.Equal(got, want) {
+			t.Errorf("%s: record = %s, want %s", name, got, want)
+		}
+	}
+}
+
 // startingNode is node 4 on a test store: start adds it to the membership and
 // writes its own record under its own lease, once.
 type startingNode struct {
@@ -121,13 +143,13 @@ func TestAdvertiseJoiner_KeepsTheRecordOfANodeThatStarts(t *testing.T) {
 	}{
 		{"before the call", false, func(n *startingNode, txn service.TransactionServicer) *joinadvertise.Advertiser {
 			n.start()
-			return joinadvertise.New(n.lease, n.mvcc, nil, txn)
+			return newAdvertiser(n.lease, n.mvcc, nil, txn)
 		}},
 		{"before the first write", false, func(n *startingNode, txn service.TransactionServicer) *joinadvertise.Advertiser {
-			return joinadvertise.New(startsAfterGrant{n.lease, n}, n.mvcc, nil, txn)
+			return newAdvertiser(startsAfterGrant{n.lease, n}, n.mvcc, nil, txn)
 		}},
 		{"before its provisional record is replaced", true, func(n *startingNode, txn service.TransactionServicer) *joinadvertise.Advertiser {
-			return joinadvertise.New(n.lease, startsAfterGet{n.mvcc, n}, nil, txn)
+			return newAdvertiser(n.lease, startsAfterGet{n.mvcc, n}, nil, txn)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -137,12 +159,12 @@ func TestAdvertiseJoiner_KeepsTheRecordOfANodeThatStarts(t *testing.T) {
 			node := &startingNode{t: t, lease: service.NewLeaseService(host, shard.ShardKV), mvcc: service.NewMVCCKVService(host, shard.ShardKV)}
 			want := 1
 			if tc.introduced {
-				if err := advertiseNode4(joinadvertise.New(node.lease, node.mvcc, nil, txn).WithMembers(node)); err != nil {
+				if err := advertiseNode4(newAdvertiser(node.lease, node.mvcc, nil, txn).WithMembers(systemMembers(node))); err != nil {
 					t.Fatalf("first AdvertiseJoiner: %v", err)
 				}
 				want++
 			}
-			if err := advertiseNode4(tc.advertiser(node, txn).WithMembers(node)); err != nil {
+			if err := advertiseNode4(tc.advertiser(node, txn).WithMembers(systemMembers(node))); err != nil {
 				t.Fatalf("AdvertiseJoiner: %v", err)
 			}
 			kv, err := node.mvcc.GetRevision(ctx, joinerKey)
@@ -173,8 +195,8 @@ func TestAdvertiseJoiner_ReplacesTheRecordOfNoMember(t *testing.T) {
 	if err := mvccSvc.Put(ctx, joinerKey, memberRecord(t)); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
-	a := joinadvertise.New(leaseSvc, mvccSvc, nil, service.NewTransactionService(host, shard.ShardKV)).
-		WithMembers(fixedMembers{m: &quicraft.Membership{Nodes: map[uint64]string{1: "one:1"}}})
+	a := newAdvertiser(leaseSvc, mvccSvc, nil, service.NewTransactionService(host, shard.ShardKV)).
+		WithMembers(systemMembers(fixedMembers{m: &quicraft.Membership{Nodes: map[uint64]string{1: "one:1"}}}))
 	if err := advertiseNode4(a); err != nil {
 		t.Fatalf("AdvertiseJoiner: %v", err)
 	}
@@ -197,7 +219,7 @@ func TestAdvertiseJoiner_UnreadMembershipWritesNothing(t *testing.T) {
 		t.Fatalf("Put: %v", err)
 	}
 	unread := errors.New("no leader")
-	a := joinadvertise.New(leaseSvc, mvccSvc, nil, service.NewTransactionService(host, shard.ShardKV)).WithMembers(fixedMembers{err: unread})
+	a := newAdvertiser(leaseSvc, mvccSvc, nil, service.NewTransactionService(host, shard.ShardKV)).WithMembers(systemMembers(fixedMembers{err: unread}))
 	var writeErr *joinadvertise.WriteError
 	if err := advertiseNode4(a); !errors.As(err, &writeErr) || !errors.Is(err, unread) {
 		t.Fatalf("AdvertiseJoiner = %v, want a *joinadvertise.WriteError with the reader's error", err)
@@ -212,7 +234,7 @@ func TestAdvertiseJoiner_UnreadMembershipWritesNothing(t *testing.T) {
 func TestAdvertiseJoiner_UnleasedKeepsAMembersRecord(t *testing.T) {
 	ctx := context.Background()
 	kv := servicetest.NewKVService()
-	a := joinadvertise.New(nil, nil, kv).WithMembers(fixedMembers{m: &quicraft.Membership{Nodes: map[uint64]string{4: joinerAddr}}})
+	a := newAdvertiser(nil, nil, kv).WithMembers(systemMembers(fixedMembers{m: &quicraft.Membership{Nodes: map[uint64]string{4: joinerAddr}}}))
 	for _, release := range []string{"0.59.0-alpha", "0.60.0-alpha"} {
 		if err := a.AdvertiseJoiner(ctx, 4, joinerAddr, nil, release); err != nil {
 			t.Fatalf("AdvertiseJoiner: %v", err)

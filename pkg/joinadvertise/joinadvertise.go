@@ -27,6 +27,10 @@
 // lifecycle back either. Both composers (pkg/server/lifecycle's Noise_NK
 // listener and pkg/server's REST /v1/enroll/join route) need the identical
 // implementation, so it lives one level below both.
+//
+// It imports neither pkg/cluster nor the feature gate, since an embedded
+// client imports it to wait to be added (internal/nodeintro): the composers
+// hand New the gate's names and functions, and WithMembers the membership.
 package joinadvertise
 
 import (
@@ -37,13 +41,10 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
-	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterenroll"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/memberidentity"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
-	"github.com/jeremyhahn/go-qrdb/pkg/shard"
 )
 
 // DefaultTTL bounds how long a pre-membership feature advertisement stays
@@ -85,8 +86,30 @@ type Advertiser struct {
 	txn   service.TransactionServicer
 	ttl   time.Duration
 
-	// members reads the committed memberships (WithMembers); nil reads none.
-	members cluster.MembershipReader
+	// supported, prefix, activated, recorded and told are the feature gate's
+	// part of the record and of the enrolment reply (New).
+	supported []string
+	prefix    string
+	activated func(ctx context.Context, kv keyLister) ([]feature.Feature, error)
+	recorded  func(ctx context.Context, kv keyLister) ([]feature.Feature, error)
+	told      func(ctx context.Context, kv keyPutter, replicaID uint64, features []feature.Feature) error
+
+	// members reads the system shard's committed membership (WithMembers);
+	// nil reads none.
+	members func(ctx context.Context) (*memberidentity.Membership, error)
+}
+
+// keyLister is the store the feature gate's records are listed from. It is an
+// alias, as featuregate.ActivationLister is, so a function over either is a
+// function over both.
+type keyLister = interface {
+	ListAll(ctx context.Context, prefix string) ([]string, error)
+}
+
+// keyPutter is the store a told activation is recorded in, an alias as
+// featuregate.TellKV is.
+type keyPutter = interface {
+	Put(ctx context.Context, key string, value []byte) error
 }
 
 // KVWriter is the plain KV write an Advertiser falls back to when the state
@@ -117,66 +140,75 @@ type KVWriter interface {
 // nodes advertise themselves in the same store passes it. Without one the
 // record is checked before the write and not within it. The plain write is
 // conditional when kv has the conditional writes of a service.KVServicer.
-func New(leaseSvc service.LeaseServicer, mvcc service.MVCCKVServicer, kv KVWriter, txn ...service.TransactionServicer) *Advertiser {
+//
+// The rest is the feature gate's, and all of it is required: supported are the
+// feature names of this binary (featuregate.SupportedNames), prefix is where
+// advertisements are kept (featuregate.AdvertisementPrefix), and activated,
+// recorded and told read and write the gate's ledgers
+// (featuregate.ActivatedFeatures, featuregate.RecordedFeatures and
+// featuregate.RecordTold).
+func New(leaseSvc service.LeaseServicer, mvcc service.MVCCKVServicer, kv KVWriter,
+	supported []string, prefix string,
+	activated, recorded func(ctx context.Context, kv keyLister) ([]feature.Feature, error),
+	told func(ctx context.Context, kv keyPutter, replicaID uint64, features []feature.Feature) error,
+	txn ...service.TransactionServicer,
+) *Advertiser {
+	a := &Advertiser{kv: kv, supported: supported, prefix: prefix, activated: activated, recorded: recorded, told: told}
 	if leaseSvc != nil && mvcc != nil {
-		a := &Advertiser{lease: leaseSvc, mvcc: mvcc, kv: kv, ttl: DefaultTTL}
+		a.lease, a.mvcc, a.ttl = leaseSvc, mvcc, DefaultTTL
 		if len(txn) != 0 {
 			a.txn = txn[0]
 		}
 		return a
 	}
 	if kv != nil {
-		return &Advertiser{kv: kv}
+		return a
 	}
 	return nil
 }
 
-// WithMembers makes the Advertiser read committed memberships from members, so
-// the signing member can name the system shard's members to the node it signs
-// for (SystemMembers). It returns a.
-func (a *Advertiser) WithMembers(members cluster.MembershipReader) *Advertiser {
+// WithMembers makes the Advertiser read the system shard's committed
+// membership with members, so the signing member can name its members to the
+// node it signs for (SystemMembers). It returns a.
+func (a *Advertiser) WithMembers(members func(ctx context.Context) (*memberidentity.Membership, error)) *Advertiser {
 	a.members = members
 	return a
 }
 
-// SystemMembers implements clusterenroll.MemberSource over the reader
+// SystemMembers implements clusterenroll.MemberSource with the reader
 // WithMembers gave. Without one it returns nil: no membership is known, and a
 // joiner is then told of no member.
 func (a *Advertiser) SystemMembers(ctx context.Context) (*memberidentity.Membership, error) {
 	if a.members == nil {
 		return nil, nil
 	}
-	m, err := a.members.SyncGetShardMembership(ctx, shard.ShardKV)
-	if err != nil {
-		return nil, err
-	}
-	return cluster.MembersOf(m), nil
+	return a.members(ctx)
 }
 
 var _ clusterenroll.MemberSource = (*Advertiser)(nil)
 
 // AdvertiseJoiner implements clusterenroll.FeatureAdvertiser. features is
-// filtered to the names this binary's own featuregate.Supported() knows --
+// filtered to the names of this binary's own features (New's supported) --
 // an unknown name is dropped, never trusted onto the wire of the
 // advertisement record -- so the result is bounded by that fixed set
 // regardless of how many names the joiner claimed. A running member's own
 // record stays as it is, and the call succeeds: the member is advertised.
 func (a *Advertiser) AdvertiseJoiner(ctx context.Context, replicaID uint64, raftAddress string, features []string, releaseVersion string) error {
-	known := featuregate.SupportedNames()
 	filtered := make([]string, 0, len(features))
 	for _, f := range features {
-		if slices.Contains(known, f) {
+		if slices.Contains(a.supported, f) {
 			filtered = append(filtered, f)
 		}
 	}
 
-	member := cluster.Member{NodeID: replicaID, Address: raftAddress, Features: filtered, ReleaseVersion: releaseVersion}
-	data, err := json.Marshal(provisionalRecord{Member: member, Provisional: true})
+	data, err := json.Marshal(provisionalRecord{
+		NodeID: replicaID, Address: raftAddress, Features: filtered, ReleaseVersion: releaseVersion, Provisional: true,
+	})
 	if err != nil {
 		return &EncodeError{Err: err}
 	}
 
-	key := featuregate.AdvertisementPrefix + strconv.FormatUint(replicaID, 10)
+	key := a.prefix + strconv.FormatUint(replicaID, 10)
 	if a.lease == nil {
 		return a.putUnleased(ctx, replicaID, key, data)
 	}
@@ -205,10 +237,14 @@ func (a *Advertiser) AdvertiseJoiner(ctx context.Context, replicaID uint64, raft
 // provisionalRecord is the advertisement an Advertiser writes for a node that
 // does not advertise itself yet. The mark keeps its bytes apart from every
 // record a running node writes, so a write that compares the value it replaces
-// never takes one for the other. A reader of advertisements ignores it.
+// never takes one for the other. A reader of advertisements decodes the other
+// fields as a cluster.Member and ignores the mark.
 type provisionalRecord struct {
-	cluster.Member
-	Provisional bool `json:"provisional"`
+	NodeID         uint64   `json:"node_id"`
+	Address        string   `json:"address"`
+	Features       []string `json:"features,omitempty"`
+	ReleaseVersion string   `json:"release_version,omitempty"`
+	Provisional    bool     `json:"provisional"`
 }
 
 // isProvisional reports whether data is a record an Advertiser wrote.
@@ -336,7 +372,7 @@ func (a *Advertiser) ActivatedFeatures(ctx context.Context) ([]string, error) {
 	if lister == nil {
 		return nil, ErrNoActivationReader
 	}
-	features, err := featuregate.ActivatedFeatures(ctx, lister)
+	features, err := a.activated(ctx, lister)
 	if err != nil {
 		return nil, err
 	}
@@ -348,8 +384,8 @@ func (a *Advertiser) ActivatedFeatures(ctx context.Context) ([]string, error) {
 // or admission-only), so a member whose state machine has no MVCC store
 // still reads them. The MVCC service is used only where no listing KV was
 // wired.
-func (a *Advertiser) ledgerLister() featuregate.ActivationLister {
-	if l, ok := a.kv.(featuregate.ActivationLister); ok {
+func (a *Advertiser) ledgerLister() keyLister {
+	if l, ok := a.kv.(keyLister); ok {
 		return l
 	}
 	if a.mvcc != nil {
@@ -376,7 +412,7 @@ func (a *Advertiser) RecordedFeatures(ctx context.Context) ([]string, error) {
 	if lister == nil {
 		return nil, ErrNoActivationReader
 	}
-	features, err := featuregate.RecordedFeatures(ctx, lister)
+	features, err := a.recorded(ctx, lister)
 	if err != nil {
 		return nil, err
 	}
@@ -397,7 +433,7 @@ func (a *Advertiser) RecordTold(ctx context.Context, replicaID uint64, activated
 	}
 	// The told ledger goes where member add reads it: the plain KV the
 	// feature gate uses (see ledgerLister).
-	var kv featuregate.TellKV
+	var kv keyPutter
 	switch {
 	case a.kv != nil:
 		kv = a.kv
@@ -406,7 +442,7 @@ func (a *Advertiser) RecordTold(ctx context.Context, replicaID uint64, activated
 	default:
 		return &WriteError{Err: ErrNoActivationReader}
 	}
-	return featuregate.RecordTold(ctx, kv, replicaID, features)
+	return a.told(ctx, kv, replicaID, features)
 }
 
 // refusedByStateMachine reports whether err is the state machine's refusal

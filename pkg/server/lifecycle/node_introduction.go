@@ -28,7 +28,6 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/cert"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterenroll"
-	"github.com/jeremyhahn/go-qrdb/pkg/joinadvertise"
 	"github.com/jeremyhahn/go-qrdb/pkg/release"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -72,8 +71,7 @@ func NodeServiceOptions(c NodeServiceConfig) []server.ServerOption {
 	if n == nil || n.KV == nil || c.CACertPool == nil {
 		return nil
 	}
-	members := service.CommittedMembers(n.Admin)
-	if members == nil {
+	if service.CommittedMembers(n.Admin) == nil {
 		return nil
 	}
 	if c.Logger == nil {
@@ -86,7 +84,7 @@ func NodeServiceOptions(c NodeServiceConfig) []server.ServerOption {
 		}
 		c.Revocation = cert.NewRevocationCache(n.CertProv, 0)
 	}
-	advertiser := joinadvertise.New(n.Lease, n.MVCC, n.KV, n.Transaction).WithMembers(members)
+	advertiser := joinAdvertiser(n)
 	svc, err := nodeintro.NewService(nodeintro.Config{
 		ReplicaID:   c.ReplicaID,
 		TrustDomain: c.TrustDomain,

@@ -20,11 +20,15 @@ import (
 	"log/slog"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/spiffe"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterenroll"
 	"github.com/jeremyhahn/go-qrdb/pkg/joinadvertise"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/memberidentity"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/shard"
 )
 
 // ClusterJoinConfig is what a node's member-side CSR join is composed from:
@@ -142,10 +146,7 @@ func StartClusterJoin(ctx context.Context, n *Node, c ClusterJoinConfig) (*Clust
 		return j, nil
 	}
 	var advertiser clusterenroll.FeatureAdvertiser
-	if a := joinadvertise.New(n.Lease, n.MVCC, n.KV, n.Transaction); a != nil {
-		if members := service.CommittedMembers(n.Admin); members != nil {
-			a.WithMembers(members)
-		}
+	if a := joinAdvertiser(n); a != nil {
 		advertiser = a
 	}
 	srv, err := clusterenroll.StartJoinServer(n.ClusterCAProv, clusterenroll.JoinServerOptions{
@@ -166,6 +167,27 @@ func StartClusterJoin(ctx context.Context, n *Node, c ClusterJoinConfig) (*Clust
 		adminSvc.SetClusterJoinTokenStore(store, c.TrustDomain)
 	}
 	return j, nil
+}
+
+// joinAdvertiser returns the advertiser over the node's stores that publishes
+// for a node that cannot publish its own yet, and reads the system shard's
+// committed members where the admin service has a membership. It is nil for a
+// node without a store to write to.
+func joinAdvertiser(n *Node) *joinadvertise.Advertiser {
+	a := joinadvertise.New(n.Lease, n.MVCC, n.KV,
+		featuregate.SupportedNames(), featuregate.AdvertisementPrefix,
+		featuregate.ActivatedFeatures, featuregate.RecordedFeatures, featuregate.RecordTold, n.Transaction)
+	members := service.CommittedMembers(n.Admin)
+	if a == nil || members == nil {
+		return a
+	}
+	return a.WithMembers(func(ctx context.Context) (*memberidentity.Membership, error) {
+		m, err := members.SyncGetShardMembership(ctx, shard.ShardKV)
+		if err != nil {
+			return nil, err
+		}
+		return cluster.MembersOf(m), nil
+	})
 }
 
 // JoinIdentityRecordError reports that this node's own join identity could

@@ -93,7 +93,9 @@ func TestClusteredNode_WaitingNodeStaysAddable(t *testing.T) {
 	if err := svc.KV.Put(ctx, fmt.Sprintf("__sys:cluster_join_members/replica/%d", waiting.id), []byte(claim)); err != nil {
 		t.Fatalf("record the replica number: %v", err)
 	}
-	enrolment := joinadvertise.New(svc.Lease, svc.MVCC, nil)
+	enrolment := joinadvertise.New(svc.Lease, svc.MVCC, nil,
+		featuregate.SupportedNames(), featuregate.AdvertisementPrefix,
+		featuregate.ActivatedFeatures, featuregate.RecordedFeatures, featuregate.RecordTold)
 	activated, err := enrolment.ActivatedFeatures(ctx)
 	if err != nil {
 		t.Fatalf("ActivatedFeatures: %v", err)
