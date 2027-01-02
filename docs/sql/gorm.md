@@ -421,12 +421,12 @@ actually fixed.
 Two allowlist fields exist because a run has to be able to finish and to mean
 something:
 
-- **`AbortsRun`** — the test ends the `go test` process rather than failing
-  (most nil-deref after a call they did not expect to fail; one hangs). The
-  runner excludes these with `-skip`, because one of them truncates the suite
-  and turns a partial measurement into a reported result. The runner also
-  compares its results against `go test -list`, so a truncated run is reported
-  as **RUN TRUNCATED** rather than as a pile of missing entries.
+- **`AbortsRun`** — the test ends the `go test` process rather than failing: a
+  panic, a fatal runtime error, or a hang. The runner excludes these with
+  `-skip`, because one of them truncates the suite and turns a partial
+  measurement into a reported result. The runner also compares its results
+  against `go test -list`, so a truncated run is reported as **RUN TRUNCATED**
+  rather than as a pile of missing entries.
 - **`Unstable`** — the outcome tracks what an earlier test left behind rather
   than anything about this test. The upstream suite shares one set of models,
   its migration tests drop and re-create them, and when a re-creation partially
@@ -442,11 +442,11 @@ passes on all three and is not allowlisted.
 The go-mysql-server defects the suite exposes are registered in
 [upstream-gaps.md](upstream-gaps.md).
 
-**This harness is infrastructure, not a gate**, and a tracked fraction of the
-suite is expected to fail. For the current numbers, the tracked failure list,
-and the qrdb-side bugs it has found, read
-[`sdk/go/gorm/conformance/README.md`](../../sdk/go/gorm/conformance/README.md) —
-that file is the source of truth and is updated with each measurement.
+**This harness is infrastructure, not a gate**: no CI job runs it. One test is
+expected to fail, `TestMigrateArrayTypeModel` on the PostgreSQL wire: an array
+column is reported with its storage type, `text`, instead of the array type. For
+the targets, the allowlist rules and the budget of each target, read
+[`sdk/go/gorm/conformance/README.md`](../../sdk/go/gorm/conformance/README.md).
 
 ## Reference
 
