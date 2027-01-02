@@ -61,14 +61,24 @@ if ! command -v "$bin" >/dev/null 2>&1; then
 	esac
 fi
 
-# Self-report. Tools disagree on the flag, so try both spellings; a tool that
-# answers neither has not told us its version, and that is a failure.
-if ! report="$("$bin" --version 2>&1)" || [ -z "$report" ]; then
-	if ! report="$("$bin" -version 2>&1)" || [ -z "$report" ]; then
-		echo "FAIL: ${bin} would not report a version." >&2
-		echo "An unreadable version is not a matching version." >&2
-		exit 1
+# Self-report. Tools disagree on the flag, so try both spellings; oras and
+# cosign have a command for it and no flag. A tool that answers none has not
+# told us its version, and that is a failure.
+case "$bin" in
+oras | cosign) spellings=version ;;
+*) spellings='--version -version' ;;
+esac
+report=
+for spelling in $spellings; do
+	if report="$("$bin" "$spelling" 2>&1)" && [ -n "$report" ]; then
+		break
 	fi
+	report=
+done
+if [ -z "$report" ]; then
+	echo "FAIL: ${bin} would not report a version." >&2
+	echo "An unreadable version is not a matching version." >&2
+	exit 1
 fi
 
 # EXTRACT THE VERSION TOKEN FROM EACH TOOL'S DOCUMENTED FORMAT, then compare it
@@ -95,6 +105,14 @@ fi
 #	govulncheck     Scanner: govulncheck@v1.8.0
 #	actionlint      1.7.12   (first line alone; build details follow)
 #	buf             1.75.0   (the whole output, one line)
+#	oras            Version:        1.3.0+unreleased
+#	cosign          GitVersion:    v3.0.2
+#
+# oras compiles its version in and marks every build but its own release
+# binaries "+unreleased" (internal/version), so that is what `go install` of a
+# release prints. Only that mark is taken off: other build metadata is no match.
+# cosign prints the module version `go install` recorded in the binary, and
+# "devel" when it was built from a checkout.
 #
 # An UNRECOGNISED tool is a hard failure rather than a fallback to something
 # looser. A version format nobody has read is a version that cannot be
@@ -124,6 +142,16 @@ buf)
 	# One line, the bare version and nothing else.
 	got="$(printf '%s\n' "$report" |
 		sed -n '1s/^\(v\{0,1\}[0-9][0-9.]*\)[[:space:]]*$/\1/p')"
+	;;
+oras)
+	got="$(printf '%s\n' "$report" |
+		sed -n 's/^Version:[[:space:]][[:space:]]*\([^[:space:]+][^[:space:]+]*\)\(+unreleased\)\{0,1\}[[:space:]]*$/\1/p' |
+		head -1)"
+	;;
+cosign)
+	got="$(printf '%s\n' "$report" |
+		sed -n 's/^GitVersion:[[:space:]][[:space:]]*\([^[:space:]][^[:space:]]*\)[[:space:]]*$/\1/p' |
+		head -1)"
 	;;
 *)
 	echo "FAIL: no documented version format is known for '${bin}'." >&2
