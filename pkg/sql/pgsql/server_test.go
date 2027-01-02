@@ -588,7 +588,7 @@ type mockIndexService struct {
 // failing t immediately on error.
 func runSQL(t *testing.T, eng *sqle.Engine, dbName, tenantID, query string) ([]string, []gmssql.Row) {
 	t.Helper()
-	sess := provider.NewSession(gmssql.NewBaseSession(), &auth.Identity{Subject: "test", TenantID: tenantID})
+	sess := provider.NewSession(gmssql.NewBaseSessionWithVariables(eng.Variables()), &auth.Identity{Subject: "test", TenantID: tenantID})
 	sqlCtx := gmssql.NewContext(context.Background(), gmssql.WithSession(sess))
 	sqlCtx.SetCurrentDatabase(dbName)
 
@@ -728,7 +728,7 @@ func TestServer_StartStop_WithServiceRegistry_NoManager_RestartIdentityResetsSeq
 	parseHandler := NewParseHandler(s.sqlEngine, engine.NewTranslator(), "testdb")
 	connCtx := context.WithValue(context.Background(), identityContextKey{},
 		&auth.Identity{Subject: "test", TenantID: "acme"})
-	connCtx, err = newConnectionSessionHandler()(connCtx)
+	connCtx, err = newConnectionSessionHandler(s.sqlEngine.Variables())(connCtx)
 	require.NoError(t, err)
 
 	for _, q := range []string{
@@ -775,7 +775,7 @@ func TestServer_StartStop_WithServiceRegistry_NoManager_ContinueIdentityKeepsSeq
 	parseHandler := NewParseHandler(s.sqlEngine, engine.NewTranslator(), "testdb")
 	connCtx := context.WithValue(context.Background(), identityContextKey{},
 		&auth.Identity{Subject: "test", TenantID: "acme"})
-	connCtx, err = newConnectionSessionHandler()(connCtx)
+	connCtx, err = newConnectionSessionHandler(s.sqlEngine.Variables())(connCtx)
 	require.NoError(t, err)
 
 	for _, q := range []string{
@@ -823,7 +823,7 @@ func TestServer_StartStop_WithServiceRegistry_NoManager_RestartIdentityClearsAft
 	parseHandler := NewParseHandler(s.sqlEngine, engine.NewTranslator(), "testdb")
 	connCtx := context.WithValue(context.Background(), identityContextKey{},
 		&auth.Identity{Subject: "test", TenantID: "acme"})
-	connCtx, err = newConnectionSessionHandler()(connCtx)
+	connCtx, err = newConnectionSessionHandler(s.sqlEngine.Variables())(connCtx)
 	require.NoError(t, err)
 
 	for _, q := range []string{

@@ -135,8 +135,8 @@ func TestTenantServiceContext_Raft(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, string(user.LifecycleActive), got.Lifecycle)
 
-	// ActivateWithCertBinding is outside the set (ruling 362): refused, and
-	// the pending user stays pending with no binding.
+	// ActivateWithCertBinding is outside the set, because the ceremony changes
+	// no credential: refused, and the pending user stays pending, unbound.
 	_, err = users.ActivateWithCertBinding(svcCtx, pendingCert.ID, raftThumbprint(t.Name()+"/pending"), 0)
 	requireRaftCeremonyRefused(t, "ActivateWithCertBinding", err)
 	stored, err := n.Services().User.GetUser(acme, pendingCert.ID)
