@@ -340,6 +340,19 @@ func TestProvisionFence_CreateCommitFailures(t *testing.T) {
 	})
 }
 
+// A held create that is filled under a provision fence ends suspended, as one
+// without a fence does, and its fence goes in the same swap.
+func TestProvisionFence_HeldCreateEndsSuspended(t *testing.T) {
+	eachFenceHarness(t, func(t *testing.T, h *fenceHarness) {
+		info, err := h.svc.CreateTenant(t.Context(), "acme", "Acme", h.isolation,
+			WithProvisionFence(), WithCreateSuspended(), testFirstAdmin())
+		require.NoError(t, err)
+		assert.Equal(t, StatusSuspended, info.Status)
+		assert.Equal(t, StatusSuspended, h.status(t))
+		assert.NotContains(t, h.snapshot(t), provisionFenceKey("acme"))
+	})
+}
+
 func TestProvisionFence_ActivationComparesTheFence(t *testing.T) {
 	for name, taken := range map[string]string{
 		"taken by another holder": `{"incarnation":"x","holder":"cleanup","claim":"y"}`,

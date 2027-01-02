@@ -104,6 +104,14 @@ Typed errors: `WatchCanceledError`, `WatchCompactedError`,
   reason, and a watch that ended cleanly carries no frame at all, which is what
   keeps the two apart.
 
+  Over gRPC and Unix an abnormal end travels as the RPC's status, which the SDK
+  client turns into that terminal response. A watch the server cancels -- a
+  `service.WatchCanceledError`, such as a consumer that fell behind -- has the
+  status `CANCELLED`, which a caller's own cancellation also produces, so the
+  server sends the terminal response itself before that status
+  (`pkg/api/grpc/watch_canceled.go:sendWatchCanceled`). A watch the caller's
+  own context ends closes without a terminal response.
+
   The reason text is the watcher error's own message on every transport, which
   is what lets `WatchResponse.Err()` classify the same hub-side condition into
   the same typed error everywhere.
@@ -176,7 +184,8 @@ ordinary service error would hand back a generic `RequestError` and break
 | Start revision above current | accepted at open; delivers once a change reaches that revision | n/a — nothing to fail; the revision has simply not happened yet |
 | Start revision at or below the watched database's compaction floor | `WatchCompactedError` | **yes** — never silently starts live instead. The floor is the one covering the watched key or range, so another database's compaction never cancels this watch |
 | Every `watch.max_watchers` slot held | `WatcherLimitError` at open | **yes** — no watcher is registered |
-| Caller context cancelled | stream ends, channel closed | n/a |
+| Consumer fell behind | terminal response with the reason, on every transport; re-read state and watch again | n/a |
+| Caller context cancelled | stream ends, channel closed, no terminal response; an entity relay ends too, also while an event waits for its consumer | n/a |
 
 The compacted case fails rather than quietly downgrading to a live watch,
 because a silent downgrade loses events the caller believes it received. The

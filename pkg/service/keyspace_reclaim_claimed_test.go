@@ -465,3 +465,91 @@ func TestReclaimDatabaseKeyspace_CatalogRecordOutlivesItsLeases(t *testing.T) {
 		}
 	}
 }
+
+// homeStores routes acme's collections and its log marker to a home of its
+// own. The marker is handed out as a store that only forwards to the home.
+type homeStores struct {
+	home ReclaimKV
+	open int
+}
+
+func (r *homeStores) ReclaimTarget(context.Context, string) (ReclaimTarget, bool, error) {
+	return ReclaimTarget{}, false, nil
+}
+
+func (r *homeStores) FenceTarget(context.Context, string, string, string) (FenceStore, bool, error) {
+	return FenceStore{}, false, nil
+}
+
+func (r *homeStores) LogFenceTarget(context.Context, string, string, string) (FenceStore, bool, error) {
+	return FenceStore{KV: struct{ ReclaimKV }{r.home}}, true, nil
+}
+
+func (r *homeStores) HomeReclaimTarget(context.Context, string) (ReclaimTarget, func(), bool, error) {
+	r.open++
+	return ReclaimTarget{KV: r.home}, func() { r.open-- }, true, nil
+}
+
+// A claimed drop deletes the database's collections from the tenant's home
+// under the marker of the home: whichever of its writes is late, none takes
+// effect on the database created again under the name.
+func TestReclaimDatabaseKeyspace_ClaimedDropReclaimsTheHome(t *testing.T) {
+	document := tenant.ComposeNamespace("acme", "orders") + collectionDataPrefix + "invoices/1"
+	for write := 1; ; write++ {
+		e := replicatedDropEnv()
+		host := newLateApplyHost(groupMachines()["KVStateMachine"]())
+		home := NewKVService(host, 1)
+		var stores []*homeStores
+		node := func() *dropNode {
+			n := e.node(t)
+			r := &homeStores{home: n.group(t, host)}
+			n.reclaimer.SetStoreResolver(r)
+			stores = append(stores, r)
+			return n
+		}
+		first, second := node(), node()
+		incarnation := second.createDatabase(t, "acme", "orders")
+		require.NoError(t, home.Put(t.Context(), document, []byte("old")))
+
+		late := first.dropLate(t, incarnation, "claim-1", write)
+		if late {
+			if _, err := e.record(t); err == nil {
+				require.NoError(t, second.DropClaimed(t.Context(), "acme", "orders", incarnation, "claim-2"))
+			}
+		}
+		_, err := home.Get(t.Context(), document)
+		var gone *KeyNotFoundError
+		require.ErrorAs(t, err, &gone, "write %d: the home keeps the dropped database's document", write)
+		for _, r := range stores {
+			require.Zero(t, r.open, "a home was left open")
+		}
+		if !late {
+			require.Greater(t, write, 1)
+			return
+		}
+
+		node().createDatabase(t, "acme", "orders")
+		require.NoError(t, home.Put(t.Context(), document, []byte("new")))
+		before, homeBefore := e.snapshot(t), groupSnapshot(t, home)
+		first.release(t)
+		require.Equal(t, before, e.snapshot(t), "late write %d", write)
+		require.Equal(t, homeBefore, groupSnapshot(t, home), "late write %d", write)
+	}
+}
+
+// A home whose engine compares nothing inside a write refuses the claimed
+// drop before anything is written.
+func TestReclaimDatabaseKeyspace_ClaimedDropRefusedWithoutAComparingHome(t *testing.T) {
+	e := replicatedDropEnv()
+	n := e.node(t)
+	home := NewKVService(newLateApplyHost(groupMachines()["KVStateMachine"]()), 1)
+	n.reclaimer.SetStoreResolver(&homeStores{home: struct{ ReclaimKV }{home}})
+	incarnation := n.createDatabase(t, "acme", "orders")
+	before, homeBefore := e.snapshot(t), groupSnapshot(t, home)
+
+	err := n.DropClaimed(t.Context(), "acme", "orders", incarnation, "claim-1")
+	var unavailable *tenant.ProvisionFenceUnavailableError
+	require.ErrorAs(t, err, &unavailable)
+	require.Equal(t, before, e.snapshot(t))
+	require.Equal(t, homeBefore, groupSnapshot(t, home))
+}

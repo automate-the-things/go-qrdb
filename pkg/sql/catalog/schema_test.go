@@ -21,6 +21,7 @@ import (
 
 	sqle "github.com/dolthub/go-mysql-server/sql"
 	"github.com/dolthub/go-mysql-server/sql/planbuilder"
+	"github.com/dolthub/go-mysql-server/sql/variables"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
@@ -456,10 +457,13 @@ func TestSchemaOf_DefaultResolvesThroughEngineParser(t *testing.T) {
 				t.Fatalf("SchemaOf: %v", err)
 			}
 
-			ctx := sqle.NewEmptyContext()
+			ctx := sqle.NewContextWithVariables(t.Context(), variables.NewEngineVariables())
 			b := planbuilder.NewBuilderForColumnDefaultResolution(ctx, sqle.EngineOverrides{})
 			b.SetParserOptions(sqle.NewSqlModeFromString("").ParserOptions())
-			resolved := b.ResolveSchemaDefaults("db", "t", schema)
+			resolved, err := b.ResolveSchemaDefaults("db", "t", schema)
+			if err != nil {
+				t.Fatalf("ResolveSchemaDefaults: %v", err)
+			}
 
 			cd := resolved[0].Default
 			if cd == nil {
@@ -478,20 +482,25 @@ func TestSchemaOf_DefaultResolvesThroughEngineParser(t *testing.T) {
 	}
 }
 
-// TestSchemaOf_Extra verifies the persisted Extra attribute reaches the
-// go-mysql-server column, since information_schema.COLUMNS.EXTRA is read
-// straight off it.
+// TestSchemaOf_Extra verifies the column reaches go-mysql-server with every
+// attribute information_schema.COLUMNS.EXTRA is derived from.
 func TestSchemaOf_Extra(t *testing.T) {
 	def := &service.TableDef{
-		Name:    "t",
-		Columns: []service.ColumnDef{{Name: "a", Type: "INT", Extra: "DEFAULT_GENERATED"}},
+		Name: "t",
+		Columns: []service.ColumnDef{
+			{Name: "id", Type: "BIGINT", AutoIncrement: true, Extra: "auto_increment"},
+			{Name: "a", Type: "INT", Default: "(1 + 1)"},
+			{Name: "b", Type: "INT"},
+		},
 	}
 	schema, err := SchemaOf(def)
 	if err != nil {
 		t.Fatalf("SchemaOf: %v", err)
 	}
-	if schema[0].Extra != "DEFAULT_GENERATED" {
-		t.Fatalf("Extra = %q, want %q", schema[0].Extra, "DEFAULT_GENERATED")
+	for i, want := range []string{"auto_increment", "DEFAULT_GENERATED", ""} {
+		if got := sqle.FormatColumnExtra(schema[i]); got != want {
+			t.Errorf("column %s: EXTRA = %q, want %q", schema[i].Name, got, want)
+		}
 	}
 }
 

@@ -257,7 +257,7 @@ func TestLeaseExpiredMessage(t *testing.T) {
 // same retryable family gRPC reports as codes.Unavailable and REST as 503.
 func TestE2E_ClosedStoreIsUnavailable(t *testing.T) {
 	kvSvc := newMockKVService()
-	kvSvc.putErr = &service.ProposeError{Err: storage.ErrStorageClosed}
+	kvSvc.PutErr = &service.ProposeError{Err: storage.ErrStorageClosed}
 	tr, cleanup := connectInProcess(t, kvSvc, newMockAdminService())
 	defer cleanup()
 
@@ -282,7 +282,7 @@ func TestE2E_ClosedStoreIsUnavailable(t *testing.T) {
 // reconstitutes KeyNotFoundError around the key THE CALLER asked for.
 func TestE2E_MissingKeyIsTypedByCode(t *testing.T) {
 	kvSvc := newMockKVService()
-	kvSvc.getErr = &service.KeyNotFoundError{Key: "whatever-the-server-called-it"}
+	kvSvc.GetErr = &service.KeyNotFoundError{Key: "whatever-the-server-called-it"}
 	tr, cleanup := connectInProcess(t, kvSvc, newMockAdminService())
 	defer cleanup()
 
@@ -310,7 +310,7 @@ func TestE2E_MissingKeyIsTypedByCode(t *testing.T) {
 // The deleted isNotFoundError answered the opposite.
 func TestE2E_UntypedServiceErrorIsNotAbsence(t *testing.T) {
 	kvSvc := newMockKVService()
-	kvSvc.getErr = errors.New("upstream shard not found in routing table")
+	kvSvc.GetErr = errors.New("upstream shard not found in routing table")
 	tr, cleanup := connectInProcess(t, kvSvc, newMockAdminService())
 	defer cleanup()
 

@@ -78,7 +78,6 @@ func SchemaOf(def *service.TableDef) (sqle.Schema, error) {
 			PrimaryKey:    pkNames[col.Name],
 			AutoIncrement: col.AutoIncrement,
 			Comment:       col.Comment,
-			Extra:         col.Extra,
 			Default:       ColumnDefaultOf(col),
 			Source:        def.Name,
 		})

@@ -38,7 +38,8 @@ import (
 // tokens are bound to.
 const joinTokenTestTrustDomain = "conformance.cluster"
 
-// bootJoinTokenCell boots a node over tk whose acting identity holds
+// bootJoinTokenCell boots a raft node (a standalone node refuses the verb)
+// over tk whose acting identity holds
 // roleName in callerTenant, with a replicated join-token store wired into
 // the node's AdminService (service.AdminService.SetClusterJoinTokenStore) --
 // the same store cmd/qrdbd wires on --cluster-join-enabled -- so
@@ -49,7 +50,7 @@ const joinTokenTestTrustDomain = "conformance.cluster"
 // assertion is remote-only.
 func bootJoinTokenCell(t *testing.T, tk transportKind, callerTenant, roleName string) *sdk.Client {
 	t.Helper()
-	return bootCellAs(t, tk, callerTenant, nil, func(n *node.Node) {
+	return bootRaftCellAs(t, tk, callerTenant, nil, func(n *node.Node) {
 		seedJoinTokenFixtures(t, n, callerTenant, roleName)
 
 		adminSvc, ok := n.Services().Admin.(*service.AdminService)
@@ -252,7 +253,7 @@ func TestMintJoinToken_SystemOwnerSucceeds_TenantAdminRefused(t *testing.T) {
 // be enough for a tenant caller.
 func bootJoinTokenCellWithExplicitGrant(t *testing.T, tk transportKind, callerTenant string) *sdk.Client {
 	t.Helper()
-	return bootCellAs(t, tk, callerTenant, nil, func(n *node.Node) {
+	return bootRaftCellAs(t, tk, callerTenant, nil, func(n *node.Node) {
 		svc := n.Services()
 		ctx := boundedCtx(t)
 		if _, err := svc.Tenant.CreateTenant(ctx, callerTenant, "Tenant "+callerTenant, tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
