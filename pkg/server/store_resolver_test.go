@@ -322,15 +322,19 @@ func TestStoreResolver_FenceTargetRoutesEachIsolationMode(t *testing.T) {
 // stubBarrierFence is a homeFenceSource whose every tenant's home group
 // resolves to kv, or err; it records the database it was asked for.
 type stubBarrierFence struct {
-	kv   *mockKVService
-	err  error
-	asks []string
+	kv    *mockKVService
+	err   error
+	asks  []string
+	empty bool // the group's bundle has no engine
 }
 
 func (s *stubBarrierFence) Services(_ context.Context, _, db string) (*DatabaseServices, error) {
 	s.asks = append(s.asks, db)
 	if s.err != nil {
 		return nil, s.err
+	}
+	if s.empty {
+		return &DatabaseServices{}, nil
 	}
 	return &DatabaseServices{KV: s.kv}, nil
 }
@@ -357,15 +361,24 @@ func TestStoreResolver_LogFenceTargetBarrierTenantUsesItsHomeGroup(t *testing.T)
 		}
 	}
 
-	t.Run("no home group: no log marker", func(t *testing.T) {
-		for _, r := range []*storeResolver{
-			{tenantSvc: barrierTenant, systemTenant: tenantid.System},
-			{barrier: &stubBarrierFence{err: ErrRaftDatabaseUnknown}, tenantSvc: barrierTenant, systemTenant: tenantid.System},
-		} {
-			_, ok, err := r.LogFenceTarget(context.Background(), "acme", "orders", "inc-1")
-			if err != nil || ok {
-				t.Fatalf("(ok, err) = (%v, %v), want no log marker", ok, err)
-			}
+	t.Run("no tenant homes: no log marker", func(t *testing.T) {
+		r := &storeResolver{tenantSvc: barrierTenant, systemTenant: tenantid.System}
+		if _, ok, err := r.LogFenceTarget(context.Background(), "acme", "orders", "inc-1"); err != nil || ok {
+			t.Fatalf("(ok, err) = (%v, %v), want no log marker", ok, err)
+		}
+	})
+
+	// The collections of the database belong in the group: with no marker
+	// there, a create would report success and leave them unguarded.
+	t.Run("a missing home group refuses the create", func(t *testing.T) {
+		r := &storeResolver{barrier: &stubBarrierFence{err: ErrRaftDatabaseUnknown}, tenantSvc: barrierTenant, systemTenant: tenantid.System}
+		if _, ok, err := r.LogFenceTarget(context.Background(), "acme", "orders", "inc-1"); !ok || !errors.Is(err, ErrRaftDatabaseUnknown) {
+			t.Errorf("(ok, err) = (%v, %v), want (true, ErrRaftDatabaseUnknown)", ok, err)
+		}
+		reclaim := service.NewKeyspaceReclaimService(service.ReclaimTarget{KV: newMockKVService()})
+		reclaim.SetStoreResolver(r)
+		if err := reclaim.UnfenceDatabaseKeyspace(context.Background(), "acme", "orders", "inc-1", ""); !errors.Is(err, ErrRaftDatabaseUnknown) {
+			t.Errorf("UnfenceDatabaseKeyspace = %v, want ErrRaftDatabaseUnknown", err)
 		}
 	})
 
@@ -599,7 +612,7 @@ func TestStoreResolver_HomeLookups(t *testing.T) {
 		{"volume tenant", &storeResolver{barrier: reachable, tenantSvc: &isolatedTenantServicer{isolation: tenant.IsolationVolume}}, "acme", nil},
 		{"system tenant", &storeResolver{barrier: reachable, tenantSvc: barrier, systemTenant: tenantid.System}, tenantid.System, nil},
 		{"no tenant homes", &storeResolver{tenantSvc: barrier}, "acme", nil},
-		{"no home group", &storeResolver{barrier: &stubBarrierFence{err: ErrRaftDatabaseUnknown}, tenantSvc: barrier}, "acme", nil},
+		{"missing home group", &storeResolver{barrier: &stubBarrierFence{err: ErrRaftDatabaseUnknown}, tenantSvc: barrier}, "acme", ErrRaftDatabaseUnknown},
 		{"failed lookup", &storeResolver{barrier: reachable, tenantSvc: &isolatedTenantServicer{err: lookup}}, "acme", lookup},
 		{"sealed home group", &storeResolver{barrier: &stubBarrierFence{err: tenant.ErrTenantSealed}, tenantSvc: barrier}, "acme", tenant.ErrTenantSealed},
 	} {

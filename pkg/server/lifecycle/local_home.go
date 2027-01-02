@@ -140,19 +140,19 @@ func (h *LocalTenantHome) Services() LocalTenantHomeServices { return h.services
 // runs; close waits for it. It fails with ErrLocalHomeClosing once close has
 // begun. The caller holds LocalTenantHomes.mu, so a home it finds in the
 // open set is not closing.
-func (h *LocalTenantHome) lease() (func(), error) { return h.enter(true) }
+func (h *LocalTenantHome) lease() (func(), error) { return h.hold(true) }
 
-// enter is lease. With used false the operation is the node's own periodic
-// visit, which leaves lastUsed as it was: it would otherwise keep an idle
-// home open for good.
-func (h *LocalTenantHome) enter(used bool) (func(), error) {
+// hold is lease; with use false the operation does not count as a use of the
+// home, so the pool still closes the home once it has been idle for long
+// enough.
+func (h *LocalTenantHome) hold(use bool) (func(), error) {
 	h.gateMu.Lock()
 	defer h.gateMu.Unlock()
 	if h.closing {
 		return nil, &LocalTenantHomeError{TenantID: h.tenantID, Err: ErrLocalHomeClosing}
 	}
 	h.inflight++
-	if used {
+	if use {
 		h.lastUsed = time.Now()
 	}
 	var once sync.Once
@@ -161,7 +161,7 @@ func (h *LocalTenantHome) enter(used bool) (func(), error) {
 			h.gateMu.Lock()
 			defer h.gateMu.Unlock()
 			h.inflight--
-			if used {
+			if use {
 				h.lastUsed = time.Now()
 			}
 			if h.inflight == 0 && h.idle != nil {

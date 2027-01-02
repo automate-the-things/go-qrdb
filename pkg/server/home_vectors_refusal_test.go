@@ -67,11 +67,10 @@ func TestDatabaseView_HomeVectorsEnforceTheClusterPolicy(t *testing.T) {
 	each := *n.local.each
 	each.Vector = vectors
 	n.local.each = &each
-	info := &tenant.TenantInfo{ID: homeTenant, IsolationType: tenant.IsolationBarrier}
 	reg := n.registry()
 	view := func() {
 		t.Helper()
-		if svcs, err := reg.databaseView(n.raw, homeTenant, tenant.DefaultDatabase, info, databaseFence{}); err != nil || svcs == nil {
+		if svcs, err := reg.databaseView(n.raw, homeTenant, tenant.DefaultDatabase, tenant.IsolationBarrier, databaseFence{}); err != nil || svcs == nil {
 			t.Fatalf("databaseView = %v, %v", svcs, err)
 		}
 	}

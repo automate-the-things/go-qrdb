@@ -385,7 +385,9 @@ type homeReclaimer interface {
 }
 
 // reclaimHome deletes the database whose namespace is ns from the tenant's
-// home: its keys, indexes, vectors and the compaction record incarnation set.
+// home: its keys, indexes and their ledger, vectors, the compaction record
+// incarnation set, and the entries of the collection work journal, which the
+// home keeps beside the namespaces.
 // ctx carries the drop's guard, which the home evaluates against its own
 // marker; stillFenced is the check the vectors, which no state machine
 // guards, are deleted under.
@@ -405,7 +407,8 @@ func (s *KeyspaceReclaimService) reclaimHome(ctx context.Context, tenantID, ns, 
 		return nil
 	}
 	defer release()
-	if err := s.reclaim(ctx, target, NamespacedKeyPrefixes(ns), DatabaseIndexNamePrefixes(ns), ns, stillFenced); err != nil {
+	prefixes := append(NamespacedKeyPrefixes(ns), CollectionWorkPrefix+ns)
+	if err := s.reclaim(ctx, target, prefixes, DatabaseIndexNamePrefixes(ns), ns, stillFenced); err != nil {
 		return err
 	}
 	return clearCompactionRecords(ctx, target.Compaction, func(scope string, st *compaction.State) bool {

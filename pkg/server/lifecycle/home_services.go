@@ -118,7 +118,7 @@ func (l *LocalTenantHomes) peekHome(tb *seal.TenantBarrier) (*LocalTenantHome, f
 	if !ok || h.barrier != tb || l.sealingOver(h.tenantID, tb.Barrier()) {
 		return nil, nil, &LocalTenantHomeError{TenantID: tb.TenantID(), Err: homecoord.ErrHomeUnavailable}
 	}
-	release, err := h.enter(false)
+	release, err := h.hold(false)
 	if err != nil {
 		return nil, nil, err
 	}

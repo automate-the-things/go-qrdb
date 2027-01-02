@@ -15,6 +15,7 @@ package server
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/internal/homecoord"
@@ -106,6 +107,54 @@ func raftHomeOpener(src raftHomeSource, tenantID string) homeOpener {
 	}
 }
 
+// boundHomeOpener binds open to the incarnation of tenantID that reg holds
+// now. Each open is refused with homecoord.ErrHomeStoreStale once reg holds
+// another incarnation, or none: an ID a tenant creation gave back and another
+// tenant took names another home. A home with no key-value engine is refused
+// too, and its lease released, so no caller has to look at the engines again.
+func boundHomeOpener(reg *seal.BarrierRegistry, tenantID string, open homeOpener) homeOpener {
+	bound := registeredBarrier(reg, tenantID)
+	admit := func() error {
+		now := registeredBarrier(reg, tenantID)
+		if (bound == nil && now == nil) || homecoord.SameIncarnation(bound, now) {
+			return nil
+		}
+		return homecoord.ErrHomeStoreStale
+	}
+	return func(ctx context.Context) (*DatabaseServices, func(), error) {
+		if err := admit(); err != nil {
+			return nil, nil, err
+		}
+		svcs, release, err := open(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		// The home was opened over the barrier reg held at that moment, which
+		// is bound's incarnation only if reg still holds that one.
+		err = admit()
+		if err == nil && (svcs == nil || svcs.KV == nil) {
+			err = &rest.IsolationBackendUnavailableError{TenantID: tenantID, Isolation: string(tenant.IsolationBarrier)}
+		}
+		if err != nil {
+			release()
+			return nil, nil, err
+		}
+		return svcs, release, nil
+	}
+}
+
+// registeredBarrier returns the barrier reg holds for tenantID, or nil.
+func registeredBarrier(reg *seal.BarrierRegistry, tenantID string) *seal.TenantBarrier {
+	if reg == nil {
+		return nil
+	}
+	tb, err := reg.GetTenant(tenantID)
+	if err != nil {
+		return nil
+	}
+	return tb
+}
+
 // inHome runs fn over the home open opens, for one operation.
 func inHome[T any](ctx context.Context, open homeOpener, fn func(*DatabaseServices) (T, error)) (T, error) {
 	svcs, release, err := open(ctx)
@@ -117,18 +166,19 @@ func inHome[T any](ctx context.Context, open homeOpener, fn func(*DatabaseServic
 	return fn(svcs)
 }
 
-// homeOf returns the opener of the home that holds tenantID's databases, or
-// nil when they stay in the shared store: a tenant that is not barrier
-// isolated, or a node with no tenant homes.
-func (r *restServiceRegistry) homeOf(tenantID string, info *tenant.TenantInfo) homeOpener {
-	if info == nil || tenantID == r.systemTenant || info.EffectiveIsolationType() != tenant.IsolationBarrier {
+// homeOf returns the opener of the home that holds tenantID's databases,
+// bound to the tenant's incarnation, or nil when they stay in the shared
+// store: a tenant whose resolved isolation is not barrier, the system tenant,
+// or a node with no tenant homes.
+func (r *restServiceRegistry) homeOf(tenantID string, isolation tenant.IsolationType) homeOpener {
+	if tenantID == r.systemTenant || isolation != tenant.IsolationBarrier {
 		return nil
 	}
 	if src := homeSourceOf(r.barrierReg); src != nil {
-		return localHomeOpener(src, tenantID)
+		return boundHomeOpener(r.barrierReg, tenantID, localHomeOpener(src, tenantID))
 	}
 	if r.raftBackend != nil {
-		return raftHomeOpener(r.raftBackend, tenantID)
+		return boundHomeOpener(r.barrierReg, tenantID, raftHomeOpener(r.raftBackend, tenantID))
 	}
 	return nil
 }
@@ -137,9 +187,15 @@ func (r *restServiceRegistry) homeOf(tenantID string, info *tenant.TenantInfo) h
 // tenantID's home, when the tenant has one. The documents, their metadata,
 // their index catalog and entries, their ID sequences and their work journal
 // all move together: an engine indexes only the records of its own store.
-func (r *restServiceRegistry) homeCollections(view *DatabaseServices, tenantID, db string, info *tenant.TenantInfo, fence databaseFence) *DatabaseServices {
-	if open := r.homeOf(tenantID, info); open != nil {
-		view.Collection = &homeCollection{open: open, cache: r.homeCollectionCache, tenant: tenantID, db: db, fence: fence}
+func (r *restServiceRegistry) homeCollections(view *DatabaseServices, tenantID, db string, isolation tenant.IsolationType, fence databaseFence) *DatabaseServices {
+	open := r.homeOf(tenantID, isolation)
+	if open == nil {
+		return view
+	}
+	view.homeRecords = &homeCollectionRecords{kv: openedHomeKV{open}, ns: tenant.ComposeNamespace(tenantID, db)}
+	view.Collection = &homeCollection{
+		open: open, cache: r.homeCollectionCache, work: r.homeWork,
+		tenant: tenantID, db: db, fence: fence,
 	}
 	return view
 }
@@ -148,8 +204,11 @@ func (r *restServiceRegistry) homeCollections(view *DatabaseServices, tenantID, 
 // home. The home closes when the tenant's barrier seals, so every operation
 // opens it, and the service over it is built once per open home.
 type homeCollection struct {
-	open   homeOpener
-	cache  *compositeCollectionCache
+	open  homeOpener
+	cache *compositeCollectionCache
+	// work is told of each operation that records work in the home's journal,
+	// so the sweeper reads the home again even once it has closed.
+	work   *homeWork
 	tenant string
 	db     string
 	fence  databaseFence
@@ -178,6 +237,7 @@ func inHomeCollection[T any](ctx context.Context, c *homeCollection, fn func(ser
 
 // CreateCollection implements service.CollectionServicer.
 func (c *homeCollection) CreateCollection(ctx context.Context, req *service.CreateCollectionRequest) (*service.CollectionInfo, error) {
+	defer c.work.changed(c.tenant)
 	return inHomeCollection(ctx, c, func(s service.CollectionServicer) (*service.CollectionInfo, error) {
 		return s.CreateCollection(ctx, req)
 	})
@@ -185,6 +245,7 @@ func (c *homeCollection) CreateCollection(ctx context.Context, req *service.Crea
 
 // DropCollection implements service.CollectionServicer.
 func (c *homeCollection) DropCollection(ctx context.Context, req *service.DropCollectionRequest) error {
+	defer c.work.changed(c.tenant)
 	_, err := inHomeCollection(ctx, c, func(s service.CollectionServicer) (struct{}, error) { return struct{}{}, s.DropCollection(ctx, req) })
 	return err
 }
@@ -258,6 +319,7 @@ func (c *homeCollection) SweepStuckCollections(ctx context.Context, db string, s
 
 // DropCollectionMetered implements service.CollectionDropMeter.
 func (c *homeCollection) DropCollectionMetered(ctx context.Context, req *service.DropCollectionRequest) (int64, error) {
+	defer c.work.changed(c.tenant)
 	return inHomeCollection(ctx, c, func(s service.CollectionServicer) (int64, error) {
 		meter, ok := s.(service.CollectionDropMeter)
 		if !ok {
@@ -267,58 +329,74 @@ func (c *homeCollection) DropCollectionMetered(ctx context.Context, req *service
 	})
 }
 
-// homeKV is the raw key-value store of a tenant's home, opened for each
+// homeCollectionRecords lists the records of one database in a tenant's home,
+// whose keys carry the database's namespace ns.
+type homeCollectionRecords struct {
+	kv openedHomeKV
+	ns string
+}
+
+// ListAll implements collectionRecords.
+func (h *homeCollectionRecords) ListAll(ctx context.Context, prefix string) ([]string, error) {
+	keys, err := h.kv.ListAll(ctx, h.ns+prefix)
+	for i, key := range keys {
+		keys[i] = strings.TrimPrefix(key, h.ns)
+	}
+	return keys, err
+}
+
+// openedHomeKV is the raw key-value store of a tenant's home, opened for each
 // call: what the drop fence's marker and the collection work journal are
 // read and written through, by callers that hold it longer than one
 // operation.
-type homeKV struct {
+type openedHomeKV struct {
 	open homeOpener
 }
 
 // Compile-time interface checks.
 var (
-	_ service.ReclaimKV = (*homeKV)(nil)
-	_ collectionWorkKV  = (*homeKV)(nil)
+	_ service.ReclaimKV = (*openedHomeKV)(nil)
+	_ collectionWorkKV  = (*openedHomeKV)(nil)
 )
 
 // Scan implements collectionWorkKV.
-func (h *homeKV) Scan(ctx context.Context, prefix string) (map[string][]byte, error) {
+func (h *openedHomeKV) Scan(ctx context.Context, prefix string) (map[string][]byte, error) {
 	return inHome(ctx, h.open, func(s *DatabaseServices) (map[string][]byte, error) { return s.KV.Scan(ctx, prefix) })
 }
 
 // ListAll implements service.ReclaimKV.
-func (h *homeKV) ListAll(ctx context.Context, prefix string) ([]string, error) {
+func (h *openedHomeKV) ListAll(ctx context.Context, prefix string) ([]string, error) {
 	return inHome(ctx, h.open, func(s *DatabaseServices) ([]string, error) { return s.KV.ListAll(ctx, prefix) })
 }
 
 // Get implements service.ReclaimKV.
-func (h *homeKV) Get(ctx context.Context, key string) ([]byte, error) {
+func (h *openedHomeKV) Get(ctx context.Context, key string) ([]byte, error) {
 	return inHome(ctx, h.open, func(s *DatabaseServices) ([]byte, error) { return s.KV.Get(ctx, key) })
 }
 
 // Put implements service.ReclaimKV.
-func (h *homeKV) Put(ctx context.Context, key string, value []byte) error {
+func (h *openedHomeKV) Put(ctx context.Context, key string, value []byte) error {
 	_, err := inHome(ctx, h.open, func(s *DatabaseServices) (struct{}, error) { return struct{}{}, s.KV.Put(ctx, key, value) })
 	return err
 }
 
 // Delete implements service.ReclaimKV.
-func (h *homeKV) Delete(ctx context.Context, key string) error {
+func (h *openedHomeKV) Delete(ctx context.Context, key string) error {
 	_, err := inHome(ctx, h.open, func(s *DatabaseServices) (struct{}, error) { return struct{}{}, s.KV.Delete(ctx, key) })
 	return err
 }
 
 // PutIfAbsent implements service.ReclaimKV.
-func (h *homeKV) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+func (h *openedHomeKV) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
 	return inHome(ctx, h.open, func(s *DatabaseServices) (bool, error) { return s.KV.PutIfAbsent(ctx, key, value) })
 }
 
 // CompareAndSwap implements service.ReclaimKV.
-func (h *homeKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+func (h *openedHomeKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
 	return inHome(ctx, h.open, func(s *DatabaseServices) (bool, error) { return s.KV.CompareAndSwap(ctx, key, expected, next) })
 }
 
 // CompareAndDelete implements service.ReclaimKV.
-func (h *homeKV) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+func (h *openedHomeKV) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
 	return inHome(ctx, h.open, func(s *DatabaseServices) (bool, error) { return s.KV.CompareAndDelete(ctx, key, expected) })
 }

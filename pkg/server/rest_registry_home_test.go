@@ -287,7 +287,7 @@ func TestHomeDatabase_UnopenableHomeRefuses(t *testing.T) {
 	raft := placed.registry()
 	info := &tenant.TenantInfo{ID: "unplaced", IsolationType: tenant.IsolationBarrier}
 	var unavailable *rest.IsolationBackendUnavailableError
-	if _, err := raft.resolveShared("unplaced", tenant.DefaultDatabase, info, managedRecord{}); !errors.As(err, &unavailable) {
+	if _, err := raft.resolveShared("unplaced", tenant.DefaultDatabase, tenant.IsolationBarrier, info, managedRecord{}); !errors.As(err, &unavailable) {
 		t.Errorf("resolve with no home group = %v, want *rest.IsolationBackendUnavailableError", err)
 	}
 }
@@ -389,7 +389,7 @@ func TestHomeDatabase_ResolveReturnsTheHomeError(t *testing.T) {
 			n.srv.opts.raftBackend.migrating.Store(homeTenant, struct{}{})
 		}
 		info := &tenant.TenantInfo{ID: homeTenant, IsolationType: tenant.IsolationBarrier}
-		svcs, err := n.registry().resolveShared(homeTenant, tenant.DefaultDatabase, info, managedRecord{})
+		svcs, err := n.registry().resolveShared(homeTenant, tenant.DefaultDatabase, tenant.IsolationBarrier, info, managedRecord{})
 		if svcs != nil || !errors.Is(err, want) {
 			t.Errorf("resolve = %v, %v; want %v", svcs, err, want)
 		}
