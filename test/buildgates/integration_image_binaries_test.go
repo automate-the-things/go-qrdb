@@ -203,24 +203,11 @@ var integrationPrebuilds = []integrationPrebuild{
 // named stage, split on ; and &&.
 func stageRunCommands(src, name string) []string {
 	var cmds []string
-	stage := ""
-	for _, ins := range dockerInstructions(src) {
-		fields := strings.Fields(ins)
-		switch strings.ToUpper(fields[0]) {
-		case "FROM":
-			stage = ""
-			if len(fields) >= 4 && strings.EqualFold(fields[len(fields)-2], "AS") {
-				stage = fields[len(fields)-1]
-			}
-		case "RUN":
-			if stage != name {
-				continue
-			}
-			body := strings.TrimSpace(ins[len(fields[0]):])
-			for _, part := range strings.Split(strings.ReplaceAll(body, "&&", ";"), ";") {
-				if c := strings.Join(strings.Fields(part), " "); c != "" {
-					cmds = append(cmds, c)
-				}
+	for _, ins := range stageRuns(src, name) {
+		body := strings.TrimSpace(ins[len("RUN"):])
+		for _, part := range strings.Split(strings.ReplaceAll(body, "&&", ";"), ";") {
+			if c := strings.Join(strings.Fields(part), " "); c != "" {
+				cmds = append(cmds, c)
 			}
 		}
 	}

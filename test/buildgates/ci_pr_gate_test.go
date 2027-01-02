@@ -121,7 +121,7 @@ func TestCIShortPRJobLists(t *testing.T) {
 
 // TestCIShortPRJobLists_CanFail: an edit to either list alone is a problem.
 func TestCIShortPRJobLists_CanFail(t *testing.T) {
-	body := readCIBody(t)
+	body := string(readCIWorkflowBytes(t))
 	for name, edit := range map[string][2]string{
 		"a job leaves the gate's list":         {"for q in lint-gates ", "for q in "},
 		"a job joins the gate's list":          {"for q in lint-gates ", "for q in lint lint-gates "},

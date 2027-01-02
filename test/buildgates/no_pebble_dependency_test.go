@@ -14,10 +14,7 @@
 package buildgates
 
 import (
-	"bytes"
 	"encoding/json"
-	"os/exec"
-	"strings"
 	"testing"
 )
 
@@ -53,19 +50,9 @@ var pebbleGateTargets = []string{
 // something else).
 func goListPackageImports(t *testing.T, tags []string, pkg string) []string {
 	t.Helper()
-	root := repoRoot(t)
-	args := []string{"list", "-json"}
-	if len(tags) > 0 {
-		args = append(args, "-tags", strings.Join(tags, ","))
-	}
-	args = append(args, pkg)
-	cmd := exec.Command("go", args...) // #nosec G204 -- fixed subcommand, tags and pkg are this file's own constants/helpers
-	cmd.Dir = root
-	var out, errOut bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &errOut
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("go %s: %v\n%s", strings.Join(args, " "), err, errOut.String())
+	out, err := goListOutput(repoRoot(t), tags, "-json", pkg)
+	if err != nil {
+		t.Fatal(err)
 	}
 
 	var pkgInfo struct {
@@ -73,8 +60,8 @@ func goListPackageImports(t *testing.T, tags []string, pkg string) []string {
 		TestImports  []string
 		XTestImports []string
 	}
-	if err := json.Unmarshal(out.Bytes(), &pkgInfo); err != nil {
-		t.Fatalf("go %s: decoding JSON output: %v\n%s", strings.Join(args, " "), err, out.String())
+	if err := json.Unmarshal([]byte(out), &pkgInfo); err != nil {
+		t.Fatalf("go list -json %s: decoding JSON output: %v\n%s", pkg, err, out)
 	}
 
 	all := make([]string, 0, len(pkgInfo.Imports)+len(pkgInfo.TestImports)+len(pkgInfo.XTestImports))

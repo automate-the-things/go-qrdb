@@ -28,11 +28,7 @@ package buildgates
 //     tag added to the Makefile cannot silently drop out of CI.
 
 import (
-	"bytes"
 	"maps"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -108,11 +104,7 @@ func parseLogWorkflow(t *testing.T, body string) ciLogWorkflow {
 
 func readLogWorkflow(t *testing.T) ciLogWorkflow {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join(repoRoot(t), ".github", "workflows", "ci.yml"))
-	if err != nil {
-		t.Fatalf("read ci.yml: %v", err)
-	}
-	return parseLogWorkflow(t, string(b))
+	return parseLogWorkflow(t, string(readCIWorkflowBytes(t)))
 }
 
 // maskProblems reports every credential job whose first step after the
@@ -188,17 +180,7 @@ func goBuildTagsProblem(ci, makefile string) string {
 // so the Makefile prints the set it composes rather than echoing CI's.
 func composedBuildTags(t *testing.T) string {
 	t.Helper()
-	cmd := exec.Command("make", "-s", "print-build-tags", "GO_BUILD_TAGS=")
-	cmd.Dir = repoRoot(t)
-	cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool {
-		return strings.HasPrefix(kv, "GO_BUILD_TAGS=")
-	})
-	var out, errOut bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &errOut
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("make -s print-build-tags: %v\n%s", err, errOut.String())
-	}
-	return out.String()
+	return strings.TrimSpace(makeRawOutput(t, repoRoot(t), []string{"GO_BUILD_TAGS"}, "print-build-tags", "GO_BUILD_TAGS="))
 }
 
 func TestCIWorkflowMasksForgeCredentialsFirst(t *testing.T) {

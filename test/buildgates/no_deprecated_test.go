@@ -105,6 +105,38 @@ type parsedFile struct {
 	file *ast.File
 }
 
+// goWalkOptions narrows walkGoPaths. The zero value visits every .go file under
+// the directory and stops at the first path it cannot read.
+type goWalkOptions struct {
+	topOnly   bool            // only the directory's own files, not its subdirectories'
+	skipTests bool            // no _test.go files
+	skipDirs  map[string]bool // names of directories not descended into
+	// onError, when set, decides what a path that cannot be walked does: the
+	// error it returns is the walk's, as in fs.WalkDirFunc.
+	onError func(path string, d fs.DirEntry, err error) error
+}
+
+// walkGoPaths calls fn with the path of every .go file under dir that o leaves
+// in. It is the one directory walk behind this package's Go source scans.
+func walkGoPaths(dir string, o goWalkOptions, fn func(path string) error) error {
+	return filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		switch {
+		case err != nil && o.onError != nil:
+			return o.onError(path, d, err)
+		case err != nil:
+			return err
+		case d.IsDir():
+			if o.skipDirs[d.Name()] || (o.topOnly && path != dir) {
+				return filepath.SkipDir
+			}
+			return nil
+		case !strings.HasSuffix(path, ".go"), o.skipTests && strings.HasSuffix(path, "_test.go"):
+			return nil
+		}
+		return fn(path)
+	})
+}
+
 // walkGoFiles returns every non-generated .go file under the given
 // repo-relative directories, skipping skipDirs: the total walked (for
 // discovery floors) and the parsed files, whose positions fset resolves.
