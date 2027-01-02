@@ -1,6 +1,6 @@
 # TypeScript SDK — CLI
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 The SDK adds no `qrdb` command. It is built and tested with npm scripts and
