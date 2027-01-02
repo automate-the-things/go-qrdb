@@ -58,12 +58,18 @@ var _ RoleServicer = (*kvRoleStore)(nil)
 // Key schema:
 //
 //	__sys:roles/id/{roleID}                      -> Role JSON (primary)
-//	__sys:roles/tenant/{tenantID}/{roleID}       -> roleID (as bytes)
-//	__sys:role_idx/name/{tenantID}/{roleName}    -> roleID (as bytes)
+//	__sys:roles/tenant/{tenantID}/{roleID}       -> index entry of the role
+//	__sys:role_idx/name/{tenantID}/{roleName}    -> index entry of the role
 //
-// A name index entry holds only the role's id, and an id can be used again,
-// so the entry does not show whose it is. The role record decides, by one
-// rule:
+// An index entry is the role's id. An id can be used again, so an entry that
+// is written by a single-key write also holds a generation of its own (see
+// newIndexEntry): no two requests write the same bytes, and a removal that
+// compares them never takes an entry written later. An entry that a guarded
+// batch writes is the id alone, as every entry of an earlier version is: where
+// the engine takes the batch, the record guards each removal. entryRoleID
+// reads both forms.
+//
+// Whether an entry is in force is decided by the role record, by one rule:
 //
 //   - An entry is written only while its name has none, and only for a record
 //     that carries the name: the one the same request is about to write, or
@@ -76,9 +82,10 @@ var _ RoleServicer = (*kvRoleStore)(nil)
 // one request alone gives a name up. With a guarded batch the entry changes
 // in one step with the record, or while the record is as it was read. With
 // single keys the entry is claimed before the record is written and removed
-// after it, and a rename reads the record once more before it removes an entry.
-// That read and the removal are two steps. An entry that one request cannot prove
-// to be its own stays and is reported; GetRoleByName finds nothing under it.
+// after it, and only while it holds the bytes that were read. An entry that
+// one request cannot prove to be its own stays and is reported; GetRoleByName
+// finds nothing under it. A store that can do neither takes no create, no
+// rename and no delete.
 //
 // One index does NOT live here: the system-plane identity index that maps a
 // role id to the tenant holding it. That entry is cross-tenant by nature and
@@ -172,11 +179,11 @@ func (s *kvRoleStore) countCustomRoles(ctx context.Context, tenantID string) (in
 		if err != nil {
 			return 0, err
 		}
-		builtIn[string(id)] = true
+		builtIn[entryRoleID(id)] = true
 	}
 	var n int64
 	err := s.store.Scan(ctx, keyPrefixTenant+tenantID+"/", func(_ string, id []byte) error {
-		if !builtIn[string(id)] {
+		if !builtIn[entryRoleID(id)] {
 			n++
 		}
 		return nil
@@ -258,6 +265,10 @@ func (s *kvRoleStore) CreateRole(ctx context.Context, req *CreateRoleRequest) (c
 		// a tenant that may not exist yet (Codex round 3 on #2075).
 		return nil, &ValidationError{Field: "id", Reason: "the deterministic id space of the built-in roles is reserved"}
 	}
+	// Such an id reads as another role's index entry.
+	if entryRoleID([]byte(req.ID)) != req.ID {
+		return nil, &ValidationError{Field: "id", Reason: "must not end in a zero byte and a UUID"}
+	}
 
 	// Check name uniqueness via the secondary index.
 	nameKey := nameIndexKey(tenantID, req.Name)
@@ -293,6 +304,7 @@ func (s *kvRoleStore) CreateRole(ctx context.Context, req *CreateRoleRequest) (c
 		Metadata:    fieldMap(req.Metadata),
 		CreatedAt:   now,
 		UpdatedAt:   now,
+		generation:  uuid.New().String(),
 	}
 	if r.Permissions == nil {
 		r.Permissions = []permission.Permission{}
@@ -329,6 +341,9 @@ func (s *kvRoleStore) CreateRole(ctx context.Context, req *CreateRoleRequest) (c
 	if s.atomicIdentity {
 		return s.createRoleAtomic(ctx, r, tenantID, nameKey)
 	}
+
+	// Both index entries of this create are the same bytes.
+	entry := newIndexEntry(r.ID)
 
 	// CLAIM the id across ALL tenants before anything is written. The
 	// per-tenant check above cannot see another tenant's store, and the
@@ -370,13 +385,12 @@ func (s *kvRoleStore) CreateRole(ctx context.Context, req *CreateRoleRequest) (c
 	// claimed records the name claim, which is released by a guarded delete
 	// rather than with them: see releaseClaims.
 	var written, claimed []string
-	idBytes := []byte(r.ID)
 	defer func() {
 		if retErr != nil {
 			// The name claim is released FIRST, as pkg/user's CreateUser
 			// releases its handle claims: secondary indexes go before the
 			// primary record.
-			failures := s.releaseClaims(ctx, claimed, idBytes)
+			failures := s.releaseClaims(ctx, claimed, entry)
 			s.rollbackFailedCreate(ctx, written, r.ID, tenantID, claimToken)
 			// A claim we could not give back outlives this call and refuses
 			// the name; reporting it as an ordinary create failure would
@@ -397,7 +411,7 @@ func (s *kvRoleStore) CreateRole(ctx context.Context, req *CreateRoleRequest) (c
 	// fast refusal: two creates can both pass it, and a plain Put of the name
 	// index would let the later one take the name from the earlier role. The
 	// claim is also the name index itself, so it is not written again below.
-	taken, cerr := s.claimName(ctx, nameKey, idBytes, &claimed)
+	taken, cerr := s.claimName(ctx, nameKey, entry, &claimed)
 	if cerr != nil {
 		return nil, &StoreError{Op: "create", Detail: "claim name index", Err: cerr}
 	}
@@ -430,7 +444,7 @@ func (s *kvRoleStore) CreateRole(ctx context.Context, req *CreateRoleRequest) (c
 	// Write tenant index.
 	tk := tenantIndexKey(tenantID, r.ID)
 	written = append([]string{tk}, written...)
-	if err := s.store.Put(ctx, tk, []byte(r.ID)); err != nil {
+	if err := s.store.Put(ctx, tk, entry); err != nil {
 		return nil, &StoreError{Op: "create", Detail: "put tenant index", Err: err}
 	}
 
@@ -443,7 +457,30 @@ func (s *kvRoleStore) CreateRole(ctx context.Context, req *CreateRoleRequest) (c
 	return r, nil
 }
 
-// claimName claims nameKey for idBytes with PutIfAbsent, reporting
+// indexEntrySeparator stands between the role id and the generation in an
+// index entry.
+const indexEntrySeparator = "\x00"
+
+// newIndexEntry returns an index entry for the role id that no other request
+// writes: the id, the separator and a new UUID as the entry's generation.
+func newIndexEntry(id string) []byte {
+	return []byte(id + indexEntrySeparator + uuid.New().String())
+}
+
+// entryRoleID returns the role id an index entry points to, for an entry with
+// a generation and for one that is the id alone.
+func entryRoleID(entry []byte) string {
+	i := bytes.LastIndex(entry, []byte(indexEntrySeparator))
+	if i < 0 || len(entry)-i-1 != generationLen || uuid.Validate(string(entry[i+1:])) != nil {
+		return string(entry)
+	}
+	return string(entry[:i])
+}
+
+// generationLen is the length of a generation: a UUID in its canonical form.
+const generationLen = 36
+
+// claimName claims nameKey with entry by PutIfAbsent, reporting
 // taken=true when another role already holds the name. It mirrors pkg/user's
 // claimHandle and claimNewHandle, and records the key in claimed on the same
 // terms: when the claim succeeded, and ALSO when its answer was lost ("it may
@@ -453,12 +490,12 @@ func (s *kvRoleStore) CreateRole(ctx context.Context, req *CreateRoleRequest) (c
 // and nothing if it did not, or if another create now holds the name. A
 // refused claim (the name is taken) and a store that cannot claim at all are
 // the failures that are not recorded: neither wrote anything of ours.
-func (s *kvRoleStore) claimName(ctx context.Context, nameKey string, idBytes []byte, claimed *[]string) (taken bool, err error) {
+func (s *kvRoleStore) claimName(ctx context.Context, nameKey string, entry []byte, claimed *[]string) (taken bool, err error) {
 	atomicStore, ok := s.store.(kvstore.AtomicKVStore)
 	if !ok {
 		return false, ErrStoreNotAtomic
 	}
-	stored, err := atomicStore.PutIfAbsent(ctx, nameKey, idBytes)
+	stored, err := atomicStore.PutIfAbsent(ctx, nameKey, entry)
 	if err == nil && !stored {
 		return true, nil
 	}
@@ -466,16 +503,16 @@ func (s *kvRoleStore) claimName(ctx context.Context, nameKey string, idBytes []b
 	return false, err
 }
 
-// releaseClaims gives back the name claims a failed create made, newest
-// first, each with CompareAndDelete against this create's id, and returns
-// every release that failed. It mirrors pkg/user's releaseClaims.
+// releaseClaims gives back the index entries one request wrote or took over,
+// newest first, each with CompareAndDelete against the bytes of entry, and
+// returns every release that failed. It mirrors pkg/user's releaseClaims.
 //
 // The guard is the point. A plain delete would remove the entry of another
 // create that legitimately took the name after this one's claim was
-// abandoned; comparing against our own id makes the release a correct no-op
+// abandoned; comparing against our own entry makes the release a correct no-op
 // in precisely that case, so a release that removed nothing is not a
 // failure. Only a store error means the claim may still be ours.
-func (s *kvRoleStore) releaseClaims(ctx context.Context, keys []string, idBytes []byte) []error {
+func (s *kvRoleStore) releaseClaims(ctx context.Context, keys []string, entry []byte) []error {
 	if len(keys) == 0 {
 		return nil
 	}
@@ -493,7 +530,7 @@ func (s *kvRoleStore) releaseClaims(ctx context.Context, keys []string, idBytes 
 	defer cancel()
 	var failures []error
 	for i := len(keys) - 1; i >= 0; i-- {
-		if _, err := atomicStore.CompareAndDelete(cctx, keys[i], idBytes); err != nil {
+		if _, err := atomicStore.CompareAndDelete(cctx, keys[i], entry); err != nil {
 			failures = append(failures, err)
 		}
 	}
@@ -794,8 +831,8 @@ func (s *kvRoleStore) loadRole(ctx context.Context, id string) (*Role, []byte, e
 		return nil, nil, &RoleNotFoundError{ID: id}
 	}
 
-	var r Role
-	if err := json.Unmarshal(data, &r); err != nil {
+	r, err := unmarshalRole(data)
+	if err != nil {
 		return nil, nil, &StoreError{Op: "get", Detail: "unmarshal", Err: err}
 	}
 	// DERIVED on every read, from the registry as it stands right now — see
@@ -813,7 +850,7 @@ func (s *kvRoleStore) loadRole(ctx context.Context, id string) (*Role, []byte, e
 	if ctxTenant := tenant.FromContext(ctx); !tenantid.IsSystem(ctxTenant) && r.TenantID != ctxTenant {
 		return nil, nil, &RoleNotFoundError{ID: id}
 	}
-	return &r, data, nil
+	return r, data, nil
 }
 
 // GetRoleByName resolves a role name within a tenant via the secondary
@@ -835,15 +872,15 @@ func (s *kvRoleStore) loadRoleByName(ctx context.Context, tenantID, name string)
 		tenantID = tenantid.System
 	}
 
-	idBytes, err := s.store.Get(ctx, nameIndexKey(tenantID, name))
+	entry, err := s.store.Get(ctx, nameIndexKey(tenantID, name))
 	if err != nil {
 		return nil, nil, newStoreError("get_by_name", "index lookup", err)
 	}
-	if idBytes == nil {
+	if entry == nil {
 		return nil, nil, &RoleNotFoundError{ID: tenantID + "/" + name}
 	}
 
-	r, data, err := s.loadRole(ctx, string(idBytes))
+	r, data, err := s.loadRole(ctx, entryRoleID(entry))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -896,8 +933,8 @@ func (s *kvRoleStore) RepairIndexes(ctx context.Context, r *Role) error {
 	if data == nil {
 		return &RoleNotFoundError{ID: r.ID}
 	}
-	var stored Role
-	if err := json.Unmarshal(data, &stored); err != nil {
+	stored, err := unmarshalRole(data)
+	if err != nil {
 		return &StoreError{Op: "repair_indexes", Detail: "unmarshal", Err: err}
 	}
 	if stored.Name != r.Name || stored.TenantID != tenantID {
@@ -917,12 +954,12 @@ func (s *kvRoleStore) RepairIndexes(ctx context.Context, r *Role) error {
 	}
 	err = kvstore.ErrAtomicWriteUnsupported
 	if ok && (s.atomicIdentity || kvstore.HasGuardedBatch(s.store)) {
-		err = s.repairInOneBatch(ctx, guarded, data, &stored)
+		err = s.repairInOneBatch(ctx, guarded, data, stored)
 	}
 	// A store can offer the batch and its engine refuse it; that refusal
 	// wrote nothing, so the single keys follow it.
 	if errors.Is(err, kvstore.ErrAtomicWriteUnsupported) {
-		err = s.repairByKey(ctx, &stored)
+		err = s.repairByKey(ctx, stored)
 	}
 	if err != nil {
 		return err
@@ -943,7 +980,7 @@ func (s *kvRoleStore) repairInOneBatch(ctx context.Context, store kvstore.MultiG
 	if err != nil {
 		return newStoreError("repair_indexes", "name index lookup", err)
 	}
-	if held != nil && !bytes.Equal(held, idBytes) {
+	if held != nil && entryRoleID(held) != r.ID {
 		return &RoleNameExistsError{Name: r.Name, TenantID: r.TenantID}
 	}
 	guards := []kvstore.Guard{{Key: primaryKey(r.ID), Value: data}, {Key: nameKey, Value: held}}
@@ -973,8 +1010,8 @@ func (s *kvRoleStore) repairByKey(ctx context.Context, r *Role) error {
 	if !ok {
 		return ErrStoreNotAtomic
 	}
-	nameKey, idBytes := nameIndexKey(r.TenantID, r.Name), []byte(r.ID)
-	claimed, err := atomicStore.PutIfAbsent(ctx, nameKey, idBytes)
+	nameKey, entry := nameIndexKey(r.TenantID, r.Name), newIndexEntry(r.ID)
+	claimed, err := atomicStore.PutIfAbsent(ctx, nameKey, entry)
 	if err != nil {
 		return &StoreError{Op: "repair_indexes", Detail: "claim name index", Err: err}
 	}
@@ -987,11 +1024,11 @@ func (s *kvRoleStore) repairByKey(ctx context.Context, r *Role) error {
 	if claimed {
 		written = append(written, nameKey)
 	}
-	if err := s.confirmRepair(ctx, r.ID, nameKey, written, idBytes); err != nil {
+	if err := s.confirmRepair(ctx, r, written, entry); err != nil {
 		return err
 	}
 	tenantKey := tenantIndexKey(r.TenantID, r.ID)
-	added, err := atomicStore.PutIfAbsent(ctx, tenantKey, idBytes)
+	added, err := atomicStore.PutIfAbsent(ctx, tenantKey, entry)
 	if err != nil {
 		return &StoreError{Op: "repair_indexes", Detail: "put tenant index", Err: err}
 	}
@@ -1000,22 +1037,23 @@ func (s *kvRoleStore) repairByKey(ctx context.Context, r *Role) error {
 	}
 	// A delete reads the entries after its mark. A record without the mark
 	// here means that a later delete finds both.
-	return s.confirmRepair(ctx, r.ID, nameKey, append(written, tenantKey), idBytes)
+	return s.confirmRepair(ctx, r, append(written, tenantKey), entry)
 }
 
-// confirmRepair returns nil while the record of the role id carries the name
-// that nameKey indexes and is not marked for deletion. Otherwise it gives the
+// confirmRepair returns nil while the record under r's id is still r's, under
+// the name r has, and is not marked for deletion. Otherwise it gives the
 // entries back that the repair wrote, and reports the repair as overtaken.
-func (s *kvRoleStore) confirmRepair(ctx context.Context, id, nameKey string, written []string, idBytes []byte) error {
-	carried, deleting, err := s.recordCarries(ctx, id, nameKey)
+func (s *kvRoleStore) confirmRepair(ctx context.Context, r *Role, written []string, entry []byte) error {
+	stored, err := s.storedRole(ctx, r.ID)
 	if err != nil {
 		return newStoreError("repair_indexes", "primary lookup after the claim", err)
 	}
-	if carried && !deleting {
+	if stored != nil && !stored.Deleting && stored.generation == r.generation &&
+		stored.TenantID == r.TenantID && stored.Name == r.Name {
 		return nil
 	}
 	overtaken := errRepairOvertaken()
-	overtaken.Err = errors.Join(s.releaseClaims(ctx, written, idBytes)...)
+	overtaken.Err = errors.Join(s.releaseClaims(ctx, written, entry)...)
 	return overtaken
 }
 
@@ -1024,27 +1062,13 @@ func errRepairOvertaken() *StoreError {
 	return &StoreError{Op: "repair_indexes", Detail: "primary record changed during the repair"}
 }
 
-// recordCarries reports whether the record of the role id is stored and
-// carries the name that nameKey indexes, and whether it is marked Deleting.
-func (s *kvRoleStore) recordCarries(ctx context.Context, id, nameKey string) (carried, deleting bool, err error) {
-	stored, err := s.storedRole(ctx, id)
-	if err != nil || stored == nil {
-		return false, false, err
-	}
-	return nameIndexKey(stored.TenantID, stored.Name) == nameKey, stored.Deleting, nil
-}
-
 // storedRole reads the record of the role id. It is nil when there is none.
 func (s *kvRoleStore) storedRole(ctx context.Context, id string) (*Role, error) {
 	data, err := s.store.Get(ctx, primaryKey(id))
 	if err != nil || data == nil {
 		return nil, err
 	}
-	stored := &Role{}
-	if err := json.Unmarshal(data, stored); err != nil {
-		return nil, err
-	}
-	return stored, nil
+	return unmarshalRole(data)
 }
 
 // requireNameIndexHeldBy returns nil when nameKey points to r.ID,
@@ -1056,7 +1080,7 @@ func (s *kvRoleStore) requireNameIndexHeldBy(ctx context.Context, nameKey string
 		return newStoreError("repair_indexes", "name index lookup", err)
 	}
 	switch {
-	case bytes.Equal(held, []byte(r.ID)):
+	case held != nil && entryRoleID(held) == r.ID:
 		return nil
 	case held != nil:
 		return &RoleNameExistsError{Name: r.Name, TenantID: tenantID}
@@ -1147,7 +1171,7 @@ func (s *kvRoleStore) updateRoleOnce(ctx context.Context, req *UpdateRoleRequest
 			// This role's own id under the name is another rename of it in
 			// progress, to this name or away from it. Its entry is never
 			// adopted, because that rename may still remove it: look again.
-			return nil, bytes.Equal(held, []byte(existing.ID)), &RoleNameExistsError{Name: req.Name, TenantID: existing.TenantID}
+			return nil, entryRoleID(held) == existing.ID, &RoleNameExistsError{Name: req.Name, TenantID: existing.TenantID}
 		}
 		existing.Name = req.Name
 	}
@@ -1224,9 +1248,9 @@ func (s *kvRoleStore) renameRole(ctx context.Context, base []byte, r *Role, oldN
 // no longer commit, and removes the old entry when that write is made. In
 // every other case the entry stays and is reported.
 func (s *kvRoleStore) putClaimedRename(ctx context.Context, base []byte, r *Role, old kvstore.Guard) (putOutcome, error) {
-	idBytes := []byte(r.ID)
+	entry := newIndexEntry(r.ID)
 	var claimed []string
-	taken, err := s.claimName(ctx, nameIndexKey(r.TenantID, r.Name), idBytes, &claimed)
+	taken, err := s.claimName(ctx, nameIndexKey(r.TenantID, r.Name), entry, &claimed)
 	if err != nil {
 		claimErr := &StoreError{Op: "update", Detail: "claim new name index", Err: err}
 		if len(claimed) == 0 || errors.Is(err, kvstore.ErrNotApplied) {
@@ -1245,7 +1269,7 @@ func (s *kvRoleStore) putClaimedRename(ctx context.Context, base []byte, r *Role
 	case putLost, putFailed:
 		// Proven not written. A claim that cannot be given back refuses the
 		// name to everyone, so it is reported and the write not repeated.
-		if failures := s.releaseClaims(ctx, claimed, idBytes); len(failures) > 0 {
+		if failures := s.releaseClaims(ctx, claimed, entry); len(failures) > 0 {
 			return putFailed, entriesLeft(r, &StoreError{
 				Op:     "update",
 				Detail: "the role was not renamed, and the claim of its new name was not given back",
@@ -1261,37 +1285,27 @@ func (s *kvRoleStore) putClaimedRename(ctx context.Context, base []byte, r *Role
 
 // releaseOldName removes old, the index entry of the name r has just given
 // up, as it was read before the record was written. An entry that pointed to
-// r then is removed on the bytes read, and only after a fresh read of the
-// record shows that the role is stored under another name: see
-// requireNameGivenUp. An entry that was absent then and points to r now is
-// either a repair's or the claim of a later rename back to the name. Every
-// entry that points to r and is not proven to be r's old one stays and is
-// reported. An entry that points to another role is that role's and stays.
+// r then is r's, and is removed only while it holds the bytes read. Every
+// claim has a generation of its own, so an entry claimed since for the same id
+// and name, by a later rename or by a new role, has other bytes and stays.
 //
-// It runs on a store without a guarded batch, where one short window is left:
-// the read of the record and the removal are two steps, and a request claims
-// its name before it writes its record. An entry claimed for the same id and
-// name whose record that read does not show yet has the same bytes as the old
-// one and is removed in its place.
+// An entry that was absent then and points to r now is either a repair's or
+// the claim of a later rename back to the name. It stays and is reported. An
+// entry that points to another role is that role's and stays.
 func (s *kvRoleStore) releaseOldName(ctx context.Context, r *Role, old kvstore.Guard) error {
-	idBytes := []byte(r.ID)
-	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
-	defer cancel()
 	var failures []error
 	switch {
-	case bytes.Equal(old.Value, idBytes):
-		if err := s.requireNameGivenUp(rctx, r.ID, old.Key); err != nil {
-			failures = []error{err}
-		} else {
-			failures = s.releaseClaims(ctx, []string{old.Key}, idBytes)
-		}
 	case old.Value == nil:
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
+		defer cancel()
 		held, err := s.store.Get(rctx, old.Key)
 		if err != nil {
 			failures = []error{err}
-		} else if bytes.Equal(held, idBytes) {
+		} else if held != nil && entryRoleID(held) == r.ID {
 			failures = []error{&StoreError{Op: "update", Detail: "the old name index entry was written during the rename"}}
 		}
+	case entryRoleID(old.Value) == r.ID:
+		failures = s.releaseClaims(ctx, []string{old.Key}, old.Value)
 	}
 	if len(failures) == 0 {
 		return nil
@@ -1301,24 +1315,6 @@ func (s *kvRoleStore) releaseOldName(ctx context.Context, r *Role, old kvstore.G
 		Detail: "the role was renamed, but its old name index entry was not removed",
 		Err:    textOf(errors.Join(failures...)),
 	}, failures...)
-}
-
-// requireNameGivenUp returns nil when the record of the role id is stored and
-// carries another name than the one nameKey indexes. An absent record proves
-// nothing: a create claims the name before it writes the record, and its
-// claim holds the same id.
-func (s *kvRoleStore) requireNameGivenUp(ctx context.Context, id, nameKey string) error {
-	stored, err := s.storedRole(ctx, id)
-	switch {
-	case err != nil:
-		return err
-	case stored == nil:
-		return &StoreError{Op: "update", Detail: "the role record is gone, and the old name index entry may be another request's"}
-	case nameIndexKey(stored.TenantID, stored.Name) == nameKey:
-		return &StoreError{Op: "update", Detail: "the role record carries the old name again"}
-	default:
-		return nil
-	}
 }
 
 // entriesLeft reports a rename of r that ended with cause and left a name
@@ -1345,7 +1341,7 @@ func (s *kvRoleStore) putRenamedRole(ctx context.Context, store kvstore.MultiGua
 	pk, newKey := primaryKey(r.ID), nameIndexKey(r.TenantID, r.Name)
 	guards := []kvstore.Guard{{Key: pk, Value: base}, {Key: newKey}, old}
 	writes := []kvstore.KV{{Key: pk, Value: data}, {Key: newKey, Value: idBytes}}
-	if bytes.Equal(old.Value, idBytes) {
+	if old.Value != nil && entryRoleID(old.Value) == r.ID {
 		writes = append(writes, kvstore.KV{Key: old.Key, Delete: true})
 	}
 
@@ -1554,10 +1550,10 @@ func (s *kvRoleStore) removeMarked(ctx context.Context, r *Role, marked []byte) 
 			return false, err
 		}
 		// The key of the tenant entry holds the role's id. The name entry is
-		// the role's only while its value is that id; another role's stays.
+		// the role's only while it points to that id; another role's stays.
 		var entries []kvstore.Guard
 		for i, g := range guards {
-			if g.Value != nil && (i == 0 || bytes.Equal(g.Value, []byte(r.ID))) {
+			if g.Value != nil && (i == 0 || entryRoleID(g.Value) == r.ID) {
 				entries = append(entries, g)
 			}
 		}
@@ -1592,28 +1588,22 @@ func (s *kvRoleStore) removeMarked(ctx context.Context, r *Role, marked []byte) 
 // record only while it holds marked. The record goes LAST, because a retry
 // keys on it.
 //
-// One short window is left: after the record was read, another delete of the
-// same mark can finish and a create can take the id and the name again. An
-// entry of that new role holds the same bytes and is removed when it is
-// written before this call reaches its key. The new record stays, this call
-// returns tenant.ErrConcurrentUpdate, and RepairIndexes writes the entry
-// again. A store without any conditional write has the same window at each
-// key, the record's included, between its read and its removal.
+// After the record was read, another delete of the same mark can finish and a
+// create can take the id and the name again. Everything that create writes
+// has a generation of its own, the entries and the record, so nothing of the
+// new role is removed, and this call returns tenant.ErrConcurrentUpdate.
 func (s *kvRoleStore) removeMarkedByKey(ctx context.Context, r *Role, marked []byte, entries []kvstore.Guard) (bool, error) {
-	remove := s.removeIfRead
-	if atomicStore, ok := s.store.(kvstore.AtomicKVStore); ok {
-		remove = atomicStore.CompareAndDelete
-	} else if s.quota != nil {
-		// Two deletes of one role could both free its slot.
+	atomicStore, ok := s.store.(kvstore.AtomicKVStore)
+	if !ok {
 		return false, &StoreError{Op: "delete", Detail: "primary", Err: ErrStoreNotAtomic}
 	}
 	for _, e := range entries {
 		// An entry that changed is no longer this role's, and stays.
-		if _, err := remove(ctx, e.Key, e.Value); err != nil {
+		if _, err := atomicStore.CompareAndDelete(ctx, e.Key, e.Value); err != nil {
 			return false, &StoreError{Op: "delete", Detail: "index entry", Err: err}
 		}
 	}
-	removed, err := remove(ctx, primaryKey(r.ID), marked)
+	removed, err := atomicStore.CompareAndDelete(ctx, primaryKey(r.ID), marked)
 	if err != nil {
 		return s.recordRemoved(ctx, r.ID, err)
 	}
@@ -1625,17 +1615,6 @@ func (s *kvRoleStore) removeMarkedByKey(ctx context.Context, r *Role, marked []b
 		err = errDeleteOvertaken(r, 1)
 	}
 	return false, err
-}
-
-// removeIfRead removes key when a read of it returns expected. It is
-// CompareAndDelete in two steps, for a store that has no conditional write.
-func (s *kvRoleStore) removeIfRead(ctx context.Context, key string, expected []byte) (bool, error) {
-	held, err := s.store.Get(ctx, key)
-	if err != nil || held == nil || !bytes.Equal(held, expected) {
-		return false, err
-	}
-	err = s.store.Delete(ctx, key)
-	return err == nil, err
 }
 
 // requireMarked reports whether the record of r is stored, and returns an
@@ -1681,7 +1660,10 @@ func errDeleteOvertaken(r *Role, attempts int) error {
 // markDeleting returns the role id marked Deleting, with the bytes its record
 // then holds. The mark replaces exactly the record that was read, so it never
 // brings back a name that a rename has given up; a record that changed first
-// is read again, at most roleWriteAttempts times.
+// is read again, at most roleWriteAttempts times. A store without a
+// conditional write is refused before anything changes: a delete there could
+// remove what another request has just written. Such a store takes no create
+// and no rename either.
 func (s *kvRoleStore) markDeleting(ctx context.Context, id string) (*Role, []byte, error) {
 	for attempt := 1; ; attempt++ {
 		r, base, err := s.loadRole(ctx, id)
@@ -1694,6 +1676,10 @@ func (s *kvRoleStore) markDeleting(ctx context.Context, id string) (*Role, []byt
 		if s.holders == nil {
 			return nil, nil, &HolderRevokerRequiredError{ID: id}
 		}
+		swap := s.recordSwap()
+		if swap == nil {
+			return nil, nil, &StoreError{Op: "delete", Detail: "mark deleting", Err: ErrStoreNotAtomic}
+		}
 		// The record is written under the key it was read from. Its JSON
 		// replaces invalid UTF-8 in an id, so the decoded id can differ.
 		r.ID = id
@@ -1705,14 +1691,6 @@ func (s *kvRoleStore) markDeleting(ctx context.Context, id string) (*Role, []byt
 		marked, err := marshalRole(r)
 		if err != nil {
 			return nil, nil, &StoreError{Op: "delete", Detail: "marshal deleting mark", Err: err}
-		}
-		swap := s.recordSwap()
-		if swap == nil {
-			// Such a store takes no rename either.
-			if err := s.store.Put(ctx, primaryKey(id), marked); err != nil {
-				return nil, nil, &StoreError{Op: "delete", Detail: "mark deleting", Err: err}
-			}
-			return r, marked, nil
 		}
 		outcome, err := s.replaceRole(ctx, swap, base, r, "delete")
 		if outcome == putCommitted {
@@ -1769,7 +1747,7 @@ func (s *kvRoleStore) ListRoles(ctx context.Context, req *ListRolesRequest) (*Li
 	prefix := keyPrefixTenant + tenantID + "/"
 	var roleIDs []string
 	err := s.store.Scan(ctx, prefix, func(_ string, value []byte) error {
-		roleIDs = append(roleIDs, string(value))
+		roleIDs = append(roleIDs, entryRoleID(value))
 		return nil
 	})
 	if err != nil {
@@ -2237,9 +2215,27 @@ func validatePermissions(perms []permission.Permission) error {
 // snapshot of one build's registry into the record, and the next build would
 // then read stale drift back out as if it were stored grant data.
 func marshalRole(r *Role) ([]byte, error) {
-	stored := *r
+	stored := roleRecord{Role: *r, Generation: r.generation}
 	stored.RetiredPermissions = nil
 	return json.Marshal(&stored)
+}
+
+// unmarshalRole reads a role from its stored record.
+func unmarshalRole(data []byte) (*Role, error) {
+	var stored roleRecord
+	if err := json.Unmarshal(data, &stored); err != nil {
+		return nil, err
+	}
+	r := stored.Role
+	r.generation = stored.Generation
+	return &r, nil
+}
+
+// roleRecord is the stored form of a role: the role and its generation, which
+// makes the records of two roles with one id differ in every case.
+type roleRecord struct {
+	Role
+	Generation string `json:"generation,omitempty"`
 }
 
 // primaryKey builds the primary record key for a role ID.

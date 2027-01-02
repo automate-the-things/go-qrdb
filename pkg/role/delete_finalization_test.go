@@ -16,6 +16,8 @@ package role
 import (
 	"context"
 	"errors"
+	"fmt"
+	"maps"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
@@ -51,31 +53,60 @@ func (f *renameFixture) set(t *testing.T, key, value string) {
 	}
 }
 
-// requireValue asserts what the store holds under key.
+// requireValue asserts what the store holds under key, for an index entry the
+// role id it points to.
 func (f *renameFixture) requireValue(t *testing.T, key, want string) {
 	t.Helper()
-	if v, err := f.kv.memKVStore.Get(context.Background(), key); err != nil || string(v) != want {
+	if v, err := f.kv.memKVStore.Get(context.Background(), key); err != nil || entryRoleID(v) != want {
 		t.Errorf("Get(%q) = %q, %v, want %q", key, v, err, want)
 	}
 }
 
 // Another delete of the same mark finishes and a create takes the id and the
-// name again, just before this delete removes the role. The new role stays
-// whole: on a store without the batch the entries are already gone by then.
+// name again, after this delete has read the entries and the marked record.
+// Whichever removal comes next, the new role stays whole.
 func TestDeleteRole_IDUsedAgainBeforeTheRemoval(t *testing.T) {
 	ctx := context.Background()
-	for _, noBatch := range []bool{false, true} {
-		f := newRenameFixture(t, noBatch, WithHolderRevoker(noHolders{}))
-		f.beforeRemoval(primaryKey(f.role.ID), func() {
-			if err := errors.Join(f.deleter(t).DeleteRole(ctx, f.role.ID), f.reuse()); err != nil {
-				t.Errorf("noBatch=%t: delete and create: %v", noBatch, err)
-			}
-		})
-		if err := f.svc.DeleteRole(ctx, f.role.ID); !errors.Is(err, tenant.ErrConcurrentUpdate) {
-			t.Errorf("noBatch=%t: DeleteRole = %v, want tenant.ErrConcurrentUpdate", noBatch, err)
+	refuse := func(context.Context, func() (bool, error)) (bool, error) {
+		return false, &kvstore.GuardedBatchUnsupportedError{Err: errInjectedWrite}
+	}
+	for name, tc := range map[string]struct {
+		noBatch bool
+		refuse  bool
+	}{
+		"guarded batch":            {},
+		"single-key writes":        {noBatch: true},
+		"engine refuses the batch": {refuse: true},
+	} {
+		for i, step := range []string{"tenant entry", "name entry", "record"} {
+			t.Run(name+"/"+step, func(t *testing.T) {
+				f := newRenameFixture(t, tc.noBatch, WithHolderRevoker(noHolders{}))
+				reused := 0
+				f.beforeRemoval([]string{
+					tenantIndexKey("acme", f.role.ID), nameIndexKey("acme", "a"), primaryKey(f.role.ID),
+				}[i], func() {
+					reused++
+					if err := errors.Join(f.deleter(t).DeleteRole(ctx, f.role.ID), f.reuse()); err != nil {
+						t.Errorf("delete and create: %v", err)
+					}
+				})
+				if tc.refuse {
+					f.kv.batch = refuse
+				}
+				if err := f.svc.DeleteRole(ctx, f.role.ID); !errors.Is(err, tenant.ErrConcurrentUpdate) {
+					t.Errorf("DeleteRole = %v, want tenant.ErrConcurrentUpdate", err)
+				}
+				if reused != 1 {
+					t.Fatalf("the id was used again %d times, want once", reused)
+				}
+				requireNames(t, f.svc, f.role.ID, "a", "b")
+				f.requireValue(t, tenantIndexKey("acme", f.role.ID), f.role.ID)
+				list, err := f.svc.ListRoles(ctx, &ListRolesRequest{TenantID: "acme"})
+				if err != nil || len(list.Roles) != 1 || list.Roles[0].ID != f.role.ID || list.Roles[0].Deleting {
+					t.Errorf("ListRoles = %+v, %v, want the new role", list, err)
+				}
+			})
 		}
-		requireNames(t, f.svc, f.role.ID, "a", "b")
-		f.requireValue(t, tenantIndexKey("acme", f.role.ID), f.role.ID)
 	}
 }
 
@@ -141,32 +172,65 @@ func TestDeleteRole_EngineWithoutTheBatch(t *testing.T) {
 	f.requireGone(t)
 }
 
-// A store without any conditional write removes a key only after a read of it
-// returned the expected bytes.
+// A store that has no conditional write, or whose only one is a batch its
+// engine refuses, deletes no role: nothing there keeps a removal from taking
+// what another request has just written. Nothing changes.
 func TestDeleteRole_StoreWithoutConditionalWrites(t *testing.T) {
 	ctx := context.Background()
-	f := newRenameFixture(t, true)
-	plain, err := NewStore(nonAtomicKVStore{KVStore: f.kv}, WithHolderRevoker(noHolders{}))
-	if err != nil {
-		t.Fatalf("NewStore: %v", err)
+	for name, tc := range map[string]struct {
+		store func(*renameStore) kvstore.KVStore
+		want  error
+	}{
+		"no conditional write": {
+			store: func(kv *renameStore) kvstore.KVStore { return nonAtomicKVStore{KVStore: kv} },
+			want:  ErrStoreNotAtomic,
+		},
+		"engine refuses the only one": {
+			store: func(kv *renameStore) kvstore.KVStore { return &batchOnlyStore{KVStore: kv, batch: kv} },
+			want:  kvstore.ErrAtomicWriteUnsupported,
+		},
+	} {
+		for _, marked := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/marked=%t", name, marked), func(t *testing.T) {
+				f := newRenameFixture(t, false)
+				if marked {
+					f.mark(t)
+				}
+				before := f.records(t)
+				f.kv.batch = func(context.Context, func() (bool, error)) (bool, error) {
+					return false, &kvstore.GuardedBatchUnsupportedError{Err: errInjectedWrite}
+				}
+				svc, err := NewStore(tc.store(f.kv), WithHolderRevoker(noHolders{}))
+				if err != nil {
+					t.Fatalf("NewStore: %v", err)
+				}
+				want := tc.want
+				if marked {
+					want = ErrStoreNotAtomic
+				}
+				if err := svc.DeleteRole(ctx, f.role.ID); !errors.Is(err, want) {
+					t.Errorf("DeleteRole = %v, want %v", err, want)
+				}
+				if after := f.records(t); !maps.Equal(after, before) {
+					t.Errorf("the refused delete changed the store: %q, want %q", after, before)
+				}
+			})
+		}
 	}
-	f.beforeRemoval(tenantIndexKey("acme", f.role.ID), func() {
-		f.set(t, primaryKey(f.role.ID), "changed")
-	})
-	if err := plain.DeleteRole(ctx, f.role.ID); !errors.Is(err, tenant.ErrConcurrentUpdate) {
-		t.Errorf("DeleteRole = %v, want tenant.ErrConcurrentUpdate", err)
-	}
-	f.requireValue(t, primaryKey(f.role.ID), "changed")
+}
 
-	g := newRenameFixture(t, true)
-	plain, err = NewStore(nonAtomicKVStore{KVStore: g.kv}, WithHolderRevoker(noHolders{}))
-	if err != nil {
-		t.Fatalf("NewStore: %v", err)
+// records is what the store holds under the keys of the fixture's role.
+func (f *renameFixture) records(t *testing.T) map[string]string {
+	t.Helper()
+	held := map[string]string{}
+	for _, key := range []string{primaryKey(f.role.ID), nameIndexKey("acme", "a"), tenantIndexKey("acme", f.role.ID)} {
+		v, err := f.kv.memKVStore.Get(context.Background(), key)
+		if err != nil {
+			t.Fatalf("Get(%q): %v", key, err)
+		}
+		held[key] = string(v)
 	}
-	if err := plain.DeleteRole(ctx, g.role.ID); err != nil {
-		t.Errorf("DeleteRole: %v", err)
-	}
-	g.requireGone(t)
+	return held
 }
 
 // What the batch of a metered delete answers decides whether the role is gone
