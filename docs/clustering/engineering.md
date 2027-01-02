@@ -106,6 +106,33 @@ cannot be written after a committed add is logged and does not fail the add:
 committed membership answers first from then on. See
 [architecture.md](architecture.md#the-join-ledger).
 
+The [node-to-node service](architecture.md#the-node-to-node-service) is
+`internal/nodeintro`: `Service` answers, `Client` asks, and `Waiter` repeats a
+waiting node's introduction. Both composers, `qrdbd` and `sdk/go/node`, build it
+through `lifecycle.NodeServiceOptions` and `lifecycle.IntroduceWaitingNode`.
+
+- The routes are on the REST listener's pre-authentication allowlist
+  (`internal/publicpath`), so the handlers authorize the caller themselves
+  before they read a body: a certificate that chains to the cluster CA, carries
+  a node SPIFFE ID of the trust domain and is not revoked. Without a cluster CA
+  or a replica number the routes are not registered.
+- The revocations come from the authentication middleware's checker. A node with
+  authentication disabled reads them from its certificate store on every request.
+  A node with neither, which is one with authentication and the seal both
+  disabled, does not register the routes and logs why.
+- The waiting node checks the member the same way: the server certificate must
+  chain to the cluster CA, match the host name and carry a node SPIFFE ID of the
+  trust domain that the node's own certificate names. A member whose REST
+  listener serves another certificate gets no introduction.
+- The identity compared with the join ledger is always the certificate's. The
+  request body is what the node says of itself, and proves nothing.
+- The advertisement goes through `joinadvertise.Advertiser.AdvertiseJoiner`, as
+  the one an enrolment publishes does. A second call renews it.
+- The waiter stops when the node's host knows a leader of the system shard, and
+  before the node publishes its own advertisement.
+- A request names the wire versions it speaks in `X-Qrdb-Node-Wire`. Without
+  one in common it is refused with 426.
+
 Every add then goes through go-quicraft's `*WithIdentity` API
 (`raftadmin.Host.RequestAddNodeWithIdentity`, `RequestAddObserverWithIdentity`);
 the identity-less forms are not called. The dedicated-shard

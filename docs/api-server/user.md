@@ -170,7 +170,9 @@ Everything else needs a certificate. The cluster key routes
 (`/v1/cluster/nodekey`, `/v1/cluster/keydelivery`) take no user credential and
 run their own checks. `/v1/cluster/nodekey` serves joining nodes.
 `/v1/cluster/keydelivery` answers 401 unless the TLS connection carries a node
-certificate issued by the cluster CA, then applies the placement check.
+certificate issued by the cluster CA, then applies the placement check. The
+node-to-node routes (`/v1/cluster/formation`, `/v1/cluster/introduction`) also
+answer 401 without such a certificate.
 
 `qrdb admin health` works with no certificate and no token on every transport
 — REST, gRPC, QUIC, MCP and Unix — and prints the node's status. Any other
