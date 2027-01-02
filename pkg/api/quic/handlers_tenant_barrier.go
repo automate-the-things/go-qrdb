@@ -306,8 +306,8 @@ func (s *Server) handleTenantBarrierInit(ctx context.Context, payload []byte) ([
 
 // handleTenantBarrierUnseal unseals the per-tenant barrier with the credential
 // the caller supplies. Whether one is needed is the service's decision: a
-// barrier with a key reference takes none and refuses one, any other barrier
-// refuses an empty one.
+// barrier with a key reference takes none and refuses one, one with the strategy
+// none needs none, and any other barrier refuses an empty one.
 func (s *Server) handleTenantBarrierUnseal(ctx context.Context, payload []byte) ([]byte, error) {
 	if s.tenantSvc == nil {
 		return nil, &ServiceNotConfiguredError{Service: "tenant"}

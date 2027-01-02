@@ -642,6 +642,8 @@ func TestApplyUnseal_RecordReadAgainUnderTheLock(t *testing.T) {
 	require.ErrorIs(t, f.svc.applyUnseal(ctx, "acme", req), errStaysSealed)
 	req.release()
 	require.ErrorIs(t, req.checkUnsealKey(false), errStaysSealed)
+	req.keyless = true
+	require.ErrorIs(t, req.checkUnsealKey(false), errStaysSealed, "a barrier with no key was opened with no call")
 }
 
 // An open barrier with no owner-seal record is left open by the check that

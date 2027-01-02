@@ -27,6 +27,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/holderwire"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
+	"github.com/jeremyhahn/go-qrdb/pkg/enrollpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/initproof"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
@@ -489,16 +490,24 @@ func (s *Server) handleTenantByID(w http.ResponseWriter, r *http.Request) {
 			s.handleGetTenantRegistration(w, r, id)
 			return
 		}
+		if id, found := strings.CutSuffix(suffix, "/enrollment"); found && id != "" {
+			s.handleGetTenantEnrollment(w, r, id)
+			return
+		}
 		if id, found := strings.CutSuffix(suffix, "/placement-policy"); found && id != "" {
 			s.handleGetTenantPlacementPolicy(w, r, id)
 			return
 		}
 	}
 
-	// PUT /v1/tenants/{id}/registration.
+	// PUT sub-paths: /registration, /enrollment, /placement-policy.
 	if r.Method == http.MethodPut {
 		if id, found := strings.CutSuffix(suffix, "/registration"); found && id != "" {
 			s.handleSetTenantRegistration(w, r, id)
+			return
+		}
+		if id, found := strings.CutSuffix(suffix, "/enrollment"); found && id != "" {
+			s.handleSetTenantEnrollment(w, r, id)
 			return
 		}
 		if id, found := strings.CutSuffix(suffix, "/placement-policy"); found && id != "" {
@@ -842,6 +851,67 @@ func (s *Server) handleGetTenantRegistration(w http.ResponseWriter, r *http.Requ
 	writeJSON(w, tenant.DescribeRegistration(info, service.RegistrationNodeDefault(s.registration)))
 }
 
+// setTenantEnrollmentRequest is the JSON payload for
+// PUT /v1/tenants/{id}/enrollment. A setting left out stays as it is.
+type setTenantEnrollmentRequest struct {
+	EKRequired *bool `json:"ek_required"`
+}
+
+// handleSetTenantEnrollment handles PUT /v1/tenants/{id}/enrollment -- changes
+// the enrollment settings the body names and answers the record as stored
+// (tenants:set_enrollment on the target).
+func (s *Server) handleSetTenantEnrollment(w http.ResponseWriter, r *http.Request, id string) {
+	if s.enrollment == nil {
+		writeErrorJSON(w, http.StatusNotImplemented, &ServiceNotImplementedError{Service: "tenant enrollment"})
+		return
+	}
+	var req setTenantEnrollmentRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, &ReadBodyError{Err: err})
+		return
+	}
+	ctx := r.Context()
+	if !s.authorizeTenantTarget(ctx, w, id, permission.TenantsSetEnrollment) {
+		return
+	}
+	if req.EKRequired == nil {
+		writeErrorJSON(w, mapHTTPError(enrollpolicy.ErrNoSetting), enrollpolicy.ErrNoSetting)
+		return
+	}
+	cur, err := s.enrollment.SetEKRequired(ctx, id, *req.EKRequired)
+	if err != nil {
+		writeErrorJSON(w, mapHTTPError(err), err)
+		return
+	}
+	writeJSON(w, cur)
+}
+
+// handleGetTenantEnrollment handles GET /v1/tenants/{id}/enrollment -- the
+// tenant's enrollment settings (tenants:read on the target).
+func (s *Server) handleGetTenantEnrollment(w http.ResponseWriter, r *http.Request, id string) {
+	if s.enrollment == nil {
+		writeErrorJSON(w, http.StatusNotImplemented, &ServiceNotImplementedError{Service: "tenant enrollment"})
+		return
+	}
+	ctx := r.Context()
+	if !s.authorizeTenantTarget(ctx, w, id, permission.TenantsRead) {
+		return
+	}
+	// Another tenant's settings are a record of its IAM store, as its users
+	// are: a strict tenant's are not read from outside it.
+	ctx, cerr := s.authMW.AuthorizeCrossTenantRead(ctx, id, permission.TenantsRead)
+	if cerr != nil {
+		writeAuthzErrorJSON(w, cerr)
+		return
+	}
+	cur, err := s.enrollment.Get(ctx, id)
+	if err != nil {
+		writeErrorJSON(w, mapHTTPError(err), err)
+		return
+	}
+	writeJSON(w, cur)
+}
+
 // authorizeTenantBarrierOp enforces the tenant-scoped authorization gate for
 // a per-tenant barrier operation against the TRUE target tenant carried in
 // the URL {id} (not the identity's own tenant). It delegates to the auth
@@ -1035,8 +1105,8 @@ func tenantBarrierInitBody(result *tenant.TenantBarrierInitResult) map[string]an
 // handleTenantBarrierUnseal handles POST /v1/tenants/{id}/barrier/unseal --
 // unseals the per-tenant barrier with the credential in the body. Whether one is
 // needed is the service's decision: a barrier with a key reference takes none
-// and refuses one, any other barrier refuses an empty one. Returns 204 No
-// Content on success.
+// and refuses one, one with the strategy none needs none, and any other barrier
+// refuses an empty one. Returns 204 No Content on success.
 func (s *Server) handleTenantBarrierUnseal(w http.ResponseWriter, r *http.Request, id string) {
 	// The body is optional: a barrier with a key reference takes no key.
 	var req tenantBarrierUnsealRequest

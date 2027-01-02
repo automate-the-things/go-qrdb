@@ -97,7 +97,7 @@ func (e *FactorVerificationError) Error() string {
 
 // InvalidBearerError is returned by LoginClient.ResolveIdentity and
 // SessionClient.ResolveIdentity when the bearer is unknown, expired,
-// or revoked.
+// or revoked, and by LoginClient.Refresh when the refresh token is.
 type InvalidBearerError struct {
 	// Reason describes the failure mode (e.g. "expired", "revoked",
 	// "not found"). Empty for unknown bearers.

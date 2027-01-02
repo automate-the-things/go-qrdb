@@ -21,7 +21,9 @@ import (
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
 )
 
@@ -30,6 +32,20 @@ import (
 // queries that the bare quicraft.Host does not provide.
 type hostAdapter struct {
 	*quicraft.Host
+	// ledger records each data feature in the data directory before the
+	// feature's first write; nil records nothing. The host has no transport,
+	// so its groups hold only this process and need no feature gate.
+	ledger *featuregate.DataLedger
+}
+
+// RecordDataFeature commits the data feature f to the data directory's
+// activation ledger and returns once the record is durable, or the error that
+// refuses the write (featuregate.DataLedger.Record).
+func (a *hostAdapter) RecordDataFeature(_ uint64, f feature.Feature) error {
+	if a.ledger == nil {
+		return nil
+	}
+	return a.ledger.Record(f)
 }
 
 // ProposeWithMode proposes a write with the specified durability guarantee.

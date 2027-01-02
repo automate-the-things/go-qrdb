@@ -49,6 +49,7 @@ func newTenantCmd() *cobra.Command {
 		newTenantUpdateQuotasCmd(),
 		newTenantSetEntitlementCmd(),
 		newTenantRegistrationCmd(),
+		newTenantEnrollmentCmd(),
 		newTenantPlacementCmd(),
 		newTenantDeleteCmd(),
 		newTenantListDeletedCmd(),
@@ -784,11 +785,12 @@ A barrier whose owner names a key reference takes no --key: the node asks its
 key provider, and refuses a key sent with the unseal. The node unseals such a
 barrier by itself after a restart, unless its owner sealed it; this command is
 how the owner opens it again. A shamir barrier is unsealed by its holders with
-'tenant barrier-quorum submit'. Every other barrier needs --key.`,
+'tenant barrier-quorum submit'. A barrier with the strategy none has no key and
+needs no --key. Every other barrier needs one.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			// No key is what a barrier with a key reference takes; the
-			// node answers for every other one.
+			// No key is what a barrier with a key reference, or with the
+			// strategy none, takes; the node answers for every other one.
 			decoded, err := base64.StdEncoding.DecodeString(keyFlag)
 			if err != nil {
 				return &Base64DecodeError{Field: "key", Err: err}
