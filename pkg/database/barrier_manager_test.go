@@ -49,6 +49,10 @@ func newTestSystemBarrier(t *testing.T) *seal.StorageBarrier {
 	if err != nil {
 		t.Fatalf("NewBarrier (system): %v", err)
 	}
+	// Open, as a serving node's is: it holds the owner-seal records.
+	if err := b.Initialize(context.Background(), seal.Credentials{}); err != nil {
+		t.Fatalf("Initialize (system): %v", err)
+	}
 	return b
 }
 

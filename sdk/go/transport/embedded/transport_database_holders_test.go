@@ -18,6 +18,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/dbholdertest"
 )
@@ -29,6 +30,14 @@ import (
 func TestEmbedded_DatabaseHolders(t *testing.T) {
 	fx := dbholdertest.NewFixture(t)
 	dbholdertest.Run(t, newExtTransport(t, WithDatabaseService(fx.Service)), fx, dbholdertest.ClaimInProcess)
+}
+
+// TestEmbedded_DatabaseKeyProvider runs the suite of a database whose key a
+// key provider releases through the embedded transport.
+func TestEmbedded_DatabaseKeyProvider(t *testing.T) {
+	dbholdertest.RunKeyProvider(t, 0, func(t *testing.T, svc service.DatabaseServicer) transport.DatabaseClient {
+		return newExtTransport(t, WithDatabaseService(svc))
+	})
 }
 
 // TestEmbedded_DatabaseHolders_Unconfigured verifies a transport without a

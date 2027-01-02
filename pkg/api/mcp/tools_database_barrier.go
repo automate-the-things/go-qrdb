@@ -52,7 +52,8 @@ func handleDatabaseSeal(dbSvc service.DatabaseServicer) mcpserver.ToolHandlerFun
 // toolDatabaseUnseal defines the qrdb_database_unseal tool schema.
 func toolDatabaseUnseal() mcp.Tool {
 	return mcp.NewTool("qrdb_database_unseal",
-		mcp.WithDescription("Unseal the encryption barrier for a database using the provided secret."),
+		mcp.WithDescription("Unseal the encryption barrier for a database using the provided secret. "+
+			"A barrier that names a key reference takes no secret: leave it out, and its key provider is asked for the key."),
 		mcp.WithString("name",
 			mcp.Required(),
 			mcp.Description("The database name."),
@@ -88,7 +89,7 @@ func handleDatabaseUnseal(dbSvc service.DatabaseServicer) mcpserver.ToolHandlerF
 // toolDatabaseBarrierStatus defines the qrdb_database_barrier_status tool schema.
 func toolDatabaseBarrierStatus() mcp.Tool {
 	return mcp.NewTool("qrdb_database_barrier_status",
-		mcp.WithDescription("Return the encryption-barrier status (sealed state and strategy) for a database."),
+		mcp.WithDescription("Return the encryption-barrier status (sealed state, strategy, and how the last request to its key provider ended) for a database."),
 		mcp.WithString("name",
 			mcp.Required(),
 			mcp.Description("The database name."),

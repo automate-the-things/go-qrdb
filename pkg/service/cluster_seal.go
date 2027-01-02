@@ -196,6 +196,10 @@ type DatabaseBarrierStatusInfo struct {
 	*seal.BarrierStatus
 	// ClusterSeal is the database barrier's cluster seal state. Never nil.
 	ClusterSeal *clusterseal.Report `json:"cluster_seal"`
+	// KeyProvider is how this node's last request to the barrier key provider
+	// ended, for a barrier whose owner named a key reference
+	// (database.BarrierStatus). It never carries the provider's reason.
+	KeyProvider *tenant.BarrierKeyProviderStatus `json:"key_provider,omitempty"`
 }
 
 // WithDatabaseClusterSealer makes a database seal reach every node once the

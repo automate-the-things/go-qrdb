@@ -24,8 +24,9 @@ There is no `--engine` flag; passing one is an unknown-flag error. Every databas
 | `--replicas` | int | unset (server applies `1`) | replication factor — **raft backend only** |
 | `--state-storage` | string | unset (node `database_defaults`) | `pebble \| file \| memory` — the Raft group state's store; create records the resolved value |
 | `--barrier-enabled` | bool | false | enable a per-database encryption barrier (**non-raft `--data-dir` database, system tenant only**) |
-| `--barrier-strategy` | string | `passphrase` | `passphrase \| shamir`; `shamir` splits the root key to the database's enrolled share holders (see [Share-holder verbs](#share-holder-verbs-shamir-database-barrier)) instead of taking a passphrase |
+| `--barrier-strategy` | string | `passphrase` | `passphrase \| shamir`, or a strategy the node's key provider honors; `shamir` splits the root key to the database's enrolled share holders (see [Share-holder verbs](#share-holder-verbs-shamir-database-barrier)) instead of taking a passphrase |
 | `--barrier-passphrase` | string | — | passphrase, when strategy is `passphrase` |
+| `--barrier-key-ref` | string | — | the strategy's reference to the database's key, when a key provider releases it; enables the barrier, which takes no passphrase |
 | `--barrier-shamir-threshold` | int | — | quorum threshold, when strategy is `shamir` |
 | `--barrier-shamir-total` | int | — | total share count, when strategy is `shamir` |
 | `--etcd` | bool | false | enable the etcd wire protocol |
@@ -38,6 +39,8 @@ qrdb database create app
 qrdb database create billing --backend raft --replicas 3 --cluster-mode distributed
 qrdb database create secure --data-dir <install-dir>/secure \
      --barrier-enabled --barrier-strategy passphrase --barrier-passphrase "$PASSPHRASE"
+qrdb database create guarded --data-dir <install-dir>/guarded \
+     --barrier-strategy tpm2 --barrier-key-ref "$KEY_REF"
 qrdb database create k8s --backend raft --etcd --etcd-listen-addr :2379
 ```
 
@@ -144,17 +147,22 @@ qrdb database scale billing --replicas 5
 
 ### `qrdb database barrier-status <name>`
 
-Show the database's encryption-barrier status. No flags.
+Show the database's encryption-barrier status. No flags. For a barrier with a
+key reference it also prints this node's last attempt at the key provider:
+`key_provider` (`released`, `refused`, `unavailable` or
+`owner-seal-unreadable`), `custody` and `attempted_at`.
 
 ### `qrdb database seal <name>`
 
 Seal the database's barrier. Data becomes unreadable until unsealed. No flags.
+The seal is recorded: across every restart, only an authorized unseal opens the
+barrier again.
 
 ### `qrdb database unseal <name>`
 
 | Flag | Type | Required |
 |---|---|---|
-| `--secret` | string | no — unseal secret for the database barrier; the CLI does not enforce it and sends an empty secret to the server as is |
+| `--secret` | string | no — unseal secret for the database barrier; the CLI does not enforce it and sends an empty secret to the server as is. Leave it out for a barrier with a key reference: the node asks the key provider, and refuses a secret |
 
 ```bash
 qrdb database barrier-status secure

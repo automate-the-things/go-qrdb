@@ -779,11 +779,17 @@ func newTenantBarrierUnsealCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "barrier-unseal",
 		Short: "Unseal the per-tenant cryptographic barrier",
-		Args:  cobra.NoArgs,
+		Long: `Unseal the per-tenant cryptographic barrier.
+
+A barrier whose owner names a key reference takes no --key: the node asks its
+key provider, and refuses a key sent with the unseal. The node unseals such a
+barrier by itself after a restart, unless its owner sealed it; this command is
+how the owner opens it again. A shamir barrier is unsealed by its holders with
+'tenant barrier-quorum submit'. Every other barrier needs --key.`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if keyFlag == "" {
-				return &TenantUnsealInputError{}
-			}
+			// No key is what a barrier with a key reference takes; the
+			// node answers for every other one.
 			decoded, err := base64.StdEncoding.DecodeString(keyFlag)
 			if err != nil {
 				return &Base64DecodeError{Field: "key", Err: err}
@@ -802,7 +808,7 @@ func newTenantBarrierUnsealCmd() *cobra.Command {
 
 	cmd.Flags().StringVar(&tenantID, "id", "", "Tenant ID")
 	_ = cmd.MarkFlagRequired("id")
-	cmd.Flags().StringVar(&keyFlag, "key", "", "Base64-encoded barrier credential")
+	cmd.Flags().StringVar(&keyFlag, "key", "", "Base64-encoded barrier credential; none for a barrier with a key reference")
 
 	return cmd
 }
@@ -896,17 +902,24 @@ func printTenantBarrierStatus(status *transport.TenantBarrierStatusResponse) err
 		for _, n := range status.Nodes {
 			_, _ = fmt.Fprintf(outputWriter, "Node:        %s\n", n.Node)
 		}
-		if kp := status.KeyProvider; kp != nil {
-			_, _ = fmt.Fprintf(outputWriter, "Provider:    %s\n", kp.Outcome)
-			if kp.Custody != "" {
-				_, _ = fmt.Fprintf(outputWriter, "Custody:     %s\n", kp.Custody)
-			}
-			if !kp.AttemptedAt.IsZero() {
-				_, _ = fmt.Fprintf(outputWriter, "Attempted:   %s\n", kp.AttemptedAt.UTC().Format(time.RFC3339))
-			}
-		}
+		printKeyProvider(status.KeyProvider, "Provider:    ", "Custody:     ", "Attempted:   ")
 		printClusterSeal(status.ClusterSeal)
 		return nil
+	}
+}
+
+// printKeyProvider writes how the last request to a barrier's key provider
+// ended, each line under its label; nothing when none was made.
+func printKeyProvider(kp *transport.TenantBarrierKeyProvider, outcome, custody, attempted string) {
+	if kp == nil {
+		return
+	}
+	_, _ = fmt.Fprintf(outputWriter, "%s%s\n", outcome, kp.Outcome)
+	if kp.Custody != "" {
+		_, _ = fmt.Fprintf(outputWriter, "%s%s\n", custody, kp.Custody)
+	}
+	if !kp.AttemptedAt.IsZero() {
+		_, _ = fmt.Fprintf(outputWriter, "%s%s\n", attempted, kp.AttemptedAt.UTC().Format(time.RFC3339))
 	}
 }
 

@@ -338,6 +338,14 @@ type DatabaseBarrierConfig struct {
 	Mode           string `yaml:"mode"           json:"mode,omitempty"`           // "passphrase", "shamir", or a strategy a composer registered (WithBarrierStrategyRegistry)
 	SharesRequired int    `yaml:"sharesRequired" json:"sharesRequired,omitempty"` // shamir threshold
 	SharesTotal    int    `yaml:"sharesTotal"    json:"sharesTotal,omitempty"`    // shamir total shares
+
+	// KeyRef names, for the node's barrier key provider, the key or release
+	// policy that seals each node's own key for this barrier; it is an
+	// identifier, never key material. The node then opens the barrier by
+	// itself and no caller supplies a key. Mode must name a strategy that
+	// honors one: a built-in strategy is refused with
+	// *seal.KeyRefNotHonoredError. It cannot be changed after the create.
+	KeyRef string `yaml:"keyRef" json:"keyRef,omitempty"`
 }
 
 // MaxShamirShares is the most shares a database barrier's key can be split

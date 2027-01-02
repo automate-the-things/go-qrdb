@@ -40,9 +40,6 @@ func newNodeSealDatabases(t *testing.T) *nodeSealDatabases {
 	ca, _ := ceremonytest.NewCA(t, "Database Holder CA")
 	bm := holderBarrierManager(t, ca)
 	system := bm.registry.SystemBarrier()
-	if err := system.Initialize(ctx, testCreds()); err != nil {
-		t.Fatalf("system Initialize: %v", err)
-	}
 	mgr := newCatalogManager(nil, t.TempDir(), WithBarrierManager(bm))
 	t.Cleanup(func() { _ = mgr.Close() })
 

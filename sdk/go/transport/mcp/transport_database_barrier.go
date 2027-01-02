@@ -56,7 +56,8 @@ func (t *Transport) DatabaseBarrierStatus(ctx context.Context, name string) (*tr
 		Strategy       string
 		HardwareBacked bool
 		InitializedAt  time.Time
-		ClusterSeal    *transport.ClusterSeal `json:"cluster_seal"`
+		ClusterSeal    *transport.ClusterSeal              `json:"cluster_seal"`
+		KeyProvider    *transport.TenantBarrierKeyProvider `json:"key_provider"`
 	}
 	if jsonErr := json.Unmarshal([]byte(text), &wire); jsonErr != nil {
 		return nil, &transport.RequestError{Method: "DatabaseBarrierStatus", Err: &jsonDecodeError{Err: jsonErr}}
@@ -67,5 +68,6 @@ func (t *Transport) DatabaseBarrierStatus(ctx context.Context, name string) (*tr
 		HardwareBacked: wire.HardwareBacked,
 		InitializedAt:  wire.InitializedAt,
 		ClusterSeal:    wire.ClusterSeal,
+		KeyProvider:    wire.KeyProvider,
 	}, nil
 }

@@ -62,6 +62,7 @@ func (t *Transport) CreateDatabase(ctx context.Context, req transport.CreateData
 			SharesRequired: int32(req.Barrier.SharesRequired),
 			SharesTotal:    int32(req.Barrier.SharesTotal),
 			Secret:         req.Barrier.Secret,
+			KeyRef:         req.Barrier.KeyRef,
 		}
 	}
 
@@ -218,6 +219,7 @@ func (t *Transport) UpdateDatabaseBarrier(ctx context.Context, req transport.Upd
 			Mode:           req.Barrier.Mode,
 			SharesRequired: int32(req.Barrier.SharesRequired),
 			SharesTotal:    int32(req.Barrier.SharesTotal),
+			KeyRef:         req.Barrier.KeyRef,
 		}
 	}
 

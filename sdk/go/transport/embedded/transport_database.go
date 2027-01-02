@@ -406,6 +406,7 @@ func fromTransportBarrierConfig(bc *transport.DatabaseBarrierConfig) *database.D
 		Mode:           bc.Mode,
 		SharesRequired: bc.SharesRequired,
 		SharesTotal:    bc.SharesTotal,
+		KeyRef:         bc.KeyRef,
 	}
 }
 

@@ -111,6 +111,7 @@ type barrierConfigRequest struct {
 	Mode           string `json:"mode,omitempty"`
 	SharesRequired int    `json:"sharesRequired,omitempty"`
 	SharesTotal    int    `json:"sharesTotal,omitempty"`
+	KeyRef         string `json:"keyRef,omitempty"`
 	Secret         string `json:"secret,omitempty"`
 }
 
@@ -212,6 +213,7 @@ type updateDatabaseBarrierRequest struct {
 	Mode           string `json:"mode,omitempty"`
 	SharesRequired int    `json:"sharesRequired,omitempty"`
 	SharesTotal    int    `json:"sharesTotal,omitempty"`
+	KeyRef         string `json:"keyRef,omitempty"`
 }
 
 // updateDatabaseConnectionRequest is the JSON payload for PATCH /v1/databases/{name}/connection.
@@ -281,6 +283,7 @@ func (s *Server) handleCreateDatabase(w http.ResponseWriter, r *http.Request) {
 			Mode:           req.Barrier.Mode,
 			SharesRequired: req.Barrier.SharesRequired,
 			SharesTotal:    req.Barrier.SharesTotal,
+			KeyRef:         req.Barrier.KeyRef,
 		}
 		var err error
 		if creds, err = seal.CredentialsFor(r.Context(), []byte(req.Barrier.Secret)); err != nil {
@@ -559,6 +562,7 @@ func (s *Server) handleUpdateDatabaseBarrier(w http.ResponseWriter, r *http.Requ
 		Mode:           req.Mode,
 		SharesRequired: req.SharesRequired,
 		SharesTotal:    req.SharesTotal,
+		KeyRef:         req.KeyRef,
 	}
 
 	info, err := s.databaseSvc.UpdateBarrierForTenant(r.Context(), name, cfg)

@@ -317,6 +317,10 @@ func (m *Manager) release(ctx context.Context, cat Catalog, key dbKey, db *Datab
 	}
 	if db.BarrierEnabled() && m.barrierMgr != nil {
 		_ = m.barrierMgr.RemoveBarrier(key.name, key.tenant)
+		if err := m.barrierMgr.forgetOwnerSeal(ctx, key.name, key.tenant); err != nil {
+			m.logger.Warn("owner-seal record of a released database was not removed",
+				slog.String("name", key.name), slog.String("error", err.Error()))
+		}
 	}
 	// The database's directory names its prefix in the node's bucket, so it
 	// is read before the directory goes.

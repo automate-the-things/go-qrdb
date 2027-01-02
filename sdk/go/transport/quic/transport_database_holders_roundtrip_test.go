@@ -38,10 +38,23 @@ func (roundTripAdmin) Health(context.Context) (*service.HealthStatus, error) {
 // is refused.
 func TestQUICRoundTrip_DatabaseHolders(t *testing.T) {
 	fx := dbholdertest.NewFixture(t)
+	dbholdertest.Run(t, databaseRoundTrip(t, fx.Service), fx, dbholdertest.ClaimRefusedWithStatus(int(wire.StatusUnauthenticated)))
+}
+
+// TestQUICRoundTrip_DatabaseKeyProvider runs the suite of a database whose
+// key a key provider releases through the SDK QUIC client.
+func TestQUICRoundTrip_DatabaseKeyProvider(t *testing.T) {
+	dbholdertest.RunKeyProvider(t, int(wire.StatusInvalidArgument), databaseRoundTrip)
+}
+
+// databaseRoundTrip serves svc with the real QUIC server and returns the SDK
+// client connected to it.
+func databaseRoundTrip(t *testing.T, svc service.DatabaseServicer) transport.DatabaseClient {
+	t.Helper()
 	serverCfg, clientCfg := e2eTLS(t)
 	srv := quicserver.NewServer(nil, roundTripAdmin{}, "127.0.0.1:0",
 		quicserver.WithTLS(serverCfg),
-		quicserver.WithDatabaseService(fx.Service),
+		quicserver.WithDatabaseService(svc),
 	)
 	if err := srv.Start(); err != nil {
 		t.Fatalf("Start: %v", err)
@@ -58,6 +71,5 @@ func TestQUICRoundTrip_DatabaseHolders(t *testing.T) {
 		t.Fatalf("Connect: %v", err)
 	}
 	t.Cleanup(func() { _ = tr.Close() })
-
-	dbholdertest.Run(t, tr, fx, dbholdertest.ClaimRefusedWithStatus(int(wire.StatusUnauthenticated)))
+	return tr
 }

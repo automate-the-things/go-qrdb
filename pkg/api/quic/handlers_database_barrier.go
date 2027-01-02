@@ -15,6 +15,7 @@ package quic
 
 import (
 	"context"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/emptypb"
@@ -22,6 +23,7 @@ import (
 	grpcapi "github.com/jeremyhahn/go-qrdb/pkg/api/grpc"
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
 // handleDatabaseSeal seals the encryption barrier for a database.
@@ -67,6 +69,20 @@ func (s *Server) handleDatabaseUnseal(ctx context.Context, payload []byte) ([]by
 	return out, nil
 }
 
+// databaseBarrierKeyProvider encodes how the last request to a database
+// barrier's key provider ended, or nil when none was made. An outcome no
+// request backs carries no attempt time.
+func databaseBarrierKeyProvider(kp *tenant.BarrierKeyProviderStatus) *pb.TenantBarrierKeyProvider {
+	if kp == nil {
+		return nil
+	}
+	out := &pb.TenantBarrierKeyProvider{Outcome: kp.Outcome, Custody: kp.Custody}
+	if !kp.AttemptedAt.IsZero() {
+		out.AttemptedAt = kp.AttemptedAt.UTC().Format(time.RFC3339)
+	}
+	return out
+}
+
 // handleDatabaseBarrierStatus returns the encryption-barrier status for a database.
 func (s *Server) handleDatabaseBarrierStatus(ctx context.Context, payload []byte) ([]byte, error) {
 	if s.databaseSvc == nil {
@@ -86,6 +102,7 @@ func (s *Server) handleDatabaseBarrierStatus(ctx context.Context, payload []byte
 		HardwareBacked:    st.HardwareBacked,
 		InitializedAtUnix: st.InitializedAt.Unix(),
 		ClusterSeal:       grpcapi.ClusterSealToProto(st.ClusterSeal),
+		KeyProvider:       databaseBarrierKeyProvider(st.KeyProvider),
 	})
 	if err != nil {
 		return nil, &MarshalError{Err: err}

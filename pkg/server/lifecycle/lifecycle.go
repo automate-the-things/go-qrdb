@@ -225,9 +225,9 @@ type Infra struct {
 	StrategyRegistry seal.StrategyRegistry
 
 	// BarrierKeyProvider is the seam through which this node obtains the
-	// strategy that seals its own key for a tenant barrier. A composer
-	// (go-xkms) injects a hardware- or KMS-backed provider here; it wins
-	// over StrategyRegistry.
+	// strategy that seals its own key for a tenant barrier, or for a database
+	// barrier that names a key reference. A composer (go-xkms) injects a
+	// hardware- or KMS-backed provider here; it wins over StrategyRegistry.
 	BarrierKeyProvider seal.BarrierKeyProvider
 
 	// CredentialCoreSvc is the core credential service built on top of the
@@ -639,6 +639,8 @@ type Node struct {
 	// dbManager is the node's database manager, which the catalog watch
 	// (StartCatalogWatch) drives; nil until BuildServices sets it.
 	dbManager *database.Manager
+	// unsealsDatabases is true once startDatabaseUnsealer has run.
+	unsealsDatabases atomic.Bool
 	// tenantUnsealed tells the catalog watch when an isolated tenant's home
 	// becomes readable here, so its pass finds that tenant's records (see
 	// StartCatalogWatch); nil without a barrier registry.
@@ -1276,7 +1278,8 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	if infra.BarrierRegistry != nil && dbManager.BarrierManager() == nil {
 		bm, err := database.NewDatabaseBarrierManager(log, infra.BarrierRegistry.SystemBarrier(),
 			database.WithBarrierAuditTrail(infra.AuditLogger),
-			database.WithBarrierStrategyRegistry(infra.StrategyRegistry))
+			database.WithBarrierStrategyRegistry(infra.StrategyRegistry),
+			database.WithBarrierKeyProvider(infra.BarrierKeyProvider, nodeIdentity(infra.Host)))
 		if err != nil {
 			return nil, &DatabaseBarrierManagerError{Err: err}
 		}
@@ -1903,6 +1906,7 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 			log.Warn("barrier init: watcher not started; this node initializes no tenant barrier from its owner's statement",
 				slog.Any("error", err))
 		}
+		startDatabaseUnsealer(n)
 	}
 
 	return n, nil
@@ -2524,6 +2528,8 @@ func (n *Node) buildSealServices(ctx context.Context, infra Infra, log *slog.Log
 
 	// The node unseal brings back only the system-managed tenants the node
 	// seal sealed, and never one whose own cluster seal record refuses it.
+	// The tenant service, once built, puts its own gate in this one's place,
+	// which also refuses a barrier its owner sealed on this node alone.
 	if infra.BarrierRegistry != nil && infra.ClusterSealer != nil {
 		sealer := infra.ClusterSealer
 		infra.BarrierRegistry.Attach(seal.WithTenantUnsealGate(func(tenantID string) bool {
@@ -2710,6 +2716,7 @@ func (n *Node) buildSealServices(ctx context.Context, infra Infra, log *slog.Log
 		// The host seeder refuses a tenant with no stored record (#2292).
 		n.hostRoleSeeder.tenants = tenantSvcInst
 		barrierInit.selfInit = tenantSvcInst
+		barrierInit.barriers = infra.BarrierRegistry
 		barrierInit.tenants = tenantSvcInst
 		barrierInit.members = infra.Host
 		n.BarrierInit = barrierInit

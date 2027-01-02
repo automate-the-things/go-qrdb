@@ -56,6 +56,9 @@ func objstoreDropBarrierManager(t *testing.T) *database.DatabaseBarrierManager {
 	if err != nil {
 		t.Fatalf("NewStorageBarrier: %v", err)
 	}
+	if err := system.Initialize(context.Background(), seal.Credentials{}); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
 	bm, err := database.NewDatabaseBarrierManager(logger, system)
 	if err != nil {
 		t.Fatalf("NewDatabaseBarrierManager: %v", err)
