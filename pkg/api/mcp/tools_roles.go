@@ -208,6 +208,18 @@ func toolRoleCreate() mcp.Tool {
 			mcp.Required(),
 			mcp.Description(`Comma-separated list of permissions in "resource:action" format (e.g., "kv:put,kv:get,admin:health").`),
 		),
+		mcp.WithString("attributes",
+			mcp.Description(`JSON object of string key/value pairs describing the role, e.g. {"Cost Center":"42"}. They grant nothing.`),
+		),
+		mcp.WithString("display_name",
+			mcp.Description("The name shown to people, at most 256 bytes. Not unique."),
+		),
+		mcp.WithString("description",
+			mcp.Description("What the role is for, at most 1024 bytes."),
+		),
+		mcp.WithString("metadata",
+			mcp.Description(`JSON object of labels, e.g. {"team":"platform"}. A key holds only [a-z0-9._-].`),
+		),
 	)
 }
 
@@ -229,17 +241,31 @@ func handleRoleCreate(roleSvc role.RoleServicer, authMW *authmw.AuthMiddleware) 
 			return mcp.NewToolResultError(err.Error()), nil
 		}
 
+		fields, err := parseRoleFieldArgs(req)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+
 		tenantID := mcp.ParseString(req, "tenant_id", "")
 		if err := authMW.AuthorizeSOExclusive(ctx, tenantID, "create role"); err != nil {
 			return nil, &ToolError{Tool: "qrdb_role_create", Err: err}
 		}
 
-		r, createErr := roleSvc.CreateRole(ctx, &role.CreateRoleRequest{
+		createReq := &role.CreateRoleRequest{
 			ID:          mcp.ParseString(req, "id", ""),
 			Name:        name,
 			TenantID:    tenantID,
 			Permissions: perms,
-		})
+			Attributes:  fields.attributes,
+			Metadata:    fields.metadata,
+		}
+		if fields.displayName != nil {
+			createReq.DisplayName = *fields.displayName
+		}
+		if fields.description != nil {
+			createReq.Description = *fields.description
+		}
+		r, createErr := roleSvc.CreateRole(ctx, createReq)
 		if createErr != nil {
 			return nil, &ToolError{Tool: "qrdb_role_create", Err: createErr}
 		}
@@ -329,6 +355,48 @@ func handleRoleGetByName(roleSvc role.RoleServicer, authMW *authmw.AuthMiddlewar
 	}
 }
 
+// roleFieldArgs are a role's descriptive fields as a tool call names them. A
+// field the call does not name is nil.
+type roleFieldArgs struct {
+	attributes  map[string]string
+	displayName *string
+	description *string
+	metadata    map[string]string
+}
+
+// parseRoleFieldArgs reads the attributes, display_name, description and
+// metadata arguments. An empty string or object is a named, empty value.
+func parseRoleFieldArgs(req mcp.CallToolRequest) (roleFieldArgs, error) {
+	var fields roleFieldArgs
+	var err error
+	if fields.attributes, err = parseAttributesArg(req, "attributes"); err != nil {
+		return roleFieldArgs{}, err
+	}
+	if fields.displayName, err = parseTextArg(req, "display_name"); err != nil {
+		return roleFieldArgs{}, err
+	}
+	if fields.description, err = parseTextArg(req, "description"); err != nil {
+		return roleFieldArgs{}, err
+	}
+	if fields.metadata, err = parseAttributesArg(req, "metadata"); err != nil {
+		return roleFieldArgs{}, err
+	}
+	return fields, nil
+}
+
+// parseTextArg reads a text argument, nil when the call does not name it.
+func parseTextArg(req mcp.CallToolRequest, key string) (*string, error) {
+	raw, present := req.GetArguments()[key]
+	if !present || raw == nil {
+		return nil, nil
+	}
+	text, ok := raw.(string)
+	if !ok {
+		return nil, &ToolArgumentError{Argument: key, Reason: "must be a string"}
+	}
+	return &text, nil
+}
+
 // toolRoleUpdate defines the qrdb_role_update tool schema.
 func toolRoleUpdate() mcp.Tool {
 	return mcp.NewTool("qrdb_role_update",
@@ -343,6 +411,18 @@ func toolRoleUpdate() mcp.Tool {
 		mcp.WithString("permissions",
 			mcp.Description(`Comma-separated list of permissions to replace the current set. Left unchanged when empty.`),
 		),
+		mcp.WithString("attributes",
+			mcp.Description(`JSON object of string key/value pairs replacing all attributes. Left unchanged when absent; {} removes every entry.`),
+		),
+		mcp.WithString("display_name",
+			mcp.Description("New display name. Left unchanged when absent; an empty string clears it."),
+		),
+		mcp.WithString("description",
+			mcp.Description("New description. Left unchanged when absent; an empty string clears it."),
+		),
+		mcp.WithString("metadata",
+			mcp.Description(`JSON object of labels replacing all metadata. Left unchanged when absent; {} removes every entry.`),
+		),
 	)
 }
 
@@ -355,9 +435,17 @@ func handleRoleUpdate(roleSvc role.RoleServicer) mcpserver.ToolHandlerFunc {
 			return mcp.NewToolResultError("id is required"), nil
 		}
 
+		fields, err := parseRoleFieldArgs(req)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
 		updateReq := &role.UpdateRoleRequest{
-			ID:   id,
-			Name: mcp.ParseString(req, "name", ""),
+			ID:          id,
+			Name:        mcp.ParseString(req, "name", ""),
+			Attributes:  fields.attributes,
+			DisplayName: fields.displayName,
+			Description: fields.description,
+			Metadata:    fields.metadata,
 		}
 
 		permsStr := mcp.ParseString(req, "permissions", "")

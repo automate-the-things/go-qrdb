@@ -16,6 +16,7 @@ package quic
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"testing"
 
 	"google.golang.org/protobuf/proto"
@@ -218,6 +219,101 @@ func TestE2E_UpdateRole_HappyPath(t *testing.T) {
 	}
 	if resp.Name != "renamed" {
 		t.Fatalf("resp = %+v", resp)
+	}
+}
+
+// roleFieldUpdates holds the three states of the descriptive role fields in an
+// update: left alone, cleared and replaced.
+func roleFieldUpdates() map[string]*transport.UpdateRoleRequest {
+	empty, name, text := "", "Résumé", "line 1\nline 2"
+	return map[string]*transport.UpdateRoleRequest{
+		"left alone": {ID: "r1", Name: "n"},
+		"cleared": {
+			ID: "r1", Attributes: map[string]string{}, DisplayName: &empty,
+			Description: &empty, Metadata: map[string]string{},
+		},
+		"replaced": {
+			ID: "r1", Attributes: map[string]string{"Cost Center": "42"}, DisplayName: &name,
+			Description: &text, Metadata: map[string]string{"managed-by": "ops"},
+		},
+	}
+}
+
+// describedCreate is a create that sets each descriptive field.
+func describedCreate() *transport.CreateRoleRequest {
+	return &transport.CreateRoleRequest{
+		Name: "n", TenantID: "t1", Permissions: []string{"kv:read"},
+		Attributes: map[string]string{"a": "1"}, DisplayName: "shown", Description: "why",
+		Metadata: map[string]string{"m": "2"},
+	}
+}
+
+// assertDescribed compares the descriptive fields of a returned role with
+// those of describedCreate.
+func assertDescribed(t *testing.T, call string, got *transport.Role) {
+	t.Helper()
+	want := describedCreate()
+	if !reflect.DeepEqual(got.Attributes, want.Attributes) || !reflect.DeepEqual(got.Metadata, want.Metadata) ||
+		got.DisplayName != want.DisplayName || got.Description != want.Description {
+		t.Errorf("%s returned %+v, want the descriptive fields of %+v", call, got, want)
+	}
+}
+
+// assertWireFields compares the descriptive fields of a request body with the
+// JSON of want, by wire name. A field left alone must be null or absent.
+func assertWireFields(t *testing.T, body []byte, want map[string]any) {
+	t.Helper()
+	var raw map[string]any
+	if err := json.Unmarshal(body, &raw); err != nil {
+		t.Fatalf("decode body: %v", err)
+	}
+	b, err := json.Marshal(want)
+	if err != nil {
+		t.Fatalf("encode want: %v", err)
+	}
+	var norm map[string]any
+	if err := json.Unmarshal(b, &norm); err != nil {
+		t.Fatalf("decode want: %v", err)
+	}
+	for name, w := range norm {
+		if !reflect.DeepEqual(raw[name], w) {
+			t.Errorf("body field %s = %#v, want %#v", name, raw[name], w)
+		}
+	}
+}
+
+func TestE2E_RoleFields(t *testing.T) {
+	srv, tr := startE2EServer(t)
+	bodies := make(chan []byte, 1)
+	for _, method := range []string{"role.Create", "role.Update"} {
+		srv.SetResponder(method, func(body []byte) (uint16, []byte) {
+			bodies <- append([]byte(nil), body...)
+			return wire.StatusOK, []byte(`{"id":"r1","name":"n","attributes":{"a":"1"},"displayName":"shown","description":"why","metadata":{"m":"2"}}`)
+		})
+	}
+	ctx := context.Background()
+
+	c := describedCreate()
+	created, err := tr.CreateRole(ctx, c)
+	if err != nil {
+		t.Fatalf("CreateRole: %v", err)
+	}
+	assertDescribed(t, "CreateRole", created)
+	assertWireFields(t, <-bodies, map[string]any{
+		"attributes": c.Attributes, "displayName": c.DisplayName, "description": c.Description, "metadata": c.Metadata,
+	})
+
+	for name, req := range roleFieldUpdates() {
+		t.Run(name, func(t *testing.T) {
+			updated, err := tr.UpdateRole(ctx, req)
+			if err != nil {
+				t.Fatalf("UpdateRole: %v", err)
+			}
+			assertDescribed(t, "UpdateRole", updated)
+			assertWireFields(t, <-bodies, map[string]any{
+				"attributes": req.Attributes, "displayName": req.DisplayName, "description": req.Description, "metadata": req.Metadata,
+			})
+		})
 	}
 }
 

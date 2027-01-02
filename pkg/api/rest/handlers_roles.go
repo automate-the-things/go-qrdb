@@ -38,12 +38,27 @@ type createRoleRequest struct {
 	Name        string   `json:"name"`
 	TenantID    string   `json:"tenant_id"`
 	Permissions []string `json:"permissions"`
+
+	// Attributes, DisplayName, Description and Metadata describe the role and
+	// grant nothing. pkg/role states and checks their limits.
+	Attributes  map[string]string `json:"attributes"`
+	DisplayName string            `json:"display_name"`
+	Description string            `json:"description"`
+	Metadata    map[string]string `json:"metadata"`
 }
 
 // updateRoleRequest is the JSON payload for PUT /roles/{id}.
 type updateRoleRequest struct {
 	Name        string   `json:"name"`
 	Permissions []string `json:"permissions"`
+
+	// Each field below is left alone when absent or null, cleared by an empty
+	// value, and replaced whole by any other. omitempty would drop the empty
+	// value that clears.
+	Attributes  map[string]string `json:"attributes"`
+	DisplayName *string           `json:"display_name"`
+	Description *string           `json:"description"`
+	Metadata    map[string]string `json:"metadata"`
 }
 
 // assignRoleRequest is the JSON payload for POST /roles/assign and
@@ -71,6 +86,13 @@ type roleResponse struct {
 	// defines — drift between what the tenant was seeded with and what the
 	// server now grants, visible before POST /roles/reconcile repairs it.
 	RetiredPermissions []string `json:"retired_permissions,omitempty"`
+
+	// Attributes, DisplayName, Description and Metadata are as they were
+	// written, and absent from a role that has none.
+	Attributes  map[string]string `json:"attributes,omitempty"`
+	DisplayName string            `json:"display_name,omitempty"`
+	Description string            `json:"description,omitempty"`
+	Metadata    map[string]string `json:"metadata,omitempty"`
 }
 
 // listRolesResponse is the JSON payload returned by GET /roles/list.
@@ -159,6 +181,10 @@ func (s *Server) handleCreateRole(w http.ResponseWriter, r *http.Request) {
 		Name:        req.Name,
 		TenantID:    req.TenantID,
 		Permissions: perms,
+		Attributes:  req.Attributes,
+		DisplayName: req.DisplayName,
+		Description: req.Description,
+		Metadata:    req.Metadata,
 	})
 	if err != nil {
 		writeErrorJSON(w, mapHTTPError(err), err)
@@ -299,6 +325,10 @@ func (s *Server) handleUpdateRole(w http.ResponseWriter, r *http.Request, id str
 		ID:          id,
 		Name:        req.Name,
 		Permissions: perms,
+		Attributes:  req.Attributes,
+		DisplayName: req.DisplayName,
+		Description: req.Description,
+		Metadata:    req.Metadata,
 	})
 	if err != nil {
 		writeErrorJSON(w, mapHTTPError(err), err)
@@ -756,6 +786,10 @@ func roleToResponse(rl *role.Role) *roleResponse {
 		CreatedAt:          rl.CreatedAt.Format(time.RFC3339),
 		UpdatedAt:          rl.UpdatedAt.Format(time.RFC3339),
 		RetiredPermissions: permissionsToStrings(rl.RetiredPermissions),
+		Attributes:         rl.Attributes,
+		DisplayName:        rl.DisplayName,
+		Description:        rl.Description,
+		Metadata:           rl.Metadata,
 	}
 }
 
