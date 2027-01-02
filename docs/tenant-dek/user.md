@@ -79,7 +79,23 @@ is refused (409 / `FAILED_PRECONDITION`) from then on.
   software provider's key directory (`qrdbd start --dek-key-dir`) or a
   go-xkms-registered hardware/cloud-KMS provider; without either, encrypt
   and rotate are refused. See
-  [key-wrapping/user.md](../key-wrapping/user.md).
+  [key-wrapping/user.md](../key-wrapping/user.md). The desktop app's embedded
+  server needs no setup: the first rotate creates the tenant's 32-byte key
+  file (mode 0600) in `dek-keys` under the data directory. It never replaces
+  an existing file, refuses one of the wrong size or one that others may
+  access, and creates none when the file is gone while the tenant holds keys
+  (a destroyed named key does not count, a disabled one does).
+  Back the file up: without it the keyring cannot be opened.
+- **Destroying a named key clears its history, not copies made before.** A
+  destroy that succeeds with history erasure enabled (the cluster feature
+  `key-history-erase`, active once every member supports it) also removes
+  every earlier revision of the key's record, so the store holds the wrapped
+  key at no revision. Until the feature is active, a destroy is refused and
+  clears nothing. A destroy made on an older version, before history erasure,
+  left the earlier revisions in place: destroy the key again after the
+  upgrade. The repeat removes them and keeps the first destroy time. A
+  snapshot or backup taken before the history was cleared still holds the
+  wrapped key. Delete those too when the key must be gone everywhere.
 - **Deleting the tenant destroys the keyring.** Its ciphertexts become
   permanently undecryptable.
 

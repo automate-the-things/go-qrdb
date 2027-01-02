@@ -67,6 +67,7 @@ func tenantSoftwareStrategy(t *testing.T) *SoftwareStrategy {
 // before the restart, while a plain Unseal -- which resolves the shell's
 // same-ID strategy -- cannot.
 func TestUnsealWithStrategy_UsesExactlyTheGivenStrategy(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	chosen := tenantSoftwareStrategy(t)
 	b := unsealWithStrategyFixture(t, chosen)
@@ -97,6 +98,7 @@ func TestUnsealWithStrategy_UsesExactlyTheGivenStrategy(t *testing.T) {
 // UnsealWithStrategy leaves the given strategy registered, so a later plain
 // Unseal after a seal resolves it rather than the shell's.
 func TestUnsealWithStrategy_ReplacesShellRegistration(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	chosen := tenantSoftwareStrategy(t)
 	b := unsealWithStrategyFixture(t, chosen)
@@ -116,6 +118,7 @@ func TestUnsealWithStrategy_ReplacesShellRegistration(t *testing.T) {
 // is not the persisted root key's is refused with a typed error matching
 // ErrStrategyMismatch, and that the barrier stays sealed.
 func TestUnsealWithStrategy_RefusesStrategyMismatch(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	b := unsealWithStrategyFixture(t, tenantSoftwareStrategy(t))
 
@@ -141,6 +144,7 @@ func TestUnsealWithStrategy_RefusesStrategyMismatch(t *testing.T) {
 // TestUnsealWithStrategy_NilStrategyFailsClosed verifies a nil strategy is
 // refused rather than falling back to the barrier's registrations.
 func TestUnsealWithStrategy_NilStrategyFailsClosed(t *testing.T) {
+	parallelUnderFIPS(t)
 	b := unsealWithStrategyFixture(t, tenantSoftwareStrategy(t))
 	if err := b.UnsealWithStrategy(context.Background(), nil, Credentials{}); !errors.Is(err, ErrNoStrategySpecified) {
 		t.Fatalf("UnsealWithStrategy(nil) = %v, want ErrNoStrategySpecified", err)
@@ -202,6 +206,7 @@ func TestUnseal_UninitializedMissingKeyIsNotInitialized(t *testing.T) {
 // unseals a reattached tenant shell with the given strategy, refuses a
 // mismatch, and reports an unregistered tenant.
 func TestUnsealTenantWithStrategy_RoundTrip(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	system, err := NewStorageBarrier(testLogger(), NewMemoryBackend(), BarrierConfig{
 		RootKeyPath: "system/root-key",

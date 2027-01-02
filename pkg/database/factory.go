@@ -18,6 +18,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"path/filepath"
+	"strings"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/file"
@@ -35,6 +37,23 @@ type BackendFactory interface {
 
 	// Close releases any resources held by the factory.
 	Close() error
+}
+
+// DataRootOwner is implemented by a Backend that owns a store directory
+// outside the Manager's own per-database directory, such as a materialized
+// local binding's root. Drop removes that directory after closing the
+// backend; an empty DataRoot (a memory store) owns nothing on disk.
+type DataRootOwner interface {
+	DataRoot() string
+}
+
+// ExternalDirOwner is implemented by a Backend whose store also writes in
+// directories outside its DataRoot (a Pebble binding's write-ahead log under
+// the node's storage.wal_dir). The paths are the backend's own, never shared
+// with another database; Drop removes them once the backend is closed, so a
+// recreate never replays the dropped store's files.
+type ExternalDirOwner interface {
+	ExternalDirs() []string
 }
 
 // EmbeddedBackendFactory creates standalone backends backed by local storage
@@ -237,7 +256,50 @@ func (f *EmbeddedBackendFactory) Create(cfg DatabaseConfig, dataDir string) (Bac
 	if err != nil {
 		return nil, err
 	}
-	return NewStandaloneBackend(store), nil
+	backend := NewStandaloneBackend(store)
+	if root := embeddedDataRoot(cfg, dataDir); root != "" {
+		return &rootedStandaloneBackend{StandaloneBackend: backend, root: root}, nil
+	}
+	return backend, nil
+}
+
+// RecordRoot names the store root Create gives the database cfg describes
+// (RecordRootResolver): its explicit DataDir on a persistent backend, as
+// the record holds it, and none for a default directory or a store with no
+// directory of its own. A record a drop fenced whose store no longer opens
+// keeps it, so the retried drop removes what is left of the store.
+func (f *EmbeddedBackendFactory) RecordRoot(cfg DatabaseConfig) (string, error) {
+	return embeddedDataRoot(cfg, cfg.DataDir), nil
+}
+
+// rootedStandaloneBackend is a StandaloneBackend whose persistent store lives
+// in an explicit data directory outside the Manager's own per-database
+// directory: it reports that root (DataRootOwner), so Drop removes it with
+// the ownership checks of removeStoreRoot and a recreate never opens it.
+type rootedStandaloneBackend struct {
+	*StandaloneBackend
+	root string
+}
+
+// DataRoot reports the store root Drop removes.
+func (b *rootedStandaloneBackend) DataRoot() string { return b.root }
+
+// embeddedDataRoot is the store root an embedded backend owns outside the
+// Manager's per-database directory: the explicit data directory of a store
+// kept on disk (pebble, file) or of an object-storage database's local state
+// (its instance marker, LSM and object cache), which Drop removes after the
+// store's objects are destroyed. A memory store and the default directory,
+// which Drop clears with the database's own directory, own none.
+func embeddedDataRoot(cfg DatabaseConfig, dataDir string) string {
+	if strings.TrimSpace(cfg.DataDir) == "" || cfg.DataDirDefault || strings.TrimSpace(dataDir) == "" {
+		return ""
+	}
+	switch cfg.Backend {
+	case BackendPebble, BackendFile, BackendObjstore:
+		return filepath.Clean(dataDir)
+	default:
+		return ""
+	}
 }
 
 // Close is a no-op for the embedded factory.

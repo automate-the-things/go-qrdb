@@ -202,7 +202,7 @@ RESULTS = dict(re.findall(r"\n          (RESULT_\w+): \$\{\{ needs\.([\w-]+)\.re
 
 def run_gate(results, event, **kw):
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "FULL_TIER": "false", "NIGHTLY": "false",
-           "DRAFT": "false", "DOCS_ONLY": "false", "WEB_ONLY": "false", "CLUSTERPROOF": "false",
+           "DRAFT": "false", "DOCS_ONLY": "false", "DOCS_PUSH": "false", "WEB_ONLY": "false", "CLUSTERPROOF": "false",
            "INTEGRATION_SEL": "true", "CODE_SEL": "true", "VERDICT": "run", "PROOF": "", "PR_PROVEN_JOBS": "",
            "PULL": "true" if event == "pull_request" else "false"}
     for var, job in RESULTS.items():

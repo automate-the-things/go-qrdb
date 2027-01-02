@@ -159,6 +159,7 @@ each of its tests to an equal or stronger one.
 | `Makefile` — `print-integration-feature-map` | one line per feature in `INT_FEATURES`: the feature, then the `test/integration` files its `integration-test-<feature>` selects; `scripts/touched-features.sh` reads the table through it, never a copy |
 | `Makefile` — `integration-test-features` | runs each feature in `IT_FEATURES` past a failing one, prints a PASS/FAIL line with seconds per feature and a summary naming the failures, and fails if any failed; an unknown name is a FAIL. `IT_FEATURES_IN=host` (default) runs `integration-test-feature`, `image` runs `integration-test IT_FEATURE=<f>` |
 | `test/buildgates/feature_jobs_gate_test.go` (also run by `make check-integration-feature-coverage`) | ci.yml's `integration-features` matrix is only `include` entries, each exactly a literal `shard` name (unique) and a non-empty literal `features` list, and the lists together name every feature of `make -s print-integration-features` exactly once and nothing else (a missing, duplicated or unknown feature fails with the feature and its fix), and that list is exactly the `features.mk` entries that map a file; each shard needs `docker-build` and runs, after the checkout, the "Mask the forge credentials" step first and "Free the runner's disk" (neither runs `make`), the download of the `it-image` artifact to `$RUNNER_TEMP/it-image` (after the LAN CI registry pull `pull_it`, and skipped when it pulled), `scripts/ci-image.sh load` behind `[ "$PULLED" = true ] ||` with `IMAGE` and `ID` bound to `docker-build`'s `it_image` and `it_id` handing the verified image ID, never the tag, on as `IT_IMAGE`, `make integration-test-features IT_FEATURES="$IT_FEATURES" IT_FEATURES_IN=image IT_PROJECT="$IT_PROJECT" IT_PREBUILT=1` with `IT_FEATURES: ${{ matrix.features }}` in the job env, and `make docker-down-it` under `always()`, with an `IT_PROJECT` that starts `qrdb-ci-` and carries the run, the attempt and the shard, and no job-level `IT_IMAGE`; `make -s it-image` prints a stable `qrdb-ci-it:<16-hex hash>`, `make docker-down-it` removes no image, and a concurrent load of the image does not make `make docker-build-it` fail; `timeout-minutes` is 120; `fail-fast` is `false`; the job carries the full-tier `if:`; ci.yml runs on push and pull_request. Each rule has a fixture mutation that must redden it |
+| `test/buildgates/unplaced_suites_test.go` | every test suite of the repository runs in a merge queue or nightly job, or is an entry of `test/buildgates/unplaced_suites.yml` with its reason. A suite is a Go module with tests, a build tag set or a `features.mk` feature of `test/integration`, or a TypeScript package with tests. The suites come from the tree and `features.mk`; the jobs come from `.github/workflows/*.yml` and a dry run of the make targets they call, so nothing lists the suites that run. An unlisted suite no job runs, an entry for a suite that does not exist or that a job runs, a second entry and an entry without a reason each fail |
 | `test/buildgates/apk_index_sum_test.go` | `make -s apk-index-sum`, against a stub `docker`, resolves the repository's Dockerfile to the `GO_IMAGE` that `scripts/tool-pins.sh` pins and prints only a sha256; the bare `scripts/apk-index-sum.sh` refuses that Dockerfile (its `FROM ${GO_IMAGE}` has no ARG default, so a default there would be a second copy of the pin); and ci.yml reads the sum exactly once, in `docker-build`, through `make -s apk-index-sum`, never the bare script: every other job loads that build |
 | `test/buildgates/ci_image_digest_test.go` (run by `make test` and `make check-action-pins` with the rest of `test/buildgates`) | the workflow env `CI_PUBLISH` is exactly a push to `main`; `docker-build` sets `packages: write`, saves each image with `scripts/ci-image.sh save`, uploads it as `toolchain-image` or `it-image` from `<dir>/image.tar` with `if-no-files-found: error`, outputs each family's image, ID and digest reference from a step, and pushes only with `scripts/ci-image.sh push` under `env.CI_PUBLISH == 'true'`, with nothing ORed or negated around it, and `secrets.GITHUB_TOKEN`; no other job logs in, pushes, pulls or holds the token, save the LAN CI registry hand-off (#1593): the address is the repository secret `secrets.CI_IMAGE_REGISTRY`, bound only as `CI_REGISTRY` in the env of each job that reaches it (never the workflow env, a job output or a repository variable, which is not masked) and used in a `run:` script only as `"$CI_REGISTRY"`, never interpolated with `${{ }}`, which the Run log prints expanded; `docker-build` pushes credential-free in its step `id: registry`, only under `env.CI_REGISTRY != ''` and `runner.environment != 'github-hosted'`, with the canonical script that writes each family's tag output on a successful push alone and a warning, never a failure, on a refused one, and outputs each family's `registry_*_tag` from `steps.registry.outputs`; its build step sets `CI_IMAGE_DIGEST_DIR` under `<temp>/ci-image-digests`, a step `id: names` outputs each family's `*_record` (the content-hash name, `:` as `_`), and each record is restored with `actions/cache/restore` before the build (path `<temp>/ci-image-digests/<record>`, key `ci-image-digest-<record>-<run_id>-<run_attempt>`, restore-keys `ci-image-digest-<record>-`) and saved with `actions/cache/save` after it only under `env.CI_PUBLISH == 'true'` and the build's `*_recorded == 'true'`, so only main's own push writes the digest a pull trusts (#1609); a consumer pulls only in the canonical step `pull_<family>`, under `env.CI_REGISTRY != ''` and its family's `registry_*_tag != ''`, which checks the pulled `"$REF"` against the family's `*_id` before any `docker tag` and then tags that verified `"$ID"`, never `"$REF"`, as the family's `*_image`, so a rejected pull on a shared docker daemon never moves the image tag (#1595); every registry `docker pull`, `push`, `tag` and `rmi` in the push and pull scripts discards its stderr (`2>`), which names the registry address; its artifact download runs under `steps.pull_<family>.outputs.pulled != 'true'`, narrowed by nothing the pull's own `if:` does not share, and its load binds `PULLED` to that output behind `[ "$PULLED" = true ] \|\|`; every consumer needs `docker-build`, reads no `*_ref` and no unknown output, downloads each image artifact to `$RUNNER_TEMP/<artifact>`, loads it with its family's `*_image` and `*_id` outputs before its first stage of that image (`scripts/in-toolchain-image.sh`, `make integration-test`, which also needs `IT_PREBUILT=1`), and never builds or probes for an image (`docker image inspect`, `docker build`, `make docker-build-*`); the consumers are exactly `digestConsumersWant`, at least six. A copy of ci.yml with `lint` reverted to `docker image inspect \|\| make docker-build-toolchain` must fail it, and each rule has a fixture mutation that must redden it |
 | `test/buildgates/ci_image_id_handoff_test.go` | every ci.yml step that hands on `IT_IMAGE` writes `IT_IMAGE=$ID`, with `ID` bound to `docker-build`'s `it_id` and checked by `scripts/ci-image.sh load` in the same step (on a pool leg, the ID the LAN CI registry pull step `pull_it` resolved and checked), never the tag (another job on a shared daemon can retag it after the check); every `docker save` saves `"$IT_IMAGE"`, after that hand-on, and refuses a value that is not `sha256:`. The producer (#1597): every `docker-build` `scripts/ci-image.sh push` passes its family's ID from the save step (`steps.save.outputs.toolchain_id` / `it_id`), no `docker-build` step runs `docker save` or `docker push` itself (the LAN CI registry push is `pool-images`', by ID), and an `always()` step runs `scripts/ci-image.sh untag`. Retention (#1597): every job that saves or loads an image on the self-hosted pool ends with `scripts/ci-image.sh prune <hours>` (at most 72) under `always() && runner.environment != 'github-hosted'`, after its last save or load. Each rule has a fixture mutation that must redden it |
@@ -265,7 +266,11 @@ print the tags), then `scripts/ci-image.sh save` writes each image's
 `docker save` tar and its image ID, and the job uploads the tars as the
 artifacts `toolchain-image` and `it-image` (retention one day, compression
 level 1, a missing file an error) and outputs `toolchain_image`,
-`toolchain_id`, `it_image` and `it_id`. Every consumer downloads its artifact
+`toolchain_id`, `it_image` and `it_id`. The upload of `it-image` has a step
+time limit of 30 minutes, its second attempt one of 20, and each download of
+it one of 10; a transfer that
+fails or reaches its limit is tried once more, and a second failure fails the
+job (`test/buildgates/ci_it_image_upload_test.go`). Every consumer downloads its artifact
 to `$RUNNER_TEMP/<artifact>` and runs
 `scripts/ci-image.sh load "$RUNNER_TEMP/<artifact>" "$IMAGE" "$ID"` before its
 first stage of that image: the load refuses an image whose ID is not the one
@@ -354,38 +359,43 @@ the runner's disk": the preinstalled .NET, Android, GHC and CodeQL trees it
 never uses, and any preloaded image), which leaves room for the image tars
 and the stage's build.
 Each job then runs each stage in a toolchain container through
-`scripts/in-toolchain-image.sh`. That container
-holds the job's CPU bound: the job container's cgroup
-`cpu.max`, rounded up (`nproc` with no quota; `IN_IMAGE_CPUS` overrides),
-becomes `--cpus N`, `GOMAXPROCS=N` and `GOFLAGS=-p=N`, never a hardcoded
-number (4 on a hosted runner; `test/buildgates/ci_runners_test.go` fails on a
-count written into a workflow), and its memory bound: the job container's
-cgroup `memory.max`, or with no limit, as on a hosted runner VM, the host's
-memory less 2 GiB for the runner and the daemon (about 13g; 8g when
-`/proc/meminfo` cannot say; `IN_IMAGE_MEMORY` overrides), becomes `--memory`
-and `--memory-swap`, so the stage cannot swap the runner. `CI_CGROUP_PARENT`
-(default empty) places it under a shared host's slice; a hosted runner sets
-none. `IN_IMAGE_COPY_OUT`, a path inside the checkout, is copied out of the
-stage's container once it exits, which is how a coverage leg hands its
-profile to the upload. The jobs also need the `preflight` job: on a docs-only pull
-request, one whose every changed file matches `DOCS_ONLY_PATTERN` (markdown,
-or under `docs/`), `lint` runs lint and deps-check and `lint-gates` the lint gates, both succeed, and
-`image` is skipped with the unit-suite jobs and `test-typescript`, the code
-tier. On such a run, a
-pull request, `docker-build` builds and uploads the toolchain image alone
-and pushes nothing (architecture.md, "CI tiers").
-`preflight` is never docs-only off a pull request or under
-`ci:full`. The script copies the checkout into the container rather than
-bind-mounting it, so the stage's writes stay off the runner's tree. Its files sit where a host's do:
+`scripts/in-toolchain-image.sh`. That container holds the job's CPU bound: the
+job container's cgroup `cpu.max`, rounded up (`nproc` with no quota;
+`IN_IMAGE_CPUS` overrides) and never above `IN_IMAGE_CPUS_MAX` (default 8),
+becomes `--cpus N`, `GOMAXPROCS=N` and `GOFLAGS=-p=N`, never a hardcoded number
+(4 on a hosted runner; `test/buildgates/ci_runners_test.go` fails on a count
+written into a workflow), and its memory bound: the job container's cgroup
+`memory.max`, or with no limit, as on a hosted runner VM, the host's memory
+less 2 GiB for the runner and the daemon (about 13g; 8g when `/proc/meminfo`
+cannot say; `IN_IMAGE_MEMORY` overrides), becomes `--memory` and
+`--memory-swap`, so the stage cannot swap the runner. `CI_CGROUP_PARENT`
+(default `ci.slice`) is its cgroup parent, so a shared host's CI slice bounds
+all stages together; set empty, the stage has none. `IN_IMAGE_COPY_OUT`, a path
+inside the checkout, is copied out of the stage's container once it exits,
+which is how a coverage leg hands its profile to the upload. The copy of the
+checkout into the container has `IN_IMAGE_COPY_WAIT` seconds (default 240): a
+shared daemon can accept it and never finish it, so past the bound it is tried
+once more in a new container, and a second time out fails the stage by name.
+A stage run as another user (`IN_IMAGE_UID`) owns the checkout's files but not
+`/src` itself, so its product goes below a directory the step makes in the
+checkout first. The jobs also need the `preflight` job: on a docs-only pull
+request, one whose every changed file matches `DOCS_ONLY_PATTERN` (markdown, or under `docs/`),
+`lint` runs lint and deps-check and `lint-gates` the lint gates, both succeed,
+and `image` is skipped with the unit-suite jobs and `test-typescript`, the code
+tier. On such a run, a pull request, `docker-build` builds and uploads the
+toolchain image alone and pushes nothing (architecture.md, "CI tiers").
+`preflight` is never docs-only off a pull request or under `ci:full`. The
+script copies the checkout into the container rather than bind-mounting it, so
+the stage's writes stay off the runner's tree. Its files sit where a host's do:
 `/tmp`, which holds `HOME`, go's `$WORK` and every `t.TempDir`, is on the
 container's own layer, not a size-capped tmpfs that a full `make test` fills,
 and `/dev/shm` is 2 GiB, not Docker's 64 MiB. Build and test run with no
 network: the container's own namespace has only loopback, which a one-shot
-`--rm` container joining it once the stage has started (granted `NET_ADMIN`
-and nothing else) marks multicast-capable and routes `224.0.0.0/4` over before
-it exits. The configurator signals its own progress on a marker volume the
-stage mounts read-only: it writes `started` when it runs and `ready` once the
-route is in place, and the stage's command waits for `ready` and the route,
+`--rm` container joining it once the stage has started (granted `NET_ADMIN` and
+nothing else) marks multicast-capable and routes `224.0.0.0/4` over before it
+exits. The configurator signals its own progress on a marker volume the stage
+mounts read-only: it writes `started` when it runs and `ready` once the route
+is in place, and the stage's command waits for `ready` and the route,
 `MULTICAST_WAIT` seconds at most (default 60) counted from `started`, not from
 the stage's own start. A loaded daemon can take minutes to start the
 configurator, and a clock counting that wait ran out before the route existed
@@ -393,17 +403,18 @@ configurator, and a clock counting that wait ran out before the route existed
 configurator once (`ip route replace` makes the retry safe) and on a second
 failure exits, removing the stage and the marker volume, and on a clock of its
 own, `MULTICAST_START_WAIT` seconds (default 240: two configurator runs, each
-allowed 120 s to start on a loaded daemon) from the stage's start, past which it exits 1, so
-a stage whose script died before the configurator ran does not wait forever. So the multicast discovery tests join their group as
-they do on a host, nothing leaves the namespace, and no container holds the
-namespace but the stage: the holder it replaced slept until the script's EXIT
-trap removed it, and every job killed first left one running. The script
-traps `INT`, `TERM` and `HUP` as well as `EXIT`, and labels both containers
+allowed 120 s to start on a loaded daemon) from the stage's start, past which
+it exits 1, so a stage whose script died before the configurator ran does not
+wait forever. So the multicast discovery tests join their group as they do on a
+host, nothing leaves the namespace, and no container holds the namespace but
+the stage: the holder it replaced slept until the script's EXIT trap removed
+it, and every job killed first left one running. The script traps `INT`, `TERM`
+and `HUP` as well as `EXIT`, and labels both containers
 `qrdb.ci.job=<GITHUB_RUN_ID>-<GITHUB_JOB>`, so a sweep tells a job's leftover
 from a live one without guessing by age; `make test-in-toolchain-image` proves
-each signal path on a stub `docker`. `make security`, full tier only, and `make deps-check`, every run, run on the bridge network, because
-govulncheck reads the vulnerability database and deps-check asks the module
-proxy.
+each signal path on a stub `docker`. `make security`, full tier only, and `make
+deps-check`, every run, run on the bridge network, because govulncheck reads
+the vulnerability database and deps-check asks the module proxy.
 
 **The Docker integration stack has one network namespace and, by default, no
 network** (`test/integration/api/docker-compose.yml`, run by
@@ -721,9 +732,11 @@ test on arm64 or runs a shipped binary. Three steps close that gap:
   `scripts/release-assets.sh`. `make sbom` writes one for each binary, tarball
   and Go module into `dist/`; `make sbom-image` writes the image's into `bin/`
   (`IMAGE_SBOM_DIR`), because the Release workflow builds the image in a job
-  of its own, which hands the file to the publish job. `make
-  release-assets-check` fails when an artifact has no SBOM, when an SBOM is
-  not CycloneDX, or when it names another build's SHA-256.
+  of its own, which hands the file to both reproducible builds. CI's two builds
+  have no image: `make sbom-image-standin` writes a file of that name from a
+  server tarball, never for a release. `make release-assets-check` fails when
+  an artifact has no SBOM, when an SBOM is not CycloneDX, or when it names
+  another build's SHA-256.
   `test/buildgates/release_assets_test.go` pins those refusals, and that a new
   `go.mod` gets an SBOM. They are not signed yet.
 

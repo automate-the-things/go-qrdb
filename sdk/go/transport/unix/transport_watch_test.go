@@ -16,6 +16,8 @@ package unix
 import (
 	"context"
 	"errors"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -140,6 +142,36 @@ func TestUnixRT_WatchPrefix_StartRevisionThreaded(t *testing.T) {
 	}
 }
 
+// TestUnixRT_WatchPrefix_WholeKeyspace pins that an empty prefix, and one of
+// only 0xff bytes, open a prefix watch: a request without a range end is an
+// exact-key watch.
+func TestUnixRT_WatchPrefix_WholeKeyspace(t *testing.T) {
+	for _, prefix := range []string{"", "\xff\xff"} {
+		t.Run(strconv.Quote(prefix), func(t *testing.T) {
+			ch := make(chan watch.WatchResponse)
+			close(ch)
+			svc := &fakeWatchServicer{watcher: &fakeWatcher{ch: ch, id: 1}}
+
+			tr, cleanup := startAuthServer(t, unixserver.WithWatch(svc))
+			defer cleanup()
+
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+
+			out, err := tr.WatchPrefix(ctx, prefix, transport.WatchOptions{})
+			if err != nil {
+				t.Fatalf("WatchPrefix: %v", err)
+			}
+			for range out {
+			}
+
+			if !svc.lastPrefix {
+				t.Fatal("the server ran an exact-key watch, want a prefix watch")
+			}
+		})
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Mid-stream cancellation
 // ---------------------------------------------------------------------------
@@ -176,5 +208,62 @@ func TestUnixRT_Watch_MidStreamCompacted(t *testing.T) {
 	var wce *transport.WatchCompactedError
 	if !errors.As(resp.Err(), &wce) {
 		t.Fatalf("resp.Err() = %T (%v), want *transport.WatchCompactedError", resp.Err(), resp.Err())
+	}
+}
+
+// A watch the server ends because its consumer fell behind delivers a
+// terminal response carrying that reason, although the RPC's status is
+// CANCELLED, the status a caller's own cancellation also ends it with.
+func TestUnixRT_Watch_FellBehind(t *testing.T) {
+	ch := make(chan watch.WatchResponse)
+	close(ch)
+	const reason = "watch consumer fell behind"
+	svc := &fakeWatchServicer{watcher: &fakeWatcher{ch: ch, id: 5, err: &service.WatchCanceledError{Reason: reason}}}
+
+	tr, cleanup := startAuthServer(t, unixserver.WithWatch(svc))
+	defer cleanup()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	out, err := tr.Watch(ctx, "mykey", transport.WatchOptions{})
+	if err != nil {
+		t.Fatalf("Watch: %v", err)
+	}
+	resp, ok := <-out
+	if !ok {
+		t.Fatal("channel closed without a terminal response")
+	}
+	var canceled *transport.WatchCanceledError
+	if !errors.As(resp.Err(), &canceled) || !strings.Contains(canceled.Reason, reason) {
+		t.Fatalf("resp.Err() = %T (%v), want *transport.WatchCanceledError with %q", resp.Err(), resp.Err(), reason)
+	}
+	if resp, ok = <-out; ok {
+		t.Fatalf("a response followed the terminal one: %+v", resp)
+	}
+}
+
+// A watch the caller's own context ends closes without a terminal response.
+func TestUnixRT_Watch_CallerCancels(t *testing.T) {
+	ch := make(chan watch.WatchResponse, 1)
+	ch <- watch.WatchResponse{WatchID: 5, Revision: 1}
+	svc := &fakeWatchServicer{watcher: &fakeWatcher{ch: ch, id: 5}}
+
+	tr, cleanup := startAuthServer(t, unixserver.WithWatch(svc))
+	defer cleanup()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	out, err := tr.Watch(ctx, "mykey", transport.WatchOptions{})
+	if err != nil {
+		t.Fatalf("Watch: %v", err)
+	}
+	if resp, ok := <-out; !ok || resp.Canceled {
+		t.Fatalf("first response = %+v (open %v), want the live one", resp, ok)
+	}
+	cancel()
+	if resp, ok := <-out; ok {
+		t.Fatalf("a canceled watch delivered %+v, want only its channel closed", resp)
 	}
 }

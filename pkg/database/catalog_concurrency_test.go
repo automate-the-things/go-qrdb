@@ -18,14 +18,14 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 )
 
 // newTwoNodes returns two managers over one shared catalog, the way two
 // nodes share the replicated one, each with the given options.
 func newTwoNodes(t *testing.T, opts ...ManagerOption) (cat *KVCatalog, a, b *Manager) {
 	t.Helper()
-	cat, err := NewKVCatalog(kvstore.NewMemoryKVStore(), nil)
+	cat, err := NewKVCatalog(kvstoretest.NewGuardedMemoryStore(), nil)
 	if err != nil {
 		t.Fatalf("NewKVCatalog: %v", err)
 	}
@@ -367,19 +367,19 @@ func TestDatabase_AdoptSettingsKeepsAnUnchangedEntry(t *testing.T) {
 		t.Fatalf("CreateForTenant: %v", err)
 	}
 	etcd := EtcdConfig{Enabled: true, ListenAddr: "127.0.0.1:2379", AdvertiseClientURLs: []string{"https://db.example.com:2379"}}
-	db.adoptSettings(ProtocolConfig{MySQL: true, Etcd: &etcd}, &SQLConfig{Concurrency: ConcurrencyPessimistic})
+	db.adoptSettings(db.config.Load(), ProtocolConfig{MySQL: true, Etcd: &etcd}, &SQLConfig{Concurrency: ConcurrencyPessimistic})
 	before := db.config.Load()
 
 	same := etcd
 	same.AdvertiseClientURLs = slices.Clone(etcd.AdvertiseClientURLs)
-	db.adoptSettings(ProtocolConfig{MySQL: true, Etcd: &same}, &SQLConfig{Concurrency: ConcurrencyPessimistic})
+	db.adoptSettings(before, ProtocolConfig{MySQL: true, Etcd: &same}, &SQLConfig{Concurrency: ConcurrencyPessimistic})
 	if db.config.Load() != before {
 		t.Fatal("equal settings replaced the entry's configuration")
 	}
 
 	moved := same
 	moved.AdvertiseClientURLs = []string{"https://db2.example.com:2379"}
-	db.adoptSettings(ProtocolConfig{MySQL: true, Etcd: &moved}, nil)
+	db.adoptSettings(before, ProtocolConfig{MySQL: true, Etcd: &moved}, nil)
 	if got := db.ProtocolConfig().Etcd.AdvertiseClientURLs; !slices.Equal(got, moved.AdvertiseClientURLs) {
 		t.Fatalf("advertised URLs = %v, want %v", got, moved.AdvertiseClientURLs)
 	}

@@ -4,7 +4,8 @@
 # together, then dispatches the tag-driven release.yml for the tag. A tag
 # pushed with the workflow token starts no workflow by itself, hence the
 # dispatch. A re-run for a commit this workflow already tagged dispatches that
-# same tag when it has no release and no Release run under way (#2923).
+# same tag when it has no release and no Release run under way (#2923). A push
+# that changes documentation only gets no tag and no release.
 
 name: Release on push
 
@@ -44,12 +45,27 @@ jobs:
       # `pushed`, for the dispatch step to check. Otherwise the next version is the highest v* tag with PATCH
       # bumped and -alpha appended; VERSION, when above that, is the floor,
       # since release.yml refuses a tag below VERSION.
+      #
+      # A documentation-only push stops here: its CI run tested no code. The
+      # merge queue can push several commits at once, so a documentation commit
+      # is followed back to the commit the previous push ended at, the first one
+      # with a CI run of its own; code on the way is released as ever. A diff or
+      # a run list that cannot be read releases too.
       - name: Choose the next alpha tag
         id: next
         env:
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
+          DOCS_ONLY_PATTERN='(\.md$|^docs/)' # as in ci.yml
+          docs_only() { # commit; no parent, an unreadable or an empty diff is no
+            local files rc=0
+            files=$(git diff --name-only --no-renames "$1^1" "$1" 2>/dev/null) || return 1
+            [ -n "${files}" ] || return 1
+            grep -qvE "${DOCS_ONLY_PATTERN}" <<< "${files}" || rc=$?
+            [ "${rc}" = 1 ]
+          }
           EXISTING=$(git tag --list 'v*' --points-at "${HEAD_SHA}")
           if [ -n "${EXISTING}" ]; then
             TAGGERS=$(git for-each-ref --points-at "${HEAD_SHA}" --sort=-v:refname \
@@ -64,6 +80,19 @@ jobs:
             echo "${HEAD_SHA} is already tagged (${EXISTING//$'\n'/ }); nothing to release"
             exit 0
           fi
+          at="${HEAD_SHA}"
+          while docs_only "${at}"; do
+            at=$(git rev-parse "${at}^1")
+            RUNS=$(gh run list --workflow ci.yml --branch main --event push --commit "${at}" \
+              --repo "${GITHUB_REPOSITORY}" --json databaseId --jq length) || RUNS=unreadable
+            [ "${RUNS}" != 0 ] || continue
+            if [[ "${RUNS}" =~ ^[1-9][0-9]*$ ]]; then
+              echo "the push of ${HEAD_SHA} changes documentation only; nothing to release"
+              exit 0
+            fi
+            echo "::warning::cannot read the CI runs of ${at}; releasing ${HEAD_SHA}"
+            break
+          done
           num='(0|[1-9][0-9]*)'
           HIGHEST=$(git -c versionsort.suffix=- tag --list 'v*' --sort=-v:refname | head -1)
           NEXT=""

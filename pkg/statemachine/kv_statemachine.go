@@ -94,12 +94,17 @@ func NewKVStateMachine(backend Backend, opts ...KVOption) *KVStateMachine {
 		// since they were added; these four maps did not, so every sm_type
 		// served by this package refused them with "unknown opcode: 66"
 		// (go-qrdb#175).
-		protocol.OpCompareAndDelete: k.handleCompareAndDelete,
-		protocol.OpCompareAndSwap:   k.handleCompareAndSwap,
+		protocol.OpCompareAndDelete:   k.handleCompareAndDelete,
+		protocol.OpCompareAndSwap:     k.handleCompareAndSwap,
+		protocol.OpSwapErasingHistory: k.handleSwapErasingHistory,
 
 		// A write wrapped with a guard evaluated at this entry's log
 		// position -- the drop fence rides on it. See guarded_write.go.
 		protocol.OpGuarded: k.handleGuarded,
+
+		// A write whose index entries follow its value; no index is kept
+		// here, so it is its inner command. See indexed_write.go.
+		protocol.OpIndexedWrite: k.handleIndexedWrite,
 
 		// A replicated delete of every key in [start, end), gated by the
 		// range-delete feature. See delete_range.go.

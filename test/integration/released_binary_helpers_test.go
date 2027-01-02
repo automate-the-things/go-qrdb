@@ -1,18 +1,17 @@
 //go:build integration
 
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package integration_test
 
@@ -43,7 +42,14 @@ const (
 // go.mod writes it (v0.58.5-alpha).
 func releasedVersion(t *testing.T) string {
 	t.Helper()
-	path := filepath.Join(releasedModuleDir, "go.mod")
+	return pinnedRelease(t, releasedModuleDir)
+}
+
+// pinnedRelease returns the go-qrdb release the go.mod of the module in dir
+// pins, as go.mod writes it.
+func pinnedRelease(t *testing.T, dir string) string {
+	t.Helper()
+	path := filepath.Join(dir, "go.mod")
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read the released qrdbd's pin: %v", err)
