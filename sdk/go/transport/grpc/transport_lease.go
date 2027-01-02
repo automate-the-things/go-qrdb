@@ -33,28 +33,28 @@ var _ transport.LeaseClient = (*Transport)(nil)
 // ---------------------------------------------------------------------------
 
 // mapLeaseAbsent is mapGRPCError for the lease-by-ID endpoints: it turns the
-// server's codes.NotFound into the typed lease error every other transport
-// carries for this condition (go-qrdb#169, completing #141 for the lease
-// family), using the caller's own leaseID rather than parsing it back out of
-// the status message. Everything else falls through to mapGRPCError
-// unchanged.
+// server's refusal of a lease it does not hold into the typed lease error
+// every other transport carries for this condition (go-qrdb#169, completing
+// #141 for the lease family), using the caller's own leaseID rather than
+// parsing it back out of the status message. Everything else falls through to
+// mapGRPCError unchanged, another codes.NotFound included: a node that cannot
+// resolve the client's database answers one before it looks for the lease,
+// and the lease can still be there.
 //
 // It is a SEPARATE function rather than a new case in mapGRPCError for the
 // same reason mapUserNotFound is (see transport_auth.go): mapGRPCError sees
 // only a code and a message and cannot know which lease call this is, so a
 // NotFound case there could only guess -- and it already guesses, mapping
-// every NotFound to KeyNotFoundError. The call site knows, because it knows
-// which lease it asked about.
+// every NotFound to KeyNotFoundError. The call site knows which lease it
+// asked about.
 //
 // pkg/api/grpc/errors.go maps both service.LeaseNotFoundError and
 // service.LeaseExpiredError to codes.NotFound -- gRPC has no expired-specific
 // sibling of NotFound, the same way REST's http.StatusNotFound doesn't --
-// so the message text is the only signal left to tell the two apart. That is
-// NOT the substring classification go-qrdb#289 deleted: #289 guessed WHICH
-// SUBJECT was missing from a code shared across subjects (user, key, ...);
-// here the call site already knows the subject is a lease, and only the two
-// lease Error() strings the service layer defines ("lease not found" /
-// "lease expired") are being told apart.
+// so the message text is the only signal left to tell the two apart, and to
+// tell them from a missing database or tenant. Only the two lease Error()
+// strings the service layer defines ("lease not found: <id>" and
+// "lease expired: <id>") count.
 //
 // NOT ESTABLISHED: whether any production state machine actually constructs
 // service.LeaseExpiredError today -- pkg/lease's Lessor removes an expired
@@ -68,10 +68,13 @@ func mapLeaseAbsent(method string, leaseID int64, err error) error {
 	if !ok || st.Code() != codes.NotFound {
 		return mapGRPCError(method, err)
 	}
-	if strings.Contains(st.Message(), "lease expired") {
+	switch msg := st.Message(); {
+	case strings.Contains(msg, "lease expired: "):
 		return &transport.LeaseExpiredError{LeaseID: leaseID}
+	case strings.Contains(msg, "lease not found: "):
+		return &transport.LeaseNotFoundError{LeaseID: leaseID}
 	}
-	return &transport.LeaseNotFoundError{LeaseID: leaseID}
+	return mapGRPCError(method, err)
 }
 
 // mapOpsNotFoundError is mapLeaseAbsent for ExecuteTransaction and

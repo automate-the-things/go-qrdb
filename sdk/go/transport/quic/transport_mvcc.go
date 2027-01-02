@@ -629,19 +629,17 @@ func (t *Transport) ImportAbort(ctx context.Context, sessionID string) error {
 // status existed the gate was wire.StatusError -- the same status a transport
 // blip or a malformed request carried -- so the ONLY thing separating "your
 // lease is gone" from "this node broke" was the presence of the words "lease
-// not found" in a message. That gate is deleted here: a lease call now reaches
-// this function typed as absent or not at all, and the message is consulted
-// only to split the two lease conditions from each other.
+// not found" in a message. Now the status comes first, and the message is
+// consulted only for a not-found.
 //
 // It is the exact twin of mapLeaseAbsent in sdk/go/transport/grpc, including
-// the residual message test, and for the same reason: pkg/api/quic maps BOTH
+// the message test, and for the same reason: pkg/api/quic maps BOTH
 // service.LeaseNotFoundError and service.LeaseExpiredError to
 // wire.StatusNotFound, because neither this wire nor gRPC nor REST has an
-// expired-specific sibling of not-found. That is not the substring
-// classification go-qrdb#289 deleted -- #289 guessed WHICH SUBJECT was missing
-// from a status shared across subjects, whereas here the call site already
-// knows the subject is a lease and only pkg/service's two lease Error()
-// strings are being told apart.
+// expired-specific sibling of not-found, and maps a database or tenant the
+// node cannot resolve to it as well. Only pkg/service's two lease Error()
+// strings become a lease error; any other not-found is returned unchanged,
+// since the lease can still be there.
 //
 // NOT ESTABLISHED: whether any production state machine actually constructs
 // service.LeaseExpiredError today -- pkg/lease's Lessor removes an expired
@@ -654,10 +652,13 @@ func mapLeaseAbsent(leaseID int64, err error) error {
 	if !isWireNotFound(err) {
 		return err
 	}
-	if strings.Contains(err.Error(), "lease expired") {
+	switch msg := err.Error(); {
+	case strings.Contains(msg, "lease expired: "):
 		return &transport.LeaseExpiredError{LeaseID: leaseID}
+	case strings.Contains(msg, "lease not found: "):
+		return &transport.LeaseNotFoundError{LeaseID: leaseID}
 	}
-	return &transport.LeaseNotFoundError{LeaseID: leaseID}
+	return err
 }
 
 // mapOpsNotFoundError is mapLeaseAbsent for ExecuteTransaction and

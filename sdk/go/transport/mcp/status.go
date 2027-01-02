@@ -15,6 +15,7 @@ package mcp
 
 import (
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/mcp/wire"
@@ -192,14 +193,21 @@ func mapUserLookupNotFound(lookup string, err error) error {
 // gone lease. Now a failure has to be a not-found FIRST, at a call site that
 // already knows its subject is a lease, before the message is looked at at
 // all: a server fault is excluded by the code before the prose is read.
+//
+// A not-found whose message names neither lease condition is returned
+// unchanged. A node that cannot resolve the client's database answers one
+// before it looks for the lease, and the lease can still be there.
 func mapLeaseAbsent(leaseID int64, err error) error {
 	if !isToolNotFound(err) {
 		return err
 	}
-	if leaseExpiredMessage(err) {
+	switch {
+	case leaseExpiredMessage(err):
 		return &transport.LeaseExpiredError{LeaseID: leaseID}
+	case strings.Contains(err.Error(), "lease not found: "):
+		return &transport.LeaseNotFoundError{LeaseID: leaseID}
 	}
-	return &transport.LeaseNotFoundError{LeaseID: leaseID}
+	return err
 }
 
 // mapOpsNotFoundError is mapLeaseAbsent for ExecuteTransaction and

@@ -58,6 +58,7 @@ type memberLeases struct {
 	latency   time.Duration
 	refuse    func() bool // nil refuses nothing
 	hang      bool        // KeepAlive answers only when its context ends
+	noDB      bool        // KeepAlive does not find the database
 	ttl       time.Duration
 	deadlines map[int64]time.Time
 	grants    int64
@@ -106,8 +107,11 @@ func (m *memberLeases) Grant(ctx context.Context, ttl int64) (*lease.Lease, erro
 
 func (m *memberLeases) KeepAlive(ctx context.Context, id int64) (*lease.Lease, error) {
 	m.mu.Lock()
-	hang := m.hang
+	hang, noDB := m.hang, m.noDB
 	m.mu.Unlock()
+	if noDB {
+		return nil, &service.DatabaseNotFoundError{}
+	}
 	if hang {
 		<-ctx.Done()
 		return nil, ctx.Err()
@@ -371,6 +375,20 @@ func TestMembershipStore_RemoteRenewal(t *testing.T) {
 			}
 			if grants, attached, _ := leases.state(); grants != 1 || attached != 1 {
 				t.Fatalf("after a refused renewal: leases granted = %d, record attached to lease %d, want the first lease renewed", grants, attached)
+			}
+
+			// A node that cannot resolve the client's database answers a
+			// not-found too, and says nothing about the lease.
+			leases.set(func() { leases.noDB = true })
+			if err := put(); err == nil {
+				t.Fatal("a renewal on a node without the database succeeded")
+			}
+			leases.set(func() { leases.noDB = false })
+			if err := put(); err != nil {
+				t.Fatalf("renewal after the missing database: %v", err)
+			}
+			if grants, attached, _ := leases.state(); grants != 1 || attached != 1 {
+				t.Fatalf("after a missing database: leases granted = %d, record attached to lease %d, want the first lease renewed", grants, attached)
 			}
 
 			if err := leases.Revoke(ctx, 1); err != nil {

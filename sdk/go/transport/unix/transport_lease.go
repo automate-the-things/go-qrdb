@@ -37,19 +37,23 @@ var _ transport.LeaseClient = (*Transport)(nil)
 // gRPC over a domain socket talking to the identical pkg/api/grpc server, so
 // it receives the identical codes.NotFound for both service.LeaseNotFoundError
 // and service.LeaseExpiredError and needs the identical message-text split to
-// tell them apart (go-qrdb#169, completing #141 for the lease family). See
-// the grpc package's mapLeaseAbsent for the full rationale, including why this
-// is not the substring classification go-qrdb#289 deleted and what is not
-// established about service.LeaseExpiredError's production reachability.
+// tell them apart (go-qrdb#169, completing #141 for the lease family), and to
+// tell them from a codes.NotFound about something else, such as the client's
+// database. See the grpc package's mapLeaseAbsent for the full rationale,
+// including what is not established about service.LeaseExpiredError's
+// production reachability.
 func mapLeaseAbsent(method string, leaseID int64, err error) error {
 	st, ok := status.FromError(err)
 	if !ok || st.Code() != codes.NotFound {
 		return mapGRPCError(method, err)
 	}
-	if strings.Contains(st.Message(), "lease expired") {
+	switch msg := st.Message(); {
+	case strings.Contains(msg, "lease expired: "):
 		return &transport.LeaseExpiredError{LeaseID: leaseID}
+	case strings.Contains(msg, "lease not found: "):
+		return &transport.LeaseNotFoundError{LeaseID: leaseID}
 	}
-	return &transport.LeaseNotFoundError{LeaseID: leaseID}
+	return mapGRPCError(method, err)
 }
 
 // mapOpsNotFoundError mirrors sdk/go/transport/grpc's function of the same

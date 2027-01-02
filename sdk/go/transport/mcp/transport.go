@@ -1261,7 +1261,7 @@ func leaseExpiredMessage(err error) bool {
 	if err == nil {
 		return false
 	}
-	return strings.Contains(strings.ToLower(err.Error()), "lease expired")
+	return strings.Contains(strings.ToLower(err.Error()), "lease expired: ")
 }
 
 // applyReadArgs resolves read options and adds them to the MCP tool
