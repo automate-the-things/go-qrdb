@@ -17,9 +17,16 @@ package etcd
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
 func leaseCmp(key, end string, result pb.Compare_CompareResult, id int64) *pb.Compare {
@@ -120,5 +127,66 @@ func TestTxn_LeaseCompareNested(t *testing.T) {
 		if got := s.get(t, ran); len(got.Kvs) != 1 || string(got.Kvs[0].Value) != tc.name {
 			t.Errorf("%s: %s = %v, want it written by the branch that ran", tc.name, ran, got)
 		}
+	}
+}
+
+// etcdTxnGatedHost is a host of a cluster in which every feature is active
+// but etcd-txn, until active is set.
+type etcdTxnGatedHost struct {
+	*countingHost
+	active atomic.Bool
+}
+
+func (h *etcdTxnGatedHost) FeatureEnabled(_ uint64, f feature.Feature) bool {
+	return f != featuregate.EtcdTxn || h.active.Load()
+}
+
+var _ service.FeatureGatedHost = (*etcdTxnGatedHost)(nil)
+
+// TestTxn_LeaseCompareWhileInactive: until every member can apply the format
+// that carries it (etcd-txn), a compare on a lease, top-level or nested, is
+// answered Unavailable with nothing proposed, neither branch run; a compare
+// the older format carries is still decided, and the lease compare is once
+// the feature is active.
+func TestTxn_LeaseCompareWhileInactive(t *testing.T) {
+	s, _ := newLeaseCompareStack(t)
+	gated := &etcdTxnGatedHost{countingHost: s.host}
+	s.kv.txSvc = service.NewTransactionService(gated, 1)
+
+	branches := func(cmp *pb.Compare) *pb.TxnRequest {
+		return &pb.TxnRequest{Compare: []*pb.Compare{cmp},
+			Success: []*pb.RequestOp{putOp("then", "v")}, Failure: []*pb.RequestOp{putOp("else", "v")}}
+	}
+	unleased := leaseCmp("plain", "", pb.Compare_EQUAL, 0)
+	nested := &pb.TxnRequest{Success: []*pb.RequestOp{{Request: &pb.RequestOp_RequestTxn{RequestTxn: branches(unleased)}}}}
+	for name, req := range map[string]*pb.TxnRequest{
+		"key":    branches(unleased),
+		"range":  branches(leaseCmp("leased", "m", pb.Compare_NOT_EQUAL, 0)),
+		"nested": nested,
+	} {
+		before := s.host.proposals.Load()
+		resp, err := s.kv.Txn(t.Context(), req)
+		if status.Code(err) != codes.Unavailable {
+			t.Errorf("%s: resp=%v err=%v, want codes.Unavailable", name, resp, err)
+		}
+		if got := s.host.proposals.Load() - before; got != 0 {
+			t.Errorf("%s: %d proposals, want none", name, got)
+		}
+	}
+	for _, key := range []string{"then", "else"} {
+		if got := s.get(t, key); len(got.Kvs) != 0 {
+			t.Errorf("%s = %v, want no branch of a refused transaction run", key, got.Kvs)
+		}
+	}
+
+	if !s.txn(t, branches(versionCmp("plain", pb.Compare_EQUAL, 1))).Succeeded {
+		t.Error("version compare while etcd-txn is inactive: Succeeded = false, want true")
+	}
+	gated.active.Store(true)
+	if !s.txn(t, branches(unleased)).Succeeded {
+		t.Error("lease compare once etcd-txn is active: Succeeded = false, want true")
+	}
+	if !s.txn(t, nested).Responses[0].GetResponseTxn().GetSucceeded() {
+		t.Error("nested lease compare once etcd-txn is active: Succeeded = false, want true")
 	}
 }

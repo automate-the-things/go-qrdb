@@ -17,7 +17,11 @@ import (
 	"context"
 	"testing"
 
+	"google.golang.org/grpc/metadata"
+
 	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
+	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
+	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
@@ -36,8 +40,8 @@ func TestGRPCScan_Success(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Scan: %v", err)
 	}
-	if len(result) != 2 {
-		t.Fatalf("got %d entries", len(result))
+	if len(result) != 2 || string(result["a"]) != "1" || string(result["b"]) != "2" {
+		t.Fatalf("Scan = %q, want a=1 and b=2", result)
 	}
 }
 
@@ -76,27 +80,85 @@ func TestGRPCCapabilities_RAG(t *testing.T) {
 }
 
 // ===========================================================================
-// applyReadMetadata / applyWriteMetadata
+// Read and write options travel as request metadata (applyReadMetadata /
+// applyWriteMetadata)
 // ===========================================================================
 
+// metadataKVService keeps the request metadata that reached the server with
+// each Get and Put, and answers from the shared in-memory store.
+type metadataKVService struct {
+	*mockKVService
+	gets, puts []metadata.MD
+}
+
+func (s *metadataKVService) Get(ctx context.Context, key string) ([]byte, error) {
+	md, _ := metadata.FromIncomingContext(ctx)
+	s.gets = append(s.gets, md)
+	return s.mockKVService.Get(ctx, key)
+}
+
+func (s *metadataKVService) GetWithConsistency(ctx context.Context, key string, _ consistency.ReadOptions) ([]byte, error) {
+	return s.Get(ctx, key)
+}
+
+func (s *metadataKVService) Put(ctx context.Context, key string, value []byte) error {
+	md, _ := metadata.FromIncomingContext(ctx)
+	s.puts = append(s.puts, md)
+	return s.mockKVService.Put(ctx, key, value)
+}
+
+func (s *metadataKVService) PutWithMode(ctx context.Context, key string, value []byte, _ writemode.Mode) error {
+	return s.Put(ctx, key, value)
+}
+
 func TestGRPCMetadata_AllOptions(t *testing.T) {
-	kvSvc := newMockKVService()
-	_ = kvSvc.Put(context.Background(), "k", []byte("v"))
+	kvSvc := &metadataKVService{mockKVService: newMockKVService()}
+	kvSvc.Store["k"] = []byte("v")
 	tr, cleanup := connectTransport(t, kvSvc, newMockAdminService())
 	defer cleanup()
 
-	// Exercise all branches of applyReadMetadata.
-	if _, err := tr.Get(context.Background(), "k",
+	// wantMetadata requires that one call reached the server, with the wanted
+	// headers.
+	wantMetadata := func(calls []metadata.MD, want map[string]string) {
+		t.Helper()
+		if len(calls) != 1 {
+			t.Fatalf("server received %d calls, want exactly one", len(calls))
+		}
+		for key, value := range want {
+			if got := calls[0].Get(key); len(got) != 1 || got[0] != value {
+				t.Errorf("server received metadata %s = %q, want exactly %q", key, got, value)
+			}
+		}
+	}
+
+	// Every read option arrives at the server in its own header.
+	readOpts := []transport.ReadOption{
 		transport.WithConsistency(transport.ConsistencyLinearizable),
 		transport.WithReadTimeout(100),
 		transport.WithAllowStale(),
-	); err != nil {
+	}
+	got, err := tr.Get(context.Background(), "k", readOpts...)
+	if err != nil {
 		t.Fatalf("Get: %v", err)
 	}
+	if string(got) != "v" {
+		t.Fatalf("Get = %q, want v", got)
+	}
+	wantMetadata(kvSvc.gets, map[string]string{
+		"x-qrdb-consistency":  transport.ConsistencyLinearizable.String(),
+		"x-qrdb-read-timeout": "100",
+		"x-qrdb-allow-stale":  "true",
+	})
 
-	// Exercise write metadata.
-	if err := tr.Put(context.Background(), "k", []byte("v"),
-		transport.WithWriteMode(transport.WriteModeBatched)); err != nil {
+	// The write mode arrives in its header, and the write reaches the store.
+	mode := transport.WithWriteMode(transport.WriteModeBatched)
+	if err := tr.Put(context.Background(), "k", []byte("v2"), mode); err != nil {
 		t.Fatalf("Put: %v", err)
+	}
+	wantMetadata(kvSvc.puts, map[string]string{
+		"x-qrdb-write-mode": transport.WriteModeBatched.String(),
+	})
+	if string(kvSvc.Store["k"]) != "v2" {
+		t.Fatalf("stored value = %q, want v2", kvSvc.Store["k"])
 	}
 }

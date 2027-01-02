@@ -627,6 +627,47 @@ func TestDatabaseUpdateBarrier_DisabledFlag(t *testing.T) {
 	}
 }
 
+// TestDatabaseUpdateBarrier_NeedsADirection: a call with neither --enabled nor
+// --disabled is refused and changes nothing, and each flag's explicit false
+// means the other one.
+func TestDatabaseUpdateBarrier_NeedsADirection(t *testing.T) {
+	for _, tc := range []struct {
+		flag    string
+		refused bool
+		enabled bool
+	}{
+		{flag: "", refused: true},
+		{flag: "--enabled=false", enabled: false},
+		{flag: "--disabled=false", enabled: true},
+	} {
+		t.Run("flag "+tc.flag, func(t *testing.T) {
+			var got *database.DatabaseBarrierConfig
+			svc := newFullFnDatabaseService()
+			svc.updateBarrierFn = func(name string, cfg *database.DatabaseBarrierConfig) (*database.DatabaseInfo, error) {
+				got = cfg
+				return &database.DatabaseInfo{Name: name, Barrier: cfg}, nil
+			}
+			args := []string{"update-barrier", "mydb"}
+			if tc.flag != "" {
+				args = append(args, tc.flag)
+			}
+			_, err := executeDatabaseCmd(t, svc, args...)
+			if tc.refused {
+				if err == nil || got != nil {
+					t.Fatalf("err = %v, barrier sent = %+v; want a refusal and no request", err, got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got == nil || got.Enabled != tc.enabled {
+				t.Fatalf("barrier sent = %+v, want Enabled=%v", got, tc.enabled)
+			}
+		})
+	}
+}
+
 // TestDatabaseUpdate_JSONFormat requires each update command to print the
 // returned database info as JSON.
 func TestDatabaseUpdate_JSONFormat(t *testing.T) {

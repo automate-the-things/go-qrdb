@@ -85,6 +85,12 @@ type options struct {
 	credentials CredentialFiles
 	owner       string
 	ownerOnly   bool
+
+	// providerResolved, when set, runs in preflight, which New, OpenStore
+	// and CheckProvider share, between resolving the provider and reading
+	// any credential file. Tests use it to register a provider in that gap;
+	// it is nil in production.
+	providerResolved func(provider string)
 }
 
 // WithCredentialFiles has New authenticate the provider with the credential
