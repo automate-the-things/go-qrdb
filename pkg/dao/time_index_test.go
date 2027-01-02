@@ -312,31 +312,29 @@ func TestDAO_CompoundIndexWithTimeMember(t *testing.T) {
 	}
 }
 
-// TestDAO_BuildCatalog_LeavesTimeFieldsOut proves no advertised index offers a
-// time field, and that a compound index keeps the fields before one.
-func TestDAO_BuildCatalog_LeavesTimeFieldsOut(t *testing.T) {
+// TestDAO_BuildCatalog_NamesTimeMembers proves an advertised compound index has
+// every field of its key, with a time member marked by its type, and that an
+// index with fewer than two fields before its time member is not advertised.
+func TestDAO_BuildCatalog_NamesTimeMembers(t *testing.T) {
 	d, err := New(newCompoundTestStore(), "tc", func() *timeCompound { return &timeCompound{} })
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
 	type advertised struct {
 		fields []string
+		types  []string
 		unique bool
 	}
 	got := make(map[string]advertised)
 	for _, idx := range d.(*genericDAO[*timeCompound]).buildCatalog().AvailableIndexes() {
-		if len(idx.FieldTypes) != len(idx.FieldNames) {
-			t.Errorf("%s: %d types for %d fields", idx.Name, len(idx.FieldTypes), len(idx.FieldNames))
-		}
-		got[idx.Name] = advertised{idx.FieldNames, idx.Unique}
+		got[idx.Name] = advertised{idx.FieldNames, idx.FieldTypes, idx.Unique}
 	}
 	want := map[string]advertised{
-		// Only the whole of a unique index names one record.
-		"tc.A_B_T": {[]string{"A", "B"}, false},
-		"tc.A_B":   {[]string{"A", "B"}, true},
+		"tc.A_B_T": {[]string{"A", "B", "T"}, []string{"string", "string", "time.Time"}, true},
+		"tc.A_B":   {[]string{"A", "B"}, []string{"string", "string"}, true},
 	}
 	for name, w := range want {
-		if g, ok := got[name]; !ok || g.unique != w.unique || !slices.Equal(g.fields, w.fields) {
+		if g, ok := got[name]; !ok || g.unique != w.unique || !slices.Equal(g.fields, w.fields) || !slices.Equal(g.types, w.types) {
 			t.Errorf("%s = %+v; want %+v", name, g, w)
 		}
 	}

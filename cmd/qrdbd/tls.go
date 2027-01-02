@@ -23,6 +23,7 @@ import (
 	"sync/atomic"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cert"
+	"github.com/jeremyhahn/go-qrdb/pkg/certreload"
 	"github.com/jeremyhahn/go-qrdb/pkg/clienttrust"
 	"github.com/jeremyhahn/go-qrdb/pkg/clustertls"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
@@ -67,7 +68,7 @@ type TLSBundle struct {
 
 	// Reloader provides atomic TLS certificate hot-reload. When non-nil,
 	// the TLSConfig.GetCertificate callback is wired to use this reloader.
-	Reloader *CertReloader
+	Reloader *certreload.Reloader
 
 	// ExplicitTLS is true only for resolveTLS's path 1 (--tls-ca-file,
 	// --tls-cert-file and --tls-key-file all supplied): CACertPEM is then
@@ -467,7 +468,7 @@ func fileExists(path string) bool {
 	return err == nil && !info.IsDir()
 }
 
-// wireCertReloader creates a CertReloader for the given certificate and
+// wireCertReloader creates a certreload.Reloader for the given certificate and
 // key paths, then wires it into the bundle's TLSConfig so that the
 // GetCertificate callback atomically serves the latest certificate from
 // disk, and GetClientCertificate presents that same certificate on every
@@ -477,7 +478,7 @@ func fileExists(path string) bool {
 // certificate at all and the peer's mTLS check would reject it. The
 // reloader is stored on the bundle for lifecycle management.
 func wireCertReloader(bundle *TLSBundle, certPath, keyPath string, logger *slog.Logger) error {
-	reloader, err := NewCertReloader(certPath, keyPath, logger)
+	reloader, err := certreload.New(certPath, keyPath, logger)
 	if err != nil {
 		return err
 	}
