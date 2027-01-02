@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -299,18 +300,38 @@ func TestFollowCatalogRecord_FencesADroppingRecordNotReadAgain(t *testing.T) {
 }
 
 // heldUpdateCatalog holds its first Update back until release is closed;
-// writing is closed when that Update arrives.
+// writing is closed when that Update arrives. Every later Update goes through
+// at once, and overtook receives a value when one arrives before release is
+// closed.
 type heldUpdateCatalog struct {
 	Catalog
-	once             sync.Once
-	writing, release chan struct{}
+	updates                    atomic.Int32
+	writing, release, overtook chan struct{}
+}
+
+func newHeldUpdateCatalog(cat Catalog) *heldUpdateCatalog {
+	return &heldUpdateCatalog{
+		Catalog:  cat,
+		writing:  make(chan struct{}),
+		release:  make(chan struct{}),
+		overtook: make(chan struct{}, 1),
+	}
 }
 
 func (c *heldUpdateCatalog) Update(ctx context.Context, tenantID, name, incarnation string, mutate func(*DatabaseMeta) error) error {
-	c.once.Do(func() {
+	if c.updates.Add(1) == 1 {
 		close(c.writing)
 		<-c.release
-	})
+		return c.Catalog.Update(ctx, tenantID, name, incarnation, mutate)
+	}
+	select {
+	case <-c.release:
+	default:
+		select {
+		case c.overtook <- struct{}{}:
+		default:
+		}
+	}
 	return c.Catalog.Update(ctx, tenantID, name, incarnation, mutate)
 }
 
@@ -321,7 +342,7 @@ func (c *heldUpdateCatalog) Update(ctx context.Context, tenantID, name, incarnat
 func TestFollowCatalogRecord_ReturnsWhileAnEtcdUpdateIsWritten(t *testing.T) {
 	const bound = 10 * time.Second
 	f := newEtcdFollowFixture(t)
-	cat := &heldUpdateCatalog{Catalog: f.cat.Catalog, writing: make(chan struct{}), release: make(chan struct{})}
+	cat := newHeldUpdateCatalog(f.cat.Catalog)
 	f.mgr.SetCatalog(cat)
 	update := func(etcd *EtcdConfig) chan error {
 		done := make(chan error, 1)
@@ -345,9 +366,12 @@ func TestFollowCatalogRecord_ReturnsWhileAnEtcdUpdateIsWritten(t *testing.T) {
 		t.Error("the follow brought back the etcd setting being replaced")
 	}
 
-	// An update made while the first is still written comes after it.
+	// An update made while the first is still written comes after it: its own
+	// write does not reach the catalog before the first is released.
 	moved := update(&EtcdConfig{Enabled: true, ListenAddr: "127.0.0.1:1"})
 	select {
+	case <-cat.overtook:
+		t.Error("the second update reached the catalog before the first was written")
 	case err := <-moved:
 		t.Errorf("the second update ended (%v) before the first was written", err)
 		moved <- err
