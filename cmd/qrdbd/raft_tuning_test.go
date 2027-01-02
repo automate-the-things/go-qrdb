@@ -105,35 +105,42 @@ func TestBuildShardConfig_MultiNodeKeepsQuicraftElectionDefault(t *testing.T) {
 	}
 }
 
-// TestBuildShardConfig_JoinKeepsQuicraftElectionDefault covers the flag that
-// declares an intent to be part of a multi-node cluster. --join cannot in fact
-// succeed on a transport-less host, but the exemption rests on a shard being
-// single-node by intent, and a misconfiguration must not be what grants it.
-func TestBuildShardConfig_JoinKeepsQuicraftElectionDefault(t *testing.T) {
-	f := singleNodeFlags()
-	f.join = true
-
-	cfg := buildShardConfig(f)
-
-	if cfg.ElectionRTT != 0 {
-		t.Errorf("ElectionRTT = %d, want 0 (go-quicraft's default preserved for --join)",
-			cfg.ElectionRTT)
-	}
-}
-
-// TestBuildHostConfig_JoinStillGetsTransportlessRTT records the deliberate
-// asymmetry between the two tunings: the RTT estimate describes the host's
-// link and is right for a transport-less host regardless of --join, while only
-// the election timeout carries a topology precondition.
-func TestBuildHostConfig_JoinStillGetsTransportlessRTT(t *testing.T) {
-	f := singleNodeFlags()
-	f.join = true
-
-	cfg := buildHostConfig(f, nil)
-
-	if cfg.RTTMillisecond != cluster.TransportlessRTTMillisecond {
-		t.Errorf("RTTMillisecond = %d, want %d",
-			cfg.RTTMillisecond, cluster.TransportlessRTTMillisecond)
+// TestFounderTransport_DecidesTheRaftTiming: a daemon alone in its peer list
+// keeps go-quicraft's timing exactly when it has a Raft transport: it joins,
+// or it holds a certificate and signs joins or has a Raft address another host
+// can dial.
+func TestFounderTransport_DecidesTheRaftTiming(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(f *startFlags)
+		want   bool
+	}{
+		{"loopback, certificate", func(f *startFlags) { f.raftCertificate = true }, false},
+		{"signs joins, certificate", func(f *startFlags) { f.raftCertificate, f.clusterJoinEnabled = true, true }, true},
+		{"routable, certificate", func(f *startFlags) { f.raftCertificate, f.raftAddress = true, "192.0.2.10:63001" }, true},
+		{"signs joins, routable, no certificate", func(f *startFlags) {
+			f.clusterJoinEnabled, f.raftAddress = true, "192.0.2.10:63001"
+		}, false},
+		{"joins", func(f *startFlags) { f.join = true }, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := singleNodeFlags()
+			tc.change(f)
+			if got := hasRaftTransport(f); got != tc.want {
+				t.Fatalf("hasRaftTransport = %v, want %v", got, tc.want)
+			}
+			// Zero means "let go-quicraft apply its own default".
+			wantRTT, wantElection := cluster.TransportlessRTTMillisecond, cluster.SingleNodeElectionRTT
+			if tc.want {
+				wantRTT, wantElection = 0, 0
+			}
+			if got := buildHostConfig(f, nil).RTTMillisecond; got != wantRTT {
+				t.Errorf("RTTMillisecond = %d, want %d", got, wantRTT)
+			}
+			if got := buildShardConfig(f).ElectionRTT; got != wantElection {
+				t.Errorf("ElectionRTT = %d, want %d", got, wantElection)
+			}
+		})
 	}
 }
 

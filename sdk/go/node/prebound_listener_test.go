@@ -120,7 +120,7 @@ func TestNode_RaftPortZeroRefused(t *testing.T) {
 	} {
 		cfg.Raft.RaftAddress = tc.raft
 		cfg.Raft.ListenAddress = tc.listen
-		_, _, _, err := buildClusteredRaftConfigs(cfg, threeMembers(), nil)
+		_, _, _, err := buildClusteredRaftConfigs(cfg, threeMembers(), nil, nil)
 		var cfgErr *ConfigError
 		require.True(t, errors.As(err, &cfgErr), "err = %v, want *ConfigError", err)
 		require.Equal(t, tc.field, cfgErr.Field)
@@ -130,7 +130,7 @@ func TestNode_RaftPortZeroRefused(t *testing.T) {
 	// bound and port 0 there is not refused.
 	cfg.Raft.RaftAddress = "127.0.0.1:0"
 	cfg.Raft.ListenAddress = ""
-	_, _, _, err := buildClusteredRaftConfigs(cfg, singleMember(), nil)
+	_, _, _, err := buildClusteredRaftConfigs(cfg, singleMember(), nil, nil)
 	require.NoError(t, err)
 }
 

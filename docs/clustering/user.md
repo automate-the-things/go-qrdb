@@ -66,9 +66,9 @@ them in its data directory for later starts; an entry you do configure takes
 precedence. Renewing a
 certificate on the same key keeps the identity; a new key changes it.
 
-A single-node cluster has no network transport and needs no identities. It
-still records its own, from the certificate it holds, in the membership it
-founds, so the cluster can grow later (see "Growing a one-node cluster" below).
+A single-node cluster needs no identities from you. It records its own, from
+the certificate it holds, in the membership it founds, so the cluster can grow
+later (see "Growing a one-node cluster" below).
 
 ### Adding a node: member-side CSR join
 
@@ -380,17 +380,69 @@ address another key, or that names a replica ID or a key recorded for another
 address, is refused.
 
 **Growing a one-node cluster.** A node started with itself as its only peer
-runs no Raft transport, so nothing can reach it until it has one:
+listens for Raft traffic from its first start when it holds a Raft certificate
+and either signs joins (`--cluster-join-enabled`) or has a Raft address that
+another host can dial: a host name or an address that is neither loopback nor
+unspecified. `--raft-address` and `--listen` must each name a fixed port: on
+port 0 a founder that signs joins does not start, and one that does not sign
+joins has no Raft transport.
 
-1. Restart the founder with the new node added to its peers
-   (`--peers 1=node1.example.com:63001,2=node2.example.com:63001`). It keeps
-   its data and its certificate, and now listens for Raft traffic.
-2. Mint a join token for the new node's Raft address on the founder:
-   `qrdb admin join-token mint node2.example.com:63001 --ttl 1h`.
-3. Start the new node with the same peers, `--join` and the join flags above.
-   It gets the founder's identity with its certificate.
-4. Admit it: `qrdb admin member add node2.example.com:63001 --shard-id 1
-   --replica-id 2`.
+Found the node on the Raft address the other nodes will dial. The cluster's
+membership keeps the address it was founded with, and a restart with another
+`--raft-address` does not change it: a node founded on a loopback address (the
+default) can only grow onto its own host. To grow it onto others, found it
+again.
+
+*A founder that signs joins* (started with `--cluster-join-enabled`) keeps
+running while it grows:
+
+1. Mint a join token for the new node's Raft address on the founder:
+
+   ```bash
+   qrdb admin join-token mint node2.example.com:63001 --ttl 1h
+   ```
+
+2. Start the new node with its own Raft address, both nodes as its peers,
+   `--join`, and the bootstrap flags for a token join
+   [above](#adding-a-node-member-side-csr-join). It gets the founder's identity with its
+   certificate:
+
+   ```bash
+   qrdbd start --replica-id 2 --raft-address node2.example.com:63001 \
+     --peers 1=node1.example.com:63001,2=node2.example.com:63001 --join \
+     ...   # the --bootstrap-* flags
+   ```
+
+3. Admit it on the founder:
+
+   ```bash
+   qrdb admin member add node2.example.com:63001 --shard-id 1 --replica-id 2
+   ```
+
+4. Unseal the new node. Two members are a quorum only together, so the cluster
+   takes no writes until both are unsealed.
+
+*A founder that does not sign joins* cannot add a node, also when its Raft
+transport runs. `admin join-token mint` is refused, and so is `admin member
+add`: it takes only a node that enrolled with the cluster, and no member signs
+the enrollment. Restart the founder once with the flags it had and
+`--cluster-join-enabled`, which needs a seal barrier (`seal.enabled: true`):
+
+```bash
+qrdbd start ... --cluster-join-enabled
+```
+
+It keeps its data and its certificate. Unseal it, then follow the four steps
+above.
+
+A founder started with certificates you issued (`--tls-ca-file`,
+`--tls-cert-file`, `--tls-key-file`) holds no cluster CA key. It signs no
+joins, also with `--cluster-join-enabled`, so neither procedure grows it. Found
+such a cluster with all its members in `--peers`.
+
+A founder that has grown keeps its Raft transport over every restart, also one
+without `--cluster-join-enabled`: it reads from its Raft log that the cluster
+has another member.
 
 The founder's own identity is already in the membership it founded, so the new
 member accepts its heartbeats and votes as soon as it is added. A cluster
@@ -720,8 +772,8 @@ multicast secret matching on every node, or the token service.
 leader after ...`.** The system shard has not elected a leader yet, and the
 node keeps waiting for as long as it runs: each node is unsealed on its own, so
 a quorum can form long after this node is ready. `qrdbd` logs the message once
-every 120 election timeouts: 15 seconds for a single-node daemon and 4 minutes
-for a cluster on the default Raft tuning. The message names that budget and the
+every 120 election timeouts: 15 seconds for a daemon without a Raft transport
+and 4 minutes on the default Raft tuning. The message names that budget and the
 time spent, and says which of three things happened: the node could not be
 asked, the host was too busy to poll it on time, or the shard really did not
 elect. For a cluster, the usual cause is too few founders running or unsealed:

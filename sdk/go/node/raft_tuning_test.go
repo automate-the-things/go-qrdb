@@ -14,9 +14,11 @@
 package node
 
 import (
+	"encoding/pem"
 	"testing"
 
 	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
+	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
@@ -44,7 +46,7 @@ func threeMembers() map[uint64]string {
 }
 
 func TestBuildClusteredRaftConfigs_SingleMemberAppliesTransportlessTunings(t *testing.T) {
-	hostCfg, shardCfg, _, err := buildClusteredRaftConfigs(tuningTestConfig(t), singleMember(), nil)
+	hostCfg, shardCfg, _, err := buildClusteredRaftConfigs(tuningTestConfig(t), singleMember(), nil, nil)
 	if err != nil {
 		t.Fatalf("buildClusteredRaftConfigs: %v", err)
 	}
@@ -60,7 +62,7 @@ func TestBuildClusteredRaftConfigs_SingleMemberAppliesTransportlessTunings(t *te
 }
 
 func TestBuildClusteredRaftConfigs_MultiMemberKeepsQuicraftDefaults(t *testing.T) {
-	hostCfg, shardCfg, opts, err := buildClusteredRaftConfigs(tuningTestConfig(t), threeMembers(), nil)
+	hostCfg, shardCfg, opts, err := buildClusteredRaftConfigs(tuningTestConfig(t), threeMembers(), nil, nil)
 	if err != nil {
 		t.Fatalf("buildClusteredRaftConfigs: %v", err)
 	}
@@ -80,31 +82,90 @@ func TestBuildClusteredRaftConfigs_MultiMemberKeepsQuicraftDefaults(t *testing.T
 	}
 }
 
-// TestBuildClusteredRaftConfigs_JoinKeepsQuicraftElectionDefault covers the
-// config flag declaring an intent to join an existing cluster. The shorter
-// election timeout is sound only for a shard that is single-node by intent.
-func TestBuildClusteredRaftConfigs_JoinKeepsQuicraftElectionDefault(t *testing.T) {
+// TestBuildClusteredRaftConfigs_JoinHasATransport: a node that joins has a
+// Raft transport even when its members map names itself alone, so it keeps
+// go-quicraft's timing.
+func TestBuildClusteredRaftConfigs_JoinHasATransport(t *testing.T) {
 	cfg := tuningTestConfig(t)
 	cfg.Raft.Join = true
+	requireTransport(t, cfg, nil, true)
+}
 
-	hostCfg, shardCfg, _, err := buildClusteredRaftConfigs(cfg, singleMember(), nil)
+// TestBuildClusteredRaftConfigs_FounderTransport: a founder alone in its
+// members map has a transport, and go-quicraft's timing with it, when it holds
+// a certificate and signs joins or has a Raft address another host can dial.
+func TestBuildClusteredRaftConfigs_FounderTransport(t *testing.T) {
+	der, _ := selfSignedIdentity(t)
+	mtls := &RaftMTLSConfig{Cert: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})}
+
+	signs := tuningTestConfig(t)
+	signs.ClusterJoin.Enabled = true
+	requireTransport(t, signs, mtls, true)
+	requireTransport(t, signs, nil, false)
+
+	routable := tuningTestConfig(t)
+	routable.Raft.RaftAddress = "192.0.2.10:63001"
+	requireTransport(t, routable, mtls, true)
+	requireTransport(t, routable, nil, false)
+
+	requireTransport(t, tuningTestConfig(t), mtls, false)
+}
+
+// TestBuildClusteredRaftConfigs_FounderSigningJoinsNeedsAFixedPort: a founder
+// that signs joins is refused on port 0 as a multi-member node is, also when it
+// holds no Raft certificate and so has no transport yet. One that signs none has
+// no transport there, so its port is never bound.
+func TestBuildClusteredRaftConfigs_FounderSigningJoinsNeedsAFixedPort(t *testing.T) {
+	der, _ := selfSignedIdentity(t)
+	mtls := &RaftMTLSConfig{Cert: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})}
+
+	for _, tc := range []struct{ field, raft, listen string }{
+		{field: "raft.raft_address", raft: "127.0.0.1:0", listen: "127.0.0.1:63901"},
+		{field: "raft.listen_address", raft: "127.0.0.1:63901", listen: "0.0.0.0:0"},
+	} {
+		cfg := tuningTestConfig(t)
+		cfg.Raft.RaftAddress, cfg.Raft.ListenAddress = tc.raft, tc.listen
+		requireTransport(t, cfg, mtls, false)
+
+		cfg.ClusterJoin.Enabled = true
+		for _, material := range []*RaftMTLSConfig{mtls, nil} {
+			_, _, _, err := buildClusteredRaftConfigs(cfg, singleMember(), material, nil)
+			var cfgErr *ConfigError
+			require.ErrorAs(t, err, &cfgErr)
+			require.Equal(t, tc.field, cfgErr.Field)
+		}
+	}
+}
+
+// requireTransport builds the Raft configuration of a node alone in its
+// members map and requires that the host options, the mTLS material and both
+// timing settings all follow whether it has a transport.
+func requireTransport(t *testing.T, cfg *qrdbconfig.Config, mtls *RaftMTLSConfig, want bool) {
+	t.Helper()
+	hostCfg, shardCfg, opts, err := buildClusteredRaftConfigs(cfg, singleMember(), mtls, nil)
 	if err != nil {
 		t.Fatalf("buildClusteredRaftConfigs: %v", err)
 	}
-
-	if shardCfg.ElectionRTT != 0 {
-		t.Errorf("ElectionRTT = %d, want 0 (go-quicraft's default preserved for join)",
-			shardCfg.ElectionRTT)
+	wantOpts, wantRTT, wantElection := 1, cluster.TransportlessRTTMillisecond, cluster.SingleNodeElectionRTT
+	var wantMTLS *RaftMTLSConfig
+	if want {
+		// Zero means "let go-quicraft apply its own default".
+		wantOpts, wantRTT, wantElection, wantMTLS = 0, 0, 0, mtls
 	}
-	// The RTT estimate describes the host's link, which is absent either way.
-	if hostCfg.RTTMillisecond != cluster.TransportlessRTTMillisecond {
-		t.Errorf("RTTMillisecond = %d, want %d",
-			hostCfg.RTTMillisecond, cluster.TransportlessRTTMillisecond)
+	if len(opts) != wantOpts {
+		t.Errorf("host options = %d, want %d (WithoutTransport)", len(opts), wantOpts)
+	}
+	if hostCfg.RTTMillisecond != wantRTT || shardCfg.ElectionRTT != wantElection {
+		t.Errorf("RTTMillisecond, ElectionRTT = %d, %d; want %d, %d",
+			hostCfg.RTTMillisecond, shardCfg.ElectionRTT, wantRTT, wantElection)
+	}
+	if hostCfg.TransportConfig.MTLSConfig != wantMTLS {
+		t.Errorf("transport mTLS material set = %v, want %v", hostCfg.TransportConfig.MTLSConfig != nil, wantMTLS != nil)
 	}
 }
 
 func TestBuildClusteredRaftConfigs_SingleMemberPassesQuicraftValidation(t *testing.T) {
-	hostCfg, shardCfg, opts, err := buildClusteredRaftConfigs(tuningTestConfig(t), singleMember(), nil)
+	hostCfg, shardCfg, opts, err := buildClusteredRaftConfigs(tuningTestConfig(t), singleMember(), nil, nil)
 	if err != nil {
 		t.Fatalf("buildClusteredRaftConfigs: %v", err)
 	}
@@ -138,7 +199,7 @@ func TestBuildClusteredRaftConfigs_TakesRaftSettings(t *testing.T) {
 		cfg.Raft.SnapshotEntries, cfg.Raft.CompactionOverhead, cfg.Raft.MaxInMemLogSize = 40, 10, 1<<20
 		cfg.Raft.LeaseRead, cfg.Raft.CheckQuorum = qrdbconfig.BoolPtr(on), qrdbconfig.BoolPtr(on)
 
-		_, got, _, err := buildClusteredRaftConfigs(cfg, threeMembers(), nil)
+		_, got, _, err := buildClusteredRaftConfigs(cfg, threeMembers(), nil, nil)
 		if err != nil {
 			t.Fatalf("buildClusteredRaftConfigs: %v", err)
 		}

@@ -27,6 +27,11 @@ func TestCheckRaftTransportPort(t *testing.T) {
 		{name: "fixed port", addr: "127.0.0.1:63001"},
 		{name: "port zero", addr: "127.0.0.1:0", refused: true},
 		{name: "wildcard port zero", addr: "0.0.0.0:0", refused: true},
+		{name: "port zero with leading zeros", addr: "127.0.0.1:00", refused: true},
+		{name: "signed port zero", addr: "127.0.0.1:+0", refused: true},
+		{name: "empty port", addr: "127.0.0.1:", refused: true},
+		{name: "fixed port with leading zeros", addr: "127.0.0.1:063001"},
+		{name: "port out of range is left to its own validation", addr: "127.0.0.1:65536"},
 		{name: "unparseable is left to its own validation", addr: "no-port"},
 		{name: "empty", addr: ""},
 	}

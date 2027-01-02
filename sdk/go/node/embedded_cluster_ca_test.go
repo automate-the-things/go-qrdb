@@ -23,8 +23,11 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/big"
+	"net"
 	"net/url"
+	"os"
 	"testing"
 	"time"
 
@@ -69,7 +72,7 @@ func newOperatorCA(t *testing.T) operatorCA {
 }
 
 // nodeIdentity issues the node certificate for raftAddr: a cluster node SAN
-// under the default trust domain.
+// under the default trust domain, and the loopback address peers dial it on.
 func (ca operatorCA) nodeIdentity(t *testing.T, raftAddr string) (certPEM, keyPEM []byte) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -84,6 +87,7 @@ func (ca operatorCA) nodeIdentity(t *testing.T, raftAddr string) (certPEM, keyPE
 		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour),
 		KeyUsage:    x509.KeyUsageDigitalSignature,
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
+		IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)},
 		URIs:        []*url.URL{uri}}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca.cert, &key.PublicKey, ca.key)
 	if err != nil {
@@ -192,6 +196,28 @@ func TestEmbeddedNode_InjectedClusterCAKeySignsAndMintsJoinTokens(t *testing.T) 
 	}
 	if err := leaf.CheckSignatureFrom(ca.cert); err != nil {
 		t.Fatalf("the joiner's certificate is not signed by the injected CA: %v", err)
+	}
+}
+
+// TestEmbeddedNode_JoinerWithOneMemberMakesNoAuthority: a node that joins a
+// cluster issues itself no certificate and no cluster CA, even when its members
+// map names one entry. The same node founding a cluster issues both.
+func TestEmbeddedNode_JoinerWithOneMemberMakesNoAuthority(t *testing.T) {
+	for _, joins := range []bool{true, false} {
+		cfg := newRaftIsolationConfig(t)
+		cfg.Raft.Join = joins
+		dataDir := t.TempDir()
+		n := &Node{logger: slog.New(slog.DiscardHandler)}
+		if err := n.resolveClusterIdentity(context.Background(), cfg, raftMembers(), dataDir); err != nil {
+			t.Fatalf("resolveClusterIdentity(joins=%t): %v", joins, err)
+		}
+		entries, err := os.ReadDir(dataDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if made := n.clusterIdentity != nil || len(n.clusterCAKeyPEM) != 0 || len(entries) != 0; made == joins {
+			t.Errorf("joins=%t: made its own authority = %t, want %t (%d files)", joins, made, !joins, len(entries))
+		}
 	}
 }
 

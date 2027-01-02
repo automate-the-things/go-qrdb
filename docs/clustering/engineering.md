@@ -1092,8 +1092,8 @@ type ImbalanceReport struct {
   own) in rounds of `leaderWaitBudget`: `leaderWaitElections` (120) election
   timeouts, where the election timeout is `ElectionRTT` × `RTTMillisecond` of
   the host and shard configurations the daemon starts the shard with, after
-  go-quicraft fills their defaults. That is 15s for a single-node daemon (the
-  transport-less tuning, 5 × 25ms) and 4min at go-quicraft's defaults
+  go-quicraft fills their defaults. That is 15s for a daemon without a Raft
+  transport (the transport-less tuning, 5 × 25ms) and 4min at go-quicraft's defaults
   (10 × 200ms), where the wait also covers the peers' own start-up -- no
   election completes before a quorum of replicas runs. A round that runs out
   is logged with its `*server.ShardLeaderWaitError` -- naming the shard, the
@@ -1246,7 +1246,7 @@ database's owning tenant.
 | Replica states for a shard whose state machine cannot hash itself | `*service.StateMachineHashUnsupportedError`; REST 501, gRPC/MCP `UNIMPLEMENTED` — never a zero hash that could agree with another | **yes** |
 | Replica states when the host refuses for any other reason | `*service.ReplicaStateError`, naming the shard and wrapping the host's error | **yes** |
 | Missing permission | permission denied | **yes** |
-| The cluster activated a feature this binary lacks | `featuregate.UnsupportedFeatureError`; `qrdbd` refuses to start, an embedded clustered node never advertises and reports health `degraded` | **yes** |
+| The cluster activated a feature this binary lacks | `featuregate.UnsupportedFeatureError`; `qrdbd` refuses to start. An embedded founder alone in its member list, with a Raft transport, gets the error from `NewClusteredNode`, or from `Unseal` when it starts sealed, and serves nothing. Every other embedded clustered node is handed out, never advertises and reports health `degraded` | **yes** |
 | A group holds a replica that does not advertise a feature | the feature is not used in that group (a write with only a drop fence is proposed unguarded; one with any other guard is refused) | **yes** |
 | The feature gate cannot read membership | the feature is not enabled for that group | **yes** |
 

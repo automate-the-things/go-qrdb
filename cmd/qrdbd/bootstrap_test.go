@@ -14,14 +14,26 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"net"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
+	"time"
 
+	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/audit"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
+	"github.com/jeremyhahn/go-qrdb/pkg/clusterca"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterenroll"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
+	"github.com/jeremyhahn/go-qrdb/pkg/memberidentity"
 )
 
 // writeTLSFixtures generates a CA and node certificate, writes them to
@@ -198,6 +210,128 @@ func TestResolveTLS_SingleNode(t *testing.T) {
 	if !fileExists(filepath.Join(dir, "ca-key.pem")) {
 		t.Error("expected ca-key.pem to be persisted")
 	}
+}
+
+// TestResolveTLS_JoinerWithOnePeerEnrolls: a node started with --join enrolls
+// even when its peer list names one entry. With complete bootstrap flags it gets
+// its certificate and the founder's identity from the founder, and its Raft host
+// serves what was written there. It makes no CA of its own, neither when its
+// bootstrap flags are incomplete nor when it has none.
+func TestResolveTLS_JoinerWithOnePeerEnrolls(t *testing.T) {
+	joiner := func(t *testing.T) *startFlags {
+		return &startFlags{
+			dataDir:         t.TempDir(),
+			discoveryMethod: "static",
+			peers:           []string{"2=127.0.0.1:63001"},
+			join:            true,
+			host:            testBindHost,
+		}
+	}
+	requireNoMaterial := func(t *testing.T, dir string) {
+		t.Helper()
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatalf("ReadDir: %v", err)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("the joiner wrote %d files into its data directory, want none", len(entries))
+		}
+	}
+
+	t.Run("incomplete bootstrap flags", func(t *testing.T) {
+		f := joiner(t)
+		f.bootstrapDirectURL = "https://127.0.0.1:1/v1/ca/bootstrap"
+		_, _, err := resolveTLS(f, testLogger())
+		var refused *clusterenroll.EnrollmentUnavailableError
+		if !errors.As(err, &refused) {
+			t.Fatalf("resolveTLS error = %v, want *clusterenroll.EnrollmentUnavailableError", err)
+		}
+		requireNoMaterial(t, f.dataDir)
+	})
+
+	t.Run("no bootstrap flags", func(t *testing.T) {
+		f := joiner(t)
+		_, _, err := resolveTLS(f, testLogger())
+		var refused *joinerWithoutCertificateError
+		if !errors.As(err, &refused) {
+			t.Fatalf("resolveTLS error = %v, want *joinerWithoutCertificateError", err)
+		}
+		if !strings.Contains(refused.Error(), f.dataDir) {
+			t.Errorf("error %q does not name the data directory", refused.Error())
+		}
+		requireNoMaterial(t, f.dataDir)
+	})
+
+	t.Run("complete bootstrap flags", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		founderFlags := singleNodeIdentityFlags(t, nil)
+		founderFlags.clusterJoinEnabled = true
+		founderTLS, _, err := resolveTLS(founderFlags, testLogger())
+		require.NoError(t, err)
+		founder, err := initializeNode(ctx, founderFlags, founderTLS, nil, audit.FailClosed)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = founder.Close() })
+		proposeUntilCommitted(ctx, t, founder, "written", "on the founder")
+
+		provider := clusterca.NewProvider(kvstoretest.NewGuardedMemoryStore(), clusterJoinFlagsTestBarrier{})
+		require.NoError(t, provider.AdoptIfAbsent(ctx, founderTLS.CAKeyPEM, founderTLS.CACertPEM))
+		store := kvstore.NewMemoryKVStore()
+		pin, url := serveClusterJoinFlagsTestMember(t, provider, store, founderMembers{host: founder})
+
+		f := multiNodeIdentityFlags(t, nil)
+		f.replicaID = 2
+		f.peers = []string{"2=" + f.raftAddress}
+		f.join = true
+		f.clusterTrustDomain = clusterJoinFlagsTestTrustDomain
+		f.bootstrapSPKIPin = pin
+		f.bootstrapAddr = strings.TrimPrefix(url, "https://")
+		f.bootstrapJoinHTTPURL = url
+		token, _, err := clusterenroll.MintJoinToken(ctx, store, f.clusterTrustDomain, f.raftAddress, time.Hour)
+		require.NoError(t, err)
+		f.bootstrapJoinTokenFile = filepath.Join(t.TempDir(), "join-token")
+		require.NoError(t, os.WriteFile(f.bootstrapJoinTokenFile, []byte(token), 0o600))
+
+		enrolled, servers, err := resolveTLS(f, testLogger())
+		require.NoError(t, err)
+		require.Nil(t, servers)
+		require.Empty(t, enrolled.CAKeyPEM)
+		require.Equal(t, founderTLS.CACertPEM, enrolled.CACertPEM)
+		identity, err := cluster.MemberIdentityFromPEM(enrolled.CertPEM)
+		require.NoError(t, err)
+		identities, err := resolveMemberIdentities(f, enrolled)
+		require.NoError(t, err)
+		require.Equal(t, map[uint64]string{1: founder.NodeIdentity(), 2: identity}, identities)
+
+		require.NoError(t, founder.SyncRequestAddNodeWithIdentity(ctx, 1, 2, f.raftAddress, identity, 0))
+		host, err := initializeNode(ctx, f, enrolled, nil, audit.FailClosed)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = host.Close() })
+		require.Equal(t, identity, host.NodeIdentity())
+		require.Eventually(t, func() bool {
+			attempt, cancel := context.WithTimeout(ctx, 2*time.Second)
+			defer cancel()
+			value, err := host.SyncRead(attempt, 1, []byte("written"))
+			got, ok := value.([]byte)
+			return err == nil && ok && string(got) == "on the founder"
+		}, time.Minute, 100*time.Millisecond, "the joiner never read the founder's write")
+	})
+}
+
+// founderMembers tells a joiner the members the system shard of host has
+// committed, as the advertiser of a member that signs joins does.
+type founderMembers struct{ host *quicraft.Host }
+
+func (founderMembers) AdvertiseJoiner(context.Context, uint64, string, []string, string) error {
+	return nil
+}
+
+func (m founderMembers) SystemMembers(ctx context.Context) (*memberidentity.Membership, error) {
+	members, err := m.host.SyncGetShardMembership(ctx, 1)
+	if err != nil {
+		return nil, err
+	}
+	return cluster.MembersOf(members), nil
 }
 
 func TestResolveTLS_FirstNode(t *testing.T) {

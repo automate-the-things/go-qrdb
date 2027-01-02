@@ -123,8 +123,8 @@ replica ID and applies to whatever membership discovery produces. A configured
 entry for the local replica that disagrees with its certificate is refused
 before the host is built.
 
-A single-node cluster has no transport and checks no identity, but it still
-seeds its own into the membership it founds whenever it holds a certificate
+A single-node cluster seeds its own identity, and no other, into the membership
+it founds whenever it holds a certificate, with a transport or without one
 (`resolveMemberIdentities` in `cmd/qrdbd`, `buildClusteredRaftConfigs` in the
 SDK node). That committed membership is what every replica added later
 authorizes it by: a founder committed without an identity is refused as
@@ -132,7 +132,7 @@ authorizes it by: a founder committed without an identity is refused as
 Seeding it at founding is the only point it can enter: go-quicraft takes a
 replica's identity from the bootstrap entry or from the config change that
 adds it, and the founder is never added. go-quicraft accepts identities on a
-transportless host and checks only their form there; once the founder is
+transportless host and checks only their form there; once such a founder is
 restarted with a transport, its recovered identity is checked against the
 certificate it presents, which is the one it was derived from.
 
@@ -733,10 +733,13 @@ command is one entry in the same list.
   `__sys:cluster/features/activated/{feature}`, and enabled for every group from
   then on with one atomic load. A node whose binary lacks an activated feature
   **refuses to start** (`featuregate.UnsupportedFeatureError`), which makes a
-  downgrade impossible for every binary that has the gate. A node embedded
-  through the Go SDK is built before it can read the activations, so it
-  cannot refuse; it never advertises, logs the error, and reports its health
-  as `degraded`. A binary from before the gate cannot refuse, so **after
+  downgrade impossible for every binary that has the gate. A founder embedded
+  through the Go SDK, alone in its member list and with a Raft transport,
+  waits for the check: `NewClusteredNode`, or `Unseal` on a node that starts
+  sealed, returns the refusal and hands out no serving node. Every other
+  embedded clustered node is built before its peers, so before it can read the
+  activations, and cannot refuse its start; it never advertises, logs the
+  error, and reports its health as `degraded`. A binary from before the gate cannot refuse, so **after
   activation, no node may be started or added on an older release**, and after
   a crash, wait out the lease TTL before starting a node on an older release.
   An activation record is trusted as replicated system state: it is written
@@ -757,7 +760,8 @@ command is one entry in the same list.
   database is resolved. A write with any other guard is refused with a
   `*NotActivatedError` and proposes nothing.
 - **One binary, no gate.** A standalone node, and a host with no transport
-  (a single-node cluster, a volume tenant's host), holds only this binary: it
+  (`rafttransport.Needed` says when a single-node cluster has one; a volume
+  tenant's host has none), holds only this binary: it
   uses every feature from the start. A single-node cluster with a transport
   activates at once, since its only member is itself.
 - **Waiting for an activation.** `Gate.WaitActivated(ctx, features...)`
