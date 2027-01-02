@@ -19,6 +19,7 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	quicgo "github.com/quic-go/quic-go"
@@ -40,14 +41,13 @@ type answeringServer struct {
 	requests atomic.Int64
 }
 
-func startAnsweringServer(t *testing.T, status uint16) (*answeringServer, *tls.Config) {
+// startAnsweringServer starts an answeringServer on a listener of listen and
+// returns it with the client TLS config that trusts it.
+func startAnsweringServer(t *testing.T, listen listenFunc, status uint16) (*answeringServer, *tls.Config) {
 	t.Helper()
 
 	serverCfg, clientCfg := e2eTLS(t)
-	ln, err := quicgo.ListenAddr("127.0.0.1:0", serverCfg, &quicgo.Config{MaxIdleTimeout: 5 * time.Second})
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
+	ln := listen(t, serverCfg)
 	s := &answeringServer{ln: ln, status: status}
 	done := make(chan struct{})
 	go func() {
@@ -86,7 +86,7 @@ func (s *answeringServer) answer(conn *quicgo.Conn) {
 // refusal after one attempt, well inside the caller's bound, rather than
 // retrying it as a connectivity failure until the bound is spent.
 func TestTransport_Connect_UnauthenticatedIsReturnedAtOnce(t *testing.T) {
-	srv, clientCfg := startAnsweringServer(t, wire.StatusUnauthenticated)
+	srv, clientCfg := startAnsweringServer(t, listenUDP, wire.StatusUnauthenticated)
 	tr := newConnectTransport(t, srv.ln.Addr().String(), clientCfg, time.Minute)
 
 	start := time.Now()
@@ -119,7 +119,7 @@ func TestTransport_Connect_UnauthenticatedIsReturnedAtOnce(t *testing.T) {
 // client-address limiter's refusal (go-qrdb#1197) ends Connect at once
 // rather than being retried until the bound is spent.
 func TestTransport_Connect_RateLimitedIsReturnedAtOnce(t *testing.T) {
-	srv, clientCfg := startAnsweringServer(t, wire.StatusResourceExhausted)
+	srv, clientCfg := startAnsweringServer(t, listenUDP, wire.StatusResourceExhausted)
 	tr := newConnectTransport(t, srv.ln.Addr().String(), clientCfg, time.Minute)
 
 	err := tr.Connect(context.Background())
@@ -141,22 +141,25 @@ func TestTransport_Connect_RateLimitedIsReturnedAtOnce(t *testing.T) {
 // nothing about the caller -- an internal error on a node still starting --
 // stays a connectivity failure, retried until the caller's bound.
 func TestTransport_Connect_ServerFailureIsStillRetried(t *testing.T) {
-	srv, clientCfg := startAnsweringServer(t, wire.StatusError)
-	tr := newConnectTransport(t, srv.ln.Addr().String(), clientCfg, 1500*time.Millisecond)
+	synctest.Test(t, func(t *testing.T) {
+		mem := newMemNet(t)
+		srv, clientCfg := startAnsweringServer(t, mem.listen, wire.StatusError)
+		tr := mem.newTransport(srv.ln.Addr().String(), clientCfg, 1500*time.Millisecond)
 
-	err := tr.Connect(context.Background())
+		err := tr.Connect(context.Background())
 
-	var connErr *transport.ConnectionError
-	if !errors.As(err, &connErr) {
-		t.Fatalf("Connect error = %T %v, want a ConnectionError", err, err)
-	}
-	var bound *connectBoundError
-	if !errors.As(err, &bound) {
-		t.Fatalf("Connect error = %v, want it to end at the caller's bound", err)
-	}
-	if got := srv.requests.Load(); got < 2 {
-		t.Errorf("server answered %d requests, want the failure retried", got)
-	}
+		var connErr *transport.ConnectionError
+		if !errors.As(err, &connErr) {
+			t.Fatalf("Connect error = %T %v, want a ConnectionError", err, err)
+		}
+		var bound *connectBoundError
+		if !errors.As(err, &bound) {
+			t.Fatalf("Connect error = %v, want it to end at the caller's bound", err)
+		}
+		if got := srv.requests.Load(); got < 2 {
+			t.Errorf("server answered %d requests, want the failure retried", got)
+		}
+	})
 }
 
 // TestUnauthenticatedRefusal: only a RequestError carrying UNAUTHENTICATED,
