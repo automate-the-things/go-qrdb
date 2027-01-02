@@ -367,19 +367,19 @@ func TestDatabase_AdoptSettingsKeepsAnUnchangedEntry(t *testing.T) {
 		t.Fatalf("CreateForTenant: %v", err)
 	}
 	etcd := EtcdConfig{Enabled: true, ListenAddr: "127.0.0.1:2379", AdvertiseClientURLs: []string{"https://db.example.com:2379"}}
-	db.adoptSettings(ProtocolConfig{MySQL: true, Etcd: &etcd}, &SQLConfig{Concurrency: ConcurrencyPessimistic})
+	db.adoptSettings(db.config.Load(), ProtocolConfig{MySQL: true, Etcd: &etcd}, &SQLConfig{Concurrency: ConcurrencyPessimistic})
 	before := db.config.Load()
 
 	same := etcd
 	same.AdvertiseClientURLs = slices.Clone(etcd.AdvertiseClientURLs)
-	db.adoptSettings(ProtocolConfig{MySQL: true, Etcd: &same}, &SQLConfig{Concurrency: ConcurrencyPessimistic})
+	db.adoptSettings(before, ProtocolConfig{MySQL: true, Etcd: &same}, &SQLConfig{Concurrency: ConcurrencyPessimistic})
 	if db.config.Load() != before {
 		t.Fatal("equal settings replaced the entry's configuration")
 	}
 
 	moved := same
 	moved.AdvertiseClientURLs = []string{"https://db2.example.com:2379"}
-	db.adoptSettings(ProtocolConfig{MySQL: true, Etcd: &moved}, nil)
+	db.adoptSettings(before, ProtocolConfig{MySQL: true, Etcd: &moved}, nil)
 	if got := db.ProtocolConfig().Etcd.AdvertiseClientURLs; !slices.Equal(got, moved.AdvertiseClientURLs) {
 		t.Fatalf("advertised URLs = %v, want %v", got, moved.AdvertiseClientURLs)
 	}
