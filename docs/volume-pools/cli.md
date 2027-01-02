@@ -40,8 +40,8 @@ vault  luks2     4.0 TiB   1.0 TiB   310 GiB 2        2/1/0/0
 
 ## `qrdb volume-pool get <pool>`
 
-Inspects one pool, with one row per node: the provider state (`unmapped` when
-the node does not map the pool), size, free space, when the node reported, and
+Inspects one pool, with one row per node that reports it: the provider state,
+size, free space, when the node reported, and
 the provider's detail text.
 
 | Argument | Required | Meaning |
@@ -52,13 +52,14 @@ the provider's detail text.
 qrdb volume-pool get vault
 ```
 
-A node that has not reported within the lease TTL is shown as `no report`,
-never with stale numbers.
+A report older than the lease TTL is shown as `no report`, never with stale
+numbers. Once its lease expires the node has no row. A node that does not map
+the pool has no row either.
 
 ## `qrdb volume-pool create <pool>`
 
 Adds a pool to the catalog. The pool is not served until each node maps it in
-its own configuration and restarts or reloads (see [user.md](user.md)).
+its own configuration and restarts (see [user.md](user.md)).
 
 | Flag | Type | Default | Required | Meaning |
 |---|---|---|---|---|
@@ -220,8 +221,8 @@ config file.
 qrdbd start --config qrdbd.yaml
 # volume: 1 volume pool(s) failed to open at boot (pass
 # --allow-degraded-volume-boot to start anyway, serving every volume and
-# database this node can): "fast" (provider "dir"): stat /mnt/nvme-a: no
-# such file or directory;
+# database this node can): "fast" (provider "dir"): volume: dir provider
+# could not open pool "fast": stat /mnt/nvme-a: no such file or directory;
 # (exit 1)
 
 # Start anyway and serve what this node can.
