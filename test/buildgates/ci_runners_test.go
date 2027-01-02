@@ -849,7 +849,7 @@ const runnerLabelsStep = "- name: Runner labels (ruling 633)\n"
 // cases before the gate, so CI goes red when the gate stops refusing
 // (go-qrdb #1642's Codex review). This and the steps below carry ci-template
 // v1.67's held-run skip.
-const runnerLabelsTestsStep = "- name: Runner labels tests (go-qrdb #1642)\n        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67\n        run: python3 -I .github/workflows/testdata/runner-labels-tests.py\n"
+const runnerLabelsTestsStep = "- name: Runner labels tests (go-qrdb #1642)\n        if: ${{ steps.guard.outputs.verdict != 'held' && steps.selftests.outputs.run != 'false' }}   # v1.67\n        run: python3 -I .github/workflows/testdata/runner-labels-tests.py\n"
 
 func TestCIRunnerLabelsStepPresent(t *testing.T) {
 	body := readCIBody(t)
@@ -881,11 +881,11 @@ func TestCIRunnerLabelsStepPresent(t *testing.T) {
 // of the code-review-tests job, which carries the held-run skip as its own
 // `if:`, so they carry none.
 const (
-	runnerSelectTestsStep     = "- name: Runner select tests (go-qrdb #1671)\n        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67\n        run: python3 -I .github/workflows/testdata/runner-select-tests.py\n"
-	lanMaskTestsStep          = "- name: LAN mask tests (go-qrdb #1671)\n        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67\n        run: python3 -I .github/workflows/testdata/ci-mask-lan-tests.py\n"
-	jobOutputHandoffTestsStep = "- name: Job output handoff tests (ci-template v1.54)\n        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67\n        run: python3 -I .github/workflows/testdata/job-output-handoff-tests.py\n"
-	rowJobTestsStep           = "- name: Row job tests (ci-template v1.55)\n        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67\n        run: python3 -I .github/workflows/testdata/row-job-tests.py\n"
-	specRoadmapCheckTestsStep = "- name: SPEC and ROADMAP check tests (ci-template v1.56)\n        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67\n        run: python3 -I .github/workflows/testdata/spec-roadmap-check-tests.py\n"
+	runnerSelectTestsStep     = "- name: Runner select tests (go-qrdb #1671)\n        if: ${{ steps.guard.outputs.verdict != 'held' && steps.selftests.outputs.run != 'false' }}   # v1.67\n        run: python3 -I .github/workflows/testdata/runner-select-tests.py\n"
+	lanMaskTestsStep          = "- name: LAN mask tests (go-qrdb #1671)\n        if: ${{ steps.guard.outputs.verdict != 'held' && steps.selftests.outputs.run != 'false' }}   # v1.67\n        run: python3 -I .github/workflows/testdata/ci-mask-lan-tests.py\n"
+	jobOutputHandoffTestsStep = "- name: Job output handoff tests (ci-template v1.54)\n        if: ${{ steps.guard.outputs.verdict != 'held' && steps.selftests.outputs.run != 'false' }}   # v1.67\n        run: python3 -I .github/workflows/testdata/job-output-handoff-tests.py\n"
+	rowJobTestsStep           = "- name: Row job tests (ci-template v1.55)\n        if: ${{ steps.guard.outputs.verdict != 'held' && steps.selftests.outputs.run != 'false' }}   # v1.67\n        run: python3 -I .github/workflows/testdata/row-job-tests.py\n"
+	specRoadmapCheckTestsStep = "- name: SPEC and ROADMAP check tests (ci-template v1.56)\n        if: ${{ steps.guard.outputs.verdict != 'held' && steps.selftests.outputs.run != 'false' }}   # v1.67\n        run: python3 -I .github/workflows/testdata/spec-roadmap-check-tests.py\n"
 	codeReviewTestsStep       = "- name: Code review workflow tests (v5.12.11)\n        run: python3 -I .github/workflows/testdata/code-review-v51211-tests.py\n"
 	supersedeTestsStep        = "- name: Supersede job tests (#1708)\n        run: python3 -I .github/workflows/testdata/code-review-supersede-tests.py\n"
 )
