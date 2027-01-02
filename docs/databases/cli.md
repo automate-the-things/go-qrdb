@@ -8,7 +8,7 @@ and reconfigure databases. All verbs accept the root persistent flags documented
 in [../key-value/cli.md](../key-value/cli.md#global-flags).
 
 Some verbs and flags exist only in a client built with a tag: `update-sql`,
-`update-protocol` need `qrdb_sql`; `update-etcd` and the `create --etcd*`
+`update-protocol` and the `create --sql-concurrency` flag need `qrdb_sql`; `update-etcd` and the `create --etcd*`
 flags need `qrdb_etcd`.
 
 ## `qrdb database create <name>`
@@ -30,7 +30,7 @@ There is no `--engine` flag; passing one is an unknown-flag error. Every databas
 | `--etcd` | bool | false | enable the etcd wire protocol (`qrdb_etcd` build) |
 | `--etcd-listen-addr` | string | `localhost:2379` | etcd listen address (`qrdb_etcd` build) |
 | `--etcd-advertise-urls` | strings | — | advertised etcd client URLs (`qrdb_etcd` build) |
-| `--sql-concurrency` | string | unset (server applies `optimistic`) | `optimistic \| pessimistic` — the database's SQL concurrency mode |
+| `--sql-concurrency` | string | unset (server applies `optimistic`) | `optimistic \| pessimistic` — the database's SQL concurrency mode (`qrdb_sql` build) |
 
 ```bash
 qrdb database create app
@@ -65,10 +65,6 @@ its own. See [architecture.md](architecture.md) "Current state".
 
 `--etcd` is refused on any backend but `raft`
 (`EtcdRequiresRaftBackendError`).
-
-`qrdb database info <name> --output json` will report the resolved `binding` —
-local or raft, owning or replica nodes, whose key encrypts it, and the
-generation. It does not today.
 
 ## `qrdb database info <name>` / `list`
 
