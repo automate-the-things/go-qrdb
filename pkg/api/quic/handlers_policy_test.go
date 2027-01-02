@@ -49,7 +49,7 @@ func newPolicyQUICServer(t *testing.T) *Server {
 
 func quicTestPolicy(name string, enabled *bool) *pb.ABACPolicy {
 	return &pb.ABACPolicy{
-		ApiVersion: "abac.qrdb.io/v1",
+		ApiVersion: "abac.qrdb.automatethethings.com/v1",
 		Kind:       abac.PolicyKind,
 		Metadata:   &pb.ABACPolicyMetadata{Name: name},
 		Spec: &pb.ABACPolicySpec{

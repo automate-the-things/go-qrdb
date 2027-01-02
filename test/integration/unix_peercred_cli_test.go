@@ -120,7 +120,7 @@ func TestUnixPeerCredential_CLI_BindsMappedUser(t *testing.T) {
 
 // peerCredAuthenticatedAllowDocument is an ABAC policy whose one rule allows
 // a read of any resource to any authenticated subject.
-const peerCredAuthenticatedAllowDocument = `apiVersion: abac.qrdb.io/v1
+const peerCredAuthenticatedAllowDocument = `apiVersion: abac.qrdb.automatethethings.com/v1
 kind: Policy
 metadata:
   name: peercred-authenticated-allow

@@ -28,7 +28,7 @@ func TestPolicyCompiler_Compile(t *testing.T) {
 		{
 			name: "policy with variables",
 			policy: &Policy{
-				APIVersion: "abac.quicbaas.io/v1",
+				APIVersion: "abac.qrdb.automatethethings.com/v1",
 				Kind:       "Policy",
 				Metadata: PolicyMetadata{
 					Name:   "var-policy",
@@ -53,7 +53,7 @@ func TestPolicyCompiler_Compile(t *testing.T) {
 		{
 			name: "invalid policy - missing name",
 			policy: &Policy{
-				APIVersion: "abac.quicbaas.io/v1",
+				APIVersion: "abac.qrdb.automatethethings.com/v1",
 				Kind:       "Policy",
 				Metadata: PolicyMetadata{
 					Tenant: "test-tenant",
@@ -74,7 +74,7 @@ func TestPolicyCompiler_Compile(t *testing.T) {
 		{
 			name: "invalid policy - no rules",
 			policy: &Policy{
-				APIVersion: "abac.quicbaas.io/v1",
+				APIVersion: "abac.qrdb.automatethethings.com/v1",
 				Kind:       "Policy",
 				Metadata: PolicyMetadata{
 					Name:   "empty-policy",
@@ -89,7 +89,7 @@ func TestPolicyCompiler_Compile(t *testing.T) {
 		{
 			name: "invalid policy - invalid condition",
 			policy: &Policy{
-				APIVersion: "abac.quicbaas.io/v1",
+				APIVersion: "abac.qrdb.automatethethings.com/v1",
 				Kind:       "Policy",
 				Metadata: PolicyMetadata{
 					Name:   "bad-condition-policy",
@@ -144,7 +144,7 @@ func TestPolicyCompiler_CachingBehavior(t *testing.T) {
 	compiler := NewPolicyCompiler()
 
 	policy := &Policy{
-		APIVersion: "abac.quicbaas.io/v1",
+		APIVersion: "abac.qrdb.automatethethings.com/v1",
 		Kind:       "Policy",
 		Metadata: PolicyMetadata{
 			Name:   "cache-test-policy",
@@ -198,7 +198,7 @@ func TestPolicyCompiler_RulePrioritization(t *testing.T) {
 	compiler := NewPolicyCompiler()
 
 	policy := &Policy{
-		APIVersion: "abac.quicbaas.io/v1",
+		APIVersion: "abac.qrdb.automatethethings.com/v1",
 		Kind:       "Policy",
 		Metadata: PolicyMetadata{
 			Name:   "priority-test",
@@ -893,7 +893,7 @@ func TestSubstituteVariables(t *testing.T) {
 
 func TestComputeFingerprint(t *testing.T) {
 	policy1 := &Policy{
-		APIVersion: "abac.quicbaas.io/v1",
+		APIVersion: "abac.qrdb.automatethethings.com/v1",
 		Kind:       "Policy",
 		Metadata: PolicyMetadata{
 			Name:   "test-policy",
@@ -912,7 +912,7 @@ func TestComputeFingerprint(t *testing.T) {
 	}
 
 	policy2 := &Policy{
-		APIVersion: "abac.quicbaas.io/v1",
+		APIVersion: "abac.qrdb.automatethethings.com/v1",
 		Kind:       "Policy",
 		Metadata: PolicyMetadata{
 			Name:   "test-policy",
@@ -931,7 +931,7 @@ func TestComputeFingerprint(t *testing.T) {
 	}
 
 	policy3 := &Policy{
-		APIVersion: "abac.quicbaas.io/v1",
+		APIVersion: "abac.qrdb.automatethethings.com/v1",
 		Kind:       "Policy",
 		Metadata: PolicyMetadata{
 			Name:   "different-policy",
@@ -1016,7 +1016,7 @@ func BenchmarkPolicyCompiler_Compile(b *testing.B) {
 	compiler := NewPolicyCompiler()
 
 	policy := &Policy{
-		APIVersion: "abac.quicbaas.io/v1",
+		APIVersion: "abac.qrdb.automatethethings.com/v1",
 		Kind:       "Policy",
 		Metadata: PolicyMetadata{
 			Name:     "bench-policy",

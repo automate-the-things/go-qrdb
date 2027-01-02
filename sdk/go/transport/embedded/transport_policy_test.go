@@ -47,7 +47,7 @@ func newPolicyTransport(t *testing.T) *Transport {
 
 func embeddedTestPolicy(name string, enabled *bool) *abac.Policy {
 	return &abac.Policy{
-		APIVersion: "abac.qrdb.io/v1",
+		APIVersion: "abac.qrdb.automatethethings.com/v1",
 		Kind:       abac.PolicyKind,
 		Metadata:   abac.PolicyMetadata{Name: name},
 		Spec: abac.PolicySpec{

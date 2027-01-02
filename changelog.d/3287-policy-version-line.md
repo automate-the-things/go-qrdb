@@ -1,0 +1,3 @@
+Changed:
+
+- **An ABAC policy document carries the version line `abac.qrdb.automatethethings.com/v1` (#3287).** A document with any other `apiVersion`, or with none, is refused, and the error names the line it needs. This holds for the files of `policy_dir`, for policies passed through the SDK and for the stored-policy API on every transport. Nothing is migrated: change the line in each policy file before the upgrade, because a node does not start with a file that has another line. A stored policy with another line can no longer be read, listed or updated, and it fails the listing of its tenant's policies: delete it by name and create it again.

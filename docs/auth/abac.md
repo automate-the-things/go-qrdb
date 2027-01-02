@@ -138,7 +138,7 @@ condition expression with the parser the server evaluates, not a fork of it:
 ## Policy schema
 
 ```yaml
-apiVersion: abac.qrdb.io/v1
+apiVersion: abac.qrdb.automatethethings.com/v1
 kind: Policy
 metadata:
   name: engineering-guardrail
@@ -167,6 +167,16 @@ spec:
       unless:                            # all must be false
         - expression: request.tenant == "system"
 ```
+
+### Version line
+
+`apiVersion` is `abac.qrdb.automatethethings.com/v1` on every policy
+document, whether it comes from `policy_dir`, the SDK or the stored-policy
+API. A document with any other line, or with none, is refused, and the error
+names the line it needs. A `policy_dir` file with another line therefore
+aborts the boot: change the line in the file. A stored policy with another
+line is not migrated: reading, listing and updating it fail with an error
+that names its record. Delete it by name and create it again.
 
 ### Enabled
 

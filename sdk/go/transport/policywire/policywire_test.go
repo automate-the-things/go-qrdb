@@ -29,7 +29,7 @@ func boolPtr(b bool) *bool { return &b }
 func fullPolicy(enabled *bool) *abac.Policy {
 	created := time.Date(2026, 10, 21, 9, 30, 0, 123456789, time.UTC)
 	return &abac.Policy{
-		APIVersion: "abac.qrdb.io/v1",
+		APIVersion: "abac.qrdb.automatethethings.com/v1",
 		Kind:       abac.PolicyKind,
 		Metadata: abac.PolicyMetadata{
 			Name:        "deny-secrets",

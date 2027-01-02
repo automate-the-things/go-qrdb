@@ -92,7 +92,7 @@ func TestImpliedGrant_UsersCreateReadsCapabilities(t *testing.T) {
 // layer in front of RBAC evaluates the requested operation itself.
 func TestImpliedGrant_ExplicitPolicyDenialIsFinal(t *testing.T) {
 	deny := &abac.Policy{
-		APIVersion: "abac.qrdb.io/v1",
+		APIVersion: "abac.qrdb.automatethethings.com/v1",
 		Kind:       abac.PolicyKind,
 		Metadata:   abac.PolicyMetadata{Name: "no-capabilities", Tenant: "acme"},
 		Spec: abac.PolicySpec{
@@ -152,7 +152,7 @@ func policyDecorated(t *testing.T, policies ...*abac.Policy) func(auth.Authorize
 // effect over resource:action.
 func acmePolicy(name string, effect abac.Effect, perm permission.Permission) *abac.Policy {
 	return &abac.Policy{
-		APIVersion: "abac.qrdb.io/v1",
+		APIVersion: "abac.qrdb.automatethethings.com/v1",
 		Kind:       abac.PolicyKind,
 		Metadata:   abac.PolicyMetadata{Name: name, Tenant: "acme"},
 		Spec: abac.PolicySpec{

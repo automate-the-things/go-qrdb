@@ -521,7 +521,7 @@ puts its recorded owner on the request context, and asks the authorizer. A
 policy then names the built-in condition `subject.owns_resource`:
 
 ```yaml
-apiVersion: abac.qrdb.io/v1
+apiVersion: abac.qrdb.automatethethings.com/v1
 kind: Policy
 metadata:
   name: owner-only-delete

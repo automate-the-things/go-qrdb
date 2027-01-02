@@ -67,7 +67,7 @@ func restPolicyJSON(name, enabled string) string {
 	if enabled != "" {
 		spec = `"enabled":` + enabled + `,` + spec
 	}
-	return `{"apiVersion":"abac.qrdb.io/v1","kind":"Policy","metadata":{"name":"` + name + `"},"spec":{` + spec + `}}`
+	return `{"apiVersion":"abac.qrdb.automatethethings.com/v1","kind":"Policy","metadata":{"name":"` + name + `"},"spec":{` + spec + `}}`
 }
 
 // specHasEnabled reports whether a response body's spec carries the

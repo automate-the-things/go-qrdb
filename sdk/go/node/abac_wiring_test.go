@@ -35,7 +35,7 @@ import (
 // and allowing keys:export for any subject.
 func abacGuardrailPolicy() *abac.Policy {
 	return &abac.Policy{
-		APIVersion: "abac.qrdb.io/v1",
+		APIVersion: "abac.qrdb.automatethethings.com/v1",
 		Kind:       abac.PolicyKind,
 		Metadata:   abac.PolicyMetadata{Name: "node-guardrail", Tenant: tenantid.System},
 		Spec: abac.PolicySpec{
@@ -124,7 +124,7 @@ func TestNodeDecorateABAC_BadPolicyDir(t *testing.T) {
 // TestNodeDecorateABAC_InvalidPolicy verifies that an invalid injected
 // policy aborts wiring with *ABACWiringError.
 func TestNodeDecorateABAC_InvalidPolicy(t *testing.T) {
-	bad := &abac.Policy{APIVersion: "abac.qrdb.io/v1", Kind: abac.PolicyKind,
+	bad := &abac.Policy{APIVersion: "abac.qrdb.automatethethings.com/v1", Kind: abac.PolicyKind,
 		Metadata: abac.PolicyMetadata{Name: "bad", Tenant: "t1"}} // no rules
 	n := &Node{abacPolicies: []*abac.Policy{bad}}
 	_, err := n.decorateABAC(&auth.NoopAuthorizer{})
@@ -175,7 +175,7 @@ func TestNode_ABACPolicyReloader_ReachesEmbeddedAuthorizer(t *testing.T) {
 	// Reload to a policy set with the OPPOSITE decisions: destroy allowed,
 	// export denied.
 	setB := []*abac.Policy{{
-		APIVersion: "abac.qrdb.io/v1",
+		APIVersion: "abac.qrdb.automatethethings.com/v1",
 		Kind:       abac.PolicyKind,
 		Metadata:   abac.PolicyMetadata{Name: "node-guardrail-v2", Tenant: tenantid.System},
 		Spec: abac.PolicySpec{
@@ -242,7 +242,7 @@ func TestNode_ABACPolicyReloader_LiveReloadFromZero(t *testing.T) {
 // subject in tenantID.
 func testPolicyForTenant(name, tenantID string, rules ...abac.Rule) *abac.Policy {
 	return &abac.Policy{
-		APIVersion: "abac.qrdb.io/v1",
+		APIVersion: "abac.qrdb.automatethethings.com/v1",
 		Kind:       abac.PolicyKind,
 		Metadata:   abac.PolicyMetadata{Name: name, Tenant: tenantID},
 		Spec: abac.PolicySpec{

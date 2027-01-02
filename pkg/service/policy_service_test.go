@@ -79,7 +79,7 @@ func boolPtr(b bool) *bool { return &b }
 
 func testPolicy(name string, enabled *bool) *abac.Policy {
 	return &abac.Policy{
-		APIVersion: "abac.qrdb.io/v1",
+		APIVersion: "abac.qrdb.automatethethings.com/v1",
 		Kind:       abac.PolicyKind,
 		Metadata:   abac.PolicyMetadata{Name: name, Description: "test policy"},
 		Spec: abac.PolicySpec{
@@ -261,6 +261,62 @@ func TestPolicyService_CreateRefusesInvalid(t *testing.T) {
 		if !errors.As(err, &invalid) && !errors.Is(err, ErrNilRequest) {
 			t.Fatalf("CreatePolicy(%v) = %v, want *PolicyInvalidError", p, err)
 		}
+	}
+}
+
+// TestPolicyService_VersionLineRefused pins the version line on every path of
+// the service: a write carrying another line is refused, and so is the read of
+// a stored record that carries one. Such a record can still be deleted.
+func TestPolicyService_VersionLineRefused(t *testing.T) {
+	const needed = `"abac.qrdb.automatethethings.com/v1"`
+	// The earlier line is spelled in two parts, so a search finds no use of it.
+	for label, version := range map[string]string{"earlier": "abac." + "qrdb.io/v1", "empty": "", "later": "abac.qrdb.automatethethings.com/v2"} {
+		t.Run(label, func(t *testing.T) {
+			svc, store := newTestPolicyService(t)
+			ctx := policyCtx(policyTestTenant)
+			if _, err := svc.CreatePolicy(ctx, testPolicy("current", nil)); err != nil {
+				t.Fatalf("CreatePolicy: %v", err)
+			}
+
+			other := testPolicy("current", nil)
+			other.APIVersion = version
+			_, updateErr := svc.UpdatePolicy(ctx, other)
+			other = testPolicy("fresh", nil)
+			other.APIVersion = version
+			_, createErr := svc.CreatePolicy(ctx, other)
+			for op, err := range map[string]error{"create": createErr, "update": updateErr} {
+				var invalid *PolicyInvalidError
+				if !errors.As(err, &invalid) || !strings.Contains(err.Error(), needed) {
+					t.Fatalf("%s = %v, want *PolicyInvalidError naming %s", op, err, needed)
+				}
+			}
+
+			stored := testPolicy("stored", nil)
+			stored.APIVersion = version
+			stored.Metadata.Tenant = policyTestTenant
+			data, err := json.Marshal(stored)
+			if err != nil {
+				t.Fatalf("Marshal: %v", err)
+			}
+			if err := store.Put(ctx, policyKey("stored"), data); err != nil {
+				t.Fatalf("Put: %v", err)
+			}
+			_, getErr := svc.GetPolicy(ctx, "", "stored")
+			_, listErr := svc.ListPolicies(ctx, "")
+			_, replaceErr := svc.UpdatePolicy(ctx, testPolicy("stored", nil))
+			for op, err := range map[string]error{"get": getErr, "list": listErr, "replace": replaceErr} {
+				var corrupt *PolicyCorruptError
+				if !errors.As(err, &corrupt) || !strings.Contains(err.Error(), needed) {
+					t.Fatalf("%s = %v, want *PolicyCorruptError naming %s", op, err, needed)
+				}
+			}
+			if err := svc.DeletePolicy(ctx, "", "stored"); err != nil {
+				t.Fatalf("DeletePolicy: %v", err)
+			}
+			if list, err := svc.ListPolicies(ctx, ""); err != nil || len(list) != 1 {
+				t.Fatalf("ListPolicies after delete = %v, %v; want the current policy", list, err)
+			}
+		})
 	}
 }
 

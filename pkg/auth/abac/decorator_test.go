@@ -45,7 +45,7 @@ func (fakeDeniedError) Error() string { return "inner: denied" }
 
 func testPolicy(name, tenantID string, rules ...Rule) *Policy {
 	return &Policy{
-		APIVersion: "abac.qrdb.io/v1",
+		APIVersion: "abac.qrdb.automatethethings.com/v1",
 		Kind:       PolicyKind,
 		Metadata:   PolicyMetadata{Name: name, Tenant: tenantID},
 		Spec: PolicySpec{
@@ -328,7 +328,7 @@ func TestDecorator_SubjectAttributesFromMetadata(t *testing.T) {
 	// Identity metadata surfaces as ABAC subject attributes.
 	inner := &fakeAuthorizer{err: fakeDeniedError{}}
 	policy := &Policy{
-		APIVersion: "abac.qrdb.io/v1",
+		APIVersion: "abac.qrdb.automatethethings.com/v1",
 		Kind:       PolicyKind,
 		Metadata:   PolicyMetadata{Name: "dept", Tenant: "tenant-a"},
 		Spec: PolicySpec{
@@ -376,7 +376,7 @@ func TestDecorator_SubjectAttributesFromIdentityAttributes(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			inner := &fakeAuthorizer{err: fakeDeniedError{}}
 			policy := &Policy{
-				APIVersion: "abac.qrdb.io/v1",
+				APIVersion: "abac.qrdb.automatethethings.com/v1",
 				Kind:       PolicyKind,
 				Metadata:   PolicyMetadata{Name: "dept", Tenant: "tenant-a"},
 				Spec: PolicySpec{
@@ -448,7 +448,7 @@ func TestDecorator_AttributesCannotForgeAuthenticatedKeys(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			inner := &fakeAuthorizer{err: fakeDeniedError{}}
 			policy := &Policy{
-				APIVersion: "abac.qrdb.io/v1",
+				APIVersion: "abac.qrdb.automatethethings.com/v1",
 				Kind:       PolicyKind,
 				Metadata:   PolicyMetadata{Name: "trusted", Tenant: "tenant-a"},
 				Spec: PolicySpec{
@@ -495,7 +495,7 @@ func TestDecorator_UserAttrsConditionNamespace(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			inner := &fakeAuthorizer{err: fakeDeniedError{}}
 			policy := &Policy{
-				APIVersion: "abac.qrdb.io/v1",
+				APIVersion: "abac.qrdb.automatethethings.com/v1",
 				Kind:       PolicyKind,
 				Metadata:   PolicyMetadata{Name: "region", Tenant: "tenant-a"},
 				Spec: PolicySpec{
@@ -549,7 +549,7 @@ func TestDecorator_SubjectIDIsUserIDAndNameIsAccount(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			inner := &fakeAuthorizer{err: fakeDeniedError{}}
 			policy := &Policy{
-				APIVersion: "abac.qrdb.io/v1",
+				APIVersion: "abac.qrdb.automatethethings.com/v1",
 				Kind:       PolicyKind,
 				Metadata:   PolicyMetadata{Name: "owner", Tenant: "tenant-a"},
 				Spec: PolicySpec{
@@ -581,7 +581,7 @@ func TestDecorator_SubjectIDIsUserIDAndNameIsAccount(t *testing.T) {
 
 func TestDecorate_PolicyDir(t *testing.T) {
 	dir := t.TempDir()
-	policyYAML := `apiVersion: abac.qrdb.io/v1
+	policyYAML := `apiVersion: abac.qrdb.automatethethings.com/v1
 kind: Policy
 metadata:
   name: dir-guardrail

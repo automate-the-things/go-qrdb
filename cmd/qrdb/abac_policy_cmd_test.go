@@ -31,7 +31,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded"
 )
 
-const testABACPolicyYAML = `apiVersion: abac.qrdb.io/v1
+const testABACPolicyYAML = `apiVersion: abac.qrdb.automatethethings.com/v1
 kind: Policy
 metadata:
   name: deny-secrets

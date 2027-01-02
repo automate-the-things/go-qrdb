@@ -50,7 +50,7 @@ func TestBuildServices_PolicyRidesTheStoreResolver(t *testing.T) {
 
 	ctx := tenant.WithTenantID(context.Background(), "acme")
 	p := &abac.Policy{
-		APIVersion: "abac.qrdb.io/v1",
+		APIVersion: "abac.qrdb.automatethethings.com/v1",
 		Kind:       abac.PolicyKind,
 		Metadata:   abac.PolicyMetadata{Name: "deny-secrets"},
 		Spec: abac.PolicySpec{

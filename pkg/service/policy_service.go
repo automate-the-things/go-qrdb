@@ -318,8 +318,9 @@ func validatePolicyName(name string) error {
 
 func policyKey(name string) string { return policyKeyPrefix + name }
 
-// decodePolicy decodes one stored record, refusing one that does not decode
-// or whose name does not match its key.
+// decodePolicy decodes one stored record, refusing one that does not decode,
+// whose name does not match its key, or that is not a valid document, such as
+// one that carries another version line.
 func decodePolicy(tenantID, key string, data []byte) (*abac.Policy, error) {
 	var p abac.Policy
 	if err := json.Unmarshal(data, &p); err != nil {
@@ -327,6 +328,9 @@ func decodePolicy(tenantID, key string, data []byte) (*abac.Policy, error) {
 	}
 	if policyKey(p.Metadata.Name) != key || strings.TrimSpace(p.Metadata.Name) == "" {
 		return nil, &PolicyCorruptError{Tenant: tenantID, Key: key, Err: &PolicyInvalidError{Name: p.Metadata.Name, Reason: "record name does not match its key"}}
+	}
+	if err := p.Validate(); err != nil {
+		return nil, &PolicyCorruptError{Tenant: tenantID, Key: key, Err: err}
 	}
 	return &p, nil
 }
