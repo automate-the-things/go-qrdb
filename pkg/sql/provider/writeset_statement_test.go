@@ -126,7 +126,7 @@ func TestWriteSetStatement_ResetDropsLeftoverMarks(t *testing.T) {
 func TestStatementWriteSet_OnlyInsideATransaction(t *testing.T) {
 	assert.Nil(t, statementWriteSet(nil))
 
-	sess := NewSession(sqle.NewBaseSession(), nil)
+	sess := NewSession(sqle.NewBaseSessionWithVariables(engineVariables()), nil)
 	ctx := sqle.NewContext(context.Background(), sqle.WithSession(sess))
 	_, err := sess.StartTransaction(ctx, sqle.ReadWrite)
 	require.NoError(t, err)
@@ -143,7 +143,7 @@ func TestStatementWriteSet_OnlyInsideATransaction(t *testing.T) {
 }
 
 func TestSessionCommandBegin_ResetsStatementMarks(t *testing.T) {
-	sess := NewSession(sqle.NewBaseSession(), nil)
+	sess := NewSession(sqle.NewBaseSessionWithVariables(engineVariables()), nil)
 	ctx := sqle.NewContext(context.Background(), sqle.WithSession(sess))
 	require.NoError(t, sess.CommandBegin(), "no transaction yet")
 	sess.CommandEnd()
@@ -162,7 +162,7 @@ func TestSessionCommandBegin_ResetsStatementMarks(t *testing.T) {
 // the open command's resolutions -- and the session accepts the next command
 // once the open one ends.
 func TestSessionCommandBegin_RefusesWhileACommandIsOpen(t *testing.T) {
-	sess := NewSession(sqle.NewBaseSession(), nil)
+	sess := NewSession(sqle.NewBaseSessionWithVariables(engineVariables()), nil)
 	ctx := sqle.NewContext(context.Background(), sqle.WithSession(sess))
 	_, err := sess.StartTransaction(ctx, sqle.ReadWrite)
 	require.NoError(t, err)
@@ -186,7 +186,7 @@ func TestSessionCommandBegin_RefusesWhileACommandIsOpen(t *testing.T) {
 // TestSessionCommandOpen: a command is open from CommandBegin to CommandEnd,
 // and a refused CommandBegin neither opens nor closes one.
 func TestSessionCommandOpen(t *testing.T) {
-	sess := NewSession(sqle.NewBaseSession(), nil)
+	sess := NewSession(sqle.NewBaseSessionWithVariables(engineVariables()), nil)
 	assert.False(t, sess.CommandOpen(), "a new session has no command open")
 
 	require.NoError(t, sess.CommandBegin())
