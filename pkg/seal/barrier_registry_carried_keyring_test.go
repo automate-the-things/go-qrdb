@@ -578,19 +578,19 @@ func TestRestoreVolumeTenants_InvalidPostureRecord(t *testing.T) {
 	}
 }
 
-// settlingPutBackend fails as many Puts of a key ending in suffix as fails
-// holds.
+// settlingPutBackend fails as many PutIfAbsents of a key ending in suffix as
+// fails holds.
 type settlingPutBackend struct {
 	StorageBackend
 	suffix string
 	fails  atomic.Int32
 }
 
-func (b *settlingPutBackend) Put(ctx context.Context, key string, value []byte) error {
+func (b *settlingPutBackend) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
 	if strings.HasSuffix(key, b.suffix) && b.fails.Add(-1) >= 0 {
-		return errShardSettling
+		return false, errShardSettling
 	}
-	return b.StorageBackend.Put(ctx, key, value)
+	return b.StorageBackend.PutIfAbsent(ctx, key, value)
 }
 
 // A carried keyring is used only after the tenant's posture record is
@@ -813,6 +813,78 @@ func TestRestoreVolumeTenants_CarriedKeyringOfRegisteredUnassignedTenant(t *test
 	}
 	if reg.hasCarriedKeyring(tenantID) {
 		t.Fatal("an open tenant still carries a keyring")
+	}
+}
+
+// A posture record stored between the restore's read, which found none, and
+// its write stays, and decides whether the keyring is installed.
+func TestRestoreVolumeTenants_ConcurrentPostureStays(t *testing.T) {
+	ctx := context.Background()
+	const tenantID = "vol-posture-race"
+	for name, tc := range map[string]struct {
+		store func(reg *BarrierRegistry) error
+		want  error
+		auto  bool
+	}{
+		"self-managed registration": {
+			store: func(reg *BarrierRegistry) error {
+				_, _, err := reg.RegisterVolumeTenant(ctx, tenantID, false)
+				return err
+			},
+			want: ErrTenantAlreadyExists,
+		},
+		"self-managed record": {
+			store: func(reg *BarrierRegistry) error { return reg.persistTenantBarrierPosture(ctx, tenantID, false) },
+			want:  errCarriedKeyringSelfManaged,
+		},
+		"system-managed record": {
+			store: func(reg *BarrierRegistry) error { return reg.persistTenantBarrierPosture(ctx, tenantID, true) },
+			auto:  true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			reg, carried := wipedNodeRegistry(t, tenantID)
+			reg.SetCarriedRecoveryKeyrings(map[string][]byte{tenantID: carried.keyring})
+			stored := 0
+			reg.Attach(WithStartupReadRetry(func(rctx context.Context, op string, read func(context.Context) error) error {
+				if op == "volume tenant restore: barrier posture write" {
+					stored++
+					if err := tc.store(reg); err != nil {
+						t.Errorf("store the posture: %v", err)
+					}
+				}
+				return read(rctx)
+			}))
+
+			err := reg.RestoreVolumeTenants(ctx)
+			if stored != 1 {
+				t.Fatalf("test precondition: %d concurrent records, want 1", stored)
+			}
+			if !errors.Is(err, tc.want) {
+				t.Errorf("RestoreVolumeTenants = %v, want %v", err, tc.want)
+			}
+			if auto, found, err := reg.loadTenantBarrierPosture(ctx, tenantID); err != nil || !found || auto != tc.auto {
+				t.Errorf("posture = auto %v found %v err %v, want the stored auto %v", auto, found, err, tc.auto)
+			}
+			if installed := !reg.hasCarriedKeyring(tenantID); installed != tc.auto {
+				t.Errorf("keyring installed = %v, want %v", installed, tc.auto)
+			}
+		})
+	}
+}
+
+// vanishingBackend answers a PutIfAbsent as if the key were stored.
+type vanishingBackend struct{ StorageBackend }
+
+func (vanishingBackend) PutIfAbsent(context.Context, string, []byte) (bool, error) { return false, nil }
+
+// A posture record that is gone again when it is read back decides nothing.
+func TestCreateTenantBarrierPosture_RecordGoneAgain(t *testing.T) {
+	f := newRestoreFixture(t)
+	reg := f.restart(t)
+	f.system.base = vanishingBackend{f.system.base}
+	if auto, err := reg.createTenantBarrierPosture(context.Background(), "vol-vanished"); auto || !errors.Is(err, errTenantPostureUnsettled) {
+		t.Fatalf("createTenantBarrierPosture = %v, %v; want errTenantPostureUnsettled", auto, err)
 	}
 }
 

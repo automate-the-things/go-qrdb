@@ -1349,18 +1349,36 @@ func (r *BarrierRegistry) persistTenantBarrierPosture(ctx context.Context, tenan
 	if r.system == nil || r.system.IsSealed() {
 		return nil
 	}
-	return r.writeTenantBarrierPosture(ctx, tenantID, autoUnseal)
-}
-
-// writeTenantBarrierPosture writes tenantID's posture record. Unlike
-// persistTenantBarrierPosture it fails while the system barrier is sealed.
-func (r *BarrierRegistry) writeTenantBarrierPosture(ctx context.Context, tenantID string, autoUnseal bool) error {
 	blob, err := json.Marshal(tenantBarrierPosture{AutoUnseal: autoUnseal})
 	if err != nil {
 		return err
 	}
 	return r.system.Put(ctx, tenantBarrierPostureStorePrefix+tenantID, blob)
 }
+
+// createTenantBarrierPosture records tenantID as system-managed unless a
+// posture record is stored by now, and returns the AutoUnseal flag of the
+// record that is. Unlike persistTenantBarrierPosture it fails while the
+// system barrier is sealed.
+func (r *BarrierRegistry) createTenantBarrierPosture(ctx context.Context, tenantID string) (autoUnseal bool, err error) {
+	blob, err := json.Marshal(tenantBarrierPosture{AutoUnseal: true})
+	if err != nil {
+		return false, err
+	}
+	created, err := r.system.PutIfAbsent(ctx, tenantBarrierPostureStorePrefix+tenantID, blob)
+	if err != nil || created {
+		return created, err
+	}
+	autoUnseal, found, err := r.loadTenantBarrierPosture(ctx, tenantID)
+	if err == nil && !found {
+		err = errTenantPostureUnsettled
+	}
+	return autoUnseal, err
+}
+
+// errTenantPostureUnsettled is a posture record that was stored when the
+// restore went to create it and could not be found right after.
+var errTenantPostureUnsettled = errors.New("qrdb/seal: tenant barrier posture record changed while it was created")
 
 // errTenantPostureInvalid is a stored posture record that does not decode.
 var errTenantPostureInvalid = errors.New("qrdb/seal: tenant barrier posture record is not valid")
@@ -1484,13 +1502,15 @@ func (r *BarrierRegistry) RestoreVolumeTenants(ctx context.Context) error {
 		// A raft boot restore's wiped node has a new system barrier, so the
 		// posture record is gone with the old one. Only a system-managed
 		// tenant's backup carries a recovery keyring, so one stands in for
-		// the missing record.
+		// the missing record. A record another registration stored since the
+		// read above is the tenant's own, and decides.
 		if !postureFound && carried {
-			autoUnseal = true
 			// The record is written before the keyring is used: a restart
 			// that found none would take the tenant for self-managed.
 			werr := r.startupRead(ctx, "volume tenant restore: barrier posture write", func(actx context.Context) error {
-				return r.writeTenantBarrierPosture(actx, tenantID, true)
+				var lerr error
+				autoUnseal, lerr = r.createTenantBarrierPosture(actx, tenantID)
+				return lerr
 			})
 			if werr != nil {
 				installErrs = append(installErrs, &CarriedKeyringInstallError{TenantID: tenantID, Err: werr})
