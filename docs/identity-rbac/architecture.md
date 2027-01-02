@@ -462,8 +462,9 @@ cannot be shown to hold, and starting anyway is the lockout the check prevents.
   other permission on its empty role set, holder or not — **including officer
   registration itself**: enrolling a NEW holder (`seal:officer_register`,
   `tenant_barrier:officer_register`, `databases:officer_register`) is a real,
-  registered RBAC permission requiring an `admin` or `so` role
-  grant, never `IdentityGated`, on every transport. A holder certificate can
+  registered RBAC permission that needs a role grant carrying it (see
+  [the built-in role grants](api.md#built-in-role-grants)), never
+  `IdentityGated`, on every transport. A holder certificate can
   only ever complete its own enrolment or claim its own share; it cannot
   register another holder. Its binding for the verbs it CAN reach is the
   ceremony/officer roster, checked by thumbprint at the handler layer — a
@@ -832,7 +833,7 @@ Three properties make it safe to run unattended:
 
 - **Idempotent, and measurably so.** A built-in already in agreement is skipped
   entirely — no write, no `UpdatedAt` bump, no audit record. A no-op `Put` would
-  still replicate a Raft entry on every boot of every node.
+  still replicate a Raft entry on every run.
 - **Bounded blast radius.** Only names `IsSystemRoleName` recognises are read or
   written. A custom role — including one an operator created to work around the
   drift this repairs — survives untouched.

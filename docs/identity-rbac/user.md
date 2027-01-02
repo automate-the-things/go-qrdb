@@ -570,6 +570,7 @@ apiVersion: abac.qrdb.io/v1
 kind: Policy
 metadata:
   name: owner-only-delete
+  tenant: acme
 spec:
   subjects:
     any: true
