@@ -619,6 +619,11 @@ func (s *RebalanceService) cannotHost(ctx context.Context, shardID uint64, held 
 // source, so the node a forwarded call reaches would not report its failure.
 // A move refused before anything changed, such as at "find-source", does not
 // end it: that node refuses the move again.
+//
+// The failed transfer can still be active, and while it is the leader refuses
+// every membership change of that shard. A later move of the same shard starts
+// only once the transfer has ended (awaitTransferEnded), and is otherwise a
+// failed move at step "leader-transfer" that changed nothing.
 func (s *RebalanceService) ExecuteRebalance(ctx context.Context, plan *RebalancePlanResult) (*RebalanceExecutionResult, error) {
 	if err := refuseStandalone(s.host, "ExecuteRebalance"); err != nil {
 		return nil, err
@@ -636,6 +641,8 @@ func (s *RebalanceService) ExecuteRebalance(ctx context.Context, plan *Rebalance
 	// transferFailed is set once a move's leadership transfer failed. From then
 	// on any move that needs another leader is a reported failure.
 	transferFailed := false
+	// handoffs holds the shards whose failed transfer can still be active.
+	handoffs := make(map[uint64]struct{})
 	var failures []RebalanceMoveFailure
 
 	info := s.host.NodeHostInfo(quicraft.NodeHostInfoOption{SkipLogInfo: true})
@@ -650,6 +657,23 @@ func (s *RebalanceService) ExecuteRebalance(ctx context.Context, plan *Rebalance
 	}
 
 	for _, move := range plan.Moves {
+		if _, ok := handoffs[move.ShardID]; ok {
+			if err := s.awaitTransferEnded(ctx, move.ShardID); err != nil {
+				mErr := &RebalanceMoveError{ShardID: move.ShardID, Step: stepLeaderTransfer, Err: err}
+				if p, ok := placementIndex[move.ShardID]; ok {
+					mErr.TenantID = p.TenantID
+				}
+				s.logger.Warn("rebalance: move not started, an earlier leadership transfer of the shard has not ended",
+					slog.Uint64("shard_id", move.ShardID),
+					slog.String("from_node", move.FromNode),
+					slog.String("to_node", move.ToNode),
+					slog.Any("error", err))
+				failures = append(failures, newRebalanceMoveFailure(move, mErr))
+				continue
+			}
+			delete(handoffs, move.ShardID)
+		}
+
 		// Dedicated-tenant path.
 		if p, ok := placementIndex[move.ShardID]; ok {
 			if err := s.moveTenantGroupShard(ctx, move, p); err != nil {
@@ -666,6 +690,7 @@ func (s *RebalanceService) ExecuteRebalance(ctx context.Context, plan *Rebalance
 				case "find-source", "dropping", stepLeaderRouting:
 				case stepLeaderTransfer:
 					transferFailed = true
+					handoffs[move.ShardID] = struct{}{}
 				default:
 					changed = true
 				}
@@ -695,6 +720,7 @@ func (s *RebalanceService) ExecuteRebalance(ctx context.Context, plan *Rebalance
 			}
 			if started && mErr.Step == stepLeaderTransfer {
 				transferFailed = true
+				handoffs[move.ShardID] = struct{}{}
 			}
 			msg := "rebalance: move refused"
 			if started {
@@ -740,6 +766,26 @@ const stepLeaderRouting = "leader-routing"
 // stepLeaderTransfer is the RebalanceMoveError.Step of a move whose source
 // leads the shard and could not hand leadership to another voter.
 const stepLeaderTransfer = "leader-transfer"
+
+// awaitTransferEnded waits until this node, which asked for a leadership
+// transfer of shardID that failed, can tell that none is active any more. It
+// waits no longer than a transfer is given to complete, and then returns what
+// the last read answered (see leaderTransferLapsed).
+func (s *RebalanceService) awaitTransferEnded(ctx context.Context, shardID uint64) error {
+	lapsed := leaderTransferLapsed(s.host, shardID)
+	deadline := time.Now().Add(defaultLeaderTransferWaitTimeout)
+	for {
+		err := lapsed(ctx, time.Until(deadline))
+		if err == nil || time.Until(deadline) <= defaultLeaderTransferWaitInterval {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(defaultLeaderTransferWaitInterval):
+		}
+	}
+}
 
 // moveGenericShard moves the replica of a non-dedicated shard on
 // move.FromNode to move.ToNode. changed reports whether it changed, or may

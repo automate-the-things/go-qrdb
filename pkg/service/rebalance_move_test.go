@@ -1883,6 +1883,85 @@ func TestExecuteRebalance_RoutingAfterAFailedTransfer(t *testing.T) {
 	}
 }
 
+// TestExecuteRebalance_SecondMoveWaitsForTheTransfer verifies that a plan's
+// second move of a shard changes nothing while the transfer its first move
+// asked for can still be active, and runs once it has ended. The leader
+// refuses membership changes until then, and a dedicated move records its
+// destination in the placement before it asks for one.
+func TestExecuteRebalance_SecondMoveWaitsForTheTransfer(t *testing.T) {
+	dedicated := []RebalanceMovePlan{
+		{ShardID: 10, FromNode: "node-b:9100", ToNode: "node-c:9100"},
+		{ShardID: 10, FromNode: "node-a:9100", ToNode: "node-d:9100"},
+	}
+	shared := []RebalanceMovePlan{moveOff(moveNode1), moveOff(moveNode2)}
+
+	for _, tc := range []struct {
+		name   string
+		moves  []RebalanceMovePlan
+		active time.Duration // how long the leader has a transfer
+		runs   bool          // whether the second move does
+	}{
+		{"dedicated, still active", dedicated, time.Hour, false},
+		{"dedicated, ended", dedicated, defaultLeaderTransferWaitTimeout + 2*time.Second, true},
+		{"shared, still active", shared, time.Hour, false},
+		{"shared, ended", shared, 2 * time.Second, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				host := newMovingHost()
+				host.failOp["transfer"] = quicraft.ErrSystemBusy
+				host.syncReadFn = func(context.Context, uint64, interface{}) (interface{}, error) {
+					if time.Since(start) < tc.active {
+						return nil, quicraft.ErrTransferInProgress
+					}
+					return nil, nil
+				}
+				var changedAt time.Duration
+				host.onOp["observer"] = func() { changedAt = time.Since(start) }
+				raft := &fakeRaftHost{leaderID: 2, leaderOK: true, transferNoop: true}
+				raft.onObserver = func() { changedAt = time.Since(start) }
+				store := newTestPlacementStore(t, newTestPlacement("acme", "db1", 10))
+				svc := NewRebalanceService(host,
+					WithRebalancePlacementStore(store),
+					WithRebalanceSelfNodeID("node-b:9100"),
+					WithRebalanceRaftHost(raft),
+				)
+
+				result, err := svc.ExecuteRebalance(context.Background(), &RebalancePlanResult{Moves: tc.moves})
+				if err != nil {
+					t.Fatalf("ExecuteRebalance = %v, want the moves reported", err)
+				}
+				if len(result.Failures) == 0 || result.Failures[0].Step != "leader-transfer" {
+					t.Fatalf("result = %+v, want the first move failed at leader-transfer", result)
+				}
+				if tc.runs {
+					if result.MovesCompleted != 1 || result.MovesFailed != 1 || changedAt < tc.active {
+						t.Fatalf("result = %+v with the change after %v, want the second move completed after %v", result, changedAt, tc.active)
+					}
+					return
+				}
+
+				if len(result.Failures) != 2 || result.Failures[1].Step != "leader-transfer" {
+					t.Errorf("result = %+v, want both moves failed at leader-transfer", result)
+				}
+				if len(raft.observerCalls) != 0 || len(host.ops) != 0 {
+					t.Errorf("changes = %v and %v, want none", raft.observerCalls, host.ops)
+				}
+				p, err := store.Get(context.Background(), "acme", "db1")
+				if err != nil {
+					t.Fatalf("read the placement: %v", err)
+				}
+				for _, r := range p.Replicas {
+					if r.NodeID == "node-d:9100" {
+						t.Errorf("replicas = %+v, want the second move's destination absent", p.Replicas)
+					}
+				}
+			})
+		})
+	}
+}
+
 // ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
 // buildShardPlacementIndex: List failure
