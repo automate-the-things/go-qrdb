@@ -73,3 +73,16 @@ func KeepBootstrapRecords(registry *seal.BarrierRegistry, keeper sealhook.Bootst
 func ForgetBootstrapRecord(ctx context.Context, backend seal.StorageBackend, rootKeyPath string) error {
 	return sealhook.ForgetBootstrapRecord(ctx, backend, rootKeyPath)
 }
+
+// SetHomeServices makes source the standalone homes of registry's tenants on
+// this node. It lives as long as the registry does: a source whose homes were
+// closed keeps refusing, so a tenant's data never goes to another store.
+func SetHomeServices(registry *seal.BarrierRegistry, source any) {
+	sealhook.SetHomeServices(registry, source)
+}
+
+// HomeServices returns the source SetHomeServices set on registry, or nil:
+// the node keeps its tenants' homes elsewhere, or has none.
+func HomeServices(registry *seal.BarrierRegistry) any {
+	return sealhook.HomeServices(registry)
+}

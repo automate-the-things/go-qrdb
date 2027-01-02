@@ -97,6 +97,10 @@ type BarrierRegistry struct {
 	// bootstrap_record.go). Guarded by unsealedMu, as the observers are.
 	recordKeeper sealhook.BootstrapRecordKeeper
 
+	// homeServices is the source of the node's standalone tenant homes, set
+	// and read through internal/homecoord. This package never looks inside.
+	homeServices atomic.Pointer[any]
+
 	// poolMu guards perTenantReg/volumeAllocator/volumeResolver, which may be
 	// attached either at construction (Options) or post-hoc via Attach.
 	poolMu       sync.RWMutex
