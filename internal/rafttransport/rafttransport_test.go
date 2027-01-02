@@ -68,7 +68,12 @@ func TestTransport_FollowsCertificateAndAddress(t *testing.T) {
 		// Alone, at an address that names no port: it has a transport, which
 		// cluster.CheckRaftTransportPort then refuses, only when it signs joins.
 		{"routable, port 0", at("192.0.2.10:0"), false},
+		{"routable, port 0 with leading zeros", at("192.0.2.10:00"), false},
+		{"routable, listens on port 0 with leading zeros", alone(func(in *Inputs) {
+			in.RaftAddress, in.ListenAddress = routable, "0.0.0.0:000"
+		}), false},
 		{"routable, empty port", at("192.0.2.10:"), false},
+		{"routable, fixed port with leading zeros", at("192.0.2.10:063001"), true},
 		{"routable, port out of range is left to the transport", at("192.0.2.10:65536"), true},
 		{"no address", at(""), false},
 		{"no port", at("192.0.2.10"), false},
