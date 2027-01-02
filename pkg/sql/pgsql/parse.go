@@ -1290,7 +1290,7 @@ func (h *ParseHandler) buildSQLContext(ctx context.Context, opts ...sql.ContextO
 		// real connection accepted by Server always goes through
 		// newConnectionSessionHandler instead.
 		identity := IdentityFromContext(ctx)
-		session = provider.NewSession(sql.NewBaseSession(), identity)
+		session = provider.NewSession(sql.NewBaseSessionWithVariables(h.sqlEngine.Variables()), identity)
 	}
 	sqlCtx := sql.NewContext(ctx, append([]sql.ContextOption{sql.WithSession(session)}, opts...)...)
 	sqlCtx.SetCurrentDatabase(sessionDatabase(wire.ClientParameters(ctx), h.dbName))
@@ -1349,12 +1349,13 @@ type qrdbSessionContextKey struct{}
 // wire.SessionMiddleware, so IdentityFromContext already reflects whatever
 // identity authentication established by the time the session is built --
 // the identity determines the session's tenant scoping for every statement
-// issued on the connection. opts configure each session -- the server passes
+// issued on the connection. vars are the variables of the engine that runs
+// those statements; it refuses a session built from any other. opts configure each session -- the server passes
 // the admitter that re-admits the identity before every statement.
-func newConnectionSessionHandler(opts ...provider.SessionOption) wire.SessionHandler {
+func newConnectionSessionHandler(vars *sql.EngineVariables, opts ...provider.SessionOption) wire.SessionHandler {
 	return func(ctx context.Context) (context.Context, error) {
 		identity := IdentityFromContext(ctx)
-		session := provider.NewSession(sql.NewBaseSession(), identity, opts...)
+		session := provider.NewSession(sql.NewBaseSessionWithVariables(vars), identity, opts...)
 		return context.WithValue(ctx, qrdbSessionContextKey{}, session), nil
 	}
 }

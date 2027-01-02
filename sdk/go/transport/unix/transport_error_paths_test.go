@@ -264,7 +264,7 @@ func TestUnixRT_ListCerts_Error(t *testing.T) {
 // ===========================================================================
 
 func TestUnixRT_Put_Error(t *testing.T) {
-	kvsvc := &mockKVService{putErr: errServiceFailed}
+	kvsvc := &mockKVService{PutErr: errServiceFailed}
 	tr, cleanup := startServer(t, kvsvc)
 	defer cleanup()
 
@@ -274,7 +274,7 @@ func TestUnixRT_Put_Error(t *testing.T) {
 }
 
 func TestUnixRT_Delete_Error(t *testing.T) {
-	kvsvc := &mockKVService{delErr: errServiceFailed}
+	kvsvc := &mockKVService{DeleteErr: errServiceFailed}
 	tr, cleanup := startServer(t, kvsvc)
 	defer cleanup()
 
@@ -810,7 +810,7 @@ func TestUnixRT_Put_WithWriteMode(t *testing.T) {
 
 func TestUnixRT_Get_WithConsistency(t *testing.T) {
 	kvsvc := newMockKVService()
-	kvsvc.store["k"] = []byte("v")
+	kvsvc.Store["k"] = []byte("v")
 	tr, cleanup := startServer(t, kvsvc)
 	defer cleanup()
 
