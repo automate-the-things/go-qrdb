@@ -281,6 +281,12 @@ func NewTableService(kv tableKVService, mvcc tableMVCCService, txn TransactionSe
 // passes its bound returns *feature.NotActiveError, which a client may retry;
 // one ended by ctx returns an error that wraps the context's. Neither stores
 // anything.
+//
+// An activation can still land between that choice and the write of the
+// record. The table just recorded in the previous layout is then dropped and
+// created again under a new TableID, as TableLayoutUnsupportedError tells an
+// operator to do. It is not rewritten in place: a member that has not yet read
+// the activation may already have written rows to it in the previous layout.
 func (s *TableService) CreateTable(ctx context.Context, req *CreateTableRequest) (*TableDef, error) {
 	if err := validateCreateTableRequest(req); err != nil {
 		return nil, err
@@ -289,10 +295,32 @@ func (s *TableService) CreateTable(ctx context.Context, req *CreateTableRequest)
 	if err != nil {
 		return nil, err
 	}
+	def, err := s.createTableInLayout(ctx, req, layout)
+	if err != nil {
+		return nil, err
+	}
+	if def.Layout == TableLayoutCurrent || !s.currentLayoutActive() {
+		return def, nil
+	}
 
+	drop := &DropTableRequest{Database: req.Database, Name: req.Name}
+	var gone *TableNotFoundError
+	if err := s.dropTable(ctx, drop, def.TableID); err != nil && !errors.As(err, &gone) {
+		return nil, err
+	}
+	return s.createTableInLayout(ctx, req, TableLayoutCurrent)
+}
+
+// createTableInLayout is CreateTable for a valid request once its layout is
+// chosen. An activation that lands while the TableID is allocated moves the
+// table to the current layout.
+func (s *TableService) createTableInLayout(ctx context.Context, req *CreateTableRequest, layout uint32) (*TableDef, error) {
 	tableID, _, err := s.seq.Allocate(ctx, req.Database, tableIDSequenceName, 1)
 	if err != nil {
 		return nil, err
+	}
+	if s.currentLayoutActive() {
+		layout = TableLayoutCurrent
 	}
 
 	indexes := append([]TableIndex(nil), req.Indexes...)
@@ -357,6 +385,13 @@ func (s *TableService) CreateTable(ctx context.Context, req *CreateTableRequest)
 // created by v0.20.0 through v0.21.0 keeps its data under
 // LegacyTableKeyPrefixes, which the job names as well.
 func (s *TableService) DropTable(ctx context.Context, req *DropTableRequest) error {
+	return s.dropTable(ctx, req, 0)
+}
+
+// dropTable is DropTable restricted, when tableID is not 0, to the table with
+// that TableID: another one under the name is left alone and reported as
+// *TableNotFoundError.
+func (s *TableService) dropTable(ctx context.Context, req *DropTableRequest, tableID uint64) error {
 	if err := validateTableRef(req.Database, req.Name); err != nil {
 		return err
 	}
@@ -373,6 +408,9 @@ func (s *TableService) DropTable(ctx context.Context, req *DropTableRequest) err
 		var def TableDef
 		if err := json.Unmarshal(rev.Value, &def); err != nil {
 			return nil, &TableMetadataError{Op: "unmarshal", Err: err}
+		}
+		if tableID != 0 && def.TableID != tableID {
+			return nil, &TableNotFoundError{Database: req.Database, Name: req.Name}
 		}
 		genKey := tableGenerationKey(req.Database, def.TableID)
 		genRev, err := s.revisionOrAbsent(ctx, genKey)

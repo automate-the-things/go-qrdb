@@ -51,6 +51,33 @@ func WithDelegationVerifier(v DelegationVerifier) Option {
 	}
 }
 
+// ClientCertificateVerifier reports whether a client certificate chain (leaf
+// first, as presented) is one the mTLS authenticator admits for tenantID.
+// *auth.MTLSAuthenticator implements it with the checks it applies to a
+// certificate presented on a connection.
+type ClientCertificateVerifier interface {
+	VerifyClientCertificate(ctx context.Context, tenantID string, chain []*x509.Certificate) error
+}
+
+// WithClientCertificateVerifier sets the verifier ClientCertificateVerifier
+// hands out: the node's own mTLS authenticator, so an in-process caller asking
+// about a certificate gets the answer a listener gives.
+func WithClientCertificateVerifier(v ClientCertificateVerifier) Option {
+	return func(m *AuthMiddleware) {
+		m.clientCertificates = v
+	}
+}
+
+// ClientCertificateVerifier returns the verifier WithClientCertificateVerifier
+// installed. Nil middleware, or none installed, answers nil: there is no check
+// to run, and the caller must refuse.
+func (m *AuthMiddleware) ClientCertificateVerifier() ClientCertificateVerifier {
+	if m == nil {
+		return nil
+	}
+	return m.clientCertificates
+}
+
 // authenticateForwardedDelegation rebuilds the original caller of a forwarded
 // request that authenticated with a delegation. The forwarding node's word is
 // not taken for it: the certificate the assertion carries is verified again
