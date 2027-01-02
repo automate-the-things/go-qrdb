@@ -23,8 +23,9 @@ import (
 
 func TestClusterOperationError_Message(t *testing.T) {
 	err := &ClusterOperationError{Op: "AddNode"}
-	if !strings.Contains(err.Error(), "AddNode") {
-		t.Fatalf("expected error to contain op name, got %q", err.Error())
+	const want = "backend: cluster operation not supported: AddNode: requires mode: raft"
+	if got := err.Error(); got != want {
+		t.Fatalf("Error() = %q, want %q", got, want)
 	}
 }
 
