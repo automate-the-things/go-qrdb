@@ -16,6 +16,7 @@ package quota
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -218,4 +219,128 @@ func (f *fakeUsage) flushSet(_ context.Context, tenantID string, bytes int64) er
 	defer f.mu.Unlock()
 	f.current[tenantID] = bytes
 	return nil
+}
+
+// TestReconciler_RunOnceExported verifies the exported RunOnce drives a cycle.
+func TestReconciler_RunOnceExported(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "f"), make([]byte, 64), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fu := newFakeUsage()
+	a := newTestAccountant(t, fu)
+	rec, err := NewReconciler(ReconcilerConfig{
+		Accountant: a,
+		Tenants: func(context.Context) ([]StorageTenant, error) {
+			return []StorageTenant{{ID: "vol", DataRoot: root, Volume: true}}, nil
+		},
+		SetUsage: fu.flushSet,
+	})
+	if err != nil {
+		t.Fatalf("NewReconciler: %v", err)
+	}
+	rec.RunOnce(context.Background())
+	if got := fu.persisted("vol"); got != 64 {
+		t.Fatalf("persisted = %d, want 64", got)
+	}
+}
+
+// TestReconciler_TenantEnumerationError: a cycle whose tenant lister fails ends
+// cleanly.
+func TestReconciler_TenantEnumerationError(t *testing.T) {
+	fu := newFakeUsage()
+	a := newTestAccountant(t, fu)
+	rec, err := NewReconciler(ReconcilerConfig{
+		Accountant: a,
+		Tenants: func(context.Context) ([]StorageTenant, error) {
+			return nil, errors.New("enumeration boom")
+		},
+		SetUsage: fu.flushSet,
+	})
+	if err != nil {
+		t.Fatalf("NewReconciler: %v", err)
+	}
+	// Must not panic and must return cleanly despite the enumeration error.
+	rec.RunOnce(context.Background())
+}
+
+// TestReconciler_SetUsageError: when persisting a volume tenant's corrected
+// usage fails, its base stays as it was.
+func TestReconciler_SetUsageError(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "f"), make([]byte, 128), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fu := newFakeUsage()
+	a := newTestAccountant(t, fu)
+	rec, err := NewReconciler(ReconcilerConfig{
+		Accountant: a,
+		Tenants: func(context.Context) ([]StorageTenant, error) {
+			return []StorageTenant{{ID: "vol", DataRoot: root, Volume: true}}, nil
+		},
+		SetUsage: func(context.Context, string, int64) error {
+			return errors.New("persist boom")
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewReconciler: %v", err)
+	}
+	rec.RunOnce(context.Background())
+	// The base must NOT have been realigned because SetUsage failed.
+	if got := a.Usage("vol"); got != 0 {
+		t.Fatalf("usage = %d, want 0 (SetUsage failed, base unchanged)", got)
+	}
+}
+
+// TestReconciler_VolumeTenantWithoutDataRootSkipped: a volume tenant with an
+// empty DataRoot is skipped, as a prefix tenant is.
+func TestReconciler_VolumeTenantWithoutDataRootSkipped(t *testing.T) {
+	fu := newFakeUsage()
+	a := newTestAccountant(t, fu)
+	setCalled := false
+	rec, err := NewReconciler(ReconcilerConfig{
+		Accountant: a,
+		Tenants: func(context.Context) ([]StorageTenant, error) {
+			return []StorageTenant{{ID: "vol", DataRoot: "", Volume: true}}, nil
+		},
+		SetUsage: func(ctx context.Context, id string, b int64) error {
+			setCalled = true
+			return fu.flushSet(ctx, id, b)
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewReconciler: %v", err)
+	}
+	rec.RunOnce(context.Background())
+	if setCalled {
+		t.Fatal("SetUsage must not be called for a volume tenant without a DataRoot")
+	}
+}
+
+// TestDirSize_WalkError surfaces a walk error below the root rather than
+// silently under-counting: a short total is indistinguishable from an accurate
+// one, so a tenant whose usage cannot be read must not look under quota.
+//
+// The failure is injected through walkDirFn rather than by making a directory
+// unreadable, so that it holds for every uid — root walks a mode-0000
+// directory successfully (testing-guidelines.md, Fault Injection).
+func TestDirSize_WalkError(t *testing.T) {
+	root := t.TempDir()
+	sentinel := errors.New("read dir: injected")
+
+	orig := walkDirFn
+	t.Cleanup(func() { walkDirFn = orig })
+	walkDirFn = func(r string, fn fs.WalkDirFunc) error {
+		// Report the failure against a child, which is the case dirSize
+		// propagates; an error on the root itself is deliberately tolerated.
+		return fn(filepath.Join(r, "blocked"), nil, sentinel)
+	}
+
+	total, err := dirSize(root)
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("dirSize error = %v, want the injected walk error", err)
+	}
+	if total != 0 {
+		t.Fatalf("dirSize total = %d on a failed walk, want 0", total)
+	}
 }

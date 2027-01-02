@@ -21,7 +21,6 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
-	"time"
 )
 
 // cat0 returns m's catalog.
@@ -179,7 +178,7 @@ func TestFollowCatalogRecord_ReconcilesTheDatabaseAnotherOpenerStored(t *testing
 	}
 	done := make(chan error, 1)
 	go func() { done <- m.FollowCatalogRecord(ctx, cfg.TenantID, cfg.Name) }()
-	time.Sleep(50 * time.Millisecond)
+	awaitClaimWaiter(t, m, key)
 	// The opener read the record before the update and stores its database.
 	if _, err := m.openMeta(key, old); err != nil {
 		unclaim()

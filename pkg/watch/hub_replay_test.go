@@ -305,13 +305,12 @@ func TestWatch_StartRevision_DedupesLiveEventWithinReplayRange(t *testing.T) {
 }
 
 func TestWatch_StartRevision_BoundaryRevisionNotYetDurableIsNotLost(t *testing.T) {
-	// C1 regression. CurrentRevision() (the boundary) is advanced by the apply
+	// CurrentRevision() (the boundary) is advanced by the apply
 	// path BEFORE the batch is durably committed and BEFORE the live notify
 	// fires, so it can name a revision the replay scan cannot yet see. That
 	// revision then arrives as a live notify during the unsynced window; it must
 	// be delivered by the staged-live path (deliver floor = last-REPLAYED rev),
-	// not dropped by a boundary-based dedup. Before the fix this was a silent
-	// loss.
+	// not dropped by a boundary-based dedup, which would lose it silently.
 	gate := make(chan struct{})
 	h := NewHub()
 	h.SetHistory(&fakeHistory{
@@ -334,7 +333,7 @@ func TestWatch_StartRevision_BoundaryRevisionNotYetDurableIsNotLost(t *testing.T
 	}
 
 	// While replay is blocked mid-history, the boundary revision 5 commits and
-	// its live notify fires — the exact interleaving that lost it before.
+	// its live notify fires — the interleaving in which it could be lost.
 	h.NotifyPut([]byte("k"), &kv.KeyValue{Key: []byte("k"), Value: []byte("v5"), ModRevision: 5}, nil)
 	close(gate)
 
@@ -357,7 +356,7 @@ func TestWatch_StartRevision_BoundaryRevisionNotYetDurableIsNotLost(t *testing.T
 }
 
 func TestWatcher_DeliverFloor_DropsBelowStartRevision(t *testing.T) {
-	// M2 regression. A watch from a start revision above the current revision
+	// A watch from a start revision above the current revision
 	// must not leak live events below the requested start. The deliver floor is
 	// initialised to startRevision-1, so a staged event below it is dropped.
 	ctx, cancel := context.WithCancel(context.Background())
@@ -392,12 +391,10 @@ drain:
 }
 
 func TestWatch_StartRevision_AboveCurrent_AcceptsAndDeliversFromThatRevision(t *testing.T) {
-	// #514: docs/watch used to claim a start revision above the current
-	// revision is refused at open with an invalid-argument error. Nothing on
-	// this path validates a start revision against CurrentRevision() (only
-	// against the compaction floor, in prepareReplay), and the owner ruling
-	// settled the contradiction as: accept it. A watch from a future revision
-	// is a live watch that has not missed anything — it opens like any other
+	// A start revision is checked only against the compaction floor (in
+	// prepareReplay), never against CurrentRevision(), so one above the
+	// current revision is accepted. A watch from a future revision is a
+	// live watch that has not missed anything — it opens like any other
 	// watch, replays nothing (there is nothing yet to replay), and starts
 	// delivering once a live event reaches the requested revision, exactly as
 	// etcd's Watch does for a start revision beyond the current one.
@@ -433,15 +430,14 @@ func TestWatch_StartRevision_AboveCurrent_AcceptsAndDeliversFromThatRevision(t *
 }
 
 func TestWatch_StartRevision_AboveCurrent_CompactionRaceDoesNotCancel(t *testing.T) {
-	// Review finding on the fix above: the guarantee does not hold under a
-	// compaction race. Scenario -- register a watch at revision 10 while
-	// current is 3; unrelated writes advance and compaction passes 10
-	// BEFORE startReplay's goroutine reaches its fail-check. That check
-	// read hr.CompactedRevision() unconditionally, so it set ErrCompacted
-	// and cancelled the watcher even though no replay was ever attempted
-	// (wo.StartRevision(10) > boundary(3) skips Replay entirely) and the
-	// watcher was registered before every relevant event. The fail-check
-	// exists to catch compaction invalidating an ATTEMPTED replay; a
+	// The guarantee must hold under a compaction race: a watch registers at
+	// revision 10 while current is 3; unrelated writes advance and compaction
+	// passes 10 BEFORE startReplay's goroutine reaches its fail-check. A
+	// check that read hr.CompactedRevision() unconditionally would set
+	// ErrCompacted and cancel the watcher even though no replay was ever
+	// attempted (wo.StartRevision(10) > boundary(3) skips Replay entirely)
+	// and the watcher was registered before every relevant event. The
+	// fail-check exists to catch compaction invalidating an ATTEMPTED replay; a
 	// compaction racing past a start revision that needed no replay
 	// invalidates nothing.
 	//
@@ -491,8 +487,7 @@ func TestWatch_StartRevision_AboveCurrent_CompactionRaceDoesNotCancel(t *testing
 	// Watch has now registered the watcher and is blocked inside
 	// CurrentRevision (the boundary capture). While it is blocked, advance
 	// compaction past the requested start revision -- unrelated writes and
-	// compaction racing ahead of startReplay's goroutine, exactly as in the
-	// field report.
+	// compaction racing ahead of startReplay's goroutine.
 	fh.compacted = 15
 	close(currentGate)
 
@@ -526,12 +521,12 @@ func TestWatch_StartRevision_AboveCurrent_CompactionRaceDoesNotCancel(t *testing
 }
 
 func TestWatch_StartRevision_AboveCurrent_LiveEventsSurviveCompactionAfterRegistration(t *testing.T) {
-	// Second-round review finding: the guarantee must hold across the full
+	// The guarantee must hold across the full
 	// sequence -- pause right after registration, advance current past
 	// startRevision while EMITTING MATCHING EVENTS INTO STAGING (some below
 	// startRevision, some at or above it), compact past startRevision, then
-	// resume -- not just for the narrower single-field mutation the first
-	// regression test above pins.
+	// resume -- not just for the narrower single-field mutation the
+	// compaction race test above pins.
 	//
 	// afterBoundaryCapture fires once boundary is already fixed (a local
 	// copy of what captureReplayBoundary read atomically with registration),

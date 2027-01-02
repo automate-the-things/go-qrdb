@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
+
 	"github.com/jeremyhahn/go-quicraft/pkg/sm/kv"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
@@ -376,12 +378,13 @@ func TestPebbleStateMachine_ReplaceWaitsForAdmittedOverlappingCall(t *testing.T)
 		_, ok := s.replacing.held["a"]
 		return ok
 	}
-	for deadline := time.Now().Add(10 * time.Second); !held(); time.Sleep(time.Millisecond) {
-		if time.Now().After(deadline) {
-			close(release)
-			t.Fatal("the replacement never held a")
-		}
+	if !assert.Eventually(t, held, 10*time.Second, time.Millisecond, "the replacement never held a") {
+		close(release)
+		t.FailNow()
 	}
+	// This sleep shows that nothing happens: a replacement that did not wait
+	// for the admitted call would rebuild the range within it, and there is no
+	// event to wait for when it does wait.
 	time.Sleep(100 * time.Millisecond)
 	if backfilled.Load() {
 		t.Error("the replacement emptied and rebuilt the range of a while a call to a:b was admitted")

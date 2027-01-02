@@ -49,7 +49,8 @@ func countingObjstoreFactory(opens *atomic.Int32) database.BackendFactory {
 // serve is registered with its typed refusal -- its store never opened -- and
 // dropping it completes through the normal reclaim: the bucket holds no
 // object, no format marker and no owner marker, and the release ledger is
-// empty (go-qrdb#1600). Standalone and raft (ruling 1350).
+// empty. It runs standalone and in raft mode, because only raft mode wires a
+// keyspace reclaimer here.
 func TestManager_DropRefusedRecord(t *testing.T) {
 	for _, mode := range objstoreDropModes(false) {
 		t.Run(mode.name, func(t *testing.T) {

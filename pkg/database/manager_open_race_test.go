@@ -45,6 +45,27 @@ func newJoiningManager(t *testing.T) (*Manager, DatabaseConfig) {
 	return joining, cfg
 }
 
+// awaitClaimWaiter returns once another goroutine waits for key's claim, which
+// the caller holds. The claim's channel is unbuffered, so a send on it is
+// received only by such a waiter; the waiter finds the name still held and
+// waits again.
+func awaitClaimWaiter(t *testing.T, m *Manager, key dbKey) {
+	t.Helper()
+	held, ok := m.inFlight.Load(key)
+	if !ok {
+		t.Fatal("no claim is held on the name")
+	}
+	claim, ok := held.(chan struct{})
+	if !ok {
+		t.Fatalf("in-flight claim is %T, want chan struct{}", held)
+	}
+	select {
+	case claim <- struct{}{}:
+	case <-time.After(10 * time.Second):
+		t.Fatal("nothing waits for the held claim")
+	}
+}
+
 // TestManager_ProvisionWaitsForAFollowHoldingTheName: boot's Provision of a
 // database the catalog watch is opening at that moment waits for that open
 // and returns its database, rather than failing boot with "database already
@@ -65,6 +86,8 @@ func TestManager_ProvisionWaitsForAFollowHoldingTheName(t *testing.T) {
 		db, err := m.Provision(context.Background(), cfg)
 		done <- result{db, err}
 	}()
+	// Provision must not return while the name is held: only a period in which
+	// nothing happens can show that.
 	select {
 	case r := <-done:
 		t.Fatalf("Provision returned (%v, %v) while another open held the name", r.db, r.err)
@@ -93,7 +116,7 @@ func TestManager_FollowWaitsForAnOpenHoldingTheName(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() { done <- m.FollowCatalogRecord(context.Background(), cfg.TenantID, cfg.Name) }()
-	time.Sleep(20 * time.Millisecond)
+	awaitClaimWaiter(t, m, key)
 	unclaim()
 	if err := <-done; err != nil {
 		t.Fatalf("FollowCatalogRecord = %v", err)

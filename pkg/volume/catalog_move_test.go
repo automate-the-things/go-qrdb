@@ -397,8 +397,8 @@ func TestCatalog_AdmitMove_StoreFailures(t *testing.T) {
 	}
 }
 
-func TestCatalog_AdmitMove_Q9UnregisteredProvider(t *testing.T) {
-	cat, kv := newQ9Catalog(t, "dir", "dir")
+func TestCatalog_AdmitMove_UnregisteredProvider(t *testing.T) {
+	cat, kv := newProviderCatalog(t, "dir", "dir")
 	rewriteRecord(t, kv, PoolKey("fast"), func(p *Pool) { p.Provider = "retired" })
 	_, err := cat.AdmitMove(context.Background(), admitAcme())
 	var target *MoveToUnencryptedPoolError
@@ -459,7 +459,7 @@ func (r *moveTestRegistry) Lookup(name string) (Provider, error) {
 
 func (r *moveTestRegistry) ListAvailable() []string { return []string{"dir", "luks2", "silent"} }
 
-func newQ9Catalog(t *testing.T, fastProvider, bulkProvider string) (*Catalog, *fakeKV) {
+func newProviderCatalog(t *testing.T, fastProvider, bulkProvider string) (*Catalog, *fakeKV) {
 	t.Helper()
 	kv := newFakeKV()
 	tx := newFakeTx(kv)
@@ -476,8 +476,8 @@ func newQ9Catalog(t *testing.T, fastProvider, bulkProvider string) (*Catalog, *f
 	return cat, kv
 }
 
-func TestCatalog_AdmitMove_Q9LockableToPlainRefused(t *testing.T) {
-	cat, kv := newQ9Catalog(t, "luks2", "dir")
+func TestCatalog_AdmitMove_LockableToPlainRefused(t *testing.T) {
+	cat, kv := newProviderCatalog(t, "luks2", "dir")
 	_, err := cat.AdmitMove(context.Background(), admitAcme())
 	var target *MoveToUnencryptedPoolError
 	if !errors.As(err, &target) {
@@ -486,7 +486,7 @@ func TestCatalog_AdmitMove_Q9LockableToPlainRefused(t *testing.T) {
 	if target.TenantID != "acme" || target.FromPool != "fast" || target.ToPool != "bulk" {
 		t.Fatalf("refusal = %+v, want acme fast to bulk", target)
 	}
-	// Ruling 1234: the refusal names the operator's remedy.
+	// The refusal names the operator's remedy.
 	if !strings.Contains(err.Error(), "allow_unencrypted_destination") {
 		t.Fatalf("refusal %q does not name allow_unencrypted_destination", err.Error())
 	}
@@ -499,13 +499,13 @@ func TestCatalog_AdmitMove_Q9LockableToPlainRefused(t *testing.T) {
 	assertAssignedTo(t, cat, "fast", 200)
 }
 
-// TestCatalog_AdmitMove_Q9AllowedDropIsJournalled: ruling 1234, an admit
-// request that carries AllowEncryptionDrop (MoveTenant sets it only after
-// the drop was audited) admits a Lockable-to-plain move and journals the
+// TestCatalog_AdmitMove_Q9AllowedDropIsJournalled: an admit request that
+// carries AllowEncryptionDrop (MoveTenant sets it only after the drop was
+// audited) admits a Lockable-to-plain move and journals the
 // drop; a plain-to-plain admit journals no drop.
 func TestCatalog_AdmitMove_Q9AllowedDropIsJournalled(t *testing.T) {
 	ctx := context.Background()
-	cat, kv := newQ9Catalog(t, "luks2", "dir")
+	cat, kv := newProviderCatalog(t, "luks2", "dir")
 	req := admitAcme()
 	req.AllowEncryptionDrop = true
 	req.AuditedFromPool = "fast"
@@ -524,7 +524,7 @@ func TestCatalog_AdmitMove_Q9AllowedDropIsJournalled(t *testing.T) {
 		t.Fatalf("GetMove = %+v, %v, want EncryptionDropped", got, err)
 	}
 
-	plain, plainKV := newQ9Catalog(t, "dir", "dir")
+	plain, plainKV := newProviderCatalog(t, "dir", "dir")
 	pm, err := plain.AdmitMove(ctx, req)
 	if err != nil {
 		t.Fatalf("AdmitMove dir to dir: %v", err)
@@ -537,15 +537,15 @@ func TestCatalog_AdmitMove_Q9AllowedDropIsJournalled(t *testing.T) {
 	}
 }
 
-func TestCatalog_AdmitMove_Q9PlainToLockable(t *testing.T) {
-	cat, _ := newQ9Catalog(t, "dir", "luks2")
+func TestCatalog_AdmitMove_PlainToLockable(t *testing.T) {
+	cat, _ := newProviderCatalog(t, "dir", "luks2")
 	if _, err := cat.AdmitMove(context.Background(), admitAcme()); err != nil {
 		t.Fatalf("AdmitMove dir to luks2: %v", err)
 	}
 }
 
-func TestCatalog_AdmitMove_Q9UnknownSourceFailsClosed(t *testing.T) {
-	cat, _ := newQ9Catalog(t, "silent", "dir")
+func TestCatalog_AdmitMove_UnknownSourceFailsClosed(t *testing.T) {
+	cat, _ := newProviderCatalog(t, "silent", "dir")
 	_, err := cat.AdmitMove(context.Background(), admitAcme())
 	var target *MoveToUnencryptedPoolError
 	if !errors.As(err, &target) {
@@ -553,8 +553,8 @@ func TestCatalog_AdmitMove_Q9UnknownSourceFailsClosed(t *testing.T) {
 	}
 }
 
-func TestCatalog_AdmitMove_Q9UnknownDestinationFailsClosed(t *testing.T) {
-	cat, kv := newQ9Catalog(t, "luks2", "silent")
+func TestCatalog_AdmitMove_UnknownDestinationFailsClosed(t *testing.T) {
+	cat, kv := newProviderCatalog(t, "luks2", "silent")
 	_, err := cat.AdmitMove(context.Background(), admitAcme())
 	var target *MoveToUnencryptedPoolError
 	if !errors.As(err, &target) {
@@ -565,7 +565,7 @@ func TestCatalog_AdmitMove_Q9UnknownDestinationFailsClosed(t *testing.T) {
 	}
 }
 
-func TestCatalog_Move_Q10RefusalsAfterAdmit(t *testing.T) {
+func TestCatalog_Move_RefusalsAfterAdmit(t *testing.T) {
 	cat, kv, _ := newMoveTestCatalog(t)
 	ctx := context.Background()
 	if _, err := cat.AdmitMove(ctx, admitAcme()); err != nil {
@@ -872,7 +872,7 @@ func TestCatalog_MoveTenant_Success(t *testing.T) {
 		t.Fatalf("GetMove %+v != MoveTenant %+v", *got, *m)
 	}
 
-	// A second move is refused by AdmitMove (Q10) and settle sees it.
+	// A second move is refused by AdmitMove, because one is already journalled, and settle sees it.
 	var conflict *MoveConflictError
 	if _, err := cat.MoveTenant(ctx, moveAcme()); !errors.As(err, &conflict) {
 		t.Fatalf("second MoveTenant error = %v, want *MoveConflictError", err)
@@ -895,10 +895,10 @@ func TestCatalog_MoveTenant_NoAuditorWired(t *testing.T) {
 
 // TestCatalog_MoveTenant_Q9WithoutFlagRefused: without the operator's
 // allow_unencrypted_destination a Lockable-to-plain move is refused
-// (ruling 1234), the auditor's settle sees the refusal and nothing is
-// journalled.
+// because it would drop encryption, the auditor's settle sees the refusal
+// and nothing is journalled.
 func TestCatalog_MoveTenant_Q9WithoutFlagRefused(t *testing.T) {
-	cat, kv := newQ9Catalog(t, "luks2", "dir")
+	cat, kv := newProviderCatalog(t, "luks2", "dir")
 	cat.SetMoveAdmission(&recordingAdmission{nodes: []string{"n1", "n2"}})
 	aud := &recordingAuditor{}
 	cat.SetMoveStartAuditor(aud)
@@ -921,7 +921,7 @@ func TestCatalog_MoveTenant_Q9WithoutFlagRefused(t *testing.T) {
 // told the move drops encryption (and from which pool) before anything is
 // admitted, and the admitted move journals the drop.
 func TestCatalog_MoveTenant_Q9FlagAuditsTheDrop(t *testing.T) {
-	cat, kv := newQ9Catalog(t, "luks2", "dir")
+	cat, kv := newProviderCatalog(t, "luks2", "dir")
 	cat.SetMoveAdmission(&recordingAdmission{nodes: []string{"n1", "n2"}})
 	aud := &recordingAuditor{}
 	cat.SetMoveStartAuditor(aud)
@@ -946,9 +946,9 @@ func TestCatalog_MoveTenant_Q9FlagAuditsTheDrop(t *testing.T) {
 	}
 }
 
-func TestCatalog_MoveTenant_Q9AuditedSourceChangedIsRefused(t *testing.T) {
+func TestCatalog_MoveTenant_AuditedSourceChangedIsRefused(t *testing.T) {
 	ctx := context.Background()
-	cat, kv := newQ9Catalog(t, "luks2", "dir")
+	cat, kv := newProviderCatalog(t, "luks2", "dir")
 	if _, err := cat.CreatePool(ctx, CreatePoolRequest{Name: "vault", Provider: "luks2", CapacityBytes: 1000}); err != nil {
 		t.Fatalf("CreatePool vault: %v", err)
 	}
@@ -992,7 +992,7 @@ func TestCatalog_MoveTenant_Q9AuditedSourceChangedIsRefused(t *testing.T) {
 }
 
 func TestCatalog_AdmitMove_AllowDropWithoutAuditedSourceRefused(t *testing.T) {
-	cat, kv := newQ9Catalog(t, "luks2", "dir")
+	cat, kv := newProviderCatalog(t, "luks2", "dir")
 	_, err := cat.AdmitMove(context.Background(), MoveAdmitRequest{
 		TenantID:            "acme",
 		ToPool:              "bulk",
@@ -1011,7 +1011,7 @@ func TestCatalog_AdmitMove_AllowDropWithoutAuditedSourceRefused(t *testing.T) {
 // TestCatalog_MoveTenant_Q9DropWithoutAuditorRefused: a drop that no audit
 // sink can record never happens.
 func TestCatalog_MoveTenant_Q9DropWithoutAuditorRefused(t *testing.T) {
-	cat, kv := newQ9Catalog(t, "luks2", "dir")
+	cat, kv := newProviderCatalog(t, "luks2", "dir")
 	cat.SetMoveAdmission(&recordingAdmission{nodes: []string{"n1", "n2"}})
 	req := moveAcme()
 	req.AllowUnencryptedDestination = true
@@ -1033,7 +1033,7 @@ func TestCatalog_MoveTenant_Q9DropWithoutAuditorRefused(t *testing.T) {
 // TestCatalog_MoveTenant_Q9FlagOnPlainMoveNoDrop: the flag on a move that
 // drops nothing admits it as usual and tells the auditor no drop.
 func TestCatalog_MoveTenant_Q9FlagOnPlainMoveNoDrop(t *testing.T) {
-	cat, kv := newQ9Catalog(t, "dir", "dir")
+	cat, kv := newProviderCatalog(t, "dir", "dir")
 	cat.SetMoveAdmission(&recordingAdmission{nodes: []string{"n1", "n2"}})
 	aud := &recordingAuditor{}
 	cat.SetMoveStartAuditor(aud)

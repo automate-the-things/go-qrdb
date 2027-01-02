@@ -28,8 +28,8 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 )
 
-// TestShardedStateMachines_PutIfAbsent_IsDurableBeforeItAcknowledges is the
-// guarantee the owner ruled for on 2026-08-23 (go-qrdb#94, option 1).
+// TestShardedStateMachines_PutIfAbsent_IsDurableBeforeItAcknowledges pins that
+// a guarded create is in storage before it is acknowledged.
 //
 // kv.ResultStored is the answer to "did I win the claim?" -- the identity
 // index uses it to decide that a role id, tenant id or single-use token
@@ -39,8 +39,8 @@ import (
 //
 // Backing storage is read with NO drain and NO Close: the point is that the
 // value is already there when the apply returns, not that it arrives
-// eventually. Draining first would make this pass against the asynchronous
-// code it replaces.
+// eventually. Draining first would make this pass against an asynchronous
+// implementation.
 func TestShardedStateMachines_PutIfAbsent_IsDurableBeforeItAcknowledges(t *testing.T) {
 	for name, build := range shardedPersistTargets() {
 		t.Run(name, func(t *testing.T) {
@@ -70,7 +70,7 @@ func TestShardedStateMachines_PutIfAbsent_IsDurableBeforeItAcknowledges(t *testi
 }
 
 // TestShardedStateMachines_PutIfAbsent_ReportsAFailedPersist pins the other
-// half of the ruled contract: the failure is RETURNED, not logged.
+// half of the durability contract: the failure is RETURNED, not logged.
 //
 // This is the carve-out KVStateMachine.Update's contract documents -- an
 // unrecoverable infrastructure error (disk full, corrupt storage) may be
@@ -101,8 +101,8 @@ func TestShardedStateMachines_PutIfAbsent_ReportsAFailedPersist(t *testing.T) {
 	}
 }
 
-// TestShardedStateMachines_PutIfAbsent_WithdrawsAClaimThatDidNotPersist is the
-// "leaving cache and watch state unchanged" half of option 1.
+// TestShardedStateMachines_PutIfAbsent_WithdrawsAClaimThatDidNotPersist pins
+// that a claim whose persist failed leaves the cache as it was.
 //
 // A caller told the write failed, and a cache still advertising the key, would
 // make the NEXT guarded write on that key answer "already exists" for a value
@@ -154,13 +154,13 @@ func TestShardedStateMachines_PutIfAbsent_WithdrawsAClaimThatDidNotPersist(t *te
 //
 // The state that makes the distinction observable is a cache tombstone over a
 // retired value STILL IN STORAGE. Two things are needed to reach it
-// deterministically, and this test got both wrong at first:
+// deterministically:
 //
 //   - The seed is written with the GUARDED verb, which is synchronous, so the
 //     value is provably in storage before anything else runs. Seeding with Put
-//     raced: its asynchronous write could still be pending when the test
-//     switched Set to failing, so the seed never landed, storage was empty,
-//     and a withdraw that dropped the tombstone passed.
+//     would race: its asynchronous write could still be pending when the test
+//     switches Set to failing, so the seed would never land, storage would be
+//     empty, and a withdraw that dropped the tombstone would pass.
 //   - The storage delete is made to FAIL, so the retired value survives the
 //     delete. Delete is asynchronous and swallows its error, so this is a
 //     state a real deployment reaches.
@@ -226,9 +226,9 @@ func TestShardedStateMachines_PutIfAbsent_WithdrawRestoresATombstone(t *testing.
 }
 
 // TestShardedStateMachines_PutAndDelete_KeepTheAsynchronousContract is the
-// control for the whole change.
+// control for the tests above.
 //
-// The ruling applies synchronous persistence to the GUARDED verb only: "your
+// Synchronous persistence applies to the GUARDED verb only: "your
 // write is queued" and "your claim succeeded" are different promises, and only
 // the second is worth a disk wait on the apply path. A change that made every
 // write synchronous would satisfy every assertion above and quietly put a disk
@@ -252,8 +252,8 @@ func TestShardedStateMachines_PutAndDelete_KeepTheAsynchronousContract(t *testin
 	}
 }
 
-// TestShardedStateMachines_FailedClaimDoesNotEraseALaterWrite covers the
-// blocking finding from the Codex review of PR #110.
+// TestShardedStateMachines_FailedClaimDoesNotEraseALaterWrite pins that
+// rolling a failed claim back leaves a write that landed after it in place.
 //
 // persistClaimLocked releases the shard lock while the storage write runs --
 // deliberately, since holding it would serialise the whole shard on disk. A
@@ -322,9 +322,8 @@ func TestShardedStateMachines_FailedClaimDoesNotEraseALaterWrite(t *testing.T) {
 }
 
 // TestShardedStateMachines_GuardedFaultMidBatchHaltsForReplay pins the
-// semantics the owner ratified for go-qrdb#94 (option A) and answers the
-// round-2 Codex finding on PR #110: a guarded write is all-or-nothing by HALT
-// plus deterministic replay, not by in-call rollback across the apply loop.
+// all-or-nothing semantics of a guarded write: they come from HALT plus
+// deterministic replay, not from in-call rollback across the apply loop.
 //
 // go-quicraft's StateMachine.Update is "all-or-nothing ... or the state
 // machine ... returns an error" AND "Returns error only for fatal,
@@ -334,8 +333,8 @@ func TestShardedStateMachines_FailedClaimDoesNotEraseALaterWrite(t *testing.T) {
 // HALTS, lastApplied does not advance, and the committed entries replay from the
 // log on restart. A mid-batch guarded fault therefore never acknowledges a
 // write it then loses -- it halts, and replay converges the replica on the same
-// state. In-call rollback of the earlier entry (Codex's round-2 suggestion) is
-// unnecessary for correctness and is declined for this release.
+// state, so in-call rollback of the earlier entry is unnecessary for
+// correctness.
 //
 // The regression this guards: mutate ResolveApplyError to SWALLOW the fault
 // (return it as a per-entry result with stop=false). Update would then return
@@ -405,11 +404,11 @@ func TestShardedStateMachines_GuardedFaultMidBatchHaltsForReplay(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// The guarded single-key verbs (go-qrdb#175)
+// The guarded single-key verbs
 // ---------------------------------------------------------------------------
 
 // The guarded delete and swap are durable before they acknowledge, for the
-// reason the guarded create is (owner ruling 2026-08-23, go-qrdb#94).
+// reason the guarded create is: a restart must not undo an answer already given.
 //
 // protocol.ResultDeleted is the answer to "did I release the claim I was
 // holding?". Acknowledging a release that has not reached disk means the key
@@ -623,11 +622,8 @@ func TestShardedStateMachines_GuardedVerbs_WithdrawRestoresThePriorValue(t *test
 // Every Backend answers the durable pair, and the two backends that hold real
 // storage answer it with the disk rather than with a cache.
 //
-// This replaces a test that pinned which backends DECLARED they could carry a
-// guarded write, back when declaring was optional and FastBackend declined.
-// Declaring is gone: Backend requires PutDurable and DeleteDurable of every
-// implementation, so the question is no longer who claims the guarantee but
-// whether each one delivers it. The table is deliberately exhaustive — a new
+// Backend requires PutDurable and DeleteDurable of every implementation, so
+// the question is whether each one delivers the guarantee. The table is deliberately exhaustive — a new
 // backend that compiles but persists in the background has to be added here
 // and will fail.
 func TestBackends_DurableWritesLandBeforeTheyReturn(t *testing.T) {

@@ -68,6 +68,7 @@ func (s *slowSyncSM) Update(ctx context.Context, entries []sm.Entry, results []s
 	if s.gate != nil {
 		<-s.gate
 	}
+	// The sleep is the fsync being modelled, in the bubble's fake time.
 	time.Sleep(s.syncDelay)
 
 	s.mu.Lock()

@@ -109,7 +109,7 @@ func TestCache_ModelKeyIsolation(t *testing.T) {
 }
 
 // TestCache_ProviderKeyIsolation proves two providers serving the same model
-// name never answer each other's lookups (#2095): a shared entry would return
+// name never answer each other's lookups: a shared entry would return
 // one provider's vector space for the other.
 func TestCache_ProviderKeyIsolation(t *testing.T) {
 	c := mustCache(t, 10)
@@ -152,8 +152,8 @@ func TestCache_ProviderKeyIsolation_EmbeddedNUL(t *testing.T) {
 }
 
 // TestCache_TenantKeyIsolation proves an entry one tenant stored never
-// answers another tenant's lookup for the same model and text (#2014,
-// ruling 1350): a shared entry would be a cross-tenant oracle.
+// answers another tenant's lookup for the same model and text: a
+// shared entry would be a cross-tenant oracle.
 func TestCache_TenantKeyIsolation(t *testing.T) {
 	c := mustCache(t, 10)
 	c.Put("tenant-a", "p", "m", "secret text", []float32{1.0})
