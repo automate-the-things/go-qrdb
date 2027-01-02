@@ -153,13 +153,12 @@ func rangedDeleteBytes(resp *service.TransactionResponse, ops []service.Op) int6
 // takeDeleteReads removes the answers to the gets withDeleteReads placed
 // from resp, nested responses included, so the caller sees one answer per op
 // it sent, and returns the bytes those gets found in the branches that ran:
-// the values their deletes removed. A response without those answers
-// credits nothing.
+// the values their deletes removed. A branch whose response ends before the
+// last of its gets credits nothing for its gets and its nested transactions,
+// an over-count; the answers it does hold to placed gets, nested ones
+// included, are removed all the same.
 func takeDeleteReads(resp *service.TransactionResponse, reads deleteReads) int64 {
 	if resp == nil || reads.empty() {
-		return 0
-	}
-	if len(reads.gets) > 0 && reads.gets[len(reads.gets)-1] >= len(resp.Responses) {
 		return 0
 	}
 	var n int64
@@ -185,6 +184,9 @@ func takeDeleteReads(resp *service.TransactionResponse, reads deleteReads) int64
 		out = append(out, r)
 	}
 	resp.Responses = out
+	if next < len(reads.gets) {
+		return 0
+	}
 	return n
 }
 
@@ -194,6 +196,15 @@ func takeDeleteReads(resp *service.TransactionResponse, reads deleteReads) int64
 func readsInactive(err error) bool {
 	var inactive *feature.NotActiveError
 	return errors.As(err, &inactive) && inactive.Feature == featuregate.TransactionReads
+}
+
+// readsUnsupported reports whether err is a state machine refusing an
+// operation it cannot perform. One that keeps no revisions (the KV state
+// machines) answers no read in a transaction, and refuses the whole
+// transaction with nothing applied, so it can be sent again without its gets.
+func readsUnsupported(err error) bool {
+	var unsupported *service.CapabilityUnsupportedError
+	return errors.As(err, &unsupported)
 }
 
 // readsTooLarge reports whether err refused a transaction whose reads would
@@ -218,8 +229,8 @@ func (s *quotaTransactionService) execute(ctx context.Context, successOps, failu
 		failure, failureReads = withDeleteReads(failureOps)
 	}
 	resp, err := run(success, failure)
-	if err != nil && (!successReads.empty() || !failureReads.empty()) && (readsInactive(err) || readsTooLarge(err)) {
-		// The shard cannot answer a transaction read yet, or the values
+	if err != nil && (!successReads.empty() || !failureReads.empty()) && (readsInactive(err) || readsUnsupported(err) || readsTooLarge(err)) {
+		// The shard cannot answer a transaction read, or the values
 		// the credit reads would take the reply past its limit (a
 		// refused transaction applied nothing): send the transaction as
 		// written and leave its deletes uncredited, an over-count rather

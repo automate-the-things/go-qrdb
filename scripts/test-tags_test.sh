@@ -119,9 +119,9 @@ check() {
 # The make target narrows only under TEST_TAGS_NARROW=1 (ci.yml, off
 # pull_request), and only in the full rung's leg, by position.
 check "make test-tags narrows the full rung by position under TEST_TAGS_NARROW=1" \
-	'*test-tags.sh "x,y '*'" '*' "1" "./cmd/qrdbd/..."' TEST_TAGS_LEG=1 TEST_TAGS_NARROW=1 GO_BUILD_TAGS="x y"
+	'*test-tags.sh "x,y '*'" '*' "1" "./cmd/qrdbd/... ./cmd/qrdb"' TEST_TAGS_LEG=1 TEST_TAGS_NARROW=1 GO_BUILD_TAGS="x y"
 check "make test-tags narrows every-leg runs by position under TEST_TAGS_NARROW=1" \
-	'*test-tags.sh "x,y '*'" '*' "1" "./cmd/qrdbd/..."' TEST_TAGS_LEG= TEST_TAGS_NARROW=1 GO_BUILD_TAGS="x y"
+	'*test-tags.sh "x,y '*'" '*' "1" "./cmd/qrdbd/... ./cmd/qrdb"' TEST_TAGS_LEG= TEST_TAGS_NARROW=1 GO_BUILD_TAGS="x y"
 check "make test-tags runs every package under the full rung by default" \
 	'*test-tags.sh "x,y '*'" "./cmd/qrdbd/... ./cmd/qrdb/... ./pkg/service"' TEST_TAGS_LEG=1 GO_BUILD_TAGS="x y"
 check "make test-tags runs every package under the full rung with TEST_TAGS_NARROW=0" \

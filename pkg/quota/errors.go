@@ -100,6 +100,106 @@ func (e *UnregisteredCounterError) Error() string {
 	return "quota: no counter registered for resource: " + e.Resource.String()
 }
 
+// errNegativeCount is the cause of a *CountUnavailableError for a count that
+// answered a number below zero.
+var errNegativeCount = errors.New("quota: the count is below zero")
+
+// DuplicateDimensionError is returned when a dimension's name is declared a
+// second time or, with Count set, when one owner adds a second count to a
+// dimension.
+type DuplicateDimensionError struct {
+	Name string
+	// Owner is who declared the name, or added the count, first. It is empty
+	// for go-qrdb itself.
+	Owner string
+	Count bool
+}
+
+// Error returns a human-readable description of the second declaration.
+func (e *DuplicateDimensionError) Error() string {
+	if e.Count {
+		return "quota: dimension " + strconv.Quote(e.Name) + " has a count of " + dimensionOwner(e.Owner) + " already"
+	}
+	return "quota: dimension " + strconv.Quote(e.Name) + " is declared already by " + dimensionOwner(e.Owner)
+}
+
+// DimensionNameError is returned for a declaration of a dimension, or of a
+// count, that its owner cannot make under that name.
+type DimensionNameError struct {
+	// Owner is who made the declaration. It is empty for go-qrdb itself, and
+	// for a caller that named no owner.
+	Owner  string
+	Name   string
+	Reason string
+}
+
+// Error returns a human-readable description of the refused declaration.
+func (e *DimensionNameError) Error() string {
+	return "quota: dimension " + strconv.Quote(e.Name) + " of " + dimensionOwner(e.Owner) + " is refused: " + e.Reason
+}
+
+// UnknownDimensionError is returned for a value of a dimension that nobody
+// registered.
+type UnknownDimensionError struct {
+	Name string
+}
+
+// Error returns a human-readable description of the unknown dimension.
+func (e *UnknownDimensionError) Error() string {
+	return "quota: unknown dimension: " + strconv.Quote(e.Name)
+}
+
+// UnlimitedDimensionError is returned for a limit on, or a count of, a
+// dimension whose use is recorded and never limited.
+type UnlimitedDimensionError struct {
+	Name string
+}
+
+// Error returns a human-readable description of the refused limit or count.
+func (e *UnlimitedDimensionError) Error() string {
+	return "quota: dimension " + strconv.Quote(e.Name) + " is recorded and takes no limit and no count"
+}
+
+// RegistryClosedError is returned for a declaration after the node's start.
+type RegistryClosedError struct {
+	// Owner is who made the declaration.
+	Owner string
+}
+
+// Error returns a human-readable description of the late declaration.
+func (e *RegistryClosedError) Error() string {
+	return "quota: dimensions are declared before the node starts: refused for " + dimensionOwner(e.Owner)
+}
+
+// CountUnavailableError is returned when a count of a tenant's present use of
+// a dimension gives no usable number.
+type CountUnavailableError struct {
+	TenantID string
+	Name     string
+	// Owner is whose count failed.
+	Owner string
+	Err   error
+}
+
+// Error returns a human-readable description of the failed count.
+func (e *CountUnavailableError) Error() string {
+	return "quota: the use of dimension " + strconv.Quote(e.Name) + " by tenant " + e.TenantID +
+		" is not available from " + dimensionOwner(e.Owner) + ": " + e.Err.Error()
+}
+
+// Unwrap returns the failure of the count.
+func (e *CountUnavailableError) Unwrap() error {
+	return e.Err
+}
+
+// dimensionOwner names the owner of a dimension for a person.
+func dimensionOwner(owner string) string {
+	if owner == "" {
+		return "go-qrdb"
+	}
+	return strconv.Quote(owner)
+}
+
 // The reasons of the quota refusals a server puts on the wire, so a remote
 // client rebuilds the typed error rather than a bare status.
 const (

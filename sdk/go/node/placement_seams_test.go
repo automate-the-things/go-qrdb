@@ -27,6 +27,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/barrierinit"
 	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
+	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 )
 
@@ -93,13 +94,19 @@ func TestNode_PlacementSeamsReachTheEvaluator(t *testing.T) {
 	require.Same(t, attrs, resolved.NodeAttributeSource)
 	require.Same(t, admission, resolved.NodeAdmission)
 
+	// Every construction path fills its Infra through withCryptoInfra.
+	infra, err := withCryptoInfra(lifecycle.Infra{}, nil, mergeSeamOptions(*o, nil))
+	require.NoError(t, err)
+	require.Same(t, attrs, infra.NodeAttributeSource)
+	require.Same(t, admission, infra.NodeAdmission)
+
 	src := signedPolicy(t, placementpolicy.Policy{Selector: map[string]string{"region": "eu"}, RequireAttestation: true})
 	e := resolved.PlacementEvaluator(src, src)
 	require.Same(t, attrs, e.AttributeSource())
 	require.Same(t, admission, e.Admission())
 
 	require.NoError(t, e.Admit(ctx, "acme", placementpolicy.Member{Identity: "spki:a"}))
-	err := e.Admit(ctx, "acme", placementpolicy.Member{Identity: "spki:b"})
+	err = e.Admit(ctx, "acme", placementpolicy.Member{Identity: "spki:b"})
 	var refused *placementpolicy.NodeRefusedError
 	require.ErrorAs(t, err, &refused)
 	require.Equal(t, placementpolicy.ReasonAdmissionRefused, refused.Reason)

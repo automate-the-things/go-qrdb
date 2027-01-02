@@ -40,7 +40,7 @@ func (f *isolationFixture) enrollment(t *testing.T, method string, req proto.Mes
 
 func TestTenantEnrollment_RoundTrip(t *testing.T) {
 	f := newIsolationFixture(t)
-	if got := f.enrollment(t, "tenant.GetEnrollment", &pb.TenantGetEnrollmentRequest{Id: "acme"}); got.GetTenantId() != "acme" || !got.GetEkRequired() || got.GetEkRequiredSet() || got.GetUpdatedAt() != "" {
+	if got := f.enrollment(t, "tenant.GetEnrollment", &pb.TenantGetEnrollmentRequest{Id: "acme"}); got.GetTenantId() != "acme" || !got.GetEkRequired() || got.GetEkRequiredSet() || got.GetEndorsementEnabled() || got.GetEndorsementEnabledSet() || got.GetUpdatedAt() != "" {
 		t.Fatalf("before any change = %v, want the default, not stored", got)
 	}
 	stored := f.enrollment(t, "tenant.SetEnrollment", &pb.TenantSetEnrollmentRequest{Id: "acme", EkRequired: proto.Bool(false)})
@@ -49,6 +49,13 @@ func TestTenantEnrollment_RoundTrip(t *testing.T) {
 	}
 	if got := f.enrollment(t, "tenant.GetEnrollment", &pb.TenantGetEnrollmentRequest{Id: "acme"}); !proto.Equal(got, stored) {
 		t.Fatalf("read back %v, want %v", got, stored)
+	}
+	both := f.enrollment(t, "tenant.SetEnrollment", &pb.TenantSetEnrollmentRequest{Id: "acme", EndorsementEnabled: proto.Bool(true)})
+	if !both.GetEndorsementEnabled() || !both.GetEndorsementEnabledSet() || both.GetEkRequired() || !both.GetEkRequiredSet() {
+		t.Fatalf("set of endorsement_enabled answered %v, want it stored beside the opt-out", both)
+	}
+	if got := f.enrollment(t, "tenant.GetEnrollment", &pb.TenantGetEnrollmentRequest{Id: "acme"}); !proto.Equal(got, both) {
+		t.Fatalf("read back %v, want %v", got, both)
 	}
 }
 
@@ -67,11 +74,13 @@ func TestTenantEnrollment_Refusals(t *testing.T) {
 	f.as(&auth.Identity{Subject: "nobody", TenantID: "acme"})
 	status, _ = f.call(t, "tenant.SetEnrollment", set("acme"))
 	wantStatus(t, "set without tenants:set_enrollment", status, wire.StatusPermissionDenied)
+	status, _ = f.call(t, "tenant.SetEnrollment", &pb.TenantSetEnrollmentRequest{Id: "acme", EndorsementEnabled: proto.Bool(true)})
+	wantStatus(t, "opt-in without tenants:set_enrollment", status, wire.StatusPermissionDenied)
 	status, _ = f.call(t, "tenant.GetEnrollment", &pb.TenantGetEnrollmentRequest{Id: "acme"})
 	wantStatus(t, "get without tenants:read", status, wire.StatusPermissionDenied)
 
 	f.operator()
-	if got := f.enrollment(t, "tenant.GetEnrollment", &pb.TenantGetEnrollmentRequest{Id: "acme"}); got.GetEkRequiredSet() {
+	if got := f.enrollment(t, "tenant.GetEnrollment", &pb.TenantGetEnrollmentRequest{Id: "acme"}); got.GetEkRequiredSet() || got.GetEndorsementEnabledSet() {
 		t.Fatalf("a refused set stored %v", got)
 	}
 	status, _ = f.call(t, "tenant.SetEnrollment", set("globex"))
