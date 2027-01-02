@@ -202,7 +202,10 @@ type bindingHost struct {
 
 var errStaleBinding = errors.New("stale binding")
 
-func (bindingHost) AdmitReplicaAt(shardID uint64, _ string) (featuregate.ConfigBinding, error) {
+func (bindingHost) AdmitReplicaAt(ctx context.Context, shardID uint64, _ string) (featuregate.ConfigBinding, error) {
+	if err := ctx.Err(); err != nil {
+		return featuregate.ConfigBinding{}, err
+	}
 	return featuregate.ConfigBinding{ConfigChangeID: shardID, Required: true}, nil
 }
 
@@ -225,7 +228,7 @@ func TestSealGatedAdminHost_ForwardsTheConfigBinding(t *testing.T) {
 	if !ok {
 		t.Fatal("the gated host lost the config binding")
 	}
-	b, err := h.AdmitReplicaAt(9, "x")
+	b, err := h.AdmitReplicaAt(ctx, 9, "x")
 	if err != nil || !b.Required || b.ConfigChangeID != 9 {
 		t.Fatalf("AdmitReplicaAt = %+v, %v, want the host's binding", b, err)
 	}
@@ -237,7 +240,7 @@ func TestSealGatedAdminHost_ForwardsTheConfigBinding(t *testing.T) {
 	}
 
 	unbound := sealGatedAdminHost(hashingHost{}, openGate{}).(configBoundHost)
-	if b, err := unbound.AdmitReplicaAt(9, "x"); b.Required || !errors.Is(err, errRefusedAddr) {
+	if b, err := unbound.AdmitReplicaAt(ctx, 9, "x"); b.Required || !errors.Is(err, errRefusedAddr) {
 		t.Fatalf("AdmitReplicaAt over a host that binds nothing = %+v, %v, want AdmitReplica's refusal", b, err)
 	}
 	if err := unbound.CheckConfigBinding(9, b); err != nil {
@@ -254,6 +257,9 @@ func TestSealGatedAdminHost_ForwardsTheConfigBinding(t *testing.T) {
 	}
 	ended, cancel := context.WithCancel(ctx)
 	cancel()
+	if b, err := h.AdmitReplicaAt(ended, 9, "x"); b.Required || !errors.Is(err, context.Canceled) {
+		t.Fatalf("AdmitReplicaAt with an ended context = %+v, %v, want the host's context.Canceled", b, err)
+	}
 	if err := unbound.ProposeBound(ended, 9, b, propose); !errors.Is(err, context.Canceled) || runs != 1 {
 		t.Fatalf("ProposeBound with an ended context = %v after %d runs, want context.Canceled and no run", err, runs)
 	}
