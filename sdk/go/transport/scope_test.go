@@ -33,6 +33,7 @@ func TestIsDataPlanePath(t *testing.T) {
 		{"/vector/search", true},
 		{"/vlog/log", true},
 		{"/vlog/append", true},
+		{"/vlog/cosignatures", true},
 		{"/v1/rag/ingest", true},
 		{"/v1/rag/query", true},
 		{"/v1/rag/documents?namespace=x", true},

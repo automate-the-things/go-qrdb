@@ -347,6 +347,41 @@ func TestVlogCosignatures_SecondTenant(t *testing.T) {
 	}
 }
 
+// TestVlogHead_ReportsTheCosignatures reads a head through the service before
+// and after its cosigner signs, as the latest and as the cosigned one.
+func TestVlogHead_ReportsTheCosignatures(t *testing.T) {
+	id := vlog.LogID{TenantID: "acme", Database: testLogRef.Database, Log: testLogRef.Log}
+	g := newFenceGroup(t)
+	svc, _ := newParentGroupLogService(t, g, noDatabases(t), newHSMProvider())
+	w := newCosignerPair(t, "w1.example.com")
+	note := signedLog(t, acmeCtx(), svc, testLogRef, 1, w)
+
+	head := func(cosigned bool) *HeadResponse {
+		t.Helper()
+		resp, err := svc.Head(acmeCtx(), &HeadRequest{LogRef: testLogRef, Cosigned: cosigned})
+		if err != nil {
+			t.Fatalf("Head, cosigned %v: %v", cosigned, err)
+		}
+		return resp
+	}
+	if h := head(false); !bytes.Equal(h.Head.Checkpoint, note) || h.Report == nil || h.Report.Cosigned || h.Report.Threshold != 1 {
+		t.Fatalf("head = %+v, report %+v; want the bare checkpoint, short of 1", h.Head, h.Report)
+	}
+	if h := head(true); h.Head.Checkpoint != nil {
+		t.Fatalf("cosigned head = %+v, want no checkpoint yet", h.Head)
+	}
+	added, err := svc.AddCosignatures(acmeCtx(), &AddCosignaturesRequest{LogRef: testLogRef, Checkpoint: w.cosign(t, g, id, note)})
+	if err != nil {
+		t.Fatalf("AddCosignatures: %v", err)
+	}
+	for _, cosigned := range []bool{false, true} {
+		h := head(cosigned)
+		if !bytes.Equal(h.Head.Checkpoint, added.Checkpoint) || h.Report == nil || !reflect.DeepEqual(*h.Report, added.Report) {
+			t.Fatalf("head, cosigned %v = %+v, report %+v; want what AddCosignatures answered", cosigned, h.Head, h.Report)
+		}
+	}
+}
+
 // TestLogService_CreateLog_InvalidCosignersMintNoKey pins that a descriptor
 // the apply would refuse is refused before the provider creates a key.
 func TestLogService_CreateLog_InvalidCosignersMintNoKey(t *testing.T) {

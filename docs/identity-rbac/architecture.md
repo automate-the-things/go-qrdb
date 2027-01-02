@@ -992,6 +992,31 @@ role's permissions. Given User, it gets crypto-use; given Admin or Operator, it
 gets the second seat described above. The fix for that is the Admin/User duty
 split itself, not this guard.
 
+#### Permissions reserved for a service principal
+
+A permission can be marked as reserved for one service principal of the system
+tenant (`permission.ReserveFor`); `permission.ReservedHolder` names it. That
+principal may hold the permission and nothing else may:
+
+- No role is given one. `CreateRole`, `UpdateRole` and the assignment of a
+  custom role that names one are refused with `*role.ReservedPermissionError`, which names
+  the permission and its holder, whatever the caller holds; every transport
+  maps it to its permission-denied status. `permission.RegisterRoleGrant`
+  refuses one as well, so no built-in role starts with one.
+- A wildcard that covers a reserved permission is accepted and does not include
+  it. `permission.All()`, and so the Owner role, leaves it out.
+- The authorizer refuses it to every other identity before it looks at any
+  grant: a stored role that names one, a token scope, a delegation to the
+  holder and a tenant service ceremony in the holder's name give nothing.
+- The check comes before the ABAC policies. No policy's allow gives a reserved
+  permission, to the holder either; a policy's explicit deny applies to the
+  holder as to any caller.
+
+The mark is not a grant. The holder has the permission only when it was given
+it by its exact name, and the permission's scope and the separation-of-duties
+rules apply to it unchanged. No permission is marked today, so no role and no
+caller is affected.
+
 #### Granting device onboarding through a custom role
 
 To let someone onboard devices without the rest of `admin`, the tenant's admin

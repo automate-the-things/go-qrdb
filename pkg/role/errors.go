@@ -323,6 +323,23 @@ func (e *InvalidPermissionError) Error() string {
 	return "role: invalid permission: " + e.Permission
 }
 
+// ReservedPermissionError is returned when a role is created, updated or
+// assigned with a permission reserved for a service principal
+// (permission.ReserveFor). No role may be given one, whoever asks. A wildcard
+// that covers a reserved permission is accepted and does not include it.
+type ReservedPermissionError struct {
+	// Permission is the reserved permission the role names.
+	Permission string
+	// Holder is the service principal the permission is reserved for.
+	Holder string
+}
+
+// Error returns a human-readable description of the refusal.
+func (e *ReservedPermissionError) Error() string {
+	return "role: permission " + e.Permission + " is reserved for service principal " +
+		strconv.Quote(e.Holder) + " and no role may be given it"
+}
+
 // InvalidResolverResultError is returned when a NameResolver breaks its
 // contract by reporting neither a role nor an error.
 //

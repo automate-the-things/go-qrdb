@@ -53,11 +53,15 @@ func jsonVerbCalls(tr *Transport) map[string]func() (bool, error) {
 			return r != nil, err
 		},
 		"vlog.Head": func() (bool, error) {
-			r, err := tr.VlogHead(ctx, &vlogwire.LogRequest{})
+			r, err := tr.VlogHead(ctx, &vlogwire.HeadRequest{})
 			return r != nil, err
 		},
 		"vlog.SignHead": func() (bool, error) {
 			r, err := tr.VlogSignHead(ctx, &vlogwire.LogRequest{})
+			return r != nil, err
+		},
+		"vlog.AddCosignatures": func() (bool, error) {
+			r, err := tr.VlogAddCosignatures(ctx, &vlogwire.AddCosignaturesRequest{})
 			return r != nil, err
 		},
 		"vlog.RotateKey": func() (bool, error) {
@@ -149,6 +153,7 @@ func TestQUICVlog_RefusesANilRequest(t *testing.T) {
 		"VlogProveConsistency": func() error { _, err := tr.VlogProveConsistency(ctx, nil); return err },
 		"VlogHead":             func() error { _, err := tr.VlogHead(ctx, nil); return err },
 		"VlogSignHead":         func() error { _, err := tr.VlogSignHead(ctx, nil); return err },
+		"VlogAddCosignatures":  func() error { _, err := tr.VlogAddCosignatures(ctx, nil); return err },
 		"VlogRotateKey":        func() error { _, err := tr.VlogRotateKey(ctx, nil); return err },
 		"VlogExpireBodies":     func() error { _, err := tr.VlogExpireBodies(ctx, nil); return err },
 	}

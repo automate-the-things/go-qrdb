@@ -46,7 +46,9 @@ import (
 // duty. Binding a role to the assigner itself is ValidateSelfAssignable. A
 // refusal is a *GrantExceedsHolderError naming the role. It runs after every
 // check above, so each of those keeps its own error. A nil authz (no RBAC) or
-// a context with no principal skips it.
+// a context with no principal skips it. Skipped or not, a role that carries a
+// permission reserved for a service principal is refused with a
+// *ReservedPermissionError.
 func ValidateAssignable(ctx context.Context, svc RoleServicer, authz auth.Authorizer, roleID, tenantID string) error {
 	return validateAssignable(ctx, svc, authz, roleID, tenantID, false)
 }
