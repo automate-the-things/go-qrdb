@@ -479,6 +479,30 @@ func (e *StaleDatabaseError) Unwrap() error {
 	return e.Err
 }
 
+// SettingsNotAppliedError is returned for a protocol, etcd or SQL settings
+// update that the catalog recorded but that this node has not applied: the
+// record could not be read again after the update, it was gone or another
+// database's by then (Err is a *NotFoundError), the etcd listener could not
+// follow the setting, or it was still busy with an earlier one. Err is the
+// reason. The recorded setting stands; the next
+// lookup, the catalog watch or the same update sent again applies it, and only
+// the last of them retries a listener that could not follow.
+type SettingsNotAppliedError struct {
+	Name     string
+	TenantID string
+	Err      error
+}
+
+// Error returns a human-readable description of the failure.
+func (e *SettingsNotAppliedError) Error() string {
+	return "database: settings of database " + strconv.Quote(e.Name) + " are recorded but not applied on this node: " + e.Err.Error()
+}
+
+// Unwrap returns the reason the settings were not applied.
+func (e *SettingsNotAppliedError) Unwrap() error {
+	return e.Err
+}
+
 // KeyspaceFenceError is returned when a database's drop fence could not be
 // written to -- or, when a database of that name is created, cleared from --
 // the Raft group holding its data. A failed drop is rolled back and changes

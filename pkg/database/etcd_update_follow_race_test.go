@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -111,13 +112,13 @@ func TestFollowCatalogRecord_KeepsAnEtcdUpdateRecordedAfterItsRead(t *testing.T)
 	}
 }
 
-// updateHookCatalog runs beforeUpdate before the next Update writes.
-type updateHookCatalog struct {
+// beforeUpdateCatalog runs beforeUpdate before the next Update writes.
+type beforeUpdateCatalog struct {
 	Catalog
 	beforeUpdate func()
 }
 
-func (c *updateHookCatalog) Update(ctx context.Context, tenantID, name, incarnation string, mutate func(*DatabaseMeta) error) error {
+func (c *beforeUpdateCatalog) Update(ctx context.Context, tenantID, name, incarnation string, mutate func(*DatabaseMeta) error) error {
 	if hook := c.beforeUpdate; hook != nil {
 		c.beforeUpdate = nil
 		hook()
@@ -125,13 +126,14 @@ func (c *updateHookCatalog) Update(ctx context.Context, tenantID, name, incarnat
 	return c.Catalog.Update(ctx, tenantID, name, incarnation, mutate)
 }
 
-// A follow that meets an update between its two halves -- the setting applied
-// here, the record not written yet -- ends without waiting for the record and
-// adopts nothing, so it does not take the older record for a change to adopt.
+// A follow that meets an update whose record is not written yet ends without
+// waiting for the record and changes nothing: the database keeps the recorded
+// setting until the update's own is recorded, the observer is told nothing, and
+// the update's setting stands once it is written.
 func TestFollowCatalogRecord_AdoptsNothingWhileAnEtcdUpdateIsRecorded(t *testing.T) {
 	const bound = 10 * time.Second
 	f := newEtcdFollowFixture(t)
-	cat := &updateHookCatalog{Catalog: f.cat.Catalog}
+	cat := &beforeUpdateCatalog{Catalog: f.cat.Catalog}
 	f.mgr.SetCatalog(cat)
 	followed := make(chan error, 1)
 	cat.beforeUpdate = func() {
@@ -142,8 +144,8 @@ func TestFollowCatalogRecord_AdoptsNothingWhileAnEtcdUpdateIsRecorded(t *testing
 		case <-time.After(bound):
 			t.Error("the follow waited for the update to write the record")
 		}
-		if f.etcdOn() {
-			t.Error("the follow brought back the etcd setting being replaced")
+		if told := f.notifications(); !f.etcdOn() || len(told) != 0 {
+			t.Errorf("etcd on = %v, notifications = %+v before the record is written, want the recorded setting kept", f.etcdOn(), told)
 		}
 	}
 	if err := f.mgr.UpdateEtcdForTenant(tenantContext("tenant-a"), "orders", &EtcdConfig{}); err != nil {
@@ -298,26 +300,28 @@ func TestFollowCatalogRecord_FencesADroppingRecordNotReadAgain(t *testing.T) {
 	}
 }
 
-// heldUpdateCatalog holds its first Update back until release is closed;
-// writing is closed when that Update arrives.
+// heldUpdateCatalog holds its first Update back until release is closed, and
+// no other; writing is closed when that Update arrives. updates counts the
+// Updates that have arrived.
 type heldUpdateCatalog struct {
 	Catalog
-	once             sync.Once
+	updates          atomic.Int32
 	writing, release chan struct{}
 }
 
 func (c *heldUpdateCatalog) Update(ctx context.Context, tenantID, name, incarnation string, mutate func(*DatabaseMeta) error) error {
-	c.once.Do(func() {
+	if c.updates.Add(1) == 1 {
 		close(c.writing)
 		<-c.release
-	})
+	}
 	return c.Catalog.Update(ctx, tenantID, name, incarnation, mutate)
 }
 
 // While an etcd update's catalog write is held back, a follow returns without
-// waiting for it, so the catalog watch goes on to other databases; the update
-// adopts the record itself when it ends. Once the write is through, the last update's setting is the one the
-// record and this node hold, and a follow keeps it.
+// waiting for it, so the catalog watch goes on to other databases, and the
+// database keeps the recorded setting. Once the write is through, the last
+// update's setting is the one the record and this node hold, and a follow keeps
+// it.
 func TestFollowCatalogRecord_ReturnsWhileAnEtcdUpdateIsWritten(t *testing.T) {
 	const bound = 10 * time.Second
 	f := newEtcdFollowFixture(t)
@@ -341,8 +345,8 @@ func TestFollowCatalogRecord_ReturnsWhileAnEtcdUpdateIsWritten(t *testing.T) {
 	case <-time.After(bound):
 		t.Error("the follow waited for the catalog write that was held back")
 	}
-	if f.etcdOn() {
-		t.Error("the follow brought back the etcd setting being replaced")
+	if told := f.notifications(); !f.etcdOn() || len(told) != 0 {
+		t.Errorf("etcd on = %v, notifications = %+v before the record is written, want the recorded setting kept", f.etcdOn(), told)
 	}
 
 	// An update made while the first is still written comes after it.
@@ -352,6 +356,9 @@ func TestFollowCatalogRecord_ReturnsWhileAnEtcdUpdateIsWritten(t *testing.T) {
 		t.Errorf("the second update ended (%v) before the first was written", err)
 		moved <- err
 	case <-time.After(200 * time.Millisecond):
+	}
+	if n := cat.updates.Load(); n != 1 {
+		t.Errorf("%d updates reached the catalog before the first was written, want the first alone", n)
 	}
 	close(cat.release)
 	if err := <-disabled; err != nil {
@@ -447,7 +454,7 @@ func (c *overtakenCatalog) Get(ctx context.Context, tenantID, name string) (Data
 	return meta, err
 }
 
-// A follow whose every read is overtaken by another change here ends with its
+// A follow whose every read is overtaken by another settlement here ends with its
 // context instead of reading the record on and on.
 func TestFollowCatalogRecord_EndsWithItsContextWhenEveryReadIsOvertaken(t *testing.T) {
 	const cancelAt, giveUpAt = 3, 20
@@ -458,7 +465,9 @@ func TestFollowCatalogRecord_EndsWithItsContextWhenEveryReadIsOvertaken(t *testi
 	gets := 0
 	f.mgr.SetCatalog(&overtakenCatalog{Catalog: f.cat, overtake: func() {
 		if gets++; gets < giveUpAt {
-			f.db.UpdateProtocol(ProtocolConfig{MySQL: gets%2 == 0})
+			held := f.db.ProtocolConfig()
+			held.MySQL = gets%2 == 0
+			f.db.settleSettings(&f.mgr.settingsClock, f.mgr.settingsClock.Load(), held, f.db.SQLConfig())
 		}
 		if gets == cancelAt {
 			cancel()

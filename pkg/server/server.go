@@ -121,6 +121,12 @@ var (
 // already resolved it, or nil to have the function resolve it.
 type startEtcdFn func(s *Server, tenantID, dbName string, db *database.Database, cfg *database.EtcdConfig) (EtcdProtocolServer, error)
 
+// prepareEtcdFn resolves everything an etcd protocol server for a tenant's
+// database needs, and returns the function that binds its address and starts
+// it. Nothing is bound when it returns an error, and start reads no catalog
+// record.
+type prepareEtcdFn func(s *Server, tenantID, dbName string, db *database.Database, cfg *database.EtcdConfig) (start func() (EtcdProtocolServer, error), err error)
+
 // etcdServerKey identifies a running etcd protocol server by the tenant
 // owning its database and the database's name: two tenants may each hold a
 // database of the same name, and each gets its own listener.
@@ -139,8 +145,9 @@ func newEtcdServerKey(tenantID, dbName string) etcdServerKey {
 type stopEtcdFn func(srv EtcdProtocolServer)
 
 var (
-	startEtcdServerFn startEtcdFn
-	stopEtcdServerFn  stopEtcdFn
+	startEtcdServerFn   startEtcdFn
+	prepareEtcdServerFn prepareEtcdFn
+	stopEtcdServerFn    stopEtcdFn
 )
 
 // buildSQLServiceFn is a function that constructs the shared ad-hoc SQL
@@ -234,12 +241,12 @@ type Server struct {
 	// listener on the stopped server (go-qrdb#2015).
 	etcdMu      sync.Mutex
 	etcdStopped bool
-	// etcdApplied is what each listener applyEtcdConfig started serves,
-	// guarded by etcdMu.
-	etcdApplied map[etcdServerKey]etcdApplied
-	wg          sync.WaitGroup
-	logger      *slog.Logger
-	opts        serverOptions
+	// etcdServed holds what applyEtcdConfig started each running etcd
+	// listener for. Guarded by etcdMu.
+	etcdServed map[etcdServerKey]etcdServing
+	wg         sync.WaitGroup
+	logger     *slog.Logger
+	opts       serverOptions
 
 	// sweeperCancel stops the collection sweeper (see collection_sweeper.go);
 	// nil when none is running.
@@ -4002,32 +4009,36 @@ var errEtcdServerStopped = errors.New("server: etcd listeners stopped with the s
 
 // applyEtcdConfig brings tenantID's database dbName's etcd listener in line
 // with its etcd setting after cfg was applied: a disabled (or absent)
-// setting stops a running listener; an enabled one replaces a running
-// listener of another setting with one on its ListenAddr, so an address change
-// moves the listener and never leaves two serving the one database. A listener
-// that already serves the setting is left alone: stopping it could only lose
-// it, to a start that fails.
+// setting stops a running listener; an enabled one replaces any running
+// listener with one on its ListenAddr, so an address change moves the
+// listener and never leaves two serving the one database. A listener already
+// started for the same open database and setting goes on as it is; a setting
+// whose listener did not start is tried again.
 //
 // It is the manager's EtcdObserver, and the manager calls it on paths that
 // are themselves reached from here: resolving the database (GetOwned)
 // reconciles it with its catalog record, and adopting another node's etcd
 // setting, or releasing a replaced incarnation and opening its successor,
-// notifies the observer again on this goroutine (go-qrdb#2015). So the
+// asks for another notification and can wait for it (go-qrdb#2015). So the
 // database is resolved before etcdMu is taken, never under it, and the
 // listener started under etcdMu is handed the resolved database.
 //
-// Notifications of one database can arrive out of order: a nested one runs
-// to completion inside the resolution above, and two updates on different
-// goroutines can reach etcdMu in either order. Under etcdMu, then, the
-// setting applied is the one the database holds on this node now, not the
-// one this notification carried; cfg decides only whether the database is
-// resolved first, and whose failure it answers: a notification that turns
-// etcd off does not return the failure to serve an enabled setting written
-// around it, which that setting's own notification returns (go-qrdb#3830).
-// It is logged. A database no longer open on this node (dropped, released,
-// dropping) gets no listener.
+// The manager never overlaps two notifications of one database, but the
+// resolution above can adopt a setting newer than cfg, which it tells only
+// after this call. Under etcdMu, then, the setting applied is the one the
+// database holds on this node now, not cfg; cfg decides only whether the
+// database is resolved first, and whose failure it answers: a notification that
+// turns etcd off does not return the failure to serve an enabled setting
+// written around it, which that setting's own notification returns
+// (go-qrdb#3830). It is logged. A database no longer open on this node
+// (dropped, released, dropping) gets no listener.
+//
+// Everything the new listener needs is resolved before the running one stops.
+// When that fails, as it does while the record cannot be read, the failure is
+// returned and the running listener goes on as it is, unless its database is
+// known to be gone (keepsEtcdListener).
 func (s *Server) applyEtcdConfig(tenantID, dbName string, cfg *database.EtcdConfig) error {
-	enabling := cfg != nil && cfg.Enabled
+	enabling := etcdEnabled(cfg)
 	var resolveErr error
 	if mgr := s.opts.dbManager; mgr != nil && enabling {
 		_, resolveErr = mgr.GetOwned(dbName, tenantID)
@@ -4044,76 +4055,110 @@ func (s *Server) applyEtcdConfig(tenantID, dbName string, cfg *database.EtcdConf
 // applyHeldEtcdConfig is applyEtcdConfig's step under etcdMu: it applies the
 // etcd setting the database holds on this node, or cfg on a server without a
 // database manager. resolveErr is the failure to resolve the database, which
-// leaves it without a listener.
+// starts no listener and leaves a running one only as keepsEtcdListener says.
 func (s *Server) applyHeldEtcdConfig(tenantID, dbName string, cfg *database.EtcdConfig, resolveErr error) error {
 	mgr := s.opts.dbManager
+	err := resolveErr
 	s.etcdMu.Lock()
 	defer s.etcdMu.Unlock()
 	var db *database.Database
 	if mgr != nil {
-		cfg = nil
-		if cur, ok := mgr.Local(dbName, tenantID); ok && !cur.Dropping() {
-			db = cur
-			cfg = cur.ProtocolConfig().Etcd
-		}
+		db, cfg = heldEtcd(mgr, tenantID, dbName)
 	}
 	if s.etcdStopped {
 		// Stop has stopped every listener: a disabled setting has nothing
 		// left to stop, and an enabled one is refused.
-		if cfg == nil || !cfg.Enabled {
+		if !etcdEnabled(cfg) {
 			return nil
 		}
 		return errEtcdServerStopped
 	}
 	key := newEtcdServerKey(tenantID, dbName)
-	if resolveErr == nil && s.servesEtcd(key, db, cfg) {
+	served := s.etcdServed[key]
+	if running, ok := s.etcdServers.Load(key); ok && running == served.srv && err == nil && served.serves(db, cfg) {
 		return nil
+	}
+	var start func() (EtcdProtocolServer, error)
+	if err == nil && etcdEnabled(cfg) {
+		if prepareEtcdServerFn == nil {
+			return notImplemented("etcd", "requires build tag qrdb_etcd")
+		}
+		start, err = prepareEtcdServerFn(s, tenantID, dbName, db, cfg)
+		if err != nil && mgr != nil {
+			// The resolution reconciles the database with its record, so it
+			// can have released db or adopted another setting.
+			db, cfg = heldEtcd(mgr, tenantID, dbName)
+		}
+	}
+	if err != nil && etcdEnabled(cfg) && keepsEtcdListener(served.db, db, err) {
+		return err
 	}
 	// A running listener holds its address: it stops before the new one
 	// binds, whether the address changed or not.
 	s.StopEtcd(tenantID, dbName)
-	delete(s.etcdApplied, key)
-	if resolveErr != nil {
-		return resolveErr
+	delete(s.etcdServed, key)
+	if err != nil || start == nil {
+		return err
 	}
-	if cfg == nil || !cfg.Enabled {
-		return nil
-	}
-	if startEtcdServerFn == nil {
-		return notImplemented("etcd", "requires build tag qrdb_etcd")
-	}
-	srv, err := startEtcdServerFn(s, tenantID, dbName, db, cfg)
+	srv, err := start()
 	if err != nil {
 		return err
 	}
-	if s.etcdApplied == nil {
-		s.etcdApplied = make(map[etcdServerKey]etcdApplied)
+	if s.etcdServed == nil {
+		s.etcdServed = make(map[etcdServerKey]etcdServing)
 	}
-	s.etcdApplied[key] = etcdApplied{srv: srv, db: db, cfg: cfg}
+	s.etcdServed[key] = etcdServing{srv: srv, db: db, listenAddr: cfg.ListenAddr, advertise: slices.Clone(cfg.AdvertiseClientURLs)}
 	return nil
 }
 
-// etcdApplied is a listener applyEtcdConfig started, with the database and
-// the etcd setting it serves.
-type etcdApplied struct {
-	srv EtcdProtocolServer
-	db  *database.Database
-	cfg *database.EtcdConfig
+// etcdServing is a listener applyEtcdConfig started and what it was started
+// for: the database as it was open on this node, and the enabled setting it
+// held. A listener started or stopped other than by applyEtcdConfig is not srv,
+// and its setting is not known.
+type etcdServing struct {
+	srv        EtcdProtocolServer
+	db         *database.Database
+	listenAddr string
+	advertise  []string
 }
 
-// servesEtcd reports whether the listener running under key already serves
-// db with the enabled setting cfg. A listener started or stopped other than by
-// applyEtcdConfig is not one it knows the setting of, and does not. The caller
-// holds etcdMu.
-func (s *Server) servesEtcd(key etcdServerKey, db *database.Database, cfg *database.EtcdConfig) bool {
-	applied, ok := s.etcdApplied[key]
-	if !ok || cfg == nil || !cfg.Enabled {
+// serves reports whether the listener was started for db with the setting cfg.
+// A database opened again since is another db: its listener is started anew.
+func (e etcdServing) serves(db *database.Database, cfg *database.EtcdConfig) bool {
+	return e.db != nil && e.db == db && etcdEnabled(cfg) &&
+		e.listenAddr == cfg.ListenAddr && slices.Equal(e.advertise, cfg.AdvertiseClientURLs)
+}
+
+// etcdEnabled reports whether cfg enables the etcd listener.
+func etcdEnabled(cfg *database.EtcdConfig) bool {
+	return cfg != nil && cfg.Enabled
+}
+
+// heldEtcd returns tenantID's database dbName as mgr holds it open on this
+// node, and its etcd setting. Both are nil when it is not open here or is
+// dropping.
+func heldEtcd(mgr *database.Manager, tenantID, dbName string) (*database.Database, *database.EtcdConfig) {
+	db, ok := mgr.Local(dbName, tenantID)
+	if !ok || db.Dropping() {
+		return nil, nil
+	}
+	return db, db.ProtocolConfig().Etcd
+}
+
+// keepsEtcdListener reports whether the listener started for served goes on
+// when held, the database open on this node under its name, has etcd enabled
+// but it, or what its listener needs, could not be resolved for resolveErr. It
+// does not when its database is known to be gone: the catalog has no record of
+// it or records another incarnation, or this node has opened the name anew
+// since. served is nil when applyEtcdConfig has started none.
+func keepsEtcdListener(served, held *database.Database, resolveErr error) bool {
+	var notFound *database.NotFoundError
+	var unknown *service.DatabaseNotFoundError
+	var stale *database.StaleDatabaseError
+	if errors.As(resolveErr, &notFound) || errors.As(resolveErr, &unknown) || errors.As(resolveErr, &stale) {
 		return false
 	}
-	running, ok := s.etcdServers.Load(key)
-	return ok && running == applied.srv && applied.db == db &&
-		applied.cfg.ListenAddr == cfg.ListenAddr &&
-		slices.Equal(applied.cfg.AdvertiseClientURLs, cfg.AdvertiseClientURLs)
+	return served != nil && served == held
 }
 
 // stopMySQL stops the MySQL server if it was started.
@@ -4136,7 +4181,7 @@ func (s *Server) stopAllEtcd() {
 	s.etcdMu.Lock()
 	defer s.etcdMu.Unlock()
 	s.etcdStopped = true
-	s.etcdApplied = nil
+	clear(s.etcdServed)
 	if stopEtcdServerFn == nil {
 		return
 	}
