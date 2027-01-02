@@ -860,9 +860,9 @@ func (e *malformedTagError) Error() string {
 }
 
 // parseDeleteBound reads a time bound of a delete: whole nanoseconds since 1970,
-// with or without the unit "ns". An older server reads an end of 0 or less, and
-// a start below 0, as no bound, but it refuses the unit; so a client that needs
-// such a bound kept sends it with the unit.
+// with or without the unit "ns". An older server reads a bound of 0 or less as
+// no bound, but it refuses the unit; so a client that needs such a bound kept
+// sends it with the unit.
 func parseDeleteBound(v string) (int64, error) {
 	return strconv.ParseInt(strings.TrimSuffix(v, "ns"), 10, 64)
 }
@@ -878,6 +878,18 @@ func parseTSQueryString(w http.ResponseWriter, r *http.Request) (q url.Values, o
 		return nil, false
 	}
 	return q, true
+}
+
+// wholeQueryString refuses a request whose query string cannot be decoded
+// whole (parseTSQueryString) and passes every other one to next. The
+// time-series routes use it, so that no handler writes or deletes for a
+// request a part of which was dropped.
+func wholeQueryString(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := parseTSQueryString(w, r); ok {
+			next(w, r)
+		}
+	}
 }
 
 // parseTags parses a comma-separated list of key=value pairs into a map.

@@ -2611,19 +2611,20 @@ func (s *Server) registerRoutes() {
 	s.route(http.MethodPost, "/index/scan", permission.IndexScan, s.handleIndexScan)
 	s.route(http.MethodGet, "/index/list", permission.IndexList, s.handleIndexList)
 
-	// TimeSeries routes.
-	s.route(http.MethodPost, "/ts/write", permission.TSWrite, s.handleTSWrite)
-	s.route(http.MethodPost, "/ts/write-batch", permission.TSWriteBatch, s.handleTSWriteBatch)
-	s.route(http.MethodPost, "/ts/write-point", permission.TSWritePoint, s.handleTSWritePoint)
-	s.route(http.MethodGet, "/ts/query", permission.TSQuery, s.handleTSQuery)
-	s.route(http.MethodPost, "/ts/query-rich", permission.TSRichQuery, s.handleTSRichQuery)
-	s.route(http.MethodGet, "/ts/aggregate", permission.TSAggregate, s.handleTSAggregate)
-	s.route(http.MethodGet, "/ts/metrics", permission.TSListMetrics, s.handleTSListMetrics)
+	// TimeSeries routes. wholeQueryString refuses a query string that cannot be
+	// decoded before any of them runs.
+	s.route(http.MethodPost, "/ts/write", permission.TSWrite, wholeQueryString(s.handleTSWrite))
+	s.route(http.MethodPost, "/ts/write-batch", permission.TSWriteBatch, wholeQueryString(s.handleTSWriteBatch))
+	s.route(http.MethodPost, "/ts/write-point", permission.TSWritePoint, wholeQueryString(s.handleTSWritePoint))
+	s.route(http.MethodGet, "/ts/query", permission.TSQuery, wholeQueryString(s.handleTSQuery))
+	s.route(http.MethodPost, "/ts/query-rich", permission.TSRichQuery, wholeQueryString(s.handleTSRichQuery))
+	s.route(http.MethodGet, "/ts/aggregate", permission.TSAggregate, wholeQueryString(s.handleTSAggregate))
+	s.route(http.MethodGet, "/ts/metrics", permission.TSListMetrics, wholeQueryString(s.handleTSListMetrics))
 
 	// TimeSeries per-metric path-param routes.
-	s.route(http.MethodDelete, "/ts/series/{metric}", permission.TSDeleteSeries, s.handleTSSeries)
-	s.route(http.MethodGet, "/ts/series/{metric}/retention", permission.TSGetRetention, s.handleTSSeries)
-	s.route(http.MethodPut, "/ts/series/{metric}/retention", permission.TSSetRetention, s.handleTSSeries)
+	s.route(http.MethodDelete, "/ts/series/{metric}", permission.TSDeleteSeries, wholeQueryString(s.handleTSSeries))
+	s.route(http.MethodGet, "/ts/series/{metric}/retention", permission.TSGetRetention, wholeQueryString(s.handleTSSeries))
+	s.route(http.MethodPut, "/ts/series/{metric}/retention", permission.TSSetRetention, wholeQueryString(s.handleTSSeries))
 
 	// Vector routes.
 	s.route(http.MethodPost, "/vector/namespace", permission.VectorNamespaceCreate, s.handleVectorCreateNamespace)
