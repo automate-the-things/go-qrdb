@@ -29,6 +29,13 @@ or The Internet Society, as each document states
 License: the notice in each document
 https://www.rfc-editor.org
 
+Used at run time and never shipped:
+
+FIDO Metadata Service (planned)
+Copyright FIDO Alliance, Inc.; each metadata statement: its vendor
+Terms: NOTICE-FIDO-METADATA.md
+https://fidoalliance.org/metadata/
+
 Direct dependencies:
 
 connectrpc.com/connect/v2
