@@ -189,9 +189,9 @@ in `pkg/server/lifecycle` are deleted, not kept beside the new path.
 
 ```go
 type KeyspaceReclaimer interface {
-	ReclaimDatabaseKeyspace(ctx context.Context, tenantID, database, incarnation string) error
-	FenceDatabaseKeyspace(ctx context.Context, tenantID, database string) error
-	UnfenceDatabaseKeyspace(ctx context.Context, tenantID, database, incarnation string) error
+	ReclaimDatabaseKeyspace(ctx context.Context, tenantID, database, incarnation, claim string) error
+	FenceDatabaseKeyspace(ctx context.Context, tenantID, database, incarnation, claim string) error
+	UnfenceDatabaseKeyspace(ctx context.Context, tenantID, database, incarnation, claim string) error
 }
 
 func (d *Database) Incarnation() string // the value every write to d is guarded by
@@ -224,7 +224,8 @@ func WriteGuardFrom(ctx context.Context) WriteGuard
 
 type StoreResolver interface {
 	ReclaimTarget(ctx context.Context, tenantID string) (ReclaimTarget, bool, error)
-	FenceTarget(ctx context.Context, tenantID, db string) (FenceStore, bool, error)
+	FenceTarget(ctx context.Context, tenantID, db, incarnation string) (FenceStore, bool, error)
+	LogFenceTarget(ctx context.Context, tenantID, db, incarnation string) (FenceStore, bool, error)
 }
 
 type FenceStore struct {
@@ -531,7 +532,9 @@ Invariants:
   the database is not recreated.
 - **etcd requires a node in mode `raft`, and TLS and auth enabled.** A
   standalone node's listener refuses to start (the etcd listener is raft-only,
-  `server.WithStandaloneMode`). Any backend serves it.
+  `server.WithStandaloneMode`). The database must have `backend: raft`: a
+  create or an update that enables etcd on any other backend is refused with
+  `database.EtcdRequiresRaftBackendError`.
 - **`DatabaseScoped` returns a new client** with its own immutable scope, so
   scopes never leak between clients; scoping to `system` or `""` yields the
   receiver. A caller that names a database is never handed the default one: a transport
