@@ -131,6 +131,13 @@ holds the same word. Run the two builds in different paths, under different
 users and on different hosts: a value they share cannot be told apart, and a
 file holding it fails. `make test-repro-compare` (a lint gate) pins this.
 
+`make test-repro-put-back` builds `qrdbd` for `linux/amd64` twice with the
+commit's time, which the comparison must pass, and twice with the build date
+from the clock, which it must fail naming the binary. It needs a Go toolchain
+and takes four real builds, so CI's `reproducible-compare` job runs it and
+`make lint-gates` does not. Leave `HEAD` where it is while it runs: the build
+date is `HEAD`'s time.
+
 ## `make test-cross PLATFORM=<goos>/<goarch>`
 
 Compiles and links the test binaries of one platform, plain and FIPS, and
