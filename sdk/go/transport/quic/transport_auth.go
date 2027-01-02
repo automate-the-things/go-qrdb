@@ -219,6 +219,12 @@ type createRoleWireRequest struct {
 	Name        string   `json:"name"`
 	TenantID    string   `json:"tenantID"`
 	Permissions []string `json:"permissions"`
+
+	// These describe the role and grant nothing.
+	Attributes  map[string]string `json:"attributes,omitempty"`
+	DisplayName string            `json:"displayName,omitempty"`
+	Description string            `json:"description,omitempty"`
+	Metadata    map[string]string `json:"metadata,omitempty"`
 }
 
 // getRoleWireRequest is the JSON wire payload for role.Get.
@@ -231,6 +237,13 @@ type updateRoleWireRequest struct {
 	ID          string   `json:"id"`
 	Name        string   `json:"name"`
 	Permissions []string `json:"permissions"`
+
+	// Nil leaves the stored value alone and an empty value clears it. NO
+	// `omitempty`: it would drop the empty map that clears.
+	Attributes  map[string]string `json:"attributes"`
+	DisplayName *string           `json:"displayName"`
+	Description *string           `json:"description"`
+	Metadata    map[string]string `json:"metadata"`
 }
 
 // deleteRoleWireRequest is the JSON wire payload for role.Delete.
@@ -266,6 +279,12 @@ type roleWireResponse struct {
 	// RetiredPermissions are the members of Permissions the server build no
 	// longer defines.
 	RetiredPermissions []string `json:"retiredPermissions,omitempty"`
+
+	// These are as they were written, and absent from a role that has none.
+	Attributes  map[string]string `json:"attributes,omitempty"`
+	DisplayName string            `json:"displayName,omitempty"`
+	Description string            `json:"description,omitempty"`
+	Metadata    map[string]string `json:"metadata,omitempty"`
 }
 
 // listRolesWireResponse is the JSON wire payload returned by role.List.
@@ -803,6 +822,10 @@ func (t *Transport) CreateRole(ctx context.Context, req *transport.CreateRoleReq
 		Name:        req.Name,
 		TenantID:    req.TenantID,
 		Permissions: req.Permissions,
+		Attributes:  req.Attributes,
+		DisplayName: req.DisplayName,
+		Description: req.Description,
+		Metadata:    req.Metadata,
 	})
 	if err != nil {
 		return nil, &transport.RequestError{Method: "CreateRole", Err: &MarshalError{Err: err}}
@@ -857,6 +880,10 @@ func (t *Transport) UpdateRole(ctx context.Context, req *transport.UpdateRoleReq
 		ID:          req.ID,
 		Name:        req.Name,
 		Permissions: req.Permissions,
+		Attributes:  req.Attributes,
+		DisplayName: req.DisplayName,
+		Description: req.Description,
+		Metadata:    req.Metadata,
 	})
 	if err != nil {
 		return nil, &transport.RequestError{Method: "UpdateRole", Err: &MarshalError{Err: err}}
@@ -1236,6 +1263,10 @@ func wireToRole(w *roleWireResponse) *transport.Role {
 		CreatedAt:          w.CreatedAt,
 		UpdatedAt:          w.UpdatedAt,
 		RetiredPermissions: w.RetiredPermissions,
+		Attributes:         w.Attributes,
+		DisplayName:        w.DisplayName,
+		Description:        w.Description,
+		Metadata:           w.Metadata,
 	}
 }
 

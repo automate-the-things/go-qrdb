@@ -848,3 +848,74 @@ func TestUpdateRole_OldNameEntryNotRemoved(t *testing.T) {
 		t.Fatalf("GetRoleByName(new) = %v, %v; want the renamed role", got, err)
 	}
 }
+
+// newDeletableHookStore is newSwapHookStore with a holder revoker, which a
+// delete requires.
+func newDeletableHookStore(t *testing.T) (*swapHookKVStore, RoleServicer) {
+	t.Helper()
+	kv := &swapHookKVStore{memKVStore: newMemKVStore()}
+	svc, err := NewStore(kv, WithHolderRevoker(noHolders{}))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	return kv, svc
+}
+
+// A rename commits after the delete has read the role and before it marks it.
+func TestDeleteRole_RenameBeforeTheMarkIsKept(t *testing.T) {
+	kv, svc := newDeletableHookStore(t)
+	r := mustCreate(t, svc, describedRequest("editor"))
+	renamed := false
+	kv.afterGet = func(key string) {
+		if renamed || key != primaryKey(r.ID) {
+			return
+		}
+		renamed = true
+		if _, err := svc.UpdateRole(context.Background(), &UpdateRoleRequest{ID: r.ID, Name: "renamed"}); err != nil {
+			t.Errorf("UpdateRole: %v", err)
+		}
+	}
+
+	if err := svc.DeleteRole(context.Background(), r.ID); err != nil {
+		t.Fatalf("DeleteRole: %v", err)
+	}
+	if !renamed {
+		t.Fatal("the rename did not run")
+	}
+	for _, name := range []string{"editor", "renamed"} {
+		if v := nameIndexValue(t, kv.memKVStore, "acme", name); v != nil {
+			t.Errorf("name index of %q = %q after the delete, want none", name, v)
+		}
+		mustCreate(t, svc, describedRequest(name))
+	}
+}
+
+func TestDeleteRole_LosingEveryAttemptIsAConflict(t *testing.T) {
+	kv, svc := newDeletableHookStore(t)
+	r := mustCreate(t, svc, describedRequest("editor"))
+	var swaps int
+	kv.onSwap = func(func() (bool, error)) (bool, error) { swaps++; return false, nil }
+
+	err := svc.DeleteRole(context.Background(), r.ID)
+	if !errors.Is(err, tenant.ErrConcurrentUpdate) {
+		t.Fatalf("DeleteRole = %v, want tenant.ErrConcurrentUpdate", err)
+	}
+	if swaps != roleWriteAttempts {
+		t.Errorf("%d attempts, want %d", swaps, roleWriteAttempts)
+	}
+	if got := mustGet(t, svc, r.ID); got.Deleting {
+		t.Error("the role is marked Deleting although no mark was written")
+	}
+}
+
+func TestDeleteRole_StoppedWhileWaitingToRetry(t *testing.T) {
+	kv, svc := newDeletableHookStore(t)
+	r := mustCreate(t, svc, describedRequest("editor"))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	kv.onSwap = func(func() (bool, error)) (bool, error) { cancel(); return false, nil }
+
+	if err := svc.DeleteRole(ctx, r.ID); !errors.Is(err, context.Canceled) {
+		t.Fatalf("DeleteRole = %v, want context.Canceled", err)
+	}
+}

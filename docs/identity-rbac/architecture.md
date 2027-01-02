@@ -867,6 +867,30 @@ role's permissions. Given User, it gets crypto-use; given Admin or Operator, it
 gets the second seat described above. The fix for that is the Admin/User duty
 split itself, not this guard.
 
+#### What describes a role
+
+A role record carries `attributes`, a display name, a description and
+metadata beside its name and permissions. They are for the people and the
+layers above that manage roles; the PDP never reads them, so no value in them
+can widen or narrow a grant.
+
+- **One record, one write.** They are stored in the role's own record, in the
+  tenant's own store, so they are replicated, sealed and isolated exactly as its
+  permissions are. An update commits by compare-and-swap and is retried on what
+  another writer committed first, so two updates that name different fields both
+  land.
+- **The same authority.** Writing them needs `roles:create` or
+  `roles:update` and passes every rule those verbs already have. A built-in role
+  refuses them: its record belongs to the build.
+- **The audit event names the fields that changed**, never their values.
+- **No cluster feature gates them.** An older release does not know the
+  fields. It drops them from any role it rewrites, and a create or update sent
+  to it does not carry them. So during a rolling upgrade, set them only once
+  every node runs a release that has them. A role written before then reads with
+  the fields empty and needs no migration.
+
+Their limits and wire forms are in [api.md](api.md#role-fields).
+
 #### Granting device onboarding through a custom role
 
 To let someone onboard devices without the rest of `admin`, the tenant's admin

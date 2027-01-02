@@ -16,6 +16,7 @@ package embedded
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -998,6 +999,95 @@ func TestUpdateRole_Success(t *testing.T) {
 	}
 	if rl.Name != "admin-v2" {
 		t.Errorf("expected name 'admin-v2', got %q", rl.Name)
+	}
+}
+
+// roleFieldUpdates holds the three states of the descriptive role fields in an
+// update: left alone, cleared and replaced.
+func roleFieldUpdates() map[string]*transport.UpdateRoleRequest {
+	empty, name, text := "", "Résumé", "line 1\nline 2"
+	return map[string]*transport.UpdateRoleRequest{
+		"left alone": {ID: "r1", Name: "n"},
+		"cleared": {
+			ID: "r1", Attributes: map[string]string{}, DisplayName: &empty,
+			Description: &empty, Metadata: map[string]string{},
+		},
+		"replaced": {
+			ID: "r1", Attributes: map[string]string{"Cost Center": "42"}, DisplayName: &name,
+			Description: &text, Metadata: map[string]string{"managed-by": "ops"},
+		},
+	}
+}
+
+// describedCreate is a create that sets each descriptive field.
+func describedCreate() *transport.CreateRoleRequest {
+	return &transport.CreateRoleRequest{
+		Name: "n", TenantID: "t1", Permissions: []string{"kv:read"},
+		Attributes: map[string]string{"a": "1"}, DisplayName: "shown", Description: "why",
+		Metadata: map[string]string{"m": "2"},
+	}
+}
+
+// assertDescribed compares the descriptive fields of a returned role with
+// those of describedCreate.
+func assertDescribed(t *testing.T, call string, got *transport.Role) {
+	t.Helper()
+	want := describedCreate()
+	if !reflect.DeepEqual(got.Attributes, want.Attributes) || !reflect.DeepEqual(got.Metadata, want.Metadata) ||
+		got.DisplayName != want.DisplayName || got.Description != want.Description {
+		t.Errorf("%s returned %+v, want the descriptive fields of %+v", call, got, want)
+	}
+}
+
+// describedRole is the stored role that describedCreate makes.
+func describedRole() *role.Role {
+	c := describedCreate()
+	return &role.Role{
+		ID: "r1", Name: c.Name, TenantID: c.TenantID, Permissions: []permission.Permission{"kv:read"},
+		Attributes: c.Attributes, DisplayName: c.DisplayName, Description: c.Description, Metadata: c.Metadata,
+		CreatedAt: time.Unix(1700000000, 0), UpdatedAt: time.Unix(1700000000, 0),
+	}
+}
+
+func TestRoleFields_PassThrough(t *testing.T) {
+	var gotCreate *role.CreateRoleRequest
+	var gotUpdate *role.UpdateRoleRequest
+	svc := &mockRoleServicer{
+		createRoleFn: func(_ context.Context, req *role.CreateRoleRequest) (*role.Role, error) {
+			gotCreate = req
+			return describedRole(), nil
+		},
+		updateRoleFn: func(_ context.Context, req *role.UpdateRoleRequest) (*role.Role, error) {
+			gotUpdate = req
+			return describedRole(), nil
+		},
+	}
+	tr := newAuthTransport(t, WithRoleService(svc))
+	ctx := context.Background()
+
+	created, err := tr.CreateRole(ctx, describedCreate())
+	if err != nil {
+		t.Fatalf("CreateRole: %v", err)
+	}
+	assertDescribed(t, "CreateRole", created)
+	if c, want := gotCreate, describedCreate(); !reflect.DeepEqual(c.Attributes, want.Attributes) ||
+		!reflect.DeepEqual(c.Metadata, want.Metadata) || c.DisplayName != want.DisplayName || c.Description != want.Description {
+		t.Errorf("the service received %+v, want the descriptive fields of %+v", c, want)
+	}
+
+	for name, req := range roleFieldUpdates() {
+		t.Run(name, func(t *testing.T) {
+			updated, err := tr.UpdateRole(ctx, req)
+			if err != nil {
+				t.Fatalf("UpdateRole: %v", err)
+			}
+			assertDescribed(t, "UpdateRole", updated)
+			u := gotUpdate
+			if !reflect.DeepEqual(u.Attributes, req.Attributes) || !reflect.DeepEqual(u.Metadata, req.Metadata) ||
+				!reflect.DeepEqual(u.DisplayName, req.DisplayName) || !reflect.DeepEqual(u.Description, req.Description) {
+				t.Errorf("the service received %+v, want the descriptive fields of %+v", u, req)
+			}
+		})
 	}
 }
 
