@@ -248,6 +248,9 @@ type unsealRequest struct {
 	creds seal.Credentials
 	// keySent says the caller sent key material.
 	keySent bool
+	// keyless says the barrier's own record names the none strategy, which
+	// has no key to send.
+	keyless bool
 	// unattended is an unseal nobody called for; seals is the tenant's owner
 	// seal count when it began.
 	unattended bool
@@ -271,14 +274,15 @@ var errStaysSealed = errors.New("tenant: barrier is not to be unsealed unattende
 // checkUnsealKey checks what was sent with an unseal against what the barrier
 // opens with, before any provider is asked. A barrier whose owner names a key
 // reference takes no key, and one sent with it is refused; every other
-// barrier needs the caller's key, and is never opened unattended.
+// barrier needs the caller's key, unless it is recorded as having none, and is
+// never opened unattended.
 func (r *unsealRequest) checkUnsealKey(keyed bool) error {
 	switch {
 	case keyed && r.keySent:
 		return &TenantFieldError{Field: "key", Reason: "this barrier is unsealed by its key provider and takes no key"}
 	case !keyed && r.unattended:
 		return errStaysSealed
-	case !keyed && !r.keySent:
+	case !keyed && !r.keySent && !r.keyless:
 		return ErrEmptyPassphrase
 	}
 	return nil

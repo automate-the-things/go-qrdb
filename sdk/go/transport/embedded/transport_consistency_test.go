@@ -328,9 +328,9 @@ func TestEmbedded_Get_PlainWhenNoOpts(t *testing.T) {
 func TestEmbedded_Get_WithConsistencyUsesConsistencyMethod(t *testing.T) {
 	svc := newCaptureKVSvc()
 	// Seed via the underlying store so Put doesn't set called.
-	svc.mockKVService.mu.Lock()
-	svc.mockKVService.store["k"] = []byte("v")
-	svc.mockKVService.mu.Unlock()
+	svc.mockKVService.Mu.Lock()
+	svc.mockKVService.Store["k"] = []byte("v")
+	svc.mockKVService.Mu.Unlock()
 
 	tr, err := New(svc, &mockAdminService{})
 	if err != nil {
@@ -356,9 +356,9 @@ func TestEmbedded_Get_WithConsistencyUsesConsistencyMethod(t *testing.T) {
 func TestEmbedded_Get_EventualSetsAllowStale(t *testing.T) {
 	svc := newCaptureKVSvc()
 	// Seed via the underlying store so no prior method sets called.
-	svc.mockKVService.mu.Lock()
-	svc.mockKVService.store["k"] = []byte("v")
-	svc.mockKVService.mu.Unlock()
+	svc.mockKVService.Mu.Lock()
+	svc.mockKVService.Store["k"] = []byte("v")
+	svc.mockKVService.Mu.Unlock()
 
 	tr, err := New(svc, &mockAdminService{})
 	if err != nil {
