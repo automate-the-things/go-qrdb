@@ -361,8 +361,9 @@ func TestRecodeSystemBarrier_BackendWriteFailure(t *testing.T) {
 		{name: "pending checkpoint", key: rootKeyPath + ".migration", failAt: 2},
 		{name: "copying checkpoint", key: rootKeyPath + ".migration", failAt: 3},
 		{name: "staged snapshots checkpoint", key: rootKeyPath + ".migration", failAt: 4},
-		{name: "verifying checkpoint", key: rootKeyPath + ".migration", failAt: 5},
-		{name: "committing checkpoint", key: rootKeyPath + ".migration", failAt: 6},
+		{name: "staged records checkpoint", key: rootKeyPath + ".migration", failAt: 5},
+		{name: "verifying checkpoint", key: rootKeyPath + ".migration", failAt: 6},
+		{name: "committing checkpoint", key: rootKeyPath + ".migration", failAt: 7},
 		{name: "root key adoption", key: rootKeyPath, failAt: 1},
 	}
 	for _, tt := range tests {
@@ -1140,5 +1141,223 @@ func TestRecodeSystemBarrier_Errors(t *testing.T) {
 				t.Fatalf("err = %v, want %v", err, tt.want)
 			}
 		})
+	}
+}
+
+// recodeHookBackend runs hook right after the nth write of key once armed, so
+// a test damages the staged copies between two phases of the recode.
+type recodeHookBackend struct {
+	seal.StorageBackend
+	key   string
+	after int
+	armed bool
+	puts  int
+	hook  func()
+}
+
+func (b *recodeHookBackend) Put(ctx context.Context, key string, value []byte) error {
+	if err := b.StorageBackend.Put(ctx, key, value); err != nil {
+		return err
+	}
+	if b.armed && key == b.key {
+		b.puts++
+		if b.puts == b.after {
+			b.hook()
+		}
+	}
+	return nil
+}
+
+// recodePhaseFixture is the node a phase failure is injected into: a Pebble
+// store, a file store, a WAL with one snapshot outside both, and one seal
+// store secret.
+type recodePhaseFixture struct {
+	backend   *recodeHookBackend
+	source    *seal.StorageBarrier
+	pebbleDir string
+	fileDir   string
+	walDir    string
+	snapDir   string
+}
+
+// The journal checkpoints after which the recode verifies the staged copies,
+// and after which it swaps them in.
+const (
+	recodeVerifyingPut  = 6
+	recodeCommittingPut = 7
+)
+
+func newRecodePhaseFixture(t *testing.T, after int) *recodePhaseFixture {
+	t.Helper()
+	root := t.TempDir()
+	fx := &recodePhaseFixture{
+		backend: &recodeHookBackend{
+			StorageBackend: seal.NewMemoryBackend(), key: "system/root-key.migration", after: after,
+		},
+		pebbleDir: filepath.Join(root, "vector"),
+		fileDir:   filepath.Join(root, "sm"),
+		walDir:    filepath.Join(root, "wal"),
+		snapDir:   filepath.Join(root, "snapshots", "shard-3", "snapshot-1"),
+	}
+	fx.source = newRecodeSourceBarrierOn(t, fx.backend)
+	writeRecodePebbleStore(t, fx.pebbleDir, atrest.New(fx.source), map[string]string{"k": "v"})
+	writeRecodeFileStore(t, fx.fileDir, atrest.New(fx.source), map[string]string{"k": "v"})
+	writeRecodeWALSnapshot(t, fx.walDir, fx.snapDir, fx.source, 3, []byte("serialized-state-machine-bytes"))
+	putRecodeSealStoreSecrets(t, fx.source, map[string]string{"api-token": "s3cr3t"})
+	return fx
+}
+
+// recode runs the migration with hook installed.
+func (fx *recodePhaseFixture) recode(hook func()) error {
+	fx.backend.hook, fx.backend.armed = hook, true
+	stores := service.MigrationStores{Pebble: []string{fx.pebbleDir}, File: []string{fx.fileDir}}
+	return recodeSystemBarrier(context.Background(), fx.source, stores, fx.walDir, validSystemMigrateOpts(), nil)
+}
+
+// TestRecodeSystemBarrier_VerifyFailureRollsBack loses a staged copy before
+// the verify phase reads it: the migration fails there, the source stays the
+// live barrier, and no staged copy survives.
+func TestRecodeSystemBarrier_VerifyFailureRollsBack(t *testing.T) {
+	tests := []struct {
+		name string
+		lose func(t *testing.T, fx *recodePhaseFixture)
+		want string
+	}{
+		{
+			name: "pebble store",
+			lose: func(t *testing.T, fx *recodePhaseFixture) {
+				if err := os.RemoveAll(fx.pebbleDir + database.KeyedDirSuffix); err != nil {
+					t.Errorf("RemoveAll: %v", err)
+				}
+			},
+			want: "verify re-encrypted store",
+		},
+		{
+			name: "file store",
+			lose: func(t *testing.T, fx *recodePhaseFixture) {
+				if err := os.RemoveAll(fx.fileDir + database.KeyedDirSuffix); err != nil {
+					t.Errorf("RemoveAll: %v", err)
+				}
+			},
+			want: "verify re-encrypted file store",
+		},
+		{
+			name: "seal store records",
+			lose: func(t *testing.T, fx *recodePhaseFixture) {
+				keys, err := fx.backend.List(context.Background(), sealretire.StagingPrefix)
+				if err != nil || len(keys) == 0 {
+					t.Errorf("staged records = %v, %v; want at least one", keys, err)
+				}
+				for _, key := range keys {
+					if err := fx.backend.Delete(context.Background(), key); err != nil {
+						t.Errorf("Delete %q: %v", key, err)
+					}
+				}
+			},
+			want: "verify re-encrypted system records",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fx := newRecodePhaseFixture(t, recodeVerifyingPut)
+			err := fx.recode(func() { tt.lose(t, fx) })
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("err = %v, want %q", err, tt.want)
+			}
+			if got := fx.source.ActiveStrategy(); got != seal.StrategyNone {
+				t.Fatalf("active strategy = %q, want %q", got, seal.StrategyNone)
+			}
+			for _, dir := range []string{fx.pebbleDir, fx.fileDir, fx.walDir} {
+				if _, serr := os.Stat(dir + database.KeyedDirSuffix); !errors.Is(serr, fs.ErrNotExist) {
+					t.Errorf("staged copy of %s survived the rollback: %v", dir, serr)
+				}
+			}
+			if got := readRecodePebbleStore(t, fx.pebbleDir, atrest.New(fx.source), "k"); got != "v" {
+				t.Fatalf("live store value = %q, want %q", got, "v")
+			}
+		})
+	}
+}
+
+// TestRecodeSystemBarrier_CommitFailureKeepsJournal blocks one rename of the
+// commit: the migration fails past the point of no return, so its committed
+// journal and the staged root key stay for the next boot to roll forward.
+func TestRecodeSystemBarrier_CommitFailureKeepsJournal(t *testing.T) {
+	// A dangling link at the backup path: the store directory cannot be
+	// renamed over something that is not a directory.
+	blockSwap := func(t *testing.T, dir string) {
+		if err := os.Symlink(filepath.Join(t.TempDir(), "absent"), dir+database.BackupDirSuffix); err != nil {
+			t.Errorf("Symlink: %v", err)
+		}
+	}
+	tests := []struct {
+		name  string
+		block func(t *testing.T, fx *recodePhaseFixture)
+		want  string
+	}{
+		{
+			name:  "store swap",
+			block: func(t *testing.T, fx *recodePhaseFixture) { blockSwap(t, fx.pebbleDir) },
+			want:  "swap store",
+		},
+		{
+			name:  "write-ahead log swap",
+			block: func(t *testing.T, fx *recodePhaseFixture) { blockSwap(t, fx.walDir) },
+			want:  "swap write-ahead log",
+		},
+		{
+			name: "snapshot commit",
+			block: func(t *testing.T, fx *recodePhaseFixture) {
+				live := filepath.Join(fx.snapDir, database.SnapshotDataFile)
+				if err := os.Remove(live); err != nil {
+					t.Errorf("Remove: %v", err)
+				}
+				if err := os.MkdirAll(filepath.Join(live, "occupied"), 0o700); err != nil {
+					t.Errorf("MkdirAll: %v", err)
+				}
+			},
+			want: "commit re-encrypted snapshots",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fx := newRecodePhaseFixture(t, recodeCommittingPut)
+			err := fx.recode(func() { tt.block(t, fx) })
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("err = %v, want %q", err, tt.want)
+			}
+			if got := fx.source.ActiveStrategy(); got != seal.StrategyNone {
+				t.Fatalf("active strategy = %q, want %q", got, seal.StrategyNone)
+			}
+			journal, jerr := seal.LoadMigrationJournalFrom(context.Background(), fx.backend, "system/root-key")
+			if jerr != nil {
+				t.Fatalf("LoadMigrationJournalFrom: %v", jerr)
+			}
+			if journal == nil || !journal.Committed() {
+				t.Fatalf("journal = %+v, want a committed one for the next boot", journal)
+			}
+			if blob, gerr := fx.backend.Get(context.Background(), journal.StagingRootKeyPath); gerr != nil || len(blob) == 0 {
+				t.Fatalf("staged root key = %d bytes, %v; want it kept", len(blob), gerr)
+			}
+		})
+	}
+}
+
+// TestRecodeSystemBarrier_UnreadableSourceRootKey proves a source barrier
+// that cannot be unsealed again stops the migration before a journal exists.
+func TestRecodeSystemBarrier_UnreadableSourceRootKey(t *testing.T) {
+	backend := seal.NewMemoryBackend()
+	source := newRecodeSourceBarrierOn(t, backend)
+	if err := backend.Put(context.Background(), "system/root-key", []byte("not a root key")); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	err := recodeSystemBarrier(context.Background(), source, service.MigrationStores{},
+		filepath.Join(t.TempDir(), "wal"), validSystemMigrateOpts(), nil)
+	if !errors.Is(err, seal.ErrCorruptRootKey) {
+		t.Fatalf("err = %v, want %v", err, seal.ErrCorruptRootKey)
+	}
+	journal, jerr := seal.LoadMigrationJournalFrom(context.Background(), backend, "system/root-key")
+	if jerr != nil || journal != nil {
+		t.Fatalf("journal = %+v, %v; want none", journal, jerr)
 	}
 }
