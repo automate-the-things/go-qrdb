@@ -1,6 +1,6 @@
 # Coordination — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 <!--
@@ -25,17 +25,19 @@ of work.
 ## Before you start: can this node serve it?
 
 A standalone node serves every verb on every storage backend, and expires leases
-itself. A raft node serves every verb with `raft.sm_type` `pebble` (the default)
-or `mvcc`; other types serve no watch.
+itself. A `qrdbd` raft node serves every verb only with `raft.sm_type: mvcc`
+(`qrdbd start --sm mvcc`). The default `pebble` serves `Get`, `Put` and `Watch`,
+and refuses `CompareAndSwap` and `AcquireLease`.
 **Check, do not discover it at an election.**
 
 ```bash
 qrdb admin capabilities --output json
 ```
 
-`lease` must be `true` to elect a leader and `watch` must be `true` to watch. A
-node with `lease.enabled` or `watch.enabled` set to `false` also reports `false`
-there.
+`mvcc` and `lease` must be `true` to elect a leader, `mvcc` must be `true` to
+claim with `CompareAndSwap`, and `watch` must be `true` to watch. A node with
+`mvcc.enabled`, `lease.enabled` or `watch.enabled` set to `false` also reports
+`false` there.
 
 ## First run from a shell
 
@@ -346,6 +348,7 @@ Two limits to plan around:
 | `Done` closes while you were renewing on time | the round trips, not your sleep, ate the budget, or the host stalled past the TTL | measure the keepalive round trip. If it is large, lengthen the TTL or shorten the interval |
 | `Release` returns an error | the revoke was not acknowledged, so the key may still be held | the lease is unchanged and `Done` is still open. **Retry the release** |
 | `CompareAndSwap` returns `(false, nil)` | the precondition lost | this is an outcome, not an error; handle it |
+| `*transport.CapabilityUnsupportedError` from `CompareAndSwap` or `AcquireLease` | the node's state machine keeps no revisions; `qrdbd` defaults to `pebble` | run the nodes with `raft.sm_type: mvcc`. Retrying will not help |
 | `CoordinationUnsupportedError` | the client's transport lacks a part the surface needs, or an argument is nil | this is a wiring error: fix the client setup |
 | `WatcherLimitError` from `Watch` or `Err()` | every `watch.max_watchers` slot on the node is held | retry later, or have the operator raise the limit |
 | A watch ends with any other non-nil, non-context `Err()` | the server dropped you; you may have missed changes | reconcile with `Get`, then re-establish. If it recurs, your consumer is too slow |
