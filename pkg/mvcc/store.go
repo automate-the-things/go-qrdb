@@ -692,11 +692,17 @@ func (s *Store) rangePageFrom(r storage.Reader, currentRev, targetRev int64, sta
 	var heldBytes int64
 	var count int64
 	var readErr error
+	// lost is, for each held key whose metadata an older compaction lost,
+	// its pageEntryFrom lostUntil. The page is refused when it answers one.
+	lost := make(map[*service.KeyValue]int64)
 	cut := func() error {
 		if err := sortKeyValues(held, ro.SortOrder, ro.SortTarget); err != nil {
 			return err
 		}
 		if keep > 0 && int64(len(held)) > keep {
+			for _, kv := range held[keep:] {
+				delete(lost, kv)
+			}
 			clear(held[keep:])
 			held = held[:keep]
 		}
@@ -712,7 +718,7 @@ func (s *Store) rangePageFrom(r storage.Reader, currentRev, targetRev int64, sta
 			count++
 			return true
 		}
-		kv, err := s.pageEntryFrom(r, userKey, targetRev, historical, byValue)
+		kv, lostUntil, err := s.pageEntryFrom(r, userKey, targetRev, historical, byValue)
 		if err != nil {
 			if absentAtRevision(err) {
 				return true // The key does not exist at this revision.
@@ -725,6 +731,9 @@ func (s *Store) rangePageFrom(r storage.Reader, currentRev, targetRev int64, sta
 			return true
 		}
 		held = append(held, kv)
+		if lostUntil > 0 {
+			lost[kv] = lostUntil
+		}
 		heldBytes += int64(len(kv.Key)) + int64(len(kv.Value))
 		overBound := ro.MaxResultBytes > 0 && heldBytes > ro.MaxResultBytes
 		if sorting && keep > 0 && int64(len(held)) > keep && (overBound || int64(len(held)) >= 2*keep) {
@@ -764,6 +773,11 @@ func (s *Store) rangePageFrom(r storage.Reader, currentRev, targetRev int64, sta
 	// values with them, are not held by the answer.
 	results := make([]*service.KeyValue, len(held))
 	copy(results, held)
+	for _, kv := range results[:answered] {
+		if lostUntil, ok := lost[kv]; ok {
+			return nil, 0, 0, lostMetadataError(targetRev, lostUntil)
+		}
+	}
 	if int64(len(results)) > answered {
 		results[answered].Value = nil
 	}
@@ -801,15 +815,16 @@ func (s *Store) rangePageFrom(r storage.Reader, currentRev, targetRev int64, sta
 // entry's own metadata comes from the revision index, and no value is read.
 // Metadata newer than targetRev, or gone, a write or a delete committed
 // since the keys were enumerated through live storage, leaves the key to its
-// data entry at targetRev, as a past revision reads it.
-func (s *Store) pageEntryFrom(r storage.Reader, key []byte, targetRev int64, historical, byValue bool) (*service.KeyValue, error) {
+// data entry at targetRev, as a past revision reads it. lostUntil is
+// entryAtRevisionFrom's.
+func (s *Store) pageEntryFrom(r storage.Reader, key []byte, targetRev int64, historical, byValue bool) (kv *service.KeyValue, lostUntil int64, err error) {
 	if !historical && !byValue {
 		meta, err := s.getMetadataFrom(r, key)
 		var notFound *KeyNotFoundError
 		switch {
 		case errors.As(err, &notFound):
 		case err != nil:
-			return nil, err
+			return nil, 0, err
 		case meta.ModRevision <= targetRev:
 			return &service.KeyValue{
 				Key:            key,
@@ -817,10 +832,10 @@ func (s *Store) pageEntryFrom(r storage.Reader, key []byte, targetRev int64, his
 				ModRevision:    meta.ModRevision,
 				Version:        meta.Version,
 				LeaseID:        meta.LeaseID,
-			}, nil
+			}, 0, nil
 		}
 	}
-	return s.findEntryAtRevisionFrom(r, key, targetRev, byValue)
+	return s.entryAtRevisionFrom(r, key, targetRev, byValue)
 }
 
 // resultBytesCrossed adds kv's key and value bytes to *total and reports a
@@ -1078,8 +1093,25 @@ func (s *Store) findAtRevisionFrom(r storage.Reader, key []byte, revision int64)
 // findEntryAtRevisionFrom is findAtRevisionFrom; withValue false answers the
 // entry's metadata alone and never reads its value, so a caller that selects
 // keys by their metadata reads no value it does not answer with. Either way
-// the metadata is the entry's own, as it stood at the entry's revision.
+// the metadata is the entry's own, as it stood at the entry's revision. An
+// entry whose lease an older compaction lost (entryMetaFrom) is answered
+// with no lease: the callers that answer a page refuse it instead
+// (lostMetadataError).
 func (s *Store) findEntryAtRevisionFrom(r storage.Reader, key []byte, revision int64, withValue bool) (*service.KeyValue, error) {
+	kv, _, err := s.entryAtRevisionFrom(r, key, revision, withValue)
+	return kv, err
+}
+
+// lostMetadataError refuses to answer, at revision, an entry whose metadata
+// an older compaction lost: the key reads again from lostUntil on, the
+// revision of its next change.
+func lostMetadataError(revision, lostUntil int64) error {
+	return &RevisionCompactedError{Requested: revision, Compacted: lostUntil - 1}
+}
+
+// entryAtRevisionFrom is findEntryAtRevisionFrom; lostUntil is not 0 when an
+// older compaction lost part of the entry's metadata (entryMetaFrom).
+func (s *Store) entryAtRevisionFrom(r storage.Reader, key []byte, revision int64, withValue bool) (kv *service.KeyValue, lostUntil int64, err error) {
 	prefix := DataKeyPrefix(key)
 	upper := DataKeyUpperBound(key)
 	seekKey := EncodeDataKey(key, revision)
@@ -1096,14 +1128,14 @@ func (s *Store) findEntryAtRevisionFrom(r storage.Reader, key []byte, revision i
 	// entryRevision <= revision (newest entry at or before requested revision).
 	if !iter.Seek(seekKey) {
 		if err := iter.Error(); err != nil {
-			return nil, &StoreError{Op: "find at revision seek", Err: err}
+			return nil, 0, &StoreError{Op: "find at revision seek", Err: err}
 		}
-		return nil, &RevisionNotFoundError{Key: string(key), Revision: revision}
+		return nil, 0, &RevisionNotFoundError{Key: string(key), Revision: revision}
 	}
 
 	_, entryRev, err := DecodeDataKey(iter.Key())
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 
 	// The value, when asked for, is read before the entry's metadata moves
@@ -1113,25 +1145,25 @@ func (s *Store) findEntryAtRevisionFrom(r storage.Reader, key []byte, revision i
 	if withValue {
 		val := iter.Value()
 		if err := iter.Error(); err != nil {
-			return nil, &StoreError{Op: "find at revision value", Err: err}
+			return nil, 0, &StoreError{Op: "find at revision value", Err: err}
 		}
 		decoded, isTombstone, err := DecodeValue(val)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		if isTombstone {
-			return nil, &KeyNotFoundError{Key: string(key)}
+			return nil, 0, &KeyNotFoundError{Key: string(key)}
 		}
 		value = make([]byte, len(decoded))
 		copy(value, decoded)
 	}
 
-	kv, err := s.entryMetaFrom(r, iter, key, entryRev, withValue)
+	kv, lostUntil, err = s.entryMetaFrom(r, iter, key, entryRev, withValue)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	kv.Value = value
-	return kv, nil
+	return kv, lostUntil, nil
 }
 
 // entryMetaFrom answers the metadata of key's data entry at entryRev -- its
@@ -1150,17 +1182,22 @@ func (s *Store) findEntryAtRevisionFrom(r storage.Reader, key []byte, revision i
 // follows from the key's next change, a rewrite in the same life, to which
 // iter, positioned at the entry, steps; or, when no change followed, from
 // the key's metadata. live says the caller read the entry's value and found
-// it live, so the value is not read again. A survivor whose life a delete
-// ended has lost its create revision and version to the compaction, and
-// answers its own revision and version 1.
-func (s *Store) entryMetaFrom(r storage.Reader, iter storage.Iterator, key []byte, entryRev int64, live bool) (*service.KeyValue, error) {
+// it live, so the value is not read again.
+//
+// The compaction lost a survivor's lease once a change followed it: the
+// change's record names the lease the change gave the key. It lost the create
+// revision and version too when that change ended the survivor's life. Such a
+// survivor answers no lease, and for a lost create revision and version its
+// own revision and version 1; lostUntil is then the revision of that change,
+// from which on the key's metadata is whole, and 0 for every other entry.
+func (s *Store) entryMetaFrom(r storage.Reader, iter storage.Iterator, key []byte, entryRev int64, live bool) (kv *service.KeyValue, lostUntil int64, err error) {
 	rec, found, err := s.changeRecordFrom(r, key, entryRev)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if found {
 		if rec.EventType == changeDelete {
-			return nil, &KeyNotFoundError{Key: string(key)}
+			return nil, 0, &KeyNotFoundError{Key: string(key)}
 		}
 		return &service.KeyValue{
 			Key:            key,
@@ -1168,11 +1205,11 @@ func (s *Store) entryMetaFrom(r storage.Reader, iter storage.Iterator, key []byt
 			ModRevision:    entryRev,
 			Version:        rec.Version,
 			LeaseID:        rec.LeaseID,
-		}, nil
+		}, 0, nil
 	}
 	if !live {
 		if _, err := s.valueAtFrom(r, key, entryRev); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 	}
 	lost := &service.KeyValue{Key: key, CreateRevision: entryRev, ModRevision: entryRev, Version: 1}
@@ -1180,36 +1217,34 @@ func (s *Store) entryMetaFrom(r storage.Reader, iter storage.Iterator, key []byt
 	if iter.Prev() {
 		_, nextRev, err := DecodeDataKey(iter.Key())
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		next, found, err := s.changeRecordFrom(r, key, nextRev)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
-		if found {
-			if next.EventType != changeDelete && next.CreateRevision <= entryRev && next.Version > 1 {
-				return &service.KeyValue{
-					Key:            key,
-					CreateRevision: next.CreateRevision,
-					ModRevision:    entryRev,
-					Version:        next.Version - 1,
-					LeaseID:        next.LeaseID,
-				}, nil
-			}
-			return lost, nil
+		if found && next.EventType != changeDelete && next.CreateRevision <= entryRev && next.Version > 1 {
+			lost.CreateRevision = next.CreateRevision
+			lost.Version = next.Version - 1
 		}
-	} else if err := iter.Error(); err != nil {
-		return nil, &StoreError{Op: "find at revision next change", Err: err}
+		return lost, nextRev, nil
+	}
+	if err := iter.Error(); err != nil {
+		return nil, 0, &StoreError{Op: "find at revision next change", Err: err}
 	}
 
-	// No later change, or none recorded: the key's metadata.
+	// No later change: the key's metadata is the entry's.
 	meta, err := s.getMetadataFrom(r, key)
 	var notFound *KeyNotFoundError
 	if errors.As(err, &notFound) {
-		return lost, nil
+		return lost, entryRev + 1, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, 0, err
+	}
+	if meta.ModRevision != entryRev {
+		// A change committed since iter was opened through live storage.
+		return lost, max(meta.ModRevision, entryRev+1), nil
 	}
 	return &service.KeyValue{
 		Key:            key,
@@ -1217,7 +1252,7 @@ func (s *Store) entryMetaFrom(r storage.Reader, iter storage.Iterator, key []byt
 		ModRevision:    entryRev,
 		Version:        meta.Version,
 		LeaseID:        meta.LeaseID,
-	}, nil
+	}, 0, nil
 }
 
 // changeRecordFrom reads, through r, the revision index's record of the
@@ -1268,7 +1303,7 @@ func (s *Store) valueAtFrom(r storage.Reader, key []byte, modRev int64) ([]byte,
 func (s *Store) rangeGetSingle(r storage.Reader, key []byte, targetRev int64, ro service.RangeOptions) (kv *service.KeyValue, held bool, err error) {
 	paged := ro.Page != nil && !ro.CountOnly
 	withValue := ro.Page == nil && !ro.KeysOnly
-	kv, err = s.findEntryAtRevisionFrom(r, key, targetRev, withValue)
+	kv, lostUntil, err := s.entryAtRevisionFrom(r, key, targetRev, withValue)
 	if err != nil {
 		return nil, false, err
 	}
@@ -1277,6 +1312,9 @@ func (s *Store) rangeGetSingle(r storage.Reader, key []byte, targetRev int64, ro
 		// is read: a key outside them is counted, not answered.
 		if !ro.Page.Holds(kv.ModRevision, kv.CreateRevision) {
 			return kv, false, nil
+		}
+		if lostUntil > 0 {
+			return nil, false, lostMetadataError(targetRev, lostUntil)
 		}
 		if !ro.KeysOnly {
 			if kv.Value, err = s.valueAtFrom(r, key, kv.ModRevision); err != nil {

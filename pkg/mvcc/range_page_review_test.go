@@ -687,6 +687,73 @@ func TestRange_LegacyKeptEntryWithoutRecord(t *testing.T) {
 	}
 }
 
+// TestRange_LegacyKeptEntryLostLease: the lease of an entry an older
+// compaction kept without its record is the entry's while the key is
+// unchanged. Once a put followed, the lease that put gave the key is never
+// answered for the entry: a page that answers the entry is refused as
+// compacted up to that put, a page that only counts it is not, and an
+// unpaged read answers no lease (#3865).
+func TestRange_LegacyKeptEntryLostLease(t *testing.T) {
+	fixture := func(rewrite bool) *Store {
+		s := newTestStore(t)
+		for _, w := range []struct {
+			key   string
+			lease int64
+		}{{"ka", 7}, {"ka", 7}, {"kx", 0}, {"ka", 9}} {
+			if w.lease == 9 && !rewrite {
+				continue
+			}
+			if _, err := s.Put([]byte(w.key), []byte("v"), w.lease); err != nil {
+				t.Fatalf("put %s: %v", w.key, err)
+			}
+		}
+		if _, err := s.Put([]byte("kz"), []byte("z"), 0); err != nil {
+			t.Fatalf("put kz: %v", err)
+		}
+		return legacyCompact(t, s, 2, "ka", []int64{1}, []int64{1, 2})
+	}
+	page := service.WithPage(service.RangePage{Limit: 1})
+	at := service.WithRevision(3)
+
+	unchanged := fixture(false)
+	kvs, _, _, err := unchanged.Range([]byte("k"), []byte("l"), at, page)
+	if err != nil || len(kvs) == 0 || kvs[0].LeaseID != 7 {
+		t.Fatalf("page over an unchanged key = %v, %v; want its lease 7", kvs, err)
+	}
+
+	s := fixture(true)
+	for _, tc := range []struct {
+		name string
+		end  []byte
+		opts []service.RangeOption
+	}{
+		{"page", []byte("l"), []service.RangeOption{at, page}},
+		{"sorted page", []byte("l"), []service.RangeOption{at, page, service.WithSort(service.SortAscend, service.SortByModRevision)}},
+		{"keys-only page", []byte("l"), []service.RangeOption{at, page, service.WithKeysOnly()}},
+		{"single-key page", nil, []service.RangeOption{at, page}},
+	} {
+		_, _, _, err := s.Range([]byte("ka"), tc.end, tc.opts...)
+		var compacted *RevisionCompactedError
+		if !errors.As(err, &compacted) || compacted.Requested != 3 || compacted.Compacted != 3 {
+			t.Errorf("%s at 3 = %v; want it refused as compacted up to 3", tc.name, err)
+		}
+	}
+	// The bounds leave ka, last changed at 2, out of the page.
+	bounded := service.WithPage(service.RangePage{Limit: 1, MinModRevision: 3})
+	kvs, count, _, err := s.Range([]byte("k"), []byte("l"), at, bounded)
+	if err != nil || count != 2 || len(kvs) != 1 || string(kvs[0].Key) != "kx" {
+		t.Errorf("page without ka = %v, count %d, %v; want kx, count 2", kvs, count, err)
+	}
+	kvs, _, _, err = s.Range([]byte("ka"), []byte("kb"), at)
+	if err != nil || len(kvs) != 1 || kvs[0].LeaseID != 0 {
+		t.Errorf("unpaged range = %v, %v; want ka without a lease", kvs, err)
+	}
+	kv, err := s.GetAtRevision([]byte("ka"), 3)
+	if err != nil || string(kv.Value) != "v" || kv.LeaseID != 0 {
+		t.Errorf("get at 3 = %v, %v; want v without a lease", kv, err)
+	}
+}
+
 // revIndexFaultReader reads through to its Reader and fails a Get of the
 // change record of key at rev.
 type revIndexFaultReader struct {
