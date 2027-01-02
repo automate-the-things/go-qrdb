@@ -1,6 +1,6 @@
 # GORM conformance suite
 
-> **Status: REFERENCE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: go-qrdb · Last verified: 2026-12-27
 > How the upstream GORM suite is run against QRDB; the suite is the contract.
 
 This directory runs the upstream test suite of
@@ -35,6 +35,15 @@ replace (
 	github.com/jeremyhahn/go-qrdb/sdk/go  => ../..
 )
 ```
+
+The module builds with or without a Go workspace.
+
+The materialized upstream tests import packages that nothing else in this module
+uses, such as `gorm.io/driver/gaussdb`. The committed `go.mod` does not list all
+of them, so every command below that compiles the suite stops with `updates to
+go.mod needed`. Run `make gorm-suite-sync`, then `go mod tidy` in this
+directory. Without the materialized files, `go mod tidy` drops these
+requirements again.
 
 ## Files
 
@@ -105,7 +114,12 @@ later runs need no network.
 
 - It migrates the models in a fixed order, so that runs are comparable.
 - It logs a migration error and continues, so that every test reports its own
-  result.
+  result. It warns about each model whose table is missing.
+
+Upstream tests also open connections of their own with `postgresDSN` and
+`gaussdbDSN`. On the `pgsql` target `TestMain` points `postgresDSN` at the
+running `qrdbd`. `gaussdbDSN` stays the upstream literal: the code that uses it
+runs only for a dialector named `gaussdb`, which no target reports.
 
 ## The allowlist
 
@@ -125,7 +139,7 @@ later runs need no network.
 1. **Unexpected failure.** A test failed and has no entry for the target.
 2. **Stale entry.** A listed test passed and is not `Unstable`, or the suite no
    longer declares it. Delete the entry.
-3. **Expired entry.** The `Retire` date has passed, whatever the test did.
+3. **Expired entry.** The `Retire` date is today or earlier, whatever the test did.
 4. **Budget exceeded.** The target has more entries than its budget in
    `GORM_SUITE.lock` allows. Budgets only go down.
 5. **Incomplete run.** A declared test that was not skipped as `AbortsRun`
@@ -137,10 +151,35 @@ later runs need no network.
 | `mysql` | 0 | none |
 | `pgsql` | 1 | `TestMigrateArrayTypeModel`: an array column is reported with its storage type, `text`, instead of the array type. |
 
+## Observed results
+
+| Target | Result |
+|---|---|
+| `node` | 382 passed, 0 failed, 18 skipped of 400 |
+| `mysql` | does not start |
+| `pgsql` | does not start |
+
+The wire targets stop before the first test. A new `qrdbd` stays sealed until
+its barrier is initialized, and `startWireServer` in `qrdb_harness_test.go` does
+not initialize it. The harness times out in `WaitForNodeHost` and the runner
+exits non-zero with `list tests: go test -list: exit status 1`.
+
+## How the node target connects
+
+`sdk/go/driver/node` makes one node per connector, so a plain `sql.Open` per
+connection would give each caller a new, empty node. `openNode` therefore shares
+one node and opens one `*sql.DB` per connection, through a connector wrapper
+that `database/sql` cannot close. One shared `*sql.DB` would be wrong too:
+upstream tests call `SetMaxOpenConns` on the connection they were handed and
+never restore it, which starves every later test.
+
 ## Limits
 
-- Some upstream tests compare two times rounded to the second. On a slow
-  machine a wire target can cross a second boundary between them and fail such
-  a test, `TestSelectWithUpdate` for example.
+- `TestSelectWithUpdate`, `TestBelongsToAssociation`, `TestHasManyAssociation`,
+  `TestPolymorphicHasManyAssociation` and `TestUpdateMany2ManyAssociations` can
+  fail on a slow or busy host. They compare two times rounded or truncated to
+  the second, one stamped before a sequence of writes and one after. They have
+  no allowlist entry, so such a failure is reported as unexpected. Run the test
+  alone before treating it as a defect.
 - A panic in a test skips the teardown and leaves the `qrdbd` subprocess
   running. `pkill -f qrdb-gorm-conformance-data` stops it.
