@@ -2269,6 +2269,9 @@ func (n *Node) completeStandaloneBoot(ctx context.Context, pending *pendingStand
 		SignedInitTTL:             pending.cfg.Tenant.SignedInitTTLDuration(),
 		// And an injected trust store for the tenants' trust anchors.
 		TrustAnchors: server.ResolveCryptoOptions(pending.serverOpts...).TrustAnchors,
+		// And the seams a tenant's placement policy is evaluated with.
+		NodeAttributeSource: server.ResolveCryptoOptions(pending.serverOpts...).NodeAttributeSource,
+		NodeAdmission:       server.ResolveCryptoOptions(pending.serverOpts...).NodeAdmission,
 	}, pending.cfg, pending.serverOpts)
 	if err != nil {
 		_ = localHost.Close()
@@ -3012,6 +3015,9 @@ func (n *Node) completeClusteredBoot(ctx context.Context, pending *pendingCluste
 		SignedInitTTL:             pending.cfg.Tenant.SignedInitTTLDuration(),
 		// And an injected trust store for the tenants' trust anchors.
 		TrustAnchors: server.ResolveCryptoOptions(pending.serverOpts...).TrustAnchors,
+		// And the seams a tenant's placement policy is evaluated with.
+		NodeAttributeSource: server.ResolveCryptoOptions(pending.serverOpts...).NodeAttributeSource,
+		NodeAdmission:       server.ResolveCryptoOptions(pending.serverOpts...).NodeAdmission,
 	}, pending.cfg, pending.serverOpts)
 	if err != nil {
 		_ = host.Close()
@@ -3961,6 +3967,9 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 		SignedInitTTL:             cfg.Tenant.SignedInitTTLDuration(),
 		// And an injected trust store for the tenants' trust anchors.
 		TrustAnchors: server.ResolveCryptoOptions(serverOpts...).TrustAnchors,
+		// And the seams a tenant's placement policy is evaluated with.
+		NodeAttributeSource: server.ResolveCryptoOptions(serverOpts...).NodeAttributeSource,
+		NodeAdmission:       server.ResolveCryptoOptions(serverOpts...).NodeAdmission,
 	}, cfg, serverOpts)
 	if err != nil {
 		_ = localHost.Close()
