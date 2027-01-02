@@ -1311,7 +1311,9 @@ the policy is that grant written down.
   qrdb — a forwarded assertion, a capability module's own session token — the
   layer that ran the ceremony enforces it, through the same exported
   `CheckAuthMethod` the middleware runs and with the method spelled by a qrdb
-  constant (`MethodMTLS`, `MethodPIV`, `MethodWebAuthn`).
+  constant (`MethodMTLS`, `MethodPIV`, `MethodWebAuthn`, `MethodPKCS11`). The
+  embedded login ceremony does so itself: `FinishLogin` refuses a method
+  outside the policy after the proof verified, and issues no session.
 - **Group membership is not a qrdb field.** qrdb authorization resolves
   user → role bindings → roles → permissions, and nothing in it reads a group.
   A layer that needs group membership stores it itself.

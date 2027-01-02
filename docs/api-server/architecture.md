@@ -647,7 +647,8 @@ for example [../key-value/architecture.md](../key-value/architecture.md#data-flo
   `node.WithContextBinder`, which binds the transport behind `Node.Client`)
   is the in-process counterpart of that listener. Every unary and streaming
   entry point opens with one helper, `Transport.admit`: the sealed-window gate,
-  then the binder. The context the binder returns is the one the auth
+  then the binder. The login client alone passes `Transport.admitLogin`, the
+  gate without the binder. The context the binder returns is the one the auth
   middleware authorizes and the handler runs on; a binder error is returned
   unchanged and no handler is reached; a nil context is refused with
   `NilBoundContextError`. The bound context is marked with the binder that
@@ -655,7 +656,8 @@ for example [../key-value/architecture.md](../key-value/architecture.md#data-flo
   `Put`) or a database-scoped clone, which shares the binder, binds once. The
   node's internal clients are built without it. A reflection test walks every
   request method of the transport and its sub-clients under a refusing binder,
-  so an entry point added without `admit` fails it. Calls a non-replica
+  so an entry point added without `admit` fails it; the login client's methods
+  are exempt. Calls a non-replica
   node forwards to a replica leader carry the `WithEmbeddedCaller` identity,
   as above; the binder runs on the local node, before the forward.
 - **gRPC-Web is decided by the gRPC chain, never by REST's.** A call under

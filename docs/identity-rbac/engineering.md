@@ -918,10 +918,14 @@ Unix socket, MCP and the embedded transport — carries the full surface.
   its authenticator chain observes; a layer that runs its own ceremony (a PIV or
   WebAuthn login handler) calls the same function rather than restating the
   rule. `TestCheckAuthMethod_IsTheMiddlewareRule` pins that the two agree on
-  every observed method.
+  every observed method. The embedded `FinishLogin` is such a layer: it reads
+  the account after the proof verified and calls the function with the method of
+  the factor type (`loginAuthMethods`). `TestFinishLogin_RefusesMethodOutsidePolicy`
+  pins the refusal.
 - **The method tokens are qrdb constants.** `auth.MethodMTLS` (`"mtls"`),
   `auth.MethodPIV` (`"piv"`) and `auth.MethodWebAuthn` (`"webauthn"`), each
-  re-exported by the SDK. A method is a way in, not an enrolled factor, so
+  re-exported by the SDK, and `auth.MethodPKCS11` (`"pkcs11"`), which only the
+  embedded login observes. A method is a way in, not an enrolled factor, so
   there is no `"fido2"` method: a FIDO2 authenticator is presented through the
   WebAuthn ceremony. PIV and mTLS are separate tokens so a policy can permit one
   without the other.
@@ -943,7 +947,7 @@ Unix socket, MCP and the embedded transport — carries the full surface.
   `TestWithAuthenticators_PositionDecidesTheEmbeddedCaller` pins them on the
   embedded client's forwarding caller.
 - **The vocabulary is the node's own auth chain, enforced on write.** It is
-  the built-in `mtls`, `piv` and `webauthn` plus the `Name()` of every
+  the built-in `mtls`, `piv`, `webauthn` and `pkcs11` plus the `Name()` of every
   authenticator in THAT node's chain — including those an embedder plugs in
   through `wiring.AuthMiddlewareConfig.ExtraAuthenticators` or the SDK node's
   `WithAuthenticators`. The middleware owns

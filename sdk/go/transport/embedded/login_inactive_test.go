@@ -60,6 +60,7 @@ func newInactiveLoginFixture(t *testing.T, lifecycle string, active bool) (*fail
 	issuer := newMemSessionIssuer()
 	tr, err := New(newMockKVService(), &mockAdminService{},
 		WithUserAuthFactorService(factorSvc),
+		WithUserService(lookupUserService(lookup)),
 		WithLoginResolver(auth.NewLoginResolver(factorSvc, lookup)),
 		WithSessionIssuer(issuer),
 		WithRoleService(newLoginRoleStore(t)),

@@ -1893,7 +1893,7 @@ export interface AddUserAuthFactorRequest {
     readonly credential: string;
     /** SHA-256 of the certificate's SPKI, base64 (mtls/piv). */
     readonly spkiCredential?: string;
-    /** Type-specific data; keys beginning `attest_` are refused. */
+    /** Type-specific data; keys beginning `attest_` or `passkey_` are refused. */
     readonly metadata?: Readonly<Record<string, string>>;
     readonly createdBy?: UserAuthFactorCreatedBy;
     /** Refuse the add when the user already holds an active factor of `type`. */

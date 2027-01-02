@@ -206,7 +206,9 @@ n, err := node.NewStandaloneNode(ctx, cfg, nil,
 )
 ```
 
-The binder runs once before every call through `Node.Client()`: every KV,
+The binder runs once before every call through `Node.Client()`, except the four
+login calls (`BeginLogin`, `FinishLogin`, `ResolveIdentity` and `Logout`), whose
+caller has no identity to bind yet: every KV,
 SQL, barrier, ceremony, credential, IAM and admin request, and every watch
 stream. It runs before authorization, so the identity it binds is the one the
 permission check and the operation see. When it returns an error, the call
