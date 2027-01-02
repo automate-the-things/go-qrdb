@@ -37,8 +37,10 @@ const (
 	AES256GCM        = "AES-256-GCM"
 	ChaCha20Poly1305 = "ChaCha20-Poly1305"
 	HKDFSHA256       = "HKDF-SHA-256"
+	HKDFSHA384       = "HKDF-SHA-384"
 	HKDFSHA512       = "HKDF-SHA-512"
 	HMACSHA256       = "HMAC-SHA-256"
+	HMACSHA384       = "HMAC-SHA-384"
 	HMACSHA512       = "HMAC-SHA-512"
 )
 
@@ -87,11 +89,15 @@ var (
 	}
 	kdfs = map[string]entry[kdfPrimitive]{
 		HKDFSHA256: {fipsApproved: true, primitive: hkdfPrimitive(sha256.New, sha256.Size)},
+		HKDFSHA384: {fipsApproved: true, primitive: hkdfPrimitive(sha512.New384, sha512.Size384)},
 		HKDFSHA512: {fipsApproved: true, primitive: hkdfPrimitive(sha512.New, sha512.Size)},
 	}
 	macs = map[string]entry[macFunc]{
 		HMACSHA256: {fipsApproved: true, primitive: func(key []byte) hash.Hash {
 			return hmac.New(sha256.New, key)
+		}},
+		HMACSHA384: {fipsApproved: true, primitive: func(key []byte) hash.Hash {
+			return hmac.New(sha512.New384, key)
 		}},
 		HMACSHA512: {fipsApproved: true, primitive: func(key []byte) hash.Hash {
 			return hmac.New(sha512.New, key)

@@ -45,8 +45,10 @@ const (
 	AES256GCM        = "AES-256-GCM"
 	ChaCha20Poly1305 = "ChaCha20-Poly1305"
 	HKDFSHA256       = "HKDF-SHA-256"
+	HKDFSHA384       = "HKDF-SHA-384"
 	HKDFSHA512       = "HKDF-SHA-512"
 	HMACSHA256       = "HMAC-SHA-256"
+	HMACSHA384       = "HMAC-SHA-384"
 	HMACSHA512       = "HMAC-SHA-512"
 )
 
@@ -88,8 +90,9 @@ Integers are big-endian.
 | MAC | 1 + n | the same |
 | parameters | 2 + n | length, then the parameters of the KDF; length 0 without a KDF |
 
-The parameters of `HKDF-SHA-256` and `HKDF-SHA-512` are the output length, 4
-bytes, from 1 to 8160 and from 1 to 16320. A KDF with costs adds them to its own parameters when it is registered.
+The parameters of `HKDF-SHA-256`, `HKDF-SHA-384` and `HKDF-SHA-512` are the
+output length, 4 bytes, from 1 to 8160, 12240 and 16320. A KDF with costs adds
+them to its own parameters when it is registered.
 
 An identifier is the name the cryptographic agility contract of go-xkms gives
 the algorithm (its section 1), compared exactly. There is no numeric code and
@@ -190,6 +193,6 @@ when a primitive is built. FIPS 140 mode is what go-quicraft's
 | `TestBackupEnvelope_HeaderReadBeforeManifestOpens`, `TestBackupEnvelope_Version1Refused`, `TestBackupRestore_TamperedHeaderRefused` (`pkg/service`) | a backup's header is judged without a key; version 1, and a missing or changed header, restore nothing |
 | `TestAlgorithmHeaderGates_Backup*` (`pkg/server/lifecycle`) | an encrypted backup waits for its feature under every provider; a plaintext backup and a restore do not |
 | `TestDEKKeyring_RecordCarriesHeaderPerVersion`, `TestDEKCiphertext_RefusesFormatsWithoutHeader`, `TestDEKCiphertext_TamperedHeaderFailsOpen` (`pkg/dek`), `TestDEKAlgorithmHeaderGate_ClusteredWaitsForFeature` (`pkg/server/lifecycle`) | the same for the tenant DEK keyring |
-| `TestRegistry_FIPSRefusesChaCha20Poly1305`, `TestChaCha20Poly1305_StoredFrame`, `TestSHA512Primitives` | FIPS 140 mode refuses the one identifier it does not approve; each identifier builds the algorithm it names |
-| `TestNonDefaultKDF_RoundTripsUnderFIPS140Only` (`pkg/crypto/algparams/fipstest`) | the SHA-512 identifiers with FIPS 140-only enforced |
+| `TestRegistry_FIPSRefusesChaCha20Poly1305`, `TestChaCha20Poly1305_StoredFrame`, `TestSHA2Primitives` | FIPS 140 mode refuses the one identifier it does not approve; each identifier builds the algorithm it names |
+| `TestNonDefaultKDF_RoundTripsUnderFIPS140Only` (`pkg/crypto/algparams/fipstest`) | the SHA-384 and SHA-512 identifiers with FIPS 140-only enforced |
 | `TestSoftwareWrap_NonDefaultRoundTripsAfterReopen` (`pkg/keywrap`), `TestWrappedRootKey_NonDefaultRoundTripsAfterReopen` (`pkg/seal`), `TestBackupEnvelope_NonDefaultRoundTripsAfterReopen` (`pkg/service`), `TestCredentialKeyring_NonDefaultRoundTripsAfterReopen` (`pkg/credentials`), `TestDEKKeyring_NonDefaultRoundTripsAfterReopen` (`pkg/dek`) | what is written with another AEAD is read after a reopen that writes with the default; FIPS 140 mode writes nothing with it |

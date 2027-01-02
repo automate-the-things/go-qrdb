@@ -20,6 +20,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha512"
 	"errors"
+	"hash"
 	"testing"
 
 	"golang.org/x/crypto/chacha20poly1305"
@@ -46,9 +47,13 @@ func TestRegistry_FIPSRefusesChaCha20Poly1305(t *testing.T) {
 			t.Errorf("%s: %+v, want %+v", step, *unsupported, want)
 		}
 	}
-	approved := Header{AEAD: AES256GCM, KDF: HKDFSHA512, MAC: HMACSHA512, KDFOutputLength: 32}
-	if _, err := approved.MarshalBinary(); err != nil {
-		t.Errorf("the approved identifiers are refused in FIPS mode: %v", err)
+	for _, approved := range []Header{
+		{AEAD: AES256GCM, KDF: HKDFSHA384, MAC: HMACSHA384, KDFOutputLength: 32},
+		{AEAD: AES256GCM, KDF: HKDFSHA512, MAC: HMACSHA512, KDFOutputLength: 32},
+	} {
+		if _, err := approved.MarshalBinary(); err != nil {
+			t.Errorf("the approved identifiers are refused in FIPS mode: %v", err)
+		}
 	}
 }
 
@@ -120,33 +125,43 @@ func TestChaCha20Poly1305_StoredFrame(t *testing.T) {
 	}
 }
 
-// TestSHA512Primitives: the SHA-512 identifiers build HKDF and HMAC over
-// SHA-512, up to the longest output HKDF allows.
-func TestSHA512Primitives(t *testing.T) {
+// TestSHA2Primitives: the SHA-384 and SHA-512 identifiers build HKDF and HMAC
+// over the hash they name, up to the longest output HKDF allows.
+func TestSHA2Primitives(t *testing.T) {
 	secret := bytes.Repeat([]byte{7}, 32)
 	salt := bytes.Repeat([]byte{9}, 32)
-	want, err := hkdf.Key(sha512.New, secret, salt, "info", 255*sha512.Size)
-	if err != nil {
-		t.Fatal(err)
-	}
-	h := Header{KDF: HKDFSHA512, KDFOutputLength: 255 * sha512.Size}
-	if got, err := h.DeriveKey(secret, salt, "info"); err != nil || !bytes.Equal(got, want) {
-		t.Errorf("DeriveKey is not HKDF-SHA-512: %v", err)
-	}
-	h.KDFOutputLength++
-	var malformed *MalformedHeaderError
-	if _, err := h.DeriveKey(secret, salt, "info"); !errors.As(err, &malformed) {
-		t.Errorf("DeriveKey beyond the longest output: %v, want *MalformedHeaderError", err)
-	}
+	for _, tc := range []struct {
+		kdf, mac string
+		newHash  func() hash.Hash
+		size     int
+	}{
+		{HKDFSHA384, HMACSHA384, sha512.New384, sha512.Size384},
+		{HKDFSHA512, HMACSHA512, sha512.New, sha512.Size},
+	} {
+		want, err := hkdf.Key(tc.newHash, secret, salt, "info", 255*tc.size)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := Header{KDF: tc.kdf, KDFOutputLength: uint32(len(want))}
+		if got, err := h.DeriveKey(secret, salt, "info"); err != nil || !bytes.Equal(got, want) {
+			t.Errorf("DeriveKey is not %s: %v", tc.kdf, err)
+		}
+		h.KDFOutputLength++
+		var malformed *MalformedHeaderError
+		if _, err := h.DeriveKey(secret, salt, "info"); !errors.As(err, &malformed) {
+			t.Errorf("%s beyond the longest output: %v, want *MalformedHeaderError", tc.kdf, err)
+		}
 
-	mac, err := Header{MAC: HMACSHA512}.NewMAC(secret)
-	if err != nil {
-		t.Fatalf("NewMAC: %v", err)
-	}
-	independent := hmac.New(sha512.New, secret)
-	mac.Write([]byte("message"))
-	independent.Write([]byte("message"))
-	if !hmac.Equal(mac.Sum(nil), independent.Sum(nil)) {
-		t.Error("NewMAC is not HMAC-SHA-512")
+		mac, err := Header{MAC: tc.mac}.NewMAC(secret)
+		if err != nil {
+			t.Errorf("NewMAC(%s): %v", tc.mac, err)
+			continue
+		}
+		independent := hmac.New(tc.newHash, secret)
+		mac.Write([]byte("message"))
+		independent.Write([]byte("message"))
+		if !hmac.Equal(mac.Sum(nil), independent.Sum(nil)) {
+			t.Errorf("NewMAC is not %s", tc.mac)
+		}
 	}
 }
