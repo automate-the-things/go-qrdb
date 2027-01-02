@@ -3930,8 +3930,9 @@ type recordCatalog struct {
 	// late is set.
 	readErr, writeErr, removeErr error
 	late                         bool
-	// onRead and onWrite run before the record is read or written.
-	onRead, onWrite func()
+	// onRead, onWrite and onRemove run before the record is read, written or
+	// removed.
+	onRead, onWrite, onRemove func()
 }
 
 func (c *recordCatalog) ReadRecord(ctx context.Context) ([]byte, error) {
@@ -3966,6 +3967,9 @@ func (c *recordCatalog) CreateRecord(ctx context.Context, record []byte) error {
 }
 
 func (c *recordCatalog) RemoveRecord(ctx context.Context) error {
+	if c.onRemove != nil {
+		c.onRemove()
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if err := errors.Join(c.removeErr, ctx.Err()); err != nil {
@@ -4108,7 +4112,9 @@ func TestStandaloneBackup_RefusedRestoreKeepsATenantWithData(t *testing.T) {
 
 // TestStandaloneBackup_FailedRestoreLeavesNothing: a restore that fails at its
 // import or at the catalog record takes back what it wrote, and the tenant
-// with it when it created it. What cannot be taken back is reported.
+// with it when it created it. The data of a created tenant goes only with the
+// tenant once the catalog held a record for it. What cannot be taken back is
+// reported.
 func TestStandaloneBackup_FailedRestoreLeavesNothing(t *testing.T) {
 	refused := errors.New("refused to undo")
 	type faults struct {
@@ -4127,11 +4133,11 @@ func TestStandaloneBackup_FailedRestoreLeavesNothing(t *testing.T) {
 		text    string
 		// notEmpty is a refusal of the target, not a fault.
 		notEmpty bool
-		// tenant is a tenant that stays, record its record and data what it
-		// is left with.
-		tenant bool
-		record string
-		data   bool
+		// tenant is a tenant that stays, and record its record. store and
+		// shard tell which of its parts is left with the restored data.
+		tenant       bool
+		record       string
+		store, shard bool
 	}{
 		"import": {set: func(f faults) { f.shard.importErr = errCaptureFault }, want: errCaptureFault, text: "import its shard"},
 		"import, there before": {
@@ -4145,19 +4151,21 @@ func TestStandaloneBackup_FailedRestoreLeavesNothing(t *testing.T) {
 		"cancelled at the record": {set: func(f faults) { f.catalog.onWrite = f.cancel }, want: context.Canceled, text: "create its catalog record"},
 		"record in all the same": {
 			set: func(f faults) { f.catalog.writeErr, f.catalog.late = errCaptureFault, true }, want: errCaptureFault, text: "create its catalog record",
+			store: true, shard: true,
 		},
 		"another create wins the ID": {
 			set: func(f faults) { f.catalog.rival = "rival-record" }, want: ErrUnitRecordHeld, text: "is not empty", notEmpty: true, record: "rival-record",
+			store: true, shard: true,
 		},
 		"record that cannot be read back": {
 			set:  func(f faults) { f.catalog.writeErr, f.catalog.late, f.catalog.readErr = errCaptureFault, true, refused },
-			want: refused, text: "take its catalog record back", record: "acme-record",
+			want: refused, text: "take its catalog record back", record: "acme-record", store: true, shard: true,
 		},
 		"record that is not removed": {
 			set: func(f faults) {
 				f.catalog.writeErr, f.catalog.late, f.catalog.removeErr = errCaptureFault, true, refused
 			},
-			want: refused, text: "take its catalog record back", record: "acme-record",
+			want: refused, text: "take its catalog record back", record: "acme-record", store: true, shard: true,
 		},
 		"catalog that cannot remove": {
 			set: func(f faults) {
@@ -4167,7 +4175,7 @@ func TestStandaloneBackup_FailedRestoreLeavesNothing(t *testing.T) {
 					StandaloneUnitCatalogCreator
 				}{f.catalog, f.catalog}
 			},
-			want: errCaptureFault, text: "the catalog cannot remove a record", record: "acme-record",
+			want: errCaptureFault, text: "the catalog cannot remove a record", record: "acme-record", store: true, shard: true,
 		},
 		"catalog that cannot create": {
 			set: func(f faults) {
@@ -4186,9 +4194,18 @@ func TestStandaloneBackup_FailedRestoreLeavesNothing(t *testing.T) {
 			},
 			want: refused, text: "remove the created tenant", tenant: true,
 		},
+		"late record of a tenant that is not removed": {
+			set: func(f faults) {
+				f.catalog.writeErr, f.catalog.late, f.n.discard = errCaptureFault, true, func(context.Context) error { return refused }
+			},
+			want: errDataReached, text: "remove the created tenant", tenant: true, store: true, shard: true,
+		},
 		"shard not taken back": {
-			before: true, set: func(f faults) { f.catalog.writeErr, f.shard.revertErr = errCaptureFault, refused },
-			want: refused, text: "take its restored data back: its shard's import", tenant: true, data: true,
+			set: func(f faults) {
+				f.catalog.writeErr, f.shard.revertErr = errCaptureFault, refused
+				f.n.discard = func(context.Context) error { return errors.New("the tenant stays") }
+			},
+			want: refused, text: "take its restored data back: its shard's import", tenant: true, shard: true,
 		},
 		"shard that cannot take back": {
 			before: true,
@@ -4199,15 +4216,15 @@ func TestStandaloneBackup_FailedRestoreLeavesNothing(t *testing.T) {
 					StandaloneShardEmpty
 				}{f.shard, f.shard}
 			},
-			want: errCaptureFault, text: "its shard cannot take an import back", tenant: true, data: true,
+			want: errCaptureFault, text: "restore its catalog record", tenant: true,
 		},
 		"fence not held again": {
-			before: true,
 			set: func(f faults) {
 				f.catalog.writeErr = errCaptureFault
+				f.n.discard = func(context.Context) error { return errors.New("the tenant stays") }
 				f.catalog.onWrite = func() { f.n.onAcquire = func(context.Context) error { return refused } }
 			},
-			want: refused, text: "acquire the write fence", tenant: true, data: true,
+			want: refused, text: "take its restored data back: acquire the write fence", tenant: true, store: true, shard: true,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -4237,12 +4254,12 @@ func TestStandaloneBackup_FailedRestoreLeavesNothing(t *testing.T) {
 			if got := f.catalog.held(); got != tc.record {
 				t.Errorf("the catalog holds %q, want %q", got, tc.record)
 			}
-			if data := f.shard.snapshot != ""; data != tc.data {
-				t.Errorf("the shard is left with %q", f.shard.snapshot)
+			if left := f.shard.snapshot != ""; left != tc.shard {
+				t.Errorf("the shard is left with %q, want it to hold data: %t", f.shard.snapshot, tc.shard)
 			}
 			// The store is taken back beside a shard that is not.
-			if got := dumpStore(t, f.src.Store); len(got) != 0 && name != "fence not held again" {
-				t.Errorf("the store is left with %v", got)
+			if got := dumpStore(t, f.src.Store); (len(got) != 0) != tc.store {
+				t.Errorf("the store is left with %v, want it to hold data: %t", got, tc.store)
 			}
 			if f.n.fenced.Load() {
 				t.Error("the failed restore left the fence held")
@@ -4278,6 +4295,137 @@ func TestStandaloneBackup_FailedRecordKeepsALaterWrite(t *testing.T) {
 	}
 	if got := dumpStore(t, store)["home/a"]; got != "acknowledged" {
 		t.Errorf("home/a = %q after the failed restore, want the later write", got)
+	}
+
+	// Every writer waits for the one write fence, the catalog too. A write
+	// lands at the record, or waits for the import and lands after it.
+	const atRecord, atImport = "at the record", "during the import"
+	for _, stage := range []string{atRecord, atImport} {
+		for _, late := range []bool{false, true} {
+			for _, key := range []string{"home/a", "barrier/a"} {
+				for _, value := range []string{"v", "acknowledged", ""} {
+					if stage == atImport && late {
+						continue
+					}
+					t.Run(fmt.Sprintf("%s, late %t, %s=%q", stage, late, key, value), func(t *testing.T) {
+						failedRestoreKeepsWrite(t, stage == atImport, late, key, value)
+					})
+				}
+			}
+		}
+	}
+
+	t.Run("created tenant", func(t *testing.T) {
+		store := memory.NewStorage()
+		catalog := &recordCatalog{writeErr: errCaptureFault, late: true, onRead: func() {
+			if err := store.Set([]byte("home/a"), []byte("v")); err != nil {
+				t.Error(err)
+			}
+		}}
+		n := &creatingNode{
+			tenants: map[string]*StandaloneUnitSource{},
+			make: func() StandaloneUnitSource {
+				return StandaloneUnitSource{Store: store, Shard: &targetShard{}, Catalog: catalog}
+			},
+			discard: func(context.Context) error { return errors.New("the tenant stays") },
+		}
+		if err := n.provider(t).RestoreUnit(context.Background(), acmeUnit, acmeData); !errors.Is(err, errCaptureFault) || !errors.Is(err, errDataReached) {
+			t.Fatalf("RestoreUnit = %v, want the catalog's error and %v", err, errDataReached)
+		}
+		if got := dumpStore(t, store)["home/a"]; got != "v" {
+			t.Errorf("home/a = %q after the failed restore, want the later write", got)
+		}
+	})
+}
+
+// failedRestoreKeepsWrite restores a tenant the node held before, writes value
+// to key, or deletes it for an empty value, through the write fence meanwhile,
+// and fails the import or the catalog record. The restore writes "v" to both
+// keys a test names, and barrier/a held "old" before it.
+func failedRestoreKeepsWrite(t *testing.T, atImport, late bool, key, value string) {
+	t.Helper()
+	store, fence := memory.NewStorage(), make(chan struct{}, 1)
+	if err := store.Set([]byte("barrier/a"), []byte("old")); err != nil {
+		t.Fatal(err)
+	}
+	acquire := func(ctx context.Context) (func(), error) {
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		select {
+		case fence <- struct{}{}:
+			return func() { <-fence }, nil
+		case <-ctx.Done():
+			return nil, fmt.Errorf("the write fence is not released: %w", ctx.Err())
+		}
+	}
+	fenced := func(write func() error) {
+		release, err := acquire(context.Background())
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer release()
+		if err := write(); err != nil {
+			t.Error(err)
+		}
+	}
+	var acknowledged chan struct{}
+	start := func() {
+		acknowledged = make(chan struct{})
+		go func() {
+			defer close(acknowledged)
+			fenced(func() error {
+				if value == "" {
+					return store.Delete([]byte(key))
+				}
+				return store.Set([]byte(key), []byte(value))
+			})
+		}()
+	}
+	pass := func() { fenced(func() error { return nil }) }
+	shard, catalog := &targetShard{}, &recordCatalog{late: late, onWrite: pass, onRemove: pass}
+	if atImport {
+		shard.importErr, shard.onImport = errCaptureFault, start
+		// The record is taken back once the write that waited is in.
+		catalog.onRead = func() {
+			if acknowledged != nil {
+				<-acknowledged
+			}
+		}
+	} else {
+		catalog.writeErr = errCaptureFault
+		catalog.onWrite = func() {
+			start()
+			<-acknowledged
+			pass()
+		}
+	}
+	src := tenantSource("acme", homeView{store})
+	src.Shard, src.Catalog = shard, catalog
+	p := NewLocalUnitProvider(BackupFenceFunc(acquire), fixedSources(src), "")
+	data := encodeUnitParts(storeRecords("barrier/a", "v", "home/a", "v"), []byte(wholeShardPart("snap")), []byte("acme-record"), nil)
+	err := p.RestoreUnit(context.Background(), acmeUnit, data)
+	if !errors.Is(err, errCaptureFault) {
+		t.Fatalf("RestoreUnit = %v, want %v", err, errCaptureFault)
+	}
+	if acknowledged == nil {
+		t.Fatal("no write was started")
+	}
+	<-acknowledged
+	want := map[string]string{"barrier/a": "old"}
+	if want[key] = value; value == "" {
+		delete(want, key)
+	}
+	if got := dumpStore(t, store); !maps.Equal(got, want) || shard.snapshot != "" {
+		t.Errorf("the failed restore left %v and shard %q, want %v and no shard", got, shard.snapshot, want)
+	}
+	// The record stays only with a write that would be out of reach without it.
+	wantRecord := ""
+	if (atImport || late) && want["home/a"] != "" {
+		wantRecord = "acme-record"
+	}
+	if got := catalog.held(); got != wantRecord || (wantRecord != "") != strings.Contains(err.Error(), "the unit holds data") {
+		t.Errorf("the catalog holds %q after %v, want %q", got, err, wantRecord)
 	}
 }
 

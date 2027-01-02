@@ -1078,6 +1078,17 @@ func TestTenantUnitCatalog_OnATenantService(t *testing.T) {
 		t.Fatalf("ReadRecord after the removal = %q, %v; want none", rec, err)
 	}
 
+	restored := &tenantUnitCatalog{records: target.(TenantCatalogRecords), tenantID: "acme"}
+	if err := restored.RestoreRecord(ctx, record); err != nil {
+		t.Fatalf("RestoreRecord: %v", err)
+	}
+	if err := restored.RemoveRecord(ctx); err != nil {
+		t.Fatalf("RemoveRecord of a restored record: %v", err)
+	}
+	if rec, err := c.ReadRecord(ctx); err != nil || rec != nil {
+		t.Fatalf("ReadRecord after the second removal = %q, %v; want none", rec, err)
+	}
+
 	if err := c.CreateRecord(ctx, record); err != nil {
 		t.Fatalf("second CreateRecord: %v", err)
 	}

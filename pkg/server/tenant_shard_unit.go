@@ -512,7 +512,7 @@ type tenantUnitCatalog struct {
 	// bootImported tells that a record the catalog holds may be the one this
 	// boot restore's system phase imported.
 	bootImported bool
-	// written is the record CreateRecord tried to write, nil before.
+	// written is the record this catalog last tried to write, nil before.
 	written []byte
 }
 
@@ -533,6 +533,8 @@ func (c *tenantUnitCatalog) ReadRecord(ctx context.Context) ([]byte, error) {
 
 // RestoreRecord implements service.StandaloneUnitCatalog.
 func (c *tenantUnitCatalog) RestoreRecord(ctx context.Context, record []byte) error {
+	// Kept before the write: one that fails may have been committed.
+	c.written = bytes.Clone(record)
 	if err := c.records.RestoreTenantRecord(ctx, c.tenantID, record); err != nil {
 		return &TenantHostError{TenantID: c.tenantID, Op: "restore-record", Err: err}
 	}
@@ -555,8 +557,6 @@ func (c *tenantUnitCatalog) CreateRecord(ctx context.Context, record []byte) err
 		}
 		return service.ErrUnitRecordHeld
 	}
-	// Kept before the write: one that fails may have been committed.
-	c.written = bytes.Clone(record)
 	if err := c.RestoreRecord(ctx, record); err != nil {
 		return err
 	}
@@ -573,8 +573,8 @@ func (c *tenantUnitCatalog) CreateRecord(ctx context.Context, record []byte) err
 }
 
 // RemoveRecord implements service.StandaloneUnitCatalogRemover. It removes the
-// record CreateRecord wrote and no other: one that another write has replaced
-// stays, and the call is refused.
+// record CreateRecord or RestoreRecord wrote and no other: one that another
+// write has replaced stays, and the call is refused.
 func (c *tenantUnitCatalog) RemoveRecord(ctx context.Context) error {
 	if c.written == nil {
 		return &TenantHostError{TenantID: c.tenantID, Op: "remove-record", Err: errTenantRecordNotWritten}
