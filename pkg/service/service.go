@@ -156,13 +156,13 @@ type KVServicer interface {
 	ScanStale(ctx context.Context, prefix string) (map[string][]byte, error)
 
 	// PutWithMode stores a key-value pair with the specified write
-	// durability. Allows trading consistency for performance: Sync
-	// (quorum), WALDurable (local WAL), or Batched (aggregated writes).
+	// durability: Sync (quorum), WALDurable (served exactly like Sync), or
+	// Batched (aggregated writes).
 	PutWithMode(ctx context.Context, key string, value []byte, mode writemode.Mode) error
 
-	// DeleteWithMode removes a key with the specified write durability.
-	// Allows trading consistency for performance: Sync (quorum),
-	// WALDurable (local WAL), or Batched (aggregated writes).
+	// DeleteWithMode removes a key with the specified write durability: Sync
+	// (quorum), WALDurable (served exactly like Sync), or Batched (aggregated
+	// writes).
 	DeleteWithMode(ctx context.Context, key string, mode writemode.Mode) error
 
 	// GetWithConsistency retrieves a value by key with the specified
@@ -353,9 +353,10 @@ type Host interface {
 	// SyncRead performs a linearizable read against the state machine.
 	SyncRead(ctx context.Context, shardID uint64, query interface{}) (interface{}, error)
 
-	// ProposeWithMode proposes a write with specified durability guarantee.
-	// Allows trading consistency for performance: Sync (quorum), WALDurable
-	// (local WAL), or Batched (aggregated writes).
+	// ProposeWithMode proposes a write with the specified durability mode. In
+	// every mode it returns the state machine's result, once the entry is
+	// applied: a write whose WriteGuard was refused is known only from that
+	// result. WALDurable is served exactly like Sync (see writemode).
 	ProposeWithMode(ctx context.Context, shardID uint64, cmd []byte, mode writemode.Mode) (sm.Result, error)
 
 	// StaleRead reads from the local state machine without Raft coordination.
@@ -1245,6 +1246,9 @@ func (s *AdminService) Status(_ context.Context) (*StatusInfo, error) {
 // membership includes all known replicas, their addresses, and which
 // replica is the current leader.
 func (s *AdminService) Peers(_ context.Context) (*PeersInfo, error) {
+	if err := refuseStandalone(s.host, "Peers"); err != nil {
+		return nil, err
+	}
 	info := s.host.NodeHostInfo(quicraft.NodeHostInfoOption{SkipLogInfo: true})
 
 	shards := make([]ShardPeers, 0, len(info.ShardInfoList))
@@ -1306,7 +1310,7 @@ func (s *AdminService) addMember(ctx context.Context, shardID, replicaID uint64,
 	if err := s.awaitAddLeader(ctx, "add", shardID); err != nil {
 		return err
 	}
-	binding, err := admitReplica(s.host, shardID, raftAddr)
+	binding, err := admitReplica(ctx, s.host, shardID, raftAddr)
 	if err != nil {
 		return err
 	}
@@ -1320,7 +1324,7 @@ func (s *AdminService) addMember(ctx context.Context, shardID, replicaID uint64,
 	}
 	// The membership changed after admission: admit once more against the
 	// new configuration (a refusal now is the release gap) and retry once.
-	if binding, err = admitReplica(s.host, shardID, raftAddr); err != nil {
+	if binding, err = admitReplica(ctx, s.host, shardID, raftAddr); err != nil {
 		return err
 	}
 	err = s.requestAddBound(ctx, shardID, replicaID, raftAddr, resolved, binding, s.requestAdd)
@@ -1575,7 +1579,7 @@ func (s *AdminService) AddObserverMember(ctx context.Context, shardID, replicaID
 	if err := s.awaitAddLeader(ctx, "add-observer", shardID); err != nil {
 		return err
 	}
-	binding, err := admitReplica(s.host, shardID, raftAddr)
+	binding, err := admitReplica(ctx, s.host, shardID, raftAddr)
 	if err != nil {
 		return err
 	}
@@ -1589,7 +1593,7 @@ func (s *AdminService) AddObserverMember(ctx context.Context, shardID, replicaID
 	}
 	// The membership changed after admission: admit once more against the
 	// new configuration (a refusal now is the release gap) and retry once.
-	if binding, err = admitReplica(s.host, shardID, raftAddr); err != nil {
+	if binding, err = admitReplica(ctx, s.host, shardID, raftAddr); err != nil {
 		return err
 	}
 	err = s.requestAddBound(ctx, shardID, replicaID, raftAddr, resolved, binding, s.requestAddObserver)
@@ -1804,6 +1808,9 @@ func (s *AdminService) RequestSnapshot(ctx context.Context, shardID uint64) erro
 // are rejected while in-flight operations complete. This is used for
 // graceful shutdown.
 func (s *AdminService) Drain(_ context.Context) error {
+	if err := refuseStandalone(s.host, "Drain"); err != nil {
+		return err
+	}
 	if err := s.host.Drain(); err != nil {
 		return &DrainError{Err: err}
 	}
@@ -1860,6 +1867,9 @@ func (s *AdminService) StartShard(ctx context.Context, req *StartShardRequest) e
 	if s.joinAttestation != nil && !req.Join && len(req.Members) > 1 {
 		return s.joinAttestation.Admit(ctx, req.ShardID, req.ReplicaID, req.Members[req.ReplicaID], "", nil)
 	}
+	if err := refuseStandalone(s.host, "StartShard"); err != nil {
+		return err
+	}
 	if s.smFactory == nil {
 		return &NoStateMachineFactoryError{}
 	}
@@ -1880,6 +1890,9 @@ func (s *AdminService) StartShard(ctx context.Context, req *StartShardRequest) e
 
 // StopShard stops the Raft group for the given shard.
 func (s *AdminService) StopShard(_ context.Context, shardID uint64) error {
+	if err := refuseStandalone(s.host, "StopShard"); err != nil {
+		return err
+	}
 	if err := s.host.StopShard(shardID); err != nil {
 		return &ShardStopError{ShardID: shardID, Err: err}
 	}
@@ -1889,6 +1902,9 @@ func (s *AdminService) StopShard(_ context.Context, shardID uint64) error {
 // GetShardState returns the Raft state for a shard including the
 // configuration change index, term, and current leader.
 func (s *AdminService) GetShardState(_ context.Context, shardID uint64) (*ShardStateResponse, error) {
+	if err := refuseStandalone(s.host, "GetShardState"); err != nil {
+		return nil, err
+	}
 	configChangeIndex, term, err := s.host.GetShardRaftState(shardID)
 	if err != nil {
 		return nil, &ShardStateError{ShardID: shardID, Err: err}
@@ -1909,6 +1925,9 @@ func (s *AdminService) GetShardState(_ context.Context, shardID uint64) (*ShardS
 // GetTopology returns the full cluster topology as seen from this node,
 // including all loaded shards and their membership.
 func (s *AdminService) GetTopology(_ context.Context) (*TopologyResponse, error) {
+	if err := refuseStandalone(s.host, "GetTopology"); err != nil {
+		return nil, err
+	}
 	info := s.host.NodeHostInfo(quicraft.NodeHostInfoOption{SkipLogInfo: true})
 	shards := make([]TopologyShardInfo, 0, len(info.ShardInfoList))
 	for _, si := range info.ShardInfoList {
