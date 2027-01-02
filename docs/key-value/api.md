@@ -53,8 +53,8 @@ answers with the policy now in force.
 
 **Put with lease on a state machine without revision history.** On the default
 `pebble` state machine the lease is attached and the value stored, but there is
-no revision to report: every transport answers with `create_revision`,
-`mod_revision` and `version` all `0`. See
+no revision to report: every transport answers with `create_revision` and
+`mod_revision` `0` and `version` `1`. See
 [../leases/api.md](../leases/api.md).
 
 ### Compaction policy types in the Go SDK
@@ -373,6 +373,7 @@ in `conflicts`, and the counts `applied`, `skipped` and `conflicted`. An
 | `NodeCompaction` / `SetNodeCompaction` on a node whose shared store keeps no MVCC history | 422 | `FAILED_PRECONDITION` | `service.NodeCompactionUnavailableError` |
 | `NodeCompaction` / `SetNodeCompaction` by a caller of any tenant but the system tenant | 403 | `PERMISSION_DENIED` | the `ScopeCross` refusal; in process, `tenant.CrossTenantDeniedError` |
 | Non-MVCC state machine asked for an MVCC operation | 501 | `UNIMPLEMENTED` | `service.MVCCBackendRequiredError`, whose message says to configure `raft.sm_type: mvcc` |
+| `PUT /kv/{key}` body over the Raft entry ceiling | 413 | — | REST only |
 | Guarded request body over the endpoint's encoded byte bound | 413 | — | REST only; the coarse pre-decode guard |
 | Guarded request key and values, SUMMED, over what one proposal can carry | 413 | — | REST only; the precise limit, derived from the Raft entry ceiling |
 | Guarded request key over what the command encoding can frame (65535 bytes) | 413 | `INVALID_ARGUMENT` | the key length prefix is two bytes; REST reports it at the edge, the other transports at encode time |
