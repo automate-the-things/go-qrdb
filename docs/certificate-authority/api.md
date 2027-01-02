@@ -158,8 +158,10 @@ gRPC and Unix use `IssueDelegationRequest` / `IssuedDelegationResponse` with
 takes `principal`, `scope`, `csr_pem` and `ttl`.
 
 A delegation is revoked like any certificate this CA issued, by serial with
-`POST /certs/revoke`, and appears in `GET /certs/list`. It is refused within
-`auth.revocation_cache_ttl` of revocation, and outright at `notAfter`.
+`POST /certs/revoke`, and appears in `GET /certs/list`. Its revocation is
+checked without trusting a cached not-revoked answer, so
+`auth.revocation_cache_ttl` does not delay it, and it is refused outright at
+`notAfter`.
 
 ## Standing delegation policies
 
@@ -272,6 +274,7 @@ than merely inert.
 | Delegation policy written, listed or deleted by the system tenant or by a delegated caller | 403 | `PERMISSION_DENIED` — `service.DelegationDeniedError` |
 | A mint, renewal or policy delete for a principal no standing policy names | 404 | `NOT_FOUND` — `service.DelegationPolicyNotFoundError` |
 | The named account does not exist in the caller's tenant | 404 | `NOT_FOUND` — `user.UserNotFoundError` |
+| Issue or enrol for an account holding the tenant's SO role, or its Owner role when the caller does not hold Owner | 403 | `PERMISSION_DENIED` — `service.CertTargetRefusedError` |
 | Enrolled certificate does not chain to a trust anchor of the tenant | 400 | `INVALID_ARGUMENT` — `trustanchor.CertificateNotTrustedError` |
 | Enrolled certificate authenticates as another account or tenant | 400 | `INVALID_ARGUMENT` — `certenroll.IdentityMismatchError` |
 | Enrolment attempted with no trust anchor registered | 409 | `FAILED_PRECONDITION` — `trustanchor.NoAnchorsError` |

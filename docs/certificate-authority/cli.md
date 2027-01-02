@@ -230,6 +230,7 @@ your credential is in:
 | Command | Refused when |
 |---|---|
 | `ca issue --username <u>` / `ca enroll --username <u>` | `<u>` is not an account of your tenant (not found) |
+| the same two | `<u>` holds your tenant's SO role, or its Owner role and you do not hold Owner yourself (`PERMISSION_DENIED`) |
 | `ca list --tenant-id <t>` | `<t>` is not your tenant — whoever you are, `system` included (`PERMISSION_DENIED`) |
 | `ca revoke --serial <s>` | `<s>` belongs to another tenant, or matches no record and you lack `certs:revoke:cross` (`PERMISSION_DENIED`) |
 
@@ -273,7 +274,7 @@ The CA certificate is public data and is available even while the barrier is
 sealed:
 
 ```bash
-curl -k https://db.example.com/v1/ca/bootstrap -o ca-bootstrap.pem
+curl -k https://db.example.com:63002/v1/ca/bootstrap -o ca-bootstrap.pem
 ```
 
 That route exists only when a bootstrap certificate is configured — see

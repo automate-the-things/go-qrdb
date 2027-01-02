@@ -169,7 +169,7 @@ qrdb ca export-bundle --cert-pem alice/cert.pem --key-pem alice/key.pem \
 is sealed:
 
 ```bash
-curl -k https://db.example.com/v1/ca/bootstrap -o ca-bootstrap.pem
+curl -k https://db.example.com:63002/v1/ca/bootstrap -o ca-bootstrap.pem
 ```
 
 Verify it out of band before you rely on it —
@@ -238,6 +238,10 @@ the error names the mismatch rather than looking like either of those.
 **`ca issue` or `ca enroll` says the user was not found.** The account must
 exist in your own tenant before a certificate can be issued or enrolled for it.
 Create it first (`qrdb users create`).
+
+**`ca issue` or `ca enroll` was refused with a permission error.** The account
+holds your tenant's SO role, which neither command accepts, or its Owner role,
+which they accept only from a caller that holds Owner.
 
 **`ca issue` was refused because of the CSR.** The CSR's own signature must
 verify, and its key must be ECDSA P-256, P-384 or P-521, RSA of at least 2048
