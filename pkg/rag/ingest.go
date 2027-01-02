@@ -22,6 +22,7 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"unicode/utf8"
 
 	"github.com/jeremyhahn/go-qrdb/internal/ragkey"
 	"github.com/jeremyhahn/go-qrdb/pkg/rag/chunker"
@@ -160,9 +161,35 @@ func (ing *Ingestor) RemoveChunks(ctx context.Context, namespace, docID string) 
 	return ing.remove(ctx, namespace, docID, old)
 }
 
+// documentIDNotTextError is the cause of the ChunkingError a document is
+// refused with when its ID is not valid UTF-8.
+type documentIDNotTextError struct {
+	documentID string
+}
+
+func (e *documentIDNotTextError) Error() string {
+	return "document ID " + strconv.Quote(e.documentID) + " is not valid UTF-8"
+}
+
+// checkNames refuses a namespace or document ID that is not valid UTF-8. Both
+// are part of every key the document is stored under, and a generic list or
+// scan carries keys as text.
+func checkNames(namespace, docID string) error {
+	if !utf8.ValidString(namespace) {
+		return &InvalidNamespaceError{Namespace: namespace}
+	}
+	if !utf8.ValidString(docID) {
+		return &ChunkingError{Cause: &documentIDNotTextError{documentID: docID}}
+	}
+	return nil
+}
+
 // Ingest validates the document, chunks it, embeds the chunks, stores the
 // embedding vectors, and persists the chunk text and document metadata in the
 // KV store. Returns IngestResponse with the number of chunks created.
+//
+// A namespace or document ID that is not valid UTF-8 is refused before the text
+// is embedded, with an InvalidNamespaceError or a ChunkingError.
 //
 // Ingesting under a document ID already in the namespace replaces that
 // document's whole chunk set: chunks are overwritten by index, and every
@@ -183,6 +210,9 @@ func (ing *Ingestor) Ingest(ctx context.Context, req *IngestRequest) (*IngestRes
 	}
 	if req.Namespace == "" {
 		return nil, &InvalidNamespaceError{Namespace: ""}
+	}
+	if err := checkNames(req.Namespace, req.Document.ID); err != nil {
+		return nil, err
 	}
 
 	// Build the chunker from request config or defaults.

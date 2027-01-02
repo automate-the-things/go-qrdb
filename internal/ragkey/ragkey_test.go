@@ -17,6 +17,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // names holds namespaces and document IDs whose joined forms meet: colons, the
@@ -24,6 +25,7 @@ import (
 var names = []string{
 	"a", "b", "c", "a:b", "b:c", "a:b:c", ":", "a:", ":a", "meta", "a:meta", "0", "a:0",
 	"record", "chunk", "a\x00", "a\x00\x00", "a\x00\x00b", "\x00", "a\x00\xff", "é", "",
+	"\x01", "\x01a", "a\x00\x01", "a\x00\x01b", "\x00\x00\x01",
 }
 
 // The stored form is part of the on-disk format: a change to it strands every
@@ -56,6 +58,31 @@ func TestMembers_NoTwoDocumentsShareAKey(t *testing.T) {
 	}
 	if Colon.Record("a", "b:c") != Colon.Record("a:b", "c") {
 		t.Error("the previous layout no longer shares the key this layout tells apart")
+	}
+}
+
+// A generic list or scan carries its keys as text, so the key of a name that is
+// valid text is valid text too, a zero byte in the name included.
+func TestLayout_KeyOfTextIsText(t *testing.T) {
+	for _, l := range []Layout{Members, Colon} {
+		for _, ns := range names {
+			for _, doc := range names {
+				if !utf8.ValidString(ns) || !utf8.ValidString(doc) {
+					continue
+				}
+				for _, key := range []string{
+					l.NamespacePrefix(ns), l.DocumentPrefix(ns, doc), l.ChunkPrefix(ns, doc),
+					l.Record(ns, doc), l.Chunk(ns, doc, 7),
+				} {
+					if !utf8.ValidString(key) {
+						t.Errorf("layout %v: key %q of %q/%q is not valid UTF-8", l, key, ns, doc)
+					}
+				}
+			}
+		}
+	}
+	if got, want := Members.Record("a\x00b", "c"), "rag:a\x00\x01b\x00\x00c\x00\x00record\x00\x00"; got != want {
+		t.Errorf("record key = %q, want %q", got, want)
 	}
 }
 

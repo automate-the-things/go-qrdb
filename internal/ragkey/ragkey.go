@@ -49,7 +49,9 @@ const (
 	// Members composes a key of index.EncodeCompoundValue string members:
 	// namespace, document ID, then "record", or "chunk" and the chunk's
 	// decimal number. Each member ends with its own end mark, so two
-	// documents never share a key, whatever characters their names hold.
+	// documents never share a key, whatever characters their names hold. A
+	// zero byte in a name is written as textZero, so the key of a name that is
+	// valid UTF-8 is valid UTF-8 too.
 	Members Layout = iota
 
 	// Colon joins the parts with colons: rag:{namespace}:{document}:meta and
@@ -89,13 +91,46 @@ func FromContext(ctx context.Context) Layout {
 	return l
 }
 
+// The pairs a zero byte starts in an encoded member. The encoder writes a zero
+// byte of a name as encodedZero, which is not valid UTF-8, and a generic list
+// or scan carries its keys as protobuf strings, which have to be: a Members key
+// has textZero in its place. endMark ends a member.
+const (
+	endMark     = "\x00\x00"
+	encodedZero = "\x00\xff"
+	textZero    = "\x00\x01"
+)
+
+// toText and fromText exchange encodedZero and textZero. Both step over an end
+// mark whole, so its second byte is never read as the start of a pair.
+var (
+	toText   = strings.NewReplacer(endMark, endMark, encodedZero, textZero)
+	fromText = strings.NewReplacer(endMark, endMark, textZero, encodedZero)
+)
+
 // members returns the Members key, or key prefix, of the given parts.
 func members(parts ...string) string {
 	values := make([][]byte, len(parts))
 	for i, p := range parts {
 		values[i] = []byte(p)
 	}
-	return root + string(index.EncodeCompoundValue(values, nil))
+	return root + toText.Replace(string(index.EncodeCompoundValue(values, nil)))
+}
+
+// splitMembers returns the first n members of rest, a Members key without what
+// precedes them, or fewer when rest does not hold as many. It does not refuse a
+// malformed key: the caller builds the key again and compares.
+func splitMembers(rest string, n int) []string {
+	types := make([]index.IndexValueType, n)
+	for i := range types {
+		types[i] = index.IndexValueTypeString
+	}
+	values := index.DecodeCompoundValue([]byte(fromText.Replace(rest)), types)
+	parts := make([]string, len(values))
+	for i, v := range values {
+		parts[i] = string(v)
+	}
+	return parts
 }
 
 // NamespacePrefix returns the prefix of every key of the namespace.
@@ -124,9 +159,8 @@ func (l Layout) IsRecord(key string) bool {
 	if !ok {
 		return false
 	}
-	str := index.IndexValueTypeString
-	parts := index.DecodeCompoundValue([]byte(rest), []index.IndexValueType{str, str, str})
-	return len(parts) == 3 && l.Record(string(parts[0]), string(parts[1])) == key
+	parts := splitMembers(rest, 3)
+	return len(parts) == 3 && l.Record(parts[0], parts[1]) == key
 }
 
 // RecordDocument returns the ID of the document whose record key is stored
@@ -139,12 +173,12 @@ func (l Layout) RecordDocument(key, namespace string) (string, bool) {
 	if l == Colon {
 		return strings.CutSuffix(rest, recordSuffix)
 	}
-	parts := index.DecodeCompoundValue([]byte(rest), []index.IndexValueType{index.IndexValueTypeString})
+	parts := splitMembers(rest, 1)
 	if len(parts) == 0 {
 		return "", false
 	}
 	// Building the key again refuses a chunk key and a malformed one.
-	documentID := string(parts[0])
+	documentID := parts[0]
 	if l.Record(namespace, documentID) != key {
 		return "", false
 	}
@@ -186,11 +220,11 @@ func (l Layout) ChunkNumber(key, namespace, documentID string) (int, bool) {
 		return 0, false
 	}
 	if l != Colon {
-		parts := index.DecodeCompoundValue([]byte(rest), []index.IndexValueType{index.IndexValueTypeString})
+		parts := splitMembers(rest, 1)
 		if len(parts) == 0 {
 			return 0, false
 		}
-		rest = string(parts[0])
+		rest = parts[0]
 	}
 	number, err := strconv.Atoi(rest)
 	if err != nil || number < 0 || l.Chunk(namespace, documentID, number) != key {

@@ -166,7 +166,7 @@ Source: `pkg/service/rag_errors.go`.
 |---|---|---|
 | `*RAGServiceClosedError` | the service has been closed | yes |
 | `*RAGDocumentNotFoundError` | the document does not exist in the namespace | yes |
-| `*RAGIngestError` | ingest failed; wraps the cause: `*rag.DocumentTooLargeError` (a document over `max_document_size`, class TooLarge: 413 / `RESOURCE_EXHAUSTED`), `*rag.ChunkingError` (empty text or a chunk setting the chunker refuses, class InvalidArgument: 400 / `INVALID_ARGUMENT`), `*rag.EmbeddingError` (embedding, namespace creation or a vector write) or `*rag.StoreError` (a KV write), both internal | yes |
+| `*RAGIngestError` | ingest failed; wraps the cause: `*rag.DocumentTooLargeError` (a document over `max_document_size`, class TooLarge: 413 / `RESOURCE_EXHAUSTED`), `*rag.ChunkingError` (empty text, a document ID that is not valid UTF-8, or a chunk setting the chunker refuses, class InvalidArgument: 400 / `INVALID_ARGUMENT`), `*rag.InvalidNamespaceError` (a namespace that is empty or not valid UTF-8), `*rag.EmbeddingError` (embedding, namespace creation or a vector write) or `*rag.StoreError` (a KV write), the last three internal | yes |
 | `*RAGQueryError` | query or list failed, a chunk text that cannot be read and a document record that cannot be decoded included; wraps the cause, which for a missing vector namespace is `*NamespaceNotFoundError` | yes |
 | `*RAGDeleteError` | the document record could not be read or decoded, or removing a chunk's vector or text, or the record, failed; wraps the cause; the record survives, so the delete is retried | yes |
 | `*RAGTenantRequiredError` (`rag_scope.go`) | an authenticated node received a call carrying no tenant | yes |
@@ -189,7 +189,10 @@ Source: `pkg/service/rag_errors.go`.
   chunk, its number. A string member ends with its own end mark, so no two
   pairs of namespace and document ID share a key, and a list of namespace `a`
   holds no document of `a:b`. A colon is an ordinary character in a namespace
-  and in a document ID. The layouts are declared once, in `internal/ragkey`.
+  and in a document ID. A zero byte in a name is written as the bytes `00 01`
+  in place of the encoder's `00 FF`, so a key is valid UTF-8 and a generic KV
+  List or Scan carries it on every transport; a name that is not valid UTF-8
+  itself is refused at ingest. The layouts are declared once, in `internal/ragkey`.
   The pipeline builds its keys through `pkg/rag/keys.go`, which takes the
   layout from the context of the call, and the Go SDK exports those functions
   ([api.md](api.md#stored-names-in-the-go-sdk)).
@@ -250,8 +253,11 @@ corpus, not a migration.
   namespace and ID join to one text with a colon stay apart through ingest,
   re-ingest, query, list and delete, and that the key layout follows the
   cluster feature and never changes within a call.
-- **Keys** (`internal/ragkey`): `ragkey_test.go` pins both layouts and that
-  no two pairs of namespace and document ID share a key.
+- **Keys** (`internal/ragkey`): `ragkey_test.go` pins both layouts, that
+  no two pairs of namespace and document ID share a key, and that the key of
+  a name that is valid UTF-8 is too. `keys_test.go` (`pkg/rag`) reads ingested
+  documents back through List and Scan over gRPC, names with a zero byte
+  included.
   `pkg/server/lifecycle/rag_key_gates_test.go` pins which layout a
   standalone node, a gated cluster and a cluster without feature gates use.
 - **Integration**: `TestRAG_CLI_PerProtocol` (`make integration-test-rag`)
