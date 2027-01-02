@@ -1,6 +1,6 @@
 # Key Wrapping — CLI
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Key wrapping has no command group of its own — it is reached through
@@ -95,10 +95,10 @@ There is no `--decryption-key` flag either.
 ```bash
 # The common case: no key flag at all -- the envelope's own stored
 # reference resolves automatically.
-qrdb backup restore --id bkp-20261004-0300 --validate
+qrdb backup restore --id 3f8e2a1c-7b4d-4e9a-9c61-2d5f0b8a7e43 --validate
 
 # Only needed when the key file has moved, or restore runs elsewhere.
-qrdb backup restore --id bkp-20261004-0300 \
+qrdb backup restore --id 3f8e2a1c-7b4d-4e9a-9c61-2d5f0b8a7e43 \
      --decryption-key-file backup.key --validate
 ```
 
@@ -114,8 +114,8 @@ service error.
 its `--output json` and `--output yaml` carry `key_provider_id`.
 
 ```bash
-$ qrdb backup get bkp-20261004-0300
-ID:          bkp-20261004-0300
+$ qrdb backup get 3f8e2a1c-7b4d-4e9a-9c61-2d5f0b8a7e43
+ID:          3f8e2a1c-7b4d-4e9a-9c61-2d5f0b8a7e43
 ...
 Encryption:  aes256
 KeyProvider: software

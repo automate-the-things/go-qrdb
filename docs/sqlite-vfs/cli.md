@@ -1,6 +1,6 @@
 # SQLite VFS — CLI
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 `qrdb sqlite` runs SQL against SQLite databases stored on a server. The SQLite
@@ -100,6 +100,10 @@ health check, which needs no login.
 |---|---|---|
 | `qrdb tenant set-entitlement <id> --allow-sqlite-vfs` | `false` | Lets the tenant create SQLite databases |
 | `qrdb tenant update-quotas <id> --max-sqlite-databases N` | `0` | Caps how many it has; 0 or -1 is unlimited |
+
+The server configuration sets both for tenants that have no settings of their
+own: `tenant.default_entitlements.allow_sqlite_vfs` (default `false`) and
+`tenant.default_quotas.max_sqlite_databases` (default `0`).
 
 Each command builds the tenant's whole set from its flags. Repeat the settings
 to keep: a flag left out is sent as its default.

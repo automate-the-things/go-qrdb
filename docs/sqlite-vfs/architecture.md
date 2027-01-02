@@ -1,6 +1,6 @@
 # SQLite VFS Backend — Architecture
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-11-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first. Tier 1 (the
 > Go library) is built; tiers 2 and 3 are not.
 
@@ -100,8 +100,9 @@ revision. Every `xRead` serves `page@revision`, giving the whole SQLite
 transaction a consistent snapshot without holding any server-side state.
 A connection that stays at SHARED after its own commit (an open read
 statement) reads on at that commit's revision, not the newest one.
-A local page cache (invalidated by a watch on the namespace, or by
-revision comparison at snapshot pin) keeps warm reads off the network.
+The Store keeps up to 64 MiB of the pages a transaction read, for that
+transaction only. Over a remote backend a miss reads 256 KiB of pages ahead
+in one request, upward or downward as the scan goes.
 SQLite's own pager keeps its cache while page 1's change counter is
 unchanged, so the counter page 1 shows also marks each restore: in
 optimistic mode it is new every transaction, and in serialized mode a
@@ -111,11 +112,13 @@ the stored one.
 
 ### Write path
 
-`xWrite` calls buffer dirty pages locally. The VFS advertises
-`SQLITE_IOCAP_BATCH_ATOMIC`, so SQLite skips its rollback journal and
-delegates atomicity to the VFS: at commit (`xFileControl(COMMIT_PHASETWO)` /
-`xSync`), the buffered pages plus the meta record are submitted as **one
-atomic batch proposal**. Rollback discards the buffer; a rollback SQLite
+`xWrite` calls buffer dirty pages locally. SQLite keeps a rollback journal,
+which the VFS holds in memory and never stores. At commit (`xSync`, or the
+unlock to SHARED when SQLite did not sync), the buffered pages plus the meta
+record are submitted as **one atomic batch proposal**. The VFS also advertises
+`SQLITE_IOCAP_BATCH_ATOMIC` and answers its file controls, but the
+`modernc.org/sqlite` build is compiled without
+`SQLITE_ENABLE_BATCH_ATOMIC_WRITE` and never sends them. Rollback discards the buffer; a rollback SQLite
 plays back from its journal over pages it already wrote (a cache spill)
 restores the snapshot's bytes, so that commit writes no revision. A commit above the
 stage threshold stages its pages and publishes them with the server-side
@@ -128,28 +131,28 @@ the meta record and truncated-page deletes at the same one revision.
    library refuses a Store that picks neither mode): `xLock(RESERVED)` (not
    EXCLUSIVE) acquires a qrdb distributed lock with
    lease without blocking and returns `SQLITE_BUSY` at once when it is held;
-   a lost lease fails the commit with `SQLITE_BUSY`. Simple, matches
+   a lost lease fails the commit with `SQLITE_BUSY`. A snapshot that is
+   already stale when the lock is taken gets `SQLITE_BUSY_SNAPSHOT`. Simple, matches
    SQLite's native single-writer model across *machines*, not just
    processes.
 2. **Optimistic** (mvsqlite-style): no lock; the commit batch carries the
    snapshot revision and the read-page set, and the state machine rejects
    the batch if any read page changed since the snapshot (the CAS/conflict
-   machinery the MVCC engine already has). SQLite sees `SQLITE_BUSY` and
-   the application's normal busy-retry path applies.
+   machinery the MVCC engine already has). A commit is also refused when
+   another one changed the page count. SQLite sees `SQLITE_BUSY_SNAPSHOT`, and
+   the application rolls back and runs the transaction again.
 
 ### Durability and consistency mapping
 
-qrdb's existing vocabulary applies directly: write modes (`sync`,
-`wal_durable`, `batched`) govern the commit proposal; read consistency
-levels govern snapshot pinning (linearizable pin via ReadIndex vs. stale
-local pin). Defaults must be `sync` + linearizable — SQLite applications
-assume durable commits.
+Over the services, a commit is an ordinary transaction or prefix-move proposal
+and names no write mode. A snapshot is pinned at the current revision, read
+with a linearizable read. No option selects another write mode or a stale pin.
 
 ## Delivery tiers (how "drop-in" each consumer gets)
 
 | Tier | Consumer | Change required |
 |---|---|---|
-| 1 | Go applications | Import the VFS package, open `file:app.db?vfs=qrdb`. Pure-Go via `modernc.org/sqlite` (no CGo): package `pkg/sqlitevfs/moderncvfs`, registered with `moderncvfs.Register`; or registered on `mattn/go-sqlite3`. |
+| 1 | Go applications | Import the VFS package, open `file:app.db?vfs=qrdb`. Pure-Go via `modernc.org/sqlite` (no CGo): package `pkg/sqlitevfs/moderncvfs`, registered with `moderncvfs.Register`. |
 | 2 | Any language | A loadable extension (`.so`/`.dylib`) registering the VFS; apps change only the connection string (`?vfs=qrdb`) or `SQLITE_VFS` default. |
 | 3 | Unmodified binaries | `LD_PRELOAD` shim or a LiteFS-style FUSE mount. Zero application changes. |
 
@@ -157,14 +160,14 @@ Tier 1 is built. Tiers 2 and 3 are not; they would reuse its core.
 
 ## Performance expectations
 
-- **Reads**: page-cache-warm reads are local; cold reads are one round-trip
-  per page miss. Read-heavy workloads are the sweet spot (mvsqlite's
+- **Reads**: page-cache-warm reads are local; a cold read over a remote
+  backend is one round trip per read-ahead batch of 256 KiB. Read-heavy workloads are the sweet spot (mvsqlite's
   published results support this).
 - **Writes**: every commit is a Raft proposal carrying its dirty pages.
   Write-amplification is real (a one-row update dirties at least one 4KB
   page plus B-tree ancestors). Hot single-row write loops will be an order
   of magnitude slower than local SQLite; batch-friendly workloads fare far
-  better. This must be stated plainly in user docs if built.
+  better.
 - Page size is tunable per database at creation (`PRAGMA page_size`);
   larger pages trade read amplification for fewer proposal entries.
 
@@ -203,7 +206,7 @@ Tier 1 is built. Tiers 2 and 3 are not; they would reuse its core.
   and drop in the tenant's `sqlite_databases` usage. The Store stays in the
   application; a Store over an SDK client is package `sdk/go/sqlitevfs`
   (see [user.md](user.md#from-an-sdk-client)).
-- If any tier requires CGo (`mattn`, the loadable extension), that binding
+- If any tier requires CGo (such as the loadable extension), that binding
   lives in its **own Go module**: CGo must not enter the root module's
   dependency graph. The pure-Go tier via `modernc.org/sqlite` avoids CGo
   entirely.
@@ -214,8 +217,8 @@ Tier 1 is built. Tiers 2 and 3 are not; they would reuse its core.
 
 The SQLite engine is `modernc.org/sqlite`, a pure-Go build that needs no CGo.
 
-1. **WAL-mode support** — the VFS advertises batch-atomic and forces
-   rollback-journal semantics (simpler) rather than replicating WAL frames
+1. **WAL-mode support** — the VFS keeps SQLite on rollback-journal
+   semantics, with the journal in memory (simpler) rather than replicating WAL frames
    dqlite-style (harder, better concurrency). It refuses WAL files
    (`pkg/sqlitevfs/moderncvfs/vfs.go`, `classify`).
 2. **Checkpoint/vacuum behaviour** — `VACUUM` rewrites every page; a commit
@@ -240,7 +243,7 @@ The SQLite engine is `modernc.org/sqlite`, a pure-Go build that needs no CGo.
 ### Alternatives rejected
 
 - **Replicating WAL frames, or accepting `journal_mode=WAL` and running
-  batch-atomic underneath.** Rejected: the first adds a cluster-wide
+  a rollback journal underneath.** Rejected: the first adds a cluster-wide
   shared-memory and checkpoint protocol that duplicates MVCC, whose snapshots
   already keep readers from blocking the writer; the second reports a mode that
   is not in force.

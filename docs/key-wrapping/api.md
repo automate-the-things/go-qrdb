@@ -1,6 +1,6 @@
 # Key Wrapping — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Key wrapping adds no new RPC surface of its own. It changes the request and
@@ -29,15 +29,15 @@ the fields this feature adds or changes to that existing schema.
 **There is no inline key field** (see
 [architecture.md](architecture.md#no-inline-key)): raw key bytes never
 cross the wire on this message. `key_ref` is required when `encryption` is `"aes256"` (or
-defaulted to it); `key_ref` naming an unregistered `key_provider_id` is
-refused before any shard is captured.
+defaulted to it). A `key_provider_id` that is not registered is refused
+before any shard is captured.
 
 ## Response — `BackupInfo`, new field
 
 ```json
-{ "id": "bkp-20261004-0300", "timestamp": "2026-10-04T03:00:00Z",
+{ "id": "3f8e2a1c-7b4d-4e9a-9c61-2d5f0b8a7e43", "timestamp": "2026-10-04T03:00:00Z",
   "size": 4823945216, "shard_count": 3, "status": "complete",
-  "checksum": "sha256:…", "destination": "s3://acme-backups/qrdb",
+  "checksum": "9f2c…e41a", "destination": "s3://acme-backups/qrdb",
   "compression": "zstd", "encryption": "aes256",
   "key_provider_id": "software",
   "metadata": { "schedule": "nightly" },
@@ -51,7 +51,7 @@ DEK, the envelope's nonce, or the format version is surfaced here — see
 ## `POST /v1/backups/restore` — `RestoreRequest`, new fields
 
 ```json
-{ "backup_id": "bkp-20261004-0300",
+{ "backup_id": "3f8e2a1c-7b4d-4e9a-9c61-2d5f0b8a7e43",
   "target_shards": [1, 2],
   "validate_first": true,
   "decryption_key_ref": "backup.key",
