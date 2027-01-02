@@ -16,6 +16,7 @@ package store
 import (
 	"bytes"
 	"context"
+	"sync"
 	"testing"
 
 	"github.com/cockroachdb/pebble/v2"
@@ -27,20 +28,30 @@ import (
 // machine's lock is released; that a failed recovery tells none; and that a
 // subscriber that stopped is told nothing more.
 func TestOnSnapshotRecovered_RunsAfterASuccessfulRecovery(t *testing.T) {
-	src := openRecoverer(t, recoverFamilies[0].open, &pebble.Options{FS: vfs.NewMem()}, "a", "b")
+	mvcc := NewMVCCStateMachine(&pebble.Options{FS: vfs.NewMem()})
+	plain := NewPebbleStateMachine(&pebble.Options{FS: vfs.NewMem()})
+	t.Run("mvcc", func(t *testing.T) { requireRecoveryTold(t, recoverFamilies[0].open, mvcc, &mvcc.mu) })
+	t.Run("pebble", func(t *testing.T) { requireRecoveryTold(t, recoverFamilies[1].open, plain, &plain.mu) })
+}
+
+// requireRecoveryTold recovers dst, whose lock is mu, from a snapshot of
+// another state machine that open returns.
+func requireRecoveryTold(t *testing.T, open func(*pebble.Options) recoverer, dst recoverer, mu *sync.RWMutex) {
+	t.Helper()
+	src := openRecoverer(t, open, &pebble.Options{FS: vfs.NewMem()}, "a", "b")
 	want := snapshotOf(t, src)
-	dst := NewMVCCStateMachine(&pebble.Options{FS: vfs.NewMem()})
 	openRecoverer(t, func(*pebble.Options) recoverer { return dst }, nil, "old")
 
 	calls, unlocked := 0, true
 	stop := OnSnapshotRecovered(func() {
 		calls++
-		if !dst.mu.TryLock() {
+		if !mu.TryLock() {
 			unlocked = false
 			return
 		}
-		dst.mu.Unlock()
+		mu.Unlock()
 	})
+	defer stop()
 
 	if err := dst.RecoverFromSnapshot(context.Background(), bytes.NewReader(want), nil); err != nil {
 		t.Fatalf("RecoverFromSnapshot: %v", err)

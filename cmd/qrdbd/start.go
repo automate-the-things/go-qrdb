@@ -44,6 +44,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/internal/homestorage"
 	"github.com/jeremyhahn/go-qrdb/internal/netport"
 	"github.com/jeremyhahn/go-qrdb/internal/shardconfig"
+	"github.com/jeremyhahn/go-qrdb/internal/smwatch"
 	"github.com/jeremyhahn/go-qrdb/internal/useridgen"
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
@@ -4264,7 +4265,9 @@ func shutdownNode(node io.Closer) error {
 // Every registry type is built with the node's lessor too
 // (statemachine.WithKVLessor): it keeps its leases durably in its own
 // keyspace, and the leader-side expiry sweeper this node runs over lr revokes
-// them. A type that cannot keep leases is refused at start
+// them. It hands every change it applies to hub (smwatch.Into), so the
+// watchers this node runs for itself follow it as they follow the other two. A
+// type that cannot keep leases is refused at start
 // (SMLeasesUnsupportedError) rather than run without them: cluster membership
 // and the feature gate are lease-backed, so it could not form a cluster.
 func buildSMCreateFunc(f *startFlags, enc *atrest.Encryptor, lr *lease.Lessor, hub *watch.Hub) (sm.CreateFunc, error) {
@@ -4289,7 +4292,7 @@ func buildSMCreateFunc(f *startFlags, enc *atrest.Encryptor, lr *lease.Lessor, h
 	default:
 		return resolveCreateFunc(f.smType, f.smBackend,
 			statemachine.StorageConfig{Root: f.dataDir, Kind: f.smStorage, Encryptor: enc},
-			statemachine.WithKVLessor(lr))
+			statemachine.WithKVLessor(lr), smwatch.Into(hub))
 	}
 }
 

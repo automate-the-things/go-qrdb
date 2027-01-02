@@ -39,6 +39,7 @@ import (
 	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
+	"github.com/jeremyhahn/go-qrdb/internal/holds"
 	"github.com/jeremyhahn/go-qrdb/internal/useridgen"
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
@@ -346,14 +347,21 @@ type Infra struct {
 	// that serves a sealed window passes the SAME trail to
 	// BuildSealServicesOnly as to BuildServices, opened before the window:
 	// that is where holders claim envelopes and unseal quorums are gathered.
-	// Nil records no holder events.
+	// Nil records no holder events, and under FailClosed no hold can be placed
+	// or lifted.
 	AuditLogger audit.AuditLogger
 
 	// AuditFailurePolicy is the node's audit failure posture
 	// (auth.audit_failure_policy). A holder registration, claim and rekey
 	// opening are recorded before they take effect and, under FailClosed --
-	// the zero value -- refused when the trail cannot record them.
+	// the zero value -- refused when the trail cannot record them. So are the
+	// placing and the lifting of a hold.
 	AuditFailurePolicy audit.FailurePolicy
+
+	// HoldRegistry holds the kinds of target that can be held and the sources
+	// that may hold them, which the embedder registered (Node.Holds). Nil
+	// gives the node an empty registry of its own.
+	HoldRegistry *holds.Registry
 
 	// ReplicatedAuditPlatformEnabled governs whether the system tenant's own
 	// platform events (those carrying no tenant at all) are additionally
@@ -706,6 +714,12 @@ type Node struct {
 	Tenant     tenant.TenantServicer
 	CertProv   cert.CertProvider
 
+	// Holds places, lifts and answers the holds on the names the embedder
+	// registered (Infra.HoldRegistry), and hands out their events. It answers
+	// from this node's own copy of the records, cached once StartNodeWatchers
+	// has run; no event is raised before that. BuildServices always sets it.
+	Holds *holds.Service
+
 	// ReplicatedAudit is the cluster-wide, per-tenant-opt-in replicated
 	// audit sink (docs/audit/architecture.md#cluster-wide-replicated-trail):
 	// Emit proposes protocol.OpAuditAppend, and Query/VerifyTenantChain read
@@ -899,6 +913,10 @@ type Node struct {
 	// before the node is published and never written after. Never
 	// exported: see TenantScopedCredentialRetrieve.
 	credentialCore *credentials.CredentialService
+
+	// followHolds makes Holds follow the hold records as this node applies
+	// them (holds.NewService); startHoldsWatch calls it.
+	followHolds followHolds
 
 	// work is what the node runs on its own behalf; Stop cancels it and
 	// waits for it before any closer runs.
@@ -1100,6 +1118,10 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 		return nil, &LockServiceError{Err: err}
 	}
 	n.Lock = lockSvc
+
+	if n.Holds, n.followHolds, err = newHolds(n, infra); err != nil {
+		return nil, err
+	}
 
 	// SequenceServicer backs Collection's IDStrategyIncrement document IDs
 	// with a Raft-replicated compare-and-swap counter (see

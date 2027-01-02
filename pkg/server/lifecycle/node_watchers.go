@@ -19,13 +19,16 @@ import (
 )
 
 // StartNodeWatchers starts every watcher a serving node runs for its whole
-// life, so qrdbd and sdk/go/node compose the same set from one place:
+// life, so qrdbd, sdk/go/node and the desktop binding compose the same set from
+// one place:
 //
 //   - Key B cache eviction (WatchCertProviderEvictions), so a retired
 //     tenant's CA stops being cached and trusted promptly rather than aging
 //     out by TTL alone;
 //   - undone-tenant acknowledgement (startUndoneWatch), so a create of an
 //     undone id is not held until this node's next deleted-tenant reconcile;
+//   - holds (startHoldsWatch), so an answer to whether a target is held comes
+//     from memory and a hold's listeners get their events.
 //
 // Database catalog following is not among them: it opens databases, so it
 // starts only once boot has opened its own (StartCatalogWatch).
@@ -35,11 +38,13 @@ import (
 // closes anything the watcher reads through. A watcher that fails to start
 // does not stop the others; their
 // errors are joined. None is fatal to the node: an undone id still clears
-// at the next reconcile-deleted-tenants pass, Key B still ages out, and an
-// access to a database still follows its catalog record.
+// at the next reconcile-deleted-tenants pass, Key B still ages out, an
+// access to a database still follows its catalog record, and whether a target
+// is held is still answered, from the node's own store.
 func StartNodeWatchers(ctx context.Context, n *Node) error {
 	return errors.Join(
 		WatchCertProviderEvictions(ctx, n),
 		startUndoneWatch(ctx, n),
+		startHoldsWatch(ctx, n),
 	)
 }

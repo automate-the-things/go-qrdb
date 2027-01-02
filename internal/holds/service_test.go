@@ -84,7 +84,7 @@ func newTestService(t *testing.T, kv kvstore.AtomicKVStore, sink audit.AuditLogg
 	); err != nil {
 		t.Fatalf("register: %v", err)
 	}
-	s, err := NewService(reg, newTestStore(t, kv), sink, policy)
+	s, _, err := NewService(context.Background(), reg, newTestStore(t, kv), &member{kv: kv}, sink, policy)
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
@@ -179,7 +179,7 @@ func TestService_PlacesAndLiftsOnce(t *testing.T) {
 }
 
 func TestService_SourceLiftsOnlyItsOwn(t *testing.T) {
-	s := newTestService(t, kvstore.NewMemoryKVStore(), nil, audit.FailClosed)
+	s := newTestService(t, kvstore.NewMemoryKVStore(), audit.NewRingBuffer(8), audit.FailClosed)
 	billing := ID{Kind: "tenant", Target: "acme", Source: "billing"}
 	abuse := ID{Kind: "tenant", Target: "acme", Source: "abuse"}
 	changed, err := s.Place(as("ada"), billing, "unpaid", "")
@@ -358,7 +358,7 @@ func TestService_RecordNamesTheCallersTenant(t *testing.T) {
 func TestService_AnUnreadableHoldStandsUntilLifted(t *testing.T) {
 	ctx := as("ada")
 	kv := kvstore.NewMemoryKVStore()
-	s := newTestService(t, kv, nil, audit.FailClosed)
+	s := newTestService(t, kv, audit.NewRingBuffer(8), audit.FailClosed)
 	id := ID{Kind: "tenant", Target: "acme", Source: "billing"}
 	if err := kv.Put(ctx, mustKey(t, id), []byte("{}")); err != nil {
 		t.Fatalf("Put: %v", err)
@@ -468,13 +468,17 @@ func (c *contextSink) Emit(ctx context.Context, ev audit.AuditEvent) error {
 	return c.AuditLogger.Emit(ctx, ev)
 }
 
-func TestNewService_RequiresRegistryAndStore(t *testing.T) {
+func TestNewService_RequiresRegistryAndStores(t *testing.T) {
 	var noRegistry *RegistryRequiredError
-	if _, err := NewService(nil, &Store{}, nil, audit.FailClosed); !errors.As(err, &noRegistry) || noRegistry.Error() == "" {
+	if _, _, err := NewService(context.Background(), nil, &Store{}, &member{}, nil, audit.FailClosed); !errors.As(err, &noRegistry) || noRegistry.Error() == "" {
 		t.Errorf("NewService without a registry error = %v, want a RegistryRequiredError", err)
 	}
 	var noStore *StoreRequiredError
-	if _, err := NewService(NewRegistry(), nil, nil, audit.FailClosed); !errors.As(err, &noStore) {
+	if _, _, err := NewService(context.Background(), NewRegistry(), nil, &member{}, nil, audit.FailClosed); !errors.As(err, &noStore) {
 		t.Errorf("NewService without a store error = %v, want a StoreRequiredError", err)
+	}
+	noStore = nil
+	if _, _, err := NewService(context.Background(), NewRegistry(), &Store{}, nil, nil, audit.FailClosed); !errors.As(err, &noStore) {
+		t.Errorf("NewService without the member's own copy error = %v, want a StoreRequiredError", err)
 	}
 }

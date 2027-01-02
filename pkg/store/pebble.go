@@ -37,6 +37,7 @@ import (
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm/kv"
 
+	"github.com/jeremyhahn/go-qrdb/internal/snapshotinstall"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/engine"
 	"github.com/jeremyhahn/go-qrdb/pkg/importstage"
@@ -2471,6 +2472,14 @@ func (s *PebbleStateMachine) SaveSnapshot(_ context.Context, snapshotCtx interfa
 // RecoverFromSnapshot restores the database state from the reader, replacing
 // all existing data. Reads the same wire format written by SaveSnapshot.
 func (s *PebbleStateMachine) RecoverFromSnapshot(_ context.Context, r io.Reader, stopper <-chan struct{}) error {
+	// Deferred first, so it runs after s.mu is released (see
+	// OnSnapshotRecovered).
+	recovered := false
+	defer func() {
+		if recovered {
+			snapshotinstall.Done()
+		}
+	}()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -2595,6 +2604,7 @@ func (s *PebbleStateMachine) RecoverFromSnapshot(_ context.Context, r io.Reader,
 	// earlier Update's failed rollback (resyncLogs) no longer stands.
 	s.resyncErr = nil
 	s.recoveryFailed = false
+	recovered = true
 	return nil
 }
 

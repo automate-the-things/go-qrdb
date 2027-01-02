@@ -26,6 +26,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
+	"github.com/jeremyhahn/go-qrdb/internal/snapshotinstall"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/clock"
 	"github.com/jeremyhahn/go-qrdb/pkg/engine"
@@ -921,43 +922,16 @@ func admittedSnapshot(snap storage.Snapshot, adm *pebbleStorage.Admission) stora
 // RecoverFromSnapshot restores the database state from the reader, replacing
 // all existing data. After recovery, the engine is re-created to reflect the
 // restored revision and compacted markers.
-// snapshotRecoveredSubs are the functions OnSnapshotRecovered registered,
-// keyed by a registration of their own so each unsubscribes exactly itself.
-var (
-	snapshotRecoveredMu   sync.Mutex
-	snapshotRecoveredSubs = map[*func()]struct{}{}
-)
-
-// OnSnapshotRecovered registers fn to run after every RecoverFromSnapshot of
-// an MVCCStateMachine in this process that succeeded, and returns a function
-// that unregisters it. A recovery replaces the store's records without a
-// watch event for any of them, so a watcher that acts on records (the
-// database catalog watch) runs a full pass of its own when fn runs. fn runs
-// on the recovering goroutine, after the state machine's lock is released,
-// and must not block.
+// OnSnapshotRecovered registers fn to run after every RecoverFromSnapshot in
+// this process that succeeded, of an MVCCStateMachine, a PebbleStateMachine or
+// a key-value state machine of the statemachine registry, and returns a
+// function that unregisters it. A recovery replaces the store's records
+// without a watch event for any of them, so a watcher that acts on records
+// (the database catalog watch) runs a full pass of its own when fn runs. fn
+// runs on the recovering goroutine, after the state machine's lock is
+// released, and must not block.
 func OnSnapshotRecovered(fn func()) (stop func()) {
-	ref := &fn
-	snapshotRecoveredMu.Lock()
-	snapshotRecoveredSubs[ref] = struct{}{}
-	snapshotRecoveredMu.Unlock()
-	return func() {
-		snapshotRecoveredMu.Lock()
-		delete(snapshotRecoveredSubs, ref)
-		snapshotRecoveredMu.Unlock()
-	}
-}
-
-// notifySnapshotRecovered runs every function OnSnapshotRecovered registered.
-func notifySnapshotRecovered() {
-	snapshotRecoveredMu.Lock()
-	fns := make([]func(), 0, len(snapshotRecoveredSubs))
-	for ref := range snapshotRecoveredSubs {
-		fns = append(fns, *ref)
-	}
-	snapshotRecoveredMu.Unlock()
-	for _, fn := range fns {
-		fn()
-	}
+	return snapshotinstall.OnDone(fn)
 }
 
 func (s *MVCCStateMachine) RecoverFromSnapshot(_ context.Context, r io.Reader, stopper <-chan struct{}) error {
@@ -967,7 +941,7 @@ func (s *MVCCStateMachine) RecoverFromSnapshot(_ context.Context, r io.Reader, s
 	recovered := false
 	defer func() {
 		if recovered {
-			notifySnapshotRecovered()
+			snapshotinstall.Done()
 		}
 	}()
 	s.mu.Lock()
