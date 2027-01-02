@@ -316,6 +316,32 @@ Other facts:
   `MVCCEngine.handleTSApplyRetention` stages into the caller's batch like
   every other time-series handler.
 
+### Names a change of the key layout needs
+
+The names the move to another layout of the point keys (#2931) may export, and
+no others. None of them is in `sdk/go`.
+
+- **`pkg/timeseries`: `SelectKeys` and `IsLayoutRecord`.** `pkg/engine` and
+  `pkg/store` choose the layout with the first. `pkg/store` asks the second
+  whether a key is the store's layout record, as it asks `index.IsCatalogKey`,
+  because every replica holds that record. The record's key is not exported. A
+  test in another package writes its bytes out, and so fails if the stored key
+  ever changes.
+- **`pkg/service`: `RetentionCutoffError`**, with the field `Cutoff`. It is a
+  typed error like the others of that package, found with `errors.As` inside
+  the `EncodeRequestError` that `ApplyRetention` returns; nothing is proposed.
+- **`pkg/protocol`: the marker is always stated.** `AppendTSMetricCap`,
+  `EncodeTSDeleteSeries` and `EncodeTSApplyRetention` take it as a required
+  `compoundKeys bool`, never as a variadic parameter. A call that leaves it out
+  does not compile, and one that means the previous layout says `false`. The
+  decoders hand it back: `TSWriteParams.CompoundKeys`, and a result of
+  `DecodeTSDeleteSeries` and `DecodeTSApplyRetention`.
+- **`DeleteSeriesRange` stays outside `statemachine.TimeSeriesStore`.** A store
+  has it when it takes the bounds of a delete literally. A delete with exact
+  bounds on a store without it is refused with an error that names the method;
+  it never falls back to `DeleteSeries`.
+- **gRPC: what the generator makes of the method `TSDeleteRange`.**
+
 ### Acceptance tests
 
 Shipped:
