@@ -16,6 +16,7 @@
 package powerloss
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -27,6 +28,7 @@ import (
 
 	"github.com/cockroachdb/pebble/v2/vfs"
 	"github.com/jeremyhahn/go-quicraft/pkg/logdb/waldb"
+	"golang.org/x/sys/unix"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/filesys"
 	"github.com/jeremyhahn/go-qrdb/pkg/util/fsync"
@@ -383,6 +385,152 @@ func TestRecordingFailsOnMissingClosedOrWrongKindPaths(t *testing.T) {
 		t.Fatalf("snapshot of a missing root = %v, want ErrNotExist", err)
 	}
 	tb.wantErrors(t)
+}
+
+// allocated returns the bytes the file at path takes on the disk.
+func allocated(t *testing.T, path string) int64 {
+	t.Helper()
+	var st unix.Stat_t
+	if err := unix.Stat(path, &st); err != nil {
+		t.Fatal(err)
+	}
+	return st.Blocks * 512
+}
+
+// TestSyncOfAPreallocatedWALCopiesOnlyItsData: the recorder holds its lock,
+// and the store's sync, while it copies a synced file. Copying all of a
+// preallocated segment at each commit held a Raft shard's commits up until no
+// leader kept its term (#3910).
+func TestSyncOfAPreallocatedWALCopiesOnlyItsData(t *testing.T) {
+	const segment, limit = 64 << 20, 1 << 20
+	r, tb, root, image := newRec(t)
+	wal := filepath.Join(root, "wal")
+	f := openWAL(t, r, waldb.DefaultFS(), wal)
+	mustDirSync(t, root)
+	if err := f.(waldb.FilePreAllocator).PreAllocate(segment); err != nil {
+		t.Fatal(err)
+	}
+	write(t, f, "first record")
+	if err := f.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	tb.wantErrors(t)
+	id, err := identity(wal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := allocated(t, filepath.Join(image, blobDir, id)); n > limit {
+		t.Errorf("the sync of a %d-byte segment with one record wrote %d bytes, want at most %d", segment, n, limit)
+	}
+	got, ok := restored(t, root, image, "wal")
+	if want := "first record"; !ok || len(got) != segment || strings.TrimRight(got, "\x00") != want {
+		t.Fatalf("restored %d bytes (%t), want %d that begin with %q and are zero after it", len(got), ok, segment, want)
+	}
+	if n := allocated(t, wal); n > limit {
+		t.Errorf("the restored segment takes %d bytes, want at most %d", n, limit)
+	}
+}
+
+// TestSyncReplacesTheWholeDurableContent: nothing of an earlier sync shows
+// through a hole of a later one.
+func TestSyncReplacesTheWholeDurableContent(t *testing.T) {
+	_, tb, root, image := newRec(t)
+	put(t, root, "a", strings.Repeat("old", 5000))
+	mustDirSync(t, root)
+	f, err := openIn(root, "a", os.O_RDWR)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	for _, size := range []int64{0, 9000} {
+		if err := f.Truncate(size); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := fsync.File(f); err != nil {
+		t.Fatal(err)
+	}
+	tb.wantErrors(t)
+	if got, ok := restored(t, root, image, "a"); !ok || got != strings.Repeat("\x00", 9000) {
+		t.Fatalf("restored %d bytes (%t), want 9000 zeros", len(got), ok)
+	}
+}
+
+// TestCopySparseKeepsEveryByte copies files with holes before, between and
+// after their data, none of it aligned to a block.
+func TestCopySparseKeepsEveryByte(t *testing.T) {
+	for name, tc := range map[string]struct {
+		size int64
+		at   []int64
+	}{
+		"empty":                  {0, nil},
+		"hole only":              {300_001, nil},
+		"data only":              {4, []int64{0}},
+		"data, then a hole":      {300_001, []int64{0}},
+		"hole, then data":        {300_001, []int64{299_997}},
+		"data between two holes": {300_001, []int64{100_003}},
+		"holes between data":     {300_001, []int64{0, 100_003, 200_005, 299_997}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			src, dst := mustCreate(t, filepath.Join(dir, "src")), mustCreate(t, filepath.Join(dir, "dst"))
+			if err := src.Truncate(tc.size); err != nil {
+				t.Fatal(err)
+			}
+			want := make([]byte, tc.size)
+			for _, at := range tc.at {
+				copy(want[at:], "data")
+				if _, err := src.WriteAt([]byte("data"), at); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := copySparse(dst, src); err != nil {
+				t.Fatal(err)
+			}
+			got, err := os.ReadFile(dst.Name())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(got, want) {
+				t.Fatalf("the copy of %d bytes has %d bytes or other content", len(want), len(got))
+			}
+		})
+	}
+}
+
+// TestCopySparseReportsFailures: a file it cannot read, and one it cannot write.
+func TestCopySparseReportsFailures(t *testing.T) {
+	dir := t.TempDir()
+	src := mustCreate(t, filepath.Join(dir, "src"))
+	write(t, src, "data")
+	closed := mustCreate(t, filepath.Join(dir, "closed"))
+	if err := closed.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := copySparse(closed, src); !errors.Is(err, fs.ErrClosed) {
+		t.Errorf("copy to a closed file = %v, want a closed-file error", err)
+	}
+	if err := copySparse(src, closed); !errors.Is(err, fs.ErrClosed) {
+		t.Errorf("copy of a closed file = %v, want a closed-file error", err)
+	}
+	d, err := openIn(dir, ".", os.O_RDONLY)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = d.Close() }()
+	if err := copySparse(src, d); !errors.Is(err, errors.ErrUnsupported) {
+		t.Errorf("copy of a directory = %v, want ErrUnsupported", err)
+	}
+}
+
+func mustCreate(t *testing.T, path string) *os.File {
+	t.Helper()
+	f, err := openIn(filepath.Dir(path), filepath.Base(path), os.O_RDWR|os.O_CREATE|os.O_TRUNC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = f.Close() })
+	return f
 }
 
 func TestUnobservedOfAMissingRootIsEmpty(t *testing.T) {

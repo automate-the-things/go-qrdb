@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -432,12 +433,16 @@ func (r *Recorder) recordFile(h *os.File, p string) error {
 	if err != nil {
 		return err
 	}
-	data, err := readHandle(h)
+	blob, err := openIn(filepath.Join(r.imageDir, blobDir), id, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
+	if err != nil {
+		return err
+	}
+	err = copyHandle(blob, h)
+	if cerr := blob.Close(); err == nil {
+		err = cerr
+	}
 	if err != nil {
 		return fmt.Errorf("read %s: %w", p, err)
-	}
-	if err := os.WriteFile(filepath.Join(r.imageDir, blobDir, id), data, 0o600); err != nil {
-		return err
 	}
 	r.blobs[id] = true
 	return nil
@@ -639,16 +644,35 @@ func (b *builder) build(dir, id string) error {
 			}
 			continue
 		}
-		data, err := os.ReadFile(filepath.Join(b.blobs, e.ID)) // #nosec G304 -- the recorder's own image
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
-		}
-		if err := b.root.WriteFile(p, data, e.Mode|0o600); err != nil {
+		if err := b.file(p, e); err != nil {
 			return err
 		}
 		b.made[e.ID] = p
 	}
 	return nil
+}
+
+// file makes the file p with e's durable content: empty when it was never
+// synced.
+func (b *builder) file(p string, e entry) (err error) {
+	dst, err := b.root.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, e.Mode|0o600)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if cerr := dst.Close(); err == nil {
+			err = cerr
+		}
+	}()
+	blob, err := openIn(b.blobs, e.ID, os.O_RDONLY)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer func() { _ = blob.Close() }()
+	return copySparse(dst, blob)
 }
 
 // readManifest reads the manifest in imageDir, failing the test without one.
@@ -779,6 +803,75 @@ func readHandle(h *os.File) ([]byte, error) {
 		return nil, err
 	}
 	return data, rerr
+}
+
+// copyHandle makes the empty file dst hold the bytes of the file h is open on,
+// through a fresh read-only open as readHandle does.
+func copyHandle(dst, h *os.File) error {
+	var cerr error
+	if err := control(h, func(fd int) {
+		src, err := os.Open("/proc/self/fd/" + strconv.Itoa(fd))
+		if err != nil {
+			cerr = err
+			return
+		}
+		cerr = copySparse(dst, src)
+		_ = src.Close()
+	}); err != nil {
+		return err
+	}
+	return cerr
+}
+
+// openIn opens name in dir, and nothing outside dir. A file it creates is the
+// owner's alone.
+func openIn(dir, name string, flag int) (*os.File, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	return root.OpenFile(name, flag, 0o600)
+}
+
+// copySparse makes the empty file dst hold the bytes of src and skips src's
+// holes, which dst gets as holes. A WAL segment is preallocated to 64 MiB and
+// holds a few KiB. The recorder copies it at every sync, with its lock held and
+// the store waiting: copying the reserved zeros too takes a Raft leader longer
+// than its term. Bytes src gains during the copy are left out; a src cut short
+// during it leaves dst as short.
+func copySparse(dst, src *os.File) error {
+	fi, err := src.Stat()
+	if err != nil {
+		return err
+	}
+	if !fi.Mode().IsRegular() {
+		return &fs.PathError{Op: "copy", Path: src.Name(), Err: errors.ErrUnsupported}
+	}
+	size := fi.Size()
+	for end := int64(0); end < size; {
+		start, err := src.Seek(end, unix.SEEK_DATA)
+		if errors.Is(err, unix.ENXIO) {
+			break // no data from end on
+		}
+		if err != nil {
+			return err
+		}
+		if end, err = src.Seek(start, unix.SEEK_HOLE); errors.Is(err, unix.ENXIO) {
+			break // cut short since
+		}
+		if err != nil {
+			return err
+		}
+		end = min(end, size)
+		if _, err := io.Copy(io.NewOffsetWriter(dst, start), io.NewSectionReader(src, start, end-start)); err != nil {
+			return err
+		}
+	}
+	if fi, err = src.Stat(); err != nil {
+		return err
+	}
+	return dst.Truncate(min(size, fi.Size()))
 }
 
 // pageCacheClean reports whether none of h's cached pages is dirty or under
