@@ -57,7 +57,9 @@ qrdb backup get 3f8e2a1c-7b4d-4e9a-9c61-2d5f0b8a7e43 --output json
 ## `qrdb backup verify <id>`
 
 Verify integrity by recomputing the SHA-256 checksum and comparing it to the
-stored value. No flags.
+stored value. For an encrypted backup the server also opens the sealed manifest
+and checks every stored artifact against it, so it needs the backup's key; see
+[api.md](api.md). No flags.
 
 ```bash
 qrdb backup verify 3f8e2a1c-7b4d-4e9a-9c61-2d5f0b8a7e43 --output json
