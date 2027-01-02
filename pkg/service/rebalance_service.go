@@ -298,6 +298,9 @@ func (s *RebalanceService) SetRaftHost(h RaftHost) { s.raftHost = h }
 // state machine for key count and byte count, and retrieves leader and
 // membership information from the host.
 func (s *RebalanceService) GetShardStats(ctx context.Context, shardID uint64) (*ShardStats, error) {
+	if err := refuseStandalone(s.host, "GetShardStats"); err != nil {
+		return nil, err
+	}
 	leaderID, _, err := s.host.LeaderID(shardID)
 	if err != nil {
 		return nil, &ShardStatsError{ShardID: shardID, Err: err}
@@ -350,6 +353,9 @@ func (s *RebalanceService) GetShardStats(ctx context.Context, shardID uint64) (*
 // bound to refuse: none of the system shard, none of a shard with one voter,
 // and none to a node that holds a replica of the shard or was removed from it.
 func (s *RebalanceService) CreateRebalancePlan(ctx context.Context, opts *RebalancePlanOptions) (*RebalancePlanResult, error) {
+	if err := refuseStandalone(s.host, "CreateRebalancePlan"); err != nil {
+		return nil, err
+	}
 	if opts == nil {
 		opts = &RebalancePlanOptions{}
 	}
@@ -618,6 +624,9 @@ func (s *RebalanceService) cannotHost(ctx context.Context, shardID uint64, held 
 // as a failed move at step "leader-routing", so that what this call did do is
 // reported; executing the plan again continues with it.
 func (s *RebalanceService) ExecuteRebalance(ctx context.Context, plan *RebalancePlanResult) (*RebalanceExecutionResult, error) {
+	if err := refuseStandalone(s.host, "ExecuteRebalance"); err != nil {
+		return nil, err
+	}
 	if plan == nil {
 		return nil, &RebalanceExecuteError{Err: &nilPlanError{}}
 	}
@@ -888,7 +897,8 @@ func (s *RebalanceService) genericMoveDone(ctx context.Context, m *quicraft.Memb
 // stepLeaderRouting the error is the *NotLeaderError naming the node the move
 // must run on. A leader that is the source first hands leadership to another
 // voter, because a leader that removes itself can strand the voters left
-// behind (see transferLeadershipAwayFromRemoved).
+// behind (see transferLeadershipAwayFromRemoved). It checkpoints the leases
+// ahead of the request, and again if the request has to be repeated.
 func (s *RebalanceService) routeGenericMove(ctx context.Context, m *quicraft.Membership, shardID, localID, sourceID uint64) (step string, err error) {
 	resolver := hostLeaderResolver{host: s.host}
 	if err := waitForShardLeaderKnown(ctx, resolver, shardID, defaultScaleLeaderWaitTimeout, defaultScaleLeaderWaitInterval); err != nil {
@@ -914,6 +924,8 @@ func (s *RebalanceService) routeGenericMove(ctx context.Context, m *quicraft.Mem
 				return id, ok, err
 			},
 			func(id uint64) bool { return id != sourceID },
+			leaseCheckpointBeforeRepeat(s.host, s.logger, shardID),
+			func() error { return s.host.RequestLeaderTransfer(ctx, shardID, target) },
 			&LeaderTransferTimeoutError{ShardID: shardID, FromReplicaID: sourceID, ToReplicaID: target, Timeout: defaultLeaderTransferWaitTimeout})
 		if err != nil {
 			return "leader-transfer", err
@@ -1409,6 +1421,9 @@ func clonePlacementWithReplica(p *placement.Placement, r placement.Replica) *pla
 // identification. The imbalance score is calculated as the coefficient
 // of variation (standard deviation / mean) of byte counts across nodes.
 func (s *RebalanceService) GetImbalanceReport(ctx context.Context) (*ImbalanceReportResult, error) {
+	if err := refuseStandalone(s.host, "GetImbalanceReport"); err != nil {
+		return nil, err
+	}
 	info := s.host.NodeHostInfo(quicraft.NodeHostInfoOption{SkipLogInfo: true})
 
 	// Build per-node load information.

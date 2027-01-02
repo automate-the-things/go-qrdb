@@ -17,6 +17,7 @@ import (
 	"context"
 	"io"
 	"math"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
@@ -503,10 +504,11 @@ var DefaultMCPImportChunkBytes = ImportChunkBytesForEncodedMessage(config.Defaul
 // one-line call to this function rather than five separate copies of the
 // same chunking loop. chunkSize <= 0 resolves to DefaultImportChunkBytes.
 //
-// A failure appending any chunk aborts the session (best-effort -- the
-// abort's own error is not returned, since the append error is the one
-// that matters to the caller) rather than leaving it to expire on its
-// lease TTL.
+// A failure after ImportBegin -- reading data, appending a chunk or
+// committing -- aborts the session (best-effort, see abortImport) rather than
+// leaving it to expire on its lease TTL: the session ID is not returned, so
+// the caller cannot retry it. A caller that wants to retry a failed commit
+// without uploading again drives the session methods itself.
 func ImportFileChunked(ctx context.Context, client BatchClient, filename string, data io.Reader, opts ImportOptions, chunkSize int) (*ImportResult, error) {
 	if chunkSize <= 0 {
 		chunkSize = DefaultImportChunkBytes
@@ -524,7 +526,7 @@ func ImportFileChunked(ctx context.Context, client BatchClient, filename string,
 		n, readErr := io.ReadFull(data, buf)
 		if n > 0 {
 			if appendErr := client.ImportAppend(ctx, sessionID, seq, buf[:n]); appendErr != nil {
-				_ = client.ImportAbort(ctx, sessionID)
+				abortImport(ctx, client, sessionID)
 				return nil, appendErr
 			}
 			seq++
@@ -533,12 +535,33 @@ func ImportFileChunked(ctx context.Context, client BatchClient, filename string,
 			break
 		}
 		if readErr != nil {
-			_ = client.ImportAbort(ctx, sessionID)
+			abortImport(ctx, client, sessionID)
 			return nil, &RequestError{Method: "ImportFile", Err: readErr}
 		}
 	}
 
-	return client.ImportCommit(ctx, sessionID)
+	// The server keeps a session whose commit failed so the commit can be
+	// retried, but the session ID never leaves this function.
+	res, err := client.ImportCommit(ctx, sessionID)
+	if err != nil {
+		abortImport(ctx, client, sessionID)
+		return nil, err
+	}
+	return res, nil
+}
+
+// importAbortTimeout bounds the abort ImportFileChunked issues for a failed
+// import, so a stalled server cannot hold the failed call open.
+const importAbortTimeout = 5 * time.Second
+
+// abortImport releases sessionID after a failed import. It runs detached from
+// ctx, since the import may have failed because ctx ended. The abort's error
+// is dropped: the caller gets the error that failed the import, and a session
+// that could not be released expires on its lease TTL.
+func abortImport(ctx context.Context, client BatchClient, sessionID string) {
+	abortCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), importAbortTimeout)
+	defer cancel()
+	_ = client.ImportAbort(abortCtx, sessionID)
 }
 
 // ---------------------------------------------------------------------------
@@ -1397,6 +1420,16 @@ type TenantClient interface {
 	// GetTenantRegistration reads a tenant's own registration mode and the
 	// effective mode Register enforces (tenants:read on the target).
 	GetTenantRegistration(ctx context.Context, tenantID string) (*TenantRegistration, error)
+
+	// SetTenantEnrollment sets the enrollment settings the request names and
+	// returns the settings as stored. It needs tenants:set_enrollment on the
+	// target. A change that keeps losing to other writers is refused as
+	// aborted, and nothing of it is stored.
+	SetTenantEnrollment(ctx context.Context, req *SetTenantEnrollmentRequest) (*TenantEnrollment, error)
+
+	// GetTenantEnrollment reads a tenant's enrollment settings (tenants:read
+	// on the target). A tenant that never set one reads its default.
+	GetTenantEnrollment(ctx context.Context, tenantID string) (*TenantEnrollment, error)
 
 	// SetTenantPlacementPolicy records req.Policy, a placement policy signed
 	// by the tenant's own signer, as req.TenantID's: epoch 1 when it has
