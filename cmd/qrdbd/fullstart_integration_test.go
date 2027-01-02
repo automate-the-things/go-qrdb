@@ -32,7 +32,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-qrdb/internal/netport"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 )
 
@@ -65,64 +64,18 @@ import (
 // runStart: srv.Start() failure when admin port is in use (line 1338-1341)
 //
 // Exercises the `srv.Start()` error return by pre-binding the admin port
-// before runStart tries to bind it. Includes a SIGTERM cleanup path for the
-// unexpected-success case, so it belongs in the integration suite.
+// before runStart tries to bind it.
 // ---------------------------------------------------------------------------
 
 func TestRunStart_ServerStartFails_PortInUse(t *testing.T) {
-	dir := t.TempDir()
-
-	raftPort, err := netport.FreePortOn(raftListenHost, netport.NetworkUDP)
-	require.NoError(t, err)
-	adminPort, err := netport.FreePortOn(testBindHost, netport.NetworkTCP, netport.NetworkUDP)
-	require.NoError(t, err)
-	grpcPort, err := netport.FreePortOn(testBindHost, netport.NetworkTCP)
-	require.NoError(t, err)
-	raftAddr := fmt.Sprintf("127.0.0.1:%d", raftPort)
-
-	// Pre-bind the admin port to cause srv.Start() to fail with EADDRINUSE.
-	ln, listenErr := net.Listen("tcp", fmt.Sprintf("0.0.0.0:%d", adminPort))
-	require.NoError(t, listenErr)
-	defer func() { _ = ln.Close() }()
-
-	f := &startFlags{
-		dataDir:         dir,
-		smType:          "memory",
-		discoveryMethod: "static",
-		peers:           []string{fmt.Sprintf("1=%s", raftAddr)},
-		listen:          fmt.Sprintf("0.0.0.0:%d", raftPort),
-		raftAddress:     raftAddr,
-		shardID:         1,
-		replicaID:       1,
-		deploymentID:    1,
-		adminPort:       adminPort, // port is already in use
-		grpcPort:        grpcPort,
-		authEnabled:     false,
-		enableREST:      true,
-		enableGRPC:      true,
-		host:            testBindHost,
-	}
-	reserveNoisePort(t, f)
-
-	done := make(chan error, 1)
-	go func() {
-		done <- runStart(f)
-	}()
-
-	select {
-	case runErr := <-done:
-		// srv.Start() should fail because the port is in use.
-		if runErr != nil {
-			t.Logf("runStart returned with error (acceptable): %v", runErr)
-		} else {
-			// If it somehow succeeded, send SIGTERM to clean up.
-			_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
-			<-done
-			t.Log("runStart succeeded unexpectedly (admin port may not have conflicted)")
-		}
-	case <-time.After(15 * time.Second):
-		t.Fatal("runStart did not return within timeout")
-	}
+	adminPort := occupiedTCP(t)
+	requireAdminBindFails(t, adminPort, func(p daemonPorts) *startFlags {
+		f := fullStartFlags(t.TempDir(), p)
+		f.smType = "memory"
+		f.adminPort = adminPort // port is already in use
+		reserveNoisePort(t, f)
+		return f
+	})
 	resetSignalHandlers(syscall.SIGINT, syscall.SIGTERM)
 }
 
@@ -134,69 +87,39 @@ func TestRunStart_ServerStartFails_PortInUse(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestRunStart_SealEnabled_SoftwareStrategy_ThenSIGTERM(t *testing.T) {
-	dir := t.TempDir()
-
-	raftPort, err := netport.FreePortOn(raftListenHost, netport.NetworkUDP)
-	require.NoError(t, err)
-	adminPort, err := netport.FreePortOn(testBindHost, netport.NetworkTCP, netport.NetworkUDP)
-	require.NoError(t, err)
-	grpcPort, err := netport.FreePortOn(testBindHost, netport.NetworkTCP)
-	require.NoError(t, err)
-	raftAddr := fmt.Sprintf("127.0.0.1:%d", raftPort)
-
-	f := &startFlags{
-		dataDir:         dir,
-		smType:          "memory",
-		discoveryMethod: "static",
-		peers:           []string{fmt.Sprintf("1=%s", raftAddr)},
-		listen:          fmt.Sprintf("0.0.0.0:%d", raftPort),
-		raftAddress:     raftAddr,
-		shardID:         1,
-		replicaID:       1,
-		deploymentID:    1,
-		adminPort:       adminPort,
-		grpcPort:        grpcPort,
-		authEnabled:     false,
-		enableREST:      true,
-		enableGRPC:      true,
-		sealConfig: qrdbconfig.SealConfig{
-			Enabled:  true,
-			Strategy: "", // default: passphrase/software
-		},
-		// Include a volume pool so the sealSub+volumePool interaction path
-		// (lines 897-902) is exercised during sealed-window boot.
-		storageConfig: qrdbconfig.StorageConfig{
-			VolumePools: []qrdbconfig.VolumePoolConfig{
-				{Name: "default", Path: filepath.Join(dir, "vol1")},
-			},
-		},
-		host: testBindHost,
-	}
-	reserveNoisePort(t, f)
-
-	done := make(chan error, 1)
-	go func() {
-		done <- runStart(f)
-	}()
-
 	// The seal subsystem boots, the sealed-window listener comes up, then
 	// once the barrier is unsealed (or shut down) the daemon proceeds.
-	// Send SIGTERM while the daemon is in the sealed-window wait phase so
-	// that awaitUnseal returns errAwaitUnsealCanceled (clean exit).
-	time.Sleep(2 * time.Second)
+	// startDaemon returns once the sealed window completes a TLS handshake
+	// against this test's own CA: a TCP connection is accepted before the
+	// server behind it exists, and by any process that holds the port.
+	done := startDaemon(t, func(p daemonPorts) daemonLaunch {
+		dir := t.TempDir()
+		bundle := writeTLSFixtures(t, dir)
+		// The pool's directory must exist: a pool that cannot open ends the
+		// start before the sealed window.
+		poolDir := filepath.Join(dir, "vol1")
+		require.NoError(t, os.Mkdir(poolDir, 0o700))
 
-	if killErr := syscall.Kill(os.Getpid(), syscall.SIGTERM); killErr != nil {
-		t.Fatalf("Kill(SIGTERM) error = %v", killErr)
-	}
-
-	select {
-	case runErr := <-done:
-		if runErr != nil {
-			t.Logf("runStart returned (acceptable): %v", runErr)
+		f := fullStartFlags(dir, p)
+		f.smType = "memory"
+		f.sealConfig = qrdbconfig.SealConfig{
+			Enabled:  true,
+			Strategy: "", // default: passphrase/software
 		}
-	case <-time.After(20 * time.Second):
-		t.Fatal("runStart did not return within timeout after SIGTERM")
-	}
+		// Include a volume pool so the sealSub+volumePool interaction path
+		// is exercised during sealed-window boot.
+		f.storageConfig = qrdbconfig.StorageConfig{
+			VolumePools: []qrdbconfig.VolumePoolConfig{
+				{Name: "default", Path: poolDir},
+			},
+		}
+		return runStartLaunch(t, f, sealedWindowServing(caPool(t, bundle), p.admin))
+	})
+
+	// The daemon now waits for the unseal, so SIGTERM makes awaitUnseal return
+	// errAwaitUnsealCanceled (clean exit).
+	require.NoError(t, signalUntilReturn(t, done, syscall.SIGTERM),
+		"a daemon signalled in the sealed window exits cleanly")
 	resetSignalHandlers(syscall.SIGINT, syscall.SIGTERM)
 }
 

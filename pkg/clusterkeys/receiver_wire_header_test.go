@@ -34,7 +34,7 @@ func (b *readCountingBody) Read([]byte) (int, error) { b.reads++; return 0, io.E
 func (b *readCountingBody) Close() error             { return nil }
 
 // TestHandler_WireHeaderUnspokenRefusedBeforeBody proves SPEC row
-// rolling-upgrades clause (2) on the key-delivery channel (ruling 1888): a
+// rolling-upgrades clause (2) on the key-delivery channel: a
 // delivery whose request header names no key-delivery wire version this node
 // speaks, or none, is refused by the real handler with 426 naming this
 // node's versions and release, without one read of the envelope body, even

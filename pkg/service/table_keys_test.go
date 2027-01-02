@@ -190,10 +190,9 @@ func TestDecodeTableGeneration_AbsentIsZero(t *testing.T) {
 }
 
 // singleKeyKV is a KVServicer double that implements only Get (backed by an
-// in-memory map), embedding the nil interface for every other method --
-// following the same "embed nil, implement only what's used" convention as
-// ddl_harness_test.go's memBatch. TableGeneration's only KVServicer call is
-// Get, so this is sufficient without pulling in a full KVServicer fake.
+// in-memory map), embedding the nil interface for every other method.
+// TableGeneration's only KVServicer call is Get, so this is sufficient
+// without pulling in a full KVServicer fake.
 type singleKeyKV struct {
 	KVServicer
 	data map[string][]byte

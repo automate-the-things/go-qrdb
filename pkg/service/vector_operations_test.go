@@ -1545,7 +1545,7 @@ func TestVecClosedState_AllOperationsReturnProperError(t *testing.T) {
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// vector_restart_test.go pins the restart and snapshot-install acceptance
+// The two restart tests below pin the restart and snapshot-install acceptance
 // criteria for Lane 1B (docs/vectors/engineering.md, "Target: acceptance
 // tests (lane 1B)", items 1 and 2): vectors stay searchable after a restart,
 // and the namespace's own configured distance metric -- not a hardcoded one

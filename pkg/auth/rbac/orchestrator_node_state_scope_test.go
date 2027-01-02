@@ -25,17 +25,15 @@ import (
 // ---------------------------------------------------------------------------
 // orchestrator:health / orchestrator:status — node state, not tenant material
 //
-// These two describe the DAEMON'S OWN orchestrator. They were bulk-registered
-// ScopeTenantOnly with the rest of the broker data-plane family, which denied
-// them to the system tenant STRUCTURALLY: the scope check runs after the grant
-// check, so no role — not admin, not owner — could satisfy it, and the
-// operator persona was the single persona that could not see whether the node
-// it runs was alive (go-qrdb#183, owner-ruled 2026-09-02).
+// These two describe the DAEMON'S OWN orchestrator. ScopeTenantOnly, the scope of
+// the rest of the broker data-plane family, would deny them to the system tenant
+// STRUCTURALLY: the scope check runs after the grant check, so no role — not
+// admin, not owner — could satisfy it, and the operator could not see whether
+// the node it runs is alive.
 //
 // The permission-package tests pin the SCOPE. These pin the AUTHORIZATION
-// OUTCOME, which is what was actually measured as broken: a 403 on
-// GET /api/v1/orchestrator/health for the built-in admin over mTLS in tenant
-// `system` with roles admin+owner.
+// OUTCOME: the built-in admin in tenant `system` is admitted, not answered with
+// a 403 on GET /api/v1/orchestrator/health.
 // ---------------------------------------------------------------------------
 
 // nodeStateVerbs is the pair under test, as (resource, action).
@@ -47,8 +45,7 @@ var nodeStateVerbs = []struct {
 	{permission.OrchestratorHealth, "orchestrator", "health"},
 }
 
-// The platform operator can now read the node's own orchestrator state. This
-// is the exact call that returned 403 in the measurement on go-qrdb#183.
+// The platform operator can read the node's own orchestrator state.
 func TestAuthorize_NodeState_SystemAdmin_CanReadOrchestratorState(t *testing.T) {
 	for _, v := range nodeStateVerbs {
 		t.Run(string(v.perm), func(t *testing.T) {
@@ -71,9 +68,9 @@ func TestAuthorize_NodeState_SystemAdmin_CanReadOrchestratorState(t *testing.T) 
 	}
 }
 
-// ScopeSelf, not ScopeCross: the system-tenant rule lifts these across
-// tenants for a SYSTEM member, which is the property that unblocks the
-// operator without widening anything for a tenant-local principal.
+// ScopeSelf, not ScopeCross: a system member reads its own node's state, and
+// nothing is widened, not for it in another tenant's context and not for a
+// tenant-local principal.
 func TestAuthorize_NodeState_SystemAdmin_LiftsAcrossTenants(t *testing.T) {
 	for _, v := range nodeStateVerbs {
 		t.Run(string(v.perm), func(t *testing.T) {
@@ -88,12 +85,9 @@ func TestAuthorize_NodeState_SystemAdmin_LiftsAcrossTenants(t *testing.T) {
 				Roles:    []string{"admin-role"},
 			}
 
-			// Superseded (owner ruling, 2026-10-01): "the inSystem || arm ...
-			// is deleted under every policy" leaves no exception for
-			// orchestrator:health. #183's fix survives unaffected — it reads
-			// through on the operator's OWN tenant context
-			// (TestAuthorize_NodeState_SystemAdmin_CanReadOrchestratorState),
-			// which is the call pattern #183 actually measured. A request
+			// ScopeSelf has no exception for the system tenant. The operator
+			// reads orchestrator:health on its OWN tenant context
+			// (TestAuthorize_NodeState_SystemAdmin_CanReadOrchestratorState). A request
 			// whose ambient context names a DIFFERENT tenant than the
 			// caller's own is refused like any other ScopeSelf permission.
 			for _, target := range []string{"acme", "bob-corp"} {
@@ -163,10 +157,8 @@ func TestAuthorize_NodeState_WithoutTheGrant_IsStillDenied(t *testing.T) {
 	}
 }
 
-// The REST of the family is untouched. go-qrdb#183 made no claim about the
-// verbs that act on tenant-owned sessions, jobs, tasks and artifacts, and a
-// wider re-scoping was offered to the owner and declined — so the system
-// tenant must STILL be denied those.
+// The REST of the family acts on tenant-owned sessions, jobs, tasks and
+// artifacts, not on the node's own state, so the system tenant is denied it.
 func TestAuthorize_NodeState_RestOfFamilyStillDeniedToSystemTenant(t *testing.T) {
 	neighbours := []struct {
 		perm     permission.Permission
@@ -196,8 +188,8 @@ func TestAuthorize_NodeState_RestOfFamilyStillDeniedToSystemTenant(t *testing.T)
 
 			err := authz.Authorize(ctxFor(tenantid.System), identity, v.resource, v.action)
 			if err == nil {
-				t.Fatalf("%q must remain denied to the system tenant: the #183 fix "+
-					"is scoped to health and status only", v.perm)
+				t.Fatalf("%q must remain denied to the system tenant: only "+
+					"the node's own state is open to it", v.perm)
 			}
 			var denied *PermissionDeniedError
 			if !errors.As(err, &denied) {

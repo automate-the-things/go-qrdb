@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
@@ -38,104 +39,91 @@ func sizeKeys(n int) []*kv.KeyValue {
 	return keys
 }
 
-// waitForWalks waits until at least want walks have reached the store.
-func waitForWalks(t *testing.T, mu *sync.Mutex, started *int, want int) {
-	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		mu.Lock()
-		n := *started
-		mu.Unlock()
-		if n >= want {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("walks that reached the store = %d, want %d", n, want)
-		}
-		time.Sleep(time.Millisecond)
-	}
-}
-
 // TestStatus_SizeOneWalkInFlight checks that a caller cannot pile up walks
 // by asking for the size and giving up: however many callers probe a newer
 // revision and cancel while a walk runs, no second walk starts until it ends,
 // and then exactly one follow-up walk runs for every caller the first one
 // left behind.
 func TestStatus_SizeOneWalkInFlight(t *testing.T) {
-	var pinned []int64
-	rev := int64(5)
-	mock := keyspaceOf(sizeKeys(3), &rev, &pinned)
-	var mu sync.Mutex
-	started, inFlight, maxInFlight := 0, 0, 0
-	release := make(chan struct{})
-	read := mock.rangeFn
-	mock.currentRevisionFn = func(context.Context) (int64, error) {
+	synctest.Test(t, func(t *testing.T) {
+		var pinned []int64
+		rev := int64(5)
+		mock := keyspaceOf(sizeKeys(3), &rev, &pinned)
+		var mu sync.Mutex
+		started, inFlight, maxInFlight := 0, 0, 0
+		release := make(chan struct{})
+		letGo := sync.OnceFunc(func() { close(release) })
+		defer letGo() // a failed check leaves no walk blocked in the bubble
+		read := mock.rangeFn
+		mock.currentRevisionFn = func(context.Context) (int64, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			return rev, nil
+		}
+		mock.rangeFn = func(ctx context.Context, start, end []byte, opts ...service.RangeOption) ([]*kv.KeyValue, int64, int64, error) {
+			mu.Lock()
+			at := rev // the walk reads the store as it is when it starts
+			started++
+			inFlight++
+			maxInFlight = max(maxInFlight, inFlight)
+			first := started == 1
+			mu.Unlock()
+			if first {
+				<-release
+			}
+			kvs, count, _, err := read(ctx, start, end, opts...)
+			mu.Lock()
+			inFlight--
+			mu.Unlock()
+			return kvs, count, at, err
+		}
+		s := &maintenanceServer{mvccSvc: mock, adminSvc: statusNode(), shardID: 7}
+
+		gone, cancel := context.WithCancel(context.Background())
+		cancel()
+		for i := range 10 {
+			if _, _, err := s.databaseSize(gone); !errors.Is(err, context.Canceled) {
+				t.Fatalf("given-up caller %d: err = %v, want context.Canceled", i, err)
+			}
+			if i == 0 {
+				synctest.Wait() // the walk has read revision 5 and blocks
+			}
+			mu.Lock()
+			rev++ // a write lands between the calls
+			mu.Unlock()
+		}
+		synctest.Wait() // a wrongly started walk has reached the store by now
+		mu.Lock()
+		walks := started
+		mu.Unlock()
+		if walks != 1 {
+			t.Fatalf("walks started by 10 callers that gave up = %d, want 1", walks)
+		}
+
+		type answer struct {
+			size, at int64
+			err      error
+		}
+		got := make(chan answer, 1)
+		go func() {
+			size, at, err := s.databaseSize(context.Background())
+			got <- answer{size, at, err}
+		}()
+		letGo()
+		select {
+		case a := <-got:
+			if a.err != nil || a.size != 45 || a.at != 15 {
+				t.Errorf("databaseSize = %d, %d, %v, want 45, 15, nil", a.size, a.at, a.err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("the caller behind the first walk never answered")
+		}
 		mu.Lock()
 		defer mu.Unlock()
-		return rev, nil
-	}
-	mock.rangeFn = func(ctx context.Context, start, end []byte, opts ...service.RangeOption) ([]*kv.KeyValue, int64, int64, error) {
-		mu.Lock()
-		at := rev // the walk reads the store as it is when it starts
-		started++
-		inFlight++
-		maxInFlight = max(maxInFlight, inFlight)
-		first := started == 1
-		mu.Unlock()
-		if first {
-			<-release
+		if started != 2 || maxInFlight != 1 {
+			t.Errorf("walks started = %d, most in flight = %d, want 2 and 1", started, maxInFlight)
 		}
-		kvs, count, _, err := read(ctx, start, end, opts...)
-		mu.Lock()
-		inFlight--
-		mu.Unlock()
-		return kvs, count, at, err
-	}
-	s := &maintenanceServer{mvccSvc: mock, adminSvc: statusNode(), shardID: 7}
-
-	gone, cancel := context.WithCancel(context.Background())
-	cancel()
-	for i := range 10 {
-		if _, _, err := s.databaseSize(gone); !errors.Is(err, context.Canceled) {
-			t.Fatalf("given-up caller %d: err = %v, want context.Canceled", i, err)
-		}
-		if i == 0 {
-			waitForWalks(t, &mu, &started, 1) // the walk reads revision 5
-		}
-		mu.Lock()
-		rev++ // a write lands between the calls
-		mu.Unlock()
-	}
-	time.Sleep(20 * time.Millisecond) // room for a wrongly started walk to show
-	mu.Lock()
-	if started != 1 {
-		t.Fatalf("walks started by 10 callers that gave up = %d, want 1", started)
-	}
-	mu.Unlock()
-
-	type answer struct {
-		size, at int64
-		err      error
-	}
-	got := make(chan answer, 1)
-	go func() {
-		size, at, err := s.databaseSize(context.Background())
-		got <- answer{size, at, err}
-	}()
-	close(release)
-	select {
-	case a := <-got:
-		if a.err != nil || a.size != 45 || a.at != 15 {
-			t.Errorf("databaseSize = %d, %d, %v, want 45, 15, nil", a.size, a.at, a.err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("the caller behind the first walk never answered")
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if started != 2 || maxInFlight != 1 {
-		t.Errorf("walks started = %d, most in flight = %d, want 2 and 1", started, maxInFlight)
-	}
+	})
 }
 
 // TestStatus_SizeConcurrentCallersShareOneFollowUp proves the P1 of #2341:
@@ -143,82 +131,88 @@ func TestStatus_SizeOneWalkInFlight(t *testing.T) {
 // start no walk of their own; they wait for it and then share the one walk
 // that follows it, so no more than one walk is ever in flight.
 func TestStatus_SizeConcurrentCallersShareOneFollowUp(t *testing.T) {
-	var pinned []int64
-	rev := int64(5)
-	mock := keyspaceOf(sizeKeys(3), &rev, &pinned)
-	var mu sync.Mutex
-	started, inFlight, maxInFlight, probes := 0, 0, 0, 0
-	release := make(chan struct{})
-	read := mock.rangeFn
-	mock.currentRevisionFn = func(context.Context) (int64, error) {
+	synctest.Test(t, func(t *testing.T) {
+		var pinned []int64
+		rev := int64(5)
+		mock := keyspaceOf(sizeKeys(3), &rev, &pinned)
+		var mu sync.Mutex
+		started, inFlight, maxInFlight, probes := 0, 0, 0, 0
+		release := make(chan struct{})
+		letGo := sync.OnceFunc(func() { close(release) })
+		defer letGo() // a failed check leaves no walk blocked in the bubble
+		read := mock.rangeFn
+		mock.currentRevisionFn = func(context.Context) (int64, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			probes++
+			return rev, nil
+		}
+		mock.rangeFn = func(ctx context.Context, start, end []byte, opts ...service.RangeOption) ([]*kv.KeyValue, int64, int64, error) {
+			mu.Lock()
+			at := rev
+			started++
+			inFlight++
+			maxInFlight = max(maxInFlight, inFlight)
+			first := started == 1
+			mu.Unlock()
+			if first {
+				<-release
+			}
+			kvs, count, _, err := read(ctx, start, end, opts...)
+			mu.Lock()
+			inFlight--
+			mu.Unlock()
+			return kvs, count, at, err
+		}
+		s := &maintenanceServer{mvccSvc: mock, adminSvc: statusNode(), shardID: 7}
+
+		type answer struct {
+			at  int64
+			err error
+		}
+		const callers = 16
+		got := make(chan answer, callers+1)
+		ask := func() {
+			_, at, err := s.databaseSize(context.Background())
+			got <- answer{at, err}
+		}
+		go ask()
+		synctest.Wait() // the first walk has reached the store and blocks
+		mu.Lock()
+		walks := started
+		rev++ // a write lands while the first walk is in flight
+		probes = 0
+		mu.Unlock()
+		if walks != 1 {
+			t.Fatalf("walks that reached the store = %d, want 1", walks)
+		}
+		for range callers {
+			go ask()
+		}
+		synctest.Wait() // every caller has probed and waits on the first walk
+		mu.Lock()
+		asked := probes
+		mu.Unlock()
+		if asked != callers {
+			t.Fatalf("callers that probed the revision = %d, want %d", asked, callers)
+		}
+		letGo()
+		for i := range callers + 1 {
+			select {
+			case a := <-got:
+				if a.err != nil {
+					t.Fatalf("caller %d: err = %v", i, a.err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatalf("caller %d never answered", i)
+			}
+		}
 		mu.Lock()
 		defer mu.Unlock()
-		probes++
-		return rev, nil
-	}
-	mock.rangeFn = func(ctx context.Context, start, end []byte, opts ...service.RangeOption) ([]*kv.KeyValue, int64, int64, error) {
-		mu.Lock()
-		at := rev
-		started++
-		inFlight++
-		maxInFlight = max(maxInFlight, inFlight)
-		first := started == 1
-		mu.Unlock()
-		if first {
-			<-release
+		if started > 2 || maxInFlight != 1 {
+			t.Errorf("%d concurrent callers: walks started = %d, most in flight = %d, want at most 2 and 1", callers, started, maxInFlight)
 		}
-		kvs, count, _, err := read(ctx, start, end, opts...)
-		mu.Lock()
-		inFlight--
-		mu.Unlock()
-		return kvs, count, at, err
-	}
-	s := &maintenanceServer{mvccSvc: mock, adminSvc: statusNode(), shardID: 7}
-
-	type answer struct {
-		at  int64
-		err error
-	}
-	const callers = 16
-	got := make(chan answer, callers+1)
-	ask := func() {
-		_, at, err := s.databaseSize(context.Background())
-		got <- answer{at, err}
-	}
-	go ask()
-	waitForWalks(t, &mu, &started, 1)
-	mu.Lock()
-	rev++ // a write lands while the first walk is in flight
-	probes = 0
-	mu.Unlock()
-	for range callers {
-		go ask()
-	}
-	for {
-		mu.Lock()
-		asked := probes == callers
-		mu.Unlock()
-		if asked {
-			break
-		}
-		time.Sleep(time.Millisecond)
-	}
-	close(release)
-	for i := range callers + 1 {
-		select {
-		case a := <-got:
-			if a.err != nil {
-				t.Fatalf("caller %d: err = %v", i, a.err)
-			}
-		case <-time.After(5 * time.Second):
-			t.Fatalf("caller %d never answered", i)
-		}
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if started > 2 || maxInFlight != 1 {
-		t.Errorf("%d concurrent callers: walks started = %d, most in flight = %d, want at most 2 and 1", callers, started, maxInFlight)
-	}
+	})
 }
 
 // TestStatus_SizeWalkEndsWithTheServer checks that the size walk runs on the
@@ -310,40 +304,38 @@ func TestStatus_SizeReadErrors(t *testing.T) {
 // the walk runs returns its context's error, and that the walk still
 // finishes and caches its size for the next caller.
 func TestStatus_SizeCallerGivesUp(t *testing.T) {
-	var pinned []int64
-	rev := int64(4)
-	n := 3
-	mock := keyspaceOf(sizeKeys(n), &rev, &pinned)
-	release := make(chan struct{})
-	pages := mock.rangeFn
-	mock.rangeFn = func(ctx context.Context, start, end []byte, opts ...service.RangeOption) ([]*kv.KeyValue, int64, int64, error) {
-		<-release
-		return pages(ctx, start, end, opts...)
-	}
-	s := &maintenanceServer{mvccSvc: mock, adminSvc: statusNode(), shardID: 7}
+	synctest.Test(t, func(t *testing.T) {
+		var pinned []int64
+		rev := int64(4)
+		n := 3
+		mock := keyspaceOf(sizeKeys(n), &rev, &pinned)
+		release := make(chan struct{})
+		letGo := sync.OnceFunc(func() { close(release) })
+		defer letGo() // a failed check leaves no walk blocked in the bubble
+		pages := mock.rangeFn
+		mock.rangeFn = func(ctx context.Context, start, end []byte, opts ...service.RangeOption) ([]*kv.KeyValue, int64, int64, error) {
+			<-release
+			return pages(ctx, start, end, opts...)
+		}
+		s := &maintenanceServer{mvccSvc: mock, adminSvc: statusNode(), shardID: 7}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	if _, _, err := s.databaseSize(ctx); !errors.Is(err, context.Canceled) {
-		t.Fatalf("databaseSize with an ended context: err = %v, want context.Canceled", err)
-	}
-	close(release)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if _, _, err := s.databaseSize(ctx); !errors.Is(err, context.Canceled) {
+			t.Fatalf("databaseSize with an ended context: err = %v, want context.Canceled", err)
+		}
+		letGo()
 
-	deadline := time.Now().Add(5 * time.Second)
-	for {
+		synctest.Wait() // the walk has ended
 		s.sizeMu.Lock()
 		cached := s.sizeRev
 		s.sizeMu.Unlock()
-		if cached == 4 {
-			break
-		}
-		if time.Now().After(deadline) {
+		if cached != 4 {
 			t.Fatalf("walk did not cache revision 4 (sizeRev %d)", cached)
 		}
-		time.Sleep(time.Millisecond)
-	}
-	size, at, err := s.databaseSize(context.Background())
-	if err != nil || size != int64(n*15) || at != 4 {
-		t.Errorf("databaseSize = %d, %d, %v, want %d, 4, nil", size, at, err, n*15)
-	}
+		size, at, err := s.databaseSize(context.Background())
+		if err != nil || size != int64(n*15) || at != 4 {
+			t.Errorf("databaseSize = %d, %d, %v, want %d, 4, nil", size, at, err, n*15)
+		}
+	})
 }

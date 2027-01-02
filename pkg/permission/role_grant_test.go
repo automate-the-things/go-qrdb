@@ -116,8 +116,8 @@ func TestHasRoleGrant_UnregisteredPermission(t *testing.T) {
 // contributor — from this package or, via the sdk/go re-export, from a
 // higher layer.
 //
-// The set deliberately reaches past the keys:* family that the guard used to
-// be limited to: piv:use is hardware-token key use declared DutyCryptoUse,
+// The set deliberately reaches past the keys:* family of the
+// guard: piv:use is hardware-token key use declared DutyCryptoUse,
 // keys:derive is key agreement / KDF, and "attestation:attest" is the shape of
 // a permission a higher layer contributes (go-quicbaas's, which extends a PCR
 // on the host TPM and asks it for a signed quote) — caught by the
@@ -306,8 +306,8 @@ func TestRegisterRoleGrant_NonSORoleAllowsCryptoOps(t *testing.T) {
 	}
 }
 
-// TestRegisterRoleGrant_LateRegistrationVisibleImmediately proves the
-// ordering-hazard fix: RolePermissions is evaluated against the live
+// TestRegisterRoleGrant_LateRegistrationVisibleImmediately proves that
+// registration order does not matter: RolePermissions is evaluated against the live
 // registry on every call rather than a value memoized at package-init
 // time. A permission registered well after every package init() has run —
 // this test itself executes after all init()s, simulating a higher-layer
@@ -369,9 +369,8 @@ func TestResetRoleGrantRegistryForTesting_ClearsAll(t *testing.T) {
 	}
 }
 
-// tenantAgentGolden is the tenant-agent grant set of row #1877 slice 1
-// (docs/plans/1877.md): read the tenant's users, roles, permissions and
-// audit, and read and write its data; slice 3 (ruling 1876, item 436) adds
+// tenantAgentGolden is the tenant-agent grant set: read the tenant's
+// users, roles, permissions and audit, read and write its data, and
 // roles:assign and roles:unassign, bounded to custom roles in pkg/role and
 // pkg/auth/middleware. A change to the set changes this list.
 var tenantAgentGolden = []Permission{
@@ -466,13 +465,13 @@ func TestTenantAgentGrants_RoleWritesOnlyAssignAndUnassign(t *testing.T) {
 	}
 	for _, p := range []Permission{RolesAssign, RolesUnassign} {
 		if !HasRoleGrant(RoleTenantAgent, p) {
-			t.Errorf("tenant-agent lacks %q (slice 3, ruling 1876 item 436)", p)
+			t.Errorf("tenant-agent lacks %q, which it needs to assign and remove custom roles", p)
 		}
 	}
 }
 
 // TestTenantAgentGrants_HoldNoneOfTheRefusedPermissions pins the DO NOT
-// GRANT list of ruling 1873 item 464: schema, compaction, restore,
+// GRANT list of the tenant-agent: schema, compaction, restore,
 // time-series retention and series deletion, secrets, credentials, audit
 // deletion and the broker data-plane families. The ScopeCross, tenant-only,
 // seal, barrier, admin, tenants, ceremony and keys families are pinned by
@@ -493,7 +492,7 @@ func TestTenantAgentGrants_HoldNoneOfTheRefusedPermissions(t *testing.T) {
 	}
 	for _, p := range refused {
 		if HasRoleGrant(RoleTenantAgent, p) {
-			t.Errorf("tenant-agent holds refused %q (ruling 1873 item 464)", p)
+			t.Errorf("tenant-agent holds refused %q", p)
 		}
 	}
 	brokerFamilies := []string{
@@ -517,23 +516,22 @@ func TestTenantAgentGrants_SubsetOfAdminOperatorOrAuditor(t *testing.T) {
 	}
 }
 
-// heldByAdminOperatorOrAuditor is the tenant-agent safety rule (owner
-// ruling 1888, QR-10b): the agent may hold nothing the tenant's Admin,
+// heldByAdminOperatorOrAuditor is the tenant-agent safety rule: the agent may hold nothing the tenant's Admin,
 // Operator or Auditor lacks.
 func heldByAdminOperatorOrAuditor(p Permission) bool {
 	return HasRoleGrant(RoleAdmin, p) || HasRoleGrant(RoleOperator, p) || HasRoleGrant(RoleAuditor, p)
 }
 
-// TestTenantAgentGrants_QR10b: the agent holds the four time-series calls
-// and the audit stream of ruling 1873 item 464; the Operator holds the four
+// TestTenantAgentGrants_TimeSeriesAndAuditStream: the agent holds the four time-series calls
+// and the audit stream; the Operator holds the four
 // time-series calls, and the Auditor the audit stream, so each passes the
-// safety rule (owner ruling 1888, QR-10b). A grant none of Admin, Operator
+// safety rule. A grant none of Admin, Operator
 // or Auditor holds is still refused by the rule.
-func TestTenantAgentGrants_QR10b(t *testing.T) {
+func TestTenantAgentGrants_TimeSeriesAndAuditStream(t *testing.T) {
 	ts := []Permission{TSWritePoint, TSRichQuery, TSGetRetention, TSListMetrics}
 	for _, p := range append(append([]Permission(nil), ts...), AuditStream) {
 		if !HasRoleGrant(RoleTenantAgent, p) {
-			t.Errorf("tenant-agent lacks %q (ruling 1888, QR-10b)", p)
+			t.Errorf("tenant-agent lacks %q", p)
 		}
 		if !heldByAdminOperatorOrAuditor(p) {
 			t.Errorf("%q is held by none of Admin, Operator or Auditor", p)
@@ -541,7 +539,7 @@ func TestTenantAgentGrants_QR10b(t *testing.T) {
 	}
 	for _, p := range ts {
 		if !HasRoleGrant(RoleOperator, p) {
-			t.Errorf("Operator lacks %q (ruling 1888, QR-10b)", p)
+			t.Errorf("Operator lacks %q", p)
 		}
 	}
 	if !HasRoleGrant(RoleAuditor, AuditStream) {

@@ -359,8 +359,9 @@ func TestHandleVolumePoolByName_ListTenantsErrors(t *testing.T) {
 }
 
 // TestHandleVolumePoolMoves drives the three move verbs: start answers
-// 202 with the journal, get and cancel answer it, Q9's refusal answers 409
-// and a tenant with no move answers 404, through the shared mapper.
+// 202 with the journal, get and cancel answer it, the refusal to move an
+// encrypted tenant to an unencrypted pool answers 409 and a tenant with no
+// move answers 404, through the shared mapper.
 func TestHandleVolumePoolMoves(t *testing.T) {
 	move := &volume.Move{TenantID: "t1", FromPool: "a", ToPool: "b", State: "copying", StepNode: "n1"}
 	var gotReq volume.MoveTenantRequest
@@ -401,8 +402,8 @@ func TestHandleVolumePoolMoves(t *testing.T) {
 		t.Fatalf("move body %s answers encryptionDropped for a move that drops nothing", rr.Body.String())
 	}
 
-	// Ruling 1234: the optional body carries the operator's flag, and the
-	// drop is answered.
+	// The optional body carries the operator's flag, and the answer says that
+	// encryption was dropped.
 	req = volumePoolRequest(http.MethodPost, "/v1/volume-pools/plain/tenants/t1/move", "plain", `{"allowUnencryptedDestination": true}`)
 	req.SetPathValue("tenant", "t1")
 	rr = httptest.NewRecorder()
@@ -430,7 +431,7 @@ func TestHandleVolumePoolMoves(t *testing.T) {
 	rr = httptest.NewRecorder()
 	srv.handleVolumePoolMoveTenant(rr, req)
 	if rr.Code != http.StatusConflict && rr.Code != http.StatusPreconditionFailed {
-		t.Fatalf("Q9 refusal: status = %d, want the FailedPrecondition class", rr.Code)
+		t.Fatalf("unencrypted destination: status = %d, want the FailedPrecondition class", rr.Code)
 	}
 
 	req = httptest.NewRequest(http.MethodGet, "/v1/tenants/t1/volume-move", nil)

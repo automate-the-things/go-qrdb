@@ -24,7 +24,7 @@ import (
 // TestApplyConfigToFlags_AllowDegradedVolumeBoot: the config file's
 // storage.allow_degraded_volume_boot sets the flag when the command line
 // did not, and an explicit --allow-degraded-volume-boot on the command
-// line wins over the config file (owner ruling 2026-10-06).
+// line wins over the config file.
 func TestApplyConfigToFlags_AllowDegradedVolumeBoot(t *testing.T) {
 	cmd, f := newStartCmdWithFlags()
 	if f.allowDegradedVolumeBoot || f.storageConfig.AllowDegradedVolumeBoot {

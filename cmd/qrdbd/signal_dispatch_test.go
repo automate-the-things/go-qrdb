@@ -91,6 +91,9 @@ func TestStopDaemon_NoSignalOutlivesTheDaemon(t *testing.T) {
 	go func() {
 		<-ctx.Done()
 		stop()
+		// The linger is the scenario: it spans a retry sent after stop.
+		// Waiting for that signal here instead would drain the very delivery
+		// the assertion below looks for.
 		time.Sleep(2 * signalRetryInterval)
 		done <- nil
 	}()

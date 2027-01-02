@@ -26,7 +26,7 @@ import (
 // TestTenantStatus_ProvisioningRefusedByAuth: a tenant whose create has
 // committed but whose first admin is not bound yet is StatusProvisioning,
 // and every principal of it is refused with *TenantNotActiveError naming
-// that status (ruling 1876, item 436, Q3 b). The refusal is observed from
+// that status. The refusal is observed from
 // inside the binder, the real commit-to-bind window; once CreateTenant has
 // returned, the binder's success has activated the tenant and the same
 // credential is admitted.

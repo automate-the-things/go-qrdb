@@ -233,6 +233,36 @@ func startDaemon(t *testing.T, launch func(p daemonPorts) daemonLaunch) <-chan e
 	return started
 }
 
+// requireAdminBindFails runs the daemon that flags describes, whose admin port
+// the test holds, and requires that it ends on the bind of that port. Any
+// other error fails the test: it means the start ended before it reached the
+// server. A raft or Noise port lost to another process is such an error, and
+// is retried on a fresh draw.
+func requireAdminBindFails(t *testing.T, adminPort int, flags func(p daemonPorts) *startFlags) {
+	t.Helper()
+	var bindErr *ServerSocketBindError
+	err := retryLostPorts(lostPortAttempts, drawDaemonPorts, func(p daemonPorts) error {
+		runErr := runStart(flags(p))
+		if errors.As(runErr, &bindErr) {
+			return nil
+		}
+		return runErr
+	})
+	if err != nil {
+		t.Fatalf("runStart must fail on the admin server's bind and on nothing before it: %v", err)
+	}
+	if bindErr == nil {
+		t.Fatal("runStart returned no error with its admin port occupied")
+	}
+	_, port, err := net.SplitHostPort(bindErr.Addr)
+	if err != nil {
+		t.Fatalf("bind address %q: %v", bindErr.Addr, err)
+	}
+	if bindErr.Protocol != "rest" || port != strconv.Itoa(adminPort) || !lostPort(bindErr) {
+		t.Fatalf("runStart failed with %v, want the rest bind of occupied port %d", bindErr, adminPort)
+	}
+}
+
 // occupiedTCP holds a loopback TCP port for the rest of the test and returns
 // its number, so a bind of that number collides deterministically.
 func occupiedTCP(t *testing.T) int {

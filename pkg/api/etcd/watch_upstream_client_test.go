@@ -150,7 +150,8 @@ func TestEtcdClient_RequireLeaderLeaderLoss(t *testing.T) {
 // response of the second watch lands between the first's fragments, where
 // the client would drop it.
 func TestEtcdClient_FragmentsReassembleBesideAnotherWatch(t *testing.T) {
-	a, b := newMockWatcher(1, 4), newMockWatcher(2, 4)
+	// a is unbuffered: a send completes when a's forwarder takes the response.
+	a, b := newMockWatcher(1, 0), newMockWatcher(2, 4)
 	srv := &watchServer{watchSvc: sequencedWatchServicer(a, b), mvccSvc: revisionMVCC(6), clusterID: 1, memberID: 2}
 	w := etcdWatcher(t, srv)
 	chA := openWatch(t, w, "a", clientv3.WithFragment(), clientv3.WithCreatedNotify())
@@ -162,20 +163,30 @@ func TestEtcdClient_FragmentsReassembleBesideAnotherWatch(t *testing.T) {
 		t.Fatalf("watch b: first response = %+v, want the created notification", created)
 	}
 
-	a.events <- watch.WatchResponse{Revision: 5, Events: []*watch.Event{putEvent("a1", 5)}, Fragment: true}
-	// Let a's first fragment reach its forwarder before b's event is sent.
-	time.Sleep(50 * time.Millisecond)
+	sendA := func(what string, resp watch.WatchResponse) {
+		t.Helper()
+		select {
+		case a.events <- resp:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("a's forwarder did not take %s within 5s", what)
+		}
+	}
+	sendA("the first fragment", watch.WatchResponse{Revision: 5, Events: []*watch.Event{putEvent("a1", 5)}, Fragment: true})
+	// The forwarder ignores a Created response, and takes this one only after
+	// it is done with the fragment: whatever it does with the fragment has
+	// happened before b's event is sent.
+	sendA("the response after it", watch.WatchResponse{Created: true})
 	b.events <- watch.WatchResponse{Revision: 6, Events: []*watch.Event{putEvent("b", 6)}}
-	time.Sleep(50 * time.Millisecond)
-	a.events <- watch.WatchResponse{Revision: 5, Events: []*watch.Event{putEvent("a2", 5)}}
+	// b's event reaches the client while a's revision is still incomplete.
+	respB, ok := nextResponse(t, chB)
+	if !ok || len(respB.Events) != 1 || string(respB.Events[0].Kv.Key) != "b" {
+		t.Fatalf("watch b: response = %+v (open %v), want its event b", respB, ok)
+	}
+	sendA("the last fragment", watch.WatchResponse{Revision: 5, Events: []*watch.Event{putEvent("a2", 5)}})
 
 	respA, ok := nextResponse(t, chA)
 	if !ok || len(respA.Events) != 2 || string(respA.Events[0].Kv.Key) != "a1" || string(respA.Events[1].Kv.Key) != "a2" {
 		t.Fatalf("watch a: response = %+v (open %v), want revision 5 reassembled as a1, a2", respA, ok)
-	}
-	respB, ok := nextResponse(t, chB)
-	if !ok || len(respB.Events) != 1 || string(respB.Events[0].Kv.Key) != "b" {
-		t.Fatalf("watch b: response = %+v (open %v), want its event b", respB, ok)
 	}
 }
 

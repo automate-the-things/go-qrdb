@@ -26,7 +26,7 @@ func TestClusterJoinToken_IsCrossScope(t *testing.T) {
 
 // TestClusterJoinToken_IsPlatformOnly pins that cluster:join_token is granted
 // to exactly the platform-admin role among the built-ins: the cluster ADMIN
-// role (owner ruling, 2026-10-06) by a registered grant, and Owner through
+// role by a registered grant, and Owner through
 // permission.All() rather than a role grant. No other built-in role --
 // Security Officer, Operator, User or Auditor -- carries it by default. The
 // grant is still platform-only in effect: ScopeCross admits only a

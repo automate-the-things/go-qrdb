@@ -260,7 +260,7 @@ func TestNewVectorService_LoadNamespacesError(t *testing.T) {
 func TestWithRaftNode_Option(t *testing.T) {
 	storage := newVecMockStorage()
 	logger := newVecTestLogger()
-	// reuse existing mockRaftNode from qrdb_test.go
+	// reuse existing mockRaftNode from mock_raft_node_test.go
 	raftNode := &mockRaftNode{}
 
 	svc, err := NewVectorService(storage, logger, WithRaftNode(raftNode))
@@ -1792,8 +1792,7 @@ func TestValidateBatchDimensions_RefusesNilEntry(t *testing.T) {
 
 // newCoverageVecSvc builds a vector service over a vecMockStorage that
 // reports one system-tenant namespace, or none when namespace is empty.
-// Untagged, because callers in the qrdb_vector build and in every build
-// (vector_close_test.go) use it.
+// Untagged, because untagged tests call it as well as qrdb_vector ones.
 func newCoverageVecSvc(t *testing.T, namespace string, dimension uint32, storageBytes int64) (*vectorService, *vecMockStorage) {
 	t.Helper()
 	storage := newVecMockStorage()

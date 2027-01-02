@@ -85,7 +85,7 @@ func TestRAGRoutes_MatchAPISpec(t *testing.T) {
 	}
 
 	assert.False(t, s.router.Match(chi.NewRouteContext(), http.MethodDelete, "/v1/rag/documents/doc1"),
-		"delete is POST /v1/rag/documents/delete only (ruling 1888, QR-12a (a))")
+		"delete is POST /v1/rag/documents/delete only")
 	assert.False(t, s.router.Match(chi.NewRouteContext(), http.MethodDelete, "/v1/rag/documents/delete"))
 }
 

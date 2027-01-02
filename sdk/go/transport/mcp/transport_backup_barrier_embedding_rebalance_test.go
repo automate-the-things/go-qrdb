@@ -25,10 +25,13 @@ package mcp
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
 	mcpapi "github.com/jeremyhahn/go-qrdb/pkg/api/mcp"
+	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
@@ -45,6 +48,9 @@ type minimalBackupSvc struct {
 	deleteErr  error
 	restoreErr error
 	verifyErr  error
+
+	created  service.BackupOptions  // options of the last CreateBackup
+	restored service.RestoreOptions // options of the last RestoreBackup
 }
 
 var _ service.BackupServicer = (*minimalBackupSvc)(nil)
@@ -52,6 +58,7 @@ var _ service.BackupServicer = (*minimalBackupSvc)(nil)
 func newMinimalBackupSvc() *minimalBackupSvc { return &minimalBackupSvc{} }
 
 func (m *minimalBackupSvc) CreateBackup(_ context.Context, opts service.BackupOptions) (*service.BackupInfo, error) {
+	m.created = opts
 	if m.createErr != nil {
 		return nil, m.createErr
 	}
@@ -84,7 +91,8 @@ func (m *minimalBackupSvc) DeleteBackup(_ context.Context, _ string) error {
 	return m.deleteErr
 }
 
-func (m *minimalBackupSvc) RestoreBackup(_ context.Context, _ service.RestoreOptions) (*service.RestoreResult, error) {
+func (m *minimalBackupSvc) RestoreBackup(_ context.Context, opts service.RestoreOptions) (*service.RestoreResult, error) {
+	m.restored = opts
 	if m.restoreErr != nil {
 		return nil, m.restoreErr
 	}
@@ -104,6 +112,9 @@ type minimalRebalanceSvc struct {
 	createPlanErr      error
 	executeErr         error
 	imbalanceReportErr error
+
+	planned  *service.RebalancePlanOptions // options of the last CreateRebalancePlan
+	executed *service.RebalancePlanResult  // plan of the last ExecuteRebalance
 }
 
 var _ service.RebalanceServicer = (*minimalRebalanceSvc)(nil)
@@ -117,7 +128,8 @@ func (m *minimalRebalanceSvc) GetShardStats(_ context.Context, shardID uint64) (
 	return &service.ShardStats{ShardID: shardID, KeyCount: 100, ByteCount: 2048, LeaderID: 1, ReplicaCount: 3}, nil
 }
 
-func (m *minimalRebalanceSvc) CreateRebalancePlan(_ context.Context, _ *service.RebalancePlanOptions) (*service.RebalancePlanResult, error) {
+func (m *minimalRebalanceSvc) CreateRebalancePlan(_ context.Context, opts *service.RebalancePlanOptions) (*service.RebalancePlanResult, error) {
+	m.planned = opts
 	if m.createPlanErr != nil {
 		return nil, m.createPlanErr
 	}
@@ -126,7 +138,8 @@ func (m *minimalRebalanceSvc) CreateRebalancePlan(_ context.Context, _ *service.
 	}, nil
 }
 
-func (m *minimalRebalanceSvc) ExecuteRebalance(_ context.Context, _ *service.RebalancePlanResult) (*service.RebalanceExecutionResult, error) {
+func (m *minimalRebalanceSvc) ExecuteRebalance(_ context.Context, plan *service.RebalancePlanResult) (*service.RebalanceExecutionResult, error) {
+	m.executed = plan
 	if m.executeErr != nil {
 		return nil, m.executeErr
 	}
@@ -147,6 +160,8 @@ type minimalEmbeddingSvc struct {
 	embedErr      error
 	batchEmbedErr error
 	listModelsErr error
+
+	batched *service.BatchEmbedRequest // request of the last BatchEmbed
 }
 
 var _ service.EmbeddingServicer = (*minimalEmbeddingSvc)(nil)
@@ -165,6 +180,7 @@ func (m *minimalEmbeddingSvc) Embed(_ context.Context, req *service.EmbedRequest
 }
 
 func (m *minimalEmbeddingSvc) BatchEmbed(_ context.Context, req *service.BatchEmbedRequest) (*service.BatchEmbedResponse, error) {
+	m.batched = req
 	if m.batchEmbedErr != nil {
 		return nil, m.batchEmbedErr
 	}
@@ -429,19 +445,13 @@ func TestMCP_DatabaseBarrier_SealDatabase_Success(t *testing.T) {
 	}
 }
 
-func TestMCP_DatabaseBarrier_SealDatabase_ServiceError(t *testing.T) {
-	// The mock SealDatabase always returns nil; just verify the method works.
-	// For the error, use a transport with no database service registered.
+func TestMCP_DatabaseBarrier_SealDatabase_NoDatabaseService(t *testing.T) {
 	tr, cleanup := connectInProcess(t, newMockKVService(), newMockAdminService())
 	defer cleanup()
 
 	err := tr.SealDatabase(context.Background(), "mydb")
-	// Tool not registered → RequestError expected.
-	if err == nil {
-		// If tool is registered on base server, this is expected to succeed.
-		// Either way the code path is exercised.
-		t.Logf("SealDatabase returned nil (tool may be registered)")
-	}
+	requireRequestError(t, err, "SealDatabase")
+	requireToolNotRegistered(t, err, "qrdb_database_seal")
 }
 
 func TestMCP_DatabaseBarrier_UnsealDatabase_Success(t *testing.T) {
@@ -453,14 +463,13 @@ func TestMCP_DatabaseBarrier_UnsealDatabase_Success(t *testing.T) {
 	}
 }
 
-func TestMCP_DatabaseBarrier_UnsealDatabase_ServiceError(t *testing.T) {
-	// The mock UnsealDatabase always returns nil; test error path via unregistered tool.
+func TestMCP_DatabaseBarrier_UnsealDatabase_NoDatabaseService(t *testing.T) {
 	tr, cleanup := connectInProcess(t, newMockKVService(), newMockAdminService())
 	defer cleanup()
 
 	err := tr.UnsealDatabase(context.Background(), "mydb", "wrong")
-	// Either RequestError (tool not found) or nil is acceptable.
-	_ = err
+	requireRequestError(t, err, "UnsealDatabase")
+	requireToolNotRegistered(t, err, "qrdb_database_unseal")
 }
 
 func TestMCP_DatabaseBarrier_Status_Success(t *testing.T) {
@@ -476,14 +485,13 @@ func TestMCP_DatabaseBarrier_Status_Success(t *testing.T) {
 	}
 }
 
-func TestMCP_DatabaseBarrier_Status_ServiceError(t *testing.T) {
-	// The mock DatabaseBarrierStatus always returns ok; test error path via unregistered tool.
+func TestMCP_DatabaseBarrier_Status_NoDatabaseService(t *testing.T) {
 	tr, cleanup := connectInProcess(t, newMockKVService(), newMockAdminService())
 	defer cleanup()
 
 	_, err := tr.DatabaseBarrierStatus(context.Background(), "mydb")
-	// Either RequestError (tool not found) or nil is acceptable.
-	_ = err
+	requireRequestError(t, err, "DatabaseBarrierStatus")
+	requireToolNotRegistered(t, err, "qrdb_database_barrier_status")
 }
 
 // ---------------------------------------------------------------------------
@@ -500,11 +508,12 @@ func TestMCP_Credential_Store_Success(t *testing.T) {
 }
 
 func TestMCP_Credential_Store_UnregisteredTool(t *testing.T) {
-	// Call CredentialStore on a transport without credentials service → callTool error.
 	tr, cleanup := connectInProcess(t, newMockKVService(), newMockAdminService())
 	defer cleanup()
-	// The tool may or may not be registered; just ensure no panic.
-	_ = tr.CredentialStore(context.Background(), "n", []byte("v"))
+
+	err := tr.CredentialStore(context.Background(), "n", []byte("v"))
+	requireRequestError(t, err, "CredentialStore")
+	requireToolNotRegistered(t, err, "qrdb_credential_store")
 }
 
 func TestMCP_Credential_Retrieve_Success(t *testing.T) {
@@ -515,16 +524,18 @@ func TestMCP_Credential_Retrieve_Success(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CredentialRetrieve: %v", err)
 	}
-	// nil value is valid (mock returns nil,nil)
-	_ = val
+	if string(val) != "value" {
+		t.Fatalf("CredentialRetrieve = %q, want %q", val, "value")
+	}
 }
 
 func TestMCP_Credential_Retrieve_UnregisteredTool(t *testing.T) {
-	// Call CredentialRetrieve on a transport without credentials service → callTool error.
 	tr, cleanup := connectInProcess(t, newMockKVService(), newMockAdminService())
 	defer cleanup()
-	// The tool may or may not be registered; just ensure no panic.
-	_, _ = tr.retrieveBytes(context.Background(), "missing")
+
+	_, err := tr.retrieveBytes(context.Background(), "missing")
+	requireRequestError(t, err, "CredentialRetrieve")
+	requireToolNotRegistered(t, err, "qrdb_credential_retrieve")
 }
 
 // ---------------------------------------------------------------------------
@@ -734,10 +745,13 @@ func TestMCP_Credential_Retrieve_Success_WithService(t *testing.T) {
 	tr, cleanup := connectCredentialInProcess(t, newMockCredentialSvc())
 	defer cleanup()
 
-	_, err := tr.retrieveBytes(context.Background(), "mykey")
-	// nil,nil from mock = success path with empty body → json decode error
-	// or success if tool returns empty string
-	_ = err
+	val, err := tr.retrieveBytes(context.Background(), "mykey")
+	if err != nil {
+		t.Fatalf("CredentialRetrieve: %v", err)
+	}
+	if string(val) != "value" {
+		t.Fatalf("CredentialRetrieve = %q, want %q", val, "value")
+	}
 }
 
 func TestMCP_Credential_Store_Closed(t *testing.T) {
@@ -751,30 +765,44 @@ func TestMCP_Credential_Store_Closed(t *testing.T) {
 }
 
 func TestMCP_Rebalance_CreateRebalancePlan_EmptyRequest(t *testing.T) {
-	tr, cleanup := connectRebalanceInProcess(t, newMinimalRebalanceSvc())
+	svc := newMinimalRebalanceSvc()
+	tr, cleanup := connectRebalanceInProcess(t, svc)
 	defer cleanup()
 
-	// CreateRebalancePlan with empty request should work (service returns moves).
 	plan, err := tr.CreateRebalancePlan(context.Background(), &transport.RebalancePlanRequest{})
 	if err != nil {
-		t.Logf("CreateRebalancePlan(empty): %v", err)
-	} else if plan == nil {
-		t.Logf("plan is nil")
+		t.Fatalf("CreateRebalancePlan(empty): %v", err)
+	}
+	if want := (&service.RebalancePlanOptions{}); !reflect.DeepEqual(svc.planned, want) {
+		t.Errorf("the service was asked for %+v, want %+v", svc.planned, want)
+	}
+	want := []transport.RebalanceMove{{ShardID: 1, FromNode: "n1", ToNode: "n2", EstimatedBytes: 512}}
+	if !reflect.DeepEqual(plan.Moves, want) {
+		t.Errorf("plan.Moves = %+v, want %+v", plan.Moves, want)
 	}
 }
 
+// A nil plan is sent as a plan without moves.
 func TestMCP_Rebalance_ExecuteRebalance_NilPlan(t *testing.T) {
-	tr, cleanup := connectRebalanceInProcess(t, newMinimalRebalanceSvc())
+	svc := newMinimalRebalanceSvc()
+	tr, cleanup := connectRebalanceInProcess(t, svc)
 	defer cleanup()
 
-	// Execute with nil plan
-	_, err := tr.ExecuteRebalance(context.Background(), nil)
-	// planToMCP handles nil gracefully
-	_ = err
+	result, err := tr.ExecuteRebalance(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("ExecuteRebalance(nil): %v", err)
+	}
+	if svc.executed == nil || len(svc.executed.Moves) != 0 {
+		t.Errorf("the service was asked to execute %+v, want a plan without moves", svc.executed)
+	}
+	if result.MovesCompleted != 1 {
+		t.Errorf("MovesCompleted = %d, want the service's 1", result.MovesCompleted)
+	}
 }
 
 func TestMCP_Backup_CreateBackup_AllParams(t *testing.T) {
-	tr, cleanup := connectBackupInProcess(t, newMinimalBackupSvc())
+	svc := newMinimalBackupSvc()
+	tr, cleanup := connectBackupInProcess(t, svc)
 	defer cleanup()
 
 	_, err := tr.CreateBackup(context.Background(), &transport.BackupRequest{
@@ -784,15 +812,26 @@ func TestMCP_Backup_CreateBackup_AllParams(t *testing.T) {
 		KeyProviderID: "software",
 		KeyRef:        "/etc/qrdb/backup.key",
 		ShardIDs:      []uint64{1, 2, 3},
-		Metadata:      map[string]string{"env": "test"},
 	})
 	if err != nil {
-		t.Logf("CreateBackup with all params: %v", err)
+		t.Fatalf("CreateBackup with all params: %v", err)
+	}
+	want := service.BackupOptions{
+		Destination:   "/tmp/bk",
+		Compression:   service.CompressionZstd,
+		Encryption:    service.EncryptionAES256,
+		KeyProviderID: "software",
+		KeyRef:        "/etc/qrdb/backup.key",
+		ShardIDs:      []uint64{1, 2, 3},
+	}
+	if !reflect.DeepEqual(svc.created, want) {
+		t.Fatalf("the service was asked for %+v, want %+v", svc.created, want)
 	}
 }
 
 func TestMCP_Backup_RestoreBackup_AllParams(t *testing.T) {
-	tr, cleanup := connectBackupInProcess(t, newMinimalBackupSvc())
+	svc := newMinimalBackupSvc()
+	tr, cleanup := connectBackupInProcess(t, svc)
 	defer cleanup()
 
 	_, err := tr.RestoreBackup(context.Background(), &transport.RestoreRequest{
@@ -800,14 +839,26 @@ func TestMCP_Backup_RestoreBackup_AllParams(t *testing.T) {
 		TargetShards:     []uint64{1, 2},
 		ValidateFirst:    true,
 		DecryptionKeyRef: "/etc/qrdb/backup.key",
+		AllowPlaintext:   true,
 	})
 	if err != nil {
-		t.Logf("RestoreBackup with all params: %v", err)
+		t.Fatalf("RestoreBackup with all params: %v", err)
+	}
+	want := service.RestoreOptions{
+		BackupID:         "bk-1",
+		TargetShards:     []uint64{1, 2},
+		ValidateFirst:    true,
+		DecryptionKeyRef: "/etc/qrdb/backup.key",
+		AllowPlaintext:   true,
+	}
+	if !reflect.DeepEqual(svc.restored, want) {
+		t.Fatalf("the service was asked for %+v, want %+v", svc.restored, want)
 	}
 }
 
 func TestMCP_Embedding_BatchEmbed_AllParams(t *testing.T) {
-	tr, cleanup := connectEmbeddingInProcess(t, newMinimalEmbeddingSvc())
+	svc := newMinimalEmbeddingSvc()
+	tr, cleanup := connectEmbeddingInProcess(t, svc)
 	defer cleanup()
 
 	resp, err := tr.BatchEmbed(context.Background(), &transport.BatchEmbedRequest{
@@ -817,14 +868,25 @@ func TestMCP_Embedding_BatchEmbed_AllParams(t *testing.T) {
 		BatchSize: 2,
 	})
 	if err != nil {
-		t.Logf("BatchEmbed with all params: %v", err)
-	} else if len(resp.Embeddings) == 0 {
-		t.Logf("BatchEmbed returned empty embeddings")
+		t.Fatalf("BatchEmbed with all params: %v", err)
+	}
+	want := &service.BatchEmbedRequest{
+		Texts:     []string{"a", "b", "c"},
+		Model:     "ada-002",
+		Provider:  "openai",
+		BatchSize: 2,
+	}
+	if !reflect.DeepEqual(svc.batched, want) {
+		t.Errorf("the service was asked for %+v, want %+v", svc.batched, want)
+	}
+	if len(resp.Embeddings) == 0 {
+		t.Error("BatchEmbed returned no embeddings")
 	}
 }
 
 func TestMCP_Rebalance_CreateRebalancePlan_AllParams(t *testing.T) {
-	tr, cleanup := connectRebalanceInProcess(t, newMinimalRebalanceSvc())
+	svc := newMinimalRebalanceSvc()
+	tr, cleanup := connectRebalanceInProcess(t, svc)
 	defer cleanup()
 
 	_, err := tr.CreateRebalancePlan(context.Background(), &transport.RebalancePlanRequest{
@@ -833,7 +895,11 @@ func TestMCP_Rebalance_CreateRebalancePlan_AllParams(t *testing.T) {
 		TargetBalance: 0.2,
 	})
 	if err != nil {
-		t.Logf("CreateRebalancePlan with all params: %v", err)
+		t.Fatalf("CreateRebalancePlan with all params: %v", err)
+	}
+	want := &service.RebalancePlanOptions{MaxMoves: 10, DryRun: true, TargetBalance: 0.2}
+	if !reflect.DeepEqual(svc.planned, want) {
+		t.Fatalf("the service was asked for %+v, want %+v", svc.planned, want)
 	}
 }
 
@@ -888,7 +954,8 @@ func TestMCP_UsageInfoToTransport_NonNil(t *testing.T) {
 }
 
 func TestMCP_Rebalance_ExecuteRebalance_WithMoves(t *testing.T) {
-	tr, cleanup := connectRebalanceInProcess(t, newMinimalRebalanceSvc())
+	svc := newMinimalRebalanceSvc()
+	tr, cleanup := connectRebalanceInProcess(t, svc)
 	defer cleanup()
 
 	result, err := tr.ExecuteRebalance(context.Background(), &transport.RebalancePlan{
@@ -900,14 +967,39 @@ func TestMCP_Rebalance_ExecuteRebalance_WithMoves(t *testing.T) {
 		CurrentImbalance:  0.45,
 	})
 	if err != nil {
-		t.Logf("ExecuteRebalance with moves: %v", err)
-	} else if result != nil {
-		t.Logf("ExecuteRebalance result: %+v", result)
+		t.Fatalf("ExecuteRebalance with moves: %v", err)
+	}
+	want := &service.RebalancePlanResult{
+		Moves: []service.RebalanceMovePlan{
+			{ShardID: 1, FromNode: "n1", ToNode: "n2", EstimatedBytes: 1024},
+			{ShardID: 2, FromNode: "n2", ToNode: "n3", EstimatedBytes: 2048},
+		},
+		EstimatedDuration: 5_000_000_000,
+		CurrentImbalance:  0.45,
+	}
+	if !reflect.DeepEqual(svc.executed, want) {
+		t.Errorf("the service was asked to execute %+v, want %+v", svc.executed, want)
+	}
+	if result.MovesCompleted != 1 {
+		t.Errorf("MovesCompleted = %d, want the service's 1", result.MovesCompleted)
 	}
 }
 
+// connectionRecordingSvc keeps the connection the server was asked to store.
+type connectionRecordingSvc struct {
+	*mockDatabaseSvc
+	name string
+	got  *database.DatabaseConnectionConfig
+}
+
+func (s *connectionRecordingSvc) UpdateConnectionForTenant(_ context.Context, name string, c *database.DatabaseConnectionConfig) (*database.DatabaseInfo, error) {
+	s.name, s.got = name, c
+	return &database.DatabaseInfo{Name: name}, nil
+}
+
 func TestMCP_Database_UpdateDatabaseConnection_AllParams(t *testing.T) {
-	tr, cleanup := connectDatabaseBarrierInProcess(t, newMockDatabaseSvc())
+	svc := &connectionRecordingSvc{mockDatabaseSvc: newMockDatabaseSvc()}
+	tr, cleanup := connectDatabaseBarrierInProcess(t, svc)
 	defer cleanup()
 
 	req := transport.UpdateDatabaseConnectionRequest{
@@ -915,24 +1007,55 @@ func TestMCP_Database_UpdateDatabaseConnection_AllParams(t *testing.T) {
 		Connection: &transport.DatabaseConnectionConfig{
 			Transport: "tcp",
 			Address:   "127.0.0.1:5432",
+			CAFile:    "/etc/qrdb/ca.pem",
+			CertFile:  "/etc/qrdb/client.pem",
+			KeyFile:   "/etc/qrdb/client.key",
 		},
 	}
-	_, err := tr.UpdateDatabaseConnection(context.Background(), req)
-	_ = err
+	info, err := tr.UpdateDatabaseConnection(context.Background(), req)
+	if err != nil {
+		t.Fatalf("UpdateDatabaseConnection: %v", err)
+	}
+	if info.Name != "mydb" || svc.name != "mydb" {
+		t.Errorf("name = %q at the client, %q at the service, want mydb", info.Name, svc.name)
+	}
+	want := &database.DatabaseConnectionConfig{
+		Transport: "tcp",
+		Address:   "127.0.0.1:5432",
+		CAFile:    "/etc/qrdb/ca.pem",
+		CertFile:  "/etc/qrdb/client.pem",
+		KeyFile:   "/etc/qrdb/client.key",
+	}
+	if !reflect.DeepEqual(svc.got, want) {
+		t.Errorf("the service was asked to store %+v, want %+v", svc.got, want)
+	}
+}
+
+// namedCredentialSvc answers a retrieve with the value stored under the name
+// it is asked for.
+type namedCredentialSvc struct {
+	*mockCredentialSvc
+	values map[string]string
+}
+
+func (s *namedCredentialSvc) CredentialRetrieveBuffer(_ context.Context, name string) (*secure.Buffer, error) {
+	return secure.NewBufferFromBytes([]byte(s.values[name]))
 }
 
 func TestMCP_Credential_Retrieve_WithValue(t *testing.T) {
-	svc := newMockCredentialSvc()
-	// Set a retrieved value so the tool response has data
-	svc.retrievedValue = []byte("my-secret")
+	svc := &namedCredentialSvc{
+		mockCredentialSvc: newMockCredentialSvc(),
+		values:            map[string]string{"mykey": "my-secret", "other": "other-secret"},
+	}
 	tr, cleanup := connectCredentialInProcess(t, svc)
 	defer cleanup()
 
 	val, err := tr.retrieveBytes(context.Background(), "mykey")
 	if err != nil {
-		t.Logf("CredentialRetrieve: %v", err)
-	} else {
-		t.Logf("CredentialRetrieve value len: %d", len(val))
+		t.Fatalf("CredentialRetrieve: %v", err)
+	}
+	if string(val) != "my-secret" {
+		t.Fatalf("CredentialRetrieve = %q, want %q", val, "my-secret")
 	}
 }
 

@@ -379,8 +379,8 @@ func TestNewCallerAssertion_CarriesTheWireVersion(t *testing.T) {
 }
 
 // TestSpeaksWireVersion: the receiver speaks exactly WireVersions; an empty
-// announcement (an assertion without the field) is refused, with no
-// compatibility path (ruling 1354).
+// announcement (an assertion without the field) is refused, because
+// no older forwarding wire is read.
 func TestSpeaksWireVersion(t *testing.T) {
 	for v, want := range map[string]bool{
 		WireVersion:           true,

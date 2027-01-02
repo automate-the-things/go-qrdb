@@ -1440,7 +1440,7 @@ func TestVectorService_BatchDeleteVectors_ConcurrentUpsertKeepsIndexEntry(t *tes
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// The rebuild half of vector_close_test.go. It is tagged because of what a
+// The rebuild half of the Close tests. It is tagged because of what a
 // rebuild does, not because of what it compiles against: without
 // qrdb_vector, hnsw.NewHNSWIndex is the stub that returns ErrNotCompiled, so
 // a rebuild fails before it scans storage and never reaches the gate these

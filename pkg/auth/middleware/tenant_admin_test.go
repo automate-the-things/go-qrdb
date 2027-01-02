@@ -129,8 +129,7 @@ func TestAuthorizeTenantUpdate_SystemAdminMayChangeIsolation(t *testing.T) {
 	if err := m.AuthorizeTenantUpdate(ctx, "acme", tenant.TenantPatch{IsolationType: tenant.IsolationBarrier}); err != nil {
 		t.Fatalf("system admin changing acme's isolation = %v, want nil", err)
 	}
-	// tenants:update itself stays self-scoped (owner ruling, 2026-10-01: the
-	// system-tenant lift it relied on for another tenant's name is gone),
+	// tenants:update itself stays self-scoped, for the system tenant too,
 	// but renaming another tenant is ordinary platform administration, the
 	// same as reading or deleting it, so AuthorizeTenantTarget's cross
 	// fallback (tenants:update:cross) admits it. A patch that renames AND
@@ -307,7 +306,7 @@ func oneTokenMiddleware(t *testing.T, perm permission.Permission, opts ...Option
 
 // TestAuthorizeTenantBarrierSealedOp_RateLimitIsNotOverriddenByTheWindow: the
 // limiter refuses before RBAC is consulted, so its refusal is not a denial the
-// sealed window may override. Before the fix the second unseal was admitted.
+// sealed window may override: a second unseal over the limit is refused.
 func TestAuthorizeTenantBarrierSealedOp_RateLimitIsNotOverriddenByTheWindow(t *testing.T) {
 	m := oneTokenMiddleware(t, permission.TenantBarrierUnseal)
 	ctx := as(authtest.SealedIdentity("acme", "acme-admin"))

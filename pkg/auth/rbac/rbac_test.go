@@ -236,9 +236,9 @@ func TestAuthorize_WildcardGrants(t *testing.T) {
 		{"full-wildcard", "root", "keys", "sign", true},
 		// A wildcard grant matches the NAME; it does not conjure a permission
 		// that was never declared. anything:whatever has no scope, so the
-		// authorizer refuses it for root too (go-qrdb#504). This used to be
-		// allowed — a "*:*" holder was authorized for a permission that did
-		// not exist, because the undeclared name defaulted to ScopeSelf.
+		// authorizer refuses it for root too: a default scope for an undeclared
+		// name would authorize a "*:*" holder for a permission that does not
+		// exist.
 		{"full-wildcard-undeclared-permission", "root", "anything", "whatever", false},
 	}
 	for _, tc := range cases {
@@ -723,7 +723,7 @@ func TestAuthorize_SystemTenantRule_AdminAtSystem_CanReadAnyTenant(t *testing.T)
 		Roles:    []string{"admin-role"},
 	}
 
-	// ScopeSelf has no system-tenant lift (owner ruling, 2026-10-01): a
+	// ScopeSelf has no system-tenant lift: a
 	// system-tenant identity reaches tenants:read on its OWN tenant only.
 	if err := authz.Authorize(ctxFor(tenantid.System), identity, "tenants", "read"); err != nil {
 		t.Errorf("Admin@system should be allowed tenants:read on its own tenant, got: %v", err)
@@ -908,7 +908,7 @@ func TestAuthorize_CompileTimeInterface(t *testing.T) {
 	})
 	var authz auth.Authorizer = New(svc)
 	// Own tenant: this test exercises interface dispatch, not cross-tenant
-	// scope semantics (the system-tenant lift was removed, 2026-10-01).
+	// scope semantics.
 	err := authz.Authorize(ctxFor(tenantid.System), &auth.Identity{
 		Subject:  "platform-admin",
 		TenantID: tenantid.System,
@@ -1040,7 +1040,8 @@ func TestCacheKey_EmptyTenant(t *testing.T) {
 	}
 }
 
-// TestCacheKey_RoleSetSeparatesEntries pins the poisoning fix: an identity
+// TestCacheKey_RoleSetSeparatesEntries pins that the role set is part
+// of the cache key: an identity
 // resolved with NO roles (a sealed-window or just-created subject) must not
 // answer for the same subject once enrichment yields roles.
 func TestCacheKey_RoleSetSeparatesEntries(t *testing.T) {
@@ -1685,7 +1686,7 @@ func (m *mockRoleService) ReconcileBuiltInRoles(_ context.Context, tenantID stri
 	return &role.ReconcileReport{TenantID: tenantID}, nil
 }
 
-// TestAuthorize_ShareHolderRefusedEverything pins ruling 8: an identity that
+// TestAuthorize_ShareHolderRefusedEverything: an identity that
 // authenticated with a holder certificate (the holder_profile mark the mTLS
 // authenticator sets from the profile OU) is refused every RBAC permission,
 // whatever roles it carries or a same-named account might carry.

@@ -37,7 +37,7 @@ import (
 // Per the Phase-1 architecture decision (qrdb owns the Factor interface;
 // hardware impls live exclusively in go-xkms), the qrdb service tests must
 // not import qrdb-internal PIV/FIDO2/PKCS#11 packages. The xkms canonical
-// adapters are tested in xkms/pkg/factor/{...}/factor_test.go end-to-end;
+// adapters are tested end-to-end in go-xkms;
 // here we only need a minimal Factor that does real ECDSA so the service's
 // routing + persistence + replay-prevention logic can be verified.
 //

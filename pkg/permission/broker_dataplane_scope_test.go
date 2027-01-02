@@ -158,12 +158,10 @@ func TestBrokerDataPlane_ParseAndRegistered(t *testing.T) {
 	}
 }
 
-// TestBrokerDataPlane_TenantOnlyScope verifies that every broker data-plane
-// permission is tagged ScopeTenantOnly in the built-in scope layer.
 // nodeStateExceptions are the broker data-plane permissions that describe the
 // DAEMON'S OWN state rather than tenant-held material, and are therefore
-// declared ScopeSelf instead of ScopeTenantOnly (owner ruling 2026-09-02,
-// go-qrdb#183).
+// declared ScopeSelf instead of ScopeTenantOnly, so that the
+// system tenant's operator can read them.
 //
 // Enumerating the EXCEPTIONS rather than adding a scope column to
 // brokerDataPlaneExpectations is deliberate and it is the fail-closed
@@ -175,14 +173,12 @@ var nodeStateExceptions = map[Permission]struct{}{
 	OrchestratorHealth: {},
 }
 
-// Every member of the family except the node-state exceptions is
+// TestBrokerDataPlane_TenantOnlyScope: every member of the family except the node-state exceptions is
 // ScopeTenantOnly.
 //
-// Before go-qrdb#183 nothing asserted the scope of any INDIVIDUAL member: the
-// whole family was registered in one RegisterScope call and this test looped
-// over the same list, so the classification of a single permission could
-// change without a failing test -- and two permissions had been recruited into
-// tenant-only by exactly that route.
+// The scope of each member is asserted on its own: the whole family is
+// registered in one call, so a permission added to that call takes the
+// tenant-only scope without anyone choosing it.
 func TestBrokerDataPlane_TenantOnlyScope(t *testing.T) {
 	for _, tc := range brokerDataPlaneExpectations {
 		if _, skip := nodeStateExceptions[tc.perm]; skip {
@@ -202,10 +198,10 @@ func TestBrokerDataPlane_TenantOnlyScope(t *testing.T) {
 // The node-state verbs take ScopeSelf, so the system tenant can read the
 // daemon's own orchestrator state.
 //
-// Under ScopeTenantOnly the denial was STRUCTURAL: the scope check runs after
-// the grant check, so no role -- not admin, not owner -- could satisfy it from
-// the system tenant, and the operator persona was the single persona that
-// could not see whether the node it runs was alive.
+// Under ScopeTenantOnly the denial would be STRUCTURAL: the scope check runs
+// after the grant check, so no role -- not admin, not owner -- could satisfy it
+// from the system tenant, and the operator could not see whether the node it
+// runs is alive.
 func TestBrokerDataPlane_NodeStateScopeIsSelf(t *testing.T) {
 	if len(nodeStateExceptions) == 0 {
 		t.Fatal("no exceptions listed: this test would pass vacuously")
@@ -218,8 +214,7 @@ func TestBrokerDataPlane_NodeStateScopeIsSelf(t *testing.T) {
 			}
 			if got := mustScope(t, perm); got != ScopeSelf {
 				t.Fatalf("LookupScope(%q): got %v, want ScopeSelf. A tenant-only "+
-					"scope denies this to the system tenant structurally "+
-					"(go-qrdb#183)", perm, got)
+					"scope denies this to the system tenant structurally", perm, got)
 			}
 			if IsCrossScope(perm) {
 				t.Fatalf("IsCrossScope(%q): got true -- ScopeSelf, not ScopeCross: "+

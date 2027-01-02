@@ -59,13 +59,8 @@ func TestAuthBootstrapError_ErrorsAs(t *testing.T) {
 // mockKVServicer for kvServiceAdapter tests
 // ---------------------------------------------------------------------------
 
-// newMockKVStore lives HERE, beside the type it constructs and with no build
-// constraint. It used to sit in coverage_backfill_test.go, which is
-// `!integration`, while seal_disabled_routing_test.go consumes it under no
-// constraint at all -- so under BUILD_TAGS+integration the constructor vanished
-// and this package stopped typechecking (#203). A test helper's constraint must
-// be a SUPERSET of every caller's; the union of this one's callers is
-// unconstrained, so it belongs in an unconstrained file.
+// newMockKVStore has no build constraint because unconstrained tests call it: a
+// helper must compile in every build that compiles one of its callers.
 
 // newMockKVStore creates a mockKVServicer backed by the provided store map,
 // with Put/Get/Delete/Scan/List all wired to the in-memory store.

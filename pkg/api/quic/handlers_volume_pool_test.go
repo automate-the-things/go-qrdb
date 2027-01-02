@@ -238,8 +238,9 @@ func TestHandleVolumePoolListTenants_Success(t *testing.T) {
 }
 
 // TestHandleVolumePoolMoves drives the three move verbs: the journal
-// reaches the wire, Q9's refusal answers FailedPrecondition and a tenant
-// with no move answers NotFound, through the shared status mapper.
+// reaches the wire, the refusal to move an encrypted tenant to an
+// unencrypted pool answers FailedPrecondition and a tenant with no move
+// answers NotFound, through the shared status mapper.
 func TestHandleVolumePoolMoves(t *testing.T) {
 	move := &volume.Move{TenantID: "t1", FromPool: "a", ToPool: "b", State: "copying", StepNode: "n1"}
 	svc := &volumetest.Service{
@@ -276,10 +277,10 @@ func TestHandleVolumePoolMoves(t *testing.T) {
 	}
 	_, err = srv.handleVolumePoolMoveTenant(ctx, mustMarshal(t, &pb.VolumePoolMoveTenantRequest{Tenant: "t1", ToPool: "plain"}))
 	if got := ServiceErrorStatus(err); got != 9 {
-		t.Fatalf("Q9 refusal status = %d, want FailedPrecondition (9)", got)
+		t.Fatalf("unencrypted destination status = %d, want FailedPrecondition (9)", got)
 	}
-	// Ruling 1234: the operator's flag reaches the service and the drop is
-	// answered.
+	// The operator's flag reaches the service, and the answer says that
+	// encryption was dropped.
 	out, err = srv.handleVolumePoolMoveTenant(ctx, mustMarshal(t, &pb.VolumePoolMoveTenantRequest{Tenant: "t1", ToPool: "plain", AllowUnencryptedDestination: true}))
 	if err != nil {
 		t.Fatalf("flagged MoveTenant: %v", err)

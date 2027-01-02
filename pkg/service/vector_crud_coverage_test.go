@@ -1488,7 +1488,7 @@ func TestVectorCRUD_BatchUpsert_NonRaftNoIndex(t *testing.T) {
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// vector_metric_index_test.go holds the pkg/service vector tests that build,
+// The tests below are the pkg/service vector tests that build,
 // fill and search a real namespace index. Without qrdb_vector,
 // pkg/vector/hnsw compiles only its stubs, which refuse every index with
 // "vector support not compiled", so these tests run only with the tag (as

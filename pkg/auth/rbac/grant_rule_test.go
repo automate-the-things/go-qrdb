@@ -26,7 +26,8 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
-// grantFixture is the grant rule (go-qrdb#1278) over the real RBAC authorizer:
+// grantFixture is the grant rule (no principal grants itself a
+// permission it does not hold) over the real RBAC authorizer:
 // a freshly seeded acme, the role service guarded by role.NewGrantGuard, and
 // the authorizer the guard asks.
 type grantFixture struct {
@@ -99,7 +100,7 @@ func wantGrantRefused(t *testing.T, err error, perm permission.Permission) *role
 }
 
 // A tenant Admin cannot mint a role carrying keys:sign, key custody it does
-// not hold: the self-grant #1278 reports.
+// not hold: it could then grant itself the missing permission.
 func TestGrantRule_TenantAdminCannotCreateRoleWithKeysSign(t *testing.T) {
 	f := newGrantFixture(t)
 	admin := authtest.AdminIdentity("acme", "admin")
@@ -204,7 +205,7 @@ func TestGrantRule_HeldSubsetIsGranted(t *testing.T) {
 
 // The tenant Admin assigns acme's built-in User role to another principal,
 // though it does not hold User's crypto-use duty: the duty split stands. It
-// cannot bind User to itself, which is #1278's self-grant through a built-in.
+// cannot bind User to itself, which would be a self-grant through a built-in.
 func TestGrantRule_BuiltInUserIsAssignableButNotSelfBindable(t *testing.T) {
 	f := newGrantFixture(t)
 	admin := authtest.AdminIdentity("acme", "admin")
@@ -287,10 +288,10 @@ func wantTenantAgentBuiltInRefused(t *testing.T, err error, roleID string) {
 	}
 }
 
-// TestGrantRule_TenantAgentCannotAssignAdmin pins ruling 1876, item 436 (c):
+// TestGrantRule_TenantAgentCannotAssignAdmin:
 // a holder of tenant-agent without Admin assigns no built-in role, Admin
-// first, to another account or to itself. A holder of both keeps the shipped
-// rule.
+// first, to another account or to itself. A holder of both is bound only by
+// the rule for an Admin.
 func TestGrantRule_TenantAgentCannotAssignAdmin(t *testing.T) {
 	f := newGrantFixture(t)
 	agent := tenantAgent(false)

@@ -336,7 +336,7 @@ func TestAuthFactorService_LoadEnrollment_EmptyData(t *testing.T) {
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// coverage_gaps18_test.go covers the last ~23 missing statements.
+// The tests below cover user_auth_factor_service error paths.
 
 // ---------------------------------------------------------------------------
 // user_auth_factor_service.go – Add nil factor (line 150-152)
@@ -656,9 +656,8 @@ func TestUserAuthFactorService_Relabel_KVPutFails_V2(t *testing.T) {
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// coverage_gaps15_test.go covers the final ~38 statements needed for 91%+.
-// Focus: user_auth_factor KV error paths, Rotate KV failures, List secondary
-// index error path, authfactor_service load/persist error paths.
+// The tests below cover user_auth_factor KV error paths, Rotate KV failures, a
+// stale List secondary index, and authfactor_service load error paths.
 
 // ---------------------------------------------------------------------------
 // failingKV – an afMockKV variant that fails on Put after N successful calls
@@ -924,7 +923,8 @@ var (
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// coverage_gaps16_test.go covers the final ~32 statement gaps.
+// The tests below cover user_auth_factor_service Rotate, Remove, lookup and
+// MarkUsed paths.
 
 // ---------------------------------------------------------------------------
 // user_auth_factor_service.go – Rotate KV put error paths (lines 360-378)
@@ -1186,7 +1186,8 @@ var (
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// coverage_gaps17_test.go covers the final 23 statements.
+// The tests below cover user_auth_factor_service Rotate, Remove, lookup,
+// MarkUsed and Relabel paths.
 
 // ---------------------------------------------------------------------------
 // user_auth_factor_service.go – Rotate UserID auto-assign (line 328-330)
@@ -1421,7 +1422,8 @@ func TestUserAuthFactorService_Rotate_OldRevokePutFail(t *testing.T) {
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// coverage_gaps19_test.go covers the final 15 statements.
+// The tests below cover authfactor_service and user_auth_factor_service error
+// paths.
 
 // ---------------------------------------------------------------------------
 // authfactor_service.go – EnrollFactor errors (lines 103-109)
