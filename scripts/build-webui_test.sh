@@ -21,19 +21,19 @@
 # Most cases are dry runs (`make -n`) from the repository root, so nothing is
 # built: `make build` is the headless build (qrdbd and qrdb, no UI tag, no npm,
 # no docker compose), build-headless, build-server, lint and test stay
-# headless, and build-server-webui builds qrdbd with webui around a staged
-# bundle. build-server-webui with an empty bundle directory runs for real and
-# must stop at once with one line naming the console repository. Last, the
-# webui handler tests run with a stub bundle in an isolated copy of the
+# headless, and build-server-webui stages the pinned console bundle
+# (scripts/stage-console.sh, tested in stage-console_test.sh) before it builds
+# qrdbd with webui. What needs a real run happens in an isolated copy of the
 # committed tree, so the checkout's cmd/qrdbd/webui_dist is never created,
-# read or removed. That a webui build with nothing staged does not compile is
-# TestWebUITag_BuildNeedsABundle (test/buildgates).
+# read or removed: build-server-webui with nothing to stage must stop at once
+# and compile nothing, whatever lies in webui_dist, and the webui handler tests
+# run with a stub bundle. That a webui build with nothing staged does not
+# compile is TestWebUITag_BuildNeedsABundle (test/buildgates).
 
 set -eu
 
 ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 MAKE=${MAKE:-make}
-CONSOLE_URL=https://github.com/automate-the-things/qrdb-console
 
 pass=0
 fail=0
@@ -111,29 +111,50 @@ if dry build; then
 fi
 
 # ---------------------------------------------------------------------------
-# 1b. build-server-webui with an empty bundle directory stops at once with one
-#     line naming the console repository, and compiles nothing.
+# 1b. build-server-webui with nothing to stage stops at once with the staging
+#     script's one line and compiles nothing, although a bundle of unknown
+#     origin lies in webui_dist/. It runs in a copy of the committed tree,
+#     which section 4 uses too.
 # ---------------------------------------------------------------------------
-mkdir -p "$D/empty"
-rc=0
-(cd "$ROOT" && "$MAKE" --no-print-directory build-server-webui WEBUI_DIST="$D/empty") > "$D/webui-empty" 2>&1 || rc=$?
-if [ "$rc" -eq 0 ]; then
-    bad "make build-server-webui with an empty bundle directory succeeded"
-elif [ "$(grep -cF "$CONSOLE_URL" "$D/webui-empty")" -ne 1 ]; then
-    bad "make build-server-webui with no bundle does not print one line naming $CONSOLE_URL: $(cat "$D/webui-empty")"
-elif grep -qE 'go[^ ]* build ' "$D/webui-empty"; then
-    bad "make build-server-webui with no bundle ran go build"
-else
-    ok "make build-server-webui with no bundle stops with the console repository line"
+SRC="$D/src"
+mkdir -p "$SRC"
+if ! git -C "$ROOT" archive --format=tar HEAD | tar -x -C "$SRC"; then
+    bad "could not copy the committed tree into $SRC"
 fi
+# not_staged NAME ARGS... — build-server-webui ARGS... in the copy is refused.
+not_staged() {
+    name=$1
+    shift
+    mkdir -p "$SRC/cmd/qrdbd/webui_dist"
+    printf 'unknown origin\n' > "$SRC/cmd/qrdbd/webui_dist/index.html"
+    rc=0
+    (cd "$SRC" && "$MAKE" --no-print-directory build-server-webui "$@") > "$D/not-staged" 2>&1 || rc=$?
+    if [ "$rc" -eq 0 ]; then
+        bad "make build-server-webui with $name succeeded"
+    elif [ "$(grep -c '^stage-console: ' "$D/not-staged")" -ne 1 ]; then
+        bad "make build-server-webui with $name does not print one stage-console line: $(cat "$D/not-staged")"
+    elif grep -qE 'go[^ ]* build ' "$D/not-staged"; then
+        bad "make build-server-webui with $name ran go build"
+    elif [ -e "$SRC/cmd/qrdbd/webui_dist/index.html" ]; then
+        bad "make build-server-webui with $name leaves the bundle of unknown origin"
+    else
+        ok "make build-server-webui with $name stops with one line and compiles nothing"
+    fi
+}
+not_staged "no bundle fetched"
+not_staged "a CONSOLE_VERSION of the caller's" CONSOLE_VERSION=1.2.3
 
 # ---------------------------------------------------------------------------
-# 1c. With a staged bundle build-server-webui builds qrdbd with webui,
-#     keeping a caller's GO_BUILD_TAGS.
+# 1c. build-server-webui stages the pinned bundle, then builds qrdbd with
+#     webui, keeping a caller's GO_BUILD_TAGS, and builds no front end.
 # ---------------------------------------------------------------------------
-mkdir -p "$D/stub"
-printf '<!doctype html><html><body>stub</body></html>\n' > "$D/stub/index.html"
-if dry_as webui-tags build-server-webui WEBUI_DIST="$D/stub" GO_BUILD_TAGS=codec_json; then
+if dry_as webui-tags build-server-webui GO_BUILD_TAGS=codec_json; then
+    steps=$(grep -nE 'stage-console\.sh stage$|go[^ ]* build .*\./cmd/qrdbd( |$)' "$D/webui-tags" | cut -d: -f2-)
+    if [ "$(printf '%s\n' "$steps" | wc -l)" -eq 2 ] && printf '%s\n' "$steps" | head -n 1 | grep -q 'stage-console\.sh stage$'; then
+        ok "make build-server-webui stages the pinned bundle before it compiles"
+    else
+        bad "make build-server-webui does not stage, then compile: $steps"
+    fi
     line=$(qrdbd_build "$D/webui-tags")
     if printf '%s\n' "$line" | grep -q -- '-tags "[^"]*codec_json[^"]* webui"'; then
         ok "make GO_BUILD_TAGS=codec_json build-server-webui keeps codec_json and adds webui"
@@ -248,7 +269,7 @@ if dry_as server-explicit build-server WITH_QRDB_FTS=0 WITH_WEBUI=1 "GO_BUILD_TA
         bad "make build-server WITH_WEBUI=1 GO_BUILD_TAGS='codec_json raft': $(qrdbd_build "$D/server-explicit")"
     fi
 fi
-if dry_as server-webui-explicit build-server-webui WEBUI_DIST="$D/stub" WITH_QRDB_FTS=0 "GO_BUILD_TAGS=codec_json raft"; then
+if dry_as server-webui-explicit build-server-webui WITH_QRDB_FTS=0 "GO_BUILD_TAGS=codec_json raft"; then
     if qrdbd_build "$D/server-webui-explicit" | grep -q -- '-tags "codec_json raft webui"'; then
         ok "make build-server-webui GO_BUILD_TAGS='codec_json raft' adds webui"
     else
@@ -312,22 +333,15 @@ done
 #    runStart with authentication on serves / and an embedded asset to a
 #    request with no client credential.
 # ---------------------------------------------------------------------------
-SRC="$D/src"
-mkdir -p "$SRC"
-if ! git -C "$ROOT" archive --format=tar HEAD | tar -x -C "$SRC"; then
-    bad "could not copy the committed tree into $SRC"
+rm -rf "${SRC:?}/cmd/qrdbd/webui_dist"
+mkdir -p "$SRC/cmd/qrdbd/webui_dist/assets"
+printf '<!doctype html><html><body>stub</body></html>\n' > "$SRC/cmd/qrdbd/webui_dist/index.html"
+printf 'console.log("stub");\n' > "$SRC/cmd/qrdbd/webui_dist/assets/stub.js"
+if (cd "$SRC" && ${GO:-go} test -count=1 -tags "${WEBUI_TEST_TAGS:-webui}" \
+    -run '^TestWebUIHandler_' ./cmd/qrdbd) > "$D/go-test" 2>&1; then
+    ok "the webui handler tests pass with a staged bundle"
 else
-    rm -rf "$SRC/cmd/qrdbd/webui_dist"
-    mkdir -p "$SRC/cmd/qrdbd/webui_dist"
-    cp "$D/stub/index.html" "$SRC/cmd/qrdbd/webui_dist/index.html"
-    mkdir -p "$SRC/cmd/qrdbd/webui_dist/assets"
-    printf 'console.log("stub");\n' > "$SRC/cmd/qrdbd/webui_dist/assets/stub.js"
-    if (cd "$SRC" && ${GO:-go} test -count=1 -tags "${WEBUI_TEST_TAGS:-webui}" \
-        -run '^TestWebUIHandler_' ./cmd/qrdbd) > "$D/go-test" 2>&1; then
-        ok "the webui handler tests pass with a staged bundle"
-    else
-        bad "the webui handler tests fail: $(tail -n 20 "$D/go-test")"
-    fi
+    bad "the webui handler tests fail: $(tail -n 20 "$D/go-test")"
 fi
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
