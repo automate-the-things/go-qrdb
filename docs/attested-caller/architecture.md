@@ -1,6 +1,6 @@
 # Attested Caller — Architecture
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 An authorization gate that admits a request for a chosen set of operations only
@@ -108,7 +108,7 @@ follows `auth.audit_failure_policy` like every other gate.
 
 | Transport | Gated | How |
 |---|---|---|
-| REST (HTTP/2, HTTP/3) | yes | `RESTMiddleware` → `authorize` |
+| REST (HTTP/1.1, HTTP/2, HTTP/3) | yes | `RESTMiddleware` → `authorize` |
 | gRPC | yes | unary interceptor per call; stream interceptor once, when the stream opens |
 | Unix socket | yes | the same gRPC interceptors |
 | QUIC | yes | `AuthorizeQUIC` → `authorize` |
