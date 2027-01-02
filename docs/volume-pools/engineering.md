@@ -74,7 +74,12 @@ func DeriveVolumeKey(masterKey []byte, nodeID, pool string) (VolumeKey, error)
 // nothing" is the engine's own lease expiry, not reader-side staleness.
 // Start's first publish is no different from a refresh: when it fails (no
 // system-shard leader during boot) it is logged and retried on the next
-// tick, never abandoned -- a node with no report is never placed on.
+// tick, never abandoned -- a node with no report is never placed on. Start
+// waits for the initial report no longer than the lease TTL.
+//
+// A report that names no pool is written once, without a lease, and not
+// again until the node names a pool: readers treat it like a missing
+// report, so there is nothing to refresh and an idle store stays idle.
 func NewReporter(mvcc MVCCServicer, leases lease.LeaseServicer, nodeID string, opts ...ReporterOption) (*Reporter, error)
 func (r *Reporter) Start(ctx context.Context, build func() NodeReport) error
 func (r *Reporter) Report(ctx context.Context, report NodeReport) error
@@ -127,8 +132,8 @@ type Assignment struct {
 	ReservedBytes int64
 }
 
-// NodeReport is one node's lease-backed health report:
-// __sys:volumepool/nodes/{node}.
+// NodeReport is one node's health report: __sys:volumepool/nodes/{node}.
+// It is lease-backed while it names a pool.
 type NodeReport struct {
 	NodeID     string
 	Pools      map[string]PoolOnNode
@@ -513,7 +518,9 @@ func (b *StorageBarrier) OnSealing(fn func(context.Context) error)
    for which `lifecycle.LocalEngineKeepsLeases` holds. A standalone node on
    the `file` or `objstore` backend composes the plain KV engine, which keeps
    none: it publishes no report, and its pools show `no report` for it. A
-   clustered node always reports.
+   clustered node always reports: every `DefaultReportInterval` while it
+   names a pool, and once at start when it names none. That one report
+   replaces what the node reported before a restart that dropped its pools.
 10. **A pool with assignments cannot be deleted**
     (`*volume.PoolInUseError` naming the tenants, first page), nor can a
     pool a move journal names as source or destination (`*volume.PoolInUseError`
@@ -534,6 +541,8 @@ Every error is typed. Each classification below is the row added to
 | `*volume.ProviderAlreadyRegisteredError{Provider}` | composition registers a name twice | startup failure; never on the wire |
 | `*volume.PoolCapacityExceededError{Pool, Requested, Available}` | a reservation would exceed capacity | `ResourceExhausted` (429) |
 | `*volume.PoolUnavailableError{Pool, NodeID, Err}` | this node cannot open or resolve the pool | `Unavailable` (503); listed as the tenant's refusal |
+| `seal.ErrPoolNotConfigured` (`sdk.ErrPoolNotConfigured`) | a barrier-isolated tenant is created on, or a tenant's isolation changed to `barrier` on, a node with no volume pool open: none is configured, or none opened at boot | `FailedPrecondition` (422) |
+| `*seal.PoolsUnresolvedError{Pools, Err}` (`sdk.PoolsUnresolvedError`) | a tenant's isolation is changed to `barrier` on a node none of whose open pools resolves; it is `ErrPoolNotConfigured` under `errors.Is`, and its message names only the pools. A create there answers the selected pool's own `*volume.PoolUnavailableError` | `FailedPrecondition` (422) |
 | `*volume.InvalidAssignmentPathError{TenantID, Path}` | an assignment path is not one clean component | `Internal` (500): a corrupt record, never caller input |
 | `*quota.EntitlementError{Feature: "volume_pool:<name>"}` | the tenant is not entitled to the pool | `PermissionDenied` (403), the existing row |
 | `*tenant.PersistedDataRootError` | a record carries a path | the existing `FailedPrecondition` row |
@@ -549,6 +558,24 @@ Every error is typed. Each classification below is the row added to
 | `*volume.MoveNotFoundError{TenantID}` | `GetMove` or `CancelMove` found no journal for the tenant | `NotFound` (404) |
 | `*volume.NodeSealedError{Op}` | the node barrier is sealed and a write the node would propose on its own behalf is refused | `Unavailable` (503) |
 | `*volume.MoveNotImplementedError` | `MoveTenant` in a composition that wired no `MoveAdmission`, or a tenant service with no replica-node source (a composition without the move wiring; `qrdbd` and the embedded node both call `server.WireTenantMoves`) | `Unimplemented`, the existing row |
+
+**In an embedded node.** A consumer of `sdk/go` matches the missing-pool refusal
+without importing `pkg/seal`:
+
+```go
+_, err := n.Services().Tenant.UpdateTenant(ctx, id, sdk.TenantPatch{IsolationType: sdk.TenantIsolationBarrier})
+var unresolved *sdk.PoolsUnresolvedError
+switch {
+case errors.As(err, &unresolved):
+	// The node has open pools and none resolves: unresolved.Pools names them.
+case errors.Is(err, sdk.ErrPoolNotConfigured):
+	// The node has no volume pool open.
+}
+```
+
+`errors.Is` with `sdk.ErrPoolNotConfigured` is true in both cases, so a consumer
+that does not name the pools needs only that check. `CreateTenant` with
+`sdk.TenantIsolationBarrier` answers the second case the same way.
 
 **Fail-closed paths.** An unreadable catalog or assignment fails the create, the
 move and the resolution. Nothing falls back to a default path or a fresh pick.
@@ -609,7 +636,7 @@ All in the replicated system namespace, hidden from user list and scan:
 |---|---|---|
 | `__sys:volumepool/pools/{pool}` | `Pool` (JSON) | `CreatePool`, `UpdatePool`, reservation CAS |
 | `__sys:volumepool/assign/{tenant}` | `Assignment` (JSON) | create (put-if-absent), delete |
-| `__sys:volumepool/nodes/{node}` | `NodeReport` (JSON), lease-bound | `volume.Reporter`, refreshed every `DefaultReportInterval` *(5 s)*; lease TTL `DefaultLeaseTTL` *(15 s)* |
+| `__sys:volumepool/nodes/{node}` | `NodeReport` (JSON), lease-bound while it names a pool | `volume.Reporter`, refreshed every `DefaultReportInterval` *(5 s)*; lease TTL `DefaultLeaseTTL` *(15 s)*. A report without pools is written once, unleased |
 | `__sys:volumepool/moves/{tenant}` | `Move` (JSON) | `Catalog.AdmitMove`, the step transitions, `CutOverMove`, `CancelMove`, and the final retire or abort (delete) |
 
 A tenant whose records predate this layout is refused, listed with its

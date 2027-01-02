@@ -184,7 +184,7 @@ func TestGuardedKVRPCs(t *testing.T) {
 	if err != nil || !swap.GetSwapped() {
 		t.Fatalf("matching swap: swapped=%v err=%v", swap.GetSwapped(), err)
 	}
-	if got := string(kv.store["lock"]); got != "owner-a2" {
+	if got := string(kv.Store["lock"]); got != "owner-a2" {
 		t.Fatalf("stored = %q, want owner-a2", got)
 	}
 
@@ -196,7 +196,7 @@ func TestGuardedKVRPCs(t *testing.T) {
 	if err != nil || !del.GetDeleted() {
 		t.Fatalf("matching release: deleted=%v err=%v", del.GetDeleted(), err)
 	}
-	if _, ok := kv.store["lock"]; ok {
+	if _, ok := kv.Store["lock"]; ok {
 		t.Fatal("key survived its release")
 	}
 }
@@ -224,19 +224,19 @@ func TestPutDelete_ExplicitWriteModeTakesModePath(t *testing.T) {
 		if _, err := s.Put(ctx, &pb.PutRequest{Key: "k", Value: []byte(mode.String()), WriteMode: mode}); err != nil {
 			t.Fatalf("Put(%v): %v", mode, err)
 		}
-		if got := string(kv.store["k"]); got != mode.String() {
+		if got := string(kv.Store["k"]); got != mode.String() {
 			t.Fatalf("stored %q after Put(%v)", got, mode)
 		}
 		if _, err := s.Delete(ctx, &pb.DeleteRequest{Key: "k", WriteMode: mode}); err != nil {
 			t.Fatalf("Delete(%v): %v", mode, err)
 		}
-		if _, ok := kv.store["k"]; ok {
+		if _, ok := kv.Store["k"]; ok {
 			t.Fatalf("key survived Delete(%v)", mode)
 		}
 	}
 
-	kv.putErr = &service.KeyNotFoundError{Key: "k"}
-	kv.delErr = &service.KeyNotFoundError{Key: "k"}
+	kv.PutErr = &service.KeyNotFoundError{Key: "k"}
+	kv.DeleteErr = &service.KeyNotFoundError{Key: "k"}
 	_, err := s.Put(ctx, &pb.PutRequest{Key: "k", WriteMode: pb.WriteMode_WRITE_MODE_SYNC})
 	requireCode(t, err, codes.NotFound)
 	_, err = s.Delete(ctx, &pb.DeleteRequest{Key: "k", WriteMode: pb.WriteMode_WRITE_MODE_SYNC})

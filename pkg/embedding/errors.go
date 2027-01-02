@@ -53,13 +53,39 @@ func (e *InvalidInputError) Error() string {
 	return "embedding: input texts must not be empty"
 }
 
-// EmptyResponseError is returned when the provider returns a response containing
-// no embedding data.
-type EmptyResponseError struct{}
+// incompleteReplyError is returned when the provider's reply does not hold
+// exactly one non-empty vector for each input text. It unwraps to
+// EmptyResponseError.
+type incompleteReplyError struct {
+	// reason names what is wrong with the reply.
+	reason string
+}
 
 // Error implements the error interface.
-func (e *EmptyResponseError) Error() string {
-	return "embedding: provider returned empty response"
+func (e *incompleteReplyError) Error() string {
+	return "embedding: provider returned an incomplete response: " + e.reason
+}
+
+// Unwrap returns EmptyResponseError for errors.As support.
+func (e *incompleteReplyError) Unwrap() error {
+	return &EmptyResponseError{}
+}
+
+// checkResult returns an error unless result holds exactly one non-empty
+// vector for each of count texts.
+func checkResult(result *EmbeddingResult, count int) error {
+	if result == nil || len(result.Embeddings) == 0 {
+		return &EmptyResponseError{}
+	}
+	if len(result.Embeddings) != count {
+		return &incompleteReplyError{reason: fmt.Sprintf("%d vectors for %d texts", len(result.Embeddings), count)}
+	}
+	for i, vec := range result.Embeddings {
+		if len(vec) == 0 {
+			return &incompleteReplyError{reason: fmt.Sprintf("no vector for text %d", i)}
+		}
+	}
+	return nil
 }
 
 // RetryExhaustedError is returned when all retry attempts for a request have

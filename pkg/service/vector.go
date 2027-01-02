@@ -33,6 +33,7 @@ import (
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
 	api "github.com/jeremyhahn/go-qrdb/pkg/api"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/interfaces"
 	"github.com/jeremyhahn/go-qrdb/pkg/statemachine"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/vector"
@@ -531,6 +532,19 @@ func (v *vectorService) admit(access func() error) error {
 		return &VectorServiceClosedError{}
 	}
 	return access()
+}
+
+// vectorDataRequired is the check made before a write of vector data -- a
+// namespace or its vectors -- reaches storage: featuregate.VectorData is
+// recorded in the data directory's activation ledger, or active on the
+// cluster, first (dataFeatureRequired). The host asked is the one
+// WithFeatureGates set, else the raft node.
+func (v *vectorService) vectorDataRequired() error {
+	var host any = v.featureGates
+	if v.featureGates == nil {
+		host = v.raftNode
+	}
+	return dataFeatureRequired(host, v.shardID, featuregate.VectorData)
 }
 
 // startBackground runs job on its own goroutine under the service's
@@ -1158,6 +1172,9 @@ func (v *vectorService) CreateNamespace(ctx context.Context, req *CreateNamespac
 		}
 		return nil, &NamespaceExistsError{Namespace: req.Namespace}
 	}
+	if err := v.vectorDataRequired(); err != nil {
+		return nil, err
+	}
 
 	v.logger.WithFields(map[string]interface{}{
 		"namespace": req.Namespace,
@@ -1335,6 +1352,10 @@ func (v *vectorService) UpdateNamespace(ctx context.Context, req *UpdateNamespac
 			v.metrics.operationErrors.With("update_namespace", "dimension_mismatch").Inc()
 		}
 		return nil, &DimensionMismatchError{Expected: int(info.Dimension), Actual: int(req.Dimension)}
+	}
+	// A namespace created before vector data was recorded has no record yet.
+	if err := v.vectorDataRequired(); err != nil {
+		return nil, err
 	}
 
 	metadata := convertToStringMap(req.Metadata)
@@ -1658,6 +1679,9 @@ func (v *vectorService) upsertVectorLocked(ctx context.Context, scoped string, r
 			v.metrics.operationErrors.With("upsert_vector", "invalid_dimension").Inc()
 		}
 		return nil, &DimensionMismatchError{Expected: int(nsInfo.Dimension), Actual: len(req.Vector)}
+	}
+	if err := v.vectorDataRequired(); err != nil {
+		return nil, err
 	}
 
 	now := time.Now().UnixNano()
@@ -1988,6 +2012,9 @@ func (v *vectorService) BatchUpsert(ctx context.Context, req *BatchUpsertRequest
 		}
 		return nil, err
 	}
+	if err := v.vectorDataRequired(); err != nil {
+		return nil, err
+	}
 
 	now := time.Now().UnixNano()
 	ids := make([]uint64, len(req.Vectors))
@@ -2121,105 +2148,14 @@ func (v *vectorService) BatchUpsert(ctx context.Context, req *BatchUpsertRequest
 
 // SearchSimilar performs k-nearest neighbor similarity search.
 func (v *vectorService) SearchSimilar(ctx context.Context, req *SearchSimilarRequest) (*SearchSimilarResponse, error) {
-	start := time.Now()
-	defer func() {
-		if v.metrics != nil {
-			v.metrics.operationDuration.With("search_similar").Observe(time.Since(start).Seconds())
-			v.metrics.searchesPerformed.Inc()
-		}
-	}()
-
-	if err := v.validateSearchSimilarRequest(req); err != nil {
-		if v.metrics != nil {
-			v.metrics.operationErrors.With("search_similar", "invalid_input").Inc()
-		}
+	outcome, err := v.searchVectors(ctx, req, nil)
+	if err != nil {
 		return nil, err
 	}
-
-	scoped := scopedFromContext(ctx, req.Namespace)
-
-	v.mu.RLock()
-	defer v.mu.RUnlock()
-
-	if v.closed {
-		return nil, &VectorServiceClosedError{}
-	}
-
-	index, err := v.ensureHNSWIndex(ctx, scoped)
-	if err != nil {
-		if unsupported, ok := errors.AsType[*UnsupportedNamespaceGeometryError](err); ok {
-			if v.metrics != nil {
-				v.metrics.operationErrors.With("search_similar", "unsupported_geometry").Inc()
-			}
-			return nil, unsupported
-		}
-		typed := vectorStorageError("open namespace index", req.Namespace, 0, err)
-		if v.metrics != nil {
-			reason := "index_unavailable"
-			if _, ok := errors.AsType[*NamespaceNotFoundError](typed); ok {
-				reason = "namespace_not_found"
-			}
-			v.metrics.operationErrors.With("search_similar", reason).Inc()
-		}
-		return nil, typed
-	}
-
-	searchStart := time.Now()
-	results, err := index.Search(req.QueryVector, req.K)
-	if err != nil {
-		if errors.Is(err, hnsw.ErrEmptyIndex) {
-			return &SearchSimilarResponse{
-				Results:       []*VectorSearchResult{},
-				QueryDuration: time.Since(searchStart).Nanoseconds(),
-				Timestamp:     time.Now().UnixNano(),
-			}, nil
-		}
-		if untrained, ok := errors.AsType[*VectorIndexUntrainedError](err); ok {
-			return nil, untrained
-		}
-		if v.metrics != nil {
-			v.metrics.operationErrors.With("search_similar", "search_failed").Inc()
-		}
-		return nil, &VectorOperationError{Op: "HNSW search", Err: err}
-	}
-	queryDuration := time.Since(searchStart).Nanoseconds()
-
-	searchResults := make([]*VectorSearchResult, 0, len(results))
-	for i, res := range results {
-		if req.MinScore > 0 && res.Distance > req.MinScore {
-			continue
-		}
-
-		result := &VectorSearchResult{
-			ID:       res.ID,
-			Score:    res.Distance,
-			Distance: res.Distance,
-			Rank:     i + 1,
-		}
-
-		if req.IncludeVectors || req.IncludeMetadata {
-			vec, err := v.storage.GetVector(ctx, scoped, res.ID)
-			if err == nil {
-				if req.IncludeVectors {
-					result.Vector = vec.Embedding
-				}
-				if req.IncludeMetadata {
-					result.Metadata = convertFromStringMap(vec.Metadata)
-
-					if req.MetadataFilter != nil && !matchesMetadataFilter(result.Metadata, req.MetadataFilter) {
-						continue
-					}
-				}
-			}
-		}
-
-		searchResults = append(searchResults, result)
-	}
-
 	return &SearchSimilarResponse{
-		Results:       searchResults,
+		Results:       outcome.results,
 		Timestamp:     time.Now().UnixNano(),
-		QueryDuration: queryDuration,
+		QueryDuration: int64(outcome.duration),
 	}, nil
 }
 
@@ -2308,39 +2244,32 @@ func (v *vectorService) HybridSearch(ctx context.Context, req *HybridSearchReque
 		}
 	}()
 
-	similarReq := &SearchSimilarRequest{
+	if err := validateHybridSearchRequest(req); err != nil {
+		return nil, v.searchFailed("invalid_input", err)
+	}
+
+	outcome, err := v.searchVectors(ctx, &SearchSimilarRequest{
 		Namespace:       req.Namespace,
 		QueryVector:     req.QueryVector,
-		K:               req.K * 2,
+		K:               req.K,
 		EfSearch:        req.EfSearch,
 		MinScore:        req.MinScore,
 		IncludeVectors:  req.IncludeVectors,
 		IncludeMetadata: true,
+		MetadataFilter:  req.MetadataFilter,
 		ShardID:         req.ShardID,
 		Consistency:     req.Consistency,
-	}
-
-	similarResp, err := v.SearchSimilar(ctx, similarReq)
+	}, nil)
 	if err != nil {
 		return nil, err
 	}
 
-	filtered := make([]*VectorSearchResult, 0)
-	for _, result := range similarResp.Results {
-		if matchesMetadataFilter(result.Metadata, req.MetadataFilter) {
-			filtered = append(filtered, result)
-			if len(filtered) >= req.K {
-				break
-			}
-		}
-	}
-
 	return &HybridSearchResponse{
-		Results:         filtered,
-		TotalCandidates: len(similarResp.Results),
-		TotalFiltered:   len(filtered),
+		Results:         outcome.results,
+		TotalCandidates: outcome.candidates,
+		TotalFiltered:   len(outcome.results),
 		Timestamp:       time.Now().UnixNano(),
-		QueryDuration:   similarResp.QueryDuration,
+		QueryDuration:   int64(outcome.duration),
 	}, nil
 }
 
@@ -2895,7 +2824,7 @@ func (v *vectorService) validateSearchSimilarRequest(req *SearchSimilarRequest) 
 	if req.K <= 0 {
 		return &InvalidVectorError{Reason: "k must be greater than 0"}
 	}
-	return nil
+	return validateSearchOptions(req.EfSearch, req.MinScore)
 }
 
 func (v *vectorService) validateSearchByMetadataRequest(req *SearchByMetadataRequest) error {
@@ -2908,7 +2837,7 @@ func (v *vectorService) validateSearchByMetadataRequest(req *SearchByMetadataReq
 	if req.Offset < 0 {
 		return &InvalidVectorError{Reason: "offset cannot be negative"}
 	}
-	return nil
+	return validateFilterOperator(req.FilterOperator)
 }
 
 func (v *vectorService) validateRebuildIndexRequest(req *RebuildIndexRequest) error {
@@ -3654,15 +3583,15 @@ func (v *vectorService) SearchByID(ctx context.Context, req *SearchByIDRequest) 
 		return nil, err
 	}
 
-	k := req.K
+	var exclude *uint64
 	if req.ExcludeSelf {
-		k++
+		exclude = &req.ID
 	}
 
 	searchReq := &SearchSimilarRequest{
 		Namespace:       req.Namespace,
 		QueryVector:     sourceVector.Embedding,
-		K:               k,
+		K:               req.K,
 		EfSearch:        req.EfSearch,
 		MinScore:        req.MinScore,
 		IncludeVectors:  req.IncludeVectors,
@@ -3672,23 +3601,9 @@ func (v *vectorService) SearchByID(ctx context.Context, req *SearchByIDRequest) 
 		Consistency:     req.Consistency,
 	}
 
-	searchResp, err := v.SearchSimilar(ctx, searchReq)
+	outcome, err := v.searchVectors(ctx, searchReq, exclude)
 	if err != nil {
 		return nil, err
-	}
-
-	var results []*VectorSearchResult
-	if req.ExcludeSelf {
-		for _, result := range searchResp.Results {
-			if result.ID != req.ID {
-				results = append(results, result)
-			}
-		}
-		if len(results) > req.K {
-			results = results[:req.K]
-		}
-	} else {
-		results = searchResp.Results
 	}
 
 	if v.metrics != nil {
@@ -3697,8 +3612,8 @@ func (v *vectorService) SearchByID(ctx context.Context, req *SearchByIDRequest) 
 
 	return &SearchByIDResponse{
 		SourceID:      req.ID,
-		Results:       results,
+		Results:       outcome.results,
 		Timestamp:     time.Now().UnixNano(),
-		QueryDuration: searchResp.QueryDuration,
+		QueryDuration: int64(outcome.duration),
 	}, nil
 }

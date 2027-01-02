@@ -18,7 +18,9 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"sort"
+	"strings"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -96,7 +98,7 @@ func (m *Manager) ListForTenant(ctx context.Context) ([]DatabaseInfo, error) {
 // with the tenant's catalog records, as ListForTenant describes, and returns
 // what it found, unsorted: every record another node holds as the catalog
 // records it, and every other record as the entry it opened here. A record
-// that did not open, an entry that was not released and a record that names
+// that did not open, an entry that was not reconciled and a record that names
 // no valid database of the tenant are logged and skipped; their errors are
 // joined into failed, for the catalog pass to retry. err is the catalog read's
 // own failure, when nothing could be followed.
@@ -137,7 +139,7 @@ func (m *Manager) followTenant(ctx context.Context, cat Catalog, tenantID string
 			return true
 		}
 		if _, rerr := m.reconcile(ctx, cat, k, db, meta, ok); rerr != nil {
-			m.logger.Warn("obsolete database entry not released; it is refused until it is",
+			m.logger.Warn("database entry not brought in line with its catalog record; the next access tries again",
 				slog.String("tenant", k.tenant), slog.String("name", k.name),
 				slog.String("error", rerr.Error()))
 			failures = append(failures, rerr)
@@ -151,7 +153,9 @@ func (m *Manager) followTenant(ctx context.Context, cat Catalog, tenantID string
 		// Another node holds it: it is listed as the catalog records it,
 		// and nothing is opened here.
 		if _, held := m.ownerRefusal(key, meta); held {
-			infos = append(infos, remoteInfo(meta))
+			info := remoteInfo(meta)
+			info.Binding = m.describeBinding(meta)
+			infos = append(infos, info)
 			continue
 		}
 		db, oerr := m.openRecord(ctx, key, meta)
@@ -179,29 +183,92 @@ func (m *Manager) followTenant(ctx context.Context, cat Catalog, tenantID string
 // dropping fences it; one no longer dropping clears a fence db still holds.
 // A record of db's incarnation also carries the protocol and SQL settings a
 // settings update through any node last wrote, and db takes them, so every
-// consumer reading the reconciled entry sees them.
+// consumer reading the reconciled entry sees them. meta may be older than an
+// update made on this node since it was read, so settings that differ from
+// db's are taken from a record adoptRecord reads again, never from meta.
+// A record that cannot be read again is the error returned, with db's settings
+// as they were; a drop fence in meta is set even then. The etcd listener
+// follows an adopted setting last, once db is in line with the record.
 // It reports whether db was handed to release, so a caller resolving the name
 // goes back through Open. A release that had to keep the obsolete entry is
 // returned as a StaleDatabaseError: the entry is marked obsolete, and Open
 // refuses it rather than serve it, until a later release removes it.
 func (m *Manager) reconcile(ctx context.Context, cat Catalog, key dbKey, db *Database, meta DatabaseMeta, recorded bool) (bool, error) {
+	etcdChanged := false
+	if recorded && meta.Incarnation == db.Incarnation() && !db.hasSettings(meta.Protocol, meta.SQL) {
+		dropping := meta.Dropping
+		var err error
+		if meta, recorded, etcdChanged, err = m.adoptRecord(ctx, cat, key, db, meta); err != nil {
+			// The record read first fences db whatever its settings are.
+			if dropping {
+				db.SetDropping(true)
+			}
+			return false, err
+		}
+	}
 	if !recorded || meta.Incarnation != db.Incarnation() {
 		db.obsolete.Store(true)
 		return true, m.release(ctx, cat, key, db)
 	}
 	db.obsolete.Store(false)
-	if db.adoptSettings(meta.Protocol, meta.SQL) && !meta.Dropping {
-		// Another node updated the etcd setting: this node's listener
-		// follows the record it now applies.
-		m.observeEtcd(key.tenant, key.name, meta.Protocol.Etcd)
-	}
 	switch {
 	case meta.Dropping:
 		db.SetDropping(true)
 	case db.Dropping():
 		m.clearDropFence(ctx, cat, key, db)
 	}
+	if etcdChanged && !meta.Dropping {
+		// Another node updated the etcd setting: this node's listener
+		// follows the record db now applies.
+		m.observeEtcd(key.tenant, key.name, meta.Protocol.Etcd)
+	}
 	return false, nil
+}
+
+// adoptRecord makes db's protocol and SQL settings those of its catalog
+// record, and returns the record it read last (recorded false: there is none
+// any more) for reconcile to go on with, and whether db's etcd setting
+// changed, for the caller to tell the listener. meta is the record the caller
+// read. A record of another incarnation changes nothing, and one that names
+// another database is refused, as one read first is.
+//
+// The order is what keeps an older record from undoing an update made on this
+// node: db's configuration is loaded first, then the record is read, and it
+// is adopted only over that same configuration. An update that has ended by
+// the load has written the record this reads; one that starts later replaces
+// the configuration, and the record is read again, until ctx ends. While an
+// update is in progress its setting may not be recorded yet, so nothing is
+// adopted and meta is returned as it came: the update adopts the record
+// itself when it ends (Manager.updateSettings). No lock is held across the
+// catalog read.
+func (m *Manager) adoptRecord(ctx context.Context, cat Catalog, key dbKey, db *Database, meta DatabaseMeta) (_ DatabaseMeta, recorded, etcdChanged bool, _ error) {
+	for {
+		old := db.config.Load()
+		if db.settingsUpdates.Load() != 0 {
+			return meta, true, false, nil
+		}
+		read, err := cat.Get(ctx, key.tenant, key.name)
+		var notFound *NotFoundError
+		if errors.As(err, &notFound) {
+			return DatabaseMeta{}, false, false, nil
+		}
+		if err != nil {
+			return DatabaseMeta{}, false, false, err
+		}
+		if err := validateRecordMeta(key, read); err != nil {
+			return DatabaseMeta{}, false, false, err
+		}
+		if read.Incarnation != db.Incarnation() {
+			return read, true, false, nil
+		}
+		adopted, changed := db.adoptSettings(old, read.Protocol, read.SQL)
+		if adopted {
+			return read, true, changed, nil
+		}
+		if err := ctx.Err(); err != nil {
+			return DatabaseMeta{}, false, false, err
+		}
+	}
 }
 
 // release forgets a local entry whose catalog record is gone or was
@@ -251,13 +318,16 @@ func (m *Manager) release(ctx context.Context, cat Catalog, key dbKey, db *Datab
 	if db.BarrierEnabled() && m.barrierMgr != nil {
 		_ = m.barrierMgr.RemoveBarrier(key.name, key.tenant)
 	}
+	// The database's directory names its prefix in the node's bucket, so it
+	// is read before the directory goes.
+	prefix, prefixErr := nodeBucketPrefix(db)
 	if err := os.RemoveAll(m.dbDir(key.tenant, key.name)); err != nil {
 		m.logger.Warn("released database directory was not removed",
 			slog.String("name", key.name), slog.String("error", err.Error()))
 	}
 	m.logger.Info("database released: its catalog record is gone",
 		slog.String("tenant", key.tenant), slog.String("name", key.name))
-	m.logObjectsKeptOnRelease(key, db)
+	m.logObjectsKeptOnRelease(key, db, prefix, prefixErr)
 	return nil
 }
 
@@ -268,16 +338,72 @@ func (m *Manager) release(ctx context.Context, cat Catalog, key dbKey, db *Datab
 // earlier state, and a wrongly deleted database cannot be recovered while an
 // orphan can be cleaned up later. The line names the namespace -- provider,
 // tenant, database and incarnation -- and never a setting, credential or
-// key.
-func (m *Manager) logObjectsKeptOnRelease(key dbKey, db *Database) {
+// key. A database in the node's own bucket has the provider "node", the one
+// the node's storage.objstore section names, and the line adds prefix, what
+// nodeBucketPrefix read before the directory went; prefixErr, when set, is
+// logged in its place. A database that keeps nothing in object storage gets
+// no line.
+func (m *Manager) logObjectsKeptOnRelease(key dbKey, db *Database, prefix string, prefixErr error) {
 	cfg := db.Config()
-	if !ownsObjectStorage(cfg) {
+	if cfg.Backend != BackendObjstore {
 		return
 	}
-	m.logger.Warn("released database's provider objects kept: release deletes no object",
-		slog.String("provider", cfg.Objstore.Provider),
+	provider := nodeBucketProvider
+	if ownsObjectStorage(cfg) {
+		provider = cfg.Objstore.Provider
+	}
+	attrs := []any{
+		slog.String("provider", provider),
 		slog.String("tenant", key.tenant), slog.String("name", key.name),
-		slog.String("incarnation", db.Incarnation()))
+		slog.String("incarnation", db.Incarnation()),
+	}
+	if prefixErr != nil {
+		m.logger.Warn("released database's bucket prefix could not be read: release deletes no object, and any it left are not named",
+			append(attrs, slog.String("error", prefixErr.Error()))...)
+		return
+	}
+	if prefix != "" {
+		attrs = append(attrs, slog.String("prefix", prefix))
+	}
+	m.logger.Warn("released database's provider objects kept: release deletes no object", attrs...)
+}
+
+// nodeBucketProvider is the provider a release line names for a database in
+// the node's own bucket. The ObjstoreOpener holds the node's provider
+// settings; the Manager does not.
+const nodeBucketProvider = "node"
+
+// nodeBucketInstanceFile and nodeBucketPrefixStart are where the node's
+// ObjstoreOpener (lifecycle.DatabaseObjstoreOpener, which imports this
+// package) keeps a store: the file in the database's data directory holding
+// its instance id, nodeBucketInstanceLen lowercase hex characters, and the
+// start of the bucket prefix the id completes.
+const (
+	nodeBucketInstanceFile = "QRDB-OBJSTORE-INSTANCE"
+	nodeBucketPrefixStart  = "db-"
+	nodeBucketInstanceLen  = 32
+)
+
+// errNodeBucketInstanceMalformed is returned for an instance file that does
+// not hold one instance id. The content is not repeated.
+var errNodeBucketInstanceMalformed = errors.New("the " + nodeBucketInstanceFile + " file does not hold an instance id")
+
+// nodeBucketPrefix returns the prefix db's objects sit under in the node's
+// bucket, and "" for a database that keeps none there.
+func nodeBucketPrefix(db *Database) (string, error) {
+	cfg := db.Config()
+	if cfg.Backend != BackendObjstore || cfg.Objstore != nil {
+		return "", nil
+	}
+	raw, err := os.ReadFile(filepath.Join(db.DataDir(), nodeBucketInstanceFile))
+	if err != nil {
+		return "", err
+	}
+	instance := string(raw)
+	if len(instance) != nodeBucketInstanceLen || strings.Trim(instance, "0123456789abcdef") != "" {
+		return "", errNodeBucketInstanceMalformed
+	}
+	return nodeBucketPrefixStart + instance, nil
 }
 
 // clearDropFence clears the drop fence of a local entry whose listed record

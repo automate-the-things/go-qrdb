@@ -383,15 +383,16 @@ func TestTheReleaseAssetCheckSeesEachWayDistCanDrift(t *testing.T) {
 }
 
 // fakeNpm stands in for npm in release-assets.sh sdk: pack builds dist/ under
-// the caller's umask, as the SDK's prepack does, and packs it and the licence
-// files keeping each file's mode, as npm pack does.
+// the caller's umask, as the SDK's prepack does, and packs it with the licence
+// files the script copied in, keeping each file's mode, as npm pack does.
 const fakeNpm = `#!/bin/sh
 set -eu
 [ "$1" = pack ] || exit 0
 mkdir -p dist
 echo built >dist/index.js
 tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 \
-	--transform='s|^|package/|' -cf - dist/index.js LICENSE LICENSE-COMMERCIAL.md NOTICE | gzip -n >"$3/sdk.tgz"
+	--transform='s|^|package/|' -cf - \
+	dist/index.js LICENSE LICENSE-COMMERCIAL.md NOTICE | gzip -n >"$3/sdk.tgz"
 echo sdk.tgz
 `
 
@@ -411,7 +412,7 @@ func TestTheSDKPackageDoesNotDependOnTheUmask(t *testing.T) {
 			t.Fatal(err)
 		}
 		cmd := exec.Command("sh", "-c", `umask "$1"; shift; exec sh "$@"`, "sh", umask, script, "sdk", dir, "1.2.3-alpha", sdk)
-		cmd.Dir = repoRoot(t) // the licence files are copied from here
+		cmd.Dir = repoRoot(t) // the script reads the licence texts from the root
 		cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("sdk under umask %s: %v\n%s", umask, err, out)
@@ -454,6 +455,44 @@ func TestTheMakefileChecksTheReleaseAssetNames(t *testing.T) {
 			t.Fatalf("make release-assets does not run %s, or runs it too early", target)
 		}
 		at = i
+	}
+}
+
+// TestTheReleaseRecipesPassEveryArgument runs the recipes that take the
+// commit's time, with a stand-in for release-assets.sh that prints its
+// arguments. An undefined variable in a recipe expands to nothing and shifts
+// the arguments after it, which failed every release run (#3179).
+func TestTheReleaseRecipesPassEveryArgument(t *testing.T) {
+	stub := filepath.Join(t.TempDir(), "release-assets-args")
+	if err := os.WriteFile(stub, []byte("#!/bin/sh\nprintf 'arg:%s\\n' \"$@\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const version, epoch = "1.2.3-alpha", "1700000000"
+	for target, want := range map[string][]string{
+		"release-server-tarballs": {"server", "out", version, epoch, "linux/amd64", "linux/arm64"},
+		"sbom":                    {"sbom", "out", version, epoch, "images", "linux/amd64", "linux/arm64"},
+		"sbom-image":              {"image-sbom", "images", version, epoch, "qrdbd:" + version},
+	} {
+		t.Run(target, func(t *testing.T) {
+			cmd := exec.Command("make", "-s", "--no-print-directory", target,
+				"RELEASE_ASSETS_SH="+stub, "BUILD_VERSION="+version, "RELEASE_DIR=out",
+				"IMAGE_SBOM_DIR=images", "RELEASE_PLATFORMS=linux/amd64 linux/arm64")
+			cmd.Dir = repoRoot(t)
+			cmd.Env = append(os.Environ(), "SOURCE_DATE_EPOCH="+epoch)
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("make %s: %v\n%s", target, err, out)
+			}
+			var got []string
+			for line := range strings.Lines(string(out)) {
+				if arg, ok := strings.CutPrefix(line, "arg:"); ok {
+					got = append(got, strings.TrimSuffix(arg, "\n"))
+				}
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("make %s runs release-assets.sh with %q, want %q", target, got, want)
+			}
+		})
 	}
 }
 
@@ -767,9 +806,20 @@ func TestCIPutsTheClockStampBack(t *testing.T) {
 // TestCIsReproducibleBuildsWriteTheSBOMs: ci.yml's two builds make the set the
 // asset check demands, SBOMs included, before the check runs (#2783).
 func TestCIsReproducibleBuildsWriteTheSBOMs(t *testing.T) {
-	var wf digestWorkflow
-	if err := gocodecyaml.New[digestWorkflow]().Unmarshal(readCIWorkflowBytes(t), &wf); err != nil {
-		t.Fatalf("parse ci.yml: %v", err)
+	raw, err := os.ReadFile(filepath.Join(repoRoot(t), ".github", "workflows", "ci.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	type workflow struct {
+		Jobs map[string]struct {
+			Steps []struct {
+				Run string `yaml:"run"`
+			} `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	var wf workflow
+	if err := gocodecyaml.New[workflow]().Unmarshal(raw, &wf); err != nil {
+		t.Fatal(err)
 	}
 	for _, leg := range []string{"reproducible-a", "reproducible-b"} {
 		found := false

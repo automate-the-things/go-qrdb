@@ -869,3 +869,53 @@ func TestDecodeRevIndexKey_Keyspace_WrongPrefix(t *testing.T) {
 		t.Fatalf("err = %v, want *EncodingError for a data-key prefix", err)
 	}
 }
+
+func TestStoredUserKey(t *testing.T) {
+	key := []byte("t/db1/k")
+	for name, stored := range map[string][]byte{
+		"data":     EncodeDataKey(key, 7),
+		"meta":     EncodeMetaKey(key),
+		"revindex": EncodeRevIndexKey(7, key),
+	} {
+		got, ok := storedUserKey(stored)
+		if !ok || !bytes.Equal(got, key) {
+			t.Fatalf("%s: storedUserKey = %q, %v; want %q", name, got, ok, key)
+		}
+	}
+	for name, stored := range map[string][]byte{
+		"empty":          nil,
+		"revision":       RevisionKey(),
+		"floor":          CompactionFloorKey([]byte("t/db1/")),
+		"node floor":     NodeCompactionFloorKey(),
+		"raw":            []byte("ts:t/db1/cpu"),
+		"short data":     {prefixData, 0},
+		"short meta":     {prefixMeta, 0},
+		"short revindex": {prefixRevIndex, 0},
+	} {
+		if got, ok := storedUserKey(stored); ok {
+			t.Fatalf("%s: storedUserKey = %q, true; want false", name, got)
+		}
+	}
+}
+
+func TestStoredSelectionKey(t *testing.T) {
+	key := []byte("t/db1/a")
+	for _, stored := range [][]byte{EncodeDataKey(key, 7), EncodeMetaKey(key), EncodeRevIndexKey(7, key)} {
+		if got, ok := StoredSelectionKey(stored); !ok || !bytes.Equal(got, key) {
+			t.Fatalf("stored key %q = %q, %v; want %q", stored, got, ok, key)
+		}
+	}
+	for _, raw := range []string{"ts:t/db1/cpu:x", "idx:metric:t/db1/cpu", "retention:t/db1/cpu", "idx:t/db1/byname:alice", "\x00qrdb.index/t/db1/byname"} {
+		if got, ok := StoredSelectionKey([]byte(raw)); !ok || string(got) != raw {
+			t.Fatalf("raw key %q = %q, %v; want itself", raw, got, ok)
+		}
+	}
+	for _, internal := range [][]byte{
+		nil, RevisionKey(), CompactionFloorKey([]byte("t/db1/")), NodeCompactionFloorKey(),
+		{prefixData, 0}, {prefixMeta, 0}, {prefixRevIndex, 0},
+	} {
+		if got, ok := StoredSelectionKey(internal); ok {
+			t.Fatalf("engine key %q selected as %q", internal, got)
+		}
+	}
+}
