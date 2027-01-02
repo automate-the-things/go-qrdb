@@ -179,7 +179,7 @@ func TestService_PlacesAndLiftsOnce(t *testing.T) {
 }
 
 func TestService_SourceLiftsOnlyItsOwn(t *testing.T) {
-	s := newTestService(t, kvstore.NewMemoryKVStore(), nil, audit.FailClosed)
+	s := newTestService(t, kvstore.NewMemoryKVStore(), audit.NewRingBuffer(8), audit.FailClosed)
 	billing := ID{Kind: "tenant", Target: "acme", Source: "billing"}
 	abuse := ID{Kind: "tenant", Target: "acme", Source: "abuse"}
 	changed, err := s.Place(as("ada"), billing, "unpaid", "")
@@ -358,7 +358,7 @@ func TestService_RecordNamesTheCallersTenant(t *testing.T) {
 func TestService_AnUnreadableHoldStandsUntilLifted(t *testing.T) {
 	ctx := as("ada")
 	kv := kvstore.NewMemoryKVStore()
-	s := newTestService(t, kv, nil, audit.FailClosed)
+	s := newTestService(t, kv, audit.NewRingBuffer(8), audit.FailClosed)
 	id := ID{Kind: "tenant", Target: "acme", Source: "billing"}
 	if err := kv.Put(ctx, mustKey(t, id), []byte("{}")); err != nil {
 		t.Fatalf("Put: %v", err)
