@@ -1,0 +1,3 @@
+Fixed:
+
+- **Turning a database's etcd protocol off no longer answers with the start error of another setting (#3830).** When an enabled etcd setting was written around the update that turned etcd off, that update sometimes failed with the enabled setting's start error, such as `refusing to serve database ... without authentication`. That error now goes to the update that wrote the enabled setting, and to the log. Protocol and SQL settings updates of one database on one node are now recorded one after the other, so the last one is kept, and an etcd listener that already serves the current setting is no longer restarted.
