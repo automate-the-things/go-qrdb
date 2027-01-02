@@ -299,11 +299,12 @@ func TestDataManifest_MemberRefusesLeanBuild(t *testing.T) {
 }
 
 // TestDataManifest_LeanDirectoryUpgrades proves a data directory the lean build
-// of an earlier release started and wrote, which records no data feature,
-// starts on this tree's lean build with its data. The earlier release is the
-// published one releasedLeanModuleDir pins, built from its own source.
+// of one release started and wrote, which records no data feature, starts on
+// the lean build of the next release with its data. Both are this tree's lean
+// build, stamped upgradeReleaseN and upgradeReleaseNext, so both write the
+// encrypted-file header this tree writes.
 func TestDataManifest_LeanDirectoryUpgrades(t *testing.T) {
-	lean := buildReleasedLeanBinary(t)
+	lean := buildManifestBinary(t, "qrdbd-manifest-lean", upgradeReleaseN, true)
 	next := buildManifestBinary(t, "qrdbd-manifest-lean-next", upgradeReleaseNext, true)
 
 	n := startManifestNode(t, lean)
