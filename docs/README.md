@@ -143,7 +143,7 @@ They are listed below and are linked from the feature folder that owns them.
 | [deployment-multi-node-raft.md](deployment-multi-node-raft.md) | [multi-tenancy](multi-tenancy/), [clustering](clustering/) |
 | [embedding.md](embedding.md) | [api-server](api-server/), [run-modes](run-modes/) — embedding qrdb in a Go program |
 | [databases/README.md](databases/README.md) | [databases](databases/) |
-| [auth/](auth/) — README, roles, abac, layering, custom-authorizers | [identity-rbac](identity-rbac/) |
+| [auth/](auth/) — README, roles, abac, layering, custom-authorizers, [strict-and-fips](auth/strict-and-fips.md) | [identity-rbac](identity-rbac/) |
 | [seal/](seal/) — README, sealed-window, compliance, multi-tenant, enabling-encryption, so-dual-factor, auth-factors, and the design records | [barrier-seal](barrier-seal/), [shamir-custody](shamir-custody/) |
 | [sql/gorm.md](sql/gorm.md), [sql/upstream-gaps.md](sql/upstream-gaps.md), [sql/constraint-column-usage-duplication.md](sql/constraint-column-usage-duplication.md) | [sql](sql/) |
 | [credentials/secret-resolution.md](credentials/secret-resolution.md) | [credentials](credentials/) |
