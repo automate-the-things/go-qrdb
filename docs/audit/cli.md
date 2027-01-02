@@ -1,6 +1,6 @@
 # Audit — CLI
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-22
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Command group: `qrdb audit` — query and verify the compliance-grade audit
@@ -71,12 +71,12 @@ of the node-local verify's own `Genesis: false` case.
 
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
-| `--from` | string | — | start of the time range, RFC3339 |
-| `--to` | string | — | end of the time range, RFC3339 |
+| `--from` | string | — | start of the time range, RFC3339, inclusive |
+| `--to` | string | — | end of the time range, RFC3339, exclusive |
 | `--actor` | string | — | filter by actor identity |
 | `--action` | string | — | filter by action |
 | `--resource` | string | — | filter by resource |
-| `--outcome` | string | — | `success`, `permitted`, or a `failure`/`denied` **prefix** |
+| `--outcome` | string | — | an outcome **prefix**: `success`, `permitted`, `failure`, `denied` |
 | `--tenant-id` | string | — | your own tenant; any other is refused. Omitted, the query reads your own tenant |
 | `--limit` | int | server default **100**, max **1000** | maximum events |
 | `--cursor` | string | — | pagination cursor from a previous response |
@@ -96,8 +96,7 @@ qrdb audit query --outcome denied --from 2026-08-01T00:00:00Z --limit 1000
 qrdb audit query --resource barrier --output json
 ```
 
-`--outcome` matches `success` exactly, or a **prefix** of `failure` / `denied`
-— outcomes carry a reason (`denied:missing permission`), so prefix matching is
+`--outcome` matches by **prefix** — `failure` and `denied` outcomes carry a reason (`denied:missing permission`), so prefix matching is
 how you select a class of them.
 
 ## Paging through a large result
@@ -140,7 +139,11 @@ Files: 3
 Records: 1842
 Genesis: true
 Order: audit-events-2026-08-10-000.ndjson, audit-events-2026-08-11-000.ndjson, audit-events.ndjson
+Handoff: <hex digest>
 ```
+
+A `Reason` line follows `Verified` when the chain is broken, and a `Seed` line
+precedes `Handoff` when the oldest file continues from a pruned one.
 
 **A tamper finding exits non-zero.** `verify` prints the report either way,
 but when `Verified: false` the command also returns a non-zero exit status —
@@ -163,7 +166,8 @@ Identity (resources `user:<id>` and `role:<id>`, actions `create`, `update`,
 every barrier (`initialize`, `unseal`, `seal`, `quorum-complete`,
 `distribute` and the rest, resource `barrier`), share holders (`holder-register`, `holder-claim`, `holder-quorum-submit`,
 `holder-rekey-start`, `holder-revoked`, `holder-unenrol`, resource
-`share-holder`), and **every
+`share-holder`), the subsystems listed in
+[engineering.md](engineering.md#audited-events), and **every
 authorization decision** (action `auth.authorize`, resource the permission,
 outcome `denied` for a denial).
 

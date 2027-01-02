@@ -1,6 +1,6 @@
 # Key Wrapping — CLI
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-06
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Key wrapping has no command group of its own — it is reached through
@@ -58,11 +58,13 @@ No flag takes key bytes directly (see
 `--encryption-key-file` names a bare file inside the server's configured
 key directory, not a path on the node running the backup service and not
 the CLI operator's own machine — the CLI never opens it, it only forwards
-the string, and the server refuses a value containing a path separator or
-`".."` with a detail-free error (`*keywrap.KeyAccessError`) rather than
-treating it as a filesystem path: an unconstrained path would let a caller
-probe the server's filesystem and point the read at an arbitrarily large
-file. There is no `-` (stdin) form either: key bytes never travel inline.
+the string. The server refuses a value that is empty, `.`, `..`, or
+contains a path separator, and the create fails with a
+`*BackupDecryptionFailedError` that carries no detail about the cause:
+an unconstrained path would let a caller probe the server's filesystem
+and point the read at an arbitrarily large file. The key file must be
+exactly 32 bytes. There is no `-` (stdin) form either: key bytes never
+travel inline.
 
 ```bash
 qrdbd start --backup-key-dir /etc/qrdb/keys ...
@@ -93,10 +95,10 @@ There is no `--decryption-key` flag either.
 ```bash
 # The common case: no key flag at all -- the envelope's own stored
 # reference resolves automatically.
-qrdb backup restore --id bkp-20261004-0300 --validate
+qrdb backup restore --id 3f8e2a1c-7b4d-4e9a-9c61-2d5f0b8a7e43 --validate
 
 # Only needed when the key file has moved, or restore runs elsewhere.
-qrdb backup restore --id bkp-20261004-0300 \
+qrdb backup restore --id 3f8e2a1c-7b4d-4e9a-9c61-2d5f0b8a7e43 \
      --decryption-key-file backup.key --validate
 ```
 
@@ -112,8 +114,8 @@ service error.
 its `--output json` and `--output yaml` carry `key_provider_id`.
 
 ```bash
-$ qrdb backup get bkp-20261004-0300
-ID:          bkp-20261004-0300
+$ qrdb backup get 3f8e2a1c-7b4d-4e9a-9c61-2d5f0b8a7e43
+ID:          3f8e2a1c-7b4d-4e9a-9c61-2d5f0b8a7e43
 ...
 Encryption:  aes256
 KeyProvider: software

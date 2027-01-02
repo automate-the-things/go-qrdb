@@ -1,6 +1,6 @@
 # Authentication Factors and PINs — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-22
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 A user can hold several authentication factors — a client certificate, a FIDO2
@@ -17,6 +17,23 @@ lookup key to a user. For real hardware login use `xkmsctl auth login` or
 `platformctl auth login`.
 
 ## First run
+
+Start from nothing: build the binaries, start a node, and initialize it. `make
+build` writes `bin/qrdbd` and `bin/qrdb`. `qrdb init` is the only bootstrap of a
+node and needs exactly one admin credential flag (here `--admin-csr`); the full
+walk-through is in [../firstboot/user.md](../firstboot/user.md).
+
+```bash
+make build
+bin/qrdbd start --mode standalone --data-dir ./data
+bin/qrdb init --barrier-strategy passphrase --passphrase '<passphrase>' \
+     --so-pin-file so.pin --user-pin-file user.pin --admin-csr admin.csr
+```
+
+`qrdb` reaches the server over the default unix transport; pass `--server` to
+point it elsewhere. `--user` is the numeric id of an existing user; create or
+look one up with `qrdb users create` / `qrdb users list` (see
+[../identity-rbac/user.md](../identity-rbac/user.md)).
 
 Enroll your client certificate as an mTLS factor:
 
@@ -66,23 +83,26 @@ From Go, set `IfNoActiveType` or `ExpectedFactorSetVersion` on the add
 request and match a refusal with
 `errors.Is(err, sdk.ErrFactorConditionFailed)`.
 
+The commands below take a `<factor-id>`: the UUID that `add` prints and `list`
+shows in its `ID` column.
+
 **Rename one** so you can tell your two tokens apart later:
 
 ```bash
-qrdb auth factor relabel 7 --label "yubikey-5 (spare)"
+qrdb auth factor relabel <factor-id> --label "yubikey-5 (spare)"
 ```
 
 **Rotate key material** — a new certificate, a re-registered credential:
 
 ```bash
-qrdb auth factor rotate 7 --type mtls --label "laptop" \
+qrdb auth factor rotate <factor-id> --type mtls --label "laptop" \
      --cert ./alice/new-cert.pem
 ```
 
 **Remove one.**
 
 ```bash
-qrdb auth factor remove 7
+qrdb auth factor remove <factor-id>
 ```
 
 Removing somebody's **last** factor is refused unless you pass `--force`,
@@ -94,7 +114,7 @@ of something that then failed, delete it rather than removing it, and the
 same certificate or token can be enrolled again:
 
 ```bash
-qrdb auth factor delete 7
+qrdb auth factor delete <factor-id>
 qrdb auth factor add --user 42 --type mtls --label "laptop" \
      --cert ./alice/cert.pem
 ```
@@ -112,17 +132,20 @@ PINs are set during initialization and used to authorize privileged barrier
 operations. There is no separate PIN command group.
 
 ```bash
-qrdb init --passphrase '<pp>' --so-pin-file so.pin --user-pin-file user.pin
+qrdb init --passphrase '<pp>' --so-pin-file so.pin --user-pin-file user.pin \
+     --admin-csr admin.csr
 qrdb barrier seal --so-pin-file so.pin -y
 qrdb barrier rekey --threshold 3 --so-pin-file so.pin
 ```
 
 `qrdb init` requires both PINs, each from a no-echo prompt, an owner-only file
 (`--so-pin-file`, `--user-pin-file`) or stdin (`--so-pin-stdin`,
-`--user-pin-stdin`). `qrdb barrier init` takes **both PINs or neither**: an SO
-PIN source requires a User PIN source and vice versa. That pair is what satisfies FIPS 140-3 and PCI-DSS v4 dual
-control. `qrdb barrier init` refuses any PIN with `--barrier-strategy=none`,
-because there is nothing to protect.
+`--user-pin-stdin`), and exactly one admin credential flag (`--admin-csr`,
+`--admin-cert` or `--admin-generate`). `qrdb barrier init` takes **both PINs or neither**: an SO
+PIN source requires a User PIN source and vice versa. `qrdb barrier init`
+refuses any PIN with `--barrier-strategy=none`, because there is nothing to protect. A `qrdbd` node refuses `qrdb barrier init`
+for its system barrier and points you to `qrdb init`; `qrdb barrier init` is
+for a standalone embedded node.
 
 Minimum length is **6 characters**, enforced server side.
 
@@ -159,7 +182,7 @@ A factor record stored in the keyspace with no tenant in it is moved, the
 first time the server serves a factor request, into the tenant that owns its
 user, and the server logs what it did.
 
-You do not have to run anything. Two log lines matter:
+You do not have to run anything. These log lines matter:
 
 - `auth-factor records migrated into their owning tenants` — informational, with
   a count. Nothing to do.
@@ -169,6 +192,8 @@ You do not have to run anything. Two log lines matter:
   wrong organization authenticates the wrong person. The record is left where it
   is and resolves for nobody, so the user it belonged to must re-enrol that
   factor — or, if the user is gone, the record can be deleted.
+- `auth-factor migration left records behind` at **ERROR** closes a run that
+  refused records, with their count.
 - `auth-factor migration could not reach every owning tenant` at **WARN**. This
   one needs no action. A tenant with its own barrier is sealed until its
   administrator unseals it, and a server that has not yet been given a tenant's

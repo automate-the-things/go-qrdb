@@ -1,6 +1,6 @@
 # Audit — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-22
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Who did what, when, and whether it worked. Auditing is on by default.
@@ -22,6 +22,9 @@ Who did what, when, and whether it worked. Auditing is on by default.
 Everything in this guide reads the **node-local** trail above unless a command
 passes `--replicated`, which reads the cluster-wide replicated audit chain
 ([architecture.md](architecture.md#cluster-wide-replicated-trail)).
+`qrdb audit verify --replicated` needs the `audit:verify_replicated`
+permission, which covers your own tenant's chain only; the Security Officer and
+Auditor built-in roles have it.
 
 The only audit-related setting is the failure posture, and it lives under
 `auth:` because that is where it is enforced:
@@ -37,8 +40,9 @@ auth:
 qrdb audit query --from 2026-08-01T00:00:00Z --limit 100 --output json
 ```
 
-Times are RFC3339. Without a range you get the most recent events up to the
-limit.
+Times are RFC3339. Events come back oldest first, so without a range you get
+the oldest events in the active file, up to the limit. Set `--from`, or page
+with `--cursor`, to reach recent ones.
 
 ## Common tasks
 
@@ -48,8 +52,8 @@ limit.
 qrdb audit query --outcome denied --from 2026-08-01T00:00:00Z --limit 1000
 ```
 
-`--outcome` matches `success` exactly, and matches `failure` or `denied` by
-prefix — outcomes carry a reason, so the prefix is how you select a class.
+`--outcome` matches by prefix — `failure` and `denied` outcomes carry a reason,
+so the prefix is how you select a class.
 
 **Follow one identity.**
 
@@ -158,6 +162,7 @@ A Go program that gates audit access with the SDK's RBAC authorizer
 - `sdk.PermissionAuditQuery` (`audit:query`)
 - `sdk.PermissionAuditStream` (`audit:stream`)
 - `sdk.PermissionAuditDelete` (`audit:delete`)
+- `sdk.PermissionAuditVerify` (`audit:verify`)
 
 Each one has the same value as the permission the server checks.
 `audit:delete` names deleting audit events under retention administration.
@@ -183,7 +188,7 @@ ACTIVE file, not the archives. Then check the other filters, remembering that
 
 **`--outcome failure` returned nothing but there were failures.** Outcomes
 include a reason, like `failure:leader unavailable`. Prefix matching handles
-this; check you are not passing the full string.
+this; check you are not passing a reason that differs from the recorded one.
 
 **You expect more than 1000 results.** That is the server's hard cap per page.
 Follow `next`.

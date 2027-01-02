@@ -35,6 +35,7 @@ type MVCCClient interface {
 	Compact(ctx context.Context, revision int64) error
 	CurrentRevision(ctx context.Context) (int64, error)
 	RestoreToRevision(ctx context.Context, req *RestoreRevisionRequest) (*RestoreRevisionResult, error)
+	MovePrefix(ctx context.Context, req *MovePrefixRequest) (int64, error)
 }
 ```
 
@@ -123,52 +124,295 @@ func UsableAsMapKey(store KVStore) bool
 
 ### Consistency levels — `pkg/consistency`
 
-`consistency.Level` is an `iota` enum, in this order:
+`consistency.Level` is an `iota` enum, in this order. `consistency.ParseLevel`
+accepts the wire name in lower or upper case, and `lease_read` and
+`follower_read` also without the underscore. An empty string is `Linearizable`.
+The SDK has its own type, `transport.ConsistencyLevel`, with four levels and no
+`lease_read`. `transport.ParseConsistencyLevel` accepts only the lower-case names
+`strong`, `linearizable`, `eventual`, `stale` and `follower_read`, and an empty string as `linearizable`.
 
-| Constant | `String()` | Mechanism | Cost |
+| Constant | `String()` | Guarantee | Cost |
 |---|---|---|---|
-| `Strong` | `strong` | `SyncRead` (Raft ReadIndex); served stale when `AllowStale` is also set | same as `Linearizable` |
-| `Linearizable` | `linearizable` | `SyncRead` (Raft ReadIndex) — **the default** | one heartbeat quorum round, or none while the shard's lease holds |
-| `LeaseRead` | `lease_read` | `SyncRead` (Raft ReadIndex) | same as `Linearizable` |
-| `Eventual` | `eventual` | local state machine, no coordination | local lookup |
-| `FollowerRead` | `follower_read` | any replica waits until it has applied the commit index it knows, then reads locally; no ReadIndex round trip, so it can miss newer writes during a partition | wait for the local replica to apply |
+| `Strong` | `strong` | linearizable (ReadIndex) | the same as `Linearizable` |
+| `Linearizable` | `linearizable` | linearizable (ReadIndex) — **the default** (`consistency.Default`) | one heartbeat quorum round; none while the leader holds a [lease](#leaseread) |
+| `LeaseRead` | `lease_read` | linearizable (ReadIndex) | the same as `Linearizable` |
+| `Eventual` | `eventual` (alias `stale`) | none: local stale read | local lookup |
+| `FollowerRead` | `follower_read` | every entry this replica knew committed when the read began; leadership not confirmed | wait for the local replica to apply |
 
-`LeaseRead` has no staleness window. The raft adapter
-(`pkg/backend/raft/adapter.go`) maps `Strong`, `LeaseRead` and `Linearizable` to
-the same `SyncRead` (ReadIndex) path; with `lease_read` on (the default,
-`pkg/config/config.go`) the leader answers it from its lease without a
-heartbeat round. The node's per-shard `raft` settings (`snapshot_entries`,
-`compaction_overhead`, `max_in_mem_log_size`, `lease_read`, `check_quorum`)
-apply to every shard the node starts: its system shard and each database's own
-shard, on the daemon and on an embedded node (`sdk/go/node`). One function
-turns the `raft` section into the per-shard part of the go-quicraft shard
-configuration, and the daemon, the embedded node and `RaftBackendFactory` all
-take it from there; the factory adds the shard's identity, directory and
-members. The Go names that carry the value inside go-qrdb are no public
-surface (row `public-surface-stability`) and need no row text. go-quicraft runs the lease on the monotonic clock, anchored at
-heartbeat send time, for `ElectionRTT - 2` ticks less 1 %
-(`leaseDriftDivisor = 100`); when the lease is out the read falls back to the
-heartbeat quorum round. Reads are linearizable while the clock rate drift
-between replicas stays under 1 % and every replica runs the same `ElectionRTT`
-and `RTTMillisecond`. A wall-clock step does not affect the lease. `Eventual`
-reads local state with no bound on a partitioned node. The deployment
-requirement is in
-[../deployment/user.md](../deployment/user.md#keep-replica-clocks-disciplined),
-the mechanism in [../05-consistency.md](../05-consistency.md#3-leaseread).
+A caller picks the level per read through
+`KVServicer.GetWithConsistency`, `ListWithConsistency`, `ScanWithConsistency` or
+`ExistsWithConsistency` with a `consistency.ReadOptions`; `KVServicer.Get` always
+reads at `Linearizable`. There is no global default setting. A `ReadOptions` that
+sets no level means `Strong`, the zero value, which gives the same guarantee.
+
+```go
+value, err := kvService.GetWithConsistency(ctx, key, consistency.ReadOptions{
+    Consistency: consistency.LeaseRead,
+})
+```
+
+A standalone node (`pkg/backend/local.go`) has one replica:
+`LocalBackend.ReadWithConsistency` ignores the level and every read sees every
+committed write. A database served from its own local store
+(`service.BackendKVService`) also ignores the level and the write mode.
+
+The desktop app's embedded node (`cmd/qrdb/host_adapter.go`) has one replica and
+does not read the level: it does a local stale read when `AllowStale` is set,
+whatever the level, and a `SyncRead` otherwise.
+
+The deployment requirement for lease reads is in
+[../deployment/user.md](../deployment/user.md#keep-replica-clocks-disciplined).
+
+#### Strong Consistency
+
+Strong consistency ensures that every read sees the effects of all writes that completed before it.
+
+**Behavior:**
+
+The Raft adapter (`HostAdapter.ReadWithConsistency`, `pkg/backend/raft/adapter.go`) sends a
+Strong read down go-quicraft's `SyncRead`, the ReadIndex path of
+[Linearizable](#linearizable-consistency-default). `Strong` is the zero value of
+`consistency.Level` and cannot be told apart from an unset level, so a Strong read that
+also sets `AllowStale` is served stale. `Linearizable`, `LeaseRead` and `FollowerRead`
+keep their level when `AllowStale` is set.
+
+
+#### Linearizable Consistency (Default)
+
+Linearizable consistency is the default. A read reflects all writes that completed before the read started. It takes the same path as Strong, at the same cost.
+
+**Mechanism:** ReadIndex protocol
+
+The leader issues a heartbeat to confirm it is still the leader. Once a quorum acknowledges, the leader knows its state is current. The read is then executed against the state machine without consensus:
+
+```
+Client issues read
+  |
+  v
+Leader broadcasts heartbeat to quorum
+  |
+  v
+Quorum confirms leadership
+  |
+  v
+Read applied against local state machine (no consensus needed)
+  |
+  v
+Result returned to client
+```
+
+**Latency:** one round trip to a quorum, then a local lookup. While the leader holds a
+[lease](#leaseread) it skips the round trip.
+
+**No leader:** when the node knows no leader, or the leader has not yet committed in its
+term, the Raft adapter holds the read and tries again, for up to 10 seconds or until the
+context ends (`pkg/backend/raft/leader_wait.go`). Then it returns a `LeaderWaitError`.
+FollowerRead goes through the same wait. Eventual does not.
+
+**Guarantee:** Linearizable: the read reflects every write that completed before it started.
+
+
+#### LeaseRead
+
+LeaseRead is based on the **Raft PhD thesis Section 6.4**. On a shard that runs with leases, a leader whose lease is valid serves reads from its local state machine without a Raft round trip.
+
+**Mechanism:** Leader lease on the monotonic clock
+
+go-qrdb's Raft adapter (`pkg/backend/raft/adapter.go`) sends `Strong`, `LeaseRead`
+and `Linearizable` down the same path, go-quicraft's `SyncRead` (ReadIndex). Whether
+the leader may answer that read from its lease is the shard's lease setting
+(`raft.lease_read`, `--lease-read`), which defaults to `true`
+(`cmd/qrdbd/start.go`). So the three levels give the same guarantee at the same
+cost, and asking for `LeaseRead` does not turn a lease on.
+
+**Which shards have a lease:** the node's per-shard `raft` settings
+(`snapshot_entries`, `compaction_overhead`, `max_in_mem_log_size`, `lease_read`,
+`check_quorum`) apply to every shard the node starts: its system shard and each
+database's own shard, on the daemon and on an embedded node (`sdk/go/node`). One
+function turns the `raft` section into the per-shard part of the go-quicraft
+shard configuration, and the daemon, the embedded node and `RaftBackendFactory`
+all take it from there; the factory adds the shard's identity, directory and
+members. The Go names that carry the value inside go-qrdb are no public surface
+(row `public-surface-stability`) and need no row text.
+
+On a shard without a lease (`lease_read: false`) every `Strong`, `Linearizable` and `LeaseRead` read
+takes the heartbeat quorum round. The rest of this section applies to shards that
+have a lease.
+
+The lease is measured on the leader's **monotonic** clock and anchored at the
+time the leader **sent** a heartbeat round, not the time the acknowledgments
+arrived. It is valid while a quorum of voting members has acknowledged a round
+the leader sent less than the lease length ago. The lease length is
+`ElectionRTT - 2` ticks of real time, shortened by 1 % (go-quicraft
+`leaseDriftDivisor = 100`, rounded so the lease errs short). A follower that
+acknowledges a round sent at T grants no vote to another candidate for at least
+that span, so no other leader can exist before the lease runs out. Each
+acknowledgment carries the vote window its follower promises (its own
+`ElectionRTT` ticks of real time), and the leader counts it toward the lease
+only when that window covers the lease. A replica records its promised window
+in its persisted Raft hard state before acknowledging, and after a restart
+withholds its vote and pre-vote and does not campaign until the window has
+passed, so a restart does not reopen a window; the cost is that after a
+full-shard restart the first leader is elected about one election timeout
+later.
+
+```
+Leader sends heartbeat round at T (monotonic clock)
+↓
+Quorum acknowledges the round
+↓
+Client read at T + d
+↓
+d < (ElectionRTT - 2) ticks less 1 %  →  served from the leader's local state
+otherwise                              →  ReadIndex heartbeat quorum round, then served
+```
+
+When the lease is out, the read is not refused and is not served stale: it falls
+back to the heartbeat quorum round, the same as a ReadIndex read without a lease.
+
+**Latency:** a local lookup while the lease holds; one heartbeat round trip
+when it does not.
+
+**Guarantee:** Linearizable, with no stale-read window, while the clock **rate**
+drift between replicas stays under 1 %. That 1 % covers a leader clock running
+slow against a follower clock running fast. Anchoring at send time means a
+leader that is paused or descheduled can only shorten its lease, never extend
+it. Because the lease uses the monotonic clock, a wall-clock step (an NTP or
+chrony correction, a manual `date`) does not affect it. The bound does not cover
+a clock that stops or runs backward, which Go's monotonic clock does not do.
+
+**Requirements:**
+
+1. **Lease reads on:** `raft.lease_read: true` (the default), which sets go-quicraft's `LeaseRead` on the shards that take the setting (table above).
+2. **Leader commitment:** `raft.check_quorum: true` (the default; the leader steps down if it can't reach a quorum). go-quicraft refuses `LeaseRead` without `CheckQuorum`.
+3. **Timing:** go-quicraft `ElectionRTT >= 5` (lease duration must be meaningful).
+   go-quicraft refuses a lower value with `LeaseRead` and documents 10 as the
+   recommended minimum. The lease is `ElectionRTT - 2` ticks — a **fixed**
+   2-tick margin, so lowering `ElectionRTT` shrinks the lease disproportionately.
+   Those 2 ticks cover a follower's ticker, which can deliver one tick early and
+   one more just after its election timer was reset. The margin prevents stale
+   reads: a correctness property, not a latency one. **Do not lower `ElectionRTT` on a multi-node
+   shard.** A single-node shard is exempt as a matter of fact rather than
+   prudence — its quorum is itself, so the lease cannot be lost. That
+   exemption is what `cluster.SingleNodeElectionRTT` applies
+   (`cluster.ApplyTransportlessShardTuning`), and only to shards on
+   transport-less hosts.
+4. **Same timing on every replica:** every replica of a shard runs the same
+   `ElectionRTT` and tick interval (`RTTMillisecond`); the lease length on the
+   leader is computed from them and assumes the followers' election timers
+   use the same values. A replica configured with a shorter window backs no lease;
+   that is safe, but reads then take the heartbeat round.
+5. **Clock rate:** clock rate drift between replicas under 1 %. Run chrony on
+   every replica; see [deployment/user.md](../deployment/user.md#keep-replica-clocks-disciplined).
+
+**Failure scenario:**
+
+```
+T:      Leader sends a heartbeat round; a quorum acknowledges it
+T+x:    Network partition isolates the leader
+T+y:    Client reads "counter" on the old leader
+        y < lease length: no follower that acknowledged the round at T has
+        voted for another candidate yet, so no new leader exists and no
+        write has committed elsewhere; the local value is current
+        y >= lease length: the lease is out; the read takes the heartbeat
+        quorum round, which cannot complete without a quorum, so the read
+        does not return a value from the isolated leader
+```
+
+#### Eventual Consistency
+
+Eventual consistency is the lowest-latency option: reads are served from the local state machine without any consensus or lease check.
+
+**Mechanism:** Direct local read
+
+The local replica returns whatever is in its state machine, regardless of whether it is current. The data will eventually be consistent with the leader (once replication completes), but reads may see stale values.
+
+```
+Client read
+  |
+  v
+Local state machine lookup (no Raft, no lease check)
+  |
+  v
+Result returned (no network)
+```
+
+**Latency:** a local lookup, no synchronization
+
+**Guarantee:** None. Reads reflect the local state at the time of the read. Followers can lag arbitrarily far behind the leader.
+
+
+#### FollowerRead
+
+FollowerRead lets any replica, leader or follower, serve a read without a ReadIndex
+round trip to the leader. The Raft adapter sends it to go-quicraft's `FollowerRead`.
+
+**Mechanism:** The replica waits until its state machine has applied the commit index
+it knows, then reads locally. If the replica is far behind, the read blocks until it
+catches up or the context expires.
+
+**Guarantee:** The read reflects every entry the replica knew to be committed when the
+read began. It is not linearizable. The replica learns of a commit from the leader, so a
+read can miss a write that completed just before it, and the read does not tell you so.
+Leadership is not confirmed either: during a network partition the read can miss every
+write committed after the replica lost contact with the leader. To see all completed
+writes use Linearizable.
+
+**Transports:** Not every client can ask for this level. The QUIC client sends a
+key-value or MVCC follower read as `Eventual`. See
+[api.md](api.md#follower-reads-per-transport).
+
+
+#### Read path routing
+
+A read on a follower is served by the follower:
+
+```
+Follower receives read
+  |
+  v
+Strong / Linearizable / LeaseRead: follower asks the leader for its
+commit index (ReadIndex); the leader confirms leadership, or answers
+from its lease
+  |
+  v
+Follower waits until its state machine has applied that index
+  |
+  v
+Follower executes the read locally and returns the result
+```
+
+FollowerRead skips the leader and Eventual skips the wait. A read on a follower pays one
+round trip to the leader that a read on the leader does not.
+
+#### Scaling
+
+- **Strong/Linearizable/LeaseRead:** without a lease, latency follows the round-trip time (RTT) to a quorum. While the leader holds a lease, a read on the leader is a local lookup and does not depend on cluster size.
+- **FollowerRead:** Latency is independent of cluster size; it grows with how far the replica lags.
+- **Eventual:** Latency is independent of cluster size (purely local).
 
 ### Write durability — `pkg/writemode`
 
 Re-exported from go-quicraft; qrdb does not define its own:
 
-| Constant | Meaning |
-|---|---|
-| `writemode.Sync` | acknowledged once a quorum has committed the write and it is applied (`SyncPropose`) — **the default** |
-| `writemode.WALDurable` | accepted; served exactly like `Sync` |
-| `writemode.Batched` | accepted; served exactly like `Sync`, one proposal per write |
+| Constant | Wire name | Effect on a write |
+|---|---|---|
+| `writemode.Sync` (default) | `sync` | proposed through Raft; acknowledged after the entry is committed and applied |
+| `writemode.WALDurable` | `wal_durable` | accepted; the same as `sync` |
+| `writemode.Batched` | `batched` | accepted; the same as `sync` |
 
-`HostAdapter.ProposeWithMode` (`pkg/backend/raft/adapter.go`) sends all three
-modes to `SyncPropose`, so no mode is faster or less durable than another. To
-group writes into one Raft entry, use `batch.Aggregator` (`pkg/batch`).
+All three modes take one path. `ProposeWithMode` in the Raft adapter
+(`pkg/backend/raft/adapter.go`) and in the host of the desktop app's embedded
+node (`cmd/qrdb/host_adapter.go`) calls `SyncPropose` for every mode, so a caller that
+asks for `wal_durable` or `batched` gets the full guarantee and no lower latency.
+On a standalone node there is no Raft: `LocalBackend.ProposeWithMode` ignores the
+mode and calls `LocalBackend.SyncPropose`, which answers after the storage commit
+that covers the command. Commands that arrive while a commit is running share the
+next one, in every mode.
+
+`pkg/batch` exports an `Aggregator` that groups proposals. The server does not
+construct one, so no write mode selects it. To group writes, send them as one
+batch: see [../transactions/user.md](../transactions/user.md).
 
 ### Internal key guard — `pkg/service`
 
@@ -252,8 +496,16 @@ sweep becoming an enumeration of the internal keyspace.
   scope matching more is refused whole, never silently truncated.
 - **Restore scope is exactly one of `--prefix` or `--keys`.** Neither (unscoped)
   and both (ambiguous) are refused.
-- **`kv restore` and as-of reads require `raft.sm_type: mvcc`.** The default
-  `pebble` state machine keeps no revision history and refuses them.
+- **`kv restore` and as-of reads need a store that keeps revisions.** On the
+  shared shard of a `qrdbd` in raft mode that is `raft.sm_type: mvcc`: the default
+  `pebble` state machine keeps no revision history and refuses them. A standalone
+  node and a database's own shard always run the MVCC engine.
+- **`qrdb kv range <start>` with no end key returns only the keys that begin
+  with `<start>`.** The CLI computes the end as `prefixEnd(start)`, so the
+  range is half-open: `[start, prefixEnd(start))`. With an end key,
+  `qrdb kv range <start> <end>` returns `[start, end)`. Flags: `--limit`,
+  `--revision`, `--count-only`, `--keys-only`, `--sort-order`, `--sort-by`,
+  `--consistency`.
 - **An absent key and a key holding an empty value are different answers on
   every `raft.sm_type`.** `Get` returns not-found for the first and a
   zero-length value for the second; `Exists` is false and true respectively.
@@ -266,7 +518,7 @@ sweep becoming an enumeration of the internal keyspace.
   linearizable read, and every engine maps its backend's own not-found to an
   absent key. `TestDeleteThenGetIsTypedNotFound` in `sdk/go/conformance`
   holds it over 50 rounds per cell, for short keys and for keys long enough
-  that objstore stores them under a hashed name (#1163).
+  that objstore stores them under a hashed name.
 - **A refusal never costs the shard its reads.** Raft treats any non-nil error
   out of `Update` as a fatal apply failure: `lastApplied` stops advancing, and
   every subsequent linearizable read on that shard — on any engine sharing it,
@@ -277,9 +529,9 @@ sweep becoming an enumeration of the internal keyspace.
   [Refusal and fault at the apply seam](#refusal-and-fault-at-the-apply-seam).
 - **`GetHash` never hashes a state between two halves of the same batch or
   recovery.** `KVStateMachine` and `DiskAdapter`
-  each hold one `sync.RWMutex` ("batch") shared by every `Update` and
-  `RecoverSnapshot`/`RecoverFromSnapshot` call and exclusive to `GetHash`.
-  `Update` and recovery hold it for their WHOLE span — one call for a
+  each hold one `sync.RWMutex` ("batch"). `Update` takes it shared;
+  `GetHash`, `RecoverSnapshot`/`RecoverFromSnapshot` and the snapshot capture
+  take it exclusively. `Update` and recovery hold it for their WHOLE span — one call for a
   multi-entry batch, not once per entry — so a replica comparison never sees
   a state no replica settles in. `DiskAdapter.Update` applies one entry per
   call for its own index-stamping reasons; it takes the lock itself, once,
@@ -329,12 +581,9 @@ sweep becoming an enumeration of the internal keyspace.
   lock under its `ctx` and, if `ctx` ends first, returns a `ReadError`
   wrapping `ctx`'s error rather than waiting for the commit. Sync semantics are
   unchanged: every apply batch is still fsynced before `Update` returns.
-- **A batch that changes in-memory read state is built exclusively.** Four
+- **A batch that changes in-memory read state is built exclusively.** Three
   components that `Lookup` consults beside the read view change in place while
-  a batch is built, before it is published: the index catalog
-  (`handleIndexCreate` and `handleIndexDrop` replace the index object, so a
-  query beside a same-name rebuild would run the new index over the old
-  snapshot), the lessor's lease and binding tables (`Lessor.Grant`, `Revoke`,
+  a batch is built, before it is published: the lessor's lease and binding tables (`Lessor.Grant`, `Revoke`,
   `KeepAlive`, `ApplyCheckpoints`, `Bind`; a TTL query beside a revoke would
   report the lease gone while a KV read still returned its keys), the
   compaction floors (`CompactPrefixInBatch` and `CompactNodeKeyspaceInBatch`
@@ -344,7 +593,10 @@ sweep becoming an enumeration of the internal keyspace.
   `Prune` advance it in memory, and `Chain.Verify` reads it from there rather
   than from the snapshot it is handed, so a verify beside an
   append would match the old events against the new head and report a healthy
-  chain broken with "missing sequence"). `MVCCEngine.RequiresExclusiveApply`
+  chain broken with "missing sequence"). The index catalog keeps a separate set
+  for readers, which takes a create or a drop only after its batch commits
+  (`publishReaderIndexes`); index creates and drops are still built
+  exclusively. `MVCCEngine.RequiresExclusiveApply`
   classifies the batch from its entries, under the read lock and before
   anything is built: an index create or drop, a lease grant, revoke,
   keep-alive or checkpoint, a prefix or node compaction, an audit append or
@@ -354,16 +606,17 @@ sweep becoming an enumeration of the internal keyspace.
   cannot decode, or any entry while the lessor
   holds a lease (every key write may then bind or release a binding) makes the
   batch exclusive, and `Update` then builds, commits and publishes it under the
-  write lock, as every batch was before; readers wait for it and see it whole.
+  write lock; readers wait for it and see it whole.
   Every other batch keeps the shared-lock path above. Staging each
   component's changes and publishing them with the view would keep those
   batches on the shared path too, but that is a redesign of the lessor, the
-  index catalog and the floor table, each of which is read and written in
+  floor table and the audit chain head, each of which is read and written in
   place by the handlers of later entries in the same batch.
-- **Every KV state machine records its applied index.** The reserved
+- **Every `KVStateMachine` records its applied index.** The reserved
   applied-index record (`diskMetaKeyLastApplied`) is stamped at the end of
-  every applied batch: by `DiskAdapter` directly on its storage, and by `KVStateMachine.Update` through the backend for every
-  other KV state machine. It is replicated state like any record, so it
+  every applied batch: by `DiskAdapter` directly on its storage, and by
+  `KVStateMachine.Update` through the backend for every other adapter. The
+  legacy `regular` type keeps no such record. It is replicated state like any record, so it
   travels in snapshots and is restored with them. A client can neither read
   nor write it (`isStateMachineKey`), and the state digest reports it as the
   applied index rather than hashing it.
@@ -429,9 +682,10 @@ with an empty value keeps reading back as present.
 The nil test has two arms, and the second is load-bearing rather than
 defensive. go-quicraft's `rsm.StateMachine.Lookup` has a fast path for `[]byte`
 queries that forwards to `sm.NALookup` and returns its result directly, which
-boxes a `[]byte(nil)` into a NON-NIL `interface{}`. The two state machines that
-implement `sm.NALookup` for their zero-allocation read path are `DiskAdapter`
-and `HighPerfAdapter`, so on `raft.sm_type: disk` and `highperf` a missing key
+boxes a `[]byte(nil)` into a NON-NIL `interface{}`. `DiskAdapter` and
+`HighPerfAdapter` implement `sm.NALookup` and answer a missing key that way
+(`PebbleStateMachine` implements it too, but answers with a typed
+`KeyNotFoundError`), so on `raft.sm_type: disk` and `highperf` a missing key
 reaches the service layer as a non-nil interface holding a nil slice; tested
 on the interface alone it would be served as a successful read of an empty
 value, and `Exists` would answer true for every key. The state machines without
@@ -504,7 +758,8 @@ and a release with no guarded edit between them leaves the transition in the
 middle decided nowhere.
 
 - **They are not scoped to `mvcc`/`pebble`.** They are native opcodes
-  (`kv.OpPutIfAbsent`, `protocol.OpCompareAndDelete` 66,
+  (`OpPutIfAbsent` from the go-quicraft `sm/kv` package,
+  `protocol.OpCompareAndDelete` 66,
   `protocol.OpCompareAndSwap` 67) dispatched against the state machine's own
   store, so they need no MVCC store behind them.
 
@@ -654,18 +909,13 @@ middle decided nowhere.
   honest and an advisory guarantee is not. `Batch` keeps its own all-or-nothing
   property, and it cannot commit inside a guarded operation's window.
 
-  **One write mutex, not per-key lock striping.** Striping is no faster on
-  `pebble` and slower on `memory`, which serializes internally and gains
-  nothing from the extra lock. It is the construction `seal.StorageAdapter` and
+  **One write mutex, not per-key lock striping.** It is the construction `seal.StorageAdapter` and
   `database.BackendStorageAdapter` use. A lock-free form is not
   available at all: `storage.Storage` exposes no compare-and-set, so a
   check-then-write over an arbitrary engine has nothing to CAS on.
 
-  What the shipped path costs is reproducible — `make bench-database`, run with
-  `-cpu` at or above the host's core count, since a write mutex is invisible
-  single-threaded. Parallel `Put` through the backend against an unlocked `Set`
-  on the same engine measures within a few per cent on `memory` and under ten
-  per cent on `pebble`.
+  To measure what the mutex costs, run `make bench-database` with `-cpu` at or
+  above the host's core count, since a write mutex is invisible single-threaded.
 
   **The remote proxy refuses**, with
   `kvstore.ErrAtomicWriteUnsupported`, because its wire protocol carries no
@@ -683,9 +933,9 @@ must not drift into four.
 
 - **Every field that IS length-framed is bounded by the field that frames it.**
   Two-byte fields — MVCC and base-KV **keys**, index and metric names, tag keys
-  and values, tag and point counts, vector namespaces and ids — hold at most
-  65,535 bytes. Four-byte fields — transaction and batch elements, vector
-  dimensions and metadata — hold at most 4,294,967,295.
+  and values, tag and point counts, vector namespace names, id counts, and parameter keys
+  and values — hold at most 65,535. Four-byte fields — transaction and batch elements, vector
+  dimensions — hold at most 4,294,967,295.
 - **An MVCC Put VALUE is not length-framed and is not bounded by 65,535.**
   `EncodeMVCCPut` frames only the key; the value is the remainder of the
   payload, so it needs no length field and has none. Its practical limit is the
@@ -698,7 +948,10 @@ must not drift into four.
   write that stores under the wrong key; on a delete it removes a different
   record than the caller named — from input a caller can craft, inside a
   replicated state machine.
-- **Every encoder returns `([]byte, error)`.**
+- **Client keys have one maximum: 65,535 bytes** (`protocol.MaxClientKeyLength`).
+  `EncodeOp` and `EncodeCompare` frame the key in four bytes, so they check it
+  with `CheckKeyLen` and refuse a longer key with `*protocol.KeyTooLongError`.
+- **Every command encoder that frames caller input returns `([]byte, error)`.**
 - **Validation completes before allocation.** An encoder validates the whole
   request, including every nested field of a batch, before sizing its buffer,
   so an unencodable request costs no allocation proportional to itself.
@@ -716,8 +969,9 @@ summary: [../01-architecture.md](../01-architecture.md).
 
 ## Error semantics
 
-Errors are typed values in `pkg/errors` and the per-transport error packages
-(`pkg/api/errors*.go`); `fmt.Errorf` is not used. Every error crosses the SDK
+The service errors are typed values in `pkg/service` (`errors.go` and the
+`*_errors.go` files beside it). `pkg/api/errclass/table.go` gives each one the
+class every transport answers with. Every error crosses the SDK
 boundary as a typed value and is mapped per transport by
 [../api-server/engineering.md](../api-server/engineering.md).
 
@@ -725,7 +979,7 @@ boundary as a typed value and is mapped per transport by
 |---|---|---|
 | Key absent | not-found, distinct from an empty value | n/a |
 | Requested revision above current | invalid-argument | yes |
-| Requested revision below the compaction floor | error, never an approximate value | **yes** |
+| Requested revision at or below the compaction floor | error, never an approximate value | **yes** |
 | `Compact` through the raw, un-namespaced service | `service.CompactScopeRequiredError`; nothing compacted | **yes** |
 | `MVCCKVService.CompactPrefix` with a prefix that is not exactly one database's keyspace (a `<tenant>/<database>/` namespace, or `""` for a dedicated raft group) | `service.CompactPrefixInvalidError` (`INVALID_ARGUMENT`); nothing proposed | **yes** |
 | `Compact` to a revision below 1 | `service.CompactRevisionInvalidError` | **yes** |
@@ -736,7 +990,7 @@ boundary as a typed value and is mapped per transport by
 | Restore naming a reserved prefix or key | refused, HTTP 403 equivalent, **no override** | **yes** |
 | Restore with no scope or both scopes | refused | **yes** |
 | Restore matching more than `MaxRestoreKeys` | refused whole | **yes** |
-| Restore CAS conflict without `--force` | key left untouched, reported as `CONFLICT` | **yes** |
+| Restore CAS conflict without `--force` | key left untouched, reported in the result's `Conflicts` | **yes** |
 | Barrier sealed | request refused; no plaintext and no ciphertext served | **yes** |
 | Node is not the leader and consistency requires it | routed to the leader, or refused when no resolver is configured | yes |
 | Node closed its store under an in-flight operation | typed error matching `sdk.ErrStorageClosed`; never a panic | **yes** |
@@ -763,7 +1017,7 @@ if err := kv.Put(ctx, key, value); err != nil {
 ```
 
 - **The sentinel is `sdk.ErrStorageClosed`.** Every producer unwraps to it —
-  the storage engine's `StorageClosedError`, the local backend's closed
+  the storage engine's `storage.ClosedError`, the local backend's closed
   refusal, and each of them wrapped in an operation, batch or snapshot error.
   One `errors.Is` covers all of them; `sdk.IsStorageClosed` is the same test
   spelled as a predicate. **Never match the error's text.**
@@ -784,8 +1038,15 @@ if err := kv.Put(ctx, key, value); err != nil {
 
 | Key | Values | Default | Effect |
 |---|---|---|---|
-| `raft.sm_type` | `pebble`, `memory`, `mvcc`, `standard`, `concurrent`, `fast`, `disk`, `highperf`, `regular` | `pebble` | State-machine wrapper. Every value supports the single-key guarded verbs, batches and transactions. Only `mvcc` keeps revisions, so only `mvcc` supports as-of reads, watch replay, selective restore and create/mod-revision compares. |
-| `storage.backend` | `pebble`, `file`, `memory`, `objstore` | `pebble` | Underlying storage engine. |
+| `raft.sm_type` (`--sm`) | `pebble`, `memory`, `mvcc`, `standard`, `concurrent`, `fast`, `disk`, `highperf`, `regular` | `pebble` | State machine of the system shard, and of shards started through the admin service, in raft mode. Every value supports the single-key guarded verbs, batches and transactions. Only `mvcc` keeps revisions, so only `mvcc` supports as-of reads, watch replay, selective restore and create/mod-revision compares. |
+| `raft.sm_backend` (`--sm-backend`) | `standard`, `concurrent`, `fast`, `disk` | empty | Variant of the state machine. Empty uses `raft.sm_type` alone. |
+| `raft.sm_storage` (`--sm-storage`) | `pebble`, `file`, `memory` | `pebble` | Storage engine under the `disk` and `fast` state machines. `file` and `memory` are refused with any other type. |
+| `storage.backend` | `pebble`, `file`, `memory`, `objstore` | `pebble` | Storage engine of a standalone node's store. In raft mode it does not choose the state machine's store. |
+
+A standalone node does not read `raft.sm_type`: it runs the MVCC engine over
+`storage.backend` and keeps revisions on every engine. A database's own shard
+always runs the MVCC state machine. A clustered embedded node (`sdk/go/node`)
+runs the MVCC state machine for `pebble`, `mvcc` and an unset type.
 
 ```yaml
 raft:
@@ -1014,8 +1275,7 @@ not by how often leadership moves.
   [../etcd-compatibility/](../etcd-compatibility/) is a translation.
 - **Compatibility**: the reserved-prefix set is additive. Adding a prefix
   narrows the user keyspace, so a new one is a breaking change for any consumer
-  already writing under it and must be treated as such under
-  `conventions/release-versioning.md`.
+  already writing under it and must be treated as such.
 
 ## Test strategy
 
@@ -1025,12 +1285,15 @@ not by how often leadership moves.
   in the `integration-standalone` job.
 - **Integration, cluster stage**: `make integration-test-cluster` — the 3-node
   Raft suites (`isolation_raft_cluster_test.go`, `cluster_test.go`,
-  `drain_test.go`, `backup_restore_test.go` and siblings). CI runs those
-  suites in the `integration-features` job (`.github/workflows/ci.yml`), one leg per feature (`make integration-test-<feature>`), required by
-  `ci-gate`.
+  `drain_test.go`, `backup_restore_test.go` and siblings). CI does not call this
+  target: it runs the same files by feature with `make
+  integration-test-features`. The `integration-cluster` job
+  (`.github/workflows/ci.yml`) takes the `clustering` and
+  `cluster-verification` features, and the `integration-features` job takes the
+  others, several features to a leg.
 - **Feature integration target**: `make integration-test-key-value` runs only
   this feature's self-spawned `qrdbd` suites (no Docker) — the `kv_*`,
-  `batch_*` CLI tests plus `kv_test.go`'s cluster-correctness suite, selected
+  `batch_*` and `dao_client_store` CLI tests plus `kv_test.go`'s cluster-correctness suite, selected
   by `test/integration/features.mk`. The per-transport accounting, including
   the REST-only cluster suite, is the `key-value` row of
   [`test/integration/COVERAGE.md`](../../test/integration/COVERAGE.md).

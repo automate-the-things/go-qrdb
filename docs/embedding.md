@@ -111,21 +111,30 @@ A standalone node is engine-direct: writes are applied immediately to an MVCC en
 ```go
 import (
     qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
+    sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
     "github.com/jeremyhahn/go-qrdb/sdk/go/node"
 )
 
+// The permissions of the service principal the calls below run as.
+sdk.RegisterPermissionRoleGrant("myapp", "kv:put", "kv:get")
+
 cfg := qrdbconfig.DefaultConfig()
-cfg.Raft.DataDir = ""          // empty → memory backend
+cfg.Storage.Backend = "memory"
 cfg.Protocols.REST = false      // disable listeners if not needed
 cfg.Protocols.GRPC = false
 
-n, err := node.NewStandaloneNode(ctx, cfg, nil)
+n, err := node.NewStandaloneNode(ctx, cfg, nil, node.WithServicePrincipal("myapp"))
 if err != nil { ... }
 defer n.Close()
 
+ctx, err = n.ServiceContext(ctx) // binds the principal to the context
+if err != nil { ... }
 client := n.Client()
 if err := client.KV().Put(ctx, "key", []byte("value")); err != nil { ... }
 ```
+
+`storage.backend` selects the node's store. Every backend except `memory` needs
+`raft.data_dir`: without it the constructor returns a `*node.ConfigError`.
 
 ### On-disk (PebbleDB backend)
 
@@ -135,15 +144,21 @@ cfg.Raft.DataDir = "/var/lib/myapp/data"
 cfg.Protocols.REST = true
 cfg.Server.AdminPort = 9000
 
-n, err := node.NewStandaloneNode(ctx, cfg, nil)
+n, err := node.NewStandaloneNode(ctx, cfg, []server.ServerOption{
+    server.WithServerTLS(tlsConfig), // *tls.Config with the serving certificate
+})
 ```
+
+The network transports are TLS-only. REST and gRPC are on by default, and a node
+given neither `server.WithServerTLS` nor `server.WithCeremonyCA` refuses to start
+them.
 
 ### On-disk, lean (file backend, DAO)
 
 `sdk/go/examples/leanstandalone` is a complete, runnable program for the
 smallest useful embedding:
 
-- a standalone node on the `file` backend (`cfg.Databases[0].Backend = "file"`)
+- a standalone node on the `file` backend (`cfg.Storage.Backend = "file"`)
   with no listeners;
 - an application service principal (`node.WithServicePrincipal` plus
   `sdk.RegisterPermissionRoleGrant`), so calls over `n.Client()` are
@@ -170,8 +185,7 @@ Three constructors give you one:
 | `client.KVStore()`, or `sdk.NewKVStoreAdapter(client.KV(), client.Index())` (which returns `(sdk.KVStore, error)`) | your code talks to a node through a client (`n.Client()` or a remote transport), with authorization on every call | the node's single-field and unique indexes, through the client; a named compound-index query returns `sdk.ErrKVIndexUnsupported`, as on the service store | yes: `PutAllIfAllUnchanged` sends the batch to the node as one guarded transaction, all-or-nothing (`kvstore_adapter_guarded_batch_test.go`), so `NewDAOTransactional` and `sdk.NewDAOUnitOfWork` work over it |
 
 On the service and client stores a plain non-JSON overwrite keeps the record's
-old index entries until the owner rules on a versioned plain-put op, so store
-JSON objects through a DAO.
+old index entries, so store JSON objects through a DAO.
 
 The embedded store refuses to index a nested entity type (an entity type
 containing `/`) with `sdk.ErrKVIndexUnsupported`, so a DAO over it scans for
@@ -188,8 +202,8 @@ embedded store answers it, and the service and client stores return
 `sdk.ErrKVIndexUnsupported`. The table also runs a unit of work of two saves,
 a guarded batch whose stale guard is refused and writes nothing, and a
 guarded batch refused on a unique conflict that writes nothing, with the same
-outcome on all three stores. Only the embedded store types that refusal as
-`ErrConflict`; the service and client stores refuse it with their own error.
+outcome on all three stores. Each store types the unique conflict as
+`ErrConflict`.
 `TestDAOClientStore_CLI_PerProtocol`
 (`test/integration`) shows that a DAO over each of REST, gRPC, QUIC, MCP and
 Unix and the `qrdb` CLI on the same transport see the same records. A DAO
@@ -210,8 +224,8 @@ a guard that no longer holds (`sdk.IsDAOTransactionCommitError` wrapping
 store without `sdk.MultiGuardedBatchKVStore`
 (`*sdk.DAOAtomicBatchUnsupportedError`; there is no one-op-at-a-time
 fallback). Each leaves the store unchanged. The `TestTransactional_*` cases in
-`sdk/go/conformance` check this over the embedded store and the service
-store on a standalone node and on a single-node raft group.
+`sdk/go/conformance` check all but the ID collision over the embedded store and
+the service store on a standalone node and on a single-node raft group.
 
 A DAO with a unique index over your own Pebble storage
 (`ExampleNewEmbeddedKVStore` in `sdk/go/example_dao_stores_test.go`, compiled
@@ -302,7 +316,7 @@ cfg.Protocols.REST = true
 
 n, err := node.NewClusteredNode(ctx, cfg,
     map[uint64]string{1: "127.0.0.1:63001"},
-    nil,
+    []server.ServerOption{server.WithServerTLS(tlsConfig)},
 )
 ```
 
@@ -335,7 +349,8 @@ cfg.Raft.ReplicaID     = 1
 // from its certificate. node.MemberIdentityFromPEM(peerCertPEM) computes one.
 cfg.Raft.MemberIdentities = "2=spki:…,3=spki:…"
 
-n, err := node.NewClusteredNode(ctx, cfg, members, nil,
+n, err := node.NewClusteredNode(ctx, cfg, members,
+    []server.ServerOption{server.WithServerTLS(tlsConfig)},
     node.WithRaftMTLS(&node.RaftMTLSConfig{CACert: caPEM, Cert: certPEM, Key: keyPEM}),
 )
 ```
@@ -432,6 +447,7 @@ h3, _ := net.ListenPacket("udp", restLn.Addr().String())
 grpcLn, _ := net.Listen("tcp", "127.0.0.1:0")
 
 n, err := node.NewStandaloneNode(ctx, cfg, []server.ServerOption{
+    server.WithServerTLS(tlsConfig),
     server.WithRESTListener(restLn),
     server.WithRESTPacketConn(h3), // optional; must share restLn's host and port
     server.WithGRPCListener(grpcLn),
@@ -449,7 +465,7 @@ protocols are enabled. See
 
 ## Daemon-only concerns
 
-The following concerns are **not** provided by the builders and remain in `cmd/qrdbd`. They can be passed in as `server.ServerOption` or callbacks if the embedder wants them:
+The builders do **not** set up the following concerns; `cmd/qrdbd` does:
 
 | Concern | How the daemon handles it |
 |---|---|
@@ -458,7 +474,13 @@ The following concerns are **not** provided by the builders and remain in `cmd/q
 | Sealed-window listener | `lifecycle.BuildSealServicesOnly` + `awaitUnseal` before `initializeNode` |
 | Audit file logger | `server.WithAuditLogger(...)` |
 
-Embedders that need these features pass the corresponding `server.ServerOption` values in the `serverOpts` slice.
+Leader forwarding and the audit logger are `server.ServerOption` values: pass them in the `serverOpts` slice.
+The other two have no option:
+
+- **TLS reload**: the embedder runs its own reload.
+- **Sealed window**: the node opens no listener while sealed. When no unseal credential is available, the
+  constructor returns a node whose `IsSealed()` is true, `Services()` holds only the seal services, and
+  `Unseal(ctx, creds)` completes the boot. `Server()` and `Client()` are nil until then.
 
 ---
 
@@ -466,8 +488,9 @@ Embedders that need these features pass the corresponding `server.ServerOption` 
 
 Both the daemon (`cmd/qrdbd`) and the embedded node (`sdk/go/node`) are sibling
 composition roots over the shared `pkg/server` core. Both wire the per-tenant
-infrastructure (tenant host registry, Raft backend factory, shard reconciler)
-through `server.BuildTenantInfra`.
+infrastructure through `server.BuildTenantInfra`. A clustered node gets the
+tenant host registry, the Raft backend factory and the shard reconciler; a
+standalone node gets only the tenant host registry.
 
 To opt in to per-tenant features on an embedded node, use the
 `node.WithTenantIsolation()` builder option. It requires the seal barrier
@@ -483,6 +506,9 @@ n, err := node.NewStandaloneNode(ctx, cfg, nil,
     node.WithTenantIsolation(),
 )
 ```
+
+A configured pool is served only once a pool of the same name exists in the
+volume catalog.
 
 The barrier is auto-unsealed during construction. All on-disk data is encrypted
 at rest via the storage barrier.
@@ -531,7 +557,7 @@ Both `StrategyNone` (plaintext) and `StrategySystemBarrier` (auto-unseal) are
 valid migration sources. User-credential strategies (`passphrase`, `shamir`) are
 not eligible sources. The embedded node recycles the tenant's dedicated Raft host
 in-process with no data loss. See
-[seal/enabling-encryption.md](seal/enabling-encryption.md) for full details.
+[barrier-seal/user.md](barrier-seal/user.md#embedding-qrdb-enable-encryption-on-a-tenant) for full details.
 
 ---
 

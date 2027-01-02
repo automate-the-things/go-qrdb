@@ -1,6 +1,6 @@
 # Transactions and Batch — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-27
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 gRPC service `qrdb.v1.QRDBService`. The Unix socket transport serves the same
@@ -31,7 +31,8 @@ returns turns its guards (`sdk.KVGuard`: a nil value means absent, any other
 value means present and equal) into `Compare`s and its writes (`sdk.KVWrite`)
 into the success branch of ONE `ExecuteTransaction`. Every write commits, or,
 when any guard does not hold, none does and it returns `applied=false` with a
-nil error; a non-nil error means the outcome is unknown. It is served on every
+nil error. A non-nil error is either a refusal that wrote nothing (an empty
+key, or no transaction service) or a failure whose outcome may be unknown. It is served on every
 run mode, a standalone node's included, so an embedder writes an entry and its
 index entries together, fenced against a concurrent writer, from `sdk/go`
 alone.
@@ -62,14 +63,18 @@ it sends anything.
 The MCP `qrdb_tx_execute` and `qrdb_batch_execute` tools take `value` and
 `range_end` as base64 (RFC 4648), so those carry any bytes, `0x00` and
 `0xff` included; `key` stays a JSON string sent as its bytes, so an MCP key
-is UTF-8 only.
+is UTF-8 only. `qrdb_tx_execute` takes its three lists as JSON text in the
+arguments `compares`, `success` and `failure`, and `qrdb_batch_execute` in
+`ops`.
 `target`: `version` · `create_revision` · `mod_revision` · `value`; the
 compare reads the field of the same name (`version`, `create_revision`,
 `mod_revision` or `value`).
 `result`: `equal` · `greater` · `less` · `not_equal`.
 op `type`: `put` · `delete` · `get` · `range`. A `get` reads `key`; a `range`
-reads `[key, range_end)`. A `get` that carries a `range_end` is refused whole
-as an invalid argument (`TransactionGetRangeEndError`) and nothing is read. A read in a transaction branch is answered inside
+reads `[key, range_end)`. In a transaction branch, a `get` or `range` whose
+`range_end` does not sort after its `key` is refused whole as an invalid
+argument (`TransactionGetRangeEndError`) and nothing is read; in a batch, a
+`get` that carries any `range_end` is refused the same way. A read in a transaction branch is answered inside
 the transaction, after the compares and the writes staged before it in the
 same branch, and needs an MVCC state machine (`raft.sm_type: mvcc`) and the
 cluster feature `transaction-reads`; on any other state machine the
@@ -97,9 +102,9 @@ Response — `TransactionResponse`:
   "succeeded": true,
   "revision": 4711,
   "responses": [
-    { "kvs": [], "count": 0, "succeeded": true },
-    { "kvs": [ { "key": "k1", "value": "v1", "create_revision": 4702,
-                 "mod_revision": 4711, "version": 3, "lease": 0 } ],
+    { "succeeded": true },
+    { "kvs": [ { "key": "azE=", "value": "djE=", "create_revision": 4702,
+                 "mod_revision": 4711, "version": 3, "lease_id": 0 } ],
       "count": 1, "succeeded": true }
   ]
 }
@@ -107,7 +112,10 @@ Response — `TransactionResponse`:
 
 `responses` holds one entry per op of the branch that ran, in order. A write's
 entry carries no `kvs`; a read's carries the keys it found, with their MVCC
-metadata, and `count`. An absent key answers `count: 0`.
+metadata, and `count`. An absent key answers `count: 0`, which REST leaves
+out of the entry along with an empty `kvs`. REST encodes each returned `key`
+and `value` as base64 (RFC 4648), so the example's `azE=` and `djE=` are
+`k1` and `v1`.
 
 `POST /batch` — `{"ops": [Op, ...]}`, response
 `{"revision": 4712, "responses": [OpResponse, ...]}`. `revision` is the single
@@ -127,13 +135,16 @@ it; the desktop app imports from a path with `importFile`.
 `collection`). Batch import writes the raw KV keyspace only, so a non-empty
 `collection` is refused with `422` (`importing into a collection ... is not
 supported`), the same refusal the desktop binding's `ImportFile` makes; the
-rows are never written to KV in its place. `format` is one of
+rows are never written to KV in its place. `key_field` and `value_mode`
+(`field` or `row`) are required, and `value_field` with `field`. The first
+CSV row always names the fields; `skip_header: false`, the default
+everywhere but the MCP tool, also imports that row as a record. `format` is one of
 `service.ImportFormats` (`auto`, `csv`, `json`, `ndjson`, `yaml`, `archive`:
 the list the desktop binding's `AvailableImportFormats` and the TypeScript
 SDK's `batch.availableImportFormats` report). Response:
 
 ```json
-{ "session_id": "a1b2c3d4e5f6a7b8" }
+{ "session_id": "<opaque session ID>" }
 ```
 
 `POST /batch/import/{session}/append?seq=N` — the chunk's raw bytes as the
@@ -159,9 +170,12 @@ Response is empty on success (`204`).
 | Condition | REST | gRPC / Unix |
 |---|---|---|
 | Success (including `succeeded: false`) | 200 | `OK` |
-| `ImportAppend`/`ImportCommit`/`ImportAbort` success with no body | 204 | `OK` |
+| `ImportAppend`/`ImportAbort` success, no body | 204 | `OK` |
 | Malformed request | 400 | `INVALID_ARGUMENT` |
-| `ImportBegin`'s format not inferable and not given | 400 | `INVALID_ARGUMENT` |
+| `ImportBegin` with no `key_field`, an unknown `format`, a `value_mode` other than `field` or `row`, or `field` with no `value_field` | 400 | `INVALID_ARGUMENT` |
+| `ImportCommit` when the format was not given and cannot be detected, or the content does not parse (`ImportParseError`) | 400 | `INVALID_ARGUMENT` |
+| `ImportCommit` over the row or archive-entry limit (`ImportTooManyRowsError`, `ImportTooManyEntriesError`) | 400 | `INVALID_ARGUMENT` |
+| `ImportBegin` before the cluster feature `import-staging` is active (`feature.NotActiveError`) | 503 | `UNAVAILABLE` |
 | A call's body (a chunk, or any other) exceeds the transport's pre-auth cap | 413 | `RESOURCE_EXHAUSTED` |
 | `ImportAppend`'s `seq` is a gap, a regression, or a replay with different bytes | 400 | `INVALID_ARGUMENT` |
 | Unknown or expired session | 404 | `NOT_FOUND` |
@@ -218,9 +232,10 @@ range outside one.
 
 ## Pagination
 
-No capability on this page returns an unbounded result set: a
-transaction's reply is bounded at 4 MiB (see "Payload limits"), and an
-import's errors are bounded by its rows. No pagination applies.
+Nothing on this page is paged. A transaction's reply is bounded at 4 MiB
+(see "Payload limits"), and an import's errors are bounded by its rows. A
+`range` in a batch has no limit of its own and returns every key it covers:
+page a large range with the key-value range call instead.
 
 ## Versioning
 
