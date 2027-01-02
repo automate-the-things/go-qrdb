@@ -43,16 +43,18 @@ func withFieldLimit(t *testing.T, limit uint64) {
 
 func framingFixture() *TenantBundle {
 	return &TenantBundle{
-		FormatVersion:   tenantBundleFormatVersion,
-		BundleID:        "b",
-		TenantID:        "t",
-		ProviderID:      "p",
-		KeyRef:          "k",
-		WrappedDEK:      []byte("wrapped"),
-		SealedManifest:  []byte("manifest"),
-		SignerPublicKey: []byte("signer"),
-		Signature:       []byte("sig"),
-		Databases:       []tenantBundleEntry{{Name: "one", Stored: []byte("abc")}, {Name: "two", Stored: []byte("xyz")}},
+		FormatVersion:    tenantBundleFormatVersion,
+		BundleID:         "b",
+		TenantID:         "t",
+		ProviderID:       "p",
+		KeyRef:           "k",
+		keyWrapAlgorithm: "wrap",
+		contentAlgorithm: "content",
+		WrappedDEK:       []byte("wrapped"),
+		SealedManifest:   []byte("manifest"),
+		SignerPublicKey:  []byte("signer"),
+		Signature:        []byte("sig"),
+		Databases:        []tenantBundleEntry{{Name: "one", Stored: []byte("abc")}, {Name: "two", Stored: []byte("xyz")}},
 	}
 }
 
@@ -78,17 +80,19 @@ func TestEncodeTenantBundle_RefusesFieldOverTheLimit(t *testing.T) {
 	}
 	over := bytes.Repeat([]byte{'x'}, 9)
 	for field, set := range map[string]func(b *TenantBundle){
-		"bundle id":         func(b *TenantBundle) { b.BundleID = string(over) },
-		"tenant id":         func(b *TenantBundle) { b.TenantID = string(over) },
-		"provider id":       func(b *TenantBundle) { b.ProviderID = string(over) },
-		"key ref":           func(b *TenantBundle) { b.KeyRef = string(over) },
-		"wrapped key":       func(b *TenantBundle) { b.WrappedDEK = over },
-		"manifest":          func(b *TenantBundle) { b.SealedManifest = over },
-		"signer public key": func(b *TenantBundle) { b.SignerPublicKey = over },
-		"signature":         func(b *TenantBundle) { b.Signature = over },
-		"database count":    func(b *TenantBundle) { b.Databases = make([]tenantBundleEntry, 9) },
-		"database name":     func(b *TenantBundle) { b.Databases[1].Name = string(over) },
-		"database two":      func(b *TenantBundle) { b.Databases[1].Stored = over },
+		"bundle id":          func(b *TenantBundle) { b.BundleID = string(over) },
+		"tenant id":          func(b *TenantBundle) { b.TenantID = string(over) },
+		"provider id":        func(b *TenantBundle) { b.ProviderID = string(over) },
+		"key ref":            func(b *TenantBundle) { b.KeyRef = string(over) },
+		"key wrap algorithm": func(b *TenantBundle) { b.keyWrapAlgorithm = string(over) },
+		"content algorithm":  func(b *TenantBundle) { b.contentAlgorithm = string(over) },
+		"wrapped key":        func(b *TenantBundle) { b.WrappedDEK = over },
+		"manifest":           func(b *TenantBundle) { b.SealedManifest = over },
+		"signer public key":  func(b *TenantBundle) { b.SignerPublicKey = over },
+		"signature":          func(b *TenantBundle) { b.Signature = over },
+		"database count":     func(b *TenantBundle) { b.Databases = make([]tenantBundleEntry, 9) },
+		"database name":      func(b *TenantBundle) { b.Databases[1].Name = string(over) },
+		"database two":       func(b *TenantBundle) { b.Databases[1].Stored = over },
 	} {
 		b := framingFixture()
 		set(b)

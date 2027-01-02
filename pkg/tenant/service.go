@@ -29,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
@@ -180,6 +181,9 @@ type createTenantConfig struct {
 	// with none unless FirstAdminExempt holds (requireFirstAdmin).
 	firstAdmin FirstAdminBinder
 
+	// provisionFence commits a provision fence with the record
+	// (WithProvisionFence).
+	provisionFence bool
 	// createSuspended ends the create StatusSuspended instead of
 	// StatusActive (WithCreateSuspended). It needs a firstAdmin.
 	createSuspended bool
@@ -1015,7 +1019,16 @@ func (s *TenantService) CreateTenant(ctx context.Context, id, name string, isola
 	}
 	// The metadata commit below must be atomic against the tombstone; a store
 	// that cannot do that is refused before anything is provisioned.
-	fenced, err := fencedCreatorOf(s.store)
+	// A create with a provision fence commits through the guarded batch
+	// instead, which holds the tombstone and the fence in the same condition.
+	var fenced kvstore.FencedCreator
+	var filling *fencedCreate
+	var err error
+	if cfg.provisionFence {
+		filling, err = newFencedCreate(s.store, s.store.Get, id, cfg, s.logger)
+	} else {
+		fenced, err = fencedCreatorOf(s.store)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1064,7 +1077,7 @@ func (s *TenantService) CreateTenant(ctx context.Context, id, name string, isola
 	key := metadataPrefix + id
 	_, err = s.store.Get(ctx, key)
 	if err == nil {
-		return nil, ErrTenantAlreadyExists
+		return nil, existsOrFenced(ctx, s.store.Get, id, ErrTenantAlreadyExists)
 	}
 	if !errors.Is(err, seal.ErrSecretNotFound) {
 		return nil, &StoreError{Op: "check-exists", Err: err}
@@ -1185,7 +1198,12 @@ func (s *TenantService) CreateTenant(ctx context.Context, id, name string, isola
 	// Commit the record only while it AND the tombstone are absent, in one
 	// atomic step. This, not the reads above, is what keeps a create racing a
 	// delete of the same id from committing a live tenant under a retired id.
-	if err := commitCreate(ctx, fenced, s.store.Get, id, data, s.undoRefusal(s.store)); err != nil {
+	if filling != nil {
+		err = filling.commit(ctx, data, s.undoRefusal(s.store))
+	} else {
+		err = existsOrFenced(ctx, s.store.Get, id, commitCreate(ctx, fenced, s.store.Get, id, data, s.undoRefusal(s.store)))
+	}
+	if err != nil {
 		// The hold passes to the rollback, which releases it only once
 		// nothing it does can reach a later generation's records.
 		held := unhold
@@ -1202,6 +1220,10 @@ func (s *TenantService) CreateTenant(ctx context.Context, id, name string, isola
 		if unhold != nil {
 			s.reconcileDeferred(ctx, id, unhold())
 			unhold = nil
+		}
+		if filling != nil {
+			// The tenant stays provisioning under its fence.
+			return nil, errors.Join(err, filling.cleanupRefused())
 		}
 		s.undoCommittedCreate(ctx, id, err)
 		return nil, err
@@ -1241,7 +1263,12 @@ func (s *TenantService) CreateTenant(ctx context.Context, id, name string, isola
 		s.reconcileDeferred(ctx, id, unhold())
 		unhold = nil
 	}
-	if err := bindFirstAdmin(ctx, s.logger, cfg.firstAdmin, info, s.UndoCreateTenant, s.endCreate(createEndStatus(cfg.createSuspended))); err != nil {
+	if filling != nil {
+		err = filling.bindFirstAdmin(ctx, s, cfg.firstAdmin, info)
+	} else {
+		err = bindFirstAdmin(ctx, s.logger, cfg.firstAdmin, info, s.UndoCreateTenant, s.endCreate(createEndStatus(cfg.createSuspended)))
+	}
+	if err != nil {
 		return nil, err
 	}
 
@@ -1855,6 +1882,12 @@ func (s *TenantService) deleteTenant(ctx context.Context, tenantID string, mint 
 				return s.finishTeardown(ctx, tenantID)
 			}
 		}
+		return err
+	}
+
+	// A tenant still being filled under a provision fence is left as it is:
+	// checked on the record just read and before the first write.
+	if err := refuseFencedCleanup(ctx, s.store.Get, tenantID); err != nil {
 		return err
 	}
 

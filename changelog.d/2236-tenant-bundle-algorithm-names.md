@@ -1,0 +1,3 @@
+Added:
+
+- feat(tenant): a tenant bundle names the algorithm of its signature, of its key wrap and of its content encryption, inside what the signature covers. The files of `--tenant-bundle-signing-key` and `--tenant-bundle-trust` name the algorithm of each key in an `Algorithm` header. A signer is hybrid by default, an Ed25519 or ECDSA P-256 key followed by an ML-DSA key; a file with one key alone says so in a `Class` header (`classical` or `post-quantum`). An import refuses a bundle with a changed name, and one that names an algorithm the importing deployment does not allow, before it creates anything.
