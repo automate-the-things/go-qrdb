@@ -614,6 +614,7 @@ func (n *Node) teardownDataPlane() {
 	if n.host != nil {
 		_ = n.host.Close()
 		n.host = nil
+		n.raftWAL = nil
 	}
 	if n.stg != nil {
 		_ = n.stg.Close()

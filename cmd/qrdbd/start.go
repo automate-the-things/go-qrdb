@@ -449,6 +449,10 @@ type startFlags struct {
 	// per-tenant-KEY WALs. It is nil only when seal is disabled.
 	walMux *database.MultiplexLogDB
 
+	// raftWAL is the Raft WAL walMux belongs to, which the protection reports
+	// read. Nil on a node that runs no Raft host.
+	raftWAL *database.RaftWAL
+
 	// leaderEvents is the relay installed as the host's event listener; the
 	// tenant infrastructure binds its IsolationRaft factory to it, so a node
 	// that becomes a tenant home group's leader is told.
@@ -3323,6 +3327,19 @@ func runStart(f *startFlags) (err error) {
 			serverOpts = append(serverOpts, raftTenants.ServerOptions()...)
 			if tenantSvcInst != nil {
 				serverOpts = append(serverOpts, server.WithTenantService(tenantSvcInst))
+				if reporter := protectionReporter(protectionSources{
+					nodeID:          nodeID,
+					barrier:         sealBarrier,
+					barrierRegistry: barrierRegistry,
+					tenants:         tenantSvcInst,
+					init:            svcNode.BarrierInit,
+					volumes:         volumeRegistry,
+					credentials:     credCoreSvc,
+					raftLog:         f.raftWAL,
+					raftBackends:    raftBackendReg,
+				}); reporter != nil {
+					serverOpts = append(serverOpts, server.WithProtectionReporter(reporter))
+				}
 				// The structurally-privileged system tenant is created earlier in
 				// startup by pkg/firstboot.Initialize (called from
 				// bootstrapUserRoleStores). No additional CreateTenant call is
@@ -3964,6 +3981,7 @@ func initializeNode(ctx context.Context, f *startFlags, bundle *TLSBundle, compl
 		return nil, err
 	}
 	f.walMux = wal.Multiplex
+	f.raftWAL = wal
 	hostOpts = append(hostOpts, wal.Options...)
 	slog.Info("raft WAL configured",
 		slog.String("format", string(wal.Format)),

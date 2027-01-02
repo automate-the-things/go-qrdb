@@ -48,6 +48,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
 	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
+	"github.com/jeremyhahn/go-qrdb/pkg/protection"
 	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
@@ -101,6 +102,7 @@ type Server struct {
 	policySvc         service.PolicyServicer
 	tenantSvc         tenant.TenantServicer
 	volumeSvc         volume.Service
+	protection        *protection.Reporter
 	backupSvc         service.BackupServicer
 	rebalanceSvc      service.RebalanceServicer
 	ceremonyCA        ceremony.CeremonyCA
@@ -681,6 +683,12 @@ func WithVolumeService(svc volume.Service) ServerOption {
 	return func(s *Server) { s.volumeSvc = svc }
 }
 
+// WithProtectionReporter configures the MCP server with the node's
+// protection reporter, which answers for a tenant's store and a volume pool.
+func WithProtectionReporter(r *protection.Reporter) ServerOption {
+	return func(s *Server) { s.protection = r }
+}
+
 // WithBackupService registers backup management tools on the MCP server.
 func WithBackupService(svc service.BackupServicer) ServerOption {
 	return func(s *Server) { s.backupSvc = svc }
@@ -1085,6 +1093,12 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 	}
 	if s.volumeSvc != nil {
 		s.addTools(volumePoolTools(s.volumeSvc)...)
+	}
+	if s.protection != nil {
+		s.addTools(tenantProtectionTools(s.protection, s.authorizeTenantBarrierSealedOp)...)
+		if s.protection.VolumePools != nil && s.protection.VolumeProviders != nil {
+			s.addTools(volumePoolProtectionTools(s.protection)...)
+		}
 	}
 	if s.backupSvc != nil {
 		s.addTools(backupTools(s.backupSvc)...)

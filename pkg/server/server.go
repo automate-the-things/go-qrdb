@@ -68,6 +68,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
 	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
+	"github.com/jeremyhahn/go-qrdb/pkg/protection"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
@@ -349,6 +350,7 @@ type serverOptions struct {
 	serverTLSKey       crypto.Signer
 	collectionSvc      service.CollectionServicer
 	barrierRegistry    *seal.BarrierRegistry
+	protection         *protection.Reporter
 	dekSvc             service.DEKServicer
 	policySvc          service.PolicyServicer
 	tenantSvc          tenant.TenantServicer
@@ -1256,6 +1258,14 @@ func WithPolicyService(svc service.PolicyServicer) ServerOption {
 func WithTenantService(svc tenant.TenantServicer) ServerOption {
 	return func(o *serverOptions) {
 		o.tenantSvc = svc
+	}
+}
+
+// WithProtectionReporter configures the server with the node's protection
+// reporter. Every transport answers its protection reports from it.
+func WithProtectionReporter(r *protection.Reporter) ServerOption {
+	return func(o *serverOptions) {
+		o.protection = r
 	}
 }
 
@@ -2847,6 +2857,9 @@ func (s *Server) startREST() error {
 			restOpts = append(restOpts, rest.WithVolumeService(volumeSvc))
 		}
 	}
+	if s.opts.protection != nil {
+		restOpts = append(restOpts, rest.WithProtectionReporter(s.opts.protection))
+	}
 	if s.opts.backupSvc != nil {
 		restOpts = append(restOpts, rest.WithBackupService(s.opts.backupSvc))
 	}
@@ -3209,6 +3222,9 @@ func (s *Server) startGRPC() error {
 			grpcOpts = append(grpcOpts, grpcapi.WithVolumeService(volumeSvc))
 		}
 	}
+	if s.opts.protection != nil {
+		grpcOpts = append(grpcOpts, grpcapi.WithProtectionReporter(s.opts.protection))
+	}
 	if s.opts.backupSvc != nil {
 		grpcOpts = append(grpcOpts, grpcapi.WithBackupService(s.opts.backupSvc))
 	}
@@ -3384,6 +3400,9 @@ func (s *Server) startQUIC() error {
 		if volumeSvc, ok := s.opts.barrierRegistry.VolumeService(); ok {
 			quicOpts = append(quicOpts, quicapi.WithVolumeService(volumeSvc))
 		}
+	}
+	if s.opts.protection != nil {
+		quicOpts = append(quicOpts, quicapi.WithProtectionReporter(s.opts.protection))
 	}
 	if s.opts.backupSvc != nil {
 		quicOpts = append(quicOpts, quicapi.WithBackupService(s.opts.backupSvc))
@@ -3575,6 +3594,9 @@ func (s *Server) startUnix() error {
 		if volumeSvc, ok := s.opts.barrierRegistry.VolumeService(); ok {
 			unixOpts = append(unixOpts, unixapi.WithVolumeService(volumeSvc))
 		}
+	}
+	if s.opts.protection != nil {
+		unixOpts = append(unixOpts, unixapi.WithProtectionReporter(s.opts.protection))
 	}
 	if s.opts.tenantSvc != nil {
 		unixOpts = append(unixOpts, unixapi.WithTenantService(s.opts.tenantSvc))
@@ -3787,6 +3809,9 @@ func (s *Server) buildMCP() (*mcpapi.Server, error) {
 		if volumeSvc, ok := s.opts.barrierRegistry.VolumeService(); ok {
 			mcpOpts = append(mcpOpts, mcpapi.WithVolumeService(volumeSvc))
 		}
+	}
+	if s.opts.protection != nil {
+		mcpOpts = append(mcpOpts, mcpapi.WithProtectionReporter(s.opts.protection))
 	}
 	if s.opts.backupSvc != nil {
 		mcpOpts = append(mcpOpts, mcpapi.WithBackupService(s.opts.backupSvc))

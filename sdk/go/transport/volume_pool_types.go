@@ -124,6 +124,11 @@ type VolumePoolClient interface {
 	// it.
 	GetPool(ctx context.Context, name string) (*VolumePoolDetail, error)
 
+	// VolumePoolProtectionReport reports how a pool's volumes are protected
+	// on the answering node: whether they are encrypted, with which cipher,
+	// and what holds the volume key. Requires volume_pools:read.
+	VolumePoolProtectionReport(ctx context.Context, pool string) (*ProtectionReport, error)
+
 	// CreatePool adds a pool to the catalog. The pool is not served until
 	// each node maps it in its own configuration and restarts or reloads.
 	CreatePool(ctx context.Context, req *CreateVolumePoolRequest) (*VolumePool, error)

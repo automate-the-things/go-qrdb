@@ -60,6 +60,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
 	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
+	"github.com/jeremyhahn/go-qrdb/pkg/protection"
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -112,6 +113,7 @@ type Server struct {
 	databaseSvc       service.DatabaseServicer
 	tenantSvc         tenant.TenantServicer
 	volumeSvc         volume.Service
+	protection        *protection.Reporter
 	backupSvc         service.BackupServicer
 	rebalanceSvc      service.RebalanceServicer
 	authFactorSvc     service.AuthFactorServicer
@@ -573,6 +575,12 @@ func WithVolumeService(svc volume.Service) ServerOption {
 	return func(s *Server) { s.volumeSvc = svc }
 }
 
+// WithProtectionReporter configures the Unix socket server with the node's
+// protection reporter.
+func WithProtectionReporter(r *protection.Reporter) ServerOption {
+	return func(s *Server) { s.protection = r }
+}
+
 // WithBackupService configures the Unix socket server with a backup management service.
 func WithBackupService(svc service.BackupServicer) ServerOption {
 	return func(s *Server) { s.backupSvc = svc }
@@ -882,6 +890,9 @@ func (s *Server) Start() error {
 	}
 	if s.volumeSvc != nil {
 		regOpts = append(regOpts, grpcpkg.WithRegisterVolumeService(s.volumeSvc))
+	}
+	if s.protection != nil {
+		regOpts = append(regOpts, grpcpkg.WithRegisterProtectionReporter(s.protection))
 	}
 	if s.backupSvc != nil {
 		regOpts = append(regOpts, grpcpkg.WithRegisterBackupService(s.backupSvc))

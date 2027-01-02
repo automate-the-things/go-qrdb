@@ -37,6 +37,7 @@ func newVolumePoolCmd() *cobra.Command {
 	cmd.AddCommand(
 		newVolumePoolListCmd(),
 		newVolumePoolGetCmd(),
+		newVolumePoolProtectionCmd(),
 		newVolumePoolCreateCmd(),
 		newVolumePoolUpdateCmd(),
 		newVolumePoolDeleteCmd(),
@@ -91,6 +92,22 @@ func newVolumePoolGetCmd() *cobra.Command {
 				return err
 			}
 			return printVolumePoolDetail(detail)
+		},
+	}
+}
+
+// newVolumePoolProtectionCmd creates the "volume-pool protection" subcommand.
+func newVolumePoolProtectionCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "protection <pool>",
+		Short: "Report how a pool's volumes are encrypted and what holds the key",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			report, err := client.VolumePools().VolumePoolProtectionReport(cmd.Context(), args[0])
+			if err != nil {
+				return err
+			}
+			return printProtectionReport(report)
 		},
 	}
 }
