@@ -736,6 +736,14 @@ func TestSupported_ServingSetPlacementNotAdvertised(t *testing.T) {
 	assert.NotContains(t, SupportedNames(), string(ServingSetPlacement))
 }
 
+// TestSupported_TenantL4PassthroughNotAdvertised pins that this binary does not
+// advertise tenant-l4-passthrough while no listener relays: the gate must not
+// commit it, and so forbid a rollback, before the relay exists.
+func TestSupported_TenantL4PassthroughNotAdvertised(t *testing.T) {
+	assert.NotContains(t, Supported(), TenantL4Passthrough)
+	assert.NotContains(t, SupportedNames(), string(TenantL4Passthrough))
+}
+
 // TestCheckActivated_AdoptsTenantUndoActivation pins that this binary
 // implements tenant-undo: its activation record is adopted, not refused as
 // unsupported, and the gate reports the feature active.
