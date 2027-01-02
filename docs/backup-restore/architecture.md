@@ -87,10 +87,25 @@ and die with the process.
 
 ## Run-mode dependency
 
-**Shard backup and restore are raft-mode capabilities.** They operate on shard
-snapshots, which exist only where there is a replicated log. In standalone mode
-they refuse with `requires mode: raft` — see
-[../run-modes/](../run-modes/architecture.md).
+**Shard snapshots are a raft-mode capability.** They exist only where there is a
+replicated log — see [../run-modes/](../run-modes/architecture.md).
+
+**A standalone node is backed up as units.** The same verbs use the capture of
+a standalone node (`StandaloneUnitProvider`). It takes the node's
+units and its audit trail at one point, inside one write fence. A full restore
+runs only [at boot](engineering.md#standalone-restore-at-boot). The trail part
+is **every rotated file the node still keeps, whole, then the active file up to
+its size at that point**, each framed with its name:
+
+- The chain spans the rotated files (see
+  [../audit/](../audit/architecture.md#the-chain-across-a-rotation)), so the
+  active file alone would verify only from the last rotation. Put back as
+  rotated files beside the active one, the trail verifies from its first
+  retained record.
+- The files are opened inside the fence and read after it. A rotation or a
+  prune in between changes nothing in the backup.
+- A trail file that cannot be opened or read refuses the backup, with an error
+  that names the file. No backup leaves part of the trail out silently.
 
 ## CA key material
 

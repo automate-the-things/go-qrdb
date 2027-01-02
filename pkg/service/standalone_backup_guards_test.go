@@ -41,7 +41,10 @@ func TestCapture_SelectedUnitsCarryNoAuditTrail(t *testing.T) {
 
 	whole, err := p.Capture(context.Background(), nil)
 	require.NoError(t, err)
-	require.Equal(t, "other tenant's record\n", string(whole.Audit))
+	parts, err := decodeTrail(whole.Audit)
+	require.NoError(t, err)
+	require.Len(t, parts, 1)
+	require.Equal(t, "other tenant's record\n", string(parts[0].data))
 }
 
 // pendingStore holds a commit that becomes readable only once it is settled,
