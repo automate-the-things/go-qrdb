@@ -7470,6 +7470,7 @@ jobs:
     # and no secret.
     runs-on: ${{ github.server_url == 'https://github.com' && github.event_name == 'merge_group' && github.run_attempt == 1 && contains(fromJSON('["light","bigdisk","bigdisk-docker"]'), vars.CI_LIGHT_RUNNER) && fromJSON(format('["self-hosted","linux","x64","{0}","pr-tier"]', vars.CI_LIGHT_RUNNER)) || fromJSON(needs.preflight.outputs.runner || '"ubuntu-latest"') }}   # v1.48 (ruling 1024)
     timeout-minutes: 25   # v1.89.2: room for a slow checkout
+    permissions: {}   # the job uses no token: it reads the needs results only
     # v1.53 (Tenant Agent on trusted-firmware #821): with main-{event} a newer
     # push cancels the older main run, and an always() gate then read the
     # cancelled needs and failed, so every superseded main commit showed a red

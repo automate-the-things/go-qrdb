@@ -803,6 +803,30 @@ func TestCIPreflightRunsOn(t *testing.T) {
 	}
 }
 
+// TestCIGateHasNoToken requires `permissions: {}` on the ci-gate job. The job
+// reads the results of the jobs it needs and nothing else, so its token
+// carries no right, whatever the workflow grants.
+func TestCIGateHasNoToken(t *testing.T) {
+	var wf struct {
+		Jobs map[string]struct {
+			Permissions *map[string]string `yaml:"permissions"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(workflowFiles(t)[ciFile], &wf); err != nil {
+		t.Fatalf("parse %s: %v", ciFile, err)
+	}
+	gate, ok := wf.Jobs["ci-gate"]
+	if !ok {
+		t.Fatalf("%s has no ci-gate job", ciFile)
+	}
+	if gate.Permissions == nil {
+		t.Fatal("ci-gate has no permissions key, so it takes the workflow's; want permissions: {}")
+	}
+	if len(*gate.Permissions) != 0 {
+		t.Errorf("ci-gate permissions = %v, want {}", *gate.Permissions)
+	}
+}
+
 func TestCIRemovedScriptsStayRemoved(t *testing.T) {
 	for _, s := range removedScripts {
 		if _, err := os.Stat(filepath.Join(repoRoot(t), "scripts", s)); err == nil {

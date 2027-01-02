@@ -484,8 +484,10 @@ check9("L10 GATE_LIGHT names an own unit for the first attempt of a merge_group 
 # The unit also runs pull request code: the job may read results, no more.
 _gate = re.search(r"\n  ci-gate:\n(.*?)(?=\n  [a-z][\w-]*:\n|\Z)", WORKFLOW.read_text(), re.S).group(1)
 _code = "\n".join(l for l in _gate.splitlines() if not l.lstrip().startswith("#"))
-_more = re.findall(r"^\s*(?:- )?(?:uses|container|services|permissions|environment):.*$|secrets\.|github\.token|GITHUB_TOKEN", _code, re.M)
-check9("L10 ci-gate has no action, container, service, permission, secret or token", not _more and "run: |" in _code, _more)
+_more = re.findall(r"^\s*(?:- )?(?:uses|container|services|environment):.*$|secrets\.|github\.token|GITHUB_TOKEN", _code, re.M)
+check9("L10 ci-gate has no action, container, service, secret or token", not _more and "run: |" in _code, _more)
+_perm = [l.split("#")[0].rstrip() for l in _code.splitlines() if re.match(r"\s*(?:- )?permissions\s*:", l)]
+check9("L10 ci-gate declares `permissions: {}`, so its token carries no right", _perm == ["    permissions: {}"], _perm)
 
 print(f"{'ALL PASS' if not FAILS else f'{FAILS} FAILED'}")
 sys.exit(1 if FAILS else 0)
