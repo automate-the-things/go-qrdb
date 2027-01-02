@@ -469,15 +469,18 @@ type wrappingMTLSVerifier struct {
 	hostRule error
 }
 
-func (w *wrappingMTLSVerifier) Verify(ctx context.Context, factor *auth.AuthFactor, challenge transport.VerifyChallenge) error {
-	err := w.FactorVerifier.Verify(ctx, factor, challenge)
+func (w *wrappingMTLSVerifier) Verify(ctx context.Context, factor *auth.AuthFactor, challenge transport.VerifyChallenge) (*transport.FactorUsage, error) {
+	usage, err := w.FactorVerifier.Verify(ctx, factor, challenge)
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.answers = append(w.answers, err)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return w.hostRule
+	if w.hostRule != nil {
+		return nil, w.hostRule
+	}
+	return usage, nil
 }
 
 func (w *wrappingMTLSVerifier) last(t *testing.T, calls int) error {
