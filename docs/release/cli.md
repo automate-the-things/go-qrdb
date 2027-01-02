@@ -81,10 +81,11 @@ platform and variant; the `GOOS`/`GOARCH` that `go version -m` reads out of
 it and the ELF header's machine (62 amd64, 183 arm64) match the name; it was
 built with `CGO_ENABLED=0`, `-trimpath` and every release build tag, and
 records no VCS state (`-buildvcs=false`); the
-`-fips` variant records `GOFIPS140=latest` and the plain one no `GOFIPS140`.
+`-fips` variant records `GOFIPS140=latest` and the plain one no `GOFIPS140`, or `off`.
 `release-artifacts` also requires `SHA256SUMS` to list exactly those
 artifacts and every checksum to verify; `release-cross` checks its one
-platform and no `SHA256SUMS`. A goarch with no known ELF machine is refused.
+platform and no `SHA256SUMS`. A goos other than `linux`, or a goarch with no
+known ELF machine, is refused before any file is checked.
 Every finding prints one line naming the file; the target fails after
 reporting them all. `make test-check-release-artifacts` (a lint gate) pins
 the check against real fixture builds.
@@ -113,12 +114,13 @@ stub `GO` and shell-script artifacts, and builds nothing.
 
 `repro-compare` (`scripts/repro-compare.sh`) fails when two builds of one
 commit gave different release assets: a file in one directory and not the
-other, a file whose SHA-256 differs, or a file holding the checkout path,
-home directory, user name or host name of the job that built it. Every
-finding prints one line naming the file; the target fails after reporting
-them all. Each build records its own four values with `make repro-facts`,
+other, an entry that is not a regular file, a file whose SHA-256 differs, or a
+file holding the checkout path, home directory, user name or host name of the
+job that built it. Every finding prints one line naming the file; the target
+fails after reporting them all. Each build records its own four values with `make repro-facts`,
 which writes `dist.facts` beside `dist/`; copy the two together. A directory
-that is missing or empty, or one without complete facts, is refused (exit 2).
+that is missing or empty, one without complete facts, or the same directory
+given twice, is refused (exit 2).
 
 A user name can be an ordinary word of the program, so a value counts as the
 builder's unless the other build had a different one and its copy of the file
