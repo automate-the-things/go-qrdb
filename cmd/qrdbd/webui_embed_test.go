@@ -36,6 +36,12 @@ func TestWebUIHandler_ServesEmbeddedIndex(t *testing.T) {
 	assert.Contains(t, rec.Body.String(), "<html")
 }
 
+// TestConsoleServerOptions_WebUIAddsTheBundle: the webui daemon passes the one
+// option that serves the embedded console.
+func TestConsoleServerOptions_WebUIAddsTheBundle(t *testing.T) {
+	assert.Len(t, consoleServerOptions(), 1)
+}
+
 // TestWebUIHandler_APIPathsAreNotTheSPA: the embedded handler is the REST
 // server's fallback for unmatched routes, so an API path (an unregistered
 // /sql, an unknown /api/... path) must get a 404, never index.html with 200.

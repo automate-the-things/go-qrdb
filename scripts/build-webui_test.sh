@@ -24,9 +24,9 @@
 # headless, and build-server-webui builds qrdbd with webui around a staged
 # bundle. build-server-webui with an empty bundle directory runs for real and
 # must stop at once with one line naming the console repository. Last, the
-# webui handler tests run with a stub bundle in an isolated copy of the
-# committed tree, so the checkout's cmd/qrdbd/webui_dist is never created,
-# read or removed. That a webui build with nothing staged does not compile is
+# tests of the three packages that hold console code run with the webui tag and
+# a stub bundle in an isolated copy of the committed tree, so the checkout's
+# cmd/qrdbd/webui_dist is never created, read or removed. That a webui build with nothing staged does not compile is
 # TestWebUITag_BuildNeedsABundle (test/buildgates).
 
 set -eu
@@ -305,12 +305,15 @@ for target in lint test; do
 done
 
 # ---------------------------------------------------------------------------
-# 4. The webui handler tests: the embedded handler serves index.html at the
-#    root and never answers an API path with the SPA page. go:embed needs
+# 4. The console's tests, in the three packages that hold its code. Only a
+#    webui build compiles that code, so no other target runs them.
+#    pkg/api/rest: the handler and the public bootstrap routes. pkg/server: the
+#    option that hands the bundle over. cmd/qrdbd: the embedded handler serves
+#    index.html at the root and never answers an API path with the SPA page,
+#    and a daemon started through runStart with authentication on serves / and
+#    an embedded asset to a request with no client credential. go:embed needs
 #    cmd/qrdbd/webui_dist, so they run in an isolated copy of the committed
-#    tree under $D with a stub bundle staged; there a daemon started through
-#    runStart with authentication on serves / and an embedded asset to a
-#    request with no client credential.
+#    tree under $D with a stub bundle staged.
 # ---------------------------------------------------------------------------
 SRC="$D/src"
 mkdir -p "$SRC"
@@ -322,12 +325,24 @@ else
     cp "$D/stub/index.html" "$SRC/cmd/qrdbd/webui_dist/index.html"
     mkdir -p "$SRC/cmd/qrdbd/webui_dist/assets"
     printf 'console.log("stub");\n' > "$SRC/cmd/qrdbd/webui_dist/assets/stub.js"
-    if (cd "$SRC" && ${GO:-go} test -count=1 -tags "${WEBUI_TEST_TAGS:-webui}" \
-        -run '^TestWebUIHandler_' ./cmd/qrdbd) > "$D/go-test" 2>&1; then
-        ok "the webui handler tests pass with a staged bundle"
-    else
-        bad "the webui handler tests fail: $(tail -n 20 "$D/go-test")"
-    fi
+    # Without the variable: the feature tags of the default build and webui.
+    tags=${WEBUI_TEST_TAGS:-"$(cd "$ROOT" && "$MAKE" -s --no-print-directory print-build-tags) webui"}
+
+    # webui_tests PACKAGE PATTERN: the tests of PACKAGE that PATTERN names pass
+    # in the copy, and there is at least one: go test passes a pattern that
+    # names none.
+    webui_tests() {
+        if ! (cd "$SRC" && ${GO:-go} test -count=1 -tags "$tags" -run "$2" "$1") > "$D/go-test" 2>&1; then
+            bad "the console tests of $1 fail with webui: $(tail -n 20 "$D/go-test")"
+        elif grep -qE 'no tests to run|no test files' "$D/go-test"; then
+            bad "$1 has no console test in a webui build"
+        else
+            ok "the console tests of $1 pass with a staged bundle"
+        fi
+    }
+    webui_tests ./pkg/api/rest 'WebUI|SPAHandler|APIRootSegments'
+    webui_tests ./pkg/server '^Test(WithBundledWebUI|RESTBootstrapOptions)'
+    webui_tests ./cmd/qrdbd '^Test(WebUIHandler_|ConsoleServerOptions_|Console_)'
 fi
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"

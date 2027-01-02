@@ -1274,7 +1274,6 @@
 .	exported	func	github.com/jeremyhahn/go-qrdb/pkg/api/quic/wire.ReadRequest
 .	exported	func	github.com/jeremyhahn/go-qrdb/pkg/api/quic/wire.StatusDeclared
 .	exported	func	github.com/jeremyhahn/go-qrdb/pkg/api/rest.NewPeerAdminRegistry
-.	exported	func	github.com/jeremyhahn/go-qrdb/pkg/api/rest.NewSPAHandler
 .	exported	func	github.com/jeremyhahn/go-qrdb/pkg/api/rest.NewSealedWindowHandler
 .	exported	func	github.com/jeremyhahn/go-qrdb/pkg/api/rest.Server.Handler
 .	exported	func	github.com/jeremyhahn/go-qrdb/pkg/api/rest.ValidationError.Error
@@ -2309,9 +2308,6 @@
 # deleting it is the owner's decision, not this baseline's. A refresh keeps each
 # entry under its reason and drops a reason once all its entries have left; a new
 # entry lands above, among the unreasoned ones, until a reason is written for it.
-#
-# KEEP: build-tag-only reach; spaHandler serves the embedded web UI that only a webui build links.
-.	internal	func	github.com/jeremyhahn/go-qrdb/pkg/api/rest.spaHandler.ServeHTTP
 #
 # KEEP: generic function; the analyzer reports a generic at its origin even where it is instantiated and called from a reachable path.
 .	internal	func	github.com/jeremyhahn/go-qrdb/cmd/qrdb.logged

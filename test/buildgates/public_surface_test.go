@@ -36,7 +36,10 @@ package buildgates
 // fails closed without. Growing the set of recognized call shapes, or the
 // allowlist itself, is a reviewed, deliberate edit to this file.
 //
-//   - REST: every `s.public(` / `s.publicIf(` call in pkg/api/rest/server.go.
+//   - REST: every `s.public(` / `s.publicIf(` call in pkg/api/rest/server.go,
+//     which every build compiles, and in pkg/api/rest/webui.go, which only a
+//     build with the console does. Each file has an allowlist of its own, and
+//     no other file of the package may hold such a call.
 //   - Native QUIC: every `s.handlePublicIf(` call anywhere under
 //     pkg/api/quic (there is exactly one transport-wide registry,
 //     QUICMethodRegistry, and RegisterPublic is its only way in). The one
@@ -73,7 +76,7 @@ import (
 
 // restPublicCallPattern matches `s.public(http.MethodX, "pattern", ...)` and
 // `s.publicIf(cond, http.MethodX, "pattern", ...)` registration call sites in
-// pkg/api/rest/server.go's registerRoutes. It deliberately excludes the
+// pkg/api/rest. It deliberately excludes the
 // `public`/`publicIf` METHOD DEFINITIONS themselves (which call
 // s.publicIf(true, method, pattern, h) with variables, not literals) by
 // requiring a literal http.MethodX token in the match.
@@ -103,12 +106,17 @@ var restPublicCallPatternWithIdent = regexp.MustCompile(`s\.public(?:If\([^,]+,\
 // clean tree with no public routes).
 const minRESTPublicRoutes = 5
 
-// restRegisterRoutesFile is relative to the repository root.
-const restRegisterRoutesFile = "pkg/api/rest/server.go"
+// restDir and the two files in it that register public routes, relative to
+// the repository root. restConsoleRoutesFile has the build constraint webui.
+const (
+	restDir                = "pkg/api/rest"
+	restRegisterRoutesFile = restDir + "/server.go"
+	restConsoleRoutesFile  = restDir + "/webui.go"
+)
 
 // restPublicAllowlist is the curated, reviewed set of REST routes reachable
-// without authentication. Adding to it is a deliberate, reviewed edit --
-// see the file doc comment.
+// without authentication in every build. Adding to it is a deliberate,
+// reviewed edit -- see the file doc comment.
 var restPublicAllowlist = map[string]struct{}{
 	"GET /v1/config/initialized":   {}, // first-boot setup wizard checks provisioning state pre-credential.
 	"GET /health":                  {}, // load balancer / liveness probes reach it without a client cert.
@@ -122,9 +130,13 @@ var restPublicAllowlist = map[string]struct{}{
 	// whose effective registration mode is open, never the system tenant
 	// (row 1861, ruling 1873 item 461).
 	"POST /v1/registrations": {},
-	// Embedded web UI bootstrap, registered only for the bundled web UI
-	// (rest.WithPublicWebUIBootstrap, qrdbd): a browser without a credential
-	// loads the app; every API route still authenticates.
+}
+
+// restConsolePublicAllowlist is the set a webui build adds: the bootstrap of
+// the embedded web UI, registered only for the bundled web UI
+// (rest.WithPublicWebUIBootstrap, qrdbd). A browser without a credential loads
+// the app; every API route still authenticates.
+var restConsolePublicAllowlist = map[string]struct{}{
 	"GET /":             {}, // the web UI's page.
 	"HEAD /":            {}, // the web UI's page, headers only.
 	"GET /index.html":   {}, // the web UI's page by name (the file server redirects it to "/").
@@ -135,9 +147,6 @@ var restPublicAllowlist = map[string]struct{}{
 	"HEAD /assets/*":    {}, // the web UI bundle's hashed JS/CSS assets, headers only.
 }
 
-// TestPublicSurface_REST_ExactAllowlist scans pkg/api/rest/server.go for
-// every s.public/s.publicIf registration call and asserts the resulting set
-// is exactly restPublicAllowlist.
 // publicVerbsFile is relative to the repository root. Its Table is the one
 // registration point every transport reads its built-in no-login verbs
 // from: REST s.publicVerb(_, publicverbs.VerbXxx, _), QUIC
@@ -221,10 +230,10 @@ func (p publicVerbTable) name(t *testing.T, ident, field string) string {
 // restPublicVerbCallPattern matches `s.publicVerb(cond, publicverbs.VerbXxx, h)`.
 var restPublicVerbCallPattern = regexp.MustCompile(`s\.publicVerb\([^,]+,\s*publicverbs\.(\w+)\s*,`)
 
-func TestPublicSurface_REST_ExactAllowlist(t *testing.T) {
-	root := repoRoot(t)
-	src := readSourceFile(t, filepath.Join(root, restRegisterRoutesFile))
-
+// restPublicRoutes returns the routes the s.public, s.publicIf and
+// s.publicVerb calls of src register, as "METHOD /path".
+func restPublicRoutes(t *testing.T, src string, verbs publicVerbTable) map[string]struct{} {
+	t.Helper()
 	found := map[string]struct{}{}
 	for _, m := range restPublicCallPattern.FindAllStringSubmatch(src, -1) {
 		found[strings.ToUpper(m[1])+" "+m[2]] = struct{}{}
@@ -238,17 +247,48 @@ func TestPublicSurface_REST_ExactAllowlist(t *testing.T) {
 		}
 		found[strings.ToUpper(m[1])+" "+path] = struct{}{}
 	}
-	verbs := readPublicVerbs(t, root)
 	for _, m := range restPublicVerbCallPattern.FindAllStringSubmatch(src, -1) {
 		found[verbs.name(t, m[1], "REST")] = struct{}{}
 	}
+	return found
+}
 
+// TestPublicSurface_REST_ExactAllowlist scans pkg/api/rest for every
+// registration of a public route and asserts that server.go makes exactly
+// those of restPublicAllowlist, webui.go exactly those of
+// restConsolePublicAllowlist, and no other file any. A console route that
+// moves into server.go would be public in the headless build, so it fails
+// here although webui.go may hold it.
+func TestPublicSurface_REST_ExactAllowlist(t *testing.T) {
+	root := repoRoot(t)
+	verbs := readPublicVerbs(t, root)
+
+	found := restPublicRoutes(t, readSourceFile(t, filepath.Join(root, restRegisterRoutesFile)), verbs)
 	if len(found) < minRESTPublicRoutes {
 		t.Fatalf("found only %d public REST route registration(s) in %s, floor is %d; "+
 			"the scan likely stopped matching s.public/s.publicIf/s.publicVerb call sites", len(found), restRegisterRoutesFile, minRESTPublicRoutes)
 	}
-
 	assertExactSet(t, "REST public route", found, restPublicAllowlist)
+
+	console := readSourceFile(t, filepath.Join(root, restConsoleRoutesFile))
+	if !strings.Contains(console, "\n//go:build "+webUITag+"\n") {
+		t.Errorf("%s has not the build constraint %s: its public routes would be in every build", restConsoleRoutesFile, webUITag)
+	}
+	assertExactSet(t, "REST public route of the console", restPublicRoutes(t, console, verbs), restConsolePublicAllowlist)
+
+	walkGoFilesText(t, filepath.Join(root, restDir), func(path, src string) {
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch rel = filepath.ToSlash(rel); {
+		case rel == restRegisterRoutesFile, rel == restConsoleRoutesFile, strings.HasSuffix(rel, "_test.go"):
+			return
+		}
+		for route := range restPublicRoutes(t, src, verbs) {
+			t.Errorf("%s registers the public route %q; only %s and %s may register one", rel, route, restRegisterRoutesFile, restConsoleRoutesFile)
+		}
+	})
 }
 
 // quicHandlePublicPattern matches `s.handlePublicIf(cond, method, handler)`

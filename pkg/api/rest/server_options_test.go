@@ -19,7 +19,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"testing/fstest"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
+	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 )
 
 // ---------------------------------------------------------------------------
@@ -132,84 +134,33 @@ func TestWithServiceRegistry_Applied(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// NewSPAHandler / ServeHTTP
-// ---------------------------------------------------------------------------
-
-func TestSPAHandler_APIPathReturns404(t *testing.T) {
-	fsys := fstest.MapFS{
-		"index.html": &fstest.MapFile{Data: []byte("<html/>")},
-	}
-	handler := NewSPAHandler(fsys)
-
-	req := httptest.NewRequest(http.MethodGet, "/v1/kv/key", nil)
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusNotFound {
-		t.Errorf("expected 404 for API path, got %d", rec.Code)
-	}
-}
-
-// TestSPAHandler_APIRootsNeverFallBack: a path under any API root the REST
-// server routes (registered or not on this node) is a 404, never index.html
-// with a 200; client-side paths outside them still fall back.
-func TestSPAHandler_APIRootsNeverFallBack(t *testing.T) {
-	fsys := fstest.MapFS{
-		"index.html": &fstest.MapFile{Data: []byte("<html/>")},
-	}
-	handler := NewSPAHandler(fsys)
-	serve := func(path string) int {
-		rec := httptest.NewRecorder()
-		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
-		return rec.Code
-	}
-	for _, path := range []string{
-		"/sql", "/sql/query", "/api", "/api/unknown", "/admin/topology",
-		"/v2/anything", "/healthz", "/tx", "/vector/search", "/watch/x",
-		"/lease/1", "/membership", "/invitations/redeem", "/invitations",
-		"/grpc-web/qrdb.v1.QRDBService/Get", "/grpc-web",
-	} {
-		if code := serve(path); code != http.StatusNotFound {
-			t.Errorf("GET %s = %d, want 404 (not the SPA page)", path, code)
+// TestWithWebUI_StaysBehindAuthenticationInBothBuilds: WithWebUI is in every
+// build and is no way to a public page in either. The handler is reached only
+// by a caller with a credential; one without gets 401 on the page, on an asset
+// and on any other path, as it does with no handler set.
+func TestWithWebUI_StaysBehindAuthenticationInBothBuilds(t *testing.T) {
+	custom := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusTeapot)
+	})
+	resolver := authmw.WithRoleResolver(authtest.BuiltInRoles(t))
+	caller := &certScopeAuthenticator{}
+	caller.as("acme", "bob")
+	anonymous := NewServer(newDefaultKVSvc(), newDefaultAdminSvc(), "127.0.0.1:0",
+		WithAuthMiddleware(authmw.New(&allowAllAuthorizer{}, resolver)), WithWebUI(custom))
+	known := NewServer(newDefaultKVSvc(), newDefaultAdminSvc(), "127.0.0.1:0",
+		WithAuthMiddleware(authmw.New(&allowAllAuthorizer{}, resolver, authmw.WithAuthenticator(caller))), WithWebUI(custom))
+	for _, path := range []string{"/", "/index.html", "/favicon.ico", "/assets/index.js", "/dashboard"} {
+		for _, method := range []string{http.MethodGet, http.MethodHead} {
+			rec := httptest.NewRecorder()
+			anonymous.Handler().ServeHTTP(rec, httptest.NewRequest(method, path, nil))
+			if rec.Code != http.StatusUnauthorized {
+				t.Errorf("%s %s without a credential = %d, want 401", method, path, rec.Code)
+			}
+			rec = httptest.NewRecorder()
+			known.Handler().ServeHTTP(rec, httptest.NewRequest(method, path, nil))
+			if rec.Code != http.StatusTeapot {
+				t.Errorf("%s %s with a credential = %d, want the handler's answer", method, path, rec.Code)
+			}
 		}
-	}
-	for _, path := range []string{"/", "/dashboard", "/sqlite-notes", "/version", "/v1x"} {
-		if code := serve(path); code != http.StatusOK {
-			t.Errorf("GET %s = %d, want 200 (the SPA page)", path, code)
-		}
-	}
-}
-
-func TestSPAHandler_StaticAssetNotFound(t *testing.T) {
-	fsys := fstest.MapFS{
-		"index.html": &fstest.MapFile{Data: []byte("<html/>")},
-	}
-	handler := NewSPAHandler(fsys)
-
-	// Path with extension that doesn't exist in FS — should return 404.
-	req := httptest.NewRequest(http.MethodGet, "/missing.js", nil)
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusNotFound {
-		t.Errorf("expected 404 for missing asset, got %d", rec.Code)
-	}
-}
-
-func TestSPAHandler_ServesExistingAsset(t *testing.T) {
-	cssContent := []byte("body{color:red}")
-	fsys := fstest.MapFS{
-		"index.html": &fstest.MapFile{Data: []byte("<html/>")},
-		"app.css":    &fstest.MapFile{Data: cssContent},
-	}
-	handler := NewSPAHandler(fsys)
-
-	req := httptest.NewRequest(http.MethodGet, "/app.css", nil)
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Errorf("expected 200 for existing asset, got %d", rec.Code)
 	}
 }
