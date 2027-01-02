@@ -121,7 +121,8 @@ func (t *etcdTurn) wait(ctx context.Context) bool {
 // name holds, in a turn that starts after this call, and returns that turn
 // without waiting for it. starts reports that no turn of the database was
 // running, so this one starts at once; only then may a caller that can be
-// inside the observer wait for it.
+// inside the observer wait for it. Once Close has begun the turn returned has
+// already ended with errEtcdTurnsClosed.
 //
 // Whoever changes the setting takes a turn after the change, so a turn that
 // read the setting before it is always followed by one that reads it after.
@@ -129,16 +130,18 @@ func (m *Manager) takeEtcdTurn(tenantID, name string) (turn *etcdTurn, starts bo
 	key := keyFor(tenantID, name)
 	m.etcdTurnsMu.Lock()
 	defer m.etcdTurnsMu.Unlock()
+	if m.etcdTurnsClosed {
+		// A turn still queued is ended by the running one (endEtcdTurn), so
+		// this caller gets a turn of its own that has already failed.
+		ended := &etcdTurn{done: make(chan struct{}), err: errEtcdTurnsClosed}
+		close(ended.done)
+		return ended, false
+	}
 	turn, running := m.etcdTurns[key]
 	if turn == nil {
 		turn = &etcdTurn{done: make(chan struct{})}
 	}
-	switch {
-	case m.etcdTurnsClosed:
-		turn.err = errEtcdTurnsClosed
-		close(turn.done)
-		return turn, false
-	case running:
+	if running {
 		m.etcdTurns[key] = turn
 		return turn, false
 	}

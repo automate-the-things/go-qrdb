@@ -177,9 +177,6 @@ func TestDrop_WaitsForTheEtcdListener(t *testing.T) {
 	})
 }
 
-// TestManagerClose_EndsTheEtcdTurns: Close returns once the running observer
-// call has ended. The turn behind it is not run, and its waiter is told so, as
-// is one that asks for a turn of the closed manager.
 // TestUpdateEtcd_DatabaseGoneBeforeItsTurn: an update whose turn comes once
 // its database was dropped, or dropped and created anew, says so, whatever the
 // observer made of the database that has the name now.
@@ -272,6 +269,49 @@ func TestSameDatabase(t *testing.T) {
 	}
 }
 
+// TestManagerClose_EndsAQueuedEtcdTurnOnce: a turn asked for while Close waits
+// for the running observer call fails at once and leaves the queued turn to the
+// running one, which ends it.
+func TestManagerClose_EndsAQueuedEtcdTurnOnce(t *testing.T) {
+	a, b, _ := newSettingsOrderNodes(t)
+	o := newBlockingObserver()
+	finish := startBlockedFollow(t, a, b, o, settingsOrderEtcd())
+	defer finish()
+
+	queued, _ := a.takeEtcdTurn(settingsOrderTenant, settingsOrderDB)
+	closed := make(chan error, 1)
+	go func() { closed <- a.Close() }()
+	eventually(t, "Close stops the turns", func() bool {
+		a.etcdTurnsMu.Lock()
+		defer a.etcdTurnsMu.Unlock()
+		return a.etcdTurnsClosed
+	})
+
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	late, starts := a.takeEtcdTurn(settingsOrderTenant, settingsOrderDB)
+	if starts || !late.wait(ended) || !errors.Is(late.err, errEtcdTurnsClosed) {
+		t.Errorf("a turn taken during Close: starts = %t, error = %v, want one that has ended with %v", starts, late.err, errEtcdTurnsClosed)
+	}
+	if late == queued || queued.wait(ended) {
+		t.Error("the queued turn ended before the running one")
+	}
+
+	finish()
+	if err := within(t, "Close", closed); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if !queued.wait(ended) || !errors.Is(queued.err, errEtcdTurnsClosed) {
+		t.Errorf("the queued turn's error after Close = %v, want %v", queued.err, errEtcdTurnsClosed)
+	}
+	if len(o.applied) != 1 {
+		t.Errorf("observer called %d times, want only the call that was running", len(o.applied))
+	}
+}
+
+// TestManagerClose_EndsTheEtcdTurns: Close returns once the running observer
+// call has ended. The turn behind it is not run, and its waiter is told so, as
+// is one that asks for a turn of the closed manager.
 func TestManagerClose_EndsTheEtcdTurns(t *testing.T) {
 	a, b, _ := newSettingsOrderNodes(t)
 	o := newBlockingObserver()
