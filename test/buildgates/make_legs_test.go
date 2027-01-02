@@ -84,6 +84,7 @@ func makeLegsProblems(body []byte, spec makeLegsJob, legs []string) []string {
 // together run everything the target runs unsplit, each part in exactly one
 // leg, so the split drops and repeats nothing.
 func TestMakeLegs_MatchTheMakefile(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	body := workflowFiles(t)["ci.yml"]
 	for _, spec := range makeLegsJobs {
@@ -262,6 +263,7 @@ func parseTestTagsFull(out string) map[string][]string {
 // TestTestTagsFullRung checks the Makefile: every TEST_TAGS_PKGS package the
 // full rung no longer runs in test-tags is run under that set by a coverage leg.
 func TestTestTagsFullRung(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	keys := parseTestTagsFull(makeOutput(t, root, "print-test-tags-full"))
 	r := fullRung{
@@ -286,6 +288,29 @@ func TestTestTagsFullRung(t *testing.T) {
 	}
 	for _, p := range fullRungProblems(r) {
 		t.Error(p)
+	}
+}
+
+// TestTestTags_UsesTheMakefileTimeout checks that every go test command of
+// test-tags names a -timeout: without one a slow runner fails at go's 10m default.
+func TestTestTags_UsesTheMakefileTimeout(t *testing.T) {
+	const timeout = "17m"
+	// A calling make hands its command-line variables on in MAKEFLAGS: the
+	// FIPS job's GOTEST would replace the one the upgrade probe runs with.
+	t.Setenv("MAKEFLAGS", "")
+	out := makeOutput(t, repoRoot(t), "-n", "test-tags", "GOTEST_TIMEOUT="+timeout)
+	commands := 0
+	for _, line := range strings.Split(out, "\n") {
+		if !strings.HasPrefix(line, "GOTEST=") && !strings.HasPrefix(line, "go test ") {
+			continue
+		}
+		commands++
+		if !strings.Contains(line, " -timeout="+timeout) {
+			t.Errorf("a test-tags command does not use GOTEST_TIMEOUT: %s", line)
+		}
+	}
+	if commands != 3 {
+		t.Errorf("test-tags runs %d go test commands, want 3: the tag sets, codec_cbor and the upgrade probe\n%s", commands, out)
 	}
 }
 
