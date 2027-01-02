@@ -33,6 +33,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -53,20 +54,28 @@ const shardStartedLog = `msg="shard started" shard_id=1 `
 const restartedTransferAttempts = 3
 
 // shard1TransferRepeated reports whether log, a leader's output during one
-// call, shows Raft giving up a transfer of shard 1 to replica target and the
-// leader asking target to take over after that.
+// call, shows the leader asking replica target to take over shard 1, Raft
+// giving that transfer up, and the leader asking target again, all in one
+// term. A transfer that lapsed without a request was never ignored by target,
+// and a request in another term belongs to another leadership.
 func shard1TransferRepeated(log string, target uint64) bool {
-	to := fmt.Sprintf(" target=%d ", target)
-	lapsed := false
+	to := fmt.Sprintf("target=%d", target)
+	asked, lapsed := map[string]bool{}, map[string]bool{} // by term
 	for line := range strings.Lines(log) {
-		if !strings.Contains(line, " shard=1 ") || !strings.Contains(line, to) {
+		fields := strings.Fields(line)
+		i := slices.IndexFunc(fields, func(f string) bool { return strings.HasPrefix(f, "term=") })
+		if i < 0 || !slices.Contains(fields, "shard=1") || !slices.Contains(fields, to) {
 			continue
 		}
+		term := fields[i]
 		switch {
 		case strings.Contains(line, "leader transfer timed out"):
-			lapsed = true
-		case lapsed && strings.Contains(line, "sending TimeoutNow"):
-			return true
+			lapsed[term] = asked[term]
+		case strings.Contains(line, "sending TimeoutNow"):
+			if lapsed[term] {
+				return true
+			}
+			asked[term] = true
 		}
 	}
 	return false
@@ -79,6 +88,7 @@ func TestShard1TransferRepeated(t *testing.T) {
 		asked  = "2026/12/31 12:54:37 INFO leader transfer completing, sending TimeoutNow shard=1 replica=1 target=2 term=3\n"
 		lapsed = "2026/12/31 12:54:38 INFO leader transfer timed out shard=1 replica=1 target=2 term=3 elapsed=10\n"
 	)
+	later := func(log string) string { return strings.ReplaceAll(log, "term=3", "term=4") }
 	for _, tc := range []struct {
 		name, log string
 		want      bool
@@ -87,6 +97,10 @@ func TestShard1TransferRepeated(t *testing.T) {
 		{"taken over at the first request", asked, false},
 		{"lapsed and never asked again", asked + lapsed, false},
 		{"asked twice before the lapse", asked + asked + lapsed, false},
+		{"lapsed before the only request", lapsed + asked, false},
+		{"asked again in a later term", asked + lapsed + later(asked), false},
+		{"lapsed in a later term", asked + later(lapsed+asked), false},
+		{"first asked another replica", strings.ReplaceAll(asked, "target=2", "target=3") + lapsed + asked, false},
 		{"another replica asked", asked + lapsed + strings.ReplaceAll(asked, "target=2", "target=3"), false},
 		{"another shard's transfer", strings.ReplaceAll(asked+lapsed+asked, "shard=1", "shard=2"), false},
 		{"empty log", "", false},
