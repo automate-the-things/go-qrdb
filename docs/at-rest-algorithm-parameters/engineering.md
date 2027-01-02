@@ -314,6 +314,7 @@ A volume locked under the `v1` derivation does not open: nothing is migrated.
 |---|---|
 | `TestHeader_RoundTripsEveryIdentifier` | every registered identifier is stored and read back |
 | `TestHeader_GoldenBytes` | the stored layout |
+| `TestHeader_CarriesContractNames` | every registered identifier is a name of the agility contract, stored as text; a numeric code is refused |
 | `TestParse_RefusesMissingTruncatedAndUnknown` | the refusals above, a cut at every byte included |
 | `TestRegistry_RefusesIdentifierTheBuildDisallows` | an algorithm FIPS 140 mode forbids never sees the key |
 | `TestAEADIdentifier_MatchesEpochBarrier` (`pkg/seal`) | the name and the cipher are those of the `EpochBarrier` |

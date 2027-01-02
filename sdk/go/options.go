@@ -49,6 +49,15 @@ func WithTLSConfig(cfg *tls.Config) ClientOption {
 	}
 }
 
+// WithTLSServerName enables TLS and sets the full host name the client sends as
+// SNI and checks the server's certificate against, in place of the host of the
+// address. See transport.WithTLSServerName.
+func WithTLSServerName(name string) ClientOption {
+	return func(o *clientOptions) {
+		o.transportOpts = append(o.transportOpts, transport.WithTLSServerName(name))
+	}
+}
+
 // WithTimeout sets the request timeout on the underlying transport.
 func WithTimeout(d time.Duration) ClientOption {
 	return func(o *clientOptions) {

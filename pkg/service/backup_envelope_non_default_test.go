@@ -23,6 +23,7 @@ import (
 	quicraftseal "github.com/jeremyhahn/go-quicraft/pkg/seal"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/crypto/algparams"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
 // storedBackups is a BackupSink that holds one backup, its envelope in the
@@ -113,4 +114,61 @@ func TestBackupEnvelope_NonDefaultRoundTripsAfterReopen(t *testing.T) {
 	if n := int(restored.restoreCalls.Load()); n != len(shards.shards) {
 		t.Errorf("%d shards restored, want %d", n, len(shards.shards))
 	}
+}
+
+// TestStandaloneBackup_NonDefaultAEADOpensByItsHeader: every unit of a
+// standalone backup taken under an AEAD that is not the default, a tenant's
+// under its own key included, opens with the AEAD the envelope names. In FIPS
+// mode no such backup is taken.
+func TestStandaloneBackup_NonDefaultAEADOpensByItsHeader(t *testing.T) {
+	src := newStandaloneNode(t, "acme")
+	src.put(t, "default/k", "v", src.system, src.tenants["acme"])
+	svc := newStandaloneService(t, src.provider())
+	svc.algorithms = algparams.Selection{AEAD: algparams.ChaCha20Poly1305}
+	info, err := svc.CreateBackup(t.Context(), standaloneOpts(t))
+	if quicraftseal.FIPSEnabled() {
+		var unsupported *algparams.UnsupportedAlgorithmError
+		if !errors.As(err, &unsupported) || !unsupported.FIPS {
+			t.Fatalf("CreateBackup in FIPS mode: %v, want the FIPS refusal", err)
+		}
+		return
+	}
+	if err != nil {
+		t.Fatalf("CreateBackup: %v", err)
+	}
+	svc.algorithms = algparams.Selection{}
+
+	entry, err := svc.loadEntry(t.Context(), info.ID)
+	if err != nil {
+		t.Fatalf("loadEntry: %v", err)
+	}
+	h, err := envelopeAlgorithms(entry)
+	if want := (algparams.Header{AEAD: algparams.ChaCha20Poly1305}); err != nil || h != want {
+		t.Fatalf("header = %+v, %v; want %+v", h, err, want)
+	}
+	_, units := openStandaloneBackup(t, svc, info.ID)
+	for _, name := range []string{"system", "tenant/acme"} {
+		if got := unitRecords(t, units[name])["default/k"]; got != "v" {
+			t.Errorf("unit %s holds %q, want %q", name, got, "v")
+		}
+	}
+}
+
+// TestTenantExportImport_SelectionLeavesTheBundleAEAD: a tenant bundle has no
+// algorithm header, so a service that takes its backups under another AEAD
+// still exports one that every importer reads.
+func TestTenantExportImport_SelectionLeavesTheBundleAEAD(t *testing.T) {
+	keyRef := writeTestKeyFile(t, 0xC9)
+	signer := newTestTenantBundleSigner(t)
+	exporter := newTenantExportService(t, signer)
+	exporter.algorithms = algparams.Selection{AEAD: algparams.ChaCha20Poly1305}
+	res := exportAcme(t, exporter, keyRef)
+
+	dst := &memTenantTarget{}
+	if _, err := newTenantExportService(t, signer).ImportTenant(t.Context(), dst, ImportTenantOptions{
+		Bundle: res.Bundle, Isolation: tenant.IsolationPrefix,
+	}); err != nil {
+		t.Fatalf("ImportTenant: %v", err)
+	}
+	assertAcmeContent(t, dst)
 }

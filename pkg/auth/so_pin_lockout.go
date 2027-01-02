@@ -25,7 +25,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/api/sealedwindow"
+	"github.com/jeremyhahn/go-qrdb/internal/anonreq"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
@@ -244,7 +244,7 @@ func CallerPrincipal(ctx context.Context) string {
 	if ctx == nil {
 		return ""
 	}
-	if id := IdentityFromContext(ctx); id != nil && id.Subject != "" && !sealedwindow.Anonymous(ctx) {
+	if id := IdentityFromContext(ctx); id != nil && id.Subject != "" && !anonreq.Is(ctx) {
 		if IsHolderIdentity(id) {
 			return "holder:" + tenantid.Normalize(id.TenantID) + "/" + id.Subject
 		}

@@ -435,7 +435,7 @@ func handleTokenlessJoin(ctx context.Context, provider cakey.Provider, store kvs
 	case pendingStatusRejected:
 		return &JoinResponse{Error: "join request rejected by operator"}
 	case pendingStatusDelivered:
-		return &JoinResponse{CertPEM: record.CertPEM}
+		return deliveredReply(ctx, record, advertiser)
 	case pendingStatusApproved:
 		return deliverApprovedJoin(ctx, provider, store, record, csr, advertiser)
 	default: // pendingStatusPending
@@ -459,7 +459,7 @@ func deliverApprovedJoin(ctx context.Context, provider cakey.Provider, store kvs
 	if resp.Error != "" {
 		if data, gerr := store.Get(ctx, key); gerr == nil {
 			if cur, uerr := unmarshalPendingJoin(data); uerr == nil && cur.Status == pendingStatusDelivered {
-				return &JoinResponse{CertPEM: cur.CertPEM}
+				return deliveredReply(ctx, cur, advertiser)
 			}
 		}
 		return resp
@@ -491,6 +491,18 @@ func deliverApprovedJoin(ctx context.Context, provider cakey.Provider, store kvs
 			"request_id", record.ID, "error", err)
 	}
 	return resp
+}
+
+// deliveredReply answers a poll of a request that was already delivered: the
+// cached leaf, with the committed members as they are now.
+func deliveredReply(ctx context.Context, record *pendingJoinRecord, advertiser FeatureAdvertiser) *JoinResponse {
+	members, err := systemMembership(ctx, advertiser)
+	if err != nil {
+		slog.ErrorContext(ctx, "member-side CSR join: could not read the committed members for a delivered request",
+			"request_id", record.ID, "error", err)
+		return &JoinResponse{Error: "join request could not be processed"}
+	}
+	return &JoinResponse{CertPEM: record.CertPEM, MemberIdentities: committedMemberIdentities(members)}
 }
 
 // PendingJoinStoreError wraps a failure reading or writing the replicated
