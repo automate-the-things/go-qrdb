@@ -44,6 +44,7 @@
 //   - Client() *sdk.Client     — an in-process SDK client connected to the node.
 //   - ModuleConn() grpc.ClientConnInterface — an in-process connection to the
 //     modules passed with server.WithModule.
+//   - HoldService() *sdk.HoldService — places, lifts and answers holds.
 //   - Close() error             — tears everything down in reverse order.
 //
 // # Seal lifecycle — barrier → unseal → BuildServices
@@ -106,6 +107,7 @@ import (
 	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
+	"github.com/jeremyhahn/go-qrdb/internal/holds"
 	"github.com/jeremyhahn/go-qrdb/internal/homestorage"
 	"github.com/jeremyhahn/go-qrdb/internal/nodestore"
 	"github.com/jeremyhahn/go-qrdb/internal/shardconfig"
@@ -788,6 +790,10 @@ type nodeOptions struct {
 	// allows the isolation modes and features needed by the embedder. When nil
 	// the TenantService uses quota.DefaultEntitlements (prefix isolation only).
 	defaultTenantEntitlements *quota.Entitlements
+
+	// holdRegistry is the embedder's hold registry (WithHoldRegistry), or an
+	// empty one the constructor made for the node.
+	holdRegistry *holds.Registry
 
 	// abacPolicies are caller-supplied ABAC policies that decorate the RBAC
 	// authorizer built in buildEmbeddedOpts. When both abacPolicies and
@@ -1770,6 +1776,10 @@ type Node struct {
 	// TenantService permits the isolation modes and features the embedder needs.
 	defaultTenantEntitlements *quota.Entitlements
 
+	// holdRegistry is forwarded to lifecycle.Infra. The node keeps it, never
+	// nil, so that a service graph built anew knows the same names.
+	holdRegistry *holds.Registry
+
 	// tenantHosts is the IsolationVolume per-tenant Host registry built by
 	// server.BuildTenantInfra when tenantIsolation is true. It is nil for nodes
 	// that do not opt in to tenant isolation.
@@ -2249,6 +2259,8 @@ func (n *Node) completeStandaloneBoot(ctx context.Context, pending *pendingStand
 		RegistrationMode:        pending.cfg.Auth.RegistrationMode,
 		// The node's own auth-chain vocabulary (see Node.authMethods).
 		AuthMethodVocabulary: n.authMethods.IsAuthMethod,
+		// What the embedder registered to be held and to hold (WithHoldRegistry).
+		HoldRegistry: n.holdRegistry,
 		// Reuse the sealed-window ceremony service: holder registrations made
 		// while sealed are cache-only and distributed shares live in its
 		// in-memory enclaves, so a fresh instance would orphan both.
@@ -2991,6 +3003,8 @@ func (n *Node) completeClusteredBoot(ctx context.Context, pending *pendingCluste
 		RegistrationMode:        pending.cfg.Auth.RegistrationMode,
 		// The node's own auth-chain vocabulary (see Node.authMethods).
 		AuthMethodVocabulary: n.authMethods.IsAuthMethod,
+		// What the embedder registered to be held and to hold (WithHoldRegistry).
+		HoldRegistry: n.holdRegistry,
 		// Reuse the sealed-window ceremony service: holder registrations made
 		// while sealed are cache-only and distributed shares live in its
 		// in-memory enclaves, so a fresh instance would orphan both.
@@ -3724,7 +3738,7 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 		return nil, err
 	}
 
-	nOpts := &nodeOptions{}
+	nOpts := &nodeOptions{holdRegistry: holds.NewRegistry()}
 	for _, o := range nodeOpts {
 		o(nOpts)
 	}
@@ -3805,6 +3819,7 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 		objectStorageCheck:        nOpts.objectStorageCheck,
 		watchHubOpts:              server.WatchHubOptions(cfg.Watch),
 		defaultTenantEntitlements: nOpts.defaultTenantEntitlements,
+		holdRegistry:              nOpts.holdRegistry,
 		abacPolicies:              nOpts.abacPolicies,
 		abacPolicyDir:             nOpts.abacPolicyDir,
 		abacLiveReload:            nOpts.abacLiveReload,
@@ -3953,6 +3968,8 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 		RegistrationMode:        cfg.Auth.RegistrationMode,
 		// The node's own auth-chain vocabulary (see Node.authMethods).
 		AuthMethodVocabulary: n.authMethods.IsAuthMethod,
+		// What the embedder registered to be held and to hold (WithHoldRegistry).
+		HoldRegistry: n.holdRegistry,
 		// The tenant defaults qrdbd applies, read from the same configuration
 		// (tenant.default_quotas, tenant.default_entitlements); an explicit
 		// WithDefaultTenantEntitlements overrides the configured entitlements.
@@ -4034,7 +4051,7 @@ func NewClusteredNode(ctx context.Context, cfg *qrdbconfig.Config, members map[u
 		return nil, err
 	}
 
-	nOpts := &nodeOptions{}
+	nOpts := &nodeOptions{holdRegistry: holds.NewRegistry()}
 	for _, o := range nodeOpts {
 		o(nOpts)
 	}
@@ -4079,6 +4096,7 @@ func NewClusteredNode(ctx context.Context, cfg *qrdbconfig.Config, members map[u
 		objectStorageCheck:        nOpts.objectStorageCheck,
 		watchHubOpts:              server.WatchHubOptions(cfg.Watch),
 		defaultTenantEntitlements: nOpts.defaultTenantEntitlements,
+		holdRegistry:              nOpts.holdRegistry,
 		abacPolicies:              nOpts.abacPolicies,
 		abacPolicyDir:             nOpts.abacPolicyDir,
 		abacLiveReload:            nOpts.abacLiveReload,
@@ -4256,6 +4274,8 @@ func NewClusteredNode(ctx context.Context, cfg *qrdbconfig.Config, members map[u
 		RegistrationMode:        cfg.Auth.RegistrationMode,
 		// The node's own auth-chain vocabulary (see Node.authMethods).
 		AuthMethodVocabulary: n.authMethods.IsAuthMethod,
+		// What the embedder registered to be held and to hold (WithHoldRegistry).
+		HoldRegistry: n.holdRegistry,
 	}, cfg, serverOpts)
 	if err != nil {
 		_ = host.Close()
