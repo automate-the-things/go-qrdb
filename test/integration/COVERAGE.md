@@ -57,8 +57,9 @@ itself has no `--server`/`--transport` form that selects embedded
 (`cmd/qrdb/root.go`'s `schemePrefixes` has no `embedded://` entry, and
 `cmd/qrdb/config.go`'s `buildClient` refuses `--transport embedded`
 unconditionally). The practical effect: no feature has embedded coverage
-through the CLI binary. Six rows below mark **E** ✓, and each drives embedded
-in-process instead, through the Go SDK:
+through the CLI binary. A ✓ under **E** below means a dedicated test drives
+embedded in-process instead, and the row's notes name what it covers. Among
+them:
 
 - [coordination](#data-plane): the SDK conformance suite, embedded included;
   the feature has no CLI surface.
@@ -162,7 +163,6 @@ itself (it is, deliberately, the CLI-selectable set).
   `admin health`/`status`/`peers`; the
   Docker-based `test/integration/api` suite is kept as-is for CI, and the
   `kv` command tree stays with key-value, not duplicated into api-server.
-- **No feature has embedded coverage through the CLI binary.** Coordination,
-  api-server, replica-forwarding, identity-rbac, auth-factors and rate-limit
-  drive embedded in-process through the Go SDK — see "The cross-cutting gap:
+- **No feature has embedded coverage through the CLI binary.** The rows with a ✓
+  under **E** drive it in-process — see "The cross-cutting gap:
   embedded" above.
