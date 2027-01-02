@@ -544,7 +544,7 @@ func TestBuildEmbeddedOpts_NoIdentityHydratorSubjectIsUserID(t *testing.T) {
 	assert.NotEqual(t, "alice", fin.Identity.Subject, "the username is never the login Subject")
 }
 
-// TestBuildEmbeddedOpts_LoginNoVerifier_FailsClosed (#1803): a node whose
+// TestBuildEmbeddedOpts_LoginNoVerifier_FailsClosed: a node whose
 // host registered no factor verifier refuses every factor login that
 // carries no verifiable proof, and issues no session.
 func TestBuildEmbeddedOpts_LoginNoVerifier_FailsClosed(t *testing.T) {
@@ -586,10 +586,9 @@ func TestBuildEmbeddedOpts_LoginNoVerifier_FailsClosed(t *testing.T) {
 }
 
 // TestBuildEmbeddedOpts_LoginNoVerifier_FailsClosed_Raft is the raft-mode
-// twin of TestBuildEmbeddedOpts_LoginNoVerifier_FailsClosed (ruling 1350:
-// every feature is tested standalone and raft). On a clustered node, an
-// mtls, fido2, piv or pkcs11 login with no verifiable proof is refused and
-// mints no bearer.
+// twin of TestBuildEmbeddedOpts_LoginNoVerifier_FailsClosed: the refusal must
+// hold in both modes. On a clustered node, an mtls, fido2, piv or
+// pkcs11 login with no verifiable proof is refused and mints no bearer.
 func TestBuildEmbeddedOpts_LoginNoVerifier_FailsClosed_Raft(t *testing.T) {
 	ctx := tenant.WithTenantID(context.Background(), "tenant-a")
 	issuer := newFakeSessionIssuer()
