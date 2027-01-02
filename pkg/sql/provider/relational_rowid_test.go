@@ -253,7 +253,7 @@ func TestAllocateRowID_RestartIdentityDoesNotResetHiddenRowID(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	sess := NewSession(sqle.NewBaseSession(), nil)
+	sess := NewSession(sqle.NewBaseSessionWithVariables(engineVariables()), nil)
 	ctx := sqle.NewContext(context.Background(), sqle.WithSession(sess))
 	sess.SetStatementRestartIdentity(true)
 

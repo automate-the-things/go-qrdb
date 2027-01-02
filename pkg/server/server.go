@@ -252,6 +252,10 @@ type Server struct {
 	// nil when none is running.
 	sweeperCancel context.CancelFunc
 
+	// homeWork is which standalone tenant homes may hold collection work
+	// (see collection_sweeper.go).
+	homeWork *homeWork
+
 	// compactorCancel stops the compaction scheduler (see
 	// compaction_scheduler.go); nil when none is running.
 	compactorCancel context.CancelFunc
@@ -1758,6 +1762,7 @@ func New(cfg *config.Config, kvSvc service.KVServicer, adminSvc service.AdminSer
 		kvSvc:    kvSvc,
 		adminSvc: adminSvc,
 		logger:   slog.Default(),
+		homeWork: newHomeWork(),
 	}
 
 	s.opts.gatherer = MetricsGatherer()
@@ -1784,6 +1789,9 @@ func New(cfg *config.Config, kvSvc service.KVServicer, adminSvc service.AdminSer
 	}
 	if s.opts.adminSvc != nil {
 		s.adminSvc = s.opts.adminSvc
+	}
+	if s.opts.standaloneMode {
+		s.opts.rebalanceSvc = standaloneRebalance{}
 	}
 
 	s.wireTenantHostShards()
@@ -1842,7 +1850,7 @@ func (s *Server) wireSQLiteDropRelease() {
 		hook = sqliteDropRelease{adm: reg.sqliteAdm, mvcc: reg.MVCCService}
 	}
 	if reg.collectionMeter != nil {
-		hook = collectionDropRelease{meter: reg.collectionMeter, kv: reg.KVService, next: hook}
+		hook = collectionDropRelease{meter: reg.collectionMeter, records: reg.collectionRecordsOf, next: hook}
 	}
 	if hook != nil {
 		db.SetDropHook(hook)
@@ -1970,20 +1978,25 @@ func (s *Server) wireTenantHostShards() {
 //   - a raft-isolated tenant's database has a shard of its own, so its drop
 //     fence goes into that shard -- the Raft group its writes are guarded
 //     in;
-//   - a barrier-isolated tenant's logs are proposed to its home group, so
-//     the drop fence of each of its databases goes there.
+//   - a barrier-isolated tenant's collections and logs are in its home, so
+//     the drop fence of each of its databases goes there, and its
+//     collections are reclaimed from there.
 //
 // It is a no-op without the reclaim service, because then there is nothing to
-// attach it to, and without either registry, because then every database's
+// attach it to, and without any of those stores, because then every database's
 // data is in the system store the reclaim service already targets.
 func (s *Server) wireStoreResolver() {
-	if s.opts.keyspaceReclaim == nil || (s.opts.tenantHosts == nil && s.opts.raftBackend == nil) {
+	dataStores := s.opts.tenantHosts != nil || s.opts.raftBackend != nil
+	if s.opts.keyspaceReclaim == nil || (!dataStores && homeSourceOf(s.opts.barrierRegistry) == nil) {
 		return
 	}
 	resolver := &storeResolver{
+		homes:        s.opts.barrierRegistry,
+		homesOnly:    !dataStores,
 		tenantSvc:    s.opts.tenantSvc,
 		systemTenant: tenantid.System,
 		objstore:     catalogObjstoreLookup(s.opts.dbManager),
+		ownStore:     catalogLookup(s.opts.dbManager, recordHasOwnStore),
 	}
 	if s.opts.tenantHosts != nil {
 		resolver.hosts = s.opts.tenantHosts
@@ -1995,12 +2008,22 @@ func (s *Server) wireStoreResolver() {
 	s.opts.keyspaceReclaim.SetStoreResolver(resolver)
 }
 
-// catalogObjstoreLookup answers storeResolver.objstore from mgr's catalog
-// record of the database, not from the databases open on this node: create
-// unfences before the database is opened, and a drop can fence a database
-// this node never opened. A database the catalog does not record is not
-// objstore. Nil without a manager.
+// catalogObjstoreLookup answers storeResolver.objstore (catalogLookup).
 func catalogObjstoreLookup(mgr *database.Manager) func(ctx context.Context, tenantID, db string) (bool, error) {
+	return catalogLookup(mgr, func(meta *database.DatabaseMeta) bool { return meta.Backend == database.BackendObjstore })
+}
+
+// recordHasOwnStore is servesFromNodeLocalStore for a catalog record.
+func recordHasOwnStore(meta *database.DatabaseMeta) bool {
+	return servesFromNodeLocalStore(&database.DatabaseConfig{Backend: meta.Backend, DataDir: meta.DataDir, Barrier: meta.Barrier})
+}
+
+// catalogLookup returns a function reporting whether match holds for mgr's
+// catalog record of a database, not for the databases open on this node:
+// create unfences before the database is opened, and a drop can fence a
+// database this node never opened. A database the catalog does not record
+// matches nothing. Nil without a manager.
+func catalogLookup(mgr *database.Manager, match func(*database.DatabaseMeta) bool) func(ctx context.Context, tenantID, db string) (bool, error) {
 	if mgr == nil {
 		return nil
 	}
@@ -2009,9 +2032,9 @@ func catalogObjstoreLookup(mgr *database.Manager) func(ctx context.Context, tena
 		if err != nil {
 			return false, err
 		}
-		for _, meta := range records {
-			if meta.Name == db {
-				return meta.Backend == database.BackendObjstore, nil
+		for i := range records {
+			if records[i].Name == db {
+				return match(&records[i]), nil
 			}
 		}
 		return false, nil
@@ -2978,7 +3001,7 @@ func (s *Server) buildServiceRegistry() service.Registry {
 // server builds is configured with -- the transports' per-call registries
 // and the reclaim-store resolver's long-lived one alike.
 func (s *Server) restRegistryOptions() []RESTRegistryOption {
-	regOpts := []RESTRegistryOption{withReclaimOrigin(s.reclaimOrigin())}
+	regOpts := []RESTRegistryOption{withReclaimOrigin(s.reclaimOrigin()), withHomeWork(s.homeWork)}
 	if s.opts.tenantSvc != nil {
 		regOpts = append(regOpts, WithTenantServicer(s.opts.tenantSvc))
 	}
@@ -4001,21 +4024,39 @@ var errEtcdServerStopped = errors.New("server: etcd listeners stopped with the s
 // The manager never overlaps two notifications of one database, but the
 // resolution above can adopt a setting newer than cfg, which it tells only
 // after this call. Under etcdMu, then, the setting applied is the one the
-// database holds on this node now, not cfg; cfg decides only whether the database is
-// resolved first. A database no longer open on this node (dropped,
-// released, dropping) gets no listener.
+// database holds on this node now, not cfg; cfg decides only whether the
+// database is resolved first, and whose failure it answers: a notification that
+// turns etcd off does not return the failure to serve an enabled setting
+// written around it, which that setting's own notification returns
+// (go-qrdb#3830). It is logged. A database no longer open on this node
+// (dropped, released, dropping) gets no listener.
 //
 // Everything the new listener needs is resolved before the running one stops.
 // When that fails, as it does while the record cannot be read, the failure is
 // returned and the running listener goes on as it is, unless its database is
 // known to be gone (keepsEtcdListener).
 func (s *Server) applyEtcdConfig(tenantID, dbName string, cfg *database.EtcdConfig) error {
-	mgr := s.opts.dbManager
-	var err error
-	if mgr != nil && etcdEnabled(cfg) {
-		_, err = mgr.GetOwned(dbName, tenantID)
+	enabling := etcdEnabled(cfg)
+	var resolveErr error
+	if mgr := s.opts.dbManager; mgr != nil && enabling {
+		_, resolveErr = mgr.GetOwned(dbName, tenantID)
 	}
+	err := s.applyHeldEtcdConfig(tenantID, dbName, cfg, resolveErr)
+	if err != nil && !enabling {
+		s.logger.Warn("etcd listener not started for the setting that followed a disabled one",
+			"database", dbName, "tenant", tenantID, "error", err)
+		return nil
+	}
+	return err
+}
 
+// applyHeldEtcdConfig is applyEtcdConfig's step under etcdMu: it applies the
+// etcd setting the database holds on this node, or cfg on a server without a
+// database manager. resolveErr is the failure to resolve the database, which
+// starts no listener and leaves a running one only as keepsEtcdListener says.
+func (s *Server) applyHeldEtcdConfig(tenantID, dbName string, cfg *database.EtcdConfig, resolveErr error) error {
+	mgr := s.opts.dbManager
+	err := resolveErr
 	s.etcdMu.Lock()
 	defer s.etcdMu.Unlock()
 	var db *database.Database
@@ -4032,7 +4073,7 @@ func (s *Server) applyEtcdConfig(tenantID, dbName string, cfg *database.EtcdConf
 	}
 	key := newEtcdServerKey(tenantID, dbName)
 	served := s.etcdServed[key]
-	if _, running := s.etcdServers.Load(key); running && err == nil && served.serves(db, cfg) {
+	if running, ok := s.etcdServers.Load(key); ok && running == served.srv && err == nil && served.serves(db, cfg) {
 		return nil
 	}
 	var start func() (EtcdProtocolServer, error)
@@ -4057,19 +4098,23 @@ func (s *Server) applyEtcdConfig(tenantID, dbName string, cfg *database.EtcdConf
 	if err != nil || start == nil {
 		return err
 	}
-	if _, err := start(); err != nil {
+	srv, err := start()
+	if err != nil {
 		return err
 	}
 	if s.etcdServed == nil {
 		s.etcdServed = make(map[etcdServerKey]etcdServing)
 	}
-	s.etcdServed[key] = etcdServing{db: db, listenAddr: cfg.ListenAddr, advertise: slices.Clone(cfg.AdvertiseClientURLs)}
+	s.etcdServed[key] = etcdServing{srv: srv, db: db, listenAddr: cfg.ListenAddr, advertise: slices.Clone(cfg.AdvertiseClientURLs)}
 	return nil
 }
 
-// etcdServing is what applyEtcdConfig started an etcd listener for: the
-// database as it was open on this node, and the enabled setting it held.
+// etcdServing is a listener applyEtcdConfig started and what it was started
+// for: the database as it was open on this node, and the enabled setting it
+// held. A listener started or stopped other than by applyEtcdConfig is not srv,
+// and its setting is not known.
 type etcdServing struct {
+	srv        EtcdProtocolServer
 	db         *database.Database
 	listenAddr string
 	advertise  []string

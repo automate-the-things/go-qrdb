@@ -2478,7 +2478,8 @@ func metaFromConfig(cfg DatabaseConfig, dropping bool, incarnation string) Datab
 }
 
 // updateSettings writes a protocol or SQL settings change to db's catalog
-// record (rewriteMeta), then settles db with the record. The record comes
+// record (rewriteMeta), after the write of the update in progress on db, if
+// any; each is bounded by its own catalog write. It then settles db with the record. The record comes
 // first: a write that fails leaves db on the settings it had, and a reader of
 // the older record cannot put them back afterwards (settleRecord). The record
 // is read back for it, so a setting another node wrote since is taken too, and
@@ -2498,10 +2499,14 @@ func (m *Manager) updateSettings(db *Database, set func(*DatabaseMeta)) (etcdCha
 	}
 	readAt := m.settingsClock.Load()
 	var written DatabaseMeta
-	if err := m.rewriteMeta(db, func(meta *DatabaseMeta) {
-		set(meta)
-		written = *meta
-	}); err != nil {
+	if err := func() error {
+		db.updateMu.Lock()
+		defer db.updateMu.Unlock()
+		return m.rewriteMeta(db, func(meta *DatabaseMeta) {
+			set(meta)
+			written = *meta
+		})
+	}(); err != nil {
 		return false, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), catalogTimeout)

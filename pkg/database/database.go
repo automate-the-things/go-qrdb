@@ -34,6 +34,12 @@ type backendHolder struct {
 type Database struct {
 	config atomic.Pointer[DatabaseConfig]
 
+	// updateMu is held by a protocol or SQL settings update on this node
+	// while it writes the catalog record, so updates run one after the other
+	// (Manager.updateSettings). No lookup, list or follow takes it, and it is
+	// never taken with settingsMu held.
+	updateMu sync.Mutex
+
 	// settingsMu makes settleSettings one step: its check of settledAt, the
 	// adoption and the new settledAt. It is held for that alone, never over
 	// a catalog call or an EtcdObserver.
