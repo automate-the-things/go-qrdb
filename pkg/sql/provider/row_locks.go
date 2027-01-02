@@ -212,20 +212,27 @@ func (t *RelationalTable) currentRead(ctx *sqle.Context, ws *WriteSet, key strin
 	if c, ok := ws.currentState(key); ok {
 		return c, nil
 	}
-	if t.mvccSvc == nil {
-		return currentRead{}, &RelationalMVCCUnavailableError{Table: t.def.Name}
-	}
-	var c currentRead
-	kv, err := t.mvccSvc.GetRevision(ctx, key)
-	switch {
-	case err != nil && isNotFound(err):
-	case err != nil:
+	c, err := t.latestState(ctx, key)
+	if err != nil {
 		return currentRead{}, err
-	default:
-		c = currentRead{value: kv.Value, found: true, modRevision: kv.ModRevision}
 	}
 	ws.recordCurrent(key, c)
 	return c, nil
+}
+
+// latestState reads key's latest committed state, recording nothing.
+func (t *RelationalTable) latestState(ctx *sqle.Context, key string) (currentRead, error) {
+	if t.mvccSvc == nil {
+		return currentRead{}, &RelationalMVCCUnavailableError{Table: t.def.Name}
+	}
+	kv, err := t.mvccSvc.GetRevision(ctx, key)
+	switch {
+	case err != nil && isNotFound(err):
+		return currentRead{}, nil
+	case err != nil:
+		return currentRead{}, err
+	}
+	return currentRead{value: kv.Value, found: true, modRevision: kv.ModRevision}, nil
 }
 
 // lockAndRead takes req on keys and returns each key's value as the

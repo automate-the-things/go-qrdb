@@ -443,7 +443,7 @@ func TestCompositeIndex_MultiRowLookupOrderIsDeterministic(t *testing.T) {
 	// Index order is (b, then id): (1,1), (1,3), (2,9), (3,5).
 	want := []int64{1, 3, 9, 5}
 	for attempt := 0; attempt < 8; attempt++ {
-		keys, lerr := tbl.lookupIndexValue(newTestContext(), spec, encoded, false)
+		keys, lerr := tbl.lookupIndexValue(newTestContext(), spec, encoded, false, tbl.transactionReads())
 		require.NoError(t, lerr)
 		require.Len(t, keys, 4)
 
@@ -760,7 +760,7 @@ func TestSecondaryIndexKeysFromRanges_PropagatesPointValueError(t *testing.T) {
 		sqle.ClosedRangeColumnExpr("not-a-number", "not-a-number", types.Int64),
 		sqle.AllRangeColumnExpr(types.Int64),
 	}
-	_, _, err := tbl.secondaryIndexKeysFromRanges(newTestContext(), spec, []sqle.Range{bad})
+	_, _, err := tbl.secondaryIndexKeysFromRanges(newTestContext(), spec, []sqle.Range{bad}, tbl.transactionReads())
 	assert.Error(t, err)
 }
 
@@ -785,7 +785,7 @@ func TestPrimaryKeysFromRanges_PrefixScanError(t *testing.T) {
 		sqle.ClosedRangeColumnExpr(int64(1), int64(1), types.Int64),
 		sqle.AllRangeColumnExpr(types.Int64),
 	}
-	_, _, perr := tbl.primaryKeysFromRanges(newTestContext(), []sqle.Range{r})
+	_, _, perr := tbl.primaryKeysFromRanges(newTestContext(), []sqle.Range{r}, tbl.transactionReads())
 	assert.ErrorIs(t, perr, scanErr)
 }
 
@@ -809,7 +809,7 @@ func TestPrimaryKeysFromRanges_DedupsOverlappingPrefixes(t *testing.T) {
 		sqle.ClosedRangeColumnExpr(int64(2), int64(2), tbl.schema[1].Type),
 	}
 
-	keys, exact, err := tbl.primaryKeysFromRanges(newTestContext(), []sqle.Range{prefix, whole})
+	keys, exact, err := tbl.primaryKeysFromRanges(newTestContext(), []sqle.Range{prefix, whole}, tbl.transactionReads())
 	require.NoError(t, err)
 	require.True(t, exact)
 	assert.Len(t, keys, 2, "the row reachable through both ranges must appear once")
