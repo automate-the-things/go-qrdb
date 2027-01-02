@@ -17,36 +17,30 @@ import (
 	"context"
 	"hash/fnv"
 	"strconv"
-	"strings"
+
+	"github.com/jeremyhahn/go-qrdb/internal/ragkey"
 )
 
-// This file is the only place that knows the names under which the pipeline
-// stores a document. Each key function takes the context of the call and
-// answers the form the ingestor writes under that context. One form exists,
-// so none of them reads the context yet; a second form is chosen here and
-// nowhere else.
-
-const (
-	keyRoot           = "rag:"
-	keySeparator      = ":"
-	documentKeySuffix = keySeparator + "meta"
-)
+// This file builds the names under which the pipeline stores a document. Each
+// key function takes the context of the call and answers the form the ingestor
+// writes under that context: the layout ragkey.WithLayout put in it, or
+// ragkey.Members. The forms themselves are declared in internal/ragkey.
 
 // NamespaceKeyPrefix returns the prefix of every key stored for the documents
 // of the namespace.
-func NamespaceKeyPrefix(_ context.Context, namespace string) string {
-	return keyRoot + namespace + keySeparator
+func NamespaceKeyPrefix(ctx context.Context, namespace string) string {
+	return ragkey.FromContext(ctx).NamespacePrefix(namespace)
 }
 
 // DocumentKey returns the key of the document's record.
 func DocumentKey(ctx context.Context, namespace, docID string) string {
-	return NamespaceKeyPrefix(ctx, namespace) + docID + documentKeySuffix
+	return ragkey.FromContext(ctx).Record(namespace, docID)
 }
 
 // IsDocumentKey reports whether key, one of those stored under a
 // NamespaceKeyPrefix, is the key of a document's record.
-func IsDocumentKey(_ context.Context, key string) bool {
-	return strings.HasSuffix(key, documentKeySuffix)
+func IsDocumentKey(ctx context.Context, key string) bool {
+	return ragkey.FromContext(ctx).IsRecord(key)
 }
 
 // ChunkKeyPrefix returns the prefix of the keys of all of the document's
@@ -54,13 +48,13 @@ func IsDocumentKey(_ context.Context, key string) bool {
 // ChunkNumber tells which of the keys found under it are the document's
 // chunks.
 func ChunkKeyPrefix(ctx context.Context, namespace, docID string) string {
-	return NamespaceKeyPrefix(ctx, namespace) + docID + keySeparator
+	return ragkey.FromContext(ctx).ChunkPrefix(namespace, docID)
 }
 
 // ChunkKey returns the key of the text of the document's chunk with the given
 // number, counted from 0.
 func ChunkKey(ctx context.Context, namespace, docID string, chunk int) string {
-	return ChunkKeyPrefix(ctx, namespace, docID) + strconv.Itoa(chunk)
+	return ragkey.FromContext(ctx).Chunk(namespace, docID, chunk)
 }
 
 // ChunkNumber returns the number of the document's chunk whose text is stored
@@ -68,15 +62,7 @@ func ChunkKey(ctx context.Context, namespace, docID string, chunk int) string {
 // document: the document's record, or a key of another document, also one
 // whose ID extends this one.
 func ChunkNumber(ctx context.Context, namespace, docID, key string) (int, bool) {
-	suffix, ok := strings.CutPrefix(key, ChunkKeyPrefix(ctx, namespace, docID))
-	if !ok {
-		return 0, false
-	}
-	chunk, err := strconv.Atoi(suffix)
-	if err != nil || chunk < 0 || strconv.Itoa(chunk) != suffix {
-		return 0, false
-	}
-	return chunk, true
+	return ragkey.FromContext(ctx).ChunkNumber(key, namespace, docID)
 }
 
 // ChunkVectorID returns the ID, in the vector namespace, of the vector of the

@@ -16,12 +16,15 @@ package engine
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/mvcc"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/statemachine"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 )
@@ -396,6 +399,46 @@ func TestMVCCEngine_ReadFaultIsFatalOnEveryWritePath(t *testing.T) {
 // A transaction whose compare cannot be read is fatal before either branch is
 // chosen: deciding the failure branch on a read fault would run writes the
 // proposer never asked for.
+// A prefix scan leaves out a deleted key and nothing else: a key it could not
+// read ends the scan with that error, whether its metadata or its value failed.
+func TestMVCCEngine_PrefixQueryReturnsAReadError(t *testing.T) {
+	stg := &readFaultStorage{Storage: newMemoryBacked(t)}
+	eng := newIndexedFaultEngine(t, stg, false)
+	applyMVCCEntries(t, eng, []sm.Entry{
+		mvccPutEntry(4, []byte("user:3"), []byte(faultDocC), 0),
+		mvccDeleteEntry(5, []byte("user:2")),
+	})
+	query := &statemachine.PrefixQuery{Prefix: []byte("user:")}
+	want := map[string][]byte{"user:1": []byte(faultDocA), "user:3": []byte(faultDocC)}
+	scan := func(t *testing.T) {
+		t.Helper()
+		got, err := eng.Lookup(context.Background(), query)
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("Lookup = %q, %v, want %q", got, err, want)
+		}
+	}
+	scan(t)
+
+	kv, err := eng.Store().Get([]byte("user:3"))
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	for name, key := range map[string][]byte{
+		"metadata": mvcc.EncodeMetaKey([]byte("user:3")),
+		"value":    mvcc.EncodeDataKey([]byte("user:3"), kv.ModRevision),
+	} {
+		t.Run(name, func(t *testing.T) {
+			stg.failKey = string(key)
+			got, err := eng.Lookup(context.Background(), query)
+			stg.failKey = ""
+			if !errors.Is(err, errReadFault) {
+				t.Fatalf("Lookup = %q, %v, want the read fault", got, err)
+			}
+			scan(t)
+		})
+	}
+}
+
 func TestMVCCEngine_TransactionCompareReadFaultIsFatal(t *testing.T) {
 	stg := &mvccReadFaultStorage{Storage: newMemoryBacked(t)}
 	eng := newIndexedFaultEngine(t, stg, false)

@@ -448,6 +448,15 @@ const CredentialSealedValues feature.Feature = "credential-sealed-values"
 // refused until it is dropped and created again (docs/sql/engineering.md).
 const SQLDateMicroseconds feature.Feature = "sql-date-microseconds"
 
+// RAGKeyMembers is the RAG key layout that stores a document's record and
+// chunk text under self-delimiting members (internal/ragkey), so no two
+// documents share a key. A binary without it neither lists nor finds a
+// document stored that way, so until every member advertises this feature the
+// RAG service writes and reads the previous release's keys. Once it is active
+// only the new keys are read: a document ingested before is ingested again
+// (docs/rag/engineering.md).
+const RAGKeyMembers feature.Feature = "rag-key-members"
+
 // KeyHistoryErase is protocol.OpSwapErasingHistory: the write of a destroyed
 // named key's cleared record together with the removal of every earlier
 // revision of that one record (docs/tenant-dek/architecture.md). A replica
@@ -473,7 +482,7 @@ const ServingSetPlacement feature.Feature = "serving-set-placement"
 // supported lists the features this binary implements. A new feature is
 // added here, and to nothing else in this package; the feature of a build
 // tag is appended by a file under that tag (data_features.go).
-var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, EtcdTxn, CredentialSealedValues, IndexKeyOrder, IndexKeyOrderRecord, IndexKeyOrderUnique, IndexNameRanges, EtcdTxnReadOptions, IndexUniqueStrict, IndexNameRangesRebuild, SQLDateMicroseconds, KeyHistoryErase, VerifiableLogCosignatures}
+var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, EtcdTxn, CredentialSealedValues, IndexKeyOrder, IndexKeyOrderRecord, IndexKeyOrderUnique, IndexNameRanges, EtcdTxnReadOptions, IndexUniqueStrict, IndexNameRangesRebuild, SQLDateMicroseconds, KeyHistoryErase, VerifiableLogCosignatures, RAGKeyMembers}
 
 // Supported returns the features this binary implements.
 func Supported() []feature.Feature {

@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-qrdb/internal/ragkey"
 	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
 	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
 )
@@ -160,6 +161,8 @@ func (m *ragMockVecSvc) GetCompactionProgress(_ context.Context, _ *GetCompactio
 type ragMockKVSvc struct {
 	kvStore map[string][]byte
 	scanFn  func(ctx context.Context, prefix string) (map[string][]byte, error)
+	// getErr fails every Get.
+	getErr error
 	// deleteErr fails every Delete.
 	deleteErr error
 }
@@ -199,6 +202,9 @@ func (m *ragMockKVSvc) CompareAndDelete(_ context.Context, key string, expected 
 }
 
 func (m *ragMockKVSvc) Get(_ context.Context, key string) ([]byte, error) {
+	if m.getErr != nil {
+		return nil, m.getErr
+	}
 	v, ok := m.kvStore[key]
 	if !ok {
 		return nil, &KeyNotFoundError{Key: key}
@@ -377,7 +383,7 @@ func TestRAGService_IngestDocument_EmbeddingError(t *testing.T) {
 func TestRAGService_Query_Success(t *testing.T) {
 	kvSvc := newRAGMockKV()
 	// Pre-populate the KV store with a chunk.
-	kvSvc.kvStore["rag:ns:doc1:0"] = []byte("Brown fox text")
+	kvSvc.kvStore[ragkey.Members.Chunk("ns", "doc1", 0)] = []byte("Brown fox text")
 
 	retriever := &ragMockRetriever{
 		retrieveFn: func(_ context.Context, _ *RAGQueryRequest) (*RAGRetrieveResult, error) {
@@ -428,9 +434,9 @@ func TestRAGService_DeleteDocument_Success(t *testing.T) {
 	// Pre-store document metadata and chunk.
 	docInfo := ragDocumentMeta{ID: "doc1", Namespace: "ns", ChunkCount: 2}
 	raw, _ := json.Marshal(docInfo)
-	kv.kvStore["rag:ns:doc1:meta"] = raw
-	kv.kvStore["rag:ns:doc1:0"] = []byte("chunk0")
-	kv.kvStore["rag:ns:doc1:1"] = []byte("chunk1")
+	kv.kvStore[ragkey.Members.Record("ns", "doc1")] = raw
+	kv.kvStore[ragkey.Members.Chunk("ns", "doc1", 0)] = []byte("chunk0")
+	kv.kvStore[ragkey.Members.Chunk("ns", "doc1", 1)] = []byte("chunk1")
 
 	resp, err := svc.DeleteDocument(context.Background(), &DeleteRAGDocumentRequest{
 		DocumentID: "doc1",
@@ -439,7 +445,7 @@ func TestRAGService_DeleteDocument_Success(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "doc1", resp.DocumentID)
 	assert.Equal(t, 2, resp.ChunksRemoved)
-	assert.NotContains(t, kv.kvStore, "rag:ns:doc1:meta")
+	assert.NotContains(t, kv.kvStore, ragkey.Members.Record("ns", "doc1"))
 }
 
 // putRAGDocMeta stores a document record for doc1 in ns with two chunks.
@@ -447,7 +453,7 @@ func putRAGDocMeta(t *testing.T, kv *ragMockKVSvc) {
 	t.Helper()
 	raw, err := json.Marshal(ragDocumentMeta{ID: "doc1", Namespace: "ns", ChunkCount: 2})
 	require.NoError(t, err)
-	kv.kvStore["rag:ns:doc1:meta"] = raw
+	kv.kvStore[ragkey.Members.Record("ns", "doc1")] = raw
 }
 
 func TestRAGService_DeleteDocument_RemovesChunksBeforeRecord(t *testing.T) {
@@ -459,7 +465,7 @@ func TestRAGService_DeleteDocument_RemovesChunksBeforeRecord(t *testing.T) {
 	_, err := svc.DeleteDocument(context.Background(), &DeleteRAGDocumentRequest{DocumentID: "doc1", Namespace: "ns"})
 	require.NoError(t, err)
 	assert.Equal(t, []string{"ns/doc1"}, ingestor.removed, "every chunk's vector and text is removed")
-	assert.NotContains(t, kv.kvStore, "rag:ns:doc1:meta")
+	assert.NotContains(t, kv.kvStore, ragkey.Members.Record("ns", "doc1"))
 }
 
 func TestRAGService_DeleteDocument_ChunkRemovalErrorKeepsRecord(t *testing.T) {
@@ -474,13 +480,13 @@ func TestRAGService_DeleteDocument_ChunkRemovalErrorKeepsRecord(t *testing.T) {
 	var delErr *RAGDeleteError
 	require.ErrorAs(t, err, &delErr)
 	assert.ErrorIs(t, err, removeErr)
-	assert.Contains(t, kv.kvStore, "rag:ns:doc1:meta", "the record stays so a retry finds the document")
+	assert.Contains(t, kv.kvStore, ragkey.Members.Record("ns", "doc1"), "the record stays so a retry finds the document")
 
 	ingestor.removeErr = nil
 	resp, err := svc.DeleteDocument(context.Background(), req)
 	require.NoError(t, err, "the retry finds the document and finishes")
 	assert.Equal(t, 2, resp.ChunksRemoved)
-	assert.NotContains(t, kv.kvStore, "rag:ns:doc1:meta")
+	assert.NotContains(t, kv.kvStore, ragkey.Members.Record("ns", "doc1"))
 }
 
 func TestRAGService_DeleteDocument_RecordRemovalError(t *testing.T) {
@@ -505,6 +511,33 @@ func TestRAGService_DeleteDocument_NotFound(t *testing.T) {
 	assert.IsType(t, &RAGDocumentNotFoundError{}, err)
 }
 
+// A store that wraps its absence, as the KV service does, still reads as a
+// missing document.
+func TestRAGService_DeleteDocument_WrappedNotFound(t *testing.T) {
+	svc, kv := newTestRAGService(nil, nil)
+	kv.getErr = &ReadError{Err: &KeyNotFoundError{Key: ragkey.Members.Record("ns", "doc1")}}
+
+	_, err := svc.DeleteDocument(context.Background(), &DeleteRAGDocumentRequest{DocumentID: "doc1", Namespace: "ns"})
+	assert.IsType(t, &RAGDocumentNotFoundError{}, err)
+}
+
+// A record that cannot be read is not a missing document: the delete fails
+// with the cause and removes nothing.
+func TestRAGService_DeleteDocument_RecordReadError(t *testing.T) {
+	kv := newRAGMockKV()
+	ingestor := &ragMockIngestor{}
+	svc := NewRAGService(ingestor, &ragMockRetriever{}, newBoundRAGStore(kv))
+	putRAGDocMeta(t, kv)
+	kv.getErr = context.DeadlineExceeded
+
+	_, err := svc.DeleteDocument(context.Background(), &DeleteRAGDocumentRequest{DocumentID: "doc1", Namespace: "ns"})
+	var delErr *RAGDeleteError
+	require.ErrorAs(t, err, &delErr)
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.Empty(t, ingestor.removed)
+	assert.Contains(t, kv.kvStore, ragkey.Members.Record("ns", "doc1"))
+}
+
 func TestRAGService_ListDocuments_Success(t *testing.T) {
 	svc, kv := newTestRAGService(nil, nil)
 
@@ -512,8 +545,8 @@ func TestRAGService_ListDocuments_Success(t *testing.T) {
 	doc2 := ragDocumentMeta{ID: "doc2", Namespace: "ns", ChunkCount: 1}
 	raw1, _ := json.Marshal(doc1)
 	raw2, _ := json.Marshal(doc2)
-	kv.kvStore["rag:ns:doc1:meta"] = raw1
-	kv.kvStore["rag:ns:doc2:meta"] = raw2
+	kv.kvStore[ragkey.Members.Record("ns", "doc1")] = raw1
+	kv.kvStore[ragkey.Members.Record("ns", "doc2")] = raw2
 
 	resp, err := svc.ListDocuments(context.Background(), &ListRAGDocumentsRequest{
 		Namespace: "ns",
@@ -529,7 +562,7 @@ func TestRAGService_ListDocuments_Pagination(t *testing.T) {
 	for _, id := range []string{"d1", "d2", "d3", "d4", "d5"} {
 		info := ragDocumentMeta{ID: id, Namespace: "ns", ChunkCount: 1}
 		raw, _ := json.Marshal(info)
-		kv.kvStore["rag:ns:"+id+":meta"] = raw
+		kv.kvStore[ragkey.Members.Record("ns", id)] = raw
 	}
 
 	resp, err := svc.ListDocuments(context.Background(), &ListRAGDocumentsRequest{
@@ -540,6 +573,49 @@ func TestRAGService_ListDocuments_Pagination(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 5, resp.Total)
 	assert.Len(t, resp.Documents, 2)
+}
+
+// Walking the pages of an unchanged namespace returns each document once, in
+// document ID order. Each walk reads the store afresh, so an order taken from
+// a map would differ between pages.
+func TestRAGService_ListDocuments_PagesInOrder(t *testing.T) {
+	svc, kv := newTestRAGService(nil, nil)
+	want := []string{"a", "a-b", "d1", "d10", "d2", "d3", "d4"}
+	for _, id := range want {
+		raw, err := json.Marshal(ragDocumentMeta{ID: id, Namespace: "ns", ChunkCount: 1})
+		require.NoError(t, err)
+		kv.kvStore[ragkey.Members.Record("ns", id)] = raw
+	}
+
+	for range 20 {
+		var got []string
+		for offset := 0; offset < len(want); offset += 2 {
+			resp, err := svc.ListDocuments(context.Background(), &ListRAGDocumentsRequest{
+				Namespace: "ns", Limit: 2, Offset: offset,
+			})
+			require.NoError(t, err)
+			for _, d := range resp.Documents {
+				got = append(got, d.ID)
+			}
+		}
+		require.Equal(t, want, got)
+	}
+}
+
+// A record that cannot be decoded fails the list and is named, whichever page
+// is asked for.
+func TestRAGService_ListDocuments_UndecodableRecord(t *testing.T) {
+	svc, kv := newTestRAGService(nil, nil)
+	putRAGDocMeta(t, kv)
+	kv.kvStore[ragkey.Members.Record("ns", "broken")] = []byte("{not json")
+
+	resp, err := svc.ListDocuments(context.Background(), &ListRAGDocumentsRequest{Namespace: "ns", Limit: 1})
+	assert.Nil(t, resp)
+	var queryErr *RAGQueryError
+	require.ErrorAs(t, err, &queryErr)
+	var syntaxErr *json.SyntaxError
+	require.ErrorAs(t, err, &syntaxErr)
+	assert.Contains(t, err.Error(), `"broken"`)
 }
 
 func TestRAGService_ClosedService(t *testing.T) {
