@@ -146,7 +146,7 @@ func createDedicatedDatabase(t *testing.T, c *iraftCluster) *dedicatedDatabase {
 
 	client := mtlsHTTPClientFromFiles(t, c.ca, certPath, keyPath, 15*time.Second)
 	body, status = iraftAPIPost(t, client, fmt.Sprintf("https://127.0.0.1:%d/v1/databases", c.leaderPort),
-		map[string]any{"name": iraftDBName, "backend": "pebble", "replicas": 3})
+		map[string]any{"name": iraftDBName, "backend": "raft", "replicas": 3})
 	if status != http.StatusCreated && status != http.StatusOK {
 		t.Fatalf("create database: status %d, body: %s", status, body)
 	}

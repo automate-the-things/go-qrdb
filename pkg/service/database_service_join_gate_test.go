@@ -46,7 +46,7 @@ func TestCreateForTenant_JoinGateRefusesMultiReplica(t *testing.T) {
 	WithDatabaseJoinAttestation(gate)(ds)
 
 	ctx := tenant.WithTenantID(context.Background(), "rt")
-	cfg := testDBConfig("payments")
+	cfg := testRaftDBConfig("payments")
 	cfg.Replicas = 3
 	_, err = svc.CreateForTenant(ctx, cfg)
 	var jerr *cluster.JoinAttestationError
@@ -64,7 +64,7 @@ func TestCreateForTenant_JoinGateRefusesMultiReplica(t *testing.T) {
 		t.Fatalf("refused create wrote %d placements, want 0", len(placed))
 	}
 
-	single := testDBConfig("ledger")
+	single := testRaftDBConfig("ledger")
 	single.Replicas = 1
 	if _, err := svc.CreateForTenant(ctx, single); err != nil {
 		t.Fatalf("1-replica create under the gate: %v", err)

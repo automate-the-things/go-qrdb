@@ -179,7 +179,7 @@ func TestCreateForTenant_PersistsPlacement(t *testing.T) {
 	svc, store := newPlacementDatabaseService(t, raftTenant(t), f, healthyNodes("n1", "n2", "n3"))
 	ctx := tenant.WithTenantID(context.Background(), "rt")
 
-	cfg := testDBConfig("orders")
+	cfg := testRaftDBConfig("orders")
 	cfg.Replicas = 3
 	info, err := svc.CreateForTenant(ctx, cfg)
 	if err != nil {
@@ -250,7 +250,7 @@ func TestCreateForTenant_PersistsPlacementWithNoPathForAnyReplica(t *testing.T) 
 	svc, store := newPlacementDatabaseServiceWithLocalNode(t, raftTenant(t), f, nodes, localNode)
 	ctx := tenant.WithTenantID(context.Background(), "rt")
 
-	cfg := testDBConfig("bug1db")
+	cfg := testRaftDBConfig("bug1db")
 	cfg.Replicas = 3
 	if _, err := svc.CreateForTenant(ctx, cfg); err != nil {
 		t.Fatalf("CreateForTenant: %v", err)
@@ -285,7 +285,7 @@ func TestDropForTenant_RemovesPlacement(t *testing.T) {
 	svc, store := newPlacementDatabaseService(t, raftTenant(t), f, healthyNodes("n1", "n2"))
 	ctx := tenant.WithTenantID(context.Background(), "rt")
 
-	cfg := testDBConfig("orders")
+	cfg := testRaftDBConfig("orders")
 	cfg.Replicas = 2
 	if _, err := svc.CreateForTenant(ctx, cfg); err != nil {
 		t.Fatalf("CreateForTenant: %v", err)
@@ -310,7 +310,7 @@ func TestCreateForTenant_ClampsRFToClusterSize(t *testing.T) {
 	svc, store := newPlacementDatabaseService(t, raftTenant(t), f, healthyNodes("n1", "n2"))
 	ctx := tenant.WithTenantID(context.Background(), "rt")
 
-	cfg := testDBConfig("orders")
+	cfg := testRaftDBConfig("orders")
 	cfg.Replicas = 5
 	info, err := svc.CreateForTenant(ctx, cfg)
 	if err != nil {
@@ -342,7 +342,7 @@ func TestCreateForTenant_PlacementFailureRollsBack(t *testing.T) {
 		[]placement.NodeLoad{{NodeID: "n1", RaftAddr: "n1:1", Healthy: false}})
 	ctx := tenant.WithTenantID(context.Background(), "rt")
 
-	cfg := testDBConfig("orders")
+	cfg := testRaftDBConfig("orders")
 	cfg.Replicas = 1
 	_, err := svc.CreateForTenant(ctx, cfg)
 	if !errors.Is(err, placement.ErrInsufficientNodes) {
@@ -456,7 +456,7 @@ func TestDropForTenant_PlacementDeletionFailureLeavesDatabaseFenced(t *testing.T
 	svc, store, kv := newFlakyPlacementDatabaseService(t, raftTenant(t), f, healthyNodes("n1"))
 	ctx := tenant.WithTenantID(context.Background(), "rt")
 
-	cfg := testDBConfig("orders")
+	cfg := testRaftDBConfig("orders")
 	cfg.Replicas = 1
 	if _, err := svc.CreateForTenant(ctx, cfg); err != nil {
 		t.Fatalf("CreateForTenant: %v", err)
@@ -497,7 +497,7 @@ func TestDropForTenant_RetryAfterPlacementDeletionFailureCompletes(t *testing.T)
 	svc, store, kv := newFlakyPlacementDatabaseService(t, raftTenant(t), f, healthyNodes("n1"))
 	ctx := tenant.WithTenantID(context.Background(), "rt")
 
-	cfg := testDBConfig("orders")
+	cfg := testRaftDBConfig("orders")
 	cfg.Replicas = 1
 	if _, err := svc.CreateForTenant(ctx, cfg); err != nil {
 		t.Fatalf("CreateForTenant: %v", err)
@@ -534,7 +534,7 @@ func TestDrop_CommitsAndRemovesPlacementFence(t *testing.T) {
 	svc, store := newPlacementDatabaseService(t, raftTenant(t), f, healthyNodes("n1"))
 	ctx := tenant.WithTenantID(context.Background(), "rt")
 
-	cfg := testDBConfig("orders")
+	cfg := testRaftDBConfig("orders")
 	cfg.Replicas = 1
 	if _, err := svc.CreateForTenant(ctx, cfg); err != nil {
 		t.Fatalf("CreateForTenant: %v", err)
@@ -576,7 +576,7 @@ func TestDropRaftPlacement_ConcurrentCallsOnlyOneOwnsTheFence(t *testing.T) {
 	svc := svcer.(*DatabaseService)
 	ctx := tenant.WithTenantID(context.Background(), "rt")
 
-	cfg := testDBConfig("orders")
+	cfg := testRaftDBConfig("orders")
 	cfg.Replicas = 1
 	if _, err := svc.CreateForTenant(ctx, cfg); err != nil {
 		t.Fatalf("CreateForTenant: %v", err)
@@ -635,7 +635,7 @@ func TestDropForTenant_NonCreatorReplica_NeverFinishesTeardownWithoutCommitting(
 	creator, store := newPlacementDatabaseService(t, raftTenant(t), f, healthyNodes("n1"))
 	ctx := tenant.WithTenantID(context.Background(), "rt")
 
-	cfg := testDBConfig("orders")
+	cfg := testRaftDBConfig("orders")
 	cfg.Replicas = 1
 	if _, err := creator.CreateForTenant(ctx, cfg); err != nil {
 		t.Fatalf("CreateForTenant: %v", err)
@@ -768,7 +768,7 @@ func TestDrop_ReclaimFailureClearsTheReplicatedFence(t *testing.T) {
 	svc := svcer.(*DatabaseService)
 	ctx := tenant.WithTenantID(context.Background(), "rt")
 
-	cfg := testDBConfig("orders")
+	cfg := testRaftDBConfig("orders")
 	cfg.Replicas = 1
 	if _, err := svc.CreateForTenant(ctx, cfg); err != nil {
 		t.Fatalf("CreateForTenant: %v", err)
@@ -803,7 +803,7 @@ func TestDrop_ResumesAfterRestartDespiteTheLocalFence(t *testing.T) {
 	svc := svcer.(*DatabaseService)
 	ctx := tenant.WithTenantID(context.Background(), "rt")
 
-	cfg := testDBConfig("orders")
+	cfg := testRaftDBConfig("orders")
 	cfg.Replicas = 1
 	if _, err := svc.CreateForTenant(ctx, cfg); err != nil {
 		t.Fatalf("CreateForTenant: %v", err)
@@ -844,7 +844,7 @@ func TestDropForTenant_ResumesAfterRestartAndReleasesQuota(t *testing.T) {
 	svc := svcer.(*DatabaseService)
 	ctx := tenant.WithTenantID(context.Background(), "rt")
 
-	cfg := testDBConfig("orders")
+	cfg := testRaftDBConfig("orders")
 	cfg.Replicas = 1
 	if _, err := svc.CreateForTenant(ctx, cfg); err != nil {
 		t.Fatalf("CreateForTenant: %v", err)
@@ -949,7 +949,7 @@ func TestDrop_MarkDropCommittedFailureFailsTheDrop(t *testing.T) {
 	).(*DatabaseService)
 	ctx := tenant.WithTenantID(context.Background(), "rt")
 
-	cfg := testDBConfig("orders")
+	cfg := testRaftDBConfig("orders")
 	cfg.Replicas = 1
 	// Call 1: TryMarkDropping's own CompareAndSwap (inside dropRaftPlacement).
 	// Call 2 (armed to fail): MarkDropCommitted's CompareAndSwap.
@@ -1059,7 +1059,7 @@ func TestDrop_UnclearedStoreFenceKeepsThePlacementFence(t *testing.T) {
 	svc := svcer.(*DatabaseService)
 	ctx := tenant.WithTenantID(context.Background(), "rt")
 
-	cfg := testDBConfig("orders")
+	cfg := testRaftDBConfig("orders")
 	cfg.Replicas = 1
 	if _, err := svc.CreateForTenant(ctx, cfg); err != nil {
 		t.Fatalf("CreateForTenant: %v", err)
@@ -1090,7 +1090,7 @@ func TestDrop_LocalFenceWriteFailureRollsBackThePlacementFence(t *testing.T) {
 	svc := svcer.(*DatabaseService)
 	ctx := tenant.WithTenantID(context.Background(), "rt")
 
-	cfg := testDBConfig("orders")
+	cfg := testRaftDBConfig("orders")
 	cfg.Replicas = 1
 	if _, err := svc.CreateForTenant(ctx, cfg); err != nil {
 		t.Fatalf("CreateForTenant: %v", err)
@@ -1206,20 +1206,19 @@ func newRaftTenantDatabaseService(t *testing.T, info *tenant.TenantInfo, dataRoo
 	return NewDatabaseService(mgr, opts...), mgr
 }
 
-// TestCreateForTenant_Raft_RoutesDataDirAndForcesBackend verifies an
-// IsolationRaft tenant's database is forced to the raft backend, gets a Raft
-// config (so the claimer issues a shard ID), and has its DataDir routed under
-// the tenant's DataRoot. It also verifies the raft-group counter is incremented.
-func TestCreateForTenant_Raft_RoutesDataDirAndForcesBackend(t *testing.T) {
+// TestCreateForTenant_Raft_RoutesDataDirAndDefaultsBackend verifies an
+// IsolationRaft tenant's database that names no backend gets the raft backend
+// on a node that configures none, a Raft config (so the claimer issues a shard
+// ID), and a DataDir under the tenant's DataRoot. It also verifies the
+// raft-group counter is incremented.
+func TestCreateForTenant_Raft_RoutesDataDirAndDefaultsBackend(t *testing.T) {
 	dataRoot := t.TempDir()
 	info := &tenant.TenantInfo{ID: "racme", IsolationType: tenant.IsolationRaft, VolumePool: "default"}
 	rec := &recordingQuotaUsage{}
 	svc, _ := newRaftTenantDatabaseService(t, info, dataRoot, rec)
 
 	ctx := tenant.WithTenantID(context.Background(), "racme")
-	// The caller did not specify the raft backend; the IsolationRaft routing
-	// must force it (testDBConfig defaults to the memory backend).
-	got, err := svc.CreateForTenant(ctx, testDBConfig("app"))
+	got, err := svc.CreateForTenant(ctx, database.DatabaseConfig{Name: "app"})
 	if err != nil {
 		t.Fatalf("CreateForTenant(raft tenant): %v", err)
 	}
@@ -1248,13 +1247,13 @@ func TestCreateForTenant_Raft_QuotaReservationRollback(t *testing.T) {
 
 	ctx := tenant.WithTenantID(context.Background(), "racme")
 	// Pre-create a database with the same name so the second create fails.
-	if _, err := svc.CreateForTenant(ctx, testDBConfig("dup")); err != nil {
+	if _, err := svc.CreateForTenant(ctx, testRaftDBConfig("dup")); err != nil {
 		t.Fatalf("first CreateForTenant: %v", err)
 	}
 	rec.inc = 0 // reset to isolate the rollback assertion
 	_ = mgr
 
-	if _, err := svc.CreateForTenant(ctx, testDBConfig("dup")); err == nil {
+	if _, err := svc.CreateForTenant(ctx, testRaftDBConfig("dup")); err == nil {
 		t.Fatal("duplicate CreateForTenant must fail")
 	}
 	if rec.inc != 1 || rec.dec != 1 {
@@ -1271,7 +1270,7 @@ func TestDropForTenant_Raft_ReleasesQuota(t *testing.T) {
 	svc, _ := newRaftTenantDatabaseService(t, info, dataRoot, rec)
 
 	ctx := tenant.WithTenantID(context.Background(), "racme")
-	if _, err := svc.CreateForTenant(ctx, testDBConfig("gone")); err != nil {
+	if _, err := svc.CreateForTenant(ctx, testRaftDBConfig("gone")); err != nil {
 		t.Fatalf("CreateForTenant: %v", err)
 	}
 	if err := svc.DropForTenant(ctx, "gone"); err != nil {

@@ -1088,7 +1088,10 @@ func TestDatabaseService_DropOfADedicatedTenantNeedsNoLogWork(t *testing.T) {
 			svc.SetLogReclaimer(logs.(LogReclaimer))
 			ctx := tenant.WithTenantID(context.Background(), info.ID)
 			cfg := testDBConfig("orders")
-			cfg.Replicas = 1
+			if info.IsolationType == tenant.IsolationRaft {
+				cfg = testRaftDBConfig("orders")
+				cfg.Replicas = 1
+			}
 			if _, err := svc.CreateForTenant(ctx, cfg); err != nil {
 				t.Fatalf("CreateForTenant: %v", err)
 			}

@@ -260,7 +260,7 @@ func TestCreateForTenant_AddFollowerNodeCalledForFollowers(t *testing.T) {
 	host := &fakeRaftHost{}
 	svc := newNodeAddDatabaseService(t, leaderNodeID, host, nodeAddNodes())
 
-	cfg := testDBConfig("orders")
+	cfg := testRaftDBConfig("orders")
 	cfg.Replicas = 3
 	info, err := svc.CreateForTenant(nodeAddCtx(), cfg)
 	if err != nil {
@@ -295,7 +295,7 @@ func TestCreateForTenant_AddFollowerNodeSkipsLocalLeader(t *testing.T) {
 	host := &fakeRaftHost{}
 	svc := newNodeAddDatabaseService(t, leaderNodeID, host, nodeAddNodes())
 
-	cfg := testDBConfig("accounts")
+	cfg := testRaftDBConfig("accounts")
 	cfg.Replicas = 3
 	if _, err := svc.CreateForTenant(nodeAddCtx(), cfg); err != nil {
 		t.Fatalf("CreateForTenant: %v", err)
@@ -320,7 +320,7 @@ func TestCreateForTenant_AddFollowerNodeSkippedWhenRaftHostNil(t *testing.T) {
 	// Build without raftHost.
 	svc := newNodeAddDatabaseService(t, leaderNodeID, nil, nodeAddNodes())
 
-	cfg := testDBConfig("payments")
+	cfg := testRaftDBConfig("payments")
 	cfg.Replicas = 3
 	if _, err := svc.CreateForTenant(nodeAddCtx(), cfg); err != nil {
 		t.Fatalf("CreateForTenant: %v", err)
@@ -337,7 +337,7 @@ func TestCreateForTenant_AddFollowerNodeErrorIsNonFatal(t *testing.T) {
 	host := &fakeRaftHost{err: errors.New("shard not yet started")}
 	svc := newNodeAddDatabaseService(t, leaderNodeID, host, nodeAddNodes())
 
-	cfg := testDBConfig("events")
+	cfg := testRaftDBConfig("events")
 	cfg.Replicas = 3
 	info, err := svc.CreateForTenant(nodeAddCtx(), cfg)
 	if err != nil {
@@ -363,7 +363,7 @@ func TestCreateForTenant_AddFollowerNodeSkippedWhenNotLeader(t *testing.T) {
 	host := &fakeRaftHost{}
 	svc := newNodeAddDatabaseService(t, "node2", host, nodeAddNodes())
 
-	cfg := testDBConfig("analytics")
+	cfg := testRaftDBConfig("analytics")
 	cfg.Replicas = 3
 	if _, err := svc.CreateForTenant(nodeAddCtx(), cfg); err != nil {
 		t.Fatalf("CreateForTenant: %v", err)
@@ -382,7 +382,7 @@ func TestCreateForTenant_AddFollowerNodeSkippedWhenLocalNodeIDEmpty(t *testing.T
 	host := &fakeRaftHost{}
 	svc := newNodeAddDatabaseService(t, "" /* empty */, host, nodeAddNodes())
 
-	cfg := testDBConfig("metrics")
+	cfg := testRaftDBConfig("metrics")
 	cfg.Replicas = 3
 	if _, err := svc.CreateForTenant(nodeAddCtx(), cfg); err != nil {
 		t.Fatalf("CreateForTenant: %v", err)
@@ -402,7 +402,7 @@ func TestCreateForTenant_AddFollowerNodeSingleReplica(t *testing.T) {
 	// One-node topology — only "node1" available so RF is clamped to 1.
 	svc := newNodeAddDatabaseService(t, leaderNodeID, host, healthyNodes("node1"))
 
-	cfg := testDBConfig("singleton")
+	cfg := testRaftDBConfig("singleton")
 	cfg.Replicas = 1
 	if _, err := svc.CreateForTenant(nodeAddCtx(), cfg); err != nil {
 		t.Fatalf("CreateForTenant: %v", err)
@@ -430,7 +430,7 @@ func TestSetRaftHost_PostConstruction(t *testing.T) {
 	host := &fakeRaftHost{}
 	concrete.SetRaftHost(host)
 
-	cfg := testDBConfig("inject-test")
+	cfg := testRaftDBConfig("inject-test")
 	cfg.Replicas = 3
 	if _, err := svc.CreateForTenant(nodeAddCtx(), cfg); err != nil {
 		t.Fatalf("CreateForTenant: %v", err)
@@ -460,7 +460,7 @@ func TestCreateForTenant_AddFollowerNodePassesCorrectReplicaIDs(t *testing.T) {
 		t.Fatalf("placement.NewScheduler: %v", err)
 	}
 
-	cfg := testDBConfig("replicacheck")
+	cfg := testRaftDBConfig("replicacheck")
 	cfg.Replicas = 3
 	info, createErr := svc.CreateForTenant(nodeAddCtx(), cfg)
 	if createErr != nil {
