@@ -1264,7 +1264,8 @@ var _ transport.JoinRequestReviewer = (*Transport)(nil)
 // RetireJoinIdentity permanently refuses any future admission for a node
 // identity through the embedded admin service. Unlike MintJoinToken, its
 // response carries no secret, so it stays wired through the embedded
-// transport like every other ordinary admin verb (see docs/embedding.md).
+// transport like every other ordinary admin verb (see "Join-token minting" in
+// docs/clustering/architecture.md).
 func (t *Transport) RetireJoinIdentity(ctx context.Context, nodeID, reason string) error {
 	ctx, err := t.admit(ctx, "RetireJoinIdentity")
 	if err != nil {

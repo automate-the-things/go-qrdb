@@ -562,8 +562,10 @@ config validation, so pure-config validation stays build-independent.
   delete over the embedded store and the service store, on a standalone node and
   a single-node raft group. `TestDAOStoreParity_ClientStore` runs it over the
   client store on every transport. The only difference allowed is the named
-  compound-index query. The `TestTransactional_*` cases check that a refused
-  transaction writes nothing.
+  compound-index query. The `TestTransactional_*` cases check, over the embedded
+  store and the service store, that a transaction refused for a failed condition,
+  a concurrent change or a store without guarded batches writes nothing. They do
+  not cover an ID collision.
 - **DAO and CLI see the same records**: `test/integration`'s
   `TestDAOClientStore_CLI_PerProtocol` checks a DAO and the `qrdb` CLI against
   each other over REST, gRPC, QUIC, MCP and Unix.

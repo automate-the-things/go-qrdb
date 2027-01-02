@@ -291,10 +291,18 @@ constructors give you a store:
 - The service and client stores have no compound indexes. `Find().Where(...)`
   answers a compound lookup by scanning, and `QueryByCompoundIndex` returns
   `sdk.ErrKVIndexUnsupported`.
-- The embedded store does not index an entity type whose name contains `/`. A
-  DAO over it scans for that type.
+- The embedded store refuses to index an entity type whose name contains `/`,
+  with `sdk.ErrKVIndexUnsupported`. A DAO over it scans for that type.
+- The embedded store refuses a guarded batch in which two writes share a unique
+  compound tuple, with `sdk.ErrConflict`, and writes nothing.
+- On the embedded store, an overwrite with a value that is not a JSON object, or
+  that carries none of an index's fields, removes the record's old index entries
+  and releases a unique value it held.
 - On the service and client stores, a plain overwrite with a value that is not
   JSON keeps the record's old index entries. Write records through the DAO.
+- The `qrdb` CLI sees the same records as a DAO over the node. `qrdb kv get`
+  reads what the DAO saved. A record written with `qrdb kv put` is found through
+  the DAO's unique index and holds its unique value, and `qrdb kv del` frees it.
 
 A DAO with a unique index over your own pebble storage:
 
@@ -410,7 +418,9 @@ n, err := node.NewClusteredNode(ctx, cfg,
 
 On its first boot such a node generates a cluster CA and a node certificate in
 `cfg.Raft.DataDir`, as `qrdbd` does with no TLS flags, and loads them on every
-later boot. An identity that can be neither loaded nor generated fails
+later boot. The CA key file is removed once the key is in the replicated store.
+The node signs the init statement of a raft tenant that unseals automatically
+with this identity. An identity that can be neither loaded nor generated fails
 construction with `*node.ClusterIdentityError`. Give the node your own identity
 with `node.WithRaftMTLS`, `node.WithClusterCAKeyProvider` or
 `node.WithClusterCAMaterial` instead. A node with a cluster CA but no node
@@ -461,7 +471,10 @@ n, err := node.NewClusteredNode(ctx, cfg, members, serverOpts,
 `CertificateFunc` the type
 `func(ctx context.Context) (*x509.Certificate, error)`. With a provider injected,
 CSR join (`cluster_join.enabled`, `cluster_join.listen_host`,
-`cluster_join.listen_port`) runs as on `qrdbd`.
+`cluster_join.listen_port`) runs as on `qrdbd`: the node starts the join listener
+and mints join tokens into the store that listener reads. The node also records
+the identity in its own certificate as admitted, so a join token for its own node
+ID is refused. A certificate that names no node identity is not recorded.
 
 The login CA of each tenant is separate. Inject it with
 `node.WithCertKeyProviderFactory` (one key per tenant), or replace it whole with
