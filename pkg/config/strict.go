@@ -21,9 +21,10 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// validateKnownFields decodes data against the Config schema and refuses any
-// key the schema does not recognize, naming the key's full path and the line
-// it appeared on in file. It is a pre-pass over Load's own Viper-based merge:
+// unknownFields decodes data against the Config schema and returns an
+// UnknownFieldError for every key the schema does not recognize, naming the
+// key's full path and the line it appeared on in file. It is a pre-pass over
+// Load's own Viper-based merge:
 // Viper's mapstructure decode step silently drops a key that matches no
 // struct field, which is how a stale or misspelled key (go-qrdb's own
 // motivating case was the documented-but-wrong "databases[].protocol.etcd")
@@ -37,16 +38,48 @@ import (
 // field unconditionally regardless of build tags, and the capability gate
 // that refuses an unbuilt feature is the separate, deliberately
 // build-independent Config.ValidateCapabilities.
-func validateKnownFields(path string, data []byte) error {
+func unknownFields(path string, data []byte) ([]error, error) {
 	var root yaml.Node
 	if err := yaml.Unmarshal(data, &root); err != nil {
-		return &LoadError{Path: path, Err: err}
+		return nil, &LoadError{Path: path, Err: err}
 	}
 	if len(root.Content) == 0 {
 		// An empty file. Nothing to check; Load proceeds on defaults alone.
-		return nil
+		return nil, nil
 	}
-	return checkNode(root.Content[0], reflect.TypeOf(Config{}), "", path)
+	var errs errorList
+	checkNode(root.Content[0], reflect.TypeOf(Config{}), "", path, &errs)
+	return errs, nil
+}
+
+// unknownValueFields returns every unknown key inside text, the YAML value
+// that source gives for key, whose type is t. Empty text is an error.
+func unknownValueFields(text string, t reflect.Type, key, source string) (errorList, error) {
+	var root yaml.Node
+	if err := yaml.Unmarshal([]byte(text), &root); err != nil {
+		return nil, err
+	}
+	if len(root.Content) == 0 {
+		return nil, &ValidationError{Field: key, Reason: source + " holds no value"}
+	}
+	var errs errorList
+	checkNode(root.Content[0], t, key, source, &errs)
+	return errs, nil
+}
+
+// flowYAML writes a list or a map as YAML on one line, and is empty for a
+// value that does not encode.
+func flowYAML(value any) string {
+	var node yaml.Node
+	if err := node.Encode(value); err != nil {
+		return ""
+	}
+	node.Style = yaml.FlowStyle
+	text, err := yaml.Marshal(&node)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(text))
 }
 
 // checkNode validates node against the schema described by t, recursing into
@@ -59,24 +92,23 @@ func validateKnownFields(path string, data []byte) error {
 // so a typo inside an aliased block is still caught rather than skipped
 // because the node's own Kind looked like a plain alias rather than a
 // mapping or sequence.
-func checkNode(node *yaml.Node, t reflect.Type, path, file string) error {
+func checkNode(node *yaml.Node, t reflect.Type, path, file string, errs *errorList) {
 	node = resolveAlias(node)
 	if node == nil {
-		return nil
+		return
 	}
 	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
 	switch t.Kind() {
 	case reflect.Struct:
-		return checkStructNode(node, t, path, file)
+		checkStructNode(node, t, path, file, errs)
 	case reflect.Slice, reflect.Array:
-		return checkSliceNode(node, t.Elem(), path, file)
+		checkSliceNode(node, t.Elem(), path, file, errs)
 	default:
 		// Scalars, maps and everything else carry no further schema of their
 		// own to check against; a type mismatch here is Viper/mapstructure's
 		// concern, not an unknown-key concern.
-		return nil
 	}
 }
 
@@ -115,7 +147,7 @@ func isMergeKey(keyNode *yaml.Node) bool {
 	return keyNode.Tag == mergeKeyTag || keyNode.Value == "<<"
 }
 
-// checkStructNode refuses the first key under node that does not name a
+// checkStructNode adds to errs every key under node that does not name a
 // field of struct type t.
 //
 // A "<<" merge key ("<<: *defaults" or "<<: [*a, *b]") is standard YAML
@@ -123,32 +155,28 @@ func isMergeKey(keyNode *yaml.Node) bool {
 // mapping, at the SAME level, as every sibling key, so the mapping(s) it
 // names are validated against this same (t, path) rather than treated as
 // an unknown key or a nested field.
-func checkStructNode(node *yaml.Node, t reflect.Type, path, file string) error {
+func checkStructNode(node *yaml.Node, t reflect.Type, path, file string, errs *errorList) {
 	if node.Kind != yaml.MappingNode {
 		// Not a mapping (null, a scalar where a section was expected, ...).
 		// That is a type mismatch Validate/mapstructure will report; it is
 		// not an unknown key.
-		return nil
+		return
 	}
 	fields := structYAMLFields(t)
 	for i := 0; i+1 < len(node.Content); i += 2 {
 		keyNode := node.Content[i]
 		valNode := node.Content[i+1]
 		if isMergeKey(keyNode) {
-			if err := checkMergeValue(valNode, t, path, file); err != nil {
-				return err
-			}
+			checkMergeValue(valNode, t, path, file, errs)
 			continue
 		}
 		field, ok := fields[keyNode.Value]
 		if !ok {
-			return &UnknownFieldError{File: file, Path: joinField(path, keyNode.Value), Line: keyNode.Line}
+			errs.add(&UnknownFieldError{File: file, Path: joinField(path, keyNode.Value), Line: keyNode.Line})
+			continue
 		}
-		if err := checkNode(valNode, field.Type, joinField(path, keyNode.Value), file); err != nil {
-			return err
-		}
+		checkNode(valNode, field.Type, joinField(path, keyNode.Value), file, errs)
 	}
-	return nil
 }
 
 // checkMergeValue validates the value of a "<<" merge key: either a single
@@ -157,14 +185,14 @@ func checkStructNode(node *yaml.Node, t reflect.Type, path, file string) error {
 // checked against the same struct type and path as the mapping it merges
 // into -- that is what "merge" means in YAML, so a typo inside it is
 // exactly as much an unknown key as a typo written directly.
-func checkMergeValue(node *yaml.Node, t reflect.Type, path, file string) error {
+func checkMergeValue(node *yaml.Node, t reflect.Type, path, file string, errs *errorList) {
 	node = resolveAlias(node)
 	if node == nil {
-		return nil
+		return
 	}
 	switch node.Kind {
 	case yaml.MappingNode:
-		return checkStructNode(node, t, path, file)
+		checkStructNode(node, t, path, file, errs)
 	case yaml.SequenceNode:
 		for _, elem := range node.Content {
 			elem = resolveAlias(elem)
@@ -174,28 +202,20 @@ func checkMergeValue(node *yaml.Node, t reflect.Type, path, file string) error {
 			if elem.Kind != yaml.MappingNode {
 				continue
 			}
-			if err := checkStructNode(elem, t, path, file); err != nil {
-				return err
-			}
+			checkStructNode(elem, t, path, file, errs)
 		}
-		return nil
-	default:
-		return nil
 	}
 }
 
 // checkSliceNode validates every element of a YAML sequence node against
 // elemType, naming the element's index in the path (e.g. "databases[2]").
-func checkSliceNode(node *yaml.Node, elemType reflect.Type, path, file string) error {
+func checkSliceNode(node *yaml.Node, elemType reflect.Type, path, file string, errs *errorList) {
 	if node.Kind != yaml.SequenceNode {
-		return nil
+		return
 	}
 	for i, elem := range node.Content {
-		if err := checkNode(elem, elemType, path+"["+strconv.Itoa(i)+"]", file); err != nil {
-			return err
-		}
+		checkNode(elem, elemType, path+"["+strconv.Itoa(i)+"]", file, errs)
 	}
-	return nil
 }
 
 // joinField appends a field name to a dotted path, e.g.
@@ -228,7 +248,7 @@ func structYAMLFields(t reflect.Type) map[string]reflect.StructField {
 // addYAMLFields calls add with each of t's fields, in declaration order and
 // under its YAML name, recursing into any inline or anonymous-embedded struct
 // field so its keys land at the same level as everything else here. A name
-// declared twice is passed twice: validateKnownFields only needs the set,
+// declared twice is passed twice: unknownFields only needs the set,
 // buildRegistry refuses the second. visited holds the types being inlined
 // around t, not every type seen, so one type inlined twice is passed twice.
 func addYAMLFields(t reflect.Type, add func(name string, f reflect.StructField), visited map[reflect.Type]bool) {

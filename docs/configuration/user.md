@@ -29,10 +29,10 @@ Four layers, in this order:
 qrdbd start --config /etc/qrdb/qrdb.yaml
 ```
 
-Layer 3 is read while the config file is loaded, so it needs `--config`. If you
-start the daemon with no config file, only the defaults and your flags apply —
-an otherwise empty file is enough to turn the environment layer on. The SPEC
-row stored-configuration removes the need for a file.
+The environment is read with or without a config file. An empty variable counts
+as not set. Every field has a flag named after it: `server.host` is
+`--server-host`; `qrdbd start --help-all` lists them. If something is wrong, the
+daemon refuses to start and lists every mistake at once.
 
 ## A minimal file
 
@@ -90,7 +90,7 @@ server:
   host: 127.0.0.1
 ```
 
-or `QRDB_SERVER_HOST=127.0.0.1`, or `--host 127.0.0.1`. It applies to all of
+or `QRDB_SERVER_HOST=127.0.0.1`, or `--server-host 127.0.0.1`. It applies to all of
 them at once, HTTP/3 included: the QUIC listener binds the host the REST
 listener got, and the daemon refuses to start rather than serve the same API on
 a wider surface than you asked for.
@@ -141,13 +141,11 @@ server:
   secure_memory_budget_mib: 128
 ```
 
-or `--secure-memory-budget-mib 128`. `QRDB_SERVER_SECURE_MEMORY_BUDGET_MIB=128`
-also works, but only alongside `--config`: environment variables override the
-loaded config file and are not read without one. A value your host's limit cannot satisfy makes `start` fail immediately,
+or `--server-secure-memory-budget-mib 128`. `QRDB_SERVER_SECURE_MEMORY_BUDGET_MIB=128`
+also works. A value your host's limit cannot satisfy makes `start` fail immediately,
 naming the limit and how to raise it, rather than starting with less
-protection than configured. A negative number is refused before the server
-starts: at config load when it comes from the file or the environment, and by
-`start` itself when it comes from the flag.
+protection than configured. A negative number is refused when the configuration
+is loaded, wherever it was set.
 
 **Not covered by the budget:** a few things lock memory outside it — sealing a
 secret, and Shamir shares submitted during a barrier unseal. See
@@ -224,10 +222,10 @@ asking is an error rather than a silent no-op.
 Every API listener binds `server.host`, and the REST server's HTTP/3 sibling
 binds the host its TCP listener got; the daemon refuses to start rather than
 let the two land on different hosts. Check `ss -ltnup` for the process
-answering, and whether the `--host` flag overrides the file.
+answering, and whether the `--server-host` flag overrides the file.
 
 **You set `QRDB_SERVER_HOST` and nothing changed.** The environment layer is
-part of loading the config file. Pass `--config`, or use `--host`.
+part of loading the config file. Pass `--config`, or use `--server-host`.
 
 **Your YAML value was ignored in favour of a flag you did not set.** It should
 not be — only explicitly-set flags override YAML. If you see this, check whether

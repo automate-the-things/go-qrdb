@@ -8545,6 +8545,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness.WithCAValidity	func(v
 github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness.WithCertOrganization	func(organization string) github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness.CertOption
 github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness.WithCertValidity	func(validity time.Duration) github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness.CertOption
 github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness.WithClusterTrustDomain	func(trustDomain string) github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness.CertOption
+github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness.WithExactArgs	func() github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness.DaemonOption
 github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness.WithOutput	func(w io.Writer) github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness.DaemonOption
 github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness.WithReleaseVersion	func(v string) github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness.BuildOption
 github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness.WithRepoRoot	func(root string) github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness.BuildOption

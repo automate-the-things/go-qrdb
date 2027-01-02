@@ -29,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/internal/netport"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
+	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 )
 
 func TestNodeIdentityCmd_PrintsCertificateIdentity(t *testing.T) {
@@ -87,21 +88,26 @@ func multiNodeIdentityFlags(t *testing.T, memberIdentities []string) *startFlags
 	port, err := netport.FreePortOn(testBindHost, netport.NetworkUDP)
 	require.NoError(t, err)
 	addr := "127.0.0.1:" + strconv.Itoa(port)
-	return &startFlags{
-		smType:           "memory",
-		discoveryMethod:  "static",
-		peers:            []string{"1=" + addr, "2=127.0.0.2:63001"},
-		memberIdentities: memberIdentities,
-		dataDir:          t.TempDir(),
-		listen:           addr,
-		raftAddress:      addr,
-		shardID:          1,
-		replicaID:        1,
-		deploymentID:     1,
-		logFormat:        "text",
-		logLevel:         "error",
-		host:             testBindHost,
-	}
+	return &startFlags{Config: qrdbconfig.Config{
+		Raft: qrdbconfig.RaftConfig{
+			SMType:           "memory",
+			Peers:            strings.Join([]string{"1=" + addr, "2=127.0.0.2:63001"}, ","),
+			MemberIdentities: strings.Join(memberIdentities, ","),
+			DataDir:          t.TempDir(),
+			ListenAddress:    addr,
+			RaftAddress:      addr,
+			ShardID:          1,
+			ReplicaID:        1,
+			DeploymentID:     1,
+		},
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		Logging: qrdbconfig.LoggingConfig{
+			Format: "text",
+			Level:  "error",
+		},
+		Server: qrdbconfig.ServerConfig{Host: testBindHost},
+		Auth:   qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 }
 
 // peerTwoIdentity is a well-formed identity for the replica that never runs.
@@ -151,7 +157,7 @@ func TestInitializeNode_BadMemberIdentityRefusedBeforeHost(t *testing.T) {
 		_, err := initializeNode(context.Background(), f, bundle, nil, audit.FailClosed)
 		var formatErr *cluster.MemberIdentityFormatError
 		require.ErrorAs(t, err, &formatErr)
-		_, statErr := os.Stat(filepath.Join(f.dataDir, "wal"))
+		_, statErr := os.Stat(filepath.Join(f.Raft.DataDir, "wal"))
 		require.ErrorIs(t, statErr, os.ErrNotExist, "no host directory may be created for a refused configuration")
 	})
 	t.Run("contradicts the certificate", func(t *testing.T) {
@@ -167,7 +173,7 @@ func TestInitializeNode_BadMemberIdentityRefusedBeforeHost(t *testing.T) {
 func singleNodeIdentityFlags(t *testing.T, memberIdentities []string) *startFlags {
 	t.Helper()
 	f := multiNodeIdentityFlags(t, memberIdentities)
-	f.peers = f.peers[:1]
+	f.Raft.Peers = f.peers()[0]
 	require.True(t, isSingleNode(f))
 	return f
 }
@@ -227,7 +233,7 @@ func TestResolveMemberIdentities_MultiNodeSelfMismatchRefused(t *testing.T) {
 }
 
 // A node that joined starts with the members the signing member named with its
-// certificate; what --member-identities names stands beside them.
+// certificate; what --raft-member-identities names stands beside them.
 func TestResolveMemberIdentities_JoinedNodeNeedsNoList(t *testing.T) {
 	bundle, err := generateCATLS()
 	require.NoError(t, err)
@@ -235,7 +241,7 @@ func TestResolveMemberIdentities_JoinedNodeNeedsNoList(t *testing.T) {
 	require.NoError(t, err)
 	peerThree := "spki:" + strings.Repeat("3c", 32)
 	f := multiNodeIdentityFlags(t, nil)
-	members := filepath.Join(f.dataDir, "join-members")
+	members := filepath.Join(f.Raft.DataDir, "join-members")
 	require.NoError(t, os.WriteFile(members, []byte("2="+peerTwoIdentity+"\n3="+peerThree+"\n"), 0o600))
 
 	ids, err := resolveMemberIdentities(f, bundle)
@@ -243,7 +249,7 @@ func TestResolveMemberIdentities_JoinedNodeNeedsNoList(t *testing.T) {
 	require.Equal(t, map[uint64]string{1: self, 2: peerTwoIdentity, 3: peerThree}, ids)
 
 	named := "spki:" + strings.Repeat("4d", 32)
-	f.memberIdentities = []string{"2=" + named}
+	f.Raft.MemberIdentities = "2=" + named
 	ids, err = resolveMemberIdentities(f, bundle)
 	require.NoError(t, err)
 	require.Equal(t, map[uint64]string{1: self, 2: named, 3: peerThree}, ids)

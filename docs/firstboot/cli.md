@@ -88,7 +88,7 @@ restart strict.
 
 ### Environment variables
 
-All Viper-bound, and equivalent to the flags. No PIN is read from the
+Each is equivalent to its flag; a flag that is set wins. No PIN is read from the
 environment: the PINs come only from a no-echo prompt, a PIN file or stdin.
 
 | Variable | Flag |
@@ -142,7 +142,7 @@ certificates and shares through the ceremony verbs before the system becomes
 
 ## State machine check
 
-**Every `qrdbd start --sm` state machine type can run first boot.** Role and user
+**Every `qrdbd start --raft-sm-type` state machine type can run first boot.** Role and user
 creation commits each identity claim and its records as one guarded batch, and
 every type — `pebble` (the default), `mvcc`, `memory`, `standard`,
 `concurrent`, `fast`, `disk`, `highperf`, `regular` — serves guarded batches.
@@ -152,7 +152,7 @@ real no-op guarded batch. A state machine that could not answer it would stop
 the start with:
 
 ```text
-cli: auth bootstrap failed at "atomic role/user creation requires an --sm state machine with transaction support": kvstore: store does not support atomic conditional writes
+cli: auth bootstrap failed at "atomic role/user creation requires an --raft-sm-type state machine with transaction support": kvstore: store does not support atomic conditional writes
 ```
 
 No registered type does. On a follower the check cannot be asked — only the

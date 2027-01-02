@@ -67,13 +67,14 @@ func (l *orderRecordingLockable) Lock(_ context.Context) error { return nil }
 // explain why decision D6 no longer holds.
 func TestInitSealSubsystem_VolumeLifecycleBuiltBeforeBarrierRegistry(t *testing.T) {
 	dir := t.TempDir()
-	f := &startFlags{
-		dataDir: dir,
-		host:    testBindHost,
-		sealConfig: qrdbconfig.SealConfig{
+	f := &startFlags{Config: qrdbconfig.Config{
+		Seal: qrdbconfig.SealConfig{
 			RootKeyPath: "__sys:seal/root_key",
 		},
-	}
+		Raft:   qrdbconfig.RaftConfig{DataDir: dir},
+		Server: qrdbconfig.ServerConfig{Host: testBindHost},
+		Auth:   qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	sub, err := initSealSubsystem(f, context.Background(), nil)
 	require.NoError(t, err)

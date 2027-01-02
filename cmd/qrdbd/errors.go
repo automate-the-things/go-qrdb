@@ -49,7 +49,7 @@ type RunModeMarkerError = lifecycle.RunModeMarkerError
 // standalone nor raft; the data directory is left untouched.
 type RunModeInvalidError = lifecycle.RunModeInvalidError
 
-// UnknownDiscoveryError is returned when the --discovery flag specifies an
+// UnknownDiscoveryError is returned when the --discovery-method flag specifies an
 // unknown discovery method. Aliased from pkg/cluster.
 type UnknownDiscoveryError = cluster.UnknownDiscoveryError
 
@@ -126,10 +126,10 @@ type MissingBindHostError struct{}
 // Error returns a human-readable description.
 func (e *MissingBindHostError) Error() string {
 	return "qrdbd: no bind host resolved for the API listeners; " +
-		"set server.host, QRDB_SERVER_HOST or --host"
+		"set server.host, QRDB_SERVER_HOST or --server-host"
 }
 
-// UnknownSMStorageError is returned when --sm-storage names an
+// UnknownSMStorageError is returned when --raft-sm-storage names an
 // unsupported state machine storage backend. Objstore is deliberately
 // unsupported: it is a snapshot/backup tier, never the hot apply path.
 type UnknownSMStorageError struct {
@@ -141,7 +141,7 @@ func (e *UnknownSMStorageError) Error() string {
 	return "cli: unknown state machine storage " + strconv.Quote(e.Name) + " (objstore is a snapshot/backup tier; use pebble, file, or memory)"
 }
 
-// SMStorageTypeMismatchError is returned when --sm-storage selects a
+// SMStorageTypeMismatchError is returned when --raft-sm-storage selects a
 // non-pebble backend for a pebble-native state machine type.
 type SMStorageTypeMismatchError struct {
 	Storage string
@@ -150,10 +150,10 @@ type SMStorageTypeMismatchError struct {
 
 // Error returns a human-readable description.
 func (e *SMStorageTypeMismatchError) Error() string {
-	return "cli: sm-storage " + strconv.Quote(e.Storage) + " applies to the storage-generic state machines only; use --sm disk or --sm fast (got " + strconv.Quote(e.SMType) + ")"
+	return "cli: raft.sm_storage " + strconv.Quote(e.Storage) + " applies to the storage-generic state machines only; use --raft-sm-type disk or --raft-sm-type fast (got " + strconv.Quote(e.SMType) + ")"
 }
 
-// SMLeasesUnsupportedError is returned when --sm selects a state machine that
+// SMLeasesUnsupportedError is returned when --raft-sm-type selects a state machine that
 // cannot keep the node's leases. Cluster membership and the feature gate are
 // lease-backed, so the node is refused at start rather than run without them.
 type SMLeasesUnsupportedError struct {
@@ -163,13 +163,13 @@ type SMLeasesUnsupportedError struct {
 
 // Error returns a human-readable description.
 func (e *SMLeasesUnsupportedError) Error() string {
-	return "cli: sm " + strconv.Quote(e.SMType) + " cannot keep leases, which cluster membership requires; use --sm standard or another KV state machine: " + e.Err.Error()
+	return "cli: raft.sm_type " + strconv.Quote(e.SMType) + " cannot keep leases, which cluster membership requires; use --raft-sm-type standard or another KV state machine: " + e.Err.Error()
 }
 
 // Unwrap returns the registry's refusal.
 func (e *SMLeasesUnsupportedError) Unwrap() error { return e.Err }
 
-// UnknownSMError is returned when the --sm flag specifies an unknown
+// UnknownSMError is returned when the --raft-sm-type flag specifies an unknown
 // state machine type.
 type UnknownSMError struct {
 	Name string
@@ -285,7 +285,7 @@ type BootstrapWriteError = clustertls.WriteError
 // tests share the canonical error type from the clustertls library.
 type BootstrapKeyError = clustertls.KeyError
 
-// DataDirError is returned when --data-dir cannot be created. It is the
+// DataDirError is returned when --raft-data-dir cannot be created. It is the
 // first thing runStart ensures exists: the compliance audit trail (which
 // opens before the seal subsystem, go-qrdb#548) and everything after it
 // read and write under this directory.
@@ -565,8 +565,8 @@ func (e *SystemMigrationSealDisabledError) Error() string {
 
 // errSecureMemoryBudgetNegative is wrapped by SecureMemoryBudgetError when
 // the configured budget is negative. Only exactly zero means "unconfigured,
-// use the default" (runStart's own convention for --discovery-cluster-size,
-// --cluster-min-peers, --max-in-mem-log-size); a negative value is a
+// use the default" (runStart's own convention for --discovery-token-cluster-size,
+// --discovery-min-peers, --raft-max-in-mem-log-size); a negative value is a
 // configuration mistake and must fail closed rather than silently fall back
 // to the default budget the operator did not ask for (go-qrdb#114 review,
 // round 2).
@@ -585,11 +585,11 @@ var errSecureMemoryBudgetOverflow = errors.New("secure memory budget in MiB over
 // the same line that says what failed.
 const secureMemoryLimitRemedy = "raise the host's locked-memory limit " +
 	"(`ulimit -l`, LimitMEMLOCK= in the systemd unit, or --ulimit memlock=-1:-1 " +
-	"and --cap-add IPC_LOCK for a container) or set --secure-memory-budget-mib " +
+	"and --cap-add IPC_LOCK for a container) or set --server-secure-memory-budget-mib " +
 	"to a value that fits within it"
 
 // SecureMemoryBudgetError is returned when the process-wide locked-memory
-// budget (--secure-memory-budget-mib / QRDB_SERVER_SECURE_MEMORY_BUDGET_MIB /
+// budget (--server-secure-memory-budget-mib / QRDB_SERVER_SECURE_MEMORY_BUDGET_MIB /
 // server.secure_memory_budget_mib) cannot be resolved or installed —
 // typically because it exceeds the host's discovered RLIMIT_MEMLOCK ceiling.
 // BudgetMiB is the configured figure, named explicitly so the operator does
@@ -609,7 +609,7 @@ func (e *SecureMemoryBudgetError) Error() string {
 		msg = "qrdbd: cannot derive a secure memory budget from the host's locked-memory limit: " + e.Err.Error()
 	} else {
 		msg = "qrdbd: secure memory budget " + strconv.FormatInt(e.BudgetMiB, 10) +
-			" MiB rejected (see --secure-memory-budget-mib): " + e.Err.Error()
+			" MiB rejected (see --server-secure-memory-budget-mib): " + e.Err.Error()
 	}
 	var tooSmall *SecureMemoryLimitTooSmallError
 	if errors.Is(e.Err, secure.ErrBudgetExceedsRLimit) || errors.As(e.Err, &tooSmall) {
@@ -647,7 +647,7 @@ func (e *SecureMemoryLimitTooSmallError) Error() string {
 // SecureMemoryBudgetMismatchError is wrapped by SecureMemoryBudgetError when
 // setSecureAllocator reports enclave.ErrAllocatorInstalled and the ALREADY
 // installed allocator's own limit does not equal the byte value
-// --secure-memory-budget-mib configured.
+// --server-secure-memory-budget-mib configured.
 //
 // ErrAllocatorInstalled alone is not fatal (see runStart's own documentation
 // on this point) because a process allocator already existing, installed
@@ -663,7 +663,7 @@ func (e *SecureMemoryLimitTooSmallError) Error() string {
 // operator is not left debugging a budget that "worked" at a size they never
 // asked for.
 type SecureMemoryBudgetMismatchError struct {
-	// ConfiguredBytes is --secure-memory-budget-mib converted to bytes.
+	// ConfiguredBytes is --server-secure-memory-budget-mib converted to bytes.
 	ConfiguredBytes int64
 
 	// InstalledBytes is the already-installed allocator's own Limit().
@@ -675,7 +675,7 @@ type SecureMemoryBudgetMismatchError struct {
 func (e *SecureMemoryBudgetMismatchError) Error() string {
 	return "qrdbd: a locked-memory allocator already installed in this process (" +
 		strconv.FormatInt(e.InstalledBytes, 10) + " bytes) does not match the configured budget (" +
-		strconv.FormatInt(e.ConfiguredBytes, 10) + " bytes); see --secure-memory-budget-mib"
+		strconv.FormatInt(e.ConfiguredBytes, 10) + " bytes); see --server-secure-memory-budget-mib"
 }
 
 // SecureMemoryWipeError is returned when shutdown's sweep of mlocked memory

@@ -992,7 +992,7 @@ func generateMarkdownReport(suites []*perfresult.BenchmarkSuite, systemOrder []s
 		fmt.Fprintf(&buf, "## Analysis\n\n")
 		fmt.Fprintf(&buf, "### Fair Comparison\n\n")
 		fmt.Fprintf(&buf, "Both systems are benchmarked as **pure key-value stores without MVCC**. "+
-			"QRDB uses its PebbleDB state machine (`--sm pebble`) which writes directly to "+
+			"QRDB uses its PebbleDB state machine (`--raft-sm-type pebble`) which writes directly to "+
 			"PebbleDB with no revision tracking or version history. TiKV uses its RawKV API "+
 			"(V1 mode) which bypasses TiKV's MVCC layer entirely. Both systems commit every "+
 			"write through Raft consensus before acknowledging.\n\n")

@@ -36,7 +36,7 @@ type cliTestCase struct {
 	nodes     int
 }
 
-// startTestCases is the healthy-startup matrix. Every --sm type serves the
+// startTestCases is the healthy-startup matrix. Every --raft-sm-type type serves the
 // guarded batches first boot's atomic role/user creation commits (go-qrdb#136,
 // option A), so "memory" and "concurrent" -- the two types go-qrdb#555 once
 // refused at first boot -- sit beside the default "pebble" and "mvcc" here.
@@ -71,17 +71,17 @@ func TestCLI_Start_TableDriven(t *testing.T) {
 
 				args := []string{
 					"start",
-					"--listen", fmt.Sprintf("0.0.0.0:%d", ports[i]),
-					"--raft-address", fmt.Sprintf("127.0.0.1:%d", ports[i]),
-					"--data-dir", dataDir,
-					"--sm", tc.smType,
-					"--discovery", tc.discovery,
-					"--peers", peersFlag,
-					"--member-identities", memberIDs,
-					"--shard-id", "1",
-					"--replica-id", fmt.Sprintf("%d", i+1),
-					"--admin-port", fmt.Sprintf("%d", adminPorts[i]),
-					"--grpc-port", fmt.Sprintf("%d", grpcPorts[i]),
+					"--raft-listen-address", fmt.Sprintf("0.0.0.0:%d", ports[i]),
+					"--raft-raft-address", fmt.Sprintf("127.0.0.1:%d", ports[i]),
+					"--raft-data-dir", dataDir,
+					"--raft-sm-type", tc.smType,
+					"--discovery-method", tc.discovery,
+					"--raft-peers", peersFlag,
+					"--raft-member-identities", memberIDs,
+					"--raft-shard-id", "1",
+					"--raft-replica-id", fmt.Sprintf("%d", i+1),
+					"--server-admin-port", fmt.Sprintf("%d", adminPorts[i]),
+					"--server-grpc-port", fmt.Sprintf("%d", grpcPorts[i]),
 				}
 				args = append(args, nodeTLS[i]...)
 
@@ -115,16 +115,16 @@ func TestCLI_Start_GracefulShutdown(t *testing.T) {
 
 	args := []string{
 		"start",
-		"--listen", fmt.Sprintf("0.0.0.0:%d", ports[0]),
-		"--raft-address", fmt.Sprintf("127.0.0.1:%d", ports[0]),
-		"--data-dir", dataDir,
-		"--sm", "pebble",
-		"--discovery", "static",
-		"--peers", fmt.Sprintf("1=127.0.0.1:%d", ports[0]),
-		"--shard-id", "1",
-		"--replica-id", "1",
-		"--admin-port", fmt.Sprintf("%d", adminPorts[0]),
-		"--grpc-port", fmt.Sprintf("%d", grpcPorts[0]),
+		"--raft-listen-address", fmt.Sprintf("0.0.0.0:%d", ports[0]),
+		"--raft-raft-address", fmt.Sprintf("127.0.0.1:%d", ports[0]),
+		"--raft-data-dir", dataDir,
+		"--raft-sm-type", "pebble",
+		"--discovery-method", "static",
+		"--raft-peers", fmt.Sprintf("1=127.0.0.1:%d", ports[0]),
+		"--raft-shard-id", "1",
+		"--raft-replica-id", "1",
+		"--server-admin-port", fmt.Sprintf("%d", adminPorts[0]),
+		"--server-grpc-port", fmt.Sprintf("%d", grpcPorts[0]),
 	}
 	args = append(args, ca.tlsFlags(t)...)
 
@@ -165,17 +165,17 @@ func TestCLI_Start_ClusterFormation(t *testing.T) {
 
 		args := []string{
 			"start",
-			"--listen", fmt.Sprintf("0.0.0.0:%d", ports[i]),
-			"--raft-address", fmt.Sprintf("127.0.0.1:%d", ports[i]),
-			"--data-dir", dataDir,
-			"--sm", "pebble",
-			"--discovery", "static",
-			"--peers", peersFlag,
-			"--member-identities", memberIDs,
-			"--shard-id", "1",
-			"--replica-id", fmt.Sprintf("%d", i+1),
-			"--admin-port", fmt.Sprintf("%d", adminPorts[i]),
-			"--grpc-port", fmt.Sprintf("%d", grpcPorts[i]),
+			"--raft-listen-address", fmt.Sprintf("0.0.0.0:%d", ports[i]),
+			"--raft-raft-address", fmt.Sprintf("127.0.0.1:%d", ports[i]),
+			"--raft-data-dir", dataDir,
+			"--raft-sm-type", "pebble",
+			"--discovery-method", "static",
+			"--raft-peers", peersFlag,
+			"--raft-member-identities", memberIDs,
+			"--raft-shard-id", "1",
+			"--raft-replica-id", fmt.Sprintf("%d", i+1),
+			"--server-admin-port", fmt.Sprintf("%d", adminPorts[i]),
+			"--server-grpc-port", fmt.Sprintf("%d", grpcPorts[i]),
 		}
 		args = append(args, nodeTLS[i]...)
 
@@ -207,15 +207,15 @@ func TestCLI_Start_ClusterFormation(t *testing.T) {
 func TestCLI_Start_InvalidSM(t *testing.T) {
 	binary := buildBinary(t)
 	out, err := runCLI(t, binary, "start",
-		"--sm", "bogus",
-		"--peers", "1=127.0.0.1:9001",
-		"--data-dir", t.TempDir(),
+		"--raft-sm-type", "bogus",
+		"--raft-peers", "1=127.0.0.1:9001",
+		"--raft-data-dir", t.TempDir(),
 	)
 	if err == nil {
 		t.Fatal("expected non-zero exit for invalid SM type")
 	}
-	if !strings.Contains(out, "bogus") {
-		t.Errorf("expected error mentioning 'bogus', got: %s", out)
+	if !strings.Contains(out, "raft.sm_type") {
+		t.Errorf("expected an error that names raft.sm_type, got: %s", out)
 	}
 }
 
@@ -244,16 +244,16 @@ func TestCLI_Start_EverySMTypeCompletesFirstBoot(t *testing.T) {
 
 			args := []string{
 				"start",
-				"--listen", fmt.Sprintf("0.0.0.0:%d", ports[0]),
-				"--raft-address", fmt.Sprintf("127.0.0.1:%d", ports[0]),
-				"--data-dir", dataDir,
-				"--sm", smType,
-				"--discovery", "static",
-				"--peers", fmt.Sprintf("1=127.0.0.1:%d", ports[0]),
-				"--shard-id", "1",
-				"--replica-id", "1",
-				"--admin-port", fmt.Sprintf("%d", adminPorts[0]),
-				"--grpc-port", fmt.Sprintf("%d", grpcPorts[0]),
+				"--raft-listen-address", fmt.Sprintf("0.0.0.0:%d", ports[0]),
+				"--raft-raft-address", fmt.Sprintf("127.0.0.1:%d", ports[0]),
+				"--raft-data-dir", dataDir,
+				"--raft-sm-type", smType,
+				"--discovery-method", "static",
+				"--raft-peers", fmt.Sprintf("1=127.0.0.1:%d", ports[0]),
+				"--raft-shard-id", "1",
+				"--raft-replica-id", "1",
+				"--server-admin-port", fmt.Sprintf("%d", adminPorts[0]),
+				"--server-grpc-port", fmt.Sprintf("%d", grpcPorts[0]),
 			}
 			args = append(args, ca.tlsFlags(t)...)
 
@@ -274,21 +274,21 @@ func TestCLI_Start_EverySMTypeCompletesFirstBoot(t *testing.T) {
 func TestCLI_Start_InvalidDiscovery(t *testing.T) {
 	binary := buildBinary(t)
 	out, err := runCLI(t, binary, "start",
-		"--discovery", "bogus",
-		"--peers", "1=127.0.0.1:9001",
-		"--data-dir", t.TempDir(),
+		"--discovery-method", "bogus",
+		"--raft-peers", "1=127.0.0.1:9001",
+		"--raft-data-dir", t.TempDir(),
 	)
 	if err == nil {
 		t.Fatal("expected non-zero exit for invalid discovery method")
 	}
-	if !strings.Contains(out, "bogus") {
-		t.Errorf("expected error mentioning 'bogus', got: %s", out)
+	if !strings.Contains(out, "discovery.method") {
+		t.Errorf("expected an error that names discovery.method, got: %s", out)
 	}
 }
 
 func TestCLI_Start_NoPeers(t *testing.T) {
-	// Static discovery without --peers is the documented single-node
-	// default (`--discovery` help: "static (default, single-node)"), not a
+	// Static discovery without --raft-peers is the documented single-node
+	// default (`--discovery-method` help: "static (default, single-node)"), not a
 	// refusal: the node bootstraps a one-member cluster and serves.
 	binary := buildBinary(t)
 	ca := generateTestCA(t)
@@ -300,12 +300,12 @@ func TestCLI_Start_NoPeers(t *testing.T) {
 
 	args := []string{
 		"start",
-		"--listen", fmt.Sprintf("0.0.0.0:%d", ports[0]),
-		"--raft-address", fmt.Sprintf("127.0.0.1:%d", ports[0]),
-		"--data-dir", dataDir,
-		"--discovery", "static",
-		"--admin-port", fmt.Sprintf("%d", adminPorts[0]),
-		"--grpc-port", fmt.Sprintf("%d", grpcPorts[0]),
+		"--raft-listen-address", fmt.Sprintf("0.0.0.0:%d", ports[0]),
+		"--raft-raft-address", fmt.Sprintf("127.0.0.1:%d", ports[0]),
+		"--raft-data-dir", dataDir,
+		"--discovery-method", "static",
+		"--server-admin-port", fmt.Sprintf("%d", adminPorts[0]),
+		"--server-grpc-port", fmt.Sprintf("%d", grpcPorts[0]),
 	}
 	args = append(args, nodeTLS[0]...)
 	startNode(t, binary, args, "[nopeers] ")
@@ -317,9 +317,9 @@ func TestCLI_Start_NoPeers(t *testing.T) {
 func TestCLI_Start_InvalidPeerFormat(t *testing.T) {
 	binary := buildBinary(t)
 	out, err := runCLI(t, binary, "start",
-		"--discovery", "static",
-		"--peers", "badformat",
-		"--data-dir", t.TempDir(),
+		"--discovery-method", "static",
+		"--raft-peers", "badformat",
+		"--raft-data-dir", t.TempDir(),
 	)
 	if err == nil {
 		t.Fatal("expected non-zero exit for invalid peer format")
@@ -332,9 +332,9 @@ func TestCLI_Start_InvalidPeerFormat(t *testing.T) {
 func TestCLI_Start_MissingMulticastSecret(t *testing.T) {
 	binary := buildBinary(t)
 	out, err := runCLI(t, binary, "start",
-		"--discovery", "multicast",
-		"--multicast-secret", "",
-		"--data-dir", t.TempDir(),
+		"--discovery-method", "multicast",
+		"--discovery-multicast-secret", "",
+		"--raft-data-dir", t.TempDir(),
 	)
 	if err == nil {
 		t.Fatal("expected non-zero exit when multicast-secret is missing")
@@ -347,8 +347,8 @@ func TestCLI_Start_MissingMulticastSecret(t *testing.T) {
 func TestCLI_Start_MissingDNSDomain(t *testing.T) {
 	binary := buildBinary(t)
 	out, err := runCLI(t, binary, "start",
-		"--discovery", "dns",
-		"--data-dir", t.TempDir(),
+		"--discovery-method", "dns",
+		"--raft-data-dir", t.TempDir(),
 	)
 	if err == nil {
 		t.Fatal("expected non-zero exit when dns-domain is missing")
@@ -366,7 +366,7 @@ func TestCLI_Start_AllFlags(t *testing.T) {
 	grpcPorts := allocateTCPPorts(t, 1)
 	dataDir := t.TempDir()
 
-	// Test that all flags are accepted without error. --shard-id is pinned
+	// Test that all flags are accepted without error. --raft-shard-id is pinned
 	// to 1 (shard.ShardKV): the flag is deprecated and system services
 	// (database provisioning, the leader wait admin/health depend on)
 	// always target the system shard regardless of its value, so any other
@@ -374,17 +374,17 @@ func TestCLI_Start_AllFlags(t *testing.T) {
 	// never finishes provisioning.
 	args := []string{
 		"start",
-		"--listen", fmt.Sprintf("0.0.0.0:%d", ports[0]),
-		"--raft-address", fmt.Sprintf("127.0.0.1:%d", ports[0]),
-		"--data-dir", dataDir,
-		"--deployment-id", "42",
-		"--sm", "pebble",
-		"--discovery", "static",
-		"--peers", fmt.Sprintf("1=127.0.0.1:%d", ports[0]),
-		"--shard-id", "1",
-		"--replica-id", "1",
-		"--admin-port", fmt.Sprintf("%d", adminPorts[0]),
-		"--grpc-port", fmt.Sprintf("%d", grpcPorts[0]),
+		"--raft-listen-address", fmt.Sprintf("0.0.0.0:%d", ports[0]),
+		"--raft-raft-address", fmt.Sprintf("127.0.0.1:%d", ports[0]),
+		"--raft-data-dir", dataDir,
+		"--raft-deployment-id", "42",
+		"--raft-sm-type", "pebble",
+		"--discovery-method", "static",
+		"--raft-peers", fmt.Sprintf("1=127.0.0.1:%d", ports[0]),
+		"--raft-shard-id", "1",
+		"--raft-replica-id", "1",
+		"--server-admin-port", fmt.Sprintf("%d", adminPorts[0]),
+		"--server-grpc-port", fmt.Sprintf("%d", grpcPorts[0]),
 	}
 	args = append(args, ca.tlsFlags(t)...)
 
@@ -443,16 +443,16 @@ func TestCLI_Status(t *testing.T) {
 
 	args := []string{
 		"start",
-		"--listen", fmt.Sprintf("0.0.0.0:%d", ports[0]),
-		"--raft-address", fmt.Sprintf("127.0.0.1:%d", ports[0]),
-		"--data-dir", dataDir,
-		"--sm", "pebble",
-		"--discovery", "static",
-		"--peers", fmt.Sprintf("1=127.0.0.1:%d", ports[0]),
-		"--shard-id", "1",
-		"--replica-id", "1",
-		"--admin-port", fmt.Sprintf("%d", adminPorts[0]),
-		"--grpc-port", fmt.Sprintf("%d", grpcPorts[0]),
+		"--raft-listen-address", fmt.Sprintf("0.0.0.0:%d", ports[0]),
+		"--raft-raft-address", fmt.Sprintf("127.0.0.1:%d", ports[0]),
+		"--raft-data-dir", dataDir,
+		"--raft-sm-type", "pebble",
+		"--discovery-method", "static",
+		"--raft-peers", fmt.Sprintf("1=127.0.0.1:%d", ports[0]),
+		"--raft-shard-id", "1",
+		"--raft-replica-id", "1",
+		"--server-admin-port", fmt.Sprintf("%d", adminPorts[0]),
+		"--server-grpc-port", fmt.Sprintf("%d", grpcPorts[0]),
 	}
 	args = append(args, ca.tlsFlags(t)...)
 
@@ -492,16 +492,16 @@ func TestCLI_Peers(t *testing.T) {
 
 	args := []string{
 		"start",
-		"--listen", fmt.Sprintf("0.0.0.0:%d", ports[0]),
-		"--raft-address", fmt.Sprintf("127.0.0.1:%d", ports[0]),
-		"--data-dir", dataDir,
-		"--sm", "pebble",
-		"--discovery", "static",
-		"--peers", fmt.Sprintf("1=127.0.0.1:%d", ports[0]),
-		"--shard-id", "1",
-		"--replica-id", "1",
-		"--admin-port", fmt.Sprintf("%d", adminPorts[0]),
-		"--grpc-port", fmt.Sprintf("%d", grpcPorts[0]),
+		"--raft-listen-address", fmt.Sprintf("0.0.0.0:%d", ports[0]),
+		"--raft-raft-address", fmt.Sprintf("127.0.0.1:%d", ports[0]),
+		"--raft-data-dir", dataDir,
+		"--raft-sm-type", "pebble",
+		"--discovery-method", "static",
+		"--raft-peers", fmt.Sprintf("1=127.0.0.1:%d", ports[0]),
+		"--raft-shard-id", "1",
+		"--raft-replica-id", "1",
+		"--server-admin-port", fmt.Sprintf("%d", adminPorts[0]),
+		"--server-grpc-port", fmt.Sprintf("%d", grpcPorts[0]),
 	}
 	args = append(args, ca.tlsFlags(t)...)
 
@@ -545,17 +545,17 @@ func TestCLI_Status_ThreeNode(t *testing.T) {
 
 		args := []string{
 			"start",
-			"--listen", fmt.Sprintf("0.0.0.0:%d", ports[i]),
-			"--raft-address", fmt.Sprintf("127.0.0.1:%d", ports[i]),
-			"--data-dir", dataDir,
-			"--sm", "pebble",
-			"--discovery", "static",
-			"--peers", peersFlag,
-			"--member-identities", memberIDs,
-			"--shard-id", "1",
-			"--replica-id", fmt.Sprintf("%d", i+1),
-			"--admin-port", fmt.Sprintf("%d", adminPorts[i]),
-			"--grpc-port", fmt.Sprintf("%d", grpcPorts[i]),
+			"--raft-listen-address", fmt.Sprintf("0.0.0.0:%d", ports[i]),
+			"--raft-raft-address", fmt.Sprintf("127.0.0.1:%d", ports[i]),
+			"--raft-data-dir", dataDir,
+			"--raft-sm-type", "pebble",
+			"--discovery-method", "static",
+			"--raft-peers", peersFlag,
+			"--raft-member-identities", memberIDs,
+			"--raft-shard-id", "1",
+			"--raft-replica-id", fmt.Sprintf("%d", i+1),
+			"--server-admin-port", fmt.Sprintf("%d", adminPorts[i]),
+			"--server-grpc-port", fmt.Sprintf("%d", grpcPorts[i]),
 		}
 		args = append(args, nodeTLS[i]...)
 
@@ -606,17 +606,17 @@ func TestCLI_Peers_ThreeNode(t *testing.T) {
 
 		args := []string{
 			"start",
-			"--listen", fmt.Sprintf("0.0.0.0:%d", ports[i]),
-			"--raft-address", fmt.Sprintf("127.0.0.1:%d", ports[i]),
-			"--data-dir", dataDir,
-			"--sm", "pebble",
-			"--discovery", "static",
-			"--peers", peersFlag,
-			"--member-identities", memberIDs,
-			"--shard-id", "1",
-			"--replica-id", fmt.Sprintf("%d", i+1),
-			"--admin-port", fmt.Sprintf("%d", adminPorts[i]),
-			"--grpc-port", fmt.Sprintf("%d", grpcPorts[i]),
+			"--raft-listen-address", fmt.Sprintf("0.0.0.0:%d", ports[i]),
+			"--raft-raft-address", fmt.Sprintf("127.0.0.1:%d", ports[i]),
+			"--raft-data-dir", dataDir,
+			"--raft-sm-type", "pebble",
+			"--discovery-method", "static",
+			"--raft-peers", peersFlag,
+			"--raft-member-identities", memberIDs,
+			"--raft-shard-id", "1",
+			"--raft-replica-id", fmt.Sprintf("%d", i+1),
+			"--server-admin-port", fmt.Sprintf("%d", adminPorts[i]),
+			"--server-grpc-port", fmt.Sprintf("%d", grpcPorts[i]),
 		}
 		args = append(args, nodeTLS[i]...)
 
@@ -691,9 +691,9 @@ func TestCLI_Start_Help(t *testing.T) {
 		t.Fatalf("start help failed: %v\n%s", err, out)
 	}
 	expectedFlags := []string{
-		"--listen", "--raft-address", "--data-dir", "--deployment-id",
-		"--sm", "--discovery", "--peers", "--shard-id", "--replica-id",
-		"--multicast-secret", "--dns-domain", "--admin-port",
+		"--raft-listen-address", "--raft-raft-address", "--raft-data-dir", "--raft-deployment-id",
+		"--raft-sm-type", "--discovery-method", "--raft-peers", "--raft-shard-id", "--raft-replica-id",
+		"--discovery-multicast-secret", "--discovery-dns-domain", "--server-admin-port",
 		"--tls-ca-file", "--tls-cert-file", "--tls-key-file",
 	}
 	for _, flag := range expectedFlags {

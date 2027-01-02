@@ -23,6 +23,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
+	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
@@ -50,7 +51,7 @@ const adminTestSystemShardID = 1
 // newAdminShardFlagsWithHub is newAdminShardFlags over the node watch hub hub.
 func newAdminShardFlagsWithHub(t *testing.T, smType string, lr *lease.Lessor, hub *watch.Hub) *startFlags {
 	t.Helper()
-	f := &startFlags{smType: smType, dataDir: t.TempDir(), mode: capabilities.ModeRaft, shardID: adminTestSystemShardID, replicaID: 1}
+	f := &startFlags{Config: qrdbconfig.Config{Mode: capabilities.ModeRaft, Raft: qrdbconfig.RaftConfig{SMType: smType, DataDir: t.TempDir(), ShardID: adminTestSystemShardID, ReplicaID: 1}, Auth: qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)}}}
 	createFn, err := buildSMCreateFunc(f, atrest.New(nil), lr, hub)
 	if err != nil {
 		t.Fatalf("buildSMCreateFunc(%s): %v", smType, err)
@@ -339,7 +340,7 @@ func adminShardLeases(t *testing.T, machine adminShardMachine) []*lease.Lease {
 // TestBuildAdminShardCreateFunc_RequiresSystemFactory: without the system
 // shard's factory the admin factory is refused at startup, not on restart.
 func TestBuildAdminShardCreateFunc_RequiresSystemFactory(t *testing.T) {
-	f := &startFlags{smType: "pebble", dataDir: t.TempDir(), mode: capabilities.ModeRaft, shardID: adminTestSystemShardID}
+	f := &startFlags{Config: qrdbconfig.Config{Mode: capabilities.ModeRaft, Raft: qrdbconfig.RaftConfig{SMType: "pebble", DataDir: t.TempDir(), ShardID: adminTestSystemShardID}, Auth: qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)}}}
 	if _, err := buildAdminShardCreateFunc(f, atrest.New(nil), nil, adminTestSystemShardID, nil); err == nil {
 		t.Fatal("buildAdminShardCreateFunc accepted a nil system shard factory")
 	}
@@ -349,7 +350,7 @@ func TestBuildAdminShardCreateFunc_RequiresSystemFactory(t *testing.T) {
 // service no factory and no shard config; its LocalBackend refuses StartShard.
 func TestAdminShardDefaults_StandaloneHasNone(t *testing.T) {
 	f := newAdminShardFlags(t, "pebble", lease.NewLessor())
-	f.mode = capabilities.ModeStandalone
+	f.Mode = capabilities.ModeStandalone
 	createFn, cfg := adminShardDefaults(f)
 	if createFn != nil || cfg.ShardID != 0 || cfg.ReplicaID != 0 {
 		t.Fatalf("standalone adminShardDefaults = (%v, %+v); want none", createFn != nil, cfg)

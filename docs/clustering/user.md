@@ -55,7 +55,7 @@ certificate, so it is collected from the certificates, not from the network:
 1. Issue each node its certificate from the cluster CA.
 2. Print each node's identity: `qrdbd node-identity --cert node2-cert.pem`.
 3. Give every node the identities of the others, by replica ID:
-   `raft.member_identities: "2=spki:…,3=spki:…"` (or `--member-identities`).
+   `raft.member_identities: "2=spki:…,3=spki:…"` (or `--raft-member-identities`).
    A node's own entry can be left out; it is derived from its certificate.
 
 A founding node must list every member of the initial cluster; a node started
@@ -90,7 +90,7 @@ joining node:
    - Noise_NK or P-256: `--bootstrap-join-addr` with `--bootstrap-join-key`
      (Noise) or `--bootstrap-join-p256-key` (P-256, the one to use in FIPS
      mode) — that member's join-listener address and public key.
-   - SPKI/Direct, plain HTTPS: `--bootstrap-join-url` (that member's admin
+   - SPKI/Direct, plain HTTPS: `--bootstrap-join-http-url` (that member's admin
      HTTPS URL), pinned the same way `--bootstrap-spki-pin` pins the anchor
      fetch.
 
@@ -114,7 +114,7 @@ before any dial or write.
 
 **On the member doing the signing**, start it with `--cluster-join-enabled`.
 This runs the Noise_NK join listener (`--cluster-join-listen-host` /
-`--cluster-join-listen-port`, defaulting to `--host` and `63007`) and
+`--cluster-join-listen-port`, defaulting to `--server-host` and `63007`) and
 registers the SPKI/Direct route (`/v1/enroll/join`) on the member's existing
 admin HTTPS listener — no separate port for that transport. The route is
 reachable only once the barrier is unsealed, because the cluster CA is: an
@@ -126,7 +126,7 @@ minted into the replicated store, not a value it was configured with.
 the node that originally generated the cluster CA. Every such member
 registers `/v1/ca/bootstrap` and runs the Noise anchor listener from the
 same certificate it already caches locally, so `--bootstrap-addr`,
-`--bootstrap-join-url`, and `--bootstrap-noise-addr`/`--bootstrap-join-addr`
+`--bootstrap-join-http-url`, and `--bootstrap-noise-addr`/`--bootstrap-join-addr`
 may all name whichever member is reachable, including after the original
 node is gone for good. See
 [architecture.md](architecture.md#every-admitted-unsealed-member-serves-the-anchor).
@@ -159,7 +159,7 @@ qrdbd start ... \
 # Joining node, SPKI/Direct
 qrdbd start ... \
   --bootstrap-spki-pin <hex> --bootstrap-addr member1.db.example.com:63002 \
-  --bootstrap-join-url https://member1.db.example.com:63002 \
+  --bootstrap-join-http-url https://member1.db.example.com:63002 \
   --bootstrap-join-token-file /etc/qrdb/join-token.secret
 ```
 
@@ -180,7 +180,7 @@ periodically, until an operator decides:
 # Joining node: no token flags at all
 qrdbd start ... \
   --bootstrap-spki-pin <hex> --bootstrap-addr member1.db.example.com:63002 \
-  --bootstrap-join-url https://member1.db.example.com:63002
+  --bootstrap-join-http-url https://member1.db.example.com:63002
 ```
 
 From an admitted member, review and decide:
@@ -293,7 +293,7 @@ one they serve in FIPS mode.
   usable and P-256 otherwise.
 
 `--bootstrap-noise-port` and `--bootstrap-noise-host` apply in FIPS mode too. The
-SPKI/Direct join transport (`--bootstrap-join-url`, with `--bootstrap-spki-pin`
+SPKI/Direct join transport (`--bootstrap-join-http-url`, with `--bootstrap-spki-pin`
 or `--bootstrap-direct-url` for the anchor) is TLS only and also carries no FIPS
 restriction of its own.
 
@@ -383,11 +383,11 @@ address, is refused.
 runs no Raft transport, so nothing can reach it until it has one:
 
 1. Restart the founder with the new node added to its peers
-   (`--peers 1=node1.example.com:63001,2=node2.example.com:63001`). It keeps
+   (`--raft-peers 1=node1.example.com:63001,2=node2.example.com:63001`). It keeps
    its data and its certificate, and now listens for Raft traffic.
 2. Mint a join token for the new node's Raft address on the founder:
    `qrdb admin join-token mint node2.example.com:63001 --ttl 1h`.
-3. Start the new node with the same peers, `--join` and the join flags above.
+3. Start the new node with the same peers, `--raft-join` and the join flags above.
    It gets the founder's identity with its certificate.
 4. Admit it: `qrdb admin member add node2.example.com:63001 --shard-id 1
    --replica-id 2`.
@@ -415,10 +415,10 @@ disappears, and the leader reconfigures.
 It is **off by default**:
 
 ```bash
-qrdbd start --dynamic-membership --cluster-min-peers 3
+qrdbd start --discovery-dynamic-membership --discovery-min-peers 3
 ```
 
-`--cluster-min-peers` is the quorum floor: the manager **refuses** to remove a
+`--discovery-min-peers` is the quorum floor: the manager **refuses** to remove a
 replica if doing so would drop active membership below quorum. That guard is
 the reason automatic membership is usable at all — without it a transient
 network blip becomes a destroyed cluster.
@@ -774,7 +774,7 @@ on rotation, not a plain file. qrdb writes `ca.pem`, `node-cert.pem`,
 `node-key.pem`, `ca-key.pem` and its enrollment/role files into the data
 directory, and refuses rather than silently replacing the kubelet's
 symlink itself with a plain file, which severs that path from the
-Secret's rotation from then on. Point `--data-dir` at a writable volume
+Secret's rotation from then on. Point `--raft-data-dir` at a writable volume
 (an `emptyDir` or a
 `PersistentVolumeClaim`) instead of a Secret mount, or copy the Secret's
 contents into one with an init container before qrdb starts. See
@@ -783,7 +783,7 @@ contents into one with an init container before qrdb starts. See
 **Automatic removal did not happen.** Either dynamic membership is off (it is by
 default), the local node is not the leader (reconfiguration is leader-only), or
 the quorum guard refused because removing that replica would drop you below
-`--cluster-min-peers`. The last one is the guard working.
+`--discovery-min-peers`. The last one is the guard working.
 
 **A node came back and got added twice.** It did not — joins and leaves are
 idempotent. The manager checks `IsMember` and skips both directions.
@@ -807,7 +807,7 @@ unavailable in this release".** An anchor-fetch method is configured
 (`--bootstrap-noise-key`, `--bootstrap-p256-key`, `--bootstrap-spki-pin`,
 `--bootstrap-dane-dns` or `--bootstrap-direct-url`) but neither join-transport
 is: set `--bootstrap-join-addr` with `--bootstrap-join-key` or
-`--bootstrap-join-p256-key`, or `--bootstrap-join-url`, with
+`--bootstrap-join-p256-key`, or `--bootstrap-join-http-url`, with
 `--bootstrap-join-token-file` or `--bootstrap-join-token-env`, to reach an
 admitted member's join listener — or issue the node's certificate out of band
 and start it with the explicit TLS file flags instead. See
@@ -822,7 +822,7 @@ is running in FIPS mode, where that method cannot be used. Configure
 The refusal happens before the node dials anything, so nothing was written.
 
 **The node that generated the cluster CA is gone for good.** Point a new
-node's `--bootstrap-addr` / `--bootstrap-join-url` (or the Noise
+node's `--bootstrap-addr` / `--bootstrap-join-http-url` (or the Noise
 equivalents) at any OTHER admitted, unsealed member instead — every one of
 them serves the identical trust anchor and signs CSRs from the same
 replicated Key A, not only the node that happened to generate it. See

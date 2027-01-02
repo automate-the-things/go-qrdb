@@ -11,11 +11,11 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// Tests for --secure-memory-budget-mib / QRDB_SERVER_SECURE_MEMORY_BUDGET_MIB
+// Tests for --server-secure-memory-budget-mib / QRDB_SERVER_SECURE_MEMORY_BUDGET_MIB
 // / server.secure_memory_budget_mib precedence (go-qrdb#114 review, round 2:
 // the setting had no test proving flag/env/file/default resolve in the
 // documented order, following the same shape bind_host_test.go already pins
-// for --host).
+// for --server-host).
 package main
 
 import (
@@ -33,8 +33,8 @@ import (
 // the host instead of assuming 64 MiB fits under its RLIMIT_MEMLOCK.
 func TestSecureMemoryBudget_DefaultsToDefaultsLayer(t *testing.T) {
 	f := resolveWithArgs(t)
-	assert.Equal(t, qrdbconfig.DefaultConfig().Server.SecureMemoryBudgetMiB, f.secureMemoryBudgetMiB)
-	assert.Zero(t, f.secureMemoryBudgetMiB, "an unconfigured budget must reach runStart as 0 so it is derived")
+	assert.Equal(t, qrdbconfig.DefaultConfig().Server.SecureMemoryBudgetMiB, f.Server.SecureMemoryBudgetMiB)
+	assert.Zero(t, f.Server.SecureMemoryBudgetMiB, "an unconfigured budget must reach runStart as 0 so it is derived")
 }
 
 // TestSecureMemoryBudget_FromConfigFile: server.secure_memory_budget_mib in
@@ -44,7 +44,7 @@ func TestSecureMemoryBudget_FromConfigFile(t *testing.T) {
   admin_port: 19443
   secure_memory_budget_mib: 128`)
 	f := resolveWithArgs(t, "--config", cfgPath)
-	assert.Equal(t, int64(128), f.secureMemoryBudgetMiB)
+	assert.Equal(t, int64(128), f.Server.SecureMemoryBudgetMiB)
 }
 
 // TestSecureMemoryBudget_FromEnv: QRDB_SERVER_SECURE_MEMORY_BUDGET_MIB reaches
@@ -55,7 +55,7 @@ func TestSecureMemoryBudget_FromEnv(t *testing.T) {
   secure_memory_budget_mib: 128`)
 	t.Setenv("QRDB_SERVER_SECURE_MEMORY_BUDGET_MIB", "256")
 	f := resolveWithArgs(t, "--config", cfgPath)
-	assert.Equal(t, int64(256), f.secureMemoryBudgetMiB)
+	assert.Equal(t, int64(256), f.Server.SecureMemoryBudgetMiB)
 }
 
 // TestSecureMemoryBudget_FlagBeatsEnvAndFile pins the documented precedence
@@ -65,8 +65,8 @@ func TestSecureMemoryBudget_FlagBeatsEnvAndFile(t *testing.T) {
   admin_port: 19443
   secure_memory_budget_mib: 128`)
 	t.Setenv("QRDB_SERVER_SECURE_MEMORY_BUDGET_MIB", "256")
-	f := resolveWithArgs(t, "--config", cfgPath, "--secure-memory-budget-mib", "512")
-	assert.Equal(t, int64(512), f.secureMemoryBudgetMiB)
+	f := resolveWithArgs(t, "--config", cfgPath, "--server-secure-memory-budget-mib", "512")
+	assert.Equal(t, int64(512), f.Server.SecureMemoryBudgetMiB)
 }
 
 // TestSecureMemoryBudget_InvalidValueFailsConfigValidation proves a negative

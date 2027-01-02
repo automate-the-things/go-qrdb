@@ -62,7 +62,7 @@ node-level settings decide instead.
 
 | Path | What serves the data plane | Engines served | Honours the database's `backend`? |
 |---|---|---|---|
-| Prefix or barrier tenant, no per-database barrier | the shared system shard, under a `<tenant>/<db>/` key prefix | all except vector (vector goes to the node-local store below) | **no** — the node's `--sm` / `raft.sm_type` in raft mode, or the node's single local store in standalone mode |
+| Prefix or barrier tenant, no per-database barrier | the shared system shard, under a `<tenant>/<db>/` key prefix | all except vector (vector goes to the node-local store below) | **no** — the node's `--raft-sm-type` / `raft.sm_type` in raft mode, or the node's single local store in standalone mode |
 | Prefix or barrier tenant, database with its own barrier and an explicit data directory | the database's own store, opened by `database.Manager` | **KV and collections only**; MVCC, batch, transactions, leases, watches, indexes, time series and vector are absent, so the SQL surface and sequences are too | partly — memory, file and pebble are opened; nothing else is |
 | Volume tenant | one Raft shard on a per-tenant host, shared by all of the tenant's databases under the `<tenant>/<db>/` prefix | all except vector | **no** |
 | Raft tenant | a dedicated Raft group per database on the system host | all except vector | forced to `raft` |
@@ -121,12 +121,12 @@ Supporting facts:
   `lifecycle.StoreBackendMismatchError` and leaves that store as it was. A
   `memory` node refuses over a persistent store too. The way out is to set
   `storage.backend` to the backend the directory holds.
-- SQL `CREATE DATABASE` (`pkg/sql/provider`) and the daemon's `--sql-database`
+- SQL `CREATE DATABASE` (`pkg/sql/provider`) and the daemon's `--sql-default-database`
   auto-provisioning name no backend: both create through the node's
   `database_defaults`, recording its backend, else the run mode's default
-  (`raft` in raft mode, `pebble` in standalone mode). `--sm` picks no
+  (`raft` in raft mode, `pebble` in standalone mode). `--raft-sm-type` picks no
   database's backend. The defaults are applied once at create and recorded,
-  so a later change of `database_defaults` or `--sm` changes no existing
+  so a later change of `database_defaults` or `--raft-sm-type` changes no existing
   database.
 - **Vector** is one node-local Pebble store at `{DataDir}/vector`, shared by
   every tenant and every database on the node, encrypted under the system
@@ -318,8 +318,8 @@ Node configuration keeps only what is genuinely a property of the node:
 | Raft tuning, data directory root, listeners | unchanged |
 
 Removed as node-level overrides: `databases[0].backend` applied to the whole
-node (a standalone node's store is `storage.backend` alone), the hardcoded backend in SQL `CREATE DATABASE`, and `--sql-database`
-deriving its backend from `--sm`. The `databases:` boot list stays; each entry
+node (a standalone node's store is `storage.backend` alone), the hardcoded backend in SQL `CREATE DATABASE`, and `--sql-default-database`
+deriving its backend from `--raft-sm-type`. The `databases:` boot list stays; each entry
 is provisioned with its own backend like any API create.
 
 ### Drop under a binding

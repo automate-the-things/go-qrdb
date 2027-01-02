@@ -13,7 +13,10 @@
 
 package config
 
-import "testing"
+import (
+	"errors"
+	"testing"
+)
 
 func TestResolvedMaxMessageBytes(t *testing.T) {
 	tests := []struct {
@@ -79,8 +82,8 @@ func TestValidateTransportMaxMessageBytesNegative(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected a validation error for a negative transport.max_message_bytes")
 	}
-	ve, ok := err.(*ValidationError)
-	if !ok {
+	var ve *ValidationError
+	if !errors.As(err, &ve) {
 		t.Fatalf("error = %T, want *ValidationError", err)
 	}
 	if ve.Field != "transport.max_message_bytes" {

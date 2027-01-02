@@ -110,15 +110,18 @@ func TestBuildQuotaReconciler_SystemTenantSkipped(t *testing.T) {
 func TestAwaitUnseal_SuccessPath(t *testing.T) {
 	dir := t.TempDir()
 
-	f := &startFlags{
-		dataDir:      dir,
-		deploymentID: 1,
-		sealConfig: qrdbconfig.SealConfig{
+	f := &startFlags{Config: qrdbconfig.Config{
+		Seal: qrdbconfig.SealConfig{
 			Strategy:    "",
 			RootKeyPath: "__sys:seal/root_key",
 		},
-		host: testBindHost,
-	}
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:      dir,
+			DeploymentID: 1,
+		},
+		Server: qrdbconfig.ServerConfig{Host: testBindHost},
+		Auth:   qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	sub, err := initSealSubsystem(f, context.Background(), nil)
 	require.NoError(t, err)
@@ -182,14 +185,17 @@ func TestAwaitUnseal_SuccessPath(t *testing.T) {
 func TestRunFirstBoot_WithBarriers_UnsealedBarrier_FirstBootError(t *testing.T) {
 	dir := t.TempDir()
 
-	f := &startFlags{
-		dataDir:      dir,
-		deploymentID: 1,
-		sealConfig: qrdbconfig.SealConfig{
+	f := &startFlags{Config: qrdbconfig.Config{
+		Seal: qrdbconfig.SealConfig{
 			Strategy:    "",
 			RootKeyPath: "__sys:seal/root_key",
 		},
-	}
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:      dir,
+			DeploymentID: 1,
+		},
+		Auth: qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 	sub, err := initSealSubsystem(f, context.Background(), nil)
 	require.NoError(t, err)
 	defer func() { _ = sub.Close() }()

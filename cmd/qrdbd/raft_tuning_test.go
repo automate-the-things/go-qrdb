@@ -19,34 +19,34 @@ import (
 	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
+	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 )
 
 // singleNodeFlags returns start flags describing a single-node daemon: static
 // discovery naming only this node. initializeNode builds such a host with
 // quicraft.WithoutTransport(), which is the precondition for both tunings.
 func singleNodeFlags() *startFlags {
-	return &startFlags{
-		dataDir:         "/tmp/data",
-		raftAddress:     "127.0.0.1:63001",
-		listen:          "127.0.0.1:63001",
-		deploymentID:    1,
-		shardID:         1,
-		replicaID:       1,
-		discoveryMethod: "static",
-		peers:           []string{"1=127.0.0.1:63001"},
-		checkQuorum:     true,
-	}
+	return &startFlags{Config: qrdbconfig.Config{
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:       "/tmp/data",
+			RaftAddress:   "127.0.0.1:63001",
+			ListenAddress: "127.0.0.1:63001",
+			DeploymentID:  1,
+			ShardID:       1,
+			ReplicaID:     1,
+			Peers:         "1=127.0.0.1:63001",
+			CheckQuorum:   qrdbconfig.BoolPtr(true),
+		},
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		Auth:      qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 }
 
 // multiNodeFlags returns start flags describing a three-node cluster, which
 // keeps a live QUIC transport and must retain go-quicraft's defaults.
 func multiNodeFlags() *startFlags {
 	f := singleNodeFlags()
-	f.peers = []string{
-		"1=127.0.0.1:63001",
-		"2=127.0.0.1:63002",
-		"3=127.0.0.1:63003",
-	}
+	f.Raft.Peers = "1=127.0.0.1:63001,2=127.0.0.1:63002,3=127.0.0.1:63003"
 	return f
 }
 
@@ -106,28 +106,28 @@ func TestBuildShardConfig_MultiNodeKeepsQuicraftElectionDefault(t *testing.T) {
 }
 
 // TestBuildShardConfig_JoinKeepsQuicraftElectionDefault covers the flag that
-// declares an intent to be part of a multi-node cluster. --join cannot in fact
+// declares an intent to be part of a multi-node cluster. --raft-join cannot in fact
 // succeed on a transport-less host, but the exemption rests on a shard being
 // single-node by intent, and a misconfiguration must not be what grants it.
 func TestBuildShardConfig_JoinKeepsQuicraftElectionDefault(t *testing.T) {
 	f := singleNodeFlags()
-	f.join = true
+	f.Raft.Join = true
 
 	cfg := buildShardConfig(f)
 
 	if cfg.ElectionRTT != 0 {
-		t.Errorf("ElectionRTT = %d, want 0 (go-quicraft's default preserved for --join)",
+		t.Errorf("ElectionRTT = %d, want 0 (go-quicraft's default preserved for --raft-join)",
 			cfg.ElectionRTT)
 	}
 }
 
 // TestBuildHostConfig_JoinStillGetsTransportlessRTT records the deliberate
 // asymmetry between the two tunings: the RTT estimate describes the host's
-// link and is right for a transport-less host regardless of --join, while only
+// link and is right for a transport-less host regardless of --raft-join, while only
 // the election timeout carries a topology precondition.
 func TestBuildHostConfig_JoinStillGetsTransportlessRTT(t *testing.T) {
 	f := singleNodeFlags()
-	f.join = true
+	f.Raft.Join = true
 
 	cfg := buildHostConfig(f, nil)
 
@@ -142,7 +142,7 @@ func TestBuildHostConfig_JoinStillGetsTransportlessRTT(t *testing.T) {
 // is by default.
 func TestSingleNodeDaemonConfigsValidate(t *testing.T) {
 	f := singleNodeFlags()
-	f.leaseRead = true
+	f.Raft.LeaseRead = qrdbconfig.BoolPtr(true)
 
 	hostCfg := buildHostConfig(f, nil)
 	hostCfg.TransportConfig.TransportDisabled = true // models WithoutTransport

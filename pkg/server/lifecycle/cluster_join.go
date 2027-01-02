@@ -200,7 +200,7 @@ func (e *JoinIdentityRecordError) Unwrap() error { return e.Err }
 // recomputed from configuration: the committed identity is whatever was
 // baked into the certificate at generation (Resolve's single-node/first-
 // node paths, or Join's token path), which must not silently drift from a
-// later change to --raft-address or --cluster-trust-domain. The leaf's own
+// later change to --raft-raft-address or --auth-cluster-trust-domain. The leaf's own
 // NotAfter and serial are read back the same way and threaded into
 // MarkJoinIdentityAdmitted, so this node's own identity can later be
 // detected as LAPSED (and renewed) exactly like one admitted through the

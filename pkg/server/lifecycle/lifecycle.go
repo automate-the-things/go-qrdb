@@ -209,7 +209,7 @@ type Infra struct {
 	// RaftAddrToNodeID maps this cluster's known Raft addresses to their
 	// decimal replica-ID string (the same form volume.NodeReport.NodeID
 	// carries), built from whatever topology source the composer has at
-	// boot time -- the static --peers map for static discovery, or
+	// boot time -- the static --raft-peers map for static discovery, or
 	// cluster.Member.NodeID/Address for dynamic membership. It is the seam
 	// the volume-pool-health ReplicaFilter (security review item 5) uses
 	// to translate a placement candidate's raftAddr into the NodeID a

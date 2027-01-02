@@ -17,10 +17,10 @@ The built-in `"software"` provider resolves every key reference inside ONE
 directory the DAEMON (not the CLI) is configured with, per consumer:
 `--backup-key-dir` (`qrdbd start --backup-key-dir <dir>`) for Backup, and
 `--dek-key-dir` (`qrdbd start --dek-key-dir <dir>`) for the tenant DEK
-keyring — two distinct directories, kept OUTSIDE `--data-dir` and
+keyring — two distinct directories, kept OUTSIDE `--raft-data-dir` and
 `--backup-dir` on purpose, same as every other key-custody directory in
 this repository: a backup made with a key from its directory must still be
-restorable after `--data-dir` is lost entirely, and a tenant's DEK keyring
+restorable after `--raft-data-dir` is lost entirely, and a tenant's DEK keyring
 must keep minting versions even if the backup key directory is
 reconfigured or lost. Resolving `"software"` with no directory configured
 refuses with a typed, server-side error (`*BackupKeyDirNotConfiguredError`

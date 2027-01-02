@@ -47,7 +47,7 @@ func loadDatabasesYAML(t *testing.T, body string) *qrdbconfig.Config {
 func TestProvisionDatabases_ObjstoreDatabaseFromYAML(t *testing.T) {
 	root := t.TempDir()
 	cfg := loadDatabasesYAML(t, "  - name: blobs\n    backend: objstore\n    objstore:\n      provider: local\n      settings:\n        path: "+root+"\n")
-	f := &startFlags{databases: cfg.Databases, smType: "memory"}
+	f := &startFlags{Config: qrdbconfig.Config{Databases: cfg.Databases, Raft: qrdbconfig.RaftConfig{SMType: "memory"}}}
 	require.NoError(t, validateConfiguredDatabases(f))
 
 	mgr := databasetest.NewManager(nil, t.TempDir(), database.WithBackendFactory(objstoredb.NewBackendFactory()))
@@ -72,7 +72,7 @@ func TestProvisionDatabases_ObjstoreDatabaseFromYAML(t *testing.T) {
 func TestConfiguredDatabases_CarriesTheObjstoreCredentialFiles(t *testing.T) {
 	cfg := loadDatabasesYAML(t, "  - name: blobs\n    backend: objstore\n    objstore:\n      provider: s3\n      settings:\n        bucket: b\n"+
 		"      credentials:\n        key_file: /run/secrets/key\n        secret_file: /run/secrets/secret\n")
-	cfgs := configuredDatabases(&startFlags{databases: cfg.Databases})
+	cfgs := configuredDatabases(&startFlags{Config: qrdbconfig.Config{Databases: cfg.Databases}})
 	require.Len(t, cfgs, 1)
 	assert.Equal(t, &database.DatabaseObjstoreConfig{
 		Provider:   "s3",
@@ -105,7 +105,7 @@ func TestRejectInlineObjstoreCredentials_RefusesADatabaseSetting(t *testing.T) {
 func TestCheckObjstoreSections_RefusesAnIgnoredDatabaseCredential(t *testing.T) {
 	cfg := loadDatabasesYAML(t, "  - name: blobs\n    backend: objstore\n    objstore:\n      provider: local\n      settings:\n        path: /var/lib/qrdb/blobs\n"+
 		"      credentials:\n        key_file: /run/secrets/key\n        secret_file: /run/secrets/secret\n")
-	err := checkObjstoreSections(&startFlags{databases: cfg.Databases})
+	err := checkObjstoreSections(&startFlags{Config: qrdbconfig.Config{Databases: cfg.Databases}})
 	var ve *qrdbconfig.ValidationError
 	require.ErrorAs(t, err, &ve)
 	assert.Equal(t, "databases[0].objstore.credentials.key_file", ve.Field)
@@ -113,5 +113,5 @@ func TestCheckObjstoreSections_RefusesAnIgnoredDatabaseCredential(t *testing.T) 
 	require.ErrorAs(t, err, &ignored)
 
 	ok := loadDatabasesYAML(t, "  - name: blobs\n    backend: objstore\n    objstore:\n      provider: local\n      settings:\n        path: /var/lib/qrdb/blobs\n")
-	require.NoError(t, checkObjstoreSections(&startFlags{databases: ok.Databases}))
+	require.NoError(t, checkObjstoreSections(&startFlags{Config: qrdbconfig.Config{Databases: ok.Databases}}))
 }

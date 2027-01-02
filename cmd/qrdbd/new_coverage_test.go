@@ -29,6 +29,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterenroll"
 	"github.com/jeremyhahn/go-qrdb/pkg/clustertls"
+	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 )
@@ -301,12 +302,15 @@ func TestResolveTLS_Path2_CachedCertsWithCAKey(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(dataDir, clusterenroll.RoleFile),
 		[]byte(clusterenroll.RoleSingleNode), 0o600))
 
-	f := &startFlags{
-		dataDir:         dataDir,
-		discoveryMethod: "static",
-		peers:           []string{},
-		host:            testBindHost,
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Raft: qrdbconfig.RaftConfig{
+			DataDir: dataDir,
+			Peers:   "",
+		},
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		Server:    qrdbconfig.ServerConfig{Host: testBindHost},
+		Auth:      qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	loaded, servers, err := resolveTLS(f, newDiscardLogger())
 	require.NoError(t, err)

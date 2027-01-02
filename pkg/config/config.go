@@ -14,20 +14,18 @@
 // Package config provides Viper-based configuration loading and validation
 // for the QRDB distributed key-value database. Configuration is sourced —
 // in increasing order of precedence — from production defaults, a YAML
-// config file, and QRDB_-prefixed environment variables.
+// config file, QRDB_-prefixed environment variables and the generated flags.
 package config
 
 import (
 	"crypto/tls"
 	"fmt"
 	"math"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
-	mapstructure "github.com/go-viper/mapstructure/v2"
 	gocodecyaml "github.com/jeremyhahn/go-codec/pkg/yaml"
 	"github.com/spf13/viper"
 
@@ -717,7 +715,7 @@ type ServerConfig struct {
 	// the native QUIC transport, MCP, MySQL and PostgreSQL. It is a bind
 	// host, not an address peers dial — see AdvertiseHost for that.
 	//
-	// It is settable, in the documented precedence order, by --host, by
+	// It is settable, in the documented precedence order, by --server-host, by
 	// QRDB_SERVER_HOST and by server.host in the YAML file, and it reaches
 	// every listener through the *Config the daemon hands to server.New.
 	// The default is DefaultServerHost.
@@ -749,7 +747,7 @@ type ServerConfig struct {
 	// A positive value is used as given, and one that exceeds the host's
 	// discovered RLIMIT_MEMLOCK ceiling is refused at startup, naming the
 	// limit and how to raise it, rather than failing an allocation later under
-	// load. Sourced from --secure-memory-budget-mib,
+	// load. Sourced from --server-secure-memory-budget-mib,
 	// QRDB_SERVER_SECURE_MEMORY_BUDGET_MIB or server.secure_memory_budget_mib.
 	SecureMemoryBudgetMiB int64 `yaml:"secure_memory_budget_mib" scope:"node" apply:"restart"`
 
@@ -774,8 +772,8 @@ const DefaultSecureMemoryBudgetMiB int64 = 64
 // DefaultServerHost is the defaults-layer bind host for every API listener.
 // The wildcard preserves the historical out-of-the-box behaviour (a node
 // answers on every interface); a deployment that wants containment overrides
-// it through server.host, QRDB_SERVER_HOST or --host. This is the ONLY place
-// the literal is allowed to appear: DefaultConfig and the --host flag default
+// it through server.host, QRDB_SERVER_HOST or --server-host. This is the ONLY place
+// the literal is allowed to appear: DefaultConfig and the --server-host flag default
 // both read it, so there is a single value for the config path to override.
 const DefaultServerHost = "0.0.0.0"
 
@@ -794,7 +792,7 @@ type ProtocolsConfig struct {
 	// REST port and the Alt-Svc header that advertises it. It is on unless
 	// set to false; nil (a Config built without DefaultConfig) means on, so
 	// read it through HTTP3Enabled. WebTransport is served over HTTP/3 and
-	// needs it. Overridable via QRDB_PROTOCOLS_HTTP3 and --enable-http3.
+	// needs it. Overridable via QRDB_PROTOCOLS_HTTP3 and --protocols-http3.
 	HTTP3 *bool `yaml:"http3" default:"true" scope:"node" apply:"restart"`
 
 	// Unix enables the gRPC-over-Unix-socket service.
@@ -955,7 +953,7 @@ type StorageConfig struct {
 	// fails startup outright, naming every inaccessible volume and the
 	// reason, and the node exits non-zero rather than serve with some
 	// tenants' data unopened. Set true (or pass
-	// --allow-degraded-volume-boot) to start every volume and database
+	// --storage-allow-degraded-volume-boot) to start every volume and database
 	// this node CAN open and skip only the ones on a pool that failed;
 	// each skip is logged at ERROR, reported in this node's health
 	// report and exported as qrdb_volume_pool_ready, and a request for a
@@ -1175,33 +1173,34 @@ func (u UnixConfig) PeerCredentialMappings() []auth.PeerCredentialMapping {
 // validatePeerCredentials checks each unix.peer_credentials entry: exactly
 // one of uid and gid, a non-empty user, and no uid or gid mapped twice.
 func (u UnixConfig) validatePeerCredentials() error {
+	var errs errorList
 	uids := make(map[uint32]struct{}, len(u.PeerCredentials))
 	gids := make(map[uint32]struct{}, len(u.PeerCredentials))
 	for i, p := range u.PeerCredentials {
 		field := fmt.Sprintf("unix.peer_credentials[%d]", i)
 		switch {
 		case p.UID != nil && p.GID != nil:
-			return &ValidationError{Field: field + ".uid", Reason: "must not be set together with gid"}
+			errs.add(&ValidationError{Field: field + ".uid", Reason: "must not be set together with gid"})
 		case p.UID == nil && p.GID == nil:
-			return &ValidationError{Field: field + ".uid", Reason: "one of uid or gid must be set"}
+			errs.add(&ValidationError{Field: field + ".uid", Reason: "one of uid or gid must be set"})
 		}
 		if strings.TrimSpace(p.User) == "" {
-			return &ValidationError{Field: field + ".user", Reason: "must not be empty"}
+			errs.add(&ValidationError{Field: field + ".user", Reason: "must not be empty"})
 		}
 		if p.UID != nil {
 			if _, dup := uids[*p.UID]; dup {
-				return &ValidationError{Field: field + ".uid", Reason: fmt.Sprintf("uid %d is already mapped", *p.UID)}
+				errs.add(&ValidationError{Field: field + ".uid", Reason: fmt.Sprintf("uid %d is already mapped", *p.UID)})
 			}
 			uids[*p.UID] = struct{}{}
 		}
 		if p.GID != nil {
 			if _, dup := gids[*p.GID]; dup {
-				return &ValidationError{Field: field + ".gid", Reason: fmt.Sprintf("gid %d is already mapped", *p.GID)}
+				errs.add(&ValidationError{Field: field + ".gid", Reason: fmt.Sprintf("gid %d is already mapped", *p.GID)})
 			}
 			gids[*p.GID] = struct{}{}
 		}
 	}
-	return nil
+	return errs.err()
 }
 
 // MCPConfig configures the Model Context Protocol server.
@@ -1959,8 +1958,8 @@ type ClusterJoinConfig struct {
 	// others unless the operator configures it to.
 	Enabled bool `yaml:"enabled" scope:"node" apply:"restart"`
 
-	// ListenHost is the bind host for the Noise_NK join listener. Required
-	// when Enabled, for the same containment reason Bootstrap.NoiseHost is.
+	// ListenHost is the bind host for the Noise_NK join listener. Empty
+	// means Server.Host, so that it binds no wider than the other listeners.
 	ListenHost string `yaml:"listen_host" scope:"node" apply:"restart"`
 
 	// ListenPort is the TCP port for the Noise_NK join listener. Zero
@@ -2152,6 +2151,11 @@ func DefaultConfig() *Config {
 			// no well-known default secret.
 			Method:          "static",
 			MulticastSecret: "",
+			DNSService:      "_raft",
+			DNSProto:        "_udp",
+		},
+		ClusterJoin: ClusterJoinConfig{
+			ListenPort: 63007,
 		},
 		Watch: WatchConfig{
 			BufferSize: 1024,
@@ -2259,75 +2263,11 @@ func DefaultConfig() *Config {
 	}
 }
 
-// Load builds the configuration from (lowest to highest precedence):
-// production defaults, the YAML file at path, and QRDB_-prefixed environment
-// variables. The file is read by Viper; environment variables can override
-// any key (e.g. QRDB_SEAL_SHAMIR_TOTAL for seal.shamir_total).
-//
-// The file is decoded strictly: any key that names no field of the Config
-// schema fails the load with a typed *UnknownFieldError naming the key, its
-// full path and, where known, its line -- rather than the key being silently
-// dropped and whatever it was supposed to configure staying off.
-func Load(path string) (*Config, error) {
-	// #nosec G304 - path is the operator-supplied --config file, the same
-	// shape already excluded for pkg/clustertls's CA/cert/key paths; no
-	// transport handler reaches this argument with a request value.
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, &LoadError{Path: path, Err: err}
-	}
-	if err := validateKnownFields(path, data); err != nil {
-		return nil, err
-	}
-
-	v, err := newConfigViper(path)
-	if err != nil {
-		return nil, err
-	}
-
-	// Start from defaults so any field absent from every source retains its
-	// production default, then overlay Viper's merged file + env values using
-	// the struct's existing yaml tags.
-	cfg := DefaultConfig()
-	if err := v.Unmarshal(cfg, func(dc *mapstructure.DecoderConfig) {
-		dc.TagName = "yaml"
-	}); err != nil {
-		return nil, &LoadError{Path: path, Err: err}
-	}
-	if err := restoreProviderKeyCase(cfg, data); err != nil {
-		return nil, &LoadError{Path: path, Err: err}
-	}
-
-	// Backward compatibility: synthesize a default database entry when
-	// the YAML omits the databases section entirely. The backend is
-	// inherited from Storage.Backend, falling back to "pebble".
-	if len(cfg.Databases) == 0 {
-		backend := cfg.Storage.Backend
-		if backend == "" {
-			backend = "pebble"
-		}
-		cfg.Databases = []DatabaseConfig{
-			{Name: "system", Backend: backend},
-		}
-	}
-
-	if err := cfg.Validate(); err != nil {
-		return nil, err
-	}
-
-	return cfg, nil
-}
-
-// newConfigViper constructs a Viper bound to the QRDB config sources: the
-// production defaults (registered as known keys so AutomaticEnv can override
-// any field even when the file omits it), the YAML file at path, and
-// QRDB_-prefixed environment variables.
+// newConfigViper returns the defaults overlaid by the YAML file at path.
 func newConfigViper(path string) (*viper.Viper, error) {
 	v := viper.New()
 	v.SetConfigType("yaml")
 
-	// Register every default-bearing key so environment overrides flow
-	// through Unmarshal regardless of whether the file mentions the key.
 	defaults, err := configToMap(DefaultConfig())
 	if err != nil {
 		return nil, &LoadError{Path: path, Err: err}
@@ -2342,17 +2282,11 @@ func newConfigViper(path string) (*viper.Viper, error) {
 		return nil, &LoadError{Path: path, Err: err}
 	}
 
-	// Highest precedence: QRDB_-prefixed env vars, with nested keys joined
-	// by underscores (seal.shamir_total -> QRDB_SEAL_SHAMIR_TOTAL).
-	v.SetEnvPrefix(envPrefix)
-	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
-	v.AutomaticEnv()
-
 	return v, nil
 }
 
 // configToMap renders a Config to a generic map keyed by its yaml tags, used
-// to seed Viper's defaults so every key is known for env-var resolution.
+// to seed Viper's defaults.
 func configToMap(cfg *Config) (map[string]any, error) {
 	data, err := gocodecyaml.New[*Config]().Marshal(cfg)
 	if err != nil {
@@ -2428,51 +2362,51 @@ func validateVolumePools(pools []VolumePoolConfig, dataDir string) error {
 	if len(pools) == 0 {
 		return nil
 	}
+	var errs errorList
 	seen := make(map[string]struct{}, len(pools))
 	for _, p := range pools {
 		if p.Name == "" {
-			return &ValidationError{
+			errs.add(&ValidationError{
 				Field:  "storage.volume_pools[].name",
 				Reason: "must not be empty",
-			}
+			})
 		}
-		if _, dup := seen[p.Name]; dup {
-			return &ValidationError{
+		if _, dup := seen[p.Name]; dup && p.Name != "" {
+			errs.add(&ValidationError{
 				Field:  "storage.volume_pools[" + p.Name + "]",
 				Reason: "duplicate pool name",
-			}
+			})
 		}
 		seen[p.Name] = struct{}{}
-		if p.Path == "" {
-			return &ValidationError{
+		switch {
+		case p.Path == "":
+			errs.add(&ValidationError{
 				Field:  "storage.volume_pools[" + p.Name + "].path",
 				Reason: "must not be empty",
-			}
-		}
-		if !strings.HasPrefix(p.Path, "/") {
-			return &ValidationError{
+			})
+		case !strings.HasPrefix(p.Path, "/"):
+			errs.add(&ValidationError{
 				Field:  "storage.volume_pools[" + p.Name + "].path",
 				Reason: "must be an absolute path",
-			}
-		}
-		if dataDir != "" && validation.PathsOverlap(p.Path, dataDir) {
-			return &ValidationError{
+			})
+		case dataDir != "" && validation.PathsOverlap(p.Path, dataDir):
+			errs.add(&ValidationError{
 				Field:  "storage.volume_pools[" + p.Name + "].path",
 				Reason: "must not be inside, or contain, the node's data directory",
-			}
+			})
 		}
 	}
 	for i := range pools {
 		for j := i + 1; j < len(pools); j++ {
-			if validation.PathsOverlap(pools[i].Path, pools[j].Path) {
-				return &ValidationError{
+			if pools[i].Path != "" && pools[j].Path != "" && validation.PathsOverlap(pools[i].Path, pools[j].Path) {
+				errs.add(&ValidationError{
 					Field:  "storage.volume_pools[" + pools[i].Name + "].path",
 					Reason: "overlaps storage.volume_pools[" + pools[j].Name + "].path",
-				}
+				})
 			}
 		}
 	}
-	return nil
+	return errs.err()
 }
 
 // validWriteModes contains the accepted write mode strings.
@@ -2519,29 +2453,30 @@ func (c *Config) validateGRPCWeb() error {
 }
 
 // Validate checks the configuration for required fields and valid values.
-// It returns the first validation error encountered, or nil if the
+// It returns an *InvalidConfigError with every failed check, or nil if the
 // configuration is valid.
 func (c *Config) Validate() error {
+	var errs errorList
 	if err := c.validateMode(); err != nil {
-		return err
+		errs.add(err)
 	}
 	if c.Server.AdminPort <= 0 || c.Server.AdminPort > 65535 {
-		return &ValidationError{Field: "server.admin_port", Reason: "must be between 1 and 65535"}
+		errs.add(&ValidationError{Field: "server.admin_port", Reason: "must be between 1 and 65535"})
 	}
 	if c.Server.GRPCPort < 0 || c.Server.GRPCPort > 65535 {
-		return &ValidationError{Field: "server.grpc_port", Reason: "must be between 0 and 65535"}
+		errs.add(&ValidationError{Field: "server.grpc_port", Reason: "must be between 0 and 65535"})
 	}
 	if c.Server.QUICPort < 0 || c.Server.QUICPort > 65535 {
-		return &ValidationError{Field: "server.quic_port", Reason: "must be between 0 and 65535"}
+		errs.add(&ValidationError{Field: "server.quic_port", Reason: "must be between 0 and 65535"})
 	}
 	if c.Server.MySQLPort < 0 || c.Server.MySQLPort > 65535 {
-		return &ValidationError{Field: "server.mysql_port", Reason: "must be between 0 and 65535"}
+		errs.add(&ValidationError{Field: "server.mysql_port", Reason: "must be between 0 and 65535"})
 	}
 	if c.Server.PgSQLPort < 0 || c.Server.PgSQLPort > 65535 {
-		return &ValidationError{Field: "server.pgsql_port", Reason: "must be between 0 and 65535"}
+		errs.add(&ValidationError{Field: "server.pgsql_port", Reason: "must be between 0 and 65535"})
 	}
 	if c.Server.Host == "" {
-		return &ValidationError{Field: "server.host", Reason: "must not be empty"}
+		errs.add(&ValidationError{Field: "server.host", Reason: "must not be empty"})
 	}
 	if c.Server.SecureMemoryBudgetMiB < 0 {
 		// Zero means "unconfigured, derive from RLIMIT_MEMLOCK" (cmd/qrdbd
@@ -2550,17 +2485,17 @@ func (c *Config) Validate() error {
 		// closed here, at config load, rather than reach runStart and either
 		// silently default or, worse, be shifted into bytes (go-qrdb#114
 		// review, round 2).
-		return &ValidationError{Field: "server.secure_memory_budget_mib", Reason: "must not be negative"}
+		errs.add(&ValidationError{Field: "server.secure_memory_budget_mib", Reason: "must not be negative"})
 	}
 	if c.Server.SecureMemoryBudgetMiB > math.MaxInt64>>20 {
 		// cmd/qrdbd converts this value to bytes via a left shift by 20; a
 		// value this large would overflow int64 and silently install a much
 		// SMALLER effective budget than configured instead of failing
 		// (go-qrdb#114 review, round 2).
-		return &ValidationError{Field: "server.secure_memory_budget_mib", Reason: "too large: converting to bytes would overflow"}
+		errs.add(&ValidationError{Field: "server.secure_memory_budget_mib", Reason: "too large: converting to bytes would overflow"})
 	}
 	if err := c.validateGRPCWeb(); err != nil {
-		return err
+		errs.add(err)
 	}
 
 	if c.Transport.MaxMessageBytes < 0 {
@@ -2570,82 +2505,82 @@ func (c *Config) Validate() error {
 		// Server.SecureMemoryBudgetMiB. A negative value has no meaning of
 		// its own and must fail closed here rather than be silently
 		// resolved to a cap, which would reopen go-qrdb#576.
-		return &ValidationError{Field: "transport.max_message_bytes", Reason: "must not be negative"}
+		errs.add(&ValidationError{Field: "transport.max_message_bytes", Reason: "must not be negative"})
 	}
 	if err := c.Transport.ClientRateLimit.validate(); err != nil {
-		return err
+		errs.add(err)
 	}
 
 	if c.Raft.DataDir == "" {
-		return &ValidationError{Field: "raft.data_dir", Reason: "must not be empty"}
+		errs.add(&ValidationError{Field: "raft.data_dir", Reason: "must not be empty"})
 	}
 	if !c.IsStandalone() {
 		if c.Raft.ShardID == 0 {
-			return &ValidationError{Field: "raft.shard_id", Reason: "must be greater than 0"}
+			errs.add(&ValidationError{Field: "raft.shard_id", Reason: "must be greater than 0"})
 		}
 		// The node's own group sits below the user range, whose IDs the
 		// cluster issues to databases.
 		if c.Raft.ShardID >= shard.UserMin {
-			return &ValidationError{Field: "raft.shard_id",
-				Reason: "must be below " + strconv.FormatUint(shard.UserMin, 10) + ": shard IDs from there up are issued to databases"}
+			errs.add(&ValidationError{Field: "raft.shard_id",
+				Reason: "must be below " + strconv.FormatUint(shard.UserMin, 10) + ": shard IDs from there up are issued to databases"})
 		}
 		if c.Raft.ReplicaID == 0 {
-			return &ValidationError{Field: "raft.replica_id", Reason: "must be greater than 0"}
+			errs.add(&ValidationError{Field: "raft.replica_id", Reason: "must be greater than 0"})
 		}
 		if c.Raft.RaftAddress == "" {
-			return &ValidationError{Field: "raft.raft_address", Reason: "must not be empty"}
+			errs.add(&ValidationError{Field: "raft.raft_address", Reason: "must not be empty"})
 		}
 	}
 	if c.Raft.SMType != "" {
 		if _, ok := validSMTypes[c.Raft.SMType]; !ok {
-			return &ValidationError{
+			errs.add(&ValidationError{
 				Field:  "raft.sm_type",
 				Reason: "must be one of: pebble, memory, mvcc, standard, concurrent, fast, disk, highperf, regular",
-			}
+			})
 		}
 	}
 	if c.Raft.SMBackend != "" {
 		if _, ok := validSMBackends[c.Raft.SMBackend]; !ok {
-			return &ValidationError{
+			errs.add(&ValidationError{
 				Field:  "raft.sm_backend",
 				Reason: "must be one of: standard, concurrent, fast, disk",
-			}
+			})
 		}
 	}
 	if err := c.validateSMStorage(); err != nil {
-		return err
+		errs.add(err)
 	}
 
 	if c.Storage.Backend != "" {
 		if _, ok := validBackends[c.Storage.Backend]; !ok {
-			return &ValidationError{Field: "storage.backend", Reason: "must be one of: pebble, memory, file, objstore"}
+			errs.add(&ValidationError{Field: "storage.backend", Reason: "must be one of: pebble, memory, file, objstore"})
 		}
 	}
 	if err := c.Storage.Objstore.validate("storage.objstore"); err != nil {
-		return err
+		errs.add(err)
 	}
 	if d := c.Backup.Destination; d != nil {
 		if d.Provider == "" {
-			return &ValidationError{Field: "backup.destination.provider", Reason: "is required"}
+			errs.add(&ValidationError{Field: "backup.destination.provider", Reason: "is required"})
 		}
 		if err := d.validate("backup.destination"); err != nil {
-			return err
+			errs.add(err)
 		}
 	}
 	if c.Storage.CacheSize < 0 {
-		return &ValidationError{Field: "storage.cache_size", Reason: "must not be negative"}
+		errs.add(&ValidationError{Field: "storage.cache_size", Reason: "must not be negative"})
 	}
 	if c.Storage.MaxOpenFiles < 0 {
-		return &ValidationError{Field: "storage.max_open_files", Reason: "must not be negative"}
+		errs.add(&ValidationError{Field: "storage.max_open_files", Reason: "must not be negative"})
 	}
 	if c.Storage.MaxOpenHomes < 0 {
-		return &ValidationError{Field: "storage.max_open_homes", Reason: "must not be negative"}
+		errs.add(&ValidationError{Field: "storage.max_open_homes", Reason: "must not be negative"})
 	}
 	if err := validateVolumePools(c.Storage.VolumePools, c.Raft.DataDir); err != nil {
-		return err
+		errs.add(err)
 	}
 	if err := c.DatabaseDefaults.Validate(); err != nil {
-		return err
+		errs.add(err)
 	}
 
 	// TLS validation: cert/key files are not required because the daemon
@@ -2653,230 +2588,227 @@ func (c *Config) Validate() error {
 	// optional fields when they are explicitly provided.
 	if c.TLS.ClientAuth != "" {
 		if _, ok := validClientAuthModes[c.TLS.ClientAuth]; !ok {
-			return &ValidationError{Field: "tls.client_auth", Reason: "must be one of: none, request, require, require_and_verify"}
+			errs.add(&ValidationError{Field: "tls.client_auth", Reason: "must be one of: none, request, require, require_and_verify"})
 		}
 	}
 
 	// Unix socket validation.
 	if c.Protocols.Unix {
 		if c.Unix.SocketPath == "" {
-			return &ValidationError{Field: "unix.socket_path", Reason: "must not be empty when unix protocol is enabled"}
+			errs.add(&ValidationError{Field: "unix.socket_path", Reason: "must not be empty when unix protocol is enabled"})
 		}
 	}
 	// Peer-credential mappings are validated whether or not the unix
 	// protocol is enabled: a malformed entry is refused, not left to fail
 	// the day the socket is turned on.
 	if err := c.Unix.validatePeerCredentials(); err != nil {
-		return err
+		errs.add(err)
 	}
 
 	// MCP validation.
 	if c.MCP.Port < 0 || c.MCP.Port > 65535 {
-		return &ValidationError{Field: "mcp.port", Reason: "must be between 0 and 65535"}
+		errs.add(&ValidationError{Field: "mcp.port", Reason: "must be between 0 and 65535"})
 	}
 	if c.MCP.Endpoint != "" && !strings.HasPrefix(c.MCP.Endpoint, "/") {
-		return &ValidationError{Field: "mcp.endpoint", Reason: "must start with /"}
+		errs.add(&ValidationError{Field: "mcp.endpoint", Reason: "must start with /"})
 	}
 
 	if c.Logging.Level != "" {
 		if _, ok := validLogLevels[c.Logging.Level]; !ok {
-			return &ValidationError{Field: "logging.level", Reason: "must be one of: debug, info, warn, error"}
+			errs.add(&ValidationError{Field: "logging.level", Reason: "must be one of: debug, info, warn, error"})
 		}
 	}
 	if c.Logging.Format != "" {
 		if _, ok := validLogFormats[c.Logging.Format]; !ok {
-			return &ValidationError{Field: "logging.format", Reason: "must be one of: text, json"}
+			errs.add(&ValidationError{Field: "logging.format", Reason: "must be one of: text, json"})
 		}
 	}
 
 	if c.Discovery.Method != "" {
 		if _, ok := validDiscoveryMethods[c.Discovery.Method]; !ok {
-			return &ValidationError{Field: "discovery.method", Reason: "must be one of: static, multicast, dns, token"}
+			errs.add(&ValidationError{Field: "discovery.method", Reason: "must be one of: static, multicast, dns, token"})
 		}
 	}
 
 	// Watch validation.
 	if c.Watch.BufferSize < 0 {
-		return &ValidationError{Field: "watch.buffer_size", Reason: "must not be negative"}
+		errs.add(&ValidationError{Field: "watch.buffer_size", Reason: "must not be negative"})
 	}
 	if c.Watch.MaxWatchers < 0 {
-		return &ValidationError{Field: "watch.max_watchers", Reason: "must not be negative"}
+		errs.add(&ValidationError{Field: "watch.max_watchers", Reason: "must not be negative"})
 	}
 
 	// Lease validation.
 	if c.Lease.MinTTL < 0 {
-		return &ValidationError{Field: "lease.min_ttl", Reason: "must not be negative"}
+		errs.add(&ValidationError{Field: "lease.min_ttl", Reason: "must not be negative"})
 	}
 	if c.Lease.MaxTTL < 0 {
-		return &ValidationError{Field: "lease.max_ttl", Reason: "must not be negative"}
+		errs.add(&ValidationError{Field: "lease.max_ttl", Reason: "must not be negative"})
 	}
 	if c.Lease.MaxTTL > 0 && c.Lease.MinTTL > c.Lease.MaxTTL {
-		return &ValidationError{Field: "lease.min_ttl", Reason: "must not exceed lease.max_ttl"}
+		errs.add(&ValidationError{Field: "lease.min_ttl", Reason: "must not exceed lease.max_ttl"})
 	}
 	if c.Lease.CheckInterval < 0 {
-		return &ValidationError{Field: "lease.check_interval", Reason: "must not be negative"}
+		errs.add(&ValidationError{Field: "lease.check_interval", Reason: "must not be negative"})
 	}
 	checkpoint, err := c.Lease.CheckpointIntervalDuration()
 	if err != nil {
-		return &ValidationError{Field: "lease.checkpoint_interval", Reason: "must be a duration such as 1s: " + err.Error()}
-	}
-	if checkpoint <= 0 || checkpoint > MaxLeaseCheckpointInterval {
-		return &ValidationError{Field: "lease.checkpoint_interval", Reason: "must be above zero and at most " + MaxLeaseCheckpointInterval.String()}
+		errs.add(&ValidationError{Field: "lease.checkpoint_interval", Reason: "must be a duration such as 1s: " + err.Error()})
+	} else if checkpoint <= 0 || checkpoint > MaxLeaseCheckpointInterval {
+		errs.add(&ValidationError{Field: "lease.checkpoint_interval", Reason: "must be above zero and at most " + MaxLeaseCheckpointInterval.String()})
 	}
 	grace, err := c.Lease.FailoverGraceDuration()
 	if err != nil {
-		return &ValidationError{Field: "lease.failover_grace", Reason: "must be a duration such as 5s: " + err.Error()}
-	}
-	if grace < 0 || grace > MaxLeaseFailoverGrace {
-		return &ValidationError{Field: "lease.failover_grace", Reason: "must not be negative and at most " + MaxLeaseFailoverGrace.String()}
+		errs.add(&ValidationError{Field: "lease.failover_grace", Reason: "must be a duration such as 5s: " + err.Error()})
+	} else if grace < 0 || grace > MaxLeaseFailoverGrace {
+		errs.add(&ValidationError{Field: "lease.failover_grace", Reason: "must not be negative and at most " + MaxLeaseFailoverGrace.String()})
 	}
 
 	// Index validation.
 	if c.Index.MaxIndexes < 0 {
-		return &ValidationError{Field: "index.max_indexes", Reason: "must not be negative"}
+		errs.add(&ValidationError{Field: "index.max_indexes", Reason: "must not be negative"})
 	}
 
 	// TimeSeries validation.
 	if c.TimeSeries.DefaultRetention < 0 {
-		return &ValidationError{Field: "timeseries.default_retention", Reason: "must not be negative"}
+		errs.add(&ValidationError{Field: "timeseries.default_retention", Reason: "must not be negative"})
 	}
 	if c.TimeSeries.MaxMetrics < 0 {
-		return &ValidationError{Field: "timeseries.max_metrics", Reason: "must not be negative"}
+		errs.add(&ValidationError{Field: "timeseries.max_metrics", Reason: "must not be negative"})
 	}
 
 	// WriteMode validation.
 	if c.WriteMode.Default != "" {
 		if _, ok := validWriteModes[c.WriteMode.Default]; !ok {
-			return &ValidationError{Field: "write_mode.default", Reason: "must be one of: sync, wal_durable, batched"}
+			errs.add(&ValidationError{Field: "write_mode.default", Reason: "must be one of: sync, wal_durable, batched"})
 		}
 	}
 	if c.WriteMode.Batch.MaxSize < 0 {
-		return &ValidationError{Field: "write_mode.batch.max_size", Reason: "must not be negative"}
+		errs.add(&ValidationError{Field: "write_mode.batch.max_size", Reason: "must not be negative"})
 	}
 	if c.WriteMode.Batch.FlushIntervalMS < 0 {
-		return &ValidationError{Field: "write_mode.batch.flush_interval_ms", Reason: "must not be negative"}
+		errs.add(&ValidationError{Field: "write_mode.batch.flush_interval_ms", Reason: "must not be negative"})
 	}
 	if c.WriteMode.Batch.QueueSize < 0 {
-		return &ValidationError{Field: "write_mode.batch.queue_size", Reason: "must not be negative"}
+		errs.add(&ValidationError{Field: "write_mode.batch.queue_size", Reason: "must not be negative"})
 	}
 
 	// Auth validation.
 	if c.Auth.IsEnabled() {
 		if c.Auth.AdminUsername == "" {
-			return &ValidationError{Field: "auth.admin_username", Reason: "must not be empty when auth is enabled"}
+			errs.add(&ValidationError{Field: "auth.admin_username", Reason: "must not be empty when auth is enabled"})
 		}
 		if c.Auth.DefaultTenant == "" {
-			return &ValidationError{Field: "auth.default_tenant", Reason: "must not be empty when auth is enabled"}
+			errs.add(&ValidationError{Field: "auth.default_tenant", Reason: "must not be empty when auth is enabled"})
 		}
 		if c.Auth.CertTTL != "" {
 			if _, err := parseDuration(c.Auth.CertTTL); err != nil {
-				return &ValidationError{Field: "auth.cert_ttl", Reason: "must be a valid Go duration string"}
+				errs.add(&ValidationError{Field: "auth.cert_ttl", Reason: "must be a valid Go duration string"})
 			}
 		}
 	}
 	if c.Auth.PermCacheTTL < 0 {
-		return &ValidationError{Field: "auth.perm_cache_ttl", Reason: "must not be negative"}
+		errs.add(&ValidationError{Field: "auth.perm_cache_ttl", Reason: "must not be negative"})
 	}
 	if _, err := ParseSignedInitTTL(c.Tenant.SignedInitTTL); err != nil {
-		return &ValidationError{Field: "tenant.signed_init_ttl", Reason: "must be a positive Go duration of at most " + MaxSignedInitTTL.String() + " (" + err.Error() + ")"}
+		errs.add(&ValidationError{Field: "tenant.signed_init_ttl", Reason: "must be a positive Go duration of at most " + MaxSignedInitTTL.String() + " (" + err.Error() + ")"})
 	}
 	if _, err := ParsePendingUserSweepInterval(c.Auth.PendingUserSweepInterval); err != nil {
-		return &ValidationError{Field: "auth.pending_user_sweep_interval", Reason: "must be a positive Go duration or \"off\" (" + err.Error() + ")"}
+		errs.add(&ValidationError{Field: "auth.pending_user_sweep_interval", Reason: "must be a positive Go duration or \"off\" (" + err.Error() + ")"})
 	}
 	if _, err := ParseRegistrationMode(c.Auth.RegistrationMode); err != nil {
-		return err
+		errs.add(err)
 	}
 	if _, err := ParseInvitationTTL(c.Auth.InvitationTTL); err != nil {
-		return &ValidationError{Field: "auth.invitation_ttl", Reason: "must be a positive Go duration of at most " + MaxInvitationTTL.String() + " (" + err.Error() + ")"}
+		errs.add(&ValidationError{Field: "auth.invitation_ttl", Reason: "must be a positive Go duration of at most " + MaxInvitationTTL.String() + " (" + err.Error() + ")"})
 	}
 	if _, _, err := c.Auth.InvitationRedeemLimit.Resolved(); err != nil {
-		return err
+		errs.add(err)
 	}
 	if c.Auth.RevocationCacheTTL != "" {
 		d, err := parseDuration(c.Auth.RevocationCacheTTL)
 		if err != nil {
-			return &ValidationError{Field: "auth.revocation_cache_ttl", Reason: "must be a valid Go duration string"}
-		}
-		if d < 0 {
-			return &ValidationError{Field: "auth.revocation_cache_ttl", Reason: "must not be negative"}
+			errs.add(&ValidationError{Field: "auth.revocation_cache_ttl", Reason: "must be a valid Go duration string"})
+		} else if d < 0 {
+			errs.add(&ValidationError{Field: "auth.revocation_cache_ttl", Reason: "must not be negative"})
 		}
 	}
 	if c.Auth.ABAC.Enabled && strings.TrimSpace(c.Auth.ABAC.PolicyDir) == "" {
-		return &ValidationError{Field: "auth.abac.policy_dir", Reason: "must not be empty when abac is enabled"}
+		errs.add(&ValidationError{Field: "auth.abac.policy_dir", Reason: "must not be empty when abac is enabled"})
 	}
 	// An unrecognised binding posture must not reach a boot that could guess
 	// at it; reject it with the rest of the configuration.
 	if _, err := auth.ParseMTLSBindingPolicy(c.Auth.MTLSBindingPolicy); err != nil {
-		return &ValidationError{Field: "auth.mtls_binding_policy", Reason: `must be "enrolled", "required" or empty`}
+		errs.add(&ValidationError{Field: "auth.mtls_binding_policy", Reason: `must be "enrolled", "required" or empty`})
 	}
 	// The trust domain is minted into certificate SANs and pinned by the
 	// authenticator, so it must survive the SPIFFE round trip both apply
 	// (go-qrdb#519). A value that does not would make the CA refuse every
 	// certificate at issue time; refuse it at load instead.
 	if err := spiffe.ValidateTrustDomain(c.Auth.EffectiveClusterTrustDomain()); err != nil {
-		return &ValidationError{Field: "auth.cluster_trust_domain", Reason: "must be a bare host name that round-trips through a SPIFFE ID (" + err.Error() + ")"}
+		errs.add(&ValidationError{Field: "auth.cluster_trust_domain", Reason: "must be a bare host name that round-trips through a SPIFFE ID (" + err.Error() + ")"})
 	}
 
 	// CORS validation.
 	if c.CORS.MaxAge < 0 {
-		return &ValidationError{Field: "cors.max_age", Reason: "must not be negative"}
+		errs.add(&ValidationError{Field: "cors.max_age", Reason: "must not be negative"})
 	}
 	if c.CORS.AllowCredentials && slices.Contains(c.CORS.AllowedOrigins, "*") {
 		// The Fetch standard forbids credentials with the "*" origin.
-		return &ValidationError{Field: "cors.allow_credentials", Reason: `cannot be combined with the "*" origin`}
+		errs.add(&ValidationError{Field: "cors.allow_credentials", Reason: `cannot be combined with the "*" origin`})
 	}
 
 	// SQL validation.
 	if c.SQL.MaxConnections < 0 {
-		return &ValidationError{Field: "sql.max_connections", Reason: "must not be negative"}
+		errs.add(&ValidationError{Field: "sql.max_connections", Reason: "must not be negative"})
 	}
 	if _, err := c.SQL.QueryTimeoutDuration(); err != nil {
-		return err
+		errs.add(err)
 	}
 	if _, err := c.SQL.WaitTimeoutDuration(); err != nil {
-		return err
+		errs.add(err)
 	}
 	if _, err := c.SQL.WriteTimeoutDuration(); err != nil {
-		return err
+		errs.add(err)
 	}
 	if _, err := c.ReplicaForwarding.TimeoutDuration(); err != nil {
-		return err
+		errs.add(err)
 	}
 	if _, err := c.Observability.SlowSyncThresholdDuration(); err != nil {
-		return err
+		errs.add(err)
 	}
 
 	// SQL protocols require TLS and auth.
 	if c.Protocols.MySQL || c.Protocols.PostgreSQL {
 		if !c.TLS.Enabled {
-			return &ValidationError{
+			errs.add(&ValidationError{
 				Field:  "tls.enabled",
 				Reason: "TLS must be enabled when MySQL or PostgreSQL protocols are active",
-			}
+			})
 		}
 		if !c.Auth.IsEnabled() {
-			return &ValidationError{
+			errs.add(&ValidationError{
 				Field:  "auth.enabled",
 				Reason: "auth must be enabled when MySQL or PostgreSQL protocols are active",
-			}
+			})
 		}
 		if c.SQL.DefaultDatabase == "" {
-			return &ValidationError{
+			errs.add(&ValidationError{
 				Field:  "sql.default_database",
 				Reason: "must not be empty when SQL protocols are enabled",
-			}
+			})
 		}
 	}
 
 	// Codec validation.
 	if c.Codec.StorageCodec != "" {
 		if _, ok := validCodecTypes[c.Codec.StorageCodec]; !ok {
-			return &ValidationError{Field: "codec.storage_codec", Reason: "must be one of: json, msgpack, yaml, protobuf"}
+			errs.add(&ValidationError{Field: "codec.storage_codec", Reason: "must be one of: json, msgpack, yaml, protobuf"})
 		}
 	}
 	if c.Codec.WireCodec != "" {
 		if _, ok := validCodecTypes[c.Codec.WireCodec]; !ok {
-			return &ValidationError{Field: "codec.wire_codec", Reason: "must be one of: json, msgpack, yaml, protobuf"}
+			errs.add(&ValidationError{Field: "codec.wire_codec", Reason: "must be one of: json, msgpack, yaml, protobuf"})
 		}
 	}
 
@@ -2884,39 +2816,38 @@ func (c *Config) Validate() error {
 	if c.Seal.Enabled {
 		if c.Seal.Strategy != "" {
 			if _, ok := validSealStrategies[c.Seal.Strategy]; !ok {
-				return &ValidationError{Field: "seal.strategy", Reason: "must be one of: passphrase, shamir, none"}
+				errs.add(&ValidationError{Field: "seal.strategy", Reason: "must be one of: passphrase, shamir, none"})
 			}
 		}
 		if c.Seal.Strategy == "shamir" {
 			if c.Seal.ShamirThreshold < 2 {
-				return &ValidationError{Field: "seal.shamir_threshold", Reason: "must be >= 2 for shamir strategy"}
+				errs.add(&ValidationError{Field: "seal.shamir_threshold", Reason: "must be >= 2 for shamir strategy"})
 			}
 			if c.Seal.ShamirTotal < c.Seal.ShamirThreshold {
-				return &ValidationError{Field: "seal.shamir_total", Reason: "must be >= shamir_threshold"}
+				errs.add(&ValidationError{Field: "seal.shamir_total", Reason: "must be >= shamir_threshold"})
 			}
 		}
 		if c.Seal.CredentialStrategy != "" {
 			if _, ok := validCredentialStrategies[c.Seal.CredentialStrategy]; !ok {
-				return &ValidationError{Field: "seal.credential_strategy", Reason: "must be one of: manual, barrier"}
+				errs.add(&ValidationError{Field: "seal.credential_strategy", Reason: "must be one of: manual, barrier"})
 			}
 		}
 		if _, err := c.Seal.CredentialRotationCheckPeriodDuration(); err != nil {
-			return err
+			errs.add(err)
 		}
 		if strings.TrimSpace(c.Seal.ShareTTL) != "" {
 			d, err := parseDuration(c.Seal.ShareTTL)
 			if err != nil {
-				return &ValidationError{Field: "seal.share_ttl", Reason: "must be a valid Go duration (e.g. 15m)"}
-			}
-			if d <= 0 {
-				return &ValidationError{Field: "seal.share_ttl", Reason: "must be greater than zero"}
+				errs.add(&ValidationError{Field: "seal.share_ttl", Reason: "must be a valid Go duration (e.g. 15m)"})
+			} else if d <= 0 {
+				errs.add(&ValidationError{Field: "seal.share_ttl", Reason: "must be greater than zero"})
 			}
 		}
 		if _, err := c.Seal.ClusterSealTiming(); err != nil {
-			return err
+			errs.add(err)
 		}
 		if _, err := c.Seal.DrainTimeoutDuration(); err != nil {
-			return err
+			errs.add(err)
 		}
 	} else if c.Auth.IsEnabled() {
 		// Auth requires the seal subsystem (go-qrdb#548): the bootstrap
@@ -2925,52 +2856,51 @@ func (c *Config) Validate() error {
 		// exist at all when seal.enabled is false. A deployment that does
 		// not want encryption runs the seal with strategy "none" --
 		// identity passthrough, no ciphertext -- rather than omitting it.
-		return &ValidationError{Field: "seal.enabled", Reason: `auth.enabled requires seal.enabled: true (use seal.strategy: none for no encryption)`}
+		errs.add(&ValidationError{Field: "seal.enabled", Reason: `auth.enabled requires seal.enabled: true (use seal.strategy: none for no encryption)`})
 	}
 
 	// Tenant validation.
 	if strings.TrimSpace(c.Tenant.QuotaReconcileInterval) != "" {
 		d, err := parseDuration(c.Tenant.QuotaReconcileInterval)
 		if err != nil {
-			return &ValidationError{Field: "tenant.quota_reconcile_interval", Reason: "must be a valid Go duration (e.g. 5m)"}
-		}
-		if d <= 0 {
-			return &ValidationError{Field: "tenant.quota_reconcile_interval", Reason: "must be greater than zero"}
+			errs.add(&ValidationError{Field: "tenant.quota_reconcile_interval", Reason: "must be a valid Go duration (e.g. 5m)"})
+		} else if d <= 0 {
+			errs.add(&ValidationError{Field: "tenant.quota_reconcile_interval", Reason: "must be greater than zero"})
 		}
 	}
 	if _, ok := tenantIsolationPolicies[c.Tenant.IsolationPolicy]; !ok {
-		return &ValidationError{Field: "tenant.isolation_policy", Reason: `must be "strict" or "operator-access"`}
+		errs.add(&ValidationError{Field: "tenant.isolation_policy", Reason: `must be "strict" or "operator-access"`})
 	}
 
 	// Database validation.
 	seen := make(map[string]struct{}, len(c.Databases))
 	for i, db := range c.Databases {
 		if db.Name == "" {
-			return &DatabaseConfigError{Name: "", Message: "name must not be empty"}
+			errs.add(&DatabaseConfigError{Name: "", Message: "name must not be empty"})
 		}
 		if _, ok := validDatabaseBackends[db.Backend]; !ok {
-			return &DatabaseConfigError{Name: db.Name, Message: "backend must be one of: memory, file, pebble, raft, objstore"}
+			errs.add(&DatabaseConfigError{Name: db.Name, Message: "backend must be one of: memory, file, pebble, raft, objstore"})
 		}
 		if err := db.validateObjstore("databases[" + strconv.Itoa(i) + "].objstore"); err != nil {
-			return err
+			errs.add(err)
 		}
 		if db.SQL != nil {
 			if _, ok := validDatabaseConcurrencies[db.SQL.Concurrency]; !ok {
-				return &DatabaseConfigError{Name: db.Name, Message: "sql.concurrency must be one of: optimistic, pessimistic"}
+				errs.add(&DatabaseConfigError{Name: db.Name, Message: "sql.concurrency must be one of: optimistic, pessimistic"})
 			}
 		}
-		if _, dup := seen[db.Name]; dup {
-			return &DatabaseConfigError{Name: db.Name, Message: "duplicate database name"}
+		if _, dup := seen[db.Name]; dup && db.Name != "" {
+			errs.add(&DatabaseConfigError{Name: db.Name, Message: "duplicate database name"})
 		}
 		seen[db.Name] = struct{}{}
 	}
 
 	// Bootstrap validation.
 	if c.Bootstrap.NoisePort < 0 || c.Bootstrap.NoisePort > 65535 {
-		return &ValidationError{Field: "bootstrap.noise_port", Reason: "must be between 0 and 65535"}
+		errs.add(&ValidationError{Field: "bootstrap.noise_port", Reason: "must be between 0 and 65535"})
 	}
 	if c.Bootstrap.JoinTokenFile != "" && c.Bootstrap.JoinTokenEnv != "" {
-		return &ValidationError{Field: "bootstrap.join_token_file", Reason: "mutually exclusive with bootstrap.join_token_env; configure exactly one"}
+		errs.add(&ValidationError{Field: "bootstrap.join_token_file", Reason: "mutually exclusive with bootstrap.join_token_env; configure exactly one"})
 	}
 	// bootstrap.join_token_file/-env are deliberately NOT required here: a
 	// join transport configured with neither is a valid configuration,
@@ -2979,36 +2909,36 @@ func (c *Config) Validate() error {
 	// clusterenroll.BootstrapOptions.JoinToken's own doc comment and
 	// docs/clustering/architecture.md's "Approval queue" section.
 	if c.Bootstrap.JoinAddr != "" && c.Bootstrap.JoinKey == "" && c.Bootstrap.JoinP256Key == "" {
-		return &ValidationError{Field: "bootstrap.join_key", Reason: "required when bootstrap.join_addr is set (or set bootstrap.join_p256_key)"}
+		errs.add(&ValidationError{Field: "bootstrap.join_key", Reason: "required when bootstrap.join_addr is set (or set bootstrap.join_p256_key)"})
 	}
 	if c.Bootstrap.JoinKey != "" && c.Bootstrap.JoinAddr == "" {
-		return &ValidationError{Field: "bootstrap.join_addr", Reason: "required when bootstrap.join_key is set"}
+		errs.add(&ValidationError{Field: "bootstrap.join_addr", Reason: "required when bootstrap.join_key is set"})
 	}
 	if c.Bootstrap.JoinP256Key != "" && c.Bootstrap.JoinAddr == "" {
-		return &ValidationError{Field: "bootstrap.join_addr", Reason: "required when bootstrap.join_p256_key is set"}
+		errs.add(&ValidationError{Field: "bootstrap.join_addr", Reason: "required when bootstrap.join_p256_key is set"})
 	}
 	if c.Bootstrap.P256Key != "" && c.Bootstrap.NoiseAddr == "" {
-		return &ValidationError{Field: "bootstrap.noise_addr", Reason: "required when bootstrap.p256_key is set"}
+		errs.add(&ValidationError{Field: "bootstrap.noise_addr", Reason: "required when bootstrap.p256_key is set"})
 	}
 	for _, k := range []struct{ field, value string }{
 		{"bootstrap.p256_key", c.Bootstrap.P256Key},
 		{"bootstrap.join_p256_key", c.Bootstrap.JoinP256Key},
 	} {
 		if err := validateP256PublicKeyHex(k.field, k.value); err != nil {
-			return err
+			errs.add(err)
 		}
 	}
 	if c.Bootstrap.JoinHTTPURL != "" && !strings.HasPrefix(c.Bootstrap.JoinHTTPURL, "https://") {
-		return &ValidationError{Field: "bootstrap.join_http_url", Reason: "must use https://; the SPKI/Direct join transport carries the join token and the issued leaf under TLS only"}
+		errs.add(&ValidationError{Field: "bootstrap.join_http_url", Reason: "must use https://; the SPKI/Direct join transport carries the join token and the issued leaf under TLS only"})
 	}
 
 	// Cluster join (member-side CSR signing surface) validation.
 	if c.ClusterJoin.Enabled {
 		if c.ClusterJoin.ListenHost == "" {
-			return &ValidationError{Field: "cluster_join.listen_host", Reason: "required when cluster_join.enabled is true"}
+			errs.add(&ValidationError{Field: "cluster_join.listen_host", Reason: "required when cluster_join.enabled is true"})
 		}
 		if c.ClusterJoin.ListenPort < 0 || c.ClusterJoin.ListenPort > 65535 {
-			return &ValidationError{Field: "cluster_join.listen_port", Reason: "must be between 0 and 65535"}
+			errs.add(&ValidationError{Field: "cluster_join.listen_port", Reason: "must be between 0 and 65535"})
 		}
 		// The replicated join-token store this node validates presented
 		// tokens against is only reachable once the barrier is unsealed,
@@ -3020,11 +2950,11 @@ func (c *Config) Validate() error {
 		// vacuous rather than enforced. Refused at config load, not
 		// discovered at the first join attempt.
 		if !c.Seal.Enabled {
-			return &ValidationError{Field: "cluster_join.enabled", Reason: "requires seal.enabled; member-side CSR signing has no meaning without a barrier to gate Key A behind"}
+			errs.add(&ValidationError{Field: "cluster_join.enabled", Reason: "requires seal.enabled; member-side CSR signing has no meaning without a barrier to gate Key A behind"})
 		}
 	}
 
-	return nil
+	return errs.err()
 }
 
 // EmbeddingConfig configures the embedding service for vector generation.

@@ -161,17 +161,17 @@ func startDAOCluster(t *testing.T, smType string) *daoCluster {
 		args := []string{
 			"start",
 			"--config", cfgPath,
-			"--listen", fmt.Sprintf("0.0.0.0:%d", raftPorts[i]),
-			"--raft-address", fmt.Sprintf("127.0.0.1:%d", raftPorts[i]),
-			"--data-dir", dataDir,
-			"--sm", smType,
-			"--discovery", "static",
-			"--peers", peersFlag,
-			"--member-identities", memberIDs,
-			"--shard-id", "1",
-			"--replica-id", fmt.Sprintf("%d", i+1),
-			"--admin-port", fmt.Sprintf("%d", adminPorts[i]),
-			"--grpc-port", fmt.Sprintf("%d", grpcPorts[i]),
+			"--raft-listen-address", fmt.Sprintf("0.0.0.0:%d", raftPorts[i]),
+			"--raft-raft-address", fmt.Sprintf("127.0.0.1:%d", raftPorts[i]),
+			"--raft-data-dir", dataDir,
+			"--raft-sm-type", smType,
+			"--discovery-method", "static",
+			"--raft-peers", peersFlag,
+			"--raft-member-identities", memberIDs,
+			"--raft-shard-id", "1",
+			"--raft-replica-id", fmt.Sprintf("%d", i+1),
+			"--server-admin-port", fmt.Sprintf("%d", adminPorts[i]),
+			"--server-grpc-port", fmt.Sprintf("%d", grpcPorts[i]),
 		}
 		args = append(args, nodeTLS[i]...)
 

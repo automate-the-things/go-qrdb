@@ -208,7 +208,7 @@ func TestRequireGuardedBatch(t *testing.T) {
 		{name: "capable", txErr: nil},
 		{name: "follower: NotLeader is unanswerable here, not a refusal", txErr: &service.NotLeaderError{}},
 		{name: "unsupported state machine", txErr: &service.CapabilityUnsupportedError{Message: "mvcc not configured"},
-			wantErr: kvstore.ErrAtomicWriteUnsupported, wantStep: "atomic role/user creation requires an --sm state machine with transaction support"},
+			wantErr: kvstore.ErrAtomicWriteUnsupported, wantStep: "atomic role/user creation requires an --raft-sm-type state machine with transaction support"},
 		{name: "inconclusive after the leader wait", txErr: transient, wantErr: transient, wantStep: "guarded batch capability probe"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

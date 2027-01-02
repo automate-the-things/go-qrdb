@@ -47,40 +47,12 @@ func TestPlacementChanges(t *testing.T) {
 	}
 }
 
-// TestApplyConfigToFlags_ReplicaForwarding: the config section sets the
-// flags a command line did not, and a flag given wins.
-func TestApplyConfigToFlags_ReplicaForwarding(t *testing.T) {
-	off := false
-	cfg := &qrdbconfig.Config{ReplicaForwarding: qrdbconfig.ReplicaForwardingConfig{Enabled: &off, Timeout: "4s"}}
-
-	cmd, f := newStartCmdWithFlags()
-	if !f.replicaForwarding {
-		t.Fatal("replica forwarding is off by default")
-	}
-	applyConfigToFlags(cmd, f, cfg)
-	if f.replicaForwarding || f.replicaForwardingTimeout != "4s" {
-		t.Fatalf("flags = %v, %q; want the config's off and 4s", f.replicaForwarding, f.replicaForwardingTimeout)
-	}
-
-	cmd, f = newStartCmdWithFlags()
-	if err := cmd.Flags().Set("replica-forwarding", "true"); err != nil {
-		t.Fatal(err)
-	}
-	if err := cmd.Flags().Set("replica-forwarding-timeout", "2s"); err != nil {
-		t.Fatal(err)
-	}
-	applyConfigToFlags(cmd, f, cfg)
-	if !f.replicaForwarding || f.replicaForwardingTimeout != "2s" {
-		t.Fatalf("flags = %v, %q; want the command line's on and 2s", f.replicaForwarding, f.replicaForwardingTimeout)
-	}
-}
-
 // TestReplicaForwardingOption_ComposesOnARaftNode: a raft node with a
 // placement table forwards by default.
 func TestReplicaForwardingOption_ComposesOnARaftNode(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	f := &startFlags{replicaForwarding: true, replicaForwardingTimeout: "3s", raftAddress: "127.0.0.1:63099"}
+	f := &startFlags{Config: qrdbconfig.Config{ReplicaForwarding: qrdbconfig.ReplicaForwardingConfig{Enabled: qrdbconfig.BoolPtr(true), Timeout: "3s"}, Raft: qrdbconfig.RaftConfig{RaftAddress: "127.0.0.1:63099"}}}
 	opt, err := replicaForwardingOption(ctx, f, false, newForwardingPlacements(t),
 		newMockKVStore(map[string][]byte{}), &minimalAdminServicer{}, &mockMVCCKVServicer{mockKVServicer: &mockKVServicer{}},
 		&mockLeaseServicer{}, &mockWatchServicer{})
@@ -93,7 +65,7 @@ func TestReplicaForwardingOption_ComposesOnARaftNode(t *testing.T) {
 // a raft node whose services are not wired fails at the embedded client
 // rather than start a locator it cannot read through.
 func TestReplicaForwardingOption_RefusesUnwiredServices(t *testing.T) {
-	f := &startFlags{replicaForwarding: true, replicaForwardingTimeout: "3s"}
+	f := &startFlags{Config: qrdbconfig.Config{ReplicaForwarding: qrdbconfig.ReplicaForwardingConfig{Enabled: qrdbconfig.BoolPtr(true), Timeout: "3s"}}}
 	opt, err := replicaForwardingOption(context.Background(), f, false, newForwardingPlacements(t), nil, nil, nil, nil, nil)
 	if err == nil || opt != nil {
 		t.Fatalf("replicaForwardingOption = %v, %v; want the embedded client's error", opt, err)
@@ -105,13 +77,13 @@ func TestReplicaForwardingOption_RefusesUnwiredServices(t *testing.T) {
 // the config's validation error.
 func TestReplicaForwardingOption_NotComposedWhereNothingForwards(t *testing.T) {
 	ctx := context.Background()
-	on := &startFlags{replicaForwarding: true}
+	on := &startFlags{Config: qrdbconfig.Config{ReplicaForwarding: qrdbconfig.ReplicaForwardingConfig{Enabled: qrdbconfig.BoolPtr(true)}}}
 	for name, tc := range map[string]struct {
 		f          *startFlags
 		standalone bool
 		placements replicaforward.PlacementWatcher
 	}{
-		"turned off":   {f: &startFlags{}, placements: newForwardingPlacements(t)},
+		"turned off":   {f: &startFlags{Config: qrdbconfig.Config{ReplicaForwarding: qrdbconfig.ReplicaForwardingConfig{Enabled: qrdbconfig.BoolPtr(false)}}}, placements: newForwardingPlacements(t)},
 		"standalone":   {f: on, standalone: true, placements: newForwardingPlacements(t)},
 		"no placement": {f: on},
 	} {
@@ -120,7 +92,7 @@ func TestReplicaForwardingOption_NotComposedWhereNothingForwards(t *testing.T) {
 			t.Errorf("%s: replicaForwardingOption = %v, %v; want nothing", name, opt, err)
 		}
 	}
-	bad := &startFlags{replicaForwarding: true, replicaForwardingTimeout: "never"}
+	bad := &startFlags{Config: qrdbconfig.Config{ReplicaForwarding: qrdbconfig.ReplicaForwardingConfig{Enabled: qrdbconfig.BoolPtr(true), Timeout: "never"}}}
 	var ve *qrdbconfig.ValidationError
 	if _, err := replicaForwardingOption(ctx, bad, false, newForwardingPlacements(t), nil, nil, nil, nil, nil); !errors.As(err, &ve) {
 		t.Fatalf("a bad timeout = %v; want the config validation error", err)

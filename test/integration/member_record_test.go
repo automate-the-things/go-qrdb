@@ -22,7 +22,7 @@ import (
 
 // TestCluster_StaticClusterPublishesMemberRecords: every raft-mode node
 // publishes its lease-backed member record -- its Raft address and the API
-// endpoints it serves -- without --dynamic-membership. Replica forwarding
+// endpoints it serves -- without --discovery-dynamic-membership. Replica forwarding
 // resolves its targets from these records, so a default static cluster must
 // carry one per node. No node runs the dynamic-membership manager.
 //
@@ -41,7 +41,7 @@ func TestCluster_StaticClusterPublishesMemberRecords(t *testing.T) {
 			}
 			return l.Contains("member record published")
 		}) {
-			t.Fatalf("node %d never published its member record without --dynamic-membership", i+1)
+			t.Fatalf("node %d never published its member record without --discovery-dynamic-membership", i+1)
 		}
 		if l.Contains("dynamic membership manager started") {
 			t.Fatalf("node %d started the dynamic-membership manager it was not asked for", i+1)

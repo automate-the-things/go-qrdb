@@ -74,12 +74,12 @@ func TestLeaderWaitBudget_SingleNodeIsElectionsAtTransportlessTuning(t *testing.
 	assert.GreaterOrEqual(t, leaderWaitBudget(f), replacedLeaderWait)
 }
 
-// TestLeaderWaitBudget_SingleNodeJoinKeepsTheDefaultElectionRTT: --join keeps
+// TestLeaderWaitBudget_SingleNodeJoinKeepsTheDefaultElectionRTT: --raft-join keeps
 // go-quicraft's ElectionRTT on the transport-less RTT (buildShardConfig), and
 // the budget follows the configuration actually built.
 func TestLeaderWaitBudget_SingleNodeJoinKeepsTheDefaultElectionRTT(t *testing.T) {
 	f := singleNodeFlags()
-	f.join = true
+	f.Raft.Join = true
 
 	electionTimeout := time.Duration(quicraftconfig.DefaultElectionRTT*cluster.TransportlessRTTMillisecond) * time.Millisecond
 	assert.Equal(t, leaderWaitElections*electionTimeout, leaderWaitBudget(f))

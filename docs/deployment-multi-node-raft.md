@@ -254,7 +254,7 @@ persistent placement table and per-node reconciler ensure:
 2. Admit it to the Raft cluster: a join token (`qrdb admin join-token mint`)
    and an approved join request (`qrdb admin join-request approve`), or
    `qrdb admin member add`. Automatic membership is off by default
-   (`qrdbd start --dynamic-membership`). See
+   (`qrdbd start --discovery-dynamic-membership`). See
    [clustering/user.md](clustering/user.md#adding-a-node-member-side-csr-join).
 3. Subsequent database creates can place replicas on the new node.
 4. Existing databases are not automatically rebalanced; use

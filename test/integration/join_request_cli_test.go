@@ -21,7 +21,7 @@
 // whichever transport they are connected with, and the joiner's own retry
 // (modeled here the same way join_token_cli_test.go's redemption is: a
 // direct clusterenroll.JoinCSRHTTP call, the exact client-side function a
-// real joining node's --bootstrap-join-url configuration invokes) picks up
+// real joining node's --bootstrap-join-http-url configuration invokes) picks up
 // the decision on its next poll.
 package integration_test
 
@@ -55,7 +55,7 @@ type pendingJoinRequestCLIResponse struct {
 // submitTokenlessCSR submits a fresh, tokenless CSR to node's SPKI/Direct
 // join route via clusterenroll.JoinCSRHTTP, mirroring join_token_cli_test.
 // go's redeemJoinToken -- the same client-side function a real joining
-// node's --bootstrap-join-url configuration (with no
+// node's --bootstrap-join-http-url configuration (with no
 // --bootstrap-join-token-file/-env) invokes. A tokenless submission is
 // accepted into the approval queue rather than refused, so this always
 // returns *clusterenroll.JoinPendingError on the first call; its RequestID

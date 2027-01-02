@@ -74,14 +74,14 @@ func startObjstoreReclaimNode(t *testing.T, cfgPath string) *objstoreReclaimNode
 		"start",
 		"--config", cfgPath,
 		"--mode", "standalone",
-		"--data-dir", dataDir,
-		"--admin-port", strconv.Itoa(tcpPorts[0]),
-		"--grpc-port", strconv.Itoa(tcpPorts[1]),
-		"--enable-rest",
-		"--enable-grpc",
-		"--enable-quic", "--quic-port", strconv.Itoa(quicPort),
-		"--enable-mcp", "--mcp-port", strconv.Itoa(tcpPorts[2]),
-		"--enable-unix", "--unix-socket-path", unixSocket,
+		"--raft-data-dir", dataDir,
+		"--server-admin-port", strconv.Itoa(tcpPorts[0]),
+		"--server-grpc-port", strconv.Itoa(tcpPorts[1]),
+		"--protocols-rest",
+		"--protocols-grpc",
+		"--protocols-quic", "--server-quic-port", strconv.Itoa(quicPort),
+		"--protocols-mcp", "--mcp-port", strconv.Itoa(tcpPorts[2]),
+		"--protocols-unix", "--unix-socket-path", unixSocket,
 	}, ca.tlsFlags(t)...)
 	clientCert, clientKey := ca.boundAdminCert(t, t.TempDir())
 	n := &objstoreReclaimNode{

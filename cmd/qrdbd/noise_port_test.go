@@ -60,11 +60,18 @@ import (
 // is what makes forgetting it fail every time instead of one run in three.
 func reserveNoisePort(t *testing.T, f *startFlags) {
 	t.Helper()
-	port, err := netport.FreePortOn(resolveNoiseHost(f), netport.NetworkTCP)
+	f.Bootstrap.NoisePort = freeNoisePort(t, resolveNoiseHost(f))
+}
+
+// freeNoisePort returns a port that is free for the Noise listener at host,
+// for a test that gives it to the command as an argument.
+func freeNoisePort(t *testing.T, host string) int {
+	t.Helper()
+	port, err := netport.FreePortOn(host, netport.NetworkTCP)
 	if err != nil {
-		t.Fatalf("reserve a Noise port at %s: %v", resolveNoiseHost(f), err)
+		t.Fatalf("reserve a Noise port at %s: %v", host, err)
 	}
-	f.bootstrapNoisePort = port
+	return port
 }
 
 // holdDefaultNoisePort occupies clusterenroll.DefaultNoisePort on the

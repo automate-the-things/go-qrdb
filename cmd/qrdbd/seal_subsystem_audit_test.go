@@ -35,11 +35,14 @@ import (
 func TestInitSealSubsystem_BootMigrationIsAudited(t *testing.T) {
 	ctx := context.Background()
 	trail := audit.NewRingBuffer(64)
-	f := &startFlags{
-		dataDir:      t.TempDir(),
-		deploymentID: 1,
-		sealConfig:   qrdbconfig.SealConfig{Strategy: string(seal.StrategyNone), RootKeyPath: "seal-root"},
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Seal: qrdbconfig.SealConfig{Strategy: string(seal.StrategyNone), RootKeyPath: "seal-root"},
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:      t.TempDir(),
+			DeploymentID: 1,
+		},
+		Auth: qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 	sub, err := initSealSubsystem(f, ctx, trail)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = sub.Close() })

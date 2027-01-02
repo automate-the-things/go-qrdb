@@ -35,24 +35,24 @@ auth:
 
 func TestResolveStartFlags_ClusterTrustDomainDefaultsToTheClusterDefault(t *testing.T) {
 	f := resolveWithArgs(t)
-	assert.Equal(t, qrdbconfig.DefaultClusterTrustDomain, f.clusterTrustDomain)
+	assert.Equal(t, qrdbconfig.DefaultClusterTrustDomain, f.Auth.ClusterTrustDomain)
 }
 
 func TestResolveStartFlags_ClusterTrustDomainFollowsTheFlag(t *testing.T) {
-	f := resolveWithArgs(t, "--cluster-trust-domain", "flag.example.com")
-	assert.Equal(t, "flag.example.com", f.clusterTrustDomain)
+	f := resolveWithArgs(t, "--auth-cluster-trust-domain", "flag.example.com")
+	assert.Equal(t, "flag.example.com", f.Auth.ClusterTrustDomain)
 }
 
 func TestResolveStartFlags_ClusterTrustDomainFollowsTheConfig(t *testing.T) {
 	cfgPath := writeTrustDomainConfig(t, `  cluster_trust_domain: "cluster.example.com"`)
 	f := resolveWithArgs(t, "--config", cfgPath)
-	assert.Equal(t, "cluster.example.com", f.clusterTrustDomain)
+	assert.Equal(t, "cluster.example.com", f.Auth.ClusterTrustDomain)
 }
 
 func TestResolveStartFlags_ClusterFlagOverridesTheConfig(t *testing.T) {
 	cfgPath := writeTrustDomainConfig(t, `  cluster_trust_domain: "cluster.example.com"`)
-	f := resolveWithArgs(t, "--config", cfgPath, "--cluster-trust-domain", "flag.example.com")
-	assert.Equal(t, "flag.example.com", f.clusterTrustDomain)
+	f := resolveWithArgs(t, "--config", cfgPath, "--auth-cluster-trust-domain", "flag.example.com")
+	assert.Equal(t, "flag.example.com", f.Auth.ClusterTrustDomain)
 }
 
 // auth.spiffe_trust_domain was folded into auth.cluster_trust_domain and
@@ -69,7 +69,7 @@ func TestResolveStartFlags_SPIFFETrustDomainKeyIsRefused(t *testing.T) {
 
 func TestResolveStartFlags_UnusableClusterFlagIsRefused(t *testing.T) {
 	cmd, f := newStartCmdWithFlags()
-	require.NoError(t, cmd.ParseFlags([]string{"--cluster-trust-domain", "bad/domain"}))
+	require.NoError(t, cmd.ParseFlags([]string{"--auth-cluster-trust-domain", "bad/domain"}))
 	err := resolveStartFlags(cmd, f)
 	var ve *qrdbconfig.ValidationError
 	require.True(t, errors.As(err, &ve), "resolveStartFlags = %v, want a ValidationError", err)

@@ -21,24 +21,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 )
-
-// bootSealSubsystem opens the seal subsystem on dir under strategy, the way
-// each qrdbd start does, and closes it when the test ends.
-func bootSealSubsystem(t *testing.T, dir, strategy string) *sealSubsystem {
-	t.Helper()
-	f := &startFlags{
-		dataDir:      dir,
-		deploymentID: 1,
-		sealConfig:   qrdbconfig.SealConfig{Strategy: strategy, RootKeyPath: "seal-root"},
-	}
-	sub, err := initSealSubsystem(f, context.Background(), nil)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = sub.Close() })
-	return sub
-}
 
 // TestInitSealSubsystem_NoneBarrierUnsealsItselfOnRestart proves the
 // contract in docs/seal/README.md and docs/cluster-verification: a node whose

@@ -67,7 +67,7 @@ func TestBackupDestination_CLI_PerProtocol(t *testing.T) {
 
 // TestBackupDestination_CLI_DisasterRecovery is the disaster-recovery
 // sequence of TestBackupRestore_CLI_DisasterRecovery with the repository
-// named by backup.destination: back up, wipe --data-dir, boot with
+// named by backup.destination: back up, wipe --raft-data-dir, boot with
 // --restore-backup-id against the same destination, read the seed back.
 func TestBackupDestination_CLI_DisasterRecovery(t *testing.T) {
 	bin := buildBinary(t)
@@ -123,7 +123,7 @@ func TestBackupDestination_CLI_ConflictRefusesBoot(t *testing.T) {
 	// #nosec G204 -- bin is the test-built qrdbd binary.
 	cmd := exec.CommandContext(ctx, bin, "start",
 		"--config", cfgPath,
-		"--data-dir", t.TempDir(),
+		"--raft-data-dir", t.TempDir(),
 		"--backup-dir", t.TempDir(),
 	)
 	outBytes, err := cmd.CombinedOutput()

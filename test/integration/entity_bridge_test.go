@@ -32,7 +32,7 @@ import (
 )
 
 // bridgeDatabase is the SQL database name the entity bridge tests connect to
-// (matches the --sql-database "qrdb" flag passed by startSingleNodeSQL,
+// (matches the --sql-default-database "qrdb" flag passed by startSingleNodeSQL,
 // and the "qrdb" dbname used in the MySQL/PgSQL DSNs built by waitForMySQL /
 // waitForPgSQL). REST KV requests must target the same database via the
 // X-QRDB-Database header so both paths key into the identical composite

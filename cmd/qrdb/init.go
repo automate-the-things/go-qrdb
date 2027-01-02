@@ -28,7 +28,6 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	"github.com/spf13/viper"
 
 	"github.com/jeremyhahn/go-qrdb/sdk/go/secure"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -118,7 +117,7 @@ rejected when --barrier-strategy is "none". A fresh node's system barrier
 cannot be brought up any other way: ` + "`barrier init`" + ` refuses it and
 names this command instead.
 
-Canonical environment variables (Viper-bound):
+Environment variables, each overridden by its flag:
   QRDB_BARRIER_STRATEGY    equivalent to --barrier-strategy
   QRDB_PASSPHRASE          equivalent to --passphrase
   QRDB_SHARES              equivalent to --shares
@@ -239,31 +238,24 @@ func registerInitFlags(cmd *cobra.Command, f *initFlags) {
 		"Path to PEM-encoded intermediates for --so-cert. Only used with --so-cert.")
 }
 
-// resolveAndValidateInitFlags resolves env-var fallbacks via viper and
-// validates strategy-specific flag combinations. envPrefix selects the
-// per-binary env var namespace (QRDB, XKMS, QUICBAAS, PLATFORMCTL).
+// resolveAndValidateInitFlags gives each ceremony input that no flag set the
+// value of its environment variable, QRDB_BARRIER_STRATEGY for
+// --barrier-strategy, and validates the flag combinations. The inputs belong
+// to one run of the command and are no configuration keys. envPrefix selects
+// the per-binary env var namespace (QRDB, XKMS, QUICBAAS, PLATFORMCTL).
 func resolveAndValidateInitFlags(cmd *cobra.Command, f *initFlags, envPrefix string) error {
-	v := viper.New()
-	v.SetEnvPrefix(envPrefix)
-	v.AutomaticEnv()
-
-	bindings := map[string]string{
-		"barrier-strategy": "BARRIER_STRATEGY",
-		"passphrase":       "PASSPHRASE",
-		"shares":           "SHARES",
-		"threshold":        "THRESHOLD",
-		"hostname":         "HOSTNAME",
-		"sans":             "SANS",
-		"so-username":      "SO_USERNAME",
-	}
-	for flagName, envKey := range bindings {
-		_ = v.BindEnv(flagName, envPrefix+"_"+envKey)
-		if !cmd.Flags().Changed(flagName) {
-			if val := v.GetString(flagName); val != "" {
-				if err := cmd.Flags().Set(flagName, val); err != nil {
-					return &InvalidArgError{Arg: flagName, Reason: err.Error()}
-				}
-			}
+	for _, name := range []string{
+		"barrier-strategy", "passphrase", "shares", "threshold", "hostname", "sans", "so-username",
+	} {
+		if cmd.Flags().Changed(name) {
+			continue
+		}
+		val := os.Getenv(envPrefix + "_" + strings.ToUpper(strings.ReplaceAll(name, "-", "_")))
+		if val == "" {
+			continue
+		}
+		if err := cmd.Flags().Set(name, val); err != nil {
+			return &InvalidArgError{Arg: name, Reason: err.Error()}
 		}
 	}
 

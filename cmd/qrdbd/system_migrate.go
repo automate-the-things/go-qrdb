@@ -52,7 +52,7 @@ type systemMigrationRequest struct {
 // type only ever receives ScopeSystem.
 type daemonSystemMigrator struct {
 	ch chan *systemMigrationRequest
-	// sealEnabled mirrors f.sealConfig.Enabled at construction time. This
+	// sealEnabled mirrors f.Seal.Enabled at construction time. This
 	// migrator is wired into gRPC/Unix unconditionally in clustered mode
 	// (server.WithEncryptionMigrator does not itself gate on seal state, unlike
 	// REST's barrierOn-gated route), so a seal-disabled daemon has no seal
@@ -80,7 +80,7 @@ type daemonSystemMigrator struct {
 }
 
 // newDaemonSystemMigrator constructs the daemon system migrator over the boot
-// loop's request channel. sealEnabled is f.sealConfig.Enabled: when false,
+// loop's request channel. sealEnabled is f.Seal.Enabled: when false,
 // EnableEncryption is rejected before enqueueing, since there is no seal
 // subsystem for the boot loop to migrate.
 func newDaemonSystemMigrator(ch chan *systemMigrationRequest, sealEnabled bool) *daemonSystemMigrator {
@@ -94,7 +94,7 @@ func newDaemonSystemMigrator(ch chan *systemMigrationRequest, sealEnabled bool) 
 // a fast unit test instead of surfacing only as the go-qrdb#550 panic under
 // gRPC/Unix load on a live seal-disabled daemon.
 func buildSysMigrator(f *startFlags, ch chan *systemMigrationRequest) *daemonSystemMigrator {
-	return newDaemonSystemMigrator(ch, f.sealConfig.Enabled)
+	return newDaemonSystemMigrator(ch, f.Seal.Enabled)
 }
 
 // Compile-time check.
@@ -217,7 +217,7 @@ func handleSystemMigration(
 	// TLS trust resolution and revocation check behind every authenticated
 	// request -- stalled until they elect one themselves.
 	if host != nil {
-		if herr := handOffLeadership(context.Background(), host, shard.ShardKV, f.replicaID); herr != nil {
+		if herr := handOffLeadership(context.Background(), host, shard.ShardKV, f.Raft.ReplicaID); herr != nil {
 			slog.Warn("system shard leadership handoff before migration failed; closing anyway",
 				slog.Any("error", herr))
 		}
@@ -266,8 +266,8 @@ func handleSystemMigration(
 	// The stores wrapped by the system barrier OUTSIDE the Raft WAL. Every one
 	// must be re-encrypted or the keyed re-init fails to open it ("decryption
 	// failed").
-	stores := systemMigrationStores(f.dataDir, f.smType, f.smStorage)
-	walDir := filepath.Join(f.dataDir, "wal")
+	stores := systemMigrationStores(f.Raft.DataDir, f.Raft.SMType, f.Raft.SMStorage)
+	walDir := filepath.Join(f.Raft.DataDir, "wal")
 
 	rerr := recodeSystemBarrier(context.Background(), sealSub.SealBarrier, stores, walDir, req.opts, func() error { return sealSub.SealStoreRetirer.Retire(context.Background()) })
 	// The recycle has consumed the unlock credential; destroy the credential the
@@ -289,10 +289,10 @@ func handleSystemMigration(
 }
 
 // existingDirs returns the subset of the given paths that exist as directories.
-// selfStoredSMTypes are the --sm types that keep their state in a Pebble
+// selfStoredSMTypes are the --raft-sm-type types that keep their state in a Pebble
 // store of their own inside the host's snapshot directory for the shard. Every
 // other type is either in memory or storage-generic, keeping its state under
-// <data-dir>/sm in the --sm-storage backend.
+// <data-dir>/sm in the --raft-sm-storage backend.
 var selfStoredSMTypes = map[string]bool{
 	"pebble": true,
 	"mvcc":   true,
@@ -304,7 +304,7 @@ var selfStoredSMTypes = map[string]bool{
 // stores under <data-dir>/sm, plus the vector store, which
 // lifecycle.BuildServices opens through the same atrest Encryptor. Only
 // directories that exist are named: vector is absent when the qrdb_vector
-// build tag is off or no vector was ever written, and --sm-storage memory
+// build tag is off or no vector was ever written, and --raft-sm-storage memory
 // writes nothing. Any other snapshot directory is not a store; its snapshot
 // data files are re-encrypted with the WAL.
 func systemMigrationStores(dataDir, smType, smStorage string) service.MigrationStores {

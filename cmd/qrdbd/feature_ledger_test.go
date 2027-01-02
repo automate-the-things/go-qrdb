@@ -23,6 +23,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 )
 
@@ -34,26 +35,31 @@ import (
 // a node that saw only features this binary implements starts.
 func TestInitializeNode_RefusesALedgerFeatureBeforeAnyShardStarts(t *testing.T) {
 	const future feature.Feature = "feature-from-a-later-release"
-	f := &startFlags{
-		smType:          "memory",
-		discoveryMethod: "static",
-		peers:           []string{"1=127.0.0.1:63912", "2=127.0.0.2:63002"},
-		dataDir:         t.TempDir(),
-		listen:          "127.0.0.1:63912",
-		raftAddress:     "127.0.0.1:63912",
-		shardID:         1,
-		replicaID:       1,
-		deploymentID:    1,
-		logFormat:       "text",
-		logLevel:        "error",
-		host:            testBindHost,
-	}
-	require.NoError(t, featuregate.RecordCommitted(f.dataDir, featuregate.Supported()[0], future))
+	f := &startFlags{Config: qrdbconfig.Config{
+		Raft: qrdbconfig.RaftConfig{
+			SMType:        "memory",
+			Peers:         "1=127.0.0.1:63912,2=127.0.0.2:63002",
+			DataDir:       t.TempDir(),
+			ListenAddress: "127.0.0.1:63912",
+			RaftAddress:   "127.0.0.1:63912",
+			ShardID:       1,
+			ReplicaID:     1,
+			DeploymentID:  1,
+		},
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		Logging: qrdbconfig.LoggingConfig{
+			Format: "text",
+			Level:  "error",
+		},
+		Server: qrdbconfig.ServerConfig{Host: testBindHost},
+		Auth:   qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
+	require.NoError(t, featuregate.RecordCommitted(f.Raft.DataDir, featuregate.Supported()[0], future))
 
 	_, err := initializeNode(context.Background(), f, nil, nil, audit.FailClosed)
 	var refused *featuregate.UnsupportedFeatureError
 	require.ErrorAs(t, err, &refused)
 	require.Equal(t, future, refused.Feature)
-	_, statErr := os.Stat(filepath.Join(f.dataDir, "wal"))
+	_, statErr := os.Stat(filepath.Join(f.Raft.DataDir, "wal"))
 	require.ErrorIs(t, statErr, os.ErrNotExist, "the WAL was opened before the refusal")
 }

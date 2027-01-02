@@ -222,13 +222,13 @@ func startCluster(dir string) (*cluster, error) {
 		nodeDataDir := filepath.Join(dir, fmt.Sprintf("node%d", i+1))
 		raftAddr := fmt.Sprintf("127.0.0.1:%d", raftPorts[i])
 		args := []string{"start",
-			"--discovery", "static", "--peers", peers,
-			"--member-identities", memberIdentities,
-			"--replica-id", strconv.Itoa(i + 1),
-			"--listen", fmt.Sprintf("0.0.0.0:%d", raftPorts[i]), "--raft-address", raftAddr,
-			"--admin-port", strconv.Itoa(adminPorts[i]), "--grpc-port", strconv.Itoa(grpcPorts[i]),
-			"--data-dir", nodeDataDir, "--sm", "pebble",
-			"--auth-enabled=false", "--log-level", "warn",
+			"--discovery-method", "static", "--raft-peers", peers,
+			"--raft-member-identities", memberIdentities,
+			"--raft-replica-id", strconv.Itoa(i + 1),
+			"--raft-listen-address", fmt.Sprintf("0.0.0.0:%d", raftPorts[i]), "--raft-raft-address", raftAddr,
+			"--server-admin-port", strconv.Itoa(adminPorts[i]), "--server-grpc-port", strconv.Itoa(grpcPorts[i]),
+			"--raft-data-dir", nodeDataDir, "--raft-sm-type", "pebble",
+			"--auth-enabled=false", "--logging-level", "warn",
 		}
 		args = append(args, ca.TLSFlags(nodeCerts[i])...)
 		// #nosec G204 -- binary is this run's own build output; args are this

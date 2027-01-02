@@ -91,7 +91,7 @@ type clusterCAAnchorNode struct {
 // nodeIdentityAndPin reads a node's own leaf certificate off disk and
 // derives both its Raft member identity (cluster.MemberIdentityFromPEM) and
 // its SPKI pin (spkipin.ComputeSPKIPin) -- everything a peer needs to name
-// it as an anchor (--member-identities) or a trust-anchor/join target
+// it as an anchor (--raft-member-identities) or a trust-anchor/join target
 // (--bootstrap-spki-pin), without going through that node's admin API at
 // all: the certificate is written to disk during clusterenroll.Resolve/
 // Join, before the Raft host -- and so before the admin listener -- exists.
@@ -133,7 +133,7 @@ func writeTokenFile(t *testing.T, token string) string {
 // RawSubjectPublicKeyInfo, the DER encoding of the public key alone, which
 // x509.MarshalPKIXPublicKey reproduces byte-for-byte without needing a
 // certificate to exist yet. This is what lets the identity be computed --
-// and handed to a FOUNDING peer's --member-identities -- before the leaf
+// and handed to a FOUNDING peer's --raft-member-identities -- before the leaf
 // that will actually carry it has been signed by anyone.
 func generateNodeKeypairAndIdentity(t *testing.T) (key *ecdsa.PrivateKey, keyPEM []byte, identity string) {
 	t.Helper()
@@ -674,7 +674,7 @@ func waitForKVValueHTTP(t *testing.T, client *http.Client, adminPort int, key, w
 // self-issued founder: no --tls-* and no --bootstrap-* flags, so
 // clusterenroll.Resolve's path 5 generates the self-issued cluster CA
 // (Key A) and this node's own leaf. peers/memberIDs name BOTH founders
-// (node 1 and node 2) up front -- a 2-member --peers list is what keeps
+// (node 1 and node 2) up front -- a 2-member --raft-peers list is what keeps
 // cluster.IsSingleNode false and so keeps cmd/qrdbd from building this
 // host quicraft.WithoutTransport(), the single-node optimization that
 // would otherwise make it permanently unable to accept a second Raft
@@ -716,19 +716,19 @@ func startFoundingSelfIssuedCANode(t *testing.T, bin string, raftPort, adminPort
 	args := []string{
 		"start",
 		"--config", cfgPath,
-		"--listen", fmt.Sprintf("0.0.0.0:%d", raftPort),
-		"--raft-address", raftAddr,
-		"--data-dir", dataDir,
-		"--sm", "mvcc",
-		"--discovery", "static",
-		"--peers", peers,
-		"--member-identities", memberIDs,
-		"--shard-id", "1",
-		"--replica-id", "1",
-		"--admin-port", fmt.Sprintf("%d", adminPort),
-		"--grpc-port", fmt.Sprintf("%d", grpcPort),
+		"--raft-listen-address", fmt.Sprintf("0.0.0.0:%d", raftPort),
+		"--raft-raft-address", raftAddr,
+		"--raft-data-dir", dataDir,
+		"--raft-sm-type", "mvcc",
+		"--discovery-method", "static",
+		"--raft-peers", peers,
+		"--raft-member-identities", memberIDs,
+		"--raft-shard-id", "1",
+		"--raft-replica-id", "1",
+		"--server-admin-port", fmt.Sprintf("%d", adminPort),
+		"--server-grpc-port", fmt.Sprintf("%d", grpcPort),
 		"--auth-enabled=false",
-		"--enable-rest",
+		"--protocols-rest",
 		"--cluster-join-enabled",
 		"--bootstrap-noise-port", fmt.Sprintf("%d", noisePort),
 		"--bootstrap-noise-host", "127.0.0.1",
@@ -791,19 +791,19 @@ func startSecondFounderExplicitTLS(t *testing.T, bin string, raftPort, adminPort
 	args := []string{
 		"start",
 		"--config", cfgPath,
-		"--listen", fmt.Sprintf("0.0.0.0:%d", raftPort),
-		"--raft-address", raftAddr,
-		"--data-dir", dataDir,
-		"--sm", "mvcc",
-		"--discovery", "static",
-		"--peers", peers,
-		"--member-identities", memberIDs,
-		"--shard-id", "1",
-		"--replica-id", "2",
-		"--admin-port", fmt.Sprintf("%d", adminPort),
-		"--grpc-port", fmt.Sprintf("%d", grpcPort),
+		"--raft-listen-address", fmt.Sprintf("0.0.0.0:%d", raftPort),
+		"--raft-raft-address", raftAddr,
+		"--raft-data-dir", dataDir,
+		"--raft-sm-type", "mvcc",
+		"--discovery-method", "static",
+		"--raft-peers", peers,
+		"--raft-member-identities", memberIDs,
+		"--raft-shard-id", "1",
+		"--raft-replica-id", "2",
+		"--server-admin-port", fmt.Sprintf("%d", adminPort),
+		"--server-grpc-port", fmt.Sprintf("%d", grpcPort),
 		"--auth-enabled=false",
-		"--enable-rest",
+		"--protocols-rest",
 		"--tls-ca-file", caCertPath,
 		"--tls-cert-file", certPath,
 		"--tls-key-file", keyPath,
@@ -831,7 +831,7 @@ func startSecondFounderExplicitTLS(t *testing.T, bin string, raftPort, adminPort
 // fetches the cluster's trust anchor and a signed leaf through anchor (its
 // own self-issued cluster CA), then attaches to shard 1 as a Raft joiner
 // anchored on the members named in memberIDs. The caller still has to admit
-// it with addMemberHTTP before it can serve: --join only tells go-quicraft
+// it with addMemberHTTP before it can serve: --raft-join only tells go-quicraft
 // this is not a founding call.
 func startJoiningSelfIssuedCANode(
 	t *testing.T,
@@ -857,27 +857,27 @@ func startJoiningSelfIssuedCANode(
 		transport = []string{
 			"--bootstrap-spki-pin", anchor.spkiPin,
 			"--bootstrap-addr", fmt.Sprintf("127.0.0.1:%d", anchor.adminPort),
-			"--bootstrap-join-url", fmt.Sprintf("https://127.0.0.1:%d", anchor.adminPort),
+			"--bootstrap-join-http-url", fmt.Sprintf("https://127.0.0.1:%d", anchor.adminPort),
 		}
 	}
 
 	args := []string{
 		"start",
 		"--config", cfgPath,
-		"--listen", fmt.Sprintf("0.0.0.0:%d", raftPort),
-		"--raft-address", raftAddr,
-		"--data-dir", dataDir,
-		"--sm", "mvcc",
-		"--discovery", "static",
-		"--peers", peers,
-		"--member-identities", memberIDs,
-		"--join",
-		"--shard-id", "1",
-		"--replica-id", fmt.Sprintf("%d", replicaID),
-		"--admin-port", fmt.Sprintf("%d", adminPort),
-		"--grpc-port", fmt.Sprintf("%d", grpcPort),
+		"--raft-listen-address", fmt.Sprintf("0.0.0.0:%d", raftPort),
+		"--raft-raft-address", raftAddr,
+		"--raft-data-dir", dataDir,
+		"--raft-sm-type", "mvcc",
+		"--discovery-method", "static",
+		"--raft-peers", peers,
+		"--raft-member-identities", memberIDs,
+		"--raft-join",
+		"--raft-shard-id", "1",
+		"--raft-replica-id", fmt.Sprintf("%d", replicaID),
+		"--server-admin-port", fmt.Sprintf("%d", adminPort),
+		"--server-grpc-port", fmt.Sprintf("%d", grpcPort),
 		"--auth-enabled=false",
-		"--enable-rest",
+		"--protocols-rest",
 		"--cluster-join-enabled",
 		"--bootstrap-noise-port", fmt.Sprintf("%d", noisePort),
 		"--bootstrap-noise-host", "127.0.0.1",

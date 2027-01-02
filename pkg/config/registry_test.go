@@ -54,7 +54,7 @@ func TestRegistry_ConfigTagsEveryKey(t *testing.T) {
 	}
 }
 
-// schemaLeaves returns every key validateKnownFields accepts under t: the
+// schemaLeaves returns every key unknownFields accepts under t: the
 // fields it resolves names against, down to where it stops at a scalar, a map
 // or a list.
 func schemaLeaves(t reflect.Type, path string) []string {
@@ -84,18 +84,17 @@ func nestedYAML(t *testing.T, name string) []byte {
 	return data
 }
 
-// TestRegistry_AgreesWithValidateKnownFields: the registry holds exactly the
+// TestRegistry_AgreesWithUnknownFields: the registry holds exactly the
 // keys a configuration file may name.
-func TestRegistry_AgreesWithValidateKnownFields(t *testing.T) {
+func TestRegistry_AgreesWithUnknownFields(t *testing.T) {
 	var got []string
 	for _, key := range configRegistry(t) {
 		got = append(got, key.name)
-		if err := validateKnownFields("test.yaml", nestedYAML(t, key.name)); err != nil {
-			t.Errorf("registry key %s is refused in a file: %v", key.name, err)
+		if refused, err := unknownFields("test.yaml", nestedYAML(t, key.name)); err != nil || len(refused) > 0 {
+			t.Errorf("registry key %s is refused in a file: %v %v", key.name, refused, err)
 		}
-		var unknown *UnknownFieldError
-		if err := validateKnownFields("test.yaml", nestedYAML(t, key.name+"_x")); !errors.As(err, &unknown) {
-			t.Errorf("%s_x is no registry key but a file may name it: %v", key.name, err)
+		if refused, err := unknownFields("test.yaml", nestedYAML(t, key.name+"_x")); err != nil || len(refused) != 1 {
+			t.Errorf("%s_x is no registry key but a file may name it: %v %v", key.name, refused, err)
 		}
 	}
 	want := schemaLeaves(reflect.TypeOf(Config{}), "")

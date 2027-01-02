@@ -442,7 +442,7 @@ Found and fixed while getting the **wire** targets to run at all:
 
 1. **The PostgreSQL wire server ignored the client's database.**
    `pkg/sql/pgsql`'s `buildSQLContext` set the session's current database to
-   the server-wide `--sql-database` default on every statement, discarding the
+   the server-wide `--sql-default-database` default on every statement, discarding the
    `database` parameter the client sent in its PostgreSQL startup message. A
    client connecting with `dbname=gorm` was served the default instead, so
    every statement failed with `service: database not found: qrdb (tenant:

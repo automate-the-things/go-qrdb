@@ -14,20 +14,20 @@ Representative flags:
 
 ```bash
 qrdbd start \
-  --admin-port 63002 \
-  --grpc-port 63003 \
-  --enable-quic --quic-port 63004 \
+  --server-admin-port 63002 \
+  --server-grpc-port 63003 \
+  --protocols-quic --server-quic-port 63004 \
   --unix-socket-path /var/run/qrdbd/qrdbd.sock \
-  --enable-mcp --mcp-port 63005 --mcp-endpoint /mcp \
-  --enable-mysql --mysql-port 3306 \
-  --enable-pgsql --pgsql-port 5432
+  --protocols-mcp --mcp-port 63005 --mcp-endpoint /mcp \
+  --protocols-mysql --server-mysql-port 3306 \
+  --protocols-postgresql --server-pgsql-port 5432
 ```
 
 The per-database etcd listener is configured on the database, not here — see
 [../etcd-compatibility/cli.md](../etcd-compatibility/cli.md).
 
-gRPC-Web has no flag: it is the `server.grpc_web` block of the configuration
-file `qrdbd start --config` reads, served on the REST listener under
+gRPC-Web is the `server.grpc_web` block of the configuration, whose keys have
+the flags `--server-grpc-web-…` of `qrdbd start`. It is served on the REST listener under
 `/grpc-web/` — see [user.md](user.md#calling-from-a-browser--grpc-web). It is a
 browser transport; `qrdb` never uses it, so it is not a `--transport` value.
 

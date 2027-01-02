@@ -841,9 +841,14 @@ test-fips-touched:
 	if [ -n "$$sdk" ]; then echo "cd $(SDK_DIR) && $(GOTEST) $(TAG_FLAG) $$sdk"; (cd $(SDK_DIR) && $(GOTEST) $(TAG_FLAG) $$sdk) || rc=$$?; fi; \
 	exit $$rc
 
+# Unit tests of the kvcompare report writer, a separate module; test-clusterproof's job runs them.
+.PHONY: test-kvcompare
+test-kvcompare:
+	cd test/performance/cmd/kvcompare && $(GOTEST) ./...
+
 # Unit tests of the cluster proof harness, a separate module under the clusterproof tag.
 .PHONY: test-clusterproof
-test-clusterproof:
+test-clusterproof: test-kvcompare
 	cd test/clusterproof && $(GOTEST) -tags "$(MIN_TAGS),clusterproof" ./...
 
 # Unit tests of the synthetic N+1 release behind the test-only qrdb_upgrade_probe tag (docs/rolling-upgrades/engineering.md).
@@ -3141,31 +3146,31 @@ dev-cluster: build-server
 	@echo "==> Starting 3-node dev cluster..."
 	@mkdir -p $(DEV_CLUSTER_DATA)
 	@./bin/qrdbd start \
-		--discovery static \
-		--peers "1=127.0.0.1:63001,2=127.0.0.1:63011,3=127.0.0.1:63021" \
-		--replica-id 1 --shard-id 1 \
-		--listen 0.0.0.0:63001 --raft-address 127.0.0.1:63001 \
-		--admin-port 63002 --grpc-port 63003 \
-		--data-dir $(DEV_CLUSTER_DATA)/1 \
-		--log-level info &
+		--discovery-method static \
+		--raft-peers "1=127.0.0.1:63001,2=127.0.0.1:63011,3=127.0.0.1:63021" \
+		--raft-replica-id 1 --raft-shard-id 1 \
+		--raft-listen-address 0.0.0.0:63001 --raft-raft-address 127.0.0.1:63001 \
+		--server-admin-port 63002 --server-grpc-port 63003 \
+		--raft-data-dir $(DEV_CLUSTER_DATA)/1 \
+		--logging-level info &
 	@sleep 1
 	@./bin/qrdbd start \
-		--discovery static \
-		--peers "1=127.0.0.1:63001,2=127.0.0.1:63011,3=127.0.0.1:63021" \
-		--replica-id 2 --shard-id 1 \
-		--listen 0.0.0.0:63011 --raft-address 127.0.0.1:63011 \
-		--admin-port 63012 --grpc-port 63013 \
-		--data-dir $(DEV_CLUSTER_DATA)/2 \
-		--log-level info &
+		--discovery-method static \
+		--raft-peers "1=127.0.0.1:63001,2=127.0.0.1:63011,3=127.0.0.1:63021" \
+		--raft-replica-id 2 --raft-shard-id 1 \
+		--raft-listen-address 0.0.0.0:63011 --raft-raft-address 127.0.0.1:63011 \
+		--server-admin-port 63012 --server-grpc-port 63013 \
+		--raft-data-dir $(DEV_CLUSTER_DATA)/2 \
+		--logging-level info &
 	@sleep 1
 	@./bin/qrdbd start \
-		--discovery static \
-		--peers "1=127.0.0.1:63001,2=127.0.0.1:63011,3=127.0.0.1:63021" \
-		--replica-id 3 --shard-id 1 \
-		--listen 0.0.0.0:63021 --raft-address 127.0.0.1:63021 \
-		--admin-port 63022 --grpc-port 63023 \
-		--data-dir $(DEV_CLUSTER_DATA)/3 \
-		--log-level info &
+		--discovery-method static \
+		--raft-peers "1=127.0.0.1:63001,2=127.0.0.1:63011,3=127.0.0.1:63021" \
+		--raft-replica-id 3 --raft-shard-id 1 \
+		--raft-listen-address 0.0.0.0:63021 --raft-raft-address 127.0.0.1:63021 \
+		--server-admin-port 63022 --server-grpc-port 63023 \
+		--raft-data-dir $(DEV_CLUSTER_DATA)/3 \
+		--logging-level info &
 	@echo "Dev cluster started (PIDs: $$(pgrep -f 'qrdbd start' | tr '\n' ' '))"
 	@echo "  Node 1: admin=:63002 grpc=:63003 raft=:63001"
 	@echo "  Node 2: admin=:63012 grpc=:63013 raft=:63011"

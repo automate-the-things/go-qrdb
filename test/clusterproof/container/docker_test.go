@@ -155,10 +155,10 @@ func TestStartHostNetwork(t *testing.T) {
 	for _, want := range []string{
 		"docker run -d --name clusterproof-n2 --network host --cap-add IPC_LOCK --ulimit memlock=-1:-1",
 		"-v /srv/n2/tls:/etc/qrdb/tls:ro -v /srv/n2/data:/var/lib/qrdb qrdbd:test start --config /etc/qrdb/qrdb.yaml",
-		"--raft-address 10.0.0.2:63001 --data-dir /var/lib/qrdb --discovery static",
-		"--peers 1=10.0.0.1:63001,2=10.0.0.2:63001,3=10.0.0.3:63001",
-		"--member-identities 1=" + testIdentity + ",2=" + testIdentity + ",3=" + testIdentity,
-		"--replica-id 2 --enable-quic",
+		"--raft-raft-address 10.0.0.2:63001 --raft-data-dir /var/lib/qrdb --discovery-method static",
+		"--raft-peers 1=10.0.0.1:63001,2=10.0.0.2:63001,3=10.0.0.3:63001",
+		"--raft-member-identities 1=" + testIdentity + ",2=" + testIdentity + ",3=" + testIdentity,
+		"--raft-replica-id 2 --protocols-quic",
 		"--tls-key-file /etc/qrdb/tls/node-key.pem",
 	} {
 		if !strings.Contains(got, want) {
@@ -195,7 +195,7 @@ func TestStartPinsLeaseReads(t *testing.T) {
 		t.Fatalf("%d runs, want %d", len(r.runs), len(inv.Nodes))
 	}
 	for i, run := range r.runs {
-		for _, want := range []string{"--lease-read=true", "--check-quorum=true"} {
+		for _, want := range []string{"--raft-lease-read=true", "--raft-check-quorum=true"} {
 			if !slices.Contains(run, want) {
 				t.Errorf("node %d start argv lacks %q:\n%s", i+1, want, strings.Join(run, " "))
 			}

@@ -25,6 +25,7 @@ import (
 	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/clustertls"
+	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 )
 
 // TestPeerTransport_TrustsClusterCAOnly_KeyBLeafRefused closes the "separate
@@ -58,12 +59,15 @@ func TestPeerTransport_TrustsClusterCAOnly_KeyBLeafRefused(t *testing.T) {
 		Cert:   bundle.CertPEM,
 		Key:    bundle.KeyPEM,
 	}
-	f := &startFlags{
-		dataDir:      t.TempDir(),
-		raftAddress:  "127.0.0.1:0",
-		listen:       "127.0.0.1:0",
-		deploymentID: 1,
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Raft: qrdbconfig.RaftConfig{
+			DataDir:       t.TempDir(),
+			RaftAddress:   "127.0.0.1:0",
+			ListenAddress: "127.0.0.1:0",
+			DeploymentID:  1,
+		},
+		Auth: qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 	hostCfg := buildHostConfig(f, mtlsCfg)
 	got := hostCfg.TransportConfig.MTLSConfig
 	if got == nil {

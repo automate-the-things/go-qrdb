@@ -88,7 +88,7 @@ func TestTLSBundleFromMaterial_RefusesBrokenMaterial(t *testing.T) {
 // file that cannot be read fails the enrolment options instead of joining
 // with an empty token.
 func TestFlagsToEnrollOptions_JoinTokenUnreadable(t *testing.T) {
-	f := &startFlags{bootstrapJoinTokenFile: filepath.Join(t.TempDir(), "absent-token")}
+	f := &startFlags{Config: qrdbconfig.Config{Bootstrap: qrdbconfig.BootstrapConfig{JoinTokenFile: filepath.Join(t.TempDir(), "absent-token")}}}
 	opts, err := flagsToEnrollOptions(f)
 	require.Error(t, err)
 	assert.Nil(t, opts)
@@ -105,12 +105,15 @@ func TestResolveTLS_JoinTokenSourceRefused(t *testing.T) {
 			if cached {
 				writeTLSFixtures(t, dir)
 			}
-			f := &startFlags{
-				dataDir:                dir,
-				host:                   testBindHost,
-				bootstrapJoinTokenFile: filepath.Join(dir, "join-token"),
-				bootstrapJoinTokenEnv:  "QRDB_TEST_JOIN_TOKEN",
-			}
+			f := &startFlags{Config: qrdbconfig.Config{
+				Raft:   qrdbconfig.RaftConfig{DataDir: dir},
+				Server: qrdbconfig.ServerConfig{Host: testBindHost},
+				Bootstrap: qrdbconfig.BootstrapConfig{
+					JoinTokenFile: filepath.Join(dir, "join-token"),
+					JoinTokenEnv:  "QRDB_TEST_JOIN_TOKEN",
+				},
+				Auth: qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+			}}
 			bundle, servers, err := resolveTLS(f, testLogger())
 			var conflict *qrdbconfig.JoinTokenSourceConflictError
 			require.ErrorAs(t, err, &conflict)
@@ -250,11 +253,11 @@ func TestCoordinateMigrations_LeavesRecordsItCannotReap(t *testing.T) {
 // member-side join URL that is not HTTPS before it starts anything.
 func TestStartRunE_RefusesJoinURLWithoutTLS(t *testing.T) {
 	_, err := executeStart(t,
-		"--data-dir", t.TempDir(),
-		"--bootstrap-join-url", "http://db.example.com:8443")
-	var urlErr *JoinHTTPURLRequiresHTTPSError
-	require.ErrorAs(t, err, &urlErr)
-	assert.Equal(t, "http://db.example.com:8443", urlErr.URL)
+		"--raft-data-dir", t.TempDir(),
+		"--bootstrap-join-http-url", "http://db.example.com:8443")
+	var invalid *qrdbconfig.InvalidConfigError
+	require.ErrorAs(t, err, &invalid)
+	assert.ErrorContains(t, err, "bootstrap.join_http_url")
 }
 
 // TestStartRunE_AutoPortOnUnassignedHostFails proves a non-static discovery
@@ -263,13 +266,13 @@ func TestStartRunE_RefusesJoinURLWithoutTLS(t *testing.T) {
 // 192.0.2.1 is TEST-NET-1 (RFC 5737): no bind to it succeeds.
 func TestStartRunE_AutoPortOnUnassignedHostFails(t *testing.T) {
 	_, err := executeStart(t,
-		"--data-dir", t.TempDir(),
-		"--discovery", "dns",
-		"--dns-domain", "db.example.com",
-		"--replica-id", "1",
-		"--listen", "0.0.0.0:63001",
-		"--raft-address", "127.0.0.1:63001",
-		"--host", "192.0.2.1")
+		"--raft-data-dir", t.TempDir(),
+		"--discovery-method", "dns",
+		"--discovery-dns-domain", "db.example.com",
+		"--raft-replica-id", "1",
+		"--raft-listen-address", "0.0.0.0:63001",
+		"--raft-raft-address", "127.0.0.1:63001",
+		"--server-host", "192.0.2.1")
 	var portErr *netport.NoFreePortError
 	require.ErrorAs(t, err, &portErr)
 	assert.Equal(t, "192.0.2.1", portErr.Host)

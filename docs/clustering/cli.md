@@ -326,9 +326,9 @@ Discovery and bootstrap are `qrdbd` configuration, not client verbs:
 
 | Setting | Flag |
 |---|---|
-| `raft.member_identities` | `--member-identities` |
-| `discovery.dynamic_membership` | `--dynamic-membership` |
-| `discovery.min_peers` | `--cluster-min-peers` |
+| `raft.member_identities` | `--raft-member-identities` |
+| `discovery.dynamic_membership` | `--discovery-dynamic-membership` |
+| `discovery.min_peers` | `--discovery-min-peers` |
 
 ### `qrdbd node-identity --cert <file>`
 
@@ -346,14 +346,14 @@ qrdbd node-identity --cert /etc/qrdb/node2-cert.pem
 # spki:3f9a...
 ```
 
-Every other replica lists it as `2=spki:3f9a...` in `--member-identities`
+Every other replica lists it as `2=spki:3f9a...` in `--raft-member-identities`
 (`raft.member_identities`). A node's own entry may be omitted — it is derived
 from its certificate — and a node also logs its identity at start
 (`raft member identity`).
 
 ```bash
-qrdbd start --replica-id 1 --peers 1=node1.db.example.com:63001,2=node2.db.example.com:63001,3=node3.db.example.com:63001 \
-  --member-identities 2=spki:3f9a...,3=spki:c01d... \
+qrdbd start --raft-replica-id 1 --raft-peers 1=node1.db.example.com:63001,2=node2.db.example.com:63001,3=node3.db.example.com:63001 \
+  --raft-member-identities 2=spki:3f9a...,3=spki:c01d... \
   --tls-ca-file ca.pem --tls-cert-file node1-cert.pem --tls-key-file node1-key.pem
 ```
 
@@ -403,7 +403,7 @@ transport is configured per joining node:
 |---|---|
 | `--bootstrap-join-addr` with `--bootstrap-join-key` | Noise_NK — **not available in FIPS 140-3 mode** |
 | `--bootstrap-join-addr` with `--bootstrap-join-p256-key` | P-256 suite — FIPS 140-3 approved |
-| `--bootstrap-join-url` | SPKI/Direct, plain HTTPS against an admitted member's admin listener (`/v1/enroll/join`) |
+| `--bootstrap-join-http-url` | SPKI/Direct, plain HTTPS against an admitted member's admin listener (`/v1/enroll/join`) |
 
 | Flag | Meaning |
 |---|---|
@@ -417,7 +417,7 @@ An admitted, unsealed member signs CSRs for joining nodes when started with:
 | Flag | Default | Meaning |
 |---|---|---|
 | `--cluster-join-enabled` | `false` | run the Noise_NK join listener and register the SPKI/Direct `/v1/enroll/join` route on the admin listener |
-| `--cluster-join-listen-host` | `--host` | bind host for the Noise_NK join listener |
+| `--cluster-join-listen-host` | `--server-host` | bind host for the Noise_NK join listener |
 | `--cluster-join-listen-port` | `63007` | TCP port for the Noise_NK join listener |
 
 A signing member validates a presented token against the single-use, identity-bound join
@@ -434,7 +434,7 @@ not only the one that generated the cluster CA.** `/v1/ca/bootstrap` and
 the Noise anchor listener are likewise served by any such member, from the
 same cached certificate — see
 [architecture.md](architecture.md#every-admitted-unsealed-member-serves-the-anchor).
-A joining node's `--bootstrap-addr`/`--bootstrap-join-url` (or the Noise
+A joining node's `--bootstrap-addr`/`--bootstrap-join-http-url` (or the Noise
 equivalents) may name whichever member is reachable, including after the
 original node is gone for good.
 

@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterenroll"
+	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 )
 
 // writeTLSFixtures generates a CA and node certificate, writes them to
@@ -71,14 +72,17 @@ func TestResolveTLS_ExplicitFiles(t *testing.T) {
 	dir := t.TempDir()
 	bundle := writeTLSFixtures(t, dir)
 
-	f := &startFlags{
-		dataDir:         t.TempDir(),
-		discoveryMethod: "static",
-		tlsCAFile:       filepath.Join(dir, "ca.pem"),
-		tlsCertFile:     filepath.Join(dir, "node-cert.pem"),
-		tlsKeyFile:      filepath.Join(dir, "node-key.pem"),
-		host:            testBindHost,
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Raft:      qrdbconfig.RaftConfig{DataDir: t.TempDir()},
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		TLS: qrdbconfig.TLSConfig{
+			CAFile:   filepath.Join(dir, "ca.pem"),
+			CertFile: filepath.Join(dir, "node-cert.pem"),
+			KeyFile:  filepath.Join(dir, "node-key.pem"),
+		},
+		Server: qrdbconfig.ServerConfig{Host: testBindHost},
+		Auth:   qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	got, servers, err := resolveTLS(f, testLogger())
 	if err != nil {
@@ -107,14 +111,17 @@ func TestResolveTLS_ExplicitFiles(t *testing.T) {
 }
 
 func TestResolveTLS_ExplicitFiles_MissingFile(t *testing.T) {
-	f := &startFlags{
-		dataDir:         t.TempDir(),
-		discoveryMethod: "static",
-		tlsCAFile:       "/nonexistent/ca.pem",
-		tlsCertFile:     "/nonexistent/cert.pem",
-		tlsKeyFile:      "/nonexistent/key.pem",
-		host:            testBindHost,
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Raft:      qrdbconfig.RaftConfig{DataDir: t.TempDir()},
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		TLS: qrdbconfig.TLSConfig{
+			CAFile:   "/nonexistent/ca.pem",
+			CertFile: "/nonexistent/cert.pem",
+			KeyFile:  "/nonexistent/key.pem",
+		},
+		Server: qrdbconfig.ServerConfig{Host: testBindHost},
+		Auth:   qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	_, _, err := resolveTLS(f, testLogger())
 	if err == nil {
@@ -129,12 +136,15 @@ func TestResolveTLS_ExistingCerts(t *testing.T) {
 	dir := t.TempDir()
 	writeTLSFixtures(t, dir)
 
-	f := &startFlags{
-		dataDir:         dir,
-		discoveryMethod: "static",
-		peers:           []string{"1=127.0.0.1:63001", "2=127.0.0.2:63001"},
-		host:            testBindHost,
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Raft: qrdbconfig.RaftConfig{
+			DataDir: dir,
+			Peers:   "1=127.0.0.1:63001,2=127.0.0.2:63001",
+		},
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		Server:    qrdbconfig.ServerConfig{Host: testBindHost},
+		Auth:      qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	got, servers, err := resolveTLS(f, testLogger())
 	if err != nil {
@@ -161,12 +171,15 @@ func TestResolveTLS_ExistingCerts(t *testing.T) {
 func TestResolveTLS_SingleNode(t *testing.T) {
 	dir := t.TempDir()
 
-	f := &startFlags{
-		dataDir:         dir,
-		discoveryMethod: "static",
-		peers:           []string{"1=127.0.0.1:63001"},
-		host:            testBindHost,
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Raft: qrdbconfig.RaftConfig{
+			DataDir: dir,
+			Peers:   "1=127.0.0.1:63001",
+		},
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		Server:    qrdbconfig.ServerConfig{Host: testBindHost},
+		Auth:      qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	got, servers, err := resolveTLS(f, testLogger())
 	if err != nil {
@@ -203,15 +216,20 @@ func TestResolveTLS_SingleNode(t *testing.T) {
 func TestResolveTLS_FirstNode(t *testing.T) {
 	dir := t.TempDir()
 
-	f := &startFlags{
-		dataDir:         dir,
-		discoveryMethod: "static",
-		peers:           []string{"1=127.0.0.1:63001", "2=127.0.0.2:63001"},
-		// The Noise listener has no default bind host of its own: it
-		// follows --host, which cobra always populates in production but
-		// a hand-built startFlags does not.
-		host: testBindHost,
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Raft: qrdbconfig.RaftConfig{
+			DataDir: dir,
+			Peers:   "1=127.0.0.1:63001,2=127.0.0.2:63001",
+		},
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		Server: qrdbconfig.ServerConfig{
+			// The Noise listener has no default bind host of its own: it
+			// follows --server-host, which cobra always populates in production but
+			// a hand-built startFlags does not.
+			Host: testBindHost,
+		},
+		Auth: qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 	// Path 5 opens the enrollment listener, so this test owns a port rather
 	// than taking the fixed default 63006 every concurrent copy wants
 	// (go-qrdb#313). See reserveNoisePort in enrollment_resume_test.go.
@@ -306,7 +324,7 @@ func TestStartMemberAnchorAdvertiser_ServesAnchorRoundTrip(t *testing.T) {
 		t.Fatalf("generateCATLS: %v", err)
 	}
 
-	f := &startFlags{dataDir: dir, host: testBindHost}
+	f := &startFlags{Config: qrdbconfig.Config{Raft: qrdbconfig.RaftConfig{DataDir: dir}, Server: qrdbconfig.ServerConfig{Host: testBindHost}, Auth: qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)}}}
 	reserveNoisePort(t, f)
 
 	adv, err := startMemberAnchorAdvertiser(f, bundle.CACertPEM, testLogger())
@@ -345,7 +363,7 @@ func TestStartMemberAnchorAdvertiser_RejectsKeyBearingBundle(t *testing.T) {
 		t.Fatalf("generateCATLS: %v", err)
 	}
 
-	f := &startFlags{dataDir: dir, host: testBindHost}
+	f := &startFlags{Config: qrdbconfig.Config{Raft: qrdbconfig.RaftConfig{DataDir: dir}, Server: qrdbconfig.ServerConfig{Host: testBindHost}, Auth: qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)}}}
 	reserveNoisePort(t, f)
 
 	keyBearing := append(append([]byte{}, bundle.CACertPEM...), bundle.CAKeyPEM...)
@@ -396,29 +414,29 @@ func TestResolveTLS_EveryJoinMethodIsRefusedBeforeAnyDialOrWrite(t *testing.T) {
 	dead := net.JoinHostPort(testBindHost, strconv.Itoa(deadTCPPort(t)))
 	for name, set := range map[string]func(f *startFlags){
 		"noise": func(f *startFlags) {
-			f.bootstrapNoiseKey = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
-			f.bootstrapNoiseAddr = dead
+			f.Bootstrap.NoiseKey = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+			f.Bootstrap.NoiseAddr = dead
 		},
 		"spki": func(f *startFlags) {
-			f.bootstrapSPKIPin = "sha256//AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
-			f.bootstrapAddr = dead
+			f.Bootstrap.SPKIPin = "sha256//AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+			f.Bootstrap.Addr = dead
 		},
 		"dane": func(f *startFlags) {
-			f.bootstrapDANEDNS = dead
-			f.bootstrapAddr = dead
+			f.Bootstrap.DANEDNS = dead
+			f.Bootstrap.Addr = dead
 		},
 		"direct": func(f *startFlags) {
-			f.bootstrapDirectURL = "https://" + dead + "/v1/ca/bootstrap"
+			f.Bootstrap.DirectURL = "https://" + dead + "/v1/ca/bootstrap"
 		},
 		"several": func(f *startFlags) {
-			f.bootstrapSPKIPin = "sha256//AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
-			f.bootstrapAddr = dead
-			f.bootstrapDirectURL = "https://" + dead + "/v1/ca/bootstrap"
+			f.Bootstrap.SPKIPin = "sha256//AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+			f.Bootstrap.Addr = dead
+			f.Bootstrap.DirectURL = "https://" + dead + "/v1/ca/bootstrap"
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
-			f := &startFlags{dataDir: dir}
+			f := &startFlags{Config: qrdbconfig.Config{Raft: qrdbconfig.RaftConfig{DataDir: dir}, Auth: qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)}}}
 			set(f)
 			bundle, servers, err := resolveTLS(f, testLogger())
 			if bundle != nil || servers != nil {
@@ -470,12 +488,15 @@ func TestResolveTLS_Path2_LoadError(t *testing.T) {
 		t.Fatalf("WriteFile node-cert.pem: %v", err)
 	}
 
-	f := &startFlags{
-		dataDir:         dir,
-		discoveryMethod: "static",
-		peers:           []string{"1=127.0.0.1:63001", "2=127.0.0.2:63001"},
-		host:            testBindHost,
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Raft: qrdbconfig.RaftConfig{
+			DataDir: dir,
+			Peers:   "1=127.0.0.1:63001,2=127.0.0.2:63001",
+		},
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		Server:    qrdbconfig.ServerConfig{Host: testBindHost},
+		Auth:      qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	_, _, err = resolveTLS(f, testLogger())
 	if err == nil {
@@ -495,12 +516,15 @@ func TestResolveTLS_Path3_PersistError(t *testing.T) {
 		t.Fatalf("WriteFile: %v", err)
 	}
 
-	f := &startFlags{
-		dataDir:         badDataDir,
-		discoveryMethod: "static",
-		peers:           []string{"1=127.0.0.1:63001"},
-		host:            testBindHost,
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Raft: qrdbconfig.RaftConfig{
+			DataDir: badDataDir,
+			Peers:   "1=127.0.0.1:63001",
+		},
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		Server:    qrdbconfig.ServerConfig{Host: testBindHost},
+		Auth:      qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	_, _, err := resolveTLS(f, testLogger())
 	if err == nil {
@@ -516,13 +540,16 @@ func TestResolveTLS_Path4_JoiningNode(t *testing.T) {
 	// the cluster CA private key is no longer distributed. It must not fall
 	// through to path 5 and generate a CA of its own.
 	dir := t.TempDir()
-	f := &startFlags{
-		dataDir:            dir,
-		discoveryMethod:    "static",
-		peers:              []string{"1=127.0.0.1:63001", "2=127.0.0.2:63001"},
-		bootstrapDirectURL: "https://" + net.JoinHostPort(testBindHost, strconv.Itoa(deadTCPPort(t))) + "/v1/ca/bootstrap",
-		host:               testBindHost,
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Raft: qrdbconfig.RaftConfig{
+			DataDir: dir,
+			Peers:   "1=127.0.0.1:63001,2=127.0.0.2:63001",
+		},
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		Bootstrap: qrdbconfig.BootstrapConfig{DirectURL: "https://" + net.JoinHostPort(testBindHost, strconv.Itoa(deadTCPPort(t))) + "/v1/ca/bootstrap"},
+		Server:    qrdbconfig.ServerConfig{Host: testBindHost},
+		Auth:      qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 	bundle, adv, err := resolveTLS(f, testLogger())
 	if bundle != nil || adv != nil {
 		adv.Stop()
@@ -546,12 +573,15 @@ func TestResolveTLS_Path5_PersistError(t *testing.T) {
 		t.Fatalf("WriteFile: %v", err)
 	}
 
-	f := &startFlags{
-		dataDir:         badDataDir,
-		discoveryMethod: "static",
-		peers:           []string{"1=127.0.0.1:63001", "2=127.0.0.2:63001"},
-		host:            testBindHost,
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Raft: qrdbconfig.RaftConfig{
+			DataDir: badDataDir,
+			Peers:   "1=127.0.0.1:63001,2=127.0.0.2:63001",
+		},
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		Server:    qrdbconfig.ServerConfig{Host: testBindHost},
+		Auth:      qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 
 	_, _, err := resolveTLS(f, testLogger())
 	if err == nil {
@@ -576,12 +606,15 @@ func TestResolveTLS_Path5_BootstrapServerStartError(t *testing.T) {
 		t.Fatalf("WriteFile: %v", err)
 	}
 
-	f := &startFlags{
-		dataDir:         dir,
-		discoveryMethod: "static",
-		peers:           []string{"1=127.0.0.1:63001", "2=127.0.0.2:63001"},
-		host:            testBindHost,
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Raft: qrdbconfig.RaftConfig{
+			DataDir: dir,
+			Peers:   "1=127.0.0.1:63001,2=127.0.0.2:63001",
+		},
+		Discovery: qrdbconfig.DiscoveryConfig{Method: "static"},
+		Server:    qrdbconfig.ServerConfig{Host: testBindHost},
+		Auth:      qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
 	// Fails on the planted key before the listener opens; reserved anyway,
 	// for the reason given in TestStartBootstrapServers_InvalidExistingKey.
 	reserveNoisePort(t, f)

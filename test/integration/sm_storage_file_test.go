@@ -35,25 +35,25 @@ import (
 )
 
 // startSMFileNode boots (or reboots, over the same dataDir and ports) a
-// single-node raft daemon with --sm disk --sm-storage file, REST only,
+// single-node raft daemon with --raft-sm-type disk --raft-sm-storage file, REST only,
 // auth disabled — the minimal fixture for the storage-seam acceptance.
 func startSMFileNode(t *testing.T, bin string, dataDir string, raftPort, restPort, grpcPort int, ca *testCA) *exec.Cmd {
 	t.Helper()
 	args := []string{
 		"start",
-		"--listen", fmt.Sprintf("0.0.0.0:%d", raftPort),
-		"--raft-address", fmt.Sprintf("127.0.0.1:%d", raftPort),
-		"--data-dir", dataDir,
-		"--discovery", "static",
-		"--peers", fmt.Sprintf("1=127.0.0.1:%d", raftPort),
-		"--shard-id", "1",
-		"--replica-id", "1",
-		"--admin-port", fmt.Sprintf("%d", restPort),
-		"--grpc-port", fmt.Sprintf("%d", grpcPort),
+		"--raft-listen-address", fmt.Sprintf("0.0.0.0:%d", raftPort),
+		"--raft-raft-address", fmt.Sprintf("127.0.0.1:%d", raftPort),
+		"--raft-data-dir", dataDir,
+		"--discovery-method", "static",
+		"--raft-peers", fmt.Sprintf("1=127.0.0.1:%d", raftPort),
+		"--raft-shard-id", "1",
+		"--raft-replica-id", "1",
+		"--server-admin-port", fmt.Sprintf("%d", restPort),
+		"--server-grpc-port", fmt.Sprintf("%d", grpcPort),
 		"--auth-enabled=false",
-		"--enable-rest",
-		"--sm", "disk",
-		"--sm-storage", "file",
+		"--protocols-rest",
+		"--raft-sm-type", "disk",
+		"--raft-sm-storage", "file",
 	}
 	args = append(args, ca.tlsFlags(t)...)
 	cmd := startNode(t, bin, args, "[sm-storage=file] ")
@@ -117,7 +117,7 @@ func TestRaftSMOverFileStorage_ServesAndSurvivesRestart(t *testing.T) {
 
 // TestRaftSMOverFileStorage_SealedLeavesNoPlaintextOnDisk is the at-rest
 // acceptance for file replica storage: a sealed 3-node raft group running
-// --sm disk --sm-storage file applies a write on every replica; after a
+// --raft-sm-type disk --raft-sm-storage file applies a write on every replica; after a
 // graceful stop of every node, so the walk reads only what stays on disk, no
 // file under any replica's state machine directory holds the key or the value
 // in the clear -- each replica's record files go through the barrier's
@@ -127,7 +127,7 @@ func TestRaftSMOverFileStorage_SealedLeavesNoPlaintextOnDisk(t *testing.T) {
 		key   = "sealed-sm-file-sentinel-key"
 		value = "sealed-sm-file-sentinel-value"
 	)
-	adminPorts, dataDirs, ca, logs := startThreeNodeClusterLogged(t, "disk", "--sm-storage", "file")
+	adminPorts, dataDirs, ca, logs := startThreeNodeClusterLogged(t, "disk", "--raft-sm-storage", "file")
 	leader := waitForLeaderViaAdmin(t, ca, adminPorts, 60*time.Second)
 	httpPut(t, ca, leader, key, []byte(value))
 
@@ -362,20 +362,20 @@ func TestRaftSMOverFileStorage_ThreeNodeCluster(t *testing.T) {
 	for i := range 3 {
 		args := []string{
 			"start",
-			"--listen", fmt.Sprintf("0.0.0.0:%d", raftPorts[i]),
-			"--raft-address", fmt.Sprintf("127.0.0.1:%d", raftPorts[i]),
-			"--data-dir", t.TempDir(),
-			"--discovery", "static",
-			"--peers", peersFlag,
-			"--member-identities", memberIDs,
-			"--shard-id", "1",
-			"--replica-id", fmt.Sprintf("%d", i+1),
-			"--admin-port", fmt.Sprintf("%d", adminPorts[i]),
-			"--grpc-port", fmt.Sprintf("%d", grpcPorts[i]),
+			"--raft-listen-address", fmt.Sprintf("0.0.0.0:%d", raftPorts[i]),
+			"--raft-raft-address", fmt.Sprintf("127.0.0.1:%d", raftPorts[i]),
+			"--raft-data-dir", t.TempDir(),
+			"--discovery-method", "static",
+			"--raft-peers", peersFlag,
+			"--raft-member-identities", memberIDs,
+			"--raft-shard-id", "1",
+			"--raft-replica-id", fmt.Sprintf("%d", i+1),
+			"--server-admin-port", fmt.Sprintf("%d", adminPorts[i]),
+			"--server-grpc-port", fmt.Sprintf("%d", grpcPorts[i]),
 			"--auth-enabled=false",
-			"--enable-rest",
-			"--sm", "disk",
-			"--sm-storage", "file",
+			"--protocols-rest",
+			"--raft-sm-type", "disk",
+			"--raft-sm-storage", "file",
 		}
 		args = append(args, nodeTLS[i]...)
 		startNode(t, bin, args, fmt.Sprintf("[sm-file node%d] ", i+1))
@@ -446,20 +446,20 @@ func TestRaftSMOverFileStorage_MaxLengthKeyNeverHaltsTheShard(t *testing.T) {
 	for i := range 3 {
 		args := []string{
 			"start",
-			"--listen", fmt.Sprintf("0.0.0.0:%d", raftPorts[i]),
-			"--raft-address", fmt.Sprintf("127.0.0.1:%d", raftPorts[i]),
-			"--data-dir", t.TempDir(),
-			"--discovery", "static",
-			"--peers", peersFlag,
-			"--member-identities", memberIDs,
-			"--shard-id", "1",
-			"--replica-id", fmt.Sprintf("%d", i+1),
-			"--admin-port", fmt.Sprintf("%d", adminPorts[i]),
-			"--grpc-port", fmt.Sprintf("%d", grpcPorts[i]),
+			"--raft-listen-address", fmt.Sprintf("0.0.0.0:%d", raftPorts[i]),
+			"--raft-raft-address", fmt.Sprintf("127.0.0.1:%d", raftPorts[i]),
+			"--raft-data-dir", t.TempDir(),
+			"--discovery-method", "static",
+			"--raft-peers", peersFlag,
+			"--raft-member-identities", memberIDs,
+			"--raft-shard-id", "1",
+			"--raft-replica-id", fmt.Sprintf("%d", i+1),
+			"--server-admin-port", fmt.Sprintf("%d", adminPorts[i]),
+			"--server-grpc-port", fmt.Sprintf("%d", grpcPorts[i]),
 			"--auth-enabled=false",
-			"--enable-rest",
-			"--sm", "disk",
-			"--sm-storage", "file",
+			"--protocols-rest",
+			"--raft-sm-type", "disk",
+			"--raft-sm-storage", "file",
 		}
 		args = append(args, nodeTLS[i]...)
 		startNode(t, bin, args, fmt.Sprintf("[sm-file-maxkey node%d] ", i+1))

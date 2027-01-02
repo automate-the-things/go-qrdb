@@ -15,8 +15,10 @@ package qrdbdharness
 
 import (
 	"errors"
+	"os/exec"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/internal/netport"
@@ -45,7 +47,7 @@ func appendedPorts(t *testing.T, out []string, n int) map[string]int {
 }
 
 func TestReserveListenerPortsFillsDefaultOnListeners(t *testing.T) {
-	args := []string{"start", "--data-dir", "/data"}
+	args := []string{"start", "--raft-data-dir", "/data"}
 
 	out, err := ReserveListenerPorts(args)
 	if err != nil {
@@ -55,7 +57,7 @@ func TestReserveListenerPortsFillsDefaultOnListeners(t *testing.T) {
 		t.Fatalf("leading args = %q, want %q unchanged", out[:len(args)], args)
 	}
 	ports := appendedPorts(t, out, len(args))
-	want := []string{"--admin-port", "--grpc-port", "--bootstrap-noise-port"}
+	want := []string{"--server-admin-port", "--server-grpc-port", "--bootstrap-noise-port"}
 	if len(ports) != len(want) {
 		t.Fatalf("appended %v, want exactly %q", ports, want)
 	}
@@ -78,8 +80,8 @@ func TestReserveListenerPortsFillsDefaultOnListeners(t *testing.T) {
 }
 
 func TestReserveListenerPortsReservesEnabledListeners(t *testing.T) {
-	args := []string{"start", "--enable-quic", "--enable-mcp", "--cluster-join-enabled",
-		"--enable-mysql", "--enable-pgsql=true"}
+	args := []string{"start", "--protocols-quic", "--protocols-mcp", "--cluster-join-enabled",
+		"--protocols-mysql", "--protocols-postgresql=true"}
 
 	out, err := ReserveListenerPorts(args)
 	if err != nil {
@@ -94,8 +96,8 @@ func TestReserveListenerPortsReservesEnabledListeners(t *testing.T) {
 }
 
 func TestReserveListenerPortsKeepsChosenPorts(t *testing.T) {
-	args := []string{"start", "--admin-port", "1234", "--grpc-port=5678",
-		"--enable-quic", "--quic-port", "4321", "--bootstrap-noise-port", "8765"}
+	args := []string{"start", "--server-admin-port", "1234", "--server-grpc-port=5678",
+		"--protocols-quic", "--server-quic-port", "4321", "--bootstrap-noise-port", "8765"}
 
 	out, err := ReserveListenerPorts(args)
 	if err != nil {
@@ -107,7 +109,7 @@ func TestReserveListenerPortsKeepsChosenPorts(t *testing.T) {
 }
 
 func TestReserveListenerPortsLeavesOtherCommands(t *testing.T) {
-	for _, args := range [][]string{nil, {}, {"status"}, {"version", "--admin-port"}} {
+	for _, args := range [][]string{nil, {}, {"status"}, {"version", "--server-admin-port"}} {
 		out, err := ReserveListenerPorts(args)
 		if err != nil {
 			t.Fatalf("ReserveListenerPorts(%q): %v", args, err)
@@ -139,7 +141,7 @@ func TestReserveListenerPortsPropagatesReservationError(t *testing.T) {
 	saved := defaultPortListeners
 	t.Cleanup(func() { defaultPortListeners = saved })
 	defaultPortListeners = []listenerFlag{
-		{port: "--admin-port", reserve: func() (int, error) { return 0, want }},
+		{port: "--server-admin-port", reserve: func() (int, error) { return 0, want }},
 	}
 
 	out, err := ReserveListenerPorts([]string{"start"})
@@ -157,16 +159,44 @@ func TestHasFlag(t *testing.T) {
 		name string
 		want bool
 	}{
-		{[]string{"start", "--admin-port", "1"}, "--admin-port", true},
-		{[]string{"start", "--admin-port=1"}, "--admin-port", true},
-		{[]string{"start", "--admin-portal", "1"}, "--admin-port", false},
-		{[]string{"start", "--enable-quic"}, "--enable-quic", true},
-		{[]string{"start"}, "--enable-quic", false},
-		{nil, "--admin-port", false},
+		{[]string{"start", "--server-admin-port", "1"}, "--server-admin-port", true},
+		{[]string{"start", "--server-admin-port=1"}, "--server-admin-port", true},
+		{[]string{"start", "--admin-portal", "1"}, "--server-admin-port", false},
+		{[]string{"start", "--protocols-quic"}, "--protocols-quic", true},
+		{[]string{"start"}, "--protocols-quic", false},
+		{nil, "--server-admin-port", false},
 	}
 	for _, tt := range tests {
 		if got := hasFlag(tt.args, tt.name); got != tt.want {
 			t.Errorf("hasFlag(%q, %q) = %v, want %v", tt.args, tt.name, got, tt.want)
 		}
+	}
+}
+
+// TestStart_WithExactArgs: a `start` argv reaches the binary as the caller
+// wrote it, where Start alone appends a port for every default-on listener.
+func TestStart_WithExactArgs(t *testing.T) {
+	echo, err := exec.LookPath("echo")
+	if err != nil {
+		t.Fatalf("LookPath(echo): %v", err)
+	}
+	args := []string{"start", "--config", "/qrdbd.yaml"}
+	given := strings.Join(args, " ")
+	run := func(opts ...DaemonOption) string {
+		d, err := Start(echo, args, opts...)
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		if err := d.Wait(); err != nil {
+			t.Fatalf("Wait: %v", err)
+		}
+		return strings.TrimSpace(d.Tail())
+	}
+
+	if got := run(WithExactArgs()); got != given {
+		t.Errorf("args with WithExactArgs = %q, want %q", got, given)
+	}
+	if got := run(); !strings.HasPrefix(got, given+" --server-admin-port ") {
+		t.Errorf("args without it = %q, want the reserved ports after %q", got, given)
 	}
 }

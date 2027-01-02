@@ -44,11 +44,11 @@ func newRunModeGuardNode(t *testing.T) *runModeGuardNode {
 		"start",
 		"--config", writeStandaloneModeConfig(t, "pebble", ""),
 		"--mode", "standalone",
-		"--data-dir", dataDir,
-		"--admin-port", fmt.Sprintf("%d", tcp[0]),
-		"--grpc-port", fmt.Sprintf("%d", tcp[1]),
+		"--raft-data-dir", dataDir,
+		"--server-admin-port", fmt.Sprintf("%d", tcp[0]),
+		"--server-grpc-port", fmt.Sprintf("%d", tcp[1]),
 		"--auth-enabled",
-		"--enable-rest",
+		"--protocols-rest",
 	}
 	n.standalone = append(n.standalone, n.ca.tlsFlags(t)...)
 
@@ -56,15 +56,15 @@ func newRunModeGuardNode(t *testing.T) *runModeGuardNode {
 		"start",
 		"--config", writeNoneSealConfig(t),
 		"--mode", "raft",
-		"--listen", fmt.Sprintf("0.0.0.0:%d", quic[0]),
-		"--raft-address", fmt.Sprintf("127.0.0.1:%d", quic[0]),
-		"--data-dir", dataDir,
-		"--discovery", "static",
-		"--peers", fmt.Sprintf("1=127.0.0.1:%d", quic[0]),
-		"--shard-id", "1",
-		"--replica-id", "1",
-		"--admin-port", fmt.Sprintf("%d", tcp[0]),
-		"--grpc-port", fmt.Sprintf("%d", tcp[1]),
+		"--raft-listen-address", fmt.Sprintf("0.0.0.0:%d", quic[0]),
+		"--raft-raft-address", fmt.Sprintf("127.0.0.1:%d", quic[0]),
+		"--raft-data-dir", dataDir,
+		"--discovery-method", "static",
+		"--raft-peers", fmt.Sprintf("1=127.0.0.1:%d", quic[0]),
+		"--raft-shard-id", "1",
+		"--raft-replica-id", "1",
+		"--server-admin-port", fmt.Sprintf("%d", tcp[0]),
+		"--server-grpc-port", fmt.Sprintf("%d", tcp[1]),
 	}
 	n.raft = append(n.raft, n.ca.tlsFlags(t)...)
 	return n

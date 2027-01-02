@@ -64,16 +64,16 @@ func (r *provisionReclaimer) ReclaimDatabaseKeyspace(context.Context, string, st
 var _ database.KeyspaceReclaimer = (*provisionReclaimer)(nil)
 
 func provisionFlags(sqlDatabase string) *startFlags {
-	return &startFlags{
-		databases:   []qrdbconfig.DatabaseConfig{{Name: "orders", Backend: "memory"}},
-		sqlDatabase: sqlDatabase,
-		enableMySQL: sqlDatabase != "",
-		smType:      "memory",
-	}
+	return &startFlags{Config: qrdbconfig.Config{
+		Databases: []qrdbconfig.DatabaseConfig{{Name: "orders", Backend: "memory"}},
+		SQL:       qrdbconfig.SQLConfig{DefaultDatabase: sqlDatabase},
+		Protocols: qrdbconfig.ProtocolsConfig{MySQL: sqlDatabase != ""},
+		Raft:      qrdbconfig.RaftConfig{SMType: "memory"},
+	}}
 }
 
 // memoryDefaults is a node's database_defaults naming the memory backend,
-// which the --sql-database database, naming no backend of its own, records.
+// which the --sql-default-database database, naming no backend of its own, records.
 func memoryDefaults() database.ManagerOption {
 	return database.WithDefaults(database.Defaults{RunMode: database.RunModeStandalone, Backend: database.BackendMemory})
 }
@@ -105,7 +105,7 @@ func TestProvisionDatabases_DroppedConfiguredNameNeedsTheReclaimer(t *testing.T)
 	assert.Empty(t, reclaimer.marker["/orders"], "provisioning must clear the tombstone")
 }
 
-// --sql-database is created with the enabled SQL protocols, and re-running
+// --sql-default-database is created with the enabled SQL protocols, and re-running
 // provisioning (the in-process recycle) keeps it and its protocols.
 func TestProvisionDatabases_CreatesAndKeepsTheSQLDatabase(t *testing.T) {
 	mgr := databasetest.NewManager(nil, t.TempDir(),
@@ -118,7 +118,7 @@ func TestProvisionDatabases_CreatesAndKeepsTheSQLDatabase(t *testing.T) {
 	assert.True(t, db.ProtocolConfig().MySQL)
 	assert.Equal(t, database.BackendMemory, db.Config().Backend)
 
-	f.enablePgSQL = true
+	f.Protocols.PostgreSQL = true
 	require.NoError(t, provisionDatabases(context.Background(), f, mgr, electedLeader{}))
 	again, err := mgr.Get("shop")
 	require.NoError(t, err)
@@ -127,14 +127,14 @@ func TestProvisionDatabases_CreatesAndKeepsTheSQLDatabase(t *testing.T) {
 }
 
 // TestProvisionDatabases_SQLDatabaseRecordsTheNodeDefault proves the
-// --sql-database database takes the node's database_defaults backend, never
-// one derived from --sm, and that the catalog records it.
+// --sql-default-database database takes the node's database_defaults backend, never
+// one derived from --raft-sm-type, and that the catalog records it.
 func TestProvisionDatabases_SQLDatabaseRecordsTheNodeDefault(t *testing.T) {
 	dir := t.TempDir()
 	mgr := databasetest.NewManager(nil, dir,
 		database.WithDefaults(database.Defaults{RunMode: database.RunModeStandalone, Backend: database.BackendFile}))
 	f := provisionFlags("shop")
-	f.smType = "memory"
+	f.Raft.SMType = "memory"
 	require.NoError(t, provisionDatabases(context.Background(), f, mgr, electedLeader{}))
 	require.NoError(t, mgr.Close())
 
@@ -145,7 +145,7 @@ func TestProvisionDatabases_SQLDatabaseRecordsTheNodeDefault(t *testing.T) {
 	require.NoError(t, reopened.OpenAll(context.Background()))
 	db, err := reopened.Get("shop")
 	require.NoError(t, err)
-	assert.Equal(t, database.BackendFile, db.Config().Backend, "the catalog records the node default, not the --sm backend")
+	assert.Equal(t, database.BackendFile, db.Config().Backend, "the catalog records the node default, not the --raft-sm-type backend")
 }
 
 // The SQL database is the system tenant's: a tenant holding a database of the
@@ -159,7 +159,7 @@ func TestProvisionDatabases_ATenantDatabaseOfTheSameNameIsLeftAlone(t *testing.T
 	theirs, err := mgr.Create(database.DatabaseConfig{Name: "shop", TenantID: "acme", Backend: database.BackendMemory})
 	require.NoError(t, err)
 
-	f.enablePgSQL = true
+	f.Protocols.PostgreSQL = true
 	require.NoError(t, provisionDatabases(context.Background(), f, mgr, electedLeader{}))
 	ours, err := mgr.GetOwned("shop", tenantid.System)
 	require.NoError(t, err)
@@ -174,10 +174,10 @@ func TestProvisionDatabases_ConfiguredSQLSettingsSkipATenantDatabase(t *testing.
 	t.Cleanup(func() { _ = mgr.Close() })
 	theirs, err := mgr.Create(database.DatabaseConfig{Name: "ledger", TenantID: "acme", Backend: database.BackendMemory})
 	require.NoError(t, err)
-	f := &startFlags{databases: []qrdbconfig.DatabaseConfig{{
+	f := &startFlags{Config: qrdbconfig.Config{Databases: []qrdbconfig.DatabaseConfig{{
 		Name: "ledger", Backend: string(database.BackendMemory),
 		SQL: &qrdbconfig.DatabaseSQLConfig{Concurrency: string(database.ConcurrencyPessimistic)},
-	}}}
+	}}}}
 	require.NoError(t, provisionDatabases(context.Background(), f, mgr, electedLeader{}))
 	ours, err := mgr.GetOwned("ledger", tenantid.System)
 	require.NoError(t, err)
@@ -185,12 +185,12 @@ func TestProvisionDatabases_ConfiguredSQLSettingsSkipATenantDatabase(t *testing.
 	assert.Equal(t, database.ConcurrencyOptimistic, theirs.SQLConfig().EffectiveConcurrency())
 }
 
-// No SQL protocol enabled means --sql-database is not provisioned.
+// No SQL protocol enabled means --sql-default-database is not provisioned.
 func TestProvisionDatabases_SkipsTheSQLDatabaseWithoutASQLProtocol(t *testing.T) {
 	mgr := databasetest.NewManager(nil, t.TempDir())
 	t.Cleanup(func() { _ = mgr.Close() })
 	f := provisionFlags("shop")
-	f.enableMySQL = false
+	f.Protocols.MySQL = false
 	require.NoError(t, provisionDatabases(context.Background(), f, mgr, electedLeader{}))
 	var notFound *database.NotFoundError
 	_, err := mgr.Get("shop")
@@ -204,12 +204,12 @@ func TestProvisionDatabases_SkipsTheSQLDatabaseWithoutASQLProtocol(t *testing.T)
 func TestProvisionDatabases_ConfiguredEntryCarriesItsOwnProtocol(t *testing.T) {
 	mgr := databasetest.NewManager(nil, t.TempDir())
 	t.Cleanup(func() { _ = mgr.Close() })
-	f := &startFlags{
-		databases: []qrdbconfig.DatabaseConfig{
+	f := &startFlags{Config: qrdbconfig.Config{
+		Databases: []qrdbconfig.DatabaseConfig{
 			{Name: "orders", Backend: "memory", MySQL: true, PostgreSQL: true},
 		},
-		smType: "memory",
-	}
+		Raft: qrdbconfig.RaftConfig{SMType: "memory"},
+	}}
 	require.NoError(t, provisionDatabases(context.Background(), f, mgr, electedLeader{}))
 	db, err := mgr.Get("orders")
 	require.NoError(t, err)
@@ -234,13 +234,13 @@ var _ databaseProvisioner = sqlUpdateFailingManager{}
 func TestProvisionDatabases_ConfiguredEntryAppliesItsSQLSettings(t *testing.T) {
 	mgr := databasetest.NewManager(nil, t.TempDir())
 	t.Cleanup(func() { _ = mgr.Close() })
-	f := &startFlags{
-		databases: []qrdbconfig.DatabaseConfig{{
+	f := &startFlags{Config: qrdbconfig.Config{
+		Databases: []qrdbconfig.DatabaseConfig{{
 			Name: "orders", Backend: "memory",
 			SQL: &qrdbconfig.DatabaseSQLConfig{Concurrency: string(database.ConcurrencyPessimistic)},
 		}},
-		smType: "memory",
-	}
+		Raft: qrdbconfig.RaftConfig{SMType: "memory"},
+	}}
 	require.NoError(t, provisionDatabases(context.Background(), f, mgr, electedLeader{}))
 	db, err := mgr.Get("orders")
 	require.NoError(t, err)
@@ -260,14 +260,12 @@ func TestProvisionDatabases_ConfiguredEntryAppliesItsSQLSettings(t *testing.T) {
 // SECOND, so a check that only looked at the first entry would pass this
 // test by accident.
 func TestValidateConfiguredDatabases_RefusesEtcdNotCompiled(t *testing.T) {
-	f := &startFlags{
-		databases: []qrdbconfig.DatabaseConfig{
-			{Name: "orders", Backend: "memory"},
-			{Name: "locks", Backend: "raft", Etcd: &qrdbconfig.DatabaseEtcdConfig{
-				Enabled: true, ListenAddr: "127.0.0.1:2379",
-			}},
-		},
-	}
+	f := &startFlags{Config: qrdbconfig.Config{Databases: []qrdbconfig.DatabaseConfig{
+		{Name: "orders", Backend: "memory"},
+		{Name: "locks", Backend: "raft", Etcd: &qrdbconfig.DatabaseEtcdConfig{
+			Enabled: true, ListenAddr: "127.0.0.1:2379",
+		}},
+	}}}
 	err := validateConfiguredDatabases(f)
 
 	if !capabilities.Has("etcd") {
@@ -286,15 +284,15 @@ func TestValidateConfiguredDatabases_RefusesEtcdNotCompiled(t *testing.T) {
 func TestValidateConfiguredDatabases_RefusesEtcdWithoutRaftBeforeProvisioning(t *testing.T) {
 	mgr := databasetest.NewManager(nil, t.TempDir())
 	t.Cleanup(func() { _ = mgr.Close() })
-	f := &startFlags{
-		databases: []qrdbconfig.DatabaseConfig{
+	f := &startFlags{Config: qrdbconfig.Config{
+		Databases: []qrdbconfig.DatabaseConfig{
 			{Name: "orders", Backend: "memory"},
 			{Name: "locks", Backend: "memory", Etcd: &qrdbconfig.DatabaseEtcdConfig{
 				Enabled: true, ListenAddr: "127.0.0.1:2379",
 			}},
 		},
-		smType: "memory",
-	}
+		Raft: qrdbconfig.RaftConfig{SMType: "memory"},
+	}}
 	// start.go's order: validate every entry, then provision.
 	err := validateConfiguredDatabases(f)
 	if err == nil {
@@ -333,7 +331,7 @@ func TestValidateConfiguredDatabases_RefusesDefaultBackendEtcdBeforeProvisioning
 		t.Run(name, func(t *testing.T) {
 			mgr := databasetest.NewManager(nil, t.TempDir(), database.WithDefaults(defaults))
 			t.Cleanup(func() { _ = mgr.Close() })
-			f := &startFlags{databases: entries, smType: "memory"}
+			f := &startFlags{Config: qrdbconfig.Config{Databases: entries, Raft: qrdbconfig.RaftConfig{SMType: "memory"}}}
 			// start.go's order: validate every entry, then provision.
 			err := validateConfiguredDatabases(f)
 			if err == nil {
@@ -357,14 +355,14 @@ func TestValidateConfiguredDatabases_RefusesDefaultBackendEtcdBeforeProvisioning
 func TestProvisionDatabases_ConfiguredEntryCarriesEtcd(t *testing.T) {
 	mgr := databasetest.NewManager(nil, t.TempDir())
 	t.Cleanup(func() { _ = mgr.Close() })
-	f := &startFlags{
-		databases: []qrdbconfig.DatabaseConfig{
+	f := &startFlags{Config: qrdbconfig.Config{
+		Databases: []qrdbconfig.DatabaseConfig{
 			{Name: "locks", Backend: "raft", Etcd: &qrdbconfig.DatabaseEtcdConfig{
 				Enabled: true, ListenAddr: "127.0.0.1:2379",
 			}},
 		},
-		smType: "memory",
-	}
+		Raft: qrdbconfig.RaftConfig{SMType: "memory"},
+	}}
 	require.NoError(t, provisionDatabases(context.Background(), f, mgr, electedLeader{}))
 	db, err := mgr.Get("locks")
 	require.NoError(t, err)
@@ -372,7 +370,7 @@ func TestProvisionDatabases_ConfiguredEntryCarriesEtcd(t *testing.T) {
 	assert.True(t, db.ProtocolConfig().Etcd.Enabled)
 }
 
-// A --sql-database a drop is fencing does not fail boot; it stays fenced.
+// A --sql-default-database a drop is fencing does not fail boot; it stays fenced.
 func TestProvisionDatabases_LeavesADroppingSQLDatabaseFenced(t *testing.T) {
 	dir := t.TempDir()
 	mgr := databasetest.NewManager(nil, dir, memoryDefaults())
@@ -400,7 +398,7 @@ func TestProvisionDatabases_LeavesADroppingSQLDatabaseFenced(t *testing.T) {
 // A lookup failure other than not-found or dropping is returned.
 func TestProvisionDatabases_ReturnsAnUnexpectedLookupFailure(t *testing.T) {
 	boom := errors.New("catalog unavailable")
-	err := provisionDatabases(context.Background(), &startFlags{sqlDatabase: "shop", enablePgSQL: true}, failingProvisioner{err: boom}, electedLeader{})
+	err := provisionDatabases(context.Background(), &startFlags{Config: qrdbconfig.Config{SQL: qrdbconfig.SQLConfig{DefaultDatabase: "shop"}, Protocols: qrdbconfig.ProtocolsConfig{PostgreSQL: true}}}, failingProvisioner{err: boom}, electedLeader{})
 	assert.ErrorIs(t, err, boom)
 }
 
@@ -510,7 +508,7 @@ func TestProvisionDatabases_RetriesTransientNotLeader(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// settlingLookup answers the --sql-database lookup with the catalog read
+// settlingLookup answers the --sql-default-database lookup with the catalog read
 // error a node's GetOwned returns while the system shard settles -- a
 // *service.NotLeaderError naming no leader -- for its first failLookups
 // calls, then delegates. TestRollingUpgrade_RollForward_CLI's nodes failed
@@ -530,7 +528,7 @@ func (p *settlingLookup) GetOwned(name, tenantID string) (*database.Database, er
 }
 
 // TestProvisionDatabases_RetriesTheSQLDatabaseLookupWhileSettling proves the
-// --sql-database lookup is retried through the settling window like the
+// --sql-default-database lookup is retried through the settling window like the
 // writes are, so boot provisions the database instead of failing on the
 // first not-leader answer.
 func TestProvisionDatabases_RetriesTheSQLDatabaseLookupWhileSettling(t *testing.T) {
@@ -546,7 +544,7 @@ func TestProvisionDatabases_RetriesTheSQLDatabaseLookupWhileSettling(t *testing.
 	assert.True(t, db.ProtocolConfig().MySQL)
 }
 
-// remoteOwned answers every configured database, and the --sql-database
+// remoteOwned answers every configured database, and the --sql-default-database
 // lookup, with the refusal of a record another member owns
 // (*placement.NotAReplicaError), as Manager.Provision and GetOwned do for a
 // database held on another node.
@@ -581,12 +579,12 @@ func (p *remoteOwned) UpdateProtocolForTenant(context.Context, string, database.
 }
 
 // TestProvisionDatabases_RemotelyOwnedIsProvisioned proves a configured
-// database, and the --sql-database one, that another member owns does not
+// database, and the --sql-default-database one, that another member owns does not
 // fail this node's boot: each is provisioned on its owner, every configured
 // database is still attempted, and nothing is updated here.
 func TestProvisionDatabases_RemotelyOwnedIsProvisioned(t *testing.T) {
 	f := provisionFlags("shop")
-	f.databases = append(f.databases, qrdbconfig.DatabaseConfig{Name: "ledger", Backend: "memory",
+	f.Databases = append(f.Databases, qrdbconfig.DatabaseConfig{Name: "ledger", Backend: "memory",
 		SQL: &qrdbconfig.DatabaseSQLConfig{}})
 	p := &remoteOwned{}
 
@@ -597,7 +595,7 @@ func TestProvisionDatabases_RemotelyOwnedIsProvisioned(t *testing.T) {
 
 // TestProvisionDatabases_OtherErrorsStillFailBoot proves the remote-owner
 // case is the only refusal boot passes over.
-// sqlRaceLost finds the --sql-database absent, then loses its provision to
+// sqlRaceLost finds the --sql-default-database absent, then loses its provision to
 // another member: an objstore default makes that member its owner, so the
 // create here is refused as remotely owned (*placement.NotAReplicaError).
 type sqlRaceLost struct {
@@ -617,7 +615,7 @@ func (p *sqlRaceLost) Provision(ctx context.Context, cfg database.DatabaseConfig
 }
 
 // TestProvisionDatabases_SQLDatabaseProvisionedElsewhereMeanwhile proves the
-// --sql-database another member provisions between this node's lookup and
+// --sql-default-database another member provisions between this node's lookup and
 // its create does not fail boot: the create's remote-owner refusal is passed
 // over as the lookup's is.
 func TestProvisionDatabases_SQLDatabaseProvisionedElsewhereMeanwhile(t *testing.T) {
@@ -628,7 +626,7 @@ func TestProvisionDatabases_SQLDatabaseProvisionedElsewhereMeanwhile(t *testing.
 }
 
 // TestProvisionDatabases_SQLDatabaseProvisionFailureStillFailsBoot proves
-// any other refusal of the --sql-database create still fails boot.
+// any other refusal of the --sql-default-database create still fails boot.
 func TestProvisionDatabases_SQLDatabaseProvisionFailureStillFailsBoot(t *testing.T) {
 	refused := errors.New("provision refused")
 	p := &sqlCreateRefused{err: refused}
@@ -678,6 +676,6 @@ func TestProvisionDatabases_NonLeaderErrorsDoNotRetry(t *testing.T) {
 func TestValidateConfiguredDatabases(t *testing.T) {
 	require.NoError(t, validateConfiguredDatabases(provisionFlags("")))
 	var invalid *database.InvalidBackendError
-	err := validateConfiguredDatabases(&startFlags{databases: []qrdbconfig.DatabaseConfig{{Name: "x", Backend: "bogus"}}})
+	err := validateConfiguredDatabases(&startFlags{Config: qrdbconfig.Config{Databases: []qrdbconfig.DatabaseConfig{{Name: "x", Backend: "bogus"}}}})
 	assert.ErrorAs(t, err, &invalid)
 }

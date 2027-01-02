@@ -20,15 +20,18 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
+	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 )
 
 func TestAdvertisedAPIEndpoints_ExplicitAdvertiseHostWins(t *testing.T) {
-	f := &startFlags{
-		advertiseHost: "10.0.0.9",
-		raftAddress:   "10.0.0.2:63001",
-		enableREST:    true,
-		adminPort:     63002,
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Server: qrdbconfig.ServerConfig{
+			AdvertiseHost: "10.0.0.9",
+			AdminPort:     63002,
+		},
+		Raft:      qrdbconfig.RaftConfig{RaftAddress: "10.0.0.2:63001"},
+		Protocols: qrdbconfig.ProtocolsConfig{REST: true},
+	}}
 	endpoints, err := advertisedAPIEndpoints(f)
 	require.NoError(t, err)
 	require.Len(t, endpoints, 1)
@@ -36,12 +39,14 @@ func TestAdvertisedAPIEndpoints_ExplicitAdvertiseHostWins(t *testing.T) {
 }
 
 func TestAdvertisedAPIEndpoints_FallsBackToRaftAddressHost(t *testing.T) {
-	f := &startFlags{
-		advertiseHost: "",
-		raftAddress:   "10.0.0.2:63001",
-		enableREST:    true,
-		adminPort:     63002,
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Server: qrdbconfig.ServerConfig{
+			AdvertiseHost: "",
+			AdminPort:     63002,
+		},
+		Raft:      qrdbconfig.RaftConfig{RaftAddress: "10.0.0.2:63001"},
+		Protocols: qrdbconfig.ProtocolsConfig{REST: true},
+	}}
 	endpoints, err := advertisedAPIEndpoints(f)
 	require.NoError(t, err)
 	require.Len(t, endpoints, 1)
@@ -49,17 +54,21 @@ func TestAdvertisedAPIEndpoints_FallsBackToRaftAddressHost(t *testing.T) {
 }
 
 func TestAdvertisedAPIEndpoints_OnlyEnabledProtocolsIncluded(t *testing.T) {
-	f := &startFlags{
-		advertiseHost: "10.0.0.2",
-		enableREST:    true,
-		adminPort:     63002,
-		enableGRPC:    false,
-		grpcPort:      63003,
-		enableQUIC:    true,
-		quicPort:      63004,
-		enableMCP:     false,
-		mcpPort:       63005,
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Server: qrdbconfig.ServerConfig{
+			AdvertiseHost: "10.0.0.2",
+			AdminPort:     63002,
+			GRPCPort:      63003,
+			QUICPort:      63004,
+		},
+		Protocols: qrdbconfig.ProtocolsConfig{
+			REST: true,
+			GRPC: false,
+			QUIC: true,
+			MCP:  false,
+		},
+		MCP: qrdbconfig.MCPConfig{Port: 63005},
+	}}
 	endpoints, err := advertisedAPIEndpoints(f)
 	require.NoError(t, err)
 	require.Len(t, endpoints, 2)
@@ -72,13 +81,17 @@ func TestAdvertisedAPIEndpoints_OnlyEnabledProtocolsIncluded(t *testing.T) {
 }
 
 func TestAdvertisedAPIEndpoints_EnabledProtocolZeroPortOmitted(t *testing.T) {
-	f := &startFlags{
-		advertiseHost: "10.0.0.2",
-		enableREST:    true,
-		adminPort:     63002,
-		enableGRPC:    true,
-		grpcPort:      0,
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Server: qrdbconfig.ServerConfig{
+			AdvertiseHost: "10.0.0.2",
+			AdminPort:     63002,
+			GRPCPort:      0,
+		},
+		Protocols: qrdbconfig.ProtocolsConfig{
+			REST: true,
+			GRPC: true,
+		},
+	}}
 	endpoints, err := advertisedAPIEndpoints(f)
 	require.NoError(t, err)
 	require.Len(t, endpoints, 1)
@@ -88,22 +101,24 @@ func TestAdvertisedAPIEndpoints_EnabledProtocolZeroPortOmitted(t *testing.T) {
 }
 
 func TestAdvertisedAPIEndpoints_WildcardRaftHostNoAdvertiseHost(t *testing.T) {
-	f := &startFlags{
-		advertiseHost: "",
-		raftAddress:   "0.0.0.0:63001",
-		enableREST:    true,
-		adminPort:     63002,
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Server: qrdbconfig.ServerConfig{
+			AdvertiseHost: "",
+			AdminPort:     63002,
+		},
+		Raft:      qrdbconfig.RaftConfig{RaftAddress: "0.0.0.0:63001"},
+		Protocols: qrdbconfig.ProtocolsConfig{REST: true},
+	}}
 	endpoints, err := advertisedAPIEndpoints(f)
 	require.NoError(t, err)
 	assert.Nil(t, endpoints)
 }
 
 func TestAdvertisedAPIEndpoints_AllProtocolsDisabled(t *testing.T) {
-	f := &startFlags{
-		advertiseHost: "10.0.0.2",
-		raftAddress:   "10.0.0.2:63001",
-	}
+	f := &startFlags{Config: qrdbconfig.Config{
+		Server: qrdbconfig.ServerConfig{AdvertiseHost: "10.0.0.2"},
+		Raft:   qrdbconfig.RaftConfig{RaftAddress: "10.0.0.2:63001"},
+	}}
 	endpoints, err := advertisedAPIEndpoints(f)
 	require.NoError(t, err)
 	assert.Nil(t, endpoints)

@@ -8,13 +8,19 @@
 ```go
 // pkg/config
 func DefaultConfig() *Config
-func (c *Config) Validate() error                // returns the FIRST error
+func Load(path string) (*Config, error)          // LoadWithFlags without flags
+func LoadWithFlags(path string, flags *pflag.FlagSet) (*Config, error) // the one loader
+func RegisterFlags(flags *pflag.FlagSet) error   // one flag per key; cluster keys hidden
+func KeySet(flags *pflag.FlagSet, name string) bool // set by a flag or a variable
+func ReferenceTable() (string, error)            // the table of docs/12-configuration.md
+func (c *Config) Validate() error                // returns every error
 func (c *Config) ValidateCapabilities() error    // separate; called by composition roots
 func (c *Config) EffectiveCapabilities() ...     // sealed into pkg/capabilities at boot
 
 const DefaultServerHost = "0.0.0.0"              // the defaults-layer bind host
 const DefaultSecureMemoryBudgetMiB int64 = 64    // ceiling of the derived secure-memory budget
 
+type InvalidConfigError struct{ Errs []error /* every error of one configuration */ }
 type LoadError struct{ /* implements error and Unwrap() */ }
 type UnknownFieldError struct{ /* File, Path, Line -- schema has no such key */ }
 type ValidationError struct{ /* field path + reason */ }
@@ -27,23 +33,21 @@ type ValidationError struct{ /* field path + reason */ }
 1. `DefaultConfig()` — production-ready defaults for every field.
 2. The YAML file (via `--config`) unmarshaled **on top of** the defaults; only
    fields present in the YAML override.
-3. `QRDB_`-prefixed environment variables, applied by Viper's `AutomaticEnv`
-   over every default-bearing key (`server.host` → `QRDB_SERVER_HOST`).
+3. `QRDB_`-prefixed environment variables, one for every key of the registry
+   (`server.host` → `QRDB_SERVER_HOST`), with or without a file.
 4. CLI flags **explicitly set** override everything below them.
 
 Then `Config.Validate()`.
 
-Layers 2 and 3 both live in `config.Load(path)`, which the daemon calls only
-for `--config`. Without a config file the daemon resolves from defaults and
-flags alone. The SPEC row stored-configuration replaces `Load`, the
-hand-written flags and the copy between them with one loader over one
-registry ([architecture.md](architecture.md#what-the-spec-row-stored-configuration-changes)).
+All four layers live in `config.LoadWithFlags(path, flags)`. `qrdbd start` calls
+`RegisterFlags` on its command and then `LoadWithFlags`; no code copies between
+flags and configuration. The registry is built from the struct tags of `Config`.
 
 ## Invariants
 
-- **An unrecognized key fails the load.** `config.Load` decodes the file
-  strictly, before any merge with defaults or environment: a key that names no
-  field anywhere in the `Config` schema returns `*UnknownFieldError`, naming
+- **An unrecognized key fails the load.** The loader decodes the file
+  strictly: a key that names no field anywhere in the `Config` schema adds an
+  `*UnknownFieldError` to the errors of the load, naming
   the key's full path (`databases[2].protocol`), the file and, where known,
   the line. The known-key set is read from the same `yaml` struct tags Viper's
   own decode step resolves against, so it cannot drift from what `Load`
@@ -56,9 +60,11 @@ registry ([architecture.md](architecture.md#what-the-spec-row-stored-configurati
   zero.
 - **A flag left at its own default does not overwrite a YAML value.** Only
   explicitly-set flags win.
-- **`Validate()` returns the first error**, as a `*ValidationError` naming the
-  field path and the reason. It does not accumulate; the SPEC row
-  stored-configuration makes it report every error.
+- **Every error is reported.** The loader returns one `*InvalidConfigError`
+  with the unknown keys, the values that do not parse and the failed checks of
+  `Validate()`, each a `*ValidationError` naming the field path and the reason.
+  `errors.As` and `errors.Is` reach each of them. An error names the key and its
+  source, never a value that did not parse.
 - **`ValidateCapabilities()` is separate and is called by the composition
   roots**, not by `Validate()`. This keeps pure config validation
   **build-independent**: the same file is valid or invalid regardless of which
@@ -69,10 +75,10 @@ registry ([architecture.md](architecture.md#what-the-spec-row-stored-configurati
 - **No infrastructure literal on a configuration path.** Bind hosts, ports and
   advertised addresses come from the load order above. The one permitted
   literal is the defaults-layer value that path overrides — `DefaultServerHost`,
-  read by both `DefaultConfig()` and the `--host` flag default, so there is one
+  read by both `DefaultConfig()` and the `--server-host` flag default, so there is one
   value and one place to change it.
 - **`server.secure_memory_budget_mib` defaults to `0`, meaning "derive".**
-  `DefaultConfig()` and the `--secure-memory-budget-mib` flag default both
+  `DefaultConfig()` and the `--server-secure-memory-budget-mib` flag default both
   leave it at zero so a configured value is always distinguishable from the
   default; `qrdbd start` derives the budget from `RLIMIT_MEMLOCK`, capped at
   `DefaultSecureMemoryBudgetMiB`. `Validate()` refuses a negative value or one
@@ -115,9 +121,10 @@ registry ([architecture.md](architecture.md#what-the-spec-row-stored-configurati
 
 ## Environment variables and flags
 
-The environment variables and the flag-to-YAML mapping are in
-[cli.md](cli.md#environment-variables) and
-[cli.md](cli.md#flag-to-yaml-mapping).
+The flag and the environment variable of every key are in
+[All Keys](../12-configuration.md#all-keys). `TestConfigReferenceMatchesRegistry`
+(`test/buildgates`) fails when that table is not the one `ReferenceTable()`
+returns. The flags and variables that are no key are in [cli.md](cli.md#flags).
 
 Each Raft flag's type, default and bounds are in [cli.md](cli.md#raft-flags).
 
@@ -154,9 +161,10 @@ Per-section detail also appears in the owning feature's folder — `seal` in
 
 ## Test strategy
 
-- **Unit**: the three-layer merge (a YAML omission keeps the default; an unset
-  flag does not overwrite YAML), `Validate()` returning the first error with the
-  correct field path, and each refusal in the table above.
+- **Unit**: the merge of the four layers, with and without a file (a YAML
+  omission keeps the default; an unset flag does not overwrite YAML), every
+  error of a configuration reported with its field path, one flag and one
+  variable per key, and each refusal in the table above.
 - **Strict decoding**: an unknown top-level key, an unknown nested key (path
   threaded through the error), a misspelled key, and a key under a sequence
   element (`databases[N].x`) are each refused with `*UnknownFieldError`; a

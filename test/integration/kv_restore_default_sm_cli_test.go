@@ -17,15 +17,15 @@
 // multi-protocol CLI test file in this package shares: startMultiProtocolNode
 // pins raft.sm_type: mvcc (multi_protocol_helpers_test.go), so nothing in
 // this package had ever exercised the daemon's DEFAULT, out-of-the-box state
-// machine -- raft.sm_type: pebble (cmd/qrdbd/start.go's "--sm" flag default)
+// machine -- raft.sm_type: pebble (cmd/qrdbd/start.go's "--raft-sm-type" flag default)
 // -- against any MVCC-dependent command. That matters specifically for `kv
 // restore`: an operator who reaches for it on a freshly `qrdbd start`'ed node
-// (no "--sm mvcc") must get an ACTIONABLE refusal naming the fix
+// (no "--raft-sm-type mvcc") must get an ACTIONABLE refusal naming the fix
 // ("raft.sm_type: mvcc"), never silently wrong or empty data.
 //
 // This file uses startMultiProtocolNodeWithSM(t, "") -- an empty smType
-// omits the "--sm" flag entirely, so the daemon boots under its own actual
-// default rather than an explicit "--sm pebble" that could silently drift
+// omits the "--raft-sm-type" flag entirely, so the daemon boots under its own actual
+// default rather than an explicit "--raft-sm-type pebble" that could silently drift
 // from it -- and proves, across every transport:
 //
 //   - `kv restore` refuses with the actionable raft.sm_type: mvcc message
@@ -88,7 +88,7 @@ import (
 )
 
 // TestKVRestore_DefaultStateMachine_ActionableRefusal_PerProtocol boots a
-// daemon under the actual default state machine (no "--sm" flag, i.e.
+// daemon under the actual default state machine (no "--raft-sm-type" flag, i.e.
 // raft.sm_type: pebble) and proves `kv restore`, `kv get --at-revision`, and
 // `kv get --revision` all refuse with the actionable "raft.sm_type: mvcc"
 // message on every transport, rather than succeeding with silently wrong

@@ -182,7 +182,7 @@ func TestResolveAlias_Nil(t *testing.T) {
 func TestCheckMergeValue_CyclicAlias_ReturnsNil(t *testing.T) {
 	cyclic := &yaml.Node{Kind: yaml.AliasNode}
 	cyclic.Alias = cyclic
-	if err := checkMergeValue(cyclic, reflect.TypeOf(Config{}), "", "file.yaml"); err != nil {
+	if err := walkErr(func(errs *errorList) { checkMergeValue(cyclic, reflect.TypeOf(Config{}), "", "file.yaml", errs) }); err != nil {
 		t.Errorf("checkMergeValue on a cyclic alias: got %v, want nil", err)
 	}
 }
@@ -193,7 +193,7 @@ func TestCheckMergeValue_CyclicAlias_ReturnsNil(t *testing.T) {
 // that mismatch is the decoder's concern, not an unknown key.
 func TestCheckMergeValue_ScalarValue_ReturnsNil(t *testing.T) {
 	scalar := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "oops"}
-	if err := checkMergeValue(scalar, reflect.TypeOf(Config{}), "", "file.yaml"); err != nil {
+	if err := walkErr(func(errs *errorList) { checkMergeValue(scalar, reflect.TypeOf(Config{}), "", "file.yaml", errs) }); err != nil {
 		t.Errorf("checkMergeValue on a scalar merge value: got %v, want nil", err)
 	}
 }
@@ -212,7 +212,9 @@ func TestCheckMergeValue_Sequence_SkipsNilAndNonMappingThenSucceeds(t *testing.T
 		t.Fatal(err)
 	}
 	seq := &yaml.Node{Kind: yaml.SequenceNode, Content: []*yaml.Node{cyclic, scalar, good.Content[0]}}
-	if err := checkMergeValue(seq, reflect.TypeOf(DatabaseConfig{}), "databases[0]", "file.yaml"); err != nil {
+	if err := walkErr(func(errs *errorList) {
+		checkMergeValue(seq, reflect.TypeOf(DatabaseConfig{}), "databases[0]", "file.yaml", errs)
+	}); err != nil {
 		t.Errorf("checkMergeValue on a sequence with a nil and a non-mapping element: got %v, want nil (both skipped, the mapping element has no unknown key)", err)
 	}
 }
@@ -229,7 +231,7 @@ func TestCheckNode_AliasCycleDoesNotHang(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		done <- checkNode(a, reflect.TypeOf(Config{}), "", "file.yaml")
+		done <- walkErr(func(errs *errorList) { checkNode(a, reflect.TypeOf(Config{}), "", "file.yaml", errs) })
 	}()
 	select {
 	case err := <-done:
@@ -284,7 +286,7 @@ func TestCheckNode_InlineAndAnonymousEmbedding_FieldsAreKnown(t *testing.T) {
 			if err := yaml.Unmarshal([]byte("foo: x\nbar: y\n"), &node); err != nil {
 				t.Fatal(err)
 			}
-			if err := checkNode(node.Content[0], tc.typ, "", "file.yaml"); err != nil {
+			if err := walkErr(func(errs *errorList) { checkNode(node.Content[0], tc.typ, "", "file.yaml", errs) }); err != nil {
 				t.Errorf("checkNode: got %v, want nil (foo is promoted from the embedded/inlined leaf)", err)
 			}
 
@@ -292,7 +294,7 @@ func TestCheckNode_InlineAndAnonymousEmbedding_FieldsAreKnown(t *testing.T) {
 			if err := yaml.Unmarshal([]byte("foo: x\nbaz: z\n"), &bad); err != nil {
 				t.Fatal(err)
 			}
-			err := checkNode(bad.Content[0], tc.typ, "", "file.yaml")
+			err := walkErr(func(errs *errorList) { checkNode(bad.Content[0], tc.typ, "", "file.yaml", errs) })
 			var ufe *UnknownFieldError
 			if !errors.As(err, &ufe) {
 				t.Fatalf("checkNode: got %v (%T), want *UnknownFieldError for the genuinely unknown key", err, err)

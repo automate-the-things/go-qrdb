@@ -59,7 +59,7 @@ import (
 
 // clusterJoinFlagsTestTrustDomain is the SPIFFE trust domain this file's
 // tests pin on both the signing-member and joiner sides, matching
-// --cluster-trust-domain so a minted token's bound domain always equals the
+// --auth-cluster-trust-domain so a minted token's bound domain always equals the
 // domain the consuming side validates against.
 const clusterJoinFlagsTestTrustDomain = "qrdb.cluster"
 
@@ -107,7 +107,7 @@ func buildClusterJoinFlagsTestCSR(t *testing.T, nodeURI string) []byte {
 // TestClusterJoinFlags_NoiseListenerSignsAValidCSR drives the signing
 // member's side of operator wiring: --cluster-join-enabled,
 // --cluster-join-listen-host, --cluster-join-listen-port and
-// --cluster-trust-domain resolved through the real cobra parse + YAML merge
+// --auth-cluster-trust-domain resolved through the real cobra parse + YAML merge
 // (resolveStartFlags), then fed into clusterenroll.StartJoinServer exactly
 // as runStart does, and dialed with a real join client pinning both suites --
 // Noise_NK where this runtime may use it, P-256 under FIPS 140-3 mode -- presenting
@@ -131,23 +131,23 @@ func TestClusterJoinFlags_NoiseListenerSignsAValidCSR(t *testing.T) {
 		"--cluster-join-listen-host", testBindHost,
 		"--cluster-join-listen-port", strconv.Itoa(port),
 	)
-	require.True(t, f.clusterJoinEnabled, "--cluster-join-enabled must resolve true")
-	require.Equal(t, testBindHost, f.clusterJoinListenHost)
-	require.Equal(t, port, f.clusterJoinListenPort)
+	require.True(t, f.ClusterJoin.Enabled, "--cluster-join-enabled must resolve true")
+	require.Equal(t, testBindHost, f.ClusterJoin.ListenHost)
+	require.Equal(t, port, f.ClusterJoin.ListenPort)
 
-	token, _, err := clusterenroll.MintJoinToken(context.Background(), store, f.clusterTrustDomain, "member-1", time.Hour)
+	token, _, err := clusterenroll.MintJoinToken(context.Background(), store, f.Auth.ClusterTrustDomain, "member-1", time.Hour)
 	require.NoError(t, err)
 
 	js, err := clusterenroll.StartJoinServer(provider, clusterenroll.JoinServerOptions{
-		Host:        f.clusterJoinListenHost,
-		Port:        f.clusterJoinListenPort,
+		Host:        f.ClusterJoin.ListenHost,
+		Port:        f.ClusterJoin.ListenPort,
 		Store:       store,
-		TrustDomain: f.clusterTrustDomain,
+		TrustDomain: f.Auth.ClusterTrustDomain,
 	}, t.TempDir(), testLogger())
 	require.NoError(t, err)
 	t.Cleanup(js.Stop)
 
-	nodeURI := spiffe.NodeURI(f.clusterTrustDomain, "member-1")
+	nodeURI := spiffe.NodeURI(f.Auth.ClusterTrustDomain, "member-1")
 	csrDER := buildClusterJoinFlagsTestCSR(t, nodeURI)
 	certPEM, err := clusterenroll.JoinCSR(context.Background(), &clusterenroll.JoinClientOptions{
 		ServerAddr:    js.Addr(),
@@ -181,14 +181,14 @@ func TestClusterJoinFlags_WrongTokenRefused(t *testing.T) {
 		"--cluster-join-listen-host", testBindHost,
 		"--cluster-join-listen-port", strconv.Itoa(port),
 	)
-	_, _, err = clusterenroll.MintJoinToken(context.Background(), store, f.clusterTrustDomain, "member-1", time.Hour)
+	_, _, err = clusterenroll.MintJoinToken(context.Background(), store, f.Auth.ClusterTrustDomain, "member-1", time.Hour)
 	require.NoError(t, err)
 
 	js, err := clusterenroll.StartJoinServer(provider, clusterenroll.JoinServerOptions{
-		Host:        f.clusterJoinListenHost,
-		Port:        f.clusterJoinListenPort,
+		Host:        f.ClusterJoin.ListenHost,
+		Port:        f.ClusterJoin.ListenPort,
 		Store:       store,
-		TrustDomain: f.clusterTrustDomain,
+		TrustDomain: f.Auth.ClusterTrustDomain,
 	}, t.TempDir(), testLogger())
 	require.NoError(t, err)
 	t.Cleanup(js.Stop)
@@ -207,7 +207,7 @@ func TestClusterJoinFlags_WrongTokenRefused(t *testing.T) {
 // TestBootstrapJoinFlags_SPKIDirectEndToEnd drives the joiner's side of
 // operator wiring end to end: --bootstrap-spki-pin, --bootstrap-addr (the
 // anchor-fetch flags, pinned to the admitted member's own serving
-// certificate), --bootstrap-join-url and --bootstrap-join-token-file,
+// certificate), --bootstrap-join-http-url and --bootstrap-join-token-file,
 // resolved through the real cobra parse + YAML merge and then carried by
 // flagsToEnrollOptions into clusterenroll.Join -- the exact call bootstrapTLS
 // makes during a real `qrdbd start`. The admitted member is a real
@@ -270,19 +270,19 @@ func TestBootstrapJoinFlags_SPKIDirectEndToEnd(t *testing.T) {
 
 	dataDir := t.TempDir()
 	f := resolveWithArgs(t,
-		"--data-dir", dataDir,
-		"--host", testBindHost,
-		"--cluster-trust-domain", clusterJoinFlagsTestTrustDomain,
-		"--peers", clusterJoinFlagsTestPeers,
+		"--raft-data-dir", dataDir,
+		"--server-host", testBindHost,
+		"--auth-cluster-trust-domain", clusterJoinFlagsTestTrustDomain,
+		"--raft-peers", clusterJoinFlagsTestPeers,
 		"--bootstrap-spki-pin", pin,
 		"--bootstrap-addr", serverAddr,
-		"--bootstrap-join-url", srv.URL,
+		"--bootstrap-join-http-url", srv.URL,
 		"--bootstrap-join-token-file", tokenPath,
 	)
-	require.Equal(t, pin, f.bootstrapSPKIPin)
-	require.Equal(t, serverAddr, f.bootstrapAddr)
-	require.Equal(t, srv.URL, f.bootstrapJoinHTTPURL)
-	require.Equal(t, tokenPath, f.bootstrapJoinTokenFile)
+	require.Equal(t, pin, f.Bootstrap.SPKIPin)
+	require.Equal(t, serverAddr, f.Bootstrap.Addr)
+	require.Equal(t, srv.URL, f.Bootstrap.JoinHTTPURL)
+	require.Equal(t, tokenPath, f.Bootstrap.JoinTokenFile)
 
 	bundle, servers, err := resolveTLS(f, testLogger())
 	require.NoError(t, err)
@@ -351,13 +351,13 @@ func TestBootstrapJoinFlags_WrongTokenFileRefused(t *testing.T) {
 
 	dataDir := t.TempDir()
 	f := resolveWithArgs(t,
-		"--data-dir", dataDir,
-		"--host", testBindHost,
-		"--cluster-trust-domain", clusterJoinFlagsTestTrustDomain,
-		"--peers", clusterJoinFlagsTestPeers,
+		"--raft-data-dir", dataDir,
+		"--server-host", testBindHost,
+		"--auth-cluster-trust-domain", clusterJoinFlagsTestTrustDomain,
+		"--raft-peers", clusterJoinFlagsTestPeers,
 		"--bootstrap-spki-pin", pin,
 		"--bootstrap-addr", serverAddr,
-		"--bootstrap-join-url", srv.URL,
+		"--bootstrap-join-http-url", srv.URL,
 		"--bootstrap-join-token-file", tokenPath,
 	)
 

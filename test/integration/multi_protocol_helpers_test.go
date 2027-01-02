@@ -307,12 +307,12 @@ const strictSeparationYAML = "auth:\n  separation_of_duties: true\n"
 const systemSOUser = "secofficer"
 
 // startMultiProtocolNodeWithSM is startMultiProtocolNode parameterized on the
-// daemon's state machine type. smType is passed as the "--sm" flag value; an
+// daemon's state machine type. smType is passed as the "--raft-sm-type" flag value; an
 // empty smType omits the flag entirely so the daemon boots under its own
 // default (raft.sm_type: pebble -- see cmd/qrdbd/start.go), which is what the
 // default-state-machine MVCC-refusal coverage
 // (kv_restore_default_sm_cli_test.go) needs: those tests must run against
-// the actual out-of-the-box default, not merely an explicit "--sm pebble"
+// the actual out-of-the-box default, not merely an explicit "--raft-sm-type pebble"
 // that could silently drift from it.
 //
 // This node's TLS comes from ca.tlsFlags, a bring-your-own leaf certificate
@@ -373,7 +373,7 @@ func startMultiProtocolNodeWithSO(t *testing.T, smType, extraYAML string, enroll
 	// The built-in "software" key-wrap provider confines every key file to
 	// one configured directory (go-qrdb security review,
 	// backup-encrypt-default #B4); every encrypted-backup test against
-	// this harness needs it configured, kept separate from --data-dir like
+	// this harness needs it configured, kept separate from --raft-data-dir like
 	// production.
 	backupKeyDir := t.TempDir()
 
@@ -395,25 +395,25 @@ func startMultiProtocolNodeWithSO(t *testing.T, smType, extraYAML string, enroll
 	args := []string{
 		"start",
 		"--config", cfgPath,
-		"--listen", fmt.Sprintf("0.0.0.0:%d", raftPorts[0]),
-		"--raft-address", fmt.Sprintf("127.0.0.1:%d", raftPorts[0]),
-		"--data-dir", dataDir,
-		"--discovery", "static",
-		"--peers", fmt.Sprintf("1=127.0.0.1:%d", raftPorts[0]),
-		"--shard-id", "1",
-		"--replica-id", "1",
+		"--raft-listen-address", fmt.Sprintf("0.0.0.0:%d", raftPorts[0]),
+		"--raft-raft-address", fmt.Sprintf("127.0.0.1:%d", raftPorts[0]),
+		"--raft-data-dir", dataDir,
+		"--discovery-method", "static",
+		"--raft-peers", fmt.Sprintf("1=127.0.0.1:%d", raftPorts[0]),
+		"--raft-shard-id", "1",
+		"--raft-replica-id", "1",
 		"--auth-enabled",
 		// Enable every transport the multi-protocol tests target.
-		"--enable-rest",
-		"--enable-grpc",
-		"--enable-quic",
-		"--enable-mcp",
-		"--enable-unix", "--unix-socket-path", unixSocket,
+		"--protocols-rest",
+		"--protocols-grpc",
+		"--protocols-quic",
+		"--protocols-mcp",
+		"--protocols-unix", "--unix-socket-path", unixSocket,
 		"--backup-key-dir", backupKeyDir,
 		"--dek-key-dir", dekKeyDir,
 	}
 	if smType != "" {
-		args = append(args, "--sm", smType)
+		args = append(args, "--raft-sm-type", smType)
 	}
 	args = append(args, extraArgs...)
 	args = append(args, ca.tlsFlags(t)...)
@@ -425,16 +425,16 @@ func startMultiProtocolNodeWithSO(t *testing.T, smType, extraYAML string, enroll
 	// the node's readiness; a node that exits first fails the wait at once.
 	adminCert, _, _ := ca.adminIdentity(t, t.TempDir())
 	proc := startNodeReady(t, bin, args, fmt.Sprintf("[multi-proto sm=%s] ", smType), func(d *qrdbdharness.Daemon) error {
-		port, err := flagPort(d.Cmd().Args, "--admin-port")
+		port, err := flagPort(d.Cmd().Args, "--server-admin-port")
 		if err != nil {
 			return err
 		}
 		return d.WaitForHTTPUp(fmt.Sprintf("https://127.0.0.1:%d/v1/barrier/status", port), ca.Pool, &adminCert, 90*time.Second)
 	})
 	args = proc.Args[1:]
-	restPort := mustFlagPort(t, args, "--admin-port")
-	grpcPort := mustFlagPort(t, args, "--grpc-port")
-	quicPort := mustFlagPort(t, args, "--quic-port")
+	restPort := mustFlagPort(t, args, "--server-admin-port")
+	grpcPort := mustFlagPort(t, args, "--server-grpc-port")
+	quicPort := mustFlagPort(t, args, "--server-quic-port")
 	mcpPort := mustFlagPort(t, args, "--mcp-port")
 	// Strict separation keeps the SO-exclusive operations to a system SO
 	// (#1128), which is optional. A strict node with enrollSO set names one
@@ -614,12 +614,12 @@ type selfIssuedCANode struct {
 	// node, including the admin HTTPS listener adminURL names. Its SPKI pin
 	// (spkipin.ComputeSPKIPin) is what a joining node's
 	// --bootstrap-spki-pin / --bootstrap-addr (trust-anchor fetch) and
-	// --bootstrap-join-url (CSR submission) both pin against.
+	// --bootstrap-join-http-url (CSR submission) both pin against.
 	leafCertPath string
 
 	// adminURL is this node's admin HTTPS base URL (the SPKI/Direct join
 	// route, /v1/enroll/join, lives on it) -- what a real joining node's
-	// --bootstrap-addr / --bootstrap-join-url dial, and what this package's
+	// --bootstrap-addr / --bootstrap-join-http-url dial, and what this package's
 	// own clusterenroll.JoinCSRHTTP calls dial directly without spawning a
 	// second process.
 	adminURL string
@@ -753,22 +753,22 @@ func (l multiProtoListeners) startArgs(cfgPath, dataDir, peers string, replicaID
 	return []string{
 		"start",
 		"--config", cfgPath,
-		"--listen", fmt.Sprintf("0.0.0.0:%d", l.raftPort),
-		"--raft-address", l.raftAddr(),
-		"--data-dir", dataDir,
-		"--sm", "mvcc",
-		"--discovery", "static",
-		"--peers", peers,
-		"--shard-id", "1",
-		"--replica-id", fmt.Sprintf("%d", replicaID),
-		"--admin-port", fmt.Sprintf("%d", l.restPort),
-		"--grpc-port", fmt.Sprintf("%d", l.grpcPort),
+		"--raft-listen-address", fmt.Sprintf("0.0.0.0:%d", l.raftPort),
+		"--raft-raft-address", l.raftAddr(),
+		"--raft-data-dir", dataDir,
+		"--raft-sm-type", "mvcc",
+		"--discovery-method", "static",
+		"--raft-peers", peers,
+		"--raft-shard-id", "1",
+		"--raft-replica-id", fmt.Sprintf("%d", replicaID),
+		"--server-admin-port", fmt.Sprintf("%d", l.restPort),
+		"--server-grpc-port", fmt.Sprintf("%d", l.grpcPort),
 		"--auth-enabled",
-		"--enable-rest",
-		"--enable-grpc",
-		"--enable-quic", "--quic-port", fmt.Sprintf("%d", l.quicPort),
-		"--enable-mcp", "--mcp-port", fmt.Sprintf("%d", l.mcpPort),
-		"--enable-unix", "--unix-socket-path", l.unixSocket,
+		"--protocols-rest",
+		"--protocols-grpc",
+		"--protocols-quic", "--server-quic-port", fmt.Sprintf("%d", l.quicPort),
+		"--protocols-mcp", "--mcp-port", fmt.Sprintf("%d", l.mcpPort),
+		"--protocols-unix", "--unix-socket-path", l.unixSocket,
 	}
 }
 
@@ -781,7 +781,7 @@ func (l multiProtoListeners) startArgs(cfgPath, dataDir, peers string, replicaID
 // Shard 1 is founded by two members: node 1 self-issues the cluster CA and
 // node 2 brings a leaf that CA signed. Node 3 then follows the production
 // join path through the CLI: `admin join-token mint`, a qrdbd started with
-// --join, and `admin member add`. Each node runs its own `qrdb init` in its
+// --raft-join, and `admin member add`. Each node runs its own `qrdb init` in its
 // sealed window, bringing up its node barrier. Every node shares one host,
 // so each carries every peer's admin URL (peer_admin_urls) and its own
 // listener ports.
@@ -813,7 +813,7 @@ func startSelfIssuedCAMultiProtocolCluster(t *testing.T) [3]*multiProtoNode {
 
 // sicacCluster is a self-issued-CA multi-protocol cluster under
 // construction: startSelfIssuedCAFounders brings up its two founders,
-// startJoiner starts node 3 with --join and admitJoiner admits it. A test
+// startJoiner starts node 3 with --raft-join and admitJoiner admits it. A test
 // that drives node 3's enrolment itself (a refused joiner) stops after
 // startJoiner.
 type sicacCluster struct {
@@ -857,7 +857,7 @@ func (c *sicacCluster) baseArgs(i int, peers string) []string {
 	args := c.listeners[i].startArgs(cfgPath, c.dataDirs[i], peers, uint64(i+1))
 	if c.sm != "" {
 		for j := 0; j+1 < len(args); j++ {
-			if args[j] == "--sm" {
+			if args[j] == "--raft-sm-type" {
 				args[j+1] = c.sm
 			}
 		}
@@ -929,7 +929,7 @@ func startSelfIssuedCAFoundersOn(t *testing.T, bins [3]string, sm string) *sicac
 	c.node2Identity = node2Identity
 	c.peers = fmt.Sprintf("1=%s,2=%s", c.listeners[0].raftAddr(), c.listeners[1].raftAddr())
 	startNode(t, bins[0], append(append(c.baseArgs(0, c.peers), c.joinArgs(0)...),
-		"--member-identities", fmt.Sprintf("2=%s", node2Identity)), "[sicac-node1] ")
+		"--raft-member-identities", fmt.Sprintf("2=%s", node2Identity)), "[sicac-node1] ")
 	c.caPath = filepath.Join(c.dataDirs[0], "ca.pem")
 	founderLeaf := filepath.Join(c.dataDirs[0], "node-cert.pem")
 	caKeyPath := filepath.Join(c.dataDirs[0], "ca-key.pem")
@@ -950,7 +950,7 @@ func startSelfIssuedCAFoundersOn(t *testing.T, bins [3]string, sm string) *sicac
 	// builds the Key A provider and serves every CA operation from the
 	// replicated Key A once it unseals. --tls-ca-file would make it a
 	// BYO-TLS node with no Key A.
-	node2Args := append(c.baseArgs(1, c.peers), "--member-identities", fmt.Sprintf("1=%s", c.founderIdentity))
+	node2Args := append(c.baseArgs(1, c.peers), "--raft-member-identities", fmt.Sprintf("1=%s", c.founderIdentity))
 	caPEM, err := os.ReadFile(c.caPath)
 	if err != nil {
 		t.Fatalf("startSelfIssuedCAFounders: read %s: %v", c.caPath, err)
@@ -979,7 +979,7 @@ func startSelfIssuedCAFoundersOn(t *testing.T, bins [3]string, sm string) *sicac
 // startJoiner starts node 3 through the production path, all of it through
 // the CLI: a join token minted for its Raft address (never a label -- see
 // TestCluster_JoinThroughSurvivingMemberAfterCAGeneratorRemoved), then a
-// qrdbd started with --join that fetches the anchor and enrolls over the
+// qrdbd started with --raft-join that fetches the anchor and enrolls over the
 // founder's SPKI-pinned admin URL. Its output also goes to tee.
 func (c *sicacCluster) startJoiner(tee ...io.Writer) {
 	t := c.t
@@ -996,12 +996,12 @@ func (c *sicacCluster) startJoiner(tee ...io.Writer) {
 
 	peers := c.peers + fmt.Sprintf(",3=%s", joinerAddr)
 	startNode(t, c.bins[joiner], append(append(c.baseArgs(joiner, peers), c.joinArgs(joiner)...),
-		"--join",
-		"--member-identities", fmt.Sprintf("1=%s,2=%s", c.founderIdentity, c.node2Identity),
+		"--raft-join",
+		"--raft-member-identities", fmt.Sprintf("1=%s,2=%s", c.founderIdentity, c.node2Identity),
 		"--bootstrap-join-token-file", writeTokenFile(t, minted.Token),
 		"--bootstrap-spki-pin", c.founderPin,
 		"--bootstrap-addr", fmt.Sprintf("127.0.0.1:%d", c.listeners[0].restPort),
-		"--bootstrap-join-url", c.listeners[0].adminURL(),
+		"--bootstrap-join-http-url", c.listeners[0].adminURL(),
 	), "[sicac-node3] ", tee...)
 }
 
