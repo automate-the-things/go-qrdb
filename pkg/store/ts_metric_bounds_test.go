@@ -342,8 +342,6 @@ func TestPebbleStateMachine_TSRefusedCommand_NextApplies(t *testing.T) {
 	}
 }
 
-// tooLongTags returns a tag that every write command can carry and no point
-// key can: each zero byte of its value takes two in the key.
 // TestPebbleStateMachine_TSLayoutRecord_OutOfClientReach: no client key-value
 // command on the shared store can add, read or remove the layout record, and a
 // snapshot carries it.
@@ -402,6 +400,8 @@ func TestPebbleStateMachine_TSLayoutRecord_OutOfClientReach(t *testing.T) {
 	}
 }
 
+// tooLongTags returns a tag that every write command can carry and no point
+// key can: each zero byte of its value takes two in the key.
 func tooLongTags() map[string]string {
 	return map[string]string{"k": strings.Repeat("\x00", protocol.MaxClientKeyLength/2)}
 }
