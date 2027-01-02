@@ -128,8 +128,8 @@ on the run's clock:
 
 - a write is a `put`, a `delete`, or a `cas` that swapped; an indeterminate
   write may or may not have applied, at any time after its call;
-- the final read is the last `ok` `get` called after every write to the key
-  returned;
+- the final read is the last `ok` `get` called after every `put`, `delete` and
+  `cas` on the key returned, failed and unswapped ones included;
 - **lost**: the final read matches no write still allowed to be the last;
 - **phantom**: a read observed a value no operation wrote, a value whose only
   writer certainly did not apply, or a value whose writer had not yet been
@@ -164,8 +164,8 @@ The translation from the history:
   call on, and placing it last is the same as its never applying. An
   indeterminate `cas` swaps wherever it is placed if the register matches
   there, as the store would have;
-- an `ok` `cas` without a recorded `swapped` applied with a result the client
-  never learned, and steps the register as the model says;
+- an `ok` `cas` without an `output` applied with a result the client never
+  learned, and steps the register as the model says;
 - a `cas` with no `expected` value is refused, and the check returns an
   error: the format cannot tell an empty comparand from an absent one, so
   the model could only guess what the store did.
@@ -184,9 +184,10 @@ default to ten minutes. A key the search cannot decide in that time makes E2
 unavailable, never passed.
 
 The check is strictly stronger than the ledger. A read of an overwritten
-value, called after the overwrite was acknowledged, passes the ledger, which
-judges only a key's final value and its phantoms, and fails E2: it is the
+value, called after the overwrite was acknowledged, fails E2: it is the
 stale read a lease that outlived a leader change would serve. The ledger
+reports it, as duplicated, only when reads had already seen that value and
+then another state. The ledger
 still runs beside it, on every history including one too long for E2 to
 decide. Every lost write is also a linearizability violation, but the ledger
 names it as a lost, phantom or duplicated value, which the register's
@@ -204,7 +205,7 @@ call order.
 | `op` | string | `put`, `get`, `delete` or `cas` |
 | `key` | string | the key |
 | `input` | object | `value` (a `put`'s value or a `cas`'s new value) and `expected` (a `cas`'s comparand) |
-| `output` | object | on an `ok` record only: `value` and `found` for a `get`, `swapped` for a `cas` |
+| `output` | object | on an `ok` record only: `value` and `found` for a `get`, `swapped` for a `cas`; a `false` or empty field is left out |
 | `call_ns` | integer | nanoseconds since the run started, on the harness's monotonic clock |
 | `return_ns` | integer | the same clock; for an indeterminate operation, when the client stopped waiting |
 | `outcome` | string | `ok`, `fail` or `indeterminate` |
@@ -317,34 +318,35 @@ The clock fault exists to test lease reads. With `raft.lease_read` on (the
 default), a leader answers a linearizable read without a heartbeat round
 while it holds a lease. It holds one when a quorum has acknowledged heartbeat
 rounds it **sent** less than the lease duration ago, measured on its own
-monotonic clock. A follower that acknowledges a round refuses to vote for
-anyone else for at least the election timeout less two ticks. The lease is
-that span less 1%. With go-quicraft's defaults (200 ms ticks, election
-timeout 10 ticks), the follower's window is at least 1.6 s and the lease is
-1.584 s.
+monotonic clock. A follower that acknowledges a round promises to grant no
+vote and start no election for its election timeout, measured on its own
+monotonic clock from the acknowledgement. It keeps the promise across a
+restart. The lease is the election timeout less two ticks, less 1%. With
+go-quicraft's defaults (200 ms ticks, election timeout 10 ticks), the
+follower's window is 2 s and the lease is 1.584 s. An acknowledgement that
+promises less than the election timeout less two ticks (1.6 s) does not count
+toward the lease.
 
 - **A wall-clock step is a no-op for the lease, so the harness has no
   clock-skew fault.** Neither the lease nor the followers' election timers
   read the wall clock. Setting `CLOCK_REALTIME` leaves `CLOCK_MONOTONIC`
   alone, so a skewed node keeps its lease exactly as before.
 - **A rate difference is what the 1% margin is for.** If the leader's clock
-  runs slow by a fraction `r`, its lease lasts `0.99 / (1 − r)` of the
-  follower's window in real time. A follower whose clock runs fast shortens
-  that window in the same proportion. Up to a 1% difference the lease ends
-  before any follower can vote again. That is the bound, and a run at
-  `ppm: -5000` (0.5%) must stay linearizable. At `ppm: -20000` (2%) the bound
-  no longer holds. A slowed leader's lease outlasts a follower's shortest
-  window by about 1%, 16 ms with the defaults. The leader cannot measure its
-  own rate, so it does not fall back to the heartbeat round; the lease is
-  simply that much too long.
+  runs slow by a fraction `r`, its lease lasts `1.584 / (1 − r)` seconds of
+  real time with the defaults. A follower whose clock runs fast shortens its
+  window in the same way. go-quicraft states its bound as 1%, which holds
+  even for a follower that promises only the 1.6 s a lease needs. The
+  followers of a cluster with one Raft timing promise 2 s, so there the lease
+  ends first up to a difference of about 20%. At `ppm: -20000` (2%) it lasts
+  about 1.616 s. The leader cannot measure its own rate, so it does not fall
+  back to the heartbeat round when the bound is passed.
 - **Rate alone cannot produce a stale read.** A stale read needs another
   leader, and a follower that keeps receiving heartbeats never campaigns,
-  however fast or slow its clock runs. The out-of-bound case also needs the
-  slowed node to be leader and to be cut off. The majority must then elect,
-  and the new leader must commit a write, inside that 16 ms margin. The
-  window is narrow: a follower's election timer is randomised over
-  `[1, 2)` election timeouts, and the vote and the commit each cost round
-  trips. `clock-rate` picks one node at random, and the schedule never
+  however fast or slow its clock runs. The slowed node must also be leader
+  and be cut off, and the majority must elect and commit a write before its
+  lease ends. A follower's election timer is randomised over `[1, 2)`
+  election timeouts, and the vote and the commit each cost round trips.
+  `clock-rate` picks one node at random, and the schedule never
   overlaps windows, so a soak exercises the rate on its own. Composing it
   with `partition-isolate-leader` is a separate run.
 - **A pause cannot extend the lease.** `pause` stops the server process
@@ -362,7 +364,7 @@ Because only rate matters, the clock nemesis perturbs rate, in two forms:
   still, and then jump ahead by the pause on resume. This is the extreme of a
   slow clock, and it runs on any deployment, including one kernel. The
   schedule's `min_length` and `max_length` bound each pause. A pause shorter
-  than the follower's window (1.6 s with the defaults) is **in bound**: a
+  than the election timeout less two ticks (1.6 s with the defaults) is **in bound**: a
   paused leader keeps its leadership, and a paused follower misses rounds
   but is never outvoted. A pause longer than twice the election timeout
   (4 s with the defaults) is **out of bound**: a paused leader is replaced
@@ -399,11 +401,12 @@ overwrites it, with `lease_read` on. What the old leader may serve:
 
 | Case | What the old leader serves |
 |---|---|
-| isolated | the old value until it steps down, inside the lease and before the overwrite is acknowledged; then `NOT_LEADER` |
-| paused and isolated | nothing: every read after it resumes is refused with `NOT_LEADER` |
+| isolated | the old value until its lease ends, before the overwrite is acknowledged; then reads are refused with `NOT_LEADER` or time out |
+| paused and isolated | nothing: every read after it resumes is refused with `NOT_LEADER` or times out |
 | paused, links restored | only the new value |
 
-An isolated leader often steps down before its lease runs out. That costs
+An isolated leader's lease runs out before it steps down. Until it does, its
+reads wait for a heartbeat round that cannot reach a quorum. That costs
 availability, not safety.
 
 Out of bound, a resumed leader serves no read from its lease: its first reads
@@ -414,8 +417,10 @@ overwrote uncommitted entries`). A read served from the lease logs `read index
 fast path` with `lease_valid=true`. go-quicraft's lease guards log their own
 lines: a follower whose acknowledgement may still count toward a lease skips
 an election (`election skipped: a leader may be counting this replica's ack
-toward a read lease`), and a leader with an active lease drops a higher-term
-vote request (`dropped higher-term RequestVote, leader lease active`).
+toward a read lease`), and a replica that has heard from its leader within the
+election timeout drops a higher-term vote request (`dropped higher-term
+RequestVote, leader lease active`). The read-index, `WAL index truncated` and
+guard lines are logged at debug level.
 
 Two things bear on running the gate, not on its verdict:
 
@@ -439,9 +444,9 @@ arithmetic above:
 - at `ppm: -5000` (0.5% slow) the checker must find no violation;
 - at `ppm: -20000` (2% slow), run alone, no stale read is reachable, because
   no election happens;
-- composed with `partition-isolate-leader`, a stale read is possible only
-  inside the 16 ms overshoot. Any such read is a defect, and must be reported
-  with its bundle.
+- composed with `partition-isolate-leader`, no stale read is reachable either,
+  because the lease (about 1.616 s) ends inside the followers' 2 s window. Any
+  such read is a defect, and must be reported with its bundle.
 
 ### Operator prerequisites
 
