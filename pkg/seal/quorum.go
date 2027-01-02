@@ -643,8 +643,8 @@ var quorumFinishers = map[QuorumOp]quorumFinisher{
 	OpSeal: func(_ context.Context, _ *StorageBarrier, round *quorumRound, _ *secure.Buffer, _ *QuorumOutcome) error {
 		return round.seal()
 	},
-	OpRootToken: func(_ context.Context, _ *StorageBarrier, _ *quorumRound, rootKey *secure.Buffer, outcome *QuorumOutcome) error {
-		token, err := deriveRootToken(rootKey)
+	OpRootToken: func(_ context.Context, b *StorageBarrier, _ *quorumRound, rootKey *secure.Buffer, outcome *QuorumOutcome) error {
+		token, err := deriveRootToken(b.algorithms, rootKey)
 		if err != nil {
 			return err
 		}

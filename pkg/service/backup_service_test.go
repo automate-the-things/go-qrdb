@@ -25,6 +25,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -1618,6 +1619,38 @@ func TestBackupService_FakeProvider_WrongKeyIDRefused(t *testing.T) {
 	}
 }
 
+// inactiveKeyWrapProvider refuses every wrap with refusal.
+type inactiveKeyWrapProvider struct {
+	fakeKeyWrapProvider
+	refusal error
+}
+
+func (p *inactiveKeyWrapProvider) Wrap(context.Context, string, []byte) ([]byte, error) {
+	return nil, p.refusal
+}
+
+// TestBackupService_WrapNotActiveIsReturnedAsItself: a wrap the cluster does
+// not allow yet is no bad key reference. It reaches the caller as the refusal
+// it is, and no backup is recorded.
+func TestBackupService_WrapNotActiveIsReturnedAsItself(t *testing.T) {
+	refusal := &feature.NotActiveError{Feature: "a-feature"}
+	fake := &inactiveKeyWrapProvider{fakeKeyWrapProvider{id: "fake-hsm"}, refusal}
+	svc := mustNewBackupService(t, newMockSnapshotProvider(), WithKeyWrapProvider(fake))
+	ctx := context.Background()
+
+	_, err := svc.CreateBackup(ctx, BackupOptions{
+		Destination:   "/backups/not-active",
+		KeyProviderID: "fake-hsm",
+		KeyRef:        "key-id",
+	})
+	if err != error(refusal) {
+		t.Fatalf("CreateBackup = %T (%v), want the *feature.NotActiveError itself", err, err)
+	}
+	if list, err := svc.ListBackups(ctx); err != nil || len(list) != 0 {
+		t.Fatalf("ListBackups = %d backups, %v, want none", len(list), err)
+	}
+}
+
 // TestBackupService_WithKeyWrapRegistry_ReplacesDefault proves
 // WithKeyWrapRegistry installs the supplied registry wholesale (not merged
 // with the default), matching its doc comment: a registry with no
@@ -2028,8 +2061,8 @@ func TestPlatformBackupGuard_FailsClosed(t *testing.T) {
 // it as a raft backup, or restoring it on a raft node would be refused as a
 // run mode mismatch.
 func TestOpenManifest_LegacyManifestWithoutRunModeIsRaft(t *testing.T) {
-	gcm := goldenBackupGCM(t)
-	aad := buildManifestAAD(goldenBackupID, goldenBackupDest, envelopeFormatVersion)
+	gcm, header := goldenBackupAEAD(t)
+	aad := buildManifestAAD(goldenBackupID, goldenBackupDest, envelopeFormatVersion, header)
 	legacy := goldenBackupManifest([]byte("shard"))
 	if legacy.RunMode != "" {
 		t.Fatalf("fixture manifest carries run_mode %q; want none", legacy.RunMode)

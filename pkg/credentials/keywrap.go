@@ -15,6 +15,7 @@ package credentials
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -25,7 +26,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/crypto/aesgcm"
+	"github.com/jeremyhahn/go-qrdb/pkg/crypto/algparams"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
@@ -53,15 +54,19 @@ const (
 
 	// dataKeySize is the AES-256 data key length.
 	dataKeySize = 32
-	// gcmNonceSize and gcmTagSize frame a sealAEAD output: the nonce
-	// before the ciphertext, the tag after it.
-	gcmNonceSize = 12
-	gcmTagSize   = 16
-	// sealedMagic starts every sealed credential value.
-	sealedMagic = "QCK1"
-	// sealedAADPrefix binds a sealed value to the key it is stored under,
-	// so a value copied to another key does not open.
+	// sealedMagic starts every sealed credential value; the algorithm
+	// header follows it.
+	sealedMagic = "QCK2"
+	// headerlessMagic started a sealed value that named no algorithm. Such a
+	// value is refused, never opened.
+	headerlessMagic = "QCK1"
+	// sealedAADPrefix, the value's algorithm header and the key it is stored
+	// under are a sealed value's associated data, so a value copied to
+	// another key, or under a changed header, does not open.
 	sealedAADPrefix = "go-qrdb credential value\x00"
+	// wrapAADPrefix and the algorithm header are the associated data of a
+	// key the software strategy wraps.
+	wrapAADPrefix = "go-qrdb credential data key\x00"
 
 	// StrategySoftwareKeyWrap names the software key-wrap strategy.
 	StrategySoftwareKeyWrap = "software"
@@ -83,6 +88,15 @@ var (
 	ErrSealedValueCorrupt = errors.New("credentials: sealed credential value does not open")
 )
 
+// defaultAlgorithms is the header of what this package writes unless a
+// Selection names another AEAD: AES-256-GCM.
+var defaultAlgorithms = algparams.Header{AEAD: algparams.AES256GCM}
+
+// writeHeader is the header of what this package writes under sel.
+func writeHeader(sel algparams.Selection) algparams.Header {
+	return algparams.Header{AEAD: cmp.Or(sel.AEAD, defaultAlgorithms.AEAD)}
+}
+
 // KeyWrapper is a key-wrap strategy: it wraps and unwraps the credential
 // store's data key. The software strategy (NewSoftwareKeyWrapper) is the
 // default; go-xkms hardware strategies (TPM 2.0, PKCS#11, cloud KMS)
@@ -94,7 +108,10 @@ type KeyWrapper interface {
 	// Name identifies the strategy. It is recorded beside the wrapped key,
 	// so a store is never opened with another strategy's wrapper.
 	Name() string
-	// WrapKey returns dataKey wrapped. It must not retain dataKey.
+	// WrapKey returns dataKey wrapped. It must not retain dataKey. dataKey
+	// is opaque to the strategy and longer than an AES key: the data key
+	// with the algorithm header it is used under in front, so its length is
+	// not fixed and need not be a multiple of a cipher's block.
 	WrapKey(ctx context.Context, dataKey []byte) ([]byte, error)
 	// UnwrapKey returns the data key WrapKey wrapped.
 	UnwrapKey(ctx context.Context, wrapped []byte) ([]byte, error)
@@ -107,11 +124,19 @@ func WithKeyWrapper(w KeyWrapper) Option {
 	return func(s *CredentialService) { s.keyWrapper = w }
 }
 
-// softwareKeyWrapper wraps the data key with AES-256-GCM under a 32-byte
-// key-encryption key.
+// withAlgorithms sets what a new data key is used under and what the default
+// software strategy wraps it with. An existing data key keeps its own.
+func withAlgorithms(sel algparams.Selection) Option {
+	return func(s *CredentialService) { s.algorithms = sel }
+}
+
+// softwareKeyWrapper wraps the data key under a 32-byte key-encryption key,
+// with the AEAD the wrapped key's algorithm header names: AES-256-GCM unless
+// algorithms selects another.
 type softwareKeyWrapper struct {
-	name string
-	kek  []byte
+	name       string
+	kek        []byte
+	algorithms algparams.Selection
 }
 
 // NewSoftwareKeyWrapper returns the software key-wrap strategy over a
@@ -130,37 +155,77 @@ func newSoftwareKeyWrapper(name string, kek []byte) (*softwareKeyWrapper, error)
 func (w *softwareKeyWrapper) Name() string { return w.name }
 
 func (w *softwareKeyWrapper) WrapKey(_ context.Context, dataKey []byte) ([]byte, error) {
-	return sealAEAD(w.kek, dataKey, []byte("go-qrdb credential data key"))
+	return sealWithHeader(writeHeader(w.algorithms), w.kek, dataKey, wrapAADPrefix, "")
 }
 
 func (w *softwareKeyWrapper) UnwrapKey(_ context.Context, wrapped []byte) ([]byte, error) {
-	return openAEAD(w.kek, wrapped, []byte("go-qrdb credential data key"))
+	return openWithHeader(w.kek, wrapped, wrapAADPrefix, "")
 }
 
-// sealAEAD returns nonce || ciphertext of plaintext under the 32-byte key.
-// It is AES-256-GCM with the nonce drawn inside the FIPS 140-3 module
-// (cipher.NewGCMWithRandomNonce through aesgcm): GODEBUG=fips140=only
-// refuses GCM with a caller-chosen nonce. The layout is the 12-byte nonce,
-// the ciphertext and the 16-byte tag, as before, so values sealed earlier
-// still open.
-func sealAEAD(key, plaintext, aad []byte) ([]byte, error) {
-	return aesgcm.EncryptWithAAD(key, plaintext, aad)
-}
-
-// openAEAD returns the plaintext of a sealAEAD output.
-func openAEAD(key, sealed, aad []byte) ([]byte, error) {
-	if len(sealed) < gcmNonceSize+gcmTagSize {
-		return nil, ErrSealedValueCorrupt
+// sealWithHeader returns the stored form of h followed by plaintext sealed
+// under key with the AEAD h names. That AEAD draws its own nonce, which it
+// puts before the ciphertext. The associated data are prefix, the header and
+// name; a header says its own length, so no two triples give the same bytes.
+func sealWithHeader(h algparams.Header, key, plaintext []byte, prefix, name string) ([]byte, error) {
+	header, err := h.MarshalBinary()
+	if err != nil {
+		return nil, err
 	}
-	out, err := aesgcm.DecryptWithAAD(key, sealed, aad)
+	aead, err := h.NewAEAD(key)
+	if err != nil {
+		return nil, err
+	}
+	return aead.Seal(header, nil, plaintext, headerAAD(prefix, header, name)), nil
+}
+
+// openWithHeader returns the plaintext of a sealWithHeader output, opened with
+// the AEAD its header names. ErrSealedValueCorrupt reports one that does not
+// open, together with the algparams error when its header is missing or
+// malformed; *algparams.UnsupportedAlgorithmError alone reports one whose
+// algorithm this build does not have or does not allow.
+func openWithHeader(key, sealed []byte, prefix, name string) ([]byte, error) {
+	h, body, err := parseAEADHeader(sealed)
+	if err != nil {
+		if _, ok := errors.AsType[*algparams.UnsupportedAlgorithmError](err); ok {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w: %w", ErrSealedValueCorrupt, err)
+	}
+	aead, err := h.NewAEAD(key)
+	if err != nil {
+		return nil, err
+	}
+	out, err := aead.Open(nil, nil, body, headerAAD(prefix, sealed[:len(sealed)-len(body)], name))
 	if err != nil {
 		return nil, ErrSealedValueCorrupt
 	}
 	return out, nil
 }
 
+// parseAEADHeader reads the algorithm header record starts with and returns it
+// with the bytes after it. A header that names a KDF or a MAC, which nothing in
+// this package has, is malformed.
+func parseAEADHeader(record []byte) (algparams.Header, []byte, error) {
+	h, rest, err := algparams.Parse(record)
+	if err != nil {
+		return algparams.Header{}, nil, err
+	}
+	if h != (algparams.Header{AEAD: h.AEAD}) {
+		return algparams.Header{}, nil, &algparams.MalformedHeaderError{Reason: "a credential record names an AEAD alone"}
+	}
+	return h, rest, nil
+}
+
+func headerAAD(prefix string, header []byte, name string) []byte {
+	return slices.Concat([]byte(prefix), header, []byte(name))
+}
+
 // keyringRecord is the stored form of the wrapped data key.
 type keyringRecord struct {
+	// Header is the stored algorithm header the data key is used under. A
+	// KeyWrapper takes no associated data, so the header is also wrapped in
+	// front of the key and the two are compared when the key is loaded.
+	Header   []byte `json:"header"`
 	Strategy string `json:"strategy"`
 	Wrapped  []byte `json:"wrapped"`
 }
@@ -174,6 +239,27 @@ func sealedKey(key string) bool {
 }
 
 func isSealed(raw []byte) bool { return bytes.HasPrefix(raw, []byte(sealedMagic)) }
+
+// carriesMagic reports whether raw begins as a sealed value does or as the
+// refused form without an algorithm header did.
+func carriesMagic(raw []byte) bool {
+	return isSealed(raw) || bytes.HasPrefix(raw, []byte(headerlessMagic))
+}
+
+// openSealedValue returns the plaintext of the sealed value stored under name.
+func openSealedValue(dataKey, raw []byte, name string) ([]byte, error) {
+	if !isSealed(raw) {
+		return nil, fmt.Errorf("%w: %w", ErrSealedValueCorrupt, &algparams.MissingHeaderError{})
+	}
+	return openWithHeader(dataKey, raw[len(sealedMagic):], sealedAADPrefix, name)
+}
+
+// storeKey is a store's unwrapped data key with the algorithms values are
+// sealed under with it.
+type storeKey struct {
+	algorithms algparams.Header
+	key        []byte
+}
 
 // sealedStore is the Store decorator that seals credential values under the
 // store's data key. Every other record passes through unchanged. A value
@@ -192,10 +278,14 @@ type sealedStore struct {
 	// active reports whether the sealed format may be written; nil means
 	// always. Until it reports true, values are written in plaintext.
 	active func() bool
+	// algorithms names the AEAD a data key is created for and, under the
+	// default software strategy, wrapped with. A stored data key keeps the
+	// algorithm its record names, for the values written under it too.
+	algorithms algparams.Selection
 
 	mu sync.Mutex
 	// key is the unwrapped data key; nil until loaded.
-	key []byte
+	key *storeKey
 	// legacy is the loaded format record's set of legacy magic keys; nil
 	// until loaded.
 	legacy map[string]bool
@@ -209,7 +299,7 @@ func (s *CredentialService) sealStore(st Store) Store {
 	if _, ok := st.(*sealedStore); ok {
 		return st
 	}
-	return &sealedStore{inner: st, wrapper: s.keyWrapper, active: s.sealedFormatActive}
+	return &sealedStore{inner: st, wrapper: s.keyWrapper, active: s.sealedFormatActive, algorithms: s.algorithms}
 }
 
 // sealedFormatGate holds the check that says whether the sealed value format
@@ -224,7 +314,8 @@ type sealedFormatGate struct {
 // values are written in the plaintext format an older binary reads; reads
 // accept both formats at all times. A nil check, the default, writes the
 // sealed format at once, which suits a standalone node. The server sets it
-// on a clustered node to the activation of featuregate.CredentialSealedValues.
+// on a clustered node to the activation of featuregate.CredentialSealedValues
+// and featuregate.CredentialAlgorithmHeader together.
 func (s *CredentialService) SetSealedFormatGate(active func() bool) {
 	if active == nil {
 		s.sealGate.active.Store(nil)
@@ -255,7 +346,7 @@ func (ss *sealedStore) HasGuardedBatch() bool { return kvstore.HasGuardedBatch(s
 
 // dataKey returns the data key, loading the wrapped key or, when
 // create is set and the store has none, creating it.
-func (ss *sealedStore) dataKey(ctx context.Context, create bool) ([]byte, error) {
+func (ss *sealedStore) dataKey(ctx context.Context, create bool) (*storeKey, error) {
 	ss.mu.Lock()
 	defer ss.mu.Unlock()
 	if ss.key != nil {
@@ -288,14 +379,10 @@ func (ss *sealedStore) dataKey(ctx context.Context, create bool) ([]byte, error)
 		if _, err := rand.Read(key); err != nil {
 			return nil, err
 		}
-		wrapped, err := wrapper.WrapKey(ctx, key)
+		rec, err := newKeyringRecord(ctx, wrapper, writeHeader(ss.algorithms), key)
 		secure.Wipe(key)
 		if err != nil {
-			return nil, &OperationError{Op: "wrap data key", Cause: err}
-		}
-		rec, err := json.Marshal(keyringRecord{Strategy: wrapper.Name(), Wrapped: wrapped})
-		if err != nil {
-			return nil, &OperationError{Op: "encode data key", Cause: err}
+			return nil, err
 		}
 		// Another node may create the key first; then its key is read.
 		if _, err := ss.inner.PutIfAbsent(ctx, keyringDataKey, rec); err != nil {
@@ -305,8 +392,6 @@ func (ss *sealedStore) dataKey(ctx context.Context, create bool) ([]byte, error)
 	return nil, &OperationError{Op: "load data key", Cause: ErrRotationMetaContended}
 }
 
-// openDataKey decodes a stored keyring record and unwraps its data key with
-// wrapper. raw and the record's wrapped key are wiped on every return.
 // errNoDataKey reports a store that has no data key yet.
 var errNoDataKey = fmt.Errorf("%w: the store has none", ErrDataKeyMissing)
 
@@ -321,7 +406,32 @@ func (absentKEK) WrapKey(context.Context, []byte) ([]byte, error) { return nil, 
 
 func (absentKEK) UnwrapKey(context.Context, []byte) ([]byte, error) { return nil, ErrDataKeyMissing }
 
-func openDataKey(ctx context.Context, wrapper KeyWrapper, raw []byte) ([]byte, error) {
+// newKeyringRecord returns the stored form of dataKey wrapped by wrapper, to be
+// used under the algorithms h names. The caller wipes dataKey.
+func newKeyringRecord(ctx context.Context, wrapper KeyWrapper, h algparams.Header, dataKey []byte) ([]byte, error) {
+	header, err := h.MarshalBinary()
+	if err != nil {
+		return nil, &OperationError{Op: "encode data key", Cause: err}
+	}
+	bound := slices.Concat(header, dataKey)
+	defer secure.Wipe(bound)
+	wrapped, err := wrapper.WrapKey(ctx, bound)
+	if err != nil {
+		return nil, &OperationError{Op: "wrap data key", Cause: err}
+	}
+	rec, err := json.Marshal(keyringRecord{Header: header, Strategy: wrapper.Name(), Wrapped: wrapped})
+	if err != nil {
+		return nil, &OperationError{Op: "encode data key", Cause: err}
+	}
+	return rec, nil
+}
+
+// openDataKey decodes a stored keyring record and unwraps its data key with
+// wrapper. raw and the record's wrapped key are wiped on every return. The
+// record's algorithm header is read first: a record without one, or with one
+// this build cannot use, is refused before the wrapper is asked, and one that
+// is not the header wrapped with the key is refused after.
+func openDataKey(ctx context.Context, wrapper KeyWrapper, raw []byte) (*storeKey, error) {
 	var rec keyringRecord
 	err := json.Unmarshal(raw, &rec)
 	secure.Wipe(raw)
@@ -329,18 +439,30 @@ func openDataKey(ctx context.Context, wrapper KeyWrapper, raw []byte) ([]byte, e
 		return nil, &OperationError{Op: "decode data key", Cause: err}
 	}
 	defer secure.Wipe(rec.Wrapped)
+	h, rest, err := parseAEADHeader(rec.Header)
+	if err == nil && len(rest) != 0 {
+		err = &algparams.MalformedHeaderError{Reason: fmt.Sprintf("%d bytes after it in the data key record", len(rest))}
+	}
+	if err != nil {
+		return nil, &OperationError{Op: "decode data key", Cause: err}
+	}
 	if rec.Strategy != wrapper.Name() {
 		return nil, fmt.Errorf("%w: stored %q, configured %q", ErrKeyWrapStrategyMismatch, rec.Strategy, wrapper.Name())
 	}
-	key, err := wrapper.UnwrapKey(ctx, rec.Wrapped)
+	bound, err := wrapper.UnwrapKey(ctx, rec.Wrapped)
 	if err != nil {
 		return nil, &OperationError{Op: "unwrap data key", Cause: err}
 	}
+	defer secure.Wipe(bound)
+	key, ok := bytes.CutPrefix(bound, rec.Header)
+	if !ok {
+		return nil, &OperationError{Op: "unwrap data key",
+			Cause: &algparams.MalformedHeaderError{Reason: "the data key was wrapped under another header"}}
+	}
 	if len(key) != dataKeySize {
-		secure.Wipe(key)
 		return nil, &OperationError{Op: "unwrap data key", Cause: fmt.Errorf("data key is %d bytes, want %d", len(key), dataKeySize)}
 	}
-	return key, nil
+	return &storeKey{algorithms: h, key: bytes.Clone(key)}, nil
 }
 
 // keyWrapper returns the configured strategy, or the default software
@@ -374,6 +496,7 @@ func (ss *sealedStore) keyWrapper(ctx context.Context, create bool) (KeyWrapper,
 	if err != nil {
 		return nil, &OperationError{Op: "read key-wrap key", Cause: err}
 	}
+	w.algorithms = ss.algorithms
 	return w, nil
 }
 
@@ -381,8 +504,6 @@ func (ss *sealedStore) keyWrapper(ctx context.Context, create bool) (KeyWrapper,
 func sameBacking(a, b []byte) bool {
 	return len(a) == len(b) && (len(a) == 0 || &a[0] == &b[0])
 }
-
-func sealedAAD(key string) []byte { return []byte(sealedAADPrefix + key) }
 
 // seal returns value sealed for key, or value itself when key holds no
 // credential value.
@@ -394,7 +515,7 @@ func (ss *sealedStore) seal(ctx context.Context, key string, value []byte) ([]by
 	if err != nil {
 		return nil, err
 	}
-	body, err := sealAEAD(dk, value, sealedAAD(key))
+	body, err := sealWithHeader(dk.algorithms, dk.key, value, sealedAADPrefix, key)
 	if err != nil {
 		return nil, &OperationError{Op: "seal credential value", Cause: err}
 	}
@@ -413,7 +534,7 @@ func release(key string, value, sealed []byte) {
 
 // open returns the plaintext of a stored value.
 func (ss *sealedStore) open(ctx context.Context, key string, raw []byte) ([]byte, error) {
-	if !sealedKey(key) || !isSealed(raw) {
+	if !sealedKey(key) || !carriesMagic(raw) {
 		return raw, nil
 	}
 	dk, err := ss.dataKey(ctx, false)
@@ -425,8 +546,8 @@ func (ss *sealedStore) open(ctx context.Context, key string, raw []byte) ([]byte
 	if err != nil {
 		return nil, err
 	}
-	plain, err := openAEAD(dk, raw[len(sealedMagic):], sealedAAD(key))
-	if errors.Is(err, ErrSealedValueCorrupt) {
+	plain, err := openSealedValue(dk.key, raw, key)
+	if err != nil {
 		legacy, lerr := ss.legacyMagic(ctx, key)
 		if lerr != nil {
 			return nil, lerr
@@ -444,7 +565,8 @@ func (ss *sealedStore) open(ctx context.Context, key string, raw []byte) ([]byte
 // still read as the plaintext they are.
 type formatRecord struct {
 	// LegacyMagicKeys names the credential values that held plaintext
-	// beginning with sealedMagic when the record was written.
+	// beginning with sealedMagic or headerlessMagic when the record was
+	// written.
 	LegacyMagicKeys []string `json:"legacy_magic_keys"`
 }
 
@@ -479,7 +601,7 @@ func (ss *sealedStore) recordFormat(ctx context.Context) error {
 			if err != nil {
 				return &OperationError{Op: "scan value format", Cause: err}
 			}
-			if isSealed(raw) {
+			if carriesMagic(raw) {
 				rec.LegacyMagicKeys = append(rec.LegacyMagicKeys, key)
 			}
 			secure.Wipe(raw)
@@ -538,7 +660,7 @@ func (ss *sealedStore) guard(ctx context.Context, key string, expected []byte) (
 	if err != nil {
 		return nil, nil, err
 	}
-	if !isSealed(raw) {
+	if !carriesMagic(raw) {
 		secure.Wipe(raw)
 		return expected, nil, nil
 	}
@@ -561,7 +683,7 @@ func (ss *sealedStore) Get(ctx context.Context, key string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !sealedKey(key) || !isSealed(raw) {
+	if !sealedKey(key) || !carriesMagic(raw) {
 		return raw, nil
 	}
 	plain, err := ss.open(ctx, key, raw)

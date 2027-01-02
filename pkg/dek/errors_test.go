@@ -15,11 +15,13 @@ package dek
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/crypto/algparams"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 )
 
@@ -199,7 +201,7 @@ func TestParseVersionRejectsZero(t *testing.T) {
 	for i := headerVersionOffset; i < headerLen; i++ {
 		ct[i] = 0
 	}
-	if _, err := parseVersion(ct); !errors.Is(err, ErrMalformedCiphertext) {
+	if _, err := parseCiphertext(ct, ""); !errors.Is(err, ErrMalformedCiphertext) {
 		t.Fatalf("err = %v, want ErrMalformedCiphertext", err)
 	}
 }
@@ -208,11 +210,12 @@ func TestParseVersionRejectsZero(t *testing.T) {
 // an invariant (wrong format, no versions, unusable current key) is refused
 // rather than used.
 func TestRecordsViolatingInvariantsAreCorrupt(t *testing.T) {
+	header := `"header":"` + base64.StdEncoding.EncodeToString(defaultHeader()) + `"`
 	for name, raw := range map[string]string{
-		"no current":     `{"format":2,"current":2,"versions":[{"version":1,"wrapped_key":"AAAA","provider_id":"software","key_ref":"acme"}]}`,
-		"no provider":    `{"format":2,"current":1,"versions":[{"version":1,"wrapped_key":"AAAA","key_ref":"acme"}]}`,
-		"no key ref":     `{"format":2,"current":1,"versions":[{"version":1,"wrapped_key":"AAAA","provider_id":"software"}]}`,
-		"no wrapped key": `{"format":2,"current":1,"versions":[{"version":1,"provider_id":"software","key_ref":"acme"}]}`,
+		"no current":     `{"format":3,"current":2,"versions":[{"version":1,` + header + `,"wrapped_key":"AAAA","provider_id":"software","key_ref":"acme"}]}`,
+		"no provider":    `{"format":3,"current":1,"versions":[{"version":1,` + header + `,"wrapped_key":"AAAA","key_ref":"acme"}]}`,
+		"no key ref":     `{"format":3,"current":1,"versions":[{"version":1,` + header + `,"wrapped_key":"AAAA","provider_id":"software"}]}`,
+		"no wrapped key": `{"format":3,"current":1,"versions":[{"version":1,` + header + `,"provider_id":"software","key_ref":"acme"}]}`,
 	} {
 		k, stores := newTestKeyring(t)
 		ctx := context.Background()
@@ -226,14 +229,23 @@ func TestRecordsViolatingInvariantsAreCorrupt(t *testing.T) {
 	}
 }
 
-// validLookingCiphertext is a structurally valid v1 ciphertext header with a
-// body that will not authenticate under any key.
+// defaultHeader is the stored form of the algorithm header of a new version.
+func defaultHeader() []byte {
+	b, err := algparams.Header{AEAD: Algorithm}.MarshalBinary()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+// validLookingCiphertext is a structurally valid ciphertext of key version 1
+// with a body that will not authenticate under any key.
 func validLookingCiphertext() []byte {
-	ct := make([]byte, headerLen+gcmOverhead+4)
+	ct := make([]byte, headerLen)
 	copy(ct, ciphertextMagic)
 	ct[4] = ciphertextFormat
 	ct[headerLen-1] = 1
-	return ct
+	return append(append(ct, defaultHeader()...), make([]byte, gcmOverhead+4)...)
 }
 
 func second[T any](_ T, err error) error { return err }

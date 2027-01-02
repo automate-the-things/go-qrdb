@@ -17,14 +17,18 @@ import (
 	"bytes"
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/crypto/algparams"
 	"github.com/jeremyhahn/go-qrdb/pkg/filesys"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/testutil/memdir"
 )
 
@@ -60,6 +64,8 @@ func openIdentityEncrypted(t *testing.T, dir string) *Engine {
 	return e
 }
 
+// readNameKey returns the record-name key file as it is stored: the header,
+// then the key.
 func readNameKey(t *testing.T, dir string) []byte {
 	t.Helper()
 	k, err := os.ReadFile(filepath.Join(dir, nameKeyFileName))
@@ -67,6 +73,47 @@ func readNameKey(t *testing.T, dir string) []byte {
 		t.Fatalf("read record-name key: %v", err)
 	}
 	return k
+}
+
+// writeNameKey puts data in place of dir's record-name key file.
+func writeNameKey(t *testing.T, dir string, data []byte) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, nameKeyFileName), data, 0o600); err != nil {
+		t.Fatalf("write record-name key: %v", err)
+	}
+}
+
+// storedHeader is h as a file holds it.
+func storedHeader(t *testing.T, h algparams.Header) []byte {
+	t.Helper()
+	b, err := h.MarshalBinary()
+	if err != nil {
+		t.Fatalf("MarshalBinary(%+v): %v", h, err)
+	}
+	return b
+}
+
+// checkNameKeyRefused proves that neither a read nor a write is served under
+// dir's record-name key file, and that each reports an error of type E.
+func checkNameKeyRefused[E error](t *testing.T, dir string) {
+	t.Helper()
+	e := openIdentityEncrypted(t, dir)
+	defer e.Close()
+	key := []byte("k")
+	ops := map[string]func() error{
+		"Get":    func() error { _, err := e.Get(key); return err },
+		"Exists": func() error { _, err := e.Exists(key); return err },
+		"Set":    func() error { return e.Set(key, []byte("v")) },
+		"Delete": func() error { return e.Delete(key) },
+	}
+	for name, op := range ops {
+		err := op()
+		if want, ok := errors.AsType[E](err); !ok {
+			t.Errorf("%s = %v, want %T", name, err, want)
+		} else if !strings.Contains(err.Error(), nameKeyFileName) {
+			t.Errorf("%s = %q, does not name the key file", name, err)
+		}
+	}
 }
 
 func TestRecordNames_PlaintextIsBareSHA256(t *testing.T) {
@@ -89,28 +136,199 @@ func TestRecordNames_PlaintextIsBareSHA256(t *testing.T) {
 	}
 }
 
-func TestRecordNames_EncryptedIsHMACUnderStoreKey(t *testing.T) {
+// TestRecordNameKey_HeaderSelectsMAC pins that the key file starts with a
+// header naming the MAC, that a record is named by that MAC over the header
+// and then its key, and that a header naming another algorithm is refused
+// rather than read with the default.
+func TestRecordNameKey_HeaderSelectsMAC(t *testing.T) {
 	dir := memdir.TempDir(t)
 	e := openIdentityEncrypted(t, dir)
-	defer e.Close()
 	key := []byte("customer/0001/ssn")
 	if err := e.Set(key, []byte("v")); err != nil {
 		t.Fatalf("Set: %v", err)
 	}
-	nameKey := readNameKey(t, dir)
-	if len(nameKey) != nameKeyLen {
-		t.Fatalf("record-name key is %d bytes, want %d", len(nameKey), nameKeyLen)
+	stored := readNameKey(t, dir)
+	h, storeKey, err := algparams.Parse(stored)
+	if err != nil {
+		t.Fatalf("Parse(record-name key file): %v", err)
 	}
-	mac := hmac.New(sha256.New, nameKey)
-	mac.Write(key)
-	want := hex.EncodeToString(mac.Sum(nil))
-	recordPath := filepath.Join(dir, want[:shardHexLen], want[shardHexLen:2*shardHexLen], want)
-	if _, err := os.Stat(recordPath); err != nil {
+	if want := (algparams.Header{MAC: algparams.HMACSHA256}); h != want {
+		t.Fatalf("header = %+v, want %+v", h, want)
+	}
+	if len(storeKey) != nameKeyLen {
+		t.Fatalf("record-name key is %d bytes, want %d", len(storeKey), nameKeyLen)
+	}
+	header := stored[:len(stored)-len(storeKey)]
+	nameOver := func(parts ...[]byte) string {
+		mac := hmac.New(sha256.New, storeKey)
+		for _, p := range parts {
+			mac.Write(p)
+		}
+		return hex.EncodeToString(mac.Sum(nil))
+	}
+	want := nameOver(header, key)
+	if _, err := os.Stat(filepath.Join(e.shardDir(want), want)); err != nil {
 		t.Fatalf("no record at its HMAC name: %v", err)
 	}
-	unkeyed := hashHex(key)
-	if _, err := os.Stat(filepath.Join(e.shardDir(unkeyed), unkeyed)); !os.IsNotExist(err) {
-		t.Errorf("record found at its bare SHA-256 name: stat err = %v", err)
+	for what, name := range map[string]string{
+		"bare SHA-256":                 hashHex(key),
+		"HMAC name without the header": nameOver(key),
+	} {
+		if _, err := os.Stat(filepath.Join(e.shardDir(name), name)); !os.IsNotExist(err) {
+			t.Errorf("record found at its %s: stat err = %v", what, err)
+		}
+	}
+	if err := e.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	t.Run("UnknownMAC", func(t *testing.T) {
+		writeNameKey(t, dir, bytes.Replace(stored, []byte(algparams.HMACSHA256), []byte("HMAC-SHA-000"), 1))
+		checkNameKeyRefused[*algparams.UnsupportedAlgorithmError](t, dir)
+	})
+	t.Run("MACWithAEAD", func(t *testing.T) {
+		both := storedHeader(t, algparams.Header{AEAD: algparams.AES256GCM, MAC: algparams.HMACSHA256})
+		writeNameKey(t, dir, append(both, storeKey...))
+		checkNameKeyRefused[*algparams.MalformedHeaderError](t, dir)
+	})
+	t.Run("NoMAC", func(t *testing.T) {
+		none := storedHeader(t, algparams.Header{AEAD: algparams.AES256GCM})
+		writeNameKey(t, dir, append(none, storeKey...))
+		checkNameKeyRefused[*algparams.MalformedHeaderError](t, dir)
+	})
+	t.Run("TagOfAnotherSize", func(t *testing.T) {
+		for _, size := range []int{sha256.Size, sha512.Size} {
+			if err := checkNameTagSize("a MAC", size); err != nil {
+				t.Errorf("a %d-byte tag is refused: %v", size, err)
+			}
+		}
+		if _, ok := errors.AsType[*algparams.MalformedHeaderError](checkNameTagSize("a MAC", sha512.Size384)); !ok {
+			t.Error("a 48-byte tag is not refused with *MalformedHeaderError")
+		}
+	})
+}
+
+// TestRecordNameKey_NonDefaultMACSurvivesReopen: a store whose record names
+// are made with a MAC that is not the default is served by an engine opened
+// later, which mints with the default: by key, by List and by an iterator. The
+// stored header says which MAC names a record, for what the later engine
+// writes too.
+func TestRecordNameKey_NonDefaultMACSurvivesReopen(t *testing.T) {
+	dir := memdir.TempDir(t)
+	e := openIdentityEncrypted(t, dir)
+	e.algorithms = algparams.Selection{MAC: algparams.HMACSHA512}
+	if err := e.Set([]byte("a"), []byte("1")); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+	b := e.Batch()
+	if err := b.Set([]byte("b"), []byte("2")); err != nil {
+		t.Fatalf("batch Set: %v", err)
+	}
+	if err := b.Commit(); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+	if err := e.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	stored := readNameKey(t, dir)
+
+	e = openIdentityEncrypted(t, dir)
+	defer e.Close()
+	if err := e.Set([]byte("c"), []byte("3")); err != nil {
+		t.Fatalf("Set after reopen: %v", err)
+	}
+	if !bytes.Equal(readNameKey(t, dir), stored) {
+		t.Fatal("the reopened store has another record-name key file")
+	}
+	h, storeKey, err := algparams.Parse(stored)
+	if want := (algparams.Header{MAC: algparams.HMACSHA512}); err != nil || h != want {
+		t.Fatalf("header = %+v, %v; want %+v", h, err, want)
+	}
+
+	want := map[string]string{"a": "1", "b": "2", "c": "3"}
+	for key, value := range want {
+		mac := hmac.New(sha512.New, storeKey)
+		mac.Write(stored[:len(stored)-len(storeKey)])
+		mac.Write([]byte(key))
+		name := hex.EncodeToString(mac.Sum(nil))
+		if _, err := os.Stat(filepath.Join(e.shardDir(name), name)); err != nil {
+			t.Errorf("no record of %q at its HMAC-SHA-512 name: %v", key, err)
+		}
+		if got, err := e.Get([]byte(key)); err != nil || string(got) != value {
+			t.Errorf("Get(%q) = %q, %v; want %q", key, got, err, value)
+		}
+	}
+	keys, err := e.List(nil)
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if got := string(bytes.Join(keys, nil)); got != "abc" {
+		t.Errorf("List = %q, want a, b and c", keys)
+	}
+	it := e.NewIterator(&storage.IteratorOptions{})
+	defer it.Close()
+	seen := 0
+	for ok := it.SeekToFirst(); ok; ok = it.Next() {
+		if key := string(it.Key()); string(it.Value()) != want[key] {
+			t.Errorf("iterator: %q = %q, want %q", key, it.Value(), want[key])
+		}
+		seen++
+	}
+	if err := it.Error(); err != nil || seen != len(want) {
+		t.Errorf("iterator saw %d records, %v; want %d", seen, err, len(want))
+	}
+	if err := e.Delete([]byte("a")); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	if ok, err := e.Exists([]byte("a")); err != nil || ok {
+		t.Errorf("Exists after Delete = %t, %v; want false", ok, err)
+	}
+}
+
+// TestRecordNameKey_HeaderlessKeyFileRefused pins that a key file holding the
+// bare key, as store format 4 wrote it, is never read as a key: not when its
+// first byte happens to be the header's version either.
+func TestRecordNameKey_HeaderlessKeyFileRefused(t *testing.T) {
+	bare := bytes.Repeat([]byte{0xa5}, nameKeyLen)
+
+	t.Run("NoHeader", func(t *testing.T) {
+		dir := memdir.TempDir(t)
+		writeStoreMarker(t, dir, formatMarker(atRestEncrypted))
+		writeNameKey(t, dir, bare)
+		checkNameKeyRefused[*algparams.MissingHeaderError](t, dir)
+	})
+	t.Run("Empty", func(t *testing.T) {
+		dir := memdir.TempDir(t)
+		writeStoreMarker(t, dir, formatMarker(atRestEncrypted))
+		writeNameKey(t, dir, nil)
+		checkNameKeyRefused[*algparams.MissingHeaderError](t, dir)
+	})
+	t.Run("FirstByteIsHeaderVersion", func(t *testing.T) {
+		dir := memdir.TempDir(t)
+		writeStoreMarker(t, dir, formatMarker(atRestEncrypted))
+		writeNameKey(t, dir, append([]byte{1}, bare[1:]...))
+		checkNameKeyRefused[*algparams.MalformedHeaderError](t, dir)
+	})
+	t.Run("Format4Store", func(t *testing.T) {
+		dir := memdir.TempDir(t)
+		writeStoreMarker(t, dir, "4/"+atRestEncrypted)
+		writeNameKey(t, dir, bare)
+		_, err := New(dir, WithEncryptor(identityEncryptor{}))
+		mismatch, ok := errors.AsType[*FormatVersionMismatchError](err)
+		if !ok {
+			t.Fatalf("New = %v, want *FormatVersionMismatchError", err)
+		}
+		if mismatch.Found != "4" || mismatch.Want != formatVersion {
+			t.Errorf("mismatch = %+v, want Found=4 Want=%s", mismatch, formatVersion)
+		}
+	})
+}
+
+// writeStoreMarker makes dir a store whose format marker is marker.
+func writeStoreMarker(t *testing.T, dir, marker string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, formatMarkerFileName), []byte(marker), 0o600); err != nil {
+		t.Fatalf("write format marker: %v", err)
 	}
 }
 
@@ -167,9 +385,8 @@ func TestRecordNames_WrongLengthKeyRefused(t *testing.T) {
 	dir := memdir.TempDir(t)
 	e := openIdentityEncrypted(t, dir)
 	defer e.Close()
-	if err := os.WriteFile(filepath.Join(dir, nameKeyFileName), []byte("short"), 0o600); err != nil {
-		t.Fatalf("WriteFile: %v", err)
-	}
+	header := storedHeader(t, algparams.Header{MAC: algparams.HMACSHA256})
+	writeNameKey(t, dir, append(header, "short"...))
 	ops := map[string]func() error{
 		"Get": func() error { _, err := e.Get([]byte("k")); return err },
 		"Set": func() error { return e.Set([]byte("k"), []byte("v")) },

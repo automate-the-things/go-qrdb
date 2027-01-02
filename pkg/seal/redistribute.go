@@ -120,7 +120,7 @@ func (b *StorageBarrier) redistributeToLocked(ctx context.Context, target *Stora
 		}
 		if err := key.WithBytes(func(k []byte) error {
 			var cerr error
-			params.UnsealKeyCheck, cerr = UnsealKeyCheck(k)
+			params.UnsealKeyCheck, cerr = b.newUnsealKeyCheck(k)
 			return cerr
 		}); err != nil {
 			return nil, err

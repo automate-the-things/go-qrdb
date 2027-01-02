@@ -14,9 +14,9 @@
 package discovery
 
 import (
+	"cmp"
 	"context"
 	"crypto/hmac"
-	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"log/slog"
@@ -28,16 +28,16 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/crypto/algparams"
 )
 
 const (
 	// DefaultMulticastGroup is the default multicast address for peer discovery.
 	DefaultMulticastGroup = "239.255.77.77:63777"
 
-	// hmacSize is the length of an HMAC-SHA256 digest.
-	hmacSize = 32
-
-	// headerSize is deploymentID(8) + nodeID(8) + timestamp(8) + addrLen(2).
+	// headerSize is deploymentID(8) + nodeID(8) + timestamp(8) + addrLen(2),
+	// the fixed fields that follow the frame's algorithm header.
 	headerSize = 26
 
 	// maxAddrLen is the maximum address length.
@@ -53,7 +53,7 @@ const (
 	// membership announcements.
 	MinSharedSecretLen = 16
 
-	// readBufferSize is the UDP read buffer size.
+	// readBufferSize is the UDP read buffer size. The longest frame fits it.
 	readBufferSize = 512
 )
 
@@ -269,9 +269,20 @@ type MulticastConfig struct {
 
 	// transport overrides the default UDP transport (for testing).
 	transport multicastTransport
+
+	// algorithms names the MAC of the frames this node sends, HMAC-SHA-256
+	// when it names none. A received frame is checked with the MAC its own
+	// header names.
+	algorithms algparams.Selection
 }
 
-// MulticastDiscovery discovers peers via UDP multicast with HMAC-SHA256 authentication.
+// announcement returns a fresh frame that announces this node.
+func (cfg *MulticastConfig) announcement() ([]byte, error) {
+	return encodeFrame(algparams.Header{MAC: cmp.Or(cfg.algorithms.MAC, algparams.HMACSHA256)},
+		cfg.DeploymentID, cfg.NodeID, cfg.Address, cfg.SharedSecret)
+}
+
+// MulticastDiscovery discovers peers via UDP multicast with HMAC authentication.
 // It periodically announces itself and collects announcements from other peers.
 type MulticastDiscovery struct {
 	cfg       MulticastConfig
@@ -308,7 +319,7 @@ func NewMulticastDiscovery(cfg MulticastConfig) (*MulticastDiscovery, error) {
 	}
 
 	// Trial encode to validate configuration before starting goroutines.
-	if _, encErr := EncodeMulticastMessage(cfg.DeploymentID, cfg.NodeID, cfg.Address, cfg.SharedSecret); encErr != nil {
+	if _, encErr := cfg.announcement(); encErr != nil {
 		return nil, encErr
 	}
 
@@ -568,7 +579,7 @@ func (md *MulticastDiscovery) announceIteration() {
 // sendAnnouncement encodes a fresh announcement with the current timestamp
 // and writes it to the multicast group.
 func (md *MulticastDiscovery) sendAnnouncement() {
-	msg, err := EncodeMulticastMessage(md.cfg.DeploymentID, md.cfg.NodeID, md.cfg.Address, md.cfg.SharedSecret)
+	msg, err := md.cfg.announcement()
 	if err != nil {
 		slog.Warn("multicast announcement encode failed", "error", err)
 		return
@@ -580,9 +591,16 @@ func (md *MulticastDiscovery) sendAnnouncement() {
 
 // EncodeMulticastMessage encodes a discovery message with HMAC authentication
 // and a monotonic timestamp for replay protection.
-// Format: [deploymentID:8 LE][nodeID:8 LE][timestamp:8 LE][addrLen:2 LE][addr:addrLen][hmac:32].
+// Format: [algorithm header][deploymentID:8 LE][nodeID:8 LE][timestamp:8 LE][addrLen:2 LE][addr:addrLen][mac].
+// The algorithm header names the MAC, HMAC-SHA-256, which covers every byte
+// before it, the header's own included.
 // The secret must be at least MinSharedSecretLen bytes.
 func EncodeMulticastMessage(deploymentID, nodeID uint64, addr string, secret []byte) ([]byte, error) {
+	return encodeFrame(algparams.Header{MAC: algparams.HMACSHA256}, deploymentID, nodeID, addr, secret)
+}
+
+// encodeFrame is EncodeMulticastMessage under the MAC algorithms names.
+func encodeFrame(algorithms algparams.Header, deploymentID, nodeID uint64, addr string, secret []byte) ([]byte, error) {
 	if err := validateSharedSecret(secret); err != nil {
 		return nil, err
 	}
@@ -595,19 +613,23 @@ func EncodeMulticastMessage(deploymentID, nodeID uint64, addr string, secret []b
 		}
 	}
 
-	msgLen := headerSize + len(addrBytes)
-	buf := make([]byte, msgLen+hmacSize)
+	frame, err := algorithms.MarshalBinary()
+	if err != nil {
+		return nil, &Error{Method: "multicast", Err: err}
+	}
+	mac, err := algorithms.NewMAC(secret)
+	if err != nil {
+		return nil, &Error{Method: "multicast", Err: err}
+	}
 
-	binary.LittleEndian.PutUint64(buf[0:8], deploymentID)
-	binary.LittleEndian.PutUint64(buf[8:16], nodeID)
-	binary.LittleEndian.PutUint64(buf[16:24], uint64(time.Now().UnixNano()))
-	binary.LittleEndian.PutUint16(buf[24:26], uint16(len(addrBytes)))
-	copy(buf[26:], addrBytes)
+	frame = binary.LittleEndian.AppendUint64(frame, deploymentID)
+	frame = binary.LittleEndian.AppendUint64(frame, nodeID)
+	frame = binary.LittleEndian.AppendUint64(frame, uint64(time.Now().UnixNano()))
+	frame = binary.LittleEndian.AppendUint16(frame, uint16(len(addrBytes)))
+	frame = append(frame, addrBytes...)
 
-	mac := computeHMAC(buf[:msgLen], secret)
-	copy(buf[msgLen:], mac)
-
-	return buf, nil
+	mac.Write(frame)
+	return mac.Sum(frame), nil
 }
 
 // DecodeMulticastMessage decodes and authenticates a discovery message.
@@ -615,39 +637,43 @@ func EncodeMulticastMessage(deploymentID, nodeID uint64, addr string, secret []b
 // The maxAge parameter specifies the maximum age of the message in
 // nanoseconds. Messages older than maxAge are rejected as replays.
 // If maxAge is 0, no timestamp validation is performed.
+//
+// The MAC is the one the frame's algorithm header names. A frame without a
+// header, or whose header names no MAC this build has and allows, is refused
+// with *AuthenticationError.
 func DecodeMulticastMessage(data, secret []byte, maxAge time.Duration) (deploymentID, nodeID uint64, addr string, err error) {
 	if secErr := validateSharedSecret(secret); secErr != nil {
 		return 0, 0, "", secErr
 	}
-	if len(data) < headerSize+hmacSize {
-		return 0, 0, "", &Error{
-			Method: "multicast",
-			Err:    &AuthenticationError{},
-		}
+	algorithms, body, headerErr := algparams.Parse(data)
+	if headerErr != nil {
+		return 0, 0, "", unauthenticatedFrame(headerErr)
+	}
+	if algorithms.AEAD != "" || algorithms.KDF != "" {
+		return 0, 0, "", unauthenticatedFrame(&algparams.MalformedHeaderError{Reason: "a discovery frame names one MAC and nothing else"})
+	}
+	mac, macErr := algorithms.NewMAC(secret)
+	if macErr != nil {
+		return 0, 0, "", unauthenticatedFrame(macErr)
+	}
+	if len(body) < headerSize+mac.Size() {
+		return 0, 0, "", unauthenticatedFrame(nil)
+	}
+	fields := body[:len(body)-mac.Size()]
+	if len(fields) != headerSize+int(binary.LittleEndian.Uint16(fields[24:26])) {
+		return 0, 0, "", unauthenticatedFrame(nil)
 	}
 
-	addrLen := int(binary.LittleEndian.Uint16(data[24:26]))
-	expectedLen := headerSize + addrLen + hmacSize
-
-	if len(data) != expectedLen {
-		return 0, 0, "", &Error{
-			Method: "multicast",
-			Err:    &AuthenticationError{},
-		}
-	}
-
-	msgLen := headerSize + addrLen
-	msgMAC := data[msgLen : msgLen+hmacSize]
-	expectedMAC := computeHMAC(data[:msgLen], secret)
-
-	if !hmac.Equal(msgMAC, expectedMAC) {
+	authenticated := len(data) - mac.Size()
+	mac.Write(data[:authenticated])
+	if !hmac.Equal(data[authenticated:], mac.Sum(nil)) {
 		return 0, 0, "", &AuthenticationError{}
 	}
 
-	deploymentID = binary.LittleEndian.Uint64(data[0:8])
-	nodeID = binary.LittleEndian.Uint64(data[8:16])
-	timestampNano := binary.LittleEndian.Uint64(data[16:24])
-	addr = string(data[26 : 26+addrLen]) // #nosec G602 -- len(data) == headerSize+addrLen+hmacSize is checked above
+	deploymentID = binary.LittleEndian.Uint64(fields[0:8])
+	nodeID = binary.LittleEndian.Uint64(fields[8:16])
+	timestampNano := binary.LittleEndian.Uint64(fields[16:24])
+	addr = string(fields[headerSize:])
 
 	// Replay protection: reject messages with timestamps too far in
 	// the past. The threshold is 2x the announce interval to allow
@@ -664,7 +690,7 @@ func DecodeMulticastMessage(data, secret []byte, maxAge time.Duration) (deployme
 }
 
 // validateSharedSecret rejects a shared secret too short to be a FIPS-approved
-// HMAC-SHA256 key. Callers must run this before any computeHMAC call: under
+// HMAC-SHA256 key. Callers must run this before they build a MAC: under
 // GODEBUG=fips140=only crypto/hmac panics on an under-length key rather than
 // returning an error, so the check has to happen ahead of the primitive.
 func validateSharedSecret(secret []byte) error {
@@ -680,9 +706,8 @@ func validateSharedSecret(secret []byte) error {
 	return nil
 }
 
-// computeHMAC computes HMAC-SHA256 over data with the given key.
-func computeHMAC(data, key []byte) []byte {
-	mac := hmac.New(sha256.New, key)
-	mac.Write(data)
-	return mac.Sum(nil)
+// unauthenticatedFrame is the refusal of a frame that cannot be checked. It
+// matches *AuthenticationError and, when there is one, cause.
+func unauthenticatedFrame(cause error) error {
+	return &Error{Method: "multicast", Err: errors.Join(&AuthenticationError{}, cause)}
 }

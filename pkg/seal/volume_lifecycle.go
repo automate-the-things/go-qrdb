@@ -137,9 +137,9 @@ func WithObserverTimeout(d time.Duration) VolumeLifecycleOption {
 }
 
 // softwareVolumeKeyProvider is the default, software-only
-// volume.KeyProvider: HKDF derivation from the system barrier's own
-// unsealed root key (volume.DeriveVolumeKey), via StorageBarrier
-// .GetMasterKey. It is the implementation VolumeLifecycle uses unless a
+// volume.KeyProvider: derivation from the system barrier's own unsealed
+// root key (volume.DeriveVolumeKey), via StorageBarrier.GetMasterKey, with
+// the algorithms the pool's volume key record names (volumeKeyHeader). It is the implementation VolumeLifecycle uses unless a
 // composer supplies its own with WithVolumeKeyProvider; the master key is
 // never retained beyond this one call and is wiped immediately after
 // deriving.
@@ -152,7 +152,8 @@ type softwareVolumeKeyProvider struct {
 // A system barrier in no-encryption mode (seal strategy none) holds no root
 // key, so no volume key derives from it: the call is refused with
 // *VolumeKeyNoRootKeyError, naming the pool and the remedy, and the pool
-// stays locked (unlockAll logs and audits it).
+// stays locked (unlockAll logs and audits it). So it does when the pool's
+// volume key record cannot be written, or is refused.
 func (p *softwareVolumeKeyProvider) VolumeKey(ctx context.Context, nodeID, pool, _ string) (volume.VolumeKey, error) {
 	if p.system.ActiveStrategy() == StrategyNone {
 		return volume.VolumeKey{}, &VolumeKeyNoRootKeyError{Pool: pool}
@@ -162,7 +163,11 @@ func (p *softwareVolumeKeyProvider) VolumeKey(ctx context.Context, nodeID, pool,
 		return volume.VolumeKey{}, err
 	}
 	defer secure.Wipe(masterKey)
-	return volume.DeriveVolumeKey(masterKey, nodeID, pool)
+	header, err := p.system.volumeKeyHeader(ctx, nodeID, pool)
+	if err != nil {
+		return volume.VolumeKey{}, err
+	}
+	return volume.DeriveVolumeKey(masterKey, header, nodeID, pool)
 }
 
 // NewVolumeLifecycle builds a VolumeLifecycle over system and registers its

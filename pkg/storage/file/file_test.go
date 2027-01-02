@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/filesys"
@@ -1755,6 +1756,9 @@ func TestIsHashFileName(t *testing.T) {
 	}
 	if !isHashFileName(string(validHash)) {
 		t.Errorf("isHashFileName(%q) = false, want true", validHash)
+	}
+	if !isHashFileName(strings.Repeat("0a", hashHexLen512/2)) {
+		t.Error("isHashFileName(HMAC-SHA-512 tag) = false, want true")
 	}
 	if isHashFileName("") {
 		t.Error("isHashFileName(\"\") = true, want false")

@@ -664,10 +664,11 @@ func TestTenantImport_RefusesInconsistentBundleSealedWithItsOwnKey(t *testing.T)
 	} {
 		t.Run(name, func(t *testing.T) {
 			data := mutateTenantBundle(t, res.Bundle, func(b *TenantBundle) {
-				gcm, err := svc.resolveDEK(t.Context(), &backupEntry{
-					info:     BackupInfo{ID: b.BundleID},
-					envelope: &BackupEnvelope{FormatVersion: envelopeFormatVersion, ProviderID: b.ProviderID, KeyRef: b.KeyRef, WrappedDEK: b.WrappedDEK},
-				}, "")
+				entry, err := tenantBundleKeyEntry(b)
+				if err != nil {
+					t.Fatalf("tenantBundleKeyEntry: %v", err)
+				}
+				gcm, err := svc.resolveDEK(t.Context(), entry, "")
 				if err != nil {
 					t.Fatalf("resolveDEK: %v", err)
 				}
@@ -721,10 +722,11 @@ func TestTenantImport_DataKeyHolderCannotForgeABundle(t *testing.T) {
 	res := exportAcme(t, svc, writeTestKeyFile(t, 0xD8))
 	for name, forge := range map[string]func(b *TenantBundle){
 		"manifest sealed again": func(b *TenantBundle) {
-			gcm, err := svc.resolveDEK(t.Context(), &backupEntry{
-				info:     BackupInfo{ID: b.BundleID},
-				envelope: &BackupEnvelope{FormatVersion: envelopeFormatVersion, ProviderID: b.ProviderID, KeyRef: b.KeyRef, WrappedDEK: b.WrappedDEK},
-			}, "")
+			entry, err := tenantBundleKeyEntry(b)
+			if err != nil {
+				t.Fatalf("tenantBundleKeyEntry: %v", err)
+			}
+			gcm, err := svc.resolveDEK(t.Context(), entry, "")
 			if err != nil {
 				t.Fatalf("resolveDEK: %v", err)
 			}

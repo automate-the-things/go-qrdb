@@ -81,13 +81,13 @@ func (e *FormatVersionMismatchError) Error() string {
 }
 
 // NameKeyLengthError is returned when an encrypted store's record-name key
-// file (nameKeyFileName) decrypts to a length other than the one the engine
-// writes. Every record name is derived from that key, so the store is not
+// file (nameKeyFileName) holds, after its algorithm header, a key of a length
+// other than the one the engine writes. Every record name is derived from that key, so the store is not
 // served under a key it did not write.
 type NameKeyLengthError struct {
 	// Path is the record-name key file.
 	Path string
-	// Len is the length the file decrypted to.
+	// Len is the length of the key in the file, without the header.
 	Len int
 	// Want is the length the engine writes.
 	Want int
@@ -97,6 +97,23 @@ type NameKeyLengthError struct {
 func (e *NameKeyLengthError) Error() string {
 	return "file storage: record-name key " + e.Path + " holds " + strconv.Itoa(e.Len) +
 		" bytes, want " + strconv.Itoa(e.Want)
+}
+
+// nameKeyHeaderError names the record-name key file whose algorithm header was
+// refused. It wraps the refusal of pkg/crypto/algparams, which errors.As finds.
+type nameKeyHeaderError struct {
+	path string
+	err  error
+}
+
+// Error returns a human-readable description of the refused header.
+func (e *nameKeyHeaderError) Error() string {
+	return "file storage: record-name key " + e.path + ": " + e.err.Error()
+}
+
+// Unwrap returns the refusal.
+func (e *nameKeyHeaderError) Unwrap() error {
+	return e.err
 }
 
 // AtRestMismatchError refuses to open a data directory whose format marker

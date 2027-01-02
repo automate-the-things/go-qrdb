@@ -338,7 +338,7 @@ func TestQuorum_RootTokenNeedsAQuorum(t *testing.T) {
 		t.Fatalf("token minted below threshold: %+v, %v", o, err)
 	}
 	o = f.quorum(DomainUnseal, OpRootToken, "h3")
-	if !o.Complete || o.RootToken == nil || len(o.RootToken.Token) != 64 {
+	if !o.Complete || o.RootToken == nil || o.RootToken.Token == "" {
 		t.Fatalf("no root token at the threshold: %+v", o)
 	}
 	o2 := f.quorum(DomainUnseal, OpRootToken, "h1", "h2")

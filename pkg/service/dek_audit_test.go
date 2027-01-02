@@ -62,12 +62,19 @@ func assertDestroyEvent(t *testing.T, ev audit.AuditEvent, outcome string, erase
 	}
 }
 
+// wrappedKeyring serves through a software keyring, as the activation check of
+// a clustered host does.
+type wrappedKeyring struct{ *dek.Keyring }
+
+func (w wrappedKeyring) SoftwareKeyring() *dek.Keyring { return w.Keyring }
+
 func TestDEKServiceDestroyKeyIsRecorded(t *testing.T) {
 	for name, tc := range map[string]struct {
 		provider dek.Provider
 		erased   bool
 	}{
-		"software keyring": {newTestDEKService(t).provider, true},
+		"software keyring":         {newTestDEKService(t).provider, true},
+		"wrapped software keyring": {wrappedKeyring{newTestDEKService(t).provider.(*dek.Keyring)}, true},
 		// A device makes no statement about the revisions of its own records.
 		"device": {dektest.New(), false},
 	} {

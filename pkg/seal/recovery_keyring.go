@@ -32,7 +32,8 @@ import (
 const recoveryKeyringVersion = 1
 
 // wrapTagSize is the size of the authentication tag that ends the ciphertext
-// of an AES-256-GCM key wrap. A wrap no longer than it carries no key.
+// of a key wrap, the same for every AEAD a wrap may name. A wrap no longer than
+// it carries no key.
 const wrapTagSize = 16
 
 // ErrRecoveryKeyringInvalid is returned when a blob passed to
@@ -195,10 +196,14 @@ func parseRecoveryKeyring(blob []byte) (record, recovery []byte, sealed SealedRo
 	resetUnsealBackoff(&sealed)
 
 	var wrapped wrappedRootKey
-	if err := json.Unmarshal(k.Recovery, &wrapped); err != nil ||
-		wrapped.Version != wrappedRootKeyVersion || len(wrapped.Roster) == 0 ||
-		wrapped.Algorithm != byte(AlgAES256GCM) ||
-		len(wrapped.Nonce) != AlgAES256GCM.NonceSize() || len(wrapped.Ciphertext) <= wrapTagSize {
+	if err := json.Unmarshal(k.Recovery, &wrapped); err != nil {
+		return nil, nil, sealed, ErrRecoveryKeyringInvalid
+	}
+	alg, err := wrapped.algorithm()
+	if err != nil {
+		return nil, nil, sealed, fmt.Errorf("%w: %w", ErrRecoveryKeyringInvalid, err)
+	}
+	if len(wrapped.Roster) == 0 || len(wrapped.Nonce) != alg.NonceSize() || len(wrapped.Ciphertext) <= wrapTagSize {
 		return nil, nil, sealed, ErrRecoveryKeyringInvalid
 	}
 	roster, _, err := decodeRoster(wrapped.Roster)

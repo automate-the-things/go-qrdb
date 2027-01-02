@@ -18,7 +18,6 @@ import (
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
-	"encoding/json"
 	"fmt"
 	"testing"
 
@@ -29,29 +28,36 @@ import (
 const (
 	sealedValueFormat       = "credential-sealed-value"
 	sealedValueVersionConst = "credentials.sealedMagic"
-	// sealedValueVersion is the version the magic carries ("QCK1").
-	sealedValueVersion = uint64(1)
+	// sealedValueVersion is the version the magic carries ("QCK2").
+	sealedValueVersion = uint64(2)
 	goldenSealedPlain  = "golden credential value"
 
-	// The v1 framing and authenticated data, pinned here as literals and
-	// not read from the package's constants, so a writer that changes
-	// either fails decodeSealedV1 even when the magic and length still match.
-	sealedV1Magic     = "QCK1"
-	sealedV1NonceSize = 12
-	sealedV1TagSize   = 16
-	sealedV1AADPrefix = "go-qrdb credential value\x00"
+	// The v2 framing, algorithm header and authenticated data, pinned here as
+	// literals and not read from the package's constants, so a writer that
+	// changes any fails decodeSealedV2 even when the magic and length still
+	// match. The header is its layout version, the counted names of the AEAD,
+	// the KDF (none) and the MAC (none), and the length of its parameters.
+	sealedV2Header    = "\x01\x0bAES-256-GCM\x00\x00\x00\x00"
+	sealedV2Magic     = "QCK2"
+	sealedV2NonceSize = 12
+	sealedV2TagSize   = 16
+	sealedV2AADPrefix = "go-qrdb credential value\x00"
 )
 
-// decodeSealedV1 opens a QCK1 sealed value stored under key the way a v1
-// reader does, independently of the package's open path: the magic, then
-// AES-256-GCM with a 12-byte nonce before the ciphertext and the 16-byte
-// tag after it, authenticated by sealedV1AADPrefix followed by the key.
-func decodeSealedV1(dataKey []byte, key string, raw []byte) ([]byte, error) {
-	if !bytes.HasPrefix(raw, []byte(sealedV1Magic)) {
-		return nil, fmt.Errorf("magic %q, want %q", raw[:min(len(raw), len(sealedV1Magic))], sealedV1Magic)
+// decodeSealedV2 opens a QCK2 sealed value stored under key the way a v2
+// reader does, independently of the package's open path: the magic, the
+// algorithm header, then AES-256-GCM with a 12-byte nonce before the
+// ciphertext and the 16-byte tag after it, authenticated by
+// sealedV2AADPrefix, the header and the key.
+func decodeSealedV2(dataKey []byte, key string, raw []byte) ([]byte, error) {
+	if !bytes.HasPrefix(raw, []byte(sealedV2Magic)) {
+		return nil, fmt.Errorf("magic %q, want %q", raw[:min(len(raw), len(sealedV2Magic))], sealedV2Magic)
 	}
-	body := raw[len(sealedV1Magic):]
-	if len(body) < sealedV1NonceSize+sealedV1TagSize {
+	body, ok := bytes.CutPrefix(raw[len(sealedV2Magic):], []byte(sealedV2Header))
+	if !ok {
+		return nil, fmt.Errorf("no AES-256-GCM algorithm header after the magic")
+	}
+	if len(body) < sealedV2NonceSize+sealedV2TagSize {
 		return nil, fmt.Errorf("frame of %d bytes is shorter than nonce and tag", len(body))
 	}
 	block, err := aes.NewCipher(dataKey)
@@ -60,21 +66,21 @@ func decodeSealedV1(dataKey []byte, key string, raw []byte) ([]byte, error) {
 	}
 	// NewGCMWithRandomNonce is the GCM constructor fips140=only allows;
 	// NewGCMWithNonceSize is refused there. Its Open reads the nonce from the
-	// front of the ciphertext, which is the v1 frame after the magic:
+	// front of the ciphertext, which is the v2 frame after the header:
 	// nonce || ciphertext || tag. It carries the nonce inside the ciphertext,
 	// so its NonceSize is 0 and its Overhead is the nonce and the tag; both are
-	// checked against the pinned v1 literals, and the AAD stays checked.
+	// checked against the pinned v2 literals, and the AAD stays checked.
 	gcm, err := cipher.NewGCMWithRandomNonce(block)
 	if err != nil {
 		return nil, err
 	}
 	if gcm.NonceSize() != 0 {
-		return nil, fmt.Errorf("AEAD takes a %d-byte separate nonce, want the %d-byte nonce inside the frame", gcm.NonceSize(), sealedV1NonceSize)
+		return nil, fmt.Errorf("AEAD takes a %d-byte separate nonce, want the %d-byte nonce inside the frame", gcm.NonceSize(), sealedV2NonceSize)
 	}
-	if gcm.Overhead() != sealedV1NonceSize+sealedV1TagSize {
-		return nil, fmt.Errorf("AEAD overhead %d bytes, want %d-byte nonce plus %d-byte tag", gcm.Overhead(), sealedV1NonceSize, sealedV1TagSize)
+	if gcm.Overhead() != sealedV2NonceSize+sealedV2TagSize {
+		return nil, fmt.Errorf("AEAD overhead %d bytes, want %d-byte nonce plus %d-byte tag", gcm.Overhead(), sealedV2NonceSize, sealedV2TagSize)
 	}
-	return gcm.Open(nil, nil, body, []byte(sealedV1AADPrefix+key))
+	return gcm.Open(nil, nil, body, []byte(sealedV2AADPrefix+sealedV2Header+key))
 }
 
 func goldenSealedKey() string     { return credentialPrefix + "golden" }
@@ -92,7 +98,7 @@ func TestCredentialSealedValueGolden_Current(t *testing.T) {
 		t.Fatalf("sealedMagic is %q, the golden test's version %d says %q.\n%s",
 			sealedMagic, sealedValueVersion, sealedMagicOf(sealedValueVersion), formatgolden.Advice(sealedValueFormat, sealedValueVersionConst))
 	}
-	ss := &sealedStore{inner: seal.NewMemoryBackend(), key: goldenSealedDataKey()}
+	ss := &sealedStore{inner: seal.NewMemoryBackend(), key: &storeKey{algorithms: defaultAlgorithms, key: goldenSealedDataKey()}}
 	fresh, err := ss.seal(context.Background(), goldenSealedKey(), []byte(goldenSealedPlain))
 	if err != nil {
 		t.Fatalf("seal: %v", err)
@@ -101,14 +107,14 @@ func TestCredentialSealedValueGolden_Current(t *testing.T) {
 		func(b []byte) ([]byte, error) { return b, nil },
 		func() []byte { return fresh })
 	// The fixture is compared to itself once it exists, so fresh output is
-	// decoded on its own with the pinned v1 framing and authenticated data:
+	// decoded on its own with the pinned v2 framing and authenticated data:
 	// a write an older reader would refuse fails here.
-	plain, err := decodeSealedV1(goldenSealedDataKey(), goldenSealedKey(), fresh)
+	plain, err := decodeSealedV2(goldenSealedDataKey(), goldenSealedKey(), fresh)
 	if err != nil {
-		t.Fatalf("a v1 reader cannot open a freshly sealed value: %v.\n%s", err, formatgolden.Advice(sealedValueFormat, sealedValueVersionConst))
+		t.Fatalf("a v2 reader cannot open a freshly sealed value: %v.\n%s", err, formatgolden.Advice(sealedValueFormat, sealedValueVersionConst))
 	}
 	if string(plain) != goldenSealedPlain {
-		t.Fatalf("a v1 reader opens a freshly sealed value as %q, want %q.\n%s", plain, goldenSealedPlain, formatgolden.Advice(sealedValueFormat, sealedValueVersionConst))
+		t.Fatalf("a v2 reader opens a freshly sealed value as %q, want %q.\n%s", plain, goldenSealedPlain, formatgolden.Advice(sealedValueFormat, sealedValueVersionConst))
 	}
 	formatgolden.Current(t, sealedValueFormat, sealedValueVersionConst, sealedValueVersion, "bin", blob)
 	if !bytes.HasPrefix(fresh, blob[:len(sealedMagic)]) || len(fresh) != len(blob) {
@@ -118,29 +124,29 @@ func TestCredentialSealedValueGolden_Current(t *testing.T) {
 }
 
 // TestCredentialSealedValueGolden_DecodeRefusesChangedWrite proves the
-// independent v1 decode guards more than the magic and length: a QCK1 value
+// independent v2 decode guards more than the magic and length: a QCK2 value
 // of the same length sealed with other authenticated data does not open.
 func TestCredentialSealedValueGolden_DecodeRefusesChangedWrite(t *testing.T) {
-	body, err := sealAEAD(goldenSealedDataKey(), []byte(goldenSealedPlain), []byte("go-qrdb credential value\x01"+goldenSealedKey()))
+	body, err := sealWithHeader(defaultAlgorithms, goldenSealedDataKey(), []byte(goldenSealedPlain), "go-qrdb credential value\x01", goldenSealedKey())
 	if err != nil {
 		t.Fatalf("seal: %v", err)
 	}
-	changed := append([]byte(sealedV1Magic), body...)
-	if _, err := decodeSealedV1(goldenSealedDataKey(), goldenSealedKey(), changed); err == nil {
-		t.Fatal("a QCK1 value sealed with other authenticated data opened as v1")
+	changed := append([]byte(sealedV2Magic), body...)
+	if _, err := decodeSealedV2(goldenSealedDataKey(), goldenSealedKey(), changed); err == nil {
+		t.Fatal("a QCK2 value sealed with other authenticated data opened as v2")
 	}
-	ok := append([]byte(sealedV1Magic), mustSealV1(t)...)
+	ok := append([]byte(sealedV2Magic), mustSealV2(t)...)
 	if len(ok) != len(changed) {
 		t.Fatalf("lengths differ: %d and %d", len(ok), len(changed))
 	}
-	if plain, err := decodeSealedV1(goldenSealedDataKey(), goldenSealedKey(), ok); err != nil || string(plain) != goldenSealedPlain {
-		t.Fatalf("decode of a v1 value: %q, %v", plain, err)
+	if plain, err := decodeSealedV2(goldenSealedDataKey(), goldenSealedKey(), ok); err != nil || string(plain) != goldenSealedPlain {
+		t.Fatalf("decode of a v2 value: %q, %v", plain, err)
 	}
 }
 
-func mustSealV1(t *testing.T) []byte {
+func mustSealV2(t *testing.T) []byte {
 	t.Helper()
-	body, err := sealAEAD(goldenSealedDataKey(), []byte(goldenSealedPlain), []byte(sealedV1AADPrefix+goldenSealedKey()))
+	body, err := sealWithHeader(defaultAlgorithms, goldenSealedDataKey(), []byte(goldenSealedPlain), sealedV2AADPrefix, goldenSealedKey())
 	if err != nil {
 		t.Fatalf("seal: %v", err)
 	}
@@ -160,13 +166,9 @@ func TestCredentialSealedValueGolden_Fixtures(t *testing.T) {
 		if err != nil {
 			t.Fatalf("key wrapper: %v", err)
 		}
-		wrapped, err := w.WrapKey(ctx, goldenSealedDataKey())
+		rec, err := newKeyringRecord(ctx, w, defaultAlgorithms, goldenSealedDataKey())
 		if err != nil {
 			t.Fatalf("wrap data key: %v", err)
-		}
-		rec, err := json.Marshal(keyringRecord{Strategy: w.Name(), Wrapped: wrapped})
-		if err != nil {
-			t.Fatalf("encode data key: %v", err)
 		}
 		mem := seal.NewMemoryBackend()
 		if err := mem.Put(ctx, keyringDataKey, rec); err != nil {

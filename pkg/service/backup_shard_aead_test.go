@@ -15,8 +15,27 @@ package service
 
 import (
 	"bytes"
+	"crypto/cipher"
 	"testing"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/crypto/algparams"
 )
+
+// testBackupAEAD returns the default AEAD of a backup over dek, and the stored
+// form of the algorithm header that names it.
+func testBackupAEAD(t *testing.T, dek []byte) (cipher.AEAD, []byte) {
+	t.Helper()
+	h := algparams.Header{AEAD: algparams.AES256GCM}
+	header, err := h.MarshalBinary()
+	if err != nil {
+		t.Fatalf("MarshalBinary: %v", err)
+	}
+	aead, err := h.NewAEAD(dek)
+	if err != nil {
+		t.Fatalf("NewAEAD: %v", err)
+	}
+	return aead, header
+}
 
 // TestEncryptShard_FreshNonceEachSeal pins the property that makes the
 // nil-nonce gcm.Seal in encryptShard safe: the AEAD owns nonce generation, so
@@ -24,11 +43,8 @@ import (
 // open to the original plaintext.
 func TestEncryptShard_FreshNonceEachSeal(t *testing.T) {
 	dek := bytes.Repeat([]byte{0x5a}, 32)
-	gcm, err := newShardGCM(dek)
-	if err != nil {
-		t.Fatalf("newShardGCM: %v", err)
-	}
-	aad := buildShardAAD("backup-1", "dest", 7, 1)
+	gcm, header := testBackupAEAD(t, dek)
+	aad := buildShardAAD("backup-1", "dest", 7, envelopeFormatVersion, header)
 	plaintext := []byte("shard plaintext")
 
 	a, err := encryptShard(gcm, aad, plaintext)
@@ -56,15 +72,12 @@ func TestEncryptShard_FreshNonceEachSeal(t *testing.T) {
 // TestEncryptShard_WrongAADFailsOpen is the companion: the same sealed bytes
 // must not open under a different shard's AAD.
 func TestEncryptShard_WrongAADFailsOpen(t *testing.T) {
-	gcm, err := newShardGCM(bytes.Repeat([]byte{0x5a}, 32))
-	if err != nil {
-		t.Fatalf("newShardGCM: %v", err)
-	}
-	sealed, err := encryptShard(gcm, buildShardAAD("backup-1", "dest", 7, 1), []byte("x"))
+	gcm, header := testBackupAEAD(t, bytes.Repeat([]byte{0x5a}, 32))
+	sealed, err := encryptShard(gcm, buildShardAAD("backup-1", "dest", 7, envelopeFormatVersion, header), []byte("x"))
 	if err != nil {
 		t.Fatalf("encryptShard: %v", err)
 	}
-	if _, err := decryptShard(gcm, buildShardAAD("backup-1", "dest", 8, 1), sealed); err == nil {
+	if _, err := decryptShard(gcm, buildShardAAD("backup-1", "dest", 8, envelopeFormatVersion, header), sealed); err == nil {
 		t.Fatal("decryptShard opened a shard sealed for a different shard ID")
 	}
 }

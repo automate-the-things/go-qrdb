@@ -35,7 +35,7 @@ func TestRewrapRejectsMalformedCiphertextBeforeTouchingTheStore(t *testing.T) {
 		"empty":     nil,
 		"short":     []byte("QDEK\x01"),
 		"bad magic": append([]byte("XXXX\x01"), make([]byte, 40)...),
-		"bad fmt":   append([]byte("QDEK\x02"), make([]byte, 40)...),
+		"bad fmt":   append([]byte("QDEK\x04"), make([]byte, 40)...),
 	} {
 		_, err := k.Rewrap(context.Background(), "acme", ct, nil)
 		var me *MalformedCiphertextError
@@ -80,9 +80,9 @@ func TestCorruptRecordRefusesUseAndNamesTheReason(t *testing.T) {
 	ctx := context.Background()
 	for raw, reason := range map[string]string{
 		`{"format":7,"current":1,"versions":[]}`:                                                  "unsupported record format",
-		`{"format":2,"current":1,"versions":[]}`:                                                  "record has no versions",
-		`{"format":2,"current":1,"versions":[{"version":1,"wrapped_key":"AAAA"}]}`:                "current version is missing or unusable",
-		`{"format":2,"current":1,"versions":[{"version":1,"retired_at":"2026-01-01T00:00:00Z"}]}`: "current version is missing or unusable",
+		`{"format":3,"current":1,"versions":[]}`:                                                  "record has no versions",
+		`{"format":3,"current":1,"versions":[{"version":1,"wrapped_key":"AAAA"}]}`:                "current version is missing or unusable",
+		`{"format":3,"current":1,"versions":[{"version":1,"retired_at":"2026-01-01T00:00:00Z"}]}`: "current version is missing or unusable",
 	} {
 		k, stores := newTestKeyring(t)
 		store, _ := stores.Resolve(ctx, "acme")

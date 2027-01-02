@@ -1962,7 +1962,7 @@ func openStandaloneBackup(t *testing.T, svc *BackupService, id string) (*backupM
 		if digest := shardDigest(stored); u.Digest != digest || manifest.Shards[i] != (backupManifestShard{ShardID: u.Artifact, Digest: digest}) {
 			t.Errorf("unit %s: the manifest's digests do not match its artifact", name)
 		}
-		aad := buildShardAAD(id, entry.info.Destination, u.Artifact, entry.envelope.FormatVersion)
+		aad := buildShardAAD(id, entry.info.Destination, u.Artifact, entry.envelope.FormatVersion, entry.envelope.AlgorithmHeader)
 		gcm := backupGCM
 		if isTenant := u.Kind == BackupUnitTenant; isTenant != (len(u.WrappedDEK) > 0) {
 			t.Fatalf("unit %s: wrapped key of %d bytes; want one for a tenant's unit only", name, len(u.WrappedDEK))
@@ -1974,7 +1974,11 @@ func openStandaloneBackup(t *testing.T, svc *BackupService, id string) (*backupM
 			if err != nil {
 				t.Fatalf("unit %s: unwrap its key: %v", name, err)
 			}
-			if gcm, err = newShardGCM(dek); err != nil {
+			h, err := envelopeAlgorithms(entry)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if gcm, err = h.NewAEAD(dek); err != nil {
 				t.Fatal(err)
 			}
 		}
