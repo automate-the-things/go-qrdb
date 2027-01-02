@@ -77,6 +77,35 @@ func TestHandler_MembershipAdd_UnannouncedCandidateIsConflict(t *testing.T) {
 	}
 }
 
+// TestHandler_MembershipAdd_UntoldCandidateIsConflict: a candidate that was
+// not told of an activated feature is a well-formed request the operator
+// resolves by enrolling the node again, so REST answers it with the 409 of an unsupported replica, naming the address
+// and the feature, not a 500.
+func TestHandler_MembershipAdd_UntoldCandidateIsConflict(t *testing.T) {
+	refusal := &featuregate.UntoldCandidateError{ShardID: 1, Address: "n3:1", Feature: featuregate.GuardedWrites}
+	adminSvc := &mockAdminService{
+		addMemberFn: func(context.Context, uint64, uint64, string) error { return refusal },
+	}
+	srv := NewServer(&mockKVService{}, adminSvc, ":0")
+
+	body := `{"shard_id":1,"replica_id":3,"address":"n3:1"}`
+	req := httptest.NewRequest(http.MethodPost, "/membership/add", strings.NewReader(body))
+	rec := httptest.NewRecorder()
+	srv.dispatch(rec, req)
+
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusConflict)
+	}
+	for _, want := range []string{"n3:1", string(featuregate.GuardedWrites)} {
+		if !strings.Contains(rec.Body.String(), want) {
+			t.Fatalf("body %q does not name %q", rec.Body.String(), want)
+		}
+	}
+	if got := membershipChangeStatus(refusal); got != http.StatusConflict {
+		t.Fatalf("membershipChangeStatus = %d, want %d", got, http.StatusConflict)
+	}
+}
+
 // releaseGapRefusal is the refusal release admission returns for a candidate
 // two minor releases from a member.
 func releaseGapRefusal() *release.GapError {

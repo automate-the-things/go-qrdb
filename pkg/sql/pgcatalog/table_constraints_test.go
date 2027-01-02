@@ -113,8 +113,8 @@ func newReportingEngine(t *testing.T) (*gms.Engine, *sqle.Context) {
 	t.Helper()
 	reportingDB := memory.NewDatabase(reportingDBName)
 	plainDB := memory.NewDatabase(plainDBName)
-	setup, ctx := newPGEngine(reportingDB, plainDB)
-	ctx.SetCurrentDatabase(reportingDBName)
+	setup, setupCtx := newPGEngine(reportingDB, plainDB)
+	setupCtx.SetCurrentDatabase(reportingDBName)
 
 	for _, statement := range []string{
 		"CREATE TABLE people (id BIGINT PRIMARY KEY, email VARCHAR(64), code VARCHAR(64), nick VARCHAR(64), name VARCHAR(64))",
@@ -129,7 +129,7 @@ func newReportingEngine(t *testing.T) (*gms.Engine, *sqle.Context) {
 		"CREATE UNIQUE INDEX plain_email ON plain.people (email)",
 		"CREATE INDEX plain_name ON plain.people (name)",
 	} {
-		queryRows(t, setup, ctx, statement)
+		queryRows(t, setup, setupCtx, statement)
 	}
 
 	eng, _ := newPGEngine(reportingDatabase{
@@ -137,6 +137,11 @@ func newReportingEngine(t *testing.T) (*gms.Engine, *sqle.Context) {
 		statementIndexes:  map[string]bool{"stmt_email": true, "decl_code": false},
 		foreignKeyIndexes: map[string]bool{"fk_person": true, "idx_note": false},
 	}, plainDB)
+	// The memory session reads the plain databases; its variables are the
+	// returned engine's, which refuses a session of any other engine.
+	ctx := sqle.NewContext(t.Context(), sqle.WithSession(memory.NewSession(
+		sqle.NewBaseSessionWithVariables(eng.Variables()), memory.NewDBProvider(reportingDB, plainDB))))
+	ctx.SetCurrentDatabase(reportingDBName)
 	return eng, ctx
 }
 

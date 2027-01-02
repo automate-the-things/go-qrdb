@@ -57,7 +57,7 @@ func attestingGate(t *testing.T, v *attestVerifier) *Gate {
 func TestAdmitReplicaAt_AdmitsAFreshlyAttestedReplica(t *testing.T) {
 	v := &attestVerifier{collected: time.Now().Add(-10 * time.Second), passed: true}
 	g := attestingGate(t, v)
-	if _, err := g.AdmitReplicaAt(dedicatedShard, "n3:7000"); err != nil {
+	if _, err := g.AdmitReplicaAt(context.Background(), dedicatedShard, "n3:7000"); err != nil {
 		t.Fatalf("AdmitReplicaAt(fresh attestation) = %v, want admitted", err)
 	}
 	want := joinattest.Candidate{ShardID: dedicatedShard, RaftAddr: "n3:7000"}
@@ -78,7 +78,7 @@ func TestAdmitReplicaAt_RefusesAReplicaWithoutFreshAttestation(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			g := attestingGate(t, tt.v)
-			b, err := g.AdmitReplicaAt(dedicatedShard, "n3:7000")
+			b, err := g.AdmitReplicaAt(context.Background(), dedicatedShard, "n3:7000")
 			if !errors.Is(err, joinattest.ErrRefused) {
 				t.Fatalf("AdmitReplicaAt = %v, want joinattest.ErrRefused", err)
 			}
