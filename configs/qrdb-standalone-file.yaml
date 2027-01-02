@@ -1,17 +1,16 @@
 # Standalone daemon over the file backend.
 #
-# Run mode:      standalone — NO raft. Standard database operations (KV,
-#                batch, collections, indexes, database management, SQL)
-#                plus the always-on security core (mTLS/RBAC IAM, seal
-#                barrier, audit). Raft-only features (MVCC revisions,
-#                watch, lease, lock, etcd-style transactions, cluster
-#                operations) are refused with "requires mode: raft" —
-#                run a raft config (qrdb.yaml or the cluster trio) for
-#                those. See docs/run-modes.md.
+# Run mode:      standalone — NO raft. The whole data plane (KV, batch,
+#                collections, indexes, transactions, MVCC revisions,
+#                watch, lease, lock, database management, SQL) plus the
+#                always-on security core (mTLS/RBAC IAM, seal barrier,
+#                audit). What needs a cluster (membership, rebalance,
+#                etcd) is refused with "requires mode: raft" — run a raft
+#                config (qrdb.yaml or the cluster trio) for those. See
+#                docs/run-modes/architecture.md, "Standalone — no Raft".
 # Storage:       file (simple file-per-namespace store; low-dependency
-#                durability). Composes the plain KV engine, so timeseries
-#                is additionally unavailable on this backend (documented
-#                engine boundary, pkg/engine/kv_engine.go).
+#                durability). Composes the MVCC engine, like every
+#                standalone backend.
 
 mode: "standalone"
 

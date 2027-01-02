@@ -240,7 +240,7 @@ expect reject "planted qualified ref jeremyhahn/go-truststrap#5 in a feature fol
 expect reject "planted hyphenless internal ref automatethethings#5 in a feature folder" \
 	"$(plant hyphenless docs/delta/user.md 'Recorded in automatethethings#5.')"
 # The reference is in the link TARGET, not the link text, so no `repo#123`
-# pattern can see it -- and it is the shape docs/run-modes.md:152 uses today.
+# pattern can see it -- and a legacy top-level document once used this shape.
 expect reject "planted forge-relative issue link ../../issues/62 in a feature folder" \
 	"$(plant relink docs/delta/user.md 'Owner ruling: [the decision](../../issues/62).')"
 expect reject "planted root-relative issue link /issues/62 in a feature folder" \

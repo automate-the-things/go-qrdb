@@ -65,14 +65,14 @@ a family its raft `sm_type` lacks — refuses with
 `*service.CapabilityUnsupportedError`, whose message names the refused service
 and, for a mode refusal, the remedy **`requires mode: raft`**.
 
-A membership or snapshot call on a standalone node fails in `LocalBackend` with
-`backend.ClusterOperationError` (`backend: cluster operation not supported:
-<op>`). It is reported as an internal error, so it does not take the shape
-below. The per-replica state report does take that shape, with the message
-`service: replica states requires mode: raft`.
+A membership or snapshot call on a standalone node fails with
+`*backend.ClusterOperationError` (`backend: cluster operation not supported:
+<op>: requires mode: raft`). It takes the shape below.
 
-A standalone daemon does not serve the backup and rebalance services. A call to
-either gets the transport's not-configured answer (REST `501 Not Implemented`).
+A standalone daemon registers a rebalance service that refuses every verb with
+`requires mode: raft`, after the permission check. It does not serve the backup
+service: a call to it gets the transport's not-configured answer (REST `501 Not
+Implemented`).
 A standalone node built with `node.NewStandaloneNode` does serve them: a shard
 backup fails with `*service.BackupUnsupportedError`, and a rebalance has no
 peers to balance.

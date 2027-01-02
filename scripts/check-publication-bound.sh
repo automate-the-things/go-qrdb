@@ -71,9 +71,9 @@ ISSUE_REF='(^|[^A-Za-z0-9./-])[a-z][a-z0-9-]*#[0-9]+([^0-9A-Za-z-]|$)|(^|[^A-Za-
 # usually sits right beside one, but no `repo#123` pattern can see it: the
 # reference is in the link TARGET, not the link text.
 #
-# docs/run-modes.md:152 carries exactly this shape today. That file is a legacy
-# top-level document and out of scope, so this rule is green on the tree -- but
-# a feature folder written by the same hand would not have been, and the first
+# A legacy top-level document once carried exactly this shape. Top-level
+# documents are out of scope, so this rule was green on the tree -- but a
+# feature folder written by the same hand would not have been, and the first
 # version of this script would have reported ok.
 #
 # NOT MATCHED: an absolute https://github.com/<owner>/<repo>/issues/<n> URL. A

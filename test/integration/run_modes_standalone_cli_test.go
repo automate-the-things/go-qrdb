@@ -14,7 +14,8 @@
 //go:build integration
 
 // run_modes_standalone_cli_test.go is the per-mode integration suite for
-// the ratified run-modes split (docs/run-modes.md): a qrdbd booted with
+// the ratified run-modes split (docs/run-modes/architecture.md, "Standalone
+// — no Raft"): a qrdbd booted with
 // --mode standalone serves standard database operations plus the security
 // core over EVERY transport, serves the coordination families as raft mode
 // does (go-qrdb#582), and reports a truthful capability profile.
@@ -164,10 +165,10 @@ func startStandaloneModeNodeWithConfig(t *testing.T, backend, extraYAML string) 
 //
 //  1. standard operations serve (kv put/get/exists/delete, database
 //     create/list),
-//  2. the capability profile is truthful (mode standalone; mvcc, watch,
-//     lease, lock, cluster, backup, rebalance all false; kv, batch, index
-//     and TRANSACTION true — see the go-qrdb#62 amendment in
-//     docs/run-modes.md),
+//  2. the capability profile is truthful (mode standalone; cluster,
+//     backup, rebalance false; kv, batch, index, mvcc, watch, lease, lock
+//     and TRANSACTION true — see docs/run-modes/architecture.md,
+//     "Standalone — no Raft"),
 //  3. the coordination families (MVCC revision, lease grant) are served.
 func TestStandaloneMode_StandardOpsAndRefusals_PerProtocol(t *testing.T) {
 	t.Parallel()
