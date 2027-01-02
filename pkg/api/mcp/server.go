@@ -43,6 +43,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/cert"
 	"github.com/jeremyhahn/go-qrdb/pkg/clientlimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/clienttrust"
+	"github.com/jeremyhahn/go-qrdb/pkg/enrollpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/group"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
@@ -82,6 +83,7 @@ type Server struct {
 	certEnroll   service.CertEnrollmentServicer
 	invitations  service.InvitationServicer
 	registration service.RegistrationServicer
+	enrollment   *enrollpolicy.Service
 	// enrollSrv is the PUBLIC enrolment MCP server on EnrollPath; nil when
 	// no invitation service is wired.
 	enrollSrv         *mcpserver.MCPServer
@@ -542,6 +544,12 @@ func WithInvitations(svc service.InvitationServicer) ServerOption {
 	return func(s *Server) { s.invitations = svc }
 }
 
+// WithTenantEnrollment configures the service behind the reads and changes of
+// a tenant's enrollment settings (enrollment.ek_required).
+func WithTenantEnrollment(svc *enrollpolicy.Service) ServerOption {
+	return func(s *Server) { s.enrollment = svc }
+}
+
 // WithRegistration configures the account registration service: the
 // public Register verb and the node default the tenant registration
 // read reports.
@@ -824,20 +832,6 @@ func WithServiceModules(mods []apimodule.ServiceModule) ServerOption {
 	return func(s *Server) { s.modules = mods }
 }
 
-// WithKVService registers KV tools on the MCP server. This is an alternative
-// to passing kvSvc as a positional parameter and is useful when constructing
-// a server that handles only barrier, cert, or auth services.
-func WithKVService(svc service.KVServicer) ServerOption {
-	return func(s *Server) { s.kvSvc = svc }
-}
-
-// WithAdminService registers admin tools on the MCP server. This is an
-// alternative to passing adminSvc as a positional parameter and is useful
-// when constructing a server without a KV engine.
-func WithAdminService(svc service.AdminServicer) ServerOption {
-	return func(s *Server) { s.adminSvc = svc }
-}
-
 // NewServer creates a new MCP server that listens on the given address
 // and delegates to the provided service implementations. kvSvc and adminSvc
 // may be nil when only non-KV services (barrier, cert, auth) are needed;
@@ -1082,6 +1076,7 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 	s.addTools(registrationTools(s.registration)...)
 	if s.tenantSvc != nil {
 		s.addTools(tenantTools(s.tenantSvc, s.onboarding, s.registration, s.authMW)...)
+		s.addTools(tenantEnrollmentTools(s.enrollment, s.authMW)...)
 		s.addTools(placementPolicyTools(s.placementPolicies, s.authMW)...)
 		s.addTools(tenantBarrierTools(s.tenantSvc, tenantBarrierAuthorizers{
 			Op:         s.authorizeTenantBarrierOp,
@@ -1106,9 +1101,8 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 	if s.userAuthFactorSvc != nil {
 		s.addTools(userAuthFactorTools(s.userAuthFactorSvc, s.userSvc)...)
 	}
-	// Audit query tool.
-	// Authorization: requires "audit:query" permission.
-	// TODO: switch to permission.AuditQuery constant once Phase 2 lands.
+	// Audit query and chain-verification tools; auditTools names each one's
+	// permission.
 	if s.auditLogger != nil || s.replicatedAudit != nil {
 		s.addTools(auditTools(s.auditLogger, s.replicatedAudit)...)
 	}

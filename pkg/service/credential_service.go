@@ -255,12 +255,13 @@ func reservedCredentialName(name string) bool {
 
 // named resolves the caller's store for a verb on name. A reserved name is
 // refused, so access to the credential verbs gives no access to a service
-// principal's secret.
+// principal's secret. The names the hosting program reserves are refused by
+// storeFor.
 func (s *CredentialService) named(ctx context.Context, name string) (*credentials.CredentialService, error) {
 	if reservedCredentialName(name) {
 		return nil, &ReservedCredentialNameError{Name: name}
 	}
-	return s.store(ctx)
+	return s.storeFor(ctx, name)
 }
 
 // ReservedCredentials reaches the names the credential verbs refuse, in the
@@ -419,7 +420,9 @@ func (s *CredentialService) CredentialList(ctx context.Context) ([]string, error
 	if err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(names, reservedCredentialName), nil
+	return slices.DeleteFunc(names, func(name string) bool {
+		return reservedCredentialName(name) || c.CheckNameReserved(name) != nil
+	}), nil
 }
 
 // CredentialRotate atomically replaces the current value of name in the
@@ -494,12 +497,18 @@ func (s *CredentialService) CredentialMigrationConflicts(ctx context.Context) ([
 	if err != nil {
 		return nil, err
 	}
-	return c.ListMigrationConflicts(ctx)
+	conflicts, err := c.ListMigrationConflicts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(conflicts, func(conflict credentials.CredentialMigrationConflictError) bool {
+		return c.CheckNameReserved(conflict.Name) != nil
+	}), nil
 }
 
 // CredentialResolveMigrationConflict implements CredentialServicer.
 func (s *CredentialService) CredentialResolveMigrationConflict(ctx context.Context, name string, how credentials.MigrationResolution) error {
-	c, err := s.store(ctx)
+	c, err := s.storeFor(ctx, name)
 	if err != nil {
 		return err
 	}

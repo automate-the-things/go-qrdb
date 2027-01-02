@@ -29,6 +29,7 @@ import (
 
 	raftbackend "github.com/jeremyhahn/go-qrdb/pkg/backend/raft"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
@@ -325,17 +326,17 @@ func writeAndAwaitLogRange(ctx context.Context, t *testing.T, host *quicraft.Hos
 	return lr
 }
 
-// TestRaftBackendFactory_WithSnapshotSettings_CompactsLog proves a dedicated
+// TestRaftBackendFactory_RaftConfig_CompactsLog proves a dedicated
 // shard takes the snapshot cadence it is given: with a snapshot every 20
 // entries and 5 retained, writing well past the cadence compacts the log, so
 // its first index rises above one. A replica that falls behind that index can
 // only catch up by snapshot install.
-func TestRaftBackendFactory_WithSnapshotSettings_CompactsLog(t *testing.T) {
+func TestRaftBackendFactory_RaftConfig_CompactsLog(t *testing.T) {
 	host, _ := newSharedTestHost(t)
 	reg := newVolumePooledRegistry(t)
 	src := newFakeRaftInfoSource()
 	f := NewRaftBackendFactory(host, sharedHostReplicaID, sharedHostRaftAddr, reg, src, volTestLogger(),
-		WithSnapshotSettings(20, 5))
+		withRaftConfig(qrdbconfig.RaftConfig{SnapshotEntries: 20, CompactionOverhead: 5}))
 	t.Cleanup(func() { _ = f.CloseAll() })
 
 	ctx := context.Background()
@@ -361,11 +362,8 @@ func TestRaftBackendFactory_DefaultSnapshotSettings_KeepsLog(t *testing.T) {
 	reg := newVolumePooledRegistry(t)
 	src := newFakeRaftInfoSource()
 	f := NewRaftBackendFactory(host, sharedHostReplicaID, sharedHostRaftAddr, reg, src, volTestLogger(),
-		WithSnapshotSettings(0, 0))
+		withRaftConfig(qrdbconfig.RaftConfig{}))
 	t.Cleanup(func() { _ = f.CloseAll() })
-	if f.snapshotEntries != 0 || f.compactionOverhead != 0 {
-		t.Fatalf("snapshot settings = (%d, %d), want the zero defaults", f.snapshotEntries, f.compactionOverhead)
-	}
 
 	ctx := context.Background()
 	dataRoot, _ := registerVolumeTenant(t, reg, "sd")
@@ -653,7 +651,7 @@ func TestRaftBackendFactory_OnlineBackupRestore_RF1Success(t *testing.T) {
 	}
 }
 
-// TestRaftBackendFactory_OnlineBackupRestore_RF1_PostBackupWriteSurvivesIdempotentPath
+// TestRaftBackendFactory_OnlineBackupRestore_RF1_StaleImportRefusedPostBackupWriteSurvives
 // documents and proves a safety property discovered while writing the
 // success test above: for an RF=1 shard's OWN prior backup — as opposed to
 // the disaster-recovery "replacement replica" scenario above — a write
@@ -664,19 +662,20 @@ func TestRaftBackendFactory_OnlineBackupRestore_RF1Success(t *testing.T) {
 // (checkImportAdvancesSnapshot); it never inspects or truncates the raft
 // LOG. Since nothing here forced a newer snapshot, the backup's index
 // exactly equals the shard's already-recorded snapshot index, so the import
-// is refused with the idempotent logdb.ErrSnapshotOutOfDate ("already
-// applied") — service.RestoreShardOnline treats that as success and simply
-// restarts, and normal Raft recovery then replays the still-present
-// post-backup log entry, landing back on the CURRENT (post-write) value.
+// is refused with logdb.ErrSnapshotOutOfDate — service.RestoreShardOnline
+// restarts the shard unchanged and refuses the restore with
+// *service.StaleSnapshotImportError, and normal Raft recovery then replays
+// the still-present post-backup log entry, landing back on the CURRENT
+// (post-write) value.
 //
 // This is the correct, SAFE behavior: it is exactly what stops online
 // restore from silently discarding committed data it has no way to know a
 // caller did not intend to keep (see the package doc on
-// RestoreShardOnline's idempotent handling). A genuine "roll back this
+// RestoreShardOnline's stale-snapshot refusal). A genuine "roll back this
 // shard's own live history to an older point" is deliberately NOT
 // supported by this mechanism — that would require discarding committed
 // Raft log entries, which neither this feature nor *quicraft.Host does.
-func TestRaftBackendFactory_OnlineBackupRestore_RF1_PostBackupWriteSurvivesIdempotentPath(t *testing.T) {
+func TestRaftBackendFactory_OnlineBackupRestore_RF1_StaleImportRefusedPostBackupWriteSurvives(t *testing.T) {
 	f, reg, src := newRaftFactory(t)
 	ctx := context.Background()
 
@@ -725,11 +724,14 @@ func TestRaftBackendFactory_OnlineBackupRestore_RF1_PostBackupWriteSurvivesIdemp
 	if err != nil {
 		t.Fatalf("RestoreBackup: %v", err)
 	}
-	if len(result.Errors) != 0 {
-		t.Fatalf("RestoreBackup reported shard errors: %+v", result.Errors)
+	// The import changes nothing, so the restore is refused as stale, never
+	// reported as a silent success.
+	if len(result.Errors) != 1 || result.Errors[0].ShardID != shardID ||
+		result.Errors[0].Message != (&service.StaleSnapshotImportError{ShardID: shardID}).Error() {
+		t.Fatalf("RestoreBackup shard errors = %+v, want one stale-snapshot refusal for shard %d", result.Errors, shardID)
 	}
-	if result.ShardsRestored != 1 {
-		t.Fatalf("expected 1 shard restored (idempotent no-op counts as restored), got %d", result.ShardsRestored)
+	if result.ShardsRestored != 0 {
+		t.Fatalf("expected 0 shards restored (a stale import is refused), got %d", result.ShardsRestored)
 	}
 
 	svcsAfter, err := f.Services(ctx, "op", "db")
@@ -741,7 +743,7 @@ func TestRaftBackendFactory_OnlineBackupRestore_RF1_PostBackupWriteSurvivesIdemp
 		t.Fatalf("KV.Get after restore: %v", err)
 	}
 	if string(got) != "after-backup" {
-		t.Fatalf("KV.Get after restore = %q, want after-backup (the post-backup write must survive the idempotent no-op restore)", got)
+		t.Fatalf("KV.Get after restore = %q, want after-backup (the post-backup write must survive the refused stale restore)", got)
 	}
 }
 
@@ -1034,12 +1036,21 @@ func newPlaintextSystemBarrier(t *testing.T) *seal.StorageBarrier {
 // host closes.
 func newSharedTestHostAt(t *testing.T, hostDir string, sysBarrier *seal.StorageBarrier) (*quicraft.Host, *database.MultiplexLogDB) {
 	t.Helper()
+	return newSharedTestHostRTT(t, hostDir, sysBarrier, 0)
+}
+
+// newSharedTestHostRTT is newSharedTestHostAt with the round-trip time the
+// host's election timeouts are counted in (0: go-quicraft's default): a test
+// that starts many hosts would otherwise spend its time in elections.
+func newSharedTestHostRTT(t *testing.T, hostDir string, sysBarrier *seal.StorageBarrier, rttMillis uint64) (*quicraft.Host, *database.MultiplexLogDB) {
+	t.Helper()
 	cfg := quicraftconfig.HostConfig{
-		WALDir:        filepath.Join(hostDir, "wal"),
-		NodeHostDir:   filepath.Join(hostDir, "nodehost"),
-		RaftAddress:   sharedHostRaftAddr,
-		ListenAddress: sharedHostRaftAddr,
-		DeploymentID:  1,
+		RTTMillisecond: rttMillis,
+		WALDir:         filepath.Join(hostDir, "wal"),
+		NodeHostDir:    filepath.Join(hostDir, "nodehost"),
+		RaftAddress:    sharedHostRaftAddr,
+		ListenAddress:  sharedHostRaftAddr,
+		DeploymentID:   1,
 	}
 	// The WAL is decided by database.NewRaftWAL, the path qrdbd and the SDK
 	// node share, on a host with no transport: a single node gets the
