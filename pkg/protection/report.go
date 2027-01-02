@@ -107,8 +107,10 @@ type RaftLogProtection struct {
 // can read them.
 type CredentialProtection struct {
 	// Backend is the name the credential backend is registered under, or
-	// "sealed" in its place while the tenant's barrier is sealed: which
-	// backend the tenant has is then not known.
+	// one of two words in its place: "sealed" while the tenant's barrier is
+	// sealed, when which backend the tenant has is not known, and "manual"
+	// for a store under the manual strategy, which keeps its values in memory
+	// and nothing at rest.
 	Backend string `json:"backend"`
 
 	// Provider is the product behind the backend. Empty when Backend names

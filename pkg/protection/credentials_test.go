@@ -215,6 +215,30 @@ func TestReporter_Credentials_SealedTenantSaysSealed(t *testing.T) {
 	})
 }
 
+// TestReporter_Credentials_ManualKeepsNothingAtRest: under the manual strategy
+// the system store keeps its values in memory and writes none to its backend.
+// The system tenant's report says so and claims no custody; another tenant's
+// store is a barrier store still.
+func TestReporter_Credentials_ManualKeepsNothingAtRest(t *testing.T) {
+	f := newFixture(t)
+	f.createSystem(t)
+	ctx := f.createKeyed(t, seal.StrategyPassphrase, []byte(passphrase), "")
+	store, err := credentials.NewKVStore(kvstoretest.NewGuardedMemoryStore())
+	require.NoError(t, err)
+	system, err := credentials.NewCredentialService(
+		&credentials.Config{Strategy: credentials.StrategyManual}, store, slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	f.reporter.Credentials = f.credentialStores(system)
+
+	require.NoError(t, system.StoreCredential(t.Context(), "db-password", []byte("value")))
+	keys, err := store.List(t.Context(), "")
+	require.NoError(t, err)
+	require.Empty(t, keys, "nothing is kept at rest")
+
+	require.Equal(t, &protection.CredentialProtection{Backend: "manual"}, f.credentialPart(t.Context(), t, tenantid.System))
+	require.Equal(t, localPart, f.credentialPart(ctx, t, acme))
+}
+
 // TestReporter_Credentials_UnresolvedStoreIsAnError: a credential store that
 // cannot be resolved fails the report; the report never leaves the part out
 // for it.

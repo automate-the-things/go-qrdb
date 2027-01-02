@@ -31,6 +31,10 @@ const sealedCredentialStore = "sealed"
 // sealed on this node, or not yet registered with it, there is no such
 // service: the part says so and names no backend, provider or custody.
 //
+// Under the manual strategy the service keeps its values in memory and writes
+// none to its backend, so the part names the strategy in place of the backend
+// and states no provider and no custody.
+//
 // It is nil when Credentials is unset, and for a tenant that has no
 // credential store: credentials.TenantStore refuses a tenant without a barrier
 // of its own, except the system tenant, whose store is the node's.
@@ -49,6 +53,9 @@ func (r *Reporter) credentialStore(ctx context.Context, tenantID string, isolati
 		return nil, err
 	case store == nil:
 		return nil, credentials.ErrNilStore
+	}
+	if strategy := store.Strategy(); strategy == credentials.StrategyManual {
+		return &CredentialProtection{Backend: strategy}, nil
 	}
 	backend := store.Backend()
 	return &CredentialProtection{Backend: backend.Name, Provider: backend.Provider, Custody: backend.Custody}, nil
