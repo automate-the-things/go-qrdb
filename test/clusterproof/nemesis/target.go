@@ -19,6 +19,7 @@ import (
 	"context"
 	"os/exec"
 	"syscall"
+	"time"
 )
 
 // Target is one node a fault acts on. A fault reaches the node only through
@@ -67,6 +68,10 @@ type Runner interface {
 	Run(ctx context.Context, argv []string) ([]byte, error)
 }
 
+// outputWait is how long a command that was ended at its deadline may still
+// hold its output open, through a process it started, before it is abandoned.
+const outputWait = 2 * time.Second
+
 // CommandRunner is the [Runner] that executes argv as a child process.
 type CommandRunner struct{}
 
@@ -80,7 +85,9 @@ func (CommandRunner) Run(ctx context.Context, argv []string) ([]byte, error) {
 	// Running the operator's configured command is this type's purpose; it
 	// takes an argv, never a shell string, and the faults validate every
 	// value they put in one.
-	out, err := exec.CommandContext(ctx, argv[0], argv[1:]...).CombinedOutput() //nolint:gosec // G204: see the note above
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...) //nolint:gosec // G204: see the note above
+	cmd.WaitDelay = outputWait
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return out, &CommandError{Argv: argv, Output: out, Err: err}
 	}

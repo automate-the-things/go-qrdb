@@ -128,12 +128,16 @@ func TestCIFixtureLoads(t *testing.T) {
 	// The faults run in the fault image, not the release image: the
 	// release image has no iptables for the partitions.
 	var targets struct {
+		State []string `json:"state"`
 		Nodes map[string]struct {
 			Vars map[string]string `json:"vars"`
 		} `json:"nodes"`
 	}
 	if err := json.NewDecoder(openFile(t, filepath.Join(dir, "targets.json"))).Decode(&targets); err != nil {
 		t.Fatalf("decode targets.json: %v", err)
+	}
+	if want := []string{"docker", "inspect", "--type", "container", "--format", "{{stateFormat}}", "{{.Vars.container}}"}; !slices.Equal(targets.State, want) {
+		t.Fatalf("state = %q, want %q: without it an exit of a node goes unreported", targets.State, want)
 	}
 	if len(targets.Nodes) != 3 {
 		t.Fatalf("targets.json nodes = %d, want 3", len(targets.Nodes))
@@ -200,6 +204,28 @@ func TestCIFixtureCertificates(t *testing.T) {
 }
 
 // readCert parses the PEM certificate in file.
+// TestExitProofImageIsBound: make cluster-proof-exit builds the fault image
+// and runs its containers from that image, whatever the caller sets.
+func TestExitProofImageIsBound(t *testing.T) {
+	const other = "example.invalid/other:1"
+	cmd := exec.Command("make", "-n", "-C", filepath.Join("..", "..", ".."), "cluster-proof-exit",
+		"BUILD_VERSION=1.2.3", "PROOF_EXIT_IMAGE="+other, "CLUSTERPROOF_FAULT_IMAGE="+other)
+	cmd.Env = append(os.Environ(), "PROOF_EXIT_IMAGE="+other, "CLUSTERPROOF_FAULT_IMAGE="+other)
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("make -n cluster-proof-exit: %v", err)
+	}
+	plan := string(out)
+	build := strings.Index(plan, "-t clusterproof-fault:1.2.3 ")
+	test := strings.Index(plan, "CLUSTERPROOF_FAULT_IMAGE=clusterproof-fault:1.2.3 ")
+	if build < 0 || test < build {
+		t.Errorf("the target does not build the fault image and then test that image:\n%s", plan)
+	}
+	if strings.Contains(plan, other) {
+		t.Errorf("the caller chose the image:\n%s", plan)
+	}
+}
+
 func readCert(t *testing.T, file string) *x509.Certificate {
 	t.Helper()
 	raw, err := os.ReadFile(file)

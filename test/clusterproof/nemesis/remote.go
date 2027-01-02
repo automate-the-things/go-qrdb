@@ -17,6 +17,7 @@ package nemesis
 
 import (
 	"context"
+	"errors"
 	"syscall"
 )
 
@@ -34,6 +35,7 @@ import (
 //	Signal:  ssh {{.Vars.host}} -- docker kill --signal={{.Signal}} {{.Vars.container}}
 //	Restart: ssh {{.Vars.host}} -- docker start {{.Vars.container}}
 //	Unseal:  ssh {{.Vars.host}} -- {{.Vars.unsealCommand}}
+//	State:   ssh {{.Vars.host}} -- docker inspect --type container --format {{shquote stateFormat}} {{.Vars.container}}
 //
 // one argv element per word.
 type RemoteConfig struct {
@@ -57,6 +59,11 @@ type RemoteConfig struct {
 	// a node whose seal opens itself at boot needs none. The credential stays
 	// in the operator's command; the harness never holds it.
 	Unseal []string
+	// State prints the server container's state as the JSON array `docker
+	// inspect --type container` prints (see [StateReader]); {{stateFormat}}
+	// is the --format text that limits it to the fields the harness reads.
+	// It is optional: a node without it is not watched for an exit.
+	State []string
 	// Runner runs the rendered commands; nil is [CommandRunner].
 	Runner Runner
 }
@@ -71,12 +78,14 @@ type RemoteTarget struct {
 	signal   *Template
 	restart  *Template
 	unseal   *Template
+	state    *Template
 	runner   Runner
 }
 
 var (
-	_ Unsealer   = (*RemoteTarget)(nil)
-	_ DiskExecer = (*RemoteTarget)(nil)
+	_ Unsealer    = (*RemoteTarget)(nil)
+	_ DiskExecer  = (*RemoteTarget)(nil)
+	_ StateReader = (*RemoteTarget)(nil)
 )
 
 // remoteData is what a RemoteTarget's templates render against.
@@ -112,6 +121,7 @@ func NewRemoteTarget(cfg RemoteConfig) (*RemoteTarget, error) {
 		{&r.signal, "signal", cfg.Signal, false},
 		{&r.restart, "restart", cfg.Restart, false},
 		{&r.unseal, "unseal", cfg.Unseal, true},
+		{&r.state, "state", cfg.State, true},
 	} {
 		if f.optional && len(f.argv) == 0 {
 			continue
@@ -180,6 +190,23 @@ func (r *RemoteTarget) Unseal(ctx context.Context) error {
 	}
 	_, err := r.run(ctx, r.unseal, r.data(nil, ""), nil)
 	return err
+}
+
+// State reads the node's server state through the State template. A target
+// configured without one returns an error wrapping [ErrUnsupported]. Any
+// other error is a [StateError], which never holds the command's output.
+func (r *RemoteTarget) State(ctx context.Context) (ServerState, error) {
+	if r.state == nil {
+		return ServerState{}, &ConfigError{Field: "remote target " + r.node + " state", Reason: "no state command is configured", Err: ErrUnsupported}
+	}
+	out, err := r.run(ctx, r.state, r.data(nil, ""), nil)
+	if cmdErr, ok := errors.AsType[*CommandError](err); ok {
+		err = &CommandError{Argv: cmdErr.Argv, Err: cmdErr.Err}
+	}
+	if err != nil {
+		return ServerState{}, &StateError{Node: r.node, Reason: "the state command failed", Err: err}
+	}
+	return parseState(r.node, out)
 }
 
 func (r *RemoteTarget) run(ctx context.Context, t *Template, data remoteData, inner []string) ([]byte, error) {

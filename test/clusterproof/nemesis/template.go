@@ -41,6 +41,9 @@ var templateFuncs = template.FuncMap{
 		}
 		return "", &ConfigError{Field: "template", Reason: "shquote takes a string or a list of strings"}
 	},
+	// stateFormat is the --format text for the State template's `docker
+	// inspect`: it prints the fields the harness reads and no others.
+	"stateFormat": func() string { return stateFormat },
 }
 
 // Template is a command template: an argv whose elements are text/template

@@ -215,7 +215,8 @@ this way.
    or may not have been applied).
 3. The player injects each fault, holds it, heals it, and records every step
    in its event log on the same clock. A fault that fails to inject stops
-   the load. Under a sealed type, healing a killed node restarts it and then
+   the load. A node whose container exits although no fault stopped it ends
+   the run ([The node watch](engineering.md#the-node-watch)). Under a sealed type, healing a killed node restarts it and then
    unseals it.
 4. When the duration expires the soak heals every fault again, waits for
    every shard to be led and every node to accept a probe write (E4), runs

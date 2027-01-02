@@ -47,9 +47,11 @@ type fakeKV struct {
 	mu    sync.Mutex
 	data  map[string]string
 	lossy atomic.Bool
+	// delay is every op's latency, opDelay unless a test sets it.
+	delay time.Duration
 }
 
-func newFakeKV() *fakeKV { return &fakeKV{data: make(map[string]string)} }
+func newFakeKV() *fakeKV { return &fakeKV{data: make(map[string]string), delay: opDelay} }
 
 func (f *fakeKV) dial(context.Context, string) (workload.Conn, error) { return fakeConn{f}, nil }
 
@@ -58,7 +60,7 @@ type fakeConn struct{ f *fakeKV }
 var _ workload.Conn = fakeConn{}
 
 func (c fakeConn) Put(_ context.Context, key string, value []byte, _ ...transport.WriteOption) error {
-	time.Sleep(opDelay)
+	time.Sleep(c.f.delay)
 	if c.f.lossy.Load() {
 		return nil
 	}
@@ -69,7 +71,7 @@ func (c fakeConn) Put(_ context.Context, key string, value []byte, _ ...transpor
 }
 
 func (c fakeConn) Get(_ context.Context, key string, _ ...transport.ReadOption) ([]byte, error) {
-	time.Sleep(opDelay)
+	time.Sleep(c.f.delay)
 	c.f.mu.Lock()
 	defer c.f.mu.Unlock()
 	v, ok := c.f.data[key]
@@ -80,7 +82,7 @@ func (c fakeConn) Get(_ context.Context, key string, _ ...transport.ReadOption) 
 }
 
 func (c fakeConn) Delete(_ context.Context, key string, _ ...transport.WriteOption) error {
-	time.Sleep(opDelay)
+	time.Sleep(c.f.delay)
 	if c.f.lossy.Load() {
 		return nil
 	}
@@ -91,7 +93,7 @@ func (c fakeConn) Delete(_ context.Context, key string, _ ...transport.WriteOpti
 }
 
 func (c fakeConn) CompareAndSwap(_ context.Context, key string, expected, next []byte) (bool, error) {
-	time.Sleep(opDelay)
+	time.Sleep(c.f.delay)
 	c.f.mu.Lock()
 	defer c.f.mu.Unlock()
 	cur, ok := c.f.data[key]

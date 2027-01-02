@@ -87,6 +87,12 @@ had not caught up, the run exits `2` rather than passing.
   restarts a node sealed and runs it before the node serves again. Keep the
   passphrase or shares on the node side of that command: they must not be in
   the targets file, and the harness never sees them.
+- A `state` command in the targets file, which prints
+  `docker inspect --type container` of the node's container, limited to the
+  fields the harness reads by `--format {{stateFormat}}`. With it the soak
+  ends as soon as a node exits by itself and records how the container ended
+  ([engineering.md](engineering.md#the-node-watch)); without it such an exit
+  shows only as a fault that failed or a node that did not recover.
 - The nodes run the `qrdbd` container built from the release `Dockerfile`.
   The harness can bring them up itself ([Bring up the cluster](#bring-up-the-cluster-boot-01)).
 - A gate run is made once for each seal type the release candidate ships,
@@ -98,7 +104,7 @@ had not caught up, the run exits `2` rather than passing.
   `inventory.json`, a `targets.json` and a `workload.json` for that gate run:
   three nodes `node-1`..`node-3` at `db1.example.com`..`db3.example.com`, the
   QUIC API on 63004 (`protocol: quic`), every fault with an `unseal` template
-  for `passphrase`, and lease reads declared on. Replace each `<...>`
+  for `passphrase`, a `state` template, and lease reads declared on. Replace each `<...>`
   placeholder and the documentation addresses with your own. The unit tests
   in `test/clusterproof/soak/examples_test.go` load each file through the
   harness's own loaders on every `make test-clusterproof`, and prove a
@@ -242,7 +248,7 @@ scripts/cluster-proof-ci.sh down build/clusterproof-ci
   fails and uploads them as the `clusterproof-node-logs` artifact, beside
   the `clusterproof-bundle` artifact.
 
-`make cluster-proof-ci` runs `up`, then the soak under `PROOF_SEAL=none`,
+`make cluster-proof-ci` runs `cluster-proof-exit`, then `up`, then the soak under `PROOF_SEAL=none`,
 then `cluster-proof-check` on `build/clusterproof-ci/bundle`. Its default
 nemesis is every fault but `clock-rate` and `slow-disk`: on one machine the
 nodes share the harness's kernel, and a hosted runner has no known block
@@ -311,16 +317,18 @@ without needing a cluster.
 
 ## Reading the evidence bundle
 
-- `verdict.json` — the outcome, the reasons it is not proven, and each
-  criterion with its status and detail; for a ledger failure, the keys and
+- `verdict.json` — the outcome, the reasons it is not proven, under `exits`
+  every node that exited by itself (exit code, out-of-memory flag, end time),
+  and each criterion with its status and detail; for a ledger failure, the keys and
   values that broke it. Start here.
 - `run.json` — what was run (nodes, duration, faults, seed, seal type,
-  schedule, workload) and what the run saw outside the history: unhealed faults, its
-  own errors, the recovery and replica observations.
+  schedule, workload) and what the run saw outside the history: nodes that exited by
+  themselves, unhealed faults, its own errors, the recovery and replica observations.
 - `history.jsonl` — every operation each client called and how it returned.
   `indeterminate` means the client could not tell whether the operation was
   applied; it is never counted as a loss.
-- `nemesis.jsonl` and `timeline.jsonl` — every inject and heal, alone and
+- `nemesis.jsonl` and `timeline.jsonl` — every check of a fault's targets,
+  inject and heal, alone and
   merged with the operations on the run's clock.
 - `timings.json` — throughput and latency overall, outside and inside fault
   windows, and per window the first acknowledged write after the fault and
@@ -334,6 +342,12 @@ without needing a cluster.
 | Symptom | Likely cause | What to do |
 |---|---|---|
 | exit `1`, E4 fails | a node did not come back within the recovery bound, a shard has no leader, or a node refused the probe write | check that node's own log; confirm it restarts by hand; keep the bundle |
+| exit `2`, "node ... exited by itself", "killed for lack of memory" | the kernel killed a process in the container at its memory cap | compare the node's cap with its use; keep the bundle and the node's log |
+| exit `2`, "node ... exited by itself", "not killed for lack of memory" | the server exited or was killed from outside: `137` is SIGKILL, `143` SIGTERM, `2` a Go panic | read the end of that node's log up to the end time in the reason; keep the bundle |
+| exit `2`, "cannot tell whether its server is running" | the targets file's `state` command failed five times in a row | run the command by hand; it must print one container's `docker inspect` |
+| exit `2`, "nemesis check of ... failed", "is not known to run" | the `state` command failed just before a fault that can stop the node, so the fault was not injected | the reason ends with the command and its exit status; run it by hand |
+| exit `2`, "window not exercised" | the `state` command, or the heal before, was so slow that less than half of the fault's window was left | make the command faster, or raise `schedule.min_length` and `schedule.min_gap` |
+| exit `2`, "the last read of its state was inconclusive" | the `state` command did not answer at the end of the run | run the command by hand; check the node's host |
 | exit `2`, "a fault did not heal" | the harness lost access to a node mid-fault | heal the fault by hand (the reason names it), restore access, rerun |
 | exit `2` before the run, `PROOF_SEAL` | no seal type given, or one the release does not ship | set `PROOF_SEAL` to `none`, `passphrase` or `shamir` |
 | exit `2` before the run, `PROOF_TARGETS unseal` | `kill` under a sealed type with no `unseal` command | add the `unseal` template to the targets file |

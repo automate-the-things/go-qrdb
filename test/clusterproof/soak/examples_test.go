@@ -103,6 +103,21 @@ func TestExampleTargetsBuildEveryFault(t *testing.T) {
 	}
 }
 
+// TestExampleTargetsWatchEveryNode: the state command is optional, so an
+// example that lost it would still load.
+func TestExampleTargetsWatchEveryNode(t *testing.T) {
+	var targets struct {
+		State []string `json:"state"`
+	}
+	if err := json.NewDecoder(openExample(t, "targets.json")).Decode(&targets); err != nil {
+		t.Fatalf("decode targets.json: %v", err)
+	}
+	want := []string{"ssh", "{{.Vars.host}}", "--", "docker", "inspect", "--type", "container", "--format", "{{shquote stateFormat}}", "{{.Vars.container}}"}
+	if !slices.Equal(targets.State, want) {
+		t.Fatalf("state = %q, want %q", targets.State, want)
+	}
+}
+
 // TestExampleTargetsMissingTemplateRefused removes one fault's template from
 // the targets example at a time and requires LoadOptions to refuse it, so
 // the test above cannot pass on a loader that accepts anything.

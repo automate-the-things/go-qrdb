@@ -26,7 +26,7 @@ type killLeader struct {
 	leader func(ctx context.Context) (string, error)
 }
 
-var _ Nemesis = (*killLeader)(nil)
+var _ Stopper = (*killLeader)(nil)
 
 // KillLeader is kill aimed at the leader: Inject asks leader which node
 // leads, and kills that one of its targets and no other; Heal is kill's, so
@@ -58,3 +58,11 @@ func (k *killLeader) Inject(ctx context.Context, targets []Target) error {
 }
 
 func (k *killLeader) Heal(ctx context.Context) error { return k.kill.Heal(ctx) }
+
+// Stops is kill's: only the node that was killed is held.
+func (k *killLeader) Stops(node string) (bool, uint64) {
+	if s, ok := k.kill.(Stopper); ok {
+		return s.Stops(node)
+	}
+	return false, 0
+}
