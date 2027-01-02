@@ -20,6 +20,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/volume"
 )
 
 // errKeyRefUnconfirmed refuses a report on a barrier that was keyed under a
@@ -60,6 +61,17 @@ type Reporter struct {
 
 	// NodeBarrier is the node barrier.
 	NodeBarrier barrierSource
+
+	// VolumePools is the catalog of volume pools.
+	VolumePools poolSource
+
+	// VolumeProviders are the volume providers this node opens pools with.
+	VolumeProviders providerSource
+
+	// VolumeKeys is the key provider the node was composed with
+	// (seal.WithVolumeKeyProvider). Nil means none was: volume keys derive
+	// from the node barrier.
+	VolumeKeys volume.KeyProvider
 }
 
 // TenantStore reports how tenantID's store is protected: by the tenant's own
@@ -149,20 +161,26 @@ func keyRefConfirmed(provider *tenant.BarrierKeyProviderStatus, keyRef string) b
 }
 
 // namedStrategyCustody returns the custody of a key sealed by a strategy
-// chosen by name, without a key reference; empty for no strategy. The answer
-// is package seal's: its default provider is asked over a registry that knows
-// only id and builds nothing, so a report opens no device.
+// chosen by name, without a key reference; empty for no strategy.
 func namedStrategyCustody(id seal.StrategyID) (string, error) {
 	if id == "" {
 		return "", nil
 	}
-	registry := seal.NewStrategyRegistry()
-	if err := registry.Register(id, func() (seal.SealingStrategy, error) { return nil, nil }); err != nil {
-		return "", err
-	}
-	resolved, err := seal.NewBarrierKeyProvider(registry).BarrierStrategy(context.Background(), seal.BarrierKeyRequest{StrategyID: id})
+	terms, err := namedStrategyTerms(id)
 	if err != nil {
 		return "", err
 	}
-	return resolved.Custody.String(), nil
+	return terms.Custody.String(), nil
+}
+
+// namedStrategyTerms returns what a strategy chosen by name needs and who
+// holds its key. The answer is package seal's: its default provider is asked
+// over a registry that knows only id and builds nothing, so a report opens no
+// device.
+func namedStrategyTerms(id seal.StrategyID) (seal.BarrierKeyStrategy, error) {
+	registry := seal.NewStrategyRegistry()
+	if err := registry.Register(id, func() (seal.SealingStrategy, error) { return nil, nil }); err != nil {
+		return seal.BarrierKeyStrategy{}, err
+	}
+	return seal.NewBarrierKeyProvider(registry).BarrierStrategy(context.Background(), seal.BarrierKeyRequest{StrategyID: id})
 }

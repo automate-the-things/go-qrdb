@@ -51,17 +51,25 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+// stayUp keeps the stand-in subprocess alive, as a running daemon is, until the
+// test signals it. It is a sleep because there is no condition to wait for: the
+// process only has to exist. The bound ends a helper whose test died before it
+// could kill it.
+func stayUp() {
+	time.Sleep(5 * time.Minute)
+}
+
 // runHelper implements the stand-in subprocess behaviors.
 func runHelper(mode string) int {
 	switch mode {
 	case "sleep":
-		time.Sleep(5 * time.Minute)
+		stayUp()
 	case "print":
 		os.Stdout.WriteString("first\nsecond\n")
 		os.Stderr.WriteString("problem\n")
 	case "booting":
 		os.Stdout.WriteString("booting\n")
-		time.Sleep(5 * time.Minute)
+		stayUp()
 	case orphanHelperMode:
 		// Leave a grandchild holding this process's stdout, then exit: the
 		// shape of a daemon whose descendant outlives it.

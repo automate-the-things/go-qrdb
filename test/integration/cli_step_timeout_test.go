@@ -173,6 +173,8 @@ func TestRunCLIWithin_StepDeadlineReportsGoroutineDump(t *testing.T) {
 	const startupWait = limit + time.Second
 	var start time.Time
 	_, err = runCLIStep(t, limit, cliStallHelperOptions(t, func() {
+		// This sleep is what the test measures: a start-up of known length,
+		// not a wait for something to happen.
 		time.Sleep(startupWait)
 		start = time.Now()
 	}), self)
@@ -221,6 +223,8 @@ func TestRunCLIWithin_StepDeadlineCoversLaunch(t *testing.T) {
 	const launch = limit + time.Second
 	opts := cliStallHelperOptions(t, nil)
 	opts.awaitReady = nil
+	// This sleep is what the test measures: a launch of known length, not a
+	// wait for something to happen.
 	opts.beforeStart = func() { time.Sleep(launch) }
 	begin := time.Now()
 	_, err = runCLIStep(t, limit, opts, self)
