@@ -72,6 +72,16 @@ the drained bucket is kept for the hour. Each key's memory is held for the
 longer of the TTL and its policy's refill window (`Burst / RatePerSecond`)
 after its last request, plus one sweep interval.
 
+The number of keys is bounded too: a limiter holds at most 65536. Reclaiming
+idle buckets alone is not a bound, because a caller that can forge its key --
+the source address of a UDP packet -- can send any number of keys within one
+TTL. At the bound a new key is not refused; it takes the place of a held
+bucket. The limiter looks at 32 of the held buckets, a different 32 for each
+new key, and replaces the one that is full again first, so a flood of keys
+seen once replaces its own buckets and a drained bucket stays. The key that
+lost its bucket starts over at a full burst when it returns, so the bound can
+admit more than a `Policy` says and never less.
+
 ### Alternatives rejected
 
 - **A rate-limiting middleware per transport.** Rejected — this is the
@@ -186,6 +196,34 @@ bucket keyed by **client address**, configured once per node as
 - **Off by default.** The zero value applies no limit: a request-rate bound
   is a capacity decision for the operator, as a per-permission `Policy` is
   for an operation's owner.
+
+## The pre-handshake admission check
+
+Both limits above run on a request, after the TLS handshake has been paid
+for. On a QUIC listener an embedder can refuse a connection before that:
+`server.WithPreHandshakeAdmission` takes one check, a function from the remote
+address to an error, and every QUIC listener of the server's APIs asks it for
+each new connection.
+
+- **Where it runs.** On `quic.Transport.ConnContext` of the transport each
+  listener is built on, REST over HTTP/3 and native QUIC alike. quic-go calls
+  it for a connection's first packet, before it creates the connection or
+  reads the ClientHello. `http3.Server.ConnContext` is a different hook: it
+  runs for a connection already accepted, after the handshake.
+- **The refusal.** An error answers the packet with `CONNECTION_REFUSED` and
+  keeps no state. The error's text is not sent.
+- **What the check may rely on.** Only the address, which the client has not
+  proved is its own. A listener waits for the check before it takes its next
+  new connection, so the check must return quickly and never block; the
+  listeners share one check, so it must be safe for concurrent use. A
+  `TokenBucketLimiter` meets both, and its bound on keys holds against forged
+  addresses.
+- **What it does not cover.** The TCP listeners, and the cluster's Raft
+  transport, which go-quicraft owns and which has no such hook in the version
+  this module uses.
+- **Off by default.** With no check passed, a listener is built without the
+  hook. The per-peer connection cap and the client-address limit apply with
+  or without a check.
 
 ## Trust boundaries
 

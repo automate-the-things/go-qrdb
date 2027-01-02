@@ -38,6 +38,17 @@ psql "host=db.example.com port=5432 dbname=qrdb sslmode=verify-full \
 
 ## Common tasks
 
+**Set the TLS server name.** This is the name a client sends in the TLS
+handshake (SNI).
+
+- `psql` and other libpq clients (14 and later) send `host`, and
+  `sslmode=verify-full` checks the certificate against it. To dial an address,
+  add `hostaddr`: `host=db.example.com hostaddr=192.0.2.10`.
+- `mysql` (8.1 and later) sends a name only when you give one:
+  `--tls-sni-servername=db.example.com`. `--ssl-mode=VERIFY_IDENTITY` checks
+  the certificate against the `-h` host, not against that name.
+- A Go program sets `ServerName` in the `tls.Config` it gives its driver.
+
 **Query the built-in key-value table.** Every database has a `kv` table with a
 `key` and a `value`.
 
@@ -255,6 +266,11 @@ result shape while a client was still decoding against the old descriptor. The
 refusal is deliberate — writing those rows would silently land values in the
 wrong fields. Clients recover on their own: pgx drops the statement from its
 cache and a retry re-parses.
+
+**A `CREATE TABLE` waits, then fails with 1213, on a cluster that just
+started.** The members are still agreeing on the format dates are stored in.
+The statement waits up to 30 seconds for that and usually succeeds. If it
+fails, nothing was created: run it again.
 
 **A `CREATE TABLE` was rejected for its column type.** Spatial types and
 anything else the type mapper cannot represent are refused at DDL time rather

@@ -17,9 +17,12 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/clock"
 	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
 	"github.com/jeremyhahn/go-qrdb/pkg/engine"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
@@ -48,7 +51,16 @@ var ErrNoTransactionService = errors.New("lifecycle: transaction service require
 type kvSealBackend struct {
 	kvstore.KVStore
 	tx service.TransactionServicer
+
+	// clusterTrustDomain is set on the tenant store only; see
+	// ClusterTrustDomain.
+	clusterTrustDomain string
 }
+
+// ClusterTrustDomain names the cluster's SPIFFE trust domain to the tenant
+// service built over this store, which refuses to create a tenant by that
+// name.
+func (b kvSealBackend) ClusterTrustDomain() string { return b.clusterTrustDomain }
 
 // kvSealBackend is the credential service's replicated store
 // (buildSealServices binds it), so its conditional verbs must stay the
@@ -259,6 +271,41 @@ func NewReplicatedSealBackend(svc service.KVServicer, tx service.TransactionServ
 type kvStoreAdapter struct {
 	svc service.KVServicer
 	idx service.IndexServicer
+
+	// clk times the wait of RegisterEntityIndexes for the cluster features an
+	// index create needs; nil is the real clock.
+	clk clock.Clock
+}
+
+const (
+	// indexFeatureWait bounds how long one RegisterEntityIndexes call waits
+	// for the cluster features an index create needs. They are enabled a few
+	// refreshes of the feature gate after the last member of a new cluster
+	// has started (featuregate.DefaultRefreshInterval).
+	indexFeatureWait = 30 * time.Second
+
+	// indexFeatureRetry is the pause between two attempts within that wait.
+	indexFeatureRetry = 250 * time.Millisecond
+)
+
+// createIndexWhenActive creates one index, and while the create is refused
+// because a cluster feature it needs is not enabled yet
+// (*feature.NotActiveError) tries it again until deadline. The refusal is
+// then returned as it is: it stays retryable. Any other answer is returned at
+// once.
+func (a *kvStoreAdapter) createIndexWhenActive(ctx context.Context, clk clock.Clock, deadline time.Time, name, fieldName string, cfg index.IndexConfig) error {
+	for {
+		err := a.idx.CreateIndex(ctx, name, fieldName, cfg)
+		var inactive *feature.NotActiveError
+		if !errors.As(err, &inactive) {
+			return err
+		}
+		left := clk.Until(deadline)
+		if left <= 0 {
+			return err
+		}
+		<-clk.After(min(left, indexFeatureRetry))
+	}
 }
 
 // Compile-time proof that the adapter offers the atomic capability. The
@@ -278,7 +325,15 @@ var _ kvstore.AtomicKVStore = (*kvStoreAdapter)(nil)
 type fencedKVStoreAdapter struct {
 	*kvStoreAdapter
 	tx service.TransactionServicer
+
+	// clusterTrustDomain is the cluster's SPIFFE trust domain; see
+	// ClusterTrustDomain.
+	clusterTrustDomain string
 }
+
+// ClusterTrustDomain names the cluster's SPIFFE trust domain to the tenant
+// service built over this store, as kvSealBackend's does.
+func (a *fencedKVStoreAdapter) ClusterTrustDomain() string { return a.clusterTrustDomain }
 
 // Compile-time proofs of the capabilities the fenced adapter offers.
 var (
@@ -311,6 +366,13 @@ func (a *kvStoreAdapter) CompareAndDelete(ctx context.Context, key string, expec
 // CompareAndSwap replaces key's value only when it still equals expected.
 func (a *kvStoreAdapter) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
 	return a.svc.CompareAndSwap(ctx, key, expected, next)
+}
+
+// SwapErasingHistory implements kvstore.HistoryEraser through
+// service.SwapErasingHistory, which refuses a service that cannot do it with
+// kvstore.ErrHistoryEraseUnsupported.
+func (a *kvStoreAdapter) SwapErasingHistory(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	return service.SwapErasingHistory(ctx, a.svc, key, expected, next)
 }
 
 // Put stores a key-value pair through the KV service.
@@ -384,11 +446,22 @@ func (a *kvStoreAdapter) Exists(ctx context.Context, key string) (bool, error) {
 // at which that can be reported honestly. Every definition is checked
 // (checkEntityIndexes) before any index is created, so a refused call creates
 // none.
+//
+// In a new cluster a create is refused until the features that record an
+// index's definition are enabled. The call waits for them, for at most
+// indexFeatureWait over all its definitions, and then returns the refusal,
+// which is not marked permanent: registering again later succeeds. Nothing
+// that enables the features may wait on this call.
 func (a *kvStoreAdapter) RegisterEntityIndexes(entityType string, indexes []kvstore.EntityIndex) error {
 	if err := a.checkEntityIndexes(entityType, indexes); err != nil {
 		return err
 	}
 	ctx := context.Background()
+	clk := a.clk
+	if clk == nil {
+		clk = clock.Real()
+	}
+	deadline := clk.Now().Add(indexFeatureWait)
 	for _, ei := range indexes {
 		// A case-INSENSITIVE definition used to be refused here: the
 		// OpIndexCreate wire format carried no case-sensitivity flag, so
@@ -439,7 +512,7 @@ func (a *kvStoreAdapter) RegisterEntityIndexes(entityType string, indexes []kvst
 		if ei.Numeric {
 			cfg.ValueType = index.IndexValueTypeNumeric
 		}
-		if err := a.idx.CreateIndex(ctx, name, ei.JSONFieldName, cfg); err != nil {
+		if err := a.createIndexWhenActive(ctx, clk, deadline, name, ei.JSONFieldName, cfg); err != nil {
 			// A refusal that a retry cannot change (the index cap, or data
 			// already violating a unique definition) is marked permanent, so
 			// a tenant home drops the declaration instead of re-applying it
@@ -605,6 +678,21 @@ var _ kvstore.MultiGuardedBatchKVStore = (*guardedKVStoreAdapter)(nil)
 // split key/certificate records) can get one, without every OTHER caller of
 // newKVStoreAdapter paying for a capability it has no use for.
 func NewGuardedKVStoreAdapter(svc service.KVServicer, idx service.IndexServicer, tx service.TransactionServicer) (kvstore.MultiGuardedBatchKVStore, error) {
+	if tx == nil {
+		return nil, ErrTransactionServiceRequired
+	}
+	return &guardedKVStoreAdapter{
+		kvStoreAdapter: &kvStoreAdapter{svc: svc, idx: idx},
+		tx:             tx,
+	}, nil
+}
+
+// newCatalogStore is the database catalog's system store: the guarded
+// adapter (NewGuardedKVStoreAdapter), whose PutAllIfAllUnchanged lets a
+// create number and publish its record in one transaction, and which is
+// atomic (kvstore.AtomicKVStore) as the catalog requires. A missing
+// transaction service is refused (ErrTransactionServiceRequired).
+func newCatalogStore(svc service.KVServicer, idx service.IndexServicer, tx service.TransactionServicer) (kvstore.AtomicKVStore, error) {
 	if tx == nil {
 		return nil, ErrTransactionServiceRequired
 	}
