@@ -29,10 +29,15 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 )
 
+// blockedLimit is how long a call may take before the test holds it to be
+// blocked for good: far above what a loaded host needs, far below the
+// package's own limit.
+const blockedLimit = 2 * time.Minute
+
 // waitClosing waits until h's close has begun.
 func waitClosing(t *testing.T, h *LocalTenantHome) {
 	t.Helper()
-	stop := time.Now().Add(10 * time.Second)
+	stop := time.Now().Add(blockedLimit)
 	for {
 		h.gateMu.Lock()
 		closing := h.closing
@@ -150,6 +155,8 @@ func TestLocalHome_RetireAndCloseDoNotHoldTheLockWhileDraining(t *testing.T) {
 			if err != nil {
 				t.Fatalf("OpenHome: %v", err)
 			}
+			// On every path out, before the fixture's Close, which waits for it.
+			defer release()
 			f.homes.mu.Lock()
 			h := f.homes.homes["acme"]
 			f.homes.mu.Unlock()
@@ -167,7 +174,7 @@ func TestLocalHome_RetireAndCloseDoNotHoldTheLockWhileDraining(t *testing.T) {
 			}()
 			select {
 			case <-opened:
-			case <-time.After(5 * time.Second):
+			case <-time.After(blockedLimit):
 				t.Fatalf("%s held the homes' lock while waiting for the home's operations", tc.name)
 			}
 			release()
@@ -176,7 +183,7 @@ func TestLocalHome_RetireAndCloseDoNotHoldTheLockWhileDraining(t *testing.T) {
 				if err != nil {
 					t.Fatalf("%s: %v", tc.name, err)
 				}
-			case <-time.After(10 * time.Second):
+			case <-time.After(blockedLimit):
 				t.Fatalf("%s did not end once the operation ended", tc.name)
 			}
 		})
@@ -194,6 +201,7 @@ func TestLocalHome_RetireWaitsForARunningClose(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenHome: %v", err)
 	}
+	defer release()
 	f.homes.mu.Lock()
 	h := f.homes.homes["acme"]
 	f.homes.detachLocked(h)

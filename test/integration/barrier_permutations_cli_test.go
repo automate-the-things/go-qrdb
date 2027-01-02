@@ -247,14 +247,14 @@ func startFreshSealedNode(t *testing.T, strategy string, threshold, total int) *
 }
 
 // waitForFullBoot blocks until the full RBAC-backed host (not just the
-// pre-host sealed-window listener) is serving on the REST admin port,
-// which every protocol's readiness depends on since QUIC/gRPC/MCP/Unix
-// only start alongside it.
+// pre-host sealed-window listener) is serving on the REST admin port and
+// on the gRPC port, whose server starts after REST.
 func (n *permNode) waitForFullBoot(t *testing.T) {
 	t.Helper()
 	waitForHealthy(t, n.dataDir, 60*time.Second)
 	waitForAdmin(t, n.ca.Pool, n.restPort, 90*time.Second)
 	waitForLeaderViaAdmin(t, n.ca, []int{n.restPort}, 60*time.Second)
+	waitForGRPCServing(t, n.ca, n.grpcPort, 60*time.Second)
 }
 
 // ---------------------------------------------------------------------------

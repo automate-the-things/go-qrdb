@@ -16,6 +16,7 @@
 package mysql
 
 import (
+	"context"
 	"crypto/tls"
 	"log/slog"
 	"net"
@@ -339,7 +340,7 @@ func (s *Server) Start() error {
 		guard.Start()
 		s.sessions = &sealedSessions{guard: guard}
 	}
-	sb := newSessionBuilder(s.authMW, s.sealedProbe)
+	sb := newSessionBuilder(s.sqlEngine.Variables(), s.authMW, s.sealedProbe)
 	sb.sessions = s.sessions
 	sb.clientLimit = s.clientLimit
 
@@ -411,7 +412,7 @@ func (s *Server) Start() error {
 	// floor, so a sub-second waitTimeout (as used by tests) is left at the
 	// default rather than rejected.
 	if s.waitTimeout >= time.Second {
-		if err := sql.SystemVariables.AssignValues(map[string]interface{}{
+		if err := s.sqlEngine.Variables().System.AssignValues(s.sqlEngine.NewContext(context.Background()), map[string]interface{}{
 			"wait_timeout": int64(s.waitTimeout / time.Second),
 		}); err != nil {
 			if closeErr := ln.Close(); closeErr != nil {
