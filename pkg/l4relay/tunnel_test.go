@@ -39,8 +39,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/spiffe"
-	"github.com/jeremyhahn/go-qrdb/pkg/config"
 )
 
 const (
@@ -188,10 +188,26 @@ func serveOne(t *testing.T, ctx context.Context, cfg *tls.Config, srv *Server) (
 	return ln.Addr().String(), done
 }
 
-// server returns a server of ca's cluster that no listener takes tunnels from.
+// checkerFunc answers revocation questions by a function.
+type checkerFunc func(ctx context.Context, cert *x509.Certificate) (bool, error)
+
+func (f checkerFunc) IsCertRevoked(ctx context.Context, cert *x509.Certificate) (bool, error) {
+	return f(ctx, cert)
+}
+
+// server returns a server of ca's cluster, in which no certificate is revoked.
+// No listener takes tunnels from it.
 func (ca *testCA) server(t *testing.T) *Server {
 	t.Helper()
-	return &Server{ClusterCAs: ca.pool(), TrustDomain: testTrustDomain}
+	return ca.serverAsking(t, func(context.Context, *x509.Certificate) (bool, error) { return false, nil })
+}
+
+// serverAsking is server with checker for its revocation answers.
+func (ca *testCA) serverAsking(t *testing.T, checker checkerFunc) *Server {
+	t.Helper()
+	srv, err := NewServer(ca.pool(), testTrustDomain, checker)
+	require.NoError(t, err)
+	return srv
 }
 
 // takeTunnels runs handle on each connection relayed to the target of
@@ -280,12 +296,10 @@ func TestTunnel_HeaderRoundTrip(t *testing.T) {
 func TestTunnel_RefusesPeerThatIsNotANode(t *testing.T) {
 	ca, tenantCA := newTestCA(t), newTestCA(t)
 	both := []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth}
-	errRevoked := errors.New("revoked")
 
 	tests := map[string]struct {
-		certs  []tls.Certificate
-		change func(*Server)
-		check  func(*testing.T, error)
+		certs []tls.Certificate
+		check func(*testing.T, error)
 	}{
 		"no certificate": {
 			check: func(t *testing.T, err error) { assert.ErrorIs(t, err, errNoPeerCert) },
@@ -317,25 +331,10 @@ func TestTunnel_RefusesPeerThatIsNotANode(t *testing.T) {
 				assert.Equal(t, x509.IncompatibleUsage, invalid.Reason)
 			},
 		},
-		"revoked node": {
-			certs: []tls.Certificate{ca.node(t)},
-			change: func(s *Server) {
-				s.CheckRevocation = func(context.Context, *x509.Certificate) error { return errRevoked }
-			},
-			check: func(t *testing.T, err error) { assert.ErrorIs(t, err, errRevoked) },
-		},
-		"no cluster CA": {
-			certs:  []tls.Certificate{ca.node(t)},
-			change: func(s *Server) { s.ClusterCAs = nil },
-			check:  func(t *testing.T, err error) { assert.ErrorIs(t, err, errNoClusterCA) },
-		},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			srv := takeNoTunnel(t, ca.server(t))
-			if tc.change != nil {
-				tc.change(srv)
-			}
 			addr, served := serveOne(t, t.Context(), ca.serverConfig(t, Protocols...), srv)
 
 			// A peer that does not check itself as Dial does. It learns of the
@@ -546,35 +545,105 @@ func TestTunnel_NodeCertificateFromAnIntermediate(t *testing.T) {
 	})
 }
 
-// TestTunnel_UnsetTrustDomainIsTheClusterDefault pins that a server given no
-// trust domain serves the nodes of the default one and of no other, whatever
-// else the cluster CA signed.
-func TestTunnel_UnsetTrustDomainIsTheClusterDefault(t *testing.T) {
-	ca := newTestCA(t)
-	both := []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth}
-	open := func(t *testing.T, trustDomain string, take func(*testing.T, *Server) *Server) error {
-		cert := ca.issue(t, "spiffe://"+trustDomain+"/node/node-1", both...)
-		serverCfg := ca.serverConfig(t, Protocols...)
-		serverCfg.Certificates = []tls.Certificate{cert}
-		addr, served := serveOne(t, t.Context(), serverCfg, take(t, &Server{ClusterCAs: ca.pool()}))
-		conn, err := Dial(t.Context(), addr, ca.dialConfig(cert), testHeader())
-		if err == nil {
-			defer func() { _ = conn.Close() }()
-		}
-		return waitServed(t, served)
+// TestNewServer_EachMissingPartRefused pins that a relay is not made without
+// each of the three things it checks a peer against, and that the error names
+// the missing one.
+func TestNewServer_EachMissingPartRefused(t *testing.T) {
+	pool := newTestCA(t).pool()
+	checker := checkerFunc(func(context.Context, *x509.Certificate) (bool, error) { return false, nil })
+	for name, tc := range map[string]struct {
+		pool        *x509.CertPool
+		trustDomain string
+		revocation  auth.RevocationChecker
+		missing     string
+	}{
+		"no pool":                       {nil, testTrustDomain, checker, "cluster CA pool"},
+		"no trust domain":               {pool, "", checker, "trust domain"},
+		"no checker":                    {pool, testTrustDomain, nil, "revocation checker"},
+		"a nil pointer for the checker": {pool, testTrustDomain, (*checkerFunc)(nil), "revocation checker"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv, err := NewServer(tc.pool, tc.trustDomain, tc.revocation)
+			require.ErrorContains(t, err, tc.missing)
+			assert.Nil(t, srv)
+		})
 	}
+	srv, err := NewServer(pool, testTrustDomain, checker)
+	require.NoError(t, err)
+	assert.NotNil(t, srv)
+}
 
-	t.Run("default", func(t *testing.T) {
-		require.NoError(t, open(t, config.DefaultClusterTrustDomain, func(t *testing.T, srv *Server) *Server {
-			return takeTunnels(t, srv, func(*relayedConn) {})
-		}))
+// TestServer_NotMadeByNewServerRefusesEveryPeer pins that a Server with no
+// parts opens no tunnel for a node of the cluster, and that it reads nothing.
+func TestServer_NotMadeByNewServerRefusesEveryPeer(t *testing.T) {
+	relaying, serving, sent := relayOverPipe(t, newTestCA(t))
+	require.ErrorIs(t, takeNoTunnel(t, &Server{}).ServeConn(t.Context(), serving), errNotMade)
+	require.Error(t, waitServed(t, sent), "the peer's bytes were read")
+	assert.False(t, relaying.ConnectionState().HandshakeComplete)
+}
+
+// refusedServing opens a tunnel to a serving node that asks checker. It fails
+// the test unless that node refuses the peer and reads nothing of the header,
+// and returns the refusal.
+func refusedServing(t *testing.T, checker checkerFunc) error {
+	t.Helper()
+	ca := newTestCA(t)
+	_, serving, sent := relayOverPipe(t, ca)
+	err := takeNoTunnel(t, ca.serverAsking(t, checker)).ServeConn(t.Context(), serving)
+	var refused *peerError
+	require.ErrorAs(t, err, &refused)
+	require.Error(t, waitServed(t, sent), "the serving node read the header")
+	return err
+}
+
+// TestTunnel_RevokedPeerRefusedAtBothEnds pins that no header passes between
+// two nodes when the certificate of either is revoked.
+func TestTunnel_RevokedPeerRefusedAtBothEnds(t *testing.T) {
+	revoked := func(context.Context, *x509.Certificate) (bool, error) { return true, nil }
+
+	t.Run("the serving node reads no header", func(t *testing.T) {
+		require.ErrorIs(t, refusedServing(t, revoked), auth.ErrCertificateRevoked)
 	})
-	t.Run("foreign", func(t *testing.T) {
-		err := open(t, "other.test", takeNoTunnel)
-		var refused *peerError
-		require.ErrorAs(t, err, &refused)
-		assert.ErrorIs(t, err, spiffe.ErrTrustDomainMismatch)
-	})
+}
+
+// noAnswerError is the error of a checker that has no revocation state to read.
+type noAnswerError struct{}
+
+func (noAnswerError) Error() string                    { return "no revocation state" }
+func (noAnswerError) RevocationStateUnavailable() bool { return true }
+
+// TestTunnel_RevocationUnknownRefused pins that a peer is refused unless there
+// is an answer, in time, that its certificate is not revoked.
+func TestTunnel_RevocationUnknownRefused(t *testing.T) {
+	errLookup := errors.New("lookup failed")
+	for name, tc := range map[string]struct {
+		checker checkerFunc
+		want    error
+	}{
+		"the lookup fails": {
+			func(context.Context, *x509.Certificate) (bool, error) { return false, errLookup }, errLookup,
+		},
+		"there is no answer": {
+			func(context.Context, *x509.Certificate) (bool, error) { return false, noAnswerError{} }, noAnswerError{},
+		},
+		"the answer comes after the header's time": {
+			func(ctx context.Context, _ *x509.Certificate) (bool, error) {
+				<-ctx.Done()
+				return false, nil
+			}, context.DeadlineExceeded,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Run("serving", func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					err := refusedServing(t, tc.checker)
+					require.ErrorIs(t, err, tc.want)
+					var unknown *auth.RevocationCheckError
+					require.ErrorAs(t, err, &unknown)
+				})
+			})
+		})
+	}
 }
 
 // TestTunnel_UnknownWireVersionRefused pins that peers without a common wire
@@ -876,9 +945,10 @@ func TestTunnel_SilentPeerTimesOut(t *testing.T) {
 }
 
 // relayOverPipe opens a tunnel over an in-memory connection, for a test under
-// synctest's clock: it returns the relaying node's end, whose header is out
-// when sent is closed, and the serving node's.
-func relayOverPipe(t *testing.T, ca *testCA) (relaying, serving *tls.Conn, sent <-chan struct{}) {
+// synctest's clock: it returns the relaying node's end and the serving node's.
+// sent delivers what came of writing the header, nil once the serving node has
+// read it.
+func relayOverPipe(t *testing.T, ca *testCA) (relaying, serving *tls.Conn, sent <-chan error) {
 	t.Helper()
 	near, far := net.Pipe()
 	t.Cleanup(func() { _ = near.Close() })
@@ -891,10 +961,10 @@ func relayOverPipe(t *testing.T, ca *testCA) (relaying, serving *tls.Conn, sent 
 	head, err := testHeader().encode()
 	require.NoError(t, err)
 	relaying = tls.Client(near, clientCfg)
-	written := make(chan struct{})
+	written := make(chan error, 1)
 	go func() {
-		defer close(written)
-		_, _ = relaying.Write(head)
+		_, err := relaying.Write(head)
+		written <- err
 	}()
 	return relaying, tls.Server(far, serverCfg), written
 }
@@ -906,12 +976,11 @@ func TestTunnel_StalledRevocationCheckTimesOut(t *testing.T) {
 		ca := newTestCA(t)
 		_, serving, _ := relayOverPipe(t, ca)
 		started := time.Now()
-		srv := takeNoTunnel(t, ca.server(t))
-		srv.CheckRevocation = func(ctx context.Context, _ *x509.Certificate) error {
+		srv := takeNoTunnel(t, ca.serverAsking(t, func(ctx context.Context, _ *x509.Certificate) (bool, error) {
 			<-ctx.Done()
 			assert.Equal(t, headerTimeout, time.Since(started))
-			return ctx.Err()
-		}
+			return false, ctx.Err()
+		}))
 		err := srv.ServeConn(t.Context(), serving)
 		var refused *peerError
 		require.ErrorAs(t, err, &refused)
@@ -936,7 +1005,7 @@ func TestTunnel_AcceptedTunnelOutlivesItsAdmission(t *testing.T) {
 		})
 		served := make(chan error, 1)
 		go func() { served <- srv.ServeConn(t.Context(), serving) }()
-		<-sent
+		require.NoError(t, <-sent)
 		_, err := relaying.Write([]byte("ping"))
 		require.NoError(t, err)
 		got := make([]byte, 4)

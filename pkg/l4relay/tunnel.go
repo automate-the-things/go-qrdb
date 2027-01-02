@@ -32,12 +32,13 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"reflect"
 	"slices"
 	"sync"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/spiffe"
-	"github.com/jeremyhahn/go-qrdb/pkg/config"
 )
 
 // ProtocolV1 is the ALPN identifier of the tunnel's first wire version.
@@ -58,11 +59,19 @@ const (
 
 var (
 	errNoTLSConfig = errors.New("l4relay: no TLS configuration to dial with")
+	errNotMade     = errors.New("l4relay: this relay was not made by NewServer and refuses every peer")
 	errNoListener  = errors.New("l4relay: no listener of this node takes tunnels")
 	errNoPeerCert  = errors.New("no certificate")
 	errNoClusterCA = errors.New("no cluster CA to verify it against")
 	errNoOwnCert   = errors.New("l4relay: this node presented no certificate, so the cluster's trust domain is not known")
 )
+
+// missingPartError reports a part NewServer requires and was not given.
+type missingPartError struct {
+	part string
+}
+
+func (e *missingPartError) Error() string { return "l4relay: a relay needs a " + e.part }
 
 // headerError reports a header that cannot be sent or was not accepted.
 type headerError struct {
@@ -279,25 +288,48 @@ func checkNegotiated(cs tls.ConnectionState) error {
 }
 
 // Server is the serving node's end of the tunnel. Each of the node's listeners
-// takes its tunnels with Relayed. The fields are set before the first ServeConn
-// and not changed after.
+// takes its tunnels with Relayed. NewServer makes it; one that was not made so
+// refuses every peer.
 type Server struct {
-	// ClusterCAs verifies the peer's certificate. The listener's own
+	// clusterCAs verifies the peer's certificate. The listener's own
 	// verification is not enough: a listener that also trusts tenants' client
-	// CAs completes the handshake of a certificate one of them signed. Nil
-	// refuses every peer.
-	ClusterCAs *x509.CertPool
-	// TrustDomain is the cluster's SPIFFE trust domain, which the peer's node
-	// identity must be in. Empty means config.DefaultClusterTrustDomain, as it
-	// does in the cluster's configuration.
-	TrustDomain string
-	// CheckRevocation refuses a revoked peer certificate by returning an
-	// error. Its ctx ends when the time to admit the tunnel does. Nil means
-	// revocation is not enforced.
-	CheckRevocation func(ctx context.Context, cert *x509.Certificate) error
+	// CAs completes the handshake of a certificate one of them signed.
+	clusterCAs *x509.CertPool
+	// trustDomain is the cluster's SPIFFE trust domain, which the peer's node
+	// identity must be in.
+	trustDomain string
+	// revocation is asked about every peer. Nil in a Server that NewServer
+	// did not make, and in no other.
+	revocation auth.RevocationChecker
 
 	mu      sync.Mutex
 	relayed map[string]*relayedListener // by target
+}
+
+// NewServer returns the relay of a node whose cluster has the given CA and
+// SPIFFE trust domain. revocation is the checker the node's authenticator has.
+// Each of the three is required: a nil pool, an empty trust domain and a nil
+// checker, or an interface holding a nil pointer, are refused with an error
+// that names the missing one.
+func NewServer(clusterCAs *x509.CertPool, trustDomain string, revocation auth.RevocationChecker) (*Server, error) {
+	switch {
+	case clusterCAs == nil:
+		return nil, &missingPartError{part: "cluster CA pool"}
+	case trustDomain == "":
+		return nil, &missingPartError{part: "trust domain"}
+	case isNilPointer(revocation):
+		return nil, &missingPartError{part: "revocation checker"}
+	}
+	return &Server{clusterCAs: clusterCAs, trustDomain: trustDomain, revocation: revocation}, nil
+}
+
+// isNilPointer reports whether v is nil or holds a nil pointer.
+func isNilPointer(v any) bool {
+	if v == nil {
+		return true
+	}
+	rv := reflect.ValueOf(v)
+	return rv.Kind() == reflect.Pointer && rv.IsNil()
 }
 
 // ServeConn serves one connection that negotiated one of Protocols: it proves
@@ -311,6 +343,9 @@ func (s *Server) ServeConn(ctx context.Context, conn *tls.Conn) error {
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
 
+	if s.revocation == nil {
+		return errNotMade
+	}
 	if !s.takesTunnels() {
 		return errNoListener
 	}
@@ -351,13 +386,27 @@ func (s *Server) ServeConn(ctx context.Context, conn *tls.Conn) error {
 // and not revoked. A user's certificate from the same CA names no node, and a
 // tenant's CA can sign a node identity but not under the cluster CA.
 func (s *Server) checkPeer(ctx context.Context, cs tls.ConnectionState) error {
-	trustDomain := config.AuthConfig{ClusterTrustDomain: s.TrustDomain}.EffectiveClusterTrustDomain()
-	leaf, err := verifyNode(cs, s.ClusterCAs, trustDomain, x509.ExtKeyUsageClientAuth)
+	leaf, err := verifyNode(cs, s.clusterCAs, s.trustDomain, x509.ExtKeyUsageClientAuth)
 	if err != nil {
 		return err
 	}
-	if s.CheckRevocation != nil {
-		return s.CheckRevocation(ctx, leaf)
+	return s.checkRevocation(ctx, leaf)
+}
+
+// checkRevocation returns nil only for an answer, given before ctx ended, that
+// cert is not revoked. It does not apply auth.EnforceRevocation, which admits
+// where there is no answer because the barrier is sealed: that keeps the unseal
+// calls in an operator's reach, and nobody reaches those through a tunnel.
+func (s *Server) checkRevocation(ctx context.Context, cert *x509.Certificate) error {
+	revoked, err := s.revocation.IsCertRevoked(ctx, cert)
+	if err == nil && ctx.Err() != nil {
+		err = context.Cause(ctx)
+	}
+	switch {
+	case err != nil:
+		return &auth.RevocationCheckError{Err: err}
+	case revoked:
+		return auth.ErrCertificateRevoked
 	}
 	return nil
 }

@@ -14,6 +14,7 @@
 package rest
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/binary"
@@ -82,7 +83,16 @@ func startL4RelayServer(t *testing.T, listener *tls.Config, relay *l4relay.Serve
 // l4RelayOf returns the relay of a node of the cluster pool is the CA of.
 func l4RelayOf(t *testing.T, pool *x509.CertPool) *l4relay.Server {
 	t.Helper()
-	return &l4relay.Server{ClusterCAs: pool, TrustDomain: l4RelayTestTrustDomain}
+	relay, err := l4relay.NewServer(pool, l4RelayTestTrustDomain, l4NoneRevoked{})
+	require.NoError(t, err)
+	return relay
+}
+
+// l4NoneRevoked answers that no certificate is revoked.
+type l4NoneRevoked struct{}
+
+func (l4NoneRevoked) IsCertRevoked(context.Context, *x509.Certificate) (bool, error) {
+	return false, nil
 }
 
 // takeL4Tunnels runs handle on each connection relayed to the target of
