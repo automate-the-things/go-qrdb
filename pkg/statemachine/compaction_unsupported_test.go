@@ -34,6 +34,7 @@ func TestStateMachines_RefuseCompactionAsUnknownOpcode(t *testing.T) {
 	commands := map[byte][]byte{
 		protocol.OpMVCCCompactPrefix: mustEncode(protocol.EncodeMVCCCompactPrefix([]byte("acme/app/"), 5)),
 		protocol.OpMVCCCompactNode:   mustEncode(protocol.EncodeMVCCCompactNode(5)),
+		protocol.OpMVCCCompactKeep:   append([]byte{protocol.OpMVCCCompactKeep}, mustEncode(protocol.EncodeMVCCCompactNode(5))...),
 		protocol.OpCompactionState: mustEncode(protocol.EncodeCompactionState(protocol.CompactionStateCommand{
 			Kind: protocol.CompactionStateClear, Scope: "acme/app/",
 		})),

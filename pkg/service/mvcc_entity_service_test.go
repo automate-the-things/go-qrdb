@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -738,7 +739,7 @@ func TestMVCCKVService_CompactPrefix_WaitsForTheFeatureGate(t *testing.T) {
 	if err := NewMVCCKVService(host, 1).(PrefixCompactor).CompactPrefix(context.Background(), "acme/app/", 5); err != nil {
 		t.Fatalf("CompactPrefix after the gate opened: %v", err)
 	}
-	want := mustEncode(protocol.EncodeMVCCCompactPrefix([]byte("acme/app/"), 5))
+	want := keepMetadata(mustEncode(protocol.EncodeMVCCCompactPrefix([]byte("acme/app/"), 5)))
 	if len(*cmds) != 1 || !bytes.Equal((*cmds)[0], want) {
 		t.Fatalf("proposed %v, want exactly %v", *cmds, want)
 	}
@@ -1222,12 +1223,56 @@ func nodeCompactor(h Host) NodeKeyspaceCompactor {
 	return NewMVCCKVService(h, 1).(NodeKeyspaceCompactor)
 }
 
+// keepMetadata is compact, a compaction command, in the form whose kept
+// entries keep their metadata.
+func keepMetadata(compact []byte) []byte {
+	return append([]byte{protocol.OpMVCCCompactKeep}, compact...)
+}
+
+// compactionHost is a feature-gated host whose group applies compactions, in
+// the form that keeps metadata only when keeps is set.
+type compactionHost struct {
+	*mockHost
+	keeps bool
+}
+
+func (h *compactionHost) FeatureEnabled(_ uint64, f feature.Feature) bool {
+	return h.keeps || f != featuregate.CompactionKeepsMetadata
+}
+
+// TestMVCCKVService_Compaction_KeepsMetadataOnceEveryReplicaCan: while a
+// replica of the group may not know protocol.OpMVCCCompactKeep, a compaction
+// is proposed in the form every replica applies alike, and in the form that
+// keeps the metadata of kept entries from then on.
+func TestMVCCKVService_Compaction_KeepsMetadataOnceEveryReplicaCan(t *testing.T) {
+	prefix, node := mustEncode(protocol.EncodeMVCCCompactPrefix([]byte("acme/app/"), 5)), mustEncode(protocol.EncodeMVCCCompactNode(6))
+	for _, tc := range []struct {
+		keeps bool
+		want  [][]byte
+	}{
+		{false, [][]byte{prefix, node}},
+		{true, [][]byte{keepMetadata(prefix), keepMetadata(node)}},
+	} {
+		inner, cmds := recordingHost(sm.Result{})
+		host := &compactionHost{mockHost: inner, keeps: tc.keeps}
+		if err := NewMVCCKVService(host, 1).(PrefixCompactor).CompactPrefix(context.Background(), "acme/app/", 5); err != nil {
+			t.Fatalf("CompactPrefix: %v", err)
+		}
+		if err := nodeCompactor(host).CompactNodeKeyspace(context.Background(), 6); err != nil {
+			t.Fatalf("CompactNodeKeyspace: %v", err)
+		}
+		if !slices.EqualFunc(*cmds, tc.want, bytes.Equal) {
+			t.Errorf("every replica keeps metadata: %t; proposed %v, want %v", tc.keeps, *cmds, tc.want)
+		}
+	}
+}
+
 func TestMVCCKVService_CompactNodeKeyspace_Proposes(t *testing.T) {
 	host, cmds := recordingHost(sm.Result{})
 	if err := nodeCompactor(host).CompactNodeKeyspace(context.Background(), 12); err != nil {
 		t.Fatalf("CompactNodeKeyspace: %v", err)
 	}
-	want := mustEncode(protocol.EncodeMVCCCompactNode(12))
+	want := keepMetadata(mustEncode(protocol.EncodeMVCCCompactNode(12)))
 	if len(*cmds) != 1 || !bytes.Equal((*cmds)[0], want) {
 		t.Fatalf("proposed %v, want %v", *cmds, want)
 	}

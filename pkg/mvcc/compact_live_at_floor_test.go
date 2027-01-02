@@ -109,11 +109,11 @@ func TestCompaction_KeepsTheValueLiveAtTheFloor(t *testing.T) {
 	}{
 		"prefix": {"acme/app/", func(s *Store, rev int64) error { return s.CompactPrefix([]byte("acme/app/"), rev) }},
 		"prefix in batch": {"acme/app/", func(s *Store, rev int64) error {
-			return inBatch(s, func(b storage.Batch) error { return s.CompactPrefixInBatch(b, []byte("acme/app/"), rev) })
+			return inBatch(s, func(b storage.Batch) error { return s.CompactPrefixInBatch(b, []byte("acme/app/"), rev, true) })
 		}},
 		"node keyspace": {"node-", func(s *Store, rev int64) error { return s.CompactNodeKeyspace(rev) }},
 		"node keyspace in batch": {"node-", func(s *Store, rev int64) error {
-			return inBatch(s, func(b storage.Batch) error { return s.CompactNodeKeyspaceInBatch(b, rev) })
+			return inBatch(s, func(b storage.Batch) error { return s.CompactNodeKeyspaceInBatch(b, rev, true) })
 		}},
 	}
 	for name, c := range compactions {

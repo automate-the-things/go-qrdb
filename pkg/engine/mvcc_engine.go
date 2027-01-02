@@ -713,6 +713,7 @@ var exclusiveApplyOps = map[byte]struct{}{
 	protocol.OpLeaseCheckpoint:    {},
 	protocol.OpMVCCCompactPrefix:  {},
 	protocol.OpMVCCCompactNode:    {},
+	protocol.OpMVCCCompactKeep:    {},
 	protocol.OpSwapErasingHistory: {},
 }
 
@@ -1561,6 +1562,7 @@ func (e *MVCCEngine) buildUpdateHandlers() map[byte]mvccHandler {
 		protocol.OpMVCCDelete:         e.handleMVCCDelete,
 		protocol.OpMVCCCompactPrefix:  handleMVCCCompactPrefix,
 		protocol.OpMVCCCompactNode:    handleMVCCCompactNode,
+		protocol.OpMVCCCompactKeep:    handleMVCCCompactKeepMetadata,
 		protocol.OpCompactionState:    handleCompactionState,
 		protocol.OpImportStage:        handleImportStage,
 		protocol.OpTransaction:        e.handleTransaction,
@@ -2347,6 +2349,30 @@ func (e *MVCCEngine) handleMVCCDelete(s *mvcc.Store, lr *lease.Lessor, batch sto
 // is answered with a compaction refusal in the result rather than a Go error,
 // which would halt the group.
 func handleMVCCCompactPrefix(s *mvcc.Store, _ *lease.Lessor, batch storage.Batch, payload []byte) (sm.Result, []Notification, error) {
+	return compactPrefix(s, batch, payload, false)
+}
+
+// handleMVCCCompactKeepMetadata processes an OpMVCCCompactKeep
+// command: the prefix or node compaction it wraps, with the kept entries'
+// change records kept too. Any other inner command is malformed.
+func handleMVCCCompactKeepMetadata(s *mvcc.Store, _ *lease.Lessor, batch storage.Batch, payload []byte) (sm.Result, []Notification, error) {
+	inner, err := protocol.DecodeCommand(payload)
+	if err != nil {
+		return sm.Result{}, nil, err
+	}
+	switch inner.Op {
+	case protocol.OpMVCCCompactPrefix:
+		return compactPrefix(s, batch, inner.Payload, true)
+	case protocol.OpMVCCCompactNode:
+		return compactNode(s, batch, inner.Payload, true)
+	default:
+		return sm.Result{}, nil, &protocol.InvalidCommandError{Reason: "mvcc compact: the wrapped command is not a compaction"}
+	}
+}
+
+// compactPrefix applies an OpMVCCCompactPrefix payload; keepRecords is the
+// store's.
+func compactPrefix(s *mvcc.Store, batch storage.Batch, payload []byte, keepRecords bool) (sm.Result, []Notification, error) {
 	prefix, revision, err := protocol.DecodeMVCCCompactPrefix(payload)
 	if err != nil {
 		return sm.Result{}, nil, err
@@ -2360,7 +2386,7 @@ func handleMVCCCompactPrefix(s *mvcc.Store, _ *lease.Lessor, batch storage.Batch
 		return compactionStateRefusal("mvcc compact: prefix is not one database's keyspace"), nil, nil
 	}
 
-	if err := s.CompactPrefixInBatch(batch, prefix, revision); err != nil {
+	if err := s.CompactPrefixInBatch(batch, prefix, revision, keepRecords); err != nil {
 		if refusal, ok := compactRefusal(err); ok {
 			return sm.Result{Data: refusal}, nil, nil
 		}
@@ -2375,11 +2401,17 @@ func handleMVCCCompactPrefix(s *mvcc.Store, _ *lease.Lessor, batch storage.Batch
 // a prefix compaction it is queued into the apply batch, and an out-of-range
 // revision is answered with a compaction refusal in the result.
 func handleMVCCCompactNode(s *mvcc.Store, _ *lease.Lessor, batch storage.Batch, payload []byte) (sm.Result, []Notification, error) {
+	return compactNode(s, batch, payload, false)
+}
+
+// compactNode applies an OpMVCCCompactNode payload; keepRecords is the
+// store's.
+func compactNode(s *mvcc.Store, batch storage.Batch, payload []byte, keepRecords bool) (sm.Result, []Notification, error) {
 	revision, err := protocol.DecodeMVCCCompactNode(payload)
 	if err != nil {
 		return sm.Result{}, nil, err
 	}
-	if err := s.CompactNodeKeyspaceInBatch(batch, revision); err != nil {
+	if err := s.CompactNodeKeyspaceInBatch(batch, revision, keepRecords); err != nil {
 		if refusal, ok := compactRefusal(err); ok {
 			return sm.Result{Data: refusal}, nil, nil
 		}

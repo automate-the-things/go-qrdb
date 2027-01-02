@@ -153,7 +153,7 @@ func TestCompactPrefixInBatch_IsAtomicWithTheBatch(t *testing.T) {
 		}
 	}
 	batch := store.Batch()
-	if err := s.CompactPrefixInBatch(batch, []byte("p/"), 2); err != nil {
+	if err := s.CompactPrefixInBatch(batch, []byte("p/"), 2, true); err != nil {
 		t.Fatalf("CompactPrefixInBatch: %v", err)
 	}
 	// The data entries are not deleted until the batch commits.

@@ -67,7 +67,7 @@ func (s *Store) CompactPrefix(prefix []byte, revision int64) error {
 	if err := s.validateCompaction(prefix, revision); err != nil {
 		return err
 	}
-	if err := s.compactInto(batch, prefix, revision); err != nil {
+	if err := s.compactInto(batch, prefix, revision, true); err != nil {
 		return err
 	}
 	// The floor is published BEFORE the deletions become visible, so a
@@ -106,11 +106,15 @@ func (s *Store) CompactPrefix(prefix []byte, revision int64) error {
 //
 // Every check reads state the log alone determines, so every replica refuses
 // the same commands.
-func (s *Store) CompactPrefixInBatch(batch storage.Batch, prefix []byte, revision int64) error {
+//
+// keepRecords says whether a kept entry keeps its change record, its own
+// metadata (supersededEntryDeleter). It is part of the command, never of the
+// binary that applies it: every replica must write the same state.
+func (s *Store) CompactPrefixInBatch(batch storage.Batch, prefix []byte, revision int64, keepRecords bool) error {
 	if err := s.validateCompaction(prefix, revision); err != nil {
 		return err
 	}
-	if err := s.compactInto(batch, prefix, revision); err != nil {
+	if err := s.compactInto(batch, prefix, revision, keepRecords); err != nil {
 		return err
 	}
 	s.publishFloor(prefix, revision)
@@ -157,14 +161,14 @@ func (s *Store) publishFloors(next func(*compactionFloors) *compactionFloors) {
 
 // compactInto queues the compaction deletions and prefix's floor into batch,
 // reading the entries to remove through batch as well.
-func (s *Store) compactInto(batch storage.Batch, prefix []byte, revision int64) error {
+func (s *Store) compactInto(batch storage.Batch, prefix []byte, revision int64, keepRecords bool) error {
 	iter := batch.NewIterator(&storage.IteratorOptions{
 		LowerBound: []byte{prefixData},
 		UpperBound: []byte{prefixData + 1},
 	})
 	defer func() { _ = iter.Close() }()
 
-	deleter := supersededEntryDeleter(batch, s.CompactionFloor(prefix), revision)
+	deleter := supersededEntryDeleter(batch, s.CompactionFloor(prefix), revision, keepRecords)
 	if err := forEachDataKeyWithPrefix(iter, prefix, deleter); err != nil {
 		return err
 	}
@@ -195,11 +199,13 @@ func (s *Store) compactInto(batch storage.Batch, prefix []byte, revision int64) 
 // (entryMetaFrom) and which nothing else records: it stays, marked retained
 // (changeRetained), so a change scan, which replays changes, skips it. An
 // entry kept by an earlier compaction, at or below previous, is already
-// marked. The change log is therefore collected in exactly the work the data
-// scan already does, the entries under the compacted keyspace, and never by
-// walking the revision window, which holds every other database's changes
-// too.
-func supersededEntryDeleter(batch storage.Batch, previous, revision int64) func(raw, value []byte) error {
+// marked. Without keepRecords the kept entry's change-log entry is deleted
+// too: that is what the commands from before records were retained mean, and
+// a replica of an earlier release applies them so. The change log is
+// therefore collected in exactly the work the data scan already does, the
+// entries under the compacted keyspace, and never by walking the revision
+// window, which holds every other database's changes too.
+func supersededEntryDeleter(batch storage.Batch, previous, revision int64, keepRecords bool) func(raw, value []byte) error {
 	// The key group is the encoded key without its trailing 8-byte
 	// complemented revision.
 	var (
@@ -221,10 +227,14 @@ func supersededEntryDeleter(batch storage.Batch, previous, revision int64) func(
 		if !atLive {
 			atLive = true
 			if !isTombstone(value) {
-				if entryRev > previous {
+				switch {
+				case entryRev <= previous:
+					return nil
+				case keepRecords:
 					return retainChangeRecord(batch, changeLogKey(raw, entryRev))
+				default:
+					return deleteKey(batch, changeLogKey(raw, entryRev))
 				}
-				return nil
 			}
 		}
 		if err := deleteKey(batch, changeLogKey(raw, entryRev)); err != nil {
@@ -302,7 +312,7 @@ func (s *Store) CompactNodeKeyspace(revision int64) error {
 	batch := s.storage.Batch()
 	defer func() { _ = batch.Close() }()
 
-	if err := s.compactNodeInto(batch, revision); err != nil {
+	if err := s.compactNodeInto(batch, revision, true); err != nil {
 		return err
 	}
 	// Published before the deletions are visible, as in CompactPrefix.
@@ -319,9 +329,10 @@ func (s *Store) CompactNodeKeyspace(revision int64) error {
 // kept -- along with those keys' change-log entries; and the node floor
 // becomes revision. A key with a database
 // namespace is never visited. The revision is validated exactly as
-// CompactPrefixInBatch validates it, against the node floor.
-func (s *Store) CompactNodeKeyspaceInBatch(batch storage.Batch, revision int64) error {
-	if err := s.compactNodeInto(batch, revision); err != nil {
+// CompactPrefixInBatch validates it, against the node floor; keepRecords is
+// CompactPrefixInBatch's.
+func (s *Store) CompactNodeKeyspaceInBatch(batch storage.Batch, revision int64, keepRecords bool) error {
+	if err := s.compactNodeInto(batch, revision, keepRecords); err != nil {
 		return err
 	}
 	s.publishNodeFloor(revision)
@@ -329,7 +340,7 @@ func (s *Store) CompactNodeKeyspaceInBatch(batch storage.Batch, revision int64) 
 }
 
 // compactNodeInto validates and queues a node-keyspace compaction into batch.
-func (s *Store) compactNodeInto(batch storage.Batch, revision int64) error {
+func (s *Store) compactNodeInto(batch storage.Batch, revision int64, keepRecords bool) error {
 	if err := s.validateRevision(revision, s.NodeCompactionFloor()); err != nil {
 		return err
 	}
@@ -340,7 +351,7 @@ func (s *Store) compactNodeInto(batch storage.Batch, revision int64) error {
 	})
 	defer func() { _ = iter.Close() }()
 
-	deleteSuperseded := supersededEntryDeleter(batch, s.NodeCompactionFloor(), revision)
+	deleteSuperseded := supersededEntryDeleter(batch, s.NodeCompactionFloor(), revision, keepRecords)
 	for iter.SeekToFirst(); iter.Valid(); iter.Next() {
 		raw := iter.Key()
 		userKey, ok := dataUserKey(raw)

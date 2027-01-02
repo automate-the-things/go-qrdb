@@ -120,6 +120,13 @@ const PrefixCompaction feature.Feature = "prefix-compaction"
 // keyspace -- every key outside all database namespaces.
 const NodeCompaction feature.Feature = "node-compaction"
 
+// CompactionKeepsMetadata is protocol.OpMVCCCompactKeep: a prefix or
+// node compaction whose kept entries keep their change records, the metadata
+// a read above the floor answers them with. Until every replica of the group
+// can apply it, compactions are proposed in the form that discards those
+// records, so replicas of both releases write the same state.
+const CompactionKeepsMetadata feature.Feature = "compaction-keeps-metadata"
+
 // ClusterSeal is cluster-wide sealing: every node reads the replicated seal
 // records under "__sys:cluster/seal/" and seals itself when one says so (see
 // pkg/clusterseal). A node that does not read them would keep serving after a
@@ -473,7 +480,7 @@ const ServingSetPlacement feature.Feature = "serving-set-placement"
 // supported lists the features this binary implements. A new feature is
 // added here, and to nothing else in this package; the feature of a build
 // tag is appended by a file under that tag (data_features.go).
-var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, EtcdTxn, CredentialSealedValues, IndexKeyOrder, IndexKeyOrderRecord, IndexKeyOrderUnique, IndexNameRanges, EtcdTxnReadOptions, IndexUniqueStrict, IndexNameRangesRebuild, SQLDateMicroseconds, KeyHistoryErase, VerifiableLogCosignatures}
+var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, EtcdTxn, CredentialSealedValues, IndexKeyOrder, IndexKeyOrderRecord, IndexKeyOrderUnique, IndexNameRanges, EtcdTxnReadOptions, IndexUniqueStrict, IndexNameRangesRebuild, SQLDateMicroseconds, KeyHistoryErase, VerifiableLogCosignatures, CompactionKeepsMetadata}
 
 // Supported returns the features this binary implements.
 func Supported() []feature.Feature {

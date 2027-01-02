@@ -246,7 +246,11 @@ The commands that carry it are the Raft opcodes -- `OpMVCCCompactPrefix`
 (14) and `OpCompactionState` (16) -- emitted only once the cluster feature
 gate reports that every replica of the group applies them
 (`featuregate.PrefixCompaction`). A replica that did not would refuse the
-entry while its peers applied it.
+entry while its peers applied it. `OpMVCCCompactKeep` (86) wraps a prefix or
+node compaction so that each entry it keeps also keeps its metadata -- create
+revision, version and lease; a compaction is proposed in that form once the
+gate reports `featuregate.CompactionKeepsMetadata`, and until then in the bare
+form, which discards that metadata on every replica alike.
 
 ### Alternatives rejected
 
