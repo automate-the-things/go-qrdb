@@ -1,6 +1,6 @@
 # Secret-reference resolution (`pkg/secret`)
 
-> **Status: REFERENCE** · Scope: go-qrdb · Last verified: 2026-10-22
+> **Status: REFERENCE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Companion reference; the feature folders under `docs/` are the contract and win on any disagreement.
 
 <!--

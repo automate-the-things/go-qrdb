@@ -1,6 +1,6 @@
 # Credentials — CLI
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-11-13
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Command group: `qrdb credential` — named-credential operations. All verbs
@@ -310,3 +310,9 @@ stock cluster has no pre-upgrade copies to conflict, so the import and discard
 paths are covered by `pkg/credentials` and each SDK transport's tests.
 `TestCredential_CLI_TenantStores_PerProtocol` also checks that a rotation
 policy set in one tenant governs that tenant's credential only.
+`TestCLIMultiProtocolCredentialScheduledRotationNoValueSource` in
+`test/integration/api/cli_credential_test.go` checks that a due policy rotates
+nothing on a `qrdbd` with no rotation value source.
+`TestCredential_CLI_StoreMoveToDataPlane_PerProtocol` in
+`test/integration/objstore_credentials_cli_test.go` checks that credentials
+move from the seal barrier to an encrypting data plane on restart.
