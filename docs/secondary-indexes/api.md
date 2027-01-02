@@ -1,6 +1,6 @@
 # Secondary Indexes — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-21
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 gRPC service `qrdb.v1.QRDBService`. The Unix socket transport serves the same
@@ -18,8 +18,9 @@ gRPC wire over a UDS, so its methods match the gRPC column.
 
 Compound index **definition** has no wire capability: compound indexes are
 declared in Go by implementing `index.CompoundIndexRegisterer` and are
-registered when the DAO is constructed. They appear in `IndexList`. Recorded
-here so the absence is not read as a missing endpoint.
+registered when the DAO is constructed. Only the in-process
+`sdk.NewEmbeddedKVStore` builds them, so `IndexList` of a node names none.
+Recorded here so the absence is not read as a missing endpoint.
 
 The Embedded column needs an `IndexServicer` on the transport. A node's own
 `Node.Client()` has one already. An embedder that builds its own transport with
