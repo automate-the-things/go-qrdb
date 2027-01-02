@@ -1,6 +1,6 @@
 # Full-Text Search — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Full-text search finds documents that *mention* a word, as opposed to
@@ -14,7 +14,9 @@ field *equals* a value.
 ## Prerequisites
 
 - Build **your own program** with the tag: `go build -tags qrdb_fts ./...`.
-  Without it the build stops at `undefined: fts.NewFTSIndex`.
+  Without it, a file that names `fts.NewFTSIndex` does not compile
+  (`undefined: fts.NewFTSIndex`), and a file that starts with
+  `//go:build qrdb_fts` is left out of the build.
 - A `storage.Storage` to hold the index. The first run below uses the in-memory
   one, which is lost when the program ends.
 - `fts.Available()` reports whether the program was built with the tag. It is
@@ -154,7 +156,8 @@ after `:`:
 err := store.DeleteRange([]byte("fts:messages.Body:"), []byte("fts:messages.Body;"))
 ```
 
-**`fts.Available()` is false, or the build says `undefined: fts.NewFTSIndex`.**
+**`fts.Available()` is false, or the build says `undefined: fts.NewFTSIndex` or
+`build constraints exclude all Go files`.**
 Your program was built without the tag. Build it with `-tags qrdb_fts`.
 
 **You need this over the network.** There is no transport surface;
