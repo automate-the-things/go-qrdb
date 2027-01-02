@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire"
 )
@@ -34,6 +35,11 @@ const (
 	methodVlogProveConsistency = "vlog.ProveConsistency"
 	methodVlogHead             = "vlog.Head"
 	methodVlogSignHead         = "vlog.SignHead"
+	methodVlogAddCosignatures  = "vlog.AddCosignatures"
+	methodVlogWatchCreate      = "vlog.WatchCreate"
+	methodVlogWatchList        = "vlog.WatchList"
+	methodVlogWatchDelete      = "vlog.WatchDelete"
+	methodVlogCosign           = "vlog.Cosign"
 	methodVlogRotateKey        = "vlog.RotateKey"
 	methodVlogExpireBodies     = "vlog.ExpireBodies"
 )
@@ -103,13 +109,43 @@ func (t *Transport) VlogProveConsistency(ctx context.Context, req *vlogwire.Cons
 }
 
 // VlogHead returns a log's head via the QUIC vlog.Head method.
-func (t *Transport) VlogHead(ctx context.Context, req *vlogwire.LogRequest) (*vlogwire.Head, error) {
+func (t *Transport) VlogHead(ctx context.Context, req *vlogwire.HeadRequest) (*vlogwire.Head, error) {
 	return vlogCall[vlogwire.Head](t, ctx, "VlogHead", methodVlogHead, req, req == nil)
 }
 
 // VlogSignHead signs a log's head via the QUIC vlog.SignHead method.
 func (t *Transport) VlogSignHead(ctx context.Context, req *vlogwire.LogRequest) (*vlogwire.SignHeadResult, error) {
 	return vlogCall[vlogwire.SignHeadResult](t, ctx, "VlogSignHead", methodVlogSignHead, req, req == nil)
+}
+
+// VlogAddCosignatures stores cosignatures with the checkpoint they cover via
+// the QUIC vlog.AddCosignatures method.
+func (t *Transport) VlogAddCosignatures(ctx context.Context, req *vlogwire.AddCosignaturesRequest) (*vlogwire.AddCosignaturesResult, error) {
+	return vlogCall[vlogwire.AddCosignaturesResult](t, ctx, "VlogAddCosignatures", methodVlogAddCosignatures, req, req == nil)
+}
+
+// VlogWatchCreate starts the node's watch of another log via the
+// QUIC vlog.WatchCreate method.
+func (t *Transport) VlogWatchCreate(ctx context.Context, req *vlogwire.WatchCreateRequest) (*vlog.Watch, error) {
+	return vlogCall[vlog.Watch](t, ctx, "VlogWatchCreate", methodVlogWatchCreate, req, req == nil)
+}
+
+// VlogWatchList lists the caller's tenant's watches via the
+// QUIC vlog.WatchList method.
+func (t *Transport) VlogWatchList(ctx context.Context, req *vlogwire.WatchListRequest) (*vlogwire.WatchListResult, error) {
+	return vlogCall[vlogwire.WatchListResult](t, ctx, "VlogWatchList", methodVlogWatchList, req, req == nil)
+}
+
+// VlogWatchDelete ends a watch via the
+// QUIC vlog.WatchDelete method.
+func (t *Transport) VlogWatchDelete(ctx context.Context, req *vlogwire.WatchDeleteRequest) (*vlogwire.WatchDeleteResult, error) {
+	return vlogCall[vlogwire.WatchDeleteResult](t, ctx, "VlogWatchDelete", methodVlogWatchDelete, req, req == nil)
+}
+
+// VlogCosign cosigns a checkpoint of a watched log via the
+// QUIC vlog.Cosign method.
+func (t *Transport) VlogCosign(ctx context.Context, req *vlogwire.CosignRequest) (*vlogwire.CosignResult, error) {
+	return vlogCall[vlogwire.CosignResult](t, ctx, "VlogCosign", methodVlogCosign, req, req == nil)
 }
 
 // VlogRotateKey rotates a log's head-signing key via the QUIC vlog.RotateKey

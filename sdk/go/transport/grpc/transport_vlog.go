@@ -16,6 +16,7 @@ package grpc
 import (
 	"context"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/vlogconv"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire"
@@ -82,7 +83,7 @@ func (t *Transport) VlogProveConsistency(ctx context.Context, req *vlogwire.Cons
 }
 
 // VlogHead returns a log's head.
-func (t *Transport) VlogHead(ctx context.Context, req *vlogwire.LogRequest) (*vlogwire.Head, error) {
+func (t *Transport) VlogHead(ctx context.Context, req *vlogwire.HeadRequest) (*vlogwire.Head, error) {
 	if t.closed.Load() {
 		return nil, &transport.ClosedError{}
 	}
@@ -95,6 +96,46 @@ func (t *Transport) VlogSignHead(ctx context.Context, req *vlogwire.LogRequest) 
 		return nil, &transport.ClosedError{}
 	}
 	return t.vlog().SignHead(ctx, req)
+}
+
+// VlogAddCosignatures stores cosignatures with the checkpoint they cover.
+func (t *Transport) VlogAddCosignatures(ctx context.Context, req *vlogwire.AddCosignaturesRequest) (*vlogwire.AddCosignaturesResult, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	return t.vlog().AddCosignatures(ctx, req)
+}
+
+// VlogWatchCreate starts the node's watch of another log.
+func (t *Transport) VlogWatchCreate(ctx context.Context, req *vlogwire.WatchCreateRequest) (*vlog.Watch, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	return t.vlog().WatchCreate(ctx, req)
+}
+
+// VlogWatchList lists the caller's tenant's watches.
+func (t *Transport) VlogWatchList(ctx context.Context, req *vlogwire.WatchListRequest) (*vlogwire.WatchListResult, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	return t.vlog().WatchList(ctx, req)
+}
+
+// VlogWatchDelete ends a watch.
+func (t *Transport) VlogWatchDelete(ctx context.Context, req *vlogwire.WatchDeleteRequest) (*vlogwire.WatchDeleteResult, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	return t.vlog().WatchDelete(ctx, req)
+}
+
+// VlogCosign cosigns a checkpoint of a watched log.
+func (t *Transport) VlogCosign(ctx context.Context, req *vlogwire.CosignRequest) (*vlogwire.CosignResult, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	return t.vlog().Cosign(ctx, req)
 }
 
 // VlogRotateKey rotates a log's head-signing key.

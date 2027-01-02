@@ -16,6 +16,7 @@ package transport
 import (
 	"context"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire"
 )
 
@@ -45,12 +46,35 @@ type VlogClient interface {
 	// log is a prefix of another.
 	VlogProveConsistency(ctx context.Context, req *vlogwire.ConsistencyRequest) (*vlogwire.ConsistencyProof, error)
 
-	// VlogHead returns a log's current tree head and latest checkpoint.
-	VlogHead(ctx context.Context, req *vlogwire.LogRequest) (*vlogwire.Head, error)
+	// VlogHead returns a log's current tree head and its latest checkpoint,
+	// or its newest cosigned one, with the report on its cosignatures.
+	VlogHead(ctx context.Context, req *vlogwire.HeadRequest) (*vlogwire.Head, error)
 
 	// VlogSignHead signs a log's current head, answering its checkpoint as
 	// a C2SP signed note.
 	VlogSignHead(ctx context.Context, req *vlogwire.LogRequest) (*vlogwire.SignHeadResult, error)
+
+	// VlogAddCosignatures stores the signature lines of a log's configured
+	// cosigners with the checkpoint they cover, after the server verified
+	// each. One line it refuses refuses them all.
+	VlogAddCosignatures(ctx context.Context, req *vlogwire.AddCosignaturesRequest) (*vlogwire.AddCosignaturesResult, error)
+
+	// VlogWatchCreate starts the node's watch of another log, which it then
+	// cosigns, and answers the watch with the public keys made for it.
+	VlogWatchCreate(ctx context.Context, req *vlogwire.WatchCreateRequest) (*vlog.Watch, error)
+
+	// VlogWatchList lists the watches of the caller's tenant, each with the
+	// last checkpoint cosigned. A watch belongs to no database.
+	VlogWatchList(ctx context.Context, req *vlogwire.WatchListRequest) (*vlogwire.WatchListResult, error)
+
+	// VlogWatchDelete ends a watch and removes its software keys. A later
+	// watch of the same log has new keys.
+	VlogWatchDelete(ctx context.Context, req *vlogwire.WatchDeleteRequest) (*vlogwire.WatchDeleteResult, error)
+
+	// VlogCosign asks the node to cosign a checkpoint of a log it watches. It
+	// is refused unless a key trusted for the log signed it and it extends
+	// the last checkpoint cosigned.
+	VlogCosign(ctx context.Context, req *vlogwire.CosignRequest) (*vlogwire.CosignResult, error)
 
 	// VlogRotateKey rotates a log's head-signing key; a checkpoint signed
 	// under an earlier key still verifies under it.

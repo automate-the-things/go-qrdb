@@ -250,6 +250,55 @@ N already exists"; `*vlog.CheckpointExistsError` to an SDK caller): append an
 entry first. `qrdb vlog head` shows the latest
 checkpoint and the size it signs.
 
+**Have other parties cosign a log.** Create the log with each cosigner's key
+and the number of parties that must sign:
+
+```bash
+qrdb vlog create --log releases --origin db.example.com/releases --signing-key-type ed25519 \
+  --cosigner name=w1.example.com,party=example,type=ed25519,key=BASE64 \
+  --cosigner name=w2.example.org,party=other,type=ml-dsa-44,key=BASE64 \
+  --cosign-threshold 2
+qrdb vlog sign-head --log releases > checkpoint
+qrdb vlog add-cosignatures --log releases --checkpoint cosigned
+qrdb vlog head --log releases --cosigned
+```
+
+Send the checkpoint to the cosigners and hand in what they return with
+`add-cosignatures` (`--checkpoint -` reads stdin). The server verifies every
+line and refuses the whole note when one is bad or is by a key the log does not
+list. `vlog head` then shows which cosigners signed, when, and whether the
+threshold is met; `--cosigned` shows the newest checkpoint that meets it, of
+the last 1000. The command needs `vlog:cosign`, which Admin and Operator hold.
+
+**Cosign logs kept elsewhere.** A node can be the other party. An Admin has it
+watch a log, by the origin line of the log's checkpoints and the log's public
+key:
+
+```bash
+qrdb vlog watch create --origin log.example.com/2026 --log-key-name log.example.com/2026 \
+  --log-key BASE64 --cosigner name=node.example.com/w1
+qrdb vlog watch list
+qrdb vlog watch delete --origin log.example.com/2026
+```
+
+`create` and `list` print a `Cosigner:` line for each key the node made. Give
+that line to the log's operator, who adds a `party=` and passes it to
+`vlog create --cosigner`. The log then asks the node with
+`POST /vlog/add-checkpoint`, the C2SP witness protocol:
+
+```bash
+curl -H "Authorization: Bearer $TOKEN" --data-binary @request https://node.example.com:63002/vlog/add-checkpoint
+```
+
+The caller needs `vlog:cosign` in the tenant that watches the log. The answer is
+the node's signature lines. When the request starts from another size than the
+last one the node cosigned, the answer is 409 with that size; ask again with a
+proof from it. The node never cosigns a checkpoint that does not extend the last
+one: 422 means the log shows a history that differs from the one the node
+cosigned, or that the proof is wrong. Deleting a watch removes its keys and the
+record of the last checkpoint, so a watch created again has new keys and starts
+from nothing. [api.md](api.md), "Verifiable logs", lists every answer.
+
 **Expire old entry bodies.** On a log created with `--allow-expire-bodies`,
 `qrdb vlog expire --log releases --cutoff 1000` drops the bodies of the
 entries before index 1000. Their hashes stay, so every head and proof is still

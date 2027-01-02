@@ -71,6 +71,8 @@ func (s *qrdbServiceServer) VlogCreate(ctx context.Context, req *pb.VlogCreateRe
 		VerifierKeys:      req.GetVerifierKeys(),
 		AllowExpireBodies: req.GetAllowExpireBodies(),
 		SigningKeyType:    keyType,
+		Cosigners:         vlogCosignersFromProto(req.GetCosigners()),
+		CosignThreshold:   int(req.GetCosignThreshold()),
 	})
 	if err != nil {
 		return nil, mapServiceError(err)
@@ -80,6 +82,30 @@ func (s *qrdbServiceServer) VlogCreate(ctx context.Context, req *pb.VlogCreateRe
 		out.Key = vlogHeadKeyToProto(*resp.Key)
 	}
 	return out, nil
+}
+
+// vlogCosignersFromProto converts the cosigner keys of a create request; the
+// service refuses one it does not accept.
+func vlogCosignersFromProto(in []*pb.VlogCosignerKey) []vlog.CosignerKey {
+	var out []vlog.CosignerKey
+	for _, k := range in {
+		out = append(out, vlog.CosignerKey{
+			Name:      k.GetName(),
+			Type:      vlog.SignatureType(k.GetType()),
+			Party:     k.GetParty(),
+			PublicKey: k.GetPublicKey(),
+		})
+	}
+	return out
+}
+
+// vlogCosignReportToProto converts a cosignature report to its wire form.
+func vlogCosignReportToProto(r vlog.CosignReport) *pb.VlogCosignReport {
+	out := &pb.VlogCosignReport{Size: r.Size, Root: r.Root, Threshold: int64(r.Threshold), Cosigned: r.Cosigned}
+	for _, c := range r.Cosignatures {
+		out.Cosignatures = append(out.Cosignatures, &pb.VlogCosignature{Cosigner: c.Cosigner, Timestamp: c.Timestamp})
+	}
+	return out
 }
 
 // vlogHeadKeyToProto converts a vlog.HeadKey to its wire form.
@@ -181,18 +207,22 @@ func (s *qrdbServiceServer) VlogHead(ctx context.Context, req *pb.VlogHeadReques
 	if err != nil {
 		return nil, mapServiceError(err)
 	}
-	resp, err := logSvc.Head(ctx, &service.HeadRequest{LogRef: vlogRef(ctx, req.GetLog())})
+	resp, err := logSvc.Head(ctx, &service.HeadRequest{LogRef: vlogRef(ctx, req.GetLog()), Cosigned: req.GetCosigned()})
 	if err != nil {
 		return nil, mapServiceError(err)
 	}
 	h := resp.Head
-	return &pb.VlogHeadResponse{
+	out := &pb.VlogHeadResponse{
 		Size:           h.Size,
 		Root:           h.Root,
 		BodiesFrom:     h.BodiesFrom,
 		Checkpoint:     h.Checkpoint,
 		CheckpointSize: h.CheckpointSize,
-	}, nil
+	}
+	if resp.Report != nil {
+		out.Report = vlogCosignReportToProto(*resp.Report)
+	}
+	return out, nil
 }
 
 // VlogSignHead signs a verifiable log's current head.
@@ -220,6 +250,92 @@ func (s *qrdbServiceServer) VlogSignHead(ctx context.Context, req *pb.VlogSignHe
 		},
 		Checkpoint: resp.Checkpoint,
 	}, nil
+}
+
+// VlogAddCosignatures stores the signature lines of a verifiable log's
+// configured cosigners with the checkpoint they cover.
+func (s *qrdbServiceServer) VlogAddCosignatures(ctx context.Context, req *pb.VlogAddCosignaturesRequest) (*pb.VlogAddCosignaturesResponse, error) {
+	logSvc, err := s.logService()
+	if err != nil {
+		return nil, mapServiceError(err)
+	}
+	resp, err := logSvc.AddCosignatures(ctx, &service.AddCosignaturesRequest{
+		LogRef:     vlogRef(ctx, req.GetLog()),
+		Checkpoint: req.GetCheckpoint(),
+	})
+	if err != nil {
+		return nil, mapServiceError(err)
+	}
+	return &pb.VlogAddCosignaturesResponse{Checkpoint: resp.Checkpoint, Report: vlogCosignReportToProto(resp.Report)}, nil
+}
+
+// VlogWatchCreate starts a watch of another log and makes its cosigner keys.
+func (s *qrdbServiceServer) VlogWatchCreate(ctx context.Context, req *pb.VlogWatchCreateRequest) (*pb.VlogWatchCreateResponse, error) {
+	logSvc, err := s.logService()
+	if err != nil {
+		return nil, mapServiceError(err)
+	}
+	in := vlog.Watch{Origin: req.GetOrigin(), LogKeyName: req.GetLogKeyName(), LogKeys: req.GetLogKeys()}
+	for _, c := range req.GetCosigners() {
+		in.Cosigners = append(in.Cosigners, vlog.WatchCosigner{Name: c.GetName(), Type: vlog.SignatureType(c.GetType())})
+	}
+	w, err := logSvc.CreateWatch(ctx, &service.CreateWatchRequest{Watch: in})
+	if err != nil {
+		return nil, mapServiceError(err)
+	}
+	return &pb.VlogWatchCreateResponse{Watch: vlogWatchToProto(*w)}, nil
+}
+
+// VlogWatchList lists the caller's tenant's watches.
+func (s *qrdbServiceServer) VlogWatchList(ctx context.Context, req *pb.VlogWatchListRequest) (*pb.VlogWatchListResponse, error) {
+	logSvc, err := s.logService()
+	if err != nil {
+		return nil, mapServiceError(err)
+	}
+	watches, err := logSvc.ListWatches(ctx, &service.ListWatchesRequest{})
+	if err != nil {
+		return nil, mapServiceError(err)
+	}
+	out := &pb.VlogWatchListResponse{Watches: make([]*pb.VlogWatch, len(watches))}
+	for i, w := range watches {
+		out.Watches[i] = vlogWatchToProto(w)
+	}
+	return out, nil
+}
+
+// VlogWatchDelete ends a watch.
+func (s *qrdbServiceServer) VlogWatchDelete(ctx context.Context, req *pb.VlogWatchDeleteRequest) (*pb.VlogWatchDeleteResponse, error) {
+	logSvc, err := s.logService()
+	if err != nil {
+		return nil, mapServiceError(err)
+	}
+	err = logSvc.DeleteWatch(ctx, &service.DeleteWatchRequest{Origin: req.GetOrigin()})
+	if err != nil {
+		return nil, mapServiceError(err)
+	}
+	return &pb.VlogWatchDeleteResponse{}, nil
+}
+
+// VlogCosign cosigns a checkpoint of a watched log.
+func (s *qrdbServiceServer) VlogCosign(ctx context.Context, req *pb.VlogCosignRequest) (*pb.VlogCosignResponse, error) {
+	logSvc, err := s.logService()
+	if err != nil {
+		return nil, mapServiceError(err)
+	}
+	resp, err := logSvc.Cosign(ctx, &service.CosignRequest{Checkpoint: req.GetCheckpoint(), OldSize: req.GetOldSize(), Consistency: req.GetConsistency()})
+	if err != nil {
+		return nil, mapServiceError(err)
+	}
+	return &pb.VlogCosignResponse{Signatures: resp.Signatures}, nil
+}
+
+// vlogWatchToProto converts a watch to its wire form.
+func vlogWatchToProto(w vlog.Watch) *pb.VlogWatch {
+	out := &pb.VlogWatch{Origin: w.Origin, LogKeyName: w.LogKeyName, LogKeys: w.LogKeys, Signed: w.Signed, Size: w.Size, Root: w.Root}
+	for _, c := range w.Cosigners {
+		out.Cosigners = append(out.Cosigners, &pb.VlogWatchCosigner{Name: c.Name, Type: string(c.Type), PublicKey: c.PublicKey})
+	}
+	return out
 }
 
 // VlogExpireBodies drops the entry bodies below a cutoff.

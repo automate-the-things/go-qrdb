@@ -107,11 +107,31 @@ func restJSONVerbs(rt *Transport) map[string]jsonVerb {
 			return r != nil, err
 		}},
 		"VlogHead": {http.MethodGet, "/vlog/head", func() (bool, error) {
-			r, err := rt.VlogHead(ctx, &vlogwire.LogRequest{Log: "audit"})
+			r, err := rt.VlogHead(ctx, &vlogwire.HeadRequest{Log: "audit", Cosigned: true})
 			return r != nil, err
 		}},
 		"VlogSignHead": {http.MethodPost, "/vlog/head/sign", func() (bool, error) {
 			r, err := rt.VlogSignHead(ctx, &vlogwire.LogRequest{Log: "audit"})
+			return r != nil, err
+		}},
+		"VlogWatchCreate": {http.MethodPost, "/vlog/watch", func() (bool, error) {
+			r, err := rt.VlogWatchCreate(ctx, &vlogwire.WatchCreateRequest{})
+			return r != nil, err
+		}},
+		"VlogWatchList": {http.MethodGet, "/vlog/watches", func() (bool, error) {
+			r, err := rt.VlogWatchList(ctx, &vlogwire.WatchListRequest{})
+			return r != nil, err
+		}},
+		"VlogWatchDelete": {http.MethodPost, "/vlog/watch/delete", func() (bool, error) {
+			r, err := rt.VlogWatchDelete(ctx, &vlogwire.WatchDeleteRequest{})
+			return r != nil, err
+		}},
+		"VlogCosign": {http.MethodPost, "/vlog/cosign", func() (bool, error) {
+			r, err := rt.VlogCosign(ctx, &vlogwire.CosignRequest{})
+			return r != nil, err
+		}},
+		"VlogAddCosignatures": {http.MethodPost, "/vlog/cosignatures", func() (bool, error) {
+			r, err := rt.VlogAddCosignatures(ctx, &vlogwire.AddCosignaturesRequest{})
 			return r != nil, err
 		}},
 		"VlogRotateKey": {http.MethodPost, "/vlog/key/rotate", func() (bool, error) {
@@ -153,6 +173,9 @@ func TestRESTJSONVerbs_RouteAndDecode(t *testing.T) {
 		}
 		if name == "VlogGet" && last.query != "from=2&limit=5&log=audit" {
 			t.Errorf("VlogGet query = %q, want from=2&limit=5&log=audit", last.query)
+		}
+		if name == "VlogHead" && last.query != "cosigned=true&log=audit" {
+			t.Errorf("VlogHead query = %q, want cosigned=true&log=audit", last.query)
 		}
 	}
 	if rt.PermissionClient() == nil {
@@ -214,6 +237,11 @@ func TestRESTVlog_RefusesANilRequest(t *testing.T) {
 		"VlogProveConsistency": func() error { _, err := rt.VlogProveConsistency(ctx, nil); return err },
 		"VlogHead":             func() error { _, err := rt.VlogHead(ctx, nil); return err },
 		"VlogSignHead":         func() error { _, err := rt.VlogSignHead(ctx, nil); return err },
+		"VlogAddCosignatures":  func() error { _, err := rt.VlogAddCosignatures(ctx, nil); return err },
+		"VlogWatchCreate":      func() error { _, err := rt.VlogWatchCreate(ctx, nil); return err },
+		"VlogWatchList":        func() error { _, err := rt.VlogWatchList(ctx, nil); return err },
+		"VlogWatchDelete":      func() error { _, err := rt.VlogWatchDelete(ctx, nil); return err },
+		"VlogCosign":           func() error { _, err := rt.VlogCosign(ctx, nil); return err },
 		"VlogRotateKey":        func() error { _, err := rt.VlogRotateKey(ctx, nil); return err },
 		"VlogExpireBodies":     func() error { _, err := rt.VlogExpireBodies(ctx, nil); return err },
 	}

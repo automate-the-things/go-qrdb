@@ -427,6 +427,25 @@ type Cosigner struct {
 // cosigned nothing yet: the first checkpoint it signs needs no consistency
 // proof.
 func NewCosigner(name string, key crypto.Signer, log Descriptor, logKeyName string) (*Cosigner, error) {
+	c, err := newCosignerKey(name, key)
+	if err != nil {
+		return nil, err
+	}
+	if !ValidKeyName(logKeyName) {
+		return nil, &InvalidCosignerError{Reason: "invalid log key name " + strconv.Quote(logKeyName)}
+	}
+	if log.Origin == "" || len(log.Keys) == 0 {
+		return nil, &InvalidCosignerError{Reason: "the log has no origin or no key"}
+	}
+	if !validCosignerName(log.Origin) {
+		return nil, &InvalidCosignerError{Reason: "log origin " + strconv.Quote(log.Origin) + " is not a C2SP name: non-empty UTF-8 of at most 255 bytes, without space, '+' or control character"}
+	}
+	c.log, c.logKeyName = log, logKeyName
+	return c, nil
+}
+
+// newCosignerKey returns a cosigner with its name and key and no log.
+func newCosignerKey(name string, key crypto.Signer) (*Cosigner, error) {
 	if !validCosignerName(name) {
 		return nil, &InvalidCosignerError{Reason: "invalid cosigner name " + strconv.Quote(name)}
 	}
@@ -447,24 +466,13 @@ func NewCosigner(name string, key crypto.Signer, log Descriptor, logKeyName stri
 	if err != nil {
 		return nil, err
 	}
-	if !ValidKeyName(logKeyName) {
-		return nil, &InvalidCosignerError{Reason: "invalid log key name " + strconv.Quote(logKeyName)}
-	}
-	if log.Origin == "" || len(log.Keys) == 0 {
-		return nil, &InvalidCosignerError{Reason: "the log has no origin or no key"}
-	}
-	if !validCosignerName(log.Origin) {
-		return nil, &InvalidCosignerError{Reason: "log origin " + strconv.Quote(log.Origin) + " is not a C2SP name: non-empty UTF-8 of at most 255 bytes, without space, '+' or control character"}
-	}
 	alg := cosignAlgorithms[t]
 	return &Cosigner{
-		name:       name,
-		key:        key,
-		alg:        alg,
-		publicKey:  pub,
-		keyHash:    cosignatureKeyID(name, alg.typeByte, pub),
-		log:        log,
-		logKeyName: logKeyName,
+		name:      name,
+		key:       key,
+		alg:       alg,
+		publicKey: pub,
+		keyHash:   cosignatureKeyID(name, alg.typeByte, pub),
 	}, nil
 }
 
@@ -535,13 +543,9 @@ func (c *Cosigner) Sign(note []byte, consistency [][]byte, now time.Time) ([]byt
 			return nil, &CosignatureError{Cosigner: c.name, Reason: "the note already carries its cosignature"}
 		}
 	}
-	unix := now.Unix()
-	if unix < 0 {
-		return nil, &CosignatureError{Cosigner: c.name, Reason: "time " + now.UTC().Format(time.RFC3339) + " is before the Epoch"}
-	}
-	timestamp := uint64(unix)
-	if timestamp == 0 && !c.alg.zeroTimestamp {
-		return nil, &CosignatureError{Cosigner: c.name, Reason: "time is the Epoch, which marks a subtree cosignature"}
+	timestamp, err := c.timestamp(now)
+	if err != nil {
+		return nil, err
 	}
 
 	c.mu.Lock()
@@ -555,6 +559,44 @@ func (c *Cosigner) Sign(note []byte, consistency [][]byte, now time.Time) ([]byt
 		}
 	}
 
+	line, err := c.line(cp, timestamp)
+	if err != nil {
+		return nil, err
+	}
+	out := append(bytes.Clone(note), line...)
+	if _, err := ParseCheckpoint(out); err != nil {
+		// The note already carries the most signature lines a checkpoint
+		// may.
+		return nil, err
+	}
+	c.signed, c.lastSize, c.lastRoot = true, cp.Size, bytes.Clone(cp.Root)
+	return out, nil
+}
+
+// timestamp returns now as a cosignature carries it.
+func (c *Cosigner) timestamp(now time.Time) (uint64, error) {
+	unix := now.Unix()
+	if unix < 0 {
+		return 0, &CosignatureError{Cosigner: c.name, Reason: "time " + now.UTC().Format(time.RFC3339) + " is before the Epoch"}
+	}
+	if unix == 0 && !c.alg.zeroTimestamp {
+		return 0, &CosignatureError{Cosigner: c.name, Reason: "time is the Epoch, which marks a subtree cosignature"}
+	}
+	return uint64(unix), nil
+}
+
+// cosign returns c's signature line over cp at now. The caller has checked
+// that cp extends the last checkpoint and has recorded it.
+func (c *Cosigner) cosign(cp *Checkpoint, now time.Time) ([]byte, error) {
+	timestamp, err := c.timestamp(now)
+	if err != nil {
+		return nil, err
+	}
+	return c.line(cp, timestamp)
+}
+
+// line signs cp at timestamp and returns the signature line.
+func (c *Cosigner) line(cp *Checkpoint, timestamp uint64) ([]byte, error) {
 	msg := c.alg.message(c.name, timestamp, cp)
 	raw, err := c.key.Sign(rand.Reader, msg, crypto.Hash(0))
 	if err != nil {
@@ -566,18 +608,10 @@ func (c *Cosigner) Sign(note []byte, consistency [][]byte, now time.Time) ([]byt
 	sig := binary.BigEndian.AppendUint32(make([]byte, 0, 4+cosignatureTimestampSize+len(raw)), c.keyHash)
 	sig = binary.BigEndian.AppendUint64(sig, timestamp)
 	sig = append(sig, raw...)
-	out := make([]byte, 0, len(note)+len(noteSignaturePrefix)+len(c.name)+base64.StdEncoding.EncodedLen(len(sig))+2)
-	out = append(out, note...)
-	out = append(out, noteSignaturePrefix...)
-	out = append(out, c.name...)
-	out = append(out, ' ')
-	out = base64.StdEncoding.AppendEncode(out, sig)
-	out = append(out, '\n')
-	if _, err := ParseCheckpoint(out); err != nil {
-		// The note already carries the most signature lines a checkpoint
-		// may.
-		return nil, err
-	}
-	c.signed, c.lastSize, c.lastRoot = true, cp.Size, bytes.Clone(cp.Root)
-	return out, nil
+	line := make([]byte, 0, len(noteSignaturePrefix)+len(c.name)+base64.StdEncoding.EncodedLen(len(sig))+2)
+	line = append(line, noteSignaturePrefix...)
+	line = append(line, c.name...)
+	line = append(line, ' ')
+	line = base64.StdEncoding.AppendEncode(line, sig)
+	return append(line, '\n'), nil
 }
