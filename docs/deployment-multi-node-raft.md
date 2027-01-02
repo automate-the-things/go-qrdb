@@ -464,9 +464,9 @@ each node (more operational burden, higher security).
 
 - [multi-tenancy/architecture.md](multi-tenancy/architecture.md) — Isolation
   modes, quotas, entitlements
-- [bootstrap.md](bootstrap.md) — Barrier protections, startup sequence, first
+- [firstboot/user.md](firstboot/user.md) — Barrier protections, startup sequence, first
   boot
-- [seal/multi-tenant.md](seal/multi-tenant.md) — Barrier lifecycle, key
+- [multi-tenancy/architecture.md](multi-tenancy/architecture.md#per-tenant-barriers) — Barrier lifecycle, key
   management
 - [clustering/user.md](clustering/user.md) — Membership, drain, rebalancing
 - [multi-tenancy/](multi-tenancy/) — Design and implementation details

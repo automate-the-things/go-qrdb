@@ -103,7 +103,7 @@ Isolation holds regardless of the database selected:
 3. **Crypto Isolation** (optional) — A tenant with dedicated isolation (`barrier`, `volume` or `raft`) has its own barrier, whose DEK encrypts that tenant's KV data.
    Vector data is encrypted at rest under the node's seal barrier; its tenant isolation comes from the namespace partitioning in step 2, not a per-tenant vector DEK.
    A dedicated-isolation tenant also chooses how that barrier's key is managed — self-managed (default) or system-managed auto-unseal — see
-   [seal/multi-tenant.md → Tenant barrier key management](seal/multi-tenant.md#tenant-barrier-key-management)
+   [multi-tenancy/architecture.md → Tenant barrier key management](multi-tenancy/architecture.md#tenant-barrier-key-management)
 
 Tenant and namespace names are validated to exclude control bytes (including the
 internal `\x1f` namespace-scoping separator), preventing key-injection attacks.
@@ -183,5 +183,5 @@ not by a request parameter.
 
 - [multi-tenancy/architecture.md](multi-tenancy/architecture.md) — Isolation ladder, quotas, and entitlements
 - [databases/README.md](databases/README.md) — Database management and lifecycle
-- [seal/multi-tenant.md](seal/multi-tenant.md) — Tenant encryption isolation
+- [multi-tenancy/architecture.md](multi-tenancy/architecture.md#per-tenant-barriers) — Tenant encryption isolation
 - [api-server/api.md](api-server/api.md) — REST and gRPC API reference
