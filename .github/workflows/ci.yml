@@ -2992,14 +2992,31 @@ jobs:
           echo "toolchain_id=$id" >> "$GITHUB_OUTPUT"
 
       # compression-level 1: an image tar is mostly compressed layers already.
+      # #2458: a failed or stalled first upload is tried once more, over what it
+      # left; a second failure fails the job.
       - name: Upload the toolchain image
+        id: upload_toolchain
+        continue-on-error: true
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        timeout-minutes: 30       # #2458: as the integration image's upload
         with:
           name: toolchain-image
           path: ${{ runner.temp }}/toolchain-image/image.tar
           retention-days: 1
           compression-level: 1
           if-no-files-found: error
+
+      - name: Upload the toolchain image (retry)
+        if: ${{ steps.upload_toolchain.outcome == 'failure' }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        timeout-minutes: 20       # #2458: with the first attempt's 30, inside the job's 90
+        with:
+          name: toolchain-image
+          path: ${{ runner.temp }}/toolchain-image/image.tar
+          retention-days: 1
+          compression-level: 1
+          if-no-files-found: error
+          overwrite: true
 
       # #1593 (rulings 682/687): on a self-hosted runner with
       # secrets.CI_IMAGE_REGISTRY set, push the image to the LAN CI registry,
