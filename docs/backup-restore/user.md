@@ -83,7 +83,9 @@ qrdb backup verify 3f8e2a1c-7b4d-4e9a-9c61-2d5f0b8a7e43 --output json
 ```
 
 An unverified backup is a backup you have not got. Verification recomputes the
-checksum and compares — the result shows you both values.
+checksum and compares — the result shows you both values. For an encrypted
+backup it also opens the sealed manifest with the backup's key and checks every
+stored artifact against it, so it shows too that the server still holds the key.
 
 **Restore everything, checking first.**
 
