@@ -23,7 +23,7 @@ go-qrdb is dual-licensed:
 | File | Holds |
 |---|---|
 | `Makefile` — `release-alpha` | the release recipe, run by hand: explicit version, lockstep audit, CHANGELOG reconciliation, standalone resolution of each nested module, duplicate-tag check, signed annotated tags, one atomic push, and a probe that asks the remote what it holds when a push reports failure |
-| `.github/workflows/release.yml` | the Release workflow: `push: tags: ["v*"]` and `workflow_dispatch:` (no inputs; a tag ref only), `validate`, the gate jobs (`gate`, `gate-sweeps`, `gate-tags`, the `coverage` legs and `coverage-merge`), `image` (`ghcr.io/${{ github.repository_owner }}/go-qrdb`) and `publish`, no bot secret of any kind |
+| `.github/workflows/release.yml` | the Release workflow: `push: tags: ["v*"]` and `workflow_dispatch:` (no inputs; a tag ref only), `validate`, the gate jobs (`gate`, `gate-sweeps`, `gate-tags`, the `coverage` legs and `coverage-merge`), `reproducible-a`, `reproducible-b` and `reproducible-compare`, `image` (pushes leg a's compared archive to `ghcr.io/${{ github.repository_owner }}/go-qrdb`) and `publish`, no bot secret of any kind |
 | `.github/workflows/release-on-push.yml` | one `-alpha` tag per green push to `main` (#2815): `workflow_run` of CI on `main`, success and push only; creates no tag on a commit a `v*` tag already names; next version from the highest `v*` tag, VERSION the floor; root and lockstep module tags in one atomic push, no force; then `gh workflow run release.yml --ref <tag>`, up to five tries, unless the tag has a release or a Release run under way; a re-run does the same for a tag the workflow pushed itself (#2923) |
 | `scripts/check-tag-lockstep.sh`, `scripts/lockstep-modules.sh`, `lockstep-baseline` | the lockstep audit and the module-set derivation both the publisher and the auditor read |
 | `scripts/check-version-reconciled.sh` | VERSION/CHANGELOG/tag reconciliation, run by `release-alpha`, by the Release Lockstep workflow, and by `validate` above |
@@ -728,15 +728,29 @@ test on arm64 or runs a shipped binary. Three steps close that gap:
   step that executes what ships. A foreign binary cannot run natively, so it
   refuses a `PLATFORM` that is not the host's. `make test-release-smoke` (a
   lint gate) pins it with stub artifacts.
+- Two builds of the image are compared by manifest digest, not by the bytes
+  of their OCI archives. Only the image is published: the Release workflow
+  pushes the compared archive's manifest and blobs with `skopeo copy
+  --preserve-digests`, and the archive itself is a workflow artifact that no
+  release carries. The digest covers the config and every layer; the tar
+  around them has entry times of its own, which two builds do not share.
+  `make repro-compare-image` therefore accepts two archives of one image whose
+  bytes differ. The release archives and binaries, which are published as
+  files, are compared byte for byte (`make repro-compare`).
 - The release's SBOMs come from `scripts/sbom`, run by
   `scripts/release-assets.sh`. `make sbom` writes one for each binary, tarball
   and Go module into `dist/`; `make sbom-image` writes the image's into `bin/`
-  (`IMAGE_SBOM_DIR`), because the Release workflow builds the image in a job
-  of its own, which hands the file to both reproducible builds. CI's two builds
-  have no image: `make sbom-image-standin` writes a file of that name from a
-  server tarball, never for a release. `make release-assets-check` fails when
-  an artifact has no SBOM, when an SBOM is not CycloneDX, or when it names
-  another build's SHA-256.
+  (`IMAGE_SBOM_DIR`), from the image `make docker-build-release` loaded, and
+  fails when the image's CA bundle has no record of its package, version and
+  digest ([architecture.md](architecture.md)). Both
+  reproducible builds of the Release workflow run the two before `make
+  release-assets`. CI's two builds make the assets before the image, so there
+  `make sbom-image-standin` writes a file of that name from a server tarball,
+  never for a release. Before its upload, `make release-image-version` runs
+  `qrdbd version` from the image that will be pushed and fails unless it prints
+  the tag's version, the full commit hash and the commit's time in UTC. `make release-assets-check` fails when an artifact has
+  no SBOM, when an SBOM is not CycloneDX, or when it names another build's
+  SHA-256.
   `test/buildgates/release_assets_test.go` pins those refusals, and that a new
   `go.mod` gets an SBOM. They are not signed yet.
 

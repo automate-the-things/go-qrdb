@@ -55,6 +55,9 @@ sdk/typescript/dist/
 sdk/typescript/test-results/
 cmd/qrdbd/webui_dist/
 
+# The release image's archive (make docker-build-release).
+dist-image/
+
 # Agent and editor scratch.
 .serena
 .claude

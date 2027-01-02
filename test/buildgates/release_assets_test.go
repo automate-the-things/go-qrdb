@@ -26,6 +26,7 @@ import (
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -472,6 +473,7 @@ func TestTheReleaseRecipesPassEveryArgument(t *testing.T) {
 		"release-server-tarballs": {"server", "out", version, epoch, "linux/amd64", "linux/arm64"},
 		"sbom":                    {"sbom", "out", version, epoch, "images", "linux/amd64", "linux/arm64"},
 		"sbom-image":              {"image-sbom", "images", version, epoch, "qrdbd:" + version},
+		"release-image-version":   {"image-version", version, "qrdbd:" + version},
 	} {
 		t.Run(target, func(t *testing.T) {
 			cmd := exec.Command("make", "-s", "--no-print-directory", target,
@@ -493,6 +495,322 @@ func TestTheReleaseRecipesPassEveryArgument(t *testing.T) {
 				t.Fatalf("make %s runs release-assets.sh with %q, want %q", target, got, want)
 			}
 		})
+	}
+}
+
+// TestTheReleaseImagePrintsItsStamps: the image published has to name the
+// release's version, the full commit and the commit's time in UTC, as
+// `qrdbd version` prints them.
+func TestTheReleaseImagePrintsItsStamps(t *testing.T) {
+	const (
+		commit = "0123456789abcdef0123456789abcdef01234567"
+		good   = "QuicRaft DB v1.2.3-alpha\n  commit: " + commit + "\n  built:  2023-11-14T22:13:20Z"
+	)
+	dir := t.TempDir()
+	for name, body := range map[string]string{
+		"docker": "#!/bin/sh\n[ \"$*\" = 'run --rm --network none qrdbd:1.2.3-alpha version' ] || exit 2\n" +
+			"[ -n \"$IMAGE_PRINTS\" ] || exit 1\nprintf '%s\\n' \"$IMAGE_PRINTS\"\n",
+		"git": "#!/bin/sh\ncase \"$TZ $*\" in\n*' rev-parse HEAD') echo \"$CHECKOUT_COMMIT\" ;;\n" +
+			"UTC0' log -1 '*\" $CHECKOUT_COMMIT\") echo 2023-11-14T22:13:20Z ;;\n*) exit 2 ;;\nesac\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for name, tc := range map[string]struct {
+		prints, commit string
+		ok             bool
+	}{
+		"its own stamps":         {good, commit, true},
+		"another version":        {strings.Replace(good, "1.2.3-alpha", "1.2.4-alpha", 1), commit, false},
+		"a short commit":         {strings.Replace(good, commit, commit[:12], 1), commit, false},
+		"no commit":              {strings.Replace(good, commit, "unknown", 1), commit, false},
+		"another time":           {strings.Replace(good, "22:13:20Z", "22:13:21Z", 1), commit, false},
+		"no time":                {strings.Replace(good, "2023-11-14T22:13:20Z", "unknown", 1), commit, false},
+		"a local time":           {strings.Replace(good, "22:13:20Z", "23:13:20+01:00", 1), commit, false},
+		"no output":              {"", commit, false},
+		"the checkout is no git": {strings.Replace(good, commit, "unknown", 1), "unknown", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("IMAGE_PRINTS", tc.prints)
+			t.Setenv("CHECKOUT_COMMIT", tc.commit)
+			if _, errOut, ok := releaseAssets(t, "image-version", "1.2.3-alpha", "qrdbd:1.2.3-alpha"); ok != tc.ok {
+				t.Errorf("image-version passes: %v, want %v\n%s", ok, tc.ok, errOut)
+			}
+		})
+	}
+}
+
+// TestTheReleaseImageRecordsItsCABundle runs the Dockerfile's step that
+// records the CA bundle's package, with a dpkg-query that knows it. The image
+// holds the bundle, that record and the package's copyright file.
+func TestTheReleaseImageRecordsItsCABundle(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join(repoRoot(t), "Dockerfile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	instructions := dockerInstructions(string(src))
+	for _, want := range []string{
+		"/etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt",
+		"/build/ca-certificates.record /var/lib/dpkg/status.d/ca-certificates",
+		"/usr/share/doc/ca-certificates/copyright /usr/share/doc/ca-certificates/copyright",
+	} {
+		if !slices.Contains(instructions, "COPY --from=builder --chmod=0644 "+want) {
+			t.Errorf("the image does not copy %s from the builder", want)
+		}
+	}
+
+	i := slices.IndexFunc(instructions, func(s string) bool {
+		return strings.HasPrefix(s, "RUN ") && strings.Contains(s, "/build/ca-certificates.record")
+	})
+	if i < 0 {
+		t.Fatal("the builder writes no /build/ca-certificates.record")
+	}
+	dir := t.TempDir()
+	bundle, record := filepath.Join(dir, "bundle"), filepath.Join(dir, "record")
+	for name, body := range map[string]string{
+		bundle: "roots",
+		filepath.Join(dir, "dpkg-query"): "#!/bin/sh\n[ \"$1 $2 $4\" = '-W -f ca-certificates' ] || exit 1\n" +
+			"printf '%b' \"$3\" | sed -e 's/${Package}/ca-certificates/' -e 's/${Architecture}/all/' -e 's/${Version}/20230311/'\n",
+	} {
+		if err := os.WriteFile(name, []byte(body), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	step := strings.NewReplacer("/build/ca-certificates.record", record, "/etc/ssl/certs/ca-certificates.crt", bundle).
+		Replace(strings.TrimPrefix(instructions[i], "RUN "))
+	cmd := exec.Command("sh", "-c", step)
+	cmd.Env = append(os.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("the step fails: %v\n%s", err, out)
+	}
+	got, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf("Package: ca-certificates\nArchitecture: all\nVersion: 20230311\nBundle-SHA256: %x\n", sha256.Sum256([]byte("roots")))
+	if string(got) != want {
+		t.Errorf("the record is %q, want %q", got, want)
+	}
+}
+
+// releaseImageBuild runs make docker-build-release against a docker that knows
+// the named builders by what `docker buildx inspect` prints of them. It returns
+// each docker command, make's output and make's error.
+func releaseImageBuild(t *testing.T, builders map[string]string, env []string, args ...string) ([]string, string, error) {
+	t.Helper()
+	dir := t.TempDir()
+	log := filepath.Join(dir, "log")
+	stub := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$DOCKER_STUB_DIR/log\"\n" +
+		"[ \"$1 $2\" != 'buildx inspect' ] || cat \"$DOCKER_STUB_DIR/builder-$3\"\n"
+	files := map[string]string{"docker": stub, "log": ""}
+	for name, inspect := range builders {
+		files["builder-"+name] = inspect
+	}
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.Command("make", append([]string{"-s", "--no-print-directory", "docker-build-release",
+		"BUILD_VERSION=1.2.3-alpha", "RELEASE_IMAGE_DIR=" + filepath.Join(dir, "images")}, args...)...)
+	cmd.Dir = repoRoot(t)
+	cmd.Env = append(os.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"DOCKER_STUB_DIR="+dir, "SOURCE_DATE_EPOCH=1700000000", "BUILDX_BUILDER=", "GIT_CONFIG_COUNT=1",
+		"GIT_CONFIG_KEY_0=url.https://user:stub@forge.invalid/.insteadOf", "GIT_CONFIG_VALUE_0=https://forge.invalid/")
+	cmd.Env = append(cmd.Env, env...)
+	out, runErr := cmd.CombinedOutput()
+	raw, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Split(strings.TrimSpace(string(raw)), "\n"), string(out), runErr
+}
+
+// TestTheReleaseImageBuildsOnThePinnedBuildKit: the BuildKit version decides
+// the layers' bytes, so the image builds on a builder that runs the pinned one,
+// whatever builder the job is given.
+func TestTheReleaseImageBuildsOnThePinnedBuildKit(t *testing.T) {
+	mk, err := os.ReadFile(filepath.Join(repoRoot(t), "Makefile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pin := regexp.MustCompile(`(?m)^RELEASE_BUILDKIT\s*:=\s*(moby/buildkit:v[0-9.]+@sha256:[0-9a-f]{64})$`).FindSubmatch(mk)
+	if pin == nil {
+		t.Fatal("the Makefile pins no BuildKit image by digest as RELEASE_BUILDKIT")
+	}
+	image := string(pin[1])
+	inspect := func(image, more string) string {
+		return "Name:          b\nDriver:        docker-container\n\nNodes:\nDriver Options:        " + more + `image="` + image + "\"\n"
+	}
+	create := "buildx create --name own --driver docker-container --driver-opt image=" + image
+	for name, tc := range map[string]struct {
+		builders map[string]string
+		env      []string
+		create   string // the command that creates the builder, if one does
+		refused  bool
+	}{
+		"no builder yet": {create: create},
+		"a builder is given": {
+			builders: map[string]string{"given": inspect("moby/buildkit:buildx-stable-1", "")},
+			env:      []string{"BUILDX_BUILDER=given"},
+			create:   create,
+		},
+		"a builder is given under a cgroup": {
+			builders: map[string]string{"given": inspect("moby/buildkit:buildx-stable-1", `cgroup-parent="ci.slice" `)},
+			env:      []string{"BUILDX_BUILDER=given"},
+			create:   create + " --driver-opt cgroup-parent=ci.slice",
+		},
+		"the builder given does not exist":  {env: []string{"BUILDX_BUILDER=given"}, refused: true},
+		"the builder runs the pinned one":   {builders: map[string]string{"own": inspect(image, "")}},
+		"the builder runs another BuildKit": {builders: map[string]string{"own": inspect("moby/buildkit:v0.35.1", "")}, refused: true},
+		"the builder names no BuildKit":     {builders: map[string]string{"own": "Name: own\nDriver: docker\n"}, refused: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ran, out, err := releaseImageBuild(t, tc.builders, tc.env, "RELEASE_BUILDER=own")
+			var created, built []string
+			for _, c := range ran {
+				switch {
+				case strings.HasPrefix(c, "buildx create "):
+					created = append(created, c)
+				case strings.HasPrefix(c, "buildx build "):
+					built = append(built, c)
+				}
+			}
+			if tc.refused {
+				if err == nil || len(created)+len(built) != 0 {
+					t.Fatalf("make docker-build-release: %v, after %q; want it refused before a build\n%s", err, ran, out)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("make docker-build-release: %v\n%s", err, out)
+			}
+			if got := strings.Join(created, "\n"); got != tc.create {
+				t.Errorf("the builder is created with %q, want %q", got, tc.create)
+			}
+			if len(built) != 1 || !strings.HasPrefix(built[0], "buildx build --builder own ") {
+				t.Errorf("the image is built with %q, want one build on the builder own", built)
+			}
+		})
+	}
+}
+
+// TestTheReleaseImageIsLoadedOnRequest: every build writes the archive, and
+// RELEASE_IMAGE_LOAD=0 leaves the daemon without the image.
+func TestTheReleaseImageIsLoadedOnRequest(t *testing.T) {
+	for name, tc := range map[string]struct {
+		args []string
+		load int
+	}{
+		"by default":       {nil, 1},
+		"the archive only": {[]string{"RELEASE_IMAGE_LOAD=0"}, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ran, out, err := releaseImageBuild(t, nil, nil, tc.args...)
+			if err != nil {
+				t.Fatalf("make docker-build-release: %v\n%s", err, out)
+			}
+			build := ran[len(ran)-1]
+			if n := strings.Count(build, "--output type=docker,rewrite-timestamp=true "); n != tc.load {
+				t.Errorf("the build loads the image %d times, want %d: %s", n, tc.load, build)
+			}
+			if n := strings.Count(build, "/images/qrdbd-image-1.2.3-alpha.oci.tar,rewrite-timestamp=true "); n != 1 {
+				t.Errorf("the build writes the archive %d times, want once: %s", n, build)
+			}
+			if n := strings.Count(build, "--output "); n != tc.load+1 {
+				t.Errorf("the build has %d outputs, want %d: %s", n, tc.load+1, build)
+			}
+		})
+	}
+}
+
+// imageLegDefects says where ci.yml's two builds of the release image do not
+// stand apart: each builds on a builder no other job or run names, removes it
+// whatever became of the build, and leaves no image in the runner's daemon. The
+// archive's history and config are checked before the archive is uploaded.
+func imageLegDefects(body []byte) []string {
+	type workflow struct {
+		Jobs map[string]struct {
+			Env   map[string]string `yaml:"env"`
+			Steps []legStep         `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	var wf workflow
+	if err := gocodecyaml.New[workflow]().Unmarshal(body, &wf); err != nil {
+		return []string{"ci.yml: " + err.Error()}
+	}
+	var defects []string
+	for _, leg := range []string{"a", "b"} {
+		job := wf.Jobs["reproducible-"+leg]
+		if want := "qrdb-release-${{ github.run_id }}-${{ github.run_attempt }}-" + leg; job.Env["RELEASE_BUILDER"] != want {
+			defects = append(defects, "leg "+leg+" builds on the builder "+job.Env["RELEASE_BUILDER"]+", want "+want)
+		}
+		build, check, upload, remove := -1, -1, -1, -1
+		for i, s := range job.Steps {
+			if strings.Contains(s.Run, "make docker-build-release") {
+				build = i
+				if !strings.Contains(s.Run, "make docker-build-release RELEASE_IMAGE_LOAD=0 ") {
+					defects = append(defects, "leg "+leg+" loads the image into the daemon")
+				}
+			}
+			if s.Run == `scripts/ci-image-history.sh "oci-archive:dist-image/qrdbd-image-$(cat VERSION).oci.tar"` && s.If == "" {
+				check = i
+			}
+			if upload < 0 && strings.HasPrefix(s.Uses, "actions/upload-artifact@") {
+				upload = i
+			}
+			if s.Run == "make release-builder-rm" && s.If == "${{ always() }}" {
+				remove = i
+			}
+			if s.Env["RELEASE_BUILDER"] != "" || strings.Contains(s.Run, "RELEASE_BUILDER") {
+				defects = append(defects, "leg "+leg+"'s step "+s.Name+" names another builder")
+			}
+		}
+		if build < 0 || check < build || upload < check {
+			defects = append(defects, "leg "+leg+" uploads the archive before its history and config are checked")
+		}
+		if build < 0 || remove < build {
+			defects = append(defects, "leg "+leg+" has no step after the image build that always removes its builder")
+		}
+	}
+	return defects
+}
+
+func TestCIsImageLegsStandApart(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(repoRoot(t), ".github", "workflows", "ci.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if defects := imageLegDefects(raw); len(defects) != 0 {
+		t.Fatalf("ci.yml: %q", defects)
+	}
+	const (
+		name   = "      RELEASE_BUILDER: qrdb-release-${{ github.run_id }}-${{ github.run_attempt }}-"
+		remove = "        if: ${{ always() }}\n        run: make release-builder-rm\n"
+		build  = "          make docker-build-release RELEASE_IMAGE_LOAD=0 MODULE_ENV_FILE="
+	)
+	check := `        run: scripts/ci-image-history.sh "oci-archive:dist-image/qrdbd-image-$(cat VERSION).oci.tar"` + "\n"
+	for what, edit := range map[string][2]string{
+		"an archive never checked":       {check, "        run: 'true'\n"},
+		"another archive checked":        {check, strings.Replace(check, "$(cat VERSION)", "x", 1)},
+		"a check that may be skipped":    {check, "        if: ${{ github.event_name == 'push' }}\n" + check},
+		"an archive uploaded unchecked":  {"      # #2061: no cache address in the image's history or config.\n", "      - uses: actions/upload-artifact@v6\n"},
+		"leg a on the shared builder":    {name + "a\n", ""},
+		"leg b on leg a's builder":       {name + "b\n", name + "a\n"},
+		"one builder for every run":      {name + "b\n", "      RELEASE_BUILDER: qrdb-release-b\n"},
+		"another builder for the build":  {build, "          make docker-build-release RELEASE_IMAGE_LOAD=0 RELEASE_BUILDER=x MODULE_ENV_FILE="},
+		"the image in the daemon":        {build, "          make docker-build-release MODULE_ENV_FILE="},
+		"a builder kept after a failure": {remove, "        run: make release-builder-rm\n"},
+		"a builder never removed":        {remove, "        if: ${{ always() }}\n        run: 'true'\n"},
+	} {
+		if !strings.Contains(string(raw), edit[0]) {
+			t.Fatalf("%s: ci.yml no longer contains %q; update this test", what, edit[0])
+		}
+		if len(imageLegDefects([]byte(strings.Replace(string(raw), edit[0], edit[1], 1)))) == 0 {
+			t.Errorf("%s: no defect reported", what)
+		}
 	}
 }
 
@@ -521,38 +839,137 @@ func TestEveryModuleHasAReleaseSBOM(t *testing.T) {
 	}
 }
 
-// TestTheReleaseWorkflowWritesTheImageSBOMWhereTheImageIsBuilt: the image
-// exists only in the image job, so its SBOM is written there, before the push,
-// and handed to both reproducible builds before they build the assets, each
-// into the bin/ of its own checkout.
-func TestTheReleaseWorkflowWritesTheImageSBOMWhereTheImageIsBuilt(t *testing.T) {
-	wf := parseReleaseWorkflow(t)
-	inOrder := func(job string, wants ...string) {
-		at := 0
-		for _, s := range wf.Jobs[job].Steps {
-			if at < len(wants) && strings.Contains(s.Uses+"\n"+s.Run, wants[at]) {
-				at++
+// imageCommands matches each command of a reproducible build that makes the
+// image, names another as qrdbd, or reads the image into an SBOM or the SBOM
+// into the assets, with its version argument.
+var imageCommands = regexp.MustCompile(`(?:make (?:docker-build|sbom|release-assets)|docker (?:image |buildx )?(?:build|tag|load|import|pull|commit)|skopeo copy)\b[\w-]*(?: BUILD_VERSION="[^"]*")?`)
+
+// imageSBOMDefects says where release.yml could publish the SBOM of another
+// image than the one it pushes. Each reproducible build makes the image once
+// at the tag's version, which writes dist-image/ and loads the image, reads
+// the SBOM from it, and only then builds the assets that carry the SBOM; it
+// uploads that dist-image/ and takes no file from another job. The image
+// pushed and the assets published are then those of one build.
+func imageSBOMDefects(wf releaseWorkflow) []string {
+	var defects []string
+	const tag = `"${GITHUB_REF_NAME#v}"`
+	for _, leg := range []struct{ job, version, image string }{
+		{"reproducible-a", tag, "dist-image"},
+		{"reproducible-b", `"$REF"`, "repro-b/go-qrdb/dist-image"},
+	} {
+		job := wf.Jobs[leg.job]
+		runs := concatRuns(job.Steps)
+		want := []string{
+			"make docker-build-release BUILD_VERSION=" + leg.version,
+			"make sbom-image BUILD_VERSION=" + leg.version,
+			"make release-assets BUILD_VERSION=" + leg.version,
+		}
+		if got := imageCommands.FindAllString(runs, -1); !slices.Equal(got, want) {
+			defects = append(defects, fmt.Sprintf("%s runs %q, want %q: the SBOM is of the one image the job builds", leg.job, got, want))
+		}
+		if leg.version != tag && !strings.Contains(runs, "REF="+tag) {
+			defects = append(defects, leg.job+" does not build at the tag's version")
+		}
+		for _, dir := range []string{"IMAGE_SBOM_DIR", "RELEASE_IMAGE_DIR", "RELEASE_IMAGE_ARCHIVE"} {
+			if strings.Contains(runs, dir) || job.Env[dir] != "" {
+				defects = append(defects, leg.job+" sets "+dir+"; the image and its SBOM stay where the Makefile puts them")
 			}
 		}
-		if at < len(wants) {
-			t.Errorf("job %s has no step with %q after %q", job, wants[at], wants[:at])
+		if slices.Contains(job.Needs, "image") {
+			defects = append(defects, leg.job+" needs the image job, which pushes what this job builds")
+		}
+		uploaded, built := "", false
+		for _, s := range job.Steps {
+			built = built || strings.Contains(s.Run, want[0])
+			if strings.HasPrefix(s.Uses, "actions/download-artifact@") {
+				defects = append(defects, leg.job+" takes an artifact of another job")
+			}
+			if built && strings.HasPrefix(s.Uses, "actions/upload-artifact@") && s.With["name"] == strings.Replace(leg.job, "reproducible-", "reproducible-image-", 1) {
+				uploaded = s.With["path"]
+			}
+		}
+		if uploaded != leg.image {
+			defects = append(defects, fmt.Sprintf("%s uploads %q as its image, want %q", leg.job, uploaded, leg.image))
 		}
 	}
-	inOrder("image", "make docker-build-release", `make sbom-image BUILD_VERSION="${GITHUB_REF_NAME#v}"`, "actions/upload-artifact@", "docker push")
-	for leg, dir := range map[string]string{"reproducible-a": "bin", "reproducible-b": "repro-b/go-qrdb/bin"} {
-		if !slices.Contains(wf.Jobs[leg].Needs, "image") {
-			t.Errorf("%s does not need the image job, which writes the image's SBOM", leg)
-		}
-		inOrder(leg, "actions/download-artifact@", "make release-assets BUILD_VERSION=")
-		into := ""
-		for _, s := range wf.Jobs[leg].Steps {
-			if s.With["name"] == "image-sbom" {
-				into = s.With["path"]
+
+	downloads := func(job string) []string {
+		var names []string
+		for _, s := range wf.Jobs[job].Steps {
+			if strings.HasPrefix(s.Uses, "actions/download-artifact@") {
+				names = append(names, s.With["name"])
 			}
 		}
-		if into != dir {
-			t.Errorf("%s downloads image-sbom into %q, want %q", leg, into, dir)
+		return names
+	}
+	if got := downloads("image"); !slices.Equal(got, []string{"reproducible-image-a"}) {
+		defects = append(defects, fmt.Sprintf("image pushes from the artifacts %q, want leg a's image alone", got))
+	}
+	if got := downloads("publish"); !slices.Equal(got, []string{"reproducible-a"}) {
+		defects = append(defects, fmt.Sprintf("publish attaches the artifacts %q, want leg a's assets alone", got))
+	}
+	for name, job := range wf.Jobs {
+		if !strings.HasPrefix(name, "reproducible-") && strings.Contains(concatRuns(job.Steps), "make sbom") {
+			defects = append(defects, name+" writes an SBOM; only the two reproducible builds may")
 		}
+	}
+	return defects
+}
+
+// TestTheReleaseWorkflowWritesTheImageSBOMWhereTheImageIsBuilt: both
+// reproducible builds make the image, so each writes its SBOM from that image,
+// before the assets that carry it, and the release pushes the same image. Each
+// way the SBOM could come from another image is a defect.
+func TestTheReleaseWorkflowWritesTheImageSBOMWhereTheImageIsBuilt(t *testing.T) {
+	for _, d := range imageSBOMDefects(parseReleaseWorkflow(t)) {
+		t.Error(d)
+	}
+
+	real := string(readReleaseWorkflow(t))
+	const (
+		buildA = "          make docker-build-release BUILD_VERSION=\"${GITHUB_REF_NAME#v}\"\n"
+		sbomA  = "          make sbom-image BUILD_VERSION=\"${GITHUB_REF_NAME#v}\"\n"
+		sbomB  = `make sbom-image BUILD_VERSION="$REF" && `
+	)
+	for name, tc := range map[string]struct{ from, to, want string }{
+		"leg a writes the SBOM before its image is built": {buildA + sbomA, sbomA + buildA, "reproducible-a runs"},
+		"leg a builds the image again after the SBOM":     {sbomA, sbomA + buildA, "reproducible-a runs"},
+		"leg a names another image qrdbd":                 {sbomA, "          docker tag other \"qrdbd:1\"\n" + sbomA, "reproducible-a runs"},
+		"leg a reads the image of another version":        {sbomA, "          make sbom-image BUILD_VERSION=\"1.2.3\"\n", "reproducible-a runs"},
+		"leg a writes a stand-in":                         {sbomA, "          make sbom-image-standin BUILD_VERSION=\"${GITHUB_REF_NAME#v}\"\n", "reproducible-a runs"},
+		"leg b writes no SBOM":                            {sbomB, "", "reproducible-b runs"},
+		"leg b writes the SBOM after the assets": {
+			sbomB + `make release-assets BUILD_VERSION="$REF"`,
+			`make release-assets BUILD_VERSION="$REF" && make sbom-image BUILD_VERSION="$REF"`,
+			"reproducible-b runs",
+		},
+		"leg b builds another version": {`REF="${GITHUB_REF_NAME#v}"`, `REF="1.2.3"`, "does not build at the tag's version"},
+		"leg a uploads another image":  {"          path: dist-image\n          if-no-files-found", "          path: other-image\n          if-no-files-found", "as its image"},
+		"leg a takes the SBOM from another job": {
+			"      - name: Build the release assets\n",
+			"      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131\n        with:\n          name: image-sbom\n          path: bin\n\n      - name: Build the release assets\n",
+			"takes an artifact of another job",
+		},
+		"the image pushed is leg b's": {
+			"          name: reproducible-image-a\n          path: dist-image\n\n      # The login",
+			"          name: reproducible-image-b\n          path: dist-image\n\n      # The login",
+			"want leg a's image alone",
+		},
+		"the image job writes the SBOM": {
+			"      # The login lives in a config",
+			"      - run: make sbom-image\n\n      # The login lives in a config",
+			"image writes an SBOM",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if !strings.Contains(real, tc.from) {
+				t.Fatalf("the real workflow no longer contains %q; update this mutation", tc.from)
+			}
+			wf := decodeReleaseWorkflow(t, []byte(strings.Replace(real, tc.from, tc.to, 1)))
+			if d := strings.Join(imageSBOMDefects(wf), "\n"); !strings.Contains(d, tc.want) {
+				t.Fatalf("mutation %q not caught; defects:\n%s", name, d)
+			}
+		})
 	}
 }
 
@@ -631,8 +1048,15 @@ func TestTheReleaseWorkflowPublishesTheAssets(t *testing.T) {
 	if image.Permissions["packages"] != "write" {
 		t.Error("the image job must set permissions: packages: write to push to ghcr.io")
 	}
-	if !strings.Contains(concatRuns(image.Steps), `docker push "${IMAGE}:${VER}"`) {
-		t.Error("the image job does not push the tag's image")
+	// #2783: the image pushed is the archive the two legs' comparison passed,
+	// with its digest kept, never one the job builds.
+	push := `skopeo copy --preserve-digests --authfile "${DOCKER_CONFIG}/config.json" \` + "\n" +
+		`  "oci-archive:dist-image/qrdbd-image-${VER}.oci.tar" "docker://${IMAGE}:${VER}"`
+	if !strings.Contains(concatRuns(image.Steps), push) {
+		t.Error("the image job does not push the tag's compared image")
+	}
+	if strings.Contains(concatRuns(image.Steps), "docker-build") {
+		t.Error("the image job builds an image; it must push the one that was compared")
 	}
 	// A registry path is lower case, and the owner namespace may not be.
 	if !strings.Contains(concatRuns(image.Steps), `IMAGE="${IMAGE,,}"`) {

@@ -25,6 +25,12 @@
 #       Fail when the two directories hold different file names, when a file's
 #       SHA-256 differs, or when a file holds a fact of the build it came from
 #       (<dir-a>.facts, <dir-b>.facts).
+#   compare-image <archive-a> <archive-b>
+#       Fail when two OCI archives (make docker-build-release) do not hold the
+#       same image: one line for every layer that differs, naming its position
+#       and the instruction that made it, and one for the config. The facts
+#       are not looked for: the image's build runs in BuildKit's container,
+#       at the same path, as the same user and host name, for every builder.
 #
 # A fact can also be an ordinary word of the program (a user named "agent").
 # The word is the program's, not the builder's, when the other build had
@@ -51,7 +57,7 @@ refuse() {
 	exit 2
 }
 
-usage="usage: repro-compare.sh facts <dir> | compare <dir-a> <dir-b>"
+usage="usage: repro-compare.sh facts <dir> | compare <dir-a> <dir-b> | compare-image <archive-a> <archive-b>"
 
 facts() {
 	local dir=${1%/} user host
@@ -148,6 +154,98 @@ compare() {
 	echo "$me: OK: $count files are identical in $a and $b, and none holds its builder's checkout, home, user or host"
 }
 
+# unpack <archive> <dir> extracts the OCI entries image reads, index.json and
+# the blobs, into <dir>. They must be regular files and given once, and the
+# archive may hold no link or device; any other file in it is left alone.
+unpack() {
+	local list type name
+	local -A seen=()
+	list=$(tar --numeric-owner --quoting-style=escape -tvf "$1" 2>/dev/null) || refuse "$1 is not a tar archive"
+	: >"$2.entries"
+	while IFS=$'\t' read -r type name; do
+		[ "$type" != d ] || continue
+		[ "$type" = - ] || refuse "$1: $name is not a regular file"
+		[[ "$name" =~ ^(\./)?(index\.json|blobs/sha256/[0-9a-f]{64})$ ]] || continue
+		[ -z "${seen[${name#./}]:-}" ] || refuse "$1 holds ${name#./} more than once"
+		seen[${name#./}]=1
+		printf '%s\n' "$name" >>"$2.entries"
+	done < <(sed -E 's/^(.)[^ ]* +[^ ]+ +[0-9,]+ +[^ ]+ +[^ ]+ /\1\t/' <<<"$list")
+	mkdir "$2"
+	tar -xf "$1" -C "$2" --no-recursion --verbatim-files-from -T "$2.entries" 2>/dev/null || refuse "$1 cannot be unpacked"
+}
+
+# blob <archive> <layout> <digest> prints the path of the archive's blob in
+# its unpacked <layout>. Its bytes must have the digest: equal digests then
+# mean equal bytes.
+blob() {
+	local hex=${3#sha256:} sum
+	[[ "$3" == sha256:* && "$hex" =~ ^[0-9a-f]{64}$ ]] || refuse "$1: '$3' is not a sha256 digest"
+	[ -f "$2/blobs/sha256/$hex" ] || refuse "$1 has no blob $3"
+	sum=$(sha256sum <"$2/blobs/sha256/$hex")
+	[ "${sum%% *}" = "$hex" ] || refuse "$1: blob $3 does not have its digest"
+	printf '%s\n' "$2/blobs/sha256/$hex"
+}
+
+# image <archive> <layout> <dir> unpacks the archive into <layout> and writes
+# to <dir>, which the archive never reaches, image.manifest and image.config,
+# the digests of its one image, and image.layers, a line
+# "<digest> <instruction>" for each layer.
+image() {
+	local manifest config digest made
+	[ -f "$1" ] || refuse "$1 is not a file"
+	unpack "$1" "$2"
+	mkdir "$3"
+	jq -er 'if (.manifests | length) == 1 then .manifests[0].digest else error("") end' \
+		"$2/index.json" >"$3/image.manifest" 2>/dev/null || refuse "$1 is not an OCI archive of one image"
+	manifest=$(blob "$1" "$2" "$(cat "$3/image.manifest")")
+	jq -er .config.digest "$manifest" >"$3/image.config" || refuse "$1: its manifest names no config"
+	config=$(blob "$1" "$2" "$(cat "$3/image.config")")
+	jq -r '.layers[].digest' "$manifest" >"$3/digests" || refuse "$1: its manifest names no layers"
+	[ -s "$3/digests" ] || refuse "$1: its manifest names no layers"
+	jq -r '.history[]? | select(.empty_layer | not) | .created_by // "" | gsub("\\s+"; " ")' \
+		"$config" >"$3/made" || refuse "$1: its config cannot be read"
+	while IFS= read -r digest <&3; do
+		blob "$1" "$2" "$digest" >/dev/null
+		IFS= read -r made <&4 || made=""
+		printf '%s %s\n' "$digest" "${made:-unknown instruction}"
+	done 3<"$3/digests" 4<"$3/made" >"$3/image.layers"
+}
+
+compare_image() {
+	local a=$1 b=$2 dir n i la lb
+	# The trap runs after this function has returned, so the name is not local.
+	compare_dir=$(mktemp -d)
+	trap 'rm -rf -- "${compare_dir:?}"' EXIT
+	dir=$compare_dir
+	image "$a" "$dir/layout-a" "$dir/a"
+	image "$b" "$dir/layout-b" "$dir/b"
+	if cmp -s "$dir/a/image.manifest" "$dir/b/image.manifest"; then
+		echo "$me: OK: $a and $b hold the same image, $(cat "$dir/a/image.manifest")"
+		return 0
+	fi
+	local -a layers_a layers_b
+	mapfile -t layers_a <"$dir/a/image.layers"
+	mapfile -t layers_b <"$dir/b/image.layers"
+	n=${#layers_a[@]}
+	[ "$n" -ge "${#layers_b[@]}" ] || n=${#layers_b[@]}
+	for ((i = 0; i < n; i++)); do
+		la=${layers_a[i]:-} lb=${layers_b[i]:-}
+		if [ -z "$la" ]; then
+			finding "layer $((i + 1)) (${lb#* })" "missing from $a"
+		elif [ -z "$lb" ]; then
+			finding "layer $((i + 1)) (${la#* })" "missing from $b"
+		elif [ "${la%% *}" != "${lb%% *}" ]; then
+			finding "layer $((i + 1)) (${la#* })" "differs: ${la%% *} in $a, ${lb%% *} in $b"
+		fi
+	done
+	cmp -s "$dir/a/image.config" "$dir/b/image.config" ||
+		finding "config" "differs: $(cat "$dir/a/image.config") in $a, $(cat "$dir/b/image.config") in $b"
+	[ "$findings" -ne 0 ] ||
+		finding "manifest" "differs: $(cat "$dir/a/image.manifest") in $a, $(cat "$dir/b/image.manifest") in $b"
+	echo "$me: FAILED: $findings findings between $a and $b" >&2
+	exit 1
+}
+
 case "${1:-}" in
 facts)
 	[ "$#" -eq 2 ] || refuse "$usage"
@@ -156,6 +254,10 @@ facts)
 compare)
 	[ "$#" -eq 3 ] || refuse "$usage"
 	compare "$2" "$3"
+	;;
+compare-image)
+	[ "$#" -eq 3 ] || refuse "$usage"
+	compare_image "$2" "$3"
 	;;
 *) refuse "$usage" ;;
 esac

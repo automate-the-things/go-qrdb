@@ -410,7 +410,7 @@ check-release-artifacts:
 RELEASE_ASSETS_SH := ./scripts/release-assets.sh
 
 # Where sbom-image writes the image's SBOM, and sbom takes it from: the image is
-# built in a job of its own.
+# built before the assets.
 IMAGE_SBOM_DIR ?= bin
 
 .PHONY: release-assets release-server-tarballs release-sdk-pack release-sums release-assets-check sbom sbom-image sbom-image-standin
@@ -444,8 +444,13 @@ sbom-image:
 	eval "$${GOMODAUTH:-}"; \
 	GO='$(GO)' $(RELEASE_ASSETS_SH) image-sbom $(IMAGE_SBOM_DIR) $(BUILD_VERSION) '$(SOURCE_DATE_EPOCH)' qrdbd:$(BUILD_VERSION)
 
+# release-image-version fails unless that image's `qrdbd version` prints BUILD_VERSION, the commit and its time in UTC.
+.PHONY: release-image-version
+release-image-version:
+	$(RELEASE_ASSETS_SH) image-version $(BUILD_VERSION) qrdbd:$(BUILD_VERSION)
+
 # sbom-image-standin writes that file from the first platform's server tarball in RELEASE_DIR, for a job that compares
-# builds, publishes nothing and has no image (ci.yml's reproducible-a and reproducible-b).
+# builds, publishes nothing and has no image yet (ci.yml's reproducible-a and reproducible-b).
 sbom-image-standin:
 	@$(stage-gomodauth) \
 	eval "$${GOMODAUTH:-}"; \
@@ -2836,15 +2841,61 @@ test-deps-check:
 
 # Docker
 
-# docker-build-release builds the release image with the module-credential prelude.
+# docker-build-release builds the release image with the module-credential
+# prelude, loads it into the daemon as qrdbd:$(BUILD_VERSION) and writes the
+# same build to $(RELEASE_IMAGE_ARCHIVE), an OCI archive; RELEASE_IMAGE_LOAD=0
+# writes the archive alone. Its stamps, created time and layer times are the
+# commit's (docs/plans/2783.md); no provenance, which records the build's own
+# time. It builds on RELEASE_BUILDER alone, never on BUILDX_BUILDER: the
+# BuildKit version decides the layers' compressed bytes.
+RELEASE_IMAGE_DIR      ?= dist-image
+RELEASE_IMAGE_ARCHIVE   = $(RELEASE_IMAGE_DIR)/qrdbd-image-$(BUILD_VERSION).oci.tar
+RELEASE_IMAGE_LOAD     ?= 1
+RELEASE_BUILDKIT       := moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+RELEASE_BUILDER        ?= qrdb-release-v0.35.2
+
+# release-builder creates RELEASE_BUILDER, a docker-container builder on the
+# pinned BuildKit, and refuses one of that name on another BuildKit. A new
+# builder runs under the cgroup of the builder BUILDX_BUILDER names, as a
+# self-hosted CI job's builds do. release-builder-rm removes it and its cache.
+.PHONY: release-builder release-builder-rm
+release-builder:
+	@if have=$$(docker buildx inspect '$(RELEASE_BUILDER)' 2>/dev/null); then \
+	  case "$$have" in \
+	  *'image="$(RELEASE_BUILDKIT)"'*) exit 0 ;; \
+	  esac; \
+	  echo 'the buildx builder $(RELEASE_BUILDER) does not run $(RELEASE_BUILDKIT); remove it with: make release-builder-rm' >&2; \
+	  exit 1; \
+	fi; \
+	parent=; \
+	if [ -n "$${BUILDX_BUILDER:-}" ]; then \
+	  given=$$(docker buildx inspect "$$BUILDX_BUILDER") || exit 1; \
+	  parent=$$(printf '%s\n' "$$given" | sed -n 's/.*cgroup-parent="\([^"]*\)".*/\1/p' | head -n 1); \
+	fi; \
+	docker buildx create --name '$(RELEASE_BUILDER)' --driver docker-container \
+	  --driver-opt 'image=$(RELEASE_BUILDKIT)' $${parent:+--driver-opt "cgroup-parent=$$parent"} >/dev/null
+
+release-builder-rm:
+	@if docker buildx inspect '$(RELEASE_BUILDER)' >/dev/null 2>&1; then docker buildx rm '$(RELEASE_BUILDER)'; fi
+
 .PHONY: docker-build-release
-docker-build-release:
+docker-build-release: release-builder
 	@$(stage-gomodauth) \
-	DOCKER_BUILDKIT=1 docker buildx build --load \
+	mkdir -p '$(RELEASE_IMAGE_DIR)'; \
+	docker buildx build --builder '$(RELEASE_BUILDER)' \
+	  --provenance=false --sbom=false \
+	  $(if $(filter-out 0,$(RELEASE_IMAGE_LOAD)),--output type=docker$(DEVCACHE_COMMA)rewrite-timestamp=true) \
+	  --output 'type=oci,dest=$(RELEASE_IMAGE_ARCHIVE),rewrite-timestamp=true' \
 	  --secret id=gomodauth,env=GOMODAUTH \
-	  $(DEVCACHE_APT_SECRET) \
 	  --build-arg BUILD_VERSION=$(BUILD_VERSION) \
+	  --build-arg GIT_COMMIT=$(GIT_COMMIT) \
+	  --build-arg SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH) \
 	  -t qrdbd:$(BUILD_VERSION) .
+
+# repro-compare-image fails when two archives of docker-build-release hold different images, naming every differing layer: make repro-compare-image REPRO_A=<archive> REPRO_B=<archive>
+.PHONY: repro-compare-image
+repro-compare-image:
+	@./scripts/repro-compare.sh compare-image '$(REPRO_A)' '$(REPRO_B)'
 
 .PHONY: docker-run-release
 docker-run-release:

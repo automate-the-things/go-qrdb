@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tests for scripts/ci-image-history.sh (#2061). A stub docker on PATH serves
-# the history and config of a made-up image, so no daemon is needed.
+# the history and config of a made-up image, so no daemon is needed; an OCI
+# archive is a made-up one too.
 #
 #   usage: bash scripts/ci-image-history_test.sh
 
@@ -127,6 +128,60 @@ run GOPROXY='https://proxy.golang.org,direct' GO_BUILD_PROXY=https://proxy.golan
 if [ "$rc" = 0 ] && [ ! -s "$D/err" ]; then ok "public Go proxy: passes"; else bad "public Go proxy: rc=$rc $(cat "$D/err")"; fi
 run GOPROXY=off
 if [ "$rc" = 0 ] && [ ! -s "$D/err" ]; then ok "public Go proxy, GOPROXY=off: passes"; else bad "public Go proxy, GOPROXY=off: rc=$rc $(cat "$D/err")"; fi
+
+# An OCI archive is read without the daemon: the stub docker refuses every
+# call of these cases.
+# archive <history-json> <config-json> writes $D/image.tar with one image.
+archive() {
+	rm -rf "$D/oci"
+	mkdir -p "$D/oci/blobs/sha256"
+	printf '{"history":%s,"config":%s}' "$1" "$2" > "$D/oci/config"
+	config_sum=$(sha256sum < "$D/oci/config" | cut -d' ' -f1)
+	mv "$D/oci/config" "$D/oci/blobs/sha256/$config_sum"
+	printf '{"config":{"digest":"sha256:%s"},"layers":[]}' "$config_sum" > "$D/oci/manifest"
+	manifest_sum=$(sha256sum < "$D/oci/manifest" | cut -d' ' -f1)
+	mv "$D/oci/manifest" "$D/oci/blobs/sha256/$manifest_sum"
+	printf '{"manifests":[{"digest":"sha256:%s"}]}' "$manifest_sum" > "$D/oci/index.json"
+	pack
+}
+pack() { tar -C "$D/oci" -cf "$D/image.tar" index.json blobs; }
+run_archive() {
+	rc=0
+	env STUB_STATE="$D/none" "$@" bash "$here/ci-image-history.sh" "oci-archive:$D/image.tar" > "$D/out" 2> "$D/err" || rc=$?
+}
+clean_entries='{"created_by":"ADD rootfs.tar.xz / # buildkit"},{"created_by":"COPY /out/qrdbd /app/qrdbd # buildkit","comment":"buildkit.dockerfile.v0"}'
+
+archive "[$clean_entries]" "$clean_config"
+run_archive DEVCACHE_APT_PROXY=http://apt-cache.invalid:3142
+if [ "$rc" = 0 ] && [ ! -s "$D/err" ]; then ok "clean archive: passes"; else bad "clean archive: rc=$rc $(cat "$D/err")"; fi
+
+archive "[$clean_entries,{\"created_by\":\"RUN |1 X=http://192.168.7.9:3142 /bin/sh -c true\"}]" "$clean_config"
+run_archive
+if [ "$rc" = 1 ] && grep -q 'image.tar: history entry 1 carries a private address' "$D/err"; then ok "private address in an archive's history: fails on the newest entry"; else bad "private address in an archive's history: rc=$rc $(cat "$D/err")"; fi
+
+archive "[$clean_entries]" '{"Env":["PATH=/usr/bin","HTTP_PROXY=apt-cache.invalid:3142"]}'
+run_archive DEVCACHE_APT_PROXY=http://apt-cache.invalid:3142
+if [ "$rc" = 1 ] && grep -q 'image.tar: its config (env, labels, command) carries a dev cache address' "$D/err"; then ok "host in an archive's config: fails"; else bad "host in an archive's config: rc=$rc $(cat "$D/err")"; fi
+
+# An archive whose one image cannot be read fails, so none passes unread.
+unread() {
+	run_archive
+	if [ "$rc" = 1 ] && grep -q "cannot read oci-archive:" "$D/err"; then ok "$1: fails"; else bad "$1: rc=$rc $(cat "$D/err")"; fi
+}
+archive '[]' "$clean_config"
+unread "an archive without a history"
+archive "[$clean_entries]" null
+unread "an archive without a config"
+archive "[$clean_entries]" "$clean_config"
+printf '{"manifests":[{"digest":"sha256:%s"},{"digest":"sha256:%s"}]}' "$manifest_sum" "$manifest_sum" > "$D/oci/index.json"
+pack
+unread "an archive of two images"
+archive "[$clean_entries]" "$clean_config"
+rm -f "$D/oci/blobs/sha256/$config_sum"
+pack
+unread "an archive without its config blob"
+rm -f "$D/image.tar"
+unread "no archive"
 
 # The name GO_BUILD_PROXY fails whatever the variables hold, even with the
 # public default as its value.

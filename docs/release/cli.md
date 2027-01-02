@@ -124,6 +124,24 @@ holds the same word. Run the two builds in different paths, under different
 users and on different hosts: a value they share cannot be told apart, and a
 file holding it fails. `make test-repro-compare` (a lint gate) pins this.
 
+## `make docker-build-release` / `make repro-compare-image REPRO_A=<archive> REPRO_B=<archive>`
+
+`docker-build-release` loads the image into the daemon as `qrdbd:<version>`
+and writes the same build to `dist-image/qrdbd-image-<version>.oci.tar`
+(`RELEASE_IMAGE_DIR` replaces the directory). `RELEASE_IMAGE_LOAD=0` writes
+the archive and loads nothing. It builds on the buildx builder
+`RELEASE_BUILDER` names, which it creates on a BuildKit pinned by digest and
+keeps for later builds; a builder of that name on another BuildKit is refused,
+since image digests are comparable between builds on one BuildKit version. It
+does not build on the builder `BUILDX_BUILDER` names, but a new builder takes
+that one's `cgroup-parent`. `make release-builder-rm` removes the builder and
+its cache.
+
+`repro-compare-image` fails when the two archives do not hold the same image,
+with one line for each layer that differs, naming its position and the
+Dockerfile instruction that made it, and one for the config. An archive that
+cannot be read is refused (exit 2).
+
 ## `make test-cross PLATFORM=<goos>/<goarch>`
 
 Compiles and links the test binaries of one platform, plain and FIPS, and
