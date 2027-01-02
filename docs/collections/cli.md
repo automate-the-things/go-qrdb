@@ -1,6 +1,6 @@
 # Document Collections — CLI
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Command group: `qrdb collection`, with a `doc` subgroup for the documents
@@ -190,8 +190,9 @@ qrdb collection doc update users 1755561600000000000 --database app \
 ```
 
 An unknown ID exits non-zero with a not-found error — update never creates a
-document. Malformed JSON, or a field named `id`, is refused as an invalid
-argument and nothing is stored.
+document. Malformed JSON is refused by the command before a request is sent. A
+field named `id` is refused by the server as an invalid argument. Nothing is
+stored in either case.
 
 ## `qrdb collection doc delete <collection> <id>`
 
@@ -216,7 +217,7 @@ follows the table.
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
 | `--database` | string | `system` | target database |
-| `--page-size` | int32 | `0` (server default) | results per page |
+| `--page-size` | int32 | `0` (the server uses 25) | results per page |
 | `--page-token` | string | — | pagination token from a previous response |
 
 ```bash
