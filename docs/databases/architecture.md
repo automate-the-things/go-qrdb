@@ -67,24 +67,24 @@ node-level settings decide instead.
 | Prefix or barrier tenant, no per-database barrier | the shared system shard, under a `<tenant>/<db>/` key prefix | all except vector (vector goes to the node-local store below) | **no** — the node's `--sm` / `raft.sm_type` in raft mode, or the node's single local store in standalone mode |
 | Prefix or barrier tenant, database with its own barrier and an explicit data directory | the database's own store, opened by `database.Manager` | **KV and collections only**; MVCC, batch, transactions, leases, watches, indexes, time series and vector are absent, so the SQL surface and sequences are too | partly — memory, file and pebble are opened; nothing else is |
 | Volume tenant | one Raft shard on a per-tenant host, shared by all of the tenant's databases under the `<tenant>/<db>/` prefix | all except vector | **no** |
+| Prefix or barrier tenant, `backend: objstore` | the database's own store, opened by `database.Manager` | **KV and collections only**, as in the row above | **yes** |
 | Raft tenant | a dedicated Raft group per database on the system host | all except vector | forced to `raft` |
 
 Supporting facts:
 
 - `database.Manager` opens a per-database store through `openStorage`
-  (`pkg/database/factory.go`). That store is read by exactly one resolution
-  path — `buildDedicatedStoreServices` in `pkg/server`, used only for a
-  barrier-enabled database with an explicit data directory — and even there it
-  backs KV and collections only.
-- `backend: raft` opens an **in-memory placeholder** store. The comment says
-  so: the data plane for a dedicated-raft database is the tenant's Raft shard,
-  reached through the request resolver, not through the store the manager
-  opened.
+  (`pkg/database/factory.go`). The data plane reads that store through
+  `buildDedicatedStoreServices` in `pkg/server` only, for a `backend: objstore`
+  database and for a barrier-enabled database with an explicit data directory.
+  It backs KV and collections only.
+- `backend: raft` opens an **in-memory placeholder** store: the data plane of a
+  dedicated-raft database is the tenant's Raft shard, reached through the
+  request resolver, not through the store the manager opened.
 - `backend: objstore` with no `objstore` block opens through the node's
   `database.ObjstoreOpener` (`lifecycle.DatabaseObjstoreOpener`): the Pebble
   engine over the node's bucket under the prefix `db-<instance>`, its WAL and
-  manifest in the database's data directory. It is served on the same path as
-  `pebble` and `file`. A prefix- or barrier-isolated tenant, the system tenant
+  manifest in the database's data directory. It is served from that store,
+  with or without a barrier. A prefix- or barrier-isolated tenant, the system tenant
   included, may create one; a volume- or raft-isolated tenant is refused
   (`database.BackendIsolationConflictError`).
 - `backend: objstore` with its own `objstore` block (provider, settings, key
@@ -109,9 +109,11 @@ Supporting facts:
   service registry refuses every engine of a sealed database with
   `service.BarrierSealedError`, so it fails closed rather than serving the
   shared shard.
-- `restServiceRegistry.resolve` (`pkg/server/rest_registry.go`) routes every
-  other database to the shared default service set under the composite
-  `<tenant>/<db>/` prefix, regardless of the database's recorded backend.
+- `restServiceRegistry.resolve` (`pkg/server/rest_registry.go`) serves the
+  databases of a volume tenant from the tenant's host and those of a raft
+  tenant from their own Raft groups. It routes every other database to the
+  shared default service set under the composite `<tenant>/<db>/` prefix,
+  regardless of the database's recorded backend.
 - In standalone mode the node store is one local store whose backend is
   **`storage.backend`** (`pebble` when empty); no `databases[]` entry selects
   it (`cmd/qrdbd` start path, `sdk/go/node.resolveBackend`). A `databases[]`
@@ -148,10 +150,11 @@ Supporting facts:
   (`index.StoragePebbleIndex`, used unconditionally) and stage into the
   apply batch; there is no separate in-memory fallback.
 - Every backend — memory, file, pebble and objstore — composes the
-  MVCC-capable engine (`pkg/server/lifecycle.NewLocalEngine`). The plain KV
-  engine (`pkg/engine/kv_engine.go`) is not composed by any production
-  composition root. The objstore batch is atomic (all-or-nothing after
-  recovery, via a commit journal), matching the file backend.
+  MVCC-capable engine (`pkg/server/lifecycle.NewLocalEngine`). The node never
+  composes the plain KV engine (`pkg/engine/kv_engine.go`); the Go SDK's
+  `NewEmbeddedKVStore` runs on it. The objstore batch is atomic
+  (all-or-nothing after recovery, via a commit journal), matching the file
+  backend.
 - **Remote-mode databases** (`mode: remote` with a `connection`) are validated
   and persisted, and the factory never constructs the remote proxy: such a
   database is opened on a local store like any other.
@@ -300,7 +303,8 @@ memory, file, pebble or objstore database and left empty for:
 - a provisioned database;
 - a database created on a standalone node.
 
-A record with no owner opens on every node, as before. On every other node, a
+A record with no owner opens on every node, except an objstore one: a
+clustered node refuses it with `database.SingleWriterBackendError`. On every other node, a
 record naming another node:
 
 - is never opened: no store, directory or barrier exists for it there;
@@ -1050,8 +1054,8 @@ The engine half of the log and the replicated audit chain share one mechanism
 | `vlog.Chain` | `pkg/vlog/log.go`, `pkg/vlog/named.go` | The per-state-machine registry: an in-memory head per audit tenant (`headState{seq, lo, digest}`) and per named log (`vlog.LogID{TenantID, Database, Log}`), restored from storage, updated only in Apply. `Create`, `AppendEntries`, `Checkpoint` and `ExpireBodies` are the named-log mutations; the Merkle tree comes from `github.com/transparency-dev/merkle` (`compact`, `rfc6962`, `proof`). |
 | `audit.Chain` | `pkg/audit/chain.go` | The audit trail over a `vlog.Chain` (`audit.ChainOn`). `Append` assigns the next sequence and a linear SHA-256 digest (`digest = SHA-256(prev ‖ event JSON)`, `PrevHash` embedded in the event); `Prune` drops a retired prefix; `Query` and `Verify` read. |
 | The tables | `pkg/vlog/table.go` | Two reserved raw-keyspace tables: `TablePrefix = "\x00qrdb.audit/"`, with `h/<tenant>` head records and `e/<tenant>/<seq>` event records, and `LogTablePrefix = "\x00qrdb.vlog/"` for named logs. `vlog.IsTableKey` keeps both out of KV `Range` and watch. |
-| The opcodes | `pkg/protocol/audit.go`, `pkg/protocol/vlog.go` | `OpAuditAppend` (79) with sub-types `AuditSubtypeAppend` and `AuditSubtypePrune`; `EncodeAuditAppend` refuses a zero timestamp or a tenant mismatch before proposal. `OpVerifiableLog` (82) with sub-types `VerifiableLogSubtypeCreate`, `…Append`, `…Checkpoint`, `…ExpireBodies`, `…RotateKey` and `…AuditAppend` (the audit instance's trusted append, §7), built by the `EncodeVerifiableLog*` functions. |
-| The gates | `pkg/cluster/featuregate/featuregate.go` | `featuregate.AuditAppend` (`"audit-append"`), `featuregate.VerifiableLog` (`"verifiable-log"`) and `featuregate.VerifiableLogKeys` (`"verifiable-log-keys"`, the head-signing-key wire: the keyed `Create` body and `RotateKey`) and `featuregate.VerifiableLogAudit` (`"verifiable-log-audit"`, the audit trail's switch to its log instance, §7). |
+| The opcodes | `pkg/protocol/audit.go`, `pkg/protocol/vlog.go` | `OpAuditAppend` (79) with sub-types `AuditSubtypeAppend` and `AuditSubtypePrune`; `EncodeAuditAppend` refuses a zero timestamp or a tenant mismatch before proposal. `OpVerifiableLog` (82) with sub-types `VerifiableLogSubtypeCreate`, `…Append`, `…Checkpoint`, `…ExpireBodies`, `…RotateKey`, `…AuditAppend` and `…AuditAppendOnce` (the audit instance's trusted appends, §7), `…DropDatabase`, `…AppendSealed`, `…CreateSealedKey` and `…RotateSealedKey`, built by the `EncodeVerifiableLog*` functions. |
+| The gates | `pkg/cluster/featuregate/featuregate.go` | `featuregate.AuditAppend` (`"audit-append"`), `featuregate.VerifiableLog` (`"verifiable-log"`), `featuregate.VerifiableLogKeys` (`"verifiable-log-keys"`, the head-signing-key wire: the keyed `Create` body and `RotateKey`) and `featuregate.VerifiableLogAudit` (`"verifiable-log-audit"`, the audit trail's switch to its log instance, §7), with `featuregate.VerifiableLogAuditOnce`, `featuregate.VerifiableLogDrop` and `featuregate.VerifiableLogSealed` for the later sub-types. |
 | Dispatch | `pkg/engine/mvcc_engine.go` (`handleAuditAppend`, `handleVerifiableLog`), `pkg/store/pebble.go` (`pebbleHandleAuditAppend`, `pebbleHandleVerifiableLog`), `pkg/statemachine/vlog_apply.go` (`ApplyVerifiableLog`) | Both families apply both opcodes, answer `audit.QueryRequest`, `audit.VerifyRequest` and `vlog.Request` (`HeadRequest`, `GetRequest`, `InclusionRequest`, `ConsistencyRequest`) in their read path, restore the registry on open and snapshot recovery, and resync it after a failed apply. |
 | Attachment | `pkg/store/factory.go` (`WithLogs`), `pkg/store/mvcc.go` and `pkg/store/pebble.go` (`SetLogs`), `pkg/engine/mvcc_engine.go` (`WithMVCCLogs`), `cmd/qrdbd/start.go` (`buildSMCreateFunc`), `pkg/server/tenant_host.go` (`newDataPlaneCreateFunc`), `pkg/server/lifecycle/local.go` (`NewLocalEngine`) | Every create function builds a fresh `vlog.Chain` for each state machine it creates, unconditionally: the system shard, every tenant and database group, and every local engine. No two state machines share heads. |
 | Proposer and reader | `pkg/service/audit_replicated_logger.go` (`ReplicatedLogger`), `audit_optin_logger.go`, `audit_shard_resolver.go`, `audit_errors.go` | Routes an isolated tenant's audit append to its home group and every other tenant's to the system shard (`homeAuditResolver`, `pkg/server/lifecycle/audit_home.go`; a standalone node uses `SystemShardAuditResolver`, which refuses a volume or raft tenant with `DedicatedTenantAuditNotSupportedError`), checks the gate, sets the timestamp, proposes — `OpVerifiableLog`/`AuditAppend` to the tenant's audit instance (`vlog.AuditLogID`) once `featuregate.VerifiableLog` and `featuregate.VerifiableLogAudit` are enabled for the group, `OpAuditAppend` before (§7); reads back through `SyncRead`. |
