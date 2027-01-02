@@ -131,6 +131,7 @@ type Encryptor interface {      // satisfied by *atrest.Encryptor
 	Wrap(base filesys.FS) filesys.FS
 }
 func WithEncryptor(enc Encryptor) Option   // nil or disabled: plaintext
+func WithSyncObserver(o *syncwatch.Observer) Option   // times each fsync; nil keeps the default
 
 type FormatMarkerMissingError struct{ Dir string }
 type FormatVersionMismatchError struct{ Found, Want string }
@@ -334,8 +335,10 @@ The volume pool surface is in
   owner marker, so a drop that stops after reclamation reopens the namespace
   as the same owner and no other database claims it meanwhile.
   `ReleaseOwner` reclaims, then deletes the marker only when it names this
-  owner and nothing else remains (a namespace still holding foreign objects
-  keeps it). An owned open of a namespace with no owner marker that holds any
+  owner and nothing else remains. A namespace still holding foreign objects
+  keeps it, and the release fails with `objstore.NamespaceRetainedError` until
+  they are gone. A marker that names another owner, or none, is a release
+  already done. An owned open of a namespace with no owner marker that holds any
   object besides the format marker is refused with
   `objstore.UnownedNamespaceError` (its provider and object count) before
   either marker is written, so the refusal writes and deletes nothing and
@@ -349,8 +352,8 @@ The volume pool surface is in
   incarnation (`DatabaseConfig.Incarnation`, set by the manager before every
   open, never persisted), so a database of the same tenant and name created
   after a drop is refused the namespace while the dropped incarnation still
-  holds it, and the dropped incarnation's release, retried later, is refused
-  a namespace its successor owns and reclaims nothing of it. An `objstore.New`
+  holds it, and the dropped incarnation's release, retried later, reads the
+  marker first and reclaims nothing of a namespace its successor owns. An `objstore.New`
   that wrote its owner marker and then fails (commit journal recovery) gives
   the claim back with `ReleaseClaim`'s rules before releasing its providers;
   when that undo fails too it returns `objstore.ClaimUndoError` carrying both
@@ -529,7 +532,8 @@ Cloud object-storage backends come from go-objstore and are build-tag gated:
   deep (two hex characters per level), holding `[keyLen:4 BE][key][value]` —
   with atomic temp-file + rename + fsync writes, every `MkdirAll`-created
   directory's parent fsynced too, and an all-or-nothing commit journal
-  replayed at open (`pkg/storage/file/journal.go`), plus the
+  replayed at open and before the next mutation
+  (`pkg/storage/file/journal.go`), plus the
   `storage.Syncer` seam. That durability is why it is permitted as a hot
   apply path. The layout is an on-disk format with no migration from any
   other; see
@@ -540,9 +544,9 @@ Cloud object-storage backends come from go-objstore and are build-tag gated:
   read-check-write; see
   [architecture.md](architecture.md#the-file-engine-a-hashed-flat-content-addressed-layout).
   `Delete` removes only the record, never its (fixed, bounded) shard
-  directories, for the reason that doc gives: concurrent per-key workers
-  (the `fast` state machine's write-through) make pruning them on a
-  point-in-time emptiness check a race. The format version is 4
+  directories, for the reason that doc gives: a batch commit writes its keys
+  concurrently, which makes pruning them on a point-in-time emptiness check a
+  race. The format version is 4
   (`formatVersion`, `pkg/storage/file/file.go`). `New` refuses a non-empty data
   directory lacking a matching format-version marker
   (`FormatMarkerMissingError`, `FormatVersionMismatchError`), or one whose
@@ -560,7 +564,8 @@ Cloud object-storage backends come from go-objstore and are build-tag gated:
   keys are then written concurrently, at most 32 at a time
   (`applyConcurrency` in `pkg/storage/file/batch.go`), so their fsyncs
   overlap rather than queue. A record write that fails fails the commit and
-  leaves the journal in place; the next open replays it. `storage.ApplyFunc`
+  leaves the journal in place; the next mutation in any process, or the next
+  open, replays it first, and fails if it cannot. `storage.ApplyFunc`
   states the contract that permits this: distinct keys may be applied in any
   order or concurrently.
 - **Standalone group commit** (`pkg/backend/local.go`): proposals that
@@ -598,7 +603,7 @@ Cloud object-storage backends come from go-objstore and are build-tag gated:
   A batch commits through a single journal object (publish, apply, clear;
   `pkg/storage/objstore/journal.go`), replayed at open. A commit that fails
   after it may have published its journal leaves the engine with a pending
-  commit, and the next `Set`, `Delete`, `CompareAndSwap` or batch commit
+  commit, and the next `Set`, `Delete`, `DeleteRange`, `CompareAndSwap` or batch commit
   completes it before being accepted: a swap is never decided against a
   half-applied batch, and no write lands where a later replay would apply the
   batch over it. A batch commit excludes every other writer from its journal
