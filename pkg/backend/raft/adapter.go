@@ -183,12 +183,13 @@ func (a *HostAdapter) AdmitReplica(shardID uint64, raftAddr string) error {
 
 // AdmitReplicaAt is AdmitReplica returning, with the verdict, the
 // system-shard configuration it checked (not Required when none binds; see
-// featuregate.Gate.AdmitReplicaAt), for the add to be bound to.
-func (a *HostAdapter) AdmitReplicaAt(shardID uint64, raftAddr string) (featuregate.ConfigBinding, error) {
+// featuregate.Gate.AdmitReplicaAt), for the add to be bound to. Its reads end
+// with ctx.
+func (a *HostAdapter) AdmitReplicaAt(ctx context.Context, shardID uint64, raftAddr string) (featuregate.ConfigBinding, error) {
 	if a.gate == nil {
 		return featuregate.ConfigBinding{}, nil
 	}
-	return a.gate.AdmitReplicaAt(shardID, raftAddr)
+	return a.gate.AdmitReplicaAt(ctx, shardID, raftAddr)
 }
 
 // CheckConfigBinding compares an admission binding with the system shard's

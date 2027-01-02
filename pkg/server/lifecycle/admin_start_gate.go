@@ -109,16 +109,16 @@ func (h *gatedAdminHost) AdmitReplica(shardID uint64, raftAddr string) error {
 // add through: the add is proposed only on the system-shard configuration
 // its admission compared releases against (featuregate.Gate.ProposeBound).
 type configBoundHost interface {
-	AdmitReplicaAt(shardID uint64, raftAddr string) (featuregate.ConfigBinding, error)
+	AdmitReplicaAt(ctx context.Context, shardID uint64, raftAddr string) (featuregate.ConfigBinding, error)
 	CheckConfigBinding(shardID uint64, b featuregate.ConfigBinding) error
 	ProposeBound(ctx context.Context, shardID uint64, b featuregate.ConfigBinding, propose func(stop <-chan struct{}) (pending <-chan struct{}, err error)) error
 }
 
 // AdmitReplicaAt forwards the wrapped host's configBoundHost; a host without
 // one admits through AdmitReplica and binds nothing, as for the bare host.
-func (h *gatedAdminHost) AdmitReplicaAt(shardID uint64, raftAddr string) (featuregate.ConfigBinding, error) {
+func (h *gatedAdminHost) AdmitReplicaAt(ctx context.Context, shardID uint64, raftAddr string) (featuregate.ConfigBinding, error) {
 	if b, ok := h.AdminHost.(configBoundHost); ok {
-		return b.AdmitReplicaAt(shardID, raftAddr)
+		return b.AdmitReplicaAt(ctx, shardID, raftAddr)
 	}
 	return featuregate.ConfigBinding{}, h.AdmitReplica(shardID, raftAddr)
 }
