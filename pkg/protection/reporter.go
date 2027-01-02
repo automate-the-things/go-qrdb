@@ -18,6 +18,7 @@ import (
 	"errors"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
+	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/volume"
@@ -59,7 +60,9 @@ type Reporter struct {
 	// InitBook is the book of init statements the tenant service claims in.
 	InitBook initTermsSource
 
-	// NodeBarrier is the node barrier.
+	// NodeBarrier is the node barrier. It is required: the report of a tenant
+	// without a barrier of its own, and that of a log in the shared WAL, read
+	// it without a check.
 	NodeBarrier barrierSource
 
 	// VolumePools is the catalog of volume pools.
@@ -72,6 +75,15 @@ type Reporter struct {
 	// (seal.WithVolumeKeyProvider). Nil means none was: volume keys derive
 	// from the node barrier.
 	VolumeKeys volume.KeyProvider
+
+	// RaftLog is the log of the node's shared Raft host, whose shared WAL is
+	// written through NodeBarrier. Nil on a node that runs none.
+	RaftLog *database.RaftWAL
+
+	// RaftShards knows where a tenant's own store runs: its shards on the
+	// shared host, and its own host when it has a volume. Without it the
+	// reports of tenants that have such a store do not state the log.
+	RaftShards raftShardSource
 }
 
 // TenantStore reports how tenantID's store is protected: by the tenant's own
@@ -94,6 +106,7 @@ func (r *Reporter) TenantStore(ctx context.Context, tenantID string) (*Report, e
 	if err != nil {
 		return nil, err
 	}
+	report.RaftLog = r.raftLog(tenantID, info.IsolationType)
 	return report, nil
 }
 
