@@ -104,6 +104,19 @@ func verifyFactor(ctx context.Context, tenantID string, v FactorVerifier, factor
 // out-of-band assumption.
 type mtlsFactorVerifier struct{}
 
+// NewMTLSFactorVerifier returns go-qrdb's built-in verifier for mtls factors,
+// the one the embedded transport registers when the host registers none. A
+// host that adds its own rule to an mtls login wraps it and registers the
+// wrapper with node.WithLoginFactorVerifier (WithFactorVerifier on a bare
+// transport), which replaces the built-in one: a wrapper that does not call
+// Verify on it drops the proof of possession.
+//
+// Verify succeeds when the connection's verified peer certificate is the
+// enrolled one, or a renewal with the same key pair. It refuses with a
+// *MTLSProofError, or a *auth.FactorRevokedError for a revoked factor. It
+// implements neither FactorChallenger nor TenantFactorVerifier.
+func NewMTLSFactorVerifier() FactorVerifier { return mtlsFactorVerifier{} }
+
 // Type returns transport.FactorTypeMTLS.
 func (mtlsFactorVerifier) Type() transport.FactorType { return transport.FactorTypeMTLS }
 

@@ -162,6 +162,10 @@ type AuthMiddleware struct {
 	// WithServiceCredentials). Nil refuses every one.
 	services auth.ServiceCredentials
 
+	// clientCertificates is the mTLS check behind ClientCertificateVerifier.
+	// Nil means none was wired.
+	clientCertificates ClientCertificateVerifier
+
 	// limiter and limits together are go-qrdb#201's centralized rate-limit
 	// enforcement: limiter is the engine (see ratelimit.Limiter), limits is
 	// the single-source per-permission Policy declaration (see

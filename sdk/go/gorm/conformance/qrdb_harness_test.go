@@ -123,6 +123,9 @@ const (
 // role ID, which would silently produce a user with no effective permissions.
 var errNoRoleID = errors.New("response contained no role id")
 
+// errDaemonExited reports a qrdbd that ended while a wire listener was awaited.
+var errDaemonExited = errors.New("qrdbd exited before the listener accepted a connection")
+
 // wireServerError reports a failure while bringing up the qrdbd subprocess
 // the mysql and pgsql targets run against.
 type wireServerError struct {
@@ -380,11 +383,11 @@ func startWireServer(tgt target) (*wireServer, error) {
 		return nil, err
 	}
 
-	if err := waitForListener("mysql", srv.mysqlPort); err != nil {
+	if err := waitForListener(daemon, "mysql", srv.mysqlPort); err != nil {
 		srv.stop()
 		return nil, &wireServerError{Op: "wait for mysql listener", Err: err}
 	}
-	if err := waitForListener("pgsql", srv.pgsqlPort); err != nil {
+	if err := waitForListener(daemon, "pgsql", srv.pgsqlPort); err != nil {
 		srv.stop()
 		return nil, &wireServerError{Op: "wait for pgsql listener", Err: err}
 	}
@@ -521,9 +524,12 @@ func (s *wireServer) registerMySQLTLS(tgt target) error {
 // waitForListener blocks until a wire protocol port accepts a TCP connection.
 // The admin /health endpoint comes up before the wire listeners bind, so a
 // leader-ready node is not by itself evidence that a DSN can be dialled.
-func waitForListener(protocol string, port int) error {
+// It fails at once when daemon exits, since nothing will bind the port then.
+func waitForListener(daemon *qrdbdharness.Daemon, protocol string, port int) error {
 	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
 	deadline := time.Now().Add(listenerTimeout)
+	poll := time.NewTicker(listenerPollInterval)
+	defer poll.Stop()
 	var lastErr error
 	for {
 		conn, err := net.DialTimeout("tcp", addr, dialTimeout)
@@ -535,6 +541,10 @@ func waitForListener(protocol string, port int) error {
 		if !time.Now().Before(deadline) {
 			return &listenerTimeoutError{Protocol: protocol, Addr: addr, Timeout: listenerTimeout, LastErr: lastErr}
 		}
-		time.Sleep(listenerPollInterval)
+		select {
+		case <-daemon.Exited():
+			return errDaemonExited
+		case <-poll.C:
+		}
 	}
 }
