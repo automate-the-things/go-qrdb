@@ -285,23 +285,6 @@ type BootstrapWriteError = clustertls.WriteError
 // tests share the canonical error type from the clustertls library.
 type BootstrapKeyError = clustertls.KeyError
 
-// CertReloadError is returned when hot-reloading a TLS certificate
-// from disk fails.
-type CertReloadError struct {
-	Path string
-	Err  error
-}
-
-// Error returns a human-readable description.
-func (e *CertReloadError) Error() string {
-	return "cli: TLS certificate reload failed for " + strconv.Quote(e.Path) + ": " + e.Err.Error()
-}
-
-// Unwrap returns the underlying error.
-func (e *CertReloadError) Unwrap() error {
-	return e.Err
-}
-
 // DataDirError is returned when --data-dir cannot be created. It is the
 // first thing runStart ensures exists: the compliance audit trail (which
 // opens before the seal subsystem, go-qrdb#548) and everything after it

@@ -212,6 +212,17 @@ than change the interface.
 - **Credentials never live in the user KV store.** They are system records
   under the reserved `__sys:` prefix, which user KV calls cannot reach, and
   are distinct from the KEK/DEK custody in the barrier.
+- **A reserved name is refused before the store is read.** The core service
+  carries the prefixes of `node.WithReservedCredentialPrefixes`
+  (`pkg/credentials/reserved.go`). `service.CredentialService`, which every
+  transport uses, refuses such a name in `storeFor`
+  (`pkg/service/credential_reserved.go`), so neither the answer nor its error
+  depends on whether the credential exists. The retriever
+  from `Node.TenantScopedCredentialRetrieve` reads the core directly, so it
+  makes the same check itself. Only the system store reserves names; a tenant's core
+  is built with no prefixes. `node.ReservedCredentials` is the one way in: it
+  acts on the core as the system tenant, and records its reads as well as its
+  mutations on the audit trail.
 - **One store per cluster.** `credentials.Store` is the seam; the service is
   built unbound (`NewCredentialService(cfg, nil, ...)`) by every composer
   (qrdbd, the SDK node, the embedded CLI server) and
@@ -375,6 +386,8 @@ than change the interface.
 | Resolved value cannot be sealed (`NewSecretValue`) | `*secret.SealFailedError`, resolution fails | **yes** |
 | `ListCredentials` on a backend that cannot enumerate | `ErrEnumerationNotSupported` | n/a — explicit, not an empty list |
 | Missing `credentials:*` permission | permission denied | **yes** |
+| A system-store name under a prefix the hosting program reserves | `*credentials.ReservedCredentialNameError`, permission denied on every transport | **yes** — the store is not read |
+| `node.ReservedCredentials` call on a sealed or closed node | `credentials.ErrStoreUnavailable` | **yes** |
 | Store move (`BindStoreFrom`) finds a name the new store already holds any record of (current, metadata, version, staged or claim), or its guarded batch (every destination key of the name absent) does not apply | `moveLayout` returns `*credentials.LayoutConflictError` naming the names (never values) after moving every other name; the bind logs it once as a warning and the move ends | **yes** — neither store's records of the name change; no partial set is written or deleted |
 | A name's migration claim record exists but does not decode | every verb on that name, and `MigrateLegacy`, returns `credentials.ErrCorruptMigrationClaim` naming the credential (never the bytes), classified DataLoss on every transport, not retryable; an operator must remove the record. A delete still proceeds and leaves the claim as it is | **yes** — the claim is never overwritten and nothing is installed under it |
 | Store move cut short (list, read, write or delete error) | the bind logs it; the move runs again before the next credential operation | **yes** — a set's source records go only after its batch applied |
@@ -403,7 +416,8 @@ is replaced, so it is held to the same permission as the rotation itself. Every 
 permission is tenant self-scope, declared in `pkg/permission/self_scope.go`,
 so a tenant administrator can grant it inside the tenant. The grant reaches
 only that tenant's store because the store is resolved from the caller's
-tenant.
+tenant. No permission reaches a name the hosting program reserves
+([Reserved credential names](api.md#reserved-credential-names)).
 
 ## Configuration
 
@@ -419,6 +433,8 @@ ownership across the stack is documented in
 `SetRotationPolicy` validates the policy, stores it in the credential's metadata
 record (`credential-meta/<name>`), and schedules `NextRotation` one interval from now. A disabled policy
 clears the schedule. Setting a policy emits a `rotation_policy` audit event.
+A credential that had a policy before its name was reserved is still rotated
+when due; a failure is reported without its name.
 
 `pkg/server` drives the checks (`credential_rotation_scheduler.go`). When the
 server's credential service implements `CredentialRotateDue`, `Start` launches
@@ -597,6 +613,12 @@ with the credential and are removed with it by `delete`.
   a restarted service), a policy changed during a rotation, the prune, the
   reaper or a rotation keeping it, and pruning to `RetainVersions`. The embedder's value source reaches the
   store through `node.WithCredentialRotationValueSource`.
+- **Reserved names** (`TestReservedCredentialNames_*`): every verb refuses, an
+  unknown name gets the same answer, lists leave the names out and a tenant's
+  store is not affected (`pkg/service/credential_reserved_test.go`); the handle
+  reads and writes on a standalone and a raft node, before and after a restart
+  (`sdk/go/node/credential_reserved_test.go`); each transport, the embedded one
+  included, answers with a permission denial.
 - **A pass with no value** (`pkg/credentials/scheduled_faults_test.go`): with
   no source every due credential is reported by name and keeps its value,
   versions and `NextRotation`

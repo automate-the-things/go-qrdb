@@ -58,6 +58,8 @@ func TestBatch_UpsertVector_WithMultipleMetadata(t *testing.T) {
 
 	err = batch.Commit()
 	assert.NoError(t, err)
+	assert.Equal(t, 5, countPrefix(t, db, metadataIndexPrefix("metadata_test")))
+	assert.Equal(t, 5, countPrefix(t, db, schema.EncodeReverseKeyPrefix("metadata_test", 100)))
 }
 
 // TestBatch_DeleteVector_AllVersionPaths tests deletion with all version iteration paths
@@ -103,6 +105,7 @@ func TestBatch_DeleteVector_AllVersionPaths(t *testing.T) {
 
 	err = batch.Commit()
 	assert.NoError(t, err)
+	requireVectorGone(t, db, "multi_version_test", 1)
 }
 
 // TestIterator_DecodeErrors tests iterator decode error paths
@@ -129,7 +132,9 @@ func TestIterator_DecodeErrors(t *testing.T) {
 		// Should fail on decode
 		hasNext := iter.Next()
 		assert.False(t, hasNext)
-		assert.Error(t, iter.Err())
+		_, _, _, decodeErr := schema.DecodeVectorKey(invalidKey)
+		require.Error(t, decodeErr)
+		assert.EqualError(t, iter.Err(), decodeErr.Error())
 	})
 
 	t.Run("MetadataIterator_InvalidKey", func(t *testing.T) {
@@ -151,7 +156,9 @@ func TestIterator_DecodeErrors(t *testing.T) {
 
 		hasNext := iter.Next()
 		assert.False(t, hasNext)
-		assert.Error(t, iter.Err())
+		_, _, _, _, _, decodeErr := schema.DecodeMetadataKey(invalidKey)
+		require.Error(t, decodeErr)
+		assert.EqualError(t, iter.Err(), decodeErr.Error())
 	})
 }
 
@@ -186,8 +193,7 @@ func TestAdapter_Compact_Coverage(t *testing.T) {
 	}
 
 	// Compact
-	err = storage.Compact(ctx, "compact_test")
-	assert.NoError(t, err)
+	requireCompacts(t, storage, "compact_test")
 }
 
 // TestIterator_NextCoverage tests all Next() path combinations
@@ -302,5 +308,5 @@ func TestAdapter_ScanNamespace_NilOptions(t *testing.T) {
 	// Scan with nil options - exercises default path
 	results, err := storage.ScanNamespace(ctx, "scan_test", nil)
 	assert.NoError(t, err)
-	assert.NotEmpty(t, results)
+	assert.Equal(t, []uint64{1, 2, 3, 4, 5}, scanOrderIDs(results))
 }

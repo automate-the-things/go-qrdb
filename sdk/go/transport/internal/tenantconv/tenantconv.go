@@ -116,6 +116,25 @@ func ToTenantInfo(resp *pb.TenantResponse) transport.TenantInfo {
 	return info
 }
 
+// ToTenantEnrollment converts protobuf enrollment settings into their
+// transport form. A nil response yields nil. UpdatedAt is RFC 3339 on the
+// wire; an absent or malformed one leaves the field zero.
+func ToTenantEnrollment(resp *pb.TenantEnrollmentResponse) *transport.TenantEnrollment {
+	if resp == nil {
+		return nil
+	}
+	out := &transport.TenantEnrollment{
+		TenantID:      resp.GetTenantId(),
+		EKRequired:    resp.GetEkRequired(),
+		EKRequiredSet: resp.GetEkRequiredSet(),
+		UpdatedBy:     resp.GetUpdatedBy(),
+	}
+	if parsed, err := time.Parse(time.RFC3339, resp.GetUpdatedAt()); err == nil {
+		out.UpdatedAt = parsed
+	}
+	return out
+}
+
 // ToListDeletedTenantsResponse converts a protobuf page of retired tenant ids
 // into its transport form. A nil response yields an empty page. Timestamps are
 // RFC 3339 on the wire; an absent or malformed one leaves the field zero.
