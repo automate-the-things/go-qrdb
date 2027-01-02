@@ -1,18 +1,17 @@
 //go:build qrdb_sql
 
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package driver
 
@@ -22,6 +21,7 @@ import (
 	"testing"
 
 	gmssql "github.com/dolthub/go-mysql-server/sql"
+	"github.com/dolthub/go-mysql-server/sql/variables"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
@@ -102,7 +102,7 @@ func TestResolveIdentity_Precedence(t *testing.T) {
 func TestNewEmbeddedSession_CarriesIdentity(t *testing.T) {
 	id := &auth.Identity{Subject: "alice", TenantID: "acme"}
 
-	sess := newEmbeddedSession(id, "mydb")
+	sess := newEmbeddedSession(variables.NewEngineVariables(), id, "mydb")
 
 	if sess.Identity() != id {
 		t.Errorf("Identity() = %+v, want %+v", sess.Identity(), id)
@@ -122,7 +122,7 @@ func TestNewEmbeddedSession_ClientUserIsAccountName(t *testing.T) {
 	id := &auth.Identity{TenantID: "acme"}
 	id.BindUser(42, "alice")
 
-	sess := newEmbeddedSession(id, "mydb")
+	sess := newEmbeddedSession(variables.NewEngineVariables(), id, "mydb")
 
 	if got := sess.Client().User; got != "alice" {
 		t.Errorf("Client().User = %q, want alice", got)
@@ -132,7 +132,7 @@ func TestNewEmbeddedSession_ClientUserIsAccountName(t *testing.T) {
 // TestNewEmbeddedSession_ClientUserIsUnresolvedSubject keeps a DSN-built
 // identity, which names no account, under the name it was given.
 func TestNewEmbeddedSession_ClientUserIsUnresolvedSubject(t *testing.T) {
-	sess := newEmbeddedSession(&auth.Identity{Subject: "bob"}, "mydb")
+	sess := newEmbeddedSession(variables.NewEngineVariables(), &auth.Identity{Subject: "bob"}, "mydb")
 
 	if got := sess.Client().User; got != "bob" {
 		t.Errorf("Client().User = %q, want bob", got)
@@ -143,7 +143,7 @@ func TestNewEmbeddedSession_ClientUserIsUnresolvedSubject(t *testing.T) {
 // an identity runs as the system tenant, preserving the behaviour of a DSN
 // that names no tenant.
 func TestNewEmbeddedSession_NilIdentityIsSystemTenant(t *testing.T) {
-	sess := newEmbeddedSession(nil, "mydb")
+	sess := newEmbeddedSession(variables.NewEngineVariables(), nil, "mydb")
 
 	if sess.Identity() != nil {
 		t.Errorf("Identity() = %+v, want nil", sess.Identity())
@@ -159,7 +159,7 @@ func TestNewEmbeddedSession_NilIdentityIsSystemTenant(t *testing.T) {
 func TestNewEmbeddedSession_UniqueIDs(t *testing.T) {
 	seen := make(map[uint32]bool)
 	for i := 0; i < 64; i++ {
-		id := newEmbeddedSession(nil, "db").ID()
+		id := newEmbeddedSession(variables.NewEngineVariables(), nil, "db").ID()
 		if seen[id] {
 			t.Fatalf("duplicate session id %d", id)
 		}
@@ -172,7 +172,7 @@ func TestNewEmbeddedSession_UniqueIDs(t *testing.T) {
 func TestNewSQLContext_ThreadsCallerContext(t *testing.T) {
 	conn := &embeddedConn{
 		database: "mydb",
-		session:  newEmbeddedSession(nil, "mydb"),
+		session:  newEmbeddedSession(variables.NewEngineVariables(), nil, "mydb"),
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -201,7 +201,7 @@ func TestNewSQLContext_ThreadsCallerContext(t *testing.T) {
 func TestNewSQLContext_NilContext(t *testing.T) {
 	conn := &embeddedConn{
 		database: "mydb",
-		session:  newEmbeddedSession(nil, "mydb"),
+		session:  newEmbeddedSession(variables.NewEngineVariables(), nil, "mydb"),
 	}
 
 	//nolint:staticcheck // deliberately passing a nil context to assert tolerance

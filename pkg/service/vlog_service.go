@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package service
 
@@ -38,6 +37,7 @@ type LogService interface {
 	ProveConsistency(ctx context.Context, req *ConsistencyRequest) (*ConsistencyResponse, error)
 	Head(ctx context.Context, req *HeadRequest) (*HeadResponse, error)
 	SignHead(ctx context.Context, req *SignHeadRequest) (*SignHeadResponse, error)
+	AddCosignatures(ctx context.Context, req *AddCosignaturesRequest) (*AddCosignaturesResponse, error)
 	RotateKey(ctx context.Context, req *RotateKeyRequest) (*RotateKeyResponse, error)
 	ExpireBodies(ctx context.Context, req *ExpireBodiesRequest) (*ExpireBodiesResponse, error)
 }
@@ -102,13 +102,17 @@ type LogRef struct {
 // CreateLogRequest creates a log. A non-empty SigningKeyType has the
 // HeadSignerProvider create the log's first head-signing key of that type;
 // without one the log has no key, and SignHead refuses it until RotateKey
-// gives it one.
+// gives it one. Cosigners are the keys whose cosignatures AddCosignatures
+// takes, and CosignThreshold the number of their parties that make a
+// checkpoint co-signed; both are zero for a log that is not co-signed.
 type CreateLogRequest struct {
 	LogRef
 	Origin            string
 	VerifierKeys      []string
 	AllowExpireBodies bool
 	SigningKeyType    vlog.SignatureType
+	Cosigners         []vlog.CosignerKey
+	CosignThreshold   int
 }
 
 // CreateLogResponse names the created log and, when it has one, the key the
@@ -216,6 +220,21 @@ type SignHeadRequest struct {
 type SignHeadResponse struct {
 	Head       vlog.SignedHead
 	Checkpoint []byte
+}
+
+// AddCosignaturesRequest hands in Checkpoint, a checkpoint note of the log
+// with the signature lines of its cosigners. The log's own line may be there
+// too.
+type AddCosignaturesRequest struct {
+	LogRef
+	Checkpoint []byte
+}
+
+// AddCosignaturesResponse holds the checkpoint as the log now stores it, with
+// every cosignature line it has, and what those lines amount to.
+type AddCosignaturesResponse struct {
+	Checkpoint []byte
+	Report     vlog.CosignReport
 }
 
 // ExpireBodiesRequest removes the bodies of entries below Cutoff, on a log

@@ -1,18 +1,17 @@
 //go:build qrdb_sql
 
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//	http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package provider
 
@@ -25,7 +24,7 @@ import (
 )
 
 // ErrCodeTableLayoutUnsupported is the MySQL error number a statement that
-// opens a table created by v0.20.0 through v0.21.0 fails with: MySQL's own
+// opens a table of an earlier release's layout fails with: MySQL's own
 // ER_TABLE_NEEDS_UPGRADE (1459, SQLSTATE HY000), the error MySQL raises for
 // a table whose on-disk format the server cannot use until it is rebuilt.
 // Here the remedy is DROP TABLE and CREATE TABLE -- see
@@ -46,8 +45,8 @@ func tableLayoutSQLError(err *service.TableLayoutUnsupportedError) *mysql.SQLErr
 	return mysql.NewSQLError(ErrCodeTableLayoutUnsupported, sqlStateTableLayoutUnsupported, "%s", err.Error())
 }
 
-// legacyLayoutTable stands in for a table created by v0.20.0 through
-// v0.21.0, whose rows and index entries this build cannot address (see
+// legacyLayoutTable stands in for a table an earlier release created, whose
+// rows and index entries this build cannot address (see
 // service.TableLayoutUnsupportedError). It resolves -- so DROP TABLE, the
 // remedy, can name it -- but every read and every write fails with the
 // layout error: it is never opened as an empty table, and its indexes are

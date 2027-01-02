@@ -1,18 +1,17 @@
 //go:build qrdb_sql
 
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//	http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package pgcatalog
 
@@ -114,8 +113,8 @@ func newReportingEngine(t *testing.T) (*gms.Engine, *sqle.Context) {
 	t.Helper()
 	reportingDB := memory.NewDatabase(reportingDBName)
 	plainDB := memory.NewDatabase(plainDBName)
-	setup, ctx := newPGEngine(reportingDB, plainDB)
-	ctx.SetCurrentDatabase(reportingDBName)
+	setup, setupCtx := newPGEngine(reportingDB, plainDB)
+	setupCtx.SetCurrentDatabase(reportingDBName)
 
 	for _, statement := range []string{
 		"CREATE TABLE people (id BIGINT PRIMARY KEY, email VARCHAR(64), code VARCHAR(64), nick VARCHAR(64), name VARCHAR(64))",
@@ -130,7 +129,7 @@ func newReportingEngine(t *testing.T) (*gms.Engine, *sqle.Context) {
 		"CREATE UNIQUE INDEX plain_email ON plain.people (email)",
 		"CREATE INDEX plain_name ON plain.people (name)",
 	} {
-		queryRows(t, setup, ctx, statement)
+		queryRows(t, setup, setupCtx, statement)
 	}
 
 	eng, _ := newPGEngine(reportingDatabase{
@@ -138,6 +137,11 @@ func newReportingEngine(t *testing.T) (*gms.Engine, *sqle.Context) {
 		statementIndexes:  map[string]bool{"stmt_email": true, "decl_code": false},
 		foreignKeyIndexes: map[string]bool{"fk_person": true, "idx_note": false},
 	}, plainDB)
+	// The memory session reads the plain databases; its variables are the
+	// returned engine's, which refuses a session of any other engine.
+	ctx := sqle.NewContext(t.Context(), sqle.WithSession(memory.NewSession(
+		sqle.NewBaseSessionWithVariables(eng.Variables()), memory.NewDBProvider(reportingDB, plainDB))))
+	ctx.SetCurrentDatabase(reportingDBName)
 	return eng, ctx
 }
 

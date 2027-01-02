@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package conformance
 
@@ -469,6 +468,14 @@ func bootUserCell(t *testing.T, tk transportKind) userClients {
 // identity, for suites that exercise a surface beyond identity.
 func bootCell(t *testing.T, tk transportKind, extraPerms ...permission.Permission) userClients {
 	t.Helper()
+	return bootSeededCell(t, tk, func(*node.Node) {}, extraPerms...)
+}
+
+// bootSeededCell is bootCell with seed run on the node before the client
+// enrols and connects: the place to replace a service, since every request
+// the server handles reads the enrolment written after it.
+func bootSeededCell(t *testing.T, tk transportKind, seed func(*node.Node), extraPerms ...permission.Permission) userClients {
+	t.Helper()
 	var (
 		roleID     string
 		realUserID uint64
@@ -476,6 +483,7 @@ func bootCell(t *testing.T, tk transportKind, extraPerms ...permission.Permissio
 	)
 	c := bootAuthorizedCell(t, tk, func(n *node.Node) {
 		booted = n
+		seed(n)
 		roleID, realUserID = seedIdentityFixtures(t, n, extraPerms...)
 	})
 	return userClients{
@@ -507,6 +515,30 @@ func bootAuthorizedCell(t *testing.T, tk transportKind, seed func(*node.Node)) *
 // cell composes an audit logger.
 func bootCellAs(t *testing.T, tk transportKind, callerTenant string, extraOpts []server.ServerOption, seed func(*node.Node)) *sdk.Client {
 	t.Helper()
+	return bootConfiguredCell(t, tk, callerTenant, extraOpts, seed, standaloneCellConfig(t, tk),
+		func(cfg *qrdbconfig.Config, opts []server.ServerOption) (*node.Node, error) {
+			return node.NewStandaloneNode(context.Background(), cfg, opts)
+		})
+}
+
+// bootRaftCellAs is bootCellAs on a raft group of one, for the verbs a
+// standalone node refuses.
+func bootRaftCellAs(t *testing.T, tk transportKind, callerTenant string, extraOpts []server.ServerOption, seed func(*node.Node)) *sdk.Client {
+	t.Helper()
+	c := cell{backend: database.BackendMemory, mode: raft, transport: tk, smType: "memory"}
+	return bootConfiguredCell(t, tk, callerTenant, extraOpts, func(n *node.Node) {
+		awaitWritable(t, c, n.Client().KV())
+		seed(n)
+	}, c.config(t),
+		func(cfg *qrdbconfig.Config, opts []server.ServerOption) (*node.Node, error) {
+			return node.NewClusteredNode(context.Background(), cfg, map[uint64]string{1: cfg.Raft.RaftAddress}, opts)
+		})
+}
+
+// standaloneCellConfig is the configuration of a standalone node carrying
+// exactly the one listener of tk.
+func standaloneCellConfig(t *testing.T, tk transportKind) *qrdbconfig.Config {
+	t.Helper()
 
 	cfg := qrdbconfig.DefaultConfig()
 	cfg.Raft.DataDir = t.TempDir()
@@ -535,6 +567,13 @@ func bootCellAs(t *testing.T, tk transportKind, callerTenant string, extraOpts [
 	case mcpTransport:
 		cfg.MCP.Port = freeTCPPort(t)
 	}
+	return cfg
+}
+
+// bootConfiguredCell boots cfg with start, runs seed against the node and
+// returns a client reaching it over tk.
+func bootConfiguredCell(t *testing.T, tk transportKind, callerTenant string, extraOpts []server.ServerOption, seed func(*node.Node), cfg *qrdbconfig.Config, start func(*qrdbconfig.Config, []server.ServerOption) (*node.Node, error)) *sdk.Client {
+	t.Helper()
 
 	var serverOpts []server.ServerOption
 	var ca *qrdbdharness.CA
@@ -544,7 +583,7 @@ func bootCellAs(t *testing.T, tk transportKind, callerTenant string, extraOpts [
 	}
 	serverOpts = append(serverOpts, extraOpts...)
 
-	n, err := node.NewStandaloneNode(context.Background(), cfg, serverOpts)
+	n, err := start(cfg, serverOpts)
 	if err != nil {
 		t.Fatalf("boot %s: %v", tk, err)
 	}

@@ -1,3 +1,16 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 package featuregate
 
 import (
@@ -335,7 +348,7 @@ func TestAdmitReplicaAt_BindsTheSystemShardConfiguration(t *testing.T) {
 	members := threeNodes()
 	g := adjacentCluster(t, members, "")
 
-	b, err := g.AdmitReplicaAt(systemShard, "n4:7000")
+	b, err := g.AdmitReplicaAt(context.Background(), systemShard, "n4:7000")
 	require.NoError(t, err)
 	assert.Equal(t, uint64(3), b.ConfigChangeID)
 	assert.True(t, b.Required)
@@ -344,17 +357,17 @@ func TestAdmitReplicaAt_BindsTheSystemShardConfiguration(t *testing.T) {
 	assert.NoError(t, g.CheckConfigBinding(systemShard, b))
 
 	// Another shard's change index is a different counter: unbound.
-	b, err = g.AdmitReplicaAt(dedicatedShard, "n4:7000")
+	b, err = g.AdmitReplicaAt(context.Background(), dedicatedShard, "n4:7000")
 	require.NoError(t, err)
 	assert.Equal(t, ConfigBinding{}, b)
 
 	// No membership compared: the node itself.
-	b, err = g.AdmitReplicaAt(systemShard, "n1:7000")
+	b, err = g.AdmitReplicaAt(context.Background(), systemShard, "n1:7000")
 	require.NoError(t, err)
 	assert.Equal(t, ConfigBinding{}, b)
 
 	// A candidate whose live record carries no release is a release gap.
-	b, err = g.AdmitReplicaAt(systemShard, "n5:7000")
+	b, err = g.AdmitReplicaAt(context.Background(), systemShard, "n5:7000")
 	var gap *release.GapError
 	require.ErrorAs(t, err, &gap)
 	assert.Equal(t, release.GapError{Channel: "raft-membership", Local: "0.59.0-alpha", Peer: ""}, *gap)
@@ -372,7 +385,7 @@ func TestAdmitReplicaAt_InitialConfigurationIsRequired(t *testing.T) {
 	members.set(systemShard, 0, map[uint64]string{1: "n1:7000", 2: "n2:7000", 3: "n3:7000"})
 	g := adjacentCluster(t, members, "0.59.0-alpha")
 
-	b, err := g.AdmitReplicaAt(systemShard, "n4:7000")
+	b, err := g.AdmitReplicaAt(context.Background(), systemShard, "n4:7000")
 	require.NoError(t, err)
 	assert.Equal(t, uint64(0), b.ConfigChangeID)
 	assert.True(t, b.Required)
@@ -391,7 +404,7 @@ func TestAdmitReplicaAt_RefusalsCarryNoBinding(t *testing.T) {
 		store.advertiseRelease(t, 4, "n4:7000", "0.60.0-alpha")
 		g := newGate(t, threeNodes())
 		require.NoError(t, g.Start(context.Background(), kv, store))
-		b, err := g.AdmitReplicaAt(systemShard, "n4:7000")
+		b, err := g.AdmitReplicaAt(context.Background(), systemShard, "n4:7000")
 		var gap *release.GapError
 		require.ErrorAs(t, err, &gap)
 		assert.Equal(t, ConfigBinding{}, b)
@@ -403,7 +416,7 @@ func TestAdmitReplicaAt_RefusalsCarryNoBinding(t *testing.T) {
 		store.advertiseRelease(t, 4, "n4:7000", "0.60.0-alpha")
 		g := newGate(t, threeNodes())
 		require.NoError(t, g.Start(context.Background(), kv, store))
-		b, err := g.AdmitReplicaAt(systemShard, "n4:7000")
+		b, err := g.AdmitReplicaAt(context.Background(), systemShard, "n4:7000")
 		var gap *release.GapError
 		require.ErrorAs(t, err, &gap)
 		assert.Equal(t, ConfigBinding{}, b)
@@ -413,7 +426,7 @@ func TestAdmitReplicaAt_RefusalsCarryNoBinding(t *testing.T) {
 		g := adjacentCluster(t, members, "0.59.0-alpha")
 		readErr := errors.New("membership unavailable")
 		setMembersErr(members, readErr)
-		b, err := g.AdmitReplicaAt(systemShard, "n4:7000")
+		b, err := g.AdmitReplicaAt(context.Background(), systemShard, "n4:7000")
 		require.ErrorIs(t, err, readErr)
 		assert.Equal(t, ConfigBinding{}, b)
 	})
@@ -432,7 +445,7 @@ func TestCheckConfigBinding_MemberReleaseChangeAfterAdmissionIsStale(t *testing.
 	g := newGate(t, threeNodes())
 	require.NoError(t, g.Start(context.Background(), kv, store))
 
-	b, err := g.AdmitReplicaAt(systemShard, "n4:7000")
+	b, err := g.AdmitReplicaAt(context.Background(), systemShard, "n4:7000")
 	require.NoError(t, err)
 	require.True(t, b.Required)
 	require.NoError(t, g.CheckConfigBinding(systemShard, b))
@@ -449,7 +462,7 @@ func TestCheckConfigBinding_MemberReleaseChangeAfterAdmissionIsStale(t *testing.
 
 	// Admitting again sees the rollback and refuses the gap.
 	var gap *release.GapError
-	_, err = g.AdmitReplicaAt(systemShard, "n4:7000")
+	_, err = g.AdmitReplicaAt(context.Background(), systemShard, "n4:7000")
 	require.ErrorAs(t, err, &gap)
 	assert.Equal(t, "0.58.0-alpha", gap.Local)
 }

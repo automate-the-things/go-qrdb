@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package service
 
@@ -21,6 +20,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
+	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 )
 
 // TenantHomeUnplaceableError is returned by ProvisionTenantHome on a node
@@ -47,10 +47,11 @@ func (e *TenantHomeUnplaceableError) Error() string {
 // The home group is a placement and nothing else. It is not a catalog
 // database, so it counts against no database or raft-group quota and no
 // caller can list, drop or rename it; database.TenantHomeName is reserved so
-// no database can collide with it. It is replicated on every node (RF is the
-// cluster size), which is what lets every node authenticate the tenant's
-// callers from a local replica. Deleting the tenant retires it through
-// RetireTenantHome.
+// no database can collide with it. It is replicated on every node that may
+// hold the tenant's replicas (homeReplicas) -- the whole cluster for a tenant
+// with no placement policy -- which is what lets each of them authenticate the
+// tenant's callers from a local replica. Deleting the tenant retires it
+// through RetireTenantHome.
 //
 // Starting the group is not done here: the replicas start where the tenant's
 // barrier is unsealed, through the raft backend factory and the shard
@@ -78,7 +79,10 @@ func (s *DatabaseService) ProvisionTenantHome(ctx context.Context, tenantID stri
 	if err != nil {
 		return nil, err
 	}
-	rf := max(s.placementScheduler.ClusterSize(), 1)
+	rf, err := s.homeReplicas(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
 	plan, err := s.placementScheduler.Place(ctx, placement.PlaceRequest{
 		TenantID: tenantID,
 		Database: database.TenantHomeName,
@@ -86,7 +90,7 @@ func (s *DatabaseService) ProvisionTenantHome(ctx context.Context, tenantID stri
 		RF:       rf,
 	})
 	if err != nil {
-		return nil, err
+		return nil, s.placementRefusal(ctx, tenantID, err)
 	}
 	// The home group's Raft log is written under the tenant's own key, never
 	// the node's: an isolated tenant has no record in a log the platform can
@@ -108,6 +112,29 @@ func (s *DatabaseService) ProvisionTenantHome(ctx context.Context, tenantID stri
 		slog.Int("rf", plan.RF))
 	s.inviteReplicas(ctx, tenantID, database.TenantHomeName, plan, autoUnseal)
 	return plan, nil
+}
+
+// homeReplicas is the replication factor of tenantID's home group: the
+// number of nodes that may hold its replicas and, for a tenant with a signed
+// placement policy, no more than its replicas-per-group quota. With no policy
+// the group spans the nodes it does today, whatever the quota. It is at least
+// one, so a policy that admits no node is answered with the refusal.
+func (s *DatabaseService) homeReplicas(ctx context.Context, tenantID string) (int, error) {
+	admitted, _ := s.admittedNodes(ctx, tenantID)
+	rf := max(admitted, 1)
+	if s.quotaChecker == nil {
+		return rf, nil
+	}
+	confined, err := s.placementStore.HasAdmissionRecord(ctx, tenantID)
+	if err != nil || !confined {
+		return rf, err
+	}
+	err = s.quotaChecker.CheckN(ctx, tenantID, quota.ResourceReplicasPerGroup, int64(rf))
+	var exceeded *quota.ExceededError
+	if errors.As(err, &exceeded) {
+		return max(int(exceeded.Limit), 1), nil
+	}
+	return rf, err
 }
 
 // RetireTenantHome implements tenant.HomeRetirer: it deletes tenantID's

@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package server
 
@@ -70,7 +69,7 @@ func (s *servedWatchService) WatchEntity(ctx context.Context, req *service.Watch
 		cancel()
 		return nil, err
 	}
-	return servedEntityEvents(ch, s.db.Unserved(), cancel), nil
+	return servedEntityEvents(ctx, ch, s.db.Unserved(), cancel), nil
 }
 
 // WatchEntityType opens an entity-type watch whose channel closes when the
@@ -82,18 +81,21 @@ func (s *servedWatchService) WatchEntityType(ctx context.Context, req *service.W
 		cancel()
 		return nil, err
 	}
-	return servedEntityEvents(ch, s.db.Unserved(), cancel), nil
+	return servedEntityEvents(ctx, ch, s.db.Unserved(), cancel), nil
 }
 
-// servedEntityEvents forwards in until it closes or unserved fires; then it
-// cancels the inner watch and closes the returned channel.
-func servedEntityEvents(in <-chan service.WatchEntityEvent, unserved <-chan struct{}, cancel context.CancelFunc) <-chan service.WatchEntityEvent {
+// servedEntityEvents forwards in until it closes, unserved fires or ctx ends,
+// also while a send waits for the consumer; then it cancels the inner watch
+// and closes the returned channel.
+func servedEntityEvents(ctx context.Context, in <-chan service.WatchEntityEvent, unserved <-chan struct{}, cancel context.CancelFunc) <-chan service.WatchEntityEvent {
 	out := make(chan service.WatchEntityEvent)
 	go func() {
 		defer close(out)
 		defer cancel()
 		for {
 			select {
+			case <-ctx.Done():
+				return
 			case <-unserved:
 				return
 			case ev, ok := <-in:
@@ -102,6 +104,8 @@ func servedEntityEvents(in <-chan service.WatchEntityEvent, unserved <-chan stru
 				}
 				select {
 				case out <- ev:
+				case <-ctx.Done():
+					return
 				case <-unserved:
 					return
 				}

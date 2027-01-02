@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package featuregate
 
@@ -51,12 +50,12 @@ func activateTenantUndo(t *testing.T, kv *memKV) {
 // it until an enrolment tells it.
 func TestAdmitReplicaAt_RefusesACandidateNotToldOfAnActivation(t *testing.T) {
 	g, kv := toldCluster(t)
-	_, err := g.AdmitReplicaAt(systemShard, "n5:7000")
+	_, err := g.AdmitReplicaAt(context.Background(), systemShard, "n5:7000")
 	require.NoError(t, err, "nothing activated: nothing to be told")
 
 	activateTenantUndo(t, kv)
 	for _, shard := range []uint64{systemShard, dedicatedShard} {
-		_, err = g.AdmitReplicaAt(shard, "n5:7000")
+		_, err = g.AdmitReplicaAt(context.Background(), shard, "n5:7000")
 		var untold *UntoldCandidateError
 		require.ErrorAs(t, err, &untold, "shard %d", shard)
 		assert.Equal(t, UntoldCandidateError{ShardID: shard, Address: "n5:7000", Feature: TenantUndo}, *untold)
@@ -66,7 +65,7 @@ func TestAdmitReplicaAt_RefusesACandidateNotToldOfAnActivation(t *testing.T) {
 
 	// A second enrolment tells it.
 	require.NoError(t, RecordTold(context.Background(), memTellKV{kv}, 5, []feature.Feature{TenantUndo}))
-	_, err = g.AdmitReplicaAt(systemShard, "n5:7000")
+	_, err = g.AdmitReplicaAt(context.Background(), systemShard, "n5:7000")
 	assert.NoError(t, err)
 }
 
@@ -89,18 +88,18 @@ func TestAdmitReplicaAt_DecidedActivationBindsBeforeItsRecord(t *testing.T) {
 	require.NotNil(t, store)
 
 	decideTenantUndo(t, kv, DecisionWithdrawn)
-	_, err := g.AdmitReplicaAt(systemShard, "n5:7000")
+	_, err := g.AdmitReplicaAt(context.Background(), systemShard, "n5:7000")
 	require.NoError(t, err, "a withdrawn decision binds nothing")
 
 	decideTenantUndo(t, kv, DecisionActivated)
 	require.False(t, g.Activated(TenantUndo), "the round is open: no activation yet")
-	_, err = g.AdmitReplicaAt(systemShard, "n5:7000")
+	_, err = g.AdmitReplicaAt(context.Background(), systemShard, "n5:7000")
 	var untold *UntoldCandidateError
 	require.ErrorAs(t, err, &untold, "a candidate not told of a decided feature is refused")
 	assert.Equal(t, TenantUndo, untold.Feature)
 
 	require.NoError(t, RecordTold(context.Background(), memTellKV{kv}, 5, []feature.Feature{TenantUndo}))
-	_, err = g.AdmitReplicaAt(systemShard, "n5:7000")
+	_, err = g.AdmitReplicaAt(context.Background(), systemShard, "n5:7000")
 	assert.NoError(t, err, "told, and its release supports the feature")
 }
 
@@ -116,11 +115,11 @@ func TestAdmitReplicaAt_DecidedActivationRefusesACandidateWithoutTheFeature(t *t
 	require.NoError(t, g.StartAdmission(context.Background(), kv, store))
 	store.advertise(t, 9, "n9:7000") // the previous release: no features
 	require.NoError(t, RecordTold(context.Background(), memTellKV{kv}, 9, []feature.Feature{TenantUndo}))
-	_, err := g.AdmitReplicaAt(dedicatedShard, "n9:7000")
+	_, err := g.AdmitReplicaAt(context.Background(), dedicatedShard, "n9:7000")
 	require.NoError(t, err, "nothing decided: the candidate is not bound to the feature")
 
 	decideTenantUndo(t, kv, DecisionActivated)
-	_, err = g.AdmitReplicaAt(dedicatedShard, "n9:7000")
+	_, err = g.AdmitReplicaAt(context.Background(), dedicatedShard, "n9:7000")
 	var refused *UnsupportedReplicaError
 	require.ErrorAs(t, err, &refused)
 	assert.Equal(t, UnsupportedReplicaError{ShardID: dedicatedShard, Address: "n9:7000", Feature: TenantUndo}, *refused)
@@ -131,7 +130,7 @@ func TestAdmitReplicaAt_DecidedActivationRefusesACandidateWithoutTheFeature(t *t
 func TestAdmitReplicaAt_UnreadableDecisionRefuses(t *testing.T) {
 	g, kv := toldCluster(t)
 	require.NoError(t, memTellKV{kv}.Put(context.Background(), decisionKey(TenantUndo), []byte("not json")))
-	_, err := g.AdmitReplicaAt(dedicatedShard, "n5:7000")
+	_, err := g.AdmitReplicaAt(context.Background(), dedicatedShard, "n5:7000")
 	require.Error(t, err)
 }
 
@@ -142,7 +141,7 @@ func TestAdmitReplicaAt_LedgerRecordStandsForTold(t *testing.T) {
 	g, kv := toldCluster(t)
 	activateTenantUndo(t, kv)
 	markRecorded(t, kv, TenantUndo, 5)
-	_, err := g.AdmitReplicaAt(systemShard, "n5:7000")
+	_, err := g.AdmitReplicaAt(context.Background(), systemShard, "n5:7000")
 	assert.NoError(t, err)
 }
 
@@ -151,7 +150,7 @@ func TestAdmitReplicaAt_LedgerRecordStandsForTold(t *testing.T) {
 // between admission and the add is not missed.
 func TestCheckConfigBinding_RefusesAnActivationSinceAdmission(t *testing.T) {
 	g, kv := toldCluster(t)
-	b, err := g.AdmitReplicaAt(systemShard, "n5:7000")
+	b, err := g.AdmitReplicaAt(context.Background(), systemShard, "n5:7000")
 	require.NoError(t, err)
 	require.NoError(t, g.CheckConfigBinding(systemShard, b))
 
@@ -172,7 +171,7 @@ func TestAdmitReplicaAt_UntoldStoreUnreadableRefuses(t *testing.T) {
 	kv.mu.Lock()
 	kv.listErr = errors.New("store unavailable")
 	kv.mu.Unlock()
-	_, err := g.AdmitReplicaAt(systemShard, "n5:7000")
+	_, err := g.AdmitReplicaAt(context.Background(), systemShard, "n5:7000")
 	var storeErr *StoreError
 	require.ErrorAs(t, err, &storeErr)
 }

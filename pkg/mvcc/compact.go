@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package mvcc
 
@@ -147,9 +146,14 @@ func (s *Store) validateRevision(revision, floor int64) error {
 
 // publishFloor makes revision prefix's floor in the in-memory snapshot.
 func (s *Store) publishFloor(prefix []byte, revision int64) {
+	s.publishFloors(func(cur *compactionFloors) *compactionFloors { return cur.with(prefix, revision) })
+}
+
+// publishFloors replaces the in-memory floor snapshot with next of it.
+func (s *Store) publishFloors(next func(*compactionFloors) *compactionFloors) {
 	for {
 		cur := s.floors.Load()
-		if s.floors.CompareAndSwap(cur, cur.with(prefix, revision)) {
+		if s.floors.CompareAndSwap(cur, next(cur)) {
 			return
 		}
 	}
@@ -188,11 +192,14 @@ func (s *Store) compactInto(batch storage.Batch, prefix []byte, revision int64) 
 //
 // The change log of the compacted keys at or below revision goes too: every
 // change is recorded as a data entry and a change-log entry at the same (key,
-// revision), so each data entry in (previous, revision] -- kept or deleted --
-// has its change-log entry deleted here, where previous is the floor the
-// keyspace had. Entries at or below previous lost theirs to that compaction.
-// The change log is therefore collected in exactly the work the data scan
-// already does, the entries under the compacted keyspace, and never by
+// revision), so each deleted data entry has its change-log entry deleted
+// with it. The kept entry's change-log entry holds that entry's own create
+// revision, version and lease, which a read above the floor answers it with
+// (entryMetaFrom) and which nothing else records: it stays, marked retained
+// (changeRetained), so a change scan, which replays changes, skips it. An
+// entry kept by an earlier compaction, at or below previous, is already
+// marked. The change log is therefore collected in exactly the work the data
+// scan already does, the entries under the compacted keyspace, and never by
 // walking the revision window, which holds every other database's changes
 // too.
 func supersededEntryDeleter(batch storage.Batch, previous, revision int64) func(raw, value []byte) error {
@@ -214,19 +221,46 @@ func supersededEntryDeleter(batch storage.Batch, previous, revision int64) func(
 		if entryRev > revision {
 			return nil
 		}
-		if entryRev > previous {
-			if err := deleteKey(batch, changeLogKey(raw, entryRev)); err != nil {
-				return err
-			}
-		}
 		if !atLive {
 			atLive = true
 			if !isTombstone(value) {
+				if entryRev > previous {
+					return retainChangeRecord(batch, changeLogKey(raw, entryRev))
+				}
 				return nil
 			}
 		}
+		if err := deleteKey(batch, changeLogKey(raw, entryRev)); err != nil {
+			return err
+		}
 		return deleteKey(batch, append([]byte(nil), raw...))
 	}
+}
+
+// retainChangeRecord marks, in batch, the change-log entry at key as the
+// retained metadata of an entry a compaction kept (changeRetained). An
+// entry with no change-log entry, which a compaction before records were
+// retained left, stays without one.
+func retainChangeRecord(batch storage.Batch, key []byte) error {
+	val, err := batch.Get(key)
+	if err != nil {
+		return &CompactionError{Err: err}
+	}
+	if val == nil {
+		return nil
+	}
+	rec, err := DecodeChangeRecord(val)
+	if err != nil {
+		return &CompactionError{Err: err}
+	}
+	if rec.EventType != changePut {
+		return nil
+	}
+	rec.EventType = changeRetained
+	if err := batch.Set(key, EncodeChangeRecord(rec)); err != nil {
+		return &CompactionError{Err: err}
+	}
+	return nil
 }
 
 // changeLogKey returns the change-log key paired with the data entry raw at
@@ -334,12 +368,77 @@ func (s *Store) compactNodeInto(batch storage.Batch, revision int64) error {
 
 // publishNodeFloor makes revision the node floor in the in-memory snapshot.
 func (s *Store) publishNodeFloor(revision int64) {
-	for {
-		cur := s.floors.Load()
-		if s.floors.CompareAndSwap(cur, cur.withNode(revision)) {
-			return
+	s.publishFloors(func(cur *compactionFloors) *compactionFloors { return cur.withNode(revision) })
+}
+
+// ---------------------------------------------------------------------------
+// Erasing one key's history
+// ---------------------------------------------------------------------------
+
+// EraseKeyHistoryInBatch queues into batch the removal of every data entry of
+// key older than revision keep, with those entries' change-log entries, and
+// makes keep-1 the key's own floor: a read of key below keep, or a range read,
+// watch replay or change scan that covers key and starts below keep, is
+// refused with *RevisionCompactedError. No other key is touched, including a
+// longer key that begins with key.
+//
+// Unlike a compaction it keeps no entry live at the floor: it is for a value
+// that must not survive, so keep is the key's current entry, which the caller
+// wrote into the same batch.
+//
+// The entries are read through batch, and the floor is published at once, as
+// CompactPrefixInBatch does both and for the same reasons. An empty key or a
+// key whose current entry is not at keep is refused and nothing is queued.
+func (s *Store) EraseKeyHistoryInBatch(batch storage.Batch, key []byte, keep int64) error {
+	if len(key) == 0 {
+		return &CompactionError{Err: &EncodingError{Reason: "erase key history: empty key"}}
+	}
+	meta, err := s.getMetadataFrom(batch, key)
+	if err != nil {
+		return err
+	}
+	if meta.ModRevision != keep {
+		return &CompactionError{Err: &EncodingError{Reason: "erase key history: the kept revision is not the key's current one"}}
+	}
+	if err := eraseEntriesBelow(batch, key, keep); err != nil {
+		return err
+	}
+	if err := batch.Set(keyFloorKey(key), EncodeRevision(keep-1)); err != nil {
+		return &CompactionError{Err: err}
+	}
+	s.publishFloors(func(cur *compactionFloors) *compactionFloors { return cur.withKey(key, keep-1) })
+	return nil
+}
+
+// eraseEntriesBelow queues the deletion of key's data entries older than keep
+// and of their change-log entries.
+func eraseEntriesBelow(batch storage.Batch, key []byte, keep int64) error {
+	iter := batch.NewIterator(&storage.IteratorOptions{
+		LowerBound: DataKeyPrefix(key),
+		UpperBound: DataKeyUpperBound(key),
+	})
+	defer func() { _ = iter.Close() }()
+
+	for iter.SeekToFirst(); iter.Valid(); iter.Next() {
+		raw := iter.Key()
+		entryKey, rev, err := DecodeDataKey(raw)
+		if err != nil {
+			return err
+		}
+		if rev >= keep || !bytes.Equal(entryKey, key) {
+			continue
+		}
+		if err := deleteKey(batch, EncodeRevIndexKey(rev, key)); err != nil {
+			return err
+		}
+		if err := deleteKey(batch, append([]byte(nil), raw...)); err != nil {
+			return err
 		}
 	}
+	if err := iter.Error(); err != nil {
+		return &CompactionError{Err: err}
+	}
+	return nil
 }
 
 // dataUserKey returns the user key an encoded data key carries, without

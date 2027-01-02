@@ -1,23 +1,21 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package mcp
 
 import (
 	"context"
 	"encoding/json"
-	"strings"
 	"time"
 
 	"github.com/mark3labs/mcp-go/mcp"
@@ -81,7 +79,7 @@ func handleUserInvite(svc service.InvitationServicer, mw *authmw.AuthMiddleware,
 		if username == "" {
 			return mcp.NewToolResultError("username is required"), nil
 		}
-		roleIDs := splitRoleIDs(mcp.ParseString(req, "role_ids", ""))
+		roleIDs := parseCSV(mcp.ParseString(req, "role_ids", ""))
 		tenantID := callerTenant(ctx)
 		if err := authorizeCertTenantTool(ctx, mw, tenantID, permission.UsersInvite); err != nil {
 			return nil, &ToolError{Tool: toolNameUserInvite, Err: err}
@@ -115,17 +113,6 @@ func handleUserInvite(svc service.InvitationServicer, mw *authmw.AuthMiddleware,
 		}
 		return mcp.NewToolResultText(string(data)), nil
 	}
-}
-
-// splitRoleIDs parses a comma-separated role id list, dropping blanks.
-func splitRoleIDs(s string) []string {
-	var out []string
-	for _, id := range strings.Split(s, ",") {
-		if id = strings.TrimSpace(id); id != "" {
-			out = append(out, id)
-		}
-	}
-	return out
 }
 
 // toolInvitationRedeem defines the qrdb_invitation_redeem tool schema.

@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package mcp
 
@@ -21,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/api/mcp/wire"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
@@ -335,13 +335,25 @@ func (t *Transport) bootstrapWatchCursor(ctx context.Context, explicit int64) in
 	return cur + 1
 }
 
+// retryablePollCodes are the codes of a refusal that a later poll can outlive:
+// the node drains or has no leader, or the server is busy.
+var retryablePollCodes = map[wire.Code]bool{
+	wire.CodeUnavailable:       true,
+	wire.CodeResourceExhausted: true,
+	wire.CodeDeadlineExceeded:  true,
+	wire.CodeAborted:           true,
+}
+
 // classifyWatchPollError reports whether err represents a terminal,
 // server-reported watch condition that should end the polling loop (rather
 // than being retried as transient), and the reason text to surface on the
 // resulting Canceled WatchResponse. Recognizes the watch-history conditions
 // pkg/watch surfaces (compacted / unsupported start revision, via
 // transport.ClassifyWatchError) plus the legacy "watch canceled" text some
-// server-side paths still use.
+// server-side paths still use, and every refusal by the tool itself: an
+// uncoded one (an argument refusal, such as a missing key) and one whose code
+// is not in retryablePollCodes. A call that got no answer from the tool stays
+// transient.
 func classifyWatchPollError(err error) (reason string, terminal bool) {
 	if err == nil {
 		return "", false
@@ -363,6 +375,14 @@ func classifyWatchPollError(err error) (reason string, terminal bool) {
 	var unsupported *transport.CapabilityUnsupportedError
 	if errors.As(err, &unsupported) {
 		return unsupported.Error(), true
+	}
+	var coded *transport.RequestError
+	if errors.As(err, &coded) && retryablePollCodes[wire.Code(coded.StatusCode)] {
+		return "", false
+	}
+	var refused *toolResultError
+	if errors.As(err, &refused) {
+		return err.Error(), true
 	}
 	return "", false
 }

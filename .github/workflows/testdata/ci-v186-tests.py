@@ -47,6 +47,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOP = os.path.dirname(HERE)
@@ -372,6 +373,35 @@ check(rr.returncode == 1 and "embeds web/dist/index.html" in rr.stdout, "A13 a p
 rr = run_contract(BASE, {"CI_COMPONENTS": "web=^web/"})
 check(rr.returncode == 0, "A13 no embedding: the contract holds")
 
+# A listing that does not end in time is stopped with everything it started,
+# and the failure names the bound and what the tool said last.
+d = make_repo()
+try:
+    cmd = os.path.join(d, "hang")
+    with open(cmd, "w", encoding="utf-8") as fh:
+        fh.write("#!/bin/sh\ntrap 'echo removed > cleaned; exit 143' TERM\n"
+                 "echo 'the source copy is slow' >&2\nsleep 60 &\necho $! > child\nwait\n")
+    os.chmod(cmd, 0o755)
+    began = time.monotonic()
+    rr = subprocess.run([sys.executable, "-I", SCRIPT, "contract", "--workdir", d, "--golist-cmd", cmd,
+                         "--golist-timeout", "2"],
+                        capture_output=True, text=True, env=dict(os.environ, CI_COMPONENTS="web=^web/"))
+    took = time.monotonic() - began
+    check(rr.returncode == 1 and "did not end within 2 s" in rr.stdout and "the source copy is slow" in rr.stdout,
+          f"A13 a listing that hangs fails by name with its own output: {rr.returncode} {rr.stdout}")
+    check(took < 25, f"A13 a hung listing is stopped at its bound: {took:.0f} s")
+    check(os.path.exists(os.path.join(d, "cleaned")), "A13 a hung listing gets to clean up")
+    with open(os.path.join(d, "child"), encoding="utf-8") as fh:
+        child = int(fh.read())
+    try:
+        with open(f"/proc/{child}/stat", encoding="utf-8") as fh:
+            alive = fh.read().rsplit(")", 1)[1].split()[0] != "Z"
+    except OSError:
+        alive = False
+    check(not alive, "A13 a hung listing leaves no process behind")
+finally:
+    shutil.rmtree(d)
+
 # A14: the audit against fixtures.
 sys.path.insert(0, TOP)
 import importlib.util  # noqa: E402
@@ -413,6 +443,16 @@ check(ca.audit(ca.Api("x", "", fx2), R, MOD, "2026-12-09T04:00:00Z") == [], "A14
 fx3 = dict(fx)
 fx3[f"/repos/{R}/check-runs/600/annotations?per_page=100"] = []
 check(ca.audit(ca.Api("x", "", fx3), R, MOD, "2026-12-09T04:00:00Z") == [], "A14 a PR run before v1.86.0 (no annotation) tested everything")
+# CUSTOMIZE (go-qrdb, #3044): a short PR run lists the jobs it left to the
+# queue as skipped; the audit still reads the selection of the job that ran.
+fx4 = dict(fx)
+for run_id, job_id in ((50, 500), (60, 600)):
+    fx4[f"/repos/{R}/actions/runs/{run_id}/jobs?per_page=30&page=1"] = {"total_count": 3, "jobs": [
+        {"id": 1, "name": "Lint Gates [toolchain image]", "conclusion": "skipped"},
+        {"id": job_id, "name": "Devcontainer image [build, test]", "conclusion": "success"},
+        {"id": 2, "name": "Unit [make test-tags]", "conclusion": "skipped"}]}
+found = ca.audit(ca.Api("x", "", fx4), R, MOD, "2026-12-09T04:00:00Z")
+check(sorted(ip for _, ip, _ in found) == [MOD + "/gen", MOD + "/util"], f"A14 a short PR run's selection is audited: {found}")
 # A run of 31 jobs, of 2 pages: the failing job is on page 2.
 fx5 = dict(fx)
 J10 = f"/repos/{R}/actions/runs/10/jobs?per_page=30&page="

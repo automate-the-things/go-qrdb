@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package server
 
@@ -572,7 +571,19 @@ func (r *TenantShardReconciler) maybePromoteReadyObservers(ctx context.Context, 
 		if replicas[i].State != placement.ReplicaStateObserverReady {
 			continue
 		}
-		if r.joinAttestation != nil {
+		if r.placement.AdmissionAnswersJoins() {
+			// The node admission appraised this node when the observer was
+			// placed and answers again before it gets a vote, in place of
+			// the join attestation placement never carries.
+			if err := r.placement.AdmitReplica(ctx, p.TenantID, replicas[i].RaftAddr); err != nil {
+				r.logger.Warn("placement reconciler: observer promotion refused: node not admitted for the tenant",
+					slog.String("tenant", p.TenantID),
+					slog.String("database", p.Database),
+					slog.Uint64("replica_id", replicas[i].ReplicaID),
+					slog.Any("error", err))
+				continue
+			}
+		} else if r.joinAttestation != nil {
 			voter, verr := r.committedVoter(ctx, p.ShardID, replicas[i])
 			if verr != nil {
 				// Not knowing the committed membership is not a missing
@@ -687,6 +698,15 @@ func (r *TenantShardReconciler) ensureStarted(ctx context.Context, p *placement.
 			slog.String("database", p.Database))
 		return false
 	}
+	// Before the barrier shell: a node the tenant's policy refuses holds
+	// nothing of the tenant, its empty barrier included.
+	if err := r.nodeRefusal(ctx, p); err != nil {
+		r.logger.Warn("placement reconciler: shard start refused: node not admitted for the tenant",
+			slog.String("tenant", p.TenantID),
+			slog.String("database", p.Database),
+			slog.Any("error", err))
+		return false
+	}
 	if r.barriers != nil {
 		tb, err := r.barriers.GetTenant(p.TenantID)
 		if err != nil || tb == nil {
@@ -713,11 +733,38 @@ func (r *TenantShardReconciler) ensureStarted(ctx context.Context, p *placement.
 	return true
 }
 
+// nodeRefusal returns why this node may not hold p's local replica: the
+// placement store's admission, asked before the first start here. A replica
+// that runs here already, or whose durable record this host holds (a
+// restart), is not asked: losing admission moves a replica away and never
+// stops it first, so an attestation outage takes no tenant down.
+func (r *TenantShardReconciler) nodeRefusal(ctx context.Context, p *placement.Placement) error {
+	local, ok := p.ReplicaForNode(r.selfNodeID)
+	if !ok || r.startedHere(p) {
+		return nil
+	}
+	if records, ok := r.factory.(ReplicaRecordReader); ok && records.HasReplicaRecord(p.ShardID, local.ReplicaID) {
+		return nil
+	}
+	return r.placement.AdmitReplica(ctx, p.TenantID, local.RaftAddr)
+}
+
+// startedHere reports whether p's shard runs on this node.
+func (r *TenantShardReconciler) startedHere(p *placement.Placement) bool {
+	for _, s := range r.factory.ListStarted() {
+		if s.TenantID == p.TenantID && s.Database == p.Database {
+			return true
+		}
+	}
+	return false
+}
+
 // ReplicaRecordReader reports whether this host's Raft log holds the durable
 // record of replicaID of shardID: a replica that started here before. A
 // ShardLifecycle that implements it lets the join-attestation gate tell a
 // restart of an established founding member from a first bootstrap
-// (refusesFoundingAttach).
+// (refusesFoundingAttach), and the node admission a restart from a first start
+// (nodeRefusal).
 type ReplicaRecordReader interface {
 	HasReplicaRecord(shardID, replicaID uint64) bool
 }
@@ -733,7 +780,7 @@ type ReplicaRecordReader interface {
 // (ReplicaRecordReader), a replica whose durable record this host holds
 // (a restart) are unaffected.
 func (r *TenantShardReconciler) refusesFoundingAttach(ctx context.Context, p *placement.Placement) bool {
-	if r.joinAttestation == nil {
+	if r.joinAttestation == nil || r.placement.AdmissionAnswersJoins() {
 		return false
 	}
 	local, ok := p.ReplicaForNode(r.selfNodeID)
@@ -752,10 +799,8 @@ func (r *TenantShardReconciler) refusesFoundingAttach(ctx context.Context, p *pl
 	if records, ok := r.factory.(ReplicaRecordReader); ok && records.HasReplicaRecord(p.ShardID, local.ReplicaID) {
 		return false
 	}
-	for _, s := range r.factory.ListStarted() {
-		if s.TenantID == p.TenantID && s.Database == p.Database {
-			return false
-		}
+	if r.startedHere(p) {
+		return false
 	}
 	r.logger.Warn("placement reconciler: founding shard start refused: join attestation required",
 		slog.String("tenant", p.TenantID),

@@ -1,18 +1,17 @@
 //go:build qrdb_sql
 
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package driver
 
@@ -287,10 +286,9 @@ func TestEmbeddedConn_QueryRejectsBadArgument(t *testing.T) {
 }
 
 // TestEmbeddedConn_QueryRejectsInvalidSQL verifies a malformed statement is
-// refused with the engine's own error kept reachable. go-mysql-server does not
-// classify a syntax error with a MySQL number of its own (it is
-// ER_UNKNOWN_ERROR, 1105, over the wire as well), so it is not rendered as a
-// *mysql.MySQLError: it stays a *QueryExecError naming the statement.
+// refused with the number the MySQL wire answers for it: go-mysql-server
+// classifies a syntax error as ER_PARSE_ERROR (1064, SQLSTATE 42000), so it is
+// rendered as a *mysql.MySQLError like every other classified failure.
 func TestEmbeddedConn_QueryRejectsInvalidSQL(t *testing.T) {
 	conn := newEmbeddedTestConn(t, "invalidsql")
 
@@ -299,11 +297,11 @@ func TestEmbeddedConn_QueryRejectsInvalidSQL(t *testing.T) {
 		t.Fatal("expected an error for malformed SQL")
 	}
 
-	var execErr *QueryExecError
-	if !errors.As(err, &execErr) || execErr.Query != "THIS IS NOT SQL" {
-		t.Fatalf("error = %v (%T), want a *QueryExecError naming the statement", err, err)
+	var mysqlErr *gomysql.MySQLError
+	if !errors.As(err, &mysqlErr) {
+		t.Fatalf("error = %v (%T), want a *mysql.MySQLError", err, err)
 	}
-	if _, isMySQL := err.(*gomysql.MySQLError); isMySQL {
-		t.Fatal("an unclassified engine error was given a MySQL number it does not have")
+	if mysqlErr.Number != 1064 || string(mysqlErr.SQLState[:]) != "42000" {
+		t.Fatalf("error = %d (%s), want 1064 (42000)", mysqlErr.Number, mysqlErr.SQLState)
 	}
 }

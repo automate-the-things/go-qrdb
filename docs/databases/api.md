@@ -35,6 +35,11 @@ Fifteen capabilities, all present on all six transports. Update SQL settings
 is specified in [../row-locking/api.md](../row-locking/api.md); the compaction
 policy below and in [../key-value/engineering.md](../key-value/engineering.md).
 
+**Update protocol and Update etcd change separate settings.** Update protocol
+sets `mysql` and `postgresql`, both on every call, and leaves the etcd setting
+and its listener as they are. Update etcd sets the etcd setting alone, and
+leaves `mysql` and `postgresql` as they are. This holds on every transport.
+
 **The compaction policy is the owning tenant's alone.** Setting it is
 compacting, on a schedule, so it takes `mvcc:compact` rather than
 `databases:update`, and only the tenant that owns the database may set it --
@@ -94,13 +99,19 @@ Shipped:
 ```json
 { "name": "billing", "backend": "raft",
   "dataDir": "<install-dir>/data/billing",
-  "mode": "distributed", "replicas": 3,
+  "replicas": 3,
   "protocol": { "mysql": false, "postgresql": true,
                 "etcd": { "enabled": false, "listenAddr": ":2379" } },
   "barrier": { "enabled": true, "mode": "passphrase",
-               "secret": "correct horse battery" },
-  "connection": { "transport": "tcp", "address": "db2.example.com:63003" } }
+               "secret": "correct horse battery" } }
 ```
+
+A request may also carry `tenantId`, as the Go SDK's `TenantDatabaseClient`
+sends it. The server accepts and discards it: the new database belongs to the
+caller's authenticated tenant, whatever tenant the request names. Any other
+member is refused with 400. The REST request has no `mode` and no
+`connection`; the Go SDK's REST client refuses a create that sets either,
+before sending, with a `transport.ConfigError` naming the field.
 
 Response — `DatabaseInfo`, which adds `tenantId`, `status`, `shardId`,
 `storageCodec` (absent for the node's default codec) and `dedicatedWal`. A
@@ -264,6 +275,13 @@ changes, and it is reported only as `DatabaseInfo.shardId`. gRPC reserves
 field 2 (`shard_id`) of `DatabaseRaftConfig`; on the JSON transports the key is
 not a field and is ignored. See
 [engineering.md](engineering.md#cluster-wide-shard-ids).
+
+On MCP, `qrdb_database_update_etcd` takes `enabled`, `listen_addr` and
+`etcd_advertise_urls` (array of strings, named as on `qrdb_database_create`).
+The update replaces the whole etcd configuration: an omitted `enabled` turns
+etcd off, an omitted `listen_addr` clears the listen address, and an omitted
+`etcd_advertise_urls` removes the advertised client URLs. With `enabled` true,
+`listen_addr` is required.
 
 On MCP the Raft configuration is flat tool arguments, reaching every field the
 other transports carry. `qrdb_database_create` names the top-level fields with
@@ -549,7 +567,7 @@ allow it `FailedPrecondition`.
 | A `secret` on a `shamir` create (`ShamirSecretNotAllowedError`) | 400 | `INVALID_ARGUMENT` |
 | A `shamir` create whose M-of-N is outside 2 <= `sharesRequired` <= `sharesTotal` <= 255 (`InvalidShamirSchemeError`), refused before anything is created | 400 | `INVALID_ARGUMENT` |
 | A holder operation on a database with no Shamir barrier (`NotShamirBarrierError`) | 409 | `FAILED_PRECONDITION` |
-| A `shamir` create on a node with no holder CA (`ShamirCustodyNotConfiguredError`) | 409 | `FAILED_PRECONDITION` |
+| A `shamir` create on a node with no share-holder custody configured (`ShamirCustodyNotConfiguredError`), refused before the database's directory or catalog record is written, and never reported as a create timeout | 409 | `FAILED_PRECONDITION` |
 | A holder enrolled past `sharesTotal` before initialization (`ceremony.HolderLimitReachedError`) | 409 | `FAILED_PRECONDITION` |
 | A holder unenrolled once the custody is initialized (`ceremony.ErrUnenrolInitialized`) | 409 | `FAILED_PRECONDITION` — revoke instead |
 | A holder registered or unenrolled, or custody initialized, while an initialization is in flight (`ceremony.ErrInitializationInProgress`) | 409 | `ABORTED` — retry |

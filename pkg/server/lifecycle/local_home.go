@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package lifecycle
 
@@ -36,6 +35,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/objstore"
@@ -74,7 +74,10 @@ type LocalTenantHome struct {
 	// to exit (close's drain deadline); stopExp joins it.
 	cancelExp context.CancelFunc
 	services  LocalTenantHomeServices
-	store     tenant.HomeKVStore
+	// bundle is services as pkg/server takes them, built once: the caches
+	// built over it are keyed by its address (homeServiceSource).
+	bundle *server.DatabaseServices
+	store  tenant.HomeKVStore
 	// memory is set on a memory home: its records live only in this
 	// process, so close returns them encrypted under the tenant's barrier
 	// (sealMemory) and LocalTenantHomes restores them at the next open over
@@ -129,21 +132,30 @@ func (h *LocalTenantHome) Services() LocalTenantHomeServices { return h.services
 // runs; close waits for it. It fails with ErrLocalHomeClosing once close has
 // begun. The caller holds LocalTenantHomes.mu, so a home it finds in the
 // open set is not closing.
-func (h *LocalTenantHome) lease() (func(), error) {
+func (h *LocalTenantHome) lease() (func(), error) { return h.hold(true) }
+
+// hold is lease; with use false the operation does not count as a use of the
+// home, so the pool still closes the home once it has been idle for long
+// enough.
+func (h *LocalTenantHome) hold(use bool) (func(), error) {
 	h.gateMu.Lock()
 	defer h.gateMu.Unlock()
 	if h.closing {
 		return nil, &LocalTenantHomeError{TenantID: h.tenantID, Err: ErrLocalHomeClosing}
 	}
 	h.inflight++
-	h.lastUsed = time.Now()
+	if use {
+		h.lastUsed = time.Now()
+	}
 	var once sync.Once
 	return func() {
 		once.Do(func() {
 			h.gateMu.Lock()
 			defer h.gateMu.Unlock()
 			h.inflight--
-			h.lastUsed = time.Now()
+			if use {
+				h.lastUsed = time.Now()
+			}
 			if h.inflight == 0 && h.idle != nil {
 				close(h.idle)
 				h.idle = nil
@@ -1081,12 +1093,16 @@ func (l *LocalTenantHomes) open(tb *seal.TenantBarrier) (*LocalTenantHome, error
 		stopExp:   StartLocalLeaseExpiry(expCtx, lr, svcs.Lease, l.logger),
 		cancelExp: cancelExp,
 		services:  svcs,
-		store:     store,
-		memory:    memory,
-		writes:    writes,
-		gen:       localHomeGen.Add(1),
-		released:  make(chan struct{}),
-		lastUsed:  time.Now(),
+		bundle: &server.DatabaseServices{
+			Name: database.TenantHomeName, KV: svcs.KV, MVCC: svcs.MVCC, Index: svcs.Index,
+			Transaction: svcs.Transaction, Lease: svcs.Lease, Watch: svcs.Watch,
+		},
+		store:    store,
+		memory:   memory,
+		writes:   writes,
+		gen:      localHomeGen.Add(1),
+		released: make(chan struct{}),
+		lastUsed: time.Now(),
 	}, nil
 }
 

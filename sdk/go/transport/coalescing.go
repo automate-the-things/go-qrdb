@@ -1,22 +1,23 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package transport provides client-side batch coalescing for the QRDB SDK.
 // CoalescingTransport wraps any Transport and transparently coalesces
 // concurrent Put, Get, and Delete calls into single ExecuteBatch RPCs,
 // reducing round-trips under concurrent load while preserving per-call
-// semantics for the caller.
+// semantics for the caller. A call that carries options is not coalesced: one
+// batch has one write mode and no read consistency, so it goes to the wrapped
+// transport by itself.
 package transport
 
 import (
@@ -78,8 +79,9 @@ func WithBatchWindow(d time.Duration) CoalescingOption {
 // concurrent Put, Get, and Delete calls into single ExecuteBatch RPCs.
 // Callers see the standard KVClient interface; batching is transparent.
 //
-// Operations that cannot be expressed as batch Ops (List, Scan, Exists)
-// pass through to the underlying transport without modification.
+// Operations that cannot be expressed as batch Ops (List, Scan, Exists, and
+// any Put, Get or Delete with options) pass through to the underlying
+// transport without modification.
 //
 // The inner transport must implement both KVClient and BatchClient.
 // Use WithCoalescing to construct an instance.
@@ -89,7 +91,8 @@ type CoalescingTransport struct {
 	maxBatch int
 	window   time.Duration
 	closed   atomic.Bool
-	done     chan struct{}
+	done     chan struct{} // closed by Close: the drain loop is to stop
+	drained  chan struct{} // closed when the drain loop has returned
 	wg       sync.WaitGroup
 }
 
@@ -112,6 +115,7 @@ func WithCoalescing(inner Transport, opts ...CoalescingOption) *CoalescingTransp
 		maxBatch: cfg.maxBatch,
 		window:   cfg.window,
 		done:     make(chan struct{}),
+		drained:  make(chan struct{}),
 	}
 	c.wg.Add(1)
 	go c.drainLoop()
@@ -128,6 +132,7 @@ func WithCoalescing(inner Transport, opts ...CoalescingOption) *CoalescingTransp
 // remaining items first.
 func (c *CoalescingTransport) drainLoop() {
 	defer c.wg.Done()
+	defer close(c.drained)
 	ticker := time.NewTicker(c.window)
 	defer ticker.Stop()
 	pending := make([]batchItem, 0, c.maxBatch)
@@ -234,8 +239,9 @@ func mergeDeadlines(items []batchItem) (context.Context, context.CancelFunc) {
 // ---------------------------------------------------------------------------
 
 // submit queues an operation and blocks until the batch containing it
-// is flushed and the result is available, or until the context is
-// canceled.
+// is flushed and the result is available, until the context is canceled, or
+// until the transport closes without having taken the operation. In that last
+// case it returns ClosedError, and the operation was never sent.
 func (c *CoalescingTransport) submit(ctx context.Context, op Op) (batchResult, error) {
 	if c.closed.Load() {
 		return batchResult{}, &ClosedError{}
@@ -244,6 +250,8 @@ func (c *CoalescingTransport) submit(ctx context.Context, op Op) (batchResult, e
 	item := batchItem{op: op, ctx: ctx, resultCh: resultCh}
 	select {
 	case c.batchCh <- item:
+	case <-c.done:
+		return batchResult{}, &ClosedError{}
 	case <-ctx.Done():
 		return batchResult{}, ctx.Err()
 	}
@@ -252,7 +260,29 @@ func (c *CoalescingTransport) submit(ctx context.Context, op Op) (batchResult, e
 		return r, nil
 	case <-ctx.Done():
 		return batchResult{}, ctx.Err()
+	case <-c.drained:
 	}
+	// The drain loop has returned. It delivered the result of every operation
+	// it took before that; an operation queued behind it was never read.
+	select {
+	case r := <-resultCh:
+		return r, nil
+	default:
+		return batchResult{}, &ClosedError{}
+	}
+}
+
+// direct returns the inner transport's KVClient, for a call whose options a
+// batch cannot carry.
+func (c *CoalescingTransport) direct() (KVClient, error) {
+	if c.closed.Load() {
+		return nil, &ClosedError{}
+	}
+	kv, ok := c.inner.(KVClient)
+	if !ok {
+		return nil, &CapabilityUnsupportedError{Message: "coalescing: inner transport is not a KVClient"}
+	}
+	return kv, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -260,8 +290,15 @@ func (c *CoalescingTransport) submit(ctx context.Context, op Op) (batchResult, e
 // ---------------------------------------------------------------------------
 
 // Put stores a key-value pair by coalescing the operation into the next
-// outbound batch.
+// outbound batch. With options it goes to the inner transport directly.
 func (c *CoalescingTransport) Put(ctx context.Context, key string, value []byte, opts ...WriteOption) error {
+	if len(opts) > 0 {
+		kv, err := c.direct()
+		if err != nil {
+			return err
+		}
+		return kv.Put(ctx, key, value, opts...)
+	}
 	r, err := c.submit(ctx, Op{Type: OpPut, Key: []byte(key), Value: value})
 	if err != nil {
 		return err
@@ -270,8 +307,16 @@ func (c *CoalescingTransport) Put(ctx context.Context, key string, value []byte,
 }
 
 // Get retrieves a value by key by coalescing the operation into the next
-// outbound batch. Returns KeyNotFoundError when the key is absent.
+// outbound batch. With options it goes to the inner transport directly.
+// Returns KeyNotFoundError when the key is absent.
 func (c *CoalescingTransport) Get(ctx context.Context, key string, opts ...ReadOption) ([]byte, error) {
+	if len(opts) > 0 {
+		kv, err := c.direct()
+		if err != nil {
+			return nil, err
+		}
+		return kv.Get(ctx, key, opts...)
+	}
 	r, err := c.submit(ctx, Op{Type: OpGet, Key: []byte(key)})
 	if err != nil {
 		return nil, err
@@ -286,8 +331,15 @@ func (c *CoalescingTransport) Get(ctx context.Context, key string, opts ...ReadO
 }
 
 // Delete removes a key by coalescing the operation into the next
-// outbound batch.
+// outbound batch. With options it goes to the inner transport directly.
 func (c *CoalescingTransport) Delete(ctx context.Context, key string, opts ...WriteOption) error {
+	if len(opts) > 0 {
+		kv, err := c.direct()
+		if err != nil {
+			return err
+		}
+		return kv.Delete(ctx, key, opts...)
+	}
 	r, err := c.submit(ctx, Op{Type: OpDelete, Key: []byte(key)})
 	if err != nil {
 		return err

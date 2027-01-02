@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package rest
 
@@ -34,6 +33,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/forward"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
+	"github.com/jeremyhahn/go-qrdb/pkg/backend"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
@@ -57,8 +57,8 @@ const apiRequestTimeout = 5 * time.Second
 // the service layer provides quicraft.ShardInfo values that serialize
 // correctly via their JSON struct tags.
 type statusResponse struct {
-	// Version is the server binary's build version (the value its
-	// --version flag prints).
+	// Version is the server binary's build version (the value
+	// `qrdbd version` prints).
 	Version     string `json:"version"`
 	NodeID      string `json:"node_id"`
 	RaftAddress string `json:"raft_address"`
@@ -305,6 +305,10 @@ func (s *Server) handleDrain(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	if err := s.adminSvc.Drain(ctx); err != nil {
+		if refusedOnStandalone(err) {
+			writeErrorJSON(w, mapHTTPError(err), err)
+			return
+		}
 		w.WriteHeader(http.StatusServiceUnavailable)
 		writeJSON(w, drainResponse{Status: "drain_timeout", Error: err.Error()})
 		return
@@ -707,9 +711,17 @@ func (s *Server) handleKVScan(w http.ResponseWriter, r *http.Request) {
 // Membership and snapshot handlers
 // ---------------------------------------------------------------------------
 
+// refusedOnStandalone reports whether err is a standalone node's refusal of a
+// cluster verb. The handlers below that answer one fixed status for every
+// other failure give this one its class: 501.
+func refusedOnStandalone(err error) bool {
+	var refusal *backend.ClusterOperationError
+	return errors.As(err, &refusal)
+}
+
 // membershipChangeStatus is the HTTP status for a failed membership change
 // (add, add-observer, promote, remove): the status pkg/api/errclass gives a
-// member-identity refusal, a feature-gate admission refusal, a release-gap
+// standalone node's refusal, a member-identity refusal, a feature-gate admission refusal, a release-gap
 // refusal or a transient
 // (Unavailable) Raft condition when the failure is one of those, else 500. Deliberately
 // narrower than a blanket mapHTTPError(err): a membership change reaches
@@ -717,6 +729,9 @@ func (s *Server) handleKVScan(w http.ResponseWriter, r *http.Request) {
 // right answer for whatever else that surface can return, not a class this
 // function would otherwise have to guess at.
 func membershipChangeStatus(err error) int {
+	if refusedOnStandalone(err) {
+		return mapHTTPError(err)
+	}
 	var mie *service.MemberIdentityError
 	if errors.As(err, &mie) {
 		return mapHTTPError(err)
@@ -727,6 +742,10 @@ func membershipChangeStatus(err error) int {
 	}
 	var uce *featuregate.UnannouncedCandidateError
 	if errors.As(err, &uce) {
+		return mapHTTPError(err)
+	}
+	var untold *featuregate.UntoldCandidateError
+	if errors.As(err, &untold) {
 		return mapHTTPError(err)
 	}
 	var gap *release.GapError
@@ -945,7 +964,11 @@ func (s *Server) handleSnapshot(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	if err := s.adminSvc.RequestSnapshot(ctx, req.ShardID); err != nil {
-		writeErrorJSON(w, http.StatusInternalServerError, &SnapshotRequestError{Err: err})
+		code := http.StatusInternalServerError
+		if refusedOnStandalone(err) {
+			code = mapHTTPError(err)
+		}
+		writeErrorJSON(w, code, &SnapshotRequestError{Err: err})
 		return
 	}
 

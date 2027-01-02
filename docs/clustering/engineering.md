@@ -82,9 +82,30 @@ check quorum → build member map → `StartShard`.**
 Adding a replica is `cluster.IdentityResolver` over go-quicraft's committed
 memberships (`service.ResolveMemberIdentity` for a host): the target shard's
 `Membership.Identities` for a replica it already names, else the system shard's
-identity for the host at the replica's Raft address, else the operator's
-override, else a typed refusal. An override is validated and checked against
-any committed identity. A transport-less host reads nothing and commits none.
+identity for the host at the replica's Raft address, else the join ledger's
+record for the node at that address, else the operator's override, else a
+typed refusal. An override is validated and checked against any committed or
+recorded identity. A transport-less host reads nothing and commits none.
+
+The join ledger is `cluster.IdentityLedger`, which the resolver asks when it was
+given one (`IdentityResolver.WithLedger`). `clusterenroll.MemberLedger` is its
+implementation over the replicated store. Every node compiles
+`pkg/clusterenroll`, a standalone one too, so it imports neither `pkg/cluster`
+nor go-quicraft: the identity form, the refusals and the members a shard has
+committed are plain types in `pkg/memberidentity`, which `pkg/cluster` gives
+under its own names (`cluster.MemberIdentityConflictError`) and fills from a
+go-quicraft membership (`cluster.MembersOf`). The signing member reads the
+committed members through `clusterenroll.MemberSource`, which
+`joinadvertise.Advertiser` implements.
+
+`lifecycle.StartClusterJoin` binds the ledger
+to the admin service (`service.BindMemberLedger`), with or without a
+cluster CA key on this member; `AddMember` and `AddObserverMember` then read it,
+and record each node they add to the system shard (`RecordAdded`). A record that
+cannot be written after a committed add is logged and does not fail the add:
+committed membership answers first from then on. See
+[architecture.md](architecture.md#the-join-ledger).
+
 Every add then goes through go-quicraft's `*WithIdentity` API
 (`raftadmin.Host.RequestAddNodeWithIdentity`, `RequestAddObserverWithIdentity`);
 the identity-less forms are not called. The dedicated-shard
@@ -97,7 +118,9 @@ transport by its node identity alone, and refuses a founding `StartShard` whose
 Both composers — `sdk/go/node.buildClusteredRaftConfigs` and `qrdbd`'s
 `initializeNode` — build that map with `ResolveMemberIdentities` from
 `raft.member_identities` and the local transport certificate, before the host is
-built.
+built. In both a node that joined adds the members its join reply named
+(`clusterenroll.AddJoinedMemberIdentities`, from the file `join-members` in the
+data directory); a configured entry takes precedence.
 
 - The identity is `"spki:" + hex(sha256(leaf.RawSubjectPublicKeyInfo))`, byte
   for byte what `quicraft.Host.NodeIdentity` reports. go-quicraft does not
@@ -448,7 +471,7 @@ func New(cfg Config) (*Gate, error)
 func (g *Gate) Enabled(shardID uint64, f Feature) bool
 func (g *Gate) Supports(raftAddr string, f Feature) bool
 func (g *Gate) AdmitReplica(shardID uint64, raftAddr string) error // *UnsupportedReplicaError
-func (g *Gate) AdmitReplicaAt(shardID uint64, raftAddr string) (ConfigBinding, error) // *release.GapError, *UnannouncedCandidateError, *UnknownMemberReleaseError, *UnsupportedReplicaError, *StoreError
+func (g *Gate) AdmitReplicaAt(ctx context.Context, shardID uint64, raftAddr string) (ConfigBinding, error) // *release.GapError, *UnannouncedCandidateError, *UnknownMemberReleaseError, *UnsupportedReplicaError, *StoreError
 func (g *Gate) CheckConfigBinding(shardID uint64, b ConfigBinding) error // *StaleConfigurationError, *StoreError
 func (g *Gate) Activated(f Feature) bool
 func (g *Gate) AdvertisedSelf() (Self, error)
@@ -518,10 +541,13 @@ func HostMembership(h ShardMembershipReader) MembershipSource
   `configChangeIndex` and run through `Gate.ProposeBound`, which holds one
   per-node lock from the `CheckConfigBinding` recheck until the add commits or
   is refused; `ErrStaleConfigChange` or `*StaleConfigurationError` re-admits
-  once. go-quicraft v0.24.3-alpha compares `configChangeIndex` in
-  `Host.requestConfigChange` before queuing but not on the Raft worker, and
-  skips index 0; it accepts a config change only on the shard leader and
-  refuses a second while one is uncommitted, so the lock serializes
+  once. go-quicraft v1.0.0-rc.2 compares `configChangeIndex` in
+  `Host.requestConfigChange` before queuing and again on the leader's Raft
+  worker before it appends the change (`handleLeaderPropose`), both with
+  `*StaleConfigChangeError`. It does not check index 0 unless the host sets
+  `WithBoundConfigChangeIndex`, which go-qrdb does not. It accepts a config
+  change only on the shard leader and refuses a second
+  (`ErrPendingConfigChange`) until the first is applied, so the lock serializes
   concurrent additions through the leader from recheck to commit, and the
   later one is refused with `*release.GapError` (REST 409). An add whose
   result times out ambiguously (go-quicraft's `*MaybeAppliedError`: it may
@@ -885,7 +911,7 @@ type ShardStatsResponse struct {
 type RebalancePlanRequest struct {
 	MaxMoves      int     `json:"max_moves"`      // 0 = no limit
 	DryRun        bool    `json:"dry_run"`
-	TargetBalance float64 `json:"target_balance"` // 0-100; 0 = perfectly balanced
+	TargetBalance float64 `json:"target_balance"` // 0-100, percent of the mean; 0 = as balanced as possible
 }
 type RebalanceMove struct {
 	ShardID        uint64 `json:"shard_id"`
@@ -910,7 +936,7 @@ type RebalanceMoveFailure struct {
 	ShardID  uint64 `json:"shard_id"`
 	FromNode string `json:"from_node"`
 	ToNode   string `json:"to_node"`
-	Step     string `json:"step,omitempty"` // dedicated-group phase; empty for a generic move
+	Step     string `json:"step,omitempty"` // phase that failed; empty when refused before it started
 	Error    string `json:"error"`
 }
 type NodeLoad struct {
@@ -1175,8 +1201,8 @@ database's owning tenant.
 | Discovery finds no peers | `BootstrapShard` fails at the quorum check | **yes** |
 | Multi-node start with no identity for a member (founder) or no anchor (joiner) | `StartShard` refuses with `*quicraft.InvalidMemberError`; the node does not start | **yes** |
 | Malformed `raft.member_identities`, or a local entry that is not the certificate's | `*MemberIdentityParseError` / `*MemberIdentityFormatError` / `*MemberIdentityMismatchError` before the host is built | **yes** |
-| Adding a replica on a brand-new node (no committed membership names it) with no identity supplied | `*service.MemberIdentityError` wrapping `*cluster.MemberIdentityUnknownError`, which names the replica and `qrdbd node-identity --cert`; gRPC/MCP `FAILED_PRECONDITION`, QUIC `StatusFailedPrecondition`, REST 412 | **yes** |
-| A supplied identity contradicting the one committed for that replica or host | `*service.MemberIdentityError` wrapping `*cluster.MemberIdentityConflictError`; `FAILED_PRECONDITION` / REST 409 | **yes** |
+| Adding a replica on a brand-new node (no committed membership and no join record names it) with no identity supplied | `*service.MemberIdentityError` wrapping `*cluster.MemberIdentityUnknownError`, which names the replica and `qrdbd node-identity --cert`; gRPC/MCP `FAILED_PRECONDITION`, QUIC `StatusFailedPrecondition`, REST 412 | **yes** |
+| A supplied identity contradicting the one committed for that replica or host, or the one the join ledger records for the node | `*service.MemberIdentityError` wrapping `*cluster.MemberIdentityConflictError`; `FAILED_PRECONDITION` / REST 409 | **yes** |
 | A malformed supplied identity | `*cluster.MemberIdentityFormatError`; `INVALID_ARGUMENT` / REST 400 | **yes** |
 | A shard opened or reopened whose leader is elected but never commits in its term within 15s | `*server.ShardReadWaitError` (wraps `server.ErrShardNotReadReady`); the host is not handed out. `qrdbd` refuses to start with `*SystemShardServingError` | **yes** |
 | `qrdbd`'s system shard knows no leader within a round of `leaderWaitBudget` (120 election timeouts) | `*server.ShardLeaderWaitError` (wraps `server.ErrTenantShardNoLeader`), naming the shard, the budget, the time spent and whether the poller was starved, is logged and the next round begins; the wait ends only with the boot context, and a signal returns the context's error as the `wait for leader` step of `*AuthBootstrapError` or `*DatabaseProvisionError` | **yes** |
@@ -1185,13 +1211,18 @@ database's owning tenant.
 | A linearizable/follower read in flight when leadership changes hands | go-quicraft fails every request the change strands (`failLeaderChangeRequests`) with a `*quicraft.NotLeaderError` naming the new leader. A `ReadIndex` is otherwise refused only while no leader is known, so for a read that refusal means "stranded", never "served elsewhere": the adapter reissues it (`readThroughLeaderChange`) within the same 10 s bound, and go-quicraft forwards the reissued `ReadIndex` to the new leader. A read has no effect to repeat; a stranded proposal may still commit through the old leader's log and is never reissued | **yes** (reissue) |
 | A linearizable/follower read or a committed-membership read reaching a leader that has not yet committed an entry in its term (just elected; its no-op is in flight) | go-quicraft refuses the `ReadIndex` with the retryable `quicraft.ErrReadIndexNotReady`. The adapter holds the read through it (`readThroughLeaderChange`, `firstCommitPending`) within the same 10 s bound and the caller's deadline, as etcd holds a linearizable read until the new leader's first commit; at the bound it returns `*raft.LeaderWaitError` ("leader had not committed in its term") wrapping the sentinel, still `UNAVAILABLE` / REST 503. A proposal is not held for it | **yes** (retry) |
 | The committed membership cannot be read (no leader) — the system shard's, or a target shard that exists but is not readable yet | `*cluster.MembershipReadError`; `UNAVAILABLE` / REST 503. Only a target shard this node has not loaded (`quicraft.ErrShardNotFound`) falls through to the host's system-shard identity | **yes** (retry) |
-| An add naming a replica ID the shard's committed membership places at a different address | `*cluster.MemberAddressMismatchError`, naming both addresses; `FAILED_PRECONDITION` / REST 409 | **yes** |
+| A join refused by the join ledger: its replica number or key is recorded for another node, or its address with another key | The signing member logs `*cluster.MemberAddressMismatchError` or `*cluster.MemberIdentityConflictError` and signs nothing; the joiner ends with `*clusterenroll.JoinRefusedError`, and its token is spent | **yes** |
+| An add naming a replica ID the shard's committed membership places at a different address, or a replica ID or identity the join ledger records for one | `*cluster.MemberAddressMismatchError`, naming both addresses; `FAILED_PRECONDITION` / REST 409 | **yes** |
 | An address the system shard binds to replicas with different identities | `*cluster.MemberIdentityAmbiguousError`, naming the identities; `FAILED_PRECONDITION` / REST 409 | **yes** |
 | Admin `StartShard` naming a member no committed membership names (founder) | `*service.MemberIdentityError`, coded as for member add; the shard does not start. A joiner leaves the member out and keeps the anchors it can resolve | **yes** |
 | Rebalance move of the system shard | `*service.RebalanceSystemShardMoveError`, logged; the move counts as failed | **yes** |
 | Rebalance execute on a node that cannot read the placement records (e.g. mid-election) | `*service.RebalancePlacementReadError`; the whole plan is refused before any move, `UNAVAILABLE` / REST 503. The records are what tell a dedicated tenant shard (tenant-aware MOVE) from a generic one, so an unread index is never treated as an empty one | **yes** (retry) |
 | Rebalance MOVE submitted (or forwarded) to a node holding no replica of the dedicated group at all | `resolveMoveLeader` (`pkg/service/rebalance_service.go`) picks any OTHER replica, never the MOVE's own source, as the forwarding target — so the chain is bounded at 3 hops, deterministically: guessed member (never the source) → the group's actual current leader, if different → the post-transfer new leader, only if that leader was also the source. `forwardToLeader`'s `maxForwardHops` (`pkg/api/rest/server.go`) is sized for exactly this chain; guessing the source outright could need a hop that guard rejects as a false `*rest.LeaderForwardLoopError` | **yes** |
 | Rebalance move to a host the shard's committed membership already names (voter, observer or witness) | `*service.RebalanceTargetHostsReplicaError`, logged; the move counts as failed. The new replica ID is past every ID the membership has used, removed ones included | **yes** |
+| Rebalance plan with a `TargetBalance` outside 0-100, NaN included | `*service.InvalidTargetBalanceError`; `INVALID_ARGUMENT` / REST 400 | **yes** |
+| Rebalance move of a shared shard off its only voter | `*service.RebalanceSoleReplicaError`, logged; the move counts as failed and nothing was proposed | **yes** |
+| A shared shard's new replica makes no progress for 30s, or is not caught up within 10m | `*service.RebalanceMoveError` at `catch-up` wrapping `*service.RebalanceCatchUpError`; the source stays a voter and the new replica stays in the membership | **yes** |
+| The shard's membership changes under a shared shard's move | The changes are fenced on the membership's `ConfigChangeID`: the next step is refused and the move fails at that step, before the source is removed | **yes** |
 | Rebalance move to a host with no committed identity | `*service.MemberIdentityError`, logged; the move counts as failed | **yes** |
 | Founding a dedicated database whose placement names a host the system shard never committed | `*service.MemberIdentityError` from the factory; the shard does not start | **yes** |
 | Multicast configured without a secret | method does not run | **yes** |
@@ -1216,7 +1247,7 @@ database's owning tenant.
 | Replica states when the host refuses for any other reason | `*service.ReplicaStateError`, naming the shard and wrapping the host's error | **yes** |
 | Missing permission | permission denied | **yes** |
 | The cluster activated a feature this binary lacks | `featuregate.UnsupportedFeatureError`; `qrdbd` refuses to start, an embedded clustered node never advertises and reports health `degraded` | **yes** |
-| A group holds a replica that does not advertise a feature | the feature is not used in that group (guarded writes are proposed unguarded) | **yes** |
+| A group holds a replica that does not advertise a feature | the feature is not used in that group (a write with only a drop fence is proposed unguarded; one with any other guard is refused) | **yes** |
 | The feature gate cannot read membership | the feature is not enabled for that group | **yes** |
 
 ## Configuration
@@ -1229,7 +1260,7 @@ Discovery lives under the `discovery` block — see
 | `discovery.dynamic_membership` | `--dynamic-membership` | enable the membership manager |
 | `discovery.min_peers` | `--cluster-min-peers` | auto-removal quorum floor (`MinQuorum`) |
 | `raft.peers` | — | `id=address` specs for the `static` method |
-| `raft.member_identities` | `--member-identities` | `id=spki:<hex>` identities of the other replicas; required for a multi-node cluster |
+| `raft.member_identities` | `--member-identities` | `id=spki:<hex>` identities of the other replicas; required for a multi-node cluster, except on a node that joined with a token or an approval |
 | DNS SRV target | — | `{service}.{proto}.{domain}`, default `_raft._udp` |
 | `bootstrap.noise_port` | `--bootstrap-noise-port` | TCP port of the Noise trust-anchor listener, which every admitted, unsealed member runs when qrdbd manages the cluster CA — never on operator-supplied `--tls-*-file` certificates (the CA-generating node from first boot, every other member once it has joined or restarted from a cached data directory); **zero means the fixed default 63006, not an ephemeral port** |
 | `bootstrap.noise_host` | `--bootstrap-noise-host` | bind host for that listener; falls back to `server.host` so a node confined to one interface does not expose enrollment on all of them |

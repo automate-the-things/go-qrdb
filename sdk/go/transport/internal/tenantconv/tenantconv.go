@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package tenantconv converts protobuf tenant messages into the
 // transport-neutral tenant types. It is shared by the gRPC and Unix
@@ -115,6 +114,25 @@ func ToTenantInfo(resp *pb.TenantResponse) transport.TenantInfo {
 	}
 
 	return info
+}
+
+// ToTenantEnrollment converts protobuf enrollment settings into their
+// transport form. A nil response yields nil. UpdatedAt is RFC 3339 on the
+// wire; an absent or malformed one leaves the field zero.
+func ToTenantEnrollment(resp *pb.TenantEnrollmentResponse) *transport.TenantEnrollment {
+	if resp == nil {
+		return nil
+	}
+	out := &transport.TenantEnrollment{
+		TenantID:      resp.GetTenantId(),
+		EKRequired:    resp.GetEkRequired(),
+		EKRequiredSet: resp.GetEkRequiredSet(),
+		UpdatedBy:     resp.GetUpdatedBy(),
+	}
+	if parsed, err := time.Parse(time.RFC3339, resp.GetUpdatedAt()); err == nil {
+		out.UpdatedAt = parsed
+	}
+	return out
 }
 
 // ToListDeletedTenantsResponse converts a protobuf page of retired tenant ids

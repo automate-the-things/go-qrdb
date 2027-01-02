@@ -28,7 +28,7 @@ methods. Every transport checks `watch:watch` for both.
 |---|---|---|---|
 | `start_revision` | int64 | 0 | replay from this revision, then continue live (REST query parameter `start-revision`) |
 | `prev_kv` | bool | false | include the previous value in each event (REST query parameter `prev-kv`) |
-| `progress_notify` | bool | false | emit one progress response after the replay completes, carrying a cursor safe to resume from; not accepted on REST |
+| `progress_notify` | bool | false | emit one progress response after the replay completes, carrying a cursor safe to resume from: every matching event at or below its revision, all of a transaction's included, arrives before it; not accepted on REST |
 
 REST selects the key with the `key` query parameter on `GET /watch`; adding
 `prefix=true` makes `key` a prefix. It answers with Server-Sent Events.
@@ -97,6 +97,7 @@ consumer should not compare it against a literal.
 | Start revision compacted away | 416 | `OUT_OF_RANGE` | refused at open; the SDK error classifies to `WatchCompactedError` |
 | Store cannot replay (`raft.sm_type` is not `mvcc`) | 501 | `UNIMPLEMENTED` | refused at open; the SDK error classifies to `WatchStartRevisionUnsupportedError` |
 | Compaction outruns an in-progress replay | — | — | in-band: `canceled: true`, reason classifies to `WatchCompactedError` |
+| Consumer fell behind | — | — | in-band: `canceled: true` with reason, classifies to `WatchCanceledError`; on gRPC and Unix the status `CANCELLED` follows that response |
 | Server shutting down | — | — | in-band: `canceled: true` with reason |
 
 A start revision the store cannot serve is validated **before** the stream

@@ -4,19 +4,18 @@
 > Conflicts with this document are defects. Fix them here first.
 
 <!--
-Copyright 2026 Jeremy Hahn
+Copyright (c) 2026 Jeremy Hahn
+Copyright (c) 2026 Automate The Things, LLC
 
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
+This file is part of go-qrdb.
 
-http://www.apache.org/licenses/LICENSE-2.0
+go-qrdb is dual-licensed:
 
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
+1. GNU Affero General Public License v3.0 (AGPL-3.0)
+   See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+
+2. Commercial License
+   Contact licensing@automatethethings.com for commercial licensing options.
 -->
 
 The composition seams a release exposes to upstream composers (go-xkms,
@@ -138,8 +137,11 @@ to `main` and hands it to the Release workflow:
    `conclusion` is `success` and its `event` is `push`. A failed CI run, or a
    CI run for a pull request, publishes nothing.
 2. It checks out the run's `head_sha`, the commit CI passed, with full
-   history and every tag. If a `v*` tag already names that commit (a hand
-   `release-alpha` cut), it stops: a commit is not tagged twice.
+   history and every tag. If a `v*` tag already names that commit, it creates
+   none: a commit is not tagged twice. A hand `release-alpha` cut ends the run
+   there, because that push started the Release workflow itself. A tag whose
+   tagger is `github-actions[bot]` is one this workflow pushed; the run skips
+   steps 3 and 4 and takes that tag to step 5.
 3. The version is the highest `v*` tag
    (`git -c versionsort.suffix=- tag --list 'v*' --sort=-v:refname | head -1`,
    so `v0.60.0` sorts above `v0.60.0-alpha` and `v0.59.10` above `v0.59.9`)
@@ -156,8 +158,18 @@ to `main` and hands it to the Release workflow:
    `git push --atomic`, without force. A tag the remote already holds fails
    the whole push; no tag is ever moved.
 5. It runs `gh workflow run release.yml --ref <tag>`: a tag pushed with the
-   workflow token starts no workflow by itself. The job's permissions are
-   `contents: write` (the tags) and `actions: write` (the dispatch).
+   workflow token starts no workflow by itself. It dispatches nothing when a
+   Release run for the tag is queued or in progress, or the tag has a release.
+   A failed call is tried up to five times, 20 seconds apart, with the same
+   check before each try, so a call that failed after GitHub accepted it does
+   not start a second Release run. When a check cannot be read it dispatches
+   nothing and tries again; a run that ends with neither a release nor a
+   dispatched run fails. The job's permissions are `contents: write` (the
+   tags) and `actions: write` (the dispatch).
+
+A re-run therefore finishes what the first run left: for a tag that was pushed
+but not dispatched, or whose Release run ended without a release, it dispatches
+the Release workflow for that same tag. It creates no tag and moves none.
 
 `concurrency: {group: release-on-push, cancel-in-progress: false}` runs one
 at a time and cancels none in progress, so two pushes never choose one
@@ -173,7 +185,7 @@ PLATFORM=<goos>/<goarch>` runs it for one platform. Per platform it builds
 qrdbd and the headless qrdb CLI twice:
 
 ```
- GOOS/GOARCH from the platform, CGO_ENABLED=0, -trimpath,
+ GOOS/GOARCH from the platform, CGO_ENABLED=0, -trimpath, -buildvcs=false,
  the default feature tags + gms_pure_go, the version stamp (-X main.version/gitCommit/buildDate)
         │
         ├── GOFIPS140=off     ──▶  dist/<binary>-<VERSION>-<goos>-<goarch>
@@ -197,6 +209,19 @@ qrdbd and the headless qrdb CLI twice:
   sets `GOFIPS140=off` explicitly, so the caller's environment cannot turn it
   into a second FIPS binary. The enforcement level stays the operator's
   `GODEBUG` ([seal/fips140-mode.md](../seal/fips140-mode.md)).
+- **Reproducible builds.** No stamp comes from the clock: `BUILD_DATE` and
+  every server tarball entry's mtime are `SOURCE_DATE_EPOCH`, by default the
+  commit's time, `gitCommit` is the full hash (a short one's length depends
+  on the clone), and `-buildvcs=false` keeps the checkout's state out of the
+  binary. An SBOM's timestamp is that time too, and it lists what was built or
+  resolved, never where. Two builds of one commit with one toolchain therefore
+  give the same assets, SBOMs included, and `make repro-compare` names every
+  file in which two builds differ or which holds its builder's path, home,
+  user or host name ([cli.md](cli.md)). `release.yml` builds the assets twice,
+  on two runners, and publishes the first build only when that comparison
+  passes. The image's SBOM is the exception: the job that builds the image
+  writes it once and both builds carry that file, so the comparison says
+  nothing about the image.
 - **Integrity is `SHA256SUMS`,** over every binary, attached with them. The
   release carries no separate signature; the tag is the provenance of the
   tree the binaries were built from: signed by the operator for a
@@ -206,7 +231,7 @@ qrdbd and the headless qrdb CLI twice:
   check-release-artifacts` runs last in both `release-artifacts` and
   `release-cross`: each binary x platform x variant exists, its recorded
   `GOOS`/`GOARCH` (`go version -m`) and ELF machine match its name, it was
-  built with `CGO_ENABLED=0`, `-trimpath` and every release tag, the `-fips`
+  built with `CGO_ENABLED=0`, `-trimpath` and every release tag and records no VCS state, the `-fips`
   variant records `GOFIPS140=latest` and the plain one none, and (for
   `release-artifacts`) `SHA256SUMS` lists exactly the artifacts and verifies.
   It reports every finding and refuses a goarch it has no ELF machine for, so
@@ -242,7 +267,26 @@ which publishes, has no such group.
 "CI green" above means `ci-gate` on the commit's **push to `main`**, which
 always runs the full tier. CI runs in five tiers; a docs-only pull request
 skips the web and code tiers, a web-only pull request skips the code tier,
-and the nightly tier carries the soak:
+and the nightly tier carries the soak. A pull request under the merge queue
+also leaves most of these jobs to the queue's own run (#3044):
+
+| Event | Suite | Jobs that run |
+|---|---|---|
+| `pull_request`, merge queue on, no `ci:full` | short | `preflight`, `toolchain`, `lint` (with `make fmt-check`), `coverage` (the unit tests of the touched packages and their importers), `image` (the build), `gitleaks`, `signatures`, `row`, `code-review-tests`; `test-typescript` when the SDK changed and `clusterproof-soak` when the cluster proof's own files changed |
+| `pull_request` with `ci:full` | full | every job but `soak`, `clusterproof-soak` (unless the cluster proof's own files changed) and `publish`; the integration jobs only when a changed file matches `INTEGRATION_PATTERN` |
+| `pull_request`, merge queue off, no `ci:full` | PR, web and code tiers | every job but the full, nightly and publish ones |
+| `merge_group` | full | every job but `row`, `soak`, `clusterproof-soak` and `publish`, on every package |
+| push to `main` | full | as `merge_group`, plus `publish`; the test jobs skip when a green `merge_group` run proved the same commit |
+| schedule, `workflow_dispatch` on `main` | nightly | the full tier, `soak` and `clusterproof-soak` |
+
+The jobs a short run leaves to the queue are `lint-gates`, `lint-sweeps`,
+`integration-image`, `coverage-merge`, `test-clusterproof`, `coverage-fts`,
+`test-tags`, `integration-cluster` and `template-harness`. `ci-gate` names
+them in `queue_runs` and accepts their skip on a short run alone;
+`test/buildgates/ci_pr_gate_test.go` holds that list and the jobs' `if:`
+equal. A short run is never the proof that lets a `merge_group` run skip its
+fast jobs; a `ci:full` run of the same tree may be. The tiers below say which
+jobs a run selects before that rule:
 
 | Tier | When | Jobs |
 |---|---|---|
@@ -274,7 +318,8 @@ skipped because the run did not select the full tier, a job tagged
 `nightly` that was skipped because the run was not a dispatch, and a job
 tagged `code` that was skipped because the `preflight` job said the pull request
 is docs-only or web-only (its DOCS_ONLY or WEB_ONLY is `true`), and a job
-tagged `web` that was skipped on a docs-only pull request. In a run that
+tagged `web` that was skipped on a docs-only pull request. A short pull request
+run (#3044) adds the jobs `queue_runs` names. In a run that
 selected the tier a skipped job fails it, and an unreadable DOCS_ONLY or
 WEB_ONLY fails the gate. The pull-request trigger has no
 `labeled` type, because a label-triggered run would cancel the PR's run in
@@ -415,8 +460,9 @@ needs `preflight` and `docker-build`, and is skipped; the web tier's
 `if: needs.preflight.outputs.docs_only != 'true' && needs.docker-build.outputs.toolchain_image != ''`
 and is skipped too. The gates that read `docs/` --
 `check-publication-bound`, `check-integration-feature-coverage` and
-`check-no-alias-language` -- run in `make lint-gates` (the last two through `check-action-pins`, which runs all of `test/buildgates`), so a docs-only pull
-request runs every one of them in the `lint-gates` job. `preflight` decides nothing off a pull request
+`check-no-alias-language` -- run in `make lint-gates` (the last two through `check-action-pins`, which runs all of `test/buildgates`), so the
+`lint-gates` job runs every one of them for a docs-only pull request, in the
+`merge_group` run when the pull request's own run is short (#3044). `preflight` decides nothing off a pull request
 or under `ci:full`: those runs are never docs-only.
 
 A pull request that is not docs-only and whose every changed file is
@@ -431,7 +477,7 @@ An empty pattern, a failed diff, an empty list, a run off a pull request and
 `docker-build` builds the toolchain image alone and outputs an empty
 `it_image`, `lint` skips its gosec step, and the code and full jobs skip. No
 CI Go job embeds a front end build (`GO_BUILD_TAGS` holds neither `desktop`
-nor `qrdbd_webui`; the console front end lives in the qrdb-console
+nor `webui`; the console front end lives in the qrdb-console
 repository).
 
 The `ci:full` label selects no tier (ci-template v1.41): every non-draft pull
@@ -496,7 +542,7 @@ carrying its literal feature: each leg runs
 `make integration-test IT_FEATURE=<feature>` in that `integration` image,
 prints a PASS/FAIL line with its seconds and fails the leg if it failed. The
 legs together with `integration-cluster`'s two legs (the code-tier legs that
-run the multi-node suites on every pull request, #1749) name every feature of
+run the multi-node suites, #1749; in the merge queue's run when the pull request's is short) name every feature of
 `make -s print-integration-features` once; each leg has its own 120-minute
 limit, far above the longest feature, `barrier-seal`, at about 580 s, and the
 legs run in parallel, so the job takes as long as its slowest feature

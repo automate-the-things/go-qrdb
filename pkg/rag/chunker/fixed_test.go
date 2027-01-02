@@ -62,6 +62,39 @@ func TestFixedChunker_MinSizeMerge(t *testing.T) {
 	assert.Equal(t, "abcdefghijklm", chunks[1].Text)
 }
 
+// TestFixedChunker_MinSizeMergeOverlap proves a merged last chunk holds the
+// overlap once: its text is the source text at Offset over Length bytes.
+func TestFixedChunker_MinSizeMergeOverlap(t *testing.T) {
+	tests := []struct {
+		name     string
+		text     string
+		wantLast string
+		wantLen  int
+	}{
+		// chunk=10, overlap=3 → step=7: [0:10], [7:17], tail [14:19] (5 < 6).
+		{name: "ascii", text: "0123456789abcdefghi", wantLast: "789abcdefghi", wantLen: 2},
+		{name: "multi-byte", text: "あいうえおかきくけこさしすせそたちつて", wantLast: "くけこさしすせそたちつて", wantLen: 2},
+		// Two windows only: [0:10], tail [7:12] merges into the first chunk.
+		{name: "merge into first chunk", text: "0123456789é→", wantLast: "0123456789é→", wantLen: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, err := NewFixedChunker(&Config{ChunkSize: 10, Overlap: 3, MinSize: 6})
+			require.NoError(t, err)
+
+			chunks, err := c.Chunk(tt.text)
+			require.NoError(t, err)
+			require.Len(t, chunks, tt.wantLen)
+			assert.Equal(t, tt.wantLast, chunks[len(chunks)-1].Text)
+			for i, ch := range chunks {
+				assert.Equal(t, i, ch.Index)
+				require.LessOrEqual(t, ch.Offset+ch.Length, len(tt.text))
+				assert.Equal(t, tt.text[ch.Offset:ch.Offset+ch.Length], ch.Text)
+			}
+		})
+	}
+}
+
 func TestFixedChunker_EmptyText(t *testing.T) {
 	c, err := NewFixedChunker(DefaultConfig())
 	require.NoError(t, err)

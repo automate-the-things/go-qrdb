@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package main
 
@@ -241,9 +240,12 @@ type cliPlacementPolicies struct {
 	getErr error
 }
 
-func (s *cliPlacementPolicies) Set(_ context.Context, p placementpolicy.Policy) error {
+func (s *cliPlacementPolicies) Set(_ context.Context, p placementpolicy.Policy) (placementpolicy.Policy, error) {
 	s.set = append(s.set, p)
-	return s.setErr
+	if s.setErr != nil {
+		return placementpolicy.Policy{}, s.setErr
+	}
+	return p, nil
 }
 
 func (s *cliPlacementPolicies) Get(_ context.Context, _ string) (placementpolicy.Policy, bool, error) {
@@ -345,6 +347,38 @@ func TestTenantPlacementPrepare_NamesTheSignerAndWritesTheMessage(t *testing.T) 
 		"--policy-file", f.policyFile, "--public-key", f.publicKeyFile)
 	if err != nil || !strings.Contains(yamlOut, "message_hex:") {
 		t.Fatalf("prepare -o yaml = %q, %v", yamlOut, err)
+	}
+}
+
+// TestTenantPlacementPrepare_NeedsNoServer runs prepare through the real
+// root, whose PersistentPreRunE builds the client every other command uses,
+// with no server listening: prepare reads and writes local files only, so on
+// an offline signing workstation it still writes both outputs.
+func TestTenantPlacementPrepare_NeedsNoServer(t *testing.T) {
+	f := newPlacementFixture(t)
+	dir := t.TempDir()
+	policyOut, messageOut := filepath.Join(dir, "named.json"), filepath.Join(dir, "message.bin")
+
+	var buf bytes.Buffer
+	oldWriter := outputWriter
+	outputWriter = &buf
+	t.Cleanup(func() { outputWriter = oldWriter })
+	root := newRootCmd()
+	root.SetArgs([]string{"--server", "unix://" + filepath.Join(dir, "no-server.sock"), "--output", "json",
+		"tenant", "placement", "prepare",
+		"--policy-file", f.policyFile, "--public-key", f.publicKeyFile, "--policy-out", policyOut, "--message-out", messageOut})
+	root.SetOut(&buf)
+	root.SetErr(&buf)
+	if err := root.ExecuteContext(context.Background()); err != nil {
+		t.Fatalf("prepare with no server: %v", err)
+	}
+	for _, path := range []string{policyOut, messageOut} {
+		if info, err := os.Stat(path); err != nil || info.Size() == 0 {
+			t.Fatalf("%s not written: %v", path, err)
+		}
+	}
+	if !strings.Contains(buf.String(), "message_hex") {
+		t.Fatalf("output %q; want the json prepare output", buf.String())
 	}
 }
 

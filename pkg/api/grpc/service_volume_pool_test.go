@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package grpc
 
@@ -248,7 +247,8 @@ func TestVolumePoolListTenants_Paginates(t *testing.T) {
 
 // TestVolumePoolMoves_WireShapeAndRefusals drives the three move RPCs:
 // the move journal reaches the wire field for field, an encrypted-to-
-// unencrypted move is refused FailedPrecondition (owner Q9), and a
+// unencrypted move is refused FailedPrecondition because the
+// data would lose its encryption without the operator's consent, and a
 // tenant with no move answers NotFound.
 func TestVolumePoolMoves_WireShapeAndRefusals(t *testing.T) {
 	move := &volume.Move{
@@ -301,8 +301,8 @@ func TestVolumePoolMoves_WireShapeAndRefusals(t *testing.T) {
 	}
 	_, err = s.VolumePoolMoveTenant(ctx, &pb.VolumePoolMoveTenantRequest{Tenant: "t1", ToPool: "plain"})
 	requireCode(t, err, codes.FailedPrecondition)
-	// Ruling 1234: the operator's flag reaches the service and the drop is
-	// answered.
+	// The operator's flag is the consent to drop encryption: it reaches the
+	// service, and the answer says that encryption was dropped.
 	got, err = s.VolumePoolMoveTenant(ctx, &pb.VolumePoolMoveTenantRequest{Tenant: "t1", ToPool: "plain", AllowUnencryptedDestination: true})
 	if err != nil || !got.GetEncryptionDropped() {
 		t.Fatalf("flagged VolumePoolMoveTenant = %+v, %v, want EncryptionDropped", got, err)

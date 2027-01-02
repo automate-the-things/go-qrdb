@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package service
 
@@ -153,9 +152,8 @@ type RAGKVStore interface {
 // the database's "<tenant>/<database>/" keyspace. A database drop therefore
 // reclaims its RAG records with the rest of its keyspace.
 //
-// The RAG service is a node-wide singleton, and its keys are
-// "rag:{namespace}:{document}:{chunk}", which name no tenant: read from the
-// node's shared store, two tenants using the same namespace and document ID
+// The RAG service is a node-wide singleton, and its keys (rag.ChunkKey,
+// rag.DocumentKey) name no tenant: read from the node's shared store, two tenants using the same namespace and document ID
 // overwrote each other's chunk text. It is the only store NewRAGService
 // accepts, so the service cannot be composed unscoped.
 type ScopedRAGStore struct {

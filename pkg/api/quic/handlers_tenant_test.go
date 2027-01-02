@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 //go:build codec_json && raft && qrdb_ts && qrdb_vector && qrdb_mysql && qrdb_pgsql && qrdb_etcd
 
@@ -909,6 +908,9 @@ func TestTenantQuotaError_Message(t *testing.T) {
 // test sets.
 type fakePlacementPolicies struct {
 	setErr error
+	// stored, when set, is the record Set answers with: a retry's stored
+	// policy, not the one submitted.
+	stored *placementpolicy.Policy
 	set    []placementpolicy.Policy
 	policy placementpolicy.Policy
 	found  bool
@@ -916,9 +918,15 @@ type fakePlacementPolicies struct {
 	gotID  string
 }
 
-func (f *fakePlacementPolicies) Set(_ context.Context, p placementpolicy.Policy) error {
+func (f *fakePlacementPolicies) Set(_ context.Context, p placementpolicy.Policy) (placementpolicy.Policy, error) {
 	f.set = append(f.set, p)
-	return f.setErr
+	if f.setErr != nil {
+		return placementpolicy.Policy{}, f.setErr
+	}
+	if f.stored != nil {
+		return *f.stored, nil
+	}
+	return p, nil
 }
 
 func (f *fakePlacementPolicies) Get(_ context.Context, id string) (placementpolicy.Policy, bool, error) {
@@ -972,6 +980,18 @@ func TestHandleTenantSetPlacementPolicy(t *testing.T) {
 	ctx := context.Background()
 	acme := placementpolicy.Policy{Tenant: "acme", Epoch: 1, Nodes: []string{"node-a", "node-b"}}
 
+	t.Run("retry answers with the stored record", func(t *testing.T) {
+		stored := acme
+		stored.IssuedAt, stored.Signature = 7, []byte("stored")
+		srv := newTestServer(&mockKVService{}, &mockAdminService{}, WithPlacementPolicies(&fakePlacementPolicies{stored: &stored}))
+		out, err := srv.handleTenantSetPlacementPolicy(ctx, setPlacementPolicyPayload(t, acme))
+		if err != nil {
+			t.Fatalf("set: %v", err)
+		}
+		if _, p := decodePlacementPolicyResponse(t, out); p.IssuedAt != 7 || string(p.Signature) != "stored" {
+			t.Fatalf("answered %+v; want the stored record", p)
+		}
+	})
 	t.Run("undecodable frame", func(t *testing.T) {
 		svc := &fakePlacementPolicies{}
 		srv := newTestServer(&mockKVService{}, &mockAdminService{}, WithPlacementPolicies(svc))

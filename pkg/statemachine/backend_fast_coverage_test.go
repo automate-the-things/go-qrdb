@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 //go:build codec_json && raft
 
@@ -22,7 +21,7 @@ import (
 )
 
 // ---------------------------------------------------------------------------
-// FastBackend.Scan (0% coverage)
+// FastBackend.Scan
 // ---------------------------------------------------------------------------
 
 func TestFastBackend_Scan_CacheOnly(t *testing.T) {
@@ -34,6 +33,10 @@ func TestFastBackend_Scan_CacheOnly(t *testing.T) {
 	_ = b.Put([]byte("scan/b"), []byte("vb"))
 	_ = b.Put([]byte("other/x"), []byte("vx"))
 	b.wg.Wait()
+
+	// Take the keys out of the storage, so only the cache can answer.
+	_ = store.Delete([]byte("scan/a"))
+	_ = store.Delete([]byte("scan/b"))
 
 	m, err := b.Scan([]byte("scan/"), 0)
 	if err != nil {
@@ -87,8 +90,8 @@ func TestFastBackend_Scan_WithLimit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Scan with limit failed: %v", err)
 	}
-	if len(m) > 4 {
-		t.Fatalf("expected at most 4 entries, got %d", len(m))
+	if len(m) != 4 {
+		t.Fatalf("expected exactly 4 of the 10 entries, got %d", len(m))
 	}
 }
 
@@ -104,6 +107,9 @@ func TestFastBackend_Scan_TombstonedKeysExcluded(t *testing.T) {
 	// Delete ts/a via cache tombstone.
 	_ = b.Delete([]byte("ts/a"))
 	b.wg.Wait()
+
+	// Put the key back in the storage, so only the tombstone can hide it.
+	_ = store.Set([]byte("ts/a"), []byte("va"))
 
 	m, err := b.Scan([]byte("ts/"), 0)
 	if err != nil {
@@ -131,15 +137,14 @@ func TestFastBackend_Scan_EmptyPrefix(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Scan with empty prefix failed: %v", err)
 	}
-	if len(m) < 2 {
-		t.Fatalf("expected at least 2 entries, got %d", len(m))
+	if len(m) != 2 || string(m["a"]) != "va" || string(m["b"]) != "vb" {
+		t.Fatalf("expected exactly a=va and b=vb, got %q", m)
 	}
 }
 
 // ---------------------------------------------------------------------------
-// FastBackend.clearStorage is exercised indirectly via RecoverSnapshot.
-// The following test ensures the recovery path (which calls clearStorage)
-// is covered when the backend has pre-existing storage keys.
+// FastBackend.RecoverSnapshot replaces the content of the storage: a key that
+// was stored before the recovery is gone, and the snapshot's keys are there.
 // ---------------------------------------------------------------------------
 
 func TestFastBackend_RecoverSnapshot_ClearsStorage(t *testing.T) {

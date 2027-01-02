@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package engine
 
@@ -697,22 +696,24 @@ func (e *MVCCEngine) UpdateEntries(batch storage.Batch, entries []sm.Entry, resu
 // the batch is still being built, state that LookupAt reads beside the
 // published snapshot: the index catalog (handleIndexCreate, handleIndexDrop
 // replace e.indexes), the lessor's lease table (Grant, Revoke, KeepAlive,
-// ApplyCheckpoints) and the compaction floors (CompactPrefixInBatch and
-// CompactNodeKeyspaceInBatch publish theirs before the batch commits) and the
+// ApplyCheckpoints) and the compaction floors (CompactPrefixInBatch,
+// CompactNodeKeyspaceInBatch and EraseKeyHistoryInBatch publish theirs before
+// the batch commits) and the
 // audit chain's head (audit.Chain.Append and Prune advance it in memory, and
 // audit.Chain.Verify reads the head from there, not from the snapshot it is
 // handed, so a verify beside a stalled append would match the old events
 // against the new head and report a healthy chain broken).
 var exclusiveApplyOps = map[byte]struct{}{
-	protocol.OpAuditAppend:       {},
-	protocol.OpIndexCreate:       {},
-	protocol.OpIndexDrop:         {},
-	protocol.OpLeaseGrant:        {},
-	protocol.OpLeaseRevoke:       {},
-	protocol.OpLeaseKeepAlive:    {},
-	protocol.OpLeaseCheckpoint:   {},
-	protocol.OpMVCCCompactPrefix: {},
-	protocol.OpMVCCCompactNode:   {},
+	protocol.OpAuditAppend:        {},
+	protocol.OpIndexCreate:        {},
+	protocol.OpIndexDrop:          {},
+	protocol.OpLeaseGrant:         {},
+	protocol.OpLeaseRevoke:        {},
+	protocol.OpLeaseKeepAlive:     {},
+	protocol.OpLeaseCheckpoint:    {},
+	protocol.OpMVCCCompactPrefix:  {},
+	protocol.OpMVCCCompactNode:    {},
+	protocol.OpSwapErasingHistory: {},
 }
 
 // RequiresExclusiveApply reports whether entries must be applied with no
@@ -743,11 +744,13 @@ func (e *MVCCEngine) RequiresExclusiveApply(entries []sm.Entry) bool {
 }
 
 // commandRequiresExclusiveApply classifies one command by the opcode its
-// handler dispatches. OpGuarded is the one opcode whose handler dispatches a
-// nested command through updateHandlers (handleGuarded), so its inner command
-// is decoded the way handleGuarded decodes it and classified in its place; a
-// guarded payload that does not decode is exclusive, failing safe.
+// handler dispatches. OpGuarded's handler dispatches a nested command through
+// updateHandlers (handleGuarded), so its inner command is decoded the way
+// handleGuarded decodes it and classified in its place; a guarded payload that
+// does not decode is exclusive, failing safe.
 // DecodeGuarded refuses a nested guard, so this recurses at most once.
+// OpIndexedWrite (handleIndexedWrite) nests a command too and needs no case:
+// DecodeIndexedWrite accepts none of the opcodes in exclusiveApplyOps.
 // OpBatch and OpTransaction nest only DecodedOp puts and deletes
 // (validateDecodedOps), which reach the lessor only through Lessor.Bind and
 // so are covered by RequiresExclusiveApply's any-live-lease rule.
@@ -841,6 +844,7 @@ func (e *MVCCEngine) DeliverNotifications(rev int64, notifications []Notificatio
 //   - service.IndexScanRequest: returns map[string][]uint64
 //   - index.IndexPageRequest: returns *index.Page, reading at most Limit+1 entries
 //   - service.IndexListRequest: returns []string of index names
+//   - index.IndexDefinitionRequest: returns index.IndexDefinition of the named index
 //   - service.TSQueryRequest: returns time-series data points
 //   - service.TSAggregateRequest: returns aggregated results
 //   - service.TSRichQueryRequest: returns rich query results
@@ -1047,6 +1051,14 @@ func (e *MVCCEngine) LookupAt(_ context.Context, r storage.Reader, rev int64, qu
 			return nil, err
 		}
 		return page, nil
+
+	case index.IndexDefinitionRequest:
+		e.indexMu.RLock()
+		defer e.indexMu.RUnlock()
+		if _, ok := e.readerIndexSet()[q.IndexName]; !ok {
+			return nil, &index.NotFoundError{Name: q.IndexName}
+		}
+		return index.IndexDefinition{Owner: e.indexOwners[q.IndexName], ValueType: e.indexValueTypes[q.IndexName]}, nil
 
 	case service.IndexListRequest:
 		e.indexMu.RLock()
@@ -1541,37 +1553,39 @@ func (e *MVCCEngine) Close(_ context.Context) error {
 // buildUpdateHandlers constructs the op code to handler dispatch map.
 func (e *MVCCEngine) buildUpdateHandlers() map[byte]mvccHandler {
 	return map[byte]mvccHandler{
-		kv.OpPut:                     e.handleBaseKVPut,
-		kv.OpPutIfAbsent:             e.handleBaseKVPutIfAbsent,
-		kv.OpDelete:                  e.handleBaseKVDelete,
-		protocol.OpMVCCPut:           e.handleMVCCPut,
-		protocol.OpMVCCPutIfAbsent:   e.handleMVCCPutIfAbsent,
-		protocol.OpMVCCDelete:        e.handleMVCCDelete,
-		protocol.OpMVCCCompactPrefix: handleMVCCCompactPrefix,
-		protocol.OpMVCCCompactNode:   handleMVCCCompactNode,
-		protocol.OpCompactionState:   handleCompactionState,
-		protocol.OpImportStage:       handleImportStage,
-		protocol.OpTransaction:       e.handleTransaction,
-		protocol.OpCompareAndDelete:  e.handleCompareAndDelete,
-		protocol.OpCompareAndSwap:    e.handleCompareAndSwap,
-		protocol.OpGuarded:           e.handleGuarded,
-		protocol.OpBatch:             e.handleBatch,
-		protocol.OpDeleteRange:       e.handleDeleteRange,
-		protocol.OpMVCCMovePrefix:    e.handleMovePrefix,
-		protocol.OpLeaseGrant:        handleLeaseGrant,
-		protocol.OpLeaseRevoke:       e.handleLeaseRevoke,
-		protocol.OpLeaseKeepAlive:    handleLeaseKeepAlive,
-		protocol.OpLeaseCheckpoint:   handleLeaseCheckpoint,
-		protocol.OpAuditAppend:       e.handleAuditAppend,
-		protocol.OpVerifiableLog:     e.handleVerifiableLog,
-		protocol.OpIndexCreate:       e.handleIndexCreate,
-		protocol.OpIndexDrop:         e.handleIndexDrop,
-		protocol.OpTSWrite:           e.handleTSWrite,
-		protocol.OpTSWriteBatch:      e.handleTSWriteBatch,
-		protocol.OpTSWritePoint:      e.handleTSWritePoint,
-		protocol.OpTSDeleteSeries:    e.handleTSDeleteSeries,
-		protocol.OpTSSetRetention:    e.handleTSSetRetention,
-		protocol.OpTSApplyRetention:  e.handleTSApplyRetention,
+		kv.OpPut:                      e.handleBaseKVPut,
+		kv.OpPutIfAbsent:              e.handleBaseKVPutIfAbsent,
+		kv.OpDelete:                   e.handleBaseKVDelete,
+		protocol.OpMVCCPut:            e.handleMVCCPut,
+		protocol.OpMVCCPutIfAbsent:    e.handleMVCCPutIfAbsent,
+		protocol.OpMVCCDelete:         e.handleMVCCDelete,
+		protocol.OpMVCCCompactPrefix:  handleMVCCCompactPrefix,
+		protocol.OpMVCCCompactNode:    handleMVCCCompactNode,
+		protocol.OpCompactionState:    handleCompactionState,
+		protocol.OpImportStage:        handleImportStage,
+		protocol.OpTransaction:        e.handleTransaction,
+		protocol.OpCompareAndDelete:   e.handleCompareAndDelete,
+		protocol.OpCompareAndSwap:     e.handleCompareAndSwap,
+		protocol.OpSwapErasingHistory: e.handleSwapErasingHistory,
+		protocol.OpGuarded:            e.handleGuarded,
+		protocol.OpIndexedWrite:       e.handleIndexedWrite,
+		protocol.OpBatch:              e.handleBatch,
+		protocol.OpDeleteRange:        e.handleDeleteRange,
+		protocol.OpMVCCMovePrefix:     e.handleMovePrefix,
+		protocol.OpLeaseGrant:         handleLeaseGrant,
+		protocol.OpLeaseRevoke:        e.handleLeaseRevoke,
+		protocol.OpLeaseKeepAlive:     handleLeaseKeepAlive,
+		protocol.OpLeaseCheckpoint:    handleLeaseCheckpoint,
+		protocol.OpAuditAppend:        e.handleAuditAppend,
+		protocol.OpVerifiableLog:      e.handleVerifiableLog,
+		protocol.OpIndexCreate:        e.handleIndexCreate,
+		protocol.OpIndexDrop:          e.handleIndexDrop,
+		protocol.OpTSWrite:            e.handleTSWrite,
+		protocol.OpTSWriteBatch:       e.handleTSWriteBatch,
+		protocol.OpTSWritePoint:       e.handleTSWritePoint,
+		protocol.OpTSDeleteSeries:     e.handleTSDeleteSeries,
+		protocol.OpTSSetRetention:     e.handleTSSetRetention,
+		protocol.OpTSApplyRetention:   e.handleTSApplyRetention,
 
 		// Vector engine (docs/vectors/engineering.md "Target: the vector
 		// engine"). Every handler is a plain function over the shared
@@ -1757,6 +1771,14 @@ func decodeBaseKVPut(payload []byte) (key, value []byte, err error) {
 // simple [keyLen:2 LE][key][value] payload and delegating to the MVCC store
 // with leaseID=0. After writing, registered secondary indexes are updated.
 func (e *MVCCEngine) handleBaseKVPut(s *mvcc.Store, lr *lease.Lessor, batch storage.Batch, payload []byte) (sm.Result, []Notification, error) {
+	return e.putBaseKV(s, lr, batch, payload, false)
+}
+
+// putBaseKV is the body of a base KV put. indexed is true for a put in the
+// form protocol.OpIndexedWrite: a value that is not a JSON object then still
+// removes the index entries of the value it replaces. A plain put keeps them,
+// as the logs that hold one were applied.
+func (e *MVCCEngine) putBaseKV(s *mvcc.Store, lr *lease.Lessor, batch storage.Batch, payload []byte, indexed bool) (sm.Result, []Notification, error) {
 	key, value, err := decodeBaseKVPut(payload)
 	if err != nil {
 		return sm.Result{}, nil, err
@@ -1779,7 +1801,7 @@ func (e *MVCCEngine) handleBaseKVPut(s *mvcc.Store, lr *lease.Lessor, batch stor
 
 	// Apply index updates. Uniqueness was pre-validated above, so any error
 	// here is a genuine storage fault and is correctly fatal.
-	if err := UpdateIndexesBatch(batch, e.indexes, e.indexFields, e.indexScopes, key, value, prevKv); err != nil {
+	if err := updateIndexesBatch(batch, e.indexes, e.indexFields, e.indexScopes, key, value, prevKv, indexed); err != nil {
 		return sm.Result{}, nil, err
 	}
 
@@ -1912,7 +1934,28 @@ func (e *MVCCEngine) handleCompareAndDelete(s *mvcc.Store, lr *lease.Lessor, bat
 // lifetime that nobody asked for. The write half otherwise mirrors
 // handleMVCCPut: unique pre-check, index update, a fresh revision, and a PUT
 // notification carrying the previous value.
-func (e *MVCCEngine) handleCompareAndSwap(s *mvcc.Store, lr *lease.Lessor, batch storage.Batch, payload []byte) (sm.Result, []Notification, error) {
+func (e *MVCCEngine) handleCompareAndSwap(s *mvcc.Store, _ *lease.Lessor, batch storage.Batch, payload []byte) (sm.Result, []Notification, error) {
+	return e.swap(s, batch, payload, false, false)
+}
+
+// handleSwapErasingHistory applies an OpSwapErasingHistory entry: the swap,
+// and the removal of every earlier revision of the key into the same batch, so
+// the two commit together. A swap that does not apply erases nothing.
+func (e *MVCCEngine) handleSwapErasingHistory(s *mvcc.Store, _ *lease.Lessor, batch storage.Batch, payload []byte) (sm.Result, []Notification, error) {
+	res, refused, err := statemachine.SwapErasingHistoryRefusal(payload)
+	if err != nil {
+		return sm.Result{}, nil, err
+	}
+	if refused {
+		return res, nil, nil
+	}
+	return e.swap(s, batch, payload, false, true)
+}
+
+// swap is the body of handleCompareAndSwap and handleSwapErasingHistory;
+// indexed has the meaning it has in putBaseKV. With eraseHistory set, the key's earlier revisions go in the same batch and the
+// notification carries no previous value: that value is what is destroyed.
+func (e *MVCCEngine) swap(s *mvcc.Store, batch storage.Batch, payload []byte, indexed, eraseHistory bool) (sm.Result, []Notification, error) {
 	key, expected, next, err := protocol.DecodeCompareAndSwap(payload)
 	if err != nil {
 		return sm.Result{}, nil, err
@@ -1937,7 +1980,7 @@ func (e *MVCCEngine) handleCompareAndSwap(s *mvcc.Store, lr *lease.Lessor, batch
 		}
 		return sm.Result{}, nil, verr
 	}
-	if ierr := UpdateIndexesBatch(batch, e.indexes, e.indexFields, e.indexScopes, key, next, current); ierr != nil {
+	if ierr := updateIndexesBatch(batch, e.indexes, e.indexFields, e.indexScopes, key, next, current, indexed); ierr != nil {
 		return sm.Result{}, nil, ierr
 	}
 
@@ -1947,13 +1990,45 @@ func (e *MVCCEngine) handleCompareAndSwap(s *mvcc.Store, lr *lease.Lessor, batch
 	}
 	s.SetRevision(kvResult.ModRevision)
 
+	prev := current
+	if eraseHistory {
+		if eerr := s.EraseKeyHistoryInBatch(batch, key, kvResult.ModRevision); eerr != nil {
+			return sm.Result{}, nil, eerr
+		}
+		prev = nil
+	}
+
 	notifs := []Notification{{
 		EventType: service.EventPut,
 		Key:       key,
 		KV:        kvResult,
-		PrevKV:    current,
+		PrevKV:    prev,
 	}}
 	return sm.Result{Value: protocol.ResultSwapped}, notifs, nil
+}
+
+// handleIndexedWrite applies an OpIndexedWrite entry: the inner command, at
+// the entry's revision, under the form's index rule (see putBaseKV). A put if
+// absent replaces no value and a delete always removes its key's index
+// entries, so those two have no indexed body and run as they do alone.
+func (e *MVCCEngine) handleIndexedWrite(s *mvcc.Store, lr *lease.Lessor, batch storage.Batch, payload []byte) (sm.Result, []Notification, error) {
+	inner, err := protocol.DecodeIndexedWrite(payload)
+	if err != nil {
+		return sm.Result{}, nil, err
+	}
+	switch inner[0] {
+	case kv.OpPut:
+		return e.putBaseKV(s, lr, batch, inner[1:], true)
+	case protocol.OpMVCCPut:
+		return e.putMVCC(s, lr, batch, inner[1:], true)
+	case protocol.OpCompareAndSwap:
+		return e.swap(s, batch, inner[1:], true, false)
+	}
+	handler, ok := e.updateHandlers[inner[0]]
+	if !ok {
+		return sm.Result{}, nil, &protocol.UnknownOpError{Op: inner[0]}
+	}
+	return handler(s, lr, batch, inner[1:])
 }
 
 // handleGuarded applies an OpGuarded entry. The guard is read through
@@ -2133,6 +2208,12 @@ func (e *MVCCEngine) handleBaseKVDelete(s *mvcc.Store, lr *lease.Lessor, batch s
 // secondary indexes are updated with field values extracted from the JSON
 // value.
 func (e *MVCCEngine) handleMVCCPut(s *mvcc.Store, lr *lease.Lessor, batch storage.Batch, payload []byte) (sm.Result, []Notification, error) {
+	return e.putMVCC(s, lr, batch, payload, false)
+}
+
+// putMVCC is the body of an MVCC put; indexed has the meaning it has in
+// putBaseKV.
+func (e *MVCCEngine) putMVCC(s *mvcc.Store, lr *lease.Lessor, batch storage.Batch, payload []byte, indexed bool) (sm.Result, []Notification, error) {
 	key, value, leaseID, err := protocol.DecodeMVCCPut(payload)
 	if err != nil {
 		return sm.Result{}, nil, err
@@ -2161,7 +2242,7 @@ func (e *MVCCEngine) handleMVCCPut(s *mvcc.Store, lr *lease.Lessor, batch storag
 
 	// Apply index updates. Uniqueness was pre-validated above, so any error
 	// here is a genuine storage fault and is correctly fatal.
-	if err := UpdateIndexesBatch(batch, e.indexes, e.indexFields, e.indexScopes, key, value, prevKv); err != nil {
+	if err := updateIndexesBatch(batch, e.indexes, e.indexFields, e.indexScopes, key, value, prevKv, indexed); err != nil {
 		return sm.Result{}, nil, err
 	}
 
@@ -4234,6 +4315,16 @@ func (e *MVCCEngine) handleIndexCreate(store *mvcc.Store, _ *lease.Lessor, batch
 		if sameDefinition && !adopt && !tighten && !indexdef.TextEncodingUpgrade(existing, hasDefinition(existing), opts) {
 			e.indexMu.Unlock()
 			return sm.Result{Value: 1}, nil, nil
+		}
+		// What follows clears the entries under the name, and with them those
+		// of any index sharing its key range: a command carrying
+		// protocol.IndexCreateOptions.NameRangesRebuild is refused here
+		// instead (go-qrdb#2825).
+		if opts.NameRangesRebuild {
+			if other, collides := index.NameRangeCollision(name, e.indexes); collides {
+				e.indexMu.Unlock()
+				return sm.Result{Data: protocol.EncodeAppError(protocol.AppErrorConflict, index.NameRangeReplaceMessage(name, other))}, nil, nil
+			}
 		}
 		if sameDefinition {
 			fieldName = e.indexFields[name]

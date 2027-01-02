@@ -89,7 +89,6 @@ tls:
   ca_file: ""
   cert_file: ""
   key_file: ""
-  min_version: "TLS1.3"
   # Leaving ca_file/cert_file/key_file empty auto-resolves TLS material
   # (generate for single-node, or enroll into an existing cluster); there is
   # no separate "auto_tls" toggle. See the "tls" section below.
@@ -506,14 +505,19 @@ omitted. Ignored for a single-node cluster.
 - When `listen_address` is empty, `raft_address` is used as the bind address.
 - Setting `snapshot_entries` to `0` uses go-quicraft's default of 100000
   entries; it does not disable snapshots. `18446744073709551615`
-  (go-quicraft's `SnapshotsDisabled`) disables automatic snapshots.
+  (go-quicraft's `SnapshotsDisabled`) disables automatic snapshots, except the
+  ones a set `max_in_mem_log_size` starts (below).
 - Setting `compaction_overhead` to `0` uses the system default of 5000 entries.
 - `snapshot_entries` must be greater than `compaction_overhead` when both are set.
-- `snapshot_entries` and `compaction_overhead` apply to every raft group the
-  node starts: the system shard, each dedicated database shard, and each strict
-  tenant's home group.
+- `snapshot_entries`, `compaction_overhead`, `max_in_mem_log_size`, `lease_read`
+  and `check_quorum` hold for every shard the node starts, on the daemon and on
+  an embedded node: the system shard, each dedicated database shard, each strict
+  tenant's home group, and each volume tenant's shard.
 - Setting `max_in_mem_log_size` or `max_total_in_mem_log_size` to `0` means no
-  limit, which is go-quicraft's default.
+  limit, which is go-quicraft's default. A set limit counts the entries not yet
+  saved and the entries the log store keeps in memory; a shard whose stored log
+  reaches half of `max_in_mem_log_size` takes a snapshot so the log can be
+  compacted. The gauge `quicraft_logdb_memory_bytes` reads the stored part.
 - go-quicraft's own `TransportConfig` (stream pool sizing, snapshot receive
   limits, and the inbound message-receive budget) has no field here:
   `buildHostConfig` sets only the mTLS material, so those knobs run at
@@ -538,22 +542,23 @@ database_defaults:
   backend: raft
   replicas: 3
   raft:
-    clusterMode: distributed
+    cluster_mode: distributed
     state_storage: pebble
 ```
 
 | Field                | Type   | Default | Required | Description |
 |----------------------|--------|---------|----------|-------------|
 | `backend`            | string | `""`    | no       | Backend of a database created without one; empty selects the run mode's default (raft in raft mode, pebble in standalone mode) |
-| `replicas`           | int    | `0`     | no       | Replication factor of a raft database created without one; zero selects one |
-| `raft.clusterMode`   | string | `""`    | no       | Cluster mode recorded in a raft database's `raft` block when it names none; empty records `none` in a block the request did not carry |
-| `raft.state_storage` | string | `""`    | no       | State storage recorded in a raft database's `raft` block (`raft.state_storage`) when it names none; empty selects `pebble` at binding |
+| `replicas`           | int    | `1`     | no       | Replication factor of a raft database created without one; zero selects one |
+| `raft.cluster_mode`  | string | `none`  | no       | Cluster mode recorded in a raft database's `raft` block when it names none; empty records `none` in a block the request did not carry |
+| `raft.state_storage` | string | `pebble` | no       | State storage recorded in a raft database's `raft` block (`raft.state_storage`) when it names none; empty selects `pebble` at binding |
 
 **Validation rules:**
 
 - `backend`, when non-empty, must be one of: `memory`, `file`, `pebble`, `raft`, `objstore`.
 - `replicas` must not be negative (>= 0).
-- `raft.clusterMode`, when non-empty, must be one of: `none`, `local`, `distributed`.
+- `raft.cluster_mode`, when non-empty, must be one of: `none`, `local`, `distributed`.
+- `raft.clusterMode`, the spelling of earlier alpha releases, is refused as an unknown key.
 - `raft.state_storage`, when non-empty, must be one of: `pebble`, `file`, `memory`.
 - `replicas` and `raft.*` apply only to a database whose backend is `raft`.
 
@@ -569,7 +574,7 @@ Configures the underlying storage backend.
 | `cache_size`     | int64  | `0`      | no       | PebbleDB block cache size in bytes                |
 | `wal_dir`        | string | `""`     | no       | Separate directory for the PebbleDB WAL           |
 | `max_open_files` | int    | `0`      | no       | Maximum number of open files for PebbleDB         |
-| `max_open_homes` | int    | `0`      | no       | Most tenant homes a standalone node keeps open    |
+| `max_open_homes` | int    | `128`    | no       | Most tenant homes a standalone node keeps open    |
 | `volume_pools`   | []VolumePoolConfig | `[]` | no | Map of this node's local mounts to catalog pool names; see [volume-pools](volume-pools/user.md#2-map-it-on-each-node) |
 | `allow_degraded_volume_boot` | bool | `false` | no | Start even when a `volume_pools` entry fails to open, skipping only that pool's databases (`--allow-degraded-volume-boot`) |
 | `objstore`       | ObjstoreConfig | — | no | Object-storage backend settings, used when a backend is `objstore`; see [storage-engines](storage-engines/engineering.md#configuration) |
@@ -631,7 +636,6 @@ Configures TLS for all network listeners (REST, gRPC, Raft).
 | `cert_file`      | string   | `""`      | no       | `--tls-cert-file` | Path to TLS certificate PEM file                    |
 | `key_file`       | string   | `""`      | no       | `--tls-key-file`  | Path to TLS private key PEM file                    |
 | `client_auth`    | string   | `""`      | no       | `--tls-client-auth` | Client certificate requirement; see below        |
-| `min_version`    | string   | `"TLS1.3"`| no       | N/A               | Minimum TLS version: `"TLS1.2"` or `"TLS1.3"`       |
 | `additional_cas` | []string | `[]`      | no       | N/A               | Extra CA PEM files layered onto the client-CA pool  |
 
 TLS material comes from `resolveTLS` (`cmd/qrdbd/bootstrap.go`), an ordered
@@ -652,7 +656,8 @@ of the three is not a supported partial state.
 - `client_auth`, when non-empty, must be one of: `none`, `request`, `require`,
   `require_and_verify`. Empty derives the mode from whether `auth.enabled` is
   true (see [identity-rbac](identity-rbac/architecture.md)).
-- `min_version`, when non-empty, must be one of: `TLS1.2`, `TLS1.3`.
+- Nothing selects a TLS version: every listener is TLS 1.3. A file that still
+  has the removed `min_version` key is refused as an unknown field.
 - When `enabled` is `false`, no TLS validation is performed.
 
 **Notes:**
@@ -1335,6 +1340,12 @@ unlimited, as is `-1`; the most sqlite-vfs databases the tenant may hold).
 `allowed_barrier_modes`, `allowed_volume_pools`, `allow_replicated_audit`,
 `allow_sqlite_vfs` (the tenant may create sqlite-vfs databases)
 (the booleans default `false`, the lists empty).
+
+Planned (SPEC row `system-barrier-tenant-keys`): the node key
+`tenant.allow_system_barrier_keys`, default `false`, read from the file or from
+`QRDB_TENANT_ALLOW_SYSTEM_BARRIER_KEYS`, with or without a file. While it is `false`,
+`allow_system_managed_barrier` and a `system_barrier_quota` other than `0` are
+refused here and in every grant.
 
 **Vector namespace creation and the cluster isolation-policy floor**
 ([docs/multi-tenancy/architecture.md#the-isolation-policy](multi-tenancy/architecture.md#the-isolation-policy)):

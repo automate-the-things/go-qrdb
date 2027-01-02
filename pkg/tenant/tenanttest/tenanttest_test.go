@@ -1,3 +1,16 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 package tenanttest
 
 import (
@@ -77,6 +90,33 @@ func TestBind_RunsTheBinderOnTheTenant(t *testing.T) {
 	}
 	if undone {
 		t.Error("a successful bind undid the create")
+	}
+}
+
+func TestBind_HeldCreateEndsSuspended(t *testing.T) {
+	info := &tenant.TenantInfo{ID: "acme"}
+	got, err := Bind(context.Background(), info, nil, FirstAdmin(), tenant.WithCreateSuspended())
+	if err != nil {
+		t.Fatalf("Bind = %v, want nil", err)
+	}
+	if got != info || got.Status != tenant.StatusSuspended {
+		t.Errorf("Bind returned %+v, want the created info, suspended", got)
+	}
+}
+
+func TestBind_HeldCreateNeedsABinder(t *testing.T) {
+	for id, ctx := range map[string]context.Context{
+		"acme":   context.Background(),
+		"system": tenant.WithInternalCall(context.Background()),
+	} {
+		got, err := Bind(ctx, &tenant.TenantInfo{ID: id}, nil, tenant.WithCreateSuspended())
+		var needs *tenant.CreateSuspendedNeedsFirstAdminError
+		if !errors.As(err, &needs) {
+			t.Fatalf("Bind(%s) = %v, want *CreateSuspendedNeedsFirstAdminError", id, err)
+		}
+		if needs.TenantID != id || got != nil {
+			t.Errorf("Bind(%s) = %v, %+v; want nil and the refused id", id, got, needs)
+		}
 	}
 }
 

@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package rest implements the REST (HTTP/2) transport for the QRDB SDK.
 // It communicates with the QRDB REST API server using HTTP/2 over TLS
@@ -856,6 +855,12 @@ func (t *Transport) Drain(ctx context.Context) error {
 	}
 	defer func() { _ = resp.Body.Close() }()
 
+	// The server cannot drain at all (a standalone node): its body is the
+	// error every other refused verb answers, not a drain status.
+	if resp.StatusCode == http.StatusNotImplemented {
+		return t.decodeErrorResponse("Drain", resp)
+	}
+
 	var drainResp transport.DrainResponse
 	if err := json.NewDecoder(resp.Body).Decode(&drainResp); err != nil {
 		return &transport.RequestError{Method: "Drain", Err: &jsonDecodeError{Err: err}}
@@ -1054,11 +1059,12 @@ func (t *Transport) WithDatabase(database string) (transport.Transport, error) {
 // buildTLSConfig constructs the TLS configuration from the transport config.
 func (t *Transport) buildTLSConfig() (*tls.Config, error) {
 	return transport.BuildTLSConfig(transport.TLSBuildOptions{
-		Custom:   t.config.TLSConfig,
-		Enabled:  t.config.TLSEnabled,
-		CAFile:   t.config.TLSCAFile,
-		CertFile: t.config.TLSCertFile,
-		KeyFile:  t.config.TLSKeyFile,
+		Custom:     t.config.TLSConfig,
+		Enabled:    t.config.TLSEnabled,
+		CAFile:     t.config.TLSCAFile,
+		CertFile:   t.config.TLSCertFile,
+		KeyFile:    t.config.TLSKeyFile,
+		ServerName: t.config.TLSServerName,
 	})
 }
 

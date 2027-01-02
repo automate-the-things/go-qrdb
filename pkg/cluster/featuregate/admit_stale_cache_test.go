@@ -1,3 +1,16 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 package featuregate
 
 import (
@@ -67,7 +80,7 @@ func TestAdmitReplica_AbsentCandidateAdvertisementRefuses(t *testing.T) {
 	g := newGate(t, threeNodes())
 	require.NoError(t, g.Start(context.Background(), kv, noWatchStore{ls}))
 	require.NoError(t, g.AdmitReplica(systemShard, "n4:7000"), "0.60 is adjacent to every 0.59 member")
-	binding, err := g.AdmitReplicaAt(systemShard, "n4:7000")
+	binding, err := g.AdmitReplicaAt(context.Background(), systemShard, "n4:7000")
 	require.NoError(t, err)
 
 	// n4's lease expires from the store; the cache, fed by no watch, keeps it.

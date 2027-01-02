@@ -1,10 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package seal
 
@@ -18,6 +23,7 @@ import (
 )
 
 func TestChangePassword_Success(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	oldPassword := "old-password-123"
 	newPassword := "new-password-456"
@@ -62,6 +68,7 @@ func TestChangePassword_Success(t *testing.T) {
 }
 
 func TestChangePassword_OldPasswordFailsOnNewBarrier(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	oldPassword := "old-password-123"
 	newPassword := "new-password-456"
@@ -121,6 +128,7 @@ func TestChangePassword_Sealed(t *testing.T) {
 }
 
 func TestChangePassword_EmptyPassword(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	cfg := BarrierConfig{RootKeyPath: "test/root-key"}
 	b, err := NewStorageBarrier(testLogger(), NewMemoryBackend(), cfg, testSoftwareStrategy(t))
@@ -136,6 +144,7 @@ func TestChangePassword_EmptyPassword(t *testing.T) {
 }
 
 func TestChangePassword_NoSoftwareStrategy(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 
 	// Use the mock hardware strategy which registers under "mock-hardware".
@@ -157,6 +166,7 @@ func TestChangePassword_NoSoftwareStrategy(t *testing.T) {
 }
 
 func TestChangePassword_AuditEvent(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	audit := &mockAuditLogger{}
 	cfg := BarrierConfig{
@@ -187,6 +197,7 @@ func TestChangePassword_AuditEvent(t *testing.T) {
 }
 
 func TestChangePassword_PersistNewBlob(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	base := NewMemoryBackend()
 	cfg := BarrierConfig{RootKeyPath: "test/root-key"}
@@ -257,6 +268,7 @@ func tunedPassphraseStrategy(t *testing.T, passphrase string) (*SoftwareStrategy
 }
 
 func TestChangePassword_PreservesKDFVersionAndParams(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	const oldPassword, newPassword = "old-password-123", "new-password-456"
 
@@ -285,6 +297,7 @@ func TestChangePassword_PreservesKDFVersionAndParams(t *testing.T) {
 // constructs from its configuration — and must NOT be unsealable by one at the
 // library defaults, because that is the blob the old code wrote.
 func TestChangePassword_TunedBlobUnsealsOnRestart(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	const oldPassword, newPassword = "old-password-123", "new-password-456"
 	base := NewMemoryBackend()
@@ -321,6 +334,7 @@ func TestChangePassword_TunedBlobUnsealsOnRestart(t *testing.T) {
 // parameters to preserve, and re-sealing under defaults instead would be the
 // silent reset this fix removes.
 func TestChangePassword_NonSoftwarePassphraseStrategyIsRefused(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	cfg := BarrierConfig{RootKeyPath: "test/root-key"}
 	b, err := NewStorageBarrier(testLogger(), NewMemoryBackend(), cfg, testSoftwareStrategy(t))
@@ -356,6 +370,7 @@ func (s *kdfDelegatingStrategy) KDFParams() KDFParams   { return s.inner.KDFPara
 // work factor survives the change — accepting it but re-sealing under library
 // defaults would be the silent reset #156 removed, wearing a different hat.
 func TestChangePassword_StrategyComposingSoftwareIsAccepted(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	const oldPassword, newPassword = "old-password-123", "new-password-456"
 	cfg := BarrierConfig{RootKeyPath: "test/root-key"}

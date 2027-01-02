@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package main
 
@@ -89,11 +88,12 @@ func (e *NodeEndpointMissingError) Error() string {
 // nodeDialer connects to the nodes serving a barrier over the root command's
 // TLS flags, the ones --server is reached with.
 type nodeDialer struct {
-	caFile   string
-	certFile string
-	keyFile  string
-	timeout  time.Duration
-	clients  []*sdk.Client
+	caFile        string
+	certFile      string
+	keyFile       string
+	tlsServerName string
+	timeout       time.Duration
+	clients       []*sdk.Client
 }
 
 // newNodeDialer reads the root command's connection flags.
@@ -103,13 +103,14 @@ func newNodeDialer(cmd *cobra.Command) *nodeDialer {
 	d.caFile, _ = root.GetString("ca-file")
 	d.certFile, _ = root.GetString("cert-file")
 	d.keyFile, _ = root.GetString("key-file")
+	d.tlsServerName, _ = root.GetString("tls-server-name")
 	d.timeout, _ = root.GetDuration("timeout")
 	return d
 }
 
 // dial connects to address over transportType.
 func (d *nodeDialer) dial(ctx context.Context, transportType, address string) (*sdk.Client, error) {
-	cl, err := buildClient(ctx, transportType, address, d.caFile, d.certFile, d.keyFile, d.timeout)
+	cl, err := buildClient(ctx, transportType, address, d.caFile, d.certFile, d.keyFile, d.tlsServerName, d.timeout)
 	if err != nil {
 		return nil, err
 	}

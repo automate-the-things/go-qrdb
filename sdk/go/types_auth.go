@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package sdk
 
@@ -403,6 +402,37 @@ var ErrNoPeerCertificate = auth.ErrNoPeerCertificate
 // verdict on the certificate. (Aliases pkg/auth.TrustStateUnavailableError.)
 type TrustStateUnavailableError = auth.TrustStateUnavailableError
 
+// ErrNoExpectedClientCertificateTenant is returned by
+// node.Node.VerifyClientCertificate when it is given no tenant to hold the
+// certificate to. (Aliases pkg/auth.ErrNoExpectedTenant.)
+var ErrNoExpectedClientCertificateTenant = auth.ErrNoExpectedTenant
+
+// ClientCertificateOtherTenantError is the cause a
+// *ClientCertificateTenantError carries when node.Node.VerifyClientCertificate
+// is asked about one tenant and the certificate belongs to another.
+// (Aliases pkg/auth.OtherTenantError.)
+type ClientCertificateOtherTenantError = auth.OtherTenantError
+
+// ClientCertificateUnknownTenantError is the cause a
+// *ClientCertificateTenantError carries when the certificate names a tenant
+// that does not exist. (Aliases pkg/auth.UnknownTenantError.)
+type ClientCertificateUnknownTenantError = auth.UnknownTenantError
+
+// ClientCertificateTenantLookupError reports a client certificate refused
+// because its tenant could not be looked up: a refusal the client may retry,
+// not a verdict on the certificate. (Aliases pkg/auth.TenantLookupError.)
+type ClientCertificateTenantLookupError = auth.TenantLookupError
+
+// ClientCertificateIssuerMismatchError reports a client certificate whose
+// issuing authority does not speak for the tenant it names. It matches
+// ErrInvalidClientCertificate. (Aliases pkg/auth.IssuerTenantMismatchError.)
+type ClientCertificateIssuerMismatchError = auth.IssuerTenantMismatchError
+
+// DelegationRefusedError reports a tenant-issued delegation certificate the
+// node does not accept. It matches ErrInvalidClientCertificate.
+// (Aliases pkg/auth.DelegationRefusedError.)
+type DelegationRefusedError = auth.DelegationRefusedError
+
 // HTTPAuthorizationFromContext returns the caller's raw Authorization value
 // (for example "Bearer eyJ..."), or "" when the request carried none. It is
 // the one credential carrier every network transport fills: REST and MCP from
@@ -414,7 +444,8 @@ var HTTPAuthorizationFromContext = auth.HTTPAuthorizationFromContext
 
 // DPoPRequest is the RFC 9449 request metadata a proof-of-possession
 // authenticator verifies against: the raw DPoP header, and the HTTP method and
-// target URI (without query) the proof must be bound to.
+// target URI (the path as the client sent it, without query) the proof must be
+// bound to.
 type DPoPRequest = auth.DPoPRequest
 
 // DPoPRequestFromContext returns the request's DPoP metadata; the bool is

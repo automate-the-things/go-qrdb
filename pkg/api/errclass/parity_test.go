@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package errclass_test
 
@@ -34,6 +33,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/api/rest"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/rbac"
+	"github.com/jeremyhahn/go-qrdb/pkg/backend"
 	"github.com/jeremyhahn/go-qrdb/pkg/group"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -149,9 +149,11 @@ func TestTransportLocalErrorsAgree(t *testing.T) {
 		{"grpc.SignatureDecodeError", &grpcapi.SignatureDecodeError{Err: http.ErrBodyNotAllowed}, errclass.InvalidArgument},
 		{"grpc.TimestampParseError", &grpcapi.TimestampParseError{Field: "from_rfc3339", Value: "x", Err: http.ErrBodyNotAllowed}, errclass.InvalidArgument},
 		{"quic.ServiceNotConfiguredError", &quic.ServiceNotConfiguredError{Service: "backup"}, errclass.Unimplemented},
-		{"quic.CeremonyCANotConfiguredError", &quic.CeremonyCANotConfiguredError{}, errclass.Unimplemented},
 		{"quic.InvalidArgumentError", &quic.InvalidArgumentError{Reason: "x"}, errclass.InvalidArgument},
 		{"quic.UnmarshalError", &quic.UnmarshalError{Err: http.ErrBodyNotAllowed}, errclass.InvalidArgument},
+		{"backend.ClusterOperationError", &backend.ClusterOperationError{Op: "AddNode"}, errclass.Unimplemented},
+		{"service.MembershipError wrapping a standalone refusal", &service.MembershipError{Err: &backend.ClusterOperationError{Op: "AddNode"}}, errclass.Unimplemented},
+		{"service.SnapshotRequestError wrapping a standalone refusal", &service.SnapshotRequestError{Err: &backend.ClusterOperationError{Op: "RequestSnapshot"}}, errclass.Unimplemented},
 		{"wire.UnknownArgumentError", &wire.UnknownArgumentError{Tool: "qrdb_database_create", Name: "engine"}, errclass.InvalidArgument},
 		// BL2/N5: a *rbac.ResolveError wrapping a DEFINITIVE cause must render
 		// the cause's own class on every transport, never the retryable

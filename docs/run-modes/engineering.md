@@ -70,8 +70,9 @@ The daemon selects the mode with `mode: standalone | raft` in YAML or
   membership, rebalance, shard backup/restore, IsolationRaft, and the etcd
   listener. The etcd listener refuses with `*service.CapabilityUnsupportedError`
   naming the remedy, `requires mode: raft` (`server.WithStandaloneMode`);
-  membership and snapshot calls fail in `LocalBackend` with
-  `*backend.ClusterOperationError`, naming the operation.
+  every cluster and rebalance verb refuses with
+  `*backend.ClusterOperationError` or `*service.CapabilityUnsupportedError`,
+  naming the same remedy (REST `501`, gRPC `UNIMPLEMENTED`).
 - **The data plane is the same in both modes.** MVCC, watch, lease and lock are
   composed over the same engine, lessor and watch hub as raft mode's MVCC state
   machine, resolved through the same per-(tenant, db) registry, and exercised
@@ -266,6 +267,21 @@ a typed error, not a silent no-op.
 | Run mode | Structurally possible? | `mode: standalone \| raft`; raft-only features are not composed in standalone |
 | Config | Operator-enabled? | Each feature's config section; `enabled` on `mvcc`/`watch`/`lease` disables it in either mode |
 
+The config gate turns off what a node serves, not what it builds. With
+`mvcc.enabled`, `watch.enabled` or `lease.enabled` set to `false` the node
+still builds the MVCC engine, the lessor and the watch hub, and its own uses of
+them keep working (locks for cluster join, the catalog watch, lease expiry,
+membership). A caller of a service that is off is refused with
+`service.CapabilityUnsupportedError`, whose message names the key, on every
+transport, the embedded one included. The lock service is off, and refused the
+same way, when `lease` or `watch` is off. The capability report and the refusal
+are read from the one sealed profile, so they agree on the daemon and on an
+embedded node, in standalone and in Raft mode. The etcd listener serves no
+watch or lease for a database whose gate is off, and a configuration with
+`mvcc.enabled: false` and an etcd listener is refused at load with a
+validation error that names both keys. The three keys are never removed and
+never ignored.
+
 ## Standalone: what is and is not served
 
 **Served** — the whole per-database data plane:
@@ -445,17 +461,18 @@ mode: raft   # "standalone" | "raft"; absent = raft
   build-independent).
 - The daemon serves `mode: standalone` natively: the data-plane families are
   wired exactly as in raft mode. The etcd listener is refused with the
-  `requires mode: raft` hint; membership and snapshot calls fail with
-  `*backend.ClusterOperationError`; the rebalance service is not passed in this
-  mode, so a rebalance call answers each transport's not-configured error
-  (REST `501 Not Implemented`).
+  `requires mode: raft` hint. The cluster verbs refuse with
+  `*backend.ClusterOperationError`, and the server registers a rebalance
+  service that refuses every verb; both name the same remedy and answer
+  REST `501 Not Implemented`, after the permission check.
 
 ## Error semantics
 
 | Condition | Behavior | Fails closed? |
 |---|---|---|
 | etcd listener on a standalone node | `*service.CapabilityUnsupportedError`, `requires mode: raft`; refused at start | **yes** |
-| Membership or snapshot call in standalone | `*backend.ClusterOperationError` naming the operation | **yes** |
+| Cluster verb in standalone | `*backend.ClusterOperationError` naming the operation and `requires mode: raft`; REST `501`, gRPC `UNIMPLEMENTED` | **yes** |
+| Rebalance verb in standalone | refused with `requires mode: raft`; REST `501`, gRPC `UNIMPLEMENTED` | **yes** |
 | `mode: standalone` with `raft.join` or multi-member `raft.peers` | validation error at boot | **yes** |
 | Wire protocol enabled whose build tag is absent | boot-time error **naming the tag** (`Config.ValidateCapabilities`) | **yes** |
 | Objstore configured as `raft.sm_storage` | validation error | **yes** |

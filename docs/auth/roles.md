@@ -4,8 +4,18 @@
 > Companion reference; the feature folders under `docs/` are the contract and win on any disagreement.
 
 <!--
-Copyright 2026 Jeremy Hahn
-Licensed under the Apache License, Version 2.0
+Copyright (c) 2026 Jeremy Hahn
+Copyright (c) 2026 Automate The Things, LLC
+
+This file is part of go-qrdb.
+
+go-qrdb is dual-licensed:
+
+1. GNU Affero General Public License v3.0 (AGPL-3.0)
+   See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+
+2. Commercial License
+   Contact licensing@automatethethings.com for commercial licensing options.
 -->
 
 Role definitions and enforced separation of duties for go-qrdb, aligned with FIPS 140-3 AS10.03 (Module Roles, Services, and Authentication). go-qrdb is the foundation library for compliance-grade downstream systems (go-xkms). Roles apply to barrier operations, ceremony enrollment, KV store access, tenant management, key lifecycle, and audit visibility.
@@ -81,7 +91,7 @@ Operators perform routine key operations and maintenance. They can use keys and 
 - Query key metadata
 - Access audit logs
 
-**Authorization:** `keys:sign`, `keys:verify`, `keys:encrypt`, `keys:decrypt`, `keys:rotate`, `keys:derive`, `keys:list`, `keys:get`, `seal:unseal`, `seal:seal`, `seal:status`, `ceremony:status`, `audit:read`, `kv:*` (put, get, delete, list, exists, range), `mvcc:*` (put_with_lease, get_revision, get_at_revision, range, compact, current_revision, restore), `transaction:execute`, `batch:execute`, `watch:*` (watch, watch_prefix), `lease:*` (grant, revoke, keepalive, ttl, list), `index:*` (create, drop, query, scan), `timeseries:*` (write, write_batch, query, aggregate, write_point, rich_query, get_retention, list_metrics), `vector:*` (namespace_create, namespace_update, namespace_delete, namespace_list, namespace_info, upsert, get, delete, batch_upsert, batch_delete, list, update_metadata, search_similar, search_by_metadata, hybrid_search, search_by_id, rebuild_index, get_rebuild_progress, get_index_stats, compact, get_compaction_progress), `vlog:*` (list, append, get, proof, head, sign_head), `admin:health`, `admin:status`, `backends:*` (list, read), `pin:read`, `piv:read`, `piv:use`, `passwords:*` (read, write, delete, generate, lock, unlock), `ssh:*` (read, write, delete), `dek:encrypt`, `dek:decrypt`, `dek:rewrap`, `dek:status`, `ca:read`, `ca:list`, `acme_accounts:read`, `acme_accounts:list`, `acme_orders:read`, `acme_orders:list`, `acme_eab:read`, `acme_eab:list`, broker data-plane families (objstore, orchestrator, scheduler, messaging, parameters, dynamic_secrets, project, ollama).
+**Authorization:** `keys:sign`, `keys:verify`, `keys:encrypt`, `keys:decrypt`, `keys:rotate`, `keys:derive`, `keys:list`, `keys:get`, `seal:unseal`, `seal:seal`, `seal:status`, `ceremony:status`, `audit:read`, `kv:*` (put, get, delete, list, exists, range), `mvcc:*` (put_with_lease, get_revision, get_at_revision, range, compact, current_revision, restore, move_prefix), `transaction:execute`, `batch:execute`, `watch:*` (watch, watch_prefix), `lease:*` (grant, revoke, keepalive, ttl, list), `locks:*` (acquire, release, extend, status, list), `index:*` (create, drop, query, scan), `timeseries:*` (write, write_batch, query, aggregate, write_point, rich_query, get_retention, list_metrics), `vector:*` (namespace_create, namespace_update, namespace_delete, namespace_list, namespace_info, upsert, get, delete, batch_upsert, batch_delete, list, update_metadata, search_similar, search_by_metadata, hybrid_search, search_by_id, rebuild_index, get_rebuild_progress, get_index_stats, compact, get_compaction_progress), `vlog:*` (list, append, get, proof, head, sign_head), `admin:health`, `admin:status`, `backends:*` (list, read), `pin:read`, `piv:read`, `piv:use`, `passwords:*` (read, write, delete, generate, lock, unlock), `ssh:*` (read, write, delete), `dek:encrypt`, `dek:decrypt`, `dek:rewrap`, `dek:status`, `ca:read`, `ca:list`, `acme_accounts:read`, `acme_accounts:list`, `acme_orders:read`, `acme_orders:list`, `acme_eab:read`, `acme_eab:list`, broker data-plane families (objstore, orchestrator, scheduler, messaging, parameters, dynamic_secrets, project, ollama).
 
 ### User
 
@@ -227,7 +237,7 @@ With `auth.so_dual_factor` set and an SO authenticator wired (`server.WithSOAuth
 1. **mTLS client certificate** — proves possession of the SO's private key
 2. **SO PIN** — proves knowledge of the PIN set during initialization
 
-The mTLS certificate is verified at the TLS layer. The SO PIN is verified in-band on each such request and is kept only as a hash commitment (Argon2id, or PBKDF2-SHA256 in FIPS mode), with a per-tenant lockout on failed checks. It travels in the `X-QRDB-SO-PIN` header (REST, MCP), the `x-qrdb-so-pin` metadata key (gRPC, Unix socket), or the request message's `so_pin` field (QUIC). Other SO operations need the certificate alone.
+The mTLS certificate is verified at the TLS layer. The SO PIN is verified in-band on each such request and is kept only as a hash commitment (Argon2id, or PBKDF2-SHA256 in FIPS mode) that records its KDF and costs, with a per-tenant lockout on failed checks. It travels in the `X-QRDB-SO-PIN` header (REST, MCP), the `x-qrdb-so-pin` metadata key (gRPC, Unix socket), or the request message's `so_pin` field (QUIC). Other SO operations need the certificate alone.
 
 ### Share Holders
 
@@ -323,10 +333,10 @@ The Auditor role exists at the qrdb application layer, not in PKCS#11; key custo
 
 ## Mapping to qrdb RBAC
 
-The five roles are built-in roles of qrdb's RBAC system (`pkg/role/`, `pkg/auth/rbac/`), with the grants listed under [Role Details](#role-details). Beyond those lists:
+The five roles are built-in roles of qrdb's RBAC system (`pkg/role/`, `pkg/auth/rbac/`), with the grants listed under [Role Details](#role-details) and registered in `pkg/permission/builtin_role_grants.go`. Beyond those lists:
 
 - No built-in role holds `backup:*`: cluster backup and restore is granted to no built-in role.
-- `mvcc:restore` -- selective point-in-time restore of a bounded key set -- is Admin's only `kv:*`/`mvcc:*` verb.
+- `mvcc:restore` -- selective point-in-time restore of a bounded key set -- is Admin's only `kv:*`/`mvcc:*` verb. `mvcc:move_prefix`, the SQLite VFS's staged publish, is the Operator's and not the Admin's: a move writes and deletes caller-chosen keys, a write an Admin without `kv:put` and `transaction:execute` does not hold.
 - Admin's `cluster:join_token` is the only built-in grant of that permission besides Owner, and the only one that survives strict separation of duties, which voids Owner.
 - The Auditor holds no `seal:status` and no write or delete permission.
 - Admin is the only one of the five roles that holds the database lifecycle, `databases:seal` and `databases:unseal` included, and the only one that holds `tenant_barrier:enable_encryption`; it holds them in its own tenant only. None of the five holds a database's key custody: `databases:rekey`, `databases:initialize_shamir`, `databases:officer_register`, `databases:officer_list`, `databases:officer_unenrol` or `databases:officer_revoke`. Under the [grant rule](../identity-rbac/architecture.md#the-grant-rule), a role carrying one of these can be created only by a principal that already holds it.

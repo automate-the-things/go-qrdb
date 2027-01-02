@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package qrdbdharness
 
@@ -52,17 +51,25 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+// stayUp keeps the stand-in subprocess alive, as a running daemon is, until the
+// test signals it. It is a sleep because there is no condition to wait for: the
+// process only has to exist. The bound ends a helper whose test died before it
+// could kill it.
+func stayUp() {
+	time.Sleep(5 * time.Minute)
+}
+
 // runHelper implements the stand-in subprocess behaviors.
 func runHelper(mode string) int {
 	switch mode {
 	case "sleep":
-		time.Sleep(5 * time.Minute)
+		stayUp()
 	case "print":
 		os.Stdout.WriteString("first\nsecond\n")
 		os.Stderr.WriteString("problem\n")
 	case "booting":
 		os.Stdout.WriteString("booting\n")
-		time.Sleep(5 * time.Minute)
+		stayUp()
 	case orphanHelperMode:
 		// Leave a grandchild holding this process's stdout, then exit: the
 		// shape of a daemon whose descendant outlives it.

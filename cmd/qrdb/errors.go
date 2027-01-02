@@ -1,20 +1,22 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package main
 
-import "strconv"
+import (
+	"io/fs"
+	"strconv"
+)
 
 // TransportError is returned when transport construction fails.
 type TransportError struct {
@@ -488,6 +490,50 @@ func (e *DEKKeyDirError) Error() string {
 
 // Unwrap returns the underlying error.
 func (e *DEKKeyDirError) Unwrap() error { return e.Err }
+
+// DEKKeyFileError is returned by the embedded server's DEK rotate when the
+// tenant's key file cannot be read, created or synced, and by its first
+// encrypt, create key and rewrap key when the file cannot be synced. No key
+// version is stored.
+type DEKKeyFileError struct {
+	Path string
+	Err  error
+}
+
+// Error returns a human-readable description.
+func (e *DEKKeyFileError) Error() string {
+	return "embedded: tenant DEK key file " + strconv.Quote(e.Path) + ": " + e.Err.Error()
+}
+
+// Unwrap returns the underlying error.
+func (e *DEKKeyFileError) Unwrap() error { return e.Err }
+
+// DEKKeyFileInvalidError is returned by the embedded server's DEK rotate when
+// the tenant's key file exists and is not a regular 32-byte file that only
+// its owner may read and write. The file is left as it is.
+type DEKKeyFileInvalidError struct {
+	Path string
+	Size int64
+	Mode fs.FileMode
+}
+
+// Error returns a human-readable description.
+func (e *DEKKeyFileInvalidError) Error() string {
+	return "embedded: tenant DEK key file " + strconv.Quote(e.Path) + " must be a regular 32-byte file with mode 0600; it has " +
+		strconv.FormatInt(e.Size, 10) + " bytes and mode " + e.Mode.String()
+}
+
+// DEKKeyFileMissingError is returned by the embedded server's DEK rotate when
+// the tenant's key file is gone while the tenant holds keys wrapped under it.
+// A new file could not unwrap them, so none is created.
+type DEKKeyFileMissingError struct {
+	Path string
+}
+
+// Error returns a human-readable description.
+func (e *DEKKeyFileMissingError) Error() string {
+	return "embedded: tenant DEK key file " + strconv.Quote(e.Path) + " is missing and the tenant's keys are wrapped under it; restore it from a backup"
+}
 
 // ExportCertNilInputError is returned by CertBinding.Export when called
 // with a nil input. Export builds its PKCS#12 archive entirely locally, so

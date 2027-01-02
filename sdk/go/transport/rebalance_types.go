@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package transport
 
@@ -50,8 +49,9 @@ type RebalancePlanRequest struct {
 	// DryRun when true generates the plan without executing it.
 	DryRun bool `json:"dry_run"`
 
-	// TargetBalance is the target balance percentage (0-100). A value of 0
-	// means perfectly balanced. Higher values allow more imbalance tolerance.
+	// TargetBalance is how far a node's load may be from the mean, in percent
+	// (0-100). The plan stops once every node is within it. 0 means as
+	// balanced as possible. A value outside 0-100 is refused.
 	TargetBalance float64 `json:"target_balance"`
 }
 
@@ -114,8 +114,8 @@ type RebalanceMoveFailure struct {
 	// ToNode is the move's destination node address.
 	ToNode string `json:"to_node"`
 
-	// Step names the phase of a dedicated-group move that failed; it is
-	// empty for a generic shard move.
+	// Step names the phase of the move that failed; it is empty for a move
+	// refused before it started.
 	Step string `json:"step,omitempty"`
 
 	// Error is the failure's message.

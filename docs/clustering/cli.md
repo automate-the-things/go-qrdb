@@ -111,15 +111,17 @@ Add a replica to a shard.
 
 The replica is committed with its Raft member identity. A node the cluster
 already knows needs nothing more: its identity is read from the committed
-membership. A brand-new node needs `--identity`, printed from its certificate
-by `qrdbd node-identity --cert`; without it the add is refused with a message
+membership, or, for a node that joined with a token or an approval, from the
+record made when a member signed its certificate. Any other brand-new node
+needs `--identity`, printed from its certificate by
+`qrdbd node-identity --cert`; without it the add is refused with a message
 saying so. An `--identity` that contradicts the committed one is refused.
 
 | Flag | Type | Meaning |
 |---|---|---|
 | `--shard-id` | uint | shard ID (required) |
 | `--replica-id` | uint | replica ID (required) |
-| `--identity` | string | the replica's member identity (`spki:<hex>`); required only for a node no committed membership names |
+| `--identity` | string | the replica's member identity (`spki:<hex>`); required only for a node that neither a committed membership nor a cluster join record names |
 
 ```bash
 qrdb admin member add node4.example.com:63001 --shard-id 1 --replica-id 4 \
@@ -137,7 +139,7 @@ the Raft role the new replica comes up in. Promote it to a voter later with
 |---|---|---|
 | `--shard-id` | uint | shard ID (required) |
 | `--replica-id` | uint | replica ID (required) |
-| `--identity` | string | the replica's member identity (`spki:<hex>`); required only for a node no committed membership names |
+| `--identity` | string | the replica's member identity (`spki:<hex>`); required only for a node that neither a committed membership nor a cluster join record names |
 
 ```bash
 qrdb admin member add-observer node5.example.com:63001 --shard-id 1 --replica-id 5 \
@@ -291,7 +293,7 @@ Analyze shard distribution across nodes and generate a move plan.
 |---|---|---|---|
 | `--dry-run` | bool | false | generate the plan without executing it |
 | `--max-moves` | int | 0 | maximum shard moves in the plan; `0` = no limit |
-| `--target-balance` | float | 0 | target balance percentage 0–100; `0` = perfectly balanced |
+| `--target-balance` | float | 0 | how far a node may be from the mean load, in percent (0–100); `0` = as balanced as possible |
 
 ```bash
 qrdb rebalance plan --dry-run --max-moves 10 --output json > plan.json
@@ -314,6 +316,9 @@ physically moves shards.
 The result reports moves completed, moves failed, duration and the final
 imbalance, then one `Failed:` line per failed move naming the shard, the
 source and destination, the phase that failed and the cause.
+
+A shared shard's new replica has to be started on the target node while the
+move runs; see [user.md](user.md#what-a-move-does).
 
 ## Cluster formation
 

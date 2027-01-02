@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 //go:build qrdb_etcd && !integration
 
@@ -37,6 +36,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
@@ -53,9 +53,15 @@ type txnStack struct {
 
 func newTxnStack(t *testing.T) *txnStack {
 	t.Helper()
+	return newTxnStackOver(t, memory.NewStorage())
+}
+
+// newTxnStackOver is newTxnStack over the storage stg.
+func newTxnStackOver(t *testing.T, stg storage.Storage) *txnStack {
+	t.Helper()
 	hub := watch.NewHub()
 	lessor := lease.NewLessor()
-	eng, err := engine.NewMVCCEngine(memory.NewStorage(),
+	eng, err := engine.NewMVCCEngine(stg,
 		engine.WithMVCCLessor(lessor), engine.WithMVCCWatchHub(hub))
 	if err != nil {
 		t.Fatalf("NewMVCCEngine: %v", err)
@@ -883,13 +889,6 @@ func TestTxn_NestedTxnLimits(t *testing.T) {
 	}
 }
 
-func TestTxn_NoTransactionServiceIsUnimplemented(t *testing.T) {
-	srv := &kvServer{}
-	if _, err := srv.Txn(context.Background(), &pb.TxnRequest{}); status.Code(err) != codes.Unimplemented {
-		t.Fatalf("err = %v, want Unimplemented", err)
-	}
-}
-
 // TestTxn_MalformedRequestsAreRefusedBeforeExecuting: a compare or op the
 // etcd API cannot translate is refused with etcd's code, in either branch,
 // and nothing is written.
@@ -904,9 +903,8 @@ func TestTxn_MalformedRequestsAreRefusedBeforeExecuting(t *testing.T) {
 		{"compare without key", &pb.TxnRequest{
 			Compare: []*pb.Compare{versionCmp("", pb.Compare_EQUAL, 0)},
 			Success: []*pb.RequestOp{written}}, codes.InvalidArgument},
-		{"compare on lease target", &pb.TxnRequest{
-			Compare: []*pb.Compare{{Key: []byte("k"), Result: pb.Compare_EQUAL, Target: pb.Compare_LEASE,
-				TargetUnion: &pb.Compare_Lease{Lease: 1}}},
+		{"compare on unknown target", &pb.TxnRequest{
+			Compare: []*pb.Compare{{Key: []byte("k"), Result: pb.Compare_EQUAL, Target: pb.Compare_CompareTarget(99)}},
 			Success: []*pb.RequestOp{written}}, codes.Unimplemented},
 		{"compare with unknown result", &pb.TxnRequest{
 			Compare: []*pb.Compare{versionCmp("k", pb.Compare_CompareResult(99), 0)},

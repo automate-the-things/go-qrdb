@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 //go:build qrdb_vector
 
@@ -544,7 +543,7 @@ func TestVectorPerformIndexRebuild_Success(t *testing.T) {
 	svc.rebuildJobs[jobID] = job
 	svc.jobMu.Unlock()
 
-	err := svc.performIndexRebuild(context.Background(), jobID, "rebuild-ns", &vector.NamespaceInfo{Name: "rebuild-ns", Dimension: 3}, nil)
+	err := svc.performIndexRebuild(context.Background(), jobID, scopedNamespace(tenantid.System, "rebuild-ns"), nil)
 
 	require.NoError(t, err)
 
@@ -565,7 +564,7 @@ func TestVectorPerformIndexRebuild_Success(t *testing.T) {
 func TestVectorPerformIndexRebuild_JobNotFound(t *testing.T) {
 	svc, _ := newCoverageVecSvc(t, "rebuild-ns", 3, 0)
 
-	err := svc.performIndexRebuild(context.Background(), "nonexistent-job", "rebuild-ns", &vector.NamespaceInfo{Name: "rebuild-ns", Dimension: 3}, nil)
+	err := svc.performIndexRebuild(context.Background(), "nonexistent-job", scopedNamespace(tenantid.System, "rebuild-ns"), nil)
 
 	require.Error(t, err)
 	requireErrorAs[*VectorJobNotFoundError](t, err)
@@ -590,7 +589,7 @@ func TestVectorPerformIndexRebuild_ScanError(t *testing.T) {
 	svc.rebuildJobs[jobID] = job
 	svc.jobMu.Unlock()
 
-	err := svc.performIndexRebuild(context.Background(), jobID, "rebuild-ns", &vector.NamespaceInfo{Name: "rebuild-ns", Dimension: 3}, nil)
+	err := svc.performIndexRebuild(context.Background(), jobID, scopedNamespace(tenantid.System, "rebuild-ns"), nil)
 
 	require.Error(t, err)
 	requireErrorAs[*VectorOperationError](t, err)
@@ -626,7 +625,7 @@ func TestVectorPerformIndexRebuild_WithCustomConfig(t *testing.T) {
 		"ef_search":       "100",
 	}
 
-	err := svc.performIndexRebuild(context.Background(), jobID, "rebuild-ns", &vector.NamespaceInfo{Name: "rebuild-ns", Dimension: 3}, indexConfig)
+	err := svc.performIndexRebuild(context.Background(), jobID, scopedNamespace(tenantid.System, "rebuild-ns"), indexConfig)
 
 	require.NoError(t, err)
 
@@ -662,7 +661,7 @@ func TestVectorPerformIndexRebuild_InvalidConfigValues(t *testing.T) {
 		"ef_search":       "bad-value",
 	}
 
-	err := svc.performIndexRebuild(context.Background(), jobID, "rebuild-ns", &vector.NamespaceInfo{Name: "rebuild-ns", Dimension: 3}, indexConfig)
+	err := svc.performIndexRebuild(context.Background(), jobID, scopedNamespace(tenantid.System, "rebuild-ns"), indexConfig)
 
 	require.NoError(t, err)
 }
@@ -705,7 +704,7 @@ func TestVectorPerformIndexRebuild_MultipleBatches(t *testing.T) {
 	svc.rebuildJobs[jobID] = job
 	svc.jobMu.Unlock()
 
-	err := svc.performIndexRebuild(context.Background(), jobID, "rebuild-ns", &vector.NamespaceInfo{Name: "rebuild-ns", Dimension: 3}, nil)
+	err := svc.performIndexRebuild(context.Background(), jobID, scopedNamespace(tenantid.System, "rebuild-ns"), nil)
 
 	require.NoError(t, err)
 
@@ -1165,19 +1164,18 @@ func TestVectorGetIndexStats_MaxLayerZero(t *testing.T) {
 	assert.Greater(t, resp.MemoryUsageBytes, resp.IndexSizeBytes)
 }
 
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // =============================================================================
 // GAP 2b: EnsureNamespace idempotency tests
@@ -1279,19 +1277,18 @@ func TestWithEncryptor_NilBarrierIsNoOp(t *testing.T) {
 	assert.NotNil(t, opt)
 }
 
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // TestVectorService_BatchDeleteVectors_RemovesFromLiveIndex verifies that a
 // successful BatchDeleteVectors removes every deleted ID from the live HNSW
@@ -1430,19 +1427,18 @@ func TestVectorService_BatchDeleteVectors_ConcurrentUpsertKeepsIndexEntry(t *tes
 	t.Fatalf("ID 1 upserted after the batch delete is missing from search results %+v", resp.Results)
 }
 
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // The rebuild half of vector_close_test.go. It is tagged because of what a
 // rebuild does, not because of what it compiles against: without
@@ -1506,7 +1502,7 @@ func TestVectorPerformIndexRebuild_CancelledBeforeScan(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	err := svc.performIndexRebuild(ctx, "job-cancel", "cancel-rebuild-ns", &vector.NamespaceInfo{Name: "cancel-rebuild-ns", Dimension: 3}, nil)
+	err := svc.performIndexRebuild(ctx, "job-cancel", scopedNamespace(tenantid.System, "cancel-rebuild-ns"), nil)
 	opErr := requireErrorAs[*VectorOperationError](t, err)
 	assert.ErrorIs(t, opErr, context.Canceled)
 	assert.False(t, reached.Load())

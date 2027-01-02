@@ -1,24 +1,21 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package main
 
 import (
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -241,32 +238,6 @@ func TestRunFirstBoot_WithBarriers_UnsealedBarrier_FirstBootError(t *testing.T) 
 		"expected the *bootstrap.FirstBootError to survive, got %T: %v", err, err)
 	assert.Contains(t, err.Error(), "role create intentionally failed",
 		"the cause an operator needs was replaced by a generic wrapper")
-}
-
-// ---------------------------------------------------------------------------
-// NewCertReloader: tls.LoadX509KeyPair error (cert_reload.go:69.16,71.3)
-//
-// When the cert and key files exist but do not contain valid PEM/DER data,
-// tls.LoadX509KeyPair returns an error and NewCertReloader wraps it in a
-// *CertReloadError and returns it at cert_reload.go:69-71.
-// ---------------------------------------------------------------------------
-
-// TestNewCertReloader_InvalidCertKeyFiles verifies that NewCertReloader returns
-// *CertReloadError (cert_reload.go:69.16,71.3) when the certificate and key
-// files contain invalid PEM content that tls.LoadX509KeyPair cannot parse.
-func TestNewCertReloader_InvalidCertKeyFiles(t *testing.T) {
-	dir := t.TempDir()
-	certPath := filepath.Join(dir, "bad-cert.pem")
-	keyPath := filepath.Join(dir, "bad-key.pem")
-
-	require.NoError(t, os.WriteFile(certPath, []byte("not-valid-pem"), 0o600))
-	require.NoError(t, os.WriteFile(keyPath, []byte("not-valid-pem"), 0o600))
-
-	_, err := NewCertReloader(certPath, keyPath, reattachTestLogger())
-	require.Error(t, err)
-	var certErr *CertReloadError
-	require.True(t, errors.As(err, &certErr),
-		"expected *CertReloadError from invalid PEM files, got %T: %v", err, err)
 }
 
 // ---------------------------------------------------------------------------

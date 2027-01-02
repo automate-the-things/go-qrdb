@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package node
 
@@ -27,6 +26,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/spiffe"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/clustertls"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
@@ -214,4 +214,27 @@ func TestBuildClusteredRaftConfigs_TransportlessBadCertificateIsTyped(t *testing
 	var cfgErr *ConfigError
 	require.ErrorAs(t, err, &cfgErr)
 	require.Equal(t, "raft.member_identities", cfgErr.Field)
+}
+
+// A node that joined takes the members the signing member named with its
+// certificate from its data directory, beside raft.member_identities.
+func TestBuildClusteredRaftConfigs_JoinedNodeNeedsNoMemberIdentities(t *testing.T) {
+	der, _ := selfSignedIdentity(t)
+	mtls := &RaftMTLSConfig{Cert: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})}
+	self, err := MemberIdentityFromPEM(mtls.Cert)
+	require.NoError(t, err)
+	two, three := "spki:"+strings.Repeat("2b", 32), "spki:"+strings.Repeat("3c", 32)
+	cfg := tuningTestConfig(t)
+	cfg.Raft.RaftAddress, cfg.Raft.ListenAddress = "127.0.0.1:63901", "127.0.0.1:63901"
+	members := filepath.Join(cfg.Raft.DataDir, "join-members")
+	require.NoError(t, os.WriteFile(members, []byte("2="+two+"\n3="+three+"\n"), 0o600))
+
+	_, shardCfg, _, err := buildClusteredRaftConfigs(cfg, threeMembers(), mtls)
+	require.NoError(t, err)
+	require.Equal(t, map[uint64]string{1: self, 2: two, 3: three}, shardCfg.MemberIdentities)
+
+	require.NoError(t, os.WriteFile(members, []byte("2=not-an-identity\n"), 0o600))
+	_, _, _, err = buildClusteredRaftConfigs(cfg, threeMembers(), mtls)
+	var formatErr *cluster.MemberIdentityFormatError
+	require.ErrorAs(t, err, &formatErr)
 }

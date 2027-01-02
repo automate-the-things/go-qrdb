@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package server
 
@@ -74,6 +73,18 @@ type leaseOwnership interface {
 	// requireOwned returns nil for a lease this namespace owns and
 	// *service.LeaseNotFoundError for any other.
 	requireOwned(ctx context.Context, leaseID int64) error
+
+	// ownershipCompare returns a compare that holds while this namespace
+	// owns lease id, and false when every lease the shard holds is the
+	// namespace's.
+	ownershipCompare(id int64) (service.Compare, bool)
+
+	// guardsInEntry reports whether the shard's state machine applies the
+	// nested transaction that guards a leased put with ownershipCompare.
+	// When it does not, or the cluster has not activated that format
+	// (service.EtcdTxnActive), a transaction's leases are decided by
+	// requireOwned before anything is proposed.
+	guardsInEntry() bool
 }
 
 // dedicatedShardLeases is the lease ownership of a database served by its
@@ -85,6 +96,14 @@ type dedicatedShardLeases struct{}
 
 // requireOwned accepts every lease: see dedicatedShardLeases.
 func (dedicatedShardLeases) requireOwned(context.Context, int64) error { return nil }
+
+// ownershipCompare needs no compare: see dedicatedShardLeases.
+func (dedicatedShardLeases) ownershipCompare(int64) (service.Compare, bool) {
+	return service.Compare{}, false
+}
+
+// guardsInEntry: no guard is needed, see dedicatedShardLeases.
+func (dedicatedShardLeases) guardsInEntry() bool { return true }
 
 // Compile-time interface checks.
 var (

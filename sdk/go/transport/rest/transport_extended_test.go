@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package rest
 
@@ -18,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -406,6 +406,72 @@ func TestRESTDEK_EveryVerbHitsItsRoute(t *testing.T) {
 	}
 }
 
+// TestRESTDEK_NamedKeyRoutes: the named-key methods hit their routes and
+// every verb that takes a key name sends it, in the query on a GET and in the
+// body on a POST.
+func TestRESTDEK_NamedKeyRoutes(t *testing.T) {
+	rt, rs, _ := newExtTransport(t)
+	status := &transport.TenantDEKStatusResponse{TenantID: "acme", KeyName: "a&b", CurrentVersion: 2}
+	key := transport.TenantDEKKey{TenantID: "acme", Name: "a&b", CurrentVersion: 1}
+	hits := map[string]int{}
+	get := func(path, wantKey string, answer any) {
+		rs.handle(exactPath(http.MethodGet, path), func(w http.ResponseWriter, r *http.Request) {
+			hits[path]++
+			if q := r.URL.Query(); q.Get("tenant_id") != "acme" || q.Get("key_name") != wantKey {
+				t.Errorf("%s query = %v", path, q)
+			}
+			writeJSON(w, answer)
+		})
+	}
+	post := func(path string, answer any) {
+		rs.handle(exactPath(http.MethodPost, path), func(w http.ResponseWriter, r *http.Request) {
+			hits[path]++
+			var body transport.TenantDEKKeyRequest
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.TenantID != "acme" || body.KeyName != "a&b" {
+				t.Errorf("%s body = %+v, %v", path, body, err)
+			}
+			writeJSON(w, answer)
+		})
+	}
+	get("/v1/dek/status", "a&b", status)
+	get("/v1/dek/keys", "", &transport.TenantDEKListKeysResponse{Keys: []transport.TenantDEKKey{key}})
+	post("/v1/dek/keys/create", &key)
+	post("/v1/dek/keys/disable", status)
+	post("/v1/dek/keys/destroy", status)
+	post("/v1/dek/rotate", status)
+	post("/v1/dek/encrypt", &transport.TenantDEKEncryptResponse{Version: 2})
+	post("/v1/dek/decrypt", &transport.TenantDEKDecryptResponse{Version: 2})
+
+	ctx := context.Background()
+	keyReq := &transport.TenantDEKKeyRequest{TenantID: "acme", KeyName: "a&b"}
+	ringReq := &transport.TenantDEKRequest{TenantID: "acme", KeyName: "a&b"}
+	if k, err := rt.TenantDEKCreateKey(ctx, keyReq); err != nil || k.Name != "a&b" || k.CurrentVersion != 1 {
+		t.Errorf("create = %+v, %v", k, err)
+	}
+	if l, err := rt.TenantDEKListKeys(ctx, &transport.TenantDEKRequest{TenantID: "acme"}); err != nil || len(l.Keys) != 1 || l.Keys[0].Name != "a&b" {
+		t.Errorf("list = %+v, %v", l, err)
+	}
+	for verb, call := range map[string]func() (*transport.TenantDEKStatusResponse, error){
+		"disable": func() (*transport.TenantDEKStatusResponse, error) { return rt.TenantDEKDisableKey(ctx, keyReq) },
+		"destroy": func() (*transport.TenantDEKStatusResponse, error) { return rt.TenantDEKDestroyKey(ctx, keyReq) },
+		"status":  func() (*transport.TenantDEKStatusResponse, error) { return rt.TenantDEKStatus(ctx, ringReq) },
+		"rotate":  func() (*transport.TenantDEKStatusResponse, error) { return rt.TenantDEKRotate(ctx, ringReq) },
+	} {
+		if st, err := call(); err != nil || st.KeyName != "a&b" || st.CurrentVersion != 2 {
+			t.Errorf("%s = %+v, %v", verb, st, err)
+		}
+	}
+	if _, err := rt.TenantDEKEncrypt(ctx, &transport.TenantDEKEncryptRequest{TenantID: "acme", KeyName: "a&b"}); err != nil {
+		t.Errorf("encrypt: %v", err)
+	}
+	if _, err := rt.TenantDEKDecrypt(ctx, &transport.TenantDEKDecryptRequest{TenantID: "acme", KeyName: "a&b"}); err != nil {
+		t.Errorf("decrypt: %v", err)
+	}
+	if len(hits) != 8 {
+		t.Errorf("routes reached = %v, want all 8", hits)
+	}
+}
+
 func TestRESTDEK_ServerRefusalIsReturned(t *testing.T) {
 	rt, rs, _ := newExtTransport(t)
 	rs.handle(exactPath(http.MethodPost, "/v1/dek/retire"), func(w http.ResponseWriter, _ *http.Request) {
@@ -427,7 +493,27 @@ func TestRESTDEK_NilRequestAndClosed(t *testing.T) {
 	if _, err := rt.TenantDEKStatus(ctx, nil); !errors.As(err, &nre) {
 		t.Errorf("nil status: %v", err)
 	}
+	named := func(req *transport.TenantDEKKeyRequest, list *transport.TenantDEKRequest) map[string]error {
+		errs := map[string]error{}
+		_, errs["create"] = rt.TenantDEKCreateKey(ctx, req)
+		_, errs["list"] = rt.TenantDEKListKeys(ctx, list)
+		_, errs["disable"] = rt.TenantDEKDisableKey(ctx, req)
+		_, errs["destroy"] = rt.TenantDEKDestroyKey(ctx, req)
+		return errs
+	}
+	for op, err := range named(nil, nil) {
+		var nilErr *transport.NilRequestError
+		if !errors.As(err, &nilErr) {
+			t.Errorf("nil %s: %v", op, err)
+		}
+	}
 	_ = rt.Close()
+	for op, err := range named(&transport.TenantDEKKeyRequest{}, &transport.TenantDEKRequest{}) {
+		var closedErr *transport.ClosedError
+		if !errors.As(err, &closedErr) {
+			t.Errorf("%s after close: %v", op, err)
+		}
+	}
 	var ce *transport.ClosedError
 	if _, err := rt.TenantDEKStatus(ctx, &transport.TenantDEKRequest{}); !errors.As(err, &ce) {
 		t.Errorf("status after close: %v", err)
@@ -529,7 +615,7 @@ func TestRESTIndex_Query_AfterClose(t *testing.T) {
 
 func TestRESTIndex_Scan_Success(t *testing.T) {
 	rt, rs, _ := newExtTransport(t)
-	rs.handle(exactPath(http.MethodGet, "/index/scan"), func(w http.ResponseWriter, r *http.Request) {
+	rs.handle(exactPath(http.MethodPost, "/index/scan"), func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, indexScanWireResponse{
 			Entries: map[string][]string{
 				"a": {"k1"},
@@ -550,9 +636,76 @@ func TestRESTIndex_Scan_Success(t *testing.T) {
 	}
 }
 
+// TestRESTIndex_Scan_Body reads the body the server gets: a nil bound is absent
+// from it and an empty one is present (go-qrdb#36).
+func TestRESTIndex_Scan_Body(t *testing.T) {
+	tests := []struct {
+		name       string
+		start, end *string
+		want       string
+	}{
+		{"both", spIdx("a"), spIdx("z"), `{"index_name":"idx","start":"a","end":"z"}`},
+		{"only start", spIdx("a"), nil, `{"index_name":"idx","start":"a"}`},
+		{"only end", nil, spIdx("z"), `{"index_name":"idx","end":"z"}`},
+		{"none", nil, nil, `{"index_name":"idx"}`},
+		{"empty", spIdx(""), spIdx(""), `{"index_name":"idx","start":"","end":""}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rt, rs, _ := newExtTransport(t)
+			var body, query, contentType string
+			rs.handle(exactPath(http.MethodPost, "/index/scan"), func(w http.ResponseWriter, r *http.Request) {
+				b, err := io.ReadAll(r.Body)
+				if err != nil {
+					t.Errorf("read body: %v", err)
+				}
+				body, query, contentType = string(b), r.URL.RawQuery, r.Header.Get("Content-Type")
+				writeJSON(w, indexScanWireResponse{})
+			})
+			if _, err := rt.IndexScan(context.Background(), "idx", tt.start, tt.end); err != nil {
+				t.Fatalf("IndexScan: %v", err)
+			}
+			if body != tt.want {
+				t.Errorf("body = %s, want %s", body, tt.want)
+			}
+			if query != "" {
+				t.Errorf("query = %q, want none", query)
+			}
+			if contentType != "application/json" {
+				t.Errorf("Content-Type = %q", contentType)
+			}
+		})
+	}
+}
+
+// TestRESTIndex_Scan_NonUTF8Bound proves that a bound JSON cannot carry is
+// refused and not sent as another value.
+func TestRESTIndex_Scan_NonUTF8Bound(t *testing.T) {
+	for name, bounds := range map[string][2]*string{
+		"start": {spIdx("a\xff"), nil},
+		"end":   {nil, spIdx("a\xff")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rt, rs, _ := newExtTransport(t)
+			rs.handle(exactPath(http.MethodPost, "/index/scan"), func(w http.ResponseWriter, _ *http.Request) {
+				t.Error("the request was sent")
+				writeJSON(w, indexScanWireResponse{})
+			})
+			_, err := rt.IndexScan(context.Background(), "idx", bounds[0], bounds[1])
+			var unsupported *transport.CapabilityUnsupportedError
+			if !errors.As(err, &unsupported) {
+				t.Fatalf("expected CapabilityUnsupportedError, got %T: %v", err, err)
+			}
+			if !strings.Contains(unsupported.Message, name+" is not valid UTF-8") {
+				t.Errorf("message = %q, want it to name %s", unsupported.Message, name)
+			}
+		})
+	}
+}
+
 func TestRESTIndex_Scan_ServerError(t *testing.T) {
 	rt, rs, _ := newExtTransport(t)
-	rs.handle(exactPath(http.MethodGet, "/index/scan"), func(w http.ResponseWriter, r *http.Request) {
+	rs.handle(exactPath(http.MethodPost, "/index/scan"), func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "fail", http.StatusInternalServerError)
 	})
 	_, err := rt.IndexScan(context.Background(), "i", spIdx("a"), spIdx("z"))

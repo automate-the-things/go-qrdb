@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package service
 
@@ -108,7 +107,8 @@ type ShardRestarter interface {
 	// paths) it was originally launched with. The caller MUST have called
 	// StopForRestore for the same shardID first, whether or not the import
 	// in between succeeded — RestartAfterRestore is also the rollback path
-	// for a failed import.
+	// for a failed import. ctx carries the restore's values but not its
+	// cancellation, so the implementation MUST bound its own wait.
 	RestartAfterRestore(ctx context.Context, shardID uint64) error
 }
 
@@ -134,6 +134,17 @@ type hostShardSnapshotProvider struct {
 	host         AdminHost
 	pollInterval time.Duration
 	pollTimeout  time.Duration
+
+	// tenantHost marks a host that carries one isolated tenant's data and
+	// no system tenant, so its shard ShardKV may be restored online.
+	tenantHost bool
+
+	// fenced marks a caller that holds the shard's write fence and needs
+	// the exported snapshot to be the fenced state: a concurrent snapshot
+	// (ErrSnapshotInProgress) may have been prepared before the fence, so
+	// the request is retried until the provider's own request saves the
+	// current state or reports it already saved (ErrSnapshotOutOfDate).
+	fenced bool
 
 	// mu guards restarter, which may be wired in after construction (see
 	// SetShardRestarter) once the caller's IsolationRaft infrastructure
@@ -162,6 +173,26 @@ func WithSnapshotPollInterval(d time.Duration) HostShardSnapshotProviderOption {
 // poll timeout.
 func WithSnapshotPollTimeout(d time.Duration) HostShardSnapshotProviderOption {
 	return func(p *hostShardSnapshotProvider) { p.pollTimeout = d }
+}
+
+// WithFencedSnapshot makes SnapshotShard export a snapshot of the shard's
+// current state, for a caller that holds the shard's write fence: a
+// request refused with ErrSnapshotInProgress is retried, every poll
+// interval until the poll timeout, instead of exporting whatever snapshot
+// the concurrent request saves, which may predate the fence.
+//
+// The current state is what this host's replica has applied. Only the
+// shard's sole voting replica is sure to have applied every write
+// acknowledged before the fence, so the option is for a single-replica shard.
+func WithFencedSnapshot() HostShardSnapshotProviderOption {
+	return func(p *hostShardSnapshotProvider) { p.fenced = true }
+}
+
+// WithTenantHost marks host as an isolated tenant's own Host: it carries
+// that tenant's data and no system tenant, so stopping its shard ShardKV
+// for an online restore takes down nothing but that tenant.
+func WithTenantHost() HostShardSnapshotProviderOption {
+	return func(p *hostShardSnapshotProvider) { p.tenantHost = true }
 }
 
 // WithShardRestarter wires a ShardRestarter at construction time, enabling
@@ -229,7 +260,9 @@ func (p *hostShardSnapshotProvider) SnapshotShard(ctx context.Context, shardID u
 //     Raft's own log-size-triggered auto-snapshot) already holds the
 //     shard's snapshot slot, so a snapshot is being produced regardless of
 //     this call; exportSavedSnapshot's poll loop covers the residual wait
-//     for it to land.
+//     for it to land. A fenced provider (WithFencedSnapshot) does not
+//     tolerate it: that snapshot may predate the fence, so the request is
+//     retried and fails with ShardSnapshotTimeoutError past the poll timeout.
 //   - logdb.ErrSnapshotOutOfDate: nothing has been applied to the shard
 //     since its last saved snapshot, so the save attempt this call
 //     triggered did not advance the recorded index and LogDB correctly
@@ -237,11 +270,29 @@ func (p *hostShardSnapshotProvider) SnapshotShard(ctx context.Context, shardID u
 //     call, e.g. a back-to-back backup with no writes in between) is still
 //     current and exportable as-is.
 func (p *hostShardSnapshotProvider) ensureSnapshot(ctx context.Context, exporter snapshotExporter, shardID uint64) error {
-	_, err := exporter.SyncRequestSnapshot(ctx, shardID, quicraft.SnapshotOption{})
-	if err == nil || errors.Is(err, quicraft.ErrSnapshotInProgress) || errors.Is(err, logdb.ErrSnapshotOutOfDate) {
-		return nil
+	deadline := time.Now().Add(p.pollTimeout)
+	for {
+		_, err := exporter.SyncRequestSnapshot(ctx, shardID, quicraft.SnapshotOption{})
+		if err == nil || errors.Is(err, logdb.ErrSnapshotOutOfDate) {
+			return nil
+		}
+		if !errors.Is(err, quicraft.ErrSnapshotInProgress) {
+			return &ShardSnapshotError{Op: "request", ShardID: shardID, Err: err}
+		}
+		if !p.fenced {
+			return nil
+		}
+		// A fenced capture needs its own request to run: the concurrent
+		// snapshot may have pinned a state older than the fence.
+		if !time.Now().Before(deadline) {
+			return &ShardSnapshotTimeoutError{ShardID: shardID, Timeout: p.pollTimeout}
+		}
+		select {
+		case <-ctx.Done():
+			return &ShardSnapshotError{Op: "request", ShardID: shardID, Err: ctx.Err()}
+		case <-time.After(p.pollInterval):
+		}
 	}
-	return &ShardSnapshotError{Op: "request", ShardID: shardID, Err: err}
 }
 
 // exportSavedSnapshot exports shardID's most recently saved snapshot,
@@ -300,8 +351,10 @@ var _ OnlineShardRestorer = (*hostShardSnapshotProvider)(nil)
 //   - The SYSTEM shard (shard.ShardKV) hosts the system tenant's auth/user
 //     data. Stopping it while the server is serving requests takes down the
 //     data plane that authenticates and would restart it — including this
-//     very admin call — so this is refused unconditionally in favor of the
-//     OFFLINE `qrdbd start --restore-backup-id` boot flow.
+//     very admin call — so this is refused in favor of the OFFLINE
+//     `qrdbd start --restore-backup-id` boot flow. An isolated tenant's own
+//     host (WithTenantHost) carries no system tenant, so there the same
+//     shard ID is the tenant's data and is eligible.
 //   - A shard with more than one voting replica (RF>1) would have this
 //     node's freshly imported state immediately overwritten by the
 //     existing majority on the next heartbeat/append — an online per-replica
@@ -309,12 +362,13 @@ var _ OnlineShardRestorer = (*hostShardSnapshotProvider)(nil)
 //     restore requires an offline whole-cluster procedure instead.
 //
 // For an eligible (non-system, RF=1) shard: StopForRestore -> ImportSnapshot
-// -> RestartAfterRestore. If ImportSnapshot fails for any reason OTHER than
-// the idempotent "already applied" case (logdb.ErrSnapshotOutOfDate — the
-// artifact does not advance the shard's already-recorded snapshot, so the
-// shard's existing state is exactly what the restore would have produced),
-// the shard is restarted before the error is returned, so a failed online
-// restore never leaves the shard down.
+// -> RestartAfterRestore. If ImportSnapshot fails, the shard is restarted
+// before the error is returned, so a failed online restore never leaves the
+// shard down; the restart does not end with ctx, because a canceled restore
+// must bring the shard back too. An artifact that does not advance the
+// shard's recorded snapshot (logdb.ErrSnapshotOutOfDate) changes nothing and
+// is refused with *StaleSnapshotImportError, never reported as a silent
+// success.
 //
 // # What "restored" means for a shard's OWN prior backup
 //
@@ -326,8 +380,8 @@ var _ OnlineShardRestorer = (*hostShardSnapshotProvider)(nil)
 // durability guarantee for anything that already read them). Consequently,
 // re-importing a shard's OWN earlier backup onto ITSELF cannot roll back
 // writes committed after that backup was taken: the recorded snapshot never
-// exceeds the backup's own index, ImportSnapshot correctly reports the
-// idempotent "already applied" case, and normal recovery replays whatever
+// exceeds the backup's own index, ImportSnapshot reports it out of date (and
+// the restore is refused as stale), and normal recovery replays whatever
 // the shard's log already holds — the CURRENT state, not the backup's. This
 // is a deliberate safety property, not a limitation of this function: an
 // online restore must never silently discard committed data. RestoreShardOnline
@@ -341,7 +395,7 @@ func (p *hostShardSnapshotProvider) RestoreShardOnline(ctx context.Context, shar
 		return &BackupUnsupportedError{Op: "restore", ShardID: shardID}
 	}
 
-	if shardID == shard.ShardKV {
+	if shardID == shard.ShardKV && !p.tenantHost {
 		return &OnlineRestoreSystemShardError{ShardID: shardID}
 	}
 
@@ -376,17 +430,22 @@ func (p *hostShardSnapshotProvider) RestoreShardOnline(ctx context.Context, shar
 	}
 
 	importErr := exporter.ImportSnapshot(ctx, shardID, bytes.NewReader(data))
-	if importErr != nil && !errors.Is(importErr, logdb.ErrSnapshotOutOfDate) {
-		// Roll back: the shard must never be left stopped because a restore
-		// attempt failed.
-		if restartErr := restarter.RestartAfterRestore(ctx, shardID); restartErr != nil {
-			return &OnlineRestoreRollbackError{ShardID: shardID, ImportErr: importErr, RestartErr: restartErr}
-		}
-		return &ShardSnapshotError{Op: "import", ShardID: shardID, Err: importErr}
-	}
 
-	if err := restarter.RestartAfterRestore(ctx, shardID); err != nil {
-		return &ShardSnapshotError{Op: "restart", ShardID: shardID, Err: err}
+	// The shard is stopped, so it is restarted whatever the import did, and
+	// also when ctx ended during it: a restart that ended with ctx would leave
+	// the shard down. The restarter bounds its own wait.
+	restartErr := restarter.RestartAfterRestore(context.WithoutCancel(ctx), shardID)
+	switch {
+	case importErr != nil && restartErr != nil:
+		return &OnlineRestoreRollbackError{ShardID: shardID, ImportErr: importErr, RestartErr: restartErr}
+	case errors.Is(importErr, logdb.ErrSnapshotOutOfDate):
+		// The import changed nothing, and a restore that changes nothing
+		// must not report success.
+		return &StaleSnapshotImportError{ShardID: shardID, Err: importErr}
+	case importErr != nil:
+		return &ShardSnapshotError{Op: "import", ShardID: shardID, Err: importErr}
+	case restartErr != nil:
+		return &ShardSnapshotError{Op: "restart", ShardID: shardID, Err: restartErr}
 	}
 	return nil
 }
@@ -433,11 +492,34 @@ func (e *ShardSnapshotTimeoutError) Error() string {
 		" timed out after " + e.Timeout.String() + " waiting for a concurrently requested snapshot to become available"
 }
 
+// StaleSnapshotImportError is returned by RestoreShardOnline when the
+// snapshot being imported does not advance the snapshot the target shard
+// already recorded. The shard is restarted unchanged; the restore is refused
+// rather than reported as a silent no-op. Err is the host's refusal; the
+// error matches logdb.ErrSnapshotOutOfDate with or without it.
+type StaleSnapshotImportError struct {
+	ShardID uint64
+	Err     error
+}
+
+func (e *StaleSnapshotImportError) Error() string {
+	return "service: restore of shard " + strconv.FormatUint(e.ShardID, 10) +
+		" refused: the snapshot is not newer than the one the shard already holds"
+}
+
+func (e *StaleSnapshotImportError) Unwrap() error {
+	if e.Err == nil {
+		return logdb.ErrSnapshotOutOfDate
+	}
+	return e.Err
+}
+
 // OnlineRestoreSystemShardError is returned by RestoreShardOnline when the
 // target shard hosts the system tenant. Stopping the system shard while the
 // server is serving requests would take down the auth data plane, including
-// the admin call that would restart it, so online restore is refused
-// unconditionally for this shard in favor of the offline boot-time flow.
+// the admin call that would restart it, so online restore is refused for this
+// shard in favor of the offline boot-time flow, except on an isolated tenant's
+// own host (WithTenantHost), which has no system tenant.
 type OnlineRestoreSystemShardError struct {
 	ShardID uint64
 }

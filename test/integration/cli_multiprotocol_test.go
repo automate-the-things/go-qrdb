@@ -1,17 +1,15 @@
-// Copyright 2026 Jeremy Hahn
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 //go:build integration
 
@@ -41,6 +39,7 @@ package integration_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -52,6 +51,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/node"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
 // embeddedAdminNode is a single in-process standalone node serving no
@@ -250,7 +250,8 @@ func TestCLIMultiProtocolAdminStatus(t *testing.T) {
 }
 
 // TestCLIMultiProtocolAdminPeers tests `admin peers` across every CLI
-// transport, plus the embedded transport's direct equivalent.
+// transport, plus the embedded transport on a standalone node, which refuses
+// the verb: a standalone node has no peers.
 func TestCLIMultiProtocolAdminPeers(t *testing.T) {
 	t.Parallel()
 	mp := startMultiProtocolNode(t)
@@ -271,16 +272,16 @@ func TestCLIMultiProtocolAdminPeers(t *testing.T) {
 	t.Run("embedded", func(t *testing.T) {
 		en := startEmbeddedAdminNode(t)
 
-		if _, err := en.node.Client().Admin().Peers(context.Background()); err == nil {
-			t.Fatal("[embedded] Admin().Peers() with no identity succeeded, want it refused")
+		// The permission check runs first: a caller with no identity never
+		// reaches the standalone refusal.
+		var refused *transport.CapabilityUnsupportedError
+		if _, err := en.node.Client().Admin().Peers(context.Background()); err == nil || errors.As(err, &refused) {
+			t.Fatalf("[embedded] Admin().Peers() with no identity: %v, want an authentication refusal", err)
 		}
 
-		resp, err := en.node.Client().Admin().Peers(en.adminCtx)
-		if err != nil {
-			t.Fatalf("[embedded] Admin().Peers() with the seeded admin identity: %v", err)
-		}
-		if resp == nil {
-			t.Fatal("[embedded] Admin().Peers() returned a nil response")
+		_, err := en.node.Client().Admin().Peers(en.adminCtx)
+		if !errors.As(err, &refused) || !strings.Contains(err.Error(), "requires mode: raft") {
+			t.Fatalf("[embedded] Admin().Peers() on a standalone node: %v, want the refusal with its remedy", err)
 		}
 	})
 }

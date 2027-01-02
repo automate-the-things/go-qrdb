@@ -1,17 +1,15 @@
-// Copyright 2026 Jeremy Hahn
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 //go:build integration
 
@@ -52,6 +50,7 @@
 package integration_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -70,6 +69,7 @@ func TestRAG_CLI_PerProtocol(t *testing.T) {
 		proto := proto
 		t.Run(proto.name, func(t *testing.T) {
 			testRAGUnconfiguredOverProtocol(t, node, proto)
+			requireRAGReported(t, node, proto, false)
 		})
 	}
 }
@@ -255,6 +255,7 @@ func TestRAG_CLI_RefusesBadInput_PerProtocol(t *testing.T) {
 	for _, proto := range multiProtocols {
 		t.Run(proto.name, func(t *testing.T) {
 			testRAGRefusesBadInputOverProtocol(t, node, proto)
+			requireRAGReported(t, node, proto, true)
 		})
 	}
 }
@@ -284,5 +285,31 @@ func testRAGRefusesBadInputOverProtocol(t *testing.T, node *multiProtoNode, prot
 	}
 	if want := invalidArgumentByProto[proto.name]; !strings.Contains(out, want) {
 		t.Fatalf("[%s] bad-chunking rag ingest error = %q, want it to contain %q", proto.name, out, want)
+	}
+}
+
+// requireRAGReported asserts the rag flag of the node's capability report:
+// true on a node that serves RAG, false on one that does not (go-qrdb#2929).
+func requireRAGReported(t *testing.T, node *multiProtoNode, proto multiProtocol, want bool) {
+	t.Helper()
+	out, err := runCLIProto(t, node, proto, "--output", "json", "admin", "capabilities")
+	if err != nil {
+		t.Fatalf("[%s] admin capabilities: %v\n%s", proto.name, err, out)
+	}
+	jsonStart := strings.Index(out, "{")
+	if jsonStart < 0 {
+		t.Fatalf("[%s] admin capabilities output carries no JSON: %s", proto.name, out)
+	}
+	var caps struct {
+		RAG *bool `json:"rag"`
+	}
+	if err := json.Unmarshal([]byte(out[jsonStart:]), &caps); err != nil {
+		t.Fatalf("[%s] decode capabilities %q: %v", proto.name, out, err)
+	}
+	if caps.RAG == nil {
+		t.Fatalf("[%s] capabilities report has no rag field: %s", proto.name, out)
+	}
+	if *caps.RAG != want {
+		t.Fatalf("[%s] capabilities rag = %v, want %v", proto.name, *caps.RAG, want)
 	}
 }

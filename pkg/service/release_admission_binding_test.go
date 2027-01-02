@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package service
 
@@ -165,7 +164,7 @@ func (h *bindingHost) GroupMembership(shardID uint64) (featuregate.GroupMembersh
 }
 
 func (h *bindingHost) AdmitReplica(shardID uint64, raftAddr string) error {
-	_, err := h.AdmitReplicaAt(shardID, raftAddr)
+	_, err := h.AdmitReplicaAt(context.Background(), shardID, raftAddr)
 	return err
 }
 
@@ -180,8 +179,8 @@ func (h *bindingHost) ProposeBound(ctx context.Context, shardID uint64, b featur
 	return h.gate.ProposeBound(ctx, shardID, b, propose)
 }
 
-func (h *bindingHost) AdmitReplicaAt(shardID uint64, raftAddr string) (featuregate.ConfigBinding, error) {
-	id, err := h.gate.AdmitReplicaAt(shardID, raftAddr)
+func (h *bindingHost) AdmitReplicaAt(ctx context.Context, shardID uint64, raftAddr string) (featuregate.ConfigBinding, error) {
+	id, err := h.gate.AdmitReplicaAt(ctx, shardID, raftAddr)
 	h.mu.Lock()
 	pause := raftAddr == h.pauseAddr && !h.paused
 	if pause {
@@ -526,10 +525,10 @@ func TestGate_AdmitReplicaAtBindsOnlyTheSystemShard(t *testing.T) {
 	c := cluster.Member{NodeID: 4, Address: "n4:1", ReleaseVersion: "0.60.0-alpha"}
 	h := newBindingHost(t, c)
 	want := featuregate.ConfigBinding{ConfigChangeID: 7, Required: true}
-	if b, err := h.gate.AdmitReplicaAt(bindingSystemShard, "n4:1"); err != nil || b.ConfigChangeID != want.ConfigChangeID || !b.Required {
+	if b, err := h.gate.AdmitReplicaAt(context.Background(), bindingSystemShard, "n4:1"); err != nil || b.ConfigChangeID != want.ConfigChangeID || !b.Required {
 		t.Fatalf("AdmitReplicaAt(system) = %+v, %v; want %+v, nil", b, err, want)
 	}
-	if b, err := h.gate.AdmitReplicaAt(900, "n4:1"); err != nil || b.Required {
+	if b, err := h.gate.AdmitReplicaAt(context.Background(), 900, "n4:1"); err != nil || b.Required {
 		t.Fatalf("AdmitReplicaAt(900) = %+v, %v; want no binding, nil", b, err)
 	}
 }
@@ -541,7 +540,7 @@ func TestGate_AdmitReplicaAtBindsOnlyTheSystemShard(t *testing.T) {
 func TestGate_AdmitReplicaAtBindsTheInitialConfiguration(t *testing.T) {
 	c := cluster.Member{NodeID: 4, Address: "n4:1", ReleaseVersion: "0.60.0-alpha"}
 	h := newBindingHostAt(t, 0, c)
-	b, err := h.gate.AdmitReplicaAt(bindingSystemShard, "n4:1")
+	b, err := h.gate.AdmitReplicaAt(context.Background(), bindingSystemShard, "n4:1")
 	if want := (featuregate.ConfigBinding{ConfigChangeID: 0, Required: true}); err != nil || b.ConfigChangeID != want.ConfigChangeID || !b.Required {
 		t.Fatalf("AdmitReplicaAt(system) = %+v, %v; want %+v, nil", b, err, want)
 	}

@@ -1,18 +1,17 @@
 //go:build qrdb_sql
 
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package query provides the canonical service.SQLServicer implementation:
 // ad-hoc SQL query execution over the service-layer KV surface via the
@@ -298,7 +297,7 @@ func (s *sqlService) engineFor(key engineKey, prov *provider.Provider) *sqle.Eng
 // executes the query and materializes the result rows.
 func run(ctx context.Context, eng *sqle.Engine, dbName, query string) (result *service.SQLQueryResult, err error) {
 	identity := auth.IdentityFromContext(ctx)
-	sess := provider.NewSession(sql.NewBaseSession(), identity)
+	sess := provider.NewSession(sql.NewBaseSessionWithVariables(eng.Variables()), identity)
 	// The session lives for this one request; ending it releases any row
 	// lock the statement took (see docs/row-locking/). The statement text
 	// rides on the context because the SQL layer reads a statement's lock

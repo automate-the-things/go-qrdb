@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package service
 
@@ -27,6 +26,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
+	"github.com/jeremyhahn/go-qrdb/pkg/statemachine"
 )
 
 // catalogGatedHost is a FeatureGatedHost that answers index-catalog as
@@ -41,6 +41,17 @@ type catalogGatedHost struct {
 func newCatalogGatedHost(t *testing.T, active bool) *catalogGatedHost {
 	t.Helper()
 	h := &catalogGatedHost{active: active}
+	// The shard holds no index yet.
+	h.syncReadFn = func(_ context.Context, _ uint64, query interface{}) (interface{}, error) {
+		switch q := query.(type) {
+		case IndexDefinitionRequest:
+			return nil, &index.NotFoundError{Name: q.IndexName}
+		case IndexScanRequest:
+			return nil, &index.NotFoundError{Name: q.IndexName}
+		}
+		t.Fatalf("CreateIndex read %T; want an index definition or scan alone", query)
+		return nil, nil
+	}
 	h.syncProposeFn = func(_ context.Context, _ uint64, cmd []byte) (sm.Result, error) {
 		_, _, opts, err := protocol.DecodeIndexCreateOpts(cmd[1:])
 		if err != nil {
@@ -59,20 +70,33 @@ func (h *catalogGatedHost) FeatureEnabled(_ uint64, f feature.Feature) bool {
 
 var _ FeatureGatedHost = (*catalogGatedHost)(nil)
 
+// wantIndexCreateRefused fails t unless err refuses a create until want is
+// enabled on shard 1 and nothing was proposed.
+func wantIndexCreateRefused(t *testing.T, err error, creates []protocol.IndexCreateOptions, want feature.Feature) {
+	t.Helper()
+	var inactive *feature.NotActiveError
+	if !errors.As(err, &inactive) || inactive.Feature != want || inactive.ShardID != 1 {
+		t.Fatalf("CreateIndex = %v, want *feature.NotActiveError for %s on shard 1", err, want)
+	}
+	if len(creates) != 0 {
+		t.Fatalf("proposed creates %+v, want none", creates)
+	}
+}
+
 // A create writes the replicated index catalog only once every member of
-// the group does: on a gated host the create is proposed with Catalog set
-// exactly when index-catalog is active, and on a host that gates nothing (a
-// standalone node, the only replica) always.
+// the group does: on a gated host the create of a new name is refused until
+// index-catalog is active, and on a host that gates nothing (a standalone
+// node, the only replica) it is proposed with Catalog set at once.
 func TestIndexService_CreateIndex_CatalogFollowsTheGate(t *testing.T) {
 	for _, active := range []bool{false, true} {
 		host := newCatalogGatedHost(t, active)
-		svc := NewIndexService(host, 1)
-		if err := svc.CreateIndex(context.Background(), "idx", "f", IndexConfig{}); err != nil {
-			t.Fatalf("CreateIndex (gate %v): %v", active, err)
+		err := NewIndexService(host, 1).CreateIndex(context.Background(), "idx", "f", IndexConfig{})
+		want := featuregate.IndexCatalog
+		if active {
+			// This host never enables index-key-order.
+			want = featuregate.IndexKeyOrder
 		}
-		if len(host.creates) != 1 || host.creates[0].Catalog != active {
-			t.Fatalf("gate %v: proposed creates %+v, want one with Catalog=%v", active, host.creates, active)
-		}
+		wantIndexCreateRefused(t, err, host.creates, want)
 		if !slices.Contains(host.asked, featuregate.IndexCatalog) {
 			t.Fatalf("gate %v: asked %v, want %s", active, host.asked, featuregate.IndexCatalog)
 		}
@@ -103,18 +127,23 @@ func (h keyOrderGatedHost) FeatureEnabled(_ uint64, f feature.Feature) bool {
 }
 
 // A create builds a text index in value order only once every member of the
-// group does: on a gated host the create is proposed with KeyOrder set
-// exactly when index-key-order is active, and on a host that gates nothing
-// (a standalone node, the only replica) always.
+// group does: on a gated host the create of a new name is refused until
+// index-key-order is active, and is then proposed with KeyOrder and Catalog
+// set; on a host that gates nothing (a standalone node, the only replica) it
+// is so at once.
 func TestIndexService_CreateIndex_KeyOrderFollowsTheGate(t *testing.T) {
-	for _, active := range []bool{false, true} {
-		host := keyOrderGatedHost{newCatalogGatedHost(t, active)}
-		if err := NewIndexService(host, 1).CreateIndex(context.Background(), "idx", "f", IndexConfig{}); err != nil {
-			t.Fatalf("CreateIndex (gate %v): %v", active, err)
-		}
-		if len(host.creates) != 1 || host.creates[0].KeyOrder != active {
-			t.Fatalf("gate %v: proposed creates %+v, want one with KeyOrder=%v", active, host.creates, active)
-		}
+	gated := keyOrderGatedHost{newCatalogGatedHost(t, false)}
+	svc := NewIndexService(gated, 1)
+	err := svc.CreateIndex(context.Background(), "idx", "f", IndexConfig{})
+	wantIndexCreateRefused(t, err, gated.creates, featuregate.IndexKeyOrder)
+
+	// The same create, sent again once the feature is enabled, is proposed.
+	gated.active = true
+	if err := svc.CreateIndex(context.Background(), "idx", "f", IndexConfig{}); err != nil {
+		t.Fatalf("CreateIndex with the features enabled: %v", err)
+	}
+	if len(gated.creates) != 1 || !gated.creates[0].KeyOrder || !gated.creates[0].Catalog {
+		t.Fatalf("proposed creates %+v, want one with KeyOrder and Catalog", gated.creates)
 	}
 
 	var proposed []byte
@@ -127,6 +156,34 @@ func TestIndexService_CreateIndex_KeyOrderFollowsTheGate(t *testing.T) {
 	}
 	if _, _, opts, err := protocol.DecodeIndexCreateOpts(proposed[1:]); err != nil || !opts.KeyOrder {
 		t.Fatalf("ungated create = %+v (%v), want KeyOrder set", opts, err)
+	}
+}
+
+// Before the features are enabled, a text create naming an index the shard
+// already holds as text is answered without a proposal, and one on a shard
+// with no index subsystem is proposed, so that the missing subsystem, which no
+// feature supplies, is what the caller learns.
+func TestIndexService_CreateIndex_BeforeTheFeaturesAnswersKnownNames(t *testing.T) {
+	held := newCatalogGatedHost(t, false)
+	held.syncReadFn = func(context.Context, uint64, interface{}) (interface{}, error) {
+		return index.IndexDefinition{}, nil
+	}
+	if err := NewIndexService(held, 1).CreateIndex(context.Background(), "idx", "f", IndexConfig{}); err != nil {
+		t.Fatalf("CreateIndex of a held name: %v", err)
+	}
+	if len(held.creates) != 0 {
+		t.Fatalf("held name: proposed creates %+v, want none", held.creates)
+	}
+
+	bare := newCatalogGatedHost(t, false)
+	bare.syncReadFn = func(context.Context, uint64, interface{}) (interface{}, error) {
+		return nil, &statemachine.ServiceNotConfiguredError{Service: "index"}
+	}
+	if err := NewIndexService(bare, 1).CreateIndex(context.Background(), "idx", "f", IndexConfig{}); err != nil {
+		t.Fatalf("CreateIndex with no index subsystem: %v", err)
+	}
+	if len(bare.creates) != 1 {
+		t.Fatalf("no index subsystem: proposed creates %+v, want one", bare.creates)
 	}
 }
 
@@ -220,14 +277,10 @@ func TestIndexService_CreateIndex_KeyOrderUniqueFollowsTheGate(t *testing.T) {
 			t.Fatalf("gate %v: proposed creates %+v, want one with KeyOrderRecord and KeyOrderUnique=%v", active, host.creates, active)
 		}
 	}
-	// Without the revised form the flag is never proposed.
+	// Without the key-order form the flag is never proposed: nothing is.
 	host := keyOrderGatedHost{newCatalogGatedHost(t, false)}
-	if err := NewIndexService(host, 1).CreateIndex(context.Background(), "idx", "f", IndexConfig{Unique: true}); err != nil {
-		t.Fatalf("CreateIndex without key order: %v", err)
-	}
-	if len(host.creates) != 1 || host.creates[0].KeyOrderUnique || host.creates[0].KeyOrderRecord {
-		t.Fatalf("proposed creates %+v without index-key-order, want neither KeyOrderRecord nor KeyOrderUnique", host.creates)
-	}
+	err := NewIndexService(host, 1).CreateIndex(context.Background(), "idx", "f", IndexConfig{Unique: true})
+	wantIndexCreateRefused(t, err, host.creates, featuregate.IndexKeyOrder)
 
 	var proposed []byte
 	ungated := &mockHost{syncProposeFn: func(_ context.Context, _ uint64, cmd []byte) (sm.Result, error) {
@@ -697,6 +750,72 @@ func TestIndexService_MissingIndex_IsIndexNotFound(t *testing.T) {
 	}
 }
 
+// TestIndexService_Page_LimitRefusedBeforeRead pins that a limit outside
+// 1..MaxPageLimit is refused by type and costs no read.
+func TestIndexService_Page_LimitRefusedBeforeRead(t *testing.T) {
+	reads := 0
+	host := &mockHost{
+		syncReadFn: func(context.Context, uint64, interface{}) (interface{}, error) {
+			reads++
+			return &index.Page{}, nil
+		},
+	}
+	svc := NewIndexService(host, 1)
+	for _, limit := range []int{-1, 0, index.MaxPageLimit + 1} {
+		_, err := svc.Page(context.Background(), index.IndexPageRequest{IndexName: "idx", Limit: limit})
+		var le *index.PageLimitError
+		if !errors.As(err, &le) || le.Limit != limit || le.Max != index.MaxPageLimit {
+			t.Errorf("limit %d: err = %v (%T), want *index.PageLimitError", limit, err, err)
+		}
+	}
+	if reads != 0 {
+		t.Fatalf("a refused limit read the host %d times", reads)
+	}
+	for _, limit := range []int{1, index.MaxPageLimit} {
+		if _, err := svc.Page(context.Background(), index.IndexPageRequest{IndexName: "idx", Limit: limit}); err != nil {
+			t.Errorf("limit %d: %v", limit, err)
+		}
+	}
+	if reads != 2 {
+		t.Fatalf("two accepted limits read the host %d times, want 2", reads)
+	}
+}
+
+// TestIndexService_Page_ErrorsKeepTheirType pins that a caller finds each
+// page refusal, and a missing index, by type through the service.
+func TestIndexService_Page_ErrorsKeepTheirType(t *testing.T) {
+	page := func(result interface{}, readErr error) error {
+		svc := NewIndexService(&mockHost{
+			syncReadFn: func(context.Context, uint64, interface{}) (interface{}, error) { return result, readErr },
+		}, 1)
+		_, err := svc.Page(context.Background(), index.IndexPageRequest{IndexName: "idx", Limit: 1})
+		return err
+	}
+
+	var le *index.PageLimitError
+	if err := page(nil, &index.PageLimitError{Limit: 1, Max: 0}); !errors.As(err, &le) {
+		t.Errorf("limit: got %T: %v", err, err)
+	}
+	var pos *index.InvalidPagePositionError
+	if err := page(nil, &index.InvalidPagePositionError{IndexName: "idx"}); !errors.As(err, &pos) || pos.IndexName != "idx" {
+		t.Errorf("position: got %T: %v", err, err)
+	}
+	var uns *index.PageUnsupportedError
+	if err := page(nil, &index.PageUnsupportedError{IndexName: "idx", Reason: "why"}); !errors.As(err, &uns) || uns.Reason != "why" {
+		t.Errorf("unsupported: got %T: %v", err, err)
+	}
+	var inf *IndexNotFoundError
+	if err := page(nil, &index.NotFoundError{Name: "idx"}); !errors.As(err, &inf) || inf.Name != "idx" {
+		t.Errorf("missing index: got %T: %v", err, err)
+	}
+	var urt *unexpectedResultTypeError
+	for _, result := range []interface{}{nil, "page", (*index.Page)(nil)} {
+		if err := page(result, nil); !errors.As(err, &urt) {
+			t.Errorf("result %T: got %T: %v", result, err, err)
+		}
+	}
+}
+
 func TestIndexService_Scan_NotLeader(t *testing.T) {
 	host := &mockHost{
 		syncReadFn: func(_ context.Context, _ uint64, _ interface{}) (interface{}, error) {
@@ -871,5 +990,44 @@ func TestIndexService_CreateIndex_NameRangesFollowsTheGate(t *testing.T) {
 	}
 	if _, _, opts, err := protocol.DecodeIndexCreateOpts(proposed[1:]); err != nil || !opts.NameRanges {
 		t.Fatalf("ungated create = %+v (%v), want NameRanges set", opts, err)
+	}
+}
+
+// nameRangesRebuildGatedHost is a FeatureGatedHost that answers
+// index-name-ranges-rebuild as active or not, and every other feature as
+// active.
+type nameRangesRebuildGatedHost struct {
+	*catalogGatedHost
+}
+
+func (h nameRangesRebuildGatedHost) FeatureEnabled(_ uint64, f feature.Feature) bool {
+	return f != featuregate.IndexNameRangesRebuild || h.active
+}
+
+// A release that has index-name-ranges alone rebuilds an index sharing its
+// range (go-qrdb#2825), so on a gated host the create carries
+// NameRangesRebuild exactly when index-name-ranges-rebuild is active, and
+// NameRanges whether it is or not; on a host that gates nothing always both.
+func TestIndexService_CreateIndex_NameRangesRebuildFollowsTheGate(t *testing.T) {
+	for _, active := range []bool{false, true} {
+		host := nameRangesRebuildGatedHost{newCatalogGatedHost(t, active)}
+		if err := NewIndexService(host, 1).CreateIndex(context.Background(), "a:b", "f", IndexConfig{}); err != nil {
+			t.Fatalf("CreateIndex (gate %v): %v", active, err)
+		}
+		if len(host.creates) != 1 || host.creates[0].NameRangesRebuild != active || !host.creates[0].NameRanges {
+			t.Fatalf("gate %v: proposed creates %+v, want one with NameRanges and NameRangesRebuild=%v", active, host.creates, active)
+		}
+	}
+
+	var proposed []byte
+	ungated := &mockHost{syncProposeFn: func(_ context.Context, _ uint64, cmd []byte) (sm.Result, error) {
+		proposed = cmd
+		return sm.Result{Value: 1}, nil
+	}}
+	if err := NewIndexService(ungated, 1).CreateIndex(context.Background(), "a:b", "f", IndexConfig{}); err != nil {
+		t.Fatalf("CreateIndex on an ungated host: %v", err)
+	}
+	if _, _, opts, err := protocol.DecodeIndexCreateOpts(proposed[1:]); err != nil || !opts.NameRangesRebuild || !opts.NameRanges {
+		t.Fatalf("ungated create = %+v (%v), want NameRanges and NameRangesRebuild set", opts, err)
 	}
 }

@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package embedded
 
@@ -18,6 +17,7 @@ import (
 	"errors"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
+	"github.com/jeremyhahn/go-qrdb/pkg/backend"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -84,7 +84,8 @@ func (e *UnknownMethodError) Error() string {
 }
 
 // InvalidRequestError is returned when the request type does not match
-// the expected type for a given method.
+// the expected type for a given method. IndexPage also returns it for a
+// destination that cannot hold its page.
 type InvalidRequestError struct {
 	Method string
 }
@@ -103,6 +104,18 @@ type NilRequestError struct {
 // Error returns a human-readable description.
 func (e *NilRequestError) Error() string {
 	return "embedded: " + e.Method + " request must not be nil"
+}
+
+// standaloneRefusal returns the transport error for a cluster verb a
+// standalone node refused, also when a membership or snapshot error wraps the
+// refusal, and nil for any other error. Every network transport answers it as
+// unimplemented, which the SDK rebuilds into the same type.
+func standaloneRefusal(err error) error {
+	var refusal *backend.ClusterOperationError
+	if errors.As(err, &refusal) {
+		return &transport.CapabilityUnsupportedError{Message: err.Error()}
+	}
+	return nil
 }
 
 // translateError converts service-layer errors to transport-layer errors
@@ -153,6 +166,10 @@ func translateError(err error) error {
 	var cue *service.CapabilityUnsupportedError
 	if errors.As(err, &cue) {
 		return &transport.CapabilityUnsupportedError{Message: cue.Message}
+	}
+
+	if refusal := standaloneRefusal(err); refusal != nil {
+		return refusal
 	}
 
 	// An MVCC-only operation on a store that keeps no revision history is

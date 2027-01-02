@@ -1,17 +1,15 @@
-// Copyright 2026 Jeremy Hahn
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package main
 
@@ -24,6 +22,7 @@ import (
 
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/placement"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
@@ -83,6 +82,11 @@ func provisionDatabases(ctx context.Context, f *startFlags, dbs databaseProvisio
 			_, err := dbs.Provision(ctx, cfg)
 			return err
 		}); err != nil {
+			if heldElsewhere(cfg.Name, err) {
+				// Its owner serves it and applies its configuration when
+				// it provisions it: nothing is opened or updated here.
+				continue
+			}
 			return err
 		}
 		// The file declares the database's SQL settings: a database that
@@ -100,7 +104,13 @@ func provisionDatabases(ctx context.Context, f *startFlags, dbs databaseProvisio
 	if f.sqlDatabase == "" || (!f.enableMySQL && !f.enablePgSQL) {
 		return nil
 	}
-	_, err := dbs.GetOwned(f.sqlDatabase, tenantid.System)
+	// GetOwned reads the catalog record, a linearizable read of the system
+	// shard that the same settling window refuses as the writes above, so
+	// it retries the same way; NotFound and Dropping come back at once.
+	err := server.WhileSystemShardSettling(ctx, node, "look up SQL database "+f.sqlDatabase, func(context.Context) error {
+		_, err := dbs.GetOwned(f.sqlDatabase, tenantid.System)
+		return err
+	})
 	if err == nil {
 		return server.WhileSystemShardSettling(ctx, node, "update protocol of SQL database "+f.sqlDatabase, func(context.Context) error {
 			return dbs.UpdateProtocolForTenant(ctx, f.sqlDatabase, sqlDatabaseConfig(f).Protocol)
@@ -109,11 +119,20 @@ func provisionDatabases(ctx context.Context, f *startFlags, dbs databaseProvisio
 	var nfe *database.NotFoundError
 	var dde *database.DroppingError
 	switch {
+	case heldElsewhere(f.sqlDatabase, err):
+		return nil
 	case errors.As(err, &nfe):
-		return server.WhileSystemShardSettling(ctx, node, "provision SQL database "+f.sqlDatabase, func(context.Context) error {
+		// Another member can provision the database between the lookup
+		// and this create: an objstore default then makes it that
+		// member's, and its refusal here is no reason to fail boot.
+		err := server.WhileSystemShardSettling(ctx, node, "provision SQL database "+f.sqlDatabase, func(context.Context) error {
 			_, err := dbs.Provision(ctx, sqlDatabaseConfig(f))
 			return err
 		})
+		if err != nil && heldElsewhere(f.sqlDatabase, err) {
+			return nil
+		}
+		return err
 	case errors.As(err, &dde):
 		// The SQL database is fenced by a drop still in flight, most likely
 		// one a crash interrupted. Failing boot would leave the node
@@ -127,6 +146,20 @@ func provisionDatabases(ctx context.Context, f *startFlags, dbs databaseProvisio
 	default:
 		return err
 	}
+}
+
+// heldElsewhere reports whether err is the refusal of a configured database
+// another cluster member owns (*placement.NotAReplicaError): that database is
+// provisioned, on its owner, which serves it and reconciles its configuration
+// when it boots, so this node's boot goes on without it.
+func heldElsewhere(name string, err error) bool {
+	var remote *placement.NotAReplicaError
+	if !errors.As(err, &remote) {
+		return false
+	}
+	slog.Info("configured database is held by another member; its owner provisions it",
+		"database", name, "replicas", remote.Replicas)
+	return true
 }
 
 // configuredDatabases returns the database configurations the daemon's

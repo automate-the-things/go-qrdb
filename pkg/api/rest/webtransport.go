@@ -1,3 +1,16 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 package rest
 
 import (
@@ -304,6 +317,10 @@ func (w *webTransportServer) serveListener(ln http3.QUICListener) error {
 		go func() { _ = w.wt.ServeQUICConn(conn) }()
 	}
 }
+
+// webTransportStopCode is the code close ends each connection with: the
+// WebTransport server's own, not HTTP/3's H3_NO_ERROR.
+const webTransportStopCode quic.ApplicationErrorCode = 0
 
 // close closes the WebTransport server and its sessions.
 func (w *webTransportServer) close() error {

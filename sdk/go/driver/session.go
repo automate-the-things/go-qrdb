@@ -1,18 +1,17 @@
 //go:build qrdb_sql
 
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package driver
 
@@ -132,7 +131,10 @@ func ConnectionTenant(cfg *DSNConfig, opts ...EmbeddedOption) string {
 // Building a throwaway session per statement — as this driver previously did
 // via sql.NewEmptyContext — discards the transaction between statements, so
 // BEGIN can never have an effect, and leaks a cache entry per statement.
-func newEmbeddedSession(id *auth.Identity, database string) *provider.QRDBSession {
+//
+// vars are the variables of the engine the connection runs on, which refuses a
+// session built from any other engine's.
+func newEmbeddedSession(vars *gmssql.EngineVariables, id *auth.Identity, database string) *provider.QRDBSession {
 	// The SQL user is the account name privileges are granted to, not the
 	// Subject, which for a resolved account is its user id.
 	user := ""
@@ -140,10 +142,11 @@ func newEmbeddedSession(id *auth.Identity, database string) *provider.QRDBSessio
 		user = id.AccountName()
 	}
 
-	base := gmssql.NewBaseSessionWithClientServer(
+	base := gmssql.NewBaseSessionWithClientServerWithVariables(
 		embeddedClientAddr,
 		gmssql.Client{User: user, Address: embeddedClientAddr},
 		connCounter.Add(1),
+		vars,
 	)
 	base.SetCurrentDatabase(database)
 

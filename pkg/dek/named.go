@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package dek
 
@@ -272,19 +271,31 @@ func (k *Keyring) DisableKey(ctx context.Context, tenantID, keyName string) (*St
 
 // DestroyKey destroys the named key's material, enabled or disabled: every
 // version loses its wrapped key, provider ID and key reference, and the
-// record stays as a tombstone that keeps the name taken. Ciphertexts under
-// the key can never be decrypted again. Destroying a destroyed key succeeds.
+// record stays as a tombstone that keeps the name taken. The same write
+// removes every earlier revision of the record, so the store holds the wrapped
+// keys at no revision; snapshots and backups taken before still do. Destroying
+// a destroyed key removes the earlier revisions again and keeps the first
+// timestamp, so a destroy that failed is finished by repeating it.
+//
+// A store that cannot remove them refuses the destroy, and nothing is cleared:
+// *StoreError wrapping kvstore.ErrHistoryEraseUnsupported, or
+// *feature.NotActiveError until every member of the cluster can.
 func (k *Keyring) DestroyKey(ctx context.Context, tenantID, keyName string) (*Status, error) {
 	store, err := k.namedStore(ctx, "DestroyKey", tenantID, keyName)
 	if err != nil {
 		return nil, err
 	}
-	rec, err := k.updateAt(ctx, tenantID, store, keyName, func(rec *keyringRecord) (bool, error) {
+	erase := func(ctx context.Context, key string, expected, next []byte) (bool, error) {
+		return kvstore.SwapErasingHistory(ctx, store, key, expected, next)
+	}
+	rec, err := k.updateBy(ctx, tenantID, store, keyName, erase, func(rec *keyringRecord) (bool, error) {
 		switch {
 		case len(rec.Versions) == 0:
 			return false, &UnknownKeyError{TenantID: tenantID, KeyName: keyName}
 		case rec.DestroyedAt != nil:
-			return false, nil
+			// The record is written back as it is: earlier revisions a failed
+			// or an older destroy left are removed by the same step.
+			return true, nil
 		}
 		for i := range rec.Versions {
 			v := &rec.Versions[i]

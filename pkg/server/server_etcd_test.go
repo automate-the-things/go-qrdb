@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 //go:build qrdb_etcd
 
@@ -208,6 +207,26 @@ func TestStartEtcd_RefusedWithoutScope(t *testing.T) {
 			t.Fatalf("startEtcd in standalone mode = %v, want *service.CapabilityUnsupportedError naming %q", err, StandaloneModeHint)
 		}
 	})
+	// Every etcd put and delete is one transaction entry, so a database whose
+	// registry serves MVCC but no transactions gets no listener.
+	t.Run("no transaction service", func(t *testing.T) {
+		shared := newSharedMVCC()
+		reg := NewDatabaseServiceRegistry("default")
+		reg.Register("default", &DatabaseServices{Name: "default", KV: shared, MVCC: shared})
+		f := newEtcdScopeFixture(t, true, WithDatabaseServiceRegistry(reg))
+		etcdSrv, err := startEtcd(f.srv, "acme", "app", etcdListenCfg)
+		if err == nil {
+			stopEtcd(etcdSrv)
+			t.Fatal("startEtcd served a database without a transaction service")
+		}
+		var unsupported *service.CapabilityUnsupportedError
+		if !errors.As(err, &unsupported) || !strings.Contains(err.Error(), `transaction service of database "app"`) {
+			t.Fatalf("err = %v, want *service.CapabilityUnsupportedError naming the database's transaction service", err)
+		}
+		if got := f.srv.EtcdAddr("acme", "app"); got != "" {
+			t.Fatalf("EtcdAddr after the refusal = %q, want none", got)
+		}
+	})
 	t.Run("sealed database", func(t *testing.T) {
 		f := newEtcdScopeFixture(t, true)
 		db, _ := f.mgr.Get("app")
@@ -233,15 +252,20 @@ func TestStopEtcd_Active(t *testing.T) {
 // disabling stops it, so no listener holding this fixture's certificate
 // answers on its address any more.
 func TestApplyEtcdConfig_EnableReplaceDisable(t *testing.T) {
-	f := newEtcdScopeFixture(t, true)
+	// UpdateEtcd refuses to enable etcd on the fixture's memory database.
+	mgr := newEtcdPathManager(t)
+	if _, err := mgr.CreateForTenant(etcdPathCtx(), raftDB(nil)); err != nil {
+		t.Fatalf("CreateForTenant: %v", err)
+	}
+	f := newEtcdScopeFixture(t, true, WithDatabaseManager(mgr))
 	t.Cleanup(func() { f.srv.StopEtcd("acme", "app") })
 	// apply records cfg on the database and its catalog record, as the
 	// manager does before it notifies, and notifies: applyEtcdConfig applies
 	// the setting the database holds. The fixture's server is not started,
 	// so no observer is registered and the update notifies nothing itself.
 	apply := func(cfg *database.EtcdConfig) error {
-		if err := f.mgr.UpdateProtocol("app", database.ProtocolConfig{Etcd: cfg}); err != nil {
-			t.Fatalf("UpdateProtocol: %v", err)
+		if err := mgr.UpdateEtcdForTenant(etcdPathCtx(), "app", cfg); err != nil {
+			t.Fatalf("UpdateEtcdForTenant: %v", err)
 		}
 		return f.srv.applyEtcdConfig("acme", "app", cfg)
 	}

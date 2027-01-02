@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // This file proves the fix for the admission bug end to end, across package
 // boundaries: a node CSR-joins through clusterenroll.HandleJoinRequest with
@@ -24,8 +23,6 @@ package clusterenroll_test
 
 import (
 	"context"
-	"crypto/aes"
-	"crypto/cipher"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -33,7 +30,6 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/url"
 	"slices"
 	"testing"
@@ -50,50 +46,10 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/joinadvertise"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
-
-// testBarrier is a minimal real-AES seal.EncryptionBarrier, standing in for
-// "the replicated store, already unsealed" every admitted member reads the
-// cluster CA (Key A) through.
-type testBarrier struct{ key []byte }
-
-func newTestBarrier(t *testing.T) *testBarrier {
-	t.Helper()
-	key := make([]byte, 32)
-	if _, err := io.ReadFull(rand.Reader, key); err != nil {
-		t.Fatalf("generate barrier key: %v", err)
-	}
-	return &testBarrier{key: key}
-}
-
-func (b *testBarrier) Encrypt(plaintext []byte) ([]byte, error) {
-	block, err := aes.NewCipher(b.key)
-	if err != nil {
-		return nil, err
-	}
-	gcm, err := cipher.NewGCMWithRandomNonce(block)
-	if err != nil {
-		return nil, err
-	}
-	// #nosec G407 -- NewGCMWithRandomNonce samples its own nonce; nil is required here.
-	return gcm.Seal(nil, nil, plaintext, nil), nil
-}
-
-func (b *testBarrier) Decrypt(ciphertext []byte) ([]byte, error) {
-	block, err := aes.NewCipher(b.key)
-	if err != nil {
-		return nil, err
-	}
-	gcm, err := cipher.NewGCMWithRandomNonce(block)
-	if err != nil {
-		return nil, err
-	}
-	return gcm.Open(nil, nil, ciphertext, nil)
-}
-
-func (b *testBarrier) IsSealed() bool { return false }
 
 // mvccAdvertisementStore implements cluster.MembershipStore by reading the
 // SAME raw MVCC-protocol keyspace joinadvertise.Advertiser writes to --
@@ -209,7 +165,7 @@ func TestAdmission_JoinerIsAdmittedWhileAFeatureGateIsActive(t *testing.T) {
 	// --- The joiner CSR-joins through the signing member's HandleJoinRequest,
 	// with joinadvertise.Advertiser wired exactly as pkg/server/lifecycle and
 	// pkg/server wire it in production. ---
-	provider := clusterca.NewProvider(kvstoretest.NewGuardedMemoryStore(), newTestBarrier(t))
+	provider := clusterca.NewProvider(kvstoretest.NewGuardedMemoryStore(), sealtest.NewAEADBarrier(t))
 	if err := provider.Initialize(ctx); err != nil {
 		t.Fatalf("Initialize cluster CA: %v", err)
 	}

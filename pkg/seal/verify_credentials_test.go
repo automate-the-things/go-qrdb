@@ -1,3 +1,16 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 package seal
 
 import (
@@ -25,6 +38,7 @@ func newVerifyBarrier(t *testing.T, backend StorageBackend, pass string) *Storag
 }
 
 func TestStorageBarrier_VerifyCredentials(t *testing.T) {
+	parallelUnderFIPS(t)
 	const pass = "verify-credentials-pass"
 	errBackend := errors.New("backend read failed")
 
@@ -149,6 +163,7 @@ func (s *unsealFaultStrategy) UnsealRootKey(ctx context.Context, sealed *SealedR
 }
 
 func TestStorageBarrier_VerifyCredentials_UnsealFailureIsNotMismatch(t *testing.T) {
+	parallelUnderFIPS(t)
 	const pass = "verify-unseal-pass"
 	errEnclave := errors.New("enclave: open sealed buffer failed")
 	ctx := context.Background()
@@ -217,6 +232,7 @@ func TestStorageBarrier_VerifyCredentials_UnsealFailureIsNotMismatch(t *testing.
 // it with go-quicraft's ErrEmptyCredentials, which VerifyCredentials reports
 // as a mismatch, not as a failure to run the unseal.
 func TestStorageBarrier_VerifyCredentials_EmptyCredentialIsMismatch(t *testing.T) {
+	parallelUnderFIPS(t)
 	b := newVerifyBarrier(t, newFailingBackend(), "verify-credentials-pass")
 	err := b.VerifyCredentials(context.Background(), Credentials{})
 	if !errors.Is(err, ErrCredentialMismatch) || errors.Is(err, ErrUnsealFailed) {
@@ -225,6 +241,7 @@ func TestStorageBarrier_VerifyCredentials_EmptyCredentialIsMismatch(t *testing.T
 }
 
 func TestStorageBarrier_CeremonyDistributor(t *testing.T) {
+	parallelUnderFIPS(t)
 	b := newVerifyBarrier(t, NewMemoryBackend(), "distributor-pass")
 	if got := b.CeremonyDistributor(); got != nil {
 		t.Fatalf("CeremonyDistributor before Set = %v, want nil", got)
@@ -237,6 +254,7 @@ func TestStorageBarrier_CeremonyDistributor(t *testing.T) {
 }
 
 func TestTenantBarrier_CompareAndDelete(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	tb := newInitializedTenantBarrier(t, "cad", NewMemoryBackend())
 	kv, err := NewTenantBarrierKVStore(tb)
@@ -282,6 +300,7 @@ func TestTenantBarrier_CompareAndDelete(t *testing.T) {
 }
 
 func TestStorageBarrier_LoadMigrationJournal_Faults(t *testing.T) {
+	parallelUnderFIPS(t)
 	errBackend := errors.New("journal read failed")
 	var syntaxErr *json.SyntaxError
 

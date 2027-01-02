@@ -1,17 +1,15 @@
-// Copyright 2026 Jeremy Hahn
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 //go:build integration
 
@@ -460,11 +458,11 @@ func TestEnableEncryption_TenantScope_OnlineRecycleNoServerRestart(t *testing.T)
 	// Role + user so the tenant cert is authorized to create a database, do
 	// KV I/O, and read its own barrier status. Created AFTER the barrier
 	// init: the records land in the tenant's own encrypted IAM store. The
-	// system tenant can no longer provision records inside another
-	// tenant's IAM at all (owner ruling, 2026-10-01), so this
-	// authenticates as the tenant's own onboarded admin; its built-in Admin role lets it seat a second account with
+	// system tenant cannot provision records inside another tenant's IAM at
+	// all, so this authenticates as the tenant's own onboarded admin; its
+	// built-in Admin role lets it seat a second account with
 	// Admin and Operator (seatTenantProvisioner), which creates the role
-	// from what it holds (the grant rule, go-qrdb#1278).
+	// from what it holds (the grant rule).
 	onboardedAdminClient = seatTenantProvisioner(t, ca, adminPort, tenantID, onboardedAdminClient, false)
 	roleBody, roleStatus := iraftAPIPost(t, onboardedAdminClient,
 		fmt.Sprintf("https://127.0.0.1:%d/roles", adminPort),
@@ -517,7 +515,7 @@ func TestEnableEncryption_TenantScope_OnlineRecycleNoServerRestart(t *testing.T)
 
 	// Trigger the per-tenant online migration to a passphrase barrier. A
 	// tenant's barrier is migrated under tenant_barrier:enable_encryption
-	// for THAT tenant (go-qrdb#791): the system root, outside the tenant, is
+	// for THAT tenant: the system root, outside the tenant, is
 	// refused, and the tenant's own identity holding the permission migrates.
 	const tenantPass = "tenant-acme-passphrase"
 	if b, s := iraftAPIPost(t, sysClient,

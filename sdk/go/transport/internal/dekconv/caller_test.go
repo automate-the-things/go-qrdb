@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package dekconv
 
@@ -26,7 +25,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
-// dekClient is a QRDBServiceClient that answers the five tenant-DEK RPCs the
+// dekClient is a QRDBServiceClient that answers the tenant-DEK RPCs the
 // way the server's gRPC handler does: it records the request it was sent and
 // returns either the canned response or the canned error. Any other RPC
 // panics through the nil embedded interface, so a Caller that reached for
@@ -42,6 +41,10 @@ type dekClient struct {
 	encryptReq *pb.TenantDEKEncryptRequest
 	decryptReq *pb.TenantDEKDecryptRequest
 	rewrapReq  *pb.TenantDEKRewrapRequest
+	createReq  *pb.TenantDEKKeyRequest
+	listReq    *pb.TenantDEKRequest
+	disableReq *pb.TenantDEKKeyRequest
+	destroyReq *pb.TenantDEKKeyRequest
 
 	statusResp *pb.TenantDEKStatusResponse
 }
@@ -94,6 +97,38 @@ func (c *dekClient) TenantDEKRewrap(_ context.Context, in *pb.TenantDEKRewrapReq
 		return nil, c.err
 	}
 	return &pb.TenantDEKRewrapResponse{Ciphertext: in.GetCiphertext(), FromVersion: 3, ToVersion: 4}, nil
+}
+
+func (c *dekClient) TenantDEKCreateKey(_ context.Context, in *pb.TenantDEKKeyRequest, _ ...grpc.CallOption) (*pb.TenantDEKKey, error) {
+	c.createReq = in
+	if c.err != nil {
+		return nil, c.err
+	}
+	return &pb.TenantDEKKey{TenantId: in.GetTenantId(), Name: in.GetKeyName(), CurrentVersion: 1}, nil
+}
+
+func (c *dekClient) TenantDEKListKeys(_ context.Context, in *pb.TenantDEKRequest, _ ...grpc.CallOption) (*pb.TenantDEKListKeysResponse, error) {
+	c.listReq = in
+	if c.err != nil {
+		return nil, c.err
+	}
+	return &pb.TenantDEKListKeysResponse{Keys: []*pb.TenantDEKKey{{Name: "billing"}, {Name: "payments"}}}, nil
+}
+
+func (c *dekClient) TenantDEKDisableKey(_ context.Context, in *pb.TenantDEKKeyRequest, _ ...grpc.CallOption) (*pb.TenantDEKStatusResponse, error) {
+	c.disableReq = in
+	if c.err != nil {
+		return nil, c.err
+	}
+	return &pb.TenantDEKStatusResponse{KeyName: in.GetKeyName(), DisabledAtUnix: 300}, nil
+}
+
+func (c *dekClient) TenantDEKDestroyKey(_ context.Context, in *pb.TenantDEKKeyRequest, _ ...grpc.CallOption) (*pb.TenantDEKStatusResponse, error) {
+	c.destroyReq = in
+	if c.err != nil {
+		return nil, c.err
+	}
+	return &pb.TenantDEKStatusResponse{KeyName: in.GetKeyName(), DestroyedAtUnix: 400}, nil
 }
 
 // mappedError is what the test's MapError wraps a client error in, so a test
@@ -204,6 +239,22 @@ func TestCallerMapsClientErrorsWithMethodName(t *testing.T) {
 			_, err := caller.Rewrap(ctx, &transport.TenantDEKRewrapRequest{TenantID: "a"})
 			return err
 		},
+		"TenantDEKCreateKey": func() error {
+			_, err := caller.CreateKey(ctx, &transport.TenantDEKKeyRequest{TenantID: "a"})
+			return err
+		},
+		"TenantDEKListKeys": func() error {
+			_, err := caller.ListKeys(ctx, &transport.TenantDEKRequest{TenantID: "a"})
+			return err
+		},
+		"TenantDEKDisableKey": func() error {
+			_, err := caller.DisableKey(ctx, &transport.TenantDEKKeyRequest{TenantID: "a"})
+			return err
+		},
+		"TenantDEKDestroyKey": func() error {
+			_, err := caller.DestroyKey(ctx, &transport.TenantDEKKeyRequest{TenantID: "a"})
+			return err
+		},
 	}
 	for method, call := range calls {
 		err := call()
@@ -234,6 +285,22 @@ func TestCallerRefusesNilRequestsWithoutCalling(t *testing.T) {
 			return err
 		},
 		"TenantDEKRewrap": func() error { _, err := caller.Rewrap(ctx, nil); return err },
+		"TenantDEKCreateKey": func() error {
+			_, err := caller.CreateKey(ctx, nil)
+			return err
+		},
+		"TenantDEKListKeys": func() error {
+			_, err := caller.ListKeys(ctx, nil)
+			return err
+		},
+		"TenantDEKDisableKey": func() error {
+			_, err := caller.DisableKey(ctx, nil)
+			return err
+		},
+		"TenantDEKDestroyKey": func() error {
+			_, err := caller.DestroyKey(ctx, nil)
+			return err
+		},
 	}
 	for method, call := range calls {
 		err := call()
@@ -243,7 +310,8 @@ func TestCallerRefusesNilRequestsWithoutCalling(t *testing.T) {
 			t.Fatalf("%s: err = %v", method, err)
 		}
 	}
-	if c.statusReq != nil || c.rotateReq != nil || c.retireReq != nil || c.encryptReq != nil || c.decryptReq != nil || c.rewrapReq != nil {
+	if c.statusReq != nil || c.rotateReq != nil || c.retireReq != nil || c.encryptReq != nil || c.decryptReq != nil || c.rewrapReq != nil ||
+		c.createReq != nil || c.listReq != nil || c.disableReq != nil || c.destroyReq != nil {
 		t.Fatal("a nil request reached the client")
 	}
 }
