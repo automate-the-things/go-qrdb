@@ -17,7 +17,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/cipher"
-	"crypto/hkdf"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -28,26 +27,68 @@ import (
 	"log/slog"
 	"strconv"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/crypto/algparams"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 )
 
-// UnsealKeyCheckSize is the length of an unseal key's check value.
-const UnsealKeyCheckSize = 32
+const (
+	// unsealKeyDigestSize is the length of the digest that ends an unseal
+	// key's check value.
+	unsealKeyDigestSize = 32
 
-// unsealKeyCheckInfo binds the check value's HKDF derivation to its purpose,
-// so no other key derived from the unseal key can equal it.
-const unsealKeyCheckInfo = "qrdb/seal/unseal-key-check/v1"
+	// UnsealKeyCheckSize is the length of the check value UnsealKeyCheck
+	// returns: the algorithm header naming HKDF-SHA-256 (22), then the digest.
+	UnsealKeyCheckSize = 22 + unsealKeyDigestSize
 
-// UnsealKeyCheck returns the check value of a Shamir unseal key: HKDF-SHA256
-// of the key under a fixed purpose label. The key is 256 bits of fresh
-// randomness, so the check value can be replicated and signed without
-// helping anyone guess the key; a node that holds no key yet compares the key
-// its first quorum reconstructs against it (ArmShamir).
+	// unsealKeyCheckInfo binds the digest's derivation to its purpose, so no
+	// other key derived from the unseal key can equal it. The header's bytes
+	// follow it in the derivation's info.
+	unsealKeyCheckInfo = "qrdb/seal/unseal-key-check/v2"
+)
+
+// UnsealKeyCheck returns the check value of a Shamir unseal key: an algorithm
+// header, then the digest HKDF-SHA-256 derives from the key under a fixed
+// purpose label and that header. The key is 256 bits of fresh randomness, so
+// the check value can be replicated and signed without helping anyone guess
+// the key; a node that holds no key yet compares the key its first quorum
+// reconstructs against it (ArmShamir).
 func UnsealKeyCheck(unsealKey []byte) ([]byte, error) {
+	return unsealKeyCheck(algparams.Header{KDF: algparams.HKDFSHA256, KDFOutputLength: unsealKeyDigestSize}, unsealKey)
+}
+
+// unsealKeyCheck returns the check value of unsealKey under h.
+func unsealKeyCheck(h algparams.Header, unsealKey []byte) ([]byte, error) {
 	if len(unsealKey) != unsealKeySize {
 		return nil, &InvalidUnsealKeyError{Length: len(unsealKey)}
 	}
-	return hkdf.Key(sha256.New, unsealKey, nil, unsealKeyCheckInfo, UnsealKeyCheckSize)
+	header, err := h.MarshalBinary()
+	if err != nil {
+		return nil, err
+	}
+	digest, err := h.DeriveKey(unsealKey, nil, unsealKeyCheckInfo+string(header))
+	if err != nil {
+		return nil, err
+	}
+	return append(header, digest...), nil
+}
+
+// parseUnsealKeyCheck returns the header check starts with, once check is
+// known to be that header and a whole digest. A shorter digest is refused: it
+// would let a wrong key pass more easily.
+func parseUnsealKeyCheck(check []byte) (algparams.Header, error) {
+	h, digest, err := algparams.Parse(check)
+	if err != nil {
+		return algparams.Header{}, err
+	}
+	if h.AEAD != "" || h.MAC != "" || h.KDFOutputLength != unsealKeyDigestSize {
+		return algparams.Header{}, &algparams.MalformedHeaderError{
+			Reason: "an unseal key check names one KDF that derives " + strconv.Itoa(unsealKeyDigestSize) + " bytes, and nothing else",
+		}
+	}
+	if len(digest) != unsealKeyDigestSize {
+		return algparams.Header{}, &InvalidUnsealKeyCheckError{Length: len(check)}
+	}
+	return h, nil
 }
 
 // InvalidUnsealKeyError is returned when an unseal key is not 256 bits.
@@ -59,14 +100,16 @@ func (e *InvalidUnsealKeyError) Error() string {
 	return "qrdb/seal: an unseal key is " + strconv.Itoa(unsealKeySize) + " bytes, got " + strconv.Itoa(e.Length)
 }
 
-// InvalidUnsealKeyCheckError is returned by ArmShamir when the check value is
-// not UnsealKeyCheckSize bytes.
+// InvalidUnsealKeyCheckError is returned by ArmShamir when the check value
+// does not hold one whole digest after its algorithm header. Length is that of
+// the whole check value.
 type InvalidUnsealKeyCheckError struct {
 	Length int
 }
 
 func (e *InvalidUnsealKeyCheckError) Error() string {
-	return "qrdb/seal: an unseal key check is " + strconv.Itoa(UnsealKeyCheckSize) + " bytes, got " + strconv.Itoa(e.Length)
+	return "qrdb/seal: an unseal key check is an algorithm header and a digest of " + strconv.Itoa(unsealKeyDigestSize) +
+		" bytes, got " + strconv.Itoa(e.Length) + " bytes in all"
 }
 
 // UnsealKeyCheckMismatchError is returned when a quorum on an armed node
@@ -260,7 +303,10 @@ func (b *StorageBarrier) ShamirPrepared() bool {
 // ArmShamir prepares a Shamir barrier that holds no key yet to take its first
 // key from its holders' first unseal quorum. roster is the encoded roster the
 // first node split the unseal key to, and check that key's UnsealKeyCheck,
-// both from the owner's signed init statement.
+// both from the owner's signed init statement. A check value without an
+// algorithm header is refused with *algparams.MissingHeaderError, and one whose
+// header names an algorithm this build does not have or allow with
+// *algparams.UnsupportedAlgorithmError.
 //
 // At the quorum the node reconstructs the unseal key and compares its check
 // value with check. On a match it generates its OWN root key, wraps it under
@@ -275,8 +321,8 @@ func (b *StorageBarrier) ArmShamir(ctx context.Context, roster, check []byte) er
 	if b.ShamirStrategy() == nil {
 		return ErrShamirNotConfigured
 	}
-	if len(check) != UnsealKeyCheckSize {
-		return &InvalidUnsealKeyCheckError{Length: len(check)}
+	if _, err := parseUnsealKeyCheck(check); err != nil {
+		return err
 	}
 	decoded, digest, err := decodeRoster(roster)
 	if err != nil {
@@ -394,7 +440,11 @@ func (b *StorageBarrier) armingFor(round *quorumRound) *shamirArming {
 // says: until then a quorum answers ErrRestartRequired, and the arming is
 // rebuilt from the statement after the restart.
 func (b *StorageBarrier) keyFromArming(ctx context.Context, a *shamirArming, unsealKey []byte) error {
-	check, err := UnsealKeyCheck(unsealKey)
+	header, err := parseUnsealKeyCheck(a.check)
+	if err != nil {
+		return err
+	}
+	check, err := unsealKeyCheck(header, unsealKey)
 	if err != nil {
 		return err
 	}
