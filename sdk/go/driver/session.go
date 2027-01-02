@@ -131,7 +131,10 @@ func ConnectionTenant(cfg *DSNConfig, opts ...EmbeddedOption) string {
 // Building a throwaway session per statement — as this driver previously did
 // via sql.NewEmptyContext — discards the transaction between statements, so
 // BEGIN can never have an effect, and leaks a cache entry per statement.
-func newEmbeddedSession(id *auth.Identity, database string) *provider.QRDBSession {
+//
+// vars are the variables of the engine the connection runs on, which refuses a
+// session built from any other engine's.
+func newEmbeddedSession(vars *gmssql.EngineVariables, id *auth.Identity, database string) *provider.QRDBSession {
 	// The SQL user is the account name privileges are granted to, not the
 	// Subject, which for a resolved account is its user id.
 	user := ""
@@ -139,10 +142,11 @@ func newEmbeddedSession(id *auth.Identity, database string) *provider.QRDBSessio
 		user = id.AccountName()
 	}
 
-	base := gmssql.NewBaseSessionWithClientServer(
+	base := gmssql.NewBaseSessionWithClientServerWithVariables(
 		embeddedClientAddr,
 		gmssql.Client{User: user, Address: embeddedClientAddr},
 		connCounter.Add(1),
+		vars,
 	)
 	base.SetCurrentDatabase(database)
 

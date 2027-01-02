@@ -1291,6 +1291,7 @@ func (t *Transport) buildTLSConfig() (*tls.Config, error) {
 		CAFile:     t.config.TLSCAFile,
 		CertFile:   t.config.TLSCertFile,
 		KeyFile:    t.config.TLSKeyFile,
+		ServerName: t.config.TLSServerName,
 		NextProtos: wire.Protocols(),
 	})
 }

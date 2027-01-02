@@ -74,6 +74,7 @@ func TestSupported_ExistingNamesInEveryBuild(t *testing.T) {
 	for _, f := range []feature.Feature{
 		VectorEngine, VectorManhattan, TimeSeriesRetention, VerifiableLog, VerifiableLogKeys,
 		VerifiableLogAudit, VerifiableLogAuditOnce, VerifiableLogDrop, VerifiableLogSealed,
+		VerifiableLogCosignatures,
 	} {
 		if !slices.Contains(Supported(), f) {
 			t.Errorf("this build does not support %s", f)
