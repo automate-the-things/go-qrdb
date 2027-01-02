@@ -46,4 +46,10 @@ var (
 	// the fetch, and the returned func once the ciphertext is decrypted. For
 	// any other type of barrier it does nothing.
 	BeginRead func(barrier any) (end func())
+
+	// SetHomeServices makes source the standalone tenant-home services of a
+	// *seal.BarrierRegistry, and HomeServices returns it, nil when none is
+	// set.
+	SetHomeServices func(registry, source any)
+	HomeServices    func(registry any) any
 )
