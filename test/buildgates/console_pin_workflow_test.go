@@ -118,8 +118,8 @@ func consolePinProblems(src string) []string {
 	need(wf.Env["BRANCH"] == consolePinBranch, "the env does not set BRANCH: "+consolePinBranch)
 
 	job, ok := wf.Jobs["pin"]
-	if !ok || len(wf.Jobs) != 1 {
-		return append(p, "does not have the one job pin")
+	if !ok || len(wf.Jobs) != 1 || len(job.Steps) == 0 {
+		return append(p, "does not have the one job pin, with steps")
 	}
 	need(job.If == "${{ github.ref == 'refs/heads/main' }}", "the job does not run on main only")
 	need(job.Permissions == nil, "the job sets permissions of its own")
@@ -147,6 +147,11 @@ func consolePinProblems(src string) []string {
 			fmt.Sprintf("step %q has the token beside a fetched tool", s.Name))
 	}
 	need(bumps == 1, "does not run stage-console.sh once")
+	// A pull request opened with the run's own token starts no CI, so the last step starts it.
+	last := job.Steps[len(job.Steps)-1]
+	need(last.Name == consolePinCIStep && last.If == "${{ steps.pr.outputs.number != '' }}" && last.Env["GH_TOKEN"] != "" &&
+		last.Run == `gh api "repos/$REPO/actions/workflows/ci.yml/dispatches" -f ref="$BRANCH"` &&
+		strings.Contains(src, `echo "number=$PR" >> "$GITHUB_OUTPUT"`), "does not start CI on the branch of its pull request")
 	need(job.Env["GH_TOKEN"] == "" && wf.Env["GH_TOKEN"] == "", "every step has the token")
 
 	for _, tool := range []string{"oras.land/oras/cmd/oras@$ORAS_VERSION", "github.com/sigstore/cosign/v3/cmd/cosign@$COSIGN_VERSION"} {
@@ -357,6 +362,10 @@ func TestConsolePinWorkflow_CanFail(t *testing.T) {
 		"an unsigned commit":    {"gh api graphql --input -", `gh api "repos/$REPO/git/commits" --input -`, "does not sign"},
 		"a second PR":           {"          version=${VERSION#v}\n          payload=", "          gh api \"repos/$REPO/pulls\" --input - </dev/null\n          version=${VERSION#v}\n          payload=", "in one place"},
 		"stale text":            {`gh api -X PATCH "repos/$REPO/pulls/$PR" --input -`, "cat", "text of another version"},
+		"no CI":                 {"ci.yml/dispatches", "nightly.yml/dispatches", "does not start CI"},
+		"CI on main":            {`-f ref="$BRANCH"`, "-f ref=main", "does not start CI"},
+		"CI never reached":      {`echo "number=$PR" >> "$GITHUB_OUTPUT"`, "true", "does not start CI"},
+		"no step":               {"    steps:\n", "    steps: []\n    ignored:\n", "does not have the one job pin"},
 		"the row is closed":     {"'Refs #3210.'", "'Closes #3210.'", "closes an issue"},
 		"a stranded branch":     {`echo "BUMP_BRANCH_CREATED=1" >> "$GITHUB_ENV"`, "true", "GITHUB_ENV"},
 		"an unmerged tip drops": {`[ "$merged_head" != "$tip" ] && `, "", "refuses unless"},
