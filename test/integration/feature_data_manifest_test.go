@@ -30,6 +30,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal/encfs"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness"
 )
 
@@ -42,8 +43,8 @@ const manifestLeanTag = "qrdb_ts"
 const manifestLeanTags = "codec_json raft qrdb_vector qrdb_vlog qrdb_sql qrdb_mysql qrdb_pgsql"
 
 // releasedLeanModuleDir is the module that pins the release whose lean qrdbd
-// starts the data directory TestDataManifest_LeanDirectoryUpgrades upgrades.
-// Its go.mod names the release and says why it is that one.
+// starts the data directory TestDataManifest_ReleasedLeanDirectoryRefused
+// opens with this tree's lean build. Its go.mod names the release and says why it is that one.
 const releasedLeanModuleDir = "testdata/released-lean"
 
 // buildReleasedLeanBinary builds the qrdbd of the release
@@ -201,6 +202,15 @@ func ledgerDataFeatures(t *testing.T, dataDir string) []feature.Feature {
 // what it logged.
 func requireLeanBuildRefused(t *testing.T, lean string, args []string) string {
 	t.Helper()
+	return requireStartRefused(t, lean, args,
+		"has activated feature "+string(featuregate.TimeSeriesData)+", which this binary was built without",
+		"built with the tag "+manifestLeanTag)
+}
+
+// requireStartRefused runs the lean daemon with args, requires it to exit
+// non-zero with every one of reasons in its output, and returns what it logged.
+func requireStartRefused(t *testing.T, lean string, args []string, reasons ...string) string {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, lean, args...)
@@ -213,10 +223,7 @@ func requireLeanBuildRefused(t *testing.T, lean string, args []string) string {
 	if !errors.As(err, &exitErr) {
 		t.Fatalf("lean build: err = %v, want a non-zero exit; output tail:\n%s", err, standaloneBackTail(out))
 	}
-	for _, want := range []string{
-		"has activated feature " + string(featuregate.TimeSeriesData) + ", which this binary was built without",
-		"built with the tag " + manifestLeanTag,
-	} {
+	for _, want := range reasons {
 		if !strings.Contains(string(out), want) {
 			t.Fatalf("lean build exited %d without %q; output tail:\n%s", exitErr.ExitCode(), want, standaloneBackTail(out))
 		}
@@ -317,5 +324,26 @@ func TestDataManifest_LeanDirectoryUpgrades(t *testing.T) {
 	n.startOn(t, next)
 	if out := n.run(t, "kv", "get", "manifest-key"); !strings.Contains(out, "kept") {
 		t.Fatalf("kv get on the next release's lean build = %q, want the value written before the upgrade", out)
+	}
+}
+
+// TestDataManifest_ReleasedLeanDirectoryRefused proves this tree's lean build
+// refuses, with encfs.ErrUnsupportedVersion, a data directory the published
+// release releasedLeanModuleDir pins started and wrote, whose encrypted files
+// carry an earlier header version, and that the refused start leaves the
+// directory as that release can still start on it and read its value.
+func TestDataManifest_ReleasedLeanDirectoryRefused(t *testing.T) {
+	released := buildReleasedLeanBinary(t)
+	lean := buildManifestBinary(t, "qrdbd-manifest-lean", upgradeReleaseN, true)
+
+	n := startManifestNode(t, released)
+	n.run(t, "kv", "put", "manifest-key", "kept")
+	stopNode(t, n.proc, 10*time.Second)
+
+	requireStartRefused(t, lean, n.startArgs, encfs.ErrUnsupportedVersion.Error())
+
+	n.startOn(t, released)
+	if out := n.run(t, "kv", "get", "manifest-key"); !strings.Contains(out, "kept") {
+		t.Fatalf("kv get on the published release after the refused start = %q, want the value it wrote", out)
 	}
 }
