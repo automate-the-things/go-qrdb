@@ -65,7 +65,7 @@ func (c Config) ConnectTimeout() time.Duration // half of ForwardTimeout
 // Reconnect makes attempt again, on a gRPC channel's backoff (100ms base,
 // x1.6, 20% jitter, 2s cap), until one reaches the target, ctx ends or budget
 // passes. An attempt reports false only when nothing of the request left
-// this node. Every transport reaches a target through it.
+// this node. REST and MCP reach a target through it.
 func Reconnect(ctx context.Context, budget time.Duration, attempt func() bool) bool
 const ReconnectBaseDelay, ReconnectMultiplier, ReconnectJitter, ReconnectMaxDelay = 100 * time.Millisecond, 1.6, 0.2, 2 * time.Second
 
