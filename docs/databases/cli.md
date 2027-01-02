@@ -168,6 +168,8 @@ barrier would not wrap is refused as at create.
 
 With neither flag the call asks for a disabled barrier.
 
+One of the two is required; a call with neither is refused.
+
 ## Configuration verbs
 
 ### `qrdb database update-protocol <name>`
@@ -230,11 +232,14 @@ Needs a `qrdb_etcd` build.
 
 ```bash
 qrdb database update-etcd k8s --enabled --listen-addr :2379
+qrdb database update-etcd k8s --disabled
 ```
 
-Replaces the whole etcd setting: with neither `--enabled` nor `--disabled` etcd
-is turned off, and advertised URLs left out are cleared. `--enabled` needs
-`--listen-addr`.
+One of `--enabled` and `--disabled` is required; a call with neither is
+refused. The call replaces the whole etcd setting. `--enabled` without
+`--listen-addr` is refused by the server and the stored setting stays;
+`--disabled` without an address clears the stored address and URLs, so name
+them again when you enable etcd.
 
 Sets the etcd setting alone; the MySQL and PostgreSQL settings stay as they
 were. Change those with

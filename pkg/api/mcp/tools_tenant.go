@@ -803,6 +803,9 @@ func toolTenantSetEnrollment() mcp.Tool {
 		mcp.WithBoolean("ek_required",
 			mcp.Description("Whether device enrollment and endorsement need a TPM endorsement key (EK)."),
 		),
+		mcp.WithBoolean("endorsement_enabled",
+			mcp.Description("Whether a device may be enrolled by an administrator's endorsement."),
+		),
 	)
 }
 
@@ -822,16 +825,26 @@ func handleTenantSetEnrollment(svc *enrollpolicy.Service, mw *authmw.AuthMiddlew
 			return refusal, nil
 		}
 		// Only a JSON boolean is a value: a string or a number is refused,
-		// never read as an opt-out.
-		raw, given := req.GetArguments()["ek_required"]
-		if !given {
-			return nil, &ToolError{Tool: tool, Err: enrollpolicy.ErrNoSetting}
+		// never read as an opt-out or an opt-in.
+		var change enrollpolicy.Change
+		for _, arg := range []struct {
+			name string
+			dst  **bool
+		}{
+			{"ek_required", &change.EKRequired},
+			{"endorsement_enabled", &change.EndorsementEnabled},
+		} {
+			raw, given := req.GetArguments()[arg.name]
+			if !given {
+				continue
+			}
+			value, ok := raw.(bool)
+			if !ok {
+				return mcp.NewToolResultError(arg.name + " must be true or false"), nil
+			}
+			*arg.dst = &value
 		}
-		required, ok := raw.(bool)
-		if !ok {
-			return mcp.NewToolResultError("ek_required must be true or false"), nil
-		}
-		cur, err := svc.SetEKRequired(ctx, id, required)
+		cur, err := svc.Set(ctx, id, change)
 		if err != nil {
 			return nil, &ToolError{Tool: tool, Err: err}
 		}
@@ -842,7 +855,7 @@ func handleTenantSetEnrollment(svc *enrollpolicy.Service, mw *authmw.AuthMiddlew
 // toolTenantGetEnrollment defines the qrdb_tenant_get_enrollment tool schema.
 func toolTenantGetEnrollment() mcp.Tool {
 	return mcp.NewTool("qrdb_tenant_get_enrollment",
-		mcp.WithDescription("Read a tenant's enrollment settings: ek_required, true unless the tenant set it false, and whether the tenant stored it."),
+		mcp.WithDescription("Read a tenant's enrollment settings: ek_required, true unless the tenant set it false, endorsement_enabled, false unless the tenant set it true, and whether the tenant stored each."),
 		mcp.WithString("id",
 			mcp.Required(),
 			mcp.Description("The tenant ID."),

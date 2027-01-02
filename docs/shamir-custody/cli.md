@@ -151,12 +151,23 @@ connects to it needs `--ca-file`; most examples on this page leave it out.
 |---|---|---|
 | `--username` | string | the holder |
 | `--key` | path | PEM private key of the holder's certificate, used to sign the nonce |
-| `--out` | path | where to write the envelope (mode 0600) |
+| `--out` | path | new file for the envelope (mode 0600); an existing file or symlink is refused |
 
 ```bash
 qrdb --ca-file ca.crt --cert-file alice.crt --key-file alice.key \
      barrier officer claim --username alice --key alice.key --out alice.env
 ```
+
+The envelope is handed over once, so `--out` is created before the claim is
+sent: a path that cannot be written, or that already exists, is refused and the
+envelope stays claimable. After a rekey, claim the new envelope to a new path. A
+refused claim leaves the empty file it created: remove it, or name another path,
+before the next claim. If writing the envelope fails after the claim, or `--out`
+names another file by then, the command prints the envelope to stdout
+(`EnvelopeBase64`, or `envelope` in JSON and YAML) and exits with an error;
+decode that base64 into a file to use it. If stdout cannot be written, the
+envelope goes to stderr. The command never removes a file, neither its own nor
+one that replaced it at `--out`; the error says what is left there.
 
 ### `qrdb barrier officer claim-begin` / `claim-complete`
 
@@ -164,7 +175,8 @@ The same claim, split for keys that sign outside the CLI (a smart card, an
 HSM). `claim-begin --username` prints the nonce and `SignMessageHex`
 (`sign_message_hex` in JSON). That is the exact share-claim message to sign
 ([api.md](api.md#schemas)): sign those bytes, not the bare nonce.
-`claim-complete --username --nonce-hex --sig-file --out` delivers the envelope.
+`claim-complete --username --nonce-hex --sig-file --out` delivers the envelope,
+with `--out` treated as in `claim`.
 Both calls need the holder's certificate on the connection, as `claim` does.
 
 ```bash

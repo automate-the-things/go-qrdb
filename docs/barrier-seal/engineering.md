@@ -1904,17 +1904,20 @@ distinguishes them.
 
 ci.yml's `fips` job runs the unit tests of every package of both modules with
 the Go Cryptographic Module, one matrix shard per name in the Makefile's
-`FIPS_LEGS`, without `-race`. It runs on every full-tier run: each push to
+`FIPS_LEGS` and module, without `-race`. Every shard runs on two modules:
+`v1.26.0`, the module the release's `-fips` artifacts are pinned to, and
+`latest`, the toolchain's own, which shows a problem in the next module before
+the pin moves. It runs on every full-tier run: each push to
 `main` and dispatch on it, merge-queue and scheduled run, and each non-draft pull request that
 carries the `ci:full` label. A change that touches only docs or only the web
 code skips it. A green run means that no unit test of either module reached a
 primitive the module rejects. It is not a compliance claim about a deployed
 build.
 
-Each shard runs, in the toolchain image:
+Each shard runs, in the toolchain image, `<module>` being its matrix entry's:
 
 ```
-GOFIPS140=latest GODEBUG=fips140=only make test-fips-leg FIPS_LEG=<shard>
+GOFIPS140=<module> GODEBUG=fips140=only make test-fips-leg FIPS_LEG=<shard>
 ```
 
 The shard `make -s print-fips-build-leg` names also runs `go build ./...` in
@@ -1926,7 +1929,8 @@ level at run time. The level must be `only`: under `on` the module still
 permits MD5, SHA-1 and X25519, so the job could not fail on what it checks.
 
 **The scope is the whole suite, sharded.** The job
-runs every package the unit legs run, each whole and once, never a subset: a
+runs, on each module, every package the unit legs run, each whole and once,
+never a subset: a
 FIPS job over part of the suite cannot tell you the product is FIPS-clean. It
 runs without the race detector: the coverage legs already
 run every package of both modules under `-race`. Speed comes from sharding,
@@ -1941,7 +1945,7 @@ the shards the Makefile's `FIPS_SHARD_<shard>` gives them. The other
 heaviest first, each to the least loaded shard, by the seconds the package
 measured under FIPS (`FIPS_WEIGHTS`) plus a per-package build cost
 (`make -s print-fips-leg-packages FIPS_LEG=<shard>`), so every test runs in
-exactly one shard and no shard carries two of the slowest. The last shard
+exactly one shard of each module and no shard carries two of the slowest. The last shard
 also runs `make test-clusterproof`. Each shard's limit is 120 minutes, and
 go test's per-package budget is the limit less 5 minutes (115 minutes).
 
@@ -1949,7 +1953,8 @@ go test's per-package budget is the limit less 5 minutes (115 minutes).
 `make test-sdk` or any unit leg is in no shard, a package or split leg is in
 two shards or outside both suites, a split package lacks one of its split
 legs, a shard is empty, `FIPS_WEIGHTS` weighs a package of neither suite,
-ci.yml's matrix is not `FIPS_LEGS`, its step runs `-race`, or a shard has
+ci.yml's matrix is not `FIPS_LEGS` on each of the two modules, its `FIPS_ENV`
+does not select the matrix entry's module, its step runs `-race`, or a shard has
 no limit of its own, one over 350 minutes, or a per-package budget other than
 its limit less 5 minutes. A new package joins a shard on its own; nothing is
 left out.
@@ -1966,6 +1971,9 @@ touches:
 ```
 make test-fips-touched BASE=<base commit> TIP=<tip commit>
 ```
+
+It uses the pinned module alone; the full tier runs both. To reproduce a red
+shard, run its `make test-fips-leg` command on the module its job name gives.
 
 ### Handling a failure
 
@@ -2022,7 +2030,7 @@ it did.
   anchor fetch hands go-truststrap no Noise key. The first test also asserts
   that the runtime refuses X25519 key generation, so a completed join proves
   that X25519 was never reached. It logs the mode it observed, so a `-v` run
-  records which branch it took: under `GOFIPS140=latest GODEBUG=fips140=only`
+  records which branch it took: under `GODEBUG=fips140=only`
   it reads `Enabled=true Enforced=true` and suite `0x2`, the P-256 suite.
 - **A test of a FIPS-dependent selector folds `fips140.Enabled()` into its
   expectation**, as `wantVersion` does for `kdf.DefaultHasher`

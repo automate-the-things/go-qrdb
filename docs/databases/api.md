@@ -16,7 +16,7 @@ gRPC wire over a UDS, so its methods match the gRPC column.
 | Capability | REST | gRPC / Unix | QUIC | MCP tool | Embedded (`Client.Database()`) | `scp` permission |
 |---|---|---|---|---|---|---|
 | Create | `POST /v1/databases` | `DatabaseCreate` | `db.Create` | `qrdb_database_create` | `CreateDatabase` | `databases:create` (+ `create_raft` / `create_volume`) |
-| Get | `GET /v1/databases/{name}` | `DatabaseGet` | `db.Get` | `qrdb_database_get` | `GetDatabase` | `databases:read` |
+| Get | `GET /v1/databases/{name}`, `GET /v1/databases/{name}/info` | `DatabaseGet` | `db.Get` | `qrdb_database_get` | `GetDatabase` | `databases:read` |
 | List | `GET /v1/databases/list` | `DatabaseList` | `db.List` | `qrdb_database_list` | `ListDatabases` | `databases:list` |
 | Drop | `DELETE /v1/databases/{name}` | `DatabaseDrop` | `db.Drop` | `qrdb_database_drop` | `DropDatabase` | `databases:delete` |
 | Update protocol | `PATCH /v1/databases/{name}/protocol` | `DatabaseUpdateProtocol` | `db.UpdateProtocol` | `qrdb_database_update_protocol` | `UpdateDatabaseProtocol` | `databases:update` |
@@ -34,6 +34,10 @@ gRPC wire over a UDS, so its methods match the gRPC column.
 Fifteen capabilities, all present on all six transports. Update SQL settings
 is specified in [../row-locking/api.md](../row-locking/api.md); the compaction
 policy below and in [../key-value/engineering.md](../key-value/engineering.md).
+
+**A database named `list` is read at `GET /v1/databases/{name}/info`.** Both
+Get paths answer the same for every other name; `GET /v1/databases/list` is the
+listing. The Go SDK's `GetDatabase` over REST picks the path itself.
 
 **The Go SDK can bind a database client to one tenant.**
 `transport.WithTenantDatabase(client, tenantID)` wraps a
@@ -131,9 +135,14 @@ Shipped:
 
 A request may also carry `tenantId`, as the Go SDK's `TenantDatabaseClient`
 sends it. The server accepts and discards it: the new database belongs to the
-caller's authenticated tenant, whatever tenant the request names.
+caller's authenticated tenant, whatever tenant the request names. Only that
+spelling is accepted: `tenantID`, like any other member the request does not
+define, is refused with 400. A create that also carries a barrier passphrase
+over plain HTTP is refused with `BarrierSecretRequiresTLSError` instead.
 
-A non-raft database takes a `dataDir` and, over it, a `barrier`:
+A non-raft database takes a `dataDir` and, over it, a `barrier`. A database
+with a barrier is not replicated, and only the system tenant can set its
+`dataDir` (see `DatabaseBarrierConfig` below):
 
 ```json
 { "name": "secure", "backend": "pebble",
@@ -162,9 +171,10 @@ socket have no field for any of the three. The Go SDK's
 REST client refuses a create that sets `mode` or `connection` before sending,
 with a `transport.ConfigError` naming the field.
 
-Response — `DatabaseInfo`, which adds `tenantId`, `status`, `shardId`,
-`storageCodec` (absent for the node's default codec) and `dedicatedWal`. A
-Raft block reports no shard ID of its own: the database's is `shardId`.
+Response — `DatabaseInfo`, which adds `tenantId` (absent for a database of the
+system tenant), `status`, `shardId`, `storageCodec` (absent for the node's
+default codec) and `dedicatedWal`. A Raft block reports no shard ID of its
+own: the database's is `shardId`.
 `status` is `remote` on a node that does not hold a non-replicated database:
 another node, the catalog record's `owner_node`, holds it, and this
 node forwards its requests there. The Go `database.DatabaseInfo` carries that

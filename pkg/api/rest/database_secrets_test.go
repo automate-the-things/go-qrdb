@@ -44,6 +44,7 @@ func TestDatabaseSecrets_NeverReadBack(t *testing.T) {
 		body   string
 	}{
 		{"GET /v1/databases/{name}", http.MethodGet, "/v1/databases/" + dbwiretest.Name, ""},
+		{"GET /v1/databases/{name}/info", http.MethodGet, "/v1/databases/" + dbwiretest.Name + "/info", ""},
 		{"GET /v1/databases/list", http.MethodGet, "/v1/databases/list", ""},
 		{"PATCH /v1/databases/{name}/sql", http.MethodPatch, "/v1/databases/" + dbwiretest.Name + "/sql", `{"sql":{"concurrency":"optimistic"}}`},
 		// The update that sets the secrets does not echo them either.

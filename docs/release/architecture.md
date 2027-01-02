@@ -191,8 +191,8 @@ qrdbd and the headless qrdb CLI twice:
  GOOS/GOARCH from the platform, CGO_ENABLED=0, -trimpath, -buildvcs=false,
  the default feature tags + gms_pure_go, the version stamp (-X main.version/gitCommit/buildDate)
         │
-        ├── GOFIPS140=off     ──▶  dist/<binary>-<VERSION>-<goos>-<goarch>
-        └── GOFIPS140=latest  ──▶  dist/<binary>-<VERSION>-<goos>-<goarch>-fips
+        ├── GOFIPS140=off      ──▶  dist/<binary>-<VERSION>-<goos>-<goarch>
+        └── GOFIPS140=v1.26.0  ──▶  dist/<binary>-<VERSION>-<goos>-<goarch>-fips
 ```
 
 - **No cgo, so no cross toolchain.** Under the release tags nothing under
@@ -207,8 +207,10 @@ qrdbd and the headless qrdb CLI twice:
   `REGEXP_*` functions take RE2 patterns, so backreferences and lookaround
   are refused. The Wails desktop client also needs cgo and is not a release
   artifact.
-- **FIPS is a build-time choice.** `GOFIPS140` links Go's native FIPS 140-3
-  module, at the same `latest` the full-tier `fips` job tests. The plain build
+- **FIPS is a build-time choice.** `GOFIPS140` selects the module, and
+  `RELEASE_FIPS_MODULE` pins it for the `-fips` artifact:
+  Built on the Go Cryptographic Module v1.26.0, NIST certificate 5581, run in its approved mode.
+  The full-tier `fips` job tests that module and `latest`. The plain build
   sets `GOFIPS140=off` explicitly, so the caller's environment cannot turn it
   into a second FIPS binary. The enforcement level stays the operator's
   `GODEBUG` ([barrier-seal/architecture.md](../barrier-seal/architecture.md#fips-140-3-mode)).
@@ -235,7 +237,8 @@ qrdbd and the headless qrdb CLI twice:
   `release-cross`: each binary x platform x variant exists, its recorded
   `GOOS`/`GOARCH` (`go version -m`) and ELF machine match its name, it was
   built with `CGO_ENABLED=0`, `-trimpath` and every release tag and records no VCS state, the `-fips`
-  variant records `GOFIPS140=latest` and the plain one none or `off`, and (for
+  variant records `GOFIPS140=v1.26.0-cd900eea`, the pin the script holds as
+  its own literal, and the plain one none or `off`, and (for
   `release-artifacts`) `SHA256SUMS` lists exactly the artifacts and verifies.
   It reports every finding and refuses a goos other than `linux` and a goarch it
   has no ELF machine for, so CI's `release-cross` step and `release.yml` fail on
@@ -326,7 +329,8 @@ already passed.
 The unit suites are one coverage gate split into legs: each `coverage` leg runs
 `make coverage-leg` for one name in the Makefile's `COVER_LEGS`, and
 `coverage-merge` applies the gate to the merged profile. `fips` runs the unit
-suites under the FIPS 140-3 module in the five shards of `FIPS_LEGS`
+suites under the FIPS 140-3 module in the five shards of `FIPS_LEGS`, on the
+release's pinned `v1.26.0` and on `latest`
 ([barrier-seal/engineering.md](../barrier-seal/engineering.md#the-fips-140-3-job)). The gates that hold
 `ci.yml` to this shape are in `test/buildgates/`.
 
