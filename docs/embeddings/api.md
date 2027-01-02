@@ -1,6 +1,6 @@
 # Embedding Service — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 gRPC service `qrdb.v1.QRDBService`. The Unix socket transport serves the same
@@ -14,8 +14,9 @@ gRPC wire over a UDS, so its methods match the gRPC column.
 | Batch embed | `POST /v1/embeddings/batch` | `BatchEmbed` | `embedding.BatchEmbed` | `qrdb_batch_embed` | `EmbeddingClient.BatchEmbed` | `embedding:embed` |
 | List models | `GET /v1/embedding/models` | `ListEmbeddingModels` | `embedding.ListModels` | `qrdb_list_embedding_models` | `EmbeddingClient.ListEmbeddingModels` | `embedding:list_models` |
 
-All three are present on all six transports. The embedding service exists only in
-a `qrdb_vector` build with at least one provider configured. Without it, REST
+All three are present on all six transports. In `sdk/go`, `Client.Embedding()`
+returns the `EmbeddingClient` of the client's transport. The embedding service
+exists only in a `qrdb_vector` build with at least one provider configured. Without it, REST
 registers no route, QUIC knows no such method, MCP lists no such tool, and the
 gRPC methods answer `UNIMPLEMENTED`.
 

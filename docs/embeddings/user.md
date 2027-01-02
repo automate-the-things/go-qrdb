@@ -1,6 +1,6 @@
 # Embedding Service — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Turn text into vectors. The server does not run models — it proxies to an
@@ -70,7 +70,7 @@ Embed any text with the model and read `dims` in the summary:
 qrdb embedding embed "any text" --provider openai --model text-embedding-3-large
 ```
 
-Read `dims` in the output. `qrdb embedding models` also shows the dimension, but only for a provider that
+`qrdb embedding models` also shows the dimension, but only for a provider that
 reports it in its model list; OpenAI does not. Then create the namespace to match:
 
 ```bash
