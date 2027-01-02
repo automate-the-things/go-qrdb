@@ -574,7 +574,9 @@ TEST_SCOPED_PKGS = $(call go-scope-in,$(GO_SCOPE_ROOT),$(TEST_PKGS))
 # go test command loses them: its own -tags and packages are expanded by this make first, and every
 # other recipe, test-clusterproof included, keeps its environment and overrides.
 TEST_GO_ENV = env -u GO_BUILD_TAGS -u GO_TEST_PKGS -u MAKEFLAGS -u MFLAGS -u MAKELEVEL
-test: test-clusterproof
+# An unscoped run takes the etcd conformance harness's unit tests too; a scoped one leaves them to
+# their own CI job (#2209).
+test: test-clusterproof $(if $(strip $(GO_TEST_PKGS)),,test-etcdconformance)
 	$(if $(strip $(GO_TEST_PKGS)),$(if $(TEST_SCOPED_PKGS)$(GO_SCOPE_SDK),$(if $(TEST_SCOPED_PKGS),$(TEST_GO_ENV) $(GOTEST) $(TAG_FLAG) $(TEST_SCOPED_PKGS)),$(call go-scope-none,test)),$(TEST_GO_ENV) $(GOTEST) $(TAG_FLAG) $(TEST_PKGS))
 	$(if $(strip $(GO_TEST_PKGS)),$(if $(GO_SCOPE_SDK),cd $(SDK_DIR) && $(TEST_GO_ENV) $(GOTEST) $(TAG_FLAG) $(GO_SCOPE_SDK)))
 	$(UPGRADE_PROBE_RUN)
@@ -843,6 +845,11 @@ test-fips-touched:
 .PHONY: test-clusterproof
 test-clusterproof:
 	cd test/clusterproof && $(GOTEST) -tags "$(MIN_TAGS),clusterproof" ./...
+
+# Unit tests of the etcd conformance harness, a separate module under the etcdconformance tag.
+.PHONY: test-etcdconformance
+test-etcdconformance:
+	cd test/etcdconformance && $(GOTEST) -tags "$(MIN_TAGS),etcdconformance" ./...
 
 # Unit tests of the synthetic N+1 release behind the test-only qrdb_upgrade_probe tag (docs/rolling-upgrades/engineering.md).
 UPGRADE_PROBE_PKGS := ./pkg/service ./pkg/store ./pkg/cluster/featuregate ./pkg/api/quic/wire
@@ -2423,7 +2430,7 @@ vet:
 	$(GOVET) $(TAG_FLAG) ./...
 
 # Supported build-tag combinations
-SUPPORTED_TAG_SETS := $(MIN_TAGS) $(MIN_TAGS),integration $(MIN_TAGS),clusterproof $(MIN_TAGS),clusterproof,clusterproof_container $(LINT_TAGS) $(LINT_TAGS),integration $(LINT_TAGS),qrdb_fts $(NOMYSQL_TAGS) $(NOMYSQL_TAGS),integration $(NOPGSQL_TAGS) $(NOPGSQL_TAGS),integration $(NOSQLFAMILY_TAGS) $(NOSQLFAMILY_TAGS),integration $(NOETCD_TAGS) $(NOETCD_TAGS),integration
+SUPPORTED_TAG_SETS := $(MIN_TAGS) $(MIN_TAGS),integration $(MIN_TAGS),clusterproof $(MIN_TAGS),clusterproof,clusterproof_container $(MIN_TAGS),etcdconformance $(MIN_TAGS),etcdconformance,etcdconformance_cluster $(LINT_TAGS) $(LINT_TAGS),integration $(LINT_TAGS),qrdb_fts $(NOMYSQL_TAGS) $(NOMYSQL_TAGS),integration $(NOPGSQL_TAGS) $(NOPGSQL_TAGS),integration $(NOSQLFAMILY_TAGS) $(NOSQLFAMILY_TAGS),integration $(NOETCD_TAGS) $(NOETCD_TAGS),integration
 
 # TEST_TAGS_SETS is the subset of SUPPORTED_TAG_SETS that `make test-tags` runs.
 # CI runs it in the legs TEST_TAGS_LEGS, one job each (ci.yml's test-tags
@@ -2804,8 +2811,8 @@ security: gosec gosec-sdk vuln mod-verify trivy
 # Every direct requirement is at its latest release unless its go.mod line says why it is held.
 .PHONY: deps-check
 # deps-check and deps-bump use the shared depscheck tool.
-DEPS_CHECK_MODULES ?= . sdk/go sdk/go/gorm/conformance test/clusterproof test/performance/cmd/kvcompare test/performance/etcd-benchmark test/performance/qrdb test/performance/tikv test/vanguardprobe
-DEPS_CHECK_VULN_TAGS ?= gormconformance,clusterproof,benchmark
+DEPS_CHECK_MODULES ?= . sdk/go sdk/go/gorm/conformance test/clusterproof test/etcdconformance test/performance/cmd/kvcompare test/performance/etcd-benchmark test/performance/qrdb test/performance/tikv test/vanguardprobe
+DEPS_CHECK_VULN_TAGS ?= gormconformance,clusterproof,etcdconformance,benchmark
 
 deps-check:
 	@$(stage-gomodauth) \
@@ -2858,7 +2865,7 @@ docker-run-devcontainer:
 # The CI image
 DEVCONTAINER_DIR     := build/docker/devcontainer
 DEVCONTAINER_COMPOSE := $(DEVCONTAINER_DIR)/compose.yaml
-DEVCONTAINER_MODULES := . sdk/go sdk/go/gorm/conformance test/clusterproof \
+DEVCONTAINER_MODULES := . sdk/go sdk/go/gorm/conformance test/clusterproof test/etcdconformance \
 	test/performance/cmd/kvcompare test/performance/etcd-benchmark \
 	test/performance/qrdb test/performance/tikv test/vanguardprobe \
 	test/integration/testdata/released test/integration/testdata/released-lean
