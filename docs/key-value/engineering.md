@@ -35,6 +35,7 @@ type MVCCClient interface {
 	Compact(ctx context.Context, revision int64) error
 	CurrentRevision(ctx context.Context) (int64, error)
 	RestoreToRevision(ctx context.Context, req *RestoreRevisionRequest) (*RestoreRevisionResult, error)
+	MovePrefix(ctx context.Context, req *MovePrefixRequest) (int64, error)
 }
 ```
 
