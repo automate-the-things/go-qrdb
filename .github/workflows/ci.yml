@@ -985,7 +985,7 @@ jobs:
     # pull request, a re-run, a push, a merge group and every other event stay
     # on ubuntu-latest, so a re-run is the way out when no unit takes the job.
     runs-on: ${{ github.server_url == 'https://github.com' && vars.CI_RUNNER_POOL == 'balanced' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.run_attempt == 1 && contains(fromJSON('["light","bigdisk","bigdisk-docker"]'), vars.CI_LIGHT_RUNNER) && fromJSON(format('["self-hosted","linux","x64","{0}","pr-tier"]', vars.CI_LIGHT_RUNNER)) || 'ubuntu-latest' }}   # a light job
-    timeout-minutes: 25   # the template's value: the full-tree gates are slower on a self-hosted unit
+    timeout-minutes: 45   # the full-tree gates are slower on a busy self-hosted unit
     # v1.48 (ruling 1024): actions: read lets the selection step count this
     # repository's hosted jobs with the job token.
     permissions:
@@ -1713,6 +1713,29 @@ jobs:
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: scripts/ci-mask-lan.sh
 
+      # The workflows' own tests run on a pull request only when it changes
+      # .github or scripts, the two places those tests read. A push, a merge
+      # group, every other event and a diff that cannot be read run them all.
+      # Its tests: testdata/preflight-selftests-tests.py.
+      - name: Does this pull request change the workflows?
+        id: selftests
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          run=true
+          if [ "$EVENT" = pull_request ] && files=$(git diff --name-only --no-renames "$BASE...$HEAD") && [ -n "$files" ]; then
+            rc=0
+            printf '%s\n' "$files" | grep -qE '^(\.github|scripts)/' || rc=$?
+            [ "$rc" -ne 1 ] || run=false   # 1 is grep's no-match, never its error
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+      - name: Workflow self-test selection tests
+        if: ${{ steps.guard.outputs.verdict != 'held' && steps.selftests.outputs.run != 'false' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/preflight-selftests-tests.py
+
       # reads every .github/workflows/*.yml and *.yaml of the repository as
       # text, takes each job whose runs-on names `release` (plain, in a list,
       # or as a quoted string inside an expression), and evaluates its `if:`
@@ -1758,72 +1781,72 @@ jobs:
       # a push to refs/heads/main alone, never under a pull request.
       # Its tests: testdata/runner-labels-tests.py, run by the step before it.
       - name: Runner labels tests (go-qrdb #1642)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        if: ${{ steps.guard.outputs.verdict != 'held' && steps.selftests.outputs.run != 'false' }}   # v1.67
         run: python3 -I .github/workflows/testdata/runner-labels-tests.py
       # Codex round 1 on #1671: the step "Balanced runner pool (ruling 1137)"
       # run against a stub Actions API (balance, full pools, forks,
       # unset variables, unreadable replies, off github.com); the handbook's
       # v1.59 testdata/runner-select-tests.py, verbatim.
       - name: Runner select tests (go-qrdb #1671)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        if: ${{ steps.guard.outputs.verdict != 'held' && steps.selftests.outputs.run != 'false' }}   # v1.67
         run: python3 -I .github/workflows/testdata/runner-select-tests.py
       # Codex round 1 on #1671: scripts/ci-mask-lan.sh masks an entry's
       # userinfo and classifies the host after it, and every mask step runs it.
       - name: LAN mask tests (go-qrdb #1671)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        if: ${{ steps.guard.outputs.verdict != 'held' && steps.selftests.outputs.run != 'false' }}   # v1.67
         run: python3 -I .github/workflows/testdata/ci-mask-lan-tests.py
       # v1.54: no job output carries a registry address (H1 to H5).
       - name: Job output handoff tests (ci-template v1.54)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        if: ${{ steps.guard.outputs.verdict != 'held' && steps.selftests.outputs.run != 'false' }}   # v1.67
         run: python3 -I .github/workflows/testdata/job-output-handoff-tests.py
       # v1.55: the Row job's check, run against a stub base and label API.
       - name: Row job tests (ci-template v1.55)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        if: ${{ steps.guard.outputs.verdict != 'held' && steps.selftests.outputs.run != 'false' }}   # v1.67
         run: python3 -I .github/workflows/testdata/row-job-tests.py
       # v1.56: the SPEC/ROADMAP agreement check, run against fixture trees.
       - name: SPEC and ROADMAP check tests (ci-template v1.56)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        if: ${{ steps.guard.outputs.verdict != 'held' && steps.selftests.outputs.run != 'false' }}   # v1.67
         run: python3 -I .github/workflows/testdata/spec-roadmap-check-tests.py
       - name: Docs-only push tests (ci-template v1.87.0)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        if: ${{ steps.guard.outputs.verdict != 'held' && steps.selftests.outputs.run != 'false' }}   # v1.67
         run: python3 -I .github/workflows/testdata/ci-docs-push-tests.py
       # v1.70 / automerge v13.7: the hold step, the guard, CI Gate's held step
       # and automerge's restart of a held run (and go-qrdb's Signatures job).
       - name: Hold tests (v1.70)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        if: ${{ steps.guard.outputs.verdict != 'held' && steps.selftests.outputs.run != 'false' }}   # v1.67
         run: python3 -I .github/workflows/testdata/hold-tests.py
       # v1.70: CI Gate's if: and its held and fail-closed steps.
       - name: CI Gate cancel tests (v1.70)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        if: ${{ steps.guard.outputs.verdict != 'held' && steps.selftests.outputs.run != 'false' }}   # v1.67
         run: python3 -I .github/workflows/testdata/ci-gate-cancel-tests.py
       # The merge_group trigger, its concurrency group and CI Gate under always() (ci-template v1.64).
       - name: Merge queue tests (v1.65)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        if: ${{ steps.guard.outputs.verdict != 'held' && steps.selftests.outputs.run != 'false' }}   # v1.67
         run: python3 -I .github/workflows/testdata/merge-queue-tests.py .github/workflows/ci.yml
       - name: Toolchain image tests (v1.77)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        if: ${{ steps.guard.outputs.verdict != 'held' && steps.selftests.outputs.run != 'false' }}   # v1.67
         run: python3 -I .github/workflows/testdata/toolchain-image-tests.py
       - name: Template harness tests (v1.78)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        if: ${{ steps.guard.outputs.verdict != 'held' && steps.selftests.outputs.run != 'false' }}   # v1.67
         run: python3 -I .github/workflows/testdata/template-harness-tests.py .github/workflows/ci.yml
       - name: Main proof tests (v1.72)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        if: ${{ steps.guard.outputs.verdict != 'held' && steps.selftests.outputs.run != 'false' }}   # v1.67
         run: python3 -I .github/workflows/testdata/main-proof-tests.py
       - name: PR proof tests (v1.80)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        if: ${{ steps.guard.outputs.verdict != 'held' && steps.selftests.outputs.run != 'false' }}   # v1.67
         run: python3 -I .github/workflows/testdata/pr-proof-tests.py
       # The CI Gate name and the trigger list (ci-template v1.81.1).
       - name: CI trigger and gate name tests
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        if: ${{ steps.guard.outputs.verdict != 'held' && steps.selftests.outputs.run != 'false' }}   # v1.67
         run: python3 -I .github/workflows/testdata/ci-trigger-gate-name-tests.py .github/workflows/ci.yml
       # The CODE_PATTERN scope and CI Gate's code skips, run under bash (ci-template v1.84.0).
       - name: Code path scope tests (v1.84.0)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        if: ${{ steps.guard.outputs.verdict != 'held' && steps.selftests.outputs.run != 'false' }}   # v1.67
         run: python3 -I .github/workflows/testdata/ci-v184-tests.py .github/workflows/ci.yml
       # v1.85.0: the image is built at most once per run; the hosted Go cache
       # classes; the cache trust classes (go-qrdb's adaptation).
       - name: CI image and cache tests (v1.85.0)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        if: ${{ steps.guard.outputs.verdict != 'held' && steps.selftests.outputs.run != 'false' }}   # v1.67
         run: python3 -I .github/workflows/testdata/ci-v185-tests.py
       # v1.63 (Tenant Agent order): preflight's runs-on, when it reads
       # vars.CI_MAIN_RUNNER_LABEL, is also checked with both main-only labels
