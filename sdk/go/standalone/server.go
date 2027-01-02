@@ -608,6 +608,8 @@ func NewServer(ctx context.Context, config *ServerConfig) (*Server, error) {
 		embedded.WithLockService(lockSvc),
 		embedded.WithIndexService(indexSvc),
 		embedded.WithTimeSeriesService(tsSvc),
+		// Refuses every verb on this single-node host, naming the remedy.
+		embedded.WithRebalanceService(service.NewRebalanceService(host)),
 		// The client's watches are an application's: each holds a
 		// watch.max_watchers slot. The lock service's own watches, opened
 		// on watchSvc directly, do not.
