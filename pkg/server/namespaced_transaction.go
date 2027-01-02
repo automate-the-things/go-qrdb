@@ -151,9 +151,11 @@ func (s *namespacedTransactionService) refuseUnguardedLeases(opSets ...[]service
 // put in either branch, nested ones included, where the entry cannot carry
 // the guards (guardsLeases): a lease this namespace
 // does not own -- another namespace's, or one the lessor does not have --
-// refuses the transaction whichever branch runs. Lease IDs are allocated in
-// sequence and never reused, so a lease owned now stays this namespace's
-// until it ends, and the apply refuses one that ended in between.
+// refuses the transaction whichever branch runs. The ownership is decided
+// here alone: on this path the apply checks only that the lease still exists,
+// so it refuses only a lease that has ended. That is enough, because lease IDs
+// are allocated in sequence and never reused, so a lease owned now stays this
+// namespace's until it ends.
 func (s *namespacedTransactionService) requireOwnedLeases(ctx context.Context, opSets ...[]service.Op) error {
 	for _, ops := range opSets {
 		for _, op := range ops {

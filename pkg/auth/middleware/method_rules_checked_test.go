@@ -45,8 +45,8 @@ func TestWithRateLimitPolicies_AfterMethodRuleCheck(t *testing.T) {
 
 	checkedLimits := ratelimit.NewRegistry()
 	mw := New(&auth.NoopAuthorizer{}, WithRateLimitPolicies(checkedLimits))
-	if got := methodrulecheck.MarkChecked(mw); got != checkedLimits {
-		t.Fatal("MarkChecked did not return the registry it checked")
+	if got, limited := methodrulecheck.MarkChecked(mw); got != checkedLimits || limited {
+		t.Fatal("MarkChecked did not return the registry it checked and that there is no limiter")
 	}
 	func() {
 		defer func() {
@@ -74,11 +74,11 @@ func TestWithRateLimitPolicies_AfterMethodRuleCheck(t *testing.T) {
 		ruleFree.RegisterMethod(method, ratelimit.Policy{RatePerSecond: 1, Burst: 1})
 	}()
 
-	if got := methodrulecheck.MarkChecked((*AuthMiddleware)(nil)); got != nil {
-		t.Fatal("MarkChecked of a nil middleware returned a registry")
+	if got, limited := methodrulecheck.MarkChecked((*AuthMiddleware)(nil)); got != nil || limited {
+		t.Fatal("MarkChecked of a nil middleware returned a registry or a limiter")
 	}
-	if got := methodrulecheck.MarkChecked("not a middleware"); got != nil {
-		t.Fatal("MarkChecked of a value that is no middleware returned a registry")
+	if got, limited := methodrulecheck.MarkChecked("not a middleware"); got != nil || limited {
+		t.Fatal("MarkChecked of a value that is no middleware returned a registry or a limiter")
 	}
 }
 
@@ -106,7 +106,7 @@ func TestWithRateLimitPolicies_RacesWithMarkChecked(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		for i := range snapshots {
-			snapshots[i] = methodrulecheck.MarkChecked(mw)
+			snapshots[i], _ = methodrulecheck.MarkChecked(mw)
 		}
 	}()
 	go func() {
@@ -210,6 +210,90 @@ func TestHold_PinsMethodRules(t *testing.T) {
 		if rules != nil || limited {
 			t.Fatalf("Hold(%v) = %v, %v, want no rules and no limiter", mw, rules, limited)
 		}
+	}
+}
+
+// TestWithRateLimiter_AfterMethodRuleCheck: once an MCP listener has checked a
+// middleware's method rule, the limiter that enforces it cannot be removed,
+// though another may replace it. With no method rule checked, or once a
+// registry without one replaced it, the limiter can be removed.
+func TestWithRateLimiter_AfterMethodRuleCheck(t *testing.T) {
+	newLimiter := func() ratelimit.Limiter {
+		l := ratelimit.NewTokenBucketLimiter()
+		t.Cleanup(func() { _ = l.Close() })
+		return l
+	}
+	policies := ratelimit.NewRegistry()
+	policies.RegisterMethod("/acme.widgets.v1.WidgetService/GetWidget", ratelimit.Policy{RatePerSecond: 1, Burst: 1})
+	limiter := newLimiter()
+	mw := New(&auth.NoopAuthorizer{}, WithRateLimiter(limiter), WithRateLimitPolicies(policies))
+	if _, limited := methodrulecheck.MarkChecked(mw); !limited {
+		t.Fatal("MarkChecked reports no limiter on a middleware with one")
+	}
+	if !panics(func() { WithRateLimiter(nil)(mw) }) {
+		t.Fatal("the limiter was removed from a middleware whose method rule an MCP listener checked")
+	}
+	if mw.limiter != limiter {
+		t.Fatal("the refused removal changed the limiter")
+	}
+	next := newLimiter()
+	WithRateLimiter(next)(mw)
+	if mw.limiter != next {
+		t.Fatal("another limiter was not installed on a checked middleware")
+	}
+	WithRateLimitPolicies(ratelimit.NewRegistry())(mw)
+	WithRateLimiter(nil)(mw)
+
+	ruleFree := New(&auth.NoopAuthorizer{}, WithRateLimiter(newLimiter()), WithRateLimitPolicies(ratelimit.NewRegistry()))
+	methodrulecheck.MarkChecked(ruleFree)
+	WithRateLimiter(nil)(ruleFree)
+	if mw.limiter != nil || ruleFree.limiter != nil {
+		t.Fatal("the limiter was not removed from a middleware with no method rule")
+	}
+}
+
+// TestWithRateLimitPolicies_HeldAndMarked: on a middleware both a node and an
+// MCP listener checked, a replacement must meet the condition of each. With a
+// method rule checked none does, so every one panics and the checked registry
+// stays; with none checked, a registry with no method rule is installed.
+func TestWithRateLimitPolicies_HeldAndMarked(t *testing.T) {
+	const method = "/acme.widgets.v1.WidgetService/GetWidget"
+	policy := ratelimit.Policy{RatePerSecond: 1, Burst: 1}
+	ruled := func() *ratelimit.Registry {
+		r := ratelimit.NewRegistry()
+		r.RegisterMethod(method, policy)
+		return r
+	}
+	check := func(limits *ratelimit.Registry) *AuthMiddleware {
+		mw := New(&auth.NoopAuthorizer{}, WithRateLimitPolicies(limits))
+		methodrulecheck.Hold(mw)
+		methodrulecheck.MarkChecked(mw)
+		return mw
+	}
+
+	checked := ruled()
+	mw := check(checked)
+	for name, next := range map[string]*ratelimit.Registry{
+		"nil":            nil,
+		"no method rule": ratelimit.NewRegistry(),
+		"the same rule":  ruled(),
+	} {
+		if !panics(func() { WithRateLimitPolicies(next)(mw) }) {
+			t.Fatalf("%s: a registry replaced the method rules a node and an MCP listener checked", name)
+		}
+		if mw.RateLimitPolicies() != checked {
+			t.Fatalf("%s: the refused registry replaced the checked one", name)
+		}
+	}
+
+	mw = check(ratelimit.NewRegistry())
+	if !panics(func() { WithRateLimitPolicies(ruled())(mw) }) {
+		t.Fatal("a method rule was added after a node and an MCP listener checked none")
+	}
+	next := ratelimit.NewRegistry()
+	WithRateLimitPolicies(next)(mw)
+	if mw.RateLimitPolicies() != next {
+		t.Fatal("a registry with no method rule was not installed where none was checked")
 	}
 }
 

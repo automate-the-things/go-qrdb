@@ -316,7 +316,7 @@ func startAdmissionGate(t *testing.T) (*Gate, *memKV, *leaseStore) {
 func TestStartAdmission_AdmitsAnAnnouncedSameReleaseCandidate(t *testing.T) {
 	g, _, store := startAdmissionGate(t)
 	store.advertiseRelease(t, 4, "n4:7000", "0.59.0-alpha")
-	binding, err := g.AdmitReplicaAt(systemShard, "n4:7000")
+	binding, err := g.AdmitReplicaAt(context.Background(), systemShard, "n4:7000")
 	require.NoError(t, err)
 	assert.Equal(t, []string{"0.59.0-alpha"}, binding.CandidateReleases)
 	assert.False(t, g.Activated(GuardedWrites), "an admission-only gate activated a feature")
@@ -325,11 +325,11 @@ func TestStartAdmission_AdmitsAnAnnouncedSameReleaseCandidate(t *testing.T) {
 func TestStartAdmission_RefusesAReleaseGap(t *testing.T) {
 	g, _, store := startAdmissionGate(t)
 	store.advertiseRelease(t, 5, "n5:7000", "0.61.0-alpha")
-	_, err := g.AdmitReplicaAt(systemShard, "n5:7000")
+	_, err := g.AdmitReplicaAt(context.Background(), systemShard, "n5:7000")
 	var gap *release.GapError
 	require.ErrorAs(t, err, &gap)
 
-	_, err = g.AdmitReplicaAt(systemShard, "n6:7000")
+	_, err = g.AdmitReplicaAt(context.Background(), systemShard, "n6:7000")
 	var unannounced *UnannouncedCandidateError
 	require.ErrorAs(t, err, &unannounced)
 }
@@ -718,8 +718,8 @@ func TestNew_Validates(t *testing.T) {
 var testTaggedFeatures []feature.Feature
 
 func TestSupported(t *testing.T) {
-	want := append([]feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, EtcdTxn, CredentialSealedValues, IndexKeyOrder, IndexKeyOrderRecord, IndexKeyOrderUnique, IndexNameRanges, EtcdTxnReadOptions, IndexUniqueStrict, IndexNameRangesRebuild, SQLDateMicroseconds, KeyHistoryErase, VerifiableLogCosignatures, CredentialAlgorithmHeader}, testTaggedFeatures...)
-	wantNames := []string{string(GuardedWrites), string(ClusterShardIDs), string(PrefixCompaction), string(NodeCompaction), string(ClusterSeal), string(ImportStaging), string(RangeDelete), string(PrefixMove), string(AuditAppend), string(VectorEngine), string(TimeSeriesRetention), string(LeaseCheckpoint), string(PerNodeBarrierKeys), string(VerifiableLog), string(RollingMigration), string(TenantUndo), string(VerifiableLogKeys), string(VectorManhattan), string(CommandCaps), string(LockCreateRevisionToken), string(TransactionReads), string(VerifiableLogAudit), string(PendingUserTTL), string(VerifiableLogDrop), string(VerifiableLogSealed), string(OrderedUniqueCheck), string(IndexRescope), string(IndexCatalog), string(VerifiableLogAuditOnce), string(EtcdTxn), string(CredentialSealedValues), string(IndexKeyOrder), string(IndexKeyOrderRecord), string(IndexKeyOrderUnique), string(IndexNameRanges), string(EtcdTxnReadOptions), string(IndexUniqueStrict), string(IndexNameRangesRebuild), string(SQLDateMicroseconds), string(KeyHistoryErase), string(VerifiableLogCosignatures), string(CredentialAlgorithmHeader)}
+	want := append([]feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, EtcdTxn, CredentialSealedValues, IndexKeyOrder, IndexKeyOrderRecord, IndexKeyOrderUnique, IndexNameRanges, EtcdTxnReadOptions, IndexUniqueStrict, IndexNameRangesRebuild, SQLDateMicroseconds, KeyHistoryErase, VerifiableLogCosignatures, EnrollmentEndorsement, CredentialAlgorithmHeader}, testTaggedFeatures...)
+	wantNames := []string{string(GuardedWrites), string(ClusterShardIDs), string(PrefixCompaction), string(NodeCompaction), string(ClusterSeal), string(ImportStaging), string(RangeDelete), string(PrefixMove), string(AuditAppend), string(VectorEngine), string(TimeSeriesRetention), string(LeaseCheckpoint), string(PerNodeBarrierKeys), string(VerifiableLog), string(RollingMigration), string(TenantUndo), string(VerifiableLogKeys), string(VectorManhattan), string(CommandCaps), string(LockCreateRevisionToken), string(TransactionReads), string(VerifiableLogAudit), string(PendingUserTTL), string(VerifiableLogDrop), string(VerifiableLogSealed), string(OrderedUniqueCheck), string(IndexRescope), string(IndexCatalog), string(VerifiableLogAuditOnce), string(EtcdTxn), string(CredentialSealedValues), string(IndexKeyOrder), string(IndexKeyOrderRecord), string(IndexKeyOrderUnique), string(IndexNameRanges), string(EtcdTxnReadOptions), string(IndexUniqueStrict), string(IndexNameRangesRebuild), string(SQLDateMicroseconds), string(KeyHistoryErase), string(VerifiableLogCosignatures), string(EnrollmentEndorsement), string(CredentialAlgorithmHeader)}
 	for _, f := range testTaggedFeatures {
 		wantNames = append(wantNames, string(f))
 	}
