@@ -3374,8 +3374,9 @@ GORM_TAGS := gormconformance,codec_json,raft,qrdb_sql,qrdb_embedded
 GORM_SUITE := go test -tags "$(GORM_TAGS)" -timeout 20m ./...
 
 .PHONY: test-gorm
-test-gorm: ## Compile-check the GORM conformance harness (does not run the suite)
+test-gorm: ## Compile-check the GORM conformance harness and test its runner (does not run the suite)
 	cd $(GORM_DIR) && go vet -tags "$(GORM_TAGS)" ./...
+	cd $(GORM_DIR) && go test -race -count=1 qrdb_runner_test.go
 
 .PHONY: coverage-gorm
 coverage-gorm: | _cover-dir ## Generate coverage for the node-target GORM conformance run (not COVER_MIN-gated: this suite is expected red)
@@ -3536,7 +3537,7 @@ help:
 	@echo "GORM Conformance (separate module at sdk/go/gorm/conformance; see its README):"
 	@echo "  gorm-suite-sync                  Fetch/verify/materialize the upstream GORM test suite"
 	@echo "  gorm-suite-clean                 Remove the materialized upstream GORM test suite"
-	@echo "  test-gorm                        Compile-check the harness (go vet -tags gormconformance)"
+	@echo "  test-gorm                        Compile-check the harness and test its runner"
 	@echo "  conformance-test-gorm-node       Run+reconcile against an in-process qrdb node"
 	@echo "  conformance-test-gorm-mysql      Run+reconcile over qrdb's MySQL wire protocol server"
 	@echo "  conformance-test-gorm-pgsql      Run+reconcile over qrdb's PostgreSQL wire protocol server"

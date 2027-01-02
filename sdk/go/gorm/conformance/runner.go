@@ -43,6 +43,11 @@
 // is reported and treated the same as a stale pass — an entry matching
 // nothing is just as much a lie as one matching a test that now passes.
 //
+// The run also fails when the test process ends with an error that no failed
+// test accounts for: a TestMain that exits non-zero after every test passed,
+// a panic between tests, a package that does not build. The allowlist excuses
+// tests, never the process they run in.
+//
 // Usage (see the Makefile's conformance-test-gorm-* targets), with the test
 // command to reconcile after the flags:
 //
@@ -55,6 +60,7 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -136,12 +142,13 @@ func main() {
 		fatalf("list tests: %v", err)
 	}
 
-	outcomes, _, err := runTests(suite, *target, abortingTests(entries))
+	outcomes, _, processFailures, err := runTests(suite, *target, abortingTests(entries))
 	if err != nil {
 		fatalf("run tests: %v", err)
 	}
 
 	report := reconcile(*target, entries, outcomes, declared, budget.MaxExpected)
+	report.ProcessFailures = processFailures
 
 	if err := writeSummary(moduleDir, report); err != nil {
 		fatalf("write summary: %v", err)
@@ -298,10 +305,11 @@ type outcome struct {
 
 // runTests execs the suite's `go test` with -json and
 // GORM_QRDB_TARGET=target and streams its output, returning the terminal
-// outcome of every TOP-LEVEL Test (no "/" in the name) it reported. Output
-// is streamed rather than buffered whole so a hung test still surfaces
-// partial progress if the run is killed externally.
-func runTests(suite []string, target string, exclude []string) (map[string]outcome, string, error) {
+// outcome of every TOP-LEVEL Test (no "/" in the name) it reported, and the
+// failures of the process itself (see processFailures). Output is streamed
+// rather than buffered whole so a hung test still surfaces partial progress
+// if the run is killed externally.
+func runTests(suite []string, target string, exclude []string) (map[string]outcome, string, []string, error) {
 	args := []string{"-json", "-count=1"}
 	if len(exclude) > 0 {
 		args = append(args, "-skip", "^("+strings.Join(exclude, "|")+")$")
@@ -312,12 +320,12 @@ func runTests(suite []string, target string, exclude []string) (map[string]outco
 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return nil, "", fmt.Errorf("StdoutPipe: %w", err)
+		return nil, "", nil, fmt.Errorf("StdoutPipe: %w", err)
 	}
 	cmd.Stderr = os.Stderr // qrdbd subprocess logs (wire targets) and go test's own diagnostics
 
 	if err := cmd.Start(); err != nil {
-		return nil, "", fmt.Errorf("start: %w", err)
+		return nil, "", nil, fmt.Errorf("start: %w", err)
 	}
 
 	// started holds tests that have begun but not yet reported a terminal
@@ -332,6 +340,7 @@ func runTests(suite []string, target string, exclude []string) (map[string]outco
 	// failure prints its log, so the run itself says why it is red.
 	logs := make(map[string]*strings.Builder)
 	outcomes := make(map[string]outcome)
+	packages := make(map[string]*packageResult)
 	scanner := bufio.NewScanner(stdout)
 	scanner.Buffer(make([]byte, 0, 64*1024), 16*1024*1024) // a few upstream tests log large SQL statements
 	for scanner.Scan() {
@@ -340,6 +349,10 @@ func runTests(suite []string, target string, exclude []string) (map[string]outco
 			continue // a non-JSON line (should not happen with -json, but never fatal here)
 		}
 		top, _, isSubtest := strings.Cut(ev.Test, "/")
+		if packages[ev.Package] == nil {
+			packages[ev.Package] = &packageResult{}
+		}
+		packages[ev.Package].observe(ev)
 		if ev.Action == "output" {
 			if logs[top] == nil {
 				logs[top] = &strings.Builder{}
@@ -364,17 +377,16 @@ func runTests(suite []string, target string, exclude []string) (map[string]outco
 	}
 	if err := scanner.Err(); err != nil {
 		cmd.Wait()
-		return nil, "", fmt.Errorf("scan output: %w", err)
+		return nil, "", nil, fmt.Errorf("scan output: %w", err)
 	}
 
-	// go test itself exits non-zero whenever any test failed — expected
-	// and routine for this suite today, not a runner error. Only a
-	// process-level failure to even start/build is reported here; the
-	// reconciliation below is what decides success or failure.
-	_ = cmd.Wait()
+	// go test itself exits non-zero whenever any test failed, which is
+	// routine for an allowlisted test and for the reconciliation to judge.
+	// processFailures keeps the errors no failed test accounts for.
+	failures := processFailures(packages, cmd.Wait())
 
-	if len(outcomes) == 0 && logs[""] != nil {
-		fmt.Fprintf(os.Stderr, "\nno test ran; output of the test binary:\n%s", logs[""])
+	if (len(outcomes) == 0 || len(failures) > 0) && logs[""] != nil {
+		fmt.Fprintf(os.Stderr, "\noutput of the test binary outside any test:\n%s", logs[""])
 	}
 
 	abortedOn := ""
@@ -382,7 +394,65 @@ func runTests(suite []string, target string, exclude []string) (map[string]outco
 		abortedOn = name // at most one: the process died inside it
 	}
 
-	return outcomes, abortedOn, nil
+	return outcomes, abortedOn, failures, nil
+}
+
+// failedTestsExit is the exit status of a go test command whose tests failed.
+// A command that go test could not carry out ends with another one.
+const failedTestsExit = 1
+
+// packageResult is what one package's test process reported about itself.
+type packageResult struct {
+	failed     bool   // the package as a whole failed
+	testFailed bool   // one of its top-level tests failed
+	panicked   string // the first line of a panic outside any test
+}
+
+// observe takes in one event of the package's run.
+func (p *packageResult) observe(ev testEvent) {
+	switch {
+	case ev.Action == "fail" && ev.Test == "":
+		p.failed = true
+	case ev.Action == "fail" && !strings.Contains(ev.Test, "/"):
+		p.testFailed = true
+	case ev.Action == "output" && ev.Test == "" && p.panicked == "":
+		if strings.HasPrefix(ev.Output, "panic: ") || strings.HasPrefix(ev.Output, "fatal error: ") {
+			p.panicked = strings.TrimSpace(ev.Output)
+		}
+	}
+}
+
+// processFailures describes every way the run ended with an error that no
+// failed test accounts for: a package that panicked outside its tests or
+// failed although none of them did, and a go test command that ended with an
+// error none of its packages reported. waitErr is what waiting for that
+// command returned. go test does not report the exit status of a test
+// process, so one that has a failed test and also exits non-zero of its own
+// accord looks like the failed test alone.
+func processFailures(packages map[string]*packageResult, waitErr error) []string {
+	var out []string
+	packageFailed := false
+	for name, p := range packages {
+		if !p.failed {
+			continue
+		}
+		packageFailed = true
+		switch {
+		case p.panicked != "":
+			out = append(out, fmt.Sprintf("%s ended outside its tests with %s", name, p.panicked))
+		case !p.testFailed:
+			out = append(out, fmt.Sprintf("%s failed, but none of its tests did", name))
+		}
+	}
+	sort.Strings(out)
+
+	if waitErr != nil {
+		var exitErr *exec.ExitError
+		if !errors.As(waitErr, &exitErr) || exitErr.ExitCode() != failedTestsExit || !packageFailed {
+			out = append(out, fmt.Sprintf("go test: %v", waitErr))
+		}
+	}
+	return out
 }
 
 // report is the reconciliation result for one target.
@@ -409,6 +479,9 @@ type report struct {
 	StalePasses        []string `json:"stale_passes,omitempty"`
 	StaleNotObserved   []string `json:"stale_not_observed,omitempty"`
 	ExpiredRetire      []string `json:"expired_retire,omitempty"`
+	// ProcessFailures names the errors the test process ended with that no
+	// failed test accounts for; see processFailures.
+	ProcessFailures []string `json:"process_failures,omitempty"`
 }
 
 func (r report) hasViolations() bool {
@@ -417,7 +490,7 @@ func (r report) hasViolations() bool {
 	// did not have -- the failure mode the Panics field exists to prevent,
 	// reappearing for a test not yet marked with it.
 	return r.UnexpectedFail > 0 || r.StaleCount > 0 || len(r.ExpiredRetire) > 0 ||
-		r.BudgetExceeded || len(r.Unmeasured) > 0
+		r.BudgetExceeded || len(r.Unmeasured) > 0 || len(r.ProcessFailures) > 0
 }
 
 func reconcile(target string, entries []expectedFailure, outcomes map[string]outcome, declared map[string]struct{}, maxExpected int) report {
@@ -546,6 +619,7 @@ func printSummary(r report) {
 	printList(w, "stale allowlist entries now PASSING (remove from qrdb_allowlist_test.go)", r.StalePasses)
 	printList(w, "stale allowlist entries matching no observed test (renamed/removed upstream?)", r.StaleNotObserved)
 	printList(w, "allowlist entries past their Retire date", r.ExpiredRetire)
+	printList(w, "test process ended with an error no failed test accounts for", r.ProcessFailures)
 
 	if r.BudgetExceeded {
 		fmt.Fprintf(w, "  budget exceeded: %d allowlist entries for %s, GORM_SUITE.lock allows %d\n", r.BudgetUsed, r.Target, r.BudgetMax)

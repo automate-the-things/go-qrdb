@@ -195,6 +195,11 @@ A closely related fifth check is also enforced: an allowlist entry whose
 `Test` name never appeared in the run at all (renamed or removed upstream,
 or a typo) is reported and treated the same as a stale pass.
 
+The run also fails when the **test process** ends with an error that no failed
+test accounts for: a panic outside the tests, or a package that fails although
+none of its tests did. The allowlist excuses tests, never the process they run
+in. `make test-gorm` tests this (`qrdb_runner_test.go`).
+
 `runner.go -target=node`'s stale-pass and unexpected-failure checks were
 verified by hand during development: temporarily allowlisting a real passing
 test (`TestOpen`) and temporarily removing a real failing entry
