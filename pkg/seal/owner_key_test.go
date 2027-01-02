@@ -1464,6 +1464,32 @@ func TestOwnerKey_DropAndOpenAreOrdered(t *testing.T) {
 	})
 }
 
+// TestOwnerKey_RecoveryKeyringDoesNotReplaceIt offers a recovery keyring to a
+// sealed owner-key barrier. It is refused before a write, every record stays as
+// it was and the owner's key still opens the barrier.
+func TestOwnerKey_RecoveryKeyringDoesNotReplaceIt(t *testing.T) {
+	parallelUnderFIPS(t)
+	store := &ownerKeyTestStore{MemoryBackend: NewMemoryBackend()}
+	k := newOwnerKeyTestKey("first")
+	b, _ := sealedForKeys(t, store, k)
+	keyring := exportedRecoveryKeyring(t)
+	before := ownerKeyTestRecords(t, store)
+	store.reset(nil, nil)
+	wantErrorType[*OwnerKeyCeremonyRequiredError](t, "replace an owner-key barrier",
+		b.ReplaceRecoveryKeyring(context.Background(), keyring))
+	if len(store.writes) != 0 {
+		t.Errorf("a refused replacement wrote %v", store.writes)
+	}
+	if after := ownerKeyTestRecords(t, store); !slices.Equal(before, after) {
+		t.Errorf("a refused replacement changed the records from %q to %q", before, after)
+	}
+	wantSealed(t, b)
+	if err := k.openBarrier(t, b); err != nil {
+		t.Fatalf("open after the refused replacement: %v", err)
+	}
+	wantOpenWithRecord(t, b)
+}
+
 // TestOwnerKey_RefusesOtherRecords runs the owner-key operations on barriers
 // that are open, have no root key, are of another strategy or whose records
 // cannot be read.

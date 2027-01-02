@@ -20,8 +20,8 @@ import (
 // OwnerKeyCeremonyRequiredError is returned when an owner-key barrier is
 // initialized or unsealed through an entry point that takes credentials, when
 // its sealed blob is imported from another node, or when recovery keys are
-// generated, used, exported or imported for it. The node holds nothing that
-// opens such a barrier: it is sealed with
+// generated, used, exported or imported for it or would replace its records.
+// The node holds nothing that opens such a barrier: it is sealed with
 // BeginOwnerKeySeal and OwnerKeySeal.Finish, and opened with
 // BeginOwnerKeyOpen and FinishOwnerKeyOpen.
 type OwnerKeyCeremonyRequiredError struct{}

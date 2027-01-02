@@ -304,7 +304,9 @@ func (b *StorageBarrier) importRecoveryKeyring(ctx context.Context, blob []byte)
 // ErrRootKeyAdopted when the record belongs to the barrier of a committed
 // encryption migration, ErrRecoveryKeyringReplaceConflict when another writer
 // changed the records, and kvstore.GuardedBatchUnsupportedError when the
-// storage backend cannot apply a guarded batch.
+// storage backend cannot apply a guarded batch. A barrier sealed for its
+// owner's keys has no recovery domain and keeps its records: it is refused
+// with *OwnerKeyCeremonyRequiredError.
 //
 // A barrier that was unsealed earlier in this process still holds the epoch
 // and load generation of its old record, and go-quicraft refuses a record
@@ -359,6 +361,12 @@ func (b *StorageBarrier) replaceRecoveryKeyring(ctx context.Context, blob []byte
 			return sealed, fmt.Errorf("replace recovery keyring: read the key record %q: %w", key, err)
 		}
 		guards = append(guards, guard)
+	}
+	// The guard holds the record the batch below replaces. One that does not
+	// decode is a stale record like any other.
+	var stored SealedRootKey
+	if json.Unmarshal(guards[0].Value, &stored) == nil && stored.Strategy == StrategyOwnerKey {
+		return sealed, &OwnerKeyCeremonyRequiredError{}
 	}
 	initAt := time.Now().UTC()
 	meta, err := json.Marshal(barrierMetadata{InitializedAt: initAt})
