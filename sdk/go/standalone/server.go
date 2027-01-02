@@ -24,6 +24,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/backend"
 	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/dao"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
@@ -477,6 +478,12 @@ func NewServer(ctx context.Context, config *ServerConfig) (*Server, error) {
 	// server's own directory is marked (#658). A memory backend with no
 	// DataDir claims nothing.
 	if config.DataDir != "" {
+		// A binary that lacks a feature the directory's ledger records
+		// refuses it before the claim writes the marker; an unreadable
+		// ledger refuses too, and is never read as empty.
+		if err := featuregate.CheckLedger(config.DataDir); err != nil {
+			return nil, err
+		}
 		if err := lifecycle.ClaimRunMode(config.DataDir, capabilities.ModeStandalone); err != nil {
 			return nil, err
 		}
@@ -544,8 +551,15 @@ func NewServer(ctx context.Context, config *ServerConfig) (*Server, error) {
 		return nil, err
 	}
 
-	// Create local backend (implements service.Host).
-	srv.localBackend = backend.NewLocalBackend(sm)
+	// Create local backend (implements service.Host). Over a data directory it
+	// commits each data feature to the directory's activation ledger before
+	// the feature's first write, whatever the backend, since the start above
+	// checks the ledger of any directory it is given.
+	if config.DataDir == "" {
+		srv.localBackend = backend.NewLocalBackend(sm)
+	} else {
+		srv.localBackend = backend.NewLocalBackendWithLedger(sm, featuregate.NewDataLedger(config.DataDir))
+	}
 
 	// Create core services. These are UN-namespaced: no composite (tenant,
 	// db) prefix sits in front of them the way pkg/server's registry
@@ -594,6 +608,8 @@ func NewServer(ctx context.Context, config *ServerConfig) (*Server, error) {
 		embedded.WithLockService(lockSvc),
 		embedded.WithIndexService(indexSvc),
 		embedded.WithTimeSeriesService(tsSvc),
+		// Refuses every verb on this single-node host, naming the remedy.
+		embedded.WithRebalanceService(service.NewRebalanceService(host)),
 		// The client's watches are an application's: each holds a
 		// watch.max_watchers slot. The lock service's own watches, opened
 		// on watchSvc directly, do not.
