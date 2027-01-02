@@ -45,13 +45,18 @@ func customViewerRequest() *CreateRoleRequest {
 	return &CreateRoleRequest{Name: "viewer", TenantID: "acme", Permissions: []permission.Permission{permission.KVGet}}
 }
 
+// nameIndexValue is the role id the index entry of name points to, and nil
+// without an entry.
 func nameIndexValue(t *testing.T, kv *memKVStore, tenantID, name string) []byte {
 	t.Helper()
 	v, err := kv.Get(context.Background(), nameIndexKey(tenantID, name))
 	if err != nil {
 		t.Fatalf("read name index: %v", err)
 	}
-	return v
+	if v == nil {
+		return nil
+	}
+	return []byte(entryRoleID(v))
 }
 
 // A claim whose answer was lost but which committed is released by the

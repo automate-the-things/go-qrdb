@@ -83,7 +83,7 @@ func assertIndexed(t *testing.T, ctx context.Context, svc RoleServicer, kv kvsto
 		t.Fatalf("GetRoleByName after repair = (%+v, %v), want id %q", got, err, r.ID)
 	}
 	raw, err := kv.Get(ctx, tenantIndexKey(r.TenantID, r.ID))
-	if err != nil || string(raw) != r.ID {
+	if err != nil || entryRoleID(raw) != r.ID {
 		t.Fatalf("tenant index after repair = (%q, %v), want %q", raw, err, r.ID)
 	}
 }

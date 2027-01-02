@@ -382,8 +382,8 @@ func TestDeleteRole_RenamedAfterItsRead(t *testing.T) {
 // A delete reads the role under the name a. A rename to b commits, the delete
 // goes on, and a create asks for the id and the name a again, all before the
 // rename removes the old entry. The entry still holds the name, so the create
-// is refused. With the record gone nothing shows whose the entry is: it stays
-// and is reported.
+// is refused. The entry is the rename's own and is removed, and the name is
+// free.
 func TestUpdateRole_IDAndOldNameUsedAgainBeforeTheCleanup(t *testing.T) {
 	ctx := context.Background()
 	f := newRenameFixture(t, true)
@@ -414,20 +414,16 @@ func TestUpdateRole_IDAndOldNameUsedAgainBeforeTheCleanup(t *testing.T) {
 		createErr = f.reuse()
 		return swapped, err
 	}
-	requireEntryLeft(t, f.rename(f.svc, "b"))
+	if err := f.rename(f.svc, "b"); err != nil {
+		t.Errorf("UpdateRole: %v", err)
+	}
 	var exists *RoleNameExistsError
 	if !errors.As(createErr, &exists) {
 		t.Errorf("CreateRole = %v, want *RoleNameExistsError", createErr)
 	}
-	f.requireEntries(t, map[string]bool{"a": true, "b": false})
-}
-
-// requireEntryLeft asserts that err reports an index entry the rename left.
-func requireEntryLeft(t *testing.T, err error) {
-	t.Helper()
-	var reported *IndexCompensationError
-	if !errors.As(err, &reported) {
-		t.Errorf("UpdateRole = %v, want *IndexCompensationError", err)
+	f.requireEntries(t, map[string]bool{"a": false, "b": false})
+	if err := f.reuse(); err != nil {
+		t.Errorf("CreateRole after the cleanup: %v", err)
 	}
 }
 
@@ -460,7 +456,9 @@ func TestUpdateRole_OldNameClaimedByACreateKeepsItsEntry(t *testing.T) {
 		<-claimed
 		return swapped, err
 	}
-	requireEntryLeft(t, f.rename(f.svc, "b"))
+	if err := f.rename(f.svc, "b"); err != nil {
+		t.Errorf("UpdateRole: %v", err)
+	}
 	close(cleaned)
 	if err := <-created; err != nil {
 		t.Fatalf("CreateRole: %v", err)
@@ -469,32 +467,49 @@ func TestUpdateRole_OldNameClaimedByACreateKeepsItsEntry(t *testing.T) {
 	requireNames(t, f.svc, f.role.ID, "a", "b")
 }
 
-// The record carries the old name again when the rename comes to remove the
-// old entry: the entry is that record's, and it stays and is reported.
+// The role is deleted and its id and old name are used again before the rename
+// removes the old entry, up to the removal itself. The entry is then the new
+// role's: it stays, and the new role is found under its name.
 func TestUpdateRole_OldNameCarriedAgainKeepsItsEntry(t *testing.T) {
 	ctx := context.Background()
-	f := newRenameFixture(t, true)
-	f.kv.swap = func(_ context.Context, op func() (bool, error)) (bool, error) {
-		swapped, err := op()
-		for _, key := range []string{
-			nameIndexKey("acme", "a"), nameIndexKey("acme", "b"), tenantIndexKey("acme", f.role.ID), primaryKey(f.role.ID),
-		} {
-			if err := f.kv.Delete(ctx, key); err != nil {
-				t.Errorf("Delete %s: %v", key, err)
+	for _, atRemoval := range []bool{false, true} {
+		f := newRenameFixture(t, true)
+		reused := 0
+		replace := func() {
+			reused++
+			for _, key := range []string{
+				nameIndexKey("acme", "a"), nameIndexKey("acme", "b"), tenantIndexKey("acme", f.role.ID), primaryKey(f.role.ID),
+			} {
+				if err := f.kv.memKVStore.Delete(ctx, key); err != nil {
+					t.Errorf("Delete %s: %v", key, err)
+				}
+			}
+			if err := f.reuse(); err != nil {
+				t.Errorf("CreateRole: %v", err)
 			}
 		}
-		if err := f.reuse(); err != nil {
-			t.Errorf("CreateRole: %v", err)
+		if atRemoval {
+			f.kv.erase = func(key string) {
+				if key == nameIndexKey("acme", "a") {
+					replace()
+				}
+			}
+		} else {
+			f.kv.swap = func(_ context.Context, op func() (bool, error)) (bool, error) {
+				swapped, err := op()
+				replace()
+				return swapped, err
+			}
 		}
-		return swapped, err
+		if err := f.rename(f.svc, "b"); err != nil {
+			t.Errorf("atRemoval=%t: UpdateRole: %v", atRemoval, err)
+		}
+		if reused != 1 {
+			t.Fatalf("atRemoval=%t: the id was used again %d times, want once", atRemoval, reused)
+		}
+		f.requireEntries(t, map[string]bool{"a": true, "b": false})
+		requireNames(t, f.svc, f.role.ID, "a", "b")
 	}
-	err := f.rename(f.svc, "b")
-	var reported *IndexCompensationError
-	if !errors.As(err, &reported) {
-		t.Errorf("UpdateRole = %v, want *IndexCompensationError", err)
-	}
-	f.requireEntries(t, map[string]bool{"a": true, "b": false})
-	requireNames(t, f.svc, f.role.ID, "a", "b")
 }
 
 // revokerFunc is a HolderRevoker that runs a function.

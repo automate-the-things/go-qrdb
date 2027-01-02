@@ -18,8 +18,8 @@ Fixed:
 - **A rename and an index repair leave each other's entries alone (#3132).**
   `RepairIndexes` writes index entries only for the record it read, and
   returns an error when a rename comes first. A rename removes its old entry
-  only while the stored record carries another name. It leaves and reports the
-  entry when the record carries the old name or is gone.
+  only while it is the one the rename read. An entry claimed since, by a new
+  role with the same id and name too, stays.
 - **`RepairIndexes` refuses a role that is being deleted (#3132).** It returns
   a `RoleDeletingError`, and gives back the entries it wrote when the delete
   starts during the repair.
@@ -32,6 +32,14 @@ Fixed:
   by one, each only while it holds the bytes that were read. A record that
   changed after the mark stays, and `DeleteRole` returns
   `tenant.ErrConcurrentUpdate`. An entry that names another role stays.
+- **A delete or a rename that stalls leaves a new role with the same id alone
+  (#3132).** Each role record, and each index entry written on its own, now
+  holds a generation that no other has, so a late removal does not match what
+  a new role wrote. Roles and entries stored before stay valid. An earlier
+  version does not read an entry with a generation: on a cluster with mixed
+  versions, create and rename roles after every node is upgraded.
+- **`DeleteRole` is refused on a store without a conditional write (#3132).**
+  It returns `ErrStoreNotAtomic` and changes nothing, as create and rename do.
 - **A role name that is not valid UTF-8 is refused on create and on rename
   (#3132).** The name index and the record kept different spellings of it, so
   the role was found under neither.
