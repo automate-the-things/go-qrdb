@@ -1,6 +1,6 @@
 # Authentication Factors and PINs — CLI
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-22
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Command group: `qrdb auth`, with a `factor` subgroup implementing the N-factor
@@ -13,7 +13,8 @@ documented in [../key-value/cli.md](../key-value/cli.md#global-flags).
 
 ## `qrdb auth login`
 
-Authenticate the active session using one of the enrolled factors.
+Resolve a factor's lookup key to its user, and print the user and the factor.
+It issues no session and no bearer.
 
 | Flag | Type | Meaning |
 |---|---|---|
@@ -82,6 +83,9 @@ qrdb auth factor add --user 42 --type fido2 --label "spare" \
      --credential-hex a1b2c3... --expected-version 3
 ```
 
+A factor id is a UUID the server issues. `add` prints it as `ID`, and `list`
+shows it in the `ID` column.
+
 ## `qrdb auth factor list`
 
 | Flag | Type | Required |
@@ -104,7 +108,7 @@ except the two conditions — `--if-no-active-type` and `--expected-version` are
 refused as unknown flags; `--user` is **inherited** rather than required.
 
 ```bash
-qrdb auth factor rotate 7 --type mtls --label "laptop" --cert ./alice/new-cert.pem
+qrdb auth factor rotate <factor-id> --type mtls --label "laptop" --cert ./alice/new-cert.pem
 ```
 
 ## `qrdb auth factor relabel <factor-id>`
@@ -120,8 +124,8 @@ qrdb auth factor rotate 7 --type mtls --label "laptop" --cert ./alice/new-cert.p
 | `--force` | bool | allow removing the **last** factor (admin) |
 
 ```bash
-qrdb auth factor remove 7
-qrdb auth factor remove 7 --force     # only when you mean it
+qrdb auth factor remove <factor-id>
+qrdb auth factor remove <factor-id> --force     # only when you mean it
 ```
 
 Removing a user's last factor is refused without `--force`, because it locks
@@ -144,7 +148,7 @@ atomic commit; the factor is no longer listed. Prints `OK`.
 
 ```bash
 qrdb auth factor add --user 42 --type mtls --label "laptop" --cert ./alice/cert.pem
-qrdb auth factor delete 7 --force     # 7 was the user's only factor
+qrdb auth factor delete <factor-id> --force     # it was the user's only factor
 qrdb auth factor add --user 42 --type mtls --label "laptop" --cert ./alice/cert.pem   # binds again
 ```
 
