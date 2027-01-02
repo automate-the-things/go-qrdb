@@ -60,10 +60,14 @@ func TenantEnrollment(t *testing.T, start EnrollmentStartFunc) {
 		t.Helper()
 		return f.client.TenantSetEnrollment(callCtx(t), &pb.TenantSetEnrollmentRequest{Id: id, EkRequired: required})
 	}
+	endorse := func(t *testing.T, f *fixture, id string) (*pb.TenantEnrollmentResponse, error) {
+		t.Helper()
+		return f.client.TenantSetEnrollment(callCtx(t), &pb.TenantSetEnrollmentRequest{Id: id, EndorsementEnabled: proto.Bool(true)})
+	}
 
 	t.Run("round trip", func(t *testing.T) {
 		f := build(t, true)
-		if got := get(t, f, "acme"); got.GetTenantId() != "acme" || !got.GetEkRequired() || got.GetEkRequiredSet() || got.GetUpdatedAt() != "" {
+		if got := get(t, f, "acme"); got.GetTenantId() != "acme" || !got.GetEkRequired() || got.GetEkRequiredSet() || got.GetEndorsementEnabled() || got.GetEndorsementEnabledSet() || got.GetUpdatedAt() != "" {
 			t.Fatalf("before any change = %v, want the default, not stored", got)
 		}
 		stored, err := set(t, f, "acme", proto.Bool(false))
@@ -75,6 +79,16 @@ func TenantEnrollment(t *testing.T, start EnrollmentStartFunc) {
 		}
 		if got := get(t, f, "acme"); !proto.Equal(got, stored) {
 			t.Fatalf("read back %v, want %v", got, stored)
+		}
+		both, err := endorse(t, f, "acme")
+		if err != nil {
+			t.Fatalf("set endorsement_enabled: %v", err)
+		}
+		if !both.GetEndorsementEnabled() || !both.GetEndorsementEnabledSet() || both.GetEkRequired() || !both.GetEkRequiredSet() {
+			t.Fatalf("set of endorsement_enabled answered %v, want it stored beside the opt-out", both)
+		}
+		if got := get(t, f, "acme"); !proto.Equal(got, both) {
+			t.Fatalf("read back %v, want %v", got, both)
 		}
 	})
 
@@ -92,10 +106,12 @@ func TenantEnrollment(t *testing.T, start EnrollmentStartFunc) {
 		f.as(&auth.Identity{Subject: "nobody", TenantID: "acme"})
 		_, err := set(t, f, "acme", proto.Bool(false))
 		wantCode(t, "set without tenants:set_enrollment", err, codes.PermissionDenied)
+		_, err = endorse(t, f, "acme")
+		wantCode(t, "opt-in without tenants:set_enrollment", err, codes.PermissionDenied)
 		_, err = f.client.TenantGetEnrollment(callCtx(t), &pb.TenantGetEnrollmentRequest{Id: "acme"})
 		wantCode(t, "get without tenants:read", err, codes.PermissionDenied)
 		f.operator()
-		if get(t, f, "acme").GetEkRequiredSet() {
+		if got := get(t, f, "acme"); got.GetEkRequiredSet() || got.GetEndorsementEnabledSet() {
 			t.Fatal("a refused set stored a value")
 		}
 	})
@@ -120,6 +136,8 @@ func TenantEnrollment(t *testing.T, start EnrollmentStartFunc) {
 		f.tenants.MakeStrict(t, "acme")
 		_, err = set(t, f, "acme", proto.Bool(true))
 		wantCode(t, "operator sets a strict tenant", err, codes.PermissionDenied)
+		_, err = endorse(t, f, "acme")
+		wantCode(t, "operator opts a strict tenant in", err, codes.PermissionDenied)
 		_, err = f.client.TenantGetEnrollment(callCtx(t), &pb.TenantGetEnrollmentRequest{Id: "acme"})
 		wantCode(t, "operator reads a strict tenant", err, codes.PermissionDenied)
 	})

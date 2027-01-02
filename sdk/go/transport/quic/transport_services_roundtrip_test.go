@@ -43,8 +43,15 @@ func startRoundTripServer(t *testing.T, opts ...quicserver.ServerOption) *Transp
 // client TLS configurations.
 func startRoundTripServerTLS(t *testing.T, serverCfg, clientCfg *tls.Config, opts ...quicserver.ServerOption) *Transport {
 	t.Helper()
+	return startRoundTripServerAdmin(t, roundTripAdmin{}, serverCfg, clientCfg, opts...)
+}
+
+// startRoundTripServerAdmin is startRoundTripServerTLS with admin as the
+// server's admin service.
+func startRoundTripServerAdmin(t *testing.T, admin service.AdminServicer, serverCfg, clientCfg *tls.Config, opts ...quicserver.ServerOption) *Transport {
+	t.Helper()
 	opts = append([]quicserver.ServerOption{quicserver.WithTLS(serverCfg)}, opts...)
-	srv := quicserver.NewServer(nil, roundTripAdmin{}, "127.0.0.1:0", opts...)
+	srv := quicserver.NewServer(nil, admin, "127.0.0.1:0", opts...)
 	if err := srv.Start(); err != nil {
 		t.Fatalf("Start: %v", err)
 	}

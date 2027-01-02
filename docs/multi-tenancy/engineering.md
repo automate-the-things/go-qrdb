@@ -1123,7 +1123,7 @@ it:
 |---|---|
 | get / delete | `AuthorizeTenantTarget(ctx, id, tenants:read / tenants:delete)` |
 | update | `AuthorizeTenantUpdate(ctx, id, patch)` — `tenants:update` for a descriptive field, `tenants:set_isolation` when `patch.IsolationType` is set, `tenants:set_status` when `patch.Status` is set |
-| get / set enrollment settings | `AuthorizeTenantTarget(ctx, id, tenants:read / tenants:set_enrollment)`, a get then `AuthorizeCrossTenantRead(ctx, id, tenants:read)`: a strict tenant's record is neither read nor set from outside it; `enrollpolicy.Service` stores the record in the tenant's home store (`__sys:enrollment/<tenant>`), one compare-and-swap per change |
+| get / set enrollment settings | `AuthorizeTenantTarget(ctx, id, tenants:read / tenants:set_enrollment)`, a get then `AuthorizeCrossTenantRead(ctx, id, tenants:read)`: a strict tenant's record is neither read nor set from outside it; `enrollpolicy.Service` stores the record in the tenant's home store (`__sys:enrollment/<tenant>`), one compare-and-swap per change; a change that names `endorsement_enabled` waits for the `enrollment-endorsement` feature, since an older member drops the field when it writes the record |
 | quotas / entitlements | route permission `tenants:set_quotas` / `tenants:set_entitlements` (cross-scope), re-checked against `id` |
 | create | route permission `tenants:create` (cross-scope) |
 | list | `FilterTenantList` — every tenant with `tenants:list:cross` against `system`, else the caller's own; any refusal other than an RBAC denial is returned, not narrowed |
@@ -1228,7 +1228,12 @@ tenant:
 **The built-in defaults are deliberately conservative**: 5 databases, 1 GiB,
 `prefix` isolation only, and dedicated raft, volume storage, system-managed
 barrier, system-barrier quota and hardware seal strategies **all denied** until
-an operator grants them. Full reference:
+an operator grants them. Under SPEC row `system-barrier-tenant-keys` (planned), the
+system-managed barrier and the system-barrier quota can be granted only on a node
+whose configuration sets
+`tenant.allow_system_barrier_keys: true`; the default is `false`. The home group of
+a system-managed tenant is then asked for with as many replicas as there are
+members that allow it. Full reference:
 [../configuration/](../configuration/).
 
 The database, raft-group and dedicated-WAL limits hold for every database the

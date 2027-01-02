@@ -855,6 +855,12 @@ func (t *Transport) Drain(ctx context.Context) error {
 	}
 	defer func() { _ = resp.Body.Close() }()
 
+	// The server cannot drain at all (a standalone node): its body is the
+	// error every other refused verb answers, not a drain status.
+	if resp.StatusCode == http.StatusNotImplemented {
+		return t.decodeErrorResponse("Drain", resp)
+	}
+
 	var drainResp transport.DrainResponse
 	if err := json.NewDecoder(resp.Body).Decode(&drainResp); err != nil {
 		return &transport.RequestError{Method: "Drain", Err: &jsonDecodeError{Err: err}}
