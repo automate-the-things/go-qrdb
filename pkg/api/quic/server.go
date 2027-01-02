@@ -44,6 +44,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/cert"
 	"github.com/jeremyhahn/go-qrdb/pkg/clientlimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/clienttrust"
+	"github.com/jeremyhahn/go-qrdb/pkg/enrollpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/group"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
@@ -95,6 +96,7 @@ type Server struct {
 	certEnroll        service.CertEnrollmentServicer
 	invitations       service.InvitationServicer
 	registration      service.RegistrationServicer
+	enrollment        *enrollpolicy.Service
 	onboarding        service.TenantOnboardingServicer
 	placementPolicies placementpolicy.Servicer
 	collectionSvc     service.CollectionServicer
@@ -242,6 +244,16 @@ type Server struct {
 	// true and refuses the stream instead of admitting it uncounted.
 	acceptClosingMu sync.Mutex
 	acceptClosing   bool
+
+	// started is set, under acceptClosingMu, once Start has the listener
+	// serving: what Start writes is then visible to ServeLinkStream, which an
+	// embedder's endpoint may call at any time.
+	started bool
+
+	// linkStreams holds the streams ServeLinkStream is serving (key), mapped
+	// to struct{}{}. Their connections are the embedder's and not in conns, so
+	// Stop's close pass resets the streams themselves.
+	linkStreams sync.Map
 
 	// stopping is closed when Stop begins (once, via stopOnce), and ends every
 	// watch stream then in progress. A watch is the one handler that does not
@@ -496,6 +508,12 @@ func WithCertEnrollment(svc service.CertEnrollmentServicer) ServerOption {
 // user.Invite and the PUBLIC invitation.Redeem.
 func WithInvitations(svc service.InvitationServicer) ServerOption {
 	return func(s *Server) { s.invitations = svc }
+}
+
+// WithTenantEnrollment configures the service behind the reads and changes of
+// a tenant's enrollment settings (enrollment.ek_required).
+func WithTenantEnrollment(svc *enrollpolicy.Service) ServerOption {
+	return func(s *Server) { s.enrollment = svc }
 }
 
 // WithRegistration configures the account registration service: the
@@ -895,6 +913,10 @@ func (s *Server) Start() error {
 	s.wg.Add(1)
 	go s.acceptLoop()
 
+	s.acceptClosingMu.Lock()
+	s.started = true
+	s.acceptClosingMu.Unlock()
+
 	return nil
 }
 
@@ -1082,6 +1104,13 @@ func (s *Server) Stop() {
 	s.conns.Range(func(key, _ any) bool {
 		if conn, ok := key.(*quicgo.Conn); ok {
 			_ = conn.CloseWithError(stopCloseCode, stopCloseReason)
+		}
+		return true
+	})
+	s.linkStreams.Range(func(key, _ any) bool {
+		if stream, ok := key.(servedStream); ok {
+			stream.CancelWrite(uint64(stopCloseCode))
+			stream.CancelRead(uint64(stopCloseCode))
 		}
 		return true
 	})

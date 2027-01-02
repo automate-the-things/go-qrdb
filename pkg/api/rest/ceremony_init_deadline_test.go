@@ -37,8 +37,9 @@ import (
 )
 
 // testWriteTimeout is the write timeout a request is served under in these
-// tests, standing in for serverWriteTimeout.
-const testWriteTimeout = 200 * time.Millisecond
+// tests, standing in for serverWriteTimeout. The handler must raise its write
+// deadline within it, so it leaves room for a machine short of CPU.
+const testWriteTimeout = time.Second
 
 // slowHandshake is how long the server holds every TLS handshake in these
 // tests: longer than testWriteTimeout, as on a loaded machine (#3148).

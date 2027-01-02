@@ -71,6 +71,11 @@ type Config struct {
 	// TLS configuration when set.
 	TLSConfig *tls.Config
 
+	// TLSServerName is the full host name the client sends as the TLS
+	// server name (SNI) and checks the server's certificate against. When
+	// empty, the host of Address is used, or TLSConfig's own ServerName.
+	TLSServerName string
+
 	// Timeout is the default timeout for individual requests. When
 	// zero, a default of 30 seconds is used.
 	Timeout time.Duration
@@ -139,6 +144,24 @@ func WithTLSConfig(cfg *tls.Config) Option {
 	return func(c *Config) {
 		c.TLSEnabled = true
 		c.TLSConfig = cfg
+	}
+}
+
+// WithTLSServerName enables TLS and sets the server name: the full host name
+// the client sends as SNI, and the one it checks the server's certificate
+// against. Use it when the address dialed is not the name to be served under,
+// for example a tenant's own name reached through a node's IP address. It
+// takes precedence over the ServerName of a config set by WithTLSConfig; an
+// empty name leaves the default, the host of the address.
+//
+// The name selects no trust: a CA file (WithTLS, WithMTLS) or a custom config
+// (WithTLSConfig) is still required.
+func WithTLSServerName(name string) Option {
+	return func(c *Config) {
+		c.TLSServerName = name
+		if name != "" {
+			c.TLSEnabled = true
+		}
 	}
 }
 
