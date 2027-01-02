@@ -39,10 +39,6 @@ const auditComponent = "holds"
 // after the store answered and so does not ride on the request's budget.
 const auditSettleTimeout = 5 * time.Second
 
-// maxReasonLen bounds a reason, in bytes: it is replicated to every member and
-// repeated in both audit records of the call.
-const maxReasonLen = 1024
-
 // Service places and lifts holds. It asks the registry whether the hold may
 // exist and whether the caller may act as its source before it reads or
 // writes anything, and it audits each call it lets through. There is no call
@@ -67,41 +63,53 @@ func NewService(registry *Registry, store *Store, logger audit.AuditLogger, poli
 	return &Service{registry: registry, store: store, audit: logger, policy: policy}, nil
 }
 
-// Place holds id's target for id's source, for reason. The record names the
-// identity on ctx as who asked, and the present time. It reports whether it
-// placed the hold: one that stands already is a success that changes nothing,
-// and keeps its own reason, requester and time. The standing record is not
-// read, so one that no longer decodes stands too, until its source lifts it.
+// Place holds id's target for id's source, for reason, one of those the source
+// registered. The reference is text of the source's own, such as a ticket, or
+// empty. The record names the identity on ctx and its tenant as who asked, and
+// the present time. It reports whether it placed the hold: one that stands
+// already is a success that changes nothing, and keeps its own reason,
+// reference, requester and time. The standing record is not read, so one that
+// no longer decodes stands too, until its source lifts it.
 //
-// It refuses an unregistered kind or source (*UnregisteredError), a caller
-// that may not act as the source (*NotSourceError), an empty or malformed
-// field or a reason over 1024 bytes (*InvalidFieldError) and, under
+// It refuses an unregistered kind or source, and a reason the source did not
+// register (*UnregisteredError), a caller that may not act as the source
+// (*NotSourceError), an empty or malformed field, an identity without a tenant
+// or a reference over 1024 bytes (*InvalidFieldError) and, under
 // audit.FailClosed, a call that cannot be audited (*audit.GateError); a
 // refusal writes no hold. After a *StoreError it is not known whether the hold
 // stands: placing it again is safe.
-func (s *Service) Place(ctx context.Context, id ID, reason string) (bool, error) {
+func (s *Service) Place(ctx context.Context, id ID, reason Reason, reference string) (bool, error) {
 	caller, err := s.authorize(ctx, id)
 	if err != nil {
 		return false, err
 	}
-	if err := checkReason(reason); err != nil {
+	if err := s.registry.checkReason(id.Source, reason); err != nil {
 		return false, err
 	}
-	r := Record{ID: id, Reason: reason, RequestedBy: caller.Subject, PlacedAt: time.Now().UTC()}
+	r := Record{
+		ID:                id,
+		Reason:            reason,
+		Reference:         reference,
+		RequestedBy:       caller.Subject,
+		RequestedByTenant: caller.TenantID,
+		PlacedAt:          time.Now().UTC(),
+	}
 	if _, _, err := r.Encode(); err != nil {
 		return false, err
 	}
 	return s.audited(ctx, func() audit.AuditEvent {
 		ev := holdEvent(ActionPlace, caller, id)
-		ev.Attributes["reason"] = reason
+		ev.Attributes["reason"] = string(reason)
+		ev.Attributes["reference"] = reference
 		return ev
 	}, func() (bool, error) { return s.store.PutIfAbsent(ctx, r) })
 }
 
 // Lift removes the hold of id's source on id's target, and no other source's.
 // It reports whether it lifted one: where none stands, it is a success that
-// changes nothing. It refuses what Place refuses, but for the reason, which it
-// does not take.
+// changes nothing. It refuses what Place refuses, but for the reason and the
+// reference, which it does not take, and the caller's tenant, which it only
+// audits.
 func (s *Service) Lift(ctx context.Context, id ID) (bool, error) {
 	caller, err := s.authorize(ctx, id)
 	if err != nil {
@@ -113,15 +121,6 @@ func (s *Service) Lift(ctx context.Context, id ID) (bool, error) {
 	return s.audited(ctx, func() audit.AuditEvent {
 		return holdEvent(ActionLift, caller, id)
 	}, func() (bool, error) { return s.store.Remove(ctx, id) })
-}
-
-// checkReason refuses a reason that is empty, is not UTF-8 or is over
-// maxReasonLen.
-func checkReason(reason string) error {
-	if len(reason) > maxReasonLen {
-		return &InvalidFieldError{Field: "reason"}
-	}
-	return checkField("reason", reason)
 }
 
 // authorize returns the identity on ctx once id's kind and source are
@@ -170,17 +169,18 @@ func (s *Service) audited(ctx context.Context, newEvent func() audit.AuditEvent,
 }
 
 // holdEvent renders the event of action on the hold id names, without an
-// outcome. It carries no tenant: the record is the platform's, whatever the
-// kind of target.
+// outcome. The caller's tenant is an attribute, and the event has no tenant of
+// its own: the record is the platform's, whatever the kind of target.
 func holdEvent(action string, caller *auth.Identity, id ID) audit.AuditEvent {
 	return audit.AuditEvent{
 		Actor:    caller.Subject,
 		Resource: auditResource,
 		Action:   action,
 		Attributes: map[string]any{
-			"kind":   id.Kind,
-			"target": id.Target,
-			"source": id.Source,
+			"kind":         id.Kind,
+			"target":       id.Target,
+			"source":       id.Source,
+			"actor_tenant": caller.TenantID,
 		},
 	}
 }

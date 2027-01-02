@@ -88,10 +88,16 @@ them, on any transport.
 
 ## Enrollment settings
 
-A tenant's enrollment settings hold one setting, `ek_required`: whether device
-enrollment needs a TPM endorsement key (EK). It is `true` until the tenant sets
-it. qrdb stores the setting, audits each change and answers it; the layer that
-enrolls devices reads it and enforces it.
+A tenant's enrollment settings hold two settings, each at its default until
+the tenant sets it:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `ek_required` | `true` | whether device enrollment needs a TPM endorsement key (EK) |
+| `endorsement_enabled` | `false` | whether an administrator's endorsement may enroll a device (ACME challenge `endorse-01`) |
+
+qrdb stores the settings, audits each change and answers them; the layer that
+enrolls devices reads them and enforces them.
 
 ```
 PUT /v1/tenants/acme/enrollment
@@ -99,14 +105,19 @@ PUT /v1/tenants/acme/enrollment
 
 200
 {"tenant_id": "acme", "ek_required": false, "ek_required_set": true,
+ "endorsement_enabled": false, "endorsement_enabled_set": false,
  "updated_at": "2026-12-28T09:30:00Z", "updated_by": "admin"}
 ```
 
-- **A set names only the settings it changes.** It answers the settings as
+- **A set names only the settings it changes**, one or both, and leaves the
+  other as it is. It answers the settings as
   stored, as a get does. A set that names none is refused
-  (`enrollpolicy.ErrNoSetting`, 400 / `INVALID_ARGUMENT`).
-- **`ek_required_set` tells a stored value from the default.** `updated_at` and
-  `updated_by` are absent while nothing is stored.
+  (`enrollpolicy.ErrNoSetting`, 400 / `INVALID_ARGUMENT`). On REST and MCP a
+  setting given as `null` refuses the whole set; the protobuf requests of the
+  other transports have no null.
+- **`ek_required_set` and `endorsement_enabled_set` tell a stored value from
+  the default.** `updated_at` and `updated_by` are of the last change to either
+  setting, and absent while nothing is stored.
 - **Another tenant's settings are reached as its users and roles are.** Beside
   the permission, the target's effective isolation policy must be
   `operator-access`; the settings of a strict tenant are neither read nor set
@@ -117,8 +128,22 @@ PUT /v1/tenants/acme/enrollment
   record moved. A set that keeps losing is refused, and changes nothing, with
   `*enrollpolicy.EnrollmentContendedError`: 409 on REST, `ABORTED` on every
   other transport. Send it again.
-- **Each change is audited** as `tenant.enrollment.set`, with the value it
-  replaced. A change the audit trail cannot record is refused.
+- **Each change is audited** as `tenant.enrollment.set`, one record for each
+  setting the set names, with the value it replaced. A change the audit trail
+  cannot record is refused, and so is a set that names `endorsement_enabled` on
+  a node that has no audit logger (`*audit.GateError`): nothing is stored.
+- **In a cluster, `endorsement_enabled` is set only once every member supports
+  it.** Until then a set that names it is refused whole and changes nothing
+  (`*feature.NotActiveError` for `enrollment-endorsement`, 503 /
+  `UNAVAILABLE`); send it again when the capability report lists
+  `enrollment-endorsement` in `activeFeatures`. A get, and a set of
+  `ek_required` alone, do not wait.
+- **The Go SDK sends both settings in one request only to a server that lists
+  the feature.** Every remote transport reads the capability report first, which
+  needs `admin:capabilities`. When the report does not list
+  `enrollment-endorsement`, or the caller may not read it, the call returns
+  `*transport.CapabilityUnsupportedError` and nothing is sent. A request that
+  names one setting reads no report.
 - **The record lives in the tenant's home store**, beside its users and roles.
   Of a tenant with its own home group, no other store holds a copy.
 
@@ -195,7 +220,11 @@ separately by `X-QRDB-Database` or its per-transport equivalent. Detail:
 
 `isolation_type`: `prefix` (default) · `barrier` · `volume` · `raft`.
 `barrier_auto_unseal` selects **system-managed** auto-unseal over the secure
-self-managed default and is **entitlement-gated**. `volume_pool` (optional)
+self-managed default and is **entitlement-gated**; under SPEC row `system-barrier-tenant-keys` (planned)
+it also needs `tenant.allow_system_barrier_keys` in the node's configuration, and
+without that key a grant of `allow_system_managed_barrier` and a
+`system_barrier_quota` other than `0`, `-1` included, are refused; `0` clears a
+quota on every node. `volume_pool` (optional)
 names the volume pool a `volume` or `raft` tenant is placed on; empty uses the
 tenant's default pool, the first of its allowed pools. A tenant's location is a
 volume pool resolved on each node; no request or response names a directory.
@@ -562,7 +591,7 @@ leaks to a caller with no access to the tier.
 | Isolation change to `barrier` on a node with the seal subsystem off, whether or not the tenant exists (see [Seal-off nodes](#seal-off-nodes)) | 422 | `FAILED_PRECONDITION` — `tenant.ErrBarrierIsolationUnavailable`, class `Unprocessable`; nothing changed or created |
 | Barrier init by any certificate other than the onboarded admin's | 403 | `PERMISSION_DENIED` — `*middleware.FirstInitCertificateMismatchError` |
 | Barrier init, `auth.mtls_binding_policy: required`, tenant has no onboarded admin | 403 | `PERMISSION_DENIED` — `*middleware.FirstInitNotOnboardedError` |
-| Create with an id that is not a SPIFFE trust domain (anything but lowercase letters, digits, `.`, `-`, `_`), or that equals `auth.cluster_trust_domain` | 400 | `INVALID_ARGUMENT` — `*tenant.TenantTrustDomainError`; nothing written |
+| Create with an id that is not a SPIFFE trust domain (anything but lowercase letters, digits, `.`, `-`, `_`), or that equals `auth.cluster_trust_domain`; every creation path refuses it, onboarding and the tenant service's own `CreateTenant` alike | 400 | `INVALID_ARGUMENT` — `*tenant.TenantTrustDomainError`; nothing written |
 | Create **or delete** a RESERVED tenant id | 400 | `INVALID_ARGUMENT` — `*ReservedTenantIDError` |
 | Create under a DELETED tenant id | 409 | `ALREADY_EXISTS` — `*TenantDeletedError`, carries the retirement time |
 | Delete while the tenant owns databases | 409 | `FAILED_PRECONDITION` — `*TenantHasDatabasesError`, names them |

@@ -92,7 +92,45 @@ func TestTS_CLI_PerProtocol(t *testing.T) {
 		proto := proto
 		t.Run(proto.name, func(t *testing.T) {
 			testTSLifecycleOverProtocol(t, node, proto)
+			testTSCommaTagOverProtocol(t, node, proto)
 		})
+	}
+}
+
+// testTSCommaTagOverProtocol writes a tag value that contains a comma, next to
+// the point a filter split at the comma would match, and queries it: every
+// transport returns that one point, except REST, whose query parameter cannot
+// carry the value and which refuses it (docs/time-series/cli.md).
+func testTSCommaTagOverProtocol(t *testing.T, node *multiProtoNode, proto multiProtocol) {
+	t.Helper()
+	metric := fmt.Sprintf("tscli_comma_%s_%d", proto.name, time.Now().UnixNano())
+	for value, tags := range map[string][]string{
+		"1": {"--tag", "note=a,env=b"},
+		"2": {"--tag", "note=a", "--tag", "env=b"},
+	} {
+		args := append([]string{"ts", "write", "--metric", metric, "--value", value, "--timestamp", value}, tags...)
+		if out, err := runCLIProto(t, node, proto, args...); err != nil {
+			t.Fatalf("[%s] ts write %v: %v\noutput: %s", proto.name, tags, err, out)
+		}
+	}
+
+	out, err := runCLIProto(t, node, proto, "--output", "json", "ts", "query",
+		"--metric", metric, "--start", "0", "--end", "10", "--tag", "note=a,env=b")
+	if proto.name == "rest" {
+		if err == nil || !strings.Contains(out, "cannot be sent in a REST query") {
+			t.Fatalf("[%s] ts query --tag note=a,env=b: err = %v, output = %q, want the tag refused", proto.name, err, out)
+		}
+		return
+	}
+	if err != nil {
+		t.Fatalf("[%s] ts query --tag note=a,env=b: %v\noutput: %s", proto.name, err, out)
+	}
+	var resp tsQueryResponseJSON
+	if err := json.Unmarshal([]byte(out), &resp); err != nil {
+		t.Fatalf("[%s] decode `ts query --output json`: %v\noutput: %s", proto.name, err, out)
+	}
+	if len(resp.Points) != 1 || resp.Points[0].Value != 1 {
+		t.Fatalf("[%s] ts query --tag note=a,env=b = %+v, want only the point with the comma", proto.name, resp.Points)
 	}
 }
 

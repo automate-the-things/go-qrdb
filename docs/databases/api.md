@@ -16,7 +16,7 @@ gRPC wire over a UDS, so its methods match the gRPC column.
 | Capability | REST | gRPC / Unix | QUIC | MCP tool | Embedded (`Client.Database()`) | `scp` permission |
 |---|---|---|---|---|---|---|
 | Create | `POST /v1/databases` | `DatabaseCreate` | `db.Create` | `qrdb_database_create` | `CreateDatabase` | `databases:create` (+ `create_raft` / `create_volume`) |
-| Get | `GET /v1/databases/{name}` | `DatabaseGet` | `db.Get` | `qrdb_database_get` | `GetDatabase` | `databases:read` |
+| Get | `GET /v1/databases/{name}`, `GET /v1/databases/{name}/info` | `DatabaseGet` | `db.Get` | `qrdb_database_get` | `GetDatabase` | `databases:read` |
 | List | `GET /v1/databases/list` | `DatabaseList` | `db.List` | `qrdb_database_list` | `ListDatabases` | `databases:list` |
 | Drop | `DELETE /v1/databases/{name}` | `DatabaseDrop` | `db.Drop` | `qrdb_database_drop` | `DropDatabase` | `databases:delete` |
 | Update protocol | `PATCH /v1/databases/{name}/protocol` | `DatabaseUpdateProtocol` | `db.UpdateProtocol` | `qrdb_database_update_protocol` | `UpdateDatabaseProtocol` | `databases:update` |
@@ -34,6 +34,10 @@ gRPC wire over a UDS, so its methods match the gRPC column.
 Fifteen capabilities, all present on all six transports. Update SQL settings
 is specified in [../row-locking/api.md](../row-locking/api.md); the compaction
 policy below and in [../key-value/engineering.md](../key-value/engineering.md).
+
+**A database named `list` is read at `GET /v1/databases/{name}/info`.** Both
+Get paths answer the same for every other name; `GET /v1/databases/list` is the
+listing. The Go SDK's `GetDatabase` over REST picks the path itself.
 
 **Update protocol and Update etcd change separate settings.** Update protocol
 sets `mysql` and `postgresql`, both on every call, and leaves the etcd setting
@@ -99,17 +103,35 @@ Shipped:
 ```json
 { "name": "billing", "backend": "raft",
   "dataDir": "<install-dir>/data/billing",
-  "mode": "distributed", "replicas": 3,
+  "replicas": 3,
   "protocol": { "mysql": false, "postgresql": true,
-                "etcd": { "enabled": false, "listenAddr": ":2379" } },
-  "barrier": { "enabled": true, "mode": "passphrase",
-               "secret": "correct horse battery" },
-  "connection": { "transport": "tcp", "address": "db2.example.com:63003" } }
+                "etcd": { "enabled": false, "listenAddr": ":2379" } } }
 ```
 
-Response — `DatabaseInfo`, which adds `tenantId`, `status`, `shardId`,
-`storageCodec` (absent for the node's default codec) and `dedicatedWal`. A
-Raft block reports no shard ID of its own: the database's is `shardId`.
+A database with a barrier is not replicated and has its own `dataDir`, which
+only the system tenant can set (see `DatabaseBarrierConfig` below):
+
+```json
+{ "name": "ledger", "backend": "pebble",
+  "dataDir": "<install-dir>/data/ledger",
+  "barrier": { "enabled": true, "mode": "passphrase",
+               "secret": "correct horse battery" } }
+```
+
+A request may also carry `tenantId`, as the Go SDK's `TenantDatabaseClient`
+sends it. The server accepts and discards it: the new database belongs to the
+caller's authenticated tenant, whatever tenant the request names. Only that
+spelling is accepted: `tenantID`, like any other member the request does not
+define, is refused with 400. The REST request has no `mode` and no
+`connection`; the Go SDK's REST client refuses a create that sets either,
+before sending, with a `transport.ConfigError` naming the field. A create that
+also carries a barrier passphrase over plain HTTP is refused with
+`BarrierSecretRequiresTLSError` instead.
+
+Response — `DatabaseInfo`, which adds `tenantId` (absent for a database of the
+system tenant), `status`, `shardId`, `storageCodec` (absent for the node's
+default codec) and `dedicatedWal`. A Raft block reports no shard ID of its
+own: the database's is `shardId`.
 `status` is `remote` on a node that does not hold a non-replicated database
 (OD-2): another node, the catalog record's `owner_node`, holds it, and this
 node forwards its requests there. The Go `database.DatabaseInfo` carries that
@@ -270,6 +292,13 @@ field 2 (`shard_id`) of `DatabaseRaftConfig`; on the JSON transports the key is
 not a field and is ignored. See
 [engineering.md](engineering.md#cluster-wide-shard-ids).
 
+On MCP, `qrdb_database_update_etcd` takes `enabled`, `listen_addr` and
+`etcd_advertise_urls` (array of strings, named as on `qrdb_database_create`).
+The update replaces the whole etcd configuration: an omitted `enabled` turns
+etcd off, an omitted `listen_addr` clears the listen address, and an omitted
+`etcd_advertise_urls` removes the advertised client URLs. With `enabled` true,
+`listen_addr` is required.
+
 On MCP the Raft configuration is flat tool arguments, reaching every field the
 other transports carry. `qrdb_database_create` names the top-level fields with
 a `raft_` prefix; `qrdb_database_update_raft` names them bare. The discovery
@@ -424,8 +453,21 @@ strings:
 | Consistency proof | `GET /vlog/proof/consistency` | `VlogProveConsistency` | `vlog.ProveConsistency` | `qrdb_vlog_prove_consistency` | `ProveConsistency` | `vlog:proof` |
 | Head | `GET /vlog/head` | `VlogHead` | `vlog.Head` | `qrdb_vlog_head` | `Head` | `vlog:head` |
 | Sign head | `POST /vlog/head/sign` | `VlogSignHead` | `vlog.SignHead` | `qrdb_vlog_sign_head` | `SignHead` | `vlog:sign_head` |
+| Add cosignatures | `POST /vlog/cosignatures` | `VlogAddCosignatures` | `vlog.AddCosignatures` | `qrdb_vlog_add_cosignatures` | `AddCosignatures` | `vlog:cosign` |
 | Rotate key | `POST /vlog/key/rotate` | `VlogRotateKey` | `vlog.RotateKey` | `qrdb_vlog_rotate_key` | `RotateKey` | `vlog:sign_head` |
 | Expire bodies | `POST /vlog/expire` | `VlogExpireBodies` | `vlog.ExpireBodies` | `qrdb_vlog_expire_bodies` | `ExpireBodies` | `vlog:expire` |
+
+A log created with `cosigners` and `cosign_threshold` takes the C2SP
+cosignatures of those parties on its checkpoints. Adding them sends the
+checkpoint note with the cosigners' lines; each line is verified under a key
+of the log before it is stored, so `vlog:cosign`, which Admin and Operator
+hold, only bounds who may ask. The answer is the stored note and its report:
+the size and root, each cosigner that signed and when, the threshold, and
+`cosigned`, true once that many parties have signed. The head of such a log
+carries the same report. With `cosigned` set, the head's `checkpoint` is the
+newest one that meets the threshold among the log's last 1000 checkpoints; when
+none does, it has no checkpoint and the report says `cosigned: false`. `size`
+and `root` stay those of the tree.
 
 Rotating the head-signing key is a use of that key, like signing a head, so
 it is gated on `vlog:sign_head`: an Operator rotates, and an Admin is refused.
@@ -450,13 +492,14 @@ base64:
 | Route | Request |
 |---|---|
 | `GET /vlog/logs` | none; the logs of the request's database |
-| `POST /vlog/log` | `{"log", "origin", "verifier_keys", "allow_expire_bodies", "signing_key_type"}`; `signing_key_type` is `ed25519`, `ecdsa-p256-sha256` or absent for a log with no key |
+| `POST /vlog/log` | `{"log", "origin", "verifier_keys", "allow_expire_bodies", "signing_key_type", "cosigners", "cosign_threshold"}`; `signing_key_type` is `ed25519`, `ecdsa-p256-sha256` or absent for a log with no key; the last two are for a cosigned log |
 | `POST /vlog/append` | `{"log", "entries"}` |
 | `GET /vlog/entries` | `log`, and optional `from` and `limit` |
 | `GET /vlog/proof/inclusion` | `log`, `index`, `size` |
 | `GET /vlog/proof/consistency` | `log`, `size1`, `size2` |
-| `GET /vlog/head` | `log` |
+| `GET /vlog/head` | `log`, and optional `cosigned` (`true` or `false`) |
 | `POST /vlog/head/sign` | `{"log"}` |
+| `POST /vlog/cosignatures` | `{"log", "checkpoint"}`; `checkpoint` is the signed note with the cosigners' lines |
 | `POST /vlog/key/rotate` | `{"log", "signing_key_type"}`; `signing_key_type` is `ed25519` or `ecdsa-p256-sha256`, and is required |
 | `POST /vlog/expire` | `{"log", "cutoff"}` |
 
@@ -466,11 +509,11 @@ integer with `InvalidParameterError`, before the service is reached.
 
 | Condition | REST | gRPC / Unix |
 |---|---|---|
-| Invalid tenant, log name, descriptor, append batch, key type, or an empty checkpoint | 400 | `INVALID_ARGUMENT` |
+| Invalid tenant, log name, descriptor, append batch, key type, an empty checkpoint, or a cosignature line that does not verify or is by no cosigner of the log | 400 | `INVALID_ARGUMENT` |
 | Log or checkpoint already exists | 409 | `ALREADY_EXISTS` |
-| Unknown log or key | 404 | `NOT_FOUND` |
+| Unknown log or key, or cosignatures for a size the log has no checkpoint of | 404 | `NOT_FOUND` |
 | Size or index beyond the tree | 416 | `OUT_OF_RANGE` |
-| Expiry on a log that does not allow it, checkpoint root mismatch, invalid signing key | 409 | `FAILED_PRECONDITION` |
+| Expiry on a log that does not allow it, checkpoint root mismatch, a cosigned note whose text is not the stored checkpoint's, invalid signing key | 409 | `FAILED_PRECONDITION` |
 | Key version conflict | 409 | `ABORTED` |
 | Head signature failure | 500 | `INTERNAL` |
 | Corrupt log table | 500 | `DATA_LOSS` |

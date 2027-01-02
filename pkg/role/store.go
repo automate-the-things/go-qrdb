@@ -1704,7 +1704,8 @@ func OwnerRole(tenantID string) *Role {
 }
 
 // ownerPermissions returns the permission set for the Owner role: every
-// registered permission. This breadth is acceptable ONLY because the Owner
+// registered permission but those reserved for a service principal
+// (permission.ReserveFor). This breadth is acceptable ONLY because the Owner
 // role is confined to the standard (non-compliance) RBAC posture — see
 // OwnerRole and RoleNameOwner.
 func ownerPermissions() []permission.Permission {
@@ -1748,9 +1749,9 @@ const systemRoleNamespace = "go-qrdb:role-namespace/v8/"
 // deterministicUUID derives the stable identifier of a named role in a
 // tenant as an RFC 9562 §5.8 UUIDv8 over SHA-256. UUIDv8 is the version
 // reserved for custom, application-defined derivations, which is what a
-// name-based UUID over an approved hash is: RFC 4122 fixes v3 to MD5 and
-// v5 to SHA-1, neither of which exists under FIPS 140-3, so no versioned
-// name-based UUID can carry a SHA-256 derivation.
+// name-based UUID over an approved hash is: sections 5.3 and 5.5 fix v3 to
+// MD5 and v5 to SHA-1, neither of which exists under FIPS 140-3, so no
+// versioned name-based UUID can carry a SHA-256 derivation.
 //
 // The result keeps the 36-character UUID text shape, so no caller, index
 // key, or wire format reformats.
@@ -1792,14 +1793,30 @@ func isBuiltInRoleIDSpace(id string) bool {
 // validatePermissions checks that every permission in the slice is either
 // registered in the global permission registry or a whole-segment wildcard
 // (e.g. "keys:*"). Wildcards are admitted because the RBAC authorizer expands
-// them against concrete resource:action checks at authorization time.
+// them against concrete resource:action checks at authorization time. A
+// permission reserved for a service principal is refused; a wildcard that
+// covers one does not include it.
 func validatePermissions(perms []permission.Permission) error {
+	if err := refuseReserved(perms); err != nil {
+		return err
+	}
 	for _, p := range perms {
 		if permission.IsWildcard(p) {
 			continue
 		}
 		if !permission.IsRegistered(p) {
 			return &InvalidPermissionError{Permission: string(p)}
+		}
+	}
+	return nil
+}
+
+// refuseReserved returns *ReservedPermissionError for the first permission in
+// perms that is reserved for a service principal (permission.ReserveFor).
+func refuseReserved(perms []permission.Permission) error {
+	for _, p := range perms {
+		if holder, reserved := permission.ReservedHolder(p); reserved {
+			return &ReservedPermissionError{Permission: p.String(), Holder: holder}
 		}
 	}
 	return nil

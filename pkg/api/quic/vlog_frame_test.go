@@ -114,6 +114,13 @@ func (f *fakeLogService) SignHead(ctx context.Context, req *service.SignHeadRequ
 	}, nil
 }
 
+func (f *fakeLogService) AddCosignatures(ctx context.Context, req *service.AddCosignaturesRequest) (*service.AddCosignaturesResponse, error) {
+	if err := f.enter(ctx, req.LogRef, "add verifiable log cosignatures"); err != nil {
+		return nil, err
+	}
+	return &service.AddCosignaturesResponse{Checkpoint: req.Checkpoint}, nil
+}
+
 func (f *fakeLogService) RotateKey(ctx context.Context, req *service.RotateKeyRequest) (*service.RotateKeyResponse, error) {
 	if err := f.enter(ctx, req.LogRef, "rotate verifiable log key"); err != nil {
 		return nil, err
@@ -168,6 +175,7 @@ var vlogMethods = []struct {
 	{"vlog.ProveConsistency", "vlog:proof"},
 	{"vlog.Head", "vlog:head"},
 	{"vlog.SignHead", "vlog:sign_head"},
+	{"vlog.AddCosignatures", "vlog:cosign"},
 	{"vlog.RotateKey", "vlog:sign_head"},
 	{"vlog.ExpireBodies", "vlog:expire"},
 }
@@ -206,8 +214,8 @@ func TestVlogMethods_UnservedWithoutALogService(t *testing.T) {
 // path, Auditor only reads.
 func TestVlogMethods_RoleMatrix(t *testing.T) {
 	admit := map[string]map[string]bool{
-		role.RoleNameAdmin:    {"vlog.Create": true, "vlog.List": true, "vlog.Append": true, "vlog.Get": true, "vlog.ProveInclusion": true, "vlog.ProveConsistency": true, "vlog.Head": true, "vlog.ExpireBodies": true},
-		role.RoleNameOperator: {"vlog.List": true, "vlog.Append": true, "vlog.Get": true, "vlog.ProveInclusion": true, "vlog.ProveConsistency": true, "vlog.Head": true, "vlog.SignHead": true, "vlog.RotateKey": true},
+		role.RoleNameAdmin:    {"vlog.Create": true, "vlog.List": true, "vlog.Append": true, "vlog.Get": true, "vlog.ProveInclusion": true, "vlog.ProveConsistency": true, "vlog.Head": true, "vlog.ExpireBodies": true, "vlog.AddCosignatures": true},
+		role.RoleNameOperator: {"vlog.List": true, "vlog.Append": true, "vlog.Get": true, "vlog.ProveInclusion": true, "vlog.ProveConsistency": true, "vlog.Head": true, "vlog.SignHead": true, "vlog.RotateKey": true, "vlog.AddCosignatures": true},
 		role.RoleNameUser:     {"vlog.List": true, "vlog.Append": true, "vlog.Get": true, "vlog.ProveInclusion": true, "vlog.ProveConsistency": true, "vlog.Head": true},
 		role.RoleNameAuditor:  {"vlog.List": true, "vlog.Get": true, "vlog.ProveInclusion": true, "vlog.ProveConsistency": true, "vlog.Head": true},
 	}

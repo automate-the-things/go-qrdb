@@ -248,7 +248,7 @@ func registerAdminGrants() {
 		// logs that allow it are configuration of the tenant's data, which is
 		// Admin's. Never vlog:sign_head: signing a head is a use of the
 		// owner's key, which follows keys:sign onto the Operator.
-		VlogCreate, VlogExpire,
+		VlogCreate, VlogExpire, VlogCosign,
 		VlogList, VlogAppend, VlogGet, VlogProof, VlogHead,
 		// Admin service
 		AdminHealth, AdminStatus, AdminPeers,
@@ -486,7 +486,7 @@ func registerOperatorGrants() {
 		VectorCompact, VectorGetCompactProg,
 		// Verifiable logs (vlog:sign_head is with the cryptographic
 		// operations above)
-		VlogList, VlogAppend, VlogGet, VlogProof, VlogHead,
+		VlogCosign, VlogList, VlogAppend, VlogGet, VlogProof, VlogHead,
 		// Admin (limited)
 		AdminHealth, AdminStatus,
 		// Audit (read)

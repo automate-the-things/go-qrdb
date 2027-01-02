@@ -60,7 +60,7 @@ func vlogCalls(ctx context.Context, c transport.VlogClient, nilReq bool) map[str
 	}
 	out["VlogProveConsistency"] = err
 	if !nilReq {
-		_, err = c.VlogHead(ctx, &vlogwire.LogRequest{Log: log})
+		_, err = c.VlogHead(ctx, &vlogwire.HeadRequest{Log: log})
 	} else {
 		_, err = c.VlogHead(ctx, nil)
 	}
@@ -71,6 +71,12 @@ func vlogCalls(ctx context.Context, c transport.VlogClient, nilReq bool) map[str
 		_, err = c.VlogSignHead(ctx, nil)
 	}
 	out["VlogSignHead"] = err
+	if !nilReq {
+		_, err = c.VlogAddCosignatures(ctx, &vlogwire.AddCosignaturesRequest{Log: log})
+	} else {
+		_, err = c.VlogAddCosignatures(ctx, nil)
+	}
+	out["VlogAddCosignatures"] = err
 	if !nilReq {
 		_, err = c.VlogRotateKey(ctx, &vlogwire.RotateKeyRequest{Log: log, SigningKeyType: "ed25519"})
 	} else {
@@ -181,6 +187,10 @@ func (f failingLogService) Head(context.Context, *service.HeadRequest) (*service
 }
 
 func (f failingLogService) SignHead(context.Context, *service.SignHeadRequest) (*service.SignHeadResponse, error) {
+	return nil, f.err
+}
+
+func (f failingLogService) AddCosignatures(context.Context, *service.AddCosignaturesRequest) (*service.AddCosignaturesResponse, error) {
 	return nil, f.err
 }
 

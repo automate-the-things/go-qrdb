@@ -2310,7 +2310,7 @@
 # entry under its reason and drops a reason once all its entries have left; a new
 # entry lands above, among the unreasoned ones, until a reason is written for it.
 #
-# KEEP: build-tag-only reach; spaHandler serves the embedded web UI that only a qrdbd_webui build links.
+# KEEP: build-tag-only reach; spaHandler serves the embedded web UI that only a webui build links.
 .	internal	func	github.com/jeremyhahn/go-qrdb/pkg/api/rest.spaHandler.ServeHTTP
 #
 # KEEP: generic function; the analyzer reports a generic at its origin even where it is instantiated and called from a reachable path.
@@ -2615,7 +2615,6 @@ sdk/go	internal	func	github.com/jeremyhahn/go-qrdb/pkg/vector/hnsw.HNSWIndex.sel
 .	internal	func	github.com/jeremyhahn/go-qrdb/pkg/statemachine.VectorConsensusFSM.applyDeleteVector
 .	internal	func	github.com/jeremyhahn/go-qrdb/pkg/statemachine.VectorConsensusFSM.applyUpdateMetadata
 .	internal	func	github.com/jeremyhahn/go-qrdb/pkg/statemachine.VectorConsensusFSM.applyUpsertVector
-.	internal	func	github.com/jeremyhahn/go-qrdb/pkg/statemachine.VectorConsensusFSM.createHNSWIndex
 .	internal	func	github.com/jeremyhahn/go-qrdb/pkg/statemachine.VectorConsensusFSM.loadNamespaces
 .	internal	func	github.com/jeremyhahn/go-qrdb/pkg/statemachine.VectorStateMachine.applyEntry
 .	internal	func	github.com/jeremyhahn/go-qrdb/pkg/statemachine.VectorStateMachine.buildIndexConfig

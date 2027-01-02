@@ -150,8 +150,8 @@ func (d Descriptor) CurrentKey() (HeadKey, bool) {
 	return d.Key(uint32(len(d.Keys)))
 }
 
-// validate refuses a descriptor Create cannot store.
-func (d Descriptor) validate() error {
+// Validate refuses a descriptor Create cannot store.
+func (d Descriptor) Validate() error {
 	if d.Origin == "" || !utf8.ValidString(d.Origin) || strings.ContainsFunc(d.Origin, unicode.IsControl) {
 		return &InvalidDescriptorError{Reason: "origin must be non-empty UTF-8 without control characters"}
 	}
@@ -520,7 +520,7 @@ func (c *Chain) create(w Writer, id LogID, desc Descriptor, key *SigningKey) err
 	if err := id.Validate(); err != nil {
 		return err
 	}
-	if err := desc.validate(); err != nil {
+	if err := desc.Validate(); err != nil {
 		return err
 	}
 	if len(desc.Keys) > 1 {
@@ -1125,11 +1125,15 @@ func requestLogID(req Request) (LogID, bool) {
 	switch q := req.(type) {
 	case HeadRequest:
 		return q.ID, true
+	case CosignedHeadRequest:
+		return q.ID, true
 	case GetRequest:
 		return q.ID, true
 	case InclusionRequest:
 		return q.ID, true
 	case ConsistencyRequest:
+		return q.ID, true
+	case CheckpointRequest:
 		return q.ID, true
 	case DescriptorRequest:
 		return q.ID, true
