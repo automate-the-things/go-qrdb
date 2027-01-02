@@ -96,7 +96,7 @@ func (t *Transport) GetUser(ctx context.Context, id uint64) (*transport.User, er
 	if err != nil {
 		return nil, err
 	}
-	return ceremonyTransportUser(ctx, t.userAuthFactorSvc, u)
+	return userToTransport(ctx, t.userAuthFactorSvc, u)
 }
 
 // GetUserByUsername retrieves a user by tenant-scoped username via the
@@ -141,7 +141,7 @@ func (t *Transport) GetUserByEmail(ctx context.Context, tenantID, email string) 
 	if err != nil {
 		return nil, err
 	}
-	return ceremonyTransportUser(ctx, t.userAuthFactorSvc, u)
+	return userToTransport(ctx, t.userAuthFactorSvc, u)
 }
 
 // GetUserByCertThumbprint resolves a user by mTLS SPKI thumbprint via the
@@ -365,15 +365,13 @@ func (t *Transport) ActivatePending(ctx context.Context, userID uint64) (*transp
 	if err != nil {
 		return nil, err
 	}
-	return ceremonyTransportUser(ctx, t.userAuthFactorSvc, u)
+	return userToTransport(ctx, t.userAuthFactorSvc, u)
 }
 
 // RecordLogin records a successful login of user userID: it raises the
 // user's LastAuth high-water mark and writes nothing else (the store's
 // LastAuth-only conditional merge, which never moves the mark backwards). It
-// is authorized as users:record_login and is the one write a tenant service
-// ceremony may make outside activation; UpdateUser, which writes any field,
-// stays refused to it.
+// is authorized as users:record_login, which does not authorize UpdateUser.
 //
 // The time recorded is the server's: a zero at records now, and an at later
 // than now is clamped to now, so a caller can never pin the mark in the

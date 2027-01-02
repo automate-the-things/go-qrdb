@@ -15,9 +15,6 @@ package embedded
 
 import (
 	"context"
-	"errors"
-
-	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 )
 
 // ContextBinder binds the caller's identity into the context of one embedded
@@ -32,6 +29,9 @@ type ContextBinder func(ctx context.Context) (context.Context, error)
 // reach a handler through it, gated or not. The binder's error is returned
 // unchanged. A nil binder makes New fail with *NilContextBinderError. With
 // no binder installed the context is passed through untouched.
+//
+// The login client (Transport.LoginClient) is the one exception: its caller is
+// not signed in yet, so the binder does not run for it.
 func WithContextBinder(b ContextBinder) Option {
 	return func(t *Transport) {
 		t.binder = &contextBinder{bind: b}
@@ -71,80 +71,25 @@ func (e *NilBoundContextError) Error() string {
 	return "embedded: " + e.Method + ": context binder returned a nil context"
 }
 
-// CeremonyAuthMiddlewareAbsentError refuses a tenant service ceremony call on
-// a transport with no authorization middleware (a node with auth disabled):
-// without it the target's tenant is never checked, so the ceremony fails
-// closed.
-type CeremonyAuthMiddlewareAbsentError struct {
-	// Method is the refused operation.
-	Method string
-}
-
-// Error returns a human-readable description of the refusal.
-func (e *CeremonyAuthMiddlewareAbsentError) Error() string {
-	return "embedded: " + e.Method + ": a tenant service ceremony call needs the authorization middleware, and this transport has none"
-}
-
-// admit is the one gate every dispatch entry point passes: the sealed-window
-// and awaiting-admin-credential gate, then the context binder. The returned
-// context is the one the entry point hands to the auth middleware and the
-// handler.
+// admit is the one gate every dispatch entry point passes, except the login
+// client's (admitLogin): the sealed-window and awaiting-admin-credential gate,
+// then the context binder. The returned context is the one the entry point
+// hands to the auth middleware and the handler.
 func (t *Transport) admit(ctx context.Context, method string) (context.Context, error) {
 	if err := t.gate(method); err != nil {
 		return ctx, err
 	}
-	if err := t.ceremonyAdmitAuthorized(ctx, method); err != nil {
-		return ctx, t.ceremonyRefused(ctx, method, err)
-	}
-	bctx, err := t.bind(ctx, method)
-	if err != nil {
-		return bctx, err
-	}
-	// The binder can supply the identity the handler uses, so the bound
-	// context takes the whole ceremony admission again: the operation
-	// set, then the tenant and lifetime re-check (ErrCeremonyCheckMissing
-	// when it carries none). A cached tenant service context the binder
-	// hands back is therefore refused once its lifetime has passed.
-	if err := t.ceremonyAdmitAuthorized(bctx, method); err != nil {
-		return ctx, t.ceremonyRefused(bctx, method, err)
-	}
-	return bctx, nil
+	return t.bind(ctx, method)
 }
 
-// ceremonyAdmitAuthorized is ceremonyAdmit, and then, for a tenant service
-// ceremony identity, the authorization middleware's presence. The ceremony
-// admission checks the operation set and the grant the context carries, but
-// the target's tenant is decided by the middleware (authorizeUserTarget,
-// authorizeIdentityTenant): a transport without one would authorize every
-// target, so a ceremony call fails closed with
-// *CeremonyAuthMiddlewareAbsentError instead.
-func (t *Transport) ceremonyAdmitAuthorized(ctx context.Context, method string) error {
-	if err := ceremonyAdmit(ctx, method); err != nil {
-		return err
-	}
-	if t.authMW == nil && ctx != nil && auth.IsTenantServiceCeremony(auth.IdentityFromContext(ctx)) {
-		return &CeremonyAuthMiddlewareAbsentError{Method: method}
-	}
-	return nil
-}
-
-// ceremonyRefused records refusal of method to the tenant service ceremony
-// identity ctx carries in the audit trail (principal_kind
-// tenant-service-ceremony) and returns refusal, joined with the reason the
-// record could not be written when it could not (no audit logger, a failed
-// write). A refusal of any other caller is returned as it is.
-func (t *Transport) ceremonyRefused(ctx context.Context, method string, refusal error) error {
-	if ctx == nil {
-		return refusal
-	}
-	identity := auth.IdentityFromContext(ctx)
-	if !auth.IsTenantServiceCeremony(identity) {
-		return refusal
-	}
-	if aerr := t.authMW.AuditCeremonyRefusal(ctx, identity, method, refusal); aerr != nil {
-		return errors.Join(refusal, aerr)
-	}
-	return refusal
+// admitLogin is the gate the login client's methods pass instead of admit: the
+// sealed-window and awaiting-admin-credential gate alone. The caller of a login
+// is by definition not signed in, so it holds no identity for a ContextBinder
+// to bind, and each login method decides on what the call itself carries: the
+// proof, or the bearer. Nothing a login method does rests on an identity in the
+// context.
+func (t *Transport) admitLogin(method string) error {
+	return t.gate(method)
 }
 
 // bind runs the installed ContextBinder on ctx, unless this binder already

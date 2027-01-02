@@ -24,10 +24,15 @@ import (
 	"crypto/x509/pkix"
 	"errors"
 	"math/big"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/dao"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/user"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
@@ -89,6 +94,7 @@ func newFailClosedFixture(t *testing.T, ft auth.AuthFactorType, credential, spki
 	issuer := newMemSessionIssuer()
 	tr, err := New(newMockKVService(), &mockAdminService{}, append([]Option{
 		WithUserAuthFactorService(factorSvc),
+		WithUserService(lookupUserService(lookup)),
 		WithLoginResolver(auth.NewLoginResolver(factorSvc, lookup)),
 		WithSessionIssuer(issuer),
 		WithRoleService(newLoginRoleStore(t)),
@@ -271,5 +277,207 @@ func TestFinishLogin_BuiltinMTLSVerifier(t *testing.T) {
 		f := newFailClosedFixture(t, auth.AuthFactorMTLS, certFP[:], spkiFP[:])
 		fin, err := f.login(t, withVerifiedPeer(context.Background(), other), transport.FactorTypeMTLS, certFP[:], nil)
 		f.requireNoSession(t, fin, err)
+	})
+}
+
+// countingChallenger is a fido2 authenticator that counts the challenges it was
+// asked for and keeps the last request.
+type countingChallenger struct {
+	testFIDO2Verifier
+	calls int
+	last  transport.LoginChallengeRequest
+}
+
+func (c *countingChallenger) BeginChallenge(_ context.Context, req transport.LoginChallengeRequest) ([]byte, map[string]string, time.Time, error) {
+	c.calls++
+	c.last = req
+	return []byte("challenge"), nil, time.Time{}, nil
+}
+
+// errLoginStore is the read failure faultyLoginStore injects.
+var errLoginStore = errors.New("login store: read failed")
+
+// faultyLoginStore is a real in-memory store whose reads fail for the keys and
+// prefixes a test names.
+type faultyLoginStore struct {
+	*kvstoretest.GuardedMemoryStore
+	failGet  string
+	failList string
+}
+
+func (s *faultyLoginStore) Get(ctx context.Context, key string) ([]byte, error) {
+	if s.failGet != "" && strings.HasPrefix(key, s.failGet) {
+		return nil, errLoginStore
+	}
+	return s.GuardedMemoryStore.Get(ctx, key)
+}
+
+func (s *faultyLoginStore) List(ctx context.Context, prefix string) ([]string, error) {
+	if s.failList != "" && strings.HasPrefix(prefix, s.failList) {
+		return nil, errLoginStore
+	}
+	return s.GuardedMemoryStore.List(ctx, prefix)
+}
+
+// requireBeginRefused fails unless BeginLogin with hint returned an error,
+// asked for no challenge and left no login attempt open. It returns the error.
+func requireBeginRefused(t *testing.T, tr *Transport, ch *countingChallenger, hint string) error {
+	t.Helper()
+	resp, err := tr.LoginClient().BeginLogin(context.Background(), transport.BeginLoginRequest{
+		Type: transport.FactorTypeFIDO2, Hint: hint,
+	})
+	if err == nil || resp != nil {
+		t.Fatalf("BeginLogin(%q) = %+v, %v; want a refusal", hint, resp, err)
+	}
+	if ch.calls != 0 {
+		t.Fatalf("BeginLogin(%q) asked the challenger %d time(s) although it was refused", hint, ch.calls)
+	}
+	if n := len(tr.loginSessions.sessions); n != 0 {
+		t.Fatalf("BeginLogin(%q) left %d login attempt(s) open although it was refused", hint, n)
+	}
+	return err
+}
+
+// TestBeginLogin_ReadFailureRefuses: an account or a factor set that cannot be
+// read refuses the login with the read's own error. It is never handed to the
+// challenger as an account without factors.
+func TestBeginLogin_ReadFailureRefuses(t *testing.T) {
+	newTransport := func(t *testing.T, opts ...Option) (*Transport, *countingChallenger) {
+		t.Helper()
+		ch := &countingChallenger{}
+		tr, err := New(newMockKVService(), &mockAdminService{}, append([]Option{WithFactorVerifier(ch)}, opts...)...)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		return tr, ch
+	}
+
+	newStores := func(t *testing.T) (*faultyLoginStore, []Option) {
+		t.Helper()
+		store := &faultyLoginStore{GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore()}
+		users, err := user.NewStore(store, dao.NewAtomicIncrementGenerator(1))
+		if err != nil {
+			t.Fatalf("user.NewStore: %v", err)
+		}
+		factors, err := service.NewUserAuthFactorService(service.UserAuthFactorServiceConfig{KV: store})
+		if err != nil {
+			t.Fatalf("NewUserAuthFactorService: %v", err)
+		}
+		alice, err := users.CreateUser(context.Background(), &user.CreateUserRequest{Username: "alice", Email: "alice@example.com"})
+		if err != nil {
+			t.Fatalf("CreateUser: %v", err)
+		}
+		for _, id := range []string{"first", "second"} {
+			if err := factors.Add(context.Background(), alice.ID, &auth.AuthFactor{
+				ID: id, UserID: alice.ID, Type: auth.AuthFactorFIDO2, Credential: []byte("credential-" + id),
+			}); err != nil {
+				t.Fatalf("Add %s: %v", id, err)
+			}
+		}
+		return store, []Option{WithUserService(users), WithUserAuthFactorService(factors)}
+	}
+
+	t.Run("readable", func(t *testing.T) {
+		_, opts := newStores(t)
+		tr, ch := newTransport(t, opts...)
+		if _, err := tr.LoginClient().BeginLogin(context.Background(), transport.BeginLoginRequest{
+			Type: transport.FactorTypeFIDO2, Hint: "alice@example.com",
+		}); err != nil {
+			t.Fatalf("BeginLogin: %v", err)
+		}
+		if ch.calls != 1 || len(ch.last.Factors) != 2 {
+			t.Fatalf("challenger got %d call(s) and %d factor(s), want 1 and 2", ch.calls, len(ch.last.Factors))
+		}
+	})
+
+	for name, tc := range map[string]struct {
+		inject func(t *testing.T, store *faultyLoginStore)
+		decode bool
+	}{
+		"user record": {inject: func(_ *testing.T, s *faultyLoginStore) { s.failGet = "__sys:users/id/" }},
+		"factor list": {inject: func(_ *testing.T, s *faultyLoginStore) { s.failList = "__sys:auth/factors/" }},
+		"one factor":  {inject: func(_ *testing.T, s *faultyLoginStore) { s.failGet = "__sys:auth/factors/second" }},
+		"undecodable factor": {decode: true, inject: func(t *testing.T, s *faultyLoginStore) {
+			if err := s.Put(context.Background(), "__sys:auth/factors/second", []byte("{")); err != nil {
+				t.Fatalf("Put: %v", err)
+			}
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store, opts := newStores(t)
+			tr, ch := newTransport(t, opts...)
+			tc.inject(t, store)
+			for _, hint := range []string{"alice@example.com", "alice"} {
+				err := requireBeginRefused(t, tr, ch, hint)
+				var undecodable *service.FactorSetDecodeError
+				if tc.decode != errors.As(err, &undecodable) || tc.decode == errors.Is(err, errLoginStore) {
+					t.Errorf("BeginLogin(%q) = %v (%T), want the read's own error", hint, err, err)
+				}
+			}
+		})
+	}
+
+	// A transport missing a service refuses a hint that names an account and
+	// one that names none alike.
+	t.Run("no user service", func(t *testing.T) {
+		tr, ch := newTransport(t, WithUserAuthFactorService(newMemUserAuthFactorService()))
+		for _, hint := range []string{"alice@example.com", "nobody@example.com"} {
+			var missing *MissingUserServiceError
+			if err := requireBeginRefused(t, tr, ch, hint); !errors.As(err, &missing) {
+				t.Errorf("BeginLogin(%q) = %v (%T), want *MissingUserServiceError", hint, err, err)
+			}
+		}
+	})
+	t.Run("no strict factor listing", func(t *testing.T) {
+		_, opts := newStores(t)
+		for name, factorOpt := range map[string][]Option{
+			"none":        {opts[0]},
+			"best effort": {opts[0], WithUserAuthFactorService(newMemUserAuthFactorService())},
+		} {
+			tr, ch := newTransport(t, factorOpt...)
+			for _, hint := range []string{"alice@example.com", "nobody@example.com"} {
+				var missing *MissingUserAuthFactorServiceError
+				if err := requireBeginRefused(t, tr, ch, hint); !errors.As(err, &missing) {
+					t.Errorf("%s: BeginLogin(%q) = %v (%T), want *MissingUserAuthFactorServiceError", name, hint, err, err)
+				}
+			}
+		}
+	})
+}
+
+// TestFinishLogin_NoUserServiceRefuses: the authentication-method policy is on
+// the account, so a login whose account cannot be read gets no session, valid
+// proof or not.
+func TestFinishLogin_NoUserServiceRefuses(t *testing.T) {
+	cred := sha256.Sum256([]byte("credential-fido2"))
+	attempt := func(t *testing.T, users user.UserServicer) error {
+		t.Helper()
+		f := newFailClosedFixture(t, auth.AuthFactorFIDO2, cred[:], nil,
+			WithFactorVerifier(testFIDO2Verifier{}), WithUserService(users))
+		fin, err := f.login(t, context.Background(), transport.FactorTypeFIDO2, cred[:], testLoginProof)
+		f.requireNoSession(t, fin, err)
+		return err
+	}
+
+	t.Run("no user service", func(t *testing.T) {
+		var missing *MissingUserServiceError
+		if err := attempt(t, nil); !errors.As(err, &missing) {
+			t.Fatalf("FinishLogin = %v (%T), want *MissingUserServiceError", err, err)
+		}
+	})
+	t.Run("unreadable account", func(t *testing.T) {
+		users := &mockUserServicer{getUserFn: func(context.Context, uint64) (*user.User, error) {
+			return nil, errLoginStore
+		}}
+		if err := attempt(t, users); !errors.Is(err, errLoginStore) {
+			t.Fatalf("FinishLogin = %v (%T), want the account read's own error", err, err)
+		}
+	})
+	t.Run("absent account", func(t *testing.T) {
+		users := &mockUserServicer{getUserFn: func(context.Context, uint64) (*user.User, error) { return nil, nil }}
+		var notFound *user.UserNotFoundError
+		if err := attempt(t, users); !errors.As(err, &notFound) || notFound.ID != 7 {
+			t.Fatalf("FinishLogin = %v (%T), want *user.UserNotFoundError for user 7", err, err)
+		}
 	})
 }
