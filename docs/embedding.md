@@ -557,7 +557,7 @@ Both `StrategyNone` (plaintext) and `StrategySystemBarrier` (auto-unseal) are
 valid migration sources. User-credential strategies (`passphrase`, `shamir`) are
 not eligible sources. The embedded node recycles the tenant's dedicated Raft host
 in-process with no data loss. See
-[seal/enabling-encryption.md](seal/enabling-encryption.md) for full details.
+[barrier-seal/user.md](barrier-seal/user.md#embedding-qrdb-enable-encryption-on-a-tenant) for full details.
 
 ---
 
