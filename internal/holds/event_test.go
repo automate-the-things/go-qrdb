@@ -80,7 +80,13 @@ func (r *replicated) Update(ctx context.Context, entries []sm.Entry, results []s
 // the followers.
 func storeOver(t *testing.T, eng *engine.MVCCEngine, followers ...*engine.MVCCEngine) *holds.Store {
 	t.Helper()
-	host := backend.NewLocalBackend(&replicated{MVCCEngine: eng, followers: followers})
+	return storeOn(t, &replicated{MVCCEngine: eng, followers: followers})
+}
+
+// storeOn returns the hold store of a node whose log applies to sm.
+func storeOn(t *testing.T, sm backend.SMAdapter) *holds.Store {
+	t.Helper()
+	host := backend.NewLocalBackend(sm)
 	t.Cleanup(func() { _ = host.Close() })
 	kv, ok := lifecycle.NewKVStoreAdapter(service.NewKVService(host, 1)).(kvstore.AtomicKVStore)
 	if !ok {
@@ -95,7 +101,7 @@ func storeOver(t *testing.T, eng *engine.MVCCEngine, followers ...*engine.MVCCEn
 
 func openFeed(t *testing.T, watches holds.PrefixWatcher, s *holds.Store) *holds.Feed {
 	t.Helper()
-	f, err := holds.OpenFeed(context.Background(), watches, s, slog.New(slog.DiscardHandler))
+	f, err := holds.OpenFeed(context.Background(), watches, noRecovery, s, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("OpenFeed: %v", err)
 	}
@@ -475,7 +481,7 @@ func TestOpenFeed_Refusals(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := holds.OpenFeed(context.Background(), tt.watches, tt.store, nil)
+			_, err := holds.OpenFeed(context.Background(), tt.watches, noRecovery, tt.store, nil)
 			var feedErr *holds.FeedError
 			if !errors.As(err, &feedErr) || feedErr.Op != tt.op || feedErr.Error() == "" {
 				t.Fatalf("OpenFeed = %v, want a FeedError of %s", err, tt.op)

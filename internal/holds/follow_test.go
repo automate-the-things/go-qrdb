@@ -14,18 +14,24 @@
 package holds_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
 	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/cockroachdb/pebble/v2"
+	"github.com/cockroachdb/pebble/v2/vfs"
 
 	"github.com/jeremyhahn/go-qrdb/internal/holds"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/backend"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/store"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 )
 
@@ -38,13 +44,20 @@ var (
 // sources "billing" and "abuse", which anyone may act as.
 func serviceOver(t *testing.T, m *member) *holds.Service {
 	t.Helper()
-	return serviceReading(t, m, func(local holds.LocalReader) holds.LocalReader { return local })
+	return serviceReading(t, m, asItIs)
 }
 
 // serviceReading is serviceOver with the member's own copy as wrap returns it.
 func serviceReading(t *testing.T, m *member, wrap func(holds.LocalReader) holds.LocalReader) *holds.Service {
 	t.Helper()
-	host := backend.NewLocalBackend(m.eng)
+	return serviceOn(t, m.eng, storeOver(t, m.eng), wrap)
+}
+
+// serviceOn is serviceReading for a member whose log applies to sm and whose
+// hold store is records.
+func serviceOn(t *testing.T, sm backend.SMAdapter, records *holds.Store, wrap func(holds.LocalReader) holds.LocalReader) *holds.Service {
+	t.Helper()
+	host := backend.NewLocalBackend(sm)
 	t.Cleanup(func() { _ = host.Close() })
 	anyone := func(context.Context, *auth.Identity) error { return nil }
 	reg := holds.NewRegistry()
@@ -55,7 +68,7 @@ func serviceReading(t *testing.T, m *member, wrap func(holds.LocalReader) holds.
 	); err != nil {
 		t.Fatalf("register: %v", err)
 	}
-	s, err := holds.NewService(reg, storeOver(t, m.eng), wrap(service.NewKVService(host, 1)), audit.NewRingBuffer(16), audit.FailClosed)
+	s, err := holds.NewService(reg, records, wrap(service.NewKVService(host, 1)), audit.NewRingBuffer(16), audit.FailClosed)
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
@@ -64,6 +77,8 @@ func serviceReading(t *testing.T, m *member, wrap func(holds.LocalReader) holds.
 	}
 	return s
 }
+
+func asItIs(local holds.LocalReader) holds.LocalReader { return local }
 
 // noRecovery stands for a member that never recovers from a snapshot.
 func noRecovery(func()) func() { return func() {} }
@@ -171,6 +186,87 @@ func TestFollow_WatchThatDoesNotOpenAtFirst(t *testing.T) {
 	cancel()
 	requireClosed(t, done)
 	requireEnded(t, l)
+}
+
+// durable is a state machine a member keeps its store in.
+type durable interface {
+	backend.SMAdapter
+	Open(ctx context.Context, dir string, stopper <-chan struct{}) (uint64, error)
+	Close(ctx context.Context) error
+	SetWatchHub(hub *watch.Hub)
+	PrepareSnapshot() (any, error)
+	SaveSnapshot(ctx context.Context, snapshot any, w io.Writer, stopper <-chan struct{}) error
+	RecoverFromSnapshot(ctx context.Context, r io.Reader, stopper <-chan struct{}) error
+}
+
+// durableMember opens sm and returns its hold service and its hub.
+func durableMember(t *testing.T, sm durable) (*holds.Service, *watch.Hub) {
+	t.Helper()
+	hub := watch.NewHub()
+	t.Cleanup(hub.Close)
+	sm.SetWatchHub(hub)
+	if _, err := sm.Open(context.Background(), "sm", nil); err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = sm.Close(context.Background()) })
+	return serviceOn(t, sm, storeOn(t, sm), asItIs), hub
+}
+
+// install replaces the store of to by a snapshot of from.
+func install(t *testing.T, from, to durable) {
+	t.Helper()
+	snapshot, err := from.PrepareSnapshot()
+	if err != nil {
+		t.Fatalf("PrepareSnapshot: %v", err)
+	}
+	var stream bytes.Buffer
+	if err := from.SaveSnapshot(context.Background(), snapshot, &stream, nil); err != nil {
+		t.Fatalf("SaveSnapshot: %v", err)
+	}
+	if err := to.RecoverFromSnapshot(context.Background(), &stream, nil); err != nil {
+		t.Fatalf("RecoverFromSnapshot: %v", err)
+	}
+}
+
+// A snapshot changes holds with no watch event. Once it is installed the
+// answers are those of the new store, a listener gets what differs, and the
+// changes applied after it follow.
+func TestFollow_SnapshotRecovery(t *testing.T) {
+	for name, open := range map[string]func() durable{
+		"mvcc":   func() durable { return store.NewMVCCStateMachine(&pebble.Options{FS: vfs.NewMem()}) },
+		"pebble": func() durable { return store.NewPebbleStateMachine(&pebble.Options{FS: vfs.NewMem()}) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			ahead, behind := open(), open()
+			leader, _ := durableMember(t, ahead)
+			s, hub := durableMember(t, behind)
+			ctx, cancel := context.WithCancel(context.Background())
+			t.Cleanup(cancel)
+			done, err := holds.Follow(ctx, s, hub, store.OnSnapshotRecovered)
+			if err != nil {
+				t.Fatalf("Follow: %v", err)
+			}
+			l := s.Listen()
+			both, missed, later := hold("globex", "billing"), hold("acme", "billing"), hold("hooli", "billing")
+			change(t, leader, holds.ChangePlaced, both, "unpaid")
+			change(t, s, holds.ChangePlaced, both, "unpaid")
+			requireEvents(t, l, placed(both))
+			requireHeldBy(t, s, "globex", "billing")
+			requireHeldBy(t, s, "acme")
+
+			change(t, leader, holds.ChangeLifted, both, "")
+			change(t, leader, holds.ChangePlaced, missed, "unpaid")
+			install(t, ahead, behind)
+			requireHeldBy(t, s, "globex")
+			requireHeldBy(t, s, "acme", "billing")
+			requireEvents(t, l, lifted(both), placed(missed))
+
+			change(t, s, holds.ChangePlaced, later, "unpaid")
+			requireEvents(t, l, placed(later))
+			cancel()
+			requireClosed(t, done)
+		})
+	}
 }
 
 // unlistable fails the first lists of every hold, as many as fails says.
