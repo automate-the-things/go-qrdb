@@ -1,6 +1,6 @@
 # Transactions and Batch — Architecture
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-21
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Problem
@@ -79,18 +79,20 @@ Raft commit ordering.
    transport.
 2. Tenant and database are resolved server side; `transaction:execute` or
    `batch:execute` is checked.
-3. For a transaction, every `Compare` is evaluated inside apply, against the
+3. The compares and both op lists of a transaction, or the writes of a batch,
+   are encoded into **one** Raft proposal.
+4. For a transaction, every `Compare` is evaluated inside apply, against the
    state machine's current state: the revisioned MVCC state on `sm_type:
    mvcc`, the state machine's own keyspace — the one plain `Put` and `Get`
-   use — on every other type.
-4. The chosen op list is encoded into **one** Raft proposal.
-5. On commit, all operations apply together and the response carries the
+   use — on every other type. The result selects the op list.
+5. The operations of that list apply together and the response carries the
    resulting revision and per-op results.
 
 A bulk import adds a staging stage in front of that: `ImportCommit` decodes
 the session's combined staged bytes into records, and the records are applied —
-either row by row (default) or as one all-or-nothing unit when
-`--transactional` is set.
+either as a sequence of proposals of at most 8 MiB each, every one with its own
+revision (default), or as one all-or-nothing proposal when `--transactional` is
+set.
 
 ## Import session
 
@@ -102,7 +104,9 @@ every call an ordinary small, authenticated unary RPC:
    grants a lease (the session's
    liveness) with a bounded TTL, and writes one hidden metadata record
    binding the session to the lease, to the caller's (tenant, identity),
-   and to the (tenant, database) keyspace it will import into.
+   and to the (tenant, database) keyspace it will import into. Until the
+   cluster feature `import-staging` is active it is refused with
+   `feature.NotActiveError`.
 2. **`ImportAppend(session_id, seq, chunk)`** → ok. Stages `chunk` as a
    hidden record keyed by its sequence number and renews the session's
    lease, so an active upload never expires mid-stream. `seq` must be
@@ -112,7 +116,7 @@ every call an ordinary small, authenticated unary RPC:
    any other `seq` is refused.
 3. **`ImportCommit(session_id)`** → `ImportResult`. Reads every staged
    chunk back in sequence order, concatenates them, and imports the result: it
-   parses the format, reports errors per row, and honours the
+   detects the format when none was given, parses it, reports errors per row, and honours the
    `--transactional` all-or-nothing option.
    The staged chunks and the session's lease are then released.
 4. **`ImportAbort(session_id)`** → ok. Releases the session's lease (which
@@ -150,8 +154,8 @@ import exactly as `sm_type: mvcc` does. They are:
   Raft proposal path as any other write, so it is included in snapshots and
   covered by the replica hash and state digest. The `pebble` and `mvcc` state
   machines treat every other `\x00`-prefixed record as node-local, so
-  `store.isNodeLocalKey` names this table beside the lease, compaction and
-  audit tables; without that, those two state machines' snapshots would
+  `store.isNodeLocalKey` names this table beside the lease, compaction, log
+  and index-catalog tables; without that, those two state machines' snapshots would
   drop staged sessions.
 - **Lease-bound**, every one of them, to the session's single lease ID
   (`pkg/lease.Lessor.Bind`), so revoking or expiring that lease deletes the
@@ -281,16 +285,16 @@ fenced on a claim would fence on nothing.
 - **No automatic retry on a failed compare.** A failed compare is a result, not
   an error, and the caller decides what to do about it.
 - **No multi-proposal `--transactional` commit.** All-or-nothing atomicity
-  comes from Raft's single-proposal guarantee (see "Single-proposal
-  atomicity" above), and there is no such guarantee across more than one
-  proposal. A `--transactional` `ImportCommit` whose combined staged bytes
+  comes from Raft's single-proposal guarantee (go-quicraft's, in
+  the component table above), and there is no such guarantee across more than one
+  proposal. A `--transactional` `ImportCommit` whose encoded operations
   exceed `maxImportProposalBytes` (8 MiB) is refused outright
   (`*ImportProposalTooLargeError`), before anything is proposed, rather than
   attempted non-atomically or silently split into several proposals. This
   is the accepted design boundary, not a defect to lift: a caller whose
   dataset exceeds it either imports without `--transactional` — the
-  combined staged bytes still commit, row by row, with no size ceiling of
-  their own beyond `import_session.max_session_bytes` — or splits the
+  records then commit as several proposals, so a failure can leave the earlier
+  ones applied — or splits the
   import into multiple transactional sessions, each under the ceiling, and
   retries `ImportCommit` on whichever one fails (the session and its staged
   chunks survive a failed commit for exactly this reason — see "Import
