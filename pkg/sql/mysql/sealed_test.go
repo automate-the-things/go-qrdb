@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dolthub/go-mysql-server/sql/variables"
 	gomysql "github.com/go-sql-driver/mysql"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -47,7 +48,7 @@ func (p *fakeSealedProbe) IsSealed() bool { return p.sealed.Load() }
 func TestSessionBuilder_Sealed_RefusesConnection(t *testing.T) {
 	probe := &fakeSealedProbe{}
 	probe.sealed.Store(true)
-	sb := newSessionBuilder(nil, probe)
+	sb := newSessionBuilder(variables.NewEngineVariables(), nil, probe)
 
 	conn := newPlainConn()
 	defer func() { _ = conn.Conn.Close() }()
@@ -62,7 +63,7 @@ func TestSessionBuilder_Sealed_RefusesConnection(t *testing.T) {
 // passthrough once the barrier is unsealed and re-engages on re-seal.
 func TestSessionBuilder_Unsealed_Passthrough(t *testing.T) {
 	probe := &fakeSealedProbe{} // zero value: unsealed
-	sb := newSessionBuilder(nil, probe)
+	sb := newSessionBuilder(variables.NewEngineVariables(), nil, probe)
 
 	conn := newPlainConn()
 	defer func() { _ = conn.Conn.Close() }()
@@ -107,7 +108,7 @@ func TestSessionBuilder_Unconfirmed_IsNotSealed(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			conn := newPlainConn()
 			defer func() { _ = conn.Conn.Close() }()
-			sess, err := newSessionBuilder(nil, tc.probe).Build(context.Background(), conn, "127.0.0.1:3306")
+			sess, err := newSessionBuilder(variables.NewEngineVariables(), nil, tc.probe).Build(context.Background(), conn, "127.0.0.1:3306")
 			require.Nil(t, sess)
 			_, isUnconfirmed := errors.AsType[*SealStateUnconfirmedError](err)
 			_, isSealed := errors.AsType[*BarrierSealedError](err)

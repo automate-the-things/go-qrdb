@@ -32,7 +32,19 @@ type Report struct {
 	NodeID string `json:"node_id"`
 
 	// Barrier is the barrier that guards the subject.
+	// For a volume pool it is what seals the pool's volume key, and it is
+	// empty when the pool's volumes are not encrypted.
 	Barrier BarrierProtection `json:"barrier"`
+
+	// Encrypted is whether a volume pool's volumes are encrypted. Nil means
+	// the report does not state it: the subject is a tenant's store, or the
+	// pool's provider does not say whether its volumes can be locked.
+	Encrypted *bool `json:"encrypted,omitempty"`
+
+	// VolumeCipher names the cipher that encrypts a volume pool's volume on
+	// this node, as the pool's provider reports it. Empty while Encrypted is
+	// true means the cipher is unknown.
+	VolumeCipher string `json:"volume_cipher,omitempty"`
 
 	// RaftLog is the protection of the subject's Raft log. Nil means the
 	// report does not state it, never that the log is plaintext.
@@ -57,7 +69,8 @@ type Subject struct {
 type BarrierProtection struct {
 	// Scope names the barrier: "node" for the node barrier, which guards the
 	// store of every tenant without a barrier of its own, or
-	// "tenant/<tenant>".
+	// "tenant/<tenant>". Empty for a volume pool no barrier's key opens: its
+	// volumes are not encrypted, or a key provider releases their key.
 	Scope clusterseal.Barrier `json:"scope"`
 
 	// Strategy is the sealing strategy the barrier's key is sealed with.
@@ -76,6 +89,12 @@ type BarrierProtection struct {
 	// is not initialized, or its owner named a key reference and no provider
 	// has released that key to this node since it started.
 	Custody string `json:"custody,omitempty"`
+
+	// OpenedBy is what releases the key after a restart: "credential" (a
+	// client supplies one), "provider" (a key provider releases it) or "node"
+	// (the node opens it by itself). Empty means the report does not state it;
+	// only a volume pool's report does.
+	OpenedBy string `json:"opened_by,omitempty"`
 }
 
 // RaftLogProtection is how a Raft log is protected on disk.
