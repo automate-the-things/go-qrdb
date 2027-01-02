@@ -21,6 +21,7 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"time"
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 
@@ -577,6 +578,174 @@ func TestMoveTenantGroupShard_LeaderRouting_TransfersAwayWhenSelfIsSource(t *tes
 	}
 }
 
+// foundingPlacement is newTestPlacement as its founder leaves it: replica 1
+// votes, and replica 2 is an observer the leader has not promoted yet.
+func foundingPlacement() *placement.Placement {
+	p := newTestPlacement("acme", "db1", 10)
+	p.Replicas[1].State = placement.ReplicaStateObserver
+	return p
+}
+
+// TestMoveTenantGroupShard_OnlyVoterWaitsForAnother moves the founder's
+// replica while the second one is still an observer: the move waits for its
+// promotion, then hands the leadership to it.
+func TestMoveTenantGroupShard_OnlyVoterWaitsForAnother(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	p := foundingPlacement()
+	store := newTestPlacementStore(t, p)
+	host := &fakeRaftHost{leaderID: 1, leaderOK: true}
+	svc := &RebalanceService{
+		host: hostForMove(t), placementStore: store, selfNodeID: "node-a:9100", raftHost: host, logger: testLogger(),
+	}
+
+	promoted := make(chan error, 1)
+	go func() {
+		time.Sleep(2 * otherVoterWaitInterval)
+		next := foundingPlacement()
+		next.Replicas[1].State = placement.ReplicaStateActive
+		promoted <- store.Put(ctx, next)
+	}()
+
+	err := svc.moveTenantGroupShard(ctx, RebalanceMovePlan{ShardID: 10, FromNode: "node-a:9100", ToNode: "node-c:9100"}, p)
+	if perr := <-promoted; perr != nil {
+		t.Fatalf("store.Put: %v", perr)
+	}
+	var nle *NotLeaderError
+	if !errors.As(err, &nle) || nle.LeaderAddress != "node-b:9100" {
+		t.Fatalf("moveTenantGroupShard = %v, want a *NotLeaderError naming node-b:9100", err)
+	}
+	if len(host.transferCalls) != 1 || host.transferCalls[0].targetReplicaID != 2 {
+		t.Fatalf("transferCalls = %+v, want one to replica 2", host.transferCalls)
+	}
+	if len(host.observerCalls) != 0 || len(host.removeCalls) != 0 {
+		t.Error("the group was changed by a move that is to be forwarded")
+	}
+}
+
+// TestMoveTenantGroupShard_OnlyVoterIsNotRemoved lets the wait for a second
+// voter end without one: the move fails before it changes anything.
+func TestMoveTenantGroupShard_OnlyVoterIsNotRemoved(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		wait time.Duration
+		want func(error) bool
+	}{
+		"the caller gives up": {
+			wait: 2 * otherVoterWaitInterval,
+			want: func(err error) bool { return errors.Is(err, context.DeadlineExceeded) },
+		},
+		"the bound passes": {
+			wait: 4 * otherVoterWaitTimeout,
+			want: func(err error) bool {
+				var none *noOtherVoterError
+				return errors.As(err, &none) && none.ReplicaID == 1 && strings.Contains(err.Error(), "only voter of shard 10")
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p := foundingPlacement()
+			store := newTestPlacementStore(t, p)
+			host := &fakeRaftHost{leaderID: 1, leaderOK: true}
+			svc := &RebalanceService{
+				host: hostForMove(t), placementStore: store, selfNodeID: "node-a:9100", raftHost: host, logger: testLogger(),
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), tc.wait)
+			defer cancel()
+
+			err := svc.moveTenantGroupShard(ctx, RebalanceMovePlan{ShardID: 10, FromNode: "node-a:9100", ToNode: "node-c:9100"}, p)
+			var mve *RebalanceMoveError
+			if !errors.As(err, &mve) || mve.Step != "wait-voter" || !tc.want(err) {
+				t.Fatalf("moveTenantGroupShard = %v, want the refusal of step wait-voter", err)
+			}
+			if len(host.transferCalls)+len(host.observerCalls)+len(host.removeCalls) != 0 {
+				t.Error("the group was changed by a refused move")
+			}
+			current, gerr := store.Get(context.Background(), p.TenantID, p.Database)
+			if gerr != nil || len(current.Replicas) != 2 {
+				t.Errorf("placement = %+v, %v, want it unchanged", current, gerr)
+			}
+		})
+	}
+}
+
+// TestMoveTenantGroupShard_WaitEndsWhenTheEntryIsReplaced changes the entry
+// under a move that waits for a second voter: the move ends with a conflict
+// and does not act on the group the new entry names.
+func TestMoveTenantGroupShard_WaitEndsWhenTheEntryIsReplaced(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]func(*placement.Placement){
+		"another shard": func(p *placement.Placement) { p.ShardID = 11 },
+		"the source on another node": func(p *placement.Placement) {
+			p.Replicas[0].NodeID, p.Replicas[0].RaftAddr = "node-d:9100", "node-d:9100"
+		},
+		"the source removed": func(p *placement.Placement) { p.Replicas = p.Replicas[1:] },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			p := foundingPlacement()
+			store := newTestPlacementStore(t, p)
+			host := &fakeRaftHost{leaderID: 1, leaderOK: true}
+			svc := &RebalanceService{
+				host: hostForMove(t), placementStore: store, selfNodeID: "node-a:9100", raftHost: host, logger: testLogger(),
+			}
+
+			replaced := make(chan error, 1)
+			go func() {
+				time.Sleep(2 * otherVoterWaitInterval)
+				next := foundingPlacement()
+				next.Replicas[1].State = placement.ReplicaStateActive
+				change(next)
+				replaced <- store.Put(ctx, next)
+			}()
+
+			err := svc.moveTenantGroupShard(ctx, RebalanceMovePlan{ShardID: 10, FromNode: "node-a:9100", ToNode: "node-c:9100"}, p)
+			if perr := <-replaced; perr != nil {
+				t.Fatalf("store.Put: %v", perr)
+			}
+			var mve *RebalanceMoveError
+			var conflict *placement.ConflictError
+			if !errors.As(err, &mve) || mve.Step != "wait-voter" || !errors.As(err, &conflict) {
+				t.Fatalf("moveTenantGroupShard = %v, want a conflict at step wait-voter", err)
+			}
+			if len(host.transferCalls)+len(host.observerCalls)+len(host.removeCalls) != 0 {
+				t.Error("the move changed a group it was not planned for")
+			}
+		})
+	}
+}
+
+// TestMoveTenantGroupShard_SingleReplicaIsRefused moves the one replica of a
+// group: the replica's node refuses the move, with the placement entry and the
+// group as they were.
+func TestMoveTenantGroupShard_SingleReplicaIsRefused(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	p := foundingPlacement()
+	p.RF, p.Replicas = 1, p.Replicas[:1]
+	store := newTestPlacementStore(t, p)
+	host := &fakeRaftHost{leaderID: 1, leaderOK: true}
+	svc := &RebalanceService{
+		host: hostForMove(t), placementStore: store, selfNodeID: "node-a:9100", raftHost: host, logger: testLogger(),
+	}
+
+	err := svc.moveTenantGroupShard(ctx, RebalanceMovePlan{ShardID: 10, FromNode: "node-a:9100", ToNode: "node-c:9100"}, p)
+	var mve *RebalanceMoveError
+	var sole *RebalanceSoleReplicaError
+	if !errors.As(err, &mve) || mve.Step != "wait-voter" || !errors.As(err, &sole) || sole.FromNode != "node-a:9100" {
+		t.Fatalf("moveTenantGroupShard = %v, want a *RebalanceSoleReplicaError at step wait-voter", err)
+	}
+	if len(host.transferCalls)+len(host.observerCalls)+len(host.removeCalls) != 0 {
+		t.Error("the group was changed by a refused move")
+	}
+	current, gerr := store.Get(ctx, p.TenantID, p.Database)
+	if gerr != nil || len(current.Replicas) != 1 || current.Replicas[0] != p.Replicas[0] {
+		t.Errorf("placement = %+v, %v, want it unchanged", current, gerr)
+	}
+}
+
 // TestMoveTenantGroupShard_LeaderRouting_SelfIsSourceTransferTimeout
 // verifies that when the leadership transfer itself times out (the new
 // leader never actually takes over), resolveMoveLeader degrades to LOCAL
@@ -957,6 +1126,54 @@ func TestMoveTenantGroupShard_RemovePlacementFailure(t *testing.T) {
 	}
 	if len(host.removeCalls) != 0 {
 		t.Error("RemoveFollowerNode must not be attempted when the remove placement-put fails")
+	}
+}
+
+// The nodes of a group write their replicas' states into its entry while it
+// gains its voters. A removal decided on the entry as it was before goes on;
+// one decided on another group does not.
+func TestRemoveReplicaFromGroup_EntryChangedSinceItWasRead(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		change   func(p *placement.Placement)
+		conflict bool
+	}{
+		{"a replica caught up", func(p *placement.Placement) { p.Replicas[0].State = placement.ReplicaStateObserverReady }, false},
+		{"a drop began", func(p *placement.Placement) { p.Dropping = true }, true},
+		{"a replica was added", func(p *placement.Placement) {
+			p.Replicas = append(p.Replicas, placement.Replica{ReplicaID: 9, NodeID: "node-z:9100", RaftAddr: "node-z:9100"})
+			p.RF = len(p.Replicas)
+		}, true},
+		{"a replica moved", func(p *placement.Placement) { p.Replicas[1].RaftAddr = "node-z:9100" }, true},
+		{"another shard", func(p *placement.Placement) { p.ShardID = 11 }, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			read := newTestPlacement("acme", "db1", 10)
+			read.Replicas[0].State = placement.ReplicaStateObserver
+			stored := *read
+			stored.Replicas = append([]placement.Replica(nil), read.Replicas...)
+			tc.change(&stored)
+			store := newTestPlacementStore(t, &stored)
+			host := &fakeRaftHost{leaderID: 2, leaderOK: true}
+
+			updated, placementFailed, err := removeReplicaFromGroup(ctx, host, store, read, 1)
+			if tc.conflict {
+				var conflict *placement.ConflictError
+				if !errors.As(err, &conflict) || !placementFailed || len(host.removeCalls) != 0 {
+					t.Fatalf("err = %v, placement failed %v, removals %d; want a conflict before any removal", err, placementFailed, len(host.removeCalls))
+				}
+				return
+			}
+			if err != nil || len(host.removeCalls) != 1 {
+				t.Fatalf("err = %v, removals %d; want the replica removed", err, len(host.removeCalls))
+			}
+			if _, still := findReplicaByAddr(updated, "node-a:9100"); still {
+				t.Fatalf("entry = %+v, want it without the removed replica", updated)
+			}
+		})
 	}
 }
 

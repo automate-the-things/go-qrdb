@@ -66,7 +66,7 @@ write, naming the leader as `leader_raft_addr`), and these metadata keys:
 | `tenant`, `database` | the database |
 | `shard_id` | its Raft shard |
 | `node_id` | the node that refused |
-| `leader_replica_id` | the placement's bootstrap leader, `0` when it names none |
+| `leader_replica_id` | the replica that founds or founded the group, `0` while none has taken the founding |
 | `replicas` | how many replicas follow |
 | `replica_<n>_id`, `replica_<n>_node`, `replica_<n>_raft_addr` | replica `n`, from 0 |
 

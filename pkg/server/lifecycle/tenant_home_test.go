@@ -20,6 +20,8 @@ import (
 	"testing"
 	"time"
 
+	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
+
 	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
@@ -40,14 +42,18 @@ type fakeHomeServices struct {
 	dbs     []string
 	joining map[uint64]bool
 	asked   []uint64
+	// caughtUpAfter ends every join at that many questions; 0 is never.
+	caughtUpAfter int
+	// failures bounds how many calls err fails; 0 is every call.
+	failures int32
 }
 
 var _ TenantHomeServices = (*fakeHomeServices)(nil)
 
 func (f *fakeHomeServices) Services(_ context.Context, _, db string) (*server.DatabaseServices, error) {
-	f.calls.Add(1)
+	call := f.calls.Add(1)
 	f.dbs = append(f.dbs, db)
-	if f.err != nil {
+	if f.err != nil && (f.failures == 0 || call <= f.failures) {
 		return nil, f.err
 	}
 	return f.svcs, nil
@@ -55,6 +61,9 @@ func (f *fakeHomeServices) Services(_ context.Context, _, db string) (*server.Da
 
 func (f *fakeHomeServices) IsShardJoining(shardID uint64) bool {
 	f.asked = append(f.asked, shardID)
+	if f.caughtUpAfter > 0 && len(f.asked) >= f.caughtUpAfter {
+		return false
+	}
 	return f.joining[shardID]
 }
 
@@ -62,6 +71,10 @@ func (f *fakeHomeServices) IsShardJoining(shardID uint64) bool {
 type fakeHomeProvisioner struct {
 	err    error
 	placed []string
+	// wanted is the number of voters the group is to have, and voters how
+	// many it has at each call; the last stands for every later call.
+	wanted int
+	voters []int
 }
 
 func (f *fakeHomeProvisioner) ProvisionTenantHome(_ context.Context, tenantID string) (*placement.Placement, error) {
@@ -69,7 +82,15 @@ func (f *fakeHomeProvisioner) ProvisionTenantHome(_ context.Context, tenantID st
 	if f.err != nil {
 		return nil, f.err
 	}
-	return &placement.Placement{TenantID: tenantID, Database: database.TenantHomeName}, nil
+	p := &placement.Placement{TenantID: tenantID, Database: database.TenantHomeName, RF: f.wanted}
+	for i := range f.wanted {
+		state := placement.ReplicaStateObserver
+		if i < f.voters[min(len(f.placed), len(f.voters))-1] {
+			state = placement.ReplicaStateActive
+		}
+		p.Replicas = append(p.Replicas, placement.Replica{ReplicaID: uint64(i + 1), State: state})
+	}
+	return p, nil
 }
 
 // homeBundle returns a services bundle whose KV answers Get with getErr.
@@ -86,6 +107,7 @@ func newTestTenantHomes(svcs TenantHomeServices, prov TenantHomeProvisioner) *Te
 	h := NewTenantHomes(svcs, prov)
 	h.readyTimeout = 200 * time.Millisecond
 	h.readyInterval = 5 * time.Millisecond
+	h.votersTimeout = 100 * time.Millisecond
 	return h
 }
 
@@ -211,6 +233,78 @@ func TestTenantHomes_EnsureHome_WaitsForARead(t *testing.T) {
 	}
 }
 
+// A home group is founded by one node, so on every other node the replica
+// starts by catching up: the home is ready once it has.
+func TestTenantHomes_EnsureHome_WaitsWhileTheReplicaCatchesUp(t *testing.T) {
+	bundle := homeBundle(func() error { return nil })
+	bundle.ShardID = 9
+	svcs := &fakeHomeServices{svcs: bundle, joining: map[uint64]bool{9: true}, caughtUpAfter: 3}
+	h := newTestTenantHomes(svcs, &fakeHomeProvisioner{})
+
+	if err := h.EnsureHome(context.Background(), "vault"); err != nil {
+		t.Fatalf("EnsureHome of a replica that catches up: %v", err)
+	}
+	if len(svcs.asked) != 3 {
+		t.Fatalf("EnsureHome asked %d times whether the replica has caught up, want 3", len(svcs.asked))
+	}
+}
+
+// A start reads and writes the group's placement entry in the system group. A
+// request of it that times out says nothing about the home group, so the start
+// is made again and the create is not undone.
+func TestTenantHomes_EnsureHome_SlowSystemGroupIsWaitedOut(t *testing.T) {
+	slow := &server.RaftBackendError{TenantID: "vault", Database: database.TenantHomeName, Op: "mark-founded", Err: quicraft.ErrTimeout}
+	svcs := &fakeHomeServices{svcs: homeBundle(func() error { return nil }), err: slow, failures: 2}
+	h := newTestTenantHomes(svcs, &fakeHomeProvisioner{})
+
+	if err := h.EnsureHome(context.Background(), "vault"); err != nil {
+		t.Fatalf("EnsureHome after two timed-out starts: %v", err)
+	}
+	if got := svcs.calls.Load(); got != 3 {
+		t.Fatalf("EnsureHome started the home %d times, want 3", got)
+	}
+
+	svcs = &fakeHomeServices{err: slow}
+	h = newTestTenantHomes(svcs, &fakeHomeProvisioner{})
+	err := h.EnsureHome(context.Background(), "vault")
+	var notReady *TenantHomeNotReadyError
+	if !errors.As(err, &notReady) || !errors.Is(err, quicraft.ErrTimeout) {
+		t.Fatalf("err = %v, want *TenantHomeNotReadyError wrapping the timeout", err)
+	}
+}
+
+// A group that serves with one voter cannot lose a node: the create returns
+// once it has the voters it is to have.
+func TestTenantHomes_EnsureHome_WaitsForTheVoters(t *testing.T) {
+	svcs := &fakeHomeServices{svcs: homeBundle(func() error { return nil })}
+	prov := &fakeHomeProvisioner{wanted: 3, voters: []int{0, 1, 2, 3}}
+	h := newTestTenantHomes(svcs, prov)
+	h.votersTimeout = time.Minute
+
+	if err := h.EnsureHome(context.Background(), "vault"); err != nil {
+		t.Fatalf("EnsureHome: %v", err)
+	}
+	if len(prov.placed) != 4 {
+		t.Fatalf("EnsureHome returned after %d reads of the placement, want 4: the first with three voters", len(prov.placed))
+	}
+}
+
+// A node that is down holds the create up for a bounded time and does not fail
+// it: the group serves, and gains the voter when the node is back.
+func TestTenantHomes_EnsureHome_MissingVoterDoesNotFailTheCreate(t *testing.T) {
+	svcs := &fakeHomeServices{svcs: homeBundle(func() error { return nil })}
+	prov := &fakeHomeProvisioner{wanted: 3, voters: []int{0, 2}}
+	h := newTestTenantHomes(svcs, prov)
+
+	start := time.Now()
+	if err := h.EnsureHome(context.Background(), "vault"); err != nil {
+		t.Fatalf("EnsureHome with a node down: %v", err)
+	}
+	if took := time.Since(start); took < h.votersTimeout {
+		t.Fatalf("EnsureHome gave up on the third voter after %v, before %v", took, h.votersTimeout)
+	}
+}
+
 func TestTenantHomes_EnsureHome_SealedIsDeferred(t *testing.T) {
 	prov := &fakeHomeProvisioner{}
 	h := newTestTenantHomes(&fakeHomeServices{err: &server.RaftBackendError{Op: "start", Err: seal.ErrSealed}}, prov)
@@ -253,6 +347,10 @@ func TestTenantHomes_EnsureHome_Errors(t *testing.T) {
 		var catchingUp *TenantHomeCatchingUpError
 		if err := h.EnsureHome(ctx, "vault"); !errors.As(err, &catchingUp) {
 			t.Fatalf("err = %v, want *TenantHomeCatchingUpError", err)
+		}
+		var notReady *TenantHomeNotReadyError
+		if err := h.EnsureHome(ctx, "vault"); !errors.As(err, &notReady) || notReady.TenantID != "vault" {
+			t.Fatalf("err = %v, want *TenantHomeNotReadyError for vault", err)
 		}
 	})
 

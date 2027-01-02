@@ -49,67 +49,82 @@ func newAdderCluster(t *testing.T) (*raftharness.Cluster, *replicaHost) {
 	return c, &replicaHost{host: c.Hosts[0]}
 }
 
-// TestReplicaHost_AddsCommitTheHostIdentity pins both add paths on a
-// host with a transport: the replica placed on host 1 is committed with the
-// identity the system shard committed for host 1, found by its address.
+// TestReplicaHost_AddsCommitTheHostIdentity pins the add path on a host with
+// a transport: the replica placed on host 1 is committed with the identity the
+// system shard committed for host 1, found by its address, and as an observer,
+// so the add changes no quorum.
 func TestReplicaHost_AddsCommitTheHostIdentity(t *testing.T) {
-	for _, tc := range []struct {
-		name     string
-		add      func(a *replicaHost, ctx context.Context, addr string) error
-		observer bool
-	}{
-		{name: "AddFollowerNode", add: func(a *replicaHost, ctx context.Context, addr string) error {
-			return a.AddFollowerNode(ctx, dedicatedAdderShard, 2, addr)
-		}},
-		{name: "AddObserver", observer: true, add: func(a *replicaHost, ctx context.Context, addr string) error {
-			return a.AddObserver(ctx, dedicatedAdderShard, 2, addr)
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			c, adder := newAdderCluster(t)
-			ctx, cancel := context.WithTimeout(context.Background(), raftharness.Bound)
-			defer cancel()
-			if err := tc.add(adder, ctx, c.Addrs[1]); err != nil {
-				t.Fatalf("%s: %v", tc.name, err)
-			}
-			// The leader has applied the change once the add returns; the
-			// local view is read because a linearizable read would need the
-			// new voter, which is never started here.
-			m, err := c.Hosts[0].ShardMembership(dedicatedAdderShard)
-			if err != nil {
-				t.Fatalf("ShardMembership: %v", err)
-			}
-			roster := m.Nodes
-			if tc.observer {
-				roster = m.Observers
-			}
-			if roster[2] != c.Addrs[1] {
-				t.Fatalf("replica 2 not added: nodes %v, observers %v", m.Nodes, m.Observers)
-			}
-			if m.Identities[2] != c.Identities[2] {
-				t.Fatalf("replica 2 committed %q, want host 1's identity %q", m.Identities[2], c.Identities[2])
-			}
-		})
+	c, adder := newAdderCluster(t)
+	ctx, cancel := context.WithTimeout(context.Background(), raftharness.Bound)
+	defer cancel()
+	if err := adder.AddObserver(ctx, dedicatedAdderShard, 2, c.Addrs[1]); err != nil {
+		t.Fatalf("AddObserver: %v", err)
+	}
+	m, err := c.Hosts[0].ShardMembership(dedicatedAdderShard)
+	if err != nil {
+		t.Fatalf("ShardMembership: %v", err)
+	}
+	if m.Observers[2] != c.Addrs[1] || len(m.Nodes) != 1 {
+		t.Fatalf("replica 2 not added as an observer: nodes %v, observers %v", m.Nodes, m.Observers)
+	}
+	if m.Identities[2] != c.Identities[2] {
+		t.Fatalf("replica 2 committed %q, want host 1's identity %q", m.Identities[2], c.Identities[2])
 	}
 }
 
-// TestReplicaHost_RefusesAnUnknownHost pins the refusal branch of both
-// add paths: an address no committed membership names has no identity the
+// A replica the group's leader added first is what a scale asked for, so
+// adding it again succeeds. The same replica ID at another address is another
+// replica, and is refused.
+func TestReplicaHost_AddOfAMemberSucceedsAtItsAddress(t *testing.T) {
+	c, adder := newAdderCluster(t)
+	ctx, cancel := context.WithTimeout(context.Background(), raftharness.Bound)
+	defer cancel()
+	for range 2 {
+		if err := adder.AddObserver(ctx, dedicatedAdderShard, 2, c.Addrs[1]); err != nil {
+			t.Fatalf("AddObserver: %v", err)
+		}
+	}
+	if err := adder.AddObserver(ctx, dedicatedAdderShard, 2, c.Addrs[0]); err == nil {
+		t.Fatal("replica 2 was added at the address of replica 1")
+	}
+	m, err := c.Hosts[0].ShardMembership(dedicatedAdderShard)
+	if err != nil {
+		t.Fatalf("ShardMembership: %v", err)
+	}
+	if len(m.Observers) != 1 || m.Observers[2] != c.Addrs[1] {
+		t.Fatalf("observers = %v, want replica 2 at its own address", m.Observers)
+	}
+}
+
+// A replica that was removed from the group is not added under its old ID, and
+// the refusal is the caller's at once.
+func TestReplicaHost_AddOfARemovedReplicaRefused(t *testing.T) {
+	c, adder := newAdderCluster(t)
+	ctx, cancel := context.WithTimeout(context.Background(), raftharness.Bound)
+	defer cancel()
+	if err := adder.AddObserver(ctx, dedicatedAdderShard, 2, c.Addrs[1]); err != nil {
+		t.Fatalf("AddObserver: %v", err)
+	}
+	if err := adder.RemoveFollowerNode(ctx, dedicatedAdderShard, 2); err != nil {
+		t.Fatalf("RemoveFollowerNode: %v", err)
+	}
+	if err := adder.AddObserver(ctx, dedicatedAdderShard, 2, c.Addrs[1]); !errors.Is(err, quicraft.ErrNodeRemoved) {
+		t.Fatalf("AddObserver of a removed replica = %v, want %v", err, quicraft.ErrNodeRemoved)
+	}
+}
+
+// TestReplicaHost_RefusesAnUnknownHost pins the refusal branch of the add
+// path: an address no committed membership names has no identity the
 // cluster can vouch for, so nothing is proposed.
 func TestReplicaHost_RefusesAnUnknownHost(t *testing.T) {
 	c, adder := newAdderCluster(t)
 	ctx, cancel := context.WithTimeout(context.Background(), raftharness.Bound)
 	defer cancel()
-	for name, add := range map[string]func() error{
-		"AddFollowerNode": func() error { return adder.AddFollowerNode(ctx, dedicatedAdderShard, 3, "127.0.0.1:9") },
-		"AddObserver":     func() error { return adder.AddObserver(ctx, dedicatedAdderShard, 3, "127.0.0.1:9") },
-	} {
-		err := add()
-		var mie *service.MemberIdentityError
-		var unknown *cluster.MemberIdentityUnknownError
-		if !errors.As(err, &mie) || !errors.As(err, &unknown) || unknown.ReplicaID != 3 {
-			t.Fatalf("%s = %v, want a *service.MemberIdentityError naming replica 3", name, err)
-		}
+	addErr := adder.AddObserver(ctx, dedicatedAdderShard, 3, "127.0.0.1:9")
+	var mie *service.MemberIdentityError
+	var unknown *cluster.MemberIdentityUnknownError
+	if !errors.As(addErr, &mie) || !errors.As(addErr, &unknown) || unknown.ReplicaID != 3 {
+		t.Fatalf("AddObserver = %v, want a *service.MemberIdentityError naming replica 3", addErr)
 	}
 	m, err := c.Hosts[0].ShardMembership(dedicatedAdderShard)
 	if err != nil {
@@ -178,9 +193,6 @@ func TestReplicaHost_UnknownGroupRefused(t *testing.T) {
 	if err := adder.AddObserver(ctx, unknownShard, 2, c.Addrs[1]); err == nil {
 		t.Fatal("AddObserver on a group the host does not run succeeded")
 	}
-	if err := adder.AddFollowerNode(ctx, unknownShard, 2, c.Addrs[1]); err == nil {
-		t.Fatal("AddFollowerNode on a group the host does not run succeeded")
-	}
 }
 
 // gateGroups is a featuregate.MembershipSource holding fixed memberships.
@@ -223,7 +235,7 @@ func (gateNoActivations) Get(context.Context, string) ([]byte, error) {
 // TestReplicaHost_GateRefusesAnUnsupportingNode pins the admission branch of
 // a gated host: the dedicated group's replicas advertise every feature, so a
 // replica on a node that advertises none is refused by the feature gate, and
-// neither add path proposes anything.
+// the add proposes nothing.
 func TestReplicaHost_GateRefusesAnUnsupportingNode(t *testing.T) {
 	c, adder := newAdderCluster(t)
 	gate, err := featuregate.New(featuregate.Config{
@@ -251,9 +263,8 @@ func TestReplicaHost_GateRefusesAnUnsupportingNode(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), raftharness.Bound)
 	defer cancel()
 	for name, add := range map[string]func() error{
-		"AdmitReplica":    func() error { return adder.AdmitReplica(dedicatedAdderShard, "n3:1") },
-		"AddFollowerNode": func() error { return adder.AddFollowerNode(ctx, dedicatedAdderShard, 3, "n3:1") },
-		"AddObserver":     func() error { return adder.AddObserver(ctx, dedicatedAdderShard, 3, "n3:1") },
+		"AdmitReplica": func() error { return adder.AdmitReplica(dedicatedAdderShard, "n3:1") },
+		"AddObserver":  func() error { return adder.AddObserver(ctx, dedicatedAdderShard, 3, "n3:1") },
 	} {
 		var refused *featuregate.UnsupportedReplicaError
 		if err := add(); !errors.As(err, &refused) || refused.Address != "n3:1" || refused.ShardID != dedicatedAdderShard {
@@ -302,8 +313,8 @@ func newStalledGroup(t *testing.T) *replicaHost {
 	adder := &replicaHost{host: host}
 	ctx, cancel := context.WithTimeout(context.Background(), raftharness.Bound)
 	defer cancel()
-	if err := adder.AddFollowerNode(ctx, stalledShard, 2, "127.0.0.1:2"); err != nil {
-		t.Fatalf("AddFollowerNode(2): %v", err)
+	if err := host.SyncRequestAddNodeWithIdentity(ctx, stalledShard, 2, "127.0.0.1:2", "", 0); err != nil {
+		t.Fatalf("add of voter 2: %v", err)
 	}
 	return adder
 }
@@ -318,9 +329,6 @@ func TestReplicaHost_ContextEndsAnUncommittedChange(t *testing.T) {
 	}{
 		{name: "RemoveFollowerNode", change: func(a *replicaHost, ctx context.Context) error {
 			return a.RemoveFollowerNode(ctx, stalledShard, 2)
-		}},
-		{name: "AddFollowerNode", change: func(a *replicaHost, ctx context.Context) error {
-			return a.AddFollowerNode(ctx, stalledShard, 3, "127.0.0.1:3")
 		}},
 		{name: "AddObserver", change: func(a *replicaHost, ctx context.Context) error {
 			return a.AddObserver(ctx, stalledShard, 3, "127.0.0.1:3")

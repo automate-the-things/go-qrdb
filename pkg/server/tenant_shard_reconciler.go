@@ -16,7 +16,10 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -92,6 +95,19 @@ type JoinObserver interface {
 // PromoteObserver; go-quicraft hard-rejects the underlying config change on
 // any other member, so the reconciler always confirms local leadership via
 // LeaderReplicaID first.
+//
+// A tenant's group is founded by one replica, and the leader adds the other
+// placed ones. The reconciler does this through two more methods, which it
+// looks for on the Promoter it is given:
+//
+//	CommittedMembers(ctx context.Context, shardID uint64) (voters, observers map[uint64]string, err error)
+//	AddObserver(ctx context.Context, shardID, replicaID uint64, raftAddr string) error
+//
+// CommittedMembers reads the group's committed membership linearizably, as
+// Raft addresses by replica ID. AddObserver adds a replica as a non-voting
+// observer and blocks until the config change commits or ctx is cancelled.
+// With a Promoter that lacks either method a founded group keeps the members it
+// has, except that its placed observers are promoted.
 type Promoter interface {
 	// LeaderReplicaID reports whether a leader is known for shardID and, if
 	// so, its replica ID.
@@ -215,14 +231,16 @@ func WithJoinObserver(o JoinObserver) TenantShardReconcilerOption {
 // leader. When nil (the default), a replica that has reached
 // ReplicaStateObserverReady is never promoted to ReplicaStateActive — it
 // remains a permanent, correctly-functioning non-voting observer (safe, but
-// it never contributes to quorum or leader elections).
+// it never contributes to quorum or leader elections). A p that also has the
+// methods CommittedMembers and AddObserver (see Promoter) adds the placed
+// replicas of a group its founder started alone.
 func WithPromoter(p Promoter) TenantShardReconcilerOption {
 	return func(r *TenantShardReconciler) { r.promoter = p }
 }
 
-// WithReconcilerJoinAttestation makes the reconciler refuse to promote an
-// observer to a voter with *cluster.JoinAttestationError (reason missing),
-// logged and retried each pass. A promotion carries no attestation, and an
+// WithReconcilerJoinAttestation makes the reconciler refuse to add a placed
+// observer to its group, and to promote one to a voter, with *cluster.JoinAttestationError (reason missing),
+// logged and retried each pass. Neither carries an attestation, and an
 // observer placed before the gate was set would otherwise become a voter
 // around it; with the gate set, a voter is made only through
 // service.AdminService.PromoteMemberAttested. Library-only, as
@@ -271,7 +289,8 @@ type TenantShardReconciler struct {
 	joinObserver    JoinObserver
 	promoter        Promoter
 	purgeOnDemotion bool
-	// joinAttestation, when set, refuses every observer -> voter promotion
+	// joinAttestation, when set, refuses every add of an observer and every
+	// observer -> voter promotion
 	// (WithReconcilerJoinAttestation); an observer already promoted under an
 	// attestation is only recorded Active (committedVoter).
 	joinAttestation *cluster.JoinAttestationGate
@@ -326,11 +345,18 @@ func NewTenantShardReconciler(
 //     left running — absence from the placement table is not evidence of orphan
 //     status (BUG 2 fix).
 func (r *TenantShardReconciler) ReconcileOnce(ctx context.Context) {
+	r.reconcilePass(ctx)
+}
+
+// reconcilePass is ReconcileOnce, and returns a description of the groups the
+// pass found unsettled (settling): empty when there are none, and different
+// from the last pass's when one of them moved on.
+func (r *TenantShardReconciler) reconcilePass(ctx context.Context) string {
 	placements, err := r.placement.List(ctx)
 	if err != nil {
 		r.logger.Warn("placement reconciler: List failed",
 			slog.Any("error", err))
-		return
+		return "unread"
 	}
 
 	// allPlacements tracks every entry in the placement table, regardless of
@@ -338,6 +364,7 @@ func (r *TenantShardReconciler) ReconcileOnce(ctx context.Context) {
 	// distinguish "placement exists, I'm not in it" (demotion → stop) from
 	// "no placement entry" (meta-managed → leave running).
 	allPlacements := make(map[raftShardKey]*placement.Placement, len(placements))
+	var unsettled strings.Builder
 	for _, p := range placements {
 		key := raftShardKey{tenantID: p.TenantID, database: p.Database}
 		allPlacements[key] = p
@@ -356,7 +383,10 @@ func (r *TenantShardReconciler) ReconcileOnce(ctx context.Context) {
 		if running {
 			r.maybePromoteToObserverReady(ctx, p)
 		}
-		r.maybePromoteReadyObservers(ctx, p)
+		r.leadGroup(ctx, p)
+		if running && r.settling(p) {
+			fmt.Fprintf(&unsettled, "%d %t %v\n", p.ShardID, p.Founded(), p.Replicas)
+		}
 	}
 
 	for _, s := range r.factory.ListStarted() {
@@ -383,6 +413,7 @@ func (r *TenantShardReconciler) ReconcileOnce(ctx context.Context) {
 				slog.Any("error", err))
 		}
 	}
+	return unsettled.String()
 }
 
 // closeDemoted stops a demoted or deleted shard, purging its on-disk dataDir
@@ -416,6 +447,11 @@ func (r *TenantShardReconciler) closeDemoted(tenantID, db string) error {
 // its log and committed membership from the shared host's LogDB — the
 // no-data-loss restart path.
 //
+// A replica that already leads its group is left running: Raft made it a voter
+// in place, and a restart would take the leader from requests that were just
+// routed to it, such as the rebalance MOVE that handed it the leadership. A
+// later pass restarts it once another replica leads.
+//
 // Close (never CloseAndPurge) is deliberate: this replica remains a member
 // and its on-disk state is the whole point of the restart.
 func (r *TenantShardReconciler) maybeRestartPromotedLocal(ctx context.Context, p *placement.Placement) {
@@ -425,6 +461,11 @@ func (r *TenantShardReconciler) maybeRestartPromotedLocal(ctx context.Context, p
 	}
 	if !r.factory.StartedAsObserver(p.TenantID, p.Database) {
 		return
+	}
+	if r.promoter != nil {
+		if leader, known, err := r.promoter.LeaderReplicaID(ctx, p.ShardID); err == nil && known && leader == local.ReplicaID {
+			return
+		}
 	}
 	r.logger.Info("placement reconciler: restarting promoted local replica as voting member",
 		slog.String("tenant", p.TenantID),
@@ -451,7 +492,7 @@ func (r *TenantShardReconciler) maybeRestartPromotedLocal(ctx context.Context, p
 //
 // Reaching ReplicaStateObserverReady does NOT yet make the replica a voting
 // member of the Raft group — it remains the non-voting observer the leader
-// admitted via RaftHost.AddObserver. See maybePromoteReadyObservers for the
+// admitted. See leadGroup for the
 // ObserverReady -> Active (voter) transition, which only the shard's
 // current leader may perform.
 //
@@ -520,37 +561,36 @@ func (r *TenantShardReconciler) maybePromoteToObserverReady(ctx context.Context,
 		slog.Uint64("replica_id", local.ReplicaID))
 }
 
-// maybePromoteReadyObservers promotes every ReplicaStateObserverReady
-// replica of p to a full voting member (ReplicaStateActive), but ONLY when
-// this node is confirmed to be the shard's current Raft leader — go-quicraft
-// hard-rejects the underlying RequestAddNodeWithIdentity config change on any other
-// member, so a non-leader attempt would simply fail every tick. It is a
-// no-op when no Promoter is wired, when the local node is not a member of
-// p at all, or when the local node is not (or cannot be confirmed as) the
-// current leader.
+// leadGroup is the work of p's group that only its leader can do: it adds each
+// placed replica the group does not have yet as a non-voting observer, and
+// promotes caught-up (ReplicaStateObserverReady) observers to voters while the
+// group has fewer than the entry's wanted number. go-quicraft rejects the
+// underlying config changes on any other member, so it is a no-op unless this
+// node is confirmed to lead the shard, and when no Promoter is wired or the
+// node is no member of p. It leaves a group that is not founded yet alone: its
+// founder may still start it anew, and must then be its only member.
 //
 // Unlike maybePromoteToObserverReady (which only ever touches the LOCAL
-// replica, self-reported), this promotes ANY ObserverReady replica in p —
-// including ones hosted on other nodes — because only the leader can issue
-// the promotion, regardless of which node physically hosts the observer
-// being promoted. Every eligible replica is promoted in a single pass with
-// at most one placementStore.Put, so a scale-up of several replicas
-// converges to fully-voting within a few reconcile ticks rather than one
-// per replica.
+// replica, self-reported), this acts on replicas hosted on other nodes. Every
+// eligible replica is promoted in a single pass with at most one placement
+// write, so a group converges to its voters within a few reconcile ticks
+// rather than one per replica.
 //
-// A promotion attempt that fails (e.g. the leadership check raced an
-// election) leaves that replica ObserverReady for the next tick to retry —
-// it is already a functioning non-voting observer in the meantime, so this
-// is safe to defer indefinitely.
-func (r *TenantShardReconciler) maybePromoteReadyObservers(ctx context.Context, p *placement.Placement) {
+// An add or a promotion that fails (e.g. the leadership check raced an
+// election) leaves the entry as it is for the next tick to retry: the replica
+// is waiting to join, or is already a functioning non-voting observer.
+func (r *TenantShardReconciler) leadGroup(ctx context.Context, p *placement.Placement) {
 	if r.promoter == nil {
 		return
 	}
 	if p.Dropping {
 		// See the identical guard in maybePromoteToObserverReady: a database
-		// mid-Drop is never promoted, and the CompareAndSwapPlacement below
+		// mid-Drop is never scaled, and the CompareAndSwapPlacement below
 		// must never have the chance to overwrite the replicated fence with
 		// this stale, pre-Drop snapshot's Dropping=false.
+		return
+	}
+	if !p.Founded() {
 		return
 	}
 	local, ok := p.ReplicaForNode(r.selfNodeID)
@@ -559,9 +599,28 @@ func (r *TenantShardReconciler) maybePromoteReadyObservers(ctx context.Context, 
 	}
 	leaderID, lok, lerr := r.promoter.LeaderReplicaID(ctx, p.ShardID)
 	if lerr != nil || !lok || leaderID != local.ReplicaID {
-		// Not the leader (or leadership cannot be confirmed right now) —
-		// only the leader may promote an observer.
+		// Not the leader (or leadership cannot be confirmed right now).
 		return
+	}
+	if !awaitsLeader(p) {
+		return
+	}
+	group, known, err := r.groupMembers(ctx, p.ShardID)
+	if err != nil {
+		// Not knowing the committed membership is no reason to change it:
+		// the next pass reads it again.
+		r.logger.Warn("placement reconciler: group membership read failed, will retry",
+			slog.String("tenant", p.TenantID),
+			slog.String("database", p.Database),
+			slog.Any("error", err))
+		return
+	}
+	voters := 0
+	if known {
+		voters = len(group.voters)
+		r.addPlacedObservers(ctx, p, group)
+	} else {
+		voters = votersPlaced(p)
 	}
 
 	replicas := make([]placement.Replica, len(p.Replicas))
@@ -597,7 +656,24 @@ func (r *TenantShardReconciler) maybePromoteReadyObservers(ctx context.Context, 
 				slog.Any("error", r.joinAttestation.Admit(ctx, p.ShardID, replicas[i].ReplicaID, replicas[i].RaftAddr, "", nil)))
 			continue
 		}
-		if err := r.promoter.PromoteObserver(ctx, p.ShardID, replicas[i].ReplicaID, replicas[i].RaftAddr); err != nil {
+		if known {
+			if addr, voter := group.voters[replicas[i].ReplicaID]; voter && addr == replicas[i].RaftAddr {
+				// Promoted by a pass whose placement write was lost: the
+				// placement only records the committed vote.
+				replicas[i].State = placement.ReplicaStateActive
+				promoted = append(promoted, replicas[i].ReplicaID)
+				continue
+			}
+			if _, observer := group.observers[replicas[i].ReplicaID]; !observer {
+				// The group did not have it when the pass began; it was
+				// added above, or is refused.
+				continue
+			}
+		}
+		if voters >= p.RF {
+			continue
+		}
+		if err := r.promote(ctx, p.ShardID, replicas[i]); err != nil {
 			r.logger.Warn("placement reconciler: observer promotion failed, will retry",
 				slog.String("tenant", p.TenantID),
 				slog.String("database", p.Database),
@@ -605,6 +681,7 @@ func (r *TenantShardReconciler) maybePromoteReadyObservers(ctx context.Context, 
 				slog.Any("error", err))
 			continue
 		}
+		voters++
 		replicas[i].State = placement.ReplicaStateActive
 		promoted = append(promoted, replicas[i].ReplicaID)
 	}
@@ -632,6 +709,103 @@ func (r *TenantShardReconciler) maybePromoteReadyObservers(ctx context.Context, 
 		slog.String("tenant", p.TenantID),
 		slog.String("database", p.Database),
 		slog.Any("replica_ids", promoted))
+}
+
+// awaitsLeader reports whether an observer of p's group is still to be added
+// or promoted. An entry that lists voters only costs its leader no membership
+// read.
+func awaitsLeader(p *placement.Placement) bool {
+	return slices.ContainsFunc(p.Replicas, func(rep placement.Replica) bool {
+		return rep.State != placement.ReplicaStateActive
+	})
+}
+
+// addPlacedObservers adds each placed observer that group does not list to the
+// group. With a join-attestation gate set it adds none: placement carries no
+// attestation, and an observer is promoted to a voter from here.
+func (r *TenantShardReconciler) addPlacedObservers(ctx context.Context, p *placement.Placement, group groupMembers) {
+	adder, ok := r.promoter.(groupMemberAdder)
+	if !ok {
+		return
+	}
+	for _, rep := range p.Replicas {
+		if rep.State == placement.ReplicaStateActive || group.has(rep.ReplicaID) {
+			continue
+		}
+		var err error
+		if r.joinAttestation != nil {
+			err = r.joinAttestation.Admit(ctx, p.ShardID, rep.ReplicaID, rep.RaftAddr, "", nil)
+		} else {
+			addCtx, cancel := context.WithTimeout(ctx, groupChangeTimeout)
+			err = adder.AddObserver(addCtx, p.ShardID, rep.ReplicaID, rep.RaftAddr)
+			cancel()
+		}
+		if err != nil {
+			r.logger.Warn("placement reconciler: placed observer not added to its group, will retry",
+				slog.String("tenant", p.TenantID),
+				slog.String("database", p.Database),
+				slog.Uint64("replica_id", rep.ReplicaID),
+				slog.Any("error", err))
+			continue
+		}
+		r.logger.Info("placement reconciler: added placed observer to its group",
+			slog.String("tenant", p.TenantID),
+			slog.String("database", p.Database),
+			slog.Uint64("replica_id", rep.ReplicaID))
+	}
+}
+
+// promote makes rep, an observer of shardID, a voter.
+func (r *TenantShardReconciler) promote(ctx context.Context, shardID uint64, rep placement.Replica) error {
+	ctx, cancel := context.WithTimeout(ctx, groupChangeTimeout)
+	defer cancel()
+	return r.promoter.PromoteObserver(ctx, shardID, rep.ReplicaID, rep.RaftAddr)
+}
+
+// groupMembers reads shardID's committed members. known is false when the
+// promoter does not read them.
+func (r *TenantShardReconciler) groupMembers(ctx context.Context, shardID uint64) (group groupMembers, known bool, err error) {
+	adder, ok := r.promoter.(groupMemberAdder)
+	if !ok {
+		return groupMembers{}, false, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, groupChangeTimeout)
+	defer cancel()
+	group.voters, group.observers, err = adder.CommittedMembers(ctx, shardID)
+	return group, err == nil, err
+}
+
+// groupChangeTimeout bounds one membership read or change a pass makes, so a
+// group that lost its quorum does not hold up the node's other groups.
+const groupChangeTimeout = 10 * time.Second
+
+// groupMembers is a group's committed membership: Raft addresses by replica ID.
+type groupMembers struct {
+	voters, observers map[uint64]string
+}
+
+// has reports whether replicaID is a voter or an observer of the group.
+func (m groupMembers) has(replicaID uint64) bool {
+	if _, voter := m.voters[replicaID]; voter {
+		return true
+	}
+	_, observer := m.observers[replicaID]
+	return observer
+}
+
+// groupMemberAdder is the optional Promoter capability that reads a group's
+// members and adds observers to it (raftPromoter has it). Without it the
+// leader's pass only promotes. A Promoter of another package has the
+// capability when it has both methods: see Promoter.
+type groupMemberAdder interface {
+	// CommittedMembers reads shardID's committed membership linearizably:
+	// the Raft addresses of its voters and of its observers by replica ID.
+	CommittedMembers(ctx context.Context, shardID uint64) (voters, observers map[uint64]string, err error)
+
+	// AddObserver adds replicaID, reachable at raftAddr, to shardID as a
+	// non-voting observer. It blocks until the config change commits or ctx
+	// is cancelled.
+	AddObserver(ctx context.Context, shardID, replicaID uint64, raftAddr string) error
 }
 
 // committedVoterReader is the optional Promoter capability that reads a
@@ -699,9 +873,6 @@ func (r *TenantShardReconciler) ensureStarted(ctx context.Context, p *placement.
 		}
 	}
 
-	if r.refusesFoundingAttach(ctx, p) {
-		return false
-	}
 	if err := r.factory.Attach(ctx, p.TenantID, p.Database); err != nil {
 		r.logger.Warn("placement reconciler: shard start failed",
 			slog.String("tenant", p.TenantID),
@@ -709,58 +880,6 @@ func (r *TenantShardReconciler) ensureStarted(ctx context.Context, p *placement.
 			slog.Any("error", err))
 		return false
 	}
-	return true
-}
-
-// ReplicaRecordReader reports whether this host's Raft log holds the durable
-// record of replicaID of shardID: a replica that started here before. A
-// ShardLifecycle that implements it lets the join-attestation gate tell a
-// restart of an established founding member from a first bootstrap
-// (refusesFoundingAttach).
-type ReplicaRecordReader interface {
-	HasReplicaRecord(shardID, replicaID uint64) bool
-}
-
-// refusesFoundingAttach reports whether the join-attestation gate refuses
-// the first attachment of p's local replica. A founding member of a
-// multi-voter placement attaches with join=false and the full founding
-// membership, admitting every other voter without an attestation, so with
-// the gate set a placement with more than one voter whose shard has not
-// started here is not attached: the gate's refusal is logged instead. A
-// single-voter placement, a local observer (which joins through the
-// leader), a shard already running here and, when the factory reads it
-// (ReplicaRecordReader), a replica whose durable record this host holds
-// (a restart) are unaffected.
-func (r *TenantShardReconciler) refusesFoundingAttach(ctx context.Context, p *placement.Placement) bool {
-	if r.joinAttestation == nil {
-		return false
-	}
-	local, ok := p.ReplicaForNode(r.selfNodeID)
-	if !ok || local.State != placement.ReplicaStateActive {
-		return false
-	}
-	voters := 0
-	for _, rep := range p.Replicas {
-		if rep.State == placement.ReplicaStateActive {
-			voters++
-		}
-	}
-	if voters < 2 {
-		return false
-	}
-	if records, ok := r.factory.(ReplicaRecordReader); ok && records.HasReplicaRecord(p.ShardID, local.ReplicaID) {
-		return false
-	}
-	for _, s := range r.factory.ListStarted() {
-		if s.TenantID == p.TenantID && s.Database == p.Database {
-			return false
-		}
-	}
-	r.logger.Warn("placement reconciler: founding shard start refused: join attestation required",
-		slog.String("tenant", p.TenantID),
-		slog.String("database", p.Database),
-		slog.Uint64("replica_id", local.ReplicaID),
-		slog.Any("error", r.joinAttestation.Admit(ctx, p.ShardID, local.ReplicaID, local.RaftAddr, "", nil)))
 	return true
 }
 
@@ -820,25 +939,27 @@ func (r *TenantShardReconciler) movesHeld(tenantID string) bool {
 //
 // On either path, a tenant barrier initialized or unsealed on this node
 // (WithBarrierUnsealNotifier) runs a pass at once, so a shard deferred for
-// its barrier starts without waiting for the next tick.
+// its barrier starts without waiting for the next tick. A pass that leaves a
+// group unsettled is soon followed by another (settlePace).
 //
 // Run blocks until ctx is cancelled.
 func (r *TenantShardReconciler) Run(ctx context.Context) {
 	if r.unsealNotifier != nil {
 		r.unsealNotifier.OnTenantUnsealed(r.queuePass)
 	}
-	r.ReconcileOnce(ctx)
+	pace := &settlePace{limit: r.pollInterval}
+	pace.after(r.reconcilePass(ctx))
 
 	events, err := r.placement.Watch(ctx)
 	if err == nil {
-		r.runWatch(ctx, events)
+		r.runWatch(ctx, events, pace)
 		return
 	}
 	if !errors.Is(err, placement.ErrWatchUnsupported) {
 		r.logger.Warn("placement reconciler: Watch failed, falling back to poll",
 			slog.Any("error", err))
 	}
-	r.runPoll(ctx)
+	r.runPoll(ctx, pace)
 }
 
 // runWatch delivers placement change events to the targeted reconcile handlers
@@ -848,7 +969,7 @@ func (r *TenantShardReconciler) Run(ctx context.Context) {
 // M1: a safety ticker fires ReconcileOnce at pollInterval so missed or
 // out-of-order watch events do not leave shards in a stale state. The ticker
 // also catches demotion that arrived while the reconciler was not watching.
-func (r *TenantShardReconciler) runWatch(ctx context.Context, events <-chan placement.Event) {
+func (r *TenantShardReconciler) runWatch(ctx context.Context, events <-chan placement.Event, pace *settlePace) {
 	ticker := time.NewTicker(r.pollInterval)
 	defer ticker.Stop()
 	for {
@@ -858,14 +979,19 @@ func (r *TenantShardReconciler) runWatch(ctx context.Context, events <-chan plac
 		case ev, ok := <-events:
 			if !ok {
 				r.logger.Info("placement reconciler: watch channel closed, switching to poll")
-				r.runPoll(ctx)
+				r.runPoll(ctx, pace)
 				return
 			}
 			r.handleEvent(ctx, ev)
+			if ev.Type == placement.EventPut && ev.Placement != nil && r.settling(ev.Placement) {
+				pace.soon()
+			}
 		case <-ticker.C:
-			r.ReconcileOnce(ctx)
+			pace.after(r.reconcilePass(ctx))
 		case <-r.kick:
-			r.ReconcileOnce(ctx)
+			pace.after(r.reconcilePass(ctx))
+		case <-pace.next:
+			pace.after(r.reconcilePass(ctx))
 		}
 	}
 }
@@ -888,10 +1014,12 @@ func (r *TenantShardReconciler) handleEvent(ctx context.Context, ev placement.Ev
 			break
 		}
 		if _, ok := ev.Placement.ReplicaForNode(r.selfNodeID); ok {
-			if r.ensureStarted(ctx, ev.Placement) {
+			running := r.ensureStarted(ctx, ev.Placement)
+			r.maybeRestartPromotedLocal(ctx, ev.Placement)
+			if running {
 				r.maybePromoteToObserverReady(ctx, ev.Placement)
 			}
-			r.maybePromoteReadyObservers(ctx, ev.Placement)
+			r.leadGroup(ctx, ev.Placement)
 			break
 		}
 		// This node is no longer in the replica set — demotion (M1).
@@ -912,7 +1040,7 @@ func (r *TenantShardReconciler) handleEvent(ctx context.Context, ev placement.Ev
 }
 
 // runPoll calls ReconcileOnce on every pollInterval tick until ctx is cancelled.
-func (r *TenantShardReconciler) runPoll(ctx context.Context) {
+func (r *TenantShardReconciler) runPoll(ctx context.Context, pace *settlePace) {
 	ticker := time.NewTicker(r.pollInterval)
 	defer ticker.Stop()
 	for {
@@ -920,9 +1048,11 @@ func (r *TenantShardReconciler) runPoll(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			r.ReconcileOnce(ctx)
+			pace.after(r.reconcilePass(ctx))
 		case <-r.kick:
-			r.ReconcileOnce(ctx)
+			pace.after(r.reconcilePass(ctx))
+		case <-pace.next:
+			pace.after(r.reconcilePass(ctx))
 		}
 	}
 }

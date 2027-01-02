@@ -15,26 +15,33 @@ package server
 
 import (
 	"context"
+	"errors"
 	"testing"
+	"time"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
+	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
+
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 )
 
-// gatedReconcilerOver is a reconciler over the concrete factory f with the
-// join-attestation gate set.
-func gatedReconcilerOver(t *testing.T, f *RaftBackendFactory) *TenantShardReconciler {
+// startsAsJoiner reports whether f starts its replica of p as a joiner, by the
+// log this host holds of it.
+func startsAsJoiner(t *testing.T, f *RaftBackendFactory, p *placement.Placement) bool {
 	t.Helper()
-	store, err := placement.NewStore(newMemKV())
-	if err != nil {
-		t.Fatalf("NewStore: %v", err)
+	local, _ := p.ReplicaForNode(sharedHostRaftAddr)
+	founder, founding := foundingReplica(p)
+	plan := &shardStartPlan{
+		shardID: p.ShardID, replicaID: local.ReplicaID, members: p.Members(),
+		join: local.State == placement.ReplicaStateObserver, hadPlacement: true,
+		founds: founding && founder == local.ReplicaID,
 	}
-	gate, err := cluster.NewJoinAttestationGate(cluster.JoinAttestationConfig{})
+	holdsLog, err := f.holdsReplicaLog(plan.shardID, plan.replicaID)
 	if err != nil {
-		t.Fatalf("NewJoinAttestationGate: %v", err)
+		t.Fatalf("holdsReplicaLog: %v", err)
 	}
-	return NewTenantShardReconciler(store, f, sharedHostRaftAddr, nil, WithReconcilerJoinAttestation(gate))
+	plan.startRole(holdsLog)
+	return plan.join
 }
 
 // threeVoterPlacement is a placement of shardID whose local replica is the
@@ -50,13 +57,12 @@ func threeVoterPlacement(tenantID, db string, shardID uint64) *placement.Placeme
 	}
 }
 
-// Issue #2327: the concrete RaftBackendFactory reads a replica's durable
-// record, so the join-attestation gate lets an established replica restart.
-// A replica stopped here (as a promoted observer is stopped before it
-// restarts as a voter) and a replica whose host process restarted, with
-// ListStarted empty, both attach; a replica this host never started is
-// still refused.
-func TestRaftBackendFactory_ReplicaRecordLetsGatedRestartAttach(t *testing.T) {
+// Issues #2327, #3260: the concrete RaftBackendFactory reads a replica's
+// durable record, and starts the replica by it. A replica stopped here (as a
+// promoted observer is stopped before it restarts as a voter) and a replica
+// whose host process restarted, with ListStarted empty, both go on from their
+// log; a replica of a founded group that this host never started joins it.
+func TestRaftBackendFactory_ReplicaRecordSettlesTheStartRole(t *testing.T) {
 	hostDir := t.TempDir()
 	sysBarrier := newTestSystemBarrier(t)
 	host, mux := newSharedTestHostAt(t, hostDir, sysBarrier)
@@ -72,9 +78,8 @@ func TestRaftBackendFactory_ReplicaRecordLetsGatedRestartAttach(t *testing.T) {
 	if _, err := f.Services(ctx, "rr", "app"); err != nil {
 		t.Fatalf("Services: %v", err)
 	}
-	r := gatedReconcilerOver(t, f)
-	if !r.refusesFoundingAttach(ctx, threeVoterPlacement("rr", "never", never)) {
-		t.Fatal("a replica this host never started attached with the gate set")
+	if !startsAsJoiner(t, f, threeVoterPlacement("rr", "never", never)) {
+		t.Fatal("a replica this host never started founds a group that is already founded")
 	}
 
 	// The promotion path: maybeRestartPromotedLocal closes the shard before
@@ -88,8 +93,8 @@ func TestRaftBackendFactory_ReplicaRecordLetsGatedRestartAttach(t *testing.T) {
 	if !f.HasReplicaRecord(started, sharedHostReplicaID) {
 		t.Fatal("HasReplicaRecord = false for a replica that started on this host")
 	}
-	if r.refusesFoundingAttach(ctx, threeVoterPlacement("rr", "app", started)) {
-		t.Fatal("a stopped replica with a durable record was refused its restart")
+	if startsAsJoiner(t, f, threeVoterPlacement("rr", "app", started)) {
+		t.Fatal("a stopped replica with a durable record joins instead of going on from its log")
 	}
 
 	// The process restart: a new host over the same directory and a new
@@ -113,14 +118,73 @@ func TestRaftBackendFactory_ReplicaRecordLetsGatedRestartAttach(t *testing.T) {
 	if len(f2.ListStarted()) != 0 {
 		t.Fatalf("ListStarted after a restart = %v; want none", f2.ListStarted())
 	}
-	r2 := gatedReconcilerOver(t, f2)
-	if r2.refusesFoundingAttach(ctx, threeVoterPlacement("rr", "app", started)) {
-		t.Fatal("an established replica was refused its restart after the process restarted")
+	if startsAsJoiner(t, f2, threeVoterPlacement("rr", "app", started)) {
+		t.Fatal("an established replica joins instead of going on from its log after the process restarted")
 	}
-	if !r2.refusesFoundingAttach(ctx, threeVoterPlacement("rr", "never", never)) {
-		t.Fatal("after a restart, a replica this host never started attached with the gate set")
+	if !startsAsJoiner(t, f2, threeVoterPlacement("rr", "never", never)) {
+		t.Fatal("after a restart, a replica this host never started founds a group that is already founded")
 	}
 	if f2.HasReplicaRecord(started, sharedHostReplicaID+1) {
 		t.Fatal("HasReplicaRecord = true for another replica ID of the group")
 	}
+}
+
+// A replica of a founded group that joined and that no leader answered has a
+// durable record and no log. It joins again after a stop and after a restart
+// of its process, and its database stays refused: started as a member, it
+// would begin a second group of the same shard.
+func TestRaftBackendFactory_UnansweredReplicaJoinsAgain(t *testing.T) {
+	hostDir := t.TempDir()
+	sysBarrier := newTestSystemBarrier(t)
+	reg := newVolumePooledRegistry(t)
+	registerVolumeTenant(t, reg, "rr")
+	store := newPlacementStore(t)
+	ctx := context.Background()
+	if err := store.Put(ctx, threeVoterPlacement("rr", "app", 2502)); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	open := func() (*quicraft.Host, *RaftBackendFactory) {
+		host, mux := newSharedTestHostAt(t, hostDir, sysBarrier)
+		f := NewRaftBackendFactory(host, sharedHostReplicaID, sharedHostRaftAddr, reg, newFakeRaftInfoSource(), volTestLogger(),
+			WithMultiplexLogDB(mux), WithPlacementInfoSource(store, sharedHostRaftAddr, reg.LocalTenantDataRoot))
+		t.Cleanup(func() { _ = f.CloseAll() })
+		return host, f
+	}
+	requireRefused := func(f *RaftBackendFactory, start string) {
+		t.Helper()
+		if err := f.Attach(ctx, "rr", "app"); err != nil {
+			t.Fatalf("%s: Attach: %v", start, err)
+		}
+		if !f.HasReplicaRecord(2502, sharedHostReplicaID) || !f.IsShardJoining(2502) {
+			t.Fatalf("%s: the replica without a log started as a member of the group", start)
+		}
+		f.mu.Lock()
+		f.shards[raftShardKey{tenantID: "rr", database: "app"}].unansweredFrom = time.Now()
+		f.mu.Unlock()
+		var refusal *unansweredReplicaError
+		if _, err := f.Services(ctx, "rr", "app"); !errors.As(err, &refusal) {
+			t.Fatalf("%s: Services = %v, want the refusal of the replica", start, err)
+		}
+	}
+
+	host, f := open()
+	requireRefused(f, "first start")
+	if err := f.Close("rr", "app"); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	requireRefused(f, "start after a stop")
+	if err := f.CloseAll(); err != nil {
+		t.Fatalf("CloseAll: %v", err)
+	}
+	if err := host.Close(); err != nil {
+		t.Fatalf("close the host: %v", err)
+	}
+	if err := sysBarrier.Seal(); err != nil {
+		t.Fatalf("Seal system barrier: %v", err)
+	}
+	if err := sysBarrier.Unseal(ctx, seal.MustCredentials(ctx, []byte("mux-shared-wal-test"))); err != nil {
+		t.Fatalf("Unseal system barrier: %v", err)
+	}
+	_, f = open()
+	requireRefused(f, "start after the process restarted")
 }

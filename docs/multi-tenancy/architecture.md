@@ -741,6 +741,48 @@ before any node holds its barrier, so this is what brings the group up as
 soon as the tenant's barrier exists. Replicas survive node
 restarts through the persistent placement table and per-node replica re-attach.
 
+**One node founds a tenant's group.** A new placement entry lists observers
+only, as many as the group is to have voters (`placement.Placement.RF`), and
+names no leader (`LeaderReplicaID` is zero). The first of its nodes on which the
+tenant's barrier is open takes the founding with a compare-and-swap of the
+entry, which makes its replica active. It starts the group with itself as the
+only member, and then records that the group was founded by naming its replica
+as the leader (`Placement.Founded`). The others start as joiners. The
+group's leader adds each placed observer and promotes it to a voter once it has
+caught up, while the group has fewer voters than wanted. A replica whose log is
+on disk goes on from it. A node that holds no log of its replica of a founded
+group joins, on every start until a leader answered it, and never founds the
+group again. Where no leader of the group answers such a voter within 15
+seconds, its node refuses requests for the database with an error that names
+the shard and the missing log, until a leader answers. That is the answer on
+every node where no node holds the group's log, as for an entry of an earlier
+release whose replicas were never started: such an entry is not changed and its
+group is not founded anew. The founding is not handed on: while the node that
+took it is away before the group was founded, the group waits for it. The entry
+has no field of its own for the founding: a node of the release before swaps an
+entry against the bytes it encodes itself, so it can change every entry while a
+cluster runs two releases, and keeps the founding in it. An entry whose group
+was founded from the list of its replicas names its first leader, and so reads
+as founded.
+
+A group with one voter cannot lose a node, so a create that asked for several
+replicas returns once all of them are voters. It waits at most 10 seconds: a
+node whose barrier is sealed joins later, and the create does not fail for it.
+On a slow disk the adding and catching up can take longer than that, and the
+create then returns before the group has all its voters. The group serves and
+goes on growing, but while it has one voter or two the loss of one stops it.
+The placement entry shows which replicas are voters.
+While a group is short of what its entry asks for, the reconciler of each of
+its nodes makes its next pass after 250 ms and not after the poll interval.
+
+**A restarted replica has to know where the others are.** The Raft library
+takes the members' addresses at a restart from the replica's newest snapshot
+record, or without one from the group's founding entry, which names the founder
+alone. A replica that comes up without the address of a member takes a snapshot
+of its own state, which records the whole membership, and starts again from it
+(`pkg/server/raft_member_routes.go`). Without this a group whose nodes all
+restart would elect no leader.
+
 Because leaving the placement stops a replica, a replica leaves its group
 before it leaves the placement. A scale-down and a rebalance move both evict
 the replica from Raft first, then drop it from the placement. The eviction is
@@ -1587,11 +1629,10 @@ barrier's: every serving node is armed from the claimed init statement and
 keys itself at its holders' first quorum, and a replica refuses a Shamir sealed
 blob, which lacks the node's own wrapped-key and roster records.
 
-The fan-out is concurrent because a node's init completes only once its replica of the home group
-has a leader, which needs a quorum of the serving nodes keyed. Sent one node at
-a time, the first node's answer would wait on the nodes still queued behind
-it, and a home group needing more than one other node for quorum could not
-form within its startup budget.
+The fan-out is concurrent because a node's init completes only once its replica
+of the home group serves. The first node keyed founds the group alone; every
+other node's replica then waits to be added by the leader and to catch up. Sent
+one node at a time, those waits would add up.
 
 ### The isolation policy
 

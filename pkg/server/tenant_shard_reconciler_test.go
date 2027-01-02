@@ -459,6 +459,45 @@ func TestTenantShardReconciler_RestartsPromotedObserver(t *testing.T) {
 	}
 }
 
+// TestTenantShardReconciler_KeepsPromotedLeaderRunning: a promoted replica that
+// leads its group is not restarted until another replica leads, or none is
+// known to.
+func TestTenantShardReconciler_KeepsPromotedLeaderRunning(t *testing.T) {
+	for name, after := range map[string]*fakePromoter{
+		"another replica leads": {leaderID: 2, leaderOK: true},
+		"no leader is known":    {},
+		"leader read fails":     {leaderID: 1, leaderOK: true, leaderErr: errors.New("no such shard")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			factory := newFakeShardLifecycle()
+			r, _ := newTestReconciler(t, factory, nil, placement1("acme", "orders", 1001))
+			ctx := context.Background()
+			r.ReconcileOnce(ctx)
+			factory.setStartedAsObserver("acme", "orders", true)
+			closed := func() int {
+				factory.mu.Lock()
+				defer factory.mu.Unlock()
+				return len(factory.closed)
+			}
+
+			r.promoter = &fakePromoter{leaderID: 1, leaderOK: true}
+			r.ReconcileOnce(ctx)
+			if n := closed(); n != 0 {
+				t.Fatalf("the leader was stopped %d times, want it left running", n)
+			}
+
+			r.promoter = after
+			r.ReconcileOnce(ctx)
+			if n := closed(); n != 1 {
+				t.Fatalf("closed = %d, want the replica restarted once it does not lead", n)
+			}
+			if !factory.isStarted("acme", "orders") {
+				t.Fatal("the promoted replica must be running after its restart")
+			}
+		})
+	}
+}
+
 // TestTenantShardReconciler_SetMoveHoldNilClears: a nil hold clears the hold.
 func TestTenantShardReconciler_SetMoveHoldNilClears(t *testing.T) {
 	r := &TenantShardReconciler{}
@@ -1849,31 +1888,24 @@ func TestTenantShardReconciler_JoinAttestationGateMembershipReadError(t *testing
 	}
 }
 
-// recordingShardLifecycle is a fakeShardLifecycle that also reads durable
-// replica records (ReplicaRecordReader).
-type recordingShardLifecycle struct {
-	*fakeShardLifecycle
-	records map[[2]uint64]bool
-}
-
-func (f *recordingShardLifecycle) HasReplicaRecord(shardID, replicaID uint64) bool {
-	return f.records[[2]uint64{shardID, replicaID}]
-}
-
-// TestTenantShardReconciler_JoinAttestationGateHoldsPendingFoundingPlacement:
-// with the gate set, a multi-voter founding placement persisted before the
-// gate whose shard has not started here is never attached (a founding attach
-// would admit every other voter unattested). A single-voter placement, a
-// shard already running here and a replica whose durable record this host
-// holds still attach.
-func TestTenantShardReconciler_JoinAttestationGateHoldsPendingFoundingPlacement(t *testing.T) {
-	founding := func() *placement.Placement {
+// TestTenantShardReconciler_JoinAttestationGateAddsNoPlacedReplica: with the
+// gate set, no replica of a multi-voter placement persisted before the gate
+// reaches the group unattested. Every start is allowed, since a founder starts
+// a group with itself alone and any other replica joins: neither admits a
+// second member. The group's leader, which would add the placed replicas, adds
+// none, whether or not the shard already runs here.
+func TestTenantShardReconciler_JoinAttestationGateAddsNoPlacedReplica(t *testing.T) {
+	placed := func(founded bool) *placement.Placement {
+		var leader uint64
+		if founded {
+			leader = 1
+		}
 		return &placement.Placement{
-			TenantID: "acme", Database: "orders", ShardID: 1001, RF: 3, LeaderReplicaID: 1,
+			TenantID: "acme", Database: "orders", ShardID: 1001, RF: 3, LeaderReplicaID: leader,
 			Replicas: []placement.Replica{
 				{ReplicaID: 1, NodeID: "local:1", RaftAddr: "local:1"},
-				{ReplicaID: 2, NodeID: "remote:1", RaftAddr: "remote:1"},
-				{ReplicaID: 3, NodeID: "remote:2", RaftAddr: "remote:2"},
+				{ReplicaID: 2, NodeID: "remote:1", RaftAddr: "remote:1", State: placement.ReplicaStateObserver},
+				{ReplicaID: 3, NodeID: "remote:2", RaftAddr: "remote:2", State: placement.ReplicaStateObserverReady},
 			},
 		}
 	}
@@ -1881,30 +1913,16 @@ func TestTenantShardReconciler_JoinAttestationGateHoldsPendingFoundingPlacement(
 		TenantID: "acme", Database: "orders", ShardID: 1001, RF: 1, LeaderReplicaID: 1,
 		Replicas: []placement.Replica{{ReplicaID: 1, NodeID: "local:1", RaftAddr: "local:1"}},
 	}
-	key := raftShardKey{tenantID: "acme", database: "orders"}
 	cases := []struct {
-		name       string
-		p          *placement.Placement
-		factory    func() (ShardLifecycle, *fakeShardLifecycle)
-		wantAttach bool
+		name        string
+		p           *placement.Placement
+		running     bool
+		wantRefused bool
 	}{
-		{"pending founding placement", founding(), func() (ShardLifecycle, *fakeShardLifecycle) {
-			f := newFakeShardLifecycle()
-			return f, f
-		}, false},
-		{"single voter", single, func() (ShardLifecycle, *fakeShardLifecycle) {
-			f := newFakeShardLifecycle()
-			return f, f
-		}, true},
-		{"already running here", founding(), func() (ShardLifecycle, *fakeShardLifecycle) {
-			f := newFakeShardLifecycle()
-			f.started[key] = true
-			return f, f
-		}, true},
-		{"durable record held (restart)", founding(), func() (ShardLifecycle, *fakeShardLifecycle) {
-			f := newFakeShardLifecycle()
-			return &recordingShardLifecycle{fakeShardLifecycle: f, records: map[[2]uint64]bool{{1001, 1}: true}}, f
-		}, true},
+		{"pending founding placement", placed(false), false, false},
+		{"founded group", placed(true), false, true},
+		{"already running here", placed(true), true, true},
+		{"single voter", single, false, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1919,22 +1937,57 @@ func TestTenantShardReconciler_JoinAttestationGateHoldsPendingFoundingPlacement(
 			if err != nil {
 				t.Fatalf("NewJoinAttestationGate: %v", err)
 			}
-			lifecycle, fake := tc.factory()
-			r := NewTenantShardReconciler(store, lifecycle, "local:1", nil,
-				WithReconcilerJoinAttestation(gate))
+			fake := newFakeShardLifecycle()
+			if tc.running {
+				fake.started[raftShardKey{tenantID: "acme", database: "orders"}] = true
+			}
+			leader := &fakeGroupLeader{
+				fakePromoter: &fakePromoter{leaderID: 1, leaderOK: true},
+				group:        groupMembers{voters: map[uint64]string{1: "local:1"}},
+			}
+			var logs bytes.Buffer
+			r := NewTenantShardReconciler(store, fake, "local:1", slog.New(slog.NewTextHandler(&logs, nil)),
+				WithReconcilerJoinAttestation(gate), WithPromoter(leader))
 			r.ReconcileOnce(context.Background())
 
 			fake.mu.Lock()
 			attached := len(fake.attached)
 			fake.mu.Unlock()
-			if tc.wantAttach && attached == 0 {
+			if attached == 0 {
 				t.Fatal("the shard was not attached")
 			}
-			if !tc.wantAttach && attached != 0 {
-				t.Fatalf("a pending founding placement was attached %d time(s) with the gate set", attached)
+			if len(leader.added) != 0 || leader.promotedCount() != 0 {
+				t.Fatalf("with the gate set the leader added %v and promoted %d; want none", leader.added, leader.promotedCount())
+			}
+			refused := strings.Contains(logs.String(), "placed observer not added") &&
+				strings.Contains(logs.String(), "join attestation required")
+			if refused != tc.wantRefused {
+				t.Fatalf("add refusal logged = %v, want %v:\n%s", refused, tc.wantRefused, logs.String())
 			}
 		})
 	}
+}
+
+// fakeGroupLeader is a fakePromoter that also reads a group's members and
+// records the observers added to it. addErr, when set, refuses each add.
+type fakeGroupLeader struct {
+	*fakePromoter
+	group      groupMembers
+	membersErr error
+	addErr     error
+	added      []promotedCall
+}
+
+func (f *fakeGroupLeader) CommittedMembers(context.Context, uint64) (voters, observers map[uint64]string, err error) {
+	return f.group.voters, f.group.observers, f.membersErr
+}
+
+func (f *fakeGroupLeader) AddObserver(_ context.Context, shardID, replicaID uint64, raftAddr string) error {
+	if f.addErr != nil {
+		return f.addErr
+	}
+	f.added = append(f.added, promotedCall{shardID: shardID, replicaID: replicaID, raftAddr: raftAddr})
+	return nil
 }
 
 // ---------------------------------------------------------------------------
@@ -1982,7 +2035,7 @@ func TestTenantShardReconciler_DroppingPlacement_ObserverNeverPromotedToObserver
 }
 
 // TestTenantShardReconciler_DroppingPlacement_ReadyObserverNeverPromotedToActive
-// is the same guarantee for maybePromoteReadyObservers: a confirmed leader
+// is the same guarantee for leadGroup: a confirmed leader
 // must still refuse to promote an ObserverReady replica of a database that
 // is mid-Drop.
 func TestTenantShardReconciler_DroppingPlacement_ReadyObserverNeverPromotedToActive(t *testing.T) {

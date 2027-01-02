@@ -38,6 +38,10 @@ import (
 // scaleTenantID is the tenant ID used throughout this file's tests.
 const scaleTenantID = "scale-tenant"
 
+// fakeHostVotersTimeout bounds a create's wait for its group's voters in
+// tests with a fake Raft host: no reconciler runs, so nothing promotes them.
+const fakeHostVotersTimeout = 50 * time.Millisecond
+
 // scaleRaftTenant returns a fresh IsolationRaft TenantInfo for scale tests.
 func scaleRaftTenant(t *testing.T) *tenant.TenantInfo {
 	t.Helper()
@@ -91,6 +95,7 @@ func newScaleDatabaseService(
 	if !ok {
 		t.Fatal("NewDatabaseService must return *DatabaseService")
 	}
+	concrete.createVotersTimeout = fakeHostVotersTimeout
 	return concrete, store, f
 }
 
@@ -510,7 +515,7 @@ func TestScaleForTenant_ScaleUp_PlacementThenKeyDeliveryThenAddNodeOrdering(t *t
 }
 
 // TestScaleForTenant_ScaleUp_AddObserverCalledForNewReplicas verifies
-// AddObserver (never AddFollowerNode) is called exactly once per newly
+// AddObserver is called exactly once per newly
 // added replica, with the correct shardID/replicaID/raftAddr, and that the
 // manager's replica count is updated afterward. Each new replica is admitted
 // as a non-voting observer so scale-up never transiently breaks the group's
@@ -531,9 +536,6 @@ func TestScaleForTenant_ScaleUp_AddObserverCalledForNewReplicas(t *testing.T) {
 		t.Errorf("out.Replicas = %d, want 5", out.Replicas)
 	}
 
-	if len(host.calls) != 0 {
-		t.Errorf("AddFollowerNode called %d times, want 0 (scale-up must never call AddFollowerNode)", len(host.calls))
-	}
 	if len(host.observerCalls) != 3 {
 		t.Fatalf("AddObserver called %d times, want 3", len(host.observerCalls))
 	}
@@ -574,20 +576,19 @@ func TestScaleForTenant_ScaleUp_AddObserverCalledForNewReplicas(t *testing.T) {
 // while the replica never actually joined the group (mirrors scale-down's
 // identical RemoveFollowerNode-is-fatal behavior). The placement-put for the
 // failed replica has already been persisted by the time AddObserver is
-// attempted (placement-then-membership ordering), so it stays in place for
-// a retry to pick up; the unconsumed portion of the quota reservation (this
-// replica was never counted "added") is rolled back.
+// attempted (placement-then-membership ordering), and the group's leader adds
+// it from there, so it stays counted against the quota. Only a replica that was
+// never placed gives its reservation back.
 func TestScaleForTenant_ScaleUp_AddObserverErrorFailsCall(t *testing.T) {
 	t.Parallel()
 
 	addErr := errors.New("shard not yet started")
 	host := &fakeRaftHost{leaderOK: true, observerErr: addErr}
-	svc, store, f := newScaleDatabaseService(t, healthyNodes("n1", "n2", "n3"),
+	svc, store, f := newScaleDatabaseService(t, healthyNodes("n1", "n2", "n3", "n4"),
 		&quota.Quotas{MaxReplicasPerGroup: 10, MaxTotalReplicas: 100}, host)
 	createScaleDB(t, svc, "db1", 2)
-	decTotalBefore := f.decTotal
 
-	_, err := svc.ScaleForTenant(scaleCtx(), "db1", 3)
+	_, err := svc.ScaleForTenant(scaleCtx(), "db1", 4)
 	if !errors.Is(err, addErr) {
 		t.Fatalf("ScaleForTenant error = %v, want it to wrap %v", err, addErr)
 	}
@@ -602,8 +603,12 @@ func TestScaleForTenant_ScaleUp_AddObserverErrorFailsCall(t *testing.T) {
 	if p.RF != 3 {
 		t.Errorf("placement RF = %d, want 3 (placement-put already persisted before the failed AddObserver call)", p.RF)
 	}
-	if f.decTotal != decTotalBefore+1 {
-		t.Errorf("unconsumed quota reservation not rolled back: decTotal before=%d after=%d", decTotalBefore, f.decTotal)
+	cur, cerr := f.q.CurrentUsage(quota.ResourceTotalReplicas)
+	if cerr != nil {
+		t.Fatalf("CurrentUsage: %v", cerr)
+	}
+	if cur != int64(len(p.Replicas)) {
+		t.Errorf("total-replica usage = %d, want the %d placed replicas", cur, len(p.Replicas))
 	}
 }
 
@@ -768,6 +773,7 @@ func TestScaleForTenant_ScaleDown_NoQuotaCheck(t *testing.T) {
 		WithDatabaseLogger(logger),
 		WithRaftHost(host),
 	).(*DatabaseService)
+	svc.createVotersTimeout = fakeHostVotersTimeout
 
 	createScaleDB(t, svc, "db1", 3)
 	checkNCallsAfterCreate := counting.checkNCalls
@@ -1068,6 +1074,7 @@ func newScaleDatabaseServiceWithLocalNode(
 	if !ok {
 		t.Fatal("NewDatabaseService must return *DatabaseService")
 	}
+	concrete.createVotersTimeout = fakeHostVotersTimeout
 	return concrete, store, f
 }
 
@@ -1100,9 +1107,9 @@ func TestScaleForTenant_NotLeader_LocalNodeNotMember(t *testing.T) {
 	}
 
 	// Neither raftHost nor quota/placement must have been touched.
-	if len(host.calls) != 0 || len(host.observerCalls) != 0 || len(host.removeCalls) != 0 {
-		t.Errorf("raftHost must not be called when not the leader: %d add, %d observer, %d remove",
-			len(host.calls), len(host.observerCalls), len(host.removeCalls))
+	if len(host.observerCalls) != 0 || len(host.removeCalls) != 0 {
+		t.Errorf("raftHost must not be called when not the leader: %d observer, %d remove",
+			len(host.observerCalls), len(host.removeCalls))
 	}
 	p, gerr := store.Get(scaleCtx(), scaleTenantID, "db1")
 	if gerr != nil {
@@ -1158,9 +1165,8 @@ func TestScaleForTenant_NotLeader_LocalIsMemberButNotLeader(t *testing.T) {
 	if nle.LeaderAddress != otherAddr {
 		t.Errorf("nle.LeaderAddress = %q, want %q", nle.LeaderAddress, otherAddr)
 	}
-	if len(host.calls) != 0 || len(host.observerCalls) != 0 {
-		t.Errorf("raftHost.AddObserver must not be called when not the leader, got %d add / %d observer calls",
-			len(host.calls), len(host.observerCalls))
+	if len(host.observerCalls) != 0 {
+		t.Errorf("raftHost.AddObserver must not be called when not the leader, got %d calls", len(host.observerCalls))
 	}
 }
 
@@ -1351,6 +1357,7 @@ func newFlakyLeaderScaleService(
 		WithScaleLeaderWaitTimeout(2*time.Second),
 		WithScaleLeaderWaitInterval(5*time.Millisecond),
 	).(*DatabaseService)
+	svc.createVotersTimeout = fakeHostVotersTimeout
 	return svc, store, f
 }
 
@@ -1729,7 +1736,26 @@ func TestTransferLeadershipAwayFromRemoved_TimesOutWhenTransferNeverCompletes(t 
 		t.Errorf("LeaderTransferTimeoutError = %+v, want ShardID=500 FromReplicaID=1", lte)
 	}
 	if len(host.transferCalls) != 2 {
-		t.Errorf("expected exactly 2 RequestLeaderTransfer calls, got %d", len(host.transferCalls))
+		t.Errorf("expected 2 RequestLeaderTransfer calls (the request and its one repetition), got %d", len(host.transferCalls))
+	}
+}
+
+// TestTransferLeadershipAwayFromRemoved_AsksAgainAfterARefusal verifies that a
+// transfer the target refused, as a replica that has just been started again
+// does, is asked for once more and then completes within the same wait.
+func TestTransferLeadershipAwayFromRemoved_AsksAgainAfterARefusal(t *testing.T) {
+	t.Parallel()
+
+	host := &fakeRaftHost{leaderID: 1, leaderOK: true, transferRefusals: 1}
+	if err := transferLeadershipAwayFromRemoved(context.Background(), host, nil, nil, transferPlacement(), 500, 1); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	want := leaderTransferCall{shardID: 500, targetReplicaID: 2}
+	if len(host.transferCalls) != 2 || host.transferCalls[0] != want || host.transferCalls[1] != want {
+		t.Errorf("transferCalls = %+v, want %+v twice", host.transferCalls, want)
+	}
+	if host.leaderID != 2 {
+		t.Errorf("leaderID after transfer = %d, want 2", host.leaderID)
 	}
 }
 

@@ -704,7 +704,8 @@ is refused outright, never silently downgraded.** `Store.
 CompareAndSwapPlacement` is the one primitive every placement write commits
 through when it is updating an EXISTING entry — the fence
 (`SetDropping`/`TryMarkDropping`/`MarkDropCommitted`), a scale-driven
-membership change (`addObserverReplica`/`removeReplicaFromGroup`), and the
+membership change (`addObserverReplica`/`removeReplicaFromGroup`), the claim
+and the record of a group's founding (`claimFounding`/`markFounded`), and the
 reconciler's own observer-promotion writes all read-then-CAS against the
 exact snapshot they read, so a write that lands between that read and the
 CAS is retried against the fresh value instead of silently discarding it or

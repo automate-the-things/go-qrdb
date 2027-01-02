@@ -521,10 +521,17 @@ func HostMembership(h ShardMembershipReader) MembershipSource
   `AdminService.AddMember` (every transport's member add, and dynamic
   membership's reconfigurer) asks it before `RequestAddNode`;
   `addObserverReplica` (scale-up and rebalance) asks it before the placement
-  compare-and-swap; the raft host adapter asks again in `AddFollowerNode` and
-  `AddObserver`; the placement scheduler drops refused candidates
+  compare-and-swap; the raft host adapter asks again in `AddObserver`, and
+  a group's leader before it adds a placed replica
+  (`pkg/server/raft_promoter.go`); the placement scheduler drops refused candidates
   (`placement.WithReplicaFilter`, wired in `lifecycle.BuildServices`). A refusal
-  is REST 409 and gRPC/QUIC `FailedPrecondition`.
+  is REST 409 and gRPC/QUIC `FailedPrecondition`. The check covers every
+  activated feature, every feature decided activated, and every feature the
+  group's present members all support. The leader that adds a placed replica
+  sets the last of these aside when the node is a committed member of the
+  system shard: a group founded on one node of the newer release supports all
+  of that release's features, and uses none before its activation, which waits
+  for that node too.
 - **Release admission.** On the system shard, `AdmitReplicaAt` compares the
   candidate's announced releases with every committed member's live or
   recorded release (`__sys:cluster/features/releases/`), read afresh from the
@@ -1220,7 +1227,7 @@ database's owning tenant.
 | Rebalance MOVE submitted (or forwarded) to a node holding no replica of the dedicated group at all | `resolveMoveLeader` (`pkg/service/rebalance_service.go`) picks any OTHER replica, never the MOVE's own source, as the forwarding target — so the chain is bounded at 3 hops, deterministically: guessed member (never the source) → the group's actual current leader, if different → the post-transfer new leader, only if that leader was also the source. `forwardToLeader`'s `maxForwardHops` (`pkg/api/rest/server.go`) is sized for exactly this chain; guessing the source outright could need a hop that guard rejects as a false `*rest.LeaderForwardLoopError` | **yes** |
 | Rebalance move to a host the shard's committed membership already names (voter, observer or witness) | `*service.RebalanceTargetHostsReplicaError`, logged; the move counts as failed. The new replica ID is past every ID the membership has used, removed ones included | **yes** |
 | Rebalance plan with a `TargetBalance` outside 0-100, NaN included | `*service.InvalidTargetBalanceError`; `INVALID_ARGUMENT` / REST 400 | **yes** |
-| Rebalance move of a shared shard off its only voter | `*service.RebalanceSoleReplicaError`, logged; the move counts as failed and nothing was proposed | **yes** |
+| Rebalance move of a shared shard off its only voter, or of a tenant group's single replica | `*service.RebalanceSoleReplicaError`, logged; the move counts as failed and nothing was proposed. Scale the database up first | **yes** |
 | A shared shard's new replica makes no progress for 30s, or is not caught up within 10m | `*service.RebalanceMoveError` at `catch-up` wrapping `*service.RebalanceCatchUpError`; the source stays a voter and the new replica stays in the membership | **yes** |
 | The shard's membership changes under a shared shard's move | The changes are fenced on the membership's `ConfigChangeID`: the next step is refused and the move fails at that step, before the source is removed | **yes** |
 | Rebalance move to a host with no committed identity | `*service.MemberIdentityError`, logged; the move counts as failed | **yes** |

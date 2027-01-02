@@ -14,6 +14,7 @@
 package service
 
 import (
+	"fmt"
 	"strconv"
 	"time"
 
@@ -186,7 +187,8 @@ func (e *InvalidTargetBalanceError) Error() string {
 // RebalanceSoleReplicaError is returned (and logged) for a planned move of a
 // shared shard whose source is its only voter. That voter is the leader, and a
 // leader that removes itself can strand the one replica left behind, so the
-// shard needs a second voter before its first can move.
+// shard needs a second voter before its first can move. A move of the single
+// replica of a tenant's group carries it at step "wait-voter".
 type RebalanceSoleReplicaError struct {
 	ShardID  uint64
 	FromNode string
@@ -230,4 +232,17 @@ func (e *moveMembershipChangedError) Error() string {
 	return "rebalance: membership of shard " + strconv.FormatUint(e.ShardID, 10) +
 		" changed during the move: replica " + strconv.FormatUint(e.ReplicaID, 10) + " on " + e.Node +
 		" is no longer its " + string(e.Role)
+}
+
+// noOtherVoterError is returned when a MOVE of a group's only voter waited in
+// vain for another replica to be promoted.
+type noOtherVoterError struct {
+	ShardID   uint64
+	ReplicaID uint64
+	Timeout   time.Duration
+}
+
+// Error implements the error interface.
+func (e *noOtherVoterError) Error() string {
+	return fmt.Sprintf("service: replica %d is the only voter of shard %d: no other replica was promoted within %s", e.ReplicaID, e.ShardID, e.Timeout)
 }

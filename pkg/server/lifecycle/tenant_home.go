@@ -27,6 +27,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
@@ -37,6 +38,10 @@ const (
 	// defaultHomeReadyInterval is the pause between EnsureHome's readiness
 	// probes.
 	defaultHomeReadyInterval = 100 * time.Millisecond
+	// defaultHomeVotersTimeout bounds how long EnsureHome waits for a home
+	// group that serves to have the voters it is to have. A node that is
+	// down or closed to the tenant holds a create up no longer than this.
+	defaultHomeVotersTimeout = 10 * time.Second
 	// homeReadyProbeKey is the key EnsureHome reads to learn the home group
 	// serves linearizable reads. It is never written.
 	homeReadyProbeKey = "__home/ready"
@@ -104,6 +109,7 @@ type TenantHomes struct {
 
 	readyTimeout  time.Duration
 	readyInterval time.Duration
+	votersTimeout time.Duration
 
 	// stores caches the adapter built over each tenant's current services
 	// bundle, keyed by tenant ID; see HomeStore.
@@ -127,6 +133,7 @@ func NewTenantHomes(services TenantHomeServices, provisioner TenantHomeProvision
 		provisioner:   provisioner,
 		readyTimeout:  defaultHomeReadyTimeout,
 		readyInterval: defaultHomeReadyInterval,
+		votersTimeout: defaultHomeVotersTimeout,
 	}
 }
 
@@ -360,16 +367,15 @@ func (h *TenantHomes) HomeStore(ctx context.Context, tenantID string) (kvstore.K
 
 // EnsureHome implements tenant.HomeStoreSource. It places the home group
 // and, where the tenant's barrier is unsealed on this node, starts the local
-// replica and waits until the group serves a read. A sealed barrier is not a
-// failure: the replicas start when the tenant is unsealed.
+// replica and waits until it has caught up and the group serves a read. A
+// sealed barrier is not a failure: the replicas start when the tenant is
+// unsealed.
+//
+// One node founds the group and the others join it, so a group that serves may
+// still be unable to lose a node. EnsureHome waits for its voters too
+// (awaitHomeVoters).
 func (h *TenantHomes) EnsureHome(ctx context.Context, tenantID string) error {
-	if _, err := h.provisioner.ProvisionTenantHome(ctx, tenantID); err != nil {
-		return err
-	}
-	store, err := h.HomeStore(ctx, tenantID)
-	if errors.Is(err, seal.ErrSealed) {
-		return nil
-	}
+	p, err := h.provisioner.ProvisionTenantHome(ctx, tenantID)
 	if err != nil {
 		return err
 	}
@@ -378,9 +384,23 @@ func (h *TenantHomes) EnsureHome(ctx context.Context, tenantID string) error {
 	ticker := time.NewTicker(h.readyInterval)
 	defer ticker.Stop()
 	for {
-		_, err := store.Get(ctx, homeReadyProbeKey)
-		if err == nil {
+		store, err := h.HomeStore(ctx, tenantID)
+		if errors.Is(err, seal.ErrSealed) {
 			return nil
+		}
+		// A replica another node's group is still adding catches up in a
+		// moment, and a start whose request of the placement table timed
+		// out goes on from where it stopped; any other failure to resolve
+		// the store is final.
+		var catchingUp *TenantHomeCatchingUpError
+		if err != nil && !errors.As(err, &catchingUp) && !service.LeadershipTransient(err) {
+			return err
+		}
+		if err == nil {
+			if _, err = store.Get(ctx, homeReadyProbeKey); err == nil {
+				h.awaitHomeVoters(ctx, p)
+				return nil
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -388,4 +408,38 @@ func (h *TenantHomes) EnsureHome(ctx context.Context, tenantID string) error {
 		case <-ticker.C:
 		}
 	}
+}
+
+// awaitHomeVoters returns once placement records as many voters as p's group is
+// to have, and after votersTimeout at the latest. A group that is short of
+// voters by then serves, and gains them when their nodes are up and open to the
+// tenant: that is no failure of the create.
+func (h *TenantHomes) awaitHomeVoters(ctx context.Context, p *placement.Placement) {
+	ctx, cancel := context.WithTimeout(ctx, h.votersTimeout)
+	defer cancel()
+	ticker := time.NewTicker(h.readyInterval)
+	defer ticker.Stop()
+	for !homeHasItsVoters(p) {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		// An existing placement is returned unchanged; a read that fails is
+		// made again.
+		if now, err := h.provisioner.ProvisionTenantHome(ctx, p.TenantID); err == nil {
+			p = now
+		}
+	}
+}
+
+// homeHasItsVoters reports whether p records the voters its group is to have.
+func homeHasItsVoters(p *placement.Placement) bool {
+	voters := 0
+	for _, r := range p.Replicas {
+		if r.State == placement.ReplicaStateActive {
+			voters++
+		}
+	}
+	return voters >= p.RF
 }

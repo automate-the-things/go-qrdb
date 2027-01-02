@@ -19,9 +19,10 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"strconv"
 	"testing"
+	"time"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
@@ -31,13 +32,11 @@ import (
 )
 
 // fakeRaftHost implements RaftHost for unit tests. It records every
-// AddFollowerNode / AddObserver / RemoveFollowerNode call and optionally
+// AddObserver / RemoveFollowerNode call and optionally
 // returns a configured error for each. leaderID/leaderOK configure
 // LeaderReplicaID's return value (used by ScaleForTenant's scale-down
 // tests).
 type fakeRaftHost struct {
-	calls         []followerNodeCall
-	err           error
 	observerCalls []followerNodeCall
 	observerErr   error
 	removeCalls   []removeFollowerNodeCall
@@ -59,10 +58,13 @@ type fakeRaftHost struct {
 	transferErr   error
 	transferNoop  bool
 
-	// onAdd/onObserver/onRemove, when non-nil, are invoked before recording
+	// transferRefusals is how many of the first transfer requests have no
+	// effect, as when the target has just been started again.
+	transferRefusals int
+
+	// onObserver/onRemove, when non-nil, are invoked before recording
 	// each call -- used by ordering tests to interleave a shared step log
 	// with the key-distributor and placement-store fakes.
-	onAdd      func()
 	onObserver func()
 	onRemove   func()
 }
@@ -83,14 +85,13 @@ func (f *fakeRaftHost) RequestLeaderTransfer(_ context.Context, shardID, targetR
 	if f.transferErr != nil {
 		return f.transferErr
 	}
-	if !f.transferNoop {
+	if !f.transferNoop && len(f.transferCalls) > f.transferRefusals {
 		f.leaderID = targetReplicaID
 	}
 	return nil
 }
 
-// followerNodeCall captures the arguments of one AddFollowerNode or
-// AddObserver invocation.
+// followerNodeCall captures the arguments of one AddObserver invocation.
 type followerNodeCall struct {
 	shardID   uint64
 	replicaID uint64
@@ -116,20 +117,8 @@ func (f *fakeRaftHost) LeaderReplicaID(_ context.Context, _ uint64) (uint64, boo
 	return f.leaderID, f.leaderOK, f.leaderErr
 }
 
-func (f *fakeRaftHost) AddFollowerNode(_ context.Context, shardID, replicaID uint64, raftAddr string) error {
-	if f.onAdd != nil {
-		f.onAdd()
-	}
-	f.calls = append(f.calls, followerNodeCall{
-		shardID:   shardID,
-		replicaID: replicaID,
-		raftAddr:  raftAddr,
-	})
-	return f.err
-}
-
-// AddObserver records a non-voting observer admission. scaleUp calls this
-// (never AddFollowerNode) to add a replica to an already-running group; see
+// AddObserver records a non-voting observer admission. scaleUp calls this to
+// add a replica to an already-running group; see
 // database_service_scale_test.go for the scale-up assertions that exercise
 // it.
 func (f *fakeRaftHost) AddObserver(_ context.Context, shardID, replicaID uint64, raftAddr string) error {
@@ -145,17 +134,14 @@ func (f *fakeRaftHost) AddObserver(_ context.Context, shardID, replicaID uint64,
 }
 
 // newNodeAddDatabaseService builds a DatabaseService for an IsolationRaft
-// tenant with placement, quota, and raftHost wired. localNodeID is passed
-// as the local node identifier so the leader check inside CreateForTenant
-// can decide whether to call AddFollowerNode. nodes must include a node with
-// NodeID == localNodeID; that node's placement entry becomes the leader
-// (the scheduler picks the least-loaded node first).
+// tenant with placement, quota, and raftHost wired, and returns it with its
+// placement store. localNodeID is passed as the local node identifier.
 func newNodeAddDatabaseService(
 	t *testing.T,
 	localNodeID string,
 	raftHost RaftHost,
 	nodes []placement.NodeLoad,
-) DatabaseServicer {
+) (DatabaseServicer, *placement.Store) {
 	t.Helper()
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
 	mgr := claimingManager(t, logger, t.TempDir())
@@ -184,7 +170,10 @@ func newNodeAddDatabaseService(
 	if raftHost != nil {
 		opts = append(opts, WithRaftHost(raftHost))
 	}
-	return NewDatabaseService(mgr, opts...)
+	svc := NewDatabaseService(mgr, opts...)
+	// No reconciler runs here, so no group ever has its voters.
+	svc.(*DatabaseService).createVotersTimeout = fakeHostVotersTimeout
+	return svc, store
 }
 
 // nodeAddRaftTenant returns a fresh IsolationRaft TenantInfo for add-node tests.
@@ -201,331 +190,175 @@ func nodeAddCtx() context.Context {
 	return tenant.WithTenantID(context.Background(), "nodeadd-tenant")
 }
 
-// TestInviteReplicas_RefusedWithJoinAttestationGate: with a join-attestation
-// gate set, the leader adds none of a multi-replica create's followers to
-// the group (an invite carries no attestation) and logs each refusal; the
-// gate's absence still invites them.
-func TestInviteReplicas_RefusedWithJoinAttestationGate(t *testing.T) {
-	plan := &placement.Placement{
-		ShardID:         42,
-		LeaderReplicaID: 1,
-		Replicas: []placement.Replica{
-			{ReplicaID: 1, NodeID: "node-a", RaftAddr: "127.0.0.1:7001"},
-			{ReplicaID: 2, NodeID: "node-b", RaftAddr: "127.0.0.1:7002"},
-			{ReplicaID: 3, NodeID: "node-c", RaftAddr: "127.0.0.1:7003"},
-		},
-	}
-	gate, err := cluster.NewJoinAttestationGate(cluster.JoinAttestationConfig{})
-	if err != nil {
-		t.Fatalf("NewJoinAttestationGate: %v", err)
-	}
-	var logs bytes.Buffer
-	host := &fakeRaftHost{}
-	svc := NewDatabaseService(nil, WithRaftHost(host), WithLocalNodeID("node-a"),
-		WithDatabaseLogger(slog.New(slog.NewTextHandler(&logs, nil))),
-		WithDatabaseJoinAttestation(gate)).(*DatabaseService)
-	svc.inviteReplicas(context.Background(), "t", "db", plan, true)
-	if len(host.calls) != 0 || len(host.observerCalls) != 0 {
-		t.Fatalf("gated invite added followers %v %v; want none", host.calls, host.observerCalls)
-	}
-	if got := bytes.Count(logs.Bytes(), []byte("follower invite refused")); got != 2 {
-		t.Fatalf("logged %d refusals, want one per follower (2): %s", got, logs.String())
-	}
-
-	open := &fakeRaftHost{}
-	ungated := NewDatabaseService(nil, WithRaftHost(open), WithLocalNodeID("node-a")).(*DatabaseService)
-	ungated.inviteReplicas(context.Background(), "t", "db", plan, true)
-	if len(open.calls) != 2 {
-		t.Fatalf("ungated invite added %v; want both followers", open.calls)
-	}
-}
-
 // nodeAddNodes returns a three-node topology where node IDs match the labels
 // "node1", "node2", "node3". The scheduler sorts by (Bytes, ShardCount, NodeID)
-// ascending, so "node1" is always the least-loaded candidate and thus the
-// leader (replicas[0].NodeID == "node1").
+// ascending, so "node1" is always the least-loaded candidate and thus
+// replicas[0].
 func nodeAddNodes() []placement.NodeLoad {
 	return healthyNodes("node1", "node2", "node3")
 }
 
-// leaderNodeID is the NodeID the scheduler selects as leader for nodeAddNodes.
+// leaderNodeID is the NodeID the scheduler lists first for nodeAddNodes.
 const leaderNodeID = "node1"
 
-// TestCreateForTenant_AddFollowerNodeCalledForFollowers verifies that
-// AddFollowerNode is called once for each follower replica (not the local
-// leader) when the local node is the placement leader.
-func TestCreateForTenant_AddFollowerNodeCalledForFollowers(t *testing.T) {
-	t.Parallel()
+// requireNoMembershipCall fails when a create asked host for any membership
+// change: the group's leader adds the replicas the placement lists.
+func requireNoMembershipCall(t *testing.T, host *fakeRaftHost) {
+	t.Helper()
+	if len(host.observerCalls) != 0 || len(host.removeCalls) != 0 || len(host.transferCalls) != 0 {
+		t.Errorf("a create asked for membership changes: %d adds, %d removes, %d transfers; want none",
+			len(host.observerCalls), len(host.removeCalls), len(host.transferCalls))
+	}
+}
 
-	host := &fakeRaftHost{}
-	svc := newNodeAddDatabaseService(t, leaderNodeID, host, nodeAddNodes())
-
-	cfg := testDBConfig("orders")
-	cfg.Replicas = 3
-	info, err := svc.CreateForTenant(nodeAddCtx(), cfg)
+// requireUnfounded fails unless name's placement entry is one a create leaves:
+// want observers, each at its node's address under an ID of its own, a group
+// nobody has founded, and want voters wanted.
+func requireUnfounded(t *testing.T, store *placement.Store, info *database.DatabaseInfo, want int) {
+	t.Helper()
+	p, err := store.Get(context.Background(), "nodeadd-tenant", info.Name)
 	if err != nil {
-		t.Fatalf("CreateForTenant: %v", err)
+		t.Fatalf("placement Get: %v", err)
 	}
-
-	// Three replicas → two non-local followers → two AddFollowerNode calls.
-	if len(host.calls) != 2 {
-		t.Fatalf("AddFollowerNode called %d times, want 2", len(host.calls))
+	if p.ShardID != info.ShardID || p.Founded() || p.RF != want || len(p.Replicas) != want {
+		t.Fatalf("placement = %+v, want %d replicas of shard %d that nobody founded, all wanted as voters", p, want, info.ShardID)
 	}
-
-	// Every call must use the database's shard ID.
-	for i, call := range host.calls {
-		if call.shardID != info.ShardID {
-			t.Errorf("call[%d].shardID = %d, want %d", i, call.shardID, info.ShardID)
+	seen := make(map[uint64]bool, want)
+	for _, r := range p.Replicas {
+		if r.State != placement.ReplicaStateObserver {
+			t.Errorf("replica %+v is no observer", r)
 		}
-		if call.replicaID == 0 {
-			t.Errorf("call[%d].replicaID must not be zero", i)
+		if r.ReplicaID == 0 || seen[r.ReplicaID] {
+			t.Errorf("replica ID %d is zero or listed twice", r.ReplicaID)
 		}
-		if call.raftAddr == "" {
-			t.Errorf("call[%d].raftAddr must not be empty", i)
+		seen[r.ReplicaID] = true
+		if r.RaftAddr != r.NodeID+":1" {
+			t.Errorf("replica %d is at %q, want its node %s's address", r.ReplicaID, r.RaftAddr, r.NodeID)
 		}
 	}
 }
 
-// TestCreateForTenant_AddFollowerNodeSkipsLocalLeader verifies that
-// AddFollowerNode is never called for the local node itself: the local leader
-// already holds the shard and must not be passed as a follower to add.
-func TestCreateForTenant_AddFollowerNodeSkipsLocalLeader(t *testing.T) {
+// A create places its replicas and changes no group: the placement entry lists
+// them all as observers for the first open one to found, and no node is asked
+// to add another, whichever node serves the create and whether or not it has a
+// Raft host or knows its own node ID.
+func TestCreateForTenant_PlacesObserversAndAddsNoReplica(t *testing.T) {
 	t.Parallel()
 
-	host := &fakeRaftHost{}
-	svc := newNodeAddDatabaseService(t, leaderNodeID, host, nodeAddNodes())
+	for _, tc := range []struct {
+		name        string
+		localNodeID string
+		noHost      bool
+		nodes       []placement.NodeLoad
+		replicas    int
+	}{
+		{name: "on the first placed node", localNodeID: leaderNodeID, nodes: nodeAddNodes(), replicas: 3},
+		{name: "on another placed node", localNodeID: "node2", nodes: nodeAddNodes(), replicas: 3},
+		{name: "node ID unset", nodes: nodeAddNodes(), replicas: 3},
+		{name: "no raft host", localNodeID: leaderNodeID, noHost: true, nodes: nodeAddNodes(), replicas: 3},
+		{name: "single replica", localNodeID: leaderNodeID, nodes: healthyNodes("node1"), replicas: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 
-	cfg := testDBConfig("accounts")
-	cfg.Replicas = 3
-	if _, err := svc.CreateForTenant(nodeAddCtx(), cfg); err != nil {
-		t.Fatalf("CreateForTenant: %v", err)
-	}
+			// Any membership change would fail, and the create does not.
+			host := &fakeRaftHost{observerErr: errors.New("shard not yet started")}
+			var raftHost RaftHost
+			if !tc.noHost {
+				raftHost = host
+			}
+			svc, store := newNodeAddDatabaseService(t, tc.localNodeID, raftHost, tc.nodes)
 
-	for i, call := range host.calls {
-		// The RaftAddr for the local node is leaderNodeID + ":1" (from
-		// healthyNodes). Neither the NodeID nor the RaftAddr of the local
-		// leader should appear in any call.
-		if call.raftAddr == leaderNodeID+":1" {
-			t.Errorf("call[%d]: local leader raftAddr %q passed to AddFollowerNode", i, call.raftAddr)
-		}
+			cfg := testDBConfig("orders")
+			cfg.Replicas = tc.replicas
+			info, err := svc.CreateForTenant(nodeAddCtx(), cfg)
+			if err != nil {
+				t.Fatalf("CreateForTenant: %v", err)
+			}
+			requireNoMembershipCall(t, host)
+			requireUnfounded(t, store, info, tc.replicas)
+		})
 	}
 }
 
-// TestCreateForTenant_AddFollowerNodeSkippedWhenRaftHostNil verifies that
-// when no RaftHost is configured the create still succeeds and no membership
-// invite is attempted.
-func TestCreateForTenant_AddFollowerNodeSkippedWhenRaftHostNil(t *testing.T) {
+// The create returns once placement records that the group is founded and has
+// the voters it is to have, one or several: before that no node may serve it,
+// and a group of several that serves with one voter cannot lose a node.
+func TestCreateForTenant_WaitsForTheVoters(t *testing.T) {
 	t.Parallel()
+	for _, replicas := range []int{1, 3} {
+		t.Run(strconv.Itoa(replicas)+" replicas", func(t *testing.T) {
+			t.Parallel()
+			svc, store := newNodeAddDatabaseService(t, leaderNodeID, &fakeRaftHost{}, nodeAddNodes())
+			svc.(*DatabaseService).createVotersTimeout = time.Minute
 
-	// Build without raftHost.
-	svc := newNodeAddDatabaseService(t, leaderNodeID, nil, nodeAddNodes())
-
-	cfg := testDBConfig("payments")
-	cfg.Replicas = 3
-	if _, err := svc.CreateForTenant(nodeAddCtx(), cfg); err != nil {
-		t.Fatalf("CreateForTenant: %v", err)
-	}
-	// If we reach here without panic the nil guard is in place.
-}
-
-// TestCreateForTenant_AddFollowerNodeErrorIsNonFatal verifies that an error
-// from AddFollowerNode is logged but does not fail the database creation: the
-// catalog entry and placement are persisted and the info is returned normally.
-func TestCreateForTenant_AddFollowerNodeErrorIsNonFatal(t *testing.T) {
-	t.Parallel()
-
-	host := &fakeRaftHost{err: errors.New("shard not yet started")}
-	svc := newNodeAddDatabaseService(t, leaderNodeID, host, nodeAddNodes())
-
-	cfg := testDBConfig("events")
-	cfg.Replicas = 3
-	info, err := svc.CreateForTenant(nodeAddCtx(), cfg)
-	if err != nil {
-		t.Fatalf("CreateForTenant must succeed even when AddFollowerNode errors, got: %v", err)
-	}
-	if info == nil {
-		t.Fatal("DatabaseInfo must not be nil on success")
-	}
-	// Calls were still attempted — error did not suppress them.
-	if len(host.calls) != 2 {
-		t.Errorf("expected 2 AddFollowerNode attempts, got %d", len(host.calls))
-	}
-}
-
-// TestCreateForTenant_AddFollowerNodeSkippedWhenNotLeader verifies that when
-// the local node is a follower (not the leader in the placement) no
-// AddFollowerNode calls are made: only the leader performs this step.
-func TestCreateForTenant_AddFollowerNodeSkippedWhenNotLeader(t *testing.T) {
-	t.Parallel()
-
-	// "node2" and "node3" exist in the topology; the scheduler picks "node1"
-	// as leader. Setting localNodeID to "node2" means we are a follower.
-	host := &fakeRaftHost{}
-	svc := newNodeAddDatabaseService(t, "node2", host, nodeAddNodes())
-
-	cfg := testDBConfig("analytics")
-	cfg.Replicas = 3
-	if _, err := svc.CreateForTenant(nodeAddCtx(), cfg); err != nil {
-		t.Fatalf("CreateForTenant: %v", err)
-	}
-	if len(host.calls) != 0 {
-		t.Errorf("expected 0 AddFollowerNode calls for follower node, got %d", len(host.calls))
+			created := make(chan error, 1)
+			go func() {
+				cfg := testDBConfig("orders")
+				cfg.Replicas = replicas
+				_, err := svc.CreateForTenant(nodeAddCtx(), cfg)
+				created <- err
+			}()
+			// The reconcilers' part: one more voter at a time, then the mark.
+			for voters := 1; voters <= replicas+1; voters++ {
+				var p *placement.Placement
+				for deadline := time.Now().Add(30 * time.Second); p == nil; time.Sleep(5 * time.Millisecond) {
+					if time.Now().After(deadline) {
+						t.Fatal("the create never placed the group")
+					}
+					p, _ = store.Get(context.Background(), "nodeadd-tenant", "orders")
+				}
+				select {
+				case err := <-created:
+					t.Fatalf("the create returned (%v) with %d voters of %d and no founding mark", err, voters-1, replicas)
+				case <-time.After(2 * createVotersInterval):
+				}
+				if voters <= replicas {
+					p.Replicas[voters-1].State = placement.ReplicaStateActive
+				} else {
+					p.LeaderReplicaID = p.Replicas[0].ReplicaID
+				}
+				if err := store.Put(context.Background(), p); err != nil {
+					t.Fatalf("placement Put: %v", err)
+				}
+			}
+			select {
+			case err := <-created:
+				if err != nil {
+					t.Fatalf("CreateForTenant: %v", err)
+				}
+			case <-time.After(30 * time.Second):
+				t.Fatal("the create did not return with every voter there")
+			}
+		})
 	}
 }
 
-// TestCreateForTenant_AddFollowerNodeSkippedWhenLocalNodeIDEmpty verifies
-// that when localNodeID is empty (single-node / non-clustered deployment) the
-// AddFollowerNode step is silently skipped.
-func TestCreateForTenant_AddFollowerNodeSkippedWhenLocalNodeIDEmpty(t *testing.T) {
-	t.Parallel()
-
-	host := &fakeRaftHost{}
-	svc := newNodeAddDatabaseService(t, "" /* empty */, host, nodeAddNodes())
-
-	cfg := testDBConfig("metrics")
-	cfg.Replicas = 3
-	if _, err := svc.CreateForTenant(nodeAddCtx(), cfg); err != nil {
-		t.Fatalf("CreateForTenant: %v", err)
-	}
-	if len(host.calls) != 0 {
-		t.Errorf("expected 0 calls when localNodeID is empty, got %d", len(host.calls))
-	}
-}
-
-// TestCreateForTenant_AddFollowerNodeSingleReplica verifies that a
-// single-replica database produces no AddFollowerNode calls: there are no
-// followers to add.
-func TestCreateForTenant_AddFollowerNodeSingleReplica(t *testing.T) {
-	t.Parallel()
-
-	host := &fakeRaftHost{}
-	// One-node topology — only "node1" available so RF is clamped to 1.
-	svc := newNodeAddDatabaseService(t, leaderNodeID, host, healthyNodes("node1"))
-
-	cfg := testDBConfig("singleton")
-	cfg.Replicas = 1
-	if _, err := svc.CreateForTenant(nodeAddCtx(), cfg); err != nil {
-		t.Fatalf("CreateForTenant: %v", err)
-	}
-	if len(host.calls) != 0 {
-		t.Errorf("expected 0 calls for single-replica database, got %d", len(host.calls))
-	}
-}
-
-// TestSetRaftHost_PostConstruction verifies that SetRaftHost successfully
-// injects the handle after construction, and that a subsequent
-// CreateForTenant triggers the follower add calls.
+// TestSetRaftHost_PostConstruction verifies that SetRaftHost injects the
+// handle after construction: a scale then adds its new replica through it.
 func TestSetRaftHost_PostConstruction(t *testing.T) {
 	t.Parallel()
 
-	// Build service without raftHost.
-	svc := newNodeAddDatabaseService(t, leaderNodeID, nil /* no raftHost */, nodeAddNodes())
-
-	// Assert to *DatabaseService for SetRaftHost.
+	svc, _ := newNodeAddDatabaseService(t, leaderNodeID, nil /* no raftHost */, nodeAddNodes())
 	concrete, ok := svc.(*DatabaseService)
 	if !ok {
 		t.Fatal("NewDatabaseService must return *DatabaseService")
 	}
-
-	host := &fakeRaftHost{}
-	concrete.SetRaftHost(host)
-
 	cfg := testDBConfig("inject-test")
-	cfg.Replicas = 3
+	cfg.Replicas = 2
 	if _, err := svc.CreateForTenant(nodeAddCtx(), cfg); err != nil {
 		t.Fatalf("CreateForTenant: %v", err)
 	}
-	if len(host.calls) != 2 {
-		t.Errorf("AddFollowerNode called %d times after SetRaftHost, want 2", len(host.calls))
+
+	host := &fakeRaftHost{leaderID: 1, leaderOK: true}
+	concrete.SetRaftHost(host)
+	if _, err := svc.ScaleForTenant(nodeAddCtx(), "inject-test", 3); err != nil {
+		t.Fatalf("ScaleForTenant: %v", err)
+	}
+	if len(host.observerCalls) != 1 {
+		t.Errorf("AddObserver called %d times after SetRaftHost, want 1", len(host.observerCalls))
 	}
 }
-
-// TestCreateForTenant_AddFollowerNodePassesCorrectReplicaIDs verifies that
-// the replicaID and raftAddr forwarded to AddFollowerNode match the placement
-// replica entries (not the local leader's values).
-func TestCreateForTenant_AddFollowerNodePassesCorrectReplicaIDs(t *testing.T) {
-	t.Parallel()
-
-	host := &fakeRaftHost{}
-	nodes := nodeAddNodes() // node1 (leader), node2, node3
-	svc := newNodeAddDatabaseService(t, leaderNodeID, host, nodes)
-
-	// Separately compute the expected placement to have ground-truth replica IDs.
-	store, err := placement.NewStore(newMemPlacementKV())
-	if err != nil {
-		t.Fatalf("placement.NewStore: %v", err)
-	}
-	scheduler, err := placement.NewScheduler(&staticTopology{nodes: nodes})
-	if err != nil {
-		t.Fatalf("placement.NewScheduler: %v", err)
-	}
-
-	cfg := testDBConfig("replicacheck")
-	cfg.Replicas = 3
-	info, createErr := svc.CreateForTenant(nodeAddCtx(), cfg)
-	if createErr != nil {
-		t.Fatalf("CreateForTenant: %v", createErr)
-	}
-
-	// Retrieve the persisted placement by placing the same request the service
-	// would have computed to verify the call arguments.
-	plan, planErr := scheduler.Place(context.Background(), placement.PlaceRequest{
-		TenantID: "nodeadd-tenant",
-		Database: "replicacheck",
-		ShardID:  info.ShardID,
-		RF:       3,
-	})
-	if planErr != nil {
-		t.Fatalf("reference Place: %v", planErr)
-	}
-	if putErr := store.Put(context.Background(), plan); putErr != nil {
-		t.Fatalf("reference store.Put: %v", putErr)
-	}
-
-	// Build expected follower set from the reference placement.
-	var expectedFollowers []placement.Replica
-	for _, r := range plan.Replicas {
-		if r.NodeID != leaderNodeID {
-			expectedFollowers = append(expectedFollowers, r)
-		}
-	}
-	if len(expectedFollowers) != 2 {
-		t.Fatalf("expected 2 reference followers, got %d", len(expectedFollowers))
-	}
-
-	if len(host.calls) != 2 {
-		t.Fatalf("AddFollowerNode called %d times, want 2", len(host.calls))
-	}
-
-	// Build a map from replicaID→raftAddr from the captured calls.
-	gotByID := make(map[uint64]string, len(host.calls))
-	for _, c := range host.calls {
-		gotByID[c.replicaID] = c.raftAddr
-	}
-	for _, r := range expectedFollowers {
-		addr, ok := gotByID[r.ReplicaID]
-		if !ok {
-			t.Errorf("replicaID %d not found in AddFollowerNode calls", r.ReplicaID)
-			continue
-		}
-		if addr != r.RaftAddr {
-			t.Errorf("replicaID %d: raftAddr = %q, want %q", r.ReplicaID, addr, r.RaftAddr)
-		}
-	}
-}
-
-// Copyright (c) 2026 Jeremy Hahn
-// Copyright (c) 2026 Automate The Things, LLC
-//
-// This file is part of go-qrdb.
-//
-// go-qrdb is dual-licensed:
-//
-// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
-//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
-//
-// 2. Commercial License
-//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // newBarrierDBOwnedByTenant builds a DatabaseService with a real barrier
 // manager and a barrier-enabled database owned by the given tenant. The

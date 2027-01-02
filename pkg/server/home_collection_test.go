@@ -200,7 +200,8 @@ func newHomeNode(t *testing.T, raft bool) *homeNode {
 			// the only one of the group.
 			only := threeVoterPlacement(homeTenant, database.TenantHomeName, 2410)
 			only.RF, only.Replicas = 1, only.Replicas[:1]
-			if !gatedReconcilerOver(t, f2).ensureStarted(ctx, only) {
+			r := NewTenantShardReconciler(newPlacementStore(t), f2, sharedHostRaftAddr, nil)
+			if !r.ensureStarted(ctx, only) {
 				t.Fatal("the restarted node did not start its home replica")
 			}
 			waitFor(t, func() bool { return f2.LeadsShard(homeTenant, database.TenantHomeName) })

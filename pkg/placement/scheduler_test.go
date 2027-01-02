@@ -155,9 +155,10 @@ func TestPlace_DeterministicTieBreak(t *testing.T) {
 	}
 }
 
-// TestPlace_LeaderIsLeastLoaded verifies the leader is the least-loaded of the
-// chosen replicas (replica ID 1).
-func TestPlace_LeaderIsLeastLoaded(t *testing.T) {
+// TestPlace_FirstReplicaIsLeastLoaded verifies the first replica is on the
+// least loaded of the chosen nodes, and that the placement names no leader: its
+// group is not founded.
+func TestPlace_FirstReplicaIsLeastLoaded(t *testing.T) {
 	s := newScheduler(t, []NodeLoad{
 		{NodeID: "n1", RaftAddr: "n1:1", Bytes: 30, Healthy: true},
 		{NodeID: "n2", RaftAddr: "n2:1", Bytes: 5, Healthy: true},
@@ -167,15 +168,11 @@ func TestPlace_LeaderIsLeastLoaded(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Place: %v", err)
 	}
-	leader, ok := p.Leader()
-	if !ok {
-		t.Fatalf("no leader resolved from placement")
+	if first := p.Replicas[0]; first.ReplicaID != 1 || first.NodeID != "n2" {
+		t.Fatalf("first replica = %+v, want replica 1 on n2 (least loaded)", first)
 	}
-	if leader.NodeID != "n2" {
-		t.Fatalf("leader node = %s, want n2 (least loaded)", leader.NodeID)
-	}
-	if p.LeaderReplicaID != 1 {
-		t.Errorf("leader replica ID = %d, want 1", p.LeaderReplicaID)
+	if leader, ok := p.Leader(); ok || p.LeaderReplicaID != 0 {
+		t.Errorf("a placement nobody founded names replica %d as leader (%+v)", p.LeaderReplicaID, leader)
 	}
 }
 

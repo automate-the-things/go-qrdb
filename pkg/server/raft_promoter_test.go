@@ -47,7 +47,7 @@ func startLocalRaftShard(t *testing.T, tenantID, db string, shardID uint64) (*Ra
 	if err := svcs.KV.Put(context.Background(), "k", []byte("v")); err != nil {
 		t.Fatalf("KV.Put: %v", err)
 	}
-	return f, newRaftPromoter(host), filepath.Join(dataRoot, "databases", db)
+	return f, newRaftPromoter(host, nil), filepath.Join(dataRoot, "databases", db)
 }
 
 // TestRaftPromoter_LeaderReplicaID_LocalLeader asserts the adapter reports the
@@ -68,7 +68,7 @@ func TestRaftPromoter_LeaderReplicaID_LocalLeader(t *testing.T) {
 // a shard it does not run, rather than reporting a leader or a promotion.
 func TestRaftPromoter_UnknownShard(t *testing.T) {
 	host, _ := newSharedTestHost(t)
-	p := newRaftPromoter(host)
+	p := newRaftPromoter(host, nil)
 
 	if _, ok, err := p.LeaderReplicaID(context.Background(), 4242); err == nil || ok {
 		t.Fatalf("LeaderReplicaID(unknown) = ok %v, err %v; want an error", ok, err)
@@ -78,17 +78,25 @@ func TestRaftPromoter_UnknownShard(t *testing.T) {
 	}
 }
 
-// TestRaftPromoter_PromoteObserver_CommitsConfigChange drives the blocking
-// path end to end: the leader issues the membership change and the call
-// returns only once it has committed. With one voter the change commits on the
-// leader's own vote, so the result is success.
-func TestRaftPromoter_PromoteObserver_CommitsConfigChange(t *testing.T) {
+// TestRaftPromoter_PromoteObserver_RefusesAReplicaTheGroupDoesNotHave asserts
+// a replica that is no member of the group, and so holds none of its log, is
+// not made a voter. TestRaftPromoter_PromoteObserverCarriesItsIdentity drives
+// the promotion that commits.
+func TestRaftPromoter_PromoteObserver_RefusesAReplicaTheGroupDoesNotHave(t *testing.T) {
 	_, p, _ := startLocalRaftShard(t, "rp", "app", 1101)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if err := p.PromoteObserver(ctx, 1101, 2, "127.0.0.1:63913"); err != nil {
-		t.Fatalf("PromoteObserver: %v", err)
+	var behind *observerNotCaughtUpError
+	if err := p.PromoteObserver(ctx, 1101, 2, "127.0.0.1:63913"); !errors.As(err, &behind) || behind.Match != 0 {
+		t.Fatalf("PromoteObserver = %v, want *observerNotCaughtUpError with nothing held", err)
+	}
+	voters, _, err := p.CommittedMembers(ctx, 1101)
+	if err != nil {
+		t.Fatalf("CommittedMembers: %v", err)
+	}
+	if len(voters) != 1 {
+		t.Fatalf("voters = %v, want the founder alone", voters)
 	}
 }
 

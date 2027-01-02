@@ -34,38 +34,40 @@
 // RebalanceService load scoring.
 package placement
 
-// ReplicaState distinguishes a founding/established voting replica (always
-// starts with join=false, preserving the no-data-loss restart invariant —
-// see RaftBackendFactory.Services) from a replica added dynamically after
-// the group formed. A dynamically added replica is admitted OBSERVER-FIRST
-// (non-voting) so it can never transiently break the group's existing
-// voting quorum while it catches up on a snapshot; only once it has caught
-// up is it promoted to a full voting member by the shard's current leader.
-// See the elastic-scaling design doc §B.2/§D.4 for the full observer→voter
-// state machine and the quorum-break bug this corrects.
+// ReplicaState distinguishes a voting replica from one that is still to
+// become a voter. A new placement lists observers only: the first of its
+// nodes on which the tenant's barrier is open takes the founding, by making
+// its own replica Active in the entry, and starts the group with itself as
+// the only member. Every other replica, placed at the create or by a later
+// scale, is admitted OBSERVER-FIRST (non-voting) so it can never transiently
+// break the group's existing voting quorum while it catches up; only once it
+// has caught up is it promoted to a full voting member by the shard's current
+// leader. See the elastic-scaling design doc §B.2/§D.4 for the full
+// observer→voter state machine and the quorum-break bug this corrects.
 type ReplicaState uint8
 
 const (
-	// ReplicaStateActive is an established, full VOTING member: every attach
-	// (initial bootstrap, or restart re-attach) uses join=false. This is the
-	// zero value so every pre-existing placement entry (no "state" key) and
-	// every Scheduler.Place-computed founding placement decodes to this
-	// state unchanged.
+	// ReplicaStateActive is a full VOTING member. In an entry that is not
+	// founded yet it is the replica that took the founding. A node that
+	// holds a record of its Active replica restarts it with join=false; one
+	// that holds none joins, unless its replica is the founder of a group
+	// not founded yet. This is the zero value, so an entry with no "state"
+	// key lists voters.
 	ReplicaStateActive ReplicaState = iota
-	// ReplicaStateObserver is a replica added by PlaceAdditional (scale-up)
-	// that has not yet received its first snapshot. It is admitted into the
-	// Raft group as a NON-VOTING observer (RaftHost.AddObserver /
-	// go-quicraft RequestAddObserverWithIdentity) so its addition never changes the
+	// ReplicaStateObserver is a replica placed by Place or PlaceAdditional
+	// that has not yet caught up. The group's leader admits it into the
+	// Raft group as a NON-VOTING observer (go-quicraft
+	// RequestAddObserverWithIdentity) so its addition never changes the
 	// group's voting quorum size. Its FIRST attach uses join=true. The
 	// reconciler running on the node that hosts this replica transitions it
-	// to ReplicaStateObserverReady once go-quicraft reports the join
-	// bootstrap window closed (IsShardJoining false) — every attach AFTER
+	// to ReplicaStateObserverReady once the replica has caught up
+	// (IsShardJoining false) — every attach AFTER
 	// that transition uses join=false, exactly like an established member,
 	// even though it has not yet been promoted to a voter.
 	ReplicaStateObserver
 	// ReplicaStateObserverReady is a former ReplicaStateObserver replica
-	// that has caught up (received its first snapshot / left the join
-	// bootstrap window) but has not yet been promoted to a full voting
+	// that has caught up (received its first snapshot, or the log up to the
+	// change that added it) but has not yet been promoted to a full voting
 	// member. Only the shard's current Raft leader can perform that
 	// promotion (RequestAddNodeWithIdentity targeting an existing observer's replica ID
 	// promotes it — go-quicraft rejects the config change on any other
@@ -102,7 +104,7 @@ const (
 	BackendObjstore Backend = "objstore"
 )
 
-// Replica is a single voting member of a dedicated database's Raft group. It
+// Replica is a single member of a dedicated database's Raft group. It
 // binds a Raft replica ID to the cluster node that hosts it and the on-disk
 // root under which that node keeps the replica's state-machine data.
 type Replica struct {
@@ -125,10 +127,8 @@ type Replica struct {
 	// one is refused by the shard factory rather than trusted.
 	DataRoot string `json:"data_root,omitempty"`
 
-	// State distinguishes a founding/established replica from one added
-	// dynamically after the group formed (scale-up). The zero value
-	// (ReplicaStateActive) is backward compatible with every placement
-	// entry persisted before this field existed.
+	// State is how far the replica is on its way to being a voter; the zero
+	// value is ReplicaStateActive, a voter.
 	State ReplicaState `json:"state,omitempty"`
 }
 
@@ -146,15 +146,23 @@ type Placement struct {
 	// group, shared by every replica.
 	ShardID uint64 `json:"shard_id"`
 
-	// RF is the replication factor: the number of voting replicas, equal to
-	// len(Replicas).
+	// RF is the replication factor: the number of voters the group is to
+	// have, which its tenant asked for at the create or by a scale. Every
+	// path that writes an entry places that many replicas. The group's leader
+	// promotes caught-up observers while it has fewer voters.
 	RF int `json:"rf"`
 
-	// LeaderReplicaID is the replica chosen to bootstrap as the initial
-	// leader (the least-loaded of the selected replicas).
+	// LeaderReplicaID is the replica that founded the group, and the one a
+	// request is sent to while the group's leader is not known. Zero means
+	// that the group is not founded yet (Founded).
+	//
+	// The founding has no field of its own. A node swaps an entry against the
+	// bytes it reads back from its own struct, so an entry that carried a
+	// field one of the cluster's releases does not have could not be changed
+	// by a node of that release, and would lose the field to its Put.
 	LeaderReplicaID uint64 `json:"leader_replica_id"`
 
-	// Replicas lists the placed voting replicas, one per distinct node.
+	// Replicas lists the placed replicas, one per distinct node.
 	Replicas []Replica `json:"replicas"`
 
 	// DedicatedWAL records that the database opted into a per-tenant-KEY WAL
@@ -217,6 +225,30 @@ func (p *Placement) IsLocalBinding() bool {
 	return p.Backend != "" && p.Backend != BackendRaft
 }
 
+// Founded reports whether p's group exists: its founder started it, as its
+// only member, and it served. From then on a node that holds no record of its
+// replica joins the group and never starts it anew. An entry whose group was
+// founded from the list of its replicas names its first leader and reads as
+// founded.
+func (p *Placement) Founded() bool {
+	return p.LeaderReplicaID != 0
+}
+
+// firstAsked is the replica a request is sent to first: the founder, or while
+// the group is not founded the replica that took the founding. Zero when no
+// replica has.
+func (p *Placement) firstAsked() uint64 {
+	if p.Founded() {
+		return p.LeaderReplicaID
+	}
+	for _, r := range p.Replicas {
+		if r.State == ReplicaStateActive {
+			return r.ReplicaID
+		}
+	}
+	return 0
+}
+
 // Leader returns the leader replica and true, or a zero Replica and false when
 // no replica matches LeaderReplicaID.
 func (p *Placement) Leader() (Replica, bool) {
@@ -253,12 +285,12 @@ func (p *Placement) RefusalForNode(nodeID string) (*NotAReplicaError, bool) {
 	}
 	return &NotAReplicaError{
 		TenantID: p.TenantID, Database: p.Database, ShardID: p.ShardID,
-		NodeID: nodeID, Replicas: p.Replicas, LeaderReplicaID: p.LeaderReplicaID,
+		NodeID: nodeID, Replicas: p.Replicas, LeaderReplicaID: p.firstAsked(),
 	}, true
 }
 
-// Members returns the replica-ID -> Raft-address map for the placement, in the
-// shape StartShard expects for a multi-member bootstrap.
+// Members returns the replica-ID -> Raft-address map of every placed replica:
+// the peers a joining replica may take its bootstrap from.
 func (p *Placement) Members() map[uint64]string {
 	members := make(map[uint64]string, len(p.Replicas))
 	for _, r := range p.Replicas {
