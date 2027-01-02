@@ -323,6 +323,9 @@ func TestNodeStop_EndsTheHoldsFollowers(t *testing.T) {
 		if err := n.Stop(context.Background()); err != nil {
 			t.Fatalf("Stop: %v", err)
 		}
+		// A node that never followed its holds ends its listeners too.
+		requireStopped(t, watches, l)
+		requireStopped(t, watches, n.Holds.Listen())
 		// Whether a watch still opens under the ended context is the hub's
 		// affair; none may be left.
 		_ = startHoldsWatch(context.Background(), n)

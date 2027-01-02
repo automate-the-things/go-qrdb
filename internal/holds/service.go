@@ -68,7 +68,8 @@ type Service struct {
 // NewService returns the service over registry, store and local, this member's
 // own copy of what store writes. It records to logger under policy: with
 // audit.FailClosed, a call whose record cannot be written is refused and
-// changes nothing, and so is every call when logger is nil.
+// changes nothing, and so is every call when logger is nil. The listeners of
+// the service end with life, the member's, whether it was followed or not.
 //
 // follow starts the service's cache and its events. It makes the service
 // follow the holds as this member applies them, until ctx ends: its answers
@@ -81,7 +82,7 @@ type Service struct {
 // from the local store. The events do not depend on that. A watch for them
 // that does not open is tried again until it does, and then raises what
 // changed since follow was called.
-func NewService(registry *Registry, store *Store, local LocalReader, logger audit.AuditLogger, policy audit.FailurePolicy) (
+func NewService(life context.Context, registry *Registry, store *Store, local LocalReader, logger audit.AuditLogger, policy audit.FailurePolicy) (
 	s *Service, follow func(ctx context.Context, w WatchPrefixer, onRecovered func(func()) (stop func())) (done <-chan struct{}, err error), err error,
 ) {
 	if registry == nil {
@@ -103,6 +104,7 @@ func NewService(registry *Registry, store *Store, local LocalReader, logger audi
 	// The view and the feed each have a watch. A listener that asks about the
 	// target of its event must not get the answer from before the change.
 	feed.changed = view.drop
+	context.AfterFunc(life, feed.endListeners)
 	s = &Service{registry: registry, store: store, view: view, feed: feed, audit: logger, policy: policy}
 	return s, s.follow, nil
 }
@@ -159,8 +161,8 @@ func (s *Service) BySource(ctx context.Context, source string) ([]Record, error)
 // Listen adds a listener, which is handed every hold placed or lifted from now
 // on, as this member applies it: IsHeld, asked once it has the event, answers
 // from a copy that holds the change. Before the member follows its holds the
-// listener waits: it gets the changes applied once it does. After the member
-// has stopped, it has ended.
+// listener waits: it gets the changes applied once it does. Once the member
+// stops, it ends, also on a member that never followed its holds.
 func (s *Service) Listen() *Listener { return s.feed.Listen() }
 
 // Place holds id's target for id's source, for reason, one of those the source
