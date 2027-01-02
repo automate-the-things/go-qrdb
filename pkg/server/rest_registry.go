@@ -531,7 +531,8 @@ func (r *restServiceRegistry) sharedServices(db string) *DatabaseServices {
 // directly for a job published under service.StorePlacementShared, because
 // the existence check reads this NODE's catalog, which a node other than the
 // one that created the database does not hold -- while the shared store
-// itself is replicated and reachable from every node.
+// itself is replicated and reachable from every node. An isolated tenant's
+// database is in the tenant's home instead (databaseView).
 func (r *restServiceRegistry) resolveShared(tenantID, db string, isolation tenant.IsolationType, info *tenant.TenantInfo, managed managedRecord) (*DatabaseServices, error) {
 	svcs := r.sharedServices(db)
 	if svcs == nil {
@@ -547,7 +548,10 @@ func (r *restServiceRegistry) resolveShared(tenantID, db string, isolation tenan
 	if err != nil {
 		return nil, err
 	}
-	view := r.homeCollections(r.applyComposite(svcs, tenantID, db, fence), tenantID, db, isolation, fence)
+	view, err := r.databaseView(svcs, tenantID, db, isolation, fence)
+	if err != nil {
+		return nil, err
+	}
 	out := r.applyQuota(view, tenantID, info)
 	out.Placement = service.StorePlacementShared
 	return out, nil

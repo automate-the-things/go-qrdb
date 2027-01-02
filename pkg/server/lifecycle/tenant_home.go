@@ -209,6 +209,7 @@ func AttachLocalTenantHomes(n *Node, registry *seal.BarrierRegistry, gate tenant
 	if err != nil {
 		return false
 	}
+	opener.vectorOpts = n.homeLimits.vector
 	opts := []tenant.LocalHomesOption{tenant.WithHomeIndexCheck(opener.checkHomeIndexes)}
 	if gate != nil {
 		opts = append(opts, tenant.WithHomeAdmission(gate))
@@ -222,7 +223,7 @@ func AttachLocalTenantHomes(n *Node, registry *seal.BarrierRegistry, gate tenant
 	}
 	n.addCloser(opener.Close)
 	n.localHomes = opener
-	homecoord.SetHomeServices(registry, &homeServiceSource{homes: opener, registry: registry, gate: gate})
+	homecoord.SetHomeServices(registry, &homeServiceSource{homes: opener, registry: registry, gate: gate, limits: n.homeLimits})
 	registry.OnTenantUnsealed(opener.openOnUnseal)
 	// A tenant the boot restore unsealed before this observer was set gets
 	// its home, and so its lease sweeper, now.

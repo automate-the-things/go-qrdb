@@ -23,15 +23,19 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 	"weak"
 
+	"github.com/jeremyhahn/go-quicraft/pkg/sm"
+
 	"github.com/jeremyhahn/go-qrdb/internal/homecoord"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/rest"
 	"github.com/jeremyhahn/go-qrdb/pkg/backend"
+	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/database/databasetest"
 	"github.com/jeremyhahn/go-qrdb/pkg/database/objstoredb"
@@ -42,6 +46,8 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/timeseries"
+	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
 )
 
 // indexLedgerRoot is the prefix of the collections' index ledger in a
@@ -61,6 +67,7 @@ var errHomeClosed = errors.New("home closed")
 // counts the operations that hold the home open.
 type fakeLocalHomes struct {
 	svcs *DatabaseServices
+	each *DatabaseServices // HomeServices' engines
 
 	mu     sync.Mutex
 	held   int
@@ -92,6 +99,45 @@ func (h *fakeLocalHomes) OpenHomeServices(_ context.Context, tenantID string) (*
 		defer h.mu.Unlock()
 		h.held--
 	}, nil
+}
+
+// HomeServices implements localHomeSource.
+func (h *fakeLocalHomes) HomeServices(tenantID string) (*DatabaseServices, error) {
+	if tenantID != homeTenant {
+		return nil, seal.ErrTenantNotFound
+	}
+	return h.each, nil
+}
+
+// SweepServices implements localHomeSource.
+func (h *fakeLocalHomes) SweepServices(string) *DatabaseServices { return h.each }
+
+// openedHost opens the home for each call that reaches the store.
+type openedHost struct {
+	service.Host
+	homes *fakeLocalHomes
+}
+
+func (o *openedHost) SyncPropose(ctx context.Context, shardID uint64, cmd []byte) (sm.Result, error) {
+	_, release, err := o.homes.OpenHomeServices(ctx, homeTenant)
+	if err != nil {
+		return sm.Result{}, err
+	}
+	defer release()
+	return o.Host.SyncPropose(ctx, shardID, cmd)
+}
+
+func (o *openedHost) ProposeWithMode(ctx context.Context, shardID uint64, cmd []byte, _ writemode.Mode) (sm.Result, error) {
+	return o.SyncPropose(ctx, shardID, cmd)
+}
+
+func (o *openedHost) SyncRead(ctx context.Context, shardID uint64, query interface{}) (interface{}, error) {
+	_, release, err := o.homes.OpenHomeServices(ctx, homeTenant)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	return o.Host.SyncRead(ctx, shardID, query)
 }
 
 // PeekHomeServices implements localHomeSource: it is not counted in opens.
@@ -156,18 +202,29 @@ type homeNode struct {
 	restart func(t *testing.T)                 // restarts the node with no traffic
 }
 
-// newHomeNode returns the standalone or the Raft homeNode.
-func newHomeNode(t *testing.T, raft bool) *homeNode {
+// newHomeNodeHost returns a host over store that serves every engine a
+// database is served from, time series included.
+func newHomeNodeHost(t *testing.T, store *memory.MemoryStorage) *backend.LocalBackend {
 	t.Helper()
-	ctx := context.Background()
-	n := &homeNode{system: memory.NewStorage()}
-	eng, err := engine.NewMVCCEngine(n.system)
+	ts, err := timeseries.New(store)
+	if err != nil {
+		t.Fatalf("timeseries.New: %v", err)
+	}
+	eng, err := engine.NewMVCCEngine(store, engine.WithMVCCTimeSeries(ts))
 	if err != nil {
 		t.Fatalf("NewMVCCEngine: %v", err)
 	}
 	host := backend.NewLocalBackend(eng)
 	t.Cleanup(func() { _ = host.Close() })
-	n.raw = rawServices(host)
+	return host
+}
+
+// newHomeNode returns the standalone or the Raft homeNode.
+func newHomeNode(t *testing.T, raft bool) *homeNode {
+	t.Helper()
+	ctx := context.Background()
+	n := &homeNode{system: memory.NewStorage()}
+	n.raw = rawServices(newHomeNodeHost(t, n.system))
 
 	reg := newVolumePooledRegistry(t)
 	var opts []ServerOption
@@ -181,9 +238,11 @@ func newHomeNode(t *testing.T, raft bool) *homeNode {
 		f := NewRaftBackendFactory(raftHost, sharedHostReplicaID, sharedHostRaftAddr, reg, src,
 			volTestLogger(), WithMultiplexLogDB(mux))
 		t.Cleanup(func() { _ = f.CloseAll() })
-		if n.home, err = f.Services(ctx, homeTenant, database.TenantHomeName); err != nil {
+		home, err := f.Services(ctx, homeTenant, database.TenantHomeName)
+		if err != nil {
 			t.Fatalf("home group: %v", err)
 		}
+		n.home = home
 		opts = append(opts, WithRaftBackendFactory(f))
 		n.restart = func(t *testing.T) {
 			t.Helper()
@@ -211,8 +270,10 @@ func newHomeNode(t *testing.T, raft bool) *homeNode {
 			}
 		}
 	} else {
-		n.home = rawServices(newGatedHost(t))
+		homeHost := newHomeNodeHost(t, memory.NewStorage())
+		n.home = rawServices(homeHost)
 		n.local = &fakeLocalHomes{svcs: n.home}
+		n.local.each = rawServices(&openedHost{Host: homeHost, homes: n.local})
 		homecoord.SetHomeServices(reg, n.local)
 		n.restart = func(*testing.T) {
 			n.local.close()
@@ -315,7 +376,8 @@ func (n *homeNode) assertSystemStoreClean(t *testing.T) {
 
 // homeKeys returns the home's keys containing part. A listing of the whole
 // store leaves the reserved keys out, so the work journal is read by its own
-// prefix, as the sweeper reads it.
+// prefix, as the sweeper reads it, and the metric names by the time-series
+// engine that owns them.
 func (n *homeNode) homeKeys(t *testing.T, part string) []string {
 	t.Helper()
 	keys, err := n.home.KV.ListAll(context.Background(), "")
@@ -328,6 +390,14 @@ func (n *homeNode) homeKeys(t *testing.T, part string) []string {
 	}
 	for key := range work {
 		keys = append(keys, key)
+	}
+	if timeSeriesCompiled {
+		metrics, err := n.home.TimeSeries.ListMetricsWithConsistency(context.Background(), "", 0,
+			consistency.ReadOptions{Consistency: consistency.Strong})
+		if err != nil {
+			t.Fatalf("home ListMetrics: %v", err)
+		}
+		keys = append(keys, metrics...)
 	}
 	var out []string
 	for _, key := range keys {
@@ -425,8 +495,8 @@ func wantOwnershipError(t *testing.T, what string, err error, name, owner string
 }
 
 // TestHomeIndex_FoundThroughTheIndexService: the index service of a barrier
-// tenant's database lists and reads the indexes its collections declare in the
-// home, beside the explicit indexes of the shared store.
+// tenant's database lists and reads the indexes its collections declare beside
+// the explicit ones, all in the home's catalog.
 func TestHomeIndex_FoundThroughTheIndexService(t *testing.T) {
 	onBothHomes(t, func(t *testing.T, n *homeNode) {
 		ctx := context.Background()
@@ -445,6 +515,7 @@ func TestHomeIndex_FoundThroughTheIndexService(t *testing.T) {
 		}
 
 		names, err := idx.ListIndexes(ctx)
+		slices.Sort(names) // the catalog lists in no set order
 		if want := []string{"by_city", "orders.events.kind"}; err != nil || !reflect.DeepEqual(names, want) {
 			t.Errorf("ListIndexes = %q, %v; want %q", names, err, want)
 		}
@@ -501,11 +572,13 @@ func TestHomeIndex_NameHasOneOwner(t *testing.T) {
 		}
 		_, err := n.collections(t, "orders").CreateCollection(ctx, people)
 		wantOwnershipError(t, "CreateCollection on an explicit index", err, other, index.ExplicitOwner)
-		if names, err := idx.ListIndexes(ctx); err != nil || !reflect.DeepEqual(names, []string{held, other}) {
+		names, err := idx.ListIndexes(ctx)
+		slices.Sort(names) // the catalog lists in no set order
+		if err != nil || !reflect.DeepEqual(names, []string{held, other}) {
 			t.Errorf("ListIndexes = %q, %v; want the collection's and the explicit index", names, err)
 		}
-		if names := n.homeIndexes(t); len(names) != 1 {
-			t.Errorf("the home's catalog holds %q after the refused create, want one index", names)
+		if names := n.homeIndexes(t); len(names) != 2 {
+			t.Errorf("the home's catalog holds %q after the refused create, want the collection's and the explicit index", names)
 		}
 		if err := idx.DropOwnedIndex(ctx, other, index.ExplicitOwner); err != nil {
 			t.Fatalf("DropOwnedIndex(%s): %v", other, err)
@@ -547,11 +620,20 @@ func TestHomeIndex_CreateRacesACollection(t *testing.T) {
 	onBothHomes(t, func(t *testing.T, n *homeNode) {
 		ctx := context.Background()
 		const name = "orders.events.kind"
-		shared := n.raw.Index
-		n.raw.Index = &racingIndex{IndexServicer: shared, before: func() { n.fill(t, "orders") }}
+		home := n.home
+		if n.local != nil {
+			home = n.local.each
+		}
+		held := home.Index
+		race := &racingIndex{IndexServicer: held, before: func() { n.fill(t, "orders") }}
+		home.Index = race
 		err := n.indexes(t, "orders").CreateIndex(ctx, name, "kind", index.IndexConfig{CaseSensitive: true})
+		home.Index = held
+		if race.before != nil {
+			t.Fatal("the explicit create did not reach the home's index engine")
+		}
 		wantOwnershipError(t, "CreateIndex", err, name, "collection:orders/events#")
-		if names, err := shared.ListIndexes(ctx); err != nil || len(names) != 0 {
+		if names, err := n.raw.Index.ListIndexes(ctx); err != nil || len(names) != 0 {
 			t.Errorf("the shared catalog holds %q, %v after the refused create; want nothing", names, err)
 		}
 		if names := n.homeIndexes(t); len(names) != 1 {
@@ -714,6 +796,12 @@ func (c closedHomes) OpenHomeServices(_ context.Context, tenantID string) (*Data
 	}
 	return &DatabaseServices{KV: newMockKVService()}, func() {}, nil
 }
+
+// HomeServices implements localHomeSource.
+func (c closedHomes) HomeServices(string) (*DatabaseServices, error) { return nil, errHomeClosed }
+
+// SweepServices implements localHomeSource.
+func (c closedHomes) SweepServices(string) *DatabaseServices { return &DatabaseServices{} }
 
 // PeekHomeServices implements localHomeSource.
 func (c closedHomes) PeekHomeServices(context.Context, string) (*DatabaseServices, func(), error) {
@@ -1113,7 +1201,7 @@ func TestDropDatabase_ReclaimsHomeCollections(t *testing.T) {
 		ctx := context.Background()
 		n.fill(t, "orders")
 		n.fill(t, tenant.DefaultDatabase)
-		identity := homeTenant + "/orders/identity-record"
+		identity := homeTenant + "/__sys:users/identity-record"
 		if err := n.home.KV.Put(ctx, identity, []byte("r")); err != nil {
 			t.Fatalf("Put: %v", err)
 		}

@@ -227,6 +227,17 @@ func (h openHomeSet) OpenHomeServices(_ context.Context, tenantID string) (*Data
 	return h[tenantID], func() {}, nil
 }
 
+// HomeServices implements localHomeSource.
+func (h openHomeSet) HomeServices(tenantID string) (*DatabaseServices, error) {
+	if h[tenantID] == nil {
+		return nil, errHomeSealed
+	}
+	return h[tenantID], nil
+}
+
+// SweepServices implements localHomeSource.
+func (h openHomeSet) SweepServices(tenantID string) *DatabaseServices { return h[tenantID] }
+
 // PeekHomeServices implements localHomeSource.
 func (h openHomeSet) PeekHomeServices(ctx context.Context, tenantID string) (*DatabaseServices, func(), error) {
 	return h.OpenHomeServices(ctx, tenantID)
