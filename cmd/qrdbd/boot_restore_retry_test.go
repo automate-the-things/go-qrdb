@@ -30,19 +30,32 @@ import (
 // A standalone boot restore that fails once its audit phase has imported the
 // trail takes that trail back, so the same command run again restores the
 // node (#1777). The trail is put back as it was: removed when it was absent,
-// emptied when it was an empty file.
+// an empty file when it was one, and without the backup's rotated files.
 func TestBootRestore_FailureAfterAuditPhaseIsRetryable(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		existing bool
+		rotated  string
 	}{
-		{"trail-absent", false},
-		{"trail-empty", true},
+		{"trail-absent", false, ""},
+		{"trail-empty", true, ""},
+		{"trail-absent-backup-rotated", false, "old-1\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			backupDir, keyDir, trail := seedBootRestoreBackup(t)
+			backupDir, keyDir, trail := seedBootRestoreBackup(t, []byte(tc.rotated)...)
 			dataDir := t.TempDir()
 			trailPath := complianceAuditPath(dataDir)
+			rotatedPath := rotatedTrail(trailPath)
+			wantRotated := func(when, want string) {
+				t.Helper()
+				got, err := os.ReadFile(rotatedPath)
+				if want == "" && errors.Is(err, fs.ErrNotExist) {
+					return
+				}
+				if err != nil || string(got) != want {
+					t.Errorf("rotated trail file %s = %q, %v; want %q", when, got, err, want)
+				}
+			}
 			if tc.existing {
 				if err := os.WriteFile(trailPath, nil, 0o600); err != nil {
 					t.Fatal(err)
@@ -56,6 +69,7 @@ func TestBootRestore_FailureAfterAuditPhaseIsRetryable(t *testing.T) {
 				if got, err := os.ReadFile(trailPath); err != nil || !bytes.HasPrefix(got, trail) {
 					t.Errorf("trail at the fault = %q, %v; want the backup's records imported", got, err)
 				}
+				wantRotated("at the fault", tc.rotated)
 				return injected
 			}
 			f := standaloneStartFlags(dataDir, daemonPorts{}, "")
@@ -70,6 +84,7 @@ func TestBootRestore_FailureAfterAuditPhaseIsRetryable(t *testing.T) {
 			case !tc.existing && !errors.Is(err, fs.ErrNotExist):
 				t.Fatalf("trail after the failed restore = %q, %v; want it removed", got, err)
 			}
+			wantRotated("after the failed restore", "")
 			bootRestoreFault = prevFault
 
 			restored := make(chan struct{}, 1)
@@ -99,6 +114,7 @@ func TestBootRestore_FailureAfterAuditPhaseIsRetryable(t *testing.T) {
 			if got, err := os.ReadFile(trailPath); err != nil || !bytes.HasPrefix(got, trail) {
 				t.Fatalf("trail after the retry = %q, %v; want the backup's records first", got, err)
 			}
+			wantRotated("after the retry", tc.rotated)
 			stg, err := lifecycle.NewLocalStorage(database.BackendPebble, dataDir, nil, qrdbconfig.StorageConfig{})
 			if err != nil {
 				t.Fatal(err)
