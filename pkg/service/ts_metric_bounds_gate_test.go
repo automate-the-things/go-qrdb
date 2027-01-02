@@ -83,14 +83,14 @@ func TestTimeSeriesService_MarkerFollowsTheGate(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			svc := NewTimeSeriesService(tc.host, 1)
 
-			if err := svc.DeleteSeries(context.Background(), &DeleteRequest{Metric: "disk"}); err != nil {
+			if err := svc.DeleteSeries(context.Background(), &DeleteRequest{Metric: "disk", EndTime: cutoff}); err != nil {
 				t.Fatalf("DeleteSeries: %v", err)
 			}
-			var start, end int64
+			var start int64
 			if tc.marked {
-				start, end = math.MinInt64, math.MaxInt64
+				start = math.MinInt64
 			}
-			if want := encode(protocol.EncodeTSDeleteSeries("disk", start, end, nil, tc.marked)); !bytes.Equal(proposed, want) {
+			if want := encode(protocol.EncodeTSDeleteSeries("disk", start, cutoff.UnixNano(), nil, tc.marked)); !bytes.Equal(proposed, want) {
 				t.Fatalf("DeleteSeries proposed %x, want %x", proposed, want)
 			}
 
@@ -104,10 +104,10 @@ func TestTimeSeriesService_MarkerFollowsTheGate(t *testing.T) {
 	}
 }
 
-// TestTimeSeriesService_DeleteEndOfZero: a command without the marker cannot
-// tell an end of 0 from no end, so the delete is refused instead of removing
-// every later point. A start of 0 is what no start means there.
-func TestTimeSeriesService_DeleteEndOfZero(t *testing.T) {
+// TestTimeSeriesService_DeleteBoundOfZero: a command without the marker cannot
+// tell a bound of 0 from no bound, so the delete is refused instead of
+// removing points outside the range. With the marker, 0 is carried as written.
+func TestTimeSeriesService_DeleteBoundOfZero(t *testing.T) {
 	var proposed []byte
 	inner := &mockHost{
 		syncProposeFn: func(_ context.Context, _ uint64, cmd []byte) (sm.Result, error) {
@@ -115,38 +115,117 @@ func TestTimeSeriesService_DeleteEndOfZero(t *testing.T) {
 			return sm.Result{Value: 1}, nil
 		},
 	}
-	epoch := time.Unix(0, 0)
+	epoch, later := time.Unix(0, 0), time.Unix(0, 5)
+	for _, tc := range []struct {
+		name               string
+		start, end         time.Time
+		wantStart, wantEnd int64
+	}{
+		{name: "end", end: epoch, wantStart: math.MinInt64},
+		{name: "start", start: epoch, wantEnd: math.MaxInt64},
+		{name: "start, with an end", start: epoch, end: later, wantEnd: 5},
+		{name: "both", start: epoch, end: epoch},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			proposed = nil
+			req := &DeleteRequest{Metric: "disk", StartTime: tc.start, EndTime: tc.end}
+			err := NewTimeSeriesService(&boundsGatedHost{mockHost: inner}, 7).DeleteSeries(context.Background(), req)
+			var notActive *feature.NotActiveError
+			if !errors.As(err, &notActive) || notActive.Feature != timeSeriesCompoundKeys || notActive.ShardID != 7 {
+				t.Fatalf("DeleteSeries = %v, want %q not active on shard 7", err, timeSeriesCompoundKeys)
+			}
+			if proposed != nil {
+				t.Fatalf("a refused delete was proposed: %x", proposed)
+			}
 
-	closed := NewTimeSeriesService(&boundsGatedHost{mockHost: inner}, 7)
-	err := closed.DeleteSeries(context.Background(), &DeleteRequest{Metric: "disk", EndTime: epoch})
-	var notActive *feature.NotActiveError
-	if !errors.As(err, &notActive) || notActive.Feature != timeSeriesCompoundKeys || notActive.ShardID != 7 {
-		t.Fatalf("DeleteSeries = %v, want %q not active on shard 7", err, timeSeriesCompoundKeys)
+			open := NewTimeSeriesService(&boundsGatedHost{mockHost: inner, active: true}, 7)
+			if err := open.DeleteSeries(context.Background(), req); err != nil {
+				t.Fatalf("DeleteSeries: %v", err)
+			}
+			want, err := protocol.EncodeTSDeleteSeries("disk", tc.wantStart, tc.wantEnd, nil, true)
+			if err != nil {
+				t.Fatalf("encode: %v", err)
+			}
+			if !bytes.Equal(proposed, want) {
+				t.Fatalf("DeleteSeries proposed %x, want %x", proposed, want)
+			}
+		})
 	}
-	if proposed != nil {
-		t.Fatalf("a refused delete was proposed: %x", proposed)
-	}
-	if err := closed.DeleteSeries(context.Background(), &DeleteRequest{Metric: "disk", StartTime: epoch}); err != nil {
-		t.Fatalf("DeleteSeries from 1970: %v", err)
-	}
+}
 
-	open := NewTimeSeriesService(&boundsGatedHost{mockHost: inner, active: true}, 7)
-	if err := open.DeleteSeries(context.Background(), &DeleteRequest{Metric: "disk", EndTime: epoch}); err != nil {
-		t.Fatalf("DeleteSeries: %v", err)
+// dataGatedHost is a group in which the compound keys are active and the
+// time-series data feature is not.
+type dataGatedHost struct{ *mockHost }
+
+func (h *dataGatedHost) FeatureEnabled(_ uint64, f feature.Feature) bool {
+	return f != featuregate.TimeSeriesData
+}
+
+// TestTimeSeriesService_MarkedCommandsNeedTheDataFeature: the first marked
+// command stores the layout record, so a delete and a retention wait for the
+// data feature like a write does.
+func TestTimeSeriesService_MarkedCommandsNeedTheDataFeature(t *testing.T) {
+	proposals := 0
+	svc := NewTimeSeriesService(&dataGatedHost{mockHost: &mockHost{
+		syncProposeFn: func(context.Context, uint64, []byte) (sm.Result, error) {
+			proposals++
+			return sm.Result{Value: 1}, nil
+		},
+	}}, 7)
+	ctx, at := context.Background(), time.Unix(0, 5)
+	for name, err := range map[string]error{
+		"Write":          svc.Write(ctx, "disk", 1, at, nil),
+		"DeleteSeries":   svc.DeleteSeries(ctx, &DeleteRequest{Metric: "disk", StartTime: at, EndTime: at}),
+		"ApplyRetention": svc.ApplyRetention(ctx, "disk", at),
+	} {
+		var notActive *feature.NotActiveError
+		if !errors.As(err, &notActive) || notActive.Feature != featuregate.TimeSeriesData || notActive.ShardID != 7 {
+			t.Errorf("%s = %v, want %q not active on shard 7", name, err, featuregate.TimeSeriesData)
+		}
 	}
-	want, err := protocol.EncodeTSDeleteSeries("disk", math.MinInt64, 0, nil, true)
-	if err != nil {
-		t.Fatalf("encode: %v", err)
+	if proposals != 0 {
+		t.Errorf("%d commands were proposed, want none", proposals)
 	}
-	if !bytes.Equal(proposed, want) {
-		t.Fatalf("DeleteSeries proposed %x, want %x", proposed, want)
+}
+
+// TestTimeSeriesService_CutoffPastTheLastTime_IsRefused: the nearest cutoff a
+// command can carry would keep the point at the last timestamp, so a later one
+// is the caller's fault. The last timestamp itself is a cutoff like any other.
+func TestTimeSeriesService_CutoffPastTheLastTime_IsRefused(t *testing.T) {
+	proposals := 0
+	inner := &mockHost{
+		syncProposeFn: func(context.Context, uint64, []byte) (sm.Result, error) {
+			proposals++
+			return sm.Result{Value: 1}, nil
+		},
+	}
+	last := time.Unix(0, math.MaxInt64)
+	for _, active := range []bool{false, true} {
+		proposals = 0
+		svc := NewTimeSeriesService(&boundsGatedHost{mockHost: inner, active: active}, 7)
+		err := svc.ApplyRetention(context.Background(), "disk", last.Add(1))
+		var encErr *EncodeRequestError
+		var tooLate *RetentionCutoffError
+		if !errors.As(err, &encErr) || !errors.As(err, &tooLate) || !tooLate.Cutoff.Equal(last.Add(1)) {
+			t.Errorf("active %v: ApplyRetention = %v, want *RetentionCutoffError as invalid input", active, err)
+		}
+		if err != nil && !strings.Contains(err.Error(), "2262-04-11T23:47:16.854775808Z") {
+			t.Errorf("active %v: error %q does not name the cutoff", active, err)
+		}
+		if proposals != 0 {
+			t.Errorf("active %v: %d commands were proposed, want none", active, proposals)
+		}
+		if err := svc.ApplyRetention(context.Background(), "disk", last); err != nil || proposals != 1 {
+			t.Errorf("active %v: cutoff at the last time: %v with %d proposals, want one", active, err, proposals)
+		}
 	}
 }
 
 // TestTimeSeriesService_RangesTheOldKeysCannotHold: the previous keys order a
 // time before 1970 after every later one, so a range that reaches across 1970
-// selects other points than it names. Until the feature is active such a
-// delete or retention is refused, and nothing is proposed.
+// selects other points than it names, a bound of 0 is none, and a delete
+// without an end depends on the clock of each replica. Until the feature is
+// active such a delete or retention is refused, and nothing is proposed.
 func TestTimeSeriesService_RangesTheOldKeysCannotHold(t *testing.T) {
 	proposals := 0
 	inner := &mockHost{
@@ -181,7 +260,10 @@ func TestTimeSeriesService_RangesTheOldKeysCannotHold(t *testing.T) {
 		{name: "both before 1970", call: remove(at(-5), at(-2))},
 		{name: "both after 1970", call: remove(at(2), at(5))},
 		{name: "end at the last point time", call: remove(at(2), at(math.MaxInt64))},
-		{name: "no bounds", call: remove(none, none)},
+		{name: "no bounds", call: remove(none, none), refused: true},
+		{name: "no end", call: remove(at(2), none), refused: true},
+		{name: "start at 1970", call: remove(at(0), at(5)), refused: true},
+		{name: "no start, end after 1970", call: remove(none, at(5))},
 		{name: "cutoff before 1970", call: retain(at(-1)), refused: true},
 		{name: "cutoff before every point time", call: retain(time.Date(1500, 1, 1, 0, 0, 0, 0, time.UTC)), refused: true},
 		{name: "cutoff at 1970", call: retain(at(0)), refused: true},
