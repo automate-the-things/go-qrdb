@@ -830,6 +830,7 @@ func (t *RelationalTable) bufferInsert(ctx *sqle.Context, ws *WriteSet, g *table
 		return err
 	}
 	ws.addUniqueCheck(t.duplicateCheck(g, candidates))
+	ws.noteRows(t.estimates, t.estimateKey(g), 1)
 	return applyActionsToWriteSet(ctx, ws, actions)
 }
 
@@ -969,6 +970,7 @@ func (w *relationalWriter) Delete(ctx *sqle.Context, row sqle.Row) error {
 	if ws == nil {
 		return &TransactionSessionRequiredError{Table: t.def.Name}
 	}
+	ws.noteRows(t.estimates, t.estimateKey(g), -1)
 	return applyActionsToWriteSet(ctx, ws, actions)
 }
 

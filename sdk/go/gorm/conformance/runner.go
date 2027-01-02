@@ -43,11 +43,13 @@
 // is reported and treated the same as a stale pass — an entry matching
 // nothing is just as much a lie as one matching a test that now passes.
 //
-// Usage (see the Makefile's conformance-test-gorm-* targets):
+// Usage (see the Makefile's conformance-test-gorm-* targets), with the test
+// command to reconcile after the flags:
 //
-//	go run runner.go -target=node
-//	go run runner.go -target=mysql
-//	go run runner.go -target=pgsql
+//	go run runner.go -target=node go test -tags "$(GORM_TAGS)" -timeout 20m ./...
+//
+// The command stands in the recipe, not here, so that a reader of the recipe
+// sees which tests it runs. This program adds the flags each step needs.
 package main
 
 import (
@@ -94,15 +96,19 @@ type testEvent struct {
 	Action  string `json:"Action"`
 	Test    string `json:"Test"`
 	Package string `json:"Package"`
+	Output  string `json:"Output"`
 }
 
 func main() {
 	target := flag.String("target", "", "qrdb target: node, mysql, or pgsql")
-	timeout := flag.String("timeout", "20m", "go test -timeout value for the reconciled run")
 	flag.Parse()
+	suite := flag.Args()
 
 	if *target != "node" && *target != "mysql" && *target != "pgsql" {
 		fatalf("-target must be one of node, mysql, pgsql (got %q)", *target)
+	}
+	if len(suite) < 3 || suite[0] != "go" || suite[1] != "test" {
+		fatalf("the go test command to reconcile must follow the flags (got %q)", suite)
 	}
 
 	moduleDir, err := os.Getwd()
@@ -119,18 +125,18 @@ func main() {
 		fatalf("GORM_SUITE.lock: budgets has no entry for target %q", *target)
 	}
 
-	allEntries, err := dumpAllowlist()
+	allEntries, err := dumpAllowlist(suite)
 	if err != nil {
 		fatalf("dump allowlist: %v", err)
 	}
 	entries := forTarget(allEntries, *target)
 
-	declared, err := listTests(*target)
+	declared, err := listTests(suite, *target)
 	if err != nil {
 		fatalf("list tests: %v", err)
 	}
 
-	outcomes, _, err := runTests(*target, *timeout, abortingTests(entries))
+	outcomes, _, err := runTests(suite, *target, abortingTests(entries))
 	if err != nil {
 		fatalf("run tests: %v", err)
 	}
@@ -165,6 +171,12 @@ func loadLock(path string) (*lockFile, error) {
 	return &lock, nil
 }
 
+// goTest returns the suite's `go test` command with flags added.
+func goTest(suite []string, flags ...string) *exec.Cmd {
+	args := append([]string{"test"}, flags...)
+	return exec.Command(suite[0], append(args, suite[2:]...)...)
+}
+
 // dumpAllowlist execs the gormconformance test binary with
 // GORM_QRDB_DUMP_ALLOWLIST=1 and parses the JSON array it prints — the
 // compiled table in qrdb_allowlist_test.go, read out of the one process
@@ -175,8 +187,8 @@ func loadLock(path string) (*lockFile, error) {
 // -json, `go test` only echoes a passing test binary's stdout in verbose
 // mode, and dumpAllowlistAndExit exits 0 (a "pass") before any Test*
 // function — let alone -v's "=== RUN" machinery — ever runs.
-func dumpAllowlist() ([]expectedFailure, error) {
-	cmd := exec.Command("go", "test", "-tags", "gormconformance qrdb_sql", "-json", "-count=1", "./...")
+func dumpAllowlist(suite []string) ([]expectedFailure, error) {
+	cmd := goTest(suite, "-json", "-count=1")
 	cmd.Env = append(os.Environ(), dumpAllowlistEnvVar+"=1")
 	out, err := cmd.Output()
 	if err != nil {
@@ -193,7 +205,7 @@ func dumpAllowlist() ([]expectedFailure, error) {
 	var raw strings.Builder
 	dec := json.NewDecoder(strings.NewReader(string(out)))
 	for dec.More() {
-		var ev testEvent2
+		var ev testEvent
 		if err := dec.Decode(&ev); err != nil {
 			return nil, fmt.Errorf("decode go test -json output: %w", err)
 		}
@@ -214,14 +226,6 @@ func dumpAllowlist() ([]expectedFailure, error) {
 	return entries, nil
 }
 
-// testEvent2 is testEvent plus the Output field, used only by dumpAllowlist
-// (runTests never needs Output, so testEvent stays lean for the much larger
-// volume of events it decodes).
-type testEvent2 struct {
-	Action string `json:"Action"`
-	Output string `json:"Output"`
-}
-
 // listTests returns every top-level Test the suite declares, by asking the
 // test binary rather than inferring it from a run.
 //
@@ -230,14 +234,16 @@ type testEvent2 struct {
 // observable at all. Without it, a run truncated by a panic reports every
 // test after the panic as a missing entry, which reads as 35 stale entries
 // when the truth is one aborted process.
-func listTests(target string) (map[string]struct{}, error) {
-	cmd := exec.Command("go", "test", "-tags", "gormconformance qrdb_sql", "-list", ".*", "./...")
+func listTests(suite []string, target string) (map[string]struct{}, error) {
+	cmd := goTest(suite, "-list", ".*")
 	cmd.Env = append(os.Environ(), targetEnvVar+"="+target)
 	cmd.Stderr = os.Stderr
 
 	out, err := cmd.Output()
 	if err != nil {
-		return nil, fmt.Errorf("go test -list: %w", err)
+		// go test sends the test binary's own diagnostics to stdout, so the
+		// cause of a server that did not start is in out, not in stderr.
+		return nil, fmt.Errorf("go test -list: %w\n%s", err, out)
 	}
 
 	names := make(map[string]struct{})
@@ -290,19 +296,18 @@ type outcome struct {
 	Action string // "pass", "fail", or "skip"
 }
 
-// runTests execs `go test -tags gormconformance -json` with
+// runTests execs the suite's `go test` with -json and
 // GORM_QRDB_TARGET=target and streams its output, returning the terminal
 // outcome of every TOP-LEVEL Test (no "/" in the name) it reported. Output
 // is streamed rather than buffered whole so a hung test still surfaces
 // partial progress if the run is killed externally.
-func runTests(target, timeout string, exclude []string) (map[string]outcome, string, error) {
-	args := []string{"test", "-tags", "gormconformance qrdb_sql", "-json", "-count=1", "-timeout", timeout}
+func runTests(suite []string, target string, exclude []string) (map[string]outcome, string, error) {
+	args := []string{"-json", "-count=1"}
 	if len(exclude) > 0 {
 		args = append(args, "-skip", "^("+strings.Join(exclude, "|")+")$")
 	}
-	args = append(args, "./...")
 
-	cmd := exec.Command("go", args...)
+	cmd := goTest(suite, args...)
 	cmd.Env = append(os.Environ(), targetEnvVar+"="+target)
 
 	stdout, err := cmd.StdoutPipe()
@@ -320,9 +325,12 @@ func runTests(target, timeout string, exclude []string) (map[string]outcome, str
 	// the end names the test that aborted the run -- and every test after it
 	// went unreported. Tracking it is what lets the reconciliation say the
 	// run was TRUNCATED rather than silently presenting a partial result as
-	// a complete one. It is derived from the events already being decoded,
-	// so testEvent stays lean (see its doc comment).
+	// a complete one.
 	started := make(map[string]struct{})
+	// logs holds what each unfinished top-level test and its subtests have
+	// printed, and under "" what the test binary printed outside any test. A
+	// failure prints its log, so the run itself says why it is red.
+	logs := make(map[string]*strings.Builder)
 	outcomes := make(map[string]outcome)
 	scanner := bufio.NewScanner(stdout)
 	scanner.Buffer(make([]byte, 0, 64*1024), 16*1024*1024) // a few upstream tests log large SQL statements
@@ -331,8 +339,19 @@ func runTests(target, timeout string, exclude []string) (map[string]outcome, str
 		if err := json.Unmarshal(scanner.Bytes(), &ev); err != nil {
 			continue // a non-JSON line (should not happen with -json, but never fatal here)
 		}
-		if ev.Test == "" || strings.Contains(ev.Test, "/") {
+		top, _, isSubtest := strings.Cut(ev.Test, "/")
+		if ev.Action == "output" {
+			if logs[top] == nil {
+				logs[top] = &strings.Builder{}
+			}
+			logs[top].WriteString(ev.Output)
+			continue
+		}
+		if top == "" || isSubtest {
 			continue // top-level only — see runTests' doc comment
+		}
+		if ev.Action == "fail" && logs[top] != nil {
+			fmt.Fprintf(os.Stderr, "\n--- output of %s ---\n%s", top, logs[top])
 		}
 		switch ev.Action {
 		case "run":
@@ -340,6 +359,7 @@ func runTests(target, timeout string, exclude []string) (map[string]outcome, str
 		case "pass", "fail", "skip":
 			outcomes[ev.Test] = outcome{Test: ev.Test, Action: ev.Action}
 			delete(started, ev.Test)
+			delete(logs, ev.Test)
 		}
 	}
 	if err := scanner.Err(); err != nil {
@@ -352,6 +372,10 @@ func runTests(target, timeout string, exclude []string) (map[string]outcome, str
 	// process-level failure to even start/build is reported here; the
 	// reconciliation below is what decides success or failure.
 	_ = cmd.Wait()
+
+	if len(outcomes) == 0 && logs[""] != nil {
+		fmt.Fprintf(os.Stderr, "\nno test ran; output of the test binary:\n%s", logs[""])
+	}
 
 	abortedOn := ""
 	for name := range started {

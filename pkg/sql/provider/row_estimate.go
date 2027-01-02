@@ -33,8 +33,14 @@ import (
 // the table's size. The planner needs an order of magnitude, not an exact
 // figure, so it is served from a cached estimate per table generation,
 // counted with a local (stale) read and refreshed in the background once it
-// is older than rowEstimateTTL. See docs/sql/engineering.md, "Planner
-// statistics".
+// is older than rowEstimateTTL.
+//
+// A table that fills up within one TTL would be planned as the empty table
+// it was counted as, and a join planned for empty tables scans every one of
+// them for each row it joins. So a commit adds the rows it inserted, less
+// the rows it deleted, to the estimate it finds cached, and once they are
+// as many as the table was counted with, the estimate includes them. See
+// docs/sql/engineering.md, "Planner statistics".
 // ---------------------------------------------------------------------------
 
 const (
@@ -71,9 +77,21 @@ type rowEstimateKey struct {
 // rowEstimate is one table generation's cached row count.
 type rowEstimate struct {
 	count      atomic.Uint64
+	grown      atomic.Int64 // rows this node's commits added since the count
 	countedAt  atomic.Int64 // unix nanoseconds of the count being served
 	usedAt     atomic.Int64 // unix nanoseconds of the last request
 	refreshing atomic.Bool
+}
+
+// rows returns the estimate to serve: the counted rows, and with them the
+// rows committed since once those have at least doubled the table. Fewer
+// leave its order of magnitude, and so the plans made from it, as they were.
+func (est *rowEstimate) rows() uint64 {
+	n := est.count.Load()
+	if grown := est.grown.Load(); grown > 0 && uint64(grown) >= n {
+		return n + uint64(grown)
+	}
+	return n
 }
 
 // rowCounter counts a table generation's rows.
@@ -112,7 +130,7 @@ func (e *rowEstimates) estimate(ctx context.Context, key rowEstimateKey, count r
 		if now-est.countedAt.Load() >= int64(e.ttl) && est.refreshing.CompareAndSwap(false, true) {
 			e.refresh(ctx, est, count)
 		}
-		return est.count.Load(), nil
+		return est.rows(), nil
 	}
 
 	n, err := count(ctx)
@@ -133,14 +151,54 @@ func (e *rowEstimates) refresh(ctx context.Context, est *rowEstimate, count rowC
 		defer est.refreshing.Store(false)
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rowEstimateRefreshTimeout)
 		defer cancel()
+		// Rows committed while the recount runs may be in its result or not.
+		// They stay in grown: an estimate may count them twice until the
+		// next recount, and never misses them.
+		grown := est.grown.Load()
 		if n, err := count(rctx); err == nil {
 			est.count.Store(n)
+			est.grown.Add(-grown)
 		}
 		// A failed recount keeps serving the previous estimate and is not
 		// retried before another TTL has passed, so a store that cannot
 		// answer is not asked again on every statement.
 		est.countedAt.Store(e.now().UnixNano())
 	}()
+}
+
+// addRows adds the net number of rows a commit inserted to key's estimate.
+// An estimate that is not cached needs none: its first request counts them.
+func (e *rowEstimates) addRows(key rowEstimateKey, n int64) {
+	if est, ok := e.load(key); ok {
+		est.grown.Add(n)
+	}
+}
+
+// rowChange is what a write-set does to one table generation's row count.
+type rowChange struct {
+	estimates *rowEstimates
+	rows      int64
+}
+
+// noteRows records that ws inserts n rows into key's table generation, or
+// deletes them when n is negative. A statement undone later leaves its rows
+// noted: they shift an estimate, which the next recount corrects.
+func (ws *WriteSet) noteRows(estimates *rowEstimates, key rowEstimateKey, n int64) {
+	if ws.rowChanges == nil {
+		ws.rowChanges = make(map[rowEstimateKey]rowChange)
+	}
+	change := ws.rowChanges[key]
+	change.estimates = estimates
+	change.rows += n
+	ws.rowChanges[key] = change
+}
+
+// addCommittedRows adds the rows ws committed to the planner's estimates.
+func (ws *WriteSet) addCommittedRows() {
+	for key, change := range ws.rowChanges {
+		change.estimates.addRows(key, change.rows)
+	}
+	ws.rowChanges = nil
 }
 
 // store records n as key's freshly counted estimate.

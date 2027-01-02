@@ -16,6 +16,7 @@
 package provider
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"sync"
@@ -23,6 +24,7 @@ import (
 
 	sqle "github.com/dolthub/go-mysql-server/sql"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/internal/oneread"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
@@ -71,6 +73,12 @@ type statementScope struct {
 
 	services sync.Map // serviceKey -> resolved servicer
 	catalog  sync.Map // catalogKey -> catalogEntry
+	reads    sync.Map // readsKey -> *oneread.Memo
+}
+
+// readsKey names the (tenant, database) one oneread.Memo serves.
+type readsKey struct {
+	tenant, db string
 }
 
 // boundStatement is the statement text a scope serves and whether that
@@ -308,7 +316,25 @@ func viewDef(ctx *sqle.Context, tenant, db, name string, resolve func() (*servic
 }
 
 // referencingForeignKeys returns the foreign keys in (tenant, db) that name
-// parent, resolved once per statement.
-func referencingForeignKeys(ctx *sqle.Context, tenant, db, parent string, resolve func() ([]service.TableForeignKey, error)) ([]service.TableForeignKey, error) {
-	return memoCatalog(ctx, "fk-parent", tenant, db, parent, resolve, neverAbsent)
+// parent, resolved once per statement. The engine asks for every table a
+// write can reach through a constraint, and the table service answers each
+// from the same catalog scan, so resolve is given a context on which that
+// scan is made once per statement too.
+func referencingForeignKeys(ctx *sqle.Context, tenant, db, parent string, resolve func(context.Context) ([]service.TableForeignKey, error)) ([]service.TableForeignKey, error) {
+	return memoCatalog(ctx, "fk-parent", tenant, db, parent, func() ([]service.TableForeignKey, error) {
+		return resolve(withStatementReads(ctx, tenant, db))
+	}, neverAbsent)
+}
+
+// withStatementReads returns ctx carrying the oneread.Memo that (tenant,
+// db)'s services share for the statement ctx is running, or ctx itself when
+// no statement scope is active.
+func withStatementReads(ctx *sqle.Context, tenant, db string) context.Context {
+	scope := activeScope(ctx)
+	if scope == nil {
+		return ctx
+	}
+	v, _ := scope.reads.LoadOrStore(readsKey{tenant: tenant, db: db}, &oneread.Memo{})
+	memo, _ := v.(*oneread.Memo)
+	return oneread.With(ctx, memo)
 }

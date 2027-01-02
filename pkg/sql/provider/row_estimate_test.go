@@ -329,6 +329,89 @@ func TestRowEstimate_FollowsInsertsAndDeletesAtTheTTL(t *testing.T) {
 	assert.Equal(t, uint64(1), rows)
 }
 
+func TestRowEstimates_CommittedRowsCountOnceTheyDoubleTheTable(t *testing.T) {
+	clock := newFakeClock()
+	e := newTestEstimates(clock)
+	var calls atomic.Int32
+	estimate := func() uint64 {
+		n, err := e.estimate(context.Background(), testEstimateKey, constCounter(4, &calls))
+		require.NoError(t, err)
+		return n
+	}
+	e.addRows(testEstimateKey, 9)
+	require.Equal(t, uint64(4), estimate(), "rows committed before the first count are in it")
+
+	e.addRows(testEstimateKey, 3)
+	assert.Equal(t, uint64(4), estimate())
+	e.addRows(testEstimateKey, 1)
+	assert.Equal(t, uint64(8), estimate())
+	e.addRows(testEstimateKey, -1)
+	assert.Equal(t, uint64(4), estimate(), "deleted rows are taken off again")
+	e.addRows(testEstimateKey, -9)
+	assert.Equal(t, uint64(4), estimate(), "an estimate never falls below what was counted")
+	assert.Equal(t, int32(1), calls.Load(), "no statement counts the table for it")
+}
+
+func TestRowEstimates_RecountTakesOverTheCommittedRows(t *testing.T) {
+	clock := newFakeClock()
+	e := newTestEstimates(clock)
+	e.store(testEstimateKey, 0)
+	e.addRows(testEstimateKey, 6)
+
+	clock.Advance(rowEstimateTTL)
+	_, err := e.estimate(context.Background(), testEstimateKey, func(context.Context) (uint64, error) {
+		return 0, errors.New("leader lost")
+	})
+	require.NoError(t, err)
+	e.background.Wait()
+	var calls atomic.Int32
+	n, err := e.estimate(context.Background(), testEstimateKey, constCounter(6, &calls))
+	require.NoError(t, err)
+	assert.Equal(t, uint64(6), n, "a failed recount keeps the committed rows")
+
+	clock.Advance(rowEstimateTTL)
+	_, err = e.estimate(context.Background(), testEstimateKey, func(context.Context) (uint64, error) {
+		e.addRows(testEstimateKey, 7) // commits while the recount runs
+		return 6, nil
+	})
+	require.NoError(t, err)
+	e.background.Wait()
+	n, err = e.estimate(context.Background(), testEstimateKey, constCounter(0, &calls))
+	require.NoError(t, err)
+	assert.Equal(t, uint64(13), n, "the recount replaces the rows committed before it and keeps the later ones")
+	assert.Zero(t, calls.Load())
+}
+
+// TestRowEstimate_AFilledTableIsNotPlannedAsEmpty holds the estimate of a
+// table that was counted while it was empty. Served until the TTL, a zero
+// makes go-mysql-server plan joins as if scanning the table were free.
+func TestRowEstimate_AFilledTableIsNotPlannedAsEmpty(t *testing.T) {
+	c, prov, _ := estimateConn(t)
+	c.mustExec(t, "CREATE TABLE t (id BIGINT PRIMARY KEY, v VARCHAR(16))")
+	rows, _ := tableRows(t, c, "t")
+	require.Zero(t, rows)
+
+	insertRows(t, c, 1, 4)
+	rows, _ = tableRows(t, c, "t")
+	assert.Equal(t, uint64(3), rows, "autocommit inserts reach the estimate")
+
+	c.mustExec(t, "START TRANSACTION")
+	insertRows(t, c, 4, 9)
+	rows, _ = tableRows(t, c, "t")
+	assert.Equal(t, uint64(3), rows, "uncommitted rows do not")
+	c.mustExec(t, "ROLLBACK")
+	rows, _ = tableRows(t, c, "t")
+	assert.Equal(t, uint64(3), rows, "nor do rows rolled back")
+
+	c.mustExec(t, "START TRANSACTION")
+	insertRows(t, c, 4, 9)
+	c.mustExec(t, "COMMIT")
+	c.mustExec(t, "DELETE FROM t WHERE id = 1")
+	rows, _ = tableRows(t, c, "t")
+	assert.Equal(t, uint64(7), rows)
+	prov.estimates.background.Wait()
+}
+
 func TestRowEstimate_TruncateStartsTheNewGenerationAtZero(t *testing.T) {
 	c, prov, _ := estimateConn(t)
 	c.mustExec(t, "CREATE TABLE t (id BIGINT PRIMARY KEY, v VARCHAR(16))")
@@ -365,35 +448,35 @@ func TestRowEstimate_DropForgetsTheTable(t *testing.T) {
 // TestCountStar_StaysExactWhileTheEstimateIsStale is the guard on the
 // estimate being reported inexact: if go-mysql-server were told it was
 // exact, it would answer COUNT(*) with it, and every count below would read
-// the 3 the estimate still holds.
+// the 7 the estimate still holds.
 func TestCountStar_StaysExactWhileTheEstimateIsStale(t *testing.T) {
 	c, _, _ := estimateConn(t)
 	c.mustExec(t, "CREATE TABLE t (id BIGINT PRIMARY KEY, v VARCHAR(16))")
-	insertRows(t, c, 1, 4)
+	insertRows(t, c, 1, 8)
 	rows, _ := tableRows(t, c, "t")
-	require.Equal(t, uint64(3), rows)
+	require.Equal(t, uint64(7), rows)
 
 	count := func() int64 {
 		_, got := c.mustExec(t, "SELECT COUNT(*) FROM t")
 		require.Len(t, got, 1)
 		return got[0][0].(int64)
 	}
-	assert.Equal(t, int64(3), count())
-	insertRows(t, c, 4, 9)
-	assert.Equal(t, int64(8), count())
-	c.mustExec(t, "DELETE FROM t WHERE id > 6")
-	assert.Equal(t, int64(6), count())
+	assert.Equal(t, int64(7), count())
+	insertRows(t, c, 8, 13)
+	assert.Equal(t, int64(12), count())
+	c.mustExec(t, "DELETE FROM t WHERE id > 10")
+	assert.Equal(t, int64(10), count())
 
 	c.mustExec(t, "START TRANSACTION")
 	c.mustExec(t, "INSERT INTO t (id, v) VALUES (100, 'tx')")
 	c.mustExec(t, "DELETE FROM t WHERE id = 1")
 	c.mustExec(t, "DELETE FROM t WHERE id = 2")
-	assert.Equal(t, int64(5), count(), "the transaction counts its own uncommitted rows")
+	assert.Equal(t, int64(9), count(), "the transaction counts its own uncommitted rows")
 	c.mustExec(t, "ROLLBACK")
-	assert.Equal(t, int64(6), count())
+	assert.Equal(t, int64(10), count())
 
 	rows, _ = tableRows(t, c, "t")
-	assert.Equal(t, uint64(3), rows, "the estimate itself was never recounted")
+	assert.Equal(t, uint64(7), rows, "the estimate itself was never recounted")
 }
 
 func TestRowCount_PlanningAPointLookupDoesNotCountTheTable(t *testing.T) {

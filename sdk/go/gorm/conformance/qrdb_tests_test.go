@@ -36,6 +36,7 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"flag"
 	"fmt"
 	"io"
 	"log"
@@ -331,6 +332,13 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	currentTarget = tgt
+
+	// `go test -list` reads names from the compiled binary. It needs no
+	// server, and on a loaded host starting one takes minutes and can fail.
+	flag.Parse()
+	if f := flag.Lookup("test.list"); f != nil && f.Value.String() != "" {
+		os.Exit(m.Run())
+	}
 
 	// Statement recording is opt-in via GORM_QRDB_SQL_LOG and off in every
 	// normal run; see qrdb_sqllog_test.go.
