@@ -207,6 +207,10 @@ What crosses depends on the transport:
 serializes it. The others carry a status code, which is what a wire can carry;
 a remote caller reads the code and must not parse the message.
 
+On `embedded`, `errors.As` reaches `*service.VectorServiceClosedError` for a
+closed vector store, and `errors.Is(err, sdk.ErrStorageClosed)` does not hold.
+The remote transports answer it with the same codes.
+
 All four remote transports report the same retryable family — `503`,
 `codes.Unavailable`, `StatusUnavailable`, `UNAVAILABLE` — so a client that
 backs off and retries on one does it on all of them. See
