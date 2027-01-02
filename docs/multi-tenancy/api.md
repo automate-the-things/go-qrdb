@@ -680,8 +680,8 @@ leaks to a caller with no access to the tier.
 |---|---|---|
 | Success | 200 (201 for create) | `OK` |
 | Database does not exist | 404 | `NOT_FOUND` — `service: database not found: <database> (tenant: <tenant>)` |
-| Vector namespace create as the `system` tenant under a `strict` floor | 403 | `PERMISSION_DENIED` — `*service.TenantRequiredError` |
-| Isolation change with data present | 409 | `FAILED_PRECONDITION` — `ErrTenantHasData` |
+| Vector namespace create as the `system` tenant under a `strict` floor | 403 | `PERMISSION_DENIED` — `*service.TenantRequiredError` (`service: tenant required for <operation>: strict tenant isolation is enabled`) |
+| Isolation change with data present | 409 | `FAILED_PRECONDITION` — `ErrTenantHasData` (`tenant: has data, isolation type cannot be changed`) |
 | Mode or feature not entitled | 403 | `PERMISSION_DENIED` — `*EntitlementError` |
 | Seal strategy not in `allowed_barrier_modes` | 403 | `PERMISSION_DENIED` — hardware fail-closed by default |
 | Quota exceeded | 429 | `RESOURCE_EXHAUSTED` |
@@ -721,7 +721,7 @@ leaks to a caller with no access to the tier.
 | A tenant's Admin naming another tenant, or setting its own plan or status | 403 | `PERMISSION_DENIED` |
 | Tenant id containing `/`, `\`, a control byte, or `.`/`..` | 400 | `INVALID_ARGUMENT` — `*InvalidTenantIDCharError` / `*InvalidTenantIDError` |
 | Rate-limit policy exhausted, including inside a barrier bootstrap window | 429 | `RESOURCE_EXHAUSTED` |
-| Isolation change while the tenant cannot be verified empty | 503 | `UNAVAILABLE` — `ErrTenantDataUnverifiable` / `*TenantDataProbeError` |
+| Isolation change while the tenant cannot be verified empty | 503 | `UNAVAILABLE` — `ErrTenantDataUnverifiable` (`tenant: cannot verify the tenant holds no data, isolation type cannot be changed`) / `*TenantDataProbeError` |
 | A tenant read or write whose raft wait ran out (`quicraft: timeout`) | 503 | `UNAVAILABLE`. On create it means the tenant's record did not commit within the deadline: the create answers with the record it committed and reads nothing back, and its admin-account step for a system-managed tenant runs after the answer. A proposal cut off by the deadline can still commit, so read the tenant before retrying; a create retried after its commit answers 409 |
 
 #### Seal-off nodes
