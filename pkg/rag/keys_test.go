@@ -17,12 +17,18 @@ package rag
 
 import (
 	"context"
+	"net"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/test/bufconn"
 
 	"github.com/jeremyhahn/go-qrdb/internal/ragkey"
+	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/pkg/rag/chunker"
 )
 
@@ -162,4 +168,106 @@ func testIngestStoresOnlyBuiltNames(t *testing.T, layout ragkey.Layout) {
 			assert.ElementsMatch(t, want, numbers)
 		})
 	}
+}
+
+// kvReads answers the generic List and Scan calls from a store.
+type kvReads struct {
+	pb.UnimplementedQRDBServiceServer
+	kv KVStore
+}
+
+func (r *kvReads) Scan(ctx context.Context, req *pb.ScanRequest) (*pb.ScanResponse, error) {
+	stored, err := r.kv.Scan(ctx, req.GetPrefix())
+	return &pb.ScanResponse{Pairs: stored}, err
+}
+
+func (r *kvReads) List(ctx context.Context, req *pb.ListRequest) (*pb.ListResponse, error) {
+	stored, err := r.kv.Scan(ctx, req.GetPrefix())
+	resp := &pb.ListResponse{}
+	for key := range stored {
+		resp.Keys = append(resp.Keys, key)
+	}
+	slices.Sort(resp.Keys)
+	return resp, err
+}
+
+// dialKVReads serves kvReads over gRPC and returns a client of it.
+func dialKVReads(t *testing.T, kv KVStore) pb.QRDBServiceClient {
+	t.Helper()
+	lis := bufconn.Listen(1 << 16)
+	srv := grpc.NewServer()
+	pb.RegisterQRDBServiceServer(srv, &kvReads{kv: kv})
+	go func() { _ = srv.Serve(lis) }()
+	t.Cleanup(srv.Stop)
+
+	conn, err := grpc.NewClient("passthrough:///bufnet",
+		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
+			return lis.DialContext(ctx)
+		}),
+		grpc.WithTransportCredentials(insecure.NewCredentials()))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	return pb.NewQRDBServiceClient(conn)
+}
+
+// TestIngest_KeysCrossGenericReads reads ingested documents back through the
+// generic List and Scan calls over gRPC, which refuse a key that is not valid
+// UTF-8. One such key fails the whole answer, other documents' keys included.
+func TestIngest_KeysCrossGenericReads(t *testing.T) {
+	inEachLayout(t, func(t *testing.T, layout ragkey.Layout) {
+		ctx := ragkey.WithLayout(t.Context(), layout)
+		vec, kv := newMemVecStore(), newMockKVStore()
+		ing := NewIngestor(newMockEmbProvider(nil), vec, kv, 0)
+		documents := []struct{ namespace, id, text string }{
+			{"plain", "doc", "plain text"},
+			{"zero\x00byte", "doc", "namespace"},
+			{"plain", "\x00", "documentID"},
+			{"é\x00", "\x00\x01", "both names"},
+		}
+		for _, d := range documents {
+			ingestIn(t, ing, layout, d.namespace, d.id, d.text)
+		}
+
+		client := dialKVReads(t, kv)
+		list, err := client.List(ctx, &pb.ListRequest{Prefix: "rag:"})
+		require.NoError(t, err)
+		scan, err := client.Scan(ctx, &pb.ScanRequest{Prefix: "rag:"})
+		require.NoError(t, err)
+		assert.Len(t, list.GetKeys(), len(kv.store))
+		for _, d := range documents {
+			key := ChunkKey(ctx, d.namespace, d.id, 0)
+			assert.Contains(t, list.GetKeys(), key)
+			assert.Contains(t, list.GetKeys(), DocumentKey(ctx, d.namespace, d.id))
+			assert.Equal(t, d.text, string(scan.GetPairs()[key]))
+			assert.Equal(t, d.text, searchTexts(t, vec, kv, layout, d.namespace)[d.id])
+		}
+	})
+}
+
+// A name that is not valid UTF-8 is refused before the text is embedded, and
+// nothing is stored.
+func TestIngest_RefusesNamesThatAreNotText(t *testing.T) {
+	inEachLayout(t, func(t *testing.T, layout ragkey.Layout) {
+		emb := newMockEmbProvider(nil)
+		emb.batchEmbedFn = func(context.Context, *BatchEmbedRequest) (*BatchEmbedResponse, error) {
+			t.Error("the text was embedded")
+			return &BatchEmbedResponse{}, nil
+		}
+		vec, kv := newMemVecStore(), newMockKVStore()
+		ingest := func(namespace, docID string) error {
+			_, err := NewIngestor(emb, vec, kv, 0).Ingest(ragkey.WithLayout(t.Context(), layout), &IngestRequest{
+				Document: &Document{ID: docID, Text: "text"}, Namespace: namespace,
+			})
+			return err
+		}
+
+		var nsErr *InvalidNamespaceError
+		require.ErrorAs(t, ingest("a\xff", "doc"), &nsErr)
+		assert.Equal(t, "a\xff", nsErr.Namespace)
+		var chunkErr *ChunkingError
+		require.ErrorAs(t, ingest("ns", "doc\xc3"), &chunkErr)
+		assert.Contains(t, chunkErr.Error(), `"doc\xc3" is not valid UTF-8`)
+		assert.Empty(t, kv.store)
+		assert.Empty(t, vec.vectors)
+	})
 }
