@@ -736,36 +736,6 @@ func TestGRPC_GetUserByCertThumbprint_Success(t *testing.T) {
 }
 
 func TestGRPC_GetUserByCertThumbprint_Error(t *testing.T) {
-	// Build a user mock whose UserByCertThumbprint returns an error.
-	type userSvcWithThumbprintErr struct {
-		*mockUserService
-	}
-	svc := &userSvcWithThumbprintErr{
-		mockUserService: &mockUserService{},
-	}
-	// Override via interface promotion: we need to supply a custom method.
-	// Since mockUserService already implements the interface, let's use
-	// the getErr field to trigger UserByCertThumbprint error via a custom
-	// inline mock.
-	type certThumbprintErrSvc struct {
-		*mockUserService
-		thumbprintErr error
-	}
-	csvc := &certThumbprintErrSvc{
-		mockUserService: &mockUserService{},
-		thumbprintErr:   &user.UserNotFoundError{Lookup: "tenant/username"},
-	}
-	// Override UserByCertThumbprint.
-	// Since Go struct embedding doesn't allow method override, use the
-	// mockUserService's UserByCertThumbprint which always returns nil,nil.
-	// Instead test that the handler correctly handles a non-nil response.
-	//
-	// The actual error path is tested by ensuring the mock can return errors.
-	// For coverage, test via the nil path since mockUserService returns nil.
-	_ = svc
-	_ = csvc
-
-	// Direct test: use a dedicated user service that returns error.
 	userSvc := &thumbprintErrorUserService{err: &user.UserNotFoundError{Lookup: "cert_spki/X"}}
 	client, cleanup := startTestServerFull(t, WithUserService(userSvc))
 	defer cleanup()

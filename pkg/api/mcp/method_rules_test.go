@@ -15,8 +15,10 @@ package mcp
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"net"
+	"net/http"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -30,7 +32,9 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/api/sealedwindow"
 	"github.com/jeremyhahn/go-qrdb/pkg/apimodule"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
+	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
 )
 
@@ -73,6 +77,106 @@ func TestStart_RefusesMethodRuleOnItsMiddleware(t *testing.T) {
 		}
 	}()
 	policies.RegisterMethod("/acme.v1.Widgets/List", ratelimit.Policy{RatePerSecond: 1, Burst: 1})
+}
+
+// TestStart_RefusesMethodRuleWithoutLimiter: a middleware with a rule on a
+// method the modules serve and no rate limiter charges nothing, so Start
+// refuses it, naming the method and no listener, and releases its listener; a
+// call dispatched without Start is refused too. Given a limiter, the same
+// server starts and throttles, and the limiter cannot be removed again.
+func TestStart_RefusesMethodRuleWithoutLimiter(t *testing.T) {
+	policies := ratelimit.NewRegistry()
+	policies.RegisterMethod(widgetGet, oneCallPerHour)
+	newMiddleware := func() *authmw.AuthMiddleware {
+		return authmw.New(onePermAuthorizer{allow: permission.KVGet},
+			authmw.WithRoleResolver(authtest.BuiltInRoles(t)),
+			authmw.WithAuthenticator(aliceCaller()), authmw.WithUserService(authtest.NewBindingUsers()),
+			authmw.WithRateLimitPolicies(policies))
+	}
+	requireRefused := func(err error) {
+		t.Helper()
+		var e *ratelimit.UnenforcedMethodRuleError
+		if !errors.As(err, &e) || e.Method != widgetGet || e.Transport != "" {
+			t.Fatalf("Start = %T(%v), want *ratelimit.UnenforcedMethodRuleError naming %s and no listener", err, err, widgetGet)
+		}
+		if !strings.Contains(err.Error(), widgetGet) || !strings.Contains(err.Error(), "no rate limiter") {
+			t.Fatalf("refusal %q does not name the method and the missing rate limiter", err)
+		}
+	}
+
+	ln, addr := loopbackListener(t)
+	handed := newWidgetServer(t, addr, WithListener(ln), WithTLS(testTLSConfig(t)), WithAuthMiddleware(newMiddleware()))
+	err := handed.Start()
+	if err == nil {
+		handed.Stop()
+	}
+	requireRefused(err)
+	rebound, err := net.Listen("tcp", addr)
+	if err != nil {
+		t.Fatalf("listener not released after the refusal: %v", err)
+	}
+	_ = rebound.Close()
+
+	tlsCfg := testTLSConfig(t)
+	mw := newMiddleware()
+	srv := newWidgetServer(t, "127.0.0.1:0", WithTLS(tlsCfg), WithAuthMiddleware(mw))
+	if msg := toolCallRefusal(context.Background(), t, srv, widgetTool, nil); !strings.Contains(msg, "no rate limiter") {
+		t.Fatalf("tools/call without Start = error %q, want the refusal", msg)
+	}
+	requireRefused(srv.Start())
+
+	limiter := ratelimit.NewTokenBucketLimiter()
+	t.Cleanup(func() { _ = limiter.Close() })
+	authmw.WithRateLimiter(limiter)(mw)
+	if err := srv.Start(); err != nil {
+		t.Fatalf("Start once the middleware has a limiter: %v", err)
+	}
+	t.Cleanup(srv.Stop)
+	mustPanic(t, "the limiter removed from the middleware of a started server", func() {
+		authmw.WithRateLimiter(nil)(mw)
+	})
+	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{
+		RootCAs: tlsCfg.RootCAs, ServerName: "localhost", MinVersion: tls.VersionTLS13,
+	}}}
+	t.Cleanup(client.CloseIdleConnections)
+	requireWidgetThenThrottled(t, dialMCP(t, srv.Addr(), client))
+}
+
+// TestMethodRuleVerdict_ReplacedRegistryUsesModules: a verdict computed for a
+// registry other than the one NewServer judged is decided on the modules the
+// server serves, like NewServer's: a rule on a method they serve is taken and
+// one on any other name refused, and the verdict is cached. The middleware
+// itself takes no replacement carrying a method rule once NewServer has marked
+// it, so the test drops the cached registry to reach the second computation.
+func TestMethodRuleVerdict_ReplacedRegistryUsesModules(t *testing.T) {
+	for method, taken := range map[string]bool{widgetGet: true, "/acme.v1.Widgets/Get": false} {
+		t.Run(method, func(t *testing.T) {
+			mw := methodRuleMiddleware(method)
+			limiter := ratelimit.NewTokenBucketLimiter()
+			t.Cleanup(func() { _ = limiter.Close() })
+			authmw.WithRateLimiter(limiter)(mw)
+			srv := newWidgetServer(t, ":0", WithAuthMiddleware(mw))
+			built := srv.methodRuleErr
+			srv.methodRuleLimits, srv.methodRuleErr = nil, nil
+
+			err := srv.methodRuleVerdict()
+			if (err == nil) != taken || (built == nil) != taken {
+				t.Fatalf("NewServer's verdict = %v, recomputed = %v; want taken = %v", built, err, taken)
+			}
+			var refused *ratelimit.UnenforcedMethodRuleError
+			if !taken && (!errors.As(err, &refused) || refused.Method != method) {
+				t.Fatalf("recomputed verdict = %v, want *ratelimit.UnenforcedMethodRuleError naming %s", err, method)
+			}
+			if srv.methodRuleLimits != mw.RateLimitPolicies() {
+				t.Fatal("the recomputed verdict is not cached for its registry")
+			}
+			replacement := ratelimit.NewRegistry()
+			replacement.RegisterMethod(method, ratelimit.Policy{RatePerSecond: 1, Burst: 1})
+			mustPanic(t, "a registry with a method rule applied after NewServer", func() {
+				authmw.WithRateLimitPolicies(replacement)(mw)
+			})
+		})
+	}
 }
 
 // TestStart_FreezesEmptyMethodRules: a server that starts on a middleware
@@ -340,7 +444,7 @@ type methodRuleAwaitingProbe struct{}
 func (methodRuleAwaitingProbe) AwaitingAdminCredential() bool { return true }
 
 // methodRuleMiddleware returns a middleware carrying one method rule, on
-// method, that MCP never charges.
+// method, and no rate limiter, so MCP never charges the rule.
 func methodRuleMiddleware(method string) *authmw.AuthMiddleware {
 	policies := ratelimit.NewRegistry()
 	policies.RegisterMethod(method, ratelimit.Policy{RatePerSecond: 1, Burst: 1})

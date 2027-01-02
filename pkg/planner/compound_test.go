@@ -133,6 +133,40 @@ func TestPlan_CompoundPartialEqualityScansThePrefix(t *testing.T) {
 	}
 }
 
+// TestPlan_CompoundTimeMemberIsNotConsumed proves a condition on the time
+// member of a compound index stays a post-filter, and that a value for every
+// field before that member is a scan of the prefix, never an exact lookup.
+func TestPlan_CompoundTimeMemberIsNotConsumed(t *testing.T) {
+	a := Predicate{Field: "A", Op: OpEq, Value: "a"}
+	b := Predicate{Field: "B", Op: OpEq, Value: "b"}
+	p := New(NewStaticCatalog([]IndexInfo{{
+		Name:       "messages.A_B_T",
+		FieldNames: []string{"A", "B", "T"},
+		FieldTypes: []string{"string", "string", "time.Time"},
+		Unique:     true,
+	}}))
+
+	for _, tc := range []struct {
+		name string
+		time []Predicate
+	}{
+		{"no time", nil},
+		{"equal time", []Predicate{{Field: "T", Op: OpEq, Value: "t"}}},
+		{"range on the time", []Predicate{{Field: "T", Op: OpGte, Value: "t"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plan := p.Plan(append([]Predicate{a, b}, tc.time...))
+			require.NotNil(t, plan)
+			assert.Equal(t, PlanCompoundIndexScan, plan.Type)
+			assert.Equal(t, []interface{}{"a", "b"}, plan.ExactValues)
+			assert.Nil(t, plan.RangeStart)
+			assert.Nil(t, plan.RangeEnd)
+			assert.ElementsMatch(t, tc.time, plan.PostFilters)
+			assert.InDelta(t, costCompoundScan/2, plan.EstimatedCost, 1e-9)
+		})
+	}
+}
+
 func TestPlan_CompoundIndexScan_PrefixPlusRange(t *testing.T) {
 	p := New(catalogWithCompound())
 

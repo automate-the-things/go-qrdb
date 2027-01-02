@@ -13,7 +13,14 @@
 
 package lifecycle
 
-import "github.com/jeremyhahn/go-qrdb/pkg/server"
+import (
+	"context"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
+	"github.com/jeremyhahn/go-qrdb/pkg/server"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
+)
 
 // SystemDatabase is the name of the node's own database: the default entry
 // of the server's database service registry, served by the node's service
@@ -44,5 +51,40 @@ func (n *Node) DatabaseServices(name string, shardID uint64) *server.DatabaseSer
 		Watch:       n.Watch,
 		Collection:  n.Collection,
 		Vector:      n.Vector,
+
+		SQLDateMicroseconds: n.sqlDateMicroseconds,
 	}
+}
+
+// featureAwaiter is the part of a gated host that waits for an activation
+// (raft.HostAdapter.AwaitFeature).
+type featureAwaiter interface {
+	AwaitFeature(ctx context.Context, f feature.Feature) (bool, error)
+}
+
+// sqlDateGate returns the gate service.WithTableLayoutGate takes on host. A
+// nil host, or a standalone node, which is its own whole cluster, gets the
+// zero gate: SQL tables are created in the current layout from the first
+// start. A clustered node creates them in it once
+// featuregate.SQLDateMicroseconds is active cluster-wide, because a member
+// that predates it refuses such a table, and waits while the activation is
+// pending. A clustered host that gates no features cannot tell, so it keeps
+// the previous release's layout.
+func sqlDateGate(host service.Host) service.TableLayoutGate {
+	if host == nil || standaloneHost(host) {
+		return service.TableLayoutGate{}
+	}
+	gated, ok := host.(service.FeatureGatedHost)
+	if !ok {
+		return service.TableLayoutGate{Active: func() bool { return false }}
+	}
+	gate := service.TableLayoutGate{
+		Active: func() bool { return gated.FeatureEnabled(0, featuregate.SQLDateMicroseconds) },
+	}
+	if awaiter, ok := host.(featureAwaiter); ok {
+		gate.Await = func(ctx context.Context) (bool, error) {
+			return awaiter.AwaitFeature(ctx, featuregate.SQLDateMicroseconds)
+		}
+	}
+	return gate
 }

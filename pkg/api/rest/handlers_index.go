@@ -15,6 +15,10 @@ package rest
 
 import (
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
+	"errors"
+	"io"
 	"net/http"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
@@ -52,7 +56,16 @@ type indexQueryResponse struct {
 	Keys []string `json:"keys"`
 }
 
-// indexScanResponse is the JSON payload returned by GET /index/scan.
+// indexScanRequest is the JSON payload for POST /index/scan. Start and End are
+// pointers because an absent bound is open, while a present one, even empty, is
+// an explicit bound (go-qrdb#36).
+type indexScanRequest struct {
+	IndexName string  `json:"index_name"`
+	Start     *string `json:"start"`
+	End       *string `json:"end"`
+}
+
+// indexScanResponse is the JSON payload returned by POST /index/scan.
 type indexScanResponse struct {
 	Entries map[string][]string `json:"entries"`
 }
@@ -65,6 +78,25 @@ type indexListResponse struct {
 // ---------------------------------------------------------------------------
 // Index handlers
 // ---------------------------------------------------------------------------
+
+// decodeIndexRequest decodes the JSON body of an index request into v. It
+// decodes as json.Decoder does, except that a string holding invalid UTF-8 or
+// an unpaired surrogate escape is an error: json.Decoder puts U+FFFD in its
+// place, and the request would then name another index, key scope or range than
+// the one the caller sent. A U+FFFD the caller sent is text like any other.
+// Input after the one JSON value, other than white space, is an error too.
+func decodeIndexRequest(r *http.Request, v any) error {
+	dec := jsontext.NewDecoder(r.Body, json.DefaultOptionsV1(), jsontext.AllowInvalidUTF8(false))
+	if err := jsonv2.UnmarshalDecode(dec, v); err != nil {
+		return err
+	}
+	if _, err := dec.ReadToken(); err == nil {
+		return &TrailingDataError{}
+	} else if !errors.Is(err, io.EOF) {
+		return err
+	}
+	return nil
+}
 
 // handleIndexCreate handles POST /index/create -- creates a new secondary
 // index with the specified configuration.
@@ -79,7 +111,7 @@ func (s *Server) handleIndexCreate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req indexCreateRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeIndexRequest(r, &req); err != nil {
 		writeErrorJSON(w, http.StatusBadRequest, &ReadBodyError{Err: err})
 		return
 	}
@@ -119,7 +151,7 @@ func (s *Server) handleIndexDrop(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req indexDropRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeIndexRequest(r, &req); err != nil {
 		writeErrorJSON(w, http.StatusBadRequest, &ReadBodyError{Err: err})
 		return
 	}
@@ -173,9 +205,9 @@ func (s *Server) handleIndexQuery(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, indexQueryResponse{Keys: stringKeys})
 }
 
-// handleIndexScan handles GET /index/scan -- returns entries in the specified
-// index within the value range [start, end).
-// Query parameters: index_name (required), start (required), end (required).
+// handleIndexScan handles POST /index/scan -- returns entries in the specified
+// index within the value range [start, end). The body carries index_name
+// (required) and the optional bounds start and end.
 func (s *Server) handleIndexScan(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	indexSvc := s.indexSvcFor(w, ctx)
@@ -186,33 +218,29 @@ func (s *Server) handleIndexScan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	q := r.URL.Query()
-
-	indexName := q.Get("index_name")
-	if indexName == "" {
+	var req indexScanRequest
+	if err := decodeIndexRequest(r, &req); err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, &ReadBodyError{Err: err})
+		return
+	}
+	if req.IndexName == "" {
 		writeErrorJSON(w, http.StatusBadRequest, &MissingParameterError{Param: "index_name"})
 		return
 	}
 
-	// An absent start/end query parameter is an OPEN bound (nil); a present one
-	// — even empty — is an explicit bound (go-qrdb#36). Distinguishing the two
-	// is what lets a one-sided range return its matches instead of an empty
-	// result.
+	// An absent bound stays nil, which the service reads as open; a present
+	// one, even empty, is a non-nil slice and so an explicit bound
+	// (go-qrdb#36). That is what lets a one-sided range return its matches
+	// instead of an empty result.
 	var start, end []byte
-	if q.Has("start") {
-		start = []byte(q.Get("start"))
-		if start == nil {
-			start = []byte{}
-		}
+	if req.Start != nil {
+		start = append([]byte{}, *req.Start...)
 	}
-	if q.Has("end") {
-		end = []byte(q.Get("end"))
-		if end == nil {
-			end = []byte{}
-		}
+	if req.End != nil {
+		end = append([]byte{}, *req.End...)
 	}
 
-	entries, err := indexSvc.Scan(ctx, indexName, start, end)
+	entries, err := indexSvc.Scan(ctx, req.IndexName, start, end)
 	if err != nil {
 		writeErrorJSON(w, mapHTTPError(err), err)
 		return

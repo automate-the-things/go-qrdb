@@ -73,6 +73,9 @@ type HostAdapter struct {
 	*quicraft.Host
 	inner QuicraftHost
 	gate  *featuregate.Gate
+	// ledger records each data feature of an ungated host with no transport
+	// before its first write; see WithLedgerDir.
+	ledger *featuregate.DataLedger
 	// leaderWait bounds how long a request holds while this node knows no
 	// leader for its shard, and a read while the leader has not yet committed
 	// in its term (see throughElection and readThroughLeaderChange).
@@ -89,6 +92,14 @@ type Option func(*HostAdapter)
 // the adapter ungated.
 func WithFeatureGate(gate *featuregate.Gate) Option {
 	return func(a *HostAdapter) { a.gate = gate }
+}
+
+// WithLedgerDir names the node's data directory, whose activation ledger
+// (featuregate.LedgerFile) an adapter with no feature gate commits each data
+// feature (featuregate.IsDataFeature) to before the first write of its data
+// (RecordDataFeature). A gated adapter leaves the ledger to its gate.
+func WithLedgerDir(dir string) Option {
+	return func(a *HostAdapter) { a.ledger = featuregate.NewDataLedger(dir) }
 }
 
 // NewFeatureGate returns the feature gate for the groups of host, whose
@@ -172,12 +183,13 @@ func (a *HostAdapter) AdmitReplica(shardID uint64, raftAddr string) error {
 
 // AdmitReplicaAt is AdmitReplica returning, with the verdict, the
 // system-shard configuration it checked (not Required when none binds; see
-// featuregate.Gate.AdmitReplicaAt), for the add to be bound to.
-func (a *HostAdapter) AdmitReplicaAt(shardID uint64, raftAddr string) (featuregate.ConfigBinding, error) {
+// featuregate.Gate.AdmitReplicaAt), for the add to be bound to. Its reads end
+// with ctx.
+func (a *HostAdapter) AdmitReplicaAt(ctx context.Context, shardID uint64, raftAddr string) (featuregate.ConfigBinding, error) {
 	if a.gate == nil {
 		return featuregate.ConfigBinding{}, nil
 	}
-	return a.gate.AdmitReplicaAt(shardID, raftAddr)
+	return a.gate.AdmitReplicaAt(ctx, shardID, raftAddr)
 }
 
 // CheckConfigBinding compares an admission binding with the system shard's
@@ -219,6 +231,35 @@ func (a *HostAdapter) FeatureEnabled(shardID uint64, feature feature.Feature) bo
 		return a.gate.Enabled(shardID, feature)
 	}
 	return a.Host == nil || a.Host.NodeIdentity() == ""
+}
+
+// RecordDataFeature is the check a service makes before the first write of
+// the data feature f to shardID's group. With a feature gate it refuses with
+// *feature.NotActiveError until the cluster has activated f, which the gate
+// records in the ledger before it enables it. Without one, a host whose
+// groups hold only this process (FeatureEnabled) commits f to the ledger of
+// WithLedgerDir and returns once the record is durable, or the error that
+// refuses the write; it then returns at once. An adapter with no ledger
+// directory records nothing.
+func (a *HostAdapter) RecordDataFeature(shardID uint64, f feature.Feature) error {
+	if !a.FeatureEnabled(shardID, f) {
+		return &feature.NotActiveError{Feature: f, ShardID: shardID}
+	}
+	if a.gate != nil || a.ledger == nil {
+		return nil
+	}
+	return a.ledger.Record(f)
+}
+
+// AwaitFeature waits while the cluster-wide activation of f is pending and
+// reports whether f is active (see featuregate.Gate.AwaitActivation).
+// Without a feature gate nothing can become active, so it answers at once
+// with what FeatureEnabled reports.
+func (a *HostAdapter) AwaitFeature(ctx context.Context, f feature.Feature) (bool, error) {
+	if a.gate != nil {
+		return a.gate.AwaitActivation(ctx, f)
+	}
+	return a.FeatureEnabled(0, f), nil
 }
 
 // NewWithInner creates a HostAdapter backed by any QuicraftHost. Useful
