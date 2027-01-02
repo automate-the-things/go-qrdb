@@ -1,5 +1,5 @@
 // The release whose lean qrdbd (built without qrdb_ts) starts the data directory
-// TestDataManifest_LeanDirectoryUpgrades upgrades: v0.59.156-alpha, commit
+// TestDataManifest_ReleasedLeanDirectoryRefused opens: v0.59.156-alpha, commit
 // 909acc76f72611219eb69e70d50d816f0367b79e. Moving testdata/released does not
 // move this pin. The go-qrdb version below names the release, and go.sum holds
 // its checksums. sdk/go is the same release: qrdbd's own go.mod replaces it
